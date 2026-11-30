@@ -872,6 +872,13 @@ func (m *sideManager) open(side domain.SideConversation, cfg StartConfig, driver
 }
 
 func (m *sideManager) failOpen(side domain.SideConversation, err error) {
+	m.markOpenFailed(side, err)
+	m.announce(side.ID)
+}
+
+// markOpenFailed records a failed open or restore without announcing it. It
+// touches only the side store, so callers may hold m.mu.
+func (m *sideManager) markOpenFailed(side domain.SideConversation, err error) {
 	m.service.log.Warn("side chat opening failed", "side", side.ID, "error", err)
 	if side.ProviderForkID == "" && errors.Is(err, ports.ErrChatRecoveryInconclusive) && !errors.Is(err, ErrSidePolicyRecreate) {
 		err = fmt.Errorf("%w: %w", ErrSidePolicyRecreate, err)
@@ -882,7 +889,6 @@ func (m *sideManager) failOpen(side domain.SideConversation, err error) {
 			_ = m.store.SettleSideTurn(context.Background(), side.ID, turn.ID, side.Generation, "failed", "", err.Error(), m.service.now())
 		}
 	}
-	m.announce(side.ID)
 }
 
 func (m *sideManager) ensureRestore(side domain.SideConversation) error {
@@ -947,18 +953,25 @@ func (s *Service) RetrySideConnection(ctx context.Context, session domain.Sessio
 }
 
 func (m *sideManager) restore(ctx context.Context, side domain.SideConversation) {
+	connected := false
 	defer func() {
+		// Record the failure and free the restore slot in one m.mu section.
+		// The failure tells the user to retry, and ensureRestore skips a side
+		// whose slot is still held, so a Retry sent as soon as "failed" shows
+		// must find the slot free. Inside m.mu, a newer restore's "recovering"
+		// also cannot be overwritten by this one's late failure.
 		m.mu.Lock()
 		if cancel := m.restoring[side.ID]; cancel != nil {
 			cancel()
 		}
 		delete(m.restoring, side.ID)
+		failed := !connected && m.ctx.Err() == nil
+		if failed {
+			m.markOpenFailed(side, errors.New("side provider could not resume; retry the connection"))
+		}
 		m.mu.Unlock()
-	}()
-	connected := false
-	defer func() {
-		if !connected && m.ctx.Err() == nil {
-			m.failOpen(side, errors.New("side provider could not resume; retry the connection"))
+		if failed {
+			m.announce(side.ID)
 		}
 	}()
 	var source *Controller
