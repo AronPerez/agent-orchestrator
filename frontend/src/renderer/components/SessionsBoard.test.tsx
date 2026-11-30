@@ -988,6 +988,33 @@ describe("SessionsBoard", () => {
 		expect(within(card).queryByText("Idle")).not.toBeInTheDocument();
 	});
 
+	// Session agent-orchestrator-49: Codex refused the account's default model.
+	it("shows a failed turn and why on a card stopped on it", () => {
+		workspaceQueryMock.mockReturnValue({
+			data: [workspaceWithSessions([boardSession({
+				id: "s-turn-failed",
+				title: "a2ui-codex-eval",
+				status: "needs_input",
+				displayStatus: "Needs input",
+				activity: { state: "waiting_input", lastActivityAt: "2026-11-30T17:44:13Z" },
+				lastTurnFailure: {
+					turnId: "turn-1",
+					failureCode: "model_unavailable",
+					error: "The 'gpt-daybreak-blue-latest' model is not supported when using Codex with a ChatGPT account.",
+				},
+			})])],
+			isError: false,
+			isSuccess: true,
+		});
+
+		renderBoard("p1");
+		const card = screen.getByText("a2ui-codex-eval").closest('[data-testid="board-session-card"]') as HTMLElement;
+		const status = within(card).getByTestId("session-status");
+		expect(status).toHaveTextContent("Turn failed · Model not available on this account");
+		expect(status).toHaveClass("text-status-needs-you");
+		expect(within(card).queryByText("Needs input")).not.toBeInTheDocument();
+	});
+
 	it("styles legacy statuses from their status-implied Kanban columns", () => {
 		workspaceQueryMock.mockReturnValue({
 			data: [

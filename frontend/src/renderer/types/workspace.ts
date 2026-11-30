@@ -170,6 +170,18 @@ export type AgentSwitchSummary = {
 	updatedAt?: string;
 };
 
+/** Why a session's latest Chat turn failed, as the daemon derived it. */
+export type SessionTurnFailure = {
+	turnId: string;
+	/** The provider's own error text. */
+	error?: string;
+	/** Set when AO knows a recovery for the cause. */
+	failureCode?: "provider_key_missing" | "auth_required" | "model_unavailable";
+	/** A quota or credits refusal. */
+	usageLimited?: boolean;
+	failedAt?: string;
+};
+
 export type WorkspaceSession = {
 	/** Stable installation that owns parentSessionId; absent means a local parent. */
 	parentHostId?: string;
@@ -251,6 +263,11 @@ export type WorkspaceSession = {
 	provisionState?: "provisioning" | "ready" | "failed";
 	/** Why a failed start stopped, in the daemon's words. */
 	provisionError?: string;
+	/**
+	 * The latest Chat turn, when it failed: the session stopped on it and waits
+	 * for someone to step in. Absent when the latest turn did not fail.
+	 */
+	lastTurnFailure?: SessionTurnFailure;
 	/**
 	 * The checklist an asynchronous start works through, in order. A step still
 	 * "running" on a failed session is the step that failed.

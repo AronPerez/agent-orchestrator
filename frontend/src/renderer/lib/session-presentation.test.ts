@@ -10,6 +10,7 @@ import {
 	getSessionTimelinePillView,
 	isAgentActivityWorking,
 	isSessionIdle,
+	sessionTurnFailureReason,
 } from "./session-presentation";
 import type { WorkspaceSession } from "../types/workspace";
 
@@ -388,5 +389,29 @@ describe("session presentation", () => {
 		["changes_requested", "Changes Requested", "var(--color-status-needs-you)"],
 	] as const)("centralizes the %s timeline pill", (status, label, tone) => {
 		expect(getSessionTimelinePillView(status)).toMatchObject({ label, tone, breathe: false });
+	});
+});
+
+describe("sessionTurnFailureReason", () => {
+	const at = "2026-11-30T17:44:13Z";
+	const stopped = { activity: { state: "waiting_input" as const, lastActivityAt: at }, isTerminated: false };
+	it("names the cause from the failure code, then a usage limit, then the provider", () => {
+		const cases: [WorkspaceSession["lastTurnFailure"], string][] = [
+			[{ turnId: "t", failureCode: "model_unavailable" }, "Model not available on this account"],
+			[{ turnId: "t", failureCode: "auth_required" }, "Sign-in refused"],
+			[{ turnId: "t", failureCode: "provider_key_missing" }, "API key missing"],
+			[{ turnId: "t", usageLimited: true }, "Out of usage or credits"],
+			[{ turnId: "t", error: "Request failed" }, "Provider error"],
+		];
+		for (const [lastTurnFailure, want] of cases) {
+			expect(sessionTurnFailureReason({ ...stopped, lastTurnFailure })).toBe(want);
+		}
+	});
+
+	it("says nothing without a failure, once a new turn runs, or after the session ended", () => {
+		const lastTurnFailure = { turnId: "t", failureCode: "model_unavailable" as const };
+		expect(sessionTurnFailureReason(stopped)).toBeUndefined();
+		expect(sessionTurnFailureReason({ activity: { state: "active", lastActivityAt: at }, lastTurnFailure })).toBeUndefined();
+		expect(sessionTurnFailureReason({ ...stopped, isTerminated: true, lastTurnFailure })).toBeUndefined();
 	});
 });

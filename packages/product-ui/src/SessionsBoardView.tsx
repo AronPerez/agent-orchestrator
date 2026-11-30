@@ -84,6 +84,10 @@ export type BoardSessionStatusPresentation = {
 	className: string;
 	indicatorClassName: string;
 	label: string;
+	/** Shown muted after the label, and in full in its tooltip. */
+	detail?: string;
+	/** Keeps the card's needs-you highlight, which a presentation otherwise replaces. */
+	needsAttention?: boolean;
 	tone?: string;
 };
 
@@ -335,8 +339,8 @@ export function SessionCardView({
 		? labels.timeLeft?.(session.timeboxDeadlineAt, contractNow)
 		: undefined;
 	const statusDetail =
-		session.statusReadiness !== "checking" && session.statusReadiness !== "unavailable" && !statusPresentation
-			? session.prMix?.detail
+		session.statusReadiness !== "checking" && session.statusReadiness !== "unavailable"
+			? (statusPresentation ? statusPresentation.detail : session.prMix?.detail)
 			: undefined;
 	// Additive summary footer, not a replacement for renderedStatusLabel: it
 	// only appears once the daemon confirms the session is actually finished
@@ -567,7 +571,7 @@ export function SessionCardView({
 function boardSessionNeedsAttention(session: BoardSessionPresentation): boolean {
 	if (session.statusReadiness && session.statusReadiness !== "ready") return false;
 	if (session.contractStalled) return true;
-	if (session.statusPresentation) return false;
+	if (session.statusPresentation) return session.statusPresentation.needsAttention ?? false;
 	switch (session.displayStatus) {
 		case "Blocked":
 		case "Needs input":
