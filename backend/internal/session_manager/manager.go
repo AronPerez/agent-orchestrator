@@ -2301,13 +2301,22 @@ const codexRefusalRetryInterval = 24 * time.Hour
 // the computer's own account, a model a fresh saved catalog lists again is
 // allowed and forgotten; a stale catalog's listing proves nothing, so the
 // refusal stays. A home without its own catalog gets a retry after one day.
+//
+// A spawn that names no model runs the account's config.toml default, which
+// account homes can share with another plan's login. That default is checked
+// the same way, so the next model-less spawn is refused at spawn instead of
+// failing its first turn like the last one did.
 func (m *Manager) refuseUnavailableCodexModel(ctx context.Context, cfg ports.SpawnConfig, project domain.ProjectConfig, model string) error {
-	if model == "" {
+	home, ok := m.codexAccountHome(ctx, cfg, project)
+	if !ok {
 		return nil
 	}
-	home, ok := m.codexAccountHome(ctx, cfg, project)
+	configDefault := model == ""
+	if configDefault {
+		model = codexagent.ConfiguredDefaultModel(home)
+	}
 	unavailable := codexagent.DefaultUnavailableModels()
-	if !ok || !unavailable.Unavailable(home, model) {
+	if model == "" || !unavailable.Unavailable(home, model) {
 		return nil
 	}
 	if strings.TrimSpace(home) != "" {
@@ -2351,7 +2360,11 @@ func (m *Manager) refuseUnavailableCodexModel(ctx context.Context, cfg ports.Spa
 			m.refreshModelCatalogInBackground(cfg.Harness, cfg.ProjectID)
 		}
 	}
-	return fmt.Errorf("%w: %s", ErrUnsupportedModel, codexagent.UnavailableModelMessage(model, available))
+	message := codexagent.UnavailableModelMessage(model, available)
+	if configDefault {
+		message += fmt.Sprintf(" (%q is the default model in this account's config.toml; pass --model to choose another)", model)
+	}
+	return fmt.Errorf("%w: %s", ErrUnsupportedModel, message)
 }
 
 // codexAccountHome is the CODEX_HOME the spawn's Codex session will run under:

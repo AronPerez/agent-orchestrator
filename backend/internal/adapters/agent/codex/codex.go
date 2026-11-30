@@ -402,14 +402,6 @@ func UsesCustomModelProvider() bool {
 }
 
 func customModelProvider() (codexModelProvider, bool) {
-	home := codexHomeDir()
-	if home == "" {
-		return codexModelProvider{}, false
-	}
-	data, err := os.ReadFile(filepath.Join(home, "config.toml"))
-	if err != nil {
-		return codexModelProvider{}, false
-	}
 	var config struct {
 		ModelProvider string `toml:"model_provider"`
 		Profile       string `toml:"profile"`
@@ -418,7 +410,7 @@ func customModelProvider() (codexModelProvider, bool) {
 		} `toml:"profiles"`
 		ModelProviders map[string]codexModelProvider `toml:"model_providers"`
 	}
-	if toml.Unmarshal(data, &config) != nil {
+	if !readConfigTOML("", &config) {
 		return codexModelProvider{}, false
 	}
 	name := config.ModelProvider
@@ -430,6 +422,40 @@ func customModelProvider() (codexModelProvider, bool) {
 		return codexModelProvider{}, false
 	}
 	return provider, true
+}
+
+// readConfigTOML decodes config.toml in home, or in the computer's own Codex
+// home when home is empty. It reports false when the file is missing or invalid.
+func readConfigTOML(home string, into any) bool {
+	if strings.TrimSpace(home) == "" {
+		home = codexHomeDir()
+	}
+	if home == "" {
+		return false
+	}
+	data, err := os.ReadFile(filepath.Join(home, "config.toml"))
+	return err == nil && toml.Unmarshal(data, into) == nil
+}
+
+// ConfiguredDefaultModel is the model Codex runs for the account with home when
+// a session names none: config.toml's active profile model, else its top-level
+// model. An empty home is the computer's own account. It is "" when config.toml
+// names no model or cannot be read.
+func ConfiguredDefaultModel(home string) string {
+	var config struct {
+		Model    string `toml:"model"`
+		Profile  string `toml:"profile"`
+		Profiles map[string]struct {
+			Model string `toml:"model"`
+		} `toml:"profiles"`
+	}
+	if !readConfigTOML(home, &config) {
+		return ""
+	}
+	if model := strings.TrimSpace(config.Profiles[config.Profile].Model); model != "" {
+		return model
+	}
+	return strings.TrimSpace(config.Model)
 }
 
 // codexLoginMethod reads how `codex login status` says it is signed in. Only
