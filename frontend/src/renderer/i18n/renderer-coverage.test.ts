@@ -9,7 +9,20 @@ const displayAttributes = new Set(["alt", "aria-label", "placeholder", "title"])
 // These are content/data, product names, technical units, or keyboard chords—not
 // English UI copy. Keeping this allowlist exact makes newly introduced chrome fail.
 const approvedLiterals: Record<string, readonly string[]> = {
+	"components/BrowserPanel.tsx": [
+		"Orchestrator Preview",
+		"Demo app preview",
+		"The worker exposed a local Vite app with",
+		"ao preview",
+		"Loaded",
+		"$ npm run dev -- --host 127.0.0.1",
+		"ready in 418 ms",
+		"Local: http://localhost:5173/",
+	],
 	"components/CenterPane.tsx": ["px"],
+	// Key-cap hint beside Deny.
+	"components/approvals/ApprovalChatCard.tsx": ["Esc"],
+	"components/approvals/ApprovalPrompt.tsx": ["Esc"],
 	"components/CreateProjectFlow.tsx": [
 		"my-workspace/", "my-project", "web-app", "main",
 		"https://github.com/owner/repo",

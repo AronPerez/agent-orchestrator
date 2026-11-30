@@ -32,9 +32,6 @@ export type DaemonProbe = {
 	executablePath?: string;
 	workingDirectory?: string;
 	startupWorkingDirectory?: string;
-	/** VCS build stamp (git revision, "-dirty" when modified). Absent on unstamped
-	 * builds (`go run`); callers then fall back to the path check. */
-	buildIdentity?: string;
 	/** Stable outer .AppImage path (AO_APPIMAGE), present only when the daemon's launcher runs under AppImage. */
 	appImagePath?: string;
 	/** The daemon also serves [::1] at its port; absent from an older daemon. */
@@ -73,7 +70,6 @@ export function parseDaemonProbe(endpoint: "healthz" | "readyz", body: unknown):
 		workingDirectory: typeof candidate.workingDirectory === "string" ? candidate.workingDirectory : undefined,
 		startupWorkingDirectory:
 			typeof candidate.startupWorkingDirectory === "string" ? candidate.startupWorkingDirectory : undefined,
-		buildIdentity: typeof candidate.buildIdentity === "string" ? candidate.buildIdentity : undefined,
 		appImagePath: typeof candidate.appImagePath === "string" ? candidate.appImagePath : undefined,
 		...(candidate.ipv6Loopback === true ? { ipv6Loopback: true } : {}),
 	};

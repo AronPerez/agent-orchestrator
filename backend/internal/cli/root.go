@@ -271,6 +271,7 @@ func NewRootCommand(deps Deps) *cobra.Command {
 	root.AddCommand(newMCPCommand(ctx))
 	root.AddCommand(newBrowserCommand(ctx))
 	root.AddCommand(newBrowserHostCommand())
+	root.AddCommand(newDeviceCommand(ctx))
 	root.AddCommand(newHooksCommand(ctx))
 	root.AddCommand(newAgentProcessCommand(ctx))
 	root.AddCommand(newChatHostCommand())
@@ -297,6 +298,9 @@ func NewRootCommand(deps Deps) *cobra.Command {
 
 type commandContext struct {
 	deps Deps
+	// browserResultObserver, when set, receives each successful browser
+	// command's structured result; `ao browser batch` uses it to judge steps.
+	browserResultObserver func(action string, result map[string]any)
 }
 
 func shouldEmitCLIInvocation(cmd *cobra.Command) bool {

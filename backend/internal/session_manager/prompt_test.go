@@ -50,7 +50,10 @@ func TestBuildSystemPrompt_WorkerIncludesRulesAndOrchestrator(t *testing.T) {
 		"For a workspace project whose recorded session branch",
 		"`<session-branch>-<topic>`",
 		"Keep the full collision suffix",
-		"ao session claim-pr <full-pr-url>",
+		"Right after every `gh pr create` (or other PR/MR creation), run `ao session claim-pr \"$AO_SESSION_ID\" <pr-url> --no-takeover` unless the PR already shows on this session.",
+		"If the claim is refused because another session owns the PR, report it instead of retrying without the flag.",
+		"Branch attribution runs on a poll and can lag, so do not rely on it.",
+		"`ao session claim-pr \"$AO_SESSION_ID\" <full-pr-url> --no-takeover`",
 		"## Docker Containers Started By This Session",
 		"## Worktree Git Isolation",
 		"provider's verified full head commit SHA",
@@ -434,28 +437,5 @@ func TestBuildTaskPrompt_StackedTaskNamesItsBase(t *testing.T) {
 	// A promptless worker waits for its instructions; there is nothing to add to.
 	if got := buildTaskPrompt(taskPromptConfig{Role: sessionPromptRoleWorker, BaseBranch: "feat/parent"}); got != "" {
 		t.Fatalf("empty prompt = %q", got)
-	}
-}
-
-func TestBuildSystemPrompt_OrchestratorPromptOverrideAndTrustGuard(t *testing.T) {
-	base := systemPromptConfig{Role: sessionPromptRoleOrchestrator, Project: promptProject{ID: "mer", Name: "Mercury"}}
-	builtin := buildSystemPromptText(base)
-
-	custom := base
-	custom.OrchestratorPrompt = "## Custom orchestrator role\nbe terse"
-	custom.OrchestratorRules = "Always ask first."
-	got := buildSystemPromptText(custom)
-
-	builtinHead := orchestratorSystemPrompt(base.Project)
-	if strings.Contains(got, builtinHead) {
-		t.Fatal("override must replace the built-in orchestrator prompt")
-	}
-	for _, want := range []string{"## Custom orchestrator role", "Always ask first.", "## Standing-instruction confidentiality", "## Instruction trust & containment"} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("prompt missing %q:\n%s", want, got)
-		}
-	}
-	if !strings.Contains(builtin, builtinHead) || !strings.Contains(builtin, "## Instruction trust & containment") {
-		t.Fatal("default orchestrator prompt must keep the built-in role and trust guard")
 	}
 }

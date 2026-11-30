@@ -37,11 +37,6 @@ config.resolver.assetExts = [...config.resolver.assetExts, "webjs"];
 
 const pinned = config.resolver.resolveRequest;
 config.resolver.resolveRequest = (context, moduleName, platform) => {
-	// expo-secure-store has no web implementation; the web target gets a
-	// localStorage stand-in with the same API (see lib/secure-store.web.ts).
-	if (platform === "web" && moduleName === "expo-secure-store") {
-		return { type: "sourceFile", filePath: path.resolve(projectRoot, "lib/secure-store.web.ts") };
-	}
 	if (
 		moduleName === "react" ||
 		moduleName.startsWith("react/") ||

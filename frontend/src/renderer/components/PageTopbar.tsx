@@ -4,7 +4,8 @@ import { isLinuxPlatform, isMacPlatform } from "../lib/platform";
 import { useTelemetrySurface } from "../lib/ui-usage-telemetry";
 import { cn } from "../lib/utils";
 import { NotificationCenter } from "./NotificationCenter";
-import { SidebarTrigger, useSidebarMaybe } from "./ui/sidebar";
+import { useSidebarChromeClearanceRef } from "../hooks/useSidebarChromeGeometry";
+import { newDesktopUiEnabled } from "../lib/new-desktop-ui";
 import { sidebarOccupiesLayout, useUiStore } from "../stores/ui-store";
 
 /**
@@ -81,22 +82,9 @@ function usePageTopbarPaddingLeft() {
 		: "var(--space-4_5)";
 }
 
-// Phone widths: the sidebar is an offcanvas drawer and the desktop toggles
-// (sidebar rail, titlebar nav) are out of reach, so the topbar carries the opener.
-function MobileSidebarTrigger() {
-	const sidebar = useSidebarMaybe();
-	if (!sidebar?.isMobile) return null;
-	return <SidebarTrigger className="ml-2 size-10 shrink-0 [&_svg]:size-5" style={noDragStyle} />;
-}
-
-function PageTopbarFrame({ className, children, ...props }: ComponentProps<"header">) {
+function PageTopbarFrame({ className, ...props }: ComponentProps<"header">) {
 	useTelemetrySurface("topbar");
-	return (
-		<header className={cn("flex h-toolbar w-full shrink-0 items-center", className)} data-telemetry-surface="topbar" style={dragStyle} {...props}>
-			<MobileSidebarTrigger />
-			{children}
-		</header>
-	);
+	return <header className={cn("flex h-toolbar w-full shrink-0 items-center", className)} data-telemetry-surface="topbar" style={dragStyle} {...props} />;
 }
 
 export const topbarTitleClass = "text-brand font-semibold tracking-tight leading-none text-foreground whitespace-nowrap";
@@ -113,8 +101,13 @@ export function PageTopbar({
 	actions?: ReactNode;
 }) {
 	const paddingLeft = usePageTopbarPaddingLeft();
+	// Interface v2 on macOS: the sidebar's live width, so the title's clearance
+	// (styles.css) follows the sidebar's animation instead of switching at once.
+	const newDesktopUi = useUiStore(newDesktopUiEnabled);
+	const clearanceRef = useSidebarChromeClearanceRef<HTMLElement>(isMacPlatform() && newDesktopUi);
 	return (
 		<PageTopbarFrame
+			ref={clearanceRef}
 			className={cn("workspace-topbar-container center-panel-titlebar relative z-chrome gap-3 border-b border-border-strong pr-(--gap-topbar-control)", className)}
 			style={{ ...dragStyle, paddingLeft: isMacPlatform() ? undefined : paddingLeft }}
 			{...props}

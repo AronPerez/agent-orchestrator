@@ -347,27 +347,10 @@ func authenticatedLANBearer(r *http.Request) bool {
 	return authenticated
 }
 
-// isCORSPreflight reports whether r is a CORS preflight: OPTIONS with both
-// Origin and Access-Control-Request-Method. corsMiddleware (router.go) answers
-// exactly this shape itself, 204 or 403, so it never reaches a route handler.
-func isCORSPreflight(r *http.Request) bool {
-	return r.Method == http.MethodOptions &&
-		r.Header.Get("Origin") != "" &&
-		r.Header.Get("Access-Control-Request-Method") != ""
-}
-
 func authMiddleware(state *authState, lock *lockout, connected *mobileConnectReporter) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if isIdentityProbe(r) {
-				next.ServeHTTP(w, r)
-				return
-			}
-			// Browsers strip credentials from a CORS preflight, so rejecting it
-			// 401s every cross-origin browser client (the Expo web build on the
-			// LAN) and counts toward the lockout. Pass it to corsMiddleware;
-			// requiring both preflight headers keeps this from being a bypass.
-			if isCORSPreflight(r) {
 				next.ServeHTTP(w, r)
 				return
 			}

@@ -4,8 +4,6 @@ import { describe, expect, it, vi } from "vitest";
 import { INSPECTOR_SPRING_MS, SessionInspectorRail, inspectorSizing } from "./SessionInspectorRail";
 
 vi.mock("motion/react", () => ({ useReducedMotion: () => false }));
-const mobile = vi.hoisted(() => ({ value: false }));
-vi.mock("../hooks/use-mobile", () => ({ useIsMobile: () => mobile.value }));
 
 describe("SessionInspectorRail session navigation", () => {
 	const splitRef = createRef<HTMLDivElement>();
@@ -105,29 +103,6 @@ describe("SessionInspectorRail session navigation", () => {
 			expect(screen.getByTestId("panel-inspector")).toHaveAttribute("data-motion", "instant");
 		} finally {
 			vi.useRealTimers();
-		}
-	});
-});
-
-describe("SessionInspectorRail on phone widths", () => {
-	it("renders the inspector in a bottom Sheet whose Close button dismisses it", () => {
-		mobile.value = true;
-		try {
-			const onClose = vi.fn();
-			render(<SessionInspectorRail
-				sessionKey="s"
-				isOpen
-				onClose={onClose}
-				settledClosed={false}
-				sizing={inspectorSizing("summary")}
-				splitRef={createRef<HTMLDivElement>()}
-			>inspector body</SessionInspectorRail>);
-			expect(screen.queryByTestId("panel-inspector")).not.toBeInTheDocument();
-			expect(screen.getByRole("dialog")).toHaveTextContent("inspector body");
-			fireEvent.click(screen.getByRole("button", { name: /close/i }));
-			expect(onClose).toHaveBeenCalledTimes(1);
-		} finally {
-			mobile.value = false;
 		}
 	});
 });

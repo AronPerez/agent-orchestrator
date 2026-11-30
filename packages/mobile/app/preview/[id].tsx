@@ -200,12 +200,7 @@ function SessionPreviewContent() {
 	return <View style={[styles.screen, { paddingTop: glassInset }]}>
 		{headerItems}
 		{refreshingResponsive ? <View style={styles.center}><EmptyState busy title="Loading mobile preview…" /></View> : !showingApp ? <BrowserLivePane sessionID={sessionID} onDisabled={onBrowserDisabled} onTitle={setBrowserTitle} headerItem={modeMenu} /> : appWaits ? <View style={styles.center}>{machine === "rejected" ? <MachineRejectedState /> : <EmptyState busy title="Connecting to this machine…" />}</View> : <View style={styles.appPane}>
-			{Platform.OS === "web" ? (
-				// react-native-webview has no web implementation; a browser frames
-				// the page itself. ponytail: an iframe cannot send the auth headers,
-				// so only previews the daemon serves without them load here.
-				<iframe title="App preview" src={preview.url} style={{ flex: 1, width: "100%", height: "100%", border: "none", backgroundColor: t.bgBase }} />
-			) : <WebView
+			<WebView
 				ref={web}
 				source={appSource ?? { uri: preview.url }}
 				style={styles.web}
@@ -227,7 +222,7 @@ function SessionPreviewContent() {
 				onNavigationStateChange={onWebNavigation}
 				onHttpError={(event) => setPreviewError(previewHttpErrorCopy(event.nativeEvent.statusCode))}
 				onError={(event) => setPreviewError(event.nativeEvent.description || "Couldn't load this preview.")}
-			/>}
+			/>
 			<LoadingBar loading={webProgress < 1} progress={webProgress} accessibilityLabel="Loading app preview" />
 			{previewError ? <View accessibilityRole="alert" style={[styles.webError, { bottom: insets.bottom + space.lg }]}>
 				<AppSymbol name="warning" size={iconSize.md} color={t.red} />

@@ -52,11 +52,6 @@ type ProjectConfig struct {
 	// are appended to OrchestratorRules for orchestrator sessions.
 	OrchestratorRulesFile string `json:"orchestratorRulesFile,omitempty"`
 
-	// OrchestratorPrompt, when set, replaces the built-in orchestrator standing
-	// instructions for this project's orchestrator sessions (OrchestratorRules
-	// and the confidentiality guard still apply). Empty = built-in default.
-	OrchestratorPrompt string `json:"orchestratorPrompt,omitempty"`
-
 	// AgentConfig is the default agent config for the project.
 	AgentConfig AgentConfig `json:"agentConfig,omitempty"`
 	// Worker and Orchestrator are role-specific harness/agent-config overrides.
@@ -91,6 +86,17 @@ type ProjectConfig struct {
 	// have PR-merge auto-termination enabled by default. Nil falls back to the
 	// user/global default. Users can still override the per-session toggle after spawn.
 	TerminateOnPRMerge *bool `json:"terminateOnPrMerge,omitempty"`
+
+	// AutoInjectCI controls whether new sessions spawned for this project start
+	// with failing CI checks and merge conflicts sent to their agent to fix.
+	// Nil keeps the default (on). Users can still change the per-session toggle
+	// after spawn.
+	AutoInjectCI *bool `json:"autoInjectCI,omitempty"`
+
+	// AutoInjectReview controls whether new sessions spawned for this project
+	// start with PR review comments sent to their agent to fix. Nil keeps the
+	// default (on). Users can still change the per-session toggle after spawn.
+	AutoInjectReview *bool `json:"autoInjectReview,omitempty"`
 
 	// WorkersRequestReview changes what worker sessions are told about AO's
 	// native reviewer. When set, a worker requests an AO review of its own PR
@@ -306,15 +312,8 @@ func (c ProjectConfig) Validate() error {
 	if err := c.TrackerIntake.Validate(); err != nil {
 		return err
 	}
-	if n := len(c.OrchestratorPrompt); n > maxOrchestratorPromptBytes {
-		return fmt.Errorf("orchestratorPrompt: %d bytes exceeds max %d", n, maxOrchestratorPromptBytes)
-	}
 	return nil
 }
-
-// maxOrchestratorPromptBytes bounds the per-project orchestrator prompt so it
-// stays well within process-arg limits when injected into an agent launch.
-const maxOrchestratorPromptBytes = 64 * 1024
 
 func validEnvName(name string) bool {
 	if name == "" {

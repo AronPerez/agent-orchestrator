@@ -207,7 +207,7 @@ function easProjectId(): string | undefined {
  * permission is not granted and `ask` is false.
  */
 export async function expoPushToken({ ask }: { ask: boolean }): Promise<string | null> {
-	if (Platform.OS === "web" || !Device.isDevice) return null;
+	if (!Device.isDevice) return null;
 	await ensureAndroidChannel();
 	const current = await Notifications.getPermissionsAsync();
 	let status = current.status;
@@ -250,10 +250,8 @@ async function registerForPushNow(
 	if (cfg.hostId && !(await findHost(cfg.hostId))) return { ok: false, reason: "not-configured" };
 	await migrateRegistration();
 
-	// Remote push tokens are only issued on physical devices, and never on the
-	// web target: expo-notifications' token/permission APIs are native-only
-	// (Device.isDevice can be true in a browser, so guard the platform too).
-	if (Platform.OS === "web" || !Device.isDevice) return { ok: false, reason: "unsupported" };
+	// Remote push tokens are only issued on physical devices.
+	if (!Device.isDevice) return { ok: false, reason: "unsupported" };
 
 	// Ensure the Android channel exists BEFORE the permission prompt and before
 	// any notification could arrive, so a notification is never mis-filed onto an
@@ -336,9 +334,6 @@ export function registerForPush(
 
 // Reads the live permission + registration state without prompting.
 export async function getPushStatus(cfg: ServerConfig | null): Promise<PushStatus> {
-	// The web target has no push: getPermissionsAsync is native-only, so report
-	// unsupported (Settings then shows "Not available") instead of throwing.
-	if (Platform.OS === "web") return { supported: false, granted: false, canAskAgain: false, registered: false };
 	const perm = await Notifications.getPermissionsAsync();
 	const reg = cfg ? await orderedMutation(() => loadRegistration(cfg)) : null;
 	return {

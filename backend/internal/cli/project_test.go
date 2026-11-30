@@ -5,8 +5,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -756,21 +754,5 @@ func TestProjectRemove_YesSkipsConfirmationAndSupportsBackendRemoveEnvelope(t *t
 	}
 	if strings.Contains(out, "Type the project id") || !strings.Contains(out, "removed project demo") {
 		t.Fatalf("--yes output should skip prompt and print removal:\n%s", out)
-	}
-}
-
-func TestReadOrchestratorPrompt(t *testing.T) {
-	if got, err := readOrchestratorPrompt(strings.NewReader("from stdin"), "-"); err != nil || got != "from stdin" {
-		t.Fatalf("stdin: got %q err %v", got, err)
-	}
-	p := filepath.Join(t.TempDir(), "prompt.md")
-	if err := os.WriteFile(p, []byte("from file"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := readOrchestratorPrompt(strings.NewReader(""), p); err != nil || got != "from file" {
-		t.Fatalf("file: got %q err %v", got, err)
-	}
-	if _, err := readOrchestratorPrompt(strings.NewReader(""), p+".missing"); err == nil {
-		t.Fatal("missing file should error")
 	}
 }

@@ -6,9 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/url"
-	"os"
 	"slices"
 	"sort"
 	"strings"
@@ -132,13 +130,15 @@ type projectConfig struct {
 	AgentRulesFile        string               `json:"agentRulesFile,omitempty"`
 	OrchestratorRules     string               `json:"orchestratorRules,omitempty"`
 	OrchestratorRulesFile string               `json:"orchestratorRulesFile,omitempty"`
-	OrchestratorPrompt    string               `json:"orchestratorPrompt,omitempty"`
 	AgentConfig           agentConfig          `json:"agentConfig,omitempty"`
 	Worker                roleOverride         `json:"worker,omitempty"`
 	Orchestrator          roleOverride         `json:"orchestrator,omitempty"`
 	TrackerIntake         trackerIntakeConfig  `json:"trackerIntake,omitempty"`
 	AutoReview            bool                 `json:"autoReview,omitempty"`
 	TerminateOnPRMerge    *bool                `json:"terminateOnPrMerge,omitempty"`
+	// The auto-fix defaults for new sessions round-trip so a CLI edit keeps them.
+	AutoInjectCI     *bool `json:"autoInjectCI,omitempty"`
+	AutoInjectReview *bool `json:"autoInjectReview,omitempty"`
 	// WorkersRequestReview must round-trip through set-config so a CLI edit
 	// of another field never silently turns it off.
 	WorkersRequestReview bool             `json:"workersRequestReview,omitempty"`
@@ -154,30 +154,28 @@ type setConfigRequest struct {
 }
 
 type projectSetConfigOptions struct {
-	canonicalRepoURL       string
-	defaultBranch          string
-	sessionPrefix          string
-	model                  string
-	permission             string
-	workerAgent            string
-	orchestratorAgent      string
-	agentRules             string
-	agentRulesFile         string
-	orchestratorRules      string
-	orchestratorRulesFile  string
-	orchestratorPromptFile string
-	orchestratorPrompt     string // resolved contents of orchestratorPromptFile
-	env                    []string
-	symlink                []string
-	postCreate             []string
-	preRemove              []string
-	trackerIntake          bool
-	trackerRepo            string
-	trackerAssignee        string
-	reviewers              []string
-	configJSON             string
-	clear                  bool
-	json                   bool
+	canonicalRepoURL      string
+	defaultBranch         string
+	sessionPrefix         string
+	model                 string
+	permission            string
+	workerAgent           string
+	orchestratorAgent     string
+	agentRules            string
+	agentRulesFile        string
+	orchestratorRules     string
+	orchestratorRulesFile string
+	env                   []string
+	symlink               []string
+	postCreate            []string
+	preRemove             []string
+	trackerIntake         bool
+	trackerRepo           string
+	trackerAssignee       string
+	reviewers             []string
+	configJSON            string
+	clear                 bool
+	json                  bool
 }
 
 type projectListResult struct {
@@ -352,13 +350,6 @@ func newProjectSetConfigCommand(ctx *commandContext) *cobra.Command {
 			current := func() (projectConfig, error) {
 				return ctx.currentProjectConfig(cmd.Context(), id)
 			}
-			if cmd.Flags().Changed("orchestrator-prompt-file") {
-				prompt, err := readOrchestratorPrompt(cmd.InOrStdin(), opts.orchestratorPromptFile)
-				if err != nil {
-					return err
-				}
-				opts.orchestratorPrompt = prompt
-			}
 			config, err := buildProjectConfig(opts, cmd.Flags().Changed, current)
 			if err != nil {
 				return err
@@ -387,7 +378,6 @@ func newProjectSetConfigCommand(ctx *commandContext) *cobra.Command {
 	f.StringVar(&opts.agentRulesFile, "agent-rules-file", "", "Repo-relative file containing worker standing instructions")
 	f.StringVar(&opts.orchestratorRules, "orchestrator-rules", "", "Project-specific standing instructions for orchestrator sessions")
 	f.StringVar(&opts.orchestratorRulesFile, "orchestrator-rules-file", "", "Repo-relative file containing orchestrator standing instructions")
-	f.StringVar(&opts.orchestratorPromptFile, "orchestrator-prompt-file", "", "File (or - for stdin) whose contents replace the built-in orchestrator system prompt; an empty file restores the default")
 	f.StringArrayVar(&opts.env, "env", nil, "Env var KEY=VALUE forwarded into sessions (repeatable)")
 	f.StringArrayVar(&opts.symlink, "symlink", nil, "Repo-relative path to symlink into workspaces (repeatable)")
 	f.StringArrayVar(&opts.postCreate, "post-create", nil, "Command to run after workspace creation (repeatable)")
@@ -406,7 +396,7 @@ func newProjectSetConfigCommand(ctx *commandContext) *cobra.Command {
 var projectConfigFlags = []string{
 	"canonical-repo-url", "default-branch", "session-prefix", "model", "permission",
 	"worker-agent", "orchestrator-agent", "agent-rules", "agent-rules-file",
-	"orchestrator-rules", "orchestrator-rules-file", "orchestrator-prompt-file", "env", "symlink", "post-create",
+	"orchestrator-rules", "orchestrator-rules-file", "env", "symlink", "post-create",
 	"pre-remove", "tracker-intake", "tracker-repo", "tracker-assignee", "reviewer",
 }
 
@@ -454,7 +444,6 @@ func buildProjectConfig(opts projectSetConfigOptions, changed func(name string) 
 	setIfChanged("agent-rules-file", &cfg.AgentRulesFile, opts.agentRulesFile)
 	setIfChanged("orchestrator-rules", &cfg.OrchestratorRules, opts.orchestratorRules)
 	setIfChanged("orchestrator-rules-file", &cfg.OrchestratorRulesFile, opts.orchestratorRulesFile)
-	setIfChanged("orchestrator-prompt-file", &cfg.OrchestratorPrompt, opts.orchestratorPrompt)
 	setIfChanged("tracker-repo", &cfg.TrackerIntake.Repo, opts.trackerRepo)
 	setIfChanged("tracker-assignee", &cfg.TrackerIntake.Assignee, opts.trackerAssignee)
 	if changed("tracker-intake") {
@@ -476,23 +465,6 @@ func buildProjectConfig(opts projectSetConfigOptions, changed func(name string) 
 		cfg.Reviewers = reviewersForFlags(opts.reviewers)
 	}
 	return cfg, nil
-}
-
-// readOrchestratorPrompt resolves --orchestrator-prompt-file: "-" reads in,
-// anything else names a file.
-func readOrchestratorPrompt(in io.Reader, path string) (string, error) {
-	path = strings.TrimSpace(path)
-	var raw []byte
-	var err error
-	if path == "-" {
-		raw, err = io.ReadAll(in)
-	} else {
-		raw, err = os.ReadFile(path)
-	}
-	if err != nil {
-		return "", usageError{fmt.Errorf("read orchestrator prompt: %w", err)}
-	}
-	return string(raw), nil
 }
 
 // currentProjectConfig reads the project's saved config so set-config flags can

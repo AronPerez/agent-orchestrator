@@ -9,6 +9,7 @@ import { isConfigured } from "../config";
 import { terminalTheme, type Theme } from "../theme";
 import { haptics } from "../haptics";
 import { resetHeaderRightForSwap } from "../headerRightSwap";
+import { useSessionDevice } from "../useSessionDevice";
 import type { MuxStatus } from "../mux";
 import { filesRoute } from "../files/navigation";
 import { glassHeaderControl } from "../native-header-items";
@@ -58,13 +59,8 @@ import { isTerminalGoneError, TERMINAL_STATUS_LABEL, terminalErrorCopy, terminal
 import { useTerminalMux } from "./useTerminalMux";
 import { InterfaceSwitchCard } from "./InterfaceSwitchCard";
 import { createPaintDetector, TERMINAL_PAINT_WAIT_MS } from "./terminalPaint";
-import { WebTerminal, type WebTerminalHandle } from "../WebTerminal";
-
-// The web target cannot run the xterm WebView (react-native-webview has no web
-// implementation), so it renders the DOM terminal in lib/WebTerminal.web.tsx.
-// Platform.OS is fixed for the app's lifetime, so branching on it is safe.
-const isWeb = Platform.OS === "web";
 import { useInterfaceHandoff } from "./useInterfaceHandoff";
+import { useSessionContentShown } from "../telemetry/useSessionSurface";
 
 const FONT_SIZE = 12;
 
@@ -126,8 +122,6 @@ export default function TerminalScreen({ session: resolved }: { session?: RouteS
 	const leave = useCallback(() => backOr(router), [router]);
 
 	const xtermRef = useRef<XtermWebViewHandle | null>(null);
-	// Web only: the DOM xterm, fed by the same mux writer as the WebView.
-	const webTermRef = useRef<WebTerminalHandle | null>(null);
 	// The authoritative grid the daemon told us the shared PTY is actually using
 	// (driven by the largest/primary client — e.g. a co-viewing desktop). We render
 	// THIS grid, not the phone's own fit, so the display matches the PTY and a
@@ -194,14 +188,16 @@ export default function TerminalScreen({ session: resolved }: { session?: RouteS
 		config: activeConfig,
 		terminalHandleId,
 		projectId,
-		xtermRef: isWeb ? webTermRef : xtermRef,
+		xtermRef,
 		events: {
 			onStatus: setStatus,
 			onExited: (code) => {
 				if (!switchingRef.current) showNotice(terminalExitedCopy(code), code === 0 ? "info" : "error");
 				setNotFound(true);
 			},
-			onOutput: (bytes) => {
+			// Only output that reached a ready xterm: a chunk held while the
+			// WebView is replaced is not on screen yet.
+			onDrawn: (bytes) => {
 				if (paintedRef.current || !detectPaintRef.current(bytes)) return;
 				paintedRef.current = true;
 				setPainted(true);
@@ -280,6 +276,8 @@ export default function TerminalScreen({ session: resolved }: { session?: RouteS
 	const dead = notFound || (!shellOnly && known ? isRuntimeGone(known) : false);
 	// Polled so the globe can advertise the optional App preview tab.
 	const hasPreview = useSessionPreview(activeConfig, id, !shellOnly);
+	// Only an agent session can hold a simulator or emulator for the menu to open.
+	const deviceName = useSessionDevice(shellOnly ? null : activeConfig, id)?.device.name;
 	// The terminal's artifacts, in its "⋯" once the agent has written something.
 	const artifactCount = !shellOnly && known && "artifacts" in known ? deliverableArtifacts(known.artifacts ?? []).length : 0;
 	const openArtifacts = useCallback(() => {
@@ -390,6 +388,9 @@ export default function TerminalScreen({ session: resolved }: { session?: RouteS
 		restartPaintWait();
 	}, [restartPaintWait, terminalHandleId]);
 	const startLoaderShown = !painted && !paintWaitOver && !dead && !viewGone && !switchCardShown && status !== "error";
+	// Opening the session is timed until its first output is drawn and nothing
+	// covers it: not the terminated or dead-view overlays, nor the switch card.
+	useSessionContentShown(painted && !dead && !viewGone && !switchCardShown);
 
 	useLayoutEffect(() => {
 		xtermReadyRef.current = false;
@@ -453,35 +454,6 @@ export default function TerminalScreen({ session: resolved }: { session?: RouteS
 		},
 		[terminalHandleId, projectId],
 	);
-
-	// Web: the DOM terminal is ready. Its listeners outlive renders, so they read
-	// the latest handlers through a ref. Grid changes are debounced: a window drag
-	// emits a burst of resizes and the PTY needs only the settled one. The fit
-	// sizes the PTY here; there is no WebView crop to apply the daemon's grid to.
-	const webHandlersRef = useRef({ onData, applyDims });
-	useLayoutEffect(() => {
-		webHandlersRef.current = { onData, applyDims };
-	});
-	const webResizeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-	useEffect(() => () => {
-		if (webResizeTimer.current) clearTimeout(webResizeTimer.current);
-	}, []);
-	const onWebReady = useCallback((handle: WebTerminalHandle) => {
-		webTermRef.current = handle;
-		handle.onUserInput((data) => webHandlersRef.current.onData(data));
-		handle.onResize(({ cols, rows }) => {
-			if (webResizeTimer.current) clearTimeout(webResizeTimer.current);
-			webResizeTimer.current = setTimeout(() => {
-				webResizeTimer.current = null;
-				webHandlersRef.current.applyDims(cols, rows);
-			}, 100);
-		});
-		webHandlersRef.current.applyDims(handle.cols, handle.rows);
-		// As onInitialized: drain early output and attach. With no socket yet,
-		// the mux opens the terminal itself once it connects.
-		markXtermReady();
-		openTerminal();
-	}, [markXtermReady, openTerminal]);
 
 	const sendKey = useCallback(
 		(seq: string) => {
@@ -706,6 +678,9 @@ export default function TerminalScreen({ session: resolved }: { session?: RouteS
 		interfaceFailureRecovery.confirm((policy) => void startInterfaceSwitch(policy));
 	}, [interfaceFailureRecovery, startInterfaceSwitch]);
 
+	const openDevice = useCallback(() => {
+		router.push({ pathname: "/device/[id]", params: { id: sessionId, hostId: params.hostId } });
+	}, [params.hostId, router, sessionId]);
 	const openFiles = useCallback(() => {
 		router.push(filesRoute(sessionId, params.hostId, params.title));
 	}, [params.hostId, params.title, router, sessionId]);
@@ -804,6 +779,7 @@ export default function TerminalScreen({ session: resolved }: { session?: RouteS
 	const menuActions: Record<TerminalMenuAction, () => void> = {
 		switch_chat: () => void requestInterfaceSwitch(),
 		preview: toggleBrowser,
+		device: openDevice,
 		files: openFiles,
 		artifacts: openArtifacts,
 		zoom_out: () => zoom(-1),
@@ -824,6 +800,7 @@ export default function TerminalScreen({ session: resolved }: { session?: RouteS
 		checkingChat: rechecking,
 		switchingToChat: interfaceSwitch.starting || switchCardShown,
 		previewReady: hasPreview,
+		deviceName,
 		artifactCount,
 		// Zoom only the mobile viewport; the shared PTY grid stays unchanged.
 		// Pinch and double-tap zoom too.
@@ -831,7 +808,7 @@ export default function TerminalScreen({ session: resolved }: { session?: RouteS
 		// A dead session's way back is Restore, in the overlay; a dead shell can
 		// still be closed.
 		close: reviewerPane ? "reviewer" : shellOnly ? "shell" : dead ? undefined : "archive",
-	}), [artifactCount, dead, hasPreview, interfaceSwitch.starting, interfaceSwitch.status?.supported, rechecking, reviewerPane, shellOnly, switchCardShown, unpaired]);
+	}), [artifactCount, dead, deviceName, hasPreview, interfaceSwitch.starting, interfaceSwitch.status?.supported, rechecking, reviewerPane, shellOnly, switchCardShown, unpaired]);
 	// The bar holds only "⋯", as Chat's does: switch, preview and files buttons
 	// beside it cut the iOS title to about nine characters. Chat opens its
 	// actions as a sheet; the terminal keeps the platform's menu.
@@ -954,30 +931,19 @@ export default function TerminalScreen({ session: resolved }: { session?: RouteS
 			) : null}
 
 			<View style={styles.termWrap}>
-				{isWeb ? (
-					<WebTerminal
-						// Same key as the WebView: a theme change resets xtermReadyRef,
-						// so the terminal must remount to report ready again.
-						key={`term-${style}-${scheme}`}
-						ariaLabel={`Terminal for ${sessionId}`}
-						onReady={onWebReady}
-						onError={(e) => showNotice(`Terminal failed: ${e instanceof Error ? e.message : String(e)}`)}
-					/>
-				) : (
-					<XtermJsWebView
-						// Remount only on theme changes: xterm applies its palette at
-						// construction, so already-painted rows otherwise keep old colours.
-						key={`term-${style}-${scheme}`}
-						ref={xtermRef}
-						autoFit={false}
-						xtermOptions={xtermOptions}
-						webViewOptions={webViewOptions}
-						logger={logger}
-						onInitialized={onInitialized}
-						onData={onData}
-						style={{ flex: 1, backgroundColor: t.bgBase }}
-					/>
-				)}
+				<XtermJsWebView
+					// Remount only on theme changes: xterm applies its palette at
+					// construction, so already-painted rows otherwise keep old colours.
+					key={`term-${style}-${scheme}`}
+					ref={xtermRef}
+					autoFit={false}
+					xtermOptions={xtermOptions}
+					webViewOptions={webViewOptions}
+					logger={logger}
+					onInitialized={onInitialized}
+					onData={onData}
+					style={{ flex: 1, backgroundColor: t.bgBase }}
+				/>
 				{/* The connection says something only while it is not live. It floats
 				    over the grid rather than taking a row, so the grid keeps its
 				    rows when the link comes and goes. */}

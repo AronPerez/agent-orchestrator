@@ -1,8 +1,8 @@
 # Agent Orchestrator — Mobile
 
-Expo (expo-router) mobile supervisor for Agent Orchestrator. Three native tabs — Workers,
-Projects, Pull Requests — with Settings and Notifications in their headers, plus a
-Chat-first spawn flow, a native conversation surface, the existing live terminal, and a
+Expo (expo-router) mobile supervisor for Agent Orchestrator. Two native tabs, Workers and
+Projects, with Pull Requests, Settings, and Notifications in their headers and a **New task**
+button in the tab bar, plus a Chat-first spawn flow, a native conversation surface, the existing live terminal, and a
 preview browser. Chat sessions expose durable history,
 streaming activity, approvals, provider controls, attachments, voice input, and a plain
 worktree-shell escape hatch. It is a **thin client**: it talks to the Orchestrator daemon running on your
@@ -112,8 +112,6 @@ This package is **not** part of an npm workspace — install from inside it:
 ```bash
 cd packages/mobile
 npm install       # .npmrc sets legacy-peer-deps; postinstall runs patch-package
-npm start          # then press i (iOS), a (Android), w (web), or scan the QR in Expo Go
-npm run web        # real terminal in a desktop browser (http://localhost:8081)
 ```
 
 Two rules worth knowing before you fight an install:
@@ -122,22 +120,6 @@ Two rules worth knowing before you fight an install:
   and the app crashes on launch. Plain `npm install` in this directory is correct.
 - `metro.config.js` pins `react` and `react-native` to this package's copies. Don't remove
   that — two React instances kill the app at startup with _"main has not been registered"_.
-
-## Web
-
-`npm run web` serves the same app to a desktop browser via react-native-web.
-The session screen renders a real xterm.js terminal (`lib/WebTerminal.web.tsx`,
-a port of the desktop renderer's terminal) against the daemon's `/mux` socket -
-keyboard, paste, copy-on-select, wheel scroll (SGR reports into the pane)
-and Restore all work. The header menu's zoom is native-only.
-
-- **Browser on the same machine as the daemon:** set Host `localhost`, API
-  Port `3001` in Settings. Zero daemon config - the CORS guard allows
-  loopback origins.
-- **Browser on a different machine:** the daemon 403s non-loopback browser
-  Origins. Either run the Origin-rewriting bridge (`scripts/README.md`) and
-  point Settings at `<machine>:3011`, or start the daemon with
-  `AO_ALLOWED_ORIGINS=http://<web-host>:8081`.
 
 ## Step 1 — Turn on Connect Mobile on the desktop
 
@@ -150,7 +132,7 @@ Nothing on the phone works until the desktop opens the LAN bridge. Do this first
 cd frontend && npm run dev      # Electron supervisor + daemon
 ```
 
-**2. Open the pairing modal:** in the desktop app, **Settings → Connect Mobile**.
+**2. Open the pairing page:** in the desktop app, **Settings → Mobile**.
 
 **3. Choose **Generate**.** The bridge binds immediately and the panel reveals the pairing
 details:
@@ -159,10 +141,10 @@ details:
   and `secure`, plus the bearer `token` in the link fragment. The QR or copied link is a
   secret;
 - the current address and port, for example `192.168.1.84:3011`;
-- the 8-character **connection password** (copyable);
-- **Regenerate password**, which rotates the secret and invalidates every old token.
+- a one-time **pairing code** for one device, and the **connection password** (both copyable);
+- **Revoke all devices**, which rotates the secret and invalidates every old token.
 
-Leave the modal open — you scan that QR in step 3. Toggling **off** tears the bridge down,
+Leave the page open — you scan that QR in step 3. Toggling **off** tears the bridge down,
 so the phone goes offline until you turn it back on.
 
 **Headless (daemon only, no Electron UI)?** Start the daemon and drive the same routes over
@@ -382,10 +364,12 @@ publishing-machine fingerprints matching, the Settings check-and-restart path, c
 applying on the second launch, and rollback to embedded over populated storage without a
 crash.
 
-**The 15-minute resume path is covered by unit tests only.** `onForeground` is tested
-directly; the `AppState` wiring around it has never been exercised on a device. Note also
-that any foreground resets the timer, so testing it needs one uninterrupted background
-stretch.
+**The resume path.** Native checks only on a cold start, and Android keeps the process
+alive between uses far longer than iOS, so every return to the app also checks once the
+last check (native or ours) is 10 minutes old, however short the absence. An update the
+user put off with Not now is offered again at most once a day. `onForeground` and the
+`AppState` wiring in `UpdatesManager` are unit tested; the resume check was verified on
+the Android emulator against a local update server.
 
 ## Store updates
 
