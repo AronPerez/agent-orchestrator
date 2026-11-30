@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/apierr"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/envelope"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/requestscope"
@@ -59,5 +60,42 @@ func TestCoordinationSpawnErrorPreservesOriginalDiagnostic(t *testing.T) {
 				t.Fatalf("captured error = %v, want original %v", captured().Err, tc.err)
 			}
 		})
+	}
+}
+
+// A coordination-scoped peer sees that a session's turn failed and why in fixed
+// words, but not the provider's own error text, which may carry a private
+// diagnostic. The session read model itself keeps the text.
+func TestCoordinationSessionViewRedactsTurnFailureError(t *testing.T) {
+	const providerText = "upstream https://user:secret@proxy.internal/v1 refused the model"
+	sess := domain.Session{SessionRecord: domain.SessionRecord{ID: "ao-1", ProjectID: "p"}}
+	sess.LastTurnFailure = &domain.SessionTurnFailure{
+		TurnID: "turn-1", Summary: "The model is not available on this account",
+		Error: providerText, FailureCode: domain.ConversationFailureModelUnavailable,
+	}
+
+	owner := sessionView(httptest.NewRequest(http.MethodGet, "/api/v1/sessions/ao-1", nil), sess)
+	if owner.LastTurnFailure == nil || owner.LastTurnFailure.Error != providerText {
+		t.Fatalf("owner view = %+v, want the provider's text", owner.LastTurnFailure)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/sessions/ao-1", nil)
+	req = req.WithContext(requestscope.WithCredential(req.Context(), requestscope.Credential{
+		Kind: requestscope.CredentialDevice, Scopes: []string{mobilebridge.DeviceScopeAgentCoordination},
+	}))
+	peer := sessionView(req, sess)
+	if peer.LastTurnFailure == nil || peer.LastTurnFailure.Error != "" ||
+		peer.LastTurnFailure.Summary != sess.LastTurnFailure.Summary || peer.LastTurnFailure.FailureCode != domain.ConversationFailureModelUnavailable {
+		t.Fatalf("peer view = %+v, want the summary and code without the provider's text", peer.LastTurnFailure)
+	}
+	body, err := json.Marshal(peer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(body), "secret@") {
+		t.Fatalf("peer body leaks the provider's text: %s", body)
+	}
+	if sess.LastTurnFailure.Error != providerText {
+		t.Fatal("redacting the peer view changed the session read model")
 	}
 }

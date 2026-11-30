@@ -3485,6 +3485,13 @@ func sessionView(r *http.Request, s domain.Session) SessionView {
 	if isAgentCoordinationRequest(r.Context()) {
 		view.ProvisionError = ""
 		view.PreviewURL = ""
+		// A peer keeps the fixed summary, but not the provider's own text: it
+		// may carry a private diagnostic, and the peer cannot read the chat.
+		if s.LastTurnFailure != nil {
+			failure := *s.LastTurnFailure
+			failure.Error = ""
+			view.LastTurnFailure = &failure
+		}
 	}
 	return view
 }

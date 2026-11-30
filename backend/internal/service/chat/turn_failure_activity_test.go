@@ -34,11 +34,12 @@ func TestFailedPrimaryTurnWaitsForInputWithItsReason(t *testing.T) {
 			wantCode:    domain.ConversationFailureModelUnavailable,
 		},
 		{
-			name:        "Codex workspace out of credits",
-			err:         ports.NewChatProviderFailure("Your workspace is out of credits. Ask your workspace owner to refill in order to continue.", "", nil),
-			wantState:   domain.ActivityWaitingInput,
-			wantEvent:   domain.ChatTurnFailedEvent,
-			wantSummary: "The account is out of usage or credits",
+			// Usage-limit auto-resume refuses a session waiting on input, so a
+			// quota refusal stays idle; the session read reports the failure.
+			name:      "Codex workspace out of credits stays resumable",
+			err:       ports.NewChatProviderFailure("Your workspace is out of credits. Ask your workspace owner to refill in order to continue.", "", nil),
+			wantState: domain.ActivityIdle,
+			wantEvent: "chat.turn.completed",
 		},
 		{
 			name:        "other provider error",

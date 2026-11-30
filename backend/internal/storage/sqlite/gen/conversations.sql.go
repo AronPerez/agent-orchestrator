@@ -1672,6 +1672,8 @@ type ListLatestTurnOutcomesBySessionsRow struct {
 
 // Batch projection for session reads: whether the session's latest Chat turn
 // was interrupted by the person, and its latest settled turn when that failed.
+// The conversation is the one SelectConversationBySession picks. A cancelled
+// turn is a queued prompt the user withdrew, so it never counts as the latest.
 // A queued turn ends an interruption but not a failure, because a failed turn
 // holds the queue behind it. A review's turn is not the session's own work.
 func (q *Queries) ListLatestTurnOutcomesBySessions(ctx context.Context, jsonEach interface{}) ([]ListLatestTurnOutcomesBySessionsRow, error) {

@@ -4187,13 +4187,19 @@ func (c *Controller) afterProject(ctx context.Context, event ports.ChatEvent, pr
 }
 
 // turnFailureNeedsUser reports a failed turn that stops the session until
-// someone steps in: a refused model, an exhausted quota, a provider error. A
-// prompt the host's watchdog failed for silence is not one, because it releases
-// the queue and the next message gets its own turn. A usage-limit refusal is
-// one: auto-resume is the user's opt-in on the failed turn, so until they give
-// it nothing restarts the session.
+// someone steps in: a refused model, a provider error. A prompt the host's
+// watchdog failed for silence is not one, because it releases the queue and the
+// next message gets its own turn. Nor is a usage-limit refusal, as in upstream
+// #6078: usage-limit auto-resume refuses a session waiting on input, and the
+// session read still reports the failed turn through lastTurnFailure.
 func turnFailureNeedsUser(event ports.ChatEvent) bool {
-	return settledTurnState(event) == domain.TurnStateFailed && !errors.Is(event.Err, ports.ErrChatPromptStalled)
+	if settledTurnState(event) != domain.TurnStateFailed || errors.Is(event.Err, ports.ErrChatPromptStalled) {
+		return false
+	}
+	if !event.UsageLimitResetsAt.IsZero() {
+		return false
+	}
+	return event.Err == nil || domain.ParseConversationUsageLimit(event.Err.Error(), nil) == nil
 }
 
 // turnFailureCode is the failed turn's recovery code: the driver's own, else
@@ -4790,13 +4796,12 @@ func (c *Controller) applyActivity(ctx context.Context, signal ports.ActivitySig
 // reportTurnFailure moves the session to waiting_input for a failed primary
 // turn, with a fixed summary of why for the notification.
 func (c *Controller) reportTurnFailure(ctx context.Context, event ports.ChatEvent, now time.Time) {
-	usageLimited := !event.UsageLimitResetsAt.IsZero() ||
-		(event.Err != nil && domain.ParseConversationUsageLimit(event.Err.Error(), nil) != nil)
+	// turnFailureNeedsUser leaves usage limits out, so this is never one.
 	c.applyActivity(ctx, ports.ActivitySignal{
 		State:       domain.ActivityWaitingInput,
 		Timestamp:   now,
 		Event:       domain.ChatTurnFailedEvent,
-		TurnFailure: domain.TurnFailureSummary(turnFailureCode(event), usageLimited),
+		TurnFailure: domain.TurnFailureSummary(turnFailureCode(event), false),
 	})
 }
 
