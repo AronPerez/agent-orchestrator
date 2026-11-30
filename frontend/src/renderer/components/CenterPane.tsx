@@ -22,7 +22,8 @@ import { useTruncatedText } from "../hooks/useTruncatedText";
 import type { ShellTerminal } from "../hooks/useShellTerminals";
 import { clampTerminalFontSize, initialTerminalFontSize, terminalFontSizeStorageKey } from "../lib/terminal-font-size";
 import { createTerminalMux, muxUrlFromApiBase } from "../lib/terminal-mux";
-import { getAgentActivityView } from "../lib/session-presentation";
+import { getAgentActivityView, sessionTurnFailureReason } from "../lib/session-presentation";
+import { CircleAlert } from "@/components/app-icons";
 import { agentLabel } from "../lib/agent-options";
 import { isLinuxPlatform, isMacPlatform } from "../lib/platform";
 import { aoBridge } from "../lib/bridge";
@@ -721,7 +722,17 @@ export function SessionPaneTab({
 	const { ref, isTruncated } = useTruncatedText<HTMLButtonElement>(label);
 	const activityLabel = session ? getAgentActivityView(session.activity, t).label : undefined;
 	const providerLabel = provider ? agentLabel(provider) : undefined;
-	const tabIcon = provider ? <AgentAvatar className="size-icon-sm!" decorative provider={provider} /> : icon;
+	// A session stopped on a failed turn carries its sidebar row's red alert,
+	// and says why on hover (decision dec_8e40a179).
+	const turnFailureReason = session ? sessionTurnFailureReason(session, t) : undefined;
+	const turnFailureLabel = turnFailureReason ? `${t("session.turnFailed")} · ${turnFailureReason}` : undefined;
+	const avatar = provider ? <AgentAvatar className="size-icon-sm!" decorative provider={provider} /> : icon;
+	const tabIcon = turnFailureLabel ? (
+		<span className="inline-flex items-center gap-1">
+			{avatar}
+			<CircleAlert aria-hidden="true" className="size-3 text-destructive" data-session-turn-failed="" />
+		</span>
+	) : avatar;
 	// A session object supplies the tab presentation; refresh wiring explicitly
 	// opts the owning surface into rename so shared preview/cloud tabs cannot
 	// persist a title without updating their query cache. The project
@@ -760,7 +771,7 @@ export function SessionPaneTab({
 			buttonProps={{
 				"aria-current": isActive,
 				"aria-keyshortcuts": renameSession ? "F2" : undefined,
-				"aria-label": [label, providerLabel, activityLabel].filter(Boolean).join(" · "),
+				"aria-label": [label, providerLabel, turnFailureLabel ?? activityLabel].filter(Boolean).join(" · "),
 				"aria-selected": isActive,
 				onClick: (event) => {
 					if (event.detail > 1) return;
@@ -781,7 +792,7 @@ export function SessionPaneTab({
 					: undefined,
 				role: "tab",
 				tabIndex: isActive ? 0 : -1,
-				title: title ?? (isTruncated ? label : t("terminal.sessionAria")),
+				title: title ?? turnFailureLabel ?? (isTruncated ? label : t("terminal.sessionAria")),
 				type: "button",
 			}}
 			buttonRef={ref}

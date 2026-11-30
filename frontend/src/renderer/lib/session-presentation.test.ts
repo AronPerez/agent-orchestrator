@@ -393,7 +393,8 @@ describe("session presentation", () => {
 });
 
 describe("sessionTurnFailureReason", () => {
-	const stopped = { activity: { state: "waiting_input" as const }, isTerminated: false };
+	const at = "2026-11-30T17:44:13Z";
+	const stopped = { activity: { state: "waiting_input" as const, lastActivityAt: at }, isTerminated: false };
 	it("names the cause from the failure code, then a usage limit, then the provider", () => {
 		const cases: [WorkspaceSession["lastTurnFailure"], string][] = [
 			[{ turnId: "t", failureCode: "model_unavailable" }, "Model not available on this account"],
@@ -410,7 +411,7 @@ describe("sessionTurnFailureReason", () => {
 	it("says nothing without a failure, once a new turn runs, or after the session ended", () => {
 		const lastTurnFailure = { turnId: "t", failureCode: "model_unavailable" as const };
 		expect(sessionTurnFailureReason(stopped)).toBeUndefined();
-		expect(sessionTurnFailureReason({ activity: { state: "active" }, lastTurnFailure })).toBeUndefined();
+		expect(sessionTurnFailureReason({ activity: { state: "active", lastActivityAt: at }, lastTurnFailure })).toBeUndefined();
 		expect(sessionTurnFailureReason({ ...stopped, isTerminated: true, lastTurnFailure })).toBeUndefined();
 	});
 });

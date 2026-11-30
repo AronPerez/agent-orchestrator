@@ -184,6 +184,31 @@ describe("CenterPane toolbar session label", () => {
 		expect(screen.getByRole("tab", { name: /^do the thing/ })).toBeInTheDocument();
 	});
 
+	// Decision dec_8e40a179: the header's session tab carries the row's red alert
+	// while the session is stopped on a failed turn, and says why on hover.
+	it("marks the session tab while the session is stopped on a failed turn", () => {
+		const failed = {
+			...worker,
+			status: "needs_input",
+			activity: { state: "waiting_input", lastActivityAt: "2026-11-30T17:44:13Z" },
+			lastTurnFailure: { turnId: "turn-1", failureCode: "model_unavailable" },
+		} satisfies WorkspaceSession;
+		const view = renderCenterPane({ session: failed });
+		const tab = screen.getByRole("tab", { name: /^do the thing/ });
+		expect(tab).toHaveAttribute("title", "Turn failed · Model not available on this account");
+		expect(tab).toHaveAccessibleName("do the thing · Claude Code · Turn failed · Model not available on this account");
+		expect(tab.querySelector("[data-session-turn-failed]")).not.toBeNull();
+
+		view.rerender(
+			<TooltipProvider>
+				<CenterPane daemonReady session={{ ...failed, activity: { state: "active", lastActivityAt: "2026-11-30T17:45:00Z" } }} theme="dark" />
+			</TooltipProvider>,
+		);
+		const running = screen.getByRole("tab", { name: /^do the thing/ });
+		expect(running.querySelector("[data-session-turn-failed]")).toBeNull();
+		expect(running).not.toHaveAttribute("title", "Turn failed · Model not available on this account");
+	});
+
 	it("does not offer rename on the project orchestrator's tab", async () => {
 		const user = userEvent.setup();
 		renderCenterPane({ session: { ...worker, id: "sess-orch", kind: "orchestrator" } });

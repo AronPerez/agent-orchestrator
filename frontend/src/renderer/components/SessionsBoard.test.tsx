@@ -996,7 +996,7 @@ describe("SessionsBoard", () => {
 				title: "a2ui-codex-eval",
 				status: "needs_input",
 				displayStatus: "Needs input",
-				activity: { state: "waiting_input" },
+				activity: { state: "waiting_input", lastActivityAt: "2026-11-30T17:44:13Z" },
 				lastTurnFailure: {
 					turnId: "turn-1",
 					failureCode: "model_unavailable",
