@@ -3,6 +3,7 @@ package sessionmanager
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -267,5 +268,63 @@ func TestResolveAgentConfigRetriesOldRefusalsWithoutAnAccountCatalog(t *testing.
 				t.Fatalf("another account's catalog was refreshed %d times, want 0", got)
 			}
 		})
+	}
+}
+
+// Session agent-orchestrator-49: a spawn named no model, so Codex ran the
+// default in config.toml, which the account homes share through a symlink.
+// The team account refused it and the turn failed. The next model-less spawn
+// on that account is refused at spawn, naming config.toml, while the personal
+// account whose plan offers the model still launches with it.
+func TestResolveAgentConfigRefusesAModelLessCodexSpawnOnARefusedConfigDefault(t *testing.T) {
+	codexagent.ConfigureUnavailableModels("")
+	t.Cleanup(func() { codexagent.ConfigureUnavailableModels("") })
+	dir := t.TempDir()
+	shared := filepath.Join(dir, "shared-config.toml")
+	if err := os.WriteFile(shared, []byte("model = \"gpt-daybreak-blue-latest\"\nmodel_reasoning_effort = \"xhigh\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	team, personal, profiled, bare := filepath.Join(dir, "team"), filepath.Join(dir, "personal"), filepath.Join(dir, "profiled"), filepath.Join(dir, "bare")
+	for _, home := range []string{team, personal, profiled, bare} {
+		if err := os.MkdirAll(home, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, home := range []string{team, personal} {
+		if err := os.Symlink(shared, filepath.Join(home, "config.toml")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// An active profile's model wins over the top-level one, as in Codex.
+	if err := os.WriteFile(filepath.Join(profiled, "config.toml"), []byte("model = \"gpt-6.2-sol\"\nprofile = \"fast\"\n\n[profiles.fast]\nmodel = \"gpt-daybreak-blue-latest\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, home := range []string{team, profiled, bare} {
+		if err := codexagent.DefaultUnavailableModels().Record(home, "gpt-daybreak-blue-latest", time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := &Manager{
+		backgroundContext: context.Background(), modelCatalog: &refreshCountingCatalog{},
+		agentAccounts: codexAccountsFake{homes: map[string]string{"team": team, "personal": personal, "profiled": profiled, "bare": bare}},
+	}
+
+	for _, account := range []string{"team", "profiled"} {
+		_, err := codexSpawn(m, account, "", domain.ProjectConfig{})
+		if !errors.Is(err, ErrUnsupportedModel) {
+			t.Fatalf("%s: model-less spawn on a refused default: error = %v, want ErrUnsupportedModel", account, err)
+		}
+		if !strings.Contains(err.Error(), "gpt-daybreak-blue-latest") || !strings.Contains(err.Error(), "config.toml") || !strings.Contains(err.Error(), "--model") {
+			t.Fatalf("%s: error = %q, want the default model, config.toml and --model named", account, err)
+		}
+	}
+	if _, err := codexSpawn(m, "personal", "", domain.ProjectConfig{}); err != nil {
+		t.Fatalf("model-less spawn on an account that never refused the default: error = %v, want launch", err)
+	}
+	if _, err := codexSpawn(m, "team", "gpt-6.2-sol", domain.ProjectConfig{}); err != nil {
+		t.Fatalf("explicit model on the team account: error = %v, want launch", err)
+	}
+	if _, err := codexSpawn(m, "bare", "", domain.ProjectConfig{}); err != nil {
+		t.Fatalf("model-less spawn with no config.toml default: error = %v, want launch", err)
 	}
 }
