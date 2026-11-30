@@ -7460,6 +7460,7 @@ export interface components {
             lastEventAt: string;
             /** Format: date-time */
             lastInteractionAt?: null | string;
+            lastTurnFailure?: components["schemas"]["SessionTurnFailure"];
             /** Format: date-time */
             lastUserMessageAt?: null | string;
             latestDoneReport?: components["schemas"]["SessionDoneReportResponse"];
@@ -7849,7 +7850,7 @@ export interface components {
             diff?: components["schemas"]["ConversationTurnDiffResponse"];
             errorMessage?: string;
             /** @enum {string} */
-            failureCode?: "provider_key_missing" | "auth_required";
+            failureCode?: "provider_key_missing" | "auth_required" | "model_unavailable";
             hasHumanPrompt?: boolean;
             hasRetryAttempt?: boolean;
             id: string;
@@ -9848,6 +9849,8 @@ export interface components {
             agentResponse: string;
             /** Format: date-time */
             at: string;
+            errorMessage?: string;
+            failed?: boolean;
             harness?: string;
             userRequest: string;
         };
@@ -10217,6 +10220,16 @@ export interface components {
             /** Format: date-time */
             startedAt: string;
             tool: string;
+        };
+        SessionTurnFailure: {
+            error?: string;
+            /** Format: date-time */
+            failedAt?: null | string;
+            /** @enum {string} */
+            failureCode?: "provider_key_missing" | "auth_required" | "model_unavailable";
+            summary: string;
+            turnId: string;
+            usageLimited?: boolean;
         };
         SessionWait: {
             /** @enum {string} */

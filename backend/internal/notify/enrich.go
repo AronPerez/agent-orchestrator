@@ -39,6 +39,9 @@ func enrich(intent Intent) (domain.NotificationRecord, error) {
 func titleForIntent(intent Intent) string {
 	switch intent.Type {
 	case domain.NotificationNeedsInput:
+		if strings.TrimSpace(intent.TurnFailure) != "" {
+			return fmt.Sprintf("%s: a turn failed", sessionLabel(intent))
+		}
 		return fmt.Sprintf("%s needs your input", sessionLabel(intent))
 	case domain.NotificationSessionStalled:
 		return fmt.Sprintf("%s stalled", sessionLabel(intent))
@@ -66,6 +69,9 @@ func titleForIntent(intent Intent) string {
 func bodyForIntent(intent Intent) string {
 	switch intent.Type {
 	case domain.NotificationNeedsInput:
+		if failure := strings.TrimSpace(intent.TurnFailure); failure != "" {
+			return strings.TrimSuffix(failure, ".") + ". Open the session to see the error and continue."
+		}
 		return "Your agent is waiting on you to continue."
 	case domain.NotificationSessionStalled:
 		return "Your worker stopped without reporting after one automatic nudge."

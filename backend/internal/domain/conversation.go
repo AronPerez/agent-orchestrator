@@ -653,7 +653,29 @@ const (
 	// ConversationFailureAuthRequired means the provider refused the agent's
 	// login, so signing in again is the way to recover the turn.
 	ConversationFailureAuthRequired ConversationFailureCode = "auth_required"
+	// ConversationFailureModelUnavailable means the provider refused the turn's
+	// model for the signed-in account, so choosing another model is the way to
+	// recover the turn.
+	ConversationFailureModelUnavailable ConversationFailureCode = "model_unavailable"
 )
+
+// TurnFailureSummary names why a turn failed in fixed words. It never quotes
+// the provider's error, so it is safe to show where the error text is not,
+// such as an OS notification on a lock screen.
+func TurnFailureSummary(code ConversationFailureCode, usageLimited bool) string {
+	switch {
+	case code == ConversationFailureModelUnavailable:
+		return "The model is not available on this account"
+	case code == ConversationFailureAuthRequired:
+		return "The agent's sign-in was refused"
+	case code == ConversationFailureProviderKeyMissing:
+		return "The provider's API key is missing"
+	case usageLimited:
+		return "The account is out of usage or credits"
+	default:
+		return "The provider returned an error"
+	}
+}
 
 // ConversationTurnDiff is the turn's changed-file summary.
 //

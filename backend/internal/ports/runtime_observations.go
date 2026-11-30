@@ -87,9 +87,12 @@ type ActivitySignal struct {
 	// the existing generic hook contract; socket reporters always set it.
 	ExpectedHarness domain.AgentHarness
 	Event           string
-	ToolName        string
-	ToolUseID       string
-	SubagentID      string
+	// TurnFailure is the fixed summary of why a Chat turn failed, set only with
+	// domain.ChatTurnFailedEvent. It never carries the provider's error text.
+	TurnFailure string
+	ToolName    string
+	ToolUseID   string
+	SubagentID  string
 	// RunningSubagentIDs is Claude's authoritative parent task snapshot.
 	// Codex provides child start/stop events instead and leaves this nil.
 	RunningSubagentIDs *[]string

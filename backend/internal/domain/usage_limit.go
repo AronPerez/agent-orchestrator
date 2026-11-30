@@ -32,6 +32,12 @@ var claudeUsageLimitPrefixes = []string{
 	"Your seat type doesn't include extra usage",
 }
 
+// codexUsageLimitPrefixes are Codex refusals of a ChatGPT workspace with no
+// usage left. Codex may send them without its usageLimitExceeded code.
+var codexUsageLimitPrefixes = []string{
+	"Your workspace is out of credits",
+}
+
 var usageLimitMessage = regexp.MustCompile(`(?i)^(?:usage limit (?:reached|exceeded)\b|(?:session|weekly|daily) usage limit (?:reached|exceeded)\b|the Claude account has no available quota\b)`)
 var usageLimitResetClock = regexp.MustCompile(`(?i)\bresets?(?:\s+at)?\s+(?:(tomorrow)\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\s*\(([^)]+)\)`)
 var usageLimitResetISO = regexp.MustCompile(`(?i)\bresets?(?:\s+at)?\s+(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2}))`)
@@ -41,9 +47,9 @@ var usageLimitResetISO = regexp.MustCompile(`(?i)\bresets?(?:\s+at)?\s+(\d{4}-\d
 // zone and are anchored to the failure, so rereading history cannot move them.
 func ParseConversationUsageLimit(message string, failedAt *time.Time) *ConversationUsageLimit {
 	message = strings.TrimSpace(strings.ReplaceAll(message, "’", "'"))
-	if !usageLimitMessage.MatchString(message) && !slices.ContainsFunc(claudeUsageLimitPrefixes, func(prefix string) bool {
-		return strings.HasPrefix(message, prefix)
-	}) {
+	hasPrefix := func(prefix string) bool { return strings.HasPrefix(message, prefix) }
+	if !usageLimitMessage.MatchString(message) && !slices.ContainsFunc(claudeUsageLimitPrefixes, hasPrefix) &&
+		!slices.ContainsFunc(codexUsageLimitPrefixes, hasPrefix) {
 		return nil
 	}
 	limit := &ConversationUsageLimit{}

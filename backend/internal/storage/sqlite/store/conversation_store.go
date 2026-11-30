@@ -1167,11 +1167,11 @@ func (s *Store) ConversationForSession(
 	return conversationToDomain(row), nil
 }
 
-// ListInterruptedSessions reports which of the given sessions had their latest
-// Chat turn interrupted by the person. Sessions without a Chat conversation are
-// absent from the result.
-func (s *Store) ListInterruptedSessions(ctx context.Context, ids []domain.SessionID) (map[domain.SessionID]bool, error) {
-	out := make(map[domain.SessionID]bool)
+// ListLatestTurnOutcomes reports, for each given session, whether the person
+// interrupted its latest Chat turn and why its latest settled turn failed.
+// Sessions with neither, or without a Chat conversation, are absent.
+func (s *Store) ListLatestTurnOutcomes(ctx context.Context, ids []domain.SessionID) (map[domain.SessionID]domain.SessionLatestTurnOutcome, error) {
+	out := make(map[domain.SessionID]domain.SessionLatestTurnOutcome)
 	if len(ids) == 0 {
 		return out, nil
 	}
@@ -1179,12 +1179,28 @@ func (s *Store) ListInterruptedSessions(ctx context.Context, ids []domain.Sessio
 	if err != nil {
 		return nil, fmt.Errorf("marshal session ids: %w", err)
 	}
-	rows, err := s.qr.ListInterruptedSessions(ctx, string(encoded))
+	rows, err := s.qr.ListLatestTurnOutcomesBySessions(ctx, string(encoded))
 	if err != nil {
-		return nil, fmt.Errorf("list interrupted sessions: %w", err)
+		return nil, fmt.Errorf("list latest turn outcomes: %w", err)
 	}
-	for _, id := range rows {
-		out[domain.SessionID(id)] = true
+	for _, row := range rows {
+		outcome := domain.SessionLatestTurnOutcome{Interrupted: row.LatestState == string(domain.TurnStateInterrupted)}
+		if row.FailedTurnID.Valid {
+			failure := domain.SessionTurnFailure{
+				TurnID:      row.FailedTurnID.String,
+				Error:       row.FailedErrorMessage.String,
+				FailureCode: domain.ConversationFailureCode(row.FailedFailureCode.String),
+			}
+			if row.FailedCompletedAt.Valid {
+				at := row.FailedCompletedAt.Time.UTC()
+				failure.FailedAt = &at
+			}
+			failure.UsageLimited = row.FailedUsageLimitResetsAt.Valid ||
+				domain.ParseConversationUsageLimit(failure.Error, failure.FailedAt) != nil
+			failure.Summary = domain.TurnFailureSummary(failure.FailureCode, failure.UsageLimited)
+			outcome.Failure = &failure
+		}
+		out[domain.SessionID(row.SessionID)] = outcome
 	}
 	return out, nil
 }

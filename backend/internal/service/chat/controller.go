@@ -3715,12 +3715,7 @@ func (c *Controller) apply(ctx context.Context, event ports.ChatEvent) error {
 			message = event.Err.Error()
 		}
 		state := settledTurnState(event)
-		failureCode := event.FailureCode
-		// Every driver reports a refused login as ErrChatAuthRequired, so the turn
-		// carries one code the chat can offer a sign-in for, whatever the agent.
-		if failureCode == "" && state == domain.TurnStateFailed && errors.Is(event.Err, ports.ErrChatAuthRequired) {
-			failureCode = domain.ConversationFailureAuthRequired
-		}
+		failureCode := turnFailureCode(event)
 		if err := c.store.SettleTurnWithFailureCode(
 			ctx, c.conversation.ID, event.ProviderTurnID, state, message, failureCode, event.UsageLimitResetsAt, now); err != nil {
 			return err
@@ -4119,13 +4114,16 @@ func (c *Controller) afterProject(ctx context.Context, event ports.ChatEvent, pr
 		if !primaryTurn {
 			return
 		}
-		activityState := domain.ActivityIdle
-		activityEvent := "chat.turn.completed"
-		if reauthRequired {
-			activityState = domain.ActivityWaitingInput
-			activityEvent = "chat.account.reauth"
+		switch {
+		case reauthRequired:
+			c.reportActivity(ctx, domain.ActivityWaitingInput, "chat.account.reauth", now)
+		case turnFailureNeedsUser(event):
+			// A failed turn holds the queue below, so the session cannot go on by
+			// itself. Reading idle would hide that it stopped (issues #5967, #9293).
+			c.reportTurnFailure(ctx, event, now)
+		default:
+			c.reportActivity(ctx, domain.ActivityIdle, "chat.turn.completed", now)
 		}
-		c.reportActivity(ctx, activityState, activityEvent, now)
 		// Only a completed turn releases queued work; a failed or recovered one holds
 		// the queue so it cannot cascade through the same outage (issue #4861). A
 		// prompt the host's watchdog failed for silence is not an outage: the
@@ -4186,6 +4184,35 @@ func (c *Controller) afterProject(ctx context.Context, event ports.ChatEvent, pr
 			}
 		}
 	}
+}
+
+// turnFailureNeedsUser reports a failed turn that stops the session until
+// someone steps in: a refused model, an exhausted quota, a provider error. A
+// prompt the host's watchdog failed for silence is not one, because it releases
+// the queue and the next message gets its own turn. A usage-limit refusal is
+// one: auto-resume is the user's opt-in on the failed turn, so until they give
+// it nothing restarts the session.
+func turnFailureNeedsUser(event ports.ChatEvent) bool {
+	return settledTurnState(event) == domain.TurnStateFailed && !errors.Is(event.Err, ports.ErrChatPromptStalled)
+}
+
+// turnFailureCode is the failed turn's recovery code: the driver's own, else
+// one read from the error every driver reports the same way.
+func turnFailureCode(event ports.ChatEvent) domain.ConversationFailureCode {
+	if event.FailureCode != "" || settledTurnState(event) != domain.TurnStateFailed {
+		return event.FailureCode
+	}
+	switch {
+	// Every driver reports a refused login as ErrChatAuthRequired, so the turn
+	// carries one code the chat can offer a sign-in for, whatever the agent.
+	case errors.Is(event.Err, ports.ErrChatAuthRequired):
+		return domain.ConversationFailureAuthRequired
+	// The same for a model the account cannot use: choosing another model
+	// recovers the turn.
+	case errors.Is(event.Err, ports.ErrChatModelUnavailable):
+		return domain.ConversationFailureModelUnavailable
+	}
+	return ""
 }
 
 // settledTurnState resolves the only ambiguous terminal combination once. An
@@ -4743,19 +4770,34 @@ func (c *Controller) reportActivity(
 	event string,
 	now time.Time,
 ) {
+	c.applyActivity(ctx, ports.ActivitySignal{State: state, Timestamp: now, Event: event})
+}
+
+// applyActivity reports a primary-session activity signal under this
+// controller's generation. Review controllers report none.
+func (c *Controller) applyActivity(ctx context.Context, signal ports.ActivitySignal) {
 	if c.activity == nil || c.reviewID != "" {
 		return
 	}
-	if err := c.activity.ApplyActivitySignal(ctx, c.sessionID, ports.ActivitySignal{
-		Valid:                true,
-		State:                state,
-		Timestamp:            now,
-		Event:                event,
-		ControllerGeneration: c.generation,
-	}); err != nil {
+	signal.Valid = true
+	signal.ControllerGeneration = c.generation
+	if err := c.activity.ApplyActivitySignal(ctx, c.sessionID, signal); err != nil {
 		c.log.Debug("chat activity signal rejected",
-			"session", c.sessionID, "event", event, "error", err)
+			"session", c.sessionID, "event", signal.Event, "error", err)
 	}
+}
+
+// reportTurnFailure moves the session to waiting_input for a failed primary
+// turn, with a fixed summary of why for the notification.
+func (c *Controller) reportTurnFailure(ctx context.Context, event ports.ChatEvent, now time.Time) {
+	usageLimited := !event.UsageLimitResetsAt.IsZero() ||
+		(event.Err != nil && domain.ParseConversationUsageLimit(event.Err.Error(), nil) != nil)
+	c.applyActivity(ctx, ports.ActivitySignal{
+		State:       domain.ActivityWaitingInput,
+		Timestamp:   now,
+		Event:       domain.ChatTurnFailedEvent,
+		TurnFailure: domain.TurnFailureSummary(turnFailureCode(event), usageLimited),
+	})
 }
 
 // commandDetailMayChangePR reads a finished command activity's normalized

@@ -109,6 +109,10 @@ var (
 	// did not answer with an error, so the failure says nothing about whether
 	// the next prompt would fail too.
 	ErrChatPromptStalled = errors.New("chat provider stopped responding")
+	// ErrChatModelUnavailable means the provider refused the turn's model for
+	// the signed-in account, for example a model the plan does not include.
+	// Choosing another model is the way to recover the turn.
+	ErrChatModelUnavailable = errors.New("chat model unavailable for this account")
 )
 
 // ChatHistoryMismatchDimension identifies the exact durable checkpoint fact a

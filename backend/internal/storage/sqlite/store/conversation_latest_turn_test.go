@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 )
@@ -68,19 +69,19 @@ func TestLatestConversationTurnFollowsActiveBranchAndNestedCutoffs(t *testing.T)
 	}
 }
 
-func TestListInterruptedSessionsReadsLatestTurn(t *testing.T) {
+func TestListLatestTurnOutcomesReadsInterruption(t *testing.T) {
 	ctx := context.Background()
 	s, session, conversation := seededChatConversation(t)
 	interrupted := func() bool {
 		t.Helper()
-		got, err := s.ListInterruptedSessions(ctx, []domain.SessionID{session.ID, "missing"})
+		got, err := s.ListLatestTurnOutcomes(ctx, []domain.SessionID{session.ID, "missing"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got["missing"] {
-			t.Fatal("a session without a conversation reported as interrupted")
+		if _, ok := got["missing"]; ok {
+			t.Fatal("a session without a conversation reported an outcome")
 		}
-		return got[session.ID]
+		return got[session.ID].Interrupted
 	}
 	if interrupted() {
 		t.Fatal("empty conversation reported as interrupted")
@@ -104,5 +105,61 @@ func TestListInterruptedSessionsReadsLatestTurn(t *testing.T) {
 	appendBranchPrompt(t, s, session, conversation, "generation-root", "c", "C")
 	if interrupted() {
 		t.Fatal("a newer turn still reported as interrupted")
+	}
+}
+
+func TestListLatestTurnOutcomesReadsLatestFailure(t *testing.T) {
+	ctx := context.Background()
+	s, session, conversation := seededChatConversation(t)
+	const refusal = "The 'gpt-daybreak-blue-latest' model is not supported when using Codex with a ChatGPT account."
+	failure := func() (domain.SessionTurnFailure, bool) {
+		t.Helper()
+		got, err := s.ListLatestTurnOutcomes(ctx, []domain.SessionID{session.ID, "missing"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := got["missing"]; ok {
+			t.Fatal("a session without a conversation reported an outcome")
+		}
+		if got[session.ID].Failure == nil {
+			return domain.SessionTurnFailure{}, false
+		}
+		return *got[session.ID].Failure, true
+	}
+	if _, ok := failure(); ok {
+		t.Fatal("empty conversation reported a failure")
+	}
+	appendBranchPrompt(t, s, session, conversation, "generation-root", "a", "A")
+	if err := s.BindTurnToProvider(ctx, "turn-a", "provider-a", testNow); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SettleTurnWithFailureCode(ctx, conversation.ID, "provider-a", domain.TurnStateFailed, refusal,
+		domain.ConversationFailureModelUnavailable, time.Time{}, testNow); err != nil {
+		t.Fatal(err)
+	}
+	got, ok := failure()
+	if !ok || got.TurnID != "turn-a" || got.Error != refusal || got.FailureCode != domain.ConversationFailureModelUnavailable ||
+		got.Summary != "The model is not available on this account" || got.UsageLimited || got.FailedAt == nil {
+		t.Fatalf("failure = %+v, %v", got, ok)
+	}
+	// Work queued behind the failure is held by it, so the failure still stands.
+	appendBranchPrompt(t, s, session, conversation, "generation-root", "b", "B")
+	if _, ok := failure(); !ok {
+		t.Fatal("a queued turn hid the failure that holds it")
+	}
+	// A turn that starts supersedes the failure.
+	if err := s.BindTurnToProvider(ctx, "turn-b", "provider-b", testNow); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := failure(); ok {
+		t.Fatal("a newer running turn still reported the old failure")
+	}
+	// A credits refusal is a usage limit.
+	if err := s.SettleTurnWithFailureCode(ctx, conversation.ID, "provider-b", domain.TurnStateFailed,
+		"Your workspace is out of credits. Ask your workspace owner to refill in order to continue.", "", time.Time{}, testNow); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := failure(); !ok || got.TurnID != "turn-b" || !got.UsageLimited || got.Summary != "The account is out of usage or credits" {
+		t.Fatalf("credits failure = %+v, %v", got, ok)
 	}
 }

@@ -1347,6 +1347,9 @@ retryProjection:
 			CreatedAt:          next.Activity.LastActivityAt,
 			SessionDisplayName: next.DisplayName,
 		}
+		if s.Event == domain.ChatTurnFailedEvent {
+			intent.TurnFailure = s.TurnFailure
+		}
 	}
 	// Leaving the needs-input family is the user answering: the notification
 	// that pinged them has nothing left to resolve.

@@ -25,6 +25,10 @@ const (
 	ActivityExited       ActivityState = "exited"
 )
 
+// ChatTurnFailedEvent is the activity event of a primary Chat turn that failed
+// and left the session waiting on someone to step in.
+const ChatTurnFailedEvent = "chat.turn.failed"
+
 // IsSticky reports whether an activity state must NOT be aged/demoted by the
 // passage of time (a paused agent is still paused until a new signal says so).
 func (a ActivityState) IsSticky() bool {

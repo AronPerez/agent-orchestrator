@@ -657,6 +657,51 @@ func TestSessionList_ShowsFailedStart(t *testing.T) {
 	}
 }
 
+// A session that stopped on a failed Chat turn (agent-orchestrator-49: Codex
+// refused a model the account does not offer) reads "turn failed" in
+// `session ls`, and `session get` names the cause and quotes the provider.
+func TestSessionListAndGet_ShowFailedTurn(t *testing.T) {
+	cfg := setConfigEnv(t)
+	const sess = `{"id":"demo-1","projectId":"demo","kind":"worker","harness":"codex","activity":{"state":"waiting_input"},"isTerminated":false,"status":"needs_input","prs":[],` +
+		`"lastTurnFailure":{"turnId":"turn-1","summary":"The model is not available on this account","failureCode":"model_unavailable","failedAt":"2026-11-30T17:44:13Z",` +
+		`"error":"The 'gpt-daybreak-blue-latest' model is not supported when using Codex with a ChatGPT account.\n\nChoose another model."}}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/api/v1/sessions/demo-1":
+			_, _ = io.WriteString(w, `{"session":`+sess+`}`)
+		case r.URL.Path == "/api/v1/sessions" && r.URL.Query().Get("active") == "true":
+			_, _ = io.WriteString(w, `{"sessions":[`+sess+`]}`)
+		case r.URL.Path == "/api/v1/sessions":
+			_, _ = io.WriteString(w, `{"sessions":[]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	writeRunFileFor(t, cfg, srv)
+	deps := Deps{ProcessAlive: func(int) bool { return true }}
+
+	out, errOut, err := executeCLI(t, deps, "session", "ls")
+	if err != nil || !strings.Contains(out, "turn failed") || strings.Contains(out, "waiting_input") {
+		t.Fatalf("session ls: err=%v stderr=%s out:\n%s", err, errOut, out)
+	}
+	out, errOut, err = executeCLI(t, deps, "session", "ls", "--json")
+	if err != nil || !strings.Contains(out, `"failureCode": "model_unavailable"`) {
+		t.Fatalf("session ls --json: err=%v stderr=%s out:\n%s", err, errOut, out)
+	}
+	out, errOut, err = executeCLI(t, deps, "session", "get", "demo-1")
+	for _, want := range []string{
+		"status: needs_input",
+		"turn failed: The model is not available on this account (model_unavailable) at 2026-11-30T17:44:13Z",
+		"turn error:\n  The 'gpt-daybreak-blue-latest' model is not supported when using Codex with a ChatGPT account.\n\n  Choose another model.\n",
+	} {
+		if err != nil || !strings.Contains(out, want) {
+			t.Fatalf("session get: missing %q: err=%v stderr=%s out:\n%s", want, err, errOut, out)
+		}
+	}
+}
+
 // A session that never started shows why in `session get`.
 // `session restore` retries it through resume-agent and waits for the retried
 // start, so a second failure is reported instead of "agent resumed".

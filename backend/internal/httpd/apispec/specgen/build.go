@@ -174,6 +174,7 @@ var schemaNames = map[string]string{ //nolint:gosec // Public OpenAPI type names
 	"ControllersListAgentSwitchesResponse":                 "ListAgentSwitchesResponse",
 	"ControllersSubmitAgentHandoffRequest":                 "SubmitAgentHandoffRequest",
 	"DomainAutoSpawnPause":                                 "AutoSpawnPause",
+	"DomainSessionTurnFailure":                             "SessionTurnFailure",
 	"DomainChatExcerptSnapshot":                            "ChatExcerptSnapshot",
 	"DomainChatExcerptRange":                               "ChatExcerptRange",
 	"DomainChatExcerptTurnSnapshot":                        "ChatExcerptTurnSnapshot",

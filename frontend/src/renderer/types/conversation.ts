@@ -148,7 +148,7 @@ export interface ConversationTurn {
 	groupKey?: string;
 	errorMessage?: string;
 	/** A provider failure with a known way out: a missing API key, or a refused login. */
-	failureCode?: "provider_key_missing" | "auth_required";
+	failureCode?: "provider_key_missing" | "auth_required" | "model_unavailable";
 	/**
 	 * The turn ended before an agent started on it (a Cloud message refused
 	 * when its turn came): it reads as not run, with errorMessage as the

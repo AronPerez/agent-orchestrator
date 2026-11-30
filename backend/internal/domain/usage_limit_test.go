@@ -18,6 +18,8 @@ func TestParseConversationUsageLimit(t *testing.T) {
 		{"Claude Fable", "You've reached your Fable limit. Switch to another model to continue.", "", true},
 		{"Claude credits", "You're out of usage credits. /model to switch models.", "", true},
 		{"Claude org", "Your org is out of usage · contact your admin", "", true},
+		{"Codex workspace credits", "Your workspace is out of credits. Ask your workspace owner to refill in order to continue.", "", true},
+		{"quoted Codex credits", "The tool says Your workspace is out of credits.", "", false},
 		{"Claude token refresh", "Your access token could not be refreshed because you have signed out.", "", false},
 		{"curly apostrophe", "You’ve hit your limit · resets 10:20pm (Asia/Kolkata)", "2026-10-14T16:50:00Z", true},
 		{"date rollover", "You've hit your weekly limit · resets 9pm (Asia/Kolkata)", "2026-10-15T15:30:00Z", true},

@@ -20,12 +20,15 @@ type NotificationIntent struct {
 
 	// Enrichment hints. These avoid storage reads on the hot path.
 	SessionDisplayName string
-	PRNumber           int
-	PRTitle            string
-	PRSourceBranch     string
-	PRTargetBranch     string
-	Provider           string
-	Repo               string
+	// TurnFailure is the fixed summary of a failed Chat turn behind a
+	// needs_input notification. Empty for every other pause.
+	TurnFailure    string
+	PRNumber       int
+	PRTitle        string
+	PRSourceBranch string
+	PRTargetBranch string
+	Provider       string
+	Repo           string
 
 	// Decision identity and recorded labels for decision_needed. The labels
 	// come from the call's immutable raised entry, so a remote call needs no
