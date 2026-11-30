@@ -91,11 +91,13 @@ export function toBoardSessionPresentation(
 	const turnFailureReason = sessionTurnFailureReason(session);
 	const failedTurnStatus = turnFailureReason
 		? {
-				className: "text-status-exited",
-				indicatorClassName: "bg-status-exited",
+				className: "text-status-needs-you",
+				indicatorClassName: "bg-status-needs-you",
 				label: appI18n.t("session.turnFailed"),
 				detail: turnFailureReason,
-				tone: "var(--color-status-exited)",
+				// The session waits on the user, so the card keeps its needs-you highlight.
+				needsAttention: true,
+				tone: "var(--color-status-needs-you)",
 			}
 		: undefined;
 	const legacySwitchStatus = session.activeAgentSwitch

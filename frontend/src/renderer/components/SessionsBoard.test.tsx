@@ -1011,6 +1011,7 @@ describe("SessionsBoard", () => {
 		const card = screen.getByText("a2ui-codex-eval").closest('[data-testid="board-session-card"]') as HTMLElement;
 		const status = within(card).getByTestId("session-status");
 		expect(status).toHaveTextContent("Turn failed · Model not available on this account");
+		expect(status).toHaveClass("text-status-needs-you");
 		expect(within(card).queryByText("Needs input")).not.toBeInTheDocument();
 	});
 

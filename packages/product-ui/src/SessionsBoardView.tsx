@@ -86,6 +86,8 @@ export type BoardSessionStatusPresentation = {
 	label: string;
 	/** Shown muted after the label, and in full in its tooltip. */
 	detail?: string;
+	/** Keeps the card's needs-you highlight, which a presentation otherwise replaces. */
+	needsAttention?: boolean;
 	tone?: string;
 };
 
@@ -569,7 +571,7 @@ export function SessionCardView({
 function boardSessionNeedsAttention(session: BoardSessionPresentation): boolean {
 	if (session.statusReadiness && session.statusReadiness !== "ready") return false;
 	if (session.contractStalled) return true;
-	if (session.statusPresentation) return false;
+	if (session.statusPresentation) return session.statusPresentation.needsAttention ?? false;
 	switch (session.displayStatus) {
 		case "Blocked":
 		case "Needs input":
