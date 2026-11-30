@@ -23,7 +23,7 @@ import {
 } from "@aoagents/product-ui";
 import type { TFunction } from "i18next";
 import { appI18n, type MessageKey } from "../i18n";
-import { toKanbanColumn, type SessionActivity, type SessionStatus } from "../types/workspace";
+import { toKanbanColumn, type SessionActivity, type SessionStatus, type SessionTurnFailure } from "../types/workspace";
 
 function translator(t: TFunction): ProductUITranslator {
 	return (key, values) => t(key as MessageKey, values);
@@ -269,3 +269,27 @@ export type {
 	SessionTimelinePillStatus,
 	SessionTimelinePillView,
 };
+
+/**
+ * Why a session's latest Chat turn failed, in a few localized words, while the
+ * session is stopped on it: live and not running another turn. The provider's
+ * own text stays in the chat timeline and `ao session get`.
+ */
+export function sessionTurnFailureReason(
+	session: { activity?: SessionActivity | null; isTerminated?: boolean; lastTurnFailure?: SessionTurnFailure },
+	t: TFunction = appI18n.t,
+): string | undefined {
+	const failure = session.lastTurnFailure;
+	if (!failure || session.isTerminated || isAgentActivityWorking(session.activity)) return undefined;
+	const key: MessageKey =
+		failure.failureCode === "model_unavailable"
+			? "session.turnFailure.modelUnavailable"
+			: failure.failureCode === "auth_required"
+				? "session.turnFailure.authRequired"
+				: failure.failureCode === "provider_key_missing"
+					? "session.turnFailure.providerKeyMissing"
+					: failure.usageLimited
+						? "session.turnFailure.usageLimit"
+						: "session.turnFailure.providerError";
+	return t(key);
+}

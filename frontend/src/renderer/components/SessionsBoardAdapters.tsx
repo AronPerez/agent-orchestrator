@@ -29,6 +29,7 @@ import { BranchNamingLabel } from "./BranchNamingLabel";
 import { formatContractTimeLeft, formatTimeCompact } from "../lib/format-time";
 import { prBrowserUrl, sessionPRDisplaySummaries } from "../lib/pr-display";
 import { sessionPRMix } from "../lib/session-pr-mix";
+import { sessionTurnFailureReason } from "../lib/session-presentation";
 import { agentLabel } from "../lib/agent-options";
 import type { SessionArtifact, WorkspaceSession } from "../types/workspace";
 import { canonicalTrackerIssueId, sessionDeliverables } from "../types/workspace";
@@ -86,6 +87,17 @@ export function toBoardSessionPresentation(
 					tone: "var(--color-status-exited)",
 				}
 			: undefined;
+	// Like a failed start: the session stopped on a failed turn, and says why.
+	const turnFailureReason = sessionTurnFailureReason(session);
+	const failedTurnStatus = turnFailureReason
+		? {
+				className: "text-status-exited",
+				indicatorClassName: "bg-status-exited",
+				label: appI18n.t("session.turnFailed"),
+				detail: turnFailureReason,
+				tone: "var(--color-status-exited)",
+			}
+		: undefined;
 	const legacySwitchStatus = session.activeAgentSwitch
 		? { className: "text-status-working", indicatorClassName: "bg-status-working animate-status-pulse", label: appI18n.t("switchAgent.compact.switching", { target: agentLabel(session.activeAgentSwitch.targetHarness) }), tone: "var(--color-status-working)" }
 		: undefined;
@@ -108,7 +120,7 @@ export function toBoardSessionPresentation(
 		provider: session.provider,
 		status: session.status,
 		statusReadiness: session.statusReadiness,
-		statusPresentation: provisioningStatus ?? failedStartStatus ?? legacySwitchStatus ?? importStatus,
+		statusPresentation: provisioningStatus ?? failedStartStatus ?? failedTurnStatus ?? legacySwitchStatus ?? importStatus,
 		title: session.title,
 		trackerIssueId: canonicalTrackerIssueId(session.issueId),
 		updatedAt: session.updatedAt,

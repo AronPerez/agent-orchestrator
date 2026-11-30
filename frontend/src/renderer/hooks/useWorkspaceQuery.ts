@@ -42,6 +42,7 @@ import {
 	type PullRequestFacts,
 	type SessionDoneReport,
 	type SessionArtifact,
+	type SessionTurnFailure,
 	toAgentProvider,
 	toKanbanColumn,
 	toProjectKind,
@@ -100,6 +101,17 @@ function toSessionDoneReport(report: components["schemas"]["SessionDoneReportRes
 					},
 				}
 			: {}),
+	};
+}
+
+function toSessionTurnFailure(failure: components["schemas"]["SessionTurnFailure"] | undefined): SessionTurnFailure | undefined {
+	if (!failure) return undefined;
+	return {
+		turnId: failure.turnId,
+		error: failure.error || undefined,
+		failureCode: failure.failureCode,
+		usageLimited: failure.usageLimited || undefined,
+		failedAt: failure.failedAt ?? undefined,
 	};
 }
 
@@ -174,6 +186,7 @@ export function toWorkspaceSession(
 		provisionState: session.provisionState,
 		...(typeof session.workspacePublished === "boolean" ? { workspacePublished: session.workspacePublished } : {}),
 		provisionError: session.provisionError || undefined,
+		lastTurnFailure: toSessionTurnFailure(session.lastTurnFailure),
 		provisionSteps: session.provisionSteps?.map((step) => ({
 			id: step.id,
 			status: step.status,
@@ -293,6 +306,7 @@ function toLocalWorkspaceSession(
 		provisionState: session.provisionState,
 		...(typeof session.workspacePublished === "boolean" ? { workspacePublished: session.workspacePublished } : {}),
 		provisionError: session.provisionError || undefined,
+		lastTurnFailure: toSessionTurnFailure(session.lastTurnFailure),
 		provisionSteps: session.provisionSteps?.map((step) => ({
 			id: step.id,
 			status: step.status,

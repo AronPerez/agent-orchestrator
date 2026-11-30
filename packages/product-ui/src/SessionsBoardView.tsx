@@ -84,6 +84,8 @@ export type BoardSessionStatusPresentation = {
 	className: string;
 	indicatorClassName: string;
 	label: string;
+	/** Shown muted after the label, and in full in its tooltip. */
+	detail?: string;
 	tone?: string;
 };
 
@@ -335,8 +337,8 @@ export function SessionCardView({
 		? labels.timeLeft?.(session.timeboxDeadlineAt, contractNow)
 		: undefined;
 	const statusDetail =
-		session.statusReadiness !== "checking" && session.statusReadiness !== "unavailable" && !statusPresentation
-			? session.prMix?.detail
+		session.statusReadiness !== "checking" && session.statusReadiness !== "unavailable"
+			? (statusPresentation ? statusPresentation.detail : session.prMix?.detail)
 			: undefined;
 	// Additive summary footer, not a replacement for renderedStatusLabel: it
 	// only appears once the daemon confirms the session is actually finished
