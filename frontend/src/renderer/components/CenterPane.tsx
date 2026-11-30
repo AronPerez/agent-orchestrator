@@ -722,17 +722,14 @@ export function SessionPaneTab({
 	const { ref, isTruncated } = useTruncatedText<HTMLButtonElement>(label);
 	const activityLabel = session ? getAgentActivityView(session.activity, t).label : undefined;
 	const providerLabel = provider ? agentLabel(provider) : undefined;
-	// A session stopped on a failed turn carries its sidebar row's red alert,
-	// and says why on hover (decision dec_8e40a179).
+	// A session stopped on a failed turn swaps its avatar for its sidebar row's
+	// red alert, as the row swaps its dot, and says why on hover (decision
+	// dec_8e40a179). The agent stays named in the tab's accessible label.
 	const turnFailureReason = session ? sessionTurnFailureReason(session, t) : undefined;
 	const turnFailureLabel = turnFailureReason ? `${t("session.turnFailed")} · ${turnFailureReason}` : undefined;
-	const avatar = provider ? <AgentAvatar className="size-icon-sm!" decorative provider={provider} /> : icon;
 	const tabIcon = turnFailureLabel ? (
-		<span className="inline-flex items-center gap-1">
-			{avatar}
-			<CircleAlert aria-hidden="true" className="size-3 text-destructive" data-session-turn-failed="" />
-		</span>
-	) : avatar;
+		<CircleAlert aria-hidden="true" className="size-icon-sm text-destructive" data-session-turn-failed="" />
+	) : provider ? <AgentAvatar className="size-icon-sm!" decorative provider={provider} /> : icon;
 	// A session object supplies the tab presentation; refresh wiring explicitly
 	// opts the owning surface into rename so shared preview/cloud tabs cannot
 	// persist a title without updating their query cache. The project
