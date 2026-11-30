@@ -23,6 +23,8 @@ type Workspace struct {
 }
 
 var _ ports.Workspace = (*Workspace)(nil)
+var _ ports.WorkspaceObserver = (*Workspace)(nil)
+var _ ports.WorkspaceReclaimer = (*Workspace)(nil)
 
 // New validates ManagedRoot and returns a scratch workspace adapter.
 func New(opts Options) (*Workspace, error) {
@@ -70,22 +72,42 @@ func (w *Workspace) Restore(_ context.Context, cfg ports.WorkspaceConfig) (ports
 
 // Destroy removes only an empty scratch directory. Non-empty directories are
 // treated as dirty user work and preserved.
-func (w *Workspace) Destroy(_ context.Context, info ports.WorkspaceInfo) error {
+func (w *Workspace) Destroy(ctx context.Context, info ports.WorkspaceInfo) error {
+	_, err := w.destroy(ctx, info)
+	return err
+}
+
+// DestroyReclaim is Destroy plus the reclaim outcome. os.Remove is tolerated on
+// a missing path, so a scratch directory that was already gone tears down
+// without error while releasing nothing; callers counting reclaimed workspaces
+// need that separated from a real removal.
+func (w *Workspace) DestroyReclaim(ctx context.Context, info ports.WorkspaceInfo) (ports.WorkspaceReclaim, error) {
+	return w.destroy(ctx, info)
+}
+
+func (w *Workspace) destroy(_ context.Context, info ports.WorkspaceInfo) (ports.WorkspaceReclaim, error) {
 	path, err := w.validateManagedPath(info.Path)
 	if err != nil {
-		return err
+		return ports.WorkspaceReclaimAlreadyAbsent, err
+	}
+	// Only a definite absence counts as already-absent; any other stat failure
+	// stays on the removed path so an unknown is never reported as "nothing to
+	// do".
+	reclaim := ports.WorkspaceReclaimRemoved
+	if _, statErr := os.Lstat(path); errors.Is(statErr, os.ErrNotExist) {
+		reclaim = ports.WorkspaceReclaimAlreadyAbsent
 	}
 	nonEmpty, err := pathExistsNonEmpty(path)
 	if err != nil {
-		return err
+		return reclaim, err
 	}
 	if nonEmpty {
-		return fmt.Errorf("scratch workspace: preserve non-empty %q: %w", path, ports.ErrWorkspaceDirty)
+		return reclaim, fmt.Errorf("scratch workspace: preserve non-empty %q: %w", path, ports.ErrWorkspaceDirty)
 	}
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("scratch workspace: remove empty %q: %w", path, err)
+		return reclaim, fmt.Errorf("scratch workspace: remove empty %q: %w", path, err)
 	}
-	return nil
+	return reclaim, nil
 }
 
 // ForceDestroy intentionally follows Destroy semantics for scratch. Normal AO
@@ -113,34 +135,27 @@ func (w *Workspace) AddExclude(context.Context, ports.WorkspaceInfo, ...string) 
 	return nil
 }
 
-// Exists reports whether the scratch workspace directory is still present on
-// disk.
-func (w *Workspace) Exists(_ context.Context, info ports.WorkspaceInfo) (bool, error) {
+// ObserveWorkspace validates the managed path and returns a path-only
+// observation. Scratch projects intentionally have no fabricated Git facts.
+func (w *Workspace) ObserveWorkspace(_ context.Context, info ports.WorkspaceInfo) (ports.WorkspaceObservation, error) {
 	path, err := w.validateManagedPath(info.Path)
 	if err != nil {
-		return false, err
+		return ports.WorkspaceObservation{}, err
 	}
-	fi, err := os.Stat(path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return false, nil
-		}
-		return false, fmt.Errorf("scratch workspace: stat %q: %w", path, err)
-	}
-	return fi.IsDir(), nil
+	return ports.WorkspaceObservation{Path: path}, nil
 }
 
 func (w *Workspace) managedPath(cfg ports.WorkspaceConfig) (string, error) {
-	if cfg.ProjectID == "" {
-		return "", errors.New("scratch workspace: project id is required")
-	}
 	if cfg.SessionID == "" {
 		return "", errors.New("scratch workspace: session id is required")
 	}
-	if err := validatePathComponent("project id", string(cfg.ProjectID)); err != nil {
+	if err := validatePathComponent("session id", string(cfg.SessionID)); err != nil {
 		return "", err
 	}
-	if err := validatePathComponent("session id", string(cfg.SessionID)); err != nil {
+	if cfg.ProjectID == "" {
+		return w.validateManagedPath(filepath.Join(w.managedRoot, "standalone", "sessions", string(cfg.SessionID)))
+	}
+	if err := validatePathComponent("project id", string(cfg.ProjectID)); err != nil {
 		return "", err
 	}
 	roleDir := "workers"
@@ -169,10 +184,10 @@ func validatePathComponent(name, value string) error {
 
 func (w *Workspace) validateManagedPath(path string) (string, error) {
 	if strings.TrimSpace(path) == "" {
-		return "", errors.New("scratch workspace: empty path")
+		return "", fmt.Errorf("scratch workspace: empty path: %w", ports.ErrWorkspaceUnsafePath)
 	}
 	if !filepath.IsAbs(path) {
-		return "", fmt.Errorf("scratch workspace: %q is not absolute", path)
+		return "", fmt.Errorf("scratch workspace: %q is not absolute: %w", path, ports.ErrWorkspaceUnsafePath)
 	}
 	clean := filepath.Clean(path)
 	physical, err := physicalAbs(clean)
@@ -184,7 +199,7 @@ func (w *Workspace) validateManagedPath(path string) (string, error) {
 		return "", err
 	}
 	if !inside || samePath(physical, w.managedRoot) {
-		return "", fmt.Errorf("scratch workspace: path %q is outside managed root %q", physical, w.managedRoot)
+		return "", fmt.Errorf("scratch workspace: path %q is outside managed root %q: %w", physical, w.managedRoot, ports.ErrWorkspaceUnsafePath)
 	}
 	return physical, nil
 }

@@ -1,102 +1,167 @@
 // Headless component mounted once under the root layout. It owns the runtime
 // side of push notifications: register after pairing (+ refresh on foreground),
-// unregister when switching/leaving a daemon, and route notification taps
+// and route notification taps
 // (warm + cold start). See docs/adr/0001-mobile-push-notifications.md (D6, D7, D9).
+import * as Device from "expo-device";
 import * as Notifications from "expo-notifications";
-import { useRootNavigationState, useRouter } from "expo-router";
+import { useRootNavigationState, useRouter, type Href } from "expo-router";
+import { useOpenPage } from "./pageNavigation";
 import { useEffect, useRef } from "react";
-import { AppState } from "react-native";
+import { Alert, AppState, Platform } from "react-native";
 import { markNotificationRead } from "./api";
+import { shouldPoll } from "./appStatePoll";
+import { getInstallId } from "./installId";
+import { launchNotificationResponse, markNotificationResponseHandled } from "./launchNotification";
+import { findHost } from "./hosts";
 import { notificationTarget } from "./notificationView";
-import { configurePushHandler, ensureAndroidChannel, registerForPush, unregisterFromPush } from "./push";
+import { announcePairedDevice, configurePushHandler, ensureAndroidChannel, onManualPushRegistration, registerForPush, retryPendingUnpairs } from "./push";
 import { useApp } from "./store";
+import { useCloud } from "./cloud/CloudProvider";
+import { cloudPushTarget, foreignCloudPushOrganization } from "./cloud/pushTarget";
+import { MOBILE_EVENTS } from "./telemetry/events";
+import { mobileTelemetry } from "./telemetry/runtime";
 
 // Set the foreground presentation policy before any notification can arrive.
 configurePushHandler();
 
 type PushData = {
 	type?: string;
+	hostId?: string;
 	sessionId?: string;
 	projectId?: string;
 	prUrl?: string;
 	notificationId?: string;
+	/** "cloud" for a notification Orchestrator Cloud sent rather than a paired machine. */
+	source?: string;
+	orgId?: string;
 };
 
 export function PushManager(): null {
-	const { config, configured, connection } = useApp();
+	const { hostStates } = useApp();
 	const router = useRouter();
+	const openPage = useOpenPage();
 	const navState = useRootNavigationState();
 
 	const handledColdStart = useRef(false);
-	const wasConfigured = useRef(false);
+	const hostsRef = useRef(hostStates);
+	hostsRef.current = hostStates;
+	const cloud = useCloud();
+	const cloudRef = useRef(cloud);
+	cloudRef.current = cloud;
+	const connected = shouldPoll(AppState.currentState)
+		? hostStates.flatMap(({ config, connection }) => config && connection === "open" ? [config] : [])
+		: [];
+	// Polls can refresh host snapshots without changing a connection. Only a
+	// changed endpoint, credential or open/closed transition refreshes push.
+	const connectedKey = JSON.stringify(connected.map(({ hostId, host, httpPort, secure, password }) => [hostId, host, httpPort, secure, password, hostStates.find((state) => state.hostId === hostId)?.name]));
+	const connectedRef = useRef(connected);
+	connectedRef.current = connected;
 
 	// Create the Android channel once at startup.
 	useEffect(() => {
 		void ensureAndroidChannel();
 	}, []);
 
-	// When the user clears the server config (unpairs), unregister this device's
-	// token from the daemon it was registered with, so that daemon stops pushing
-	// to a phone that's no longer watching it. Uses the persisted daemon creds.
+	// Runs even with zero paired hosts, including onboarding after forgetting
+	// the last machine. The durable outbox also survives an app restart.
 	useEffect(() => {
-		if (wasConfigured.current && !configured) {
-			void unregisterFromPush();
-		}
-		wasConfigured.current = configured;
-	}, [configured]);
-
-	// Register after a successful pairing/connection, and refresh on every
-	// foreground while connected. registerForPush persists the daemon it
-	// registered with and, when the config points at a different daemon,
-	// unregisters the old one first — so switching daemons (even across app
-	// restarts) is handled inside push.ts, not here.
-	//
-	// `ask: false`: this fires automatically, milliseconds after connect, so it
-	// must never spend the one-shot OS prompt. It re-registers users who already
-	// granted permission; asking is left to a call the user initiated.
-	useEffect(() => {
-		if (!config || connection !== "open") return;
-		const safeRegister = () => {
-			registerForPush(config, { ask: false }).catch((e) => console.warn("[push] registration failed", e));
+		const retry = (immediate: boolean) => {
+			if (shouldPoll(AppState.currentState)) void retryPendingUnpairs({ immediate }).catch(() => {});
 		};
-		safeRegister();
-		const sub = AppState.addEventListener("change", (s) => {
-			if (s === "active") safeRegister();
-		});
-		return () => sub.remove();
-	}, [config, connection]);
+		retry(true);
+		const timer = setInterval(() => retry(false), 30_000);
+		const sub = AppState.addEventListener("change", (state) => { if (shouldPoll(state)) retry(true); });
+		return () => { clearInterval(timer); sub.remove(); };
+	}, []);
+
+	// Each daemon keeps its own device roster and push registration. Reconnect
+	// re-verifies identity before a foreground refresh can use a bearer.
+	useEffect(() => {
+		if (connectedRef.current.length === 0) return;
+		const refresh = () => {
+			const configs = connectedRef.current;
+			void getInstallId().then((installId) => {
+				for (const config of configs) {
+					void announcePairedDevice(config, {
+						installId,
+						platform: Platform.OS,
+						deviceName: Device.deviceName ?? undefined,
+					}).catch((e) => console.warn("[push] announce failed", e));
+				}
+			}).catch((e) => console.warn("[push] announce failed", e));
+			// Automatic refresh never spends the one-shot OS permission prompt.
+			for (const config of configs) {
+				void registerForPush(config, { ask: false }).catch((e) => console.warn("[push] registration failed", e));
+			}
+		};
+		refresh();
+		const offManualRegistration = onManualPushRegistration(refresh);
+		return offManualRegistration;
+	}, [connectedKey]);
 
 	// Route notification taps: warm via the response listener, cold start via
 	// getLastNotificationResponseAsync (the listener alone misses the launch tap).
 	useEffect(() => {
 		if (!navState?.key) return; // wait until navigation is ready to accept routes
 
-		const handle = (resp: Notifications.NotificationResponse | null) => {
+		const handle = (resp: Notifications.NotificationResponse | null, coldStart: boolean) => {
 			if (!resp) return;
-			route((resp.notification.request.content.data ?? {}) as PushData);
+			void route((resp.notification.request.content.data ?? {}) as PushData, coldStart);
 		};
 
+		// The launch's own tap only: one handled before (an earlier launch, or the
+		// listener below) is marked, and RouteRestorer reads the same answer.
 		if (!handledColdStart.current) {
 			handledColdStart.current = true;
-			void Notifications.getLastNotificationResponseAsync().then(handle);
+			void launchNotificationResponse().then((r) => handle(r, true));
 		}
-		const sub = Notifications.addNotificationResponseReceivedListener(handle);
+		const sub = Notifications.addNotificationResponseReceivedListener((r) => {
+			void markNotificationResponseHandled(r);
+			handle(r, false);
+		});
 		return () => sub.remove();
-		// route() reads the latest config via ref-free closure; re-bind when it changes.
+		// route() reads the latest host snapshots through hostsRef.
 		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [navState?.key, config]);
+	}, [navState?.key]);
 
-	function route(data: PushData) {
-		// Best-effort mark-read so unread counts stay consistent with the dashboard.
-		if (config && data.notificationId) {
-			markNotificationRead(config, data.notificationId).catch(() => {});
+	async function route(data: PushData, coldStart = false) {
+		const cloudTarget = cloudPushTarget(data);
+		if (cloudTarget) {
+			mobileTelemetry()?.capture(MOBILE_EVENTS.notificationOpened, { target: "cloud", cold_start: coldStart });
+			const { client, org, me } = cloudRef.current;
+			// From an organization the phone isn't working in: its page can't load
+			// here, so say where it came from rather than open one that fails.
+			const elsewhere = foreignCloudPushOrganization(data, org?.id, me?.organizations ?? []);
+			if (elsewhere && org) {
+				Alert.alert(`From ${elsewhere}`, `The app is working in ${org.displayName}, so this notification can't open here.`);
+				return;
+			}
+			if (org && data.notificationId && (!data.orgId || data.orgId === org.id)) void client.markNotificationRead(org.id, data.notificationId).catch(() => {});
+			router.navigate(cloudTarget);
+			return;
 		}
-		// Shared with the history screen via notificationTarget: needs_input lands
-		// on the session (which handles a terminated one itself by offering
-		// Restore), and every PR type lands on the PRs tab. Opening an alert from
-		// the tray and opening the same alert from history have to agree, and they
-		// only do if one rule decides both.
-		router.navigate(notificationTarget({ type: data.type ?? "", sessionId: data.sessionId }));
+		// A cold-start tap can arrive before the host runtimes are hydrated. The
+		// saved pairing is the authority for whether this host may be opened.
+		const paired = data.hostId ? await findHost(data.hostId).catch(() => null) : null;
+		const hosts = hostsRef.current;
+		const destination = notificationTarget({ type: data.type ?? "", sessionId: data.sessionId, prUrl: data.prUrl, hostId: data.hostId }, paired?.id);
+		if (destination === "/") {
+			// Legacy or forgotten-machine push has no safe destination here.
+			router.navigate("/");
+			return;
+		}
+		const source = hosts.find(({ hostId }) => hostId === data.hostId);
+		const target = destination.startsWith("/review")
+			? "review"
+			: destination.startsWith("/session") ? "session" : "prs";
+		mobileTelemetry()?.capture(MOBILE_EVENTS.notificationOpened, { target, cold_start: coldStart });
+		// Best-effort mark-read so unread counts stay consistent with the dashboard.
+		if (source?.config && source.connection === "open" && data.notificationId) {
+			markNotificationRead(source.config, data.notificationId).catch(() => {});
+		}
+		// A review opens as a page even when a sheet is up when the tap arrives.
+		if (target === "review") openPage(destination as Href);
+		else router.navigate(destination);
 	}
 
 	return null;

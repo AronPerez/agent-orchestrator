@@ -51,6 +51,11 @@ type attachment struct {
 	onOpen func()
 	onData func(data []byte)
 	onExit func()
+	// lockInput takes the terminal's write fence (see Manager.lockInputFence);
+	// nil means unfenced.
+	lockInput func() (unlock func())
+	// onInputReplay observes bytes replayed into the PTY while lockInput is held.
+	onInputReplay func([]byte)
 
 	maxReattach int
 	resetGrace  time.Duration
@@ -64,7 +69,17 @@ type attachment struct {
 	exited       bool
 	opened       bool
 	inputReady   bool
-	pendingInput [][]byte
+	pendingInput []pendingInput
+
+	// inputForgotten (guarded by mu) means ForgetTerminalInput dropped this
+	// terminal's input timestamp after its runtime was destroyed: the view
+	// takes no more input and exits instead of re-attaching.
+	inputForgotten bool
+}
+
+type pendingInput struct {
+	data    []byte
+	release func()
 }
 
 func newAttachment(id string, handle ports.RuntimeHandle, src Source, onOpen func(), onData func([]byte), onExit func(), log *slog.Logger) *attachment {
@@ -96,10 +111,18 @@ func (a *attachment) run(ctx context.Context) {
 		return
 	}
 	defer a.clearRunCancel(cancel)
+	defer a.releasePendingInput()
 
 	failures := 0
 	for {
 		if a.shouldStop(ctx) {
+			return
+		}
+		// The runtime this view was opened on was destroyed. Re-attaching could
+		// reach a new runtime under the same id with input still refused, so
+		// exit and let the client open a fresh view.
+		if a.isInputForgotten() {
+			a.markExited()
 			return
 		}
 
@@ -158,10 +181,14 @@ func (a *attachment) run(ctx context.Context) {
 			return
 		}
 		start := time.Now()
-		a.copyOut(p)
+		readErr := a.copyOut(p)
 		a.clearPTY(p)
 		_ = p.Close()
 		if a.shouldStop(ctx) {
+			return
+		}
+		if errors.Is(readErr, ports.ErrRuntimeProcessExited) {
+			a.markExited()
 			return
 		}
 
@@ -182,7 +209,7 @@ func (a *attachment) run(ctx context.Context) {
 }
 
 // copyOut pumps PTY output to the sink until the PTY closes or errors.
-func (a *attachment) copyOut(p ports.Stream) {
+func (a *attachment) copyOut(p ports.Stream) error {
 	buf := make([]byte, 32*1024)
 	for {
 		n, err := p.Read(buf)
@@ -192,7 +219,7 @@ func (a *attachment) copyOut(p ports.Stream) {
 			a.onData(chunk)
 		}
 		if err != nil {
-			return
+			return err
 		}
 	}
 }
@@ -218,28 +245,36 @@ func reattachBackoff(failures int) time.Duration {
 	return d
 }
 
-// write sends client keystrokes to the PTY. Input that arrives after open but
-// before the attach PTY is published is buffered and flushed as soon as setPTY
-// runs, so a fast user cannot type into the attach race and lose bytes.
-func (a *attachment) write(p []byte) error {
+// errInputRefused means writeLeased dropped the bytes without writing or
+// buffering them: the view is closed, exited, or its input was forgotten.
+var errInputRefused = errors.New("terminal: attachment closed")
+
+// writeLeased takes ownership of release and calls it only after the bytes
+// reach the PTY or are conclusively discarded. In particular, input buffered
+// during attach keeps its session-input lease until setPTY flushes it, so an
+// exclusive provider mutation cannot overtake queued keystrokes.
+func (a *attachment) writeLeased(p []byte, release func()) error {
 	if len(p) == 0 {
+		releaseInput(release)
 		return nil
 	}
 	chunk := append([]byte(nil), p...)
 
 	a.mu.Lock()
-	if a.closed || a.exited {
+	if a.closed || a.exited || a.inputForgotten {
 		a.mu.Unlock()
-		return errors.New("terminal: attachment closed")
+		releaseInput(release)
+		return errInputRefused
 	}
 	pty := a.pty
 	if pty == nil || !a.inputReady {
-		a.pendingInput = append(a.pendingInput, chunk)
+		a.pendingInput = append(a.pendingInput, pendingInput{data: chunk, release: release})
 		a.mu.Unlock()
 		return nil
 	}
 	a.mu.Unlock()
 	_, err := pty.Write(chunk)
+	releaseInput(release)
 	return err
 }
 
@@ -295,22 +330,42 @@ func (a *attachment) setPTY(p ports.Stream) bool {
 
 	for {
 		a.mu.Lock()
-		pending := append([][]byte(nil), a.pendingInput...)
-		a.pendingInput = nil
-		if len(pending) == 0 {
+		if len(a.pendingInput) == 0 {
 			a.inputReady = true
 			a.mu.Unlock()
 			return true
 		}
 		a.mu.Unlock()
-
-		for _, chunk := range pending {
-			if _, err := p.Write(chunk); err != nil {
-				a.fail("flush pending input: " + err.Error())
-				return false
-			}
+		if err := a.flushPendingInput(p); err != nil {
+			a.fail("flush pending input: " + err.Error())
+			return false
 		}
 	}
+}
+
+// flushPendingInput writes the input buffered while no PTY was ready. It holds
+// the terminal's write fence like a live keystroke, so a held HoldInput keeps
+// buffered input off the pane too (#5711).
+func (a *attachment) flushPendingInput(p ports.Stream) error {
+	if a.lockInput != nil {
+		defer a.lockInput()()
+	}
+	a.mu.Lock()
+	pending := a.pendingInput
+	a.pendingInput = nil
+	a.mu.Unlock()
+	for i, input := range pending {
+		n, err := p.Write(input.data)
+		if n > 0 && a.onInputReplay != nil {
+			a.onInputReplay(input.data)
+		}
+		releaseInput(input.release)
+		if err != nil {
+			releasePendingInput(pending[i+1:])
+			return err
+		}
+	}
+	return nil
 }
 
 func (a *attachment) clearPTY(p ports.Stream) {
@@ -335,9 +390,11 @@ func (a *attachment) close() {
 	pty := a.pty
 	a.pty = nil
 	a.inputReady = false
+	pending := a.pendingInput
 	a.pendingInput = nil
 	cancel := a.cancel
 	a.mu.Unlock()
+	releasePendingInput(pending)
 	if pty != nil {
 		_ = pty.Close()
 	}
@@ -369,6 +426,25 @@ func (a *attachment) isClosed() bool {
 	return a.closed
 }
 
+// forgetInput stops the view taking input for a destroyed runtime: input
+// buffered for a pending attach is dropped (its leases released), later writes
+// are refused, and the attach loop exits instead of re-attaching. The caller
+// holds the terminal's write fence, so no write or replay is in flight.
+func (a *attachment) forgetInput() {
+	a.mu.Lock()
+	a.inputForgotten = true
+	pending := a.pendingInput
+	a.pendingInput = nil
+	a.mu.Unlock()
+	releasePendingInput(pending)
+}
+
+func (a *attachment) isInputForgotten() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.inputForgotten
+}
+
 func (a *attachment) shouldStop(ctx context.Context) bool {
 	return ctx.Err() != nil || a.isClosed()
 }
@@ -387,7 +463,10 @@ func (a *attachment) markExited() {
 		return
 	}
 	a.exited = true
+	pending := a.pendingInput
+	a.pendingInput = nil
 	a.mu.Unlock()
+	releasePendingInput(pending)
 	if a.onExit != nil {
 		a.onExit()
 	}
@@ -397,4 +476,24 @@ func (a *attachment) markExited() {
 func (a *attachment) fail(reason string) {
 	a.log.Warn("terminal attachment failed", "id", a.id, "reason", reason)
 	a.markExited()
+}
+
+func (a *attachment) releasePendingInput() {
+	a.mu.Lock()
+	pending := a.pendingInput
+	a.pendingInput = nil
+	a.mu.Unlock()
+	releasePendingInput(pending)
+}
+
+func releasePendingInput(pending []pendingInput) {
+	for _, input := range pending {
+		releaseInput(input.release)
+	}
+}
+
+func releaseInput(release func()) {
+	if release != nil {
+		release()
+	}
 }

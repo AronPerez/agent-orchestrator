@@ -5,7 +5,6 @@ package tmux
 import (
 	"context"
 	"os/exec"
-	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -15,55 +14,45 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
 
-// TestDestroyReapsSIGHUPTrappingAgent reproduces the reap-then-resurrect bug: an
-// agent that traps SIGHUP survives `tmux kill-session`, so before the fix Destroy
-// returned while the process group was still alive (and Manager.Kill would then
-// mark the session terminated while it kept running, completing outbound side
-// effects). Destroy must escalate to an uncatchable SIGKILL and confirm the group
-// is dead before returning.
-func TestDestroyReapsSIGHUPTrappingAgent(t *testing.T) {
+// TestDestroyReapsSignalTrappingAgent: an agent that ignores SIGHUP and
+// SIGTERM survives `tmux kill-session` and the reap's SIGTERM, so Destroy must
+// escalate to SIGKILL and leave the pane's process group dead on return —
+// including on macOS, where `pkill -s` is unsupported.
+func TestDestroyReapsSignalTrappingAgent(t *testing.T) {
 	if _, err := exec.LookPath("tmux"); err != nil {
 		t.Skip("tmux unavailable")
 	}
 	ctx := context.Background()
 	id := strings.ReplaceAll(t.Name(), "/", "_")
-	// Short grace so the test spends ~100ms in the SIGHUP window before SIGKILL.
-	r := New(Options{Timeout: 5 * time.Second, KillTermGrace: 100 * time.Millisecond, KillConfirmTimeout: 2 * time.Second})
+	r := New(Options{Timeout: 5 * time.Second, ReapGrace: 200 * time.Millisecond})
 	_ = r.Destroy(ctx, ports.RuntimeHandle{ID: id})
 	t.Cleanup(func() { _ = r.Destroy(context.Background(), ports.RuntimeHandle{ID: id}) })
 
-	// A shell that ignores SIGHUP and never exits on its own: kill-session's
-	// SIGHUP cannot reap it, so only the SIGKILL escalation can.
 	h, err := r.Create(ctx, ports.RuntimeConfig{
 		SessionID:     domain.SessionID(id),
 		WorkspacePath: t.TempDir(),
-		Argv:          []string{"sh", "-c", "trap '' HUP; while :; do sleep 1; done"},
+		Argv:          []string{"sh", "-c", "trap '' HUP TERM; while :; do sleep 1; done"},
 	})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-
-	// Resolve the pane's process group while it is alive, the same way Destroy
-	// does, so the assertion targets the exact group Destroy signals.
-	out, err := r.run(ctx, panePIDArgs(id)...)
-	if err != nil {
-		t.Fatalf("resolve pane pid: %v", err)
-	}
-	panePID, err := strconv.Atoi(strings.TrimSpace(string(out)))
-	if err != nil {
-		t.Fatalf("parse pane pid %q: %v", string(out), err)
-	}
-	pgid, err := syscall.Getpgid(panePID)
-	if err != nil {
-		t.Fatalf("getpgid(%d): %v", panePID, err)
+	pids := r.paneSessionIDs(ctx, id)
+	if len(pids) == 0 {
+		t.Fatal("no pane pids resolved")
 	}
 
 	if err := r.Destroy(ctx, h); err != nil {
 		t.Fatalf("Destroy: %v", err)
 	}
-	// The whole process group must be gone the instant Destroy returns. Before
-	// the fix, the SIGHUP-trapping shell is still alive here.
-	if err := syscall.Kill(-pgid, 0); err != syscall.ESRCH {
-		t.Fatalf("process group %d still alive after Destroy (kill -0 => %v), want ESRCH", pgid, err)
+	// SIGKILL has been sent by the time Destroy returns; allow the killed
+	// processes a moment to be reaped (a zombie still answers kill -0).
+	for _, pid := range pids {
+		deadline := time.Now().Add(time.Second)
+		for syscall.Kill(-pid, 0) != syscall.ESRCH {
+			if time.Now().After(deadline) {
+				t.Fatalf("process group %d still alive 1s after Destroy, want ESRCH", pid)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
 	}
 }

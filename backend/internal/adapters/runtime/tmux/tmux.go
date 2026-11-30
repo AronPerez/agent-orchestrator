@@ -14,35 +14,25 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/runtime/inputdelay"
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/runtime/ptyexec"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
+	aoprocess "github.com/aoagents/agent-orchestrator/backend/internal/process"
+	"github.com/aoagents/agent-orchestrator/backend/internal/tmuxbin"
 )
 
 const (
 	defaultTimeout    = 5 * time.Second
 	defaultChunkBytes = 16 * 1024
-	// defaultEnterDelay spaces the submit Enter after the literal text in
-	// SendMessage, mirroring conpty's ptyInputEnterDelay. Some TUIs treat text
-	// and an immediately-following Enter arriving in one input burst as a paste,
-	// so the Enter becomes a literal newline instead of submitting: a large
-	// multiline paste can absorb the Enter (issue #2342), and codex's paste-burst
-	// detection does the same. The pause lets that window close so the Enter
-	// registers as a discrete keypress. Tunable via Options.EnterDelay.
+	// defaultEnterDelay mirrors conpty's ptyInputEnterDelay: a pause after pasting
+	// a non-empty message, before the trailing Enter, so a large multiline paste
+	// does not absorb the Enter and leave the prompt unsubmitted (issue #2342).
 	defaultEnterDelay = 300 * time.Millisecond
-	// Destroy confirms the agent process is actually gone before returning, so a
-	// killed session cannot keep running: tmux kill-session only sends SIGHUP,
-	// which an agent can trap (the reap-then-resurrect bug). defaultKillTermGrace
-	// is how long to wait for that SIGHUP to work before escalating to an
-	// uncatchable SIGKILL; defaultKillConfirmTimeout bounds the total wait for a
-	// confirmed exit.
-	defaultKillTermGrace      = 500 * time.Millisecond
-	defaultKillConfirmTimeout = 2 * time.Second
-	// killPollInterval is how often Destroy re-checks the process group for exit.
-	killPollInterval = 25 * time.Millisecond
 	// defaultReapGrace is how long Destroy waits between SIGTERM and SIGKILL when
 	// reaping a pane's leftover background processes, giving them a chance to
 	// exit cleanly (release ports) before being forced (issue #2523). It is a
@@ -63,39 +53,59 @@ var getenv = os.Getenv
 // Options configures a tmux Runtime. Every field has a sensible default (see
 // New), so the zero value is usable.
 type Options struct {
-	Binary     string        // default "tmux" (resolved via exec.LookPath)
-	Shell      string        // default $SHELL else /bin/sh
-	Timeout    time.Duration // default 5s
-	ChunkSize  int           // default 16*1024
-	EnterDelay time.Duration // pause after pasting a non-empty message before the submit Enter; 0 → default defaultEnterDelay, <0 disables. Mirrors conpty's ptyInputEnterDelay so a large multiline paste does not absorb the trailing Enter (issue #2342).
-	// KillTermGrace is how long Destroy waits for kill-session's SIGHUP to reap
-	// the agent before escalating to SIGKILL; default 500ms.
-	KillTermGrace time.Duration
-	// KillConfirmTimeout bounds Destroy's total wait for the agent process group
-	// to exit; default 2s.
-	KillConfirmTimeout time.Duration
-	// ReapGrace is the grace between SIGTERM and SIGKILL when reaping a pane's
-	// leftover background processes on Destroy; default defaultReapGrace.
-	ReapGrace time.Duration
+	Binary       string        // default configured/bundled/system tmux resolution
+	LegacyBinary string        // default system tmux from PATH when SocketName is set; used only for pre-private-socket sessions
+	SocketName   string        // default $AO_TMUX_SOCKET_NAME; empty uses tmux's machine-wide default socket
+	Shell        string        // interactive fallback if pane $SHELL is unset; defaults to daemon $SHELL or /bin/sh
+	Timeout      time.Duration // default 5s
+	ChunkSize    int           // default 16*1024
+	EnterDelay   time.Duration // pause after pasting a non-empty message before pressing Enter; default defaultEnterDelay. Conpty already does this (ptyInputEnterDelay); tmux lacked it, so a large multiline paste could absorb the trailing Enter and leave the prompt unsubmitted (issue #2342).
+	ReapGrace    time.Duration // grace between SIGTERM and SIGKILL when reaping a pane's leftover background processes on Destroy; default defaultReapGrace.
+	EnvDir       string        // where launch environment files are written; default <AO data dir>/runtime-env (see launchEnvDir)
 }
 
 // Runtime runs agent sessions inside tmux sessions, driving them via the tmux
 // CLI. It implements ports.Runtime.
 type Runtime struct {
-	binary             string
-	shell              string
-	timeout            time.Duration
-	chunkSize          int
-	enterDelay         time.Duration
-	killTermGrace      time.Duration
-	killConfirmTimeout time.Duration
-	reapGrace          time.Duration
-	runner             runner
-	reapSessions       func(ctx context.Context, pids []int, grace time.Duration)
+	binary         string
+	legacyBinary   string
+	socketName     string
+	shell          string
+	timeout        time.Duration
+	chunkSize      int
+	enterDelay     time.Duration
+	reapGrace      time.Duration
+	envDir         string
+	runner         runner
+	reapSessions   func(ctx context.Context, pids []int, grace time.Duration)
+	socketMu       sync.RWMutex
+	sessionSockets map[string]string
 }
 
 var _ ports.Runtime = (*Runtime)(nil)
+var _ ports.FencedRuntimeProber = (*Runtime)(nil)
 var _ ports.Attacher = (*Runtime)(nil)
+
+type runtimeEffectFailure struct {
+	err     error
+	handle  ports.RuntimeHandle
+	effect  ports.RuntimeEffectOutcome
+	cleanup ports.RuntimeCleanupOutcome
+}
+
+func (e runtimeEffectFailure) Error() string                               { return e.err.Error() }
+func (e runtimeEffectFailure) Unwrap() error                               { return e.err }
+func (e runtimeEffectFailure) PossibleHandle() ports.RuntimeHandle         { return e.handle }
+func (e runtimeEffectFailure) EffectOutcome() ports.RuntimeEffectOutcome   { return e.effect }
+func (e runtimeEffectFailure) CleanupOutcome() ports.RuntimeCleanupOutcome { return e.cleanup }
+
+func tmuxCreateFailure(err error) error {
+	return runtimeEffectFailure{err: err, effect: ports.RuntimeEffectNone, cleanup: ports.RuntimeCleanupNotAttempted}
+}
+
+func tmuxPossibleCreateFailure(err error, handle ports.RuntimeHandle, cleanup ports.RuntimeCleanupOutcome) error {
+	return runtimeEffectFailure{err: err, handle: handle, effect: ports.RuntimeEffectPossible, cleanup: cleanup}
+}
 
 type runner interface {
 	Run(ctx context.Context, env []string, name string, args ...string) ([]byte, error)
@@ -175,8 +185,16 @@ func reapPaneSessions(
 func signalSessions(ctx context.Context, pids []int, sig string) bool {
 	supported := false
 	for _, pid := range pids {
-		err := exec.CommandContext(ctx, "pkill", sig, "-s", strconv.Itoa(pid)).Run()
+		err := aoprocess.CommandContext(ctx, "pkill", sig, "-s", strconv.Itoa(pid)).Run()
 		if !isUnsupportedMatcher(err) {
+			supported = true
+			continue
+		}
+		// ponytail: BSD/macOS pkill has no -s, so signal the pane's process
+		// group (pane pid == pgid) directly. Without this a SIGHUP-trapping agent
+		// outlives Destroy on macOS. Reaches the lead group only, not job-control
+		// subgroups; signal by session id if those ever matter there.
+		if signalProcessGroup(pid, sig) {
 			supported = true
 		}
 	}
@@ -203,9 +221,17 @@ func isUnsupportedMatcher(err error) bool {
 // survivors so Destroy stays conservative and still attempts SIGKILL.
 func sessionsHaveProcesses(ctx context.Context, pids []int) bool {
 	for _, pid := range pids {
-		err := exec.CommandContext(ctx, "pgrep", "-s", strconv.Itoa(pid)).Run()
+		err := aoprocess.CommandContext(ctx, "pgrep", "-s", strconv.Itoa(pid)).Run()
 		if err == nil || ctx.Err() != nil {
 			return true
+		}
+		if isUnsupportedMatcher(err) {
+			// macOS pgrep has no -s; probe the pane's process group instead
+			// (see signalSessions).
+			if processGroupAlive(pid) {
+				return true
+			}
+			continue
 		}
 		var exitErr *exec.ExitError
 		if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
@@ -218,7 +244,7 @@ func sessionsHaveProcesses(ctx context.Context, pids []int) bool {
 type execRunner struct{}
 
 func (execRunner) Run(ctx context.Context, env []string, name string, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, name, args...)
+	cmd := aoprocess.CommandContext(ctx, name, args...)
 	cmd.Env = append(append([]string(nil), os.Environ()...), env...)
 	// Run from a stable directory, not whatever the daemon process's cwd happens
 	// to be. The first tmux CLI call auto-starts tmux's persistent server, which
@@ -260,14 +286,19 @@ func stableRunDir() string {
 	return ""
 }
 
-// New builds a tmux Runtime, filling unset Options with defaults: binary "tmux"
-// (resolved via exec.LookPath), shell from $SHELL (else /bin/sh), and the
+// New builds a tmux Runtime, filling unset Options with defaults: binary from
+// AO's configured/bundled/system resolver; shell from $SHELL (else /bin/sh); and the
 // default timeout and output chunk size.
 func New(opts Options) *Runtime {
 	binary := opts.Binary
 	if binary == "" {
-		if path, err := exec.LookPath("tmux"); err == nil {
-			binary = path
+		resolution, err := tmuxbin.Resolve()
+		if err == nil {
+			binary = resolution.Path
+		} else if configured := strings.TrimSpace(getenv("AO_TMUX_BINARY")); configured != "" {
+			// Keep the configured path on failure so packaged builds fail closed
+			// when they eventually execute it instead of selecting machine tmux.
+			binary = configured
 		} else {
 			binary = "tmux"
 		}
@@ -287,40 +318,43 @@ func New(opts Options) *Runtime {
 	if chunkSize <= 0 {
 		chunkSize = defaultChunkBytes
 	}
-	// 0 → default; a negative value explicitly disables the pause.
 	enterDelay := opts.EnterDelay
-	switch {
-	case enterDelay == 0:
+	if enterDelay <= 0 {
 		enterDelay = defaultEnterDelay
-	case enterDelay < 0:
-		enterDelay = 0
-	}
-	killTermGrace := opts.KillTermGrace
-	if killTermGrace <= 0 {
-		killTermGrace = defaultKillTermGrace
-	}
-	killConfirmTimeout := opts.KillConfirmTimeout
-	if killConfirmTimeout <= 0 {
-		killConfirmTimeout = defaultKillConfirmTimeout
-	}
-	if killConfirmTimeout < killTermGrace {
-		killConfirmTimeout = killTermGrace
 	}
 	reapGrace := opts.ReapGrace
 	if reapGrace <= 0 {
 		reapGrace = defaultReapGrace
 	}
+	socketName := strings.TrimSpace(opts.SocketName)
+	if socketName == "" {
+		socketName = strings.TrimSpace(getenv("AO_TMUX_SOCKET_NAME"))
+	}
+	legacyBinary := opts.LegacyBinary
+	if socketName == "" {
+		legacyBinary = binary
+	} else if legacyBinary == "" {
+		// Sessions created before AO introduced its private socket were started by
+		// the machine tmux from PATH. Use that matching client for the legacy
+		// default socket: tmux's client/server protocol is not guaranteed across
+		// versions, so AO's pinned bundled client may be unable to adopt them.
+		if systemTmux, err := exec.LookPath("tmux"); err == nil {
+			legacyBinary = systemTmux
+		}
+	}
 	return &Runtime{
-		binary:             binary,
-		shell:              shellPath,
-		timeout:            timeout,
-		chunkSize:          chunkSize,
-		enterDelay:         enterDelay,
-		killTermGrace:      killTermGrace,
-		killConfirmTimeout: killConfirmTimeout,
-		reapGrace:          reapGrace,
-		runner:             execRunner{},
-		reapSessions:       killSessionsByPID,
+		binary:         binary,
+		legacyBinary:   legacyBinary,
+		socketName:     socketName,
+		shell:          shellPath,
+		timeout:        timeout,
+		chunkSize:      chunkSize,
+		enterDelay:     enterDelay,
+		reapGrace:      reapGrace,
+		envDir:         opts.EnvDir,
+		runner:         execRunner{},
+		reapSessions:   killSessionsByPID,
+		sessionSockets: make(map[string]string),
 	}
 }
 
@@ -329,61 +363,89 @@ func New(opts Options) *Runtime {
 func (r *Runtime) Create(ctx context.Context, cfg ports.RuntimeConfig) (ports.RuntimeHandle, error) {
 	id, err := tmuxSessionName(cfg.SessionID)
 	if err != nil {
-		return ports.RuntimeHandle{}, err
+		return ports.RuntimeHandle{}, tmuxCreateFailure(err)
 	}
 	if cfg.WorkspacePath == "" {
-		return ports.RuntimeHandle{}, errors.New("tmux runtime: workspace path is required")
+		return ports.RuntimeHandle{}, tmuxCreateFailure(errors.New("tmux runtime: workspace path is required"))
 	}
 	if len(cfg.Argv) == 0 {
-		return ports.RuntimeHandle{}, errors.New("tmux runtime: launch command is required")
+		return ports.RuntimeHandle{}, tmuxCreateFailure(errors.New("tmux runtime: launch command is required"))
 	}
 	if err := validateEnvKeys(cfg.Env); err != nil {
-		return ports.RuntimeHandle{}, err
+		return ports.RuntimeHandle{}, tmuxCreateFailure(err)
 	}
 
-	launchCmd := buildLaunchCommand(cfg)
-	args := newSessionArgs(id, cfg.WorkspacePath, r.shell, launchCmd)
-	if _, err := r.run(ctx, args...); err != nil {
-		return ports.RuntimeHandle{}, fmt.Errorf("tmux runtime: create session %s: %w", id, err)
+	envFile, err := r.writeLaunchEnv(ctx, cfg)
+	if err != nil {
+		return ports.RuntimeHandle{}, tmuxCreateFailure(err)
 	}
+	// The pane's shell deletes the file once it has read it. Delete it here
+	// too when the session never comes up, so no secret is left behind.
+	created := false
+	defer func() {
+		if !created {
+			_ = os.Remove(envFile)
+		}
+	}()
+	launchCmd := buildLaunchCommand(cfg, envFile, r.shell)
+	// The launch command and sourced environment file use POSIX syntax. The
+	// user's $SHELL is only for the interactive fallback after the agent exits.
+	args := newSessionArgs(id, cfg.WorkspacePath, "/bin/sh", launchCmd)
+	if _, err := r.run(ctx, args...); err != nil {
+		return ports.RuntimeHandle{}, tmuxPossibleCreateFailure(
+			fmt.Errorf("tmux runtime: create session %s: %w", id, err),
+			ports.RuntimeHandle{ID: id},
+			ports.RuntimeCleanupNotAttempted,
+		)
+	}
+	r.rememberSessionSocket(id, r.socketName)
+	handle := ports.RuntimeHandle{ID: id}
 	if err := r.verifyPaneWorkingDirectory(ctx, id, cfg.WorkspacePath); err != nil {
-		_ = r.Destroy(context.Background(), ports.RuntimeHandle{ID: id})
-		return ports.RuntimeHandle{}, err
+		return ports.RuntimeHandle{}, r.failedCreatedRuntime(handle, err)
 	}
 
 	// Hide the status bar in the embedded terminal: it clutters the view and
 	// was not designed for the in-browser display context.
 	if _, err := r.run(ctx, setStatusOffArgs(id)...); err != nil {
-		_ = r.Destroy(context.Background(), ports.RuntimeHandle{ID: id})
-		return ports.RuntimeHandle{}, fmt.Errorf("tmux runtime: set status %s: %w", id, err)
+		return ports.RuntimeHandle{}, r.failedCreatedRuntime(handle, fmt.Errorf("tmux runtime: set status %s: %w", id, err))
 	}
 
 	// Enable mouse mode so the embedded terminal's SGR wheel reports scroll the
 	// pane (see setMouseOnArgs). Without it, wheel scrolling silently no-ops.
 	if _, err := r.run(ctx, setMouseOnArgs(id)...); err != nil {
-		_ = r.Destroy(context.Background(), ports.RuntimeHandle{ID: id})
-		return ports.RuntimeHandle{}, fmt.Errorf("tmux runtime: set mouse %s: %w", id, err)
+		return ports.RuntimeHandle{}, r.failedCreatedRuntime(handle, fmt.Errorf("tmux runtime: set mouse %s: %w", id, err))
 	}
 
 	// Size the shared window to the largest attached client, not the most recent
 	// one, so a small secondary viewer (e.g. the phone) can't strip down a larger
 	// client's view (see setWindowSizeLargestArgs).
 	if _, err := r.run(ctx, setWindowSizeLargestArgs(id)...); err != nil {
-		_ = r.Destroy(context.Background(), ports.RuntimeHandle{ID: id})
-		return ports.RuntimeHandle{}, fmt.Errorf("tmux runtime: set window-size %s: %w", id, err)
+		return ports.RuntimeHandle{}, r.failedCreatedRuntime(handle, fmt.Errorf("tmux runtime: set window-size %s: %w", id, err))
 	}
 
-	handle := ports.RuntimeHandle{ID: id}
+	// Make the attach client exit when this session is destroyed rather than
+	// hop onto one of the user's own sessions under a `detach-on-destroy off`
+	// tmux.conf (see setDetachOnDestroyOnArgs).
+	if _, err := r.run(ctx, setDetachOnDestroyOnArgs(id)...); err != nil {
+		return ports.RuntimeHandle{}, r.failedCreatedRuntime(handle, fmt.Errorf("tmux runtime: set detach-on-destroy %s: %w", id, err))
+	}
+
 	alive, err := r.IsAlive(ctx, handle)
 	if err != nil {
-		_ = r.Destroy(context.Background(), handle)
-		return ports.RuntimeHandle{}, fmt.Errorf("tmux runtime: verify session %s: %w", id, err)
+		return ports.RuntimeHandle{}, r.failedCreatedRuntime(handle, fmt.Errorf("tmux runtime: verify session %s: %w", id, err))
 	}
 	if !alive {
-		_ = r.Destroy(context.Background(), handle)
-		return ports.RuntimeHandle{}, fmt.Errorf("tmux runtime: session %s exited before ready", id)
+		return ports.RuntimeHandle{}, r.failedCreatedRuntime(handle, fmt.Errorf("tmux runtime: session %s exited before ready", id))
 	}
+	created = true
 	return handle, nil
+}
+
+func (r *Runtime) failedCreatedRuntime(handle ports.RuntimeHandle, cause error) error {
+	if cleanupErr := r.Destroy(context.Background(), handle); cleanupErr != nil {
+		return tmuxPossibleCreateFailure(errors.Join(cause, cleanupErr), handle, ports.RuntimeCleanupFailed)
+	}
+	return tmuxPossibleCreateFailure(cause, handle, ports.RuntimeCleanupSucceeded)
 }
 
 // Restart replaces the command in an existing pane while preserving the tmux
@@ -411,15 +473,25 @@ func (r *Runtime) Restart(ctx context.Context, handle ports.RuntimeHandle, cfg p
 		return ports.RuntimeHandle{}, err
 	}
 
-	launchCmd := buildLaunchCommand(cfg)
-	if _, err := r.run(ctx, respawnPaneArgs(id, cfg.WorkspacePath, r.shell, launchCmd)...); err != nil {
+	envFile, err := r.writeLaunchEnv(ctx, cfg)
+	if err != nil {
+		return ports.RuntimeHandle{}, err
+	}
+	launchCmd := buildLaunchCommand(cfg, envFile, r.shell)
+	if _, err := r.runForSession(ctx, id, respawnPaneArgs(id, cfg.WorkspacePath, "/bin/sh", launchCmd)...); err != nil {
+		_ = os.Remove(envFile)
 		return ports.RuntimeHandle{}, fmt.Errorf("tmux runtime: restart session %s: %w", id, err)
 	}
 	alive, err := r.IsAlive(ctx, handle)
 	if err != nil {
+		// A failed probe does not show the pane is gone: it may still be
+		// starting and will read, then delete, the file itself.
 		return ports.RuntimeHandle{}, fmt.Errorf("tmux runtime: verify restarted session %s: %w", id, err)
 	}
 	if !alive {
+		// The pane exited, possibly before its shell read the file: no later
+		// reader exists, so the secrets it holds go now.
+		_ = os.Remove(envFile)
 		return ports.RuntimeHandle{}, fmt.Errorf("tmux runtime: session %s exited during restart", id)
 	}
 	return handle, nil
@@ -450,7 +522,7 @@ func (r *Runtime) verifyPaneWorkingDirectory(ctx context.Context, id, want strin
 			case <-time.After(paneCwdVerifyRetryDelay):
 			}
 		}
-		out, err := r.run(ctx, paneCurrentPathArgs(id)...)
+		out, err := r.runForSession(ctx, id, paneCurrentPathArgs(id)...)
 		if err != nil {
 			// A later transient probe failure (e.g. a one-off tmux CLI hiccup)
 			// must not overwrite an already-observed cwd mismatch: the mismatch
@@ -475,104 +547,62 @@ func (r *Runtime) verifyPaneWorkingDirectory(ctx context.Context, id, want strin
 	return lastErr
 }
 
-// Destroy kills the handle's tmux session, confirms the agent process is
-// actually gone, and reaps the pane's leftover background processes. tmux
-// kill-session only sends SIGHUP, which an agent can trap and survive (the
-// reap-then-resurrect bug); Manager.Kill marks the session terminated once
-// Destroy returns, so Destroy resolves the pane's process group first and
-// escalates to an uncatchable SIGKILL, waiting bounded for exit. kill-session
-// also leaves a worker's backgrounded children (e.g. a dev server started with
-// `&`, later reparented to init) holding their ports indefinitely (issue
-// #2523), so Destroy records each pane's session id before teardown and, after
-// kill-session, signals the whole session (see killSessionsByPID). An
-// already-gone session is treated as success (idempotent).
+// Destroy kills the handle's tmux session and reaps the pane processes it
+// leaves behind. `tmux kill-session` only SIGHUPs each pane's foreground
+// process, so a worker's backgrounded children (e.g. a dev server started with
+// `&`, later reparented to init) survive it and hold their ports indefinitely
+// (issue #2523). To catch those, Destroy records each pane's session id before
+// teardown and, after kill-session, signals the whole session (see
+// killSessionsByPID). An already-gone session is treated as success (idempotent).
 func (r *Runtime) Destroy(ctx context.Context, handle ports.RuntimeHandle) error {
 	id, err := handleID(handle)
 	if err != nil {
 		return err
 	}
-	// Resolve the pane's process group before teardown, while the pane still
-	// exists to query. tmux runs each pane in its own group led by pane_pid, so
-	// one group signal reaps the agent and every child it spawned.
-	pgid, havePgid := r.resolvePaneGroup(ctx, id)
 	// Capture pane session ids while the session still exists; a missing
 	// session lists no panes and reaps nothing. Best-effort: failures here must
 	// not block the kill-session below.
 	sessionIDs := r.paneSessionIDs(ctx, id)
 
-	out, err := r.run(ctx, killSessionArgs(id)...)
+	// Re-assert detach-on-destroy immediately before kill-session too. This is
+	// belt-and-suspenders alongside enforceDetachOnDestroy (which now covers
+	// the same guard at legacy-socket adoption time, before Attach can ever
+	// reach the session — see socketForSession): Create also sets this for
+	// every session it starts (see setDetachOnDestroyOnArgs), but re-asserting
+	// here costs one extra call and catches the option ever having been
+	// changed back in between. Fail closed on any other error: kill-session
+	// must not run while the guard is unconfirmed, because a session that dies
+	// with detach-on-destroy still off can hand AO's terminal, and its input,
+	// to one of the user's own sessions (issue #4223).
+	if out, setErr := r.runForSession(ctx, id, setDetachOnDestroyOnArgs(id)...); setErr != nil && !confirmedAbsentOutput(setErr, string(out)) {
+		return fmt.Errorf("tmux runtime: set detach-on-destroy %s: %w", id, setErr)
+	}
+
+	out, err := r.runForSession(ctx, id, killSessionArgs(id)...)
 	// Reap regardless of the kill-session result: orphaned children outlive the
 	// session, so they must be cleaned up even when the session was already
 	// gone (a benign double-kill).
 	r.reapSessions(ctx, sessionIDs, r.reapGrace)
 
 	if err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) && killSessionMissingOutput(string(out)) {
+		// Only confirmed session/server/socket absence is safe to read as
+		// "already gone" (see confirmedAbsentOutput). A transient failure here
+		// (connection refused, protocol mismatch, unexpected server exit) does
+		// not prove kill-session actually ran: treating it as success used to
+		// forget the socket mapping and return nil, so a caller could mark the
+		// session terminated and delete its worktree while the session, and
+		// its detach-on-destroy guard, might still be alive. Returning the
+		// error instead, and leaving the socket mapping intact, keeps this
+		// retryable: a caller that calls Destroy again finds the same cached
+		// socket rather than re-running discovery from scratch.
+		if confirmedAbsentOutput(err, string(out)) {
+			r.forgetSessionSocket(id)
 			return nil
 		}
 		return fmt.Errorf("tmux runtime: destroy session %s: %w", id, err)
 	}
-	if !havePgid {
-		// Pane already gone or unresolvable: kill-session's SIGHUP is all we can
-		// do, and there is no group to confirm. (On Windows, where the pgid
-		// helpers are stubs, this is always the path.)
-		return nil
-	}
-	return r.confirmGroupDead(ctx, id, pgid)
-}
-
-// resolvePaneGroup returns the process-group id of the session's pane, or ok
-// false when it cannot be determined (pane already gone, unparseable output, or
-// a transient tmux failure). A false result makes Destroy fall back to a plain
-// kill-session rather than signaling a guessed group.
-func (r *Runtime) resolvePaneGroup(ctx context.Context, id string) (int, bool) {
-	out, err := r.run(ctx, panePIDArgs(id)...)
-	if err != nil {
-		return 0, false
-	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(out)))
-	if err != nil || pid <= 1 {
-		return 0, false
-	}
-	return paneProcessGroup(pid)
-}
-
-// confirmGroupDead waits for the pane's process group to exit after
-// kill-session's SIGHUP, escalating to SIGKILL once the grace elapses. It
-// returns an error only if the group is still alive after SIGKILL, so
-// Manager.Kill does not mark a still-running agent terminated.
-func (r *Runtime) confirmGroupDead(ctx context.Context, id string, pgid int) error {
-	if r.waitGroupExit(ctx, pgid, r.killTermGrace) {
-		return nil
-	}
-	// SIGKILL is uncatchable, so it reaps an agent that trapped the SIGHUP.
-	_ = terminateProcessGroup(pgid)
-	if r.waitGroupExit(ctx, pgid, r.killConfirmTimeout-r.killTermGrace) {
-		return nil
-	}
-	if processGroupAlive(pgid) {
-		return fmt.Errorf("tmux runtime: destroy session %s: process group %d still alive after SIGKILL", id, pgid)
-	}
+	r.forgetSessionSocket(id)
 	return nil
-}
-
-// waitGroupExit polls until the process group is gone or timeout elapses,
-// returning true once it has exited. A cancelled ctx ends the wait early,
-// returning the group's current liveness.
-func (r *Runtime) waitGroupExit(ctx context.Context, pgid int, timeout time.Duration) bool {
-	deadline := time.Now().Add(timeout)
-	for {
-		if !processGroupAlive(pgid) {
-			return true
-		}
-		if !time.Now().Before(deadline) {
-			return false
-		}
-		if err := sleep(ctx, killPollInterval); err != nil {
-			return !processGroupAlive(pgid)
-		}
-	}
 }
 
 // paneSessionIDs lists the pid of every pane in the session. tmux launches each
@@ -581,7 +611,7 @@ func (r *Runtime) waitGroupExit(ctx context.Context, pgid int, timeout time.Dura
 // any error (including a missing session) or unparseable line yields no ids,
 // and pids <= 1 are skipped so we never signal init or the "current session".
 func (r *Runtime) paneSessionIDs(ctx context.Context, id string) []int {
-	out, err := r.run(ctx, listPanePIDsArgs(id)...)
+	out, err := r.runForSession(ctx, id, listPanePIDsArgs(id)...)
 	if err != nil {
 		return nil
 	}
@@ -597,25 +627,208 @@ func (r *Runtime) paneSessionIDs(ctx context.Context, id string) []int {
 }
 
 // IsAlive reports whether the handle's session still exists via `tmux
-// has-session`. Exit 0 means alive. A non-zero exit with output indicating the
-// session or server is missing is a definitive false, nil. Any other non-zero
-// exit is a probe error (not proof of death) so callers (the reaper feeding
-// the LCM) treat it as a failed probe and never kill a session on a transient
-// error.
+// has-session`. Exit 0 means alive. A non-zero exit with output naming this
+// session as missing is a definitive false, nil. A conclusively absent server
+// — tmux ≥ 3.4 words it "error connecting … (No such file or directory)"
+// rather than "no server running" — wraps ports.ErrRuntimeUnavailable so
+// recovery may recreate it. A transient connection or protocol/client failure
+// wraps ErrRuntimeProbeInconclusive so no caller can treat a possibly-live
+// session as absent. Any other non-zero exit is a plain probe error, which is
+// likewise never per-session death.
 func (r *Runtime) IsAlive(ctx context.Context, handle ports.RuntimeHandle) (bool, error) {
 	id, err := handleID(handle)
 	if err != nil {
 		return false, err
 	}
-	out, err := r.run(ctx, hasSessionArgs(id)...)
+	out, err := r.runForSession(ctx, id, hasSessionArgs(id)...)
 	if err != nil {
 		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) && sessionMissingOutput(string(out)) {
-			return false, nil
+		if errors.As(err, &exitErr) {
+			if sessionMissingOutput(string(out)) {
+				return false, nil
+			}
+			if serverNotRunningOutput(string(out)) || serverSocketAbsentOutput(string(out)) {
+				return false, fmt.Errorf("tmux runtime: probe session %s: %w: %s",
+					id, ports.ErrRuntimeUnavailable, strings.TrimSpace(string(out)))
+			}
+			if transientServerFailureOutput(string(out)) {
+				return false, fmt.Errorf("tmux runtime: probe session %s: %w: %s",
+					id, ports.ErrRuntimeProbeInconclusive, strings.TrimSpace(string(out)))
+			}
 		}
 		return false, fmt.Errorf("tmux runtime: probe session %s: %w", id, err)
 	}
 	return true, nil
+}
+
+// BoundedProcessRoots returns the pids of the session's live panes. tmux has
+// not reaped a live pane's process, so its pid cannot have been reused: the
+// roots need no start bound. A dead pane kept by remain-on-exit is skipped,
+// since its pid may now belong to another process.
+func (r *Runtime) BoundedProcessRoots(ctx context.Context, handle ports.RuntimeHandle) ([]ports.ProcessRoot, error) {
+	id, err := handleID(handle)
+	if err != nil {
+		return nil, err
+	}
+	out, err := r.runForSession(ctx, id, listLivePanePIDsArgs(id)...)
+	if err != nil {
+		if sessionMissingOutput(string(out)) || serverNotRunningOutput(string(out)) || serverSocketAbsentOutput(string(out)) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("tmux runtime: list live pane pids %s: %w", id, err)
+	}
+	return parseLivePaneRoots(string(out)), nil
+}
+
+func parseLivePaneRoots(out string) []ports.ProcessRoot {
+	var roots []ports.ProcessRoot
+	for _, line := range strings.Split(out, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 2 || fields[1] != "0" {
+			continue
+		}
+		pid, err := strconv.Atoi(fields[0])
+		if err != nil || pid <= 1 {
+			continue
+		}
+		roots = append(roots, ports.ProcessRoot{PID: pid})
+	}
+	return roots
+}
+
+// ProcessRootPIDs returns every pane leader pid of the session so memory
+// accounting can walk their descendants. A missing session yields no pids and
+// no error; a tmux probe failure is surfaced so callers do not read it as zero.
+func (r *Runtime) ProcessRootPIDs(ctx context.Context, handle ports.RuntimeHandle) ([]int, error) {
+	id, err := handleID(handle)
+	if err != nil {
+		return nil, err
+	}
+	out, err := r.runForSession(ctx, id, listPanePIDsArgs(id)...)
+	if err != nil {
+		if sessionMissingOutput(string(out)) || serverNotRunningOutput(string(out)) || serverSocketAbsentOutput(string(out)) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("tmux runtime: list pane pids %s: %w", id, err)
+	}
+	var ids []int
+	for _, line := range strings.Split(string(out), "\n") {
+		pid, convErr := strconv.Atoi(strings.TrimSpace(line))
+		if convErr != nil || pid <= 1 {
+			continue
+		}
+		ids = append(ids, pid)
+	}
+	return ids, nil
+}
+
+// ServerPID returns the pid of AO's own tmux server, which every session on
+// this socket shares. It is not reachable by walking up from a pane: the
+// server detaches on startup and is reparented to init, not to anything AO
+// already tracks. Zero, false when the server cannot be reached or the
+// output cannot be parsed, and always without a private socket: the default
+// server is the user's own tmux, and everything in it would read as AO.
+func (r *Runtime) ServerPID(ctx context.Context) (int, bool) {
+	if r.socketName == "" {
+		return 0, false
+	}
+	out, err := r.run(ctx, "display-message", "-p", "#{pid}")
+	if err != nil {
+		return 0, false
+	}
+	pid, convErr := strconv.Atoi(strings.TrimSpace(string(out)))
+	if convErr != nil || pid <= 1 {
+		return 0, false
+	}
+	return pid, true
+}
+
+// IsChildAlive also detects exited panes retained by tmux's remain-on-exit.
+func (r *Runtime) IsChildAlive(ctx context.Context, handle ports.RuntimeHandle) (bool, error) {
+	alive, err := r.IsAlive(ctx, handle)
+	// Unlike agent-session recovery, shell reconciliation can forget a handle
+	// when its server is conclusively absent (e.g. its last shell exited).
+	// Transport and protocol failures remain inconclusive errors.
+	if errors.Is(err, ports.ErrRuntimeUnavailable) {
+		return false, nil
+	}
+	if err != nil || !alive {
+		return false, err
+	}
+	out, err := r.runForSession(ctx, handle.ID, paneDeadArgs(handle.ID)...)
+	if err != nil {
+		return false, fmt.Errorf("tmux runtime: probe child status for %s: %w", handle.ID, err)
+	}
+	states := strings.Fields(string(out))
+	if len(states) == 0 {
+		return false, fmt.Errorf("tmux runtime: no pane status for %s: %w", handle.ID, ports.ErrRuntimeProbeInconclusive)
+	}
+	childAlive := false
+	for _, state := range states {
+		switch state {
+		case "0":
+			childAlive = true
+		case "1":
+		default:
+			return false, fmt.Errorf("tmux runtime: invalid pane status %q for %s: %w", state, handle.ID, ports.ErrRuntimeProbeInconclusive)
+		}
+	}
+	return childAlive, nil
+}
+
+// IsUnsupervisedReviewerAlive detects a live pre-supervisor reviewer process
+// without mistaking the pane's preserved shell or the supervised exit sink for
+// reviewer work.
+func (r *Runtime) IsUnsupervisedReviewerAlive(ctx context.Context, handle ports.RuntimeHandle) (bool, error) {
+	alive, err := r.IsAlive(ctx, handle)
+	if err != nil || !alive {
+		return false, err
+	}
+	entries, panePID, err := r.supervisedProcessTree(ctx, handle)
+	if err != nil {
+		return false, err
+	}
+	return containsUnsupervisedReviewerWorkload(entries, panePID), nil
+}
+
+// ProbeFencedRuntime returns liveness evidence for the exact fenced runtime identity.
+func (r *Runtime) ProbeFencedRuntime(ctx context.Context, ref ports.FencedRuntimeRef) ports.FencedProbeResult {
+	if ref.Handle.ID == "" || ref.SessionID == "" || strings.TrimSpace(ref.Generation) == "" || ref.Handle.ID != string(ref.SessionID) {
+		return ports.FencedProbeResult{Liveness: ports.FencedUnknown, Reason: ports.FencedReasonIdentityMissing}
+	}
+	alive, err := r.IsAlive(ctx, ref.Handle)
+	if err != nil {
+		return ports.FencedProbeResult{Liveness: ports.FencedUnknown, Reason: ports.FencedReasonProbeFailed}
+	}
+	if !alive {
+		return ports.FencedProbeResult{Liveness: ports.FencedDead, Reason: ports.FencedReasonExactAbsent}
+	}
+	entries, panePID, err := r.supervisedProcessTree(ctx, ref.Handle)
+	if err != nil {
+		return ports.FencedProbeResult{Liveness: ports.FencedUnknown, Reason: ports.FencedReasonProbeFailed}
+	}
+	descendants := descendantPIDs(entries, panePID)
+	exactSupervisorFound := false
+	for _, entry := range entries {
+		if entry.pid == panePID || !descendants[entry.pid] || !isAnySupervisorCommand(entry.command) {
+			continue
+		}
+		if isSupervisorCommand(entry.command, string(ref.SessionID), ref.Generation) {
+			exactSupervisorFound = true
+			continue
+		}
+		return ports.FencedProbeResult{Liveness: ports.FencedUnknown, Reason: ports.FencedReasonGenerationMismatch}
+	}
+	if exactSupervisorFound {
+		if containsExactSupervisedWorkload(entries, panePID, string(ref.SessionID), ref.Generation) {
+			return ports.FencedProbeResult{Liveness: ports.FencedAlive, Reason: ports.FencedReasonExactMatch}
+		}
+		return ports.FencedProbeResult{Liveness: ports.FencedDead, Reason: ports.FencedReasonExactAbsent}
+	}
+	// A live pane without the exact AO supervisor may contain a workload that a
+	// user manually relaunched from the preserved shell. That is not proof of
+	// the requested generation, but it is also not proof that the pane is dead.
+	return ports.FencedProbeResult{Liveness: ports.FencedUnknown, Reason: ports.FencedReasonIdentityMissing}
 }
 
 // IsSupervisedProcessAlive reports whether the managed workload for ref is
@@ -624,39 +837,160 @@ func (r *Runtime) IsAlive(ctx context.Context, handle ports.RuntimeHandle) (bool
 // interactive shell behind, a child launched from that shell is treated as a
 // manually resumed workload. Command failures remain inconclusive.
 func (r *Runtime) IsSupervisedProcessAlive(ctx context.Context, handle ports.RuntimeHandle, ref ports.SupervisedProcessRef) (bool, error) {
-	id, err := handleID(handle)
+	entries, panePID, err := r.supervisedProcessTree(ctx, handle)
 	if err != nil {
 		return false, err
-	}
-	paneOut, err := r.run(ctx, panePIDArgs(id)...)
-	if err != nil {
-		return false, fmt.Errorf("tmux runtime: inspect pane pid %s: %w", id, err)
-	}
-	panePID, err := strconv.Atoi(strings.TrimSpace(string(paneOut)))
-	if err != nil || panePID <= 0 {
-		return false, fmt.Errorf("tmux runtime: invalid pane pid %q", strings.TrimSpace(string(paneOut)))
-	}
-
-	processOut, err := r.runCommand(ctx, "ps", "-ww", "-axo", "pid=,ppid=,args=")
-	if err != nil {
-		return false, fmt.Errorf("tmux runtime: inspect process tree %s: %w", id, err)
-	}
-	entries, err := parseProcessTable(string(processOut))
-	if err != nil {
-		return false, fmt.Errorf("tmux runtime: parse process tree %s: %w", id, err)
 	}
 	return containsManagedWorkload(entries, panePID, string(ref.SessionID), ref.LaunchID), nil
 }
 
-// SendMessage sends literal text to the session (chunked via send-keys -l),
-// pauses r.enterDelay so the input settles, then presses Enter to submit. An
-// empty message presses Enter alone (the nudge contract on ports.AgentMessenger).
-//
-// The pause matters for TUIs that treat text and an immediately-following Enter
-// arriving in one burst as a paste, so the Enter becomes a literal newline and
-// nothing is submitted: a large multiline paste can absorb it (issue #2342) and
-// codex's paste-burst detection does the same. Spacing the Enter out makes it a
-// discrete keypress.
+// IsExactSupervisedProcessAlive reports only the AO supervisor matching ref
+// while that supervisor still owns a live managed child. It deliberately
+// excludes both the manual-child fallback used by the ordinary reaper probe
+// and a supervisor that is merely waiting to durably report its child's exit:
+// neither is proof that an agent can safely receive a continuation.
+func (r *Runtime) IsExactSupervisedProcessAlive(ctx context.Context, handle ports.RuntimeHandle, ref ports.SupervisedProcessRef) (bool, error) {
+	if ref.SessionID == "" || strings.TrimSpace(ref.LaunchID) == "" {
+		return false, errors.New("tmux runtime: exact supervisor session and launch are required")
+	}
+	// A reviewer pane may be closed outside AO. Confirm the handle first so a
+	// definitively missing tmux session is reported as not alive instead of the
+	// lower-level pane PID lookup surfacing it as an unexpected error.
+	alive, err := r.IsAlive(ctx, handle)
+	if err != nil || !alive {
+		return false, err
+	}
+	entries, panePID, err := r.supervisedProcessTree(ctx, handle)
+	if err != nil {
+		return false, err
+	}
+	return containsExactSupervisedWorkload(entries, panePID, string(ref.SessionID), ref.LaunchID), nil
+}
+
+// HasSupervisedProcessRecord reports whether an AO supervisor is present in
+// the pane's process tree. A live pane without one may be a reviewer launched
+// by an older AO version, which must retain the legacy child-liveness probe.
+func (r *Runtime) HasSupervisedProcessRecord(ctx context.Context, handle ports.RuntimeHandle) (bool, error) {
+	alive, err := r.IsAlive(ctx, handle)
+	if err != nil || !alive {
+		return false, err
+	}
+	entries, panePID, err := r.supervisedProcessTree(ctx, handle)
+	if err != nil {
+		return false, err
+	}
+	descendants := descendantPIDs(entries, panePID)
+	for _, entry := range entries {
+		if entry.pid != panePID && descendants[entry.pid] && isAnySupervisorCommand(entry.command) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// RunningWorkloadCommands counts shell commands below the exact supervised
+// agent for ref (see ports.WorkloadCommandInspector).
+func (r *Runtime) RunningWorkloadCommands(ctx context.Context, handle ports.RuntimeHandle, ref ports.SupervisedProcessRef) (int, error) {
+	if ref.SessionID == "" || strings.TrimSpace(ref.LaunchID) == "" {
+		return 0, errors.New("tmux runtime: exact supervisor session and launch are required")
+	}
+	entries, panePID, err := r.supervisedProcessTree(ctx, handle)
+	if err != nil {
+		return 0, err
+	}
+	return countWorkloadCommands(entries, panePID, string(ref.SessionID), ref.LaunchID)
+}
+
+// countWorkloadCommands finds the agent the exact supervisor launched and
+// counts the shells it spawned, with everything below them.
+func countWorkloadCommands(entries []processEntry, panePID int, sessionID, launchID string) (int, error) {
+	descendants := descendantPIDs(entries, panePID)
+	supervisor := 0
+	for _, entry := range entries {
+		if entry.pid != panePID && descendants[entry.pid] && isSupervisorCommand(entry.command, sessionID, launchID) {
+			supervisor = entry.pid
+			break
+		}
+	}
+	if supervisor == 0 {
+		return 0, errors.New("tmux runtime: exact supervisor is not running")
+	}
+	agents := 0
+	commands := 0
+	for _, agent := range entries {
+		if agent.ppid != supervisor {
+			continue
+		}
+		agents++
+		below := descendantPIDs(entries, agent.pid)
+		for _, entry := range entries {
+			if entry.pid == agent.pid || !below[entry.pid] || !isShellCommand(entry.command) {
+				continue
+			}
+			// Count each shell once, with its subtree, from its outermost shell.
+			if parent, ok := processByPID(entries, entry.ppid); ok && parent.pid != agent.pid && below[parent.pid] && isShellCommand(parent.command) {
+				continue
+			}
+			commands += len(descendantPIDs(entries, entry.pid))
+		}
+	}
+	if agents == 0 {
+		return 0, errors.New("tmux runtime: supervised agent is not running")
+	}
+	return commands, nil
+}
+
+func processByPID(entries []processEntry, pid int) (processEntry, bool) {
+	for _, entry := range entries {
+		if entry.pid == pid {
+			return entry, true
+		}
+	}
+	return processEntry{}, false
+}
+
+// isShellCommand reports a POSIX or common interactive shell, the way agents
+// run tool commands.
+func isShellCommand(command string) bool {
+	fields := strings.Fields(command)
+	if len(fields) == 0 {
+		return false
+	}
+	name := strings.TrimPrefix(filepath.Base(fields[0]), "-")
+	switch name {
+	case "sh", "bash", "zsh", "dash", "fish", "ksh":
+		return true
+	}
+	return false
+}
+
+func (r *Runtime) supervisedProcessTree(ctx context.Context, handle ports.RuntimeHandle) ([]processEntry, int, error) {
+	id, err := handleID(handle)
+	if err != nil {
+		return nil, 0, err
+	}
+	paneOut, err := r.runForSession(ctx, id, panePIDArgs(id)...)
+	if err != nil {
+		return nil, 0, fmt.Errorf("tmux runtime: inspect pane pid %s: %w", id, err)
+	}
+	panePID, err := strconv.Atoi(strings.TrimSpace(string(paneOut)))
+	if err != nil || panePID <= 0 {
+		return nil, 0, fmt.Errorf("tmux runtime: invalid pane pid %q", strings.TrimSpace(string(paneOut)))
+	}
+	processOut, err := r.runCommand(ctx, "ps", "-ww", "-axo", "pid=,ppid=,args=")
+	if err != nil {
+		return nil, 0, fmt.Errorf("tmux runtime: inspect process tree %s: %w", id, err)
+	}
+	entries, err := parseProcessTable(string(processOut))
+	if err != nil {
+		return nil, 0, fmt.Errorf("tmux runtime: parse process tree %s: %w", id, err)
+	}
+	return entries, panePID, nil
+}
+
+// SendMessage sends literal text to the session (chunked via send-keys -l) then
+// presses Enter to submit. An empty message presses Enter alone (the nudge
+// contract on ports.AgentMessenger).
 //
 // ponytail: send-keys -l chunked is simpler than load-buffer/paste-buffer; the
 // ceiling is very large messages may be slower, but chunk size defaults to 16 KB
@@ -668,18 +1002,19 @@ func (r *Runtime) SendMessage(ctx context.Context, handle ports.RuntimeHandle, m
 	}
 	enterCtx := ctx
 	if message != "" {
+		delay := inputdelay.ForMessage(message, r.enterDelay)
 		messageChunks := chunks(message, r.chunkSize)
 		sendCtx := ctx
 		var finishCancel context.CancelFunc
 		for i, chunk := range messageChunks {
-			if _, err := r.run(sendCtx, sendKeysLiteralArgs(id, chunk)...); err != nil {
+			if _, err := r.runForSession(sendCtx, id, sendKeysLiteralArgs(id, chunk)...); err != nil {
 				if finishCancel != nil {
 					finishCancel()
 				}
 				return fmt.Errorf("tmux runtime: send message %s: %w", id, err)
 			}
 			if i == 0 {
-				completionBudget := sendCompletionBudget(len(messageChunks), r.timeout, r.enterDelay)
+				completionBudget := sendCompletionBudget(len(messageChunks), r.timeout, delay)
 				enterCtx, finishCancel = context.WithTimeout(context.WithoutCancel(ctx), completionBudget)
 				sendCtx = enterCtx
 			}
@@ -700,34 +1035,18 @@ func (r *Runtime) SendMessage(ctx context.Context, handle ports.RuntimeHandle, m
 		// Errors reported by tmux after it accepts a chunk still return to the
 		// caller; they are not retried because AO cannot safely distinguish
 		// whether tmux applied the failed command.
-		if r.enterDelay > 0 {
+		if delay > 0 {
 			select {
 			case <-enterCtx.Done():
 				return enterCtx.Err()
-			case <-time.After(r.enterDelay):
+			case <-time.After(delay):
 			}
 		}
 	}
-	if _, err := r.run(enterCtx, sendEnterArgs(id)...); err != nil {
+	if _, err := r.runForSession(enterCtx, id, sendEnterArgs(id)...); err != nil {
 		return fmt.Errorf("tmux runtime: send enter %s: %w", id, err)
 	}
 	return nil
-}
-
-// sleep waits d, returning early with the context error if ctx is cancelled.
-// A non-positive d returns immediately.
-func sleep(ctx context.Context, d time.Duration) error {
-	if d <= 0 {
-		return nil
-	}
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-t.C:
-		return nil
-	}
 }
 
 func sendCompletionBudget(chunkCount int, commandTimeout, enterDelay time.Duration) time.Duration {
@@ -741,8 +1060,22 @@ func (r *Runtime) Interrupt(ctx context.Context, handle ports.RuntimeHandle) err
 	if err != nil {
 		return err
 	}
-	if _, err := r.run(ctx, sendInterruptArgs(id)...); err != nil {
+	if _, err := r.runForSession(ctx, id, sendInterruptArgs(id)...); err != nil {
 		return fmt.Errorf("tmux runtime: interrupt session %s: %w", id, err)
+	}
+	return nil
+}
+
+// SendInput sends raw terminal input without appending Enter. It is intended
+// for TUI keybindings such as Escape rather than prompt text.
+func (r *Runtime) SendInput(ctx context.Context, handle ports.RuntimeHandle, input string) error {
+	id, err := handleID(handle)
+	if err != nil {
+		return err
+	}
+	args := sendKeysLiteralArgs(id, input)
+	if _, err := r.runForSession(ctx, id, args...); err != nil {
+		return fmt.Errorf("tmux runtime: send input %s: %w", id, err)
 	}
 	return nil
 }
@@ -757,9 +1090,25 @@ func (r *Runtime) GetOutput(ctx context.Context, handle ports.RuntimeHandle, lin
 	if lines <= 0 {
 		return "", errors.New("tmux runtime: lines must be positive")
 	}
-	out, err := r.run(ctx, capturePaneArgs(id, lines)...)
+	out, err := r.runForSession(ctx, id, capturePaneArgs(id, lines)...)
 	if err != nil {
 		return "", fmt.Errorf("tmux runtime: capture output %s: %w", id, err)
+	}
+	return tailLines(trimTrailingBlankLines(string(out)), lines), nil
+}
+
+// GetStyledOutput is GetOutput with tmux's -e flag so SGR styling is retained.
+func (r *Runtime) GetStyledOutput(ctx context.Context, handle ports.RuntimeHandle, lines int) (string, error) {
+	id, err := handleID(handle)
+	if err != nil {
+		return "", err
+	}
+	if lines <= 0 {
+		return "", errors.New("tmux runtime: lines must be positive")
+	}
+	out, err := r.runForSession(ctx, id, capturePaneStyledArgs(id, lines)...)
+	if err != nil {
+		return "", fmt.Errorf("tmux runtime: capture styled output %s: %w", id, err)
 	}
 	return tailLines(trimTrailingBlankLines(string(out)), lines), nil
 }
@@ -768,10 +1117,15 @@ func (r *Runtime) GetOutput(ctx context.Context, handle ports.RuntimeHandle, lin
 // local PTY, sized rows x cols from birth when known. ctx cancellation closes
 // the PTY.
 func (r *Runtime) Attach(ctx context.Context, handle ports.RuntimeHandle, rows, cols uint16) (ports.Stream, error) {
-	argv, err := r.attachCommand(handle)
+	id, err := handleID(handle)
 	if err != nil {
 		return nil, err
 	}
+	socketName, err := r.socketForSession(ctx, id)
+	if err != nil {
+		return nil, fmt.Errorf("tmux runtime: attach session %s: %w", id, err)
+	}
+	argv := r.attachCommandForSocket(id, socketName)
 	return ptyexec.Spawn(ctx, argv, attachEnv(os.Environ()), rows, cols)
 }
 
@@ -798,10 +1152,27 @@ func (r *Runtime) attachCommand(handle ports.RuntimeHandle) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	return r.attachCommandForSocket(id, r.socketName), nil
+}
+
+func (r *Runtime) attachCommandForSocket(id, socketName string) []string {
 	// The embedded xterm renderer supports 24-bit SGR colors. Tell this tmux
 	// client explicitly so tmux forwards RGB instead of quantizing it to the
 	// xterm-256color palette. -T is available in AO's minimum tmux version (3.2).
-	return []string{r.binary, "-u", "-T", "RGB", "attach-session", "-t", id}, nil
+	argv := []string{r.binaryForSocket(socketName)}
+	if socketName != "" {
+		argv = append(argv, "-L", socketName)
+	} else if r.socketName != "" {
+		// A legacy session means tmux's historical machine default, never the
+		// socket named by an inherited TMUX from an AO worker or nested shell.
+		argv = append(argv, "-L", "default")
+	}
+	// Exact-match target: a plain session name falls back to tmux's unique-
+	// prefix matching once this exact session is gone, which can attach the
+	// client onto a different, unrelated session that happens to share the
+	// prefix (see setDetachOnDestroyOnArgs). attach-session accepts the bare
+	// `=<id>` form directly, unlike the pane-targeting set-option calls.
+	return append(argv, "-u", "-T", "RGB", "attach-session", "-t", exactSessionTarget(id))
 }
 
 func attachEnv(base []string) []string {
@@ -829,7 +1200,121 @@ func attachEnv(base []string) []string {
 
 // run wraps runner.Run with a per-call timeout context.
 func (r *Runtime) run(ctx context.Context, args ...string) ([]byte, error) {
-	return r.runCommand(ctx, r.binary, args...)
+	return r.runOnSocket(ctx, r.socketName, args...)
+}
+
+func (r *Runtime) runOnSocket(ctx context.Context, socketName string, args ...string) ([]byte, error) {
+	if socketName != "" {
+		args = append([]string{"-L", socketName}, args...)
+	} else if r.socketName != "" {
+		// Pin legacy discovery and commands to the historical machine default.
+		// Without -L, tmux honors inherited TMUX and may target an unrelated
+		// nested server whose session name happens to collide with AO's handle.
+		args = append([]string{"-L", "default"}, args...)
+	}
+	return r.runCommand(ctx, r.binaryForSocket(socketName), args...)
+}
+
+func (r *Runtime) binaryForSocket(socketName string) string {
+	if socketName == "" && r.socketName != "" {
+		return r.legacyBinary
+	}
+	return r.binary
+}
+
+// runForSession routes sessions created before AO introduced its private tmux
+// socket back to tmux's legacy default socket. The decision is discovered once
+// per daemon lifetime and cached. New sessions always use socketName.
+func (r *Runtime) runForSession(ctx context.Context, id string, args ...string) ([]byte, error) {
+	socketName, err := r.socketForSession(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return r.runOnSocket(ctx, socketName, args...)
+}
+
+func (r *Runtime) socketForSession(ctx context.Context, id string) (string, error) {
+	if r.socketName == "" {
+		return "", nil
+	}
+	r.socketMu.RLock()
+	socketName, ok := r.sessionSockets[id]
+	r.socketMu.RUnlock()
+	if ok {
+		return socketName, nil
+	}
+
+	out, err := r.runOnSocket(ctx, r.socketName, hasSessionArgs(id)...)
+	if err == nil {
+		r.rememberSessionSocket(id, r.socketName)
+		return r.socketName, nil
+	}
+	// Only cross the migration boundary when the private server definitively
+	// lacks this session. An ambiguous probe stays on the private socket so a
+	// transient error cannot redirect a live session elsewhere.
+	if !sessionMissingOutput(string(out)) &&
+		!serverNotRunningOutput(string(out)) &&
+		!serverSocketAbsentOutput(string(out)) {
+		return r.socketName, nil
+	}
+	if r.legacyBinary == "" {
+		return "", fmt.Errorf(
+			"%w: cannot inspect legacy system-socket session %s because system tmux is unavailable",
+			ports.ErrRuntimeProbeInconclusive,
+			id,
+		)
+	}
+	legacyOut, legacyErr := r.runOnSocket(ctx, "", hasSessionArgs(id)...)
+	if legacyErr == nil {
+		// This session predates AO's private socket, so it never ran through
+		// Create and never got detach-on-destroy set (see setDetachOnDestroyOnArgs).
+		// Destroy's own pre-kill reassertion is too late on its own: AO can
+		// Attach to this adopted session immediately, and the session can then
+		// be destroyed by something Destroy never sees — the user exiting the
+		// retained shell, or an external `kill-session` run directly against
+		// the default socket. Enforce (and confirm) the guard right here, the
+		// first moment AO's daemon learns this session exists, so it is in
+		// place before any caller (Attach included) can reach the session.
+		// Fail closed and leave the session uncached on either socket so a
+		// transient failure here stays retryable instead of caching an
+		// unconfirmed adoption.
+		if err := r.enforceDetachOnDestroy(ctx, "", id); err != nil {
+			return "", err
+		}
+		r.rememberSessionSocket(id, "")
+		return "", nil
+	}
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	if sessionMissingOutput(string(legacyOut)) ||
+		serverNotRunningOutput(string(legacyOut)) ||
+		serverSocketAbsentOutput(string(legacyOut)) {
+		// Both known sockets definitively lack the session. Return the private
+		// target so IsAlive's ordinary exact-session handling resolves it: a
+		// live private server reports the session missing, an absent one
+		// reports ErrRuntimeUnavailable so recovery may recreate it.
+		return r.socketName, nil
+	}
+	return "", fmt.Errorf(
+		"%w: system tmux %q could not inspect legacy system-socket session %s: %w",
+		ports.ErrRuntimeProbeInconclusive,
+		r.legacyBinary,
+		id,
+		legacyErr,
+	)
+}
+
+func (r *Runtime) rememberSessionSocket(id, socketName string) {
+	r.socketMu.Lock()
+	r.sessionSockets[id] = socketName
+	r.socketMu.Unlock()
+}
+
+func (r *Runtime) forgetSessionSocket(id string) {
+	r.socketMu.Lock()
+	delete(r.sessionSockets, id)
+	r.socketMu.Unlock()
 }
 
 func (r *Runtime) runCommand(ctx context.Context, name string, args ...string) ([]byte, error) {
@@ -852,12 +1337,16 @@ type processEntry struct {
 }
 
 func parseProcessTable(out string) ([]processEntry, error) {
-	lines := strings.Split(strings.TrimSpace(out), "\n")
+	trimmed := strings.TrimSpace(out)
+	if trimmed == "" {
+		return nil, nil
+	}
+	lines := strings.Split(trimmed, "\n")
 	entries := make([]processEntry, 0, len(lines))
 	for _, line := range lines {
 		fields := strings.Fields(line)
 		if len(fields) < 3 {
-			continue
+			return nil, fmt.Errorf("incomplete process row %q", line)
 		}
 		pid, err := strconv.Atoi(fields[0])
 		if err != nil {
@@ -911,10 +1400,49 @@ func containsManagedWorkload(entries []processEntry, rootPID int, sessionID, lau
 	return hasChild && !hasSupervisor
 }
 
-func containsSupervisor(entries []processEntry, rootPID int, sessionID, launchID string) bool {
+func containsUnsupervisedReviewerWorkload(entries []processEntry, rootPID int) bool {
 	descendants := descendantPIDs(entries, rootPID)
 	for _, entry := range entries {
+		if entry.pid == rootPID || !descendants[entry.pid] || isAnySupervisorCommand(entry.command) {
+			continue
+		}
+		if isPreservedPaneProcess(entry.command) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+func isPreservedPaneProcess(command string) bool {
+	fields := strings.Fields(command)
+	if len(fields) == 0 {
+		return true
+	}
+	name := filepath.Base(fields[0])
+	switch name {
+	case "sh", "bash", "zsh", "fish", "ksh", "dash", "nu", "cat":
+		return true
+	default:
+		return false
+	}
+}
+
+func containsExactSupervisedWorkload(entries []processEntry, rootPID int, sessionID, launchID string) bool {
+	descendants := descendantPIDs(entries, rootPID)
+	supervisorPID := 0
+	for _, entry := range entries {
 		if entry.pid != rootPID && descendants[entry.pid] && isSupervisorCommand(entry.command, sessionID, launchID) {
+			supervisorPID = entry.pid
+			break
+		}
+	}
+	if supervisorPID == 0 {
+		return false
+	}
+	workloadDescendants := descendantPIDs(entries, supervisorPID)
+	for _, entry := range entries {
+		if entry.pid != supervisorPID && workloadDescendants[entry.pid] {
 			return true
 		}
 	}
@@ -933,10 +1461,22 @@ func isAnySupervisorCommand(command string) bool {
 
 func isSupervisorCommand(command, sessionID, launchID string) bool {
 	fields := strings.Fields(command)
-	for i := 0; i+6 < len(fields); i++ {
-		if fields[i] == "agent-process" && fields[i+1] == "supervise" &&
-			fields[i+2] == "--session" && fields[i+3] == sessionID &&
-			fields[i+4] == "--launch" && fields[i+5] == launchID && fields[i+6] == "--" {
+	for i := 0; i+1 < len(fields); i++ {
+		if fields[i] != "agent-process" || fields[i+1] != "supervise" {
+			continue
+		}
+		gotSession, gotLaunch := "", ""
+		for j := i + 2; j+1 < len(fields) && fields[j] != "--"; j++ {
+			switch fields[j] {
+			case "--session":
+				gotSession = fields[j+1]
+				j++
+			case "--launch":
+				gotLaunch = fields[j+1]
+				j++
+			}
+		}
+		if gotSession == sessionID && gotLaunch == launchID {
 			return true
 		}
 	}
@@ -1002,21 +1542,91 @@ func handleID(handle ports.RuntimeHandle) (string, error) {
 
 // -- output detection helpers --
 
-// sessionMissingOutput reports whether a non-zero `tmux has-session` or
-// `tmux kill-session` exit is definitively "session does not exist" rather
-// than a transient probe failure.
+// sessionMissingOutput reports whether a non-zero `tmux has-session` exit is
+// definitively "this session does not exist" — evidence about the probed
+// session itself. Server-level failures deliberately do not match: "no server
+// running" describes the whole server and "error connecting" is a transient
+// socket failure; neither says anything about one session, so treating them as
+// per-session death let a single server outage archive every session on the
+// board (issue #3475). tmux >= 3.5 words a missing target as "no such
+// session: <target>" for some commands, e.g. set-option (issue #6099).
 func sessionMissingOutput(out string) bool {
 	s := strings.ToLower(out)
 	return strings.Contains(s, "can't find session") ||
-		strings.Contains(s, "no server running") ||
-		strings.Contains(s, "error connecting") ||
-		strings.Contains(s, "session not found")
+		strings.Contains(s, "session not found") ||
+		strings.Contains(s, "no such session")
 }
 
-// killSessionMissingOutput reports whether a non-zero `tmux kill-session`
-// failed because the session was already gone.
-func killSessionMissingOutput(out string) bool {
-	return sessionMissingOutput(out)
+func serverNotRunningOutput(out string) bool {
+	s := strings.ToLower(out)
+	return strings.Contains(s, "no server running")
+}
+
+// serverSocketAbsentOutput identifies tmux output meaning the target's Unix
+// socket file does not exist, so no server is listening there. tmux ≥ 3.4
+// reports an absent server this way instead of "no server running". Like
+// "no server running" this is definitive at the server level only; it must
+// not become per-session evidence of death, because liveness callers still
+// distinguish it from a conclusive "can't find session" and recovery paths
+// may recreate the missing server.
+func serverSocketAbsentOutput(out string) bool {
+	s := strings.ToLower(out)
+	return strings.Contains(s, "error connecting") &&
+		strings.Contains(s, "no such file or directory")
+}
+
+func transientServerFailureOutput(out string) bool {
+	s := strings.ToLower(out)
+	return strings.Contains(s, "error connecting") ||
+		strings.Contains(s, "protocol version mismatch") ||
+		strings.Contains(s, "server exited unexpectedly")
+}
+
+// confirmedAbsentOutput reports whether a non-zero tmux exit definitively
+// means the session or its server is gone, as opposed to a merely transient
+// failure (transientServerFailureOutput's "connection refused" / protocol-
+// mismatch / unexpected-exit cases) that leaves the session's actual state
+// unknown. Every caller that decides whether it is safe to treat a tmux
+// failure as "already gone" — Destroy's own kill-session result, its pre-kill
+// detach-on-destroy reassertion, and enforceDetachOnDestroy's legacy-adoption
+// enforcement — uses this and nothing broader: a transient failure proves
+// nothing ran, so treating it as success let a caller believe teardown (or
+// the detach-on-destroy guard) succeeded when it might not have, which could
+// mean deleting a still-running session's worktree, or reopening the
+// terminal/input transfer this guard exists to prevent (issue #4223).
+func confirmedAbsentOutput(err error, out string) bool {
+	var exitErr *exec.ExitError
+	return errors.As(err, &exitErr) &&
+		(sessionMissingOutput(out) || serverNotRunningOutput(out) || serverSocketAbsentOutput(out))
+}
+
+// enforceDetachOnDestroy sets and reads back the session-scoped
+// detach-on-destroy option for id on socketName, so a session AO did not
+// create (currently only a legacy-socket adoption, see socketForSession) is
+// guarded before anything — Attach included — can reach it. Setting alone is
+// not trusted: it is verified with a second read so a target that silently
+// resolved to the wrong session (see setDetachOnDestroyOnArgs) cannot pass
+// unnoticed. Fails closed on any unconfirmed error; a definitively missing
+// session/server is treated as nothing left to guard, matching Destroy's
+// own handling, and is not cached, so a transient failure stays retryable.
+func (r *Runtime) enforceDetachOnDestroy(ctx context.Context, socketName, id string) error {
+	if out, err := r.runOnSocket(ctx, socketName, setDetachOnDestroyOnArgs(id)...); err != nil {
+		if confirmedAbsentOutput(err, string(out)) {
+			return nil
+		}
+		return fmt.Errorf("tmux runtime: set detach-on-destroy for adopted session %s: %w", id, err)
+	}
+	out, err := r.runOnSocket(ctx, socketName, showDetachOnDestroyArgs(id)...)
+	if err != nil {
+		if confirmedAbsentOutput(err, string(out)) {
+			return nil
+		}
+		return fmt.Errorf("tmux runtime: verify detach-on-destroy for adopted session %s: %w", id, err)
+	}
+	if got := strings.TrimSpace(string(out)); got != "on" {
+		return fmt.Errorf("tmux runtime: detach-on-destroy for adopted session %s reports %q, want \"on\"", id, got)
+	}
+	return nil
 }
 
 // -- text helpers --
@@ -1117,17 +1727,19 @@ func shellQuote(s string) string {
 }
 
 // buildLaunchCommand builds the shell command string passed to `sh -c`. It
-// exports env vars, then runs argv, then execs a keep-alive interactive shell
-// so the tmux session survives the agent exiting.
+// loads the session environment from envFile (see launchEnvScript) and runs
+// argv. Short-lived command terminals exit with the command; ordinary
+// interactive runtimes keep the tmux session alive. Supervised launches park
+// on a non-interpreting stdin sink after exit so bytes racing a process exit
+// can never become shell commands; legacy/unsupervised launches retain the
+// interactive-shell fallback used by manual recovery.
 //
-// PATH from cfg.Env is exported last, after all other keys, so an explicit
-// override takes effect.
-func buildLaunchCommand(cfg ports.RuntimeConfig) string {
-	path := cfg.Env["PATH"]
-	if path == "" {
-		path = getenv("PATH")
-	}
-
+// No environment value appears in this string. It becomes the argv of the
+// pane's `sh -c`, which stays alive as the agent's parent and is readable by
+// any local user through `ps`, /proc/<pid>/cmdline, and tmux's
+// #{pane_start_command}; the environment carries saved provider keys and
+// tokens. The shell reads envFile and deletes it before running argv.
+func buildLaunchCommand(cfg ports.RuntimeConfig, envFile, userShell string) string {
 	var b strings.Builder
 	b.WriteString("cd ")
 	b.WriteString(shellQuote(cfg.WorkspacePath))
@@ -1139,6 +1751,44 @@ func buildLaunchCommand(cfg ports.RuntimeConfig) string {
 		// opt out of color explicitly through its configured environment.
 		b.WriteString("unset NO_COLOR; ")
 	}
+	file := shellQuote(envFile)
+	// A file that cannot be read must not start the agent without its
+	// environment (AO_SESSION_ID, PATH, keys).
+	b.WriteString(". " + file + " || { rm -f " + file + "; exit 1; }; rm -f " + file + "; ")
+	// Quote each argv word so spaces inside a word are preserved.
+	parts := make([]string, len(cfg.Argv))
+	for i, a := range cfg.Argv {
+		parts[i] = shellQuote(a)
+	}
+	b.WriteString(strings.Join(parts, " "))
+	if cfg.ExitOnCommandCompletion {
+		// Let the tmux session disappear as soon as its one backend-owned command
+		// completes. The terminal mux then emits `exited`, which drives exact
+		// post-command work such as Codex account verification.
+		b.WriteString(`; exit $?`)
+	} else if cfg.Env["AO_SUPERVISED_PROCESS"] == "1" {
+		// cat consumes and discards any input that arrived while the supervised
+		// child was exiting. Runtime Restart/Destroy replaces or kills the pane.
+		b.WriteString(`; exec cat >/dev/null`)
+	} else {
+		// Keep the tmux session alive after an unsupervised agent exits so the
+		// operator can inspect it and use the historical manual-recovery shell.
+		b.WriteString(`; if [ -n "${SHELL:-}" ]; then exec "$SHELL" -i; else exec `)
+		b.WriteString(shellQuote(userShell))
+		b.WriteString(` -i; fi`)
+	}
+	return b.String()
+}
+
+// launchEnvScript is the shell script the launch command sources: one export
+// per env var. PATH from cfg.Env is exported last, after all other keys, so
+// an explicit override takes effect.
+func launchEnvScript(cfg ports.RuntimeConfig) string {
+	path := cfg.Env["PATH"]
+	if path == "" {
+		path = getenv("PATH")
+	}
+	var b strings.Builder
 	for _, key := range sortedKeys(cfg.Env) {
 		if key == "PATH" || key == "COLORTERM" {
 			continue
@@ -1147,28 +1797,119 @@ func buildLaunchCommand(cfg ports.RuntimeConfig) string {
 		b.WriteString(key)
 		b.WriteString("=")
 		b.WriteString(shellQuote(cfg.Env[key]))
-		b.WriteString("; ")
+		b.WriteString("\n")
 	}
 	// The AO web terminal and tmux attach client both support 24-bit SGR color.
 	// Export this after caller env so agent color detection cannot accidentally
 	// downgrade rich syntax/diff colors to ANSI-256.
-	b.WriteString("export COLORTERM='truecolor'; ")
+	b.WriteString("export COLORTERM='truecolor'\n")
 	if path != "" {
 		b.WriteString("export PATH=")
 		b.WriteString(shellQuote(path))
-		b.WriteString("; ")
+		b.WriteString("\n")
 	}
-	// Quote each argv word so spaces inside a word are preserved.
-	parts := make([]string, len(cfg.Argv))
-	for i, a := range cfg.Argv {
-		parts[i] = shellQuote(a)
-	}
-	b.WriteString(strings.Join(parts, " "))
-	// Keep the tmux session alive after the agent exits so the operator can
-	// inspect the terminal. The shell variable expansion picks up $SHELL from
-	// the process env if set, otherwise falls back to /bin/sh.
-	b.WriteString(`; exec "${SHELL:-/bin/sh}" -i`)
 	return b.String()
+}
+
+// launchEnvMaxAge bounds how long a launch environment file may wait for its
+// shell. The shell reads it as soon as tmux starts the pane, so an older file
+// belongs to a launch that never ran (a crash between write and start).
+const launchEnvMaxAge = 10 * time.Minute
+
+// launchEnvDir is where launch environment files go: under the session's AO
+// data directory, so the secrets they hold stay under ~/.ao.
+func (r *Runtime) launchEnvDir(cfg ports.RuntimeConfig) (string, error) {
+	if r.envDir != "" {
+		// The pane changes to the workspace before it sources the file, so a
+		// relative directory would name a different place there.
+		abs, err := filepath.Abs(r.envDir)
+		if err != nil {
+			return "", fmt.Errorf("tmux runtime: resolve launch environment directory: %w", err)
+		}
+		return abs, nil
+	}
+	dataDir := cfg.Env["AO_DATA_DIR"]
+	if dataDir == "" {
+		dataDir = getenv("AO_DATA_DIR")
+	}
+	if dataDir == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", fmt.Errorf("tmux runtime: resolve AO data directory: %w", err)
+		}
+		dataDir = filepath.Join(home, ".ao", "data")
+	}
+	abs, err := filepath.Abs(dataDir)
+	if err != nil {
+		return "", fmt.Errorf("tmux runtime: resolve AO data directory: %w", err)
+	}
+	return filepath.Join(abs, "runtime-env"), nil
+}
+
+// writeLaunchEnv writes launchEnvScript(cfg) to a new file only this user can
+// read, in a directory only this user can enter, and returns its path.
+func (r *Runtime) writeLaunchEnv(ctx context.Context, cfg ports.RuntimeConfig) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	dir, err := r.launchEnvDir(cfg)
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", fmt.Errorf("tmux runtime: create launch environment directory: %w", err)
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return "", fmt.Errorf("tmux runtime: inspect launch environment directory: %w", err)
+	}
+	if !info.IsDir() {
+		return "", errors.New("tmux runtime: launch environment directory is not a directory")
+	}
+	if info.Mode().Perm() != 0o700 {
+		if err := os.Chmod(dir, 0o700); err != nil { //nolint:gosec // a directory needs its search bit; 0700 is owner-only
+			return "", fmt.Errorf("tmux runtime: restrict launch environment directory: %w", err)
+		}
+	}
+	sweepLaunchEnv(ctx, dir)
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	f, err := os.CreateTemp(dir, "launch-*.env")
+	if err != nil {
+		return "", fmt.Errorf("tmux runtime: create launch environment: %w", err)
+	}
+	name := f.Name()
+	if _, err := f.WriteString(launchEnvScript(cfg)); err != nil {
+		_ = f.Close()
+		_ = os.Remove(name)
+		return "", fmt.Errorf("tmux runtime: write launch environment: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(name)
+		return "", fmt.Errorf("tmux runtime: write launch environment: %w", err)
+	}
+	return name, nil
+}
+
+// sweepLaunchEnv removes launch environment files no shell read in time. It
+// stops when ctx ends; the next launch sweeps what is left.
+func sweepLaunchEnv(ctx context.Context, dir string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if ctx.Err() != nil {
+			return
+		}
+		if !entry.Type().IsRegular() || !strings.HasPrefix(entry.Name(), "launch-") || !strings.HasSuffix(entry.Name(), ".env") {
+			continue
+		}
+		if info, err := entry.Info(); err == nil && time.Since(info.ModTime()) > launchEnvMaxAge {
+			_ = os.Remove(filepath.Join(dir, entry.Name()))
+		}
+	}
 }
 
 func sameDirectory(a, b string) bool {

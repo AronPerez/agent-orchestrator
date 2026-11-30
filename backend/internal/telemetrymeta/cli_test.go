@@ -17,6 +17,7 @@ func TestIsRoutineInternalCLICommandNormalizesLegacyShapes(t *testing.T) {
 		"ao session get sess-123",
 		"ao project ls",
 		"ao pty-host session-1",
+		"ao unreal-provider /tmp/config.json",
 	} {
 		if !IsRoutineInternalCLICommand(commandPath) {
 			t.Errorf("IsRoutineInternalCLICommand(%q) = false, want true", commandPath)
@@ -28,6 +29,7 @@ func TestCLIActorTypeKeepsKnownLegacyUserCommands(t *testing.T) {
 	for _, commandPath := range []string{
 		"ao agent ls",
 		"ao session claim-pr",
+		"ao session interrupt",
 		"ao dev import-projects",
 		"ao project orchestration get",
 		"ao project orchestration set",
@@ -37,6 +39,17 @@ func TestCLIActorTypeKeepsKnownLegacyUserCommands(t *testing.T) {
 	} {
 		if got := CLIActorType("", commandPath); got != "user" {
 			t.Errorf("CLIActorType(%q) = %q, want user", commandPath, got)
+		}
+	}
+}
+
+func TestCLIActorTypeTreatsInternalAgentHandoffAsSystemByDefault(t *testing.T) {
+	for _, commandPath := range []string{
+		"ao session handoff",
+		"ao session handoff submit",
+	} {
+		if got := CLIActorType("", commandPath); got != "system" {
+			t.Errorf("CLIActorType(%q) = %q, want system", commandPath, got)
 		}
 	}
 }

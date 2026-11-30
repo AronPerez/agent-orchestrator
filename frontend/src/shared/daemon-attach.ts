@@ -32,9 +32,13 @@ export type DaemonProbe = {
 	executablePath?: string;
 	workingDirectory?: string;
 	startupWorkingDirectory?: string;
-	/** VCS build stamp (git revision, "-dirty" suffix when the tree was modified).
-	 * Absent on unstamped builds (`go run`) — callers then fall back to path. */
+	/** VCS build stamp (git revision, "-dirty" when modified). Absent on unstamped
+	 * builds (`go run`); callers then fall back to the path check. */
 	buildIdentity?: string;
+	/** Stable outer .AppImage path (AO_APPIMAGE), present only when the daemon's launcher runs under AppImage. */
+	appImagePath?: string;
+	/** The daemon also serves [::1] at its port; absent from an older daemon. */
+	ipv6Loopback?: boolean;
 };
 
 /** A /healthz|/readyz probe of a loopback port; resolves null when nothing valid answers. */
@@ -70,6 +74,8 @@ export function parseDaemonProbe(endpoint: "healthz" | "readyz", body: unknown):
 		startupWorkingDirectory:
 			typeof candidate.startupWorkingDirectory === "string" ? candidate.startupWorkingDirectory : undefined,
 		buildIdentity: typeof candidate.buildIdentity === "string" ? candidate.buildIdentity : undefined,
+		appImagePath: typeof candidate.appImagePath === "string" ? candidate.appImagePath : undefined,
+		...(candidate.ipv6Loopback === true ? { ipv6Loopback: true } : {}),
 	};
 }
 
@@ -153,7 +159,7 @@ async function readinessStatus(
 			pid,
 			executablePath: health.executablePath,
 			workingDirectory: health.workingDirectory,
-			message: "An AO daemon is already running, but it is not ready yet.",
+			message: "An Orchestrator daemon is already running, but it is not ready yet.",
 			code: "not_ready",
 		};
 	}
@@ -177,5 +183,6 @@ async function readinessStatus(
 		pid,
 		executablePath: ready.executablePath,
 		workingDirectory: ready.workingDirectory,
+		...(ready.ipv6Loopback === true ? { ipv6Loopback: true } : {}),
 	};
 }

@@ -1,194 +1,237 @@
-import type {
-	PullRequestFacts,
-	SessionActivity,
-	SessionActivityState,
-	SessionStatus,
-	WorkspaceSession,
-} from "../types/workspace";
-import { appI18n, type MessageKey } from "../i18n";
+import {
+	attentionZone,
+	attentionZoneOrder,
+	boardAttentionZoneOrder,
+	boardKanbanColumnOrder,
+	getAgentActivityView as getPortableAgentActivityView,
+	getAttentionZoneView as getPortableAttentionZoneView,
+	getAttentionZoneViewForZone as getPortableAttentionZoneViewForZone,
+	getKanbanColumnView as getPortableKanbanColumnView,
+	getSessionStatusView as getPortableSessionStatusView,
+	getSessionTimelinePillView as getPortableSessionTimelinePillView,
+	isAgentActivityWorking,
+	isSessionIdle,
+	type AgentActivityView,
+	type AttentionZone,
+	type AttentionZoneView,
+	type KanbanColumn,
+	type KanbanColumnView,
+	type ProductUITranslator,
+	type SessionStatusView,
+	type SessionTimelinePillStatus,
+	type SessionTimelinePillView,
+} from "@aoagents/product-ui";
 import type { TFunction } from "i18next";
+import { appI18n, type MessageKey } from "../i18n";
+import { toKanbanColumn, type SessionActivity, type SessionStatus } from "../types/workspace";
 
-export type AgentActivityView = {
-	state: SessionActivityState;
-	label: string;
-	tone: string;
-	dotClassName: string;
-	breathe: boolean;
-};
-
-type AgentActivityBase = Omit<AgentActivityView, "label"> & { labelKey: MessageKey };
-
-const agentActivityBases: Record<SessionActivityState, AgentActivityBase> = {
-	active: {
-		state: "active",
-		labelKey: "activity.active",
-		tone: "var(--color-status-working)",
-		dotClassName: "bg-status-working",
-		breathe: true,
-	},
-	idle: {
-		state: "idle",
-		labelKey: "activity.idle",
-		tone: "var(--color-status-idle)",
-		dotClassName: "bg-status-idle",
-		breathe: false,
-	},
-	waiting_input: {
-		state: "waiting_input",
-		labelKey: "activity.waiting_input",
-		tone: "var(--color-status-needs-you)",
-		dotClassName: "bg-status-needs-you",
-		breathe: false,
-	},
-	blocked: {
-		state: "blocked",
-		labelKey: "activity.blocked",
-		tone: "var(--color-status-needs-you)",
-		dotClassName: "bg-status-needs-you",
-		breathe: false,
-	},
-	exited: {
-		state: "exited",
-		labelKey: "activity.exited",
-		tone: "var(--color-status-exited)",
-		dotClassName: "bg-status-exited",
-		breathe: false,
-	},
-	unknown: {
-		state: "unknown",
-		labelKey: "activity.unknown",
-		tone: "var(--color-status-unknown)",
-		dotClassName: "bg-status-unknown",
-		breathe: false,
-	},
-};
-
-export function getAgentActivityView(activity?: SessionActivity | null, t: TFunction = appI18n.t): AgentActivityView {
-	const state = activity?.state ?? "unknown";
-	const base = agentActivityBases[state] ?? agentActivityBases.unknown;
-	const { labelKey, ...rest } = base;
-	return { ...rest, label: t(labelKey) };
+function translator(t: TFunction): ProductUITranslator {
+	return (key, values) => t(key as MessageKey, values);
 }
 
-export function isAgentActivityWorking(activity?: SessionActivity | null): boolean {
-	return getAgentActivityView(activity).state === "active";
+export function getAgentActivityView(
+	activity?: SessionActivity | null,
+	t: TFunction = appI18n.t,
+): AgentActivityView {
+	return getPortableAgentActivityView(activity, translator(t));
 }
 
-export type SessionStatusView = {
-	label: string;
+export function getSessionStatusView(
+	status: SessionStatus,
+	t: TFunction = appI18n.t,
+): SessionStatusView {
+	return getPortableSessionStatusView(status, translator(t));
+}
+
+export function getAttentionZoneView(
+	status: SessionStatus,
+	t: TFunction = appI18n.t,
+): AttentionZoneView {
+	return getPortableAttentionZoneView(status, translator(t));
+}
+
+export function getAttentionZoneViewForZone(
+	zone: AttentionZone,
+	t: TFunction = appI18n.t,
+): AttentionZoneView {
+	return getPortableAttentionZoneViewForZone(zone, translator(t));
+}
+
+export type SessionStatusDotView = {
 	className: string;
-	cardClassName?: string;
+	breathe: boolean;
+	/** The agent is waiting on the user; the sidebar swaps the dot for an alert icon. */
+	needsInput?: true;
 };
 
-const sessionStatusLabelKeys: Record<SessionStatus, MessageKey> = {
-	working: "status.working",
-	idle: "status.idle",
-	needs_input: "status.needs_input",
-	exited: "status.exited",
-	no_signal: "status.no_signal",
-	ci_failed: "status.ci_failed",
-	changes_requested: "status.changes_requested",
-	review_pending: "status.review_pending",
-	draft: "status.draft",
-	pr_open: "status.pr_open",
-	approved: "status.approved",
-	mergeable: "status.mergeable",
-	merged: "status.merged",
-	terminated: "status.terminated",
-	unknown: "status.unknown",
-};
-
-const sessionStatusStyles: Record<SessionStatus, Omit<SessionStatusView, "label">> = {
-	working: { className: "text-status-working" },
-	idle: { className: "text-status-idle" },
-	needs_input: { className: "text-status-needs-you" },
-	exited: { className: "text-status-exited" },
-	no_signal: { className: "text-status-unknown" },
-	ci_failed: { className: "text-status-exited" },
-	changes_requested: { className: "text-status-needs-you" },
-	review_pending: { className: "text-status-in-review" },
-	draft: { className: "text-status-in-review" },
-	pr_open: { className: "text-status-in-review" },
-	approved: { className: "text-status-ready" },
-	mergeable: { className: "text-status-ready" },
-	merged: { className: "text-status-merged" },
-	terminated: {
-		className: "text-status-terminated-foreground",
-		cardClassName: "session-card-terminated",
+// The session dot carries two independent signals. Colour matches the card on
+// the board: the lane the session sits in (building, validating, in review,
+// ready; a merged PR is purple), which survives a running agent — `status` is
+// activity-first, so it collapses to `working` the moment an agent wakes and
+// would otherwise take every pull request tone with it. A session that needs
+// the user overrides the lane with the card's needs-attention tone. Finished
+// sessions (archive lane) go grey.
+//
+// Motion stays on raw agent activity, except once the PR is done for good
+// (merged or closed): the card drops its loader there, so the dot holds still
+// even if the agent keeps running.
+export function getSessionStatusDotView(
+	session: {
+		activity?: SessionActivity | null;
+		displayStatus?: string;
+		kanbanColumn?: KanbanColumn;
+		scmStatus?: SessionStatus;
+		status: SessionStatus;
 	},
-	unknown: { className: "text-status-unknown" },
-};
+	t: TFunction = appI18n.t,
+): SessionStatusDotView {
+	const breathe = isAgentActivityWorking(session.activity);
+	const sectionStatus: SessionStatus = session.scmStatus ?? session.status;
+	const dot = (className: string): SessionStatusDotView => ({ className, breathe });
 
-export function getSessionStatusView(status: SessionStatus, t: TFunction = appI18n.t): SessionStatusView {
-	const key = sessionStatusLabelKeys[status] ?? sessionStatusLabelKeys.unknown;
-	const style = sessionStatusStyles[status] ?? sessionStatusStyles.unknown;
-	return { ...style, label: t(key) };
+	if (session.displayStatus === "Closed without merge") {
+		return { className: getSessionStatusView("exited", t).dotClassName, breathe: false };
+	}
+	if (sectionStatus === "exited") return dot("bg-passive");
+	if (sessionNeedsInput(session)) return { ...dot("bg-status-needs-you"), needsInput: true };
+	if (sessionNeedsYou(session)) return dot("bg-status-needs-you");
+
+	const column = toKanbanColumn(session.kanbanColumn, sectionStatus);
+	// The card paints a merged PR purple inside the Ready lane; the dot follows.
+	const merged = session.displayStatus ? session.displayStatus === "Merged" : sectionStatus === "merged";
+	if (column === "ready" && merged) {
+		return { className: getSessionStatusView("merged", t).dotClassName, breathe: false };
+	}
+	return dot(getKanbanColumnView(column, t).dotClassName);
 }
 
-export type AttentionZone = "merge" | "action" | "pending" | "working" | "done";
+/**
+ * The things a sidebar row may flag, in order of how much they ask of the
+ * user. Everything else (working aside, which has its own spinner) is quiet, so
+ * the few icons that appear stand out:
+ *  - "attention", red: the session needs you now (input or blocked, CI failing,
+ *    or changes requested)
+ *  - "ready", green: a PR you can merge
+ *  - "review", orange alert: a person's review is next
+ *  - "merged", purple and dimmed: a PR that has landed, nothing left to do
+ */
+export type SessionRowMarker = "attention" | "ready" | "review" | "merged";
 
-export type AttentionZoneView = {
-	zone: AttentionZone;
-	label: string;
-	glow: string;
-	dot: string;
-	dotGlow: boolean;
-	titleClassName: string;
-	dotClassName: string;
-};
+/**
+ * What a sidebar row says about its session, if anything, from the daemon's
+ * display status (with a fallback to the status for an older daemon). Idle,
+ * exited, draft, AO's active review and closed sessions get no marker: they need
+ * nothing from the user, and the hover card has the detail.
+ */
+export function getSessionRowMarker(session: {
+	activity?: SessionActivity | null;
+	displayStatus?: string;
+	kanbanColumn?: KanbanColumn;
+	scmStatus?: SessionStatus;
+	status: SessionStatus;
+}): SessionRowMarker | null {
+	const sectionStatus: SessionStatus = session.scmStatus ?? session.status;
+	const display = session.displayStatus;
+	if (display === "Terminated" || sectionStatus === "terminated" || display === "Closed without merge") return null;
 
-type AttentionZoneBase = Omit<AttentionZoneView, "label"> & { labelKey: MessageKey };
+	if (sessionNeedsInput(session)) return "attention";
+	if (display === "CI failing" || display === "Merge conflicts" || display === "Changes requested") return "attention";
+	if (!display && (session.status === "ci_failed" || session.status === "changes_requested")) {
+		return "attention";
+	}
 
-const attentionZoneBases: Record<AttentionZone, AttentionZoneBase> = {
-	working: {
-		zone: "working",
-		labelKey: "zone.working",
-		glow: "color-mix(in srgb, var(--color-status-working) 7%, transparent)",
-		dot: "var(--color-status-working)",
-		dotGlow: true,
-		titleClassName: "text-status-working",
-		dotClassName: "bg-status-working",
-	},
-	action: {
-		zone: "action",
-		labelKey: "zone.action",
-		glow: "color-mix(in srgb, var(--color-status-needs-you) 6%, transparent)",
-		dot: "var(--color-status-needs-you)",
-		dotGlow: true,
-		titleClassName: "text-status-needs-you",
-		dotClassName: "bg-status-needs-you",
-	},
-	pending: {
-		zone: "pending",
-		labelKey: "zone.pending",
-		glow: "color-mix(in srgb, var(--color-status-in-review) 5%, transparent)",
-		dot: "var(--color-status-in-review)",
-		dotGlow: false,
-		titleClassName: "text-status-in-review",
-		dotClassName: "bg-status-in-review",
-	},
-	merge: {
-		zone: "merge",
-		labelKey: "zone.merge",
-		glow: "color-mix(in srgb, var(--color-status-ready) 7%, transparent)",
-		dot: "var(--color-status-ready)",
-		dotGlow: true,
-		titleClassName: "text-status-ready",
-		dotClassName: "bg-status-ready",
-	},
-	done: {
-		zone: "done",
-		labelKey: "zone.done",
-		glow: "var(--color-overlay-faint)",
-		dot: "var(--color-status-terminated)",
-		dotGlow: false,
-		titleClassName: "text-status-terminated-foreground",
-		dotClassName: "bg-status-terminated",
-	},
-};
+	switch (toKanbanColumn(session.kanbanColumn, sectionStatus)) {
+		case "needs_review":
+			// The review lane is the person's turn, short of the red states above.
+			// A draft is still the author's, and a PR waiting on its stack parent
+			// is waiting on another PR, so both stay quiet.
+			if (display === "Waiting on base PR") return null;
+			return (display ? display === "Draft" : sectionStatus === "draft") ? null : "review";
+		case "validating":
+			// AO's own review loop needs nothing from the user unless it failed.
+			return display === "Review failed" ? "review" : null;
+		case "ready":
+			if (display ? display === "Merged" : sectionStatus === "merged") return "merged";
+			return (display ? display === "Mergeable" || display === "Approved" : sectionStatus === "mergeable" || sectionStatus === "approved")
+				? "ready"
+				: null;
+		default:
+			return null;
+	}
+}
 
-export const attentionZoneOrder: AttentionZone[] = ["merge", "action", "pending", "working", "done"];
-export const boardAttentionZoneOrder: AttentionZone[] = ["working", "action", "pending", "merge"];
+/**
+ * A sidebar row spins while its agent works, from the moment it is set up.
+ * Working wins over any PR state: the agent may already be on its next PR, and
+ * the hover card has the PR detail.
+ */
+export function isSessionRowWorking(session: {
+	activity?: SessionActivity | null;
+	displayStatus?: string;
+	provisionState?: string;
+}): boolean {
+	if (session.displayStatus === "Terminated") return false;
+	return session.provisionState === "provisioning" || isAgentActivityWorking(session.activity);
+}
+
+/**
+ * The icon that leads a sidebar row: the working spinner while the agent works,
+ * then what the user has to act on (input, CI, review), then the PR state.
+ * Null leaves the quiet dot.
+ */
+export function getSessionRowIndicator(
+	session: Parameters<typeof getSessionRowMarker>[0] & Parameters<typeof isSessionRowWorking>[0],
+): "working" | SessionRowMarker | null {
+	return isSessionRowWorking(session) ? "working" : getSessionRowMarker(session);
+}
+
+// The agent has stopped and is waiting on the user (a question or a decision).
+export function sessionNeedsInput(session: {
+	activity?: SessionActivity | null;
+	displayStatus?: string;
+	status: SessionStatus;
+}): boolean {
+	return (
+		session.status === "needs_input" ||
+		session.activity?.state === "waiting_input" ||
+		session.activity?.state === "blocked" ||
+		session.displayStatus === "Blocked" ||
+		session.displayStatus === "Needs input"
+	);
+}
+
+// Mirrors the board card's needs-attention check; waiting on input is handled
+// before this by sessionNeedsInput.
+function sessionNeedsYou(session: {
+	displayStatus?: string;
+	status: SessionStatus;
+}): boolean {
+	switch (session.displayStatus) {
+		case "CI failing":
+		case "Merge conflicts":
+		case "Changes requested":
+			return true;
+		case undefined:
+			// A daemon too old to send `displayStatus`: the card falls back to the zone.
+			return attentionZone(session.status) === "action";
+		default:
+			return false;
+	}
+}
+
+export function getKanbanColumnView(
+	column: KanbanColumn,
+	t: TFunction = appI18n.t,
+): KanbanColumnView {
+	return getPortableKanbanColumnView(column, translator(t));
+}
+
+export function getSessionTimelinePillView(
+	status: SessionTimelinePillStatus,
+	t: TFunction = appI18n.t,
+): SessionTimelinePillView {
+	return getPortableSessionTimelinePillView(status, translator(t));
+}
 
 /** Live labels for the current locale (getters re-resolve on each access). */
 export const attentionZoneLabel: Record<AttentionZone, string> = {
@@ -209,132 +252,20 @@ export const attentionZoneLabel: Record<AttentionZone, string> = {
 	},
 };
 
-export function attentionZone(input: SessionStatus | Pick<WorkspaceSession, "status">): AttentionZone {
-	const status = typeof input === "string" ? input : input.status;
-	switch (status) {
-		case "merged":
-		case "approved":
-		case "mergeable":
-			return "merge";
-		case "terminated":
-			return "done";
-		case "needs_input":
-		case "exited":
-		case "no_signal":
-		case "ci_failed":
-		case "changes_requested":
-		case "unknown":
-			return "action";
-		case "review_pending":
-		case "pr_open":
-		case "draft":
-			return "pending";
-		case "working":
-		case "idle":
-		default:
-			return "working";
-	}
-}
-
-export function getAttentionZoneView(status: SessionStatus, t: TFunction = appI18n.t): AttentionZoneView {
-	return getAttentionZoneViewForZone(attentionZone(status), t);
-}
-
-export function getAttentionZoneViewForZone(zone: AttentionZone, t: TFunction = appI18n.t): AttentionZoneView {
-	const base = attentionZoneBases[zone];
-	const { labelKey, ...rest } = base;
-	return { ...rest, label: t(labelKey) };
-}
-
-const activeSessionDotClassNames: Partial<Record<SessionStatus, string>> = {
-	working: "bg-status-working",
-	ci_failed: "bg-status-needs-you",
-	changes_requested: "bg-status-needs-you",
-	draft: "bg-status-in-review",
-	review_pending: "bg-status-in-review",
-	pr_open: "bg-status-in-review",
-	approved: "bg-status-ready",
-	mergeable: "bg-status-ready",
-	merged: "bg-status-merged",
+export {
+	attentionZone,
+	attentionZoneOrder,
+	boardAttentionZoneOrder,
+	boardKanbanColumnOrder,
+	isAgentActivityWorking,
+	isSessionIdle,
 };
-
-const scmStatusSeverity: Partial<Record<SessionStatus, number>> = {
-	ci_failed: 0,
-	changes_requested: 1,
-	draft: 2,
-	review_pending: 3,
-	pr_open: 4,
-	approved: 5,
-	mergeable: 6,
-};
-
-function prStatus(pr: PullRequestFacts): SessionStatus {
-	if (pr.ci === "failing") return "ci_failed";
-	if (pr.state === "draft") return "draft";
-	if (pr.review === "changes_requested" || pr.reviewComments) return "changes_requested";
-	if (pr.mergeability === "mergeable") return "mergeable";
-	if (pr.review === "approved") return "approved";
-	if (pr.review === "review_required") return "review_pending";
-	return "pr_open";
-}
-
-// Compatibility for snapshots from an older daemon. New daemons provide the
-// stack-aware scmStatus and always take precedence over this flat PR reduction.
-function fallbackSCMStatus(prs: PullRequestFacts[]): SessionStatus | undefined {
-	const open = prs.filter((pr) => pr.state === "open" || pr.state === "draft");
-	if (open.length > 0) {
-		return open
-			.map(prStatus)
-			.reduce((worst, status) =>
-				(scmStatusSeverity[status] ?? Number.MAX_SAFE_INTEGER) < (scmStatusSeverity[worst] ?? Number.MAX_SAFE_INTEGER)
-					? status
-					: worst,
-			);
-	}
-	return prs.some((pr) => pr.state === "merged") ? "merged" : undefined;
-}
-
-export function getSessionDotView(session: Pick<WorkspaceSession, "activity" | "scmStatus" | "prs">): {
-	className: string;
-} {
-	const activity = getAgentActivityView(session.activity);
-	if (activity.state !== "active") return { className: activity.dotClassName };
-
-	const contextStatus = session.scmStatus ?? fallbackSCMStatus(session.prs) ?? "working";
-	return {
-		className: `${activeSessionDotClassNames[contextStatus] ?? "bg-status-working"} animate-status-pulse`,
-	};
-}
-
-export type SessionTimelinePillStatus = Extract<SessionStatus, "no_signal" | "ci_failed" | "changes_requested">;
-
-export type SessionTimelinePillView = {
-	label: string;
-	tone: string;
-	breathe: boolean;
-};
-
-const sessionTimelinePillBases: Record<
+export type {
+	AgentActivityView,
+	AttentionZone,
+	AttentionZoneView,
+	KanbanColumnView,
+	SessionStatusView,
 	SessionTimelinePillStatus,
-	{ labelKey: MessageKey; tone: string; breathe: boolean }
-> = {
-	no_signal: { labelKey: "timeline.no_signal", tone: "var(--color-status-unknown)", breathe: false },
-	ci_failed: { labelKey: "timeline.ci_failed", tone: "var(--color-status-exited)", breathe: false },
-	changes_requested: {
-		labelKey: "timeline.changes_requested",
-		tone: "var(--color-status-needs-you)",
-		breathe: false,
-	},
+	SessionTimelinePillView,
 };
-
-export function getSessionTimelinePillView(
-	status: SessionTimelinePillStatus,
-	t: TFunction = appI18n.t,
-): SessionTimelinePillView {
-	const base = sessionTimelinePillBases[status];
-	return { label: t(base.labelKey), tone: base.tone, breathe: base.breathe };
-}
-
-export function isSessionIdle(session: Pick<WorkspaceSession, "status">): boolean {
-	return session.status === "idle";
-}

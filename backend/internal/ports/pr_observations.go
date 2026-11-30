@@ -2,6 +2,7 @@ package ports
 
 import (
 	"context"
+	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 )
@@ -48,12 +49,17 @@ type PRCheckObservation struct {
 
 // PRCommentObservation is one review comment observed on the PR.
 type PRCommentObservation struct {
-	ID       string
-	ThreadID string
-	Author   string
-	File     string
-	Line     int
-	Body     string
-	URL      string
-	Resolved bool
+	ID               string
+	ThreadID         string
+	ReviewID         string
+	Author           string
+	File             string
+	Line             int
+	Body             string
+	URL              string
+	Resolved         bool
+	AutoInjectReview bool
+	// CreatedAt is when the provider says the comment was written. Zero when
+	// the provider did not report it.
+	CreatedAt time.Time
 }

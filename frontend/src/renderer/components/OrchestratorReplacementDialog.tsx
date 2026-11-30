@@ -1,29 +1,49 @@
 import * as Dialog from "@radix-ui/react-dialog";
 import { useNavigate } from "@tanstack/react-router";
-import { AlertTriangle, RotateCw, X } from "lucide-react";
+import { AlertTriangle, RotateCw } from "@/components/app-icons";
 import { useTranslation } from "react-i18next";
+import { canBypassOrchestratorApprovals, isChatPreflightCode } from "../lib/spawn-orchestrator";
+import type { OrchestratorReplacementFailure } from "../stores/ui-store";
 import { findProjectOrchestrator, type WorkspaceSummary } from "../types/workspace";
-import { TopbarButton } from "./TopbarButton";
+import { Button } from "./ui/button";
+import { CloseButton } from "./ui/close-button";
+import {
+	settingsDialogContentClass,
+	settingsDialogFooterClass,
+	settingsDialogHeaderClass,
+} from "./ui/dialog";
 
 type OrchestratorReplacementDialogProps = {
 	projectId: string | null;
-	error?: string;
+	pending?: boolean;
+	/** Number of projects with a pending replacement failure (including this one). */
+	pendingCount?: number;
+	error?: OrchestratorReplacementFailure;
 	workspaces: WorkspaceSummary[];
 	onOpenChange: (open: boolean) => void;
 	onRetry: (projectId: string) => void;
+	onRetryAsTui: (projectId: string) => void;
+	onRetryWithoutApprovals: (projectId: string) => void;
 };
 
 export function OrchestratorReplacementDialog({
 	projectId,
+	pending = false,
+	pendingCount = 1,
 	error,
 	workspaces,
 	onOpenChange,
 	onRetry,
+	onRetryAsTui,
+	onRetryWithoutApprovals,
 }: OrchestratorReplacementDialogProps) {
 	const { t } = useTranslation();
 	const navigate = useNavigate();
 	const open = Boolean(projectId && error);
 	const orchestrator = projectId ? findProjectOrchestrator(workspaces, projectId) : undefined;
+	const canBypassApprovals = Boolean(
+		error && canBypassOrchestratorApprovals(error.code, error.details),
+	);
 
 	const openCurrent = () => {
 		if (!projectId || !orchestrator) return;
@@ -35,42 +55,74 @@ export function OrchestratorReplacementDialog({
 	};
 
 	return (
-		<Dialog.Root open={open} onOpenChange={onOpenChange}>
+		<Dialog.Root
+			open={open}
+			onOpenChange={(open) => {
+				if (!pending) onOpenChange(open);
+			}}
+		>
 			<Dialog.Portal>
-				<Dialog.Overlay className="dialog-overlay" />
-				<Dialog.Content className="fixed left-1/2 top-1/2 z-overlay w-dialog-orchestrator -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border bg-surface p-5 shadow-lg">
-					<div className="flex items-start gap-3">
-						<div className="grid size-8 shrink-0 place-items-center rounded-md border border-border bg-muted text-warning">
-							<AlertTriangle className="size-icon-base" aria-hidden="true" />
+				<Dialog.Overlay className="dialog-overlay data-[state=open]:animate-overlay-in" />
+				<Dialog.Content
+					aria-busy={pending}
+					className={`${settingsDialogContentClass} fixed left-1/2 top-1/2 w-dialog-orchestrator -translate-x-1/2 -translate-y-1/2 data-[state=open]:animate-modal-in`}
+				>
+					<Dialog.Close asChild>
+						<CloseButton floating disabled={pending} aria-label={t("orchestratorReplacement.close")} />
+					</Dialog.Close>
+					<div className={settingsDialogHeaderClass}>
+						<div className="flex items-start gap-3">
+							<div className="grid size-8 shrink-0 place-items-center rounded-md border border-border bg-muted text-warning">
+								<AlertTriangle className="size-icon-base" aria-hidden="true" />
+							</div>
+							<div className="min-w-0 flex-1">
+								<Dialog.Title className="settings-dialog-title">{t("orchestratorReplacement.title")}</Dialog.Title>
+								<Dialog.Description className="mt-1 text-control leading-5 text-settings-muted">
+									{error?.message ?? t("orchestratorReplacement.fallback")}
+									{pendingCount > 1 ? (
+										<span className="mt-1 block">
+											{t("orchestratorReplacement.morePending", { count: pendingCount - 1 })}
+										</span>
+									) : null}
+								</Dialog.Description>
+							</div>
 						</div>
-						<div className="min-w-0 flex-1">
-							<Dialog.Title className="text-sm font-medium text-foreground">
-								{t("orchestratorReplacement.title")}
-							</Dialog.Title>
-							<Dialog.Description className="mt-2 text-[13px] leading-5 text-muted-foreground">
-								{error ?? t("orchestratorReplacement.fallback")}
-							</Dialog.Description>
-						</div>
-						<Dialog.Close asChild>
-							<button
-								className="rounded-md p-1 text-passive hover:bg-interactive-hover hover:text-foreground"
-								type="button"
-							>
-								<X className="size-icon-base" aria-hidden="true" />
-								<span className="sr-only">{t("orchestratorReplacement.close")}</span>
-							</button>
-						</Dialog.Close>
 					</div>
-					<div className="mt-5 flex justify-end gap-2">
-						{orchestrator ? (
-							<TopbarButton onClick={openCurrent} variant="primary">
-								{t("orchestratorReplacement.openCurrent")}
-							</TopbarButton>
+					<div className={settingsDialogFooterClass}>
+						{canBypassApprovals ? (
+							<Button
+								type="button"
+								variant="primary"
+								aria-disabled={pending}
+								onClick={() => !pending && projectId && onRetryWithoutApprovals(projectId)}
+							>
+								{t("newTask.startWithoutApprovals", { defaultValue: "Start without approvals" })}
+							</Button>
 						) : null}
-						<TopbarButton onClick={() => projectId && onRetry(projectId)} variant="accent">
+						{error && isChatPreflightCode(error.code) ? (
+							<Button
+								type="button"
+								variant="secondary"
+								aria-disabled={pending}
+								onClick={() => !pending && projectId && onRetryAsTui(projectId)}
+							>
+								{t("newTask.createAsTui")}
+							</Button>
+						) : null}
+						{orchestrator ? (
+							<Button type="button" variant="secondary" disabled={pending} onClick={openCurrent}>
+								{t("orchestratorReplacement.openCurrent")}
+							</Button>
+						) : null}
+						<Button
+							type="button"
+							variant="primary"
+							aria-disabled={pending}
+							onClick={() => !pending && projectId && onRetry(projectId)}
+						>
 							<RotateCw className="size-3.5" aria-hidden="true" />
 							{t("orchestratorReplacement.retry")}
-						</TopbarButton>
+						</Button>
 					</div>
 				</Dialog.Content>
 			</Dialog.Portal>

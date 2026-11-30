@@ -1,6 +1,7 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import * as SecureStore from "expo-secure-store";
+import { normalizeServerHost, type EndpointKind } from "./endpoints";
 import { useCallback, useEffect, useState } from "react";
-import { secureDeleteItem, secureGetItem, secureSetItem } from "./secure-store";
 
 // The user points the app at their AO daemon (over Tailscale/LAN). We store the
 // host + API port; HTTP and WS URLs are derived from them. The Go daemon serves
@@ -15,6 +16,20 @@ export type ServerConfig = {
 	muxPort: string; // legacy separate mux port - unused against the Go daemon
 	secure?: boolean; // use https/wss instead of http/ws (TLS / Tailscale funnel)
 	password: string; // daemon connection password for Authorization header
+	/**
+	 * The machine's stable identity, when known. Used to key per-machine state
+	 * (the chat event cursor) so it survives the address changing as the app
+	 * races between LAN, Tailscale and the tunnel. Absent for a pairing migrated
+	 * from the single-server config until its first connect.
+	 */
+	hostId?: string;
+	/**
+	 * Which kind of endpoint won the race. Drives how often we poll: the
+	 * conversation event stream cannot deliver over a Cloudflare quick tunnel
+	 * (it forwards the body in ~128 KB chunks), so polling is the only live
+	 * signal on that path. Absent for a config that predates the race.
+	 */
+	endpointKind?: EndpointKind;
 };
 
 export const DEFAULT_CONFIG: ServerConfig = {
@@ -26,17 +41,13 @@ export const DEFAULT_CONFIG: ServerConfig = {
 };
 
 export function authHeaders(cfg: ServerConfig): Record<string, string> {
-	return cfg.password ? { Authorization: `Bearer ${cfg.password}` } : {};
+	return {
+		...(cfg.password ? { Authorization: `Bearer ${cfg.password}` } : {}),
+		...(cfg.hostId ? { "X-AO-Expected-Host-ID": cfg.hostId } : {}),
+	};
 }
 
-// Strip a pasted scheme (http://, ws://, …) and trailing slashes so we never
-// build a double-scheme URL like "http://https://host".
-function cleanHost(host: string): string {
-	return host
-		.trim()
-		.replace(/^[a-z][a-z0-9+.-]*:\/\//i, "")
-		.replace(/\/+$/, "");
-}
+export { normalizeServerHost } from "./endpoints";
 
 // Non-secret host/port/TLS config lives in AsyncStorage (plaintext app sandbox).
 const KEY = "ao.serverConfig";
@@ -54,11 +65,11 @@ export async function loadConfig(): Promise<ServerConfig> {
 		// blob. If we find one there, move it into SecureStore and rewrite the blob
 		// without it so the plaintext copy doesn't linger on disk.
 		if (parsed.password) {
-			await secureSetItem(PW_KEY, parsed.password);
+			await SecureStore.setItemAsync(PW_KEY, parsed.password);
 			await writeNonSecret(base);
 			return { ...base, password: parsed.password };
 		}
-		const password = (await secureGetItem(PW_KEY)) ?? "";
+		const password = (await SecureStore.getItemAsync(PW_KEY)) ?? "";
 		return { ...base, password };
 	} catch {
 		return DEFAULT_CONFIG;
@@ -75,9 +86,9 @@ async function writeNonSecret(cfg: ServerConfig): Promise<void> {
 export async function saveConfig(cfg: ServerConfig): Promise<void> {
 	await writeNonSecret(cfg);
 	if (cfg.password) {
-		await secureSetItem(PW_KEY, cfg.password);
+		await SecureStore.setItemAsync(PW_KEY, cfg.password);
 	} else {
-		await secureDeleteItem(PW_KEY);
+		await SecureStore.deleteItemAsync(PW_KEY);
 	}
 }
 
@@ -89,21 +100,50 @@ export async function saveConfig(cfg: ServerConfig): Promise<void> {
  */
 export async function clearConfig(): Promise<void> {
 	await AsyncStorage.removeItem(KEY);
-	await secureDeleteItem(PW_KEY);
+	await SecureStore.deleteItemAsync(PW_KEY);
 }
 
 export function httpBase(cfg: ServerConfig): string {
-	return `${cfg.secure ? "https" : "http"}://${cleanHost(cfg.host)}:${cfg.httpPort}`;
+	return `${cfg.secure ? "https" : "http"}://${normalizeServerHost(cfg.host)}:${cfg.httpPort}`;
 }
 
 export function muxUrl(cfg: ServerConfig): string {
 	// The Go daemon serves the terminal mux at /mux on the same HTTP port as the
 	// REST API (not a separate mux port).
-	return `${cfg.secure ? "wss" : "ws"}://${cleanHost(cfg.host)}:${cfg.httpPort}/mux`;
+	return `${cfg.secure ? "wss" : "ws"}://${normalizeServerHost(cfg.host)}:${cfg.httpPort}/mux`;
+}
+
+/**
+ * What identifies the machine a config points at, for state that belongs to a
+ * daemon rather than to an address.
+ *
+ * The same daemon answers over LAN, Tailscale and the tunnel, and the app races
+ * those on every reconnect, so keying such state by address gives one machine
+ * several identities and loses the state on every network change. A pairing
+ * migrated from the single-server config has no identity until it connects
+ * once, so it falls back to the address.
+ *
+ * One function because two callers already need the same rule — the chat event
+ * cursor (eventCursorKey) and the store's retained project list — and a machine
+ * that counted as the same one for the cursor but a different one for the
+ * project list would be a bug in whichever disagreed.
+ */
+export function machineIdentity(cfg: ServerConfig): string {
+	if (cfg.hostId) return hostMachineIdentity(cfg.hostId);
+	return `${cfg.secure ? "https" : "http"}.${cfg.host}.${cfg.httpPort}`;
+}
+
+/**
+ * The same identity for a paired machine named only by its host id, for when
+ * there is no verified config for it: in the background, or while its
+ * endpoints are being raced.
+ */
+export function hostMachineIdentity(hostId: string): string {
+	return `host.${hostId}`;
 }
 
 export function isConfigured(cfg: ServerConfig): boolean {
-	return cleanHost(cfg.host).length > 0;
+	return normalizeServerHost(cfg.host).length > 0;
 }
 
 // Small reactive hook so screens re-render when the config changes.

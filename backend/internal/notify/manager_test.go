@@ -87,7 +87,7 @@ func TestManagerNotifyPersistsThenPublishes(t *testing.T) {
 	if len(st.rows) != 1 {
 		t.Fatalf("stored rows = %d, want 1", len(st.rows))
 	}
-	if got := st.rows[0]; got.ID != "ntf_1" || got.CreatedAt != now || got.Status != domain.NotificationUnread || got.Title != "checkout-flow needs input" {
+	if got := st.rows[0]; got.ID != "ntf_1" || got.CreatedAt != now || got.Status != domain.NotificationUnread || got.Title != "checkout-flow needs your input" {
 		t.Fatalf("stored notification = %+v", got)
 	}
 	select {
@@ -138,6 +138,28 @@ func TestHubProjectFilter(t *testing.T) {
 		}
 	default:
 		t.Fatal("expected filtered notification")
+	}
+}
+
+func TestHubClearSupersedesQueuedEventsForEverySubscriber(t *testing.T) {
+	hub := NewHub()
+	projectCh, unsubscribe := hub.Subscribe("mer")
+	defer unsubscribe()
+	for i := 0; i < subscriberBuffer; i++ {
+		_ = hub.Publish(context.Background(), domain.NotificationEvent{
+			Kind:   domain.NotificationCreated,
+			Record: domain.NotificationRecord{ID: "old", ProjectID: "mer"},
+		})
+	}
+	_ = hub.Publish(context.Background(), domain.NotificationEvent{Kind: domain.NotificationCleared, ClearID: "clear-1"})
+
+	select {
+	case event := <-projectCh:
+		if event.Kind != domain.NotificationCleared || event.ClearID != "clear-1" {
+			t.Fatalf("event = %+v", event)
+		}
+	default:
+		t.Fatal("project subscriber missed global clear")
 	}
 }
 

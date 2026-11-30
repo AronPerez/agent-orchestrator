@@ -5,10 +5,13 @@
 // hooks into .claude/settings.local.json with Grok-specific AO hook commands.
 // Grok will pick them up via its compat layer.
 //
-// Launch uses a positional prompt for the initial task (in-command delivery).
+// Launch starts Grok's interactive TUI without a prompt. AO delivers the
+// initial task through the terminal after the TUI is ready because Grok's
+// `-p`/`--single` mode is headless and bare positional arguments are parsed as
+// subcommands.
 // AO's standing instructions are appended with `--rules` so Grok's built-in
 // coding-agent system prompt is preserved. Permission handling uses
-// `--permission-mode`. We also pass `--no-auto-update` for headless/scripted use
+// `--permission-mode`. We also pass `--no-auto-update` for AO-managed sessions
 // (parity with Codex no-update).
 // Restore prefers the hook-captured native session id via `-r <id>`.
 //
@@ -22,6 +25,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters"
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/agentbase"
@@ -89,8 +93,13 @@ func New() *Plugin {
 	return &Plugin{}
 }
 
+// EmitsSemanticMessageAcceptance reports that Grok's Claude-compatible
+// UserPromptSubmit hook includes the accepted prompt text.
+func (p *Plugin) EmitsSemanticMessageAcceptance() bool { return true }
+
 var _ adapters.Adapter = (*Plugin)(nil)
 var _ ports.Agent = (*Plugin)(nil)
+var _ ports.SemanticMessageAcceptanceSignaler = (*Plugin)(nil)
 
 // Manifest returns the adapter's static self-description.
 func (p *Plugin) Manifest() adapters.Manifest {
@@ -105,8 +114,15 @@ func (p *Plugin) Manifest() adapters.Manifest {
 	}
 }
 
-// GetLaunchCommand builds `grok --no-auto-update [--permission-mode <mode>] [-- prompt]`.
-// Prompt is delivered positionally so Grok starts an interactive coding session.
+// GetConfigSpec reports Grok Build's optional model override.
+func (p *Plugin) GetConfigSpec(ctx context.Context) (ports.ConfigSpec, error) {
+	return agentbase.ModelConfigSpec(ctx, "Model override passed to `grok --model`.")
+}
+
+// GetLaunchCommand builds `grok --no-auto-update [--permission-mode <mode>]`
+// and leaves the prompt for AO's after-start terminal delivery. Grok's
+// `-p`/`--single` flag runs one headless turn and exits, while a bare prompt is
+// parsed as a subcommand by current Grok versions.
 //
 // Uses --permission-mode (acceptEdits / auto / bypassPermissions) to match
 // `grok -h` output. Default omits the flag so Grok uses its config.
@@ -118,6 +134,7 @@ func (p *Plugin) GetLaunchCommand(ctx context.Context, cfg ports.LaunchConfig) (
 
 	cmd = []string{binary, "--no-auto-update"}
 	appendApprovalFlags(&cmd, cfg.Permissions)
+	agentbase.AppendModelFlag(&cmd, cfg.Config, "--model")
 
 	systemPrompt, err := launchSystemPromptText(cfg)
 	if err != nil {
@@ -127,11 +144,40 @@ func (p *Plugin) GetLaunchCommand(ctx context.Context, cfg ports.LaunchConfig) (
 		cmd = append(cmd, "--rules", systemPrompt)
 	}
 
-	if cfg.Prompt != "" {
-		cmd = append(cmd, "--", cfg.Prompt)
-	}
-
 	return cmd, nil
+}
+
+// GetPromptDeliveryStrategy reports that AO should inject prompted Grok tasks
+// into the interactive terminal after startup.
+func (p *Plugin) GetPromptDeliveryStrategy(ctx context.Context, _ ports.LaunchConfig) (ports.PromptDeliveryStrategy, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	return ports.PromptDeliveryAfterStart, nil
+}
+
+// grokTrustDialogMarker is the heading of Grok's folder-trust dialog, where
+// "n" means "No, quit". Its screen also shows the "Grok Build" footer.
+const grokTrustDialogMarker = "Do you trust the contents of this directory?"
+
+// PromptReadinessHints waits for Grok's interactive UI before AO injects the
+// worker's first task. Grok draws on the alternate screen, so the "Grok Build"
+// footer is only visible in the rendered viewport. Timeout falls back to
+// delivery so a changed startup banner cannot permanently block spawning, but
+// never while the trust dialog is still waiting for an answer.
+func (p *Plugin) PromptReadinessHints(ctx context.Context, _ ports.LaunchConfig) (ports.PromptReadinessHints, error) {
+	if err := ctx.Err(); err != nil {
+		return ports.PromptReadinessHints{}, err
+	}
+	return ports.PromptReadinessHints{
+		InitialDelay:     750 * time.Millisecond,
+		Patterns:         []string{"Grok Build"},
+		PollInterval:     200 * time.Millisecond,
+		Timeout:          8 * time.Second,
+		Lines:            80,
+		RenderedScreen:   true,
+		BlockingPatterns: []string{grokTrustDialogMarker},
+	}, nil
 }
 
 // GetAgentHooks installs Claude Code-shaped hooks because Grok Build has a
@@ -182,6 +228,7 @@ func (p *Plugin) GetRestoreCommand(ctx context.Context, cfg ports.RestoreConfig)
 	cmd = make([]string, 0, 4)
 	cmd = append(cmd, binary, "--no-auto-update")
 	appendApprovalFlags(&cmd, cfg.Permissions)
+	agentbase.AppendModelFlag(&cmd, cfg.Config, "--model")
 	systemPrompt, err := restoreSystemPromptText(cfg)
 	if err != nil {
 		return nil, false, err
@@ -265,3 +312,18 @@ func systemPromptTextFrom(inline, file string) (string, error) {
 	}
 	return strings.TrimRight(string(data), "\n"), nil
 }
+
+// InvalidateBinaryResolution forgets the cached executable path, so the next
+// launch resolves it again: after AO installs a managed copy, for example.
+func (p *Plugin) InvalidateBinaryResolution() {
+	p.binaryMu.Lock()
+	p.resolvedBinary = ""
+	p.binaryMu.Unlock()
+}
+
+// SupportsTerminalVersionRefresh opts into exact-conversation idle restarts.
+// The restore command re-applies session options and explicitly selects the
+// captured native conversation rather than selecting the latest session.
+func (*Plugin) SupportsTerminalVersionRefresh() bool { return true }
+
+var _ ports.AgentTerminalVersionRefresher = (*Plugin)(nil)

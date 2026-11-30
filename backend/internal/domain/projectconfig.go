@@ -18,18 +18,27 @@ import (
 // yet exist (tracker/SCM per-project config) are intentionally absent and land in
 // focused follow-up PRs alongside the code that reads them.
 type ProjectConfig struct {
+	// CanonicalRepoURL explicitly trusts one upstream repository for PR claims.
+	// Numeric PR references use this repository when set; checkout/push stays on origin.
+	CanonicalRepoURL string `json:"canonicalRepoURL,omitempty"`
 	// DefaultBranch is the base branch new session worktrees are created from.
+	// Empty and DefaultBranchAuto both mean infer each repository's Git default.
 	DefaultBranch string `json:"defaultBranch,omitempty"`
 	// SessionPrefix overrides the displayed session-id prefix.
 	SessionPrefix string `json:"sessionPrefix,omitempty"`
 
 	// Env are extra environment variables forwarded into worker session
-	// runtimes. AO-internal vars (AO_SESSION, AO_PROJECT_ID, …) always win.
+	// runtimes. The AO_ namespace is reserved for AO-owned variables.
 	Env map[string]string `json:"env,omitempty"`
 	// Symlinks are repo-relative paths symlinked into each session workspace.
 	Symlinks []string `json:"symlinks,omitempty"`
-	// PostCreate are shell commands run in the workspace after it is created.
+	// PostCreate are shell commands run in the workspace after it is created,
+	// each for at most its own time limit (ParseTimedScriptCommand) or
+	// DefaultScriptStepTimeoutMinutes.
 	PostCreate []string `json:"postCreate,omitempty"`
+	// PreRemove are shell commands run before an AO-managed Git worktree is
+	// permanently removed, each within its own time limit when it sets one.
+	PreRemove []string `json:"preRemove,omitempty"`
 
 	// AgentRules are project-specific standing instructions for worker sessions.
 	AgentRules string `json:"agentRules,omitempty"`
@@ -39,6 +48,14 @@ type ProjectConfig struct {
 	// OrchestratorRules are project-specific standing instructions for
 	// orchestrator sessions.
 	OrchestratorRules string `json:"orchestratorRules,omitempty"`
+	// OrchestratorRulesFile is a repo-relative Markdown/text file whose contents
+	// are appended to OrchestratorRules for orchestrator sessions.
+	OrchestratorRulesFile string `json:"orchestratorRulesFile,omitempty"`
+
+	// OrchestratorPrompt, when set, replaces the built-in orchestrator standing
+	// instructions for this project's orchestrator sessions (OrchestratorRules
+	// and the confidentiality guard still apply). Empty = built-in default.
+	OrchestratorPrompt string `json:"orchestratorPrompt,omitempty"`
 
 	// AgentConfig is the default agent config for the project.
 	AgentConfig AgentConfig `json:"agentConfig,omitempty"`
@@ -50,16 +67,10 @@ type ProjectConfig struct {
 	// triggered. It is configured independently of the Worker override; an empty
 	// list falls back to claude-code (see ResolveReviewerHarness).
 	Reviewers []ReviewerConfig `json:"reviewers,omitempty"`
-
 	// TrackerIntake controls issue-driven worker spawning. It is opt-in and
 	// read-only toward the tracker in v1: matching issues spawn sessions, but the
 	// tracker is not commented on or transitioned.
 	TrackerIntake TrackerIntakeConfig `json:"trackerIntake,omitempty"`
-
-	// OrchestratorPrompt, when set, replaces the built-in orchestrator standing
-	// instructions for this project's orchestrator sessions. The confidentiality
-	// guard is still appended. Empty = built-in default. Used literally.
-	OrchestratorPrompt string `json:"orchestratorPrompt,omitempty"`
 
 	// ContainerReap controls whether AO reaps a worker session's ao.session-
 	// labeled Docker containers on terminal state / kill. Enabled by default;
@@ -68,6 +79,44 @@ type ProjectConfig struct {
 	// opt-out travels with the container at `docker run` time rather than
 	// drifting out of sync with a project-config list.
 	ContainerReap ContainerReapConfig `json:"containerReap,omitempty"`
+
+	// AutoReview controls whether new worker sessions spawned for this project
+	// have automatic PR review enabled by default. The default (false) leaves
+	// sessions with auto-review off; enabling it copies the setting into each
+	// new session at spawn time. Users can still override the per-session toggle
+	// after spawn.
+	AutoReview bool `json:"autoReview,omitempty"`
+
+	// TerminateOnPRMerge controls whether new worker sessions spawned for this project
+	// have PR-merge auto-termination enabled by default. Nil falls back to the
+	// user/global default. Users can still override the per-session toggle after spawn.
+	TerminateOnPRMerge *bool `json:"terminateOnPrMerge,omitempty"`
+
+	// WorkersRequestReview changes what worker sessions are told about AO's
+	// native reviewer. When set, a worker requests an AO review of its own PR
+	// (`ao review trigger`) once the PR is pushed and verified, and again after
+	// each fix it pushes. When unset (the default), workers are still taught
+	// the feature but check with the user or orchestrator before using it.
+	// Read at spawn, when the worker prompt is built.
+	WorkersRequestReview bool `json:"workersRequestReview,omitempty"`
+
+	// Attribution turns off parts of Orchestrator's credit on this project's
+	// commits and PRs. It only matters while the Orchestrator attribution beta
+	// (Settings, Advanced) is on; then every part is on unless disabled here.
+	// Read at spawn.
+	Attribution AttributionConfig `json:"attribution,omitempty"`
+}
+
+// AttributionConfig is the per-project opt-out for Orchestrator attribution.
+// Opt-out fields keep the zero value meaning "on", so existing projects get
+// the default without a migration.
+type AttributionConfig struct {
+	// DisableCommitTrailer stops the Co-authored-by: orchestrator-inc[bot] trailer on
+	// commits made in this project's session worktrees.
+	DisableCommitTrailer bool `json:"disableCommitTrailer,omitempty"`
+	// DisablePRFooter stops the "Generated by Orchestrator" line at the end of
+	// PR bodies that agents write.
+	DisablePRFooter bool `json:"disablePRFooter,omitempty"`
 }
 
 // ContainerReapConfig is the project-level opt-out for #2652's Docker
@@ -82,7 +131,8 @@ type ContainerReapConfig struct {
 // the reviewer vocabulary (ReviewerHarness), which is distinct from the worker
 // AgentHarness set.
 type ReviewerConfig struct {
-	Harness ReviewerHarness `json:"harness"`
+	Harness     ReviewerHarness `json:"harness"`
+	AgentConfig AgentConfig     `json:"agentConfig,omitempty"`
 }
 
 // FallbackReviewerHarness is the reviewer used when a project configures none
@@ -90,17 +140,54 @@ type ReviewerConfig struct {
 const FallbackReviewerHarness = ReviewerClaudeCode
 
 // ResolveReviewerHarness picks the reviewer harness for a worker. A configured
-// reviewer wins. Otherwise the worker's own harness is reused when it is itself
-// a supported reviewer (e.g. a codex worker is reviewed by codex); a worker
-// whose harness is not a reviewer (e.g. crush) falls back to claude-code.
+// reviewer wins. Otherwise only the original, unattended-safe reviewer set is
+// inherited from the worker. Every other reviewer requires explicit selection,
+// so adding an experimental adapter never silently changes an existing project.
 func (c ProjectConfig) ResolveReviewerHarness(worker AgentHarness) ReviewerHarness {
 	if len(c.Reviewers) > 0 {
 		return c.Reviewers[0].Harness
 	}
-	if rh := ReviewerHarness(worker); rh.IsKnown() {
-		return rh
+	switch worker {
+	case HarnessClaudeCode:
+		return ReviewerClaudeCode
+	case HarnessCodex:
+		return ReviewerCodex
+	case HarnessOpenCode:
+		return ReviewerOpenCode
+	case HarnessMuse:
+		return ReviewerMuse
+	case HarnessKimchi:
+		return ReviewerKimchi
 	}
 	return FallbackReviewerHarness
+}
+
+// DefaultWorkerReviewer is the reviewer a project gets when it configures no
+// reviewer: the project's default worker agent, with that worker's model and
+// effort. It returns an empty harness when the project pins no worker agent,
+// or when that agent has no unattended-safe reviewer (see
+// ResolveReviewerHarness), so callers keep their existing fallback.
+//
+// Only model and effort carry over. Permissions and mode are worker settings;
+// a reviewer's sandbox is owned by its adapter and must never inherit a
+// worker's bypass permissions.
+func (c ProjectConfig) DefaultWorkerReviewer() (ReviewerHarness, AgentConfig) {
+	worker := c.Worker.Harness
+	if worker == "" {
+		return "", AgentConfig{}
+	}
+	harness := c.ResolveReviewerHarness(worker)
+	if string(harness) != string(worker) {
+		return "", AgentConfig{}
+	}
+	config := AgentConfig{Model: c.AgentConfig.Model, Effort: c.AgentConfig.Effort}
+	if c.Worker.AgentConfig.Model != "" {
+		config.Model = c.Worker.AgentConfig.Model
+	}
+	if c.Worker.AgentConfig.Effort != "" {
+		config.Effort = c.Worker.AgentConfig.Effort
+	}
+	return harness, config
 }
 
 // RoleOverride overrides the harness and/or agent config for a session role.
@@ -109,19 +196,21 @@ type RoleOverride struct {
 	AgentConfig AgentConfig  `json:"agentConfig,omitempty"`
 }
 
-// DefaultBranchName is the base branch used when a project configures none.
-const DefaultBranchName = "main"
-
-// maxOrchestratorPromptBytes bounds the per-project orchestrator prompt so it
-// stays well within process-arg limits when injected into an agent launch.
-const maxOrchestratorPromptBytes = 64 * 1024
+const (
+	// DefaultBranchAuto tells callers to infer the Git default branch for each
+	// repository instead of naming one branch for the whole project.
+	DefaultBranchAuto = "auto"
+	// DefaultBranchName is the branch AO selects when it creates a repository.
+	// Automatic resolution never uses it as a guess for existing repositories.
+	DefaultBranchName = "main"
+)
 
 // DefaultProjectConfig returns the config a project has when it sets nothing:
-// branch "main". Every other field defaults to its zero value (no
-// env/symlinks/post-create, agent + role defaults).
+// automatic per-repository branch resolution. Every other field defaults to
+// its zero value (no env/symlinks/post-create, agent + role defaults).
 func DefaultProjectConfig() ProjectConfig {
 	return ProjectConfig{
-		DefaultBranch: DefaultBranchName,
+		DefaultBranch: DefaultBranchAuto,
 	}
 }
 
@@ -136,6 +225,17 @@ func (c ProjectConfig) WithDefaults() ProjectConfig {
 	return c
 }
 
+// WorktreeBaseBranch translates project configuration into the workspace
+// interface. An empty value tells the workspace adapter to resolve a remote
+// HEAD independently for the repository it is materializing.
+func (c ProjectConfig) WorktreeBaseBranch() string {
+	branch := c.WithDefaults().DefaultBranch
+	if branch == DefaultBranchAuto {
+		return ""
+	}
+	return branch
+}
+
 // IsZero reports whether the config carries no settings, so storage can persist
 // SQL NULL and resolution can skip an empty config.
 func (c ProjectConfig) IsZero() bool {
@@ -145,11 +245,30 @@ func (c ProjectConfig) IsZero() bool {
 // Validate rejects values outside the typed vocabulary so a bad config is
 // refused when it is set (CLI/API) rather than surfacing at spawn.
 func (c ProjectConfig) Validate() error {
+	if c.CanonicalRepoURL != "" {
+		if err := c.ValidateCanonicalRepository(c.CanonicalRepoURL); err != nil {
+			return err
+		}
+	}
 	if err := c.AgentConfig.Validate(); err != nil {
 		return err
 	}
 	if err := validateNameComponent("sessionPrefix", c.SessionPrefix); err != nil {
 		return err
+	}
+	seenEnv := make(map[string]bool, len(c.Env))
+	for key, value := range c.Env {
+		if !validEnvName(key) || strings.ContainsRune(value, '\x00') {
+			return fmt.Errorf("env %q: invalid variable name or value", key)
+		}
+		folded := strings.ToUpper(key)
+		if strings.HasPrefix(folded, "AO_") {
+			return fmt.Errorf("env %q: AO_ prefix is reserved", key)
+		}
+		if seenEnv[folded] {
+			return fmt.Errorf("env %q: duplicate variable name", key)
+		}
+		seenEnv[folded] = true
 	}
 	for role, ro := range map[string]RoleOverride{"worker": c.Worker, "orchestrator": c.Orchestrator} {
 		if ro.Harness != "" && !ro.Harness.IsKnown() {
@@ -164,12 +283,24 @@ func (c ProjectConfig) Validate() error {
 			return fmt.Errorf("symlink %q: %w", s, err)
 		}
 	}
+	if err := validateScriptSteps("postCreate", c.PostCreate); err != nil {
+		return err
+	}
+	if err := validateScriptSteps("preRemove", c.PreRemove); err != nil {
+		return err
+	}
 	if err := validateRepoRelative(c.AgentRulesFile); err != nil {
 		return fmt.Errorf("agentRulesFile %q: %w", c.AgentRulesFile, err)
+	}
+	if err := validateRepoRelative(c.OrchestratorRulesFile); err != nil {
+		return fmt.Errorf("orchestratorRulesFile %q: %w", c.OrchestratorRulesFile, err)
 	}
 	for i, rv := range c.Reviewers {
 		if !rv.Harness.IsKnown() {
 			return fmt.Errorf("reviewers[%d].harness: unknown harness %q", i, rv.Harness)
+		}
+		if err := rv.AgentConfig.Validate(); err != nil {
+			return fmt.Errorf("reviewers[%d].agentConfig: %w", i, err)
 		}
 	}
 	if err := c.TrackerIntake.Validate(); err != nil {
@@ -179,6 +310,23 @@ func (c ProjectConfig) Validate() error {
 		return fmt.Errorf("orchestratorPrompt: %d bytes exceeds max %d", n, maxOrchestratorPromptBytes)
 	}
 	return nil
+}
+
+// maxOrchestratorPromptBytes bounds the per-project orchestrator prompt so it
+// stays well within process-arg limits when injected into an agent launch.
+const maxOrchestratorPromptBytes = 64 * 1024
+
+func validEnvName(name string) bool {
+	if name == "" {
+		return false
+	}
+	for i, r := range name {
+		if r == '_' || r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' || i > 0 && r >= '0' && r <= '9' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 func validateNoWhitespaceField(name, value string) error {

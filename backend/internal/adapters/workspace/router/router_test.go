@@ -23,7 +23,6 @@ type recordingWorkspace struct {
 	restoreCalls       int
 	destroyCalls       int
 	forceDestroyCalls  int
-	existsCalls        int
 	stashCalls         int
 	applyCalls         int
 	addExcludeCalls    int
@@ -35,6 +34,14 @@ type recordingWorkspace struct {
 	lastPatterns       []string
 	lastProjectCreate  ports.WorkspaceProjectConfig
 	path               string
+}
+
+func (w *recordingWorkspace) ResolveDefaultBranch(_ context.Context, _ string, _ string) (ports.WorkspaceDefaultBranch, error) {
+	return ports.WorkspaceDefaultBranch{Remote: "origin", Branch: "main", BaseRef: "refs/remotes/origin/main"}, nil
+}
+
+func (w *recordingWorkspace) FetchDefaultBranch(_ context.Context, _ string, _ ports.WorkspaceDefaultBranch) error {
+	return nil
 }
 
 func (w *recordingWorkspace) Create(_ context.Context, cfg ports.WorkspaceConfig) (ports.WorkspaceInfo, error) {
@@ -62,11 +69,6 @@ func (w *recordingWorkspace) ForceDestroy(_ context.Context, info ports.Workspac
 	w.forceDestroyCalls++
 	w.lastInfo = info
 	return nil
-}
-func (w *recordingWorkspace) Exists(_ context.Context, info ports.WorkspaceInfo) (bool, error) {
-	w.existsCalls++
-	w.lastInfo = info
-	return true, nil
 }
 func (w *recordingWorkspace) StashUncommitted(_ context.Context, info ports.WorkspaceInfo) (string, error) {
 	w.stashCalls++

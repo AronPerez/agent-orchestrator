@@ -1,19 +1,52 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ComponentProps } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkspaceSession } from "../types/workspace";
-import { isMacPlatform } from "../lib/platform";
 import { CenterPane } from "./CenterPane";
+import { TabSplitMenuContext } from "./TabContextMenu";
 import { TooltipProvider } from "./ui/tooltip";
+
+vi.mock("./NotificationCenter", () => ({ NotificationCenter: () => <button type="button" aria-label="Notifications" /> }));
 
 const shortcutMocks = vi.hoisted(() => ({
 	closeListener: undefined as (() => void) | undefined,
+	nextTabListener: undefined as (() => void) | undefined,
+	previousTabListener: undefined as (() => void) | undefined,
 	closeableStates: [] as boolean[],
+}));
+
+const reorderMocks = vi.hoisted(() => ({
+	onReorder: undefined as ((values: string[]) => void) | undefined,
+}));
+
+const renameSessionMock = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
+
+vi.mock("../lib/rename-session", () => ({ renameSession: renameSessionMock }));
+
+vi.mock("motion/react", () => ({
+	motion: {
+		div: ({ layoutScroll: _layoutScroll, ...props }: ComponentProps<"div"> & { layoutScroll?: boolean }) => <div {...props} />,
+	},
+	Reorder: {
+		Group: ({ children, onReorder }: { children: ReactNode; onReorder: (values: string[]) => void }) => {
+			reorderMocks.onReorder = onReorder;
+			return <div data-testid="reorderable-terminal-tabs">{children}</div>;
+		},
+		Item: ({ children, value }: { children: ReactNode; value: string }) => (
+			<div data-terminal-tab-key={value}>{children}</div>
+		),
+	},
+	useDragControls: () => ({ start: vi.fn() }),
+	useMotionValue: () => ({ get: () => 0, set: vi.fn(), on: () => () => {} }),
 }));
 
 vi.mock("../lib/bridge", () => ({
 	aoBridge: {
+		editorHandoff: {
+			getState: async () => ({ workspaceAvailable: false, targets: [] }),
+		},
 		app: {
 			setCloseShellTerminalShortcutEnabled: (enabled: boolean) => shortcutMocks.closeableStates.push(enabled),
 			onCloseShellTerminalShortcut: (listener: () => void) => {
@@ -22,13 +55,37 @@ vi.mock("../lib/bridge", () => ({
 					if (shortcutMocks.closeListener === listener) shortcutMocks.closeListener = undefined;
 				};
 		},
+			onPreviousTabShortcut: (listener: () => void) => {
+				shortcutMocks.previousTabListener = listener;
+				return () => {
+					if (shortcutMocks.previousTabListener === listener) shortcutMocks.previousTabListener = undefined;
+				};
+			},
+			onNextTabShortcut: (listener: () => void) => {
+				shortcutMocks.nextTabListener = listener;
+				return () => {
+					if (shortcutMocks.nextTabListener === listener) shortcutMocks.nextTabListener = undefined;
+				};
+			},
 		},
 	},
 }));
 
 // The terminal body pulls in xterm/SSE machinery irrelevant to the header under test.
 vi.mock("./TerminalPane", () => ({
-	TerminalPane: () => <div>terminal body</div>,
+	TerminalPane: (props: {
+		focusRequested?: boolean;
+		inputDisabled?: boolean;
+	}) => {
+		return (
+			<div
+				data-focus-requested={props.focusRequested ? "true" : "false"}
+				data-input-disabled={props.inputDisabled ? "true" : "false"}
+			>
+				terminal body
+			</div>
+		);
+	},
 }));
 
 const worker = {
@@ -46,16 +103,24 @@ const worker = {
 } satisfies WorkspaceSession;
 
 function renderCenterPane(props: Partial<ComponentProps<typeof CenterPane>> = {}) {
+	const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 	return render(
 		<TooltipProvider>
 			<CenterPane daemonReady theme="dark" {...props} />
 		</TooltipProvider>,
+		{
+			wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
+		},
 	);
 }
 
 beforeEach(() => {
 	shortcutMocks.closeListener = undefined;
+	shortcutMocks.nextTabListener = undefined;
+	shortcutMocks.previousTabListener = undefined;
 	shortcutMocks.closeableStates.length = 0;
+	reorderMocks.onReorder = undefined;
+	renameSessionMock.mockReset().mockResolvedValue(undefined);
 });
 
 describe("CenterPane toolbar session label", () => {
@@ -67,32 +132,121 @@ describe("CenterPane toolbar session label", () => {
 			createdAt: "2026-07-22T00:00:00Z",
 		}));
 
-	it("shows the session display name for a worker", () => {
+	it("shows the session display name while naming the harness accessibly", () => {
 		renderCenterPane({ session: worker });
 		expect(screen.getByText("do the thing")).toBeInTheDocument();
+		expect(screen.queryByText("Claude Code")).not.toBeInTheDocument();
 		expect(screen.queryByText("sess-1")).not.toBeInTheDocument();
+		expect(screen.getByTestId("terminal-interaction-surface")).not.toHaveAttribute("inert");
+	});
+
+	it("renames the owning session from a double-click on its terminal tab", async () => {
+		const user = userEvent.setup();
+		const onSelectSessionTerminal = vi.fn();
+		renderCenterPane({ session: worker, onSelectSessionTerminal });
+
+		await user.dblClick(screen.getByRole("tab", { name: /^do the thing/ }));
+		const input = screen.getByRole("textbox", { name: "Rename do the thing" });
+		await user.clear(input);
+		await user.type(input, "  clearer task  {Enter}");
+
+		await waitFor(() => expect(renameSessionMock).toHaveBeenCalledWith("sess-1", "clearer task"));
+		expect(onSelectSessionTerminal).toHaveBeenCalledOnce();
+	});
+
+	it("starts owning-session rename from its context menu", async () => {
+		const user = userEvent.setup();
+		const onSelectSessionTerminal = vi.fn();
+		renderCenterPane({ session: worker, onSelectSessionTerminal });
+
+		fireEvent.contextMenu(screen.getByRole("tab", { name: /^do the thing/ }));
+		const renameItem = await screen.findByRole("menuitem", { name: "Rename do the thing" });
+		expect(renameItem).toHaveTextContent(/^RenameF2$/);
+		expect(renameItem.querySelector("svg")).toBeInTheDocument();
+		await user.click(renameItem);
+
+		expect(screen.getByRole("textbox", { name: "Rename do the thing" })).toHaveFocus();
+		expect(onSelectSessionTerminal).not.toHaveBeenCalled();
+	});
+
+	it("cancels owning-session rename with Escape", async () => {
+		const user = userEvent.setup();
+		renderCenterPane({ session: worker });
+
+		const tab = screen.getByRole("tab", { name: /^do the thing/ });
+		tab.focus();
+		await user.keyboard("{F2}");
+		const input = screen.getByRole("textbox", { name: "Rename do the thing" });
+		await user.clear(input);
+		await user.type(input, "discard this{Escape}");
+
+		expect(renameSessionMock).not.toHaveBeenCalled();
+		expect(screen.getByRole("tab", { name: /^do the thing/ })).toBeInTheDocument();
+	});
+
+	it("does not offer rename on the project orchestrator's tab", async () => {
+		const user = userEvent.setup();
+		renderCenterPane({ session: { ...worker, id: "sess-orch", kind: "orchestrator" } });
+
+		const tab = screen.getByRole("tab", { name: /^Orchestrator/ });
+		expect(tab).not.toHaveAttribute("aria-keyshortcuts");
+		await user.dblClick(tab);
+		tab.focus();
+		await user.keyboard("{F2}");
+		fireEvent.contextMenu(tab);
+
+		expect(screen.queryByRole("textbox", { name: /^Rename/ })).not.toBeInTheDocument();
+		expect(await screen.findByRole("menuitem", { name: /^Rename/ })).toHaveAttribute("aria-disabled", "true");
+		expect(renameSessionMock).not.toHaveBeenCalled();
+	});
+
+	it.each(["", "do the thing"])("does not persist the no-op terminal-tab rename %j", async (nextName) => {
+		const user = userEvent.setup();
+		renderCenterPane({ session: worker });
+
+		await user.dblClick(screen.getByRole("tab", { name: /^do the thing/ }));
+		const input = screen.getByRole("textbox", { name: "Rename do the thing" });
+		expect(input).toHaveAttribute("maxlength", "100");
+		await user.clear(input);
+		if (nextName) await user.type(input, nextName);
+		await user.keyboard("{Enter}");
+
+		expect(renameSessionMock).not.toHaveBeenCalled();
+		expect(screen.getByRole("tab", { name: /^do the thing/ })).toBeInTheDocument();
 	});
 
 	it("renders only this session's own tab, never a sibling session", () => {
 		renderCenterPane({ session: worker });
 
 		const sessionTab = screen.getByRole("tab", { name: /^do the thing/ });
+		const sessionFrame = sessionTab.closest("[data-terminal-tab-frame]");
 		expect(sessionTab).toHaveAttribute("aria-selected", "true");
-		expect(sessionTab.parentElement).toHaveClass("self-stretch", "bg-overlay");
-		expect(sessionTab.parentElement).not.toHaveClass("session-primary-tab");
-		expect(sessionTab.parentElement).not.toHaveClass("rounded-md");
-		expect(sessionTab).toHaveAccessibleName("do the thing · Working");
-		expect(sessionTab.querySelector('[title="Working"]')).toBeInTheDocument();
-		expect(sessionTab.parentElement?.querySelector('img[aria-hidden="true"]')).toBeInTheDocument();
+		expect(sessionFrame).toHaveClass(
+			"self-stretch",
+			"border-border",
+			"bg-overlay",
+		);
+		expect(sessionFrame).not.toHaveClass("session-primary-tab", "rounded-md");
+		expect(sessionTab).toHaveAccessibleName("do the thing · Claude Code · Working");
+		expect(sessionTab.querySelector('[title="Working"]')).not.toBeInTheDocument();
+		expect(sessionTab.querySelector('img[aria-hidden="true"]')).toBeInTheDocument();
 		expect(screen.queryByRole("tab", { name: "review the change" })).not.toBeInTheDocument();
 	});
 
-	it("keeps the main agent tab permanent, prominent, and solely branded by the harness", () => {
+	it("places the active session indicator along the bottom edge", () => {
+		renderCenterPane({ session: worker });
+
+		const indicator = screen.getByTestId("active-terminal-tab-indicator");
+		expect(indicator).toHaveClass("bottom-0", "h-0.5");
+	});
+
+	it("keeps the main agent tab permanent while the avatar visually signals the harness", () => {
 		const [shell] = makeShells(1);
 		renderCenterPane({
 			session: worker,
 			shellTerminals: [shell],
 			terminalTarget: {
+				generation: shell.createdAt,
 				kind: "shell",
 				handleId: shell.handleId,
 				title: shell.title,
@@ -100,9 +254,9 @@ describe("CenterPane toolbar session label", () => {
 		});
 
 		const mainTab = screen.getByRole("tab", { name: /^do the thing/ });
-		const mainContainer = mainTab.parentElement;
-		expect(mainContainer).toHaveAttribute("data-terminal-role", "primary");
-		expect(mainContainer).toHaveClass("self-stretch", "bg-surface");
+		const mainContainer = mainTab.closest("[data-terminal-tab-frame]");
+		expect(mainContainer).toHaveClass("self-stretch", "min-w-shell-tab-min", "max-w-session-tab-max");
+		expect(mainContainer).not.toHaveClass("bg-surface");
 		expect(mainContainer).not.toHaveClass("session-primary-tab");
 		expect(mainContainer).not.toHaveClass("rounded-md");
 		expect(mainContainer).not.toHaveClass("before:bg-accent");
@@ -116,8 +270,23 @@ describe("CenterPane toolbar session label", () => {
 		const auxiliaryTab = screen.getByRole("tab", { name: shell.title });
 		expect(auxiliaryTab.parentElement?.querySelector("img")).not.toBeInTheDocument();
 		expect(screen.getByRole("button", { name: `Close terminal ${shell.title}` })).toBeInTheDocument();
-		expect(mainTab.querySelector('[title="Working"]')).toHaveClass("self-center");
-		expect(mainTab.querySelector('[title="Working"]')).not.toHaveClass("-translate-y-px");
+		expect(mainTab.querySelector('[title="Working"]')).not.toBeInTheDocument();
+	});
+
+	it("keeps the owner tab in the scrollable terminal list", () => {
+		const [shell] = makeShells(1);
+		renderCenterPane({ session: worker, shellTerminals: [shell] });
+
+		const ownerTab = screen.getByRole("tab", { name: /^do the thing/ });
+		const ownerCard = ownerTab.closest("[data-terminal-tab-frame]");
+		const scrollRegion = document.querySelector(".session-tab-scroll-region");
+		const avatar = ownerCard?.querySelector('img[aria-hidden="true"]');
+
+		expect(ownerCard).toHaveClass("min-w-shell-tab-min", "shrink-0");
+		expect(ownerCard).not.toHaveClass("w-full", "max-w-full");
+		expect(ownerTab).not.toHaveClass("min-w-flex-min");
+		expect(scrollRegion?.contains(ownerCard)).toBe(true);
+		expect(avatar?.classList.contains("size-icon-sm!")).toBe(true);
 	});
 
 	it("closes only the selected auxiliary terminal from the application shortcut", () => {
@@ -126,7 +295,12 @@ describe("CenterPane toolbar session label", () => {
 		renderCenterPane({
 			session: worker,
 			shellTerminals: [shell],
-			terminalTarget: { kind: "shell", handleId: shell.handleId, title: shell.title },
+			terminalTarget: {
+				generation: shell.createdAt,
+				kind: "shell",
+				handleId: shell.handleId,
+				title: shell.title,
+			},
 			onCloseShellTerminal,
 		});
 
@@ -142,12 +316,99 @@ describe("CenterPane toolbar session label", () => {
 		expect(onCloseShellTerminal).not.toHaveBeenCalled();
 	});
 
+	it("closes the selected workspace file from the application shortcut", () => {
+		const onClose = vi.fn();
+		renderCenterPane({
+			session: worker,
+			workspaceActiveTabKey: "file:README.md",
+			workspaceTabs: [
+				{
+					key: "file:README.md",
+					content: <button role="tab">README.md</button>,
+					onSelect: vi.fn(),
+					onClose,
+				},
+			],
+		});
+
+		expect(shortcutMocks.closeableStates.at(-1)).toBe(true);
+		act(() => shortcutMocks.closeListener?.());
+		expect(onClose).toHaveBeenCalledOnce();
+	});
+
+	it("removes the active highlight from a shell while a workspace file is selected", () => {
+		const [shell] = makeShells(1);
+		renderCenterPane({
+			session: worker,
+			shellTerminals: [shell],
+			terminalTarget: { generation: shell.createdAt, kind: "shell", handleId: shell.handleId, title: shell.title },
+			workspaceActiveTabKey: "file:README.md",
+			workspaceTabs: [
+				{
+					key: "file:README.md",
+					content: <button aria-selected="true" role="tab">README.md</button>,
+					onSelect: vi.fn(),
+				},
+			],
+		});
+
+		expect(screen.getByRole("tab", { name: shell.title })).toHaveAttribute("aria-selected", "false");
+		expect(screen.getByRole("tab", { name: "README.md" })).toHaveAttribute("aria-selected", "true");
+	});
+
+	it("removes the active highlight from the reviewer while a workspace file is selected", () => {
+		renderCenterPane({
+			session: worker,
+			reviewerTerminal: { handleId: "review-sess-1", harness: "codex" },
+			terminalTarget: { kind: "reviewer", handleId: "review-sess-1", harness: "codex", sessionId: worker.id },
+			workspaceActiveTabKey: "file:README.md",
+			workspaceTabs: [
+				{
+					key: "file:README.md",
+					content: <button aria-selected="true" role="tab">README.md</button>,
+					onSelect: vi.fn(),
+				},
+			],
+		});
+
+		expect(screen.getByRole("tab", { name: "Reviewer" })).toHaveAttribute("aria-selected", "false");
+		expect(screen.getByRole("tab", { name: "README.md" })).toHaveAttribute("aria-selected", "true");
+	});
+
+	it("cycles from the session terminal to its next shell tab", () => {
+		const [shell] = makeShells(1);
+		const onSelectShellTerminal = vi.fn();
+		renderCenterPane({ session: worker, shellTerminals: [shell], onSelectShellTerminal });
+
+		act(() => shortcutMocks.nextTabListener?.());
+		expect(onSelectShellTerminal).toHaveBeenCalledWith(shell.handleId);
+	});
+
+	it("wraps from a shell tab to the session terminal", () => {
+		const [shell] = makeShells(1);
+		const onSelectSessionTerminal = vi.fn();
+		renderCenterPane({
+			session: worker,
+			shellTerminals: [shell],
+			terminalTarget: { generation: shell.createdAt, kind: "shell", handleId: shell.handleId, title: shell.title },
+			onSelectSessionTerminal,
+		});
+
+		act(() => shortcutMocks.nextTabListener?.());
+		expect(onSelectSessionTerminal).toHaveBeenCalledOnce();
+	});
+
 	it("enables the global close shortcut only while a closeable shell is active", () => {
 		const [shell] = makeShells(1);
 		const view = renderCenterPane({
 			session: worker,
 			shellTerminals: [shell],
-			terminalTarget: { kind: "shell", handleId: shell.handleId, title: shell.title },
+			terminalTarget: {
+				generation: shell.createdAt,
+				kind: "shell",
+				handleId: shell.handleId,
+				title: shell.title,
+			},
 			onCloseShellTerminal: vi.fn(),
 		});
 
@@ -156,44 +417,87 @@ describe("CenterPane toolbar session label", () => {
 		expect(shortcutMocks.closeableStates.at(-1)).toBe(false);
 	});
 
-	// The button used to open a dropdown that also listed every session across
-	// every project (#3208); it now only ever creates a terminal.
-	it("opens a new terminal straight from the tab-strip button", () => {
-		const onNewShellTerminal = vi.fn();
-		renderCenterPane({ session: worker, onNewShellTerminal });
+	it("shows reviewer as its own active harness tab", () => {
+		const [shell] = makeShells(1);
+		renderCenterPane({
+			session: worker,
+			reviewerTerminal: { handleId: "review-sess-1", harness: "codex" },
+			shellTerminals: [shell],
+			terminalTarget: { kind: "reviewer", handleId: "review-sess-1", harness: "codex", sessionId: worker.id },
+		});
 
-		const newTerminalButton = screen.getByRole("button", { name: "New terminal" });
-		expect(newTerminalButton).toHaveClass("size-control-md", "border", "border-border");
-		expect(screen.queryByText("New terminal")).not.toBeInTheDocument();
-		fireEvent.click(newTerminalButton);
-		expect(onNewShellTerminal).toHaveBeenCalledOnce();
-		expect(screen.queryByRole("menu")).not.toBeInTheDocument();
-	});
-
-	it("explains compact controls with tooltips", async () => {
-		const user = userEvent.setup();
-		renderCenterPane({ session: worker, onNewShellTerminal: vi.fn() });
-
-		await user.hover(screen.getByRole("button", { name: "New terminal" }));
-		expect(await screen.findByRole("tooltip")).toHaveTextContent(
-			isMacPlatform() ? "New terminal (⌘T)" : "New terminal (Ctrl+T)",
+		const reviewerTab = screen.getByRole("tab", { name: "Reviewer" });
+		const shellTab = screen.getByRole("tab", { name: shell.title });
+		expect(reviewerTab).toHaveAttribute("aria-current", "true");
+		expect(reviewerTab.querySelector('img, [style*="mask"]')).toHaveClass("size-icon-sm!");
+		expect(reviewerTab.closest("[data-terminal-tab-frame]")).toHaveClass(
+			"min-w-shell-tab-min",
+			"shrink-0",
+			"self-stretch",
+			"max-w-shell-tab-max",
+			"border-r",
+			"border-border",
+			"bg-overlay",
 		);
+		expect(shellTab.closest("[data-terminal-tab-frame]")).toHaveClass(
+			"shrink-0",
+			"self-stretch",
+			"max-w-shell-tab-max",
+		);
+		expect(screen.getByRole("tab", { name: /^do the thing/ })).not.toHaveAttribute("aria-current", "true");
+		// The reviewer's mark is drawn: an <img>, or a tinted mask for a single-colour logo.
+		expect(reviewerTab.querySelector('img, [style*="mask"]')).toBeInTheDocument();
+		expect(screen.queryByRole("button", { name: "Back to agent" })).not.toBeInTheDocument();
 	});
 
-	it("shows 'Orchestrator' for an orchestrator session", () => {
+	it("makes the full reviewer tile the interactive selection target", () => {
+		const onSelectReviewerTerminal = vi.fn();
+		renderCenterPane({
+			session: worker,
+			reviewerTerminal: { handleId: "review-sess-1", harness: "codex" },
+			onSelectReviewerTerminal,
+		});
+
+		const reviewerTab = screen.getByRole("tab", { name: "Reviewer" });
+		expect(reviewerTab.closest("[data-terminal-tab-frame]")).toHaveClass("self-stretch", "max-w-shell-tab-max");
+		expect(reviewerTab).toHaveClass("h-full", "px-2", "cursor-pointer");
+
+		fireEvent.click(reviewerTab);
+		expect(onSelectReviewerTerminal).toHaveBeenCalledWith({ handleId: "review-sess-1", harness: "codex" });
+	});
+
+	it("keeps the TUI tab strip and return path when a typed reviewer is selected", () => {
+		const onSelectSessionTerminal = vi.fn();
+		renderCenterPane({
+			session: worker,
+			reviewerChat: { reviewId: "review-1", harness: "codex" },
+			reviewerChatSelected: true,
+			reviewerChatContent: <div data-testid="reviewer-chat-content">reviewer chat</div>,
+			onSelectSessionTerminal,
+		});
+
+		expect(screen.getByTestId("session-workspace-topbar")).toBeInTheDocument();
+		expect(screen.getByTestId("reviewer-chat-content")).toBeInTheDocument();
+		expect(screen.getByRole("tab", { name: "Reviewer" })).toHaveAttribute("aria-selected", "true");
+
+		fireEvent.click(screen.getByRole("tab", { name: /^do the thing/ }));
+		expect(onSelectSessionTerminal).toHaveBeenCalledOnce();
+	});
+
+	it("leaves terminal creation out of the terminal strip", () => {
+		renderCenterPane({ session: worker });
+
+		expect(screen.queryByRole("button", { name: "New terminal" })).toBeNull();
+	});
+
+	it("uses the localized orchestrator label with provider and activity context", () => {
 		renderCenterPane({
 			session: { ...worker, id: "sess-orch", kind: "orchestrator" },
 		});
-		expect(screen.getByText("Orchestrator")).toBeInTheDocument();
-	});
-
-	it("does not offer a new terminal for an orchestrator session", () => {
-		renderCenterPane({
-			session: { ...worker, id: "sess-orch", kind: "orchestrator" },
-			onNewShellTerminal: vi.fn(),
-		});
-
-		expect(screen.queryByRole("button", { name: "New terminal" })).not.toBeInTheDocument();
+		const orchestratorTab = screen.getByRole("tab", { name: "Orchestrator · Claude Code · Working" });
+		expect(orchestratorTab).toHaveTextContent("Orchestrator");
+		expect(orchestratorTab).not.toHaveTextContent(worker.title);
+		expect(orchestratorTab.querySelector('img[aria-hidden="true"]')).toBeInTheDocument();
 	});
 
 	it("shows 'No session' when there is no session", () => {
@@ -201,20 +505,21 @@ describe("CenterPane toolbar session label", () => {
 		expect(screen.getByText("No session")).toBeInTheDocument();
 	});
 
-	it("uses the inspector tab height for the terminal header", () => {
+	it("uses the shared toolbar height for the terminal header", () => {
 		renderCenterPane({ session: worker });
 
 		const tablist = screen.getByRole("tablist", { name: "Open terminals" });
-		const header = tablist.closest(".h-inspector-tabs");
-		expect(header).toHaveClass("h-inspector-tabs");
-		expect(tablist.parentElement).toHaveClass("h-full");
+		const header = tablist.closest(".h-toolbar");
+		expect(header?.classList.contains("h-toolbar")).toBe(true);
+		expect(tablist.classList.contains("h-full")).toBe(true);
 	});
 
-	it("keeps terminal controls in the measured terminal region and session actions outside it", () => {
+	it("keeps session tab actions on the primary agent tab and puts terminal creation right after the last tab", () => {
 		renderCenterPane({
 			session: worker,
-			onNewShellTerminal: vi.fn(),
-			topbarActions: <button type="button">Session action</button>,
+			sessionTabAction: <button type="button">Session tab action</button>,
+			tabStripAction: <button type="button">New terminal</button>,
+			topbarActions: <button type="button">Workspace action</button>,
 		});
 
 		const terminalRegion = screen.getByTestId("session-terminal-region");
@@ -222,12 +527,35 @@ describe("CenterPane toolbar session label", () => {
 		expect(workspaceTopbar).toHaveClass("session-topbar-surface");
 		expect(workspaceTopbar).toContainElement(terminalRegion);
 		expect(terminalRegion).toContainElement(screen.getByRole("tablist", { name: "Open terminals" }));
-		expect(terminalRegion).toContainElement(screen.getByRole("button", { name: "New terminal" }));
-		expect(terminalRegion).toContainElement(screen.getByRole("toolbar", { name: "Terminal display controls" }));
+		const tabStripAction = screen.getByTestId("session-tab-strip-action");
+		expect(terminalRegion).toContainElement(tabStripAction);
+		expect(screen.getByRole("tablist", { name: "Open terminals" })).not.toContainElement(tabStripAction);
+		expect(screen.getByRole("tablist", { name: "Open terminals" }).nextElementSibling).toBe(tabStripAction);
+		expect(screen.getByRole("tablist", { name: "Open terminals" })).not.toHaveClass("flex-1");
+		expect(screen.queryByRole("toolbar", { name: "Terminal display controls" })).not.toBeInTheDocument();
+		expect(terminalRegion).toContainElement(screen.getByRole("button", { name: "Session tab action" }));
+		expect(screen.getByTestId("session-tab-action").parentElement).toHaveClass("mr-2", "shrink-0");
+		expect(screen.getByTestId("session-tab-action").parentElement?.previousElementSibling).toBe(screen.getByRole("tab", { name: /^do the thing/ }));
+		expect(screen.getByRole("tab", { name: /^do the thing/ })).toHaveClass("h-full", "flex-1", "pl-2", "pr-1.5");
+		expect(screen.getByRole("tab", { name: /^do the thing/ }).closest("[data-terminal-tab-frame]")).toHaveClass("max-w-session-tab-max");
 		expect(terminalRegion).not.toContainElement(screen.getByTestId("session-action-region"));
-		expect(screen.getByTestId("session-action-region")).toContainElement(
-			screen.getByRole("button", { name: "Session action" }),
-		);
+		const actionRegion = screen.getByTestId("session-action-region");
+		expect(actionRegion).not.toHaveClass("border-l");
+		expect(actionRegion).toHaveClass("session-topbar-actions");
+		expect(actionRegion).not.toContainElement(screen.getByRole("button", { name: "New terminal" }));
+		expect(actionRegion).toContainElement(screen.getByRole("button", { name: "Workspace action" }));
+		expect(actionRegion).not.toContainElement(screen.getByRole("button", { name: "Session tab action" }));
+		expect(tabStripAction).toHaveTextContent("New terminal");
+		expect(document.querySelector("[data-tab-scroll-region]")).not.toHaveAttribute("data-fade-end");
+	});
+
+	it("keeps the tab strip flush with the action controls", () => {
+		renderCenterPane({ session: worker });
+
+		// Inline spacing lives on .session-topbar-actions in styles.css.
+		expect(screen.getByTestId("session-terminal-region")).not.toHaveClass("pr-3");
+		expect(screen.getByTestId("session-action-region")).toHaveClass("session-topbar-actions");
+		expect(screen.getByTestId("session-action-region")).not.toHaveClass("px-3");
 	});
 
 	it("hides session-level actions while the terminal is fullscreen", () => {
@@ -240,8 +568,12 @@ describe("CenterPane toolbar session label", () => {
 		Object.defineProperty(document, "fullscreenElement", { configurable: true, value: pane });
 		act(() => document.dispatchEvent(new Event("fullscreenchange")));
 
-		expect(screen.queryByTestId("session-action-region")).not.toBeInTheDocument();
-		expect(screen.getByRole("button", { name: "Exit fullscreen" })).toBeInTheDocument();
+		// Fullscreen hides the panel-owned bell, so the region keeps only its own copy.
+		const actionRegion = screen.getByTestId("session-action-region");
+		expect(actionRegion).toHaveAttribute("data-fullscreen", "true");
+		expect(within(actionRegion).queryByRole("button", { name: "Session action" })).not.toBeInTheDocument();
+		expect(within(actionRegion).getByRole("button", { name: /notifications/i })).toBeInTheDocument();
+		expect(screen.queryByRole("button", { name: "Exit fullscreen" })).toBeNull();
 		Object.defineProperty(document, "fullscreenElement", { configurable: true, value: null });
 	});
 
@@ -254,34 +586,36 @@ describe("CenterPane toolbar session label", () => {
 		expect(screen.queryByRole("button", { name: "Scroll tabs right" })).not.toBeInTheDocument();
 	});
 
-	it("lets tabs shrink into a scrollable strip instead of overflowing onto the controls", () => {
+	it("keeps every tab in a visually hidden native scroll strip", () => {
 		const shells = makeShells(8);
 		renderCenterPane({ session: worker, shellTerminals: shells });
 
-		const scrollRegion = document.querySelector(".overflow-x-auto");
-		expect(scrollRegion).toHaveClass("scrollbar-none", "min-w-flex-min", "flex-1");
+		const scrollRegion = document.querySelector(".session-tab-scroll-region");
+		expect(scrollRegion?.classList.contains("scrollbar-none")).toBe(true);
+		expect(scrollRegion?.classList.contains("terminal-tabs-scrollbar")).toBe(false);
+		expect(scrollRegion?.classList.contains("min-w-flex-min")).toBe(true);
+		expect(scrollRegion?.classList.contains("h-full")).toBe(true);
+		expect(scrollRegion?.contains(screen.getByRole("tab", { name: /^do the thing/ }).parentElement)).toBe(true);
 		for (const tab of screen.getAllByTitle(/^\/tmp\/ws/)) {
-			expect(tab.parentElement).toHaveClass(
-				"min-w-shell-tab-min",
-				"w-[calc(var(--spacing-shell-tab-max)+var(--spacing-control-sm)+2rem)]",
-			);
-			expect(tab.parentElement).not.toHaveClass("min-w-16", "shrink-0");
-			expect(tab).toHaveClass("min-w-0", "w-full");
+			const frame = tab.closest("[data-terminal-tab-frame]");
+			expect(frame?.classList.contains("max-w-shell-tab-max")).toBe(true);
+			expect(frame?.classList.contains("shrink-0")).toBe(true);
+			expect(frame?.classList.contains("min-w-16")).toBe(false);
+			expect(tab.classList.contains("min-w-0")).toBe(true);
 		}
-		// jsdom reports no overflow, so no unavailable control reserves header space.
-		expect(screen.queryByRole("button", { name: "Scroll tabs right" })).not.toBeInTheDocument();
+		// Overflow is handled directly by the scroll strip; arrow controls never reserve space.
+		expect(screen.queryByRole("button", { name: "Scroll tabs left" })).toBeNull();
+		expect(screen.queryByRole("button", { name: "Scroll tabs right" })).toBeNull();
 
-		// The display controls now complete the top bar, but stay outside the
-		// flexible scroll region so a long tab list cannot overlap them.
+		// The tab list sizes to its tabs and shrinks into a scroll strip when
+		// they overflow, so New terminal can sit right after the last tab.
 		const tabList = screen.getByRole("tablist", { name: "Open terminals" });
-		const toolbar = screen.getByRole("toolbar", {
-			name: "Terminal display controls",
-		});
-		expect(tabList.contains(toolbar)).toBe(false);
-		expect(toolbar).toContainElement(screen.getByRole("button", { name: "Fullscreen terminal" }));
+		expect(tabList).toHaveClass("min-w-0");
+		expect(tabList).not.toHaveClass("flex-1");
+		expect(screen.queryByRole("toolbar", { name: "Terminal display controls" })).not.toBeInTheDocument();
 	});
 
-	it("reveals scroll chevrons only when the tab strip actually overflows", () => {
+	it("does not add arrow controls when the native tab strip overflows", () => {
 		const shells = makeShells(8);
 		renderCenterPane({ session: worker, shellTerminals: shells });
 
@@ -296,16 +630,82 @@ describe("CenterPane toolbar session label", () => {
 		});
 		fireEvent.scroll(scrollRegion);
 
-		expect(screen.getByRole("button", { name: "Scroll tabs right" })).toBeEnabled();
-		expect(screen.queryByRole("button", { name: "Scroll tabs left" })).not.toBeInTheDocument();
+		expect(screen.queryByRole("button", { name: "Scroll tabs left" })).toBeNull();
+		expect(screen.queryByRole("button", { name: "Scroll tabs right" })).toBeNull();
+	});
 
-		Object.defineProperty(scrollRegion, "scrollLeft", {
-			value: 400,
-			configurable: true,
+	it("reorders reviewer and shell terminals together while keeping the owner terminal first", () => {
+		const shells = makeShells(2);
+		renderCenterPane({
+			reviewerTerminal: { handleId: "review-sess-1", harness: "codex" },
+			session: worker,
+			shellTerminals: shells,
 		});
-		fireEvent.scroll(scrollRegion);
-		expect(screen.getByRole("button", { name: "Scroll tabs left" })).toBeEnabled();
-		expect(screen.queryByRole("button", { name: "Scroll tabs right" })).not.toBeInTheDocument();
+
+		const tabLabels = () =>
+			Array.from(screen.getByRole("tablist", { name: "Open terminals" }).querySelectorAll('[role="tab"]')).map(
+				(tab) => tab.textContent,
+			);
+		expect(tabLabels()).toEqual(["do the thing", "Reviewer", "agent-orchestrator-0", "agent-orchestrator-1"]);
+		expect(reorderMocks.onReorder).toBeTypeOf("function");
+
+		act(() => reorderMocks.onReorder?.(["h-0", "reviewer:review-sess-1", "h-1"]));
+
+		expect(tabLabels()).toEqual(["do the thing", "agent-orchestrator-0", "Reviewer", "agent-orchestrator-1"]);
+	});
+
+	it("appends new terminals after open files and reorders terminals with files", () => {
+		Object.defineProperty(HTMLElement.prototype, "scrollTo", {
+			configurable: true,
+			value: vi.fn(),
+		});
+		const shells = makeShells(2);
+		const fileTab = {
+			key: "file:.gitignore",
+			content: <button role="tab">.gitignore</button>,
+			onSelect: vi.fn(),
+		};
+		const view = renderCenterPane({ session: worker, shellTerminals: [shells[0]], workspaceTabs: [fileTab] });
+		const tabLabels = () =>
+			Array.from(screen.getByRole("tablist", { name: "Open terminals" }).querySelectorAll('[role="tab"]')).map(
+				(tab) => tab.textContent,
+			);
+
+		expect(tabLabels()).toEqual(["do the thing", "agent-orchestrator-0", ".gitignore"]);
+		view.rerender(
+			<TooltipProvider>
+				<CenterPane daemonReady session={worker} shellTerminals={shells} theme="dark" workspaceTabs={[fileTab]} />
+			</TooltipProvider>,
+		);
+		expect(tabLabels()).toEqual(["do the thing", "agent-orchestrator-0", ".gitignore", "agent-orchestrator-1"]);
+
+		act(() => reorderMocks.onReorder?.(["file:.gitignore", "h-1", "h-0"]));
+		expect(tabLabels()).toEqual(["do the thing", ".gitignore", "agent-orchestrator-1", "agent-orchestrator-0"]);
+	});
+
+	it("restores a session's remembered tab order after navigating away", () => {
+		const shells = makeShells(2);
+		const view = renderCenterPane({ session: worker, shellTerminals: shells });
+		const tabLabels = () =>
+			Array.from(screen.getByRole("tablist", { name: "Open terminals" }).querySelectorAll('[role="tab"]')).map(
+				(tab) => tab.textContent,
+			);
+
+		act(() => reorderMocks.onReorder?.(["h-1", "h-0"]));
+		expect(tabLabels()).toEqual(["do the thing", "agent-orchestrator-1", "agent-orchestrator-0"]);
+
+		view.rerender(
+			<TooltipProvider>
+				<CenterPane daemonReady session={{ ...worker, id: "sess-2", title: "second session" }} shellTerminals={shells} theme="dark" />
+			</TooltipProvider>,
+		);
+		view.rerender(
+			<TooltipProvider>
+				<CenterPane daemonReady session={worker} shellTerminals={shells} theme="dark" />
+			</TooltipProvider>,
+		);
+
+		expect(tabLabels()).toEqual(["do the thing", "agent-orchestrator-1", "agent-orchestrator-0"]);
 	});
 
 	it("scrolls the tab strip horizontally with the mouse wheel", () => {
@@ -330,10 +730,50 @@ describe("CenterPane toolbar session label", () => {
 		fireEvent.wheel(scrollRegion, { deltaY: 80 });
 		expect(scrollBy).toHaveBeenCalledWith({ left: 80 });
 
+		// Horizontal trackpad input is driven by the strip too, so a gesture can
+		// never latch onto an outer scroller and leave the tabs stuck.
+		scrollBy.mockClear();
+		expect(fireEvent.wheel(scrollRegion, { deltaX: 60, deltaY: 5 })).toBe(false);
+		expect(scrollBy).toHaveBeenCalledWith({ left: 60 });
+
 		// Ctrl+wheel is terminal font zoom, not tab scrolling.
 		scrollBy.mockClear();
 		fireEvent.wheel(scrollRegion, { deltaY: 80, ctrlKey: true });
 		expect(scrollBy).not.toHaveBeenCalled();
+	});
+
+	it("reveals the active terminal by scrolling only the horizontal tab strip", () => {
+		const [shell] = makeShells(1);
+		const view = renderCenterPane({ session: worker, shellTerminals: [shell] });
+		const scrollRegion = document.querySelector(".overflow-x-auto") as HTMLElement;
+		const shellCard = scrollRegion.querySelector<HTMLElement>('[data-terminal-tab-key="h-0"]');
+		const scrollTo = vi.fn();
+		Object.defineProperties(scrollRegion, {
+			scrollLeft: { configurable: true, value: 20 },
+			scrollTo: { configurable: true, value: scrollTo },
+		});
+		scrollRegion.getBoundingClientRect = () => ({ left: 100, right: 300 }) as DOMRect;
+		if (!shellCard) throw new Error("Expected shell terminal card");
+		shellCard.getBoundingClientRect = () => ({ left: 350, right: 450 }) as DOMRect;
+
+		view.rerender(
+			<TooltipProvider>
+				<CenterPane
+					daemonReady
+					session={worker}
+					shellTerminals={[shell]}
+					terminalTarget={{
+						generation: shell.createdAt,
+						handleId: shell.handleId,
+						kind: "shell",
+						title: shell.title,
+					}}
+					theme="dark"
+				/>
+			</TooltipProvider>,
+		);
+
+		expect(scrollTo).toHaveBeenCalledWith({ behavior: "smooth", left: 170 });
 	});
 
 	it("uses roving keyboard focus to select terminal tabs", () => {
@@ -353,22 +793,114 @@ describe("CenterPane toolbar session label", () => {
 		const firstShellTab = screen.getByRole("tab", {
 			name: "agent-orchestrator-0",
 		});
-		expect(sessionTab).toHaveAttribute("tabindex", "0");
-		expect(firstShellTab).toHaveAttribute("tabindex", "-1");
+		expect(sessionTab.getAttribute("tabindex")).toBe("0");
+		expect(firstShellTab.getAttribute("tabindex")).toBe("-1");
 
 		sessionTab.focus();
 		fireEvent.keyDown(sessionTab, { key: "ArrowRight" });
-		expect(firstShellTab).toHaveFocus();
+		expect(document.activeElement).toBe(firstShellTab);
 		expect(onSelectShellTerminal).toHaveBeenCalledWith("h-0");
 
 		fireEvent.keyDown(firstShellTab, { key: "Home" });
-		expect(sessionTab).toHaveFocus();
+		expect(document.activeElement).toBe(sessionTab);
 		expect(onSelectSessionTerminal).toHaveBeenCalledOnce();
 
 		// Revisiting a tab quickly by keyboard must not count as a double-click
 		// and enter rename mode.
 		fireEvent.keyDown(sessionTab, { key: "ArrowRight" });
-		expect(firstShellTab).toHaveFocus();
-		expect(screen.queryByRole("textbox", { name: /rename terminal/i })).not.toBeInTheDocument();
+		expect(document.activeElement).toBe(firstShellTab);
+		expect(screen.queryByRole("textbox", { name: /rename terminal/i })).toBeNull();
+	});
+});
+
+describe("CenterPane tab context menu", () => {
+	const shells = ["one", "two"].map((title, index) => ({
+		handleId: `h-${index}`,
+		title,
+		workingDir: "/tmp/ws",
+		createdAt: "2026-07-22T00:00:00Z",
+	}));
+
+	it("closes a shell tab from its menu", async () => {
+		const onCloseShellTerminal = vi.fn();
+		renderCenterPane({ session: worker, shellTerminals: shells, onCloseShellTerminal });
+
+		fireEvent.contextMenu(screen.getByRole("tab", { name: "two" }));
+		fireEvent.click(await screen.findByRole("menuitem", { name: "Close tab" }));
+
+		expect(onCloseShellTerminal).toHaveBeenCalledExactlyOnceWith("h-1");
+	});
+
+	it("closes a file tab with its own close action", async () => {
+		const onClose = vi.fn();
+		renderCenterPane({
+			session: worker,
+			workspaceTabs: [{
+				key: "file:a.ts",
+				content: <button role="tab" type="button">a.ts</button>,
+				onSelect: vi.fn(),
+				onClose,
+				menu: { kind: "file", tabKey: "file:a.ts", onClose, file: { path: "a.ts", sessionId: "sess-1", remote: false } },
+			}],
+		});
+
+		fireEvent.contextMenu(screen.getByRole("tab", { name: "a.ts" }));
+		fireEvent.click(await screen.findByRole("menuitem", { name: "Close tab" }));
+
+		expect(onClose).toHaveBeenCalledOnce();
+	});
+
+	it("offers split actions only while split panes provide them", async () => {
+		const right = vi.fn();
+		const { unmount } = renderCenterPane({ session: worker, shellTerminals: shells });
+		fireEvent.contextMenu(screen.getByRole("tab", { name: "two" }));
+		await screen.findByRole("menuitem", { name: "Close tab" });
+		expect(screen.queryByRole("menuitem", { name: "Split right" })).not.toBeInTheDocument();
+		unmount();
+
+		const split = vi.fn((key: string) => (key === "h-1" ? { right } : {}));
+		render(
+			<QueryClientProvider client={new QueryClient()}>
+				<TooltipProvider>
+					<TabSplitMenuContext.Provider value={split}>
+						<CenterPane daemonReady session={worker} shellTerminals={shells} theme="dark" />
+					</TabSplitMenuContext.Provider>
+				</TooltipProvider>
+			</QueryClientProvider>,
+		);
+		fireEvent.contextMenu(screen.getByRole("tab", { name: "two" }));
+		expect(await screen.findByRole("menuitem", { name: "Split down" })).toHaveAttribute("aria-disabled", "true");
+		fireEvent.click(screen.getByRole("menuitem", { name: "Split right" }));
+
+		expect(split).toHaveBeenCalledWith("h-1");
+		expect(right).toHaveBeenCalledOnce();
+	});
+
+	it("offers Archive only where the archive confirmation is mounted", async () => {
+		const { unmount } = renderCenterPane({ session: worker });
+		fireEvent.contextMenu(screen.getByRole("tab", { name: /^do the thing/ }));
+		expect(await screen.findByRole("menuitem", { name: /Archive session/ })).toBeInTheDocument();
+		unmount();
+
+		// A Cloud worker archives like a local one.
+		const cloud = renderCenterPane({ session: { ...worker, cloud: { orgId: "org-1" } } as WorkspaceSession });
+		fireEvent.contextMenu(screen.getByRole("tab", { name: /^do the thing/ }));
+		expect(await screen.findByRole("menuitem", { name: /Archive session/ })).toBeInTheDocument();
+		cloud.unmount();
+
+		// A Cloud session shared from another organization is the sharer's to archive.
+		renderCenterPane({ session: { ...worker, cloud: { orgId: "org-1", shared: true } } as WorkspaceSession });
+		fireEvent.contextMenu(screen.getByRole("tab", { name: /^do the thing/ }));
+		await screen.findByRole("menu");
+		expect(screen.queryByRole("menuitem", { name: /Archive session/ })).not.toBeInTheDocument();
+	});
+
+	it("lists no Close tab for the session's own tab", async () => {
+		renderCenterPane({ session: worker, shellTerminals: shells, onCloseShellTerminal: vi.fn() });
+
+		fireEvent.contextMenu(screen.getByRole("tab", { name: /^do the thing/ }));
+
+		expect(await screen.findByRole("menuitem", { name: /Archive session/ })).toBeInTheDocument();
+		expect(screen.queryByRole("menuitem", { name: "Close tab" })).not.toBeInTheDocument();
 	});
 });

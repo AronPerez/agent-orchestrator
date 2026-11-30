@@ -1,20 +1,29 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { PostHog } from "posthog-js/dist/module.full.no-external";
 import {
+	automationPromptLengthBucket,
 	buildPostHogConfig,
+	resumePostHogAfterOptIn,
+	stopPostHogForOptOut,
 	buildTelemetryContext,
+	clearCheckUpdateFailures,
+	clearUpdateFailures,
 	isDeniedEvent,
 	postHogEventName,
 	reserveCapture,
 	reserveDailyActiveCapture,
+	claimUpdateFailure,
 	reserveRouteViewCapture,
 	routeSurface,
 	sanitizePostHogEvent,
 	sanitizeReplayRequestName,
 	sanitizeRendererExceptionProperties,
 	sanitizeRendererProperties,
+
 	startDailyActiveHeartbeat,
 	withTelemetryContext,
+	releaseChannelFrom,
+	versionChannelFrom,
 } from "./telemetry";
 import { ORCHESTRATOR_SPAWN_SOURCES } from "./orchestrator-spawn-sources";
 
@@ -29,11 +38,103 @@ function memoryStorage(initial: Record<string, string> = {}) {
 }
 
 describe("telemetry sanitizers", () => {
+	it("keeps no properties on the retired first-run prompt events", async () => {
+		// No longer sent since #7767; any properties they carried are dropped.
+		expect(await sanitizeRendererProperties("ao.onboarding.first_run_experiment_exposed", { variant: "prompt", path: "/private/repo" })).toEqual({});
+		expect(await sanitizeRendererProperties("ao.onboarding.first_run_prompt_action", { action: "clone", url: "https://private/repo" })).toEqual({});
+	});
+	it("keeps the v2 aliases for api errors and the session summary", () => {
+		expect(postHogEventName("ao.requests.failed")).toBe("ao.requests.failed");
+		expect(postHogEventName("ao.renderer.session_management_summary")).toBe("ao.v2.renderer.session_management_summary");
+	});
+
+	it("keeps one updater streak until download and reports the previous UTC day once", () => {
+		const storage = memoryStorage();
+		const failure = { phase: "download", error_category: "network", to_version: "2.0.0" };
+		const day = Date.parse("2026-10-20T00:00:00.000Z");
+		expect(claimUpdateFailure(storage, failure, day).emit).toBe(true);
+		expect(claimUpdateFailure(storage, failure, day + 60_000).emit).toBe(false);
+		expect(claimUpdateFailure(storage, { ...failure, error_category: "signature" }, day + 120_000).emit).toBe(true);
+		clearUpdateFailures(storage, "2.0.0");
+		expect(claimUpdateFailure(storage, failure, day + 180_000).emit).toBe(true);
+		const nextDay = claimUpdateFailure(storage, failure, day + 86_400_000);
+		expect(nextDay.emit).toBe(true);
+		expect(nextDay.daily).toMatchObject({ report: "daily", day: "2026-10-20" });
+		expect(nextDay.dailies).toEqual([expect.objectContaining({ day: "2026-10-20", failure_count: 4 })]);
+		expect(claimUpdateFailure(storage, failure, day + 86_400_000 + 60_000).emit).toBe(false);
+		const check = { phase: "check", error_category: "network" };
+		const later = day + 2 * 86_400_000;
+		expect(claimUpdateFailure(storage, check, later).emit).toBe(true);
+		clearCheckUpdateFailures(storage);
+		expect(claimUpdateFailure(storage, check, later).streak).toBe(true);
+	});
+
+	it("keeps an unsent updater day when the next day also rolls over", () => {
+		const storage = memoryStorage();
+		const failure = { phase: "download", error_category: "network", to_version: "2.0.0" };
+		const monday = Date.parse("2026-10-19T12:00:00.000Z");
+		claimUpdateFailure(storage, failure, monday);
+		const raw = storage.getItem("ao.telemetry.updateFailures.v1");
+		const parked = JSON.parse(raw ?? "{}") as { pendingDays?: unknown };
+		parked.pendingDays = [{ day: "2026-10-19", failure_count: 3 }];
+		storage.setItem("ao.telemetry.updateFailures.v1", JSON.stringify({
+			...JSON.parse(raw ?? "{}"),
+			day: "2026-10-21",
+			dayCount: 0,
+			pendingDays: [
+				{ day: "2026-10-19", failure_count: 3 },
+				{ day: "2026-10-20", failure_count: 2 },
+			],
+		}));
+		const wednesday = claimUpdateFailure(storage, failure, monday + 2 * 86_400_000);
+		expect(wednesday.dailies?.map((day) => day.day)).toEqual(["2026-10-19", "2026-10-20"]);
+		wednesday.ackDaily("2026-10-19");
+		wednesday.rollback();
+		const restored = JSON.parse(storage.getItem("ao.telemetry.updateFailures.v1") ?? "{}") as {
+			pendingDays?: Array<{ day: string }>;
+		};
+		expect(restored.pendingDays?.map((pending) => pending.day)).toEqual(["2026-10-20"]);
+	});
+	it("allows only the fixed session management summary schema", async () => {
+		const safe = await sanitizeRendererProperties("ao.renderer.session_management_summary", {
+			measurement_schema_version: 1,
+			window_id: "123e4567-e89b-12d3-a456-426614174000",
+			worker_active_seconds: 42,
+			manual_worker_open_count: 3,
+			flush_reason: "interval",
+			session_id: "must-not-leave",
+		});
+		expect(safe).toEqual({
+			measurement_schema_version: 1,
+			window_id: "123e4567-e89b-12d3-a456-426614174000",
+			worker_active_seconds: 42,
+			manual_worker_open_count: 3,
+			flush_reason: "interval",
+		});
+	});
+
+	it("allows only the closed onboarding step vocabulary", async () => {
+		for (const event of ["ao.onboarding.step_viewed", "ao.onboarding.step_completed", "ao.onboarding.step_abandoned"]) {
+			// step_index is derived from the step (onboarding-telemetry-schema.ts), never passed through.
+			expect(await sanitizeRendererProperties(event, { step: "github_auth", step_index: 99, email: "a@b.co", path: "/Users/x" })).toEqual({
+				step: "github_auth",
+				step_index: 4,
+			});
+			expect(await sanitizeRendererProperties(event, { step: "/Users/x/secret" })).toEqual({});
+		}
+	});
+
+	it("exports the session management summary under the v2 name", () => {
+		expect(postHogEventName("ao.renderer.session_management_summary")).toBe(
+			"ao.v2.renderer.session_management_summary",
+		);
+	});
+
 	it("isolates anonymous AO installation identity from persisted PostHog person state", () => {
 		const config = buildPostHogConfig("ins_stable-install-id");
 
 		expect(config.persistence).toBe("memory");
-		expect(config.person_profiles).toBe("never");
+		expect(config.person_profiles).toBe("identified_only");
 		expect(config.autocapture).toBe(false);
 		expect(config.capture_performance).toBe(false);
 		expect(config.disable_session_recording).toBe(true);
@@ -47,10 +148,13 @@ describe("telemetry sanitizers", () => {
 	// straight to PostHog, so the policy has to be honoured here too or the kill
 	// switch only covers half the producers.
 	it("honours the supervisor deny list, by either internal or exported name", () => {
-		expect(isDeniedEvent("ao.app.active", ["ao.v2.app.active"])).toBe(true);
+		expect(isDeniedEvent("ao.app.active", ["ao.app.active"])).toBe(true);
 		expect(isDeniedEvent("ao.app.active", ["ao.app.active"])).toBe(true);
 		expect(isDeniedEvent("ao.app.active", ["  AO.V2.APP.ACTIVE  "])).toBe(true);
-		expect(isDeniedEvent("ao.renderer.route_viewed", ["ao.renderer.*"])).toBe(true);
+		expect(isDeniedEvent("ao.routes.viewed", ["ao.renderer.*"])).toBe(true);
+		expect(isDeniedEvent("ao.requests.failed", ["ao.v2.renderer.api_error"])).toBe(true);
+		expect(isDeniedEvent("ao.updates.failed", ["ao.renderer.update_failed"])).toBe(true);
+		expect(isDeniedEvent("ao.updates.failed", ["ao.requests.failed"])).toBe(false);
 		expect(isDeniedEvent("$exception", ["$exception"])).toBe(true);
 
 		expect(isDeniedEvent("ao.session.spawned", ["ao.renderer.*"])).toBe(false);
@@ -59,8 +163,14 @@ describe("telemetry sanitizers", () => {
 		expect(isDeniedEvent("ao.app.active", ["", "  ", "*"])).toBe(false);
 	});
 
+	it("keeps setup signals and bounded inventory details", async () => {
+		expect(await sanitizeRendererProperties("ao.agents.missing", { reason: "none_installed", path: "/private/bin" })).toEqual({ reason: "none_installed" });
+		expect(await sanitizeRendererProperties("ao.agents.install_clicked", { agent: "codex", method: "/private/bin" })).toEqual({ agent: "codex" });
+		expect(await sanitizeRendererProperties("ao.renderer.agents_available", { installed_count: 2, supported_count: 4, path: "/private/bin" })).toEqual({ installed_count: 2, supported_count: 4 });
+	});
+
 	it("allowlists only enum-like fields on update events", async () => {
-		const safe = await sanitizeRendererProperties("ao.renderer.update_failed", {
+		const safe = await sanitizeRendererProperties("ao.updates.failed", {
 			to_version: "0.11.2",
 			error_category: "network",
 			phase: "download",
@@ -77,8 +187,127 @@ describe("telemetry sanitizers", () => {
 		});
 
 		// An unrecognized phase is not passed through as-is.
-		const bogus = await sanitizeRendererProperties("ao.renderer.update_failed", { phase: "sideload" });
+		const bogus = await sanitizeRendererProperties("ao.updates.failed", { phase: "sideload" });
 		expect(bogus.phase).toBeUndefined();
+	});
+
+	it("retains bounded update transfer observations and drops untrusted values", async () => {
+		const observation = {
+			differential_eligible: true, transfer_mode: "differential", fallback: true,
+			transferred_bytes: 12345, target_bytes: 99999,
+		};
+		expect(await sanitizeRendererProperties("ao.updates.downloaded", observation)).toEqual(observation);
+		expect(await sanitizeRendererProperties("ao.updates.failed", {
+			differential_eligible: "true", transfer_mode: "https://secret", fallback: 1,
+			transferred_bytes: -1, target_bytes: Infinity, url: "https://secret",
+		})).toEqual({});
+	});
+
+	it.each(["agent", "terminal", "github", "discord", "email"])("reports a support submission to %s with only the destination and outcome", async (destination) => {
+		const safe = await sanitizeRendererProperties("ao.renderer.support_submitted", {
+			destination,
+			outcome: "succeeded",
+			// Everything the dialog collects is passed in deliberately: the user's own
+			// bug report, and the diagnostics block that carries machine state.
+			summary: "crashes when I open my repo",
+			details: "stack trace from /Users/me/work/secret-client",
+			diagnostics: { platform: "darwin", appVersion: "0.11.2" },
+		});
+		expect(safe).toEqual({ destination, outcome: "succeeded" });
+	});
+
+	it("reports chat import counts and agents without titles, paths or ids", async () => {
+		expect(await sanitizeRendererProperties("ao.session_imports.offer_shown", { surface: "onboarding", project_id: "p1" })).toEqual({ surface: "onboarding" });
+		expect(await sanitizeRendererProperties("ao.session_imports.scan_completed", {
+			outcome: "succeeded",
+			candidate_count: 42,
+			duration_ms: 1234.6,
+			paths: ["/Users/me/work/secret-client"],
+		})).toEqual({ outcome: "succeeded", candidate_count: 42, duration_ms: 1235 });
+		expect(await sanitizeRendererProperties("ao.session_imports.completed", {
+			source: "project_offer",
+			created_count: 3,
+			existing_count: 1,
+			failed_count: 0,
+			folder_count: 2,
+			agents: "claude-code,codex,secret-client,../etc/passwd,My Chat",
+			titles: ["fix the billing bug"],
+			folders: ["/Users/me/work/secret-client"],
+		})).toEqual({ source: "project_offer", created_count: 3, existing_count: 1, failed_count: 0, folder_count: 2, agents: "claude-code,codex" });
+		expect(await sanitizeRendererProperties("ao.session_imports.first_opened", {
+			agent: "codex",
+			outcome: "failed",
+			error_code: "CHAT_RESUME_FAILED",
+			duration_ms: 21_500,
+			error: "resume failed in /Users/me/work/secret-client",
+			session_id: "s-123",
+		})).toEqual({ agent: "codex", outcome: "failed", error_code: "CHAT_RESUME_FAILED", duration_ms: 21_500 });
+	});
+
+	it("drops chat import values outside their vocabularies", async () => {
+		expect(await sanitizeRendererProperties("ao.session_imports.offer_shown", { surface: "sidebar" })).toEqual({});
+		expect(await sanitizeRendererProperties("ao.session_imports.scan_completed", { outcome: "partial", candidate_count: -1 })).toEqual({});
+		expect(await sanitizeRendererProperties("ao.session_imports.completed", { source: "cli", agents: "Not An Agent" })).toEqual({});
+		expect(await sanitizeRendererProperties("ao.session_imports.first_opened", {
+			agent: "secret-client",
+			outcome: "crashed",
+			error_code: "resume failed: exit 1",
+		})).toEqual({});
+	});
+
+	it("drops an unrecognised support destination rather than forwarding it", async () => {
+		const safe = await sanitizeRendererProperties("ao.renderer.support_submitted", {
+			destination: "mailto:founder@example.com",
+			outcome: "failed",
+		});
+		expect(safe).toEqual({ outcome: "failed" });
+	});
+
+	it("reports the support open with no properties at all", async () => {
+		const safe = await sanitizeRendererProperties("ao.support.opened", {
+			summary: "everything is broken",
+		});
+		expect(safe).toEqual({});
+	});
+
+	it("reports the session auto-review switch with only its direction", async () => {
+		const safe = await sanitizeRendererProperties("ao.renderer.review_auto_review_toggled", {
+			enabled: true,
+			// Must be dropped: the session's id and the title the user typed.
+			session_id: "sess-1",
+			session_name: "fix the login bug",
+		});
+		expect(safe).toEqual({ enabled: true });
+	});
+
+	it("reports the mobile connect open with only the bridge state", async () => {
+		const safe = await sanitizeRendererProperties("ao.mobile.connect_opened", {
+			bridge_enabled: true,
+			// Everything the QR encodes is in scope for leaking here, so it is all
+			// passed in deliberately and must all be dropped.
+			host: "192.168.1.20",
+			port: 3011,
+			password: "hunter2secret",
+		});
+		expect(safe).toEqual({ bridge_enabled: true });
+	});
+
+	it("reports the bridge toggle without the pairing payload", async () => {
+		const safe = await sanitizeRendererProperties("ao.mobile.bridge_toggled", {
+			enabled: true,
+			outcome: "succeeded",
+			password: "hunter2secret",
+			host: "192.168.1.20",
+		});
+		expect(safe).toEqual({ enabled: true, outcome: "succeeded" });
+	});
+
+	it("drops an unrecognised toggle outcome rather than forwarding it", async () => {
+		const safe = await sanitizeRendererProperties("ao.mobile.bridge_toggled", {
+			enabled: false,
+			outcome: "kind-of-worked",
+		});
+		expect(safe).toEqual({ enabled: false });
 	});
 
 	it("disables every billable PostHog product AO does not consume", () => {
@@ -88,15 +317,17 @@ describe("telemetry sanitizers", () => {
 		// in this module entirely. Disabling it client-side means the project-side
 		// toggle cannot switch it back on for shipped builds.
 		expect(config.disable_session_recording).toBe(true);
-		// AO reads no flags and ships no surveys, and /flags requests are billed
-		// per request, so any request here is cost for data nothing reads.
-		expect(config.advanced_disable_flags).toBe(true);
+		// Feature flags load (experiments); AO ships no surveys.
+		// Left out so an in-session opt-out can turn flags off through set_config.
+		expect(config).not.toHaveProperty("advanced_disable_flags");
 		expect(config.disable_surveys).toBe(true);
 		// Already-disabled capture paths that would otherwise autocapture volume.
 		expect(config.autocapture).toBe(false);
 		expect(config.capture_pageview).toBe(false);
 		expect(config.capture_exceptions).toBe(false);
 		expect(config.capture_performance).toBe(false);
+		// No window-wide scroll listener measuring scroll depth for pageviews AO never sends.
+		expect(config.disable_scroll_properties).toBe(true);
 	});
 
 	it("emits the stable AO installation id without creating a person profile", () => {
@@ -109,7 +340,7 @@ describe("telemetry sanitizers", () => {
 			disable_surveys: true,
 		});
 		try {
-			const captured = client.capture("ao.app.active", { channel: "renderer" });
+			const captured = client.capture("ao.app.active", withTelemetryContext({ channel: "renderer" }));
 
 			expect(captured?.properties).toMatchObject({
 				distinct_id: "ins_stable-install-id",
@@ -127,29 +358,96 @@ describe("telemetry sanitizers", () => {
 		}
 	});
 
+	it("identify aliases the install id into the WorkOS user and sets email once as a person property", () => {
+		const events: { event: string; properties: Record<string, unknown>; $set?: Record<string, unknown> }[] = [];
+		const client = new PostHog();
+		client.init("phc_test", {
+			...buildPostHogConfig("ins_stable-install-id"),
+			advanced_disable_flags: true,
+			disable_session_recording: true,
+			disable_surveys: true,
+			// Observe what would be sent; nothing leaves the test.
+			before_send: (event) => {
+				if (event) events.push(event as never);
+				return null;
+			},
+		});
+		client.identify("user_01H", { email: "dev@example.com", ao_cloud_user_id: "user_01H", github_login: "octocat" });
+		expect(client.get_distinct_id()).toBe("user_01H");
+		const identify = events.find((e) => e.event === "$identify");
+		expect(identify).toBeTruthy();
+		expect(identify!.properties.$anon_distinct_id).toBe("ins_stable-install-id");
+		expect(identify!.properties.distinct_id ?? client.get_distinct_id()).toBe("user_01H");
+		expect(identify!.$set ?? identify!.properties.$set).toEqual({
+			email: "dev@example.com",
+			ao_cloud_user_id: "user_01H",
+			github_login: "octocat",
+		});
+
+		// After identify, ordinary events carry the user and never the email.
+		client.capture("ao.support.opened", withTelemetryContext({}));
+		const after = events.find((e) => e.event === "ao.support.opened");
+		expect(after?.properties).toMatchObject({ distinct_id: "user_01H", $is_identified: true });
+		expect(JSON.stringify(after)).not.toContain("dev@example.com");
+	});
+
 	it("builds stable AO version context for PostHog events", () => {
 		expect(buildTelemetryContext(" 1.2.3-nightly.20260707 ", "linux")).toMatchObject({
 			app_version: "1.2.3-nightly.20260707",
 			ao_version: "1.2.3-nightly.20260707",
 			platform: "linux",
-			telemetry_schema_version: 2,
+			telemetry_schema_version: 3,
 		});
 		expect(buildTelemetryContext("", "darwin")).toMatchObject({
 			app_version: "unknown",
 			ao_version: "unknown",
 			platform: "darwin",
-			telemetry_schema_version: 2,
+			telemetry_schema_version: 3,
 		});
 	});
 
+	it("stamps the install context with the daemon's property names", () => {
+		const context = buildTelemetryContext("1.2.3", "darwin", "stable", {
+			arch: "arm64",
+			osVersion: "15.1.2",
+			installSource: "brew-cask",
+			installedAt: "2026-10-20",
+			isCi: false,
+			isContainer: false,
+		});
+		expect(context).toMatchObject({
+			arch: "arm64",
+			$os_version: "15.1.2",
+			install_source: "brew-cask",
+			installed_at: "2026-10-20",
+			is_ci: false,
+			is_container: false,
+			release_channel: "stable",
+			client: "desktop",
+		});
+		expect(context).not.toHaveProperty("ci_signal");
+		expect(buildTelemetryContext("1.2.3", "linux", "unknown", { arch: "x64", installSource: "unknown", isCi: true, isContainer: true })).toMatchObject({
+			is_ci: true,
+			is_container: true,
+		});
+		// Without a context (older main process) nothing is invented.
+		expect(buildTelemetryContext("1.2.3", "linux")).not.toHaveProperty("install_source");
+	});
+
+	it("stamps the shared experiment cohort only when the main process knows it", () => {
+		expect(buildTelemetryContext("1.2.3", "darwin", "stable", undefined, 0)).toMatchObject({ experiment_cohort: 0 });
+		expect(buildTelemetryContext("1.2.3", "darwin", "stable", undefined, 57)).toMatchObject({ experiment_cohort: 57 });
+		expect(buildTelemetryContext("1.2.3", "darwin")).not.toHaveProperty("experiment_cohort");
+	});
+
 	it("uses v2 PostHog event names for streams that have noisy legacy producers", () => {
-		expect(postHogEventName("ao.app.active")).toBe("ao.v2.app.active");
-		expect(postHogEventName("ao.renderer.route_viewed")).toBe("ao.v2.renderer.route_viewed");
-		expect(postHogEventName("ao.renderer.api_error")).toBe("ao.v2.renderer.api_error");
+		expect(postHogEventName("ao.app.active")).toBe("ao.app.active");
+		expect(postHogEventName("ao.routes.viewed")).toBe("ao.routes.viewed");
+		expect(postHogEventName("ao.requests.failed")).toBe("ao.requests.failed");
 		expect(postHogEventName("ao.session.spawned")).toBe("ao.session.spawned");
 	});
 
-	it("forces renderer events to stay anonymous in PostHog", () => {
+	it("forces renderer events to stay anonymous until an AO Cloud sign-in", () => {
 		expect(withTelemetryContext({ $process_person_profile: true })).toMatchObject({
 			$process_person_profile: false,
 		});
@@ -161,14 +459,54 @@ describe("telemetry sanitizers", () => {
 		expect(routeSurface("/projects/demo")).toBe("project_board");
 		expect(routeSurface("/projects/demo/settings")).toBe("project_settings");
 		expect(routeSurface("/projects/demo/sessions/demo-1")).toBe("session_detail");
+		expect(routeSurface("/automations")).toBe("automations");
+		expect(routeSurface("/automations/demo-automation")).toBe("automations");
+		expect(routeSurface("/artifacts")).toBe("artifacts");
+	});
+
+	it("keeps automation funnel events free of prompt text and raw ids", async () => {
+		const props = await sanitizeRendererProperties("ao.renderer.automation_create_succeeded", {
+			project_id: "demo-project",
+			schedule_preset: "weekly",
+			prompt_length_bucket: "m",
+			prompt: "review the nightly CI failures in acme/private-repo",
+			display_name: "Nightly CI triage",
+		});
+
+		expect(Object.keys(props).sort()).toEqual(["project_id_hash", "prompt_length_bucket", "schedule_preset"]);
+		expect(props.schedule_preset).toBe("weekly");
+		expect(props.prompt_length_bucket).toBe("m");
+		expect(props.project_id_hash).toMatch(/^[0-9a-f]{64}$/);
+	});
+
+	it("drops automation funnel values outside the closed vocabularies", async () => {
+		expect(
+			await sanitizeRendererProperties("ao.renderer.automation_create_succeeded", {
+				schedule_preset: "FREQ=WEEKLY;BYDAY=MO;BYHOUR=9",
+				prompt_length_bucket: "4096",
+			}),
+		).toEqual({});
+		expect(await sanitizeRendererProperties("ao.automations.create_opened", { project_id: "demo-project" })).toEqual({});
+	});
+
+	it("bands prompt length in the bytes the daemon counts", () => {
+		expect(automationPromptLengthBucket("")).toBe("xs");
+		expect(automationPromptLengthBucket("a".repeat(80))).toBe("xs");
+		expect(automationPromptLengthBucket("a".repeat(81))).toBe("s");
+		expect(automationPromptLengthBucket("a".repeat(240))).toBe("s");
+		expect(automationPromptLengthBucket("a".repeat(800))).toBe("m");
+		expect(automationPromptLengthBucket("a".repeat(2000))).toBe("l");
+		expect(automationPromptLengthBucket("a".repeat(2001))).toBe("xl");
+		// Three bytes per character, so 27 of them outrank 27 ASCII ones.
+		expect(automationPromptLengthBucket("每天检查持续集成失败并提交修复".repeat(2))).toBe("s");
 	});
 
 	it("hashes renderer ids and drops raw route identifiers", async () => {
-		const props = await sanitizeRendererProperties("ao.renderer.project_removed", { project_id: "demo-project" });
+		const props = await sanitizeRendererProperties("ao.projects.removed", { project_id: "demo-project" });
 		expect(props).toHaveProperty("project_id_hash");
 		expect(props).not.toHaveProperty("project_id");
 
-		const routeProps = await sanitizeRendererProperties("ao.renderer.route_viewed", {
+		const routeProps = await sanitizeRendererProperties("ao.routes.viewed", {
 			surface: "project_board",
 			pathname: "/projects/demo",
 			search: "?token=secret",
@@ -284,19 +622,16 @@ describe("telemetry sanitizers", () => {
 		);
 	});
 
-	it("hashes project ids and drops everything else on CTA triads", async () => {
-		const triads = [
-			"ao.renderer.task_create_requested",
-			"ao.renderer.task_create_succeeded",
-			"ao.renderer.task_create_failed",
-			"ao.renderer.session_kill_requested",
-			"ao.renderer.session_kill_succeeded",
-			"ao.renderer.session_kill_failed",
-			"ao.renderer.settings_save_requested",
-			"ao.renderer.settings_save_succeeded",
+	it("hashes project ids and drops everything else on CTA outcomes", async () => {
+		const outcomes = [
+			"ao.tasks.created",
+			"ao.tasks.create_failed",
+			"ao.sessions.killed",
+			"ao.sessions.kill_failed",
+			"ao.settings.saved",
 			"ao.renderer.settings_save_failed",
 		];
-		for (const event of triads) {
+		for (const event of outcomes) {
 			const props = await sanitizeRendererProperties(event, {
 				project_id: "demo-project",
 				title: "raw user text",
@@ -304,26 +639,98 @@ describe("telemetry sanitizers", () => {
 			});
 			expect(Object.keys(props)).toEqual(["project_id_hash"]);
 		}
+		expect(await sanitizeRendererProperties("ao.tasks.create_failed", { scope: "standalone", title: "raw" })).toEqual({
+			scope: "standalone",
+		});
 	});
 
-	it("keeps only the source enum on orchestrator_spawn events", async () => {
-		const props = await sanitizeRendererProperties("ao.renderer.orchestrator_spawn_requested", {
+	it("keeps only the scope, error code and status on artifact session starts", async () => {
+		expect(await sanitizeRendererProperties("ao.artifacts.session_started", { scope: "project", project_id: "demo-project", name: "plan.md" })).toEqual({ scope: "project" });
+		expect(await sanitizeRendererProperties("ao.artifacts.session_started", { scope: "cloud" })).toEqual({ scope: "cloud" });
+		expect(await sanitizeRendererProperties("ao.artifacts.session_started", { scope: "/Users/alice/secret" })).toEqual({});
+		expect(await sanitizeRendererProperties("ao.artifacts.session_start_failed", {
+			scope: "standalone", error_code: "AGENT_NOT_READY", http_status: 409, message: "Agent is not ready",
+		})).toEqual({ scope: "standalone", error_code: "AGENT_NOT_READY", http_status: 409 });
+		// The control plane's codes are lower case.
+		expect(await sanitizeRendererProperties("ao.artifacts.session_start_failed", {
+			scope: "cloud", error_code: "validation_error", http_status: 422,
+		})).toEqual({ scope: "cloud", error_code: "validation_error", http_status: 422 });
+		expect(await sanitizeRendererProperties("ao.artifacts.session_start_failed", {
+			scope: "standalone", error_code: "agent not ready at /Users/alice", http_status: 200,
+		})).toEqual({ scope: "standalone" });
+	});
+
+	it("keeps only enums and booleans on the artifact publish funnel", async () => {
+		const leaks = { path: "/Users/alice/report.html", name: "report.html", url: "https://share.example/abc", title: "Q3 plan", session: "alice-session", emails: ["bob@example.com"] };
+		expect(await sanitizeRendererProperties("ao.artifacts.publish_clicked", { ...leaks, already_published: false, signed_in: true }))
+			.toEqual({ already_published: false, signed_in: true });
+		expect(await sanitizeRendererProperties("ao.artifacts.sign_in_prompt_shown", { ...leaks, reason: "session_expired" })).toEqual({ reason: "session_expired" });
+		expect(await sanitizeRendererProperties("ao.artifacts.sign_in_clicked", leaks)).toEqual({});
+		expect(await sanitizeRendererProperties("ao.artifacts.published", { ...leaks, is_republish: true })).toEqual({ is_republish: true });
+		expect(await sanitizeRendererProperties("ao.artifacts.publish_failed", { ...leaks, is_republish: false, reason: "too_large" }))
+			.toEqual({ is_republish: false, reason: "too_large" });
+		expect(await sanitizeRendererProperties("ao.artifacts.publish_cancelled", { ...leaks, is_republish: true })).toEqual({ is_republish: true });
+		expect(await sanitizeRendererProperties("ao.artifacts.publish_blocked", { ...leaks, reason: "unsupported", is_republish: false }))
+			.toEqual({ reason: "unsupported", is_republish: false });
+		expect(await sanitizeRendererProperties("ao.artifacts.link_copied", { ...leaks, surface: "menu" })).toEqual({ surface: "menu" });
+		expect(await sanitizeRendererProperties("ao.artifacts.unpublished", leaks)).toEqual({});
+	});
+
+	it("drops artifact funnel values outside their vocabulary, and properties on events they do not belong to", async () => {
+		expect(await sanitizeRendererProperties("ao.artifacts.publish_clicked", { already_published: "yes", signed_in: 1 })).toEqual({});
+		expect(await sanitizeRendererProperties("ao.artifacts.sign_in_prompt_shown", { reason: "Token expired for bob@example.com" })).toEqual({});
+		expect(await sanitizeRendererProperties("ao.artifacts.publish_failed", { reason: "limit" })).toEqual({});
+		// Cancelling is its own event, not a failure reason.
+		expect(await sanitizeRendererProperties("ao.artifacts.publish_failed", { reason: "cancelled" })).toEqual({});
+		expect(await sanitizeRendererProperties("ao.artifacts.publish_blocked", { reason: "refused" })).toEqual({});
+		expect(await sanitizeRendererProperties("ao.artifacts.publish_cancelled", { reason: "other" })).toEqual({});
+		expect(await sanitizeRendererProperties("ao.artifacts.link_copied", { surface: "email" })).toEqual({});
+		expect(await sanitizeRendererProperties("ao.artifacts.published", { reason: "refused", scope: "project" })).toEqual({});
+		expect(await sanitizeRendererProperties("ao.artifacts.unpublished", { is_republish: true, surface: "panel" })).toEqual({});
+	});
+
+	it("silences the renamed artifact session events by their old names", () => {
+		expect(isDeniedEvent("ao.artifacts.session_started", ["ao.renderer.artifact_create_succeeded"])).toBe(true);
+		expect(isDeniedEvent("ao.artifacts.session_start_failed", ["ao.renderer.artifact_create_*"])).toBe(true);
+		expect(isDeniedEvent("ao.artifacts.published", ["ao.renderer.artifact_create_*"])).toBe(false);
+	});
+
+	it("keeps bounded spawn source and typed failure fields", async () => {
+		const props = await sanitizeRendererProperties("ao.orchestrators.spawned", {
 			project_id: "demo-project",
 			source: "board",
+			provider_kind: "local",
+			spawn_reason: "board",
 		});
 		expect(Object.keys(props).sort()).toEqual(["project_id_hash", "source"]);
 		expect(props.source).toBe("board");
 
-		const badSource = await sanitizeRendererProperties("ao.renderer.orchestrator_spawn_failed", {
+		const badSource = await sanitizeRendererProperties("ao.orchestrators.spawn_failed", {
 			project_id: "demo-project",
 			source: "/Users/alice/private",
 		});
 		expect(badSource).not.toHaveProperty("source");
+		const failure = await sanitizeRendererProperties("ao.orchestrators.spawn_failed", {
+			source: "settings", provider_kind: "remote", error_code: "PROJECT_NOT_FOUND", http_status: 404,
+			request_id: "private", message: "private", project_id: "demo-project",
+		});
+		expect(failure).toMatchObject({ source: "settings", error_code: "PROJECT_NOT_FOUND", http_status: 404 });
+		expect(failure).not.toHaveProperty("provider_kind");
+		expect(failure).not.toHaveProperty("spawn_reason");
+		expect(failure).not.toHaveProperty("request_id");
+		expect(failure).not.toHaveProperty("message");
+		const cloud = await sanitizeRendererProperties("ao.renderer.cloud_orchestrator_spawn_succeeded", {
+			project_id: "cloud-project", provider_kind: "cloud", spawn_reason: "sidebar", sandbox_id: "private",
+		});
+		expect(cloud).toHaveProperty("project_id_hash");
+		expect(cloud).not.toHaveProperty("provider_kind");
+		expect(cloud).not.toHaveProperty("spawn_reason");
+		expect(cloud).not.toHaveProperty("sandbox_id");
 	});
 
 	it("keeps every whitelisted spawn source (the shared ORCHESTRATOR_SPAWN_SOURCES list)", async () => {
 		for (const source of ORCHESTRATOR_SPAWN_SOURCES) {
-			const props = await sanitizeRendererProperties("ao.renderer.orchestrator_spawn_succeeded", {
+			const props = await sanitizeRendererProperties("ao.orchestrators.spawned", {
 				project_id: "demo-project",
 				source,
 			});
@@ -333,26 +740,91 @@ describe("telemetry sanitizers", () => {
 	});
 
 	it("keeps only enum values on notification events", async () => {
-		expect(await sanitizeRendererProperties("ao.renderer.notification_opened", { target: "pr" })).toEqual({
+		expect(await sanitizeRendererProperties("ao.notifications.opened", { target: "pr" })).toEqual({
 			target: "pr",
 		});
-		expect(await sanitizeRendererProperties("ao.renderer.notification_opened", { target: "http://x" })).toEqual({});
-		expect(await sanitizeRendererProperties("ao.renderer.notification_mark_read_requested", { scope: "all" })).toEqual({
-			scope: "all",
-		});
-		expect(await sanitizeRendererProperties("ao.renderer.notification_mark_read_succeeded", { scope: "all" })).toEqual({
+		expect(await sanitizeRendererProperties("ao.notifications.opened", { target: "http://x" })).toEqual({});
+		expect(await sanitizeRendererProperties("ao.notifications.read", { scope: "all" })).toEqual({
 			scope: "all",
 		});
 		expect(await sanitizeRendererProperties("ao.renderer.notification_mark_read_failed", { scope: "all" })).toEqual({
 			scope: "all",
 		});
 		expect(
-			await sanitizeRendererProperties("ao.renderer.notification_mark_read_requested", { scope: "everything" }),
+			await sanitizeRendererProperties("ao.notifications.read", { scope: "everything" }),
 		).toEqual({});
 	});
 
+	it("keeps only known action and view values on topbar clicks", async () => {
+		expect(
+			await sanitizeRendererProperties("ao.renderer.topbar_action_clicked", { action: "run_cue", view: "worker" }),
+		).toEqual({ action: "run_cue", view: "worker" });
+		expect(
+			await sanitizeRendererProperties("ao.renderer.topbar_action_clicked", { action: "/Users/me/repo", view: "settings", extra: 1 }),
+		).toEqual({});
+	});
+
+	it("keeps a hashed project id, shared editor id, and target kind on open_in_editor_succeeded", async () => {
+		const props = await sanitizeRendererProperties("ao.editor.opened", {
+			project_id: "demo-project",
+			editor_id: "vscode",
+			target_kind: "editor",
+		});
+		expect(Object.keys(props).sort()).toEqual(["editor_id", "project_id_hash", "target_kind"]);
+		expect(props.editor_id).toBe("vscode");
+		expect(props.target_kind).toBe("editor");
+
+		const bogus = await sanitizeRendererProperties("ao.editor.opened", {
+			project_id: "demo-project",
+			// Not a real editor id — must not be forwarded as-is.
+			editor_id: "/Users/alice/bin/notepad",
+			target_kind: "everything",
+		});
+		expect(bogus).not.toHaveProperty("editor_id");
+		expect(bogus).not.toHaveProperty("target_kind");
+	});
+
+	it("keeps the editor id and target kind on open_in_editor_succeeded", async () => {
+		const props = await sanitizeRendererProperties("ao.editor.opened", {
+			project_id: "demo-project",
+			editor_id: "cursor",
+			target_kind: "editor",
+		});
+		expect(Object.keys(props).sort()).toEqual(["editor_id", "project_id_hash", "target_kind"]);
+		expect(props.editor_id).toBe("cursor");
+		expect(props.target_kind).toBe("editor");
+	});
+
+	it("reports open_in_editor_failed with only the hashed project id", async () => {
+		const props = await sanitizeRendererProperties("ao.renderer.open_in_editor_failed", {
+			project_id: "demo-project",
+			// Never part of the contract; must not leak through.
+			error: "EDITOR_LAUNCH_FAILED: Could not launch VS Code",
+		});
+		expect(Object.keys(props)).toEqual(["project_id_hash"]);
+	});
+
+	it("allowlists ao.setup.checked to booleans, bounded counts and registry ids", async () => {
+		expect(await sanitizeRendererProperties("ao.setup.checked", {
+			git: true, tmux: false, gh: true, gh_signed_in: false, agents_installed: 2, agents_signed_in: 1,
+			agents_installed_ids: "claude-code,codex", agents_signed_in_ids: "claude-code",
+			detail: "/Users/someone/bin/git", github_login: "someone",
+		})).toEqual({
+			git: true, tmux: false, gh: true, gh_signed_in: false, agents_installed: 2, agents_signed_in: 1,
+			agents_installed_ids: "claude-code,codex", agents_signed_in_ids: "claude-code",
+		});
+		expect(await sanitizeRendererProperties("ao.setup.checked", { git: "yes", agents_installed: -1, agents_installed_ids: "../../etc,Claude Code" })).toEqual({});
+	});
+
+	it("keeps only a stable error code on request failures", async () => {
+		expect(await sanitizeRendererProperties("ao.requests.failed", { operation: "GET /api/v1/sessions/:id/workspace/files", status: 404, error_category: "http_4xx", error_code: "SESSION_WORKSPACE_NOT_FOUND", message: "Session workspace not found" })).toEqual({
+			operation: "GET /api/v1/sessions/:id/workspace/files", status: 404, error_category: "http_4xx", error_code: "SESSION_WORKSPACE_NOT_FOUND",
+		});
+		expect(await sanitizeRendererProperties("ao.requests.failed", { error_code: "/Users/someone/repo" })).toEqual({});
+	});
+
 	it("whitelists coarse daemon failure fields and drops messages", async () => {
-		const props = await sanitizeRendererProperties("ao.renderer.daemon_failure", {
+		const props = await sanitizeRendererProperties("ao.daemon.failed", {
 			daemon_state: "error",
 			code: "spawn_failed",
 			exit_code: 1,
@@ -363,7 +835,7 @@ describe("telemetry sanitizers", () => {
 	});
 
 	it("whitelists normalized api_error fields", async () => {
-		const props = await sanitizeRendererProperties("ao.renderer.api_error", {
+		const props = await sanitizeRendererProperties("ao.requests.failed", {
 			operation: "GET /api/v1/projects/:id",
 			error_category: "http_5xx",
 			status: 500,
@@ -373,11 +845,11 @@ describe("telemetry sanitizers", () => {
 	});
 
 	it("keeps only the reason enum on terminal_attach_failed", async () => {
-		expect(await sanitizeRendererProperties("ao.renderer.terminal_attach_failed", { reason: "open_timeout" })).toEqual({
+		expect(await sanitizeRendererProperties("ao.terminals.attach_failed", { reason: "open_timeout" })).toEqual({
 			reason: "open_timeout",
 		});
 		expect(
-			await sanitizeRendererProperties("ao.renderer.terminal_attach_failed", { reason: "something else" }),
+			await sanitizeRendererProperties("ao.terminals.attach_failed", { reason: "something else" }),
 		).toEqual({});
 	});
 });
@@ -386,15 +858,15 @@ describe("reserveCapture", () => {
 	it("allows up to 5 captures of a name within a minute", () => {
 		const start = 1_000_000;
 		for (let i = 0; i < 5; i += 1) {
-			expect(reserveCapture("ao.renderer.route_viewed", start + i)).toBe(true);
+			expect(reserveCapture("ao.routes.viewed", start + i)).toBe(true);
 		}
-		expect(reserveCapture("ao.renderer.route_viewed", start + 5)).toBe(false);
+		expect(reserveCapture("ao.routes.viewed", start + 5)).toBe(false);
 	});
 
 	it("tracks each name in its own window", () => {
 		const start = 2_000_000;
 		for (let i = 0; i < 5; i += 1) {
-			reserveCapture("ao.renderer.route_viewed", start + i);
+			reserveCapture("ao.routes.viewed", start + i);
 		}
 		expect(reserveCapture("exception:TypeError", start)).toBe(true);
 	});
@@ -402,9 +874,9 @@ describe("reserveCapture", () => {
 	it("resets the burst window once a minute elapses", () => {
 		const start = 3_000_000;
 		for (let i = 0; i < 5; i += 1) {
-			reserveCapture("ao.renderer.loaded", start + i);
+			reserveCapture("ao.app.loaded", start + i);
 		}
-		expect(reserveCapture("ao.renderer.loaded", start + 60_001)).toBe(true);
+		expect(reserveCapture("ao.app.loaded", start + 60_001)).toBe(true);
 	});
 
 	it("caps the daily total even when calls are paced under the burst limit", () => {
@@ -431,19 +903,88 @@ describe("reserveCapture", () => {
 });
 
 describe("daily active heartbeat", () => {
-	it("reserves one active capture per six-hour UTC slot", () => {
-		const storage = memoryStorage();
+	it("derives the running channel from the version string", () => {
+		expect(versionChannelFrom("0.11.3")).toBe("stable");
+		expect(versionChannelFrom("0.11.3-nightly.5")).toBe("nightly");
+		expect(versionChannelFrom("0.12.0-NIGHTLY.1")).toBe("nightly");
+		// A pinned feature build is not nightly, and an absent version is unknown.
+		expect(versionChannelFrom("0.11.3-feature.42")).toBe("stable");
+		expect(versionChannelFrom("")).toBe("unknown");
+		expect(versionChannelFrom("unknown")).toBe("unknown");
+	});
 
+	it("classifies the desktop app with client=desktop on every event", () => {
+		const ctx = buildTelemetryContext("0.11.3", "darwin", "stable");
+		expect(ctx.client).toBe("desktop");
+	});
+
+	it("carries intent and reality as separate context properties", () => {
+		const ctx = buildTelemetryContext("0.11.3", "darwin", "nightly");
+		// opted into nightly, still running a stable binary: the gap is the signal.
+		expect(ctx.release_channel).toBe("nightly");
+		expect(ctx.version_channel).toBe("stable");
+	});
+
+	it("maps the Updates setting to a release channel, not the version string", () => {
+		expect(releaseChannelFrom({ channel: "latest", feature: null })).toBe("stable");
+		expect(releaseChannelFrom({ channel: "nightly", feature: null })).toBe("nightly");
+		// A pinned feature build wins regardless of the underlying channel, which
+		// is what version-string parsing got wrong.
+		expect(releaseChannelFrom({ channel: "latest", feature: 1234 })).toBe("feature");
+		expect(releaseChannelFrom({ channel: "nightly", feature: 1234 })).toBe("feature");
+		expect(releaseChannelFrom(null)).toBe("unknown");
+		expect(releaseChannelFrom({})).toBe("unknown");
+	});
+
+	it("reports only the two channel names on a switch", async () => {
+		const safe = await sanitizeRendererProperties("ao.renderer.update_channel_changed", {
+			from_channel: "stable",
+			to_channel: "nightly",
+			feature: 1234,
+			branch: "feat/secret-thing",
+		});
+		expect(safe).toEqual({ from_channel: "stable", to_channel: "nightly" });
+	});
+
+	it("drops an unrecognised channel value", async () => {
+		const safe = await sanitizeRendererProperties("ao.renderer.update_channel_changed", {
+			from_channel: "canary",
+			to_channel: "nightly",
+		});
+		expect(safe).toEqual({ to_channel: "nightly" });
+	});
+
+	it("reserves one active capture per UTC day, not per six-hour slot", () => {
+		const storage = memoryStorage();
 		expect(reserveDailyActiveCapture(storage, new Date("2026-07-12T00:05:00.000Z"))).toBe(true);
+		// Every later hour of the same UTC day is refused. Under the old
+		// six-hour slotting, 06:00, 12:00 and 18:00 each reserved again, so one
+		// install could report four times a day.
 		expect(reserveDailyActiveCapture(storage, new Date("2026-07-12T05:59:59.000Z"))).toBe(false);
-		expect(reserveDailyActiveCapture(storage, new Date("2026-07-12T06:00:00.000Z"))).toBe(true);
-		expect(reserveDailyActiveCapture(storage, new Date("2026-07-12T12:00:00.000Z"))).toBe(true);
-		expect(reserveDailyActiveCapture(storage, new Date("2026-07-12T18:00:00.000Z"))).toBe(true);
+		expect(reserveDailyActiveCapture(storage, new Date("2026-07-12T06:00:00.000Z"))).toBe(false);
+		expect(reserveDailyActiveCapture(storage, new Date("2026-07-12T12:00:00.000Z"))).toBe(false);
+		expect(reserveDailyActiveCapture(storage, new Date("2026-07-12T18:00:00.000Z"))).toBe(false);
 		expect(reserveDailyActiveCapture(storage, new Date("2026-07-12T23:59:59.000Z"))).toBe(false);
 		expect(reserveDailyActiveCapture(storage, new Date("2026-07-13T00:00:00.000Z"))).toBe(true);
 	});
 
-	it("emits at startup and then only after a later UTC slot is observed on user activity", () => {
+	it("treats a slot record left by an older build as today already reported", () => {
+		// The upgrade path: a build that emitted per slot wrote { date, slots }.
+		// Reading it must not hand out a fresh reservation for the same day.
+		const storage = memoryStorage();
+		storage.setItem("ao.telemetry.activeSlotsByDate", JSON.stringify({ date: "2026-07-12", slots: [0] }));
+		expect(reserveDailyActiveCapture(storage, new Date("2026-07-12T14:00:00.000Z"))).toBe(false);
+		expect(reserveDailyActiveCapture(storage, new Date("2026-07-13T00:00:00.000Z"))).toBe(true);
+	});
+
+	it("reserves once per day without storage, so a private-mode window still reports once", () => {
+		expect(reserveDailyActiveCapture(undefined, new Date("2026-07-12T01:00:00.000Z"))).toBe(true);
+		expect(reserveDailyActiveCapture(undefined, new Date("2026-07-12T19:00:00.000Z"))).toBe(false);
+		expect(reserveDailyActiveCapture(undefined, new Date("2026-07-13T01:00:00.000Z"))).toBe(true);
+	});
+
+
+	it("emits once at startup and stays silent for the rest of the UTC day", () => {
 		const storage = memoryStorage();
 		const captured: string[] = [];
 		let now = new Date("2026-07-12T08:00:00.000Z");
@@ -464,21 +1005,30 @@ describe("daily active heartbeat", () => {
 			document.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
 			expect(captured).toHaveLength(1);
 
+			// Later the same day, focus no longer produces a second event. This is
+			// the four-per-day reduction, and it is the whole point of the change.
 			now = new Date("2026-07-12T12:00:00.000Z");
 			window.dispatchEvent(new Event("focus"));
-			expect(captured).toEqual(["2026-07-12T08:00:00.000Z", "2026-07-12T12:00:00.000Z"]);
+			now = new Date("2026-07-12T20:00:00.000Z");
+			window.dispatchEvent(new Event("focus"));
+			expect(captured).toEqual(["2026-07-12T08:00:00.000Z"]);
+
+			// The next UTC day reports again.
+			now = new Date("2026-07-13T09:00:00.000Z");
+			window.dispatchEvent(new Event("focus"));
+			expect(captured).toEqual(["2026-07-12T08:00:00.000Z", "2026-07-13T09:00:00.000Z"]);
 		} finally {
 			stop();
 		}
 	});
 
-	it("retries the same six-hour UTC slot when PostHog rejects the first capture", async () => {
+	it("retries the same UTC day when PostHog rejects the first capture", async () => {
 		const storage = memoryStorage();
 		let attempts = 0;
-		const slotTime = new Date("2026-07-23T08:00:00.000Z");
+		const dayTime = new Date("2026-07-23T08:00:00.000Z");
 		const stop = startDailyActiveHeartbeat({
 			storage,
-			now: () => slotTime,
+			now: () => dayTime,
 			capture: () => {
 				attempts += 1;
 				return attempts > 1;
@@ -507,5 +1057,61 @@ describe("route view reservation", () => {
 		expect(reserveRouteViewCapture(storage, "session_detail", new Date("2026-07-12T09:00:00.000Z"))).toBe(false);
 		expect(reserveRouteViewCapture(storage, "project_board", new Date("2026-07-12T09:00:00.000Z"))).toBe(true);
 		expect(reserveRouteViewCapture(storage, "session_detail", new Date("2026-07-13T00:00:00.000Z"))).toBe(true);
+	});
+});
+
+// Uses the real SDK: reset() reloads feature flags, and opt_out_capturing does
+// not stop /flags, so an opt-out has to disable flags through configuration.
+describe("feature flags across an in-session analytics opt-out", () => {
+	it("sends no /flags request after opting out and loads flags again on opt-in", async () => {
+		vi.useFakeTimers();
+		const client = new PostHog();
+		const urls: string[] = [];
+		try {
+			client.init("phc_test", buildPostHogConfig("ins_flags-test"));
+			(client as unknown as { _send_request: (options: { url: string }) => void })._send_request = (options) => {
+				urls.push(options.url);
+			};
+			await vi.advanceTimersByTimeAsync(2_000);
+			urls.length = 0;
+
+			stopPostHogForOptOut(client);
+			await vi.advanceTimersByTimeAsync(2_000);
+			expect(urls.filter((url) => url.includes("/flags"))).toEqual([]);
+
+			resumePostHogAfterOptIn(client);
+			await vi.advanceTimersByTimeAsync(2_000);
+			expect(urls.some((url) => url.includes("/flags"))).toBe(true);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+});
+
+// /flags requests bypass before_send, so nothing the SDK stores from the page
+// may ride along: the raw route names projects and sessions.
+describe("feature flag requests carry no page route", () => {
+	it("sends no initial URL or referrer in /flags after a capture and identify", async () => {
+		vi.useFakeTimers();
+		const original = window.location.href;
+		window.history.replaceState(null, "", "/#/projects/private-project/sessions/secret-session?ref=private");
+		const client = new PostHog();
+		const bodies: string[] = [];
+		try {
+			client.init("phc_test", buildPostHogConfig("ins_route-test"));
+			(client as unknown as { _send_request: (options: { url: string; data?: unknown }) => void })._send_request = (options) => {
+				if (options.url.includes("/flags")) bodies.push(JSON.stringify(options.data ?? {}));
+			};
+			client.capture("ao.app.loaded", withTelemetryContext({}));
+			client.identify("user_A", { ao_cloud_user_id: "user_A" });
+			await vi.advanceTimersByTimeAsync(2_000);
+			expect(bodies.length).toBeGreaterThan(0);
+			for (const body of bodies) {
+				expect(body).not.toMatch(/private-project|secret-session|\$initial_current_url|\$initial_referrer/);
+			}
+		} finally {
+			window.history.replaceState(null, "", original);
+			vi.useRealTimers();
+		}
 	});
 });

@@ -9,110 +9,45 @@ import (
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/apierr"
+	"github.com/aoagents/agent-orchestrator/backend/pkg/contract"
 )
 
 // PRSummary is the user-facing SCM read model for one PR owned by a session.
-type PRSummary struct {
-	URL          string
-	HTMLURL      string
-	Number       int
-	Title        string
-	State        domain.PRState
-	Provider     string
-	Repo         string
-	Author       string
-	SourceBranch string
-	TargetBranch string
-	HeadSHA      string
-	Additions    int
-	Deletions    int
-	ChangedFiles int
-	CI           PRCISummary
-	Review       PRReviewSummary
-	Mergeability PRMergeabilitySummary
-	// StateChangedAt is when the current draft/open/merged/closed state became
-	// active. It is backend-selected from durable PR/provider facts.
-	StateChangedAt   time.Time
-	CreatedAt        time.Time
-	UpdatedAt        time.Time
-	ObservedAt       time.Time
-	CIObservedAt     time.Time
-	ReviewObservedAt time.Time
-}
+type PRSummary = contract.PullRequestSummary
 
 // PRCISummary describes the latest CI status and failing checks for a PR.
-type PRCISummary struct {
-	State         domain.CIState
-	FailingChecks []PRFailingCheck
-}
+type PRCISummary = contract.PullRequestCISummary
 
 // PRFailingCheck is one failed or cancelled CI check for a PR.
-type PRFailingCheck struct {
-	Name       string
-	Status     domain.PRCheckStatus
-	Conclusion string
-	URL        string
-}
+type PRFailingCheck = contract.PullRequestFailingCheck
 
 // PRReviewSummary describes the latest review decision and unresolved comments.
-type PRReviewSummary struct {
-	Decision                   domain.ReviewDecision
-	HasUnresolvedHumanComments bool
-	UnresolvedBy               []PRUnresolvedReviewer
-	// Reviews is the latest decisive submitted review per reviewer, carrying
-	// the reviewer's summary body so the UI can show a verdict with context.
-	// Inline review comment bodies are deliberately not included here; they
-	// stay folded into UnresolvedBy counts and links.
-	Reviews []PRReviewEntry
-}
+type PRReviewSummary = contract.PullRequestReviewSummary
 
 // PRReviewEntry is one submitted provider review summary: a reviewer's decisive
 // verdict and the body they submitted with it.
-type PRReviewEntry struct {
-	Reviewer    string
-	Verdict     domain.ReviewDecision
-	Body        string
-	URL         string
-	SubmittedAt time.Time
-	IsBot       bool
-}
+type PRReviewEntry = contract.PullRequestSubmittedReview
 
 // PRUnresolvedReviewer groups unresolved human comments by reviewer.
-type PRUnresolvedReviewer struct {
-	ReviewerID string
-	Count      int
-	Links      []PRReviewCommentLink
-	ReviewURL  string
-	IsBot      bool
-}
+type PRUnresolvedReviewer = contract.PullRequestUnresolvedReviewer
 
 // PRReviewCommentLink points to one unresolved review comment.
-type PRReviewCommentLink struct {
-	URL  string
-	File string
-	Line int
-}
+type PRReviewCommentLink = contract.PullRequestReviewCommentLink
 
 // PRMergeabilitySummary describes whether a PR can be merged and why.
-type PRMergeabilitySummary struct {
-	State         domain.Mergeability
-	Reasons       []string
-	PRURL         string
-	ConflictFiles []PRConflictFile
-}
+type PRMergeabilitySummary = contract.PullRequestMergeabilitySummary
 
 // PRConflictFile is one file involved in a PR merge conflict.
-type PRConflictFile struct {
-	Path string
-	URL  string
-}
+type PRConflictFile = contract.PullRequestConflictFile
 
 // ListPRSummaries returns all PRs owned by a session with concise SCM details
 // assembled from persisted PR/check/review facts.
 func (s *Service) ListPRSummaries(ctx context.Context, id domain.SessionID) ([]PRSummary, error) {
-	if _, ok, err := s.store.GetSession(ctx, id); err != nil {
+	rec, ok, err := s.store.GetSession(ctx, id)
+	if err != nil {
 		return nil, fmt.Errorf("get %s: %w", id, err)
-	} else if !ok {
+	}
+	if !ok {
 		return nil, apierr.NotFound("SESSION_NOT_FOUND", "Unknown session")
 	}
 	prs, err := s.store.ListPRsBySession(ctx, id)
@@ -126,6 +61,7 @@ func (s *Service) ListPRSummaries(ctx context.Context, id domain.SessionID) ([]P
 		var threads []domain.PullRequestReviewThread
 		var reviews []domain.PullRequestReview
 		var comments []domain.PullRequestComment
+		threadsExact := true
 		for _, pr := range group.aliases {
 			prChecks, err := s.store.ListChecks(ctx, pr.URL)
 			if err != nil {
@@ -147,14 +83,198 @@ func (s *Service) ListPRSummaries(ctx context.Context, id domain.SessionID) ([]P
 				return nil, err
 			}
 			comments = append(comments, prComments...)
+			// The thread count is only exact when the stored rows are a complete
+			// observation: never-fetched reviews leave no rows at all, and a
+			// partial fetch (provider thread-window cap) both misses rows outside
+			// the window and preserves stale unresolved rows via the merge write.
+			if pr.ReviewPartial || pr.ReviewObservedAt.IsZero() {
+				threadsExact = false
+			}
 		}
-		out = append(out, summarizePR(group.primary, checks, reviews, threads, comments))
+		summary := summarizePR(group.primary, checks, reviews, threads, comments, threadsExact)
+		summary.Threads = summarizeThreads(threads, comments)
+		if err := s.addPRDetails(ctx, &summary, group.primary.URL); err != nil {
+			return nil, err
+		}
+		if summary.Mergeability.State == contract.MergeConflicting && (summary.State == contract.PRStateOpen || summary.State == contract.PRStateDraft) {
+			for _, path := range s.prConflictFiles(ctx, rec.Metadata.WorkspacePath, group.primary) {
+				summary.Mergeability.ConflictFiles = append(summary.Mergeability.ConflictFiles, contract.PullRequestConflictFile{Path: path})
+			}
+		}
+		out = append(out, summary)
 	}
 	sortPRSummaries(out)
 	return out, nil
 }
 
-func summarizePR(pr domain.PullRequest, checks []domain.PullRequestCheck, reviews []domain.PullRequestReview, threads []domain.PullRequestReviewThread, comments []domain.PullRequestComment) PRSummary {
+// PRListing keeps reported references separate from SCM facts and actions.
+type PRListing struct {
+	Tracked []PRSummary
+	Linked  []domain.ChangeRequestReference
+}
+
+// ListPRListing combines tracked PRs with created PRs reported by the worker.
+// A reported PR the session already tracks is left out, also when the worker
+// linked it under a renamed repository's old name.
+func (s *Service) ListPRListing(ctx context.Context, id domain.SessionID) (PRListing, error) {
+	tracked, err := s.ListPRSummaries(ctx, id)
+	if err != nil {
+		return PRListing{}, err
+	}
+	urls, err := s.store.ListReportedPRURLs(ctx, id)
+	if err != nil {
+		return PRListing{}, err
+	}
+	renames, err := s.store.ListRepositoryRenames(ctx)
+	if err != nil {
+		return PRListing{}, err
+	}
+	current := make(map[string]string, len(renames))
+	for _, r := range renames {
+		current[r.Host+"/"+r.OldName] = r.Name
+	}
+	key := func(ref domain.ChangeRequestReference) string {
+		if name, ok := current[ref.Host+"/"+strings.ToLower(ref.Repository)]; ok {
+			ref.Repository = name
+		}
+		return ref.Key()
+	}
+	seen := make(map[string]bool, len(tracked)+len(urls))
+	for _, pr := range tracked {
+		ref, err := domain.ParseChangeRequestURL(pr.HTMLURL)
+		if err != nil {
+			ref, err = domain.ParseChangeRequestURL(pr.URL)
+		}
+		if err == nil {
+			seen[key(ref)] = true
+		}
+	}
+	linked := make([]domain.ChangeRequestReference, 0, len(urls))
+	for _, raw := range urls {
+		ref, err := domain.ParseChangeRequestURL(raw)
+		if err != nil || seen[key(ref)] {
+			continue
+		}
+		seen[key(ref)] = true
+		linked = append(linked, ref)
+	}
+	return PRListing{Tracked: tracked, Linked: linked}, nil
+}
+
+// prDetailsReader is the optional store read for a PR's description, labels,
+// requested reviewers, commits and conversation comments.
+type prDetailsReader interface {
+	GetPRDetails(ctx context.Context, prURL string) (domain.PullRequestDetails, bool, error)
+}
+
+// addPRDetails fills the summary's view-only fields from the stored details.
+// A PR whose details were never observed keeps empty lists and a zero
+// DetailsObservedAt, so the view can tell "not loaded" from "none".
+func (s *Service) addPRDetails(ctx context.Context, summary *PRSummary, prURL string) error {
+	summary.Labels = []contract.PullRequestLabel{}
+	summary.RequestedReviewers = []contract.PullRequestRequestedReviewer{}
+	summary.Commits = []contract.PullRequestCommit{}
+	reader, ok := s.store.(prDetailsReader)
+	if !ok {
+		return nil
+	}
+	details, found, err := reader.GetPRDetails(ctx, prURL)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return nil
+	}
+	summary.Description = details.Description
+	summary.DescriptionTruncated = details.DescriptionTruncated
+	for _, label := range details.Labels {
+		summary.Labels = append(summary.Labels, contract.PullRequestLabel{Name: label.Name, Color: label.Color})
+	}
+	for _, reviewer := range details.RequestedReviewers {
+		summary.RequestedReviewers = append(summary.RequestedReviewers, contract.PullRequestRequestedReviewer{Login: reviewer.Login, AvatarURL: reviewer.AvatarURL, IsTeam: reviewer.IsTeam})
+	}
+	for _, commit := range details.Commits {
+		summary.Commits = append(summary.Commits, contract.PullRequestCommit{SHA: commit.SHA, Headline: commit.Headline, Author: commit.Author, CommittedAt: commit.CommittedAt})
+	}
+	summary.CommitCount = details.CommitCount
+	summary.DetailsObservedAt = details.ObservedAt
+	for _, comment := range details.Conversation {
+		summary.Conversation = append(summary.Conversation, contract.PullRequestCommentEntry{
+			ID: comment.ID, Author: comment.Author, IsBot: comment.IsBot, Body: comment.Body, URL: comment.URL, CreatedAt: comment.CreatedAt,
+		})
+	}
+	sort.SliceStable(summary.Conversation, func(i, j int) bool {
+		return summary.Conversation[i].CreatedAt.Before(summary.Conversation[j].CreatedAt)
+	})
+	return nil
+}
+
+// summarizeThreads groups stored review comments by provider thread, each
+// thread's comments oldest first and threads by their first comment. Thread
+// rows supply the anchor and resolution; a thread without stored comments has
+// nothing to show and is left out, as are legacy comments with no thread id.
+// Comments repeated across URL aliases appear once.
+func summarizeThreads(threads []domain.PullRequestReviewThread, comments []domain.PullRequestComment) []contract.PullRequestThread {
+	rows := map[string]domain.PullRequestReviewThread{}
+	for _, th := range dedupeReviewThreads(threads) {
+		if th.ThreadID != "" {
+			rows[th.ThreadID] = th
+		}
+	}
+	byThread := map[string]*contract.PullRequestThread{}
+	allResolved := map[string]bool{}
+	order := []string{}
+	seen := map[string]bool{}
+	for _, c := range comments {
+		threadID := strings.TrimSpace(c.ThreadID)
+		if threadID == "" {
+			continue
+		}
+		if c.ID != "" {
+			key := threadID + "\x00" + c.ID
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+		}
+		th, ok := byThread[threadID]
+		if !ok {
+			th = &contract.PullRequestThread{ID: threadID, Path: c.File, Line: c.Line, Comments: []contract.PullRequestCommentEntry{}}
+			byThread[threadID] = th
+			allResolved[threadID] = true
+			order = append(order, threadID)
+		}
+		allResolved[threadID] = allResolved[threadID] && c.Resolved
+		th.Comments = append(th.Comments, contract.PullRequestCommentEntry{
+			ID: c.ID, Author: c.Author, IsBot: c.IsBot, Body: c.Body, URL: c.URL, CreatedAt: c.CreatedAt,
+		})
+	}
+	if len(order) == 0 {
+		return nil
+	}
+	out := make([]contract.PullRequestThread, 0, len(order))
+	for _, id := range order {
+		th := byThread[id]
+		th.Resolved = allResolved[id]
+		if row, ok := rows[id]; ok {
+			th.Path, th.Line, th.Resolved = row.Path, row.Line, row.Resolved
+		}
+		sort.SliceStable(th.Comments, func(i, j int) bool {
+			return th.Comments[i].CreatedAt.Before(th.Comments[j].CreatedAt)
+		})
+		out = append(out, *th)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		ai, aj := out[i].Comments[0].CreatedAt, out[j].Comments[0].CreatedAt
+		if !ai.Equal(aj) {
+			return ai.Before(aj)
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
+}
+
+func summarizePR(pr domain.PullRequest, checks []domain.PullRequestCheck, reviews []domain.PullRequestReview, threads []domain.PullRequestReviewThread, comments []domain.PullRequestComment, threadsExact bool) PRSummary {
 	return PRSummary{
 		URL:              pr.URL,
 		HTMLURL:          firstNonEmpty(pr.HTMLURL, pr.URL),
@@ -164,6 +284,7 @@ func summarizePR(pr domain.PullRequest, checks []domain.PullRequestCheck, review
 		Provider:         firstNonEmpty(pr.Provider, "github"),
 		Repo:             pr.Repo,
 		Author:           pr.Author,
+		AuthorAvatarURL:  pr.AuthorAvatarURL,
 		SourceBranch:     pr.SourceBranch,
 		TargetBranch:     pr.TargetBranch,
 		HeadSHA:          pr.HeadSHA,
@@ -171,7 +292,7 @@ func summarizePR(pr domain.PullRequest, checks []domain.PullRequestCheck, review
 		Deletions:        pr.Deletions,
 		ChangedFiles:     pr.ChangedFiles,
 		CI:               summarizeCI(pr, checks),
-		Review:           summarizeReview(pr, comments, reviews),
+		Review:           summarizeReview(pr, comments, reviews, threads, threadsExact),
 		Mergeability:     summarizeMergeability(pr, threads),
 		StateChangedAt:   summarizePRStateChangedAt(pr),
 		CreatedAt:        pr.CreatedAtProvider,
@@ -179,6 +300,23 @@ func summarizePR(pr domain.PullRequest, checks []domain.PullRequestCheck, review
 		ObservedAt:       pr.ObservedAt,
 		CIObservedAt:     pr.CIObservedAt,
 		ReviewObservedAt: pr.ReviewObservedAt,
+
+		MergeQueueRequired: pr.MergeQueueRequired,
+		MergeQueue:         summarizeMergeQueue(pr),
+	}
+}
+
+// summarizeMergeQueue is the PR's queue entry while it is open; a merged or
+// closed PR has left the queue whatever was last stored.
+func summarizeMergeQueue(pr domain.PullRequest) *contract.PullRequestMergeQueueEntry {
+	if pr.MergeQueue == nil || pr.Merged || pr.Closed {
+		return nil
+	}
+	return &contract.PullRequestMergeQueueEntry{
+		State:                   string(pr.MergeQueue.State),
+		Position:                pr.MergeQueue.Position,
+		EstimatedSecondsToMerge: pr.MergeQueue.EstimatedSecondsToMerge,
+		EnqueuedAt:              pr.MergeQueue.EnqueuedAt,
 	}
 }
 
@@ -198,14 +336,66 @@ func summarizePRStateChangedAt(pr domain.PullRequest) time.Time {
 	}
 }
 
+// summarizeChecks lists the head commit's checks by name, failing first, then
+// unfinished, then passed or skipped, each group by name. Checks recorded for
+// an older head are history, not the PR's current state. A check repeated
+// across the PR's URL aliases appears once, as its latest record.
+func summarizeChecks(pr domain.PullRequest, checks []domain.PullRequestCheck) []contract.PullRequestCheckEntry {
+	latest := map[string]domain.PullRequestCheck{}
+	for _, ch := range checks {
+		if pr.HeadSHA != "" && ch.CommitHash != "" && !strings.EqualFold(ch.CommitHash, pr.HeadSHA) {
+			continue
+		}
+		if seen, ok := latest[ch.Name]; !ok || ch.CreatedAt.After(seen.CreatedAt) {
+			latest[ch.Name] = ch
+		}
+	}
+	out := make([]contract.PullRequestCheckEntry, 0, len(latest))
+	for _, ch := range latest {
+		out = append(out, contract.PullRequestCheckEntry{Name: ch.Name, Status: ch.Status, URL: ch.URL})
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if ri, rj := checkStatusRank(out[i].Status), checkStatusRank(out[j].Status); ri != rj {
+			return ri < rj
+		}
+		return out[i].Name < out[j].Name
+	})
+	if len(out) > contract.MaxPullRequestChecks {
+		out = out[:contract.MaxPullRequestChecks]
+	}
+	return out
+}
+
+func checkStatusRank(status domain.PRCheckStatus) int {
+	switch status {
+	case domain.PRCheckFailed, domain.PRCheckCancelled:
+		return 0
+	case domain.PRCheckInProgress, domain.PRCheckQueued, domain.PRCheckUnknown:
+		return 1
+	default:
+		return 2
+	}
+}
+
 func summarizeCI(pr domain.PullRequest, checks []domain.PullRequestCheck) PRCISummary {
 	state := ciOrUnknown(pr.CI)
-	out := PRCISummary{State: state}
-	if state != domain.CIFailing || pr.Merged || pr.Closed {
+	out := PRCISummary{State: state, AutoInjectCI: pr.AutoInjectCI, Checks: summarizeChecks(pr, checks)}
+	// Failing lists what failed. Unknown lists cancelled checks, so clients can
+	// show a run cancelled with no replacement as settled rather than loading.
+	var listed domain.PRCheckStatus
+	switch state {
+	case domain.CIFailing:
+		listed = domain.PRCheckFailed
+	case domain.CIUnknown:
+		listed = domain.PRCheckCancelled
+	default:
+		return out
+	}
+	if pr.Merged || pr.Closed {
 		return out
 	}
 	for _, ch := range checks {
-		if ch.Status != domain.PRCheckFailed && ch.Status != domain.PRCheckCancelled {
+		if ch.Status != listed {
 			continue
 		}
 		if pr.HeadSHA != "" && ch.CommitHash != "" && !strings.EqualFold(ch.CommitHash, pr.HeadSHA) {
@@ -221,33 +411,74 @@ func summarizeCI(pr domain.PullRequest, checks []domain.PullRequestCheck) PRCISu
 	return out
 }
 
-func summarizeReview(pr domain.PullRequest, comments []domain.PullRequestComment, reviews []domain.PullRequestReview) PRReviewSummary {
-	out := PRReviewSummary{Decision: reviewOrNone(pr.Review)}
+func summarizeReview(pr domain.PullRequest, comments []domain.PullRequestComment, reviews []domain.PullRequestReview, threads []domain.PullRequestReviewThread, threadsExact bool) PRReviewSummary {
+	// A nil count means "unknown", not zero: it must stay absent on the wire
+	// rather than present-as-zero. It is only published when the stored thread
+	// rows are a complete observation.
+	var unresolvedThreadCount *int
+	if threadsExact {
+		count := unresolvedHumanThreadCount(dedupeReviewThreads(threads))
+		unresolvedThreadCount = &count
+	}
+	out := PRReviewSummary{Decision: reviewOrNone(pr.Review), UnresolvedThreadCount: unresolvedThreadCount}
+	// Reviews carries every reviewer's latest submitted review, including
+	// non-decisive COMMENTED reviews normalized as ReviewNone. A finished PR
+	// keeps them (who approved is part of its record); the unresolved-comment
+	// grouping below is for PRs that can still be acted on.
+	for reviewer, review := range latestReviewSummaries(reviews) {
+		out.Reviews = append(out.Reviews, PRReviewEntry{
+			Reviewer:         reviewer,
+			Verdict:          reviewOrNone(review.State),
+			Body:             review.Body,
+			URL:              review.URL,
+			SubmittedAt:      review.SubmittedAt,
+			IsBot:            review.IsBot,
+			AutoInjectReview: review.AutoInjectReview,
+		})
+	}
+	sort.Slice(out.Reviews, func(i, j int) bool { return out.Reviews[i].Reviewer < out.Reviews[j].Reviewer })
 	if pr.Merged || pr.Closed {
 		return out
 	}
 	byReviewer := map[string]int{}
+	resolvedByReviewer := map[string]int{}
 	order := []string{}
+	resolvedOrder := []string{}
 	links := map[string][]PRReviewCommentLink{}
+	resolvedLinks := map[string][]PRReviewCommentLink{}
 	isBot := map[string]bool{}
+	resolvedIsBot := map[string]bool{}
 	for _, c := range comments {
-		if c.Resolved || c.IsBot {
+		if c.IsBot {
 			continue
 		}
 		reviewer := strings.TrimSpace(c.Author)
 		if reviewer == "" {
 			reviewer = "unknown"
 		}
+		link := PRReviewCommentLink{
+			URL:              c.URL,
+			ReviewID:         c.ReviewID,
+			File:             c.File,
+			Line:             c.Line,
+			Body:             c.Body,
+			AutoInjectReview: c.AutoInjectReview,
+		}
+		if c.Resolved {
+			if _, ok := resolvedByReviewer[reviewer]; !ok {
+				resolvedOrder = append(resolvedOrder, reviewer)
+			}
+			resolvedByReviewer[reviewer]++
+			resolvedIsBot[reviewer] = c.IsBot
+			resolvedLinks[reviewer] = append(resolvedLinks[reviewer], link)
+			continue
+		}
 		if _, ok := byReviewer[reviewer]; !ok {
 			order = append(order, reviewer)
 		}
 		byReviewer[reviewer]++
 		isBot[reviewer] = c.IsBot
-		links[reviewer] = append(links[reviewer], PRReviewCommentLink{
-			URL:  c.URL,
-			File: c.File,
-			Line: c.Line,
-		})
+		links[reviewer] = append(links[reviewer], link)
 	}
 	latestReviews := latestChangesRequestedReviews(reviews)
 	reviewURLByAuthor := map[string]string{}
@@ -258,21 +489,6 @@ func summarizeReview(pr domain.PullRequest, comments []domain.PullRequestComment
 		reviewURLByAuthor[reviewer] = review.URL
 		isBot[reviewer] = review.IsBot
 	}
-	// Reviews carries every reviewer's latest decisive verdict (approved and
-	// changes_requested alike), not just the changes-requested subset used for
-	// the unresolved-comment grouping above, so an approved review's summary
-	// body is surfaced too.
-	for reviewer, review := range latestDecisiveReviews(reviews) {
-		out.Reviews = append(out.Reviews, PRReviewEntry{
-			Reviewer:    reviewer,
-			Verdict:     reviewOrNone(review.State),
-			Body:        review.Body,
-			URL:         review.URL,
-			SubmittedAt: review.SubmittedAt,
-			IsBot:       review.IsBot,
-		})
-	}
-	sort.Slice(out.Reviews, func(i, j int) bool { return out.Reviews[i].Reviewer < out.Reviews[j].Reviewer })
 	sort.Strings(order)
 	for _, reviewer := range order {
 		out.UnresolvedBy = append(out.UnresolvedBy, PRUnresolvedReviewer{
@@ -283,6 +499,16 @@ func summarizeReview(pr domain.PullRequest, comments []domain.PullRequestComment
 			IsBot:      isBot[reviewer],
 		})
 	}
+	sort.Strings(resolvedOrder)
+	for _, reviewer := range resolvedOrder {
+		out.ResolvedBy = append(out.ResolvedBy, PRUnresolvedReviewer{
+			ReviewerID: reviewer,
+			Count:      resolvedByReviewer[reviewer],
+			Links:      resolvedLinks[reviewer],
+			ReviewURL:  reviewURLByAuthor[reviewer],
+			IsBot:      resolvedIsBot[reviewer],
+		})
+	}
 	for _, reviewer := range out.UnresolvedBy {
 		if reviewer.Count > 0 && !reviewer.IsBot {
 			out.HasUnresolvedHumanComments = true
@@ -290,6 +516,83 @@ func summarizeReview(pr domain.PullRequest, comments []domain.PullRequestComment
 		}
 	}
 	return out
+}
+
+// latestReviewSummaries returns each reviewer's newest submitted review.
+// Providers normalize non-decisive COMMENTED reviews as ReviewNone; a
+// ReviewRequired value is an aggregate PR decision, not a submitted review.
+func latestReviewSummaries(reviews []domain.PullRequestReview) map[string]domain.PullRequestReview {
+	latestByReviewer := map[string]domain.PullRequestReview{}
+	for _, review := range reviews {
+		if review.State == domain.ReviewRequired {
+			continue
+		}
+		reviewer := strings.TrimSpace(review.Author)
+		if reviewer == "" {
+			reviewer = "unknown"
+		}
+		current, ok := latestByReviewer[reviewer]
+		if !ok || reviewAfter(review, current) {
+			latestByReviewer[reviewer] = review
+		}
+	}
+	return latestByReviewer
+}
+
+func unresolvedHumanThreadCount(threads []domain.PullRequestReviewThread) int {
+	count := 0
+	for _, thread := range threads {
+		if !thread.Resolved && !thread.IsBot {
+			count++
+		}
+	}
+	return count
+}
+
+// dedupeReviewThreads collapses provider thread rows that describe the same
+// thread under different PR URL aliases of one canonical PR. Thread identity is
+// the provider thread id; a row without one keeps its own identity. When alias
+// records disagree, the most recently updated row wins, and an unresolved row
+// wins a tie so a stale alias cannot silently hide active feedback.
+func dedupeReviewThreads(threads []domain.PullRequestReviewThread) []domain.PullRequestReviewThread {
+	type identity struct {
+		threadID string
+		fallback int
+	}
+	winner := map[identity]domain.PullRequestReviewThread{}
+	order := []identity{}
+	for i, thread := range threads {
+		var id identity
+		if thread.ThreadID == "" {
+			// No provider identity: count the row as its own thread.
+			id = identity{fallback: i}
+			winner[id] = thread
+			order = append(order, id)
+			continue
+		}
+		id = identity{threadID: thread.ThreadID}
+		current, ok := winner[id]
+		if !ok {
+			order = append(order, id)
+		}
+		if !ok || threadAfter(thread, current) {
+			winner[id] = thread
+		}
+	}
+	out := make([]domain.PullRequestReviewThread, 0, len(order))
+	for _, id := range order {
+		out = append(out, winner[id])
+	}
+	return out
+}
+
+// threadAfter reports whether a is the fresher of two records of the same
+// provider thread; an unresolved record wins an exact tie.
+func threadAfter(a, b domain.PullRequestReviewThread) bool {
+	if !a.UpdatedAt.Equal(b.UpdatedAt) {
+		return a.UpdatedAt.After(b.UpdatedAt)
+	}
+	return !a.Resolved && b.Resolved
 }
 
 // latestDecisiveReviews returns each reviewer's most recent decisive review —

@@ -1,356 +1,171 @@
+import { apiErrorException } from "../lib/api-error-exception";
 import * as Dialog from "@radix-ui/react-dialog";
+import { useQueries } from "@tanstack/react-query";
+import { StickyNote } from "@/components/app-icons";
+import { useEffect, useMemo } from "react";
+import { useUiStore } from "../stores/ui-store";
 import { useTranslation } from "react-i18next";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ImagePlus, Loader2, X } from "lucide-react";
-import { type ClipboardEvent, type DragEvent, type FormEvent, useEffect, useId, useRef, useState } from "react";
-import { Button } from "./ui/button";
-import { Input } from "./ui/input";
-import { Label } from "./ui/label";
-import { RequiredAgentField } from "./CreateProjectAgentSheet";
-import type { components } from "../../api/schema";
-import { apiClient, apiErrorMessage } from "../lib/api-client";
-import { captureRendererEvent } from "../lib/telemetry";
-import type { AgentProvider } from "../types/workspace";
-import { agentsQueryKey, agentsQueryOptions, refreshAgents } from "../hooks/useAgentsQuery";
-import { useImageAttachments } from "../hooks/useImageAttachments";
-import { cn } from "../lib/utils";
+import { useRemoteWorkspaces, useWorkspaceQuery } from "../hooks/useWorkspaceQuery";
+import { labelForHost } from "../lib/host-clients";
+import { apiClient } from "../lib/api-client";
+import { TaskComposer } from "./TaskComposer";
+import { CLOUD_PROJECT_KIND, isScratchpadWorkspace, STANDALONE_WORKSPACE_ID } from "../types/workspace";
+import { SettingsOptionMenu } from "./settings/SettingsOptionMenu";
+import { type CanonicalGitHubRepo, repositoryOwnerAvatar } from "../lib/repository-avatar";
 
-type Project = components["schemas"]["Project"];
+function ProjectOwnerAvatar({ avatar, className }: { avatar: { owner: string; url: string }; className: string }) {
+	return (
+		<span className={`relative inline-flex shrink-0 items-center justify-center overflow-hidden rounded-full border border-card bg-muted font-medium text-muted-foreground ${className}`} aria-hidden="true">
+			<span className="text-[0.65em] leading-none">{avatar.owner.charAt(0).toUpperCase()}</span>
+			<img
+				key={avatar.url}
+				width={18}
+				height={18}
+				className="absolute inset-0 size-full rounded-full object-cover"
+				src={avatar.url}
+				alt=""
+				onError={(event) => { event.currentTarget.style.visibility = "hidden"; }}
+			/>
+		</span>
+	);
+}
 
 type NewTaskDialogProps = {
 	open: boolean;
 	projectId?: string;
+	hostId?: string;
+	onProjectChange?: (projectId: string) => void;
 	onCreated: (sessionId: string) => void;
 	onOpenChange: (open: boolean) => void;
 };
 
-export function NewTaskDialog({ open, projectId, onCreated, onOpenChange }: NewTaskDialogProps) {
+export function NewTaskDialog({ open, projectId, hostId, onProjectChange, onCreated, onOpenChange }: NewTaskDialogProps) {
 	const { t } = useTranslation();
-	const queryClient = useQueryClient();
-	const titleId = useId();
-	const promptId = useId();
-	const branchId = useId();
-	const agentId = useId();
-	const [title, setTitle] = useState("");
-	const [prompt, setPrompt] = useState("");
-	const [branch, setBranch] = useState("");
-	const [agent, setAgent] = useState("");
-	const [agentTouched, setAgentTouched] = useState(false);
-	const [isSubmitting, setIsSubmitting] = useState(false);
-	const [error, setError] = useState<string | undefined>();
-	const [isDragging, setIsDragging] = useState(false);
-	const fileInputRef = useRef<HTMLInputElement>(null);
-	const {
-		attachments,
-		error: attachmentError,
-		addFiles,
-		remove: removeAttachment,
-		clear: clearAttachments,
-		toPayload,
-	} = useImageAttachments();
-
-	const projectQuery = useQuery({
-		queryKey: ["project", projectId],
-		enabled: open && Boolean(projectId),
-		queryFn: async () => {
-			const { data, error: apiError } = await apiClient.GET("/api/v1/projects/{id}", {
-				params: { path: { id: projectId as string } },
-			});
-			if (apiError) throw new Error(apiErrorMessage(apiError));
-			if (data?.status !== "ok") throw new Error(t("newTask.configUnavailable"));
-			return data.project as Project;
-		},
+	// Settings opens as a page in the center pane; step aside so it is not hidden behind this modal.
+	const settingsOpen = useUiStore((state) => state.settingsModal?.scope === "global");
+	const localWorkspaces = useWorkspaceQuery({ subscribed: open }).data ?? [];
+	const remoteWorkspaces = useRemoteWorkspaces({ subscribed: open }).data ?? [];
+	const workspaces = hostId ? remoteWorkspaces.filter((workspace) => workspace.hostId === hostId) : localWorkspaces;
+	// This dialog serves cloud projects only for now; every other project starts
+	// from the new chat page.
+	// Cloud standalone agents are the Scratchpad's, not projects to start a task in.
+	const projects = useMemo(() => workspaces.filter((workspace) => workspace.kind === CLOUD_PROJECT_KIND && !isScratchpadWorkspace(workspace)), [workspaces]);
+	const localProjects = useMemo(() => hostId ? [] : projects.filter((project) => project.kind !== CLOUD_PROJECT_KIND), [hostId, projects]);
+	const localProjectDetails = useQueries({
+		queries: localProjects.map((project) => ({
+			queryKey: ["project", project.id],
+			enabled: open,
+			staleTime: 30_000,
+			queryFn: async () => {
+				const { data, error } = await apiClient.GET("/api/v1/projects/{id}", {
+					params: { path: { id: project.id } },
+				});
+				if (error) throw apiErrorException(error);
+				if (data?.status !== "ok") return undefined;
+				return data.project;
+			},
+		})),
 	});
-	const agentsQuery = useQuery({
-		...agentsQueryOptions,
-		enabled: open,
-	});
-	const refreshAgentsMutation = useMutation({
-		mutationFn: refreshAgents,
-		onSuccess: (next) => queryClient.setQueryData(agentsQueryKey, next),
-	});
-	const defaultWorkerAgent = projectQuery.data?.config?.worker?.agent ?? "";
-	const isScratchProject = projectQuery.data?.kind === "scratch";
-	const agentCatalog = agentsQuery.data;
-
+	const projectAvatars = useMemo(() => new Map(projects.map((project) => {
+		const seen = new Set<string>();
+		const detailsIndex = localProjects.findIndex((localProject) => localProject.id === project.id);
+		const details = detailsIndex >= 0 ? localProjectDetails[detailsIndex]?.data : undefined;
+		const primaryRepo = details && "repo" in details && typeof details.repo === "string" ? details.repo : "";
+		const workspaceRepos = details && "workspaceRepos" in details ? details.workspaceRepos ?? [] : project.workspaceRepos ?? [];
+		const canonical = details && "canonicalRepo" in details
+			? { repo: details.canonicalRepo, ownerAvatarUrl: details.canonicalOwnerAvatarUrl }
+			: undefined;
+		const repositories: { repo: string; canonical?: CanonicalGitHubRepo }[] = [
+			...(primaryRepo ? [{ repo: primaryRepo, canonical }] : []),
+			...workspaceRepos,
+		];
+		const avatars = repositories.flatMap(({ repo, canonical }) => {
+			const avatar = repositoryOwnerAvatar(repo, canonical);
+			if (!avatar) return [];
+			const identity = `${new URL(avatar.url).hostname}/${avatar.owner.toLowerCase()}`;
+			if (seen.has(identity)) return [];
+			seen.add(identity);
+			return [avatar];
+		});
+		return [project.id, avatars] as const;
+	})), [localProjectDetails, localProjects, projects]);
+	const selectedProjectId = projectId ?? STANDALONE_WORKSPACE_ID;
+	const selectedProject = projects.find((project) => project.id === selectedProjectId);
+	const selectedProjectName = selectedProject?.name ?? t("standalone.workspaceName");
+	const selectedProjectAvatar = projectAvatars.get(selectedProjectId)?.[0];
+	const projectOptions = projects.map((project) => ({ value: project.id, label: project.name }));
 	useEffect(() => {
-		if (!open) {
-			setTitle("");
-			setPrompt("");
-			setBranch("");
-			setAgent("");
-			setAgentTouched(false);
-			setError(undefined);
-			setIsSubmitting(false);
-			setIsDragging(false);
-			clearAttachments();
-		}
-	}, [open, clearAttachments]);
-
-	useEffect(() => {
-		if (open && !agentTouched) {
-			setAgent(defaultWorkerAgent);
-		}
-	}, [open, agentTouched, defaultWorkerAgent]);
-
-	const submit = async (event: FormEvent<HTMLFormElement>) => {
-		event.preventDefault();
-		if (!projectId || isSubmitting) return;
-
-		const cleanTitle = title.trim();
-		const cleanPrompt = prompt.trim();
-		const cleanBranch = branch.trim();
-		if (!cleanTitle || !cleanPrompt) {
-			setError(t("newTask.titleRequired"));
-			return;
-		}
-
-		setIsSubmitting(true);
-		setError(undefined);
-		void captureRendererEvent("ao.renderer.task_create_requested", { project_id: projectId });
-		try {
-			const body: components["schemas"]["SpawnSessionRequest"] = {
-				projectId,
-				kind: "worker",
-				harness: agentTouched && agent ? (agent as AgentProvider) : undefined,
-				issueId: cleanTitle,
-				prompt: cleanPrompt,
-			};
-			if (!isScratchProject && cleanBranch) {
-				body.branch = cleanBranch;
+		if (!open) return;
+		for (const avatars of projectAvatars.values()) {
+			for (const avatar of avatars) {
+				const image = new Image();
+				image.src = avatar.url;
 			}
-			if (attachments.length > 0) {
-				body.attachments = toPayload();
-			}
-			const { data, error: apiError } = await apiClient.POST("/api/v1/sessions", {
-				body,
-			});
-			if (apiError) throw new Error(apiErrorMessage(apiError, t("newTask.unableToStart")));
-			if (!data?.session?.id) throw new Error(t("newTask.noSession"));
-			void captureRendererEvent("ao.renderer.task_create_succeeded", { project_id: projectId });
-			onCreated(data.session.id);
-			onOpenChange(false);
-		} catch (err) {
-			void captureRendererEvent("ao.renderer.task_create_failed", { project_id: projectId });
-			void queryClient.invalidateQueries({ queryKey: agentsQueryKey });
-			setError(err instanceof Error ? err.message : t("newTask.unableToStart"));
-		} finally {
-			setIsSubmitting(false);
 		}
-	};
-
-	const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
-		const files = Array.from(event.clipboardData?.files ?? []).filter((file) => file.type.startsWith("image/"));
-		if (files.length === 0) return;
-		// An image is on the clipboard: attach it instead of pasting a file path
-		// or nothing into the textarea.
-		event.preventDefault();
-		void addFiles(files);
-	};
-
-	const handleDrop = (event: DragEvent<HTMLDivElement>) => {
-		event.preventDefault();
-		setIsDragging(false);
-		const files = Array.from(event.dataTransfer?.files ?? []).filter((file) => file.type.startsWith("image/"));
-		if (files.length > 0) void addFiles(files);
-	};
-
-	const handleDragOver = (event: DragEvent<HTMLDivElement>) => {
-		if (Array.from(event.dataTransfer?.items ?? []).some((item) => item.kind === "file")) {
-			event.preventDefault();
-			setIsDragging(true);
-		}
-	};
-
+	}, [open, projectAvatars]);
 	return (
-		<Dialog.Root open={open} onOpenChange={onOpenChange}>
+		<Dialog.Root open={open && !settingsOpen} onOpenChange={onOpenChange}>
 			<Dialog.Portal>
-				<Dialog.Overlay className="dialog-overlay data-[state=open]:animate-overlay-in" />
-				<Dialog.Content className="fixed left-1/2 top-1/2 z-overlay w-dialog-xl -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border bg-popover p-0 text-popover-foreground shadow-xl data-[state=open]:animate-modal-in">
-					<div className="flex items-start justify-between gap-4 border-b border-border px-5 py-4">
-						<div className="min-w-0">
-							<Dialog.Title className="text-subtitle font-semibold text-foreground">{t("newTask.title")}</Dialog.Title>
-							<Dialog.Description className="mt-1 text-xs text-muted-foreground">
-								{t("newTask.description")}
-							</Dialog.Description>
-						</div>
-						<Dialog.Close asChild>
-							<button
-								type="button"
-								className="grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground transition hover:bg-surface hover:text-foreground"
-								aria-label={t("newTask.close")}
-							>
-								<X className="size-icon-base" aria-hidden="true" />
-							</button>
-						</Dialog.Close>
-					</div>
-
-					<form onSubmit={submit} className="space-y-4 px-5 py-4">
-						<div className="space-y-1.5">
-							<label className="text-xs font-medium text-muted-foreground" htmlFor={titleId}>
-								{t("newTask.titleLabel")}
-							</label>
-							<Input
-								id={titleId}
-								autoFocus
-								placeholder={t("newTask.titlePlaceholder")}
-								value={title}
-								onChange={(event) => setTitle(event.target.value)}
-							/>
-						</div>
-
-						<div className="space-y-1.5">
-							<div className="flex items-center justify-between">
-								<label className="text-xs font-medium text-muted-foreground" htmlFor={promptId}>
-									{t("newTask.brief")}
-								</label>
-								<button
-									type="button"
-									className="inline-flex items-center gap-1 text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
-									onClick={() => fileInputRef.current?.click()}
-								>
-									<ImagePlus className="size-icon-sm" aria-hidden="true" />
-									{t("newTask.addImage")}
-								</button>
-							</div>
-							<div
-								className={cn(
-									"rounded-md border border-border transition",
-									isDragging && "border-accent ring-2 ring-accent-weak",
-								)}
-								onDrop={handleDrop}
-								onDragOver={handleDragOver}
-								onDragLeave={() => setIsDragging(false)}
-							>
-								<textarea
-									id={promptId}
-									className="min-h-textarea-min w-full resize-y rounded-md bg-transparent px-3 py-2 text-control leading-relaxed text-foreground outline-none transition placeholder:text-passive focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent-weak"
-									placeholder={t("newTask.briefPlaceholder")}
-									value={prompt}
-									onChange={(event) => setPrompt(event.target.value)}
-									onPaste={handlePaste}
-									onKeyDown={(event) => {
-										// Chat-style, matching Claude Code / Codex. Submit affordances:
-										// plain Enter, and Cmd+Enter / Ctrl+Enter (common chat-send combos)
-										// which pass this guard because we only exclude Shift and Alt.
-										// Do NOT submit: Shift+Enter and Alt+Enter — both insert a newline
-										// (Alt is excluded so it can't submit by accident). Guard against IME
-										// composition so committing a CJK candidate with Enter doesn't submit.
-										if (event.key === "Enter" && !event.shiftKey && !event.altKey && !event.nativeEvent.isComposing) {
-											event.preventDefault();
-											event.currentTarget.form?.requestSubmit();
-										}
-									}}
-								/>
-								{attachments.length > 0 && (
-									<ul className="grid max-h-40 grid-cols-2 gap-2 overflow-y-auto border-t border-border p-2 sm:grid-cols-3">
-										{attachments.map((attachment, index) => (
-											<li
-												key={attachment.id}
-												className="flex items-center gap-2 rounded-md border border-border bg-surface p-1 text-xs text-foreground"
-											>
-												<img
-													src={attachment.dataUrl}
-													alt={t("newTask.image", { number: index + 1 })}
-													className="size-7 shrink-0 rounded object-cover"
-												/>
-												<span className="min-w-0 flex-1 truncate font-medium">
-													{t("newTask.image", { number: index + 1 })}
-												</span>
-												<button
-													type="button"
-													className="grid size-5 shrink-0 place-items-center rounded text-muted-foreground transition hover:bg-border hover:text-foreground"
-													aria-label={t("newTask.removeImage", { number: index + 1 })}
-													onClick={() => removeAttachment(attachment.id)}
-												>
-													<X className="size-icon-sm" aria-hidden="true" />
-												</button>
-											</li>
-										))}
-									</ul>
-								)}
-							</div>
-							<input
-								ref={fileInputRef}
-								type="file"
-								accept="image/*"
-								multiple
-								className="hidden"
-								onChange={(event) => {
-									if (event.target.files) void addFiles(event.target.files);
-									event.target.value = "";
-								}}
-							/>
-							{attachmentError && <p className="text-caption text-destructive">{attachmentError}</p>}
-							<p className="text-caption text-muted-foreground">{t("newTask.enterHint")}</p>
-						</div>
-
-						<div className={isScratchProject ? "grid gap-3" : "grid gap-3 sm:grid-cols-[1fr_1fr]"}>
-							<div className="space-y-1.5">
-								<RequiredAgentField
-									id={agentId}
-									label={t("newTask.agent")}
-									placeholder={t("newTask.projectDefault")}
-									value={agent}
-									authorized={agentCatalog?.authorized}
-									installed={agentCatalog?.installed}
-									supported={agentCatalog?.supported}
-									disabled={agentsQuery.isFetching && agentCatalog === undefined}
-									onChange={(value) => {
-										setAgent(value);
-										setAgentTouched(true);
-									}}
-								/>
-								<button
-									type="button"
-									className="text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline disabled:pointer-events-none disabled:opacity-50"
-									disabled={refreshAgentsMutation.isPending}
-									onClick={() => refreshAgentsMutation.mutate()}
-								>
-									{refreshAgentsMutation.isPending ? t("newTask.refreshingAgents") : t("newTask.refreshAgents")}
-								</button>
-							</div>
-							{!isScratchProject && (
-								<div className="space-y-1.5">
-									<Label className="text-xs font-medium text-muted-foreground" htmlFor={branchId}>
-										{t("newTask.branch")}
-									</Label>
-									<Input
-										id={branchId}
-										placeholder={t("newTask.optional")}
-										value={branch}
-										onChange={(event) => setBranch(event.target.value)}
-									/>
-								</div>
+				<Dialog.Overlay className="dialog-overlay data-[state=open]:animate-overlay-in data-[state=closed]:animate-overlay-out" />
+				<Dialog.Content className="fixed left-1/2 top-1/2 z-overlay w-dialog-xl -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-lg border border-(--color-border-overlay) overlay-glass p-0 text-foreground shadow-(--shadow-popover) data-[state=open]:animate-modal-in data-[state=closed]:animate-modal-out motion-reduce:animate-none">
+					{/* The selected project is the dialog title; the composer remains the main surface. */}
+					<Dialog.Title className="settings-dialog-title flex flex-wrap items-center gap-x-1.5 px-3 pt-3">
+						<SettingsOptionMenu
+							triggerVariant="ghost"
+							aria-label={t("newTask.project")}
+							value={selectedProjectId}
+							options={projectOptions}
+							onChange={(value) => onProjectChange?.(value)}
+							menuAlign="start"
+							menuClassName="w-48 max-h-72"
+							triggerClassName="w-fit max-w-[45vw] min-w-0 gap-1 rounded-md px-1! py-0! text-[length:inherit]! font-semibold leading-[inherit]! text-foreground"
+							menuItemClassName="gap-1!"
+							renderTrigger={() => (
+								<span className="inline-flex min-w-0 items-center gap-1.5">
+									{selectedProjectId === STANDALONE_WORKSPACE_ID ? (
+										<StickyNote aria-hidden="true" className="size-[0.85em] shrink-0 -translate-y-px text-muted-foreground" />
+									) : selectedProjectAvatar ? (
+										<ProjectOwnerAvatar avatar={selectedProjectAvatar} className="size-[1em]" />
+									) : <StickyNote aria-hidden="true" className="size-[0.85em] shrink-0 -translate-y-px text-muted-foreground" />}
+									<span className="min-w-0 -translate-y-px truncate">{selectedProjectName}</span>
+								</span>
 							)}
-						</div>
-
-						{error && (
-							<div className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
-								{error}
-							</div>
-						)}
-
-						{refreshAgentsMutation.isError && (
-							<div className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
-								{refreshAgentsMutation.error instanceof Error
-									? refreshAgentsMutation.error.message
-									: t("newTask.refreshFailed")}
-							</div>
-						)}
-
-						<div className="flex items-center justify-end gap-2 pt-1">
-							<Dialog.Close asChild>
-								<Button type="button" variant="ghost" disabled={isSubmitting}>
-									{t("newTask.cancel")}
-								</Button>
-							</Dialog.Close>
-							<Button type="submit" disabled={isSubmitting || !projectId}>
-								{isSubmitting ? <Loader2 className="size-3.5 animate-spin" aria-hidden="true" /> : null}
-								{isSubmitting ? t("newTask.starting") : t("newTask.start")}
-							</Button>
-						</div>
-					</form>
+							renderMenuItem={(option) => {
+								const avatars = projectAvatars.get(option.value) ?? [];
+								return (
+									<>
+										<span className="relative flex w-5 shrink-0 items-center justify-center">
+											{option.value === STANDALONE_WORKSPACE_ID ? (
+												<StickyNote aria-hidden="true" className="size-4! -translate-y-px text-muted-foreground" />
+											) : (
+												<span className="flex items-center -space-x-2">
+													{avatars.slice(0, 2).map((avatar) => (
+														<ProjectOwnerAvatar key={`${avatar.owner}:${avatar.url}`} avatar={avatar} className="size-[18px]" />
+													))}
+												</span>
+											)}
+											{avatars.length > 2 ? <span className="absolute -bottom-1 -right-1 flex size-3 items-center justify-center rounded-full border border-card bg-muted text-[8px] text-muted-foreground">+{avatars.length - 2}</span> : null}
+										</span>
+										<span className="min-w-0 truncate text-settings-label">{option.label}</span>
+									</>
+								);
+							}}
+						/>
+						{hostId ? <span className="text-settings-muted">· {labelForHost(hostId) ?? hostId}</span> : null}
+					</Dialog.Title>
+					<Dialog.Description className="sr-only">
+						{t(selectedProjectId === STANDALONE_WORKSPACE_ID ? "newTask.standaloneDescription" : "newTask.description")}
+					</Dialog.Description>
+					<TaskComposer
+						projectId={selectedProjectId}
+						hostId={hostId}
+						createLabel={t("newTask.create")}
+						autoFocusTitle
+						onCreated={(sessionId) => {
+							onCreated(sessionId);
+							onOpenChange(false);
+						}}
+					/>
 				</Dialog.Content>
 			</Dialog.Portal>
 		</Dialog.Root>

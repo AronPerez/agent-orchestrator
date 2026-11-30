@@ -25,10 +25,44 @@ const (
 type AgentConfig struct {
 	// Model overrides the agent's default model (e.g. claude-opus-4-5).
 	Model string `json:"model,omitempty"`
-	// Permissions sets the agent's starting permission mode. Empty is treated
-	// like the adapter's default mode.
+	// Effort selects a model-advertised reasoning level. Empty defers to the
+	// provider/model default.
+	Effort string `json:"effort,omitempty"`
+	// Mode selects an agent-owned operating mode when the adapter exposes modes
+	// instead of raw model ids (currently Amp: low|medium|high|ultra).
+	Mode string `json:"mode,omitempty"`
+	// Permissions sets the agent's starting permission mode. Empty inherits the
+	// project/role preference; new sessions fall back to Auto when none is saved.
+	// Other adapter callers retain their existing baseline for an empty value.
 	Permissions PermissionMode `json:"permissions,omitempty"`
+	// TerminateOnPRMerge controls whether sessions auto-terminate when their PR
+	// is merged. Nil falls back to surrounding project/global configuration.
+	TerminateOnPRMerge *bool `json:"terminateOnPrMerge,omitempty"`
+	// Launch carries one session's own launch choices to its adapter. It is
+	// never part of a saved or served project config.
+	Launch AgentLaunchOptions `json:"-"`
 }
+
+// AgentLaunchOptions are choices a terminal agent only reads when it starts.
+// AO stores them with the session so a later restart launches it the same way.
+type AgentLaunchOptions struct {
+	// FastMode starts the agent on its faster tier (Codex).
+	FastMode bool `json:"fastMode,omitempty"`
+	// FastModeOff starts Codex on its standard tier even where its config or the
+	// model would pick the faster one, as a switch whose picker showed it off asks.
+	FastModeOff bool `json:"fastModeOff,omitempty"`
+	// Ultracode starts Claude Code with Ultracode on.
+	Ultracode bool `json:"ultracode,omitempty"`
+	// AutoCompactWindow is where Claude Code compacts on its own: "200k" or "1m".
+	AutoCompactWindow string `json:"autoCompactWindow,omitempty"`
+	// HandoffNote is a terminal switch target's note, kept until the target has
+	// started. A relaunch that finds it follows a switch cut short by a daemon
+	// stop or crash, and delivers the note in place of the session's task.
+	HandoffNote string `json:"handoffNote,omitempty"`
+}
+
+// AutoCompactTokens is each compaction window choice as a token count.
+var AutoCompactTokens = map[string]int{"200k": 200_000, "1m": 1_000_000}
 
 // IsZero reports whether the config carries no settings, so storage can persist
 // SQL NULL and resolution can skip an empty config.
@@ -36,13 +70,29 @@ func (c AgentConfig) IsZero() bool {
 	return c == AgentConfig{}
 }
 
+// Valid reports whether the mode is one AO knows. Empty counts as valid: it means
+// "the adapter's own baseline", which is a legitimate choice rather than a missing
+// one.
+func (m PermissionMode) Valid() bool {
+	switch m {
+	case "", PermissionModeDefault, PermissionModeAcceptEdits,
+		PermissionModeAuto, PermissionModeBypassPermissions:
+		return true
+	default:
+		return false
+	}
+}
+
 // Validate rejects values outside the typed vocabulary so a bad config is
 // refused when it is set (CLI/API) rather than silently dropped at spawn.
 func (c AgentConfig) Validate() error {
-	switch c.Permissions {
-	case "", PermissionModeDefault, PermissionModeAcceptEdits, PermissionModeAuto, PermissionModeBypassPermissions:
-		return nil
+	switch c.Mode {
+	case "", "low", "medium", "high", "ultra":
 	default:
-		return fmt.Errorf("invalid permissions %q: want one of default, accept-edits, auto, bypass-permissions", c.Permissions)
+		return fmt.Errorf("invalid mode %q: want one of low, medium, high, ultra", c.Mode)
 	}
+	if c.Permissions.Valid() {
+		return nil
+	}
+	return fmt.Errorf("invalid permissions %q: choose a supported permission mode", c.Permissions)
 }

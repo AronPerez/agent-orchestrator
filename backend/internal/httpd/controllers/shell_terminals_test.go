@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,6 +22,8 @@ type fakeShellTerminalService struct {
 	gotCloseID     string
 	gotRenameID    string
 	gotRenameTitle string
+	gotReopen      shelltermsvc.ReopenShellTerminalInput
+	reopened       shelltermsvc.ShellTerminal
 	opened         shelltermsvc.ShellTerminal
 	renamed        shelltermsvc.ShellTerminal
 	listed         []shelltermsvc.ShellTerminal
@@ -47,6 +50,11 @@ func (f *fakeShellTerminalService) CloseShellTerminal(_ context.Context, handleI
 	return f.err
 }
 
+func (f *fakeShellTerminalService) ReopenShellTerminal(_ context.Context, in shelltermsvc.ReopenShellTerminalInput) (shelltermsvc.ShellTerminal, error) {
+	f.gotReopen = in
+	return f.reopened, f.err
+}
+
 func newShellTerminalTestServer(t *testing.T, svc controllers.ShellTerminalService) *httptest.Server {
 	t.Helper()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -69,12 +77,15 @@ func TestShellTerminalsAPI_OpenReturnsHandleForMuxAttach(t *testing.T) {
 	svc := &fakeShellTerminalService{opened: sampleShellTerminal()}
 	srv := newShellTerminalTestServer(t, svc)
 
-	body, status, _ := doRequest(t, srv, "POST", "/api/v1/shell-terminals", `{"projectId":"portfolio"}`)
+	body, status, _ := doRequest(t, srv, "POST", "/api/v1/shell-terminals", `{"projectId":"portfolio","shell":"git-bash"}`)
 	if status != http.StatusCreated {
 		t.Fatalf("status = %d, want 201; body=%s", status, body)
 	}
 	if svc.gotOpenInput.ProjectID != "portfolio" {
 		t.Errorf("project id = %q, want portfolio", svc.gotOpenInput.ProjectID)
+	}
+	if svc.gotOpenInput.Shell != "git-bash" {
+		t.Errorf("shell = %q, want git-bash", svc.gotOpenInput.Shell)
 	}
 	var resp struct {
 		ShellTerminal struct {
@@ -126,6 +137,40 @@ func TestShellTerminalsAPI_OpenAcceptsEmptyBody(t *testing.T) {
 	}
 }
 
+// The desktop renderer attaches with its measured grid, so it asks the daemon
+// to start the shell then; older and secondary clients omit it.
+func TestShellTerminalsAPI_OpenPassesStartOnAttachThrough(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		want bool
+	}{
+		{`{"projectId":"portfolio","startOnAttach":true}`, true},
+		{`{"projectId":"portfolio"}`, false},
+	} {
+		svc := &fakeShellTerminalService{opened: sampleShellTerminal()}
+		srv := newShellTerminalTestServer(t, svc)
+		body, status, _ := doRequest(t, srv, "POST", "/api/v1/shell-terminals", tc.body)
+		if status != http.StatusCreated {
+			t.Fatalf("%s: status = %d, want 201; body=%s", tc.body, status, body)
+		}
+		if svc.gotOpenInput.StartOnAttach != tc.want {
+			t.Errorf("%s: StartOnAttach = %v, want %v", tc.body, svc.gotOpenInput.StartOnAttach, tc.want)
+		}
+	}
+}
+
+func TestShellTerminalsAPI_OpenPassesTitleThrough(t *testing.T) {
+	svc := &fakeShellTerminalService{opened: sampleShellTerminal()}
+	srv := newShellTerminalTestServer(t, svc)
+	body, status, _ := doRequest(t, srv, "POST", "/api/v1/shell-terminals", `{"projectId":"portfolio","title":"Terminal 3"}`)
+	if status != http.StatusCreated {
+		t.Fatalf("status = %d, want 201; body=%s", status, body)
+	}
+	if svc.gotOpenInput.Title != "Terminal 3" {
+		t.Errorf("Title = %q, want Terminal 3", svc.gotOpenInput.Title)
+	}
+}
+
 func TestShellTerminalsAPI_OpenRejectsMalformedBody(t *testing.T) {
 	srv := newShellTerminalTestServer(t, &fakeShellTerminalService{opened: sampleShellTerminal()})
 
@@ -167,6 +212,19 @@ func TestShellTerminalsAPI_CloseReturnsNoContent(t *testing.T) {
 	}
 }
 
+func TestShellTerminalsAPI_CloseDecodesDirectHostHandle(t *testing.T) {
+	svc := &fakeShellTerminalService{}
+	srv := newShellTerminalTestServer(t, svc)
+
+	body, status, _ := doRequest(t, srv, "DELETE", "/api/v1/shell-terminals/ptyhost-v1%3Ashellterm-abc123", "")
+	if status != http.StatusNoContent {
+		t.Fatalf("status = %d, want 204; body=%s", status, body)
+	}
+	if svc.gotCloseID != "ptyhost-v1:shellterm-abc123" {
+		t.Errorf("closed handle = %q", svc.gotCloseID)
+	}
+}
+
 func TestShellTerminalsAPI_CloseUnknownHandleReturnsNotFoundEnvelope(t *testing.T) {
 	svc := &fakeShellTerminalService{err: apierr.NotFound("SHELL_TERMINAL_NOT_FOUND", "No such shell terminal")}
 	srv := newShellTerminalTestServer(t, svc)
@@ -201,6 +259,21 @@ func TestShellTerminalsAPI_RenameReturnsUpdatedTerminal(t *testing.T) {
 	}
 }
 
+func TestShellTerminalsAPI_RenameDecodesDirectHostHandle(t *testing.T) {
+	renamed := sampleShellTerminal()
+	renamed.Title = "deploy"
+	svc := &fakeShellTerminalService{renamed: renamed}
+	srv := newShellTerminalTestServer(t, svc)
+
+	body, status, _ := doRequest(t, srv, "PATCH", "/api/v1/shell-terminals/ptyhost-v1%3Ashellterm-abc123", `{"title":"deploy"}`)
+	if status != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", status, body)
+	}
+	if svc.gotRenameID != "ptyhost-v1:shellterm-abc123" {
+		t.Errorf("renamed handle = %q", svc.gotRenameID)
+	}
+}
+
 func TestShellTerminalsAPI_RenameRejectsMalformedBody(t *testing.T) {
 	srv := newShellTerminalTestServer(t, &fakeShellTerminalService{})
 
@@ -225,5 +298,56 @@ func TestShellTerminalsAPI_NotImplementedWithoutService(t *testing.T) {
 		if status != http.StatusNotImplemented {
 			t.Errorf("%s %s status = %d, want 501; body=%s", tc.method, tc.path, status, body)
 		}
+	}
+}
+
+func TestShellTerminalsAPI_ListReportsEndedShellAndResumableAgent(t *testing.T) {
+	ended := sampleShellTerminal()
+	endedAt := time.Date(2026, 11, 10, 20, 44, 0, 0, time.UTC)
+	ended.EndedAt = &endedAt
+	ended.ResumeHarness = "claude-code"
+	svc := &fakeShellTerminalService{listed: []shelltermsvc.ShellTerminal{sampleShellTerminal(), ended}}
+	srv := newShellTerminalTestServer(t, svc)
+
+	body, status, _ := doRequest(t, srv, "GET", "/api/v1/shell-terminals", "")
+	if status != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", status, body)
+	}
+	got := string(body)
+	if !strings.Contains(got, `"endedAt":"2026-11-10T20:44:00Z"`) || !strings.Contains(got, `"resumeHarness":"claude-code"`) {
+		t.Fatalf("ended shell fields missing: %s", got)
+	}
+	if strings.Count(got, `"endedAt"`) != 1 {
+		t.Fatalf("a live shell must not report endedAt: %s", got)
+	}
+}
+
+func TestShellTerminalsAPI_ReopenPassesExplicitRequest(t *testing.T) {
+	reopened := sampleShellTerminal()
+	reopened.HandleID = "shellterm-new"
+	svc := &fakeShellTerminalService{reopened: reopened}
+	srv := newShellTerminalTestServer(t, svc)
+
+	body, status, _ := doRequest(t, srv, "POST", "/api/v1/shell-terminals/ptyhost-v1%3Ashellterm-abc123/reopen",
+		`{"resumeAgent":true,"shell":"auto","cols":120,"rows":40}`)
+	if status != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", status, body)
+	}
+	want := shelltermsvc.ReopenShellTerminalInput{HandleID: "ptyhost-v1:shellterm-abc123", Shell: "auto", ResumeAgent: true, Cols: 120, Rows: 40}
+	if svc.gotReopen != want {
+		t.Fatalf("reopen input = %+v, want %+v", svc.gotReopen, want)
+	}
+	if !strings.Contains(string(body), `"handleId":"shellterm-new"`) {
+		t.Fatalf("response missing new handle: %s", body)
+	}
+}
+
+func TestShellTerminalsAPI_ReopenStillRunningIsConflict(t *testing.T) {
+	svc := &fakeShellTerminalService{err: apierr.Conflict("SHELL_TERMINAL_NOT_ENDED", "This terminal is still running", nil)}
+	srv := newShellTerminalTestServer(t, svc)
+
+	body, status, _ := doRequest(t, srv, "POST", "/api/v1/shell-terminals/shellterm-abc123/reopen", "")
+	if status != http.StatusConflict || !strings.Contains(string(body), "SHELL_TERMINAL_NOT_ENDED") {
+		t.Fatalf("status = %d, want 409 SHELL_TERMINAL_NOT_ENDED; body=%s", status, body)
 	}
 }

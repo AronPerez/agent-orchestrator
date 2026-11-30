@@ -6,13 +6,128 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/hooksjson"
+	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
+
+func TestResolveClaudeBinaryFindsLocalAppDataNPMShimOnWindows(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows install location")
+	}
+	localAppData := t.TempDir()
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("APPDATA", "")
+	t.Setenv("LOCALAPPDATA", localAppData)
+	t.Setenv("USERPROFILE", t.TempDir())
+	want := filepath.Join(localAppData, "npm", "claude.cmd")
+	if err := os.MkdirAll(filepath.Dir(want), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(want, []byte("@echo off\r\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ResolveClaudeBinary(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Fatalf("ResolveClaudeBinary() = %q, want %q", got, want)
+	}
+}
+
+func TestNativeConversationIDUsesTheSameClaudeUUIDAcrossInterfaces(t *testing.T) {
+	p := &Plugin{}
+	tuiID, ok, err := p.NativeConversationID(context.Background(), ports.SessionRef{
+		ID: "ao-session-1", Metadata: map[string]string{},
+	}, domain.SessionModeTUI, "")
+	if err != nil || !ok || tuiID != claudeSessionUUID("ao-session-1") {
+		t.Fatalf("TUI native id = %q ok=%v err=%v", tuiID, ok, err)
+	}
+	chatID, ok, err := p.NativeConversationID(context.Background(), ports.SessionRef{
+		ID: "ao-session-1", Metadata: map[string]string{ports.MetadataKeyAgentSessionID: "stale"},
+	}, domain.SessionModeChat, tuiID)
+	if err != nil || !ok || chatID != tuiID {
+		t.Fatalf("Chat native id = %q ok=%v err=%v", chatID, ok, err)
+	}
+}
+
+func TestWindowsNativeClaudeCandidatesForNPMShim(t *testing.T) {
+	shim := filepath.Join("prefix", "claude.cmd")
+	want := []string{
+		filepath.Join("prefix", "claude.exe"),
+		filepath.Join("prefix", "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe"),
+	}
+	if got := windowsNativeClaudeCandidatesForShim(shim); !reflect.DeepEqual(got, want) {
+		t.Fatalf("candidates = %#v, want %#v", got, want)
+	}
+}
+
+func TestResolveNativeWindowsClaudeFindsNPMExecutable(t *testing.T) {
+	prefix := t.TempDir()
+	shim := filepath.Join(prefix, "claude.cmd")
+	if err := os.WriteFile(shim, []byte("@echo off\r\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(prefix, "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe")
+	if err := os.MkdirAll(filepath.Dir(want), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(want, []byte("native claude"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := resolveNativeWindowsClaude(shim, "windows"); got != want {
+		t.Fatalf("resolved binary = %q, want %q", got, want)
+	}
+	if got := resolveNativeWindowsClaude(shim, "linux"); got != shim {
+		t.Fatalf("non-Windows resolution = %q, want unchanged shim %q", got, shim)
+	}
+}
+
+func TestNativeConversationExistsRequiresPersistedClaudeTranscript(t *testing.T) {
+	configDir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", configDir)
+	p := &Plugin{}
+	id := claudeSessionUUID("ao-session-1")
+
+	exists, err := p.NativeConversationExists(context.Background(), ports.SessionRef{}, id, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exists {
+		t.Fatal("reserved id without a transcript reported as persisted")
+	}
+
+	projectDir := filepath.Join(configDir, "projects", "-tmp-worktree")
+	if err := os.MkdirAll(projectDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projectDir, id+".jsonl"), []byte("{\"type\":\"user\"}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	exists, err = p.NativeConversationExists(context.Background(), ports.SessionRef{}, id, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !exists {
+		t.Fatal("persisted transcript was not found")
+	}
+
+	// Project/session env is the environment Claude itself receives and must win
+	// over the daemon's ambient configuration directory.
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	exists, err = p.NativeConversationExists(context.Background(), ports.SessionRef{}, id,
+		map[string]string{"CLAUDE_CONFIG_DIR": configDir})
+	if err != nil || !exists {
+		t.Fatalf("session env transcript lookup: exists=%v err=%v", exists, err)
+	}
+}
 
 func TestGetLaunchCommandBypassWithPrompt(t *testing.T) {
 	p := &Plugin{resolvedBinary: "claude"}
@@ -27,11 +142,52 @@ func TestGetLaunchCommandBypassWithPrompt(t *testing.T) {
 
 	want := []string{
 		"claude",
-		"--dangerously-skip-permissions",
+		"--permission-mode", "bypassPermissions", "--settings", bypassNudgeGuard,
 		"--", "-add a health check",
 	}
 	if !reflect.DeepEqual(cmd, want) {
 		t.Fatalf("unexpected command\nwant: %#v\n got: %#v", want, cmd)
+	}
+}
+
+func TestGetLaunchCommandAvoidsTranscriptOfReusedAOSessionID(t *testing.T) {
+	configDir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", configDir)
+	p := &Plugin{resolvedBinary: "claude"}
+	derived := claudeSessionUUID("flash-1")
+
+	sessionIDFlag := func(t *testing.T) string {
+		t.Helper()
+		cmd, err := p.GetLaunchCommand(context.Background(), ports.LaunchConfig{SessionID: "flash-1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, arg := range cmd {
+			if arg == "--session-id" && i+1 < len(cmd) {
+				return cmd[i+1]
+			}
+		}
+		t.Fatalf("no --session-id in %#v", cmd)
+		return ""
+	}
+
+	if got := sessionIDFlag(t); got != derived {
+		t.Fatalf("fresh launch session id = %q, want derived %q", got, derived)
+	}
+
+	project := filepath.Join(configDir, "projects", "-old-data-dir-flash-1")
+	if err := os.MkdirAll(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(project, derived+".jsonl"), []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := sessionIDFlag(t)
+	if got == derived {
+		t.Fatalf("launch reused the derived id %q that already has a transcript", derived)
+	}
+	if _, err := uuid.Parse(got); err != nil {
+		t.Fatalf("fallback session id %q is not a UUID: %v", got, err)
 	}
 }
 
@@ -45,7 +201,7 @@ func TestGetLaunchCommandMapsPermissionModes(t *testing.T) {
 		{"default omits flag (defers to settings.json)", ports.PermissionModeDefault, nil, "--permission-mode"},
 		{"accept-edits", ports.PermissionModeAcceptEdits, []string{"--permission-mode", "acceptEdits"}, ""},
 		{"auto", ports.PermissionModeAuto, []string{"--permission-mode", "auto"}, ""},
-		{"bypass-permissions", ports.PermissionModeBypassPermissions, []string{"--dangerously-skip-permissions"}, "--permission-mode"},
+		{"bypass-permissions", ports.PermissionModeBypassPermissions, []string{"--permission-mode", "bypassPermissions"}, ""},
 		{"empty omits permission flags", "", nil, "--permission-mode"},
 	}
 
@@ -86,7 +242,7 @@ func TestGetLaunchCommandAppendsSystemPromptFromFile(t *testing.T) {
 
 	want := []string{
 		"claude",
-		"--append-system-prompt", "You are an orchestrator.",
+		"--append-system-prompt-file", promptFile,
 		"--", "do the thing",
 	}
 	if !reflect.DeepEqual(cmd, want) {
@@ -94,9 +250,9 @@ func TestGetLaunchCommandAppendsSystemPromptFromFile(t *testing.T) {
 	}
 }
 
-func TestGetLaunchCommandInlineSystemPrompt(t *testing.T) {
+func TestGetLaunchCommandSystemPromptFileTakesPrecedenceOverInline(t *testing.T) {
 	promptFile := filepath.Join(t.TempDir(), "system.md")
-	if err := os.WriteFile(promptFile, []byte("file ignored\n"), 0600); err != nil {
+	if err := os.WriteFile(promptFile, []byte("file instructions\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -108,12 +264,28 @@ func TestGetLaunchCommandInlineSystemPrompt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !containsSubsequence(cmd, []string{"--append-system-prompt", "inline instructions"}) {
-		t.Fatalf("command %#v does not append inline system prompt", cmd)
+	if !containsSubsequence(cmd, []string{"--append-system-prompt-file", promptFile}) {
+		t.Fatalf("command %#v does not use the system prompt file", cmd)
+	}
+	if contains(cmd, "inline instructions") {
+		t.Fatalf("command %#v unexpectedly embeds the inline system prompt", cmd)
 	}
 }
 
-func TestGetLaunchCommandMissingSystemPromptFileErrors(t *testing.T) {
+func TestGetLaunchCommandInlineSystemPromptFallback(t *testing.T) {
+	p := &Plugin{resolvedBinary: "claude"}
+	cmd, err := p.GetLaunchCommand(context.Background(), ports.LaunchConfig{
+		SystemPrompt: "inline instructions",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !containsSubsequence(cmd, []string{"--append-system-prompt", "inline instructions"}) {
+		t.Fatalf("command %#v does not append the inline system prompt fallback", cmd)
+	}
+}
+
+func TestGetLaunchCommandRejectsMissingSystemPromptFile(t *testing.T) {
 	p := &Plugin{resolvedBinary: "claude"}
 	_, err := p.GetLaunchCommand(context.Background(), ports.LaunchConfig{
 		SystemPromptFile: filepath.Join(t.TempDir(), "does-not-exist.md"),
@@ -144,6 +316,128 @@ func TestGetLaunchCommandInjectsSessionID(t *testing.T) {
 	}
 	if contains(cmd, "--session-id") {
 		t.Fatalf("command %#v unexpectedly contains --session-id", cmd)
+	}
+}
+
+func TestGetLaunchCommandUsesRequestedNativeSessionID(t *testing.T) {
+	p := &Plugin{resolvedBinary: "claude"}
+	requested := "019f9f7c-53c0-7f10-8d56-a8a979dd7001"
+	cmd, err := p.GetLaunchCommand(context.Background(), ports.LaunchConfig{
+		SessionID:       "stable-ao-session",
+		NativeSessionID: requested,
+		Prompt:          "continue",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !containsSubsequence(cmd, []string{"--session-id", requested}) {
+		t.Fatalf("command %#v missing requested native session id", cmd)
+	}
+	if contains(cmd, claudeSessionUUID("stable-ao-session")) {
+		t.Fatalf("command %#v used AO-derived id despite explicit native id", cmd)
+	}
+}
+
+func TestGetLaunchCommandRejectsInvalidRequestedNativeSessionID(t *testing.T) {
+	p := &Plugin{resolvedBinary: "claude"}
+	if _, err := p.GetLaunchCommand(context.Background(), ports.LaunchConfig{
+		NativeSessionID: "not-a-uuid",
+	}); err == nil {
+		t.Fatal("expected invalid native session id error")
+	}
+}
+
+func TestNewNativeSessionIDReturnsDistinctClaudeUUIDs(t *testing.T) {
+	p := &Plugin{}
+	first := p.NewNativeSessionID()
+	second := p.NewNativeSessionID()
+	if first == second {
+		t.Fatalf("fresh native ids collided: %q", first)
+	}
+	if _, err := uuid.Parse(first); err != nil {
+		t.Fatalf("first native id %q is not a UUID: %v", first, err)
+	}
+	if _, err := uuid.Parse(second); err != nil {
+		t.Fatalf("second native id %q is not a UUID: %v", second, err)
+	}
+}
+
+func TestNativeSessionConfigDirUsesRuntimeOverride(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "claude-profile")
+	got, err := (&Plugin{}).NativeSessionConfigDir(context.Background(), map[string]string{
+		claudeConfigDirEnv: dir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != dir {
+		t.Fatalf("config dir = %q, want %q", got, dir)
+	}
+}
+
+func TestNativeSessionConfigDirExplicitEmptyIgnoresDaemonOverride(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv(claudeConfigDirEnv, filepath.Join(t.TempDir(), "daemon-claude-profile"))
+
+	got, err := (&Plugin{}).NativeSessionConfigDir(context.Background(), map[string]string{
+		claudeConfigDirEnv: "",
+		"HOME":             home,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(home, ".claude"); got != want {
+		t.Fatalf("config dir = %q, want provider default %q", got, want)
+	}
+}
+
+func TestLocateAndProbeNativeSessionTranscript(t *testing.T) {
+	configDir := t.TempDir()
+	sessionID := "019f9f7c-53c0-7f10-8d56-a8a979dd7001"
+	transcript := filepath.Join(configDir, "projects", "encoded-workspace", sessionID+".jsonl")
+	if err := os.MkdirAll(filepath.Dir(transcript), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(transcript, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ref := ports.NativeSessionRef{NativeSessionID: sessionID, ConfigDir: configDir}
+	p := &Plugin{}
+	path, ok, err := p.LocateTranscript(context.Background(), ref)
+	if err != nil || !ok {
+		t.Fatalf("LocateTranscript = (%q, %v, %v), want transcript", path, ok, err)
+	}
+	if path != transcript {
+		t.Fatalf("path = %q, want %q", path, transcript)
+	}
+	availability, err := p.ProbeNativeSession(context.Background(), ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if availability != ports.NativeSessionAvailabilityAvailable {
+		t.Fatalf("availability = %q, want available", availability)
+	}
+
+	ref.NativeSessionID = "019f9f7c-53c0-7f10-8d56-a8a979dd7002"
+	availability, err = p.ProbeNativeSession(context.Background(), ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if availability != ports.NativeSessionAvailabilityUnavailable {
+		t.Fatalf("missing availability = %q, want unavailable", availability)
+	}
+}
+
+func TestProbeNativeSessionUnknownWithoutConfigDir(t *testing.T) {
+	availability, err := (&Plugin{}).ProbeNativeSession(context.Background(), ports.NativeSessionRef{
+		NativeSessionID: "019f9f7c-53c0-7f10-8d56-a8a979dd7001",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if availability != ports.NativeSessionAvailabilityUnknown {
+		t.Fatalf("availability = %q, want unknown", availability)
 	}
 }
 
@@ -214,9 +508,11 @@ func TestGetAgentHooksInstallsClaudeHooks(t *testing.T) {
 	if len(config.Permissions) == 0 {
 		t.Fatalf("unrelated settings clobbered: %s", data)
 	}
-	// SessionStart carries the required matcher; UserPromptSubmit omits it.
-	if m := matcherForCommand(config.Hooks["SessionStart"], "ao hooks claude-code session-start"); m == nil || *m != "startup" {
-		t.Fatalf("SessionStart matcher = %v, want startup", m)
+	// SessionStart must fire on resume (and clear/compact/fork) as well as a
+	// fresh startup: a --resume relaunch otherwise never confirms the native
+	// session id under the new RuntimeLaunchID until the user types again (#4122).
+	if m := matcherForCommand(config.Hooks["SessionStart"], "ao hooks claude-code session-start"); m == nil || *m != "startup|resume|clear|compact|fork" {
+		t.Fatalf("SessionStart matcher = %v, want startup|resume|clear|compact|fork", m)
 	}
 	if m := matcherForCommand(config.Hooks["UserPromptSubmit"], "ao hooks claude-code user-prompt-submit"); m != nil {
 		t.Fatalf("UserPromptSubmit matcher = %v, want none", m)
@@ -228,6 +524,56 @@ func TestGetAgentHooksInstallsClaudeHooks(t *testing.T) {
 	}
 	if m := matcherForCommand(config.Hooks["SessionEnd"], "ao hooks claude-code session-end"); m != nil {
 		t.Fatalf("SessionEnd matcher = %v, want none", m)
+	}
+	// A turn ended by an API error fires StopFailure instead of Stop. It must
+	// be installed for every error type (no matcher), or such a turn leaves
+	// the session active.
+	if got := countClaudeHookCommand(config.Hooks["StopFailure"], "ao hooks claude-code stop-failure"); got != 1 {
+		t.Fatalf("StopFailure command count = %d, want 1: %#v", got, config.Hooks["StopFailure"])
+	}
+	if m := matcherForCommand(config.Hooks["StopFailure"], "ao hooks claude-code stop-failure"); m != nil {
+		t.Fatalf("StopFailure matcher = %v, want none", m)
+	}
+}
+
+func TestGetAgentHooksMigratesSessionStartMatcher(t *testing.T) {
+	p := &Plugin{resolvedBinary: "claude"}
+	workspace := t.TempDir()
+	settingsPath := filepath.Join(workspace, ".claude", "settings.local.json")
+	if err := os.MkdirAll(filepath.Dir(settingsPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Workspaces installed before #4122 registered SessionStart only under
+	// "startup". Reconcile must move the AO command onto the broader matcher
+	// without duplicating it or dropping a user's own startup hook.
+	existing := `{"hooks":{"SessionStart":[{"matcher":"startup","hooks":[{"type":"command","command":"ao hooks claude-code session-start","timeout":30},{"type":"command","command":"custom startup hook","timeout":5}]}]}}`
+	if err := os.WriteFile(settingsPath, []byte(existing), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := p.GetAgentHooks(context.Background(), ports.WorkspaceHookConfig{WorkspacePath: workspace}); err != nil {
+		t.Fatal(err)
+	}
+
+	data, err := os.ReadFile(settingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var config struct {
+		Hooks map[string][]hooksjson.MatcherGroup `json:"hooks"`
+	}
+	if err := json.Unmarshal(data, &config); err != nil {
+		t.Fatal(err)
+	}
+	groups := config.Hooks["SessionStart"]
+	if m := matcherForCommand(groups, "ao hooks claude-code session-start"); m == nil || *m != "startup|resume|clear|compact|fork" {
+		t.Fatalf("SessionStart matcher = %v, want startup|resume|clear|compact|fork", m)
+	}
+	if got := countClaudeHookCommand(groups, "ao hooks claude-code session-start"); got != 1 {
+		t.Fatalf("session-start command count = %d, want 1 in %#v", got, groups)
+	}
+	if got := countClaudeHookCommand(groups, "custom startup hook"); got != 1 {
+		t.Fatalf("custom startup hook count = %d, want 1 in %#v", got, groups)
 	}
 }
 
@@ -378,6 +724,7 @@ func matcherForCommand(groups []hooksjson.MatcherGroup, command string) *string 
 func TestGetRestoreCommandReadsAgentSessionID(t *testing.T) {
 	cmd, ok, err := (&Plugin{resolvedBinary: "claude"}).GetRestoreCommand(context.Background(), ports.RestoreConfig{
 		Permissions: ports.PermissionModeBypassPermissions,
+		Prompt:      "continue from AO",
 		Session: ports.SessionRef{
 			ID:       "sess-r",
 			Metadata: map[string]string{ports.MetadataKeyAgentSessionID: "claude-native-1"},
@@ -387,7 +734,44 @@ func TestGetRestoreCommandReadsAgentSessionID(t *testing.T) {
 		t.Fatalf("restore = (ok=%v, err=%v), want ok", ok, err)
 	}
 	// The hook-captured native id wins over the derived fallback.
-	want := []string{"claude", "--dangerously-skip-permissions", "--resume", "claude-native-1"}
+	want := []string{"claude", "--permission-mode", "bypassPermissions", "--settings", bypassNudgeGuard, "--resume", "claude-native-1", "--", "continue from AO"}
+	if !reflect.DeepEqual(cmd, want) {
+		t.Fatalf("restore cmd\nwant: %#v\n got: %#v", want, cmd)
+	}
+}
+
+func TestGetRestoreCommandAppendsConfiguredModelAndEffort(t *testing.T) {
+	// The caller's per-session tuning must reach native resume (#3218).
+	cmd, ok, err := (&Plugin{resolvedBinary: "claude"}).GetRestoreCommand(context.Background(), ports.RestoreConfig{
+		Config:      ports.AgentConfig{Model: "  claude-opus-4-5  ", Effort: "  high  "},
+		Permissions: ports.PermissionModeBypassPermissions,
+		Session: ports.SessionRef{
+			ID:       "sess-r",
+			Metadata: map[string]string{ports.MetadataKeyAgentSessionID: "claude-native-1"},
+		},
+	})
+	if err != nil || !ok {
+		t.Fatalf("restore = (ok=%v, err=%v), want ok", ok, err)
+	}
+	want := []string{"claude", "--permission-mode", "bypassPermissions", "--settings", bypassNudgeGuard, "--model", "claude-opus-4-5", "--effort", "high", "--resume", "claude-native-1"}
+	if !reflect.DeepEqual(cmd, want) {
+		t.Fatalf("restore cmd\nwant: %#v\n got: %#v", want, cmd)
+	}
+}
+
+func TestGetRestoreCommandOmitsBlankConfiguredModel(t *testing.T) {
+	cmd, ok, err := (&Plugin{resolvedBinary: "claude"}).GetRestoreCommand(context.Background(), ports.RestoreConfig{
+		Config:      ports.AgentConfig{Model: "   "},
+		Permissions: ports.PermissionModeBypassPermissions,
+		Session: ports.SessionRef{
+			ID:       "sess-r",
+			Metadata: map[string]string{ports.MetadataKeyAgentSessionID: "claude-native-1"},
+		},
+	})
+	if err != nil || !ok {
+		t.Fatalf("restore = (ok=%v, err=%v), want ok", ok, err)
+	}
+	want := []string{"claude", "--permission-mode", "bypassPermissions", "--settings", bypassNudgeGuard, "--resume", "claude-native-1"}
 	if !reflect.DeepEqual(cmd, want) {
 		t.Fatalf("restore cmd\nwant: %#v\n got: %#v", want, cmd)
 	}
@@ -407,7 +791,7 @@ func TestGetRestoreCommandReappendsSystemPrompt(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("restore = (ok=%v, err=%v), want ok", ok, err)
 	}
-	want := []string{"claude", "--dangerously-skip-permissions", "--append-system-prompt", "You are an orchestrator.", "--resume", "claude-native-1"}
+	want := []string{"claude", "--permission-mode", "bypassPermissions", "--settings", bypassNudgeGuard, "--append-system-prompt", "You are an orchestrator.", "--resume", "claude-native-1"}
 	if !reflect.DeepEqual(cmd, want) {
 		t.Fatalf("restore cmd\nwant: %#v\n got: %#v", want, cmd)
 	}
@@ -421,7 +805,8 @@ func TestGetRestoreCommandReappendsSystemPromptFromFile(t *testing.T) {
 
 	cmd, ok, err := (&Plugin{resolvedBinary: "claude"}).GetRestoreCommand(context.Background(), ports.RestoreConfig{
 		Permissions:      ports.PermissionModeBypassPermissions,
-		SystemPrompt:     "inline wins",
+		Prompt:           "continue from AO",
+		SystemPrompt:     "inline fallback",
 		SystemPromptFile: promptFile,
 		Session: ports.SessionRef{
 			ID:       "sess-r",
@@ -431,9 +816,26 @@ func TestGetRestoreCommandReappendsSystemPromptFromFile(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("restore = (ok=%v, err=%v), want ok", ok, err)
 	}
-	want := []string{"claude", "--dangerously-skip-permissions", "--append-system-prompt", "inline wins", "--resume", "claude-native-1"}
+	want := []string{
+		"claude", "--permission-mode", "bypassPermissions", "--settings", bypassNudgeGuard,
+		"--append-system-prompt-file", promptFile,
+		"--resume", "claude-native-1",
+		"--", "continue from AO",
+	}
 	if !reflect.DeepEqual(cmd, want) {
 		t.Fatalf("restore cmd\nwant: %#v\n got: %#v", want, cmd)
+	}
+}
+
+func TestGetRestoreCommandRejectsNonRegularSystemPromptFile(t *testing.T) {
+	_, ok, err := (&Plugin{resolvedBinary: "claude"}).GetRestoreCommand(context.Background(), ports.RestoreConfig{
+		SystemPromptFile: t.TempDir(),
+		Session: ports.SessionRef{
+			Metadata: map[string]string{ports.MetadataKeyAgentSessionID: "claude-native-1"},
+		},
+	})
+	if err == nil || ok {
+		t.Fatalf("restore = (ok=%v, err=%v), want non-regular-file error", ok, err)
 	}
 }
 
@@ -447,7 +849,7 @@ func TestGetRestoreCommandFallsBackToDerivedUUID(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("restore = (ok=%v, err=%v), want ok", ok, err)
 	}
-	want := []string{"claude", "--dangerously-skip-permissions", "--resume", claudeSessionUUID("sess-r")}
+	want := []string{"claude", "--permission-mode", "bypassPermissions", "--settings", bypassNudgeGuard, "--resume", claudeSessionUUID("sess-r")}
 	if !reflect.DeepEqual(cmd, want) {
 		t.Fatalf("restore cmd\nwant: %#v\n got: %#v", want, cmd)
 	}
@@ -501,7 +903,7 @@ func TestGetLaunchCommandExplicitPermissionsOverrideConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !contains(cmd, "--dangerously-skip-permissions") {
+	if !containsSubsequence(cmd, []string{"--permission-mode", "bypassPermissions"}) {
 		t.Fatalf("explicit Permissions should win; got %#v", cmd)
 	}
 }
@@ -518,97 +920,6 @@ func TestGetLaunchCommandRejectsInvalidConfig(t *testing.T) {
 func TestManifestID(t *testing.T) {
 	if got := New().Manifest().ID; got != "claude-code" {
 		t.Fatalf("manifest id = %q, want claude-code", got)
-	}
-}
-
-func TestClaudeConfigAuthStatusAuthorizedWithOAuthSubscription(t *testing.T) {
-	path := filepath.Join(t.TempDir(), ".claude.json")
-	content := `{
-		"hasAvailableSubscription": true,
-		"oauthAccount": {
-			"accountUuid": "account-1",
-			"subscriptionCreatedAt": "2026-01-01T00:00:00Z"
-		}
-	}`
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	status, ok, err := claudeConfigAuthStatus(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !ok || status != ports.AgentAuthStatusAuthorized {
-		t.Fatalf("status = (%q, %v), want (%q, true)", status, ok, ports.AgentAuthStatusAuthorized)
-	}
-}
-
-func TestClaudeConfigAuthStatusAuthorizedWithOAuthAccount(t *testing.T) {
-	path := filepath.Join(t.TempDir(), ".claude.json")
-	content := `{"oauthAccount":{"accountUuid":"account-1"}}`
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	status, ok, err := claudeConfigAuthStatus(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !ok || status != ports.AgentAuthStatusAuthorized {
-		t.Fatalf("status = (%q, %v), want (%q, true)", status, ok, ports.AgentAuthStatusAuthorized)
-	}
-}
-
-func TestClaudeConfigAuthStatusAuthorizedWithUserID(t *testing.T) {
-	path := filepath.Join(t.TempDir(), ".claude.json")
-	if err := os.WriteFile(path, []byte(`{"userID":"user-1"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	status, ok, err := claudeConfigAuthStatus(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !ok || status != ports.AgentAuthStatusAuthorized {
-		t.Fatalf("status = (%q, %v), want (%q, true)", status, ok, ports.AgentAuthStatusAuthorized)
-	}
-}
-
-func TestClaudeConfigAuthStatusUnknownWithoutOAuthIdentity(t *testing.T) {
-	path := filepath.Join(t.TempDir(), ".claude.json")
-	content := `{"oauthAccount":{}}`
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	status, ok, err := claudeConfigAuthStatus(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if ok || status != ports.AgentAuthStatusUnknown {
-		t.Fatalf("status = (%q, %v), want (%q, false)", status, ok, ports.AgentAuthStatusUnknown)
-	}
-}
-
-func TestClaudeAuthStatusFromOutputAuthorizedWithCleanJSON(t *testing.T) {
-	status, ok := claudeAuthStatusFromOutput([]byte(`{"loggedIn":true,"authMethod":"oauth_token"}`))
-	if !ok || status != ports.AgentAuthStatusAuthorized {
-		t.Fatalf("status = (%q, %v), want (%q, true)", status, ok, ports.AgentAuthStatusAuthorized)
-	}
-}
-
-func TestClaudeAuthStatusFromOutputAuthorizedWithPrefixedWarning(t *testing.T) {
-	output := []byte("warning: ignored config line\n{\"loggedIn\":true,\"authMethod\":\"oauth_token\"}\n")
-	status, ok := claudeAuthStatusFromOutput(output)
-	if !ok || status != ports.AgentAuthStatusAuthorized {
-		t.Fatalf("status = (%q, %v), want (%q, true)", status, ok, ports.AgentAuthStatusAuthorized)
-	}
-}
-
-func TestClaudeAuthStatusFromOutputUnauthorized(t *testing.T) {
-	status, ok := claudeAuthStatusFromOutput([]byte(`{"loggedIn":false}`))
-	if !ok || status != ports.AgentAuthStatusUnauthorized {
-		t.Fatalf("status = (%q, %v), want (%q, true)", status, ok, ports.AgentAuthStatusUnauthorized)
 	}
 }
 
@@ -643,6 +954,50 @@ func TestEnsureWorkspaceTrustedCreatesEntry(t *testing.T) {
 	// Top-level key preserved.
 	if root["userID"] != "abc" {
 		t.Fatalf("top-level key clobbered: %#v", root["userID"])
+	}
+}
+
+func TestEnsureWorkspaceTrustedNormalizesWindowsProjectKey(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, ".claude.json")
+	if err := os.WriteFile(cfgPath, []byte(`{"projects":{}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	const workspacePath = `D:\dev\agent-orchestrator\.ao\worktrees\demo\worker-1`
+	const wantKey = `D:/dev/agent-orchestrator/.ao/worktrees/demo/worker-1`
+	if err := ensureWorkspaceTrustedForOS(cfgPath, workspacePath, "windows"); err != nil {
+		t.Fatalf("ensureWorkspaceTrustedForOS: %v", err)
+	}
+
+	root := readJSON(t, cfgPath)
+	projects := root["projects"].(map[string]any)
+	entry, ok := projects[wantKey].(map[string]any)
+	if !ok || entry["hasTrustDialogAccepted"] != true {
+		t.Fatalf("forward-slash trust entry = %#v, want accepted entry", projects[wantKey])
+	}
+	if _, exists := projects[workspacePath]; exists {
+		t.Fatalf("unexpected backslash-keyed trust entry: %#v", projects[workspacePath])
+	}
+}
+
+func TestEnsureWorkspaceTrustedLeavesNonWindowsProjectKeyUnchanged(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, ".claude.json")
+	if err := os.WriteFile(cfgPath, []byte(`{"projects":{}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	const workspacePath = `/worktrees/project\with-backslash`
+	if err := ensureWorkspaceTrustedForOS(cfgPath, workspacePath, "linux"); err != nil {
+		t.Fatalf("ensureWorkspaceTrustedForOS: %v", err)
+	}
+
+	root := readJSON(t, cfgPath)
+	projects := root["projects"].(map[string]any)
+	entry, ok := projects[workspacePath].(map[string]any)
+	if !ok || entry["hasTrustDialogAccepted"] != true {
+		t.Fatalf("unchanged trust entry = %#v, want accepted entry", projects[workspacePath])
 	}
 }
 
@@ -686,6 +1041,29 @@ func TestEnsureWorkspaceTrustedCreatesMissingConfig(t *testing.T) {
 	entry := projects[work].(map[string]any)
 	if entry["hasTrustDialogAccepted"] != true {
 		t.Fatalf("entry not trusted in freshly-created config: %#v", entry)
+	}
+}
+
+func TestEnsureWorkspaceTrustedRefusesZeroByteConfig(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, ".claude.json")
+	// Simulate catching some other writer mid-truncate: the file exists
+	// but reads back as zero bytes.
+	if err := os.WriteFile(cfgPath, []byte{}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	err := ensureWorkspaceTrusted(cfgPath, "/some/worktree")
+	if err == nil {
+		t.Fatal("expected error for zero-byte config, got nil")
+	}
+
+	data, readErr := os.ReadFile(cfgPath)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if len(data) != 0 {
+		t.Fatalf("zero-byte config must not be overwritten; got %d bytes: %s", len(data), data)
 	}
 }
 
@@ -734,6 +1112,227 @@ func TestGetLaunchCommandOmitsToolFlagsWhenUnset(t *testing.T) {
 	}
 }
 
+func TestComposerIsEmptyUsesClaudePromptMarker(t *testing.T) {
+	plugin := &Plugin{}
+	if !plugin.ComposerIsEmpty("\x1b[39m❯\u00a0") {
+		t.Fatal("blank Claude composer was not recognized")
+	}
+	rule := "\x1b[38;5;244m" + strings.Repeat("─", 48) + "\x1b[39m"
+	footer := "\x1b[38;5;220mUpdate available!\x1b[39m\n\x1b[38;5;211m⏵⏵ bypass permissions on\x1b[39m"
+	if !plugin.ComposerIsEmpty(rule + "\n\x1b[39m❯\u00a0\x1b[7m \x1b[0m\n" + rule + "\n" + footer) {
+		t.Fatal("blank bordered Claude composer above status footer was not recognized")
+	}
+}
+
+func TestInspectTerminalSurfaceSeparatesClaudeWorkFromComposer(t *testing.T) {
+	plugin := &Plugin{}
+	rule := "\x1b[38;5;244m" + strings.Repeat("─", 48) + "\x1b[39m"
+	tests := []struct {
+		name       string
+		output     string
+		wantWork   ports.TerminalSurfaceWorkState
+		wantEditor ports.TerminalComposerState
+	}{
+		{
+			name:       "idle empty composer",
+			output:     rule + "\n\x1b[39m❯\u00a0\x1b[7m \x1b[0m\n" + rule + "\n⏵⏵ bypass permissions on",
+			wantWork:   ports.TerminalSurfaceWorkIdle,
+			wantEditor: ports.TerminalComposerEmpty,
+		},
+		{
+			name:       "idle draft",
+			output:     rule + "\n❯ keep this draft\n" + rule + "\n⏵⏵ bypass permissions on",
+			wantWork:   ports.TerminalSurfaceWorkIdle,
+			wantEditor: ports.TerminalComposerDraft,
+		},
+		{
+			name:       "active wording inside draft is not current chrome",
+			output:     rule + "\n❯ quote ✶ Generating… (esc to interrupt · 2s)\n" + rule + "\n⏵⏵ bypass permissions on",
+			wantWork:   ports.TerminalSurfaceWorkIdle,
+			wantEditor: ports.TerminalComposerDraft,
+		},
+		{
+			name:       "active with empty composer",
+			output:     "✶ Generating… (esc to interrupt · 2s)\n" + rule + "\n❯\n" + rule,
+			wantWork:   ports.TerminalSurfaceWorkActive,
+			wantEditor: ports.TerminalComposerEmpty,
+		},
+		{
+			name: "active with interrupt hint in footer",
+			output: "✻ Computing… (24s · ↓ 114 tokens)\n" + rule + "\n❯\n" + rule +
+				"\n⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt · ← for agents",
+			wantWork:   ports.TerminalSurfaceWorkActive,
+			wantEditor: ports.TerminalComposerEmpty,
+		},
+		{
+			name: "spinner transcript above idle composer without active footer",
+			output: "✻ Computing… (24s · ↓ 114 tokens)\n" + rule + "\n❯\n" + rule +
+				"\n⏵⏵ auto mode on (shift+tab to cycle) · ← for agents",
+			wantWork:   ports.TerminalSurfaceWorkIdle,
+			wantEditor: ports.TerminalComposerEmpty,
+		},
+		{
+			name:       "permission dialog",
+			output:     "Do you want to proceed?\n❯ 1. Yes\n  2. No\nPress enter to confirm",
+			wantWork:   ports.TerminalSurfaceWorkBlocked,
+			wantEditor: ports.TerminalComposerUnknown,
+		},
+		{
+			name: "permission dialog with provider-specific question and modern footer",
+			output: "Claude wants to run Bash\n" +
+				"❯ 1. Yes\n" +
+				"  2. No\n" +
+				"Esc to cancel · Tab to amend",
+			wantWork:   ports.TerminalSurfaceWorkBlocked,
+			wantEditor: ports.TerminalComposerUnknown,
+		},
+		{
+			name: "permission dialog with a non-first selected option",
+			output: "Claude wants to run Bash\n" +
+				"  1. Yes\n" +
+				"❯ 2. No\n" +
+				"Esc to cancel · Tab to amend",
+			wantWork:   ports.TerminalSurfaceWorkBlocked,
+			wantEditor: ports.TerminalComposerUnknown,
+		},
+		{
+			name: "permissions menu without a selected prompt marker",
+			output: "❯ /permissions\n" + rule + "\n" +
+				"  Permissions  Recently denied   Allow   Ask   Deny   Workspace\n\n" +
+				"  Claude Code won't ask before using allowed tools.\n" +
+				"  ╭───────────────────────────────────────────────╮\n" +
+				"  │ ⌕ Search…                                     │\n" +
+				"  ╰───────────────────────────────────────────────╯\n\n" +
+				"    1. Add a new rule…\n\n" +
+				"  ←/→ to switch · ↓ to select · Esc to cancel",
+			wantWork:   ports.TerminalSurfaceWorkBlocked,
+			wantEditor: ports.TerminalComposerUnknown,
+		},
+		{
+			name: "completed permissions menu above current composer is not blocked",
+			output: "  ╭─── Search… ───╮\n" +
+				"  │ ⌕ Search… │\n" +
+				"  ╰────────────╯\n" +
+				"    1. Add a new rule…\n" +
+				"  ←/→ to switch · ↓ to select · Esc to cancel\n" +
+				rule + "\n❯\u00a0\x1b[7m \x1b[0m\n" + rule + "\n⏵⏵ auto mode on",
+			wantWork:   ports.TerminalSurfaceWorkIdle,
+			wantEditor: ports.TerminalComposerEmpty,
+		},
+		{
+			name: "completed permission menu above the current composer is not blocked",
+			output: "Claude wanted to run Bash\n" +
+				"❯ 1. Yes\n" +
+				"  2. No\n" +
+				"Esc to cancel · Tab to amend\n" + rule + "\n❯\u00a0\x1b[7m \x1b[0m\n" + rule,
+			wantWork:   ports.TerminalSurfaceWorkIdle,
+			wantEditor: ports.TerminalComposerEmpty,
+		},
+		{
+			name: "permission wording in completed response is not current chrome",
+			output: "The command asked: Do you want to proceed?\n" +
+				"It then said: Press enter to confirm.\n" + rule + "\n❯\u00a0\x1b[7m \x1b[0m\n" + rule + "\n⏵⏵ bypass permissions on",
+			wantWork:   ports.TerminalSurfaceWorkIdle,
+			wantEditor: ports.TerminalComposerEmpty,
+		},
+		{
+			name: "interrupt wording in completed response is not active chrome",
+			output: "The status previously read esc to interrupt while the command ran.\n" +
+				rule + "\n❯\u00a0\x1b[7m \x1b[0m\n" + rule + "\n⏵⏵ bypass permissions on",
+			wantWork:   ports.TerminalSurfaceWorkIdle,
+			wantEditor: ports.TerminalComposerEmpty,
+		},
+		{
+			name: "old active row separated from composer is not current chrome",
+			output: "✶ Generating… (esc to interrupt · 2s)\nThe work finished.\n" +
+				rule + "\n❯\u00a0\x1b[7m \x1b[0m\n" + rule + "\n⏵⏵ bypass permissions on",
+			wantWork:   ports.TerminalSurfaceWorkIdle,
+			wantEditor: ports.TerminalComposerEmpty,
+		},
+		{
+			name: "transcript marker is outside current surface",
+			output: "Earlier output mentioned esc to interrupt\n1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n" +
+				"❯\u00a0",
+			wantWork:   ports.TerminalSurfaceWorkIdle,
+			wantEditor: ports.TerminalComposerEmpty,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := plugin.InspectTerminalSurface(tt.output)
+			if got.Work != tt.wantWork || got.Composer != tt.wantEditor {
+				t.Fatalf("InspectTerminalSurface() = %+v, want work=%v composer=%v", got, tt.wantWork, tt.wantEditor)
+			}
+		})
+	}
+}
+
+// Fixtures captured from Claude Code 2.1.273 during a real drain failure
+// (issue #5482): the composer is empty, but Claude paints a multi-line
+// non-dim statusline below the lower rule and transient non-dim chrome
+// between the rules. Provider chrome must never read as a human draft.
+func TestInspectTerminalSurfaceClaude273DoesNotReadChromeAsDraft(t *testing.T) {
+	plugin := &Plugin{}
+	rule := "\x1b[38;2;136;136;136m" + strings.Repeat("─", 118) + "\x1b[m"
+	tests := []struct {
+		name       string
+		output     string
+		wantWork   ports.TerminalSurfaceWorkState
+		wantEditor ports.TerminalComposerState
+	}{
+		{
+			name: "idle empty composer above a multi-line provider statusline",
+			output: "  \x1b[38;2;153;153;153m40100 tokens\x1b[39m\n" +
+				rule + "\n\x1b[39m❯ \x1b[7m \x1b[0m\n" + rule + "\n" +
+				"  glm-5.3 low 40.1k [Rate limited]\n" +
+				"  cwd: /Users/example/worktree\n" +
+				"  ⏵⏵ auto mode on (shift+tab to cycle)",
+			wantWork:   ports.TerminalSurfaceWorkIdle,
+			wantEditor: ports.TerminalComposerEmpty,
+		},
+		{
+			// Mismatched rules make the boxed layout unknown, but the footer-free
+			// fallback still closes the composer at the rule below the prompt:
+			// the statusline below it is provider chrome, not a draft.
+			name: "unmatched composer rules do not read status chrome as draft",
+			output: "\x1b[38;5;244m" + strings.Repeat("─", 48) + "\x1b[39m\n" +
+				"\x1b[39m❯ \x1b[7m \x1b[0m\n" +
+				strings.Repeat("─", 24) + "\n" +
+				"  glm-5.3 low 40.1k [Rate limited]",
+			wantWork:   ports.TerminalSurfaceWorkIdle,
+			wantEditor: ports.TerminalComposerEmpty,
+		},
+		{
+			// Captured live from a stuck session: a bare default-styled
+			// "Claude Code" product label sits on the composer prompt row
+			// between matching rules. It is provider chrome, not a draft.
+			name: "provider product label on the prompt row is not a draft",
+			output: rule + "\n❯  Claude Code\n" + rule + "\n" +
+				"  glm-5.3 low 40.1k [Rate limited]\n" +
+				"  cwd: /Users/example/worktree\n" +
+				"  ⏵⏵ auto mode on (shift+tab to cycle)",
+			wantWork:   ports.TerminalSurfaceWorkIdle,
+			wantEditor: ports.TerminalComposerEmpty,
+		},
+		{
+			// The same label followed by real typed text stays a draft.
+			name: "human text after the label is still a draft",
+			output: rule + "\n❯  Claude Code review please\n" + rule + "\n" +
+				"  ⏵⏵ auto mode on (shift+tab to cycle)",
+			wantWork:   ports.TerminalSurfaceWorkIdle,
+			wantEditor: ports.TerminalComposerDraft,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := plugin.InspectTerminalSurface(tt.output)
+			if got.Work != tt.wantWork || got.Composer != tt.wantEditor {
+				t.Fatalf("InspectTerminalSurface() = %+v, want work=%v composer=%v", got, tt.wantWork, tt.wantEditor)
+			}
+		})
+	}
+}
+
 func contains(values []string, needle string) bool {
 	for _, v := range values {
 		if v == needle {
@@ -760,4 +1359,348 @@ func containsSubsequence(values, needle []string) bool {
 		}
 	}
 	return false
+}
+
+// bypassNudgeGuard is the per-session flag settings of a bypassPermissions
+// launch: the defaultMode that keeps Claude's auto-mode default dialog out, and
+// the accepted bypass-permissions confirmation no one answers in AO (#6484).
+const bypassNudgeGuard = `{"permissions":{"defaultMode":"bypassPermissions"},"skipDangerousModePermissionPrompt":true}`
+
+// An explicit AO permission mode also rides as the flag-settings defaultMode,
+// which suppresses Claude's "Make auto mode your default permission mode?"
+// dialog for this session only. The default mode passes neither: its starting
+// mode stays Claude's own resolution from the user's settings.
+func TestLaunchAndRestoreGuardAutoDefaultNudgePerSession(t *testing.T) {
+	tests := []struct {
+		permission ports.PermissionMode
+		mode       string
+	}{
+		{ports.PermissionModeAcceptEdits, "acceptEdits"},
+		{ports.PermissionModeAuto, "auto"},
+		{ports.PermissionModeBypassPermissions, "bypassPermissions"},
+		{ports.PermissionModeDefault, ""},
+		{"", ""},
+	}
+	for _, tt := range tests {
+		t.Run(string(tt.permission), func(t *testing.T) {
+			p := &Plugin{resolvedBinary: "claude"}
+			launch, err := p.GetLaunchCommand(context.Background(), ports.LaunchConfig{Permissions: tt.permission})
+			if err != nil {
+				t.Fatal(err)
+			}
+			restore, ok, err := p.GetRestoreCommand(context.Background(), ports.RestoreConfig{
+				Permissions: tt.permission,
+				Session: ports.SessionRef{ID: "sess-1", Metadata: map[string]string{
+					ports.MetadataKeyAgentSessionID: "claude-native-1",
+				}},
+			})
+			if err != nil || !ok {
+				t.Fatalf("restore: ok=%v err=%v", ok, err)
+			}
+			for name, cmd := range map[string][]string{"launch": launch, "restore": restore} {
+				if tt.mode == "" {
+					if contains(cmd, "--settings") || contains(cmd, "--permission-mode") {
+						t.Fatalf("%s %#v: default mode must defer to Claude's settings", name, cmd)
+					}
+					continue
+				}
+				guard := `{"permissions":{"defaultMode":"` + tt.mode + `"}}`
+				if tt.mode == "bypassPermissions" {
+					// Bypass also skips Claude's one-time confirmation, which no one
+					// answers in an AO terminal (#6484); no other mode sets it.
+					guard = bypassNudgeGuard
+				}
+				if !containsSubsequence(cmd, []string{"--permission-mode", tt.mode, "--settings", guard}) {
+					t.Fatalf("%s %#v: missing --permission-mode %s with --settings %s", name, cmd, tt.mode, guard)
+				}
+			}
+		})
+	}
+}
+
+// The session's launch settings and the dialog guard go in one --settings
+// flag, so neither is dropped for the other.
+func TestLaunchSettingsShareOneSettingsFlagWithTheNudgeGuard(t *testing.T) {
+	p := &Plugin{resolvedBinary: "claude"}
+	cmd, err := p.GetLaunchCommand(context.Background(), ports.LaunchConfig{
+		Permissions: ports.PermissionModeBypassPermissions,
+		Config:      ports.AgentConfig{Launch: domain.AgentLaunchOptions{Ultracode: true, AutoCompactWindow: "1m"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	flags := 0
+	for _, arg := range cmd {
+		if arg == "--settings" {
+			flags++
+		}
+	}
+	want := `{"autoCompactEnabled":true,"autoCompactWindow":1000000,"permissions":{"defaultMode":"bypassPermissions"},"skipDangerousModePermissionPrompt":true,"ultracode":true}`
+	if flags != 1 || !containsSubsequence(cmd, []string{"--settings", want}) {
+		t.Fatalf("launch %#v: want one --settings %s", cmd, want)
+	}
+}
+
+// PreLaunch marks the dialog seen in the global config only for a launch in
+// AO's default mode whose user settings would make Claude offer it, and never
+// touches the user's settings or permission mode.
+func TestPreLaunchMarksAutoDefaultNudgeSeenOnlyWhenOffered(t *testing.T) {
+	tests := []struct {
+		name         string
+		permission   ports.PermissionMode
+		projectMode  ports.PermissionMode
+		userSettings string
+		wantSeen     bool
+	}{
+		{"default mode, user pins acceptEdits", ports.PermissionModeDefault, "", `{"permissions":{"defaultMode":"acceptEdits"}}`, true},
+		{"project default mode, user pins bypass", "", ports.PermissionModeDefault, `{"permissions":{"defaultMode":"bypassPermissions"}}`, true},
+		{"default mode, user already auto", ports.PermissionModeDefault, "", `{"permissions":{"defaultMode":"auto"}}`, false},
+		{"default mode, user has no defaultMode", ports.PermissionModeDefault, "", `{"permissions":{"allow":["Read"]}}`, false},
+		{"default mode, no user settings", ports.PermissionModeDefault, "", "", false},
+		{"default mode, unparsable user settings", ports.PermissionModeDefault, "", `{not json`, false},
+		{"explicit mode is guarded per session", ports.PermissionModeBypassPermissions, "", `{"permissions":{"defaultMode":"acceptEdits"}}`, false},
+		{"explicit project mode is guarded per session", "", ports.PermissionModeAcceptEdits, `{"permissions":{"defaultMode":"default"}}`, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("CLAUDE_CONFIG_DIR", "")
+			settingsPath := filepath.Join(home, ".claude", "settings.json")
+			if tt.userSettings != "" {
+				if err := os.MkdirAll(filepath.Dir(settingsPath), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(settingsPath, []byte(tt.userSettings), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			configPath := filepath.Join(home, ".claude.json")
+			seed := `{"userID":"abc","hasCompletedOnboarding":true,"projects":{"/existing":{"hasTrustDialogAccepted":true}}}`
+			if err := os.WriteFile(configPath, []byte(seed), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			workspace := filepath.Join(home, "worktree")
+
+			err := (&Plugin{}).PreLaunch(context.Background(), ports.LaunchConfig{
+				WorkspacePath: workspace,
+				Permissions:   tt.permission,
+				Config:        ports.AgentConfig{Permissions: tt.projectMode},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var root map[string]any
+			data, err := os.ReadFile(configPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(data, &root); err != nil {
+				t.Fatal(err)
+			}
+			if seen := root["hasSeenAutoDefaultNudge"] == true; seen != tt.wantSeen {
+				t.Fatalf("hasSeenAutoDefaultNudge = %v, want %v", root["hasSeenAutoDefaultNudge"], tt.wantSeen)
+			}
+			projects := root["projects"].(map[string]any)
+			if entry, _ := projects[workspace].(map[string]any); entry["hasTrustDialogAccepted"] != true {
+				t.Fatalf("workspace not trusted: %v", projects)
+			}
+			if root["userID"] != "abc" || projects["/existing"] == nil {
+				t.Fatalf("existing config dropped: %v", root)
+			}
+			if tt.userSettings != "" {
+				after, err := os.ReadFile(settingsPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(after) != tt.userSettings {
+					t.Fatalf("user settings changed: %s", after)
+				}
+			}
+		})
+	}
+}
+
+// A workspace that is already trusted still gets the nudge flag, and a second
+// PreLaunch with nothing left to record does not rewrite the config.
+func TestPreLaunchMarksAutoDefaultNudgeSeenForTrustedWorkspace(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, ".claude.json")
+	seed := `{"projects":{"/work":{"hasTrustDialogAccepted":true}}}`
+	if err := os.WriteFile(configPath, []byte(seed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureClaudeLaunchConfigForOS(configPath, "/work", true, "linux"); err != nil {
+		t.Fatal(err)
+	}
+	first, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(first), `"hasSeenAutoDefaultNudge": true`) {
+		t.Fatalf("nudge flag not recorded: %s", first)
+	}
+	before, err := os.Stat(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureClaudeLaunchConfigForOS(configPath, "/work", true, "linux"); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.Stat(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(before, after) {
+		t.Fatal("config rewritten although nothing changed")
+	}
+}
+
+// Claude reads its settings and its global config from one directory: a
+// CLAUDE_CONFIG_DIR the launch environment sets, else the daemon's, else the
+// home directory (with settings in ~/.claude). A non-empty legacy .config.json
+// in the config directory is preferred over the global config path.
+func TestClaudeLaunchConfigPathsFollowTheLaunchConfigDir(t *testing.T) {
+	home := t.TempDir()
+	daemonDir := filepath.Join(t.TempDir(), "daemon-claude")
+	projectDir := filepath.Join(t.TempDir(), "project-claude")
+	legacyDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(legacyDir, ".config.json"), []byte(`{"projects":{}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	emptyLegacyDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(emptyLegacyDir, ".config.json"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name         string
+		daemon       string
+		env          map[string]string
+		wantSettings string
+		wantGlobal   string
+	}{
+		{"home", "", nil, filepath.Join(home, ".claude", "settings.json"), filepath.Join(home, ".claude.json")},
+		{"daemon config dir", daemonDir, nil, filepath.Join(daemonDir, "settings.json"), filepath.Join(daemonDir, ".claude.json")},
+		{"launch config dir wins", daemonDir, map[string]string{"CLAUDE_CONFIG_DIR": projectDir},
+			filepath.Join(projectDir, "settings.json"), filepath.Join(projectDir, ".claude.json")},
+		{"launch clears the config dir", daemonDir, map[string]string{"CLAUDE_CONFIG_DIR": " "},
+			filepath.Join(home, ".claude", "settings.json"), filepath.Join(home, ".claude.json")},
+		{"launch home", "", map[string]string{"HOME": projectDir},
+			filepath.Join(projectDir, ".claude", "settings.json"), filepath.Join(projectDir, ".claude.json")},
+		{"legacy config", "", map[string]string{"CLAUDE_CONFIG_DIR": legacyDir},
+			filepath.Join(legacyDir, "settings.json"), filepath.Join(legacyDir, ".config.json")},
+		{"empty legacy config", "", map[string]string{"CLAUDE_CONFIG_DIR": emptyLegacyDir},
+			filepath.Join(emptyLegacyDir, "settings.json"), filepath.Join(emptyLegacyDir, ".claude.json")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("HOME", home)
+			t.Setenv("CLAUDE_CONFIG_DIR", tt.daemon)
+			settings, global, err := claudeLaunchConfigPaths(tt.env)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if settings != tt.wantSettings || global != tt.wantGlobal {
+				t.Fatalf("paths = %q, %q; want %q, %q", settings, global, tt.wantSettings, tt.wantGlobal)
+			}
+		})
+	}
+}
+
+// With a project CLAUDE_CONFIG_DIR, PreLaunch reads that directory's settings
+// and records trust and the nudge flag in its .claude.json, creating the
+// directory when Claude has not used it yet. The home and daemon configs are
+// left alone.
+func TestPreLaunchUsesTheLaunchClaudeConfigDir(t *testing.T) {
+	home := t.TempDir()
+	daemonDir := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", daemonDir)
+	homeSeed := `{"userID":"home"}`
+	if err := os.WriteFile(filepath.Join(home, ".claude.json"), []byte(homeSeed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(daemonDir, "settings.json"), []byte(`{"permissions":{"defaultMode":"auto"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	workspace := filepath.Join(home, "worktree")
+	readConfig := func(t *testing.T, path string) map[string]any {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var root map[string]any
+		if err := json.Unmarshal(data, &root); err != nil {
+			t.Fatal(err)
+		}
+		return root
+	}
+
+	projectDir := filepath.Join(t.TempDir(), "claude-profile")
+	if err := os.MkdirAll(projectDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projectDir, "settings.json"), []byte(`{"permissions":{"defaultMode":"acceptEdits"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projectDir, ".claude.json"), []byte(`{"userID":"project"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := (&Plugin{}).PreLaunch(context.Background(), ports.LaunchConfig{
+		WorkspacePath: workspace,
+		Permissions:   ports.PermissionModeDefault,
+		Env:           map[string]string{"CLAUDE_CONFIG_DIR": projectDir},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := readConfig(t, filepath.Join(projectDir, ".claude.json"))
+	if root["hasSeenAutoDefaultNudge"] != true || root["userID"] != "project" {
+		t.Fatalf("project config = %v, want the nudge flag beside the existing keys", root)
+	}
+	if entry, _ := root["projects"].(map[string]any)[workspace].(map[string]any); entry["hasTrustDialogAccepted"] != true {
+		t.Fatalf("workspace not trusted in the project config: %v", root)
+	}
+	if data, err := os.ReadFile(filepath.Join(home, ".claude.json")); err != nil || string(data) != homeSeed {
+		t.Fatalf("home config changed: %s, %v", data, err)
+	}
+	if _, err := os.Stat(filepath.Join(daemonDir, ".claude.json")); !os.IsNotExist(err) {
+		t.Fatalf("daemon config dir written: %v", err)
+	}
+
+	// A profile Claude has not used yet is created, trusted, and, since its
+	// settings do not exist, left without the nudge flag.
+	fresh := filepath.Join(t.TempDir(), "new-profile")
+	if err := (&Plugin{}).PreLaunch(context.Background(), ports.LaunchConfig{
+		WorkspacePath: workspace,
+		Permissions:   ports.PermissionModeDefault,
+		Env:           map[string]string{"CLAUDE_CONFIG_DIR": fresh},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	root = readConfig(t, filepath.Join(fresh, ".claude.json"))
+	if _, seen := root["hasSeenAutoDefaultNudge"]; seen {
+		t.Fatalf("fresh profile got the nudge flag: %v", root)
+	}
+	if entry, _ := root["projects"].(map[string]any)[workspace].(map[string]any); entry["hasTrustDialogAccepted"] != true {
+		t.Fatalf("workspace not trusted in the fresh profile: %v", root)
+	}
+
+	// Without a launch override the daemon's CLAUDE_CONFIG_DIR is used: its
+	// settings already default to auto, so only trust is recorded.
+	if err := (&Plugin{}).PreLaunch(context.Background(), ports.LaunchConfig{
+		WorkspacePath: workspace,
+		Permissions:   ports.PermissionModeDefault,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	root = readConfig(t, filepath.Join(daemonDir, ".claude.json"))
+	if _, seen := root["hasSeenAutoDefaultNudge"]; seen {
+		t.Fatalf("daemon config got the nudge flag although settings default to auto: %v", root)
+	}
+	if entry, _ := root["projects"].(map[string]any)[workspace].(map[string]any); entry["hasTrustDialogAccepted"] != true {
+		t.Fatalf("workspace not trusted in the daemon config: %v", root)
+	}
 }

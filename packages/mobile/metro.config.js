@@ -11,19 +11,37 @@
 // leaving every other package to resolve normally (a blanket
 // disableHierarchicalLookup instead breaks nested deps -> runtime errors).
 const { getDefaultConfig } = require("expo/metro-config");
+const { getSentryExpoConfig } = require("@sentry/react-native/metro");
+const fs = require("fs");
 const path = require("path");
 
 const projectRoot = __dirname;
 const workspaceRoot = path.resolve(projectRoot, "../..");
 const localModules = path.resolve(projectRoot, "node_modules");
 
-const config = getDefaultConfig(projectRoot);
+const config = getSentryExpoConfig(projectRoot, { getDefaultConfig });
 
 config.watchFolders = [workspaceRoot];
 config.resolver.nodeModulesPaths = [localModules, path.resolve(workspaceRoot, "node_modules")];
 
+// The Mermaid engine for diagram artifacts runs inside a WebView, not in the
+// app's JS: it is shipped as an asset (a separate file in the build and in each
+// update) that the diagram viewer reads only when a diagram opens, so it never
+// weighs on the bundle or on launch. It is copied here from the installed
+// package, so it always matches the version package.json pins and no
+// generated file is committed. `.webjs` keeps Metro from treating it as code.
+const generatedAssets = path.resolve(projectRoot, "assets/generated");
+fs.mkdirSync(generatedAssets, { recursive: true });
+fs.copyFileSync(require.resolve("mermaid/dist/mermaid.min.js", { paths: [projectRoot] }), path.join(generatedAssets, "mermaid.webjs"));
+config.resolver.assetExts = [...config.resolver.assetExts, "webjs"];
+
 const pinned = config.resolver.resolveRequest;
 config.resolver.resolveRequest = (context, moduleName, platform) => {
+	// expo-secure-store has no web implementation; the web target gets a
+	// localStorage stand-in with the same API (see lib/secure-store.web.ts).
+	if (platform === "web" && moduleName === "expo-secure-store") {
+		return { type: "sourceFile", filePath: path.resolve(projectRoot, "lib/secure-store.web.ts") };
+	}
 	if (
 		moduleName === "react" ||
 		moduleName.startsWith("react/") ||

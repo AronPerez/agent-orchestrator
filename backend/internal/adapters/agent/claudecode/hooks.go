@@ -15,15 +15,18 @@ const (
 	claudeHookTimeout       = 30
 )
 
-// claudeStartupMatcher is referenced by pointer so SessionStart serializes with
-// its required "startup" matcher.
-var claudeStartupMatcher = "startup"
+// claudeSessionStartMatcher is referenced by pointer so SessionStart serializes
+// with Claude's documented source matcher. "startup" alone misses --resume
+// relaunches (and /clear, compact, fork), so the native session id is not
+// confirmed under the new RuntimeLaunchID until the next user prompt (#4122).
+var claudeSessionStartMatcher = "startup|resume|clear|compact|fork"
 
 // claudeManagedHooks is the source of truth for the hooks AO installs:
-// SessionStart (under the "startup" matcher), UserPromptSubmit, the tool-use
+// SessionStart (startup/resume/clear/compact/fork), UserPromptSubmit, the tool-use
 // trio (PreToolUse, PostToolUse, PostToolUseFailure), PermissionRequest,
-// Stop, Notification, and SessionEnd. They report normalized session metadata
-// and activity-state signals back into AO's store (see DeriveActivityState).
+// Stop, StopFailure, Notification, and SessionEnd. They report normalized
+// session metadata and activity-state signals back into AO's store (see
+// DeriveActivityState).
 // Notification and SessionEnd carry no matcher: each installs once and fires
 // for every sub-type, and the handler filters on the payload's
 // notification_type / reason field. The tool-use hooks also carry no matcher
@@ -32,28 +35,38 @@ var claudeStartupMatcher = "startup"
 // approved tool finishes — the daemon-side precedence rule is what makes these
 // signals safe against parallel-subagent traffic (the naive mapping without it
 // was reverted in PR #5's review). PermissionRequest fires when a permission
-// dialog appears and carries the blocking tool_name; `ao hooks` writes nothing
-// to stdout, so installing it never injects a permission decision.
+// dialog appears and carries the blocking tool_name; for worker sessions
+// `ao hooks` writes nothing to stdout, so installing it never injects a
+// permission decision. Headless reviewer sessions (AO_REVIEW_SESSION_ID set)
+// are the one exception: nobody can answer the dialog there, so the hook
+// replies with an allow/deny decision (see cli.reviewerPermissionDecision, #4810).
 var claudeManagedHooks = []hooksjson.HookSpec{
-	{Event: "SessionStart", Matcher: &claudeStartupMatcher, Command: claudeHookCommandPrefix + "session-start"},
+	{Event: "SessionStart", Matcher: &claudeSessionStartMatcher, Command: claudeHookCommandPrefix + "session-start"},
 	{Event: "UserPromptSubmit", Command: claudeHookCommandPrefix + "user-prompt-submit"},
 	{Event: "PreToolUse", Command: claudeHookCommandPrefix + "pre-tool-use"},
 	{Event: "PostToolUse", Command: claudeHookCommandPrefix + "post-tool-use"},
 	{Event: "PostToolUseFailure", Command: claudeHookCommandPrefix + "post-tool-use-failure"},
 	{Event: "PermissionRequest", Command: claudeHookCommandPrefix + "permission-request"},
 	{Event: "Stop", Command: claudeHookCommandPrefix + "stop"},
+	// StopFailure fires instead of Stop when an API error (rate limit, usage
+	// limit, unknown model, expired login) ends the turn. Without it such a
+	// turn left the session active.
+	{Event: "StopFailure", Command: claudeHookCommandPrefix + "stop-failure"},
 	{Event: "Notification", Command: claudeHookCommandPrefix + "notification"},
+	{Event: "SubagentStart", Command: claudeHookCommandPrefix + "subagent-start"},
+	{Event: "SubagentStop", Command: claudeHookCommandPrefix + "subagent-stop"},
 	{Event: "SessionEnd", Command: claudeHookCommandPrefix + "session-end"},
 }
 
 // claudeHooks manages AO's hooks in the workspace-local
 // .claude/settings.local.json file.
 var claudeHooks = hooksjson.Manager{
-	Label:         "claude-code",
-	CommandPrefix: claudeHookCommandPrefix,
-	Timeout:       claudeHookTimeout,
-	Path:          claudeSettingsPath,
-	Managed:       claudeManagedHooks,
+	Label:                 "claude-code",
+	CommandPrefix:         claudeHookCommandPrefix,
+	LegacyCommandPrefixes: []string{"ao hooks continue "},
+	Timeout:               claudeHookTimeout,
+	Path:                  claudeSettingsPath,
+	Managed:               claudeManagedHooks,
 }
 
 func claudeSettingsPath(workspacePath string) string {

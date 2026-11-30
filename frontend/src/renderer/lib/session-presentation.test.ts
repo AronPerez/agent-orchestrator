@@ -3,7 +3,9 @@ import {
 	attentionZone,
 	getAgentActivityView,
 	getAttentionZoneView,
-	getSessionDotView,
+	getSessionRowIndicator,
+	getSessionRowMarker,
+	getSessionStatusDotView,
 	getSessionStatusView,
 	getSessionTimelinePillView,
 	isAgentActivityWorking,
@@ -38,15 +40,92 @@ const openPr: WorkspaceSession["prs"][number] = {
 };
 
 describe("session presentation", () => {
+	describe("sidebar row indicator", () => {
+		const mergeable: Partial<WorkspaceSession> = {
+			status: "mergeable",
+			scmStatus: "mergeable",
+			kanbanColumn: "ready",
+			displayStatus: "Mergeable",
+			prs: [{ ...openPr, mergeability: "mergeable", ci: "passing", review: "approved" }],
+		};
+
+		it("shows the working spinner while the agent works, even with a PR open", () => {
+			expect(getSessionRowIndicator(sessionWith({
+				...mergeable,
+				status: "working",
+				activity: { state: "active", lastActivityAt: "2026-01-01T00:00:00Z" },
+			}))).toBe("working");
+		});
+
+		it("shows the PR icon once the agent is idle", () => {
+			expect(getSessionRowIndicator(sessionWith({
+				...mergeable,
+				activity: { state: "idle", lastActivityAt: "2026-01-01T00:00:00Z" },
+			}))).toBe("ready");
+		});
+
+		it("flags a session waiting on the user ahead of its PR", () => {
+			expect(getSessionRowIndicator(sessionWith({
+				...mergeable,
+				status: "needs_input",
+				activity: { state: "waiting_input", lastActivityAt: "2026-01-01T00:00:00Z" },
+			}))).toBe("attention");
+		});
+
+		it("spins while the session is still being set up", () => {
+			expect(getSessionRowIndicator(sessionWith({ ...mergeable, provisionState: "provisioning" }))).toBe("working");
+		});
+
+		it("never spins for a terminated session", () => {
+			expect(getSessionRowIndicator(sessionWith({
+				status: "terminated",
+				displayStatus: "Terminated",
+				activity: { state: "active", lastActivityAt: "2026-01-01T00:00:00Z" },
+			}))).toBeNull();
+		});
+	});
+
 	it.each([
-		["active", "Working", true],
-		["idle", "Idle", false],
-		["waiting_input", "Input Needed", false],
-		["blocked", "Awaiting Decision", false],
-		["exited", "Exited", false],
-		["unknown", "Unknown", false],
-	] as const)("maps %s agent activity to %s", (state, label, breathe) => {
-		expect(getAgentActivityView({ state, lastActivityAt: "" })).toMatchObject({ label, breathe });
+		["Draft", null],
+		["Waiting on base PR", null],
+		["Awaiting review", "review"],
+		["Merge conflicts", "attention"],
+	] as const)("maps in-review sessions with %s to marker %s", (displayStatus, marker) => {
+		expect(getSessionRowMarker(sessionWith({
+			status: "pr_open",
+			scmStatus: "pr_open",
+			kanbanColumn: "needs_review",
+			displayStatus,
+		}))).toBe(marker);
+	});
+
+	it.each([
+		["Review cancelled", null],
+		["Review failed", "review"],
+		["Review scheduled", null],
+		["Reviewing", null],
+	] as const)("maps validating sessions with %s to marker %s", (displayStatus, marker) => {
+		expect(getSessionRowMarker(sessionWith({
+			status: "commented",
+			scmStatus: "commented",
+			kanbanColumn: "validating",
+			displayStatus,
+		}))).toBe(marker);
+	});
+
+	it.each([
+		["active", "Working", true, "bg-status-working animate-status-pulse"],
+		["idle", "Idle", false, "bg-status-idle"],
+		["waiting_input", "Input Needed", false, "bg-status-needs-you"],
+		["blocked", "Awaiting Decision", false, "bg-status-needs-you"],
+		["exited", "Exited", false, "bg-status-exited"],
+		["unknown", "Unknown", false, "bg-status-unknown"],
+	] as const)("maps %s agent activity to %s", (state, label, breathe, indicatorClassName) => {
+		expect(getAgentActivityView({ state, lastActivityAt: "" })).toMatchObject({
+			label,
+			breathe,
+			indicatorClassName,
+		});
 	});
 
 	it("uses raw agent activity, not session status, for working indicators", () => {
@@ -106,90 +185,162 @@ describe("session presentation", () => {
 	});
 
 	it.each([
-		["without a PR", undefined, "bg-status-working"],
-		["with an open PR", "pr_open", "bg-status-in-review"],
-		["with a draft PR", "draft", "bg-status-in-review"],
-		["with pending review", "review_pending", "bg-status-in-review"],
-		["with failing CI", "ci_failed", "bg-status-needs-you"],
-		["with requested changes", "changes_requested", "bg-status-needs-you"],
-		["with an approved PR", "approved", "bg-status-ready"],
-		["with a mergeable PR", "mergeable", "bg-status-ready"],
-		["with a merged PR", "merged", "bg-status-merged"],
-	] as const)("colors and animates an active sidebar session %s", (_label, scmStatus, expectedClass) => {
-		const dot = getSessionDotView(
-			sessionWith({
-				activity: { state: "active", lastActivityAt: "" },
-				scmStatus,
-			}),
-		);
-
-		expect(dot?.className).toContain(expectedClass);
-		expect(dot?.className).toContain("animate-status-pulse");
+		["idle", "bg-status-working"],
+		["working", "bg-status-working"],
+		["needs_input", "bg-status-needs-you"],
+		["exited", "bg-passive"],
+		["no_signal", "bg-status-needs-you"],
+		["ci_failed", "bg-status-needs-you"],
+		["changes_requested", "bg-status-needs-you"],
+		["unknown", "bg-status-needs-you"],
+		["draft", "bg-status-validating"],
+		["pr_open", "bg-status-validating"],
+		["review_pending", "bg-status-validating"],
+		["approved", "bg-status-ready"],
+		["mergeable", "bg-status-ready"],
+		["merged", "bg-status-merged"],
+		["terminated", "bg-status-terminated"],
+	] as const)("paints the %s session dot with its board-lane tone", (status, dotClassName) => {
+		expect(getSessionStatusDotView(sessionWith({ status }))).toMatchObject({ className: dotClassName });
 	});
 
 	it.each([
-		["an open PR", { ...openPr }, "bg-status-in-review"],
-		["a draft PR", { ...openPr, state: "draft" }, "bg-status-in-review"],
-		["pending review", { ...openPr, review: "review_required" }, "bg-status-in-review"],
-		["failing CI", { ...openPr, ci: "failing" }, "bg-status-needs-you"],
-		["requested changes", { ...openPr, review: "changes_requested" }, "bg-status-needs-you"],
-		["an approved PR", { ...openPr, review: "approved" }, "bg-status-ready"],
-		["a mergeable PR", { ...openPr, mergeability: "mergeable" }, "bg-status-ready"],
-		["a merged PR", { ...openPr, state: "merged" }, "bg-status-merged"],
-	] as const)(
-		"derives the active sidebar color from %s when an older daemon omits scmStatus",
-		(_label, pr, expectedClass) => {
-			const dot = getSessionDotView(
-				sessionWith({
-					activity: { state: "active", lastActivityAt: "" },
-					prs: [pr],
-				}),
-			);
-
-			expect(dot?.className).toContain(expectedClass);
-			expect(dot?.className).toContain("animate-status-pulse");
-		},
-	);
-
-	it("prefers the daemon's stack-aware scmStatus over the compatibility fallback", () => {
-		const dot = getSessionDotView(
-			sessionWith({
-				activity: { state: "active", lastActivityAt: "" },
-				scmStatus: "review_pending",
-				prs: [{ ...openPr, ci: "failing" }],
-			}),
-		);
-
-		expect(dot?.className).toContain("bg-status-in-review");
-		expect(dot?.className).not.toContain("bg-status-needs-you");
+		["building", "bg-status-working"],
+		["validating", "bg-status-validating"],
+		["needs_review", "bg-status-in-review"],
+		["ready", "bg-status-ready"],
+		["archive", "bg-status-terminated"],
+	] as const)("paints a session in the %s lane with the card's lane tone", (kanbanColumn, dotClassName) => {
+		expect(getSessionStatusDotView(sessionWith({ status: "working", kanbanColumn }))).toMatchObject({
+			className: dotClassName,
+		});
 	});
 
-	it("keeps a static gray sidebar dot while the agent is idle", () => {
-		const dot = getSessionDotView(
-			sessionWith({
-				status: "draft",
-				scmStatus: "draft",
-				activity: { state: "idle", lastActivityAt: "" },
-				prs: [{ ...openPr, state: "draft" }],
-			}),
-		);
+	it("lets a session that needs the user override its lane tone", () => {
+		const needsYou = (overrides: Partial<WorkspaceSession>) =>
+			getSessionStatusDotView(sessionWith({ kanbanColumn: "needs_review", scmStatus: "pr_open", ...overrides }));
 
-		expect(dot.className).toBe("bg-status-idle");
-		expect(dot.className).not.toContain("animate-status-pulse");
+		expect(needsYou({ status: "needs_input" }).className).toBe("bg-status-needs-you");
+		expect(needsYou({ status: "working", activity: { state: "waiting_input", lastActivityAt: "" } }).className).toBe(
+			"bg-status-needs-you",
+		);
+		expect(needsYou({ status: "working", activity: { state: "blocked", lastActivityAt: "" } }).className).toBe(
+			"bg-status-needs-you",
+		);
+		for (const displayStatus of ["Blocked", "Needs input", "CI failing", "Merge conflicts", "Changes requested"]) {
+			expect(needsYou({ status: "working", displayStatus }).className).toBe("bg-status-needs-you");
+		}
+		// A calm display phrase keeps the lane tone.
+		expect(needsYou({ status: "working", displayStatus: "Awaiting review" }).className).toBe("bg-status-in-review");
 	});
 
-	it.each([
-		["waiting_input", "bg-status-needs-you"],
-		["blocked", "bg-status-needs-you"],
-		["exited", "bg-status-exited"],
-		["unknown", "bg-status-unknown"],
-	] as const)("keeps the raw %s activity tone when the agent is not active", (state, expectedClass) => {
-		expect(getSessionDotView(sessionWith({ activity: { state, lastActivityAt: "" }, prs: [openPr] }))?.className).toBe(
-			expectedClass,
-		);
+	it("prefers SCM state over runtime status for the dot tone", () => {
+		// A running agent drives status to `working`, which would erase every PR
+		// tone in the sidebar. SCM state wins so the row keeps its lane tone.
+		const merged = sessionWith({
+			status: "working",
+			scmStatus: "merged",
+			activity: { state: "active", lastActivityAt: "" },
+		});
+
+		expect(getSessionStatusDotView(merged)).toEqual({ className: "bg-status-merged", breathe: false });
+	});
+
+	it("flags only sessions waiting on the user for the alert icon", () => {
+		const flagged = (overrides: Partial<WorkspaceSession>) => getSessionStatusDotView(sessionWith(overrides)).needsInput;
+
+		expect(flagged({ status: "needs_input" })).toBe(true);
+		expect(flagged({ status: "working", activity: { state: "waiting_input", lastActivityAt: "" } })).toBe(true);
+		expect(flagged({ status: "working", activity: { state: "blocked", lastActivityAt: "" } })).toBe(true);
+		expect(flagged({ status: "working", kanbanColumn: "needs_review", scmStatus: "pr_open", displayStatus: "Blocked" })).toBe(true);
+		// Needs attention, but not waiting on input: keeps the orange-red dot.
+		expect(flagged({ status: "ci_failed", displayStatus: "CI failing" })).toBeUndefined();
+		expect(flagged({ status: "working" })).toBeUndefined();
+	});
+
+	it("holds the dot still for a merged or closed PR even while the agent keeps running", () => {
+		const active = { state: "active", lastActivityAt: "" } as const;
+
 		expect(
-			getSessionDotView(sessionWith({ activity: { state, lastActivityAt: "" }, prs: [openPr] }))?.className,
-		).not.toContain("animate-status-pulse");
+			getSessionStatusDotView(sessionWith({ status: "working", kanbanColumn: "ready", displayStatus: "Merged", activity: active })),
+		).toEqual({ className: "bg-status-merged", breathe: false });
+		expect(
+			getSessionStatusDotView(
+				sessionWith({ status: "working", kanbanColumn: "ready", displayStatus: "Closed without merge", activity: active }),
+			),
+		).toEqual({ className: "bg-status-exited", breathe: false });
+		// A mergeable PR is not done: its agent may still be working on it.
+		expect(
+			getSessionStatusDotView(sessionWith({ status: "working", kanbanColumn: "ready", displayStatus: "Mergeable", activity: active })),
+		).toEqual({ className: "bg-status-ready", breathe: true });
+	});
+
+	it("paints a Merged display status purple only inside the Ready lane", () => {
+		const dot = (overrides: Partial<WorkspaceSession>) => getSessionStatusDotView(sessionWith(overrides)).className;
+
+		expect(dot({ status: "working", kanbanColumn: "ready", displayStatus: "Merged" })).toBe("bg-status-merged");
+		expect(dot({ status: "working", kanbanColumn: "ready", displayStatus: "Mergeable" })).toBe("bg-status-ready");
+		// A merged PR beside a live failing one does not speak for the session.
+		expect(dot({ status: "ci_failed", scmStatus: "ci_failed", kanbanColumn: "validating", displayStatus: "CI failing" })).toBe(
+			"bg-status-needs-you",
+		);
+		expect(dot({ status: "terminated", kanbanColumn: "archive", displayStatus: "Terminated" })).toBe("bg-status-terminated");
+	});
+
+	it("keeps board-section color while raw working activity starts the motion", () => {
+		const scmStatus = "mergeable" as const;
+
+		expect(
+			getSessionStatusDotView(sessionWith({ status: "idle", scmStatus, activity: { state: "idle", lastActivityAt: "" } })),
+		).toEqual({ className: "bg-status-ready", breathe: false });
+		expect(
+			getSessionStatusDotView(
+				sessionWith({ status: "working", scmStatus, activity: { state: "active", lastActivityAt: "" } }),
+			),
+		).toEqual({ className: "bg-status-ready", breathe: true });
+	});
+
+	it("colours the dot from the PR the card's phrase describes, not the worst PR", () => {
+		// Two PRs: the card reads "Mergeable" from one while the other fails CI,
+		// so scmStatus aggregates to ci_failed. The dot must agree with the card.
+		const session = sessionWith({ status: "idle", scmStatus: "ci_failed", kanbanColumn: "ready", displayStatus: "Mergeable" });
+
+		expect(getSessionStatusDotView(session)).toEqual({ className: "bg-status-ready", breathe: false });
+	});
+
+	it.each(["Working", "", undefined])("falls back to SCM state for the phrase %s", (displayStatus) => {
+		const session = sessionWith({
+			status: "working",
+			scmStatus: "mergeable",
+			displayStatus,
+			activity: { state: "active", lastActivityAt: "" },
+		});
+
+		expect(getSessionStatusDotView(session)).toEqual({ className: "bg-status-ready", breathe: true });
+	});
+
+	it("uses a blinking blue dot when an idle-section session starts working", () => {
+		expect(
+			getSessionStatusDotView(
+				sessionWith({ status: "idle", activity: { state: "active", lastActivityAt: "" } }),
+			),
+		).toEqual({ className: "bg-status-working", breathe: true });
+	});
+
+	it("paints a closed-without-merge session red", () => {
+		expect(
+			getSessionStatusDotView(
+				sessionWith({ status: "idle", displayStatus: "Closed without merge" }),
+			),
+		).toEqual({ className: "bg-status-exited", breathe: false });
+	});
+
+	it("keeps activity indicator color independent from PR and CI presentation", () => {
+		const active = getAgentActivityView({ state: "active", lastActivityAt: "" });
+		const idle = getAgentActivityView({ state: "idle", lastActivityAt: "" });
+
+		expect(active.indicatorClassName).toBe("bg-status-working animate-status-pulse");
+		expect(idle.indicatorClassName).toBe("bg-status-idle");
 	});
 
 	it("uses a muted accent treatment for In Review instead of idle gray", () => {

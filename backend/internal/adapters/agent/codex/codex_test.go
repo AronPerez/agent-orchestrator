@@ -10,8 +10,148 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/agentlaunch"
+	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
+
+func TestResolveCodexBinaryFindsLocalAppDataNPMShimOnWindows(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows install location")
+	}
+	localAppData := t.TempDir()
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("APPDATA", "")
+	t.Setenv("LOCALAPPDATA", localAppData)
+	t.Setenv("USERPROFILE", t.TempDir())
+	want := filepath.Join(localAppData, "npm", "codex.cmd")
+	if err := os.MkdirAll(filepath.Dir(want), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(want, []byte("@echo off\r\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ResolveCodexBinary(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Fatalf("ResolveCodexBinary() = %q, want %q", got, want)
+	}
+}
+
+func TestInvalidateBinaryResolutionClearsCachedPath(t *testing.T) {
+	p := &Plugin{resolvedBinary: "old-codex"}
+
+	p.InvalidateBinaryResolution()
+
+	if p.resolvedBinary != "" {
+		t.Fatalf("resolvedBinary = %q, want empty after invalidation", p.resolvedBinary)
+	}
+}
+
+func TestNativeConversationIDRequiresCapturedCodexThreadForTUI(t *testing.T) {
+	p := &Plugin{}
+	if id, ok, err := p.NativeConversationID(context.Background(), ports.SessionRef{
+		ID: "ao-session-1", Metadata: map[string]string{},
+	}, domain.SessionModeTUI, ""); err != nil || ok || id != "" {
+		t.Fatalf("uncaptured TUI native id = %q ok=%v err=%v", id, ok, err)
+	}
+	tuiID, ok, err := p.NativeConversationID(context.Background(), ports.SessionRef{
+		ID:       "ao-session-1",
+		Metadata: map[string]string{ports.MetadataKeyAgentSessionID: "codex-thread-1"},
+	}, domain.SessionModeTUI, "")
+	if err != nil || !ok || tuiID != "codex-thread-1" {
+		t.Fatalf("captured TUI native id = %q ok=%v err=%v", tuiID, ok, err)
+	}
+	chatID, ok, err := p.NativeConversationID(context.Background(), ports.SessionRef{},
+		domain.SessionModeChat, tuiID)
+	if err != nil || !ok || chatID != tuiID {
+		t.Fatalf("Chat native id = %q ok=%v err=%v", chatID, ok, err)
+	}
+}
+
+func TestCodexAuthStatusFromOutputRequiresAffirmativeEvidence(t *testing.T) {
+	tests := []struct {
+		name       string
+		output     string
+		wantStatus ports.AgentAuthStatus
+		wantKnown  bool
+	}{
+		{name: "authorized", output: "Logged in using ChatGPT", wantStatus: ports.AgentAuthStatusAuthorized, wantKnown: true},
+		{name: "unauthorized", output: "Not logged in", wantStatus: ports.AgentAuthStatusUnauthorized, wantKnown: true},
+		{name: "unknown error", output: "unsupported subcommand on this version", wantStatus: ports.AgentAuthStatusUnknown, wantKnown: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			status, known := codexAuthStatusFromOutput([]byte(tt.output))
+			if status != tt.wantStatus || known != tt.wantKnown {
+				t.Fatalf("auth output = (%q, %v), want (%q, %v)", status, known, tt.wantStatus, tt.wantKnown)
+			}
+		})
+	}
+}
+
+func TestNativeConversationExistsRequiresActivePersistedCodexRollout(t *testing.T) {
+	p := &Plugin{}
+	id := "019fc430-1234-7abc-8def-0123456789ab"
+	codexHome := t.TempDir()
+	t.Setenv("CODEX_HOME", t.TempDir())
+	env := map[string]string{"CODEX_HOME": codexHome}
+
+	exists, err := p.NativeConversationExists(context.Background(), ports.SessionRef{}, id, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exists {
+		t.Fatal("reserved Codex thread without a rollout reported as persisted")
+	}
+
+	activeDir := filepath.Join(codexHome, "sessions", "2026", "08", "08")
+	if err := os.MkdirAll(activeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rollout := filepath.Join(activeDir, "rollout-2026-08-08T10-00-00-"+id+".jsonl")
+	if err := os.WriteFile(rollout, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	exists, err = p.NativeConversationExists(context.Background(), ports.SessionRef{}, id, env)
+	if err != nil || exists {
+		t.Fatalf("empty rollout: exists=%v err=%v", exists, err)
+	}
+	if err := os.WriteFile(rollout, []byte("{\"type\":\"session_meta\"}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	exists, err = p.NativeConversationExists(context.Background(), ports.SessionRef{}, id, env)
+	if err != nil || !exists {
+		t.Fatalf("active rollout: exists=%v err=%v", exists, err)
+	}
+
+	if err := os.Remove(rollout); err != nil {
+		t.Fatal(err)
+	}
+	archivedDir := filepath.Join(codexHome, "archived_sessions")
+	if err := os.MkdirAll(archivedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	archived := filepath.Join(archivedDir, "rollout-2026-08-08T10-00-00-"+id+".jsonl")
+	if err := os.WriteFile(archived, []byte("{\"type\":\"session_meta\"}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	exists, err = p.NativeConversationExists(context.Background(), ports.SessionRef{}, id, env)
+	if err != nil || exists {
+		t.Fatalf("archived rollout: exists=%v err=%v", exists, err)
+	}
+
+	compressed := rollout + ".zst"
+	if err := os.WriteFile(compressed, []byte("compressed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	exists, err = p.NativeConversationExists(context.Background(), ports.SessionRef{}, id, env)
+	if err != nil || !exists {
+		t.Fatalf("compressed active rollout: exists=%v err=%v", exists, err)
+	}
+}
 
 // canonicalTempDir returns a t.TempDir() with symlinks resolved so the
 // workspace trust flag collapses to a single predictable entry (macOS TempDir
@@ -29,15 +169,59 @@ func canonicalTempDir(t *testing.T) string {
 	return dir
 }
 
+// TestSessionHookFlagsRunTheAppImageLink covers an AppImage daemon: hooks run
+// the link under the data dir instead of this launch's /tmp/.mount_* path, so
+// a Codex session that outlives an app restart still reaches the running AO.
+func TestSessionHookFlagsRunTheAppImageLink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("AppImage is Linux-only")
+	}
+	dataDir := t.TempDir()
+	t.Cleanup(func() { _ = agentlaunch.UseStableExecutable(dataDir, func(string) string { return "" }) })
+	appImage := func(key string) string { return map[string]string{"AO_APPIMAGE": "/home/me/AO.AppImage"}[key] }
+	if err := agentlaunch.UseStableExecutable(dataDir, appImage); err != nil {
+		t.Fatal(err)
+	}
+	var cmd []string
+	if err := appendSessionHookFlags(&cmd); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dataDir, "runtime", "ao-current", "ao")
+	if len(cmd) < 2 || !strings.Contains(cmd[1], "'"+link+"' hooks codex session-start") {
+		t.Fatalf("hook flags = %q, want hooks to run %s", cmd, link)
+	}
+}
+
 // sessionHookFlags mirrors the `-c` hook config appendSessionHookFlags emits,
 // asserted literally so accidental format drift fails loudly: Codex parses
-// these values as TOML.
-func sessionHookFlags() []string {
+// these values as TOML. The absolute AO executable is load-bearing because
+// Codex invokes hooks through a login shell, which may replace PATH.
+func sessionHookFlags(t *testing.T) []string {
+	t.Helper()
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !filepath.IsAbs(executable) {
+		executable, err = filepath.Abs(executable)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if runtime.GOOS == "windows" {
+		executable = `& "` + executable + `"`
+	} else {
+		executable = `'` + strings.ReplaceAll(executable, `'`, `'"'"'`) + `'`
+	}
+	prefix := executable + " hooks codex "
 	return []string{
-		"-c", `hooks.SessionStart=[{hooks=[{type="command",command="ao hooks codex session-start",timeout=5}]}]`,
-		"-c", `hooks.UserPromptSubmit=[{hooks=[{type="command",command="ao hooks codex user-prompt-submit",timeout=5}]}]`,
-		"-c", `hooks.PermissionRequest=[{hooks=[{type="command",command="ao hooks codex permission-request",timeout=5}]}]`,
-		"-c", `hooks.Stop=[{hooks=[{type="command",command="ao hooks codex stop",timeout=5}]}]`,
+		"-c", `hooks.SessionStart=[{hooks=[{type="command",command=` + codexTOMLBasicString(prefix+"session-start") + `,timeout=5}]}]`,
+		"-c", `hooks.UserPromptSubmit=[{hooks=[{type="command",command=` + codexTOMLBasicString(prefix+"user-prompt-submit") + `,timeout=5}]}]`,
+		"-c", `hooks.PermissionRequest=[{hooks=[{type="command",command=` + codexTOMLBasicString(prefix+"permission-request") + `,timeout=5}]}]`,
+		"-c", `hooks.PostToolUse=[{matcher="^(spawn_agent|collaborationspawn_agent)$",hooks=[{type="command",command=` + codexTOMLBasicString(prefix+"post-tool-use") + `,timeout=5}]}]`,
+		"-c", `hooks.SubagentStart=[{hooks=[{type="command",command=` + codexTOMLBasicString(prefix+"subagent-start") + `,timeout=5}]}]`,
+		"-c", `hooks.SubagentStop=[{hooks=[{type="command",command=` + codexTOMLBasicString(prefix+"subagent-stop") + `,timeout=5}]}]`,
+		"-c", `hooks.Stop=[{hooks=[{type="command",command=` + codexTOMLBasicString(prefix+"stop") + `,timeout=5}]}]`,
 	}
 }
 
@@ -48,15 +232,171 @@ func TestExitDetectionUsesAOProcessSupervisor(t *testing.T) {
 	}
 }
 
+func TestDetectTerminalActivityWaitsForIdleComposerFooter(t *testing.T) {
+	startup := `
+╭─────────────────────╮
+│ >_ OpenAI Codex  │
+│ model: gpt-5.6-sol low /model to change │
+╭─────────────────────╯
+⚠ MCP startup incomplete (failed: example)
+`
+	idle := startup + `
+› Explain this codebase
+
+gpt-5.6-sol low · ~/project
+`
+	if state, ok := (&Plugin{}).DetectTerminalActivity(startup); ok {
+		t.Fatalf("startup activity = %q, want no prompt-readiness detection", state)
+	}
+	if state, ok := (&Plugin{}).DetectTerminalActivity(idle); !ok || state != domain.ActivityIdle {
+		t.Fatalf("idle activity = (%q, %v), want (%q, true)", state, ok, domain.ActivityIdle)
+	}
+}
+
+func TestComposerIsEmptyUsesCodexPromptMarker(t *testing.T) {
+	if !(&Plugin{}).ComposerIsEmpty("› \x1b[2mExplain this codebase\x1b[0m\n\x1b[2mmodel · workspace\x1b[0m") {
+		t.Fatal("dim placeholder should prove an empty Codex composer")
+	}
+}
+
+func TestNativeSessionConfigDirUsesRuntimeOverride(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "codex-home")
+	got, err := (&Plugin{}).NativeSessionConfigDir(context.Background(), map[string]string{
+		codexHomeEnv: dir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != dir {
+		t.Fatalf("config dir = %q, want %q", got, dir)
+	}
+}
+
+func TestNativeSessionConfigDirExplicitEmptyIgnoresDaemonOverride(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv(codexHomeEnv, filepath.Join(t.TempDir(), "daemon-codex-home"))
+
+	got, err := (&Plugin{}).NativeSessionConfigDir(context.Background(), map[string]string{
+		codexHomeEnv: "",
+		"HOME":       home,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(home, ".codex"); got != want {
+		t.Fatalf("config dir = %q, want provider default %q", got, want)
+	}
+}
+
+func TestLocateAndProbeNativeSessionTranscript(t *testing.T) {
+	configDir := t.TempDir()
+	sessionID := "019f9f7c-53c0-7f10-8d56-a8a979dd7001"
+	transcript := filepath.Join(configDir, "sessions", "2026", "08", "04", "rollout-2026-08-04T00-00-00-"+sessionID+".jsonl")
+	if err := os.MkdirAll(filepath.Dir(transcript), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(transcript, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ref := ports.NativeSessionRef{NativeSessionID: sessionID, ConfigDir: configDir}
+	p := &Plugin{}
+	path, ok, err := p.LocateTranscript(context.Background(), ref)
+	if err != nil || !ok {
+		t.Fatalf("LocateTranscript = (%q, %v, %v), want transcript", path, ok, err)
+	}
+	if path != transcript {
+		t.Fatalf("path = %q, want %q", path, transcript)
+	}
+	availability, err := p.ProbeNativeSession(context.Background(), ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if availability != ports.NativeSessionAvailabilityAvailable {
+		t.Fatalf("availability = %q, want available", availability)
+	}
+}
+
+// Codex compresses inactive rollouts and continues long threads in segments;
+// both remain resumable by thread id.
+func TestProbeNativeSessionFindsStoredRolloutForms(t *testing.T) {
+	sessionID := "019f9f7c-53c0-7f10-8d56-a8a979dd7001"
+	for name, file := range map[string]string{
+		"compressed":         "rollout-2026-08-04T00-00-00-" + sessionID + ".jsonl.zst",
+		"segment":            "rollout-2026-08-05T00-00-00-" + sessionID + "_019f9f7c-53c0-7f10-8d56-a8a979dd7002.jsonl",
+		"compressed segment": "rollout-2026-08-05T00-00-00-" + sessionID + "_019f9f7c-53c0-7f10-8d56-a8a979dd7002.jsonl.zst",
+		"other thread":       "rollout-2026-08-04T00-00-00-" + sessionID + "0.jsonl.zst",
+	} {
+		t.Run(name, func(t *testing.T) {
+			configDir := t.TempDir()
+			path := filepath.Join(configDir, "sessions", "2026", "08", "04", file)
+			if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			availability, err := (&Plugin{}).ProbeNativeSession(context.Background(), ports.NativeSessionRef{NativeSessionID: sessionID, ConfigDir: configDir})
+			want := ports.NativeSessionAvailabilityAvailable
+			if name == "other thread" {
+				want = ports.NativeSessionAvailabilityUnavailable
+			}
+			if err != nil || availability != want {
+				t.Fatalf("availability = %q, %v; want %q", availability, err, want)
+			}
+		})
+	}
+}
+
+func TestArchivedTranscriptIsDiscoverableButNotResumable(t *testing.T) {
+	configDir := t.TempDir()
+	sessionID := "019f9f7c-53c0-7f10-8d56-a8a979dd7001"
+	transcript := filepath.Join(configDir, "archived_sessions", "rollout-2026-08-04T00-00-00-"+sessionID+".jsonl")
+	if err := os.MkdirAll(filepath.Dir(transcript), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(transcript, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ref := ports.NativeSessionRef{NativeSessionID: sessionID, ConfigDir: configDir}
+	p := &Plugin{}
+	path, ok, err := p.LocateTranscript(context.Background(), ref)
+	if err != nil || !ok || path != transcript {
+		t.Fatalf("LocateTranscript = (%q, %v, %v), want archived transcript", path, ok, err)
+	}
+	availability, err := p.ProbeNativeSession(context.Background(), ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if availability != ports.NativeSessionAvailabilityUnavailable {
+		t.Fatalf("availability = %q, want unavailable for archived session", availability)
+	}
+}
+
+func TestProbeNativeSessionUnknownWithoutConfigDir(t *testing.T) {
+	availability, err := (&Plugin{}).ProbeNativeSession(context.Background(), ports.NativeSessionRef{
+		NativeSessionID: "019f9f7c-53c0-7f10-8d56-a8a979dd7001",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if availability != ports.NativeSessionAvailabilityUnknown {
+		t.Fatalf("availability = %q, want unknown", availability)
+	}
+}
+
 func TestGetLaunchCommandBuildsCrossPlatformArgv(t *testing.T) {
 	plugin := &Plugin{resolvedBinary: "codex"}
 	workspace := canonicalTempDir(t)
+	systemFile := filepath.Join("tmp", "prompt with spaces.md")
 
 	cmd, err := plugin.GetLaunchCommand(context.Background(), ports.LaunchConfig{
 		Permissions:      ports.PermissionModeBypassPermissions,
 		Prompt:           "-fix this",
-		SystemPromptFile: filepath.Join("tmp", "prompt with spaces.md"),
-		SystemPrompt:     "inline wins",
+		SessionID:        "session-123",
+		SystemPromptFile: systemFile,
+		SystemPrompt:     "inline fallback",
 		WorkspacePath:    workspace,
 	})
 	if err != nil {
@@ -70,17 +410,46 @@ func TestGetLaunchCommandBuildsCrossPlatformArgv(t *testing.T) {
 		"--dangerously-bypass-hook-trust",
 		"--dangerously-bypass-approvals-and-sandbox",
 	}
-	want = append(want, sessionHookFlags()...)
+	want = append(want, sessionHookFlags(t)...)
 	if runtime.GOOS == "windows" {
 		want = append(want, "--no-alt-screen")
 	}
 	want = append(want,
 		"-c", `projects={`+codexTOMLConfigString(workspace)+`={trust_level="trusted"}}`,
-		"-c", "developer_instructions="+codexTOMLConfigString("inline wins"),
+		"-c", "model_instructions_file="+systemFile,
 		"--", "-fix this",
 	)
 	if !reflect.DeepEqual(cmd, want) {
 		t.Fatalf("unexpected command\nwant: %#v\n got: %#v", want, cmd)
+	}
+}
+
+func TestGetLaunchCommandUsesSystemPromptFile(t *testing.T) {
+	plugin := &Plugin{resolvedBinary: "codex"}
+	promptFile := filepath.Join(t.TempDir(), "system.md")
+	cmd, err := plugin.GetLaunchCommand(context.Background(), ports.LaunchConfig{
+		SystemPromptFile: promptFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !containsSubsequence(cmd, []string{"-c", "model_instructions_file=" + promptFile}) {
+		t.Fatalf("command %#v missing system prompt file fallback", cmd)
+	}
+}
+
+func TestGetLaunchCommandWithoutAODataRootFallsBackToInlineSystemPrompt(t *testing.T) {
+	plugin := &Plugin{resolvedBinary: "codex"}
+	cmd, err := plugin.GetLaunchCommand(context.Background(), ports.LaunchConfig{
+		SessionID:    "review-session",
+		SystemPrompt: "inline instructions",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "developer_instructions=" + codexTOMLConfigString("inline instructions")
+	if !containsSubsequence(cmd, []string{"-c", want}) {
+		t.Fatalf("command %#v missing inline system prompt fallback", cmd)
 	}
 }
 
@@ -96,7 +465,7 @@ func TestGetLaunchCommandWithoutWorkspaceOmitsTrustFlag(t *testing.T) {
 			t.Fatalf("command %#v contains a projects trust flag without a workspace", cmd)
 		}
 	}
-	if !containsSubsequence(cmd, sessionHookFlags()) {
+	if !containsSubsequence(cmd, sessionHookFlags(t)) {
 		t.Fatalf("command %#v missing session hook flags", cmd)
 	}
 }
@@ -116,6 +485,46 @@ func TestGetLaunchCommandAppendsConfiguredModel(t *testing.T) {
 	}
 	if containsSubsequence(cmd, []string{"--model", "  gpt-5.4-mini  "}) {
 		t.Fatalf("command %#v used untrimmed model", cmd)
+	}
+}
+
+func TestGetLaunchCommandAppendsConfiguredEffort(t *testing.T) {
+	plugin := &Plugin{resolvedBinary: "codex"}
+
+	cmd, err := plugin.GetLaunchCommand(context.Background(), ports.LaunchConfig{
+		Config: ports.AgentConfig{Effort: "  high  "},
+		Prompt: "review this change",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !containsSubsequence(cmd, []string{"-c", "model_reasoning_effort='high'"}) {
+		t.Fatalf("command %#v missing trimmed model_reasoning_effort config", cmd)
+	}
+	if containsSubsequence(cmd, []string{"-c", "model_reasoning_effort='  high  '"}) {
+		t.Fatalf("command %#v used untrimmed effort", cmd)
+	}
+}
+
+func TestGetLaunchCommandSetsTheFastTierEitherWay(t *testing.T) {
+	plugin := &Plugin{resolvedBinary: "codex"}
+	for _, tt := range []struct {
+		launch domain.AgentLaunchOptions
+		want   string
+	}{
+		{domain.AgentLaunchOptions{FastMode: true}, "service_tier='priority'"},
+		{domain.AgentLaunchOptions{FastModeOff: true}, "service_tier='default'"},
+	} {
+		cmd, err := plugin.GetLaunchCommand(context.Background(), ports.LaunchConfig{Config: ports.AgentConfig{Launch: tt.launch}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !containsSubsequence(cmd, []string{"-c", tt.want}) {
+			t.Fatalf("command %#v missing %s", cmd, tt.want)
+		}
+	}
+	if cmd, _ := plugin.GetLaunchCommand(context.Background(), ports.LaunchConfig{}); contains(cmd, "service_tier='default'") || contains(cmd, "service_tier='priority'") {
+		t.Fatalf("command %#v set a tier nobody chose", cmd)
 	}
 }
 
@@ -338,6 +747,11 @@ func TestGetConfigSpecReportsModelField(t *testing.T) {
 			Type:        ports.ConfigFieldString,
 			Description: "Model override passed to `codex --model`.",
 		},
+		{
+			Key:         "effort",
+			Type:        ports.ConfigFieldString,
+			Description: "Reasoning effort override passed to `codex -c model_reasoning_effort`.",
+		},
 	}
 	if !reflect.DeepEqual(spec.Fields, want) {
 		t.Fatalf("config fields\nwant: %#v\n got: %#v", want, spec.Fields)
@@ -516,12 +930,15 @@ func TestUninstallHooksRemovesLegacyCodexHooks(t *testing.T) {
 func TestGetRestoreCommandReadsAgentSessionID(t *testing.T) {
 	plugin := &Plugin{resolvedBinary: "codex"}
 	workspace := canonicalTempDir(t)
+	systemFile := filepath.Join("tmp", "restore system.md")
 
 	cmd, ok, err := plugin.GetRestoreCommand(context.Background(), ports.RestoreConfig{
 		Permissions:      ports.PermissionModeAuto,
-		SystemPrompt:     "restore inline wins",
-		SystemPromptFile: filepath.Join("tmp", "restore-system.md"),
+		Prompt:           "continue from AO",
+		SystemPrompt:     "restore inline fallback",
+		SystemPromptFile: systemFile,
 		Session: ports.SessionRef{
+			ID:            "session-123",
 			Metadata:      map[string]string{ports.MetadataKeyAgentSessionID: "thread-123"},
 			WorkspacePath: workspace,
 		},
@@ -541,17 +958,53 @@ func TestGetRestoreCommandReadsAgentSessionID(t *testing.T) {
 		"--ask-for-approval", "on-request",
 		"-c", `approvals_reviewer="auto_review"`,
 	}
-	want = append(want, sessionHookFlags()...)
+	want = append(want, sessionHookFlags(t)...)
 	if runtime.GOOS == "windows" {
 		want = append(want, "--no-alt-screen")
 	}
 	want = append(want,
 		"-c", `projects={`+codexTOMLConfigString(workspace)+`={trust_level="trusted"}}`,
-		"-c", "developer_instructions="+codexTOMLConfigString("restore inline wins"),
+		"-c", "model_instructions_file="+systemFile,
 		"thread-123",
+		"--", "continue from AO",
 	)
 	if !reflect.DeepEqual(cmd, want) {
 		t.Fatalf("restore cmd\nwant: %#v\n got: %#v", want, cmd)
+	}
+}
+
+func TestGetRestoreCommandUsesSystemPromptFile(t *testing.T) {
+	plugin := &Plugin{resolvedBinary: "codex"}
+	promptFile := filepath.Join(t.TempDir(), "system.md")
+	cmd, ok, err := plugin.GetRestoreCommand(context.Background(), ports.RestoreConfig{
+		SystemPromptFile: promptFile,
+		Session: ports.SessionRef{
+			Metadata: map[string]string{ports.MetadataKeyAgentSessionID: "thread-123"},
+		},
+	})
+	if err != nil || !ok {
+		t.Fatalf("restore = (ok=%v, err=%v), want ok", ok, err)
+	}
+	if !containsSubsequence(cmd, []string{"-c", "model_instructions_file=" + promptFile, "thread-123"}) {
+		t.Fatalf("restore command %#v missing system prompt file fallback", cmd)
+	}
+}
+
+func TestGetRestoreCommandWithoutAODataRootFallsBackToInlineSystemPrompt(t *testing.T) {
+	plugin := &Plugin{resolvedBinary: "codex"}
+	cmd, ok, err := plugin.GetRestoreCommand(context.Background(), ports.RestoreConfig{
+		SystemPrompt: "restore inline instructions",
+		Session: ports.SessionRef{
+			ID:       "review-session",
+			Metadata: map[string]string{ports.MetadataKeyAgentSessionID: "thread-123"},
+		},
+	})
+	if err != nil || !ok {
+		t.Fatalf("restore = (ok=%v, err=%v), want ok", ok, err)
+	}
+	want := "developer_instructions=" + codexTOMLConfigString("restore inline instructions")
+	if !containsSubsequence(cmd, []string{"-c", want, "thread-123"}) {
+		t.Fatalf("restore command %#v missing ordered inline system prompt fallback", cmd)
 	}
 }
 
@@ -572,6 +1025,23 @@ func TestGetRestoreCommandAppendsConfiguredModel(t *testing.T) {
 	}
 	if !containsSubsequence(cmd, []string{"--model", "gpt-5.4-mini"}) {
 		t.Fatalf("restore command %#v missing trimmed --model flag", cmd)
+	}
+}
+
+func TestGetRestoreCommandAppendsConfiguredEffort(t *testing.T) {
+	plugin := &Plugin{resolvedBinary: "codex"}
+
+	cmd, ok, err := plugin.GetRestoreCommand(context.Background(), ports.RestoreConfig{
+		Config: ports.AgentConfig{Effort: "high"},
+		Session: ports.SessionRef{
+			Metadata: map[string]string{ports.MetadataKeyAgentSessionID: "thread-123"},
+		},
+	})
+	if err != nil || !ok {
+		t.Fatalf("restore = (ok=%v, err=%v), want ok", ok, err)
+	}
+	if !containsSubsequence(cmd, []string{"-c", "model_reasoning_effort='high'"}) {
+		t.Fatalf("restore command %#v missing configured effort", cmd)
 	}
 }
 
@@ -715,12 +1185,100 @@ func TestDoctorLaunchProbesMirrorLaunchFlags(t *testing.T) {
 	}
 	joined := strings.Join(override, " ")
 	for _, want := range []string{
-		"hooks.SessionStart=", "hooks.UserPromptSubmit=", "hooks.PermissionRequest=", "hooks.Stop=",
+		"hooks.SessionStart=", "hooks.UserPromptSubmit=", "hooks.PermissionRequest=", "hooks.PostToolUse=", "hooks.SubagentStart=", "hooks.SubagentStop=", "hooks.Stop=",
 		"notice.hide_rate_limit_model_nudge=true",
 		`projects={`,
 	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("override probe missing %q in %s", want, joined)
 		}
+	}
+}
+
+// An account home links its sessions folder to the computer's own, so the
+// rollout of a conversation started on another account is visible through it.
+func TestNativeConversationExistsFollowsALinkedSessionsFolder(t *testing.T) {
+	p := &Plugin{}
+	id := "019fc430-1234-7abc-8def-0123456789ab"
+	shared := t.TempDir()
+	activeDir := filepath.Join(shared, "sessions", "2026", "10", "17")
+	if err := os.MkdirAll(activeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(activeDir, "rollout-2026-10-17T02-00-00-"+id+".jsonl"), []byte("{\"type\":\"session_meta\"}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	account := t.TempDir()
+	if err := os.Symlink(filepath.Join(shared, "sessions"), filepath.Join(account, "sessions")); err != nil {
+		t.Fatal(err)
+	}
+	exists, err := p.NativeConversationExists(context.Background(), ports.SessionRef{}, id, map[string]string{"CODEX_HOME": account})
+	if err != nil || !exists {
+		t.Fatalf("rollout through a linked sessions folder: exists=%v err=%v", exists, err)
+	}
+}
+
+func TestAuthStatusFindsNodeForNPMLauncherOutsidePATH(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("npm env-node launcher is Unix-specific")
+	}
+	home := t.TempDir()
+	nodeDir := filepath.Join(home, ".nvm", "versions", "node", "v22.11.0", "bin")
+	if err := os.MkdirAll(nodeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nodeDir, "node"), []byte("#!/bin/sh\nscript=$1\nshift\nexec /bin/sh \"$script\" \"$@\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	launcher := filepath.Join(home, "npm-global", "bin", "codex")
+	if err := os.MkdirAll(filepath.Dir(launcher), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(launcher, []byte("#!/usr/bin/env node\necho 'Logged in using ChatGPT'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", t.TempDir())
+
+	status, err := (&Plugin{resolvedBinary: launcher}).AuthStatus(context.Background())
+	if err != nil || status != ports.AgentAuthStatusAuthorized {
+		t.Fatalf("AuthStatus = %q, %v; want authorized", status, err)
+	}
+}
+
+func TestAuthStatusUsesCustomModelProviderKey(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a shell script as the codex binary")
+	}
+	binary := filepath.Join(t.TempDir(), "codex")
+	if err := os.WriteFile(binary, []byte("#!/bin/sh\necho 'Not logged in'\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	litellm := "model_provider = \"litellm\"\n[model_providers.litellm]\nbase_url = \"http://127.0.0.1:4000/v1\"\nenv_key = \"LITELLM_API_KEY\"\n"
+	tests := []struct {
+		name   string
+		config string
+		key    string
+		want   ports.AgentAuthStatus
+	}{
+		{name: "env key set", config: litellm, key: "sk-test", want: ports.AgentAuthStatusConfigured},
+		{name: "env key unset", config: litellm, want: ports.AgentAuthStatusUnknown},
+		{name: "selected by profile", config: "profile = \"proxy\"\n[profiles.proxy]\nmodel_provider = \"litellm\"\n[model_providers.litellm]\nenv_key = \"LITELLM_API_KEY\"\n", key: "sk-test", want: ports.AgentAuthStatusConfigured},
+		{name: "provider uses OpenAI login", config: litellm + "requires_openai_auth = true\n", key: "sk-test", want: ports.AgentAuthStatusUnauthorized},
+		{name: "OpenAI provider", config: "model = \"gpt-5\"\n", key: "sk-test", want: ports.AgentAuthStatusUnauthorized},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			home := t.TempDir()
+			if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte(tt.config), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("CODEX_HOME", home)
+			t.Setenv("LITELLM_API_KEY", tt.key)
+			status, err := (&Plugin{resolvedBinary: binary}).AuthStatus(context.Background())
+			if err != nil || status != tt.want {
+				t.Fatalf("AuthStatus = %q, %v; want %q", status, err, tt.want)
+			}
+		})
 	}
 }

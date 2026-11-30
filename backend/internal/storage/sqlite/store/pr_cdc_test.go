@@ -182,6 +182,96 @@ func TestPRReviewThreadsCDC_EmitsResolvedOnReplacePoll(t *testing.T) {
 	}
 }
 
+func TestReviewRunCDC_EmitsOnInsertAndLifecycleUpdates(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	seedProject(t, s, "mer")
+	rec, err := s.CreateSession(ctx, sampleRecord("mer"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	review := domain.Review{
+		ID:        "review-1",
+		SessionID: rec.ID,
+		ProjectID: rec.ProjectID,
+		Harness:   domain.ReviewerClaudeCode,
+		PRURL:     "https://example/pr/1",
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	if err := s.UpsertReview(ctx, review); err != nil {
+		t.Fatal(err)
+	}
+
+	insertRun := func(id, targetSHA string, trigger domain.ReviewTriggerSource) {
+		if err := s.InsertReviewRun(ctx, domain.ReviewRun{
+			ID:               id,
+			ReviewID:         review.ID,
+			SessionID:        rec.ID,
+			Harness:          review.Harness,
+			TriggerSource:    trigger,
+			PRURL:            review.PRURL,
+			TargetSHA:        targetSHA,
+			Status:           domain.ReviewRunRunning,
+			Body:             "body",
+			CreatedAt:        now,
+			AutoInjectReview: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	insertRun("run-complete", "sha-1", domain.ReviewTriggerAuto)
+	if ok, err := finishReviewRun(ctx, s, "run-complete", domain.ReviewRunCompleted, domain.VerdictApproved, "done", "gh-review-1", true); err != nil || !ok {
+		t.Fatalf("complete update ok=%v err=%v", ok, err)
+	}
+
+	insertRun("run-failed", "sha-2", domain.ReviewTriggerManual)
+	if ids, err := s.TransitionReviewRunsForOlderSHA(ctx, rec.ID, review.PRURL, "sha-new", domain.ActiveReviewRunStatuses, domain.ReviewRunSuperseded, domain.ReviewRunPatch{}); err != nil || len(ids) != 1 {
+		t.Fatalf("supersede stale runs ids=%v err=%v", ids, err)
+	}
+
+	insertRun("run-cancelled", "sha-3", domain.ReviewTriggerManual)
+	if ids, err := s.TransitionReviewRunsBySession(ctx, rec.ID, nil, domain.ActiveReviewRunStatuses, domain.ReviewRunCancelled, domain.ReviewRunPatch{CancelledBy: domain.ReviewCancelledByUser}); err != nil || len(ids) != 1 {
+		t.Fatalf("cancel runs ids=%v err=%v", ids, err)
+	}
+
+	rows, err := s.EventsAfter(ctx, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var created, updated []cdc.Event
+	for _, r := range rows {
+		switch r.Type {
+		case cdc.EventReviewRunCreated:
+			created = append(created, r)
+		case cdc.EventReviewRunUpdated:
+			updated = append(updated, r)
+		}
+	}
+	if len(created) != 3 {
+		t.Fatalf("want 3 review-run created events, got %d", len(created))
+	}
+	if len(updated) != 3 {
+		t.Fatalf("want 3 review-run updated events, got %d", len(updated))
+	}
+	var createdPayload map[string]any
+	if err := json.Unmarshal(created[0].Payload, &createdPayload); err != nil {
+		t.Fatalf("created payload JSON: %v", err)
+	}
+	if createdPayload["sessionId"] != string(rec.ID) || createdPayload["targetSha"] != "sha-1" || createdPayload["triggerSource"] != "auto" {
+		t.Fatalf("created payload = %#v", createdPayload)
+	}
+	var updatedPayload map[string]any
+	if err := json.Unmarshal(updated[0].Payload, &updatedPayload); err != nil {
+		t.Fatalf("updated payload JSON: %v", err)
+	}
+	if updatedPayload["id"] != "run-complete" || updatedPayload["status"] != "completed" || updatedPayload["githubReviewId"] != "gh-review-1" {
+		t.Fatalf("updated payload = %#v", updatedPayload)
+	}
+}
+
 // Pruning regression: Replace must still drop threads that are no longer in
 // the observed listing, otherwise stale rows accumulate. Seed two threads,
 // then re-poll with only one; the missing thread must be gone, while the
@@ -314,6 +404,90 @@ func TestClaimPR_CreatesMovesAndGuardsActiveOwner(t *testing.T) {
 	got, _, _ = s.GetPR(ctx, url)
 	if got.SessionID != second.ID {
 		t.Fatalf("takeover row owner = %s, want %s", got.SessionID, second.ID)
+	}
+}
+
+func TestClaimPRSnapshotsDisabledSessionAutoInjectCI(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	seedProject(t, s, "mer")
+	record := sampleRecord("mer")
+	record.AutoInjectCI = false
+	owner, err := s.CreateSession(ctx, record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pr := domain.PullRequest{
+		URL:       "https://github.com/acme/repo/pull/124",
+		SessionID: owner.ID,
+		Number:    124,
+		CI:        domain.CIFailing,
+		UpdatedAt: time.Now().UTC(),
+	}
+
+	if _, err := s.ClaimPR(ctx, pr, nil, nil, nil, nil, ports.ReviewWritePreserve, true); err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err := s.GetPR(ctx, pr.URL)
+	if err != nil || !ok {
+		t.Fatalf("get claimed PR: ok=%v err=%v", ok, err)
+	}
+	if got.AutoInjectCI {
+		t.Fatal("claimed PR did not snapshot the session's disabled CI injection policy")
+	}
+}
+
+// A session reviewing someone else's PR turns CI fixing off before claiming it.
+// When the PR row already exists from an earlier, finished owner whose switch
+// was on, the claim must apply the new owner's switch, not keep the old one.
+func TestClaimPRTakeoverAppliesNewOwnerAutoInjectCI(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	seedProject(t, s, "mer")
+	firstRecord := sampleRecord("mer")
+	firstRecord.AutoInjectCI = true
+	first, err := s.CreateSession(ctx, firstRecord)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reviewerRecord := sampleRecord("mer")
+	reviewerRecord.AutoInjectCI = false
+	reviewer, err := s.CreateSession(ctx, reviewerRecord)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pr := domain.PullRequest{
+		URL:       "https://github.com/acme/repo/pull/125",
+		SessionID: first.ID,
+		Number:    125,
+		CI:        domain.CIFailing,
+		UpdatedAt: time.Now().UTC(),
+	}
+	if _, err := s.ClaimPR(ctx, pr, nil, nil, nil, nil, ports.ReviewWritePreserve, true); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, _ := s.GetPR(ctx, pr.URL); !got.AutoInjectCI {
+		t.Fatal("first claim did not snapshot the enabled CI injection policy")
+	}
+	first.IsTerminated = true
+	first.UpdatedAt = time.Now().UTC().Truncate(time.Second)
+	if err := s.UpdateSession(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+
+	pr.SessionID = reviewer.ID
+	if _, err := s.ClaimPR(ctx, pr, nil, nil, nil, nil, ports.ReviewWritePreserve, false); err != nil {
+		t.Fatalf("claim from terminated owner: %v", err)
+	}
+	got, ok, err := s.GetPR(ctx, pr.URL)
+	if err != nil || !ok {
+		t.Fatalf("get claimed PR: ok=%v err=%v", ok, err)
+	}
+	if got.SessionID != reviewer.ID {
+		t.Fatalf("owner = %s, want %s", got.SessionID, reviewer.ID)
+	}
+	if got.AutoInjectCI {
+		t.Fatal("claimed PR kept the previous owner's enabled CI injection policy")
 	}
 }
 

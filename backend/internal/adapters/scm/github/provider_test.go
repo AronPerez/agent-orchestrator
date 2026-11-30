@@ -2,11 +2,15 @@ package github
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -15,7 +19,6 @@ import (
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
-	prsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/pr"
 )
 
 // ---------------------------------------------------------------------------
@@ -193,7 +196,11 @@ func basePRFixture() *prFixture {
 						"mergeable":        "MERGEABLE",
 						"mergeStateStatus": "CLEAN",
 						"reviewDecision":   "APPROVED",
-						"headRefOid":       "deadbeef",
+						"author": map[string]any{
+							"login":     "octocat",
+							"avatarUrl": "https://avatars.githubusercontent.com/u/583231?v=4",
+						},
+						"headRefOid": "deadbeef",
 						"commits": map[string]any{"nodes": []any{
 							map[string]any{"commit": map[string]any{
 								"oid": "deadbeef",
@@ -306,6 +313,8 @@ func TestRestListPullToSCMCarriesHeadRepo(t *testing.T) {
 	pull.Head.SHA = "deadbeef"
 	pull.Head.Repo.FullName = "forker/hello"
 	pull.Base.Ref = "main"
+	pull.User.Login = "octocat"
+	pull.User.AvatarURL = "https://avatars.githubusercontent.com/u/583231?v=4"
 
 	obs := restListPullToSCM(pull)
 	if obs.SourceBranch != "feat/x" {
@@ -313,6 +322,9 @@ func TestRestListPullToSCMCarriesHeadRepo(t *testing.T) {
 	}
 	if obs.HeadRepo != "forker/hello" {
 		t.Fatalf("HeadRepo = %q, want forker/hello", obs.HeadRepo)
+	}
+	if obs.Author != "octocat" || obs.AuthorAvatarURL != "https://avatars.githubusercontent.com/u/583231?v=4" {
+		t.Fatalf("author = %q avatar = %q", obs.Author, obs.AuthorAvatarURL)
 	}
 }
 
@@ -464,11 +476,11 @@ func TestObserve_CIStates(t *testing.T) {
 			wantCI: domain.CIPending,
 		},
 		{
-			name: "cancelled is failing",
+			name: "cancelled with nothing running is unknown",
 			nodes: []any{
 				map[string]any{"__typename": "CheckRun", "name": "deploy", "status": "COMPLETED", "conclusion": "CANCELLED"},
 			},
-			wantCI: domain.CIFailing,
+			wantCI: domain.CIUnknown,
 		},
 		{
 			name: "legacy statuscontext failure",
@@ -730,12 +742,13 @@ func TestObserve_BotAuthorFiltering(t *testing.T) {
 				"isResolved": false,
 				"comments": map[string]any{"nodes": []any{
 					map[string]any{
-						"id":     "C1",
-						"body":   "real human concern",
-						"path":   "foo/bar.go",
-						"line":   float64(12),
-						"url":    "https://github.com/octocat/hello/pull/42#discussion_r1",
-						"author": map[string]any{"login": "alice", "__typename": "User"},
+						"id":                "C1",
+						"body":              "real human concern",
+						"path":              "foo/bar.go",
+						"line":              float64(12),
+						"url":               "https://github.com/octocat/hello/pull/42#discussion_r1",
+						"pullRequestReview": map[string]any{"databaseId": float64(4_876_751_117)},
+						"author":            map[string]any{"login": "alice", "__typename": "User"},
 					},
 				}},
 			},
@@ -795,7 +808,7 @@ func TestObserve_BotAuthorFiltering(t *testing.T) {
 			t.Errorf("comment %q marked Resolved=true; observation set is unresolved-only", c.ID)
 		}
 	}
-	if obs.Comments[0].ThreadID != "T1" || obs.Comments[0].URL != "https://github.com/octocat/hello/pull/42#discussion_r1" {
+	if obs.Comments[0].ThreadID != "T1" || obs.Comments[0].ReviewID != "4876751117" || obs.Comments[0].URL != "https://github.com/octocat/hello/pull/42#discussion_r1" {
 		t.Fatalf("first comment lost URL/thread metadata: %#v", obs.Comments[0])
 	}
 }
@@ -842,6 +855,51 @@ func contains(ss []string, x string) bool {
 		}
 	}
 	return false
+}
+
+// TestListPRsByRepoReusesOneCacheEntryAcrossPolls catches the listing growing
+// the response cache by one full page per poll. A since parameter that changed
+// every poll gave each page a new cache key, so a long-running daemon filled the
+// cache with up to cacheMaxEntries copies of a multi-megabyte listing.
+func TestListPRsByRepoReusesOneCacheEntryAcrossPolls(t *testing.T) {
+	f := newFakeGH(t)
+	var conditional int
+	f.on(http.MethodGet, "/repos/acme/widgets/pulls", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Has("since") {
+			t.Errorf("listing sent since=%q, which GitHub ignores", r.URL.Query().Get("since"))
+		}
+		if r.Header.Get("If-None-Match") == `W/"list-v1"` {
+			conditional++
+			w.Header().Set("ETag", `W/"list-v1"`)
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("ETag", `W/"list-v1"`)
+		_, _ = w.Write([]byte(`[{"number":7,"state":"open","updated_at":"2026-11-17T10:00:00Z"}]`))
+	})
+	p := newProviderForTest(t, f)
+	repo := ports.SCMRepo{Provider: "github", Owner: "acme", Name: "widgets"}
+
+	cursor := time.Date(2026, 11, 17, 10, 0, 0, 0, time.UTC)
+	for poll := range 3 {
+		pulls, err := p.ListPRsByRepo(ctx(), repo, cursor.Add(time.Duration(poll)*time.Minute))
+		if err != nil {
+			t.Fatalf("poll %d: %v", poll, err)
+		}
+		if len(pulls) != 1 || pulls[0].Number != 7 {
+			t.Fatalf("poll %d pulls = %+v, want PR 7", poll, pulls)
+		}
+	}
+	if conditional != 2 {
+		t.Fatalf("conditional requests = %d, want 2 revalidations of one cached page", conditional)
+	}
+	p.client.mu.Lock()
+	entries := len(p.client.bodyOut)
+	p.client.mu.Unlock()
+	if entries != 1 {
+		t.Fatalf("cached bodies = %d, want 1 for one page polled three times", entries)
+	}
 }
 
 func TestObserve_ETag304Cached(t *testing.T) {
@@ -1023,132 +1081,6 @@ func TestObserve_TokenInjectedAsBearer(t *testing.T) {
 		if got := r.Header.Get("Authorization"); got != "Bearer tkn-test" {
 			t.Fatalf("Authorization header on %s %s = %q, want Bearer tkn-test", r.Method, r.Path, got)
 		}
-	}
-}
-
-func TestMergePR_UsesGitHubRESTMergeEndpoint(t *testing.T) {
-	f := newFakeGH(t)
-	f.on(http.MethodPut, "/repos/octocat/hello/pulls/42/merge", func(w http.ResponseWriter, r *http.Request) {
-		if got := r.Header.Get("Authorization"); got != "Bearer tkn-test" {
-			t.Fatalf("Authorization = %q, want Bearer token", got)
-		}
-		var body struct {
-			MergeMethod string `json:"merge_method"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			t.Fatalf("decode body: %v", err)
-		}
-		if body.MergeMethod != "squash" {
-			t.Fatalf("merge_method = %q, want squash", body.MergeMethod)
-		}
-		w.WriteHeader(http.StatusOK)
-	})
-	p := newProviderForTest(t, f)
-
-	if err := p.MergePR(ctx(), "octocat", "hello", 42, "squash"); err != nil {
-		t.Fatalf("MergePR: %v", err)
-	}
-	if got := f.callsTo(http.MethodPut, "/repos/octocat/hello/pulls/42/merge"); got != 1 {
-		t.Fatalf("merge endpoint calls = %d, want 1", got)
-	}
-}
-
-func TestMergePR_AlreadyMergedConflictMapsToNotMergeableWithoutRetry(t *testing.T) {
-	f := newFakeGH(t)
-	f.on(http.MethodPut, "/repos/octocat/hello/pulls/42/merge", func(w http.ResponseWriter, r *http.Request) {
-		envelope := map[string]string{"message": "Pull Request is not mergeable"}
-		w.WriteHeader(http.StatusConflict)
-		_ = json.NewEncoder(w).Encode(envelope)
-	})
-	p := newProviderForTest(t, f)
-
-	err := p.MergePR(ctx(), "octocat", "hello", 42, "squash")
-	if !errors.Is(err, prsvc.ErrPRNotMergeable) {
-		t.Fatalf("err = %v, want ErrPRNotMergeable", err)
-	}
-	if got := f.callsTo(http.MethodPut, "/repos/octocat/hello/pulls/42/merge"); got != 1 {
-		t.Fatalf("merge endpoint calls = %d, want 1", got)
-	}
-}
-
-func TestMergePR_StatusErrorsMapToPRSentinels(t *testing.T) {
-	tests := []struct {
-		name   string
-		status int
-		want   error
-	}{
-		{name: "not found", status: http.StatusNotFound, want: prsvc.ErrPRNotFound},
-		{name: "method not allowed", status: http.StatusMethodNotAllowed, want: prsvc.ErrPRNotMergeable},
-		{name: "preconditions", status: http.StatusUnprocessableEntity, want: prsvc.ErrPRPreconditions},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			f := newFakeGH(t)
-			f.on(http.MethodPut, "/repos/octocat/hello/pulls/42/merge", func(w http.ResponseWriter, r *http.Request) {
-				w.WriteHeader(tt.status)
-				_, _ = w.Write([]byte(`{"message":"nope"}`))
-			})
-			p := newProviderForTest(t, f)
-
-			err := p.MergePR(ctx(), "octocat", "hello", 42, "squash")
-			if !errors.Is(err, tt.want) {
-				t.Fatalf("err = %v, want %v", err, tt.want)
-			}
-		})
-	}
-}
-
-func TestClosePR_UsesGitHubRESTPatchEndpoint(t *testing.T) {
-	f := newFakeGH(t)
-	f.on(http.MethodPatch, "/repos/octocat/hello/pulls/42", func(w http.ResponseWriter, r *http.Request) {
-		if got := r.Header.Get("Authorization"); got != "Bearer tkn-test" {
-			t.Fatalf("Authorization = %q, want Bearer token", got)
-		}
-		var body struct {
-			State string `json:"state"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			t.Fatalf("decode body: %v", err)
-		}
-		if body.State != "closed" {
-			t.Fatalf("state = %q, want closed", body.State)
-		}
-		w.WriteHeader(http.StatusOK)
-	})
-	p := newProviderForTest(t, f)
-
-	if err := p.ClosePR(ctx(), "octocat", "hello", 42); err != nil {
-		t.Fatalf("ClosePR: %v", err)
-	}
-	if got := f.callsTo(http.MethodPatch, "/repos/octocat/hello/pulls/42"); got != 1 {
-		t.Fatalf("close endpoint calls = %d, want 1", got)
-	}
-}
-
-func TestClosePR_StatusErrorsMapToPRSentinels(t *testing.T) {
-	tests := []struct {
-		name   string
-		status int
-		want   error
-	}{
-		{name: "not found", status: http.StatusNotFound, want: prsvc.ErrPRNotFound},
-		{name: "conflict", status: http.StatusConflict, want: prsvc.ErrPRNotMergeable},
-		{name: "preconditions", status: http.StatusUnprocessableEntity, want: prsvc.ErrPRPreconditions},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			f := newFakeGH(t)
-			f.on(http.MethodPatch, "/repos/octocat/hello/pulls/42", func(w http.ResponseWriter, r *http.Request) {
-				w.WriteHeader(tt.status)
-				_, _ = w.Write([]byte(`{"message":"nope"}`))
-			})
-			p := newProviderForTest(t, f)
-
-			err := p.ClosePR(ctx(), "octocat", "hello", 42)
-			if !errors.Is(err, tt.want) {
-				t.Fatalf("err = %v, want %v", err, tt.want)
-			}
-		})
 	}
 }
 
@@ -1385,6 +1317,466 @@ func TestSCMObservationUsesRollupStateWhenContextsPaginated(t *testing.T) {
 	}
 }
 
+// A PR whose head is a fork's branch or the repository's default branch is
+// flagged, so the stack-parent lookup never treats it as a stack base.
+func TestSCMObservationFlagsHeadsThatCannotBeStackParents(t *testing.T) {
+	defaultBranch := func(name string) map[string]any {
+		return map[string]any{"defaultBranchRef": map[string]any{"name": name}}
+	}
+	cases := []struct {
+		name               string
+		head               string
+		crossRepository    bool
+		headRepository     any
+		wantFork, wantMain bool
+	}{
+		{name: "feature branch", head: "feat/base", headRepository: defaultBranch("main")},
+		{name: "sync from main", head: "main", headRepository: defaultBranch("main"), wantMain: true},
+		{name: "fork branch", head: "develop", crossRepository: true, headRepository: defaultBranch("develop"), wantFork: true},
+		{name: "deleted fork", head: "patch-1", crossRepository: true, headRepository: nil, wantFork: true},
+		{name: "empty repository", head: "main", headRepository: map[string]any{"defaultBranchRef": nil}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var pr map[string]any
+			basePRFixture().prData(func(m map[string]any) {
+				pr = m
+				m["headRefName"] = tc.head
+				m["isCrossRepository"] = tc.crossRepository
+				m["headRepository"] = tc.headRepository
+			})
+			obs := scmObservationFromGraphQL(ports.SCMPRRef{Repo: ports.SCMRepo{Provider: "github", Host: "github.com", Owner: "octocat", Name: "hello", Repo: "octocat/hello"}, Number: 42}, pr)
+			if obs.PR.HeadFromFork != tc.wantFork || obs.PR.HeadIsDefaultBranch != tc.wantMain {
+				t.Fatalf("fork=%v default=%v, want fork=%v default=%v", obs.PR.HeadFromFork, obs.PR.HeadIsDefaultBranch, tc.wantFork, tc.wantMain)
+			}
+		})
+	}
+	if !strings.Contains(scmPRFields(), "isCrossRepository headRepository{ defaultBranchRef{ name } }") {
+		t.Fatal("PR query does not read the head repository facts")
+	}
+}
+
+func actionsCheckRun(workflow, name, conclusion string, id float64) map[string]any {
+	n := map[string]any{"__typename": "CheckRun", "name": name, "status": "COMPLETED", "conclusion": conclusion, "databaseId": id}
+	if workflow != "" {
+		n["checkSuite"] = map[string]any{"workflowRun": map[string]any{"event": "pull_request", "workflow": map[string]any{"name": workflow}}}
+	}
+	return n
+}
+
+// PR #7774: the same commit ran each workflow three times; the first run was
+// cancelled, and GitHub's rollup state stays FAILURE although every check's
+// newest run passed.
+func TestCISummaryIgnoresSupersededCheckRuns(t *testing.T) {
+	superseded := []any{
+		actionsCheckRun("Go", "lint", "CANCELLED", 1),
+		actionsCheckRun("Go", "build-test", "FAILURE", 2),
+		actionsCheckRun("CLI E2E", "native (ubuntu-latest)", "CANCELLED", 3),
+		actionsCheckRun("Go", "lint", "SUCCESS", 10),
+		actionsCheckRun("Go", "build-test", "SUCCESS", 11),
+		actionsCheckRun("CLI E2E", "native (ubuntu-latest)", "SUCCESS", 12),
+	}
+	cases := []struct {
+		name       string
+		nodes      []any
+		wantCI     domain.CIState
+		wantChecks int
+		wantFailed []string
+	}{
+		{name: "only superseded runs failed", nodes: superseded, wantCI: domain.CIPassing, wantChecks: 3},
+		{
+			name:       "same job name in another workflow still fails",
+			nodes:      append(slices.Clone(superseded), actionsCheckRun("Frontend", "lint", "FAILURE", 4)),
+			wantCI:     domain.CIFailing,
+			wantChecks: 4,
+			wantFailed: []string{"lint"},
+		},
+		{
+			name: "runs without a workflow are never merged",
+			nodes: []any{
+				actionsCheckRun("", "external", "FAILURE", 1),
+				actionsCheckRun("", "external", "SUCCESS", 2),
+			},
+			wantCI:     domain.CIFailing,
+			wantChecks: 2,
+			wantFailed: []string{"external"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var pr map[string]any
+			basePRFixture().prData(func(m map[string]any) {
+				pr = m
+				commit := m["commits"].(map[string]any)["nodes"].([]any)[0].(map[string]any)["commit"].(map[string]any)
+				roll := commit["statusCheckRollup"].(map[string]any)
+				roll["state"] = "FAILURE"
+				roll["contexts"] = map[string]any{"nodes": tc.nodes, "pageInfo": map[string]any{"hasNextPage": false}}
+			})
+			if got := ciSummaryFromGraphQL(pr); got != tc.wantCI {
+				t.Fatalf("ciSummaryFromGraphQL = %q, want %q", got, tc.wantCI)
+			}
+			obs := scmObservationFromGraphQL(ports.SCMPRRef{Repo: ports.SCMRepo{Provider: "github", Host: "github.com", Owner: "octocat", Name: "hello", Repo: "octocat/hello"}, Number: 42}, pr)
+			if obs.CI.Summary != string(tc.wantCI) {
+				t.Fatalf("observer CI summary = %q, want %q", obs.CI.Summary, tc.wantCI)
+			}
+			if len(obs.CI.Checks) != tc.wantChecks {
+				t.Fatalf("checks = %#v, want %d", obs.CI.Checks, tc.wantChecks)
+			}
+			var failed []string
+			for _, ch := range obs.CI.FailedChecks {
+				failed = append(failed, ch.Name)
+			}
+			if !slices.Equal(failed, tc.wantFailed) {
+				t.Fatalf("failed checks = %v, want %v", failed, tc.wantFailed)
+			}
+			if tc.wantCI == domain.CIPassing && obs.CI.FailedFingerprint != "" {
+				t.Fatalf("failed fingerprint = %q, want empty so no CI-failure nudge fires", obs.CI.FailedFingerprint)
+			}
+		})
+	}
+}
+
+// GitHub's rollup state stays FAILURE for cancelled checks, so every case here
+// starts from that rollup. PR #7964: runs cancelled by a PR body edit showed
+// "CI failing" while their replacements ran.
+func TestCISummaryCancelledChecksAreNotFailures(t *testing.T) {
+	inProgress := func(workflow, name string, id float64) map[string]any {
+		n := actionsCheckRun(workflow, name, "", id)
+		n["status"] = "IN_PROGRESS"
+		return n
+	}
+	cases := []struct {
+		name       string
+		nodes      []any
+		wantCI     domain.CIState
+		wantFailed []string
+	}{
+		{
+			name:   "replacement of the same check still running",
+			nodes:  []any{actionsCheckRun("Go", "lint", "CANCELLED", 1), inProgress("Go", "lint", 2)},
+			wantCI: domain.CIPending,
+		},
+		{
+			name:   "another check still running",
+			nodes:  []any{actionsCheckRun("Go", "lint", "CANCELLED", 1), inProgress("Frontend", "build", 2)},
+			wantCI: domain.CIPending,
+		},
+		{
+			name:   "cancelled by hand with no replacement settles as unknown",
+			nodes:  []any{actionsCheckRun("Go", "lint", "CANCELLED", 1)},
+			wantCI: domain.CIUnknown,
+		},
+		{
+			name:   "cancelled beside passing checks is not passing",
+			nodes:  []any{actionsCheckRun("Go", "lint", "CANCELLED", 1), actionsCheckRun("Go", "build", "SUCCESS", 2)},
+			wantCI: domain.CIUnknown,
+		},
+		{
+			name:       "a real failure still wins and lists only itself",
+			nodes:      []any{actionsCheckRun("Go", "lint", "CANCELLED", 1), actionsCheckRun("Go", "build", "FAILURE", 2)},
+			wantCI:     domain.CIFailing,
+			wantFailed: []string{"build"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var pr map[string]any
+			basePRFixture().prData(func(m map[string]any) {
+				pr = m
+				commit := m["commits"].(map[string]any)["nodes"].([]any)[0].(map[string]any)["commit"].(map[string]any)
+				roll := commit["statusCheckRollup"].(map[string]any)
+				roll["state"] = "FAILURE"
+				roll["contexts"] = map[string]any{"nodes": tc.nodes, "pageInfo": map[string]any{"hasNextPage": false}}
+			})
+			if got := ciSummaryFromGraphQL(pr); got != tc.wantCI {
+				t.Fatalf("ciSummaryFromGraphQL = %q, want %q", got, tc.wantCI)
+			}
+			obs := scmObservationFromGraphQL(ports.SCMPRRef{Repo: ports.SCMRepo{Provider: "github", Host: "github.com", Owner: "octocat", Name: "hello", Repo: "octocat/hello"}, Number: 42}, pr)
+			if obs.CI.Summary != string(tc.wantCI) {
+				t.Fatalf("observer CI summary = %q, want %q", obs.CI.Summary, tc.wantCI)
+			}
+			var failed []string
+			for _, ch := range obs.CI.FailedChecks {
+				failed = append(failed, ch.Name)
+			}
+			if !slices.Equal(failed, tc.wantFailed) {
+				t.Fatalf("failed checks = %v, want %v", failed, tc.wantFailed)
+			}
+			if tc.wantCI != domain.CIFailing && obs.CI.FailedFingerprint != "" {
+				t.Fatalf("failed fingerprint = %q, want empty", obs.CI.FailedFingerprint)
+			}
+		})
+	}
+}
+
+// suiteCheckRun is actionsCheckRun with the conclusion of the check suite
+// (workflow run) the job belongs to; "" leaves it null, as GitHub reports it
+// while the run is still going.
+func suiteCheckRun(workflow, name, conclusion, suiteConclusion string, id float64) map[string]any {
+	n := actionsCheckRun(workflow, name, conclusion, id)
+	suite := n["checkSuite"].(map[string]any)
+	if suiteConclusion != "" {
+		suite["conclusion"] = suiteConclusion
+	} else {
+		suite["conclusion"] = nil
+	}
+	return n
+}
+
+// Issue #7823: a gate job such as build-test fails when the jobs it needs were
+// cancelled. Repro on PR #7822: run 42027469065 was cancelled by a PR edit,
+// its build-test ended FAILURE inside a check suite that concluded CANCELLED,
+// and AO told the worker "CI is failing ... build-test (failed)" while the
+// replacement run was still queued.
+func TestCISummaryGateFailureInCancelledSuiteIsNotAFailure(t *testing.T) {
+	running := func(workflow, name string, id float64) map[string]any {
+		n := suiteCheckRun(workflow, name, "", "", id)
+		n["status"] = "IN_PROGRESS"
+		return n
+	}
+	cancelledRun := []any{
+		suiteCheckRun("Go", "lint", "CANCELLED", "CANCELLED", 1),
+		suiteCheckRun("Go", "backend-core (0)", "CANCELLED", "CANCELLED", 2),
+		suiteCheckRun("Go", "windows-workspace", "SKIPPED", "CANCELLED", 3),
+		suiteCheckRun("Go", "build-test", "FAILURE", "CANCELLED", 4),
+	}
+	cancelledRun[3].(map[string]any)["cancelledGateFailure"] = true
+	cases := []struct {
+		name       string
+		nodes      []any
+		wantStatus domain.PRCheckStatus // of the build-test check
+		wantCI     domain.CIState
+		wantFailed []string
+	}{
+		{
+			name:       "replacement run still going",
+			nodes:      append(slices.Clone(cancelledRun), running("Go", "lint", 10), running("Go", "backend-core (0)", 11)),
+			wantStatus: domain.PRCheckCancelled,
+			wantCI:     domain.CIPending,
+		},
+		{
+			name:       "cancelled run with no replacement settles as unknown",
+			nodes:      cancelledRun,
+			wantStatus: domain.PRCheckCancelled,
+			wantCI:     domain.CIUnknown,
+		},
+		{
+			name: "real failures before cancellation stay failed",
+			nodes: []any{
+				suiteCheckRun("CI", "go / lint", "FAILURE", "CANCELLED", 131433772348),
+				suiteCheckRun("CI", "go / storage-race", "FAILURE", "CANCELLED", 131433772189),
+				suiteCheckRun("CI", "go / backend-core (1)", "CANCELLED", "CANCELLED", 131433772537),
+				suiteCheckRun("CI", "ci-ok", "FAILURE", "CANCELLED", 131435963322),
+			},
+			wantCI:     domain.CIFailing,
+			wantFailed: []string{"go / lint", "go / storage-race", "ci-ok"},
+		},
+		{
+			name: "gate failure in a run that failed is still a failure",
+			nodes: []any{
+				suiteCheckRun("Go", "lint", "FAILURE", "FAILURE", 1),
+				suiteCheckRun("Go", "build-test", "FAILURE", "FAILURE", 2),
+			},
+			wantStatus: domain.PRCheckFailed,
+			wantCI:     domain.CIFailing,
+			wantFailed: []string{"lint", "build-test"},
+		},
+		{
+			name: "failure while its run is still going is a failure",
+			nodes: []any{
+				suiteCheckRun("Go", "build-test", "FAILURE", "", 1),
+				running("Go", "lint", 2),
+			},
+			wantStatus: domain.PRCheckFailed,
+			wantCI:     domain.CIFailing,
+			wantFailed: []string{"build-test"},
+		},
+		{
+			name:       "failure without a readable check suite is a failure",
+			nodes:      []any{actionsCheckRun("", "build-test", "FAILURE", 1)},
+			wantStatus: domain.PRCheckFailed,
+			wantCI:     domain.CIFailing,
+			wantFailed: []string{"build-test"},
+		},
+		{
+			name: "timed out job in a cancelled run is still a failure",
+			nodes: []any{
+				suiteCheckRun("Go", "lint", "CANCELLED", "CANCELLED", 1),
+				suiteCheckRun("Go", "build-test", "TIMED_OUT", "CANCELLED", 2),
+			},
+			wantStatus: domain.PRCheckFailed,
+			wantCI:     domain.CIFailing,
+			wantFailed: []string{"build-test"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, raw := range tc.nodes {
+				n := raw.(map[string]any)
+				if n["name"] != "build-test" {
+					continue
+				}
+				if got := checkStatusFromGraphQL(n); got != tc.wantStatus {
+					t.Fatalf("checkStatusFromGraphQL(build-test) = %q, want %q", got, tc.wantStatus)
+				}
+			}
+			var pr map[string]any
+			basePRFixture().prData(func(m map[string]any) {
+				pr = m
+				commit := m["commits"].(map[string]any)["nodes"].([]any)[0].(map[string]any)["commit"].(map[string]any)
+				roll := commit["statusCheckRollup"].(map[string]any)
+				roll["state"] = "FAILURE"
+				roll["contexts"] = map[string]any{"nodes": tc.nodes, "pageInfo": map[string]any{"hasNextPage": false}}
+			})
+			if got := ciSummaryFromGraphQL(pr); got != tc.wantCI {
+				t.Fatalf("ciSummaryFromGraphQL = %q, want %q", got, tc.wantCI)
+			}
+			obs := scmObservationFromGraphQL(ports.SCMPRRef{Repo: ports.SCMRepo{Provider: "github", Host: "github.com", Owner: "octocat", Name: "hello", Repo: "octocat/hello"}, Number: 42}, pr)
+			if obs.CI.Summary != string(tc.wantCI) {
+				t.Fatalf("observer CI summary = %q, want %q", obs.CI.Summary, tc.wantCI)
+			}
+			var failed []string
+			for _, ch := range obs.CI.FailedChecks {
+				failed = append(failed, ch.Name)
+			}
+			if !slices.Equal(failed, tc.wantFailed) {
+				t.Fatalf("failed checks = %v, want %v", failed, tc.wantFailed)
+			}
+			if tc.wantCI != domain.CIFailing && obs.CI.FailedFingerprint != "" {
+				t.Fatalf("failed fingerprint = %q, want empty so no CI-failure nudge fires", obs.CI.FailedFingerprint)
+			}
+			if tc.wantCI == domain.CIFailing && obs.CI.FailedFingerprint == "" {
+				t.Fatal("failed fingerprint is empty for a real failure")
+			}
+		})
+	}
+}
+
+func TestCancelledGateFailureRequiresEvidence(t *testing.T) {
+	const gateLog = "2026Z ##[group]Run gate\n2026Z \x1b[36;1mtest 'cancelled' = success\x1b[0m\n2026Z shell: /usr/bin/bash -e {0}\n"
+	const jqLog = "2026Z ##[group]Run gate\n2026Z jq 'map_values(.result)' <<< \"$NEEDS\"\n2026Z jq -e 'all(.[]; .result == \"success\" or .result == \"skipped\")' <<< \"$NEEDS\"\n2026Z shell: /usr/bin/bash -e {0}\n2026Z env: {\"result\": \"cancelled\"}\n2026Z false\n"
+	cases := []struct {
+		name, log           string
+		failureSuite        string
+		paginated, noAccess bool
+		want                domain.PRCheckStatus
+	}{
+		{name: "backend gate", log: gateLog, want: domain.PRCheckCancelled},
+		{name: "lane gate", log: jqLog, want: domain.PRCheckCancelled},
+		{name: "real failure in same run", log: gateLog, failureSuite: "run", want: domain.PRCheckFailed},
+		{name: "failure in different run", log: gateLog, failureSuite: "other", want: domain.PRCheckCancelled},
+		{name: "ordinary job", log: strings.ReplaceAll(gateLog, "test 'cancelled' = success", "go test ./..."), want: domain.PRCheckFailed},
+		{name: "additional work", log: strings.ReplaceAll(gateLog, "shell:", "go test ./...\n2026Z shell:"), want: domain.PRCheckFailed},
+		{name: "another step", log: gateLog + gateLog, want: domain.PRCheckFailed},
+		{name: "failed dependency", log: jqLog + "2026Z {\"result\": \"failure\"}\n", want: domain.PRCheckFailed},
+		{name: "incomplete checks", log: gateLog, paginated: true, want: domain.PRCheckFailed},
+		{name: "unreadable log", log: gateLog, noAccess: true, want: domain.PRCheckFailed},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gate := suiteCheckRun("CI", "any job name", "FAILURE", "CANCELLED", 2)
+			cancelled := suiteCheckRun("CI", "dependency", "CANCELLED", "CANCELLED", 1)
+			for _, n := range []map[string]any{gate, cancelled} {
+				n["checkSuite"].(map[string]any)["id"] = "run"
+			}
+			checks := []any{cancelled, gate}
+			if tc.failureSuite != "" {
+				failure := suiteCheckRun("CI", "lint", "FAILURE", "CANCELLED", 3)
+				failure["checkSuite"].(map[string]any)["id"] = tc.failureSuite
+				checks = append(checks, failure)
+			}
+			var pr map[string]any
+			basePRFixture().prData(func(m map[string]any) {
+				pr = m
+				commit := m["commits"].(map[string]any)["nodes"].([]any)[0].(map[string]any)["commit"].(map[string]any)
+				commit["statusCheckRollup"].(map[string]any)["contexts"] = map[string]any{"nodes": checks, "pageInfo": map[string]any{"hasNextPage": tc.paginated}}
+			})
+			fake := newFakeGH(t)
+			fake.on(http.MethodGet, "/repos/octocat/hello/actions/jobs/2/logs", func(w http.ResponseWriter, _ *http.Request) {
+				if tc.noAccess {
+					w.WriteHeader(http.StatusForbidden)
+				}
+				_, _ = io.WriteString(w, tc.log)
+			})
+			p := newProviderForTest(t, fake)
+			p.markCancelledGateFailures(ctx(), "octocat", "hello", pr)
+			if got := checkStatusFromGraphQL(gate); got != tc.want {
+				t.Fatalf("gate status = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// A token without Actions read access gets FORBIDDEN on each
+// checkSuite.workflowRun; the PR must still be observed.
+func TestFetchPullRequestsToleratesWorkflowRunAccessErrors(t *testing.T) {
+	fake := newFakeGH(t)
+	var pr map[string]any
+	basePRFixture().prData(func(m map[string]any) { pr = m })
+	fake.on(http.MethodPost, "/graphql", func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if !strings.Contains(string(body), "checkSuite{ conclusion id workflowRun{ event workflow{ name } } }") {
+			t.Fatalf("batch query should request each check run's suite conclusion and workflow, body=%s", body)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": map[string]any{"pr0": map[string]any{"pullRequest": pr}},
+			"errors": []any{map[string]any{
+				"type":    "FORBIDDEN",
+				"message": "Resource not accessible by integration",
+				"path":    []any{"pr0", "pullRequest", "commits", "nodes", 0, "commit", "statusCheckRollup", "contexts", "nodes", 0, "checkSuite", "workflowRun"},
+			}},
+		})
+	})
+	p := newProviderForTest(t, fake)
+	obs, err := p.FetchPullRequests(ctx(), []ports.SCMPRRef{{Repo: ports.SCMRepo{Provider: "github", Host: "github.com", Owner: "octocat", Name: "hello", Repo: "octocat/hello"}, Number: 42}})
+	if err != nil {
+		t.Fatalf("FetchPullRequests: %v", err)
+	}
+	if len(obs) != 1 || !obs[0].Fetched || obs[0].CI.Summary != string(domain.CIPassing) {
+		t.Fatalf("observation = %#v", obs)
+	}
+}
+
+func TestSCMBatchQueryRequestsStablePullRequestID(t *testing.T) {
+	query, _ := buildSCMBatchQuery([]ports.SCMPRRef{{
+		Repo:   ports.SCMRepo{Provider: "github", Host: "github.com", Owner: "octocat", Name: "hello"},
+		Number: 42,
+	}})
+	if !strings.Contains(query, "number id url") {
+		t.Fatalf("batch query does not request the stable pull request id:\n%s", query)
+	}
+}
+
+func TestSCMObservationCarriesStableIDAndRequestedURLAlias(t *testing.T) {
+	fx := basePRFixture()
+	var pr map[string]any
+	fx.prData(func(m map[string]any) {
+		pr = m
+		m["id"] = "PR_kwDOStable"
+		m["url"] = "https://github.com/new-owner/hello/pull/42"
+	})
+	ref := ports.SCMPRRef{
+		Repo:   ports.SCMRepo{Provider: "github", Host: "github.com", Owner: "old-owner", Name: "hello", Repo: "old-owner/hello"},
+		Number: 42,
+		URL:    "https://github.com/old-owner/hello/pull/42",
+	}
+
+	obs := scmObservationFromGraphQL(ref, pr)
+	if obs.PR.ProviderID != "PR_kwDOStable" {
+		t.Fatalf("ProviderID = %q, want PR_kwDOStable", obs.PR.ProviderID)
+	}
+	if obs.PR.URLAlias != ref.URL {
+		t.Fatalf("URLAlias = %q, want %s", obs.PR.URLAlias, ref.URL)
+	}
+	if obs.Repo != "new-owner/hello" {
+		t.Fatalf("Repo = %q, want canonical new-owner/hello", obs.Repo)
+	}
+	if obs.PR.Author != "octocat" || obs.PR.AuthorAvatarURL != "https://avatars.githubusercontent.com/u/583231?v=4" {
+		t.Fatalf("author = %q avatar = %q", obs.PR.Author, obs.PR.AuthorAvatarURL)
+	}
+}
+
 func TestSCMMergeabilityBlocksReviewRequiredAndDraft(t *testing.T) {
 	cases := []struct {
 		name        string
@@ -1405,6 +1797,41 @@ func TestSCMMergeabilityBlocksReviewRequiredAndDraft(t *testing.T) {
 				t.Fatalf("blockers = %v, want %q", got.Blockers, tc.wantBlocker)
 			}
 		})
+	}
+}
+
+func TestFetchPullRequestsMarksMissingPRNotFound(t *testing.T) {
+	fake := newFakeGH(t)
+	fx := basePRFixture()
+	var pr map[string]any
+	fx.prData(func(m map[string]any) { pr = m })
+	fake.on(http.MethodPost, "/graphql", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": map[string]any{
+				"pr0": map[string]any{"pullRequest": nil},
+				"pr1": map[string]any{"pullRequest": pr},
+			},
+		})
+	})
+	p := newProviderForTest(t, fake)
+	repo := ports.SCMRepo{Provider: "github", Host: "github.com", Owner: "octocat", Name: "hello", Repo: "octocat/hello"}
+
+	obs, err := p.FetchPullRequests(ctx(), []ports.SCMPRRef{
+		{Repo: repo, Number: 404},
+		{Repo: repo, Number: 42},
+	})
+	if err != nil {
+		t.Fatalf("FetchPullRequests: %v", err)
+	}
+	if len(obs) != 2 {
+		t.Fatalf("observations = %d, want 2", len(obs))
+	}
+	if obs[0].Fetched || !errors.Is(obs[0].Error, ports.ErrSCMNotFound) {
+		t.Fatalf("missing observation = %+v, want Fetched=false ErrSCMNotFound", obs[0])
+	}
+	if !obs[1].Fetched || obs[1].PR.Number != 42 {
+		t.Fatalf("second observation = %+v, want fetched PR 42", obs[1])
 	}
 }
 
@@ -1538,30 +1965,45 @@ func TestFetchReviewThreadsUsesLatestWindowWithoutFallbackWhenOldestResolved(t *
 		if !strings.Contains(string(body), "reviewThreads(last:50, before:null)") {
 			t.Fatalf("review query should fetch latest 50, body=%s", body)
 		}
-		if !strings.Contains(string(body), "reviews(last:20, states:[APPROVED,CHANGES_REQUESTED])") {
-			t.Fatalf("review query should fetch decisive review summaries, body=%s", body)
+		if !strings.Contains(string(body), "reviews(last:20, states:[APPROVED,CHANGES_REQUESTED,COMMENTED])") {
+			t.Fatalf("review query should fetch decisive and commented review summaries, body=%s", body)
 		}
-		if !strings.Contains(string(body), "submittedAt body author") {
-			t.Fatalf("review query should request the review body, body=%s", body)
+		if !strings.Contains(string(body), "submittedAt body commit") {
+			t.Fatalf("review query should request the review body and commit, body=%s", body)
 		}
 		if !strings.Contains(string(body), "comments(first:5)") {
 			t.Fatalf("review query should cap comments per thread, body=%s", body)
+		}
+		if !strings.Contains(string(body), "pullRequestReview{ databaseId }") {
+			t.Fatalf("review query should request each comment's parent review id, body=%s", body)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"data": map[string]any{"repo": map[string]any{"pullRequest": map[string]any{
 				"reviewDecision": "CHANGES_REQUESTED",
-				"reviewSummaries": map[string]any{"nodes": []any{map[string]any{
-					"id":          "review-1",
-					"state":       "CHANGES_REQUESTED",
-					"url":         "https://github.com/o/r/pull/1#pullrequestreview-1",
-					"submittedAt": "2026-06-15T00:00:00Z",
-					"body":        "please address the failing test",
-					"author":      map[string]any{"login": "alice", "__typename": "User"},
-				}}},
+				"reviewSummaries": map[string]any{"nodes": []any{
+					map[string]any{
+						"id":          "review-1",
+						"state":       "CHANGES_REQUESTED",
+						"url":         "https://github.com/o/r/pull/1#pullrequestreview-1",
+						"submittedAt": "2026-06-15T00:00:00Z",
+						"body":        "please address the failing test",
+						"commit":      map[string]any{"oid": "head-sha-1"},
+						"author":      map[string]any{"login": "alice", "__typename": "User"},
+					},
+					map[string]any{
+						"id":          "review-2",
+						"state":       "COMMENTED",
+						"url":         "https://github.com/o/r/pull/1#pullrequestreview-2",
+						"submittedAt": "2026-06-16T00:00:00Z",
+						"body":        "non-blocking cleanup suggestion",
+						"commit":      map[string]any{"oid": "head-sha-1"},
+						"author":      map[string]any{"login": "bob", "__typename": "User"},
+					},
+				}},
 				"reviewThreads": map[string]any{
 					"nodes": []any{map[string]any{"id": "latest-resolved", "path": "main.go", "line": 1, "isResolved": true, "comments": map[string]any{"nodes": []any{map[string]any{
-						"id": "comment-1", "body": "fix", "url": "https://github.com/o/r/pull/1#discussion_r1", "author": map[string]any{"login": "alice", "__typename": "User"},
+						"id": "comment-1", "body": "fix", "url": "https://github.com/o/r/pull/1#discussion_r1", "pullRequestReview": map[string]any{"databaseId": float64(4_876_751_117)}, "author": map[string]any{"login": "alice", "__typename": "User"},
 					}}}}},
 					"pageInfo": map[string]any{"hasPreviousPage": true, "startCursor": "latest-start"},
 				},
@@ -1582,10 +2024,13 @@ func TestFetchReviewThreadsUsesLatestWindowWithoutFallbackWhenOldestResolved(t *
 	if len(review.Threads) != 1 || review.Threads[0].ID != "latest-resolved" {
 		t.Fatalf("threads = %#v", review.Threads)
 	}
-	if len(review.Reviews) != 1 || review.Reviews[0].Author != "alice" || review.Reviews[0].URL != "https://github.com/o/r/pull/1#pullrequestreview-1" || review.Reviews[0].Body != "please address the failing test" {
+	if len(review.Reviews) != 2 || review.Reviews[0].Author != "alice" || review.Reviews[0].URL != "https://github.com/o/r/pull/1#pullrequestreview-1" || review.Reviews[0].Body != "please address the failing test" || review.Reviews[0].TargetSHA != "head-sha-1" {
 		t.Fatalf("reviews = %#v", review.Reviews)
 	}
-	if len(review.Threads[0].Comments) != 1 || review.Threads[0].Comments[0].URL != "https://github.com/o/r/pull/1#discussion_r1" {
+	if review.Reviews[1].Author != "bob" || review.Reviews[1].State != string(domain.ReviewNone) || review.Reviews[1].Body != "non-blocking cleanup suggestion" {
+		t.Fatalf("commented review = %#v", review.Reviews[1])
+	}
+	if len(review.Threads[0].Comments) != 1 || review.Threads[0].Comments[0].ReviewID != "4876751117" || review.Threads[0].Comments[0].URL != "https://github.com/o/r/pull/1#discussion_r1" {
 		t.Fatalf("thread comments = %#v", review.Threads[0].Comments)
 	}
 }
@@ -1637,5 +2082,352 @@ func TestFetchReviewThreadsFetchesOneOlderPageWhenOldestUnresolved(t *testing.T)
 	}
 	if len(review.Threads) != 2 || review.Threads[0].ID != "older" || review.Threads[1].ID != "latest-unresolved" {
 		t.Fatalf("threads order = %#v", review.Threads)
+	}
+}
+
+// installCheckRunsFake serves the per-commit check-runs endpoint exactly the way
+// GitHub does for ETag purposes: 304 when the representation GitHub would return
+// for the caller's per_page is unchanged, otherwise 200 with a fresh ETag. The
+// authoritative full run list is held behind mu so a test can pivot one run's
+// status between calls. This models the real GitHub contract, where the ETag
+// covers only the returned page (which is why the old per_page=1 bug existed).
+func installCheckRunsFake(t *testing.T, f *fakeGH, owner, repo, sha string, mu *sync.Mutex, runs *[]map[string]any) {
+	t.Helper()
+	path := repoPath(owner, repo, "commits", sha, "check-runs")
+	f.on(http.MethodGet, path, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		perPage := 100
+		if q := r.URL.Query().Get("per_page"); q != "" {
+			if n, err := strconv.Atoi(q); err == nil && n > 0 {
+				perPage = n
+			}
+		}
+		shown := *runs
+		if perPage < len(shown) {
+			shown = (*runs)[:perPage]
+		}
+		body, _ := json.Marshal(map[string]any{"total_count": len(*runs), "check_runs": shown})
+		sum := sha256.Sum256(body)
+		etag := fmt.Sprintf(`W/"%x"`, sum)
+		if r.Header.Get("If-None-Match") == etag {
+			w.Header().Set("ETag", etag)
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("ETag", etag)
+		_, _ = w.Write(body)
+	})
+}
+
+// TestCommitChecksGuard_OtherRunTransitionInvalidatesGuard is a regression test
+// for the "completed checks remain pending" bug: the guard used to condition on
+// per_page=1, so GitHub's ETag only covered the first returned run. When a
+// DIFFERENT workflow finished, the single-item representation was unchanged and
+// GitHub answered 304, leaving AO stuck on "Checks running" until the five-minute
+// forced refresh. The guard must now track the complete run set.
+func TestCommitChecksGuard_OtherRunTransitionInvalidatesGuard(t *testing.T) {
+	f := newFakeGH(t)
+	const owner, repo, sha = "octocat", "hello", "abc123"
+	var mu sync.Mutex
+	runs := []map[string]any{
+		{"id": 1, "name": "lint", "status": "completed", "conclusion": "success"},
+		{"id": 2, "name": "test", "status": "in_progress", "conclusion": ""},
+	}
+	installCheckRunsFake(t, f, owner, repo, sha, &mu, &runs)
+	p := newProviderForTest(t, f)
+	repoRef := ports.SCMRepo{Provider: "github", Host: "github.com", Owner: owner, Name: repo, Repo: owner + "/" + repo}
+
+	// First poll: no cached ETag, must be a fresh fetch -> NotModified=false.
+	res, err := p.CommitChecksGuard(ctx(), repoRef, sha, "")
+	if err != nil {
+		t.Fatalf("first CommitChecksGuard: %v", err)
+	}
+	if res.NotModified {
+		t.Fatal("first poll reported NotModified with no cached ETag")
+	}
+	if res.ETag == "" {
+		t.Fatal("first poll returned an empty ETag")
+	}
+
+	// Second poll: representation unchanged -> 304 -> NotModified=true.
+	res, err = p.CommitChecksGuard(ctx(), repoRef, sha, res.ETag)
+	if err != nil {
+		t.Fatalf("unchanged CommitChecksGuard: %v", err)
+	}
+	if !res.NotModified {
+		t.Fatal("unchanged check-runs representation reported NotModified=false")
+	}
+
+	// Third poll: the FIRST returned run is stable, but a DIFFERENT run
+	// transitions in_progress -> completed. With the old per_page=1 guard this
+	// returned 304 and AO kept "Checks running". With the complete-representation
+	// guard the full body changed, so GitHub sends a fresh ETag -> NotModified=false.
+	mu.Lock()
+	runs = []map[string]any{
+		{"id": 1, "name": "lint", "status": "completed", "conclusion": "success"},
+		{"id": 2, "name": "test", "status": "completed", "conclusion": "success"},
+	}
+	mu.Unlock()
+	res, err = p.CommitChecksGuard(ctx(), repoRef, sha, res.ETag)
+	if err != nil {
+		t.Fatalf("transitioned CommitChecksGuard: %v", err)
+	}
+	if res.NotModified {
+		t.Fatal("guard stayed NotModified after a non-first run transitioned (per_page=1 regression)")
+	}
+}
+
+// TestCommitChecksGuard_PaginatedFingerprintInvalidatesLaterPageRun verifies the
+// paginated path: when a commit carries more than one page of check runs, the
+// guard fingerprints the complete set so a transition on a LATER page (invisible
+// to the first page's ETag) still invalidates the guard.
+func TestCommitChecksGuard_PaginatedFingerprintInvalidatesLaterPageRun(t *testing.T) {
+	f := newFakeGH(t)
+	const owner, repo, sha = "octocat", "hello", "abc123"
+	path := repoPath(owner, repo, "commits", sha, "check-runs")
+
+	var mu sync.Mutex
+	// 150 runs: page 1 holds runs 1..100, page 2 holds 101..150. The first-page
+	// ETag only reflects runs 1..100; the transition happens on a page-2 run.
+	page1 := make([]map[string]any, 0, githubCheckRunsPageSize)
+	for i := 1; i <= 100; i++ {
+		page1 = append(page1, map[string]any{"id": i, "name": fmt.Sprintf("job-%d", i), "status": "completed", "conclusion": "success"})
+	}
+	page2 := make([]map[string]any, 0, 50)
+	for i := 101; i <= 150; i++ {
+		status, conclusion := "completed", "success"
+		if i == 150 {
+			// The run whose transition the first page's ETag cannot see.
+			status, conclusion = "in_progress", ""
+		}
+		page2 = append(page2, map[string]any{"id": i, "name": fmt.Sprintf("job-%d", i), "status": status, "conclusion": conclusion})
+	}
+	state := &struct {
+		page1 []map[string]any
+		page2 []map[string]any
+	}{page1: page1, page2: page2}
+
+	f.on(http.MethodGet, path, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		pageNum := 1
+		if q := r.URL.Query().Get("page"); q != "" {
+			if n, err := strconv.Atoi(q); err == nil && n > 0 {
+				pageNum = n
+			}
+		}
+		var shown []map[string]any
+		switch pageNum {
+		case 1:
+			shown = state.page1
+		case 2:
+			shown = state.page2
+		}
+		body, _ := json.Marshal(map[string]any{"total_count": 150, "check_runs": shown})
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("ETag", fmt.Sprintf(`W/"%x"`, sha256.Sum256(body)))
+		_, _ = w.Write(body)
+	})
+	p := newProviderForTest(t, f)
+	repoRef := ports.SCMRepo{Provider: "github", Host: "github.com", Owner: owner, Name: repo, Repo: owner + "/" + repo}
+
+	res, err := p.CommitChecksGuard(ctx(), repoRef, sha, "")
+	if err != nil {
+		t.Fatalf("first paginated guard: %v", err)
+	}
+	if res.NotModified {
+		t.Fatal("first paginated poll reported NotModified")
+	}
+	firstFingerprint := res.ETag
+
+	// Unchanged set -> NotModified=true.
+	res, err = p.CommitChecksGuard(ctx(), repoRef, sha, firstFingerprint)
+	if err != nil {
+		t.Fatalf("unchanged paginated guard: %v", err)
+	}
+	if !res.NotModified {
+		t.Fatal("unchanged page-2 content reported NotModified=false")
+	}
+
+	// Only a page-2 run transitions; page 1 (whose ETag page-1 callers would see)
+	// is untouched. The fingerprint over the whole set must change.
+	mu.Lock()
+	state.page2[49] = map[string]any{"id": 150, "name": "job-150", "status": "completed", "conclusion": "success"}
+	mu.Unlock()
+	res, err = p.CommitChecksGuard(ctx(), repoRef, sha, firstFingerprint)
+	if err != nil {
+		t.Fatalf("transitioned paginated guard: %v", err)
+	}
+	if res.NotModified {
+		t.Fatal("guard stayed NotModified after a page-2 run transitioned (fingerprint bug)")
+	}
+}
+
+// A ref the batch query cannot resolve (null pullRequest — deleted repo,
+// revoked access, dead rename redirect) yields a positionally aligned
+// Fetched=false placeholder carrying ErrNotFound, so the observer can log the
+// permanent miss at Debug instead of warning every tick.
+func TestFetchPullRequestsStampsNotFoundPlaceholder(t *testing.T) {
+	fake := newFakeGH(t)
+	fx := basePRFixture()
+	var pr map[string]any
+	fx.prData(func(m map[string]any) { pr = m })
+	fake.on(http.MethodPost, "/graphql", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": map[string]any{
+				"pr0": map[string]any{"pullRequest": nil},
+				"pr1": map[string]any{"pullRequest": pr},
+			},
+		})
+	})
+	p := newProviderForTest(t, fake)
+	repoGone := ports.SCMRepo{Provider: "github", Host: "github.com", Owner: "gone", Name: "repo", Repo: "gone/repo"}
+	repoOK := ports.SCMRepo{Provider: "github", Host: "github.com", Owner: "octocat", Name: "hello", Repo: "octocat/hello"}
+	obs, err := p.FetchPullRequests(ctx(), []ports.SCMPRRef{
+		{Repo: repoGone, Number: 7, URL: "https://github.com/gone/repo/pull/7"},
+		{Repo: repoOK, Number: 42},
+	})
+	if err != nil {
+		t.Fatalf("FetchPullRequests: %v", err)
+	}
+	if len(obs) != 2 {
+		t.Fatalf("observations = %d, want 2 (positionally aligned)", len(obs))
+	}
+	if obs[0].Fetched || !errors.Is(obs[0].Error, ports.ErrSCMNotFound) {
+		t.Fatalf("missing PR placeholder = Fetched:%v Error:%v, want Fetched=false wrapping ErrSCMNotFound", obs[0].Fetched, obs[0].Error)
+	}
+	if obs[0].Repo != "gone/repo" || obs[0].PR.Number != 7 {
+		t.Fatalf("placeholder identity = %s#%d, want gone/repo#7", obs[0].Repo, obs[0].PR.Number)
+	}
+	if !obs[1].Fetched || obs[1].PR.Number != 42 {
+		t.Fatalf("aligned hit = Fetched:%v #%d, want fetched #42 at index 1", obs[1].Fetched, obs[1].PR.Number)
+	}
+}
+
+// TestMergeabilityObservation_UnstableOutranksBlockers pins issue #2401: an
+// UNSTABLE PR is mergeable-with-a-failing-optional-check, so it must NOT be
+// downgraded to blocked by the ci/review/draft blockers. doc.go rule (3) beats
+// rules (5) and (6), matching the mergeabilityFromGraphQL sibling.
+func TestMergeabilityObservation_UnstableOutranksBlockers(t *testing.T) {
+	cases := []struct {
+		name         string
+		mergeable    string
+		state        string
+		ci           string
+		review       string
+		draft        bool
+		want         domain.Mergeability
+		wantBlockers []string
+		wantBehind   bool
+	}{
+		{
+			// The repro from the issue: optional codecov fails, rollup is
+			// FAILURE (-> ci failing), review approved, GitHub still merges.
+			name:      "unstable with failing ci stays unstable",
+			mergeable: "MERGEABLE", state: "UNSTABLE",
+			ci:     string(domain.CIFailing),
+			review: string(domain.ReviewApproved),
+			want:   domain.MergeUnstable,
+		},
+		{
+			name:      "unstable with changes requested stays unstable",
+			mergeable: "MERGEABLE", state: "UNSTABLE",
+			ci:     string(domain.CIPassing),
+			review: string(domain.ReviewChangesRequest),
+			want:   domain.MergeUnstable,
+		},
+		{
+			name:      "unstable behind base keeps the behind_base signal",
+			mergeable: "MERGEABLE", state: "BEHIND_BASE",
+			ci:         string(domain.CIFailing),
+			want:       domain.MergeBlocked,
+			wantBehind: true, wantBlockers: []string{"behind_base", "ci_failing"},
+		},
+		// Regressions guarded: the non-UNSTABLE paths must be untouched.
+		{
+			name:      "conflicting still wins",
+			mergeable: "CONFLICTING", state: "DIRTY",
+			want: domain.MergeConflicting, wantBlockers: []string{"conflicts"},
+		},
+		{
+			name:      "blocked by provider still collects every blocker",
+			mergeable: "MERGEABLE", state: "BLOCKED",
+			ci: string(domain.CIFailing), review: string(domain.ReviewChangesRequest), draft: true,
+			want:         domain.MergeBlocked,
+			wantBlockers: []string{"blocked_by_provider", "draft", "ci_failing", "changes_requested"},
+		},
+		{
+			name:      "clean + failing ci still blocks",
+			mergeable: "MERGEABLE", state: "CLEAN",
+			ci:   string(domain.CIFailing),
+			want: domain.MergeBlocked, wantBlockers: []string{"ci_failing"},
+		},
+		{
+			name:      "clean + approved is mergeable",
+			mergeable: "MERGEABLE", state: "CLEAN",
+			ci: string(domain.CIPassing), review: string(domain.ReviewApproved),
+			want: domain.MergeMergeable,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := mergeabilityObservation(tc.mergeable, tc.state, tc.ci, tc.review, tc.draft)
+			if got.State != string(tc.want) {
+				t.Fatalf("State = %q, want %q", got.State, tc.want)
+			}
+			if got.Mergeable != (tc.want == domain.MergeMergeable) {
+				t.Fatalf("Mergeable = %v for state %q", got.Mergeable, got.State)
+			}
+			if got.Conflict != (tc.want == domain.MergeConflicting) {
+				t.Fatalf("Conflict = %v for state %q", got.Conflict, got.State)
+			}
+			if got.BehindBase != tc.wantBehind {
+				t.Fatalf("BehindBase = %v, want %v", got.BehindBase, tc.wantBehind)
+			}
+			if tc.wantBlockers == nil {
+				if len(got.Blockers) != 0 {
+					t.Fatalf("Blockers = %v, want none", got.Blockers)
+				}
+				return
+			}
+			if strings.Join(got.Blockers, ",") != strings.Join(tc.wantBlockers, ",") {
+				t.Fatalf("Blockers = %v, want %v", got.Blockers, tc.wantBlockers)
+			}
+		})
+	}
+}
+
+// A branch lookup asks GitHub to filter by head owner:branch in one request,
+// so a repository's other open PRs are never paged through. It keeps each
+// PR's author, which decides whether AO may attach it.
+func TestListOpenPRsByBranchFiltersOnTheServer(t *testing.T) {
+	f := newFakeGH(t)
+	var query url.Values
+	f.on(http.MethodGet, "/repos/acme/repo/pulls", func(w http.ResponseWriter, r *http.Request) {
+		query = r.URL.Query()
+		_ = json.NewEncoder(w).Encode([]map[string]any{{
+			"number": 7, "html_url": "https://github.com/acme/repo/pull/7", "state": "open",
+			"user": map[string]any{"login": "alice"},
+			"head": map[string]any{"ref": "ao/x/fix", "repo": map[string]any{"full_name": "acme/repo"}},
+			"base": map[string]any{"ref": "main", "repo": map[string]any{"full_name": "acme/repo"}},
+		}})
+	})
+	p := newProviderForTest(t, f)
+
+	prs, err := p.ListOpenPRsByBranch(ctx(), ports.SCMRepo{Provider: "github", Owner: "acme", Name: "repo", Repo: "acme/repo"}, "ao/x/fix")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if query.Get("head") != "acme:ao/x/fix" || query.Get("state") != "open" {
+		t.Fatalf("query = %v, want head=acme:ao/x/fix state=open", query)
+	}
+	if len(prs) != 1 || prs[0].HTMLURL != "https://github.com/acme/repo/pull/7" || prs[0].SourceBranch != "ao/x/fix" || prs[0].Author != "alice" {
+		t.Fatalf("prs = %+v", prs)
+	}
+	if n := f.callsTo(http.MethodGet, "/repos/acme/repo/pulls"); n != 1 {
+		t.Fatalf("list requests = %d, want 1", n)
 	}
 }

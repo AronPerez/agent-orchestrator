@@ -64,7 +64,7 @@ func (p *Plugin) GetAgentHooks(ctx context.Context, cfg ports.WorkspaceHookConfi
 			return fmt.Errorf("crush.GetAgentHooks: %w", err)
 		}
 		if !managed {
-			return fmt.Errorf("crush.GetAgentHooks: refusing to overwrite non-AO file at %s", promptPath)
+			return fmt.Errorf("crush.GetAgentHooks: refusing to overwrite non-Orchestrator file at %s", promptPath)
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("crush.GetAgentHooks: stat system prompt: %w", err)
@@ -146,7 +146,7 @@ func applyCrushModelOverride(workspacePath, modelOverride string) error {
 }
 
 // AreHooksInstalled reports whether AO's Crush system-prompt context file is
-// present. Crush still lacks activity hooks; this reports only the prompt
+// present. Crush activity is terminal-derived, so this reports only the prompt
 // injection hook surface AO manages for Crush.
 func (p *Plugin) AreHooksInstalled(ctx context.Context, workspacePath string) (bool, error) {
 	if err := ctx.Err(); err != nil {

@@ -2,10 +2,17 @@ import { act, renderHook } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { markTerminalHandleFresh } from "../lib/fresh-terminal-handles";
 import type { MuxConnectionState, TerminalMux } from "../lib/terminal-mux";
 import type { WorkspaceSession } from "../types/workspace";
 import { useTerminalSession, type AttachableTerminal } from "./useTerminalSession";
 import { workspaceQueryKey } from "./useWorkspaceQuery";
+import { recordDirectWorkerInteraction } from "../lib/session-management-telemetry";
+
+vi.mock("../lib/session-management-telemetry", async (importOriginal) => ({
+	...(await importOriginal<typeof import("../lib/session-management-telemetry")>()),
+	recordDirectWorkerInteraction: vi.fn(),
+}));
 
 const session: WorkspaceSession = {
 	id: "sess-1",
@@ -87,14 +94,20 @@ function createFakeMux(): FakeMux {
 }
 
 type FakeTerminal = AttachableTerminal & {
+	activeBufferType: "normal" | "alternate";
+	autoCompleteWrites: boolean;
 	lines: string[];
-	clears: number;
+	pendingWriteCallbacks: Array<() => void>;
+	latestOutputRequests: number;
 	typeKeys(data: string): void;
 	paste(data: string): void;
 	compose(data: string): void;
 	shortcut(data: string): void;
 	wheel(data: string): void;
+	hover(data: string): void;
+	protocol(data: string): void;
 	emitResize(cols: number, rows: number): void;
+	completeWrites(): void;
 };
 
 function createFakeTerminal(): FakeTerminal {
@@ -103,16 +116,33 @@ function createFakeTerminal(): FakeTerminal {
 	const terminal: FakeTerminal = {
 		cols: 80,
 		rows: 24,
+		activeBufferType: "normal",
+		autoCompleteWrites: true,
 		lines: [],
-		clears: 0,
+		pendingWriteCallbacks: [],
+		latestOutputRequests: 0,
 		// Mirrors xterm: the callback fires once the chunk has been parsed.
 		write: (bytes, done) => {
 			terminal.lines.push(new TextDecoder().decode(bytes));
-			done?.();
+			if (done) {
+				if (terminal.autoCompleteWrites) done();
+				else terminal.pendingWriteCallbacks.push(done);
+			}
 		},
 		writeln: (line) => terminal.lines.push(line),
-		clear: () => {
-			terminal.clears += 1;
+		showLatestOutput: () => {
+			terminal.latestOutputRequests += 1;
+		},
+		hasMeasuredGrid: true,
+		prepareForActivation: async () => undefined,
+		requestActivationFocus: () => undefined,
+		notifyCursorColorScheme: () => undefined,
+		sendUserInput: (data, source = "shortcut") => {
+			let accepted = false;
+			for (const listener of inputListeners) {
+				if (listener(data, source) === true) accepted = true;
+			}
+			return accepted;
 		},
 		onUserInput: (listener) => {
 			inputListeners.add(listener);
@@ -127,12 +157,39 @@ function createFakeTerminal(): FakeTerminal {
 		compose: (data) => inputListeners.forEach((listener) => listener(data, "composition")),
 		shortcut: (data) => inputListeners.forEach((listener) => listener(data, "shortcut")),
 		wheel: (data) => inputListeners.forEach((listener) => listener(data, "wheel")),
+		hover: (data) => inputListeners.forEach((listener) => listener(data, "hover")),
+		protocol: (data) => inputListeners.forEach((listener) => listener(data, "protocol")),
 		emitResize: (cols, rows) => resizeListeners.forEach((listener) => listener({ cols, rows })),
+		completeWrites: () => {
+			for (const callback of terminal.pendingWriteCallbacks.splice(0)) callback();
+		},
 	};
 	return terminal;
 }
 
-function setup({ daemonReady = true, attachedSession = session as WorkspaceSession | undefined } = {}) {
+type SetupOptions = {
+	coverInitialReplay?: boolean;
+	waitForInitialOutput?: boolean;
+	exitNotice?: string;
+	daemonReady?: boolean;
+	attachedSession?: WorkspaceSession;
+	isVisible?: boolean;
+	inputDisabled?: boolean;
+	hasMeasuredGrid?: boolean;
+	shellTerminalHandleId?: string;
+};
+
+function setup({
+	coverInitialReplay = true,
+	waitForInitialOutput = false,
+	exitNotice,
+	daemonReady = true,
+	attachedSession = session as WorkspaceSession | undefined,
+	isVisible = true,
+	inputDisabled = false,
+	hasMeasuredGrid = true,
+	shellTerminalHandleId,
+}: SetupOptions = {}) {
 	const muxes: FakeMux[] = [];
 	const createMux = () => {
 		const fake = createFakeMux();
@@ -144,11 +201,27 @@ function setup({ daemonReady = true, attachedSession = session as WorkspaceSessi
 	const wrapper = ({ children }: { children: ReactNode }) => (
 		<QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
 	);
+	const initialProps: { daemonReady: boolean; isVisible?: boolean; inputDisabled?: boolean } = {
+		daemonReady,
+		isVisible,
+		inputDisabled,
+	};
 	const view = renderHook(
-		({ daemonReady: ready }) => useTerminalSession(attachedSession, { daemonReady: ready, createMux }),
-		{ initialProps: { daemonReady }, wrapper },
+		({ daemonReady: ready, isVisible: visible = true, inputDisabled: blocked = false }: { daemonReady: boolean; isVisible?: boolean; inputDisabled?: boolean }) =>
+			useTerminalSession(attachedSession, {
+				coverInitialReplay,
+				waitForInitialOutput,
+				exitNotice,
+				daemonReady: ready,
+				createMux,
+				inputDisabled: blocked,
+				isVisible: visible,
+				shellTerminalHandleId,
+			}),
+		{ initialProps, wrapper },
 	);
 	const terminal = createFakeTerminal();
+	terminal.hasMeasuredGrid = hasMeasuredGrid;
 	let detach: () => void = () => undefined;
 	act(() => {
 		detach = view.result.current.attach(terminal);
@@ -197,7 +270,6 @@ describe("useTerminalSession", () => {
 			["handle-1", "echo pasted\r"],
 		]);
 		terminal.emitResize(120, 40);
-		act(() => void vi.advanceTimersByTime(100));
 		expect(muxes[0].resizes).toContainEqual(["handle-1", 120, 40]);
 	});
 
@@ -220,23 +292,227 @@ describe("useTerminalSession", () => {
 		]);
 	});
 
-	it("collapses a drag's burst of grid changes into one trailing PTY resize, then re-asserts it", () => {
+	it("sends hover reports without counting them as the user acting on the session", () => {
+		const { view, terminal, muxes } = setup();
+		act(() => muxes[0].emitOpened("handle-1"));
+		// Replay is still being buffered behind the gate.
+		act(() => muxes[0].emitData("handle-1", "prompt$ "));
+		expect(view.result.current.replaySettled).toBe(false);
+		vi.mocked(recordDirectWorkerInteraction).mockClear();
+		const revealsBefore = terminal.latestOutputRequests;
+
+		act(() => terminal.hover("\x1b[<35;4;2M"));
+		expect(muxes[0].inputs).toEqual([["handle-1", "\x1b[<35;4;2M"]]);
+		expect(recordDirectWorkerInteraction).not.toHaveBeenCalled();
+		// Hover neither ends the gate nor flushes the buffered replay.
+		expect(view.result.current.replaySettled).toBe(false);
+		expect(terminal.lines).toEqual([]);
+		expect(terminal.latestOutputRequests).toBe(revealsBefore);
+
+		// Typing is the user acting: it counts and ends the gate.
+		act(() => terminal.typeKeys("a"));
+		expect(recordDirectWorkerInteraction).toHaveBeenCalledTimes(1);
+		expect(view.result.current.replaySettled).toBe(true);
+		expect(terminal.lines).toEqual(["prompt$ "]);
+	});
+
+	it("keeps the attachment live but refuses input while a controller handoff owns it", () => {
+		const { view, terminal, muxes } = setup({ inputDisabled: true });
+		act(() => muxes[0].emitOpened("handle-1"));
+
+		terminal.typeKeys("must not run\r");
+		expect(muxes[0].inputs).toEqual([]);
+		expect(view.result.current.state).toBe("attached");
+
+		view.rerender({ daemonReady: true, isVisible: true, inputDisabled: false });
+		terminal.typeKeys("safe now\r");
+		expect(muxes[0].inputs).toEqual([["handle-1", "safe now\r"]]);
+	});
+
+	it("forwards protocol bytes while hidden or while a controller owns typing", () => {
+		const { view, terminal, muxes } = setup({ inputDisabled: true, isVisible: false });
+		act(() => muxes[0].emitOpened("handle-1"));
+
+		terminal.protocol("\x1b[?997;2n");
+		expect(muxes[0].inputs).toEqual([["handle-1", "\x1b[?997;2n"]]);
+
+		view.rerender({ daemonReady: true, isVisible: false, inputDisabled: true });
+		terminal.typeKeys("blocked");
+		expect(muxes[0].inputs).toEqual([["handle-1", "\x1b[?997;2n"]]);
+	});
+
+	it("queues protocol bytes until the mux opens, then flushes them", () => {
 		const { terminal, muxes } = setup();
-		const initialResizes = muxes[0].resizes.length; // connect() sends the opening size
+
+		terminal.protocol("\x1b[?997;1n");
+		expect(muxes[0].inputs).toEqual([]);
+
+		act(() => muxes[0].emitOpened("handle-1"));
+		expect(muxes[0].inputs).toEqual([["handle-1", "\x1b[?997;1n"]]);
+	});
+
+	it("keeps receiving output while hidden without accepting input or resizing the PTY", () => {
+		const { view, terminal, muxes } = setup();
+		act(() => muxes[0].emitOpened("handle-1"));
+		const initialResizes = muxes[0].resizes.length;
+
+		// A visible grid change publishes immediately. Parking then ignores later
+		// fits, including ones already measured while the pane was on screen.
+		terminal.emitResize(120, 40);
+		view.rerender({ daemonReady: true, isVisible: false });
+		terminal.typeKeys("hidden input");
+		terminal.paste("hidden paste");
+		terminal.emitResize(140, 50);
+		act(() => muxes[0].emitData("handle-1", "output while hidden"));
+		act(() => void vi.advanceTimersByTime(500));
+
+		expect(muxes[0].inputs).toEqual([]);
+		// The only frame parking sends gives the grid up; it carries no size.
+		expect(muxes[0].resizes.slice(initialResizes)).toEqual([
+			["handle-1", 120, 40],
+			["handle-1", 0, 0],
+		]);
+		expect(terminal.lines).toContain("output while hidden");
+		expect(muxes).toHaveLength(1);
+		expect(muxes[0].closes).toEqual([]);
+
+		// The same attachment becomes interactive again on return.
+		view.rerender({ daemonReady: true, isVisible: true });
+		terminal.typeKeys("visible\r");
+		terminal.emitResize(150, 55);
+		expect(muxes[0].inputs).toEqual([["handle-1", "visible\r"]]);
+		expect(muxes[0].resizes.slice(initialResizes)).toEqual([
+			["handle-1", 120, 40],
+			["handle-1", 0, 0],
+			["handle-1", 150, 55],
+		]);
+	});
+
+	// The daemon reads a client without a grid as "not showing this terminal".
+	it("gives its grid up when hidden and claims the same grid again when shown", () => {
+		const { view, terminal, muxes } = setup();
+		act(() => muxes[0].emitOpened("handle-1"));
+
+		view.rerender({ daemonReady: true, isVisible: false });
+		view.rerender({ daemonReady: true, isVisible: false, inputDisabled: true });
+		expect(muxes[0].resizes).toEqual([["handle-1", 0, 0]]);
+
+		view.rerender({ daemonReady: true, isVisible: true });
+		act(() => view.result.current.syncVisibleSize(terminal.cols, terminal.rows));
+		act(() => view.result.current.syncVisibleSize(terminal.cols, terminal.rows));
+		terminal.emitResize(80, 24);
+		expect(muxes[0].resizes).toEqual([
+			["handle-1", 0, 0],
+			["handle-1", 80, 24],
+		]);
+
+		// Rapid switching sends one frame per change and nothing else.
+		view.rerender({ daemonReady: true, isVisible: false });
+		view.rerender({ daemonReady: true, isVisible: true });
+		act(() => view.result.current.syncVisibleSize(terminal.cols, terminal.rows));
+		expect(muxes[0].resizes.slice(2)).toEqual([
+			["handle-1", 0, 0],
+			["handle-1", 80, 24],
+		]);
+		expect(muxes).toHaveLength(1);
+	});
+
+	it("gives its grid up while the window is hidden and claims it again on return", () => {
+		const { view, muxes } = setup();
+		act(() => muxes[0].emitOpened("handle-1"));
+		const visibility = vi.spyOn(document, "visibilityState", "get");
+		const setWindowShown = (shown: boolean) => {
+			visibility.mockReturnValue(shown ? "visible" : "hidden");
+			act(() => void document.dispatchEvent(new Event("visibilitychange")));
+		};
+
+		setWindowShown(false);
+		setWindowShown(false);
+		expect(muxes[0].resizes).toEqual([["handle-1", 0, 0]]);
+		setWindowShown(true);
+		setWindowShown(true);
+		expect(muxes[0].resizes).toEqual([
+			["handle-1", 0, 0],
+			["handle-1", 80, 24],
+		]);
+
+		// A pane parked behind another tab stays parked when the window returns.
+		view.rerender({ daemonReady: true, isVisible: false });
+		setWindowShown(false);
+		setWindowShown(true);
+		expect(muxes[0].resizes.slice(2)).toEqual([["handle-1", 0, 0]]);
+	});
+
+	it("sends no parking frame for a pane that never claimed a grid, or to a cloud terminal", () => {
+		const parked = setup({ isVisible: false });
+		parked.view.rerender({ daemonReady: true, isVisible: false, inputDisabled: true });
+		expect(parked.muxes[0].opens).toEqual([["handle-1", 0, 0]]);
+		expect(parked.muxes[0].resizes).toEqual([]);
+
+		const cloud = setup({ attachedSession: { ...session, cloud: { orgId: "org-1" } } });
+		cloud.view.rerender({ daemonReady: true, isVisible: false });
+		cloud.view.rerender({ daemonReady: true, isVisible: true });
+		act(() => cloud.view.result.current.syncVisibleSize(80, 24));
+		expect(cloud.muxes[0].resizes).toEqual([]);
+	});
+
+	it("publishes a locally refitted parked grid when the terminal becomes visible", () => {
+		const { view, terminal, muxes } = setup();
+		act(() => muxes[0].emitOpened("handle-1"));
+		const initialResizes = muxes[0].resizes.length;
+
+		view.rerender({ daemonReady: true, isVisible: false });
+		// prepareForActivation refits xterm while resize forwarding is suppressed.
+		// Model the resulting live getters without emitting onResize.
+		terminal.cols = 132;
+		terminal.rows = 47;
+		view.rerender({ daemonReady: true, isVisible: true });
+		act(() => view.result.current.syncVisibleSize(terminal.cols, terminal.rows));
+
+		expect(muxes[0].resizes.slice(initialResizes)).toEqual([
+			["handle-1", 0, 0],
+			["handle-1", 132, 47],
+		]);
+	});
+
+	// A tab opened and immediately covered by the next one attaches before it
+	// has measured its slot. Claiming xterm's default grid would start the shell
+	// at the wrong width; its first measurement sizes it instead.
+	it("claims no size until the terminal has measured its slot", () => {
+		const { view, muxes } = setup({ hasMeasuredGrid: false });
+		expect(muxes[0].opens).toEqual([["handle-1", 0, 0]]);
+		act(() => muxes[0].emitOpened("handle-1"));
+
+		act(() => view.result.current.syncVisibleSize(80, 24));
+		expect(muxes[0].resizes).toEqual([["handle-1", 80, 24]]);
+	});
+
+	it("publishes each grid in a drag as it happens and does not re-send the settled grid", () => {
+		const { terminal, muxes } = setup();
+		const initialResizes = muxes[0].resizes.length;
 		terminal.emitResize(100, 30);
 		terminal.emitResize(110, 34);
 		terminal.emitResize(120, 40);
-		act(() => void vi.advanceTimersByTime(100));
-		expect(muxes[0].resizes.slice(initialResizes)).toEqual([["handle-1", 120, 40]]);
-		// The settled grid goes out once more: paired with the backend's explicit
-		// SIGWINCH (pty_unix.go) it re-syncs a zellij client that lost the
-		// original update, which otherwise kept the session laid out for the old
-		// size until the next real grid change.
-		act(() => void vi.advanceTimersByTime(250));
 		expect(muxes[0].resizes.slice(initialResizes)).toEqual([
-			["handle-1", 120, 40],
+			["handle-1", 100, 30],
+			["handle-1", 110, 34],
 			["handle-1", 120, 40],
 		]);
+		terminal.emitResize(120, 40);
+		expect(muxes[0].resizes.slice(initialResizes)).toEqual([
+			["handle-1", 100, 30],
+			["handle-1", 110, 34],
+			["handle-1", 120, 40],
+		]);
+	});
+
+	it("deduplicates the same visible grid across independent synchronization paths", () => {
+		const { terminal, muxes } = setup();
+		const initialResizes = muxes[0].resizes.length;
+		terminal.emitResize(120, 40);
+		terminal.emitResize(120, 40);
+
+		expect(muxes[0].resizes.slice(initialResizes)).toEqual([["handle-1", 120, 40]]);
 	});
 
 	it("does not forward input until the server opens the current attachment", () => {
@@ -248,16 +524,13 @@ describe("useTerminalSession", () => {
 		expect(muxes[0].inputs).toEqual([["handle-1", "ready\r"]]);
 	});
 
-	it("a new resize burst supersedes a pending re-assert", () => {
+	it("forwards each distinct settled grid once", () => {
 		const { terminal, muxes } = setup();
 		const initialResizes = muxes[0].resizes.length;
 		terminal.emitResize(100, 30);
-		act(() => void vi.advanceTimersByTime(100)); // settles -> sent, re-assert pending
-		terminal.emitResize(120, 40); // user keeps dragging before the re-assert fires
-		act(() => void vi.advanceTimersByTime(100 + 250));
+		terminal.emitResize(120, 40);
 		expect(muxes[0].resizes.slice(initialResizes)).toEqual([
 			["handle-1", 100, 30],
-			["handle-1", 120, 40],
 			["handle-1", 120, 40],
 		]);
 	});
@@ -266,7 +539,50 @@ describe("useTerminalSession", () => {
 	// the tail; writing the burst frame-by-frame paints every intermediate
 	// scroll position on the way down.
 	describe("initial replay gate", () => {
-		it("writes the whole replay burst as one chunk once the stream goes quiet", () => {
+		it("never reveals before xterm finishes parsing the buffered replay", () => {
+			const { view, terminal, muxes } = setup();
+			terminal.autoCompleteWrites = false;
+			act(() => muxes[0].emitOpened("handle-1"));
+			act(() => muxes[0].emitData("handle-1", "large replay"));
+			act(() => void vi.advanceTimersByTime(60 + 750));
+			expect(view.result.current.replaySettled).toBe(false);
+			expect(terminal.latestOutputRequests).toBe(0);
+			act(() => terminal.completeWrites());
+			expect(view.result.current.replaySettled).toBe(true);
+			expect(terminal.latestOutputRequests).toBe(1);
+		});
+
+		it("streams reviewer-style attachments without the replay gate", () => {
+			const { view, terminal, muxes } = setup({ coverInitialReplay: false });
+			expect(view.result.current.replaySettled).toBe(true);
+			act(() => muxes[0].emitData("handle-1", "review output"));
+			expect(terminal.lines).toEqual(["review output"]);
+			expect(view.result.current.replaySettled).toBe(true);
+		});
+
+		it("streams a freshly created terminal's first output without the replay gate", () => {
+			// A shell this renderer just created has no history: its first bytes
+			// are the prompt, which should appear as soon as it arrives.
+			markTerminalHandleFresh("handle-1");
+			const { view, terminal, muxes } = setup();
+			expect(view.result.current.replaySettled).toBe(true);
+			act(() => muxes[0].emitOpened("handle-1"));
+			act(() => muxes[0].emitData("handle-1", "user@host ~ % "));
+			expect(terminal.lines).toEqual(["user@host ~ % "]);
+			expect(view.result.current.replaySettled).toBe(true);
+		});
+
+		it("keeps a cloud-style startup covered until terminal output arrives", () => {
+			const { view, muxes } = setup({ waitForInitialOutput: true });
+			act(() => muxes[0].emitOpened("handle-1"));
+			act(() => void vi.advanceTimersByTime(1_000));
+			expect(view.result.current.replaySettled).toBe(false);
+			act(() => muxes[0].emitData("handle-1", "Codex is ready\\r\\n"));
+			act(() => void vi.advanceTimersByTime(60 + 180));
+			expect(view.result.current.replaySettled).toBe(true);
+		});
+
+		it("keeps the parsed replay covered through a quiet tail, then reveals at latest", () => {
 			const { view, terminal, muxes } = setup();
 			expect(view.result.current.replaySettled).toBe(false);
 
@@ -283,19 +599,69 @@ describe("useTerminalSession", () => {
 
 			act(() => void vi.advanceTimersByTime(60));
 			expect(terminal.lines).toEqual(["line one\r\nline two\r\nline three\r\n"]);
+			expect(view.result.current.replaySettled).toBe(false);
+			expect(terminal.latestOutputRequests).toBe(0);
+
+			act(() => void vi.advanceTimersByTime(180));
 			expect(view.result.current.replaySettled).toBe(true);
+			expect(terminal.latestOutputRequests).toBe(1);
+		});
+
+		it("restarts the hidden-tail window when a late replay frame arrives", () => {
+			const { view, terminal, muxes } = setup();
+			act(() => muxes[0].emitOpened("handle-1"));
+			act(() => muxes[0].emitData("handle-1", "initial replay"));
+			act(() => void vi.advanceTimersByTime(60)); // coalesced write lands
+
+			act(() => void vi.advanceTimersByTime(170));
+			act(() => muxes[0].emitData("handle-1", " late tail"));
+			act(() => void vi.advanceTimersByTime(10)); // original tail deadline
+			expect(view.result.current.replaySettled).toBe(false);
+			expect(terminal.lines).toEqual(["initial replay", " late tail"]);
+
+			act(() => void vi.advanceTimersByTime(170));
+			expect(view.result.current.replaySettled).toBe(true);
+			expect(terminal.latestOutputRequests).toBe(1);
 		});
 
 		it("streams live output straight through once the gate has closed", () => {
 			const { terminal, muxes } = setup();
 			act(() => muxes[0].emitOpened("handle-1"));
 			act(() => muxes[0].emitData("handle-1", "replay"));
-			act(() => void vi.advanceTimersByTime(60));
+			act(() => void vi.advanceTimersByTime(60 + 180));
 
 			act(() => muxes[0].emitData("handle-1", "live-1"));
 			expect(terminal.lines).toEqual(["replay", "live-1"]);
 			act(() => muxes[0].emitData("handle-1", "live-2"));
 			expect(terminal.lines).toEqual(["replay", "live-1", "live-2"]);
+		});
+
+		// A burst arrives as many messages; output that lands while xterm is still
+		// parsing the previous write goes in as one batch, in order, instead of a
+		// write (and parse/render cycle) per message.
+		it("joins live output that arrives while a write is being parsed", () => {
+			const { terminal, muxes } = setup({ coverInitialReplay: false });
+			terminal.autoCompleteWrites = false;
+			act(() => muxes[0].emitData("handle-1", "a"));
+			act(() => muxes[0].emitData("handle-1", "b"));
+			act(() => muxes[0].emitData("handle-1", "c"));
+			expect(terminal.lines).toEqual(["a"]);
+
+			act(() => terminal.completeWrites());
+			expect(terminal.lines).toEqual(["a", "bc"]);
+			act(() => muxes[0].emitData("handle-1", "d"));
+			expect(terminal.lines).toEqual(["a", "bc"]);
+			act(() => terminal.completeWrites());
+			expect(terminal.lines).toEqual(["a", "bc", "d"]);
+		});
+
+		it("hands held live output to xterm when the attachment is torn down", () => {
+			const { terminal, muxes, detach } = setup({ coverInitialReplay: false });
+			terminal.autoCompleteWrites = false;
+			act(() => muxes[0].emitData("handle-1", "a"));
+			act(() => muxes[0].emitData("handle-1", "held"));
+			act(() => detach());
+			expect(terminal.lines).toEqual(["a", "held"]);
 		});
 
 		it("reveals a pane that replays nothing instead of holding the cover to the cap", () => {
@@ -332,24 +698,40 @@ describe("useTerminalSession", () => {
 			expect(terminal.lines).toEqual(["late one late two late three"]);
 		});
 
-		it("flushes what arrived and reveals when the burst never goes quiet", () => {
+		it("flushes at the cap but keeps late replay frames covered until quiet", () => {
 			const { view, terminal, muxes } = setup();
 			act(() => muxes[0].emitOpened("handle-1"));
-			// A stream trickling faster than the quiet window would restart it
-			// forever; the cap is what bounds the cover. Chunk i lands at t=40i,
-			// so the 750ms cap fires during chunk-18's gap.
+			// A stream trickling faster than the first quiet window would keep the
+			// coalesced buffer growing. The cap flushes it during chunk-18's gap;
+			// chunk-19 streams into xterm but remains behind the same cover.
 			for (let i = 0; i < 20; i += 1) {
 				act(() => muxes[0].emitData("handle-1", `chunk-${i} `));
 				act(() => void vi.advanceTimersByTime(40));
 			}
+			expect(view.result.current.replaySettled).toBe(false);
+			act(() => void vi.advanceTimersByTime(180));
 			expect(view.result.current.replaySettled).toBe(true);
-			// Everything buffered up to the cap goes out as ONE write — the cap
-			// degrades to a single jump, never back to the frame-by-frame walk —
-			// and whatever arrives after it is ordinary live output.
+			// Everything buffered up to the cap goes out as one write; the late tail
+			// is a separate write, but neither intermediate state is exposed.
 			expect(terminal.lines).toHaveLength(2);
 			expect(terminal.lines[0]).toContain("chunk-0 ");
 			expect(terminal.lines[0]).toContain("chunk-18 ");
 			expect(terminal.lines[1]).toBe("chunk-19 ");
+		});
+
+		it("bounds the hidden tail when the worker is continuously producing output", () => {
+			const { view, terminal, muxes } = setup();
+			act(() => muxes[0].emitOpened("handle-1"));
+
+			for (let i = 0; i < 40; i += 1) {
+				act(() => muxes[0].emitData("handle-1", `chunk-${i} `));
+				act(() => void vi.advanceTimersByTime(40));
+			}
+
+			// The first cap ends buffering at 750ms; the tail cap reveals at
+			// 1500ms even though the worker never produced a quiet window.
+			expect(view.result.current.replaySettled).toBe(true);
+			expect(terminal.latestOutputRequests).toBe(1);
 		});
 
 		it("lands buffered output and lifts the cover when the pane exits mid-replay", () => {
@@ -376,7 +758,7 @@ describe("useTerminalSession", () => {
 			const { view, terminal, muxes } = setup();
 			act(() => muxes[0].emitOpened("handle-1"));
 			act(() => muxes[0].emitData("handle-1", "first"));
-			act(() => void vi.advanceTimersByTime(60));
+			act(() => void vi.advanceTimersByTime(60 + 180));
 			expect(view.result.current.replaySettled).toBe(true);
 
 			act(() => muxes[0].emitConnection("closed"));
@@ -386,19 +768,18 @@ describe("useTerminalSession", () => {
 
 			act(() => muxes[1].emitOpened("handle-1"));
 			act(() => muxes[1].emitData("handle-1", "second"));
-			act(() => void vi.advanceTimersByTime(60));
+			act(() => void vi.advanceTimersByTime(60 + 180));
 			expect(view.result.current.replaySettled).toBe(true);
 			expect(terminal.lines).toContain("second");
 		});
 
-		it("holds the resize re-assert while a replay burst is still in flight", () => {
+		it("does not duplicate a settled resize while replay is in flight", () => {
 			const { terminal, muxes } = setup();
 			const initial = muxes[0].resizes.length;
 			act(() => muxes[0].emitOpened("handle-1"));
 
-			// The resize debounce (100ms) outlasts the quiet window (60ms), so the
-			// deferral only engages when the replay is genuinely still streaming
-			// when the resize settles — the long-replay case this protects.
+			// A resize during a long replay publishes once. Flushing the replay must
+			// not send that grid again.
 			terminal.emitResize(120, 40);
 			for (let elapsed = 0; elapsed < 150; elapsed += 30) {
 				act(() => muxes[0].emitData("handle-1", "x"));
@@ -406,19 +787,11 @@ describe("useTerminalSession", () => {
 			}
 			expect(muxes[0].resizes.slice(initial)).toEqual([["handle-1", 120, 40]]);
 
-			// Re-assert would normally be 250ms after the settle; while buffering
-			// it waits, because its SIGWINCH repaint would flash just after the
-			// cover lifts.
 			act(() => void vi.advanceTimersByTime(30)); // quiet window elapses -> flush
 			expect(muxes[0].resizes.slice(initial)).toEqual([["handle-1", 120, 40]]);
 
-			// The flush re-arms it rather than dropping it: losing the re-assert
-			// would leave the pane laid out for the old grid.
 			act(() => void vi.advanceTimersByTime(250));
-			expect(muxes[0].resizes.slice(initial)).toEqual([
-				["handle-1", 120, 40],
-				["handle-1", 120, 40],
-			]);
+			expect(muxes[0].resizes.slice(initial)).toEqual([["handle-1", 120, 40]]);
 		});
 
 		it("keeps the gate armed when the server acks slowly, instead of spending the cap on the handshake", () => {
@@ -436,7 +809,7 @@ describe("useTerminalSession", () => {
 			act(() => muxes[0].emitData("handle-1", "three"));
 			expect(terminal.lines).toEqual([]);
 
-			act(() => void vi.advanceTimersByTime(60));
+			act(() => void vi.advanceTimersByTime(60 + 180));
 			expect(terminal.lines).toEqual(["one two three"]);
 			expect(view.result.current.replaySettled).toBe(true);
 		});
@@ -457,12 +830,12 @@ describe("useTerminalSession", () => {
 			expect(terminal.lines).toEqual(["prompt$ ", "l"]);
 		});
 
-		it("does not re-assert a stale grid after a newer resize supersedes a deferred one", () => {
+		it("does not resend a stale grid after a newer resize supersedes it", () => {
 			const { terminal, muxes } = setup();
 			const initial = muxes[0].resizes.length;
 			act(() => muxes[0].emitOpened("handle-1"));
 
-			// Resize A settles while a burst is in flight, so its re-assert defers.
+			// Resize A settles while a burst is in flight.
 			terminal.emitResize(120, 40);
 			for (let elapsed = 0; elapsed < 150; elapsed += 30) {
 				act(() => muxes[0].emitData("handle-1", "x"));
@@ -470,16 +843,14 @@ describe("useTerminalSession", () => {
 			}
 			expect(muxes[0].resizes.slice(initial)).toEqual([["handle-1", 120, 40]]);
 
-			// The user keeps dragging: B must supersede A's pending re-assert.
+			// The user keeps dragging: B must supersede A as the final grid.
 			terminal.emitResize(100, 30);
-			act(() => void vi.advanceTimersByTime(100)); // B settles
-			act(() => void vi.advanceTimersByTime(300)); // flush + B's re-assert
+			act(() => void vi.advanceTimersByTime(300)); // replay flushes
 
 			// A's stale 120x40 must never be sent again — landing it after B would
 			// cost a SIGWINCH repaint at the wrong size just as the cover lifts.
 			expect(muxes[0].resizes.slice(initial)).toEqual([
 				["handle-1", 120, 40],
-				["handle-1", 100, 30],
 				["handle-1", 100, 30],
 			]);
 		});
@@ -498,11 +869,48 @@ describe("useTerminalSession", () => {
 				act(() => void vi.advanceTimersByTime(5));
 			}
 
+			expect(view.result.current.replaySettled).toBe(false);
+			act(() => void vi.advanceTimersByTime(180));
 			expect(view.result.current.replaySettled).toBe(true);
-			// Never accumulate an unbounded single write.
+			// Never hand xterm one unbounded parser task, even when the replay gate
+			// collected a full megabyte before flushing.
 			for (const line of terminal.lines) {
-				expect(line.length).toBeLessThanOrEqual(1024 * 1024 + 64 * 1024);
+				expect(line.length).toBeLessThanOrEqual(256 * 1024);
 			}
+		});
+
+		it("preserves wire order when output arrives between bounded replay writes", () => {
+			const { terminal, muxes } = setup();
+			act(() => muxes[0].emitOpened("handle-1"));
+			const replay = "a".repeat(300 * 1024);
+			act(() => muxes[0].emitData("handle-1", replay));
+
+			// The quiet flush writes the first bounded batch and yields before the
+			// remainder. A live PTY frame arriving in that yield must queue behind it.
+			act(() => void vi.advanceTimersByTime(60));
+			expect(terminal.lines).toEqual(["a".repeat(256 * 1024)]);
+			act(() => muxes[0].emitData("handle-1", "TAIL"));
+			act(() => void vi.runOnlyPendingTimers());
+
+			expect(terminal.lines.join("")).toBe(`${replay}TAIL`);
+		});
+
+		it("queues an unfinished replay before an exit marker and attachment teardown", () => {
+			const { terminal, muxes } = setup();
+			act(() => muxes[0].emitOpened("handle-1"));
+			const replay = "a".repeat(300 * 1024);
+			act(() => muxes[0].emitData("handle-1", replay));
+			act(() => void vi.advanceTimersByTime(60));
+
+			act(() => muxes[0].emitData("handle-1", "\x1b[6n\x1b[?996n"));
+
+			// Exit lands while the next replay batch is waiting for its event-loop
+			// turn. The unwritten remainder must be submitted before the marker and
+			// before teardown invalidates this attachment's generation.
+			act(() => muxes[0].emitExit("handle-1"));
+			const output = terminal.lines.join("");
+			expect(output.startsWith(replay)).toBe(true);
+			expect(output).toContain("[process exited]");
 		});
 
 		it("lifts the cover when the attachment is torn down with no reconnect scheduled", () => {
@@ -511,7 +919,7 @@ describe("useTerminalSession", () => {
 			expect(muxes).toHaveLength(1);
 
 			// Daemon goes away before the server ever acks the open.
-			view.rerender({ daemonReady: false });
+		view.rerender({ daemonReady: false, isVisible: true });
 
 			// Well past REPLAY_CAP_MS and REPLAY_FIRST_BYTE_MS, and still covered:
 			// both are armed from `opened`, so neither is running. This is what
@@ -538,7 +946,7 @@ describe("useTerminalSession", () => {
 			// The cap is armed from `opened`, so it never started. The `closed`
 			// handler clears the open timeout and scheduleReattach declines to
 			// retry while the daemon is down — leaving no timer to lift the cover.
-			view.rerender({ daemonReady: false });
+		view.rerender({ daemonReady: false, isVisible: true });
 			act(() => muxes[0].emitConnection("closed"));
 			act(() => void vi.advanceTimersByTime(120_000));
 
@@ -557,50 +965,13 @@ describe("useTerminalSession", () => {
 			expect(muxes.length).toBeGreaterThan(1);
 		});
 
-		it("lands buffered bytes when the pane is detached mid-replay", () => {
-			const outputs: string[] = [];
-			const muxes: FakeMux[] = [];
-			const createMux = () => {
-				const fake = createFakeMux();
-				muxes.push(fake);
-				return fake.mux;
-			};
-			const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-			const wrapper = ({ children }: { children: ReactNode }) => (
-				<QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
-			);
-			const view = renderHook(
-				() =>
-					useTerminalSession(session, {
-						daemonReady: true,
-						createMux,
-						onOutput: (text) => outputs.push(text),
-					}),
-				{ wrapper },
-			);
-			const terminal = createFakeTerminal();
-			let detach: () => void = () => undefined;
-			act(() => {
-				detach = view.result.current.attach(terminal);
-			});
-
-			act(() => muxes[0].emitOpened("handle-1"));
-			act(() => muxes[0].emitData("handle-1", "https://example.com/pr/9"));
-			// Session switch while the gate still holds the burst: the URL watcher
-			// must still see those bytes, or a printed PR link never badges the tab.
-			act(() => detach());
-
-			expect(outputs.join("")).toContain("https://example.com/pr/9");
-		});
-
 		it("lands buffered bytes on teardown rather than discarding them", () => {
 			const { terminal, muxes } = setup();
 			act(() => muxes[0].emitOpened("handle-1"));
 			act(() => muxes[0].emitData("handle-1", "https://example.com/pr/1"));
 
-			// Socket drops mid-burst and the backoff reconnects. The bytes already
-			// received must still reach the terminal and the onOutput watcher —
-			// silently dropping them loses a URL that would have badged the pane.
+			// Socket drops mid-burst and the backoff reconnects. Bytes already
+			// received must still reach the terminal rather than being discarded.
 			act(() => muxes[0].emitConnection("closed"));
 			act(() => void vi.advanceTimersByTime(500));
 
@@ -619,7 +990,7 @@ describe("useTerminalSession", () => {
 			// new attachment's replay, nor uncover it.
 			act(() => muxes[0].emitData("handle-1", "stale"));
 			act(() => muxes[1].emitData("handle-1", "fresh"));
-			act(() => void vi.advanceTimersByTime(60));
+			act(() => void vi.advanceTimersByTime(60 + 180));
 
 			expect(terminal.lines).toEqual(["fresh"]);
 			expect(view.result.current.replaySettled).toBe(true);
@@ -631,7 +1002,23 @@ describe("useTerminalSession", () => {
 		act(() => muxes[0].emitExit("handle-1"));
 		expect(view.result.current.state).toBe("exited");
 		expect(terminal.lines.some((line) => line.includes("[process exited]"))).toBe(true);
+		expect(muxes[0].disposed).toBe(true);
 		expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: workspaceQueryKey });
+	});
+
+	it("refetches the shell terminal list when a shell exits, so its tab closes", () => {
+		const { view, muxes, invalidateSpy } = setup({ shellTerminalHandleId: "shell-1" });
+		act(() => muxes[0].emitExit("shell-1"));
+		expect(view.result.current.state).toBe("exited");
+		expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["shell-terminals"] });
+		expect(invalidateSpy).not.toHaveBeenCalledWith({ queryKey: workspaceQueryKey });
+	});
+
+	it("uses a contextual exit notice for intentionally short-lived terminals", () => {
+		const { terminal, muxes } = setup({ exitNotice: "[reviewer terminal finished]" });
+		act(() => muxes[0].emitExit("handle-1"));
+		expect(terminal.lines).toContain("[reviewer terminal finished]");
+		expect(terminal.lines.some((line) => line.includes("[process exited]"))).toBe(false);
 	});
 
 	it("reconnects when a merged terminated session is restored with the same terminal handle", () => {
@@ -750,21 +1137,21 @@ describe("useTerminalSession", () => {
 		act(() => muxes[0].emitError("handle-1", "no such pane"));
 		expect(view.result.current.state).toBe("error");
 		expect(view.result.current.error).toBe("no such pane");
+		expect(muxes[0].disposed).toBe(true);
 		expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: workspaceQueryKey });
 		act(() => muxes[0].emitConnection("closed"));
 		act(() => void vi.advanceTimersByTime(60_000));
 		expect(muxes).toHaveLength(1);
 	});
 
-	it("reattaches with a fresh mux after a socket drop, clearing the stale screen", () => {
-		const { view, terminal, muxes } = setup();
+	it("reattaches with a fresh mux after a socket drop", () => {
+		const { view, muxes } = setup();
 		act(() => muxes[0].emitOpened("handle-1"));
 		act(() => muxes[0].emitConnection("closed"));
 		expect(view.result.current.state).toBe("reattaching");
 		act(() => void vi.advanceTimersByTime(500));
 		expect(muxes).toHaveLength(2);
 		expect(muxes[0].disposed).toBe(true);
-		expect(terminal.clears).toBe(1); // the fresh zellij attach repaints over a blank grid
 		expect(muxes[1].opens).toEqual([["handle-1", 80, 24]]);
 		act(() => muxes[1].emitOpened("handle-1"));
 		expect(view.result.current.state).toBe("attached");
@@ -797,6 +1184,41 @@ describe("useTerminalSession", () => {
 		expect(view.result.current.state).toBe("attached");
 	});
 
+	it("has no client open timeout for a cloud pane: a slow open never storms", () => {
+		// A cloud pane opens its socket directly; readiness is server-driven (the
+		// CP holds it in "starting" until the terminal opens). There is NO client
+		// open timeout — the 3s/30s band-aids only ever tore a healthy slow open
+		// down mid-attach and rebuilt the mux, a self-sustaining storm. So however
+		// long the CP takes, the pane keeps its single mux and stays "connecting".
+		const cloudSession: WorkspaceSession = { ...session, cloud: { orgId: "org-1" } };
+		const { view, muxes } = setup({ attachedSession: cloudSession });
+		expect(view.result.current.state).toBe("connecting");
+		// Far past any old timeout: no teardown, no rebuild, no storm.
+		act(() => void vi.advanceTimersByTime(120_000));
+		expect(muxes).toHaveLength(1);
+		expect(muxes[0].disposed).toBe(false);
+		expect(view.result.current.state).toBe("connecting");
+		// The server finally acks: one clean attach, no rebuild.
+		act(() => muxes[0].emitOpened("handle-1"));
+		expect(view.result.current.state).toBe("attached");
+		expect(muxes).toHaveLength(1);
+	});
+
+	it("recovers a stalled cloud pane only when the socket closes (server-driven)", () => {
+		// With no client timer, a stalled cloud pane is recovered by the transport,
+		// not a clock: the CP closes the socket at its own ready deadline, which
+		// reaches onConnectionChange("closed") and schedules exactly one flat
+		// reattach. No client-side timeout ever fires to rebuild the mux.
+		const cloudSession: WorkspaceSession = { ...session, cloud: { orgId: "org-1" } };
+		const { view, muxes } = setup({ attachedSession: cloudSession });
+		act(() => void vi.advanceTimersByTime(120_000));
+		expect(muxes).toHaveLength(1); // no client teardown while the socket lives
+		act(() => muxes[0].emitConnection("closed")); // CP ready deadline closes it
+		act(() => void vi.advanceTimersByTime(1_000)); // flat cloud reconnect
+		expect(muxes).toHaveLength(2); // exactly one rebuild, not a storm
+		expect(view.result.current.state).not.toBe("attached");
+	});
+
 	it("backs off between failed reconnect attempts", () => {
 		const { muxes } = setup();
 		act(() => muxes[0].emitConnection("closed"));
@@ -814,7 +1236,7 @@ describe("useTerminalSession", () => {
 		expect(view.result.current.state).toBe("reattaching");
 		act(() => void vi.advanceTimersByTime(60_000));
 		expect(muxes).toHaveLength(0); // no initial attach or retries against a dead daemon
-		view.rerender({ daemonReady: true });
+		view.rerender({ daemonReady: true, isVisible: true });
 		expect(muxes).toHaveLength(1); // connects immediately, without backoff debt
 		act(() => muxes[0].emitOpened("handle-1"));
 		expect(view.result.current.state).toBe("attached");
@@ -830,5 +1252,143 @@ describe("useTerminalSession", () => {
 		act(() => muxes[0].emitConnection("closed"));
 		act(() => void vi.advanceTimersByTime(60_000));
 		expect(muxes).toHaveLength(1);
+	});
+
+	describe("line-buffered local input (cloud sessions)", () => {
+		const cloudSession: WorkspaceSession = { ...session, cloud: { orgId: "org-1" } };
+
+		it("renders typing immediately and sends the complete line on Enter", () => {
+			const { terminal, muxes } = setup({ attachedSession: cloudSession });
+			act(() => muxes[0].emitConnection("open"));
+			act(() => muxes[0].emitOpened("handle-1"));
+			act(() => terminal.typeKeys("a"));
+			act(() => terminal.typeKeys("b"));
+			// The draft landed locally before any server round trip…
+			expect(terminal.lines).toEqual(["\x1b[Ka", "b"]);
+			// …while nothing was streamed character by character.
+			expect(muxes[0].inputs).toEqual([]);
+			act(() => terminal.typeKeys("\r"));
+			expect(muxes[0].inputs).toEqual([
+				["handle-1", "ab"],
+				["handle-1", "\r"],
+			]);
+			// The authoritative echo of what is already on screen renders nothing.
+			act(() => muxes[0].emitData("handle-1", "ab"));
+			expect(terminal.lines).toEqual(["\x1b[Ka", "b"]);
+			// Output beyond the echo flows through verbatim.
+			act(() => muxes[0].emitData("handle-1", "$ "));
+			expect(terminal.lines).toEqual(["\x1b[Ka", "b", "$ "]);
+		});
+
+		it("buffers input inside alternate-buffer agent TUIs", () => {
+			const { terminal, muxes } = setup({ attachedSession: cloudSession });
+			terminal.activeBufferType = "alternate";
+			act(() => muxes[0].emitConnection("open"));
+			act(() => muxes[0].emitOpened("handle-1"));
+			act(() => terminal.typeKeys("a"));
+			expect(terminal.lines).toEqual(["\x1b[Ka"]);
+			expect(muxes[0].inputs).toEqual([]);
+			act(() => terminal.typeKeys("\r"));
+			expect(muxes[0].inputs).toEqual([
+				["handle-1", "a"],
+				["handle-1", "\r"],
+			]);
+		});
+
+		it("does not locally echo keystrokes on local sessions", () => {
+			const { terminal, muxes } = setup();
+			act(() => muxes[0].emitConnection("open"));
+			act(() => muxes[0].emitOpened("handle-1"));
+			terminal.typeKeys("a");
+			expect(terminal.lines).toEqual([]);
+			expect(muxes[0].inputs).toEqual([["handle-1", "a"]]);
+		});
+	});
+});
+
+// Cloud connect-failure circuit breaker (issue #4668) with the false-positive
+// fix: only genuine post-mint socket failures ("closed") count; a worker that
+// is still provisioning (mint 409, surfaced as "waiting") must never trip it.
+describe("cloud connect breaker (issue #4668)", () => {
+	const cloudSession: WorkspaceSession = { ...session, cloud: { orgId: "org-1" } };
+
+	function latest(muxes: FakeMux[]) {
+		return muxes[muxes.length - 1];
+	}
+	// One reconnect cycle: emit a state on the current mux, then let the flat
+	// 1s retry fire so the hook builds the next mux.
+	function cycle(muxes: FakeMux[], state: MuxConnectionState) {
+		act(() => latest(muxes).emitConnection(state));
+		act(() => void vi.advanceTimersByTime(1_100));
+	}
+
+	it("trips into error after 8 genuine socket failures", () => {
+		const { view, muxes } = setup({ attachedSession: cloudSession, coverInitialReplay: false });
+		for (let i = 0; i < 8; i++) cycle(muxes, "closed");
+		expect(view.result.current.state).toBe("error");
+		expect(view.result.current.error).toContain("WebSocket cannot connect");
+		expect(view.result.current.error).toContain("proxy");
+	});
+
+	it("never trips while the worker is still provisioning (mint 409 -> waiting)", () => {
+		const { view, muxes } = setup({ attachedSession: cloudSession, coverInitialReplay: false });
+		// Far more than the threshold: a slow cold start must not false-fire.
+		for (let i = 0; i < 20; i++) cycle(muxes, "waiting");
+		expect(view.result.current.state).toBe("reattaching");
+		expect(view.result.current.error).toBeUndefined();
+	});
+
+	it("does not count provisioning waits mixed in with socket failures", () => {
+		const { view, muxes } = setup({ attachedSession: cloudSession, coverInitialReplay: false });
+		// 7 real failures interleaved with waits that must not add to the count.
+		for (let i = 0; i < 7; i++) {
+			cycle(muxes, "waiting");
+			cycle(muxes, "closed");
+		}
+		// 7 closed < 8, plus 7 waits that don't count -> still retrying.
+		expect(view.result.current.state).toBe("reattaching");
+		expect(view.result.current.error).toBeUndefined();
+	});
+
+	it("polls fast while the worker starts, then falls back to the flat 1s poll", () => {
+		const { muxes } = setup({ attachedSession: cloudSession, coverInitialReplay: false });
+		// A mint 409 ("waiting") early in a cold start retries after 250ms.
+		act(() => latest(muxes).emitConnection("waiting"));
+		act(() => void vi.advanceTimersByTime(249));
+		expect(muxes).toHaveLength(1);
+		act(() => void vi.advanceTimersByTime(1));
+		expect(muxes).toHaveLength(2);
+		// Past the startup window the poll is the flat 1s one again.
+		act(() => void vi.advanceTimersByTime(15_000));
+		act(() => latest(muxes).emitConnection("waiting"));
+		act(() => void vi.advanceTimersByTime(999));
+		expect(muxes).toHaveLength(2);
+		act(() => void vi.advanceTimersByTime(1));
+		expect(muxes).toHaveLength(3);
+	});
+
+	it("keeps genuine socket failures on the 1s poll so the breaker still needs ~8s", () => {
+		const { muxes } = setup({ attachedSession: cloudSession, coverInitialReplay: false });
+		act(() => latest(muxes).emitConnection("closed"));
+		act(() => void vi.advanceTimersByTime(999));
+		expect(muxes).toHaveLength(1);
+		act(() => void vi.advanceTimersByTime(1));
+		expect(muxes).toHaveLength(2);
+	});
+
+	it("resets the failure count after a successful attach", () => {
+		const { view, muxes } = setup({ attachedSession: cloudSession, coverInitialReplay: false });
+		for (let i = 0; i < 5; i++) cycle(muxes, "closed");
+		expect(view.result.current.state).toBe("reattaching");
+		act(() => latest(muxes).emitOpened("handle-1"));
+		expect(view.result.current.state).toBe("attached");
+		// After a real attach the breaker no longer applies (hasAttachedOnce),
+		// so further drops reconnect via backoff without ever erroring.
+		for (let i = 0; i < 5; i++) {
+			act(() => latest(muxes).emitConnection("closed"));
+			act(() => void vi.advanceTimersByTime(10_000));
+		}
+		expect(view.result.current.state).toBe("reattaching");
+		expect(view.result.current.error).toBeUndefined();
 	});
 });

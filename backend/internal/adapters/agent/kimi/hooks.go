@@ -6,17 +6,23 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/hookutil"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
+	aoprocess "github.com/aoagents/agent-orchestrator/backend/internal/process"
 )
 
+var kimiAPIKeyLineRE = regexp.MustCompile(`(?m)^\s*api_key\s*=\s*("([^"]*)"|'([^']*)'|([^\s#]+))`)
+
 const (
-	kimiInstructionsDirName  = ".kimi-code"
-	kimiInstructionsFileName = "AGENTS.md"
-	kimiInstructionsSentinel = "<!-- managed by agent-orchestrator: kimi system prompt -->"
-	kimiInstructionsEnd      = "<!-- /managed by agent-orchestrator: kimi system prompt -->"
+	kimiInstructionsDirName = ".kimi"
+	// kimiCodeInstructionsDirName is where Kimi Code looks for project AGENTS.md.
+	kimiCodeInstructionsDirName = ".kimi-code"
+	kimiInstructionsFileName    = "AGENTS.md"
+	kimiInstructionsSentinel    = "<!-- managed by agent-orchestrator: kimi system prompt -->"
+	kimiInstructionsEnd         = "<!-- /managed by agent-orchestrator: kimi system prompt -->"
 
 	kimiHooksSentinelStart = "# managed by agent-orchestrator: kimi hooks"
 	kimiHooksSentinelEnd   = "# /managed by agent-orchestrator: kimi hooks"
@@ -45,27 +51,67 @@ func (p *Plugin) GetAgentHooks(ctx context.Context, cfg ports.WorkspaceHookConfi
 	if err != nil {
 		return fmt.Errorf("kimi.GetAgentHooks: %w", err)
 	}
-	if systemPrompt == "" {
+	if err := PrepareACPInstructions(ctx, cfg.WorkspacePath, systemPrompt); err != nil {
+		return fmt.Errorf("kimi.GetAgentHooks: %w", err)
+	}
+	return nil
+}
+
+// PrepareACPInstructions installs AO's standing instructions where Kimi Code
+// discovers project-level AGENTS.md files. Chat sessions call this immediately
+// before launching `kimi acp`; unlike TUI sessions, they do not run
+// GetAgentHooks during workspace preparation.
+func PrepareACPInstructions(ctx context.Context, workspacePath, systemPrompt string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if strings.TrimSpace(systemPrompt) == "" {
 		return nil
 	}
-	instructionsPath := kimiInstructionsPath(cfg.WorkspacePath)
+	if strings.TrimSpace(workspacePath) == "" {
+		return errors.New("kimi: workspace path is required for ACP instructions")
+	}
+	// Kimi Code reads <project>/.kimi-code/AGENTS.md; the older Kimi CLI read
+	// .kimi/AGENTS.md. Both are written, so either finds AO's instructions.
+	for _, dir := range []string{kimiCodeInstructionsDirName, kimiInstructionsDirName} {
+		if projectOwnsInstructions(ctx, workspacePath, dir) {
+			continue // The chat driver sends them with the first prompt instead.
+		}
+		path := filepath.Join(workspacePath, dir, kimiInstructionsFileName)
+		if err := writeKimiInstructions(ctx, path, systemPrompt); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func writeKimiInstructions(ctx context.Context, instructionsPath, systemPrompt string) error {
 	var existing []byte
-	existing, err = os.ReadFile(instructionsPath) //nolint:gosec // path built from caller-owned workspace dir
+	existing, err := os.ReadFile(instructionsPath) //nolint:gosec // path built from caller-owned workspace dir
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("kimi.GetAgentHooks: read %s: %w", instructionsPath, err)
+		return fmt.Errorf("kimi: read ACP instructions %s: %w", instructionsPath, err)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 
 	if err := os.MkdirAll(filepath.Dir(instructionsPath), 0o750); err != nil {
-		return fmt.Errorf("kimi.GetAgentHooks: create instruction dir: %w", err)
+		return fmt.Errorf("kimi: create ACP instruction dir: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	body := mergeKimiInstructionFile(string(existing), systemPrompt)
 	if err := hookutil.AtomicWriteFile(instructionsPath, []byte(body), 0o600); err != nil {
-		return fmt.Errorf("kimi.GetAgentHooks: write %s: %w", instructionsPath, err)
+		return fmt.Errorf("kimi: write ACP instructions %s: %w", instructionsPath, err)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	if err := hookutil.EnsureWorkspaceGitignore(filepath.Dir(instructionsPath), kimiInstructionsFileName); err != nil {
-		return fmt.Errorf("kimi.GetAgentHooks: gitignore: %w", err)
+		return fmt.Errorf("kimi: gitignore ACP instructions: %w", err)
 	}
-	return nil
+	return ctx.Err()
 }
 
 func kimiInstructionsPath(workspacePath string) string {
@@ -75,7 +121,10 @@ func kimiInstructionsPath(workspacePath string) string {
 func installKimiConfigHooks(cfg ports.WorkspaceHookConfig) error {
 	home, ok := kimiCodeHomeFromEnv(cfg.Env)
 	if !ok {
-		return errors.New("kimi: AO-managed Kimi Code home is unavailable")
+		return errors.New("kimi: Orchestrator-managed Kimi Code home is unavailable")
+	}
+	if err := seedKimiCredentials(home); err != nil {
+		return err
 	}
 	path := filepath.Join(home, "config.toml")
 	data, err := os.ReadFile(path) //nolint:gosec // path is the AO-managed Kimi config under KIMI_CODE_HOME.
@@ -93,6 +142,107 @@ func installKimiConfigHooks(cfg ports.WorkspaceHookConfig) error {
 	}
 	if err := hookutil.AtomicWriteFile(path, []byte(body), 0o600); err != nil {
 		return fmt.Errorf("write %s: %w", path, err)
+	}
+	return nil
+}
+
+// ShareCredentials gives the Kimi home AO runs Kimi chats in the user's own
+// Kimi login, as a terminal session's hooks do.
+func ShareCredentials(dataDir string) error {
+	if strings.TrimSpace(dataDir) == "" {
+		return nil
+	}
+	return seedKimiCredentials(kimiCodeHomeDir(dataDir))
+}
+
+func seedKimiCredentials(targetHome string) error {
+	sourceHome, ok := kimiCodeHome()
+	if !ok {
+		return nil
+	}
+	if shared, err := shareKimiCredentialStore(sourceHome, targetHome); err != nil || shared {
+		return err
+	}
+	sourceConfigPath := filepath.Join(sourceHome, "config.toml")
+	sourcePaths, err := kimiConfigOAuthCredentialPaths(sourceConfigPath)
+	if err != nil {
+		return fmt.Errorf("read source Kimi config %s: %w", sourceConfigPath, err)
+	}
+	if len(sourcePaths) == 0 {
+		// Preserve the legacy credential-only seed path for profiles created by
+		// Kimi versions that did not persist an OAuth reference in config.toml.
+		sourcePaths = []string{filepath.Join(sourceHome, "credentials", "kimi-code.json")}
+	}
+	for _, sourcePath := range sourcePaths {
+		targetPath := filepath.Join(targetHome, "credentials", filepath.Base(sourcePath))
+		if err := seedKimiCredential(sourcePath, targetPath); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// shareKimiCredentialStore links AO's Kimi home's credentials to the user's
+// own: Kimi rotates its refresh token, so a copy goes stale and two copies can
+// sign each other out. It reports false where the user has no Kimi login or a
+// link cannot be made (Windows without the privilege), leaving the copy below.
+func shareKimiCredentialStore(sourceHome, targetHome string) (bool, error) {
+	source := filepath.Join(sourceHome, "credentials")
+	target := filepath.Join(targetHome, "credentials")
+	if sameKimiConfigPath(source, target) {
+		return true, nil
+	}
+	if status, ok, err := kimiCredentialsAuthStatus(filepath.Join(source, "kimi-code.json")); err != nil || !ok || status != ports.AgentAuthStatusAuthorized {
+		return false, nil //nolint:nilerr // No usable login to share; the seeded copy stays.
+	}
+	if link, err := os.Readlink(target); err == nil && sameKimiConfigPath(link, source) {
+		return true, nil
+	}
+	if err := os.MkdirAll(targetHome, 0o700); err != nil {
+		return false, fmt.Errorf("create Orchestrator Kimi home: %w", err)
+	}
+	// AO's folder only held seeded copies; it is restored if the link fails.
+	aside := target + ".seeded"
+	_ = os.RemoveAll(aside)
+	if err := os.Rename(target, aside); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, fmt.Errorf("set aside Orchestrator's Kimi credentials: %w", err)
+	}
+	if err := os.Symlink(source, target); err != nil {
+		_ = os.Rename(aside, target)
+		return false, nil //nolint:nilerr // No link (e.g. Windows without the privilege); the copy is restored.
+	}
+	_ = os.RemoveAll(aside)
+	return true, nil
+}
+
+func seedKimiCredential(sourcePath, targetPath string) error {
+	if sameKimiConfigPath(sourcePath, targetPath) {
+		return nil
+	}
+	// A newer login replaces the copy, which went stale once Kimi renewed it.
+	if target, err := os.Stat(targetPath); err == nil {
+		if source, err := os.Stat(sourcePath); err != nil || !source.ModTime().After(target.ModTime()) {
+			return nil //nolint:nilerr // No newer login to copy; the existing one stays.
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("stat target Kimi credentials %s: %w", targetPath, err)
+	}
+	status, ok, err := kimiCredentialsAuthStatus(sourcePath)
+	if err != nil {
+		return fmt.Errorf("read source Kimi credentials %s: %w", sourcePath, err)
+	}
+	if !ok || status != ports.AgentAuthStatusAuthorized {
+		return nil
+	}
+	data, err := os.ReadFile(sourcePath) //nolint:gosec // user Kimi credentials copied into AO's isolated Kimi home.
+	if err != nil {
+		return fmt.Errorf("read source Kimi credentials %s: %w", sourcePath, err)
+	}
+	if err := os.MkdirAll(filepath.Dir(targetPath), 0o700); err != nil {
+		return fmt.Errorf("create target Kimi credentials dir: %w", err)
+	}
+	if err := hookutil.AtomicWriteFile(targetPath, data, 0o600); err != nil {
+		return fmt.Errorf("write target Kimi credentials %s: %w", targetPath, err)
 	}
 	return nil
 }
@@ -129,9 +279,36 @@ func kimiSeedConfig(targetPath string, existing []byte) ([]byte, bool, error) {
 		return nil, false, fmt.Errorf("read source Kimi config %s: %w", sourcePath, err)
 	}
 	if !kimiConfigHasAPIKey(source) {
-		return nil, false, nil
+		// Device-code logins leave api_key empty and keep their tokens in the
+		// credential file. The full config is still required for default_model,
+		// the provider/OAuth mapping, model aliases, services, and permissions.
+		authorized, err := kimiSourceOAuthAuthorized(sourceHome)
+		if err != nil {
+			return nil, false, err
+		}
+		if !authorized {
+			return nil, false, nil
+		}
 	}
 	return source, true, nil
+}
+
+func kimiSourceOAuthAuthorized(sourceHome string) (bool, error) {
+	configPath := filepath.Join(sourceHome, "config.toml")
+	paths, err := kimiConfigOAuthCredentialPaths(configPath)
+	if err != nil {
+		return false, fmt.Errorf("read source Kimi config %s: %w", configPath, err)
+	}
+	for _, path := range paths {
+		status, ok, err := kimiCredentialsAuthStatus(path)
+		if err != nil {
+			return false, fmt.Errorf("read source Kimi credentials %s: %w", path, err)
+		}
+		if ok && status == ports.AgentAuthStatusAuthorized {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func kimiConfigCanSeed(existing []byte) bool {
@@ -191,11 +368,23 @@ func mergeKimiHooksConfig(existing string) string {
 	return joinKimiConfigParts(existing[:start], block, existing[end:])
 }
 
+// kimiHooksConfigBlock lists the hooks AO installs into the AO-managed Kimi
+// config. The tool-use trio keeps the activity state active mid-turn: without
+// it the Stop of a prior step parks the session on idle for the rest of the
+// turn even while the agent keeps executing tools. Kimi's PermissionResult is
+// installed as AO's canonical permission-resolved event so the shared deriver
+// reports active and lifecycle clears waiting_input as soon as the approval
+// dialog resolves; permission-request keeps the session on waiting_input until
+// then, and lifecycle's sticky suppression stops the trio from clearing it.
 func kimiHooksConfigBlock() string {
 	return kimiHooksSentinelStart + "\n\n" +
 		kimiHookEntry("SessionStart", "startup", "ao hooks kimi session-start") +
 		kimiHookEntry("UserPromptSubmit", "", "ao hooks kimi user-prompt-submit") +
+		kimiHookEntry("PreToolUse", "", "ao hooks kimi pre-tool-use") +
+		kimiHookEntry("PostToolUse", "", "ao hooks kimi post-tool-use") +
+		kimiHookEntry("PostToolUseFailure", "", "ao hooks kimi post-tool-use-failure") +
 		kimiHookEntry("PermissionRequest", "", "ao hooks kimi permission-request") +
+		kimiHookEntry("PermissionResult", "", "ao hooks kimi permission-resolved") +
 		kimiHookEntry("Stop", "", "ao hooks kimi stop") +
 		kimiHooksSentinelEnd + "\n"
 }
@@ -292,4 +481,28 @@ func joinKimiInstructionParts(prefix, block, suffix string) string {
 		b.WriteString(suffix)
 	}
 	return b.String()
+}
+
+// CodeInstructionsOwnedByProject reports whether AO must leave Kimi Code's
+// project instructions file alone, so its standing instructions need another
+// way in.
+func CodeInstructionsOwnedByProject(ctx context.Context, workspacePath string) bool {
+	return projectOwnsInstructions(ctx, workspacePath, kimiCodeInstructionsDirName)
+}
+
+// projectOwnsInstructions: a committed file would carry AO's block into the
+// project's commits, and a linked folder would take the write outside the
+// workspace.
+func projectOwnsInstructions(ctx context.Context, workspacePath, dir string) bool {
+	if info, err := os.Lstat(filepath.Join(workspacePath, dir)); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return true
+	}
+	return gitTracked(ctx, filepath.Join(workspacePath, dir, kimiInstructionsFileName))
+}
+
+// gitTracked reports whether git tracks path. Any failure (no git, no
+// repository) reads as untracked.
+func gitTracked(ctx context.Context, path string) bool {
+	cmd := aoprocess.CommandContext(ctx, "git", "--no-optional-locks", "-C", filepath.Dir(path), "ls-files", "--error-unmatch", "--", filepath.Base(path))
+	return cmd.Run() == nil
 }

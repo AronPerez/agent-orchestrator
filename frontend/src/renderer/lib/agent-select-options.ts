@@ -1,6 +1,25 @@
-import type { components } from "../../api/schema";
+import { defaultReviewerHarness } from "./reviewer-harnesses";
 
-type AgentInfo = components["schemas"]["AgentInfo"];
+export type AgentInfo = {
+	authentication: {
+		state: "authorized" | "unauthorized" | "unknown" | "not_applicable" | "configured";
+		freshness: "fresh" | "stale" | "checking";
+	};
+	effectiveReadiness: "ready" | "not_ready" | "unknown";
+	id: string;
+	installation: {
+		state: "installed" | "not_installed" | "unknown";
+		freshness: "fresh" | "stale" | "checking";
+	};
+	label: string;
+	lastUsedAt?: string | null;
+	usageCount: number;
+};
+
+export const DEFAULT_AGENT_PRIORITY = ["claude-code", "codex", "cursor", "opencode", "opencode-v2", "aider"] as const;
+export const DEFAULT_AGENT_PRIORITY_RANK = new Map<string, number>(
+	DEFAULT_AGENT_PRIORITY.map((agent, index) => [agent, index]),
+);
 
 export type AgentStatusTone = "success" | "warning" | "muted";
 
@@ -12,64 +31,202 @@ export type RankedAgentOption = AgentInfo & {
 	statusTone: AgentStatusTone;
 };
 
+export function unknownAgentReadiness(id: string, label: string): AgentInfo {
+	return {
+		id,
+		label,
+		installation: {
+			state: "unknown",
+			freshness: "stale",
+		},
+		authentication: {
+			state: "unknown",
+			freshness: "stale",
+		},
+		effectiveReadiness: "unknown",
+		usageCount: 0,
+		lastUsedAt: null,
+	};
+}
+
 export function agentLabelCompare(a: AgentInfo, b: AgentInfo): number {
 	return a.label.localeCompare(b.label) || a.id.localeCompare(b.id);
 }
 
-function agentStatus(
-	installedAgent: AgentInfo | undefined,
-	isAuthorized: boolean,
-	isAuthUnknown: boolean,
-): Pick<RankedAgentOption, "status" | "statusTone"> {
-	if (!installedAgent) {
+export function agentUsageCompare(a: AgentInfo, b: AgentInfo): number {
+	const byFrequency = (b.usageCount ?? 0) - (a.usageCount ?? 0);
+	if (byFrequency !== 0) return byFrequency;
+	const byRecency = (b.lastUsedAt ?? "").localeCompare(a.lastUsedAt ?? "");
+	if (byRecency !== 0) return byRecency;
+	return 0;
+}
+
+export type ProjectAgentDefaults = {
+	workerAgent: string;
+	orchestratorAgent: string;
+	reviewerAgent: string;
+};
+
+// The daemon's own default agent, used when no agent could be checked at all.
+const FALLBACK_PROJECT_AGENT = DEFAULT_AGENT_PRIORITY[0];
+
+function isConfirmedAgent(agent: AgentInfo): boolean {
+	return agent.installation.state === "installed" &&
+		["authorized", "not_applicable", "configured"].includes(agent.authentication.state);
+}
+
+// How much AO knows about an agent: confirmed installed and signed in, found
+// installed with sign-in not checked yet, or not checked at all.
+function readinessTier(agent: AgentInfo): number {
+	if (isConfirmedAgent(agent)) return 2;
+	return agent.installation.state === "installed" ? 1 : 0;
+}
+
+/**
+ * The agents a new project can start on, most preferred first. Agents AO found
+ * installed and signed in come first, then agents it found installed but whose
+ * sign-in it has not checked, then agents it has not checked at all, so an
+ * agent that may not be installed never beats one that is. Within each group,
+ * AO's integration priority decides. Missing or signed-out agents
+ * are left out. "configured" counts as signed in: AO cannot verify most
+ * credentials, and that is not a reason to pass over an agent.
+ */
+export function preferredAgentList(agents: readonly AgentInfo[]): string[] {
+	const priority = (agent: AgentInfo) => DEFAULT_AGENT_PRIORITY_RANK.get(agent.id) ?? Number.MAX_SAFE_INTEGER;
+	return agents
+		.filter(isLaunchableAgent)
+		.sort(
+			(a, b) =>
+				readinessTier(b) - readinessTier(a) ||
+				priority(a) - priority(b) ||
+				agentLabelCompare(a, b),
+		)
+		.map((agent) => agent.id);
+}
+
+/**
+ * Whether checks AO has not finished could still change the pick: the agent AO
+ * prefers most among the usable ones is not confirmed yet. A snapshot taken
+ * before the daemon's first checks reads "not checked" for every agent, and
+ * ranking it would start the project on Claude Code even when only Codex is
+ * installed.
+ */
+export function preferredAgentNeedsChecks(agents: readonly AgentInfo[]): boolean {
+	const priority = (agent: AgentInfo) => DEFAULT_AGENT_PRIORITY_RANK.get(agent.id) ?? Number.MAX_SAFE_INTEGER;
+	const first = agents
+		.filter(isLaunchableAgent)
+		.sort((a, b) => priority(a) - priority(b) || agentLabelCompare(a, b))[0];
+	return first !== undefined && !isConfirmedAgent(first);
+}
+
+/**
+ * A new project starts the worker and orchestrator on the most preferred agent;
+ * project settings can change each one. Only the unattended-safe reviewers can
+ * review by default (other reviewers need an explicit choice, and an older
+ * remote host may not know them), so the reviewer is the most preferred of
+ * those this machine has, and Claude Code, the daemon's own fallback, when it
+ * has none.
+ */
+export function defaultProjectAgents(agents: readonly AgentInfo[]): ProjectAgentDefaults {
+	const ranked = preferredAgentList(agents);
+	const top = ranked[0] ?? FALLBACK_PROJECT_AGENT;
+	return {
+		workerAgent: top,
+		orchestratorAgent: top,
+		reviewerAgent: ranked.find((id) => defaultReviewerHarness(id) === id) ?? defaultReviewerHarness(top),
+	};
+}
+
+function agentStatus(agent: AgentInfo): Pick<RankedAgentOption, "status" | "statusTone"> {
+	if (agent.installation.state === "not_installed") {
 		return { status: "Needs install", statusTone: "muted" };
 	}
-	if (isAuthUnknown) {
-		return { status: "Auth unknown", statusTone: "warning" };
-	}
-	if (!isAuthorized) {
+	if (agent.authentication.state === "unauthorized") {
 		return { status: "Needs auth", statusTone: "warning" };
 	}
-	// Authorized agents stay clean — only surface problem statuses in the menu.
+	if (agent.installation.state === "unknown") {
+		return { status: "Install unknown", statusTone: "warning" };
+	}
+	if (agent.authentication.state === "unknown") {
+		// Inconclusive checks belong on Agent Harnesses, not in agent pickers.
+		return { status: "", statusTone: "muted" };
+	}
+	// Keep credential verification details on Agent Harnesses. A configured
+	// credential stays neutral rather than inheriting the known-good tone.
+	if (agent.authentication.state === "configured") {
+		return { status: "", statusTone: "muted" };
+	}
+	// Known-good agents stay selectable even while stale or checking; freshness
+	// is informative coordinator state, not a reason for the renderer to block.
 	return { status: "", statusTone: "success" };
 }
 
+/** Cached known-good agents remain usable while the daemon refreshes them. */
+export function isReadyAgent(agent: AgentInfo): boolean {
+	return agent.installation.state === "installed" &&
+		(agent.authentication.state === "authorized" || agent.authentication.state === "not_applicable");
+}
+
+/** Unknown readiness is not a rejection; only definite failures block launch. */
+export function isLaunchableAgent(agent: AgentInfo): boolean {
+	return agent.installation.state !== "not_installed" && agent.authentication.state !== "unauthorized";
+}
+
+/**
+ * Whether AO has found a launchable agent installed. A pick saved to an
+ * existing project needs one: with every agent unchecked the ranking always
+ * starts with Claude Code, installed or not.
+ */
+export function hasInstalledAgent(agents: readonly AgentInfo[]): boolean {
+	return agents.some((agent) => isLaunchableAgent(agent) && agent.installation.state === "installed");
+}
+
 export function buildRankedAgentOptions({
-	supported,
-	installed,
-	authorized,
+	agents,
 	priorityRank,
 	fallbackAgents,
 	filter,
 }: {
-	supported?: AgentInfo[];
-	installed?: AgentInfo[];
-	authorized?: AgentInfo[];
+	agents?: AgentInfo[];
 	priorityRank: Map<string, number>;
 	fallbackAgents: AgentInfo[];
 	filter?: (agent: AgentInfo) => boolean;
 }): RankedAgentOption[] {
-	const supportedAgents = (supported ?? fallbackAgents).filter((agent) => (filter ? filter(agent) : true));
-	const installedAgents = installed ?? supportedAgents;
-	const authorizedAgents = authorized ?? supportedAgents;
-	const authorizedIds = new Set(authorizedAgents.map((agent) => agent.id));
-	const installedById = new Map(installedAgents.map((agent) => [agent.id, agent]));
-
-	return supportedAgents
+	return (agents ?? fallbackAgents)
+		.filter((agent) => (filter ? filter(agent) : true))
 		.map((agent) => {
-			const installedAgent = installedById.get(agent.id);
-			const authStatus = installedAgent?.authStatus;
-			const isAuthorized = authorizedIds.has(agent.id) || authStatus === "authorized";
-			const isAuthUnknown = Boolean(installedAgent) && !isAuthorized && authStatus !== "unauthorized";
-			const isSelectable = isAuthorized || isAuthUnknown;
-			const rank = isAuthorized ? 0 : isAuthUnknown ? 1 : installedAgent ? 2 : 3;
+			const isInstallationUnknown = agent.installation.state === "unknown";
+			// Configured ranks with unknown, not below it: a credential AO could
+			// not validate is still more evidence than no observation at all,
+			// and neither is a reason to make the agent unselectable.
+			const isAuthUnknown =
+				agent.authentication.state === "unknown" || agent.authentication.state === "configured";
+			const isAuthorized =
+				agent.authentication.state === "authorized" || agent.authentication.state === "not_applicable";
+			const isDefinitelyUnavailable =
+				agent.installation.state === "not_installed" || agent.authentication.state === "unauthorized";
+			const isSelectable = !isDefinitelyUnavailable;
+			const rank =
+				isAuthorized && agent.installation.state === "installed"
+					? 0
+					: !isDefinitelyUnavailable && (isInstallationUnknown || isAuthUnknown)
+						? 1
+						: agent.installation.state === "installed"
+							? 2
+							: 3;
 			return {
 				...agent,
 				disabled: !isSelectable,
 				priorityRank: priorityRank.get(agent.id) ?? Number.MAX_SAFE_INTEGER,
 				rank,
-				...agentStatus(installedAgent, isAuthorized, isAuthUnknown),
+				...agentStatus(agent),
 			};
 		})
-		.sort((a, b) => a.rank - b.rank || a.priorityRank - b.priorityRank || agentLabelCompare(a, b));
+		.sort(
+			(a, b) =>
+				a.rank - b.rank ||
+				agentUsageCompare(a, b) ||
+				a.priorityRank - b.priorityRank ||
+				agentLabelCompare(a, b),
+		);
 }

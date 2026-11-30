@@ -7,9 +7,39 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 )
+
+func TestReadRuntimeToken(t *testing.T) {
+	tests := []struct {
+		name   string
+		input  string
+		want   string
+		failed bool
+	}{
+		{name: "newline-delimited", input: "secret-token\n", want: "secret-token"},
+		{name: "eof-delimited", input: "secret-token", want: "secret-token"},
+		{name: "empty", input: "\n", failed: true},
+		{name: "too-long", input: strings.Repeat("x", 257), failed: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := ReadRuntimeToken(strings.NewReader(tt.input))
+			if tt.failed {
+				if err == nil {
+					t.Fatalf("ReadRuntimeToken(%q) succeeded", tt.input)
+				}
+				return
+			}
+			if err != nil || got != tt.want {
+				t.Fatalf("ReadRuntimeToken(%q) = %q, %v; want %q", tt.input, got, err, tt.want)
+			}
+		})
+	}
+}
 
 func TestBrokerExecuteRoundTrip(t *testing.T) {
 	broker := New(slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -27,9 +57,7 @@ func TestBrokerExecuteRoundTrip(t *testing.T) {
 	defer func() { _ = conn.Close() }()
 	enc := json.NewEncoder(conn)
 	dec := json.NewDecoder(conn)
-	if err := enc.Encode(wireMessage{Type: "hello", Version: ProtocolVersion}); err != nil {
-		t.Fatal(err)
-	}
+	handshake(t, enc, dec, "")
 	waitConnected(t, broker)
 
 	resultCh := make(chan Result, 1)
@@ -72,6 +100,68 @@ func TestBrokerExecuteRoundTrip(t *testing.T) {
 	}
 }
 
+func TestBrokerExecuteWaitsForRuntimeReconnect(t *testing.T) {
+	broker := New(nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = broker.Serve(ctx, ln) }()
+
+	resultCh := make(chan Result, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		result, err := broker.Execute(context.Background(), "session-1", "snapshot", nil)
+		if err != nil {
+			errCh <- err
+			return
+		}
+		resultCh <- result
+	}()
+
+	conn, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	enc := json.NewEncoder(conn)
+	dec := json.NewDecoder(conn)
+	handshake(t, enc, dec, "")
+	var command wireMessage
+	if err := dec.Decode(&command); err != nil {
+		t.Fatal(err)
+	}
+	if command.Type != "command" || command.Action != "snapshot" {
+		t.Fatalf("command = %#v", command)
+	}
+	if err := enc.Encode(wireMessage{Type: "result", RequestID: command.RequestID, OK: true, Result: json.RawMessage(`{"ok":true}`)}); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case err := <-errCh:
+		t.Fatal(err)
+	case result := <-resultCh:
+		if result.Value.(map[string]interface{})["ok"] != true {
+			t.Fatalf("result = %#v", result.Value)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for result")
+	}
+}
+
+func TestBrokerExecuteHonorsContextWhileWaitingForRuntime(t *testing.T) {
+	broker := New(nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	_, err := broker.Execute(ctx, "session-1", "snapshot", nil)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("error = %v, want context deadline", err)
+	}
+}
+
 func TestBrokerMapsRuntimeError(t *testing.T) {
 	broker := New(slog.New(slog.NewTextHandler(io.Discard, nil)))
 	ctx, cancel := context.WithCancel(context.Background())
@@ -88,7 +178,7 @@ func TestBrokerMapsRuntimeError(t *testing.T) {
 	defer func() { _ = conn.Close() }()
 	enc := json.NewEncoder(conn)
 	dec := json.NewDecoder(conn)
-	_ = enc.Encode(wireMessage{Type: "hello", Version: ProtocolVersion})
+	handshake(t, enc, dec, "")
 	waitConnected(t, broker)
 
 	errCh := make(chan error, 1)
@@ -119,8 +209,10 @@ func TestBrokerMapsRuntimeError(t *testing.T) {
 
 func TestBrokerUnavailableWithoutElectron(t *testing.T) {
 	broker := New(nil)
-	if _, err := broker.Execute(context.Background(), "session-1", "snapshot", nil); !errors.Is(err, ErrUnavailable) {
-		t.Fatalf("error = %v, want ErrUnavailable", err)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if _, err := broker.Execute(ctx, "session-1", "snapshot", nil); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("error = %v, want context deadline", err)
 	}
 }
 
@@ -134,24 +226,44 @@ func TestBrokerRejectsInvalidRuntimeToken(t *testing.T) {
 	}
 	go func() { _ = broker.Serve(ctx, ln) }()
 
-	invalid, err := net.Dial("tcp", ln.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := json.NewEncoder(invalid).Encode(wireMessage{
-		Type:    "hello",
-		Version: ProtocolVersion,
-		Token:   "wrong-token",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	_ = invalid.SetReadDeadline(time.Now().Add(time.Second))
-	if _, err := invalid.Read(make([]byte, 1)); err == nil {
-		t.Fatal("invalid runtime connection remained open")
-	}
-	_ = invalid.Close()
-	if broker.Status().Connected {
-		t.Fatal("broker accepted an invalid runtime token")
+	for _, tc := range []struct {
+		name  string
+		hello string
+		code  string
+	}{
+		{"wrong token", `{"type":"hello","version":2,"token":"wrong-token"}`, "BROWSER_RUNTIME_TOKEN_REJECTED"},
+		{"missing token", `{"type":"hello","version":2}`, "BROWSER_RUNTIME_TOKEN_REJECTED"},
+		{"other protocol", `{"type":"hello","version":4,"token":"expected-token"}`, "BROWSER_RUNTIME_PROTOCOL_MISMATCH"},
+		{"not a hello", `{"type":"result","requestId":"r1"}`, "BROWSER_RUNTIME_BAD_HELLO"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			invalid, err := net.Dial("tcp", ln.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = invalid.Close() }()
+			if _, err := io.WriteString(invalid, tc.hello+"\n"); err != nil {
+				t.Fatal(err)
+			}
+			// The runtime learns it was refused, and why, before the daemon closes.
+			_ = invalid.SetReadDeadline(time.Now().Add(browserRuntimeTestTimeout()))
+			dec := json.NewDecoder(invalid)
+			var reply wireMessage
+			if err := dec.Decode(&reply); err != nil {
+				t.Fatal(err)
+			}
+			if reply.Type != "hello-rejected" || reply.Error == nil || reply.Error.Code != tc.code {
+				t.Fatalf("reply = %#v, want hello-rejected with %s", reply, tc.code)
+			}
+			// Only EOF proves the daemon closed the connection; a deadline timeout
+			// would mean it stayed open.
+			if err := dec.Decode(&reply); !errors.Is(err, io.EOF) {
+				t.Fatalf("read after hello-rejected: err = %v, reply = %#v; want io.EOF from the daemon closing", err, reply)
+			}
+			if broker.Status().Connected {
+				t.Fatal("broker accepted an invalid hello")
+			}
+		})
 	}
 
 	valid, err := net.Dial("tcp", ln.Addr().String())
@@ -159,55 +271,87 @@ func TestBrokerRejectsInvalidRuntimeToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = valid.Close() }()
-	if err := json.NewEncoder(valid).Encode(wireMessage{
-		Type:    "hello",
-		Version: ProtocolVersion,
-		Token:   "expected-token",
-	}); err != nil {
-		t.Fatal(err)
-	}
+	handshake(t, json.NewEncoder(valid), json.NewDecoder(valid), "expected-token")
 	waitConnected(t, broker)
 }
 
 func TestBrokerCancellationSendsCancelFrame(t *testing.T) {
 	broker := New(nil)
-	ctx, stop := context.WithCancel(context.Background())
-	defer stop()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	go func() { _ = broker.Serve(ctx, ln) }()
-	conn, err := net.Dial("tcp", ln.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = conn.Close() }()
-	enc, dec := json.NewEncoder(conn), json.NewDecoder(conn)
-	_ = enc.Encode(wireMessage{Type: "hello", Version: ProtocolVersion})
-	waitConnected(t, broker)
+	brokerConn, runtimeConn := net.Pipe()
+	pausedConn := newPauseAfterFirstWriteConn(brokerConn)
+	t.Cleanup(func() {
+		pausedConn.release()
+		_ = brokerConn.Close()
+		_ = runtimeConn.Close()
+	})
+	broker.mu.Lock()
+	broker.conn = pausedConn
+	broker.connectedAt = time.Now().UTC()
+	broker.mu.Unlock()
+	dec := json.NewDecoder(runtimeConn)
 
 	requestCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	errCh := make(chan error, 1)
 	go func() {
 		_, err := broker.Execute(requestCtx, "session-1", "wait", nil)
 		errCh <- err
 	}()
 	var command wireMessage
+	_ = runtimeConn.SetReadDeadline(time.Now().Add(browserRuntimeTestTimeout()))
 	if err := dec.Decode(&command); err != nil {
 		t.Fatal(err)
 	}
+	<-pausedConn.firstWriteDone
+	waitPendingRequest(t, broker, command.RequestID)
 	cancel()
+	pausedConn.release()
 	var cancelMessage wireMessage
+	_ = runtimeConn.SetReadDeadline(time.Now().Add(browserRuntimeTestTimeout()))
 	if err := dec.Decode(&cancelMessage); err != nil {
 		t.Fatal(err)
 	}
+	_ = runtimeConn.SetReadDeadline(time.Time{})
 	if cancelMessage.Type != "cancel" || cancelMessage.RequestID != command.RequestID {
 		t.Fatalf("cancel message = %#v, command = %#v", cancelMessage, command)
 	}
-	if err := <-errCh; !errors.Is(err, context.Canceled) {
-		t.Fatalf("Execute error = %v", err)
+	select {
+	case err := <-errCh:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Execute error = %v", err)
+		}
+	case <-time.After(browserRuntimeTestTimeout()):
+		t.Fatal("Execute did not return after request cancellation")
 	}
+}
+
+type pauseAfterFirstWriteConn struct {
+	net.Conn
+	firstWriteDone chan struct{}
+	releaseWrite   chan struct{}
+	pauseOnce      sync.Once
+	releaseOnce    sync.Once
+}
+
+func newPauseAfterFirstWriteConn(conn net.Conn) *pauseAfterFirstWriteConn {
+	return &pauseAfterFirstWriteConn{
+		Conn:           conn,
+		firstWriteDone: make(chan struct{}),
+		releaseWrite:   make(chan struct{}),
+	}
+}
+
+func (c *pauseAfterFirstWriteConn) Write(frame []byte) (int, error) {
+	written, err := c.Conn.Write(frame)
+	c.pauseOnce.Do(func() {
+		close(c.firstWriteDone)
+		<-c.releaseWrite
+	})
+	return written, err
+}
+
+func (c *pauseAfterFirstWriteConn) release() {
+	c.releaseOnce.Do(func() { close(c.releaseWrite) })
 }
 
 func TestBrokerWriteObservesContext(t *testing.T) {
@@ -229,13 +373,167 @@ func TestBrokerWriteObservesContext(t *testing.T) {
 	}
 }
 
+// handshake sends a hello and requires hello-ok as the daemon's first frame.
+func handshake(t *testing.T, enc *json.Encoder, dec *json.Decoder, token string) {
+	t.Helper()
+	if err := enc.Encode(wireMessage{Type: "hello", Version: ProtocolVersion, Token: token}); err != nil {
+		t.Fatal(err)
+	}
+	var reply wireMessage
+	if err := dec.Decode(&reply); err != nil {
+		t.Fatal(err)
+	}
+	if reply.Type != "hello-ok" {
+		t.Fatalf("first daemon frame = %#v, want hello-ok", reply)
+	}
+}
+
 func waitConnected(t *testing.T, broker *Broker) {
 	t.Helper()
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(browserRuntimeTestTimeout())
 	for !broker.Status().Connected {
 		if time.Now().After(deadline) {
 			t.Fatal("browser runtime did not connect")
 		}
 		time.Sleep(time.Millisecond)
+	}
+}
+
+func waitPendingRequest(t *testing.T, broker *Broker, requestID string) {
+	t.Helper()
+	deadline := time.Now().Add(browserRuntimeTestTimeout())
+	for {
+		broker.mu.Lock()
+		_, ok := broker.pending[requestID]
+		broker.mu.Unlock()
+		if ok {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("browser request %q was not registered as pending", requestID)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func browserRuntimeTestTimeout() time.Duration {
+	if testing.Short() {
+		return time.Second
+	}
+	return 5 * time.Second
+}
+
+func TestBrokerPeerVerifierRejectsBeforeHello(t *testing.T) {
+	broker := New(nil)
+	broker.SetTransport("chrome-extension")
+	var calls int
+	var mu sync.Mutex
+	broker.SetPeerVerifier(func(net.Conn) error {
+		mu.Lock()
+		defer mu.Unlock()
+		calls++
+		if calls == 1 {
+			return errors.New("unexpected peer")
+		}
+		return nil
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = broker.Serve(ctx, ln) }()
+
+	rejected, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = json.NewEncoder(rejected).Encode(wireMessage{Type: "hello", Version: ProtocolVersion})
+	_ = rejected.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := rejected.Read(make([]byte, 1)); err == nil {
+		t.Fatal("rejected peer remained connected")
+	}
+	_ = rejected.Close()
+	if broker.Status().Connected {
+		t.Fatal("broker accepted a rejected peer")
+	}
+
+	accepted, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = accepted.Close() }()
+	if err := json.NewEncoder(accepted).Encode(wireMessage{
+		Type:          "hello",
+		Version:       ProtocolVersion,
+		Client:        "ao-chrome-extension",
+		ClientVersion: "1.2.3",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	waitConnected(t, broker)
+	status := broker.Status()
+	if status.Transport != "chrome-extension" || status.Client != "ao-chrome-extension" || status.ClientVersion != "1.2.3" {
+		t.Fatalf("status = %#v", status)
+	}
+	_ = accepted.Close()
+	deadline := time.Now().Add(browserRuntimeTestTimeout())
+	for broker.Status().Connected {
+		if time.Now().After(deadline) {
+			t.Fatal("broker did not observe disconnect")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if status := broker.Status(); status.Client != "" || status.ClientVersion != "" {
+		t.Fatalf("client metadata survived disconnect: %#v", status)
+	}
+}
+
+func TestBrokerDefaultsToElectronTransport(t *testing.T) {
+	if got := New(nil).Status().Transport; got != TransportElectron {
+		t.Fatalf("transport = %q, want %q", got, TransportElectron)
+	}
+}
+
+func TestBrokerExclusiveKeepsFirstRuntime(t *testing.T) {
+	broker := New(nil)
+	broker.SetExclusive(true)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = broker.Serve(ctx, ln) }()
+
+	first, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = first.Close() }()
+	if err := json.NewEncoder(first).Encode(wireMessage{Type: "hello", Version: ProtocolVersion, ClientVersion: "first"}); err != nil {
+		t.Fatal(err)
+	}
+	waitConnected(t, broker)
+
+	second, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = second.Close() }()
+	if err := json.NewEncoder(second).Encode(wireMessage{Type: "hello", Version: ProtocolVersion, ClientVersion: "second"}); err != nil {
+		t.Fatal(err)
+	}
+	_ = second.SetReadDeadline(time.Now().Add(time.Second))
+	var rejected wireMessage
+	if err := json.NewDecoder(second).Decode(&rejected); err != nil {
+		t.Fatal(err)
+	}
+	if rejected.Type != "hello-rejected" || rejected.Error == nil || rejected.Error.Code != "BROWSER_RUNTIME_BUSY" {
+		t.Fatalf("rejection = %#v", rejected)
+	}
+	if got := broker.Status().ClientVersion; got != "first" {
+		t.Fatalf("connected runtime = %q, want first", got)
 	}
 }

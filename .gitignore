@@ -75,6 +75,10 @@ frontend/test-results/
 
 # built daemon binary copied into the frontend bundle dir
 frontend/daemon/
+# built AO Browser Bridge extension (scripts/build-browser-extension.mjs)
+frontend/browser-extension/
+frontend/tmux/
+frontend/resources/acp-runtime/
 
 # Runtime lock file (session-specific, regenerated each run)
 .claude/scheduled_tasks.lock
@@ -82,6 +86,9 @@ frontend/daemon/
 # Daemon run-state; lives at ~/.ao/running.json, written wherever the daemon
 # starts — never commit a stray copy
 scripts/running.json
+# pinned native binaries (browser automation, cloudflared) copied during package preparation
+frontend/agent-browser/
+frontend/cloudflared/
 
 # Locally-added agent skills (not for the team), except curated project skills
 .agents/
@@ -91,6 +98,10 @@ scripts/running.json
 .agents/skills/*
 !.agents/skills/ao-desktop-dev/
 !.agents/skills/ao-desktop-dev/**
+!.agents/skills/bug-triage/
+!.agents/skills/bug-triage/**
+!.agents/skills/pr-description/
+!.agents/skills/pr-description/**
 skills-lock.json
 
 # e2e pod gate: downloaded pod logs/traces (uploaded as CI artifacts, not committed)
@@ -98,3 +109,9 @@ e2e-artifacts/
 
 # Local pnpm artifacts
 pnpm-lock.yaml
+
+# Serena MCP local project config
+.serena/
+
+/frontend/wake-helper/
+/frontend/dictation-helper/

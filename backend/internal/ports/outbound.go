@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 )
@@ -75,22 +76,151 @@ type AgentMessenger interface {
 	Send(ctx context.Context, id domain.SessionID, message string) error
 }
 
+type clientMessageIDKey struct{}
+
+// WithClientMessageID asks the AgentMessenger that receives ctx to deliver its
+// message under clientMessageID, a stable id a Chat session records with the
+// message. A caller uses it to find out later whether that exact message
+// reached the agent. Messengers that cannot carry an id ignore it.
+func WithClientMessageID(ctx context.Context, clientMessageID string) context.Context {
+	return context.WithValue(ctx, clientMessageIDKey{}, clientMessageID)
+}
+
+// ClientMessageIDFromContext returns the id set by WithClientMessageID, or "".
+func ClientMessageIDFromContext(ctx context.Context) string {
+	id, _ := ctx.Value(clientMessageIDKey{}).(string)
+	return id
+}
+
+// ErrDeliveryUnconfirmed is returned by an AgentMessenger that wrote the
+// message to the agent but could not confirm the agent accepted it. The
+// message is not lost; callers must not resend it as if it never arrived.
+var ErrDeliveryUnconfirmed = errors.New("session: message delivery was not acknowledged")
+
 // ---- runtime / agent / workspace plugin ports ----
 
 // Runtime is the full runtime adapter contract: session creation/teardown plus
 // liveness probing for reapers and terminal attachment.
 type Runtime interface {
 	Create(ctx context.Context, cfg RuntimeConfig) (RuntimeHandle, error)
-	// Destroy tears down the session and must not return nil until the agent
-	// process is confirmed gone. Manager.Kill marks a session terminated only
-	// after Destroy succeeds, so a Destroy that returned while the agent was
-	// still alive would let a "terminated" session keep running and complete
-	// outbound side effects (the reap-then-resurrect bug). An already-gone
-	// session is a nil (idempotent) success.
 	Destroy(ctx context.Context, handle RuntimeHandle) error
 	GetOutput(ctx context.Context, handle RuntimeHandle, lines int) (string, error)
 	IsAlive(ctx context.Context, handle RuntimeHandle) (bool, error)
 }
+
+// RuntimeChildInspector distinguishes running terminal children from a runtime
+// retained only to serve scrollback. False with no error confirms all children
+// have exited (or the runtime is absent); inconclusive probes must return errors.
+type RuntimeChildInspector interface {
+	IsChildAlive(ctx context.Context, handle RuntimeHandle) (bool, error)
+}
+
+// FencedLiveness is exact ownership evidence for one AO runtime generation.
+// Unknown is deliberately distinct from dead: callers must retain ownership
+// gates when an adapter cannot prove an exact match or exact absence.
+type FencedLiveness string
+
+// FencedAlive and the related constants enumerate exact-generation liveness
+// conclusions.
+const (
+	FencedAlive   FencedLiveness = "alive"
+	FencedDead    FencedLiveness = "dead"
+	FencedUnknown FencedLiveness = "unknown"
+)
+
+// FencedProbeReason explains the evidence behind a fenced liveness result.
+type FencedProbeReason string
+
+// FencedReasonExactMatch and the related constants explain the evidence behind
+// a fenced liveness conclusion.
+const (
+	FencedReasonExactMatch         FencedProbeReason = "exact_match"
+	FencedReasonExactAbsent        FencedProbeReason = "exact_absent"
+	FencedReasonIdentityMissing    FencedProbeReason = "identity_missing"
+	FencedReasonRegistryUnreadable FencedProbeReason = "registry_unreadable"
+	FencedReasonRegistryMalformed  FencedProbeReason = "registry_malformed"
+	FencedReasonProbeFailed        FencedProbeReason = "probe_failed"
+	FencedReasonGenerationMismatch FencedProbeReason = "generation_mismatch"
+)
+
+// FencedRuntimeRef identifies the exact AO-owned runtime generation whose
+// ownership must be proven. NativeIdentity is populated when the caller has a
+// provider-native identity that the adapter can inspect.
+type FencedRuntimeRef struct {
+	Handle         RuntimeHandle
+	SessionID      domain.SessionID
+	Generation     string
+	NativeIdentity string
+}
+
+// FencedProbeResult pairs an exact-generation liveness conclusion with its
+// evidence category.
+type FencedProbeResult struct {
+	Liveness FencedLiveness
+	Reason   FencedProbeReason
+}
+
+// FencedRuntimeProber determines liveness for an exact AO-owned runtime
+// generation without treating uncertainty as death.
+type FencedRuntimeProber interface {
+	ProbeFencedRuntime(context.Context, FencedRuntimeRef) FencedProbeResult
+}
+
+// RuntimeEffectOutcome describes whether a failed runtime operation may have
+// applied an external side effect.
+type RuntimeEffectOutcome string
+
+// RuntimeEffectNone and the related constants classify whether a failed
+// runtime operation may have applied an external side effect.
+const (
+	RuntimeEffectNone     RuntimeEffectOutcome = "none"
+	RuntimeEffectPossible RuntimeEffectOutcome = "possible"
+	RuntimeEffectApplied  RuntimeEffectOutcome = "applied"
+)
+
+// RuntimeCleanupOutcome describes cleanup performed after a failed runtime
+// operation that may have applied an external side effect.
+type RuntimeCleanupOutcome string
+
+// RuntimeCleanupNotAttempted and the related constants classify cleanup after
+// a failed runtime operation.
+const (
+	RuntimeCleanupNotAttempted RuntimeCleanupOutcome = "not_attempted"
+	RuntimeCleanupSucceeded    RuntimeCleanupOutcome = "succeeded"
+	RuntimeCleanupFailed       RuntimeCleanupOutcome = "failed"
+)
+
+// RuntimeEffectError preserves ownership evidence from a failed operation.
+// Callers must not replace PossibleHandle with a different persisted handle.
+type RuntimeEffectError interface {
+	error
+	PossibleHandle() RuntimeHandle
+	EffectOutcome() RuntimeEffectOutcome
+	CleanupOutcome() RuntimeCleanupOutcome
+}
+
+// StyledTerminalOutputReader is an optional runtime capability for safety
+// checks that must distinguish dim placeholder text from a human-authored
+// draft. Implementations return a bounded excerpt of the rendered current
+// viewport with ANSI cell styles preserved; raw terminal history is not valid
+// evidence for this contract. Callers must fail closed when unavailable.
+type StyledTerminalOutputReader interface {
+	GetStyledOutput(ctx context.Context, handle RuntimeHandle, lines int) (string, error)
+}
+
+// ErrStyledTerminalOutputUnavailable reports that a runtime implementation can
+// provide styled current-screen output in general, but not for this particular
+// handle. This occurs when a detached runtime host survives an AO upgrade from
+// a protocol version that predates rendered-surface support. Callers may use
+// their conservative no-surface fallback; every other read error remains an
+// inconclusive probe and must fail closed.
+var ErrStyledTerminalOutputUnavailable = errors.New("runtime: styled terminal output unavailable for handle")
+
+// ErrRuntimeProcessExited is returned by an attached runtime stream when the
+// hosted command has definitively exited while its detached terminal host
+// remains available for scrollback. Terminal transport treats this as a clean
+// exit instead of attempting to reattach to the dead command.
+var ErrRuntimeProcessExited = errors.New("runtime: process exited")
 
 // RuntimeRestarter is an optional runtime capability for replacing the process
 // inside an existing terminal session. Implementations should preserve the
@@ -108,6 +238,31 @@ type RuntimeConfig struct {
 	WorkspacePath string
 	Argv          []string
 	Env           map[string]string
+	// ExitOnCommandCompletion prevents a recovery shell after Argv exits.
+	// User shell terminals and trusted command terminals enable it; it does
+	// not determine whether a terminal survives an app launch. Agent runtimes
+	// leave it disabled to retain scrollback and manual recovery.
+	ExitOnCommandCompletion bool
+	// StartOnAttach defers starting Argv until a viewer first attaches with its
+	// grid, so the process starts at the size that viewer shows. A shell started
+	// at a guessed grid lays its first prompt out for the wrong width (zsh's
+	// partial-line marker then leaks as a stray "%"). Only for terminals a user
+	// opened to look at: agents and scripted command terminals must start
+	// whether or not anyone is viewing. Runtimes that cannot defer ignore it.
+	StartOnAttach bool
+	// InitialCols and InitialRows, when both are set, start Argv immediately at
+	// that grid. They take precedence over StartOnAttach: a client that already
+	// knows the grid it will show need not wait for its own attach. Runtimes
+	// that cannot size at spawn ignore them.
+	InitialCols, InitialRows uint16
+	// LazyStyledOutput lets the runtime skip maintaining a rendered screen until
+	// GetStyledOutput is first called for this terminal. Rendering every byte
+	// costs CPU on heavy output; terminals nothing probes for styled output
+	// (user and command shells, not agents) need not pay it continuously.
+	// Runtimes that always render ignore it.
+	LazyStyledOutput bool
+	ReplayFile       string
+	OutputLines      int
 }
 
 // RuntimeHandle identifies a live runtime instance. Its ID is opaque outside
@@ -133,6 +288,58 @@ type SupervisedProcessInspector interface {
 	IsSupervisedProcessAlive(ctx context.Context, handle RuntimeHandle, ref SupervisedProcessRef) (bool, error)
 }
 
+// RuntimeProcessRootInspector exposes the operating-system pids at the root of
+// a runtime's process tree (a tmux pane leader, a PTY host). Memory accounting
+// walks their descendants. It is an optional capability: a runtime without it
+// simply reports no memory reading rather than zero.
+type RuntimeProcessRootInspector interface {
+	ProcessRootPIDs(ctx context.Context, handle RuntimeHandle) ([]int, error)
+}
+
+// ProcessRoot is a root of a runtime's process tree together with the latest
+// moment that root process can have started. A process found at that pid that
+// started later is not the runtime's: the pid was reused after the runtime's
+// process exited. A zero StartedBy means the runtime has just observed the
+// root alive, so it cannot have been reused.
+type ProcessRoot struct {
+	PID       int
+	StartedBy time.Time
+}
+
+// RuntimeProcessRootBoundInspector is ProcessRootPIDs with evidence that each
+// root is still the runtime's own process. A force-stop that kills a tree must
+// not walk down from a pid another process now holds.
+type RuntimeProcessRootBoundInspector interface {
+	BoundedProcessRoots(ctx context.Context, handle RuntimeHandle) ([]ProcessRoot, error)
+}
+
+// ExactSupervisedProcessInspector is the strict launch-generation probe used
+// at agent-switch ownership boundaries. Unlike SupervisedProcessInspector it
+// must never treat an arbitrary child of a preserved shell as the requested
+// AO supervisor. A true result proves the exact session/launch pair and the
+// supervisor's managed agent child are both alive.
+type ExactSupervisedProcessInspector interface {
+	IsExactSupervisedProcessAlive(ctx context.Context, handle RuntimeHandle, ref SupervisedProcessRef) (bool, error)
+}
+
+// WorkloadCommandInspector counts the commands an agent is running in its
+// terminal: shells under the exact supervised agent of ref, and whatever runs
+// in them. A tool call, test run or dev server shows up here; an agent's own
+// helper processes (MCP servers, for example) do not. Restarting the agent
+// would kill those commands, so a restart waits while any run. An error means
+// the count could not be proved.
+type WorkloadCommandInspector interface {
+	RunningWorkloadCommands(ctx context.Context, handle RuntimeHandle, ref SupervisedProcessRef) (int, error)
+}
+
+// SupervisedProcessRecordInspector reports whether a runtime handle contains
+// any AO supervisor. Review liveness uses this to keep pre-supervisor reviewer
+// launches working while still requiring an exact launch match for supervised
+// processes.
+type SupervisedProcessRecordInspector interface {
+	HasSupervisedProcessRecord(ctx context.Context, handle RuntimeHandle) (bool, error)
+}
+
 // ContainerReaper removes Docker containers a worker session owns, identified
 // by the ao.session=<id> label convention (see EnvSessionID). It is an
 // optional capability: nil wiring means container reaping is a no-op, not an
@@ -150,7 +357,7 @@ type ContainerReaper interface {
 
 // Stream is one live terminal attach: PTY-like bytes plus resize. Returned
 // already-open by a Runtime's Attach. tmux backs it with a local PTY around
-// their attach CLI; conpty backs it with a loopback connection to the pty-host.
+// its attach CLI; detached hosts use a loopback connection to the pty-host.
 type Stream interface {
 	io.ReadWriteCloser
 	Resize(rows, cols uint16) error
@@ -164,18 +371,44 @@ type Attacher interface {
 
 // The Agent port and its supporting types live in agent.go.
 
+// WorkspaceReclaim distinguishes a teardown that actually released disk from
+// one that found nothing to release. Destroy returning a nil error proves only
+// that the workspace is absent afterwards, not that this call is what removed
+// it: a directory that was already gone leaves nothing for the adapter to fail
+// on. Callers that report teardown counts need the two kept apart.
+type WorkspaceReclaim string
+
+// Workspace reclaim outcomes.
+const (
+	// WorkspaceReclaimRemoved means the workspace was present and this call
+	// released it.
+	WorkspaceReclaimRemoved WorkspaceReclaim = "removed"
+	// WorkspaceReclaimAlreadyAbsent means there was nothing on disk to release.
+	// Any stale registration is still reconciled, so the post-state matches
+	// WorkspaceReclaimRemoved; only the accounting differs.
+	WorkspaceReclaimAlreadyAbsent WorkspaceReclaim = "already_absent"
+)
+
+// WorkspaceReclaimer is the optional half of Workspace that reports which of
+// the two reclaim outcomes a teardown reached. Implementing it is optional:
+// callers fall back to Destroy and treat a nil error as
+// WorkspaceReclaimRemoved, which is the pre-existing behaviour.
+type WorkspaceReclaimer interface {
+	DestroyReclaim(ctx context.Context, info WorkspaceInfo) (WorkspaceReclaim, error)
+}
+
+// WorkspacePreparationBranchCleaner removes a discarded speculative branch
+// only when it has no commits beyond its recorded base. Ordinary session
+// teardown must keep its branch for later restoration.
+type WorkspacePreparationBranchCleaner interface {
+	DeletePreparedBranch(ctx context.Context, info WorkspaceInfo) error
+}
+
 // Workspace is the isolated checkout an agent works in (a git worktree or clone).
 type Workspace interface {
 	Create(ctx context.Context, cfg WorkspaceConfig) (WorkspaceInfo, error)
 	Destroy(ctx context.Context, info WorkspaceInfo) error
 	Restore(ctx context.Context, cfg WorkspaceConfig) (WorkspaceInfo, error)
-	// Exists reports whether the workspace directory is still present on disk.
-	// It is a side-effect-free probe: callers use it to detect a worktree that
-	// was removed out from under a live runtime (e.g. a sibling session sharing
-	// the path was torn down, or an external `git worktree prune`) before
-	// handing its path to a shell, which would otherwise fail with a getcwd
-	// ENOENT. Returns false (not an error) when the directory is absent.
-	Exists(ctx context.Context, info WorkspaceInfo) (bool, error)
 	// ForceDestroy removes the worktree unconditionally, bypassing the
 	// dirty-worktree refusal that Destroy enforces. It is only safe to call
 	// AFTER the session's uncommitted work has been captured via StashUncommitted.
@@ -202,6 +435,74 @@ type Workspace interface {
 	AddExclude(ctx context.Context, info WorkspaceInfo, patterns ...string) error
 }
 
+// WorkspaceDefaultBranchRefresher is an optional capability for Git-backed
+// workspaces. Resolution names the canonical ref even when the subsequent
+// best-effort network refresh fails. An automatic default asks the remote for
+// its HEAD at most once per recheck window, within a bounded time, and
+// otherwise reads the HEAD Git cached locally.
+type WorkspaceDefaultBranchRefresher interface {
+	ResolveDefaultBranch(ctx context.Context, repoPath, configuredBranch string) (WorkspaceDefaultBranch, error)
+	FetchDefaultBranch(ctx context.Context, repoPath string, target WorkspaceDefaultBranch) error
+}
+
+// WorkspaceDefaultBranchBudgetedResolver resolves a default branch with its
+// network work bounded by remoteCtx instead of a budget of its own, so the
+// repositories of one start share a single deadline. ctx still bounds the
+// local Git reads, which keep working after remoteCtx expires.
+type WorkspaceDefaultBranchBudgetedResolver interface {
+	ResolveDefaultBranchWithin(ctx, remoteCtx context.Context, repoPath, configuredBranch string) (WorkspaceDefaultBranch, error)
+}
+
+// WorkspaceDefaultBranch is a locally resolved default-branch target. BaseRef
+// is canonical (for example refs/remotes/upstream/main), so materialization
+// never has to reconstruct the remote decision from an ambiguous slash.
+type WorkspaceDefaultBranch struct {
+	Remote  string
+	Branch  string
+	BaseRef string
+	// Fetched reports that resolving the target already fetched BaseRef from
+	// the remote, so the caller's own refresh would fetch it a second time.
+	Fetched bool
+}
+
+// WorkspaceObserver is an optional read-only capability implemented by
+// workspace adapters that can describe the durable state an agent handoff
+// must treat as authoritative. The session manager consumes it before and
+// after replacing an agent process; it never infers Git state from terminal
+// prose supplied by a model.
+type WorkspaceObserver interface {
+	ObserveWorkspace(ctx context.Context, info WorkspaceInfo) (WorkspaceObservation, error)
+}
+
+// WorkspaceObservation is a bounded, provider-neutral snapshot of one
+// materialized workspace. Git-backed adapters populate repository facts;
+// scratch adapters return the path with Git fields empty.
+type WorkspaceObservation struct {
+	Path      string
+	Branch    string
+	HeadSHA   string
+	Dirty     bool
+	Staged    bool
+	Untracked bool
+	Changes   []WorkspaceChange
+	Commits   []WorkspaceCommit
+}
+
+// WorkspaceChange is one changed path reported by the workspace adapter.
+// Status is Git's two-column porcelain status (for example " M", "A ", or
+// "??") so callers retain staged/worktree provenance without reparsing prose.
+type WorkspaceChange struct {
+	Path   string `json:"path"`
+	Status string `json:"status"`
+}
+
+// WorkspaceCommit is one recent commit reachable from the workspace HEAD.
+type WorkspaceCommit struct {
+	SHA        string `json:"sha"`
+	Subject    string `json:"subject"`
+	AuthoredAt string `json:"authoredAt"`
+}
+
 // WorkspaceProject is an optional extension for projects composed from a
 // root-as-repo parent plus child repositories. It materialises the parent
 // worktree at the session root and each child repo at its registered relative
@@ -218,9 +519,14 @@ var (
 	// ErrWorkspaceBranchCheckedOutElsewhere reports the requested branch is
 	// already checked out in another worktree of the same repo.
 	ErrWorkspaceBranchCheckedOutElsewhere = errors.New("workspace: branch is already checked out in another worktree")
+	ErrWorkspaceBranchAlreadyExists       = errors.New("workspace: branch name already exists")
 	// ErrWorkspaceBranchNotFetched reports the requested branch exists nowhere
 	// reachable (no local head, no remote-tracking branch, no tag).
 	ErrWorkspaceBranchNotFetched = errors.New("workspace: branch is not fetched")
+	// ErrWorkspaceDefaultBranchUnresolved reports that automatic branch
+	// selection found no authoritative repository default. Callers should ask
+	// the user to configure a branch instead of guessing from the checkout.
+	ErrWorkspaceDefaultBranchUnresolved = errors.New("workspace: default branch is unresolved")
 	// ErrWorkspaceBranchInvalid reports the requested branch name is not a valid
 	// git ref (rejected by `git check-ref-format`).
 	ErrWorkspaceBranchInvalid = errors.New("workspace: invalid branch name")
@@ -228,19 +534,42 @@ var (
 	// it holds uncommitted changes or untracked files. Teardown is never
 	// forced; callers treat the workspace as intentionally preserved.
 	ErrWorkspaceDirty = errors.New("workspace: uncommitted changes present")
+	// ErrWorkspaceRepoUnavailable reports that the project's source repository
+	// is no longer reachable on disk, so git cannot be asked to remove the
+	// session's worktree. Teardown treats this like ErrWorkspaceDirty: the
+	// directory is left alone and the session still terminates, because a
+	// session the user deleted must leave the sidebar whether or not its
+	// worktree could be reclaimed.
+	ErrWorkspaceRepoUnavailable = errors.New("workspace: project repository is unavailable")
 	// ErrWorkspaceStale reports an AO-managed workspace path no longer points
 	// at a registered git worktree. Replacement paths may skip preservation for
 	// this state after path-safety checks, while real preserve failures remain
 	// fatal.
 	ErrWorkspaceStale = errors.New("workspace: stale managed worktree")
-	// ErrWorkspaceLocked reports a registered git worktree whose directory is
-	// missing but whose registration is locked (`git worktree lock`). `git
-	// worktree prune` deliberately leaves a locked registration in place even
-	// when its directory is gone, and `git worktree add`/`remove` at the same
-	// path then fail with an opaque git error. Callers must not treat this as
+	// ErrWorkspaceLocked reports a registered git worktree whose registration
+	// is locked (`git worktree lock`): one whose directory is missing on
+	// restore, or one that Destroy cannot remove. `git worktree prune`
+	// deliberately leaves a locked registration in place even when its
+	// directory is gone, and `git worktree add`/`remove` at the same path then
+	// fail with an opaque git error. Callers must not treat this as
 	// recoverable on their own; the operator has to unlock or remove the
 	// registration first.
 	ErrWorkspaceLocked = errors.New("workspace: registered worktree is locked")
+	// ErrWorkspacePathOccupied reports that the path a new worktree must be
+	// created at is already taken by something git does not track as a
+	// worktree of the project's repository and that is not a recoverable
+	// leftover of one. The adapter never moves or deletes such a path; the
+	// user has to clear it before the workspace can be created.
+	ErrWorkspacePathOccupied = errors.New("workspace: worktree path is occupied")
+	// ErrWorkspaceUnsafePath reports a workspace path that is not a clean
+	// absolute path inside the adapter's managed root. Adapters never create,
+	// move or remove such a path, so teardown leaves it for the user.
+	ErrWorkspaceUnsafePath = errors.New("workspace: unsafe workspace path")
+	// ErrWorkspaceDeferred reports that a recognized transient handle-release
+	// failure survived the workspace removal retry budget, even though git has
+	// already unregistered the worktree so nothing is being reconciled. Session
+	// cleanup callers may preserve the directory and retry it on a later pass.
+	ErrWorkspaceDeferred = errors.New("workspace: removal deferred")
 	// ErrPreservedConflict is returned by ApplyPreserved when replaying a
 	// preserved ref onto the worktree produces merge conflicts. The ref is
 	// kept intact (never deleted on conflict); the working tree is left with
@@ -250,6 +579,9 @@ var (
 	// ErrRuntimePrerequisite reports a missing host prerequisite for the selected
 	// runtime before a session can be created.
 	ErrRuntimePrerequisite = errors.New("runtime: prerequisite missing")
+	// ErrRuntimeCommandLineTooLong reports that the fully escaped command line
+	// exceeds the host operating system's process-creation limit.
+	ErrRuntimeCommandLineTooLong = errors.New("runtime: command line too long")
 	// ErrRuntimeWorkspaceCwdMismatch reports that a runtime session's working
 	// directory never settled on the wanted workspace path after Create's
 	// retried verification (see the tmux adapter's verifyPaneWorkingDirectory).
@@ -257,7 +589,28 @@ var (
 	// actionable apierr instead of letting it fall through to an opaque 500
 	// with no message (issue #2775).
 	ErrRuntimeWorkspaceCwdMismatch = errors.New("runtime: session working directory mismatch")
+	// ErrRuntimeUnavailable reports that the runtime infrastructure is
+	// conclusively absent (for example tmux reports "no server running"). Some
+	// recovery callers intentionally use that evidence to recreate a runtime.
+	ErrRuntimeUnavailable = errors.New("runtime: infrastructure unavailable")
+	// ErrRuntimeProbeInconclusive reports that a liveness probe could not inspect
+	// a possibly-live runtime (for example a transient socket error, missing
+	// compatible client, or client/server protocol mismatch). Callers must
+	// preserve the existing controller and must not recreate, destroy, archive,
+	// or otherwise treat the session as dead. Adapters wrap this sentinel via
+	// fmt.Errorf so callers can match it with errors.Is.
+	ErrRuntimeProbeInconclusive = errors.New("runtime: liveness probe inconclusive")
 )
+
+// WorkspaceTaskNamer renames a launched task's temporary branch. The checkout
+// never moves, so the returned info differs only in branch names, and on error
+// it still describes the branches Git holds, which may differ per repository.
+// RevertTaskBranch exactly undoes a rename the caller could not record, with
+// the same result contract.
+type WorkspaceTaskNamer interface {
+	RenameTaskBranch(ctx context.Context, info WorkspaceProjectInfo, branch string) (WorkspaceProjectInfo, error)
+	RevertTaskBranch(ctx context.Context, renamed, original WorkspaceProjectInfo) (WorkspaceProjectInfo, error)
+}
 
 // WorkspaceConfig is the spec for creating or restoring a session's workspace.
 type WorkspaceConfig struct {
@@ -268,19 +621,40 @@ type WorkspaceConfig struct {
 	// orchestrator worktree. Defaults to a truncation of ProjectID when empty.
 	SessionPrefix string
 	Branch        string
-	// BaseBranch is the per-project default branch new session branches are
-	// created from. Empty falls back to the workspace adapter's own default.
+	LastBranch    string
+	// FreshBranch never checks out a leftover local branch for a new
+	// speculative task; a collision gets a new suffixed branch instead.
+	FreshBranch      bool
+	RequireNewBranch bool
+	// BaseBranch is the explicitly configured branch new session branches are
+	// created from. Empty asks the workspace adapter to resolve an authoritative
+	// repository default; it must never infer from the checked-out branch.
 	BaseBranch string
+	// BaseRef is the exact canonical ref selected before any best-effort fetch.
+	// Restore carries it forward without re-resolving repository defaults.
+	BaseRef string
+	// StartRef starts a FreshBranch at exactly this commit instead of the
+	// repository default. Only session import sets it.
+	StartRef string
 	// RepoPath optionally overrides ProjectID-based repo resolution.
 	RepoPath string
 	// Path optionally supplies an existing managed worktree path for restore.
 	Path string
+	// StartPoint creates a fresh branch at this commit instead of the base
+	// branch. Session forks use it to start at the source's HEAD.
+	StartPoint string
 }
 
 // WorkspaceInfo describes a created workspace — where it lives and its branch.
 type WorkspaceInfo struct {
-	Path      string
-	Branch    string
+	Path   string
+	Branch string
+	// BaseSHA pins the branch tip when this worktree was created. Speculative
+	// cleanup uses it to avoid deleting any later user commit.
+	BaseSHA string
+	// BaseRef is the repository-default ref selected for session comparisons.
+	// It can differ from the remote session ref used to seed the worktree.
+	BaseRef   string
 	SessionID domain.SessionID
 	ProjectID domain.ProjectID
 	// RepoPath optionally overrides ProjectID-based repo resolution. It is used
@@ -292,14 +666,22 @@ type WorkspaceInfo struct {
 // WorkspaceProjectConfig describes a multi-repo workspace session. RootRepoPath
 // and child RepoPath values are absolute paths to the canonical repositories.
 type WorkspaceProjectConfig struct {
-	ProjectID     domain.ProjectID
-	SessionID     domain.SessionID
-	Kind          domain.SessionKind
-	SessionPrefix string
-	Branch        string
-	RootRepoPath  string
-	BaseBranch    string
-	Repos         []WorkspaceProjectRepoConfig
+	ProjectID        domain.ProjectID
+	SessionID        domain.SessionID
+	Kind             domain.SessionKind
+	SessionPrefix    string
+	Branch           string
+	FreshBranch      bool
+	RequireNewBranch bool
+	RootRepoPath     string
+	// BaseBranch applies only to RootRepoPath. Empty asks the workspace adapter
+	// to resolve that repository's default independently from every child.
+	BaseBranch string
+	BaseRef    string
+	// StartRef starts the root worktree at exactly this commit. Only session
+	// import sets it; child repositories already start from their BaseRef.
+	StartRef string
+	Repos    []WorkspaceProjectRepoConfig
 }
 
 // WorkspaceProjectRepoConfig describes one registered child repo in a
@@ -308,7 +690,10 @@ type WorkspaceProjectRepoConfig struct {
 	Name         string
 	RelativePath string
 	RepoPath     string
-	BaseBranch   string
+	// BaseBranch applies only to RepoPath. Empty asks the workspace adapter to
+	// resolve this repository's default independently from the workspace root.
+	BaseBranch string
+	BaseRef    string
 }
 
 // WorkspaceProjectInfo returns the root worktree plus every child worktree.
@@ -321,11 +706,18 @@ type WorkspaceProjectInfo struct {
 // WorkspaceRepoInfo describes one materialized repo worktree in a workspace
 // project session.
 type WorkspaceRepoInfo struct {
-	RepoName     string
-	RepoPath     string
-	Path         string
-	Branch       string
-	BaseSHA      string
+	RepoName string
+	RepoPath string
+	Path     string
+	Branch   string
+	BaseSHA  string
+	// CreationSHA pins a speculative branch's initial tip for safe cleanup.
+	// BaseSHA stays the comparison base and may be a different commit.
+	CreationSHA string
+	// BaseRef is the repository-default ref persisted with BaseSHA so comparisons
+	// can recompute a merge base after that default advances or the session is
+	// rebased. It can differ from the remote session ref used to seed the worktree.
+	BaseRef      string
 	SessionID    domain.SessionID
 	ProjectID    domain.ProjectID
 	RelativePath string

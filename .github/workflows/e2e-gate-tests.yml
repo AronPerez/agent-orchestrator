@@ -19,17 +19,21 @@ on:
       - ".github/workflows/e2e-gate-tests.yml"
       # The gate runner's verdict parser is a contract against what the pod
       # harness emits (AO_VERDICT lines from boot-real.sh) and what the release
-      # workflow invokes. Re-run the contract tests when either boundary moves,
-      # so a harness/consumer change that breaks the contract can't slip past.
+      # conductor invokes. Re-run the contract tests when the harness moves so
+      # a producer change that breaks the contract cannot slip past.
       - "test/e2e-pod/**"
-      - ".github/workflows/frontend-release.yml"
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || format('{0}-{1}', github.event_name, github.ref) }}
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

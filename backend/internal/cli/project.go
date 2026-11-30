@@ -2,13 +2,14 @@ package cli
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/url"
 	"os"
-	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"text/tabwriter"
@@ -22,6 +23,7 @@ type projectAddOptions struct {
 	name              string
 	workerAgent       string
 	orchestratorAgent string
+	defaultBranch     string
 	asWorkspace       bool
 }
 
@@ -77,8 +79,11 @@ type workspaceRepoDetails struct {
 
 // agentConfig mirrors the daemon's typed domain.AgentConfig for the CLI client.
 type agentConfig struct {
-	Model       string `json:"model,omitempty"`
-	Permissions string `json:"permissions,omitempty"`
+	Model              string `json:"model,omitempty"`
+	Effort             string `json:"effort,omitempty"`
+	Mode               string `json:"mode,omitempty"`
+	Permissions        string `json:"permissions,omitempty"`
+	TerminateOnPRMerge *bool  `json:"terminateOnPrMerge,omitempty"`
 }
 
 // roleOverride mirrors domain.RoleOverride.
@@ -95,23 +100,51 @@ type trackerIntakeConfig struct {
 	Assignee string `json:"assignee,omitempty"`
 }
 
+// reviewerConfig mirrors domain.ReviewerConfig.
+type reviewerConfig struct {
+	Harness     string       `json:"harness"`
+	AgentConfig *agentConfig `json:"agentConfig,omitempty"`
+}
+
+type containerReapConfig struct {
+	Disabled bool `json:"disabled,omitempty"`
+}
+
+type attributionConfig struct {
+	DisableCommitTrailer bool `json:"disableCommitTrailer,omitempty"`
+	DisablePRFooter      bool `json:"disablePRFooter,omitempty"`
+}
+
 // projectConfig mirrors the daemon's typed domain.ProjectConfig for the CLI
 // client. The CLI sets common fields via flags and the whole object via
-// --config-json.
+// --config-json. Every domain key must be modeled here, or set-config drops it
+// (TestProjectConfigMirrorsDomainJSONKeys guards this).
 type projectConfig struct {
-	DefaultBranch      string              `json:"defaultBranch,omitempty"`
-	SessionPrefix      string              `json:"sessionPrefix,omitempty"`
-	Env                map[string]string   `json:"env,omitempty"`
-	Symlinks           []string            `json:"symlinks,omitempty"`
-	PostCreate         []string            `json:"postCreate,omitempty"`
-	AgentRules         string              `json:"agentRules,omitempty"`
-	AgentRulesFile     string              `json:"agentRulesFile,omitempty"`
-	OrchestratorRules  string              `json:"orchestratorRules,omitempty"`
-	OrchestratorPrompt string              `json:"orchestratorPrompt,omitempty"`
-	AgentConfig        agentConfig         `json:"agentConfig,omitempty"`
-	Worker             roleOverride        `json:"worker,omitempty"`
-	Orchestrator       roleOverride        `json:"orchestrator,omitempty"`
-	TrackerIntake      trackerIntakeConfig `json:"trackerIntake,omitempty"`
+	ContainerReap         *containerReapConfig `json:"containerReap,omitempty"`
+	CanonicalRepoURL      string               `json:"canonicalRepoURL,omitempty"`
+	DefaultBranch         string               `json:"defaultBranch,omitempty"`
+	SessionPrefix         string               `json:"sessionPrefix,omitempty"`
+	Env                   map[string]string    `json:"env,omitempty"`
+	Symlinks              []string             `json:"symlinks,omitempty"`
+	PostCreate            []string             `json:"postCreate,omitempty"`
+	PreRemove             []string             `json:"preRemove,omitempty"`
+	AgentRules            string               `json:"agentRules,omitempty"`
+	AgentRulesFile        string               `json:"agentRulesFile,omitempty"`
+	OrchestratorRules     string               `json:"orchestratorRules,omitempty"`
+	OrchestratorRulesFile string               `json:"orchestratorRulesFile,omitempty"`
+	OrchestratorPrompt    string               `json:"orchestratorPrompt,omitempty"`
+	AgentConfig           agentConfig          `json:"agentConfig,omitempty"`
+	Worker                roleOverride         `json:"worker,omitempty"`
+	Orchestrator          roleOverride         `json:"orchestrator,omitempty"`
+	TrackerIntake         trackerIntakeConfig  `json:"trackerIntake,omitempty"`
+	AutoReview            bool                 `json:"autoReview,omitempty"`
+	TerminateOnPRMerge    *bool                `json:"terminateOnPrMerge,omitempty"`
+	// WorkersRequestReview must round-trip through set-config so a CLI edit
+	// of another field never silently turns it off.
+	WorkersRequestReview bool             `json:"workersRequestReview,omitempty"`
+	Reviewers            []reviewerConfig `json:"reviewers,omitempty"`
+	// Attribution must round-trip too, so a CLI edit keeps a project's opt-out.
+	Attribution *attributionConfig `json:"attribution,omitempty"`
 }
 
 // setConfigRequest mirrors the daemon's SetConfigInput body for
@@ -121,6 +154,7 @@ type setConfigRequest struct {
 }
 
 type projectSetConfigOptions struct {
+	canonicalRepoURL       string
 	defaultBranch          string
 	sessionPrefix          string
 	model                  string
@@ -130,13 +164,17 @@ type projectSetConfigOptions struct {
 	agentRules             string
 	agentRulesFile         string
 	orchestratorRules      string
+	orchestratorRulesFile  string
 	orchestratorPromptFile string
+	orchestratorPrompt     string // resolved contents of orchestratorPromptFile
 	env                    []string
 	symlink                []string
 	postCreate             []string
+	preRemove              []string
 	trackerIntake          bool
 	trackerRepo            string
 	trackerAssignee        string
+	reviewers              []string
 	configJSON             string
 	clear                  bool
 	json                   bool
@@ -238,7 +276,9 @@ func newProjectAddCommand(ctx *commandContext) *cobra.Command {
 		Long: "Register a local git repo as a project so sessions can be spawned in it.\n\n" +
 			"The path must be an existing git repository on disk. With --as-workspace, " +
 			"the path may be a parent folder containing direct child git repositories; " +
-			"AO initializes/adopts the parent as the root repo and gitignores children.",
+			"Orchestrator initializes/adopts the parent as the root repo and gitignores children.\n\n" +
+			"A repository with no remote needs --default-branch: Orchestrator does not " +
+			"take a default from the checked-out branch.",
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if opts.path == "" {
@@ -251,26 +291,37 @@ func newProjectAddCommand(ctx *commandContext) *cobra.Command {
 			if opts.name != "" {
 				req.Name = &opts.name
 			}
-			if opts.workerAgent != "" || opts.orchestratorAgent != "" {
+			if opts.workerAgent != "" || opts.orchestratorAgent != "" || opts.defaultBranch != "" {
 				req.Config = &projectConfig{
-					Worker:       roleOverride{Agent: opts.workerAgent},
-					Orchestrator: roleOverride{Agent: opts.orchestratorAgent},
+					DefaultBranch: opts.defaultBranch,
+					Worker:        roleOverride{Agent: opts.workerAgent},
+					Orchestrator:  roleOverride{Agent: opts.orchestratorAgent},
 				}
 			}
 			var res projectResult
 			if err := ctx.postJSON(cmd.Context(), "projects", req, &res); err != nil {
 				return err
 			}
-			_, err := fmt.Fprintf(cmd.OutOrStdout(), "registered project %s at %s\n", res.Project.ID, res.Project.Path)
-			return err
+			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "registered project %s at %s\n", res.Project.ID, res.Project.Path); err != nil {
+				return err
+			}
+			// "auto" in the reply means local Git metadata names no default
+			// branch. With an origin remote the daemon still resolves one from
+			// the live remote at spawn; without one, nothing can.
+			if res.Project.DefaultBranch == "auto" && res.Project.Repo == "" {
+				_, err := fmt.Fprintf(cmd.ErrOrStderr(), "warning: this repository has no origin remote and no default branch could be resolved, so sessions may fail to start; set one with `ao project set-config %s --default-branch <branch>`\n", res.Project.ID)
+				return err
+			}
+			return nil
 		},
 	}
 	f := cmd.Flags()
 	f.StringVar(&opts.path, "path", "", "Absolute path to the local git repo (required)")
 	f.StringVar(&opts.id, "id", "", "Project id (default: derived by the daemon from the path)")
 	f.StringVar(&opts.name, "name", "", "Display name")
-	f.StringVar(&opts.workerAgent, "worker-agent", "", "Default worker session agent")
-	f.StringVar(&opts.orchestratorAgent, "orchestrator-agent", "", "Default orchestrator session agent")
+	f.StringVar(&opts.workerAgent, "worker-agent", "", "Default worker session agent (default: the most preferred installed agent)")
+	f.StringVar(&opts.orchestratorAgent, "orchestrator-agent", "", "Default orchestrator session agent (default: the most preferred installed agent)")
+	f.StringVar(&opts.defaultBranch, "default-branch", "", "Base branch for new worktrees; needed when the repository has no remote")
 	f.BoolVar(&opts.asWorkspace, "as-workspace", false, "Register a parent folder as a workspace project (root-as-repo plus direct child repos)")
 	return cmd
 }
@@ -280,11 +331,13 @@ func newProjectSetConfigCommand(ctx *commandContext) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "set-config <id>",
 		Short: "Set the per-project config",
-		Long: "Replace a project's per-project config (branch, session prefix, env, " +
-			"symlinks, post-create, rules, agent model/permissions, role overrides, tracker intake). The config " +
+		Long: "Update a project's per-project config (branch, session prefix, env, " +
+			"symlinks, post-create, pre-remove, rules, agent model/permissions, role overrides, tracker intake, reviewers). The config " +
 			"is resolved when a session spawns.\n\n" +
-			"Set fields via flags, pass the whole object with --config-json, or --clear " +
-			"to remove all config.",
+			"Field flags change only the fields they name and keep the rest of the saved config; " +
+			"a repeatable flag replaces that whole list or map. Field flags refuse a degraded " +
+			"project, whose config cannot be read; use --config-json to replace its config. " +
+			"--config-json replaces the whole config with the given object, and --clear removes all config.",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if err := cobra.ExactArgs(1)(cmd, args); err != nil {
 				return usageError{err}
@@ -296,11 +349,17 @@ func newProjectSetConfigCommand(ctx *commandContext) *cobra.Command {
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id := strings.TrimSpace(args[0])
-			prompt, err := readOrchestratorPrompt(cmd.InOrStdin(), opts.orchestratorPromptFile)
-			if err != nil {
-				return err
+			current := func() (projectConfig, error) {
+				return ctx.currentProjectConfig(cmd.Context(), id)
 			}
-			config, err := buildProjectConfig(opts, prompt)
+			if cmd.Flags().Changed("orchestrator-prompt-file") {
+				prompt, err := readOrchestratorPrompt(cmd.InOrStdin(), opts.orchestratorPromptFile)
+				if err != nil {
+					return err
+				}
+				opts.orchestratorPrompt = prompt
+			}
+			config, err := buildProjectConfig(opts, cmd.Flags().Changed, current)
 			if err != nil {
 				return err
 			}
@@ -317,7 +376,8 @@ func newProjectSetConfigCommand(ctx *commandContext) *cobra.Command {
 		},
 	}
 	f := cmd.Flags()
-	f.StringVar(&opts.defaultBranch, "default-branch", "", "Base branch new session worktrees are created from")
+	f.StringVar(&opts.defaultBranch, "default-branch", "", "Base branch for new worktrees; auto infers each repository's Git default")
+	f.StringVar(&opts.canonicalRepoURL, "canonical-repo-url", "", "Explicit upstream HTTPS repository URL for PR claims (same provider, host, and port as origin)")
 	f.StringVar(&opts.sessionPrefix, "session-prefix", "", "Displayed session-id prefix")
 	f.StringVar(&opts.model, "model", "", "Agent model override (e.g. claude-opus-4-5)")
 	f.StringVar(&opts.permission, "permission", "", "Permission mode: default, accept-edits, auto, bypass-permissions")
@@ -326,36 +386,40 @@ func newProjectSetConfigCommand(ctx *commandContext) *cobra.Command {
 	f.StringVar(&opts.agentRules, "agent-rules", "", "Project-specific standing instructions for worker sessions")
 	f.StringVar(&opts.agentRulesFile, "agent-rules-file", "", "Repo-relative file containing worker standing instructions")
 	f.StringVar(&opts.orchestratorRules, "orchestrator-rules", "", "Project-specific standing instructions for orchestrator sessions")
-	f.StringVar(&opts.orchestratorPromptFile, "orchestrator-prompt-file", "", "Path to a file with the orchestrator system prompt, or - for stdin")
+	f.StringVar(&opts.orchestratorRulesFile, "orchestrator-rules-file", "", "Repo-relative file containing orchestrator standing instructions")
+	f.StringVar(&opts.orchestratorPromptFile, "orchestrator-prompt-file", "", "File (or - for stdin) whose contents replace the built-in orchestrator system prompt; an empty file restores the default")
 	f.StringArrayVar(&opts.env, "env", nil, "Env var KEY=VALUE forwarded into sessions (repeatable)")
 	f.StringArrayVar(&opts.symlink, "symlink", nil, "Repo-relative path to symlink into workspaces (repeatable)")
 	f.StringArrayVar(&opts.postCreate, "post-create", nil, "Command to run after workspace creation (repeatable)")
-	f.BoolVar(&opts.trackerIntake, "tracker-intake", false, "Enable GitHub issue intake for matching issues")
-	f.StringVar(&opts.trackerRepo, "tracker-repo", "", "GitHub repo for issue intake (owner/repo; default: derive from git origin)")
-	f.StringVar(&opts.trackerAssignee, "tracker-assignee", "", "GitHub issue assignee required for intake eligibility")
+	f.StringArrayVar(&opts.preRemove, "pre-remove", nil, "Command to run before workspace removal (repeatable)")
+	f.BoolVar(&opts.trackerIntake, "tracker-intake", false, "Opt this project into issue intake (GitHub or GitLab; provider inferred from git origin). Inert unless the daemon also has AO_TRACKER_INTAKE=on")
+	f.StringVar(&opts.trackerRepo, "tracker-repo", "", "Provider-native repo for issue intake (owner/repo or group/subgroup/repo; default: derive from git origin)")
+	f.StringVar(&opts.trackerAssignee, "tracker-assignee", "", "Issue assignee required for intake eligibility")
+	f.StringArrayVar(&opts.reviewers, "reviewer", nil, "Reviewer harness that reviews worker PRs (repeatable; e.g. claude-code)")
 	f.StringVar(&opts.configJSON, "config-json", "", "Full config as a JSON object (overrides field flags)")
 	f.BoolVar(&opts.clear, "clear", false, "Clear all config")
 	f.BoolVar(&opts.json, "json", false, "Output the updated project as JSON")
 	return cmd
 }
 
+// projectConfigFlags are the set-config flags that edit one config field.
+var projectConfigFlags = []string{
+	"canonical-repo-url", "default-branch", "session-prefix", "model", "permission",
+	"worker-agent", "orchestrator-agent", "agent-rules", "agent-rules-file",
+	"orchestrator-rules", "orchestrator-rules-file", "orchestrator-prompt-file", "env", "symlink", "post-create",
+	"pre-remove", "tracker-intake", "tracker-repo", "tracker-assignee", "reviewer",
+}
+
 // buildProjectConfig turns the set-config flags into the typed config sent to
 // the daemon. --clear empties the config; --config-json supplies the whole
-// object; otherwise the field flags form the config. orchestratorPrompt (already
-// resolved from --orchestrator-prompt-file) sets ProjectConfig.OrchestratorPrompt
-// and cannot be combined with --config-json or --clear. The daemon validates the
-// values.
-func buildProjectConfig(opts projectSetConfigOptions, orchestratorPrompt string) (projectConfig, error) {
+// object; otherwise each changed field flag overwrites its field in the current
+// config, so fields the CLI has no flag for (effort, ...) survive.
+// The daemon validates the values.
+func buildProjectConfig(opts projectSetConfigOptions, changed func(name string) bool, current func() (projectConfig, error)) (projectConfig, error) {
 	if opts.clear {
-		if orchestratorPrompt != "" {
-			return projectConfig{}, usageError{errors.New("--orchestrator-prompt-file cannot be combined with --clear")}
-		}
 		return projectConfig{}, nil
 	}
 	if opts.configJSON != "" {
-		if orchestratorPrompt != "" {
-			return projectConfig{}, usageError{errors.New("--orchestrator-prompt-file cannot be combined with --config-json")}
-		}
 		var cfg projectConfig
 		if err := json.Unmarshal([]byte(opts.configJSON), &cfg); err != nil {
 			return projectConfig{}, usageError{fmt.Errorf("--config-json is not a valid JSON object: %w", err)}
@@ -363,51 +427,61 @@ func buildProjectConfig(opts projectSetConfigOptions, orchestratorPrompt string)
 		return cfg, nil
 	}
 
+	if !slices.ContainsFunc(projectConfigFlags, changed) {
+		return projectConfig{}, usageError{errors.New("usage: provide at least one config flag, --config-json, or --clear")}
+	}
 	env, err := parseEnvPairs(opts.env)
 	if err != nil {
 		return projectConfig{}, err
 	}
-	cfg := projectConfig{
-		DefaultBranch:      opts.defaultBranch,
-		SessionPrefix:      opts.sessionPrefix,
-		Env:                env,
-		Symlinks:           opts.symlink,
-		PostCreate:         opts.postCreate,
-		AgentRules:         opts.agentRules,
-		AgentRulesFile:     opts.agentRulesFile,
-		OrchestratorRules:  opts.orchestratorRules,
-		OrchestratorPrompt: orchestratorPrompt,
-		AgentConfig:        agentConfig{Model: opts.model, Permissions: opts.permission},
-		Worker:             roleOverride{Agent: opts.workerAgent},
-		Orchestrator:       roleOverride{Agent: opts.orchestratorAgent},
-		TrackerIntake: trackerIntakeConfig{
-			Enabled:  opts.trackerIntake,
-			Provider: trackerProviderForFlags(opts),
-			Repo:     opts.trackerRepo,
-			Assignee: opts.trackerAssignee,
-		},
+	cfg, err := current()
+	if err != nil {
+		return projectConfig{}, err
 	}
-	if reflect.DeepEqual(cfg, projectConfig{}) {
-		return projectConfig{}, usageError{errors.New("usage: provide at least one config flag, --config-json, --orchestrator-prompt-file, or --clear")}
+	setIfChanged := func(name string, field *string, value string) {
+		if changed(name) {
+			*field = value
+		}
+	}
+	setIfChanged("canonical-repo-url", &cfg.CanonicalRepoURL, opts.canonicalRepoURL)
+	setIfChanged("default-branch", &cfg.DefaultBranch, opts.defaultBranch)
+	setIfChanged("session-prefix", &cfg.SessionPrefix, opts.sessionPrefix)
+	setIfChanged("model", &cfg.AgentConfig.Model, opts.model)
+	setIfChanged("permission", &cfg.AgentConfig.Permissions, opts.permission)
+	setIfChanged("worker-agent", &cfg.Worker.Agent, opts.workerAgent)
+	setIfChanged("orchestrator-agent", &cfg.Orchestrator.Agent, opts.orchestratorAgent)
+	setIfChanged("agent-rules", &cfg.AgentRules, opts.agentRules)
+	setIfChanged("agent-rules-file", &cfg.AgentRulesFile, opts.agentRulesFile)
+	setIfChanged("orchestrator-rules", &cfg.OrchestratorRules, opts.orchestratorRules)
+	setIfChanged("orchestrator-rules-file", &cfg.OrchestratorRulesFile, opts.orchestratorRulesFile)
+	setIfChanged("orchestrator-prompt-file", &cfg.OrchestratorPrompt, opts.orchestratorPrompt)
+	setIfChanged("tracker-repo", &cfg.TrackerIntake.Repo, opts.trackerRepo)
+	setIfChanged("tracker-assignee", &cfg.TrackerIntake.Assignee, opts.trackerAssignee)
+	if changed("tracker-intake") {
+		cfg.TrackerIntake.Enabled = opts.trackerIntake
+	}
+	if changed("env") {
+		cfg.Env = env
+	}
+	if changed("symlink") {
+		cfg.Symlinks = opts.symlink
+	}
+	if changed("post-create") {
+		cfg.PostCreate = opts.postCreate
+	}
+	if changed("pre-remove") {
+		cfg.PreRemove = opts.preRemove
+	}
+	if changed("reviewer") {
+		cfg.Reviewers = reviewersForFlags(opts.reviewers)
 	}
 	return cfg, nil
 }
 
-func trackerProviderForFlags(opts projectSetConfigOptions) string {
-	if opts.trackerIntake || opts.trackerRepo != "" || opts.trackerAssignee != "" {
-		return "github"
-	}
-	return ""
-}
-
-// readOrchestratorPrompt resolves --orchestrator-prompt-file: "" -> no prompt,
-// "-" -> read from in, otherwise read the named file. Kept local (the same
-// path/stdin shape exists in review.go) to avoid a drive-by refactor.
+// readOrchestratorPrompt resolves --orchestrator-prompt-file: "-" reads in,
+// anything else names a file.
 func readOrchestratorPrompt(in io.Reader, path string) (string, error) {
 	path = strings.TrimSpace(path)
-	if path == "" {
-		return "", nil
-	}
 	var raw []byte
 	var err error
 	if path == "-" {
@@ -419,6 +493,43 @@ func readOrchestratorPrompt(in io.Reader, path string) (string, error) {
 		return "", usageError{fmt.Errorf("read orchestrator prompt: %w", err)}
 	}
 	return string(raw), nil
+}
+
+// currentProjectConfig reads the project's saved config so set-config flags can
+// edit it in place. A degraded project reports no config, and merging into
+// nothing would wipe it, so it is refused.
+func (c *commandContext) currentProjectConfig(ctx context.Context, id string) (projectConfig, error) {
+	var res projectGetResult
+	if err := c.getJSON(ctx, "projects/"+url.PathEscape(id), &res); err != nil {
+		return projectConfig{}, err
+	}
+	if res.Status == "degraded" {
+		return projectConfig{}, fmt.Errorf("project %s is degraded (%s); its config cannot be read, so use --config-json to replace it", id, res.Project.ResolveError)
+	}
+	if res.Project.Config == nil {
+		return projectConfig{}, nil
+	}
+	return *res.Project.Config, nil
+}
+
+// reviewersForFlags turns repeated --reviewer harness values into the config
+// shape. The daemon validates the harness vocabulary.
+func reviewersForFlags(harnesses []string) []reviewerConfig {
+	if len(harnesses) == 0 {
+		return nil
+	}
+	reviewers := make([]reviewerConfig, 0, len(harnesses))
+	for _, harness := range harnesses {
+		harness = strings.TrimSpace(harness)
+		if harness == "" {
+			continue
+		}
+		reviewers = append(reviewers, reviewerConfig{Harness: harness})
+	}
+	if len(reviewers) == 0 {
+		return nil
+	}
+	return reviewers
 }
 
 // parseEnvPairs turns repeated KEY=VALUE flags into a map.

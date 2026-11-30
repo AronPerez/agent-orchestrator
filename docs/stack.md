@@ -20,11 +20,12 @@ invariants.
 
 | Area               | Decision                                                                                        | Status                 | Rationale                                                                                                                           |
 | ------------------ | ----------------------------------------------------------------------------------------------- | ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| Backend language   | Go 1.25.7                                                                                       | Implemented            | Matches `backend/go.mod`; small daemon, strong stdlib, easy local distribution.                                                     |
+| Backend language   | Go 1.27.4                                                                                       | Implemented            | Matches `backend/go.mod`; small daemon, strong stdlib, easy local distribution.                                                     |
 | Backend core       | Go stdlib                                                                                       | Implemented            | Domain, lifecycle, session, and adapter contracts should stay dependency-light.                                                     |
 | Frontend shell     | Electron + TypeScript                                                                           | Implemented            | Local desktop control plane paired with the daemon.                                                                                 |
-| Runtime adapter    | `tmux` CLI via `os/exec` (Darwin/Linux), conpty pty-host (Windows), selected by `runtimeselect` | Implemented            | Terminal multiplexing fits long-running sessions, attach/debug workflows, and adapter isolation.                                    |
+| Runtime adapter    | Native detached PTY host for new macOS/Linux sessions, `tmux` for legacy handles and startup fallback, ConPTY host on Windows | Implemented            | `runtimeselect` creates new macOS/Linux sessions on the native PTY host, routes persisted legacy handles to tmux, and falls back to tmux if the host cannot start. |
 | Terminal PTY       | `github.com/creack/pty`                                                                         | Implemented            | PTY-backed terminal sessions with resize/input/output control.                                                                      |
+| Terminal viewport  | `github.com/unixshells/vt-go`                                                                   | Implemented            | Gives detached PTY hosts a rendered current-screen model for safety checks; the ring remains historical attach replay only.          |
 | Git/worktrees      | `git` CLI via `os/exec`                                                                         | Implemented            | Uses real repo behavior, credentials, hooks, LFS, submodules, and user config.                                                      |
 | HTTP API           | `net/http` + `github.com/go-chi/chi/v5`                                                         | Implemented            | Lightweight, idiomatic router without committing AO to a large web framework.                                                       |
 | WebSocket          | `github.com/coder/websocket`                                                                    | Implemented            | Small WebSocket library for terminal streaming.                                                                                     |
@@ -59,7 +60,11 @@ PRAGMA journal_mode = WAL;
 PRAGMA busy_timeout = 5000;
 PRAGMA foreign_keys = ON;
 PRAGMA synchronous = NORMAL;
+PRAGMA journal_size_limit = 33554432; -- 32 MiB
 ```
+
+`journal_size_limit` is per connection: the writer cuts the `-wal` file back to
+that size when it resets the log.
 
 ### Config model
 
@@ -87,7 +92,9 @@ Go daemon
   net/http + github.com/go-chi/chi/v5
   github.com/coder/websocket
   github.com/creack/pty
-  tmux runtime adapter via os/exec (conpty on Windows), selected by runtimeselect
+  github.com/unixshells/vt-go (ConPTY rendered viewport)
+  native detached PTY host on macOS/Linux, with tmux for legacy handles and startup fallback
+  ConPTY host on Windows, selected by runtimeselect
   git worktree adapter via git CLI
   SQLite via database/sql + modernc.org/sqlite
   github.com/sqlc-dev/sqlc generated queries

@@ -11,6 +11,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/envelope"
+	"github.com/aoagents/agent-orchestrator/backend/internal/observe/sentryobs"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	"github.com/aoagents/agent-orchestrator/backend/internal/telemetrymeta"
 )
@@ -21,6 +22,13 @@ func recoverTelemetry(log *slog.Logger, sink ports.EventSink) func(http.Handler)
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			defer func() {
 				if rec := recover(); rec != nil {
+					// A handler that cannot finish its response, as ReverseProxy cannot
+					// after a broken body copy, asks the server to abort it. That is no
+					// daemon failure, and only the server can cut the response short.
+					if rec == http.ErrAbortHandler { //nolint:errorlint // net/http aborts quietly on exactly this value
+						panic(rec)
+					}
+					failureSite := telemetrymeta.CurrentFailureSite()
 					stack := string(debug.Stack())
 					log.Error("http handler panic",
 						"id", middleware.GetReqID(r.Context()),
@@ -29,9 +37,11 @@ func recoverTelemetry(log *slog.Logger, sink ports.EventSink) func(http.Handler)
 						"panic", fmt.Sprint(rec),
 						"stack", stack,
 					)
+					route := telemetrymeta.RoutePattern(r)
+					path := route.String()
+					panicKind := telemetrymeta.PanicKind(rec)
+					fingerprint := telemetrymeta.Fingerprint("httpd", "http_request_panic", r.Method, path, panicKind)
 					if sink != nil {
-						path := telemetrymeta.RoutePattern(r)
-						panicKind := telemetrymeta.PanicKind(rec)
 						sink.Emit(r.Context(), ports.TelemetryEvent{
 							Name:       "ao.daemon.panic",
 							Source:     "http",
@@ -45,10 +55,18 @@ func recoverTelemetry(log *slog.Logger, sink ports.EventSink) func(http.Handler)
 								"path":              path,
 								"panic_kind":        panicKind,
 								"stack_fingerprint": telemetrymeta.Fingerprint("httpd", "http_request_panic", path, panicKind, stack),
-								"fingerprint":       telemetrymeta.Fingerprint("httpd", "http_request_panic", r.Method, path, panicKind),
+								"fingerprint":       fingerprint,
 							},
 						})
 					}
+					// Sentry keeps safe stack frames without raw panic text.
+					sentryobs.CapturePanic(r.Context(), map[string]string{
+						"component":  "httpd",
+						"operation":  "http_request_panic",
+						"method":     r.Method,
+						"path":       path,
+						"panic_kind": panicKind,
+					}, fingerprint, route, failureSite)
 					writeRecoveredError(w, r)
 				}
 			}()

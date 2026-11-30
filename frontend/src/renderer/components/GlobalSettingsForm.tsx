@@ -1,54 +1,58 @@
-import { useNavigate } from "@tanstack/react-router";
+import { Fragment, Suspense } from "react";
 import { useTranslation } from "react-i18next";
-import { useState } from "react";
-import { Keyboard, Mail } from "lucide-react";
-import { ConnectMobileModal } from "./ConnectMobileModal";
-import { DeveloperModeSection } from "./settings/DeveloperModeSection";
-import { GeneralSettingsSection } from "./settings/GeneralSettingsSection";
-import { ReportProblemDialog } from "./settings/ReportProblemDialog";
-import { SettingsLinkRow } from "./settings/SettingsRow";
-import { SettingsPageShell } from "./settings/SettingsPageShell";
-import { SettingsPanel } from "./settings/SettingsPanel";
-import { SettingsSection } from "./settings/SettingsSection";
-import { UpdatesSection } from "./settings/UpdatesSection";
-import { KeyboardShortcutsSettingsDialog } from "./settings/KeyboardShortcutsSettingsDialog";
+import { type GlobalSettingsSection as GlobalSettingsPage, type HarnessDiagnosticsRequest, useUiStore } from "../stores/ui-store";
+import { globalSettingsItemsFor } from "./settings/settingsCatalog";
+import { SettingsPageTitleContext } from "./settings/SettingsSection";
 
-export function GlobalSettingsForm() {
-	const navigate = useNavigate();
+export type GlobalSettingsSection = GlobalSettingsPage | "all";
+
+export function GlobalSettingsForm({
+	cloudEnabled = true,
+	customCoder = false,
+	selfServeBilling = false,
+	teams = "none",
+	focusAgentId,
+	hostId,
+	harnessView,
+	startLogin,
+	showDiagnostics,
+	section = "all",
+}: {
+	cloudEnabled?: boolean;
+	/** The org's offering includes coder (SettingsDialog reads useCloudOffering). */
+	customCoder?: boolean;
+	/** The org is on self-serve billing. */
+	selfServeBilling?: boolean;
+	/** What the Teams page offers (SettingsDialog reads the offering and the person's teams). */
+	teams?: "manage" | "member" | "none";
+	focusAgentId?: string;
+	hostId?: string;
+	harnessView?: "local" | "cloud";
+	startLogin?: boolean;
+	showDiagnostics?: HarnessDiagnosticsRequest;
+	section?: GlobalSettingsSection;
+}) {
 	const { t } = useTranslation();
-	const [mobileOpen, setMobileOpen] = useState(false);
-	const [reportProblemOpen, setReportProblemOpen] = useState(false);
-	const [keyboardShortcutsOpen, setKeyboardShortcutsOpen] = useState(false);
+	const diagnostics = useUiStore((state) => state.developerMode && state.diagnostics);
+	const all = section === "all";
+	const context = { cloudEnabled, diagnostics, customCoder, selfServeBilling, teams, focusAgentId, hostId, harnessView, startLogin, showDiagnostics, singlePage: !all };
+	const items = globalSettingsItemsFor(section, context);
+	// On a single page the pane's title names it; SettingsSection hides only a
+	// heading that would repeat that title, so other section headings show.
+	const pageTitle = all ? null : (items[0]?.label(t) ?? null);
 
 	return (
-		<>
-			<SettingsPageShell>
-				<SettingsPanel onClose={() => navigate({ to: "/" })}>
-					<GeneralSettingsSection onConnectMobile={() => setMobileOpen(true)} />
-					<SettingsSection title={t("settings.preferences")}>
-						<SettingsLinkRow
-							icon={Keyboard}
-							label={t("settings.keyboardShortcuts")}
-							onClick={() => setKeyboardShortcutsOpen(true)}
-						/>
-					</SettingsSection>
-					<UpdatesSection />
-					<DeveloperModeSection />
-					<SettingsSection title={t("settings.getHelp")}>
-						<SettingsLinkRow
-							icon={Mail}
-							label={t("settings.reportProblem")}
-							onClick={() => setReportProblemOpen(true)}
-						/>
-					</SettingsSection>
-				</SettingsPanel>
-			</SettingsPageShell>
-			<ConnectMobileModal open={mobileOpen} onOpenChange={setMobileOpen} />
-			<ReportProblemDialog open={reportProblemOpen} onOpenChange={setReportProblemOpen} />
-			<KeyboardShortcutsSettingsDialog
-				open={keyboardShortcutsOpen}
-				onOpenChange={setKeyboardShortcutsOpen}
-			/>
-		</>
+		<SettingsPageTitleContext.Provider value={pageTitle}>
+			<div
+				aria-label={t("settings.title")}
+				className="flex w-full flex-col gap-(--size-settings-section-gap)"
+			>
+				{items.map((item) => (
+					<Fragment key={item.id}>
+						<Suspense fallback={null}>{item.render(t, false, context)}</Suspense>
+					</Fragment>
+				))}
+			</div>
+		</SettingsPageTitleContext.Provider>
 	);
 }

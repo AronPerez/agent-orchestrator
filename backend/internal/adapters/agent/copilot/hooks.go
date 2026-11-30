@@ -20,8 +20,18 @@ const (
 	copilotHooksDir      = ".github/hooks"
 	copilotHooksFileName = "ao.json"
 
-	copilotAgentsDir     = ".github/agents"
-	copilotAgentSentinel = "<!-- managed by agent-orchestrator: copilot agent profile -->"
+	copilotAgentsDir          = ".github/agents"
+	copilotAgentExcludeHeader = "# agent-orchestrator Copilot session files"
+	// copilotAgentExcludePattern is one stable glob covering every per-session
+	// profile (copilotAgentName always yields "ao-<name>"), so .git/info/exclude
+	// stays a single line instead of growing by one entry per session.
+	// Trade-off: it also hides any user-authored, untracked
+	// .github/agents/ao-*.agent.md from `git status` and `git add .`. The "ao-"
+	// prefix is treated as reserved for AO; users who want their own profile
+	// tracked should pick a different name or `git add -f` it.
+	copilotAgentExcludePattern = "/.github/agents/ao-*.agent.md"
+	copilotAgentExcludePrefix  = "/.github/agents/ao-"
+	copilotAgentExcludeSuffix  = ".agent.md"
 
 	// copilotHooksVersion is the schema version of the hooks file (Copilot uses 1).
 	copilotHooksVersion = 1
@@ -87,28 +97,53 @@ var copilotManagedHooks = []copilotHookSpec{
 	{Event: "agentStop", Command: "stop"},
 }
 
+// InstallAgentProfile installs only AO's per-session Copilot custom-agent
+// profile. Reviewers use this directly because their lifecycle is owned by the
+// review launcher, not the worker activity hooks.
+func (p *Plugin) InstallAgentProfile(ctx context.Context, cfg ports.WorkspaceHookConfig) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if strings.TrimSpace(cfg.WorkspacePath) == "" {
+		return errors.New("copilot.InstallAgentProfile: WorkspacePath is required")
+	}
+	if err := installCopilotAgent(cfg.WorkspacePath, cfg.SessionID, cfg.SystemPrompt, cfg.SystemPromptFile); err != nil {
+		return fmt.Errorf("copilot.InstallAgentProfile: %w", err)
+	}
+	return nil
+}
+
 // GetAgentHooks installs AO's Copilot workspace integration:
-//   - .github/hooks/ao.json for normalized activity-state signals.
 //   - .github/agents/ao-<session>.agent.md for an explicit per-session role.
+//   - .github/hooks/ao.json for normalized activity-state signals.
 //
 // The launch command selects that profile with --agent=ao-<session>. Avoid
 // writing a repository-root AGENTS.md here so AO does not compete with
 // project-owned instructions.
 func (p *Plugin) GetAgentHooks(ctx context.Context, cfg ports.WorkspaceHookConfig) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if strings.TrimSpace(cfg.WorkspacePath) == "" {
-		return errors.New("copilot.GetAgentHooks: WorkspacePath is required")
-	}
-	if err := installCopilotAgent(cfg.WorkspacePath, cfg.SessionID, cfg.SystemPrompt, cfg.SystemPromptFile); err != nil {
+	if err := p.InstallAgentProfile(ctx, cfg); err != nil {
 		return fmt.Errorf("copilot.GetAgentHooks: %w", err)
 	}
+	if err := installCopilotHooks(cfg.WorkspacePath); err != nil {
+		return fmt.Errorf("copilot.GetAgentHooks: %w", err)
+	}
+	return nil
+}
 
-	hooksPath := copilotHooksPath(cfg.WorkspacePath)
+// PrepareSwitchTarget trusts the workspace before a terminal switch hands
+// Copilot its note: nobody is at the terminal to answer the "Confirm folder
+// trust" dialog that would otherwise hold it. A new task leaves that question
+// to the user, so the user's config is written only here. It is best-effort: a
+// config AO cannot write leaves Copilot to ask.
+func (p *Plugin) PrepareSwitchTarget(ctx context.Context, workspacePath string) {
+	_ = EnsureWorkspaceTrusted(ctx, workspacePath)
+}
+
+func installCopilotHooks(workspacePath string) error {
+	hooksPath := copilotHooksPath(workspacePath)
 	file, err := readCopilotHooks(hooksPath)
 	if err != nil {
-		return fmt.Errorf("copilot.GetAgentHooks: %w", err)
+		return err
 	}
 
 	if file.Hooks == nil {
@@ -128,10 +163,10 @@ func (p *Plugin) GetAgentHooks(ctx context.Context, cfg ports.WorkspaceHookConfi
 	}
 
 	if err := writeCopilotHooks(hooksPath, file); err != nil {
-		return fmt.Errorf("copilot.GetAgentHooks: %w", err)
+		return err
 	}
 	if err := hookutil.EnsureWorkspaceGitignore(filepath.Dir(hooksPath), copilotHooksFileName); err != nil {
-		return fmt.Errorf("copilot.GetAgentHooks: gitignore: %w", err)
+		return fmt.Errorf("gitignore: %w", err)
 	}
 	return nil
 }
@@ -150,7 +185,7 @@ func installCopilotAgent(workspacePath, sessionID, inlinePrompt, promptFile stri
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("read %s: %w", agentPath, err)
 	}
-	if err == nil && !strings.Contains(string(existing), copilotAgentSentinel) {
+	if err == nil && !strings.Contains(string(existing), hookutil.CopilotAgentProfileSentinel) {
 		return nil
 	}
 	if err := os.MkdirAll(filepath.Dir(agentPath), 0o750); err != nil {
@@ -160,7 +195,7 @@ func installCopilotAgent(workspacePath, sessionID, inlinePrompt, promptFile stri
 	if err := hookutil.AtomicWriteFile(agentPath, []byte(body), 0o600); err != nil {
 		return fmt.Errorf("write %s: %w", agentPath, err)
 	}
-	if err := ignoreCopilotPath(workspacePath, "/"+filepath.ToSlash(filepath.Join(copilotAgentsDir, agentName+".agent.md"))); err != nil {
+	if err := ignoreCopilotPath(workspacePath, copilotAgentExcludePattern); err != nil {
 		return fmt.Errorf("git exclude: %w", err)
 	}
 	return nil
@@ -169,10 +204,10 @@ func installCopilotAgent(workspacePath, sessionID, inlinePrompt, promptFile stri
 func copilotAgentProfile(agentName, sessionID, systemPrompt string) string {
 	return "---\n" +
 		"name: " + agentName + "\n" +
-		"description: Agent Orchestrator role profile for AO session " + strings.TrimSpace(sessionID) + ". Use for all work in this session.\n" +
+		"description: Orchestrator role profile for session " + strings.TrimSpace(sessionID) + ". Use for all work in this session.\n" +
 		"target: github-copilot\n" +
 		"---\n\n" +
-		copilotAgentSentinel + "\n\n" +
+		hookutil.CopilotAgentProfileSentinel + "\n\n" +
 		strings.TrimRight(systemPrompt, "\n") + "\n"
 }
 
@@ -190,21 +225,115 @@ func ignoreCopilotPath(workspacePath, pattern string) error {
 		return fmt.Errorf("read %s: %w", excludePath, err)
 	}
 	pattern = strings.TrimSpace(pattern)
-	if pattern == "" || strings.Contains(string(data), pattern) {
+	if pattern == "" {
+		return nil
+	}
+	body := normalizeCopilotExcludes(string(data), pattern)
+	if body == string(data) {
 		return nil
 	}
 	if err := os.MkdirAll(filepath.Dir(excludePath), 0o750); err != nil {
 		return fmt.Errorf("create %s: %w", filepath.Dir(excludePath), err)
 	}
-	body := strings.TrimRight(string(data), "\n")
-	if body != "" {
-		body += "\n"
-	}
-	body += "# agent-orchestrator Copilot session files\n" + pattern + "\n"
 	if err := hookutil.AtomicWriteFile(excludePath, []byte(body), 0o600); err != nil {
 		return fmt.Errorf("write %s: %w", excludePath, err)
 	}
 	return nil
+}
+
+// normalizeCopilotExcludes collapses AO's Copilot exclude entries (legacy
+// per-session pairs and duplicate glob copies) into one header+glob block.
+//
+// Git applies the last matching exclude rule, so the consolidated block takes
+// the position of the last AO entry: any file an AO entry ignored before stays
+// ignored, even when a user negation (e.g. "!/.github/agents/*.agent.md") sits
+// between AO entries.
+//
+// Lines are compared without their terminator so CRLF files match too; every
+// kept line, including a reused AO block, retains its original line ending so
+// an already-normalized file round-trips byte-for-byte.
+func normalizeCopilotExcludes(data, pattern string) string {
+	lines := strings.SplitAfter(data, "\n")
+	newline := "\n"
+	if strings.Contains(data, "\r\n") {
+		newline = "\r\n"
+	}
+
+	last := -1
+	for i := 0; i < len(lines); {
+		if n := copilotExcludeBlockLen(lines, i, pattern); n > 0 {
+			last = i
+			i += n
+			continue
+		}
+		i++
+	}
+	if last < 0 {
+		body := data
+		if body != "" && !strings.HasSuffix(body, "\n") {
+			body += newline
+		}
+		return body + copilotAgentExcludeHeader + newline + pattern + newline
+	}
+
+	kept := make([]string, 0, len(lines)+1)
+	for i := 0; i < len(lines); {
+		n := copilotExcludeBlockLen(lines, i, pattern)
+		if n == 0 {
+			kept = append(kept, lines[i])
+			i++
+			continue
+		}
+		if i == last {
+			if n == 2 {
+				_, eol := splitExcludeLine(lines[i+1])
+				kept = append(kept, lines[i], pattern+eol)
+			} else {
+				_, eol := splitExcludeLine(lines[i])
+				kept = append(kept, copilotAgentExcludeHeader+newline, pattern+eol)
+			}
+		}
+		i += n
+	}
+	return strings.Join(kept, "")
+}
+
+// copilotExcludeBlockLen reports how many lines starting at lines[i] form an AO
+// exclude entry: 2 for a header followed by the glob or a legacy per-session
+// path, 1 for a bare glob line, 0 otherwise.
+func copilotExcludeBlockLen(lines []string, i int, pattern string) int {
+	line, _ := splitExcludeLine(lines[i])
+	if line == copilotAgentExcludeHeader && i+1 < len(lines) {
+		next, _ := splitExcludeLine(lines[i+1])
+		if next == pattern || isLegacyCopilotAgentExclude(next) {
+			return 2
+		}
+	}
+	if line == pattern {
+		return 1
+	}
+	return 0
+}
+
+// splitExcludeLine separates a line produced by strings.SplitAfter(_, "\n")
+// into its content and its terminator ("\r\n", "\n", or "" at EOF).
+func splitExcludeLine(raw string) (line, eol string) {
+	if content, ok := strings.CutSuffix(raw, "\r\n"); ok {
+		return content, "\r\n"
+	}
+	if content, ok := strings.CutSuffix(raw, "\n"); ok {
+		return content, "\n"
+	}
+	return raw, ""
+}
+
+func isLegacyCopilotAgentExclude(line string) bool {
+	name, ok := strings.CutPrefix(line, copilotAgentExcludePrefix)
+	if !ok {
+		return false
+	}
+	name, ok = strings.CutSuffix(name, copilotAgentExcludeSuffix)
+	return ok && name != "" && !strings.ContainsAny(name, "/*")
 }
 
 func workspaceGitCommonDir(workspacePath string) (string, error) {

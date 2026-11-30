@@ -5,6 +5,12 @@ declare module "*.png" {
 	export default content;
 }
 
+// A script the app hands to a WebView, shipped as an asset (see metro.config.js).
+declare module "*.webjs" {
+	const content: number;
+	export default content;
+}
+
 // Global CSS imports (Metro supports them on web; native never sees the
 // importing file because only *.web.tsx imports CSS).
 declare module "*.css";
