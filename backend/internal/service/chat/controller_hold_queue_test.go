@@ -144,8 +144,10 @@ func TestStalledPrimaryTurnReleasesQueuedWork(t *testing.T) {
 				assertTurnStaysQueued(t, h, "automation")
 				return
 			}
+			// dispatch stores the turn as started before the provider call
+			// returns, so wait for the send too.
 			h.awaitSnapshot(t, func(s store.ConversationSnapshot) bool {
-				return turnStateByText(t, s)["automation"] != domain.TurnStateQueued
+				return turnStateByText(t, s)["automation"] != domain.TurnStateQueued && len(h.conv.sentTexts()) >= 2
 			})
 			if got := h.conv.sentTexts(); len(got) != 2 || got[1] != "automation" {
 				t.Fatalf("provider received %v, want the root prompt then the queued one", got)
