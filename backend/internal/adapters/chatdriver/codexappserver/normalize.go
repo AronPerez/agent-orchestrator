@@ -712,6 +712,8 @@ func codexProviderFailure(turnErr codexproto.TurnError) error {
 			cause = ports.ErrChatAuthRequired
 		case "usageLimitExceeded":
 			cause = errCodexUsageLimitExceeded
+		case "modelNotFound":
+			cause = ports.ErrChatModelUnavailable
 		}
 	}
 	if strings.TrimSpace(turnErr.Message) == "" && strings.TrimSpace(detail) == "" && cause == nil {
@@ -722,8 +724,13 @@ func codexProviderFailure(turnErr codexproto.TurnError) error {
 	}
 	// A model the ChatGPT account cannot use: say what to do now. The
 	// conversation records the refusal for its account.
-	if _, unavailable := codexagent.ParseUnavailableModel(turnErr.Message); unavailable && strings.TrimSpace(detail) == "" {
-		detail = codexagent.UnavailableModelHint
+	if _, unavailable := codexagent.ParseUnavailableModel(turnErr.Message); unavailable {
+		if strings.TrimSpace(detail) == "" {
+			detail = codexagent.UnavailableModelHint
+		}
+		if cause == nil {
+			cause = ports.ErrChatModelUnavailable
+		}
 	}
 	failure := ports.NewChatProviderFailure(turnErr.Message, detail, cause)
 	if errors.Is(cause, errCodexUsageLimitExceeded) && domain.ParseConversationUsageLimit(failure.Error(), nil) == nil {

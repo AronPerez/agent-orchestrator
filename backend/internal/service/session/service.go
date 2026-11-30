@@ -61,7 +61,7 @@ type Store interface {
 	ListPRStateTimes(ctx context.Context, state domain.PRState) (map[domain.SessionID]time.Time, error)
 	ListCurrentHeadReviewRunsForSession(ctx context.Context, id domain.SessionID) ([]domain.CurrentHeadReviewRun, error)
 	ListCurrentHeadReviewRunsForSessions(ctx context.Context, ids []domain.SessionID) (map[domain.SessionID][]domain.CurrentHeadReviewRun, error)
-	ListInterruptedSessions(ctx context.Context, ids []domain.SessionID) (map[domain.SessionID]bool, error)
+	ListLatestTurnOutcomes(ctx context.Context, ids []domain.SessionID) (map[domain.SessionID]domain.SessionLatestTurnOutcome, error)
 	ListPRsBySession(ctx context.Context, sessionID domain.SessionID) ([]domain.PullRequest, error)
 	ListReportedPRURLs(ctx context.Context, id domain.SessionID) ([]string, error)
 	ListRepositoryRenames(ctx context.Context) ([]domain.RepositoryRename, error)
@@ -1942,9 +1942,9 @@ func (s *Service) sessionsFromRecords(ctx context.Context, filtered []domain.Ses
 	if err != nil {
 		return nil, fmt.Errorf("list review runs: %w", err)
 	}
-	interrupted, err := s.store.ListInterruptedSessions(ctx, ids)
+	turnOutcomes, err := s.store.ListLatestTurnOutcomes(ctx, ids)
 	if err != nil {
-		return nil, fmt.Errorf("list interrupted sessions: %w", err)
+		return nil, fmt.Errorf("list latest turn outcomes: %w", err)
 	}
 	artifactsBySession, err := s.store.ListSessionArtifactsForSessions(ctx, ids)
 	if err != nil {
@@ -1974,7 +1974,7 @@ func (s *Service) sessionsFromRecords(ctx context.Context, filtered []domain.Ses
 		facts, found := cleanupBySession[rec.ID]
 		latest, hasDoneReport := doneReportsBySession[rec.ID]
 		hasCurrentDoneReport := hasDoneReport && !latest.Superseded
-		sess, err := s.toSessionWithFactsCached(ctx, rec, prsBySession[rec.ID], runsBySession[rec.ID], interrupted[rec.ID], artifactsBySession[rec.ID], currentWorkspaceCleanup(rec, facts, found), hasCurrentDoneReport, contractProjects)
+		sess, err := s.toSessionWithFactsCached(ctx, rec, prsBySession[rec.ID], runsBySession[rec.ID], turnOutcomes[rec.ID].Interrupted, artifactsBySession[rec.ID], currentWorkspaceCleanup(rec, facts, found), hasCurrentDoneReport, contractProjects)
 		if err != nil {
 			return nil, err
 		}
@@ -1983,6 +1983,7 @@ func (s *Service) sessionsFromRecords(ctx context.Context, filtered []domain.Ses
 		if hasDoneReport {
 			sess.LatestDoneReport = &latest
 		}
+		sess.LastTurnFailure = turnOutcomes[rec.ID].Failure
 		out = append(out, sess)
 	}
 	if s.statusRecoveryRevision() != recoveryRevision {
@@ -2549,9 +2550,9 @@ func (s *Service) toSession(ctx context.Context, rec domain.SessionRecord) (doma
 		}
 		cleanup = currentWorkspaceCleanup(rec, facts, found)
 	}
-	interrupted, err := s.store.ListInterruptedSessions(ctx, []domain.SessionID{rec.ID})
+	turnOutcomes, err := s.store.ListLatestTurnOutcomes(ctx, []domain.SessionID{rec.ID})
 	if err != nil {
-		return domain.Session{}, fmt.Errorf("interrupted turn %s: %w", rec.ID, err)
+		return domain.Session{}, fmt.Errorf("latest turn outcome %s: %w", rec.ID, err)
 	}
 	artifacts, err := s.store.ListSessionArtifactsForSessions(ctx, []domain.SessionID{rec.ID})
 	if err != nil {
@@ -2563,13 +2564,14 @@ func (s *Service) toSession(ctx context.Context, rec domain.SessionRecord) (doma
 	}
 	latest, hasDoneReport := doneReports[rec.ID]
 	hasCurrentDoneReport := hasDoneReport && !latest.Superseded
-	sess, err := s.toSessionWithFacts(ctx, rec, prs, runs, interrupted[rec.ID], artifacts[rec.ID], cleanup, hasCurrentDoneReport)
+	sess, err := s.toSessionWithFacts(ctx, rec, prs, runs, turnOutcomes[rec.ID].Interrupted, artifacts[rec.ID], cleanup, hasCurrentDoneReport)
 	if err != nil {
 		return domain.Session{}, err
 	}
 	if hasDoneReport {
 		sess.LatestDoneReport = &latest
 	}
+	sess.LastTurnFailure = turnOutcomes[rec.ID].Failure
 	sess.TerminalTitle = presentedTerminalTitle(rec, s.storedTerminalTitles(ctx, []domain.SessionID{rec.ID})[rec.ID])
 	return sess, nil
 }

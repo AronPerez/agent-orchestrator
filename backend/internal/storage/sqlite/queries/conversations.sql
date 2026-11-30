@@ -28,10 +28,13 @@ SELECT * FROM conversations WHERE current_session_id = ?
 ORDER BY scope = 'project' DESC, created_at DESC, id DESC
 LIMIT 1;
 
--- Sessions in the batch whose latest Chat turn the person interrupted. The
--- conversation is the one SelectConversationBySession picks. A cancelled turn is
--- a queued prompt the user withdrew, so it never counts as the latest turn.
--- name: ListInterruptedSessions :many
+-- name: ListLatestTurnOutcomesBySessions :many
+-- Batch projection for session reads: whether the session's latest Chat turn
+-- was interrupted by the person, and its latest settled turn when that failed.
+-- The conversation is the one SelectConversationBySession picks. A cancelled
+-- turn is a queued prompt the user withdrew, so it never counts as the latest.
+-- A queued turn ends an interruption but not a failure, because a failed turn
+-- holds the queue behind it. A review's turn is not the session's own work.
 WITH wanted_session AS (
     SELECT CAST(j.value AS TEXT) AS session_id
     FROM json_each(?) AS j
@@ -44,18 +47,41 @@ session_conversation AS (
         LIMIT 1
     ) AS conversation_id
     FROM wanted_session
+),
+latest AS (
+    SELECT session_conversation.session_id, (
+        SELECT conversation_turns.state FROM conversation_turns
+        WHERE conversation_turns.conversation_id = session_conversation.conversation_id
+          AND conversation_turns.promoted_to_turn_id IS NULL
+          AND conversation_turns.rolled_back_at IS NULL
+          AND conversation_turns.state <> 'cancelled'
+        ORDER BY conversation_turns.requested_at DESC, conversation_turns.rowid DESC
+        LIMIT 1
+    ) AS latest_state, (
+        SELECT conversation_turns.id FROM conversation_turns
+        WHERE conversation_turns.conversation_id = session_conversation.conversation_id
+          AND conversation_turns.promoted_to_turn_id IS NULL
+          AND conversation_turns.rolled_back_at IS NULL
+          AND conversation_turns.state NOT IN ('cancelled', 'queued')
+        ORDER BY conversation_turns.requested_at DESC, conversation_turns.rowid DESC
+        LIMIT 1
+    ) AS settled_turn_id
+    FROM session_conversation
 )
-SELECT CAST(session_conversation.session_id AS TEXT) AS session_id
-FROM session_conversation
-WHERE (
-    SELECT conversation_turns.state FROM conversation_turns
-    WHERE conversation_turns.conversation_id = session_conversation.conversation_id
-      AND conversation_turns.promoted_to_turn_id IS NULL
-      AND conversation_turns.rolled_back_at IS NULL
-      AND conversation_turns.state <> 'cancelled'
-    ORDER BY conversation_turns.requested_at DESC, conversation_turns.rowid DESC
-    LIMIT 1
-) = 'interrupted';
+SELECT
+    CAST(latest.session_id AS TEXT) AS session_id,
+    CAST(COALESCE(latest.latest_state, '') AS TEXT) AS latest_state,
+    failed.id AS failed_turn_id,
+    failed.error_message AS failed_error_message,
+    failed.failure_code AS failed_failure_code,
+    failed.completed_at AS failed_completed_at,
+    failed.usage_limit_resets_at AS failed_usage_limit_resets_at
+FROM latest
+LEFT JOIN conversation_turns AS failed
+    ON failed.id = latest.settled_turn_id
+   AND failed.state = 'failed'
+   AND failed.handled_by_review_id IS NULL
+WHERE latest.latest_state = 'interrupted' OR failed.id IS NOT NULL;
 
 -- The session-scoped rows a session is bound to besides the given conversation:
 -- where an orchestrator's provisioning-time prompts wait for its project row.

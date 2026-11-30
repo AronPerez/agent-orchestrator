@@ -98,6 +98,19 @@ type sessionDTO struct {
 	// ProvisionError is the reason.
 	ProvisionState string `json:"provisionState,omitempty"`
 	ProvisionError string `json:"provisionError,omitempty"`
+	// LastTurnFailure is the latest Chat turn when it failed: the session
+	// stopped on it.
+	LastTurnFailure *sessionTurnFailureDTO `json:"lastTurnFailure,omitempty"`
+}
+
+// sessionTurnFailureDTO mirrors the daemon's SessionTurnFailure.
+type sessionTurnFailureDTO struct {
+	TurnID       string     `json:"turnId"`
+	Summary      string     `json:"summary"`
+	Error        string     `json:"error,omitempty"`
+	FailureCode  string     `json:"failureCode,omitempty"`
+	UsageLimited bool       `json:"usageLimited,omitempty"`
+	FailedAt     *time.Time `json:"failedAt,omitempty"`
 }
 
 type sessionArtifactDTO struct {
@@ -243,6 +256,8 @@ type sessionListEntry struct {
 	// ProvisionState is "failed" when the session never started.
 	ProvisionState string `json:"provisionState,omitempty"`
 	ProvisionError string `json:"provisionError,omitempty"`
+	// LastTurnFailure is set when the session stopped on a failed Chat turn.
+	LastTurnFailure *sessionTurnFailureDTO `json:"lastTurnFailure,omitempty"`
 }
 
 type sessionListPR struct {
@@ -1572,6 +1587,7 @@ func sessionListEntries(sessions []sessionDTO, summaries map[string][]sessionPRS
 			UpdatedAt:       sess.UpdatedAt,
 			ProvisionState:  sess.ProvisionState,
 			ProvisionError:  sess.ProvisionError,
+			LastTurnFailure: sess.LastTurnFailure,
 		})
 	}
 	return entries
@@ -1707,7 +1723,36 @@ func sessionActivityLabel(sess sessionDTO) string {
 	if sess.ProvisionState == "failed" {
 		return "start failed"
 	}
+	if stoppedOnTurnFailure(sess) {
+		return "turn failed"
+	}
 	return emptyDash(sessionActivityValue(sess))
+}
+
+// stoppedOnTurnFailure reports a live session whose latest Chat turn failed and
+// that is not running another one: it stopped on the failure.
+func stoppedOnTurnFailure(sess sessionDTO) bool {
+	return sess.LastTurnFailure != nil && !sess.IsTerminated && !sess.RuntimeUnreachable && sess.Activity.State != "active"
+}
+
+// sessionTurnFailureField is the `turn failed` row of `ao session get`: the
+// cause in fixed words, with AO's recovery code when it has one.
+func sessionTurnFailureField(sess sessionDTO) string {
+	if sess.LastTurnFailure == nil {
+		return ""
+	}
+	failure := sess.LastTurnFailure
+	summary := strings.TrimSpace(failure.Summary)
+	if summary == "" {
+		summary = "The provider returned an error"
+	}
+	if failure.FailureCode != "" {
+		summary += " (" + failure.FailureCode + ")"
+	}
+	if failure.FailedAt != nil && !failure.FailedAt.IsZero() {
+		summary += " at " + failure.FailedAt.UTC().Format(time.RFC3339)
+	}
+	return summary
 }
 
 func sessionAge(now, at time.Time) string {
@@ -1765,6 +1810,7 @@ func writeSessionDetails(cmd *cobra.Command, sess sessionDTO) error {
 		{"runtime", sessionRuntimeField(sess)},
 		{"activity", sess.Activity.State},
 		{"start failed", startFailure},
+		{"turn failed", sessionTurnFailureField(sess)},
 		{"harness", sess.Harness},
 		{"issue", sess.IssueID},
 		{"branch", formatBranchState(sess)},
@@ -1776,6 +1822,16 @@ func writeSessionDetails(cmd *cobra.Command, sess sessionDTO) error {
 		}
 		if _, err := fmt.Fprintf(out, "%s: %s\n", field[0], field[1]); err != nil {
 			return err
+		}
+	}
+	if sess.LastTurnFailure != nil && strings.TrimSpace(sess.LastTurnFailure.Error) != "" {
+		if _, err := fmt.Fprintln(out, "turn error:"); err != nil {
+			return err
+		}
+		for _, line := range strings.Split(strings.TrimSpace(sess.LastTurnFailure.Error), "\n") {
+			if _, err := fmt.Fprintln(out, strings.TrimRight("  "+line, " ")); err != nil {
+				return err
+			}
 		}
 	}
 	if !sess.CreatedAt.IsZero() {

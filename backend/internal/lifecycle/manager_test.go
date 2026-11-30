@@ -4333,6 +4333,41 @@ func TestActivity_WaitingInputTransitionEmitsNotification(t *testing.T) {
 	}
 }
 
+// A failed Chat turn pings the user like any pause, and the notification
+// carries the turn's fixed failure summary. Another waiting_input event never
+// borrows a summary it happens to carry.
+func TestActivity_ChatTurnFailureNotificationCarriesSummary(t *testing.T) {
+	for _, tt := range []struct {
+		event, want string
+	}{
+		{domain.ChatTurnFailedEvent, "The model is not available on this account"},
+		{"chat.input.requested", ""},
+	} {
+		st := newFakeStore()
+		sink := &fakeNotificationSink{}
+		m := New(st, nil, WithNotificationSink(sink))
+		now := time.Date(2026, 11, 30, 17, 44, 13, 0, time.UTC)
+		m.clock = func() time.Time { return now }
+		st.sessions["mer-1"] = domain.SessionRecord{
+			ID: "mer-1", ProjectID: "mer", DisplayName: "a2ui-codex", Mode: domain.SessionModeChat,
+			Metadata: domain.SessionMetadata{ControllerGeneration: "gen-current"},
+			Activity: domain.Activity{State: domain.ActivityActive, LastActivityAt: now.Add(-3 * time.Second)}, FirstSignalAt: now.Add(-time.Minute),
+		}
+		if err := m.ApplyActivitySignal(ctx, "mer-1", ports.ActivitySignal{
+			Valid: true, State: domain.ActivityWaitingInput, Timestamp: now, Event: tt.event,
+			TurnFailure: "The model is not available on this account", ControllerGeneration: "gen-current",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if got := st.sessions["mer-1"].Activity.State; got != domain.ActivityWaitingInput {
+			t.Fatalf("%s: state = %q, want waiting_input", tt.event, got)
+		}
+		if len(sink.intents) != 1 || sink.intents[0].Type != domain.NotificationNeedsInput || sink.intents[0].TurnFailure != tt.want {
+			t.Fatalf("%s: intents = %+v, want one needs_input with summary %q", tt.event, sink.intents, tt.want)
+		}
+	}
+}
+
 // The user answering the agent is what resolves a needs-input notification —
 // there is no manual acknowledgement anywhere in the flow.
 func TestActivity_LeavingNeedsInputResolvesNotification(t *testing.T) {

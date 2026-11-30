@@ -3,6 +3,7 @@ package codexappserver
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -102,6 +103,55 @@ func TestCodexAuthRecoveryRequiresNativeSignal(t *testing.T) {
 		event := normalizeOne(t, "error", `{"threadId":"th1","turnId":"tu1","error":{"message":"Login expired or credits exhausted","codexErrorInfo":`+tc.info+`}}`)
 		if errors.Is(event.Err, ports.ErrChatAuthRequired) != tc.auth {
 			t.Fatalf("info=%s: auth=%v, want %v", tc.info, errors.Is(event.Err, ports.ErrChatAuthRequired), tc.auth)
+		}
+	}
+}
+
+// Session agent-orchestrator-49: a model-less spawn inherited a config.toml
+// default the team ChatGPT account does not offer, and Codex refused both turns.
+// The turn must say a model is the problem, so the chat and the session can
+// offer a model choice instead of reading as an ordinary failure.
+func TestNormalizeCodexModelRefusalIsModelUnavailable(t *testing.T) {
+	const refusal = "The 'gpt-daybreak-blue-latest' model is not supported when using Codex with a ChatGPT account."
+	for _, tc := range []struct {
+		name, info  string
+		unavailable bool
+	}{
+		{"model not found code", `"modelNotFound"`, true},
+		{"refusal text without a code", `null`, true},
+		{"refusal text with another code", `"badRequest"`, true},
+		{"auth keeps its own cause", `"unauthorized"`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			event := normalizeOne(t, "turn/completed", `{"threadId":"th1","turn":{"id":"tu1","status":"failed","items":[],"error":{"message":"`+refusal+`","codexErrorInfo":`+tc.info+`}}}`)
+			if event.TurnState != domain.TurnStateFailed || event.Err == nil {
+				t.Fatalf("event = %#v", event)
+			}
+			if got := errors.Is(event.Err, ports.ErrChatModelUnavailable); got != tc.unavailable {
+				t.Fatalf("model unavailable = %v, want %v (err %v)", got, tc.unavailable, event.Err)
+			}
+			if !strings.Contains(event.Err.Error(), refusal) {
+				t.Fatalf("failure lost the provider's words: %q", event.Err)
+			}
+		})
+	}
+	other := normalizeOne(t, "turn/completed", `{"threadId":"th1","turn":{"id":"tu1","status":"failed","items":[],"error":{"message":"Request failed"}}}`)
+	if errors.Is(other.Err, ports.ErrChatModelUnavailable) {
+		t.Fatalf("an ordinary failure read as a model refusal: %v", other.Err)
+	}
+}
+
+// Codex's out-of-credits refusal reads as a usage limit, with or without its
+// usageLimitExceeded code, and keeps the provider's own words.
+func TestNormalizeCodexOutOfCreditsIsUsageLimit(t *testing.T) {
+	const credits = "Your workspace is out of credits. Ask your workspace owner to refill in order to continue."
+	for _, info := range []string{`"usageLimitExceeded"`, `null`} {
+		event := normalizeOne(t, "turn/completed", `{"threadId":"th1","turn":{"id":"tu1","status":"failed","items":[],"error":{"message":"`+credits+`","codexErrorInfo":`+info+`}}}`)
+		if event.Err == nil || !strings.HasPrefix(event.Err.Error(), credits) {
+			t.Fatalf("info=%s: failure = %v", info, event.Err)
+		}
+		if domain.ParseConversationUsageLimit(event.Err.Error(), nil) == nil {
+			t.Fatalf("info=%s: %q is not a usage limit", info, event.Err)
 		}
 	}
 }

@@ -91,6 +91,7 @@ type fakeStore struct {
 	reviewRuns          map[domain.SessionID][]domain.CurrentHeadReviewRun
 	doneReports         map[domain.SessionID]domain.SessionDoneReport
 	interrupted         map[domain.SessionID]bool
+	turnFailures        map[domain.SessionID]domain.SessionTurnFailure
 	listPRFactsCalls    int
 	listReviewRunsCalls int
 	listDoneReportCalls int
@@ -287,6 +288,40 @@ func TestInterruptedChatSessionShowsInterruptedOnTheBoard(t *testing.T) {
 	sess, err := svc.Get(context.Background(), "mer-1")
 	if err != nil || sess.DisplayStatus != "Interrupted" {
 		t.Fatalf("get displayStatus = %q, %v; want Interrupted", sess.DisplayStatus, err)
+	}
+}
+
+func TestFailedChatTurnIsOnSessionReads(t *testing.T) {
+	st := newFakeStore()
+	for _, id := range []domain.SessionID{"mer-1", "mer-2"} {
+		st.sessions[id] = domain.SessionRecord{
+			ID: id, ProjectID: "mer", Mode: domain.SessionModeChat,
+			Activity: domain.Activity{State: domain.ActivityWaitingInput},
+		}
+	}
+	failure := domain.SessionTurnFailure{
+		TurnID: "turn-1", Summary: "The model is not available on this account",
+		Error:       "The 'gpt-daybreak-blue-latest' model is not supported when using Codex with a ChatGPT account.",
+		FailureCode: domain.ConversationFailureModelUnavailable,
+	}
+	st.turnFailures = map[domain.SessionID]domain.SessionTurnFailure{"mer-1": failure}
+	svc := &Service{store: st}
+
+	list, err := svc.List(context.Background(), ListFilter{ProjectID: "mer"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sess := range list {
+		if got, want := sess.LastTurnFailure != nil, sess.ID == "mer-1"; got != want {
+			t.Fatalf("list %s has a turn failure = %v, want %v", sess.ID, got, want)
+		}
+	}
+	sess, err := svc.Get(context.Background(), "mer-1")
+	if err != nil || sess.LastTurnFailure == nil || *sess.LastTurnFailure != failure {
+		t.Fatalf("get lastTurnFailure = %+v, %v; want %+v", sess.LastTurnFailure, err, failure)
+	}
+	if sess.Status != domain.StatusNeedsInput {
+		t.Fatalf("status = %q, want needs_input", sess.Status)
 	}
 }
 
@@ -741,11 +776,15 @@ func (f *fakeStore) ListCurrentHeadReviewRunsForSessions(_ context.Context, ids 
 	return out, nil
 }
 
-func (f *fakeStore) ListInterruptedSessions(_ context.Context, ids []domain.SessionID) (map[domain.SessionID]bool, error) {
-	out := make(map[domain.SessionID]bool, len(ids))
+func (f *fakeStore) ListLatestTurnOutcomes(_ context.Context, ids []domain.SessionID) (map[domain.SessionID]domain.SessionLatestTurnOutcome, error) {
+	out := make(map[domain.SessionID]domain.SessionLatestTurnOutcome, len(ids))
 	for _, id := range ids {
-		if f.interrupted[id] {
-			out[id] = true
+		outcome := domain.SessionLatestTurnOutcome{Interrupted: f.interrupted[id]}
+		if failure, ok := f.turnFailures[id]; ok {
+			outcome.Failure = &failure
+		}
+		if outcome.Interrupted || outcome.Failure != nil {
+			out[id] = outcome
 		}
 	}
 	return out, nil

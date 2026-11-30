@@ -847,6 +847,31 @@ type Session struct {
 	// LatestDoneReport is the newest durable done report for this session. Its
 	// presence and verification fact drive the derived verification marker.
 	LatestDoneReport *SessionDoneReport `json:"-"`
+	// LastTurnFailure is the session's latest settled Chat turn when it failed:
+	// the session stopped on it and waits for someone to step in. Derived at
+	// read time from the turn; absent when the latest turn did not fail.
+	LastTurnFailure *SessionTurnFailure `json:"lastTurnFailure,omitempty"`
+}
+
+// SessionLatestTurnOutcome is how a session's latest Chat turns ended, as far
+// as a session read cares: interrupted by the person, or failed.
+type SessionLatestTurnOutcome struct {
+	Interrupted bool
+	Failure     *SessionTurnFailure
+}
+
+// SessionTurnFailure is why a session's latest Chat turn failed.
+type SessionTurnFailure struct {
+	TurnID string `json:"turnId"`
+	// Summary names the cause in fixed words, without the provider's text.
+	Summary string `json:"summary"`
+	// Error is the provider's own failure text, as the turn recorded it.
+	Error string `json:"error,omitempty"`
+	// FailureCode is set when AO knows a recovery for the cause.
+	FailureCode ConversationFailureCode `json:"failureCode,omitempty" enum:"provider_key_missing,auth_required,model_unavailable"`
+	// UsageLimited marks a quota or credits refusal.
+	UsageLimited bool       `json:"usageLimited,omitempty"`
+	FailedAt     *time.Time `json:"failedAt,omitempty"`
 }
 
 // LastEventAt is when something a person would notice last happened to the

@@ -229,3 +229,33 @@ func TestEnrichDecisionStripsBidiMarks(t *testing.T) {
 		}
 	}
 }
+
+// A failed Chat turn says so, and why, in fixed words: the provider's own error
+// text never reaches a notification that may show on a lock screen.
+func TestEnrichNeedsInputNamesAFailedTurn(t *testing.T) {
+	t.Parallel()
+
+	at := time.Date(2026, 11, 30, 17, 44, 13, 0, time.UTC)
+	rec, err := enrich(Intent{
+		Type: domain.NotificationNeedsInput, SessionID: "sess-1", ProjectID: "proj-1",
+		SessionDisplayName: "a2ui-codex", CreatedAt: at,
+		TurnFailure: domain.TurnFailureSummary(domain.ConversationFailureModelUnavailable, false),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "a2ui-codex: a turn failed"; rec.Title != want {
+		t.Fatalf("title = %q, want %q", rec.Title, want)
+	}
+	if want := "The model is not available on this account. Open the session to see the error and continue."; rec.Body != want {
+		t.Fatalf("body = %q, want %q", rec.Body, want)
+	}
+
+	plain, err := enrich(Intent{Type: domain.NotificationNeedsInput, SessionID: "sess-1", SessionDisplayName: "a2ui-codex", CreatedAt: at})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plain.Title != "a2ui-codex needs your input" || plain.Body != "Your agent is waiting on you to continue." {
+		t.Fatalf("plain pause = %q / %q", plain.Title, plain.Body)
+	}
+}

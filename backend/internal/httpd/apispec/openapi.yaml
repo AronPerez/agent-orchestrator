@@ -21781,6 +21781,8 @@ components:
           type:
           - "null"
           - string
+        lastTurnFailure:
+          $ref: '#/components/schemas/SessionTurnFailure'
         lastUserMessageAt:
           format: date-time
           type:
@@ -22845,6 +22847,7 @@ components:
           enum:
           - provider_key_missing
           - auth_required
+          - model_unavailable
           type: string
         hasHumanPrompt:
           type: boolean
@@ -27980,6 +27983,10 @@ components:
         at:
           format: date-time
           type: string
+        errorMessage:
+          type: string
+        failed:
+          type: boolean
         harness:
           type: string
         userRequest:
@@ -28955,6 +28962,31 @@ components:
       - tool
       - startedAt
       - failed
+      type: object
+    SessionTurnFailure:
+      properties:
+        error:
+          type: string
+        failedAt:
+          format: date-time
+          type:
+          - "null"
+          - string
+        failureCode:
+          enum:
+          - provider_key_missing
+          - auth_required
+          - model_unavailable
+          type: string
+        summary:
+          type: string
+        turnId:
+          type: string
+        usageLimited:
+          type: boolean
+      required:
+      - turnId
+      - summary
       type: object
     SessionWait:
       properties:
