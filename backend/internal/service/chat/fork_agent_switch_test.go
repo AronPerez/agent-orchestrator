@@ -136,8 +136,12 @@ func (forkModelCatalog) Models(context.Context, string, string, bool) (ports.Age
 }
 
 func TestForkAgentSwitchLegacyHTTPInheritsTargetModel(t *testing.T) {
+	// The harness session is a live Chat orchestrator, which owns the project's
+	// orchestrator agent and model (#9297): saving project settings keeps its
+	// codex selection, so no claude-code orchestrator model can be stored and an
+	// unspecified target model inherits the project default.
 	for _, tc := range []struct{ name, model, want string }{
-		{"inherited", "", "opus"}, {"explicit", "sonnet", "sonnet"},
+		{"inherited", "", "sonnet"}, {"explicit", "opus", "opus"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, _, driver := newEditHarness(t, false)

@@ -34,7 +34,10 @@ const LIBEVENT = {
 const NCURSES = {
 	name: "ncurses",
 	version: "6.5",
-	url: "https://invisible-mirror.net/archives/ncurses/ncurses-6.5.tar.gz",
+	// invisible-mirror.net has served GitHub runners a bad archive (sha256
+	// mismatch) while working elsewhere, so GNU is primary and it is a fallback.
+	url: "https://ftp.gnu.org/gnu/ncurses/ncurses-6.5.tar.gz",
+	mirrors: ["https://invisible-mirror.net/archives/ncurses/ncurses-6.5.tar.gz"],
 	sha256: "136d91bc269a9a5785e5f9e980bc76ab57428f604ce3e5a5a90cebc767971cc6",
 	directory: "ncurses-6.5",
 	license: "COPYING",
@@ -250,11 +253,20 @@ async function build(buildDir, output) {
 }
 
 async function download(source) {
-	try {
-		await fetchVerified({ url: source.url, sha256: source.sha256, archive: archivePath(source), label: `${source.name} ${source.version}` });
-	} catch (error) {
-		fail(error instanceof Error ? error.message : String(error));
+	// fetchVerified retries each address; a source's mirrors are tried in turn
+	// after its primary address fails.
+	const errors = [];
+	for (const url of [source.url, ...(source.mirrors ?? [])]) {
+		try {
+			await fetchVerified({ url, sha256: source.sha256, archive: archivePath(source), label: `${source.name} ${source.version}` });
+			return;
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			console.warn(`Download from ${url} failed: ${message}`);
+			errors.push(message);
+		}
 	}
+	fail(`failed to download ${source.name} ${source.version}: ${errors.join("; ")}`);
 }
 
 function archivePath(source) {

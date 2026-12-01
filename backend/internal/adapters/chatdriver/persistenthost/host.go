@@ -417,10 +417,11 @@ func ConnectOrStart(ctx context.Context, cfg Config) (*Transport, error) {
 	}
 	cfg.launchToken = launchToken
 	if err := spawnDetached(ctx, cfg); err != nil {
-		if !errors.Is(err, ErrOwnershipInconclusive) {
-			clearLaunchIntent(cfg.DataDir, cfg.SessionID, launchToken)
+		if errors.Is(err, ErrOwnershipInconclusive) {
+			return nil, err
 		}
-		return nil, err
+		clearLaunchIntent(cfg.DataDir, cfg.SessionID, launchToken)
+		return nil, hostStartError{err: err}
 	}
 	deadline := time.Now().Add(startupTimeout)
 	var lastErr error
@@ -449,8 +450,17 @@ func ConnectOrStart(ctx context.Context, cfg Config) (*Transport, error) {
 	if ownershipErr := probeUnpublishedHost(cfg.DataDir, cfg.SessionID); ownershipErr != nil {
 		return nil, ownershipErr
 	}
-	return nil, fmt.Errorf("start chat host: %w", lastErr)
+	return nil, hostStartError{err: fmt.Errorf("start chat host: %w", lastErr)}
 }
+
+// hostStartError marks a detached chat host that could not be launched or
+// never published a reachable descriptor. Spawn telemetry reads FailureCause;
+// the error reads and unwraps like err.
+type hostStartError struct{ err error }
+
+func (e hostStartError) Error() string        { return e.err.Error() }
+func (e hostStartError) Unwrap() error        { return e.err }
+func (e hostStartError) FailureCause() string { return "host_failed" }
 
 // Reconcile terminates compatible authenticated hosts whose durable session no
 // longer exists. Live-session hosts, incompatible hosts, and inconclusive probes

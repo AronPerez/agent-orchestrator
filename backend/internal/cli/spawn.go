@@ -39,6 +39,7 @@ type spawnOptions struct {
 	model           string
 	output          string
 	effort          string
+	permission      string
 	account         string
 	claimPR         string
 	noTakeover      bool
@@ -66,6 +67,7 @@ type spawnRequest struct {
 	TimeboxSeconds      int64  `json:"timeboxSeconds,omitempty"`
 	Model               string `json:"model,omitempty"`
 	Effort              string `json:"effort,omitempty"`
+	ApprovalMode        string `json:"approvalMode,omitempty"`
 	AccountID           string `json:"accountId,omitempty"`
 	RequestedOutput     string `json:"requestedOutput,omitempty"`
 	PlanFirst           bool   `json:"planFirst,omitempty"`
@@ -264,6 +266,7 @@ func newSpawnCommand(ctx *commandContext) *cobra.Command {
 				TimeboxSeconds:      int64(timebox / time.Second),
 				Model:               strings.TrimSpace(opts.model),
 				Effort:              strings.TrimSpace(opts.effort),
+				ApprovalMode:        strings.TrimSpace(opts.permission),
 				AccountID:           strings.TrimSpace(opts.account),
 				RequestedOutput:     opts.output,
 				PlanFirst:           opts.planFirst,
@@ -353,6 +356,7 @@ func newSpawnCommand(ctx *commandContext) *cobra.Command {
 	f.BoolVar(&opts.planFirst, "plan-first", false, "Require a project worker to get Decision Ledger approval for an artifact plan before implementation")
 	f.StringVar(&opts.account, "account", "", "Claude Code or Codex account id to start on, from ao account ls; empty uses the agent's default account")
 	f.StringVar(&opts.effort, "effort", "", "Reasoning effort override for this session only (e.g. low, medium, high); empty defers to the agent/model default")
+	f.StringVar(&opts.permission, "permission", "", "Permission mode for this session only: default, accept-edits, auto, or bypass-permissions; a same-project parent cannot exceed the project's role setting, and an orchestrator cannot exceed its own mode when the project sets none")
 	f.StringVar(&opts.issue, "issue", "", "Issue id to associate with the session")
 	f.StringVar(&opts.trackerProvider, "tracker-provider", "github", "Issue tracker provider: github or gitlab (default: github)")
 	f.StringVar(&opts.name, "name", "", "Display name shown in the sidebar (required, max 100 characters)")

@@ -120,7 +120,7 @@ func TestForkFreshRecoveryRechecksPreLaunchState(t *testing.T) {
 			st.sessions[rec.ID] = rec
 			runtime := &fakeRuntime{}
 			m := New(Deps{Store: store, Runtime: runtime})
-			if _, err := m.resumeAgentWithExpectedOwner(context.Background(), rec.ID, true, false, domain.HarnessClaudeCode); !errors.Is(err, ErrResumeInProgress) {
+			if _, err := m.resumeAgentWithExpectedOwner(context.Background(), rec.ID, true, false, domain.HarnessClaudeCode, nil); !errors.Is(err, ErrResumeInProgress) {
 				t.Fatalf("changed pre-launch state was not fenced: %v", err)
 			}
 			if runtime.created != 0 || runtime.destroyed != 0 {

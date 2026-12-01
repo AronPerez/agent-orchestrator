@@ -5,17 +5,21 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import {
+	checkHostUpdate,
 	IncompatibleRemoteVersionError,
 	issueCoordinationToken,
 	pairDevice,
 	probeCoordinationToken,
 	probeRemote,
 	readAuthErrorCode,
+	readHostUpdate,
 	readRemoteIdentity,
 	revokeCoordinationToken,
+	startHostUpdate,
 	type CoordinationTokenHealth,
 	type CoordinationTokenRevokeResult,
 	type CoordinationTokenResult,
+	type HostUpdateView,
 	type PairDeviceResult,
 	type RemoteHealth,
 } from "./remote-request";
@@ -100,6 +104,7 @@ export type RemotesIpcDeps = {
 	scheduleCleanupRetry?: (retry: () => Promise<void>) => void;
 	/** A loopback request to this computer's own daemon; paths start with /api/v1. */
 	localDaemonRequest?: (method: string, path: string, body?: unknown) => Promise<{ status: number; body: string }>;
+	hostUpdate?: { read: (entry: RemoteEntry) => Promise<HostUpdateView | null>; start: (entry: RemoteEntry, version?: string) => Promise<HostUpdateView | null>; check: (entry: RemoteEntry) => Promise<string> };
 };
 
 /** What turning decision sync on or off for a saved host did. Never holds a credential or token. */
@@ -129,6 +134,7 @@ export function registerRemotesIpc(
 		authErrorCode = readAuthErrorCode, deviceName = computerName,
 		scheduleCleanupRetry = scheduleRemotesCleanupRetry,
 		localDaemonRequest,
+		hostUpdate = { read: readHostUpdate, start: startHostUpdate, check: checkHostUpdate },
 	}: RemotesIpcDeps,
 ): void {
 	const disconnect = (url: string) => registry.disconnect(url);
@@ -636,6 +642,38 @@ export function registerRemotesIpc(
 		// take more than a minute.
 		await accountHosts("PUT", `/${encodeURIComponent(issued.hostId)}`, { body: issued.registration });
 	});
+	const updatableHost = async (url: string) => {
+		const account = await accountID();
+		const entry = (await owned()).find((saved) => saved.url === url);
+		if (!entry?.hostId) throw new ExpectedIpcError("Host does not belong to this account.");
+		const localHostId = await requireLocalIdentity();
+		refuseSelf(entry.hostId, localHostId);
+		let actual: string | undefined;
+		try { actual = await identity(entry); }
+		catch (error) {
+			if (!(error instanceof IncompatibleRemoteVersionError)) return null;
+			actual = error.hostId;
+		}
+		if (actual !== entry.hostId) throw new ExpectedIpcError(`remote host identity changed for ${entry.url}; connection refused`);
+		await checkConnectionContext(localHostId, account);
+		return entry;
+	};
+	ipcMain.handle("remotes:hostUpdate", async (_event, url: string) => {
+		const entry = await updatableHost(url);
+		return entry ? hostUpdate.read(entry) : null;
+	});
+	ipcMain.handle("remotes:checkHostUpdate", async (_event, url: string) => {
+		const entry = await updatableHost(url);
+		if (!entry) throw new ExpectedIpcError(`host ${url} is offline`);
+		try { return await hostUpdate.check(entry); }
+		catch (error) { throw new ExpectedIpcError(error instanceof Error ? error.message : String(error)); }
+	});
+	ipcMain.handle("remotes:startHostUpdate", async (_event, url: string, version?: string) => {
+		const entry = await updatableHost(url);
+		if (!entry) throw new ExpectedIpcError(`host ${url} is offline`);
+		try { return await hostUpdate.start(entry, typeof version === "string" && version ? version : undefined); }
+		catch (error) { throw new ExpectedIpcError(error instanceof Error ? error.message : String(error)); }
+	});
 	ipcMain.handle("remotes:disconnect", async (_event, url: string) => ordered(() => disconnect(url)));
 	// Forgetting a host also stops decision sync with it: otherwise this
 	// computer's daemon keeps copying decisions to it with no switch left to
@@ -702,6 +740,10 @@ export function registerRemotesIpc(
 		if (!(await owned()).some((entry) => entry.hostId === hostId)) throw new ExpectedIpcError("Host does not belong to this account.");
 		if (await getAccountId() !== account) throw new ExpectedIpcError("Account changed during remote connection.");
 		return registry.externalUrl(hostId, url);
+	});
+	ipcMain.handle("remotes:loopbackReach", async (_event, hostId: string) => {
+		await requireAccount();
+		return registry.loopbackReach(hostId);
 	});
 }
 
