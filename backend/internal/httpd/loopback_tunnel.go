@@ -2,6 +2,8 @@ package httpd
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -11,6 +13,8 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/daemonmeta"
 )
 
 const loopbackTunnelPath = "/api/v1/loopback-tunnel"
@@ -18,6 +22,9 @@ const loopbackTunnelPath = "/api/v1/loopback-tunnel"
 const (
 	loopbackRefusedHeader = "X-AO-Loopback-Refused"
 	loopbackDialTimeout   = 5 * time.Second
+	// loopbackDaemonProbeTimeout bounds the check that a target port is not
+	// another Orchestrator daemon.
+	loopbackDaemonProbeTimeout = 2 * time.Second
 )
 
 func (m *LANManager) serveLoopbackTunnel(w http.ResponseWriter, r *http.Request) {
@@ -28,6 +35,13 @@ func (m *LANManager) serveLoopbackTunnel(w http.ResponseWriter, r *http.Request)
 	}
 	if m.isOwnPort(port) {
 		refuseLoopback(w, fmt.Sprintf("Port %d is this Orchestrator daemon's own port.", port))
+		return
+	}
+	// Another Orchestrator daemon on this computer (a second instance, or a
+	// lab daemon) serves loopback-only control routes such as /shutdown
+	// without credentials, and a tunnelled request reaches it from loopback.
+	if loopbackIsOrchestratorDaemon(r.Context(), port) {
+		refuseLoopback(w, fmt.Sprintf("Port %d is another Orchestrator daemon.", port))
 		return
 	}
 	upstream, err := dialLoopback(r.Context(), port)
@@ -67,4 +81,35 @@ func (m *LANManager) SetDaemonPort(port int) { m.daemonPort.Store(int64(port)) }
 
 func (m *LANManager) isOwnPort(port int) bool {
 	return int64(port) == m.daemonPort.Load() || port == m.BoundPort()
+}
+
+// loopbackIsOrchestratorDaemon reports whether an Orchestrator daemon answers
+// /healthz on the loopback port. Anything that does not answer as one, such as
+// a dev server or a non-HTTP service, may be tunnelled.
+func loopbackIsOrchestratorDaemon(ctx context.Context, port int) bool {
+	ctx, cancel := context.WithTimeout(ctx, loopbackDaemonProbeTimeout)
+	defer cancel()
+	client := http.Client{
+		Transport: &http.Transport{
+			DialContext:       func(ctx context.Context, _, _ string) (net.Conn, error) { return dialLoopback(ctx, port) },
+			DisableKeepAlives: true,
+		},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+net.JoinHostPort("127.0.0.1", strconv.Itoa(port))+"/healthz", nil)
+	if err != nil {
+		return false
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var health struct {
+		Service string `json:"service"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&health); err != nil && !errors.Is(err, io.EOF) {
+		return false
+	}
+	return health.Service == daemonmeta.ServiceName
 }

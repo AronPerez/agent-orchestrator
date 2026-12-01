@@ -46,9 +46,14 @@ describe("exit feedback events with the real SDK", () => {
 	beforeEach(() => {
 		vi.resetModules();
 		vi.clearAllMocks();
+		// The fork ships no default PostHog key, so the test supplies one.
+		vi.stubEnv("VITE_AO_POSTHOG_KEY", "phc_test");
 		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
 	});
-	afterEach(() => vi.useRealTimers());
+	afterEach(() => {
+		vi.useRealTimers();
+		vi.unstubAllEnvs();
+	});
 
 	it("hands each event to main with a valid ISO timestamp and the usual context, never through the SDK batch", async () => {
 		const { telemetry, sdkRequests, handedOff } = await loadTelemetry();

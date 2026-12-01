@@ -335,7 +335,9 @@ func verifyCheckpointTranscript(ctx context.Context, input io.Reader, request po
 			if record.Meta && record.TurnCompanion {
 				continue
 			}
-			if checkpointLocalCommand(record.Message.Content) {
+			// A local command logged without a prompt ID never reached the model and
+			// cannot be a turn. One inside a prompt's cycle is a notice, handled below.
+			if record.PromptID == "" && checkpointLocalCommand(record.Message.Content) {
 				continue
 			}
 			if checkpointToolResults(record.Message.Content) {

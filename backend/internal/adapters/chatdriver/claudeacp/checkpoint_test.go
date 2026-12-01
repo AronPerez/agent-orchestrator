@@ -409,13 +409,31 @@ func TestNativeCheckpointLocalCommandsAreNotUserBoundaries(t *testing.T) {
 	evidence := checkpointEvidence(
 		domain.NativeCheckpointObservation{Submission: true, PromptID: "prompt-0", Text: "A"},
 		domain.NativeCheckpointObservation{PromptID: "prompt-0", Text: "answer A"})
-	for name, transcript := range map[string]string{
-		"login before first prompt": login + turn,
-		"model after last turn":     login + turn + model,
+	// A command before the first prompt has no prompt ID and is skipped. One
+	// after the last turn has its own prompt ID and no reply: upstream #9204
+	// reports it as an unanswered tail whose boundary is still the last turn,
+	// which the switch uses once the settle window passes.
+	for name, tc := range map[string]struct {
+		transcript string
+		tail       bool
+	}{
+		"login before first prompt": {transcript: login + turn},
+		"model after last turn":     {transcript: login + turn + model, tail: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got, err := verifyCheckpointTranscript(context.Background(), strings.NewReader(transcript),
+			got, err := verifyCheckpointTranscript(context.Background(), strings.NewReader(tc.transcript),
 				ports.NativeCheckpointRequest{ProviderConversationID: "native", Evidence: evidence})
+			var unanswered *ports.UnansweredNativeTailError
+			if tc.tail {
+				if !errors.As(err, &unanswered) {
+					t.Fatalf("boundary=%+v error=%v, want an unanswered tail", got, err)
+				}
+				// Same boundary as upstream's "local command after an answered turn".
+				if b := unanswered.Boundary; b.UserMessageID != "user-0" || !b.Interrupted {
+					t.Fatalf("tail boundary=%+v, want user-0 interrupted", b)
+				}
+				return
+			}
 			if err != nil || got.UserMessageID != "user-0" || got.AssistantText != "answer A" {
 				t.Fatalf("boundary=%+v error=%v", got, err)
 			}

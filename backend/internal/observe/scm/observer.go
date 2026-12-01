@@ -286,6 +286,10 @@ type Observer struct {
 	branchStates BranchStateReconciler
 	// forceMu guards forcedReviews.
 	forceMu sync.Mutex
+	// tamperMu guards Cache.TamperRetryAt and its eviction order. PR
+	// observations are applied on one goroutine per session, so tamper
+	// assessments for different sessions run concurrently.
+	tamperMu sync.Mutex
 	// forcedReviews holds PR URLs whose metadata and review threads the next
 	// poll fetches regardless of guards and review cadence. Each request is
 	// consumed by exactly one poll, whatever its outcome.
@@ -2105,7 +2109,10 @@ func (o *Observer) tamperAssessment(ctx context.Context, session domain.SessionR
 	if !ok {
 		return nil, false
 	}
-	if retryAt := o.Cache.TamperRetryAt[retryKey]; !retryAt.IsZero() && now.Before(retryAt) {
+	o.tamperMu.Lock()
+	retryAt := o.Cache.TamperRetryAt[retryKey]
+	o.tamperMu.Unlock()
+	if !retryAt.IsZero() && now.Before(retryAt) {
 		return nil, false
 	}
 	assess := o.assessTamper
@@ -2114,21 +2121,30 @@ func (o *Observer) tamperAssessment(ctx context.Context, session domain.SessionR
 	}
 	assessment, err := assess(ctx, workspacePath, baseSHA, headSHA, now)
 	if err != nil {
-		o.cacheSetTime(o.Cache.TamperRetryAt, &o.Cache.tamperRetryOrder, retryKey, now.Add(DefaultTamperRetryInterval))
+		o.setTamperRetry(retryKey, now)
 		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
 			o.logger.Debug("scm observer: PR tamper assessment unavailable", "session", session.ID, "pr", pr.URL, "head", headSHA, "err", err)
 		}
 		return nil, false
 	}
+	o.tamperMu.Lock()
 	cacheDelete(o.Cache.TamperRetryAt, &o.Cache.tamperRetryOrder, retryKey)
+	o.tamperMu.Unlock()
 	return &assessment, true
 }
 
 func (o *Observer) scheduleTamperRetry(session domain.SessionRecord, pr, local domain.PullRequest, now time.Time) {
 	_, _, _, retryKey, ok := tamperAssessmentInputs(session, pr, local)
 	if ok {
-		o.cacheSetTime(o.Cache.TamperRetryAt, &o.Cache.tamperRetryOrder, retryKey, now.Add(DefaultTamperRetryInterval))
+		o.setTamperRetry(retryKey, now)
 	}
+}
+
+// setTamperRetry defers the next local assessment for retryKey.
+func (o *Observer) setTamperRetry(retryKey string, now time.Time) {
+	o.tamperMu.Lock()
+	defer o.tamperMu.Unlock()
+	o.cacheSetTime(o.Cache.TamperRetryAt, &o.Cache.tamperRetryOrder, retryKey, now.Add(DefaultTamperRetryInterval))
 }
 
 func tamperAssessmentInputs(session domain.SessionRecord, pr, local domain.PullRequest) (workspacePath, baseSHA, headSHA, retryKey string, ok bool) {

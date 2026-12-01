@@ -94,7 +94,7 @@ type fakeStore struct {
 	turnFailures        map[domain.SessionID]domain.SessionTurnFailure
 	listPRFactsCalls    int
 	listReviewRunsCalls int
-	listDoneReportCalls int
+	listDoneReportCalls atomic.Int64 // move tests list from two goroutines
 	getProjectCalls     atomic.Int64
 	num                 int
 	conversations       map[domain.SessionID]domain.ConversationRecord
@@ -223,8 +223,8 @@ func TestListBatchesKanbanReads(t *testing.T) {
 	if st.listReviewRunsCalls != 1 {
 		t.Fatalf("ListCurrentHeadReviewRuns calls = %d, want 1 batched call", st.listReviewRunsCalls)
 	}
-	if st.listDoneReportCalls != 1 {
-		t.Fatalf("ListLatestDoneReports calls = %d, want 1 batched call", st.listDoneReportCalls)
+	if st.listDoneReportCalls.Load() != 1 {
+		t.Fatalf("ListLatestDoneReports calls = %d, want 1 batched call", st.listDoneReportCalls.Load())
 	}
 	foundDone := false
 	for _, session := range list {
@@ -752,7 +752,7 @@ func (f *fakeStore) ListPRFactsForSessions(_ context.Context, ids []domain.Sessi
 }
 
 func (f *fakeStore) ListLatestDoneReportsForSessions(_ context.Context, ids []domain.SessionID) (map[domain.SessionID]domain.SessionDoneReport, error) {
-	f.listDoneReportCalls++
+	f.listDoneReportCalls.Add(1)
 	out := make(map[domain.SessionID]domain.SessionDoneReport)
 	for _, id := range ids {
 		if report, ok := f.doneReports[id]; ok {

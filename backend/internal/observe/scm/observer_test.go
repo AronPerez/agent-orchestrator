@@ -4488,3 +4488,30 @@ func TestPrepareForPersistenceCountsQueueOnlyChange(t *testing.T) {
 		t.Fatal("a moved queue position was not counted as a change")
 	}
 }
+
+// PR observations are applied on one goroutine per session, so failing local
+// tamper assessments for different sessions record their retries together.
+func TestTamperAssessmentRetryCacheIsSafeAcrossSessions(t *testing.T) {
+	now := time.Unix(100, 0).UTC()
+	observer := newTestObserver(testStoreWithSession(), &fakeProvider{}, &fakeLifecycle{}, now)
+	observer.assessTamper = func(context.Context, string, string, string, time.Time) (domain.PRTamperAssessment, error) {
+		return domain.PRTamperAssessment{}, errors.New("base commit unavailable")
+	}
+	const sessions = 32
+	var wg sync.WaitGroup
+	for i := range sessions {
+		wg.Go(func() {
+			session := domain.SessionRecord{ID: domain.SessionID(fmt.Sprintf("s-%d", i))}
+			session.Metadata.WorkspacePath = "/repo"
+			pr := domain.PullRequest{URL: fmt.Sprintf("https://github.com/o/r/pull/%d", i), BaseSHA: "base", HeadSHA: "head"}
+			if got, _ := observer.tamperAssessment(context.Background(), session, pr, domain.PullRequest{}, now); got != nil {
+				t.Errorf("session %d: assessment = %+v, want none after a failure", i, got)
+			}
+			observer.scheduleTamperRetry(session, pr, domain.PullRequest{}, now)
+		})
+	}
+	wg.Wait()
+	if got := len(observer.Cache.TamperRetryAt); got != sessions {
+		t.Fatalf("retry entries = %d, want %d", got, sessions)
+	}
+}
