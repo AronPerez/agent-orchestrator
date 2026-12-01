@@ -247,6 +247,8 @@ function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDism
 			{call.options.length > 0 ? (
 				<DecisionOptionGrid
 					options={call.options}
+					// The standing pick stays marked, so changing only the note cannot be mistaken for a new pick.
+					chosen={standingOption}
 					onChoose={(option) => send(String(option))}
 					blocked={standingOption !== undefined && noteUnchanged ? new Set([standingOption]) : undefined}
 					disabled={blockedAll}

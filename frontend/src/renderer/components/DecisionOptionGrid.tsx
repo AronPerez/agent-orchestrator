@@ -30,7 +30,7 @@ export function DecisionOptionGrid({
 	pending,
 }: {
 	options: readonly DecisionOption[];
-	/** One-based position of the standing or final pick. */
+	/** One-based position of the standing or final pick. It stays marked while the options can be chosen again. */
 	chosen?: number;
 	/** Left out, the options are shown without buttons. */
 	onChoose?: (option: number) => void;
@@ -50,7 +50,8 @@ export function DecisionOptionGrid({
 			{options.map((option, index) => {
 				const position = index + 1;
 				const isChosen = chosen === position;
-				const dimmed = chosen !== undefined && !isChosen;
+				// The other options fade only once the pick is final; while they can still be chosen they stay readable.
+				const dimmed = chosen !== undefined && !isChosen && !onChoose;
 				const sending = pending === position;
 				return (
 					<li
@@ -59,9 +60,9 @@ export function DecisionOptionGrid({
 						data-dimmed={dimmed || undefined}
 						className={cn("flex min-w-0 flex-col gap-1 bg-card px-3 py-2.5", (chosen === undefined ? option.recommended : isChosen) && "bg-interactive-hover")}
 					>
-						<span className={cn("text-sm font-medium leading-snug text-foreground", dimmed && "text-muted-foreground")}>{option.label}</span>
+						<span className={cn("break-words text-sm font-medium leading-snug text-foreground", dimmed && "text-muted-foreground")}>{option.label}</span>
 						{option.recommended ? <span className="text-caption text-muted-foreground">{t("decisionInbox.recommended")}</span> : null}
-						{option.consequence ? <span className="flex-1 text-caption leading-relaxed text-muted-foreground">{option.consequence}</span> : null}
+						{option.consequence ? <span className="flex-1 break-words text-caption leading-relaxed text-muted-foreground">{option.consequence}</span> : null}
 						{isChosen ? (
 							<span className="mt-1 flex items-center gap-1 text-caption font-medium text-foreground">
 								<Check aria-hidden="true" className="size-3.5" />

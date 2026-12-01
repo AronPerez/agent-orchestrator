@@ -50,6 +50,22 @@ describe("DecisionOptionGrid", () => {
 		expect(within(items[0]!).queryByText("Chosen")).not.toBeInTheDocument();
 	});
 
+	it("keeps the standing pick marked, and the others readable, while the options can be chosen again", () => {
+		render(<DecisionOptionGrid options={options} chosen={2} onChoose={vi.fn()} />);
+		const items = screen.getAllByRole("listitem");
+		expect(items[1]).toHaveAttribute("data-chosen");
+		expect(within(items[1]!).getByText("Chosen")).toBeInTheDocument();
+		expect(items.some((item) => item.hasAttribute("data-dimmed"))).toBe(false);
+		expect(screen.getAllByRole("button")).toHaveLength(3);
+	});
+
+	it("breaks a long unbroken label or consequence inside its own column", () => {
+		const long = "provision_temporary_staging_database_for_migration";
+		render(<DecisionOptionGrid options={[{ label: long, consequence: `Runs ${long}_and_then_drops_it.` }, options[1]!]} />);
+		expect(screen.getByText(long)).toHaveClass("break-words");
+		expect(screen.getByText(`Runs ${long}_and_then_drops_it.`)).toHaveClass("break-words");
+	});
+
 	it("makes the recommended option stand out until there is a pick, then the pick", () => {
 		const { rerender } = render(<DecisionOptionGrid options={options} />);
 		const standsOut = () => screen.getAllByRole("listitem").map((item) => item.className.includes("bg-interactive-hover"));

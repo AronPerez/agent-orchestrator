@@ -344,6 +344,11 @@ describe("DecisionCallPanel", () => {
 			expect(screen.queryByText("Sending a different pick delivers it to the session as an update.")).not.toBeInTheDocument();
 			await userEvent.click(change);
 			expect(screen.getByText("Sending a different pick delivers it to the session as an update.")).toBeInTheDocument();
+			// The answer that stands stays marked beside the buttons.
+			const items = screen.getAllByRole("listitem").filter((item) => item.closest("[aria-label='Options']"));
+			expect(items.map((item) => item.hasAttribute("data-chosen"))).toEqual([true, false]);
+			expect(within(items[0]!).getByText("Chosen")).toBeInTheDocument();
+			expect(items[1]).not.toHaveAttribute("data-dimmed");
 			await userEvent.click(screen.getByRole("button", { name: "Choose: Per-tenant API keys" }));
 			expect(postMock).toHaveBeenCalledWith("/api/v1/decisions/{id}/answer", expect.objectContaining({ body: { choice: "option", option: 2 } }));
 		});
@@ -569,7 +574,12 @@ describe("DecisionCallPanel", () => {
 			expect(screen.getByRole("button", { name: "Choose: Per-tenant API keys" })).toBeEnabled();
 			await userEvent.click(screen.getByRole("button", { name: "Add a note" }));
 			await userEvent.type(screen.getByLabelText("Note for the session"), "Use staging first");
-			expect(screen.getByRole("button", { name: "Choose: OAuth client credentials" })).toBeEnabled();
+			// Only the note changed: the standing pick, still marked, is the one to send it with.
+			const standing = screen.getByRole("button", { name: "Choose: OAuth client credentials" });
+			expect(standing).toBeEnabled();
+			expect(within(standing.closest("li")!).getByText("Chosen")).toBeInTheDocument();
+			await userEvent.click(standing);
+			expect(postMock).toHaveBeenCalledWith("/api/v1/decisions/{id}/answer", expect.objectContaining({ body: { choice: "option", option: 1, note: "Use staging first" } }));
 		});
 
 		it("allows one action at a time and shows the daemon's refusal with its request id", async () => {
