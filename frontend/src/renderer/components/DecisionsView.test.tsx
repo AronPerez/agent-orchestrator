@@ -76,6 +76,12 @@ beforeEach(() => {
 	window.localStorage.clear();
 });
 
+/** A call's note field is drawn once it is asked for. */
+async function openNote(): Promise<HTMLElement> {
+	await userEvent.click(await screen.findByRole("button", { name: "Add a note" }));
+	return screen.getByRole("textbox", { name: "Note for the session" });
+}
+
 describe("DecisionsView", () => {
 	it("titles the page and says whose ledger it shows", async () => {
 		answer(board([call({ id: "dec_1" })]));
@@ -360,7 +366,7 @@ describe("DecisionsView", () => {
 		it("keeps what was typed when a decision is kept open and when its tab is left and returned to", async () => {
 			answer(board([one, two]), details);
 			const mounted = render(view({ callId: "dec_1" }));
-			const note = await screen.findByRole("textbox", { name: "Note for the session" });
+			const note = await openNote();
 			// Focus by hand: with no layout here, a pointer press beside the board lands on the resize divider.
 			act(() => note.focus());
 			await userEvent.keyboard("ship it dark");
@@ -382,7 +388,7 @@ describe("DecisionsView", () => {
 			window.localStorage.setItem(DECISION_TABS_STORAGE_KEY, JSON.stringify(["dec_1", "dec_2"]));
 			answer(board([one, two]), details);
 			render(view({ tab: "dec_1" }));
-			await userEvent.type(await screen.findByRole("textbox", { name: "Note for the session" }), "not sent yet");
+			await userEvent.type(await openNote(), "not sent yet");
 			await userEvent.click(screen.getByRole("button", { name: "Close Question dec_1" }));
 			const dialog = await screen.findByRole("dialog", { name: "Close this decision?" });
 			expect(kept()).toEqual(["dec_1", "dec_2"]);
@@ -402,7 +408,7 @@ describe("DecisionsView", () => {
 		it("asks before closing a kept tab that is also beside the board, and closes that panel with it", async () => {
 			answer(board([one, two]), details);
 			render(view({ callId: "dec_1" }));
-			const note = await screen.findByRole("textbox", { name: "Note for the session" });
+			const note = await openNote();
 			await userEvent.click(screen.getByRole("button", { name: "Keep open" }));
 			act(() => note.focus());
 			await userEvent.keyboard("not sent yet");
@@ -466,7 +472,7 @@ describe("DecisionsView", () => {
 			window.localStorage.setItem(DECISION_TABS_STORAGE_KEY, JSON.stringify(["dec_1", "dec_2"]));
 			answer(board([one, two]), details);
 			render(view({ tab: "dec_2" }));
-			await userEvent.type(await screen.findByRole("textbox", { name: "Note for the session" }), "not sent yet");
+			await userEvent.type(await openNote(), "not sent yet");
 			const tab = within(strip()).getByRole("tab", { name: "Question dec_2" });
 
 			await userEvent.click(screen.getByRole("button", { name: "Close Question dec_2" }));
@@ -496,7 +502,7 @@ describe("DecisionsView", () => {
 			window.localStorage.setItem(DECISION_TABS_STORAGE_KEY, JSON.stringify(["dec_1"]));
 			answer(board([one, two]), details);
 			render(view({ callId: "dec_2", tab: "dec_1" }));
-			await userEvent.click(await screen.findByRole("textbox", { name: "Note for the session" }));
+			await userEvent.click(await openNote());
 			await userEvent.keyboard("{Escape}");
 			expect(navigateMock).not.toHaveBeenCalled();
 		});

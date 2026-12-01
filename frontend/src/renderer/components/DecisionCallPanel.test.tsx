@@ -128,13 +128,60 @@ describe("DecisionCallPanel", () => {
 		expect(screen.getByRole("complementary", { name: "Decision" })).toBeInTheDocument();
 	});
 
-	it("offers the options with the recommendation in words and the standing pick selected", async () => {
+	it("shows the options side by side with the recommendation in words and the standing pick marked", async () => {
 		renderPanel();
-		const group = await screen.findByRole("radiogroup", { name: "Your decision" });
-		const radios = within(group).getAllByRole("radio");
-		expect(radios.map((radio) => radio.getAttribute("aria-checked"))).toEqual(["true", "false", "false"]);
-		expect(within(group).getByText("Recommended")).toBeInTheDocument();
-		expect(within(group).getByRole("radio", { name: /Something else/ })).toBeInTheDocument();
+		const answer = await screen.findByRole("region", { name: "Your decision" });
+		const items = within(within(answer).getByRole("list", { name: "Options" })).getAllByRole("listitem");
+		expect(items.map((item) => item.hasAttribute("data-chosen"))).toEqual([true, false]);
+		expect(within(items[0]!).getByText("Recommended")).toBeInTheDocument();
+		expect(within(items[0]!).getByText("Chosen")).toBeInTheDocument();
+		expect(within(answer).queryByRole("button", { name: /^Choose:/ })).not.toBeInTheDocument();
+		expect(within(answer).getByRole("button", { name: "Change answer" })).toBeInTheDocument();
+	});
+
+	it("leads with the recommended option and puts the details after the options", async () => {
+		serve({ ...call, state: "needs_you", stateLabel: "Needs you", choice: undefined, option: undefined, chosenLabel: undefined, delivery: undefined, changedAfterClose: false });
+		const view = renderPanel();
+		await screen.findByRole("heading", { level: 2, name: call.title });
+		const recommended = view.container.querySelector("[data-decision-recommended]")!;
+		expect(recommended).toHaveTextContent("RecommendedOAuth client credentials");
+		const options = screen.getByRole("list", { name: "Options" });
+		const details = screen.getByRole("region", { name: "Details" });
+		expect(within(details).getByText(call.context)).toBeInTheDocument();
+		expect(recommended.compareDocumentPosition(options) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		expect(options.compareDocumentPosition(details) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+	});
+
+	it("shows no recommendation line when no option is recommended", async () => {
+		serve({ ...call, state: "needs_you", stateLabel: "Needs you", choice: undefined, option: undefined, chosenLabel: undefined, options: call.options.map((option) => ({ ...option, recommended: false })) });
+		const view = renderPanel();
+		await screen.findByRole("list", { name: "Options" });
+		expect(view.container.querySelector("[data-decision-recommended]")).toBeNull();
+		expect(screen.queryByText("Recommended")).not.toBeInTheDocument();
+	});
+
+	it("drops the recommendation line once the call is answered, keeping it on the option", async () => {
+		const view = renderPanel();
+		const options = await screen.findByRole("list", { name: "Options" });
+		expect(view.container.querySelector("[data-decision-recommended]")).toBeNull();
+		expect(within(options).getByText("Recommended")).toBeInTheDocument();
+	});
+
+	it("shows a closed call's options without buttons, the final pick marked", async () => {
+		serve({ ...call, state: "done", stateLabel: "Done", outcome: "Shipped", changedAfterClose: false });
+		renderPanel();
+		const options = await screen.findByRole("list", { name: "Options" });
+		const items = within(options).getAllByRole("listitem");
+		expect(items.map((item) => item.hasAttribute("data-chosen"))).toEqual([true, false]);
+		expect(screen.queryByRole("button", { name: /^Choose:/ })).not.toBeInTheDocument();
+		expect(screen.queryByRole("button", { name: "Change answer" })).not.toBeInTheDocument();
+		// What happened is read before anything can be done about the call.
+		const outcome = screen.getByRole("region", { name: "Outcome" });
+		expect(within(outcome).getByRole("heading", { level: 3, name: "Outcome" })).toBeInTheDocument();
+		expect(within(outcome).getByText("Shipped")).toBeInTheDocument();
+		const retire = screen.getByRole("button", { name: "Mark no longer applies" });
+		expect(options.compareDocumentPosition(outcome) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		expect(outcome.compareDocumentPosition(retire) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 	});
 
 	it("opens only web links, through the system browser", async () => {
@@ -222,14 +269,26 @@ describe("DecisionCallPanel", () => {
 		const inProgress: DecisionCall = { ...call, changedAfterClose: false, standingEntryId: "dent_answer" };
 		const done: DecisionCall = { ...call, state: "done", stateLabel: "Done", outcome: "Shipped", changedAfterClose: false };
 
-		it("sends the picked option, with an optional note, through the shared answer request", async () => {
+		it("answers with one click on an option, through the shared answer request", async () => {
 			serve(needsYou);
 			renderPanel();
-			const send = await screen.findByRole("button", { name: "Send decision" });
-			expect(send).toBeDisabled();
-			await userEvent.click(screen.getByRole("radio", { name: /Per-tenant API keys/ }));
-			await userEvent.type(screen.getByLabelText("Note for the session"), "Rotate monthly");
-			await userEvent.click(send);
+			expect(await screen.findByRole("form", { name: "Your decision" })).toBeInTheDocument();
+			await userEvent.click(screen.getByRole("button", { name: "Choose: OAuth client credentials" }));
+			expect(postMock).toHaveBeenCalledTimes(1);
+			expect(postMock).toHaveBeenCalledWith("/api/v1/decisions/{id}/answer", {
+				params: { path: { id: "dec_1" }, header: { "Idempotency-Key": expect.stringMatching(/^ans_/) } },
+				body: { choice: "option", option: 1 },
+			});
+		});
+
+		it("sends a note added first along with the picked option", async () => {
+			serve(needsYou);
+			renderPanel();
+			await userEvent.click(await screen.findByRole("button", { name: "Add a note" }));
+			const note = screen.getByLabelText("Note for the session");
+			expect(note).toHaveFocus();
+			await userEvent.type(note, "Rotate monthly");
+			await userEvent.click(screen.getByRole("button", { name: "Choose: Per-tenant API keys" }));
 			expect(postMock).toHaveBeenCalledTimes(1);
 			expect(postMock).toHaveBeenCalledWith("/api/v1/decisions/{id}/answer", {
 				params: { path: { id: "dec_1" }, header: { "Idempotency-Key": expect.stringMatching(/^ans_/) } },
@@ -240,10 +299,11 @@ describe("DecisionCallPanel", () => {
 		it("requires a note for Something else and says so beside the field", async () => {
 			serve(needsYou);
 			renderPanel();
-			await userEvent.click(await screen.findByRole("radio", { name: /Something else/ }));
+			await userEvent.click(await screen.findByRole("button", { name: "Something else" }));
+			const note = screen.getByLabelText("Note for the session");
+			expect(note).toHaveFocus();
 			await userEvent.click(screen.getByRole("button", { name: "Send decision" }));
 			expect(postMock).not.toHaveBeenCalled();
-			const note = screen.getByLabelText("Note for the session");
 			expect(note).toHaveAttribute("aria-invalid", "true");
 			expect(note).toHaveAccessibleDescription("Say what to do instead.");
 			await userEvent.type(note, "Use the shared vault");
@@ -264,25 +324,58 @@ describe("DecisionCallPanel", () => {
 				],
 			});
 			renderPanel();
-			await userEvent.click(await screen.findByRole("radio", { name: /Approve with changes/ }));
-			await userEvent.click(screen.getByRole("button", { name: "Send decision" }));
+			await userEvent.click(await screen.findByRole("button", { name: "Choose: Approve with changes" }));
 			expect(postMock).not.toHaveBeenCalled();
-			expect(screen.getByLabelText("Note for the session")).toHaveAccessibleDescription("Describe the changes you want.");
-			await userEvent.type(screen.getByLabelText("Note for the session"), "Split the migration first");
-			await userEvent.click(screen.getByRole("button", { name: "Send decision" }));
+			const note = screen.getByLabelText("Note for the session");
+			expect(note).toHaveFocus();
+			expect(note).toHaveAccessibleDescription("Describe the changes you want.");
+			await userEvent.type(note, "Split the migration first");
+			await userEvent.click(screen.getByRole("button", { name: "Choose: Approve with changes" }));
 			expect(postMock).toHaveBeenCalledWith("/api/v1/decisions/{id}/answer", {
 				params: { path: { id: "dec_1" }, header: { "Idempotency-Key": expect.stringMatching(/^ans_/) } },
 				body: { choice: "option", option: 2, note: "Split the migration first" },
 			});
 		});
 
-		it("changes a standing pick and explains it reaches the session as an update", async () => {
+		it("changes a standing pick only when asked to, and explains it reaches the session as an update", async () => {
 			serve(inProgress);
 			renderPanel();
-			expect(await screen.findByText("Sending a different pick delivers it to the session as an update.")).toBeInTheDocument();
-			await userEvent.click(screen.getByRole("radio", { name: /Per-tenant API keys/ }));
-			await userEvent.click(screen.getByRole("button", { name: "Send decision" }));
+			const change = await screen.findByRole("button", { name: "Change answer" });
+			expect(screen.queryByText("Sending a different pick delivers it to the session as an update.")).not.toBeInTheDocument();
+			await userEvent.click(change);
+			expect(screen.getByText("Sending a different pick delivers it to the session as an update.")).toBeInTheDocument();
+			// The answer that stands stays marked beside the buttons.
+			const items = screen.getAllByRole("listitem").filter((item) => item.closest("[aria-label='Options']"));
+			expect(items.map((item) => item.hasAttribute("data-chosen"))).toEqual([true, false]);
+			expect(within(items[0]!).getByText("Chosen")).toBeInTheDocument();
+			expect(items[1]).not.toHaveAttribute("data-dimmed");
+			await userEvent.click(screen.getByRole("button", { name: "Choose: Per-tenant API keys" }));
 			expect(postMock).toHaveBeenCalledWith("/api/v1/decisions/{id}/answer", expect.objectContaining({ body: { choice: "option", option: 2 } }));
+		});
+
+		it("backs out of a change without sending anything", async () => {
+			serve(inProgress);
+			renderPanel();
+			await userEvent.click(await screen.findByRole("button", { name: "Change answer" }));
+			await userEvent.click(screen.getByRole("button", { name: "Keep this answer" }));
+			expect(screen.queryByRole("button", { name: /^Choose:/ })).not.toBeInTheDocument();
+			expect(screen.getByRole("button", { name: "Change answer" })).toBeInTheDocument();
+			expect(postMock).not.toHaveBeenCalled();
+		});
+
+		it("shows a standing Something else with its note, and reopens the note to change it", async () => {
+			serve({ ...inProgress, choice: "other", option: undefined, chosenLabel: "Something else", note: "Use the vault instead" });
+			renderPanel();
+			const answer = await screen.findByRole("region", { name: "Your decision" });
+			expect(within(answer).getByText("Chosen: Something else")).toBeInTheDocument();
+			expect(within(answer).getByText("Use the vault instead")).toBeInTheDocument();
+			expect(within(answer).getAllByRole("listitem").some((item) => item.hasAttribute("data-chosen") || item.hasAttribute("data-dimmed"))).toBe(false);
+			await userEvent.click(within(answer).getByRole("button", { name: "Change answer" }));
+			expect(screen.getByLabelText("Note for the session")).toHaveValue("Use the vault instead");
+			expect(screen.getByRole("button", { name: "Send decision" })).toBeDisabled();
+			await userEvent.type(screen.getByLabelText("Note for the session"), " after all");
+			await userEvent.click(screen.getByRole("button", { name: "Send decision" }));
+			expect(postMock).toHaveBeenCalledWith("/api/v1/decisions/{id}/answer", expect.objectContaining({ body: { choice: "other", note: "Use the vault instead after all" } }));
 		});
 
 		it("records an outcome for the standing answer, checking the text and link first", async () => {
@@ -337,7 +430,7 @@ describe("DecisionCallPanel", () => {
 			const { unmount } = renderPanel();
 			await userEvent.click(await screen.findByRole("button", { name: "Mark no longer applies" }));
 			expect(postMock).toHaveBeenLastCalledWith("/api/v1/decisions/{id}/retire", { params: { path: { id: "dec_1" } }, body: { retired: true } });
-			expect(screen.queryByRole("radiogroup")).not.toBeInTheDocument();
+			expect(screen.queryByRole("button", { name: /^Choose:/ })).not.toBeInTheDocument();
 			unmount();
 			serve({ ...done, retired: true });
 			renderPanel();
@@ -349,57 +442,58 @@ describe("DecisionCallPanel", () => {
 			serve({ ...needsYou, state: "dismissed", stateLabel: "Dismissed" });
 			const { unmount } = renderPanel();
 			expect(await screen.findByText("Answering reopens this dismissed call.")).toBeInTheDocument();
-			expect(screen.getByRole("radiogroup", { name: "Your decision" })).toBeInTheDocument();
+			expect(screen.getByRole("form", { name: "Your decision" })).toBeInTheDocument();
+			expect(screen.getByRole("button", { name: "Choose: Per-tenant API keys" })).toBeEnabled();
 			expect(screen.queryByRole("button", { name: "Dismiss" })).not.toBeInTheDocument();
 			unmount();
 			serve({ ...needsYou, state: "withdrawn", stateLabel: "Withdrawn" });
 			renderPanel();
 			await screen.findByRole("heading", { level: 2, name: call.title });
-			expect(screen.queryByRole("radiogroup")).not.toBeInTheDocument();
-			expect(screen.queryByRole("button", { name: /Send decision|Dismiss|Record outcome|Mark/ })).not.toBeInTheDocument();
+			expect(screen.queryByRole("form")).not.toBeInTheDocument();
+			expect(screen.queryByRole("button", { name: /Choose|Change answer|Send decision|Dismiss|Record outcome|Mark/ })).not.toBeInTheDocument();
 		});
 
 		// The daemon may commit an answer whose response is lost. Until a fresh
 		// read says what the call is now, sending again could deliver it twice.
-		it("keeps Send disabled after an answer it could not confirm, until the call is read again", async () => {
+		it("keeps every Choose disabled after an answer it could not confirm, until the call is read again", async () => {
 			serve(needsYou);
 			renderPanel();
-			await userEvent.click(await screen.findByRole("radio", { name: /Per-tenant API keys/ }));
+			const pick = await screen.findByRole("button", { name: "Choose: Per-tenant API keys" });
 			postMock.mockRejectedValue(new Error("connection reset"));
 			getMock.mockRejectedValue(new Error("offline"));
-			await userEvent.click(screen.getByRole("button", { name: "Send decision" }));
+			await userEvent.click(pick);
 			expect(await screen.findByText("Your answer may have been recorded. Check again before sending it.")).toBeInTheDocument();
-			expect(screen.getByRole("button", { name: "Send decision" })).toBeDisabled();
-			await userEvent.click(screen.getByRole("button", { name: "Send decision" }));
+			for (const button of screen.getAllByRole("button", { name: /^Choose:/ })) expect(button).toBeDisabled();
+			await userEvent.click(screen.getByRole("button", { name: "Choose: Per-tenant API keys" }));
 			expect(postMock).toHaveBeenCalledTimes(1);
 
 			serve(needsYou);
 			await userEvent.click(screen.getByRole("button", { name: "Check again" }));
-			await vi.waitFor(() => expect(screen.getByRole("button", { name: "Send decision" })).toBeEnabled());
+			await vi.waitFor(() => expect(screen.getByRole("button", { name: "Choose: Per-tenant API keys" })).toBeEnabled());
 			expect(screen.queryByText("Your answer may have been recorded. Check again before sending it.")).not.toBeInTheDocument();
 		});
 
 		it("keeps an unconfirmed answer held after the panel is closed and opened again", async () => {
 			serve(needsYou);
 			const first = renderPanel();
-			await userEvent.click(await screen.findByRole("radio", { name: /Per-tenant API keys/ }));
+			const pick = await screen.findByRole("button", { name: "Choose: Per-tenant API keys" });
 			postMock.mockRejectedValue(new Error("connection reset"));
 			getMock.mockRejectedValue(new Error("offline"));
-			await userEvent.click(screen.getByRole("button", { name: "Send decision" }));
+			await userEvent.click(pick);
 			expect(await screen.findByText("Your answer may have been recorded. Check again before sending it.")).toBeInTheDocument();
 			first.unmount();
 
 			// The cached detail still shows the call waiting; the hold must survive the remount.
 			renderPanel("dec_1", vi.fn(), first.client);
-			await userEvent.click(await screen.findByRole("radio", { name: /Per-tenant API keys/ }));
+			const again = await screen.findByRole("button", { name: "Choose: Per-tenant API keys" });
 			expect(screen.getByText("Your answer may have been recorded. Check again before sending it.")).toBeInTheDocument();
-			expect(screen.getByRole("button", { name: "Send decision" })).toBeDisabled();
-			await userEvent.click(screen.getByRole("button", { name: "Send decision" }));
+			expect(again).toBeDisabled();
+			await userEvent.click(again);
 			expect(postMock).toHaveBeenCalledTimes(1);
 
 			serve(needsYou);
 			await userEvent.click(screen.getByRole("button", { name: "Check again" }));
-			await vi.waitFor(() => expect(screen.getByRole("button", { name: "Send decision" })).toBeEnabled());
+			await vi.waitFor(() => expect(screen.getByRole("button", { name: "Choose: Per-tenant API keys" })).toBeEnabled());
 		});
 
 		// The sidebar board can refresh while the panel's own detail read fails:
@@ -407,10 +501,10 @@ describe("DecisionCallPanel", () => {
 		it("keeps the panel held when only the board's refresh succeeds after a lost answer", async () => {
 			serve(needsYou);
 			const { client } = renderPanel();
-			await userEvent.click(await screen.findByRole("radio", { name: /Per-tenant API keys/ }));
+			const pick = await screen.findByRole("button", { name: "Choose: Per-tenant API keys" });
 			postMock.mockRejectedValue(new Error("connection reset"));
 			getMock.mockRejectedValue(new Error("offline"));
-			await userEvent.click(screen.getByRole("button", { name: "Send decision" }));
+			await userEvent.click(pick);
 			expect(await screen.findByText("Your answer may have been recorded. Check again before sending it.")).toBeInTheDocument();
 
 			// The board (sidebar count and page) refreshes successfully and already
@@ -425,10 +519,9 @@ describe("DecisionCallPanel", () => {
 			await vi.waitFor(() => expect(boardView.result.current.isSuccess).toBe(true));
 			boardView.unmount();
 			// The person picks the option again on the still-waiting cached call.
-			await userEvent.click(screen.getByRole("radio", { name: /Per-tenant API keys/ }));
 			expect(screen.getByText("Your answer may have been recorded. Check again before sending it.")).toBeInTheDocument();
-			expect(screen.getByRole("button", { name: "Send decision" })).toBeDisabled();
-			await userEvent.click(screen.getByRole("button", { name: "Send decision" }));
+			expect(screen.getByRole("button", { name: "Choose: Per-tenant API keys" })).toBeDisabled();
+			await userEvent.click(screen.getByRole("button", { name: "Choose: Per-tenant API keys" }));
 			expect(postMock).toHaveBeenCalledTimes(1);
 		});
 
@@ -438,7 +531,7 @@ describe("DecisionCallPanel", () => {
 		it("sends a deliberate change after a lost response with a new idempotency key", async () => {
 			serve(needsYou);
 			renderPanel();
-			await userEvent.click(await screen.findByRole("radio", { name: /Per-tenant API keys/ }));
+			const pick = await screen.findByRole("button", { name: "Choose: Per-tenant API keys" });
 			postMock.mockRejectedValueOnce(new Error("connection reset"));
 			// The daemon recorded this very attempt: the call shows its key's digest.
 			getMock.mockImplementation(async () => {
@@ -446,13 +539,13 @@ describe("DecisionCallPanel", () => {
 				const answerKeyDigest = createHash("sha256").update(sent).digest("hex");
 				return { data: { call: { ...inProgress, option: 2, chosenLabel: "Per-tenant API keys", standingEntryId: "dent_2", answerKeyDigest }, history }, response: { status: 200 } };
 			});
-			await userEvent.click(screen.getByRole("button", { name: "Send decision" }));
-			expect(await screen.findByText("Sending a different pick delivers it to the session as an update.")).toBeInTheDocument();
+			await userEvent.click(pick);
+			await userEvent.click(await screen.findByRole("button", { name: "Change answer" }));
+			expect(screen.getByText("Sending a different pick delivers it to the session as an update.")).toBeInTheDocument();
 
 			postMock.mockResolvedValue({ data: { ...inProgress, option: 1, standingEntryId: "dent_3" } });
-			await userEvent.click(screen.getByRole("radio", { name: /OAuth client credentials/ }));
-			await vi.waitFor(() => expect(screen.getByRole("button", { name: "Send decision" })).toBeEnabled());
-			await userEvent.click(screen.getByRole("button", { name: "Send decision" }));
+			await vi.waitFor(() => expect(screen.getByRole("button", { name: "Choose: OAuth client credentials" })).toBeEnabled());
+			await userEvent.click(screen.getByRole("button", { name: "Choose: OAuth client credentials" }));
 			await vi.waitFor(() => expect(postMock).toHaveBeenCalledTimes(2));
 			const keyOf = (n: number) => (postMock.mock.calls[n][1] as { params: { header: Record<string, string> } }).params.header["Idempotency-Key"];
 			expect(keyOf(1)).not.toBe(keyOf(0));
@@ -461,27 +554,32 @@ describe("DecisionCallPanel", () => {
 		it("shows an answer recorded despite a lost response and does not send it again", async () => {
 			serve(needsYou);
 			renderPanel();
-			await userEvent.click(await screen.findByRole("radio", { name: /Per-tenant API keys/ }));
+			const pick = await screen.findByRole("button", { name: "Choose: Per-tenant API keys" });
 			postMock.mockRejectedValue(new Error("connection reset"));
 			serve({ ...inProgress, option: 2, chosenLabel: "Per-tenant API keys", standingEntryId: "dent_2" });
-			await userEvent.click(screen.getByRole("button", { name: "Send decision" }));
-			expect(await screen.findByText("Sending a different pick delivers it to the session as an update.")).toBeInTheDocument();
-			await vi.waitFor(() => expect(screen.getByRole("button", { name: "Send decision" })).toBeDisabled());
-			await userEvent.click(screen.getByRole("button", { name: "Send decision" }));
+			await userEvent.click(pick);
+			const change = await screen.findByRole("button", { name: "Change answer" });
+			expect(screen.getAllByRole("listitem").filter((item) => item.hasAttribute("data-chosen"))).toHaveLength(1);
+			await userEvent.click(change);
+			await vi.waitFor(() => expect(screen.getByRole("button", { name: "Choose: Per-tenant API keys" })).toBeDisabled());
+			await userEvent.click(screen.getByRole("button", { name: "Choose: Per-tenant API keys" }));
 			expect(postMock).toHaveBeenCalledTimes(1);
 		});
 
 		it("does not resend an unchanged standing answer, but sends a changed pick or note", async () => {
 			serve(inProgress);
 			renderPanel();
-			const send = await screen.findByRole("button", { name: "Send decision" });
-			expect(send).toBeDisabled();
-			await userEvent.click(screen.getByRole("radio", { name: /Per-tenant API keys/ }));
-			expect(send).toBeEnabled();
-			await userEvent.click(screen.getByRole("radio", { name: /OAuth client credentials/ }));
-			expect(send).toBeDisabled();
+			await userEvent.click(await screen.findByRole("button", { name: "Change answer" }));
+			expect(screen.getByRole("button", { name: "Choose: OAuth client credentials" })).toBeDisabled();
+			expect(screen.getByRole("button", { name: "Choose: Per-tenant API keys" })).toBeEnabled();
+			await userEvent.click(screen.getByRole("button", { name: "Add a note" }));
 			await userEvent.type(screen.getByLabelText("Note for the session"), "Use staging first");
-			expect(send).toBeEnabled();
+			// Only the note changed: the standing pick, still marked, is the one to send it with.
+			const standing = screen.getByRole("button", { name: "Choose: OAuth client credentials" });
+			expect(standing).toBeEnabled();
+			expect(within(standing.closest("li")!).getByText("Chosen")).toBeInTheDocument();
+			await userEvent.click(standing);
+			expect(postMock).toHaveBeenCalledWith("/api/v1/decisions/{id}/answer", expect.objectContaining({ body: { choice: "option", option: 1, note: "Use staging first" } }));
 		});
 
 		it("allows one action at a time and shows the daemon's refusal with its request id", async () => {
@@ -489,9 +587,11 @@ describe("DecisionCallPanel", () => {
 			let finish!: (value: unknown) => void;
 			postMock.mockReturnValue(new Promise((done) => { finish = done; }));
 			renderPanel();
-			await userEvent.click(await screen.findByRole("radio", { name: /Per-tenant API keys/ }));
-			await userEvent.click(screen.getByRole("button", { name: "Send decision" }));
-			expect(screen.getByRole("button", { name: "Send decision" })).toBeDisabled();
+			await userEvent.click(await screen.findByRole("button", { name: "Change answer" }));
+			await userEvent.click(screen.getByRole("button", { name: "Choose: Per-tenant API keys" }));
+			expect(screen.getByRole("button", { name: "Choose: Per-tenant API keys" })).toBeDisabled();
+			expect(screen.getByRole("button", { name: "Choose: Per-tenant API keys" })).toHaveAttribute("aria-busy", "true");
+			expect(screen.getByRole("button", { name: "Choose: OAuth client credentials" })).toBeDisabled();
 			expect(screen.getByRole("button", { name: "Record outcome" })).toBeDisabled();
 			const reads = getMock.mock.calls.length;
 			finish({ error: { code: "DECISION_WRONG_STATE", message: "This call is closed. Its state is \"Done\".", requestId: "req-9" } });
@@ -710,8 +810,10 @@ describe("DecisionCallPanel", () => {
 			expect(screen.getByText("#12 shows as closed.")).toBeInTheDocument();
 			expect(screen.getByText("Not confirmed as carried out yet")).toBeInTheDocument();
 			expect(screen.getByText("Recorded while autonomy was not on for this project")).toBeInTheDocument();
-			expect(screen.queryByRole("radiogroup")).not.toBeInTheDocument();
+			expect(screen.queryByRole("form")).not.toBeInTheDocument();
 			expect(screen.queryByRole("list", { name: "Options" })).not.toBeInTheDocument();
+			expect(screen.queryByRole("region", { name: "Details" })).not.toBeInTheDocument();
+			expect(document.querySelector("[data-decision-recommended]")).toBeNull();
 		});
 
 		it("names a reserved kind and a confirmed carry-out", async () => {
@@ -727,8 +829,8 @@ describe("DecisionCallPanel", () => {
 			serve({ ...decidedCall, state: "in_progress", stateLabel: "In progress", note: "Keep #12 open", delivery: "pending", standingEntryId: "d3" }, decidedHistory);
 			renderPanel();
 			expect(await screen.findByRole("button", { name: "Record outcome" })).toBeInTheDocument();
-			expect(screen.queryByRole("radiogroup")).not.toBeInTheDocument();
-			expect(screen.queryByRole("button", { name: "Send decision" })).not.toBeInTheDocument();
+			expect(screen.queryByRole("form")).not.toBeInTheDocument();
+			expect(screen.queryByRole("button", { name: /Choose|Change answer|Send decision/ })).not.toBeInTheDocument();
 			expect(screen.queryByRole("button", { name: "Overrule" })).not.toBeInTheDocument();
 		});
 

@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useMemo, type KeyboardEvent, type ReactNode } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
-import { Check, ShieldAlert, TriangleAlert } from "@/components/app-icons";
+import { ShieldAlert, TriangleAlert } from "@/components/app-icons";
 import { useDecisionDetail } from "../hooks/useDecisionInbox";
 import { useDecisionMachine } from "../hooks/useDecisionSessionTarget";
 import { apiErrorRequestId } from "../lib/api-client";
@@ -16,6 +16,7 @@ import { getSessionStatusView } from "../lib/session-presentation";
 import { cn } from "../lib/utils";
 import { toSessionStatus } from "../types/workspace";
 import { DecisionCallActions, decisionAcceptsAnswer } from "./DecisionCallActions";
+import { DecisionOptionGrid } from "./DecisionOptionGrid";
 import { decisionMachineHost, DecisionSessionChip, DecisionText, shortSessionName } from "./DecisionReference";
 import { DecisionSupportingMaterial, hasDecisionMaterial, useLaterDecisions } from "./DecisionSupportingMaterial";
 import { DecisionStateDot, decisionStateLabel } from "./DecisionStateLabel";
@@ -206,6 +207,10 @@ function DecisionCallDetail({ call, history, layout, onRecheck }: DetailProps) {
 		return decisionMaterial(call, [...contextParts, ...outcomeParts, ...referenceFiles]);
 	}, [call, contextParts, outcomeParts, textContext]);
 	const later = useLaterDecisions(call);
+	const recommended = call.options.find((option) => option.recommended);
+	// The recommendation leads only while the question is open; once answered, the pick does.
+	const awaitsAnswer = call.state === "needs_you" || call.state === "dismissed";
+	const details = call.context ? <DecisionText parts={contextParts} machine={machine} className="text-sm leading-relaxed text-foreground" /> : null;
 	const page = layout === "page";
 	const wide = page && (hasDecisionMaterial(material) || later.length > 0);
 	return (
@@ -248,37 +253,34 @@ function DecisionCallDetail({ call, history, layout, onRecheck }: DetailProps) {
 							</p>
 						) : null}
 					</header>
-					{call.context ? <DecisionText parts={contextParts} machine={machine} className="text-sm leading-relaxed text-foreground" /> : null}
+					{/* A decision made for the person reads as a record: what was done, then how to undo it. */}
+					{call.decided ? details : null}
 					{call.decided ? <DecidedDetails call={call} exactTime={exactTime} /> : null}
-					{decisionAcceptsAnswer(call) || call.options.length === 0 ? null : <ul aria-label={t("decisions.options")} className="overflow-hidden rounded-lg bg-card">
-						{call.options.map((option, index) => {
-							const chosen = call.choice === "option" && call.option === index + 1;
-							return (
-								<li key={`${index}:${option.label}`} className="flex gap-2 border-border px-3 py-2 not-first:border-t">
-									<span aria-hidden="true" className={cn("mt-0.5 flex size-3.5 shrink-0 items-center justify-center", chosen ? "text-accent" : "text-transparent")}>
-										<Check className="size-3.5" />
-									</span>
-									<span className="min-w-0 flex-1">
-										<span className="block text-sm font-medium text-foreground">{option.label}</span>
-										{option.consequence ? <span className="block text-caption text-muted-foreground">{option.consequence}</span> : null}
-										{option.recommended || chosen ? (
-											<span className="mt-0.5 block text-caption text-muted-foreground">
-												{[option.recommended ? t("decisionInbox.recommended") : "", chosen ? t("decisions.chosen") : ""].filter(Boolean).join(" · ")}
-											</span>
-										) : null}
-									</span>
-								</li>
-							);
-						})}
-					</ul>}
+					{recommended && awaitsAnswer ? (
+						<p data-decision-recommended="" className="text-sm leading-snug">
+							<span className="block text-caption text-muted-foreground">{t("decisionInbox.recommended")}</span>
+							<span className="font-medium text-foreground">{recommended.label}</span>
+						</p>
+					) : null}
+					{decisionAcceptsAnswer(call) || call.options.length === 0 ? null : (
+						<DecisionOptionGrid options={call.options} chosen={call.choice === "option" ? call.option ?? undefined : undefined} />
+					)}
 					{call.note && !decisionAcceptsAnswer(call) ? <p className="whitespace-pre-wrap break-words border-l-2 border-border pl-3 text-sm text-muted-foreground">{call.note}</p> : null}
-					<DecisionCallActions call={call} onRecheck={onRecheck} />
 					{call.outcome ? (
-						<section aria-label={t("decisions.outcome")} className="text-sm">
+						<section aria-label={t("decisions.outcome")} className="flex flex-col gap-1 text-sm">
+							{call.decided ? null : <h3 className="text-caption font-medium text-muted-foreground">{t("decisions.outcome")}</h3>}
 							<DecisionText parts={outcomeParts} machine={machine} className="font-medium text-foreground" />
 							{call.outcomeLink ? <SafeLink url={call.outcomeLink}>{call.outcomeLink}</SafeLink> : null}
 						</section>
 					) : null}
+					<DecisionCallActions call={call} onRecheck={onRecheck} />
+					{/* A question leads with what to pick; what it rests on follows. */}
+					{call.decided || !details ? null : (
+						<section aria-label={t("decisions.details")} className="flex flex-col gap-1">
+							<h3 className="text-caption font-medium text-muted-foreground">{t("decisions.details")}</h3>
+							{details}
+						</section>
+					)}
 				</div>
 				<div className={cn("min-w-0 empty:hidden", wide && "@4xl/decision:col-start-2 @4xl/decision:row-span-2 @4xl/decision:row-start-1")}>
 					<DecisionSupportingMaterial material={material} later={later} host={decisionMachineHost(machine)} />

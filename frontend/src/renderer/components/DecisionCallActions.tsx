@@ -1,4 +1,4 @@
-import { useId, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { useDecisionAction, useDecisionAnswer, useDecisionAnswerHold } from "../hooks/useDecisionInbox";
 import { detailView } from "../lib/decision-answer-guard";
@@ -7,10 +7,10 @@ import { decisionOptionRequiresNote, type DecisionCall } from "../lib/decision-i
 import { LOCAL_HOST } from "../lib/hosts";
 import { cn } from "../lib/utils";
 import { useDecisionDraft } from "./DecisionDraftScope";
+import { DecisionOptionGrid } from "./DecisionOptionGrid";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
-import { RadioGroup, RadioGroupItem } from "./ui/radio-group";
 import { Textarea } from "./ui/textarea";
 
 const OUTCOME_MAX = 300;
@@ -139,14 +139,7 @@ function ActionError({ error }: { error: unknown }) {
 	);
 }
 
-function AnswerForm({
-	call,
-	busy,
-	unconfirmed,
-	extraActions,
-	onAnswer,
-	onDismiss,
-}: {
+type AnswerFormProps = {
 	call: DecisionCall;
 	busy: boolean;
 	/** An earlier answer may have been recorded; nothing is sent until it is checked. */
@@ -154,95 +147,161 @@ function AnswerForm({
 	extraActions?: ReactNode;
 	onAnswer: (choice: string, note: string) => void;
 	onDismiss: (note: string) => void;
+};
+
+/** The answer a call already has, as the form's own choice value and note. */
+function standingAnswer(call: DecisionCall): { choice: string; note: string } | undefined {
+	if (call.state !== "in_progress" || !call.choice) return undefined;
+	return { choice: call.choice === "other" ? OTHER : String(call.option ?? ""), note: call.note ?? "" };
+}
+
+/**
+ * A waiting or dismissed call offers its options at once. An answered one
+ * shows the answer and offers them again only when asked to change it.
+ */
+function AnswerForm(props: AnswerFormProps) {
+	const [changing, setChanging] = useState(false);
+	const answered = standingAnswer(props.call) !== undefined;
+	if (answered && !changing) {
+		return <StandingAnswer call={props.call} busy={props.busy} extraActions={props.extraActions} onChange={() => setChanging(true)} />;
+	}
+	// Backing out unmounts the choices, and with them anything typed for the change.
+	return <AnswerChoices {...props} onKeep={answered ? () => setChanging(false) : undefined} />;
+}
+
+function StandingAnswer({ call, busy, extraActions, onChange }: Pick<AnswerFormProps, "call" | "busy" | "extraActions"> & { onChange: () => void }) {
+	const { t } = useTranslation();
+	return (
+		<section aria-label={t("decisions.answerLegend")} className="flex flex-col gap-3">
+			{call.options.length > 0 ? <DecisionOptionGrid options={call.options} chosen={call.choice === "option" ? call.option ?? undefined : undefined} /> : null}
+			{call.choice === "other" ? <p className="text-sm font-medium text-foreground">{t("decisions.chosenValue", { choice: t("decisions.somethingElse") })}</p> : null}
+			{call.note ? <p className="whitespace-pre-wrap break-words border-l-2 border-border pl-3 text-sm text-muted-foreground">{call.note}</p> : null}
+			<div className="flex flex-wrap items-center gap-2">
+				<Button type="button" variant="secondary" size="sm" disabled={busy} onClick={onChange}>
+					{t("decisions.changeAnswer")}
+				</Button>
+				{extraActions}
+			</div>
+		</section>
+	);
+}
+
+function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDismiss, onKeep }: AnswerFormProps & {
+	/** Present when the call already has an answer: backs out of changing it. */
+	onKeep?: () => void;
 }) {
 	const { t } = useTranslation();
 	const id = useId();
-	const standing = call.state === "in_progress" && call.choice
-		? call.choice === "other" ? OTHER : String(call.option ?? "")
-		: "";
-	const [choice, setChoice] = useState(standing);
-	const [note, setNote] = useState(call.state === "in_progress" ? call.note ?? "" : "");
-	const [noteMissing, setNoteMissing] = useState(false);
+	const standing = standingAnswer(call);
+	const [note, setNote] = useState(standing?.note ?? "");
+	// "Something else" is an answer of its own: it needs the note and has its own Send.
+	const [otherOpen, setOtherOpen] = useState(standing?.choice === OTHER);
+	const [noteOpen, setNoteOpen] = useState(Boolean(standing?.note));
+	const [noteMissing, setNoteMissing] = useState<"other" | "changes" | undefined>(undefined);
+	const [sent, setSent] = useState<string | undefined>(undefined);
 	const [dismissing, setDismissing] = useState(false);
 	const [dismissNote, setDismissNote] = useState("");
+	const noteField = useRef<HTMLTextAreaElement>(null);
+	// Counts the times the note was asked for, so focus moves to it once it is drawn.
+	const [noteAsked, setNoteAsked] = useState(0);
+	useEffect(() => {
+		if (noteAsked > 0) noteField.current?.focus();
+	}, [noteAsked]);
+	const noteUnchanged = note.trim() === (standing?.note ?? "").trim();
 	// Typed text that has not been sent; a pick alone is quick to make again.
-	useDecisionDraft(note.trim() !== (call.state === "in_progress" ? call.note ?? "" : "").trim() || dismissNote.trim() !== "");
+	useDecisionDraft(!noteUnchanged || dismissNote.trim() !== "");
+	const noteShown = noteOpen || otherOpen;
+	const blockedAll = busy || unconfirmed;
 	// Sending the standing answer again would only append and deliver a copy.
-	const unchanged = standing !== "" && choice === standing && note.trim() === (call.note ?? "").trim();
-	const blocked = busy || unconfirmed || !choice || unchanged;
-
-	const submit = (event: FormEvent) => {
-		event.preventDefault();
-		if (blocked) return;
+	const repeatsStanding = (choice: string) => standing?.choice === choice && noteUnchanged;
+	const askForNote = () => {
+		setNoteOpen(true);
+		setNoteAsked((count) => count + 1);
+	};
+	const send = (choice: string) => {
+		if (blockedAll || repeatsStanding(choice)) return;
 		if (!note.trim() && (choice === OTHER || decisionOptionRequiresNote(call, Number(choice)))) {
-			setNoteMissing(true);
+			setNoteMissing(choice === OTHER ? "other" : "changes");
+			askForNote();
 			return;
 		}
+		setSent(choice);
 		onAnswer(choice, note);
 	};
 	const noteErrorId = `${id}-note-error`;
 	const hintId = `${id}-hint`;
-	const hint = call.state === "in_progress" ? t("decisions.changeHint") : call.state === "dismissed" ? t("decisions.reopenHint") : undefined;
+	const hint = standing ? t("decisions.changeHint") : call.state === "dismissed" ? t("decisions.reopenHint") : undefined;
+	const standingOption = standing && standing.choice !== OTHER ? Number(standing.choice) : undefined;
 
 	return (
-		<form noValidate onSubmit={submit} className="flex flex-col gap-3" aria-describedby={hint ? hintId : undefined}>
-			<fieldset className="flex flex-col gap-2">
-				<legend className="sr-only">{t("decisions.answerLegend")}</legend>
-				<RadioGroup
-					aria-label={t("decisions.answerLegend")}
-					value={choice}
-					onValueChange={(value) => {
-						setChoice(value);
-						setNoteMissing(false);
-					}}
-					disabled={busy}
-					className="gap-0 overflow-hidden rounded-lg bg-card"
-				>
-					{call.options.map((option, index) => {
-						const value = String(index + 1);
-						const itemId = `${id}-option-${value}`;
-						return (
-							<label key={value} htmlFor={itemId} className="flex cursor-pointer items-start gap-2.5 border-border px-3 py-2 not-first:border-t has-[:disabled]:cursor-not-allowed">
-								<RadioGroupItem id={itemId} value={value} className="mt-0.5" />
-								<span className="min-w-0 flex-1">
-									<span className="block text-sm font-medium text-foreground">{option.label}</span>
-									{option.consequence ? <span className="block text-caption text-muted-foreground">{option.consequence}</span> : null}
-									{option.recommended ? <span className="mt-0.5 block text-caption text-muted-foreground">{t("decisionInbox.recommended")}</span> : null}
-								</span>
-							</label>
-						);
-					})}
-					<label htmlFor={`${id}-option-other`} className="flex cursor-pointer items-start gap-2.5 border-t border-border px-3 py-2 has-[:disabled]:cursor-not-allowed">
-						<RadioGroupItem id={`${id}-option-other`} value={OTHER} className="mt-0.5" />
-						<span className="text-sm font-medium text-foreground">{t("decisions.somethingElse")}</span>
-					</label>
-				</RadioGroup>
-			</fieldset>
-			<div className="flex flex-col gap-1.5">
-				<Label htmlFor={`${id}-note`}>{t("decisions.noteLabel")}</Label>
-				<Textarea
-					id={`${id}-note`}
-					value={note}
-					maxLength={1000}
-					disabled={busy}
-					aria-invalid={noteMissing || undefined}
-					aria-describedby={noteMissing ? noteErrorId : undefined}
-					onChange={(event) => {
-						setNote(event.target.value);
-						if (event.target.value.trim()) setNoteMissing(false);
-					}}
+		<form
+			noValidate
+			aria-label={t("decisions.answerLegend")}
+			aria-describedby={hint ? hintId : undefined}
+			className="flex flex-col gap-3"
+			onSubmit={(event: FormEvent) => {
+				event.preventDefault();
+				send(OTHER);
+			}}
+		>
+			{call.options.length > 0 ? (
+				<DecisionOptionGrid
+					options={call.options}
+					// The standing pick stays marked, so changing only the note cannot be mistaken for a new pick.
+					chosen={standingOption}
+					onChoose={(option) => send(String(option))}
+					blocked={standingOption !== undefined && noteUnchanged ? new Set([standingOption]) : undefined}
+					disabled={blockedAll}
+					pending={busy && sent !== undefined && sent !== OTHER ? Number(sent) : undefined}
 				/>
-				{noteMissing ? (
-					<p id={noteErrorId} className="text-caption text-destructive">
-						{choice === OTHER ? t("decisions.noteRequired") : t("decisions.changesRequired")}
-					</p>
-				) : null}
-			</div>
+			) : null}
 			{hint ? <p id={hintId} className="text-caption text-muted-foreground">{hint}</p> : null}
+			{noteShown ? (
+				<div className="flex flex-col gap-1.5">
+					<Label htmlFor={`${id}-note`}>{t("decisions.noteLabel")}</Label>
+					<Textarea
+						ref={noteField}
+						id={`${id}-note`}
+						value={note}
+						maxLength={1000}
+						disabled={busy}
+						aria-invalid={noteMissing !== undefined || undefined}
+						aria-describedby={noteMissing ? noteErrorId : undefined}
+						onChange={(event) => {
+							setNote(event.target.value);
+							if (event.target.value.trim()) setNoteMissing(undefined);
+						}}
+					/>
+					{noteMissing ? (
+						<p id={noteErrorId} className="text-caption text-destructive">
+							{noteMissing === "other" ? t("decisions.noteRequired") : t("decisions.changesRequired")}
+						</p>
+					) : null}
+				</div>
+			) : null}
 			<div className="flex flex-wrap items-center gap-2">
-				<Button type="submit" variant="primary" size="sm" disabled={blocked} aria-busy={busy || undefined}>
-					{t("decisions.send")}
-				</Button>
+				{otherOpen ? (
+					<Button type="submit" variant="primary" size="sm" disabled={blockedAll || repeatsStanding(OTHER)} aria-busy={(busy && sent === OTHER) || undefined}>
+						{t("decisions.send")}
+					</Button>
+				) : (
+					<Button type="button" variant="quiet" size="sm" disabled={busy} onClick={() => {
+						setOtherOpen(true);
+						setNoteAsked((count) => count + 1);
+					}}>
+						{t("decisions.somethingElse")}
+					</Button>
+				)}
+				{noteShown ? null : (
+					<Button type="button" variant="quiet" size="sm" disabled={busy} onClick={askForNote}>
+						{t("decisions.addNote")}
+					</Button>
+				)}
+				{onKeep ? (
+					<Button type="button" variant="quiet" size="sm" disabled={busy} onClick={onKeep}>
+						{t("decisions.keepAnswer")}
+					</Button>
+				) : null}
 				{extraActions}
 				{call.state === "needs_you" && !dismissing ? (
 					<Button type="button" variant="quiet" size="sm" disabled={busy} className="ml-auto" onClick={() => setDismissing(true)}>

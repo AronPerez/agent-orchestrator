@@ -136,11 +136,10 @@ test("decisions: the sidebar count opens the board, an answer moves the card, an
 	await expect(page).toHaveURL(/call=dec_auth/);
 	const panel = page.getByRole("complementary", { name: "Decision" });
 	await expect(panel.getByRole("heading", { level: 2 })).toHaveText("Which auth scheme for the proxy?");
-	await panel.getByRole("radio", { name: /Wait/ }).click();
-	await panel.getByRole("button", { name: "Send decision" }).click();
+	await panel.getByRole("button", { name: "Choose: Wait" }).click();
 	await expect(page.getByRole("button", { name: "Decisions, needs you: 1" })).toBeVisible();
 	await expect(states.getByRole("listitem")).toHaveText([/Needs you\s*1/, /In progress\s*2/, /Done\s*1/]);
-	await expect(panel.getByText("Sending a different pick delivers it to the session as an update.")).toBeVisible();
+	await expect(panel.getByRole("button", { name: "Change answer" })).toBeVisible();
 	await expect(panel.getByRole("list", { name: "History" }).getByText("Answered: Wait")).toBeVisible();
 
 	// Another surface delivers the answer; the page learns from the event alone.
@@ -393,6 +392,7 @@ test("decisions: a decision kept open becomes a tab that fills the page, keeps w
 
 	// View one beside the board, start a note, then keep it open.
 	await page.getByRole("button", { name: /^First question/ }).click();
+	await panel.getByRole("button", { name: "Add a note" }).click();
 	await panel.getByRole("textbox", { name: "Note for the session" }).fill("ship it dark");
 	await panel.getByRole("button", { name: "Keep open" }).click();
 	await expect(strip.getByRole("tab")).toHaveText(["Board", "First question"]);
@@ -418,6 +418,7 @@ test("decisions: a decision kept open becomes a tab that fills the page, keeps w
 
 	// Closing a tab with unsent text asks first; one without does not.
 	await strip.getByRole("tab", { name: "Second question" }).click();
+	await panel.getByRole("button", { name: "Add a note" }).click();
 	await panel.getByRole("textbox", { name: "Note for the session" }).fill("not sent yet");
 	await page.getByRole("button", { name: "Close Second question" }).click();
 	const confirm = page.getByRole("dialog", { name: "Close this decision?" });
@@ -574,6 +575,7 @@ test("decisions: cancelling the discard prompt returns focus to that tab, and th
 	await page.getByRole("button", { name: /^Billing limits/ }).focus();
 	await page.keyboard.press("Shift+Enter");
 	await tab.click();
+	await panel.getByRole("button", { name: "Add a note" }).click();
 	await panel.getByRole("textbox", { name: "Note for the session" }).fill("not sent yet");
 
 	// Backing out, by Escape or by Cancel, puts focus on the tab that was asked about.
