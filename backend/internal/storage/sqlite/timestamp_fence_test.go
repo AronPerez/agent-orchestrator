@@ -126,7 +126,16 @@ func TestTimestampRepairTriggerInventory(t *testing.T) {
 	// pr_cdc_update also watches the merge queue columns, which repair never writes.
 	// 2026-11-24: the upstream sync combines the decision triggers above with
 	// that pr_cdc_update; no other trigger changed.
-	const reviewed = "0da9988cdc4d245519bd7ddc72021b9d0d7c31f5d21db67948c7efea709193ee"
+	// sessions_cdc_update also watches role_agent, which repair never writes.
+	// telemetry_lifetime_work_sessions_* fire on INSERT and on
+	// is_task_preparation updates; repair does neither.
+	// chat_attachment_leases_commit_* fire on inserts, or on updates OF text and
+	// delivery_content_json only, so a representation-only timestamp rewrite
+	// never fires them.
+	// 2026-12-01: the upstream sync combines the decision triggers above with
+	// upstream's sessions_cdc_update, telemetry_lifetime_work_sessions_* and
+	// chat_attachment_leases_commit_*; the fork redefines none of them.
+	const reviewed = "c29c4fb2b32f32db1099064c84106dd8e5cd70b8c36d12bf9cfe3d2d48c5d9cc"
 	if got := fmt.Sprintf("%x", hash.Sum(nil)); got != reviewed {
 		t.Fatalf("timestamp trigger inventory changed; review preservation logic before updating fingerprint: %s", got)
 	}

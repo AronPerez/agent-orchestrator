@@ -56,3 +56,8 @@ export function hidesShellTopbar(): boolean {
 export function usesBoardActionsInPanel(): boolean {
 	return hidesShellTopbar();
 }
+
+/** The primary shortcut modifier as a shortcut hint shows it before a key: "⌘" on macOS, "Ctrl+" elsewhere. */
+export function primaryModifierPrefix(): string {
+	return isMacPlatform() ? "⌘" : "Ctrl+";
+}
