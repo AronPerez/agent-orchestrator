@@ -1,7 +1,6 @@
 import { isExcerptSnapshot, isFlowchartOnlySnapshot, type ChatExcerptSnapshot } from "../../shared/chat-excerpt";
 import type { ChatFileReference } from "../../shared/chat-file-reference";
 import type { ConversationContentSummary } from "../types/conversation";
-import type { ComposerMention } from "./cloud-mentions";
 import { isCloudAttachmentReference } from "./cloud-attachment-reference";
 
 /**
@@ -110,12 +109,6 @@ export interface ChatComposerDelivery {
 	/** Exact verified transcript excerpts attached to this delivery. */
 	excerpts?: ChatDraftExcerptReference[];
 	fileReferences?: ChatFileReference[];
-	/**
-	 * The message's mention chips in order (a person named twice is there twice),
-	 * so a refused send puts each chip back; sent beside its text, each person or
-	 * team once, on every attempt.
-	 */
-	mentions?: ComposerMention[];
 }
 
 export interface ChatDraftExcerptReference {
@@ -201,7 +194,6 @@ export interface PrepareChatComposerDeliveryInput {
 	attachments: ChatDraftAttachment[];
 	excerpts?: ChatDraftExcerptReference[];
 	fileReferences?: ChatFileReference[];
-	mentions?: ComposerMention[];
 	requestText: string;
 	clientMessageId: string;
 }
@@ -806,7 +798,6 @@ function isComposerDelivery(value: unknown): value is ChatComposerDelivery {
 		(delivery.fileReferences === undefined || (Array.isArray(delivery.fileReferences) && delivery.fileReferences.every(isFileReference))) &&
 		(delivery.excerpts === undefined ||
 			(Array.isArray(delivery.excerpts) && delivery.excerpts.every(isExcerptReference))) &&
-		(delivery.mentions === undefined || (Array.isArray(delivery.mentions) && delivery.mentions.every(isMention))) &&
 		(!("nativeImages" in delivery) || typeof delivery.nativeImages === "boolean") &&
 		(delivery.draft === undefined || (delivery.draft !== null &&
 			typeof delivery.draft === "object" &&
@@ -835,12 +826,6 @@ function isInlineEditDelivery(value: unknown): value is ChatInlineEditDelivery {
 function draftEditRevision(): string {
 	if (typeof crypto !== "undefined" && "randomUUID" in crypto) return crypto.randomUUID();
 	return `${Date.now()}-${Math.random().toString(16).slice(2)}`;
-}
-
-function isMention(value: unknown): value is ComposerMention {
-	if (!value || typeof value !== "object") return false;
-	const mention = value as Partial<ComposerMention>;
-	return (mention.kind === "person" || mention.kind === "team") && typeof mention.id === "string" && typeof mention.name === "string";
 }
 
 function isFileReference(value: unknown): value is ChatFileReference {
@@ -939,24 +924,6 @@ export function loadChatSessionDraft(
   ok: true,
   draft: isChatSessionDraft(parsed, scope) ? parsed : empty,
 	};
-}
-
-/**
- * Every staged attachment path a saved draft still names: a send in flight, an
- * unsent message, a queued edit, and, when asked, the composer's own chips.
- * A file named here must not be released while the draft holds it.
- */
-export function draftStagedPaths(draft: ChatSessionDraft, { composer }: { composer: boolean }): Set<string> {
-	const paths = new Set<string>();
-	const add = (attachments: readonly { path?: string }[] | undefined) => {
-		for (const attachment of attachments ?? []) if (attachment.path) paths.add(attachment.path);
-	};
-	if (composer) add(draft.composer.attachments);
-	add(draft.composer.delivery?.draft?.attachments);
-	add(draft.unsent?.draft?.attachments);
-	add(draft.queuedEdit?.stagedAttachments);
-	add(draft.queuedEdit?.attachments);
-	return paths;
 }
 
 export function readChatSessionDraft(
@@ -1110,7 +1077,6 @@ export function prepareChatComposerDelivery(
 		...(optimistic ? { draft: { text: input.composerText, attachments: input.attachments } } : {}),
 		excerpts,
 		fileReferences,
-		...(input.mentions?.length ? { mentions: input.mentions } : {}),
 	};
 	const next: ChatSessionDraft = {
 		...loaded.draft,

@@ -75,9 +75,6 @@ func (c *Controller) queuedBatchInput(ctx context.Context, batch []domain.Queued
 				return ports.ChatUserMessage{}, batchInputError{queued.TurnID, err}
 			}
 		}
-		authored := msg
-		authored.AuthoredByUser = queued.AuthoredByUser
-		msg.Text = c.withSharedSkillInstructions(ctx, authored).Text
 		msg = excerptDeliveryMessage(msg)
 		items = append(items, batchInputItem{
 			Kind: "message", Text: msg.Text, Origin: msg.Origin,
@@ -91,7 +88,7 @@ func (c *Controller) queuedBatchInput(ctx context.Context, batch []domain.Queued
 		}
 	}
 	if steer != nil {
-		rendered := excerptDeliveryMessage(c.withSharedSkillInstructions(ctx, *steer))
+		rendered := excerptDeliveryMessage(*steer)
 		combined.ClientMessageID = rendered.ClientMessageID
 		combined.Origin = rendered.Origin
 		combined.Settings = rendered.Settings

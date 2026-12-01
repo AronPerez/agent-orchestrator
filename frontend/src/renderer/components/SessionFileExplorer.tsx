@@ -20,7 +20,6 @@ import {
 	sessionWorkspaceFilesQueryOptions,
 	clearMissingWorkspace,
 	isMissingWorkspaceError,
-	isWorkspaceNotFoundError,
 	type FilesBranchTarget,
 	type FilesSource,
 	type WorkspaceFilesResponse,
@@ -77,22 +76,9 @@ type SessionFileExplorerProps = {
 	/** The session's branch, shown on the branch picker before its list loads. */
 	checkedOutBranch?: string;
 	split?: boolean;
-	/** The session's worktree is still being made, so there is nothing to read yet. */
-	workspacePending?: boolean;
 };
 
-/**
- * Until a starting session publishes its worktree, every workspace read
- * answers 404, so the explorer and its queries wait instead of showing it as
- * a failure. They mount once the worktree exists.
- */
-export function SessionFileExplorer({ workspacePending = false, ...props }: SessionFileExplorerProps) {
-	const { t } = useTranslation();
-	if (workspacePending) return <PanelMessage>{t("files.workspacePending")}</PanelMessage>;
-	return <SessionFileExplorerContent {...props} />;
-}
-
-function SessionFileExplorerContent({
+export function SessionFileExplorer({
 	sessionId,
 	hostId,
 	isMaximized = false,
@@ -102,7 +88,7 @@ function SessionFileExplorerContent({
 	projectKind,
 	checkedOutBranch,
 	split: controlledSplit,
-}: Omit<SessionFileExplorerProps, "workspacePending">) {
+}: SessionFileExplorerProps) {
 	const { t } = useTranslation();
 	const [filter, setFilter] = useState("");
  const filtersBySource=useRef(new Map<string,string>());
@@ -487,7 +473,7 @@ function SessionFileExplorerContent({
 					{review.notice}
 				</p>
 			) : null}
-   {!showChanges && source.kind === "snapshot" && (review.target.state === "pending" || review.sourcePending) ? <PanelMessage>{t("files.loading")}</PanelMessage> : showChanges ? (
+   {!showChanges && source.kind === "snapshot" && review.target.state === "pending" ? <PanelMessage>{t("files.loading")}</PanelMessage> : showChanges ? (
 				filesQuery.isPending ? (
 					<PanelMessage>{t("files.loading")}</PanelMessage>
 				) : filesQuery.isError ? (
@@ -495,9 +481,8 @@ function SessionFileExplorerContent({
 						clearMissingWorkspace(sessionId, hostId);
 						void filesQuery.refetch();
 					}} />}>
-						{isMissingWorkspaceError(filesQuery.error) ? t("files.error.workspaceMissing")
-							: isWorkspaceNotFoundError(filesQuery.error) ? t("files.workspaceGone")
-							: filesQuery.error.message || t("files.error.loadWorkspace")}
+						{isMissingWorkspaceError(filesQuery.error)
+							? t("files.error.workspaceMissing") : filesQuery.error.message || t("files.error.loadWorkspace")}
 					</PanelMessage>
 				) : filesData ? (
 					isMaximized ? (

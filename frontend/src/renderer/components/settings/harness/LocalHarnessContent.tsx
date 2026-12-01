@@ -115,9 +115,6 @@ export function LocalHarnessContent({ focusAgentId, hostId, search, onDetailChan
 	const [inUseSessions, setInUseSessions] = useState<{ agentId: AgentId; inUse: HarnessInUse } | null>(null);
 	const [authStates, setAuthStates] = useState<AgentAuthStates>({});
 	const [checkingAuth, setCheckingAuth] = useState<AgentId[]>([]);
-	// Harnesses whose install or update just succeeded and whose readiness is
-	// still being checked again: their job reads as verifying until it answers.
-	const [confirmingInstalls, setConfirmingInstalls] = useState<AgentId[]>([]);
 	const [authCheckErrors, setAuthCheckErrors] = useState<Partial<Record<AgentId, string>>>({});
 	const [actionErrors, setActionErrors] = useState<Partial<Record<AgentId, string>>>({});
 	const [selectedMethods, setSelectedMethods] = useState<Partial<Record<AgentId, string>>>({});
@@ -140,8 +137,6 @@ export function LocalHarnessContent({ focusAgentId, hostId, search, onDetailChan
 	const mountedRef = useRef(true);
 	authWorkflowRef.current = authWorkflow;
 	const activeInstallJobs = useRef(new Set<AgentId>());
-	// Post-job readiness confirmations still running, per harness.
-	const pendingConfirmations = useRef(new Map<AgentId, number>());
 	const expandedFailures = useRef(new Map<AgentId, string>());
 	const pendingActions = useRef(new Set<AgentId>());
 	const authChecksInFlight = useRef(new Map<AgentId, Promise<AgentAuthProbeResult | undefined>>());
@@ -282,32 +277,9 @@ export function LocalHarnessContent({ focusAgentId, hostId, search, onDetailChan
 		}));
 	}, []);
 	const checkAuthRef = useRef<(agentId: AgentId) => Promise<unknown>>(async () => undefined);
-	const refreshInstalledAgent = useCallback((agentId: AgentId, { confirmsJob = false }: { confirmsJob?: boolean } = {}) => {
+	const refreshInstalledAgent = useCallback((agentId: AgentId) => {
 		setActionErrors((current) => ({ ...current, [agentId]: undefined }));
-		if (confirmsJob) {
-			pendingConfirmations.current.set(agentId, (pendingConfirmations.current.get(agentId) ?? 0) + 1);
-			setConfirmingInstalls((current) => current.includes(agentId) ? current : [...current, agentId]);
-		}
-		void checkAuthRef.current(agentId).then((confirmed) => {
-			if (!confirmsJob) return;
-			// Checks for one harness queue behind each other: only the last to
-			// settle, holding the newest readiness, ends Verifying.
-			const remaining = (pendingConfirmations.current.get(agentId) ?? 1) - 1;
-			if (remaining > 0) {
-				pendingConfirmations.current.set(agentId, remaining);
-				return;
-			}
-			pendingConfirmations.current.delete(agentId);
-			setConfirmingInstalls((current) => current.filter((id) => id !== agentId));
-			// A failed readiness refresh confirms nothing: no Done, and the row
-			// reports the check so it can be run again. A job that succeeded but
-			// still reads not installed says why, beside the retry.
-			const installation = queryClient.getQueryData<AgentReadiness>(readinessKey)?.agents.find((agent) => agent.id === agentId)?.installation;
-			const error = confirmed === undefined ? t("settings.harness.health.checkFailed")
-				: installation?.state === "not_installed" ? installation.reason || t("settings.harness.verifyFailed", { agent: agentLabel(agentId) })
-				: undefined;
-			if (error) setActionErrors((current) => ({ ...current, [agentId]: error }));
-		}).finally(async () => {
+		void checkAuthRef.current(agentId).finally(async () => {
 			await Promise.all([
 				queryClient.invalidateQueries({ queryKey: updateAdvisoryQueryKey(agentId, hostId) }),
 				queryClient.invalidateQueries({ queryKey: installerKey }),
@@ -315,7 +287,7 @@ export function LocalHarnessContent({ focusAgentId, hostId, search, onDetailChan
 				invalidateAgentModelCatalogs(queryClient, agentId, hostId),
 			]);
 		});
-	}, [authPlansKey, hostId, installerKey, queryClient, readinessKey, t]);
+	}, [authPlansKey, hostId, installerKey, queryClient]);
 
 	useEffect(() => {
 		let active = true;
@@ -456,7 +428,7 @@ export function LocalHarnessContent({ focusAgentId, hostId, search, onDetailChan
 			}
 			const completedWhileMounted = activeInstallJobs.current.delete(agentId);
 			if (job.status !== "succeeded" || !completedWhileMounted) continue;
-			refreshInstalledAgent(agentId, { confirmsJob: true });
+			refreshInstalledAgent(agentId);
 		}
 	}, [jobs.data, refreshInstalledAgent]);
 
@@ -563,7 +535,7 @@ export function LocalHarnessContent({ focusAgentId, hostId, search, onDetailChan
 			}
 			setOperationAttempts((current) => ({ ...current, [agentId]: { operation, startedAt: data.startedAt } }));
 			updateJob(data);
-			if (data.status === "succeeded") refreshInstalledAgent(agentId, { confirmsJob: true });
+			if (data.status === "succeeded") refreshInstalledAgent(agentId);
 			return true;
 		} catch (error) {
 			return fail(error instanceof Error ? error.message : t("settings.harness.startFailed"));
@@ -604,7 +576,7 @@ export function LocalHarnessContent({ focusAgentId, hostId, search, onDetailChan
 				return;
 			}
 			updateJob(data);
-			if (data.status === "succeeded") refreshInstalledAgent(agentId, { confirmsJob: true });
+			if (data.status === "succeeded") refreshInstalledAgent(agentId);
 		} finally {
 			endAction(agentId);
 		}
@@ -836,18 +808,12 @@ export function LocalHarnessContent({ focusAgentId, hostId, search, onDetailChan
 		};
 	}, [hostId]);
 
-	// A job that succeeded stays verifying until readiness answers again, so
-	// Done never sits beside an installation state from before the install.
-	const displayedJob = (agentId: AgentId): InstallJob | undefined => {
-		const job = jobMap.get(agentId);
-		return job?.status === "succeeded" && confirmingInstalls.includes(agentId) ? { ...job, status: "verifying" } : job;
-	};
 	const describe = (agentId: AgentId) => describeHarness({
 		agentId,
 		t,
 		language: i18n.resolvedLanguage ?? "en",
 		plan: plans.get(agentId),
-		job: displayedJob(agentId),
+		job: jobMap.get(agentId),
 		installed: installed.has(agentId),
 		selectedMethodId: selectedMethods[agentId],
 		advisoryQuery: advisoryMap.get(agentId),
@@ -1055,7 +1021,6 @@ export function LocalHarnessContent({ focusAgentId, hostId, search, onDetailChan
 									installed={selectedDetails.isInstalled}
 									needsLogin={needsAuthentication(selectedDetails.agentId)}
 									onOpenAccount={() => setDetailTab("account")}
-									customEndpoint={selectedDetails.isInstalled ? agentAuthPlans.get(selectedDetails.agentId)?.customEndpoint : undefined}
 								/>
 							</TabsContent>
 							<TabsContent value="health" className="settings-thin-scrollbar min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain pt-4">

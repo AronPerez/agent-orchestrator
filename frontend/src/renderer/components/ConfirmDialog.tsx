@@ -27,16 +27,11 @@ type ConfirmDialogProps = {
 	/** Defaults to "Cancel"; reversible actions can soften it to "No". */
 	cancelLabel?: string;
 	destructive?: boolean;
-	/**
-	 * Which button takes focus on open (default: confirm). Pass "cancel" when a
-	 * repeated Enter from the control that opened the dialog would discard the
-	 * user's work, so it has to be a deliberate choice.
-	 */
-	initialFocus?: "cancel" | "confirm";
 	/** Options shown between the description and the buttons. */
 	children?: React.ReactNode;
 	/** Starts here rather than on a button, for a dialog with a field to fill. */
 	initialFocusRef?: React.RefObject<HTMLElement | null>;
+	initialFocus?: "confirm" | "cancel";
 	busy?: boolean;
 	busyLabel?: string;
 	onCloseAutoFocus?: (event: Event) => void;
@@ -54,9 +49,9 @@ export function ConfirmDialog({
 	confirmAriaLabel,
 	cancelLabel,
 	destructive,
-	initialFocus = "confirm",
 	children,
 	initialFocusRef,
+	initialFocus = "confirm",
 	busy,
 	busyLabel,
 	onCloseAutoFocus,

@@ -2,7 +2,6 @@ package usage
 
 import (
 	"context"
-	"crypto/sha256"
 	"fmt"
 	"sort"
 	"strings"
@@ -67,69 +66,28 @@ func (r *LimitHistoryReader) History(ctx context.Context, days int) (domain.Usag
 	if r.logins != nil {
 		confirmed = r.logins.ConfirmedLogins()
 	}
-	out.Logins = limitLogins(readings, heldLogins(readings, saved, confirmed), confirmed, until)
+	out.Logins = limitLogins(readings, heldLogins(readings, saved, confirmed), until)
 	return out, nil
 }
 
-// loginKey is one login: two logins can share an email address and differ
-// only in the organization they belong to (#8891).
 type loginKey struct {
 	provider domain.AgentAccountProvider
 	who      string
-	org      string
-	// A Claude reading without an org ID belongs to its recording account.
-	account string
 }
 
-func loginOf(provider domain.AgentAccountProvider, email, org, accountID string) loginKey {
+func loginOf(provider domain.AgentAccountProvider, email, accountID string) loginKey {
 	who := strings.ToLower(strings.TrimSpace(email))
 	if who == "" {
 		who = "account:" + accountID
 	}
-	return loginKey{provider: provider, who: who, org: strings.TrimSpace(org)}
+	return loginKey{provider, who}
 }
 
 func readingLogin(reading domain.AgentLimitReading) loginKey {
-	key := loginOf(reading.Provider, reading.Email, reading.OrgID, reading.AccountID)
-	if key.provider == domain.AgentAccountProviderClaude && key.org == "" {
-		key.account = reading.AccountID
-	}
-	return key
+	return loginOf(reading.Provider, reading.Email, reading.AccountID)
 }
 
-func (key loginKey) id() string {
-	identity := fmt.Sprintf("%q %q %q %q", key.provider, key.who, key.org, key.account)
-	return fmt.Sprintf("%x", sha256.Sum256([]byte(identity)))
-}
-
-// heldBy is each held login with the accounts that hold it now.
-type heldBy struct {
-	byLogin   map[loginKey]map[string]bool
-	byAccount map[string]loginKey
-}
-
-func (h heldBy) add(key loginKey, account string) {
-	if h.byLogin[key] == nil {
-		h.byLogin[key] = map[string]bool{}
-	}
-	h.byLogin[key][account] = true
-	h.byAccount[account] = key
-}
-
-// An organization is held by a matching login. An unattributed Claude group
-// stays visible only while its own account still holds the same email.
-func (h heldBy) holders(key loginKey) map[string]bool {
-	if key.account == "" {
-		return h.byLogin[key]
-	}
-	held, ok := h.byAccount[key.account]
-	if ok && held.provider == key.provider && held.who == key.who {
-		return map[string]bool{key.account: true}
-	}
-	return nil
-}
-
-func heldLogins(readings []domain.AgentLimitReading, saved []domain.AgentAccount, confirmed map[string]domain.AgentAccountIdentityCheck) heldBy {
+func heldLogins(readings []domain.AgentLimitReading, saved []domain.AgentAccount, confirmed map[string]domain.AgentAccountIdentityCheck) map[loginKey]bool {
 	accounts := map[string]domain.AgentAccount{}
 	for _, p := range domain.AgentAccountProviders {
 		accounts[domain.DeviceAgentAccountID(p)] = domain.AgentAccount{Provider: p}
@@ -137,7 +95,7 @@ func heldLogins(readings []domain.AgentLimitReading, saved []domain.AgentAccount
 	for _, account := range saved {
 		accounts[account.ID] = account
 	}
-	held := heldBy{byLogin: map[loginKey]map[string]bool{}, byAccount: map[string]loginKey{}}
+	held := map[loginKey]bool{}
 	for id, identity := range confirmed {
 		account, exists := accounts[id]
 		if !exists || !identity.SignedIn {
@@ -147,7 +105,7 @@ func heldLogins(readings []domain.AgentLimitReading, saved []domain.AgentAccount
 		if email == "" {
 			email = account.Email
 		}
-		held.add(loginOf(account.Provider, email, identity.OrgID, id), id)
+		held[loginOf(account.Provider, email, id)] = true
 	}
 	latest := map[string]domain.AgentLimitReading{}
 	for _, reading := range readings {
@@ -157,56 +115,29 @@ func heldLogins(readings []domain.AgentLimitReading, saved []domain.AgentAccount
 			latest[reading.AccountID] = reading
 		}
 	}
-	for id, reading := range latest {
-		held.add(loginOf(reading.Provider, reading.Email, reading.OrgID, id), id)
+	for _, reading := range latest {
+		held[readingLogin(reading)] = true
 	}
 	return held
 }
 
-func limitLogins(readings []domain.AgentLimitReading, held heldBy, confirmed map[string]domain.AgentAccountIdentityCheck, now time.Time) []domain.UsageLimitLogin {
+func limitLogins(readings []domain.AgentLimitReading, held map[loginKey]bool, now time.Time) []domain.UsageLimitLogin {
 	byLogin := map[loginKey][]domain.AgentLimitReading{}
 	for _, reading := range readings {
 		if reading.ResetsAt == nil {
 			continue
 		}
 		key := readingLogin(reading)
+		if !held[key] {
+			continue
+		}
 		byLogin[key] = append(byLogin[key], reading)
 	}
 	logins := make([]domain.UsageLimitLogin, 0, len(byLogin))
-	for key, group := range byLogin {
-		holders := held.holders(key)
-		if len(holders) == 0 {
-			continue
-		}
+	for _, group := range byLogin {
 		sort.SliceStable(group, func(i, j int) bool { return group[i].ReadAt.Before(group[j].ReadAt) })
-		// The login is shown as the account that read it last among those that
-		// hold it now: an account that read it and has since moved to another
-		// organization no longer stands for it. When no holder has read it, the
-		// first holder by account ID stands for it.
 		latest := group[len(group)-1]
-		account := ""
-		for i := len(group) - 1; i >= 0; i-- {
-			if holders[group[i].AccountID] {
-				latest, account = group[i], group[i].AccountID
-				break
-			}
-		}
-		if account == "" {
-			for id := range holders {
-				if account == "" || id < account {
-					account = id
-				}
-			}
-		}
-		login := domain.UsageLimitLogin{
-			LoginID: key.id(), OrganizationUnknown: key.account != "", Provider: latest.Provider,
-			Email: latest.Email, AccountID: account, Windows: []domain.UsageLimitSpan{},
-		}
-		// The organization is named by the account standing for the login, when
-		// that account is confirmed in this very organization.
-		if identity, ok := confirmed[account]; ok && key.org != "" && strings.TrimSpace(identity.OrgID) == key.org {
-			login.OrganizationName = strings.TrimSpace(identity.OrgName)
-		}
+		login := domain.UsageLimitLogin{Provider: latest.Provider, Email: latest.Email, AccountID: latest.AccountID, Windows: []domain.UsageLimitSpan{}}
 		for i := len(group) - 1; i >= 0 && login.Plan == ""; i-- {
 			login.Plan = group[i].Plan
 		}
@@ -228,13 +159,7 @@ func limitLogins(readings []domain.AgentLimitReading, held heldBy, confirmed map
 		if logins[i].Provider != logins[j].Provider {
 			return logins[i].Provider < logins[j].Provider
 		}
-		if logins[i].Email != logins[j].Email {
-			return logins[i].Email < logins[j].Email
-		}
-		if logins[i].AccountID != logins[j].AccountID {
-			return logins[i].AccountID < logins[j].AccountID
-		}
-		return logins[i].LoginID < logins[j].LoginID
+		return logins[i].Email < logins[j].Email
 	})
 	return logins
 }

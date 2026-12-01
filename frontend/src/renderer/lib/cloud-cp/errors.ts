@@ -14,8 +14,6 @@ export interface CloudCpErrorOptions {
 	requestId?: string;
 	/** How long the control plane asked the caller to wait (its Retry-After), in milliseconds. */
 	retryAfterMs?: number;
-	/** The error envelope's details, such as a validation error's field and reason or MOVE_EXPORT_TIMED_OUT's branchMayBePushed. */
-	details?: Record<string, unknown>;
 	cause?: unknown;
 }
 
@@ -25,7 +23,6 @@ export class CloudCpError extends Error {
 	readonly code?: string;
 	readonly requestId?: string;
 	readonly retryAfterMs?: number;
-	readonly details?: Record<string, unknown>;
 
 	constructor(message: string, options: CloudCpErrorOptions) {
 		super(message, options.cause === undefined ? undefined : { cause: options.cause });
@@ -37,7 +34,6 @@ export class CloudCpError extends Error {
 		this.code = options.code;
 		this.requestId = options.requestId;
 		this.retryAfterMs = options.retryAfterMs;
-		this.details = options.details;
 	}
 }
 

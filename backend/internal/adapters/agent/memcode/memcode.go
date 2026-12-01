@@ -16,7 +16,6 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/agentbase"
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/binaryutil"
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/modelcatalog"
-	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/providerenv"
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/terminalui"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	"github.com/aoagents/agent-orchestrator/backend/internal/process"
@@ -79,7 +78,7 @@ func (p *Plugin) GetLaunchCommand(ctx context.Context, cfg ports.LaunchConfig) (
 	default:
 		args = append(args, "--ask")
 	}
-	return providerenv.Command(args, cfg.Env), nil
+	return args, nil
 }
 
 // GetPromptDeliveryStrategy implements the native TUI adapter contract.
@@ -170,12 +169,6 @@ func (*Plugin) AfterStartCommand(ctx context.Context, cfg ports.LaunchConfig) (s
 	if cfg.Config.Model == "" {
 		return "", nil
 	}
-	if cfg.Config.Model == "sol" && cfg.Env[importedSolPinEnv] == "1" {
-		if !memcodeSolPinned(ctx, cfg.WorkspacePath) {
-			return "", errors.New("memcode sol workspace model was not prepared")
-		}
-		return "/effort medium", nil
-	}
 	return "/model " + cfg.Config.Model, nil
 }
 
@@ -184,9 +177,6 @@ func (*Plugin) AfterStartCommandApplied(cfg ports.LaunchConfig, output string) b
 	model := cfg.Config.Model
 	if model == "" || !emptyComposer(output) {
 		return false
-	}
-	if model == "sol" && cfg.Env[importedSolPinEnv] == "1" {
-		return memcodeSolEffortApplied(cfg.WorkspacePath, output)
 	}
 	// Only the newest confirmation in the current viewport is authoritative.
 	confirmed := ""

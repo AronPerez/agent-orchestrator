@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -39,13 +38,7 @@ func runPrimeCommand(ctx context.Context, binary, workingDir string, env map[str
 	if strings.TrimSpace(workingDir) != "" {
 		cmd.Dir = workingDir
 	}
-	// The socket comes only from env: an inherited one would point the
-	// default-socket probe at some other daemon.
-	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, "PRIME_AGENT_DAEMON_SOCKET=") {
-			cmd.Env = append(cmd.Env, kv)
-		}
-	}
+	cmd.Env = os.Environ()
 	for key, value := range env {
 		cmd.Env = append(cmd.Env, key+"="+value)
 	}
@@ -53,14 +46,6 @@ func runPrimeCommand(ctx context.Context, binary, workingDir string, env map[str
 }
 
 func (p *Plugin) executePrimeCommand(ctx context.Context, dataDir string, args ...string) ([]byte, error) {
-	return p.executePrimeCommandOn(ctx, dataDir, true, args...)
-}
-
-// executePrimeCommandOn runs a Prime command against AO's private daemon
-// socket, or, with privateSocket false, against the socket Prime picks by
-// default for AO's state root. Sessions started before AO pinned the private
-// socket still live on that default one.
-func (p *Plugin) executePrimeCommandOn(ctx context.Context, dataDir string, privateSocket bool, args ...string) ([]byte, error) {
 	binary, err := p.primeAgentBinary(ctx)
 	if err != nil {
 		return nil, err
@@ -70,9 +55,6 @@ func (p *Plugin) executePrimeCommandOn(ctx context.Context, dataDir string, priv
 		return nil, err
 	}
 	env := map[string]string{primeAgentCodingAgentDirEnv: dir}
-	if privateSocket {
-		env["PRIME_AGENT_DAEMON_SOCKET"] = primeDaemonSocket(dir)
-	}
 	runner := p.runCommand
 	if runner == nil {
 		runner = runPrimeCommand
@@ -80,10 +62,6 @@ func (p *Plugin) executePrimeCommandOn(ctx context.Context, dataDir string, priv
 	runCtx, cancel := context.WithTimeout(ctx, primeCommandTimeout)
 	defer cancel()
 	return runner(runCtx, binary, dir, env, args...)
-}
-
-func primeDaemonSocket(primeDir string) string {
-	return filepath.Join(primeDir, "daemon.sock")
 }
 
 func activeSessionForTranscript(output []byte, nativeID string) (string, bool, error) {
@@ -115,12 +93,6 @@ func boundedPrimeOutput(output []byte) string {
 
 // TerminateNativeSession stops the live Prime worker that owns session's
 // transcript. An inactive transcript is already safe and remains resumable.
-//
-// AO's private daemon socket is checked first. A session started before AO
-// pinned that socket still runs on Prime's default one, so when the private
-// socket is absent or does not own the transcript, the default daemon is asked
-// too. The default daemon not running is only an error when there is no
-// private daemon either, which matches the behavior before the private socket.
 func (p *Plugin) TerminateNativeSession(ctx context.Context, session ports.SessionRef) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -129,48 +101,17 @@ func (p *Plugin) TerminateNativeSession(ctx context.Context, session ports.Sessi
 	if nativeID == "" {
 		return nil
 	}
-	dir, err := primeDataDir(session.DataDir)
+	output, err := p.executePrimeCommand(ctx, session.DataDir, "list", "--json")
 	if err != nil {
-		return err
-	}
-	var privateErr error
-	privatePresent := false
-	if _, statErr := os.Stat(primeDaemonSocket(dir)); statErr == nil {
-		privatePresent = true
-		stopped, err := p.stopTranscriptOwner(ctx, session.DataDir, true, nativeID)
-		if stopped || (err != nil && ctx.Err() != nil) {
-			return err
-		}
-		privateErr = err
-	}
-	stopped, err := p.stopTranscriptOwner(ctx, session.DataDir, false, nativeID)
-	if stopped {
-		return err
-	}
-	if privateErr != nil {
-		return privateErr
-	}
-	if err != nil && !privatePresent {
-		return err
-	}
-	return nil
-}
-
-// stopTranscriptOwner lists one daemon's live sessions and stops the one that
-// owns nativeID. It reports stopped once a stop was attempted, so the caller
-// does not ask another daemon about a transcript this one owns.
-func (p *Plugin) stopTranscriptOwner(ctx context.Context, dataDir string, privateSocket bool, nativeID string) (bool, error) {
-	output, err := p.executePrimeCommandOn(ctx, dataDir, privateSocket, "list", "--json")
-	if err != nil {
-		return false, fmt.Errorf("prime-agent: list live sessions: %w: %s", err, boundedPrimeOutput(output))
+		return fmt.Errorf("prime-agent: list live sessions: %w: %s", err, boundedPrimeOutput(output))
 	}
 	activeID, ok, err := activeSessionForTranscript(output, nativeID)
 	if err != nil || !ok {
-		return false, err
+		return err
 	}
-	output, err = p.executePrimeCommandOn(ctx, dataDir, privateSocket, "stop", activeID, "--json")
+	output, err = p.executePrimeCommand(ctx, session.DataDir, "stop", activeID, "--json")
 	if err != nil {
-		return true, fmt.Errorf("prime-agent: stop active session %q: %w: %s", activeID, err, boundedPrimeOutput(output))
+		return fmt.Errorf("prime-agent: stop active session %q: %w: %s", activeID, err, boundedPrimeOutput(output))
 	}
-	return true, nil
+	return nil
 }

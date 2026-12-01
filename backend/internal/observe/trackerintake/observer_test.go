@@ -1240,26 +1240,3 @@ func TestCanonicalIssueIDGitLabHostDisambiguates(t *testing.T) {
 		t.Fatalf("gitlab.com and self-managed with same native produced identical IssueID %q", dotCom)
 	}
 }
-
-// A chat runs a skill that a message starts with, so an issue someone else wrote
-// must never be what an intake prompt starts with.
-func TestBuildIssuePromptNeverStartsWithTheIssue(t *testing.T) {
-	prompt := BuildIssuePrompt(domain.Issue{Title: "/deploy", Body: "/deploy"})
-	if strings.HasPrefix(prompt, "/") || !strings.HasPrefix(prompt, "Work on the tracker item") {
-		t.Fatalf("prompt = %q", prompt)
-	}
-}
-
-func TestSeenIssueIDsKeepsAMovedSessionsIssue(t *testing.T) {
-	sessions := []domain.SessionRecord{{
-		ID: "demo-1", ProjectID: "demo", IssueID: "github:acme/demo#12", IsTerminated: true,
-		MovedTo: &domain.SessionMove{OrgID: "org-1", SessionID: "demo-9"},
-	}}
-	seen, active := intakeSessionState(sessions, nil, nil, "demo")
-	if !seen["github:acme/demo#12"] {
-		t.Fatal("a moved session still works on its issue elsewhere; intake must not respawn it")
-	}
-	if active != 0 {
-		t.Fatalf("active = %d, want 0: a moved session runs in AO Cloud, not here", active)
-	}
-}

@@ -14,7 +14,6 @@ import (
 	"time"
 
 	agentagy "github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/agy"
-	"github.com/aoagents/agent-orchestrator/backend/internal/agentlaunch"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	aoprocess "github.com/aoagents/agent-orchestrator/backend/internal/process"
@@ -116,15 +115,10 @@ func (r *Reviewer) ReviewCommand(ctx context.Context, inv ports.ReviewInvocation
 	if err := seedOnboardingComplete(env.ConfigRoot); err != nil {
 		return ports.ReviewCommandSpec{}, fmt.Errorf("agy reviewer: seed first-run state: %w", err)
 	}
-	if err := seedTrustedWorkspace(env.ConfigRoot, inv.WorkspacePath); err != nil {
-		return ports.ReviewCommandSpec{}, fmt.Errorf("agy reviewer: seed workspace trust: %w", err)
-	}
 	if err := r.verifyCompatibility(ctx, binary, envVars); err != nil {
 		return ports.ReviewCommandSpec{}, err
 	}
-	// Probe with the pane's environment: project env under the reviewer roots,
-	// as the launcher merges it, so project-level gateway settings count.
-	if err := r.verifySignedIn(ctx, binary, env.ConfigRoot, agentlaunch.MergeEnv(inv.ProjectEnv, envVars)); err != nil {
+	if err := r.verifySignedIn(ctx, binary, env.ConfigRoot, envVars); err != nil {
 		return ports.ReviewCommandSpec{}, err
 	}
 	if r.installHooks == nil {
@@ -195,14 +189,7 @@ func (r *Reviewer) verifySignedIn(ctx context.Context, binary, configRoot string
 	if !strings.Contains(strings.ToLower(string(out)), "please sign in") {
 		return nil
 	}
-	home := shellQuote(configRoot)
-	return &ports.ReviewerAuthRequiredError{Guidance: fmt.Sprintf("Agy is not signed in for reviews. Sign in in this worker session's reviewer home by running `HOME=%s XDG_CONFIG_HOME=%s %s` and choosing a login method, then retry the review. The sign-in applies to this worker session's reviewer only.", home, home, shellQuote(binary))}
-}
-
-// shellQuote single-quotes a value for a POSIX shell, so paths with spaces or
-// `$` are pasted back literally rather than expanded.
-func shellQuote(value string) string {
-	return "'" + strings.ReplaceAll(value, "'", `'"'"'`) + "'"
+	return fmt.Errorf("agy reviewer: Agy is not signed in for reviews; sign in once in the reviewer home by running `HOME=%q XDG_CONFIG_HOME=%q %q` and choosing a login method, then retry the review", configRoot, configRoot, binary)
 }
 
 func appendEnvironment(base []string, overrides map[string]string) []string {
@@ -226,10 +213,9 @@ func (*Reviewer) ReviewCancel(context.Context) (ports.ReviewCancelSpec, error) {
 }
 
 // onboardingFlags are the cache/onboarding.json keys Agy's TUI reads to decide
-// whether to show its first-run setup wizard. Consumer and enterprise sign-ins
-// (e.g. an AGY_LLM_GATEWAY_URL gateway) each check their own flag, so all are
-// set.
-var onboardingFlags = []string{"consumerOnboardingComplete", "enterpriseOnboardingComplete", "onboardingComplete"}
+// whether to show its first-run setup wizard. Enterprise onboarding is left
+// untouched because it depends on the account, not on local setup.
+var onboardingFlags = []string{"consumerOnboardingComplete", "onboardingComplete"}
 
 // seedOnboardingComplete marks Agy's first-run setup as done inside the
 // isolated reviewer home. Without it the reviewer TUI opens on the setup
@@ -252,80 +238,14 @@ func seedOnboardingComplete(configRoot string) error {
 	for _, key := range onboardingFlags {
 		state[key] = json.RawMessage("true")
 	}
-	return writePrivateJSON(path, state)
-}
-
-// trustedWorkspacesKey is the settings.json list of folders Agy trusts. Agy
-// asks "Do you trust the contents of this project?" for an untrusted working
-// directory, which nobody can answer in the reviewer pane (#8862).
-const trustedWorkspacesKey = "trustedWorkspaces"
-
-// seedTrustedWorkspace adds the reviewer's working directory to Agy's trusted
-// folders inside the isolated reviewer home only. It trusts exactly that
-// workspace (as given and, if different, with symlinks resolved, since Agy may
-// see either form), never an ancestor or the home directory. The --add-dir
-// prompt root needs no trust entry. Other settings and existing entries are
-// kept; missing, unreadable, or corrupt settings are replaced.
-func seedTrustedWorkspace(configRoot, workspacePath string) error {
-	workspacePath = strings.TrimSpace(workspacePath)
-	if workspacePath == "" || !filepath.IsAbs(workspacePath) {
-		return nil
-	}
-	candidates := []string{filepath.Clean(workspacePath)}
-	if resolved, err := filepath.EvalSymlinks(workspacePath); err == nil && resolved != candidates[0] {
-		candidates = append(candidates, resolved)
-	}
-	dir := filepath.Join(configRoot, ".gemini", agentagy.CLIStorageDir)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	path := filepath.Join(dir, "settings.json")
-	settings := map[string]json.RawMessage{}
-	if raw, err := os.ReadFile(path); err == nil {
-		if json.Unmarshal(raw, &settings) != nil || settings == nil {
-			settings = map[string]json.RawMessage{}
-		}
-	}
-	var trusted []json.RawMessage
-	if raw, ok := settings[trustedWorkspacesKey]; ok && json.Unmarshal(raw, &trusted) != nil {
-		trusted = nil
-	}
-	present := map[string]bool{}
-	for _, entry := range trusted {
-		var value string
-		if json.Unmarshal(entry, &value) == nil {
-			present[value] = true
-		}
-	}
-	for _, candidate := range candidates {
-		if present[candidate] {
-			continue
-		}
-		entry, err := json.Marshal(candidate)
-		if err != nil {
-			return err
-		}
-		trusted = append(trusted, entry)
-		present[candidate] = true
-	}
-	raw, err := json.Marshal(trusted)
+	raw, err := json.Marshal(state)
 	if err != nil {
 		return err
 	}
-	settings[trustedWorkspacesKey] = raw
-	return writePrivateJSON(path, settings)
-}
-
-// writePrivateJSON writes value through a private temp file renamed into
-// place, so an existing file with an unusable mode is replaced rather than
-// reused. Directory and storage failures surface as errors.
-func writePrivateJSON(path string, value any) error {
-	raw, err := json.Marshal(value)
-	if err != nil {
-		return err
-	}
-	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, "."+strings.TrimSuffix(filepath.Base(path), ".json")+"-*.json")
+	// Write through a private temp file and rename it into place, so an
+	// existing file with an unusable mode is replaced rather than reused.
+	// Directory and storage failures still surface as errors.
+	tmp, err := os.CreateTemp(dir, ".onboarding-*.json")
 	if err != nil {
 		return err
 	}
