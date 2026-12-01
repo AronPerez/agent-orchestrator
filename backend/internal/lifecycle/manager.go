@@ -145,6 +145,12 @@ type sessionTerminator interface {
 	Kill(ctx context.Context, id domain.SessionID) (bool, error)
 }
 
+// reviewThreadReader re-reads an observed PR's review threads from its
+// provider. The SCM observer implements it.
+type reviewThreadReader interface {
+	ReviewThreads(ctx context.Context, o ports.SCMObservation) (ports.SCMReviewObservation, error)
+}
+
 type sessionUsageFinalizer interface {
 	FinalizeSession(
 		ctx context.Context,
@@ -268,6 +274,9 @@ type Manager struct {
 	// constructed after this reducer. Nil means hook-reported exits apply
 	// unprobed, exactly as before #114.
 	exitInspector ports.ExactSupervisedProcessInspector
+	// reviewThreads is late-bound because the SCM observer itself depends on
+	// this lifecycle reducer. Nil relays review feedback from the stored threads.
+	reviewThreads reviewThreadReader
 	// usageFinalizer is late-bound because the usage pipeline is optional. It
 	// receives terminal intent before is_terminated makes the session ineligible
 	// for normal source discovery.
@@ -308,6 +317,9 @@ type Manager struct {
 	// same fact, and it is intentionally memory-only like pendingLaunches: the
 	// reaper re-establishes it within one probe interval of a daemon restart.
 	unreachableRuntimes map[domain.SessionID]struct{}
+	// kimiChildren counts each Kimi session's open child agents (see
+	// kimiChildSignalLocked). Guarded by mu.
+	kimiChildren map[domain.SessionID]kimiChildState
 	// steerActive reports whether a harness can safely receive a write during an
 	// active turn (input steers the run) rather than only while idle. Supplied by
 	// the agent adapter via WithActiveSteering; the default answers false, so an
@@ -341,6 +353,7 @@ func New(store sessionStore, messenger ports.AgentMessenger, opts ...Option) *Ma
 		steps:                       map[domain.SessionID][]domain.SessionStep{},
 		pendingLaunches:             map[domain.SessionID]pendingLaunch{},
 		unreachableRuntimes:         map[domain.SessionID]struct{}{},
+		kimiChildren:                map[domain.SessionID]kimiChildState{},
 		steerActive:                 func(domain.AgentHarness) bool { return false },
 		startupSignalGatesInput:     func(domain.AgentHarness) bool { return false },
 		urgentNudgeWaitingInputSafe: func(domain.AgentHarness) bool { return false },
@@ -468,6 +481,14 @@ func (m *Manager) ClearStaleExit(ctx context.Context, id domain.SessionID) (bool
 			"session", id, "reason", "stale_exit_cleared")
 	}
 	return cleared, nil
+}
+
+// SetReviewThreadReader wires the provider read that re-checks review threads
+// right before review feedback is relayed.
+func (m *Manager) SetReviewThreadReader(reader reviewThreadReader) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.reviewThreads = reader
 }
 
 // SetUsageFinalizer wires termination and relaunches to usage collection.
@@ -694,6 +715,7 @@ func (m *Manager) ApplyRuntimeObservation(ctx context.Context, id domain.Session
 		// m.mu — mutate holds it across this callback.
 		delete(m.flights, id)
 		delete(m.steps, id)
+		delete(m.kimiChildren, id)
 		terminated = true
 		beforeEnd = cur
 		return next, true
@@ -748,7 +770,9 @@ func (m *Manager) ApplyActivitySignal(ctx context.Context, id domain.SessionID, 
 	// Subagent answers, including prompt suggestions, are not root-conversation
 	// facts. Their usage is collected independently from lifecycle metadata.
 	s.SubagentID = strings.TrimSpace(s.SubagentID)
-	if s.Event == "subagent-stop" && s.SubagentID == "" {
+	// Kimi's subagent-stop names no child; kimiChildSignalLocked consumes it
+	// after the launch fence.
+	if s.Event == "subagent-stop" && s.SubagentID == "" && s.ExpectedHarness != domain.HarnessKimi {
 		return nil
 	}
 	s.AgentSessionID = strings.TrimSpace(s.AgentSessionID)
@@ -858,6 +882,7 @@ retryProjection:
 	if rec.IsTerminated {
 		delete(m.flights, id)
 		delete(m.steps, id)
+		delete(m.kimiChildren, id)
 		m.mu.Unlock()
 		return nil
 	}
@@ -947,9 +972,19 @@ retryProjection:
 	if previousNativeID == "" {
 		previousNativeID = rec.Metadata.ProviderConversationID
 	}
+	// Claude Code stopped before its --resume loads reports SessionEnd under a
+	// fresh id it never wrote a transcript for; the resumed conversation stays.
+	if rec.Harness == domain.HarnessClaudeCode && s.Event == "session-end" && previousNativeID != "" && s.AgentSessionID != previousNativeID {
+		s.AgentSessionID, s.TranscriptPath = "", ""
+	}
 	nativeIdentityChanged := s.AgentSessionID != "" && previousNativeID != "" && s.AgentSessionID != previousNativeID
 	if nativeIdentityChanged && !s.Timestamp.IsZero() &&
 		!rec.Metadata.NativeIdentityObservedAt.IsZero() && !s.Timestamp.After(rec.Metadata.NativeIdentityObservedAt) {
+		m.mu.Unlock()
+		return nil
+	}
+	kimiChild := m.kimiChildSignalLocked(rec, s, now)
+	if kimiChild.consumed {
 		m.mu.Unlock()
 		return nil
 	}
@@ -959,6 +994,9 @@ retryProjection:
 	if !terminalTurnRecorded && mode == domain.SessionModeTUI {
 		terminalTurnRecorded = true
 		m.recordTerminalTurn(ctx, rec, s, now)
+		if kimiChild.endsFailedTurn {
+			m.closeFailedTerminalTurn(ctx, rec, s, now)
+		}
 	}
 	resetConversationCheckpoint :=
 		nativeIdentityChanged ||
@@ -2099,6 +2137,7 @@ func (m *Manager) MarkTerminated(ctx context.Context, id domain.SessionID) error
 				cur.Activity = domain.Activity{State: domain.ActivityExited, LastActivityAt: now}
 				delete(m.flights, id) // runs under m.mu (mutate holds it)
 				delete(m.steps, id)
+				delete(m.kimiChildren, id)
 				outcome = terminationApplied
 				return cur, true
 			}

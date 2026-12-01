@@ -6,6 +6,7 @@ import {
 	usesFramedAppTopbar,
 	hidesShellTopbar,
 	usesBoardActionsInPanel,
+	primaryModifierPrefix,
 } from "./platform";
 
 const originalPlatform = Object.getOwnPropertyDescriptor(window.navigator, "platform");
@@ -70,5 +71,14 @@ describe("renderer platform behavior", () => {
 		expect(usesFramedAppTopbar()).toBe(true);
 		expect(hidesShellTopbar()).toBe(false);
 		expect(usesBoardActionsInPanel()).toBe(false);
+	});
+
+	it("shows the primary shortcut modifier as the platform names it", () => {
+		spoofPlatform("MacIntel", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)");
+		expect(primaryModifierPrefix()).toBe("⌘");
+		spoofPlatform("Win32");
+		expect(primaryModifierPrefix()).toBe("Ctrl+");
+		spoofPlatform("Linux x86_64");
+		expect(primaryModifierPrefix()).toBe("Ctrl+");
 	});
 });

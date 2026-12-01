@@ -56,9 +56,12 @@ function TooltipContent({
 	shortcut,
 	passEscape = false,
 	onEscapeKeyDown,
+	container,
 	...props
 }: React.ComponentProps<typeof TooltipPrimitive.Content> & {
 	hideArrow?: boolean;
+	/** Where the tooltip portals to; `document.body` by default. A fullscreen element hides everything outside itself. */
+	container?: HTMLElement | null;
 	/** Command whose keybinding is shown beside the label as muted glyphs (⌘ K), like the Cmd+K palette. */
 	shortcut?: AppShortcutId;
 	/**
@@ -71,7 +74,7 @@ function TooltipContent({
 }) {
 	const keys = useShortcutKeys(shortcut);
 	return (
-		<TooltipPrimitive.Portal>
+		<TooltipPrimitive.Portal container={container}>
 			<TooltipPrimitive.Content
 				data-slot="tooltip-content"
 				sideOffset={sideOffset}

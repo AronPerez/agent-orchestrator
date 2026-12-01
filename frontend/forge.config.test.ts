@@ -43,6 +43,7 @@ vi.mock("./makers/maker-dmg", async (importOriginal) => {
 });
 
 import electronPackage from "electron/package.json";
+import appPackage from "./package.json";
 import config, {
 	ELECTRON_DOWNLOAD_TIMEOUT_MS,
 	electronDownloadOptions,
@@ -416,6 +417,24 @@ describe("postMake artifact verification", () => {
 		expect(sealDmg).not.toHaveBeenCalled();
 		expect(verifyDmg).not.toHaveBeenCalled();
 		expect(verifyMacArtifact).not.toHaveBeenCalled();
+	});
+});
+
+describe("Linux package metadata", () => {
+	// package.json "description" becomes the Linux .desktop Comment= and the
+	// deb/rpm package description, which app menus show to users (#7834).
+	it("keeps the Linux menu description and category user-facing", () => {
+		expect(appPackage.description).toBeTruthy();
+		expect(appPackage.description).not.toMatch(/electron|typescript|frontend|rewrite/i);
+
+		const makers = config.makers as Array<{
+			name?: string;
+			config?: { options?: { categories?: string[] } };
+		}>;
+		for (const name of ["@electron-forge/maker-deb", "@electron-forge/maker-rpm"]) {
+			const maker = makers.find((candidate) => candidate.name === name);
+			expect(maker?.config?.options?.categories).toEqual(["Development"]);
+		}
 	});
 });
 

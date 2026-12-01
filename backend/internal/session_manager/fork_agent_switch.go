@@ -77,7 +77,7 @@ func (m *Manager) RecoverForkSwitchOwner(ctx context.Context, id domain.SessionI
 	// gap between releasing this probe reservation and acquiring resume's.
 	m.endAgentOperation(id, agentOperationProviderSwitch)
 	reserved = false
-	_, err = m.resumeAgentWithExpectedOwner(ctx, id, preLaunch, false, expected)
+	_, err = m.resumeAgentWithExpectedOwner(ctx, id, preLaunch, false, expected, nil)
 	return err
 }
 
