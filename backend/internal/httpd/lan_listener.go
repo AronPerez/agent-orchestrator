@@ -24,13 +24,20 @@ import (
 // 0.0.0.0 only while Connect Mobile is enabled and wraps the shared router in
 // authMiddleware. The loopback listener is unaffected.
 type LANManager struct {
-	handler     http.Handler // shared router, already auth-wrapped
-	tunnel      http.Handler // lanTunnelPath, behind the same auth
-	loopback    http.Handler // loopbackTunnelPath, behind the same auth
-	defaultPort int
-	log         *slog.Logger
-	state       *authState // shared with authMiddleware; SetPasswordHash writes through here
-	lock        *lockout
+	handler  http.Handler // shared router, already auth-wrapped
+	tunnel   http.Handler // lanTunnelPath, behind the same auth
+	loopback http.Handler // loopbackTunnelPath, behind the same auth
+	// loopbackTunnelEnabled turns on upstream's remote localhost tunnel (#8789).
+	// The fork keeps it off: a tunnelled port can be a dev proxy that forwards
+	// to this daemon's loopback-only control routes, and no per-port check can
+	// rule that out (ao://decisions/dec_06c81081-8f02-48c2-9789-d45c3b5b53de).
+	// Off, the route is a plain 404, which the desktop reads as a host without
+	// the tunnel and falls back to managed previews.
+	loopbackTunnelEnabled bool
+	defaultPort           int
+	log                   *slog.Logger
+	state                 *authState // shared with authMiddleware; SetPasswordHash writes through here
+	lock                  *lockout
 
 	transitionMu sync.Mutex // serializes Start and Stop without blocking status reads
 	mu           sync.Mutex
@@ -456,6 +463,10 @@ func (m *LANManager) dispatch() http.Handler {
 			return
 		}
 		if r.URL.Path == loopbackTunnelPath {
+			if !m.loopbackTunnelEnabled {
+				http.NotFound(w, r)
+				return
+			}
 			m.loopback.ServeHTTP(w, r)
 			return
 		}

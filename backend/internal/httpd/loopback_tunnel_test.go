@@ -22,6 +22,8 @@ func startLoopbackLAN(t *testing.T) (*LANManager, int) {
 	st := &authState{}
 	st.setHash(mobilebridge.HashPassword("secret12"))
 	m := NewLANManager(http.NotFoundHandler(), st, 0, slog.Default(), nil)
+	// The fork ships the tunnel off; these tests exercise upstream's tunnel.
+	m.loopbackTunnelEnabled = true
 	port, err := m.Start(0)
 	if err != nil {
 		t.Fatalf("start: %v", err)
@@ -142,6 +144,7 @@ func TestLoopbackTunnelClosesWhenThePasswordIsRotated(t *testing.T) {
 func TestLoopbackTunnelRefusesAnotherHost(t *testing.T) {
 	m := NewMobileLAN(http.NotFoundHandler(), "h_this", 0, slog.Default(), nil)
 	m.SetPasswordHash(mobilebridge.HashPassword("secret12"))
+	m.loopbackTunnelEnabled = true
 	lanPort, err := m.Start(0)
 	if err != nil {
 		t.Fatalf("start: %v", err)
@@ -188,4 +191,24 @@ func TestLoopbackTunnelRefusesAnotherOrchestratorDaemon(t *testing.T) {
 		t.Fatalf("tunnel to a dev server: %v", err)
 	}
 	_ = conn.Close()
+}
+
+// The fork turns the tunnel off (dec_06c81081): the route answers a plain 404
+// without the refused marker, so a paired desktop treats the host as having no
+// tunnel and keeps to managed previews.
+func TestLoopbackTunnelIsOffByDefault(t *testing.T) {
+	st := &authState{}
+	st.setHash(mobilebridge.HashPassword("secret12"))
+	m := NewLANManager(http.NotFoundHandler(), st, 0, slog.Default(), nil)
+	lanPort, err := m.Start(0)
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	t.Cleanup(func() { _ = m.Stop(context.Background()) })
+	echo := startEcho(t)
+
+	_, resp, err := dialLoopbackTunnel(lanPort, echo, "secret12")
+	if err == nil || resp == nil || resp.StatusCode != http.StatusNotFound || resp.Header.Get(loopbackRefusedHeader) != "" {
+		t.Fatalf("tunnel while off: err=%v resp=%v, want a plain 404", err, resp)
+	}
 }
