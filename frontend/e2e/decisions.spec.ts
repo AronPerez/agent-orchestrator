@@ -136,11 +136,10 @@ test("decisions: the sidebar count opens the board, an answer moves the card, an
 	await expect(page).toHaveURL(/call=dec_auth/);
 	const panel = page.getByRole("complementary", { name: "Decision" });
 	await expect(panel.getByRole("heading", { level: 2 })).toHaveText("Which auth scheme for the proxy?");
-	await panel.getByRole("radio", { name: /Wait/ }).click();
-	await panel.getByRole("button", { name: "Send decision" }).click();
+	await panel.getByRole("button", { name: "Choose: Wait" }).click();
 	await expect(page.getByRole("button", { name: "Decisions, needs you: 1" })).toBeVisible();
 	await expect(states.getByRole("listitem")).toHaveText([/Needs you\s*1/, /In progress\s*2/, /Done\s*1/]);
-	await expect(panel.getByText("Sending a different pick delivers it to the session as an update.")).toBeVisible();
+	await expect(panel.getByRole("button", { name: "Change answer" })).toBeVisible();
 	await expect(panel.getByRole("list", { name: "History" }).getByText("Answered: Wait")).toBeVisible();
 
 	// Another surface delivers the answer; the page learns from the event alone.
