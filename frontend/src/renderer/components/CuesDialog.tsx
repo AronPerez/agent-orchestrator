@@ -304,7 +304,7 @@ function ProjectCuesSettings({ projectId, cloudOrgId, hostId, onBusyChange, crea
 					value={draft.name}
 					onChange={(event) => setDraft((d) => ({ ...d, name: event.target.value }))}
 					placeholder={t("cues.namePlaceholder")}
-					className="settings-field-control h-(--size-settings-action-height) rounded-[var(--field-radius,var(--radius-md))]!"
+					className="settings-field-control h-(--size-settings-action-height) rounded-md!"
 					autoFocus
 				/>
 			</div>
@@ -336,7 +336,7 @@ function ProjectCuesSettings({ projectId, cloudOrgId, hostId, onBusyChange, crea
 						setDraft((d) => command ? { ...d, command: value } : { ...d, prompt: value });
 					}}
 					placeholder={t(command ? "cues.commandPlaceholder" : "cues.promptPlaceholder")}
-					className="settings-field-control min-h-(--size-textarea-min) resize-none overflow-y-auto py-2.5 rounded-[var(--field-radius,var(--radius-md))]! disabled:cursor-not-allowed disabled:opacity-50"
+					className="settings-field-control min-h-(--size-textarea-min) resize-none overflow-y-auto py-2.5 rounded-md! disabled:cursor-not-allowed disabled:opacity-50"
 				/>
 			</div>
 

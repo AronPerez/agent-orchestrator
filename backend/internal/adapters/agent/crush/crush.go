@@ -9,8 +9,6 @@ package crush
 
 import (
 	"context"
-	"errors"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -166,19 +164,6 @@ func (p *Plugin) GetRestoreCommand(ctx context.Context, cfg ports.RestoreConfig)
 
 	if cfg.Session.WorkspacePath != "" {
 		cmd = append(cmd, "--cwd", cfg.Session.WorkspacePath)
-	}
-	if cfg.Session.Metadata[ports.MetadataKeyImportSourceNativeID] != "" {
-		if !filepath.IsAbs(cfg.Session.WorkspacePath) {
-			return nil, false, errors.New("crush imported workspace must be absolute")
-		}
-		// Pending imports can lack native context in workspace hooks. The
-		// restore metadata identifies the import before its first launch.
-		if err := markCrushImportedProjectInitialized(cfg.Session.WorkspacePath); err != nil {
-			return nil, false, err
-		}
-		// CLI dataDir wins over .crushrc/crushrc and JSON config, including
-		// on later adopted resumes (config/load.go:735-744).
-		cmd = append(cmd, "--data-dir", filepath.Join(cfg.Session.WorkspacePath, ".crush"))
 	}
 
 	if cfg.Permissions == ports.PermissionModeBypassPermissions {

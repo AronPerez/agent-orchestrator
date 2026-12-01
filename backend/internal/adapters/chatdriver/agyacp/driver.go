@@ -120,17 +120,6 @@ func buildConfig(plugin Plugin, resolve resolver, log *slog.Logger) acpdriver.Co
 			if env[disableWorkspaceTrustEnvVar] == "" {
 				env[disableWorkspaceTrustEnvVar] = "1"
 			}
-			root, err := agy.GeminiHome(env)
-			if err != nil {
-				return acpdriver.Launch{}, err
-			}
-			binary := target.path
-			if !target.cli {
-				binary = ""
-			}
-			if err := agy.ValidateImportedACP(ctx, root, cfg.ProviderConversationID, cfg.WorkspacePath, binary); err != nil {
-				return acpdriver.Launch{}, err
-			}
 			if target.cli {
 				return acpdriver.Launch{Command: target.path, Args: cliLaunchArgs(env, resolve.getenv), Env: env}, nil
 			}
@@ -151,12 +140,9 @@ func buildConfig(plugin Plugin, resolve resolver, log *slog.Logger) acpdriver.Co
 		// not map would be undone by the next turn's approval mode.
 		SuppressSessionModes: true,
 		PlanModeForAgent:     planModeForAgent,
-		OptionalDirectories: func(cfg acpdriver.LaunchConfig) []string {
-			return agy.SkillDirectories(cfg.DataDir, string(ports.SkillsOf(cfg.SessionID, cfg.SkillSessionID)))
-		},
-		SessionOptions:    sessionOptions,
-		SplitModelVariant: splitModelVariant,
-		SessionPreamble:   sessionPreamble,
+		SessionOptions:       sessionOptions,
+		SplitModelVariant:    splitModelVariant,
+		SessionPreamble:      sessionPreamble,
 		// `agy acp` from 1.5.16 advertises a system-prompt extension; a server
 		// that does not keeps the plain-text preamble above.
 		SessionMetaForAgent:     sessionMetaForAgent,
@@ -289,16 +275,10 @@ func sessionMode(permission ports.PermissionMode) string {
 // a session on a model it lacks keeps its default, and the chat's own picker
 // lists what the server really has.
 func sessionOptions(settings ports.ChatTurnSettings) []acpdriver.SessionOption {
-	var options []acpdriver.SessionOption
 	if model := strings.TrimSpace(settings.Model); model != "" {
-		options = append(options, acpdriver.SessionOption{ID: "model", Value: model, Optional: true})
+		return []acpdriver.SessionOption{{ID: "model", Value: model, Optional: true}}
 	}
-	// A startup fallback saves the ACP base model and its actual reasoning
-	// level separately. Reapply that level when the corrected session resumes.
-	if effort := strings.TrimSpace(settings.Effort); effort != "" {
-		options = append(options, acpdriver.SessionOption{ID: thinkingLevelOption, Value: effort, Optional: true})
-	}
-	return options
+	return nil
 }
 
 // splitModelVariant turns gemini-3.8-flash-high into what server 1.4 and `agy

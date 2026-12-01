@@ -362,7 +362,7 @@ function openForge(url: string | undefined) {
 }
 
 /** What GitHub reported on the session's PR, in the PR glyph tinted by what it means. */
-export function PullRequestEvent({ automation, createdAt }: { automation: PullRequestAutomation; createdAt: string }) {
+function PullRequestEvent({ automation, createdAt }: { automation: PullRequestAutomation; createdAt: string }) {
 	const t = useTheme();
 	const styles = useThemedStyles(makeStyles);
 	const { pr } = automation;
@@ -427,7 +427,7 @@ export function PullRequestEvent({ automation, createdAt }: { automation: PullRe
  * theirs in HTML (hidden markers, icons, `<details>` sections), which reads as
  * its words, each section folded under its summary as on the desktop.
  */
-export function GitHubComment({ body }: { body: string }) {
+function GitHubComment({ body }: { body: string }) {
 	const segments = useMemo(() => githubSegments(body), [body]);
 	return <GitHubSegments segments={segments} />;
 }

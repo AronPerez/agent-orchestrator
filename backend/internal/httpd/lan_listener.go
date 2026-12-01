@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/envelope"
@@ -24,20 +23,12 @@ import (
 // 0.0.0.0 only while Connect Mobile is enabled and wraps the shared router in
 // authMiddleware. The loopback listener is unaffected.
 type LANManager struct {
-	handler  http.Handler // shared router, already auth-wrapped
-	tunnel   http.Handler // lanTunnelPath, behind the same auth
-	loopback http.Handler // loopbackTunnelPath, behind the same auth
-	// loopbackTunnelEnabled turns on upstream's remote localhost tunnel (#8789).
-	// The fork keeps it off: a tunnelled port can be a dev proxy that forwards
-	// to this daemon's loopback-only control routes, and no per-port check can
-	// rule that out (ao://decisions/dec_06c81081-8f02-48c2-9789-d45c3b5b53de).
-	// Off, the route is a plain 404, which the desktop reads as a host without
-	// the tunnel and falls back to managed previews.
-	loopbackTunnelEnabled bool
-	defaultPort           int
-	log                   *slog.Logger
-	state                 *authState // shared with authMiddleware; SetPasswordHash writes through here
-	lock                  *lockout
+	handler     http.Handler // shared router, already auth-wrapped
+	tunnel      http.Handler // lanTunnelPath, behind the same auth
+	defaultPort int
+	log         *slog.Logger
+	state       *authState // shared with authMiddleware; SetPasswordHash writes through here
+	lock        *lockout
 
 	transitionMu sync.Mutex // serializes Start and Stop without blocking status reads
 	mu           sync.Mutex
@@ -46,8 +37,6 @@ type LANManager struct {
 	cancel       context.CancelFunc
 	bound        int
 	bindHost     string
-
-	daemonPort atomic.Int64
 }
 
 // NewLANManager wraps handler in the LAN control-block and authMiddleware
@@ -64,7 +53,6 @@ func NewLANManager(handler http.Handler, state *authState, defaultPort int, log 
 		lock:        lock,
 	}
 	m.tunnel = auth(credentialScopeMiddleware(http.HandlerFunc(m.serveTunnel)))
-	m.loopback = auth(credentialScopeMiddleware(http.HandlerFunc(m.serveLoopbackTunnel)))
 	return m
 }
 
@@ -231,10 +219,7 @@ func IsLANControlBlockedPathForTest(path string) bool { return isLANControlBlock
 // since it is unexported; this gives them a LANManager that owns one, and the
 // daemon rotates the connection password exclusively via SetPasswordHash.
 func NewMobileLAN(handler http.Handler, hostID string, defaultPort int, log *slog.Logger, sink ports.EventSink) *LANManager {
-	guard := expectedHostGuard(hostID)
-	m := NewLANManager(guard(handler), &authState{}, defaultPort, log, sink)
-	m.loopback = guard(m.loopback)
-	return m
+	return NewLANManager(expectedHostGuard(hostID)(handler), &authState{}, defaultPort, log, sink)
 }
 
 // expectedHostGuard prevents a saved address from sending work to a different
@@ -460,14 +445,6 @@ func (m *LANManager) dispatch() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == lanTunnelPath {
 			m.tunnel.ServeHTTP(w, r)
-			return
-		}
-		if r.URL.Path == loopbackTunnelPath {
-			if !m.loopbackTunnelEnabled {
-				http.NotFound(w, r)
-				return
-			}
-			m.loopback.ServeHTTP(w, r)
 			return
 		}
 		m.handler.ServeHTTP(w, r)

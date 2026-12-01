@@ -13,37 +13,18 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
 
-var (
-	_ ports.AgentAuthChecker        = (*Plugin)(nil)
-	_ ports.AgentRuntimeAuthChecker = (*Plugin)(nil)
-)
+var _ ports.AgentAuthChecker = (*Plugin)(nil)
 
 // AuthStatus checks Prime Agent's documented credential sources without
 // starting a session or making a provider request.
 func (p *Plugin) AuthStatus(ctx context.Context) (ports.AgentAuthStatus, error) {
-	return p.authStatusInProfile(ctx, primeConfigDir())
-}
-
-// AuthStatusForRuntime checks the profile a session launched from dataDir runs
-// with. Sessions never read the default ~/.prime/agent profile, so a login held
-// only there doesn't count.
-func (p *Plugin) AuthStatusForRuntime(ctx context.Context, dataDir string) (ports.AgentAuthStatus, domain.AgentAccountIdentity, []domain.AgentAuthDiagnostic, error) {
-	dir, err := primeDataDir(dataDir)
-	if err != nil {
-		return ports.AgentAuthStatusUnknown, domain.AgentAccountIdentity{}, nil, err
-	}
-	status, err := p.authStatusInProfile(ctx, dir)
-	return status, domain.AgentAccountIdentity{}, nil, err
-}
-
-func (p *Plugin) authStatusInProfile(ctx context.Context, dir string) (ports.AgentAuthStatus, error) {
 	if _, err := p.ResolveBinary(ctx); err != nil {
 		if errors.Is(err, ports.ErrAgentBinaryNotFound) {
 			return ports.AgentAuthStatusUnknown, nil
 		}
 		return ports.AgentAuthStatusUnknown, err
 	}
-	status, ok, err := primeProfileAuthStatus(ctx, dir)
+	status, ok, err := primeLocalAuthStatus(ctx)
 	if err != nil {
 		return ports.AgentAuthStatusUnknown, err
 	}
@@ -83,14 +64,14 @@ var primeAPIKeyEnvVars = []string{
 	"AWS_BEARER_TOKEN_BEDROCK",
 }
 
-// primeProfileAuthStatus checks auth.json and models.json in dir first; keys and
-// cloud credentials in the environment are the fallback when those hold no
-// usable credential. An empty dir skips the profile.
-func primeProfileAuthStatus(ctx context.Context, dir string) (ports.AgentAuthStatus, bool, error) {
+// primeLocalAuthStatus checks Prime Agent's own auth.json and models.json
+// first; keys and cloud credentials in the environment are the fallback when
+// those hold no usable credential.
+func primeLocalAuthStatus(ctx context.Context) (ports.AgentAuthStatus, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return ports.AgentAuthStatusUnknown, false, err
 	}
-	status, found, err := primeStoredAuthStatus(ctx, dir)
+	status, found, err := primeStoredAuthStatus(ctx)
 	if err == nil && found && status.HasCredential() {
 		return status, true, nil
 	}
@@ -115,8 +96,9 @@ func primeProfileAuthStatus(ctx context.Context, dir string) (ports.AgentAuthSta
 	return status, found, err
 }
 
-func primeStoredAuthStatus(ctx context.Context, dir string) (ports.AgentAuthStatus, bool, error) {
-	if dir == "" {
+func primeStoredAuthStatus(ctx context.Context) (ports.AgentAuthStatus, bool, error) {
+	dir, ok := primeConfigDir()
+	if !ok {
 		return ports.AgentAuthStatusUnknown, false, nil
 	}
 	for _, file := range []struct {
@@ -163,18 +145,17 @@ func primeFirstSetEnv(names ...string) string {
 	return names[0]
 }
 
-// primeConfigDir is the profile Prime Agent uses outside AO, or "" without one.
-func primeConfigDir() string {
+func primeConfigDir() (string, bool) {
 	for _, name := range []string{primeAgentCodingAgentDirEnv, "PI_CODING_AGENT_DIR"} {
 		if dir := strings.TrimSpace(os.Getenv(name)); dir != "" {
-			return dir
+			return dir, true
 		}
 	}
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
-		return ""
+		return "", false
 	}
-	return filepath.Join(home, ".prime", "agent")
+	return filepath.Join(home, ".prime", "agent"), true
 }
 
 func primeAWSCredentialEnvConfigured() bool {

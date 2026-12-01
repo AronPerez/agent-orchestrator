@@ -380,15 +380,7 @@ func intakeSessionState(
 		}
 	}
 	for _, sess := range sessions {
-		if sess.ProjectID != projectID || sess.IssueID == "" {
-			continue
-		}
-		if sess.IsTerminated {
-			// A moved session still owns its issue; it runs in AO Cloud and
-			// uses no local capacity.
-			if sess.MovedTo != nil {
-				seen[sess.IssueID] = true
-			}
+		if sess.ProjectID != projectID || sess.IssueID == "" || sess.IsTerminated {
 			continue
 		}
 		seen[sess.IssueID] = true

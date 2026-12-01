@@ -10,7 +10,6 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
-	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/hookutil"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/apierr"
 )
@@ -358,7 +357,7 @@ func scratchWorkspaceTreeChildren(root, dir string) ([]WorkspaceTreeEntry, bool,
 		}
 		return nil, false, err
 	}
-	managed := hookutil.ManagedNamesIn(targetResolved)
+	managed := scratchAOManagedNamesIn(targetResolved)
 	entries := make([]WorkspaceTreeEntry, 0, len(dirEntries))
 	truncated := false
 	for _, entry := range dirEntries {
@@ -375,7 +374,7 @@ func scratchWorkspaceTreeChildren(root, dir string) ([]WorkspaceTreeEntry, bool,
 			rel = dir + "/" + name
 		}
 		fullPath := filepath.Join(targetResolved, name)
-		if managed.Match(name) {
+		if _, hidden := managed[name]; hidden {
 			continue
 		}
 		if entry.Type()&os.ModeSymlink != 0 {

@@ -18,7 +18,7 @@ describe("confirmed conversation permissions", () => {
 		const client = new QueryClient();
 		const snapshot = { ...chatFixtureEmpty, sessionId: "session-a", settings: { approvalMode: "default" } };
 		client.setQueryData(conversationQueryKey("session-a"), { pages: [snapshot], pageParams: [undefined] });
-		const invalidate = vi.spyOn(client, "invalidateQueries").mockReturnValue(new Promise(() => {}));
+		vi.spyOn(client, "invalidateQueries").mockReturnValue(new Promise(() => {}));
 		const wrapper = ({ children }: { children: ReactNode }) =>
 			<QueryClientProvider client={client}>{children}</QueryClientProvider>;
 		const { result, rerender } = renderHook(({ id }) => useConversationCommands(id), { wrapper, initialProps: { id: "session-a" } });
@@ -36,7 +36,5 @@ describe("confirmed conversation permissions", () => {
 			pages: [{ settings: { approvalMode: "auto" } }],
 		});
 		expect(client.getQueryData(conversationQueryKey("session-b"))).toBeUndefined();
-		expect(invalidate).toHaveBeenCalledWith({ queryKey: ["project"] });
-		expect(invalidate).toHaveBeenCalledWith({ queryKey: ["project-config"] });
 	});
 });

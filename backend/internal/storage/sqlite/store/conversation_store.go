@@ -607,9 +607,6 @@ func (s *Store) CommitProviderSwitch(ctx context.Context, rec domain.SessionReco
 		if err := q.UpdateSession(ctx, recordToUpdate(rec)); err != nil {
 			return fmt.Errorf("update switched session: %w", err)
 		}
-		if err := syncOrchestratorDefaults(ctx, q, rec.ID, settings.Model); err != nil {
-			return fmt.Errorf("save switched orchestrator defaults: %w", err)
-		}
 		if err := q.UpdateConversationTurnSettings(ctx, gen.UpdateConversationTurnSettingsParams{
 			Model: nullableString(settings.Model), ReasoningEffort: nullableString(settings.ReasoningEffort),
 			ApprovalMode: nullableString(string(settings.ApprovalMode)), OpencodeMode: settings.OpenCodeMode,
@@ -621,12 +618,6 @@ func (s *Store) CommitProviderSwitch(ctx context.Context, rec domain.SessionReco
 			ModelRerouteJson: sql.NullString{}, UpdatedAt: rec.UpdatedAt, ID: branch.ConversationID,
 		}); err != nil {
 			return fmt.Errorf("clear switched conversation model reroute: %w", err)
-		}
-		// The old provider's view of its thread says nothing about the new one.
-		if err := q.UpdateConversationThreadState(ctx, gen.UpdateConversationThreadStateParams{
-			ThreadStateJson: sql.NullString{}, ID: branch.ConversationID,
-		}); err != nil {
-			return fmt.Errorf("clear switched conversation thread state: %w", err)
 		}
 		sequence, err := q.NextConversationSequence(ctx, gen.NextConversationSequenceParams{UpdatedAt: rec.UpdatedAt, ID: branch.ConversationID})
 		if err != nil {
@@ -1628,11 +1619,6 @@ func (s *Store) AppendImportedUserMessage(
 			ConversationID: conversationID,
 			ProviderTurnID: providerTurnID,
 		})
-	if errors.Is(err, sql.ErrNoRows) {
-		// Nothing was written yet, so a caller may skip this message inside a
-		// shared projection transaction.
-		return fmt.Errorf("lookup imported provider turn %s: %w", providerTurnID, domain.ErrNoConversationTurn)
-	}
 	if err != nil {
 		return fmt.Errorf("lookup imported provider turn %s: %w", providerTurnID, err)
 	}
@@ -1649,7 +1635,7 @@ func (s *Store) AppendImportedUserMessage(
 		TurnID:              sql.NullString{String: turn.ID, Valid: true},
 		Sequence:            sequence,
 		Role:                domain.MessageRoleUser,
-		Origin:              importedUserOrigin(msg.Origin),
+		Origin:              domain.MessageOriginHuman,
 		Text:                msg.Text,
 		ProviderItemID:      msg.ProviderItemID,
 		ClientMessageID:     msg.ClientMessageID,
@@ -1660,15 +1646,6 @@ func (s *Store) AppendImportedUserMessage(
 		return fmt.Errorf("insert imported user message for turn %s: %w", providerTurnID, err)
 	}
 	return nil
-}
-
-// importedUserOrigin is who an imported prompt is from: AO's automation when
-// the caller recognised it as such, else the person.
-func importedUserOrigin(origin domain.MessageOrigin) domain.MessageOrigin {
-	if origin == domain.MessageOriginAutomation {
-		return origin
-	}
-	return domain.MessageOriginHuman
 }
 
 // MarkTurnDispatching removes a turn from automatic queue replay before any
@@ -1872,39 +1849,6 @@ func (s *Store) SettleTurnWithFailureCode(
 		if err := finalizeCompletedTurnPlan(ctx, q, turn, now); err != nil {
 			return err
 		}
-	}
-	if state == domain.TurnStateFailed && turn.State != domain.TurnStateFailed {
-		return moveEventAutoResume(ctx, q, turn, errMessage, usageLimitResetsAt, now)
-	}
-	return nil
-}
-
-func moveEventAutoResume(ctx context.Context, q *gen.Queries, turn gen.ConversationTurn, errMessage string, resetsAt, now time.Time) error {
-	limit := domain.ParseConversationUsageLimit(errMessage, &now)
-	if limit == nil {
-		return nil
-	}
-	armed, err := q.SelectSupersededArmedEventTurn(ctx, turn.ID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	} else if err != nil {
-		return fmt.Errorf("read armed event before %s: %w", turn.ID, err)
-	}
-	newResetsAt := armed.UsageLimitResetsAt
-	if !resetsAt.IsZero() {
-		newResetsAt = timeToNullTime(resetsAt)
-	} else if limit.ResetsAt != nil {
-		newResetsAt = timeToNullTime(*limit.ResetsAt)
-	}
-	if _, err := q.SetConversationTurnAutoResume(ctx, gen.SetConversationTurnAutoResumeParams{
-		ID: turn.ID, ConversationID: turn.ConversationID, ResetsAt: newResetsAt, Enabled: 1,
-	}); err != nil {
-		return fmt.Errorf("arm newer event %s: %w", turn.ID, err)
-	}
-	if _, err := q.SetConversationTurnAutoResume(ctx, gen.SetConversationTurnAutoResumeParams{
-		ID: armed.ID, ConversationID: turn.ConversationID,
-	}); err != nil {
-		return fmt.Errorf("release superseded event %s: %w", armed.ID, err)
 	}
 	return nil
 }
@@ -2208,34 +2152,22 @@ func (s *Store) SetConversationSettings(
 	settings domain.ConversationSettings,
 	now time.Time,
 ) error {
-	_, unlock := s.conversationWriter(ctx)
-	defer unlock()
-	return s.inTx(ctx, "set conversation settings", func(q *gen.Queries) error {
-		if err := q.UpdateConversationTurnSettings(ctx, gen.UpdateConversationTurnSettingsParams{
-			Model:           nullableString(settings.Model),
-			ReasoningEffort: nullableString(settings.ReasoningEffort),
-			ApprovalMode:    nullableString(string(settings.ApprovalMode)),
-			OpencodeMode:    settings.OpenCodeMode,
-			UpdatedAt:       now,
-			ID:              conversationID,
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if err := s.qw.UpdateConversationTurnSettings(ctx, gen.UpdateConversationTurnSettingsParams{
+		Model:           nullableString(settings.Model),
+		ReasoningEffort: nullableString(settings.ReasoningEffort),
+		ApprovalMode:    nullableString(string(settings.ApprovalMode)),
+		OpencodeMode:    settings.OpenCodeMode,
+		UpdatedAt:       now,
+		ID:              conversationID,
 
-			AutoCompactWindow: settings.AutoCompactWindow,
-			PlanMode:          settings.PlanMode,
-		}); err != nil {
-			return fmt.Errorf("set conversation settings for %s: %w", conversationID, err)
-		}
-		conversation, err := q.SelectConversationByID(ctx, conversationID)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		if conversation.CurrentSessionID == nil {
-			return nil
-		}
-		return syncOrchestratorDefaults(ctx, q, *conversation.CurrentSessionID, settings.Model)
-	})
+		AutoCompactWindow: settings.AutoCompactWindow,
+		PlanMode:          settings.PlanMode,
+	}); err != nil {
+		return fmt.Errorf("set conversation settings for %s: %w", conversationID, err)
+	}
+	return nil
 }
 
 // MarkCompacted records that the conversation's history was summarized to reclaim
@@ -4548,7 +4480,7 @@ func (s *Store) loadConversationSnapshotRange(
 	if err != nil {
 		return ConversationSnapshot{}, err
 	}
-	promptOrigins, err := s.conversationPromptOrigins(ctx, conversationID)
+	humanPromptTurns, err := s.conversationHumanPromptTurns(ctx, conversationID)
 	if err != nil {
 		return ConversationSnapshot{}, err
 	}
@@ -4574,13 +4506,9 @@ func (s *Store) loadConversationSnapshotRange(
 		}
 		turn := turnToDomain(row)
 		turn.HasRetryAttempt = retriedSources[turn.ID]
-		turn.HasHumanPrompt = promptOrigins[turn.ID][domain.MessageOriginHuman]
-		turn.HasEventPrompt = promptOrigins[turn.ID][domain.MessageOriginAutomation]
+		turn.HasHumanPrompt = humanPromptTurns[turn.ID]
 		presentation.filterInactiveProviderTurn(&turn)
 		snapshot.Turns = append(snapshot.Turns, turn)
-	}
-	if err := s.dropMovedAccountResets(ctx, snapshot.Turns); err != nil {
-		return ConversationSnapshot{}, err
 	}
 	// SQL returns newest-first so LIMIT is useful; the API contract remains
 	// oldest-first inside each page.
@@ -4712,7 +4640,7 @@ func (s *Store) LoadConversationSnapshot(
 	if err != nil {
 		return ConversationSnapshot{}, err
 	}
-	promptOrigins, err := s.conversationPromptOrigins(ctx, conversationID)
+	humanPromptTurns, err := s.conversationHumanPromptTurns(ctx, conversationID)
 	if err != nil {
 		return ConversationSnapshot{}, err
 	}
@@ -4743,13 +4671,9 @@ func (s *Store) LoadConversationSnapshot(
 	for _, row := range turnRows {
 		turn := turnToDomain(row)
 		turn.HasRetryAttempt = retriedSources[turn.ID]
-		turn.HasHumanPrompt = promptOrigins[turn.ID][domain.MessageOriginHuman]
-		turn.HasEventPrompt = promptOrigins[turn.ID][domain.MessageOriginAutomation]
+		turn.HasHumanPrompt = humanPromptTurns[turn.ID]
 		presentation.filterInactiveProviderTurn(&turn)
 		snapshot.Turns = append(snapshot.Turns, turn)
-	}
-	if err := s.dropMovedAccountResets(ctx, snapshot.Turns); err != nil {
-		return ConversationSnapshot{}, err
 	}
 	for _, row := range messageRows {
 		snapshot.Messages = append(snapshot.Messages, messageToDomain(row))
@@ -4758,25 +4682,6 @@ func (s *Store) LoadConversationSnapshot(
 		snapshot.Activities = append(snapshot.Activities, activityToDomain(row))
 	}
 	return snapshot, nil
-}
-
-func (s *Store) dropMovedAccountResets(ctx context.Context, turns []domain.ConversationTurn) error {
-	for i := range turns {
-		limit := turns[i].UsageLimit
-		if limit == nil || limit.ResetsAt == nil {
-			continue
-		}
-		changed, err := s.qr.SessionAgentAccountChangedSince(ctx, gen.SessionAgentAccountChangedSinceParams{
-			SessionID: turns[i].HandledBySessionID, RequestedAt: turns[i].RequestedAt,
-		})
-		if err != nil {
-			return fmt.Errorf("read turn account binding: %w", err)
-		}
-		if changed {
-			limit.ResetsAt = nil
-		}
-	}
-	return nil
 }
 
 func (s *Store) conversationRetriedSources(ctx context.Context, conversationID string) (map[string]bool, error) {
@@ -4791,17 +4696,14 @@ func (s *Store) conversationRetriedSources(ctx context.Context, conversationID s
 	return sources, nil
 }
 
-func (s *Store) conversationPromptOrigins(ctx context.Context, conversationID string) (map[string]map[domain.MessageOrigin]bool, error) {
-	rows, err := s.qr.SelectConversationPromptOrigins(ctx, conversationID)
+func (s *Store) conversationHumanPromptTurns(ctx context.Context, conversationID string) (map[string]bool, error) {
+	rows, err := s.qr.SelectConversationHumanPromptTurnIDs(ctx, conversationID)
 	if err != nil {
-		return nil, fmt.Errorf("select conversation prompt origins: %w", err)
+		return nil, fmt.Errorf("select conversation human prompts: %w", err)
 	}
-	turns := make(map[string]map[domain.MessageOrigin]bool, len(rows))
-	for _, row := range rows {
-		if turns[row.TurnID] == nil {
-			turns[row.TurnID] = map[domain.MessageOrigin]bool{}
-		}
-		turns[row.TurnID][row.Origin] = true
+	turns := make(map[string]bool, len(rows))
+	for _, turnID := range rows {
+		turns[turnID] = true
 	}
 	return turns, nil
 }
@@ -5260,7 +5162,7 @@ type retryProviderInputItem struct {
 	ContentCount int    `json:"contentCount,omitempty"`
 }
 
-// RetryPrompt returns the durable prompt of a failed turn, for
+// RetryPrompt returns the durable human prompt of a failed turn, for
 // re-dispatching it as a new turn. The content is loaded from AO's own rows
 // rather than from a client request that could be stale or substituted.
 func (s *Store) RetryPrompt(ctx context.Context, conversationID, turnID string) (domain.RetryPrompt, error) {
@@ -5278,7 +5180,6 @@ func (s *Store) RetryPrompt(ctx context.Context, conversationID, turnID string) 
 		Text:                row.Text,
 		ProviderInputText:   row.ProviderInputText,
 		Origin:              row.Origin,
-		AuthoredByUser:      row.AuthoredByUser != 0,
 		DeliveryContentJSON: row.DeliveryContentJson,
 		ActiveLineage:       row.ActiveLineage,
 	}

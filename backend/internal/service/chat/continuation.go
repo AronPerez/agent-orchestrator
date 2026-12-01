@@ -13,7 +13,6 @@ import (
 )
 
 const continuationTextBudget = 8 * 1024
-const continuationPrompt = "Continue from where you stopped."
 const continuationContextMarker = "Interrupted task context (JSON):\n"
 
 // ErrContinuationUnavailable refuses a stale Continue intent without starting
@@ -52,7 +51,7 @@ func prepareContinuation(ctx context.Context, store Store, reader SnapshotReader
 	if err != nil {
 		return msg, fmt.Errorf("read interrupted conversation: %w", err)
 	}
-	reminder := continuationContext(rows, ContinuableTurnID(rows.Turns), "", "")
+	reminder := stoppedContinuationContext(rows)
 	if reminder == "" {
 		return msg, ErrContinuationUnavailable
 	}
@@ -83,10 +82,11 @@ func continuationRelevantTurn(turn domain.ConversationTurn) bool {
 		(turn.State != domain.TurnStateInterrupted || turn.StartedAt != nil || turn.ProviderTurnID != "")
 }
 
-// continuationContext consumes the active-lineage snapshot, never another
+// stoppedContinuationContext consumes the active-lineage snapshot, never another
 // session's history. It supplies a task reminder, not a replacement transcript or
 // an execution checkpoint. Reasoning and tool outputs are deliberately omitted.
-func continuationContext(rows ConversationRows, stoppedID, startID, request string) string {
+func stoppedContinuationContext(rows ConversationRows) string {
+	stoppedID := ContinuableTurnID(rows.Turns)
 	if stoppedID == "" {
 		return ""
 	}
@@ -120,10 +120,10 @@ func continuationContext(rows ConversationRows, stoppedID, startID, request stri
 	}
 	for _, message := range rows.Messages {
 		_, visible := turns[message.TurnID]
-		if !visible || message.Role != domain.MessageRoleUser {
+		if !visible || message.Sequence > cutoff {
 			continue
 		}
-		if message.TurnID == startID || (startID == "" && message.Sequence <= cutoff && !message.Continuation) {
+		if message.Role == domain.MessageRoleUser && !message.Continuation {
 			original = message
 		}
 	}
@@ -166,13 +166,12 @@ func continuationContext(rows ConversationRows, stoppedID, startID, request stri
 		}
 	}
 
-	requestTruncated := request == "" && len(original.Text) > continuationTextBudget
+	request := original.Text
+	requestTruncated := len(request) > continuationTextBudget
 	if requestTruncated {
-		request = truncateUTF8Head(original.Text, continuationTextBudget/2) +
+		request = truncateUTF8Head(request, continuationTextBudget/2) +
 			"\n[Middle of original request omitted]\n" +
-			continuationTail(original.Text, continuationTextBudget/2)
-	} else if request == "" {
-		request = original.Text
+			continuationTail(request, continuationTextBudget/2)
 	}
 	encodedContext, _ := json.Marshal(struct {
 		OriginalRequest   string `json:"originalRequest"`

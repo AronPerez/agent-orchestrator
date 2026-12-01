@@ -296,11 +296,7 @@ function reportArchiveCleanup(queryClient: QueryClient, session: WorkspaceSessio
 		const cleanup = archiveCleanup(current);
 		if (cleanup === undefined || cleanup === "pending") return false;
 		const errorKey = workspaceCleanupErrorKey(current);
-		// A standalone agent's folder is its only copy of the work and is
-		// always kept while it has files, so keeping it is no news; only a
-		// failed teardown is reported.
-		const keptStandaloneFolder = errorKey === "shell.workspaceCleanupDirty" && session.workspaceId === STANDALONE_WORKSPACE_ID;
-		if (errorKey && !keptStandaloneFolder) showWorkspaceCleanupNotice(session, errorKey, t);
+		if (errorKey) showWorkspaceCleanupNotice(session, errorKey, t);
 		return true;
 	};
 	if (settled()) return;

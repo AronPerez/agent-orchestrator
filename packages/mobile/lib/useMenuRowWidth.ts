@@ -42,21 +42,10 @@ export function MenuRowWidthScope({ widths, children }: { widths?: MenuRowWidths
  * layout effect's read did for rows a list mounts in a later render batch, so
  * those rows showed a few frames at their intrinsic width (titles running off
  * the screen) before snapping. Under a `MenuRowWidthScope` a new row starts at
- * the width the list's rows last measured.
- *
- * A list's very first rows have nothing measured to start from, and an unsized
- * first render does not recover: once the measured width arrives, the row is
- * the right size but its title line keeps the width it was first laid out at,
- * so a long title still runs off the screen and pushes the row's time past the
- * edge. So a caller that measures its slot (attaches `ref` and `onLayout`)
- * passes `estimate`, its best guess at the slot's width, and a row with no
- * width to inherit starts there. A first width wider than the slot was checked
- * to correct itself, title and all, once the slot measures; one narrower than
- * the slot has not been checked. Without `estimate` a row stays unsized until
- * it is measured, so a caller that never measures (Android's PR card) keeps
- * filling its slot instead of being held at a guess.
+ * the width the list's rows last measured. The layout effect and `onLayout`
+ * still measure each slot, cover a list's very first rows, and follow resizes.
  */
-export function useMenuRowWidth(estimate?: number): {
+export function useMenuRowWidth(): {
 	ref: RefObject<View | null>;
 	onLayout: (event: LayoutChangeEvent) => void;
 	width?: number;
@@ -64,11 +53,7 @@ export function useMenuRowWidth(estimate?: number): {
 } {
 	const shared = useContext(SharedRowWidth);
 	const ref = useRef<View>(null);
-	// Only a real width is kept: one inherited from the list or measured here.
-	// The guess is worked out again on every render, so a row that never
-	// measures follows its caller's estimate when the window changes.
-	const [measuredWidth, setWidth] = useState<number | undefined>(() => shared?.current);
-	const width = measuredWidth ?? (estimate != null && estimate > 0 ? estimate : undefined);
+	const [width, setWidth] = useState<number | undefined>(() => shared?.current);
 	const measured = useCallback((next: number) => {
 		// Only a real width seeds the rows after this one: a slot laid out at
 		// zero for a moment would otherwise start every later row at zero.
@@ -82,4 +67,3 @@ export function useMenuRowWidth(estimate?: number): {
 	const onLayout = useCallback((event: LayoutChangeEvent) => measured(event.nativeEvent.layout.width), [measured]);
 	return { ref, onLayout, width, style: width == null ? undefined : { width } };
 }
-

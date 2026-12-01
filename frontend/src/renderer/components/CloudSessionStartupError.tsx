@@ -1,6 +1,5 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Check, ChevronDown, ChevronRight, Copy, Loader2, RotateCcw } from "@/components/app-icons";
-import type { TFunction } from "i18next";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { MessageKey } from "../i18n";
@@ -9,7 +8,7 @@ import { useCloudScriptRuns } from "../hooks/useCloudScriptRuns";
 import { useCloudSessionStartRequestInFlight } from "../hooks/useCloudWorkspaceReady";
 import { cloudSessionsQueryKey } from "../hooks/useWorkspaceQuery";
 import { CloudCpError, type CloudCpClient } from "../lib/cloud-cp";
-import { isWorkspaceStartupError, requestCloudWorkspaceCheckout, retryCloudSessionStartup, type CloudStartupProblem } from "../lib/cloud-lifecycle";
+import { isWorkspaceStartupError, requestCloudWorkspaceCheckout, type CloudStartupProblem } from "../lib/cloud-lifecycle";
 import { latestScriptRun } from "../lib/cloud-script-runs";
 import { cn } from "../lib/utils";
 import { CoderWorkspaceLinkButton } from "./CoderWorkspaceLinkButton";
@@ -53,18 +52,6 @@ export async function requestWorkspaceRetry(
 		await new Promise((resolve) => window.setTimeout(resolve, WAKE_RETRY_INTERVAL_MS));
 		if (signal.aborted) throw new DOMException("The retry was cancelled.", "AbortError");
 	}
-}
-
-/**
- * What a startup retry that failed says, in the app's language: a session no
- * longer waiting on a failed startup (startup_retry_unavailable) in the app's
- * own words, and any other failure with its reason. The failure card and the
- * Files panel's Retry say the same.
- */
-export function startupRetryErrorText(t: TFunction, error: unknown): string {
-	return error instanceof CloudCpError && error.code === "startup_retry_unavailable"
-		? t("cloud.startupError.retryUnavailable")
-		: t("cloud.startupError.retryFailed", { message: error instanceof Error ? error.message : String(error) });
 }
 
 /** True once `waiting` has held for {@link RETRY_PICKUP_LIMIT_MS} since this retry. */
@@ -155,7 +142,7 @@ export function CloudSessionStartupError({
 			const abort = new AbortController();
 			retryAbort.current = abort;
 			if (workspaceProblem) await requestWorkspaceRetry(client, orgId, sessionId, abort.signal);
-			else await retryCloudSessionStartup(client, orgId, sessionId);
+			else await client.retrySessionStartup(orgId, sessionId);
 			return afterSequence;
 		},
 		onSuccess: async (afterSequence) => {
@@ -202,13 +189,14 @@ export function CloudSessionStartupError({
 	};
 	// The previous failure's output is stale while the workspace is prepared again.
 	const detail = rerunning ? undefined : failureDetail;
-	const retryError = retry.isError ? startupRetryErrorText(t, retry.error) : undefined;
+	const retryError = retry.isError
+		? retry.error instanceof CloudCpError && retry.error.code === "startup_retry_unavailable"
+			? t("cloud.startupError.retryUnavailable")
+			: t("cloud.startupError.retryFailed", { message: retry.error instanceof Error ? retry.error.message : String(retry.error) })
+		: undefined;
 	return (
 		<div
 			className={cn("absolute inset-0 z-chrome grid place-items-center bg-background p-4", setupRun && "overflow-y-auto")}
-			// Covers the session beneath it, Chat included: solid in a
-			// translucent window too (styles.css [data-startup-cover]).
-			data-startup-cover=""
 			data-testid="cloud-session-startup-error"
 		>
 			<div className={cn("flex max-w-full flex-col items-center gap-4", setupRun ? "w-[36rem]" : "w-96")}>

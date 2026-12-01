@@ -324,7 +324,6 @@ func NewRootCommand(deps Deps) *cobra.Command {
 	root.AddCommand(newMCPCommand(ctx))
 	root.AddCommand(newBrowserCommand(ctx))
 	root.AddCommand(newBrowserHostCommand())
-	root.AddCommand(newDeviceCommand(ctx))
 	root.AddCommand(newHooksCommand(ctx))
 	root.AddCommand(newAgentProcessCommand(ctx))
 	root.AddCommand(newChatHostCommand())
@@ -360,9 +359,6 @@ type commandContext struct {
 	// request is sent. Aggregate saved-host reads use it to fail closed when the
 	// active Cloud account changes between their individual API calls.
 	beforeRequest func(context.Context) error
-	// browserResultObserver, when set, receives each successful browser
-	// command's structured result; `ao browser batch` uses it to judge steps.
-	browserResultObserver func(action string, result map[string]any)
 }
 
 func shouldEmitCLIInvocation(cmd *cobra.Command) bool {
