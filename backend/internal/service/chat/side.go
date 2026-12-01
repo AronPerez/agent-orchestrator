@@ -801,7 +801,7 @@ func (m *sideManager) open(side domain.SideConversation, cfg StartConfig, driver
 		if forker, ok := driver.(ports.ChatIsolatedForker); ok {
 			anchor := side.NativeAnchorID
 			forkConfig := ports.ChatStartConfig{
-				SessionID: domain.SessionID(side.ProviderHostID), DataDir: cfg.DataDir,
+				SessionID: domain.SessionID(side.ProviderHostID), SkillSessionID: side.SessionID, DataDir: cfg.DataDir,
 				WorkspacePath: cfg.WorkspacePath, Env: cfg.Env, Model: side.Model, Effort: side.Effort,
 				Permissions: cfg.Permissions, ReadOnly: cfg.ReadOnly, SystemPrompt: sideIdentityPrompt(cfg.SystemPrompt),
 				ProviderScopeID: side.ID, ProviderIDsScoped: true, RecordFork: recordFork,
@@ -844,7 +844,7 @@ func (m *sideManager) open(side domain.SideConversation, cfg StartConfig, driver
 	}
 	if conv == nil && providerID != "" {
 		conv, err = driver.Resume(ctx, ports.ChatResumeConfig{
-			SessionID: domain.SessionID(side.ProviderHostID), ProviderConversationID: providerID,
+			SessionID: domain.SessionID(side.ProviderHostID), SkillSessionID: side.SessionID, ProviderConversationID: providerID,
 			DataDir: cfg.DataDir, WorkspacePath: cfg.WorkspacePath, Env: cfg.Env,
 			Model: side.Model, Effort: side.Effort, Permissions: cfg.Permissions,
 			ReadOnly: cfg.ReadOnly, SystemPrompt: sideIdentityPrompt(cfg.SystemPrompt),
@@ -853,7 +853,7 @@ func (m *sideManager) open(side domain.SideConversation, cfg StartConfig, driver
 		})
 	} else if conv == nil {
 		conv, err = driver.Start(ctx, ports.ChatStartConfig{
-			SessionID: domain.SessionID(side.ProviderHostID), DataDir: cfg.DataDir,
+			SessionID: domain.SessionID(side.ProviderHostID), SkillSessionID: side.SessionID, DataDir: cfg.DataDir,
 			WorkspacePath: cfg.WorkspacePath, Env: cfg.Env, Model: side.Model, Effort: side.Effort,
 			Permissions: cfg.Permissions, ReadOnly: cfg.ReadOnly,
 			SystemPrompt: sideIdentityPrompt(cfg.SystemPrompt), ProviderScopeID: side.ID, ProviderIDsScoped: true,
@@ -879,6 +879,13 @@ func (m *sideManager) open(side domain.SideConversation, cfg StartConfig, driver
 }
 
 func (m *sideManager) failOpen(side domain.SideConversation, err error) {
+	m.markOpenFailed(side, err)
+	m.announce(side.ID)
+}
+
+// markOpenFailed records a failed open or restore without announcing it. It
+// touches only the side store, so callers may hold m.mu.
+func (m *sideManager) markOpenFailed(side domain.SideConversation, err error) {
 	m.service.log.Warn("side chat opening failed", "side", side.ID, "error", err)
 	if side.ProviderForkID == "" && errors.Is(err, ports.ErrChatRecoveryInconclusive) && !errors.Is(err, ErrSidePolicyRecreate) {
 		err = fmt.Errorf("%w: %w", ErrSidePolicyRecreate, err)
@@ -889,7 +896,6 @@ func (m *sideManager) failOpen(side domain.SideConversation, err error) {
 			_ = m.store.SettleSideTurn(context.Background(), side.ID, turn.ID, side.Generation, "failed", "", err.Error(), m.service.now())
 		}
 	}
-	m.announce(side.ID)
 }
 
 func (m *sideManager) ensureRestore(side domain.SideConversation) error {
@@ -954,18 +960,25 @@ func (s *Service) RetrySideConnection(ctx context.Context, session domain.Sessio
 }
 
 func (m *sideManager) restore(ctx context.Context, side domain.SideConversation) {
+	connected := false
 	defer func() {
+		// Record the failure and free the restore slot in one m.mu section.
+		// The failure tells the user to retry, and ensureRestore skips a side
+		// whose slot is still held, so a Retry sent as soon as "failed" shows
+		// must find the slot free. Inside m.mu, a newer restore's "recovering"
+		// also cannot be overwritten by this one's late failure.
 		m.mu.Lock()
 		if cancel := m.restoring[side.ID]; cancel != nil {
 			cancel()
 		}
 		delete(m.restoring, side.ID)
+		failed := !connected && m.ctx.Err() == nil
+		if failed {
+			m.markOpenFailed(side, errors.New("side provider could not resume; retry the connection"))
+		}
 		m.mu.Unlock()
-	}()
-	connected := false
-	defer func() {
-		if !connected && m.ctx.Err() == nil {
-			m.failOpen(side, errors.New("side provider could not resume; retry the connection"))
+		if failed {
+			m.announce(side.ID)
 		}
 	}()
 	var source *Controller
@@ -990,7 +1003,7 @@ func (m *sideManager) restore(ctx context.Context, side domain.SideConversation)
 		return
 	}
 	conv, err := driver.Resume(ctx, ports.ChatResumeConfig{
-		SessionID: domain.SessionID(side.ProviderHostID), ProviderConversationID: side.ProviderForkID,
+		SessionID: domain.SessionID(side.ProviderHostID), SkillSessionID: side.SessionID, ProviderConversationID: side.ProviderForkID,
 		DataDir: cfg.DataDir, WorkspacePath: cfg.WorkspacePath, Env: cfg.Env,
 		Model: side.Model, Effort: side.Effort, Permissions: cfg.Permissions,
 		ReadOnly: cfg.ReadOnly, SystemPrompt: sideIdentityPrompt(cfg.SystemPrompt),
@@ -1452,7 +1465,10 @@ func (m *sideManager) runTurn(runtime *sideRuntime, side domain.SideConversation
 		}
 	}
 	m.announce(side.ID)
-	text := sideQuestionWithReferences(turn)
+	question := turn
+	question.Text = withSharedSkillInstructions(ctx, m.service.skillSharing, m.service.dataDir, side.SessionID, runtime.conv,
+		ports.ChatUserMessage{Text: turn.Text, Origin: domain.MessageOriginHuman}).Text
+	text := sideQuestionWithReferences(question)
 	// Keep attachment paths and resource contents out of the user's wording while
 	// retaining a text representation for providers without resource blocks.
 	for _, item := range turn.Content {
@@ -1816,11 +1832,20 @@ func (s *Service) SendSideQuestion(ctx context.Context, session domain.SessionID
 		content = append(content, domain.SideContent{
 			Type: item.Type, MIMEType: item.MIMEType, Data: item.Data, URI: item.URI, Name: item.Name, Text: item.Text})
 	}
+	texts := []string{text}
+	for _, item := range content {
+		texts = append(texts, item.URI, item.Name, item.Text)
+	}
+	settleAttachments, err := s.holdSideAttachments(ctx, session, texts)
+	if err != nil {
+		return domain.SideTurn{}, err
+	}
 	question := domain.SideTurn{
 		ID: s.newID(), SideID: sideID, ClientMessageID: msg.ClientMessageID, Text: text, Content: content,
 		References: references, CreatedAt: s.now()}
 	if starting {
 		turn, err := s.sides.store.ReserveSideStart(ctx, side, question, s.sides.launchID())
+		settleAttachments(err == nil)
 		if err != nil {
 			return domain.SideTurn{}, err
 		}
@@ -1838,6 +1863,7 @@ func (s *Service) SendSideQuestion(ctx context.Context, session domain.SessionID
 		return turn, nil
 	}
 	turn, created, err := s.sides.store.ReserveSideTurn(ctx, question, s.sides.launchID())
+	settleAttachments(err == nil)
 	if err != nil {
 		return domain.SideTurn{}, err
 	}
@@ -1846,6 +1872,69 @@ func (s *Service) SendSideQuestion(ctx context.Context, session domain.SessionID
 		s.sides.announce(sideID)
 	}
 	return turn, nil
+}
+
+// chatAttachmentLeaseHolder commits draft-staged files named by a message
+// accepted outside the conversation tables.
+type chatAttachmentLeaseHolder interface {
+	HoldChatAttachmentLeases(ctx context.Context, id domain.SessionID, texts []string) ([]string, error)
+	SettleChatAttachmentHolds(ctx context.Context, id domain.SessionID, names []string, accepted bool) error
+}
+
+// holdSideAttachments commits the draft-staged files a side question names.
+// Side transcripts are not stored in conversation tables, so the lease
+// triggers never see them. The files are held before the question is
+// recorded: a held file is never claimed for deletion, and a file already
+// claimed refuses the question, so a recorded question never names a deleted
+// file. The returned settle must be called with whether the question was
+// recorded: true commits the files for good, false drops only this hold, so a
+// file the draft still holds can be given up again while a file another
+// message accepted meanwhile stays committed. If settling fails, the files
+// stay held and are kept until their session is deleted.
+func (s *Service) holdSideAttachments(ctx context.Context, session domain.SessionID, texts []string) (func(accepted bool), error) {
+	leases, ok := s.store.(chatAttachmentLeaseHolder)
+	if !ok {
+		return func(bool) {}, nil
+	}
+	held, err := leases.HoldChatAttachmentLeases(ctx, session, texts)
+	if err != nil {
+		return nil, fmt.Errorf("commit side question attachments: %w", err)
+	}
+	return func(accepted bool) {
+		if len(held) == 0 {
+			return
+		}
+		settleCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		err := settleSideAttachmentHolds(settleCtx, leases, session, held, accepted)
+		if err != nil && s.log != nil {
+			s.log.Warn("side question attachment holds could not be settled", "sessionID", session, "accepted", accepted, "error", err)
+		}
+	}, nil
+}
+
+// sideAttachmentSettleBackoff spaces the retries of a failed settle. A hold
+// that is never settled keeps its files until the session is deleted, so a
+// transient write failure is retried rather than only logged.
+var sideAttachmentSettleBackoff = []time.Duration{100 * time.Millisecond, 500 * time.Millisecond, 2 * time.Second}
+
+// settleSideAttachmentHolds settles holds, retrying a failed write until ctx
+// ends. Each attempt is one transaction, so a failed attempt left nothing
+// half-settled.
+func settleSideAttachmentHolds(ctx context.Context, leases chatAttachmentLeaseHolder, session domain.SessionID, held []string, accepted bool) error {
+	err := leases.SettleChatAttachmentHolds(ctx, session, held, accepted)
+	for _, wait := range sideAttachmentSettleBackoff {
+		if err == nil {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return errors.Join(err, ctx.Err())
+		case <-time.After(wait):
+		}
+		err = leases.SettleChatAttachmentHolds(ctx, session, held, accepted)
+	}
+	return err
 }
 
 // EditQueuedSideQuestion replaces the text of a queued side question.
@@ -1859,7 +1948,13 @@ func (s *Service) EditQueuedSideQuestion(ctx context.Context, session domain.Ses
 	if strings.TrimSpace(text) == "" {
 		return ErrSideQuestionInvalid
 	}
-	if err := s.sides.store.EditQueuedSideTurn(ctx, sideID, turnID, text); err != nil {
+	settleAttachments, err := s.holdSideAttachments(ctx, session, []string{text})
+	if err != nil {
+		return err
+	}
+	err = s.sides.store.EditQueuedSideTurn(ctx, sideID, turnID, text)
+	settleAttachments(err == nil)
+	if err != nil {
 		return err
 	}
 	s.sides.announce(sideID)

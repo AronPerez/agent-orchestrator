@@ -61,6 +61,8 @@ export function preloadXtermTerminal(): void {
 	void loadXtermTerminal().catch(() => undefined);
 }
 import { RestoreUnavailableDialog } from "./RestoreUnavailableDialog";
+import { MovedHereNote } from "./MovedHereNote";
+import { MovedToCloudNote } from "./MovedToCloudNote";
 import { rememberPaneTerminalGrid } from "../lib/terminal-grid-hint";
 import { Button } from "./ui/button";
 import { EndedShellTerminal } from "./EndedShellTerminal";
@@ -1322,7 +1324,11 @@ function AttachedTerminal({
 		session !== undefined &&
 		!isSessionActive &&
 		!sharedCloudSession &&
-		!contentExpired;
+		!contentExpired &&
+		// A session that moved to Orchestrator Cloud, or a Cloud one that moved to
+		// another computer, continues there; it is not restored here.
+		!session.movedTo &&
+		!session.cloud?.movedAway;
 
 	const handleReady = useCallback((handle: AttachableTerminal) => {
 		setTerminal(handle);
@@ -1635,7 +1641,10 @@ function TerminalEndedStrip({ runtimeUnavailable, canRestore, contentExpired, er
 	const terminated = variant === "session" && session && !sessionIsActive(session);
 	const agentExited = variant === "session" && sessionAgentExited(session);
 	const startupFailed = variant === "session" && session?.provisionState === "failed";
-	const heading = reviewDelivered
+	const movedToCloud = variant === "session" && Boolean(session?.movedTo);
+	const heading = movedToCloud
+		? t("move.movedToCloud")
+		: reviewDelivered
 		? t("terminal.reviewCompleted")
 		: startupFailed
 			? t("terminal.startupFailed")
@@ -1672,9 +1681,15 @@ function TerminalEndedStrip({ runtimeUnavailable, canRestore, contentExpired, er
 					>
 						{heading}
 					</div>
-					<div className="mt-0.5 text-xs text-muted-foreground">
-						{startupFailed && session?.provisionError ? session.provisionError : runtimeUnavailable ? t("terminal.runtimeUnavailable") : agentExited ? t("terminal.agentExitedHelp") : message}
-					</div>
+					{movedToCloud && session ? (
+						<MovedToCloudNote session={session} className="mt-0.5" />
+					) : variant === "session" && session?.cloud?.movedAway ? (
+						<MovedHereNote session={session} className="mt-0.5" />
+					) : (
+						<div className="mt-0.5 text-xs text-muted-foreground">
+							{startupFailed && session?.provisionError ? session.provisionError : runtimeUnavailable ? t("terminal.runtimeUnavailable") : agentExited ? t("terminal.agentExitedHelp") : message}
+						</div>
+					)}
 				</div>
 				{error && <div className="max-w-content-max truncate text-xs text-destructive">{error}</div>}
 				{variant === "session" && session ? <ResumeAgentControl session={session} hostId={session.hostId} /> : null}

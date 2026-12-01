@@ -350,7 +350,10 @@ func (m *Manager) preflightTUISwitchTarget(ctx context.Context, rec domain.Sessi
 	if _, ok := target.(ports.AgentLaunchAuthValidator); ok {
 		rec.Harness = harness
 		config := effectiveAgentConfig(harness, rec.Kind, project.Config)
-		env := m.runtimeEnvForHarness(rec.ID, rec.ProjectID, rec.IssueID, project.Config.Env, harness)
+		env, err := m.runtimeEnvForHarness(rec.ID, rec.ProjectID, rec.IssueID, project.Config.Env, harness)
+		if err != nil {
+			return &domain.ProviderSwitchError{Kind: domain.ProviderSwitchRefusalUnavailable, Detail: fmt.Sprintf("%s credentials could not be prepared", harness), Cause: err}
+		}
 		pinRuntimePermissionEnv(env, config.Permissions)
 		m.augmentAgentRuntimeEnv(target, env)
 		if err := m.preflightLaunchAuth(ctx, target, rec, env); err != nil {
