@@ -1648,6 +1648,7 @@
 	"decisions.sentToFallback": "代わりに {{session}} に送信済み",
 	"decisions.notDelivered": "まだ届いていません",
 	"decisions.noSession": "実行できるセッションがありません",
+	"decisions.closedBySessionEnd": "セッションが終了しました。結果は記録されていません。",
 	"decisions.somethingElse": "その他",
 	"decisions.changedAfterClose": "完了後に変更されました",
 	"decisions.panelLabel": "意思決定",

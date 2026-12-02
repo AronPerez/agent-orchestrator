@@ -1648,6 +1648,7 @@
 	"decisions.sentToFallback": "Stattdessen an {{session}} gesendet",
 	"decisions.notDelivered": "Noch nicht zugestellt",
 	"decisions.noSession": "Keine Sitzung, die das umsetzt",
+	"decisions.closedBySessionEnd": "Sitzung beendet. Es wurde kein Ergebnis festgehalten.",
 	"decisions.somethingElse": "Etwas anderes",
 	"decisions.changedAfterClose": "Nach dem Abschluss geändert",
 	"decisions.panelLabel": "Entscheidung",

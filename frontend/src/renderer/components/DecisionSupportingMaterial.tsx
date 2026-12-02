@@ -62,7 +62,11 @@ function DecisionRow({ call }: { call: DecisionCall }) {
 					{call.chosenLabel ? t("decisions.material.youChose", { choice: call.chosenLabel }) : decisionStateLabel(call.state, t)}
 				</span>
 				{call.note ? <span className="line-clamp-2 text-caption text-muted-foreground">{t("decisions.material.yourNote", { note: call.note })}</span> : null}
-				{call.outcome ? <span className="line-clamp-3 text-caption text-muted-foreground">{t("decisions.material.outcome", { text: call.outcome })}</span> : null}
+				{call.outcome ? (
+					<span className="line-clamp-3 text-caption text-muted-foreground">
+						{call.outcomeReason === "session_ended" ? t("decisions.closedBySessionEnd") : t("decisions.material.outcome", { text: call.outcome })}
+					</span>
+				) : null}
 			</span>
 		</Pressable>
 	);

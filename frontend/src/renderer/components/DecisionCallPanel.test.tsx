@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, renderHook, screen, within } from "@testing-library/react";
+import { act, cleanup, render, renderHook, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { DecisionCall, DecisionHistoryEntry } from "../lib/decision-inbox";
@@ -183,6 +183,23 @@ describe("DecisionCallPanel", () => {
 		const retire = screen.getByRole("button", { name: "Mark no longer applies" });
 		expect(options.compareDocumentPosition(outcome) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 		expect(outcome.compareDocumentPosition(retire) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+	});
+
+	it("says a call closed because its session ended was not carried out, in muted text rather than as an outcome", async () => {
+		const closedText = "Session ended. No outcome was recorded.";
+		serve({ ...call, state: "done", stateLabel: "Done", outcome: closedText, outcomeReason: "session_ended", changedAfterClose: false }, [
+			...history.slice(0, 2),
+			entry({ id: "e5", kind: "delivered", authorKind: "system", status: "sent", sessionName: "worker 5512", writtenAt: at(5) }),
+			entry({ id: "e8", kind: "outcome", authorKind: "system", text: closedText, reason: "session_ended", writtenAt: at(8) }),
+		]);
+		renderPanel();
+		const outcome = await screen.findByRole("region", { name: "Outcome" });
+		const line = within(outcome).getByText(closedText);
+		expect(line).toHaveClass("text-muted-foreground");
+		expect(line).not.toHaveClass("font-medium");
+		const historyList = screen.getByRole("list", { name: "History" });
+		expect(within(historyList).getByText(closedText)).toBeInTheDocument();
+		expect(within(historyList).queryByText(`Outcome: ${closedText}`)).not.toBeInTheDocument();
 	});
 
 	it("opens only web links, through the system browser", async () => {
@@ -418,6 +435,23 @@ describe("DecisionCallPanel", () => {
 			await userEvent.click(open);
 			expect(screen.getByLabelText("What happened")).toBeInTheDocument();
 			expect(screen.queryByRole("button", { name: "Record the outcome yourself" })).not.toBeInTheDocument();
+		});
+
+		it("keeps an open outcome form and its text when the session ends and the call closes meanwhile", async () => {
+			serve(inProgress);
+			const { client } = renderPanel();
+			await userEvent.click(await screen.findByRole("button", { name: "Record the outcome yourself" }));
+			await userEvent.type(screen.getByLabelText("What happened"), "Rotated the keys by hand");
+
+			serve({ ...inProgress, state: "done", stateLabel: "Done", outcome: "Session ended. No outcome was recorded.", outcomeReason: "session_ended" });
+			await act(() => client.invalidateQueries());
+			await screen.findByText("Session ended. No outcome was recorded.");
+			expect(screen.getByLabelText("What happened")).toHaveValue("Rotated the keys by hand");
+			// Without an open form, a call closed this way offers none.
+			cleanup();
+			renderPanel();
+			await screen.findByText("Session ended. No outcome was recorded.");
+			expect(screen.queryByLabelText("What happened")).not.toBeInTheDocument();
 		});
 
 		describe("moving on after an answer", () => {

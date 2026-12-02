@@ -1614,6 +1614,7 @@
 	"decisions.sentToFallback": "Bunun yerine {{session}} oturumuna gönderildi",
 	"decisions.notDelivered": "Henüz iletilmedi",
 	"decisions.noSession": "Bunu yürütecek oturum yok",
+	"decisions.closedBySessionEnd": "Oturum sona erdi. Sonuç kaydedilmedi.",
 	"decisions.somethingElse": "Başka bir şey",
 	"decisions.changedAfterClose": "Kapandıktan sonra değişti",
 	"decisions.panelLabel": "Karar",

@@ -137,6 +137,23 @@ func reprojectDecisionCall(ctx context.Context, q *gen.Queries, callID string) (
 	return call, true, nil
 }
 
+// ReprojectDecisionCall recomputes one call's read model from all its entries,
+// for a read model written by a version that did not understand all of them.
+// It reports false, and writes nothing, when the entries hold no call.
+func (s *Store) ReprojectDecisionCall(ctx context.Context, callID string) (domain.DecisionCall, bool, error) {
+	var call domain.DecisionCall
+	var ok bool
+	err := s.inTx(ctx, "reproject decision call", func(q *gen.Queries) error {
+		var err error
+		call, ok, err = reprojectDecisionCall(ctx, q, callID)
+		return err
+	})
+	if err != nil {
+		return domain.DecisionCall{}, false, fmt.Errorf("reproject decision call %s: %w", callID, err)
+	}
+	return call, ok, nil
+}
+
 // GetDecisionCall returns a call's materialized read model when it exists.
 func (s *Store) GetDecisionCall(ctx context.Context, callID string) (domain.DecisionCall, bool, error) {
 	row, err := s.qr.GetDecisionCall(ctx, callID)

@@ -28,6 +28,7 @@ type Store interface {
 	SetSessionPlanFirstState(context.Context, domain.SessionID, domain.PlanFirstState) (bool, error)
 	GetDecisionCall(context.Context, string) (domain.DecisionCall, bool, error)
 	ListDecisionEntries(context.Context, string) ([]domain.DecisionEntry, error)
+	ReprojectDecisionCall(context.Context, string) (domain.DecisionCall, bool, error)
 	ListDecisionCallsForSession(context.Context, string, domain.SessionID, int) ([]domain.DecisionCall, error)
 	ListDecisionCallsByState(context.Context, domain.DecisionCallState, int) ([]domain.DecisionCall, error)
 	ListDecisionCallsForBoard(context.Context, time.Time) ([]domain.DecisionCall, error)
@@ -642,7 +643,9 @@ func (s *Service) RecordOutcome(ctx context.Context, actor Actor, callID string,
 	if actor.Session != "" && !s.mayClose(call, input.ForEntry, actor.Session) {
 		return domain.DecisionCall{}, s.refuseSession(call)
 	}
-	if call.State != domain.DecisionStateInProgress {
+	// A call the system closed because its session ended still takes the real
+	// outcome, from that session restored or from the person.
+	if call.State != domain.DecisionStateInProgress && !call.ClosedBySessionEnd() {
 		return domain.DecisionCall{}, wrongState(call, `An outcome can be recorded once a call is "In progress". This one is "%s".`)
 	}
 	if input.ForEntry != "" && input.ForEntry != call.StandingEntryID {
@@ -899,15 +902,7 @@ func newestPlanFirstCall(ctx context.Context, store planFirstCallStore, origin s
 }
 
 func (s *Service) append(ctx context.Context, actor Actor, callID string, kind domain.DecisionEntryKind, payload any) (domain.DecisionCall, error) {
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return domain.DecisionCall{}, err
-	}
-	now := s.now().UTC()
-	entry := domain.DecisionEntry{
-		ID: s.newID("dent_"), Origin: s.hostID, CallID: callID,
-		Kind: kind, Payload: raw, WrittenAt: now,
-	}
+	entry := domain.DecisionEntry{CallID: callID, Kind: kind}
 	if actor.Session != "" {
 		entry.AuthorKind = domain.DecisionAuthorSession
 		entry.AuthorSession = actor.Session
@@ -915,6 +910,17 @@ func (s *Service) append(ctx context.Context, actor Actor, callID string, kind d
 		entry.AuthorKind = domain.DecisionAuthorPerson
 		entry.AuthorSurface = actor.Surface
 	}
+	return s.write(ctx, entry, payload)
+}
+
+// write stamps an entry whose call, kind and author are set, and appends it.
+func (s *Service) write(ctx context.Context, entry domain.DecisionEntry, payload any) (domain.DecisionCall, error) {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return domain.DecisionCall{}, err
+	}
+	now := s.now().UTC()
+	entry.ID, entry.Origin, entry.Payload, entry.WrittenAt = s.newID("dent_"), s.hostID, raw, now
 	stored, call, err := s.store.AppendDecisionEntry(ctx, entry, now)
 	if err != nil {
 		return domain.DecisionCall{}, err

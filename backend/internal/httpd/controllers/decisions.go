@@ -441,7 +441,7 @@ func decisionCallResponse(call domain.DecisionCall) DecisionCallResponse {
 		OwnerSessionID: string(call.Raised.OwnerSessionID), OwnerSessionName: call.Raised.OwnerSessionName,
 		RaisedAt: call.RaisedAt, Choice: call.Choice, Option: call.Option, ChosenLabel: call.ChosenLabel(), Note: call.Note,
 		AnswerSurface: string(call.AnswerSurface), StandingEntryID: call.StandingEntryID, AnswerKeyDigest: call.AnswerKeyDigest,
-		Outcome: call.Outcome, OutcomeLink: call.OutcomeLink,
+		Outcome: call.Outcome, OutcomeLink: call.OutcomeLink, OutcomeReason: call.OutcomeReason,
 		Retired: call.Retired, Delivery: string(call.Delivery), DeliveredTo: string(call.DeliveredTo),
 		DeliveredToName: call.DeliveredToName, DeliveredFallback: call.DeliveredFallback,
 		ChangedAfterClose: call.ChangedAfterClose,
@@ -522,6 +522,9 @@ func decisionEntryResponse(entry domain.DecisionEntry) DecisionEntryResponse {
 		if json.Unmarshal(entry.Payload, &payload) == nil {
 			response.ForEntry = payload.ForEntry
 			response.Text, response.Link = payload.Text, payload.Link
+			if payload.Reason == domain.DecisionOutcomeSessionEnded {
+				response.Reason = payload.Reason
+			}
 		}
 	case domain.DecisionKindRetired:
 		var payload domain.DecisionRetiredPayload

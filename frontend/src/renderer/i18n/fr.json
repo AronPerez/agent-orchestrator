@@ -1670,6 +1670,7 @@
 	"decisions.sentToFallback": "Envoyée à {{session}} à la place",
 	"decisions.notDelivered": "Pas encore transmise",
 	"decisions.noSession": "Aucune session pour l’exécuter",
+	"decisions.closedBySessionEnd": "Session terminée. Aucun résultat n’a été enregistré.",
 	"decisions.somethingElse": "Autre chose",
 	"decisions.changedAfterClose": "Modifiée après la clôture",
 	"decisions.panelLabel": "Décision",

@@ -674,3 +674,42 @@ func TestDecisionsAPI_HistoryShowsEachAnswersKeyDigest(t *testing.T) {
 		t.Fatalf("raw key leaked in the response: %s", body)
 	}
 }
+
+func TestDecisionsAPI_SessionEndedCloseCarriesItsReason(t *testing.T) {
+	call := sampleDecisionCall()
+	call.State = domain.DecisionStateDone
+	call.Outcome, call.OutcomeReason = domain.DecisionSessionEndedOutcome, domain.DecisionOutcomeSessionEnded
+	if got := raisedResponse(t, call); got.OutcomeReason != "session_ended" || got.Outcome != domain.DecisionSessionEndedOutcome {
+		t.Fatalf("call response = %+v", got)
+	}
+
+	at := time.Date(2026, 12, 1, 3, 0, 0, 0, time.UTC)
+	outcome := func(id, payload string, author domain.DecisionAuthorKind) domain.DecisionEntry {
+		return domain.DecisionEntry{ID: id, Origin: "h_a", CallID: "dec_1", Kind: domain.DecisionKindOutcome,
+			Payload: json.RawMessage(payload), WrittenAt: at, AuthorKind: author}
+	}
+	svc := &historyDecisionService{fakeDecisionService: &fakeDecisionService{}, entries: []domain.DecisionEntry{
+		outcome("dent_closed", `{"forEntry":"dent_a","text":"Session ended. No outcome was recorded.","reason":"session_ended"}`, domain.DecisionAuthorSystem),
+		outcome("dent_future", `{"forEntry":"dent_a","text":"Closed by policy.","reason":"policy_closed"}`, domain.DecisionAuthorSystem),
+		outcome("dent_real", `{"forEntry":"dent_a","text":"Shipped in PR 9"}`, domain.DecisionAuthorSession),
+	}}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	srv := httptest.NewServer(httpd.NewRouterWithControl(config.Config{}, log, nil, httpd.APIDeps{Decisions: svc}, httpd.ControlDeps{}))
+	defer srv.Close()
+	body, status := decisionRequest(t, srv, http.MethodGet, "/api/v1/decisions/dec_1", "", "")
+	if status != http.StatusOK {
+		t.Fatalf("status=%d body=%s", status, body)
+	}
+	var detail controllers.DecisionDetailResponse
+	if err := json.Unmarshal(body, &detail); err != nil {
+		t.Fatal(err)
+	}
+	reasons := map[string]string{}
+	for _, entry := range detail.History {
+		reasons[entry.ID] = entry.Reason
+	}
+	// Only the reason this version knows is passed on; another reads as a plain outcome.
+	if reasons["dent_closed"] != "session_ended" || reasons["dent_future"] != "" || reasons["dent_real"] != "" {
+		t.Fatalf("history reasons = %v", reasons)
+	}
+}

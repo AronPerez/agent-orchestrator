@@ -791,3 +791,29 @@ func TestDecisionCarriedOutReportsAReopenedDecision(t *testing.T) {
 		t.Fatalf("out = %q", out)
 	}
 }
+
+func TestDecisionListStillOwesTheOutcomeOfACallClosedBecauseItsSessionEnded(t *testing.T) {
+	t.Setenv("AO_SESSION_ID", "w-1")
+	call := func(id, outcome, reason string) string {
+		return `{"id":"` + id + `","link":"ao://decisions/` + id + `","state":"done","stateLabel":"Done","title":"Ship it?","context":"c","options":[],"links":[],"hostId":"h_a","ownerSessionId":"w-1","ownerSessionName":"w-1","raisedAt":"2026-12-01T15:00:00Z","standingEntryId":"dent_` + id + `","outcome":"` + outcome + `","outcomeReason":"` + reason + `","retired":false}`
+	}
+	deps := decisionCLIServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.URL.Path, "/api/v1/decisions") {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"calls":[`+call("dec_closed", "Session ended. No outcome was recorded.", "session_ended")+`,`+call("dec_real", "Shipped in PR 9", "")+`]}`)
+	}))
+
+	out, _, err := executeCLI(t, deps, "decision", "ls")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, `Outcome owed: ao decision outcome dec_closed --for-answer dent_dec_closed --text "<what happened>"`) {
+		t.Errorf("closed call does not ask for the real outcome:\n%s", out)
+	}
+	if strings.Contains(out, "dec_real --for-answer") {
+		t.Errorf("a call with a real outcome still asks for one:\n%s", out)
+	}
+}
