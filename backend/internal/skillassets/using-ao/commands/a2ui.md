@@ -36,7 +36,7 @@ Orchestrator renames other ids and tells you, but write them right.
 ## Components
 
 Every component has `id` and `component`, and may have `weight` (flex weight in
-a Row or Column) and `accessibility` (`label`, `description`).
+a Row or Column) and `@accessibility` (`label`, `description`) for screen readers.
 
 | Component | Properties |
 |---|---|

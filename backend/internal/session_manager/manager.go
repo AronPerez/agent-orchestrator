@@ -8398,11 +8398,6 @@ func (m *Manager) buildSystemPrompt(ctx context.Context, kind domain.SessionKind
 	if chat && m.computerUseEnabled(ctx) {
 		cfg.AdditionalSections = append(cfg.AdditionalSections, computerUsePrompt(skillassets.Dir(m.dataDir)))
 	}
-	if chat {
-		if pointer := m.a2uiPromptFor(ctx, sessionID, skillassets.Dir(m.dataDir)); pointer != "" {
-			cfg.AdditionalSections = append(cfg.AdditionalSections, pointer)
-		}
-	}
 	if privacy := macPrivacyPromptFor(chat, desktopOwnedDaemon()); privacy != "" {
 		cfg.AdditionalSections = append(cfg.AdditionalSections, privacy)
 	}

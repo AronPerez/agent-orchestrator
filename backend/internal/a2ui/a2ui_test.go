@@ -146,6 +146,39 @@ func TestRenameAvoidsCollisions(t *testing.T) {
 	}
 }
 
+// v1.0 resolves components through the surface's catalog, with no fallback,
+// so a surface published without catalogId is stored with the chat catalog.
+func TestStoredSurfaceNamesItsCatalog(t *testing.T) {
+	got, err := Validate([]byte(`[{"version":"1.0","createSurface":{"surfaceId":"s1"}},` +
+		`{"version":"1.0","updateComponents":{"surfaceId":"s1","components":[{"id":"root","component":"Text","text":"x","catalogId":"` + CatalogID + `"}]}}]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(got.Messages[0]), `"catalogId":"`+CatalogID+`"`) {
+		t.Fatalf("createSurface without its catalog: %s", got.Messages[0])
+	}
+	if strings.Contains(string(got.Messages[1]), "catalogId") {
+		t.Fatalf("component keeps its own catalog id: %s", got.Messages[1])
+	}
+}
+
+// v1.0 spells the field @accessibility; the bare name is accepted and stored
+// under the protocol name.
+func TestAccessibilityUsesTheProtocolName(t *testing.T) {
+	for _, key := range []string{"@accessibility", "accessibility"} {
+		got, err := Validate(surface(t, `[{"id":"root","component":"Status","state":"idle","label":"x","`+key+`":{"label":"Session state"}}]`))
+		if err != nil {
+			t.Fatalf("%s: %v", key, err)
+		}
+		out := string(got.Messages[1])
+		if !strings.Contains(out, `"@accessibility":{"label":"Session state"}`) || strings.Contains(out, `"accessibility"`) {
+			t.Fatalf("%s stored as %s", key, out)
+		}
+	}
+	_, err := Validate(surface(t, `[{"id":"root","component":"Text","text":"x","accessibility":{"label":"a"},"@accessibility":{"label":"b"}}]`))
+	wantProblem(t, err, "@accessibility")
+}
+
 func TestPassedStatus(t *testing.T) {
 	got, err := Validate(surface(t, `[
 		{"id":"root","component":"Row","children":["a"]},

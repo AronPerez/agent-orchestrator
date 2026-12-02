@@ -556,7 +556,7 @@ func (m *Manager) aoMCPServers(ctx context.Context, harness domain.AgentHarness,
 		serverEnv[envComputerUse] = "1"
 	}
 	if m.a2uiChatFor(ctx, harness) {
-		serverEnv[envA2UIChat] = "1"
+		serverEnv[envA2UIChat] = a2uiGuide(m.dataDir)
 	}
 	command, args := mcpServerCommand(executable)
 	return []ports.ChatMCPServerConfig{{
