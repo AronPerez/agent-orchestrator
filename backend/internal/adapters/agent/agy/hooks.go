@@ -66,7 +66,7 @@ func (p *Plugin) GetAgentHooks(ctx context.Context, cfg ports.WorkspaceHookConfi
 	if err := hookutil.EnsureWorkspaceGitignore(filepath.Dir(hooksPath), agyHooksFileName); err != nil {
 		return fmt.Errorf("agy.GetAgentHooks: gitignore: %w", err)
 	}
-	if err := installStandingRule(cfg.WorkspacePath, cfg.SystemPrompt, cfg.SystemPromptFile); err != nil {
+	if err := installStandingRule(cfg.WorkspacePath, cfg.SystemPrompt, cfg.SystemPromptFile, sandboxRuleNote(ensureSandboxLauncher(cfg.DataDir))); err != nil {
 		return fmt.Errorf("agy.GetAgentHooks: standing rule: %w", err)
 	}
 	return nil

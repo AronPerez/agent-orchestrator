@@ -13,6 +13,7 @@ import (
 )
 
 func TestTerminalCommandsAddTheBridgedSkillFolder(t *testing.T) {
+	withoutSandboxLauncher(t)
 	data, source := t.TempDir(), t.TempDir()
 	skill := filepath.Join(source, "mine", "SKILL.md")
 	if err := os.MkdirAll(filepath.Dir(skill), 0o755); err != nil {
