@@ -309,6 +309,9 @@ func (v *validator) createSurface(where string, body map[string]any) {
 			v.fail("%s: unknown property %q", where, key)
 		}
 	}
+	// A component resolves through its surface's catalog; v1.0 has no fallback
+	// when the agent leaves the catalog out, so the stored surface names it.
+	body["catalogId"] = CatalogID
 	id, _ := body["surfaceId"].(string)
 	if !surfaceID.MatchString(id) {
 		v.fail("%s: surfaceId must be 1-128 letters, digits, '_', '.', ':' or '-'", where)
@@ -528,13 +531,13 @@ func (v *validator) component(id string, c component) {
 			if _, ok := value.(json.Number); !ok {
 				v.fail("%s: must be a number", at)
 			}
-		case "accessibility":
+		case "@accessibility", "accessibility":
 			v.accessibility(at, value)
-		case "catalogId":
+		case "@catalogId", "catalogId":
 			if value != CatalogID {
 				v.fail("%s: must be %q or left out", at, CatalogID)
 			}
-		case "metadata":
+		case "@metadata", "metadata":
 			v.fail("%s: %q is not available", where, key)
 		default:
 			check, ok := props[key]
@@ -550,6 +553,7 @@ func (v *validator) component(id string, c component) {
 			v.fail("%s: %q is required", where, key)
 		}
 	}
+	v.normaliseEnvelope(where, c)
 	switch name {
 	case "Table":
 		v.table(where, c)
@@ -559,6 +563,22 @@ func (v *validator) component(id string, c component) {
 			v.entityRef(where+" ref", kind, ref)
 		}
 	}
+}
+
+// normaliseEnvelope writes a component's protocol fields under their v1.0
+// names. The SDKs still read the bare names during the transition, but v1.0
+// spells them @accessibility and @catalogId. A component's catalog is always
+// the surface's, so its own catalog id is dropped.
+func (v *validator) normaliseEnvelope(where string, c component) {
+	if bare, ok := c["accessibility"]; ok {
+		if _, both := c["@accessibility"]; both {
+			v.fail("%s: give accessibility once, as @accessibility", where)
+		}
+		c["@accessibility"] = bare
+		delete(c, "accessibility")
+	}
+	delete(c, "catalogId")
+	delete(c, "@catalogId")
 }
 
 func (v *validator) enum(allowed []string) func(string, any) {
@@ -609,6 +629,15 @@ func (v *validator) dynamicString(where string, value any) {
 	}
 }
 
+func isBinding(value any) bool {
+	obj, ok := value.(map[string]any)
+	if !ok || len(obj) != 1 {
+		return false
+	}
+	path, ok := obj["@path"].(string)
+	return ok && strings.HasPrefix(path, "/")
+}
+
 func (v *validator) children(where string, value any) {
 	list, ok := value.([]any)
 	if !ok {
@@ -635,8 +664,9 @@ func (v *validator) accessibility(where string, value any) {
 		case "live":
 			v.enum(liveModes)(where+"."+key, item)
 		case "hidden":
-			if _, isBool := item.(bool); !isBool {
-				v.dynamicString(where+"."+key, item)
+			// A dynamic boolean: true, false or a data binding, never a string.
+			if _, isBool := item.(bool); !isBool && !isBinding(item) {
+				v.fail(`%s.hidden: must be true, false or {"@path": "/a/b"}`, where)
 			}
 		default:
 			v.fail("%s: unknown property %q", where, key)

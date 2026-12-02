@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -17,11 +18,41 @@ import (
 
 // The a2ui_render tool is offered only while the A2UI chat surfaces beta was
 // on as a Claude Code or Codex chat started; the session manager then sets
-// config.EnvA2UIChat on this server. The daemon checks the beta again on every
-// publish, so turning it off stops new surfaces at once.
+// config.EnvA2UIChat on this server to the guide's path. The daemon checks the
+// beta again on every publish, so turning it off stops new surfaces at once.
 
-// a2uiOffered reports whether this server offers a2ui_render.
-func a2uiOffered() bool { return os.Getenv(config.EnvA2UIChat) == "1" }
+// a2uiGuide returns the A2UI guide's path when this server offers a2ui_render.
+// A side chat's server is a clone of its main chat's, with its own synthetic
+// session id that the publish route cannot attach a surface to, so side chats
+// do not get the tool.
+func a2uiGuide() (string, bool) {
+	guide := strings.TrimSpace(os.Getenv(config.EnvA2UIChat))
+	if guide == "" || os.Getenv("AO_SIDE_CONVERSATION_ID") != "" {
+		return "", false
+	}
+	if guide == legacyA2UIMarker {
+		guide = installedA2UIGuide()
+	}
+	return guide, true
+}
+
+// legacyA2UIMarker is what chats started before the guide path moved here
+// carry; their saved server configuration keeps it across daemon upgrades.
+const legacyA2UIMarker = "1"
+
+// installedA2UIGuide is the guide in this daemon's data directory.
+func installedA2UIGuide() string {
+	cfg, err := config.Load()
+	if err != nil || cfg.DataDir == "" {
+		return "the A2UI guide, skills/using-ao/commands/a2ui.md in Orchestrator's data directory"
+	}
+	return filepath.ToSlash(filepath.Join(cfg.DataDir, "skills", "using-ao", "commands", "a2ui.md"))
+}
+
+func a2uiOffered() bool {
+	_, ok := a2uiGuide()
+	return ok
+}
 
 // a2uiRequest mirrors the daemon's PublishA2UIRequest.
 type a2uiRequest struct {
@@ -85,30 +116,33 @@ func a2uiShownText(resp a2uiResponse) string {
 	return b.String()
 }
 
-var a2uiTool = map[string]any{
-	"name":  "a2ui_render",
-	"title": "Render A2UI surface",
-	"description": "Beta. Shows a small native, read-only surface in this chat thread, directly above your final reply: " +
-		"a table of peer items (PRs, sessions, checks, artifacts), a status list, or typed links to Orchestrator objects. " +
-		"It is drawn with Orchestrator's own components, so it matches the app in both themes. " +
-		"Send A2UI v1.0 messages for one surface in Orchestrator's chat catalog: Text, Column, Row, Table, Status and EntityLink. " +
-		"Read the A2UI guide named in your instructions before your first call. " +
-		"There are no buttons, inputs, functions, URLs or HTML: a surface cannot act, so ask questions in your reply text. " +
-		"For charts and mockups use html_render. If the call is refused, fix every listed problem and call again once.",
-	"inputSchema": map[string]any{
-		"type": "object",
-		"properties": map[string]any{
-			"title": map[string]any{
-				"type": "string", "minLength": 1, "maxLength": 200, "description": "Short name for the surface, a few words.",
+// a2uiTool is the tool definition, naming the guide to read before the first call.
+func a2uiTool(guide string) map[string]any {
+	return map[string]any{
+		"name":  "a2ui_render",
+		"title": "Render A2UI surface",
+		"description": "Beta. Shows a small native, read-only surface in this chat thread, directly above your final reply: " +
+			"a table of peer items (PRs, sessions, checks, artifacts), a status list, or typed links to Orchestrator objects. " +
+			"It is drawn with Orchestrator's own components, so it matches the app in both themes. " +
+			"Send A2UI v1.0 messages for one surface in Orchestrator's chat catalog: Text, Column, Row, Table, Status and EntityLink. " +
+			"Before your first call in this session, read " + guide + ": it lists the catalog and its rules. " +
+			"There are no buttons, inputs, functions, URLs or HTML: a surface cannot act, so ask questions in your reply text. " +
+			"For charts and mockups use html_render. If the call is refused, fix every listed problem and call again once.",
+		"inputSchema": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"title": map[string]any{
+					"type": "string", "minLength": 1, "maxLength": 200, "description": "Short name for the surface, a few words.",
+				},
+				"messages": map[string]any{
+					"type": "array", "minItems": 1, "items": map[string]any{"type": "object"},
+					"description": `A2UI v1.0 messages: {"version":"1.0","createSurface":{"surfaceId":...}}, then {"version":"1.0","updateComponents":{"surfaceId":...,"components":[...]}} with a component whose id is "root".`,
+				},
 			},
-			"messages": map[string]any{
-				"type": "array", "minItems": 1, "items": map[string]any{"type": "object"},
-				"description": `A2UI v1.0 messages: {"version":"1.0","createSurface":{"surfaceId":...}}, then {"version":"1.0","updateComponents":{"surfaceId":...,"components":[...]}} with a component whose id is "root".`,
-			},
+			"required": []string{"title", "messages"},
 		},
-		"required": []string{"title", "messages"},
-	},
-	"annotations": map[string]any{
-		"title": "Render A2UI surface", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false,
-	},
+		"annotations": map[string]any{
+			"title": "Render A2UI surface", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false,
+		},
+	}
 }

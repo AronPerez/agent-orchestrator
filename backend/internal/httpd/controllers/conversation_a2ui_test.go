@@ -55,6 +55,13 @@ func TestPublishA2UIRoute(t *testing.T) {
 		t.Fatalf("missing messages: status %d", status)
 	}
 
+	// The surface limit applies before the body is decoded.
+	stub.input = chatsvc.A2UIInput{}
+	huge := `{"title":"PRs","messages":[{"version":"1.0","createSurface":{"surfaceId":"` + strings.Repeat("a", 200<<10) + `"}}]}`
+	if status, out := postA2UI(t, srv.URL, huge); status != http.StatusRequestEntityTooLarge || out["code"] != "A2UI_INVALID" || stub.input.Title != "" {
+		t.Fatalf("oversized publish: status=%d body=%v reached service=%v", status, out, stub.input.Title != "")
+	}
+
 	for _, tc := range []struct {
 		err  error
 		code int

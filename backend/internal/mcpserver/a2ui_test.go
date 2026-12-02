@@ -46,16 +46,41 @@ func TestA2UIToolOnlyWithTheBeta(t *testing.T) {
 		t.Fatalf("call without the beta = %+v", reply)
 	}
 
-	t.Setenv(config.EnvA2UIChat, "1")
+	t.Setenv(config.EnvA2UIChat, "/ao/skills/using-ao/commands/a2ui.md")
+	t.Setenv("AO_SIDE_CONVERSATION_ID", "")
 	tools := runMCP(t, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)[0].Result.Tools
 	last := tools[len(tools)-1]
 	if last.Name != "a2ui_render" || strings.Join(last.InputSchema.Required, ",") != "title,messages" {
 		t.Fatalf("a2ui_render tool = %+v", last)
 	}
+	if !strings.Contains(last.Description, "read /ao/skills/using-ao/commands/a2ui.md") {
+		t.Fatalf("description does not name the guide: %q", last.Description)
+	}
+
+	// A chat started before the guide path moved here carries "1"; it is
+	// pointed at the installed guide, not told to read "1".
+	setConfigEnv(t)
+	t.Setenv(config.EnvA2UIChat, "1")
+	tools = runMCP(t, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)[0].Result.Tools
+	if d := tools[len(tools)-1].Description; !strings.Contains(d, "/skills/using-ao/commands/a2ui.md") || strings.Contains(d, "read 1:") {
+		t.Fatalf("legacy marker description: %q", d)
+	}
+
+	// A side chat's server is a clone with a synthetic session id the publish
+	// route cannot attach a surface to.
+	t.Setenv("AO_SIDE_CONVERSATION_ID", "side-1")
+	if names := toolNames(t); strings.Contains(strings.Join(names, ","), "a2ui_render") {
+		t.Fatalf("side chat offered a2ui_render: %v", names)
+	}
+	reply = runMCP(t, mcpCall("a2ui_render", map[string]any{"title": "x", "messages": json.RawMessage(a2uiMessages)}))[0]
+	if reply.Error == nil {
+		t.Fatalf("side chat could call a2ui_render: %+v", reply)
+	}
 }
 
 func TestA2UIRenderPublishes(t *testing.T) {
-	t.Setenv(config.EnvA2UIChat, "1")
+	t.Setenv("AO_SIDE_CONVERSATION_ID", "")
+	t.Setenv(config.EnvA2UIChat, "/ao/skills/using-ao/commands/a2ui.md")
 	t.Setenv("AO_SESSION_ID", "aa-47")
 	cfg := setConfigEnv(t)
 	srv, capture := a2uiServer(t, http.StatusCreated,
@@ -89,7 +114,8 @@ func TestA2UIRenderPublishes(t *testing.T) {
 }
 
 func TestA2UIRenderRefusals(t *testing.T) {
-	t.Setenv(config.EnvA2UIChat, "1")
+	t.Setenv("AO_SIDE_CONVERSATION_ID", "")
+	t.Setenv(config.EnvA2UIChat, "/ao/skills/using-ao/commands/a2ui.md")
 	t.Setenv("AO_SESSION_ID", "aa-47")
 	cfg := setConfigEnv(t)
 	srv, capture := a2uiServer(t, http.StatusBadRequest,

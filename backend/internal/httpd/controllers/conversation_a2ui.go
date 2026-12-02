@@ -4,15 +4,23 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/a2ui"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/apispec"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/envelope"
 	chatsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/chat"
 )
 
-const publishA2UIPath = "/api/v1/sessions/{sessionId}/a2ui"
+const (
+	publishA2UIPath = "/api/v1/sessions/{sessionId}/a2ui"
+	// maxA2UIBody bounds a publish before it is decoded: the surface limit
+	// plus room for the title and the request's own JSON.
+	maxA2UIBody = a2ui.MaxPayloadBytes + 8<<10
+)
 
 var _ a2uiPublisher = (*chatsvc.Service)(nil)
 
@@ -26,8 +34,15 @@ func (c *ConversationsController) publishA2UI(w http.ResponseWriter, r *http.Req
 		apispec.NotImplemented(w, r, "POST", publishA2UIPath)
 		return
 	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxA2UIBody))
+	if tooLarge := (*http.MaxBytesError)(nil); errors.As(err, &tooLarge) {
+		envelope.WriteAPIError(w, r, http.StatusRequestEntityTooLarge, "validation", "A2UI_INVALID",
+			fmt.Sprintf("the surface is over %d KiB; send fewer rows or components", a2ui.MaxPayloadBytes>>10), nil)
+		return
+	}
 	var req PublishA2UIRequest
-	if !decodeConversationBody(w, r, &req) {
+	if err != nil || json.Unmarshal(body, &req) != nil {
+		envelope.WriteAPIError(w, r, http.StatusBadRequest, "validation", "INVALID_BODY", "request body is not valid JSON", nil)
 		return
 	}
 	messages, err := json.Marshal(req.Messages)
