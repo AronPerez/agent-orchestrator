@@ -1186,3 +1186,107 @@ func TestAnEntryQueuedBeforeTheUpgradeIsReportedNotRun(t *testing.T) {
 		t.Fatalf("queue = %+v", items)
 	}
 }
+
+// While another session's drain holds the worktree's queue, this session's
+// entry may be one that drain skips or has not seen. The hook counts it as
+// left and starts a later drain, which keeps trying until the folder is free.
+func TestALaterDrainOutlastsAnotherSessionsDrain(t *testing.T) {
+	agySession(t, "")
+	shortRetries(t)
+	daemon := startQueueDaemon(t, 0)
+	workspace, queue := agyWorkspace(t)
+	writeQueueItem(t, queue, "1-a.json", []string{"report", "--checkpoint", "--note", "x"})
+	theirs := takeDrainLock(t, queue)
+	takeLaterDrains()
+	runAgyHook(t, workspace, nil)
+	if got := takeLaterDrains(); len(got) != 1 {
+		t.Fatalf("the hook found the folder busy and started no later drain: %v", got)
+	}
+
+	sleeps := 0
+	t.Setenv(sandboxQueueLaunchEnv, "4242:"+strconv.FormatInt(agyStarted.UnixNano(), 10))
+	alive, startedAt := launchDeps(true, agyStarted)
+	t.Chdir(filepath.Join(workspace, ".agents"))
+	_, _, err := executeCLI(t, Deps{
+		In: strings.NewReader(""), ProcessAlive: alive, ProcessStartedAt: startedAt,
+		Sleep: func(time.Duration) {
+			sleeps++
+			if sleeps == 2 {
+				_ = theirs.Close() // their drain finishes
+			}
+		},
+	}, "hooks", "agy", "drain-later")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := daemon.paths(); !slices.Equal(got, []string{"/api/v1/reports"}) {
+		t.Fatalf("delivered %v, want the report once the folder was free", got)
+	}
+}
+
+// A later drain the previous release started keeps running after an upgrade
+// under its per-session lock. While it holds that lock, this release neither
+// delivers for that session nor settles that drain's live claims.
+func TestDrainsRespectThePreviousReleasesLock(t *testing.T) {
+	t.Run("this session", func(t *testing.T) {
+		agySession(t, "")
+		daemon := startQueueDaemon(t, 0)
+		workspace, queue := agyWorkspace(t)
+		writeQueueItem(t, queue, "1-a.json", []string{"report", "--checkpoint", "--note", "x"})
+		writeQueueItem(t, queue, sandboxQueueClaimed+"0-live.json", []string{"send", "--session", "o", "--message", "live"})
+		old, ok := sandboxQueueLock("w-1.drain")
+		if !ok {
+			t.Fatal("could not take the previous release's lock")
+		}
+		defer func() { _ = old.Close() }()
+		takeLaterDrains()
+		runAgyHook(t, workspace, nil)
+		if got := daemon.paths(); len(got) != 0 {
+			t.Fatalf("delivered while the previous release was draining: %v", got)
+		}
+		if _, err := os.Stat(filepath.Join(queue, sandboxQueueClaimed+"0-live.json")); err != nil {
+			t.Fatalf("the old drain's live claim was settled: %v", err)
+		}
+		if got := takeLaterDrains(); len(got) != 1 {
+			t.Fatalf("no later drain to deliver once the old one ends: %v", got)
+		}
+	})
+	t.Run("another session", func(t *testing.T) {
+		agySession(t, "")
+		daemon := startQueueDaemon(t, 0)
+		workspace, queue := agyWorkspace(t)
+		writeQueueItem(t, queue, "1-a.json", []string{"report", "--checkpoint", "--note", "x"})
+		writeRawQueueItem(t, queue, sandboxQueueClaimed+"0-live.json", sandboxQueueItem{Version: 1, SessionID: "w-2", Token: strings.Repeat("ab", 32), Args: []string{"send", "--session", "o", "--message", "live"}, QueuedAt: time.Now()})
+		writeRawQueueItem(t, queue, sandboxQueueClaimed+"0-stale.json", sandboxQueueItem{Version: 1, SessionID: "w-3", Token: strings.Repeat("ab", 32), Args: []string{"send", "--session", "o", "--message", "stale"}, QueuedAt: time.Now()})
+		old, ok := sandboxQueueLock("w-2.drain")
+		if !ok {
+			t.Fatal("could not take the previous release's lock")
+		}
+		defer func() { _ = old.Close() }()
+		runAgyHook(t, workspace, nil)
+		if got := daemon.paths(); !slices.Equal(got, []string{"/api/v1/reports"}) {
+			t.Fatalf("delivered %v, want this session's report", got)
+		}
+		if _, err := os.Stat(filepath.Join(queue, sandboxQueueClaimed+"0-live.json")); err != nil {
+			t.Fatalf("another session's live claim was settled: %v", err)
+		}
+		if result := readResult(t, queue, "0-stale.json"); !strings.Contains(result, "interrupted") {
+			t.Fatalf("a claim no drain holds must still be reported; result = %q", result)
+		}
+	})
+}
+
+// Session ids have no length limit; every launch still gets a later-drain
+// lock.
+func TestALongSessionIDStillGetsARetryLock(t *testing.T) {
+	agySession(t, "")
+	long := strings.Repeat("p", 240) + "-1"
+	lock, ok := sandboxQueueLock(sandboxQueueRetryLockName(long, 4242, agyStarted.UnixNano()))
+	if !ok {
+		t.Fatal("no retry lock for a long session id")
+	}
+	_ = lock.Close()
+	if sandboxQueueRetryLockName(long, 4242, 1) == sandboxQueueRetryLockName(long+"x", 4242, 1) {
+		t.Fatal("different sessions share a retry lock")
+	}
+}

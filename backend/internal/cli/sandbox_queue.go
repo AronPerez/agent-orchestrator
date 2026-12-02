@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -417,11 +418,14 @@ func (c *commandContext) drainSandboxQueueLater(ctx context.Context, sessionID s
 }
 
 // sandboxQueueRetryLockName names the later-drain lock of one agy launch.
+// Session ids have no length limit, so the session is named by a hash.
 func sandboxQueueRetryLockName(sessionID string, pid int, started int64) string {
-	return sessionID + "." + strconv.Itoa(pid) + "-" + strconv.FormatInt(started, 10) + ".retry"
+	sum := sha256.Sum256([]byte(sessionID))
+	return "retry-" + hex.EncodeToString(sum[:16]) + "-" + strconv.Itoa(pid) + "-" + strconv.FormatInt(started, 10)
 }
 
-var sandboxQueueLockName = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z._-]{0,191}$`)
+// sandboxQueueLockName allows names whose lock file fits a file name.
+var sandboxQueueLockName = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z._-]{0,249}$`)
 
 // sandboxQueueLock takes a non-blocking lock under AO's data directory, which
 // the sandboxed worker cannot write, so it cannot unlink or replace it. It
@@ -457,6 +461,24 @@ func lockSandboxQueueFolder(queue *os.Root) (*os.File, bool) {
 		return nil, false
 	}
 	return sandboxQueueLock(name)
+}
+
+// takeLegacyDrainLock takes the delivery lock the previous release used for
+// sessionID ("<session>.drain"). A later drain that release started keeps
+// running for up to sandboxQueueRetries rounds after an upgrade, holding only
+// that lock; while it does, its claims are live. It reports false when such a
+// drain holds it. A name too long for a lock file was never usable, so no
+// drain can hold it.
+func takeLegacyDrainLock(sessionID string) (release func(), free bool) {
+	name := sessionID + ".drain"
+	if !sessionIDPattern.MatchString(sessionID) || !sandboxQueueLockName.MatchString(name) {
+		return func() {}, true
+	}
+	lock, ok := sandboxQueueLock(name)
+	if !ok {
+		return nil, false
+	}
+	return func() { _ = lock.Close() }, true
 }
 
 // sandboxQueueDrainLockName names the delivery lock of the queue folder
@@ -503,11 +525,20 @@ func (c *commandContext) drainSandboxQueueOnce(ctx context.Context, sessionID st
 	if len(pending) == 0 && len(claimed) == 0 {
 		return false
 	}
+	// While another drain holds the folder (another session sharing the
+	// worktree, or this release's drain of an older launch), this session's
+	// entries may be ones that drain skips or has not seen, so they count as
+	// left, for a later drain to retry.
 	lock, ok := lockSandboxQueueFolder(queue)
 	if !ok {
-		return false // another process is delivering, or no safe lock
+		return true
 	}
 	defer func() { _ = lock.Close() }()
+	release, free := takeLegacyDrainLock(sessionID)
+	if !free {
+		return true // the previous release is still draining this session
+	}
+	defer release()
 	if current != nil && !current() {
 		return false
 	}
@@ -516,9 +547,7 @@ func (c *commandContext) drainSandboxQueueOnce(ctx context.Context, sessionID st
 	// entry belongs to one that stopped midway. It may have run, so it is
 	// reported, never run again.
 	for _, name := range claimed {
-		writeSandboxQueueResult(queue, strings.TrimPrefix(name, sandboxQueueClaimed),
-			"interrupted: Orchestrator's hook stopped while running this command, so it may or may not have run. Check before repeating it.\n")
-		_ = queue.Remove(name)
+		settleInterruptedClaim(queue, name, sessionID)
 	}
 	// The hook reports to this machine's daemon, and so does what it runs.
 	_ = os.Unsetenv("AO_URL")
@@ -559,6 +588,22 @@ func (c *commandContext) drainSandboxQueueOnce(ctx context.Context, sessionID st
 	}
 	pruneSandboxQueueResults(queue)
 	return done < len(pending)
+}
+
+// settleInterruptedClaim reports a claimed entry no delivery is running, and
+// removes it. A claim another session's drain from the previous release still
+// holds is live, under that release's per-session lock, so it is left alone.
+func settleInterruptedClaim(queue *os.Root, name, sessionID string) {
+	if item, err := readSandboxQueueItem(queue, name); err == nil && item.SessionID != sessionID {
+		release, free := takeLegacyDrainLock(item.SessionID)
+		if !free {
+			return
+		}
+		defer release()
+	}
+	writeSandboxQueueResult(queue, strings.TrimPrefix(name, sandboxQueueClaimed),
+		"interrupted: Orchestrator's hook stopped while running this command, so it may or may not have run. Check before repeating it.\n")
+	_ = queue.Remove(name)
 }
 
 // beforeQueueRootOpen lets a test swap a folder between the two steps of
@@ -619,6 +664,34 @@ func listSandboxQueue(queue *os.Root) (pending, claimed []string) {
 	return pending, claimed
 }
 
+// readSandboxQueueItem reads one queue entry. A FIFO or device would block a
+// plain open, so the type is checked first and the open does not block if the
+// entry is swapped in between.
+func readSandboxQueueItem(queue *os.Root, name string) (sandboxQueueItem, error) {
+	var item sandboxQueueItem
+	notSmallFile := errors.New("the queued entry is not a small regular file")
+	if info, err := queue.Lstat(name); err != nil || !info.Mode().IsRegular() {
+		return item, notSmallFile
+	}
+	f, err := queue.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return item, notSmallFile
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() > sandboxQueueMaxBytes {
+		return item, notSmallFile
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, sandboxQueueMaxBytes))
+	if err != nil {
+		return item, err
+	}
+	if err := json.Unmarshal(raw, &item); err != nil || item.Version != 1 {
+		return item, errors.New("the queued entry is not readable")
+	}
+	return item, nil
+}
+
 // sandboxDelivery is what became of one claimed entry.
 type sandboxDelivery struct {
 	result string // written to results/
@@ -637,28 +710,9 @@ func (c *commandContext) deliverSandboxQueueItem(ctx context.Context, queue *os.
 	notRun := func(reason string) sandboxDelivery {
 		return sandboxDelivery{result: command + "not run: " + reason + "\n"}
 	}
-	// A FIFO or device would block a plain open, so the type is checked first
-	// and the open does not block if the entry is swapped in between.
-	if info, err := queue.Lstat(claimed); err != nil || !info.Mode().IsRegular() {
-		return notRun("the queued entry is not a small regular file")
-	}
-	f, err := queue.OpenFile(claimed, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		return notRun("the queued entry is not a small regular file")
-	}
-	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() > sandboxQueueMaxBytes {
-		_ = f.Close()
-		return notRun("the queued entry is not a small regular file")
-	}
-	raw, err := io.ReadAll(io.LimitReader(f, sandboxQueueMaxBytes))
-	_ = f.Close()
+	item, err := readSandboxQueueItem(queue, claimed)
 	if err != nil {
 		return notRun(err.Error())
-	}
-	var item sandboxQueueItem
-	if err := json.Unmarshal(raw, &item); err != nil || item.Version != 1 {
-		return notRun("the queued entry is not readable")
 	}
 	command = "$ ao " + quoteArgs(item.Args) + "\n"
 	if item.SessionID != sessionID && sessionIDPattern.MatchString(item.SessionID) {
