@@ -63,7 +63,10 @@ export function DecisionCallOverlay({
 	}, [go]);
 	// A navigation while the call is open, from a link inside it or from anywhere else, leaves the call first, so
 	// its page never opens behind the overlay. Unsent text asks as the overlay's own buttons do; Cancel stays.
-	const shouldBlockNavigation = useCallback((): boolean | Promise<boolean> => {
+	const shouldBlockNavigation = useCallback(({ action }: { action: string }): boolean | Promise<boolean> => {
+		// The page behind tidying its own address (a replace, such as the Decisions page settling its view) is not the
+		// person leaving the call: the overlay and its text stay.
+		if (action === "REPLACE") return false;
 		if (!hasDraft.current) {
 			go({ kind: "close" });
 			return false;
@@ -129,7 +132,7 @@ export function DecisionCallOverlay({
 }
 
 /** Holds a navigation while a call is open, so the overlay can leave first; mounted only while one is. */
-function LeaveOnNavigation({ shouldBlock }: { shouldBlock: () => boolean | Promise<boolean> }) {
+function LeaveOnNavigation({ shouldBlock }: { shouldBlock: (navigation: { action: string }) => boolean | Promise<boolean> }) {
 	useBlocker({ shouldBlockFn: shouldBlock, enableBeforeUnload: false });
 	return null;
 }

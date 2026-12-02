@@ -9,12 +9,12 @@ const { getMock, postMock, navigateMock, blocker } = vi.hoisted(() => ({
 	getMock: vi.fn(),
 	postMock: vi.fn(),
 	navigateMock: vi.fn(),
-	blocker: { current: undefined as undefined | { shouldBlockFn: () => boolean | Promise<boolean> } },
+	blocker: { current: undefined as undefined | { shouldBlockFn: (navigation: { action: string }) => boolean | Promise<boolean> } },
 }));
 vi.mock("../lib/host-clients", () => ({ clientForSessionHost: () => ({ GET: getMock, POST: postMock }) }));
 vi.mock("@tanstack/react-router", () => ({
 	useNavigate: () => navigateMock,
-	useBlocker: (options: { shouldBlockFn: () => boolean | Promise<boolean> }) => { blocker.current = options; },
+	useBlocker: (options: { shouldBlockFn: (navigation: { action: string }) => boolean | Promise<boolean> }) => { blocker.current = options; },
 }));
 vi.mock("../hooks/useDecisionSessionTarget", () => ({ useDecisionMachine: () => ({ kind: "checking" }) }));
 
@@ -145,9 +145,22 @@ describe("DecisionCallOverlay", () => {
 		renderOverlay("dec_1");
 		await screen.findByRole("dialog", { name: "Decision 1 of 3" });
 		let blocked: boolean | Promise<boolean> | undefined;
-		act(() => { blocked = blocker.current!.shouldBlockFn(); });
+		act(() => { blocked = blocker.current!.shouldBlockFn({ action: "PUSH" }); });
 		expect(blocked).toBe(false);
 		expect(openId()).toBe("closed");
+	});
+
+	it("stays, with its text, while the page behind only tidies its own address", async () => {
+		renderOverlay("dec_1");
+		const dialog = await screen.findByRole("dialog", { name: "Decision 1 of 3" });
+		await userEvent.click(await within(dialog).findByRole("button", { name: "Add a note" }));
+		await userEvent.type(within(dialog).getByRole("textbox", { name: "Note for the session" }), "not sent yet");
+		let blocked: boolean | Promise<boolean> = true;
+		act(() => { blocked = blocker.current!.shouldBlockFn({ action: "REPLACE" }); });
+		expect(blocked).toBe(false);
+		expect(openId()).toBe("dec_1");
+		expect(screen.queryByRole("dialog", { name: "Close this decision?" })).not.toBeInTheDocument();
+		expect(within(dialog).getByRole("textbox", { name: "Note for the session" })).toHaveValue("not sent yet");
 	});
 
 	it("asks before a link inside the call leaves unsent text behind; Cancel stays, Close and discard goes", async () => {
@@ -157,14 +170,14 @@ describe("DecisionCallOverlay", () => {
 		await userEvent.type(within(dialog).getByRole("textbox", { name: "Note for the session" }), "not sent yet");
 
 		let first: boolean | Promise<boolean> = false;
-		act(() => { first = blocker.current!.shouldBlockFn(); });
+		act(() => { first = blocker.current!.shouldBlockFn({ action: "PUSH" }); });
 		await userEvent.click(within(await screen.findByRole("dialog", { name: "Close this decision?" })).getByRole("button", { name: "Cancel" }));
 		await expect(first).resolves.toBe(true);
 		expect(openId()).toBe("dec_1");
 		expect(within(dialog).getByRole("textbox", { name: "Note for the session" })).toHaveValue("not sent yet");
 
 		let second: boolean | Promise<boolean> = true;
-		act(() => { second = blocker.current!.shouldBlockFn(); });
+		act(() => { second = blocker.current!.shouldBlockFn({ action: "PUSH" }); });
 		await userEvent.click(within(await screen.findByRole("dialog", { name: "Close this decision?" })).getByRole("button", { name: "Close and discard" }));
 		await expect(second).resolves.toBe(false);
 		expect(openId()).toBe("closed");
