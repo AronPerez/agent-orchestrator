@@ -110,6 +110,10 @@ func ReduceDecisionCall(entries []DecisionEntry) (DecisionCall, bool) {
 	var hasOutcome bool
 	var withdrawn bool
 	var closedUnconfirmed, reopened bool
+	// realOutcomeFor names the answer a real outcome has closed. The system's
+	// session-ended close for that same answer never replaces it, whichever was
+	// written first: linked machines can learn of the two in either order.
+	var realOutcomeFor string
 	answered := make(map[string]DecisionEntry)
 	deliveries := make([]reducedDelivery, 0)
 	// After an identity repair a copy stands in for its original: an entry
@@ -192,7 +196,7 @@ func ReduceDecisionCall(entries []DecisionEntry) (DecisionCall, bool) {
 			// it so it stays visible and overrulable; the close stays in history.
 			if closedUnconfirmed {
 				closedUnconfirmed, reopened = false, true
-				hasOutcome, hasClosing, closing = false, false, DecisionEntry{}
+				hasOutcome, hasClosing, closing, realOutcomeFor = false, false, DecisionEntry{}, ""
 				call.Outcome, call.OutcomeLink, call.OutcomeAt, call.OutcomeReason = "", "", time.Time{}, ""
 			}
 		case DecisionKindAnswered:
@@ -250,6 +254,17 @@ func ReduceDecisionCall(entries []DecisionEntry) (DecisionCall, bool) {
 			if payload.ForEntry != "" && payload.ForEntry != standing.ID && !closesStandingDecision {
 				continue
 			}
+			reason := knownDecisionOutcomeReason(payload.Reason)
+			closes := payload.ForEntry
+			if closes == "" {
+				closes = standing.ID
+			}
+			if reason != "" && closes != "" && closes == realOutcomeFor {
+				continue
+			}
+			if reason == "" {
+				realOutcomeFor = closes
+			}
 			if !hasClosing {
 				closing, hasClosing = entry, true
 			}
@@ -260,7 +275,7 @@ func ReduceDecisionCall(entries []DecisionEntry) (DecisionCall, bool) {
 			call.Outcome = payload.Text
 			call.OutcomeLink = payload.Link
 			call.OutcomeAt = entry.WrittenAt
-			call.OutcomeReason = knownDecisionOutcomeReason(payload.Reason)
+			call.OutcomeReason = reason
 		case DecisionKindWithdrawn:
 			var payload struct{}
 			if json.Unmarshal(entry.Payload, &payload) != nil {

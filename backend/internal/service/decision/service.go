@@ -28,6 +28,7 @@ type Store interface {
 	SetSessionPlanFirstState(context.Context, domain.SessionID, domain.PlanFirstState) (bool, error)
 	GetDecisionCall(context.Context, string) (domain.DecisionCall, bool, error)
 	ListDecisionEntries(context.Context, string) ([]domain.DecisionEntry, error)
+	ReprojectDecisionCall(context.Context, string) (domain.DecisionCall, bool, error)
 	ListDecisionCallsForSession(context.Context, string, domain.SessionID, int) ([]domain.DecisionCall, error)
 	ListDecisionCallsByState(context.Context, domain.DecisionCallState, int) ([]domain.DecisionCall, error)
 	ListDecisionCallsForBoard(context.Context, time.Time) ([]domain.DecisionCall, error)

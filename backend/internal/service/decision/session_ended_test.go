@@ -212,3 +212,71 @@ func waitForState(t *testing.T, fixture decisionServiceFixture, id string, want 
 		time.Sleep(10 * time.Millisecond)
 	}
 }
+
+func TestCloseEndedSessionsTreatsADeletedSessionAsEnded(t *testing.T) {
+	fixture := newDecisionService(t)
+	ctx := context.Background()
+	call := deliveredAnswer(t, fixture, fixture.w1, fixture.w1)
+	endSessionForTest(t, fixture, fixture.w1)
+	// Only a terminated session can be deleted; one deleted before this version started leaves no record.
+	if deleted, err := fixture.store.DeleteTerminatedSession(ctx, fixture.w1); err != nil || !deleted {
+		t.Fatalf("delete session: deleted=%v err=%v", deleted, err)
+	}
+	if closed, err := fixture.service.CloseEndedSessions(ctx); err != nil || closed != 1 {
+		t.Fatalf("closed=%d err=%v; want 1", closed, err)
+	}
+	if got := storedCall(t, fixture, call.ID); !got.ClosedBySessionEnd() {
+		t.Fatalf("call = %s %q", got.State, got.OutcomeReason)
+	}
+}
+
+// staleProjectionStore reads Done calls as a daemon from before the
+// session-ended marker stored them: without the reason.
+type staleProjectionStore struct {
+	Store
+	reprojected []string
+}
+
+func (s *staleProjectionStore) ListDecisionCallsByState(ctx context.Context, state domain.DecisionCallState, limit int) ([]domain.DecisionCall, error) {
+	calls, err := s.Store.ListDecisionCallsByState(ctx, state, limit)
+	for i := range calls {
+		calls[i].OutcomeReason = ""
+	}
+	return calls, err
+}
+
+func (s *staleProjectionStore) ReprojectDecisionCall(ctx context.Context, id string) (domain.DecisionCall, bool, error) {
+	s.reprojected = append(s.reprojected, id)
+	return s.Store.ReprojectDecisionCall(ctx, id)
+}
+
+func TestBackfillReprojectsOnlyClosesStoredWithoutTheirReason(t *testing.T) {
+	fixture := newDecisionService(t)
+	ctx := context.Background()
+	closed := deliveredAnswer(t, fixture, fixture.w1, fixture.w1)
+	sameWords := deliveredAnswer(t, fixture, fixture.w2, fixture.w2)
+	plain := deliveredAnswer(t, fixture, fixture.w2, fixture.w2)
+	endSessionForTest(t, fixture, fixture.w1)
+	if n, err := fixture.service.CloseEndedSessions(ctx); err != nil || n != 1 {
+		t.Fatalf("closed=%d err=%v", n, err)
+	}
+	// A real outcome that happens to use the same words, and an ordinary one.
+	for _, c := range []struct {
+		call domain.DecisionCall
+		text string
+	}{{sameWords, domain.DecisionSessionEndedOutcome}, {plain, "Shipped in PR 9"}} {
+		if _, err := fixture.service.RecordOutcome(ctx, Actor{Session: fixture.w2}, c.call.ID, OutcomeInput{ForEntry: c.call.StandingEntryID, Text: c.text}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	stale := &staleProjectionStore{Store: fixture.store}
+	service := New(Deps{Store: stale, HostID: "h_a"})
+	changed, err := service.BackfillSessionEndedCloses(ctx)
+	if err != nil || changed != 1 || len(stale.reprojected) != 1 || stale.reprojected[0] != closed.ID {
+		t.Fatalf("changed=%d reprojected=%v err=%v; want only %s", changed, stale.reprojected, err, closed.ID)
+	}
+	if got := storedCall(t, fixture, closed.ID); !got.ClosedBySessionEnd() {
+		t.Fatalf("reprojected call = %s %q", got.State, got.OutcomeReason)
+	}
+}

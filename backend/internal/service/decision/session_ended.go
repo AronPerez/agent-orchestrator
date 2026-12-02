@@ -12,7 +12,8 @@ import (
 // CloseEndedSessions closes every In-progress call raised on this machine
 // whose answer was delivered to a session that has since ended without
 // recording an outcome, and returns how many it closed. Ended means this
-// machine marked the session terminated; an idle session has not ended. The
+// machine marked the session terminated, or has since deleted it, which it
+// only does to a terminated session; an idle session has not ended. The
 // close is an outcome written by the system with the session-ended marker, so
 // the session, if it is restored, can still record what really happened.
 func (s *Service) CloseEndedSessions(ctx context.Context) (int, error) {
@@ -29,7 +30,7 @@ func (s *Service) CloseEndedSessions(ctx context.Context) (int, error) {
 		if err != nil {
 			return false, err
 		}
-		known[id] = found && session.IsTerminated
+		known[id] = !found || session.IsTerminated
 		return known[id], nil
 	}
 	closed := 0
@@ -50,6 +51,40 @@ func (s *Service) CloseEndedSessions(ctx context.Context) (int, error) {
 		}
 	}
 	return closed, errors.Join(errs...)
+}
+
+// BackfillSessionEndedCloses re-projects Done calls whose stored read model
+// shows the system's session-ended close as a plain outcome: a linked machine
+// stored it before it understood the marker. Without this the call would read
+// as a real outcome, and refuse the real one, until something else changed it.
+// Only calls whose entries now reduce to the marker are rewritten, so a later
+// real outcome with the same words is left alone. It returns how many changed.
+func (s *Service) BackfillSessionEndedCloses(ctx context.Context) (int, error) {
+	done, err := s.store.ListDecisionCallsByState(ctx, domain.DecisionStateDone, -1)
+	if err != nil {
+		return 0, err
+	}
+	changed := 0
+	var errs []error
+	for _, call := range done {
+		if call.OutcomeReason != "" || call.Outcome != domain.DecisionSessionEndedOutcome {
+			continue
+		}
+		entries, err := s.store.ListDecisionEntries(ctx, call.ID)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if reduced, ok := domain.ReduceDecisionCall(entries); !ok || reduced.OutcomeReason == "" {
+			continue
+		}
+		if _, _, err := s.store.ReprojectDecisionCall(ctx, call.ID); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		changed++
+	}
+	return changed, errors.Join(errs...)
 }
 
 // awaitsOutcomeFromSession reports whether the call's standing answer was
@@ -79,7 +114,9 @@ func (s *Service) closeForEndedSession(ctx context.Context, callID string, sessi
 
 // EndedSessionSweeper runs CloseEndedSessions once when it starts, which also
 // closes calls left from before this version, and again whenever it is woken
-// because a session ended. A failed pass is retried after a delay.
+// because a session ended. A failed pass is retried after a delay. Its first
+// pass also repairs read models stored before the session-ended marker was
+// understood (BackfillSessionEndedCloses).
 type EndedSessionSweeper struct {
 	service    *Service
 	log        *slog.Logger
@@ -108,6 +145,11 @@ func (w *EndedSessionSweeper) Start(ctx context.Context) <-chan struct{} {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		if changed, err := w.service.BackfillSessionEndedCloses(ctx); err != nil && ctx.Err() == nil {
+			w.log.Warn("repairing decisions closed because their session ended failed", "changed", changed, "err", err)
+		} else if changed > 0 {
+			w.log.Info("repaired decisions closed because their session ended", "changed", changed)
+		}
 		for {
 			var retry <-chan time.Time
 			if !w.pass(ctx) {

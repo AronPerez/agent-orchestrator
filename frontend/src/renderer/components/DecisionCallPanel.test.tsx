@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, renderHook, screen, within } from "@testing-library/react";
+import { act, cleanup, render, renderHook, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { DecisionCall, DecisionHistoryEntry } from "../lib/decision-inbox";
@@ -435,6 +435,23 @@ describe("DecisionCallPanel", () => {
 			await userEvent.click(open);
 			expect(screen.getByLabelText("What happened")).toBeInTheDocument();
 			expect(screen.queryByRole("button", { name: "Record the outcome yourself" })).not.toBeInTheDocument();
+		});
+
+		it("keeps an open outcome form and its text when the session ends and the call closes meanwhile", async () => {
+			serve(inProgress);
+			const { client } = renderPanel();
+			await userEvent.click(await screen.findByRole("button", { name: "Record the outcome yourself" }));
+			await userEvent.type(screen.getByLabelText("What happened"), "Rotated the keys by hand");
+
+			serve({ ...inProgress, state: "done", stateLabel: "Done", outcome: "Session ended. No outcome was recorded.", outcomeReason: "session_ended" });
+			await act(() => client.invalidateQueries());
+			await screen.findByText("Session ended. No outcome was recorded.");
+			expect(screen.getByLabelText("What happened")).toHaveValue("Rotated the keys by hand");
+			// Without an open form, a call closed this way offers none.
+			cleanup();
+			renderPanel();
+			await screen.findByText("Session ended. No outcome was recorded.");
+			expect(screen.queryByLabelText("What happened")).not.toBeInTheDocument();
 		});
 
 		describe("moving on after an answer", () => {

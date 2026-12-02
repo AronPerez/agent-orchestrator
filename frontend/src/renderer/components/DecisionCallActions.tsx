@@ -152,7 +152,8 @@ export function DecisionCallActions({
 				}}>
 					{t("decisions.receipt.recordOutcome")}
 				</Button>
-			) : call.state === "in_progress" || call.state === "decided" ? (
+			) : call.state === "in_progress" || call.state === "decided" || (outcomeOpen && call.outcomeReason === "session_ended") ? (
+				// A form already open stays when the session ends meanwhile: the real outcome still replaces the system's close.
 				<OutcomeForm
 					forEntry={outcomeFor}
 					busy={busy}

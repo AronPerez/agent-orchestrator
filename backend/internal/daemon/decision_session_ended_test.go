@@ -7,7 +7,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/cdc"
 )
 
-func TestWakeOnSessionEndedWakesOnlyForATerminatedSession(t *testing.T) {
+func TestWakeOnSessionEndedWakesForATerminatedSessionOrADecisionChange(t *testing.T) {
 	wakes := 0
 	handle := wakeOnSessionEnded(func() { wakes++ })
 	for _, tc := range []struct {
@@ -18,7 +18,8 @@ func TestWakeOnSessionEndedWakesOnlyForATerminatedSession(t *testing.T) {
 		{"terminated", cdc.Event{Type: cdc.EventSessionUpdated, Payload: json.RawMessage(`{"isTerminated":true,"activity":"exited"}`)}, 1},
 		{"idle", cdc.Event{Type: cdc.EventSessionUpdated, Payload: json.RawMessage(`{"isTerminated":false,"activity":"idle"}`)}, 0},
 		{"created", cdc.Event{Type: cdc.EventSessionCreated, Payload: json.RawMessage(`{"isTerminated":true}`)}, 0},
-		{"decision", cdc.Event{Type: cdc.EventDecisionUpdated, Payload: json.RawMessage(`{"callId":"dec_1"}`)}, 0},
+		// A delivery recorded after its session's own event gets another pass this way.
+		{"decision", cdc.Event{Type: cdc.EventDecisionUpdated, Payload: json.RawMessage(`{"callId":"dec_1"}`)}, 1},
 		{"unreadable", cdc.Event{Type: cdc.EventSessionUpdated, Payload: json.RawMessage(`{`)}, 0},
 	} {
 		before := wakes
