@@ -23,6 +23,7 @@ import (
 
 	"github.com/google/uuid"
 
+	agyagent "github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/agy"
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/binaryutil"
 	claudecodeagent "github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/claudecode"
 	codexagent "github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/codex"
@@ -1560,6 +1561,7 @@ func Run(buildVersion string) (retErr error) {
 		UsageReport:                 freshUsageReport{usageReportReader(store, usagePricing), usagePipeline},
 		UsageLimitHistory:           usagesvc.NewLimitHistoryReader(store, agentAccountSvc),
 		UsageLimitSetting:           store,
+		UsageProviderLimits:         newProviderLimits(cfg),
 		UsagePrices:                 usagePrices(usagePricing),
 		SessionMemory:               memoryReader,
 		SessionSteps:                lcStack.LCM,
@@ -2320,6 +2322,18 @@ func (l accountUILogin) StartAccountLogin(ctx context.Context, harness domain.Ag
 func (l accountUILogin) CancelAccountLogin(ctx context.Context, harness domain.AgentHarness, id string) error {
 	_, err := l.auth.CancelLogin(ctx, string(harness), id)
 	return err
+}
+
+// newProviderLimits reads the limits of Agy, which keeps one sign-in per
+// computer user and so has no saved accounts.
+func newProviderLimits(cfg config.Config) *usagesvc.ProviderLimitsReader {
+	return usagesvc.NewProviderLimitsReader(&agyagent.Quota{
+		Binary: agyagent.New().ResolveBinary,
+		Dir:    filepath.Join(cfg.DataDir, "agy-quota"),
+		Env: func(ctx context.Context) map[string]string {
+			return providerkeys.HoldBack(ctx, nil, cfg.DataDir, "agy")
+		},
+	})
 }
 
 // newAgentAccounts builds the Claude Code and Codex account catalog. Each

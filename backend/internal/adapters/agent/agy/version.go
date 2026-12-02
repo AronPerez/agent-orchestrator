@@ -57,11 +57,17 @@ var versionNumbers = regexp.MustCompile(`(\d+)\.(\d+)\.(\d+)`)
 // readsAgentsSkills reports whether this agy loads ~/.agents/skills itself,
 // which 1.5.16 added.
 func readsAgentsSkills(version string) bool {
+	return versionAtLeast(version, agentsSkillsVersion)
+}
+
+// versionAtLeast reports whether version names minimum or later. A string
+// without a version number is not.
+func versionAtLeast(version string, minimum [3]int) bool {
 	match := versionNumbers.FindStringSubmatch(version)
 	if match == nil {
 		return false
 	}
-	for i, want := range agentsSkillsVersion {
+	for i, want := range minimum {
 		got, err := strconv.Atoi(match[i+1])
 		if err != nil {
 			return false

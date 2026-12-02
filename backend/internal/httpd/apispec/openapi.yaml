@@ -19581,6 +19581,33 @@ paths:
       summary: Replace the user's model prices and reprice the usage they change
       tags:
       - usage
+  /api/v1/usage/provider-limits:
+    get:
+      operationId: getUsageProviderLimits
+      parameters:
+      - description: Read the limits again even when the last reading is fresh.
+        in: query
+        name: refresh
+        schema:
+          description: Read the limits again even when the last reading is fresh.
+          type: boolean
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UsageProviderLimitsResponse'
+          description: OK
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Read the usage limits of harnesses without saved accounts, from their
+        own sign-in
+      tags:
+      - usage
   /api/v1/usage/report:
     get:
       operationId: getUsageReport
@@ -29465,6 +29492,38 @@ components:
       required:
       - status
       type: object
+    ProviderLimits:
+      properties:
+        fetchedAt:
+          format: date-time
+          type:
+          - "null"
+          - string
+        harness:
+          enum:
+          - agy
+          type: string
+        problem:
+          type: string
+        state:
+          enum:
+          - ok
+          - not_installed
+          - signed_out
+          - api_key
+          - update_required
+          - unsupported
+          - unavailable
+          type: string
+        windows:
+          items:
+            $ref: '#/components/schemas/AgentAccountLimitWindow'
+          type: array
+      required:
+      - harness
+      - state
+      - windows
+      type: object
     ProviderSwitchRequest:
       properties:
         autoCompactWindow:
@@ -33984,6 +34043,15 @@ components:
       required:
       - overrides
       - models
+      type: object
+    UsageProviderLimitsResponse:
+      properties:
+        providers:
+          items:
+            $ref: '#/components/schemas/ProviderLimits'
+          type: array
+      required:
+      - providers
       type: object
     UsageReportResponse:
       properties:

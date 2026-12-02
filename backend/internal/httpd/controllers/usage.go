@@ -65,6 +65,11 @@ type SessionStepsReader interface {
 	Steps(id domain.SessionID) []domain.SessionStep
 }
 
+// UsageProviderLimitsService reads the limits of harnesses AO keeps no accounts for.
+type UsageProviderLimitsService interface {
+	Limits(context.Context, bool) []domain.ProviderLimits
+}
+
 // UsageController owns compact dashboard usage routes.
 type UsageController struct {
 	Svc    UsageSummaryService
@@ -78,6 +83,7 @@ type UsageController struct {
 	LimitHistory        UsageLimitHistoryService
 	LimitHistorySetting UsageLimitHistorySetting
 	Prices              UsagePriceService
+	ProviderLimits      UsageProviderLimitsService
 }
 
 // Register mounts usage routes on the supplied router.
@@ -85,6 +91,7 @@ func (c *UsageController) Register(r chi.Router) {
 	r.Get("/usage/report", c.getReport)
 	r.Get("/usage/limit-windows", c.getLimitWindows)
 	r.Put("/usage/limit-history", c.setLimitHistory)
+	r.Get("/usage/provider-limits", c.getProviderLimits)
 	r.Get("/usage/prices", c.getPrices)
 	r.Put("/usage/prices", c.setPrices)
 	r.Get("/usage/sessions", c.listSessions)
@@ -185,6 +192,17 @@ func (c *UsageController) getLimitWindows(w http.ResponseWriter, r *http.Request
 	}
 	envelope.WriteJSON(w, http.StatusOK, UsageLimitWindowsResponse{
 		Since: history.Since, Until: history.Until, FirstReadingAt: history.FirstReadingAt, Logins: history.Logins,
+	})
+}
+
+func (c *UsageController) getProviderLimits(w http.ResponseWriter, r *http.Request) {
+	if c.ProviderLimits == nil {
+		apispec.NotImplemented(w, r, "GET", "/api/v1/usage/provider-limits")
+		return
+	}
+	refresh := r.URL.Query().Get("refresh")
+	envelope.WriteJSON(w, http.StatusOK, UsageProviderLimitsResponse{
+		Providers: c.ProviderLimits.Limits(r.Context(), refresh == "true" || refresh == "1"),
 	})
 }
 
