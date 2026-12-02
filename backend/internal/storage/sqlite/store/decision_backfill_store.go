@@ -21,20 +21,8 @@ WHERE COALESCE(json_extract(raised.payload, '$.recommendWhy'), '') <> ''
 // written before the reason for a recommendation was understood, so the
 // reason shows and is found by search. It returns how many it rewrote.
 func (s *Store) BackfillDecisionRecommendWhy(ctx context.Context) (int, error) {
-	rows, err := s.readDB.QueryContext(ctx, staleRecommendWhySQL)
+	ids, err := s.callsMissingRecommendWhy(ctx)
 	if err != nil {
-		return 0, fmt.Errorf("find decision calls missing their recommendation reason: %w", err)
-	}
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			_ = rows.Close()
-			return 0, fmt.Errorf("read decision call id: %w", err)
-		}
-		ids = append(ids, id)
-	}
-	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return 0, fmt.Errorf("find decision calls missing their recommendation reason: %w", err)
 	}
 	changed := 0
@@ -51,4 +39,21 @@ func (s *Store) BackfillDecisionRecommendWhy(ctx context.Context) (int, error) {
 		changed++
 	}
 	return changed, errors.Join(errs...)
+}
+
+func (s *Store) callsMissingRecommendWhy(ctx context.Context) ([]string, error) {
+	rows, err := s.readDB.QueryContext(ctx, staleRecommendWhySQL)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
