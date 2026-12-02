@@ -35,45 +35,54 @@ const (
 	// SandboxQueueMarker marks a queue folder AO set up; `ao` queues only into
 	// a folder that has it.
 	SandboxQueueMarker = ".ao-queue"
-	// SandboxQueueTokenEnv holds the token AO gives each agy session. `ao`
-	// writes it into every entry and the hook runs only entries carrying its
-	// session's token. It is derived from the session id and a key under AO's
-	// data directory, so it survives a relaunch of the same session, while a
-	// file that came with the checkout, or that another session left behind,
-	// never matches.
+	// SandboxQueueTokenEnv holds the token AO gives each agy Terminal
+	// session. `ao` writes it into every entry and the hook runs only entries
+	// carrying its session's token. It is derived from the session id and a
+	// key under AO's data directory, so it survives a relaunch of the same
+	// session, while a file that came with the checkout, or that another
+	// session left behind, never matches. The hook checks its own token
+	// against the key too, so a launch AO did not give this token (agy Chat,
+	// or a host started by an older AO) never delivers.
 	SandboxQueueTokenEnv = "AO_AGY_QUEUE_TOKEN" //nolint:gosec // Environment variable name, not a credential.
+	// SandboxQueueTokenPrefix starts every token this AO issues. Older AOs
+	// issued unprefixed tokens, Chat launches included; those launches keep
+	// agy's approval prompt rather than queuing what nothing would deliver.
+	SandboxQueueTokenPrefix = "v2."
 )
 
-// AugmentRuntimeEnv gives the launch its sandbox queue token: the session's
-// own token when AO's key is available, else a random one for this launch.
+// AugmentRuntimeEnv gives the launch its session's sandbox queue token, or
+// none when AO's key or the session id is unavailable, in which case nothing
+// is queued. agy Chat's driver clears it again.
 func (p *Plugin) AugmentRuntimeEnv(env map[string]string, dataDir string) {
-	if env == nil || env[SandboxQueueTokenEnv] != "" {
+	if env == nil {
 		return
 	}
-	if token := sessionQueueToken(dataDir, env["AO_SESSION_ID"]); token != "" {
-		env[SandboxQueueTokenEnv] = token
-		return
+	env[SandboxQueueTokenEnv] = ""
+	if key, err := sandboxQueueKey(dataDir); err == nil {
+		env[SandboxQueueTokenEnv] = sessionQueueToken(key, env["AO_SESSION_ID"])
 	}
-	token := make([]byte, 16)
-	if _, err := rand.Read(token); err != nil {
-		return // no token: nothing is queued for this launch
-	}
-	env[SandboxQueueTokenEnv] = hex.EncodeToString(token)
 }
 
-// sessionQueueToken is HMAC-SHA256 of the session id under AO's queue key, or
-// "" when there is no usable key.
-func sessionQueueToken(dataDir, sessionID string) string {
-	if !filepath.IsAbs(dataDir) || strings.TrimSpace(sessionID) == "" {
-		return ""
-	}
-	key, err := sandboxQueueKey(dataDir)
+// ValidSessionQueueToken reports whether token is the one AO issues to an agy
+// Terminal launch of sessionID. It only reads AO's key, never creates it.
+func ValidSessionQueueToken(dataDir, sessionID, token string) bool {
+	key, err := readSandboxQueueKey(dataDir)
 	if err != nil {
+		return false
+	}
+	want := sessionQueueToken(key, sessionID)
+	return want != "" && hmac.Equal([]byte(token), []byte(want))
+}
+
+// sessionQueueToken is the prefixed HMAC-SHA256 of the session id under AO's
+// queue key, or "" without a session id.
+func sessionQueueToken(key []byte, sessionID string) string {
+	if strings.TrimSpace(sessionID) == "" {
 		return ""
 	}
 	mac := hmac.New(sha256.New, key)
-	_, _ = mac.Write([]byte("agy-sandbox-queue\x00" + sessionID))
-	return hex.EncodeToString(mac.Sum(nil))
+	_, _ = mac.Write([]byte("agy-sandbox-queue-v2\x00" + sessionID))
+	return SandboxQueueTokenPrefix + hex.EncodeToString(mac.Sum(nil))
 }
 
 const sandboxQueueKeySize = 32
@@ -81,10 +90,13 @@ const sandboxQueueKeySize = 32
 // sandboxQueueKey returns AO's queue key, creating it once. It lives under
 // the data directory, out of the sandboxed worker's reach.
 func sandboxQueueKey(dataDir string) ([]byte, error) {
-	path := filepath.Join(dataDir, "runtime", "agy", "queue.key")
-	if key, err := os.ReadFile(path); err == nil && len(key) == sandboxQueueKeySize { //nolint:gosec // AO-owned data path
+	if key, err := readSandboxQueueKey(dataDir); err == nil {
 		return key, nil
 	}
+	if !filepath.IsAbs(dataDir) {
+		return nil, errors.New("no AO data directory")
+	}
+	path := sandboxQueueKeyPath(dataDir)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
@@ -94,12 +106,7 @@ func sandboxQueueKey(dataDir string) ([]byte, error) {
 	}
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // AO-owned data path
 	if errors.Is(err, os.ErrExist) {
-		// Another launch created it first.
-		existing, readErr := os.ReadFile(path) //nolint:gosec // AO-owned data path
-		if readErr != nil || len(existing) != sandboxQueueKeySize {
-			return nil, errors.New("sandbox queue key is unreadable")
-		}
-		return existing, nil
+		return readSandboxQueueKey(dataDir) // another launch created it first
 	}
 	if err != nil {
 		return nil, err
@@ -110,6 +117,25 @@ func sandboxQueueKey(dataDir string) ([]byte, error) {
 		return nil, err
 	}
 	return key, f.Close()
+}
+
+func sandboxQueueKeyPath(dataDir string) string {
+	return filepath.Join(dataDir, "runtime", "agy", "queue.key")
+}
+
+// readSandboxQueueKey reads AO's existing queue key.
+func readSandboxQueueKey(dataDir string) ([]byte, error) {
+	if !filepath.IsAbs(dataDir) {
+		return nil, errors.New("no AO data directory")
+	}
+	key, err := os.ReadFile(sandboxQueueKeyPath(dataDir)) //nolint:gosec // AO-owned data path
+	if err != nil {
+		return nil, err
+	}
+	if len(key) != sandboxQueueKeySize {
+		return nil, errors.New("sandbox queue key is unreadable")
+	}
+	return key, nil
 }
 
 const sandboxQueueMarkerText = "Orchestrator: agy sandbox queue.\n" +

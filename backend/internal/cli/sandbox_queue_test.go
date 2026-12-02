@@ -4,8 +4,10 @@ package cli
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -24,7 +26,22 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/caller"
 )
 
-const testQueueToken = "0123456789abcdef0123456789abcdef"
+// testQueueToken is the token AO issued the test session for the current
+// AO_DATA_DIR; useQueueToken sets it.
+var testQueueToken string
+
+// useQueueToken issues session w-1's queue token under the current
+// AO_DATA_DIR, the way a launch gets it, and puts it in the environment.
+func useQueueToken(t *testing.T) {
+	t.Helper()
+	env := map[string]string{"AO_SESSION_ID": "w-1"}
+	agy.New().AugmentRuntimeEnv(env, os.Getenv("AO_DATA_DIR"))
+	if !strings.HasPrefix(env[agy.SandboxQueueTokenEnv], agy.SandboxQueueTokenPrefix) {
+		t.Fatalf("no queue token issued: %q", env[agy.SandboxQueueTokenEnv])
+	}
+	testQueueToken = env[agy.SandboxQueueTokenEnv]
+	t.Setenv(agy.SandboxQueueTokenEnv, testQueueToken)
+}
 
 // laterDrains records the later drains a hook starts; no test may start the
 // real one, which would run this test binary as `ao hooks agy drain-later`.
@@ -34,33 +51,7 @@ var laterDrains struct {
 	launches []string
 }
 
-// agyCommandLine is the command line tests report for the hook's agy parent:
-// an agy Terminal launch unless a test says otherwise.
-var agyCommandLine = struct {
-	sync.Mutex
-	line string
-	err  error
-}{line: "/usr/local/bin/agy --add-dir /ws --mode auto"}
-
-func setAgyCommandLine(t *testing.T, line string, err error) {
-	t.Helper()
-	agyCommandLine.Lock()
-	previous, previousErr := agyCommandLine.line, agyCommandLine.err
-	agyCommandLine.line, agyCommandLine.err = line, err
-	agyCommandLine.Unlock()
-	t.Cleanup(func() {
-		agyCommandLine.Lock()
-		agyCommandLine.line, agyCommandLine.err = previous, previousErr
-		agyCommandLine.Unlock()
-	})
-}
-
 func init() {
-	processCommandLine = func(context.Context, int) (string, error) {
-		agyCommandLine.Lock()
-		defer agyCommandLine.Unlock()
-		return agyCommandLine.line, agyCommandLine.err
-	}
 	startLaterDrain = func(dir, launch string) error {
 		laterDrains.Lock()
 		defer laterDrains.Unlock()
@@ -113,7 +104,8 @@ func (lostResponseTransport) RoundTrip(*http.Request) (*http.Response, error) {
 func agySession(t *testing.T, settings string) {
 	t.Helper()
 	t.Setenv("AO_SESSION_ID", "w-1")
-	t.Setenv(agy.SandboxQueueTokenEnv, testQueueToken)
+	t.Setenv("AO_DATA_DIR", t.TempDir())
+	useQueueToken(t)
 	t.Setenv("AO_PERMISSION_MODE", "auto")
 	t.Setenv("AO_URL", "")
 	t.Setenv("AO_REVIEW_SESSION_ID", "")
@@ -235,10 +227,12 @@ func TestOnlySafeSandboxedCommandsAreQueued(t *testing.T) {
 		"asks before commands": {env: map[string]string{"AO_PERMISSION_MODE": "accept-edits"}, args: []string{"report", "--checkpoint", "--note", "x"}},
 		"default mode":         {env: map[string]string{"AO_PERMISSION_MODE": "default"}, args: []string{"report", "--checkpoint", "--note", "x"}},
 		"no launch token":      {env: map[string]string{agy.SandboxQueueTokenEnv: ""}, args: []string{"report", "--checkpoint", "--note", "x"}},
-		"no session":           {env: map[string]string{"AO_SESSION_ID": ""}, args: []string{"report", "--checkpoint", "--note", "x"}},
-		"deny rule":            {settings: `{"permissions":{"deny":["command(ao send)"]}}`, args: []string{"send", "--session", "o", "--message", "x"}},
-		"ask rule":             {settings: `{"permissions":{"ask":["command(/usr/local/bin/ao)"]}}`, args: []string{"report", "--checkpoint", "--note", "x"}},
-		"wildcard rule":        {settings: `{"permissions":{"ask":["unsandboxed(*)"]}}`, args: []string{"report", "--checkpoint", "--note", "x"}},
+		// An older AO's launch: nothing of this AO would deliver its entries.
+		"older token":   {env: map[string]string{agy.SandboxQueueTokenEnv: strings.Repeat("ab", 32)}, args: []string{"report", "--checkpoint", "--note", "x"}},
+		"no session":    {env: map[string]string{"AO_SESSION_ID": ""}, args: []string{"report", "--checkpoint", "--note", "x"}},
+		"deny rule":     {settings: `{"permissions":{"deny":["command(ao send)"]}}`, args: []string{"send", "--session", "o", "--message", "x"}},
+		"ask rule":      {settings: `{"permissions":{"ask":["command(/usr/local/bin/ao)"]}}`, args: []string{"report", "--checkpoint", "--note", "x"}},
+		"wildcard rule": {settings: `{"permissions":{"ask":["unsandboxed(*)"]}}`, args: []string{"report", "--checkpoint", "--note", "x"}},
 	} {
 		agySession(t, c.settings)
 		for key, value := range c.env {
@@ -320,6 +314,10 @@ func (d *queueDaemon) paths() []string {
 func startQueueDaemon(t *testing.T, delay time.Duration) *queueDaemon {
 	t.Helper()
 	cfg := setConfigEnv(t)
+	// A new data folder has a new key; reissue the session's token under it.
+	if os.Getenv(agy.SandboxQueueTokenEnv) != "" {
+		useQueueToken(t)
+	}
 	d := &queueDaemon{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
@@ -979,51 +977,56 @@ func TestAHookWithoutAQueueTokenLeavesTheQueueAlone(t *testing.T) {
 	}
 }
 
-func TestIsAgyChatServer(t *testing.T) {
-	for line, want := range map[string]bool{
-		"/Users/me/.local/bin/agy acp --app-data-dir antigravity-acp":                true,
-		"/opt/agy/agy_acp_server --stdio":                                            true,
-		"/Users/me/.local/bin/agy --add-dir /ws --mode auto --prompt-interactive go": false,
-		"/Users/me/.local/bin/agy --add-dir /ws --conversation abc":                  false,
-		"": false,
-	} {
-		if got := isAgyChatServer(line); got != want {
-			t.Errorf("isAgyChatServer(%q) = %v, want %v", line, got, want)
-		}
-	}
-}
-
-// A Chat host reattached after an upgrade may still carry a queue token and an
-// inherited Auto mode; its hooks and later drains must not deliver.
-func TestAChatHostNeverDelivers(t *testing.T) {
-	for name, c := range map[string]struct {
-		line string
-		err  error
-	}{
-		"agy acp":            {line: "/usr/local/bin/agy acp --app-data-dir antigravity-acp"},
-		"agy_acp_server":     {line: "/opt/agy/agy_acp_server"},
-		"unreadable command": {err: errors.New("ps failed")},
+// Only a launch AO gave the queue to may deliver. agy Chat gets no token; a
+// host an older AO started (a reattached Chat server included, under any
+// binary name) holds a token in the old format; neither delivers, and neither
+// does a token AO's key did not issue to this session.
+func TestOnlyALaunchAOGaveTheQueueDelivers(t *testing.T) {
+	for name, token := range map[string]func(t *testing.T) string{
+		"older AO's token": func(t *testing.T) string {
+			key, err := os.ReadFile(filepath.Join(os.Getenv("AO_DATA_DIR"), "runtime", "agy", "queue.key"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			mac := hmac.New(sha256.New, key)
+			_, _ = mac.Write([]byte("agy-sandbox-queue\x00w-1"))
+			return hex.EncodeToString(mac.Sum(nil))
+		},
+		"made-up token": func(*testing.T) string { return agy.SandboxQueueTokenPrefix + strings.Repeat("a", 64) },
+		"another session's token": func(*testing.T) string {
+			env := map[string]string{"AO_SESSION_ID": "w-2"}
+			agy.New().AugmentRuntimeEnv(env, os.Getenv("AO_DATA_DIR"))
+			return env[agy.SandboxQueueTokenEnv]
+		},
+		"no key": func(t *testing.T) string {
+			if err := os.Remove(filepath.Join(os.Getenv("AO_DATA_DIR"), "runtime", "agy", "queue.key")); err != nil {
+				t.Fatal(err)
+			}
+			return testQueueToken
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			agySession(t, "")
 			daemon := startQueueDaemon(t, 0)
 			workspace, queue := agyWorkspace(t)
-			writeQueueItem(t, queue, "1-a.json", []string{"send", "--session", "o", "--message", "x"})
-			setAgyCommandLine(t, c.line, c.err)
+			// The sandboxed `ao` writes the launch's own token into its entry.
+			launchToken := token(t)
+			t.Setenv(agy.SandboxQueueTokenEnv, launchToken)
+			writeRawQueueItem(t, queue, "1-a.json", sandboxQueueItem{Version: 1, SessionID: "w-1", Token: launchToken, Args: []string{"send", "--session", "o", "--message", "x"}, QueuedAt: time.Now()})
 			takeLaterDrains()
 			runAgyHook(t, workspace, &http.Client{Transport: sandboxTransport{}})
 			runAgyHook(t, workspace, nil)
 			if got := daemon.paths(); len(got) != 0 {
-				t.Fatalf("a Chat host delivered %v", got)
+				t.Fatalf("an untrusted launch delivered %v", got)
 			}
 			if items := queuedItems(t, queue); len(items) != 1 {
 				t.Fatalf("queue = %+v", items)
 			}
 			if got := takeLaterDrains(); len(got) != 0 {
-				t.Fatalf("a Chat host started a later drain: %v", got)
+				t.Fatalf("an untrusted launch started a later drain: %v", got)
 			}
 
-			// A later drain fenced to that host stops too.
+			// A later drain carrying that launch's environment stops too.
 			shortRetries(t)
 			t.Setenv(sandboxQueueLaunchEnv, "4242:"+strconv.FormatInt(agyStarted.UnixNano(), 10))
 			alive, startedAt := launchDeps(true, agyStarted)
@@ -1031,7 +1034,10 @@ func TestAChatHostNeverDelivers(t *testing.T) {
 				t.Fatal(err)
 			}
 			if got := daemon.paths(); len(got) != 0 {
-				t.Fatalf("a later drain for a Chat host delivered %v", got)
+				t.Fatalf("a later drain for an untrusted launch delivered %v", got)
+			}
+			if _, err := os.Stat(filepath.Join(os.Getenv("AO_DATA_DIR"), "runtime", "agy", "queue.key")); name == "no key" && !os.IsNotExist(err) {
+				t.Fatalf("the hook created a queue key: %v", err)
 			}
 		})
 	}
