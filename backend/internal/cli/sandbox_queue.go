@@ -331,12 +331,16 @@ func writeSandboxQueueItem(queue string, item sandboxQueueItem, now time.Time) (
 // hook and, when some are left, starts a later drain so they are not stranded
 // if the agent goes quiet.
 func (c *commandContext) drainSandboxQueue(ctx context.Context, sessionID string) {
+	// agy runs hooks as its own children, so the parent is this launch's agy
+	// process.
+	agyPID := os.Getppid()
+	if !launchIsTerminal(ctx, agyPID) {
+		return
+	}
 	if !c.drainSandboxQueueOnce(ctx, sessionID) {
 		return
 	}
-	// agy runs hooks as its own children, so the parent is this launch's agy
-	// process. Without its start time there is no safe fence, so no retry.
-	agyPID := os.Getppid()
+	// Without the launch's start time there is no safe fence, so no retry.
 	started, ok := c.deps.ProcessStartedAt(ctx, agyPID)
 	if !ok {
 		return
@@ -359,7 +363,39 @@ func (c *commandContext) launchStillRunning(ctx context.Context, launch string) 
 		return false
 	}
 	started, ok := c.deps.ProcessStartedAt(ctx, pid)
-	return ok && started.UnixNano() == want
+	return ok && started.UnixNano() == want && launchIsTerminal(ctx, pid)
+}
+
+// processCommandLine returns a process's command line. Tests replace it.
+var processCommandLine = func(ctx context.Context, pid int) (string, error) {
+	out, err := aoprocess.CommandContext(ctx, "ps", "-o", "command=", "-p", strconv.Itoa(pid)).Output()
+	return strings.TrimSpace(string(out)), err
+}
+
+// launchIsTerminal reports whether the agy process pid is not an agy Chat
+// server. Chat changes approval per turn without restarting agy, so its
+// inherited AO_PERMISSION_MODE may be stale; a Chat host reattached after an
+// upgrade may still carry a queue token. An unreadable command line counts as
+// Chat, so nothing runs without the check.
+func launchIsTerminal(ctx context.Context, pid int) bool {
+	cmdline, err := processCommandLine(ctx, pid)
+	if err != nil || strings.TrimSpace(cmdline) == "" {
+		return false
+	}
+	return !isAgyChatServer(cmdline)
+}
+
+// isAgyChatServer recognises `agy acp …` and the separate agy_acp_server.
+func isAgyChatServer(cmdline string) bool {
+	fields := strings.Fields(cmdline)
+	if len(fields) == 0 {
+		return false
+	}
+	binary := strings.ToLower(filepath.Base(fields[0]))
+	if strings.Contains(binary, "agy_acp_server") {
+		return true
+	}
+	return slices.Contains(fields[1:], "acp")
 }
 
 // drainSandboxQueueLater is the detached later drain: it retries every

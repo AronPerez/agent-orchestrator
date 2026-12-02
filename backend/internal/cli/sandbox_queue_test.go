@@ -5,6 +5,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -33,7 +34,33 @@ var laterDrains struct {
 	launches []string
 }
 
+// agyCommandLine is the command line tests report for the hook's agy parent:
+// an agy Terminal launch unless a test says otherwise.
+var agyCommandLine = struct {
+	sync.Mutex
+	line string
+	err  error
+}{line: "/usr/local/bin/agy --add-dir /ws --mode auto"}
+
+func setAgyCommandLine(t *testing.T, line string, err error) {
+	t.Helper()
+	agyCommandLine.Lock()
+	previous, previousErr := agyCommandLine.line, agyCommandLine.err
+	agyCommandLine.line, agyCommandLine.err = line, err
+	agyCommandLine.Unlock()
+	t.Cleanup(func() {
+		agyCommandLine.Lock()
+		agyCommandLine.line, agyCommandLine.err = previous, previousErr
+		agyCommandLine.Unlock()
+	})
+}
+
 func init() {
+	processCommandLine = func(context.Context, int) (string, error) {
+		agyCommandLine.Lock()
+		defer agyCommandLine.Unlock()
+		return agyCommandLine.line, agyCommandLine.err
+	}
 	startLaterDrain = func(dir, launch string) error {
 		laterDrains.Lock()
 		defer laterDrains.Unlock()
@@ -949,5 +976,63 @@ func TestAHookWithoutAQueueTokenLeavesTheQueueAlone(t *testing.T) {
 	}
 	if got := takeLaterDrains(); len(got) != 0 {
 		t.Fatalf("started a later drain without a queue identity: %v", got)
+	}
+}
+
+func TestIsAgyChatServer(t *testing.T) {
+	for line, want := range map[string]bool{
+		"/Users/me/.local/bin/agy acp --app-data-dir antigravity-acp":                true,
+		"/opt/agy/agy_acp_server --stdio":                                            true,
+		"/Users/me/.local/bin/agy --add-dir /ws --mode auto --prompt-interactive go": false,
+		"/Users/me/.local/bin/agy --add-dir /ws --conversation abc":                  false,
+		"": false,
+	} {
+		if got := isAgyChatServer(line); got != want {
+			t.Errorf("isAgyChatServer(%q) = %v, want %v", line, got, want)
+		}
+	}
+}
+
+// A Chat host reattached after an upgrade may still carry a queue token and an
+// inherited Auto mode; its hooks and later drains must not deliver.
+func TestAChatHostNeverDelivers(t *testing.T) {
+	for name, c := range map[string]struct {
+		line string
+		err  error
+	}{
+		"agy acp":            {line: "/usr/local/bin/agy acp --app-data-dir antigravity-acp"},
+		"agy_acp_server":     {line: "/opt/agy/agy_acp_server"},
+		"unreadable command": {err: errors.New("ps failed")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			agySession(t, "")
+			daemon := startQueueDaemon(t, 0)
+			workspace, queue := agyWorkspace(t)
+			writeQueueItem(t, queue, "1-a.json", []string{"send", "--session", "o", "--message", "x"})
+			setAgyCommandLine(t, c.line, c.err)
+			takeLaterDrains()
+			runAgyHook(t, workspace, &http.Client{Transport: sandboxTransport{}})
+			runAgyHook(t, workspace, nil)
+			if got := daemon.paths(); len(got) != 0 {
+				t.Fatalf("a Chat host delivered %v", got)
+			}
+			if items := queuedItems(t, queue); len(items) != 1 {
+				t.Fatalf("queue = %+v", items)
+			}
+			if got := takeLaterDrains(); len(got) != 0 {
+				t.Fatalf("a Chat host started a later drain: %v", got)
+			}
+
+			// A later drain fenced to that host stops too.
+			shortRetries(t)
+			t.Setenv(sandboxQueueLaunchEnv, "4242:"+strconv.FormatInt(agyStarted.UnixNano(), 10))
+			alive, startedAt := launchDeps(true, agyStarted)
+			if _, _, err := executeCLI(t, Deps{In: strings.NewReader(""), ProcessAlive: alive, ProcessStartedAt: startedAt}, "hooks", "agy", "drain-later"); err != nil {
+				t.Fatal(err)
+			}
+			if got := daemon.paths(); len(got) != 0 {
+				t.Fatalf("a later drain for a Chat host delivered %v", got)
+			}
+		})
 	}
 }
