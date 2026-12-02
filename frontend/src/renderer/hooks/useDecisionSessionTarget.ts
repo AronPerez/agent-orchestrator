@@ -1,5 +1,3 @@
-import { useQueryClient } from "@tanstack/react-query";
-import { useCallback, useSyncExternalStore } from "react";
 import {
 	decisionSessionTarget,
 	resolveDecisionMachine,
@@ -8,10 +6,9 @@ import {
 	type DecisionWorkspaceSource,
 } from "../lib/decision-session-target";
 import type { DecisionCall } from "../lib/decision-inbox";
-import type { WorkspaceSummary } from "../types/workspace";
 import { useDecisionBoard } from "./useDecisionInbox";
 import { useConnectedHosts } from "./useHostConnection";
-import { remoteWorkspaceQueryKey, useWorkspaceQuery } from "./useWorkspaceQuery";
+import { useRemoteHostWorkspacesQuery, useWorkspaceQuery } from "./useWorkspaceQuery";
 
 /** The machine that holds the call's sessions, as its workspaces load. */
 export function useDecisionMachine(call: Pick<DecisionCall, "hostId" | "machineLabel">): DecisionMachine {
@@ -22,15 +19,15 @@ export function useDecisionMachine(call: Pick<DecisionCall, "hostId" | "machineL
 		status: localQuery.isSuccess ? "ready" : localQuery.isError ? "error" : "loading",
 		workspaces: localQuery.data ?? [],
 	};
-	// The connected host's own workspace list, read from the cache its
-	// sidebar section keeps current. Read every render, whichever host the
-	// call turns out to belong to, so the hook order never changes.
-	const queryClient = useQueryClient();
-	const subscribe = useCallback((notify: () => void) => queryClient.getQueryCache().subscribe(notify), [queryClient]);
-	const remoteState = useSyncExternalStore(subscribe, () => queryClient.getQueryState<WorkspaceSummary[]>(remoteWorkspaceQueryKey(call.hostId)));
+	// A call from a connected machine reads that machine's workspace list, in
+	// the same cache its other views use, and starts the read itself: no other
+	// view may have loaded it yet. Called every render, whichever machine the
+	// call belongs to, so the hook order never changes.
+	const remoteHost = servingHostId !== undefined && call.hostId !== servingHostId && connectedHosts.includes(call.hostId);
+	const remoteQuery = useRemoteHostWorkspacesQuery(call.hostId, { enabled: remoteHost });
 	const remote: DecisionWorkspaceSource = {
-		status: remoteState?.status === "success" ? "ready" : remoteState?.status === "error" ? "error" : "loading",
-		workspaces: remoteState?.data ?? [],
+		status: remoteQuery.isSuccess ? "ready" : remoteQuery.isError ? "error" : "loading",
+		workspaces: remoteQuery.data ?? [],
 	};
 	return resolveDecisionMachine({ call, servingHostId, connectedHosts, local, remote });
 }

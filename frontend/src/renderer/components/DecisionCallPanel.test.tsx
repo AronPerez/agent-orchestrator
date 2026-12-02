@@ -937,6 +937,12 @@ describe("DecisionCallPanel", () => {
 		const earlier: DecisionCall = { ...call, id: "dec_earlier", link: "ao://decisions/dec_earlier", title: "Which layout first?", state: "done", stateLabel: "Done", choice: "other", chosenLabel: "Something else", note: "Show me the trees", outcome: "Drew the trees", changedAfterClose: false };
 		const later: DecisionCall = { ...call, id: "dec_later", link: "ao://decisions/dec_later", title: "With the trees in hand, which plan?", context: "Follow-up to ao://decisions/dec_1.", raisedAt: "2026-11-19T09:00:00Z", changedAfterClose: false };
 		const unrelated: DecisionCall = { ...later, id: "dec_other", title: "Mentions dec_10 only", context: "About dec_10." };
+		// Names this call only in how it ended.
+		const citedInOutcome: DecisionCall = { ...later, id: "dec_outcome", title: "Ship the plan?", context: "Ready to go.", state: "done", stateLabel: "Done", outcome: "Shipped as ao://decisions/dec_1 asked.", raisedAt: "2026-11-20T09:00:00Z" };
+		// Raised before this call, and closed with an outcome that names it: an earlier decision, not a later one.
+		const olderCitingInOutcome: DecisionCall = { ...citedInOutcome, id: "dec_older", title: "Start the rebuild?", raisedAt: "2026-11-17T09:00:00Z" };
+		// Names this call in its context, so it came later, though its machine's clock ran behind.
+		const skewedFollowUp: DecisionCall = { ...later, id: "dec_skewed", title: "Which mirror for the trees?", context: "After ao://decisions/dec_1.", raisedAt: "2026-11-18T08:59:58Z" };
 
 		function route(main: DecisionCall) {
 			getMock.mockImplementation((path: string, init?: { params?: { path?: { id?: string }; query?: { q?: string } } }) => {
@@ -945,7 +951,7 @@ describe("DecisionCallPanel", () => {
 					const found = [main, earlier].find((candidate) => candidate.id === id);
 					return Promise.resolve(found ? { data: { call: found, history: [] }, response: { status: 200 } } : { error: {}, response: { status: 404 } });
 				}
-				if (path === "/api/v1/decisions" && init?.params?.query?.q) return Promise.resolve({ data: { calls: [main, later, unrelated] }, response: { status: 200 } });
+				if (path === "/api/v1/decisions" && init?.params?.query?.q) return Promise.resolve({ data: { calls: [main, later, unrelated, citedInOutcome, olderCitingInOutcome, skewedFollowUp] }, response: { status: 200 } });
 				return Promise.resolve({ data: { call: main, history }, response: { status: 200 } });
 			});
 		}
@@ -972,9 +978,13 @@ describe("DecisionCallPanel", () => {
 			expect(earlierGroup).toHaveTextContent("Your note: Show me the trees");
 			expect(earlierGroup).toHaveTextContent("Outcome: Drew the trees");
 			const laterGroup = await within(material).findByRole("region", { name: "Later decisions" });
-			// Found by searching for this call's id, kept only when its text names this call.
-			expect(within(laterGroup).getAllByRole("button").map((row) => row.textContent)).toEqual([expect.stringContaining("With the trees in hand")]);
-			await userEvent.click(within(laterGroup).getByRole("button"));
+			// Found by searching for this call's id, kept when its context names this call, or its outcome does and it was raised later; newest first.
+			expect(within(laterGroup).getAllByRole("button").map((row) => row.textContent)).toEqual([
+				expect.stringContaining("Ship the plan?"),
+				expect.stringContaining("With the trees in hand"),
+				expect.stringContaining("Which mirror for the trees?"),
+			]);
+			await userEvent.click(within(laterGroup).getByRole("button", { name: /With the trees in hand/ }));
 			expect(navigateMock).toHaveBeenCalledWith({ to: "/decisions", search: { call: "dec_later" } });
 		});
 
