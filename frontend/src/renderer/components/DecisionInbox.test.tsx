@@ -209,6 +209,13 @@ describe("DecisionInbox", () => {
 			expect(onOpen).toHaveBeenCalledWith(entry);
 		});
 
+		it("gives the reason with the recommendation, and with the button that takes it", () => {
+			const withReason = { ...entry, call: { ...entry.call, recommendWhy: "The soak found nothing in the last ten releases." } };
+			render(<DecisionInbox {...props()} entries={[withReason]} />);
+			expect(screen.getByText(/^Recommended:/).closest("p")).toHaveTextContent("Recommended: Ship today · The soak found nothing in the last ten releases.");
+			expect(screen.getByRole("button", { name: "Ship today" })).toHaveAccessibleDescription("Recommended: Ship today · The soak found nothing in the last ten releases.");
+		});
+
 		it("opens the call, not send, when the recommendation needs a note", async () => {
 			const onAnswer = vi.fn();
 			const onOpen = vi.fn();

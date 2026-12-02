@@ -1,5 +1,5 @@
 import { LoaderCircle } from "@/components/app-icons";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import type { DecisionAnswerHold } from "../lib/decision-answer-guard";
 import { decisionOptionRequiresNote, type DecisionInboxAnswer, type DecisionInboxEntry } from "../lib/decision-inbox";
@@ -187,14 +187,16 @@ function ShortCard({ entry, disabled, pendingOption, onAnswer, onOpen }: {
 	const recommended = index >= 0 ? call.options[index] : undefined;
 	const others = recommended ? call.options.length - 1 : 0;
 	const sending = recommended !== undefined && pendingOption === index + 1;
+	const recommendationId = useId();
 	return (
 		<>
 			<h3 className="mt-1 text-control font-medium leading-snug text-foreground">
 				<button type="button" className="text-left hover:underline focus-visible:underline" onClick={() => onOpen(entry)}>{call.title}</button>
 			</h3>
 			{recommended ? (
-				<p className="mt-1 line-clamp-2 text-caption leading-relaxed text-muted-foreground">
+				<p id={recommendationId} className="mt-1 line-clamp-2 text-caption leading-relaxed text-muted-foreground">
 					<Trans i18nKey="decisions.needsYou.recommended" values={{ option: recommended.label }} components={{ option: <span className="font-medium text-foreground" /> }} />
+					{call.recommendWhy ? ` · ${call.recommendWhy}` : null}
 				</p>
 			) : null}
 			<p className="mt-1.5 truncate text-caption text-passive">
@@ -209,6 +211,8 @@ function ShortCard({ entry, disabled, pendingOption, onAnswer, onOpen }: {
 						className="min-w-0 justify-start"
 						disabled={disabled}
 						aria-busy={sending || undefined}
+						// The button names only the option; the line above says it is recommended and why.
+						aria-describedby={recommendationId}
 						onClick={() => decisionOptionRequiresNote(call, index + 1) ? onOpen(entry) : onAnswer(entry, index + 1)}
 					>
 						{sending ? <LoaderCircle className="size-icon-sm shrink-0 animate-spin" aria-hidden="true" /> : null}
