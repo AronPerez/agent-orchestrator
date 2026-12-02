@@ -136,7 +136,7 @@ func TestReviewCommandLaunchesHostTrustedInteractiveTUI(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantPrompt := "Read and follow the reviewer system instructions at `/ao/prompts/worker/reviewer/system.md`, then Read and follow `/ao/task.md`."
-	want := []string{"/opt/agy/bin/agy", "--sandbox", "--settings", reviewerSettings, "--add-dir", "/worker", "--add-dir", "/ao/prompts/worker/reviewer", "--prompt-interactive", wantPrompt}
+	want := []string{"/opt/agy/bin/agy", "--sandbox", "--settings", reviewerSettings(filepath.Join(dataDir, "reviewer-runtime", "review-worker-1", "config")), "--add-dir", "/worker", "--add-dir", "/ao/prompts/worker/reviewer", "--prompt-interactive", wantPrompt}
 	if !slices.Equal(spec.Argv, want) || spec.WorkingDirectory != "/worker" {
 		t.Fatalf("spec = %+v, want argv %#v", spec, want)
 	}
@@ -162,7 +162,7 @@ func TestReviewCommandPassesConfiguredModel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"/opt/agy/bin/agy", "--sandbox", "--settings", reviewerSettings, "--model", "gemini-3-pro", "--add-dir", "/worker", "--add-dir", "/ao/prompts/worker/reviewer", "--prompt-interactive", "Read and follow `/ao/task.md`."}
+	want := []string{"/opt/agy/bin/agy", "--sandbox", "--settings", reviewerSettings(filepath.Join(inv.DataDir, "reviewer-runtime", "review-worker-1", "config")), "--model", "gemini-3-pro", "--add-dir", "/worker", "--add-dir", "/ao/prompts/worker/reviewer", "--prompt-interactive", "Read and follow `/ao/task.md`."}
 	if !slices.Equal(spec.Argv, want) {
 		t.Fatalf("argv = %#v, want %#v", spec.Argv, want)
 	}
@@ -449,7 +449,7 @@ func TestReviewerSettingsDenyEditsAndWorkerCommands(t *testing.T) {
 			Deny []string `json:"deny"`
 		} `json:"permissions"`
 	}
-	if err := json.Unmarshal([]byte(reviewerSettings), &settings); err != nil {
+	if err := json.Unmarshal([]byte(reviewerSettings(t.TempDir())), &settings); err != nil {
 		t.Fatalf("reviewer settings are not JSON: %v", err)
 	}
 	for _, rule := range []string{
@@ -507,5 +507,49 @@ func TestReviewCommandInstallsActivityHooksInTheCheckout(t *testing.T) {
 		WorkspacePath: "/worker", Prompt: "p",
 	}); err == nil || !strings.Contains(err.Error(), "hooks") {
 		t.Fatalf("hook install failure err = %v", err)
+	}
+}
+
+// agy's --settings replaces each permissions list it names, so the reviewer's
+// deny list must carry the deny rules already saved in the reviewer's own agy
+// home (for example "always deny" answers given in an earlier review) rather
+// than drop them.
+func TestReviewCommandKeepsDenyRulesSavedInTheReviewerHome(t *testing.T) {
+	dataDir := t.TempDir()
+	home := filepath.Join(dataDir, "reviewer-runtime", "review-worker-1", "config")
+	settingsDir := filepath.Join(home, ".gemini", "antigravity-cli")
+	if err := os.MkdirAll(settingsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	saved := `{"permissions":{"deny":["command(curl)","command(git push)"],"allow":["command(make test)"],"ask":["command(rm)"]}}`
+	if err := os.WriteFile(filepath.Join(settingsDir, "settings.json"), []byte(saved), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	spec, err := testReviewer(strings.Join(requiredFlags, "\n"), "1.1.9").ReviewCommand(context.Background(), ports.ReviewInvocation{
+		DataDir: dataDir, ReviewerID: "review-worker-1", TaskPromptRoot: "/ao/prompts/worker/reviewer",
+		WorkspacePath: "/worker", Prompt: "Read and follow `/ao/task.md`.",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.Index(spec.Argv, "--settings")
+	if i < 0 {
+		t.Fatalf("argv has no --settings: %v", spec.Argv)
+	}
+	var settings struct {
+		Permissions map[string][]string `json:"permissions"`
+	}
+	if err := json.Unmarshal([]byte(spec.Argv[i+1]), &settings); err != nil {
+		t.Fatal(err)
+	}
+	want := append([]string{"command(curl)", "command(git push)"}, slices.DeleteFunc(slices.Clone(reviewerDenyRules), func(rule string) bool { return rule == "command(git push)" })...)
+	if !slices.Equal(settings.Permissions["deny"], want) {
+		t.Fatalf("deny = %q, want the saved rules then the reviewer's, each once: %q", settings.Permissions["deny"], want)
+	}
+	if _, ok := settings.Permissions["allow"]; ok {
+		t.Fatal("session settings must not set allow: it would replace the saved list")
+	}
+	if _, ok := settings.Permissions["ask"]; ok {
+		t.Fatal("session settings must not set ask: it would replace the saved list")
 	}
 }

@@ -43,13 +43,48 @@ var requiredFlags = []string{"--agent", "--conversation", "--prompt-interactive"
 // Posting and recording the review (gh api --method POST, ao review submit)
 // stay allowed. Shell commands can still write files, so this is not
 // read-only isolation: see HostTrustWarning.
-var reviewerSettings = func() string {
-	encoded, err := json.Marshal(map[string]any{"permissions": map[string]any{"deny": reviewerDenyRules}})
+//
+// agy's --settings replaces each permissions list it names, so the deny rules
+// already saved in the reviewer's own agy home (configRoot) come first and
+// the reviewer's are added; allow and ask are not set, so agy keeps the saved
+// lists.
+func reviewerSettings(configRoot string) string {
+	var deny []string
+	for _, rule := range append(savedDenyRules(configRoot), reviewerDenyRules...) {
+		if !slices.Contains(deny, rule) {
+			deny = append(deny, rule)
+		}
+	}
+	encoded, err := json.Marshal(map[string]any{"permissions": map[string]any{"deny": deny}})
 	if err != nil {
 		panic("agy reviewer: encode session settings: " + err.Error())
 	}
 	return string(encoded)
-}()
+}
+
+// savedDenyRules reads permissions.deny from settings.json in the reviewer's
+// agy home. Missing or unreadable settings contribute nothing.
+func savedDenyRules(configRoot string) []string {
+	raw, err := os.ReadFile(filepath.Join(configRoot, ".gemini", agentagy.CLIStorageDir, "settings.json")) //nolint:gosec // AO-owned reviewer home
+	if err != nil {
+		return nil
+	}
+	var settings struct {
+		Permissions struct {
+			Deny []string `json:"deny"`
+		} `json:"permissions"`
+	}
+	if json.Unmarshal(raw, &settings) != nil {
+		return nil
+	}
+	var deny []string
+	for _, rule := range settings.Permissions.Deny {
+		if rule = strings.TrimSpace(rule); rule != "" {
+			deny = append(deny, rule)
+		}
+	}
+	return deny
+}
 
 var reviewerDenyRules = []string{
 	"write_file(*)", "mcp(*)",
@@ -138,7 +173,7 @@ func (r *Reviewer) ReviewCommand(ctx context.Context, inv ports.ReviewInvocation
 		prompt = "Read and follow the reviewer system instructions at `" + filepath.ToSlash(inv.SystemPromptFile) + "`, then " + prompt
 	}
 	return ports.ReviewCommandSpec{
-		Argv:             withReviewerSettings(interactiveArgv(binary, inv.WorkspacePath, inv.TaskPromptRoot, inv.Config.Model, prompt)),
+		Argv:             withReviewerSettings(interactiveArgv(binary, inv.WorkspacePath, inv.TaskPromptRoot, inv.Config.Model, prompt), env.ConfigRoot),
 		Env:              envVars,
 		WorkingDirectory: inv.WorkspacePath,
 	}, nil
@@ -345,8 +380,8 @@ func writePrivateJSON(path string, value any) error {
 }
 
 // withReviewerSettings puts reviewerSettings right after `agy --sandbox`.
-func withReviewerSettings(argv []string) []string {
-	return slices.Insert(argv, 2, "--settings", reviewerSettings)
+func withReviewerSettings(argv []string, configRoot string) []string {
+	return slices.Insert(argv, 2, "--settings", reviewerSettings(configRoot))
 }
 
 func interactiveArgv(binary, workspacePath, promptRoot, model, prompt string) []string {
