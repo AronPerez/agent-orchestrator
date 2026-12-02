@@ -438,6 +438,69 @@ describe("DecisionsView", () => {
 			expect(navigateMock).toHaveBeenLastCalledWith({ to: "/decisions", search: {} });
 		});
 
+		it("keeps a call holding unsent text when switching to the list, so the text is not lost", async () => {
+			answer(board([oldest, middle]), { dec_1: oldest, dec_2: middle });
+			renderView(<DecisionsView callId="dec_1" />);
+			const note = await openNote();
+			// Focus by hand: with no layout here, a pointer press beside the board lands on the resize divider.
+			act(() => note.focus());
+			await userEvent.keyboard("not sent yet");
+			await userEvent.click(within(strip()).getByRole("tab", { name: "Needs you 2" }));
+			expect(navigateMock).toHaveBeenLastCalledWith({ to: "/decisions", search: { view: "needs", call: "dec_1" } });
+		});
+
+		it("carries the board's narrowing to the list and back, and into a call opened from it", async () => {
+			answer(board([oldest, middle]), { dec_1: oldest, dec_2: middle });
+			const view = renderView(<DecisionsView project="shop" />);
+			await screen.findByRole("button", { name: /^Question dec_1/ });
+			await userEvent.click(within(strip()).getByRole("tab", { name: "Needs you 2" }));
+			expect(navigateMock).toHaveBeenLastCalledWith({ to: "/decisions", search: { view: "needs", project: "shop" } });
+			view.rerender(<QueryClientProvider client={clientOf(view)}><TooltipProvider><DecisionsView view="needs" project="shop" /></TooltipProvider></QueryClientProvider>);
+			// The list shows every project's waiting calls even so.
+			expect(within(await list()).getAllByRole("listitem")).toHaveLength(2);
+			await userEvent.click(screen.getByRole("button", { name: "Open Question dec_2" }));
+			expect(navigateMock).toHaveBeenLastCalledWith({ to: "/decisions", search: { view: "needs", call: "dec_2", project: "shop" } });
+			await userEvent.click(within(strip()).getByRole("tab", { name: "Board" }));
+			expect(navigateMock).toHaveBeenLastCalledWith({ to: "/decisions", search: { project: "shop" } });
+		});
+
+		it("keeps the list through a search, so clearing it comes back to the list", async () => {
+			answer(board([oldest]), { dec_1: oldest });
+			const view = renderView(<DecisionsView view="needs" />);
+			await list();
+			await userEvent.click(screen.getByRole("button", { name: "Search all decisions" }));
+			await userEvent.type(screen.getByRole("searchbox", { name: "Search all decisions" }), "auth");
+			await waitFor(() => expect(navigateMock).toHaveBeenCalledWith({ to: "/decisions", search: { view: "needs", q: "auth" }, replace: true }));
+			getMock.mockImplementation((path: string) => path === "/api/v1/decisions/board"
+				? Promise.resolve(board([oldest]))
+				: Promise.resolve({ data: { calls: [] }, response: { status: 200 } }));
+			view.rerender(<QueryClientProvider client={clientOf(view)}><TooltipProvider><DecisionsView view="needs" query="auth" /></TooltipProvider></QueryClientProvider>);
+			await userEvent.click(await screen.findByRole("button", { name: "Clear search" }));
+			expect(navigateMock).toHaveBeenLastCalledWith({ to: "/decisions", search: { view: "needs" }, replace: true });
+		});
+
+		it("says when the list could not be refreshed, keeping the last one and offering a retry", async () => {
+			answer(board([oldest]), { dec_1: oldest });
+			const view = renderView(<DecisionsView view="needs" />);
+			await list();
+			answer({ error: { error: "internal", code: "DECISION_BOARD_FAILED", message: "Unable to load decisions", requestId: "req-7" } });
+			await act(() => clientOf(view).invalidateQueries());
+			const alert = await screen.findByRole("alert", undefined, { timeout: 4_000 });
+			expect(alert).toHaveTextContent("Unable to load decisions");
+			expect(within(alert).getByRole("button", { name: "Retry" })).toBeInTheDocument();
+			expect(within(await list()).getAllByRole("listitem")).toHaveLength(1);
+		});
+
+		it.each([
+			["the list when calls wait", board([oldest]), { view: "needs" }],
+			["the board when none does", board([working("dec_7")]), {}],
+			["the board when the count cannot be read", { error: { error: "internal", code: "DECISION_BOARD_FAILED", message: "Unable to load decisions" } }, {}],
+		])("opened before the count was known, settles on %s", async (_label, result, search) => {
+			answer(result);
+			renderView(<DecisionsView view="auto" project="shop" />);
+			await waitFor(() => expect(navigateMock).toHaveBeenCalledWith({ to: "/decisions", search: { ...search, project: "shop" }, replace: true }), { timeout: 4_000 });
+		});
+
 		it("gives way to a search, which shows its results instead", async () => {
 			answer(board([oldest]), { dec_1: oldest });
 			getMock.mockImplementation((path: string) => path === "/api/v1/decisions/board"

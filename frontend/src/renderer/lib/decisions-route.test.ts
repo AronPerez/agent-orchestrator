@@ -68,8 +68,9 @@ describe("formatDecisionCount", () => {
 });
 
 describe("the Needs you view", () => {
-	it("keeps view=needs and nothing else for view", () => {
+	it("keeps view=needs or view=auto and nothing else for view", () => {
 		expect(validateDecisionsSearch({ view: "needs" })).toEqual({ view: "needs" });
+		expect(validateDecisionsSearch({ view: "auto" })).toEqual({ view: "auto" });
 		expect(validateDecisionsSearch({ view: "needs", call: "dec_1" })).toEqual({ view: "needs", call: "dec_1" });
 		expect(validateDecisionsSearch({ view: "board" })).toEqual({});
 		expect(validateDecisionsSearch({ view: "NEEDS" })).toEqual({});

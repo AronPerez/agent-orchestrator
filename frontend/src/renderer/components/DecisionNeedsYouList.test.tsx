@@ -30,6 +30,13 @@ describe("DecisionNeedsYouList", () => {
 		expect(row).not.toHaveTextContent("Recommended");
 	});
 
+	it("describes each Open with where the call came from, so calls with the same title can be told apart", () => {
+		render(<DecisionNeedsYouList calls={[call({ id: "dec_1", title: "Approve this plan?" }), call({ id: "dec_2", title: "Approve this plan?", projectName: "Cloud", ownerSessionName: "worker 2", raisedAt: "2026-11-18T10:00:00Z" })]} onOpen={vi.fn()} onShowBoard={vi.fn()} />);
+		const [first, second] = screen.getAllByRole("button", { name: "Open Approve this plan?" });
+		expect(first).toHaveAccessibleDescription(/^Shop, worker 1, Raised /);
+		expect(second).toHaveAccessibleDescription(/^Cloud, worker 2, Raised /);
+	});
+
 	it("opens the call its button names", async () => {
 		const onOpen = vi.fn();
 		render(<DecisionNeedsYouList calls={[call({ id: "dec_1" }), call({ id: "dec_2", raisedAt: "2026-11-18T10:00:00Z" })]} onOpen={onOpen} onShowBoard={vi.fn()} />);
