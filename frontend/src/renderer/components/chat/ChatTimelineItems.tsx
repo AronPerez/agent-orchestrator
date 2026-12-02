@@ -16,7 +16,7 @@ import { ChatImage } from "./ChatImage";
 import { useSentAttachmentPreview } from "../../lib/sent-attachment-previews";
 import { CloudMessageAttachments } from "./CloudMessageAttachments";
 import { splitCloudAttachmentReferences } from "../../lib/cloud-attachments";
-import { createContext, Fragment, memo, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ClipboardEvent, type ReactNode } from "react";
+import { createContext, Fragment, lazy, memo, Suspense, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ClipboardEvent, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
@@ -135,6 +135,7 @@ import { cn } from "../../lib/utils";
 import { caretNotation, stripAnsi } from "../../lib/ansi";
 import { getApiBaseUrl } from "../../lib/api-client";
 import { readArtifactRef, readRenderRef } from "../../lib/render-frame";
+import { readA2uiRef } from "../../lib/a2ui";
 import { aoToolView, mcpToolArguments, mcpToolName, type AOToolView } from "../../lib/mcp-tool";
 import { isWebLink, openLinkInSystemBrowser } from "../../lib/external-link-policy";
 import { useComposerTokenRenderer } from "./sentComposerTokens";
@@ -2007,6 +2008,9 @@ function DeliveryNote({ state }: { state: DeliveryState }) {
 /* activities                                                                  */
 /* -------------------------------------------------------------------------- */
 
+// The @a2ui packages load only when a chat holds an A2UI surface (beta).
+const A2uiSurfaceRow = lazy(() => import("./a2ui/A2uiSurfaceRow"));
+
 /**
  * One activity, routed to the renderer for its kind.
  *
@@ -2036,6 +2040,7 @@ export function ActivityRow({
 	// session's, say) is not one this daemon serves.
 	const renderRef = activity.activityKind === "system" ? readRenderRef(activity.detail) : undefined;
 	const artifactRef = activity.activityKind === "system" ? readArtifactRef(activity.detail) : undefined;
+	const a2uiRef = activity.activityKind === "system" ? readA2uiRef(activity.detail) : undefined;
 
 	let content: ReactNode;
 	if (activity.activityKind === "mcp_tool") content = <McpToolRow activity={activity} />;
@@ -2054,6 +2059,11 @@ export function ActivityRow({
 		<div className="min-w-0" data-chat-activity-id={activity.id}>
 			{renderRef ? <RenderFrame render={renderRef} /> : <RenderFrame artifact={artifactRef!} foldKey={activity.id} />}
 		</div>
+	);
+	else if (a2uiRef) content = (
+		<Suspense fallback={null}>
+			<A2uiSurfaceRow activityId={activity.id} surface={a2uiRef} />
+		</Suspense>
 	);
 	else content = <GenericActivityRow activity={activity} repeats={repeats} />;
 

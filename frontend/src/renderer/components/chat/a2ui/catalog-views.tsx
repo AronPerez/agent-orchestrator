@@ -1,0 +1,226 @@
+/**
+ * Orchestrator's read-only A2UI chat catalog, drawn with the app's own
+ * primitives and tokens. Nothing falls back to A2UI's basic catalog: the
+ * catalog document lists six components and every one is drawn here.
+ *
+ * Read-only by construction: no view renders a control, a link or HTML.
+ * Text is a React text node (never Markdown), and an EntityLink is a labelled
+ * reference, not something to click. The daemon refuses anything else before
+ * it is stored; the message processor checks the stored messages again
+ * against the same catalog.
+ */
+import type { ReactNode } from "react";
+import { createComponentImplementation, type ReactCatalogComponent } from "@a2ui/react";
+import { Catalog, type ComponentApi, type FunctionApi, type FunctionImplementation } from "@a2ui/web_core/v1_0";
+import {
+	CircleAlert,
+	CircleCheck,
+	CircleX,
+	File,
+	FileText,
+	GitBranch,
+	GitMerge,
+	GitPullRequest,
+	ListChecks,
+	LoaderCircle,
+	QuestionMark,
+	SquareTerminal,
+} from "@/components/app-icons";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { cn } from "@/lib/utils";
+import catalogDocument from "./catalog.json";
+
+type Props = Record<string, unknown>;
+type View = (p: { props: Props; buildChild: (id: string, basePath?: string) => ReactNode }) => ReactNode;
+
+const text = (value: unknown) => (value == null ? "" : String(value));
+const optionalText = (value: unknown) => (value == null ? undefined : String(value));
+const GAP = { tight: "gap-1", normal: "gap-2", group: "gap-4" } as const;
+const gap = (value: unknown) => GAP[(value as keyof typeof GAP) ?? "normal"] ?? GAP.normal;
+const ALIGN: Record<string, string> = { start: "items-start", center: "items-center", end: "items-end", baseline: "items-baseline" };
+const JUSTIFY: Record<string, string> = { start: "justify-start", end: "justify-end", spaceBetween: "justify-between" };
+
+function children(props: Props, buildChild: (id: string) => ReactNode): ReactNode[] {
+	return Array.isArray(props.children) ? props.children.map((id) => (typeof id === "string" ? buildChild(id) : null)) : [];
+}
+
+/**
+ * One glyph per state, the same shapes and tokens the sidebar uses (DESIGN.md
+ * §5), so colour is never the only signal: a question mark is waiting on you,
+ * a red alert is something to fix, an amber alert is a review, a green PR is
+ * ready to merge, a green check is checks that passed.
+ */
+const STATUS: Record<string, { glyph: ReactNode; tone: string }> = {
+	working: { glyph: <LoaderCircle className="size-3.5 animate-spin motion-reduce:animate-none" />, tone: "text-status-working" },
+	needsYou: { glyph: <QuestionMark className="size-3.5" />, tone: "text-status-in-review" },
+	validating: { glyph: <LoaderCircle className="size-3.5 animate-spin motion-reduce:animate-none" />, tone: "text-status-validating" },
+	inReview: { glyph: <CircleAlert className="size-3.5" />, tone: "text-status-in-review" },
+	ready: { glyph: <GitPullRequest className="size-3.5" />, tone: "text-status-ready" },
+	passed: { glyph: <CircleCheck className="size-3.5" />, tone: "text-status-ready" },
+	merged: { glyph: <GitMerge className="size-3.5 opacity-70" />, tone: "text-status-merged" },
+	failed: { glyph: <CircleX className="size-3.5" />, tone: "text-destructive" },
+	idle: { glyph: <span className="size-2 rounded-full border border-muted-foreground/60" />, tone: "text-muted-foreground" },
+};
+
+export function A2uiStatus({ state, label }: { state: string; label: string }) {
+	const status = STATUS[state] ?? STATUS.idle;
+	return (
+		<span className="inline-flex min-w-0 items-center gap-1.5 text-sm text-foreground" data-a2ui-status={state}>
+			<span aria-hidden="true" className={cn("inline-flex size-4 shrink-0 items-center justify-center", status.tone)}>
+				{status.glyph}
+			</span>
+			<span className="min-w-0">{label}</span>
+		</span>
+	);
+}
+
+const ENTITY_ICON: Record<string, ReactNode> = {
+	session: <SquareTerminal className="size-3.5" />,
+	pullRequest: <GitPullRequest className="size-3.5" />,
+	artifact: <FileText className="size-3.5" />,
+	decision: <ListChecks className="size-3.5" />,
+	file: <File className="size-3.5" />,
+	branch: <GitBranch className="size-3.5" />,
+};
+// Code-like references read in mono (DESIGN.md §7).
+const MONO_KINDS = new Set(["session", "file", "branch"]);
+
+/** A typed reference the agent named. The pilot draws it; it does not act. */
+export function A2uiEntity({ kind, refId, label }: { kind: string; refId: string; label?: string }) {
+	const shown = label || refId;
+	return (
+		<span
+			className="inline-flex min-w-0 max-w-full items-center gap-1.5 text-sm text-foreground"
+			data-a2ui-entity={kind}
+			title={label && label !== refId ? refId : undefined}
+		>
+			<span aria-hidden="true" className="inline-flex shrink-0 text-muted-foreground">
+				{ENTITY_ICON[kind] ?? ENTITY_ICON.file}
+			</span>
+			<span className={cn("min-w-0 truncate", MONO_KINDS.has(kind) && !label && "font-mono text-[12px]")}>{shown}</span>
+		</span>
+	);
+}
+
+const TEXT_VARIANT: Record<string, string> = {
+	body: "text-md text-foreground",
+	secondary: "text-sm text-muted-foreground",
+	caption: "text-caption text-muted-foreground",
+	heading: "text-subtitle font-semibold text-foreground",
+	code: "font-mono text-[12px] text-foreground",
+};
+
+type Cell = { state?: unknown; label?: unknown; kind?: unknown; ref?: unknown } | string | number | null | undefined;
+
+function TableCellContent({ kind, value }: { kind: string; value: Cell }) {
+	if (value && typeof value === "object" && "state" in value) return <A2uiStatus state={text(value.state)} label={text(value.label)} />;
+	if (value && typeof value === "object" && "ref" in value) {
+		return <A2uiEntity kind={text(value.kind)} refId={text(value.ref)} label={optionalText(value.label)} />;
+	}
+	if (kind === "code") return <span className="font-mono text-[12px]">{text(value)}</span>;
+	return <>{text(value)}</>;
+}
+
+const views: Record<string, View> = {
+	Text: ({ props }) => (
+		<span className={cn("min-w-0 whitespace-pre-line break-words", TEXT_VARIANT[text(props.variant) || "body"] ?? TEXT_VARIANT.body)}>
+			{text(props.text)}
+		</span>
+	),
+	Column: ({ props, buildChild }) =>
+		props.divided ? (
+			// A shared list: one filled surface with hairlines between rows (DESIGN.md shared-list rule).
+			<div className="flex min-w-0 flex-col divide-y divide-border rounded-md bg-secondary/40">
+				{children(props, buildChild).map((child, i) => (
+					<div key={i} className="flex min-w-0 items-center px-3 py-2.5">
+						{child}
+					</div>
+				))}
+			</div>
+		) : (
+			<div className={cn("flex min-w-0 flex-col", gap(props.gap))}>{children(props, buildChild)}</div>
+		),
+	Row: ({ props, buildChild }) => (
+		<div
+			className={cn(
+				"flex min-w-0",
+				gap(props.gap),
+				ALIGN[text(props.align) || "center"],
+				JUSTIFY[text(props.justify) || "start"],
+				props.wrap ? "flex-wrap" : undefined,
+			)}
+		>
+			{children(props, buildChild)}
+		</div>
+	),
+	Table: ({ props }) => {
+		const columns = (Array.isArray(props.columns) ? props.columns : []) as { key: string; label: string; kind?: string }[];
+		const rows = (Array.isArray(props.rows) ? props.rows : []) as Record<string, Cell>[];
+		// The agent cannot know the reply column's width. Prose cells wrap; short
+		// values (code, numbers, statuses, references) stay on one line; anything
+		// still too wide scrolls inside the table's own container.
+		return (
+			// Row hairlines take the border token (the table primitive leaves them currentColor).
+			<div className="min-w-0 [&_tbody_tr]:border-border [&_thead_tr]:border-border-strong" data-a2ui-table="">
+				{props.caption ? <div className="mb-1 text-sm font-medium text-foreground">{text(props.caption)}</div> : null}
+				<Table className="w-auto min-w-full">
+					<TableHeader>
+						<TableRow className="hover:bg-transparent">
+							{columns.map((column) => (
+								<TableHead
+									key={column.key}
+									className={cn("h-8 text-caption font-medium text-muted-foreground", column.kind === "number" && "text-right")}
+								>
+									{text(column.label)}
+								</TableHead>
+							))}
+						</TableRow>
+					</TableHeader>
+					<TableBody>
+						{rows.map((row, i) => (
+							<TableRow key={i} className="hover:bg-transparent">
+								{columns.map((column) => (
+									<TableCell
+										key={column.key}
+										className={cn(
+											"py-1.5 text-sm",
+											(column.kind ?? "text") === "text" && "min-w-32 max-w-80 whitespace-normal break-words",
+											column.kind === "number" && "text-right tabular-nums",
+											column.kind === "entity" && "max-w-72",
+										)}
+									>
+										<TableCellContent kind={column.kind ?? "text"} value={row[column.key]} />
+									</TableCell>
+								))}
+							</TableRow>
+						))}
+					</TableBody>
+				</Table>
+			</div>
+		);
+	},
+	Status: ({ props }) => <A2uiStatus state={text(props.state)} label={text(props.label)} />,
+	EntityLink: ({ props }) => <A2uiEntity kind={text(props.kind)} refId={text(props.ref)} label={optionalText(props.label)} />,
+};
+
+/** The catalog id the daemon stores surfaces under. */
+export const A2UI_CATALOG_ID = catalogDocument.catalogId;
+
+/**
+ * Loads the catalog document and binds each component to its view. A component
+ * the document names with no view, or any function, is a build error rather
+ * than a fallback to A2UI's own styling.
+ */
+export function createChatCatalog(): Catalog<ReactCatalogComponent, FunctionImplementation> {
+	const schemas = Catalog.fromJson(catalogDocument as never);
+	const components = [...schemas.components.entries()].map(([name, api]) => {
+		const view = views[name];
+		if (!view) throw new Error(`The A2UI chat catalog offers ${name} and nothing draws it`);
+		return createComponentImplementation(api, view as never);
+	});
+	if (schemas.functions.size > 0) throw new Error("The read-only A2UI chat catalog offers no functions");
+	return (schemas as unknown as Catalog<ComponentApi, FunctionApi>).withEntries(components as never, [] as never) as unknown as Catalog<
+		ReactCatalogComponent,
+		FunctionImplementation
+	>;
+}

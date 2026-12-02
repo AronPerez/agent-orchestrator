@@ -1,0 +1,408 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://orchestrator.local/catalogs/ao-chat/v1/catalog.json",
+	"catalogId": "https://orchestrator.local/catalogs/ao-chat/v1/catalog.json",
+	"protocolVersion": "1.0",
+	"title": "Orchestrator chat catalog",
+	"description": "Read-only, compact operational UI that coding agents supervised in Orchestrator show in their chat replies: status summaries, tables of PRs, sessions and checks, and typed references to Orchestrator objects.",
+	"instructions": "- Read-only: there are no buttons, inputs, actions or functions. Ask questions in the reply text.\n- Show state truthfully: one Status per item. passed is for checks that passed; ready is a pull request ready to merge.\n- Sentence case for every label. No ALL CAPS, no emoji, no Markdown, no URLs.\n- Peer items are a Table or one divided Column, never a stack of separate cards.\n- Name sessions, PRs, artifacts, decisions, files and branches with EntityLink or entity cells, never as URLs.\n- Keep it compact: no heading if the chat reply already says it.",
+	"components": {
+		"Text": {
+			"type": "object",
+			"description": "Words, drawn as plain text. Sentence case, no Markdown, no links (use EntityLink to name a session, PR, artifact, decision, file or branch).",
+			"properties": {
+				"component": {
+					"const": "Text"
+				},
+				"text": {
+					"$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString",
+					"description": "The text, in sentence case."
+				},
+				"variant": {
+					"type": "string",
+					"enum": [
+						"body",
+						"secondary",
+						"caption",
+						"heading",
+						"code"
+					],
+					"default": "body",
+					"description": "body: normal reading text. secondary: muted explanation. caption: compact metadata. heading: one short title per surface, at most. code: a command, path or other code-like value."
+				},
+				"weight": {
+					"$ref": "#/$defs/Weight"
+				},
+				"accessibility": {
+					"$ref": "#/$defs/AccessibilityAttributes"
+				}
+			},
+			"required": [
+				"component",
+				"text"
+			],
+			"unevaluatedProperties": false
+		},
+		"Column": {
+			"type": "object",
+			"description": "Stacks children vertically. Set divided to true to make a shared list: adjacent rows separated by hairlines, for peer items such as sessions or artifacts. Never nest a divided Column inside another divided Column.",
+			"properties": {
+				"component": {
+					"const": "Column"
+				},
+				"children": {
+					"$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/ChildList"
+				},
+				"gap": {
+					"type": "string",
+					"enum": [
+						"tight",
+						"normal",
+						"group"
+					],
+					"default": "normal",
+					"description": "tight 4px, normal 8px, group 16px between related groups."
+				},
+				"divided": {
+					"type": "boolean",
+					"default": false,
+					"description": "Draw as a shared list with dividers between children."
+				},
+				"weight": {
+					"$ref": "#/$defs/Weight"
+				},
+				"accessibility": {
+					"$ref": "#/$defs/AccessibilityAttributes"
+				}
+			},
+			"required": [
+				"component",
+				"children"
+			],
+			"unevaluatedProperties": false
+		},
+		"Row": {
+			"type": "object",
+			"description": "Lays children out horizontally, for example a Status beside a Text, or a row of Buttons.",
+			"properties": {
+				"component": {
+					"const": "Row"
+				},
+				"children": {
+					"$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/ChildList"
+				},
+				"gap": {
+					"type": "string",
+					"enum": [
+						"tight",
+						"normal",
+						"group"
+					],
+					"default": "normal"
+				},
+				"align": {
+					"type": "string",
+					"enum": [
+						"start",
+						"center",
+						"end",
+						"baseline"
+					],
+					"default": "center"
+				},
+				"justify": {
+					"type": "string",
+					"enum": [
+						"start",
+						"end",
+						"spaceBetween"
+					],
+					"default": "start"
+				},
+				"wrap": {
+					"type": "boolean",
+					"default": false
+				},
+				"weight": {
+					"$ref": "#/$defs/Weight"
+				},
+				"accessibility": {
+					"$ref": "#/$defs/AccessibilityAttributes"
+				}
+			},
+			"required": [
+				"component",
+				"children"
+			],
+			"unevaluatedProperties": false
+		},
+		"Table": {
+			"type": "object",
+			"description": "Rows of peer records with aligned columns, e.g. PRs, sessions, checks or artifacts. Static values only. Prefer this to repeated Rows when items share fields.",
+			"properties": {
+				"component": {
+					"const": "Table"
+				},
+				"caption": {
+					"type": "string",
+					"description": "Optional short title for the table."
+				},
+				"columns": {
+					"type": "array",
+					"minItems": 1,
+					"items": {
+						"type": "object",
+						"properties": {
+							"key": {
+								"type": "string"
+							},
+							"label": {
+								"type": "string",
+								"description": "Sentence-case header."
+							},
+							"kind": {
+								"type": "string",
+								"enum": [
+									"text",
+									"code",
+									"number",
+									"status",
+									"entity"
+								],
+								"default": "text",
+								"description": "number: right-aligned tabular figures. status: cells are Status objects. entity: cells are EntityRef objects."
+							}
+						},
+						"required": [
+							"key",
+							"label"
+						],
+						"additionalProperties": false
+					}
+				},
+				"rows": {
+					"type": "array",
+					"items": {
+						"type": "object",
+						"additionalProperties": {
+							"oneOf": [
+								{
+									"type": "string"
+								},
+								{
+									"type": "number"
+								},
+								{
+									"$ref": "#/$defs/StatusCell"
+								},
+								{
+									"$ref": "#/$defs/EntityRef"
+								}
+							]
+						}
+					},
+					"description": "One object per row, keyed by column key."
+				},
+				"weight": {
+					"$ref": "#/$defs/Weight"
+				},
+				"accessibility": {
+					"$ref": "#/$defs/AccessibilityAttributes"
+				}
+			},
+			"required": [
+				"component",
+				"columns",
+				"rows"
+			],
+			"unevaluatedProperties": false
+		},
+		"Status": {
+			"type": "object",
+			"description": "One status glyph with its sentence-case label, e.g. working, needs you, checks passed, ready to merge. Use exactly one per item.",
+			"properties": {
+				"component": {
+					"const": "Status"
+				},
+				"state": {
+					"type": "string",
+					"enum": [
+						"working",
+						"needsYou",
+						"validating",
+						"inReview",
+						"ready",
+						"passed",
+						"merged",
+						"failed",
+						"idle"
+					]
+				},
+				"label": {
+					"$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString",
+					"description": "Short sentence-case text, e.g. 'Checks failing'."
+				},
+				"weight": {
+					"$ref": "#/$defs/Weight"
+				},
+				"accessibility": {
+					"$ref": "#/$defs/AccessibilityAttributes"
+				}
+			},
+			"required": [
+				"component",
+				"state",
+				"label"
+			],
+			"unevaluatedProperties": false
+		},
+		"EntityLink": {
+			"type": "object",
+			"description": "Names an Orchestrator object: a session, pull request, artifact, decision, file or branch. Give its reference, never a URL. Shown as a labelled reference; it does not act.",
+			"properties": {
+				"component": {
+					"const": "EntityLink"
+				},
+				"kind": {
+					"type": "string",
+					"enum": [
+						"session",
+						"pullRequest",
+						"artifact",
+						"decision",
+						"file",
+						"branch"
+					]
+				},
+				"ref": {
+					"type": "string",
+					"description": "session id (e.g. 'agent-orchestrator-48'), PR as 'owner/repo#123', artifact file name, decision id ('dec_...'), workspace-relative file path, or branch name."
+				},
+				"label": {
+					"type": "string",
+					"description": "Optional display text; defaults to the reference."
+				},
+				"weight": {
+					"$ref": "#/$defs/Weight"
+				},
+				"accessibility": {
+					"$ref": "#/$defs/AccessibilityAttributes"
+				}
+			},
+			"required": [
+				"component",
+				"kind",
+				"ref"
+			],
+			"unevaluatedProperties": false
+		}
+	},
+	"$defs": {
+		"Weight": {
+			"type": "number",
+			"description": "Relative flex weight inside a Row or Column."
+		},
+		"CatalogComponentCommon": {
+			"type": "object",
+			"properties": {
+				"weight": {
+					"$ref": "#/$defs/Weight"
+				},
+				"accessibility": {
+					"$ref": "#/$defs/AccessibilityAttributes"
+				}
+			}
+		},
+		"AccessibilityAttributes": {
+			"type": "object",
+			"properties": {
+				"label": {
+					"$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+				},
+				"description": {
+					"$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+				}
+			},
+			"additionalProperties": false
+		},
+		"StatusCell": {
+			"type": "object",
+			"properties": {
+				"state": {
+					"type": "string",
+					"enum": [
+						"working",
+						"needsYou",
+						"validating",
+						"inReview",
+						"ready",
+						"passed",
+						"merged",
+						"failed",
+						"idle"
+					]
+				},
+				"label": {
+					"type": "string"
+				}
+			},
+			"required": [
+				"state",
+				"label"
+			],
+			"additionalProperties": false
+		},
+		"EntityRef": {
+			"type": "object",
+			"properties": {
+				"kind": {
+					"type": "string",
+					"enum": [
+						"session",
+						"pullRequest",
+						"artifact",
+						"decision",
+						"file",
+						"branch"
+					]
+				},
+				"ref": {
+					"type": "string"
+				},
+				"label": {
+					"type": "string"
+				}
+			},
+			"required": [
+				"kind",
+				"ref"
+			],
+			"additionalProperties": false
+		},
+		"anyComponent": {
+			"oneOf": [
+				{
+					"$ref": "#/components/Text"
+				},
+				{
+					"$ref": "#/components/Column"
+				},
+				{
+					"$ref": "#/components/Row"
+				},
+				{
+					"$ref": "#/components/Table"
+				},
+				{
+					"$ref": "#/components/Status"
+				},
+				{
+					"$ref": "#/components/EntityLink"
+				}
+			]
+		},
+		"anyFunction": {
+			"not": {}
+		}
+	}
+}
