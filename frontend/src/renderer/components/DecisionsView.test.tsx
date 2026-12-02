@@ -520,6 +520,8 @@ describe("DecisionsView", () => {
 			await userEvent.keyboard("{Escape}");
 			await userEvent.click(within(await screen.findByRole("dialog", { name: "Close this decision?" })).getByRole("button", { name: "Close and discard" }));
 			expect(navigateMock).toHaveBeenCalledWith({ to: "/decisions", search: { view: "needs" } });
+			// The prompt closes with the choice made; it does not stay over the list.
+			await waitFor(() => expect(screen.queryByRole("dialog", { name: "Close this decision?" })).not.toBeInTheDocument());
 		});
 
 		it("asks the same beside the board, but not for a call kept open as a tab", async () => {

@@ -1,4 +1,4 @@
-import { useNavigate } from "@tanstack/react-router";
+import { useBlocker, useNavigate } from "@tanstack/react-router";
 import { useCallback, useRef, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronLeft, ChevronRight } from "@/components/app-icons";
@@ -8,8 +8,15 @@ import { Button } from "./ui/button";
 import { CloseButton } from "./ui/close-button";
 import { Dialog, DialogContent, DialogTitle } from "./ui/dialog";
 
-/** Where a request to leave the open call wants to go: another call, the Decisions page, or away. */
-type Leave = { kind: "call"; id: string } | { kind: "page" } | { kind: "close" };
+/**
+ * Where a request to leave the open call wants to go: another call, the Decisions page, away, or
+ * wherever a navigation started inside the call (a link to a session, a file, another decision) goes.
+ */
+type Leave =
+	| { kind: "call"; id: string }
+	| { kind: "page" }
+	| { kind: "close" }
+	| { kind: "navigate"; settle: (leave: boolean) => void };
 
 /**
  * A decision call laid over whatever the person was doing, opened from the
@@ -42,15 +49,26 @@ export function DecisionCallOverlay({
 
 	const go = useCallback((leave: Leave) => {
 		hasDraft.current = false;
-		if (leave.kind === "call") onOpenIdChange(leave.id);
-		else {
-			if (leave.kind === "page" && openId) void navigate({ to: "/decisions", search: { view: "needs", call: openId } });
-			onOpenIdChange(undefined);
+		if (leave.kind === "call") {
+			onOpenIdChange(leave.id);
+			return;
 		}
+		onOpenIdChange(undefined);
+		if (leave.kind === "page" && openId) void navigate({ to: "/decisions", search: { view: "needs", call: openId } });
+		if (leave.kind === "navigate") leave.settle(true);
 	}, [navigate, onOpenIdChange, openId]);
 	const leave = useCallback((target: Leave) => {
 		if (hasDraft.current) setAsking(target);
 		else go(target);
+	}, [go]);
+	// A navigation while the call is open, from a link inside it or from anywhere else, leaves the call first, so
+	// its page never opens behind the overlay. Unsent text asks as the overlay's own buttons do; Cancel stays.
+	const shouldBlockNavigation = useCallback((): boolean | Promise<boolean> => {
+		if (!hasDraft.current) {
+			go({ kind: "close" });
+			return false;
+		}
+		return new Promise<boolean>((resolve) => setAsking({ kind: "navigate", settle: (leaving) => resolve(!leaving) }));
 	}, [go]);
 	// After an answer the next waiting call takes this one's place; after the last one the overlay closes.
 	const moveOn = useCallback(() => {
@@ -60,6 +78,7 @@ export function DecisionCallOverlay({
 
 	return (
 		<>
+			{openId !== undefined ? <LeaveOnNavigation shouldBlock={shouldBlockNavigation} /> : null}
 			<Dialog open={openId !== undefined} onOpenChange={(open) => { if (!open) leave({ kind: "close" }); }}>
 				<DialogContent
 					showCloseButton={false}
@@ -98,8 +117,19 @@ export function DecisionCallOverlay({
 			<DiscardDraftDialog
 				open={asking !== undefined}
 				onConfirm={() => { if (asking) go(asking); }}
-				onOpenChange={(open) => { if (!open) setAsking(undefined); }}
+				onOpenChange={(open) => {
+					if (open) return;
+					// Cancelled: a navigation waiting on the answer does not happen. (After a confirm it has already gone.)
+					if (asking?.kind === "navigate") asking.settle(false);
+					setAsking(undefined);
+				}}
 			/>
 		</>
 	);
+}
+
+/** Holds a navigation while a call is open, so the overlay can leave first; mounted only while one is. */
+function LeaveOnNavigation({ shouldBlock }: { shouldBlock: () => boolean | Promise<boolean> }) {
+	useBlocker({ shouldBlockFn: shouldBlock, enableBeforeUnload: false });
+	return null;
 }

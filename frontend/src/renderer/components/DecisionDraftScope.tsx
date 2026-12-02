@@ -56,7 +56,11 @@ export function DiscardDraftDialog({ open, onConfirm, onOpenChange, onCloseAutoF
 			confirmLabel={t("decisions.tabs.discardConfirm")}
 			destructive
 			initialFocus="cancel"
-			onConfirm={onConfirm}
+			// The prompt's own confirm button does not close it; the choice is made, so it closes here.
+			onConfirm={() => {
+				onConfirm();
+				onOpenChange(false);
+			}}
 			onOpenChange={onOpenChange}
 			onCloseAutoFocus={onCloseAutoFocus}
 		/>
