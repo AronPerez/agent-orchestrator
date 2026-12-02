@@ -421,9 +421,10 @@ func TestAgyHookRefusesUnsafeQueuedCommands(t *testing.T) {
 		writeQueueItem(t, queue, name, args)
 	}
 	// Entries that did not come from this launch: a file the checkout
-	// tracks, and one an earlier session left behind.
+	// tracks, and one carrying this session's id under a token AO did not
+	// issue.
 	writeRawQueueItem(t, queue, "11-checkout.json", sandboxQueueItem{Version: 1, Args: []string{"report", "--checkpoint", "--note", "x"}})
-	writeRawQueueItem(t, queue, "12-other-session.json", sandboxQueueItem{Version: 1, SessionID: "w-0", Token: "fedcba9876543210fedcba9876543210", Args: []string{"report", "--checkpoint", "--note", "x"}})
+	writeRawQueueItem(t, queue, "12-forged.json", sandboxQueueItem{Version: 1, SessionID: "w-1", Token: agy.SandboxQueueTokenPrefix + strings.Repeat("f", 64), Args: []string{"report", "--checkpoint", "--note", "x"}})
 	if err := os.Symlink(outside, filepath.Join(queue, "13-link.json")); err != nil {
 		t.Fatal(err)
 	}
@@ -436,11 +437,11 @@ func TestAgyHookRefusesUnsafeQueuedCommands(t *testing.T) {
 		t.Fatalf("refused items reached the daemon: %v", got)
 	}
 	for name, want := range map[string]string{
-		"01-done.json":          "--done",
-		"09-denied.json":        "deny rule command(ao send)",
-		"10-stdin.json":         "standard input",
-		"11-checkout.json":      "not queued by this session's current agy launch",
-		"12-other-session.json": "not queued by this session's current agy launch",
+		"01-done.json":     "--done",
+		"09-denied.json":   "deny rule command(ao send)",
+		"10-stdin.json":    "standard input",
+		"11-checkout.json": "not queued by this session's current agy launch",
+		"12-forged.json":   "not queued by this session's current agy launch",
 	} {
 		if result := readResult(t, queue, name); !strings.Contains(result, "not run") || !strings.Contains(result, want) {
 			t.Fatalf("%s: result = %q", name, result)
@@ -519,12 +520,9 @@ func TestAgyHookDeliversOneAtATime(t *testing.T) {
 	daemon := startQueueDaemon(t, 0)
 	workspace, queue := agyWorkspace(t)
 	writeQueueItem(t, queue, "1-a.json", []string{"report", "--checkpoint", "--note", "x"})
-	// Another process holds this session's delivery lock, which lives under
-	// AO's data directory where the worker cannot replace it.
-	lock, ok := sandboxQueueLock("w-1", "drain")
-	if !ok {
-		t.Fatal("could not take the session's delivery lock")
-	}
+	// Another process holds the queue folder's delivery lock, which lives
+	// under AO's data directory where the worker cannot replace it.
+	lock := takeDrainLock(t, queue)
 	defer func() { _ = lock.Close() }()
 	runAgyHook(t, workspace, nil)
 	if got := daemon.paths(); len(got) != 0 {
@@ -860,13 +858,13 @@ func TestALaterDrainDeliversOnceTheDaemonIsBack(t *testing.T) {
 	}
 }
 
-func TestOnlyOneLaterDrainRunsPerSession(t *testing.T) {
+func TestOnlyOneLaterDrainRunsPerLaunch(t *testing.T) {
 	agySession(t, "")
 	shortRetries(t)
 	daemon := startQueueDaemon(t, 0)
 	workspace, queue := agyWorkspace(t)
 	writeQueueItem(t, queue, "1-a.json", []string{"report", "--checkpoint", "--note", "x"})
-	lock, ok := sandboxQueueLock("w-1", "retry")
+	lock, ok := sandboxQueueLock(sandboxQueueRetryLockName("w-1", 4242, agyStarted.UnixNano()))
 	if !ok {
 		t.Fatal("could not take the retry lock")
 	}
@@ -1040,5 +1038,151 @@ func TestOnlyALaunchAOGaveTheQueueDelivers(t *testing.T) {
 				t.Fatalf("the hook created a queue key: %v", err)
 			}
 		})
+	}
+}
+
+// takeDrainLock holds the delivery lock of the queue folder, as a drain by
+// another process (or another session sharing the worktree) would.
+func takeDrainLock(t *testing.T, queue string) *os.File {
+	t.Helper()
+	info, err := os.Stat(queue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name, ok := sandboxQueueDrainLockName(info)
+	if !ok {
+		t.Fatal("no lock name for the queue folder")
+	}
+	lock, ok := sandboxQueueLock(name)
+	if !ok {
+		t.Fatal("could not take the queue folder's delivery lock")
+	}
+	return lock
+}
+
+// A relaunched session must not find its later drain blocked by the old
+// launch's, still asleep: the old one gives up at its next round, and the
+// replacement's entries would be stranded.
+func TestARelaunchStartsItsOwnLaterDrain(t *testing.T) {
+	agySession(t, "")
+	shortRetries(t)
+	daemon := startQueueDaemon(t, 0)
+	workspace, queue := agyWorkspace(t)
+	writeQueueItem(t, queue, "1-a.json", []string{"report", "--checkpoint", "--note", "x"})
+	old, ok := sandboxQueueLock(sandboxQueueRetryLockName("w-1", 4141, agyStarted.Add(-time.Hour).UnixNano()))
+	if !ok {
+		t.Fatal("could not take the old launch's retry lock")
+	}
+	defer func() { _ = old.Close() }()
+	t.Setenv(sandboxQueueLaunchEnv, "4242:"+strconv.FormatInt(agyStarted.UnixNano(), 10))
+	alive, startedAt := launchDeps(true, agyStarted)
+	t.Chdir(filepath.Join(workspace, ".agents"))
+	if _, _, err := executeCLI(t, Deps{In: strings.NewReader(""), ProcessAlive: alive, ProcessStartedAt: startedAt}, "hooks", "agy", "drain-later"); err != nil {
+		t.Fatal(err)
+	}
+	if got := daemon.paths(); !slices.Equal(got, []string{"/api/v1/reports"}) {
+		t.Fatalf("the replacement launch's later drain delivered %v", got)
+	}
+	locks, _ := filepath.Glob(filepath.Join(os.Getenv("AO_DATA_DIR"), "runtime", "agy", "queue-locks", "w-1.4242-*"))
+	if len(locks) != 0 {
+		t.Fatalf("a finished later drain left its lock file: %v", locks)
+	}
+}
+
+// A later drain checks its launch again once it holds the delivery lock, so
+// a drain held up while its launch was replaced does not deliver for the
+// replacement.
+func TestALaterDrainRechecksItsLaunchUnderTheLock(t *testing.T) {
+	agySession(t, "")
+	shortRetries(t)
+	daemon := startQueueDaemon(t, 0)
+	workspace, queue := agyWorkspace(t)
+	writeQueueItem(t, queue, "1-a.json", []string{"report", "--checkpoint", "--note", "x"})
+	t.Setenv(sandboxQueueLaunchEnv, "4242:"+strconv.FormatInt(agyStarted.UnixNano(), 10))
+	_, startedAt := launchDeps(true, agyStarted)
+	checks := 0
+	alive := func(pid int) bool {
+		if pid != 4242 {
+			return true
+		}
+		checks++
+		return checks == 1 // replaced right after the first check
+	}
+	t.Chdir(filepath.Join(workspace, ".agents"))
+	if _, _, err := executeCLI(t, Deps{In: strings.NewReader(""), ProcessAlive: alive, ProcessStartedAt: startedAt}, "hooks", "agy", "drain-later"); err != nil {
+		t.Fatal(err)
+	}
+	if got := daemon.paths(); len(got) != 0 {
+		t.Fatalf("a later drain delivered after its launch was replaced: %v", got)
+	}
+	if items := queuedItems(t, queue); len(items) != 1 {
+		t.Fatalf("queue = %+v", items)
+	}
+}
+
+// A reused worktree's queue can hold another session's entries. A drain
+// leaves them, neither running nor reporting them, and does not wait on them;
+// and while another session's drain holds the folder, it touches nothing,
+// not even that drain's claimed entry.
+func TestAHookLeavesAnotherSessionsEntries(t *testing.T) {
+	agySession(t, "")
+	daemon := startQueueDaemon(t, 0)
+	workspace, queue := agyWorkspace(t)
+	writeRawQueueItem(t, queue, "1-theirs.json", sandboxQueueItem{Version: 1, SessionID: "w-2", Token: agy.SandboxQueueTokenPrefix + strings.Repeat("2", 64), Args: []string{"send", "--session", "o", "--message", "theirs"}, QueuedAt: time.Now()})
+	writeQueueItem(t, queue, "2-mine.json", []string{"report", "--checkpoint", "--note", "mine"})
+
+	// Their drain is under way: it holds the folder and has claimed an entry.
+	writeRawQueueItem(t, queue, sandboxQueueClaimed+"0-active.json", sandboxQueueItem{Version: 1, SessionID: "w-2", Token: agy.SandboxQueueTokenPrefix + strings.Repeat("2", 64), Args: []string{"send", "--session", "o", "--message", "active"}, QueuedAt: time.Now()})
+	theirs := takeDrainLock(t, queue)
+	takeLaterDrains()
+	runAgyHook(t, workspace, nil)
+	if got := daemon.paths(); len(got) != 0 {
+		t.Fatalf("delivered while another session's drain held the folder: %v", got)
+	}
+	if _, err := os.Stat(filepath.Join(queue, sandboxQueueClaimed+"0-active.json")); err != nil {
+		t.Fatalf("another session's active claim was settled: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(queue, "results")); !os.IsNotExist(err) {
+		t.Fatalf("results written while another drain held the folder: %v", err)
+	}
+	_ = theirs.Close()
+	if err := os.Remove(filepath.Join(queue, sandboxQueueClaimed+"0-active.json")); err != nil {
+		t.Fatal(err)
+	}
+
+	takeLaterDrains()
+	runAgyHook(t, workspace, nil)
+	if got := daemon.paths(); !slices.Equal(got, []string{"/api/v1/reports"}) {
+		t.Fatalf("delivered %v, want only this session's report", got)
+	}
+	items := queuedItems(t, queue)
+	if len(items) != 1 || items[0].SessionID != "w-2" {
+		t.Fatalf("another session's entry must stay queued, queue = %+v", items)
+	}
+	if _, err := os.Stat(filepath.Join(queue, "results", "1-theirs.txt")); !os.IsNotExist(err) {
+		t.Fatalf("another session's entry was reported: %v", err)
+	}
+	if got := takeLaterDrains(); len(got) != 0 {
+		t.Fatalf("started a later drain for another session's entry: %v", got)
+	}
+}
+
+// An entry this session queued under an older Orchestrator's token format
+// is reported, never run: no hook of this Orchestrator can tell whether an agy
+// Terminal or Chat launch queued it.
+func TestAnEntryQueuedBeforeTheUpgradeIsReportedNotRun(t *testing.T) {
+	agySession(t, "")
+	daemon := startQueueDaemon(t, 0)
+	workspace, queue := agyWorkspace(t)
+	writeRawQueueItem(t, queue, "1-a.json", sandboxQueueItem{Version: 1, SessionID: "w-1", Token: strings.Repeat("ab", 32), Args: []string{"send", "--session", "o", "--message", "x"}, QueuedAt: time.Now()})
+	runAgyHook(t, workspace, nil)
+	if got := daemon.paths(); len(got) != 0 {
+		t.Fatalf("delivered %v", got)
+	}
+	if result := readResult(t, queue, "1-a.json"); !strings.Contains(result, "not run") || !strings.Contains(result, "queued before an Orchestrator upgrade") {
+		t.Fatalf("result = %q", result)
+	}
+	if items := queuedItems(t, queue); len(items) != 0 {
+		t.Fatalf("queue = %+v", items)
 	}
 }
