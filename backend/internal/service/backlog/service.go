@@ -17,7 +17,6 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/apierr"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
-	sessionmanager "github.com/aoagents/agent-orchestrator/backend/internal/session_manager"
 )
 
 // maxNameRunes matches the `ao spawn --name` limit.
@@ -45,10 +44,11 @@ type Store interface {
 	GetSessionByClientRequestID(context.Context, string) (domain.SessionRecord, bool, error)
 }
 
-// SessionSpawner is the session service's launch and close boundary.
+// SessionSpawner is the session service's launch boundary. The backlog never
+// kills a session: once a launch has created its row, the worker may already
+// be acting on the task.
 type SessionSpawner interface {
 	Spawn(context.Context, ports.SpawnConfig) (domain.Session, int, int, error)
-	RequestKill(context.Context, domain.SessionID) (sessionmanager.KillResult, error)
 }
 
 // Deps wires a Service. Clock, NewID and Logger have defaults.

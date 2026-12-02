@@ -30,6 +30,14 @@ const (
 	unlaunchedEnding = "Session ended before its launch completed"
 )
 
+// ambiguousLaunch explains why a launch that created its session row is
+// never retried: the manager delivers the prompt before it commits the
+// launch, so the worker may already have acted on the task.
+func ambiguousLaunch(id domain.SessionID) string {
+	return "Launch was interrupted after session " + string(id) +
+		" was created; not retried, because its prompt may already have been delivered. Re-add the task if it still needs doing."
+}
+
 // retryBackoff is the wait before attempt n+1 after n failed launches.
 var retryBackoff = []time.Duration{time.Minute, 5 * time.Minute}
 
@@ -164,16 +172,11 @@ func (s *Service) dispatch(ctx context.Context, task domain.BacklogTask, now tim
 		return err
 	}
 	s.logger.Warn("backlog: task launch failed", "task", task.ID, "project", task.ProjectID, "err", spawnErr)
-	// A launch that created its session row is adopted or rolled back, as for
-	// a crash-interrupted claim.
+	// Only a launch that never created its session row is safe to retry.
 	if rec, ok, err := s.store.GetSessionByClientRequestID(bg, requestID(task)); err != nil {
 		return err
 	} else if ok {
-		if rec.ClientRequestCommitted {
-			_, err := s.store.MarkBacklogTaskRunning(bg, task.ID, rec.ID, now)
-			return err
-		}
-		return s.rollBack(bg, task, rec, spawnErr, now)
+		return s.settleCreatedLaunch(bg, task, rec, now)
 	}
 	var apiErr *apierr.Error
 	switch {
@@ -190,14 +193,22 @@ func (s *Service) dispatch(ctx context.Context, task domain.BacklogTask, now tim
 	return s.retryOrFail(bg, task, spawnErr, now)
 }
 
-// rollBack closes a half-launched session, then retries or fails the task.
-func (s *Service) rollBack(ctx context.Context, task domain.BacklogTask, rec domain.SessionRecord, cause error, now time.Time) error {
-	if !rec.IsTerminated {
-		if _, err := s.spawner.RequestKill(ctx, rec.ID); err != nil {
-			return fmt.Errorf("close half-launched backlog session %s: %w", rec.ID, err)
+// settleCreatedLaunch decides a claim whose session row exists. The manager
+// delivers the prompt before it commits the launch, so even an uncommitted
+// row may have a worker acting on the task: a live row is adopted (it holds
+// its slot, and its outcome is decided when it ends) and an ended one fails
+// without a retry. Neither is ever killed or relaunched.
+func (s *Service) settleCreatedLaunch(ctx context.Context, task domain.BacklogTask, rec domain.SessionRecord, now time.Time) error {
+	if rec.ClientRequestCommitted || !rec.IsTerminated {
+		if _, err := s.store.MarkBacklogTaskRunning(ctx, task.ID, rec.ID, now); err != nil {
+			return err
 		}
+		task.Status, task.SessionID = domain.BacklogRunning, &rec.ID
+		return s.reconcileRunning(ctx, task, now)
 	}
-	return s.retryOrFail(ctx, task, cause, now)
+	s.logger.Warn("backlog: launch interrupted after its session was created; not retrying", "task", task.ID, "session", rec.ID)
+	_, err := s.store.FailBacklogTask(ctx, task.ID, ambiguousLaunch(rec.ID), now)
+	return err
 }
 
 func (s *Service) retryOrFail(ctx context.Context, task domain.BacklogTask, cause error, now time.Time) error {
@@ -237,19 +248,13 @@ func (s *Service) reconcileStarting(ctx context.Context, task domain.BacklogTask
 	if err != nil {
 		return err
 	}
-	if ok && rec.ClientRequestCommitted {
-		if _, err := s.store.MarkBacklogTaskRunning(ctx, task.ID, rec.ID, now); err != nil {
-			return err
-		}
-		task.Status, task.SessionID = domain.BacklogRunning, &rec.ID
-		return s.reconcileRunning(ctx, task, now)
+	if ok {
+		return s.settleCreatedLaunch(ctx, task, rec, now)
 	}
 	if task.LeaseExpiresAt == nil || task.LeaseExpiresAt.After(now) {
 		return nil
 	}
-	if ok {
-		return s.rollBack(ctx, task, rec, errors.New("recovered incomplete session launch"), now)
-	}
+	// No session row was ever created, so no prompt can have been delivered.
 	_, err = s.store.ReleaseBacklogTask(ctx, task.ID, "Recovered expired claim", nil, false, now)
 	return err
 }

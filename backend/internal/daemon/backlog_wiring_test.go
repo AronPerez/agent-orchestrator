@@ -13,7 +13,6 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	backlogsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/backlog"
-	sessionmanager "github.com/aoagents/agent-orchestrator/backend/internal/session_manager"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/sqlitetest"
 )
@@ -46,15 +45,6 @@ func (s *storeSpawner) Spawn(ctx context.Context, cfg ports.SpawnConfig) (domain
 	s.starts++
 	s.mu.Unlock()
 	return domain.Session{ID: rec.ID}, 0, 0, nil
-}
-
-func (s *storeSpawner) RequestKill(ctx context.Context, id domain.SessionID) (sessionmanager.KillResult, error) {
-	rec, _, err := s.store.GetSession(ctx, id)
-	if err != nil {
-		return sessionmanager.KillResult{}, err
-	}
-	rec.IsTerminated = true
-	return sessionmanager.KillResult{Freed: true}, s.store.UpdateSession(ctx, rec)
 }
 
 func (s *storeSpawner) count() int {

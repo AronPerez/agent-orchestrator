@@ -241,17 +241,45 @@ func TestPermanentErrorFails(t *testing.T) {
 	}
 }
 
-func TestHalfLaunchedSessionIsKilledBeforeRetry(t *testing.T) {
+// A launch that created its session row may already have delivered the
+// prompt, even when it reports an error before committing. Retrying could do
+// the task twice, so a live row is adopted and never killed or relaunched.
+func TestUncommittedLiveLaunchIsAdoptedNotRetried(t *testing.T) {
 	h := newHarness(t, project("p", 3, 3))
-	h.spawner.fail = func(ports.SpawnConfig) error { return errors.New("launch broke") }
+	h.spawner.fail = func(ports.SpawnConfig) error { return errors.New("commit write failed") }
 	h.spawner.leaveSession = true
 	a := h.add(t, "p", "a", domain.BacklogNormal)
-	h.tick(t)
-	if len(h.spawner.killed) != 1 {
-		t.Fatalf("killed %v, want the half-launched session ended", h.spawner.killed)
+	for i := 0; i < 3; i++ {
+		h.tick(t)
+		h.now = h.now.Add(10 * time.Minute)
 	}
-	if task := h.store.status(a.ID); task.Status != domain.BacklogQueued || task.AttemptCount != 1 {
-		t.Fatalf("task = %+v, want queued for a retry", task)
+	task := h.store.status(a.ID)
+	if task.Status != domain.BacklogRunning || task.SessionID == nil {
+		t.Fatalf("task = %+v, want running on the adopted session", task)
+	}
+	if len(h.spawner.spawned) != 1 {
+		t.Fatalf("spawned %d, want one launch", len(h.spawner.spawned))
+	}
+	if sess, _, _ := h.store.GetSession(context.Background(), *task.SessionID); sess.IsTerminated {
+		t.Fatal("the adopted session was ended")
+	}
+}
+
+func TestUncommittedEndedLaunchFailsWithoutRetry(t *testing.T) {
+	h := newHarness(t, project("p", 3, 3))
+	h.spawner.fail = func(ports.SpawnConfig) error { return errors.New("launch broke") }
+	h.spawner.leaveSession, h.spawner.endLeftSession = true, true
+	a := h.add(t, "p", "a", domain.BacklogNormal)
+	for i := 0; i < 3; i++ {
+		h.tick(t)
+		h.now = h.now.Add(10 * time.Minute)
+	}
+	task := h.store.status(a.ID)
+	if task.Status != domain.BacklogFailed || !strings.Contains(task.ErrorMessage, "not retried") {
+		t.Fatalf("task = %+v, want failed and not retried", task)
+	}
+	if len(h.spawner.spawned) != 1 {
+		t.Fatalf("spawned %d times, want exactly one launch", len(h.spawner.spawned))
 	}
 }
 
@@ -337,7 +365,9 @@ func TestReconcileAdoptsCompletedLaunch(t *testing.T) {
 	}
 }
 
-func TestReconcileKillsIncompleteLaunch(t *testing.T) {
+// After a crash between delivering the prompt and committing the launch, the
+// row is uncommitted but the worker may be running the task: adopt it.
+func TestReconcileAdoptsLiveUncommittedLaunch(t *testing.T) {
 	h := newHarness(t, project("p", 3, 3))
 	a := h.add(t, "p", "a", domain.BacklogNormal)
 	claimed := claimOnly(t, h, a.ID)
@@ -346,11 +376,32 @@ func TestReconcileKillsIncompleteLaunch(t *testing.T) {
 	if err := h.svc.Reconcile(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(h.spawner.killed, []domain.SessionID{sid}) {
-		t.Fatalf("killed %v, want %s", h.spawner.killed, sid)
+	task := h.store.status(a.ID)
+	if task.Status != domain.BacklogRunning || task.SessionID == nil || *task.SessionID != sid {
+		t.Fatalf("task = %+v, want running on %s", task, sid)
 	}
-	if task := h.store.status(a.ID); task.Status != domain.BacklogQueued || task.AttemptCount != 1 {
-		t.Fatalf("task = %+v, want queued with the attempt counted", task)
+	if sess, _, _ := h.store.GetSession(context.Background(), sid); sess.IsTerminated {
+		t.Fatal("the adopted session was ended")
+	}
+	h.store.endSession(sid)
+	h.tick(t)
+	if task := h.store.status(a.ID); task.Status != domain.BacklogFailed || len(h.spawner.spawned) != 0 {
+		t.Fatalf("after it ended uncommitted: %+v, %d spawns; want failed, never relaunched", task, len(h.spawner.spawned))
+	}
+}
+
+func TestReconcileFailsEndedUncommittedLaunchWithoutRetry(t *testing.T) {
+	h := newHarness(t, project("p", 3, 3))
+	a := h.add(t, "p", "a", domain.BacklogNormal)
+	claimed := claimOnly(t, h, a.ID)
+	sid := h.store.addSession(ports.SpawnConfig{ProjectID: "p", Kind: domain.KindWorker, ClientRequestID: requestID(claimed)}, false)
+	h.store.endSession(sid)
+	h.tick(t)
+	if task := h.store.status(a.ID); task.Status != domain.BacklogFailed || !strings.Contains(task.ErrorMessage, "not retried") {
+		t.Fatalf("task = %+v, want failed and not retried", task)
+	}
+	if len(h.spawner.spawned) != 0 {
+		t.Fatalf("relaunched %d times, want none", len(h.spawner.spawned))
 	}
 }
 

@@ -9,7 +9,6 @@ import (
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
-	sessionmanager "github.com/aoagents/agent-orchestrator/backend/internal/session_manager"
 )
 
 // fakeStore mirrors the SQLite store's backlog semantics in memory: start
@@ -296,14 +295,16 @@ func (f *fakeStore) status(id domain.BacklogTaskID) domain.BacklogTask {
 
 // fakeSpawner records spawns in order. fail, when set, decides each spawn's
 // error; a non-nil error with leaveSession creates an uncommitted session
-// first, as a launch that failed half way does.
+// first, as a launch that failed after creating its row does (its prompt may
+// or may not have been delivered). endLeftSession also ends that session, as
+// the manager's own rollback does.
 type fakeSpawner struct {
-	store        *fakeStore
-	mu           sync.Mutex
-	spawned      []ports.SpawnConfig
-	killed       []domain.SessionID
-	fail         func(ports.SpawnConfig) error
-	leaveSession bool
+	store          *fakeStore
+	mu             sync.Mutex
+	spawned        []ports.SpawnConfig
+	fail           func(ports.SpawnConfig) error
+	leaveSession   bool
+	endLeftSession bool
 }
 
 func (s *fakeSpawner) Spawn(_ context.Context, cfg ports.SpawnConfig) (domain.Session, int, int, error) {
@@ -314,21 +315,16 @@ func (s *fakeSpawner) Spawn(_ context.Context, cfg ports.SpawnConfig) (domain.Se
 	if fail != nil {
 		if err := fail(cfg); err != nil {
 			if s.leaveSession {
-				s.store.addSession(cfg, false)
+				id := s.store.addSession(cfg, false)
+				if s.endLeftSession {
+					s.store.endSession(id)
+				}
 			}
 			return domain.Session{}, 0, 0, err
 		}
 	}
 	id := s.store.addSession(cfg, true)
 	return domain.Session{ID: id}, 0, 0, nil
-}
-
-func (s *fakeSpawner) RequestKill(_ context.Context, id domain.SessionID) (sessionmanager.KillResult, error) {
-	s.mu.Lock()
-	s.killed = append(s.killed, id)
-	s.mu.Unlock()
-	s.store.endSession(id)
-	return sessionmanager.KillResult{}, nil
 }
 
 func (s *fakeSpawner) prompts() []string {
