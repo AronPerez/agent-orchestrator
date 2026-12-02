@@ -109,15 +109,17 @@ export function DecisionsView({ view, callId, query, project, stream, tab }: Dec
 	// One live view per open decision: every kept one, and the one beside the board.
 	const panelIds = useMemo(() => (callId && !keptIds.has(callId) ? [...kept, callId] : kept), [callId, kept, keptIds]);
 	const hosts = useDecisionPanelHosts(panelIds);
-	// Which open decisions hold text that has not been sent.
-	const [drafts, setDrafts] = useState<ReadonlySet<string>>(() => new Set());
-	const markDraft = useCallback((id: string, dirty: boolean) => setDrafts((current) => {
-		if (current.has(id) === dirty) return current;
+	// Which open decisions hold text that has not been sent. Only handlers read it, so it is
+	// a ref: it changes the moment a form reports, and a key pressed right after typing sees it.
+	const draftsNow = useRef<ReadonlySet<string>>(new Set());
+	const markDraft = useCallback((id: string, dirty: boolean) => {
+		const current = draftsNow.current;
+		if (current.has(id) === dirty) return;
 		const next = new Set(current);
 		if (dirty) next.add(id);
 		else next.delete(id);
-		return next;
-	}), []);
+		draftsNow.current = next;
+	}, []);
 	const [closing, setClosing] = useState<string | undefined>(undefined);
 	// The archive of done decisions, opened from a stream's Done cell. Each
 	// request has its own number, so it starts from its own stream and an empty search.
@@ -192,7 +194,7 @@ export function DecisionsView({ view, callId, query, project, stream, tab }: Dec
 	);
 	const moveOnFrom = useCallback((answeredId: string) => {
 		const stillShowing = callId === answeredId && activeTab === undefined && words === "";
-		const heldHere = keptIds.has(answeredId) || drafts.has(answeredId);
+		const heldHere = keptIds.has(answeredId) || draftsNow.current.has(answeredId);
 		if (!stillShowing || heldHere) return;
 		if (view === "needs") {
 			// From the Needs you list: every project's waiting calls, as the list shows them.
@@ -203,7 +205,7 @@ export function DecisionsView({ view, callId, query, project, stream, tab }: Dec
 		}
 		const next = nextWaitingCall(waitingOnBoard, answeredId);
 		if (next) selectCall(next.id);
-	}, [activeTab, board.data, callId, drafts, keptIds, navigate, selectCall, view, waitingOnBoard, words]);
+	}, [activeTab, board.data, callId, keptIds, navigate, selectCall, view, waitingOnBoard, words]);
 	const closeCall = useCallback(() => {
 		const closing = callId;
 		// A call opened from the Needs you list closes back to the list.
@@ -239,11 +241,11 @@ export function DecisionsView({ view, callId, query, project, stream, tab }: Dec
 		refocusCard.current = id;
 		// Unsent text is discarded with the tab. When the same decision is also
 		// beside the board, that panel is the one holding the text, so it closes too.
-		const dropPanel = id === callId && drafts.has(id);
+		const dropPanel = id === callId && draftsNow.current.has(id);
 		if (id === activeTab || dropPanel) {
 			void navigate({ to: "/decisions", search: { ...(callId && !dropPanel ? { call: callId } : {}), ...(words ? { q: words } : {}), ...scopeSearch } });
 		}
-	}, [activeTab, callId, drafts, navigate, scopeSearch, words]);
+	}, [activeTab, callId, navigate, scopeSearch, words]);
 	useEffect(() => {
 		const id = refocusCard.current;
 		if (id === undefined) return;
@@ -255,11 +257,11 @@ export function DecisionsView({ view, callId, query, project, stream, tab }: Dec
 		}
 	}, [activeTab, focusDecision, kept]);
 	const requestCloseTab = useCallback((id: string) => {
-		if (drafts.has(id)) {
+		if (draftsNow.current.has(id)) {
 			prompted.current = { id, discarded: false };
 			setClosing(id);
 		} else closeTab(id);
-	}, [closeTab, drafts]);
+	}, [closeTab]);
 	// The chosen scope in words, for the chip that stands in for the list while it is not showing.
 	const scopeLabel = useMemo(() => {
 		const chosen = scopeTree.projects.find((item) => item.key === scope.project);
