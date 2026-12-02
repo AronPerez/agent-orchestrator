@@ -8,7 +8,6 @@ package gen
 import (
 	"context"
 	"database/sql"
-	"strings"
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
@@ -338,7 +337,7 @@ func (q *Queries) ListActiveBacklogTasks(ctx context.Context) ([]BacklogTask, er
 const listBacklogTasks = `-- name: ListBacklogTasks :many
 SELECT id, project_id, name, prompt, issue_id, harness, model, effort, priority, queue_seq, status, claim_count, attempt_count, not_before, claimed_at, lease_expires_at, session_id, started_at, finished_at, expires_at, error_message, created_by, created_at, updated_at FROM backlog_tasks
 WHERE (?1 IS NULL OR project_id = ?1)
-  AND status IN (/*SLICE:statuses*/?)
+  AND (?2 OR status IN ('queued', 'starting', 'running'))
 ORDER BY
     CASE status WHEN 'starting' THEN 0 WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END,
     CASE WHEN status IN ('starting', 'running', 'queued') THEN priority ELSE 0 END,
@@ -348,26 +347,14 @@ LIMIT ?3
 `
 
 type ListBacklogTasksParams struct {
-	ProjectID interface{}
-	Statuses  []domain.BacklogTaskStatus
-	RowLimit  int64
+	ProjectID      interface{}
+	IncludeHistory interface{}
+	RowLimit       int64
 }
 
 // Live tasks first, queued tasks in start order, then history newest first.
 func (q *Queries) ListBacklogTasks(ctx context.Context, arg ListBacklogTasksParams) ([]BacklogTask, error) {
-	query := listBacklogTasks
-	var queryParams []interface{}
-	queryParams = append(queryParams, arg.ProjectID)
-	if len(arg.Statuses) > 0 {
-		for _, v := range arg.Statuses {
-			queryParams = append(queryParams, v)
-		}
-		query = strings.Replace(query, "/*SLICE:statuses*/?", strings.Repeat(",?", len(arg.Statuses))[1:], 1)
-	} else {
-		query = strings.Replace(query, "/*SLICE:statuses*/?", "NULL", 1)
-	}
-	queryParams = append(queryParams, arg.RowLimit)
-	rows, err := q.db.QueryContext(ctx, query, queryParams...)
+	rows, err := q.db.QueryContext(ctx, listBacklogTasks, arg.ProjectID, arg.IncludeHistory, arg.RowLimit)
 	if err != nil {
 		return nil, err
 	}

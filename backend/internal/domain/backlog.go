@@ -112,11 +112,12 @@ type BacklogTask struct {
 	UpdatedAt      time.Time  `json:"updatedAt"`
 }
 
-// BacklogFilter selects tasks. Empty Statuses selects every status.
+// BacklogFilter selects tasks. By default only queued, starting and running
+// tasks are listed; IncludeHistory adds ended ones.
 type BacklogFilter struct {
-	ProjectID *ProjectID
-	Statuses  []BacklogTaskStatus
-	Limit     int64
+	ProjectID      *ProjectID
+	IncludeHistory bool
+	Limit          int64
 }
 
 // BacklogConfig is a project's backlog policy. Limits bounds how many backlog

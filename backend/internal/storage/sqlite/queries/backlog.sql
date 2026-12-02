@@ -19,7 +19,7 @@ SELECT * FROM backlog_tasks WHERE id = ?;
 -- name: ListBacklogTasks :many
 SELECT * FROM backlog_tasks
 WHERE (sqlc.narg(project_id) IS NULL OR project_id = sqlc.narg(project_id))
-  AND status IN (sqlc.slice(statuses))
+  AND (sqlc.arg(include_history) OR status IN ('queued', 'starting', 'running'))
 ORDER BY
     CASE status WHEN 'starting' THEN 0 WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END,
     CASE WHEN status IN ('starting', 'running', 'queued') THEN priority ELSE 0 END,
