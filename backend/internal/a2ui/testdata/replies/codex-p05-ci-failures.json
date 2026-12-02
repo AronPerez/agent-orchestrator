@@ -1,0 +1,72 @@
+[
+ {
+  "version": "1.0",
+  "createSurface": {
+   "surfaceId": "codex_failing_checks",
+   "catalogId": "https://orchestrator.local/catalogs/ao-chat/v1/catalog.json"
+  }
+ },
+ {
+  "version": "1.0",
+  "updateComponents": {
+   "surfaceId": "codex_failing_checks",
+   "components": [
+    {
+     "id": "root",
+     "component": "Column",
+     "gap": "group",
+     "children": [
+      "pr",
+      "checks"
+     ]
+    },
+    {
+     "id": "pr",
+     "component": "EntityLink",
+     "kind": "pullRequest",
+     "ref": "acme/app#341",
+     "label": "PR #341"
+    },
+    {
+     "id": "checks",
+     "component": "Table",
+     "columns": [
+      {
+       "key": "check",
+       "label": "Check",
+       "kind": "code"
+      },
+      {
+       "key": "failure",
+       "label": "Failure",
+       "kind": "status"
+      },
+      {
+       "key": "test",
+       "label": "Test file",
+       "kind": "code"
+      }
+     ],
+     "rows": [
+      {
+       "check": "frontend-test",
+       "failure": {
+        "state": "failed",
+        "label": "3 test failures"
+       },
+       "test": "ChatTimelineItems.test.tsx"
+      },
+      {
+       "check": "e2e-desktop",
+       "failure": {
+        "state": "failed",
+        "label": "Timed out after 10 min"
+       },
+       "test": "decisions.spec.ts"
+      }
+     ]
+    }
+   ]
+  }
+ }
+]

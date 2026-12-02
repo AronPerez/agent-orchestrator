@@ -1,0 +1,91 @@
+[
+ {
+  "version": "1.0",
+  "createSurface": {
+   "surfaceId": "codex_first_pass_scope",
+   "catalogId": "https://orchestrator.local/catalogs/ao-chat/v1/catalog.json"
+  }
+ },
+ {
+  "version": "1.0",
+  "updateComponents": {
+   "surfaceId": "codex_first_pass_scope",
+   "components": [
+    {
+     "id": "root",
+     "component": "Column",
+     "gap": "group",
+     "children": [
+      "steps",
+      "send"
+     ]
+    },
+    {
+     "id": "steps",
+     "component": "ChoiceList",
+     "label": "Which steps belong in the first pass?",
+     "mode": "multiple",
+     "value": {
+      "@path": "/steps"
+     },
+     "options": [
+      {
+       "value": "render_tool",
+       "label": "Add the ao a2ui render tool",
+       "description": "Store A2UI messages as a chat activity."
+      },
+      {
+       "value": "validate",
+       "label": "Validate messages in the daemon",
+       "description": "Check messages against the catalog."
+      },
+      {
+       "value": "desktop_renderer",
+       "label": "Render the desktop activity behind a flag",
+       "description": "Use the eight-component shadcn catalog."
+      },
+      {
+       "value": "action_round_trips",
+       "label": "Add action round-trips",
+       "description": "Route actions through a pending user-input request."
+      },
+      {
+       "value": "mobile_renderer",
+       "label": "Ship a Flutter renderer for mobile"
+      }
+     ]
+    },
+    {
+     "id": "send",
+     "component": "Button",
+     "label": "Send first-pass scope",
+     "variant": "accent",
+     "action": {
+      "event": {
+       "name": "record_first_pass_scope",
+       "context": {
+        "steps": {
+         "@path": "/steps"
+        }
+       }
+      }
+     }
+    }
+   ]
+  }
+ },
+ {
+  "version": "1.0",
+  "updateDataModel": {
+   "surfaceId": "codex_first_pass_scope",
+   "path": "/",
+   "value": {
+    "steps": [
+     "render_tool",
+     "validate",
+     "desktop_renderer"
+    ]
+   }
+  }
+ }
+]

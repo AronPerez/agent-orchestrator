@@ -1,0 +1,105 @@
+[
+ {
+  "version": "1.0",
+  "createSurface": {
+   "surfaceId": "followup_agent_pick_css_fix_v2",
+   "catalogId": "https://orchestrator.local/catalogs/ao-chat/v1/catalog.json"
+  }
+ },
+ {
+  "version": "1.0",
+  "updateComponents": {
+   "surfaceId": "followup_agent_pick_css_fix_v2",
+   "components": [
+    {
+     "id": "root",
+     "component": "Column",
+     "gap": "group",
+     "children": [
+      "task",
+      "pick",
+      "go"
+     ]
+    },
+    {
+     "id": "task",
+     "component": "Row",
+     "children": [
+      "task_status",
+      "task_file"
+     ]
+    },
+    {
+     "id": "task_status",
+     "component": "Status",
+     "state": "needsYou",
+     "label": "Waiting on agent choice"
+    },
+    {
+     "id": "task_file",
+     "component": "EntityLink",
+     "kind": "file",
+     "ref": "frontend/src/renderer/styles.css"
+    },
+    {
+     "id": "pick",
+     "component": "ChoiceList",
+     "label": "Which agent and model should take the follow-up?",
+     "mode": "single",
+     "options": [
+      {
+       "value": "claude-code:claude-sonnet-5-5",
+       "label": "Claude Code, claude-sonnet-5-5",
+       "description": "Project default.",
+       "recommended": true
+      },
+      {
+       "value": "claude-code:claude-opus-5-5",
+       "label": "Claude Code, claude-opus-5-5"
+      },
+      {
+       "value": "codex:gpt-5.5-codex",
+       "label": "Codex, gpt-5.5-codex"
+      },
+      {
+       "value": "codex:gpt-5.5-codex-mini",
+       "label": "Codex, gpt-5.5-codex-mini"
+      }
+     ],
+     "value": {
+      "@path": "/agentModel"
+     }
+    },
+    {
+     "id": "go",
+     "component": "Button",
+     "label": "Spawn follow-up",
+     "variant": "accent",
+     "action": {
+      "event": {
+       "name": "spawn_followup",
+       "context": {
+        "agentModel": {
+         "@path": "/agentModel"
+        },
+        "file": "frontend/src/renderer/styles.css"
+       }
+      }
+     }
+    }
+   ]
+  }
+ },
+ {
+  "version": "1.0",
+  "updateDataModel": {
+   "surfaceId": "followup_agent_pick_css_fix_v2",
+   "path": "/",
+   "value": {
+    "agentModel": [
+     "claude-code:claude-sonnet-5-5"
+    ]
+   }
+  }
+ }
+]

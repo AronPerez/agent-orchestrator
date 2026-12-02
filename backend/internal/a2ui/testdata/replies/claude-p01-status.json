@@ -1,0 +1,133 @@
+[
+ {
+  "version": "1.0",
+  "createSurface": {
+   "surfaceId": "session-status-2026-11-26-a",
+   "catalogId": "https://orchestrator.local/catalogs/ao-chat/v1/catalog.json"
+  }
+ },
+ {
+  "version": "1.0",
+  "updateComponents": {
+   "surfaceId": "session-status-2026-11-26-a",
+   "components": [
+    {
+     "id": "root",
+     "component": "Column",
+     "gap": "normal",
+     "children": [
+      "sessions",
+      "actions"
+     ]
+    },
+    {
+     "id": "sessions",
+     "component": "Table",
+     "columns": [
+      {
+       "key": "session",
+       "label": "Session",
+       "kind": "entity"
+      },
+      {
+       "key": "status",
+       "label": "Status",
+       "kind": "status"
+      },
+      {
+       "key": "item",
+       "label": "Waiting on",
+       "kind": "entity"
+      },
+      {
+       "key": "detail",
+       "label": "Detail"
+      }
+     ],
+     "rows": [
+      {
+       "session": {
+        "kind": "session",
+        "ref": "agent-orchestrator-40"
+       },
+       "status": {
+        "state": "needsYou",
+        "label": "Decision pending"
+       },
+       "item": {
+        "kind": "decision",
+        "ref": "dec_8fe0ece9"
+       },
+       "detail": "Waiting 25 min"
+      },
+      {
+       "session": {
+        "kind": "session",
+        "ref": "agent-orchestrator-33"
+       },
+       "status": {
+        "state": "failed",
+        "label": "Checks failing"
+       },
+       "item": {
+        "kind": "pullRequest",
+        "ref": "acme/app#322"
+       },
+       "detail": "frontend-test: 2 tests failing, pushed 40 min ago"
+      },
+      {
+       "session": {
+        "kind": "session",
+        "ref": "agent-orchestrator-48"
+       },
+       "status": {
+        "state": "working",
+        "label": "Researching A2UI"
+       },
+       "detail": "No PR yet"
+      },
+      {
+       "session": {
+        "kind": "session",
+        "ref": "agent-orchestrator-29"
+       },
+       "status": {
+        "state": "merged",
+        "label": "Merged"
+       },
+       "item": {
+        "kind": "pullRequest",
+        "ref": "acme/app#330"
+       },
+       "detail": "Merged 2 h ago"
+      }
+     ]
+    },
+    {
+     "id": "actions",
+     "component": "Row",
+     "children": [
+      "investigate"
+     ]
+    },
+    {
+     "id": "investigate",
+     "component": "Button",
+     "label": "Investigate failing tests",
+     "variant": "primary",
+     "size": "sm",
+     "action": {
+      "event": {
+       "name": "investigate_ci_failure",
+       "context": {
+        "session": "agent-orchestrator-33",
+        "pullRequest": "acme/app#322",
+        "check": "frontend-test"
+       }
+      }
+     }
+    }
+   ]
+  }
+ }
+]

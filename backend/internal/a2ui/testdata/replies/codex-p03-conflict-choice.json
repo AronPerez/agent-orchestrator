@@ -1,0 +1,115 @@
+[
+ {
+  "version": "1.0",
+  "createSurface": {
+   "surfaceId": "codex_conflict_strategy",
+   "catalogId": "https://orchestrator.local/catalogs/ao-chat/v1/catalog.json"
+  }
+ },
+ {
+  "version": "1.0",
+  "updateComponents": {
+   "surfaceId": "codex_conflict_strategy",
+   "components": [
+    {
+     "id": "root",
+     "component": "Column",
+     "gap": "group",
+     "children": [
+      "pr",
+      "files",
+      "strategy",
+      "send"
+     ]
+    },
+    {
+     "id": "pr",
+     "component": "EntityLink",
+     "kind": "pullRequest",
+     "ref": "acme/app#330",
+     "label": "PR #330"
+    },
+    {
+     "id": "files",
+     "component": "Table",
+     "columns": [
+      {
+       "key": "file",
+       "label": "Conflicting file",
+       "kind": "entity"
+      }
+     ],
+     "rows": [
+      {
+       "file": {
+        "kind": "file",
+        "ref": "frontend/src/main/cache.ts"
+       }
+      },
+      {
+       "file": {
+        "kind": "file",
+        "ref": "scripts/build-cache.mjs"
+       }
+      },
+      {
+       "file": {
+        "kind": "file",
+        "ref": "package-lock.json"
+       }
+      }
+     ]
+    },
+    {
+     "id": "strategy",
+     "component": "ChoiceList",
+     "label": "How should I update the branch?",
+     "mode": "single",
+     "value": {
+      "@path": "/strategy"
+     },
+     "options": [
+      {
+       "value": "rebase",
+       "label": "Rebase onto develop",
+       "description": "Keeps history linear and rewrites the feature branch commits.",
+       "recommended": true
+      },
+      {
+       "value": "merge",
+       "label": "Merge develop into the branch",
+       "description": "Preserves the existing feature branch commits and adds a merge commit."
+      }
+     ]
+    },
+    {
+     "id": "send",
+     "component": "Button",
+     "label": "Send strategy",
+     "variant": "accent",
+     "action": {
+      "event": {
+       "name": "record_branch_strategy",
+       "context": {
+        "pullRequest": "acme/app#330",
+        "strategy": {
+         "@path": "/strategy"
+        }
+       }
+      }
+     }
+    }
+   ]
+  }
+ },
+ {
+  "version": "1.0",
+  "updateDataModel": {
+   "surfaceId": "codex_conflict_strategy",
+   "path": "/",
+   "value": {
+    "strategy": []
+   }
+  }
+ }
+]

@@ -1,0 +1,139 @@
+[
+ {
+  "version": "1.0",
+  "createSurface": {
+   "surfaceId": "pr330-conflict-update-1",
+   "catalogId": "https://orchestrator.local/catalogs/ao-chat/v1/catalog.json"
+  }
+ },
+ {
+  "version": "1.0",
+  "updateComponents": {
+   "surfaceId": "pr330-conflict-update-1",
+   "components": [
+    {
+     "id": "root",
+     "component": "Column",
+     "gap": "group",
+     "children": [
+      "state",
+      "files",
+      "pick",
+      "go"
+     ]
+    },
+    {
+     "id": "state",
+     "component": "Row",
+     "wrap": true,
+     "children": [
+      "st",
+      "pr",
+      "br"
+     ]
+    },
+    {
+     "id": "st",
+     "component": "Status",
+     "state": "needsYou",
+     "label": "Conflicts with develop"
+    },
+    {
+     "id": "pr",
+     "component": "EntityLink",
+     "kind": "pullRequest",
+     "ref": "acme/app#330"
+    },
+    {
+     "id": "br",
+     "component": "EntityLink",
+     "kind": "branch",
+     "ref": "orchestrator/desktop-build-hang/cache-hardening"
+    },
+    {
+     "id": "files",
+     "component": "Table",
+     "caption": "Conflicting files",
+     "columns": [
+      {
+       "key": "file",
+       "label": "File",
+       "kind": "entity"
+      }
+     ],
+     "rows": [
+      {
+       "file": {
+        "kind": "file",
+        "ref": "frontend/src/main/cache.ts"
+       }
+      },
+      {
+       "file": {
+        "kind": "file",
+        "ref": "scripts/build-cache.mjs"
+       }
+      },
+      {
+       "file": {
+        "kind": "file",
+        "ref": "package-lock.json"
+       }
+      }
+     ]
+    },
+    {
+     "id": "pick",
+     "component": "ChoiceList",
+     "label": "How should I update the branch?",
+     "mode": "single",
+     "options": [
+      {
+       "value": "rebase",
+       "label": "Rebase on develop",
+       "description": "Linear history; I resolve conflicts per commit and force-push.",
+       "recommended": true
+      },
+      {
+       "value": "merge",
+       "label": "Merge develop in",
+       "description": "No force-push; resolve once in a merge commit."
+      }
+     ],
+     "value": {
+      "@path": "/strategy"
+     }
+    },
+    {
+     "id": "go",
+     "component": "Button",
+     "label": "Update branch",
+     "variant": "accent",
+     "action": {
+      "event": {
+       "name": "update_branch",
+       "context": {
+        "pr": "acme/app#330",
+        "strategy": {
+         "@path": "/strategy"
+        }
+       }
+      }
+     }
+    }
+   ]
+  }
+ },
+ {
+  "version": "1.0",
+  "updateDataModel": {
+   "surfaceId": "pr330-conflict-update-1",
+   "path": "/",
+   "value": {
+    "strategy": [
+     "rebase"
+    ]
+   }
+  }
+ }
+]

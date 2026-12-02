@@ -1,0 +1,143 @@
+[
+ {
+  "version": "1.0",
+  "createSurface": {
+   "surfaceId": "pr322-review-threads-summary",
+   "catalogId": "https://orchestrator.local/catalogs/ao-chat/v1/catalog.json"
+  }
+ },
+ {
+  "version": "1.0",
+  "updateComponents": {
+   "surfaceId": "pr322-review-threads-summary",
+   "components": [
+    {
+     "id": "root",
+     "component": "Column",
+     "gap": "normal",
+     "children": [
+      "header",
+      "threads"
+     ]
+    },
+    {
+     "id": "header",
+     "component": "Row",
+     "gap": "normal",
+     "children": [
+      "pr",
+      "summary"
+     ]
+    },
+    {
+     "id": "pr",
+     "component": "EntityLink",
+     "kind": "pullRequest",
+     "ref": "acme/app#322"
+    },
+    {
+     "id": "summary",
+     "component": "Status",
+     "state": "needsYou",
+     "label": "3 of 4 threads open"
+    },
+    {
+     "id": "threads",
+     "component": "Table",
+     "columns": [
+      {
+       "key": "file",
+       "label": "File",
+       "kind": "entity"
+      },
+      {
+       "key": "line",
+       "label": "Line",
+       "kind": "number"
+      },
+      {
+       "key": "author",
+       "label": "Reviewer"
+      },
+      {
+       "key": "comment",
+       "label": "Comment"
+      },
+      {
+       "key": "fix",
+       "label": "Fix",
+       "kind": "code"
+      },
+      {
+       "key": "status",
+       "label": "Status",
+       "kind": "status"
+      }
+     ],
+     "rows": [
+      {
+       "file": {
+        "kind": "file",
+        "ref": "frontend/src/renderer/lib/decision-inbox.ts",
+        "label": "decision-inbox.ts"
+       },
+       "line": 107,
+       "author": "Aaron",
+       "comment": "Note requirement should not depend on option label",
+       "fix": "None",
+       "status": {
+        "state": "needsYou",
+        "label": "Open"
+       }
+      },
+      {
+       "file": {
+        "kind": "file",
+        "ref": "DESIGN.md",
+        "label": "DESIGN.md"
+       },
+       "line": 473,
+       "author": "Aaron",
+       "comment": "Shorten this decision log entry",
+       "fix": "None",
+       "status": {
+        "state": "needsYou",
+        "label": "Open"
+       }
+      },
+      {
+       "file": {
+        "kind": "file",
+        "ref": "backend/internal/decisions/ledger.go",
+        "label": "ledger.go"
+       },
+       "line": 240,
+       "author": "Bot",
+       "comment": "Missing context in error",
+       "fix": "9b7e0d2",
+       "status": {
+        "state": "inReview",
+        "label": "Fixed, not resolved"
+       }
+      },
+      {
+       "file": {
+        "kind": "file",
+        "ref": "frontend/src/renderer/components/DecisionCallPanel.tsx",
+        "label": "DecisionCallPanel.tsx"
+       },
+       "line": 118,
+       "author": "Bot",
+       "comment": "Escape closes the panel twice",
+       "fix": "3f2a1c9",
+       "status": {
+        "state": "ready",
+        "label": "Resolved"
+       }
+      }
+     ]
+    }
+   ]
+  }
+ }
+]

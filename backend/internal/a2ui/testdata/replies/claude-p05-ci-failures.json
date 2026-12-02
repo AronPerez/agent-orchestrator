@@ -1,0 +1,167 @@
+[
+ {
+  "version": "1.0",
+  "createSurface": {
+   "surfaceId": "pr341_checks_next_steps_v2",
+   "catalogId": "https://orchestrator.local/catalogs/ao-chat/v1/catalog.json"
+  }
+ },
+ {
+  "version": "1.0",
+  "updateComponents": {
+   "surfaceId": "pr341_checks_next_steps_v2",
+   "components": [
+    {
+     "id": "root",
+     "component": "Column",
+     "gap": "group",
+     "children": [
+      "pr",
+      "checks",
+      "pick",
+      "go"
+     ]
+    },
+    {
+     "id": "pr",
+     "component": "Row",
+     "children": [
+      "pr_status",
+      "pr_link"
+     ]
+    },
+    {
+     "id": "pr_status",
+     "component": "Status",
+     "state": "failed",
+     "label": "2 of 5 checks failing"
+    },
+    {
+     "id": "pr_link",
+     "component": "EntityLink",
+     "kind": "pullRequest",
+     "ref": "acme/app#341"
+    },
+    {
+     "id": "checks",
+     "component": "Table",
+     "columns": [
+      {
+       "key": "check",
+       "label": "Check",
+       "kind": "code"
+      },
+      {
+       "key": "result",
+       "label": "Result",
+       "kind": "status"
+      },
+      {
+       "key": "detail",
+       "label": "Detail"
+      }
+     ],
+     "rows": [
+      {
+       "check": "frontend-test",
+       "result": {
+        "state": "failed",
+        "label": "Failed"
+       },
+       "detail": "3 failures in ChatTimelineItems.test.tsx"
+      },
+      {
+       "check": "e2e-desktop",
+       "result": {
+        "state": "failed",
+        "label": "Timed out"
+       },
+       "detail": "decisions.spec.ts after 10m; seen on 4 other PRs this week"
+      },
+      {
+       "check": "backend-test",
+       "result": {
+        "state": "ready",
+        "label": "Passed"
+       },
+       "detail": "6m 12s"
+      },
+      {
+       "check": "lint",
+       "result": {
+        "state": "ready",
+        "label": "Passed"
+       },
+       "detail": ""
+      },
+      {
+       "check": "build-macos",
+       "result": {
+        "state": "ready",
+        "label": "Passed"
+       },
+       "detail": ""
+      }
+     ]
+    },
+    {
+     "id": "pick",
+     "component": "ChoiceList",
+     "label": "What should I do next?",
+     "mode": "multiple",
+     "options": [
+      {
+       "value": "fix_frontend",
+       "label": "Fix the frontend test failures",
+       "description": "I investigate ChatTimelineItems.test.tsx and push a fix to the PR.",
+       "recommended": true
+      },
+      {
+       "value": "rerun_e2e",
+       "label": "Rerun e2e-desktop",
+       "description": "Retry the timed-out job, since the timeout looks flaky across PRs."
+      },
+      {
+       "value": "investigate_e2e",
+       "label": "Investigate the recurring e2e timeout",
+       "description": "Dig into decisions.spec.ts and propose a fix in a separate change."
+      }
+     ],
+     "value": {
+      "@path": "/nextSteps"
+     }
+    },
+    {
+     "id": "go",
+     "component": "Button",
+     "label": "Start selected steps",
+     "variant": "primary",
+     "action": {
+      "event": {
+       "name": "pr341_next_steps",
+       "context": {
+        "pr": "acme/app#341",
+        "steps": {
+         "@path": "/nextSteps"
+        }
+       }
+      }
+     }
+    }
+   ]
+  }
+ },
+ {
+  "version": "1.0",
+  "updateDataModel": {
+   "surfaceId": "pr341_checks_next_steps_v2",
+   "path": "/",
+   "value": {
+    "nextSteps": [
+     "fix_frontend",
+     "rerun_e2e"
+    ]
+   }
+  }
+ }
+]

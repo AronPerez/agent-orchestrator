@@ -1,0 +1,82 @@
+[
+ {
+  "version": "1.0",
+  "createSurface": {
+   "surfaceId": "codex_review_threads",
+   "catalogId": "https://orchestrator.local/catalogs/ao-chat/v1/catalog.json"
+  }
+ },
+ {
+  "version": "1.0",
+  "updateComponents": {
+   "surfaceId": "codex_review_threads",
+   "components": [
+    {
+     "id": "root",
+     "component": "Table",
+     "columns": [
+      {
+       "key": "location",
+       "label": "Location",
+       "kind": "entity"
+      },
+      {
+       "key": "note",
+       "label": "Thread"
+      },
+      {
+       "key": "author",
+       "label": "Author"
+      },
+      {
+       "key": "state",
+       "label": "Status"
+      }
+     ],
+     "rows": [
+      {
+       "location": {
+        "kind": "file",
+        "ref": "frontend/src/renderer/lib/decision-inbox.ts",
+        "label": "decision-inbox.ts:107"
+       },
+       "note": "Decouple the note requirement from the option label.",
+       "author": "Aaron",
+       "state": "Open"
+      },
+      {
+       "location": {
+        "kind": "file",
+        "ref": "DESIGN.md",
+        "label": "DESIGN.md:473"
+       },
+       "note": "Shorten the decision log entry.",
+       "author": "Aaron",
+       "state": "Open"
+      },
+      {
+       "location": {
+        "kind": "file",
+        "ref": "backend/internal/decisions/ledger.go",
+        "label": "ledger.go:240"
+       },
+       "note": "Include missing context in the error.",
+       "author": "Bot",
+       "state": "Open \u00b7 Fixed in 9b7e0d2"
+      },
+      {
+       "location": {
+        "kind": "file",
+        "ref": "frontend/src/renderer/components/DecisionCallPanel.tsx",
+        "label": "DecisionCallPanel.tsx:118"
+       },
+       "note": "Escape closes the panel twice.",
+       "author": "Bot",
+       "state": "Resolved \u00b7 Fixed in 3f2a1c9"
+      }
+     ]
+    }
+   ]
+  }
+ }
+]

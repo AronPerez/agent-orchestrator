@@ -1,0 +1,108 @@
+[
+ {
+  "version": "1.0",
+  "createSurface": {
+   "surfaceId": "waiting-sessions-oldest-first-1126",
+   "catalogId": "https://orchestrator.local/catalogs/ao-chat/v1/catalog.json"
+  }
+ },
+ {
+  "version": "1.0",
+  "updateComponents": {
+   "surfaceId": "waiting-sessions-oldest-first-1126",
+   "components": [
+    {
+     "id": "root",
+     "component": "Table",
+     "columns": [
+      {
+       "key": "session",
+       "label": "Session",
+       "kind": "entity"
+      },
+      {
+       "key": "machine",
+       "label": "Machine",
+       "kind": "code"
+      },
+      {
+       "key": "status",
+       "label": "Status",
+       "kind": "status"
+      },
+      {
+       "key": "pr",
+       "label": "Pull request",
+       "kind": "entity"
+      },
+      {
+       "key": "waiting",
+       "label": "Waiting",
+       "kind": "text"
+      }
+     ],
+     "rows": [
+      {
+       "session": {
+        "kind": "session",
+        "ref": "docs-site-3"
+       },
+       "machine": "build-box-2",
+       "status": {
+        "state": "needsYou",
+        "label": "Changes requested"
+       },
+       "pr": {
+        "kind": "pullRequest",
+        "ref": "acme/docs#14"
+       },
+       "waiting": "3 h"
+      },
+      {
+       "session": {
+        "kind": "session",
+        "ref": "data-pipeline-7"
+       },
+       "machine": "build-box-2",
+       "status": {
+        "state": "failed",
+        "label": "CI failing"
+       },
+       "pr": {
+        "kind": "pullRequest",
+        "ref": "acme/pipeline#88"
+       },
+       "waiting": "1 h"
+      },
+      {
+       "session": {
+        "kind": "session",
+        "ref": "agent-orchestrator-40"
+       },
+       "machine": "M6-Among.local",
+       "status": {
+        "state": "needsYou",
+        "label": "Waiting on a decision"
+       },
+       "pr": "",
+       "waiting": "25 min"
+      },
+      {
+       "session": {
+        "kind": "session",
+        "ref": "skyvern-cloud-268"
+       },
+       "machine": "M6-Among.local",
+       "status": {
+        "state": "needsYou",
+        "label": "Browser profile handoff"
+       },
+       "pr": "",
+       "waiting": "12 min"
+      }
+     ]
+    }
+   ]
+  }
+ }
+]

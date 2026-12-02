@@ -1,0 +1,171 @@
+[
+ {
+  "version": "1.0",
+  "createSurface": {
+   "surfaceId": "open_prs_2026_11_26_b",
+   "catalogId": "https://orchestrator.local/catalogs/ao-chat/v1/catalog.json"
+  }
+ },
+ {
+  "version": "1.0",
+  "updateComponents": {
+   "surfaceId": "open_prs_2026_11_26_b",
+   "components": [
+    {
+     "id": "root",
+     "component": "Column",
+     "gap": "normal",
+     "children": [
+      "prs",
+      "ready_row"
+     ]
+    },
+    {
+     "id": "prs",
+     "component": "Table",
+     "columns": [
+      {
+       "key": "pr",
+       "label": "Pull request",
+       "kind": "entity"
+      },
+      {
+       "key": "session",
+       "label": "Session",
+       "kind": "entity"
+      },
+      {
+       "key": "ci",
+       "label": "CI",
+       "kind": "status"
+      },
+      {
+       "key": "review",
+       "label": "Review",
+       "kind": "status"
+      }
+     ],
+     "rows": [
+      {
+       "pr": {
+        "kind": "pullRequest",
+        "ref": "acme/app#331",
+        "label": "#331 fix(desktop): cache lock inode"
+       },
+       "session": {
+        "kind": "session",
+        "ref": "agent-orchestrator-44"
+       },
+       "ci": {
+        "state": "ready",
+        "label": "Passing"
+       },
+       "review": {
+        "state": "ready",
+        "label": "Approved, mergeable"
+       }
+      },
+      {
+       "pr": {
+        "kind": "pullRequest",
+        "ref": "acme/app#333",
+        "label": "#333 feat(chat): queued message dock"
+       },
+       "session": {
+        "kind": "session",
+        "ref": "agent-orchestrator-41"
+       },
+       "ci": {
+        "state": "validating",
+        "label": "Running"
+       },
+       "review": {
+        "state": "inReview",
+        "label": "Review pending"
+       }
+      },
+      {
+       "pr": {
+        "kind": "pullRequest",
+        "ref": "acme/app#334",
+        "label": "#334 docs: decision sync"
+       },
+       "session": {
+        "kind": "session",
+        "ref": "agent-orchestrator-45"
+       },
+       "ci": {
+        "state": "ready",
+        "label": "Passing"
+       },
+       "review": {
+        "state": "needsYou",
+        "label": "Changes requested, 2 threads"
+       }
+      },
+      {
+       "pr": {
+        "kind": "pullRequest",
+        "ref": "acme/app#336",
+        "label": "#336 fix(board): lane counts"
+       },
+       "session": {
+        "kind": "session",
+        "ref": "agent-orchestrator-47"
+       },
+       "ci": {
+        "state": "failed",
+        "label": "Lint failing"
+       },
+       "review": {
+        "state": "idle",
+        "label": "No review yet"
+       }
+      },
+      {
+       "pr": {
+        "kind": "pullRequest",
+        "ref": "acme/app#337",
+        "label": "#337 chore: bump vite"
+       },
+       "session": {
+        "kind": "session",
+        "ref": "agent-orchestrator-50"
+       },
+       "ci": {
+        "state": "ready",
+        "label": "Passing"
+       },
+       "review": {
+        "state": "inReview",
+        "label": "Review pending"
+       }
+      }
+     ]
+    },
+    {
+     "id": "ready_row",
+     "component": "Row",
+     "gap": "tight",
+     "children": [
+      "ready_status",
+      "ready_link"
+     ]
+    },
+    {
+     "id": "ready_status",
+     "component": "Status",
+     "state": "ready",
+     "label": "Ready to merge from the app"
+    },
+    {
+     "id": "ready_link",
+     "component": "EntityLink",
+     "kind": "pullRequest",
+     "ref": "acme/app#331",
+     "label": "#331"
+    }
+   ]
+  }
+ }
+]
