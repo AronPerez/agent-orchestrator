@@ -320,6 +320,11 @@ spctl --assess -vv "/Applications/Agent Orchestrator.app"   # expect: source=Not
 - `ao start` and `scripts/setup-self-hosted.sh` download from this fork's
   releases (`setup-self-hosted.sh` honors `AO_RELEASE_REPO=owner/repo`). Before
   this, a bare `setup-self-hosted.sh` installed upstream's latest host build.
+- A self-hosted service keeps that `AO_RELEASE_REPO` in its `run-daemon.sh`,
+  and remote host updates from the desktop pass it back to the installer, so
+  an overridden host keeps updating from the same repo. A host installed with
+  an override before this was kept needs one fresh (non-`--upgrade`) run of
+  `setup-self-hosted.sh` with `AO_RELEASE_REPO` set to record it.
 - The minimum-version check reads
   [`desktop-version-floor.json`](desktop-version-floor.json) from this fork's
   `develop`, so upstream cannot force-quit fork installs. Set `latest` to

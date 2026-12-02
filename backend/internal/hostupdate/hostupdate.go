@@ -325,7 +325,10 @@ func (u *Updater) defaultRoot() bool {
 
 func (u *Updater) installerEnv() []string {
 	var env []string
-	for _, name := range []string{"PATH", "HOME", "AO_DATA_DIR", "AO_RUN_FILE", "AO_PORT"} {
+	// AO_RELEASE_REPO is the release repo the host was installed from
+	// (setup-self-hosted.sh keeps it in the service's environment); without
+	// it the installer falls back to the default fork repo.
+	for _, name := range []string{"PATH", "HOME", "AO_DATA_DIR", "AO_RUN_FILE", "AO_PORT", "AO_RELEASE_REPO"} {
 		if value := u.getenv(name); value != "" {
 			env = append(env, name+"="+value)
 		}

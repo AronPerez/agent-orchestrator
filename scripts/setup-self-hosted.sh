@@ -292,9 +292,11 @@ fi
 runner="$host_root/run-daemon.sh"
 if ! "$upgrade"; then
 # A daemon launched by a service must see the same harness tools as this shell.
+# AO_RELEASE_REPO is kept so in-place updates (ao's hostupdate) install from
+# the same release repo as this install.
 service_path="$HOME/.local/bin:$HOME/.ao/bin:$host_root/current/resources/acp-runtime/node/bin:$PATH"
 printf '#!/usr/bin/env bash\nexport PATH=%q\n' "$service_path" > "$runner"
-for name in AO_DATA_DIR AO_RUN_FILE AO_PORT; do
+for name in AO_DATA_DIR AO_RUN_FILE AO_PORT AO_RELEASE_REPO; do
 	if [[ -n "${!name-}" ]]; then
 		printf 'export %s=%q\n' "$name" "${!name}" >> "$runner"
 	fi
