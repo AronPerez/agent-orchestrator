@@ -366,3 +366,75 @@ func TestOnlyAgyHooksDrainTheQueue(t *testing.T) {
 		t.Fatalf("queue = %+v", items)
 	}
 }
+
+// lostResponseTransport sends the request but loses the answer, as when the
+// daemon acted and the connection broke before it replied.
+type lostResponseTransport struct{}
+
+func (lostResponseTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, &net.OpError{Op: "read", Net: "tcp", Err: syscall.ECONNRESET}
+}
+
+func TestCommandWithAnUncertainOutcomeIsNotQueued(t *testing.T) {
+	t.Setenv("AO_SESSION_ID", "w-1")
+	t.Setenv("AO_URL", "")
+	workspace, queue := agyWorkspace(t)
+	cfg := setConfigEnv(t)
+	srv := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(srv.Close)
+	writeRunFileFor(t, cfg, srv)
+	t.Chdir(workspace)
+	if _, _, err := executeCLIRoot(t, Deps{
+		HTTPClient: &http.Client{Transport: lostResponseTransport{}}, ProcessAlive: func(int) bool { return true },
+	}, "send", "--session", "o-1", "--message", "steer once", "--steer"); err == nil {
+		t.Fatal("a lost response must surface, not be queued for a second delivery")
+	}
+	if items := queuedItems(t, queue); len(items) != 0 {
+		t.Fatalf("queued %+v", items)
+	}
+}
+
+func TestAgyHookDoesNotReplayAnUncertainOutcome(t *testing.T) {
+	t.Setenv("AO_SESSION_ID", "w-1")
+	cfg := setConfigEnv(t)
+	srv := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(srv.Close)
+	writeRunFileFor(t, cfg, srv)
+	workspace, queue := agyWorkspace(t)
+	writeQueueItem(t, queue, "1-a.json", []string{"send", "--session", "o-1", "--message", "steer once", "--steer"}, workspace)
+	t.Chdir(filepath.Join(workspace, ".agents"))
+	if _, _, err := executeCLI(t, Deps{
+		In: strings.NewReader(`{}`), ProcessAlive: func(int) bool { return true },
+		HTTPClient: &http.Client{Transport: lostResponseTransport{}},
+	}, "hooks", "agy", "post-tool-use"); err != nil {
+		t.Fatal(err)
+	}
+	if items := queuedItems(t, queue); len(items) != 0 {
+		t.Fatalf("an uncertain outcome must not be queued again: %+v", items)
+	}
+	if result := readResult(t, queue, "1-a.json"); !strings.Contains(result, "outcome unknown") {
+		t.Fatalf("result = %q", result)
+	}
+}
+
+func TestNothingReachedDaemonNeedsProof(t *testing.T) {
+	dial := daemonUnavailableError{message: "x", cause: &net.OpError{Op: "dial", Err: syscall.EPERM}}
+	read := daemonUnavailableError{message: "x", cause: &net.OpError{Op: "read", Err: syscall.ECONNRESET}}
+	stopped := daemonUnavailableError{message: "x", cause: errDaemonNotRunning}
+	fresh := func() *daemonRequests { return &daemonRequests{} }
+	if !fresh().nothingReachedDaemon(dial) || !fresh().nothingReachedDaemon(stopped) {
+		t.Fatal("a refused connection or a stopped daemon delivered nothing")
+	}
+	if fresh().nothingReachedDaemon(read) {
+		t.Fatal("a lost response may follow delivery")
+	}
+	answered := fresh()
+	answered.answered.Add(1)
+	if answered.nothingReachedDaemon(dial) {
+		t.Fatal("after an answered API request, a later refusal does not prove nothing was delivered")
+	}
+	var none *daemonRequests
+	if none.nothingReachedDaemon(dial) {
+		t.Fatal("no tracking means no proof")
+	}
+}

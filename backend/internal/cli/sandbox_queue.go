@@ -11,12 +11,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -124,13 +127,14 @@ func validateSandboxQueueArgs(deps Deps, args []string, sessionID string) error 
 // queueSandboxedCommand queues the command that just failed when agy's sandbox
 // is what stopped it, and reports whether it did. A command it does not queue
 // keeps its original error.
-func queueSandboxedCommand(deps Deps, executed *cobra.Command, args []string, runErr error) bool {
+func queueSandboxedCommand(deps Deps, executed *cobra.Command, args []string, runErr error, requests *daemonRequests) bool {
 	if executed == nil || !sandboxQueueCommands[executed.CommandPath()] {
 		return false
 	}
-	// A transport failure on a live daemon. A stopped daemon keeps its own
-	// message; a remote target is never queued.
-	if !errors.Is(runErr, errDaemonUnavailable) || errors.Is(runErr, errDaemonNotRunning) || strings.TrimSpace(os.Getenv("AO_URL")) != "" {
+	// Only a command that provably delivered nothing is queued, so running it
+	// later cannot repeat what the daemon already did. A stopped daemon keeps
+	// its own message; a remote target is never queued.
+	if errors.Is(runErr, errDaemonNotRunning) || !requests.nothingReachedDaemon(runErr) || strings.TrimSpace(os.Getenv("AO_URL")) != "" {
 		return false
 	}
 	sessionID := strings.TrimSpace(os.Getenv("AO_SESSION_ID"))
@@ -259,8 +263,8 @@ func (c *commandContext) drainSandboxQueue(ctx context.Context, sessionID string
 }
 
 // deliverSandboxQueueItem runs one claimed entry and returns its result text,
-// or retry when the daemon could not be reached so the entry waits for the
-// next hook.
+// or retry when it provably reached nothing, so the entry waits for the next
+// hook. An entry whose outcome is uncertain is reported, never run again.
 func (c *commandContext) deliverSandboxQueueItem(ctx context.Context, claimed, workspace, sessionID string) (string, bool) {
 	command := ""
 	notRun := func(reason string) (string, bool) { return command + "not run: " + reason + "\n", false }
@@ -297,18 +301,70 @@ func (c *commandContext) deliverSandboxQueueItem(ctx context.Context, claimed, w
 	defer func() { _ = os.Chdir(previous) }()
 
 	var out bytes.Buffer
-	deps := c.deps
+	deps, requests := trackDaemonRequests(c.deps)
 	deps.Out, deps.Err, deps.In = &out, &out, strings.NewReader("")
 	root := NewRootCommand(deps)
 	root.SetArgs(item.Args)
 	runErr := root.ExecuteContext(ctx)
 	if errors.Is(runErr, errDaemonUnavailable) {
-		return "", true
+		if requests.nothingReachedDaemon(runErr) {
+			return "", true
+		}
+		// The daemon may have acted before the connection broke. Running it
+		// again could repeat that, for example a second steer message.
+		return command + "outcome unknown: the connection to Orchestrator broke after the request may have arrived, so it was not run again. Check before repeating it.\n" + out.String() + runErr.Error() + "\n", false
 	}
 	if runErr != nil {
 		out.WriteString(runErr.Error() + "\n")
 	}
 	return command + "exit: " + strconv.Itoa(ExitCode(runErr)) + "\n" + out.String(), false
+}
+
+// daemonRequests counts the daemon API requests that got an answer, so a
+// failed command can tell whether the daemon may already have acted on it.
+type daemonRequests struct {
+	base     http.RoundTripper
+	answered atomic.Int32
+}
+
+func (t *daemonRequests) RoundTrip(req *http.Request) (*http.Response, error) {
+	base := t.base
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	resp, err := base.RoundTrip(req)
+	if err == nil && strings.HasPrefix(req.URL.Path, "/api/") {
+		t.answered.Add(1)
+	}
+	return resp, err
+}
+
+// trackDaemonRequests returns deps whose HTTP client counts answered API
+// requests.
+func trackDaemonRequests(deps Deps) (Deps, *daemonRequests) {
+	client := http.Client{}
+	if deps.HTTPClient != nil {
+		client = *deps.HTTPClient
+	}
+	requests := &daemonRequests{base: client.Transport}
+	client.Transport = requests
+	deps.HTTPClient = &client
+	return deps, requests
+}
+
+// nothingReachedDaemon reports whether a failed command provably delivered
+// nothing: no API request got an answer, and it failed because the daemon is
+// not running or a connection was never made. A failure after the request was
+// sent, such as a lost response, is not proof.
+func (t *daemonRequests) nothingReachedDaemon(err error) bool {
+	if t == nil || t.answered.Load() > 0 {
+		return false
+	}
+	if errors.Is(err, errDaemonNotRunning) {
+		return true
+	}
+	var op *net.OpError
+	return errors.As(err, &op) && op.Op == "dial"
 }
 
 // expireStaleClaim settles an entry a hook claimed but never finished, for

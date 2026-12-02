@@ -42,10 +42,11 @@ func executeWithDeps(deps Deps, args []string) error {
 		}
 		return runRemoteBrowserCommand(context.Background(), deps, *remote, rest)
 	}
+	deps, requests := trackDaemonRequests(deps)
 	cmd := NewRootCommand(deps)
 	cmd.SetArgs(args)
 	executed, err := cmd.ExecuteC()
-	if err != nil && queueSandboxedCommand(deps, executed, args, err) {
+	if err != nil && queueSandboxedCommand(deps, executed, args, err, requests) {
 		return nil
 	}
 	if err != nil && ExitCode(err) == 2 {
