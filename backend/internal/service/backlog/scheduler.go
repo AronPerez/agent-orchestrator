@@ -248,7 +248,7 @@ func (s *Service) reconcileStarting(ctx context.Context, task domain.BacklogTask
 		return nil
 	}
 	if ok {
-		return s.rollBack(ctx, task, rec, errors.New("Recovered incomplete session launch"), now)
+		return s.rollBack(ctx, task, rec, errors.New("recovered incomplete session launch"), now)
 	}
 	_, err = s.store.ReleaseBacklogTask(ctx, task.ID, "Recovered expired claim", nil, false, now)
 	return err

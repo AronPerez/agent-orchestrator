@@ -44,6 +44,7 @@ func (s BacklogTaskStatus) Terminal() bool {
 // start in queue order.
 type BacklogPriority int
 
+// The four bands, in start order.
 const (
 	BacklogUrgent BacklogPriority = 0
 	BacklogHigh   BacklogPriority = 1

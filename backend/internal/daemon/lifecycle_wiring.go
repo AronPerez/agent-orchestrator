@@ -70,6 +70,7 @@ type lifecycleStack struct {
 	trackerDone      <-chan struct{}
 	herdr            *herdr.Server
 	automationDone   <-chan struct{}
+	backlogDone      <-chan struct{}
 	contractDone     <-chan struct{}
 	// activity is the activity observer. It polls only once
 	// StartActivityObserver has given it the session manager's runtime
@@ -253,6 +254,9 @@ func (l *lifecycleStack) Stop() {
 	}
 	if l.trackerDone != nil {
 		<-l.trackerDone
+	}
+	if l.backlogDone != nil {
+		<-l.backlogDone
 	}
 	if l.automationDone != nil {
 		<-l.automationDone

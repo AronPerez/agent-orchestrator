@@ -109,21 +109,21 @@ func (s *Store) ClaimBacklogTask(ctx context.Context, id domain.BacklogTaskID, n
 
 // MarkBacklogTaskRunning links the launched session to a starting task.
 func (s *Store) MarkBacklogTaskRunning(ctx context.Context, id domain.BacklogTaskID, sessionID domain.SessionID, now time.Time) (bool, error) {
-	return s.backlogWrite(ctx, "mark backlog task running", id, func(q *gen.Queries) (int64, error) {
+	return s.backlogWrite("mark backlog task running", id, func(q *gen.Queries) (int64, error) {
 		return q.MarkBacklogTaskRunning(ctx, gen.MarkBacklogTaskRunningParams{SessionID: &sessionID, Now: timeToNullTime(now), ID: id})
 	})
 }
 
 // FinishBacklogTask records that a running task's session ended.
 func (s *Store) FinishBacklogTask(ctx context.Context, id domain.BacklogTaskID, now time.Time) (bool, error) {
-	return s.backlogWrite(ctx, "finish backlog task", id, func(q *gen.Queries) (int64, error) {
+	return s.backlogWrite("finish backlog task", id, func(q *gen.Queries) (int64, error) {
 		return q.FinishBacklogTask(ctx, gen.FinishBacklogTaskParams{Now: timeToNullTime(now), ID: id})
 	})
 }
 
 // FailBacklogTask ends a queued, starting or running task with a reason.
 func (s *Store) FailBacklogTask(ctx context.Context, id domain.BacklogTaskID, message string, now time.Time) (bool, error) {
-	return s.backlogWrite(ctx, "fail backlog task", id, func(q *gen.Queries) (int64, error) {
+	return s.backlogWrite("fail backlog task", id, func(q *gen.Queries) (int64, error) {
 		return q.FailBacklogTask(ctx, gen.FailBacklogTaskParams{Now: timeToNullTime(now), ErrorMessage: message, ID: id})
 	})
 }
@@ -135,7 +135,7 @@ func (s *Store) ReleaseBacklogTask(ctx context.Context, id domain.BacklogTaskID,
 	if countAttempt {
 		delta = 1
 	}
-	return s.backlogWrite(ctx, "release backlog task", id, func(q *gen.Queries) (int64, error) {
+	return s.backlogWrite("release backlog task", id, func(q *gen.Queries) (int64, error) {
 		return q.ReleaseBacklogTask(ctx, gen.ReleaseBacklogTaskParams{
 			NotBefore: timePtrToNullTime(utcPtr(notBefore)), ErrorMessage: message,
 			AttemptDelta: delta, Now: now.UTC(), ID: id,
@@ -146,7 +146,7 @@ func (s *Store) ReleaseBacklogTask(ctx context.Context, id domain.BacklogTaskID,
 // RemoveBacklogTask takes a queued task off the queue. It returns false when
 // the task is not queued (already starting, running or ended).
 func (s *Store) RemoveBacklogTask(ctx context.Context, id domain.BacklogTaskID, now time.Time) (bool, error) {
-	return s.backlogWrite(ctx, "remove backlog task", id, func(q *gen.Queries) (int64, error) {
+	return s.backlogWrite("remove backlog task", id, func(q *gen.Queries) (int64, error) {
 		return q.RemoveBacklogTask(ctx, gen.RemoveBacklogTaskParams{Now: timeToNullTime(now), ID: id})
 	})
 }
@@ -205,7 +205,7 @@ func (s *Store) CountActiveBacklogSessions(ctx context.Context, project domain.P
 	return int(n), nil
 }
 
-func (s *Store) backlogWrite(ctx context.Context, what string, id domain.BacklogTaskID, write func(*gen.Queries) (int64, error)) (bool, error) {
+func (s *Store) backlogWrite(what string, id domain.BacklogTaskID, write func(*gen.Queries) (int64, error)) (bool, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	n, err := write(s.qw)
