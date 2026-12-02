@@ -1684,6 +1684,7 @@
 	"decisions.changeAnswer": "Alterar resposta",
 	"decisions.keepAnswer": "Manter esta resposta",
 	"decisions.details": "Detalhes",
+	"decisions.receipt.answeredAt": "Respondida {{time}}",
 	"decisions.receipt.outcomePending": "O resultado aparecerá aqui quando for registrado.",
 	"decisions.receipt.recordOutcome": "Registrar o resultado você mesmo",
 	"decisions.links": "Links",

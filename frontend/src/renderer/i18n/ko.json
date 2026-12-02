@@ -1662,6 +1662,7 @@
 	"decisions.changeAnswer": "답변 변경",
 	"decisions.keepAnswer": "이 답변 유지",
 	"decisions.details": "세부 정보",
+	"decisions.receipt.answeredAt": "{{time}} 응답함",
 	"decisions.receipt.outcomePending": "결과가 기록되면 여기에 표시됩니다.",
 	"decisions.receipt.recordOutcome": "결과 직접 기록",
 	"decisions.links": "링크",

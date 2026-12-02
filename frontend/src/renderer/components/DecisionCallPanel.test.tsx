@@ -392,7 +392,9 @@ describe("DecisionCallPanel", () => {
 				return line!;
 			});
 			expect(receipt).toHaveTextContent("Sent to worker 5512");
+			// The time is when the answer was given, and says so: delivery can come later.
 			expect(receipt.querySelector("time")).toHaveAttribute("datetime", "2026-11-18T10:03:00Z");
+			expect(receipt.querySelector("time")).toHaveTextContent(/^Answered /);
 			expect(screen.getByText("The outcome will show here when it is recorded.")).toBeInTheDocument();
 			expect(screen.getByRole("button", { name: "Change answer" })).toBeInTheDocument();
 		});
@@ -453,6 +455,42 @@ describe("DecisionCallPanel", () => {
 				expect(await screen.findByRole("button", { name: "Change answer" })).toBeInTheDocument();
 				await settle(DECISION_RECEIPT_MS + 150);
 				expect(onAnswered).toHaveBeenCalledTimes(1);
+			});
+
+			it("keeps the receipt's actions usable while the other lists are still refreshing", async () => {
+				serve(needsYou);
+				const onAnswered = renderMovingOn();
+				const pick = await screen.findByRole("button", { name: "Choose: Per-tenant API keys" });
+				postMock.mockResolvedValue({ data: answeredNow });
+				getMock.mockReturnValue(new Promise(() => {}));
+				await userEvent.click(pick);
+				const change = await screen.findByRole("button", { name: "Change answer" });
+				expect(change).toBeEnabled();
+				expect(screen.getByRole("button", { name: "Record the outcome yourself" })).toBeEnabled();
+				// So the person can still stop the move.
+				await userEvent.click(change);
+				await settle(DECISION_RECEIPT_MS + 150);
+				expect(onAnswered).not.toHaveBeenCalled();
+			});
+
+			it("waits for this answer's own confirmation, not a refresh that shows the call answered", async () => {
+				serve(needsYou);
+				const onAnswered = vi.fn();
+				const { client } = renderPanel("dec_1", vi.fn(), undefined, onAnswered);
+				const pick = await screen.findByRole("button", { name: "Choose: Per-tenant API keys" });
+				let fail!: (error: Error) => void;
+				postMock.mockReturnValue(new Promise((_done, reject) => { fail = reject; }));
+				await userEvent.click(pick);
+				// A live update lands first and shows the call answered while the request is still out.
+				serve(answeredNow);
+				await act(() => client.invalidateQueries());
+				await settle(DECISION_RECEIPT_MS + 150);
+				expect(onAnswered).not.toHaveBeenCalled();
+				// Then the request fails: the person stays with the warning to check again.
+				getMock.mockRejectedValue(new Error("offline"));
+				await act(async () => { fail(new Error("connection reset")); });
+				await settle(DECISION_RECEIPT_MS + 150);
+				expect(onAnswered).not.toHaveBeenCalled();
 			});
 
 			it("stays put when the person starts changing the answer they just gave", async () => {

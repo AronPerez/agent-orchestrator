@@ -70,33 +70,23 @@ export function DecisionCallActions({
 	const latestOnAnswered = useRef(onAnswered);
 	latestOnAnswered.current = onAnswered;
 	const moveOn = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-	// Set when this view sends a waiting call's first answer, until the call shows it answered.
+	// Set when this view sends a waiting call's first answer, until the daemon confirms it.
 	const awaitingFirst = useRef(false);
 	const stayHere = useCallback(() => {
 		awaitingFirst.current = false;
 		clearTimeout(moveOn.current);
 	}, []);
 	useEffect(() => stayHere, [stayHere]);
-	const busy = answer.isPending || action.isPending;
+	// The latest answer from this view was confirmed; what is still pending is only the
+	// refresh of the other lists, which must not lock the receipt's own actions.
+	const [answerConfirmed, setAnswerConfirmed] = useState(false);
+	const busy = (answer.isPending && !answerConfirmed) || action.isPending;
 	// The daemon may commit an answer whose response is lost. The hold is shared
 	// with the bell and outlives this panel: until a read started after the
 	// failure succeeds, sending again could deliver the answer twice.
 	const view = detailView(call.id);
 	const hold = useDecisionAnswerHold(call.id, view);
 	const unconfirmed = hold !== undefined;
-	// The confirmed answer reaches this call before every other list has refreshed; the receipt
-	// starts from there, so one slow list (a machine that is offline, say) cannot hold it up.
-	// An answer whose fate is unknown never moves on, even if a later read shows it recorded.
-	useEffect(() => {
-		if (!awaitingFirst.current) return;
-		if (hold === "unconfirmed" || answer.isError) {
-			awaitingFirst.current = false;
-			return;
-		}
-		if (call.state !== "in_progress") return;
-		awaitingFirst.current = false;
-		moveOn.current = setTimeout(() => latestOnAnswered.current?.(), DECISION_RECEIPT_MS);
-	}, [call.state, hold, answer.isError]);
 	// A standing decision is closed by the person without naming an answer: it has none.
 	const outcomeFor = call.state === "decided" ? undefined : call.standingEntryId;
 	const failure = answer.isError ? answer.error : action.isError ? action.error : undefined;
@@ -120,6 +110,7 @@ export function DecisionCallActions({
 						stayHere();
 						// Only a first answer moves on; a changed one was opened on purpose.
 						awaitingFirst.current = call.state === "needs_you" && onAnswered !== undefined;
+						setAnswerConfirmed(false);
 						answer.mutate({
 							view,
 							sourceHostId: LOCAL_HOST,
@@ -127,6 +118,14 @@ export function DecisionCallActions({
 							choice: choice === OTHER ? "other" : "option",
 							option: choice === OTHER ? undefined : Number(choice),
 							note,
+							// Only this attempt's confirmation starts the receipt's clock. A refresh that
+							// shows the call answered while the request is still out does not.
+							onConfirmed: () => {
+								setAnswerConfirmed(true);
+								if (!awaitingFirst.current) return;
+								awaitingFirst.current = false;
+								moveOn.current = setTimeout(() => latestOnAnswered.current?.(), DECISION_RECEIPT_MS);
+							},
 						});
 					}}
 					onDismiss={(note) => {
@@ -259,7 +258,10 @@ function StandingAnswer({ call, busy, extraActions, onChange }: Pick<AnswerFormP
 					{call.answeredAt ? (
 						<>
 							<span aria-hidden="true" className="text-muted-foreground">·</span>
-							<time dateTime={call.answeredAt} className="font-normal text-muted-foreground">{formatTimeCompact(call.answeredAt)}</time>
+							{/* When the answer was given; its delivery may come later, and History has that time. */}
+							<time dateTime={call.answeredAt} className="font-normal text-muted-foreground">
+								{t("decisions.receipt.answeredAt", { time: formatTimeCompact(call.answeredAt) })}
+							</time>
 						</>
 					) : null}
 				</p>

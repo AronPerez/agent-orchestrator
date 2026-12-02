@@ -177,17 +177,21 @@ export function DecisionsView({ callId, query, project, stream, tab }: Decisions
 		});
 	}, [callId, folds, navigate]);
 	// A moment after the call beside the board is answered, the longest-waiting call the board
-	// still shows takes its place. Nothing moves when none is left, when the person has already
-	// opened something else, or while that call's view holds text that was not sent.
+	// still shows takes its place. This is decided when the moment comes, not at the click:
+	// nothing moves unless that call is still the one showing beside a visible board (no tab
+	// fills the page, no search replaces the board), it is not kept open as a tab, it holds no
+	// text that was not sent, and another call is waiting.
 	const waitingOnBoard = useMemo(
 		() => scopedModel.bands.flatMap((band) => band.rows.flatMap((row) => row.lanes.needs_you.map((card) => card.call))),
 		[scopedModel],
 	);
 	const moveOnFrom = useCallback((answeredId: string) => {
-		if (callId !== answeredId || drafts.has(answeredId)) return;
+		const besideVisibleBoard = callId === answeredId && activeTab === undefined && words === "";
+		const heldHere = keptIds.has(answeredId) || drafts.has(answeredId);
+		if (!besideVisibleBoard || heldHere) return;
 		const next = nextWaitingCall(waitingOnBoard, answeredId);
 		if (next) selectCall(next.id);
-	}, [callId, drafts, selectCall, waitingOnBoard]);
+	}, [activeTab, callId, drafts, keptIds, selectCall, waitingOnBoard, words]);
 	const closeCall = useCallback(() => {
 		const closing = callId;
 		void navigate({ to: "/decisions", search: { ...(words ? { q: words } : {}), ...scopeSearch } });

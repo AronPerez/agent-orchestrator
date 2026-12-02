@@ -298,6 +298,36 @@ describe("DecisionsView", () => {
 			expect(navigateMock).not.toHaveBeenCalled();
 		});
 
+		it("leaves a call kept open as a tab on its receipt even while it shows beside the board", async () => {
+			window.localStorage.setItem(DECISION_TABS_STORAGE_KEY, JSON.stringify(["dec_1"]));
+			answer(board([first, second]), { dec_1: first, dec_2: second });
+			renderView(<DecisionsView callId="dec_1" />);
+			await answerBesideBoard(first, [second]);
+			expect(navigateMock).not.toHaveBeenCalled();
+		});
+
+		it("does not move on once another kept tab fills the page", async () => {
+			window.localStorage.setItem(DECISION_TABS_STORAGE_KEY, JSON.stringify(["dec_3"]));
+			answer(board([first, second, third]), { dec_1: first, dec_2: second, dec_3: third });
+			const view = renderView(<DecisionsView callId="dec_1" />);
+			postMock.mockResolvedValue({ data: answered(first) });
+			const pick = await screen.findByRole("button", { name: "Choose: Ship" });
+			answer(board([answered(first), second, third]), { dec_1: answered(first), dec_2: second, dec_3: third });
+			await userEvent.click(pick);
+			await screen.findByRole("button", { name: "Change answer" });
+			view.rerender(<QueryClientProvider client={clientOf(view)}><TooltipProvider><DecisionsView callId="dec_1" tab="dec_3" /></TooltipProvider></QueryClientProvider>);
+			navigateMock.mockClear();
+			await settle(DECISION_RECEIPT_MS + 150);
+			expect(navigateMock).not.toHaveBeenCalled();
+		});
+
+		it("does not move on while a search shows results in place of the board", async () => {
+			answer(board([first, second]), { dec_1: first, dec_2: second });
+			renderView(<DecisionsView callId="dec_1" query="Question" />);
+			await answerBesideBoard(first, [second]);
+			expect(navigateMock).not.toHaveBeenCalledWith(expect.objectContaining({ search: expect.objectContaining({ call: "dec_2" }) }));
+		});
+
 		it("leaves a decision kept open as a tab on its receipt", async () => {
 			window.localStorage.setItem(DECISION_TABS_STORAGE_KEY, JSON.stringify(["dec_1"]));
 			answer(board([first, second]), { dec_1: first, dec_2: second });
