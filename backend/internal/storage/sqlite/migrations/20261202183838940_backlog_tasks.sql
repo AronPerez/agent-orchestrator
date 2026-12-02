@@ -35,6 +35,9 @@ CREATE TABLE backlog_tasks (
 
 CREATE INDEX backlog_tasks_queue ON backlog_tasks (status, priority, queue_seq);
 CREATE INDEX backlog_tasks_project ON backlog_tasks (project_id, status);
+-- Deleting a session sets backlog_tasks.session_id to NULL; this keeps that
+-- lookup off a table scan.
+CREATE INDEX backlog_tasks_session ON backlog_tasks (session_id);
 
 -- +goose Down
 DROP TABLE backlog_tasks;
