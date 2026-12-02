@@ -85,16 +85,22 @@ var (
 	sandboxQueueRetries    = 20
 )
 
+// sandboxQueueLaunchEnv names the agy process a later drain serves, as
+// "<pid>:<start time in Unix nanoseconds>". The drain stops as soon as that
+// process is gone: a new launch, for example after the session's approval
+// mode changed, must not have its entries run under the old launch's mode.
+const sandboxQueueLaunchEnv = "AO_AGY_QUEUE_LAUNCH"
+
 // startLaterDrain starts the detached process that runs later drains from
-// the agy workspace's .agents folder. Tests replace it.
-var startLaterDrain = func(agentsDir string) error {
+// the agy workspace's .agents folder, fenced to launch. Tests replace it.
+var startLaterDrain = func(agentsDir, launch string) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
 	}
 	cmd := aoprocess.Command(exe, "hooks", "agy", "drain-later")
 	cmd.Dir = agentsDir
-	cmd.Env = os.Environ()
+	cmd.Env = append(os.Environ(), sandboxQueueLaunchEnv+"="+launch)
 	// Its own session, so it outlives the hook agy started.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
@@ -325,11 +331,35 @@ func writeSandboxQueueItem(queue string, item sandboxQueueItem, now time.Time) (
 // hook and, when some are left, starts a later drain so they are not stranded
 // if the agent goes quiet.
 func (c *commandContext) drainSandboxQueue(ctx context.Context, sessionID string) {
-	if c.drainSandboxQueueOnce(ctx, sessionID) {
-		if agents, err := os.Getwd(); err == nil {
-			_ = startLaterDrain(agents)
-		}
+	if !c.drainSandboxQueueOnce(ctx, sessionID) {
+		return
 	}
+	// agy runs hooks as its own children, so the parent is this launch's agy
+	// process. Without its start time there is no safe fence, so no retry.
+	agyPID := os.Getppid()
+	started, ok := c.deps.ProcessStartedAt(ctx, agyPID)
+	if !ok {
+		return
+	}
+	if agents, err := os.Getwd(); err == nil {
+		_ = startLaterDrain(agents, strconv.Itoa(agyPID)+":"+strconv.FormatInt(started.UnixNano(), 10))
+	}
+}
+
+// launchStillRunning reports whether the agy process named by launch
+// ("<pid>:<start ns>") is still the one running.
+func (c *commandContext) launchStillRunning(ctx context.Context, launch string) bool {
+	pidText, startText, ok := strings.Cut(launch, ":")
+	pid, err := strconv.Atoi(pidText)
+	if !ok || err != nil || pid <= 1 {
+		return false
+	}
+	want, err := strconv.ParseInt(startText, 10, 64)
+	if err != nil || !c.deps.ProcessAlive(pid) {
+		return false
+	}
+	started, ok := c.deps.ProcessStartedAt(ctx, pid)
+	return ok && started.UnixNano() == want
 }
 
 // drainSandboxQueueLater is the detached later drain: it retries every
@@ -341,9 +371,12 @@ func (c *commandContext) drainSandboxQueueLater(ctx context.Context, sessionID s
 		return
 	}
 	defer func() { _ = lock.Close() }()
+	launch := os.Getenv(sandboxQueueLaunchEnv)
 	for range sandboxQueueRetries {
 		c.deps.Sleep(sandboxQueueRetryEvery)
-		if ctx.Err() != nil || !c.drainSandboxQueueOnce(ctx, sessionID) {
+		// Only for the launch that queued: its approval mode is the one this
+		// process inherited.
+		if ctx.Err() != nil || !c.launchStillRunning(ctx, launch) || !c.drainSandboxQueueOnce(ctx, sessionID) {
 			return
 		}
 	}

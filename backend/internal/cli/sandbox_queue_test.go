@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -27,23 +29,39 @@ const testQueueToken = "0123456789abcdef0123456789abcdef"
 // real one, which would run this test binary as `ao hooks agy drain-later`.
 var laterDrains struct {
 	sync.Mutex
-	dirs []string
+	dirs     []string
+	launches []string
 }
 
 func init() {
-	startLaterDrain = func(dir string) error {
+	startLaterDrain = func(dir, launch string) error {
 		laterDrains.Lock()
 		defer laterDrains.Unlock()
 		laterDrains.dirs = append(laterDrains.dirs, dir)
+		laterDrains.launches = append(laterDrains.launches, launch)
 		return nil
 	}
+}
+
+// launchDeps describes a launch whose agy process (pid 4242, started at
+// agyStarted) is still running unless alive says otherwise.
+var agyStarted = time.Unix(1_700_000_000, 123)
+
+func launchDeps(alive bool, started time.Time) (func(int) bool, func(context.Context, int) (time.Time, bool)) {
+	return func(pid int) bool { return alive || pid != 4242 },
+		func(_ context.Context, pid int) (time.Time, bool) {
+			if pid == 4242 {
+				return started, true
+			}
+			return time.Now(), true
+		}
 }
 
 func takeLaterDrains() []string {
 	laterDrains.Lock()
 	defer laterDrains.Unlock()
 	dirs := laterDrains.dirs
-	laterDrains.dirs = nil
+	laterDrains.dirs, laterDrains.launches = nil, nil
 	return dirs
 }
 
@@ -788,9 +806,11 @@ func TestALaterDrainDeliversOnceTheDaemonIsBack(t *testing.T) {
 	writeQueueItem(t, queue, "1-a.json", []string{"report", "--checkpoint", "--note", "late"})
 	transport := &flakyTransport{}
 	sleeps := 0
+	t.Setenv(sandboxQueueLaunchEnv, "4242:"+strconv.FormatInt(agyStarted.UnixNano(), 10))
+	alive, startedAt := launchDeps(true, agyStarted)
 	t.Chdir(filepath.Join(workspace, ".agents"))
 	_, _, err := executeCLI(t, Deps{
-		In: strings.NewReader(""), ProcessAlive: func(int) bool { return true },
+		In: strings.NewReader(""), ProcessAlive: alive, ProcessStartedAt: startedAt,
 		HTTPClient: &http.Client{Transport: transport},
 		Sleep: func(time.Duration) {
 			sleeps++
@@ -826,11 +846,84 @@ func TestOnlyOneLaterDrainRunsPerSession(t *testing.T) {
 		t.Fatal("could not take the retry lock")
 	}
 	defer func() { _ = lock.Close() }()
+	t.Setenv(sandboxQueueLaunchEnv, "4242:"+strconv.FormatInt(agyStarted.UnixNano(), 10))
+	alive, startedAt := launchDeps(true, agyStarted)
 	t.Chdir(filepath.Join(workspace, ".agents"))
-	if _, _, err := executeCLI(t, Deps{In: strings.NewReader(""), ProcessAlive: func(int) bool { return true }}, "hooks", "agy", "drain-later"); err != nil {
+	if _, _, err := executeCLI(t, Deps{In: strings.NewReader(""), ProcessAlive: alive, ProcessStartedAt: startedAt}, "hooks", "agy", "drain-later"); err != nil {
 		t.Fatal(err)
 	}
 	if got := daemon.paths(); len(got) != 0 {
 		t.Fatalf("a second later drain ran: %v", got)
+	}
+}
+
+func TestALaterDrainStopsWhenItsLaunchIsReplaced(t *testing.T) {
+	for name, c := range map[string]struct {
+		alive   bool
+		started time.Time
+		launch  string
+	}{
+		"agy process gone":            {alive: false, started: agyStarted, launch: "4242:" + strconv.FormatInt(agyStarted.UnixNano(), 10)},
+		"pid reused by a new process": {alive: true, started: agyStarted.Add(time.Second), launch: "4242:" + strconv.FormatInt(agyStarted.UnixNano(), 10)},
+		"no launch recorded":          {alive: true, started: agyStarted, launch: ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			agySession(t, "")
+			shortRetries(t)
+			daemon := startQueueDaemon(t, 0)
+			workspace, queue := agyWorkspace(t)
+			// For example written by the agent of a new accept-edits launch,
+			// which shares the session's token.
+			writeQueueItem(t, queue, "1-a.json", []string{"send", "--session", "o", "--message", "x"})
+			t.Setenv(sandboxQueueLaunchEnv, c.launch)
+			alive, startedAt := launchDeps(c.alive, c.started)
+			t.Chdir(filepath.Join(workspace, ".agents"))
+			if _, _, err := executeCLI(t, Deps{In: strings.NewReader(""), ProcessAlive: alive, ProcessStartedAt: startedAt}, "hooks", "agy", "drain-later"); err != nil {
+				t.Fatal(err)
+			}
+			if got := daemon.paths(); len(got) != 0 {
+				t.Fatalf("a later drain from a replaced launch delivered %v", got)
+			}
+			if items := queuedItems(t, queue); len(items) != 1 {
+				t.Fatalf("queue = %+v", items)
+			}
+		})
+	}
+}
+
+func TestAHookFencesItsLaterDrainToItsAgyProcess(t *testing.T) {
+	agySession(t, "")
+	startQueueDaemon(t, 0)
+	workspace, queue := agyWorkspace(t)
+	takeLaterDrains()
+	writeQueueItem(t, queue, "1-a.json", []string{"report", "--checkpoint", "--note", "x"})
+	t.Chdir(filepath.Join(workspace, ".agents"))
+	parentStarted := time.Unix(1_700_000_500, 0)
+	if _, _, err := executeCLI(t, Deps{
+		In: strings.NewReader(`{}`), ProcessAlive: func(int) bool { return true },
+		ProcessStartedAt: func(_ context.Context, pid int) (time.Time, bool) { return parentStarted, pid == os.Getppid() },
+		HTTPClient:       &http.Client{Transport: sandboxTransport{}},
+	}, "hooks", "agy", "post-tool-use"); err != nil {
+		t.Fatal(err)
+	}
+	laterDrains.Lock()
+	launches := slices.Clone(laterDrains.launches)
+	laterDrains.Unlock()
+	takeLaterDrains()
+	want := strconv.Itoa(os.Getppid()) + ":" + strconv.FormatInt(parentStarted.UnixNano(), 10)
+	if !slices.Equal(launches, []string{want}) {
+		t.Fatalf("later drain fenced to %v, want the hook's agy parent %q", launches, want)
+	}
+
+	// Without the parent's start time there is no safe fence: no later drain.
+	if _, _, err := executeCLI(t, Deps{
+		In: strings.NewReader(`{}`), ProcessAlive: func(int) bool { return true },
+		ProcessStartedAt: func(context.Context, int) (time.Time, bool) { return time.Time{}, false },
+		HTTPClient:       &http.Client{Transport: sandboxTransport{}},
+	}, "hooks", "agy", "post-tool-use"); err != nil {
+		t.Fatal(err)
+	}
+	if got := takeLaterDrains(); len(got) != 0 {
+		t.Fatalf("started an unfenced later drain: %v", got)
 	}
 }
