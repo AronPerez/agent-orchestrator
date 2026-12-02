@@ -115,7 +115,7 @@ async function openDecisions(page: Page, ledger: Ledger, path = "/#/decisions", 
 const emitDecision = (page: Page, callId: string) =>
 	page.evaluate((id) => (window as unknown as { __aoFakeAgent: FakeAgentController }).__aoFakeAgent.emitCdc("decision_updated", { callId: id }), callId);
 
-test("decisions: the sidebar count opens the board, an answer moves the card, and live events refresh it @T0", async ({ page }) => {
+test("decisions: the sidebar count opens what needs you, an answer moves on to the next, and live events refresh the board @T0", async ({ page }) => {
 	const ledger = new Ledger([
 		call("dec_auth", "Which auth scheme for the proxy?", { streamSessionId: "nango", streamName: "Power BI and Nango" }),
 		call("dec_node", "Drop Node 18?", { projectId: "orch", projectName: "agent-orchestrator", raisedAt: iso(20 * 60 * 1000) }),
@@ -124,24 +124,33 @@ test("decisions: the sidebar count opens the board, an answer moves the card, an
 	]);
 	await openDecisions(page, ledger, "/#/");
 
+	// With calls waiting, the sidebar opens the list of them, longest-waiting first.
 	const nav = page.getByRole("button", { name: "Decisions, needs you: 2" });
 	await expect(nav).toContainText("2");
 	await nav.click();
-	await expect(page).toHaveURL(/#\/decisions/);
-	const states = page.getByRole("list", { name: "Decision states" });
-	await expect(states.getByRole("listitem")).toHaveText([/Needs you\s*2/, /In progress\s*1/, /Done\s*1/]);
-	await expect(page.getByRole("region").first()).toHaveAttribute("aria-label", "agent-orchestrator");
+	await expect(page).toHaveURL(/#\/decisions\?view=needs/);
+	const strip = page.getByRole("tablist", { name: "Board and open decisions" });
+	await expect(strip.getByRole("tab", { name: "Needs you 2" })).toHaveAttribute("aria-selected", "true");
+	const waiting = page.getByRole("list", { name: "Calls that need you" });
+	await expect(waiting.getByRole("listitem")).toHaveCount(2);
+	await expect(waiting.getByRole("listitem").first()).toContainText("Which auth scheme for the proxy?");
+	await expect(waiting.getByRole("listitem").first()).toContainText("Recommended: Ship it");
 
-	await page.getByRole("button", { name: /^Which auth scheme/ }).click();
-	await expect(page).toHaveURL(/call=dec_auth/);
+	// Opened from the list, the call fills the page; once answered, the next waiting call takes its place.
+	await waiting.getByRole("button", { name: "Open Which auth scheme for the proxy?" }).click();
+	await expect(page).toHaveURL(/view=needs&call=dec_auth|call=dec_auth&view=needs/);
 	const panel = page.getByRole("complementary", { name: "Decision" });
 	await expect(panel.getByRole("heading", { level: 2 })).toHaveText("Which auth scheme for the proxy?");
 	await panel.getByRole("button", { name: "Choose: Wait" }).click();
 	await expect(page.getByRole("button", { name: "Decisions, needs you: 1" })).toBeVisible();
-	await expect(states.getByRole("listitem")).toHaveText([/Needs you\s*1/, /In progress\s*2/, /Done\s*1/]);
-	// After a moment the call still waiting takes the answered one's place beside the board.
 	await expect(page).toHaveURL(/call=dec_node/);
 	await expect(panel.getByRole("heading", { level: 2 })).toHaveText("Drop Node 18?");
+
+	// The board shows where the answered call went.
+	await strip.getByRole("tab", { name: "Board" }).click();
+	const states = page.getByRole("list", { name: "Decision states" });
+	await expect(states.getByRole("listitem")).toHaveText([/Needs you\s*1/, /In progress\s*2/, /Done\s*1/]);
+	await expect(page.getByRole("region").first()).toHaveAttribute("aria-label", "agent-orchestrator");
 
 	// Another surface delivers the answer; the page learns from the event alone.
 	Object.assign(ledger.calls.get("dec_auth")!, { delivery: "sent", deliveredToName: "worker dec_auth" });
@@ -395,14 +404,14 @@ test("decisions: a decision kept open becomes a tab that fills the page, keeps w
 	await openDecisions(page, ledger);
 	const strip = page.getByRole("tablist", { name: "Board and open decisions" });
 	const panel = page.getByRole("complementary", { name: "Decision" });
-	await expect(strip).toHaveCount(0);
+	await expect(strip.getByRole("tab")).toHaveText([/^Needs you/, "Board"]);
 
 	// View one beside the board, start a note, then keep it open.
 	await page.getByRole("button", { name: /^First question/ }).click();
 	await panel.getByRole("button", { name: "Add a note" }).click();
 	await panel.getByRole("textbox", { name: "Note for the session" }).fill("ship it dark");
 	await panel.getByRole("button", { name: "Keep open" }).click();
-	await expect(strip.getByRole("tab")).toHaveText(["Board", "First question"]);
+	await expect(strip.getByRole("tab")).toHaveText([/^Needs you/, "Board", "First question"]);
 	await expect(panel.getByRole("textbox", { name: "Note for the session" })).toHaveValue("ship it dark");
 
 	// Its tab fills the page; the board's tab brings the board back as it was.
@@ -419,9 +428,9 @@ test("decisions: a decision kept open becomes a tab that fills the page, keeps w
 	// A second one is kept from the keyboard, and the tabs survive a reload.
 	await page.getByRole("button", { name: /^Second question/ }).focus();
 	await page.keyboard.press("Shift+Enter");
-	await expect(strip.getByRole("tab")).toHaveText(["Board", "First question", "Second question"]);
+	await expect(strip.getByRole("tab")).toHaveText([/^Needs you/, "Board", "First question", "Second question"]);
 	await page.reload();
-	await expect(strip.getByRole("tab")).toHaveText(["Board", "First question", "Second question"]);
+	await expect(strip.getByRole("tab")).toHaveText([/^Needs you/, "Board", "First question", "Second question"]);
 
 	// Closing a tab with unsent text asks first; one without does not.
 	await strip.getByRole("tab", { name: "Second question" }).click();
@@ -433,10 +442,10 @@ test("decisions: a decision kept open becomes a tab that fills the page, keeps w
 	await expect(panel.getByRole("textbox", { name: "Note for the session" })).toHaveValue("not sent yet");
 	await page.getByRole("button", { name: "Close First question" }).click();
 	await expect(confirm).toHaveCount(0);
-	await expect(strip.getByRole("tab")).toHaveText(["Board", "Second question"]);
+	await expect(strip.getByRole("tab")).toHaveText([/^Needs you/, "Board", "Second question"]);
 	await page.getByRole("button", { name: "Close Second question" }).click();
 	await confirm.getByRole("button", { name: "Close and discard" }).click();
-	await expect(strip).toHaveCount(0);
+	await expect(strip.getByRole("tab")).toHaveText([/^Needs you/, "Board"]);
 	await expect(page.getByRole("button", { name: /^First question/ })).toBeVisible();
 });
 
@@ -455,7 +464,7 @@ test("decisions: overflowing tabs stay reachable, a hidden list still names its 
 	});
 	const strip = page.getByRole("tablist", { name: "Board and open decisions" });
 	const tab = (n: number) => strip.getByRole("tab", { name: `Question number ${n}`, exact: true });
-	await expect(strip.getByRole("tab")).toHaveCount(13);
+	await expect(strip.getByRole("tab")).toHaveCount(14);
 
 	// More tabs than fit: the last one starts out of sight, and both the keyboard and the pointer reach it.
 	await expect(tab(12)).not.toBeInViewport();
@@ -491,7 +500,7 @@ test("decisions: overflowing tabs stay reachable, a hidden list still names its 
 		await expect(tab(remaining - 1)).toBeFocused();
 	}
 	await page.keyboard.press("Delete");
-	await expect(strip).toHaveCount(0);
+	await expect(strip.getByRole("tab")).toHaveText([/^Needs you/, "Board"]);
 	await expect(page.getByRole("button", { name: /^Question number 1(?!\d)/ })).toBeFocused();
 });
 
@@ -607,6 +616,6 @@ test("decisions: cancelling the discard prompt returns focus to that tab, and th
 	await tab.focus();
 	await page.keyboard.press("Delete");
 	await confirm.getByRole("button", { name: "Close and discard" }).click();
-	await expect(strip).toHaveCount(0);
+	await expect(strip.getByRole("tab")).toHaveText([/^Needs you/, "Board"]);
 	await expect(result).toBeFocused();
 });

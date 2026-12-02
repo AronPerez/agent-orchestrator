@@ -2,6 +2,7 @@ import { useEffect, useRef, type KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { ListChecks } from "@/components/app-icons";
 import { useDecisionDetail } from "../hooks/useDecisionInbox";
+import { formatDecisionCount } from "../lib/decisions-route";
 import type { DecisionCall } from "../lib/decision-inbox";
 import { cn } from "../lib/utils";
 import { DecisionStateDot } from "./DecisionStateLabel";
@@ -11,8 +12,11 @@ import { Pressable } from "./ui/pressable";
 export type DecisionTabStripProps = {
 	/** The decisions kept open, in the order they were kept. */
 	ids: readonly string[];
-	/** The decision filling the page; undefined while the board shows. */
+	/** The decision filling the page; undefined while the board or the Needs you list shows. */
 	activeId?: string;
+	/** How many calls wait on the person, and whether their list is the view showing. */
+	needsYou: { count: number; active: boolean };
+	onSelectNeedsYou: () => void;
 	/** Undefined selects the board. */
 	onSelect: (id: string | undefined) => void;
 	onClose: (id: string) => void;
@@ -23,15 +27,16 @@ export type DecisionTabStripProps = {
 const tabClass = "inline-flex h-6.5 min-w-0 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground hover:bg-interactive-hover hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring data-[active=true]:bg-interactive-active data-[active=true]:text-foreground";
 
 /**
- * The Decisions page's tabs: the board first, then one tab per decision kept
- * open. Choosing a decision's tab fills the page with it; the board's tab
+ * The Decisions page's tabs: what needs the person first, then the board, then
+ * one tab per decision kept open. Choosing a decision's tab fills the page with it; the board's tab
  * brings the board back. Arrow keys move along the strip, Enter chooses, and
  * Delete closes the decision in focus. The board's tab stays put while the
  * decisions' tabs scroll sideways once there are more than fit.
  */
-export function DecisionTabStrip({ ids, activeId, onSelect, onClose, fallback }: DecisionTabStripProps) {
+export function DecisionTabStrip({ ids, activeId, needsYou, onSelectNeedsYou, onSelect, onClose, fallback }: DecisionTabStripProps) {
 	const { t } = useTranslation();
 	const stripRef = useRef<HTMLDivElement>(null);
+	const boardActive = activeId === undefined && !needsYou.active;
 	const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
 		const tabs = [...(stripRef.current?.querySelectorAll<HTMLElement>("[role='tab']") ?? [])];
 		const index = tabs.indexOf(event.target as HTMLElement);
@@ -74,9 +79,22 @@ export function DecisionTabStrip({ ids, activeId, onSelect, onClose, fallback }:
 		>
 			<Pressable
 				role="tab"
-				aria-selected={activeId === undefined}
-				data-active={activeId === undefined}
-				tabIndex={activeId === undefined ? 0 : -1}
+				aria-selected={needsYou.active}
+				data-active={needsYou.active}
+				data-decision-needs-you-tab=""
+				tabIndex={needsYou.active ? 0 : -1}
+				onClick={onSelectNeedsYou}
+				className={cn(tabClass, "shrink-0")}
+			>
+				<DecisionStateDot state="needs_you" />
+				{t("decisions.state.needsYou")}
+				{needsYou.count > 0 ? <>{" "}<span className="tabular-nums text-status-needs-you">{formatDecisionCount(needsYou.count)}</span></> : null}
+			</Pressable>
+			<Pressable
+				role="tab"
+				aria-selected={boardActive}
+				data-active={boardActive}
+				tabIndex={boardActive ? 0 : -1}
 				onClick={() => onSelect(undefined)}
 				className={cn(tabClass, "shrink-0")}
 			>

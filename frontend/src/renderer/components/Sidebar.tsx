@@ -579,7 +579,8 @@ function useSelection() {
 	const goHome = useCallback(() => void navigate({ to: "/" }), [navigate]);
 	const goAutomations = useCallback(() => void navigate({ to: "/automations" }), [navigate]);
 	const goArtifacts = useCallback(() => void navigate({ to: "/artifacts" }), [navigate]);
-	const goDecisions = useCallback(() => void navigate({ to: "/decisions" }), [navigate]);
+	// The page opens on what waits for the person when anything does, otherwise on the board.
+	const goDecisions = useCallback((anythingWaiting: boolean) => void navigate({ to: "/decisions", search: anythingWaiting ? { view: "needs" } : {} }), [navigate]);
 	const goFleet = useCallback(() => void navigate({ to: "/fleet" }), [navigate]);
 	const goThreads = useCallback(() => void navigate({ to: "/threads" }), [navigate]);
 	const goUsage = useCallback(() => void navigate({ to: "/usage" }), [navigate]);
@@ -1269,7 +1270,7 @@ export const Sidebar = memo(function Sidebar({
 							ariaLabel={decisionsBadge ? t("decisions.navNeedsYou", { count: decisionsNeedingYou }) : undefined}
 							icon={<ListChecks aria-hidden="true" />}
 							label={t("decisions.title")}
-							onClick={selection.goDecisions}
+							onClick={() => selection.goDecisions(Boolean(decisionsNeedingYou))}
 							tooltip={isCollapsed ? t("decisions.title") : undefined}
 							trailing={decisionsBadge}
 							trailingTone="needs-you"
