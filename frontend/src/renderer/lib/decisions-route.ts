@@ -1,10 +1,13 @@
 /**
  * Search params of the Decisions page:
- * `/decisions?call=<id>&q=<words>&project=<band key>&stream=<row key>&tab=<id>`.
- * `project` and `stream` narrow the board to what was chosen in the list beside it.
- * `tab` is the kept-open decision filling the page instead of the board.
+ * `/decisions?view=needs&call=<id>&q=<words>&project=<band key>&stream=<row key>&tab=<id>`.
+ * `view=needs` shows the calls that wait on the person in place of the board;
+ * without it the board shows. `view=auto` asks the page to pick one of the two
+ * once it knows whether anything waits. `project` and `stream` narrow the board to what
+ * was chosen in the list beside it. `tab` is the kept-open decision filling
+ * the page instead of either.
  */
-export type DecisionsSearch = { call?: string; q?: string; project?: string; stream?: string; tab?: string };
+export type DecisionsSearch = { view?: "needs" | "auto"; call?: string; q?: string; project?: string; stream?: string; tab?: string };
 
 export const DECISIONS_CALL_MAX = 200;
 export const DECISIONS_QUERY_MAX = 500;
@@ -34,6 +37,7 @@ function boundedText(value: unknown, max: number): string | undefined {
  */
 export function validateDecisionsSearch(search: Record<string, unknown>): DecisionsSearch {
 	const result: DecisionsSearch = {};
+	if (search.view === "needs" || search.view === "auto") result.view = search.view;
 	const call = typeof search.call === "string" ? boundedText(search.call, DECISIONS_CALL_MAX) : undefined;
 	if (call && isDecisionCallId(call)) result.call = call;
 	const tab = typeof search.tab === "string" ? boundedText(search.tab, DECISIONS_CALL_MAX) : undefined;

@@ -351,6 +351,167 @@ describe("DecisionsView", () => {
 		});
 	});
 
+	describe("Needs you", () => {
+		const options = [{ label: "Ship", consequence: "Release today.", recommended: true }, { label: "Wait", consequence: "Release next week." }];
+		const oldest = call({ id: "dec_1", options, raisedAt: "2026-11-18T09:00:00Z", ownerSessionName: "checkout-epic-mgr: Checkout rebuild" });
+		const middle = call({ id: "dec_2", options, raisedAt: "2026-11-18T10:00:00Z", projectId: "cloud", projectName: "Cloud" });
+		const newest = call({ id: "dec_3", options, raisedAt: "2026-11-18T11:00:00Z" });
+		const working = (id: string) => call({ id, state: "in_progress", stateLabel: "In progress", choice: "option", option: 1, chosenLabel: "Ship", delivery: "sent", answeredAt: "2026-11-18T12:00:00Z" });
+		const answered = (item: DecisionCall): DecisionCall => ({ ...item, state: "in_progress", stateLabel: "In progress", choice: "option", option: 1, chosenLabel: "Ship", delivery: "pending", answeredAt: "2026-11-18T12:00:00Z", standingEntryId: `${item.id}-answer` });
+		const settle = (ms: number) => act(async () => { await new Promise((done) => setTimeout(done, ms)); });
+		const list = () => screen.findByRole("list", { name: "Calls that need you" });
+		const strip = () => screen.getByRole("tablist", { name: "Board and open decisions" });
+
+		it("lists every waiting call across projects, longest-waiting first, with who asked and the recommendation", async () => {
+			answer(board([newest, working("dec_9"), middle, oldest]));
+			renderView(<DecisionsView view="needs" />);
+			const rows = within(await list()).getAllByRole("listitem");
+			expect(rows.map((row) => row.getAttribute("data-decision-needs-you"))).toEqual(["dec_1", "dec_2", "dec_3"]);
+			expect(rows[0]).toHaveTextContent("Question dec_1");
+			expect(rows[0]).toHaveTextContent("Shop·checkout-epic-mgr·Raised");
+			expect(rows[0]).toHaveTextContent("Recommended: Ship");
+			expect(rows[1]).toHaveTextContent("Cloud");
+			expect(within(rows[0]!).getByRole("button", { name: "Open Question dec_1" })).toBeInTheDocument();
+			expect(within(strip()).getByRole("tab", { name: "Needs you 3" })).toHaveAttribute("aria-selected", "true");
+			expect(within(strip()).getByRole("tab", { name: "Board" })).toHaveAttribute("aria-selected", "false");
+			// The board and its controls are out of the way.
+			expect(screen.getByRole("group", { name: "Decisions board", hidden: true })).not.toBeVisible();
+			expect(screen.queryByRole("button", { name: "Collapse all" })).not.toBeInTheDocument();
+		});
+
+		it("opens a call to fill the page, and closes it back to the list", async () => {
+			answer(board([oldest, middle]), { dec_1: oldest, dec_2: middle });
+			const view = renderView(<DecisionsView view="needs" />);
+			await userEvent.click(within(await list()).getByRole("button", { name: "Open Question dec_1" }));
+			expect(navigateMock).toHaveBeenLastCalledWith({ to: "/decisions", search: { view: "needs", call: "dec_1" } });
+			view.rerender(<QueryClientProvider client={clientOf(view)}><TooltipProvider><DecisionsView view="needs" callId="dec_1" /></TooltipProvider></QueryClientProvider>);
+			const page = await screen.findByRole("complementary", { name: "Decision" });
+			expect(await within(page).findByRole("heading", { level: 2, name: "Question dec_1" })).toBeInTheDocument();
+			// It fills the page: the options sit side by side under the page layout, not in the narrow panel.
+			expect(screen.queryByRole("list", { name: "Calls that need you" })).not.toBeInTheDocument();
+			await userEvent.click(within(page).getByRole("button", { name: "Close decision" }));
+			expect(navigateMock).toHaveBeenLastCalledWith({ to: "/decisions", search: { view: "needs" } });
+		});
+
+		it("moves on to the next waiting call in any project, and back to the list after the last", async () => {
+			answer(board([oldest, middle]), { dec_1: oldest, dec_2: middle });
+			const view = renderView(<DecisionsView view="needs" callId="dec_1" />);
+			postMock.mockResolvedValue({ data: answered(oldest) });
+			const pick = await screen.findByRole("button", { name: "Choose: Ship" });
+			answer(board([answered(oldest), middle]), { dec_1: answered(oldest), dec_2: middle });
+			await userEvent.click(pick);
+			await screen.findByRole("button", { name: "Change answer" });
+			navigateMock.mockClear();
+			await settle(DECISION_RECEIPT_MS + 150);
+			expect(navigateMock).toHaveBeenCalledWith({ to: "/decisions", search: { view: "needs", call: "dec_2" } });
+
+			view.rerender(<QueryClientProvider client={clientOf(view)}><TooltipProvider><DecisionsView view="needs" callId="dec_2" /></TooltipProvider></QueryClientProvider>);
+			postMock.mockResolvedValue({ data: answered(middle) });
+			const last = await screen.findByRole("button", { name: "Choose: Ship" });
+			answer(board([answered(oldest), answered(middle)]), { dec_1: answered(oldest), dec_2: answered(middle) });
+			await userEvent.click(last);
+			await screen.findByRole("button", { name: "Change answer" });
+			navigateMock.mockClear();
+			await settle(DECISION_RECEIPT_MS + 150);
+			expect(navigateMock).toHaveBeenCalledWith({ to: "/decisions", search: { view: "needs" } });
+		});
+
+		it("says nothing needs the person, how much is being carried out, and offers the board", async () => {
+			answer(board([working("dec_7"), working("dec_8"), call({ id: "dec_done", state: "done", stateLabel: "Done", outcome: "Shipped", outcomeAt: "2026-11-18T13:00:00Z" })]));
+			renderView(<DecisionsView view="needs" project="shop" />);
+			expect(await screen.findByRole("heading", { level: 2, name: "Nothing needs you" })).toBeInTheDocument();
+			expect(screen.getByText("2 answered calls are in progress.")).toBeInTheDocument();
+			expect(within(strip()).getByRole("tab", { name: "Needs you" })).toHaveAttribute("aria-selected", "true");
+			await userEvent.click(screen.getByRole("button", { name: "Go to the board" }));
+			expect(navigateMock).toHaveBeenLastCalledWith({ to: "/decisions", search: { project: "shop" } });
+		});
+
+		it("switches between the list and the board from their tabs", async () => {
+			answer(board([oldest]), { dec_1: oldest });
+			const view = renderView(<DecisionsView callId="dec_1" />);
+			await screen.findByRole("button", { name: /^Question dec_1/ });
+			await userEvent.click(within(strip()).getByRole("tab", { name: "Needs you 1" }));
+			expect(navigateMock).toHaveBeenLastCalledWith({ to: "/decisions", search: { view: "needs" } });
+			view.rerender(<QueryClientProvider client={clientOf(view)}><TooltipProvider><DecisionsView view="needs" /></TooltipProvider></QueryClientProvider>);
+			await list();
+			await userEvent.click(within(strip()).getByRole("tab", { name: "Board" }));
+			expect(navigateMock).toHaveBeenLastCalledWith({ to: "/decisions", search: {} });
+		});
+
+		it("keeps a call holding unsent text when switching to the list, so the text is not lost", async () => {
+			answer(board([oldest, middle]), { dec_1: oldest, dec_2: middle });
+			renderView(<DecisionsView callId="dec_1" />);
+			const note = await openNote();
+			// Focus by hand: with no layout here, a pointer press beside the board lands on the resize divider.
+			act(() => note.focus());
+			await userEvent.keyboard("not sent yet");
+			await userEvent.click(within(strip()).getByRole("tab", { name: "Needs you 2" }));
+			expect(navigateMock).toHaveBeenLastCalledWith({ to: "/decisions", search: { view: "needs", call: "dec_1" } });
+		});
+
+		it("carries the board's narrowing to the list and back, and into a call opened from it", async () => {
+			answer(board([oldest, middle]), { dec_1: oldest, dec_2: middle });
+			const view = renderView(<DecisionsView project="shop" />);
+			await screen.findByRole("button", { name: /^Question dec_1/ });
+			await userEvent.click(within(strip()).getByRole("tab", { name: "Needs you 2" }));
+			expect(navigateMock).toHaveBeenLastCalledWith({ to: "/decisions", search: { view: "needs", project: "shop" } });
+			view.rerender(<QueryClientProvider client={clientOf(view)}><TooltipProvider><DecisionsView view="needs" project="shop" /></TooltipProvider></QueryClientProvider>);
+			// The list shows every project's waiting calls even so.
+			expect(within(await list()).getAllByRole("listitem")).toHaveLength(2);
+			await userEvent.click(screen.getByRole("button", { name: "Open Question dec_2" }));
+			expect(navigateMock).toHaveBeenLastCalledWith({ to: "/decisions", search: { view: "needs", call: "dec_2", project: "shop" } });
+			await userEvent.click(within(strip()).getByRole("tab", { name: "Board" }));
+			expect(navigateMock).toHaveBeenLastCalledWith({ to: "/decisions", search: { project: "shop" } });
+		});
+
+		it("keeps the list through a search, so clearing it comes back to the list", async () => {
+			answer(board([oldest]), { dec_1: oldest });
+			const view = renderView(<DecisionsView view="needs" />);
+			await list();
+			await userEvent.click(screen.getByRole("button", { name: "Search all decisions" }));
+			await userEvent.type(screen.getByRole("searchbox", { name: "Search all decisions" }), "auth");
+			await waitFor(() => expect(navigateMock).toHaveBeenCalledWith({ to: "/decisions", search: { view: "needs", q: "auth" }, replace: true }));
+			getMock.mockImplementation((path: string) => path === "/api/v1/decisions/board"
+				? Promise.resolve(board([oldest]))
+				: Promise.resolve({ data: { calls: [] }, response: { status: 200 } }));
+			view.rerender(<QueryClientProvider client={clientOf(view)}><TooltipProvider><DecisionsView view="needs" query="auth" /></TooltipProvider></QueryClientProvider>);
+			await userEvent.click(await screen.findByRole("button", { name: "Clear search" }));
+			expect(navigateMock).toHaveBeenLastCalledWith({ to: "/decisions", search: { view: "needs" }, replace: true });
+		});
+
+		it("says when the list could not be refreshed, keeping the last one and offering a retry", async () => {
+			answer(board([oldest]), { dec_1: oldest });
+			const view = renderView(<DecisionsView view="needs" />);
+			await list();
+			answer({ error: { error: "internal", code: "DECISION_BOARD_FAILED", message: "Unable to load decisions", requestId: "req-7" } });
+			await act(() => clientOf(view).invalidateQueries());
+			const alert = await screen.findByRole("alert", undefined, { timeout: 4_000 });
+			expect(alert).toHaveTextContent("Unable to load decisions");
+			expect(within(alert).getByRole("button", { name: "Retry" })).toBeInTheDocument();
+			expect(within(await list()).getAllByRole("listitem")).toHaveLength(1);
+		});
+
+		it.each([
+			["the list when calls wait", board([oldest]), { view: "needs" }],
+			["the board when none does", board([working("dec_7")]), {}],
+			["the board when the count cannot be read", { error: { error: "internal", code: "DECISION_BOARD_FAILED", message: "Unable to load decisions" } }, {}],
+		])("opened before the count was known, settles on %s", async (_label, result, search) => {
+			answer(result);
+			renderView(<DecisionsView view="auto" project="shop" />);
+			await waitFor(() => expect(navigateMock).toHaveBeenCalledWith({ to: "/decisions", search: { ...search, project: "shop" }, replace: true }), { timeout: 4_000 });
+		});
+
+		it("gives way to a search, which shows its results instead", async () => {
+			answer(board([oldest]), { dec_1: oldest });
+			getMock.mockImplementation((path: string) => path === "/api/v1/decisions/board"
+				? Promise.resolve(board([oldest]))
+				: Promise.resolve({ data: { calls: [oldest] }, response: { status: 200 } }));
+			renderView(<DecisionsView view="needs" query="Question" />);
+			expect(await screen.findByRole("list", { name: "Search results" })).toBeInTheDocument();
+			expect(screen.queryByRole("list", { name: "Calls that need you" })).not.toBeInTheDocument();
+		});
+	});
+
 	describe("decision tabs", () => {
 		const option = [{ label: "Ship", consequence: "Release today.", recommended: true }];
 		const one = call({ id: "dec_1", options: option });
@@ -364,13 +525,13 @@ describe("DecisionsView", () => {
 		const boardGroup = () => screen.getByRole("group", { name: "Decisions board", hidden: true });
 		const kept = () => JSON.parse(window.localStorage.getItem(DECISION_TABS_STORAGE_KEY) ?? "[]");
 
-		it("has no strip until a decision is kept open from the panel beside the board", async () => {
+		it("starts with the Needs you and Board tabs, and adds a decision kept open from the panel beside the board", async () => {
 			answer(board([one, two]), details);
 			render(view({ callId: "dec_1" }));
 			const panel = await screen.findByRole("complementary", { name: "Decision" });
-			expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
+			await waitFor(() => expect(tabNames()).toEqual(["Needs you 2", "Board"]));
 			await userEvent.click(await within(panel).findByRole("button", { name: "Keep open" }));
-			expect(tabNames()).toEqual(["Board", "Question dec_1"]);
+			expect(tabNames()).toEqual(["Needs you 2", "Board", "Question dec_1"]);
 			expect(within(strip()).getByRole("tab", { name: "Board" })).toHaveAttribute("aria-selected", "true");
 			expect(kept()).toEqual(["dec_1"]);
 			// Keeping is not leaving: the same panel stays beside the board, now marked.
@@ -389,7 +550,7 @@ describe("DecisionsView", () => {
 			// A link or the bell opens another call; the kept tab is still there.
 			render(view({ callId: "dec_1" }));
 			await screen.findByRole("button", { name: /^Question dec_1/ });
-			expect(tabNames()).toEqual(["Board", "Question dec_2"]);
+			expect(tabNames()).toEqual(["Needs you 2", "Board", "Question dec_2"]);
 		});
 
 		it("fills the page with a kept decision when its tab is the one in the URL", async () => {
@@ -411,7 +572,8 @@ describe("DecisionsView", () => {
 			answer(board([one, two]), details);
 			render(view({ tab: "dec_2" }));
 			expect(await screen.findByRole("button", { name: /^Question dec_2/ })).toBeVisible();
-			expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
+			expect(tabNames()).toEqual(["Needs you 2", "Board"]);
+			expect(within(strip()).getByRole("tab", { name: "Board" })).toHaveAttribute("aria-selected", "true");
 		});
 
 		it("writes the chosen tab to the URL and the board's tab clears it, keeping the rest", async () => {
@@ -438,7 +600,7 @@ describe("DecisionsView", () => {
 			act(() => within(strip()).getByRole("tab", { name: "Question dec_2" }).focus());
 			await userEvent.keyboard("{Delete}");
 			expect(kept()).toEqual([]);
-			expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
+			expect(tabNames()).toEqual(["Needs you 2", "Board"]);
 			// It was not the one showing, so the page does not move.
 			expect(navigateMock).not.toHaveBeenCalled();
 		});
@@ -453,6 +615,8 @@ describe("DecisionsView", () => {
 			await userEvent.keyboard("{ArrowRight}{ArrowRight}");
 			expect(tab("Question dec_2")).toHaveFocus();
 			await userEvent.keyboard("{Home}");
+			expect(tab("Needs you 2")).toHaveFocus();
+			await userEvent.keyboard("{ArrowRight}");
 			expect(tab("Board")).toHaveFocus();
 			await userEvent.keyboard("{End}{ArrowLeft}");
 			expect(tab("Question dec_1")).toHaveFocus();
@@ -537,7 +701,7 @@ describe("DecisionsView", () => {
 				answer(board(many), Object.fromEntries(many.map((item) => [item.id, item])));
 				render(view({ tab: "dec_12" }));
 				const last = await within(strip()).findByRole("tab", { name: "Question dec_12" });
-				expect(within(strip()).getAllByRole("tab")).toHaveLength(13);
+				expect(within(strip()).getAllByRole("tab")).toHaveLength(14);
 				expect(last.closest("[data-slot='decision-tab-scroll']")).toHaveClass("overflow-x-auto");
 				// The board's tab stays put outside the scrolling part.
 				expect(within(strip()).getByRole("tab", { name: "Board" }).closest("[data-slot='decision-tab-scroll']")).toBeNull();
@@ -554,13 +718,13 @@ describe("DecisionsView", () => {
 			const card = await screen.findByRole("button", { name: /^Question dec_2/ });
 			act(() => within(strip()).getByRole("tab", { name: "Question dec_2" }).focus());
 			await userEvent.keyboard("{Delete}");
-			expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
+			expect(within(strip()).queryByRole("tab", { name: "Question dec_2" })).not.toBeInTheDocument();
 			await waitFor(() => expect(card).toHaveFocus());
 
 			await userEvent.dblClick(card);
 			act(() => screen.getByRole("button", { name: "Close Question dec_2" }).focus());
 			await userEvent.keyboard("{Enter}");
-			expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
+			expect(within(strip()).queryByRole("tab", { name: "Question dec_2" })).not.toBeInTheDocument();
 			await waitFor(() => expect(card).toHaveFocus());
 		});
 
@@ -791,7 +955,7 @@ describe("DecisionsView", () => {
 				else await screen.findByText("No decisions match “auth”");
 				act(() => tab.focus());
 				await userEvent.keyboard("{Delete}");
-				expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
+				expect(screen.queryByRole("tab", { name: "Question dec_board" })).not.toBeInTheDocument();
 			}
 			const result = (id: string) => document.querySelector(`[data-decision-result="${id}"]`);
 

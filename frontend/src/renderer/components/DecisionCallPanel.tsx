@@ -123,7 +123,8 @@ export function DecisionCallPanel({ callId, onClose, headerActions, layout = "pa
 			className="flex h-full min-w-0 flex-col bg-background"
 			onKeyDown={onKeyDown}
 		>
-			{layout === "page" ? null : (
+			{/* A kept tab is closed from its tab, so filling the page it needs no header; a call opened from the Needs you list closes here. */}
+			{layout === "page" && !onClose ? null : (
 				<div className="flex h-9 shrink-0 items-center justify-end gap-2 border-b border-border px-2">
 					{detail.isFetching && detail.data ? (
 						<span role="status" className="mr-auto pl-2 text-caption text-passive">{t("decisions.updating")}</span>

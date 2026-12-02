@@ -833,7 +833,26 @@ describe("Sidebar", () => {
 			expect(boardFetches()).toBe(1);
 
 			await user.click(decisions);
-			expect(navigateMock).toHaveBeenCalledWith({ to: "/decisions" });
+			// With calls waiting, the page opens on them.
+			expect(navigateMock).toHaveBeenCalledWith({ to: "/decisions", search: { view: "needs" } });
+		});
+
+		it("lets the page decide when the count is not known yet", async () => {
+			const user = userEvent.setup();
+			answerBoard(new Promise(() => {}));
+			renderSidebar();
+			await waitFor(() => expect(boardFetches()).toBe(1));
+			await user.click(screen.getByRole("button", { name: "Decisions" }));
+			expect(navigateMock).toHaveBeenCalledWith({ to: "/decisions", search: { view: "auto" } });
+		});
+
+		it("opens the board when nothing waits", async () => {
+			const user = userEvent.setup();
+			answerBoard({ data: board(0) });
+			renderSidebar();
+			await waitFor(() => expect(boardFetches()).toBe(1));
+			await user.click(screen.getByRole("button", { name: "Decisions" }));
+			expect(navigateMock).toHaveBeenCalledWith({ to: "/decisions", search: {} });
 		});
 
 		it("caps the visible count but names the exact number", async () => {
