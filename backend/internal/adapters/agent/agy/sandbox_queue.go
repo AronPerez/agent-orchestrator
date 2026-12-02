@@ -88,7 +88,10 @@ func sessionQueueToken(key []byte, sessionID string) string {
 const sandboxQueueKeySize = 32
 
 // sandboxQueueKey returns AO's queue key, creating it once. It lives under
-// the data directory, out of the sandboxed worker's reach.
+// the data directory, out of the sandboxed worker's reach. A new key is
+// written whole to a temporary file and then linked into place, so another
+// launch never reads a partial key; linking fails if a key already exists,
+// and the launch that lost the race uses that one.
 func sandboxQueueKey(dataDir string) ([]byte, error) {
 	if key, err := readSandboxQueueKey(dataDir); err == nil {
 		return key, nil
@@ -104,20 +107,35 @@ func sandboxQueueKey(dataDir string) ([]byte, error) {
 	if _, err := rand.Read(key); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // AO-owned data path
-	if errors.Is(err, os.ErrExist) {
-		return readSandboxQueueKey(dataDir) // another launch created it first
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".queue.key-*")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = os.Remove(tmp.Name()) }()
+	_, err = tmp.Write(key)
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
 	}
 	if err != nil {
 		return nil, err
 	}
-	if _, err := f.Write(key); err != nil {
-		_ = f.Close()
-		_ = os.Remove(path)
+	if beforeQueueKeyPublish != nil {
+		beforeQueueKeyPublish()
+	}
+	if err := os.Link(tmp.Name(), path); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return readSandboxQueueKey(dataDir) // another launch published first
+		}
 		return nil, err
 	}
-	return key, f.Close()
+	return key, nil
 }
+
+// beforeQueueKeyPublish lets a test publish a competing key first.
+var beforeQueueKeyPublish func()
 
 func sandboxQueueKeyPath(dataDir string) string {
 	return filepath.Join(dataDir, "runtime", "agy", "queue.key")

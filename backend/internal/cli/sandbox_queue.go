@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -348,7 +349,7 @@ func (c *commandContext) drainSandboxQueue(ctx context.Context, sessionID string
 	// agy runs hooks as its own children, so the parent is this launch's agy
 	// process.
 	agyPID := os.Getppid()
-	if !c.drainSandboxQueueOnce(ctx, sessionID) {
+	if !c.drainSandboxQueueOnce(ctx, sessionID, nil) {
 		return
 	}
 	// Without the launch's start time there is no safe fence, so no retry.
@@ -361,16 +362,22 @@ func (c *commandContext) drainSandboxQueue(ctx context.Context, sessionID string
 	}
 }
 
+// parseLaunch splits a launch ("<pid>:<start ns>").
+func parseLaunch(launch string) (pid int, started int64, ok bool) {
+	pidText, startText, found := strings.Cut(launch, ":")
+	pid, err := strconv.Atoi(pidText)
+	if !found || err != nil || pid <= 1 {
+		return 0, 0, false
+	}
+	started, err = strconv.ParseInt(startText, 10, 64)
+	return pid, started, err == nil && started > 0
+}
+
 // launchStillRunning reports whether the agy process named by launch
 // ("<pid>:<start ns>") is still the one running.
 func (c *commandContext) launchStillRunning(ctx context.Context, launch string) bool {
-	pidText, startText, ok := strings.Cut(launch, ":")
-	pid, err := strconv.Atoi(pidText)
-	if !ok || err != nil || pid <= 1 {
-		return false
-	}
-	want, err := strconv.ParseInt(startText, 10, 64)
-	if err != nil || !c.deps.ProcessAlive(pid) {
+	pid, want, ok := parseLaunch(launch)
+	if !ok || !c.deps.ProcessAlive(pid) {
 		return false
 	}
 	started, ok := c.deps.ProcessStartedAt(ctx, pid)
@@ -379,37 +386,60 @@ func (c *commandContext) launchStillRunning(ctx context.Context, launch string) 
 
 // drainSandboxQueueLater is the detached later drain: it retries every
 // sandboxQueueRetryEvery until the queue is empty or sandboxQueueRetries
-// rounds pass. Only one runs per session.
+// rounds pass. Only one runs per launch. The lock is the launch's own, not the
+// session's, so a relaunch of the session starts its own later drain at once
+// instead of finding the old launch's still asleep and giving up; the old one
+// stops at its next round, when it sees its launch is gone.
 func (c *commandContext) drainSandboxQueueLater(ctx context.Context, sessionID string) {
-	lock, ok := sandboxQueueLock(sessionID, "retry")
+	launch := os.Getenv(sandboxQueueLaunchEnv)
+	pid, started, ok := parseLaunch(launch)
 	if !ok {
 		return
 	}
-	defer func() { _ = lock.Close() }()
-	launch := os.Getenv(sandboxQueueLaunchEnv)
+	lock, ok := sandboxQueueLock(sandboxQueueRetryLockName(sessionID, pid, started))
+	if !ok {
+		return
+	}
+	defer func() {
+		// Per-launch locks would pile up; the file goes with the drain.
+		_ = os.Remove(lock.Name())
+		_ = lock.Close()
+	}()
+	// Only for the launch that queued: its approval mode is the one this
+	// process inherited. Checked again under the delivery lock, before each
+	// entry.
+	current := func() bool { return ctx.Err() == nil && c.launchStillRunning(ctx, launch) }
 	for range sandboxQueueRetries {
 		c.deps.Sleep(sandboxQueueRetryEvery)
-		// Only for the launch that queued: its approval mode is the one this
-		// process inherited.
-		if ctx.Err() != nil || !c.launchStillRunning(ctx, launch) || !c.drainSandboxQueueOnce(ctx, sessionID) {
+		if !current() || !c.drainSandboxQueueOnce(ctx, sessionID, current) {
 			return
 		}
 	}
 }
 
-// sandboxQueueLock takes a non-blocking lock for this session under AO's data
-// directory, which the sandboxed worker cannot write, so it cannot unlink or
-// replace it. It reports false when another process holds it.
-func sandboxQueueLock(sessionID, kind string) (*os.File, bool) {
+// sandboxQueueRetryLockName names the later-drain lock of one agy launch.
+// Session ids have no length limit, so the session is named by a hash.
+func sandboxQueueRetryLockName(sessionID string, pid int, started int64) string {
+	sum := sha256.Sum256([]byte(sessionID))
+	return "retry-" + hex.EncodeToString(sum[:16]) + "-" + strconv.Itoa(pid) + "-" + strconv.FormatInt(started, 10)
+}
+
+// sandboxQueueLockName allows names whose lock file fits a file name.
+var sandboxQueueLockName = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z._-]{0,249}$`)
+
+// sandboxQueueLock takes a non-blocking lock under AO's data directory, which
+// the sandboxed worker cannot write, so it cannot unlink or replace it. It
+// reports false when another process holds it.
+func sandboxQueueLock(name string) (*os.File, bool) {
 	dataDir := strings.TrimSpace(os.Getenv("AO_DATA_DIR"))
-	if !filepath.IsAbs(dataDir) || !sessionIDPattern.MatchString(sessionID) {
+	if !filepath.IsAbs(dataDir) || !sandboxQueueLockName.MatchString(name) {
 		return nil, false
 	}
 	dir := filepath.Join(dataDir, "runtime", "agy", "queue-locks")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, false
 	}
-	lock, err := os.OpenFile(filepath.Join(dir, sessionID+"."+kind+".lock"), os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o600) //nolint:gosec // AO-owned data path
+	lock, err := os.OpenFile(filepath.Join(dir, name+".lock"), os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o600) //nolint:gosec // AO-owned data path
 	if err != nil {
 		return nil, false
 	}
@@ -420,11 +450,57 @@ func sandboxQueueLock(sessionID, kind string) (*os.File, bool) {
 	return lock, true
 }
 
+// lockSandboxQueueFolder takes the delivery lock of the opened queue folder.
+func lockSandboxQueueFolder(queue *os.Root) (*os.File, bool) {
+	info, err := queue.Stat(".")
+	if err != nil {
+		return nil, false
+	}
+	name, ok := sandboxQueueDrainLockName(info)
+	if !ok {
+		return nil, false
+	}
+	return sandboxQueueLock(name)
+}
+
+// takeLegacyDrainLock takes the delivery lock the previous release used for
+// sessionID ("<session>.drain"). A later drain that release started keeps
+// running for up to sandboxQueueRetries rounds after an upgrade, holding only
+// that lock; while it does, its claims are live. It reports false when such a
+// drain holds it. A name too long for a lock file was never usable, so no
+// drain can hold it.
+func takeLegacyDrainLock(sessionID string) (release func(), free bool) {
+	name := sessionID + ".drain"
+	if !sessionIDPattern.MatchString(sessionID) || !sandboxQueueLockName.MatchString(name) {
+		return func() {}, true
+	}
+	lock, ok := sandboxQueueLock(name)
+	if !ok {
+		return nil, false
+	}
+	return func() { _ = lock.Close() }, true
+}
+
+// sandboxQueueDrainLockName names the delivery lock of the queue folder
+// described by info. It belongs to the folder, not the session: a reused
+// worktree's queue is shared by every session that has used it, and their
+// drains must not overlap. The folder's device and inode name it, so another
+// path to the same folder takes the same lock.
+func sandboxQueueDrainLockName(info os.FileInfo) (string, bool) {
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return "", false
+	}
+	return "queue-" + strconv.FormatUint(uint64(stat.Dev), 10) + "-" + strconv.FormatUint(stat.Ino, 10) + ".drain", true //nolint:gosec,unconvert // Dev is int32 on Darwin
+}
+
 // drainSandboxQueueOnce delivers what it can and reports whether entries are
 // left. agy runs hooks from the workspace's .agents folder, so the queue is
 // opened from this process's working directory, never from a path the worker
-// wrote. Deliveries for a session run one at a time under its lock, in order.
-func (c *commandContext) drainSandboxQueueOnce(ctx context.Context, sessionID string) (left bool) {
+// wrote. Deliveries run one at a time per queue folder, under its lock, in
+// order. current, when set, must still hold before each entry: a later drain
+// passes whether its launch is still the one running.
+func (c *commandContext) drainSandboxQueueOnce(ctx context.Context, sessionID string, current func() bool) (left bool) {
 	// Not a launch AO gave the queue to (agy Chat, a launch without a token,
 	// or one an older AO started): leave the queue alone rather than refusing
 	// another launch's entries.
@@ -449,18 +525,29 @@ func (c *commandContext) drainSandboxQueueOnce(ctx context.Context, sessionID st
 	if len(pending) == 0 && len(claimed) == 0 {
 		return false
 	}
-	lock, ok := sandboxQueueLock(sessionID, "drain")
+	// While another drain holds the folder (another session sharing the
+	// worktree, or this release's drain of an older launch), this session's
+	// entries may be ones that drain skips or has not seen, so they count as
+	// left, for a later drain to retry.
+	lock, ok := lockSandboxQueueFolder(queue)
 	if !ok {
-		return false // another process is delivering, or no safe lock
+		return true
 	}
 	defer func() { _ = lock.Close() }()
+	release, free := takeLegacyDrainLock(sessionID)
+	if !free {
+		return true // the previous release is still draining this session
+	}
+	defer release()
+	if current != nil && !current() {
+		return false
+	}
 	pending, claimed = listSandboxQueue(queue)
-	// With the lock held, a claimed entry belongs to a delivery that stopped
-	// midway. It may have run, so it is reported, never run again.
+	// With the folder's lock held, no delivery is under way, so a claimed
+	// entry belongs to one that stopped midway. It may have run, so it is
+	// reported, never run again.
 	for _, name := range claimed {
-		writeSandboxQueueResult(queue, strings.TrimPrefix(name, sandboxQueueClaimed),
-			"interrupted: Orchestrator's hook stopped while running this command, so it may or may not have run. Check before repeating it.\n")
-		_ = queue.Remove(name)
+		settleInterruptedClaim(queue, name, sessionID)
 	}
 	// The hook reports to this machine's daemon, and so does what it runs.
 	_ = os.Unsetenv("AO_URL")
@@ -469,7 +556,7 @@ func (c *commandContext) drainSandboxQueueOnce(ctx context.Context, sessionID st
 	deadline := c.deps.Now().Add(sandboxQueueHookBudget)
 	ran, done := 0, 0
 	for _, name := range pending {
-		if ran >= sandboxQueuePerHook || !c.deps.Now().Before(deadline) || ctx.Err() != nil {
+		if ran >= sandboxQueuePerHook || !c.deps.Now().Before(deadline) || ctx.Err() != nil || (current != nil && !current()) {
 			break
 		}
 		claimedName := sandboxQueueClaimed + name
@@ -478,21 +565,45 @@ func (c *commandContext) drainSandboxQueueOnce(ctx context.Context, sessionID st
 			continue
 		}
 		dctx, cancel := context.WithDeadline(ctx, deadline)
-		result, didRun, retry := c.deliverSandboxQueueItem(dctx, queue, claimedName, workspace, sessionID)
+		d := c.deliverSandboxQueueItem(dctx, queue, claimedName, workspace, sessionID)
 		cancel()
-		if didRun {
+		if d.ran {
 			ran++
 		}
-		if retry {
+		if d.anotherSession {
+			// Another session's, in a reused worktree: its own hook delivers
+			// it. It is put back untouched and is not this session's to wait
+			// for.
+			_ = queue.Rename(claimedName, name)
+			done++
+			continue
+		}
+		if d.retry {
 			_ = queue.Rename(claimedName, name)
 			break
 		}
-		writeSandboxQueueResult(queue, name, result)
+		writeSandboxQueueResult(queue, name, d.result)
 		_ = queue.Remove(claimedName)
 		done++
 	}
 	pruneSandboxQueueResults(queue)
 	return done < len(pending)
+}
+
+// settleInterruptedClaim reports a claimed entry no delivery is running, and
+// removes it. A claim another session's drain from the previous release still
+// holds is live, under that release's per-session lock, so it is left alone.
+func settleInterruptedClaim(queue *os.Root, name, sessionID string) {
+	if item, err := readSandboxQueueItem(queue, name); err == nil && item.SessionID != sessionID {
+		release, free := takeLegacyDrainLock(item.SessionID)
+		if !free {
+			return
+		}
+		defer release()
+	}
+	writeSandboxQueueResult(queue, strings.TrimPrefix(name, sandboxQueueClaimed),
+		"interrupted: Orchestrator's hook stopped while running this command, so it may or may not have run. Check before repeating it.\n")
+	_ = queue.Remove(name)
 }
 
 // beforeQueueRootOpen lets a test swap a folder between the two steps of
@@ -553,39 +664,69 @@ func listSandboxQueue(queue *os.Root) (pending, claimed []string) {
 	return pending, claimed
 }
 
-// deliverSandboxQueueItem runs one claimed entry and returns its result text
-// and whether it ran, or retry when it provably reached nothing, so the entry
-// waits for the next hook. An entry whose outcome is uncertain is reported,
-// never run again. Refused entries do not count toward the hook's limit.
-func (c *commandContext) deliverSandboxQueueItem(ctx context.Context, queue *os.Root, claimed, workspace, sessionID string) (result string, ran, retry bool) {
-	command := ""
-	notRun := func(reason string) (string, bool, bool) { return command + "not run: " + reason + "\n", false, false }
-	// A FIFO or device would block a plain open, so the type is checked first
-	// and the open does not block if the entry is swapped in between.
-	if info, err := queue.Lstat(claimed); err != nil || !info.Mode().IsRegular() {
-		return notRun("the queued entry is not a small regular file")
+// readSandboxQueueItem reads one queue entry. A FIFO or device would block a
+// plain open, so the type is checked first and the open does not block if the
+// entry is swapped in between.
+func readSandboxQueueItem(queue *os.Root, name string) (sandboxQueueItem, error) {
+	var item sandboxQueueItem
+	notSmallFile := errors.New("the queued entry is not a small regular file")
+	if info, err := queue.Lstat(name); err != nil || !info.Mode().IsRegular() {
+		return item, notSmallFile
 	}
-	f, err := queue.OpenFile(claimed, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	f, err := queue.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return notRun("the queued entry is not a small regular file")
+		return item, notSmallFile
 	}
+	defer func() { _ = f.Close() }()
 	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() || info.Size() > sandboxQueueMaxBytes {
-		_ = f.Close()
-		return notRun("the queued entry is not a small regular file")
+		return item, notSmallFile
 	}
 	raw, err := io.ReadAll(io.LimitReader(f, sandboxQueueMaxBytes))
-	_ = f.Close()
+	if err != nil {
+		return item, err
+	}
+	if err := json.Unmarshal(raw, &item); err != nil || item.Version != 1 {
+		return item, errors.New("the queued entry is not readable")
+	}
+	return item, nil
+}
+
+// sandboxDelivery is what became of one claimed entry.
+type sandboxDelivery struct {
+	result string // written to results/
+	ran    bool   // counts toward the hook's limit; refused entries do not
+	// retry: it provably reached nothing, so it waits for the next hook.
+	retry bool
+	// anotherSession: queued by another session that used this worktree;
+	// left for that session's own hook, neither run nor reported.
+	anotherSession bool
+}
+
+// deliverSandboxQueueItem runs one claimed entry. An entry whose outcome is
+// uncertain is reported, never run again.
+func (c *commandContext) deliverSandboxQueueItem(ctx context.Context, queue *os.Root, claimed, workspace, sessionID string) sandboxDelivery {
+	command := ""
+	notRun := func(reason string) sandboxDelivery {
+		return sandboxDelivery{result: command + "not run: " + reason + "\n"}
+	}
+	item, err := readSandboxQueueItem(queue, claimed)
 	if err != nil {
 		return notRun(err.Error())
 	}
-	var item sandboxQueueItem
-	if err := json.Unmarshal(raw, &item); err != nil || item.Version != 1 {
-		return notRun("the queued entry is not readable")
-	}
 	command = "$ ao " + quoteArgs(item.Args) + "\n"
+	if item.SessionID != sessionID && sessionIDPattern.MatchString(item.SessionID) {
+		return sandboxDelivery{anotherSession: true}
+	}
 	_, token, ok := sandboxQueueIdentity()
-	if !ok || item.SessionID != sessionID || item.Token != token {
+	switch {
+	case ok && item.SessionID == sessionID && item.Token == token:
+	case item.SessionID == sessionID && item.Token != "" && !strings.HasPrefix(item.Token, agy.SandboxQueueTokenPrefix):
+		// Queued under the token format of an Orchestrator before an upgrade.
+		// No hook of this Orchestrator can tell whether an agy Terminal or
+		// Chat launch queued it, so it is never run.
+		return notRun("it was queued before an Orchestrator upgrade, by a launch this Orchestrator cannot verify. Check whether it is still needed and run it again if so")
+	default:
 		return notRun("it was not queued by this session's current agy launch")
 	}
 	if !sandboxQueueModeAllows() {
@@ -611,17 +752,17 @@ func (c *commandContext) deliverSandboxQueueItem(ctx context.Context, queue *os.
 	runErr := root.ExecuteContext(ctx)
 	if errors.Is(runErr, errDaemonUnavailable) {
 		if requests.nothingReachedDaemon(runErr) {
-			return "", true, true
+			return sandboxDelivery{ran: true, retry: true}
 		}
 		// The daemon may have acted before the connection broke or the hook's
 		// time ran out. Running it again could repeat that, for example a
 		// second steer message.
-		return command + "outcome unknown: the request may have reached Orchestrator before it failed, so it was not run again. Check before repeating it.\n" + out.String() + runErr.Error() + "\n", true, false
+		return sandboxDelivery{ran: true, result: command + "outcome unknown: the request may have reached Orchestrator before it failed, so it was not run again. Check before repeating it.\n" + out.String() + runErr.Error() + "\n"}
 	}
 	if runErr != nil {
 		out.WriteString(runErr.Error() + "\n")
 	}
-	return command + "exit: " + strconv.Itoa(ExitCode(runErr)) + "\n" + out.String(), true, false
+	return sandboxDelivery{ran: true, result: command + "exit: " + strconv.Itoa(ExitCode(runErr)) + "\n" + out.String()}
 }
 
 // enterQueuedDir makes the command's folder, relative to the workspace, the

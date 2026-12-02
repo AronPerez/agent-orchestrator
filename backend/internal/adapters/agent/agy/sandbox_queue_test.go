@@ -1,10 +1,12 @@
 package agy
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
@@ -172,5 +174,54 @@ func TestCheckingAQueueTokenCreatesNoKey(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(data, "runtime", "agy", "queue.key")); !os.IsNotExist(err) {
 		t.Fatalf("checking a token created the key: %v", err)
+	}
+}
+
+// Launches racing to create AO's key on a fresh data folder all get a token,
+// and the same one: none reads a partly written key.
+func TestConcurrentFirstLaunchesShareOneKey(t *testing.T) {
+	for range 20 {
+		data := t.TempDir()
+		tokens := make([]string, 16)
+		var wg sync.WaitGroup
+		for i := range tokens {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				env := map[string]string{"AO_SESSION_ID": "ws-1"}
+				New().AugmentRuntimeEnv(env, data)
+				tokens[i] = env[SandboxQueueTokenEnv]
+			}()
+		}
+		wg.Wait()
+		for _, token := range tokens {
+			if token == "" || token != tokens[0] {
+				t.Fatalf("tokens = %q; every launch needs the same session token", tokens)
+			}
+		}
+		if leftovers, _ := filepath.Glob(filepath.Join(data, "runtime", "agy", ".queue.key-*")); len(leftovers) != 0 {
+			t.Fatalf("temporary key files left behind: %v", leftovers)
+		}
+	}
+}
+
+// A launch whose key loses the race to another launch's uses the published
+// key, never replacing it.
+func TestALaunchThatLosesTheKeyRaceUsesThePublishedKey(t *testing.T) {
+	data := t.TempDir()
+	published := bytes.Repeat([]byte{7}, sandboxQueueKeySize)
+	beforeQueueKeyPublish = func() {
+		if err := os.WriteFile(sandboxQueueKeyPath(data), published, 0o600); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { beforeQueueKeyPublish = nil })
+	env := map[string]string{"AO_SESSION_ID": "ws-1"}
+	New().AugmentRuntimeEnv(env, data)
+	if want := sessionQueueToken(published, "ws-1"); env[SandboxQueueTokenEnv] != want {
+		t.Fatalf("token = %q, want the published key's %q", env[SandboxQueueTokenEnv], want)
+	}
+	if key, err := os.ReadFile(sandboxQueueKeyPath(data)); err != nil || !bytes.Equal(key, published) {
+		t.Fatalf("the published key was replaced: %x, %v", key, err)
 	}
 }
