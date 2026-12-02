@@ -340,3 +340,26 @@ func TestAutoSpawnManualFailuresDoNotRetainNewConfigurations(t *testing.T) {
 		t.Fatalf("manual success retained matching pause: %d", got)
 	}
 }
+
+// A backlog start is automatic: it carries the automation creator and a fresh
+// client request id per claim, and must be refused once its configuration is
+// paused, so the backlog can never retry around the breaker.
+func TestAutoSpawnPausesBacklogStarts(t *testing.T) {
+	svc, _, fc, attempts := newBreakerService(t)
+	fc.spawnErr = fmt.Errorf("spawn: %w", sessionmanager.ErrUnsupportedModel)
+	backlogStart := func(claim int) ports.SpawnConfig {
+		return ports.SpawnConfig{
+			ProjectID: "mer", Kind: domain.KindWorker, CreatedBy: domain.SessionCreatedByAutomation,
+			ClientRequestID: fmt.Sprintf("backlog:task-1:%d", claim), ClientRequestHash: "task-1",
+		}
+	}
+	for i := 1; i <= autoSpawnFailureLimit; i++ {
+		if _, _, _, err := svc.Spawn(context.Background(), backlogStart(i)); spawnCode(err) == "AUTO_SPAWN_PAUSED" {
+			t.Fatalf("backlog attempt %d was refused before the limit", i)
+		}
+	}
+	_, _, _, err := svc.Spawn(context.Background(), backlogStart(autoSpawnFailureLimit+1))
+	if spawnCode(err) != "AUTO_SPAWN_PAUSED" || *attempts != autoSpawnFailureLimit {
+		t.Fatalf("backlog start after %d failures = %v (%d attempts), want AUTO_SPAWN_PAUSED", autoSpawnFailureLimit, err, *attempts)
+	}
+}

@@ -1,0 +1,252 @@
+// Package backlog keeps each project's queue of worker tasks and starts them,
+// in a fixed order, while the project has free backlog slots. No model takes
+// part in ordering or timing: the orchestrator agent decides what should be
+// done and how urgent it is; this package decides when it starts.
+package backlog
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/apierr"
+	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
+	sessionmanager "github.com/aoagents/agent-orchestrator/backend/internal/session_manager"
+)
+
+// maxNameRunes matches the `ao spawn --name` limit.
+const maxNameRunes = 100
+
+// Store is the durable state the backlog reads and writes.
+type Store interface {
+	EnqueueBacklogTask(context.Context, domain.BacklogTask) (domain.BacklogTask, error)
+	GetBacklogTask(context.Context, domain.BacklogTaskID) (domain.BacklogTask, bool, error)
+	ListBacklogTasks(context.Context, domain.BacklogFilter) ([]domain.BacklogTask, error)
+	ListQueuedBacklogTasks(context.Context, time.Time, int64) ([]domain.BacklogTask, error)
+	BacklogQueuePosition(context.Context, domain.BacklogTask) (int, error)
+	ClaimBacklogTask(context.Context, domain.BacklogTaskID, time.Time, time.Time) (domain.BacklogTask, bool, error)
+	MarkBacklogTaskRunning(context.Context, domain.BacklogTaskID, domain.SessionID, time.Time) (bool, error)
+	FinishBacklogTask(context.Context, domain.BacklogTaskID, time.Time) (bool, error)
+	FailBacklogTask(context.Context, domain.BacklogTaskID, string, time.Time) (bool, error)
+	ReleaseBacklogTask(context.Context, domain.BacklogTaskID, string, *time.Time, bool, time.Time) (bool, error)
+	RemoveBacklogTask(context.Context, domain.BacklogTaskID, time.Time) (bool, error)
+	BumpBacklogTask(context.Context, domain.BacklogTaskID, domain.BacklogPriority, time.Time) (domain.BacklogTask, bool, error)
+	ExpireBacklogTasks(context.Context, time.Time) (int64, error)
+	ListActiveBacklogTasks(context.Context) ([]domain.BacklogTask, error)
+	CountActiveBacklogSessions(context.Context, domain.ProjectID, time.Time) (int, error)
+	GetProject(context.Context, string) (domain.ProjectRecord, bool, error)
+	GetSession(context.Context, domain.SessionID) (domain.SessionRecord, bool, error)
+	GetSessionByClientRequestID(context.Context, string) (domain.SessionRecord, bool, error)
+}
+
+// SessionSpawner is the session service's launch and close boundary.
+type SessionSpawner interface {
+	Spawn(context.Context, ports.SpawnConfig) (domain.Session, int, int, error)
+	RequestKill(context.Context, domain.SessionID) (sessionmanager.KillResult, error)
+}
+
+// Deps wires a Service. Clock, NewID and Logger have defaults.
+type Deps struct {
+	Store   Store
+	Spawner SessionSpawner
+	Clock   func() time.Time
+	NewID   func() string
+	Logger  *slog.Logger
+}
+
+// Service owns the backlog queue and its scheduler.
+type Service struct {
+	store   Store
+	spawner SessionSpawner
+	clock   func() time.Time
+	newID   func() string
+	logger  *slog.Logger
+	nudges  chan struct{}
+}
+
+// New returns a backlog service.
+func New(deps Deps) *Service {
+	if deps.Clock == nil {
+		deps.Clock = time.Now
+	}
+	if deps.NewID == nil {
+		deps.NewID = func() string { return strings.ReplaceAll(uuid.NewString(), "-", "")[:12] }
+	}
+	if deps.Logger == nil {
+		deps.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
+	return &Service{
+		store: deps.Store, spawner: deps.Spawner, clock: deps.Clock, newID: deps.NewID,
+		logger: deps.Logger, nudges: make(chan struct{}, 1),
+	}
+}
+
+// EnqueueInput is one task to queue.
+type EnqueueInput struct {
+	ProjectID domain.ProjectID
+	Name      string
+	Prompt    string
+	IssueID   domain.IssueID
+	Harness   domain.AgentHarness
+	Model     string
+	Effort    string
+	Priority  domain.BacklogPriority
+	// ExpiresIn is how long the task may wait in the queue. Zero selects
+	// domain.DefaultBacklogExpiry.
+	ExpiresIn time.Duration
+	// CreatedBy is the calling session id, or "human".
+	CreatedBy string
+}
+
+// Enqueue validates and queues a task, returning it with its 1-based position
+// in the project's queue.
+func (s *Service) Enqueue(ctx context.Context, in EnqueueInput) (domain.BacklogTask, int, error) {
+	in.Prompt = strings.TrimSpace(in.Prompt)
+	in.Name = strings.TrimSpace(in.Name)
+	switch {
+	case in.Prompt == "":
+		return domain.BacklogTask{}, 0, apierr.Invalid("BACKLOG_PROMPT_REQUIRED", "A backlog task needs a prompt.", nil)
+	case utf8.RuneCountInString(in.Name) > maxNameRunes:
+		return domain.BacklogTask{}, 0, apierr.Invalid("BACKLOG_NAME_TOO_LONG", "A backlog task name must be 100 characters or fewer.", nil)
+	case !in.Priority.Valid():
+		return domain.BacklogTask{}, 0, apierr.Invalid("BACKLOG_PRIORITY_INVALID", "Priority must be urgent, high, normal or low.", nil)
+	case in.ExpiresIn < 0:
+		return domain.BacklogTask{}, 0, apierr.Invalid("BACKLOG_EXPIRY_INVALID", "Expiry must be a positive duration.", nil)
+	}
+	if _, ok, err := s.store.GetProject(ctx, string(in.ProjectID)); err != nil {
+		return domain.BacklogTask{}, 0, err
+	} else if !ok {
+		return domain.BacklogTask{}, 0, apierr.NotFound("PROJECT_NOT_FOUND", "Project "+string(in.ProjectID)+" was not found.")
+	}
+	if in.ExpiresIn == 0 {
+		in.ExpiresIn = domain.DefaultBacklogExpiry
+	}
+	if in.CreatedBy == "" {
+		in.CreatedBy = "human"
+	}
+	now := s.clock().UTC()
+	expires := now.Add(in.ExpiresIn)
+	task, err := s.store.EnqueueBacklogTask(ctx, domain.BacklogTask{
+		ID: domain.BacklogTaskID("task-" + s.newID()), ProjectID: in.ProjectID,
+		Name: in.Name, Prompt: in.Prompt, IssueID: in.IssueID,
+		Harness: in.Harness, Model: in.Model, Effort: in.Effort, Priority: in.Priority,
+		ExpiresAt: &expires, CreatedBy: in.CreatedBy, CreatedAt: now,
+	})
+	if err != nil {
+		return domain.BacklogTask{}, 0, err
+	}
+	pos, err := s.store.BacklogQueuePosition(ctx, task)
+	if err != nil {
+		return domain.BacklogTask{}, 0, err
+	}
+	s.Nudge()
+	return task, pos, nil
+}
+
+// List returns tasks per filter.
+func (s *Service) List(ctx context.Context, filter domain.BacklogFilter) ([]domain.BacklogTask, error) {
+	return s.store.ListBacklogTasks(ctx, filter)
+}
+
+// Remove takes a queued task off the queue. A task that already started is
+// managed through its session instead.
+func (s *Service) Remove(ctx context.Context, id domain.BacklogTaskID) error {
+	task, err := s.queued(ctx, id)
+	if err != nil {
+		return err
+	}
+	ok, err := s.store.RemoveBacklogTask(ctx, id, s.clock().UTC())
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return notQueued(task)
+	}
+	s.Nudge()
+	return nil
+}
+
+// Bump moves a queued task to the front of its band, or of priority's band
+// when priority is set. It returns the task and its new position.
+func (s *Service) Bump(ctx context.Context, id domain.BacklogTaskID, priority *domain.BacklogPriority) (domain.BacklogTask, int, error) {
+	task, err := s.queued(ctx, id)
+	if err != nil {
+		return domain.BacklogTask{}, 0, err
+	}
+	band := task.Priority
+	if priority != nil {
+		if !priority.Valid() {
+			return domain.BacklogTask{}, 0, apierr.Invalid("BACKLOG_PRIORITY_INVALID", "Priority must be urgent, high, normal or low.", nil)
+		}
+		band = *priority
+	}
+	bumped, ok, err := s.store.BumpBacklogTask(ctx, id, band, s.clock().UTC())
+	if err != nil {
+		return domain.BacklogTask{}, 0, err
+	}
+	if !ok {
+		return domain.BacklogTask{}, 0, notQueued(task)
+	}
+	pos, err := s.store.BacklogQueuePosition(ctx, bumped)
+	if err != nil {
+		return domain.BacklogTask{}, 0, err
+	}
+	s.Nudge()
+	return bumped, pos, nil
+}
+
+// Slots reports how many of the project's backlog slots are filled now, and
+// its limit.
+func (s *Service) Slots(ctx context.Context, projectID domain.ProjectID) (used, limit int, err error) {
+	project, ok, err := s.store.GetProject(ctx, string(projectID))
+	if err != nil {
+		return 0, 0, err
+	}
+	if !ok {
+		return 0, 0, apierr.NotFound("PROJECT_NOT_FOUND", "Project "+string(projectID)+" was not found.")
+	}
+	used, err = s.store.CountActiveBacklogSessions(ctx, projectID, s.clock().UTC().Add(-launchGrace))
+	if err != nil {
+		return 0, 0, err
+	}
+	return used, project.Config.Backlog.Limits.WithDefaults().MaxConcurrent, nil
+}
+
+// Nudge asks the scheduler to tick soon. It never blocks; nudges coalesce.
+func (s *Service) Nudge() {
+	select {
+	case s.nudges <- struct{}{}:
+	default:
+	}
+}
+
+// Nudges delivers coalesced nudges to the scheduler loop.
+func (s *Service) Nudges() <-chan struct{} { return s.nudges }
+
+func (s *Service) queued(ctx context.Context, id domain.BacklogTaskID) (domain.BacklogTask, error) {
+	task, ok, err := s.store.GetBacklogTask(ctx, id)
+	if err != nil {
+		return domain.BacklogTask{}, err
+	}
+	if !ok {
+		return domain.BacklogTask{}, apierr.NotFound("BACKLOG_TASK_NOT_FOUND", "Backlog task "+string(id)+" was not found.")
+	}
+	if task.Status != domain.BacklogQueued {
+		return domain.BacklogTask{}, notQueued(task)
+	}
+	return task, nil
+}
+
+func notQueued(task domain.BacklogTask) error {
+	message := "Backlog task " + string(task.ID) + " is " + string(task.Status) + ", not queued."
+	if task.SessionID != nil {
+		message += " End session " + string(*task.SessionID) + " instead."
+	}
+	return apierr.Conflict("BACKLOG_TASK_NOT_QUEUED", message, map[string]any{"status": string(task.Status)})
+}
