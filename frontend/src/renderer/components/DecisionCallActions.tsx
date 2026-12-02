@@ -89,6 +89,10 @@ export function DecisionCallActions({
 	const unconfirmed = hold !== undefined;
 	// A standing decision is closed by the person without naming an answer: it has none.
 	const outcomeFor = call.state === "decided" ? undefined : call.standingEntryId;
+	// A form already on screen stays when the session ends meanwhile: one the person opened, or an overruled
+	// decision's, which shows from the start. The real outcome still replaces the system's close.
+	const showsOutcomeForm = call.state === "in_progress" || call.state === "decided"
+		|| (call.outcomeReason === "session_ended" && (outcomeOpen || Boolean(call.decided)));
 	const failure = answer.isError ? answer.error : action.isError ? action.error : undefined;
 	const reset = () => {
 		answer.reset();
@@ -152,8 +156,7 @@ export function DecisionCallActions({
 				}}>
 					{t("decisions.receipt.recordOutcome")}
 				</Button>
-			) : call.state === "in_progress" || call.state === "decided" || (outcomeOpen && call.outcomeReason === "session_ended") ? (
-				// A form already open stays when the session ends meanwhile: the real outcome still replaces the system's close.
+			) : showsOutcomeForm ? (
 				<OutcomeForm
 					forEntry={outcomeFor}
 					busy={busy}

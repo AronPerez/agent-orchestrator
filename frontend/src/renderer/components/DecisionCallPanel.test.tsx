@@ -1100,6 +1100,18 @@ describe("DecisionCallPanel", () => {
 			expect(screen.queryByRole("button", { name: "Overrule" })).not.toBeInTheDocument();
 		});
 
+		it("keeps an overruled decision's outcome form and its text when the session ends and the call closes meanwhile", async () => {
+			const overruled: DecisionCall = { ...decidedCall, state: "in_progress", stateLabel: "In progress", note: "Keep #12 open", delivery: "sent", deliveredTo: "w-5512", standingEntryId: "d3" };
+			serve(overruled, decidedHistory);
+			const { client } = renderPanel();
+			await userEvent.type(await screen.findByLabelText("What happened"), "Reopened #12 by hand");
+
+			serve({ ...overruled, state: "done", stateLabel: "Done", outcome: "Session ended. No outcome was recorded.", outcomeReason: "session_ended" }, decidedHistory);
+			await act(() => client.invalidateQueries());
+			await screen.findByText("Session ended. No outcome was recorded.");
+			expect(screen.getByLabelText("What happened")).toHaveValue("Reopened #12 by hand");
+		});
+
 		it.each([["not yet confirmed", false], ["confirmed", true]])("lets the person close a standing decision %s with an outcome", async (_label, carriedOut) => {
 			serve({ ...decidedCall, decided: { ...decidedCall.decided!, carriedOut } }, decidedHistory);
 			renderPanel();
