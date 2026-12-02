@@ -79,7 +79,7 @@
         "kind": "session",
         "ref": "agent-orchestrator-40"
        },
-       "machine": "M6-Among.local",
+       "machine": "dev-laptop",
        "reason": {
         "state": "needsYou",
         "label": "Waiting on a decision"
@@ -89,9 +89,9 @@
       {
        "session": {
         "kind": "session",
-        "ref": "skyvern-cloud-268"
+        "ref": "billing-api-268"
        },
-       "machine": "M6-Among.local",
+       "machine": "dev-laptop",
        "reason": {
         "state": "needsYou",
         "label": "Needs browser profile handoff"

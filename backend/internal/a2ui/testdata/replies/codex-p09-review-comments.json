@@ -41,7 +41,7 @@
         "label": "decision-inbox.ts:107"
        },
        "note": "Decouple the note requirement from the option label.",
-       "author": "Aaron",
+       "author": "Dana",
        "state": "Open"
       },
       {
@@ -51,7 +51,7 @@
         "label": "DESIGN.md:473"
        },
        "note": "Shorten the decision log entry.",
-       "author": "Aaron",
+       "author": "Dana",
        "state": "Open"
       },
       {

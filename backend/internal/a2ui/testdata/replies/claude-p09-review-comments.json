@@ -82,7 +82,7 @@
         "label": "decision-inbox.ts"
        },
        "line": 107,
-       "author": "Aaron",
+       "author": "Dana",
        "comment": "Note requirement should not depend on option label",
        "fix": "None",
        "status": {
@@ -97,7 +97,7 @@
         "label": "DESIGN.md"
        },
        "line": 473,
-       "author": "Aaron",
+       "author": "Dana",
        "comment": "Shorten this decision log entry",
        "fix": "None",
        "status": {
