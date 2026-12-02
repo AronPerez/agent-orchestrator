@@ -1629,6 +1629,7 @@
 	"decisions.sentToFallback": "已改为发送给 {{session}}",
 	"decisions.notDelivered": "尚未送达",
 	"decisions.noSession": "没有会话可以执行此决策",
+	"decisions.closedBySessionEnd": "会话已结束，未记录结果。",
 	"decisions.somethingElse": "其他",
 	"decisions.changedAfterClose": "关闭后已更改",
 	"decisions.panelLabel": "决策",

@@ -185,6 +185,23 @@ describe("DecisionCallPanel", () => {
 		expect(outcome.compareDocumentPosition(retire) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 	});
 
+	it("says a call closed because its session ended was not carried out, in muted text rather than as an outcome", async () => {
+		const closedText = "Session ended. No outcome was recorded.";
+		serve({ ...call, state: "done", stateLabel: "Done", outcome: closedText, outcomeReason: "session_ended", changedAfterClose: false }, [
+			...history.slice(0, 2),
+			entry({ id: "e5", kind: "delivered", authorKind: "system", status: "sent", sessionName: "worker 5512", writtenAt: at(5) }),
+			entry({ id: "e8", kind: "outcome", authorKind: "system", text: closedText, reason: "session_ended", writtenAt: at(8) }),
+		]);
+		renderPanel();
+		const outcome = await screen.findByRole("region", { name: "Outcome" });
+		const line = within(outcome).getByText(closedText);
+		expect(line).toHaveClass("text-muted-foreground");
+		expect(line).not.toHaveClass("font-medium");
+		const historyList = screen.getByRole("list", { name: "History" });
+		expect(within(historyList).getByText(closedText)).toBeInTheDocument();
+		expect(within(historyList).queryByText(`Outcome: ${closedText}`)).not.toBeInTheDocument();
+	});
+
 	it("opens only web links, through the system browser", async () => {
 		renderPanel();
 		await userEvent.click(await screen.findByRole("link", { name: /^Nango docs/ }));

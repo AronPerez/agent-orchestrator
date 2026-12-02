@@ -1647,6 +1647,7 @@
 	"decisions.sentToFallback": "대신 {{session}}에 전송됨",
 	"decisions.notDelivered": "아직 전달되지 않음",
 	"decisions.noSession": "이를 수행할 세션이 없습니다",
+	"decisions.closedBySessionEnd": "세션이 종료되었습니다. 기록된 결과가 없습니다.",
 	"decisions.somethingElse": "기타",
 	"decisions.changedAfterClose": "종료 후 변경됨",
 	"decisions.panelLabel": "결정",

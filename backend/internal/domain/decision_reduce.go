@@ -74,6 +74,7 @@ type DecisionCall struct {
 	Outcome           string                `json:"outcome,omitempty"`
 	OutcomeLink       string                `json:"outcomeLink,omitempty"`
 	OutcomeAt         time.Time             `json:"outcomeAt"`
+	OutcomeReason     string                `json:"outcomeReason,omitempty"` // DecisionOutcomeSessionEnded for the system's close; empty for a real outcome
 	Retired           bool                  `json:"retired,omitempty"`
 	Delivery          DecisionDeliveryState `json:"delivery,omitempty"`
 	DeliveredTo       SessionID             `json:"deliveredTo,omitempty"`
@@ -192,7 +193,7 @@ func ReduceDecisionCall(entries []DecisionEntry) (DecisionCall, bool) {
 			if closedUnconfirmed {
 				closedUnconfirmed, reopened = false, true
 				hasOutcome, hasClosing, closing = false, false, DecisionEntry{}
-				call.Outcome, call.OutcomeLink, call.OutcomeAt = "", "", time.Time{}
+				call.Outcome, call.OutcomeLink, call.OutcomeAt, call.OutcomeReason = "", "", time.Time{}, ""
 			}
 		case DecisionKindAnswered:
 			var payload DecisionAnsweredPayload
@@ -254,9 +255,12 @@ func ReduceDecisionCall(entries []DecisionEntry) (DecisionCall, bool) {
 			}
 			hasOutcome = true
 			closedUnconfirmed = closesStandingDecision && !call.Decided.CarriedOut
+			// A later outcome replaces an earlier one on the card; a session that
+			// comes back after the system closed its call can still say what happened.
 			call.Outcome = payload.Text
 			call.OutcomeLink = payload.Link
 			call.OutcomeAt = entry.WrittenAt
+			call.OutcomeReason = knownDecisionOutcomeReason(payload.Reason)
 		case DecisionKindWithdrawn:
 			var payload struct{}
 			if json.Unmarshal(entry.Payload, &payload) != nil {
@@ -336,6 +340,12 @@ func ReduceDecisionCall(entries []DecisionEntry) (DecisionCall, bool) {
 		}
 	}
 	return call, true
+}
+
+// ClosedBySessionEnd reports whether the call is Done only because the session
+// its answer went to ended without recording an outcome.
+func (c DecisionCall) ClosedBySessionEnd() bool {
+	return c.State == DecisionStateDone && c.OutcomeReason == DecisionOutcomeSessionEnded
 }
 
 // PredictionAgreed compares the session's prediction with the person's

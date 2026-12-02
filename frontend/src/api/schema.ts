@@ -8840,6 +8840,11 @@ export interface components {
             /** Format: date-time */
             outcomeAt?: null | string;
             outcomeLink?: string;
+            /**
+             * @description Set when the outcome is the system's close after the session the answer went to ended without recording one. Outcome then holds plain-English text for clients that do not know the reason.
+             * @enum {string}
+             */
+            outcomeReason?: "session_ended";
             ownerSessionId: string;
             ownerSessionName: string;
             prediction?: components["schemas"]["DecisionPredictionPayload"];
@@ -8894,6 +8899,11 @@ export interface components {
             link?: string;
             note?: string;
             option?: number;
+            /**
+             * @description On an outcome the system recorded because the session ended.
+             * @enum {string}
+             */
+            reason?: "session_ended";
             retired?: null | boolean;
             sessionId?: string;
             sessionName?: string;

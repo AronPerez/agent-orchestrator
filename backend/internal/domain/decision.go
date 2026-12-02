@@ -282,6 +282,26 @@ type DecisionOutcomePayload struct {
 	ForEntry string `json:"forEntry,omitempty"`
 	Text     string `json:"text"`
 	Link     string `json:"link,omitempty"`
+	// Reason marks an outcome the system recorded in place of a real one. It is
+	// empty for an outcome a session or the person recorded. Text still says
+	// what happened in plain English, for machines that do not know the marker.
+	Reason string `json:"reason,omitempty"`
+}
+
+// DecisionOutcomeSessionEnded marks an outcome the system recorded because the
+// session the answer was delivered to ended without recording one.
+const DecisionOutcomeSessionEnded = "session_ended"
+
+// DecisionSessionEndedOutcome is the text of a DecisionOutcomeSessionEnded outcome.
+const DecisionSessionEndedOutcome = "Session ended. No outcome was recorded."
+
+// knownDecisionOutcomeReason keeps the reasons this version understands. Any
+// other reason, from a newer machine, reads as a plain outcome with its text.
+func knownDecisionOutcomeReason(reason string) string {
+	if reason == DecisionOutcomeSessionEnded {
+		return reason
+	}
+	return ""
 }
 
 // DecisionRetiredPayload changes whether a call is hidden from active views.

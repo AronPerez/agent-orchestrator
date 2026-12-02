@@ -1392,11 +1392,14 @@ func Run(buildVersion string) (retErr error) {
 		FallbackAuthorizer: decisionSvc,
 	})
 	decisionDeliveryDone := decisionDeliverer.Start(ctx)
+	endedSessionsDone, unsubscribeEndedSessions := startEndedSessionSweeper(ctx, cdcPipe.Broadcaster, decisionSvc, log)
 	defer func() {
 		stop()
+		unsubscribeEndedSessions()
 		<-decisionDeliveryDone
 		<-decisionNotificationsDone
 		<-decisionSync.done
+		<-endedSessionsDone
 	}()
 
 	// Managed remote-access connector. Reap first: a daemon that died without

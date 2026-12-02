@@ -125,6 +125,7 @@ type decisionCallAPI struct {
 	Outcome           string              `json:"outcome,omitempty"`
 	OutcomeLink       string              `json:"outcomeLink,omitempty"`
 	OutcomeAt         *time.Time          `json:"outcomeAt,omitempty"`
+	OutcomeReason     string              `json:"outcomeReason,omitempty"`
 	Retired           bool                `json:"retired"`
 	Delivery          string              `json:"delivery,omitempty"`
 	DeliveredTo       string              `json:"deliveredTo,omitempty"`
@@ -965,7 +966,8 @@ func writeDecisionCall(w io.Writer, call decisionCallAPI, outcomeOwed bool, mach
 			return err
 		}
 	}
-	if outcomeOwed && call.State == "in_progress" {
+	// A call closed because its session ended still takes the real outcome, from that session restored.
+	if outcomeOwed && (call.State == "in_progress" || call.OutcomeReason == "session_ended") {
 		_, err := fmt.Fprintf(w, "  Outcome owed: ao decision outcome %s --for-answer %s --text \"<what happened>\"\n", call.ID, call.StandingEntryID)
 		return err
 	}

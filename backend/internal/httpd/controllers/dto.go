@@ -141,6 +141,7 @@ type DecisionCallResponse struct {
 	Outcome           string                  `json:"outcome,omitempty"`
 	OutcomeLink       string                  `json:"outcomeLink,omitempty"`
 	OutcomeAt         *time.Time              `json:"outcomeAt,omitempty"`
+	OutcomeReason     string                  `json:"outcomeReason,omitempty" enum:"session_ended" description:"Set when the outcome is the system's close after the session the answer went to ended without recording one. Outcome then holds plain-English text for clients that do not know the reason."`
 	Retired           bool                    `json:"retired"`
 	Delivery          string                  `json:"delivery,omitempty" enum:"pending,sent,no_session"`
 	DeliveredTo       string                  `json:"deliveredTo,omitempty"`
@@ -283,6 +284,7 @@ type DecisionEntryResponse struct {
 	ForEntry      string    `json:"forEntry,omitempty"`
 	Text          string    `json:"text,omitempty"`
 	Link          string    `json:"link,omitempty"`
+	Reason        string    `json:"reason,omitempty" enum:"session_ended" description:"On an outcome the system recorded because the session ended."`
 	Status        string    `json:"status,omitempty"`
 	SessionID     string    `json:"sessionId,omitempty"`
 	SessionName   string    `json:"sessionName,omitempty"`

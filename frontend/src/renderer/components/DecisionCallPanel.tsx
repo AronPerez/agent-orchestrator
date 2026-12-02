@@ -271,7 +271,10 @@ function DecisionCallDetail({ call, history, layout, onRecheck, onAnswered }: De
 					{call.outcome ? (
 						<section aria-label={t("decisions.outcome")} className="flex flex-col gap-1 text-sm">
 							{call.decided ? null : <h3 className="text-caption font-medium text-muted-foreground">{t("decisions.outcome")}</h3>}
-							<DecisionText parts={outcomeParts} machine={machine} className="font-medium text-foreground" />
+							{/* The system's close after the session ended is not an outcome, so it is not drawn as one. */}
+							{call.outcomeReason === "session_ended"
+								? <p className="text-muted-foreground">{t("decisions.closedBySessionEnd")}</p>
+								: <DecisionText parts={outcomeParts} machine={machine} className="font-medium text-foreground" />}
 							{call.outcomeLink ? <SafeLink url={call.outcomeLink}>{call.outcomeLink}</SafeLink> : null}
 						</section>
 					) : null}
@@ -428,7 +431,7 @@ function HistoryWhat({ item, call, machine }: { item: DecisionHistoryEntry; call
 				/>
 			);
 		}
-		case "outcome": return t("decisions.history.outcome", { text: item.text ?? "" });
+		case "outcome": return item.reason === "session_ended" ? t("decisions.closedBySessionEnd") : t("decisions.history.outcome", { text: item.text ?? "" });
 		case "withdrawn": return t("decisions.history.withdrawn");
 		case "retired": return t(item.retired ? "decisions.history.retired" : "decisions.history.unretired");
 		case "decided": return t("decisions.history.decided", { text: item.text ?? call.title });

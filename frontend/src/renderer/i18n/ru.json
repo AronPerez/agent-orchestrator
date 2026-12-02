@@ -1605,6 +1605,7 @@
 	"decisions.sentToFallback": "Отправлено вместо этого: {{session}}",
 	"decisions.notDelivered": "Ещё не доставлено",
 	"decisions.noSession": "Нет сессии для выполнения",
+	"decisions.closedBySessionEnd": "Сессия завершена. Итог не записан.",
 	"decisions.somethingElse": "Другое",
 	"decisions.changedAfterClose": "Изменено после закрытия",
 	"decisions.panelLabel": "Решение",

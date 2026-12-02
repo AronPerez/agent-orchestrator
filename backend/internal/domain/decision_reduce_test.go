@@ -321,3 +321,33 @@ func TestPredictionAgreed(t *testing.T) {
 		})
 	}
 }
+
+func TestReduceDecisionCallSessionEndedClose(t *testing.T) {
+	raised := decisionEntry(t, "r", 1, DecisionKindRaised, validDecisionRaise())
+	answer := decisionEntry(t, "a1", 2, DecisionKindAnswered, DecisionAnsweredPayload{Choice: DecisionChoiceOption, Option: 1})
+	sent := decisionEntry(t, "s", 3, DecisionKindDelivered, DecisionDeliveredPayload{ForEntry: "a1", Status: DecisionDeliveredSent, SessionID: "w-1"})
+	systemClose := decisionEntry(t, "o1", 4, DecisionKindOutcome, DecisionOutcomePayload{
+		ForEntry: "a1", Text: DecisionSessionEndedOutcome, Reason: DecisionOutcomeSessionEnded,
+	})
+	systemClose.AuthorKind, systemClose.AuthorSurface = DecisionAuthorSystem, ""
+
+	call, ok := ReduceDecisionCall([]DecisionEntry{raised, answer, sent, systemClose})
+	if !ok || call.State != DecisionStateDone || !call.ClosedBySessionEnd() ||
+		call.Outcome != DecisionSessionEndedOutcome || call.OutcomeReason != DecisionOutcomeSessionEnded {
+		t.Fatalf("closed = %+v", call)
+	}
+
+	// The session came back and said what happened: its outcome replaces the close.
+	realOutcome := decisionEntry(t, "o2", 5, DecisionKindOutcome, DecisionOutcomePayload{ForEntry: "a1", Text: "Shipped in PR 9"})
+	call, _ = ReduceDecisionCall([]DecisionEntry{raised, answer, sent, systemClose, realOutcome})
+	if call.State != DecisionStateDone || call.ClosedBySessionEnd() || call.Outcome != "Shipped in PR 9" || call.OutcomeReason != "" {
+		t.Fatalf("replaced = %+v", call)
+	}
+
+	// A reason this version does not know reads as a plain outcome.
+	future := decisionEntry(t, "o3", 4, DecisionKindOutcome, DecisionOutcomePayload{ForEntry: "a1", Text: "Closed by policy.", Reason: "policy_closed"})
+	call, _ = ReduceDecisionCall([]DecisionEntry{raised, answer, sent, future})
+	if call.State != DecisionStateDone || call.OutcomeReason != "" || call.Outcome != "Closed by policy." {
+		t.Fatalf("unknown reason = %+v", call)
+	}
+}
