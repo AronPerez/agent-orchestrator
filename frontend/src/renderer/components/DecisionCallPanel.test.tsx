@@ -174,8 +174,9 @@ describe("DecisionCallPanel", () => {
 		serve(waiting);
 		const view = renderPanel();
 		await screen.findByRole("heading", { level: 2, name: call.title });
-		// While it waits, the line above the options says it, once.
-		expect(screen.getAllByText(reason, { exact: false })).toHaveLength(1);
+		// While it waits, the line above the options shows it, once; the recommended Choose button still gives it.
+		expect(screen.getAllByText(reason, { exact: false }).filter((element) => !element.closest("[hidden]"))).toHaveLength(1);
+		expect(screen.getByRole("button", { name: "Choose: OAuth client credentials" })).toHaveAccessibleDescription(`One app registration per tenant. Recommended: ${reason}`);
 		view.unmount();
 
 		serve({ ...call, standingEntryId: "dent_answer", changedAfterClose: false, recommendWhy: reason });
