@@ -45,10 +45,12 @@ export function useLaterDecisions(call: Pick<DecisionCall, "id" | "raisedAt">): 
 		staleTime: 30_000,
 	});
 	const raisedAt = Date.parse(call.raisedAt);
-	const namesThisCall = (other: DecisionCall) => citesDecision(other.context, call.id) || citesDecision(other.outcome ?? "", call.id);
+	// A context can only name a call that already exists, so a call naming this one there came later, whatever its machine's clock says.
+	// An outcome is written after its call and can name a call raised after its own; that is an earlier decision, so it needs the raise times.
+	const namesThisCall = (other: DecisionCall) =>
+		citesDecision(other.context, call.id) || (citesDecision(other.outcome ?? "", call.id) && Date.parse(other.raisedAt) > raisedAt);
 	return (search.data ?? [])
-		// An outcome is written after its call, so it can name a call raised later than its own: that is an earlier decision, not a later one.
-		.filter((other) => other.id !== call.id && Date.parse(other.raisedAt) > raisedAt && namesThisCall(other))
+		.filter((other) => other.id !== call.id && namesThisCall(other))
 		.sort((a, b) => b.raisedAt.localeCompare(a.raisedAt));
 }
 
