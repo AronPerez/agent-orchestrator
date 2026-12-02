@@ -1,5 +1,7 @@
 import { create } from "zustand";
-import { sessionUiKey } from "../lib/hosts";
+import { EMPTY_GROUP_ORDER, type GroupOrder, type HiddenProjectsSnapshot, type HideableProject, hiddenProjectKey, reconcileHiddenProjectKeys } from "../lib/sidebar-order";
+
+export { hiddenProjectKey };
 
 export const PROJECT_ORDER_STORAGE_KEY = "ao.sidebar.project-order";
 const PENDING_CREATED_PROJECTS_STORAGE_KEY = "ao.sidebar.pending-created-projects";
@@ -7,11 +9,18 @@ export const PINNED_PROJECTS_STORAGE_KEY = "ao.sidebar.pinned-projects";
 export const HIDDEN_PROJECTS_STORAGE_KEY = "ao.sidebar.hidden-projects";
 
 /**
- * A hidden project's key: the sidebar's per-machine row key, so the same
- * project id on two machines (or here and on a remote host) hides separately.
+ * A project's dragged session order. Own keys only: a project id can be any
+ * folder name, including an Object property such as "constructor".
  */
-export function hiddenProjectKey(projectId: string, hostId?: string): string {
-	return sessionUiKey(projectId, hostId);
+export function groupOrderFor(groupOrders: Readonly<Record<string, GroupOrder>>, projectKey: string): GroupOrder {
+	return Object.hasOwn(groupOrders, projectKey) ? groupOrders[projectKey]! : EMPTY_GROUP_ORDER;
+}
+
+function saveHiddenProjectKeys(keys: readonly string[]) {
+	try {
+		if (keys.length > 0) window.localStorage.setItem(HIDDEN_PROJECTS_STORAGE_KEY, JSON.stringify(keys));
+		else window.localStorage.removeItem(HIDDEN_PROJECTS_STORAGE_KEY);
+	} catch {}
 }
 
 function readStoredOrder(storageKey: string): string[] {
@@ -37,13 +46,22 @@ type SidebarOrderState = {
 	hiddenProjectKeys: string[];
 	/** Display order of each mounted project's sessions, keyed by `sessionUiKey(projectId, hostId)`. */
 	sessionOrders: Record<string, string[]>;
+	/**
+	 * Each project's dragged session order, keyed like `sessionOrders`. Kept
+	 * while the project's row is not mounted (hidden, or behind Show more), so
+	 * showing it again keeps the order; not saved across restarts.
+	 */
+	groupOrders: Record<string, GroupOrder>;
 	setProjectOrder: (order: readonly string[], pendingCreatedProjectIds?: readonly string[]) => void;
 	moveProjectToTop: (projectId: string) => void;
 	setProjectPinned: (projectId: string, pinned: boolean) => void;
-	setProjectHidden: (projectId: string, hostId: string | undefined, hidden: boolean) => void;
+	setProjectHidden: (project: HideableProject, hidden: boolean) => void;
+	/** Applies `reconcileHiddenProjectKeys` to the saved hidden list. */
+	pruneHiddenProjects: (snapshot: HiddenProjectsSnapshot) => void;
 	reconcileProjectOrder: (projectIds: readonly string[]) => void;
 	setSessionOrder: (projectKey: string, order: readonly string[]) => void;
 	clearSessionOrder: (projectKey: string) => void;
+	setGroupOrder: (projectKey: string, order: GroupOrder) => void;
 };
 
 /**
@@ -56,6 +74,7 @@ export const useSidebarOrderStore = create<SidebarOrderState>((set, get) => ({
 	pinnedProjectIds: readStoredOrder(PINNED_PROJECTS_STORAGE_KEY),
 	hiddenProjectKeys: readStoredOrder(HIDDEN_PROJECTS_STORAGE_KEY),
 	sessionOrders: {},
+	groupOrders: {},
 	setProjectOrder: (order, pendingCreatedProjectIds = []) => {
 		const current = get();
 		const orderChanged = current.projectOrder.length !== order.length || current.projectOrder.some((id, index) => id !== order[index]);
@@ -100,15 +119,19 @@ export const useSidebarOrderStore = create<SidebarOrderState>((set, get) => ({
 		const unpinnedRest = rest.filter((id) => !others.has(id));
 		setProjectOrder([...pinnedRest, projectId, ...unpinnedRest], get().pendingCreatedProjectIds);
 	},
-	setProjectHidden: (projectId, hostId, hidden) => {
-		const key = hiddenProjectKey(projectId, hostId);
+	setProjectHidden: (project, hidden) => {
+		const key = hiddenProjectKey(project);
 		const { hiddenProjectKeys } = get();
 		if (hiddenProjectKeys.includes(key) === hidden) return;
 		const next = hidden ? [...hiddenProjectKeys, key] : hiddenProjectKeys.filter((candidate) => candidate !== key);
-		try {
-			if (next.length > 0) window.localStorage.setItem(HIDDEN_PROJECTS_STORAGE_KEY, JSON.stringify(next));
-			else window.localStorage.removeItem(HIDDEN_PROJECTS_STORAGE_KEY);
-		} catch {}
+		saveHiddenProjectKeys(next);
+		set({ hiddenProjectKeys: next });
+	},
+	pruneHiddenProjects: (snapshot) => {
+		const { hiddenProjectKeys } = get();
+		const next = reconcileHiddenProjectKeys(hiddenProjectKeys, snapshot);
+		if (next.length === hiddenProjectKeys.length && next.every((key, index) => key === hiddenProjectKeys[index])) return;
+		saveHiddenProjectKeys(next);
 		set({ hiddenProjectKeys: next });
 	},
 	reconcileProjectOrder: (projectIds) => {
@@ -129,14 +152,20 @@ export const useSidebarOrderStore = create<SidebarOrderState>((set, get) => ({
 	},
 	setSessionOrder: (projectKey, order) =>
 		set((state) => {
-			const current = state.sessionOrders[projectKey];
+			const current = Object.hasOwn(state.sessionOrders, projectKey) ? state.sessionOrders[projectKey] : undefined;
 			if (current && current.length === order.length && current.every((id, index) => id === order[index])) return state;
 			return { sessionOrders: { ...state.sessionOrders, [projectKey]: [...order] } };
 		}),
 	clearSessionOrder: (projectKey) =>
 		set((state) => {
-			if (!(projectKey in state.sessionOrders)) return state;
+			if (!Object.hasOwn(state.sessionOrders, projectKey)) return state;
 			const { [projectKey]: _removed, ...rest } = state.sessionOrders;
 			return { sessionOrders: rest };
+		}),
+	setGroupOrder: (projectKey, order) =>
+		set((state) => {
+			const current = groupOrderFor(state.groupOrders, projectKey);
+			if (current === order) return state;
+			return { groupOrders: { ...state.groupOrders, [projectKey]: order } };
 		}),
 }));

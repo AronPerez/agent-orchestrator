@@ -1,5 +1,6 @@
 import {
 	attentionZone,
+	CLOUD_PROJECT_KIND,
 	isOrchestratorSession,
 	sessionNeedsAttention,
 	sortedWorkerSessions,
@@ -9,7 +10,83 @@ import {
 	type WorkspaceSession,
 	type WorkspaceSummary,
 } from "../types/workspace";
-import { sessionUiKey } from "./hosts";
+import { parseRefKey, sessionUiKey } from "./hosts";
+
+/** What the sidebar's hide preference needs to tell one project row from another. */
+export type HideableProject = Pick<WorkspaceSummary, "id" | "hostId" | "kind" | "cloudOrgId">;
+
+const REMOTE_KEY_PREFIX = "remote:";
+const CLOUD_KEY_PREFIX = "cloud:";
+
+/**
+ * A hidden project's key: the sidebar's per-machine row key, so the same
+ * project id on two machines (or here and on a remote host) hides separately.
+ * Local and Cloud projects both have no host and their ids can match, so a
+ * Cloud project is keyed by its organization too.
+ */
+export function hiddenProjectKey(project: HideableProject): string {
+	if (!project.hostId && project.kind === CLOUD_PROJECT_KIND) {
+		return `${CLOUD_KEY_PREFIX}${encodeURIComponent(project.cloudOrgId ?? "")}:${encodeURIComponent(project.id)}`;
+	}
+	return sessionUiKey(project.id, project.hostId);
+}
+
+/**
+ * Puts a reordered list back into the full saved order: each listed id takes
+ * the next slot a listed id held, so ids that are not listed (hidden projects,
+ * the Sessions section's own) keep their places. Listed ids the saved order
+ * has not seen go last.
+ */
+export function mergeListedOrder(savedOrder: readonly string[], listed: readonly string[]): string[] {
+	const listedIds = new Set(listed);
+	const queue = [...listed];
+	const merged = savedOrder.map((id) => (listedIds.has(id) ? queue.shift()! : id));
+	return [...merged, ...queue];
+}
+
+/** Project lists the sidebar has confirmed, for pruning hide preferences. */
+export type HiddenProjectsSnapshot = {
+	/** Every local and Cloud project, once the local list and every Cloud source have loaded. */
+	projects?: readonly HideableProject[];
+	/** Each remote host whose project list was read on its current connection, with its project ids. */
+	remote: ReadonlyMap<string, readonly string[]>;
+};
+
+/**
+ * Drops hide preferences for projects removed outside this app (for example
+ * `ao project rm`), so adding the same folder again does not start hidden,
+ * and moves a hide saved under a bare id to the Cloud project it named
+ * before Cloud projects had their own key. Keys are kept while their list is
+ * unconfirmed. Cloud keys are never pruned here, and neither is a remote
+ * Sessions row, which a host lists only while it holds sessions.
+ */
+export function reconcileHiddenProjectKeys(keys: readonly string[], snapshot: HiddenProjectsSnapshot): string[] {
+	const next: string[] = [];
+	const keep = (key: string) => {
+		if (!next.includes(key)) next.push(key);
+	};
+	const projects = snapshot.projects;
+	const localIds = projects && new Set(projects.filter((project) => !project.hostId && project.kind !== CLOUD_PROJECT_KIND).map((project) => project.id));
+	const cloudKeys = new Map((projects ?? []).filter((project) => !project.hostId && project.kind === CLOUD_PROJECT_KIND).map((project) => [project.id, hiddenProjectKey(project)]));
+	for (const key of keys) {
+		if (key.startsWith(REMOTE_KEY_PREFIX)) {
+			let ref: { host: string; id: string } | undefined;
+			try {
+				ref = parseRefKey(key.slice(REMOTE_KEY_PREFIX.length));
+			} catch {}
+			const ids = ref && snapshot.remote.get(ref.host);
+			if (!ref || !ids || ref.id === STANDALONE_WORKSPACE_ID || ids.includes(ref.id)) keep(key);
+			continue;
+		}
+		if (key.startsWith(CLOUD_KEY_PREFIX) || !localIds || localIds.has(key)) {
+			keep(key);
+			continue;
+		}
+		const cloudKey = cloudKeys.get(key);
+		if (cloudKey) keep(cloudKey);
+	}
+	return next;
+}
 
 /**
  * Items listed in `order` keep that order; items it has never seen are placed
@@ -108,7 +185,7 @@ export type SidebarOrderInput = {
 	pinnedProjectIds?: readonly string[];
 	/** Drag order of each project's sessions, keyed by `sessionUiKey(projectId, hostId)`. */
 	sessionOrders?: Readonly<Record<string, readonly string[]>>;
-	/** Projects hidden from the sidebar, keyed by `sessionUiKey(projectId, hostId)`. */
+	/** Projects hidden from the sidebar, keyed by `hiddenProjectKey`. */
 	hiddenProjectKeys?: readonly string[];
 };
 
@@ -120,7 +197,10 @@ function listedSessions(
 	const visible = sortedWorkerSessions(workspace.sessions).filter((session) => session.isTerminated !== true);
 	// The published order is what the group shows now, so splitting it by each
 	// session's current pin reproduces that list exactly.
-	return orderGroupSessions(visible, splitGroupOrder(sessionOrders?.[sessionUiKey(workspace.id, workspace.hostId)] ?? [], visible));
+	// Own keys only: a project id can be an Object property name such as "constructor".
+	const key = sessionUiKey(workspace.id, workspace.hostId);
+	const saved = sessionOrders && Object.hasOwn(sessionOrders, key) ? sessionOrders[key] : undefined;
+	return orderGroupSessions(visible, splitGroupOrder(saved ?? [], visible));
 }
 
 /**
@@ -165,7 +245,7 @@ export function buildSidebarSessionOrder({
 	for (const session of listedSessions(scratchpad, sessionOrders)) add(session, scratchpadOf.get(session.id) ?? scratchpad);
 	// A hidden project's sessions are not on screen, so they are not stepped through.
 	const hidden = new Set(hiddenProjectKeys);
-	const listed = (workspace: WorkspaceSummary) => !hidden.has(sessionUiKey(workspace.id, workspace.hostId));
+	const listed = (workspace: WorkspaceSummary) => !hidden.has(hiddenProjectKey(workspace));
 	const projects = workspaces.filter((workspace) => !scratchpads.includes(workspace) && listed(workspace));
 	const orderedProjects = pinnedFirst(applyOrder(projects, (item) => item.id, projectOrder, "start"), (item) => item.id, pinnedProjectIds);
 	for (const workspace of orderedProjects) {

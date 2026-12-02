@@ -362,6 +362,7 @@ function renderSidebar({
 	expandedProjectIds,
 	seed,
 	withSettingsProvider = false,
+	workspaceError,
 }: {
 	onCloneProject?: CloneProjectHandler;
 	onCreateProject?: CreateProjectHandler;
@@ -379,6 +380,7 @@ function renderSidebar({
 	expandedProjectIds?: string[];
 	seed?: (client: QueryClient) => void;
 	withSettingsProvider?: boolean;
+	workspaceError?: string;
 } = {}) {
 	// Most legacy sidebar tests exercise session rows and assume their fixture
 	// project was previously open. Tests for the empty-store behavior opt out.
@@ -403,6 +405,7 @@ function renderSidebar({
 				onCreateProject={onCreateProject}
 				onInitializeProject={onInitializeProject}
 				onRemoveProject={onRemoveProject}
+				workspaceError={workspaceError}
 				workspaces={workspaces}
 				remoteHosts={remoteHosts}
 				remoteWorkspaces={remoteWorkspaces}
@@ -555,7 +558,7 @@ function fireDrag(
 beforeEach(() => {
 	window.localStorage.clear();
 	useSessionReadStore.setState({ baseline: Date.now(), readAt: {} });
-	useSidebarOrderStore.setState({ projectOrder: [], pendingCreatedProjectIds: [], pinnedProjectIds: [], hiddenProjectKeys: [], sessionOrders: {} });
+	useSidebarOrderStore.setState({ projectOrder: [], pendingCreatedProjectIds: [], pinnedProjectIds: [], hiddenProjectKeys: [], sessionOrders: {}, groupOrders: {} });
 	useSessionImportStore.setState({ importedCounts: {} });
 	dragEnds.clear();
 	dragOvers.clear();
@@ -4771,6 +4774,118 @@ describe("Sidebar", () => {
 		const rows = Array.from(document.querySelectorAll("li[data-project-id]"), (node) => `${node.getAttribute("data-project-id")}@${node.getAttribute("data-host-id") ?? "local"}`);
 		expect(rows).toEqual(["web@local", "web@m4"]);
 		expect(screen.getByRole("button", { name: "Hidden projects: 2" })).toHaveTextContent("2 hidden");
+	});
+
+	it("hides a Cloud project without hiding a local project with the same id", async () => {
+		const user = userEvent.setup();
+		// A local project "web" (not loaded here) is hidden under its bare id.
+		useSidebarOrderStore.setState({ hiddenProjectKeys: ["web"] });
+		renderSidebar({
+			workspaces: [
+				{ ...workspace, id: "alpha", name: "Alpha", sessions: [] },
+				{ ...workspace, id: "web", name: "web cloud", kind: "cloud", cloudOrgId: "org-1", path: "", sessions: [] },
+			],
+		});
+		const labels = () => Array.from(document.querySelectorAll("[data-project-label]"), (node) => node.textContent);
+		expect(labels()).toEqual(["Alpha", "web cloud"]);
+
+		fireEvent.contextMenu(screen.getByText("web cloud"));
+		await user.click(await screen.findByRole("menuitem", { name: "Hide project" }));
+		expect(labels()).toEqual(["Alpha"]);
+		// Showing the Cloud project again leaves the local project's hide alone.
+		await user.click(screen.getByRole("button", { name: "Hidden projects: 1" }));
+		await user.click(screen.getByRole("button", { name: "Show web cloud" }));
+		expect(labels()).toEqual(["Alpha", "web cloud"]);
+		expect(useSidebarOrderStore.getState().hiddenProjectKeys).toEqual(["web"]);
+	});
+
+	it("keeps a hidden project's place when another project is dragged", async () => {
+		const user = userEvent.setup();
+		renderSidebar({
+			workspaces: [
+				{ ...workspace, id: "alpha", name: "Alpha", sessions: [] },
+				{ ...workspace, id: "bravo", name: "Bravo", sessions: [] },
+				{ ...workspace, id: "charlie", name: "Charlie", sessions: [] },
+			],
+		});
+		const labels = () => Array.from(document.querySelectorAll("[data-project-label]"), (node) => node.textContent);
+		fireEvent.contextMenu(document.querySelector('[data-project-id="bravo"] [data-project-label]')!);
+		await user.click(await screen.findByRole("menuitem", { name: "Hide project" }));
+
+		const charlieRow = document.querySelector('[data-project-drag-row][data-project-id="charlie"]')!;
+		const alphaTarget = document.querySelector('li[data-project-drop-target][data-project-id="alpha"]')!;
+		fireDrag("dragStart", charlieRow, {});
+		fireDrag("dragOver", alphaTarget, { clientY: 0 });
+		fireDrag("drop", alphaTarget, {});
+		expect(labels()).toEqual(["Charlie", "Alpha"]);
+		expect(useSidebarOrderStore.getState().projectOrder).toEqual(["charlie", "bravo", "alpha"]);
+
+		await user.click(screen.getByRole("button", { name: "Hidden projects: 1" }));
+		await user.click(screen.getByRole("button", { name: "Show Bravo" }));
+		expect(labels()).toEqual(["Charlie", "Bravo", "Alpha"]);
+	});
+
+	it("keeps a project's dragged session order through hide and show", async () => {
+		const user = userEvent.setup();
+		renderSidebar({
+			workspaces: [{
+				...workspace,
+				sessions: [
+					{ ...session, id: "first", title: "First", updatedAt: "2026-06-30T01:00:00Z" },
+					{ ...session, id: "second", title: "Second", updatedAt: "2026-06-30T00:00:00Z" },
+				],
+			}],
+		});
+		const order = () => Array.from(document.querySelectorAll('[data-testid="session-list-proj-1"] button[aria-label^="Open "]'), (node) => node.getAttribute("aria-label"));
+		act(() => dragEnds.get("sidebar-sessions-proj-1")?.({ active: { id: "second" }, over: { id: "first" } }));
+		expect(order()).toEqual(["Open Second", "Open First"]);
+
+		fireEvent.contextMenu(document.querySelector('[data-project-id="proj-1"] [data-project-label]')!);
+		await user.click(await screen.findByRole("menuitem", { name: "Hide project" }));
+		await user.click(screen.getByRole("button", { name: "Hidden projects: 1" }));
+		await user.click(screen.getByRole("button", { name: "Show Project One" }));
+
+		expect(order()).toEqual(["Open Second", "Open First"]);
+		expect(useSidebarOrderStore.getState().sessionOrders["proj-1"]).toEqual(["second", "first"]);
+	});
+
+	it("still lists hidden remote projects while the local project list fails", async () => {
+		const user = userEvent.setup();
+		useSidebarOrderStore.setState({ hiddenProjectKeys: ["remote:m4:web", "alpha"] });
+		renderSidebar({
+			workspaceError: "daemon unreachable",
+			workspaces: [{ ...workspace, id: "alpha", name: "Alpha", sessions: [] }],
+			remoteHosts: [{ hostId: "m4", label: "M4 Mini", url: "http://m4:3001", status: "connected" }],
+			remoteWorkspaces: [{ ...workspace, id: "web", name: "web", hostId: "m4", sessions: [] }],
+		});
+
+		await user.click(screen.getByRole("button", { name: "Hidden projects: 1" }));
+		const group = screen.getByRole("list", { name: "Hidden projects" });
+		expect(within(group).queryByText("Alpha")).not.toBeInTheDocument();
+		await user.click(within(group).getByRole("button", { name: "Show web · M4 Mini" }));
+		expect(document.querySelector('li[data-project-id="web"][data-host-id="m4"]')).not.toBeNull();
+	});
+
+	it("reveals and focuses a shown project that lands past Show more", async () => {
+		const user = userEvent.setup();
+		const projects = Array.from({ length: 12 }, (_, index) => ({ ...workspace, id: `p${index}`, name: `P${index}`, sessions: [] }));
+		useSidebarOrderStore.setState({ hiddenProjectKeys: ["p11"] });
+		renderSidebar({ workspaces: projects });
+		expect(document.querySelector('li[data-project-id="p11"]')).toBeNull();
+		expect(screen.getByRole("button", { name: /Show 1 more/ })).toBeInTheDocument();
+
+		await user.click(screen.getByRole("button", { name: "Hidden projects: 1" }));
+		await user.click(screen.getByRole("button", { name: "Show P11" }));
+
+		await waitFor(() => expect(document.activeElement?.closest("li[data-project-id]")).toHaveAttribute("data-project-id", "p11"));
+	});
+
+	it("lists a project whose id is an Object property name", () => {
+		renderSidebar({
+			workspaces: [{ ...workspace, id: "constructor", name: "constructor", sessions: [{ ...session, id: "c-1", workspaceId: "constructor", title: "Ship it" }] }],
+		});
+		expect(document.querySelector('li[data-project-id="constructor"]')).not.toBeNull();
+		expect(screen.getByRole("button", { name: /Open Ship it/ })).toBeInTheDocument();
 	});
 
 	it("offers Hide project on a local row right after Pin to top", async () => {
