@@ -9,7 +9,7 @@
  * it is stored; the message processor checks the stored messages again
  * against the same catalog.
  */
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import { createComponentImplementation, type ReactCatalogComponent } from "@a2ui/react";
 import { Catalog, type ComponentApi, type FunctionApi, type FunctionImplementation } from "@a2ui/web_core/v1_0";
 import {
@@ -35,6 +35,10 @@ type View = (p: { props: Props; buildChild: (id: string, basePath?: string) => R
 
 const text = (value: unknown) => (value == null ? "" : String(value));
 const optionalText = (value: unknown) => (value == null ? undefined : String(value));
+// The SDK's component hosts use display: contents, so each view's own root is
+// the flex item a Row or Column sizes: it applies the component's weight.
+const flex = (weight: unknown): CSSProperties | undefined =>
+	typeof weight === "number" && weight > 0 ? { flex: `${weight} 1 0%` } : undefined;
 const GAP = { tight: "gap-1", normal: "gap-2", group: "gap-4" } as const;
 const gap = (value: unknown) => GAP[(value as keyof typeof GAP) ?? "normal"] ?? GAP.normal;
 const ALIGN: Record<string, string> = { start: "items-start", center: "items-center", end: "items-end", baseline: "items-baseline" };
@@ -62,10 +66,10 @@ const STATUS: Record<string, { glyph: ReactNode; tone: string }> = {
 	idle: { glyph: <span className="size-2 rounded-full border border-muted-foreground/60" />, tone: "text-muted-foreground" },
 };
 
-export function A2uiStatus({ state, label }: { state: string; label: string }) {
+export function A2uiStatus({ state, label, style }: { state: string; label: string; style?: CSSProperties }) {
 	const status = STATUS[state] ?? STATUS.idle;
 	return (
-		<span className="inline-flex min-w-0 items-center gap-1.5 text-sm text-foreground" data-a2ui-status={state}>
+		<span className="inline-flex min-w-0 items-center gap-1.5 text-sm text-foreground" data-a2ui-status={state} style={style}>
 			<span aria-hidden="true" className={cn("inline-flex size-4 shrink-0 items-center justify-center", status.tone)}>
 				{status.glyph}
 			</span>
@@ -85,19 +89,24 @@ const ENTITY_ICON: Record<string, ReactNode> = {
 // Code-like references read in mono (DESIGN.md §7).
 const MONO_KINDS = new Set(["session", "file", "branch"]);
 
-/** A typed reference the agent named. The pilot draws it; it does not act. */
-export function A2uiEntity({ kind, refId, label }: { kind: string; refId: string; label?: string }) {
+/**
+ * A typed reference the agent named. The pilot draws it; it does not act. A
+ * label truncates, with the reference on hover; a bare reference wraps, so a
+ * long path or branch is always readable in full.
+ */
+export function A2uiEntity({ kind, refId, label, style }: { kind: string; refId: string; label?: string; style?: CSSProperties }) {
 	const shown = label || refId;
 	return (
 		<span
-			className="inline-flex min-w-0 max-w-full items-center gap-1.5 text-sm text-foreground"
+			className={cn("inline-flex min-w-0 max-w-full gap-1.5 text-sm text-foreground", label ? "items-center" : "items-start")}
 			data-a2ui-entity={kind}
+			style={style}
 			title={label && label !== refId ? refId : undefined}
 		>
 			<span aria-hidden="true" className="inline-flex shrink-0 text-muted-foreground">
 				{ENTITY_ICON[kind] ?? ENTITY_ICON.file}
 			</span>
-			<span className={cn("min-w-0 truncate", MONO_KINDS.has(kind) && !label && "font-mono text-[12px]")}>{shown}</span>
+			<span className={cn("min-w-0", label ? "truncate" : "break-all", MONO_KINDS.has(kind) && !label && "font-mono text-[12px]")}>{shown}</span>
 		</span>
 	);
 }
@@ -123,14 +132,17 @@ function TableCellContent({ kind, value }: { kind: string; value: Cell }) {
 
 const views: Record<string, View> = {
 	Text: ({ props }) => (
-		<span className={cn("min-w-0 whitespace-pre-line break-words", TEXT_VARIANT[text(props.variant) || "body"] ?? TEXT_VARIANT.body)}>
+		<span
+			className={cn("min-w-0 whitespace-pre-line break-words", TEXT_VARIANT[text(props.variant) || "body"] ?? TEXT_VARIANT.body)}
+			style={flex(props.weight)}
+		>
 			{text(props.text)}
 		</span>
 	),
 	Column: ({ props, buildChild }) =>
 		props.divided ? (
 			// A shared list: one filled surface with hairlines between rows (DESIGN.md shared-list rule).
-			<div className="flex min-w-0 flex-col divide-y divide-border rounded-md bg-secondary/40">
+			<div className="flex min-w-0 flex-col divide-y divide-border rounded-md bg-secondary/40" style={flex(props.weight)}>
 				{children(props, buildChild).map((child, i) => (
 					<div key={i} className="flex min-w-0 items-center px-3 py-2.5">
 						{child}
@@ -138,7 +150,9 @@ const views: Record<string, View> = {
 				))}
 			</div>
 		) : (
-			<div className={cn("flex min-w-0 flex-col", gap(props.gap))}>{children(props, buildChild)}</div>
+			<div className={cn("flex min-w-0 flex-col", gap(props.gap))} style={flex(props.weight)}>
+				{children(props, buildChild)}
+			</div>
 		),
 	Row: ({ props, buildChild }) => (
 		<div
@@ -149,6 +163,7 @@ const views: Record<string, View> = {
 				JUSTIFY[text(props.justify) || "start"],
 				props.wrap ? "flex-wrap" : undefined,
 			)}
+			style={flex(props.weight)}
 		>
 			{children(props, buildChild)}
 		</div>
@@ -161,7 +176,7 @@ const views: Record<string, View> = {
 		// still too wide scrolls inside the table's own container.
 		return (
 			// Row hairlines take the border token (the table primitive leaves them currentColor).
-			<div className="min-w-0 [&_tbody_tr]:border-border [&_thead_tr]:border-border-strong" data-a2ui-table="">
+			<div className="min-w-0 [&_tbody_tr]:border-border [&_thead_tr]:border-border-strong" data-a2ui-table="" style={flex(props.weight)}>
 				{props.caption ? <div className="mb-1 text-sm font-medium text-foreground">{text(props.caption)}</div> : null}
 				<Table className="w-auto min-w-full">
 					<TableHeader>
@@ -199,8 +214,10 @@ const views: Record<string, View> = {
 			</div>
 		);
 	},
-	Status: ({ props }) => <A2uiStatus state={text(props.state)} label={text(props.label)} />,
-	EntityLink: ({ props }) => <A2uiEntity kind={text(props.kind)} refId={text(props.ref)} label={optionalText(props.label)} />,
+	Status: ({ props }) => <A2uiStatus state={text(props.state)} label={text(props.label)} style={flex(props.weight)} />,
+	EntityLink: ({ props }) => (
+		<A2uiEntity kind={text(props.kind)} refId={text(props.ref)} label={optionalText(props.label)} style={flex(props.weight)} />
+	),
 };
 
 /** The catalog id the daemon stores surfaces under. */

@@ -20,8 +20,21 @@ function chatCatalog() {
 	return catalog;
 }
 
+/**
+ * A v1.0 surface resolves its components through its createSurface catalog,
+ * with no fallback, so a create message stored without one gets the catalog
+ * the daemon checked it against.
+ */
+function withCatalog(messages: readonly unknown[], catalogId: string): unknown[] {
+	return messages.map((message) => {
+		const create = (message as { createSurface?: Record<string, unknown> } | null)?.createSurface;
+		if (!create || typeof create !== "object" || create.catalogId) return message;
+		return { ...(message as object), createSurface: { ...create, catalogId } };
+	});
+}
+
 /** Processes a stored surface. Exported for tests. */
-export function processA2uiSurface(messages: readonly unknown[]) {
+export function processA2uiSurface(messages: readonly unknown[], catalogId: string) {
 	// No action handler: the catalog has no component that could send one.
 	const processor = new MessageProcessor<ReactCatalogComponent>([chatCatalog()], undefined, {
 		version: "1.0",
@@ -29,7 +42,7 @@ export function processA2uiSurface(messages: readonly unknown[]) {
 	});
 	let errors: unknown[];
 	try {
-		errors = processor.processMessagesWithErrors([...messages]);
+		errors = processor.processMessagesWithErrors(withCatalog(messages, catalogId));
 	} catch (error) {
 		errors = [error];
 	}
@@ -38,7 +51,7 @@ export function processA2uiSurface(messages: readonly unknown[]) {
 
 export default function A2uiSurfaceRow({ surface, activityId }: { surface: A2uiRef; activityId: string }) {
 	const { t } = useTranslation();
-	const { surfaces, errors } = useMemo(() => processA2uiSurface(surface.messages), [surface.messages]);
+	const { surfaces, errors } = useMemo(() => processA2uiSurface(surface.messages, surface.catalogId), [surface.messages, surface.catalogId]);
 
 	if (errors.length > 0 || surfaces.length === 0) {
 		return (

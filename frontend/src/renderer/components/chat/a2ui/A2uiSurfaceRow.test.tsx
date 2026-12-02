@@ -92,11 +92,53 @@ describe("A2UI chat surface", () => {
 			{ id: "note", component: "Text", text: "Ready" },
 			{ id: "go", component: "Button", label: "Merge", action: { event: { name: "merge" } } },
 		]);
-		expect(processA2uiSurface(merge.messages).errors.length).toBeGreaterThan(0);
+		expect(processA2uiSurface(merge.messages, A2UI_CHAT_CATALOG_ID).errors.length).toBeGreaterThan(0);
 		render(<A2uiSurfaceRow activityId="act-1" surface={merge} />);
 		expect(await screen.findByText("Couldn't show the surface “Open pull requests”.")).toBeInTheDocument();
 		expect(screen.queryByRole("button")).toBeNull();
 		expect(screen.queryByText("Ready")).toBeNull();
+	});
+
+	it("draws a surface stored without a catalog on createSurface", async () => {
+		const bare: A2uiRef = {
+			...prTable,
+			messages: [{ version: "1.0", createSurface: { surfaceId } }, ...prTable.messages.slice(1)],
+		};
+		render(<A2uiSurfaceRow activityId="act-1" surface={bare} />);
+		expect(await screen.findByText("#331 Fix cache lock")).toBeInTheDocument();
+	});
+
+	it("applies weights to the flex items a Row sizes", async () => {
+		const { container } = render(
+			<A2uiSurfaceRow
+				activityId="act-1"
+				surface={surface([
+					{ id: "root", component: "Row", children: ["a", "b"] },
+					{ id: "a", component: "Text", text: "Narrow", weight: 1 },
+					{ id: "b", component: "Status", state: "idle", label: "Wide", weight: 2 },
+				])}
+			/>,
+		);
+		expect((await screen.findByText("Narrow")).style.flex).toBe("1 1 0%");
+		expect((container.querySelector('[data-a2ui-status="idle"]') as HTMLElement).style.flex).toBe("2 1 0%");
+	});
+
+	it("wraps a bare reference and truncates a labelled one with the reference on hover", async () => {
+		const { container } = render(
+			<A2uiSurfaceRow
+				activityId="act-1"
+				surface={surface([
+					{ id: "root", component: "Column", children: ["a", "b"] },
+					{ id: "a", component: "EntityLink", kind: "file", ref: "backend/internal/a2ui/testdata/replies/a-very-long-file-name.json" },
+					{ id: "b", component: "EntityLink", kind: "branch", ref: "feat/cache-lock", label: "Cache lock branch" },
+				])}
+			/>,
+		);
+		const bare = await screen.findByText("backend/internal/a2ui/testdata/replies/a-very-long-file-name.json");
+		expect(bare.className).toContain("break-all");
+		expect(bare.className).not.toContain("truncate");
+		expect(screen.getByText("Cache lock branch").className).toContain("truncate");
+		expect(container.querySelector('[data-a2ui-entity="branch"]')?.getAttribute("title")).toBe("feat/cache-lock");
 	});
 
 	it("uses the catalog id the daemon stores", () => {
