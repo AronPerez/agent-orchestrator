@@ -120,6 +120,11 @@ func buildConfig(plugin Plugin, resolve resolver, log *slog.Logger) acpdriver.Co
 			if env[disableWorkspaceTrustEnvVar] == "" {
 				env[disableWorkspaceTrustEnvVar] = "1"
 			}
+			// The sandbox queue is for agy Terminal, whose approval mode is
+			// fixed for the launch. Chat changes approval per turn without a
+			// restart, so a queued command could outlive the approval it was
+			// queued under; without the token nothing is queued or delivered.
+			env[agy.SandboxQueueTokenEnv] = ""
 			root, err := agy.GeminiHome(env)
 			if err != nil {
 				return acpdriver.Launch{}, err

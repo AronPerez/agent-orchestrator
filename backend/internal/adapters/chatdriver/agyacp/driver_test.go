@@ -778,3 +778,23 @@ func TestCLISignedInFollowsAgyModelsExitStatus(t *testing.T) {
 		t.Error("no CLI is no sign-in")
 	}
 }
+
+// agy Chat changes approval per turn without restarting agy, so a command
+// queued under one turn's approval could run under another's. The queue is
+// for agy Terminal only: Chat's launch never carries the queue token.
+func TestChatLaunchCarriesNoSandboxQueueToken(t *testing.T) {
+	install := t.TempDir()
+	server := writeExecutable(t, filepath.Join(install, "agy_acp_server.par"))
+	writeExecutable(t, filepath.Join(install, "localharness_external"))
+	cfg := buildConfig(nil, testResolver(t, map[string]string{serverPathEnvVar: server}), nil)
+	launch, err := cfg.Launch(context.Background(), acpdriver.LaunchConfig{Env: map[string]string{
+		agy.SandboxQueueTokenEnv: "0123456789abcdef0123456789abcdef",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, set := launch.Env[agy.SandboxQueueTokenEnv]
+	if !set || token != "" {
+		t.Fatalf("Chat launch env %s = %q (set %v); it must be blanked", agy.SandboxQueueTokenEnv, token, set)
+	}
+}
