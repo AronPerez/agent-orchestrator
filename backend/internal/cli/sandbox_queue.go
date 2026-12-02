@@ -410,6 +410,11 @@ func sandboxQueueLock(sessionID, kind string) (*os.File, bool) {
 // opened from this process's working directory, never from a path the worker
 // wrote. Deliveries for a session run one at a time under its lock, in order.
 func (c *commandContext) drainSandboxQueueOnce(ctx context.Context, sessionID string) (left bool) {
+	// No queue identity (agy Chat, or a launch without a token): leave the
+	// queue alone rather than refusing another launch's entries.
+	if _, _, ok := sandboxQueueIdentity(); !ok {
+		return false
+	}
 	agentsPath, err := os.Getwd()
 	if err != nil || filepath.Base(agentsPath) != ".agents" {
 		return false

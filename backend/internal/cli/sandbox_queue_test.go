@@ -927,3 +927,27 @@ func TestAHookFencesItsLaterDrainToItsAgyProcess(t *testing.T) {
 		t.Fatalf("started an unfenced later drain: %v", got)
 	}
 }
+
+// agy Chat launches without a queue token (its approval changes per turn), so
+// its hooks must leave the queue alone, neither delivering nor refusing.
+func TestAHookWithoutAQueueTokenLeavesTheQueueAlone(t *testing.T) {
+	agySession(t, "")
+	daemon := startQueueDaemon(t, 0)
+	workspace, queue := agyWorkspace(t)
+	writeQueueItem(t, queue, "1-a.json", []string{"send", "--session", "o", "--message", "x"})
+	t.Setenv(agy.SandboxQueueTokenEnv, "")
+	takeLaterDrains()
+	runAgyHook(t, workspace, &http.Client{Transport: sandboxTransport{}})
+	if got := daemon.paths(); len(got) != 0 {
+		t.Fatalf("delivered %v", got)
+	}
+	if items := queuedItems(t, queue); len(items) != 1 {
+		t.Fatalf("the entry must stay for its own launch, queue = %+v", items)
+	}
+	if _, err := os.Stat(filepath.Join(queue, "results")); !os.IsNotExist(err) {
+		t.Fatalf("no result may be written: %v", err)
+	}
+	if got := takeLaterDrains(); len(got) != 0 {
+		t.Fatalf("started a later drain without a queue identity: %v", got)
+	}
+}
