@@ -15,10 +15,6 @@ const (
 	agyStandingRuleName  = "ao-agent-orchestrator.md"
 	agyStandingRuleMark  = "agent-orchestrator: managed agy standing instructions"
 	agyStandingRuleFront = "---\ntrigger: always_on\n---\n\n"
-	// sandboxNoteStart and sandboxNoteEnd bracket the agy-specific note AO
-	// puts ahead of the standing instructions (see sandboxRuleNote).
-	sandboxNoteStart = "<!-- agent-orchestrator: agy sandbox note -->\n\n"
-	sandboxNoteEnd   = "\n\n<!-- /agent-orchestrator: agy sandbox note -->\n\n"
 )
 
 // installStandingRule writes AO's standing instructions as an always-on AGY
@@ -31,11 +27,7 @@ const (
 // An empty prompt writes nothing. A non-AO file at the generated path is
 // refused rather than overwritten, so a launch cannot silently run with the
 // wrong rule.
-//
-// note, when set, goes first in its own marked block: placed after tens of
-// kilobytes of instructions it was not followed. StandingRuleHolds skips the
-// block, so it still recognises the instructions.
-func installStandingRule(workspacePath, inline, file, note string) error {
+func installStandingRule(workspacePath, inline, file string) error {
 	prompt, err := standingRuleText(inline, file)
 	if err != nil {
 		return err
@@ -56,7 +48,7 @@ func installStandingRule(workspacePath, inline, file, note string) error {
 	if err := os.MkdirAll(filepath.Dir(rulePath), 0o750); err != nil {
 		return fmt.Errorf("create %s: %w", filepath.Dir(rulePath), err)
 	}
-	content := standingRuleContent(prompt, note)
+	content := agyStandingRuleFront + "<!-- " + agyStandingRuleMark + " -->\n\n" + prompt + "\n"
 	if err := hookutil.AtomicWriteFile(rulePath, []byte(content), 0o600); err != nil {
 		return fmt.Errorf("write %s: %w", rulePath, err)
 	}
@@ -81,19 +73,6 @@ func removeStandingRule(workspacePath string) error {
 		return fmt.Errorf("remove %s: %w", rulePath, err)
 	}
 	return nil
-}
-
-// standingRuleContent is the managed rule file's exact text.
-func standingRuleContent(instructions, note string) string {
-	content := standingRulePreamble()
-	if note = strings.TrimSpace(note); note != "" {
-		content += sandboxNoteStart + note + sandboxNoteEnd
-	}
-	return content + instructions + "\n"
-}
-
-func standingRulePreamble() string {
-	return agyStandingRuleFront + "<!-- " + agyStandingRuleMark + " -->\n\n"
 }
 
 func agyStandingRulePath(workspacePath string) string {

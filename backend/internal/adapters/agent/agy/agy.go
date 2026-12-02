@@ -106,10 +106,7 @@ func (p *Plugin) GetConfigSpec(ctx context.Context) (ports.ConfigSpec, error) {
 // GetLaunchCommand builds the argv to start an interactive Agy session.
 // Shape:
 //
-//	agy --add-dir <WorkspacePath> [--add-dir <skill folder>] [--mode <mode> | --dangerously-skip-permissions] [--settings <ao allow rules>] [--model <Model>] [--prompt-interactive <Prompt>]
-//
-// --settings is omitted under --dangerously-skip-permissions; see
-// sandboxSettingsArgs.
+//	agy --add-dir <WorkspacePath> [--add-dir <skill folder>] [--mode <mode> | --dangerously-skip-permissions] [--model <Model>] [--prompt-interactive <Prompt>]
 func (p *Plugin) GetLaunchCommand(ctx context.Context, cfg ports.LaunchConfig) (cmd []string, err error) {
 	binary, err := p.agyBinary(ctx)
 	if err != nil {
@@ -135,7 +132,6 @@ func (p *Plugin) GetLaunchCommand(ctx context.Context, cfg ports.LaunchConfig) (
 	default:
 		// default emits no approval flag and lets Agy use its own config.
 	}
-	cmd = append(cmd, sandboxSettingsArgs(ensureSandboxLauncher(cfg.DataDir), cfg.Permissions, userGeminiHome(cfg.Env))...)
 
 	appendModelFlag(&cmd, cfg.Config)
 
@@ -147,7 +143,7 @@ func (p *Plugin) GetLaunchCommand(ctx context.Context, cfg ports.LaunchConfig) (
 }
 
 // GetRestoreCommand rebuilds the argv that continues an existing Agy session:
-// `agy --add-dir <WorkspacePath> [--add-dir <skill folder>] [--mode <mode> | --dangerously-skip-permissions] [--settings <ao allow rules>] [--model <Model>] --conversation <agentSessionId>`.
+// `agy --add-dir <WorkspacePath> [--add-dir <skill folder>] [--mode <mode> | --dangerously-skip-permissions] [--model <Model>] --conversation <agentSessionId>`.
 func (p *Plugin) GetRestoreCommand(ctx context.Context, cfg ports.RestoreConfig) (cmd []string, ok bool, err error) {
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
@@ -208,11 +204,6 @@ func (p *Plugin) GetRestoreCommand(ctx context.Context, cfg ports.RestoreConfig)
 	default:
 		// default emits no approval flag and lets Agy use its own config.
 	}
-	settingsHome := userGeminiHome(cfg.Env)
-	if cfg.Session.Metadata[ports.MetadataKeyImportSourceNativeID] != "" {
-		settingsHome = cfg.Session.Metadata[ports.MetadataKeyImportConfigDir]
-	}
-	cmd = append(cmd, sandboxSettingsArgs(ensureSandboxLauncher(cfg.DataDir), cfg.Permissions, settingsHome)...)
 
 	appendModelFlag(&cmd, cfg.Config)
 
@@ -373,16 +364,6 @@ func appendModelFlag(cmd *[]string, cfg ports.AgentConfig) {
 	if model := strings.TrimSpace(cfg.Model); model != "" {
 		*cmd = append(*cmd, "--model", model)
 	}
-}
-
-// userGeminiHome is the agy home whose settings.json the session settings
-// extend, or "" when it cannot be resolved.
-func userGeminiHome(env map[string]string) string {
-	home, err := GeminiHome(env)
-	if err != nil {
-		return ""
-	}
-	return home
 }
 
 // InvalidateBinaryResolution forgets the cached executable path, so the next
