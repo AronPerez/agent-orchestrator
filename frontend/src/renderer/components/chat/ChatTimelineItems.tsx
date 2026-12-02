@@ -136,6 +136,7 @@ import { caretNotation, stripAnsi } from "../../lib/ansi";
 import { getApiBaseUrl } from "../../lib/api-client";
 import { readArtifactRef, readRenderRef } from "../../lib/render-frame";
 import { readA2uiRef } from "../../lib/a2ui";
+import { useSettings } from "../../hooks/useSettings";
 import { aoToolView, mcpToolArguments, mcpToolName, type AOToolView } from "../../lib/mcp-tool";
 import { isWebLink, openLinkInSystemBrowser } from "../../lib/external-link-policy";
 import { useComposerTokenRenderer } from "./sentComposerTokens";
@@ -178,6 +179,7 @@ import {
 	fileChangeFiles,
 	reviewedPaths,
 	type ActivityKind,
+	type A2uiRef,
 	type ConversationActivity,
 	type ConversationBranchPoint,
 	type ConversationMessage,
@@ -2012,6 +2014,29 @@ function DeliveryNote({ state }: { state: DeliveryState }) {
 const A2uiSurfaceRow = lazy(() => import("./a2ui/A2uiSurfaceRow"));
 
 /**
+ * An A2UI surface draws only while the A2UI chat surfaces beta is on. Off (or
+ * before settings load), it is the one-line row with its title and the A2UI
+ * code is never loaded, so switching the beta off turns it fully off.
+ */
+function A2uiActivity({
+	activity,
+	repeats,
+	surface,
+}: {
+	activity: ConversationActivity;
+	repeats?: readonly ConversationActivity[];
+	surface: A2uiRef;
+}) {
+	const { settings } = useSettings();
+	if (!settings?.a2uiChat) return <GenericActivityRow activity={activity} repeats={repeats} />;
+	return (
+		<Suspense fallback={null}>
+			<A2uiSurfaceRow activityId={activity.id} surface={surface} />
+		</Suspense>
+	);
+}
+
+/**
  * One activity, routed to the renderer for its kind.
  *
  * The dispatch lives here rather than in the timeline because a run collapses
@@ -2060,11 +2085,7 @@ export function ActivityRow({
 			{renderRef ? <RenderFrame render={renderRef} /> : <RenderFrame artifact={artifactRef!} foldKey={activity.id} />}
 		</div>
 	);
-	else if (a2uiRef) content = (
-		<Suspense fallback={null}>
-			<A2uiSurfaceRow activityId={activity.id} surface={a2uiRef} />
-		</Suspense>
-	);
+	else if (a2uiRef) content = <A2uiActivity activity={activity} repeats={repeats} surface={a2uiRef} />;
 	else content = <GenericActivityRow activity={activity} repeats={repeats} />;
 
 	if (!toolActivity) return content;

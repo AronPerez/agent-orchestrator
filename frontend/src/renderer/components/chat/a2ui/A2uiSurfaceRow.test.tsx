@@ -123,7 +123,7 @@ describe("A2UI chat surface", () => {
 		expect((container.querySelector('[data-a2ui-status="idle"]') as HTMLElement).style.flex).toBe("2 1 0%");
 	});
 
-	it("wraps a bare reference and truncates a labelled one with the reference on hover", async () => {
+	it("wraps bare and labelled references, naming the reference on hover", async () => {
 		const { container } = render(
 			<A2uiSurfaceRow
 				activityId="act-1"
@@ -136,9 +136,33 @@ describe("A2UI chat surface", () => {
 		);
 		const bare = await screen.findByText("backend/internal/a2ui/testdata/replies/a-very-long-file-name.json");
 		expect(bare.className).toContain("break-all");
-		expect(bare.className).not.toContain("truncate");
-		expect(screen.getByText("Cache lock branch").className).toContain("truncate");
+		expect(bare.className).toContain("whitespace-normal");
+		const labelled = screen.getByText("Cache lock branch");
+		expect(labelled.className).toContain("whitespace-normal");
+		expect(labelled.className).not.toContain("truncate");
 		expect(container.querySelector('[data-a2ui-entity="branch"]')?.getAttribute("title")).toBe("feat/cache-lock");
+	});
+
+	it("wraps references inside table cells, which keep other values on one line", async () => {
+		const long = "frontend/src/renderer/components/chat/a2ui/a-very-long-generated-file-name.test.tsx";
+		render(
+			<A2uiSurfaceRow
+				activityId="act-1"
+				surface={surface([
+					{
+						id: "root",
+						component: "Table",
+						columns: [{ key: "f", label: "File", kind: "entity" }, { key: "pr", label: "Pull request", kind: "entity" }],
+						rows: [{ f: { kind: "file", ref: long }, pr: { kind: "pullRequest", ref: "acme/app#9", label: "A descriptive pull request title that is longer than its column" } }],
+					},
+				])}
+			/>,
+		);
+		const bare = await screen.findByText(long);
+		expect(bare.closest("td")?.className).toContain("whitespace-nowrap");
+		// The reference's own whitespace-normal overrides the cell's nowrap.
+		expect(bare.className).toContain("whitespace-normal");
+		expect(screen.getByText("A descriptive pull request title that is longer than its column").className).toContain("whitespace-normal");
 	});
 
 	it("uses the catalog id the daemon stores", () => {

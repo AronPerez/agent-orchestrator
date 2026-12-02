@@ -1,9 +1,14 @@
 import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { A2UI_CHAT_CATALOG_ID } from "../../../lib/a2ui";
 import type { ConversationActivity } from "../../../types/conversation";
 import { TooltipProvider } from "../../ui/tooltip";
 import { ActivityRow } from "../ChatTimelineItems";
+
+const beta = vi.hoisted(() => ({ settings: { a2uiChat: true } as { a2uiChat: boolean } | undefined }));
+vi.mock("../../../hooks/useSettings", () => ({
+	useSettings: () => ({ settings: beta.settings, isLoading: false, error: null }),
+}));
 
 function a2uiActivity(catalogId = A2UI_CHAT_CATALOG_ID): ConversationActivity {
 	return {
@@ -41,6 +46,10 @@ function a2uiActivity(catalogId = A2UI_CHAT_CATALOG_ID): ConversationActivity {
 }
 
 describe("ActivityRow with an A2UI surface", () => {
+	beforeEach(() => {
+		beta.settings = { a2uiChat: true };
+	});
+
 	it("draws the surface in place of the generic system row", async () => {
 		render(
 			<TooltipProvider>
@@ -51,6 +60,21 @@ describe("ActivityRow with an A2UI surface", () => {
 		expect(screen.getByText("docs-site-3")).toBeInTheDocument();
 		expect(screen.getByText("Pick the cache strategy")).toBeInTheDocument();
 		expect(screen.queryAllByRole("button")).toHaveLength(0);
+	});
+
+	it("shows only the one-line row while the beta is off or settings are loading", () => {
+		for (const settings of [{ a2uiChat: false }, undefined]) {
+			beta.settings = settings;
+			const { unmount } = render(
+				<TooltipProvider>
+					<ActivityRow activity={a2uiActivity()} />
+				</TooltipProvider>,
+			);
+			expect(screen.queryByRole("region", { name: "Sessions waiting on you" })).toBeNull();
+			expect(screen.queryByText("docs-site-3")).toBeNull();
+			expect(screen.getByText("Sessions waiting on you")).toBeInTheDocument();
+			unmount();
+		}
 	});
 
 	it("leaves a surface from another catalog to the generic row", () => {

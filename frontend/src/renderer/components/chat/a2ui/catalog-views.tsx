@@ -90,23 +90,32 @@ const ENTITY_ICON: Record<string, ReactNode> = {
 const MONO_KINDS = new Set(["session", "file", "branch"]);
 
 /**
- * A typed reference the agent named. The pilot draws it; it does not act. A
- * label truncates, with the reference on hover; a bare reference wraps, so a
- * long path or branch is always readable in full.
+ * A typed reference the agent named. The pilot draws it; it does not act. It
+ * always wraps, even inside a table cell that keeps other values on one line,
+ * so a long label, path or branch is readable in full without hovering; a
+ * labelled reference names the reference on hover.
  */
 export function A2uiEntity({ kind, refId, label, style }: { kind: string; refId: string; label?: string; style?: CSSProperties }) {
 	const shown = label || refId;
 	return (
 		<span
-			className={cn("inline-flex min-w-0 max-w-full gap-1.5 text-sm text-foreground", label ? "items-center" : "items-start")}
+			className="inline-flex min-w-0 max-w-full items-start gap-1.5 text-sm text-foreground"
 			data-a2ui-entity={kind}
 			style={style}
 			title={label && label !== refId ? refId : undefined}
 		>
-			<span aria-hidden="true" className="inline-flex shrink-0 text-muted-foreground">
+			<span aria-hidden="true" className="inline-flex h-5 shrink-0 items-center text-muted-foreground">
 				{ENTITY_ICON[kind] ?? ENTITY_ICON.file}
 			</span>
-			<span className={cn("min-w-0", label ? "truncate" : "break-all", MONO_KINDS.has(kind) && !label && "font-mono text-[12px]")}>{shown}</span>
+			<span
+				className={cn(
+					"min-w-0 whitespace-normal",
+					label ? "break-words" : "break-all",
+					MONO_KINDS.has(kind) && !label && "font-mono text-[12px]",
+				)}
+			>
+				{shown}
+			</span>
 		</span>
 	);
 }
