@@ -14,12 +14,11 @@ import { decisionRowFoldKey } from "../lib/decision-folds";
 import { nextWaitingCall } from "../lib/decision-queue";
 import { closeDecisionTab, DECISION_TABS_MAX, keepDecisionTab, readDecisionTabs, writeDecisionTabs } from "../lib/decision-tabs";
 import { decisionScopeTree, readDecisionListHidden, resolveDecisionScope, scopeDecisionBoard, writeDecisionListHidden, type DecisionScope } from "../lib/decision-scope";
-import { ConfirmDialog } from "./ConfirmDialog";
 import { cn } from "../lib/utils";
 import { DecisionArchiveModal } from "./DecisionArchiveModal";
 import { DecisionCallPanel } from "./DecisionCallPanel";
 import { DecisionNeedsYouList } from "./DecisionNeedsYouList";
-import { DecisionDraftScope } from "./DecisionDraftScope";
+import { DecisionDraftScope, DiscardDraftDialog } from "./DecisionDraftScope";
 import { DecisionPanelSlot, useDecisionPanelHosts } from "./DecisionPanelHosts";
 import { DecisionTabStrip } from "./DecisionTabStrip";
 import { DecisionScopeList } from "./DecisionScopeList";
@@ -219,7 +218,7 @@ export function DecisionsView({ view, callId, query, project, stream, tab }: Dec
 		const next = nextWaitingCall(waitingOnBoard, answeredId);
 		if (next) selectCall(next.id);
 	}, [activeTab, board.data, callId, keptIds, navigate, scopeSearch, selectCall, view, waitingOnBoard, words]);
-	const closeCall = useCallback(() => {
+	const closeCallNow = useCallback(() => {
 		const closing = callId;
 		// A call opened from the Needs you list closes back to the list.
 		void navigate({ to: "/decisions", search: { ...viewSearch, ...(words ? { q: words } : {}), ...scopeSearch } });
@@ -231,12 +230,19 @@ export function DecisionsView({ view, callId, query, project, stream, tab }: Dec
 			});
 		}
 	}, [callId, navigate, scopeSearch, viewSearch, words]);
+	// Closing a call that holds text which was not sent asks first, as closing its tab would. A
+	// kept call keeps its text in its tab, so it closes from beside the board without asking.
+	const [closingCall, setClosingCall] = useState<string | undefined>(undefined);
+	const closeCall = useCallback(() => {
+		if (callId && !keptIds.has(callId) && draftsNow.current.has(callId)) setClosingCall(callId);
+		else closeCallNow();
+	}, [callId, closeCallNow, keptIds]);
 	// The board's narrowing rides along, so the Board tab comes back to it. A call with text
 	// that was not sent comes along too, filling the page, rather than being dropped with it.
 	const showNeedsYou = useCallback(() => {
-		const keepCall = callId !== undefined && draftsNow.current.has(callId);
+		const keepCall = callId !== undefined && !keptIds.has(callId) && draftsNow.current.has(callId);
 		void navigate({ to: "/decisions", search: { view: "needs", ...(keepCall ? { call: callId } : {}), ...scopeSearch } });
-	}, [callId, navigate, scopeSearch]);
+	}, [callId, keptIds, navigate, scopeSearch]);
 	const openFromNeedsYou = useCallback((id: string) => void navigate({ to: "/decisions", search: { view: "needs", call: id, ...scopeSearch } }), [navigate, scopeSearch]);
 	const showBoard = useCallback(() => void navigate({ to: "/decisions", search: { ...scopeSearch } }), [navigate, scopeSearch]);
 
@@ -488,13 +494,8 @@ export function DecisionsView({ view, callId, query, project, stream, tab }: Dec
 					}}
 				/>
 			) : null}
-			<ConfirmDialog
+			<DiscardDraftDialog
 				open={closing !== undefined}
-				title={t("decisions.tabs.discardTitle")}
-				description={t("decisions.tabs.discardBody")}
-				confirmLabel={t("decisions.tabs.discardConfirm")}
-				destructive
-				initialFocus="cancel"
 				onConfirm={() => {
 					if (!closing) return;
 					if (prompted.current) prompted.current.discarded = true;
@@ -516,6 +517,11 @@ export function DecisionsView({ view, callId, query, project, stream, tab }: Dec
 					if (stripTab) stripTab.focus();
 					else focusDecision(asked.id);
 				}}
+			/>
+			<DiscardDraftDialog
+				open={closingCall !== undefined}
+				onConfirm={closeCallNow}
+				onOpenChange={(open) => { if (!open) setClosingCall(undefined); }}
 			/>
 		</div>
 	);
