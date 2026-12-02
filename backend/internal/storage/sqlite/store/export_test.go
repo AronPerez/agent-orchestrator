@@ -23,3 +23,12 @@ func (s *Store) InsertRawTrackerIntakeHandledForTest(ctx context.Context, projec
 
 // TerminalActivityStatus is what settling a turn writes over its running rows.
 var TerminalActivityStatus = terminalActivityStatus
+
+// DropRecommendWhyForTest rewrites a call's read model as a daemon from before
+// the reason for a recommendation stored it: without the field.
+func (s *Store) DropRecommendWhyForTest(ctx context.Context, callID string) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_, err := s.writeDB.ExecContext(ctx, `UPDATE decision_calls SET body = json_remove(body, '$.raised.recommendWhy') WHERE call_id = ?`, callID)
+	return err
+}

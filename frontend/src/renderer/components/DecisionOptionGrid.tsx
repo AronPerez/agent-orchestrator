@@ -30,6 +30,7 @@ export function DecisionOptionGrid({
 	disabled,
 	pending,
 	standsOut = "recommended",
+	recommendWhy,
 }: {
 	options: readonly DecisionOption[];
 	/** One-based position of the standing or final pick. It stays marked while the options can be chosen again. */
@@ -43,6 +44,8 @@ export function DecisionOptionGrid({
 	pending?: number;
 	/** Which option stands out before there is a pick: the recommended one, or none when the standing answer is not an option. */
 	standsOut?: "recommended" | "none";
+	/** Why the recommended option is recommended, given where no other line on the page says it. */
+	recommendWhy?: string;
 }) {
 	const { t } = useTranslation();
 	const id = useId();
@@ -66,7 +69,11 @@ export function DecisionOptionGrid({
 						className={cn("flex min-w-0 flex-col gap-1 bg-card px-3 py-2.5", (chosen === undefined ? option.recommended && standsOut === "recommended" : isChosen) && "bg-interactive-hover")}
 					>
 						<span className={cn("break-words text-sm font-medium leading-snug text-foreground", dimmed && "text-muted-foreground")}>{option.label}</span>
-						{option.recommended ? <span className="text-caption text-muted-foreground">{t("decisionInbox.recommended")}</span> : null}
+						{option.recommended ? (
+							<span className="break-words text-caption text-muted-foreground">
+								{recommendWhy ? t("decisions.recommendedWithReason", { reason: recommendWhy }) : t("decisionInbox.recommended")}
+							</span>
+						) : null}
 						{option.consequence ? <span id={`${id}-consequence-${position}`} className="flex-1 break-words text-caption leading-relaxed text-muted-foreground">{option.consequence}</span> : null}
 						{isChosen ? (
 							<span className="mt-1 flex items-center gap-1 text-caption font-medium text-foreground">

@@ -65,6 +65,12 @@ func TestRaiseRefusesSecretInOptionConsequence(t *testing.T) {
 	assertSecretRule(t, ValidateDecisionRaise(p))
 }
 
+func TestRaiseRefusesSecretInTheRecommendationReason(t *testing.T) {
+	p := validDecisionRaise()
+	p.RecommendWhy = "It reuses " + secret()
+	assertSecretRule(t, ValidateDecisionRaise(p))
+}
+
 func TestRaiseRefusesSecretInLink(t *testing.T) {
 	p := validDecisionRaise()
 	p.Links = []DecisionLink{{Label: "run", URL: "https://example.com/?t=" + secret()}}

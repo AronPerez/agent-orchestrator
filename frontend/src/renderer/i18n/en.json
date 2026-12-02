@@ -1617,6 +1617,7 @@
 	"decisions.closedBySessionEnd": "Session ended. No outcome was recorded.",
 	"decisions.somethingElse": "Something else",
 	"decisions.changedAfterClose": "Changed after it closed",
+	"decisions.recommendedWithReason": "Recommended: {{reason}}",
 	"decisions.panelLabel": "Decision",
 	"decisions.close": "Close decision",
 	"decisions.unavailableTitle": "This decision is no longer available",

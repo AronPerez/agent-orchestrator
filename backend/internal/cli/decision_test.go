@@ -488,6 +488,58 @@ func TestDecisionRaiseSendsUrgencyKindAndPrediction(t *testing.T) {
 	}
 }
 
+func TestDecisionRaiseSendsTheReasonForTheRecommendationAndShowPrintsIt(t *testing.T) {
+	t.Setenv("AO_SESSION_ID", "w-1")
+	var got decisionRaiseAPIRequest
+	callJSON := `{"id":"dec_1","link":"ao://decisions/dec_1","state":"needs_you","stateLabel":"Needs you","title":"Ship it?","context":"c",` +
+		`"options":[{"label":"Yes","consequence":"y","recommended":true},{"label":"No","consequence":"n"}],"recommendWhy":"Rollback stays available.",` +
+		`"links":[],"hostId":"h_a","machineLabel":"m","ownerSessionId":"w-1","ownerSessionName":"w-1","raisedAt":"2026-12-01T15:00:00Z","retired":false}`
+	deps := decisionCLIServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/decisions":
+			got = decisionRaiseAPIRequest{}
+			if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+				t.Errorf("decode body: %v", err)
+			}
+			w.WriteHeader(http.StatusCreated)
+			_, _ = io.WriteString(w, `{"id":"dec_1","link":"ao://decisions/dec_1"}`)
+		case "/api/v1/decisions/dec_1":
+			_, _ = io.WriteString(w, `{"call":`+callJSON+`,"history":[]}`)
+		default:
+			w.WriteHeader(http.StatusAccepted)
+		}
+	}))
+	if _, _, err := executeCLI(t, deps,
+		"decision", "raise", "--title", "Ship it?", "--context", "c",
+		"--option", "Yes :: y", "--option", "No :: n", "--recommend", "1", "--recommend-why", "Rollback stays available.",
+	); err != nil {
+		t.Fatal(err)
+	}
+	if got.RecommendWhy != "Rollback stays available." {
+		t.Fatalf("request=%+v", got)
+	}
+
+	path := filepath.Join(t.TempDir(), "call.json")
+	if err := os.WriteFile(path, []byte(`{"title":"Ship it?","context":"c","options":[{"label":"Yes","consequence":"y","recommended":true},{"label":"No","consequence":"n"}],"recommendWhy":"From the file."}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := executeCLI(t, deps, "decision", "raise", "--file", path); err != nil || got.RecommendWhy != "From the file." {
+		t.Fatalf("file request=%+v err=%v", got, err)
+	}
+	if _, _, err := executeCLI(t, deps, "decision", "raise", "--file", path, "--recommend-why", "x"); err == nil || !strings.Contains(err.Error(), "--file cannot be combined") {
+		t.Fatalf("file with --recommend-why err=%v", err)
+	}
+
+	out, _, err := executeCLI(t, deps, "decision", "show", "dec_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "  1. Yes (recommended) — y\n     Why recommended: Rollback stays available.\n  2. No — n") {
+		t.Fatalf("show output:\n%s", out)
+	}
+}
+
 func TestDecisionShowPrintsAutonomyFields(t *testing.T) {
 	callJSON := `{"id":"dec_1","link":"ao://decisions/dec_1","state":"in_progress","stateLabel":"In progress","title":"Close the duplicate PR?","context":"c","options":[],"links":[],"hostId":"h_a","machineLabel":"m","ownerSessionId":"w-1","ownerSessionName":"w-1","raisedAt":"2026-11-16T15:00:00Z","retired":false,` +
 		`"urgency":"blocking","kind":"pr_hygiene","kindLabel":"Pull request hygiene","autonomyMode":"observe","prediction":{"option":1,"label":"Close it","why":"It is a duplicate.","undo":"Reopen the PR."},"predictionAgreed":false}`

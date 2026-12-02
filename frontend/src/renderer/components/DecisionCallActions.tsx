@@ -249,7 +249,7 @@ function StandingAnswer({ call, busy, extraActions, onChange }: Pick<AnswerFormP
 	const { t } = useTranslation();
 	return (
 		<section aria-label={t("decisions.answerLegend")} className="flex flex-col gap-3">
-			{call.options.length > 0 ? <DecisionOptionGrid options={call.options} chosen={call.choice === "option" ? call.option ?? undefined : undefined} /> : null}
+			{call.options.length > 0 ? <DecisionOptionGrid options={call.options} chosen={call.choice === "option" ? call.option ?? undefined : undefined} recommendWhy={call.recommendWhy} /> : null}
 			{call.choice === "other" ? <ChosenSomethingElse /> : null}
 			{call.note ? <p className="whitespace-pre-wrap break-words border-l-2 border-border pl-3 text-sm text-muted-foreground">{call.note}</p> : null}
 			{/* The receipt: what was sent, to whom and when, and what is still to come. */}
@@ -347,6 +347,8 @@ function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDism
 					blocked={standingOption !== undefined && noteUnchanged ? new Set([standingOption]) : undefined}
 					disabled={blockedAll}
 					pending={busy && sent !== undefined && sent !== OTHER ? Number(sent) : undefined}
+					// While the call waits, the Recommended line above the options gives the reason; when the answer is being changed, nothing else does.
+					recommendWhy={call.state === "needs_you" || call.state === "dismissed" ? undefined : call.recommendWhy}
 				/>
 			) : null}
 			{hint ? <p id={hintId} className="text-caption text-muted-foreground">{hint}</p> : null}

@@ -90,7 +90,7 @@ func (c *DecisionsController) raise(w http.ResponseWriter, r *http.Request) {
 	}
 	input := decisionsvc.RaiseInput{
 		Title: req.Title, Context: req.Context, Options: options, Links: links, Reference: req.Reference,
-		Urgency: req.Urgency, Kind: req.Kind,
+		Urgency: req.Urgency, Kind: req.Kind, RecommendWhy: req.RecommendWhy,
 	}
 	if req.Prediction != nil {
 		input.Prediction = &domain.DecisionPrediction{Option: req.Prediction.Option, Why: req.Prediction.Why, Undo: req.Prediction.Undo}
@@ -434,7 +434,8 @@ func decisionCallResponse(call domain.DecisionCall) DecisionCallResponse {
 	}
 	response := DecisionCallResponse{
 		ID: call.ID, Link: domain.DecisionCallURL(call.ID), State: string(call.State), StateLabel: call.State.Label(),
-		Title: call.Raised.Title, Context: call.Raised.Context, Options: options, Links: links, Reference: call.Raised.Reference,
+		Title: call.Raised.Title, Context: call.Raised.Context, Options: options, RecommendWhy: call.Raised.RecommendWhy,
+		Links: links, Reference: call.Raised.Reference,
 		ProjectID: string(call.Raised.ProjectID), ProjectName: call.Raised.ProjectName,
 		StreamSessionID: string(call.Raised.StreamSessionID), StreamName: call.Raised.StreamName,
 		HostID: call.Origin, MachineLabel: call.Raised.MachineLabel,

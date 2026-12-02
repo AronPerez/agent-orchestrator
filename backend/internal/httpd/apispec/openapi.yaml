@@ -25574,6 +25574,10 @@ components:
         raisedAt:
           format: date-time
           type: string
+        recommendWhy:
+          description: One line on why the recommended option is recommended. Absent
+            on calls raised without one.
+          type: string
         reference:
           type: string
         reserved:
@@ -29654,6 +29658,9 @@ components:
           type: array
         prediction:
           $ref: '#/components/schemas/DecisionPredictionPayload'
+        recommendWhy:
+          maxLength: 200
+          type: string
         reference:
           maxLength: 64
           type: string

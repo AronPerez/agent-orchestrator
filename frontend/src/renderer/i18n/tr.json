@@ -1617,6 +1617,7 @@
 	"decisions.closedBySessionEnd": "Oturum sona erdi. Sonuç kaydedilmedi.",
 	"decisions.somethingElse": "Başka bir şey",
 	"decisions.changedAfterClose": "Kapandıktan sonra değişti",
+	"decisions.recommendedWithReason": "Önerilen: {{reason}}",
 	"decisions.panelLabel": "Karar",
 	"decisions.close": "Kararı kapat",
 	"decisions.unavailableTitle": "Bu karar artık kullanılamıyor",

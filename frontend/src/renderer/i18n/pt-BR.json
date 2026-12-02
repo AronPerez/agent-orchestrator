@@ -1673,6 +1673,7 @@
 	"decisions.closedBySessionEnd": "A sessão terminou. Nenhum resultado foi registrado.",
 	"decisions.somethingElse": "Outra coisa",
 	"decisions.changedAfterClose": "Alterada após o encerramento",
+	"decisions.recommendedWithReason": "Recomendado: {{reason}}",
 	"decisions.panelLabel": "Decisão",
 	"decisions.close": "Fechar decisão",
 	"decisions.unavailableTitle": "Esta decisão não está mais disponível",

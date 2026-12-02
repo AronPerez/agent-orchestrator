@@ -22,6 +22,13 @@ describe("DecisionOptionGrid", () => {
 		expect(list).toHaveAttribute("data-options", "3");
 	});
 
+	it("gives the reason on the recommended option when asked to", () => {
+		render(<DecisionOptionGrid options={options} recommendWhy="Rotation stays per tenant." />);
+		const [first, second] = within(screen.getByRole("list", { name: "Options" })).getAllByRole("listitem");
+		expect(first).toHaveTextContent("Recommended: Rotation stays per tenant.");
+		expect(second).not.toHaveTextContent("Rotation stays per tenant.");
+	});
+
 	it("shows no buttons when the options cannot be chosen", () => {
 		render(<DecisionOptionGrid options={options} />);
 		expect(screen.queryByRole("button")).not.toBeInTheDocument();

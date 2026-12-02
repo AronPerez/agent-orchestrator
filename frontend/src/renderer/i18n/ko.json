@@ -1651,6 +1651,7 @@
 	"decisions.closedBySessionEnd": "세션이 종료되었습니다. 기록된 결과가 없습니다.",
 	"decisions.somethingElse": "기타",
 	"decisions.changedAfterClose": "종료 후 변경됨",
+	"decisions.recommendedWithReason": "권장: {{reason}}",
 	"decisions.panelLabel": "결정",
 	"decisions.close": "결정 닫기",
 	"decisions.unavailableTitle": "이 결정은 더 이상 사용할 수 없습니다",

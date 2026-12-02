@@ -1633,6 +1633,7 @@
 	"decisions.closedBySessionEnd": "会话已结束，未记录结果。",
 	"decisions.somethingElse": "其他",
 	"decisions.changedAfterClose": "关闭后已更改",
+	"decisions.recommendedWithReason": "推荐：{{reason}}",
 	"decisions.panelLabel": "决策",
 	"decisions.close": "关闭决策",
 	"decisions.unavailableTitle": "此决策已不可用",
