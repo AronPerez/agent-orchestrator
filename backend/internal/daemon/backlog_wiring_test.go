@@ -67,7 +67,7 @@ func seedBacklogProject(t *testing.T, store *sqlite.Store, id string, limit int)
 	t.Helper()
 	if err := store.UpsertProject(context.Background(), domain.ProjectRecord{
 		ID: id, Path: "/tmp/" + id, RegisteredAt: time.Now().UTC(),
-		Config: domain.ProjectConfig{Backlog: domain.BacklogConfig{Limits: domain.AutomatedSessionLimits{MaxConcurrent: limit, MaxStartsPerPass: 2}}},
+		Config: domain.ProjectConfig{Concurrency: domain.AutomatedSessionLimits{MaxConcurrent: limit, MaxStartsPerPass: 2}},
 	}); err != nil {
 		t.Fatal(err)
 	}

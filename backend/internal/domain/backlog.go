@@ -120,19 +120,3 @@ type BacklogFilter struct {
 	IncludeHistory bool
 	Limit          int64
 }
-
-// BacklogConfig is a project's backlog policy. Limits bounds how many backlog
-// sessions are active at once and how many start in one scheduler tick. Zero
-// fields select the safe defaults at use time and are never written into the
-// stored config, so an empty project config still stores as NULL.
-type BacklogConfig struct {
-	Limits AutomatedSessionLimits `json:"limits,omitempty"`
-}
-
-// Validate rejects out-of-range limits.
-func (c BacklogConfig) Validate() error {
-	if err := c.Limits.Validate(); err != nil {
-		return fmt.Errorf("backlog.limits: %w", err)
-	}
-	return nil
-}

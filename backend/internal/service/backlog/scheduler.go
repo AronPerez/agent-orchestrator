@@ -132,15 +132,15 @@ func (p *pass) load(ctx context.Context, project domain.ProjectID) (domain.Autom
 	if !ok {
 		return domain.AutomatedSessionLimits{}, fmt.Errorf("project not found")
 	}
-	if err := record.Config.Backlog.Validate(); err != nil {
-		return domain.AutomatedSessionLimits{}, err
+	if err := record.Config.Concurrency.Validate(); err != nil {
+		return domain.AutomatedSessionLimits{}, fmt.Errorf("concurrency: %w", err)
 	}
 	used, err := p.svc.store.CountActiveBacklogSessions(ctx, project, p.now.Add(-launchGrace))
 	if err != nil {
 		return domain.AutomatedSessionLimits{}, err
 	}
 	p.used[project] = used
-	return record.Config.Backlog.Limits.WithDefaults(), nil
+	return record.Config.Concurrency.WithDefaults(), nil
 }
 
 // dispatch launches one claimed task and records the outcome.

@@ -72,10 +72,13 @@ type ProjectConfig struct {
 	// read-only toward the tracker in v1: matching issues spawn sessions, but the
 	// tracker is not commented on or transitioned.
 	TrackerIntake TrackerIntakeConfig `json:"trackerIntake,omitempty"`
-	// Backlog bounds how the daemon starts queued backlog tasks for this
-	// project. It counts only sessions the backlog started; intake keeps its
-	// own limits.
-	Backlog BacklogConfig `json:"backlog,omitempty"`
+	// Concurrency bounds the project's backlog: how many sessions started
+	// from its backlog may be active at once, and how many the scheduler
+	// starts in one tick. It limits backlog-started sessions only; manual
+	// sessions are never held, and tracker intake keeps its own limits.
+	// Zero fields select the defaults (3 and 2) at use time and are never
+	// written into the stored config.
+	Concurrency AutomatedSessionLimits `json:"concurrency,omitempty"`
 
 	// OrchestratorPrompt, when set, replaces the built-in orchestrator standing
 	// instructions for this project's orchestrator sessions. The confidentiality
@@ -401,8 +404,8 @@ func (c ProjectConfig) Validate() error {
 	if err := c.TrackerIntake.Validate(); err != nil {
 		return err
 	}
-	if err := c.Backlog.Validate(); err != nil {
-		return err
+	if err := c.Concurrency.Validate(); err != nil {
+		return fmt.Errorf("concurrency: %w", err)
 	}
 	if err := c.WorkerContracts.Validate(); err != nil {
 		return err

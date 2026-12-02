@@ -36,9 +36,9 @@ func newFakeStore(projects ...domain.ProjectRecord) *fakeStore {
 }
 
 func project(id string, maxConcurrent, perPass int) domain.ProjectRecord {
-	return domain.ProjectRecord{ID: id, Config: domain.ProjectConfig{Backlog: domain.BacklogConfig{
-		Limits: domain.AutomatedSessionLimits{MaxConcurrent: maxConcurrent, MaxStartsPerPass: perPass},
-	}}}
+	return domain.ProjectRecord{ID: id, Config: domain.ProjectConfig{
+		Concurrency: domain.AutomatedSessionLimits{MaxConcurrent: maxConcurrent, MaxStartsPerPass: perPass},
+	}}
 }
 
 func (f *fakeStore) EnqueueBacklogTask(_ context.Context, t domain.BacklogTask) (domain.BacklogTask, error) {

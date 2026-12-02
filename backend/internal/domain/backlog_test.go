@@ -53,26 +53,26 @@ func TestBacklogTaskStatusTerminal(t *testing.T) {
 	}
 }
 
-func TestProjectConfigBacklogLimitsKeepEmptyConfigEmpty(t *testing.T) {
+func TestProjectConfigConcurrencyKeepsEmptyConfigEmpty(t *testing.T) {
 	// An empty project config is stored as SQL NULL; the backlog's defaults are
 	// applied where the limit is used, not written into the config.
-	if (ProjectConfig{}).WithDefaults().Backlog.Limits != (AutomatedSessionLimits{}) {
-		t.Fatal("WithDefaults wrote backlog limits into an empty config")
+	if (ProjectConfig{}).WithDefaults().Concurrency != (AutomatedSessionLimits{}) {
+		t.Fatal("WithDefaults wrote concurrency into an empty config")
 	}
-	got := ProjectConfig{}.Backlog.Limits.WithDefaults()
+	got := ProjectConfig{}.Concurrency.WithDefaults()
 	if got.MaxConcurrent != 3 || got.MaxStartsPerPass != 2 {
-		t.Fatalf("backlog limit defaults = %+v, want 3/2", got)
+		t.Fatalf("concurrency defaults = %+v, want 3/2", got)
 	}
 }
 
-func TestProjectConfigBacklogValidate(t *testing.T) {
-	cfg := ProjectConfig{Backlog: BacklogConfig{Limits: AutomatedSessionLimits{MaxConcurrent: 101}}}
+func TestProjectConfigConcurrencyValidate(t *testing.T) {
+	cfg := ProjectConfig{Concurrency: AutomatedSessionLimits{MaxConcurrent: 101}}
 	err := cfg.Validate()
-	if err == nil || !strings.Contains(err.Error(), "backlog.limits") {
-		t.Fatalf("Validate() = %v, want a backlog.limits error", err)
+	if err == nil || !strings.Contains(err.Error(), "concurrency") {
+		t.Fatalf("Validate() = %v, want a concurrency error", err)
 	}
-	ok := ProjectConfig{Backlog: BacklogConfig{Limits: AutomatedSessionLimits{MaxConcurrent: 5, MaxStartsPerPass: 1}}}
+	ok := ProjectConfig{Concurrency: AutomatedSessionLimits{MaxConcurrent: 5, MaxStartsPerPass: 1}}
 	if err := ok.Validate(); err != nil {
-		t.Fatalf("Validate() rejected a valid backlog limit: %v", err)
+		t.Fatalf("Validate() rejected a valid concurrency: %v", err)
 	}
 }

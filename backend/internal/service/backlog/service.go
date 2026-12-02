@@ -215,7 +215,7 @@ func (s *Service) Slots(ctx context.Context, projectID domain.ProjectID) (used, 
 	if err != nil {
 		return 0, 0, err
 	}
-	return used, project.Config.Backlog.Limits.WithDefaults().MaxConcurrent, nil
+	return used, project.Config.Concurrency.WithDefaults().MaxConcurrent, nil
 }
 
 // Nudge asks the scheduler to tick soon. It never blocks; nudges coalesce.
