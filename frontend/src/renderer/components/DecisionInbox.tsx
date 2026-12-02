@@ -134,6 +134,9 @@ export function DecisionInbox({
 											</Button>
 										)}
 										<p className="mt-1 px-1 text-caption leading-snug text-muted-foreground" id={descriptionId}>{option.consequence}</p>
+										{option.recommended && call.recommendWhy ? (
+											<p className="mt-0.5 px-1 text-caption leading-snug text-muted-foreground">{t("decisions.recommendedWithReason", { reason: call.recommendWhy })}</p>
+										) : null}
 									</div>
 								);
 							})}

@@ -1607,6 +1607,7 @@
 	"decisions.noSession": "Нет сессии для выполнения",
 	"decisions.somethingElse": "Другое",
 	"decisions.changedAfterClose": "Изменено после закрытия",
+	"decisions.recommendedWithReason": "Рекомендуется: {{reason}}",
 	"decisions.panelLabel": "Решение",
 	"decisions.close": "Закрыть решение",
 	"decisions.unavailableTitle": "Это решение больше недоступно",

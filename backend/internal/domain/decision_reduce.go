@@ -361,7 +361,7 @@ func (c DecisionCall) ChosenLabel() string {
 
 // SearchText is the call text indexed by the local full-text search table.
 func (c DecisionCall) SearchText() string {
-	parts := make([]string, 0, 5+len(c.Raised.Options))
+	parts := make([]string, 0, 6+len(c.Raised.Options))
 	appendText := func(value string) {
 		if value = strings.TrimSpace(value); value != "" {
 			parts = append(parts, value)
@@ -372,6 +372,7 @@ func (c DecisionCall) SearchText() string {
 	for _, option := range c.Raised.Options {
 		appendText(option.Label)
 	}
+	appendText(c.Raised.RecommendWhy)
 	appendText(c.Raised.Reference)
 	appendText(c.Note)
 	appendText(c.Outcome)

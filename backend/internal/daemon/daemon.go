@@ -1355,6 +1355,13 @@ func Run(buildVersion string) (retErr error) {
 	// A staged decision identity repair changes the host identity, so it
 	// finishes before the identity is read.
 	resumeDecisionRepair(ctx, cfg.DataDir, store, log)
+	// A call synced to this machine before it understood the reason for a
+	// recommendation was stored without it; read it again from its entries.
+	if n, err := store.BackfillDecisionRecommendWhy(ctx); err != nil {
+		log.Warn("could not restore the reason on older decision calls", "restored", n, "err", err)
+	} else if n > 0 {
+		log.Info("restored the reason on older decision calls", "restored", n)
+	}
 	hostIdentity, identityErr := mobilebridge.EnsureLocalIdentity(cfg.DataDir)
 	if identityErr != nil {
 		log.Warn("could not establish host identity; /api/v1/identity will report unimplemented", "error", identityErr)

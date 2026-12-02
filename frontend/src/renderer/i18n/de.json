@@ -1649,6 +1649,7 @@
 	"decisions.noSession": "Keine Sitzung, die das umsetzt",
 	"decisions.somethingElse": "Etwas anderes",
 	"decisions.changedAfterClose": "Nach dem Abschluss geändert",
+	"decisions.recommendedWithReason": "Empfohlen: {{reason}}",
 	"decisions.panelLabel": "Entscheidung",
 	"decisions.close": "Entscheidung schließen",
 	"decisions.unavailableTitle": "Diese Entscheidung ist nicht mehr verfügbar",

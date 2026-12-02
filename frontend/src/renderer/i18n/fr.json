@@ -1671,6 +1671,7 @@
 	"decisions.noSession": "Aucune session pour l’exécuter",
 	"decisions.somethingElse": "Autre chose",
 	"decisions.changedAfterClose": "Modifiée après la clôture",
+	"decisions.recommendedWithReason": "Recommandé : {{reason}}",
 	"decisions.panelLabel": "Décision",
 	"decisions.close": "Fermer la décision",
 	"decisions.unavailableTitle": "Cette décision n’est plus disponible",

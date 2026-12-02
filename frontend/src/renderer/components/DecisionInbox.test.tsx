@@ -57,6 +57,12 @@ describe("DecisionInbox", () => {
 		expect(screen.getByText("Recommended")).toBeInTheDocument();
 	});
 
+	it("gives the reason for the recommendation under the recommended option", () => {
+		const withReason: DecisionInboxEntry = { ...entry, call: { ...entry.call, recommendWhy: "The soak found nothing in the last ten releases." } };
+		render(<DecisionInbox entries={[withReason]} isLoading={false} loadFailed={false} onAnswer={vi.fn()} onRetry={vi.fn()} />);
+		expect(screen.getByText("Recommended: The soak found nothing in the last ten releases.")).toBeInTheDocument();
+	});
+
 	it("sends the one-based offered option inline", async () => {
 		const onAnswer = vi.fn();
 		render(<DecisionInbox entries={[entry]} isLoading={false} loadFailed={false} onAnswer={onAnswer} onRetry={vi.fn()} />);

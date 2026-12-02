@@ -410,3 +410,39 @@ func TestDecisionStreamsForSessionsWithLongHistory(t *testing.T) {
 		t.Fatalf("streams = %+v, err=%v; want %+v", streams, err, want)
 	}
 }
+
+func TestBackfillDecisionRecommendWhyRestoresAReasonAnOlderDaemonDropped(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	at := time.UnixMilli(2_000_000).UTC()
+	raised := decisionRaised("dent_r", "h_b", "dec_1", "w-1", "", "", at)
+	var payload domain.DecisionRaisedPayload
+	if err := json.Unmarshal(raised.Payload, &payload); err != nil {
+		t.Fatal(err)
+	}
+	payload.RecommendWhy = "Zeppelin rotation stays per tenant."
+	raised.Payload = mustDecisionJSON(payload)
+	appendDecision(t, store, raised, at)
+	appendDecision(t, store, decisionRaised("dent_plain", "h_b", "dec_2", "w-1", "", "", at), at)
+	if err := store.DropRecommendWhyForTest(ctx, "dec_1"); err != nil {
+		t.Fatal(err)
+	}
+	if call, _, _ := store.GetDecisionCall(ctx, "dec_1"); call.Raised.RecommendWhy != "" {
+		t.Fatalf("setup: the read model still has %q", call.Raised.RecommendWhy)
+	}
+
+	changed, err := store.BackfillDecisionRecommendWhy(ctx)
+	if err != nil || changed != 1 {
+		t.Fatalf("changed=%d err=%v; want 1", changed, err)
+	}
+	call, found, err := store.GetDecisionCall(ctx, "dec_1")
+	if err != nil || !found || call.Raised.RecommendWhy != "Zeppelin rotation stays per tenant." {
+		t.Fatalf("call=%+v found=%v err=%v", call.Raised, found, err)
+	}
+	if found, err := store.SearchDecisionCalls(ctx, "zeppelin", "", false, 10); err != nil || len(found) != 1 || found[0].ID != "dec_1" {
+		t.Fatalf("search = %v, err=%v; want dec_1", found, err)
+	}
+	if again, err := store.BackfillDecisionRecommendWhy(ctx); err != nil || again != 0 {
+		t.Fatalf("second pass changed=%d err=%v; want 0", again, err)
+	}
+}

@@ -168,6 +168,31 @@ describe("DecisionCallPanel", () => {
 		expect(plain.container.querySelector("[data-decision-recommended]")).toHaveTextContent(/^RecommendedOAuth client credentials$/);
 	});
 
+	it("keeps the reason for the recommendation once the call is answered, on the recommended option", async () => {
+		const reason = "Rotating one secret per tenant is cheaper than keys.";
+		const waiting: DecisionCall = { ...call, state: "needs_you", stateLabel: "Needs you", choice: undefined, option: undefined, chosenLabel: undefined, delivery: undefined, changedAfterClose: false, recommendWhy: reason };
+		serve(waiting);
+		const view = renderPanel();
+		await screen.findByRole("heading", { level: 2, name: call.title });
+		// While it waits, the line above the options says it, once.
+		expect(screen.getAllByText(reason, { exact: false })).toHaveLength(1);
+		view.unmount();
+
+		serve({ ...call, standingEntryId: "dent_answer", changedAfterClose: false, recommendWhy: reason });
+		const answered = renderPanel();
+		await screen.findByRole("heading", { level: 2, name: call.title });
+		expect(answered.container.querySelector("[data-decision-recommended]")).toBeNull();
+		expect(screen.getByText(`Recommended: ${reason}`)).toBeInTheDocument();
+		await userEvent.click(screen.getByRole("button", { name: "Change answer" }));
+		expect(screen.getByText(`Recommended: ${reason}`)).toBeInTheDocument();
+		answered.unmount();
+
+		serve({ ...call, state: "done", stateLabel: "Done", outcome: "Shipped", changedAfterClose: false, recommendWhy: reason });
+		renderPanel();
+		await screen.findByRole("heading", { level: 2, name: call.title });
+		expect(screen.getByText(`Recommended: ${reason}`)).toBeInTheDocument();
+	});
+
 	it("shows no recommendation line when no option is recommended", async () => {
 		serve({ ...call, state: "needs_you", stateLabel: "Needs you", choice: undefined, option: undefined, chosenLabel: undefined, options: call.options.map((option) => ({ ...option, recommended: false })) });
 		const view = renderPanel();

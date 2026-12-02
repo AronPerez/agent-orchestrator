@@ -1649,6 +1649,7 @@
 	"decisions.noSession": "実行できるセッションがありません",
 	"decisions.somethingElse": "その他",
 	"decisions.changedAfterClose": "完了後に変更されました",
+	"decisions.recommendedWithReason": "推奨: {{reason}}",
 	"decisions.panelLabel": "意思決定",
 	"decisions.close": "意思決定を閉じる",
 	"decisions.unavailableTitle": "この意思決定は利用できなくなりました",

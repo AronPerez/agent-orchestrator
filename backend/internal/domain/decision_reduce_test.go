@@ -3,6 +3,7 @@ package domain
 import (
 	"encoding/json"
 	"math/rand"
+	"strings"
 	"testing"
 	"time"
 )
@@ -27,6 +28,15 @@ func decisionEntry(t *testing.T, id string, wallMS int64, kind DecisionEntryKind
 }
 
 func timeFromMillis(ms int64) time.Time { return time.UnixMilli(ms).UTC() }
+
+func TestDecisionSearchTextIncludesTheReasonForTheRecommendation(t *testing.T) {
+	raised := validDecisionRaise()
+	raised.RecommendWhy = "Rollback stays available."
+	call, ok := ReduceDecisionCall([]DecisionEntry{decisionEntry(t, "r", 1, DecisionKindRaised, raised)})
+	if !ok || !strings.Contains(call.SearchText(), "Rollback stays available.") {
+		t.Fatalf("search text = %q", call.SearchText())
+	}
+}
 
 func TestReduceDecisionCall(t *testing.T) {
 	raised := decisionEntry(t, "r", 1, DecisionKindRaised, validDecisionRaise())
