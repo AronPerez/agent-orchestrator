@@ -550,6 +550,18 @@ export interface RenderRef {
 	heights?: Array<[number, number]>;
 }
 
+/**
+ * A read-only A2UI surface an agent published with `a2ui_render` (the A2UI chat
+ * surfaces beta), shown inline in its turn. `messages` are A2UI v1.0 messages
+ * the daemon checked against Orchestrator's chat catalog.
+ */
+export interface A2uiRef {
+	title: string;
+	surfaceId: string;
+	catalogId: string;
+	messages: unknown[];
+}
+
 /** An HTML session artifact the agent reported with `ao report --artifact`, shown inline in its turn. */
 export interface ArtifactRef {
 	/** Relative to the session's artifact directory, slash-separated. */
@@ -597,6 +609,8 @@ export interface SystemEventDetail {
 		| "context.boundary"
 		| "provider_switch"
 		| "render"
+		/** A read-only A2UI surface (beta). */
+		| "a2ui"
 		| "artifact"
 		| "workspace.setup"
 		| "workspace.script.run"
@@ -635,6 +649,8 @@ export interface SystemEventDetail {
 	setupHint?: string;
 	/** render */
 	render?: RenderRef;
+	/** a2ui */
+	a2ui?: A2uiRef;
 	/** artifact */
 	artifact?: ArtifactRef;
 	/** model.rerouted */

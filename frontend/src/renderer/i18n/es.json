@@ -19,6 +19,7 @@
 	"issueArtifact.confirm": "Añadir a la incidencia",
 	"issueArtifact.confirmNumber": "Añadir a la incidencia #{{number}}",
 	"issueArtifact.adding": "Añadiendo…",
+	"chat.a2ui.unavailable": "No se pudo mostrar la superficie «{{title}}».",
 	"chat.archived.placeholder": "Envía un mensaje para restaurar esta sesión",
 	"chat.draft.excerptTextLimit": "El texto seleccionado supera los 24 KiB. Selecciona un fragmento más corto.",
 	"chat.draft.excerptSourceLimit": "El texto fuente capturado supera los 24 KiB. Selecciona un fragmento más corto.",
