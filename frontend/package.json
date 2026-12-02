@@ -79,6 +79,8 @@
 		"vitest": "^4.1.8"
 	},
 	"dependencies": {
+		"@a2ui/react": "0.17.0",
+		"@a2ui/web_core": "0.17.0",
 		"@aoagents/product-ui": "file:../packages/product-ui",
 		"@codemirror/autocomplete": "^6.20.3",
 		"@codemirror/commands": "^6.11.1",
