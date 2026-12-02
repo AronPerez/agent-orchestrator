@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"os"
@@ -26,6 +27,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/agy"
+	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 )
 
 // agy's sandbox (Auto mode, agy's default) blocks every network connection,
@@ -35,11 +37,15 @@ import (
 // (queueSandboxedCommand). AO's agy hook, which agy runs outside the sandbox
 // after every step, delivers them (drainSandboxQueue).
 //
-// The queue is written by the sandboxed worker, so the hook trusts nothing in
-// it: each entry is checked against sandboxQueueCommands and the rules in
-// validateSandboxQueueArgs, and runs in this process as the hook's own session
-// against this machine's daemon. Only Orchestrator's own CLI code runs; the
-// worker's text is passed as arguments, never to a shell.
+// The queue is writable by the sandboxed worker, so the hook trusts nothing in
+// it. An entry runs only if it carries this launch's session and token (so a
+// file from the checkout or an earlier session never runs), the session's
+// approval mode already lets the worker run commands without asking, no agy
+// deny or ask rule of the person's covers it, and it passes
+// validateSandboxQueueArgs. It then runs in this process through
+// Orchestrator's own CLI code as the hook's session, against this machine's
+// daemon. Every file operation goes through a root opened from the hook's own
+// working directory, so a swapped symlink cannot point it elsewhere.
 
 // sandboxQueueCommands are the commands a worker's standing instructions ask
 // it to run that only act as, or report for, its own session. Reads such as
@@ -58,22 +64,46 @@ var sandboxQueueCommands = map[string]bool{
 
 const (
 	sandboxQueueResultsDir = "results"
+	sandboxQueueLock       = ".lock"
 	sandboxQueueClaimed    = ".claimed-"
 	sandboxQueueMaxBytes   = 64 << 10
 	sandboxQueueMaxArgs    = 64
 	sandboxQueuePerHook    = 10
-	sandboxQueueHookBudget = 20 * time.Second // agy stops a hook after 30s
 	sandboxQueueKeep       = 50
-	sandboxQueueStaleClaim = 10 * time.Minute
 )
+
+// sandboxQueueHookBudget bounds a hook's deliveries: agy stops a hook after
+// 30s. Tests shorten it.
+var sandboxQueueHookBudget = 20 * time.Second
 
 var sandboxQueueItemName = regexp.MustCompile(`^[0-9A-Za-z_-][0-9A-Za-z._-]{0,95}\.json$`)
 
 type sandboxQueueItem struct {
-	Version  int       `json:"version"`
-	Args     []string  `json:"args"`
-	Dir      string    `json:"dir,omitempty"`
-	QueuedAt time.Time `json:"queuedAt"`
+	Version   int       `json:"version"`
+	SessionID string    `json:"sessionId"`
+	Token     string    `json:"token"`
+	Args      []string  `json:"args"`
+	QueuedAt  time.Time `json:"queuedAt"`
+}
+
+// sandboxQueueIdentity is the session and launch token a queue entry must
+// carry, from the environment AO launched agy with.
+func sandboxQueueIdentity() (sessionID, token string, ok bool) {
+	sessionID = strings.TrimSpace(os.Getenv("AO_SESSION_ID"))
+	token = strings.TrimSpace(os.Getenv(agy.SandboxQueueTokenEnv))
+	return sessionID, token, sessionIDPattern.MatchString(sessionID) && len(token) >= 32
+}
+
+// sandboxQueueModeAllows reports whether the session's approval mode already
+// lets the worker run commands without asking. Under any other mode the queue
+// would skip an approval, so nothing is queued or run.
+func sandboxQueueModeAllows() bool {
+	switch domain.PermissionMode(strings.TrimSpace(os.Getenv("AO_PERMISSION_MODE"))) {
+	case domain.PermissionModeAuto, domain.PermissionModeBypassPermissions:
+		return true
+	default:
+		return false
+	}
 }
 
 // validateSandboxQueueArgs reports why args may not run from the queue, or
@@ -83,10 +113,12 @@ func validateSandboxQueueArgs(deps Deps, args []string, sessionID string) error 
 		return errors.New("no command, or too many arguments")
 	}
 	for _, arg := range args {
-		name, _, _ := strings.Cut(arg, "=")
-		switch name {
-		case "--url", "--host", "--all-hosts":
+		name, value, hasValue := strings.Cut(arg, "=")
+		switch {
+		case name == "--url" || name == "--host" || name == "--all-hosts":
 			return fmt.Errorf("%s reaches another machine; queued commands only reach this machine's Orchestrator", name)
+		case arg == "-" || (hasValue && value == "-"):
+			return errors.New("it reads standard input, which is gone by the time a queued command runs")
 		}
 	}
 	deps.Out, deps.Err, deps.In = io.Discard, io.Discard, strings.NewReader("")
@@ -124,6 +156,54 @@ func validateSandboxQueueArgs(deps Deps, args []string, sessionID string) error 
 	return nil
 }
 
+// agyRuleRestricts reports a deny or ask rule in the person's agy settings
+// that covers `ao <args>`, run as a command or outside the sandbox. A queued
+// command runs without agy seeing it, so such a rule must stop it instead.
+// Matching is conservative: a rule with a wildcard anywhere counts.
+func agyRuleRestricts(args []string) string {
+	home, err := agy.GeminiHome(nil)
+	if err != nil {
+		return ""
+	}
+	raw, err := os.ReadFile(filepath.Join(home, agy.CLIStorageDir, "settings.json")) //nolint:gosec // agy's own settings path
+	if err != nil {
+		return ""
+	}
+	var settings struct {
+		Permissions map[string][]string `json:"permissions"`
+	}
+	if json.Unmarshal(raw, &settings) != nil {
+		return "agy settings.json is unreadable"
+	}
+	command := append([]string{"ao"}, args...)
+	for _, list := range []string{"deny", "ask"} {
+		for _, rule := range settings.Permissions[list] {
+			body, ok := strings.CutPrefix(strings.TrimSpace(rule), "command(")
+			if !ok {
+				body, ok = strings.CutPrefix(strings.TrimSpace(rule), "unsandboxed(")
+			}
+			body, closed := strings.CutSuffix(body, ")")
+			if !ok || !closed {
+				continue
+			}
+			if strings.Contains(body, "*") || ruleCovers(strings.Fields(body), command) {
+				return "the person's agy " + list + " rule " + strings.TrimSpace(rule)
+			}
+		}
+	}
+	return ""
+}
+
+func ruleCovers(rule, command []string) bool {
+	if len(rule) == 0 || len(rule) > len(command) {
+		return false
+	}
+	if filepath.Base(rule[0]) != "ao" {
+		return false
+	}
+	return slices.Equal(rule[1:], command[1:len(rule)])
+}
+
 // queueSandboxedCommand queues the command that just failed when agy's sandbox
 // is what stopped it, and reports whether it did. A command it does not queue
 // keeps its original error.
@@ -137,8 +217,8 @@ func queueSandboxedCommand(deps Deps, executed *cobra.Command, args []string, ru
 	if errors.Is(runErr, errDaemonNotRunning) || !requests.nothingReachedDaemon(runErr) || strings.TrimSpace(os.Getenv("AO_URL")) != "" {
 		return false
 	}
-	sessionID := strings.TrimSpace(os.Getenv("AO_SESSION_ID"))
-	if !sessionIDPattern.MatchString(sessionID) || validateSandboxQueueArgs(deps, args, sessionID) != nil {
+	sessionID, token, ok := sandboxQueueIdentity()
+	if !ok || !sandboxQueueModeAllows() || validateSandboxQueueArgs(deps, args, sessionID) != nil || agyRuleRestricts(args) != "" {
 		return false
 	}
 	cwd, err := os.Getwd()
@@ -149,7 +229,7 @@ func queueSandboxedCommand(deps Deps, executed *cobra.Command, args []string, ru
 	if queue == "" {
 		return false
 	}
-	name, err := writeSandboxQueueItem(queue, sandboxQueueItem{Version: 1, Args: args, Dir: cwd, QueuedAt: deps.Now().UTC()}, deps.Now())
+	name, err := writeSandboxQueueItem(queue, sandboxQueueItem{Version: 1, SessionID: sessionID, Token: token, Args: args, QueuedAt: deps.Now().UTC()}, deps.Now())
 	if err != nil {
 		return false
 	}
@@ -164,7 +244,7 @@ func queueSandboxedCommand(deps Deps, executed *cobra.Command, args []string, ru
 func findSandboxQueue(dir string) string {
 	for {
 		queue := filepath.Join(dir, ".agents", agy.SandboxQueueDirName)
-		if isPlainDir(queue) {
+		if info, err := os.Lstat(queue); err == nil && info.IsDir() {
 			if info, err := os.Lstat(filepath.Join(queue, agy.SandboxQueueMarker)); err == nil && info.Mode().IsRegular() {
 				return queue
 			}
@@ -175,11 +255,6 @@ func findSandboxQueue(dir string) string {
 		}
 		dir = parent
 	}
-}
-
-func isPlainDir(path string) bool {
-	info, err := os.Lstat(path)
-	return err == nil && info.IsDir()
 }
 
 func writeSandboxQueueItem(queue string, item sandboxQueueItem, now time.Time) (string, error) {
@@ -208,74 +283,121 @@ func writeSandboxQueueItem(queue string, item sandboxQueueItem, now time.Time) (
 }
 
 // drainSandboxQueue delivers this agy workspace's queued commands. agy runs
-// hooks from the workspace's .agents folder, so the queue is found from the
-// hook's own working directory, never from anything the worker wrote. agy may
-// run a hook twice at once; each entry is claimed by renaming it first.
+// hooks from the workspace's .agents folder, so the queue is opened from the
+// hook's own working directory, never from a path the worker wrote. agy may
+// run a hook twice at once: the first takes the queue's lock and the other
+// returns, so entries run one at a time, in order.
 func (c *commandContext) drainSandboxQueue(ctx context.Context, sessionID string) {
-	agents, err := os.Getwd()
-	if err != nil || filepath.Base(agents) != ".agents" {
+	agentsPath, err := os.Getwd()
+	if err != nil || filepath.Base(agentsPath) != ".agents" {
 		return
 	}
-	queue := filepath.Join(agents, agy.SandboxQueueDirName)
-	if !isPlainDir(queue) {
-		return
-	}
-	entries, err := os.ReadDir(queue)
+	agents, err := os.OpenRoot(".")
 	if err != nil {
 		return
 	}
-	var pending []string
-	for _, entry := range entries {
-		name := entry.Name()
-		switch {
-		case strings.HasPrefix(name, sandboxQueueClaimed):
-			c.expireStaleClaim(queue, name)
-		case sandboxQueueItemName.MatchString(name):
-			pending = append(pending, name)
-		}
-	}
-	if len(pending) == 0 {
+	defer func() { _ = agents.Close() }()
+	if info, err := agents.Lstat(agy.SandboxQueueDirName); err != nil || !info.IsDir() {
 		return
 	}
-	slices.Sort(pending)
+	queue, err := agents.OpenRoot(agy.SandboxQueueDirName)
+	if err != nil {
+		return
+	}
+	defer func() { _ = queue.Close() }()
+	pending, claimed := listSandboxQueue(queue)
+	if len(pending) == 0 && len(claimed) == 0 {
+		return
+	}
+	lock, err := queue.OpenFile(sandboxQueueLock, os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return
+	}
+	defer func() { _ = lock.Close() }()
+	if syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+		return // another hook is delivering
+	}
+	pending, claimed = listSandboxQueue(queue)
+	// With the lock held, a claimed entry belongs to a hook that stopped
+	// mid-delivery. It may have run, so it is reported, never run again.
+	for _, name := range claimed {
+		writeSandboxQueueResult(queue, strings.TrimPrefix(name, sandboxQueueClaimed),
+			"interrupted: Orchestrator's hook stopped while running this command, so it may or may not have run. Check before repeating it.\n")
+		_ = queue.Remove(name)
+	}
 	// The hook reports to this machine's daemon, and so does what it runs.
 	_ = os.Unsetenv("AO_URL")
 	_ = os.Unsetenv("AO_TOKEN")
-	workspace := filepath.Dir(agents)
+	workspace := filepath.Dir(agentsPath)
 	deadline := c.deps.Now().Add(sandboxQueueHookBudget)
-	for i, name := range pending {
-		if i >= sandboxQueuePerHook || !c.deps.Now().Before(deadline) || ctx.Err() != nil {
+	ran := 0
+	for _, name := range pending {
+		if ran >= sandboxQueuePerHook || !c.deps.Now().Before(deadline) || ctx.Err() != nil {
 			break
 		}
-		claimed := filepath.Join(queue, sandboxQueueClaimed+name)
-		if os.Rename(filepath.Join(queue, name), claimed) != nil {
-			continue // another hook took it
+		claimedName := sandboxQueueClaimed + name
+		if queue.Rename(name, claimedName) != nil {
+			continue
 		}
-		result, retry := c.deliverSandboxQueueItem(ctx, claimed, workspace, sessionID)
+		dctx, cancel := context.WithDeadline(ctx, deadline)
+		result, didRun, retry := c.deliverSandboxQueueItem(dctx, queue, claimedName, workspace, sessionID)
+		cancel()
+		if didRun {
+			ran++
+		}
 		if retry {
-			_ = os.Rename(claimed, filepath.Join(queue, name))
+			_ = queue.Rename(claimedName, name)
 			break
 		}
 		writeSandboxQueueResult(queue, name, result)
-		_ = os.Remove(claimed)
+		_ = queue.Remove(claimedName)
 	}
 	pruneSandboxQueueResults(queue)
 }
 
-// deliverSandboxQueueItem runs one claimed entry and returns its result text,
-// or retry when it provably reached nothing, so the entry waits for the next
-// hook. An entry whose outcome is uncertain is reported, never run again.
-func (c *commandContext) deliverSandboxQueueItem(ctx context.Context, claimed, workspace, sessionID string) (string, bool) {
+// listSandboxQueue returns the queue's pending entries in order and any
+// claimed ones.
+func listSandboxQueue(queue *os.Root) (pending, claimed []string) {
+	dir, err := queue.Open(".")
+	if err != nil {
+		return nil, nil
+	}
+	defer func() { _ = dir.Close() }()
+	entries, err := dir.ReadDir(-1)
+	if err != nil {
+		return nil, nil
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		switch {
+		case strings.HasPrefix(name, sandboxQueueClaimed) && sandboxQueueItemName.MatchString(strings.TrimPrefix(name, sandboxQueueClaimed)):
+			claimed = append(claimed, name)
+		case sandboxQueueItemName.MatchString(name):
+			pending = append(pending, name)
+		}
+	}
+	slices.Sort(pending)
+	return pending, claimed
+}
+
+// deliverSandboxQueueItem runs one claimed entry and returns its result text
+// and whether it ran, or retry when it provably reached nothing, so the entry
+// waits for the next hook. An entry whose outcome is uncertain is reported,
+// never run again. Refused entries do not count toward the hook's limit.
+func (c *commandContext) deliverSandboxQueueItem(ctx context.Context, queue *os.Root, claimed, workspace, sessionID string) (result string, ran, retry bool) {
 	command := ""
-	notRun := func(reason string) (string, bool) { return command + "not run: " + reason + "\n", false }
-	info, err := os.Lstat(claimed)
-	if err != nil || !info.Mode().IsRegular() {
+	notRun := func(reason string) (string, bool, bool) { return command + "not run: " + reason + "\n", false, false }
+	f, err := queue.OpenFile(claimed, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
 		return notRun("the queued entry is not a regular file")
 	}
-	if info.Size() > sandboxQueueMaxBytes {
-		return notRun("the queued entry is too large")
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() > sandboxQueueMaxBytes {
+		_ = f.Close()
+		return notRun("the queued entry is not a small regular file")
 	}
-	raw, err := os.ReadFile(claimed) //nolint:gosec // claimed entry inside the hook's own queue folder
+	raw, err := io.ReadAll(io.LimitReader(f, sandboxQueueMaxBytes))
+	_ = f.Close()
 	if err != nil {
 		return notRun(err.Error())
 	}
@@ -284,18 +406,24 @@ func (c *commandContext) deliverSandboxQueueItem(ctx context.Context, claimed, w
 		return notRun("the queued entry is not readable")
 	}
 	command = "$ ao " + quoteArgs(item.Args) + "\n"
+	_, token, ok := sandboxQueueIdentity()
+	if !ok || item.SessionID != sessionID || item.Token != token {
+		return notRun("it was not queued by this session's current agy launch")
+	}
+	if !sandboxQueueModeAllows() {
+		return notRun("this session asks before commands; run the ao command directly so the person can approve it")
+	}
 	if err := validateSandboxQueueArgs(c.deps, item.Args, sessionID); err != nil {
 		return notRun(err.Error())
 	}
-	dir := workspace
-	if isInsideDir(workspace, item.Dir) {
-		dir = item.Dir
+	if rule := agyRuleRestricts(item.Args); rule != "" {
+		return notRun(rule + " covers it; run the ao command directly so agy can apply the rule")
 	}
 	previous, err := os.Getwd()
 	if err != nil {
 		return notRun(err.Error())
 	}
-	if err := os.Chdir(dir); err != nil {
+	if err := os.Chdir(workspace); err != nil {
 		return notRun(err.Error())
 	}
 	defer func() { _ = os.Chdir(previous) }()
@@ -308,16 +436,17 @@ func (c *commandContext) deliverSandboxQueueItem(ctx context.Context, claimed, w
 	runErr := root.ExecuteContext(ctx)
 	if errors.Is(runErr, errDaemonUnavailable) {
 		if requests.nothingReachedDaemon(runErr) {
-			return "", true
+			return "", true, true
 		}
-		// The daemon may have acted before the connection broke. Running it
-		// again could repeat that, for example a second steer message.
-		return command + "outcome unknown: the connection to Orchestrator broke after the request may have arrived, so it was not run again. Check before repeating it.\n" + out.String() + runErr.Error() + "\n", false
+		// The daemon may have acted before the connection broke or the hook's
+		// time ran out. Running it again could repeat that, for example a
+		// second steer message.
+		return command + "outcome unknown: the request may have reached Orchestrator before it failed, so it was not run again. Check before repeating it.\n" + out.String() + runErr.Error() + "\n", true, false
 	}
 	if runErr != nil {
 		out.WriteString(runErr.Error() + "\n")
 	}
-	return command + "exit: " + strconv.Itoa(ExitCode(runErr)) + "\n" + out.String(), false
+	return command + "exit: " + strconv.Itoa(ExitCode(runErr)) + "\n" + out.String(), true, false
 }
 
 // daemonRequests counts the daemon API requests that got an answer, so a
@@ -355,7 +484,7 @@ func trackDaemonRequests(deps Deps) (Deps, *daemonRequests) {
 // nothingReachedDaemon reports whether a failed command provably delivered
 // nothing: no API request got an answer, and it failed because the daemon is
 // not running or a connection was never made. A failure after the request was
-// sent, such as a lost response, is not proof.
+// sent, such as a lost response or a timeout, is not proof.
 func (t *daemonRequests) nothingReachedDaemon(err error) bool {
 	if t == nil || t.answered.Load() > 0 {
 		return false
@@ -364,39 +493,7 @@ func (t *daemonRequests) nothingReachedDaemon(err error) bool {
 		return true
 	}
 	var op *net.OpError
-	return errors.As(err, &op) && op.Op == "dial"
-}
-
-// expireStaleClaim settles an entry a hook claimed but never finished, for
-// example because agy stopped the hook. It may have run, so it is reported,
-// not run again.
-func (c *commandContext) expireStaleClaim(queue, claimedName string) {
-	path := filepath.Join(queue, claimedName)
-	info, err := os.Lstat(path)
-	if err != nil || c.deps.Now().Sub(info.ModTime()) < sandboxQueueStaleClaim {
-		return
-	}
-	name := strings.TrimPrefix(claimedName, sandboxQueueClaimed)
-	if sandboxQueueItemName.MatchString(name) {
-		writeSandboxQueueResult(queue, name, "interrupted: Orchestrator's hook stopped while running this command, so it may or may not have run. Check before repeating it.\n")
-	}
-	_ = os.Remove(path)
-}
-
-func isInsideDir(root, path string) bool {
-	if path == "" || !filepath.IsAbs(path) {
-		return false
-	}
-	resolvedRoot, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		return false
-	}
-	resolved, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return false
-	}
-	rel, err := filepath.Rel(resolvedRoot, resolved)
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	return errors.As(err, &op) && op.Op == "dial" && !errors.Is(err, context.DeadlineExceeded)
 }
 
 func quoteArgs(args []string) string {
@@ -407,19 +504,21 @@ func quoteArgs(args []string) string {
 	return strings.Join(quoted, " ")
 }
 
-// writeSandboxQueueResult writes a result file for the entry name. It never
-// follows a symlink: the results folder and the file are created by the hook,
-// or skipped.
-func writeSandboxQueueResult(queue, name, text string) {
-	results := filepath.Join(queue, sandboxQueueResultsDir)
-	if err := os.Mkdir(results, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+// writeSandboxQueueResult writes the result file for the entry name inside
+// the queue's results folder, creating it, and never following a symlink.
+func writeSandboxQueueResult(queue *os.Root, name, text string) {
+	if err := queue.Mkdir(sandboxQueueResultsDir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
 		return
 	}
-	if !isPlainDir(results) {
+	if info, err := queue.Lstat(sandboxQueueResultsDir); err != nil || !info.IsDir() {
 		return
 	}
-	path := filepath.Join(results, strings.TrimSuffix(name, ".json")+".txt")
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600) //nolint:gosec // inside the hook's own queue folder
+	results, err := queue.OpenRoot(sandboxQueueResultsDir)
+	if err != nil {
+		return
+	}
+	defer func() { _ = results.Close() }()
+	f, err := results.OpenFile(strings.TrimSuffix(name, ".json")+".txt", os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return
 	}
@@ -428,12 +527,21 @@ func writeSandboxQueueResult(queue, name, text string) {
 }
 
 // pruneSandboxQueueResults keeps the newest sandboxQueueKeep results.
-func pruneSandboxQueueResults(queue string) {
-	results := filepath.Join(queue, sandboxQueueResultsDir)
-	if !isPlainDir(results) {
+func pruneSandboxQueueResults(queue *os.Root) {
+	if info, err := queue.Lstat(sandboxQueueResultsDir); err != nil || !info.IsDir() {
 		return
 	}
-	entries, err := os.ReadDir(results)
+	results, err := queue.OpenRoot(sandboxQueueResultsDir)
+	if err != nil {
+		return
+	}
+	defer func() { _ = results.Close() }()
+	dir, err := results.Open(".")
+	if err != nil {
+		return
+	}
+	entries, err := dir.ReadDir(-1)
+	_ = dir.Close()
 	if err != nil {
 		return
 	}
@@ -445,7 +553,7 @@ func pruneSandboxQueueResults(queue string) {
 	}
 	slices.Sort(names)
 	for len(names) > sandboxQueueKeep {
-		_ = os.Remove(filepath.Join(results, names[0]))
+		_ = results.Remove(names[0])
 		names = names[1:]
 	}
 }

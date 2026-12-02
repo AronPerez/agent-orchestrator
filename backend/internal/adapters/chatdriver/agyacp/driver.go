@@ -131,6 +131,11 @@ func buildConfig(plugin Plugin, resolve resolver, log *slog.Logger) acpdriver.Co
 			if err := agy.ValidateImportedACP(ctx, root, cfg.ProviderConversationID, cfg.WorkspacePath, binary); err != nil {
 				return acpdriver.Launch{}, err
 			}
+			// A Chat resumed in a workspace written by #342 keeps that PR's
+			// launcher note; Terminal launches rewrite the rule, Chat does not.
+			if err := agy.RemoveLegacyLauncherNote(cfg.WorkspacePath); err != nil && log != nil {
+				log.Debug("agy: remove legacy launcher note", "error", err)
+			}
 			if target.cli {
 				return acpdriver.Launch{Command: target.path, Args: cliLaunchArgs(env, resolve.getenv), Env: env}, nil
 			}

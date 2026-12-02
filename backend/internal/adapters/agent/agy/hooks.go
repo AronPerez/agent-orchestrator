@@ -70,6 +70,7 @@ func (p *Plugin) GetAgentHooks(ctx context.Context, cfg ports.WorkspaceHookConfi
 	if err := installSandboxQueue(cfg.WorkspacePath); err != nil {
 		return fmt.Errorf("agy.GetAgentHooks: sandbox queue: %w", err)
 	}
+	removeLegacyLaunchers(cfg.DataDir)
 	if err := installStandingRule(cfg.WorkspacePath, cfg.SystemPrompt, cfg.SystemPromptFile); err != nil {
 		return fmt.Errorf("agy.GetAgentHooks: standing rule: %w", err)
 	}
