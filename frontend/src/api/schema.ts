@@ -10250,6 +10250,7 @@ export interface components {
             autonomy?: components["schemas"]["AutonomyConfig"];
             canonicalRepoURL?: string;
             collisionRadar?: components["schemas"]["CollisionRadarConfig"];
+            concurrency?: components["schemas"]["AutomatedSessionLimits"];
             containerReap?: components["schemas"]["ContainerReapConfig"];
             defaultBranch?: string;
             env?: {

@@ -174,6 +174,23 @@ sql:
             go_type:
               import: "github.com/aoagents/agent-orchestrator/backend/internal/domain"
               type: "AutomationRunStatus"
+          - column: "backlog_tasks.id"
+            go_type:
+              import: "github.com/aoagents/agent-orchestrator/backend/internal/domain"
+              type: "BacklogTaskID"
+          - column: "backlog_tasks.project_id"
+            go_type:
+              import: "github.com/aoagents/agent-orchestrator/backend/internal/domain"
+              type: "ProjectID"
+          - column: "backlog_tasks.session_id"
+            go_type:
+              import: "github.com/aoagents/agent-orchestrator/backend/internal/domain"
+              type: "SessionID"
+              pointer: true
+          - column: "backlog_tasks.status"
+            go_type:
+              import: "github.com/aoagents/agent-orchestrator/backend/internal/domain"
+              type: "BacklogTaskStatus"
           - column: "usage_bindings.session_id"
             go_type:
               import: "github.com/aoagents/agent-orchestrator/backend/internal/domain"

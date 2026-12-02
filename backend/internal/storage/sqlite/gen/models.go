@@ -240,6 +240,33 @@ type AwakeState struct {
 	Document string
 }
 
+type BacklogTask struct {
+	ID             domain.BacklogTaskID
+	ProjectID      domain.ProjectID
+	Name           string
+	Prompt         string
+	IssueID        string
+	Harness        string
+	Model          string
+	Effort         string
+	Priority       int64
+	QueueSeq       int64
+	Status         domain.BacklogTaskStatus
+	ClaimCount     int64
+	AttemptCount   int64
+	NotBefore      sql.NullTime
+	ClaimedAt      sql.NullTime
+	LeaseExpiresAt sql.NullTime
+	SessionID      *domain.SessionID
+	StartedAt      sql.NullTime
+	FinishedAt     sql.NullTime
+	ExpiresAt      sql.NullTime
+	ErrorMessage   string
+	CreatedBy      string
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
+}
+
 type ChangeLog struct {
 	Seq       int64
 	ProjectID *domain.ProjectID

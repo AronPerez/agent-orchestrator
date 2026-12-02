@@ -29240,6 +29240,8 @@ components:
           type: string
         collisionRadar:
           $ref: '#/components/schemas/CollisionRadarConfig'
+        concurrency:
+          $ref: '#/components/schemas/AutomatedSessionLimits'
         containerReap:
           $ref: '#/components/schemas/ContainerReapConfig'
         defaultBranch:

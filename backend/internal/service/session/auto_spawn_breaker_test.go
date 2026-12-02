@@ -340,3 +340,41 @@ func TestAutoSpawnManualFailuresDoNotRetainNewConfigurations(t *testing.T) {
 		t.Fatalf("manual success retained matching pause: %d", got)
 	}
 }
+
+// A backlog start is automatic: it carries the automation creator and a fresh
+// client request id per claim, and must be refused once its configuration is
+// paused, so the backlog can never retry around the breaker.
+func TestAutoSpawnPausesBacklogStarts(t *testing.T) {
+	svc, _, fc, attempts := newBreakerService(t)
+	fc.spawnErr = fmt.Errorf("spawn: %w", sessionmanager.ErrUnsupportedModel)
+	backlogStart := func(claim int) ports.SpawnConfig {
+		return ports.SpawnConfig{
+			ProjectID: "mer", Kind: domain.KindWorker, CreatedBy: domain.SessionCreatedByAutomation,
+			ClientRequestID: fmt.Sprintf("backlog:task-1:%d", claim), ClientRequestHash: "task-1",
+		}
+	}
+	for i := 1; i <= autoSpawnFailureLimit; i++ {
+		if _, _, _, err := svc.Spawn(context.Background(), backlogStart(i)); spawnCode(err) == "AUTO_SPAWN_PAUSED" {
+			t.Fatalf("backlog attempt %d was refused before the limit", i)
+		}
+	}
+	_, _, _, err := svc.Spawn(context.Background(), backlogStart(autoSpawnFailureLimit+1))
+	if spawnCode(err) != "AUTO_SPAWN_PAUSED" || *attempts != autoSpawnFailureLimit {
+		t.Fatalf("backlog start after %d failures = %v (%d attempts), want AUTO_SPAWN_PAUSED", autoSpawnFailureLimit, err, *attempts)
+	}
+}
+
+// The backlog scheduler retries a launch only when it failed with
+// SPAWN_CREATE_FAILED, i.e. while creating the session row, before any agent
+// could receive its prompt. Pin that mapping so a rename cannot silently turn
+// those retries off, or turn a later stage's failure into a retry.
+func TestSpawnCreateFailureMapsToStableCode(t *testing.T) {
+	err := toSpawnAPIError(fmt.Errorf("spawn: %w: %w", sessionmanager.ErrSpawnCreate, errors.New("database is locked")))
+	if spawnCode(err) != "SPAWN_CREATE_FAILED" {
+		t.Fatalf("create-stage failure = %v, want SPAWN_CREATE_FAILED", err)
+	}
+	later := toSpawnAPIError(fmt.Errorf("spawn x: %w: %w", sessionmanager.ErrSpawnLaunchCommand, errors.New("tmux failed")))
+	if spawnCode(later) == "SPAWN_CREATE_FAILED" {
+		t.Fatalf("launch-command failure mapped to SPAWN_CREATE_FAILED")
+	}
+}
