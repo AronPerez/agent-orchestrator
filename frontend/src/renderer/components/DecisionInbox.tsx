@@ -98,6 +98,9 @@ export function DecisionInbox({
 								const optionNumber = index + 1;
 								const isPendingOption = callPending && pending?.option === optionNumber;
 								const descriptionId = `decision-${call.id}-option-${optionNumber}`;
+								// The recommended option's button also says why it is recommended.
+								const reasonId = option.recommended && call.recommendWhy ? `${descriptionId}-reason` : undefined;
+								const describedBy = reasonId ? `${descriptionId} ${reasonId}` : descriptionId;
 								const noteId = `${descriptionId}-note`;
 								const requiresNote = decisionOptionRequiresNote(call, optionNumber);
 								const note = notes[callKey] ?? "";
@@ -120,7 +123,7 @@ export function DecisionInbox({
 													value={note}
 												/>
 												<Button
-													aria-describedby={descriptionId}
+													aria-describedby={describedBy}
 													className="mt-2 w-full min-w-0 justify-start"
 													disabled={disabled || !note.trim()}
 													size="sm"
@@ -133,7 +136,7 @@ export function DecisionInbox({
 											</form>
 										) : (
 											<Button
-												aria-describedby={descriptionId}
+												aria-describedby={describedBy}
 												className="w-full min-w-0 justify-start"
 												disabled={disabled}
 												onClick={() => onAnswer(entry, optionNumber)}
@@ -148,7 +151,7 @@ export function DecisionInbox({
 										)}
 										<p className="mt-1 px-1 text-caption leading-snug text-muted-foreground" id={descriptionId}>{option.consequence}</p>
 										{option.recommended && call.recommendWhy ? (
-											<p className="mt-0.5 px-1 text-caption leading-snug text-muted-foreground">{t("decisions.recommendedWithReason", { reason: call.recommendWhy })}</p>
+											<p id={reasonId} className="mt-0.5 px-1 text-caption leading-snug text-muted-foreground">{t("decisions.recommendedWithReason", { reason: call.recommendWhy })}</p>
 										) : null}
 									</div>
 								);

@@ -62,6 +62,7 @@ export function DecisionNeedsYouList({
 										values={{ option: recommended.label }}
 										components={{ option: <span className="font-medium text-foreground" /> }}
 									/>
+									{call.recommendWhy ? ` · ${call.recommendWhy}` : null}
 								</p>
 							) : null}
 						</div>
