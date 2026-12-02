@@ -1,6 +1,6 @@
 import { LoaderCircle } from "@/components/app-icons";
 import { useState } from "react";
-import { useTranslation } from "react-i18next";
+import { Trans, useTranslation } from "react-i18next";
 import type { DecisionAnswerHold } from "../lib/decision-answer-guard";
 import { decisionOptionRequiresNote, type DecisionInboxAnswer, type DecisionInboxEntry } from "../lib/decision-inbox";
 import { cn } from "../lib/utils";
@@ -20,6 +20,12 @@ type DecisionInboxProps = {
 	unreadCallIds?: ReadonlySet<string>;
 	/** `${sourceHostId}:${callId}` → why that call's answer cannot be sent (shared with the Decisions page). */
 	held?: ReadonlyMap<string, DecisionAnswerHold>;
+	/**
+	 * Opens a call's full view. With it, a call this computer can open shows as a short card:
+	 * the recommendation, one button that takes it, and Open. Other calls keep every option.
+	 */
+	onOpen?: (entry: DecisionInboxEntry) => void;
+	canOpen?: (entry: DecisionInboxEntry) => boolean;
 };
 
 function sameCall(entry: DecisionInboxEntry, target?: { sourceHostId: string; callId: string }): boolean {
@@ -36,6 +42,8 @@ export function DecisionInbox({
 	onRetry,
 	unreadCallIds,
 	held,
+	onOpen,
+	canOpen,
 }: DecisionInboxProps) {
 	const { t } = useTranslation();
 	const [notes, setNotes] = useState<Record<string, string>>({});
@@ -65,6 +73,8 @@ export function DecisionInbox({
 				// An answer in flight or possibly recorded unseen holds every choice.
 				const hold = held?.get(callKey);
 				const disabled = Boolean(pending) || hold !== undefined;
+				// A call this computer can open shows short, with Open for the rest.
+				const openShort = canOpen?.(entry) ? onOpen : undefined;
 				return (
 					<article
 						className={cn("border-t border-border px-3 py-3 first:border-t-0", unread && "bg-interactive-hover")}
@@ -75,6 +85,9 @@ export function DecisionInbox({
 						<p className="text-caption font-medium text-status-needs-you">
 							{call.projectName ? t("decisionInbox.neededForProject", { project: call.projectName }) : t("decisionInbox.needed")}
 						</p>
+						{openShort ? (
+							<ShortCard entry={entry} disabled={disabled} pendingOption={callPending ? pending?.option : undefined} onAnswer={onAnswer} onOpen={openShort} />
+						) : <>
 						<h3 className="mt-1 text-control font-medium leading-snug text-foreground">{call.title}</h3>
 						<p className="mt-1 whitespace-pre-wrap text-caption leading-relaxed text-muted-foreground">{call.context}</p>
 						<p className="mt-1.5 truncate text-caption text-passive">
@@ -141,6 +154,7 @@ export function DecisionInbox({
 								);
 							})}
 						</div>
+						</>}
 						{error ? <p className="mt-2 text-caption text-error" role="alert">{error}</p> : null}
 						{hold === "unconfirmed" ? (
 							<p className="mt-2 flex flex-wrap items-center gap-x-2 text-caption text-status-in-review" role="status">
@@ -152,5 +166,59 @@ export function DecisionInbox({
 				);
 			})}
 		</section>
+	);
+}
+
+/**
+ * A waiting call in short: what is asked, what is recommended, one button that
+ * takes the recommendation, and Open for the full view with the other options.
+ * A recommendation that needs a note opens the call instead of sending.
+ */
+function ShortCard({ entry, disabled, pendingOption, onAnswer, onOpen }: {
+	entry: DecisionInboxEntry;
+	disabled: boolean;
+	pendingOption?: number;
+	onAnswer: (entry: DecisionInboxEntry, option: number, note?: string) => void;
+	onOpen: (entry: DecisionInboxEntry) => void;
+}) {
+	const { t } = useTranslation();
+	const { call } = entry;
+	const index = call.options.findIndex((option) => option.recommended);
+	const recommended = index >= 0 ? call.options[index] : undefined;
+	const others = recommended ? call.options.length - 1 : 0;
+	const sending = recommended !== undefined && pendingOption === index + 1;
+	return (
+		<>
+			<h3 className="mt-1 text-control font-medium leading-snug text-foreground">
+				<button type="button" className="text-left hover:underline focus-visible:underline" onClick={() => onOpen(entry)}>{call.title}</button>
+			</h3>
+			{recommended ? (
+				<p className="mt-1 line-clamp-2 text-caption leading-relaxed text-muted-foreground">
+					<Trans i18nKey="decisions.needsYou.recommended" values={{ option: recommended.label }} components={{ option: <span className="font-medium text-foreground" /> }} />
+				</p>
+			) : null}
+			<p className="mt-1.5 truncate text-caption text-passive">
+				{call.ownerSessionName} · {call.machineLabel || entry.sourceHostLabel}
+			</p>
+			<div className="mt-2.5 flex min-w-0 items-center gap-2">
+				{recommended ? (
+					<Button
+						type="button"
+						size="sm"
+						variant="accent"
+						className="min-w-0 justify-start"
+						disabled={disabled}
+						aria-busy={sending || undefined}
+						onClick={() => decisionOptionRequiresNote(call, index + 1) ? onOpen(entry) : onAnswer(entry, index + 1)}
+					>
+						{sending ? <LoaderCircle className="size-icon-sm shrink-0 animate-spin" aria-hidden="true" /> : null}
+						<span className="truncate">{recommended.label}</span>
+					</Button>
+				) : null}
+				<Button type="button" size="sm" variant="secondary" className="ml-auto shrink-0" onClick={() => onOpen(entry)}>
+					{others > 0 ? t("decisionInbox.openWithOthers", { count: others }) : t("decisionInbox.open")}
+				</Button>
+			</div>
+		</>
 	);
 }

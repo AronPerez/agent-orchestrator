@@ -1,4 +1,6 @@
 import { createContext, useCallback, useContext, useId, useLayoutEffect, useRef, type ReactNode } from "react";
+import { useTranslation } from "react-i18next";
+import { ConfirmDialog } from "./ConfirmDialog";
 
 type ReportDraft = (formId: string, dirty: boolean) => void;
 
@@ -36,4 +38,27 @@ export function useDecisionDraft(dirty: boolean): void {
 	}, [report, formId, dirty]);
 	// A form that goes away, sent or not, no longer holds anything.
 	useLayoutEffect(() => () => report?.(formId, false), [report, formId]);
+}
+
+/** Asks before closing a decision whose unsent text would be lost; Cancel takes focus so a repeated Enter keeps it. */
+export function DiscardDraftDialog({ open, onConfirm, onOpenChange, onCloseAutoFocus }: {
+	open: boolean;
+	onConfirm: () => void;
+	onOpenChange: (open: boolean) => void;
+	onCloseAutoFocus?: (event: Event) => void;
+}) {
+	const { t } = useTranslation();
+	return (
+		<ConfirmDialog
+			open={open}
+			title={t("decisions.tabs.discardTitle")}
+			description={t("decisions.tabs.discardBody")}
+			confirmLabel={t("decisions.tabs.discardConfirm")}
+			destructive
+			initialFocus="cancel"
+			onConfirm={onConfirm}
+			onOpenChange={onOpenChange}
+			onCloseAutoFocus={onCloseAutoFocus}
+		/>
+	);
 }

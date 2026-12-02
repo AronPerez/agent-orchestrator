@@ -62,6 +62,8 @@ import { captureRendererEvent } from "../lib/telemetry";
 import { captureTopbarAction } from "../lib/topbar-telemetry";
 import { recordManualWorkerOpen } from "../lib/session-management-telemetry";
 import { cn } from "../lib/utils";
+import type { DecisionInboxEntry } from "../lib/decision-inbox";
+import { DecisionCallOverlay } from "./DecisionCallOverlay";
 import { DecisionInbox } from "./DecisionInbox";
 import { Button } from "./ui/button";
 import { Pressable } from "./ui/pressable";
@@ -393,6 +395,9 @@ export function NotificationCenter({ style }: NotificationCenterProps) {
 	// when visibleUnreadKey is unchanged (removing ids from the ref alone does not).
 	const [ackRetryNonce, setAckRetryNonce] = useState(0);
 	const [open, setOpen] = useState(false);
+	// A decision call opened from the bell, laid over the current screen.
+	const [overlayCallId, setOverlayCallId] = useState<string | undefined>(undefined);
+	const bellButton = useRef<HTMLButtonElement>(null);
 	const markNotificationPick = useTelemetrySurface("notifications_panel", open, { choice: true });
 	// Opening marks unread as read, which would drop the highlight under the
 	// cursor. Keep the open-time unread ids highlighted until the panel closes.
@@ -409,7 +414,18 @@ export function NotificationCenter({ style }: NotificationCenterProps) {
 	const allQuery = useNotificationsQuery("all", open);
 	const remoteUnread = useRemoteNotificationHosts("unread");
 	const remoteAll = useRemoteNotificationHosts("all", open);
-	const decisionInbox = useDecisionInbox(open);
+	// The overlay steps through the bell's calls, so they stay fresh while it is open.
+	const decisionInbox = useDecisionInbox(open || overlayCallId !== undefined);
+	// A call opens over the page when this computer's ledger holds it; one only a linked machine
+	// has listed so far keeps every option in the bell until it syncs.
+	const canOpenDecision = useCallback(
+		(entry: DecisionInboxEntry) => entry.sourceHostId === LOCAL_HOST || decisionInbox.localStates.get(entry.call.id) === "needs_you",
+		[decisionInbox.localStates],
+	);
+	const openableDecisionIds = useMemo(
+		() => decisionInbox.entries.filter(canOpenDecision).map((entry) => entry.call.id),
+		[canOpenDecision, decisionInbox.entries],
+	);
 	// CloudNotificationRuntime keeps this list live; the panel only reads it.
 	// Its response also carries the server's total unread count for the badge.
 	const cloudAll = useCloudNotifications("all", { live: false });
@@ -811,12 +827,13 @@ export function NotificationCenter({ style }: NotificationCenterProps) {
 	const rowCount = rows.length + decisionInbox.entries.length;
 
 	return (
+		<>
 		<Popover onOpenChange={setPanelOpen} open={open}>
 			{/* Keep the drawer anchored to layout bounds while the bell scales on press. */}
 			<PopoverAnchor asChild>
 				<span className="inline-flex shrink-0" ref={anchorRef}>
 					<PopoverTrigger asChild>
-						<Button type="button" size="icon-sm"
+						<Button ref={bellButton} type="button" size="icon-sm"
 							data-telemetry-id="topbar.notifications"
 							aria-label={unreadCount > 0 ? t("notify.unreadCount", { count: unreadCount }) : t("notify.bell")}
 							className="relative"
@@ -951,6 +968,11 @@ export function NotificationCenter({ style }: NotificationCenterProps) {
 							pending={decisionInbox.pending}
 							unreadCallIds={unreadCallIds}
 							held={decisionInbox.held}
+							canOpen={canOpenDecision}
+							onOpen={(entry) => {
+								setPanelOpen(false);
+								setOverlayCallId(entry.call.id);
+							}}
 						/>
 						{rows.map((row) => {
 							if (row.kind === "cloud") {
@@ -1069,6 +1091,8 @@ export function NotificationCenter({ style }: NotificationCenterProps) {
 				</TooltipProvider>
 			</PopoverContent>
 		</Popover>
+		<DecisionCallOverlay waitingIds={openableDecisionIds} openId={overlayCallId} onOpenIdChange={setOverlayCallId} returnFocus={bellButton} />
+		</>
 	);
 }
 

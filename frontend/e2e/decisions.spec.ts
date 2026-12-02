@@ -166,6 +166,34 @@ test("decisions: the sidebar count opens what needs you, an answer moves on to t
 	await expect(panel.getByRole("list", { name: "History" }).getByText("Sent to worker dec_auth")).toBeVisible();
 });
 
+test("decisions: the bell opens a waiting call over the page, an answer moves to the next, and the last one closes it", async ({ page }) => {
+	const ledger = new Ledger([
+		call("dec_first", "Rotate the signing key now?", { raisedAt: iso(3 * hour) }),
+		call("dec_second", "Pin the SDK to 4.2?", { raisedAt: iso(hour) }),
+	]);
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await openDecisions(page, ledger);
+	const bell = page.locator("[data-telemetry-id='topbar.notifications']");
+	await bell.click();
+	const inbox = page.getByRole("group", { name: "Decisions needing you" });
+	await expect(inbox.getByText("Recommended: Ship it").first()).toBeVisible();
+	await inbox.getByRole("button", { name: "Open · 1 other option" }).first().click();
+
+	// The call opens over the page, the longest-waiting first, and the bell closes.
+	const overlay = page.getByRole("dialog", { name: "Decision 1 of 2" });
+	await expect(overlay.getByRole("heading", { level: 2 })).toHaveText("Rotate the signing key now?");
+	await expect(inbox).toHaveCount(0);
+	await overlay.getByRole("button", { name: "Choose: Wait" }).click();
+	// After the receipt, the other waiting call takes its place.
+	await expect(page.getByRole("dialog").getByRole("heading", { level: 2 })).toHaveText("Pin the SDK to 4.2?");
+	await page.getByRole("dialog").getByRole("button", { name: "Choose: Ship it" }).click();
+	// The last one answered, the overlay closes and focus is back on the bell.
+	await expect(page.getByRole("dialog")).toHaveCount(0);
+	await expect(bell).toBeFocused();
+	expect(ledger.calls.get("dec_first")!.chosenLabel).toBe("Wait");
+	expect(ledger.calls.get("dec_second")!.chosenLabel).toBe("Ship it");
+});
+
 test("decisions: search covers closed and old calls and opens them in the panel", async ({ page }) => {
 	const ledger = new Ledger([
 		call("dec_live", "Auth retries"),

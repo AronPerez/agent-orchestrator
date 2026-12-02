@@ -501,6 +501,59 @@ describe("DecisionsView", () => {
 			await waitFor(() => expect(navigateMock).toHaveBeenCalledWith({ to: "/decisions", search: { ...search, project: "shop" }, replace: true }), { timeout: 4_000 });
 		});
 
+		it("asks before closing a call opened from the list that holds unsent text, from its button or Escape", async () => {
+			answer(board([oldest]), { dec_1: oldest });
+			renderView(<DecisionsView view="needs" callId="dec_1" />);
+			const page = await screen.findByRole("complementary", { name: "Decision" });
+			const note = await openNote();
+			act(() => note.focus());
+			await userEvent.keyboard("not sent yet");
+			navigateMock.mockClear();
+
+			await userEvent.click(within(page).getByRole("button", { name: "Close decision" }));
+			const confirm = await screen.findByRole("dialog", { name: "Close this decision?" });
+			await userEvent.click(within(confirm).getByRole("button", { name: "Cancel" }));
+			expect(navigateMock).not.toHaveBeenCalled();
+			expect(screen.getByRole("textbox", { name: "Note for the session" })).toHaveValue("not sent yet");
+
+			act(() => screen.getByRole("textbox", { name: "Note for the session" }).focus());
+			await userEvent.keyboard("{Escape}");
+			await userEvent.click(within(await screen.findByRole("dialog", { name: "Close this decision?" })).getByRole("button", { name: "Close and discard" }));
+			expect(navigateMock).toHaveBeenCalledWith({ to: "/decisions", search: { view: "needs" } });
+		});
+
+		it("asks the same beside the board, but not for a call kept open as a tab", async () => {
+			answer(board([oldest]), { dec_1: oldest });
+			const view = renderView(<DecisionsView callId="dec_1" />);
+			const panel = await screen.findByRole("complementary", { name: "Decision" });
+			const note = await openNote();
+			act(() => note.focus());
+			await userEvent.keyboard("not sent yet");
+			await userEvent.click(within(panel).getByRole("button", { name: "Close decision" }));
+			expect(await screen.findByRole("dialog", { name: "Close this decision?" })).toBeInTheDocument();
+			await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+			// Kept, its text lives on in its tab: closing the panel needs no question.
+			await userEvent.click(within(panel).getByRole("button", { name: "Keep open" }));
+			navigateMock.mockClear();
+			await userEvent.click(within(panel).getByRole("button", { name: "Close decision" }));
+			expect(screen.queryByRole("dialog", { name: "Close this decision?" })).not.toBeInTheDocument();
+			expect(navigateMock).toHaveBeenCalledWith({ to: "/decisions", search: {} });
+			view.unmount();
+		});
+
+		it("leaves a kept call with unsent text in its tab when switching to the list", async () => {
+			answer(board([oldest, middle]), { dec_1: oldest, dec_2: middle });
+			renderView(<DecisionsView callId="dec_1" />);
+			const panel = await screen.findByRole("complementary", { name: "Decision" });
+			const note = await openNote();
+			act(() => note.focus());
+			await userEvent.keyboard("not sent yet");
+			await userEvent.click(within(panel).getByRole("button", { name: "Keep open" }));
+			await userEvent.click(within(strip()).getByRole("tab", { name: "Needs you 2" }));
+			expect(navigateMock).toHaveBeenLastCalledWith({ to: "/decisions", search: { view: "needs" } });
+		});
+
 		it("gives way to a search, which shows its results instead", async () => {
 			answer(board([oldest]), { dec_1: oldest });
 			getMock.mockImplementation((path: string) => path === "/api/v1/decisions/board"

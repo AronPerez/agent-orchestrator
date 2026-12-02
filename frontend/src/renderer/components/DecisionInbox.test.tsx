@@ -190,4 +190,47 @@ describe("DecisionInbox", () => {
 		expect(screen.getByRole("button", { name: /Ship today/ })).toBeDisabled();
 		expect(screen.queryByRole("status")).not.toBeInTheDocument();
 	});
+
+	describe("short card for a call this computer can open", () => {
+		const props = (onAnswer = vi.fn(), onOpen = vi.fn()) => ({ entries: [entry], isLoading: false, loadFailed: false, onAnswer, onRetry: vi.fn(), onOpen, canOpen: () => true });
+
+		it("shows the recommendation, takes it in one click, and opens the call for the rest", async () => {
+			const onAnswer = vi.fn();
+			const onOpen = vi.fn();
+			render(<DecisionInbox {...props(onAnswer, onOpen)} />);
+			expect(screen.getByText(/^Recommended:/).closest("p")).toHaveTextContent("Recommended: Ship today");
+			expect(screen.queryByText(entry.call.context)).not.toBeInTheDocument();
+			expect(screen.queryByRole("button", { name: /Soak overnight/ })).not.toBeInTheDocument();
+			await userEvent.click(screen.getByRole("button", { name: "Ship today" }));
+			expect(onAnswer).toHaveBeenCalledWith(entry, 1);
+			await userEvent.click(screen.getByRole("button", { name: "Open · 1 other option" }));
+			await userEvent.click(screen.getByRole("button", { name: entry.call.title }));
+			expect(onOpen).toHaveBeenCalledTimes(2);
+			expect(onOpen).toHaveBeenCalledWith(entry);
+		});
+
+		it("opens the call, not send, when the recommendation needs a note", async () => {
+			const onAnswer = vi.fn();
+			const onOpen = vi.fn();
+			const changes = { ...planEntry, call: { ...planEntry.call, options: planEntry.call.options.map((option, index) => ({ ...option, recommended: index === 1 })) } };
+			render(<DecisionInbox {...props(onAnswer, onOpen)} entries={[changes]} />);
+			await userEvent.click(screen.getByRole("button", { name: "Approve with changes" }));
+			expect(onAnswer).not.toHaveBeenCalled();
+			expect(onOpen).toHaveBeenCalledWith(changes);
+		});
+
+		it("offers only Open when nothing is recommended", () => {
+			const none = { ...entry, call: { ...entry.call, options: entry.call.options.map((option) => ({ ...option, recommended: false })) } };
+			render(<DecisionInbox {...props()} entries={[none]} />);
+			expect(screen.queryByText(/^Recommended:/)).not.toBeInTheDocument();
+			expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual([entry.call.title, "Open"]);
+		});
+
+		it("keeps every option for a call it cannot open here yet", () => {
+			render(<DecisionInbox {...props()} canOpen={() => false} />);
+			expect(screen.getByText(entry.call.context)).toBeInTheDocument();
+			expect(screen.getByRole("button", { name: /Soak overnight/ })).toBeInTheDocument();
+			expect(screen.queryByRole("button", { name: /^Open/ })).not.toBeInTheDocument();
+		});
+	});
 });
