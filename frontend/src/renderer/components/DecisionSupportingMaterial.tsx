@@ -37,7 +37,7 @@ function Group({ label, children }: { label: string; children: ReactNode }) {
 	);
 }
 
-/** Later calls that name this one in their text, newest first. Search finds them by id; the text decides. */
+/** Later calls that name this one in their context or outcome, newest first. Search finds them by id; the text decides. */
 export function useLaterDecisions(call: Pick<DecisionCall, "id">): DecisionCall[] {
 	const search = useQuery({
 		queryKey: decisionKeys.search(call.id, LATER_SEARCH_LIMIT),
@@ -45,7 +45,7 @@ export function useLaterDecisions(call: Pick<DecisionCall, "id">): DecisionCall[
 		staleTime: 30_000,
 	});
 	return (search.data ?? [])
-		.filter((other) => other.id !== call.id && citesDecision(other.context, call.id))
+		.filter((other) => other.id !== call.id && (citesDecision(other.context, call.id) || citesDecision(other.outcome ?? "", call.id)))
 		.sort((a, b) => b.raisedAt.localeCompare(a.raisedAt));
 }
 
