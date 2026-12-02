@@ -37,15 +37,18 @@ function Group({ label, children }: { label: string; children: ReactNode }) {
 	);
 }
 
-/** Later calls that name this one in their context or outcome, newest first. Search finds them by id; the text decides. */
-export function useLaterDecisions(call: Pick<DecisionCall, "id">): DecisionCall[] {
+/** Calls raised after this one that name it in their context or outcome, newest first. Search finds them by id; the text decides. */
+export function useLaterDecisions(call: Pick<DecisionCall, "id" | "raisedAt">): DecisionCall[] {
 	const search = useQuery({
 		queryKey: decisionKeys.search(call.id, LATER_SEARCH_LIMIT),
 		queryFn: ({ signal }) => fetchDecisionSearch(call.id, LATER_SEARCH_LIMIT, signal),
 		staleTime: 30_000,
 	});
+	const raisedAt = Date.parse(call.raisedAt);
+	const namesThisCall = (other: DecisionCall) => citesDecision(other.context, call.id) || citesDecision(other.outcome ?? "", call.id);
 	return (search.data ?? [])
-		.filter((other) => other.id !== call.id && (citesDecision(other.context, call.id) || citesDecision(other.outcome ?? "", call.id)))
+		// An outcome is written after its call, so it can name a call raised later than its own: that is an earlier decision, not a later one.
+		.filter((other) => other.id !== call.id && Date.parse(other.raisedAt) > raisedAt && namesThisCall(other))
 		.sort((a, b) => b.raisedAt.localeCompare(a.raisedAt));
 }
 
