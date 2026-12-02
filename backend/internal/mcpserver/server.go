@@ -128,8 +128,8 @@ func (s *server) handleMCP(ctx context.Context, state *mcpState, line []byte) *m
 		resp.Result = map[string]any{}
 	case "tools/list":
 		tools := append([]map[string]any{}, mcpTools...)
-		if a2uiOffered() {
-			tools = append(tools, a2uiTool)
+		if guide, ok := a2uiGuide(); ok {
+			tools = append(tools, a2uiTool(guide))
 		}
 		tools = append(tools, s.cuaTools(ctx, state)...)
 		resp.Result = map[string]any{"tools": tools}

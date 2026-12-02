@@ -19,6 +19,7 @@ type mcpReply struct {
 		ServerInfo      struct{ Name string }      `json:"serverInfo"`
 		Tools           []struct {
 			Name        string
+			Description string
 			InputSchema struct {
 				Properties map[string]map[string]any
 				Required   []string

@@ -2631,6 +2631,7 @@ func shellTerminalOperations() []operation {
 			resps: []respUnit{
 				{http.StatusCreated, controllers.PublishA2UIResponse{}},
 				{http.StatusBadRequest, envelope.APIError{}},
+				{http.StatusRequestEntityTooLarge, envelope.APIError{}},
 				{http.StatusNotFound, envelope.APIError{}},
 				{http.StatusConflict, envelope.APIError{}},
 				{http.StatusInternalServerError, envelope.APIError{}},
