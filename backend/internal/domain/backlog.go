@@ -84,29 +84,32 @@ const DefaultBacklogExpiry = 7 * 24 * time.Hour
 
 // BacklogTask is one queued unit of work and its outcome.
 type BacklogTask struct {
-	ID             BacklogTaskID     `json:"id"`
-	ProjectID      ProjectID         `json:"projectId"`
-	Name           string            `json:"name"`
-	Prompt         string            `json:"prompt"`
-	IssueID        IssueID           `json:"issueId,omitempty"`
-	Harness        AgentHarness      `json:"harness,omitempty"`
-	Model          string            `json:"model,omitempty"`
-	Effort         string            `json:"effort,omitempty"`
-	Priority       BacklogPriority   `json:"priority"`
-	QueueSeq       int64             `json:"queueSeq"`
-	Status         BacklogTaskStatus `json:"status"`
-	AttemptCount   int64             `json:"attemptCount"`
-	NotBefore      *time.Time        `json:"notBefore,omitempty"`
-	ClaimedAt      *time.Time        `json:"claimedAt,omitempty"`
-	LeaseExpiresAt *time.Time        `json:"leaseExpiresAt,omitempty"`
-	SessionID      *SessionID        `json:"sessionId,omitempty"`
-	StartedAt      *time.Time        `json:"startedAt,omitempty"`
-	FinishedAt     *time.Time        `json:"finishedAt,omitempty"`
-	ExpiresAt      *time.Time        `json:"expiresAt,omitempty"`
-	ErrorMessage   string            `json:"errorMessage,omitempty"`
-	CreatedBy      string            `json:"createdBy"`
-	CreatedAt      time.Time         `json:"createdAt"`
-	UpdatedAt      time.Time         `json:"updatedAt"`
+	ID        BacklogTaskID     `json:"id"`
+	ProjectID ProjectID         `json:"projectId"`
+	Name      string            `json:"name"`
+	Prompt    string            `json:"prompt"`
+	IssueID   IssueID           `json:"issueId,omitempty"`
+	Harness   AgentHarness      `json:"harness,omitempty"`
+	Model     string            `json:"model,omitempty"`
+	Effort    string            `json:"effort,omitempty"`
+	Priority  BacklogPriority   `json:"priority"`
+	QueueSeq  int64             `json:"queueSeq"`
+	Status    BacklogTaskStatus `json:"status"`
+	// ClaimCount numbers claims; each launch attempt uses a fresh client
+	// request id built from it. AttemptCount counts failed launches only.
+	ClaimCount     int64      `json:"claimCount"`
+	AttemptCount   int64      `json:"attemptCount"`
+	NotBefore      *time.Time `json:"notBefore,omitempty"`
+	ClaimedAt      *time.Time `json:"claimedAt,omitempty"`
+	LeaseExpiresAt *time.Time `json:"leaseExpiresAt,omitempty"`
+	SessionID      *SessionID `json:"sessionId,omitempty"`
+	StartedAt      *time.Time `json:"startedAt,omitempty"`
+	FinishedAt     *time.Time `json:"finishedAt,omitempty"`
+	ExpiresAt      *time.Time `json:"expiresAt,omitempty"`
+	ErrorMessage   string     `json:"errorMessage,omitempty"`
+	CreatedBy      string     `json:"createdBy"`
+	CreatedAt      time.Time  `json:"createdAt"`
+	UpdatedAt      time.Time  `json:"updatedAt"`
 }
 
 // BacklogFilter selects tasks. Empty Statuses selects every status.
