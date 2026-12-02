@@ -150,3 +150,10 @@ it("keeps a project's dragged session order while its row is not mounted", async
 	useSidebarOrderStore.getState().setGroupOrder("alpha", { pinned: [], rest: ["s2", "s1"] });
 	expect(useSidebarOrderStore.getState().groupOrders.alpha).toEqual({ pinned: [], rest: ["s2", "s1"] });
 });
+
+it("reads no inherited group order for a project id like constructor", async () => {
+	const { groupOrderFor, useSidebarOrderStore } = await import("./sidebar-order-store");
+	expect(groupOrderFor(useSidebarOrderStore.getState().groupOrders, "constructor")).toEqual({ pinned: [], rest: [] });
+	useSidebarOrderStore.getState().setGroupOrder("constructor", { pinned: [], rest: ["a"] });
+	expect(groupOrderFor(useSidebarOrderStore.getState().groupOrders, "constructor")).toEqual({ pinned: [], rest: ["a"] });
+});

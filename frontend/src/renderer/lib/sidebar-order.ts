@@ -197,7 +197,10 @@ function listedSessions(
 	const visible = sortedWorkerSessions(workspace.sessions).filter((session) => session.isTerminated !== true);
 	// The published order is what the group shows now, so splitting it by each
 	// session's current pin reproduces that list exactly.
-	return orderGroupSessions(visible, splitGroupOrder(sessionOrders?.[sessionUiKey(workspace.id, workspace.hostId)] ?? [], visible));
+	// Own keys only: a project id can be an Object property name such as "constructor".
+	const key = sessionUiKey(workspace.id, workspace.hostId);
+	const saved = sessionOrders && Object.hasOwn(sessionOrders, key) ? sessionOrders[key] : undefined;
+	return orderGroupSessions(visible, splitGroupOrder(saved ?? [], visible));
 }
 
 /**

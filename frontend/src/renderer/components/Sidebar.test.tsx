@@ -4880,6 +4880,14 @@ describe("Sidebar", () => {
 		await waitFor(() => expect(document.activeElement?.closest("li[data-project-id]")).toHaveAttribute("data-project-id", "p11"));
 	});
 
+	it("lists a project whose id is an Object property name", () => {
+		renderSidebar({
+			workspaces: [{ ...workspace, id: "constructor", name: "constructor", sessions: [{ ...session, id: "c-1", workspaceId: "constructor", title: "Ship it" }] }],
+		});
+		expect(document.querySelector('li[data-project-id="constructor"]')).not.toBeNull();
+		expect(screen.getByRole("button", { name: /Open Ship it/ })).toBeInTheDocument();
+	});
+
 	it("offers Hide project on a local row right after Pin to top", async () => {
 		renderSidebar({ workspaces: [{ ...workspace, id: "alpha", name: "Alpha" }] });
 		fireEvent.contextMenu(document.querySelector('[data-project-id="alpha"] [data-project-label]')!);

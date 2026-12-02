@@ -8,6 +8,14 @@ const PENDING_CREATED_PROJECTS_STORAGE_KEY = "ao.sidebar.pending-created-project
 export const PINNED_PROJECTS_STORAGE_KEY = "ao.sidebar.pinned-projects";
 export const HIDDEN_PROJECTS_STORAGE_KEY = "ao.sidebar.hidden-projects";
 
+/**
+ * A project's dragged session order. Own keys only: a project id can be any
+ * folder name, including an Object property such as "constructor".
+ */
+export function groupOrderFor(groupOrders: Readonly<Record<string, GroupOrder>>, projectKey: string): GroupOrder {
+	return Object.hasOwn(groupOrders, projectKey) ? groupOrders[projectKey]! : EMPTY_GROUP_ORDER;
+}
+
 function saveHiddenProjectKeys(keys: readonly string[]) {
 	try {
 		if (keys.length > 0) window.localStorage.setItem(HIDDEN_PROJECTS_STORAGE_KEY, JSON.stringify(keys));
@@ -144,19 +152,19 @@ export const useSidebarOrderStore = create<SidebarOrderState>((set, get) => ({
 	},
 	setSessionOrder: (projectKey, order) =>
 		set((state) => {
-			const current = state.sessionOrders[projectKey];
+			const current = Object.hasOwn(state.sessionOrders, projectKey) ? state.sessionOrders[projectKey] : undefined;
 			if (current && current.length === order.length && current.every((id, index) => id === order[index])) return state;
 			return { sessionOrders: { ...state.sessionOrders, [projectKey]: [...order] } };
 		}),
 	clearSessionOrder: (projectKey) =>
 		set((state) => {
-			if (!(projectKey in state.sessionOrders)) return state;
+			if (!Object.hasOwn(state.sessionOrders, projectKey)) return state;
 			const { [projectKey]: _removed, ...rest } = state.sessionOrders;
 			return { sessionOrders: rest };
 		}),
 	setGroupOrder: (projectKey, order) =>
 		set((state) => {
-			const current = state.groupOrders[projectKey] ?? EMPTY_GROUP_ORDER;
+			const current = groupOrderFor(state.groupOrders, projectKey);
 			if (current === order) return state;
 			return { groupOrders: { ...state.groupOrders, [projectKey]: order } };
 		}),

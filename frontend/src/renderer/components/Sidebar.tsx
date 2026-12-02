@@ -160,11 +160,11 @@ import { FOOTER_RAIL_BUTTON_CLASS, SidebarUpdateRail, SidebarUpdateRow } from ".
 import { SettingsSaveStatus, useSettingsPage } from "./SettingsDialog";
 import { useUiStore } from "../stores/ui-store";
 import { newDesktopUiEnabled } from "../lib/new-desktop-ui";
-import { hiddenProjectKey, useSidebarOrderStore } from "../stores/sidebar-order-store";
+import { groupOrderFor, hiddenProjectKey, useSidebarOrderStore } from "../stores/sidebar-order-store";
 import { useSessionImportStore } from "../stores/session-import-store";
 import { isSessionUnread, sessionReadKey, useSessionReadStore, useSessionUnread } from "../stores/session-read-store";
 import { useOrchestratorReplyState } from "../stores/orchestrator-reply-store";
-import { applyOrder, EMPTY_GROUP_ORDER, type GroupOrder, isPinnedWorker, mergeListedOrder, orderGroupSessions, pinnedFirst, pruneGroupOrder, splitGroupOrder } from "../lib/sidebar-order";
+import { applyOrder, type GroupOrder, isPinnedWorker, mergeListedOrder, orderGroupSessions, pinnedFirst, pruneGroupOrder, splitGroupOrder } from "../lib/sidebar-order";
 import { useKeybindingsStore } from "../stores/keybindings-store";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { SessionArchiveDialog, type SessionArchiveChoice } from "./SessionArchiveDialog";
@@ -412,11 +412,11 @@ function leadingPinnedCount(sessions: readonly WorkspaceSession[]): number {
 function useGroupOrder(groupKey: string, visibleSessions: readonly WorkspaceSession[]) {
 	// Kept in the store, not the row: hiding a project (or Show less) unmounts
 	// its row, and showing it again must keep the order the user dragged.
-	const order = useSidebarOrderStore((state) => state.groupOrders[groupKey] ?? EMPTY_GROUP_ORDER);
+	const order = useSidebarOrderStore((state) => groupOrderFor(state.groupOrders, groupKey));
 	const setOrder = useCallback((next: GroupOrder) => useSidebarOrderStore.getState().setGroupOrder(groupKey, next), [groupKey]);
 	useEffect(() => {
 		const { groupOrders, setGroupOrder } = useSidebarOrderStore.getState();
-		setGroupOrder(groupKey, pruneGroupOrder(groupOrders[groupKey] ?? EMPTY_GROUP_ORDER, visibleSessions));
+		setGroupOrder(groupKey, pruneGroupOrder(groupOrderFor(groupOrders, groupKey), visibleSessions));
 	}, [groupKey, visibleSessions]);
 	return [order, setOrder] as const;
 }

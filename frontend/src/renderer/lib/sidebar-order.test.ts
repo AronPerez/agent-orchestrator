@@ -147,3 +147,10 @@ describe("reconcileHiddenProjectKeys", () => {
 		expect(reconcileHiddenProjectKeys([other], { projects: [], remote: new Map() })).toEqual([other]);
 	});
 });
+
+describe("buildSidebarSessionOrder with an Object property name as a project id", () => {
+	it("reads no inherited session order", () => {
+		const project: WorkspaceSummary = { id: "constructor", name: "constructor", path: "/constructor", sessions: [row("c-1")] };
+		expect(buildSidebarSessionOrder({ workspaces: [project], sessionOrders: {} }).map((entry) => entry.sessionId)).toEqual(["c-1"]);
+	});
+});
