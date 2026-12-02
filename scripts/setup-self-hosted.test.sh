@@ -632,7 +632,11 @@ PY
 		[[ "$1" == tunnel-linked ]] && mode=linked
 		[[ "$1" == tunnel-pairing-code ]] && mode=code
 		result=0
-		env HOME="$tmp/home" PATH="$tmp/bin" AO_HOST_INSTALL_DIR="$tmp/host" \
+		# A release-repo override must outlive the install: the service's
+		# in-place updates (hostupdate) read it from the daemon's environment.
+		release_repo_env=()
+		[[ "$1" == tunnel-pairing ]] && release_repo_env=(AO_RELEASE_REPO=someone/ao-fork)
+		env HOME="$tmp/home" PATH="$tmp/bin" AO_HOST_INSTALL_DIR="$tmp/host" ${release_repo_env[@]+"${release_repo_env[@]}"} \
 			TEST_AO_HOST_ROOT="$tmp/host" TEST_AO_READY_AFTER_INSTALL=1 TEST_AO_TUNNEL_PAIRING="$mode" \
 			/bin/bash "$script" --bundle "$bundle" --tunnel > "$tmp/out" 2>&1 || result=$?
 		if [[ "$1" == tunnel-pairing ]]; then
@@ -644,6 +648,9 @@ PY
 			TEST_SERVICE_PATH_CAPTURE="$tmp/service-path" "$tmp/host/run-daemon.sh"
 			[[ ":$(<"$tmp/service-path"):" == *":$tmp/host/current/resources/acp-runtime/node/bin:"* ]] || {
 				printf '%s\n' 'daemon service PATH omits bundled Node' >&2; exit 1;
+			}
+			grep -qx 'export AO_RELEASE_REPO=someone/ao-fork' "$tmp/host/run-daemon.sh" || {
+				printf '%s\n' 'daemon service drops AO_RELEASE_REPO' >&2; cat "$tmp/host/run-daemon.sh" >&2; exit 1;
 			}
 		elif [[ "$1" == tunnel-pairing-code ]]; then
 			# A release with pairing codes shows a code, not the password.

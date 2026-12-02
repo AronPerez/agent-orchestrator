@@ -28,7 +28,7 @@ func (f *fakeLaunchctl) run(_ context.Context, name string, args ...string) ([]b
 func launchdUpdater(t *testing.T, f *fakeLaunchctl, version string) *Updater {
 	t.Helper()
 	root := t.TempDir()
-	env := map[string]string{"HOME": "/Users/u", "PATH": "/usr/bin:/bin", "AO_PORT": "3927"}
+	env := map[string]string{"HOME": "/Users/u", "PATH": "/usr/bin:/bin", "AO_PORT": "3927", "AO_RELEASE_REPO": "someone/ao-fork"}
 	return &Updater{version: version, kind: kindLaunchd, root: root, run: f.run, getenv: func(name string) string { return env[name] }}
 }
 
@@ -125,7 +125,7 @@ func TestLaunchdStart(t *testing.T) {
 	for i, key := range doc.Dict.Env.Keys {
 		env[key] = doc.Dict.Env.Values[i]
 	}
-	if env["HOME"] != "/Users/u" || env["PATH"] != "/usr/bin:/bin" || env["AO_PORT"] != "3927" || env["AO_HOST_INSTALL_DIR"] != u.root {
+	if env["HOME"] != "/Users/u" || env["PATH"] != "/usr/bin:/bin" || env["AO_PORT"] != "3927" || env["AO_HOST_INSTALL_DIR"] != u.root || env["AO_RELEASE_REPO"] != "someone/ao-fork" {
 		t.Errorf("EnvironmentVariables = %v", env)
 	}
 	if plutil, err := exec.LookPath("plutil"); err == nil {

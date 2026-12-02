@@ -156,3 +156,23 @@ func TestStartOutlivesTheRequest(t *testing.T) {
 		t.Fatalf("commands ran with the request's cancelled context: %v", cancelled)
 	}
 }
+
+func TestStartForwardsTheReleaseRepoOverride(t *testing.T) {
+	f := &fakeSystemd{}
+	env := map[string]string{"HOME": "/home/u", "PATH": "/usr/bin", "AO_RELEASE_REPO": "someone/ao-fork"}
+	if err := updater(f, "0.15.0", env).Start(context.Background(), ""); err != nil {
+		t.Fatal(err)
+	}
+	run := f.calls[len(f.calls)-1]
+	if !slices.Contains(run, "--setenv=AO_RELEASE_REPO=someone/ao-fork") {
+		t.Errorf("systemd-run args drop AO_RELEASE_REPO: %v", run)
+	}
+
+	f = &fakeSystemd{}
+	if err := updater(f, "0.15.0", map[string]string{"HOME": "/home/u"}).Start(context.Background(), ""); err != nil {
+		t.Fatal(err)
+	}
+	if run := f.calls[len(f.calls)-1]; slices.ContainsFunc(run, func(arg string) bool { return strings.HasPrefix(arg, "--setenv=AO_RELEASE_REPO=") }) {
+		t.Errorf("unset AO_RELEASE_REPO passed anyway: %v", run)
+	}
+}
