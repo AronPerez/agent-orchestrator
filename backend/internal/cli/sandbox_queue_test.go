@@ -23,6 +23,30 @@ import (
 
 const testQueueToken = "0123456789abcdef0123456789abcdef"
 
+// laterDrains records the later drains a hook starts; no test may start the
+// real one, which would run this test binary as `ao hooks agy drain-later`.
+var laterDrains struct {
+	sync.Mutex
+	dirs []string
+}
+
+func init() {
+	startLaterDrain = func(dir string) error {
+		laterDrains.Lock()
+		defer laterDrains.Unlock()
+		laterDrains.dirs = append(laterDrains.dirs, dir)
+		return nil
+	}
+}
+
+func takeLaterDrains() []string {
+	laterDrains.Lock()
+	defer laterDrains.Unlock()
+	dirs := laterDrains.dirs
+	laterDrains.dirs = nil
+	return dirs
+}
+
 // sandboxTransport fails every connection the way agy's macOS sandbox does.
 type sandboxTransport struct{}
 
@@ -137,7 +161,7 @@ func TestSandboxedCommandIsQueued(t *testing.T) {
 		}
 		items := queuedItems(t, queue)
 		last := items[len(items)-1]
-		if !slices.Equal(last.Args, args) || last.SessionID != "w-1" || last.Token != testQueueToken {
+		if !slices.Equal(last.Args, args) || last.SessionID != "w-1" || last.Token != testQueueToken || last.Dir != "pkg" {
 			t.Fatalf("%v: queued %+v", args, last)
 		}
 	}
@@ -452,14 +476,13 @@ func TestAgyHookDeliversOneAtATime(t *testing.T) {
 	daemon := startQueueDaemon(t, 0)
 	workspace, queue := agyWorkspace(t)
 	writeQueueItem(t, queue, "1-a.json", []string{"report", "--checkpoint", "--note", "x"})
-	lock, err := os.OpenFile(filepath.Join(queue, sandboxQueueLock), os.O_RDWR|os.O_CREATE, 0o600)
-	if err != nil {
-		t.Fatal(err)
+	// Another process holds this session's delivery lock, which lives under
+	// AO's data directory where the worker cannot replace it.
+	lock, ok := sandboxQueueLock("w-1", "drain")
+	if !ok {
+		t.Fatal("could not take the session's delivery lock")
 	}
 	defer func() { _ = lock.Close() }()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
-		t.Fatal(err)
-	}
 	runAgyHook(t, workspace, nil)
 	if got := daemon.paths(); len(got) != 0 {
 		t.Fatalf("a second hook delivered while the first held the queue: %v", got)
@@ -618,5 +641,196 @@ func TestAgyHookRefusesAQueueSwappedWhileOpening(t *testing.T) {
 		if _, err := os.Stat(path); err != nil {
 			t.Fatalf("the hook removed %s: %v", path, err)
 		}
+	}
+}
+
+func TestOversizedCommandIsNotQueued(t *testing.T) {
+	agySession(t, "")
+	workspace, queue := agyWorkspace(t)
+	big := strings.Repeat("x", sandboxQueueMaxBytes)
+	if _, err := runInSandbox(t, workspace, sandboxTransport{}, "send", "--session", "o-1", "--message", big); err == nil {
+		t.Fatal("a command the hook would refuse must keep its original error, not be reported queued")
+	}
+	if items := queuedItems(t, queue); len(items) != 0 {
+		t.Fatalf("queued %d items", len(items))
+	}
+}
+
+// artifactDaemon answers artifact registrations and records the working
+// directory each was sent from.
+func artifactDaemon(t *testing.T) *queueDaemon {
+	t.Helper()
+	return startQueueDaemon(t, 0)
+}
+
+func TestQueuedCommandRunsInItsOwnFolder(t *testing.T) {
+	agySession(t, "")
+	daemon := artifactDaemon(t)
+	workspace, queue := agyWorkspace(t)
+	if err := os.MkdirAll(filepath.Join(workspace, "pkg"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeRawQueueItem(t, queue, "1-a.json", sandboxQueueItem{Version: 1, SessionID: "w-1", Token: testQueueToken, Dir: "pkg", Args: []string{"artifact", "add", "report.html"}})
+	runAgyHook(t, workspace, nil)
+	want, err := filepath.EvalSymlinks(filepath.Join(workspace, "pkg"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	daemon.mu.Lock()
+	defer daemon.mu.Unlock()
+	var body string
+	for _, r := range daemon.requests {
+		if strings.HasSuffix(r.path, "/artifact-registrations") {
+			body = r.body
+		}
+	}
+	var request struct {
+		WorkingDir string `json:"workingDir"`
+	}
+	_ = json.Unmarshal([]byte(body), &request)
+	got, _ := filepath.EvalSymlinks(request.WorkingDir)
+	if got != want {
+		t.Fatalf("ran in %q, want the folder it was queued from %q (body %s)", request.WorkingDir, want, body)
+	}
+}
+
+func TestQueuedFolderMustStayInsideTheWorkspace(t *testing.T) {
+	agySession(t, "")
+	daemon := startQueueDaemon(t, 0)
+	workspace, queue := agyWorkspace(t)
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(workspace, "escape")); err != nil {
+		t.Fatal(err)
+	}
+	for name, dir := range map[string]string{"1-up.json": "../x", "2-abs.json": outside, "3-link.json": "escape"} {
+		writeRawQueueItem(t, queue, name, sandboxQueueItem{Version: 1, SessionID: "w-1", Token: testQueueToken, Dir: dir, Args: []string{"report", "--checkpoint", "--note", "x"}})
+	}
+	runAgyHook(t, workspace, nil)
+	if got := daemon.paths(); len(got) != 0 {
+		t.Fatalf("ran from outside the workspace: %v", got)
+	}
+	for _, name := range []string{"1-up.json", "2-abs.json", "3-link.json"} {
+		if result := readResult(t, queue, name); !strings.Contains(result, "not inside the workspace") {
+			t.Fatalf("%s: result = %q", name, result)
+		}
+	}
+}
+
+func TestAgyHookDoesNotBlockOnAFIFOEntry(t *testing.T) {
+	agySession(t, "")
+	startQueueDaemon(t, 0)
+	workspace, queue := agyWorkspace(t)
+	if err := syscall.Mkfifo(filepath.Join(queue, "1-a.json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runAgyHook(t, workspace, nil)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the hook blocked opening a FIFO entry")
+	}
+	if result := readResult(t, queue, "1-a.json"); !strings.Contains(result, "not a small regular file") {
+		t.Fatalf("result = %q", result)
+	}
+}
+
+// flakyTransport refuses connections, like a stopped daemon, until open is
+// set, then passes requests through.
+type flakyTransport struct {
+	mu   sync.Mutex
+	open bool
+}
+
+func (f *flakyTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	f.mu.Lock()
+	open := f.open
+	f.mu.Unlock()
+	if !open {
+		return sandboxTransport{}.RoundTrip(r)
+	}
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+func shortRetries(t *testing.T) {
+	t.Helper()
+	every, rounds := sandboxQueueRetryEvery, sandboxQueueRetries
+	sandboxQueueRetryEvery, sandboxQueueRetries = time.Millisecond, 3
+	t.Cleanup(func() { sandboxQueueRetryEvery, sandboxQueueRetries = every, rounds })
+}
+
+func TestAHookStartsALaterDrainOnlyWhenEntriesAreLeft(t *testing.T) {
+	agySession(t, "")
+	startQueueDaemon(t, 0)
+	workspace, queue := agyWorkspace(t)
+	takeLaterDrains()
+	writeQueueItem(t, queue, "1-a.json", []string{"report", "--checkpoint", "--note", "x"})
+	runAgyHook(t, workspace, nil)
+	if got := takeLaterDrains(); len(got) != 0 {
+		t.Fatalf("everything was delivered; no later drain needed, got %v", got)
+	}
+	writeQueueItem(t, queue, "2-b.json", []string{"report", "--checkpoint", "--note", "y"})
+	runAgyHook(t, workspace, &http.Client{Transport: sandboxTransport{}})
+	got := takeLaterDrains()
+	if len(got) != 1 || filepath.Base(got[0]) != ".agents" {
+		t.Fatalf("an undelivered entry needs one later drain from .agents, got %v", got)
+	}
+}
+
+func TestALaterDrainDeliversOnceTheDaemonIsBack(t *testing.T) {
+	agySession(t, "")
+	shortRetries(t)
+	daemon := startQueueDaemon(t, 0)
+	workspace, queue := agyWorkspace(t)
+	writeQueueItem(t, queue, "1-a.json", []string{"report", "--checkpoint", "--note", "late"})
+	transport := &flakyTransport{}
+	sleeps := 0
+	t.Chdir(filepath.Join(workspace, ".agents"))
+	_, _, err := executeCLI(t, Deps{
+		In: strings.NewReader(""), ProcessAlive: func(int) bool { return true },
+		HTTPClient: &http.Client{Transport: transport},
+		Sleep: func(time.Duration) {
+			sleeps++
+			if sleeps == 2 {
+				transport.mu.Lock()
+				transport.open = true
+				transport.mu.Unlock()
+			}
+		},
+	}, "hooks", "agy", "drain-later")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := daemon.paths(); !slices.Equal(got, []string{"/api/v1/reports"}) {
+		t.Fatalf("delivered %v, want the report once the daemon was back", got)
+	}
+	if items := queuedItems(t, queue); len(items) != 0 {
+		t.Fatalf("queue = %+v", items)
+	}
+	if sleeps != 2 {
+		t.Fatalf("the later drain should stop once the queue is empty; slept %d times", sleeps)
+	}
+}
+
+func TestOnlyOneLaterDrainRunsPerSession(t *testing.T) {
+	agySession(t, "")
+	shortRetries(t)
+	daemon := startQueueDaemon(t, 0)
+	workspace, queue := agyWorkspace(t)
+	writeQueueItem(t, queue, "1-a.json", []string{"report", "--checkpoint", "--note", "x"})
+	lock, ok := sandboxQueueLock("w-1", "retry")
+	if !ok {
+		t.Fatal("could not take the retry lock")
+	}
+	defer func() { _ = lock.Close() }()
+	t.Chdir(filepath.Join(workspace, ".agents"))
+	if _, _, err := executeCLI(t, Deps{In: strings.NewReader(""), ProcessAlive: func(int) bool { return true }}, "hooks", "agy", "drain-later"); err != nil {
+		t.Fatal(err)
+	}
+	if got := daemon.paths(); len(got) != 0 {
+		t.Fatalf("a second later drain ran: %v", got)
 	}
 }

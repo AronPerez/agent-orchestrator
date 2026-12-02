@@ -1,7 +1,9 @@
 package agy
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -33,16 +35,23 @@ const (
 	// SandboxQueueMarker marks a queue folder AO set up; `ao` queues only into
 	// a folder that has it.
 	SandboxQueueMarker = ".ao-queue"
-	// SandboxQueueTokenEnv holds a random token AO gives each agy launch. `ao`
-	// writes it into every entry and the hook runs only entries carrying the
-	// token of its own launch, so a file that came with the checkout, or that
-	// an earlier session left behind, is never run.
+	// SandboxQueueTokenEnv holds the token AO gives each agy session. `ao`
+	// writes it into every entry and the hook runs only entries carrying its
+	// session's token. It is derived from the session id and a key under AO's
+	// data directory, so it survives a relaunch of the same session, while a
+	// file that came with the checkout, or that another session left behind,
+	// never matches.
 	SandboxQueueTokenEnv = "AO_AGY_QUEUE_TOKEN" //nolint:gosec // Environment variable name, not a credential.
 )
 
-// AugmentRuntimeEnv gives the launch its sandbox queue token.
-func (p *Plugin) AugmentRuntimeEnv(env map[string]string, _ string) {
+// AugmentRuntimeEnv gives the launch its sandbox queue token: the session's
+// own token when AO's key is available, else a random one for this launch.
+func (p *Plugin) AugmentRuntimeEnv(env map[string]string, dataDir string) {
 	if env == nil || env[SandboxQueueTokenEnv] != "" {
+		return
+	}
+	if token := sessionQueueToken(dataDir, env["AO_SESSION_ID"]); token != "" {
+		env[SandboxQueueTokenEnv] = token
 		return
 	}
 	token := make([]byte, 16)
@@ -50,6 +59,57 @@ func (p *Plugin) AugmentRuntimeEnv(env map[string]string, _ string) {
 		return // no token: nothing is queued for this launch
 	}
 	env[SandboxQueueTokenEnv] = hex.EncodeToString(token)
+}
+
+// sessionQueueToken is HMAC-SHA256 of the session id under AO's queue key, or
+// "" when there is no usable key.
+func sessionQueueToken(dataDir, sessionID string) string {
+	if !filepath.IsAbs(dataDir) || strings.TrimSpace(sessionID) == "" {
+		return ""
+	}
+	key, err := sandboxQueueKey(dataDir)
+	if err != nil {
+		return ""
+	}
+	mac := hmac.New(sha256.New, key)
+	_, _ = mac.Write([]byte("agy-sandbox-queue\x00" + sessionID))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+const sandboxQueueKeySize = 32
+
+// sandboxQueueKey returns AO's queue key, creating it once. It lives under
+// the data directory, out of the sandboxed worker's reach.
+func sandboxQueueKey(dataDir string) ([]byte, error) {
+	path := filepath.Join(dataDir, "runtime", "agy", "queue.key")
+	if key, err := os.ReadFile(path); err == nil && len(key) == sandboxQueueKeySize { //nolint:gosec // AO-owned data path
+		return key, nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
+	}
+	key := make([]byte, sandboxQueueKeySize)
+	if _, err := rand.Read(key); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // AO-owned data path
+	if errors.Is(err, os.ErrExist) {
+		// Another launch created it first.
+		existing, readErr := os.ReadFile(path) //nolint:gosec // AO-owned data path
+		if readErr != nil || len(existing) != sandboxQueueKeySize {
+			return nil, errors.New("sandbox queue key is unreadable")
+		}
+		return existing, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if _, err := f.Write(key); err != nil {
+		_ = f.Close()
+		_ = os.Remove(path)
+		return nil, err
+	}
+	return key, f.Close()
 }
 
 const sandboxQueueMarkerText = "Orchestrator: agy sandbox queue.\n" +
@@ -95,9 +155,6 @@ const (
 	legacyNoteEnd   = "\n\n<!-- /agent-orchestrator: agy sandbox note -->\n\n"
 )
 
-// legacyLauncherMark identifies the launcher script PR #342 wrote.
-const legacyLauncherMark = "agent-orchestrator: agy sandbox launcher"
-
 // RemoveLegacyLauncherNote strips #342's marked launcher note from the
 // workspace's managed rule, keeping the standing instructions after it. A
 // Terminal launch rewrites the rule anyway; a resumed Chat does not, so its
@@ -125,16 +182,4 @@ func RemoveLegacyLauncherNote(workspacePath string) error {
 	}
 	// Remove only the marked block; the instructions after it stay.
 	return hookutil.AtomicWriteFile(path, []byte(content[:i]+content[i+j+len(legacyNoteEnd):]), 0o600)
-}
-
-// removeLegacyLaunchers deletes the launcher scripts #342 wrote under the
-// data directory. Only files carrying its marker are removed.
-func removeLegacyLaunchers(dataDir string) {
-	if strings.TrimSpace(dataDir) == "" {
-		return
-	}
-	launcher := filepath.Join(dataDir, "runtime", "agy", "ao")
-	if data, err := os.ReadFile(launcher); err == nil && strings.Contains(string(data), legacyLauncherMark) { //nolint:gosec // AO-owned data path
-		_ = os.Remove(launcher)
-	}
 }

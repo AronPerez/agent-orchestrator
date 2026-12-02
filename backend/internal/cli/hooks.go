@@ -1002,6 +1002,11 @@ func (c *commandContext) runHook(ctx context.Context, agent, event string) error
 		// without a piped payload can't block on EOF.
 		return nil
 	}
+	if agent == "agy" && event == "drain-later" {
+		// The detached retry of the sandbox queue, started by an earlier hook.
+		c.drainSandboxQueueLater(ctx, sessionID)
+		return nil
+	}
 	if agent == "agy" {
 		// agy runs this hook outside its sandbox: deliver the Orchestrator
 		// commands the worker queued from inside it.

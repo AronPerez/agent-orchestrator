@@ -18,3 +18,5 @@ func trackDaemonRequests(deps Deps) (Deps, *daemonRequests) { return deps, nil }
 func queueSandboxedCommand(Deps, *cobra.Command, []string, error, *daemonRequests) bool { return false }
 
 func (c *commandContext) drainSandboxQueue(context.Context, string) {}
+
+func (c *commandContext) drainSandboxQueueLater(context.Context, string) {}
