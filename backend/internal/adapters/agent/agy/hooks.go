@@ -40,8 +40,9 @@ type agyNamedHook struct {
 }
 
 // GetAgentHooks installs AO's named hook in the current AGY workspace hook
-// file (all other top-level entries are preserved) and, when the session has
-// standing instructions, AO's always-on rule file (see installStandingRule).
+// file (all other top-level entries are preserved), the sandbox queue folder
+// (see installSandboxQueue) and, when the session has standing instructions,
+// AO's always-on rule file (see installStandingRule).
 func (p *Plugin) GetAgentHooks(ctx context.Context, cfg ports.WorkspaceHookConfig) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -63,8 +64,11 @@ func (p *Plugin) GetAgentHooks(ctx context.Context, cfg ports.WorkspaceHookConfi
 	if err := writeAgyHooks(hooksPath, topLevel); err != nil {
 		return fmt.Errorf("agy.GetAgentHooks: %w", err)
 	}
-	if err := hookutil.EnsureWorkspaceGitignore(filepath.Dir(hooksPath), agyHooksFileName); err != nil {
+	if err := hookutil.EnsureWorkspaceGitignore(filepath.Dir(hooksPath), agyHooksFileName, SandboxQueueDirName); err != nil {
 		return fmt.Errorf("agy.GetAgentHooks: gitignore: %w", err)
+	}
+	if err := installSandboxQueue(cfg.WorkspacePath); err != nil {
+		return fmt.Errorf("agy.GetAgentHooks: sandbox queue: %w", err)
 	}
 	if err := installStandingRule(cfg.WorkspacePath, cfg.SystemPrompt, cfg.SystemPromptFile); err != nil {
 		return fmt.Errorf("agy.GetAgentHooks: standing rule: %w", err)
@@ -83,6 +87,9 @@ func (p *Plugin) UninstallHooks(ctx context.Context, workspacePath string) error
 	}
 	if err := removeStandingRule(workspacePath); err != nil {
 		return fmt.Errorf("agy.UninstallHooks: standing rule: %w", err)
+	}
+	if err := removeSandboxQueueMarker(workspacePath); err != nil {
+		return fmt.Errorf("agy.UninstallHooks: sandbox queue: %w", err)
 	}
 
 	hooksPath := agyHooksPath(workspacePath)

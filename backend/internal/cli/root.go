@@ -44,7 +44,10 @@ func executeWithDeps(deps Deps, args []string) error {
 	}
 	cmd := NewRootCommand(deps)
 	cmd.SetArgs(args)
-	err := cmd.Execute()
+	executed, err := cmd.ExecuteC()
+	if err != nil && queueSandboxedCommand(deps, executed, args, err) {
+		return nil
+	}
 	if err != nil && ExitCode(err) == 2 {
 		(&commandContext{deps: deps}).emitCLIUsageError(context.Background(), args, err)
 	}
