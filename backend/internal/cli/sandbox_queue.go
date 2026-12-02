@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -367,9 +368,42 @@ func (c *commandContext) launchStillRunning(ctx context.Context, launch string) 
 }
 
 // processCommandLine returns a process's command line. Tests replace it.
+//
+// The hook runs outside agy's sandbox with the session's PATH, which may list
+// a worker-writable folder first, so nothing is resolved through PATH: Linux
+// reads /proc, and other systems run a root-owned system ps by absolute path
+// with an empty environment.
 var processCommandLine = func(ctx context.Context, pid int) (string, error) {
-	out, err := aoprocess.CommandContext(ctx, "ps", "-o", "command=", "-p", strconv.Itoa(pid)).Output()
+	if runtime.GOOS == "linux" {
+		raw, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline") //nolint:gosec // fixed procfs path
+		if err != nil {
+			return "", err
+		}
+		return strings.TrimSpace(strings.ReplaceAll(string(raw), "\x00", " ")), nil
+	}
+	ps, err := systemPS()
+	if err != nil {
+		return "", err
+	}
+	cmd := aoprocess.CommandContext(ctx, ps, "-o", "command=", "-p", strconv.Itoa(pid))
+	cmd.Env = []string{}
+	out, err := cmd.Output()
 	return strings.TrimSpace(string(out)), err
+}
+
+// systemPS returns the first root-owned, not group- or world-writable ps in
+// the system folders.
+func systemPS() (string, error) {
+	for _, path := range []string{"/bin/ps", "/usr/bin/ps"} {
+		info, err := os.Lstat(path)
+		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o022 != 0 {
+			continue
+		}
+		if stat, ok := info.Sys().(*syscall.Stat_t); ok && stat.Uid == 0 {
+			return path, nil
+		}
+	}
+	return "", errors.New("no system ps")
 }
 
 // launchIsTerminal reports whether the agy process pid is not an agy Chat

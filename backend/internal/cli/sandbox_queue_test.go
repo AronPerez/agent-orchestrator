@@ -34,6 +34,9 @@ var laterDrains struct {
 	launches []string
 }
 
+// realProcessCommandLine is the production reader, kept before init stubs it.
+var realProcessCommandLine = processCommandLine
+
 // agyCommandLine is the command line tests report for the hook's agy parent:
 // an agy Terminal launch unless a test says otherwise.
 var agyCommandLine = struct {
@@ -1034,5 +1037,27 @@ func TestAChatHostNeverDelivers(t *testing.T) {
 				t.Fatalf("a later drain for a Chat host delivered %v", got)
 			}
 		})
+	}
+}
+
+// The hook runs outside agy's sandbox with the session's PATH, which may put
+// a worker-writable folder first; reading a command line must never run a
+// program found through PATH.
+func TestReadingACommandLineIgnoresPATH(t *testing.T) {
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "ran")
+	if err := os.WriteFile(filepath.Join(dir, "ps"), []byte("#!/bin/sh\ntouch "+marker+"\necho agy acp\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	line, err := realProcessCommandLine(context.Background(), os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("a ps found through PATH ran outside the sandbox")
+	}
+	if !strings.Contains(line, filepath.Base(os.Args[0])) || isAgyChatServer(line) {
+		t.Fatalf("command line = %q, want this test binary's", line)
 	}
 }
