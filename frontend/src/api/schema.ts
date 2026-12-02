@@ -3574,6 +3574,23 @@ export interface paths {
         patch: operations["renameSession"];
         trace?: never;
     };
+    "/api/v1/sessions/{sessionId}/a2ui": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Show an agent's read-only A2UI surface in its chat thread (beta) */
+        post: operations["publishSessionA2UI"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/sessions/{sessionId}/activity": {
         parameters: {
             query?: never;
@@ -5990,6 +6007,23 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/a2ui-chat": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Turn the A2UI chat surfaces beta on or off */
+        patch: operations["updateA2UIChat"];
         trace?: never;
     };
     "/api/v1/settings/account-handoff": {
@@ -10307,6 +10341,24 @@ export interface components {
             stoppedTurn?: boolean;
             warnings?: string[];
         };
+        PublishA2UIRequest: {
+            /** @description A2UI v1.0 messages for one surface in Orchestrator's read-only chat catalog: createSurface first, then updateComponents and optional updateDataModel. */
+            messages: {
+                [key: string]: unknown;
+            }[];
+            /** @description Short name for the surface. */
+            title: string;
+        };
+        PublishA2UIResponse: {
+            activityId: string;
+            /** @description Component ids that were not identifiers, mapped to the ids they were given. */
+            renamed?: {
+                [key: string]: string;
+            };
+            surfaceId: string;
+            /** @description Design notes for next time; the surface was published. */
+            warnings?: string[];
+        };
         PublishRenderRequest: {
             /** @description Also keep the page as a session artifact, a deliverable the user keeps. */
             artifact?: boolean;
@@ -11325,6 +11377,8 @@ export interface components {
             enabled: null | boolean;
         };
         SettingsResponse: {
+            /** @description Beta: new Claude Code and Codex chats get the a2ui_render tool, which shows read-only tables, statuses and links in the thread. While off, publishing a surface is refused. */
+            a2uiChat: boolean;
             /** @description A Chat turn refused for a usage limit moves its session to another signed-in account of the same agent with room, and the prompt is retried there once (Settings, Agent accounts). */
             accountHandoff: boolean;
             chatHarnesses: string[];
@@ -11887,6 +11941,9 @@ export interface components {
         UnregisterPushDeviceResponse: {
             deleted: boolean;
             token: string;
+        };
+        UpdateA2UIChatRequest: {
+            enabled: null | boolean;
         };
         UpdateAccountHandoffRequest: {
             enabled: null | boolean;
@@ -25244,6 +25301,78 @@ export interface operations {
             };
         };
     };
+    publishSessionA2UI: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Session identifier, e.g. project-1. */
+                sessionId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PublishA2UIRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublishA2UIResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
     setSessionActivity: {
         parameters: {
             query?: never;
@@ -34967,6 +35096,57 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SettingsResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    updateA2UIChat: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateA2UIChatRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
                 };
             };
             /** @description Internal Server Error */

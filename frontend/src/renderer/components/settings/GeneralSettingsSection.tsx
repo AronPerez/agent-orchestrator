@@ -29,7 +29,7 @@ import { IS_DEV } from "../../lib/is-dev";
 import { freshMachineSimActive, setFreshMachineSim } from "../../lib/fresh-machine-sim";
 import { agentReadinessQueryKey } from "../../hooks/useAgentReadinessQuery";
 import { githubAuthRequirementQueryOptions, systemRequirementsQueryKey } from "../../hooks/useSystemRequirementsGate";
-import { useSettings, useUpdateCommitAttribution, useUpdateSessionInterface, useUpdateSessionRetention, useUpdateSkillSharing, useUpdateVersionRefresh } from "../../hooks/useSettings";
+import { useSettings, useUpdateA2UIChat, useUpdateCommitAttribution, useUpdateSessionInterface, useUpdateSessionRetention, useUpdateSkillSharing, useUpdateVersionRefresh } from "../../hooks/useSettings";
 import { useEditorPreference, useSetPreferredEditor } from "../../hooks/useEditorHandoff";
 import { TargetIcon } from "../TopbarOpenEditorButton";
 import type { EditorId } from "../../../shared/editor-handoff";
@@ -565,6 +565,7 @@ export function GeneralSettingsSection({
 				{developerMode && <PRViewRow />}
 				{developerMode && <ChromeAgentsRow />}
 				{developerMode && <CommitAttributionRow />}
+				{developerMode && <A2UIChatRow />}
 				{/* Dev builds only: IS_DEV folds to false in production, stripping the row. */}
 				{IS_DEV && developerMode && <SimulateNewMachineRow />}
 				{IS_DEV && developerMode && <ReplayOnboardingRow />}
@@ -676,6 +677,34 @@ function CommitAttributionRow() {
 			<Switch
 				aria-label={t("settings.commitAttribution")}
 				checked={settings?.commitAttribution ?? false}
+				disabled={saving || !settings}
+				onCheckedChange={update}
+			/>
+		</SettingsRow>
+	);
+}
+
+/**
+ * Developer Mode-only beta, off by default: new Claude Code and Codex chats get
+ * the a2ui_render tool for read-only surfaces. Daemon-owned, because the daemon
+ * offers the tool at spawn and refuses publishes while it is off.
+ */
+function A2UIChatRow() {
+	const { t } = useTranslation();
+	const { settings } = useSettings();
+	const { update, saving, error } = useUpdateA2UIChat();
+	return (
+		<SettingsRow
+			label={t("settings.a2uiChat")}
+			description={
+				<span className={cn(error && "text-error")} role={error ? "alert" : undefined}>
+					{error ? t("settings.a2uiChatSaveFailed") : t("settings.a2uiChatHint")}
+				</span>
+			}
+		>
+			<Switch
+				aria-label={t("settings.a2uiChat")}
+				checked={settings?.a2uiChat ?? false}
 				disabled={saving || !settings}
 				onCheckedChange={update}
 			/>

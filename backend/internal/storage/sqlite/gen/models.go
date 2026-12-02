@@ -195,6 +195,7 @@ type AppSetting struct {
 	LimitHistory         bool
 	CommitAttribution    bool
 	SkillSharing         bool
+	A2uiChat             bool
 }
 
 type Automation struct {

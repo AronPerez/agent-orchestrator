@@ -1,0 +1,94 @@
+[
+ {
+  "version": "1.0",
+  "createSurface": {
+   "surfaceId": "a2ui-plan-scope-first-pass-1",
+   "catalogId": "https://orchestrator.local/catalogs/ao-chat/v1/catalog.json"
+  }
+ },
+ {
+  "version": "1.0",
+  "updateComponents": {
+   "surfaceId": "a2ui-plan-scope-first-pass-1",
+   "components": [
+    {
+     "id": "root",
+     "component": "Column",
+     "gap": "group",
+     "children": [
+      "steps",
+      "save"
+     ]
+    },
+    {
+     "id": "steps",
+     "component": "ChoiceList",
+     "label": "Which steps belong in the first pass?",
+     "mode": "multiple",
+     "options": [
+      {
+       "value": "step-1-render-tool",
+       "label": "Add an ao a2ui render tool",
+       "description": "Stores messages as a chat activity."
+      },
+      {
+       "value": "step-2-daemon-validation",
+       "label": "Validate messages in the daemon",
+       "description": "Checks messages against the catalog."
+      },
+      {
+       "value": "step-3-shadcn-catalog",
+       "label": "Draw the activity with the shadcn catalog",
+       "description": "Eight components, behind a flag."
+      },
+      {
+       "value": "step-4-action-round-trips",
+       "label": "Add action round-trips",
+       "description": "Routed through a pending user-input request."
+      },
+      {
+       "value": "step-5-flutter-renderer",
+       "label": "Ship a Flutter renderer for mobile"
+      }
+     ],
+     "value": {
+      "@path": "/selectedSteps"
+     }
+    },
+    {
+     "id": "save",
+     "component": "Button",
+     "label": "Set first-pass scope",
+     "variant": "primary",
+     "action": {
+      "event": {
+       "name": "set_first_pass_scope",
+       "context": {
+        "plan": "Add A2UI read-only chat activity",
+        "selectedSteps": {
+         "@path": "/selectedSteps"
+        }
+       }
+      }
+     }
+    }
+   ]
+  }
+ },
+ {
+  "version": "1.0",
+  "updateDataModel": {
+   "surfaceId": "a2ui-plan-scope-first-pass-1",
+   "path": "/",
+   "value": {
+    "selectedSteps": [
+     "step-1-render-tool",
+     "step-2-daemon-validation",
+     "step-3-shadcn-catalog",
+     "step-4-action-round-trips",
+     "step-5-flutter-renderer"
+    ]
+   }
+  }
+ }
+]

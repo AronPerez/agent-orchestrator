@@ -555,6 +555,9 @@ func (m *Manager) aoMCPServers(ctx context.Context, harness domain.AgentHarness,
 	if m.computerUseEnabled(ctx) {
 		serverEnv[envComputerUse] = "1"
 	}
+	if m.a2uiChatFor(ctx, harness) {
+		serverEnv[envA2UIChat] = "1"
+	}
 	command, args := mcpServerCommand(executable)
 	return []ports.ChatMCPServerConfig{{
 		Name: "ao", Type: "stdio", Command: command, Args: args, Env: serverEnv,

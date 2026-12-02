@@ -80,9 +80,11 @@ type Service struct {
 	renders          RenderFiles
 	dataDir          string
 	skillSharing     func(context.Context) bool
-	reconcileOutput  func(context.Context, domain.SessionID) error
-	renderCheck      RenderCheck
-	renderMeasure    RenderMeasure
+	// a2uiChat reports the A2UI chat surfaces beta; nil is off.
+	a2uiChat        func(context.Context) bool
+	reconcileOutput func(context.Context, domain.SessionID) error
+	renderCheck     RenderCheck
+	renderMeasure   RenderMeasure
 	// renderMeasures tracks background measures, so tests can wait for them.
 	renderMeasures     sync.WaitGroup
 	sides              *sideManager
@@ -223,6 +225,9 @@ type Options struct {
 	// shared skill's instructions to a message, even in sessions launched while
 	// it was on. Nil is off.
 	SkillSharingEnabled func(context.Context) bool
+	// A2UIChatEnabled reports the A2UI chat surfaces beta, read on every
+	// publish. Nil is off.
+	A2UIChatEnabled func(context.Context) bool
 	// PRChanged is told when a finished agent command probably changed the
 	// session's pull request (`gh pr merge`, `git push`), so the SCM observer
 	// can re-read it early. Nil leaves it to the regular poll.
@@ -268,6 +273,7 @@ func New(opts Options) *Service {
 		renders:                opts.Renders,
 		dataDir:                opts.DataDir,
 		skillSharing:           opts.SkillSharingEnabled,
+		a2uiChat:               opts.A2UIChatEnabled,
 		reconcileOutput:        opts.ReconcileOutputType,
 		hibernationEnabled:     opts.HibernationEnabled,
 		versionRefresh:         opts.VersionRefresh,

@@ -14,7 +14,7 @@ import (
 
 const getAppSettings = `-- name: GetAppSettings :one
 
-SELECT id, default_session_mode, updated_at, cloud_offering, harness_defaults, version_refresh, computer_use, session_retention_days, account_handoff, limit_history, commit_attribution, skill_sharing FROM app_settings WHERE id = 1
+SELECT id, default_session_mode, updated_at, cloud_offering, harness_defaults, version_refresh, computer_use, session_retention_days, account_handoff, limit_history, commit_attribution, skill_sharing, a2ui_chat FROM app_settings WHERE id = 1
 `
 
 // Daemon-owned user preferences. One row, seeded by migration 0042, so a read
@@ -35,6 +35,7 @@ func (q *Queries) GetAppSettings(ctx context.Context) (AppSetting, error) {
 		&i.LimitHistory,
 		&i.CommitAttribution,
 		&i.SkillSharing,
+		&i.A2uiChat,
 	)
 	return i, err
 }
@@ -64,6 +65,20 @@ type ResetHarnessDefaultParams struct {
 
 func (q *Queries) ResetHarnessDefault(ctx context.Context, arg ResetHarnessDefaultParams) error {
 	_, err := q.db.ExecContext(ctx, resetHarnessDefault, arg.HarnessPath, arg.UpdatedAt)
+	return err
+}
+
+const setA2UIChat = `-- name: SetA2UIChat :exec
+UPDATE app_settings SET a2ui_chat = ?, updated_at = ? WHERE id = 1
+`
+
+type SetA2UIChatParams struct {
+	A2uiChat  bool
+	UpdatedAt time.Time
+}
+
+func (q *Queries) SetA2UIChat(ctx context.Context, arg SetA2UIChatParams) error {
+	_, err := q.db.ExecContext(ctx, setA2UIChat, arg.A2uiChat, arg.UpdatedAt)
 	return err
 }
 

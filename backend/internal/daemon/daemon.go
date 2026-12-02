@@ -503,6 +503,7 @@ func Run(buildVersion string) (retErr error) {
 		Renders:             attachmentstore.New(cfg.DataDir),
 		DataDir:             cfg.DataDir,
 		SkillSharingEnabled: settingsSvc.SkillSharingEnabled,
+		A2UIChatEnabled:     settingsSvc.A2UIChatEnabled,
 		ReconcileOutputType: lcStack.LCM.ReconcileSessionOutputType,
 		HibernationEnabled:  settingsSvc.ChatHibernationEnabled,
 		VersionRefresh: func() (time.Duration, bool) {
@@ -905,6 +906,7 @@ func Run(buildVersion string) (retErr error) {
 	// first poll spawns already sees the setting.
 	sessMgr.SetCommitAttributionEnabled(settingsSvc.CommitAttributionEnabled)
 	sessMgr.SetSkillSharingEnabled(settingsSvc.SkillSharingEnabled)
+	sessMgr.SetA2UIChatEnabled(settingsSvc.A2UIChatEnabled)
 	lifecycleMessenger.Bind(sessionLifecycleMessenger{sessMgr})
 	lcStack.LCM.SetCompletionTerminator(sessMgr)
 	// #114 effects 3+4: lifecycle verifies a hook-reported exit against the

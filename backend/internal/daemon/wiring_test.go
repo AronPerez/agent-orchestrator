@@ -1185,6 +1185,7 @@ func (*fakeSessionLifecycle) SetComputerUseEnabled(func(context.Context) bool)  
 func (*fakeSessionLifecycle) SetDevicesOffered(func() bool)                                      {}
 func (*fakeSessionLifecycle) SetCommitAttributionEnabled(func(context.Context) bool)             {}
 func (*fakeSessionLifecycle) SetSkillSharingEnabled(func(context.Context) bool)                  {}
+func (*fakeSessionLifecycle) SetA2UIChatEnabled(func(context.Context) bool)                      {}
 func (*fakeSessionLifecycle) RetryVersionMoves(context.Context) error                            { return nil }
 func (*fakeSessionLifecycle) ObserveChatVersionSwitch(domain.SessionID, string, string)          {}
 func (*fakeSessionLifecycle) MarkHarnessUpdated(context.Context, domain.AgentHarness, string, time.Time) error {

@@ -38,6 +38,9 @@ type AppSettings struct {
 	CommitAttribution bool
 	// SkillSharing gives every agent the user's skills it does not load itself.
 	SkillSharing bool
+	// A2UIChat gives new Claude Code and Codex chats the read-only A2UI
+	// surface tool (beta).
+	A2UIChat bool
 	// SessionRetentionDays is how long an archived session is kept before the
 	// daemon deletes it; 0 keeps it.
 	SessionRetentionDays int
@@ -65,6 +68,7 @@ func (s *Store) GetAppSettings(ctx context.Context) (AppSettings, error) {
 		ComputerUse:          row.ComputerUse,
 		CommitAttribution:    row.CommitAttribution,
 		SkillSharing:         row.SkillSharing,
+		A2UIChat:             row.A2uiChat,
 		SessionRetentionDays: int(row.SessionRetentionDays),
 		AccountHandoff:       row.AccountHandoff,
 		UpdatedAt:            row.UpdatedAt,
@@ -148,6 +152,19 @@ func (s *Store) SetSkillSharing(ctx context.Context, enabled bool, now time.Time
 		UpdatedAt:    now,
 	}); err != nil {
 		return fmt.Errorf("set skill sharing: %w", err)
+	}
+	return nil
+}
+
+// SetA2UIChat persists whether new chats get the A2UI surface tool.
+func (s *Store) SetA2UIChat(ctx context.Context, enabled bool, now time.Time) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if err := s.qw.SetA2UIChat(ctx, gen.SetA2UIChatParams{
+		A2uiChat:  enabled,
+		UpdatedAt: now,
+	}); err != nil {
+		return fmt.Errorf("set a2ui chat: %w", err)
 	}
 	return nil
 }

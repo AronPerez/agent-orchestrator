@@ -1,0 +1,106 @@
+[
+ {
+  "version": "1.0",
+  "createSurface": {
+   "surfaceId": "codex_fleet_attention",
+   "catalogId": "https://orchestrator.local/catalogs/ao-chat/v1/catalog.json"
+  }
+ },
+ {
+  "version": "1.0",
+  "updateComponents": {
+   "surfaceId": "codex_fleet_attention",
+   "components": [
+    {
+     "id": "root",
+     "component": "Table",
+     "columns": [
+      {
+       "key": "session",
+       "label": "Session",
+       "kind": "entity"
+      },
+      {
+       "key": "machine",
+       "label": "Machine"
+      },
+      {
+       "key": "reason",
+       "label": "Reason",
+       "kind": "status"
+      },
+      {
+       "key": "age",
+       "label": "Waiting"
+      },
+      {
+       "key": "pr",
+       "label": "Pull request",
+       "kind": "entity"
+      }
+     ],
+     "rows": [
+      {
+       "session": {
+        "kind": "session",
+        "ref": "docs-site-3"
+       },
+       "machine": "build-box-2",
+       "reason": {
+        "state": "needsYou",
+        "label": "Changes requested"
+       },
+       "age": "3 h",
+       "pr": {
+        "kind": "pullRequest",
+        "ref": "acme/docs#14",
+        "label": "#14"
+       }
+      },
+      {
+       "session": {
+        "kind": "session",
+        "ref": "data-pipeline-7"
+       },
+       "machine": "build-box-2",
+       "reason": {
+        "state": "failed",
+        "label": "CI failing"
+       },
+       "age": "1 h",
+       "pr": {
+        "kind": "pullRequest",
+        "ref": "acme/pipeline#88",
+        "label": "#88"
+       }
+      },
+      {
+       "session": {
+        "kind": "session",
+        "ref": "agent-orchestrator-40"
+       },
+       "machine": "dev-laptop",
+       "reason": {
+        "state": "needsYou",
+        "label": "Waiting on a decision"
+       },
+       "age": "25 min"
+      },
+      {
+       "session": {
+        "kind": "session",
+        "ref": "billing-api-268"
+       },
+       "machine": "dev-laptop",
+       "reason": {
+        "state": "needsYou",
+        "label": "Needs browser profile handoff"
+       },
+       "age": "12 min"
+      }
+     ]
+    }
+   ]
+  }
+ }
+]

@@ -9954,6 +9954,63 @@ paths:
       summary: Rename a session display name
       tags:
       - sessions
+  /api/v1/sessions/{sessionId}/a2ui:
+    post:
+      operationId: publishSessionA2UI
+      parameters:
+      - description: Session identifier, e.g. project-1.
+        in: path
+        name: sessionId
+        required: true
+        schema:
+          description: Session identifier, e.g. project-1.
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PublishA2UIRequest'
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PublishA2UIResponse'
+          description: Created
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Conflict
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Show an agent's read-only A2UI surface in its chat thread (beta)
+      tags:
+      - conversations
   /api/v1/sessions/{sessionId}/activity:
     post:
       operationId: setSessionActivity
@@ -18358,6 +18415,43 @@ paths:
                 $ref: '#/components/schemas/APIError'
           description: Not Implemented
       summary: Read the daemon-owned user preferences
+      tags:
+      - settings
+  /api/v1/settings/a2ui-chat:
+    patch:
+      operationId: updateA2UIChat
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateA2UIChatRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SettingsResponse'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Turn the A2UI chat surfaces beta on or off
       tags:
       - settings
   /api/v1/settings/account-handoff:
@@ -29405,6 +29499,46 @@ components:
       required:
       - status
       type: object
+    PublishA2UIRequest:
+      properties:
+        messages:
+          description: 'A2UI v1.0 messages for one surface in Orchestrator''s read-only
+            chat catalog: createSurface first, then updateComponents and optional
+            updateDataModel.'
+          items:
+            additionalProperties: {}
+            type: object
+          type: array
+        title:
+          description: Short name for the surface.
+          maxLength: 200
+          minLength: 1
+          type: string
+      required:
+      - title
+      - messages
+      type: object
+    PublishA2UIResponse:
+      properties:
+        activityId:
+          type: string
+        renamed:
+          additionalProperties:
+            type: string
+          description: Component ids that were not identifiers, mapped to the ids
+            they were given.
+          type: object
+        surfaceId:
+          type: string
+        warnings:
+          description: Design notes for next time; the surface was published.
+          items:
+            type: string
+          type: array
+      required:
+      - activityId
+      - surfaceId
+      type: object
     PublishRenderRequest:
       properties:
         artifact:
@@ -31935,6 +32069,11 @@ components:
       type: object
     SettingsResponse:
       properties:
+        a2uiChat:
+          description: 'Beta: new Claude Code and Codex chats get the a2ui_render
+            tool, which shows read-only tables, statuses and links in the thread.
+            While off, publishing a surface is refused.'
+          type: boolean
         accountHandoff:
           description: A Chat turn refused for a usage limit moves its session to
             another signed-in account of the same agent with room, and the prompt
@@ -32001,6 +32140,7 @@ components:
       - accountHandoff
       - commitAttribution
       - skillSharing
+      - a2uiChat
       - sessionRetentionDays
       - cloudEnabled
       - cloudControlPlaneUrl
@@ -33359,6 +33499,15 @@ components:
       required:
       - token
       - deleted
+      type: object
+    UpdateA2UIChatRequest:
+      properties:
+        enabled:
+          type:
+          - "null"
+          - boolean
+      required:
+      - enabled
       type: object
     UpdateAccountHandoffRequest:
       properties:

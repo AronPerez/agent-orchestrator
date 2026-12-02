@@ -1,0 +1,121 @@
+[
+ {
+  "version": "1.0",
+  "createSurface": {
+   "surfaceId": "codex_followup_configuration",
+   "catalogId": "https://orchestrator.local/catalogs/ao-chat/v1/catalog.json"
+  }
+ },
+ {
+  "version": "1.0",
+  "updateComponents": {
+   "surfaceId": "codex_followup_configuration",
+   "components": [
+    {
+     "id": "root",
+     "component": "Column",
+     "gap": "group",
+     "children": [
+      "file",
+      "agent",
+      "model",
+      "send"
+     ]
+    },
+    {
+     "id": "file",
+     "component": "EntityLink",
+     "kind": "file",
+     "ref": "frontend/src/renderer/styles.css"
+    },
+    {
+     "id": "agent",
+     "component": "ChoiceList",
+     "label": "Which agent should I use?",
+     "mode": "single",
+     "value": {
+      "@path": "/agent"
+     },
+     "options": [
+      {
+       "value": "claude-code",
+       "label": "Claude Code",
+       "description": "Project default.",
+       "recommended": true
+      },
+      {
+       "value": "codex",
+       "label": "Codex"
+      }
+     ]
+    },
+    {
+     "id": "model",
+     "component": "ChoiceList",
+     "label": "Which model should I use?",
+     "mode": "single",
+     "value": {
+      "@path": "/model"
+     },
+     "options": [
+      {
+       "value": "claude-sonnet-5-5",
+       "label": "claude-sonnet-5-5",
+       "description": "Claude Code \u00b7 Project default.",
+       "recommended": true
+      },
+      {
+       "value": "claude-opus-5-5",
+       "label": "claude-opus-5-5",
+       "description": "Claude Code"
+      },
+      {
+       "value": "gpt-5.5-codex",
+       "label": "gpt-5.5-codex",
+       "description": "Codex"
+      },
+      {
+       "value": "gpt-5.5-codex-mini",
+       "label": "gpt-5.5-codex-mini",
+       "description": "Codex"
+      }
+     ]
+    },
+    {
+     "id": "send",
+     "component": "Button",
+     "label": "Send agent and model",
+     "variant": "accent",
+     "action": {
+      "event": {
+       "name": "record_followup_preferences",
+       "context": {
+        "agent": {
+         "@path": "/agent"
+        },
+        "model": {
+         "@path": "/model"
+        }
+       }
+      }
+     }
+    }
+   ]
+  }
+ },
+ {
+  "version": "1.0",
+  "updateDataModel": {
+   "surfaceId": "codex_followup_configuration",
+   "path": "/",
+   "value": {
+    "agent": [
+     "claude-code"
+    ],
+    "model": [
+     "claude-sonnet-5-5"
+    ]
+   }
+  }
+ }
+]

@@ -1,0 +1,72 @@
+[
+ {
+  "version": "1.0",
+  "createSurface": {
+   "surfaceId": "ao48-artifacts-20261126",
+   "catalogId": "https://orchestrator.local/catalogs/ao-chat/v1/catalog.json"
+  }
+ },
+ {
+  "version": "1.0",
+  "updateComponents": {
+   "surfaceId": "ao48-artifacts-20261126",
+   "components": [
+    {
+     "id": "root",
+     "component": "Table",
+     "columns": [
+      {
+       "key": "file",
+       "label": "Artifact",
+       "kind": "entity"
+      },
+      {
+       "key": "type",
+       "label": "Type",
+       "kind": "text"
+      },
+      {
+       "key": "size",
+       "label": "Size",
+       "kind": "text"
+      }
+     ],
+     "rows": [
+      {
+       "file": {
+        "kind": "artifact",
+        "ref": "2026-11-26-a2ui-research.md"
+       },
+       "type": "Report",
+       "size": "31 KB"
+      },
+      {
+       "file": {
+        "kind": "artifact",
+        "ref": "a2ui-web-chat.png"
+       },
+       "type": "Screenshot",
+       "size": "203 KB"
+      },
+      {
+       "file": {
+        "kind": "artifact",
+        "ref": "a2ui-web-catalog.png"
+       },
+       "type": "Screenshot",
+       "size": "145 KB"
+      },
+      {
+       "file": {
+        "kind": "artifact",
+        "ref": "a2ui-web-wire.png"
+       },
+       "type": "Screenshot",
+       "size": "126 KB"
+      }
+     ]
+    }
+   ]
+  }
+ }
+]

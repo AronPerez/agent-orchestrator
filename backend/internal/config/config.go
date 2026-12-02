@@ -23,6 +23,12 @@ import (
 // the CLI reads it.
 const EnvComputerUse = "AO_COMPUTER_USE"
 
+// EnvA2UIChat is set to "1" on a Claude Code or Codex chat session's `ao mcp`
+// server when the A2UI chat surfaces beta was on as the session started; the
+// server then offers the a2ui_render tool. The session manager sets it and the
+// CLI reads it.
+const EnvA2UIChat = "AO_A2UI_CHAT"
+
 // EnvTerminateOnPRMerge sets the daemon-wide default for whether sessions
 // auto-terminate when their PR is merged.
 const EnvTerminateOnPRMerge = "AO_TERMINATE_ON_PR_MERGE"

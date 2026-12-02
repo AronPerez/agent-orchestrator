@@ -1,0 +1,114 @@
+package mcpserver
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"net/url"
+	"os"
+	"slices"
+	"strings"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/config"
+)
+
+// The a2ui_render tool is offered only while the A2UI chat surfaces beta was
+// on as a Claude Code or Codex chat started; the session manager then sets
+// config.EnvA2UIChat on this server. The daemon checks the beta again on every
+// publish, so turning it off stops new surfaces at once.
+
+// a2uiOffered reports whether this server offers a2ui_render.
+func a2uiOffered() bool { return os.Getenv(config.EnvA2UIChat) == "1" }
+
+// a2uiRequest mirrors the daemon's PublishA2UIRequest.
+type a2uiRequest struct {
+	Title    string          `json:"title"`
+	Messages json.RawMessage `json:"messages"`
+}
+
+// a2uiResponse mirrors the daemon's PublishA2UIResponse.
+type a2uiResponse struct {
+	ActivityID string            `json:"activityId"`
+	SurfaceID  string            `json:"surfaceId"`
+	Renamed    map[string]string `json:"renamed"`
+	Warnings   []string          `json:"warnings"`
+}
+
+func (s *server) callA2UIRender(ctx context.Context, raw json.RawMessage) map[string]any {
+	var args a2uiRequest
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &args); err != nil {
+			return mcpToolError(fmt.Errorf("invalid arguments: %w", err))
+		}
+	}
+	messages := bytes.TrimSpace(args.Messages)
+	// Some models pass the array as a JSON string; take what it holds.
+	if len(messages) > 0 && messages[0] == '"' {
+		var text string
+		if err := json.Unmarshal(messages, &text); err != nil {
+			return mcpToolError(fmt.Errorf("invalid messages: %w", err))
+		}
+		messages = []byte(strings.TrimSpace(text))
+	}
+	if len(messages) == 0 || messages[0] != '[' {
+		return mcpToolError(errors.New("messages must be a JSON array of A2UI v1.0 messages: createSurface, then updateComponents"))
+	}
+	sessionID := strings.TrimSpace(os.Getenv("AO_SESSION_ID"))
+	if sessionID == "" {
+		return mcpToolError(errors.New("ao mcp must run inside an Orchestrator chat session (AO_SESSION_ID is not set)"))
+	}
+	var resp a2uiResponse
+	path := "sessions/" + url.PathEscape(sessionID) + "/a2ui"
+	if err := s.daemon.PostJSON(ctx, path, a2uiRequest{Title: args.Title, Messages: messages}, &resp); err != nil {
+		return mcpToolError(err)
+	}
+	return map[string]any{"content": []any{mcpText(a2uiShownText(resp))}}
+}
+
+// a2uiShownText tells the agent the surface is shown, with the ids it renamed
+// and the design notes to heed next time.
+func a2uiShownText(resp a2uiResponse) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Shown above your reply (surface %s). Do not describe it; add only what it does not say.", resp.SurfaceID)
+	if len(resp.Renamed) > 0 {
+		b.WriteString("\nRenamed component ids (use letters, digits and _ next time):")
+		for _, from := range slices.Sorted(maps.Keys(resp.Renamed)) {
+			fmt.Fprintf(&b, " %s→%s", from, resp.Renamed[from])
+		}
+	}
+	for _, w := range resp.Warnings {
+		b.WriteString("\nNote: " + w)
+	}
+	return b.String()
+}
+
+var a2uiTool = map[string]any{
+	"name":  "a2ui_render",
+	"title": "Render A2UI surface",
+	"description": "Beta. Shows a small native, read-only surface in this chat thread, directly above your final reply: " +
+		"a table of peer items (PRs, sessions, checks, artifacts), a status list, or typed links to Orchestrator objects. " +
+		"It is drawn with Orchestrator's own components, so it matches the app in both themes. " +
+		"Send A2UI v1.0 messages for one surface in Orchestrator's chat catalog: Text, Column, Row, Table, Status and EntityLink. " +
+		"Read the A2UI guide named in your instructions before your first call. " +
+		"There are no buttons, inputs, functions, URLs or HTML: a surface cannot act, so ask questions in your reply text. " +
+		"For charts and mockups use html_render. If the call is refused, fix every listed problem and call again once.",
+	"inputSchema": map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"title": map[string]any{
+				"type": "string", "minLength": 1, "maxLength": 200, "description": "Short name for the surface, a few words.",
+			},
+			"messages": map[string]any{
+				"type": "array", "minItems": 1, "items": map[string]any{"type": "object"},
+				"description": `A2UI v1.0 messages: {"version":"1.0","createSurface":{"surfaceId":...}}, then {"version":"1.0","updateComponents":{"surfaceId":...,"components":[...]}} with a component whose id is "root".`,
+			},
+		},
+		"required": []string{"title", "messages"},
+	},
+	"annotations": map[string]any{
+		"title": "Render A2UI surface", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false,
+	},
+}

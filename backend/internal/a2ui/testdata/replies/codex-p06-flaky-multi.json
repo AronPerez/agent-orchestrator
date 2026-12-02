@@ -1,0 +1,89 @@
+[
+ {
+  "version": "1.0",
+  "createSurface": {
+   "surfaceId": "codex_flaky_test_selection",
+   "catalogId": "https://orchestrator.local/catalogs/ao-chat/v1/catalog.json"
+  }
+ },
+ {
+  "version": "1.0",
+  "updateComponents": {
+   "surfaceId": "codex_flaky_test_selection",
+   "components": [
+    {
+     "id": "root",
+     "component": "Column",
+     "gap": "group",
+     "children": [
+      "tests",
+      "send"
+     ]
+    },
+    {
+     "id": "tests",
+     "component": "ChoiceList",
+     "label": "Which tests should I quarantine?",
+     "mode": "multiple",
+     "value": {
+      "@path": "/tests"
+     },
+     "options": [
+      {
+       "value": "decisions.spec.ts > opens a kept tab",
+       "label": "decisions.spec.ts \u00b7 Opens a kept tab",
+       "description": "9 failures in 50 runs.",
+       "recommended": true
+      },
+      {
+       "value": "fleet.spec.ts > folds a machine row",
+       "label": "fleet.spec.ts \u00b7 Folds a machine row",
+       "description": "4 failures in 50 runs."
+      },
+      {
+       "value": "ChatTimelineItems.test.tsx > settles a turn",
+       "label": "ChatTimelineItems.test.tsx \u00b7 Settles a turn",
+       "description": "3 failures in 50 runs."
+      },
+      {
+       "value": "archive.spec.ts > restores with cmd+enter",
+       "label": "archive.spec.ts \u00b7 Restores with cmd+enter",
+       "description": "2 failures in 50 runs."
+      },
+      {
+       "value": "sidebar.spec.ts > sweeps a working title",
+       "label": "sidebar.spec.ts \u00b7 Sweeps a working title",
+       "description": "1 failure in 50 runs."
+      }
+     ]
+    },
+    {
+     "id": "send",
+     "component": "Button",
+     "label": "Send test selection",
+     "variant": "accent",
+     "action": {
+      "event": {
+       "name": "send_quarantine_selection",
+       "context": {
+        "tests": {
+         "@path": "/tests"
+        }
+       }
+      }
+     }
+    }
+   ]
+  }
+ },
+ {
+  "version": "1.0",
+  "updateDataModel": {
+   "surfaceId": "codex_flaky_test_selection",
+   "path": "/",
+   "value": {
+    "tests": []
+   }
+  }
+ }
+]
