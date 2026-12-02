@@ -87,16 +87,21 @@ func removeSandboxQueueMarker(workspacePath string) error {
 	return nil
 }
 
-// legacyLauncherNote opens the note PR #342 appended to the standing rule,
-// pointing workers at a launcher that no longer exists.
-const legacyLauncherNote = "\n<!-- agent-orchestrator: agy sandbox note -->"
+// legacyNoteStart and legacyNoteEnd bracket the note PR #342 put ahead of
+// the standing instructions, pointing workers at a launcher that no longer
+// exists.
+const (
+	legacyNoteStart = "<!-- agent-orchestrator: agy sandbox note -->\n\n"
+	legacyNoteEnd   = "\n\n<!-- /agent-orchestrator: agy sandbox note -->\n\n"
+)
 
 // legacyLauncherMark identifies the launcher script PR #342 wrote.
 const legacyLauncherMark = "agent-orchestrator: agy sandbox launcher"
 
-// RemoveLegacyLauncherNote strips #342's launcher note from the workspace's
-// managed rule. A Terminal launch rewrites the rule anyway; a resumed Chat
-// does not, so its driver calls this. Anything else is left alone.
+// RemoveLegacyLauncherNote strips #342's marked launcher note from the
+// workspace's managed rule, keeping the standing instructions after it. A
+// Terminal launch rewrites the rule anyway; a resumed Chat does not, so its
+// driver calls this. Anything else is left alone.
 func RemoveLegacyLauncherNote(workspacePath string) error {
 	path := agyStandingRulePath(workspacePath)
 	data, err := os.ReadFile(path) //nolint:gosec // path built from caller-owned workspace dir
@@ -107,11 +112,19 @@ func RemoveLegacyLauncherNote(workspacePath string) error {
 		return err
 	}
 	content := string(data)
-	i := strings.Index(content, legacyLauncherNote)
-	if i < 0 || !strings.Contains(content, agyStandingRuleMark) {
+	if !strings.Contains(content, agyStandingRuleMark) {
 		return nil
 	}
-	return hookutil.AtomicWriteFile(path, []byte(content[:i]), 0o600)
+	i := strings.Index(content, legacyNoteStart)
+	if i < 0 {
+		return nil
+	}
+	j := strings.Index(content[i:], legacyNoteEnd)
+	if j < 0 {
+		return nil // not the complete block #342 wrote; leave it alone
+	}
+	// Remove only the marked block; the instructions after it stay.
+	return hookutil.AtomicWriteFile(path, []byte(content[:i]+content[i+j+len(legacyNoteEnd):]), 0o600)
 }
 
 // removeLegacyLaunchers deletes the launcher scripts #342 wrote under the

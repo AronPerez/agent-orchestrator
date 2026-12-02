@@ -297,10 +297,7 @@ func (c *commandContext) drainSandboxQueue(ctx context.Context, sessionID string
 		return
 	}
 	defer func() { _ = agents.Close() }()
-	if info, err := agents.Lstat(agy.SandboxQueueDirName); err != nil || !info.IsDir() {
-		return
-	}
-	queue, err := agents.OpenRoot(agy.SandboxQueueDirName)
+	queue, err := openVerifiedRoot(agents, agy.SandboxQueueDirName)
 	if err != nil {
 		return
 	}
@@ -353,6 +350,39 @@ func (c *commandContext) drainSandboxQueue(ctx context.Context, sessionID string
 		_ = queue.Remove(claimedName)
 	}
 	pruneSandboxQueueResults(queue)
+}
+
+// beforeQueueRootOpen lets a test swap a folder between the two steps of
+// openVerifiedRoot.
+var beforeQueueRootOpen func()
+
+// openVerifiedRoot opens parent's subfolder name as a root and proves it is
+// the real folder, not a symlink. os.Root follows a symlink that stays inside
+// its root, so a worker swapping ao-queue for a link to "." would otherwise
+// make .agents itself, hooks.json included, look like the queue. Lstat records
+// the folder itself without following a link; the opened root must be that
+// same directory, so a swap between the two fails the check.
+func openVerifiedRoot(parent *os.Root, name string) (*os.Root, error) {
+	want, err := parent.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !want.IsDir() {
+		return nil, errors.New("not a folder")
+	}
+	if beforeQueueRootOpen != nil {
+		beforeQueueRootOpen()
+	}
+	root, err := parent.OpenRoot(name)
+	if err != nil {
+		return nil, err
+	}
+	got, err := root.Stat(".")
+	if err != nil || !os.SameFile(want, got) {
+		_ = root.Close()
+		return nil, errors.New("the folder changed while it was opened")
+	}
+	return root, nil
 }
 
 // listSandboxQueue returns the queue's pending entries in order and any
@@ -510,10 +540,7 @@ func writeSandboxQueueResult(queue *os.Root, name, text string) {
 	if err := queue.Mkdir(sandboxQueueResultsDir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
 		return
 	}
-	if info, err := queue.Lstat(sandboxQueueResultsDir); err != nil || !info.IsDir() {
-		return
-	}
-	results, err := queue.OpenRoot(sandboxQueueResultsDir)
+	results, err := openVerifiedRoot(queue, sandboxQueueResultsDir)
 	if err != nil {
 		return
 	}
@@ -528,10 +555,7 @@ func writeSandboxQueueResult(queue *os.Root, name, text string) {
 
 // pruneSandboxQueueResults keeps the newest sandboxQueueKeep results.
 func pruneSandboxQueueResults(queue *os.Root) {
-	if info, err := queue.Lstat(sandboxQueueResultsDir); err != nil || !info.IsDir() {
-		return
-	}
-	results, err := queue.OpenRoot(sandboxQueueResultsDir)
+	results, err := openVerifiedRoot(queue, sandboxQueueResultsDir)
 	if err != nil {
 		return
 	}

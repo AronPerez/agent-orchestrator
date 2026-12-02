@@ -82,8 +82,11 @@ func TestLegacyLauncherNoteIsRemoved(t *testing.T) {
 		t.Fatal(err)
 	}
 	instructions := "You are an AO worker."
-	legacy := agyStandingRuleFront + "<!-- " + agyStandingRuleMark + " -->\n\n" + instructions + "\n" +
-		"\n<!-- agent-orchestrator: agy sandbox note -->\n\n## Orchestrator commands in agy\n\nRun /data/runtime/agy/ao instead of ao.\n"
+	// The exact layout #342 (merge 767f547) wrote: the note ahead of the
+	// instructions, between its two markers.
+	legacy := agyStandingRuleFront + "<!-- " + agyStandingRuleMark + " -->\n\n" +
+		"<!-- agent-orchestrator: agy sandbox note -->\n\n## Running Orchestrator (`ao`) commands in agy\n\nRun /data/runtime/agy/ao instead of ao." +
+		"\n\n<!-- /agent-orchestrator: agy sandbox note -->\n\n" + instructions + "\n"
 	if err := os.WriteFile(path, []byte(legacy), 0o600); err != nil {
 		t.Fatal(err)
 	}

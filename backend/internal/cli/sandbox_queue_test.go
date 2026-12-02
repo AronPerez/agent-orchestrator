@@ -559,3 +559,64 @@ func TestNothingReachedDaemonNeedsProof(t *testing.T) {
 		t.Fatal("no tracking means no proof")
 	}
 }
+
+func TestAgyHookRefusesAQueueLinkedToItsParent(t *testing.T) {
+	agySession(t, "")
+	daemon := startQueueDaemon(t, 0)
+	workspace := t.TempDir()
+	agents := filepath.Join(workspace, ".agents")
+	if err := os.MkdirAll(agents, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// os.Root follows a link that stays inside it: ao-queue -> . would make
+	// .agents itself, hooks.json included, look like the queue.
+	hooks := filepath.Join(agents, "hooks.json")
+	if err := os.WriteFile(hooks, []byte(`{"mine":{}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeQueueItem(t, agents, "1-a.json", []string{"report", "--checkpoint", "--note", "x"})
+	if err := os.Symlink(".", filepath.Join(agents, agy.SandboxQueueDirName)); err != nil {
+		t.Fatal(err)
+	}
+	runAgyHook(t, workspace, nil)
+	if got := daemon.paths(); len(got) != 0 {
+		t.Fatalf("delivered from .agents through a link: %v", got)
+	}
+	for _, path := range []string{hooks, filepath.Join(agents, "1-a.json")} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("the hook removed %s: %v", path, err)
+		}
+	}
+}
+
+func TestAgyHookRefusesAQueueSwappedWhileOpening(t *testing.T) {
+	agySession(t, "")
+	daemon := startQueueDaemon(t, 0)
+	workspace, queue := agyWorkspace(t)
+	agents := filepath.Dir(queue)
+	hooks := filepath.Join(agents, "hooks.json")
+	if err := os.WriteFile(hooks, []byte(`{"mine":{}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeQueueItem(t, agents, "1-a.json", []string{"report", "--checkpoint", "--note", "x"})
+	// The worker swaps the checked folder for a link to .agents right after
+	// the hook looked at it.
+	beforeQueueRootOpen = func() {
+		if err := os.Rename(queue, queue+"-old"); err != nil {
+			t.Error(err)
+		}
+		if err := os.Symlink(".", queue); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { beforeQueueRootOpen = nil })
+	runAgyHook(t, workspace, nil)
+	if got := daemon.paths(); len(got) != 0 {
+		t.Fatalf("delivered from a swapped queue: %v", got)
+	}
+	for _, path := range []string{hooks, filepath.Join(agents, "1-a.json")} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("the hook removed %s: %v", path, err)
+		}
+	}
+}
