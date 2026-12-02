@@ -153,6 +153,22 @@ describe("FleetOverview", () => {
 		expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ id: "same" }), "build-box");
 	});
 
+	it("toggles a session row's children on a chevron double-click without opening the session", async () => {
+		const onOpen = vi.fn();
+		const manager = session("manager", "Release manager", "working");
+		const worker = session("worker", "Ship notes", "working", { parentSessionId: manager.id });
+		render(<FleetOverview localWorkspaces={[workspace("project", "Alpha", [manager, worker])]} onOpen={onOpen} />);
+
+		const managerRow = screen.getByRole("treeitem", { name: /Release manager/ });
+		expect(managerRow).toHaveAttribute("aria-expanded", "true");
+		await userEvent.dblClick(within(managerRow).getByRole("button", { name: "Collapse Release manager" }));
+
+		expect(onOpen).not.toHaveBeenCalled();
+		// Two clicks: collapse, then expand again.
+		expect(managerRow).toHaveAttribute("aria-expanded", "true");
+		expect(screen.getByRole("treeitem", { name: /Ship notes/ })).toBeInTheDocument();
+	});
+
 	it("orders branches that need a person first and shows ancestor rollups", () => {
 		const manager = session("manager", "Release manager", "working");
 		const blocked = session("blocked", "Answer deploy question", "needs_input", { parentSessionId: manager.id });
