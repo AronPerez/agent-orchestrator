@@ -179,6 +179,19 @@ func TestAccessibilityUsesTheProtocolName(t *testing.T) {
 	wantProblem(t, err, "@accessibility")
 }
 
+// hidden is a dynamic boolean: the renderer refuses a literal string.
+func TestAccessibilityHiddenIsBoolean(t *testing.T) {
+	for _, hidden := range []string{`true`, `false`, `{"@path":"/quiet"}`} {
+		if _, err := Validate(surface(t, `[{"id":"root","component":"Text","text":"x","@accessibility":{"hidden":`+hidden+`}}]`)); err != nil {
+			t.Fatalf("hidden %s refused: %v", hidden, err)
+		}
+	}
+	for _, key := range []string{"@accessibility", "accessibility"} {
+		_, err := Validate(surface(t, `[{"id":"root","component":"Text","text":"x","`+key+`":{"hidden":"false"}}]`))
+		wantProblem(t, err, "hidden")
+	}
+}
+
 func TestPassedStatus(t *testing.T) {
 	got, err := Validate(surface(t, `[
 		{"id":"root","component":"Row","children":["a"]},

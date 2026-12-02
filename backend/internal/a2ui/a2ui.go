@@ -629,6 +629,15 @@ func (v *validator) dynamicString(where string, value any) {
 	}
 }
 
+func isBinding(value any) bool {
+	obj, ok := value.(map[string]any)
+	if !ok || len(obj) != 1 {
+		return false
+	}
+	path, ok := obj["@path"].(string)
+	return ok && strings.HasPrefix(path, "/")
+}
+
 func (v *validator) children(where string, value any) {
 	list, ok := value.([]any)
 	if !ok {
@@ -655,8 +664,9 @@ func (v *validator) accessibility(where string, value any) {
 		case "live":
 			v.enum(liveModes)(where+"."+key, item)
 		case "hidden":
-			if _, isBool := item.(bool); !isBool {
-				v.dynamicString(where+"."+key, item)
+			// A dynamic boolean: true, false or a data binding, never a string.
+			if _, isBool := item.(bool); !isBool && !isBinding(item) {
+				v.fail(`%s.hidden: must be true, false or {"@path": "/a/b"}`, where)
 			}
 		default:
 			v.fail("%s: unknown property %q", where, key)

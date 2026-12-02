@@ -57,6 +57,15 @@ func TestA2UIToolOnlyWithTheBeta(t *testing.T) {
 		t.Fatalf("description does not name the guide: %q", last.Description)
 	}
 
+	// A chat started before the guide path moved here carries "1"; it is
+	// pointed at the installed guide, not told to read "1".
+	setConfigEnv(t)
+	t.Setenv(config.EnvA2UIChat, "1")
+	tools = runMCP(t, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)[0].Result.Tools
+	if d := tools[len(tools)-1].Description; !strings.Contains(d, "/skills/using-ao/commands/a2ui.md") || strings.Contains(d, "read 1:") {
+		t.Fatalf("legacy marker description: %q", d)
+	}
+
 	// A side chat's server is a clone with a synthetic session id the publish
 	// route cannot attach a surface to.
 	t.Setenv("AO_SIDE_CONVERSATION_ID", "side-1")

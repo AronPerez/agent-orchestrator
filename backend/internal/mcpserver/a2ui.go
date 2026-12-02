@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -29,7 +30,23 @@ func a2uiGuide() (string, bool) {
 	if guide == "" || os.Getenv("AO_SIDE_CONVERSATION_ID") != "" {
 		return "", false
 	}
+	if guide == legacyA2UIMarker {
+		guide = installedA2UIGuide()
+	}
 	return guide, true
+}
+
+// legacyA2UIMarker is what chats started before the guide path moved here
+// carry; their saved server configuration keeps it across daemon upgrades.
+const legacyA2UIMarker = "1"
+
+// installedA2UIGuide is the guide in this daemon's data directory.
+func installedA2UIGuide() string {
+	cfg, err := config.Load()
+	if err != nil || cfg.DataDir == "" {
+		return "the A2UI guide, skills/using-ao/commands/a2ui.md in Orchestrator's data directory"
+	}
+	return filepath.ToSlash(filepath.Join(cfg.DataDir, "skills", "using-ao", "commands", "a2ui.md"))
 }
 
 func a2uiOffered() bool {
