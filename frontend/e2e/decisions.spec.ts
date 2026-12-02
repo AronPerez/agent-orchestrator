@@ -139,14 +139,21 @@ test("decisions: the sidebar count opens the board, an answer moves the card, an
 	await panel.getByRole("button", { name: "Choose: Wait" }).click();
 	await expect(page.getByRole("button", { name: "Decisions, needs you: 1" })).toBeVisible();
 	await expect(states.getByRole("listitem")).toHaveText([/Needs you\s*1/, /In progress\s*2/, /Done\s*1/]);
-	await expect(panel.getByRole("button", { name: "Change answer" })).toBeVisible();
-	await expect(panel.getByRole("list", { name: "History" }).getByText("Answered: Wait")).toBeVisible();
+	// After a moment the call still waiting takes the answered one's place beside the board.
+	await expect(page).toHaveURL(/call=dec_node/);
+	await expect(panel.getByRole("heading", { level: 2 })).toHaveText("Drop Node 18?");
 
 	// Another surface delivers the answer; the page learns from the event alone.
 	Object.assign(ledger.calls.get("dec_auth")!, { delivery: "sent", deliveredToName: "worker dec_auth" });
 	ledger.record("dec_auth", { kind: "delivered", authorKind: "system", status: "sent", sessionName: "worker dec_auth" });
 	await emitDecision(page, "dec_auth");
 	await expect(page.getByRole("button", { name: /^Which auth scheme/ })).toContainText("Sent to worker dec_auth");
+	// Opened again, the answered call is a receipt: where its answer went, and its history.
+	await page.getByRole("button", { name: /^Which auth scheme/ }).click();
+	await expect(panel.getByRole("heading", { level: 2 })).toHaveText("Which auth scheme for the proxy?");
+	await expect(panel.getByRole("button", { name: "Change answer" })).toBeVisible();
+	await expect(panel.locator("[data-decision-receipt]")).toContainText("Sent to worker dec_auth");
+	await expect(panel.getByRole("list", { name: "History" }).getByText("Answered: Wait")).toBeVisible();
 	await expect(panel.getByRole("list", { name: "History" }).getByText("Sent to worker dec_auth")).toBeVisible();
 });
 

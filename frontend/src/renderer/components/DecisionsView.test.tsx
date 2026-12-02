@@ -5,8 +5,8 @@ import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { DecisionCall } from "../lib/decision-inbox";
 
-const { getMock, navigateMock } = vi.hoisted(() => ({ getMock: vi.fn(), navigateMock: vi.fn() }));
-vi.mock("../lib/host-clients", () => ({ clientForSessionHost: () => ({ GET: getMock }) }));
+const { getMock, postMock, navigateMock } = vi.hoisted(() => ({ getMock: vi.fn(), postMock: vi.fn(), navigateMock: vi.fn() }));
+vi.mock("../lib/host-clients", () => ({ clientForSessionHost: () => ({ GET: getMock, POST: postMock }) }));
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => navigateMock }));
 vi.mock("../hooks/useDecisionSessionTarget", () => ({ useDecisionMachine: () => ({ kind: "checking" }) }));
 vi.mock("./PageTopbar", () => ({
@@ -18,6 +18,7 @@ import { useDecisionBoard } from "../hooks/useDecisionInbox";
 import { TooltipProvider } from "./ui/tooltip";
 import { DECISION_FOLD_STORAGE_KEY, decisionRowFoldKey } from "../lib/decision-folds";
 import { DECISION_TABS_STORAGE_KEY } from "../lib/decision-tabs";
+import { DECISION_RECEIPT_MS } from "./DecisionCallActions";
 import { DecisionsView } from "./DecisionsView";
 
 function call(overrides: Partial<DecisionCall> & { id: string }): DecisionCall {
@@ -72,6 +73,7 @@ const boardFetches = () => getMock.mock.calls.filter(([path]) => path === "/api/
 
 beforeEach(() => {
 	getMock.mockReset();
+	postMock.mockReset();
 	navigateMock.mockReset();
 	window.localStorage.clear();
 });
@@ -252,6 +254,100 @@ describe("DecisionsView", () => {
 			await waitFor(() => expect(getMock).toHaveBeenCalled());
 			expect(screen.queryByRole("tree", { name: "Projects and streams" })).not.toBeInTheDocument();
 			expect(screen.queryByRole("button", { name: "Hide project list" })).not.toBeInTheDocument();
+		});
+	});
+
+	describe("after an answer", () => {
+		const options = [{ label: "Ship", consequence: "Release today.", recommended: true }, { label: "Wait", consequence: "Release next week." }];
+		const first = call({ id: "dec_1", options, raisedAt: "2026-11-18T09:00:00Z" });
+		const second = call({ id: "dec_2", options, raisedAt: "2026-11-18T10:00:00Z" });
+		const third = call({ id: "dec_3", options, raisedAt: "2026-11-18T11:00:00Z", projectId: "cloud", projectName: "Cloud" });
+		const answered = (item: DecisionCall): DecisionCall => ({ ...item, state: "in_progress", stateLabel: "In progress", choice: "option", option: 1, chosenLabel: "Ship", delivery: "pending", answeredAt: "2026-11-18T12:00:00Z", standingEntryId: `${item.id}-answer` });
+		const settle = (ms: number) => act(async () => { await new Promise((done) => setTimeout(done, ms)); });
+		/** Answers the call beside the board and lets its receipt time pass. */
+		async function answerBesideBoard(item: DecisionCall, rest: DecisionCall[]) {
+			postMock.mockResolvedValue({ data: answered(item) });
+			const pick = await screen.findByRole("button", { name: "Choose: Ship" });
+			answer(board([answered(item), ...rest]), Object.fromEntries([answered(item), ...rest].map((each) => [each.id, each])));
+			await userEvent.click(pick);
+			await screen.findByRole("button", { name: "Change answer" });
+			navigateMock.mockClear();
+			await settle(DECISION_RECEIPT_MS + 150);
+		}
+
+		it("moves the panel beside the board to the call that has waited longest", async () => {
+			answer(board([third, second, first]), { dec_1: first, dec_2: second, dec_3: third });
+			renderView(<DecisionsView callId="dec_2" />);
+			await answerBesideBoard(second, [first, third]);
+			expect(navigateMock).toHaveBeenCalledTimes(1);
+			expect(navigateMock).toHaveBeenCalledWith({ to: "/decisions", search: { call: "dec_1" } });
+		});
+
+		it("stays on the receipt when nothing else waits", async () => {
+			answer(board([first]), { dec_1: first });
+			renderView(<DecisionsView callId="dec_1" />);
+			await answerBesideBoard(first, []);
+			expect(navigateMock).not.toHaveBeenCalled();
+			expect(screen.getByRole("button", { name: "Change answer" })).toBeInTheDocument();
+		});
+
+		it("moves on only within what the board is narrowed to", async () => {
+			answer(board([first, third]), { dec_1: first, dec_3: third });
+			renderView(<DecisionsView callId="dec_1" project="shop" />);
+			await answerBesideBoard(first, [third]);
+			expect(navigateMock).not.toHaveBeenCalled();
+		});
+
+		it("leaves a call kept open as a tab on its receipt even while it shows beside the board", async () => {
+			window.localStorage.setItem(DECISION_TABS_STORAGE_KEY, JSON.stringify(["dec_1"]));
+			answer(board([first, second]), { dec_1: first, dec_2: second });
+			renderView(<DecisionsView callId="dec_1" />);
+			await answerBesideBoard(first, [second]);
+			expect(navigateMock).not.toHaveBeenCalled();
+		});
+
+		it("does not move on once another kept tab fills the page", async () => {
+			window.localStorage.setItem(DECISION_TABS_STORAGE_KEY, JSON.stringify(["dec_3"]));
+			answer(board([first, second, third]), { dec_1: first, dec_2: second, dec_3: third });
+			const view = renderView(<DecisionsView callId="dec_1" />);
+			postMock.mockResolvedValue({ data: answered(first) });
+			const pick = await screen.findByRole("button", { name: "Choose: Ship" });
+			answer(board([answered(first), second, third]), { dec_1: answered(first), dec_2: second, dec_3: third });
+			await userEvent.click(pick);
+			await screen.findByRole("button", { name: "Change answer" });
+			view.rerender(<QueryClientProvider client={clientOf(view)}><TooltipProvider><DecisionsView callId="dec_1" tab="dec_3" /></TooltipProvider></QueryClientProvider>);
+			navigateMock.mockClear();
+			await settle(DECISION_RECEIPT_MS + 150);
+			expect(navigateMock).not.toHaveBeenCalled();
+		});
+
+		it("does not move on while a search shows results in place of the board", async () => {
+			answer(board([first, second]), { dec_1: first, dec_2: second });
+			renderView(<DecisionsView callId="dec_1" query="Question" />);
+			await answerBesideBoard(first, [second]);
+			expect(navigateMock).not.toHaveBeenCalledWith(expect.objectContaining({ search: expect.objectContaining({ call: "dec_2" }) }));
+		});
+
+		it("leaves a decision kept open as a tab on its receipt", async () => {
+			window.localStorage.setItem(DECISION_TABS_STORAGE_KEY, JSON.stringify(["dec_1"]));
+			answer(board([first, second]), { dec_1: first, dec_2: second });
+			renderView(<DecisionsView tab="dec_1" />);
+			await answerBesideBoard(first, [second]);
+			expect(navigateMock).not.toHaveBeenCalled();
+		});
+
+		it("does not move on when the person has opened another call meanwhile", async () => {
+			answer(board([first, second, third]), { dec_1: first, dec_2: second, dec_3: third });
+			const view = renderView(<DecisionsView callId="dec_1" />);
+			postMock.mockResolvedValue({ data: answered(first) });
+			const pick = await screen.findByRole("button", { name: "Choose: Ship" });
+			answer(board([answered(first), second, third]), { dec_1: answered(first), dec_2: second, dec_3: third });
+			await userEvent.click(pick);
+			await screen.findByRole("button", { name: "Change answer" });
+			view.rerender(<QueryClientProvider client={clientOf(view)}><TooltipProvider><DecisionsView callId="dec_3" /></TooltipProvider></QueryClientProvider>);
+			navigateMock.mockClear();
+			await settle(DECISION_RECEIPT_MS + 150);
+			expect(navigateMock).not.toHaveBeenCalled();
 		});
 	});
 

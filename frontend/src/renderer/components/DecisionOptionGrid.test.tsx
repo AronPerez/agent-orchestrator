@@ -66,6 +66,20 @@ describe("DecisionOptionGrid", () => {
 		expect(screen.getByText(`Runs ${long}_and_then_drops_it.`)).toHaveClass("break-words");
 	});
 
+	it("tells apart two options that share a label by what each leads to", () => {
+		render(<DecisionOptionGrid options={[{ label: "Deploy", consequence: "To staging." }, { label: "Deploy", consequence: "To production." }]} onChoose={vi.fn()} />);
+		const buttons = screen.getAllByRole("button", { name: "Choose: Deploy" });
+		expect(buttons).toHaveLength(2);
+		expect(buttons[0]).toHaveAccessibleDescription("To staging.");
+		expect(buttons[1]).toHaveAccessibleDescription("To production.");
+	});
+
+	it("lets no option stand out when the standing answer is none of them", () => {
+		render(<DecisionOptionGrid options={options} onChoose={vi.fn()} standsOut="none" />);
+		expect(screen.getAllByRole("listitem").some((item) => item.className.includes("bg-interactive-hover"))).toBe(false);
+		expect(screen.getByText("Recommended")).toBeInTheDocument();
+	});
+
 	it("makes the recommended option stand out until there is a pick, then the pick", () => {
 		const { rerender } = render(<DecisionOptionGrid options={options} />);
 		const standsOut = () => screen.getAllByRole("listitem").map((item) => item.className.includes("bg-interactive-hover"));

@@ -1,3 +1,4 @@
+import { useId } from "react";
 import { useTranslation } from "react-i18next";
 import { Check, LoaderCircle } from "@/components/app-icons";
 import type { DecisionCall } from "../lib/decision-inbox";
@@ -28,6 +29,7 @@ export function DecisionOptionGrid({
 	blocked,
 	disabled,
 	pending,
+	standsOut = "recommended",
 }: {
 	options: readonly DecisionOption[];
 	/** One-based position of the standing or final pick. It stays marked while the options can be chosen again. */
@@ -39,8 +41,11 @@ export function DecisionOptionGrid({
 	disabled?: boolean;
 	/** One-based position of the option being sent. */
 	pending?: number;
+	/** Which option stands out before there is a pick: the recommended one, or none when the standing answer is not an option. */
+	standsOut?: "recommended" | "none";
 }) {
 	const { t } = useTranslation();
+	const id = useId();
 	return (
 		<ul
 			aria-label={t("decisions.options")}
@@ -58,11 +63,11 @@ export function DecisionOptionGrid({
 						key={`${position}:${option.label}`}
 						data-chosen={isChosen || undefined}
 						data-dimmed={dimmed || undefined}
-						className={cn("flex min-w-0 flex-col gap-1 bg-card px-3 py-2.5", (chosen === undefined ? option.recommended : isChosen) && "bg-interactive-hover")}
+						className={cn("flex min-w-0 flex-col gap-1 bg-card px-3 py-2.5", (chosen === undefined ? option.recommended && standsOut === "recommended" : isChosen) && "bg-interactive-hover")}
 					>
 						<span className={cn("break-words text-sm font-medium leading-snug text-foreground", dimmed && "text-muted-foreground")}>{option.label}</span>
 						{option.recommended ? <span className="text-caption text-muted-foreground">{t("decisionInbox.recommended")}</span> : null}
-						{option.consequence ? <span className="flex-1 break-words text-caption leading-relaxed text-muted-foreground">{option.consequence}</span> : null}
+						{option.consequence ? <span id={`${id}-consequence-${position}`} className="flex-1 break-words text-caption leading-relaxed text-muted-foreground">{option.consequence}</span> : null}
 						{isChosen ? (
 							<span className="mt-1 flex items-center gap-1 text-caption font-medium text-foreground">
 								<Check aria-hidden="true" className="size-3.5" />
@@ -78,6 +83,8 @@ export function DecisionOptionGrid({
 								disabled={disabled || blocked?.has(position)}
 								aria-busy={sending || undefined}
 								aria-label={t("decisions.chooseOption", { option: option.label })}
+								// Two options may share a label; what each leads to tells them apart.
+								aria-describedby={option.consequence ? `${id}-consequence-${position}` : undefined}
 								onClick={() => onChoose(position)}
 							>
 								{sending ? <LoaderCircle aria-hidden="true" className="size-icon-sm animate-spin motion-reduce:animate-none" /> : null}

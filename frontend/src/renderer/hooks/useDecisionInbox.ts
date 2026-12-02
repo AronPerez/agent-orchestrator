@@ -49,7 +49,10 @@ export function useDecisionAnswer() {
 		// sent again from any surface until a later read settles it.
 		// `view` is the surface sending (its cached copy of the call); without
 		// one, any unconfirmed answer counts as held.
-		mutationFn: async ({ view = "", ...input }: DecisionInboxAnswer & { view?: string }) => {
+		// `onConfirmed` runs as soon as the daemon confirms this attempt, before the
+		// refresh of every decision list that follows it: one slow list must not
+		// hold up what the sender does next.
+		mutationFn: async ({ view = "", onConfirmed, ...input }: DecisionInboxAnswer & { view?: string; onConfirmed?: (call: DecisionCall) => void }) => {
 			const hold = guard.state(input.callId, view);
 			if (hold) throw new DecisionAnswerHeldError(hold);
 			const idempotencyKey = guard.begin(input.sourceHostId, input.callId);
@@ -57,6 +60,7 @@ export function useDecisionAnswer() {
 				guard.attemptDigest(input.callId, idempotencyKey, await attemptKeyDigest(idempotencyKey));
 				const confirmed = await answerDecisionInboxCall({ ...input, idempotencyKey });
 				guard.settle(input.callId, true);
+				onConfirmed?.(confirmed);
 				return confirmed;
 			} catch (error) {
 				guard.settle(input.callId, false);
