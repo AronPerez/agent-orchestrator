@@ -146,6 +146,33 @@ func TestLinuxCleanupConfirmationIsIndependentOfCommandExitStatus(t *testing.T) 
 	}
 }
 
+// dupInheritableDescriptor returns a fresh descriptor number duplicating file,
+// with close-on-exec cleared like an exec.Cmd.ExtraFiles entry in the re-exec'd
+// supervisor. runLinuxSupervisor wraps the numbers it is given in its own
+// *os.File and closes them, so a test must never hand it the number of a file it
+// still owns: the original's finalizer would later close that number a second
+// time (possibly after it was reused by an unrelated file), or close it before
+// the supervisor used it. Handing over a duplicate gives each number one owner.
+func dupInheritableDescriptor(t *testing.T, file *os.File) int {
+	t.Helper()
+	conn, err := file.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dup int
+	var dupErr error
+	// Control keeps file reachable (and its descriptor open) while fn runs.
+	if err = conn.Control(func(fd uintptr) {
+		dup, dupErr = unix.FcntlInt(fd, unix.F_DUPFD, 3)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if dupErr != nil {
+		t.Fatal(dupErr)
+	}
+	return dup
+}
+
 func TestLinuxSupervisorDoesNotExposeCleanupConfirmationToRoot(t *testing.T) {
 	gateReader, gateWriter, err := os.Pipe()
 	if err != nil {
@@ -157,11 +184,6 @@ func TestLinuxSupervisorDoesNotExposeCleanupConfirmationToRoot(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = cleanupReader.Close() })
 
-	// ExtraFiles arrive in the supervisor with close-on-exec cleared. Recreate
-	// that state so this test catches the project command inheriting the writer.
-	if _, err = unix.FcntlInt(cleanupWriter.Fd(), unix.F_SETFD, 0); err != nil {
-		t.Fatal(err)
-	}
 	if _, err = gateWriter.Write([]byte{'\n'}); err != nil {
 		t.Fatal(err)
 	}
@@ -169,22 +191,26 @@ func TestLinuxSupervisorDoesNotExposeCleanupConfirmationToRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// ExtraFiles arrive in the supervisor with close-on-exec cleared, and the
+	// supervisor is their only owner. Recreate that state with duplicates so this
+	// test catches the project command inheriting the writer, then close our own
+	// copies: the supervisor's duplicate must be the only cleanup writer left, or
+	// reading the confirmation below would never see EOF.
+	gateFD := dupInheritableDescriptor(t, gateReader)
+	cleanupFD := dupInheritableDescriptor(t, cleanupWriter)
+	if err = errors.Join(gateReader.Close(), cleanupWriter.Close()); err != nil {
+		t.Fatal(err)
+	}
+
 	shell, err := exec.LookPath("sh")
 	if err != nil {
 		t.Fatal(err)
 	}
-	script := fmt.Sprintf(
-		"if printf %c 2>/dev/null >&%d; then exit 42; fi; exit 0",
-		linuxSupervisorCleanupComplete,
-		cleanupWriter.Fd(),
-	)
-	code, runErr := runLinuxSupervisor(
-		int(gateReader.Fd()),
-		int(cleanupWriter.Fd()),
-		0,
-		shell,
-		[]string{"sh", "-c", script},
-	)
+	// Probe /proc instead of writing through `>&N`: dash only accepts single-digit
+	// N, and the duplicate's number depends on what is already open. The pipe is
+	// present in the shell only if the supervisor leaked the cleanup writer to it.
+	script := fmt.Sprintf("if [ -p /proc/self/fd/%d ]; then exit 42; fi; exit 0", cleanupFD)
+	code, runErr := runLinuxSupervisor(gateFD, cleanupFD, 0, shell, []string{"sh", "-c", script})
 	if runErr != nil || code != 0 {
 		t.Fatalf("runLinuxSupervisor() = code %d, %v; project process inherited cleanup descriptor", code, runErr)
 	}
