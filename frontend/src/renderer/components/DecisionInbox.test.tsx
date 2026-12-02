@@ -61,6 +61,9 @@ describe("DecisionInbox", () => {
 		const withReason: DecisionInboxEntry = { ...entry, call: { ...entry.call, recommendWhy: "The soak found nothing in the last ten releases." } };
 		render(<DecisionInbox entries={[withReason]} isLoading={false} loadFailed={false} onAnswer={vi.fn()} onRetry={vi.fn()} />);
 		expect(screen.getByText("Recommended: The soak found nothing in the last ten releases.")).toBeInTheDocument();
+		// The button that takes it says why, along with what it leads to.
+		expect(screen.getByRole("button", { name: /^Ship today/ })).toHaveAccessibleDescription("Release after the focused checks. Recommended: The soak found nothing in the last ten releases.");
+		expect(screen.getByRole("button", { name: "Soak overnight" })).toHaveAccessibleDescription("Delay release by one day for the full suite.");
 	});
 
 	it("sends the one-based offered option inline", async () => {

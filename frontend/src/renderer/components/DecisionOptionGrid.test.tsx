@@ -29,6 +29,12 @@ describe("DecisionOptionGrid", () => {
 		expect(second).not.toHaveTextContent("Rotation stays per tenant.");
 	});
 
+	it("has the recommended option's button give the reason along with what it leads to", () => {
+		render(<DecisionOptionGrid options={options} onChoose={vi.fn()} recommendWhy="Rotation stays per tenant." />);
+		expect(screen.getByRole("button", { name: "Choose: OAuth client credentials" })).toHaveAccessibleDescription("One app registration per tenant. Recommended: Rotation stays per tenant.");
+		expect(screen.getByRole("button", { name: "Choose: Per-tenant API keys" })).toHaveAccessibleDescription("Customers rotate keys by hand.");
+	});
+
 	it("shows no buttons when the options cannot be chosen", () => {
 		render(<DecisionOptionGrid options={options} />);
 		expect(screen.queryByRole("button")).not.toBeInTheDocument();
