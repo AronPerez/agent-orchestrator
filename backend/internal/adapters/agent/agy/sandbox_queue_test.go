@@ -61,17 +61,18 @@ func TestHooksRefuseASymlinkedSandboxQueue(t *testing.T) {
 	}
 }
 
-func TestEachLaunchGetsItsOwnQueueToken(t *testing.T) {
-	first, second := map[string]string{}, map[string]string{}
-	New().AugmentRuntimeEnv(first, "")
-	New().AugmentRuntimeEnv(second, "")
-	if len(first[SandboxQueueTokenEnv]) < 32 || first[SandboxQueueTokenEnv] == second[SandboxQueueTokenEnv] {
-		t.Fatalf("tokens %q and %q: each launch needs its own unguessable token", first[SandboxQueueTokenEnv], second[SandboxQueueTokenEnv])
-	}
-	token := first[SandboxQueueTokenEnv]
-	New().AugmentRuntimeEnv(first, "")
-	if first[SandboxQueueTokenEnv] != token {
-		t.Fatal("a launch's token must not change once set")
+// Without AO's key or a session id there is no token AO could check, so the
+// launch gets none and nothing is queued; an inherited token is not kept.
+func TestALaunchWithoutAKeyOrSessionGetsNoQueueToken(t *testing.T) {
+	for name, c := range map[string]struct{ dataDir, session string }{
+		"no data folder": {dataDir: "", session: "ws-1"},
+		"no session":     {dataDir: t.TempDir(), session: ""},
+	} {
+		env := map[string]string{"AO_SESSION_ID": c.session, SandboxQueueTokenEnv: "inherited"}
+		New().AugmentRuntimeEnv(env, c.dataDir)
+		if got := env[SandboxQueueTokenEnv]; got != "" {
+			t.Errorf("%s: token = %q, want none", name, got)
+		}
 	}
 }
 
@@ -132,7 +133,7 @@ func TestSessionQueueTokenSurvivesARelaunch(t *testing.T) {
 		return env[SandboxQueueTokenEnv]
 	}
 	first, relaunch, other := launch("ws-1"), launch("ws-1"), launch("ws-2")
-	if len(first) != 64 || first != relaunch {
+	if len(first) != len(SandboxQueueTokenPrefix)+64 || !strings.HasPrefix(first, SandboxQueueTokenPrefix) || first != relaunch {
 		t.Fatalf("a relaunch of the same session must keep its token: %q vs %q", first, relaunch)
 	}
 	if other == first {
@@ -142,7 +143,34 @@ func TestSessionQueueTokenSurvivesARelaunch(t *testing.T) {
 	if err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("queue key = %v, %v; want a private file under the data directory", info, err)
 	}
-	if got := launch(""); len(got) < 32 || got == first {
-		t.Fatalf("without a session id the launch still gets its own token, got %q", got)
+	if !ValidSessionQueueToken(data, "ws-1", first) {
+		t.Fatal("the hook must accept the token AO issued to the session")
+	}
+	for name, token := range map[string]string{
+		"another session's": other,
+		"older AO's":        strings.TrimPrefix(first, SandboxQueueTokenPrefix),
+		"empty":             "",
+	} {
+		if ValidSessionQueueToken(data, "ws-1", token) {
+			t.Errorf("accepted %s token %q", name, token)
+		}
+	}
+	if ValidSessionQueueToken(t.TempDir(), "ws-1", first) {
+		t.Fatal("accepted a token without AO's key")
+	}
+	if ValidSessionQueueToken("", "ws-1", first) || ValidSessionQueueToken(data, "", first) {
+		t.Fatal("accepted a token without a data folder or session")
+	}
+}
+
+// Checking a token never creates AO's key: a hook that found none must not
+// make one up and then accept tokens under it.
+func TestCheckingAQueueTokenCreatesNoKey(t *testing.T) {
+	data := t.TempDir()
+	if ValidSessionQueueToken(data, "ws-1", SandboxQueueTokenPrefix+strings.Repeat("a", 64)) {
+		t.Fatal("accepted a made-up token")
+	}
+	if _, err := os.Stat(filepath.Join(data, "runtime", "agy", "queue.key")); !os.IsNotExist(err) {
+		t.Fatalf("checking a token created the key: %v", err)
 	}
 }

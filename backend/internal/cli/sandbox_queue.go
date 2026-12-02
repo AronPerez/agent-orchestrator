@@ -17,7 +17,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -124,11 +123,25 @@ type sandboxQueueItem struct {
 }
 
 // sandboxQueueIdentity is the session and launch token a queue entry must
-// carry, from the environment AO launched agy with.
+// carry, from the environment AO launched agy with. Only a token in this AO's
+// format counts: an older launch's token would queue entries no hook of this
+// AO delivers, so that launch keeps agy's approval prompt instead.
 func sandboxQueueIdentity() (sessionID, token string, ok bool) {
 	sessionID = strings.TrimSpace(os.Getenv("AO_SESSION_ID"))
 	token = strings.TrimSpace(os.Getenv(agy.SandboxQueueTokenEnv))
-	return sessionID, token, sessionIDPattern.MatchString(sessionID) && len(token) >= 32
+	return sessionID, token, sessionIDPattern.MatchString(sessionID) &&
+		strings.HasPrefix(token, agy.SandboxQueueTokenPrefix) && len(token) >= 32+len(agy.SandboxQueueTokenPrefix)
+}
+
+// trustedQueueLaunch reports whether this process belongs to an agy launch AO
+// gave the queue to: its token must be the one AO's key issues to sessionID.
+// agy Chat launches get no token, and a host an older AO started (Chat
+// included) holds a token in the old format, so neither delivers. This is the
+// launch's identity from AO itself, not a guess from process names.
+func trustedQueueLaunch(sessionID string) bool {
+	envSession, token, ok := sandboxQueueIdentity()
+	return ok && envSession == sessionID &&
+		agy.ValidSessionQueueToken(strings.TrimSpace(os.Getenv("AO_DATA_DIR")), sessionID, token)
 }
 
 // sandboxQueueModeAllows reports whether the session's approval mode already
@@ -335,9 +348,6 @@ func (c *commandContext) drainSandboxQueue(ctx context.Context, sessionID string
 	// agy runs hooks as its own children, so the parent is this launch's agy
 	// process.
 	agyPID := os.Getppid()
-	if !launchIsTerminal(ctx, agyPID) {
-		return
-	}
 	if !c.drainSandboxQueueOnce(ctx, sessionID) {
 		return
 	}
@@ -364,72 +374,7 @@ func (c *commandContext) launchStillRunning(ctx context.Context, launch string) 
 		return false
 	}
 	started, ok := c.deps.ProcessStartedAt(ctx, pid)
-	return ok && started.UnixNano() == want && launchIsTerminal(ctx, pid)
-}
-
-// processCommandLine returns a process's command line. Tests replace it.
-//
-// The hook runs outside agy's sandbox with the session's PATH, which may list
-// a worker-writable folder first, so nothing is resolved through PATH: Linux
-// reads /proc, and other systems run a root-owned system ps by absolute path
-// with an empty environment.
-var processCommandLine = func(ctx context.Context, pid int) (string, error) {
-	if runtime.GOOS == "linux" {
-		raw, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline") //nolint:gosec // fixed procfs path
-		if err != nil {
-			return "", err
-		}
-		return strings.TrimSpace(strings.ReplaceAll(string(raw), "\x00", " ")), nil
-	}
-	ps, err := systemPS()
-	if err != nil {
-		return "", err
-	}
-	cmd := aoprocess.CommandContext(ctx, ps, "-o", "command=", "-p", strconv.Itoa(pid))
-	cmd.Env = []string{}
-	out, err := cmd.Output()
-	return strings.TrimSpace(string(out)), err
-}
-
-// systemPS returns the first root-owned, not group- or world-writable ps in
-// the system folders.
-func systemPS() (string, error) {
-	for _, path := range []string{"/bin/ps", "/usr/bin/ps"} {
-		info, err := os.Lstat(path)
-		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o022 != 0 {
-			continue
-		}
-		if stat, ok := info.Sys().(*syscall.Stat_t); ok && stat.Uid == 0 {
-			return path, nil
-		}
-	}
-	return "", errors.New("no system ps")
-}
-
-// launchIsTerminal reports whether the agy process pid is not an agy Chat
-// server. Chat changes approval per turn without restarting agy, so its
-// inherited AO_PERMISSION_MODE may be stale; a Chat host reattached after an
-// upgrade may still carry a queue token. An unreadable command line counts as
-// Chat, so nothing runs without the check.
-func launchIsTerminal(ctx context.Context, pid int) bool {
-	cmdline, err := processCommandLine(ctx, pid)
-	if err != nil || strings.TrimSpace(cmdline) == "" {
-		return false
-	}
-	return !isAgyChatServer(cmdline)
-}
-
-// isAgyChatServer recognises `agy acp …` and the separate agy_acp_server.
-func isAgyChatServer(cmdline string) bool {
-	fields := strings.Fields(cmdline)
-	if len(fields) == 0 {
-		return false
-	}
-	binary := strings.ToLower(filepath.Base(fields[0]))
-	if strings.Contains(binary, "agy_acp_server") {
-		return true
-	}
-	return slices.Contains(fields[1:], "acp")
+	return ok && started.UnixNano() == want
 }
 
 // drainSandboxQueueLater is the detached later drain: it retries every
@@ -480,9 +425,10 @@ func sandboxQueueLock(sessionID, kind string) (*os.File, bool) {
 // opened from this process's working directory, never from a path the worker
 // wrote. Deliveries for a session run one at a time under its lock, in order.
 func (c *commandContext) drainSandboxQueueOnce(ctx context.Context, sessionID string) (left bool) {
-	// No queue identity (agy Chat, or a launch without a token): leave the
-	// queue alone rather than refusing another launch's entries.
-	if _, _, ok := sandboxQueueIdentity(); !ok {
+	// Not a launch AO gave the queue to (agy Chat, a launch without a token,
+	// or one an older AO started): leave the queue alone rather than refusing
+	// another launch's entries.
+	if !trustedQueueLaunch(sessionID) {
 		return false
 	}
 	agentsPath, err := os.Getwd()
