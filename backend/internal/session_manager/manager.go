@@ -663,6 +663,9 @@ type Manager struct {
 	// commitAttribution reports the Orchestrator attribution beta; nil is off.
 	commitAttributionMu sync.Mutex
 	commitAttribution   func(context.Context) bool
+	// a2uiChat reports the A2UI chat surfaces beta; nil is off.
+	a2uiChatMu sync.Mutex
+	a2uiChat   func(context.Context) bool
 	// skillSharing reports the skill sharing setting; nil is off.
 	skillSharingMu sync.Mutex
 	skillSharing   func(context.Context) bool
@@ -8394,6 +8397,11 @@ func (m *Manager) buildSystemPrompt(ctx context.Context, kind domain.SessionKind
 	}
 	if chat && m.computerUseEnabled(ctx) {
 		cfg.AdditionalSections = append(cfg.AdditionalSections, computerUsePrompt(skillassets.Dir(m.dataDir)))
+	}
+	if chat {
+		if pointer := m.a2uiPromptFor(ctx, sessionID, skillassets.Dir(m.dataDir)); pointer != "" {
+			cfg.AdditionalSections = append(cfg.AdditionalSections, pointer)
+		}
 	}
 	if privacy := macPrivacyPromptFor(chat, desktopOwnedDaemon()); privacy != "" {
 		cfg.AdditionalSections = append(cfg.AdditionalSections, privacy)

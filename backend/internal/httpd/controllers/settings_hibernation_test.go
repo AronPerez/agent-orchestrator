@@ -84,6 +84,40 @@ func TestSettingsSkillSharingRequiresBoolean(t *testing.T) {
 	}
 }
 
+type a2uiChatSettingsService struct {
+	hibernationSettingsService
+	a2ui bool
+}
+
+func (s *a2uiChatSettingsService) SetA2UIChat(_ context.Context, enabled bool) (settingssvc.Snapshot, error) {
+	s.a2ui = enabled
+	s.calls++
+	return settingssvc.Snapshot{A2UIChat: enabled}, nil
+}
+
+func TestSettingsA2UIChatRequiresBoolean(t *testing.T) {
+	svc := &a2uiChatSettingsService{}
+	c := &SettingsController{Svc: svc}
+	patch := func(body string) (int, SettingsResponse) {
+		w := httptest.NewRecorder()
+		c.setA2UIChat(w, httptest.NewRequest(http.MethodPatch, "/api/v1/settings/a2ui-chat", strings.NewReader(body)))
+		var got SettingsResponse
+		_ = json.Unmarshal(w.Body.Bytes(), &got)
+		return w.Code, got
+	}
+	for _, body := range []string{`{}`, `{"enabled":null}`, `{"enabled":"true"}`} {
+		if code, _ := patch(body); code != http.StatusBadRequest || svc.calls != 0 {
+			t.Fatalf("body=%s status=%d calls=%d", body, code, svc.calls)
+		}
+	}
+	for _, enabled := range []bool{true, false} {
+		code, got := patch(`{"enabled":` + strconv.FormatBool(enabled) + `}`)
+		if code != http.StatusOK || svc.a2ui != enabled || got.A2UIChat != enabled {
+			t.Fatalf("enabled=%v status=%d stored=%v response=%v", enabled, code, svc.a2ui, got.A2UIChat)
+		}
+	}
+}
+
 type versionRefreshSettingsService struct {
 	hibernationSettingsService
 	refresh bool

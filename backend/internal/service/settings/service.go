@@ -31,6 +31,7 @@ type Store interface {
 	SetComputerUse(ctx context.Context, enabled bool, now time.Time) error
 	SetCommitAttribution(ctx context.Context, enabled bool, now time.Time) error
 	SetSkillSharing(ctx context.Context, enabled bool, now time.Time) error
+	SetA2UIChat(ctx context.Context, enabled bool, now time.Time) error
 	SetSessionRetentionDays(ctx context.Context, days int, now time.Time) error
 	SetAccountHandoff(ctx context.Context, enabled bool, now time.Time) error
 }
@@ -55,6 +56,10 @@ type Snapshot struct {
 	// SkillSharing gives every agent the user's skills it does not load itself
 	// (Settings, General). Off by default.
 	SkillSharing bool
+	// A2UIChat is the A2UI chat surfaces beta (Settings, Advanced, in
+	// Developer mode): new Claude Code and Codex chats get a tool that shows
+	// read-only tables, statuses and links in the thread. Off by default.
+	A2UIChat bool
 	// SessionRetentionDays is how long an archived session whose worktree is
 	// released is kept before the daemon deletes it (Settings, General). 0, the
 	// default, keeps it.
@@ -257,6 +262,23 @@ func (s *Service) SkillSharingEnabled(ctx context.Context) bool {
 // follow at once; the folders an agent loaded follow at its next resume.
 func (s *Service) SetSkillSharing(ctx context.Context, enabled bool) (Snapshot, error) {
 	if err := s.store.SetSkillSharing(ctx, enabled, s.now()); err != nil {
+		return Snapshot{}, err
+	}
+	return s.Get(ctx)
+}
+
+// A2UIChatEnabled reports the A2UI chat surfaces beta. The session manager
+// reads it at spawn and the chat service on every publish; a read failure
+// counts as off.
+func (s *Service) A2UIChatEnabled(ctx context.Context) bool {
+	snapshot, err := s.store.GetAppSettings(ctx)
+	return err == nil && snapshot.A2UIChat
+}
+
+// SetA2UIChat switches the A2UI chat surfaces beta. New chats follow; a
+// running chat keeps its tool, but publishing is refused while the beta is off.
+func (s *Service) SetA2UIChat(ctx context.Context, enabled bool) (Snapshot, error) {
+	if err := s.store.SetA2UIChat(ctx, enabled, s.now()); err != nil {
 		return Snapshot{}, err
 	}
 	return s.Get(ctx)

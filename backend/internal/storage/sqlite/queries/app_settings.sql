@@ -22,6 +22,9 @@ UPDATE app_settings SET commit_attribution = ?, updated_at = ? WHERE id = 1;
 -- name: SetSkillSharing :exec
 UPDATE app_settings SET skill_sharing = ?, updated_at = ? WHERE id = 1;
 
+-- name: SetA2UIChat :exec
+UPDATE app_settings SET a2ui_chat = ?, updated_at = ? WHERE id = 1;
+
 -- name: SetLimitHistory :exec
 UPDATE app_settings SET limit_history = ?, updated_at = ? WHERE id = 1;
 

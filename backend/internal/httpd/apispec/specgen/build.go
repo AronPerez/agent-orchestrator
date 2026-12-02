@@ -271,6 +271,9 @@ var schemaNames = map[string]string{ //nolint:gosec // Public OpenAPI type names
 	"ControllersUpdateComputerUseRequest":                  "UpdateComputerUseRequest",
 	"ControllersUpdateCommitAttributionRequest":            "UpdateCommitAttributionRequest",
 	"ControllersUpdateSkillSharingRequest":                 "UpdateSkillSharingRequest",
+	"ControllersUpdateA2UIChatRequest":                     "UpdateA2UIChatRequest",
+	"ControllersPublishA2UIRequest":                        "PublishA2UIRequest",
+	"ControllersPublishA2UIResponse":                       "PublishA2UIResponse",
 	"ControllersUpdateSessionRetentionRequest":             "UpdateSessionRetentionRequest",
 	"ControllersUpdateAccountHandoffRequest":               "UpdateAccountHandoffRequest",
 	"ControllersConversationSnapshotResponse":              "ConversationSnapshotResponse",
@@ -2085,6 +2088,17 @@ func shellTerminalOperations() []operation {
 			},
 		},
 		{
+			method: http.MethodPatch, path: "/api/v1/settings/a2ui-chat", id: "updateA2UIChat", tag: "settings",
+			summary: "Turn the A2UI chat surfaces beta on or off",
+			reqBody: controllers.UpdateA2UIChatRequest{},
+			resps: []respUnit{
+				{http.StatusOK, controllers.SettingsResponse{}},
+				{http.StatusBadRequest, envelope.APIError{}},
+				{http.StatusInternalServerError, envelope.APIError{}},
+				{http.StatusNotImplemented, envelope.APIError{}},
+			},
+		},
+		{
 			method: http.MethodPatch, path: "/api/v1/settings/version-refresh", id: "updateVersionRefresh", tag: "settings",
 			summary: "Choose whether idle open sessions move to newly installed harness releases",
 			reqBody: controllers.UpdateVersionRefreshRequest{},
@@ -2602,6 +2616,20 @@ func shellTerminalOperations() []operation {
 			reqBody:    controllers.PublishRenderRequest{},
 			resps: []respUnit{
 				{http.StatusCreated, controllers.PublishRenderResponse{}},
+				{http.StatusBadRequest, envelope.APIError{}},
+				{http.StatusNotFound, envelope.APIError{}},
+				{http.StatusConflict, envelope.APIError{}},
+				{http.StatusInternalServerError, envelope.APIError{}},
+				{http.StatusNotImplemented, envelope.APIError{}},
+			},
+		},
+		{
+			method: http.MethodPost, path: "/api/v1/sessions/{sessionId}/a2ui", id: "publishSessionA2UI", tag: "conversations",
+			summary:    "Show an agent's read-only A2UI surface in its chat thread (beta)",
+			pathParams: []any{controllers.SessionIDParam{}},
+			reqBody:    controllers.PublishA2UIRequest{},
+			resps: []respUnit{
+				{http.StatusCreated, controllers.PublishA2UIResponse{}},
 				{http.StatusBadRequest, envelope.APIError{}},
 				{http.StatusNotFound, envelope.APIError{}},
 				{http.StatusConflict, envelope.APIError{}},

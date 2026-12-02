@@ -17,8 +17,8 @@ import (
 
 // This is the stdio MCP server AO passes to every chat session (ao-mcp, or
 // `ao mcp` without it), so the agent sees html_preview and html_render in its
-// tool list, and the computer use tools when the session has computer use
-// (cua.go). The agent's
+// tool list, a2ui_render while the A2UI beta is on (a2ui.go), and the computer
+// use tools when the session has computer use (cua.go). The agent's
 // harness spawns it outside the shell sandbox, so it reaches the loopback
 // daemon even when the agent's own shell commands cannot. Hand-written, and
 // only what these tools need: newline-delimited JSON-RPC 2.0, one request at
@@ -127,7 +127,11 @@ func (s *server) handleMCP(ctx context.Context, state *mcpState, line []byte) *m
 	case "ping":
 		resp.Result = map[string]any{}
 	case "tools/list":
-		tools := append(append([]map[string]any{}, mcpTools...), s.cuaTools(ctx, state)...)
+		tools := append([]map[string]any{}, mcpTools...)
+		if a2uiOffered() {
+			tools = append(tools, a2uiTool)
+		}
+		tools = append(tools, s.cuaTools(ctx, state)...)
 		resp.Result = map[string]any{"tools": tools}
 	case "tools/call":
 		var p struct {
@@ -140,6 +144,12 @@ func (s *server) handleMCP(ctx context.Context, state *mcpState, line []byte) *m
 			resp.Result = s.callHTMLPreview(ctx, p.Arguments)
 		case "html_render":
 			resp.Result = s.callHTMLRender(ctx, p.Arguments)
+		case "a2ui_render":
+			if !a2uiOffered() {
+				resp.Error = &mcpError{Code: -32602, Message: fmt.Sprintf("unknown tool %q", p.Name)}
+				break
+			}
+			resp.Result = s.callA2UIRender(ctx, p.Arguments)
 		default:
 			if s.cuaTools(ctx, state) != nil && state.cuaNames[p.Name] {
 				resp.Result = s.callCua(ctx, p.Name, p.Arguments)
