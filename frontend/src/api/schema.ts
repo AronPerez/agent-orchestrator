@@ -8848,6 +8848,8 @@ export interface components {
             projectName?: string;
             /** Format: date-time */
             raisedAt: string;
+            /** @description One line on why the recommended option is recommended. Absent on calls raised without one. */
+            recommendWhy?: string;
             reference?: string;
             /** @description The project reserved this kind for the person when the call was raised. */
             reserved?: boolean;
@@ -10403,6 +10405,7 @@ export interface components {
             links?: components["schemas"]["DecisionLinkPayload"][];
             options: components["schemas"]["DecisionOptionPayload"][];
             prediction?: components["schemas"]["DecisionPredictionPayload"];
+            recommendWhy?: string;
             reference?: string;
             title: string;
             /**

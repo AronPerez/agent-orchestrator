@@ -433,6 +433,25 @@ func TestDecisionsAPI_RaiseCarriesUrgencyKindAndPrediction(t *testing.T) {
 	}
 }
 
+func TestDecisionsAPI_RaiseAndReadTheReasonForTheRecommendation(t *testing.T) {
+	svc := &fakeDecisionService{}
+	body := `{"title":"Ship it?","context":"c",` +
+		`"options":[{"label":"Yes","consequence":"y","recommended":true},{"label":"No","consequence":"n"}],"recommendWhy":"Rollback stays available."}`
+	response, status := decisionRequest(t, newDecisionServer(t, svc), http.MethodPost, "/api/v1/decisions", body, "w-1")
+	if status != http.StatusCreated || svc.raise.RecommendWhy != "Rollback stays available." {
+		t.Fatalf("status=%d raise=%+v body=%s", status, svc.raise, response)
+	}
+
+	call := sampleDecisionCall()
+	if got := raisedResponse(t, call); got.RecommendWhy != "" {
+		t.Fatalf("a call raised without a reason reports %q", got.RecommendWhy)
+	}
+	call.Raised.RecommendWhy = "Rollback stays available."
+	if got := raisedResponse(t, call); got.RecommendWhy != "Rollback stays available." {
+		t.Fatalf("response = %+v", got)
+	}
+}
+
 func raisedResponse(t *testing.T, call domain.DecisionCall) controllers.DecisionCallResponse {
 	t.Helper()
 	svc := &fakeDecisionService{call: &call}

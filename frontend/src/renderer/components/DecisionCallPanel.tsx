@@ -262,6 +262,8 @@ function DecisionCallDetail({ call, history, layout, onRecheck, onAnswered }: De
 						<p data-decision-recommended="" className="text-sm leading-snug">
 							<span className="block text-caption text-muted-foreground">{t("decisionInbox.recommended")}</span>
 							<span className="font-medium text-foreground">{recommended.label}</span>
+							{/* Only a reason the call carries in its own field; none is guessed from the context. */}
+							{call.recommendWhy ? <span className="mt-0.5 block text-muted-foreground">{call.recommendWhy}</span> : null}
 						</p>
 					) : null}
 					{decisionAcceptsAnswer(call) || call.options.length === 0 ? null : (

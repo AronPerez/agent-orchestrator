@@ -35,6 +35,9 @@ const (
 	// MaxDecisionIdempotencyKey bounds the client-chosen key that makes a
 	// retried answer safe to send again.
 	MaxDecisionIdempotencyKey = 128
+	// MaxDecisionRecommendWhy bounds the one line that says why the
+	// recommended option is recommended.
+	MaxDecisionRecommendWhy = 200
 	// PlanFirstDecisionReference identifies the one ledger call that can release
 	// a session's plan-first implementation gate.
 	PlanFirstDecisionReference = "plan-first"
@@ -193,6 +196,11 @@ type DecisionRaisedPayload struct {
 	// not rewrite what the call was raised under.
 	Reserved     bool         `json:"reserved,omitempty"`
 	AutonomyMode AutonomyMode `json:"autonomyMode,omitempty"`
+
+	// RecommendWhy is one line saying why the recommended option is
+	// recommended. Calls raised before it existed omit it; older machines
+	// ignore it.
+	RecommendWhy string `json:"recommendWhy,omitempty"`
 }
 
 // EffectiveUrgency returns the call's urgency. Calls raised before urgency
@@ -344,6 +352,13 @@ func ValidateDecisionRaise(p DecisionRaisedPayload) error {
 	}
 	if recommended != 1 {
 		return decisionRule("recommended_count", fmt.Sprintf("Mark exactly one option as recommended; this call marks %d.", recommended))
+	}
+	why := strings.TrimSpace(p.RecommendWhy)
+	if strings.ContainsAny(why, "\r\n") {
+		return decisionRule("recommend_why_one_line", "Say why you recommend it in one line.")
+	}
+	if n := utf8.RuneCountInString(why); n > MaxDecisionRecommendWhy {
+		return decisionRule("recommend_why_too_long", fmt.Sprintf("The reason for the recommendation is %d characters; the limit is 200.", n))
 	}
 	if err := validateDecisionLinksAndReference(p.Links, p.Reference); err != nil {
 		return err

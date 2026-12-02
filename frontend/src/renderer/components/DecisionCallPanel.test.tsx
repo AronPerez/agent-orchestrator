@@ -153,6 +153,21 @@ describe("DecisionCallPanel", () => {
 		expect(options.compareDocumentPosition(details) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 	});
 
+	it("gives the reason for the recommendation when the call carries one, and nothing in its place when it does not", async () => {
+		const waiting: DecisionCall = { ...call, state: "needs_you", stateLabel: "Needs you", choice: undefined, option: undefined, chosenLabel: undefined, delivery: undefined, changedAfterClose: false };
+		serve({ ...waiting, recommendWhy: "Rotating one secret per tenant is cheaper than keys." });
+		const view = renderPanel();
+		await screen.findByRole("heading", { level: 2, name: call.title });
+		const recommended = view.container.querySelector("[data-decision-recommended]")!;
+		expect(recommended).toHaveTextContent("RecommendedOAuth client credentialsRotating one secret per tenant is cheaper than keys.");
+		view.unmount();
+
+		serve(waiting);
+		const plain = renderPanel();
+		await screen.findByRole("heading", { level: 2, name: call.title });
+		expect(plain.container.querySelector("[data-decision-recommended]")).toHaveTextContent(/^RecommendedOAuth client credentials$/);
+	});
+
 	it("shows no recommendation line when no option is recommended", async () => {
 		serve({ ...call, state: "needs_you", stateLabel: "Needs you", choice: undefined, option: undefined, chosenLabel: undefined, options: call.options.map((option) => ({ ...option, recommended: false })) });
 		const view = renderPanel();

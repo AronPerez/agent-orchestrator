@@ -35,6 +35,8 @@ type decisionRaiseAPIRequest struct {
 	Kind      string              `json:"kind,omitempty"`
 	// Prediction is what the session would have decided on its own.
 	Prediction *decisionPredictionAPI `json:"prediction,omitempty"`
+	// RecommendWhy says in one line why the recommended option is recommended.
+	RecommendWhy string `json:"recommendWhy,omitempty"`
 }
 
 type decisionPredictionAPI struct {
@@ -104,6 +106,7 @@ type decisionCallAPI struct {
 	Title             string              `json:"title"`
 	Context           string              `json:"context"`
 	Options           []decisionOptionAPI `json:"options"`
+	RecommendWhy      string              `json:"recommendWhy,omitempty"`
 	Links             []decisionLinkAPI   `json:"links"`
 	Reference         string              `json:"reference,omitempty"`
 	ProjectID         string              `json:"projectId,omitempty"`
@@ -195,6 +198,7 @@ type decisionRetireAPIRequest struct {
 type decisionRaiseOptions struct {
 	title, context, file, reference string
 	urgency, kind, why, undo        string
+	recommendWhy                    string
 	options, links                  []string
 	recommend, wouldDecide          int
 	json                            bool
@@ -254,6 +258,7 @@ func newDecisionRaiseCommand(ctx *commandContext) *cobra.Command {
 	f.StringVar(&opts.context, "context", "", "What the person needs to know")
 	f.StringArrayVar(&opts.options, "option", nil, `Choice as "<label> :: <what it leads to>" (repeatable)`)
 	f.IntVar(&opts.recommend, "recommend", 0, "Position of the recommended option")
+	f.StringVar(&opts.recommendWhy, "recommend-why", "", "Why you recommend it, in one line")
 	f.StringArrayVar(&opts.links, "link", nil, `Supporting link as "<label>=<url>" (repeatable)`)
 	f.StringVar(&opts.reference, "ref", "", "Issue or plan reference")
 	f.StringVar(&opts.urgency, "urgency", "can-wait", "blocking when all your remaining work depends on the answer, otherwise can-wait")
@@ -268,7 +273,7 @@ func newDecisionRaiseCommand(ctx *commandContext) *cobra.Command {
 
 func decisionRaiseRequest(cmd *cobra.Command, opts decisionRaiseOptions) (decisionRaiseAPIRequest, error) {
 	if cmd.Flags().Changed("file") {
-		for _, name := range []string{"title", "context", "option", "recommend", "link", "ref", "urgency", "kind", "would-decide", "why", "undo"} {
+		for _, name := range []string{"title", "context", "option", "recommend", "recommend-why", "link", "ref", "urgency", "kind", "would-decide", "why", "undo"} {
 			if cmd.Flags().Changed(name) {
 				return decisionRaiseAPIRequest{}, usageError{errors.New("usage: --file cannot be combined with the other call flags")}
 			}
@@ -328,7 +333,7 @@ func decisionRaiseRequest(cmd *cobra.Command, opts decisionRaiseOptions) (decisi
 	}
 	request := decisionRaiseAPIRequest{
 		Title: opts.title, Context: opts.context, Options: options, Links: links, Reference: opts.reference,
-		Urgency: urgency, Kind: strings.TrimSpace(opts.kind),
+		Urgency: urgency, Kind: strings.TrimSpace(opts.kind), RecommendWhy: opts.recommendWhy,
 	}
 	if cmd.Flags().Changed("would-decide") {
 		request.Prediction = &decisionPredictionAPI{Option: opts.wouldDecide, Why: opts.why, Undo: opts.undo}
@@ -990,6 +995,11 @@ func writeDecisionDetail(w io.Writer, detail decisionDetailAPIResponse, machines
 		}
 		if _, err := fmt.Fprintf(w, "  %d. %s%s — %s\n", i+1, option.Label, recommended, option.Consequence); err != nil {
 			return err
+		}
+		if option.Recommended && call.RecommendWhy != "" {
+			if _, err := fmt.Fprintf(w, "     Why recommended: %s\n", call.RecommendWhy); err != nil {
+				return err
+			}
 		}
 	}
 	if _, err := fmt.Fprintln(w, "Links:"); err != nil {

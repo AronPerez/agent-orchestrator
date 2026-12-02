@@ -75,6 +75,8 @@ type RaiseDecisionRequest struct {
 	Kind      string                  `json:"kind,omitempty" description:"Decision kind id from GET /api/v1/decisions/kinds. Required when the project is in observe mode."`
 	// Prediction is what the session would have decided on its own.
 	Prediction *DecisionPredictionPayload `json:"prediction,omitempty"`
+	// RecommendWhy says in one line why the recommended option is recommended.
+	RecommendWhy string `json:"recommendWhy,omitempty" maxLength:"200"`
 }
 
 // DecisionPredictionPayload is the option a session would have picked on its
@@ -119,6 +121,7 @@ type DecisionCallResponse struct {
 	Title             string                  `json:"title"`
 	Context           string                  `json:"context"`
 	Options           []DecisionOptionPayload `json:"options"`
+	RecommendWhy      string                  `json:"recommendWhy,omitempty" description:"One line on why the recommended option is recommended. Absent on calls raised without one."`
 	Links             []DecisionLinkPayload   `json:"links"`
 	Reference         string                  `json:"reference,omitempty"`
 	ProjectID         string                  `json:"projectId,omitempty"`

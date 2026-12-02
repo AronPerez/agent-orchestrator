@@ -130,6 +130,7 @@ func TestRaiseNormalizesStoredText(t *testing.T) {
 	input.Options[0].Consequence = "  Use one registration.  "
 	input.Links = []domain.DecisionLink{{Label: "  Design  ", URL: "  https://example.com/design  "}}
 	input.Reference = "  SKY-12  "
+	input.RecommendWhy = "  One registration is less to rotate.  "
 	call, err := fixture.service.Raise(context.Background(), Actor{Session: fixture.w1}, input)
 	if err != nil {
 		t.Fatal(err)
@@ -137,7 +138,7 @@ func TestRaiseNormalizesStoredText(t *testing.T) {
 	if call.Raised.Title != "Which auth scheme?" || call.Raised.Context != "Context for the choice." ||
 		call.Raised.Options[0].Label != "OAuth" || call.Raised.Options[0].Consequence != "Use one registration." ||
 		call.Raised.Links[0] != (domain.DecisionLink{Label: "Design", URL: "https://example.com/design"}) ||
-		call.Raised.Reference != "SKY-12" {
+		call.Raised.Reference != "SKY-12" || call.Raised.RecommendWhy != "One registration is less to rotate." {
 		t.Fatalf("raised payload = %+v", call.Raised)
 	}
 }

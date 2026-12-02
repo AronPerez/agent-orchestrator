@@ -5,7 +5,7 @@ Ask the human to choose between options, and look up what they have already deci
 ## Syntax
 
 ```text
-ao decision raise --title <question> --context <what-the-human-needs-to-know> --option "<label> :: <what it leads to>" --option "<label> :: <what it leads to>" --recommend <n> [--link "<label>=<url>"]... [--ref <id>] [--urgency blocking|can-wait] [--kind <id>] [--would-decide <n> --why <reason> --undo <how-to-undo>]
+ao decision raise --title <question> --context <what-the-human-needs-to-know> --option "<label> :: <what it leads to>" --option "<label> :: <what it leads to>" --recommend <n> --recommend-why "<one line>" [--link "<label>=<url>"]... [--ref <id>] [--urgency blocking|can-wait] [--kind <id>] [--would-decide <n> --why <reason> --undo <how-to-undo>]
 ao decision raise --file <path>
 ao decision raise --file -
 ao decision search <words...>
@@ -70,9 +70,11 @@ in your current response that a decision is waiting, include the call link and
 
 Use `--title` for the question, `--context` for what the human needs to know,
 and repeat `--option "<label> :: <what it leads to>"` two to four times.
-`--recommend` is the one-based position of the recommended option. Supporting
-links use repeatable `--link "<label>=<url>"`; `--ref` records an issue or plan
-reference.
+`--recommend` is the one-based position of the recommended option, and
+`--recommend-why` says in one line why you recommend it. The human sees that
+line beside the recommendation, so keep the reason there rather than in the
+context. Supporting links use repeatable `--link "<label>=<url>"`; `--ref`
+records an issue or plan reference.
 
 `--urgency blocking` means all of your remaining work depends on the answer.
 Use it only then; the default is `can-wait`. Orchestrator may reach the human
@@ -152,7 +154,7 @@ input. The JSON shape is:
 ```json
 {
   "title": "Which release path should we use?",
-  "context": "The direct release is faster; the staged release limits blast radius. I recommend staging because rollback remains available.",
+  "context": "The direct release is faster; the staged release limits blast radius.",
   "options": [
     {
       "label": "Stage first",
@@ -164,6 +166,7 @@ input. The JSON shape is:
       "consequence": "Reach everyone sooner, with a wider rollback if validation misses a defect."
     }
   ],
+  "recommendWhy": "Rollback stays available while the test cohort runs.",
   "links": [
     {"label": "Release plan", "url": "https://example.com/release-plan"}
   ],
@@ -178,15 +181,16 @@ A complete flag-based call looks like:
 ```bash
 ao decision raise \
   --title "Which release path should we use?" \
-  --context "The direct release is faster; the staged release limits blast radius. I recommend staging because rollback remains available." \
+  --context "The direct release is faster; the staged release limits blast radius." \
   --option "Stage first :: Release to the test cohort, then expand after verification." \
   --option "Release directly :: Reach everyone sooner, with a wider rollback if validation misses a defect." \
-  --recommend 1
+  --recommend 1 \
+  --recommend-why "Rollback stays available while the test cohort runs."
 ```
 
 Limits are counted in characters after trimming: title 120, context 1000, two
-to four options, option label 60, option consequence 200, five links, reference
-64, prediction reason 300, prediction undo note 300, answer note 1000, and
+to four options, option label 60, option consequence 200, reason for the
+recommendation 200 (one line), five links, reference 64, prediction reason 300, prediction undo note 300, answer note 1000, and
 outcome 300. If a call is refused, the error names
 the rule it broke.
 

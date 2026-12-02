@@ -47,8 +47,8 @@ func rejectDecisionSecrets(fields ...string) error {
 }
 
 func validateRaiseSecrets(p DecisionRaisedPayload) error {
-	fields := make([]string, 0, 5+2*len(p.Options)+2*len(p.Links))
-	fields = append(fields, p.Title, p.Context, p.Reference)
+	fields := make([]string, 0, 6+2*len(p.Options)+2*len(p.Links))
+	fields = append(fields, p.Title, p.Context, p.RecommendWhy, p.Reference)
 	for _, o := range p.Options {
 		fields = append(fields, o.Label, o.Consequence)
 	}

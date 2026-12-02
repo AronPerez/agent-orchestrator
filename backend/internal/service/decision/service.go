@@ -174,6 +174,8 @@ type RaiseInput struct {
 	// observe mode for kinds the project has not reserved; refused for
 	// reserved kinds.
 	Prediction *domain.DecisionPrediction
+	// RecommendWhy says in one line why the recommended option is recommended.
+	RecommendWhy string
 }
 
 // AnswerInput identifies an offered option or a person-authored alternative.
@@ -248,6 +250,7 @@ func (s *Service) Raise(ctx context.Context, actor Actor, input RaiseInput) (dom
 		StreamSessionID: origin.streamSessionID, StreamName: origin.streamName,
 		MachineLabel: origin.machineLabel, OwnerSessionID: session.ID, OwnerSessionName: sessionName(session),
 		Urgency: input.Urgency, Kind: domain.DecisionKindID(input.Kind), Prediction: input.Prediction,
+		RecommendWhy: input.RecommendWhy,
 	}
 	if payload.Urgency == "" {
 		payload.Urgency = domain.DecisionUrgencyCanWait
@@ -1010,6 +1013,7 @@ func sessionName(session domain.SessionRecord) string {
 func normalizeRaiseInput(input RaiseInput) RaiseInput {
 	input.Title = strings.TrimSpace(input.Title)
 	input.Context = strings.TrimSpace(input.Context)
+	input.RecommendWhy = strings.TrimSpace(input.RecommendWhy)
 	input.Reference = strings.TrimSpace(input.Reference)
 	options := make([]domain.DecisionOption, len(input.Options))
 	for i, option := range input.Options {

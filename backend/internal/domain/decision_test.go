@@ -78,6 +78,8 @@ func TestValidateDecisionRaiseNamesTheBrokenRule(t *testing.T) {
 		{name: "option consequence too long", rule: "option_consequence_too_long", edit: func(p *DecisionRaisedPayload) { p.Options[1].Consequence = strings.Repeat("x", 201) }},
 		{name: "no recommendation", rule: "recommended_count", edit: func(p *DecisionRaisedPayload) { p.Options[0].Recommended = false }},
 		{name: "two recommendations", rule: "recommended_count", edit: func(p *DecisionRaisedPayload) { p.Options[1].Recommended = true }},
+		{name: "recommendation reason on two lines", rule: "recommend_why_one_line", edit: func(p *DecisionRaisedPayload) { p.RecommendWhy = "Cheaper.\nSafer." }},
+		{name: "recommendation reason too long", rule: "recommend_why_too_long", edit: func(p *DecisionRaisedPayload) { p.RecommendWhy = strings.Repeat("x", 201) }},
 		{name: "too many links", rule: "links_count", edit: func(p *DecisionRaisedPayload) { p.Links = make([]DecisionLink, 6) }},
 		{name: "link label required", rule: "link_invalid", edit: func(p *DecisionRaisedPayload) { p.Links = []DecisionLink{{URL: "https://example.com"}} }},
 		{name: "link label too long", rule: "link_label_too_long", edit: func(p *DecisionRaisedPayload) {
@@ -126,6 +128,7 @@ func TestValidateDecisionRaiseAcceptsTheLimits(t *testing.T) {
 	)
 	p.Links = []DecisionLink{{Label: strings.Repeat("x", 120), URL: "https://example.com/" + strings.Repeat("x", 2028)}}
 	p.Reference = strings.Repeat("x", 64)
+	p.RecommendWhy = strings.Repeat("界", 200)
 	if err := ValidateDecisionRaise(p); err != nil {
 		t.Fatal(err)
 	}
