@@ -196,9 +196,13 @@ func TestPausedConfigHoldsProjectAndKeepsTaskQueued(t *testing.T) {
 	}
 }
 
-func TestTransientErrorBacksOffThenFails(t *testing.T) {
+// A launch whose session row was never created cannot have delivered its
+// prompt, so it is the one failure that is retried.
+func TestUnstartedLaunchBacksOffThenFails(t *testing.T) {
 	h := newHarness(t, project("p", 3, 3))
-	h.spawner.fail = func(ports.SpawnConfig) error { return errors.New("tmux exploded") }
+	h.spawner.fail = func(ports.SpawnConfig) error {
+		return apierr.Internal("SPAWN_CREATE_FAILED", "spawn: create: database is locked")
+	}
 	a := h.add(t, "p", "a", domain.BacklogNormal)
 
 	h.tick(t)
@@ -219,7 +223,7 @@ func TestTransientErrorBacksOffThenFails(t *testing.T) {
 	h.now = h.now.Add(5 * time.Minute)
 	h.tick(t)
 	task = h.store.status(a.ID)
-	if task.Status != domain.BacklogFailed || !strings.Contains(task.ErrorMessage, "tmux exploded") {
+	if task.Status != domain.BacklogFailed || !strings.Contains(task.ErrorMessage, "database is locked") {
 		t.Fatalf("after attempt 3 = %+v, want failed with the error", task)
 	}
 	claims := map[string]bool{}
@@ -228,6 +232,28 @@ func TestTransientErrorBacksOffThenFails(t *testing.T) {
 	}
 	if len(claims) != 3 {
 		t.Fatalf("client request ids = %v, want a fresh one per attempt", claims)
+	}
+}
+
+// Any other launch failure may come after the prompt was delivered (a TUI
+// gets it when its pane is created, and the manager's rollback deletes the
+// seed row), so it is never retried, even when no session row survives.
+func TestStartedLaunchFailureIsNotRetried(t *testing.T) {
+	h := newHarness(t, project("p", 3, 3))
+	h.spawner.fail = func(ports.SpawnConfig) error {
+		return apierr.Internal("SPAWN_LAUNCH_COMMAND_FAILED", "tmux: set pane option failed")
+	}
+	a := h.add(t, "p", "a", domain.BacklogNormal)
+	for i := 0; i < 3; i++ {
+		h.tick(t)
+		h.now = h.now.Add(10 * time.Minute)
+	}
+	task := h.store.status(a.ID)
+	if task.Status != domain.BacklogFailed || !strings.Contains(task.ErrorMessage, "not retried") || !strings.Contains(task.ErrorMessage, "set pane option failed") {
+		t.Fatalf("task = %+v, want failed, not retried, with the cause", task)
+	}
+	if len(h.spawner.spawned) != 1 {
+		t.Fatalf("spawned %d times, want exactly one launch", len(h.spawner.spawned))
 	}
 }
 
@@ -332,7 +358,10 @@ func claimOnly(t *testing.T, h *harness, id domain.BacklogTaskID) domain.Backlog
 	return task
 }
 
-func TestReconcileReleasesExpiredClaimWithoutSession(t *testing.T) {
+// After a crash, a claim with no session row is ambiguous too: startup
+// reconciliation deletes uncommitted seed rows, including one whose prompt was
+// delivered. It fails rather than retrying.
+func TestReconcileFailsExpiredClaimWithoutSession(t *testing.T) {
 	h := newHarness(t, project("p", 3, 3))
 	a := h.add(t, "p", "a", domain.BacklogNormal)
 	claimOnly(t, h, a.ID)
@@ -346,8 +375,12 @@ func TestReconcileReleasesExpiredClaimWithoutSession(t *testing.T) {
 	if err := h.svc.Reconcile(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if task := h.store.status(a.ID); task.Status != domain.BacklogQueued || task.AttemptCount != 0 {
-		t.Fatalf("task = %+v, want released without an attempt counted", task)
+	if task := h.store.status(a.ID); task.Status != domain.BacklogFailed || !strings.Contains(task.ErrorMessage, "not retried") {
+		t.Fatalf("task = %+v, want failed and not retried", task)
+	}
+	h.tick(t)
+	if len(h.spawner.spawned) != 0 {
+		t.Fatalf("relaunched %d times, want none", len(h.spawner.spawned))
 	}
 }
 

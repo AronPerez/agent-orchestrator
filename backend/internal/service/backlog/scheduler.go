@@ -22,20 +22,26 @@ const (
 	// maxAttempts failed launches end a task as failed.
 	maxAttempts = 3
 	// queueScanLimit bounds one tick's walk of the queue.
-	queueScanLimit   = 200
-	maxErrorBytes    = 512
-	autoSpawnPaused  = "AUTO_SPAWN_PAUSED"
-	requestIDPrefix  = "backlog:"
-	missingSession   = "Linked session is missing"
-	unlaunchedEnding = "Session ended before its launch completed"
+	queueScanLimit  = 200
+	maxErrorBytes   = 512
+	autoSpawnPaused = "AUTO_SPAWN_PAUSED"
+	// spawnCreateFailed is the session service's code for a launch that failed
+	// while creating its session row, before any agent process started. It is
+	// the only launch failure proven not to have delivered the prompt.
+	spawnCreateFailed = "SPAWN_CREATE_FAILED"
+	requestIDPrefix   = "backlog:"
+	missingSession    = "Linked session is missing"
+	unlaunchedEnding  = "Session ended before its launch completed"
 )
 
-// ambiguousLaunch explains why a launch that created its session row is
-// never retried: the manager delivers the prompt before it commits the
-// launch, so the worker may already have acted on the task.
-func ambiguousLaunch(id domain.SessionID) string {
-	return "Launch was interrupted after session " + string(id) +
-		" was created; not retried, because its prompt may already have been delivered. Re-add the task if it still needs doing."
+// ambiguousLaunch explains why a launch that may have started is never
+// retried: an agent can receive its prompt before later launch steps fail (a
+// TUI gets it when its pane is created), and the manager's rollback and
+// startup reconciliation delete uncommitted seed rows, so neither an error
+// nor a missing row proves the worker never acted on the task.
+func ambiguousLaunch(cause string) string {
+	// The explanation leads so the 512-byte cap can only shorten the cause.
+	return "Launch did not complete; not retried, because the worker may already have received its prompt. Re-add the task if it still needs doing. Cause: " + cause
 }
 
 // retryBackoff is the wait before attempt n+1 after n failed launches.
@@ -186,11 +192,14 @@ func (s *Service) dispatch(ctx context.Context, task domain.BacklogTask, now tim
 		p.hold(task.ProjectID)
 		_, err := s.store.ReleaseBacklogTask(bg, task.ID, errorText(spawnErr), nil, false, now)
 		return err
+	case errors.As(spawnErr, &apiErr) && apiErr.Code == spawnCreateFailed:
+		return s.retryOrFail(bg, task, spawnErr, now)
 	case errors.As(spawnErr, &apiErr) && (apiErr.Kind == apierr.KindInvalid || apiErr.Kind == apierr.KindNotFound):
 		_, err := s.store.FailBacklogTask(bg, task.ID, errorText(spawnErr), now)
 		return err
 	}
-	return s.retryOrFail(bg, task, spawnErr, now)
+	_, err := s.store.FailBacklogTask(bg, task.ID, errorText(errors.New(ambiguousLaunch(spawnErr.Error()))), now)
+	return err
 }
 
 // settleCreatedLaunch decides a claim whose session row exists. The manager
@@ -207,7 +216,7 @@ func (s *Service) settleCreatedLaunch(ctx context.Context, task domain.BacklogTa
 		return s.reconcileRunning(ctx, task, now)
 	}
 	s.logger.Warn("backlog: launch interrupted after its session was created; not retrying", "task", task.ID, "session", rec.ID)
-	_, err := s.store.FailBacklogTask(ctx, task.ID, ambiguousLaunch(rec.ID), now)
+	_, err := s.store.FailBacklogTask(ctx, task.ID, ambiguousLaunch("session "+string(rec.ID)+" ended before its launch was committed"), now)
 	return err
 }
 
@@ -254,8 +263,9 @@ func (s *Service) reconcileStarting(ctx context.Context, task domain.BacklogTask
 	if task.LeaseExpiresAt == nil || task.LeaseExpiresAt.After(now) {
 		return nil
 	}
-	// No session row was ever created, so no prompt can have been delivered.
-	_, err = s.store.ReleaseBacklogTask(ctx, task.ID, "Recovered expired claim", nil, false, now)
+	// The daemon stopped mid-launch. A missing row is not proof the prompt was
+	// never delivered: startup reconciliation deletes uncommitted seeds.
+	_, err = s.store.FailBacklogTask(ctx, task.ID, ambiguousLaunch("the daemon stopped while it was starting"), now)
 	return err
 }
 
