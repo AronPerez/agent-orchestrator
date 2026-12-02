@@ -1620,6 +1620,8 @@
 	"decisions.changeAnswer": "Изменить ответ",
 	"decisions.keepAnswer": "Оставить этот ответ",
 	"decisions.details": "Подробности",
+	"decisions.receipt.outcomePending": "Результат появится здесь, когда будет записан.",
+	"decisions.receipt.recordOutcome": "Записать результат самому",
 	"decisions.links": "Ссылки",
 	"decisions.outcome": "Итог",
 	"decisions.history": "История",

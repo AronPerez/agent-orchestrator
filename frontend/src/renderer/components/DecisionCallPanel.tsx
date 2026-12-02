@@ -32,6 +32,8 @@ export type DecisionCallPanelProps = {
 	headerActions?: ReactNode;
 	/** "page" lays out a decision that fills the page: a readable column, with what it rests on beside it when there is room. */
 	layout?: "panel" | "page";
+	/** Called a moment after this call's first answer is confirmed, once its receipt has been shown. */
+	onAnswered?: () => void;
 };
 
 function isWebUrl(url: string): boolean {
@@ -76,7 +78,7 @@ function useExactTime() {
  * belongs, what was asked, and everything that has happened to it. Read-only
  * here; the actions arrive with the actionable panel.
  */
-export function DecisionCallPanel({ callId, onClose, headerActions, layout = "panel" }: DecisionCallPanelProps) {
+export function DecisionCallPanel({ callId, onClose, headerActions, layout = "panel", onAnswered }: DecisionCallPanelProps) {
 	const { t } = useTranslation();
 	const detail = useDecisionDetail(callId);
 	const onKeyDown = (event: KeyboardEvent) => {
@@ -90,7 +92,7 @@ export function DecisionCallPanel({ callId, onClose, headerActions, layout = "pa
 		body = (
 			<>
 				{detail.isError ? <RefreshError error={detail.error} onRetry={() => void detail.refetch()} /> : null}
-				<DecisionCallDetail call={detail.data.call} history={detail.data.history} layout={layout} onRecheck={() => void detail.refetch()} />
+				<DecisionCallDetail call={detail.data.call} history={detail.data.history} layout={layout} onRecheck={() => void detail.refetch()} onAnswered={onAnswered} />
 			</>
 		);
 	} else if (detail.data === null) {
@@ -172,7 +174,7 @@ function machineNamer(call: DecisionCall, sync: DecisionSyncStatus | undefined):
 	};
 }
 
-type DetailProps = { call: DecisionCall; history: DecisionHistoryEntry[]; layout: "panel" | "page"; onRecheck: () => void };
+type DetailProps = { call: DecisionCall; history: DecisionHistoryEntry[]; layout: "panel" | "page"; onRecheck: () => void; onAnswered?: () => void };
 
 /**
  * The call itself. Beside the board it is one column: the question and its
@@ -181,7 +183,7 @@ type DetailProps = { call: DecisionCall; history: DecisionHistoryEntry[]; layout
  * becomes a timeline. Both are the same elements in the same order, so moving
  * between them never rebuilds the answer form and loses what was typed.
  */
-function DecisionCallDetail({ call, history, layout, onRecheck }: DetailProps) {
+function DecisionCallDetail({ call, history, layout, onRecheck, onAnswered }: DetailProps) {
 	const { t } = useTranslation();
 	const exactTime = useExactTime();
 	const sync = useQuery({ queryKey: decisionSyncKey(), queryFn: ({ signal }) => fetchDecisionSyncStatus(signal) });
@@ -273,7 +275,7 @@ function DecisionCallDetail({ call, history, layout, onRecheck }: DetailProps) {
 							{call.outcomeLink ? <SafeLink url={call.outcomeLink}>{call.outcomeLink}</SafeLink> : null}
 						</section>
 					) : null}
-					<DecisionCallActions call={call} onRecheck={onRecheck} />
+					<DecisionCallActions call={call} onRecheck={onRecheck} onAnswered={onAnswered} />
 					{/* A question leads with what to pick; what it rests on follows. */}
 					{call.decided || !details ? null : (
 						<section aria-label={t("decisions.details")} className="flex flex-col gap-1">

@@ -1644,6 +1644,8 @@
 	"decisions.changeAnswer": "更改回答",
 	"decisions.keepAnswer": "保留此回答",
 	"decisions.details": "详情",
+	"decisions.receipt.outcomePending": "结果记录后会显示在这里。",
+	"decisions.receipt.recordOutcome": "自行记录结果",
 	"decisions.links": "链接",
 	"decisions.outcome": "结果",
 	"decisions.history": "历史记录",

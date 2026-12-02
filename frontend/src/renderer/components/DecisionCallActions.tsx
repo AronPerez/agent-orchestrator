@@ -1,13 +1,16 @@
-import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
+import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { useDecisionAction, useDecisionAnswer, useDecisionAnswerHold } from "../hooks/useDecisionInbox";
 import { detailView } from "../lib/decision-answer-guard";
 import { apiErrorRequestId } from "../lib/api-client";
 import { decisionOptionRequiresNote, type DecisionCall } from "../lib/decision-inbox";
+import { formatTimeCompact } from "../lib/format-time";
 import { LOCAL_HOST } from "../lib/hosts";
 import { cn } from "../lib/utils";
 import { useDecisionDraft } from "./DecisionDraftScope";
 import { DecisionOptionGrid } from "./DecisionOptionGrid";
+import { shortSessionName } from "./DecisionReference";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
@@ -15,6 +18,8 @@ import { Textarea } from "./ui/textarea";
 
 const OUTCOME_MAX = 300;
 const OTHER = "other";
+/** How long a fresh receipt is shown before the next waiting call takes its place. */
+export const DECISION_RECEIPT_MS = 1000;
 
 function isWebUrl(url: string): boolean {
 	try {
@@ -45,14 +50,33 @@ export function DecisionCallActions({
 	call,
 	extraActions,
 	onRecheck,
+	onAnswered,
 }: {
 	call: DecisionCall;
 	extraActions?: ReactNode;
 	onRecheck?: () => void;
+	/**
+	 * Called a moment after a waiting call's answer is confirmed, once its
+	 * receipt has been shown: the place to move on to the next waiting call.
+	 * Never called for a changed answer, or after the person starts changing it.
+	 */
+	onAnswered?: () => void;
 }) {
 	const { t } = useTranslation();
 	const answer = useDecisionAnswer();
 	const action = useDecisionAction();
+	const [outcomeOpen, setOutcomeOpen] = useState(false);
+	// The move happens a moment later, so it must use what the owner knows then, not at the click.
+	const latestOnAnswered = useRef(onAnswered);
+	latestOnAnswered.current = onAnswered;
+	const moveOn = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+	// Set when this view sends a waiting call's first answer, until the call shows it answered.
+	const awaitingFirst = useRef(false);
+	const stayHere = useCallback(() => {
+		awaitingFirst.current = false;
+		clearTimeout(moveOn.current);
+	}, []);
+	useEffect(() => stayHere, [stayHere]);
 	const busy = answer.isPending || action.isPending;
 	// The daemon may commit an answer whose response is lost. The hold is shared
 	// with the bell and outlives this panel: until a read started after the
@@ -60,6 +84,19 @@ export function DecisionCallActions({
 	const view = detailView(call.id);
 	const hold = useDecisionAnswerHold(call.id, view);
 	const unconfirmed = hold !== undefined;
+	// The confirmed answer reaches this call before every other list has refreshed; the receipt
+	// starts from there, so one slow list (a machine that is offline, say) cannot hold it up.
+	// An answer whose fate is unknown never moves on, even if a later read shows it recorded.
+	useEffect(() => {
+		if (!awaitingFirst.current) return;
+		if (hold === "unconfirmed" || answer.isError) {
+			awaitingFirst.current = false;
+			return;
+		}
+		if (call.state !== "in_progress") return;
+		awaitingFirst.current = false;
+		moveOn.current = setTimeout(() => latestOnAnswered.current?.(), DECISION_RECEIPT_MS);
+	}, [call.state, hold, answer.isError]);
 	// A standing decision is closed by the person without naming an answer: it has none.
 	const outcomeFor = call.state === "decided" ? undefined : call.standingEntryId;
 	const failure = answer.isError ? answer.error : action.isError ? action.error : undefined;
@@ -77,8 +114,12 @@ export function DecisionCallActions({
 					busy={busy}
 					unconfirmed={unconfirmed}
 					extraActions={extraActions}
+					onChange={stayHere}
 					onAnswer={(choice, note) => {
 						reset();
+						stayHere();
+						// Only a first answer moves on; a changed one was opened on purpose.
+						awaitingFirst.current = call.state === "needs_you" && onAnswered !== undefined;
 						answer.mutate({
 							view,
 							sourceHostId: LOCAL_HOST,
@@ -103,7 +144,16 @@ export function DecisionCallActions({
 					}}
 				/>
 			) : extraActions ? <div className="flex flex-wrap items-center gap-2">{extraActions}</div> : null}
-			{call.state === "in_progress" || call.state === "decided" ? (
+			{/* An answered question waits for the session's outcome; the person's own form is one click away. */}
+			{call.state === "in_progress" && !call.decided && !outcomeOpen ? (
+				<Button type="button" variant="quiet" size="sm" className="self-start" disabled={busy} onClick={() => {
+					// Recording an outcome means staying on this call.
+					stayHere();
+					setOutcomeOpen(true);
+				}}>
+					{t("decisions.receipt.recordOutcome")}
+				</Button>
+			) : call.state === "in_progress" || call.state === "decided" ? (
 				<OutcomeForm
 					forEntry={outcomeFor}
 					busy={busy}
@@ -147,7 +197,23 @@ type AnswerFormProps = {
 	extraActions?: ReactNode;
 	onAnswer: (choice: string, note: string) => void;
 	onDismiss: (note: string) => void;
+	/** The person asked to change a standing answer. */
+	onChange?: () => void;
 };
+
+/** Names a standing answer that is none of the offered options. */
+function ChosenSomethingElse() {
+	const { t } = useTranslation();
+	return <p className="text-sm font-medium text-foreground">{t("decisions.chosenValue", { choice: t("decisions.somethingElse") })}</p>;
+}
+
+/** Where a standing answer went, in the words the board's cards use. */
+function deliveryText(call: DecisionCall, t: TFunction): string {
+	if (call.delivery === "no_session") return t("decisions.noSession");
+	if (call.delivery !== "sent") return t("decisions.notDelivered");
+	const session = shortSessionName(call.deliveredToName || call.deliveredTo || "");
+	return t(call.deliveredFallback ? "decisions.sentToFallback" : "decisions.sentTo", { session });
+}
 
 /** The answer a call already has, as the form's own choice value and note. */
 function standingAnswer(call: DecisionCall): { choice: string; note: string } | undefined {
@@ -163,7 +229,17 @@ function AnswerForm(props: AnswerFormProps) {
 	const [changing, setChanging] = useState(false);
 	const answered = standingAnswer(props.call) !== undefined;
 	if (answered && !changing) {
-		return <StandingAnswer call={props.call} busy={props.busy} extraActions={props.extraActions} onChange={() => setChanging(true)} />;
+		return (
+			<StandingAnswer
+				call={props.call}
+				busy={props.busy}
+				extraActions={props.extraActions}
+				onChange={() => {
+					props.onChange?.();
+					setChanging(true);
+				}}
+			/>
+		);
 	}
 	// Backing out unmounts the choices, and with them anything typed for the change.
 	return <AnswerChoices {...props} onKeep={answered ? () => setChanging(false) : undefined} />;
@@ -174,8 +250,21 @@ function StandingAnswer({ call, busy, extraActions, onChange }: Pick<AnswerFormP
 	return (
 		<section aria-label={t("decisions.answerLegend")} className="flex flex-col gap-3">
 			{call.options.length > 0 ? <DecisionOptionGrid options={call.options} chosen={call.choice === "option" ? call.option ?? undefined : undefined} /> : null}
-			{call.choice === "other" ? <p className="text-sm font-medium text-foreground">{t("decisions.chosenValue", { choice: t("decisions.somethingElse") })}</p> : null}
+			{call.choice === "other" ? <ChosenSomethingElse /> : null}
 			{call.note ? <p className="whitespace-pre-wrap break-words border-l-2 border-border pl-3 text-sm text-muted-foreground">{call.note}</p> : null}
+			{/* The receipt: what was sent, to whom and when, and what is still to come. */}
+			<div className="flex flex-col gap-0.5 text-sm">
+				<p data-decision-receipt="" className="flex flex-wrap items-baseline gap-x-1.5 font-medium text-foreground">
+					<span>{deliveryText(call, t)}</span>
+					{call.answeredAt ? (
+						<>
+							<span aria-hidden="true" className="text-muted-foreground">·</span>
+							<time dateTime={call.answeredAt} className="font-normal text-muted-foreground">{formatTimeCompact(call.answeredAt)}</time>
+						</>
+					) : null}
+				</p>
+				<p className="text-caption text-muted-foreground">{t("decisions.receipt.outcomePending")}</p>
+			</div>
 			<div className="flex flex-wrap items-center gap-2">
 				<Button type="button" variant="secondary" size="sm" disabled={busy} onClick={onChange}>
 					{t("decisions.changeAnswer")}
@@ -249,6 +338,8 @@ function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDism
 					options={call.options}
 					// The standing pick stays marked, so changing only the note cannot be mistaken for a new pick.
 					chosen={standingOption}
+					// A standing "Something else" is no option's: none of them poses as the current answer.
+					standsOut={standing?.choice === OTHER ? "none" : "recommended"}
 					onChoose={(option) => send(String(option))}
 					blocked={standingOption !== undefined && noteUnchanged ? new Set([standingOption]) : undefined}
 					disabled={blockedAll}
@@ -256,6 +347,7 @@ function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDism
 				/>
 			) : null}
 			{hint ? <p id={hintId} className="text-caption text-muted-foreground">{hint}</p> : null}
+			{standing?.choice === OTHER ? <ChosenSomethingElse /> : null}
 			{noteShown ? (
 				<div className="flex flex-col gap-1.5">
 					<Label htmlFor={`${id}-note`}>{t("decisions.noteLabel")}</Label>

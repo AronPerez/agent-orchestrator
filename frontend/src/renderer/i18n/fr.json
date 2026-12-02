@@ -1684,6 +1684,8 @@
 	"decisions.changeAnswer": "Modifier la réponse",
 	"decisions.keepAnswer": "Garder cette réponse",
 	"decisions.details": "Détails",
+	"decisions.receipt.outcomePending": "Le résultat s'affichera ici une fois enregistré.",
+	"decisions.receipt.recordOutcome": "Enregistrer le résultat vous-même",
 	"decisions.links": "Liens",
 	"decisions.outcome": "Résultat",
 	"decisions.history": "Historique",

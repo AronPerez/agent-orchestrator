@@ -11,6 +11,7 @@ import { apiErrorRequestId } from "../lib/api-client";
 import { decisionArchiveEntries, type DecisionArchiveScope } from "../lib/decision-archive";
 import { buildDecisionBoard, DECISION_LANES } from "../lib/decision-board";
 import { decisionRowFoldKey } from "../lib/decision-folds";
+import { nextWaitingCall } from "../lib/decision-queue";
 import { closeDecisionTab, DECISION_TABS_MAX, keepDecisionTab, readDecisionTabs, writeDecisionTabs } from "../lib/decision-tabs";
 import { decisionScopeTree, readDecisionListHidden, resolveDecisionScope, scopeDecisionBoard, writeDecisionListHidden, type DecisionScope } from "../lib/decision-scope";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -175,6 +176,18 @@ export function DecisionsView({ callId, query, project, stream, tab }: Decisions
 			search: { ...(callId ? { call: callId } : {}), ...(next.project !== undefined ? { project: next.project } : {}), ...(next.stream !== undefined ? { stream: next.stream } : {}) },
 		});
 	}, [callId, folds, navigate]);
+	// A moment after the call beside the board is answered, the longest-waiting call the board
+	// still shows takes its place. Nothing moves when none is left, when the person has already
+	// opened something else, or while that call's view holds text that was not sent.
+	const waitingOnBoard = useMemo(
+		() => scopedModel.bands.flatMap((band) => band.rows.flatMap((row) => row.lanes.needs_you.map((card) => card.call))),
+		[scopedModel],
+	);
+	const moveOnFrom = useCallback((answeredId: string) => {
+		if (callId !== answeredId || drafts.has(answeredId)) return;
+		const next = nextWaitingCall(waitingOnBoard, answeredId);
+		if (next) selectCall(next.id);
+	}, [callId, drafts, selectCall, waitingOnBoard]);
 	const closeCall = useCallback(() => {
 		const closing = callId;
 		void navigate({ to: "/decisions", search: { ...(words ? { q: words } : {}), ...scopeSearch } });
@@ -382,6 +395,8 @@ export function DecisionsView({ callId, query, project, stream, tab }: Decisions
 							callId={id}
 							layout={filling ? "page" : "panel"}
 							onClose={filling ? undefined : closeCall}
+							// A decision kept open as a tab was pinned on purpose: it stays on its receipt.
+							onAnswered={filling ? undefined : () => moveOnFrom(id)}
 							headerActions={keptIds.has(id)
 								? <span className="px-1.5 text-caption text-passive">{t("decisions.tabs.kept")}</span>
 								: kept.length >= DECISION_TABS_MAX

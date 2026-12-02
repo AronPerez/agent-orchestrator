@@ -1628,6 +1628,8 @@
 	"decisions.changeAnswer": "Yanıtı değiştir",
 	"decisions.keepAnswer": "Bu yanıtı koru",
 	"decisions.details": "Ayrıntılar",
+	"decisions.receipt.outcomePending": "Sonuç kaydedildiğinde burada görünecek.",
+	"decisions.receipt.recordOutcome": "Sonucu kendiniz kaydedin",
 	"decisions.links": "Bağlantılar",
 	"decisions.outcome": "Sonuç",
 	"decisions.history": "Geçmiş",

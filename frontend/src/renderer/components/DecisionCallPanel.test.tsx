@@ -16,6 +16,7 @@ vi.mock("@tanstack/react-router", () => ({ useNavigate: () => navigateMock }));
 vi.mock("../hooks/useDecisionSessionTarget", () => ({ useDecisionMachine: () => sessionMachine.current }));
 
 import { useDecisionBoard } from "../hooks/useDecisionInbox";
+import { DECISION_RECEIPT_MS } from "./DecisionCallActions";
 import { DecisionCallPanel } from "./DecisionCallPanel";
 
 const call: DecisionCall = {
@@ -74,8 +75,8 @@ const history: DecisionHistoryEntry[] = [
 	entry({ id: "e12", kind: "asked", authorSurface: "desktop", writtenAt: at(12) }),
 ];
 
-function renderPanel(callId = "dec_1", onClose = vi.fn(), client = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
-	const view = render(<QueryClientProvider client={client}><DecisionCallPanel callId={callId} onClose={onClose} /></QueryClientProvider>);
+function renderPanel(callId = "dec_1", onClose = vi.fn(), client = new QueryClient({ defaultOptions: { queries: { retry: false } } }), onAnswered?: () => void) {
+	const view = render(<QueryClientProvider client={client}><DecisionCallPanel callId={callId} onClose={onClose} onAnswered={onAnswered} /></QueryClientProvider>);
 	return { ...view, onClose, client };
 }
 
@@ -371,6 +372,10 @@ describe("DecisionCallPanel", () => {
 			expect(within(answer).getByText("Use the vault instead")).toBeInTheDocument();
 			expect(within(answer).getAllByRole("listitem").some((item) => item.hasAttribute("data-chosen") || item.hasAttribute("data-dimmed"))).toBe(false);
 			await userEvent.click(within(answer).getByRole("button", { name: "Change answer" }));
+			// While it is being changed the custom answer is still named, and no option poses as the current one.
+			const form = screen.getByRole("form", { name: "Your decision" });
+			expect(within(form).getByText("Chosen: Something else")).toBeInTheDocument();
+			expect(within(form).getAllByRole("listitem").some((item) => item.className.includes("bg-interactive-hover") || item.hasAttribute("data-chosen"))).toBe(false);
 			expect(screen.getByLabelText("Note for the session")).toHaveValue("Use the vault instead");
 			expect(screen.getByRole("button", { name: "Send decision" })).toBeDisabled();
 			await userEvent.type(screen.getByLabelText("Note for the session"), " after all");
@@ -378,10 +383,146 @@ describe("DecisionCallPanel", () => {
 			expect(postMock).toHaveBeenCalledWith("/api/v1/decisions/{id}/answer", expect.objectContaining({ body: { choice: "other", note: "Use the vault instead after all" } }));
 		});
 
+		it("turns an answered call into a receipt: where the answer went, when, and that the outcome is still to come", async () => {
+			serve({ ...inProgress, answeredAt: "2026-11-18T10:03:00Z" });
+			const view = renderPanel();
+			const receipt = await vi.waitFor(() => {
+				const line = view.container.querySelector("[data-decision-receipt]");
+				expect(line).not.toBeNull();
+				return line!;
+			});
+			expect(receipt).toHaveTextContent("Sent to worker 5512");
+			expect(receipt.querySelector("time")).toHaveAttribute("datetime", "2026-11-18T10:03:00Z");
+			expect(screen.getByText("The outcome will show here when it is recorded.")).toBeInTheDocument();
+			expect(screen.getByRole("button", { name: "Change answer" })).toBeInTheDocument();
+		});
+
+		it.each([
+			["an answer still on its way", { delivery: "pending" as const, deliveredToName: undefined }, "Not delivered yet"],
+			["an answer with nobody to take it", { delivery: "no_session" as const, deliveredToName: undefined }, "No session to carry this out"],
+			["an answer that went to a stand-in", { delivery: "sent" as const, deliveredToName: "orchestrator", deliveredFallback: true }, "Sent to orchestrator instead"],
+		])("says so on the receipt for %s", async (_label, delivery, text) => {
+			serve({ ...inProgress, ...delivery });
+			const view = renderPanel();
+			await screen.findByRole("button", { name: "Change answer" });
+			expect(view.container.querySelector("[data-decision-receipt]")).toHaveTextContent(text);
+		});
+
+		it("keeps the person's own outcome form behind a button, so the receipt stays short", async () => {
+			serve(inProgress);
+			renderPanel();
+			const open = await screen.findByRole("button", { name: "Record the outcome yourself" });
+			expect(screen.queryByLabelText("What happened")).not.toBeInTheDocument();
+			await userEvent.click(open);
+			expect(screen.getByLabelText("What happened")).toBeInTheDocument();
+			expect(screen.queryByRole("button", { name: "Record the outcome yourself" })).not.toBeInTheDocument();
+		});
+
+		describe("moving on after an answer", () => {
+			const answeredNow: DecisionCall = { ...inProgress, option: 2, chosenLabel: "Per-tenant API keys", standingEntryId: "dent_new", answeredAt: "2026-11-18T10:03:00Z" };
+			const renderMovingOn = () => {
+				const onAnswered = vi.fn();
+				renderPanel("dec_1", vi.fn(), undefined, onAnswered);
+				return onAnswered;
+			};
+			const settle = (ms: number) => act(async () => { await new Promise((done) => setTimeout(done, ms)); });
+
+			it("shows the receipt first, then moves on once, about a second after a first answer is confirmed", async () => {
+				serve(needsYou);
+				const onAnswered = renderMovingOn();
+				const pick = await screen.findByRole("button", { name: "Choose: Per-tenant API keys" });
+				postMock.mockResolvedValue({ data: answeredNow });
+				serve(answeredNow);
+				await userEvent.click(pick);
+				expect(await screen.findByRole("button", { name: "Change answer" })).toBeInTheDocument();
+				expect(onAnswered).not.toHaveBeenCalled();
+				await settle(DECISION_RECEIPT_MS + 150);
+				expect(onAnswered).toHaveBeenCalledTimes(1);
+				await settle(DECISION_RECEIPT_MS);
+				expect(onAnswered).toHaveBeenCalledTimes(1);
+			});
+
+			it("moves on once the answer shows, without waiting for every other list to refresh", async () => {
+				serve(needsYou);
+				const onAnswered = renderMovingOn();
+				const pick = await screen.findByRole("button", { name: "Choose: Per-tenant API keys" });
+				postMock.mockResolvedValue({ data: answeredNow });
+				// After the answer, every read hangs: the refresh that follows it never finishes.
+				getMock.mockReturnValue(new Promise(() => {}));
+				await userEvent.click(pick);
+				expect(await screen.findByRole("button", { name: "Change answer" })).toBeInTheDocument();
+				await settle(DECISION_RECEIPT_MS + 150);
+				expect(onAnswered).toHaveBeenCalledTimes(1);
+			});
+
+			it("stays put when the person starts changing the answer they just gave", async () => {
+				serve(needsYou);
+				const onAnswered = renderMovingOn();
+				const pick = await screen.findByRole("button", { name: "Choose: Per-tenant API keys" });
+				postMock.mockResolvedValue({ data: answeredNow });
+				serve(answeredNow);
+				await userEvent.click(pick);
+				await userEvent.click(await screen.findByRole("button", { name: "Change answer" }));
+				await settle(DECISION_RECEIPT_MS + 150);
+				expect(onAnswered).not.toHaveBeenCalled();
+			});
+
+			it("stays put when the person opens the outcome form instead", async () => {
+				serve(needsYou);
+				const onAnswered = renderMovingOn();
+				const pick = await screen.findByRole("button", { name: "Choose: Per-tenant API keys" });
+				postMock.mockResolvedValue({ data: answeredNow });
+				serve(answeredNow);
+				await userEvent.click(pick);
+				await userEvent.click(await screen.findByRole("button", { name: "Record the outcome yourself" }));
+				await settle(DECISION_RECEIPT_MS + 150);
+				expect(onAnswered).not.toHaveBeenCalled();
+			});
+
+			it("does not move on after a changed answer", async () => {
+				serve(inProgress);
+				const onAnswered = renderMovingOn();
+				await userEvent.click(await screen.findByRole("button", { name: "Change answer" }));
+				postMock.mockResolvedValue({ data: answeredNow });
+				serve(answeredNow);
+				await userEvent.click(screen.getByRole("button", { name: "Choose: Per-tenant API keys" }));
+				await vi.waitFor(() => expect(postMock).toHaveBeenCalledTimes(1));
+				await settle(DECISION_RECEIPT_MS + 150);
+				expect(onAnswered).not.toHaveBeenCalled();
+			});
+
+			it("does not move on when the answer could not be confirmed", async () => {
+				serve(needsYou);
+				const onAnswered = renderMovingOn();
+				const pick = await screen.findByRole("button", { name: "Choose: Per-tenant API keys" });
+				postMock.mockRejectedValue(new Error("connection reset"));
+				getMock.mockRejectedValue(new Error("offline"));
+				await userEvent.click(pick);
+				expect(await screen.findByText("Your answer may have been recorded. Check again before sending it.")).toBeInTheDocument();
+				await settle(DECISION_RECEIPT_MS + 150);
+				expect(onAnswered).not.toHaveBeenCalled();
+			});
+
+			it("does not move on once the call's view has gone", async () => {
+				serve(needsYou);
+				const onAnswered = vi.fn();
+				const view = renderPanel("dec_1", vi.fn(), undefined, onAnswered);
+				const pick = await screen.findByRole("button", { name: "Choose: Per-tenant API keys" });
+				postMock.mockResolvedValue({ data: answeredNow });
+				serve(answeredNow);
+				await userEvent.click(pick);
+				await screen.findByRole("button", { name: "Change answer" });
+				view.unmount();
+				await settle(DECISION_RECEIPT_MS + 150);
+				expect(onAnswered).not.toHaveBeenCalled();
+			});
+		});
+
 		it("records an outcome for the standing answer, checking the text and link first", async () => {
 			serve(inProgress);
 			renderPanel();
-			const record = await screen.findByRole("button", { name: "Record outcome" });
+			await userEvent.click(await screen.findByRole("button", { name: "Record the outcome yourself" }));
+			const record = screen.getByRole("button", { name: "Record outcome" });
 			await userEvent.click(record);
 			expect(screen.getByLabelText("What happened")).toHaveAccessibleDescription("Say what happened, in one line.");
 			await userEvent.type(screen.getByLabelText("What happened"), "Shipped in PR 412");
@@ -401,7 +542,8 @@ describe("DecisionCallPanel", () => {
 		it("keeps an outcome draft when the answer changes underneath it, and asks for a review first", async () => {
 			serve(inProgress);
 			const { client } = renderPanel();
-			await userEvent.type(await screen.findByLabelText("What happened"), "Shipped in PR 412");
+			await userEvent.click(await screen.findByRole("button", { name: "Record the outcome yourself" }));
+			await userEvent.type(screen.getByLabelText("What happened"), "Shipped in PR 412");
 			serve({ ...inProgress, standingEntryId: "dent_answer_2", option: 2, chosenLabel: "Per-tenant API keys" });
 			await act(() => client.invalidateQueries());
 			expect(await screen.findByText("The answer changed after you started. Review it, then record the outcome.")).toBeInTheDocument();
@@ -587,7 +729,8 @@ describe("DecisionCallPanel", () => {
 			let finish!: (value: unknown) => void;
 			postMock.mockReturnValue(new Promise((done) => { finish = done; }));
 			renderPanel();
-			await userEvent.click(await screen.findByRole("button", { name: "Change answer" }));
+			await userEvent.click(await screen.findByRole("button", { name: "Record the outcome yourself" }));
+			await userEvent.click(screen.getByRole("button", { name: "Change answer" }));
 			await userEvent.click(screen.getByRole("button", { name: "Choose: Per-tenant API keys" }));
 			expect(screen.getByRole("button", { name: "Choose: Per-tenant API keys" })).toBeDisabled();
 			expect(screen.getByRole("button", { name: "Choose: Per-tenant API keys" })).toHaveAttribute("aria-busy", "true");
