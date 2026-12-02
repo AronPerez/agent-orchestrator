@@ -125,3 +125,25 @@ func TestHooksRemoveTheLegacyLauncher(t *testing.T) {
 		t.Fatalf("other files stay: %v", err)
 	}
 }
+
+func TestQueueStaysOutOfGitUnderAProjectIgnoreFile(t *testing.T) {
+	workspace := t.TempDir()
+	agents := filepath.Join(workspace, ".agents")
+	if err := os.MkdirAll(agents, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// A project's own .agents/.gitignore, which AO leaves alone.
+	if err := os.WriteFile(filepath.Join(agents, ".gitignore"), []byte("hooks.json\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := New().GetAgentHooks(context.Background(), ports.WorkspaceHookConfig{WorkspacePath: workspace}); err != nil {
+		t.Fatal(err)
+	}
+	ignore, err := os.ReadFile(filepath.Join(agents, SandboxQueueDirName, ".gitignore"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(ignore), "\n/*\n") {
+		t.Fatalf("queued entries and results must be ignored by the queue's own file: %q", ignore)
+	}
+}

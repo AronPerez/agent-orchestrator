@@ -71,9 +71,10 @@ func installSandboxQueue(workspacePath string) error {
 	if err := hookutil.AtomicWriteFile(filepath.Join(dir, SandboxQueueMarker), []byte(sandboxQueueMarkerText), 0o600); err != nil {
 		return err
 	}
-	// .agents/.gitignore already ignores the whole folder; this keeps the
-	// marker ignored even where a project tracks .agents/.gitignore itself.
-	return hookutil.EnsureWorkspaceGitignore(dir, SandboxQueueMarker)
+	// .agents/.gitignore ignores the whole folder only when AO owns it; the
+	// folder's own ignore file keeps the marker, queued entries and results
+	// out of git even under a project's own .agents/.gitignore.
+	return hookutil.EnsureWorkspaceGitignore(dir, SandboxQueueMarker, "*")
 }
 
 // removeSandboxQueueMarker stops `ao` queuing into the workspace. Queued items
