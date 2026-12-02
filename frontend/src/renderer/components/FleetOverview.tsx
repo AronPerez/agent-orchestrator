@@ -643,6 +643,8 @@ export function FleetOverview({
 												event.stopPropagation();
 												toggle(row.key);
 											}}
+											// A double-click on the chevron toggles twice; it must not open the session.
+											onDoubleClick={(event) => event.stopPropagation()}
 											size="icon-xs"
 											tabIndex={-1}
 											variant="quiet"
