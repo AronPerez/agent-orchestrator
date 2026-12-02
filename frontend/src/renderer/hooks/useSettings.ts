@@ -275,8 +275,15 @@ export function useUpdateA2UIChat() {
 			if (error) throw error;
 			return data;
 		},
-		// The daemon is the source of truth: refetch instead of assuming the write.
-		onSuccess: () => queryClient.invalidateQueries({ queryKey: settingsQueryKey }),
+		// Apply the switch the daemon confirmed before refetching: A2UI surfaces
+		// follow this flag, so a failed refetch must not leave them on screen.
+		onSuccess: (data) => {
+			if (typeof data?.a2uiChat === "boolean") {
+				const a2uiChat = data.a2uiChat;
+				queryClient.setQueryData<Settings>(settingsQueryKey, (old) => (old ? { ...old, a2uiChat } : old));
+			}
+			return queryClient.invalidateQueries({ queryKey: settingsQueryKey });
+		},
 	});
 
 	return {
