@@ -106,6 +106,11 @@ type trackerIntakeConfig struct {
 	Limits   automatedSessionLimits `json:"limits,omitempty"`
 }
 
+// backlogConfig mirrors domain.BacklogConfig.
+type backlogConfig struct {
+	Limits automatedSessionLimits `json:"limits,omitempty"`
+}
+
 // automatedSessionLimits mirrors domain.AutomatedSessionLimits.
 type automatedSessionLimits struct {
 	MaxConcurrent    int `json:"maxConcurrent,omitempty"`
@@ -163,6 +168,7 @@ type projectConfig struct {
 	Worker                roleOverride         `json:"worker,omitempty"`
 	Orchestrator          roleOverride         `json:"orchestrator,omitempty"`
 	TrackerIntake         trackerIntakeConfig  `json:"trackerIntake,omitempty"`
+	Backlog               backlogConfig        `json:"backlog,omitempty"`
 	SessionInterface      string               `json:"sessionInterface,omitempty"`
 	AutoReview            bool                 `json:"autoReview,omitempty"`
 	TerminateOnPRMerge    *bool                `json:"terminateOnPrMerge,omitempty"`

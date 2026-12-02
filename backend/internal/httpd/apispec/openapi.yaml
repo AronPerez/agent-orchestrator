@@ -26831,6 +26831,11 @@ components:
       - state
       - lastActivityAt
       type: object
+    DomainBacklogConfig:
+      properties:
+        limits:
+          $ref: '#/components/schemas/AutomatedSessionLimits'
+      type: object
     DomainConversationBatchedDelivery:
       properties:
         deliveredWithTurnId:
@@ -29236,6 +29241,8 @@ components:
           type: boolean
         autonomy:
           $ref: '#/components/schemas/AutonomyConfig'
+        backlog:
+          $ref: '#/components/schemas/DomainBacklogConfig'
         canonicalRepoURL:
           type: string
         collisionRadar:

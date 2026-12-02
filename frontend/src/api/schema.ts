@@ -9331,6 +9331,9 @@ export interface components {
             lastActivityAt: string;
             state: string;
         };
+        DomainBacklogConfig: {
+            limits?: components["schemas"]["AutomatedSessionLimits"];
+        };
         DomainConversationBatchedDelivery: {
             deliveredWithTurnId: string;
             steerActivityId?: string;
@@ -10248,6 +10251,7 @@ export interface components {
             autoInjectReview?: null | boolean;
             autoReview?: boolean;
             autonomy?: components["schemas"]["AutonomyConfig"];
+            backlog?: components["schemas"]["DomainBacklogConfig"];
             canonicalRepoURL?: string;
             collisionRadar?: components["schemas"]["CollisionRadarConfig"];
             containerReap?: components["schemas"]["ContainerReapConfig"];
