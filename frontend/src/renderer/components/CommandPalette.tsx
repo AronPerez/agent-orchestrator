@@ -9,7 +9,7 @@ import { useTranslation } from "react-i18next";
 import { useCommandPaletteEnabled } from "../hooks/useCommandPaletteEnabled";
 import { useCloudCp } from "../hooks/useCloudCp";
 import { useRestoreSession } from "../hooks/useRestoreSession";
-import { cloudSessionsQueryKey, useWorkspaceQuery, workspaceQueryKey } from "../hooks/useWorkspaceQuery";
+import { cloudSessionsQueryKey, useCachedRemoteWorkspaces, useWorkspaceQuery, workspaceQueryKey } from "../hooks/useWorkspaceQuery";
 import { apiClient, apiErrorCode } from "../lib/api-client";
 import { aoBridge } from "../lib/bridge";
 import { spawnCloudOrchestrator } from "../lib/cloud-orchestrator";
@@ -239,6 +239,15 @@ export const CommandPalette = memo(function CommandPalette() {
 	const currentProject = currentProjectId
 		? workspaces.find((workspace) => workspace.id === currentProjectId && (workspace.hostId ?? "") === (params.hostId ?? ""))
 		: undefined;
+	// A remote project is not in `workspaces`; on its pages Cmd+K offers its
+	// Hide/Show, the one project action that applies here to a remote row.
+	const remoteHostWorkspaces = useCachedRemoteWorkspaces(params.hostId);
+	const currentRemoteProject = useMemo(() => {
+		if (!params.hostId || currentProject) return undefined;
+		return remoteHostWorkspaces.find((workspace) => (params.projectId
+			? workspace.id === params.projectId
+			: workspace.sessions.some((session) => session.id === params.sessionId)));
+	}, [currentProject, params.hostId, params.projectId, params.sessionId, remoteHostWorkspaces]);
 	const avatarProjects = useMemo(() => (currentProject ? [currentProject] : []), [currentProject]);
 	const headingAvatars = useProjectAvatars(avatarProjects);
 	const actionsHeading = currentProject ? (
@@ -571,8 +580,8 @@ export const CommandPalette = memo(function CommandPalette() {
 			restarting: restartingProjectIds.has(workspace.id),
 			hasOrchestrator: Boolean(findProjectOrchestrator(workspaces, workspace.id)),
 			setPinned: (pinned) => useSidebarOrderStore.getState().setProjectPinned(workspace.id, pinned),
-			isHidden: hiddenProjectKeys.includes(hiddenProjectKey(workspace.id, workspace.hostId)),
-			setHidden: (hidden) => useSidebarOrderStore.getState().setProjectHidden(workspace.id, workspace.hostId, hidden),
+			isHidden: hiddenProjectKeys.includes(hiddenProjectKey(workspace)),
+			setHidden: (hidden) => useSidebarOrderStore.getState().setProjectHidden(workspace, hidden),
 			copyPath: () => copyToClipboard(workspace.path),
 			// Remote projects remove through their host, which the sidebar handles.
 			...(removeProject && !workspace.hostId ? { remove: () => setRemoveTarget(workspace) } : {}),
@@ -619,13 +628,17 @@ export const CommandPalette = memo(function CommandPalette() {
 			: [];
 		const projectRows = currentProject
 			? projectActionsFor(currentProject)
-				.filter((item) => ["project-action:board", "project-action:copy-path", "project-action:pin", "project-action:remove"].includes(item.id))
-				// Removing waits for a search, so it never sits in the default list.
-				.map((item) => (item.id === "project-action:remove" ? { ...item, searchOnly: true } : item))
-			: [];
+				.filter((item) => ["project-action:board", "project-action:copy-path", "project-action:pin", "project-action:hide", "project-action:remove"].includes(item.id))
+				// Hiding and removing wait for a search, so they never sit in the default list.
+				.map((item) => (item.id === "project-action:remove" || item.id === "project-action:hide" ? { ...item, searchOnly: true } : item))
+			: currentRemoteProject
+				? projectActionsFor(currentRemoteProject)
+					.filter((item) => item.id === "project-action:hide")
+					.map((item) => ({ ...item, searchOnly: true }))
+				: [];
 		// On a session page the project's actions wait for a search too.
 		return [...sessionRows, ...(currentSession ? projectRows.map((item) => ({ ...item, searchOnly: true })) : projectRows)];
-	}, [view.mode, currentSession, currentProject, sessionMenuEntries, switchItemFor, projectActionsFor]);
+	}, [view.mode, currentSession, currentProject, currentRemoteProject, sessionMenuEntries, switchItemFor, projectActionsFor]);
 	const filePickerWorkspace = view.mode === "file-session-picker"
 		? workspaces.find((workspace) => workspace.id === view.projectId && (workspace.hostId ?? "") === (params.hostId ?? ""))
 		: undefined;

@@ -118,6 +118,7 @@ import { recordManualWorkerOpen, recordSessionSurface } from "../lib/session-man
 import { markLaunchUsable } from "../lib/launch-telemetry";
 import { useSessionOpenTiming } from "../lib/performance-telemetry";
 import { uiUsage } from "../lib/ui-usage-telemetry";
+import { usePruneHiddenProjects } from "../hooks/usePruneHiddenProjects";
 
 const SHELL_LOADER_STALE_MS = 2_000;
 const SESSION_DEEP_LINK_LOAD_TIMEOUT_MS = 15_000;
@@ -420,6 +421,11 @@ function ShellLayout() {
 	}, [queryClient, refusedRemoteHostKey]);
 	const { data: remoteWorkspaces, failedHostIds: remoteFailedHostIds, loadedProjectHostIds: remoteLoadedProjectHostIds, loadedSessionHostIds: remoteLoadedSessionHostIds } = useRemoteWorkspaces({ cachedHostIds: remoteHostIds });
 	useAutoSpawnPauseNotice([...(workspaceQuery.data ?? EMPTY_PAUSE_PROJECTS), ...(remoteWorkspaces ?? EMPTY_PAUSE_PROJECTS)]);
+	usePruneHiddenProjects({
+		projects: workspaceQuery.isSuccess && workspaceQuery.cloudLoadSettled ? workspaceQuery.data : undefined,
+		remoteWorkspaces,
+		remoteLoadedHostIds: remoteLoadedProjectHostIds,
+	});
 	// Global shortcut listeners need the latest workspace list, but recreating
 	// those subscriptions for every streamed activity update is avoidable.
 	const workspacesRef = useRef(workspaces);

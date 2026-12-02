@@ -7,6 +7,7 @@ import { useUiStore } from "../stores/ui-store";
 import { useSessionImportStore } from "../stores/session-import-store";
 import { peekSessionSearchReveal, resetSessionSearchReveals } from "../lib/session-search-reveal";
 import { sessionUiKey } from "../lib/hosts";
+import { useSidebarOrderStore } from "../stores/sidebar-order-store";
 
 const navigateMock = vi.hoisted(() => vi.fn());
 const spawnMock = vi.hoisted(() => vi.fn());
@@ -102,6 +103,8 @@ const ctx = vi.hoisted(() => {
 		params: {} as { hostId?: string; projectId?: string; sessionId?: string },
 		enabled: true,
 		workspaces,
+		/** Projects the shell last read from remote hosts. */
+		remoteWorkspaces: [] as WorkspaceSummary[],
 		// The mocked route and workspace hooks subscribe here, as the real ones
 		// subscribe to the router and the query cache, so the memoized palette
 		// re-reads them when a test changes `params` or `workspaces`.
@@ -152,6 +155,10 @@ vi.mock("../hooks/useWorkspaceQuery", () => ({
 		useSyncExternalStore(subscribeCtx, ctxVersion);
 		workspaceSubscriptionMock(options);
 		return { data: ctx.workspaces };
+	},
+	useCachedRemoteWorkspaces: (hostId: string | undefined) => {
+		useSyncExternalStore(subscribeCtx, ctxVersion);
+		return ctx.remoteWorkspaces.filter((workspace) => workspace.hostId === hostId);
 	},
 	workspaceQueryKey: ["workspaces"],
 }));
@@ -279,6 +286,8 @@ const rowTitle = (title: string | RegExp) => (_content: string, element: Element
 
 beforeEach(() => {
 	ctx.params = {};
+	ctx.remoteWorkspaces = [];
+	useSidebarOrderStore.setState({ hiddenProjectKeys: [] });
 	ctx.enabled = true;
 	ctx.workspaces[0].orchestratorAgent = "codex";
 	delete ctx.workspaces[0].hostId;
@@ -529,6 +538,27 @@ describe("CommandPalette workspace file search", () => {
 
 		fireEvent.click(screen.getByText(rowTitle("fix flake")));
 		expect(await screen.findByPlaceholderText("Search files")).toBeInTheDocument();
+	});
+
+	it("hides and shows a remote project from Cmd+K on its page", async () => {
+		ctx.remoteWorkspaces = [{ id: "web", name: "web", path: "/srv/web", hostId: "m4", sessions: [] }];
+		ctx.params = { hostId: "m4", projectId: "web" };
+		renderPalette();
+		act(() => useUiStore.getState().setCommandPaletteOpen(true));
+		const input = await screen.findByPlaceholderText(/search sessions/i);
+		fireEvent.change(input, { target: { value: "hide project" } });
+		const hide = await waitFor(() => {
+			const row = document.querySelector<HTMLElement>('[cmdk-item][data-value="project-action:hide"]');
+			expect(row).not.toBeNull();
+			return row!;
+		});
+		expect(hide).toHaveTextContent("Hide project");
+		fireEvent.click(hide);
+		await waitFor(() => expect(useSidebarOrderStore.getState().hiddenProjectKeys).toEqual([sessionUiKey("web", "m4")]));
+
+		act(() => useUiStore.getState().setCommandPaletteOpen(true));
+		fireEvent.change(await screen.findByPlaceholderText(/search sessions/i), { target: { value: "show project" } });
+		await waitFor(() => expect(document.querySelector('[cmdk-item][data-value="project-action:hide"]')).toHaveTextContent("Show project"));
 	});
 
 	it("opens the current project's archive over the page without navigating", async () => {

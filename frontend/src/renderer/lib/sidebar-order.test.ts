@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { WorkspaceSession, WorkspaceSummary } from "../types/workspace";
+import { STANDALONE_WORKSPACE_ID, type WorkspaceSession, type WorkspaceSummary } from "../types/workspace";
 import { sessionUiKey } from "./hosts";
-import { buildSidebarSessionOrder, EMPTY_GROUP_ORDER, orderGroupSessions, pinnedFirst, pruneGroupOrder, splitGroupOrder } from "./sidebar-order";
+import { buildSidebarSessionOrder, EMPTY_GROUP_ORDER, hiddenProjectKey, mergeListedOrder, orderGroupSessions, pinnedFirst, pruneGroupOrder, reconcileHiddenProjectKeys, splitGroupOrder } from "./sidebar-order";
 
 function row(id: string, pinnedAt?: string, kind: WorkspaceSession["kind"] = "worker"): WorkspaceSession {
 	return {
@@ -85,5 +85,65 @@ describe("pinnedFirst", () => {
 
 	it("ignores pins for items that are not listed", () => {
 		expect(pinnedFirst(["a", "b"], (id) => id, ["gone"])).toEqual(["a", "b"]);
+	});
+});
+
+describe("hiddenProjectKey", () => {
+	it("keys a Cloud project apart from a local project with the same id", () => {
+		const local = hiddenProjectKey({ id: "web" });
+		const cloud = hiddenProjectKey({ id: "web", kind: "cloud", cloudOrgId: "org-1" });
+		expect(local).toBe("web");
+		expect(cloud).not.toBe(local);
+		expect(hiddenProjectKey({ id: "web", kind: "cloud", cloudOrgId: "org-2" })).not.toBe(cloud);
+		expect(hiddenProjectKey({ id: "web", hostId: "m4" })).toBe(sessionUiKey("web", "m4"));
+	});
+
+	it("skips a hidden Cloud project's sessions but not a local project's with the same id", () => {
+		const local: WorkspaceSummary = { id: "web", name: "web", path: "/web", sessions: [row("local-1")] };
+		const cloud: WorkspaceSummary = { id: "web", name: "web", path: "", kind: "cloud", cloudOrgId: "org-1", sessions: [row("cloud-1")] };
+		const order = buildSidebarSessionOrder({ workspaces: [local, cloud], hiddenProjectKeys: [hiddenProjectKey(cloud)] });
+		expect(order.map((entry) => entry.sessionId)).toEqual(["local-1"]);
+	});
+});
+
+describe("mergeListedOrder", () => {
+	it("keeps a project that is not listed in its saved place", () => {
+		// B is hidden while C is dragged before A.
+		expect(mergeListedOrder(["A", "B", "C"], ["C", "A"])).toEqual(["C", "B", "A"]);
+		expect(mergeListedOrder(["A", "B", "C", "D"], ["A", "D", "C"])).toEqual(["A", "B", "D", "C"]);
+	});
+
+	it("appends a listed project the saved order has not seen", () => {
+		expect(mergeListedOrder(["A", "B"], ["N", "A"])).toEqual(["N", "B", "A"]);
+	});
+});
+
+describe("reconcileHiddenProjectKeys", () => {
+	const local = (id: string): WorkspaceSummary => ({ id, name: id, path: `/${id}`, sessions: [] });
+	const cloud = (id: string): WorkspaceSummary => ({ id, name: id, path: "", kind: "cloud", cloudOrgId: "org-1", sessions: [] });
+
+	it("forgets a local project removed outside the app, once the lists are confirmed", () => {
+		const keys = ["alpha", "gone"];
+		expect(reconcileHiddenProjectKeys(keys, { remote: new Map() })).toEqual(keys);
+		expect(reconcileHiddenProjectKeys(keys, { projects: [local("alpha")], remote: new Map() })).toEqual(["alpha"]);
+	});
+
+	it("forgets a remote project only on a host whose list was read", () => {
+		const m4 = hiddenProjectKey({ id: "web", hostId: "m4" });
+		const m6 = hiddenProjectKey({ id: "web", hostId: "m6" });
+		const m4Sessions = hiddenProjectKey({ id: STANDALONE_WORKSPACE_ID, hostId: "m4" });
+		const next = reconcileHiddenProjectKeys([m4, m6, m4Sessions], { remote: new Map([["m4", ["api"]]]) });
+		// m6 was not read; a remote Sessions row exists only while it has sessions.
+		expect(next).toEqual([m6, m4Sessions]);
+	});
+
+	it("moves a hide saved under a bare id to the Cloud project it named", () => {
+		const cloudWeb = cloud("web");
+		expect(reconcileHiddenProjectKeys(["web"], { projects: [cloudWeb], remote: new Map() })).toEqual([hiddenProjectKey(cloudWeb)]);
+		// With a local project of that id too, the bare key stays the local one's.
+		expect(reconcileHiddenProjectKeys(["web"], { projects: [local("web"), cloudWeb], remote: new Map() })).toEqual(["web"]);
+		// A Cloud key is not pruned here: the Cloud lists can lag a deletion made elsewhere.
+		const other = hiddenProjectKey(cloud("other"));
+		expect(reconcileHiddenProjectKeys([other], { projects: [], remote: new Map() })).toEqual([other]);
 	});
 });

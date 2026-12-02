@@ -216,7 +216,7 @@ export function useRemoveProject({ findWorkspace, isViewing, cloud }: {
 		// back if the same folder is added again. Remote rows are not pinnable.
 		const forgetRowPreferences = () => {
 			if (!hostId) useSidebarOrderStore.getState().setProjectPinned(projectId, false);
-			useSidebarOrderStore.getState().setProjectHidden(projectId, hostId, false);
+			useSidebarOrderStore.getState().setProjectHidden(workspace, false);
 		};
 
 		try {

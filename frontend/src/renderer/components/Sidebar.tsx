@@ -164,7 +164,7 @@ import { hiddenProjectKey, useSidebarOrderStore } from "../stores/sidebar-order-
 import { useSessionImportStore } from "../stores/session-import-store";
 import { isSessionUnread, sessionReadKey, useSessionReadStore, useSessionUnread } from "../stores/session-read-store";
 import { useOrchestratorReplyState } from "../stores/orchestrator-reply-store";
-import { applyOrder, EMPTY_GROUP_ORDER, type GroupOrder, isPinnedWorker, orderGroupSessions, pinnedFirst, pruneGroupOrder, splitGroupOrder } from "../lib/sidebar-order";
+import { applyOrder, EMPTY_GROUP_ORDER, type GroupOrder, isPinnedWorker, mergeListedOrder, orderGroupSessions, pinnedFirst, pruneGroupOrder, splitGroupOrder } from "../lib/sidebar-order";
 import { useKeybindingsStore } from "../stores/keybindings-store";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { SessionArchiveDialog, type SessionArchiveChoice } from "./SessionArchiveDialog";
@@ -409,14 +409,21 @@ function leadingPinnedCount(sessions: readonly WorkspaceSession[]): number {
 
 /** A group's saved drag order. When a listed session gains or loses its pin,
  *  it leaves the saved part it was in, so a repin sorts by pin time again. */
-function useGroupOrder(visibleSessions: readonly WorkspaceSession[]) {
-	const [order, setOrder] = useState<GroupOrder>(EMPTY_GROUP_ORDER);
-	useEffect(() => setOrder((current) => pruneGroupOrder(current, visibleSessions)), [visibleSessions]);
+function useGroupOrder(groupKey: string, visibleSessions: readonly WorkspaceSession[]) {
+	// Kept in the store, not the row: hiding a project (or Show less) unmounts
+	// its row, and showing it again must keep the order the user dragged.
+	const order = useSidebarOrderStore((state) => state.groupOrders[groupKey] ?? EMPTY_GROUP_ORDER);
+	const setOrder = useCallback((next: GroupOrder) => useSidebarOrderStore.getState().setGroupOrder(groupKey, next), [groupKey]);
+	useEffect(() => {
+		const { groupOrders, setGroupOrder } = useSidebarOrderStore.getState();
+		setGroupOrder(groupKey, pruneGroupOrder(groupOrders[groupKey] ?? EMPTY_GROUP_ORDER, visibleSessions));
+	}, [groupKey, visibleSessions]);
 	return [order, setOrder] as const;
 }
 
 /** Caps a sidebar list at `limit` behind Show more/less. The cap lifts on its
- *  own when the active item sits past it, until the user collapses it again. */
+ *  own when the active item sits past it, until the user collapses it again,
+ *  and when `reveal` names an item past it (a project just shown again). */
 function useShowMoreCap<T extends { id: string }>(
 	items: T[],
 	limit: number,
@@ -433,6 +440,14 @@ function useShowMoreCap<T extends { id: string }>(
 	useEffect(() => {
 		if (activeBeyondLimit && !showAllDismissed) setShowAll(true);
 	}, [activeBeyondLimit, showAllDismissed]);
+	const [revealId, setRevealId] = useState<string>();
+	useEffect(() => {
+		if (revealId === undefined) return;
+		const index = items.findIndex((item) => item.id === revealId);
+		if (index === -1) return;
+		if (index >= limit) setShowAll(true);
+		setRevealId(undefined);
+	}, [items, limit, revealId]);
 	const listed = useMemo(
 		() => (isCollapsed || showAll || items.length <= limit ? items : items.slice(0, limit)),
 		[isCollapsed, items, limit, showAll],
@@ -442,7 +457,7 @@ function useShowMoreCap<T extends { id: string }>(
 		setShowAll(next);
 		setShowAllDismissed(!next);
 	};
-	return { listed, hiddenCount: Math.max(0, items.length - limit), showAll, toggleShowAll };
+	return { listed, hiddenCount: Math.max(0, items.length - limit), showAll, toggleShowAll, reveal: setRevealId };
 }
 
 function SidebarSectionScroller({
@@ -1018,7 +1033,7 @@ export const Sidebar = memo(function Sidebar({
 	const hiddenProjectKeys = useSidebarOrderStore((state) => state.hiddenProjectKeys);
 	const { projectWorkspaces, listedRemoteWorkspaces, hiddenWorkspaces } = useMemo(() => {
 		const hiddenKeys = new Set(hiddenProjectKeys);
-		const isHidden = (workspace: WorkspaceSummary) => hiddenKeys.has(hiddenProjectKey(workspace.id, workspace.hostId));
+		const isHidden = (workspace: WorkspaceSummary) => hiddenKeys.has(hiddenProjectKey(workspace));
 		const scratchpads = new Set(ownScratchpadWorkspaces(orderedWorkspaces));
 		const projects = orderedWorkspaces.filter((workspace) => !scratchpads.has(workspace));
 		return {
@@ -1056,7 +1071,14 @@ export const Sidebar = memo(function Sidebar({
 		hiddenCount: hiddenProjectCount,
 		showAll: showAllProjects,
 		toggleShowAll: toggleShowAllProjects,
+		reveal: revealProject,
 	} = useShowMoreCap(projectWorkspaces, projectLimit, selection.activeProjectId, isIconRail);
+	// A local error drops the local rows, but remote ones are still listed and
+	// must stay possible to show again.
+	const hiddenGroupWorkspaces = useMemo(
+		() => (workspaceError ? hiddenWorkspaces.filter((workspace) => workspace.hostId) : hiddenWorkspaces),
+		[hiddenWorkspaces, workspaceError],
+	);
 	const hasProjectRows = projectWorkspaces.length > 0 || remoteHosts.length > 0 || hiddenWorkspaces.length > 0;
 	const projectContentOpen = hasProjectRows && (projectsOpen || isIconRail);
 	const projectIds = useMemo(
@@ -1142,7 +1164,8 @@ export const Sidebar = memo(function Sidebar({
 		if (!activeId || !target) return;
 		event.preventDefault();
 		const next = reorderAtProjectBoundary(projectIds, activeId, target.overId, target.placement);
-		if (next) setProjectOrder(next);
+		// Only listed projects move; hidden ones keep their saved place.
+		if (next) setProjectOrder(mergeListedOrder(useSidebarOrderStore.getState().projectOrder, next));
 		handleProjectDragEnd();
 	}, [handleProjectDragEnd, projectIds, setProjectOrder]);
 
@@ -1406,11 +1429,14 @@ export const Sidebar = memo(function Sidebar({
 											}}
 											onRetry={onRetryRemoteHosts}
 										/>
-										{!isIconRail && !workspaceError && hiddenWorkspaces.length > 0 ? (
+										{!isIconRail && hiddenGroupWorkspaces.length > 0 ? (
 											<HiddenProjectsGroup
-												workspaces={hiddenWorkspaces}
+												workspaces={hiddenGroupWorkspaces}
 												hostLabels={remoteHostLabels}
 												avatars={projectAvatars}
+												onShown={(workspace) => {
+													if (!workspace.hostId) revealProject(workspace.id);
+												}}
 											/>
 										) : null}
 										{isIconRail && <CreateProjectListItem />}
@@ -1759,7 +1785,7 @@ const ProjectItem = memo(function ProjectItem({
 			? ("unread" as const)
 			: null;
 	}, [openSessionId, projectNeedsInput, readAt, readBaseline, visibleSessions]);
-	const [sessionOrder, setSessionOrder] = useGroupOrder(visibleSessions);
+	const [sessionOrder, setSessionOrder] = useGroupOrder(projectKey, visibleSessions);
 	// Pinned sessions lead the project's own list; the rest float attention
 	// until the user drags an order of their own.
 	const sessions = useMemo(
@@ -1972,7 +1998,7 @@ const ProjectItem = memo(function ProjectItem({
 	// The local Sessions section sits above Projects and is not a row here; a
 	// remote machine's Sessions row is, and hides like any project row.
 	const canHide = !isStandalone || Boolean(workspace.hostId);
-	const isHidden = useSidebarOrderStore((state) => canHide && state.hiddenProjectKeys.includes(hiddenProjectKey(workspace.id, workspace.hostId)));
+	const isHidden = useSidebarOrderStore((state) => canHide && state.hiddenProjectKeys.includes(hiddenProjectKey(workspace)));
 	const setProjectHidden = useSidebarOrderStore((state) => state.setProjectHidden);
 	const openPullRequestCount = new Set(
 		workspace.sessions.flatMap((session) => openPRs(session).map((pr) => pr.url)),
@@ -2067,7 +2093,7 @@ const ProjectItem = memo(function ProjectItem({
 					id: "hide",
 					icon: isHidden ? <Eye aria-hidden="true" /> : <EyeOff aria-hidden="true" />,
 					label: isHidden ? t("shell.showProject") : t("shell.hideProject"),
-					onSelect: () => setProjectHidden(workspace.id, workspace.hostId, !isHidden),
+					onSelect: () => setProjectHidden(workspace, !isHidden),
 				}]
 				: []),
 			...(!isStandalone && !isAgent
@@ -2491,12 +2517,12 @@ function ScratchpadSection({
 		() => sortedWorkerSessions(workspace.sessions).filter(scratchpadListsSession),
 		[workspace.sessions],
 	);
-	const [sessionOrder, setSessionOrder] = useGroupOrder(visibleSessions);
+	const scratchpadKey = sessionUiKey(workspace.id, workspace.hostId);
+	const [sessionOrder, setSessionOrder] = useGroupOrder(scratchpadKey, visibleSessions);
 	// Projectless pinned sessions lead this list, as a project's lead its own.
 	const sessions = useMemo(() => orderGroupSessions(visibleSessions, sessionOrder), [sessionOrder, visibleSessions]);
 	const pinnedCount = leadingPinnedCount(sessions);
 	// Publish the order shown here so keyboard navigation follows it.
-	const scratchpadKey = sessionUiKey(workspace.id, workspace.hostId);
 	useEffect(() => {
 		const sessionIds = sessions.map((session) => session.id);
 		useSidebarOrderStore.getState().setSessionOrder(scratchpadKey, sessionIds);
@@ -3462,10 +3488,13 @@ function HiddenProjectsGroup({
 	workspaces,
 	hostLabels,
 	avatars,
+	onShown,
 }: {
 	workspaces: readonly WorkspaceSummary[];
 	hostLabels: ReadonlyMap<string, string>;
 	avatars: ReadonlyMap<string, string>;
+	/** Called once a project is shown again, before focus moves to its row. */
+	onShown: (workspace: WorkspaceSummary) => void;
 }) {
 	const { t } = useTranslation();
 	const [open, setOpen] = useState(false);
@@ -3473,7 +3502,8 @@ function HiddenProjectsGroup({
 	const groupId = useId();
 	const setProjectHidden = useSidebarOrderStore((state) => state.setProjectHidden);
 	const show = (workspace: WorkspaceSummary) => {
-		setProjectHidden(workspace.id, workspace.hostId, false);
+		setProjectHidden(workspace, false);
+		onShown(workspace);
 		// The row leaves with its Show button; keep focus in the list: on the
 		// "N hidden" row while others stay hidden, else on the project shown.
 		requestAnimationFrame(() => {
@@ -3514,7 +3544,7 @@ function HiddenProjectsGroup({
 				<li className="sidebar-expanded-chrome list-none" data-sidebar="menu-item">
 					<ul aria-label={t("shell.hiddenProjects")} className="flex flex-col gap-0.5" id={groupId}>
 						{workspaces.map((workspace) => {
-							const key = hiddenProjectKey(workspace.id, workspace.hostId);
+							const key = hiddenProjectKey(workspace);
 							const hostLabel = workspace.hostId ? hostLabels.get(workspace.hostId) ?? workspace.hostId : undefined;
 							const nameWithHost = hostLabel ? `${workspace.name} · ${hostLabel}` : workspace.name;
 							return (
@@ -3525,7 +3555,7 @@ function HiddenProjectsGroup({
 									data-host-id={workspace.hostId}
 								>
 									<span aria-hidden="true" className="inline-flex size-icon-md shrink-0 translate-y-px items-center justify-center opacity-60">
-										<ProjectIcon avatarUrl={avatars.get(key)} expanded={false} name={workspace.name} seed={workspace.path || workspace.id} />
+										<ProjectIcon avatarUrl={avatars.get(sessionUiKey(workspace.id, workspace.hostId))} expanded={false} name={workspace.name} seed={workspace.path || workspace.id} />
 									</span>
 									<span className="min-w-0 flex-1 translate-y-px truncate" data-hidden-project-label="">{workspace.name}</span>
 									{hostLabel ? (

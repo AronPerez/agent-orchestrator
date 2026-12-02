@@ -1202,6 +1202,23 @@ export function useCachedProjectListed(projectId?: string, hostId?: string): boo
 	return Boolean(projectId) && listed.data === true;
 }
 
+const NO_REMOTE_WORKSPACES: WorkspaceSummary[] = [];
+
+/**
+ * A remote host's projects as the shell last read them, without reading
+ * again: for surfaces that only look one up (Cmd+K), while the shell's own
+ * observers keep these lists fresh.
+ */
+export function useCachedRemoteWorkspaces(hostId: string | undefined): WorkspaceSummary[] {
+	const id = hostId ?? "";
+	const projects = useQuery({ queryKey: remoteProjectsQueryKey(id), queryFn: () => fetchRemoteProjects(id), structuralSharing: shareRemoteRead, enabled: false });
+	const sessions = useQuery({ queryKey: remoteSessionsQueryKey(id), queryFn: () => fetchRemoteSessions(id), structuralSharing: shareRemoteRead, enabled: false });
+	return useMemo(
+		() => (hostId && projects.data ? toRemoteWorkspaces(hostId, projects.data, sessions.data ?? []) : NO_REMOTE_WORKSPACES),
+		[hostId, projects.data, sessions.data],
+	);
+}
+
 /** Every project on one remote host, from the same cache as the board's
  * project query. The archive modal reads it, only while it is open. */
 export function useRemoteHostWorkspacesQuery(hostId: string, options: WorkspaceSubscriptionOptions = {}) {
