@@ -280,3 +280,56 @@ func TestBackfillReprojectsOnlyClosesStoredWithoutTheirReason(t *testing.T) {
 		t.Fatalf("reprojected call = %s %q", got.State, got.OutcomeReason)
 	}
 }
+
+// olderReducerStore reads one call as a daemon from before the marker stored
+// it: the later system close shown as the outcome, over a real outcome stored
+// before it.
+type olderReducerStore struct {
+	Store
+	callID      string
+	reprojected []string
+}
+
+func (s *olderReducerStore) ListDecisionCallsByState(ctx context.Context, state domain.DecisionCallState, limit int) ([]domain.DecisionCall, error) {
+	calls, err := s.Store.ListDecisionCallsByState(ctx, state, limit)
+	for i := range calls {
+		if calls[i].ID == s.callID {
+			calls[i].Outcome, calls[i].OutcomeReason = domain.DecisionSessionEndedOutcome, ""
+		}
+	}
+	return calls, err
+}
+
+func (s *olderReducerStore) ReprojectDecisionCall(ctx context.Context, id string) (domain.DecisionCall, bool, error) {
+	s.reprojected = append(s.reprojected, id)
+	return s.Store.ReprojectDecisionCall(ctx, id)
+}
+
+func TestBackfillReprojectsAStoredCloseThatARealOutcomeOutranks(t *testing.T) {
+	fixture := newDecisionService(t)
+	ctx := context.Background()
+	call := deliveredAnswer(t, fixture, fixture.w1, fixture.w1)
+	// The person recorded the real outcome on a linked machine; this machine's close for
+	// the same answer is stamped after it.
+	if _, err := fixture.service.RecordOutcome(ctx, Actor{Surface: domain.RequestSurfaceDesktop}, call.ID, OutcomeInput{Text: "Shipped in PR 9"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.service.write(ctx, domain.DecisionEntry{
+		CallID: call.ID, Kind: domain.DecisionKindOutcome, AuthorKind: domain.DecisionAuthorSystem,
+	}, domain.DecisionOutcomePayload{ForEntry: call.StandingEntryID, Text: domain.DecisionSessionEndedOutcome, Reason: domain.DecisionOutcomeSessionEnded}); err != nil {
+		t.Fatal(err)
+	}
+	other := deliveredAnswer(t, fixture, fixture.w2, fixture.w2)
+	if _, err := fixture.service.RecordOutcome(ctx, Actor{Surface: domain.RequestSurfaceDesktop}, other.ID, OutcomeInput{Text: "Done by hand"}); err != nil {
+		t.Fatal(err)
+	}
+
+	older := &olderReducerStore{Store: fixture.store, callID: call.ID}
+	changed, err := New(Deps{Store: older, HostID: "h_a"}).BackfillSessionEndedCloses(ctx)
+	if err != nil || changed != 1 || len(older.reprojected) != 1 || older.reprojected[0] != call.ID {
+		t.Fatalf("changed=%d reprojected=%v err=%v; want only %s", changed, older.reprojected, err, call.ID)
+	}
+	if got := storedCall(t, fixture, call.ID); got.Outcome != "Shipped in PR 9" || got.OutcomeReason != "" {
+		t.Fatalf("call = %q reason %q; want the real outcome", got.Outcome, got.OutcomeReason)
+	}
+}

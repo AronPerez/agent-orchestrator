@@ -57,8 +57,10 @@ func (s *Service) CloseEndedSessions(ctx context.Context) (int, error) {
 // shows the system's session-ended close as a plain outcome: a linked machine
 // stored it before it understood the marker. Without this the call would read
 // as a real outcome, and refuse the real one, until something else changed it.
-// Only calls whose entries now reduce to the marker are rewritten, so a later
-// real outcome with the same words is left alone. It returns how many changed.
+// The same machine may also have stored a real outcome before the close and
+// shown the close; the entries now let the real outcome win. Only calls whose
+// entries read differently from what is stored are rewritten, so a real outcome
+// that happens to use the same words is left alone. It returns how many changed.
 func (s *Service) BackfillSessionEndedCloses(ctx context.Context) (int, error) {
 	done, err := s.store.ListDecisionCallsByState(ctx, domain.DecisionStateDone, -1)
 	if err != nil {
@@ -75,7 +77,10 @@ func (s *Service) BackfillSessionEndedCloses(ctx context.Context) (int, error) {
 			errs = append(errs, err)
 			continue
 		}
-		if reduced, ok := domain.ReduceDecisionCall(entries); !ok || reduced.OutcomeReason == "" {
+		// Rewrite when the entries now read differently from the stored call: the close
+		// keeps its marker, or a real outcome that was stored before it now wins. A real
+		// outcome that happens to use the same words reads the same and is left alone.
+		if reduced, ok := domain.ReduceDecisionCall(entries); !ok || (reduced.Outcome == call.Outcome && reduced.OutcomeReason == call.OutcomeReason) {
 			continue
 		}
 		if _, _, err := s.store.ReprojectDecisionCall(ctx, call.ID); err != nil {
