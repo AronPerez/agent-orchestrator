@@ -101,31 +101,28 @@ func (q *Quota) ReadLimits(ctx context.Context) domain.ProviderLimits {
 	if !versionAtLeast(version, minimumQuotaVersion) {
 		return quotaState(domain.ProviderLimitsUpdateRequired, "")
 	}
-	var overrides map[string]string
-	if q.Env != nil {
-		overrides = q.Env(ctx)
-	}
+	// Only credentials known to be broken skip the check. A missing Keychain
+	// entry does not prove a signed-out agy (it can keep its sign-in in a file,
+	// or take it from a Google Cloud host), and the check cannot open a
+	// browser, so agy answers for itself.
 	status, err := localAuthStatus(ctx)
 	if err != nil {
 		return quotaState(domain.ProviderLimitsUnavailable, err.Error())
 	}
-	if status != ports.AgentAuthStatusAuthorized {
-		key, overridden := overrides["GEMINI_API_KEY"]
-		if !overridden {
-			key = authGetenv("GEMINI_API_KEY")
-		}
-		if strings.TrimSpace(key) != "" {
-			return quotaState(domain.ProviderLimitsAPIKey, "")
-		}
+	if status == ports.AgentAuthStatusUnauthorized {
 		return quotaState(domain.ProviderLimitsSignedOut, "")
 	}
-	return q.run(ctx, binary, overrides)
+	return q.run(ctx, binary)
 }
 
-func (q *Quota) run(ctx context.Context, binary string, overrides map[string]string) domain.ProviderLimits {
+func (q *Quota) run(ctx context.Context, binary string) domain.ProviderLimits {
 	work, stubs, err := q.prepare()
 	if err != nil {
 		return quotaState(domain.ProviderLimitsUnavailable, err.Error())
+	}
+	var overrides map[string]string
+	if q.Env != nil {
+		overrides = q.Env(ctx)
 	}
 	ctx, cancel := context.WithTimeout(ctx, quotaTimeout)
 	defer cancel()

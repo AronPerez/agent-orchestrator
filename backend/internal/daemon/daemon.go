@@ -2328,7 +2328,9 @@ func (l accountUILogin) CancelAccountLogin(ctx context.Context, harness domain.A
 // computer user and so has no saved accounts.
 func newProviderLimits(cfg config.Config) *usagesvc.ProviderLimitsReader {
 	return usagesvc.NewProviderLimitsReader(&agyagent.Quota{
-		Binary: agyagent.New().ResolveBinary,
+		// Looked up on every check, so an agy installed or updated since
+		// the daemon started is the one asked.
+		Binary: agyagent.ResolveAgyBinary,
 		Dir:    filepath.Join(cfg.DataDir, "agy-quota"),
 		Env: func(ctx context.Context) map[string]string {
 			return providerkeys.HoldBack(ctx, nil, cfg.DataDir, "agy")

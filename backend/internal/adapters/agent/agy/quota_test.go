@@ -177,18 +177,27 @@ func TestQuotaNeverRunsACLIThatWouldSendUsageToTheModel(t *testing.T) {
 	}
 }
 
-func TestQuotaDoesNotRunWithoutASignIn(t *testing.T) {
+// A missing Keychain entry does not prove a signed-out agy: it can hold its
+// sign-in in a file. agy itself answers then.
+func TestQuotaAsksAgyWhenTheSignInCannotBeConfirmedLocally(t *testing.T) {
 	f := newQuotaFixture(t, "1.5.21", printing(quotaOK))
 	f.auth.keychainHit = false
-	if got := f.read(t); got.State != domain.ProviderLimitsSignedOut {
-		t.Errorf("state = %q", got.State)
+	if got := f.read(t); got.State != domain.ProviderLimitsOK || len(got.Windows) != 4 {
+		t.Fatalf("file-backed sign-in: %+v", got)
 	}
-	f.quota.Env = func(context.Context) map[string]string { return map[string]string{"GEMINI_API_KEY": "k"} }
-	if got := f.read(t); got.State != domain.ProviderLimitsAPIKey {
-		t.Errorf("with an API key: state = %q", got.State)
+	// Google Cloud hosts sign in from the metadata server, with no file.
+	f.auth.env[adcAuthEnv] = "1"
+	if got := f.read(t); got.State != domain.ProviderLimitsOK || f.runs(t) != 2 {
+		t.Fatalf("credentials without a file: %+v", got)
 	}
-	if f.runs(t) != 0 {
-		t.Errorf("the quota command ran without a sign-in")
+}
+
+func TestQuotaDoesNotRunWithKnownBrokenCredentials(t *testing.T) {
+	f := newQuotaFixture(t, "1.5.21", printing(quotaOK))
+	f.auth.env[adcAuthEnv] = "1"
+	f.auth.env["GOOGLE_APPLICATION_CREDENTIALS"] = filepath.Join(f.auth.home, "missing.json")
+	if got := f.read(t); got.State != domain.ProviderLimitsSignedOut || f.runs(t) != 0 {
+		t.Fatalf("%+v after %d runs", got, f.runs(t))
 	}
 }
 
