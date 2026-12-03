@@ -10,13 +10,18 @@ import { agentReadiness } from "../../../test/agent-readiness-fixtures";
 import { describeHarness } from "./describe-harness";
 import { HarnessAccountTab } from "./HarnessAccountTab";
 
-const { quota } = vi.hoisted(() => ({ quota: { current: {} as Record<string, unknown> } }));
+const { quota, reads } = vi.hoisted(() => ({ quota: { current: {} as Record<string, unknown> }, reads: [] as boolean[] }));
 const okQuota = { harness: "agy", state: "ok", windows: [{ id: "gemini-5h", label: "Gemini · Session (5h)", usedPercent: 11 }] };
+
+vi.mock("./HarnessAuthTerminalPanel", () => ({ HarnessAuthTerminalPanel: () => null }));
 
 vi.mock("../../../lib/host-clients", async (importOriginal) => ({
 	...await importOriginal<typeof import("../../../lib/host-clients")>(),
 	clientForSessionHost: () => ({
-		GET: async () => ({ data: { providers: [quota.current] }, response: { status: 200 } }),
+		GET: async (_path: string, options: { params: { query: { refresh?: boolean } } }) => {
+			reads.push(Boolean(options.params.query.refresh));
+			return { data: { providers: [quota.current] }, response: { status: 200 } };
+		},
 	}),
 }));
 
@@ -88,6 +93,26 @@ describe("HarnessAccountTab limits of a sign-in without accounts", () => {
 		const { container } = renderAgy(authentication);
 
 		await waitFor(() => expect(container.querySelector('[data-account-problem="signed_out"]')).toHaveTextContent("Signed out"));
+	});
+
+	it("reads the limits again when agy's terminal login ends", async () => {
+		quota.current = { harness: "agy", state: "signed_out", windows: [] };
+		reads.length = 0;
+		const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+		const base = details("fresh", "agy");
+		const tab = (running: boolean) => <QueryClientProvider client={client}>
+			<HarnessAccountTab details={{ ...base, rowAuthWorkflow: running ? { agentId: "agy", action: "login", phase: "running" } as unknown as typeof base.rowAuthWorkflow : null }}
+				authWorkflowActive={running} copied={false} diagnosticsExpanded={false}
+				onToggleDiagnostics={vi.fn()} onCopyDiagnostics={vi.fn()} onInstall={vi.fn()} onSelectMethod={vi.fn()} onCopyCommand={vi.fn()} onUpdate={vi.fn()}
+				onLogin={vi.fn()} onLogout={vi.fn()} onVerify={vi.fn()} onCloseAuth={vi.fn()} onRetryAuth={vi.fn()} onTerminalState={vi.fn()} />
+		</QueryClientProvider>;
+		const view = render(tab(false));
+		await waitFor(() => expect(reads).toEqual([false]));
+
+		view.rerender(tab(true));
+		view.rerender(tab(false));
+
+		await waitFor(() => expect(reads).toContain(true));
 	});
 
 	it("does not repeat a signed-out sign-in row", async () => {

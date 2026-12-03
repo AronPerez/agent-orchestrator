@@ -14,13 +14,16 @@ export function providerLimitsHarness(harness: string | undefined): ProviderLimi
 
 /** The compact meters of a harness's sign-in, shared by its Account tab and the
  * session summary. Renders nothing when there is nothing to say. */
-export function ProviderLimitsMeters({ harness, hostId, hideSignedOut = false, signedInNow = false, authorized, className }: {
+export function ProviderLimitsMeters({ harness, hostId, hideSignedOut = false, signedInNow = false, signInRunning = false, authorized, className }: {
 	harness: ProviderLimits["harness"];
 	hostId?: HostId;
 	/** The surface already says it is signed out. */
 	hideSignedOut?: boolean;
 	/** A sign-in was just verified here. */
 	signedInNow?: boolean;
+	/** A login or logout terminal for this harness is open. It may end with no
+	 * verdict, and without the sign-in status changing. */
+	signInRunning?: boolean;
 	/** Whether the harness reads as signed in; losing it is a sign-out. */
 	authorized?: boolean;
 	className?: string;
@@ -31,15 +34,18 @@ export function ProviderLimitsMeters({ harness, hostId, hideSignedOut = false, s
 
 	// The daemon waits before asking a signed-out harness again, so ask it to
 	// read once a sign-in or sign-out happens here.
-	const previous = useRef({ signedInNow, authorized });
+	const previous = useRef({ signedInNow, signInRunning, authorized });
 	useEffect(() => {
 		const before = previous.current;
-		previous.current = { signedInNow, authorized };
-		if ((signedInNow && !before.signedInNow) || (before.authorized === true && authorized === false)) {
+		previous.current = { signedInNow, signInRunning, authorized };
+		const signedIn = signedInNow && !before.signedInNow;
+		const terminalEnded = before.signInRunning && !signInRunning;
+		const signedOut = before.authorized === true && authorized === false;
+		if (signedIn || terminalEnded || signedOut) {
 			// A failed read leaves the cached numbers; the next poll tries again.
 			void refresh().catch(() => undefined);
 		}
-	}, [signedInNow, authorized, refresh]);
+	}, [signedInNow, signInRunning, authorized, refresh]);
 
 	if (!limits || !providerLimitsShown(limits) || (hideSignedOut && limits.state === "signed_out")) return null;
 	const issue = providerLimitsIssue(limits, t);

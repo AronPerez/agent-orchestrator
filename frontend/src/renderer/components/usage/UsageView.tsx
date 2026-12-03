@@ -7,6 +7,7 @@ import { useAgentAccountActions, useAgentAccounts } from "../../hooks/useAgentAc
 import { useProviderLimits, useRefreshProviderLimits } from "../../hooks/useProviderLimits";
 import { useUsageLimitWindows, useUsageReport } from "../../hooks/useUsageReport";
 import { useWorkspaceQuery } from "../../hooks/useWorkspaceQuery";
+import { providerLimitsShown } from "../../lib/provider-limits";
 import { formatRange } from "../../lib/usage-format";
 import type { UsageUnit } from "../../lib/usage-report";
 import { cn } from "../../lib/utils";
@@ -217,10 +218,15 @@ export function UsageView() {
 									</>
 								) : accounts.isLoading || signInLimits.isLoading ? (
 									loading
-								) : accounts.error ? (
+								) : accounts.error && !signInLimits.data?.some(providerLimitsShown) ? (
 									failed(accounts.error)
 								) : (
-									<UsageLimits accounts={[]} providers={signInLimits.data} now={now} />
+									// The two reads are independent: a failed account read
+									// keeps its error above whatever the sign-ins reported.
+									<>
+										{staleError(accounts.error)}
+										<UsageLimits accounts={[]} providers={signInLimits.data} now={now} />
+									</>
 								)
 							) : report.data && report.data.rows.length > 0 ? (
 								<>

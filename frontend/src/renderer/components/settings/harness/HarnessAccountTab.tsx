@@ -172,7 +172,7 @@ export function HarnessAccountTab({ details, hostId, cloud, authWorkflowActive, 
 			</HarnessDetailRow>}
 			{/* Only a row that itself says signed out makes the quota check's answer a repeat:
 			    agy's reads unknown or connected when it cannot tell. */}
-			{signInHarness ? <ProviderLimitsMeters harness={signInHarness} hostId={hostId} hideSignedOut={details.authStatus === "unauthorized"} signedInNow={signedIn}
+			{signInHarness ? <ProviderLimitsMeters harness={signInHarness} hostId={hostId} hideSignedOut={details.authStatus === "unauthorized"} signedInNow={signedIn} signInRunning={Boolean(rowAuthWorkflow)}
 				authorized={details.authStatus ? details.authStatus === "authorized" : undefined} className="px-3 py-2.5 [&>div:first-child]:mt-0" /> : null}
 			{loginPanel}
 		</HarnessDetailGroup> : null}

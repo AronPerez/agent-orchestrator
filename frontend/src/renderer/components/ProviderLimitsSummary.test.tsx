@@ -88,6 +88,22 @@ describe("ProviderLimitsMeters in agy's account settings", () => {
 		expect(container).toBeEmptyDOMElement();
 	});
 
+	// A terminal login reports no success of its own, and on Linux agy reads
+	// authorized before and after it.
+	it("reads again when a login that was running ends", async () => {
+		answer(agy());
+		const props = { harness: "agy" as const, authorized: true };
+		const { rerender, client } = renderWithClient(<ProviderLimitsMeters {...props} signInRunning={false} />);
+		await waitFor(() => expect(client.isFetching()).toBe(0));
+		const refreshes = () => getMock.mock.calls.filter(([, options]) => options.params.query.refresh).length;
+
+		rerender(<ProviderLimitsMeters {...props} signInRunning />);
+		expect(refreshes()).toBe(0);
+		rerender(<ProviderLimitsMeters {...props} signInRunning={false} />);
+
+		await waitFor(() => expect(refreshes()).toBe(1));
+	});
+
 	it("reads again after a sign-in and after a sign-out, not on opening", async () => {
 		answer(agy());
 		const props = { harness: "agy" as const, hideSignedOut: true };

@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
 	accountRefresh: vi.fn(),
 	signInRefresh: vi.fn(),
 	signIns: [] as Array<{ harness: string }>,
+	accountsError: null as Error | null,
 }));
 vi.mock("../../hooks/useProviderLimits", () => ({
 	useProviderLimits: () => ({ data: mocks.signIns, isLoading: false, isFetching: false, error: null }),
@@ -30,7 +31,7 @@ vi.mock("../../hooks/useUsageReport", () => ({
 	useUsageLimitWindows: () => ({ data: undefined, isLoading: false, isFetching: false, error: null, refetch: vi.fn() }),
 }));
 vi.mock("../../hooks/useAgentAccounts", () => ({
-	useAgentAccounts: () => ({ data: [], isLoading: false, isFetching: false, error: null }),
+	useAgentAccounts: () => ({ data: mocks.accountsError ? undefined : [], isLoading: false, isFetching: false, error: mocks.accountsError }),
 	useAgentAccountActions: () => ({ refresh: mocks.accountRefresh }),
 }));
 vi.mock("./UsageLimits", () => ({
@@ -48,6 +49,8 @@ describe("UsageView", () => {
 		mocks.report.mockReset();
 		mocks.reportRefetch.mockReset();
 		mocks.workspaces = [{ id: "demo", name: "Demo" }, { id: "web", name: "Web app" }];
+		mocks.signIns = [];
+		mocks.accountsError = null;
 		useUiStore.setState({ developerMode: false });
 	});
 
@@ -78,6 +81,25 @@ describe("UsageView", () => {
 		await user.click(screen.getByRole("button", { name: "Refresh" }));
 		expect(mocks.accountRefresh).toHaveBeenCalledTimes(1);
 		expect(mocks.signInRefresh).toHaveBeenCalledTimes(1);
+	});
+
+	it("keeps sign-in limits on screen, under the error, when the accounts cannot be read", async () => {
+		const user = userEvent.setup();
+		mocks.accountsError = new Error("account store unreadable");
+		mocks.signIns = [{ harness: "agy" }];
+		renderView();
+		await user.click(screen.getByRole("button", { name: "Limits" }));
+		expect(screen.getByRole("alert")).toHaveTextContent("account store unreadable");
+		expect(screen.getByText("sign-ins: agy")).toBeInTheDocument();
+	});
+
+	it("shows only the error when there is nothing else to draw", async () => {
+		const user = userEvent.setup();
+		mocks.accountsError = new Error("account store unreadable");
+		renderView();
+		await user.click(screen.getByRole("button", { name: "Limits" }));
+		expect(screen.getByRole("alert")).toHaveTextContent("account store unreadable");
+		expect(screen.queryByText("Limits content")).not.toBeInTheDocument();
 	});
 
 	it("offers the experimental windows view only in developer mode", () => {
