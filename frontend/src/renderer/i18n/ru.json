@@ -5453,7 +5453,7 @@
 	"usage.limits.barLabel": "{{window}}: использовано {{value}}",
 	"usage.limits.resetsIn": "Сброс через {{value}}",
 	"usage.limits.empty": "Ни один аккаунт пока не сообщает лимиты",
-	"usage.limits.emptyBody": "Войдите в Codex, Claude Code или Agy в разделе «Настройки» → «Агенты», чтобы видеть лимиты использования.",
+	"usage.limits.emptyBody": "Войдите в Codex, Claude Code или AGY в разделе «Настройки» → «Агенты», чтобы видеть лимиты использования.",
 	"usage.limits.openSettings": "Открыть настройки агентов",
 	"usage.limits.refreshFailed": "Не удалось обновить лимиты",
 	"usage.providerLimits.apiKey": "У API-ключей нет квоты аккаунта. Расход токенов смотрите на вкладке «Расходы».",

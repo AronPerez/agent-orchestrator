@@ -5162,7 +5162,7 @@
 	"usage.limits.barLabel": "{{window}}: {{value}} usado",
 	"usage.limits.resetsIn": "Redefine em {{value}}",
 	"usage.limits.empty": "Nenhuma conta informa limites ainda",
-	"usage.limits.emptyBody": "Entre no Codex, Claude Code ou Agy em Configurações → Agentes para ver os limites de uso.",
+	"usage.limits.emptyBody": "Entre no Codex, Claude Code ou AGY em Configurações → Agentes para ver os limites de uso.",
 	"usage.limits.openSettings": "Abrir configurações de agentes",
 	"usage.limits.refreshFailed": "Não foi possível atualizar os limites",
 	"usage.providerLimits.apiKey": "Chaves de API não têm cota de conta. O uso de tokens está na aba Gastos.",

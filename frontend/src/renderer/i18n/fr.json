@@ -5162,7 +5162,7 @@
 	"usage.limits.barLabel": "{{window}} : {{value}} utilisé",
 	"usage.limits.resetsIn": "Réinitialisation dans {{value}}",
 	"usage.limits.empty": "Aucun compte ne signale de limites pour l’instant",
-	"usage.limits.emptyBody": "Connectez-vous à Codex, Claude Code ou Agy dans Paramètres → Agents pour voir leurs limites d’utilisation.",
+	"usage.limits.emptyBody": "Connectez-vous à Codex, Claude Code ou AGY dans Paramètres → Agents pour voir leurs limites d’utilisation.",
 	"usage.limits.openSettings": "Ouvrir les paramètres des agents",
 	"usage.limits.refreshFailed": "Impossible d'actualiser les limites",
 	"usage.providerLimits.apiKey": "Les clés API n’ont pas de quota de compte. La consommation de jetons figure dans l’onglet Dépenses.",

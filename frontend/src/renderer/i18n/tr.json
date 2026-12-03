@@ -5011,7 +5011,7 @@
 	"usage.limits.barLabel": "{{window}}: {{value}} kullanıldı",
 	"usage.limits.resetsIn": "{{value}} sonra sıfırlanır",
 	"usage.limits.empty": "Henüz hiçbir hesap limit bildirmiyor",
-	"usage.limits.emptyBody": "Kullanım limitlerini görmek için Ayarlar → Ajanlar bölümünden Codex, Claude Code veya Agy oturumu açın.",
+	"usage.limits.emptyBody": "Kullanım limitlerini görmek için Ayarlar → Ajanlar bölümünden Codex, Claude Code veya AGY oturumu açın.",
 	"usage.limits.openSettings": "Ajan ayarlarını aç",
 	"usage.limits.refreshFailed": "Limitler yenilenemedi",
 	"usage.providerLimits.apiKey": "API anahtarlarının hesap kotası yoktur. Token kullanımı Harcama sekmesindedir.",

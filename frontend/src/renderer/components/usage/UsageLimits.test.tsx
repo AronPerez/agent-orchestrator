@@ -25,7 +25,7 @@ function show(providers: ProviderLimits[], accounts: AgentAccount[] = []) {
 	return render(<TooltipProvider><UsageLimits accounts={accounts} providers={providers} now={now} /></TooltipProvider>);
 }
 
-const section = () => screen.getByRole("region", { name: "Agy" });
+const section = () => screen.getByRole("region", { name: "AGY" });
 const bars = () => within(section()).queryAllByRole("progressbar");
 
 describe("UsageLimits agy section", () => {
@@ -46,15 +46,15 @@ describe("UsageLimits agy section", () => {
 	it("follows the account providers", () => {
 		show([agy()], [codexAccount]);
 
-		expect(screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent)).toEqual(["Codex", "Agy"]);
+		expect(screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent)).toEqual(["Codex", "AGY"]);
 	});
 
 	it.each([
 		["signed_out", undefined, "Signed out"],
 		["api_key", undefined, "API keys have no account quota. Token use is on the Spend tab."],
-		["update_required", undefined, "Update Agy to see its limits."],
-		["unsupported", undefined, "Agy limits aren't supported on this system yet."],
-		["unsupported", "agy ran /usage as a prompt", "Stopped checking: Agy treated the check as a prompt."],
+		["update_required", undefined, "Update AGY to see its limits."],
+		["unsupported", undefined, "AGY limits aren't supported on this system yet."],
+		["unsupported", "agy ran /usage as a prompt", "Stopped checking: AGY treated the check as a prompt."],
 		["unavailable", "offline", "Couldn't check limits right now. Trying again shortly."],
 	] as const)("says why there are no numbers when %s %s", (state, problem, message) => {
 		show([agy({ state, problem, windows: [], fetchedAt: undefined })]);
@@ -79,7 +79,7 @@ describe("UsageLimits agy section", () => {
 	it("shows nothing for an agy that is not installed", () => {
 		show([agy({ state: "not_installed", windows: [] })]);
 
-		expect(screen.queryByRole("region", { name: "Agy" })).not.toBeInTheDocument();
+		expect(screen.queryByRole("region", { name: "AGY" })).not.toBeInTheDocument();
 		expect(screen.getByText("No accounts report limits yet")).toBeInTheDocument();
 	});
 });

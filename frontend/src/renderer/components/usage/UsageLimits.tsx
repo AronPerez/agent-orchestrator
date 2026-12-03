@@ -4,7 +4,8 @@ import { useTranslation } from "react-i18next";
 import { agentAccountLabel, agentAccountProviderNames, describeAccountProblem, type AgentAccount, type AgentAccountLimitWindow } from "../../hooks/useAgentAccounts";
 import type { ProviderLimits } from "../../hooks/useProviderLimits";
 import { agentTone } from "../../lib/agent-tone";
-import { PROVIDER_LIMITS_NAME, providerLimitsIssue, providerLimitsShown } from "../../lib/provider-limits";
+import { agentLabel } from "../../lib/agent-options";
+import { providerLimitsIssue, providerLimitsShown } from "../../lib/provider-limits";
 import { formatCountdown, groupAccounts, limitWindowPace, PROVIDER_HARNESS, usedPercent } from "../../lib/usage-limits";
 import { formatRelativeTime } from "../../lib/usage-format";
 import { cn } from "../../lib/utils";
@@ -65,7 +66,7 @@ const LIMIT_GRID = "grid grid-cols-[minmax(7rem,auto)_5.5rem_minmax(0,1fr)_auto]
 /** A harness with one sign-in per computer: one row of limits, no accounts. */
 function SignInLimits({ limits, now }: { limits: ProviderLimits; now: Date }) {
 	const { t, i18n } = useTranslation();
-	const name = PROVIDER_LIMITS_NAME[limits.harness];
+	const name = agentLabel(limits.harness);
 	return (
 		<section aria-labelledby={`usage-limits-${limits.harness}`} className="flex flex-col gap-4">
 			<div className="flex flex-wrap items-center gap-x-3 gap-y-1">

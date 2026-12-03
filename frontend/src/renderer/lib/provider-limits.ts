@@ -1,7 +1,6 @@
 import type { TFunction } from "i18next";
 import type { ProviderLimits } from "../hooks/useProviderLimits";
-
-export const PROVIDER_LIMITS_NAME: Record<ProviderLimits["harness"], string> = { agy: "Agy" };
+import { agentLabel } from "./agent-options";
 
 /** Whether there is anything to say about this harness's limits at all. */
 export function providerLimitsShown(limits: ProviderLimits): boolean {
@@ -18,7 +17,7 @@ export type ProviderLimitsIssue = {
 
 /** Why a harness's limits are missing or old, in plain words; null when they are current. */
 export function providerLimitsIssue(limits: ProviderLimits, t: TFunction): ProviderLimitsIssue | null {
-	const provider = PROVIDER_LIMITS_NAME[limits.harness];
+	const provider = agentLabel(limits.harness);
 	const detail = limits.problem || undefined;
 	switch (limits.state) {
 		case "ok":

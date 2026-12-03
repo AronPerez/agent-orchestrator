@@ -5011,7 +5011,7 @@
 	"usage.limits.barLabel": "{{window}}: {{value}} used",
 	"usage.limits.resetsIn": "Resets in {{value}}",
 	"usage.limits.empty": "No accounts report limits yet",
-	"usage.limits.emptyBody": "Sign in to Codex, Claude Code, or Agy under Settings → Agents to see their usage limits.",
+	"usage.limits.emptyBody": "Sign in to Codex, Claude Code, or AGY under Settings → Agents to see their usage limits.",
 	"usage.limits.openSettings": "Open agent settings",
 	"usage.limits.refreshFailed": "Couldn't refresh limits",
 	"usage.providerLimits.apiKey": "API keys have no account quota. Token use is on the Spend tab.",

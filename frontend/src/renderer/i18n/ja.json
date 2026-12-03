@@ -5028,7 +5028,7 @@
 	"usage.limits.barLabel": "{{window}}: {{value}} 使用済み",
 	"usage.limits.resetsIn": "{{value}} 後にリセット",
 	"usage.limits.empty": "上限を報告しているアカウントはまだありません",
-	"usage.limits.emptyBody": "設定 → エージェントで Codex、Claude Code、または Agy にサインインすると、利用上限が表示されます。",
+	"usage.limits.emptyBody": "設定 → エージェントで Codex、Claude Code、または AGY にサインインすると、利用上限が表示されます。",
 	"usage.limits.openSettings": "エージェント設定を開く",
 	"usage.limits.refreshFailed": "上限を更新できませんでした",
 	"usage.providerLimits.apiKey": "API キーにはアカウントの利用枠がありません。トークン使用量は「支出」タブで確認できます。",

@@ -5162,7 +5162,7 @@
 	"usage.limits.barLabel": "{{window}}: {{value}} usado",
 	"usage.limits.resetsIn": "Se reinicia en {{value}}",
 	"usage.limits.empty": "Ninguna cuenta informa de límites todavía",
-	"usage.limits.emptyBody": "Inicia sesión en Codex, Claude Code o Agy en Ajustes → Agentes para ver sus límites de uso.",
+	"usage.limits.emptyBody": "Inicia sesión en Codex, Claude Code o AGY en Ajustes → Agentes para ver sus límites de uso.",
 	"usage.limits.openSettings": "Abrir ajustes de agentes",
 	"usage.limits.refreshFailed": "No se pudieron actualizar los límites",
 	"usage.providerLimits.apiKey": "Las claves de API no tienen cuota de cuenta. El uso de tokens está en la pestaña Gasto.",

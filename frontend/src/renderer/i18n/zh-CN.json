@@ -5010,7 +5010,7 @@
 	"usage.limits.barLabel": "{{window}}：已用 {{value}}",
 	"usage.limits.resetsIn": "{{value}}后重置",
 	"usage.limits.empty": "还没有账户报告限额",
-	"usage.limits.emptyBody": "在 设置 → 智能体 中登录 Codex、Claude Code 或 Agy，即可查看用量限额。",
+	"usage.limits.emptyBody": "在 设置 → 智能体 中登录 Codex、Claude Code 或 AGY，即可查看用量限额。",
 	"usage.limits.openSettings": "打开智能体设置",
 	"usage.limits.refreshFailed": "无法刷新限额",
 	"usage.providerLimits.apiKey": "API 密钥没有账户配额。Token 用量请查看“支出”标签页。",
