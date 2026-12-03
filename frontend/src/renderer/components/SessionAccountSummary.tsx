@@ -12,6 +12,7 @@ import { LOCAL_HOST } from "../lib/hosts";
 import type { WorkspaceSession } from "../types/workspace";
 import type { AccountChoice } from "./chat/AgentSwitchPicker";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { providerLimitsHarness, SessionSignInSummary } from "./ProviderLimitsSummary";
 import { AccountLimits } from "./settings/AgentAccountsSection";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
 
@@ -126,7 +127,10 @@ export function useSessionAccountSwitch(session: WorkspaceSession, sessionHostId
  * another account. A Cloud session reads its creator's Cloud accounts; a local
  * or remote-host one the daemon's. */
 export function SessionAccountSummary({ session, hostId }: { session: WorkspaceSession; hostId?: string }) {
-	return session.cloud ? <CloudSessionAccountSummary session={session} orgId={session.cloud.orgId} /> : <LocalSessionAccountSummary session={session} hostId={hostId} />;
+	if (session.cloud) return <CloudSessionAccountSummary session={session} orgId={session.cloud.orgId} />;
+	const signIn = providerLimitsHarness(session.provider);
+	if (signIn) return session.isTerminated ? null : <SessionSignInSummary harness={signIn} hostId={hostId ?? session.hostId} />;
+	return <LocalSessionAccountSummary session={session} hostId={hostId} />;
 }
 
 function LocalSessionAccountSummary({ session, hostId }: { session: WorkspaceSession; hostId?: string }) {
@@ -156,7 +160,7 @@ function LocalSessionAccountSummary({ session, hostId }: { session: WorkspaceSes
 		</div>
 		{error ? <p className="mt-2 text-xs text-muted-foreground" role="status">{error}</p> : null}
 		{status ? <p className="mt-2 text-xs text-muted-foreground" role="status">{status}</p> : null}
-		{account ? <AccountLimits account={account} /> : null}
+		{account ? <AccountLimits limits={account.limits} /> : null}
 		{dialog}
 	</section>;
 }

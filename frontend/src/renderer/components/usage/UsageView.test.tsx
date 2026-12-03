@@ -12,6 +12,13 @@ const mocks = vi.hoisted(() => ({
 	report: vi.fn(),
 	reportRefetch: vi.fn(),
 	workspaces: [] as Array<{ id: string; name: string; kind?: string }>,
+	accountRefresh: vi.fn(),
+	signInRefresh: vi.fn(),
+	signIns: [] as Array<{ harness: string }>,
+}));
+vi.mock("../../hooks/useProviderLimits", () => ({
+	useProviderLimits: () => ({ data: mocks.signIns, isLoading: false, isFetching: false, error: null }),
+	useRefreshProviderLimits: () => mocks.signInRefresh,
 }));
 
 vi.mock("../../hooks/useWorkspaceQuery", () => ({ useWorkspaceQuery: () => ({ data: mocks.workspaces }) }));
@@ -24,9 +31,11 @@ vi.mock("../../hooks/useUsageReport", () => ({
 }));
 vi.mock("../../hooks/useAgentAccounts", () => ({
 	useAgentAccounts: () => ({ data: [], isLoading: false, isFetching: false, error: null }),
-	useAgentAccountActions: () => ({ refresh: vi.fn() }),
+	useAgentAccountActions: () => ({ refresh: mocks.accountRefresh }),
 }));
-vi.mock("./UsageLimits", () => ({ UsageLimits: () => <p>Limits content</p> }));
+vi.mock("./UsageLimits", () => ({
+	UsageLimits: ({ providers }: { providers?: Array<{ harness: string }> }) => <><p>Limits content</p><p>sign-ins: {providers?.map((entry) => entry.harness).join(",")}</p></>,
+}));
 vi.mock("./UsageWindows", () => ({ UsageWindows: () => <p>Windows content</p> }));
 
 function renderView() {
@@ -58,6 +67,17 @@ describe("UsageView", () => {
 		expect(screen.queryByRole("button", { name: "Filter" })).not.toBeInTheDocument();
 		expect(screen.queryByRole("button", { name: "Previous period" })).not.toBeInTheDocument();
 		expect(screen.getByRole("button", { name: "Refresh" })).toBeInTheDocument();
+	});
+
+	it("shows harness sign-in limits beside the accounts and refreshes both", async () => {
+		const user = userEvent.setup();
+		mocks.signIns = [{ harness: "agy" }];
+		renderView();
+		await user.click(screen.getByRole("button", { name: "Limits" }));
+		expect(screen.getByText("sign-ins: agy")).toBeInTheDocument();
+		await user.click(screen.getByRole("button", { name: "Refresh" }));
+		expect(mocks.accountRefresh).toHaveBeenCalledTimes(1);
+		expect(mocks.signInRefresh).toHaveBeenCalledTimes(1);
 	});
 
 	it("offers the experimental windows view only in developer mode", () => {

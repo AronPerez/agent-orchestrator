@@ -1,0 +1,85 @@
+import { render, screen, within } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+import type { AgentAccount } from "../../hooks/useAgentAccounts";
+import type { ProviderLimits } from "../../hooks/useProviderLimits";
+import { TooltipProvider } from "../ui/tooltip";
+import { UsageLimits } from "./UsageLimits";
+
+const now = new Date("2026-12-03T00:00:00Z");
+
+const agy = (overrides: Partial<ProviderLimits> = {}): ProviderLimits => ({
+	harness: "agy",
+	state: "ok",
+	fetchedAt: "2026-12-02T23:58:00Z",
+	windows: [
+		{ id: "gemini-5h", label: "Gemini · Session (5h)", usedPercent: 11, resetsAt: "2026-12-03T04:00:00Z", durationMinutes: 300 },
+		{ id: "gemini-weekly", label: "Gemini · Weekly", usedPercent: 100, resetsAt: "2026-12-08T00:00:00Z", durationMinutes: 10080 },
+		{ id: "3p-5h", label: "Claude & GPT · Session (5h)", usedPercent: 0, durationMinutes: 300 },
+	],
+	...overrides,
+});
+
+const codexAccount = { id: "device-codex", provider: "codex", device: true, kind: "subscription", default: true, signedIn: true, loggedIn: true, email: "someone@example.com" } as AgentAccount;
+
+function show(providers: ProviderLimits[], accounts: AgentAccount[] = []) {
+	return render(<TooltipProvider><UsageLimits accounts={accounts} providers={providers} now={now} /></TooltipProvider>);
+}
+
+const section = () => screen.getByRole("region", { name: "Agy" });
+const bars = () => within(section()).queryAllByRole("progressbar");
+
+describe("UsageLimits agy section", () => {
+	it("draws each agy limit with the same meter the accounts use", () => {
+		show([agy()]);
+
+		expect(within(section()).getByText("This computer's login")).toBeInTheDocument();
+		expect(bars().map((bar) => bar.getAttribute("aria-label"))).toEqual([
+			"Gemini · Session (5h): 11% used",
+			"Gemini · Weekly: 100% used",
+			"Claude & GPT · Session (5h): 0% used",
+		]);
+		expect(within(section()).getByText("Resets in 4h 0m")).toBeInTheDocument();
+		expect(within(section()).getByText(/^Checked/)).toBeInTheDocument();
+		expect(screen.queryByText("No accounts report limits yet")).not.toBeInTheDocument();
+	});
+
+	it("follows the account providers", () => {
+		show([agy()], [codexAccount]);
+
+		expect(screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent)).toEqual(["Codex", "Agy"]);
+	});
+
+	it.each([
+		["signed_out", undefined, "Signed out"],
+		["api_key", undefined, "API keys have no account quota. Token use is on the Spend tab."],
+		["update_required", undefined, "Update Agy to see its limits."],
+		["unsupported", undefined, "Agy limits aren't supported on this system yet."],
+		["unsupported", "agy ran /usage as a prompt", "Stopped checking: Agy treated the check as a prompt."],
+		["unavailable", "offline", "Couldn't check limits right now. Trying again shortly."],
+	] as const)("says why there are no numbers when %s %s", (state, problem, message) => {
+		show([agy({ state, problem, windows: [], fetchedAt: undefined })]);
+
+		expect(within(section()).getByText(message, { exact: false })).toBeInTheDocument();
+		expect(bars()).toHaveLength(0);
+	});
+
+	it("keeps the last numbers, with their age, when a later check fails", () => {
+		show([agy({ state: "unavailable", problem: "offline" })]);
+
+		expect(bars()).toHaveLength(3);
+		expect(within(section()).getByText(/Showing numbers from/)).toBeInTheDocument();
+	});
+
+	it("says so when agy reports no limits", () => {
+		show([agy({ windows: [] })]);
+
+		expect(within(section()).getByText("No limit windows reported yet.")).toBeInTheDocument();
+	});
+
+	it("shows nothing for an agy that is not installed", () => {
+		show([agy({ state: "not_installed", windows: [] })]);
+
+		expect(screen.queryByRole("region", { name: "Agy" })).not.toBeInTheDocument();
+		expect(screen.getByText("No accounts report limits yet")).toBeInTheDocument();
+	});
+});

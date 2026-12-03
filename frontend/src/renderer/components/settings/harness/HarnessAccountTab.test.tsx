@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen } from "@testing-library/react";
 import type { TFunction } from "i18next";
 import { appI18n } from "../../../i18n";
@@ -9,12 +10,22 @@ import { agentReadiness } from "../../../test/agent-readiness-fixtures";
 import { describeHarness } from "./describe-harness";
 import { HarnessAccountTab } from "./HarnessAccountTab";
 
+vi.mock("../../../lib/host-clients", async (importOriginal) => ({
+	...await importOriginal<typeof import("../../../lib/host-clients")>(),
+	clientForSessionHost: () => ({
+		GET: async () => ({
+			data: { providers: [{ harness: "agy", state: "ok", windows: [{ id: "gemini-5h", label: "Gemini · Session (5h)", usedPercent: 11 }] }] },
+			response: { status: 200 },
+		}),
+	}),
+}));
+
 afterEach(cleanup);
 
-function details(freshness: "fresh" | "stale" = "fresh") {
+function details(freshness: "fresh" | "stale" = "fresh", agentId: "goose" | "agy" = "goose") {
 	return describeHarness({
-		agentId: "goose", t: appI18n.t.bind(appI18n) as TFunction, language: "en",
-		readinessAgent: agentReadiness("goose", "goose", { authentication: "authorized", freshness }),
+		agentId, t: appI18n.t.bind(appI18n) as TFunction, language: "en",
+		readinessAgent: agentReadiness(agentId, agentId, { authentication: "authorized", freshness }),
 		authPlan: { available: true, action: "login" } as AgentAuthPlan,
 		installed: true, pending: false, readinessPending: false, readinessFailed: false,
 		authPlansPending: false, authPlansFailed: false, authWorkflow: null,
@@ -49,6 +60,19 @@ describe("HarnessAccountTab sign-in row", () => {
 			onLogin={vi.fn()} onLogout={vi.fn()} onVerify={vi.fn()} onCloseAuth={vi.fn()} onRetryAuth={vi.fn()} onTerminalState={vi.fn()} />);
 		expect(announcer).toHaveTextContent("Connected");
 		expect(screen.getByRole("button", { name: "Log in again" })).toHaveFocus();
+	});
+});
+
+describe("HarnessAccountTab limits of a sign-in without accounts", () => {
+	it("draws agy's meters under its sign-in row", async () => {
+		const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+		render(<QueryClientProvider client={client}>
+			<HarnessAccountTab details={details("fresh", "agy")} authWorkflowActive={false} copied={false} diagnosticsExpanded={false}
+				onToggleDiagnostics={vi.fn()} onCopyDiagnostics={vi.fn()} onInstall={vi.fn()} onSelectMethod={vi.fn()} onCopyCommand={vi.fn()} onUpdate={vi.fn()}
+				onLogin={vi.fn()} onLogout={vi.fn()} onVerify={vi.fn()} onCloseAuth={vi.fn()} onRetryAuth={vi.fn()} onTerminalState={vi.fn()} />
+		</QueryClientProvider>);
+
+		expect(await screen.findByRole("progressbar", { name: "Gemini · Session (5h), 11% used" })).toBeInTheDocument();
 	});
 });
 
