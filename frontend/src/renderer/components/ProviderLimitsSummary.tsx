@@ -17,7 +17,7 @@ export function providerLimitsHarness(harness: string | undefined): ProviderLimi
 export function ProviderLimitsMeters({ harness, hostId, hideSignedOut = false, signedInNow = false, authorized, className }: {
 	harness: ProviderLimits["harness"];
 	hostId?: HostId;
-	/** The surface already says the sign-in state. */
+	/** The surface already says it is signed out. */
 	hideSignedOut?: boolean;
 	/** A sign-in was just verified here. */
 	signedInNow?: boolean;

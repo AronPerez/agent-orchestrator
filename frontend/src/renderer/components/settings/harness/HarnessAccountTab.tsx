@@ -170,7 +170,9 @@ export function HarnessAccountTab({ details, hostId, cloud, authWorkflowActive, 
 				{accountAction}
 				{isInstalled && authPlan?.logoutCommand && authPlan.available && (details.authStatus === "authorized" || details.authStatus === "configured") ? <Button type="button" size="sm" variant="secondary" disabled={details.busy || authWorkflowActive} onClick={onLogout}><LogOut aria-hidden="true" />{t("settings.harness.logout")}</Button> : null}
 			</HarnessDetailRow>}
-			{signInHarness ? <ProviderLimitsMeters harness={signInHarness} hostId={hostId} hideSignedOut signedInNow={signedIn}
+			{/* Only a row that itself says signed out makes the quota check's answer a repeat:
+			    agy's reads unknown or connected when it cannot tell. */}
+			{signInHarness ? <ProviderLimitsMeters harness={signInHarness} hostId={hostId} hideSignedOut={details.authStatus === "unauthorized"} signedInNow={signedIn}
 				authorized={details.authStatus ? details.authStatus === "authorized" : undefined} className="px-3 py-2.5 [&>div:first-child]:mt-0" /> : null}
 			{loginPanel}
 		</HarnessDetailGroup> : null}
