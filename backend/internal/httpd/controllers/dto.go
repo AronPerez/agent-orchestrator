@@ -2841,6 +2841,16 @@ type UsageLimitWindowsResponse struct {
 	Logins         []domain.UsageLimitLogin `json:"logins"`
 }
 
+// UsageProviderLimitsQuery is whether to read provider limits again.
+type UsageProviderLimitsQuery struct {
+	Refresh bool `query:"refresh,omitempty" description:"Read the limits again even when the last reading is fresh."`
+}
+
+// UsageProviderLimitsResponse is the usage limits of each harness AO keeps no accounts for, read from the harness's own sign-in on this computer.
+type UsageProviderLimitsResponse struct {
+	Providers []domain.ProviderLimits `json:"providers"`
+}
+
 // UsageReportResponse is token and estimated-cost usage over a window, by day or by hour in the requested time zone.
 type UsageReportResponse struct {
 	Days       int                          `json:"days"`

@@ -6503,6 +6503,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/usage/provider-limits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read the usage limits of harnesses without saved accounts, from their own sign-in */
+        get: operations["getUsageProviderLimits"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/usage/report": {
         parameters: {
             query?: never;
@@ -10331,6 +10348,16 @@ export interface components {
             /** @enum {string} */
             status: "valid" | "invalid" | "unverified" | "unreachable";
         };
+        ProviderLimits: {
+            /** Format: date-time */
+            fetchedAt?: null | string;
+            /** @enum {string} */
+            harness: "agy";
+            problem?: string;
+            /** @enum {string} */
+            state: "ok" | "not_installed" | "signed_out" | "api_key" | "update_required" | "unsupported" | "unavailable";
+            windows: components["schemas"]["AgentAccountLimitWindow"][];
+        };
         ProviderSwitchRequest: {
             /** @enum {string} */
             autoCompactWindow?: "200k" | "500k" | "1m" | "off";
@@ -12119,6 +12146,9 @@ export interface components {
             /** @description Catalog models a model can price as, provider/model. */
             models: string[];
             overrides: components["schemas"]["UsagePriceOverride"][];
+        };
+        UsageProviderLimitsResponse: {
+            providers: components["schemas"]["ProviderLimits"][];
         };
         UsageReportResponse: {
             days: number;
@@ -36684,6 +36714,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    getUsageProviderLimits: {
+        parameters: {
+            query?: {
+                /** @description Read the limits again even when the last reading is fresh. */
+                refresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UsageProviderLimitsResponse"];
                 };
             };
             /** @description Not Implemented */
