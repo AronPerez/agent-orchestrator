@@ -2495,7 +2495,7 @@ export function useAttachmentLeases(sessionId: string | undefined, hostId?: stri
 export function toSnapshot(wire: WireSnapshot): ConversationSnapshot {
 	const items: ConversationItem[] = [
 		...(wire.messages ?? []).map(toMessage),
-		...(wire.activities ?? []).map(toActivity),
+		...(wire.activities ?? []).filter((activity) => !isDecisionCard(activity)).map(toActivity),
 	].sort((a, b) => a.sequence - b.sequence);
 
 	return {
@@ -2752,6 +2752,18 @@ function toMessage(wire: WireMessage): ConversationMessage {
 		clientMessageId: wire.clientMessageId,
 		createdAt: wire.createdAt,
 	};
+}
+
+/**
+ * A decision card (request id "ao-decision:<call>") is a ledger question the
+ * daemon puts in the asking session's chat so the phone app, which has no
+ * decision screen, can answer it there. The desktop answers calls in the bell
+ * and on the Decisions page, so its chat leaves the card out.
+ */
+const DECISION_CARD_REQUEST_PREFIX = "ao-decision:";
+
+function isDecisionCard(wire: WireActivity): boolean {
+	return wire.activityKind === "user_input" && Boolean(wire.requestId?.startsWith(DECISION_CARD_REQUEST_PREFIX));
 }
 
 function toActivity(wire: WireActivity): ConversationActivity {
