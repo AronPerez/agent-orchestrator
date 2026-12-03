@@ -142,6 +142,41 @@ func TestNotificationsAPI_ListAllHistory(t *testing.T) {
 	}
 }
 
+// Only the phone sends its install id. The desktop, its proxy to another
+// machine and the CLI keep the full view.
+func TestNotificationsAPI_InstallIDAsksForThePhoneView(t *testing.T) {
+	for name, tc := range map[string]struct {
+		installID string
+		want      bool
+	}{
+		"phone":   {installID: "inst-1", want: true},
+		"desktop": {want: false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc := &fakeNotificationService{}
+			srv := newNotificationTestServer(t, svc)
+			req, err := http.NewRequest(http.MethodGet, srv.URL+"/api/v1/notifications?status=all", nil)
+			if err != nil {
+				t.Fatalf("new request: %v", err)
+			}
+			if tc.installID != "" {
+				req.Header.Set(controllers.InstallIDHeader, tc.installID)
+			}
+			resp, err := srv.Client().Do(req)
+			if err != nil {
+				t.Fatalf("do: %v", err)
+			}
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("status = %d", resp.StatusCode)
+			}
+			if svc.gotFilter.Phone != tc.want || svc.gotFilter.Status != notificationsvc.ListAll {
+				t.Fatalf("filter = %+v, want Phone=%v", svc.gotFilter, tc.want)
+			}
+		})
+	}
+}
+
 func TestNotificationsAPI_DefaultsAndCapsLimit(t *testing.T) {
 	svc := &fakeNotificationService{}
 	srv := newNotificationTestServer(t, svc)

@@ -47,6 +47,10 @@ type ListFilter struct {
 	Status ListStatus
 	Limit  int
 	Cursor string
+	// Phone asks for the phone app's view (see SetPhoneScope): decision calls
+	// raised on this machine only, each in the needs_input shape that names
+	// the session that asked.
+	Phone bool
 }
 
 // ListPage is one newest-first page of notification history.

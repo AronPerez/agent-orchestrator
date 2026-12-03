@@ -333,7 +333,7 @@ func TestPRReconciliationRepointsNotificationAndReviewHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	notifications, err := s.ListNotifications(ctx, domain.NotificationListAll, time.Time{}, "", 10)
+	notifications, err := s.ListNotifications(ctx, domain.NotificationListAll, time.Time{}, "", 10, "")
 	if err != nil || len(notifications) != 2 {
 		t.Fatalf("notifications = %+v, err=%v", notifications, err)
 	}

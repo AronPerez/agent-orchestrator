@@ -41,7 +41,7 @@ func TestNotificationStore_InsertListAndDedupe(t *testing.T) {
 	if err != nil || inserted {
 		t.Fatalf("duplicate inserted=%v err=%v, want false nil", inserted, err)
 	}
-	rows, err := s.ListNotifications(ctx, domain.NotificationListUnread, time.Time{}, "", 10)
+	rows, err := s.ListNotifications(ctx, domain.NotificationListUnread, time.Time{}, "", 10, "")
 	if err != nil {
 		t.Fatalf("ListNotifications: %v", err)
 	}
@@ -69,7 +69,7 @@ func TestNotificationStore_SessionStalledRoundTrips(t *testing.T) {
 	if err != nil || !inserted || created.Type != domain.NotificationSessionStalled {
 		t.Fatalf("created=%+v inserted=%v err=%v", created, inserted, err)
 	}
-	rows, err := s.ListNotifications(ctx, domain.NotificationListAll, time.Time{}, "", 10)
+	rows, err := s.ListNotifications(ctx, domain.NotificationListAll, time.Time{}, "", 10, "")
 	if err != nil || len(rows) != 1 || rows[0].ID != rec.ID || rows[0].Type != domain.NotificationSessionStalled {
 		t.Fatalf("rows=%+v err=%v", rows, err)
 	}
@@ -139,7 +139,7 @@ func TestNotificationStore_ResolutionNotReadReopensDedupe(t *testing.T) {
 	if read.Status != domain.NotificationRead {
 		t.Fatalf("status = %q, want read", read.Status)
 	}
-	rows, err := s.ListNotifications(ctx, domain.NotificationListUnread, time.Time{}, "", 10)
+	rows, err := s.ListNotifications(ctx, domain.NotificationListUnread, time.Time{}, "", 10, "")
 	if err != nil {
 		t.Fatalf("ListNotifications: %v", err)
 	}
@@ -194,7 +194,7 @@ func TestNotificationStore_ListUnresolvedIgnoresSeenAndTerminalTypes(t *testing.
 		t.Fatalf("MarkAllNotificationsRead: %v", err)
 	}
 
-	rows, err := s.ListNotifications(ctx, domain.NotificationListUnresolved, time.Time{}, "", 10)
+	rows, err := s.ListNotifications(ctx, domain.NotificationListUnresolved, time.Time{}, "", 10, "")
 	if err != nil {
 		t.Fatalf("ListNotifications: %v", err)
 	}
@@ -205,7 +205,7 @@ func TestNotificationStore_ListUnresolvedIgnoresSeenAndTerminalTypes(t *testing.
 	if len(ids) != 2 || ids[0] == "ntf_merged" || ids[1] == "ntf_merged" {
 		t.Fatalf("unresolved ids = %v, want the two open issues", ids)
 	}
-	count, err := s.CountUnresolvedNotifications(ctx)
+	count, err := s.CountUnresolvedNotifications(ctx, "")
 	if err != nil || count != 2 {
 		t.Fatalf("CountUnresolvedNotifications = %d err=%v, want 2", count, err)
 	}
@@ -215,7 +215,7 @@ func TestNotificationStore_ListUnresolvedIgnoresSeenAndTerminalTypes(t *testing.
 	if err != nil || len(resolved) != 1 || resolved[0].ID != "ntf_ready" {
 		t.Fatalf("ResolvePRNotifications = %+v err=%v", resolved, err)
 	}
-	if count, err := s.CountUnresolvedNotifications(ctx); err != nil || count != 1 {
+	if count, err := s.CountUnresolvedNotifications(ctx, ""); err != nil || count != 1 {
 		t.Fatalf("CountUnresolvedNotifications = %d err=%v, want 1", count, err)
 	}
 }
@@ -256,7 +256,7 @@ func TestNotificationStore_MarkAllRead(t *testing.T) {
 	if err != nil || updated != 0 {
 		t.Fatalf("second mark-all updated=%d err=%v, want 0 nil", updated, err)
 	}
-	rows, err := s.ListNotifications(ctx, domain.NotificationListUnread, time.Time{}, "", 10)
+	rows, err := s.ListNotifications(ctx, domain.NotificationListUnread, time.Time{}, "", 10, "")
 	if err != nil {
 		t.Fatalf("ListNotifications: %v", err)
 	}
@@ -282,7 +282,7 @@ func TestNotificationStore_ClearAll(t *testing.T) {
 	if err != nil || count != 2 {
 		t.Fatalf("ClearAllNotifications count=%d err=%v", count, err)
 	}
-	rows, err := s.ListNotifications(ctx, domain.NotificationListAll, time.Time{}, "", 10)
+	rows, err := s.ListNotifications(ctx, domain.NotificationListAll, time.Time{}, "", 10, "")
 	if err != nil || len(rows) != 0 {
 		t.Fatalf("rows=%+v err=%v", rows, err)
 	}
@@ -326,15 +326,15 @@ func TestNotificationStore_ClearAllRetainsDedupeUntilResolution(t *testing.T) {
 		domain.NotificationListUnresolved,
 		domain.NotificationListAll,
 	} {
-		rows, err := s.ListNotifications(ctx, status, time.Time{}, "", 10)
+		rows, err := s.ListNotifications(ctx, status, time.Time{}, "", 10, "")
 		if err != nil || len(rows) != 0 {
 			t.Fatalf("ListNotifications(%s) rows=%+v err=%v, want none", status, rows, err)
 		}
 	}
-	if unread, err := s.CountUnreadNotifications(ctx); err != nil || unread != 0 {
+	if unread, err := s.CountUnreadNotifications(ctx, ""); err != nil || unread != 0 {
 		t.Fatalf("CountUnreadNotifications=%d err=%v, want 0 nil", unread, err)
 	}
-	if unresolved, err := s.CountUnresolvedNotifications(ctx); err != nil || unresolved != 0 {
+	if unresolved, err := s.CountUnresolvedNotifications(ctx, ""); err != nil || unresolved != 0 {
 		t.Fatalf("CountUnresolvedNotifications=%d err=%v, want 0 nil", unresolved, err)
 	}
 
@@ -349,7 +349,7 @@ func TestNotificationStore_ClearAllRetainsDedupeUntilResolution(t *testing.T) {
 	if _, inserted, err := s.CreateNotification(ctx, fresh); err != nil || !inserted {
 		t.Fatalf("ready observation after resolution inserted=%v err=%v, want true nil", inserted, err)
 	}
-	rows, err := s.ListNotifications(ctx, domain.NotificationListAll, time.Time{}, "", 10)
+	rows, err := s.ListNotifications(ctx, domain.NotificationListAll, time.Time{}, "", 10, "")
 	if err != nil || len(rows) != 1 || rows[0].ID != fresh.ID {
 		t.Fatalf("visible rows=%+v err=%v, want fresh notification", rows, err)
 	}
@@ -375,7 +375,7 @@ func TestNotificationStore_Delete(t *testing.T) {
 	if _, ok, err := s.DeleteNotification(ctx, rec.ID); err != nil || ok {
 		t.Fatalf("second DeleteNotification ok=%v err=%v, want false nil", ok, err)
 	}
-	rows, err := s.ListNotifications(ctx, domain.NotificationListAll, time.Time{}, "", 10)
+	rows, err := s.ListNotifications(ctx, domain.NotificationListAll, time.Time{}, "", 10, "")
 	if err != nil || len(rows) != 0 {
 		t.Fatalf("rows=%+v err=%v", rows, err)
 	}
@@ -412,14 +412,14 @@ func TestNotificationStore_DeleteRetainsDedupeUntilResolution(t *testing.T) {
 	if _, inserted, err := s.CreateNotification(ctx, repeated); err != nil || inserted {
 		t.Fatalf("repeated ready observation inserted=%v err=%v, want false nil", inserted, err)
 	}
-	rows, err := s.ListNotifications(ctx, domain.NotificationListAll, time.Time{}, "", 10)
+	rows, err := s.ListNotifications(ctx, domain.NotificationListAll, time.Time{}, "", 10, "")
 	if err != nil || len(rows) != 0 {
 		t.Fatalf("visible rows=%+v err=%v, want none", rows, err)
 	}
-	if unread, err := s.CountUnreadNotifications(ctx); err != nil || unread != 0 {
+	if unread, err := s.CountUnreadNotifications(ctx, ""); err != nil || unread != 0 {
 		t.Fatalf("CountUnreadNotifications=%d err=%v, want 0 nil", unread, err)
 	}
-	if unresolved, err := s.CountUnresolvedNotifications(ctx); err != nil || unresolved != 0 {
+	if unresolved, err := s.CountUnresolvedNotifications(ctx, ""); err != nil || unresolved != 0 {
 		t.Fatalf("CountUnresolvedNotifications=%d err=%v, want 0 nil", unresolved, err)
 	}
 
@@ -434,7 +434,7 @@ func TestNotificationStore_DeleteRetainsDedupeUntilResolution(t *testing.T) {
 	if _, inserted, err := s.CreateNotification(ctx, fresh); err != nil || !inserted {
 		t.Fatalf("ready observation after resolution inserted=%v err=%v, want true nil", inserted, err)
 	}
-	rows, err = s.ListNotifications(ctx, domain.NotificationListAll, time.Time{}, "", 10)
+	rows, err = s.ListNotifications(ctx, domain.NotificationListAll, time.Time{}, "", 10, "")
 	if err != nil || len(rows) != 1 || rows[0].ID != fresh.ID {
 		t.Fatalf("visible rows=%+v err=%v, want fresh notification", rows, err)
 	}
@@ -457,7 +457,7 @@ func TestNotificationStore_ListUnreadNewestFirstAcrossProjects(t *testing.T) {
 			t.Fatalf("insert %s inserted=%v err=%v", rec.ID, inserted, err)
 		}
 	}
-	rows, err := s.ListNotifications(ctx, domain.NotificationListUnread, time.Time{}, "", 2)
+	rows, err := s.ListNotifications(ctx, domain.NotificationListUnread, time.Time{}, "", 2, "")
 	if err != nil {
 		t.Fatalf("ListNotifications: %v", err)
 	}
@@ -482,21 +482,21 @@ func TestNotificationStore_ListAllUsesStableCursorWithoutAgeCutoff(t *testing.T)
 		}
 	}
 
-	rows, err := s.ListNotifications(ctx, domain.NotificationListAll, time.Time{}, "", 2)
+	rows, err := s.ListNotifications(ctx, domain.NotificationListAll, time.Time{}, "", 2, "")
 	if err != nil {
 		t.Fatalf("ListNotifications: %v", err)
 	}
 	if len(rows) != 2 || rows[0].ID != "same-z" || rows[1].ID != "same-a" {
 		t.Fatalf("rows = %+v", rows)
 	}
-	older, err := s.ListNotifications(ctx, domain.NotificationListAll, rows[1].CreatedAt, rows[1].ID, 2)
+	older, err := s.ListNotifications(ctx, domain.NotificationListAll, rows[1].CreatedAt, rows[1].ID, 2, "")
 	if err != nil {
 		t.Fatalf("ListNotifications older: %v", err)
 	}
 	if len(older) != 1 || older[0].ID != "old" {
 		t.Fatalf("older = %+v", older)
 	}
-	count, err := s.CountUnreadNotifications(ctx)
+	count, err := s.CountUnreadNotifications(ctx, "")
 	if err != nil || count != 2 {
 		t.Fatalf("unread count=%d err=%v", count, err)
 	}
@@ -596,7 +596,7 @@ func TestNotificationStore_ReconcileAppliesFullReadyToMergePredicate(t *testing.
 			if gotResolved != tt.wantResolved {
 				t.Fatalf("resolved = %v, want %v", gotResolved, tt.wantResolved)
 			}
-			count, err := s.CountUnresolvedNotifications(ctx)
+			count, err := s.CountUnresolvedNotifications(ctx, "")
 			if err != nil {
 				t.Fatalf("CountUnresolvedNotifications: %v", err)
 			}
@@ -701,7 +701,7 @@ func TestNotificationStore_MarkNotificationsReadOnlyTouchesGivenIDs(t *testing.T
 	if err != nil || updated != 2 {
 		t.Fatalf("MarkNotificationsRead updated=%d err=%v, want 2", updated, err)
 	}
-	count, err := s.CountUnreadNotifications(ctx)
+	count, err := s.CountUnreadNotifications(ctx, "")
 	if err != nil || count != 1 {
 		t.Fatalf("unread count = %d err=%v, want 1 (ntf_3 must stay reachable)", count, err)
 	}
@@ -735,11 +735,11 @@ func TestNotificationStore_DecisionNotificationIsSessionless(t *testing.T) {
 	}
 	// An empty session_id would violate the sessions foreign key, so a
 	// successful insert proves the row stored NULL.
-	unresolved, err := s.ListNotifications(ctx, domain.NotificationListUnresolved, time.Time{}, "", 10)
+	unresolved, err := s.ListNotifications(ctx, domain.NotificationListUnresolved, time.Time{}, "", 10, "")
 	if err != nil || len(unresolved) != 1 || unresolved[0].DecisionCallID != "dec_1" {
 		t.Fatalf("unresolved=%+v err=%v", unresolved, err)
 	}
-	count, err := s.CountUnresolvedNotifications(ctx)
+	count, err := s.CountUnresolvedNotifications(ctx, "")
 	if err != nil || count != 1 {
 		t.Fatalf("unresolved count=%d err=%v", count, err)
 	}
@@ -756,9 +756,96 @@ func TestNotificationStore_DecisionNotificationDedupesByCall(t *testing.T) {
 	if err != nil || inserted || existing.ID != "ntf_a" {
 		t.Fatalf("retry existing=%+v inserted=%v err=%v", existing, inserted, err)
 	}
-	rows, err := s.ListNotifications(ctx, domain.NotificationListAll, time.Time{}, "", 10)
+	rows, err := s.ListNotifications(ctx, domain.NotificationListAll, time.Time{}, "", 10, "")
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("rows=%+v err=%v", rows, err)
+	}
+}
+
+// A phone pairs with several machines and merges their feeds, and every linked
+// machine holds a synced copy of each call. The phone's scope therefore lists a
+// decision row only on the machine that raised the call, in the pages and in
+// both badge counts, while the desktop's scope keeps every row.
+func TestNotificationStore_OnlyDecisionsFromScopesListsAndCounts(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	seedProject(t, s, "mer")
+	sess, err := s.CreateSession(ctx, sampleRecord("mer"))
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	base := time.Now().UTC().Truncate(time.Second)
+	fromOrigin := func(id, callID, origin string, at time.Time) domain.NotificationRecord {
+		rec := decisionNotificationRecord(id, callID, at)
+		rec.DecisionOriginHostID = origin
+		return rec
+	}
+	for _, rec := range []domain.NotificationRecord{
+		{ID: "ntf_input", SessionID: sess.ID, ProjectID: sess.ProjectID, Type: domain.NotificationNeedsInput,
+			Title: "needs input", Status: domain.NotificationUnread, CreatedAt: base},
+		fromOrigin("ntf_synced_a", "dec_a", "h_other", base.Add(1*time.Second)),
+		fromOrigin("ntf_here", "dec_here", "h_here", base.Add(2*time.Second)),
+		fromOrigin("ntf_synced_b", "dec_b", "h_other", base.Add(3*time.Second)),
+	} {
+		if _, inserted, err := s.CreateNotification(ctx, rec); err != nil || !inserted {
+			t.Fatalf("create %s inserted=%v err=%v", rec.ID, inserted, err)
+		}
+	}
+	ids := func(rows []domain.NotificationRecord) []string {
+		out := make([]string, 0, len(rows))
+		for _, row := range rows {
+			out = append(out, row.ID)
+		}
+		return out
+	}
+	equal := func(got, want []string) bool {
+		if len(got) != len(want) {
+			return false
+		}
+		for i := range got {
+			if got[i] != want[i] {
+				return false
+			}
+		}
+		return true
+	}
+
+	everyRow := []string{"ntf_synced_b", "ntf_here", "ntf_synced_a", "ntf_input"}
+	phoneRows := []string{"ntf_here", "ntf_input"}
+	for _, status := range []domain.NotificationListStatus{domain.NotificationListAll, domain.NotificationListUnread, domain.NotificationListUnresolved} {
+		desktop, err := s.ListNotifications(ctx, status, time.Time{}, "", 10, "")
+		if err != nil || !equal(ids(desktop), everyRow) {
+			t.Fatalf("desktop %s = %v err=%v, want %v", status, ids(desktop), err, everyRow)
+		}
+		phone, err := s.ListNotifications(ctx, status, time.Time{}, "", 10, "h_here")
+		if err != nil || !equal(ids(phone), phoneRows) {
+			t.Fatalf("phone %s = %v err=%v, want %v", status, ids(phone), err, phoneRows)
+		}
+	}
+	for scope, want := range map[string]int64{"": 4, "h_here": 2} {
+		unread, err := s.CountUnreadNotifications(ctx, scope)
+		if err != nil || unread != want {
+			t.Fatalf("unread count for %q = %d err=%v, want %d", scope, unread, err, want)
+		}
+		unresolved, err := s.CountUnresolvedNotifications(ctx, scope)
+		if err != nil || unresolved != want {
+			t.Fatalf("unresolved count for %q = %d err=%v, want %d", scope, unresolved, err, want)
+		}
+	}
+
+	// The scope applies before LIMIT and across the cursor: the newest row is
+	// another machine's copy, and another one sits between the two pages.
+	first, err := s.ListNotifications(ctx, domain.NotificationListAll, time.Time{}, "", 1, "h_here")
+	if err != nil || !equal(ids(first), []string{"ntf_here"}) {
+		t.Fatalf("phone page 1 = %v err=%v", ids(first), err)
+	}
+	second, err := s.ListNotifications(ctx, domain.NotificationListAll, first[0].CreatedAt, first[0].ID, 1, "h_here")
+	if err != nil || !equal(ids(second), []string{"ntf_input"}) {
+		t.Fatalf("phone page 2 = %v err=%v", ids(second), err)
+	}
+	third, err := s.ListNotifications(ctx, domain.NotificationListAll, second[0].CreatedAt, second[0].ID, 1, "h_here")
+	if err != nil || len(third) != 0 {
+		t.Fatalf("phone page 3 = %v err=%v, want empty", ids(third), err)
 	}
 }
 
@@ -787,7 +874,7 @@ func TestNotificationStore_SessionDeleteKeepsDecisionNotifications(t *testing.T)
 	if deleted, err := s.DeleteSession(ctx, sess.ID); err != nil || !deleted {
 		t.Fatalf("DeleteSession deleted=%v err=%v", deleted, err)
 	}
-	rows, err := s.ListNotifications(ctx, domain.NotificationListAll, time.Time{}, "", 10)
+	rows, err := s.ListNotifications(ctx, domain.NotificationListAll, time.Time{}, "", 10, "")
 	if err != nil || len(rows) != 1 || rows[0].ID != "ntf_dec" {
 		t.Fatalf("after session delete rows=%+v err=%v", rows, err)
 	}
@@ -854,7 +941,7 @@ func TestNotificationStore_ReconcileResolvesStaleDecisionNotifications(t *testin
 	if len(got) != 5 {
 		t.Fatalf("reconcile resolved unexpected rows: %v", got)
 	}
-	unresolved, err := s.ListNotifications(ctx, domain.NotificationListUnresolved, time.Time{}, "", 20)
+	unresolved, err := s.ListNotifications(ctx, domain.NotificationListUnresolved, time.Time{}, "", 20, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -867,7 +954,7 @@ func TestNotificationStore_ReconcileResolvesStaleDecisionNotifications(t *testin
 	}
 	// The hidden tombstone for a call that left Needs you is deleted so it
 	// cannot block a later re-raise and never emits a resolved event.
-	all, err := s.ListNotifications(ctx, domain.NotificationListAll, time.Time{}, "", 20)
+	all, err := s.ListNotifications(ctx, domain.NotificationListAll, time.Time{}, "", 20, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -932,7 +1019,7 @@ func TestNotificationStore_DecisionNotificationNotCreatedAfterCallLeavesNeedsYou
 	if inserted || created.ID != "" {
 		t.Fatalf("alert created for a call that already left Needs you: inserted=%v created=%+v", inserted, created)
 	}
-	rows, err := s.ListNotifications(ctx, domain.NotificationListAll, time.Time{}, "", 10)
+	rows, err := s.ListNotifications(ctx, domain.NotificationListAll, time.Time{}, "", 10, "")
 	if err != nil || len(rows) != 0 {
 		t.Fatalf("rows=%+v err=%v", rows, err)
 	}
