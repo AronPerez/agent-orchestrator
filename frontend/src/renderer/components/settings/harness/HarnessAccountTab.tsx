@@ -8,6 +8,7 @@ import type { TerminalSessionState } from "../../../hooks/useTerminalSession";
 import { aoBridge } from "../../../lib/bridge";
 import { labelForHost } from "../../../lib/host-clients";
 import { MiddleTruncatedText } from "../../MiddleTruncatedText";
+import { ProviderLimitsMeters, providerLimitsHarness } from "../../ProviderLimitsSummary";
 import { Button } from "../../ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../../ui/tooltip";
 import { AgentAccountsPanel } from "../AgentAccountsSection";
@@ -70,6 +71,8 @@ export function HarnessAccountTab({ details, hostId, cloud, authWorkflowActive, 
 	const updateBlocked = Boolean(blockedBy);
 	// Subscription accounts are for local Claude Code and Codex.
 	const accountProvider = isInstalled ? agentAccountProviderFor(details.agentId) : null;
+	// A harness with one sign-in per computer shows its limits under that sign-in.
+	const signInHarness = isInstalled ? providerLimitsHarness(details.agentId) : null;
 	// The running job's steps stay in the Installation card until it finishes on
 	// Done. Done needs readiness to confirm the harness is installed, not just the job.
 	const justFinished = useInstallJustFinished(job) && isInstalled && !failed;
@@ -167,6 +170,10 @@ export function HarnessAccountTab({ details, hostId, cloud, authWorkflowActive, 
 				{accountAction}
 				{isInstalled && authPlan?.logoutCommand && authPlan.available && (details.authStatus === "authorized" || details.authStatus === "configured") ? <Button type="button" size="sm" variant="secondary" disabled={details.busy || authWorkflowActive} onClick={onLogout}><LogOut aria-hidden="true" />{t("settings.harness.logout")}</Button> : null}
 			</HarnessDetailRow>}
+			{/* Only a row that itself says signed out makes the quota check's answer a repeat:
+			    agy's reads unknown or connected when it cannot tell. */}
+			{signInHarness ? <ProviderLimitsMeters harness={signInHarness} hostId={hostId} hideSignedOut={details.authStatus === "unauthorized"} signedInNow={signedIn} signInRunning={Boolean(rowAuthWorkflow)}
+				authorized={details.authStatus ? details.authStatus === "authorized" : undefined} className="px-3 py-2.5 [&>div:first-child]:mt-0" /> : null}
 			{loginPanel}
 		</HarnessDetailGroup> : null}
 		{savedKeys}

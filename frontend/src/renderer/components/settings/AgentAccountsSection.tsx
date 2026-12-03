@@ -513,7 +513,7 @@ function AccountRow({ account, name, aoTokens, busy, cliLogin, onMakeDefault, on
 			</div>
 		</div>
 		<AccountProblemNote account={account} />
-		<AccountLimits account={account} />
+		<AccountLimits limits={account.limits} />
 	</div>;
 }
 
@@ -526,11 +526,17 @@ export function AccountProblemNote({ account }: { account: AgentAccount }) {
 	if (!problem) return null;
 	const fetchedAt = account.limits?.windows.length ? account.limits.fetchedAt : undefined;
 	const age = !problem.actionable && fetchedAt ? t("settings.agentAccounts.updatedAt", { value: formatRelativeTime(fetchedAt, new Date(), i18n.language) }) : null;
-	return <p className={cn("mt-2 flex items-start gap-1.5 text-xs", problem.actionable ? "text-warning" : "text-muted-foreground")} data-account-problem={account.problemKind ?? "unavailable"}>
-		{problem.actionable ? <TriangleAlert aria-hidden="true" className="mt-px size-icon-sm shrink-0" /> : null}
+	return <ProblemNote text={age ? `${age} · ${problem.text}` : problem.text} detail={problem.detail} actionable={problem.actionable} kind={account.problemKind ?? "unavailable"} />;
+}
+
+/** One line saying why limits are missing or old, with the CLI's own words under Details. */
+export function ProblemNote({ text, detail, actionable, kind, className }: { text: string; detail?: string | null; actionable: boolean; kind?: string; className?: string }) {
+	const { t } = useTranslation();
+	return <p className={cn("mt-2 flex items-start gap-1.5 text-xs", actionable ? "text-warning" : "text-muted-foreground", className)} data-account-problem={kind}>
+		{actionable ? <TriangleAlert aria-hidden="true" className="mt-px size-icon-sm shrink-0" /> : null}
 		<span className="min-w-0">
-			{age ? `${age} · ${problem.text}` : problem.text}
-			{problem.detail ? <> <Tooltip><TooltipTrigger asChild><button type="button" className="text-muted-foreground underline decoration-dotted underline-offset-2 hover:text-foreground focus-visible:text-foreground">{t("settings.agentAccounts.problemDetails")}</button></TooltipTrigger><TooltipContent className="max-w-sm break-words font-mono">{problem.detail}</TooltipContent></Tooltip></> : null}
+			{text}
+			{detail ? <> <Tooltip><TooltipTrigger asChild><button type="button" className="text-muted-foreground underline decoration-dotted underline-offset-2 hover:text-foreground focus-visible:text-foreground">{t("settings.agentAccounts.problemDetails")}</button></TooltipTrigger><TooltipContent className="max-w-sm break-words font-mono">{detail}</TooltipContent></Tooltip></> : null}
 		</span>
 	</p>;
 }
@@ -562,11 +568,11 @@ function AccountHandoffRow() {
 	</>;
 }
 
-/** The account's limit meters, shared by the Harness Account tab and the session summary. */
-export function AccountLimits({ account }: { account: AgentAccount }) {
+/** Limit meters, shared by the Harness Account tab and the session summary. */
+export function AccountLimits({ limits }: { limits?: { windows: AgentAccountLimitWindow[]; extraUsage?: NonNullable<AgentAccount["limits"]>["extraUsage"] } }) {
 	const { t, i18n } = useTranslation();
-	const windows = account.limits?.windows ?? [];
-	const extra = account.limits?.extraUsage;
+	const windows = limits?.windows ?? [];
+	const extra = limits?.extraUsage;
 	if (windows.length === 0 && !extra?.enabled) return null;
 	// One grid for every row, so bars and figures line up. The label keeps its
 	// width; the reset time gives way first, and the bar stays short.

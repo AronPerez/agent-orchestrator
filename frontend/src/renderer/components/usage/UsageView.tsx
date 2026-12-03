@@ -4,8 +4,10 @@ import { ScrollArea } from "radix-ui";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAgentAccountActions, useAgentAccounts } from "../../hooks/useAgentAccounts";
+import { useProviderLimits, useRefreshProviderLimits } from "../../hooks/useProviderLimits";
 import { useUsageLimitWindows, useUsageReport } from "../../hooks/useUsageReport";
 import { useWorkspaceQuery } from "../../hooks/useWorkspaceQuery";
+import { providerLimitsShown } from "../../lib/provider-limits";
 import { formatRange } from "../../lib/usage-format";
 import type { UsageUnit } from "../../lib/usage-report";
 import { cn } from "../../lib/utils";
@@ -75,6 +77,8 @@ export function UsageView() {
 	const accounts = useAgentAccounts(tab === "limits");
 	const limitWindows = useUsageLimitWindows(7, tab === "windows");
 	const accountActions = useAgentAccountActions();
+	const signInLimits = useProviderLimits(tab === "limits");
+	const refreshSignInLimits = useRefreshProviderLimits();
 	const isLimits = tab === "limits";
 	const isWindows = tab === "windows";
 
@@ -89,14 +93,14 @@ export function UsageView() {
 		}
 		setRefreshingLimits(true);
 		try {
-			await accountActions.refresh();
+			await Promise.all([accountActions.refresh(), refreshSignInLimits()]);
 		} catch (error) {
 			showGlobalToast(t("usage.limits.refreshFailed"), error instanceof Error ? error.message : undefined, "error");
 		} finally {
 			setRefreshingLimits(false);
 		}
 	};
-	const refreshing = isWindows ? limitWindows.isFetching : isLimits ? refreshingLimits || accounts.isFetching : report.isFetching;
+	const refreshing = isWindows ? limitWindows.isFetching : isLimits ? refreshingLimits || accounts.isFetching || signInLimits.isFetching : report.isFetching;
 	const loading = <UsageSkeleton view={tab} />;
 	const failed = (error: Error) => <p role="alert" className="py-16 text-center text-sm text-destructive">{error.message}</p>;
 	const staleError = (error: Error | null) => (error ? <p role="alert" className="mb-4 text-xs text-destructive">{error.message}</p> : null);
@@ -205,17 +209,24 @@ export function UsageView() {
 									failed(limitWindows.error)
 								) : null
 							) : isLimits ? (
-								accounts.data ? (
+								// With no account to show, wait for the other sign-ins rather
+								// than flash the empty state.
+								accounts.data && (accounts.data.length > 0 || !signInLimits.isLoading) ? (
 									<>
-										{staleError(accounts.error)}
-										<UsageLimits accounts={accounts.data} now={now} />
+										{staleError(accounts.error ?? signInLimits.error)}
+										<UsageLimits accounts={accounts.data} providers={signInLimits.data} now={now} />
 									</>
-								) : accounts.isLoading ? (
+								) : accounts.isLoading || signInLimits.isLoading ? (
 									loading
-								) : accounts.error ? (
+								) : accounts.error && !signInLimits.data?.some(providerLimitsShown) ? (
 									failed(accounts.error)
 								) : (
-									<UsageLimits accounts={[]} now={now} />
+									// The two reads are independent: a failed account read
+									// keeps its error above whatever the sign-ins reported.
+									<>
+										{staleError(accounts.error)}
+										<UsageLimits accounts={[]} providers={signInLimits.data} now={now} />
+									</>
 								)
 							) : report.data && report.data.rows.length > 0 ? (
 								<>

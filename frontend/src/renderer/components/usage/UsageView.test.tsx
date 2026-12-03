@@ -12,6 +12,14 @@ const mocks = vi.hoisted(() => ({
 	report: vi.fn(),
 	reportRefetch: vi.fn(),
 	workspaces: [] as Array<{ id: string; name: string; kind?: string }>,
+	accountRefresh: vi.fn(),
+	signInRefresh: vi.fn(),
+	signIns: [] as Array<{ harness: string }>,
+	accountsError: null as Error | null,
+}));
+vi.mock("../../hooks/useProviderLimits", () => ({
+	useProviderLimits: () => ({ data: mocks.signIns, isLoading: false, isFetching: false, error: null }),
+	useRefreshProviderLimits: () => mocks.signInRefresh,
 }));
 
 vi.mock("../../hooks/useWorkspaceQuery", () => ({ useWorkspaceQuery: () => ({ data: mocks.workspaces }) }));
@@ -23,10 +31,12 @@ vi.mock("../../hooks/useUsageReport", () => ({
 	useUsageLimitWindows: () => ({ data: undefined, isLoading: false, isFetching: false, error: null, refetch: vi.fn() }),
 }));
 vi.mock("../../hooks/useAgentAccounts", () => ({
-	useAgentAccounts: () => ({ data: [], isLoading: false, isFetching: false, error: null }),
-	useAgentAccountActions: () => ({ refresh: vi.fn() }),
+	useAgentAccounts: () => ({ data: mocks.accountsError ? undefined : [], isLoading: false, isFetching: false, error: mocks.accountsError }),
+	useAgentAccountActions: () => ({ refresh: mocks.accountRefresh }),
 }));
-vi.mock("./UsageLimits", () => ({ UsageLimits: () => <p>Limits content</p> }));
+vi.mock("./UsageLimits", () => ({
+	UsageLimits: ({ providers }: { providers?: Array<{ harness: string }> }) => <><p>Limits content</p><p>sign-ins: {providers?.map((entry) => entry.harness).join(",")}</p></>,
+}));
 vi.mock("./UsageWindows", () => ({ UsageWindows: () => <p>Windows content</p> }));
 
 function renderView() {
@@ -39,6 +49,8 @@ describe("UsageView", () => {
 		mocks.report.mockReset();
 		mocks.reportRefetch.mockReset();
 		mocks.workspaces = [{ id: "demo", name: "Demo" }, { id: "web", name: "Web app" }];
+		mocks.signIns = [];
+		mocks.accountsError = null;
 		useUiStore.setState({ developerMode: false });
 	});
 
@@ -58,6 +70,36 @@ describe("UsageView", () => {
 		expect(screen.queryByRole("button", { name: "Filter" })).not.toBeInTheDocument();
 		expect(screen.queryByRole("button", { name: "Previous period" })).not.toBeInTheDocument();
 		expect(screen.getByRole("button", { name: "Refresh" })).toBeInTheDocument();
+	});
+
+	it("shows harness sign-in limits beside the accounts and refreshes both", async () => {
+		const user = userEvent.setup();
+		mocks.signIns = [{ harness: "agy" }];
+		renderView();
+		await user.click(screen.getByRole("button", { name: "Limits" }));
+		expect(screen.getByText("sign-ins: agy")).toBeInTheDocument();
+		await user.click(screen.getByRole("button", { name: "Refresh" }));
+		expect(mocks.accountRefresh).toHaveBeenCalledTimes(1);
+		expect(mocks.signInRefresh).toHaveBeenCalledTimes(1);
+	});
+
+	it("keeps sign-in limits on screen, under the error, when the accounts cannot be read", async () => {
+		const user = userEvent.setup();
+		mocks.accountsError = new Error("account store unreadable");
+		mocks.signIns = [{ harness: "agy" }];
+		renderView();
+		await user.click(screen.getByRole("button", { name: "Limits" }));
+		expect(screen.getByRole("alert")).toHaveTextContent("account store unreadable");
+		expect(screen.getByText("sign-ins: agy")).toBeInTheDocument();
+	});
+
+	it("shows only the error when there is nothing else to draw", async () => {
+		const user = userEvent.setup();
+		mocks.accountsError = new Error("account store unreadable");
+		renderView();
+		await user.click(screen.getByRole("button", { name: "Limits" }));
+		expect(screen.getByRole("alert")).toHaveTextContent("account store unreadable");
+		expect(screen.queryByText("Limits content")).not.toBeInTheDocument();
 	});
 
 	it("offers the experimental windows view only in developer mode", () => {
