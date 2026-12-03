@@ -739,12 +739,53 @@ func TestDecisionMessageIsHostStableWithCollapseKeys(t *testing.T) {
 			t.Fatalf("channel/priority/sound = %+v", m)
 		}
 	}
+	// No asking session is known here, so no machine is named either: the
+	// shipped app then opens its home screen, not Pull Requests.
 	want := map[string]any{
-		"type": "decision_needed", "hostId": "h_other", "notificationId": "ntf_dec",
+		"type": "needs_input", "notificationId": "ntf_dec",
 		"decisionCallId": "dec_1", "decisionOriginHostId": "h_origin",
 	}
 	if !reflect.DeepEqual(b.Data, want) {
 		t.Fatalf("decision data = %#v, want %#v", b.Data, want)
+	}
+}
+
+// The App Store phone app has no decision_needed case: a tap on one opens its
+// Pull Requests list. A decision push therefore carries the needs_input shape
+// the app routes to a session, naming the session that asked. The banner copy
+// and collapse key are unchanged.
+func TestDecisionPushOpensTheAskingSessionInTheShippedApp(t *testing.T) {
+	m := decisionMessageFor(decisionRecord("h_origin"), "ExponentPushToken[a]", "h_origin", "ao-5")
+	want := map[string]any{
+		"type": "needs_input", "hostId": "h_origin", "sessionId": "ao-5", "notificationId": "ntf_dec",
+		"decisionCallId": "dec_1", "decisionOriginHostId": "h_origin",
+	}
+	if !reflect.DeepEqual(m.Data, want) {
+		t.Fatalf("decision data = %#v, want %#v", m.Data, want)
+	}
+	if m.Title != "Decision needed · Shop · Checkout" || m.Body != "Ship the bell badge now?" ||
+		m.CollapseID != "decision:dec_1" || m.Tag != "decision:dec_1" {
+		t.Fatalf("decision banner changed: %+v", m)
+	}
+}
+
+// Session, PR and review pushes keep exactly the payload the app routes today.
+func TestNonDecisionPushesKeepTheirShape(t *testing.T) {
+	for _, rec := range []domain.NotificationRecord{
+		{ID: "n1", SessionID: "ao-1", ProjectID: "ao", Type: domain.NotificationNeedsInput, Title: "t"},
+		{ID: "n2", SessionID: "ao-2", ProjectID: "ao", PRURL: "https://github.com/o/r/pull/2", Type: domain.NotificationReadyToMerge, Title: "t"},
+		{ID: "n3", SessionID: "ao-3", ProjectID: "ao", PRURL: "https://github.com/o/r/pull/3", Type: domain.NotificationReviewCompleted, Title: "t"},
+		{ID: "n4", SessionID: "ao-4", ProjectID: "ao", PRURL: "https://github.com/o/r/pull/4", Type: domain.NotificationReviewChangesRequested, Title: "t"},
+		{ID: "n5", SessionID: "ao-5", ProjectID: "ao", PRURL: "https://github.com/o/r/pull/5", Type: domain.NotificationPRMerged, Title: "t"},
+	} {
+		m := messageFor(rec, "ExponentPushToken[a]", "h_a", "Host A")
+		want := map[string]any{
+			"type": string(rec.Type), "hostId": "h_a", "sessionId": string(rec.SessionID),
+			"projectId": string(rec.ProjectID), "prUrl": rec.PRURL, "notificationId": rec.ID,
+		}
+		if !reflect.DeepEqual(m.Data, want) || m.Title != "Host A · t" || m.CollapseID != "" || m.Tag != "" {
+			t.Fatalf("%s push changed: %+v", rec.Type, m)
+		}
 	}
 }
 
@@ -805,10 +846,18 @@ func TestShouldPushDecisionPolicy(t *testing.T) {
 
 func runDispatcherOnce(t *testing.T, hostID string, rec domain.NotificationRecord) *fakeSender {
 	t.Helper()
+	return runDispatcherOnceWith(t, hostID, rec, nil)
+}
+
+func runDispatcherOnceWith(t *testing.T, hostID string, rec domain.NotificationRecord, owners DecisionOwners) *fakeSender {
+	t.Helper()
 	sub := &fakeSubscriber{ch: make(chan domain.NotificationEvent, 1)}
 	store := &fakeDeviceStore{devices: []mobilebridge.PushDevice{{Token: "ExponentPushToken[a]"}}}
 	sender := newFakeSender([]Ticket{{Status: "ok"}})
 	d := NewDispatcher(sub, store, sender, hostID, nil)
+	if owners != nil {
+		d = d.WithDecisionOwners(owners)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan struct{})
@@ -860,5 +909,67 @@ func TestOriginStillPushesAfterSync(t *testing.T) {
 	defer got.mu.Unlock()
 	if len(got.gotMsgs) != 1 {
 		t.Fatalf("origin sent %d pushes, want 1", len(got.gotMsgs))
+	}
+}
+
+type fakeDecisionOwners struct {
+	owner domain.SessionID
+	err   error
+	asked []string
+}
+
+func (f *fakeDecisionOwners) DecisionOwnerSession(_ context.Context, callID string) (domain.SessionID, error) {
+	f.asked = append(f.asked, callID)
+	return f.owner, f.err
+}
+
+func TestDispatcherNamesTheAskingSessionInADecisionPush(t *testing.T) {
+	owners := &fakeDecisionOwners{owner: "ao-5"}
+	got := runDispatcherOnceWith(t, "h_origin", decisionRecord("h_origin"), owners)
+	got.mu.Lock()
+	defer got.mu.Unlock()
+	if len(got.gotMsgs) != 1 {
+		t.Fatalf("sent %d messages, want 1", len(got.gotMsgs))
+	}
+	data := got.gotMsgs[0].Data
+	if data["type"] != "needs_input" || data["sessionId"] != "ao-5" || data["hostId"] != "h_origin" {
+		t.Fatalf("decision data = %#v", data)
+	}
+	if !reflect.DeepEqual(owners.asked, []string{"dec_1"}) {
+		t.Fatalf("owner lookups = %v, want one per notification", owners.asked)
+	}
+}
+
+func TestDispatcherDecisionPushWithoutAnOwnerNamesNoMachine(t *testing.T) {
+	for name, owners := range map[string]*fakeDecisionOwners{
+		"no session":    {},
+		"lookup failed": {err: errors.New("ledger unavailable")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := runDispatcherOnceWith(t, "h_origin", decisionRecord("h_origin"), owners)
+			got.mu.Lock()
+			defer got.mu.Unlock()
+			if len(got.gotMsgs) != 1 {
+				t.Fatalf("sent %d messages, want 1 (the push still announces the call)", len(got.gotMsgs))
+			}
+			data := got.gotMsgs[0].Data
+			if _, named := data["hostId"]; named || data["type"] != "needs_input" {
+				t.Fatalf("decision data = %#v", data)
+			}
+			if _, named := data["sessionId"]; named {
+				t.Fatalf("decision data names a session: %#v", data)
+			}
+		})
+	}
+}
+
+// Non-decision pushes never look up a decision owner.
+func TestDispatcherDoesNotLookUpOwnersForOtherKinds(t *testing.T) {
+	owners := &fakeDecisionOwners{owner: "ao-5"}
+	got := runDispatcherOnceWith(t, "h_a", domain.NotificationRecord{ID: "n1", SessionID: "ao-1", Type: domain.NotificationNeedsInput, Title: "t"}, owners)
+	got.mu.Lock()
+	defer got.mu.Unlock()
+	if len(owners.asked) != 0 || len(got.gotMsgs) != 1 || got.gotMsgs[0].Data["sessionId"] != "ao-1" {
+		t.Fatalf("asked=%v msgs=%+v", owners.asked, got.gotMsgs)
 	}
 }

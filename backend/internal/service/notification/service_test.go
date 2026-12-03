@@ -20,6 +20,8 @@ type fakeStore struct {
 	listBeforeAt    time.Time
 	listBeforeID    string
 	listLimit       int
+	listOnlyFrom    string
+	countOnlyFrom   []string
 	unreadCount     int64
 	unresolvedCount int64
 
@@ -70,19 +72,23 @@ func (f *fakeStore) ListNotifications(
 	beforeCreatedAt time.Time,
 	beforeID string,
 	limit int,
+	onlyDecisionsFrom string,
 ) ([]domain.NotificationRecord, error) {
 	f.listStatus = status
 	f.listBeforeAt = beforeCreatedAt
 	f.listBeforeID = beforeID
 	f.listLimit = limit
+	f.listOnlyFrom = onlyDecisionsFrom
 	return f.rows, f.err
 }
 
-func (f *fakeStore) CountUnreadNotifications(context.Context) (int64, error) {
+func (f *fakeStore) CountUnreadNotifications(_ context.Context, onlyDecisionsFrom string) (int64, error) {
+	f.countOnlyFrom = append(f.countOnlyFrom, onlyDecisionsFrom)
 	return f.unreadCount, f.err
 }
 
-func (f *fakeStore) CountUnresolvedNotifications(context.Context) (int64, error) {
+func (f *fakeStore) CountUnresolvedNotifications(_ context.Context, onlyDecisionsFrom string) (int64, error) {
+	f.countOnlyFrom = append(f.countOnlyFrom, onlyDecisionsFrom)
 	return f.unresolvedCount, f.err
 }
 

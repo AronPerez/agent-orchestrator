@@ -27,6 +27,11 @@ RETURNING *;
 -- name: GetNotificationBySourceKey :one
 SELECT * FROM notifications WHERE source_key = ? LIMIT 1;
 
+-- only_decisions_from scopes the history pages and badge counts below. Empty
+-- (the desktop and CLI) lists every row. A host id (the phone) keeps a
+-- decision_needed row only when that host raised the call: every linked
+-- machine holds a synced copy of each call, and a phone paired with several
+-- machines merges their feeds, so only the raising machine lists it there.
 -- name: ListUnreadNotificationsPage :many
 SELECT *
 FROM notifications
@@ -36,6 +41,11 @@ WHERE status = 'unread'
     CAST(sqlc.arg(before_id) AS TEXT) = ''
     OR created_at < sqlc.arg(before_created_at)
     OR (created_at = sqlc.arg(before_created_at) AND id < CAST(sqlc.arg(before_id) AS TEXT))
+  )
+  AND (
+    CAST(sqlc.arg(only_decisions_from) AS TEXT) = ''
+    OR type <> 'decision_needed'
+    OR decision_origin_host_id = CAST(sqlc.arg(only_decisions_from) AS TEXT)
   )
 ORDER BY created_at DESC, id DESC
 LIMIT sqlc.arg(page_limit);
@@ -55,6 +65,11 @@ WHERE resolved_at IS NULL
     OR created_at < sqlc.arg(before_created_at)
     OR (created_at = sqlc.arg(before_created_at) AND id < CAST(sqlc.arg(before_id) AS TEXT))
   )
+  AND (
+    CAST(sqlc.arg(only_decisions_from) AS TEXT) = ''
+    OR type <> 'decision_needed'
+    OR decision_origin_host_id = CAST(sqlc.arg(only_decisions_from) AS TEXT)
+  )
 ORDER BY created_at DESC, id DESC
 LIMIT sqlc.arg(page_limit);
 
@@ -67,6 +82,11 @@ WHERE dismissed_at IS NULL
     OR created_at < sqlc.arg(before_created_at)
     OR (created_at = sqlc.arg(before_created_at) AND id < CAST(sqlc.arg(before_id) AS TEXT))
   )
+  AND (
+    CAST(sqlc.arg(only_decisions_from) AS TEXT) = ''
+    OR type <> 'decision_needed'
+    OR decision_origin_host_id = CAST(sqlc.arg(only_decisions_from) AS TEXT)
+  )
 ORDER BY created_at DESC, id DESC
 LIMIT sqlc.arg(page_limit);
 
@@ -74,14 +94,24 @@ LIMIT sqlc.arg(page_limit);
 SELECT COUNT(*)
 FROM notifications
 WHERE status = 'unread'
-  AND dismissed_at IS NULL;
+  AND dismissed_at IS NULL
+  AND (
+    CAST(sqlc.arg(only_decisions_from) AS TEXT) = ''
+    OR type <> 'decision_needed'
+    OR decision_origin_host_id = CAST(sqlc.arg(only_decisions_from) AS TEXT)
+  );
 
 -- name: CountUnresolvedNotifications :one
 SELECT COUNT(*)
 FROM notifications
 WHERE resolved_at IS NULL
   AND dismissed_at IS NULL
-  AND type IN ('needs_input', 'ready_to_merge', 'decision_needed');
+  AND type IN ('needs_input', 'ready_to_merge', 'decision_needed')
+  AND (
+    CAST(sqlc.arg(only_decisions_from) AS TEXT) = ''
+    OR type <> 'decision_needed'
+    OR decision_origin_host_id = CAST(sqlc.arg(only_decisions_from) AS TEXT)
+  );
 
 -- name: MarkNotificationRead :one
 UPDATE notifications

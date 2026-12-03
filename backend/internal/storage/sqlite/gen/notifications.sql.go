@@ -33,10 +33,15 @@ SELECT COUNT(*)
 FROM notifications
 WHERE status = 'unread'
   AND dismissed_at IS NULL
+  AND (
+    CAST(?1 AS TEXT) = ''
+    OR type <> 'decision_needed'
+    OR decision_origin_host_id = CAST(?1 AS TEXT)
+  )
 `
 
-func (q *Queries) CountUnreadNotifications(ctx context.Context) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countUnreadNotifications)
+func (q *Queries) CountUnreadNotifications(ctx context.Context, onlyDecisionsFrom string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countUnreadNotifications, onlyDecisionsFrom)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -48,10 +53,15 @@ FROM notifications
 WHERE resolved_at IS NULL
   AND dismissed_at IS NULL
   AND type IN ('needs_input', 'ready_to_merge', 'decision_needed')
+  AND (
+    CAST(?1 AS TEXT) = ''
+    OR type <> 'decision_needed'
+    OR decision_origin_host_id = CAST(?1 AS TEXT)
+  )
 `
 
-func (q *Queries) CountUnresolvedNotifications(ctx context.Context) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countUnresolvedNotifications)
+func (q *Queries) CountUnresolvedNotifications(ctx context.Context, onlyDecisionsFrom string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countUnresolvedNotifications, onlyDecisionsFrom)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -421,18 +431,29 @@ WHERE dismissed_at IS NULL
     OR created_at < ?2
     OR (created_at = ?2 AND id < CAST(?1 AS TEXT))
   )
+  AND (
+    CAST(?3 AS TEXT) = ''
+    OR type <> 'decision_needed'
+    OR decision_origin_host_id = CAST(?3 AS TEXT)
+  )
 ORDER BY created_at DESC, id DESC
-LIMIT ?3
+LIMIT ?4
 `
 
 type ListNotificationsPageParams struct {
-	BeforeID        string
-	BeforeCreatedAt time.Time
-	PageLimit       int64
+	BeforeID          string
+	BeforeCreatedAt   time.Time
+	OnlyDecisionsFrom string
+	PageLimit         int64
 }
 
 func (q *Queries) ListNotificationsPage(ctx context.Context, arg ListNotificationsPageParams) ([]Notification, error) {
-	rows, err := q.db.QueryContext(ctx, listNotificationsPage, arg.BeforeID, arg.BeforeCreatedAt, arg.PageLimit)
+	rows, err := q.db.QueryContext(ctx, listNotificationsPage,
+		arg.BeforeID,
+		arg.BeforeCreatedAt,
+		arg.OnlyDecisionsFrom,
+		arg.PageLimit,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -528,18 +549,34 @@ WHERE status = 'unread'
     OR created_at < ?2
     OR (created_at = ?2 AND id < CAST(?1 AS TEXT))
   )
+  AND (
+    CAST(?3 AS TEXT) = ''
+    OR type <> 'decision_needed'
+    OR decision_origin_host_id = CAST(?3 AS TEXT)
+  )
 ORDER BY created_at DESC, id DESC
-LIMIT ?3
+LIMIT ?4
 `
 
 type ListUnreadNotificationsPageParams struct {
-	BeforeID        string
-	BeforeCreatedAt time.Time
-	PageLimit       int64
+	BeforeID          string
+	BeforeCreatedAt   time.Time
+	OnlyDecisionsFrom string
+	PageLimit         int64
 }
 
+// only_decisions_from scopes the history pages and badge counts below. Empty
+// (the desktop and CLI) lists every row. A host id (the phone) keeps a
+// decision_needed row only when that host raised the call: every linked
+// machine holds a synced copy of each call, and a phone paired with several
+// machines merges their feeds, so only the raising machine lists it there.
 func (q *Queries) ListUnreadNotificationsPage(ctx context.Context, arg ListUnreadNotificationsPageParams) ([]Notification, error) {
-	rows, err := q.db.QueryContext(ctx, listUnreadNotificationsPage, arg.BeforeID, arg.BeforeCreatedAt, arg.PageLimit)
+	rows, err := q.db.QueryContext(ctx, listUnreadNotificationsPage,
+		arg.BeforeID,
+		arg.BeforeCreatedAt,
+		arg.OnlyDecisionsFrom,
+		arg.PageLimit,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -587,14 +624,20 @@ WHERE resolved_at IS NULL
     OR created_at < ?2
     OR (created_at = ?2 AND id < CAST(?1 AS TEXT))
   )
+  AND (
+    CAST(?3 AS TEXT) = ''
+    OR type <> 'decision_needed'
+    OR decision_origin_host_id = CAST(?3 AS TEXT)
+  )
 ORDER BY created_at DESC, id DESC
-LIMIT ?3
+LIMIT ?4
 `
 
 type ListUnresolvedNotificationsPageParams struct {
-	BeforeID        string
-	BeforeCreatedAt time.Time
-	PageLimit       int64
+	BeforeID          string
+	BeforeCreatedAt   time.Time
+	OnlyDecisionsFrom string
+	PageLimit         int64
 }
 
 // Unresolved is the still-actionable set: the underlying issue has not gone
@@ -602,7 +645,12 @@ type ListUnresolvedNotificationsPageParams struct {
 // waiting in Needs you). Terminal facts (pr_merged, pr_closed_unmerged) describe something
 // that already happened, so they are unseen-only and never listed here.
 func (q *Queries) ListUnresolvedNotificationsPage(ctx context.Context, arg ListUnresolvedNotificationsPageParams) ([]Notification, error) {
-	rows, err := q.db.QueryContext(ctx, listUnresolvedNotificationsPage, arg.BeforeID, arg.BeforeCreatedAt, arg.PageLimit)
+	rows, err := q.db.QueryContext(ctx, listUnresolvedNotificationsPage,
+		arg.BeforeID,
+		arg.BeforeCreatedAt,
+		arg.OnlyDecisionsFrom,
+		arg.PageLimit,
+	)
 	if err != nil {
 		return nil, err
 	}

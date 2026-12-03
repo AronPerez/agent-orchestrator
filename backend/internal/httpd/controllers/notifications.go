@@ -32,6 +32,13 @@ type NotificationStream interface {
 	Subscribe(projectID domain.ProjectID) (<-chan domain.NotificationEvent, func())
 }
 
+// InstallIDHeader carries the mobile app's stable per-install identifier. The
+// phone sets it on every request once the id is loaded at app start; the
+// desktop renderer, the desktop's remote-machine proxy and the CLI never do.
+// (Authentication alone cannot tell them apart: the desktop's proxy to another
+// machine uses the same LAN bearer as the phone.)
+const InstallIDHeader = "X-AO-Install-Id"
+
 // NotificationsController owns the /notifications routes.
 type NotificationsController struct {
 	Svc    NotificationService
@@ -62,6 +69,9 @@ func (c *NotificationsController) list(w http.ResponseWriter, r *http.Request) {
 		envelope.WriteAPIError(w, r, http.StatusBadRequest, "bad_request", "INVALID_QUERY", err.Error(), nil)
 		return
 	}
+	// The phone app gets its own view of decision calls; see
+	// notificationsvc.SetPhoneScope.
+	filter.Phone = r.Header.Get(InstallIDHeader) != ""
 	page, err := c.Svc.List(r.Context(), filter)
 	if err != nil {
 		envelope.WriteError(w, r, err)

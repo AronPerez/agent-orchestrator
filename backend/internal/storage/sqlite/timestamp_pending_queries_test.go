@@ -48,14 +48,14 @@ VALUES('pending','pending',1,'aider','idle',?,0,?,?);`, utc, utc, utc)
 		}
 	})
 	t.Run("notification order and cursor", func(t *testing.T) {
-		page, err := s.ListNotifications(ctx, domain.NotificationListStatus("all"), time.Time{}, "", 1)
+		page, err := s.ListNotifications(ctx, domain.NotificationListStatus("all"), time.Time{}, "", 1, "")
 		if err != nil {
 			t.Fatal(err)
 		}
 		if len(page) != 1 || page[0].ID != "later-utc" {
 			t.Fatalf("latest notification = %+v; want later-utc", page)
 		}
-		page, err = s.ListNotifications(ctx, domain.NotificationListStatus("all"), page[0].CreatedAt, page[0].ID, 1)
+		page, err = s.ListNotifications(ctx, domain.NotificationListStatus("all"), page[0].CreatedAt, page[0].ID, 1, "")
 		if err != nil {
 			t.Fatal(err)
 		}

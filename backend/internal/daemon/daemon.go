@@ -1368,6 +1368,11 @@ func Run(buildVersion string) (retErr error) {
 	if identityErr != nil {
 		log.Warn("could not establish host identity; /api/v1/identity will report unimplemented", "error", identityErr)
 	}
+	// The phone app lists a decision call only from the machine that raised
+	// it, as a needs-input row for the session that asked. Set before the API
+	// serves; the push dispatcher below uses the same owner lookup.
+	decisionOwners := notificationsvc.StoreDecisionOwners{HostID: hostIdentity.HostID, Calls: store, Sessions: store}
+	notifier.SetPhoneScope(hostIdentity.HostID, decisionOwners)
 	var decisionDeliverer *decisionsvc.Deliverer
 	// Stale decision notifications were already resolved by the startup
 	// Reconcile above; the projector's first pass creates any that a crash
@@ -1465,7 +1470,8 @@ func Run(buildVersion string) (retErr error) {
 	// Pushes include the authoritative host identity so a phone can reject
 	// same-numbered sessions on another machine. No identity means no push.
 	if pushDevices != nil && hostIdentity.HostID != "" {
-		dispatcher := push.NewDispatcher(notificationHub, pushDevices, push.NewExpoClient(os.Getenv("EXPO_ACCESS_TOKEN")), hostIdentity.HostID, log)
+		dispatcher := push.NewDispatcher(notificationHub, pushDevices, push.NewExpoClient(os.Getenv("EXPO_ACCESS_TOKEN")), hostIdentity.HostID, log).
+			WithDecisionOwners(decisionOwners)
 		go func() {
 			defer sentryobs.RecoverBackground()
 			dispatcher.Run(ctx)

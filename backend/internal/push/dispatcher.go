@@ -34,6 +34,12 @@ type Sender interface {
 	GetReceipts(ctx context.Context, ids []string) (map[string]Receipt, error)
 }
 
+// DecisionOwners names the local session a phone opens for a decision call,
+// or "" when there is none. Satisfied by notification.StoreDecisionOwners.
+type DecisionOwners interface {
+	DecisionOwnerSession(ctx context.Context, callID string) (domain.SessionID, error)
+}
+
 // androidChannelID is the single high-importance channel the client registers so
 // needs-input notifications actually buzz.
 const androidChannelID = "default"
@@ -72,6 +78,7 @@ type Dispatcher struct {
 	devices DeviceStore
 	sender  Sender
 	hostID  string
+	owners  DecisionOwners
 	log     *slog.Logger
 	clock   func() time.Time
 
@@ -85,6 +92,29 @@ func NewDispatcher(sub Subscriber, devices DeviceStore, sender Sender, hostID st
 		log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
 	return &Dispatcher{sub: sub, devices: devices, sender: sender, hostID: hostID, log: log, clock: time.Now}
+}
+
+// WithDecisionOwners sets how a decision push finds the session that asked, so
+// a tap opens it. Call it before Run. Without it a decision push names no
+// session.
+func (d *Dispatcher) WithDecisionOwners(owners DecisionOwners) *Dispatcher {
+	d.owners = owners
+	return d
+}
+
+// decisionOwner resolves the asking session once per notification. A failed
+// lookup still pushes: the announcement matters more than the tap target.
+func (d *Dispatcher) decisionOwner(ctx context.Context, rec domain.NotificationRecord) domain.SessionID {
+	if d.owners == nil {
+		return ""
+	}
+	owner, err := d.owners.DecisionOwnerSession(ctx, rec.DecisionCallID)
+	if err != nil {
+		// Ids only: call text never reaches logs.
+		d.log.Warn("decision owner lookup failed", "notification", rec.ID, "call", rec.DecisionCallID, "err", err)
+		return ""
+	}
+	return owner
 }
 
 // Run subscribes and dispatches until ctx is cancelled. It blocks, so callers run
@@ -129,6 +159,11 @@ func (d *Dispatcher) dispatch(ctx context.Context, rec domain.NotificationRecord
 	if len(devices) == 0 {
 		return
 	}
+	build := func(token, hostName string) Message { return messageFor(rec, token, d.hostID, hostName) }
+	if rec.Type.TargetsDecision() {
+		owner := d.decisionOwner(ctx, rec)
+		build = func(token, _ string) Message { return decisionMessageFor(rec, token, d.hostID, owner) }
+	}
 	messages := make([]Message, 0, len(devices))
 	for _, dev := range devices {
 		// Muted devices stay registered and listed on the desktop but receive
@@ -145,7 +180,7 @@ func (d *Dispatcher) dispatch(ctx context.Context, rec domain.NotificationRecord
 		if dev.Token == "" {
 			continue
 		}
-		messages = append(messages, messageFor(rec, dev.Token, d.hostID, dev.HostName))
+		messages = append(messages, build(dev.Token, dev.HostName))
 	}
 	if len(messages) == 0 {
 		return
@@ -289,7 +324,9 @@ func (d *Dispatcher) sweepReceipts(ctx context.Context) {
 // mark the record read; nothing secret beyond the human-readable title/body.
 func messageFor(rec domain.NotificationRecord, token, hostID, hostName string) Message {
 	if rec.Type.TargetsDecision() {
-		return decisionMessageFor(rec, token, hostID)
+		// The dispatcher resolves the asking session first; without one the
+		// push names no session.
+		return decisionMessageFor(rec, token, hostID, "")
 	}
 	// Device-provided labels appear in an OS banner: keep them one line and
 	// prevent control/format characters from altering what the user sees.
@@ -363,8 +400,25 @@ func shouldPush(rec domain.NotificationRecord, dispatcherHostID string, mode Dec
 // decisionMessageFor builds a decision announcement. The copy carries no host
 // prefix, so two hosts announcing one call send byte-identical banners, and the
 // collapse key is the call itself. Only the call title reaches the lock screen.
-func decisionMessageFor(rec domain.NotificationRecord, token, hostID string) Message {
+//
+// The data is in the needs_input shape. The phone app in the App Store has no
+// decision_needed case and routes any type it does not know to its Pull
+// Requests list; needs_input with a session and machine opens that session,
+// the one that asked. With no such session (owner is "") the machine is left
+// out too, so a tap opens the app's home screen. The call identity stays in
+// the data for clients that read it.
+func decisionMessageFor(rec domain.NotificationRecord, token, hostID string, owner domain.SessionID) Message {
 	key := "decision:" + rec.DecisionCallID
+	data := map[string]any{
+		"type":                 string(domain.NotificationNeedsInput),
+		"notificationId":       rec.ID,
+		"decisionCallId":       rec.DecisionCallID,
+		"decisionOriginHostId": rec.DecisionOriginHostID,
+	}
+	if owner != "" {
+		data["hostId"] = hostID
+		data["sessionId"] = string(owner)
+	}
 	return Message{
 		To:         token,
 		Title:      rec.Title,
@@ -374,12 +428,6 @@ func decisionMessageFor(rec domain.NotificationRecord, token, hostID string) Mes
 		ChannelID:  androidChannelID,
 		CollapseID: key,
 		Tag:        key,
-		Data: map[string]any{
-			"type":                 string(rec.Type),
-			"hostId":               hostID,
-			"notificationId":       rec.ID,
-			"decisionCallId":       rec.DecisionCallID,
-			"decisionOriginHostId": rec.DecisionOriginHostID,
-		},
+		Data:       data,
 	}
 }

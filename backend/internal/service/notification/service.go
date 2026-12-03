@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -31,6 +32,7 @@ type Manager struct {
 	newClearID    func() string
 	clearEpoch    string
 	clearSequence int64
+	phone         atomic.Pointer[phoneScope]
 }
 
 // Publisher sends notification changes to live dashboard subscribers.
@@ -97,15 +99,16 @@ func (m *Manager) List(ctx context.Context, filter ListFilter) (ListPage, error)
 	if err != nil {
 		return ListPage{}, err
 	}
-	rows, err := m.store.ListNotifications(ctx, filter.Status, beforeCreatedAt, beforeID, limit+1)
+	scope := m.listScope(filter.Phone)
+	rows, err := m.store.ListNotifications(ctx, filter.Status, beforeCreatedAt, beforeID, limit+1, scope.hostID)
 	if err != nil {
 		return ListPage{}, err
 	}
-	unreadCount, err := m.store.CountUnreadNotifications(ctx)
+	unreadCount, err := m.store.CountUnreadNotifications(ctx, scope.hostID)
 	if err != nil {
 		return ListPage{}, err
 	}
-	unresolvedCount, err := m.store.CountUnresolvedNotifications(ctx)
+	unresolvedCount, err := m.store.CountUnresolvedNotifications(ctx, scope.hostID)
 	if err != nil {
 		return ListPage{}, err
 	}
@@ -115,7 +118,11 @@ func (m *Manager) List(ctx context.Context, filter ListFilter) (ListPage, error)
 	}
 	out := make([]Notification, 0, len(rows))
 	for _, row := range rows {
-		out = append(out, notificationFromRecord(row))
+		n := notificationFromRecord(row)
+		if filter.Phone {
+			n = m.forPhone(ctx, scope, n)
+		}
+		out = append(out, n)
 	}
 	page := ListPage{Notifications: out, UnreadCount: int(unreadCount), UnresolvedCount: int(unresolvedCount)}
 	if hasMore {

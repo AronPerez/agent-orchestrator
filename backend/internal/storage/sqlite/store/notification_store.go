@@ -106,12 +106,16 @@ func (s *Store) getNotificationByDedupe(ctx context.Context, rec domain.Notifica
 }
 
 // ListNotifications returns one stable newest-first page of notifications.
+//
+// onlyDecisionsFrom is empty for every row, or a host id for the phone's view:
+// a decision_needed row is then listed only when that host raised the call.
 func (s *Store) ListNotifications(
 	ctx context.Context,
 	status domain.NotificationListStatus,
 	beforeCreatedAt time.Time,
 	beforeID string,
 	limit int,
+	onlyDecisionsFrom string,
 ) ([]domain.NotificationRecord, error) {
 	var (
 		rows []gen.Notification
@@ -120,21 +124,24 @@ func (s *Store) ListNotifications(
 	switch status {
 	case domain.NotificationListUnread:
 		rows, err = s.qr.ListUnreadNotificationsPage(ctx, gen.ListUnreadNotificationsPageParams{
-			BeforeID:        beforeID,
-			BeforeCreatedAt: beforeCreatedAt,
-			PageLimit:       int64(limit),
+			BeforeID:          beforeID,
+			BeforeCreatedAt:   beforeCreatedAt,
+			PageLimit:         int64(limit),
+			OnlyDecisionsFrom: onlyDecisionsFrom,
 		})
 	case domain.NotificationListUnresolved:
 		rows, err = s.qr.ListUnresolvedNotificationsPage(ctx, gen.ListUnresolvedNotificationsPageParams{
-			BeforeID:        beforeID,
-			BeforeCreatedAt: beforeCreatedAt,
-			PageLimit:       int64(limit),
+			BeforeID:          beforeID,
+			BeforeCreatedAt:   beforeCreatedAt,
+			PageLimit:         int64(limit),
+			OnlyDecisionsFrom: onlyDecisionsFrom,
 		})
 	default:
 		rows, err = s.qr.ListNotificationsPage(ctx, gen.ListNotificationsPageParams{
-			BeforeID:        beforeID,
-			BeforeCreatedAt: beforeCreatedAt,
-			PageLimit:       int64(limit),
+			BeforeID:          beforeID,
+			BeforeCreatedAt:   beforeCreatedAt,
+			PageLimit:         int64(limit),
+			OnlyDecisionsFrom: onlyDecisionsFrom,
 		})
 	}
 	if err != nil {
@@ -144,9 +151,9 @@ func (s *Store) ListNotifications(
 }
 
 // CountUnreadNotifications returns the exact unread badge count independently
-// from the bounded history page.
-func (s *Store) CountUnreadNotifications(ctx context.Context) (int64, error) {
-	count, err := s.qr.CountUnreadNotifications(ctx)
+// from the bounded history page, in the same scope as ListNotifications.
+func (s *Store) CountUnreadNotifications(ctx context.Context, onlyDecisionsFrom string) (int64, error) {
+	count, err := s.qr.CountUnreadNotifications(ctx, onlyDecisionsFrom)
 	if err != nil {
 		return 0, fmt.Errorf("count unread notifications: %w", err)
 	}
@@ -154,9 +161,10 @@ func (s *Store) CountUnreadNotifications(ctx context.Context) (int64, error) {
 }
 
 // CountUnresolvedNotifications returns how many notifications still have an
-// open underlying issue, independently from the bounded history page.
-func (s *Store) CountUnresolvedNotifications(ctx context.Context) (int64, error) {
-	count, err := s.qr.CountUnresolvedNotifications(ctx)
+// open underlying issue, independently from the bounded history page, in the
+// same scope as ListNotifications.
+func (s *Store) CountUnresolvedNotifications(ctx context.Context, onlyDecisionsFrom string) (int64, error) {
+	count, err := s.qr.CountUnresolvedNotifications(ctx, onlyDecisionsFrom)
 	if err != nil {
 		return 0, fmt.Errorf("count unresolved notifications: %w", err)
 	}
