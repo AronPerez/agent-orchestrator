@@ -75,8 +75,9 @@ export function createArtifactSnapshotStore(options: {
 	const fileFor = (key: string, cloud: boolean) => path.join(cloud ? cloudDirectory : directory, `${key}.webp`);
 	const inFlight = new Map<string, Promise<SnapshotResult>>();
 	const failedAt = new Map<string, number>();
-	// Oldest first; the newest request is at the end.
-	const waiting: Array<{ start: () => void; drop: () => void }> = [];
+	// Oldest first by `seq`, the order `request` was called in; the newest request is at the end.
+	const waiting: Array<{ seq: number; start: () => void; drop: () => void }> = [];
+	let requestSeq = 0;
 	// One render at a time: every job shares the renderer's single window, and starting a job
 	// unmounts the previous one's preview, so two at once would wipe each other mid-render.
 	let running = false;
@@ -176,12 +177,15 @@ export function createArtifactSnapshotStore(options: {
 		waiting.pop()?.start();
 	}
 
-	function enqueue(job: ArtifactSnapshotJob, key: string): Promise<SnapshotResult> {
+	function enqueue(job: ArtifactSnapshotJob, key: string, seq: number): Promise<SnapshotResult> {
 		const cloud = isAccountBoundSnapshot(job);
 		const epoch = cloudEpoch;
 		const signedOut = () => cloud && (epoch !== cloudEpoch || cloudOwner === undefined);
 		return new Promise((resolve) => {
-			waiting.push({
+			// A request joins once its disk read ends, and reads end in any order, so it goes in by its seq.
+			const later = waiting.findIndex((other) => other.seq > seq);
+			waiting.splice(later < 0 ? waiting.length : later, 0, {
+				seq,
 				drop: () => resolve(SNAPSHOT_DROPPED),
 				start: () => {
 					running = true;
@@ -232,6 +236,7 @@ export function createArtifactSnapshotStore(options: {
 		async request(job: ArtifactSnapshotJob): Promise<SnapshotResult> {
 			const accountBound = isAccountBoundSnapshot(job);
 			if (accountBound && cloudOwner === undefined) return null;
+			const seq = (requestSeq += 1);
 			const key = artifactSnapshotKey(job);
 			const stillOwner = ownerCheck(accountBound);
 			const cached = await read(key, accountBound);
@@ -240,7 +245,7 @@ export function createArtifactSnapshotStore(options: {
 			if (existing) return existing;
 			const failed = failedAt.get(key);
 			if (failed !== undefined && now() - failed < SNAPSHOT_RETRY_MS) return null;
-			const pending = enqueue(job, key);
+			const pending = enqueue(job, key, seq);
 			inFlight.set(key, pending);
 			void pending.finally(() => {
 				if (inFlight.get(key) === pending) inFlight.delete(key);

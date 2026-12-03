@@ -120,13 +120,20 @@ describe("artifact snapshot store", () => {
 		const store = createArtifactSnapshotStore({ directory, render, gapMs: 0 });
 		const first = store.request(job({ path: "first.html" }));
 		await vi.waitFor(() => expect(render).toHaveBeenCalledTimes(1));
-		// Each request reads the disk cache before it joins the queue: let both
-		// reads settle and both requests join before the first render ends, so
-		// the queue holds both when it picks the next one.
-		const reads = vi.spyOn(fs, "readFile");
+		// Each request reads the disk cache before it joins the queue, and reads can
+		// end in any order. Hold the older one's back until the newest has joined:
+		// the queue must still go by who asked last.
+		let missOlder: (() => void) | undefined;
+		const olderRead = new Promise<never>((_, reject) => {
+			missOlder = () => reject(new Error("not cached"));
+		});
+		const reads = vi.spyOn(fs, "readFile").mockImplementationOnce(() => olderRead);
 		const older = store.request(job({ path: "older.html" }));
 		const newest = store.request(job({ path: "newest.html" }));
-		await Promise.allSettled(reads.mock.results.map((result) => result.value));
+		await Promise.allSettled([reads.mock.results[1]?.value]);
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		missOlder?.();
+		// Both are in the queue before the first render ends.
 		await new Promise((resolve) => setTimeout(resolve, 0));
 		reads.mockRestore();
 		gates.shift()?.();
