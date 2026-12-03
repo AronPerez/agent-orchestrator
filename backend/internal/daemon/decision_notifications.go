@@ -29,6 +29,19 @@ func startDecisionNotifications(
 	return projector, done
 }
 
+// startDecisionCards runs the projector that shows each waiting call raised
+// here as a question card in its asking session's chat, so the phone app can
+// answer it.
+func startDecisionCards(ctx context.Context, store decisionsvc.CardStore, hostID string, log *slog.Logger) (*decisionsvc.CardProjector, <-chan struct{}) {
+	projector := decisionsvc.NewCardProjector(decisionsvc.CardProjectorDeps{Store: store, HostID: hostID, Log: log})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		projector.Run(ctx)
+	}()
+	return projector, done
+}
+
 // decisionAppendHook fans one committed ledger append out to the background
 // consumers. Each wake is non-blocking, so the person's or session's request
 // never waits on answer delivery or notification I/O.

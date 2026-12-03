@@ -4501,6 +4501,7 @@ func (s *Store) loadConversationSnapshotRange(
 	if limit > 500 {
 		limit = 500
 	}
+	newestPage := beforeSequence <= 0 || beforeSequence > conv.LatestSequence
 	if beforeSequence <= 0 || beforeSequence > conv.LatestSequence+1 {
 		beforeSequence = conv.LatestSequence + 1
 	}
@@ -4588,6 +4589,17 @@ func (s *Store) loadConversationSnapshotRange(
 		if messageRows[i].Sequence >= oldest && messageRows[i].Sequence > floor {
 			snapshot.Messages = append(snapshot.Messages, messageToDomain(messageRows[i]))
 		}
+	}
+	if newestPage && afterSequence == 0 {
+		// A decision call waits while the agent keeps talking, so its card can
+		// be older than the newest page. The page carries it anyway; the cursor
+		// (OldestSequence) still describes the page, so history paging is
+		// unchanged and clients that merge pages by id see the card once.
+		cards, err := s.pendingDecisionCardsBefore(ctx, conversationID, oldest)
+		if err != nil {
+			return ConversationSnapshot{}, err
+		}
+		snapshot.Activities = append(snapshot.Activities, cards...)
 	}
 	for i := len(activityRows) - 1; i >= 0; i-- {
 		if activityRows[i].Sequence >= oldest && activityRows[i].Sequence > floor {

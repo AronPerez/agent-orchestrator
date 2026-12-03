@@ -21,6 +21,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/envelope"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	chatsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/chat"
+	decisionsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/decision"
 )
 
 // Native chat images are sent to the provider and retained in conversation
@@ -99,6 +100,15 @@ type ConversationsController struct {
 	// Search serves chat search. Nil answers the search route 501.
 	Search ConversationSearch
 	Models SwitchModelCatalog
+	// DecisionCards answers decision cards (request ids with
+	// domain.DecisionCardRequestPrefix) through the ledger, never the agent.
+	// Nil leaves them unanswerable here.
+	DecisionCards DecisionCardResolver
+}
+
+// DecisionCardResolver records an answer submitted through a decision card.
+type DecisionCardResolver interface {
+	Resolve(ctx context.Context, actor decisionsvc.Actor, session domain.SessionID, requestID, action string, content map[string]any) error
 }
 
 // SwitchModelCatalog reads an agent's cached model catalog.
@@ -1221,12 +1231,36 @@ func (c *ConversationsController) resolveInput(w http.ResponseWriter, r *http.Re
 	if !ok {
 		return
 	}
+	if domain.IsDecisionCardRequest(requestID) {
+		c.resolveDecisionCard(w, r, requestID, req)
+		return
+	}
 	if err := c.Svc.ResolveInput(
 		r.Context(), domain.SessionID(chi.URLParam(r, "sessionId")),
 		requestID,
 		ports.ChatInputResponse{Action: action, Content: req.Content},
 	); err != nil {
 		writeConversationError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// resolveDecisionCard answers a decision card through the ledger. It never
+// reaches the agent, so it works while the session is hibernated or stopped.
+func (c *ConversationsController) resolveDecisionCard(w http.ResponseWriter, r *http.Request, requestID string, req ResolveConversationInputRequest) {
+	if c.DecisionCards == nil {
+		writeConversationError(w, r, ports.ErrChatRequestNotPending)
+		return
+	}
+	err := c.DecisionCards.Resolve(r.Context(), decisionActor(r), domain.SessionID(chi.URLParam(r, "sessionId")),
+		requestID, req.Action, req.Content)
+	if errors.Is(err, ports.ErrChatRequestNotPending) {
+		writeConversationError(w, r, err)
+		return
+	}
+	if err != nil {
+		envelope.WriteErrorWithCode(w, r, err, "DECISION_ANSWER_FAILED", "Unable to answer decision")
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

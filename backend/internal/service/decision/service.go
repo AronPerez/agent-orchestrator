@@ -187,6 +187,11 @@ type AnswerInput struct {
 	// IdempotencyKey, when set, makes a repeat of the same attempt return the
 	// answer already recorded instead of appending another.
 	IdempotencyKey string
+	// OnlyWhileNeedsYou refuses the answer unless the call is still in Needs
+	// you. A decision card sets it: a card left on a screen after the call was
+	// answered elsewhere must not change the binding answer. A retry of the
+	// card's own recorded answer still succeeds (IdempotencyKey).
+	OnlyWhileNeedsYou bool
 }
 
 // OutcomeInput records the result of carrying out a decision.
@@ -502,6 +507,9 @@ func (s *Service) Answer(ctx context.Context, actor Actor, callID string, input 
 	}
 	if err := s.rejectSupersededPlanCall(ctx, call); err != nil {
 		return domain.DecisionCall{}, err
+	}
+	if input.OnlyWhileNeedsYou && call.State != domain.DecisionStateNeedsYou {
+		return domain.DecisionCall{}, wrongState(call, `This call is no longer waiting for an answer. Its state is "%s".`)
 	}
 	if call.State != domain.DecisionStateNeedsYou && call.State != domain.DecisionStateInProgress && call.State != domain.DecisionStateDismissed {
 		return domain.DecisionCall{}, wrongState(call, `This call is closed. Its state is "%s".`)

@@ -190,3 +190,38 @@ func TestSyncedApplyEntersTheGuardOnlyAfterThePlanGate(t *testing.T) {
 		t.Fatalf("the store write ran inside the guard %d times, want once", len(guarded))
 	}
 }
+
+// A card answer checks that its call is still waiting and appends under the
+// call's gate. A synced answer for that call must take the same gate, or it
+// could land between the check and the append, and the card's answer (stamped
+// later) would replace the binding answer another machine had recorded.
+func TestSyncedAnswerWaitsForTheCallGate(t *testing.T) {
+	syncedSeq = 0
+	fixture := newDecisionService(t)
+	ctx := context.Background()
+	call := raiseDecision(t, fixture, fixture.w1)
+	unlock, err := fixture.service.mutationGate.acquire(ctx, "call:"+call.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	applied := make(chan error, 1)
+	go func() {
+		_, err := fixture.service.ApplySyncedEntries(ctx, "h_b", []domain.DecisionEntry{syncedAnswer(call.ID, 2)}, time.UnixMilli(9_000_000))
+		applied <- err
+	}()
+	select {
+	case err := <-applied:
+		t.Fatalf("the synced answer was stored while a local answer held the call's gate (err %v)", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	if still := getDecisionCall(t, fixture, call.ID); still.State != domain.DecisionStateNeedsYou {
+		t.Fatalf("call changed under the gate: %+v", still)
+	}
+	unlock()
+	if err := <-applied; err != nil {
+		t.Fatal(err)
+	}
+	if got := getDecisionCall(t, fixture, call.ID); got.State != domain.DecisionStateInProgress || got.Option != 2 {
+		t.Fatalf("call after sync = %+v, want the synced answer", got)
+	}
+}

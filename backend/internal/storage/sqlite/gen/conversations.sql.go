@@ -779,6 +779,7 @@ const failPendingConversationInputs = `-- name: FailPendingConversationInputs :e
 UPDATE conversation_activities
 SET status = 'failed', revision = revision + 1, updated_at = ?
 WHERE conversation_id = ? AND kind = 'user_input' AND status = 'pending'
+  AND request_id NOT GLOB 'ao-decision:*'
 `
 
 type FailPendingConversationInputsParams struct {
@@ -789,6 +790,8 @@ type FailPendingConversationInputsParams struct {
 // A structured input request is held by an in-memory provider RPC just like an
 // approval. If that controller disappears, the old card must stop accepting
 // answers because there is no longer a provider call to receive one.
+// A decision card is held by the ledger, not by a provider call, so it
+// survives the controller.
 func (q *Queries) FailPendingConversationInputs(ctx context.Context, arg FailPendingConversationInputsParams) error {
 	_, err := q.db.ExecContext(ctx, failPendingConversationInputs, arg.UpdatedAt, arg.ConversationID)
 	return err
@@ -947,9 +950,13 @@ SELECT EXISTS (
     WHERE conversation_id = ?
       AND kind IN ('approval', 'user_input')
       AND status = 'pending'
+      AND NOT (kind = 'user_input' AND request_id GLOB 'ao-decision:*')
 )
 `
 
+// A decision card (request id 'ao-decision:<call>') is a ledger question the
+// daemon wrote, not one an agent is blocked on: it never keeps a session busy,
+// awake, or on its current provider.
 func (q *Queries) HasPendingConversationInteractions(ctx context.Context, conversationID string) (bool, error) {
 	row := q.db.QueryRowContext(ctx, hasPendingConversationInteractions, conversationID)
 	var exists bool
@@ -1707,6 +1714,44 @@ func (q *Queries) ListLatestTurnOutcomesBySessions(ctx context.Context, jsonEach
 			&i.FailedCompletedAt,
 			&i.FailedUsageLimitResetsAt,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPendingDecisionCards = `-- name: ListPendingDecisionCards :many
+SELECT conversation_id, request_id
+FROM conversation_activities
+WHERE kind = 'user_input'
+  AND status = 'pending'
+  AND request_id GLOB 'ao-decision:*'
+ORDER BY conversation_id, request_id
+`
+
+type ListPendingDecisionCardsRow struct {
+	ConversationID string
+	RequestID      string
+}
+
+// Every decision card still waiting for an answer, for the card projector.
+func (q *Queries) ListPendingDecisionCards(ctx context.Context) ([]ListPendingDecisionCardsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listPendingDecisionCards)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListPendingDecisionCardsRow{}
+	for rows.Next() {
+		var i ListPendingDecisionCardsRow
+		if err := rows.Scan(&i.ConversationID, &i.RequestID); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -4667,6 +4712,62 @@ func (q *Queries) SelectNextQueuedConversationTurn(ctx context.Context, conversa
 		&i.SenderDisplayName,
 	)
 	return i, err
+}
+
+const selectPendingDecisionCards = `-- name: SelectPendingDecisionCards :many
+SELECT id, conversation_id, turn_id, sequence, revision, kind, status, summary, detail_json, request_id, provider_item_id, created_at, updated_at, command_output, command_output_truncated, streamed_text, streamed_text_truncated, branch_id
+FROM conversation_activities
+WHERE conversation_id = ?
+  AND kind = 'user_input'
+  AND status = 'pending'
+  AND request_id GLOB 'ao-decision:*'
+ORDER BY sequence
+`
+
+// A conversation's waiting decision cards, oldest first. The newest page of a
+// conversation carries them even when they are older than the page, because
+// an agent keeps talking while a call waits and the phone shows only pending
+// questions it has loaded.
+func (q *Queries) SelectPendingDecisionCards(ctx context.Context, conversationID string) ([]ConversationActivity, error) {
+	rows, err := q.db.QueryContext(ctx, selectPendingDecisionCards, conversationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ConversationActivity{}
+	for rows.Next() {
+		var i ConversationActivity
+		if err := rows.Scan(
+			&i.ID,
+			&i.ConversationID,
+			&i.TurnID,
+			&i.Sequence,
+			&i.Revision,
+			&i.Kind,
+			&i.Status,
+			&i.Summary,
+			&i.DetailJson,
+			&i.RequestID,
+			&i.ProviderItemID,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.CommandOutput,
+			&i.CommandOutputTruncated,
+			&i.StreamedText,
+			&i.StreamedTextTruncated,
+			&i.BranchID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const selectProjectConversation = `-- name: SelectProjectConversation :one

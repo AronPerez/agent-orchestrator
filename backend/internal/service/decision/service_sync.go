@@ -48,15 +48,27 @@ func (s *Service) ApplySyncedEntries(ctx context.Context, peerHostID string, ent
 	for owner := range holds {
 		owners = append(owners, owner)
 	}
-	slices.Sort(owners) // a fixed order, so two pages never wait on each other
-	unlocks := make([]func(), 0, len(owners))
+	slices.Sort(owners)
+	// Every call the entries touch is held under the same gate a local answer
+	// takes (Service.Answer checks the call's state and appends under it), so
+	// a synced entry never lands between that check and its append.
+	keys, err := s.syncedCallKeys(ctx, entries)
+	if err != nil {
+		return domain.DecisionApplyResult{}, err
+	}
+	for _, owner := range owners {
+		keys = append(keys, planFirstMutationKey(owner))
+	}
+	slices.Sort(keys) // a fixed order, so two pages never wait on each other
+	keys = slices.Compact(keys)
+	unlocks := make([]func(), 0, len(keys))
 	defer func() {
 		for _, unlock := range unlocks {
 			unlock()
 		}
 	}()
-	for _, owner := range owners {
-		unlock, err := s.mutationGate.acquire(ctx, planFirstMutationKey(owner))
+	for _, key := range keys {
+		unlock, err := s.mutationGate.acquire(ctx, key)
 		if err != nil {
 			return domain.DecisionApplyResult{}, err
 		}
@@ -93,6 +105,30 @@ func (s *Service) ApplySyncedEntries(ctx context.Context, peerHostID string, ent
 
 // planHolds finds, per plan-first owner on this machine, the state the newest
 // new answer or dismissal in the page implies.
+// syncedCallKeys returns the mutation key of every call the entries touch: the
+// key a local mutation of that call holds (decisionMutationKey). A call this
+// machine does not hold yet cannot be mutated here, so its key is only nominal.
+func (s *Service) syncedCallKeys(ctx context.Context, entries []domain.DecisionEntry) ([]string, error) {
+	seen := map[string]bool{}
+	keys := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if seen[e.CallID] {
+			continue
+		}
+		seen[e.CallID] = true
+		call, found, err := s.store.GetDecisionCall(ctx, e.CallID)
+		if err != nil {
+			return nil, err
+		}
+		if !found {
+			keys = append(keys, "call:"+e.CallID)
+			continue
+		}
+		keys = append(keys, decisionMutationKey(call))
+	}
+	return keys, nil
+}
+
 func (s *Service) planHolds(ctx context.Context, entries []domain.DecisionEntry) (map[domain.SessionID]*planHold, error) {
 	ordered := slices.Clone(entries)
 	slices.SortFunc(ordered, domain.CompareDecisionEntries)
