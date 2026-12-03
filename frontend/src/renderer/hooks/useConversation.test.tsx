@@ -1092,6 +1092,26 @@ describe("useConversation snapshot mapping", () => {
 		expect(snapshot.turns[0]?.usageLimit).toEqual(usageLimit);
 	});
 
+	// A decision card is the ledger's question, shown in the chat so the phone
+	// app can answer it. The desktop answers calls in the bell and on the
+	// Decisions page, so its chat never shows the card or offers it in the dock.
+	it("leaves decision cards out of the desktop timeline", () => {
+		const card = {
+			id: "card-1", turnId: "", sequence: 2, revision: 1, activityKind: "user_input", status: "pending",
+			summary: "Decision needed: Keep or revert?", requestId: "ao-decision:dec_1", providerItemId: "",
+			detail: { inputMode: "form" }, createdAt: "2026-12-02T21:00:00Z", updatedAt: "2026-12-02T21:00:00Z",
+		};
+		const question = { ...card, id: "question-1", sequence: 3, summary: "Which branch?", requestId: "request-7" };
+		const snapshot = toSnapshot({
+			conversationId: "conv-1", sessionId: "ao-1", mode: "chat", controller: "ready", latestSequence: 3,
+			continueTurnId: "",
+			branchedFromEarlierMessage: false, hasMoreBefore: false, nativeForkAvailableAfterSequence: 0,
+			settings: {}, messages: [], turns: [],
+			activities: [card, question] as never,
+		});
+		expect(snapshot.items.map((item) => item.id)).toEqual(["question-1"]);
+	});
+
 	// Absent must stay absent: a client has to tell "the provider said nothing" from
 	// "the provider said everything is fine".
 	it("leaves the new fields undefined when the daemon omits them", async () => {
