@@ -126,9 +126,15 @@ func TestConductorImportsEveryChat(t *testing.T) {
 		lost                   = "77777777-7777-4777-8777-777777777777"
 	)
 	writeClaude(t, claude, native, live, "native prompt", time.Now())
-	writeFile(t, filepath.Join(codex, "sessions", "2026", "11", "10", "rollout-2026-11-10T09-00-00-"+codexThread+".jsonl"), `{"timestamp":"2026-11-10T09:00:00Z","type":"session_meta","payload":{"id":"`+codexThread+`","cwd":"`+live+`","originator":"codex_sdk_ts","source":"vscode"}}
-{"timestamp":"2026-11-10T09:00:01Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Add a health check."}]}}
-{"timestamp":"2026-11-10T09:00:09Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Added GET /health."}]}}
+	// The Codex scan offers only recent chats, and this one must reach it too,
+	// so the rollout is dated from now.
+	started := time.Now().UTC().Add(-time.Hour)
+	at := func(seconds int) string {
+		return started.Add(time.Duration(seconds) * time.Second).Format(time.RFC3339)
+	}
+	writeFile(t, filepath.Join(codex, "sessions", "2026", "11", "10", "rollout-2026-11-10T09-00-00-"+codexThread+".jsonl"), `{"timestamp":"`+at(0)+`","type":"session_meta","payload":{"id":"`+codexThread+`","cwd":"`+live+`","originator":"codex_sdk_ts","source":"vscode"}}
+{"timestamp":"`+at(1)+`","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Add a health check."}]}}
+{"timestamp":"`+at(9)+`","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Added GET /health."}]}}
 `)
 
 	_, exec := newConductorDB(t, conductor)
