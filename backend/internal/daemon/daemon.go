@@ -1374,6 +1374,7 @@ func Run(buildVersion string) (retErr error) {
 	// left missing. Appends only wake it, so a ledger write never waits on
 	// notification I/O.
 	decisionNotifications, decisionNotificationsDone := startDecisionNotifications(ctx, store, notificationWriter, hostIdentity.HostID, log)
+	decisionCards, decisionCardsDone := startDecisionCards(ctx, store, hostIdentity.HostID, log)
 	decisionMutationGate := &decisionsvc.MutationGate{}
 	wakeDecisionDeliverer := func() {
 		if decisionDeliverer != nil {
@@ -1387,13 +1388,13 @@ func Run(buildVersion string) (retErr error) {
 	decisionSvc := decisionsvc.New(decisionsvc.Deps{
 		Store: store, HostID: hostIdentity.HostID,
 		MutationGate: decisionMutationGate,
-		OnAppended: decisionAppendHook(wakeDecisionDeliverer, decisionNotifications.Wake, func() {
+		OnAppended: decisionAppendHook(wakeDecisionDeliverer, decisionNotifications.Wake, decisionCards.Wake, func() {
 			if rt := syncRuntime.Load(); rt != nil {
 				rt.changed()
 			}
 		}),
 	})
-	decisionSync := startDecisionSync(ctx, cfg.DataDir, store, decisionSvc, hostIdentity.HostID, bs, log, wakeDecisionDeliverer, decisionNotifications.Wake)
+	decisionSync := startDecisionSync(ctx, cfg.DataDir, store, decisionSvc, hostIdentity.HostID, bs, log, wakeDecisionDeliverer, decisionNotifications.Wake, decisionCards.Wake)
 	syncRuntime.Store(decisionSync)
 	decisionDeliverer = decisionsvc.NewDeliverer(decisionsvc.DelivererDeps{
 		Store: store, Messenger: decisionMessenger{sessions: decisionSessions}, HostID: hostIdentity.HostID, Log: log,
@@ -1407,6 +1408,7 @@ func Run(buildVersion string) (retErr error) {
 		unsubscribeEndedSessions()
 		<-decisionDeliveryDone
 		<-decisionNotificationsDone
+		<-decisionCardsDone
 		<-decisionSync.done
 		<-endedSessionsDone
 	}()
@@ -1528,6 +1530,7 @@ func Run(buildVersion string) (retErr error) {
 		Notifications:               notifier,
 		Reports:                     reportSvc,
 		Decisions:                   decisionSvc,
+		DecisionCards:               decisionsvc.NewCards(decisionsvc.CardsDeps{Service: decisionSvc, Store: store}),
 		DecisionSync:                decisionSync.server,
 		DecisionPeers:               decisionsync.PeerService{Peers: decisionSync.peers, Scheduler: decisionSync.scheduler},
 		DecisionIdentity:            decisionSync.repairer,

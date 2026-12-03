@@ -1648,6 +1648,9 @@ WHERE conversation_id = sqlc.arg(conversation_id)
   AND request_id <> ''
   AND status = 'pending';
 
+-- A decision card (request id 'ao-decision:<call>') is a ledger question the
+-- daemon wrote, not one an agent is blocked on: it never keeps a session busy,
+-- awake, or on its current provider.
 -- name: HasPendingConversationInteractions :one
 SELECT EXISTS (
     SELECT 1
@@ -1655,6 +1658,7 @@ SELECT EXISTS (
     WHERE conversation_id = ?
       AND kind IN ('approval', 'user_input')
       AND status = 'pending'
+      AND NOT (kind = 'user_input' AND request_id GLOB 'ao-decision:*')
 );
 
 -- Any approval still pending when a controller dies can never be answered: the
@@ -1667,10 +1671,35 @@ WHERE conversation_id = ? AND kind = 'approval' AND status = 'pending';
 -- A structured input request is held by an in-memory provider RPC just like an
 -- approval. If that controller disappears, the old card must stop accepting
 -- answers because there is no longer a provider call to receive one.
+-- A decision card is held by the ledger, not by a provider call, so it
+-- survives the controller.
 -- name: FailPendingConversationInputs :exec
 UPDATE conversation_activities
 SET status = 'failed', revision = revision + 1, updated_at = ?
-WHERE conversation_id = ? AND kind = 'user_input' AND status = 'pending';
+WHERE conversation_id = ? AND kind = 'user_input' AND status = 'pending'
+  AND request_id NOT GLOB 'ao-decision:*';
+
+-- Every decision card still waiting for an answer, for the card projector.
+-- name: ListPendingDecisionCards :many
+SELECT conversation_id, request_id
+FROM conversation_activities
+WHERE kind = 'user_input'
+  AND status = 'pending'
+  AND request_id GLOB 'ao-decision:*'
+ORDER BY conversation_id, request_id;
+
+-- A conversation's waiting decision cards, oldest first. The newest page of a
+-- conversation carries them even when they are older than the page, because
+-- an agent keeps talking while a call waits and the phone shows only pending
+-- questions it has loaded.
+-- name: SelectPendingDecisionCards :many
+SELECT *
+FROM conversation_activities
+WHERE conversation_id = ?
+  AND kind = 'user_input'
+  AND status = 'pending'
+  AND request_id GLOB 'ao-decision:*'
+ORDER BY sequence;
 
 -- A project conversation can move to a new orchestrator while the old provider
 -- stream is still closing. Settle only requests owned by turns from that old
