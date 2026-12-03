@@ -3,6 +3,7 @@ package domain
 import (
 	"encoding/json"
 	"fmt"
+	"hash/fnv"
 	"strconv"
 	"strings"
 )
@@ -18,10 +19,18 @@ import (
 // with this prefix is answered by the ledger, never by an agent.
 const DecisionCardRequestPrefix = "ao-decision:"
 
-const (
-	decisionCardQuestion = "question_0"
-	decisionCardCustom   = "question_0_custom"
-)
+// DecisionCardFields names a card's two form fields: its options and its
+// "something else" text. They are unique to the call. The phone keeps one
+// question card mounted while the next call's card replaces the last, without
+// clearing its form state, so with shared names an answer (or Skip) on one
+// card would carry the previous card's choice. The phone pages only the
+// question_<n> / question_<n>_custom form, so n is derived from the call id.
+func DecisionCardFields(callID string) (question, custom string) {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(callID))
+	question = fmt.Sprintf("question_%d", h.Sum32())
+	return question, question + "_custom"
+}
 
 // DecisionCardRequestID is the request id of the card for one call.
 func DecisionCardRequestID(callID string) string {
@@ -60,6 +69,7 @@ func DecisionCardDetail(call DecisionCall) (json.RawMessage, error) {
 		}
 		choices = append(choices, choice)
 	}
+	questionField, customField := DecisionCardFields(call.ID)
 	question := strings.TrimSpace(call.Raised.Title)
 	for _, part := range []string{call.Raised.Context, recommendWhy(call.Raised.RecommendWhy)} {
 		if part = strings.TrimSpace(part); part != "" {
@@ -73,11 +83,11 @@ func DecisionCardDetail(call DecisionCall) (json.RawMessage, error) {
 		"schema": map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				decisionCardQuestion: map[string]any{
+				questionField: map[string]any{
 					"type": "string", "title": strings.TrimSpace(call.Raised.Title),
 					"description": question, "oneOf": choices,
 				},
-				decisionCardCustom: map[string]any{
+				customField: map[string]any{
 					"type": "string", "title": "Something else: say what to do", "maxLength": MaxDecisionNote,
 				},
 			},
@@ -94,41 +104,40 @@ func recommendWhy(why string) string {
 
 // DecisionCardAnswer maps a card's submitted form to an answer: a chosen
 // option (with any typed text as its note), or "something else" with the
-// typed text. Whether the option exists and the note is allowed is checked
-// when the answer is recorded (ValidateDecisionAnswer).
-func DecisionCardAnswer(content map[string]any) (DecisionAnsweredPayload, error) {
-	for name := range content {
-		if name != decisionCardQuestion && name != decisionCardCustom {
-			return DecisionAnsweredPayload{}, decisionRule("card_field_unknown", fmt.Sprintf("The card has no field %q.", name))
-		}
-	}
+// typed text. Only this call's own fields count; anything else in the form
+// (left over from another card) is ignored. answered is false when the form
+// holds nothing of this card's: the person skipped it. Whether the option
+// exists and the note is allowed is checked when the answer is recorded
+// (ValidateDecisionAnswer).
+func DecisionCardAnswer(callID string, content map[string]any) (answer DecisionAnsweredPayload, answered bool, err error) {
+	questionField, customField := DecisionCardFields(callID)
 	note := ""
-	if raw, present := content[decisionCardCustom]; present {
+	if raw, present := content[customField]; present {
 		text, ok := raw.(string)
 		if !ok {
-			return DecisionAnsweredPayload{}, decisionRule("card_note_invalid", "The \"something else\" answer must be text.")
+			return DecisionAnsweredPayload{}, false, decisionRule("card_note_invalid", "The \"something else\" answer must be text.")
 		}
 		note = strings.TrimSpace(text)
 	}
 	choice := ""
-	if raw, present := content[decisionCardQuestion]; present {
+	if raw, present := content[questionField]; present {
 		text, ok := raw.(string)
 		if !ok {
-			return DecisionAnsweredPayload{}, decisionRule("card_option_invalid", "Choose one of the options.")
+			return DecisionAnsweredPayload{}, false, decisionRule("card_option_invalid", "Choose one of the options.")
 		}
 		choice = strings.TrimSpace(text)
 	}
 	if choice == "" {
 		if note == "" {
-			return DecisionAnsweredPayload{}, decisionRule("card_empty", "Choose an option or say what to do.")
+			return DecisionAnsweredPayload{}, false, nil
 		}
-		return DecisionAnsweredPayload{Choice: DecisionChoiceOther, Note: note}, nil
+		return DecisionAnsweredPayload{Choice: DecisionChoiceOther, Note: note}, true, nil
 	}
 	option, err := strconv.Atoi(choice)
 	if err != nil || option < 1 {
-		return DecisionAnsweredPayload{}, decisionRule("card_option_invalid", "Choose one of the options.")
+		return DecisionAnsweredPayload{}, false, decisionRule("card_option_invalid", "Choose one of the options.")
 	}
-	return DecisionAnsweredPayload{Choice: DecisionChoiceOption, Option: option, Note: note}, nil
+	return DecisionAnsweredPayload{Choice: DecisionChoiceOption, Option: option, Note: note}, true, nil
 }
 
 // DecisionCardRef names one decision card waiting for an answer.

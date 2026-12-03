@@ -150,7 +150,8 @@ func TestAnsweringACardRecordsTheLedgerAnswerFromThePhone(t *testing.T) {
 	}
 	f.reconcile(t)
 	request := domain.DecisionCardRequestID(call.ID)
-	content := map[string]any{"question_0": "2", "question_0_custom": "Rotate monthly"}
+	q, c := domain.DecisionCardFields(call.ID)
+	content := map[string]any{q: "2", c: "Rotate monthly"}
 	if err := f.cards.Resolve(ctx, phone, f.chat, request, CardAccept, content); err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
@@ -167,7 +168,7 @@ func TestAnsweringACardRecordsTheLedgerAnswerFromThePhone(t *testing.T) {
 		t.Fatalf("card still pending after its answer: %+v", card)
 	}
 	// The phone retries a send whose response it lost: the same answer, once.
-	if err := f.cards.Resolve(ctx, phone, f.chat, request, CardAccept, map[string]any{"question_0": "1"}); err != nil {
+	if err := f.cards.Resolve(ctx, phone, f.chat, request, CardAccept, map[string]any{q: "1"}); err != nil {
 		t.Fatalf("retry: %v", err)
 	}
 	if n := answeredEntries(*f.appended, call.ID); n != 1 {
@@ -189,7 +190,8 @@ func TestAStaleCardNeverChangesAnAnswerGivenElsewhere(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The projector has not run yet, so the card is still pending.
-	err = f.cards.Resolve(ctx, phone, f.chat, domain.DecisionCardRequestID(call.ID), CardAccept, map[string]any{"question_0": "2"})
+	q, _ := domain.DecisionCardFields(call.ID)
+	err = f.cards.Resolve(ctx, phone, f.chat, domain.DecisionCardRequestID(call.ID), CardAccept, map[string]any{q: "2"})
 	if !errors.Is(err, ports.ErrChatRequestNotPending) {
 		t.Fatalf("stale card error = %v, want not pending", err)
 	}
@@ -239,7 +241,8 @@ func TestCardAnswersAreThePersonsAndOnlyThroughTheirOwnSession(t *testing.T) {
 	}
 	f.reconcile(t)
 	request := domain.DecisionCardRequestID(call.ID)
-	pick := map[string]any{"question_0": "1"}
+	q, _ := domain.DecisionCardFields(call.ID)
+	pick := map[string]any{q: "1"}
 
 	// An agent cannot answer its own call through the card.
 	if err := f.cards.Resolve(ctx, Actor{Session: f.chat}, f.chat, request, CardAccept, pick); apiCode(err) != "DECISION_PERSON_ONLY" {
@@ -249,11 +252,11 @@ func TestCardAnswersAreThePersonsAndOnlyThroughTheirOwnSession(t *testing.T) {
 	if err := f.cards.Resolve(ctx, phone, f.w1, request, CardAccept, pick); !errors.Is(err, ports.ErrChatRequestNotPending) {
 		t.Fatalf("other session error = %v", err)
 	}
-	// A form the card does not have is rejected and the card stays answerable.
-	if err := f.cards.Resolve(ctx, phone, f.chat, request, CardAccept, map[string]any{}); apiCode(err) == "" {
-		t.Fatalf("empty form error = %v, want a validation error", err)
+	// An answer the card cannot hold is rejected and the card stays answerable.
+	if err := f.cards.Resolve(ctx, phone, f.chat, request, CardAccept, map[string]any{q: "Keep"}); apiCode(err) == "" {
+		t.Fatalf("non-numeric option error = %v, want a validation error", err)
 	}
-	if err := f.cards.Resolve(ctx, phone, f.chat, request, CardAccept, map[string]any{"question_0": "9"}); apiCode(err) == "" {
+	if err := f.cards.Resolve(ctx, phone, f.chat, request, CardAccept, map[string]any{q: "9"}); apiCode(err) == "" {
 		t.Fatalf("out-of-range option error = %v, want a validation error", err)
 	}
 	if card, _ := f.card(t, call.ID); card.Status != domain.ActivityStatusPending {
@@ -261,5 +264,58 @@ func TestCardAnswersAreThePersonsAndOnlyThroughTheirOwnSession(t *testing.T) {
 	}
 	if n := answeredEntries(*f.appended, call.ID); n != 0 {
 		t.Fatalf("answered entries = %d, want 0", n)
+	}
+}
+
+// The phone keeps one card mounted while the next call's card replaces the
+// last, and its form state is not cleared between them. Skip on the second
+// card sends that state: it must never become the second call's answer.
+func TestConsecutiveCardsNeverCarryAnAnswerOver(t *testing.T) {
+	f := newCardFixture(t)
+	ctx := context.Background()
+	first, err := f.service.Raise(ctx, Actor{Session: f.chat}, validRaiseInput())
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := f.service.Raise(ctx, Actor{Session: f.chat}, validRaiseInput())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.reconcile(t)
+	firstField, _ := domain.DecisionCardFields(first.ID)
+	leftover := map[string]any{firstField: "1"}
+	if err := f.cards.Resolve(ctx, phone, f.chat, domain.DecisionCardRequestID(first.ID), CardAccept, leftover); err != nil {
+		t.Fatalf("answer first card: %v", err)
+	}
+
+	// Skip on the second card, with the first card's answer still in the form.
+	if err := f.cards.Resolve(ctx, phone, f.chat, domain.DecisionCardRequestID(second.ID), CardAccept, leftover); err != nil {
+		t.Fatalf("skip second card: %v", err)
+	}
+	if n := answeredEntries(*f.appended, second.ID); n != 0 {
+		t.Fatalf("skipped card recorded %d answers from the previous card", n)
+	}
+	if still, _, _ := f.store.GetDecisionCall(ctx, second.ID); still.State != domain.DecisionStateNeedsYou {
+		t.Fatalf("second call after skip = %+v, want still waiting", still)
+	}
+	if card, _ := f.card(t, second.ID); card.Status == domain.ActivityStatusPending {
+		t.Fatalf("skipped card still pending: %+v", card)
+	}
+
+	// Typing on a third card with the leftovers still there records only what
+	// was typed for that card.
+	third, err := f.service.Raise(ctx, Actor{Session: f.chat}, validRaiseInput())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.reconcile(t)
+	_, thirdCustom := domain.DecisionCardFields(third.ID)
+	typed := map[string]any{firstField: "1", thirdCustom: "Use the vault"}
+	if err := f.cards.Resolve(ctx, phone, f.chat, domain.DecisionCardRequestID(third.ID), CardAccept, typed); err != nil {
+		t.Fatalf("answer third card: %v", err)
+	}
+	answered, _, _ := f.store.GetDecisionCall(ctx, third.ID)
+	if answered.Choice != domain.DecisionChoiceOther || answered.Note != "Use the vault" || answered.Option != 0 {
+		t.Fatalf("third call = %+v, want only the typed answer", answered)
 	}
 }

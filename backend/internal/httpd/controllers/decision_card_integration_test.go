@@ -67,11 +67,12 @@ func TestPhoneAnswersADecisionThroughItsChatCard(t *testing.T) {
 		DecisionCards: decisionsvc.NewCards(decisionsvc.CardsDeps{Service: ledger, Store: store}),
 	}, httpd.ControlDeps{}))
 	t.Cleanup(server.Close)
+	optionField, _ := domain.DecisionCardFields(call.ID)
 	answer := func() int {
 		t.Helper()
 		req, err := http.NewRequest(http.MethodPost,
 			server.URL+"/api/v1/sessions/"+string(session.ID)+"/conversation/inputs/ao-decision%3A"+call.ID+"/resolve",
-			bytes.NewReader([]byte(`{"action":"accept","content":{"question_0":"2"}}`)))
+			bytes.NewReader([]byte(`{"action":"accept","content":{"`+optionField+`":"2"}}`)))
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -71,7 +71,8 @@ func TestDecisionCardDetailIsTheFormThePhoneAnswers(t *testing.T) {
 	if !strings.Contains(detail.Message, "Keep or revert the merge?") {
 		t.Fatalf("message = %q", detail.Message)
 	}
-	question := detail.Schema.Properties["question_0"]
+	questionField, customField := DecisionCardFields("dec_1")
+	question := detail.Schema.Properties[questionField]
 	if question.Type != "string" || !strings.HasPrefix(question.Description, "Keep or revert the merge?") ||
 		!strings.Contains(question.Description, "Two held PRs merged under your login.") ||
 		!strings.Contains(question.Description, "Both passed review.") {
@@ -82,39 +83,72 @@ func TestDecisionCardDetailIsTheFormThePhoneAnswers(t *testing.T) {
 		question.OneOf[1].Const != "2" || question.OneOf[1].Title != "Revert" || question.OneOf[1].Description != "Open revert PRs." {
 		t.Fatalf("options = %+v", question.OneOf)
 	}
-	custom := detail.Schema.Properties["question_0_custom"]
+	custom := detail.Schema.Properties[customField]
 	if custom.Type != "string" || custom.MaxLength != MaxDecisionNote || custom.Title == "" {
 		t.Fatalf("something else = %+v", custom)
 	}
 }
 
+// Each card's fields are its own. The phone keeps one card mounted while the
+// next call's card replaces the last, so its form state can still hold the
+// previous card's answer; a shared field name would carry that answer over.
+func TestDecisionCardFieldsAreUniquePerCall(t *testing.T) {
+	q1, c1 := DecisionCardFields("dec_1")
+	q2, c2 := DecisionCardFields("dec_2")
+	if q1 == q2 || c1 == c2 || c1 != q1+"_custom" || c2 != q2+"_custom" {
+		t.Fatalf("fields = %s/%s and %s/%s", q1, c1, q2, c2)
+	}
+	if again, _ := DecisionCardFields("dec_1"); again != q1 {
+		t.Fatalf("fields are not stable: %s then %s", q1, again)
+	}
+	// The phone pages only question_<n> / question_<n>_custom.
+	for _, name := range []string{q1, c1, q2, c2} {
+		if !strings.HasPrefix(name, "question_") {
+			t.Fatalf("field %q is not in the question_<n> form", name)
+		}
+	}
+}
+
 func TestDecisionCardAnswerMapsTheForm(t *testing.T) {
+	q, c := DecisionCardFields("dec_1")
 	for _, tc := range []struct {
 		name    string
 		content map[string]any
 		want    DecisionAnsweredPayload
 	}{
-		{"option", map[string]any{"question_0": "2"}, DecisionAnsweredPayload{Choice: DecisionChoiceOption, Option: 2}},
-		{"something else", map[string]any{"question_0_custom": "  Revert only #22123  "}, DecisionAnsweredPayload{Choice: DecisionChoiceOther, Note: "Revert only #22123"}},
-		{"option with a note", map[string]any{"question_0": "1", "question_0_custom": "and tell Andrew"}, DecisionAnsweredPayload{Choice: DecisionChoiceOption, Option: 1, Note: "and tell Andrew"}},
-		{"blank text is no note", map[string]any{"question_0": "1", "question_0_custom": "   "}, DecisionAnsweredPayload{Choice: DecisionChoiceOption, Option: 1}},
+		{"option", map[string]any{q: "2"}, DecisionAnsweredPayload{Choice: DecisionChoiceOption, Option: 2}},
+		{"something else", map[string]any{c: "  Revert only #22123  "}, DecisionAnsweredPayload{Choice: DecisionChoiceOther, Note: "Revert only #22123"}},
+		{"option with a note", map[string]any{q: "1", c: "and tell Andrew"}, DecisionAnsweredPayload{Choice: DecisionChoiceOption, Option: 1, Note: "and tell Andrew"}},
+		{"blank text is no note", map[string]any{q: "1", c: "   "}, DecisionAnsweredPayload{Choice: DecisionChoiceOption, Option: 1}},
+		{"another card's leftover answer is ignored", map[string]any{"question_0": "1", c: "Revert"}, DecisionAnsweredPayload{Choice: DecisionChoiceOther, Note: "Revert"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := DecisionCardAnswer(tc.content)
-			if err != nil || got != tc.want {
-				t.Fatalf("answer = %+v err=%v, want %+v", got, err, tc.want)
+			got, answered, err := DecisionCardAnswer("dec_1", tc.content)
+			if err != nil || !answered || got != tc.want {
+				t.Fatalf("answer = %+v answered=%v err=%v, want %+v", got, answered, err, tc.want)
 			}
 		})
 	}
+	// Nothing of this card's own (Skip, or only a previous card's leftovers):
+	// no answer, and no error.
+	other, _ := DecisionCardFields("dec_other")
 	for name, content := range map[string]map[string]any{
-		"empty":         {},
-		"blank":         {"question_0": "", "question_0_custom": " "},
-		"not a number":  {"question_0": "Keep"},
-		"zero":          {"question_0": "0"},
-		"array":         {"question_0": []any{"1"}},
-		"unknown field": {"question_0": "1", "question_7": "2"},
+		"empty":                  {},
+		"blank":                  {q: "", c: " "},
+		"only another card's":    {other: "1"},
+		"only an agent question": {"question_0": "1", "question_0_custom": "x"},
 	} {
-		if got, err := DecisionCardAnswer(content); err == nil {
+		if got, answered, err := DecisionCardAnswer("dec_1", content); err != nil || answered {
+			t.Fatalf("%s: answer = %+v answered=%v err=%v, want no answer", name, got, answered, err)
+		}
+	}
+	for name, content := range map[string]map[string]any{
+		"not a number":  {q: "Keep"},
+		"zero":          {q: "0"},
+		"array":         {q: []any{"1"}},
+		"note not text": {c: 7},
+	} {
+		if got, _, err := DecisionCardAnswer("dec_1", content); err == nil {
 			t.Fatalf("%s: answer = %+v, want an error", name, got)
 		}
 	}

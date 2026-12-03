@@ -244,8 +244,9 @@ func NewCards(d CardsDeps) *Cards {
 // Resolve applies one card answer submitted through a session's chat. Accept
 // records the ledger answer (the person only, recorded with the request's
 // surface; the card's request id is the idempotency key, so a retry of a lost
-// response records nothing new). Decline and cancel close the card and write
-// nothing: the call stays waiting on the desktop. A card that is not waiting,
+// response records nothing new). An accept with no answer of this card's own
+// (Skip), decline and cancel close the card and write nothing: the call stays
+// waiting on the desktop. A card that is not waiting,
 // or a call answered elsewhere, reports ports.ErrChatRequestNotPending.
 func (c *Cards) Resolve(
 	ctx context.Context,
@@ -287,9 +288,14 @@ func (c *Cards) Resolve(
 	default:
 		return apierr.Invalid("DECISION_CARD_ACTION_INVALID", "A card is answered with accept, decline or cancel.", nil)
 	}
-	answer, err := domain.DecisionCardAnswer(content)
+	answer, answered, err := domain.DecisionCardAnswer(callID, content)
 	if err != nil {
 		return invalidDecision(err)
+	}
+	if !answered {
+		// Skip, or a form holding only another card's leftovers: nothing is
+		// recorded, and the card closes like a decline.
+		return closeCard(ctx, c.store, conversation.ID, requestID, "skipped", c.now())
 	}
 	_, err = c.svc.Answer(ctx, actor, callID, AnswerInput{
 		Choice: answer.Choice, Option: answer.Option, Note: answer.Note,
