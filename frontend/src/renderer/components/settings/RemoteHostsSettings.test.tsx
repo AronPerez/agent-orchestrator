@@ -274,3 +274,18 @@ it("names the newer release this computer has downloaded as a self-hosted host's
 	localUpdate.status = { state: "idle" };
 	useHostUpdateStore.setState({ byUrl: {} });
 });
+
+it("opens a saved host's connectors, in Developer mode only", async () => {
+	useUiStore.setState({ developerMode: false, remoteHosts: true, settingsModal: null });
+	saved.entries = [{ hostId: "box-a", label: "Box A", url: "http://box-a:3001" }];
+	const view = renderSettings();
+	await screen.findByText("Box A");
+	expect(screen.queryByRole("button", { name: "Connectors on Box A" })).not.toBeInTheDocument();
+	view.unmount();
+
+	useUiStore.setState({ developerMode: true });
+	renderSettings();
+	fireEvent.click(await screen.findByRole("button", { name: "Connectors on Box A" }));
+	expect(useUiStore.getState().settingsModal).toMatchObject({ scope: "global", section: "connectors", hostId: "box-a" });
+	useUiStore.setState({ settingsModal: null, developerMode: false });
+});

@@ -17,7 +17,7 @@ import { TooltipProvider } from "./ui/tooltip";
 const { harnessSettingsSectionMock, triageLaunch } = vi.hoisted(() => ({
 	harnessSettingsSectionMock: vi.fn(), triageLaunch: vi.fn(),
 }));
-vi.mock("../lib/shell-context", () => ({ useShell: () => ({ daemonStatus: { state: "ready" } }) }));
+vi.mock("../lib/shell-context", () => ({ useShell: () => ({ daemonStatus: { state: "ready" } }), useShellMaybe: () => null }));
 
 vi.mock("./settings/HarnessSettingsSection", () => ({
 	HarnessSettingsSection: (props: { focusAgentId?: string; hostId?: string; titleHidden?: boolean }) => {

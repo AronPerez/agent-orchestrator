@@ -81,7 +81,8 @@ describe("ConnectorProposalDock", () => {
 	it("asks and answers the machine that runs the chat", async () => {
 		const local = vi.spyOn(apiClient, "GET");
 		const remote = {
-			GET: vi.fn(async () => ({ data: { proposals: [sentry] } })),
+			// A host that hides secrets from other machines says so in each proposal it lists.
+			GET: vi.fn(async () => ({ data: { proposals: [{ ...sentry, redacted: true }] } })),
 			POST: vi.fn(async () => ({ data: {} })),
 		};
 		const pick = vi.spyOn(hostClients, "clientForSessionHost").mockReturnValue(remote as never);

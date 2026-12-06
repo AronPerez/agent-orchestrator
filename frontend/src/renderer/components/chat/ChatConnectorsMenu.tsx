@@ -173,15 +173,11 @@ export function ChatConnectorsMenu({ sessionId, hostId, agentName, servers, ownS
 						</>
 					) : null}
 				</div>
-				{hostId ? null : (
-					<>
-						<DropdownMenuSeparator />
-						<DropdownMenuItem onSelect={() => useUiStore.getState().openGlobalSettings("connectors", { preserveProject: true })}>
-							<Settings2 aria-hidden="true" />
-							{t("chat.connectors.manage")}
-						</DropdownMenuItem>
-					</>
-				)}
+				<DropdownMenuSeparator />
+				<DropdownMenuItem onSelect={() => useUiStore.getState().openGlobalSettings("connectors", { preserveProject: true, ...(hostId ? { hostId } : {}) })}>
+					<Settings2 aria-hidden="true" />
+					{t("chat.connectors.manage")}
+				</DropdownMenuItem>
 			</DropdownMenuContent>
 		</DropdownMenu>
 		{signingIn ? (

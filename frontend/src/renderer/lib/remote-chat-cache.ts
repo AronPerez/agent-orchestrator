@@ -54,7 +54,7 @@ function removeObservedQueries(queryClient: QueryClient, queryKey: QueryKey, exa
 // These queries share the host's access lifetime but are never written to disk.
 function memoryHost(key: QueryKey): string | undefined {
 	if (typeof key[1] !== "string") return undefined;
-	if (key[0] === "session-coordination" || (key[0] === "project" && key.length === 3) || key[0] === "project-avatar" || key[0] === "remote-automations" || key[0] === "automation-capability") return key[1];
+	if (key[0] === "session-coordination" || (key[0] === "project" && key.length === 3) || key[0] === "project-avatar" || key[0] === "remote-automations" || key[0] === "automation-capability" || key[0] === "remote-connectors") return key[1];
 	return undefined;
 }
 

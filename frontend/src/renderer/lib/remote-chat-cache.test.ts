@@ -12,6 +12,8 @@ function seeded() {
 		client.setQueryData(["remote-automations", hostId], []);
 		client.setQueryData(["remote-automations", hostId, "automation-1", "runs"], []);
 		client.setQueryData(["automation-capability", hostId, "run"], false);
+		client.setQueryData(["remote-connectors", hostId], []);
+		client.setQueryData(["remote-connectors", hostId, "connector-1"], { id: "connector-1" });
 		client.setQueryData(["project", hostId, "same"], { repo: `https://github.com/${hostId}/repo` });
 		client.setQueryData(["project-avatar", hostId, "same", "https://avatars.githubusercontent.com/u/42"], "data:image/png;base64,cGl4ZWxz");
 		client.setQueryData(["project-avatar", hostId, "same", "metadata"], { repo: `https://github.com/${hostId}/repo` });
@@ -37,6 +39,9 @@ it("prunes a removed account host while keeping locally paired and local history
 	expect(client.getQueryData(["remote-automations", "box-b", "automation-1", "runs"])).toBeUndefined();
 	expect(client.getQueryData(["automation-capability", "box-b", "run"])).toBeUndefined();
 	expect(client.getQueryData(["remote-automations", "box-a"])).toBeDefined();
+	expect(client.getQueryData(["remote-connectors", "box-b"])).toBeUndefined();
+	expect(client.getQueryData(["remote-connectors", "box-b", "connector-1"])).toBeUndefined();
+	expect(client.getQueryData(["remote-connectors", "box-a"])).toBeDefined();
 	expect(client.getQueryData(["project", "box-b", "same"])).toBeUndefined();
 	expect(client.getQueryData(["project-avatar", "box-b", "same", "https://avatars.githubusercontent.com/u/42"])).toBeUndefined();
 	expect(client.getQueryData(["project-avatar", "box-a", "same", "https://avatars.githubusercontent.com/u/42"])).toBeDefined();
@@ -55,6 +60,8 @@ it("drops everything kept for a host that refused this device", async () => {
 	expect(client.getQueryData(["session-coordination", "box-b", "session-1"])).toBeUndefined();
 	expect(client.getQueryData(["session-coordination", "box-a", "session-1"])).toBeDefined();
 	expect(client.getQueryData(["remote-conversation", "box-a", "session-1"])).toBeDefined();
+	expect(client.getQueryData(["remote-connectors", "box-b"])).toBeUndefined();
+	expect(client.getQueryData(["remote-connectors", "box-a"])).toBeDefined();
 	expect(client.getQueryData(["project", "box-b", "same"])).toBeUndefined();
 	expect(client.getQueryData(["project-avatar", "box-b", "same", "https://avatars.githubusercontent.com/u/42"])).toBeUndefined();
 	expect(client.getQueryData(["project-avatar", "box-b", "same", "metadata"])).toBeUndefined();

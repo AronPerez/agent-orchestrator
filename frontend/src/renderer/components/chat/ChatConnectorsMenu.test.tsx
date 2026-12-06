@@ -27,7 +27,7 @@ const three = {
 	},
 };
 
-it("does not offer this computer's connector settings in a chat on another machine", async () => {
+it("opens the connector settings of the other machine from a chat on it", async () => {
 	const remote = { GET: vi.fn(async () => ({ data: { connectors: [{ key: "linear", name: "Linear", transport: "http", status: "needs_signin", enabled: true, calls: 0 }] } })) };
 	vi.spyOn(hostClients, "clientForSessionHost").mockReturnValue(remote as never);
 	const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -38,8 +38,10 @@ it("does not offer this computer's connector settings in a chat on another machi
 	);
 	await userEvent.setup().click(await screen.findByRole("button"));
 	expect(await screen.findByText("Linear")).toBeInTheDocument();
-	expect(screen.queryByRole("menuitem", { name: "Manage connectors" })).not.toBeInTheDocument();
+	await userEvent.setup().click(screen.getByRole("menuitem", { name: "Manage connectors" }));
+	expect(useUiStore.getState().settingsModal).toMatchObject({ scope: "global", section: "connectors", hostId: "air" });
 	vi.restoreAllMocks();
+	useUiStore.setState({ settingsModal: null });
 });
 
 describe("ChatConnectorsMenu", () => {
@@ -120,7 +122,7 @@ describe("ChatConnectorsMenu", () => {
 		const local = vi.spyOn(apiClient, "POST");
 		const remote = {
 			GET: vi.fn(async () => ({ data: { connectors: [{ key: "sentry", name: "Sentry", transport: "http", auth: "oauth", status: "needs_signin", enabled: true, calls: 0 }] } })),
-			POST: vi.fn(async () => ({ data: { authorizationUrl: "https://sentry.example/authorize", callbackUrl: "http://127.0.0.1:3011/oauth/mcp/callback", connector: {} } })),
+			POST: vi.fn(async () => ({ data: { authorizationUrl: "https://sentry.example/authorize", callbackUrl: "http://127.0.0.1:3011/oauth/mcp/callback", connector: { redacted: true } } })),
 		};
 		vi.spyOn(hostClients, "clientForSessionHost").mockReturnValue(remote as never);
 		vi.spyOn(aoBridge.app, "openExternal").mockResolvedValue(undefined as never);

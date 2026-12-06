@@ -44,7 +44,7 @@ const NOW = "2026-12-06T12:00:00Z";
 function connector(overrides: Partial<Connector> = {}): Connector {
 	return {
 		id: "connector-1", key: "linear", name: "Linear", transport: "http", url: "https://mcp.linear.app/mcp", args: [], envKeys: [], headerKeys: [],
-		auth: "oauth", signedIn: false, enabled: true, status: "needs_signin", tools: [], createdAt: NOW, updatedAt: NOW, ...overrides,
+		auth: "oauth", signedIn: false, enabled: true, status: "needs_signin", tools: [], createdAt: NOW, updatedAt: NOW, redacted: true, ...overrides,
 	};
 }
 
@@ -234,6 +234,30 @@ describe("writes name their host", () => {
 		await waitFor(() => expect(result.current.error?.message).toBe("Could not save"));
 	});
 
+	it("puts back only the connector whose switch failed, not what changed beside it meanwhile", async () => {
+		let failA: () => void = () => undefined;
+		const refused = new Promise<void>((resolve) => { failA = resolve; });
+		daemons.set("box-a", () => errorReply(500, "CONNECTOR_UPDATE_FAILED", "Could not save"));
+		await connectHost("http://box-a:3001");
+		const baseFetch = globalThis.fetch;
+		vi.stubGlobal("fetch", vi.fn(async (input: Request) => {
+			if (input.method === "PATCH") await refused;
+			return baseFetch(input);
+		}));
+		const client = newClient();
+		const key = remoteConnectorsQueryKey("box-a");
+		client.setQueryData(key, [connector({ id: "a", key: "a", enabled: true }), connector({ id: "b", key: "b", enabled: true }), connector({ id: "c", key: "c", enabled: true })]);
+		const { result } = renderHook(() => useUpdateConnector(), { wrapper: wrapperFor(client) });
+		let toggle: Promise<unknown> = Promise.resolve();
+		act(() => { toggle = result.current.mutateAsync({ hostId: "box-a", id: "a", body: { enabled: false } }).catch(() => undefined); });
+		await waitFor(() => expect(client.getQueryData<Connector[]>(key)?.find((item) => item.id === "a")?.enabled).toBe(false));
+		// While that waits: connector b is removed and connector c is switched off, both answered.
+		client.setQueryData<Connector[]>(key, (current) => current?.filter((item) => item.id !== "b").map((item) => (item.id === "c" ? { ...item, enabled: false } : item)));
+		failA();
+		await act(async () => { await toggle; });
+		expect(client.getQueryData<Connector[]>(key)?.map((item) => `${item.id}:${item.enabled}`)).toEqual(["a:true", "c:false"]);
+	});
+
 	it("waits for the host before showing an edit that may hold secret values", async () => {
 		daemons.set("box-a", () => errorReply(500, "CONNECTOR_UPDATE_FAILED"));
 		await connectHost("http://box-a:3001");
@@ -328,6 +352,51 @@ describe("what a failure means", () => {
 		localGet.mockResolvedValue({ error: { code: "CONNECTOR_NOT_FOUND", message: "Unknown connector" }, response: { status: 404 } });
 		await connectorsApi.get("ghost").catch(() => undefined);
 		expect(recheck).not.toHaveBeenCalled();
+	});
+});
+
+describe("a host that does not say its answers hide secrets", () => {
+	const raw = connector({ transport: "stdio", url: undefined, command: "npx", args: ["--api-key=RAWSECRET"], auth: "none", redacted: undefined });
+
+	it("is refused before anything of it reaches the cache", async () => {
+		daemons.set("box-a", () => ({ body: { connectors: [raw] } }));
+		await connectHost("http://box-a:3001");
+		const client = newClient();
+		const { result } = renderHook(() => {
+			const { data, isError, error } = useConnectors("box-a");
+			return { data, isError, error };
+		}, { wrapper: wrapperFor(client) });
+		await waitFor(() => expect(result.current.isError).toBe(true), { timeout: 5_000 });
+		expect(result.current.data).toBeUndefined();
+		expect(JSON.stringify(client.getQueryCache().getAll().map((query) => query.state.data))).not.toContain("RAWSECRET");
+		expect(result.current.error).toMatchObject({ code: "CONNECTOR_HOST_OUTDATED" });
+		expect(classifyConnectorError(result.current.error)).toBe("unsupported");
+	});
+
+	it("is refused for each other answer that carries a connector or a proposal", async () => {
+		daemons.set("box-a", (_method, path) => {
+			if (path.endsWith("/connect")) return { body: { authorizationUrl: "https://auth.example.com/a", callbackUrl: "http://127.0.0.1:3001/oauth/mcp/callback", connector: raw } };
+			if (path.endsWith("/approve")) return { body: { proposal: {}, connector: raw } };
+			if (path.endsWith("/proposals")) return { body: { proposals: [{ id: "p1", sessionId: "s1", key: "k", name: "k", transport: "stdio", args: ["--token=RAWSECRET"], envKeys: [], headerKeys: [], auth: "none", state: "pending", createdAt: NOW }] } };
+			return { body: { connector: raw } };
+		});
+		await connectHost("http://box-a:3001");
+		for (const request of [
+			connectorsApi.get("connector-1", "box-a"),
+			connectorsApi.test("connector-1", "box-a"),
+			connectorsApi.startSignIn("connector-1", "box-a"),
+			connectorsApi.finishSignIn("connector-1", "http://127.0.0.1:3001/oauth/mcp/callback?code=c&state=s", "box-a"),
+			connectorsApi.sessionProposals("s1", "box-a"),
+			connectorsApi.approveProposal("p1", {}, "box-a"),
+		]) {
+			expect(await request.catch((error: unknown) => error)).toMatchObject({ code: "CONNECTOR_HOST_OUTDATED", hostId: "box-a" });
+		}
+	});
+
+	it("is no concern of this computer's own daemon, which shows its connectors as stored", async () => {
+		localGet.mockResolvedValue({ data: { connectors: [{ ...raw, redacted: undefined }] } });
+		expect(await connectorsApi.list()).toHaveLength(1);
+		expect(await connectorsApi.list("local")).toHaveLength(1);
 	});
 });
 
