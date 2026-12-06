@@ -58,7 +58,11 @@ func (s *Store) ListBacklogTasks(ctx context.Context, filter domain.BacklogFilte
 	if filter.ProjectID != nil {
 		project = string(*filter.ProjectID)
 	}
-	rows, err := s.qr.ListBacklogTasks(ctx, gen.ListBacklogTasksParams{ProjectID: project, IncludeHistory: filter.IncludeHistory, RowLimit: limit})
+	var status any
+	if filter.Status != nil {
+		status = string(*filter.Status)
+	}
+	rows, err := s.qr.ListBacklogTasks(ctx, gen.ListBacklogTasksParams{ProjectID: project, TaskStatus: status, IncludeHistory: filter.IncludeHistory, RowLimit: limit})
 	if err != nil {
 		return nil, fmt.Errorf("list backlog tasks: %w", err)
 	}

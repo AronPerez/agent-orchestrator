@@ -31,6 +31,15 @@ const (
 	BacklogExpired BacklogTaskStatus = "expired"
 )
 
+// Valid reports whether s is a stored backlog lifecycle state.
+func (s BacklogTaskStatus) Valid() bool {
+	switch s {
+	case BacklogQueued, BacklogStarting, BacklogRunning, BacklogFinished, BacklogFailed, BacklogRemoved, BacklogExpired:
+		return true
+	}
+	return false
+}
+
 // Terminal reports whether the status is final.
 func (s BacklogTaskStatus) Terminal() bool {
 	switch s {
@@ -117,6 +126,7 @@ type BacklogTask struct {
 // tasks are listed; IncludeHistory adds ended ones.
 type BacklogFilter struct {
 	ProjectID      *ProjectID
+	Status         *BacklogTaskStatus
 	IncludeHistory bool
 	Limit          int64
 }

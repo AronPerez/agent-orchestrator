@@ -152,6 +152,8 @@ ao project set-config <id> [flags]
 | `--canonical-repo-url string` | Explicit upstream HTTPS repository URL used for PR claims (same provider, host, and port as `origin`) | - |
 | `--clear` | Clear all config | - |
 | `--config-json string` | Full config as a JSON object (overrides field flags) | - |
+| `--concurrency-max int` | Maximum active sessions started from this project's backlog; manual starts and issue intake use separate capacity | `0` uses `3` |
+| `--concurrency-starts-per-tick int` | Maximum backlog session starts in one scheduler tick | `0` uses `2` |
 | `--default-branch string` | Base branch new session worktrees are created from | - |
 | `--env stringArray` | Env var `KEY=VALUE` forwarded into sessions (repeatable) | - |
 | `--json` | Output the updated project as JSON | - |
@@ -212,4 +214,10 @@ ao project set-config agent-orchestrator --agent-rules-file docs/ao-worker-rules
 # Enable assignee-scoped issue intake (requires AO_TRACKER_INTAKE=on)
 ao project set-config agent-orchestrator --tracker-intake \
   --tracker-repo owner/repo --tracker-assignee alice
+```
+
+```bash
+# Limit only sessions started from this project's backlog
+ao project set-config agent-orchestrator \
+  --concurrency-max 4 --concurrency-starts-per-tick 1
 ```

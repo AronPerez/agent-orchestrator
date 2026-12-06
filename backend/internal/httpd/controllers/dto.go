@@ -3245,6 +3245,85 @@ type ListAutomationRunsResponse struct {
 	NextCursor string                  `json:"nextCursor,omitempty"`
 }
 
+// BacklogTaskIDParam identifies one durable backlog task.
+type BacklogTaskIDParam struct {
+	TaskID string `path:"taskId" description:"Backlog task identifier."`
+}
+
+// ListBacklogTasksQuery filters the per-machine project backlog.
+type ListBacklogTasksQuery struct {
+	Project string `query:"project,omitempty" description:"Project identifier."`
+	Status  string `query:"status,omitempty" enum:"queued,starting,running,finished,failed,removed,expired"`
+	All     *bool  `query:"all,omitempty" description:"Include finished, failed, removed and expired task history."`
+}
+
+// EnqueueBacklogTaskRequest is one worker task to start when capacity is free.
+type EnqueueBacklogTaskRequest struct {
+	Name             string `json:"name,omitempty"`
+	Prompt           string `json:"prompt"`
+	IssueID          string `json:"issueId,omitempty"`
+	Harness          string `json:"harness,omitempty" description:"Agent harness; empty uses the project's worker default."`
+	Model            string `json:"model,omitempty"`
+	Effort           string `json:"effort,omitempty"`
+	Priority         string `json:"priority,omitempty" enum:"urgent,high,normal,low" description:"Start-order band; defaults to normal."`
+	ExpiresInSeconds int64  `json:"expiresInSeconds,omitempty" minimum:"0" description:"How long the task may wait; zero uses 7 days."`
+}
+
+// BumpBacklogTaskRequest optionally moves a task into another priority band.
+type BumpBacklogTaskRequest struct {
+	Priority *string `json:"priority,omitempty" enum:"urgent,high,normal,low"`
+}
+
+// BacklogTaskResponse is the public backlog task view.
+type BacklogTaskResponse struct {
+	ID           string     `json:"id"`
+	ProjectID    string     `json:"projectId"`
+	Name         string     `json:"name"`
+	Prompt       string     `json:"prompt"`
+	IssueID      string     `json:"issueId,omitempty"`
+	Harness      string     `json:"harness,omitempty"`
+	Model        string     `json:"model,omitempty"`
+	Effort       string     `json:"effort,omitempty"`
+	Priority     string     `json:"priority" enum:"urgent,high,normal,low"`
+	Status       string     `json:"status" enum:"queued,starting,running,finished,failed,removed,expired"`
+	Position     int        `json:"position,omitempty" description:"One-based position in this project's queue; omitted after the task starts."`
+	SessionID    string     `json:"sessionId,omitempty"`
+	AttemptCount int64      `json:"attemptCount"`
+	NotBefore    *time.Time `json:"notBefore,omitempty"`
+	StartedAt    *time.Time `json:"startedAt,omitempty"`
+	FinishedAt   *time.Time `json:"finishedAt,omitempty"`
+	ExpiresAt    *time.Time `json:"expiresAt,omitempty"`
+	ErrorMessage string     `json:"errorMessage,omitempty"`
+	CreatedBy    string     `json:"createdBy"`
+	CreatedAt    time.Time  `json:"createdAt"`
+	UpdatedAt    time.Time  `json:"updatedAt"`
+}
+
+// BacklogSlotsResponse reports current backlog-started session use.
+type BacklogSlotsResponse struct {
+	Used  int `json:"used"`
+	Limit int `json:"limit"`
+}
+
+// BacklogProjectResponse is one project's capacity summary in a list response.
+type BacklogProjectResponse struct {
+	ProjectID string               `json:"projectId"`
+	Slots     BacklogSlotsResponse `json:"slots"`
+}
+
+// BacklogTaskEnvelope wraps a queued or bumped task.
+type BacklogTaskEnvelope struct {
+	Task     BacklogTaskResponse   `json:"task"`
+	Position int                   `json:"position"`
+	Slots    *BacklogSlotsResponse `json:"slots,omitempty"`
+}
+
+// ListBacklogTasksResponse lists tasks and the capacity of their projects.
+type ListBacklogTasksResponse struct {
+	Tasks    []BacklogTaskResponse    `json:"tasks"`
+	Projects []BacklogProjectResponse `json:"projects"`
+}
+
 // AgentInstallResponse is shared by the agent harness start and status routes.
 type AgentInstallResponse = systeminstall.Job
 

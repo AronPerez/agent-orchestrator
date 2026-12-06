@@ -1357,6 +1357,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/backlog": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List durable project backlog tasks */
+        get: operations["listBacklogTasks"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/backlog/{taskId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Remove a queued backlog task */
+        delete: operations["removeBacklogTask"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/backlog/{taskId}/bump": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Move a queued task to the front of a priority band */
+        post: operations["bumpBacklogTask"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/browser/chrome": {
         parameters: {
             query?: never;
@@ -2761,6 +2812,23 @@ export interface paths {
         post?: never;
         /** Remove a project; stops sessions, cleans workspaces, unregisters */
         delete: operations["removeProject"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{id}/backlog": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Queue a worker task for a project */
+        post: operations["enqueueBacklogTask"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -7398,6 +7466,52 @@ export interface components {
             sessionId: string;
             tasks: components["schemas"]["BackgroundTaskResponse"][];
         };
+        BacklogProjectResponse: {
+            projectId: string;
+            slots: components["schemas"]["BacklogSlotsResponse"];
+        };
+        BacklogSlotsResponse: {
+            limit: number;
+            used: number;
+        };
+        BacklogTaskEnvelope: {
+            position: number;
+            slots?: components["schemas"]["BacklogSlotsResponse"];
+            task: components["schemas"]["BacklogTaskResponse"];
+        };
+        BacklogTaskResponse: {
+            /** Format: int64 */
+            attemptCount: number;
+            /** Format: date-time */
+            createdAt: string;
+            createdBy: string;
+            effort?: string;
+            errorMessage?: string;
+            /** Format: date-time */
+            expiresAt?: null | string;
+            /** Format: date-time */
+            finishedAt?: null | string;
+            harness?: string;
+            id: string;
+            issueId?: string;
+            model?: string;
+            name: string;
+            /** Format: date-time */
+            notBefore?: null | string;
+            /** @description One-based position in this project's queue; omitted after the task starts. */
+            position?: number;
+            /** @enum {string} */
+            priority: "urgent" | "high" | "normal" | "low";
+            projectId: string;
+            prompt: string;
+            sessionId?: string;
+            /** Format: date-time */
+            startedAt?: null | string;
+            /** @enum {string} */
+            status: "queued" | "starting" | "running" | "finished" | "failed" | "removed" | "expired";
+            /** Format: date-time */
+            updatedAt: string;
+        };
         BrowserCommandRequest: {
             action: string;
             args?: {
@@ -7439,6 +7553,10 @@ export interface components {
             target: "panel" | "chrome";
             /** @enum {string} */
             transport: "electron-webcontents-debugger" | "chrome-extension";
+        };
+        BumpBacklogTaskRequest: {
+            /** @enum {null|string} */
+            priority?: "urgent" | "high" | "normal" | "low" | null;
         };
         CancelReviewResponse: {
             reviewerHandleId: string;
@@ -9402,6 +9520,25 @@ export interface components {
         EndpointsResponse: {
             endpoints: components["schemas"]["MobileEndpoint"][];
         };
+        EnqueueBacklogTaskRequest: {
+            effort?: string;
+            /**
+             * Format: int64
+             * @description How long the task may wait; zero uses 7 days.
+             */
+            expiresInSeconds?: number;
+            /** @description Agent harness; empty uses the project's worker default. */
+            harness?: string;
+            issueId?: string;
+            model?: string;
+            name?: string;
+            /**
+             * @description Start-order band; defaults to normal.
+             * @enum {string}
+             */
+            priority?: "urgent" | "high" | "normal" | "low";
+            prompt: string;
+        };
         EnsureAgentReadinessRequest: {
             agentIds?: string[];
             /** @enum {string} */
@@ -9720,6 +9857,10 @@ export interface components {
         };
         ListBackgroundTasksResponse: {
             sessions: components["schemas"]["BackgroundTasksResponse"][];
+        };
+        ListBacklogTasksResponse: {
+            projects: components["schemas"]["BacklogProjectResponse"][];
+            tasks: components["schemas"]["BacklogTaskResponse"][];
         };
         ListCatalogModelsResponse: {
             models: string[];
@@ -10267,6 +10408,7 @@ export interface components {
             autonomy?: components["schemas"]["AutonomyConfig"];
             canonicalRepoURL?: string;
             collisionRadar?: components["schemas"]["CollisionRadarConfig"];
+            /** @description Limits only sessions started from this project's backlog. Manual starts and issue intake use separate capacity. Omitted or zero fields use 3 active sessions and 2 starts per scheduler tick. */
             concurrency?: components["schemas"]["AutomatedSessionLimits"];
             containerReap?: components["schemas"]["ContainerReapConfig"];
             defaultBranch?: string;
@@ -16999,6 +17141,215 @@ export interface operations {
             };
         };
     };
+    listBacklogTasks: {
+        parameters: {
+            query?: {
+                /** @description Project identifier. */
+                project?: string;
+                status?: "queued" | "starting" | "running" | "finished" | "failed" | "removed" | "expired";
+                /** @description Include finished, failed, removed and expired task history. */
+                all?: null | boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListBacklogTasksResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    removeBacklogTask: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Backlog task identifier. */
+                taskId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    bumpBacklogTask: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Backlog task identifier. */
+                taskId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BumpBacklogTaskRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BacklogTaskEnvelope"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
     getBrowserChrome: {
         parameters: {
             query?: never;
@@ -22222,6 +22573,78 @@ export interface operations {
             };
             /** @description Internal Server Error */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    enqueueBacklogTask: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Project identifier (registry key). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EnqueueBacklogTaskRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BacklogTaskEnvelope"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Implemented */
+            501: {
                 headers: {
                     [name: string]: unknown;
                 };

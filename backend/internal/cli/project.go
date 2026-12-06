@@ -210,6 +210,8 @@ type projectSetConfigOptions struct {
 	trackerIntake          bool
 	trackerRepo            string
 	trackerAssignee        string
+	concurrencyMax         int
+	concurrencyStarts      int
 	reviewers              []string
 	configJSON             string
 	clear                  bool
@@ -433,6 +435,8 @@ func newProjectSetConfigCommand(ctx *commandContext) *cobra.Command {
 	f.BoolVar(&opts.trackerIntake, "tracker-intake", false, "Opt this project into issue intake (GitHub or GitLab; provider inferred from git origin). Inert unless the daemon also has AO_TRACKER_INTAKE=on")
 	f.StringVar(&opts.trackerRepo, "tracker-repo", "", "Provider-native repo for issue intake (owner/repo or group/subgroup/repo; default: derive from git origin)")
 	f.StringVar(&opts.trackerAssignee, "tracker-assignee", "", "Issue assignee required for intake eligibility")
+	f.IntVar(&opts.concurrencyMax, "concurrency-max", 0, "Maximum active backlog-started sessions (0 uses default 3; manual sessions and issue intake are separate)")
+	f.IntVar(&opts.concurrencyStarts, "concurrency-starts-per-tick", 0, "Maximum backlog session starts per scheduler tick (0 uses default 2)")
 	f.StringArrayVar(&opts.reviewers, "reviewer", nil, "Reviewer harness that reviews worker PRs (repeatable; e.g. claude-code)")
 	f.StringVar(&opts.configJSON, "config-json", "", "Full config as a JSON object (overrides field flags)")
 	f.BoolVar(&opts.clear, "clear", false, "Clear all config")
@@ -445,7 +449,8 @@ var projectConfigFlags = []string{
 	"canonical-repo-url", "default-branch", "session-prefix", "model", "permission",
 	"worker-agent", "orchestrator-agent", "agent-rules", "agent-rules-file",
 	"orchestrator-rules", "orchestrator-rules-file", "env", "symlink", "post-create",
-	"pre-remove", "verify", "orchestrator-prompt-file", "tracker-intake", "tracker-repo", "tracker-assignee", "reviewer",
+	"pre-remove", "verify", "orchestrator-prompt-file", "tracker-intake", "tracker-repo", "tracker-assignee",
+	"concurrency-max", "concurrency-starts-per-tick", "reviewer",
 }
 
 // buildProjectConfig turns the set-config flags into the typed config sent to
@@ -503,6 +508,12 @@ func buildProjectConfig(opts projectSetConfigOptions, changed func(name string) 
 	setIfChanged("tracker-assignee", &cfg.TrackerIntake.Assignee, opts.trackerAssignee)
 	if changed("tracker-intake") {
 		cfg.TrackerIntake.Enabled = opts.trackerIntake
+	}
+	if changed("concurrency-max") {
+		cfg.Concurrency.MaxConcurrent = opts.concurrencyMax
+	}
+	if changed("concurrency-starts-per-tick") {
+		cfg.Concurrency.MaxStartsPerPass = opts.concurrencyStarts
 	}
 	if changed("env") {
 		cfg.Env = env

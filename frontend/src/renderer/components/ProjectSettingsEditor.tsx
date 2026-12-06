@@ -33,6 +33,8 @@ export type ProjectSettingsDraft = {
 	reviewerPermissions: string;
 	autoReview: boolean;
 	stallMinutes?: string;
+	concurrencyMax?: string;
+	concurrencyStartsPerTick?: string;
 	/** Local-only: workers may ask AO to review their own PRs. */
 	workersRequestReview?: boolean;
 	/** Cloud-only: agent commits name the AO GitHub App as a co-author. */
@@ -70,6 +72,7 @@ type Capabilities = {
 	requiredAgents: boolean;
 	workersRequestReview?: boolean;
 	workerContracts?: boolean;
+	concurrency?: boolean;
 	coAuthorCommits?: boolean;
 	/** Shown while the Orchestrator attribution beta is on (Settings, Advanced). */
 	attribution?: boolean;
@@ -87,7 +90,7 @@ type RoleFields = {
 	effort: "workerEffort" | "orchestratorEffort" | "reviewerEffort";
 	permissions: "workerPermissions" | "orchestratorPermissions" | "reviewerPermissions";
 };
-type ValidationField = "agents" | "displayName" | "defaultBranch" | "tuning" | "stallMinutes";
+type ValidationField = "agents" | "displayName" | "defaultBranch" | "tuning" | "stallMinutes" | "concurrency";
 const roleFields: Record<ProjectSettingsRole, RoleFields> = {
 	worker: { agent: "workerAgent", model: "workerModel", mode: "workerMode", effort: "workerEffort", permissions: "workerPermissions" },
 	orchestrator: { agent: "orchestratorAgent", model: "orchestratorModel", mode: "orchestratorMode", effort: "orchestratorEffort", permissions: "orchestratorPermissions" },
@@ -215,6 +218,12 @@ export function ProjectSettingsEditor({ initialValues, section, capabilities, de
 				return { field: "stallMinutes", message: t("settings.project.stallThresholdInvalid") };
 			}
 		}
+		if (capabilities.concurrency) {
+			const limits = [Number(draft.concurrencyMax), Number(draft.concurrencyStartsPerTick)];
+			if (limits.some((limit) => !Number.isInteger(limit) || limit < 0 || limit > 100)) {
+				return { field: "concurrency", message: t("settings.project.backlogConcurrencyInvalid", { defaultValue: "Backlog concurrency limits must be whole numbers from 0 to 100." }) };
+			}
+		}
 		return undefined;
 	};
 	const submit = () => {
@@ -272,6 +281,10 @@ export function ProjectSettingsEditor({ initialValues, section, capabilities, de
 					</ProjectSettingsSection>
 					{capabilities.workerContracts && <ProjectSettingsSection title={t("settings.project.workerContracts")} grouped>
 						{settingRow("stallMinutes", ["stallMinutes"], <ProjectSettingsInputRow id="stallMinutes" label={t("settings.project.stallThreshold")} editLabel={t("settings.field.edit", { label: t("settings.project.stallThreshold") })} editIcon={<Pencil className="settings-inline-edit-icon" aria-hidden="true" />} value={draft.stallMinutes ?? "15"} onChange={(stallMinutes) => patch({ stallMinutes })} />)}
+					</ProjectSettingsSection>}
+					{capabilities.concurrency && <ProjectSettingsSection title={t("settings.project.backlogScheduler", { defaultValue: "Backlog scheduler" })} grouped>
+						{settingRow("concurrencyMax", ["concurrencyMax"], <ProjectSettingsInputRow id="concurrencyMax" label={t("settings.project.backlogConcurrencyMax", { defaultValue: "Concurrent backlog sessions (0 = default 3)" })} editLabel={t("settings.field.edit", { label: t("settings.project.backlogConcurrencyMax", { defaultValue: "Concurrent backlog sessions (0 = default 3)" }) })} editIcon={<Pencil className="settings-inline-edit-icon" aria-hidden="true" />} value={draft.concurrencyMax ?? "0"} invalid={inlineError !== undefined && failed?.field === "concurrency"} onChange={(concurrencyMax) => patch({ concurrencyMax })} />)}
+						{settingRow("concurrencyStartsPerTick", ["concurrencyStartsPerTick"], <ProjectSettingsInputRow id="concurrencyStartsPerTick" label={t("settings.project.backlogConcurrencyStarts", { defaultValue: "Backlog starts per tick (0 = default 2)" })} editLabel={t("settings.field.edit", { label: t("settings.project.backlogConcurrencyStarts", { defaultValue: "Backlog starts per tick (0 = default 2)" }) })} editIcon={<Pencil className="settings-inline-edit-icon" aria-hidden="true" />} value={draft.concurrencyStartsPerTick ?? "0"} invalid={inlineError !== undefined && failed?.field === "concurrency"} onChange={(concurrencyStartsPerTick) => patch({ concurrencyStartsPerTick })} />)}
 					</ProjectSettingsSection>}
 					{capabilities.intake && <ProjectSettingsSection title={t("settings.project.issues")} grouped>{settingRow("intake", ["intakeEnabled", "intakeRepo", "intakeAssignee"], <IntakeFields variant="settings" description={intakeDescription} form={intake} onChange={(values) => patch({ intakeEnabled: values.enabled ?? draft.intakeEnabled, intakeRepo: values.repo ?? draft.intakeRepo, intakeAssignee: values.assignee ?? draft.intakeAssignee })} repoPreview={{ value: draft.intakeRepo.trim() || deriveRepoPath(repository ?? ""), host: deriveRepoHost(repository ?? "") }} />)}</ProjectSettingsSection>}
 					<ProjectSettingsSection title={t("settings.project.pullRequests")} grouped>

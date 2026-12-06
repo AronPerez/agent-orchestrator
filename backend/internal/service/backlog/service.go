@@ -124,6 +124,13 @@ func (s *Service) Enqueue(ctx context.Context, in EnqueueInput) (domain.BacklogT
 	} else if !ok {
 		return domain.BacklogTask{}, 0, apierr.NotFound("PROJECT_NOT_FOUND", "Project "+string(in.ProjectID)+" was not found.")
 	}
+	if in.CreatedBy != "" && in.CreatedBy != "human" {
+		if _, ok, err := s.store.GetSession(ctx, domain.SessionID(in.CreatedBy)); err != nil {
+			return domain.BacklogTask{}, 0, err
+		} else if !ok {
+			in.CreatedBy = "human"
+		}
+	}
 	if in.ExpiresIn == 0 {
 		in.ExpiresIn = domain.DefaultBacklogExpiry
 	}

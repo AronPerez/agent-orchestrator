@@ -81,7 +81,9 @@ func (f *fakeStore) ListBacklogTasks(_ context.Context, filter domain.BacklogFil
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.sorted(func(t domain.BacklogTask) bool {
-		return (filter.ProjectID == nil || t.ProjectID == *filter.ProjectID) && (filter.IncludeHistory || !t.Status.Terminal())
+		return (filter.ProjectID == nil || t.ProjectID == *filter.ProjectID) &&
+			(filter.Status == nil || t.Status == *filter.Status) &&
+			(filter.IncludeHistory || !t.Status.Terminal())
 	}), nil
 }
 

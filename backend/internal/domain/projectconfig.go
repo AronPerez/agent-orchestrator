@@ -78,7 +78,7 @@ type ProjectConfig struct {
 	// sessions are never held, and tracker intake keeps its own limits.
 	// Zero fields select the defaults (3 and 2) at use time and are never
 	// written into the stored config.
-	Concurrency AutomatedSessionLimits `json:"concurrency,omitempty"`
+	Concurrency AutomatedSessionLimits `json:"concurrency,omitempty" description:"Limits only sessions started from this project's backlog. Manual starts and issue intake use separate capacity. Omitted or zero fields use 3 active sessions and 2 starts per scheduler tick."`
 
 	// OrchestratorPrompt, when set, replaces the built-in orchestrator standing
 	// instructions for this project's orchestrator sessions. The confidentiality

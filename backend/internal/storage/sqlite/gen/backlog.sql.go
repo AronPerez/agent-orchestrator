@@ -337,24 +337,31 @@ func (q *Queries) ListActiveBacklogTasks(ctx context.Context) ([]BacklogTask, er
 const listBacklogTasks = `-- name: ListBacklogTasks :many
 SELECT id, project_id, name, prompt, issue_id, harness, model, effort, priority, queue_seq, status, claim_count, attempt_count, not_before, claimed_at, lease_expires_at, session_id, started_at, finished_at, expires_at, error_message, created_by, created_at, updated_at FROM backlog_tasks
 WHERE (?1 IS NULL OR project_id = ?1)
-  AND (?2 OR status IN ('queued', 'starting', 'running'))
+  AND (?2 IS NULL OR status = ?2)
+  AND (?3 OR status IN ('queued', 'starting', 'running'))
 ORDER BY
     CASE status WHEN 'starting' THEN 0 WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END,
     CASE WHEN status IN ('starting', 'running', 'queued') THEN priority ELSE 0 END,
     CASE WHEN status IN ('starting', 'running', 'queued') THEN queue_seq ELSE 0 END,
     updated_at DESC, id
-LIMIT ?3
+LIMIT ?4
 `
 
 type ListBacklogTasksParams struct {
 	ProjectID      interface{}
+	TaskStatus     interface{}
 	IncludeHistory interface{}
 	RowLimit       int64
 }
 
 // Live tasks first, queued tasks in start order, then history newest first.
 func (q *Queries) ListBacklogTasks(ctx context.Context, arg ListBacklogTasksParams) ([]BacklogTask, error) {
-	rows, err := q.db.QueryContext(ctx, listBacklogTasks, arg.ProjectID, arg.IncludeHistory, arg.RowLimit)
+	rows, err := q.db.QueryContext(ctx, listBacklogTasks,
+		arg.ProjectID,
+		arg.TaskStatus,
+		arg.IncludeHistory,
+		arg.RowLimit,
+	)
 	if err != nil {
 		return nil, err
 	}

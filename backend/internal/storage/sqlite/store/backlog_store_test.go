@@ -201,6 +201,11 @@ func TestBacklogLifecycleRunningFinishedFailed(t *testing.T) {
 	if err != nil || len(all) != 3 || all[0].ID != "c" {
 		t.Fatalf("list all = %+v, %v; want c then history", all, err)
 	}
+	finished := domain.BacklogFinished
+	filtered, err := s.ListBacklogTasks(ctx, domain.BacklogFilter{ProjectID: &project, Status: &finished, IncludeHistory: true})
+	if err != nil || len(filtered) != 1 || filtered[0].ID != "a" {
+		t.Fatalf("list finished = %+v, %v; want only a", filtered, err)
+	}
 }
 
 func TestBacklogExpireOnlyQueued(t *testing.T) {

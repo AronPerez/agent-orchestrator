@@ -1314,7 +1314,8 @@ func Run(buildVersion string) (retErr error) {
 	agentSvc.WarmCodexAccounts()
 	automationSvc, automationDone := startAutomations(ctx, store, sessionSvc, telemetrySink, log)
 	lcStack.automationDone = automationDone
-	_, lcStack.backlogDone = startBacklog(ctx, store, sessionSvc, log)
+	backlogSvc, backlogDone := startBacklog(ctx, store, sessionSvc, log)
+	lcStack.backlogDone = backlogDone
 	autoReview := autoreview.New(store, reviewSvc, autoreview.Config{Logger: log})
 	lcStack.autoReviewDone = autoReview.Start(ctx)
 	lcStack.reviewDoneDone = lcStack.LCM.StartReviewDoneSweep(ctx, 0)
@@ -1530,6 +1531,7 @@ func Run(buildVersion string) (retErr error) {
 		Sessions:                    sessionSvc,
 		SessionMoves:                sessionSvc,
 		Automations:                 automationSvc,
+		Backlog:                     backlogSvc,
 		DesktopWorkspaces:           sessionSvc,
 		PRs:                         prActions,
 		Reviews:                     reviewSvc,

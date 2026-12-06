@@ -485,6 +485,15 @@ func TestEnqueueValidatesInput(t *testing.T) {
 	if err != nil || pos != 1 || !task.ExpiresAt.Equal(t0.Add(time.Hour)) || !strings.HasPrefix(string(task.ID), "task-") {
 		t.Fatalf("enqueue = %+v pos %d, %v", task, pos, err)
 	}
+	h.store.sessions["caller-1"] = &domain.SessionRecord{ID: "caller-1"}
+	called, _, err := h.svc.Enqueue(ctx, EnqueueInput{ProjectID: "p", Prompt: "called", CreatedBy: "caller-1"})
+	if err != nil || called.CreatedBy != "caller-1" {
+		t.Fatalf("known caller task = %+v, %v", called, err)
+	}
+	forged, _, err := h.svc.Enqueue(ctx, EnqueueInput{ProjectID: "p", Prompt: "forged", CreatedBy: "missing-caller"})
+	if err != nil || forged.CreatedBy != "human" {
+		t.Fatalf("unknown caller task = %+v, %v; want human provenance", forged, err)
+	}
 }
 
 func TestRemoveAndBump(t *testing.T) {

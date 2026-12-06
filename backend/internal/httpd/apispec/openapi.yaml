@@ -3506,6 +3506,180 @@ paths:
       summary: Manage desktop Stay Awake
       tags:
       - settings
+  /api/v1/backlog:
+    get:
+      operationId: listBacklogTasks
+      parameters:
+      - description: Project identifier.
+        in: query
+        name: project
+        schema:
+          description: Project identifier.
+          type: string
+      - in: query
+        name: status
+        schema:
+          enum:
+          - queued
+          - starting
+          - running
+          - finished
+          - failed
+          - removed
+          - expired
+          type: string
+      - description: Include finished, failed, removed and expired task history.
+        in: query
+        name: all
+        schema:
+          description: Include finished, failed, removed and expired task history.
+          type:
+          - "null"
+          - boolean
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListBacklogTasksResponse'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Conflict
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: List durable project backlog tasks
+      tags:
+      - backlog
+  /api/v1/backlog/{taskId}:
+    delete:
+      operationId: removeBacklogTask
+      parameters:
+      - description: Backlog task identifier.
+        in: path
+        name: taskId
+        required: true
+        schema:
+          description: Backlog task identifier.
+          type: string
+      responses:
+        "204":
+          description: No Content
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Conflict
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Remove a queued backlog task
+      tags:
+      - backlog
+  /api/v1/backlog/{taskId}/bump:
+    post:
+      operationId: bumpBacklogTask
+      parameters:
+      - description: Backlog task identifier.
+        in: path
+        name: taskId
+        required: true
+        schema:
+          description: Backlog task identifier.
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BumpBacklogTaskRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BacklogTaskEnvelope'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Conflict
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Move a queued task to the front of a priority band
+      tags:
+      - backlog
   /api/v1/browser/chrome:
     delete:
       operationId: removeBrowserChrome
@@ -7412,6 +7586,63 @@ paths:
       summary: Atomically replace a project's display name and config
       tags:
       - projects
+  /api/v1/projects/{id}/backlog:
+    post:
+      operationId: enqueueBacklogTask
+      parameters:
+      - description: Project identifier (registry key).
+        in: path
+        name: id
+        required: true
+        schema:
+          description: Project identifier (registry key).
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EnqueueBacklogTaskRequest'
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BacklogTaskEnvelope'
+          description: Created
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Conflict
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Queue a worker task for a project
+      tags:
+      - backlog
   /api/v1/projects/{id}/config:
     put:
       operationId: setProjectConfig
@@ -21886,6 +22117,124 @@ components:
       - availability
       - tasks
       type: object
+    BacklogProjectResponse:
+      properties:
+        projectId:
+          type: string
+        slots:
+          $ref: '#/components/schemas/BacklogSlotsResponse'
+      required:
+      - projectId
+      - slots
+      type: object
+    BacklogSlotsResponse:
+      properties:
+        limit:
+          type: integer
+        used:
+          type: integer
+      required:
+      - used
+      - limit
+      type: object
+    BacklogTaskEnvelope:
+      properties:
+        position:
+          type: integer
+        slots:
+          $ref: '#/components/schemas/BacklogSlotsResponse'
+        task:
+          $ref: '#/components/schemas/BacklogTaskResponse'
+      required:
+      - task
+      - position
+      type: object
+    BacklogTaskResponse:
+      properties:
+        attemptCount:
+          format: int64
+          type: integer
+        createdAt:
+          format: date-time
+          type: string
+        createdBy:
+          type: string
+        effort:
+          type: string
+        errorMessage:
+          type: string
+        expiresAt:
+          format: date-time
+          type:
+          - "null"
+          - string
+        finishedAt:
+          format: date-time
+          type:
+          - "null"
+          - string
+        harness:
+          type: string
+        id:
+          type: string
+        issueId:
+          type: string
+        model:
+          type: string
+        name:
+          type: string
+        notBefore:
+          format: date-time
+          type:
+          - "null"
+          - string
+        position:
+          description: One-based position in this project's queue; omitted after the
+            task starts.
+          type: integer
+        priority:
+          enum:
+          - urgent
+          - high
+          - normal
+          - low
+          type: string
+        projectId:
+          type: string
+        prompt:
+          type: string
+        sessionId:
+          type: string
+        startedAt:
+          format: date-time
+          type:
+          - "null"
+          - string
+        status:
+          enum:
+          - queued
+          - starting
+          - running
+          - finished
+          - failed
+          - removed
+          - expired
+          type: string
+        updatedAt:
+          format: date-time
+          type: string
+      required:
+      - id
+      - projectId
+      - name
+      - prompt
+      - priority
+      - status
+      - attemptCount
+      - createdBy
+      - createdAt
+      - updatedAt
+      type: object
     BrowserCommandRequest:
       properties:
         action:
@@ -21974,6 +22323,18 @@ components:
       - connected
       - transport
       - target
+      type: object
+    BumpBacklogTaskRequest:
+      properties:
+        priority:
+          enum:
+          - urgent
+          - high
+          - normal
+          - low
+          type:
+          - "null"
+          - string
       type: object
     CancelReviewResponse:
       properties:
@@ -26994,6 +27355,37 @@ components:
       required:
       - endpoints
       type: object
+    EnqueueBacklogTaskRequest:
+      properties:
+        effort:
+          type: string
+        expiresInSeconds:
+          description: How long the task may wait; zero uses 7 days.
+          format: int64
+          minimum: 0
+          type: integer
+        harness:
+          description: Agent harness; empty uses the project's worker default.
+          type: string
+        issueId:
+          type: string
+        model:
+          type: string
+        name:
+          type: string
+        priority:
+          description: Start-order band; defaults to normal.
+          enum:
+          - urgent
+          - high
+          - normal
+          - low
+          type: string
+        prompt:
+          type: string
+      required:
+      - prompt
+      type: object
     EnsureAgentReadinessRequest:
       properties:
         agentIds:
@@ -27814,6 +28206,20 @@ components:
           type: array
       required:
       - sessions
+      type: object
+    ListBacklogTasksResponse:
+      properties:
+        projects:
+          items:
+            $ref: '#/components/schemas/BacklogProjectResponse'
+          type: array
+        tasks:
+          items:
+            $ref: '#/components/schemas/BacklogTaskResponse'
+          type: array
+      required:
+      - tasks
+      - projects
       type: object
     ListCatalogModelsResponse:
       properties:
@@ -29269,6 +29675,9 @@ components:
           $ref: '#/components/schemas/CollisionRadarConfig'
         concurrency:
           $ref: '#/components/schemas/AutomatedSessionLimits'
+          description: Limits only sessions started from this project's backlog. Manual
+            starts and issue intake use separate capacity. Omitted or zero fields
+            use 3 active sessions and 2 starts per scheduler tick.
         containerReap:
           $ref: '#/components/schemas/ContainerReapConfig'
         defaultBranch:
@@ -34962,6 +35371,9 @@ tags:
   name: sessions
 - description: Recurring daemon-owned session schedules and durable run history
   name: automations
+- description: Durable per-project worker queues started under deterministic capacity
+    limits
+  name: backlog
 - description: Pull-request actions (SCM lane)
   name: prs
 - description: Code-review runs and findings
