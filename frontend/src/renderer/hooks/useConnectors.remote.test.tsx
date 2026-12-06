@@ -182,20 +182,20 @@ describe("writes name their host", () => {
 		const client = newClient();
 		client.setQueryData(remoteConnectorsQueryKey("box-a"), []);
 		const hooks = renderHook(() => ({
-			create: useCreateConnector("box-a"), update: useUpdateConnector("box-a"), test: useTestConnector("box-a"),
-			signOut: useSignOutConnector("box-a"), remove: useRemoveConnector("box-a"),
+			create: useCreateConnector(), update: useUpdateConnector(), test: useTestConnector(),
+			signOut: useSignOutConnector(), remove: useRemoveConnector(),
 		}), { wrapper: wrapperFor(client) });
 		const listed = () => client.getQueryData<Connector[]>(remoteConnectorsQueryKey("box-a"));
 
-		await act(async () => { await hooks.result.current.create.mutateAsync({ name: "Notion", transport: "http", url: "https://mcp.notion.com/mcp", auth: "oauth" }); });
+		await act(async () => { await hooks.result.current.create.mutateAsync({ hostId: "box-a", body: { name: "Notion", transport: "http", url: "https://mcp.notion.com/mcp", auth: "oauth" } }); });
 		expect(listed()?.map((item) => item.id)).toEqual(["connector-new"]);
-		await act(async () => { await hooks.result.current.update.mutateAsync({ id: "connector-new", body: { name: "Notion team" } }); });
+		await act(async () => { await hooks.result.current.update.mutateAsync({ hostId: "box-a", id: "connector-new", body: { name: "Notion team" } }); });
 		expect(listed()?.[0]?.name).toBe("Notion team");
-		await act(async () => { await hooks.result.current.test.mutateAsync("connector-new"); });
+		await act(async () => { await hooks.result.current.test.mutateAsync({ hostId: "box-a", id: "connector-new" }); });
 		expect(listed()?.[0]).toMatchObject({ status: "connected", tools: ["search"] });
-		await act(async () => { await hooks.result.current.signOut.mutateAsync("connector-new"); });
+		await act(async () => { await hooks.result.current.signOut.mutateAsync({ hostId: "box-a", id: "connector-new" }); });
 		expect(listed()?.[0]?.status).toBe("needs_signin");
-		await act(async () => { await hooks.result.current.remove.mutateAsync("connector-new"); });
+		await act(async () => { await hooks.result.current.remove.mutateAsync({ hostId: "box-a", id: "connector-new" }); });
 		expect(listed()).toEqual([]);
 
 		expect(writes("box-a")).toEqual([
@@ -214,8 +214,8 @@ describe("writes name their host", () => {
 		const client = newClient();
 		client.setQueryData(connectorsQueryKey, [connector({ name: "Local" })]);
 		client.setQueryData(remoteConnectorsQueryKey("box-a"), [connector({ name: "On box A" })]);
-		const { result } = renderHook(() => useRemoveConnector("box-a"), { wrapper: wrapperFor(client) });
-		await act(async () => { await result.current.mutateAsync("connector-1"); });
+		const { result } = renderHook(() => useRemoveConnector(), { wrapper: wrapperFor(client) });
+		await act(async () => { await result.current.mutateAsync({ hostId: "box-a", id: "connector-1" }); });
 		expect(client.getQueryData<Connector[]>(remoteConnectorsQueryKey("box-a"))).toEqual([]);
 		expect(client.getQueryData<Connector[]>(connectorsQueryKey)?.map((item) => item.name)).toEqual(["Local"]);
 		expect(localDelete).not.toHaveBeenCalled();
@@ -227,8 +227,8 @@ describe("writes name their host", () => {
 		const client = newClient();
 		client.setQueryData(connectorsQueryKey, [connector({ name: "Local" })]);
 		client.setQueryData(remoteConnectorsQueryKey("box-a"), [connector({ name: "On box A", enabled: true })]);
-		const { result } = renderHook(() => useUpdateConnector("box-a"), { wrapper: wrapperFor(client) });
-		await act(async () => { await result.current.mutateAsync({ id: "connector-1", body: { enabled: false } }).catch(() => undefined); });
+		const { result } = renderHook(() => useUpdateConnector(), { wrapper: wrapperFor(client) });
+		await act(async () => { await result.current.mutateAsync({ hostId: "box-a", id: "connector-1", body: { enabled: false } }).catch(() => undefined); });
 		expect(client.getQueryData<Connector[]>(remoteConnectorsQueryKey("box-a"))?.[0]?.enabled).toBe(true);
 		expect(client.getQueryData<Connector[]>(connectorsQueryKey)?.[0]?.enabled).toBe(true);
 		await waitFor(() => expect(result.current.error?.message).toBe("Could not save"));
@@ -239,9 +239,36 @@ describe("writes name their host", () => {
 		await connectHost("http://box-a:3001");
 		const client = newClient();
 		client.setQueryData(remoteConnectorsQueryKey("box-a"), [connector({ name: "Before" })]);
-		const { result } = renderHook(() => useUpdateConnector("box-a"), { wrapper: wrapperFor(client) });
-		await act(async () => { await result.current.mutateAsync({ id: "connector-1", body: { name: "After", headers: { "X-Api-Key": "x" } } }).catch(() => undefined); });
+		const { result } = renderHook(() => useUpdateConnector(), { wrapper: wrapperFor(client) });
+		await act(async () => { await result.current.mutateAsync({ hostId: "box-a", id: "connector-1", body: { name: "After", headers: { "X-Api-Key": "x" } } }).catch(() => undefined); });
 		expect(client.getQueryData<Connector[]>(remoteConnectorsQueryKey("box-a"))?.[0]?.name).toBe("Before");
+	});
+
+	it("answers into the host a mutation was started for, even when another host is shown by then", async () => {
+		// Host A answers late. Meanwhile the page moves to host B, which holds a connector with the same id.
+		let answerA: () => void = () => undefined;
+		const lateA = new Promise<void>((resolve) => { answerA = resolve; });
+		daemons.set("box-a", () => ({ status: 204, body: null }));
+		daemons.set("box-b", () => ({ status: 204, body: null }));
+		await connectHost("http://box-a:3001");
+		await connectHost("http://box-b:3001");
+		const baseFetch = globalThis.fetch;
+		vi.stubGlobal("fetch", vi.fn(async (input: Request) => {
+			if (new URL(input.url).pathname.startsWith("/box-a/")) await lateA;
+			return baseFetch(input);
+		}));
+		const client = newClient();
+		client.setQueryData(remoteConnectorsQueryKey("box-a"), [connector({ name: "On box A" })]);
+		client.setQueryData(remoteConnectorsQueryKey("box-b"), [connector({ name: "On box B" })]);
+		const { result, rerender } = renderHook(({ shown }: { shown: string }) => ({ shown, remove: useRemoveConnector() }), { initialProps: { shown: "box-a" }, wrapper: wrapperFor(client) });
+		let removal: Promise<unknown> = Promise.resolve();
+		act(() => { removal = result.current.remove.mutateAsync({ hostId: "box-a", id: "connector-1" }); });
+		rerender({ shown: "box-b" });
+		answerA();
+		await act(async () => { await removal; });
+		expect(client.getQueryData<Connector[]>(remoteConnectorsQueryKey("box-a"))).toEqual([]);
+		expect(client.getQueryData<Connector[]>(remoteConnectorsQueryKey("box-b"))?.map((item) => item.name)).toEqual(["On box B"]);
+		expect(remoteCalls("box-b")).toEqual([]);
 	});
 
 	it("keeps no typed secret in the app once the page lets go of the request", async () => {
@@ -250,8 +277,8 @@ describe("writes name their host", () => {
 		await connectHost("http://box-a:3001");
 		const client = newClient();
 		client.setQueryData(remoteConnectorsQueryKey("box-a"), []);
-		const hook = renderHook(() => useCreateConnector("box-a"), { wrapper: wrapperFor(client) });
-		await act(async () => { await hook.result.current.mutateAsync({ name: "zap", transport: "http", url: "https://actions.example.com/mcp", auth: "header", headers: { "X-Api-Key": canary } }); });
+		const hook = renderHook(() => useCreateConnector(), { wrapper: wrapperFor(client) });
+		await act(async () => { await hook.result.current.mutateAsync({ hostId: "box-a", body: { name: "zap", transport: "http", url: "https://actions.example.com/mcp", auth: "header", headers: { "X-Api-Key": canary } } }); });
 		// The request did carry the value to the host...
 		expect(JSON.stringify(remoteCalls("box-a")[0]?.body)).toContain(canary);
 		// ...and neither the cached list nor the page's request record keeps it afterwards.

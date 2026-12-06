@@ -201,67 +201,69 @@ function replaceIn(connector: Connector) {
 	return (current: Connector[] | undefined) => current?.map((item) => (item.id === connector.id ? connector : item));
 }
 
-export function useCreateConnector(hostId?: HostId) {
+/**
+ * Each mutation carries the host it was started for, and its request and every cache
+ * write use that one. The options of a pending mutation are replaced on every render, so
+ * a host held by the hook could change (the user picks another host) before the answer
+ * comes back, and the answer would then land in the other host's list.
+ */
+type OnHost = { hostId?: HostId };
+export type CreateConnectorVariables = OnHost & { body: ConnectorInput };
+export type UpdateConnectorVariables = OnHost & { id: string; body: ConnectorInput };
+export type ConnectorIdVariables = OnHost & { id: string };
+
+export function useCreateConnector() {
 	const client = useQueryClient();
-	const key = connectorsQueryKeyForHost(hostId);
 	return useMutation({
 		...SECRET_BEARING,
-		mutationFn: (body: ConnectorInput) => connectorsApi.create(body, hostId),
-		onSuccess: (connector) => client.setQueryData<Connector[]>(key, (current) => current && [...current, connector]),
+		mutationFn: ({ hostId, body }: CreateConnectorVariables) => connectorsApi.create(body, hostId),
+		onSuccess: (connector, { hostId }) => client.setQueryData<Connector[]>(connectorsQueryKeyForHost(hostId), (current) => current && [...current, connector]),
 	});
 }
 
-export type UpdateConnectorVariables = { id: string; body: ConnectorInput };
-
-export function useUpdateConnector(hostId?: HostId) {
+export function useUpdateConnector() {
 	const client = useQueryClient();
-	const key = connectorsQueryKeyForHost(hostId);
 	return useMutation({
 		...SECRET_BEARING,
-		mutationFn: ({ id, body }: UpdateConnectorVariables) => connectorsApi.update(id, body, hostId),
-		onMutate: async ({ id, body }) => {
+		mutationFn: ({ hostId, id, body }: UpdateConnectorVariables) => connectorsApi.update(id, body, hostId),
+		onMutate: async ({ hostId, id, body }) => {
 			// Only a switch is shown at once. Anything else may hold secret values and waits for the host's answer.
 			const onlyEnabled = body.enabled !== undefined && Object.keys(body).length === 1;
 			if (!onlyEnabled) return { previous: undefined };
+			const key = connectorsQueryKeyForHost(hostId);
 			await client.cancelQueries({ queryKey: key });
 			const previous = client.getQueryData<Connector[]>(key);
 			client.setQueryData<Connector[]>(key, (current) => current?.map((item) => (item.id === id ? { ...item, enabled: body.enabled as boolean } : item)));
 			return { previous };
 		},
-		onError: (_error, _variables, context) => {
-			if (context?.previous) client.setQueryData(key, context.previous);
+		onError: (_error, { hostId }, context) => {
+			if (context?.previous) client.setQueryData(connectorsQueryKeyForHost(hostId), context.previous);
 		},
-		onSuccess: (connector) => client.setQueryData<Connector[]>(key, replaceIn(connector)),
+		onSuccess: (connector, { hostId }) => client.setQueryData<Connector[]>(connectorsQueryKeyForHost(hostId), replaceIn(connector)),
 	});
 }
 
-export function useTestConnector(hostId?: HostId) {
+export function useTestConnector() {
 	const client = useQueryClient();
-	const key = connectorsQueryKeyForHost(hostId);
 	return useMutation({
-		mutationFn: (id: string) => connectorsApi.test(id, hostId),
-		onSuccess: (connector) => client.setQueryData<Connector[]>(key, replaceIn(connector)),
+		mutationFn: ({ hostId, id }: ConnectorIdVariables) => connectorsApi.test(id, hostId),
+		onSuccess: (connector, { hostId }) => client.setQueryData<Connector[]>(connectorsQueryKeyForHost(hostId), replaceIn(connector)),
 	});
 }
 
-export function useSignOutConnector(hostId?: HostId) {
+export function useSignOutConnector() {
 	const client = useQueryClient();
-	const key = connectorsQueryKeyForHost(hostId);
 	return useMutation({
-		mutationFn: (id: string) => connectorsApi.signOut(id, hostId),
-		onSuccess: (connector) => client.setQueryData<Connector[]>(key, replaceIn(connector)),
+		mutationFn: ({ hostId, id }: ConnectorIdVariables) => connectorsApi.signOut(id, hostId),
+		onSuccess: (connector, { hostId }) => client.setQueryData<Connector[]>(connectorsQueryKeyForHost(hostId), replaceIn(connector)),
 	});
 }
 
-export function useRemoveConnector(hostId?: HostId) {
+export function useRemoveConnector() {
 	const client = useQueryClient();
-	const key = connectorsQueryKeyForHost(hostId);
 	return useMutation({
-		mutationFn: async (id: string) => {
-			await connectorsApi.remove(id, hostId);
-			return id;
-		},
-		onSuccess: (id) => client.setQueryData<Connector[]>(key, (current) => current?.filter((item) => item.id !== id)),
+		mutationFn: ({ hostId, id }: ConnectorIdVariables) => connectorsApi.remove(id, hostId),
+		onSuccess: (_removed, { hostId, id }) => client.setQueryData<Connector[]>(connectorsQueryKeyForHost(hostId), (current) => current?.filter((item) => item.id !== id)),
 	});
 }
 
