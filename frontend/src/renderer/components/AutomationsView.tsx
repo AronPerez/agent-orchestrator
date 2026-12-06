@@ -367,6 +367,9 @@ export function AutomationsView() {
 	// Each write goes to the host that owns the row it acts on, never to another.
 	const selectedHost = selected?.local ? selected.hostId : undefined;
 	const update = useUpdateAutomation(selectedHost);
+	// The edit form has its own write, bound to the host that owns what it edits: the row it came
+	// from can leave the list (a search, a refresh) while the form stays open.
+	const edit = useUpdateAutomation(editTarget ? editHost : undefined);
 	const runNow = useRunAutomation(selectedHost);
 	const remove = useDeleteAutomation(deleteTarget?.local ? deleteTarget.hostId : undefined);
 	const failureMessage = (error: unknown, host: HostId | undefined, fallback: string) => {
@@ -584,14 +587,14 @@ export function AutomationsView() {
 				}
 				setCreateOpen(false);
 			}} />
-			<AutomationFormDialog open={Boolean(editTarget)} automation={editTarget ?? undefined} automationHostId={editHost} hosts={formHosts} workspaces={workspaces} harnesses={harnesses} busy={update.isPending} error={editConflict ?? (update.error ? failureMessage(update.error, editHost, "") : null)} onOpenChange={(open) => { if (!open) { setEditTarget(null); setEditConflict(null); } }} onSubmit={async (input) => {
+			<AutomationFormDialog open={Boolean(editTarget)} automation={editTarget ?? undefined} automationHostId={editHost} hosts={formHosts} workspaces={workspaces} harnesses={harnesses} busy={edit.isPending} error={editConflict ?? (edit.error ? failureMessage(edit.error, editHost, "") : null)} onOpenChange={(open) => { if (!open) { setEditTarget(null); setEditConflict(null); } }} onSubmit={async (input) => {
 				if (!editTarget || input.runsOn !== "local") return;
 				const { runsOn: _runsOn, hostId: _hostId, ...body } = input;
 				setEditConflict(null);
 				try {
 					// A host's copy may have changed since the form opened (another desktop, or `ao automation update` there):
 					// it is checked first and nothing is sent when it has. Saving again then replaces its changes.
-					await update.mutateAsync({ id: editTarget.id, body, ...(isLocal(editHost) ? {} : { expectedUpdatedAt: editBase }) });
+					await edit.mutateAsync({ id: editTarget.id, body, ...(isLocal(editHost) ? {} : { expectedUpdatedAt: editBase }) });
 					setEditTarget(null);
 				} catch (error) {
 					if (!(error instanceof AutomationChangedError)) throw error;
@@ -1700,6 +1703,7 @@ function AutomationFormDialog({
 									icon={isCloud ? Cloud : Laptop}
 									label={t("automations.field.runsOn")}
 									value={isCloud ? "cloud" : remoteHost ?? "local"}
+								disabled={busy}
 									onValueChange={(value) => {
 										const nextHost = value === "cloud" || value === "local" ? LOCAL_HOST : value;
 										setRunsOn(value === "cloud" ? "cloud" : "local");
@@ -2078,15 +2082,17 @@ function AutomationSelect({
 	onValueChange,
 	options,
 	icon: Icon,
+	disabled,
 }: {
 	icon?: AppIcon;
 	label: string;
 	value: string;
 	onValueChange: (value: string) => void;
 	options: Array<{ value: string; label: string; disabled?: boolean }>;
-	}) {
+	disabled?: boolean;
+}) {
 	return (
-		<Select value={value} onValueChange={onValueChange}>
+		<Select value={value} onValueChange={onValueChange} disabled={disabled}>
 			<SelectTrigger size="sm" className="w-full text-control" aria-label={label}>
 				<span className="flex min-w-0 items-center gap-2">
 					{Icon ? <Icon aria-hidden="true" className="size-icon-sm shrink-0 text-muted-foreground" /> : null}
