@@ -1,6 +1,6 @@
 import { apiErrorException } from "../lib/api-error-exception";
 import { useEffect, useState } from "react";
-import { useMutation, useQueries, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useMutation, useQueries, useQuery, useQueryClient, type MutateOptions, type QueryClient, type UseMutationResult } from "@tanstack/react-query";
 import type { components } from "../../api/schema";
 import { clientForSessionHost } from "../lib/host-clients";
 import { isLocal, LOCAL_HOST, type HostId } from "../lib/hosts";
@@ -8,9 +8,9 @@ import {
 	AutomationChangedError,
 	automationErrorCode,
 	classifyAutomationError,
-	type AutomationErrorKind,
 	type AutomationRequestError,
 } from "../lib/automation-host-error";
+import { classifyHostError, type HostErrorKind } from "../lib/host-error";
 import { STANDALONE_WORKSPACE_ID } from "../types/workspace";
 import { useConnectedHosts } from "./useHostConnection";
 import { recheckRemoteHost } from "./useWorkspaceQuery";
@@ -129,7 +129,7 @@ export type HostAutomations = {
 	status: "loading" | "ready" | "error";
 	/** Why the latest read failed; absent once a read succeeds. */
 	error?: Error;
-	errorKind?: AutomationErrorKind;
+	errorKind?: HostErrorKind;
 	/** The host is not connected or its latest read failed, so `automations` may be out of date. */
 	stale: boolean;
 	/** When `automations` was read, in epoch milliseconds; 0 before the first read. */
@@ -157,7 +157,7 @@ export function useAllAutomations(options: { cachedHostIds?: HostId[] } = {}): {
 			automations: query.data ?? [],
 			status: query.isError ? "error" : hasData ? "ready" : "loading",
 			error: query.error ?? undefined,
-			errorKind: query.error ? classifyAutomationError(query.error) : undefined,
+			errorKind: query.error ? classifyHostError(query.error) : undefined,
 			stale: !isReadable(hostId) || query.isError,
 			updatedAt: query.dataUpdatedAt,
 		};
@@ -165,20 +165,40 @@ export function useAllAutomations(options: { cachedHostIds?: HostId[] } = {}): {
 	return { hosts, isLoading: hosts.some((host) => host.status === "loading" && isReadable(host.hostId)) };
 }
 
+/**
+ * A mutation whose calls each carry the host they were made for. A mutation's
+ * options are replaced on every render, so one that read its host from the
+ * render it ran in would aim a slow request's cache writes (or its rollback) at
+ * whichever host is selected when it settles. `wire` takes the host as it is when
+ * the person acts; everything after reads it from the variables.
+ */
+function bindHost<TVars, TWire, TData, TError, TContext>(
+	mutation: UseMutationResult<TData, TError, TWire, TContext>,
+	wire: (variables: TVars) => TWire,
+) {
+	return {
+		...mutation,
+		mutate: (variables: TVars, options?: MutateOptions<TData, TError, TWire, TContext>) => mutation.mutate(wire(variables), options),
+		mutateAsync: (variables: TVars, options?: MutateOptions<TData, TError, TWire, TContext>) => mutation.mutateAsync(wire(variables), options),
+	};
+}
+
+type OnHost = { host: AutomationHost };
+
 export function useCreateAutomation(hostId?: HostId) {
 	const client = useQueryClient();
-	const key = automationsQueryKeyForHost(hostId);
-	return useMutation({
-		mutationFn: async (body: CreateAutomationInput) => {
-			const { data, error, response } = await clientForSessionHost(hostId)
+	const mutation = useMutation({
+		mutationFn: async ({ host, body }: OnHost & { body: CreateAutomationInput }) => {
+			const { data, error, response } = await clientForSessionHost(host)
 				.POST("/api/v1/automations", { body: { ...body, projectId: daemonProjectId(body.projectId) } })
-				.catch((cause: unknown) => networkFailure(hostId, cause));
-			if (error) throw requestFailure(hostId, error, response);
+				.catch((cause: unknown) => networkFailure(host, cause));
+			if (error) throw requestFailure(host, error, response);
 			if (!data) throw new Error("Automation response was empty");
 			return fromDaemon(data.automation);
 		},
-		onSuccess: (automation) => client.setQueryData<Automation[]>(key, (current) => current && [...current, automation]),
+		onSuccess: (automation, { host }) => client.setQueryData<Automation[]>(automationsQueryKeyForHost(host), (current) => current && [...current, automation]),
 	});
+	return bindHost(mutation, (body: CreateAutomationInput) => ({ host: hostId, body }));
 }
 
 export type UpdateAutomationVariables = {
@@ -195,29 +215,30 @@ export type UpdateAutomationVariables = {
 
 export function useUpdateAutomation(hostId?: HostId) {
 	const client = useQueryClient();
-	const key = automationsQueryKeyForHost(hostId);
-	return useMutation({
-		mutationFn: async ({ id, body }: UpdateAutomationVariables) => {
-			const { data, error, response } = await clientForSessionHost(hostId)
+	const mutation = useMutation({
+		mutationFn: async ({ host, id, body }: OnHost & UpdateAutomationVariables) => {
+			const { data, error, response } = await clientForSessionHost(host)
 				.PATCH("/api/v1/automations/{automationId}", { params: { path: { automationId: id } }, body })
-				.catch((cause: unknown) => networkFailure(hostId, cause));
-			if (error) throw requestFailure(hostId, error, response);
+				.catch((cause: unknown) => networkFailure(host, cause));
+			if (error) throw requestFailure(host, error, response);
 			if (!data) throw new Error("Automation response was empty");
 			return fromDaemon(data.automation);
 		},
-		onMutate: async ({ id, body, expectedUpdatedAt }) => {
+		onMutate: async ({ host, id, body, expectedUpdatedAt }) => {
 			// A throw here fails the mutation before mutationFn, so a stale form
 			// changes nothing on the host and nothing in the cache.
 			if (expectedUpdatedAt !== undefined) {
-				const current = await fetchAutomation(hostId, id);
-				if (current.updatedAt !== expectedUpdatedAt) throw new AutomationChangedError(remoteHost(hostId), current);
+				const current = await fetchAutomation(host, id);
+				if (current.updatedAt !== expectedUpdatedAt) throw new AutomationChangedError(remoteHost(host), current);
 			}
+			const key = automationsQueryKeyForHost(host);
 			await client.cancelQueries({ queryKey: key });
 			const previous = client.getQueryData<Automation[]>(key);
 			client.setQueryData<Automation[]>(key, (current) => current?.map((item) => item.id === id ? { ...item, ...body } as Automation : item));
 			return { previous };
 		},
-		onError: (error, _variables, context) => {
+		onError: (error, { host }, context) => {
+			const key = automationsQueryKeyForHost(host);
 			if (error instanceof AutomationChangedError) {
 				// What the host holds now replaces what the list showed.
 				const latest = error.current as Automation;
@@ -226,23 +247,24 @@ export function useUpdateAutomation(hostId?: HostId) {
 				client.setQueryData(key, context.previous);
 			}
 		},
-		onSuccess: (automation) => client.setQueryData<Automation[]>(key, (current) => current?.map((item) => item.id === automation.id ? automation : item)),
+		onSuccess: (automation, { host }) => client.setQueryData<Automation[]>(automationsQueryKeyForHost(host), (current) => current?.map((item) => item.id === automation.id ? automation : item)),
 	});
+	return bindHost(mutation, (variables: UpdateAutomationVariables) => ({ host: hostId, ...variables }));
 }
 
 export function useDeleteAutomation(hostId?: HostId) {
 	const client = useQueryClient();
-	const key = automationsQueryKeyForHost(hostId);
-	return useMutation({
-		mutationFn: async (id: string) => {
-			const { error, response } = await clientForSessionHost(hostId)
+	const mutation = useMutation({
+		mutationFn: async ({ host, id }: OnHost & { id: string }) => {
+			const { error, response } = await clientForSessionHost(host)
 				.DELETE("/api/v1/automations/{automationId}", { params: { path: { automationId: id } } })
-				.catch((cause: unknown) => networkFailure(hostId, cause));
-			if (error) throw requestFailure(hostId, error, response);
+				.catch((cause: unknown) => networkFailure(host, cause));
+			if (error) throw requestFailure(host, error, response);
 			return id;
 		},
-		onSuccess: (id) => client.setQueryData<Automation[]>(key, (current) => current?.filter((item) => item.id !== id)),
+		onSuccess: (id, { host }) => client.setQueryData<Automation[]>(automationsQueryKeyForHost(host), (current) => current?.filter((item) => item.id !== id)),
 	});
+	return bindHost(mutation, (id: string) => ({ host: hostId, id }));
 }
 
 function rememberRunUnsupported(client: QueryClient, hostId: AutomationHost, error: unknown) {
@@ -252,17 +274,17 @@ function rememberRunUnsupported(client: QueryClient, hostId: AutomationHost, err
 
 export function useRunAutomation(hostId?: HostId) {
 	const client = useQueryClient();
-	const key = automationsQueryKeyForHost(hostId);
-	return useMutation({
-		mutationFn: async (id: string) => {
-			const { error, response } = await clientForSessionHost(hostId)
+	const mutation = useMutation({
+		mutationFn: async ({ host, id }: OnHost & { id: string }) => {
+			const { error, response } = await clientForSessionHost(host)
 				.POST("/api/v1/automations/{automationId}/run", { params: { path: { automationId: id } } })
-				.catch((cause: unknown) => networkFailure(hostId, cause));
-			if (error) throw requestFailure(hostId, error, response);
+				.catch((cause: unknown) => networkFailure(host, cause));
+			if (error) throw requestFailure(host, error, response);
 		},
-		onError: (error) => rememberRunUnsupported(client, hostId, error),
-		onSettled: () => client.invalidateQueries({ queryKey: key }),
+		onError: (error, { host }) => rememberRunUnsupported(client, host, error),
+		onSettled: (_data, _error, { host }) => client.invalidateQueries({ queryKey: automationsQueryKeyForHost(host) }),
 	});
+	return bindHost(mutation, (id: string) => ({ host: hostId, id }));
 }
 
 /**

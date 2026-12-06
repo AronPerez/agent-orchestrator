@@ -35,7 +35,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from ".
 import { Switch } from "./ui/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { HostOfflineStatus } from "./HostOfflineStatus";
+import { HostStatusNotice } from "./HostStatusNotice";
 import { CopyButton } from "./chat/CopyButton";
 import { fetchMobileStatus, mobileStatusQueryKey, tunnelUrl } from "./settings/ConnectMobileContent";
 import { formatDuration } from "./SessionMemoryPanel";
@@ -103,7 +103,6 @@ import {
 	useAutomationRunSupported,
 	daemonProjectId,
 	useAllAutomations,
-	type HostAutomations,
 	useCreateAutomation,
 	useDeleteAutomation,
 	useRunAutomation,
@@ -368,6 +367,9 @@ export function AutomationsView() {
 	// Each write goes to the host that owns the row it acts on, never to another.
 	const selectedHost = selected?.local ? selected.hostId : undefined;
 	const update = useUpdateAutomation(selectedHost);
+	// The edit form has its own write, bound to the host that owns what it edits: the row it came
+	// from can leave the list (a search, a refresh) while the form stays open.
+	const edit = useUpdateAutomation(editTarget ? editHost : undefined);
 	const runNow = useRunAutomation(selectedHost);
 	const remove = useDeleteAutomation(deleteTarget?.local ? deleteTarget.hostId : undefined);
 	const failureMessage = (error: unknown, host: HostId | undefined, fallback: string) => {
@@ -426,7 +428,8 @@ export function AutomationsView() {
 					{localLoading ? <p role="status" className="px-3 py-8 text-center text-sm text-muted-foreground">{t("automations.loading")}</p> : null}
 					{localError ? <p role="alert" className="text-sm text-destructive">{localError.message}</p> : null}
 					{all.hosts.filter((host) => !isLocal(host.hostId) && (host.stale || host.status === "error")).map((host) => (
-						<HostNotice key={host.hostId} host={host} label={hostLabel(host.hostId)} saved={savedHosts.find((saved) => saved.hostId === host.hostId)} />
+						<HostStatusNotice key={host.hostId} label={hostLabel(host.hostId)} saved={savedHosts.find((saved) => saved.hostId === host.hostId)} kind={host.errorKind} updatedAt={host.updatedAt}
+							unsupportedText={t("automations.host.unsupported", { host: hostLabel(host.hostId) })} failedText={t("automations.host.loadFailed", { host: hostLabel(host.hostId) })} />
 					))}
 					{cloud.error ? <p role="alert" className="text-sm text-destructive">{cloudAutomationErrorMessage(cloud.error, t)}</p> : null}
 					{!all.isLoading && !localError && !hasAutomations ? (
@@ -584,14 +587,14 @@ export function AutomationsView() {
 				}
 				setCreateOpen(false);
 			}} />
-			<AutomationFormDialog open={Boolean(editTarget)} automation={editTarget ?? undefined} automationHostId={editHost} hosts={formHosts} workspaces={workspaces} harnesses={harnesses} busy={update.isPending} error={editConflict ?? (update.error ? failureMessage(update.error, editHost, "") : null)} onOpenChange={(open) => { if (!open) { setEditTarget(null); setEditConflict(null); } }} onSubmit={async (input) => {
+			<AutomationFormDialog open={Boolean(editTarget)} automation={editTarget ?? undefined} automationHostId={editHost} hosts={formHosts} workspaces={workspaces} harnesses={harnesses} busy={edit.isPending} error={editConflict ?? (edit.error ? failureMessage(edit.error, editHost, "") : null)} onOpenChange={(open) => { if (!open) { setEditTarget(null); setEditConflict(null); } }} onSubmit={async (input) => {
 				if (!editTarget || input.runsOn !== "local") return;
 				const { runsOn: _runsOn, hostId: _hostId, ...body } = input;
 				setEditConflict(null);
 				try {
 					// A host's copy may have changed since the form opened (another desktop, or `ao automation update` there):
 					// it is checked first and nothing is sent when it has. Saving again then replaces its changes.
-					await update.mutateAsync({ id: editTarget.id, body, ...(isLocal(editHost) ? {} : { expectedUpdatedAt: editBase }) });
+					await edit.mutateAsync({ id: editTarget.id, body, ...(isLocal(editHost) ? {} : { expectedUpdatedAt: editBase }) });
 					setEditTarget(null);
 				} catch (error) {
 					if (!(error instanceof AutomationChangedError)) throw error;
@@ -689,31 +692,6 @@ function StatusDot({ state }: { state: "failed" | "ran" | "waiting" }) {
 		<span aria-hidden="true" className="flex size-icon-sm shrink-0 items-center justify-center">
 			<span className={cn("size-1.5 rounded-full", state === "failed" ? "bg-destructive" : state === "ran" ? "bg-muted-foreground" : "border border-muted-foreground")} />
 		</span>
-	);
-}
-
-/**
- * Why a host's automations may be missing or out of date: it runs a build without
- * Automations, it is away (offline, unauthorized, still connecting), or its list
- * could not be read. The shared host status control offers the retry or the fix.
- */
-function HostNotice({ host, label, saved }: { host: HostAutomations; label: string; saved?: RemoteHost }) {
-	const { t } = useTranslation();
-	// What the host is now outranks what it last answered: an "older build" answer is stale once it is away.
-	const away = saved !== undefined && saved.status !== "connected";
-	const unsupported = host.errorKind === "unsupported" && !away;
-	const reachable = host.errorKind === "other" && saved?.status === "connected";
-	return (
-		<div className="mb-2 flex min-w-0 items-center gap-2 rounded-md bg-card px-2.5 py-1.5 text-xs">
-			{unsupported || reachable ? null : <span className="shrink-0 font-medium text-foreground">{label}</span>}
-			{unsupported ? (
-				<p role="status" className="min-w-0 text-muted-foreground">{t("automations.host.unsupported", { host: label })}</p>
-			) : reachable ? (
-				<p role="alert" className="min-w-0 text-destructive">{t("automations.host.loadFailed", { host: label })}</p>
-			) : (
-				<HostOfflineStatus host={saved} label={label} updatedAt={host.updatedAt || undefined} />
-			)}
-		</div>
 	);
 }
 
@@ -1725,6 +1703,7 @@ function AutomationFormDialog({
 									icon={isCloud ? Cloud : Laptop}
 									label={t("automations.field.runsOn")}
 									value={isCloud ? "cloud" : remoteHost ?? "local"}
+								disabled={busy}
 									onValueChange={(value) => {
 										const nextHost = value === "cloud" || value === "local" ? LOCAL_HOST : value;
 										setRunsOn(value === "cloud" ? "cloud" : "local");
@@ -2103,15 +2082,17 @@ function AutomationSelect({
 	onValueChange,
 	options,
 	icon: Icon,
+	disabled,
 }: {
 	icon?: AppIcon;
 	label: string;
 	value: string;
 	onValueChange: (value: string) => void;
 	options: Array<{ value: string; label: string; disabled?: boolean }>;
-	}) {
+	disabled?: boolean;
+}) {
 	return (
-		<Select value={value} onValueChange={onValueChange}>
+		<Select value={value} onValueChange={onValueChange} disabled={disabled}>
 			<SelectTrigger size="sm" className="w-full text-control" aria-label={label}>
 				<span className="flex min-w-0 items-center gap-2">
 					{Icon ? <Icon aria-hidden="true" className="size-icon-sm shrink-0 text-muted-foreground" /> : null}

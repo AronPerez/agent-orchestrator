@@ -14,6 +14,7 @@ describe("classifyHostError", () => {
 		["a refused credential", failure("UNAUTHORIZED", 401), "unauthorized"],
 		["a forbidden request", failure(undefined, 403), "unauthorized"],
 		["a scoped credential", failure("CREDENTIAL_SCOPE_DENIED", 403), "unauthorized"],
+		["a feature's own refusal", failure("CONNECTOR_LOOPBACK_REQUIRED", 403), "other"],
 		["a thing that does not exist", failure("AUTOMATION_NOT_FOUND", 404), "other"],
 		["a validation failure", failure("INVALID_NAME", 400), "other"],
 		["a server error", failure("UPDATE_FAILED", 500), "other"],

@@ -1,44 +1,20 @@
-import { HOST_UNREACHABLE_CODES, type HostId } from "./hosts";
+import { classifyHostError, hostErrorCode, type HostErrorKind } from "./host-error";
+import type { HostId } from "./hosts";
 
-/** What an Automations request failure means for the person looking at it. */
+/** What an Automations request failure means for the person looking at it: the shared host kinds, and one of its own. */
 export type AutomationErrorKind =
-	/** The host answered, but runs a build without this route (an older Orchestrator). */
-	| "unsupported"
-	/** The host did not answer, or answered for a different machine. */
-	| "offline"
-	/** The host refused this device's credential. */
-	| "unauthorized"
+	| HostErrorKind
 	/** The automation changed on its host after the form was opened. */
-	| "changed"
-	| "other";
+	| "changed";
 
 /** A failed Automations request, with what a caller needs to react to it. */
 export type AutomationRequestError = Error & { code?: string; status?: number; hostId?: HostId };
 
-export function automationErrorCode(error: unknown): string | undefined {
-	const code = (error as { code?: unknown } | null | undefined)?.code;
-	return typeof code === "string" && code !== "" ? code : undefined;
-}
+export const automationErrorCode = hostErrorCode;
 
-// 530: Cloudflare answers for a fixed address whose machine is offline.
-const UNREACHABLE_STATUSES: ReadonlySet<number | undefined> = new Set([502, 503, 504, 530]);
-
-/**
- * Sorts a failed request. A host older than the automation routes answers
- * `ROUTE_NOT_FOUND`, which is not `AUTOMATION_NOT_FOUND` (the route exists and
- * the automation does not), so the two never read alike.
- */
+/** Sorts a failed request the way every host feature does, plus a stale form. */
 export function classifyAutomationError(error: unknown): AutomationErrorKind {
-	if (error instanceof AutomationChangedError) return "changed";
-	const code = automationErrorCode(error);
-	const status = (error as { status?: unknown } | null | undefined)?.status;
-	const httpStatus = typeof status === "number" ? status : undefined;
-	if (code === "ROUTE_NOT_FOUND") return "unsupported";
-	if (HOST_UNREACHABLE_CODES.has(code) || UNREACHABLE_STATUSES.has(httpStatus)) return "offline";
-	// A fetch that never got an answer rejects with a TypeError.
-	if (error instanceof TypeError) return "offline";
-	if (httpStatus === 401 || httpStatus === 403 || code === "CREDENTIAL_SCOPE_DENIED") return "unauthorized";
-	return "other";
+	return error instanceof AutomationChangedError ? "changed" : classifyHostError(error);
 }
 
 /**

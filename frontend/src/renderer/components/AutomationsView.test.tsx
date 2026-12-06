@@ -29,6 +29,9 @@ const mocks = vi.hoisted(() => ({
 	defaultsHosts: [] as unknown[],
 	modelHosts: [] as unknown[],
 	runUnsupported: [] as string[],
+	// The host each edit/toggle was actually sent to, and whether a create is in flight.
+	mutatedOn: [] as unknown[],
+	createPending: false,
 	runsError: null as Error | null,
 	runs: [] as unknown[],
 	capture: vi.fn(),
@@ -108,8 +111,8 @@ vi.mock("../hooks/useAutomations", async (importOriginal) => ({
 	...await importOriginal<typeof import("../hooks/useAutomations")>(),
 	useAllAutomations: () => ({ hosts: mocks.hosts ?? [{ hostId: "local", automations: mocks.automations, status: "ready", stale: false, updatedAt: 0 }], isLoading: false }),
 	useAutomationRunSupported: (hostId?: string) => !mocks.runUnsupported.includes(hostId ?? "local"),
-	useCreateAutomation: (hostId?: string) => (mocks.hookHosts.create.push(hostId), { mutateAsync: mocks.create, isPending: false, error: null }),
-	useUpdateAutomation: (hostId?: string) => (mocks.hookHosts.update.push(hostId), { mutateAsync: mocks.update, isPending: false, error: null }),
+	useCreateAutomation: (hostId?: string) => (mocks.hookHosts.create.push(hostId), { mutateAsync: mocks.create, isPending: mocks.createPending, error: null }),
+	useUpdateAutomation: (hostId?: string) => (mocks.hookHosts.update.push(hostId), { mutateAsync: (...args: unknown[]) => (mocks.mutatedOn.push(hostId), mocks.update(...args)), isPending: false, error: null }),
 	useDeleteAutomation: (hostId?: string) => (mocks.hookHosts.remove.push(hostId), { mutate: mocks.removeLocal, isPending: false, error: null }),
 	useRunAutomation: (hostId?: string) => (mocks.hookHosts.run.push(hostId), { mutateAsync: mocks.runLocal, isPending: false }),
 	useAutomationRuns: (_id: string | null, hostId?: string) => (mocks.hookHosts.runs.push(hostId), { data: mocks.runs, isLoading: false, error: mocks.runsError }),
@@ -152,7 +155,7 @@ beforeEach(() => {
 	mocks.cloudAvailable = false; mocks.cloudCatalogGap = undefined; mocks.cloudAutomations = []; mocks.cloudRuns = []; mocks.cloudUserId = "u1"; mocks.providerConnections = undefined; mocks.cloudProjectsLoaded = false; mocks.cloudProjects = undefined;
 	mocks.createCloudError = null; mocks.createCloudVariables = undefined; mocks.updateCloudError = null;
 	for (const mock of [mocks.createCloud, mocks.updateCloud, mocks.removeCloud, mocks.runNow, mocks.runLocal, mocks.removeLocal, mocks.subscribe, mocks.navigate]) mock.mockReset();
-	mocks.hosts = undefined; mocks.shell = null; mocks.runUnsupported = []; mocks.readinessHosts = []; mocks.defaultsHosts = []; mocks.modelHosts = [];
+	mocks.hosts = undefined; mocks.shell = null; mocks.runUnsupported = []; mocks.mutatedOn = []; mocks.createPending = false; mocks.readinessHosts = []; mocks.defaultsHosts = []; mocks.modelHosts = [];
 	for (const key of Object.keys(mocks.hookHosts) as Array<keyof typeof mocks.hookHosts>) mocks.hookHosts[key] = [];
 });
 
@@ -2206,7 +2209,7 @@ describe("AutomationsView on other hosts", () => {
 		expect(within(details).getByText("Run history on M4 Mini")).toBeInTheDocument();
 		await user.click(within(details).getByRole("switch", { name: "Disable Box review" }));
 		expect(mocks.update).toHaveBeenCalledWith({ id: "b1", body: { enabled: false } });
-		expect(mocks.hookHosts.update.at(-1)).toBe("box-a");
+		expect(mocks.mutatedOn.at(-1)).toBe("box-a");
 		expect(await screen.findByRole("alert")).toHaveTextContent("M4 Mini: Failed to update automation");
 		await user.click(within(details).getByRole("button", { name: "Run Box review now" }));
 		expect(mocks.runLocal).toHaveBeenCalledWith("b1");
@@ -2215,7 +2218,7 @@ describe("AutomationsView on other hosts", () => {
 		// Only this computer's rows are written to this computer.
 		mocks.hookHosts.update.length = 0;
 		await user.click(automationRow("Local review"));
-		expect(mocks.hookHosts.update.at(-1)).toBe("local");
+		expect(mocks.hookHosts.update).toContain("local");
 	});
 
 	it("names the host when asking to delete a host's automation, and deletes on that host", async () => {
@@ -2430,7 +2433,37 @@ describe("AutomationsView on other hosts", () => {
 			expect(mocks.update).toHaveBeenCalledWith({ id: "b1", body: expect.objectContaining({ displayName: "Renamed" }), expectedUpdatedAt: "2026-12-04T10:00:00Z" });
 			expect(mocks.update.mock.calls[0]![0].body).not.toHaveProperty("hostId");
 			expect(mocks.update.mock.calls[0]![0].body).not.toHaveProperty("runsOn");
-			expect(mocks.hookHosts.update.at(-1)).toBe("box-a");
+			expect(mocks.mutatedOn.at(-1)).toBe("box-a");
+		});
+
+		it("sends an edit to the form's own host even after its row has left the list", async () => {
+			const user = userEvent.setup();
+			const view = renderView();
+			await openDetails(user, "Box review");
+			await user.click(screen.getByRole("button", { name: "Edit Box review" }));
+			const dialog = screen.getByRole("dialog", { name: "Edit automation" });
+			// Another desktop renames it, so the next refresh no longer lists it (as after a search): no row is selected.
+			mocks.hosts = [entry("local", [{ ...base, id: "a1", projectId: "demo", displayName: "Local review" }]), entry("box-a", [])];
+			view.rerender(<AutomationsView />);
+			expect(screen.queryByRole("complementary")).not.toBeInTheDocument();
+			const name = within(dialog).getByRole("textbox", { name: "Name" });
+			await user.clear(name);
+			await user.type(name, "Renamed");
+			await user.click(within(dialog).getByRole("button", { name: "Save changes" }));
+			expect(mocks.update).toHaveBeenCalledWith(expect.objectContaining({ id: "b1", expectedUpdatedAt: "2026-12-04T10:00:00Z" }));
+			expect(mocks.mutatedOn.at(-1)).toBe("box-a");
+		});
+
+		it("keeps the destination fixed while a create is in flight", async () => {
+			const user = userEvent.setup();
+			renderView();
+			const dialog = await createOnHost(user);
+			expect(runsOnMenu(dialog)).toBeEnabled();
+			mocks.createPending = true;
+			cleanup();
+			renderView();
+			await openBlankCreate(user);
+			expect(runsOnMenu(screen.getByRole("dialog", { name: "New automation" }))).toBeDisabled();
 		});
 
 		it("does not guard an edit of this computer's own automation", async () => {

@@ -38,6 +38,8 @@ export function classifyHostError(error: unknown): HostErrorKind {
 	if (code === "ROUTE_NOT_FOUND") return "unsupported";
 	if (HOST_UNREACHABLE_CODES.has(code) || UNREACHABLE_STATUSES.has(httpStatus)) return "offline";
 	if (error instanceof TypeError) return "offline";
-	if (httpStatus === 401 || httpStatus === 403 || code === "CREDENTIAL_SCOPE_DENIED") return "unauthorized";
+	// A 403 that names a code is a feature's own refusal (a connector that must be run on that
+	// machine, say): the credential is fine and the daemon's message is what to show.
+	if (httpStatus === 401 || code === "CREDENTIAL_SCOPE_DENIED" || (httpStatus === 403 && code === undefined)) return "unauthorized";
 	return "other";
 }
