@@ -12,7 +12,7 @@ import { decisionArchiveEntries, type DecisionArchiveScope } from "../lib/decisi
 import { buildDecisionBoard, DECISION_LANES } from "../lib/decision-board";
 import { decisionRowFoldKey } from "../lib/decision-folds";
 import { nextWaitingCall } from "../lib/decision-queue";
-import { closeDecisionTab, DECISION_TABS_MAX, keepDecisionTab, readDecisionTabs, writeDecisionTabs } from "../lib/decision-tabs";
+import { closeDecisionTab, DECISION_TABS_MAX, holdDecisionTab, keepDecisionTab, readDecisionTabs, writeDecisionTabs } from "../lib/decision-tabs";
 import { decisionScopeTree, readDecisionListHidden, resolveDecisionScope, scopeDecisionBoard, writeDecisionListHidden, type DecisionScope } from "../lib/decision-scope";
 import { cn } from "../lib/utils";
 import { DecisionArchiveModal } from "./DecisionArchiveModal";
@@ -108,11 +108,8 @@ export function DecisionsView({ view, callId, query, project, stream, tab }: Dec
 	const keptIds = useMemo(() => new Set(kept), [kept]);
 	const activeTab = tab !== undefined && keptIds.has(tab) ? tab : undefined;
 	const keepOpen = useCallback((id: string) => setKept((current) => keepDecisionTab(current, id)), []);
-	// One live view per open decision: every kept one, and the one beside the board.
-	const panelIds = useMemo(() => (callId && !keptIds.has(callId) ? [...kept, callId] : kept), [callId, kept, keptIds]);
-	const hosts = useDecisionPanelHosts(panelIds);
-	// Which open decisions hold text that has not been sent. Only handlers read it, so it is
-	// a ref: it changes the moment a form reports, and a key pressed right after typing sees it.
+	// Which open decisions hold text that has not been sent. It is a ref: it changes the moment a
+	// form reports, so a key pressed right after typing, or the next render, sees it.
 	const draftsNow = useRef<ReadonlySet<string>>(new Set());
 	const markDraft = useCallback((id: string, dirty: boolean) => {
 		const current = draftsNow.current;
@@ -122,6 +119,23 @@ export function DecisionsView({ view, callId, query, project, stream, tab }: Dec
 		else next.delete(id);
 		draftsNow.current = next;
 	}, []);
+	// A call another one replaces while it holds unsent text (a decision link from elsewhere, the bell's
+	// Open on Decisions page, another card on the board) stays open as a tab, even past the usual number,
+	// so its text is not lost. It is kept in the same render, before its form could unmount. Closing it on
+	// purpose ("Close and discard") lets it go.
+	const letGo = useRef<string | undefined>(undefined);
+	const [shownCallId, setShownCallId] = useState(callId);
+	if (shownCallId !== callId) {
+		setShownCallId(callId);
+		const replaced = shownCallId;
+		if (replaced !== undefined && replaced !== letGo.current && !keptIds.has(replaced) && draftsNow.current.has(replaced)) {
+			setKept((current) => holdDecisionTab(current, replaced));
+		}
+	}
+	useEffect(() => { letGo.current = undefined; }, [callId]);
+	// One live view per open decision: every kept one, and the one beside the board.
+	const panelIds = useMemo(() => (callId && !keptIds.has(callId) ? [...kept, callId] : kept), [callId, kept, keptIds]);
+	const hosts = useDecisionPanelHosts(panelIds);
 	const [closing, setClosing] = useState<string | undefined>(undefined);
 	// The archive of done decisions, opened from a stream's Done cell. Each
 	// request has its own number, so it starts from its own stream and an empty search.
@@ -220,6 +234,7 @@ export function DecisionsView({ view, callId, query, project, stream, tab }: Dec
 	}, [activeTab, board.data, callId, keptIds, navigate, scopeSearch, selectCall, view, waitingOnBoard, words]);
 	const closeCallNow = useCallback(() => {
 		const closing = callId;
+		letGo.current = closing;
 		// A call opened from the Needs you list closes back to the list.
 		void navigate({ to: "/decisions", search: { ...viewSearch, ...(words ? { q: words } : {}), ...scopeSearch } });
 		// Return focus to where the call was opened from, when it is still there.
@@ -266,6 +281,8 @@ export function DecisionsView({ view, callId, query, project, stream, tab }: Dec
 		// Unsent text is discarded with the tab. When the same decision is also
 		// beside the board, that panel is the one holding the text, so it closes too.
 		const dropPanel = id === callId && draftsNow.current.has(id);
+		// Discarded on purpose: when the route catches up, the call is not kept again for its text.
+		if (dropPanel) letGo.current = id;
 		if (id === activeTab || dropPanel) {
 			void navigate({ to: "/decisions", search: { ...(callId && !dropPanel ? { call: callId } : {}), ...(words ? { q: words } : {}), ...scopeSearch } });
 		}

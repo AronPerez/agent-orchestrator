@@ -309,6 +309,9 @@
 	"chat.usageLimit.waiting": "La reprise automatique attend une nouvelle tentative.",
 	"chat.usageLimit.resume": "Reprendre",
 	"chat.usageLimit.cancelAutoResume": "Annuler la reprise automatique",
+	"chat.quota.withPool": "{{pool}} : {{detail}}",
+	"chat.quota.pool.gemini": "Gemini",
+	"chat.quota.pool.thirdParty": "Claude & GPT",
 	"chat.usageLimit.autoResume": "Reprise automatique à la réinitialisation",
 	"settings.compute.navLabel": "Calcul",
 	"settings.compute.title": "Calcul",
@@ -7735,5 +7738,11 @@
 	"files.unsavedNativeMessage": "Certains fichiers modifiés ont des modifications qui ne sont pas encore enregistrées.",
 	"files.unsavedNativeDetail": "Si vous partez maintenant, les modifications non enregistrées de vos fichiers Cloud modifiés seront perdues. Restez pour les enregistrer d'abord.",
 	"shell.titlebarNavLabel": "Navigation de la fenêtre",
-	"titlebar.menuBar": "Barre de menus"
+	"titlebar.menuBar": "Barre de menus",
+	"chat.quota.approaching": "Limite bientôt atteinte",
+	"chat.quota.approachingWeekly": "Limite hebdomadaire bientôt atteinte",
+	"chat.quota.resetsIn": "Réinitialisation dans {{time}}",
+	"chat.quota.usedSession": "Limite d'utilisation de session : {{percent}} % utilisé.",
+	"chat.quota.usedWeekly": "Limite d'utilisation hebdomadaire : {{percent}} % utilisé.",
+	"chat.quota.usedUnknown": "Limite d'utilisation : {{percent}} % utilisé."
 }

@@ -303,6 +303,9 @@
 	"chat.usageLimit.waiting": "Otomatik devam, yeniden denemeyi bekliyor.",
 	"chat.usageLimit.resume": "Devam et",
 	"chat.usageLimit.cancelAutoResume": "Otomatik devamı iptal et",
+	"chat.quota.withPool": "{{pool}}: {{detail}}",
+	"chat.quota.pool.gemini": "Gemini",
+	"chat.quota.pool.thirdParty": "Claude & GPT",
 	"chat.usageLimit.autoResume": "Sınır sıfırlandığında otomatik devam et",
 	"settings.compute.navLabel": "İşlem gücü",
 	"settings.compute.title": "İşlem gücü",
@@ -7479,5 +7482,11 @@
 	"files.unsavedNativeMessage": "Düzenlenen bazı dosyalarda henüz kaydedilmemiş değişiklikler var.",
 	"files.unsavedNativeDetail": "Şimdi ayrılırsan düzenlediğin Cloud dosyalarındaki kaydedilmemiş değişiklikler silinir. Önce kaydetmek için kal.",
 	"shell.titlebarNavLabel": "Pencere gezinmesi",
-	"titlebar.menuBar": "Menü çubuğu"
+	"titlebar.menuBar": "Menü çubuğu",
+	"chat.quota.approaching": "Sınıra yaklaşılıyor",
+	"chat.quota.approachingWeekly": "Haftalık sınıra yaklaşılıyor",
+	"chat.quota.resetsIn": "{{time}} sonra sıfırlanır",
+	"chat.quota.usedSession": "Oturum kullanım sınırının %{{percent}} kadarı kullanıldı.",
+	"chat.quota.usedWeekly": "Haftalık kullanım sınırının %{{percent}} kadarı kullanıldı.",
+	"chat.quota.usedUnknown": "Kullanım sınırının %{{percent}} kadarı kullanıldı."
 }

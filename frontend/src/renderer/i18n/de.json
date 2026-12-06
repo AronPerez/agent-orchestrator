@@ -303,6 +303,9 @@
 	"chat.usageLimit.waiting": "Die automatische Fortsetzung wartet auf einen erneuten Versuch.",
 	"chat.usageLimit.resume": "Fortsetzen",
 	"chat.usageLimit.cancelAutoResume": "Automatische Fortsetzung abbrechen",
+	"chat.quota.withPool": "{{pool}}: {{detail}}",
+	"chat.quota.pool.gemini": "Gemini",
+	"chat.quota.pool.thirdParty": "Claude & GPT",
 	"chat.usageLimit.autoResume": "Nach Zurücksetzung automatisch fortsetzen",
 	"settings.compute.navLabel": "Compute",
 	"settings.compute.title": "Compute",
@@ -7500,5 +7503,11 @@
 	"files.unsavedNativeMessage": "Einige bearbeitete Dateien haben noch nicht gespeicherte Änderungen.",
 	"files.unsavedNativeDetail": "Wenn du jetzt gehst, werden die ungespeicherten Änderungen in deinen bearbeiteten Cloud-Dateien verworfen. Bleib, um sie zuerst zu speichern.",
 	"shell.titlebarNavLabel": "Fensternavigation",
-	"titlebar.menuBar": "Menüleiste"
+	"titlebar.menuBar": "Menüleiste",
+	"chat.quota.approaching": "Limit fast erreicht",
+	"chat.quota.approachingWeekly": "Wochenlimit fast erreicht",
+	"chat.quota.resetsIn": "Zurückgesetzt in {{time}}",
+	"chat.quota.usedSession": "Sitzungs-Nutzungslimit zu {{percent}} % verbraucht.",
+	"chat.quota.usedWeekly": "Wöchentliches Nutzungslimit zu {{percent}} % verbraucht.",
+	"chat.quota.usedUnknown": "Nutzungslimit zu {{percent}} % verbraucht."
 }

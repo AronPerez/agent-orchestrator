@@ -303,6 +303,9 @@
 	"chat.usageLimit.waiting": "Auto-resume is waiting to retry.",
 	"chat.usageLimit.resume": "Resume",
 	"chat.usageLimit.cancelAutoResume": "Cancel auto-resume",
+	"chat.quota.withPool": "{{pool}}: {{detail}}",
+	"chat.quota.pool.gemini": "Gemini",
+	"chat.quota.pool.thirdParty": "Claude & GPT",
 	"chat.usageLimit.autoResume": "Auto-resume at reset",
 	"settings.compute.navLabel": "Compute",
 	"settings.compute.title": "Compute",
@@ -7479,5 +7482,11 @@
 	"files.unsavedNativeMessage": "Some edited files have changes that are not saved yet.",
 	"files.unsavedNativeDetail": "Leaving now discards the unsaved changes in your edited Cloud files. Stay to save them first.",
 	"shell.titlebarNavLabel": "Window navigation",
-	"titlebar.menuBar": "Menu bar"
+	"titlebar.menuBar": "Menu bar",
+	"chat.quota.approaching": "Approaching limit",
+	"chat.quota.approachingWeekly": "Approaching weekly limit",
+	"chat.quota.resetsIn": "Resets in {{time}}",
+	"chat.quota.usedSession": "Session usage limit {{percent}}% used.",
+	"chat.quota.usedWeekly": "Weekly usage limit {{percent}}% used.",
+	"chat.quota.usedUnknown": "Usage limit {{percent}}% used."
 }

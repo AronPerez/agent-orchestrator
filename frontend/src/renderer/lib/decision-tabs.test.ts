@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { closeDecisionTab, DECISION_TABS_MAX, DECISION_TABS_STORAGE_KEY, keepDecisionTab, readDecisionTabs, writeDecisionTabs } from "./decision-tabs";
+import { closeDecisionTab, DECISION_TABS_HELD_MAX, DECISION_TABS_MAX, DECISION_TABS_STORAGE_KEY, holdDecisionTab, keepDecisionTab, readDecisionTabs, writeDecisionTabs } from "./decision-tabs";
 
 describe("kept decision tabs", () => {
 	beforeEach(() => window.localStorage.clear());
@@ -16,6 +16,17 @@ describe("kept decision tabs", () => {
 		expect(keepDecisionTab(full, "dec_extra")).toBe(full);
 		const some = ["dec_1"];
 		expect(keepDecisionTab(some, "not/an id")).toBe(some);
+	});
+
+	it("holds a call with unsent text past the cap, up to the ceiling, and it comes back on the next visit", () => {
+		const full = Array.from({ length: DECISION_TABS_MAX }, (_, index) => `dec_${index}`);
+		const held = holdDecisionTab(full, "dec_held");
+		expect(held).toEqual([...full, "dec_held"]);
+		writeDecisionTabs(held);
+		expect(readDecisionTabs()).toEqual(held);
+		const ceiling = Array.from({ length: DECISION_TABS_HELD_MAX }, (_, index) => `dec_${index}`);
+		expect(holdDecisionTab(ceiling, "dec_more")).toBe(ceiling);
+		expect(holdDecisionTab(full, "not/an id")).toBe(full);
 	});
 
 	it("closes one and leaves the rest in order", () => {
@@ -40,7 +51,7 @@ describe("kept decision tabs", () => {
 		expect(readDecisionTabs()).toEqual([]);
 		window.localStorage.setItem(DECISION_TABS_STORAGE_KEY, JSON.stringify(["dec_1", "dec_1", 7, "bad/id", "dec_2"]));
 		expect(readDecisionTabs()).toEqual(["dec_1", "dec_2"]);
-		window.localStorage.setItem(DECISION_TABS_STORAGE_KEY, JSON.stringify(Array.from({ length: DECISION_TABS_MAX + 5 }, (_, index) => `dec_${index}`)));
-		expect(readDecisionTabs()).toHaveLength(DECISION_TABS_MAX);
+		window.localStorage.setItem(DECISION_TABS_STORAGE_KEY, JSON.stringify(Array.from({ length: DECISION_TABS_HELD_MAX + 5 }, (_, index) => `dec_${index}`)));
+		expect(readDecisionTabs()).toHaveLength(DECISION_TABS_HELD_MAX);
 	});
 });

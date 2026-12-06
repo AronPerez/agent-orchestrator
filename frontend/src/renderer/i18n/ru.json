@@ -307,6 +307,9 @@
 	"chat.usageLimit.waiting": "Ожидание повторной попытки автоматического возобновления.",
 	"chat.usageLimit.resume": "Продолжить",
 	"chat.usageLimit.cancelAutoResume": "Отменить автовозобновление",
+	"chat.quota.withPool": "{{pool}}: {{detail}}",
+	"chat.quota.pool.gemini": "Gemini",
+	"chat.quota.pool.thirdParty": "Claude & GPT",
 	"chat.usageLimit.autoResume": "Возобновить при сбросе лимита",
 	"settings.compute.navLabel": "Вычисления",
 	"settings.compute.title": "Вычисления",
@@ -7955,5 +7958,11 @@
 	"files.unsavedNativeMessage": "В некоторых отредактированных файлах есть ещё не сохранённые изменения.",
 	"files.unsavedNativeDetail": "Если уйти сейчас, несохранённые изменения в отредактированных файлах Cloud будут потеряны. Останьтесь, чтобы сначала их сохранить.",
 	"shell.titlebarNavLabel": "Навигация окна",
-	"titlebar.menuBar": "Строка меню"
+	"titlebar.menuBar": "Строка меню",
+	"chat.quota.approaching": "Лимит почти исчерпан",
+	"chat.quota.approachingWeekly": "Недельный лимит почти исчерпан",
+	"chat.quota.resetsIn": "Сброс через {{time}}",
+	"chat.quota.usedSession": "Использовано {{percent}}% лимита сессии.",
+	"chat.quota.usedWeekly": "Использовано {{percent}}% недельного лимита.",
+	"chat.quota.usedUnknown": "Использовано {{percent}}% лимита."
 }
