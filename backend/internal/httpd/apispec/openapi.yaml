@@ -27531,6 +27531,10 @@ components:
           items:
             type: string
           type: array
+        argsHidden:
+          description: True when the arguments of the command read ***, because the
+            caller is on another machine.
+          type: boolean
         auth:
           enum:
           - none
@@ -27665,6 +27669,10 @@ components:
           items:
             type: string
           type: array
+        argsHidden:
+          description: True when the arguments of the command read ***, because the
+            caller is on another machine.
+          type: boolean
         auth:
           enum:
           - none
@@ -27732,7 +27740,9 @@ components:
           format: date-time
           type: string
         url:
-          description: Server URL. Each value of its query string reads ***.
+          description: Server URL. Each value of its query string reads ***. For a
+            caller on another machine, a path segment that looks like a key reads
+            *** too.
           type: string
       required:
       - id

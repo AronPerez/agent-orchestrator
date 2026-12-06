@@ -3559,9 +3559,10 @@ type ConnectorResponse struct {
 	Name         string                 `json:"name"`
 	PresetID     string                 `json:"presetId,omitempty"`
 	Transport    string                 `json:"transport" enum:"http,stdio"`
-	URL          string                 `json:"url,omitempty" description:"Server URL. Each value of its query string reads ***."`
+	URL          string                 `json:"url,omitempty" description:"Server URL. Each value of its query string reads ***. For a caller on another machine, a path segment that looks like a key reads *** too."`
 	Command      string                 `json:"command,omitempty"`
 	Args         []string               `json:"args"`
+	ArgsHidden   bool                   `json:"argsHidden,omitempty" description:"True when the arguments of the command read ***, because the caller is on another machine."`
 	EnvKeys      []string               `json:"envKeys" description:"Names of the stored environment values."`
 	HeaderKeys   []string               `json:"headerKeys" description:"Names of the stored headers."`
 	Auth         string                 `json:"auth" enum:"none,oauth,header"`
@@ -3668,6 +3669,7 @@ type ConnectorProposalResponse struct {
 	URL          string    `json:"url,omitempty"`
 	Command      string    `json:"command,omitempty"`
 	Args         []string  `json:"args"`
+	ArgsHidden   bool      `json:"argsHidden,omitempty" description:"True when the arguments of the command read ***, because the caller is on another machine."`
 	EnvKeys      []string  `json:"envKeys"`
 	HeaderKeys   []string  `json:"headerKeys"`
 	Auth         string    `json:"auth" enum:"none,oauth,header"`

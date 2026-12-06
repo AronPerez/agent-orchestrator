@@ -315,7 +315,7 @@ func newAPIWithLogger(cfg config.Config, deps APIDeps, log *slog.Logger) *API {
 		shellTerms:    &controllers.ShellTerminalsController{Svc: deps.ShellTerminals},
 		bots:          &controllers.BotsController{Svc: deps.Bots},
 		botFolders:    &controllers.BotFoldersController{Svc: deps.BotFolders},
-		connectors:    &controllers.ConnectorsController{Svc: deps.Connectors},
+		connectors:    &controllers.ConnectorsController{Svc: deps.Connectors, Log: loggerOrDefault(log)},
 		conversations: &controllers.ConversationsController{Svc: deps.Conversations, Renders: attachmentstore.New(cfg.DataDir), Search: deps.ConversationSearch, UserMessages: userMessageRecorder(deps.Sessions), Models: deps.Agents, DecisionCards: deps.DecisionCards},
 		settings:      &controllers.SettingsController{Svc: deps.Settings},
 		access:        &controllers.AccessController{Registry: deps.Access},

@@ -352,6 +352,9 @@ func normalizeHTTP(in Input, old, rec record) (record, error) {
 	if err != nil {
 		return record{}, err
 	}
+	if raw, err = restorePath(raw, old.URL); err != nil {
+		return record{}, err
+	}
 	target, err := url.Parse(raw)
 	if err != nil || len(raw) > maxURLBytes || target.Host == "" || target.User != nil ||
 		(target.Scheme != "https" && (target.Scheme != "http" || !loopbackHost(target.Hostname()))) {
@@ -446,6 +449,94 @@ func MaskedURL(raw string) string {
 		target.RawQuery = strings.Join(parts, "&")
 	}
 	return target.String()
+}
+
+// MaskedRemoteURL is MaskedURL for a caller on another machine. It also hides each
+// path segment that looks like a secret, such as the key in /mcp/<key>/sse, so a
+// server address that carries its key in the path does not leave the machine.
+func MaskedRemoteURL(raw string) string {
+	masked := MaskedURL(raw)
+	target, err := url.Parse(masked)
+	if err != nil || target.Path == "" {
+		return masked
+	}
+	segments := strings.Split(target.EscapedPath(), "/")
+	hid := false
+	for i, segment := range segments {
+		if secretLikeSegment(segment) {
+			segments[i], hid = hiddenValue, true
+		}
+	}
+	if !hid {
+		return masked
+	}
+	if !setEscapedPath(target, segments) {
+		return masked
+	}
+	return target.String()
+}
+
+// setEscapedPath gives target the path made of these already escaped segments.
+func setEscapedPath(target *url.URL, segments []string) bool {
+	escaped := strings.Join(segments, "/")
+	plain, err := url.PathUnescape(escaped)
+	if err != nil {
+		return false
+	}
+	target.Path, target.RawPath = plain, escaped
+	return true
+}
+
+// secretLikeSegment reports whether a path segment reads as a key or token: 20 or
+// more URL-safe characters that include a digit, or both upper and lower case. A
+// readable slug such as "team-workspace-integration" is not hidden.
+func secretLikeSegment(segment string) bool {
+	if len(segment) < 20 {
+		return false
+	}
+	var digit, upper, lower bool
+	for _, r := range segment {
+		switch {
+		case r >= '0' && r <= '9':
+			digit = true
+		case r >= 'A' && r <= 'Z':
+			upper = true
+		case r >= 'a' && r <= 'z':
+			lower = true
+		case r == '-' || r == '_' || r == '.' || r == '~':
+		default:
+			return false
+		}
+	}
+	return digit || (upper && lower)
+}
+
+// restorePath puts back the path segments that MaskedRemoteURL hid. A hidden
+// segment comes back only when the server is the same and the saved segment is one
+// that would have been hidden; otherwise the caller must type it again.
+func restorePath(raw, old string) (string, error) {
+	target, _ := url.Parse(raw)
+	if target == nil || !slices.Contains(strings.Split(target.EscapedPath(), "/"), hiddenValue) {
+		return raw, nil
+	}
+	var saved []string
+	if prior, err := url.Parse(old); err == nil && old != "" && prior.Host == target.Host {
+		saved = strings.Split(prior.EscapedPath(), "/")
+	}
+	segments := strings.Split(target.EscapedPath(), "/")
+	for i, segment := range segments {
+		if segment != hiddenValue {
+			continue
+		}
+		if i >= len(saved) || !secretLikeSegment(saved[i]) {
+			return "", invalid("INVALID_CONNECTOR_URL", "Type the hidden part of the address again")
+		}
+		segments[i] = saved[i]
+	}
+	if !setEscapedPath(target, segments) {
+		return "", invalid("INVALID_CONNECTOR_URL", "The address could not be read")
+	}
+	return target.String(), nil
 }
 
 func restoreQuery(raw, old string) (string, error) {

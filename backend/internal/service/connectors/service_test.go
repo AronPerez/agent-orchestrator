@@ -353,3 +353,55 @@ func TestAKeyCannotHoldTheSeparatorOfToolNames(t *testing.T) {
 		t.Fatalf("a key made from a name = %q", got)
 	}
 }
+
+func TestAServerAddressForAnotherMachineHidesKeysInItsPath(t *testing.T) {
+	for address, want := range map[string]string{
+		"https://actions.example.com/mcp/Xk3pQ9aLmN2vB7cD4eF8gH1j/sse?api_key=s3cret": "https://actions.example.com/mcp/***/sse?api_key=***",
+		"https://mcp.example.com/mcp":                                     "https://mcp.example.com/mcp",
+		"https://mcp.example.com/team-workspace-integration/mcp":          "https://mcp.example.com/team-workspace-integration/mcp",
+		"https://mcp.example.com/v1/8f14e45f-ceea-467f-a0e6-1c1a3c2e1d00": "https://mcp.example.com/v1/***",
+		"https://mcp.example.com/a%20b/short":                             "https://mcp.example.com/a%20b/short",
+		"https://mcp.example.com":                                         "https://mcp.example.com",
+	} {
+		if got := MaskedRemoteURL(address); got != want {
+			t.Errorf("MaskedRemoteURL(%q) = %q, want %q", address, got, want)
+		}
+	}
+	// What a caller on this machine sees does not change.
+	if got := MaskedURL("https://actions.example.com/mcp/Xk3pQ9aLmN2vB7cD4eF8gH1j/sse"); !strings.Contains(got, "Xk3pQ9aLmN2vB7cD4eF8gH1j") {
+		t.Fatalf("a local address lost its path: %q", got)
+	}
+}
+
+func TestAnEditFromAnotherMachineKeepsOrRefusesAHiddenPathKey(t *testing.T) {
+	svc := New(t.TempDir(), "http://127.0.0.1:1")
+	ctx := context.Background()
+	created, err := svc.Create(ctx, Input{Name: "zap", Transport: TransportHTTP, URL: "https://actions.example.com/mcp/Xk3pQ9aLmN2vB7cD4eF8gH1j/sse?api_key=s3cret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	shown := MaskedRemoteURL(created.URL)
+	if shown != "https://actions.example.com/mcp/***/sse?api_key=***" {
+		t.Fatalf("shown = %q", shown)
+	}
+	edit := func(address string) (string, error) {
+		_, err := svc.Update(ctx, created.ID, Input{Name: "zap", Transport: TransportHTTP, URL: address})
+		records, _ := readFile(svc.path)
+		return records[0].URL, err
+	}
+	if got, err := edit(shown); err != nil || got != "https://actions.example.com/mcp/Xk3pQ9aLmN2vB7cD4eF8gH1j/sse?api_key=s3cret" {
+		t.Fatalf("an edit that sends the hidden address back = %q, %v", got, err)
+	}
+	for _, address := range []string{
+		"https://other.example.com/mcp/***/sse",
+		"https://actions.example.com/mcp/x/***/sse",
+		"https://actions.example.com/***/Xk3pQ9aLmN2vB7cD4eF8gH1j",
+	} {
+		if got, err := edit(address); errCode(err) != "INVALID_CONNECTOR_URL" || !strings.Contains(got, "Xk3pQ9aLmN2vB7cD4eF8gH1j") {
+			t.Fatalf("a hidden key in %s = %q, %v", address, got, err)
+		}
+	}
+	if _, err := svc.Create(ctx, Input{Name: "typed", Transport: TransportHTTP, URL: "https://actions.example.com/mcp/***/sse"}); errCode(err) != "INVALID_CONNECTOR_URL" {
+		t.Fatalf("a new connector with a hidden key = %v", err)
+	}
+}

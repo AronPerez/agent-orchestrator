@@ -38,7 +38,10 @@ type pairingHost struct {
 	port     int
 }
 
-func newPairingHost(t *testing.T) *pairingHost {
+func newPairingHost(t *testing.T) *pairingHost { return newPairingHostWith(t, nil) }
+
+// newPairingHostWith also mounts the routes that extra registers under /api/v1.
+func newPairingHostWith(t *testing.T, extra func(chi.Router)) *pairingHost {
 	t.Helper()
 	dir := t.TempDir()
 	devices, err := mobilebridge.LoadAccessDevices(mobilebridge.AccessDevicesPath(dir))
@@ -60,6 +63,9 @@ func newPairingHost(t *testing.T) *pairingHost {
 	router.Route("/api/v1", func(r chi.Router) {
 		(&controllers.PushController{Registry: registry, Devices: devices, Access: bridge}).Register(r)
 		(&controllers.IdentityController{HostID: bridge.HostID}).Register(r)
+		if extra != nil {
+			extra(r)
+		}
 	})
 	router.Get("/api/v1/sessions", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	router.Get("/api/v1/sessions/{id}", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })

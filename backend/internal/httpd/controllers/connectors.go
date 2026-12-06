@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"html/template"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -52,6 +53,8 @@ type ConnectorService interface {
 // ConnectorsController owns the connector routes.
 type ConnectorsController struct {
 	Svc ConnectorService
+	// Log records the changes another machine makes. Nil uses the default logger.
+	Log *slog.Logger
 }
 
 // Register mounts the connector routes.
@@ -129,7 +132,7 @@ func (c *ConnectorsController) propose(w http.ResponseWriter, r *http.Request) {
 		envelope.WriteError(w, r, err)
 		return
 	}
-	envelope.WriteJSON(w, http.StatusCreated, ConnectorProposalEnvelope{Proposal: proposalResponse(&created)})
+	envelope.WriteJSON(w, http.StatusCreated, ConnectorProposalEnvelope{Proposal: proposalResponse(r, &created)})
 }
 
 func (c *ConnectorsController) proposal(w http.ResponseWriter, r *http.Request) {
@@ -141,7 +144,7 @@ func (c *ConnectorsController) proposal(w http.ResponseWriter, r *http.Request) 
 		envelope.WriteError(w, r, err)
 		return
 	}
-	envelope.WriteJSON(w, http.StatusOK, ConnectorProposalEnvelope{Proposal: proposalResponse(&found)})
+	envelope.WriteJSON(w, http.StatusOK, ConnectorProposalEnvelope{Proposal: proposalResponse(r, &found)})
 }
 
 func (c *ConnectorsController) sessionProposals(w http.ResponseWriter, r *http.Request) {
@@ -151,7 +154,7 @@ func (c *ConnectorsController) sessionProposals(w http.ResponseWriter, r *http.R
 	pending := c.Svc.SessionProposals(r.Context(), chi.URLParam(r, "sessionId"))
 	out := make([]ConnectorProposalResponse, 0, len(pending))
 	for i := range pending {
-		out = append(out, proposalResponse(&pending[i]))
+		out = append(out, proposalResponse(r, &pending[i]))
 	}
 	envelope.WriteJSON(w, http.StatusOK, ListConnectorProposalsResponse{Proposals: out})
 }
@@ -170,7 +173,7 @@ func (c *ConnectorsController) approveProposal(w http.ResponseWriter, r *http.Re
 		envelope.WriteError(w, r, err)
 		return
 	}
-	if rejectLANCommandConnector(w, r, string(pending.Transport)) || rejectLANLoopbackConnector(w, r, pending.URL) {
+	if c.rejectLANCommandConnector(w, r, string(pending.Transport)) || c.rejectLANLoopbackConnector(w, r, pending.URL) {
 		return
 	}
 	approved, created, err := c.Svc.ApproveProposal(r.Context(), id, req.ProjectID, req.Values)
@@ -178,7 +181,8 @@ func (c *ConnectorsController) approveProposal(w http.ResponseWriter, r *http.Re
 		envelope.WriteError(w, r, err)
 		return
 	}
-	envelope.WriteJSON(w, http.StatusOK, ApproveConnectorProposalResponse{Proposal: proposalResponse(&approved), Connector: connectorResponse(&created)})
+	c.audit(r, "approve", created.Key)
+	envelope.WriteJSON(w, http.StatusOK, ApproveConnectorProposalResponse{Proposal: proposalResponse(r, &approved), Connector: connectorResponse(r, &created)})
 }
 
 func (c *ConnectorsController) declineProposal(w http.ResponseWriter, r *http.Request) {
@@ -190,10 +194,11 @@ func (c *ConnectorsController) declineProposal(w http.ResponseWriter, r *http.Re
 		envelope.WriteError(w, r, err)
 		return
 	}
-	envelope.WriteJSON(w, http.StatusOK, ConnectorProposalEnvelope{Proposal: proposalResponse(&declined)})
+	c.audit(r, "decline", declined.Key)
+	envelope.WriteJSON(w, http.StatusOK, ConnectorProposalEnvelope{Proposal: proposalResponse(r, &declined)})
 }
 
-func proposalResponse(p *connectors.Proposal) ConnectorProposalResponse {
+func proposalResponse(r *http.Request, p *connectors.Proposal) ConnectorProposalResponse {
 	out := ConnectorProposalResponse{
 		ID: p.ID, SessionID: p.SessionID, Key: p.Key, Name: p.Name, Transport: string(p.Transport), URL: p.URL,
 		Command: p.Command, Args: nonNil(p.Args), EnvKeys: nonNil(p.EnvKeys), HeaderKeys: nonNil(p.HeaderKeys), Auth: string(p.Auth),
@@ -202,7 +207,24 @@ func proposalResponse(p *connectors.Proposal) ConnectorProposalResponse {
 	if p.ProjectID != "" {
 		out.ProjectID = &p.ProjectID
 	}
+	if requestscope.IsLAN(r.Context()) {
+		out.URL = connectors.MaskedRemoteURL(p.URL)
+		out.Args, out.ArgsHidden = hideArgs(p.Transport, out.Args)
+	}
 	return out
+}
+
+// hideArgs replaces the arguments of a command for a caller on another machine.
+// People put keys in them (--api-key=…), and the command runs only on its own machine.
+func hideArgs(transport connectors.Transport, args []string) ([]string, bool) {
+	if transport != connectors.TransportStdio || len(args) == 0 {
+		return args, false
+	}
+	hidden := make([]string, len(args))
+	for i := range hidden {
+		hidden[i] = "***"
+	}
+	return hidden, true
 }
 
 func (c *ConnectorsController) ready(w http.ResponseWriter, r *http.Request, method, path string) bool {
@@ -224,7 +246,7 @@ func (c *ConnectorsController) list(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]ConnectorResponse, 0, len(all))
 	for i := range all {
-		out = append(out, connectorResponse(&all[i]))
+		out = append(out, connectorResponse(r, &all[i]))
 	}
 	envelope.WriteJSON(w, http.StatusOK, ListConnectorsResponse{Connectors: out})
 }
@@ -269,7 +291,7 @@ func (c *ConnectorsController) importChosen(w http.ResponseWriter, r *http.Reque
 			transports = append(transports, string(found[i].Transport))
 		}
 	}
-	if rejectLANCommandConnector(w, r, transports...) {
+	if c.rejectLANCommandConnector(w, r, transports...) {
 		return
 	}
 	added, err := c.Svc.Import(r.Context(), req.IDs, req.Values)
@@ -279,7 +301,7 @@ func (c *ConnectorsController) importChosen(w http.ResponseWriter, r *http.Reque
 	}
 	out := make([]ConnectorResponse, 0, len(added))
 	for i := range added {
-		out = append(out, connectorResponse(&added[i]))
+		out = append(out, connectorResponse(r, &added[i]))
 	}
 	envelope.WriteJSON(w, http.StatusCreated, ListConnectorsResponse{Connectors: out})
 }
@@ -293,7 +315,7 @@ func (c *ConnectorsController) get(w http.ResponseWriter, r *http.Request) {
 		envelope.WriteError(w, r, err)
 		return
 	}
-	envelope.WriteJSON(w, http.StatusOK, ConnectorEnvelope{Connector: connectorResponse(&found)})
+	envelope.WriteJSON(w, http.StatusOK, ConnectorEnvelope{Connector: connectorResponse(r, &found)})
 }
 
 func (c *ConnectorsController) create(w http.ResponseWriter, r *http.Request) {
@@ -301,7 +323,7 @@ func (c *ConnectorsController) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req ConnectorRequest
-	if !decodeConnectorBody(w, r, &req) || rejectLANCommandConnector(w, r, req.Transport) || rejectLANLoopbackConnector(w, r, req.URL) {
+	if !decodeConnectorBody(w, r, &req) || c.rejectLANCommandConnector(w, r, req.Transport) || c.rejectLANLoopbackConnector(w, r, req.URL) {
 		return
 	}
 	created, err := c.Svc.Create(r.Context(), connectorInput(&req))
@@ -309,7 +331,8 @@ func (c *ConnectorsController) create(w http.ResponseWriter, r *http.Request) {
 		envelope.WriteError(w, r, err)
 		return
 	}
-	envelope.WriteJSON(w, http.StatusCreated, ConnectorEnvelope{Connector: connectorResponse(&created)})
+	c.audit(r, "create", created.Key)
+	envelope.WriteJSON(w, http.StatusCreated, ConnectorEnvelope{Connector: connectorResponse(r, &created)})
 }
 
 func (c *ConnectorsController) update(w http.ResponseWriter, r *http.Request) {
@@ -329,12 +352,19 @@ func (c *ConnectorsController) update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Enabled != nil && reflect.DeepEqual(req, ConnectorRequest{Enabled: req.Enabled}) {
-		if *req.Enabled && rejectLANCommandConnector(w, r, string(current.Transport)) {
+		if *req.Enabled && c.rejectLANCommandConnector(w, r, string(current.Transport)) {
 			return
 		}
 		updated, err = c.Svc.SetEnabled(r.Context(), ref, *req.Enabled)
+		if err == nil {
+			action := "disable"
+			if *req.Enabled {
+				action = "enable"
+			}
+			c.audit(r, action, current.Key)
+		}
 	} else {
-		if rejectLANCommandConnector(w, r, req.Transport, string(current.Transport)) || rejectLANLoopbackConnector(w, r, req.URL, current.URL) {
+		if c.rejectLANCommandConnector(w, r, req.Transport, string(current.Transport)) || c.rejectLANLoopbackConnector(w, r, req.URL, current.URL) {
 			return
 		}
 		in := connectorInput(&req)
@@ -352,22 +382,31 @@ func (c *ConnectorsController) update(w http.ResponseWriter, r *http.Request) {
 			in.Name = current.Name
 		}
 		updated, err = c.Svc.Update(r.Context(), ref, in)
+		if err == nil {
+			c.audit(r, "update", current.Key)
+		}
 	}
 	if err != nil {
 		envelope.WriteError(w, r, err)
 		return
 	}
-	envelope.WriteJSON(w, http.StatusOK, ConnectorEnvelope{Connector: connectorResponse(&updated)})
+	envelope.WriteJSON(w, http.StatusOK, ConnectorEnvelope{Connector: connectorResponse(r, &updated)})
 }
 
 func (c *ConnectorsController) delete(w http.ResponseWriter, r *http.Request) {
 	if !c.ready(w, r, http.MethodDelete, "/api/v1/connectors/{connectorId}") {
 		return
 	}
-	if err := c.Svc.Delete(r.Context(), connectorRef(r)); err != nil {
+	ref := connectorRef(r)
+	key := ref
+	if found, err := c.Svc.Get(r.Context(), ref); err == nil {
+		key = found.Key
+	}
+	if err := c.Svc.Delete(r.Context(), ref); err != nil {
 		envelope.WriteError(w, r, err)
 		return
 	}
+	c.audit(r, "remove", key)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -380,10 +419,13 @@ func (c *ConnectorsController) test(w http.ResponseWriter, r *http.Request) {
 		envelope.WriteError(w, r, err)
 		return
 	}
-	if rejectLANCommandConnector(w, r, string(current.Transport)) || rejectLANLoopbackConnector(w, r, current.URL) {
+	if c.rejectLANCommandConnector(w, r, string(current.Transport)) || c.rejectLANLoopbackConnector(w, r, current.URL) {
 		return
 	}
 	tested, err := c.Svc.Test(r.Context(), connectorRef(r))
+	if err == nil {
+		c.audit(r, "test", current.Key)
+	}
 	c.writeOne(w, r, &tested, err)
 }
 
@@ -392,6 +434,9 @@ func (c *ConnectorsController) disconnect(w http.ResponseWriter, r *http.Request
 		return
 	}
 	out, err := c.Svc.SignOut(r.Context(), connectorRef(r))
+	if err == nil {
+		c.audit(r, "sign-out", out.Key)
+	}
 	c.writeOne(w, r, &out, err)
 }
 
@@ -413,8 +458,9 @@ func (c *ConnectorsController) connect(w http.ResponseWriter, r *http.Request) {
 		envelope.WriteError(w, r, err)
 		return
 	}
+	c.audit(r, "sign-in-start", current.Key)
 	envelope.WriteJSON(w, http.StatusOK, ConnectorSignInResponse{
-		AuthorizationURL: page, CallbackURL: c.Svc.CallbackURL(), Connector: connectorResponse(&current),
+		AuthorizationURL: page, CallbackURL: c.Svc.CallbackURL(), Connector: connectorResponse(r, &current),
 	})
 }
 
@@ -427,6 +473,9 @@ func (c *ConnectorsController) finishConnect(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	done, err := c.Svc.FinishFromAddress(r.Context(), connectorRef(r), req.CallbackURL)
+	if err == nil {
+		c.audit(r, "sign-in-finish", done.Key)
+	}
 	c.writeOne(w, r, &done, err)
 }
 
@@ -435,7 +484,7 @@ func (c *ConnectorsController) writeOne(w http.ResponseWriter, r *http.Request, 
 		envelope.WriteError(w, r, err)
 		return
 	}
-	envelope.WriteJSON(w, http.StatusOK, ConnectorEnvelope{Connector: connectorResponse(one)})
+	envelope.WriteJSON(w, http.StatusOK, ConnectorEnvelope{Connector: connectorResponse(r, one)})
 }
 
 const connectorCallbackPath = "/oauth/mcp/callback"
@@ -516,15 +565,16 @@ func (c *ConnectorsController) rejectLANLoopbackRef(w http.ResponseWriter, r *ht
 		envelope.WriteError(w, r, err)
 		return true
 	}
-	return rejectLANLoopbackConnector(w, r, current.URL)
+	return c.rejectLANLoopbackConnector(w, r, current.URL)
 }
 
-func rejectLANLoopbackConnector(w http.ResponseWriter, r *http.Request, urls ...string) bool {
+func (c *ConnectorsController) rejectLANLoopbackConnector(w http.ResponseWriter, r *http.Request, urls ...string) bool {
 	if !requestscope.IsLAN(r.Context()) {
 		return false
 	}
 	for _, raw := range urls {
 		if raw != "" && connectors.LoopbackURL(raw) {
+			c.refused(r, "CONNECTOR_LOOPBACK_REQUIRED")
 			envelope.WriteAPIError(w, r, http.StatusForbidden, "forbidden", "CONNECTOR_LOOPBACK_REQUIRED", "A connector for a server on the machine itself must be set up on that machine", nil)
 			return true
 		}
@@ -532,17 +582,48 @@ func rejectLANLoopbackConnector(w http.ResponseWriter, r *http.Request, urls ...
 	return false
 }
 
-func rejectLANCommandConnector(w http.ResponseWriter, r *http.Request, transports ...string) bool {
+func (c *ConnectorsController) rejectLANCommandConnector(w http.ResponseWriter, r *http.Request, transports ...string) bool {
 	if !requestscope.IsLAN(r.Context()) {
 		return false
 	}
 	for _, transport := range transports {
 		if transport == string(connectors.TransportStdio) {
+			c.refused(r, "CONNECTOR_COMMAND_LOOPBACK_REQUIRED")
 			envelope.WriteAPIError(w, r, http.StatusForbidden, "forbidden", "CONNECTOR_COMMAND_LOOPBACK_REQUIRED", "A connector that runs a command must be set up on the machine that runs it", nil)
 			return true
 		}
 	}
 	return false
+}
+
+// audit records a change that a caller on another machine made, so the owner of this
+// machine can see it. It names the action, the connector key and the credential, and
+// never an address, a header or a value.
+func (c *ConnectorsController) audit(r *http.Request, action, key string) {
+	if !requestscope.IsLAN(r.Context()) {
+		return
+	}
+	credential := requestscope.CredentialFrom(r.Context())
+	c.logger().Info("connector changed from another machine",
+		"action", action, "connector", key, "credential", string(credential.Kind), "deviceId", credential.DeviceID)
+}
+
+// refused records a change from another machine that this machine does not allow.
+func (c *ConnectorsController) refused(r *http.Request, code string) {
+	credential := requestscope.CredentialFrom(r.Context())
+	route := r.URL.Path
+	if rctx := chi.RouteContext(r.Context()); rctx != nil && rctx.RoutePattern() != "" {
+		route = rctx.RoutePattern()
+	}
+	c.logger().Warn("connector change from another machine refused",
+		"code", code, "method", r.Method, "route", route, "credential", string(credential.Kind), "deviceId", credential.DeviceID)
+}
+
+func (c *ConnectorsController) logger() *slog.Logger {
+	if c.Log != nil {
+		return c.Log
+	}
+	return slog.Default()
 }
 
 func connectorInput(req *ConnectorRequest) connectors.Input {
@@ -557,7 +638,7 @@ func connectorInput(req *ConnectorRequest) connectors.Input {
 	return in
 }
 
-func connectorResponse(c *connectors.Connector) ConnectorResponse {
+func connectorResponse(r *http.Request, c *connectors.Connector) ConnectorResponse {
 	out := ConnectorResponse{
 		ID: c.ID, Key: c.Key, Name: c.Name, PresetID: c.PresetID, Transport: string(c.Transport),
 		URL: connectors.MaskedURL(c.URL), Command: c.Command, Args: nonNil(c.Args), EnvKeys: nonNil(c.EnvKeys), HeaderKeys: nonNil(c.HeaderKeys),
@@ -573,6 +654,10 @@ func connectorResponse(c *connectors.Connector) ConnectorResponse {
 	}
 	if !c.CheckedAt.IsZero() {
 		out.CheckedAt = &c.CheckedAt
+	}
+	if requestscope.IsLAN(r.Context()) {
+		out.URL = connectors.MaskedRemoteURL(c.URL)
+		out.Args, out.ArgsHidden = hideArgs(c.Transport, out.Args)
 	}
 	return out
 }
