@@ -31,14 +31,18 @@ const (
 	CredentialAccount     CredentialKind = "account"
 	CredentialDevice      CredentialKind = "device"
 	CredentialPairingCode CredentialKind = "pairing-code"
+	CredentialAgent       CredentialKind = "agent"
 )
 
 // Credential is what the LAN listener accepted. DeviceID is set for
-// CredentialDevice. An empty Scopes list is the existing full app credential;
-// a non-empty list is a capability credential enforced by the LAN listener.
+// CredentialDevice, TokenID for CredentialAgent, and Scopes and ClientID for a
+// scoped device credential. An empty Scopes list is the existing full app
+// credential; a non-empty list is a capability credential enforced by the LAN
+// listener.
 type Credential struct {
 	Kind     CredentialKind
 	DeviceID string
+	TokenID  string
 	Scopes   []string
 	// ClientID is the originating installation a scoped device token was
 	// issued for (a peer's host id for decision sync tokens).

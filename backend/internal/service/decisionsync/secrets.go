@@ -2,14 +2,14 @@ package decisionsync
 
 import (
 	"encoding/json"
-	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 )
 
 // StoredPeer is one outbound link and the scoped token the peer minted for
@@ -54,7 +54,7 @@ func LoadPeerSecrets(path string) (*PeerSecrets, error) {
 	}
 	if err != nil {
 		if moveErr := os.Rename(path, path+".bad"); moveErr != nil {
-			return s, fmt.Errorf("decision sync peers file is damaged and could not be moved aside: %w", moveErr)
+			return s, errors.Errorf("decision sync peers file is damaged and could not be moved aside: %w", moveErr)
 		}
 		return s, errors.New("decision sync peers file was damaged; moved aside to peers.json.bad and starting with no links")
 	}
@@ -139,39 +139,39 @@ func writeOwnerOnlyFile(path string, raw []byte) error {
 	dir := filepath.Dir(path)
 	name := filepath.Base(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("create decision sync directory: %w", err)
+		return errors.Errorf("create decision sync directory: %w", err)
 	}
 	if err := os.Chmod(dir, 0o700); err != nil { // #nosec G302 -- a directory needs its execute bit; 0700 is owner-only.
-		return fmt.Errorf("protect decision sync directory: %w", err)
+		return errors.Errorf("protect decision sync directory: %w", err)
 	}
 	tmp, err := os.CreateTemp(dir, "."+name+"-*")
 	if err != nil {
-		return fmt.Errorf("write %s: %w", name, err)
+		return errors.Errorf("write %s: %w", name, err)
 	}
 	tmpName := tmp.Name()
 	cleanup := func() { _ = os.Remove(tmpName) }
 	if err := tmp.Chmod(0o600); err != nil {
 		_ = tmp.Close()
 		cleanup()
-		return fmt.Errorf("protect %s: %w", name, err)
+		return errors.Errorf("protect %s: %w", name, err)
 	}
 	if _, err := tmp.Write(raw); err != nil {
 		_ = tmp.Close()
 		cleanup()
-		return fmt.Errorf("write %s: %w", name, err)
+		return errors.Errorf("write %s: %w", name, err)
 	}
 	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
 		cleanup()
-		return fmt.Errorf("sync %s: %w", name, err)
+		return errors.Errorf("sync %s: %w", name, err)
 	}
 	if err := tmp.Close(); err != nil {
 		cleanup()
-		return fmt.Errorf("close %s: %w", name, err)
+		return errors.Errorf("close %s: %w", name, err)
 	}
 	if err := os.Rename(tmpName, path); err != nil {
 		cleanup()
-		return fmt.Errorf("replace %s: %w", name, err)
+		return errors.Errorf("replace %s: %w", name, err)
 	}
 	return nil
 }

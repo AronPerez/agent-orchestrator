@@ -192,7 +192,8 @@ test.describe("macOS composer selection", () => {
 				await expect(page.locator('[data-slot="sidebar-container"]')).toHaveCSS("width", `${width}px`);
 				if (collapsed) {
 					await nav.getByRole("button", { name: "Collapse sidebar", exact: true }).click();
-					await expect(page.locator('[data-slot="sidebar-gap"]')).toHaveCSS("width", "0px");
+					// Interface v2 collapses to the 48px rail rather than off-canvas.
+					await expect(page.locator('[data-slot="sidebar-gap"]')).toHaveCSS("width", "48px");
 				}
 				await expect(page.locator('[data-slot="sidebar"]')).toHaveAttribute("data-state", collapsed ? "collapsed" : "expanded");
 				await expect(nav.getByRole("button", { name: "Go back", exact: true })).toBeVisible();
@@ -258,8 +259,15 @@ test("typed chat composer text is visibly selected with a pointer drag @T0", asy
 				const selectionColor = rgba(selectionBackground);
 				const textColor = rgba(selectionForeground);
 				// A translucent composer paints over its ancestors, not over opaque RGB.
+				// The window itself is transparent over a native material, which the
+				// sidebar token stands in for: nothing in the page paints it.
+				const probe = document.createElement("div");
+				probe.style.backgroundColor = "var(--sidebar)";
+				document.body.append(probe);
+				const windowBase = rgba(getComputedStyle(probe).backgroundColor).slice(0, 3);
+				probe.remove();
 				const paintedBackground = (node: Element | null): number[] => {
-					if (!node) return [1, 1, 1];
+					if (!node) return windowBase;
 					const color = rgba(getComputedStyle(node).backgroundColor);
 					if (color[3] === 1) return color.slice(0, 3);
 					const behind = paintedBackground(node.parentElement);

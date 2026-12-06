@@ -38,6 +38,10 @@ const (
 	// payload is {"hostId": ...} for a peer row or {"origin": ...} for a
 	// conflict row; it never carries a project or session.
 	EventDecisionSyncUpdated EventType = "decision_sync_updated"
+	// Bot events carry no project or session; the payload names the bot.
+	EventBotCreated EventType = "bot_created"
+	EventBotUpdated EventType = "bot_updated"
+	EventBotDeleted EventType = "bot_deleted"
 )
 
 // Event is one CDC change read from change_log. Seq is the monotonic ordering +

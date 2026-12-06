@@ -2,12 +2,11 @@ package sessionmanager
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"strings"
 	"sync"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
 
@@ -171,14 +170,14 @@ func (m *Manager) reconcileStartupTrackerIntakeTerminalClaims(ctx context.Contex
 func (m *Manager) reconcileStartupTrackerIntakeTerminalClaim(ctx context.Context, claim domain.TrackerIntakePendingClaim) error {
 	reservation, pending, err := m.store.GetPendingTrackerIntakeRecovery(ctx, claim.SessionID)
 	if err != nil {
-		return fmt.Errorf("recover tracker intake %s: inspect startup claim: %w", claim.SessionID, err)
+		return errors.Errorf("recover tracker intake %s: inspect startup claim: %w", claim.SessionID, err)
 	}
 	if !pending {
 		return nil
 	}
 	rec, found, err := m.store.GetSession(ctx, claim.SessionID)
 	if err != nil {
-		return fmt.Errorf("recover tracker intake %s: inspect startup session: %w", claim.SessionID, err)
+		return errors.Errorf("recover tracker intake %s: inspect startup session: %w", claim.SessionID, err)
 	}
 	if !found || rec.IsTerminated || rec.ProjectID != claim.ProjectID || rec.IssueID != claim.IssueID ||
 		!trackerIntakeRuntimeNeedsStartupHealth(rec, reservation) {
@@ -186,16 +185,16 @@ func (m *Manager) reconcileStartupTrackerIntakeTerminalClaim(ctx context.Context
 	}
 	if reservation.CapacityReleased {
 		if err := m.beginAgentOperation(ctx, claim.SessionID, agentOperationReconcile); err != nil {
-			return fmt.Errorf("recover tracker intake %s: reserve startup release: %w", claim.SessionID, err)
+			return errors.Errorf("recover tracker intake %s: reserve startup release: %w", claim.SessionID, err)
 		}
 		defer m.endAgentOperation(claim.SessionID, agentOperationReconcile)
 		reservation, pending, err = m.store.GetPendingTrackerIntakeRecovery(ctx, claim.SessionID)
 		if err != nil {
-			return fmt.Errorf("recover tracker intake %s: reload startup claim: %w", claim.SessionID, err)
+			return errors.Errorf("recover tracker intake %s: reload startup claim: %w", claim.SessionID, err)
 		}
 		rec, found, err = m.store.GetSession(ctx, claim.SessionID)
 		if err != nil {
-			return fmt.Errorf("recover tracker intake %s: reload startup session: %w", claim.SessionID, err)
+			return errors.Errorf("recover tracker intake %s: reload startup session: %w", claim.SessionID, err)
 		}
 		if !pending || !found || rec.IsTerminated || rec.ProjectID != claim.ProjectID || rec.IssueID != claim.IssueID ||
 			!reservation.CapacityReleased || !reservation.ReleasesCapacityFor(rec) ||
@@ -237,7 +236,7 @@ func (m *Manager) trackerIntakeReaperFenceActive(id domain.SessionID) bool {
 func (m *Manager) refreshTrackerIntakeReaperFence(ctx context.Context, id domain.SessionID) error {
 	_, pending, err := m.store.GetPendingTrackerIntakeRecovery(ctx, id)
 	if err != nil {
-		return fmt.Errorf("refresh tracker intake reaper fence %s: %w", id, err)
+		return errors.Errorf("refresh tracker intake reaper fence %s: %w", id, err)
 	}
 	if pending {
 		m.setTrackerIntakeReaperFence(id)
@@ -293,7 +292,7 @@ func (m *Manager) endTrackerIntakeRecovery(id domain.SessionID) {
 func (m *Manager) reconcileTrackerIntakeClaim(ctx context.Context, claim domain.TrackerIntakePendingClaim) error {
 	reservation, pending, err := m.store.GetPendingTrackerIntakeRecovery(ctx, claim.SessionID)
 	if err != nil {
-		return fmt.Errorf("recover tracker intake %s: inspect claim: %w", claim.SessionID, err)
+		return errors.Errorf("recover tracker intake %s: inspect claim: %w", claim.SessionID, err)
 	}
 	if !pending {
 		return nil
@@ -301,7 +300,7 @@ func (m *Manager) reconcileTrackerIntakeClaim(ctx context.Context, claim domain.
 	claim.Recovery = reservation
 	rec, found, err := m.store.GetSession(ctx, claim.SessionID)
 	if err != nil {
-		return fmt.Errorf("recover tracker intake %s: inspect session: %w", claim.SessionID, err)
+		return errors.Errorf("recover tracker intake %s: inspect session: %w", claim.SessionID, err)
 	}
 	if found && (rec.ProjectID != claim.ProjectID || rec.IssueID != claim.IssueID) {
 		return nil
@@ -330,13 +329,13 @@ func (m *Manager) reconcileTrackerIntakeClaim(ctx context.Context, claim domain.
 	}
 
 	if err := m.beginAgentOperation(ctx, claim.SessionID, agentOperationReconcile); err != nil {
-		return fmt.Errorf("recover tracker intake %s: reserve reconciliation: %w", claim.SessionID, err)
+		return errors.Errorf("recover tracker intake %s: reserve reconciliation: %w", claim.SessionID, err)
 	}
 	defer m.endAgentOperation(claim.SessionID, agentOperationReconcile)
 
 	reservation, pending, err = m.store.GetPendingTrackerIntakeRecovery(ctx, claim.SessionID)
 	if err != nil {
-		return fmt.Errorf("recover tracker intake %s: reload claim: %w", claim.SessionID, err)
+		return errors.Errorf("recover tracker intake %s: reload claim: %w", claim.SessionID, err)
 	}
 	if !pending {
 		return nil
@@ -344,7 +343,7 @@ func (m *Manager) reconcileTrackerIntakeClaim(ctx context.Context, claim domain.
 	claim.Recovery = reservation
 	rec, found, err = m.store.GetSession(ctx, claim.SessionID)
 	if err != nil {
-		return fmt.Errorf("recover tracker intake %s: load session: %w", claim.SessionID, err)
+		return errors.Errorf("recover tracker intake %s: load session: %w", claim.SessionID, err)
 	}
 	if found && (rec.ProjectID != claim.ProjectID || rec.IssueID != claim.IssueID) {
 		return nil
@@ -370,7 +369,7 @@ func (m *Manager) reconcileTrackerIntakeClaim(ctx context.Context, claim domain.
 		// resumed-owner shortcut or workspace cleanup can discard its fence.
 		claim.Recovery, err = m.retireReleasedUnpublishedTrackerIntakeRuntime(ctx, rec, claim.Recovery)
 		if err != nil {
-			return fmt.Errorf("recover tracker intake %s: retire legacy runtime owner: %w", rec.ID, err)
+			return errors.Errorf("recover tracker intake %s: retire legacy runtime owner: %w", rec.ID, err)
 		}
 	}
 	if handled, err := m.preserveTrackerIntakeReplacementOwner(ctx, rec, claim.Recovery); handled {
@@ -435,7 +434,7 @@ func (m *Manager) reconcileTrackerIntakeClaim(ctx context.Context, claim domain.
 
 func (m *Manager) inspectTrackerIntakeClaim(ctx context.Context, claim domain.TrackerIntakePendingClaim) error {
 	if _, _, err := m.store.GetPendingTrackerIntakeRecovery(ctx, claim.SessionID); err != nil {
-		return fmt.Errorf("inspect tracker intake %s: %w", claim.SessionID, err)
+		return errors.Errorf("inspect tracker intake %s: %w", claim.SessionID, err)
 	}
 	return nil
 }
@@ -558,7 +557,7 @@ func (m *Manager) retireReleasedUnpublishedTrackerIntakeRuntime(
 	reservationOnly := reservation.RuntimeTeardownReservationOnly
 	if !reservationOnly && !rec.IsTerminated && rowHasRuntime && !trackerIntakeRuntimeReservationMatchesSession(rec, reservation) {
 		if rowHandleID == "" || rowLaunchID == "" {
-			return reservation, fmt.Errorf("replacement runtime identity is incomplete: %w", ports.ErrRuntimeProbeInconclusive)
+			return reservation, errors.Errorf("replacement runtime identity is incomplete: %w", ports.ErrRuntimeProbeInconclusive)
 		}
 		reservationOnly = true
 	}
@@ -589,10 +588,10 @@ func (m *Manager) retireReleasedUnpublishedTrackerIntakeRuntime(
 	var err error
 	reservation, pending, err = m.store.GetPendingTrackerIntakeRecovery(ctx, rec.ID)
 	if err != nil {
-		return reservation, fmt.Errorf("reload retired tracker intake runtime: %w", err)
+		return reservation, errors.Errorf("reload retired tracker intake runtime: %w", err)
 	}
 	if !pending {
-		return reservation, fmt.Errorf("reload retired tracker intake runtime: pending claim is missing")
+		return reservation, errors.Errorf("reload retired tracker intake runtime: pending claim is missing")
 	}
 	reservation.RuntimeLaunchID = ""
 	reservation.RuntimeHandleIDs = nil
@@ -600,7 +599,7 @@ func (m *Manager) retireReleasedUnpublishedTrackerIntakeRuntime(
 	reservation.RuntimeTeardownCompletedLaunchID = ""
 	reservation.RuntimeTeardownCompletedHandleIDs = nil
 	if err := m.store.ReserveTrackerIntakeRecovery(ctx, rec.ID, reservation); err != nil {
-		return reservation, fmt.Errorf("retire stopped legacy tracker intake runtime: %w", err)
+		return reservation, errors.Errorf("retire stopped legacy tracker intake runtime: %w", err)
 	}
 	return reservation, nil
 }
@@ -700,7 +699,7 @@ func (m *Manager) preserveTrackerIntakeReplacementOwner(
 	if reservation.DeliveryPossible {
 		return true, m.store.CommitTrackerIntakeSession(ctx, rec.ID, m.clock())
 	}
-	return true, fmt.Errorf("recover tracker intake %s: released generation was replaced by a live owner", rec.ID)
+	return true, errors.Errorf("recover tracker intake %s: released generation was replaced by a live owner", rec.ID)
 }
 
 func trackerIntakeClaimNeedsStartupHealth(rec domain.SessionRecord, reservation domain.TrackerIntakeRecoveryReservation) bool {
@@ -733,7 +732,7 @@ func (m *Manager) reconcileLiveTrackerIntakeRuntime(
 	handles := uniqueTrackerIntakeHandles(reservation.RuntimeHandleIDs)
 	launchID := strings.TrimSpace(reservation.RuntimeLaunchID)
 	if len(handles) == 0 || launchID == "" {
-		return fmt.Errorf("recover tracker intake %s: possible delivery has no complete runtime fence", rec.ID)
+		return errors.Errorf("recover tracker intake %s: possible delivery has no complete runtime fence", rec.ID)
 	}
 	alive := make([]string, 0, 1)
 	for _, handleID := range handles {
@@ -753,31 +752,31 @@ func (m *Manager) reconcileLiveTrackerIntakeRuntime(
 				// may still have a supervisor that can start that child.
 				terminalAlive, err := m.runtime.IsAlive(ctx, ports.RuntimeHandle{ID: handleID})
 				if err != nil {
-					return fmt.Errorf("recover tracker intake %s: runtime %s terminal ownership remains unresolved: %w",
+					return errors.Errorf("recover tracker intake %s: runtime %s terminal ownership remains unresolved: %w",
 						rec.ID, handleID, errors.Join(ports.ErrRuntimeProbeInconclusive, err))
 				}
 				if terminalAlive {
-					return fmt.Errorf("recover tracker intake %s: runtime %s supervisor can still launch: %w",
+					return errors.Errorf("recover tracker intake %s: runtime %s supervisor can still launch: %w",
 						rec.ID, handleID, ports.ErrRuntimeProbeInconclusive)
 				}
 			}
 		case ports.FencedUnknown:
-			return fmt.Errorf("recover tracker intake %s: runtime %s remains unresolved: %s", rec.ID, handleID, probe.Reason)
+			return errors.Errorf("recover tracker intake %s: runtime %s remains unresolved: %s", rec.ID, handleID, probe.Reason)
 		default:
-			return fmt.Errorf("recover tracker intake %s: runtime %s returned invalid liveness %q", rec.ID, handleID, probe.Liveness)
+			return errors.Errorf("recover tracker intake %s: runtime %s returned invalid liveness %q", rec.ID, handleID, probe.Liveness)
 		}
 	}
 	if len(alive) > 1 {
-		return fmt.Errorf("recover tracker intake %s: multiple reserved runtimes remain alive", rec.ID)
+		return errors.Errorf("recover tracker intake %s: multiple reserved runtimes remain alive", rec.ID)
 	}
 	if err := m.beginAgentOperation(ctx, claim.SessionID, agentOperationReconcile); err != nil {
-		return fmt.Errorf("recover tracker intake %s: reserve reconciliation: %w", claim.SessionID, err)
+		return errors.Errorf("recover tracker intake %s: reserve reconciliation: %w", claim.SessionID, err)
 	}
 	defer m.endAgentOperation(claim.SessionID, agentOperationReconcile)
 
 	current, pending, err := m.store.GetPendingTrackerIntakeRecovery(ctx, claim.SessionID)
 	if err != nil {
-		return fmt.Errorf("recover tracker intake %s: reload claim after runtime probe: %w", claim.SessionID, err)
+		return errors.Errorf("recover tracker intake %s: reload claim after runtime probe: %w", claim.SessionID, err)
 	}
 	if !pending || current.CapacityReleased ||
 		(!current.DeliveryPossible && !current.RelaunchPublished) ||
@@ -786,7 +785,7 @@ func (m *Manager) reconcileLiveTrackerIntakeRuntime(
 	}
 	currentRec, found, err := m.store.GetSession(ctx, claim.SessionID)
 	if err != nil {
-		return fmt.Errorf("recover tracker intake %s: reload session after runtime probe: %w", claim.SessionID, err)
+		return errors.Errorf("recover tracker intake %s: reload session after runtime probe: %w", claim.SessionID, err)
 	}
 	if found && (currentRec.ProjectID != claim.ProjectID || currentRec.IssueID != claim.IssueID) {
 		return nil
@@ -812,10 +811,10 @@ func (m *Manager) reconcileLiveTrackerIntakeRuntime(
 		// stop before releasing intake capacity so the boot reaper preserves the
 		// session and workspace as resumable instead of classifying a crash.
 		if err := m.recordTerminalStoppedAtStartup(ctx, currentRec); err != nil {
-			return fmt.Errorf("recover tracker intake %s: record stopped published runtime: %w", claim.SessionID, err)
+			return errors.Errorf("recover tracker intake %s: record stopped published runtime: %w", claim.SessionID, err)
 		}
 		if err := m.markTrackerIntakeCapacityReleased(ctx, claim.SessionID); err != nil {
-			return fmt.Errorf("recover tracker intake %s: release stopped runtime capacity: %w", claim.SessionID, err)
+			return errors.Errorf("recover tracker intake %s: release stopped runtime capacity: %w", claim.SessionID, err)
 		}
 		settled, err := m.settleExitedTrackerIntakeRuntime(ctx, claim)
 		if err != nil || settled {
@@ -839,11 +838,11 @@ func (m *Manager) reconcileLiveTrackerIntakeRuntime(
 func (m *Manager) settleExitedTrackerIntakeRuntime(ctx context.Context, claim domain.TrackerIntakePendingClaim) (bool, error) {
 	rec, found, err := m.store.GetSession(ctx, claim.SessionID)
 	if err != nil {
-		return false, fmt.Errorf("recover tracker intake %s: reload stopped session: %w", claim.SessionID, err)
+		return false, errors.Errorf("recover tracker intake %s: reload stopped session: %w", claim.SessionID, err)
 	}
 	reservation, pending, err := m.store.GetPendingTrackerIntakeRecovery(ctx, claim.SessionID)
 	if err != nil {
-		return false, fmt.Errorf("recover tracker intake %s: reload stopped claim: %w", claim.SessionID, err)
+		return false, errors.Errorf("recover tracker intake %s: reload stopped claim: %w", claim.SessionID, err)
 	}
 	if !found || !pending || rec.IsTerminated || rec.Activity.State != domain.ActivityExited ||
 		rec.ProjectID != claim.ProjectID || rec.IssueID != claim.IssueID ||
@@ -852,7 +851,7 @@ func (m *Manager) settleExitedTrackerIntakeRuntime(ctx context.Context, claim do
 	}
 	if reservation.DeliveryPossible {
 		if err := m.store.CommitStoppedTrackerIntakeSession(ctx, rec.ID, m.clock()); err != nil {
-			return true, fmt.Errorf("recover tracker intake %s: commit stopped delivery: %w", rec.ID, err)
+			return true, errors.Errorf("recover tracker intake %s: commit stopped delivery: %w", rec.ID, err)
 		}
 		return true, nil
 	}
@@ -861,7 +860,7 @@ func (m *Manager) settleExitedTrackerIntakeRuntime(ctx context.Context, claim do
 	}
 	if !reservation.CapacityReleased {
 		if err := m.markTrackerIntakeCapacityReleased(ctx, rec.ID); err != nil {
-			return true, fmt.Errorf("recover tracker intake %s: release stopped relaunch capacity: %w", rec.ID, err)
+			return true, errors.Errorf("recover tracker intake %s: release stopped relaunch capacity: %w", rec.ID, err)
 		}
 	}
 	return true, nil
@@ -870,11 +869,11 @@ func (m *Manager) settleExitedTrackerIntakeRuntime(ctx context.Context, claim do
 func (m *Manager) adoptTrackerIntakeRuntime(ctx context.Context, claim domain.TrackerIntakePendingClaim, handleID string) (bool, error) {
 	rec, found, err := m.store.GetSession(ctx, claim.SessionID)
 	if err != nil {
-		return false, fmt.Errorf("recover tracker intake %s: reload session: %w", claim.SessionID, err)
+		return false, errors.Errorf("recover tracker intake %s: reload session: %w", claim.SessionID, err)
 	}
 	reservation, pending, err := m.store.GetPendingTrackerIntakeRecovery(ctx, claim.SessionID)
 	if err != nil {
-		return false, fmt.Errorf("recover tracker intake %s: reload claim: %w", claim.SessionID, err)
+		return false, errors.Errorf("recover tracker intake %s: reload claim: %w", claim.SessionID, err)
 	}
 	if !found || !pending || reservation.CapacityReleased ||
 		(!reservation.DeliveryPossible && !reservation.RelaunchPublished) ||
@@ -897,7 +896,7 @@ func (m *Manager) adoptTrackerIntakeRuntime(ctx context.Context, claim domain.Tr
 	metadata.RuntimeHandleID = handleID
 	metadata.RuntimeLaunchID = launchID
 	if err := m.lcm.MarkSpawned(ctx, rec.ID, metadata); err != nil {
-		return false, fmt.Errorf("recover tracker intake %s: adopt reserved runtime: %w", rec.ID, err)
+		return false, errors.Errorf("recover tracker intake %s: adopt reserved runtime: %w", rec.ID, err)
 	}
 	return true, nil
 }
@@ -905,11 +904,11 @@ func (m *Manager) adoptTrackerIntakeRuntime(ctx context.Context, claim domain.Tr
 func (m *Manager) settleAbsentTrackerIntakeRuntime(ctx context.Context, claim domain.TrackerIntakePendingClaim) error {
 	rec, found, err := m.store.GetSession(ctx, claim.SessionID)
 	if err != nil {
-		return fmt.Errorf("recover tracker intake %s: reload session: %w", claim.SessionID, err)
+		return errors.Errorf("recover tracker intake %s: reload session: %w", claim.SessionID, err)
 	}
 	reservation, pending, err := m.store.GetPendingTrackerIntakeRecovery(ctx, claim.SessionID)
 	if err != nil {
-		return fmt.Errorf("recover tracker intake %s: reload claim: %w", claim.SessionID, err)
+		return errors.Errorf("recover tracker intake %s: reload claim: %w", claim.SessionID, err)
 	}
 	if !pending {
 		return nil
@@ -938,7 +937,7 @@ func (m *Manager) ensureTrackerIntakePriorRuntimeStopped(
 	stoppedRuntimeHandleID, stoppedRuntimeLaunchID string,
 ) error {
 	if trackerIntakeRuntimeTeardownOutstanding(reservation) {
-		return fmt.Errorf("pending tracker intake runtime teardown must finish before relaunch: %w",
+		return errors.Errorf("pending tracker intake runtime teardown must finish before relaunch: %w",
 			ports.ErrRuntimeProbeInconclusive)
 	}
 	type candidate struct {
@@ -962,7 +961,7 @@ func (m *Manager) ensureTrackerIntakePriorRuntimeStopped(
 			return nil
 		}
 		if handleID == "" || launchID == "" {
-			return fmt.Errorf("pending tracker intake runtime has incomplete ownership evidence: %w", ports.ErrRuntimeProbeInconclusive)
+			return errors.Errorf("pending tracker intake runtime has incomplete ownership evidence: %w", ports.ErrRuntimeProbeInconclusive)
 		}
 		key := handleID + "\x00" + launchID
 		if _, ok := seen[key]; ok {
@@ -981,7 +980,7 @@ func (m *Manager) ensureTrackerIntakePriorRuntimeStopped(
 	reservedControllerReleased := reservation.CapacityReleased && reservedControllerGeneration != "" &&
 		strings.TrimSpace(reservation.ReleasedControllerGeneration) == reservedControllerGeneration
 	if len(reservedHandles) == 0 && reservedLaunchID != "" && !reservedRuntimeReleased {
-		return fmt.Errorf("pending tracker intake runtime has no handle fence: %w", ports.ErrRuntimeProbeInconclusive)
+		return errors.Errorf("pending tracker intake runtime has no handle fence: %w", ports.ErrRuntimeProbeInconclusive)
 	}
 	for _, handleID := range reservedHandles {
 		if err := add(handleID, reservedLaunchID, reservedRuntimeReleased); err != nil {
@@ -1009,7 +1008,7 @@ func (m *Manager) ensureTrackerIntakePriorRuntimeStopped(
 	if len(candidates) == 0 && ((!controllerStopped && reservation.ControllerPossible) ||
 		(!chatOwnerStopped && !stoppedRuntimeMatched && (reservation.DeliveryPossible || reservation.RelaunchPublished))) &&
 		!reservedRuntimeReleased && !reservedControllerReleased {
-		return fmt.Errorf("pending tracker intake runtime has no probeable owner: %w", ports.ErrRuntimeProbeInconclusive)
+		return errors.Errorf("pending tracker intake runtime has no probeable owner: %w", ports.ErrRuntimeProbeInconclusive)
 	}
 
 	for _, owner := range candidates {
@@ -1021,10 +1020,10 @@ func (m *Manager) ensureTrackerIntakePriorRuntimeStopped(
 		case ports.FencedDead:
 			continue
 		case ports.FencedAlive:
-			return fmt.Errorf("pending tracker intake runtime %s generation %s is still alive: %w",
+			return errors.Errorf("pending tracker intake runtime %s generation %s is still alive: %w",
 				owner.handleID, owner.launchID, ErrAgentNotExited)
 		default:
-			return fmt.Errorf("pending tracker intake runtime %s generation %s remains unresolved (%s): %w",
+			return errors.Errorf("pending tracker intake runtime %s generation %s remains unresolved (%s): %w",
 				owner.handleID, owner.launchID, probe.Reason, ports.ErrRuntimeProbeInconclusive)
 		}
 	}
@@ -1046,7 +1045,7 @@ func trackerIntakePendingRuntimeTeardown(
 	}
 	if handleID == "" || launchID == "" {
 		return trackerIntakeRuntimeOwner{}, true,
-			fmt.Errorf("pending tracker intake runtime teardown has incomplete ownership evidence")
+			errors.Errorf("pending tracker intake runtime teardown has incomplete ownership evidence")
 	}
 	return trackerIntakeRuntimeOwner{handleID: handleID, launchID: launchID}, true, nil
 }
@@ -1074,7 +1073,7 @@ func (m *Manager) beginTrackerIntakeRuntimeTeardown(
 	reservation.RuntimeTeardownRestoreCapacity = reservation.CapacityReleased
 	reservation.CapacityReleased = false
 	if err := m.store.ReserveTrackerIntakeRecovery(ctx, id, reservation); err != nil {
-		return reservation, fmt.Errorf("checkpoint tracker intake runtime teardown intent: %w", err)
+		return reservation, errors.Errorf("checkpoint tracker intake runtime teardown intent: %w", err)
 	}
 	return reservation, nil
 }
@@ -1090,7 +1089,7 @@ func (m *Manager) completeTrackerIntakeRuntimeTeardown(
 		return reservation, err
 	}
 	if !ok || pending != owner {
-		return reservation, fmt.Errorf("tracker intake runtime teardown checkpoint changed before completion")
+		return reservation, errors.Errorf("tracker intake runtime teardown checkpoint changed before completion")
 	}
 	if strings.TrimSpace(reservation.RuntimeLaunchID) == owner.launchID {
 		remaining := make([]string, 0, len(reservation.RuntimeHandleIDs))
@@ -1116,7 +1115,7 @@ func (m *Manager) completeTrackerIntakeRuntimeTeardown(
 	reservation.RuntimeTeardownLaunchID = ""
 	reservation.RuntimeTeardownRestoreCapacity = false
 	if err := m.store.ReserveTrackerIntakeRecovery(ctx, id, reservation); err != nil {
-		return reservation, fmt.Errorf("checkpoint completed tracker intake runtime teardown: %w", err)
+		return reservation, errors.Errorf("checkpoint completed tracker intake runtime teardown: %w", err)
 	}
 	return reservation, nil
 }
@@ -1134,7 +1133,7 @@ func (m *Manager) stopTrackerIntakeRuntimeOwners(
 	controllerReleased := reservation.CapacityReleased && controllerGeneration != "" &&
 		strings.TrimSpace(reservation.ReleasedControllerGeneration) == controllerGeneration
 	if reservation.ControllerPossible && !controllerReleased {
-		return fmt.Errorf("pending tracker intake Chat controller remains unresolved")
+		return errors.Errorf("pending tracker intake Chat controller remains unresolved")
 	}
 	checkpoint := reservation
 	if pendingOwner, pending, err := trackerIntakePendingRuntimeTeardown(checkpoint); err != nil {
@@ -1143,18 +1142,18 @@ func (m *Manager) stopTrackerIntakeRuntimeOwners(
 		rowHandleID := strings.TrimSpace(rec.Metadata.RuntimeHandleID)
 		rowLaunchID := strings.TrimSpace(rec.Metadata.RuntimeLaunchID)
 		if !rec.IsTerminated && rowHandleID == pendingOwner.handleID && rowLaunchID != "" && rowLaunchID != pendingOwner.launchID {
-			return fmt.Errorf("pending tracker intake teardown handle %s now belongs to generation %s",
+			return errors.Errorf("pending tracker intake teardown handle %s now belongs to generation %s",
 				pendingOwner.handleID, rowLaunchID)
 		}
 		if !trackerIntakeRuntimeOwnerStillReserved(rec, checkpoint, pendingOwner) {
-			return fmt.Errorf("pending tracker intake runtime teardown no longer matches a reserved owner")
+			return errors.Errorf("pending tracker intake runtime teardown no longer matches a reserved owner")
 		}
 		ref := ports.FencedRuntimeRef{
 			Handle: ports.RuntimeHandle{ID: pendingOwner.handleID}, SessionID: rec.ID,
 			Generation: pendingOwner.launchID, NativeIdentity: strings.TrimSpace(rec.Metadata.AgentSessionID),
 		}
 		if err := m.stopSourceRuntime(ctx, ref); err != nil {
-			return fmt.Errorf("resume pending tracker intake runtime teardown %s: %w", pendingOwner.handleID, err)
+			return errors.Errorf("resume pending tracker intake runtime teardown %s: %w", pendingOwner.handleID, err)
 		}
 		checkpoint, err = m.completeTrackerIntakeRuntimeTeardown(ctx, rec.ID, checkpoint, pendingOwner)
 		if err != nil {
@@ -1171,7 +1170,7 @@ func (m *Manager) stopTrackerIntakeRuntimeOwners(
 			return nil
 		}
 		if handleID == "" || launchID == "" {
-			return fmt.Errorf("pending tracker intake runtime has incomplete ownership evidence")
+			return errors.Errorf("pending tracker intake runtime has incomplete ownership evidence")
 		}
 		key := handleID + "\x00" + launchID
 		if _, ok := seen[key]; ok {
@@ -1185,7 +1184,7 @@ func (m *Manager) stopTrackerIntakeRuntimeOwners(
 	reservedLaunchID := strings.TrimSpace(checkpoint.RuntimeLaunchID)
 	reservedHandles := uniqueTrackerIntakeHandles(checkpoint.RuntimeHandleIDs)
 	if len(reservedHandles) == 0 && reservedLaunchID != "" {
-		return fmt.Errorf("pending tracker intake runtime has no handle fence")
+		return errors.Errorf("pending tracker intake runtime has no handle fence")
 	}
 	for _, handleID := range reservedHandles {
 		if err := add(handleID, reservedLaunchID); err != nil {
@@ -1205,7 +1204,7 @@ func (m *Manager) stopTrackerIntakeRuntimeOwners(
 			(strings.TrimSpace(checkpoint.RuntimeTeardownCompletedLaunchID) != "" &&
 				len(uniqueTrackerIntakeHandles(checkpoint.RuntimeTeardownCompletedHandleIDs)) != 0)
 		if (checkpoint.DeliveryPossible || reservedLaunchID != "") && !completedTeardown {
-			return fmt.Errorf("pending tracker intake native identity has no runtime fence")
+			return errors.Errorf("pending tracker intake native identity has no runtime fence")
 		}
 		return nil
 	}
@@ -1235,7 +1234,7 @@ func (m *Manager) stopTrackerIntakeRuntimeOwners(
 				return err
 			}
 			if err := m.stopSourceRuntime(ctx, ref); err != nil {
-				return fmt.Errorf("stop pending tracker intake runtime %s: %w", owner.handleID, err)
+				return errors.Errorf("stop pending tracker intake runtime %s: %w", owner.handleID, err)
 			}
 			checkpoint, err = m.completeTrackerIntakeRuntimeTeardown(ctx, rec.ID, checkpoint, owner)
 			if err != nil {
@@ -1243,7 +1242,7 @@ func (m *Manager) stopTrackerIntakeRuntimeOwners(
 			}
 			continue
 		}
-		return fmt.Errorf("pending tracker intake runtime %s remains unresolved: %s", owner.handleID, probe.Reason)
+		return errors.Errorf("pending tracker intake runtime %s remains unresolved: %s", owner.handleID, probe.Reason)
 	}
 	return nil
 }
@@ -1262,20 +1261,20 @@ func (m *Manager) reconcileInterruptedTrackerIntake(
 	if trackerIntakeReleasedUnpublishedRuntimeNeedsTeardown(persistedOwner, reservation) {
 		reservation, err = m.retireReleasedUnpublishedTrackerIntakeRuntime(ctx, persistedOwner, reservation)
 		if err != nil {
-			return fmt.Errorf("check session %s: retire legacy runtime owner: %w", rec.ID, err)
+			return errors.Errorf("check session %s: retire legacy runtime owner: %w", rec.ID, err)
 		}
 	}
 	if trackerIntakeRuntimeTeardownOutstanding(reservation) {
 		if err := m.stopTrackerIntakeRuntimeOwners(ctx, persistedOwner, reservation); err != nil {
-			return fmt.Errorf("check session %s: %w", rec.ID, err)
+			return errors.Errorf("check session %s: %w", rec.ID, err)
 		}
 		var pending bool
 		reservation, pending, err = m.store.GetPendingTrackerIntakeRecovery(ctx, rec.ID)
 		if err != nil {
-			return fmt.Errorf("check session %s: reload completed runtime teardown: %w", rec.ID, err)
+			return errors.Errorf("check session %s: reload completed runtime teardown: %w", rec.ID, err)
 		}
 		if !pending {
-			return fmt.Errorf("check session %s: completed runtime teardown claim is missing", rec.ID)
+			return errors.Errorf("check session %s: completed runtime teardown claim is missing", rec.ID)
 		}
 		reservation, err = m.recordTrackerIntakeStoppedOwners(ctx, persistedOwner, reservation)
 		if err != nil {
@@ -1293,10 +1292,10 @@ func (m *Manager) reconcileInterruptedTrackerIntake(
 	if domain.NormalizeSessionMode(rec.Mode) == domain.SessionModeChat {
 		if !reservation.CapacityReleased && (reservation.ControllerPossible || trackerIntakeHasChatEffect(rec)) {
 			if m.chat == nil {
-				return fmt.Errorf("check session %s: pending tracker intake chat controller cannot be fenced", rec.ID)
+				return errors.Errorf("check session %s: pending tracker intake chat controller cannot be fenced", rec.ID)
 			}
 			if err := m.chat.StopChat(ctx, rec.ID); err != nil {
-				return fmt.Errorf("check session %s: stop pending tracker intake chat controller: %w", rec.ID, err)
+				return errors.Errorf("check session %s: stop pending tracker intake chat controller: %w", rec.ID, err)
 			}
 		}
 		if !reservation.CapacityReleased {
@@ -1310,15 +1309,15 @@ func (m *Manager) reconcileInterruptedTrackerIntake(
 
 	if !reservation.CapacityReleased {
 		if err := m.stopTrackerIntakeRuntimeOwners(ctx, persistedOwner, reservation); err != nil {
-			return fmt.Errorf("check session %s: %w", rec.ID, err)
+			return errors.Errorf("check session %s: %w", rec.ID, err)
 		}
 		var pending bool
 		reservation, pending, err = m.store.GetPendingTrackerIntakeRecovery(ctx, rec.ID)
 		if err != nil {
-			return fmt.Errorf("check session %s: reload stopped runtime owners: %w", rec.ID, err)
+			return errors.Errorf("check session %s: reload stopped runtime owners: %w", rec.ID, err)
 		}
 		if !pending {
-			return fmt.Errorf("check session %s: stopped tracker intake claim is missing", rec.ID)
+			return errors.Errorf("check session %s: stopped tracker intake claim is missing", rec.ID)
 		}
 		reservation, err = m.recordTrackerIntakeStoppedOwners(ctx, persistedOwner, reservation)
 		if err != nil {
@@ -1339,7 +1338,7 @@ func (m *Manager) releaseInterruptedTrackerIntake(ctx context.Context, rec domai
 
 	rows, isProject, err := m.trackerIntakeWorkspaceRows(ctx, rec)
 	if err != nil {
-		return fmt.Errorf("check session %s: load pending tracker intake workspace: %w", rec.ID, err)
+		return errors.Errorf("check session %s: load pending tracker intake workspace: %w", rec.ID, err)
 	}
 	var workspaceProject *ports.WorkspaceProjectInfo
 	rootWorkspace := trackerIntakeWorkspaceInfo(rec, reservation)
@@ -1347,7 +1346,7 @@ func (m *Manager) releaseInterruptedTrackerIntake(ctx context.Context, rec domai
 		workspaceProject = &ports.WorkspaceProjectInfo{Root: rootWorkspace, Worktrees: rows}
 	}
 	if !m.destroySpawnWorkspace(ctx, rootWorkspace, workspaceProject) {
-		return fmt.Errorf("check session %s: pending tracker intake workspace cleanup remains unresolved", rec.ID)
+		return errors.Errorf("check session %s: pending tracker intake workspace cleanup remains unresolved", rec.ID)
 	}
 	m.cleanupAgentWorkspace(ctx, rec, rec.Metadata.WorkspacePath)
 	if err := m.confirmTrackerIntakeCleanup(ctx, rec.ID); err != nil {
@@ -1381,12 +1380,12 @@ func (m *Manager) trackerIntakeWorkspaceRows(ctx context.Context, rec domain.Ses
 func (m *Manager) settleInterruptedTrackerIntakeClaim(ctx context.Context, id domain.SessionID, reservation domain.TrackerIntakeRecoveryReservation) error {
 	if reservation.DeliveryPossible {
 		if err := m.store.CommitTrackerIntakeSession(ctx, id, m.clock()); err != nil {
-			return fmt.Errorf("check session %s: preserve delivered tracker intake claim: %w", id, err)
+			return errors.Errorf("check session %s: preserve delivered tracker intake claim: %w", id, err)
 		}
 		return nil
 	}
 	if err := m.store.ReleaseTrackerIntakeSession(ctx, id); err != nil {
-		return fmt.Errorf("check session %s: release pending tracker intake claim: %w", id, err)
+		return errors.Errorf("check session %s: release pending tracker intake claim: %w", id, err)
 	}
 	return nil
 }

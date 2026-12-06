@@ -6,13 +6,18 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
+	"os"
 	"runtime"
 	"strings"
+	"time"
 	"unicode/utf16"
 
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/registry"
 )
 
 type sendOptions struct {
@@ -21,6 +26,19 @@ type sendOptions struct {
 	steer           bool
 	clientMessageID string
 	recoverOnly     bool
+	wait            bool
+	timeout         time.Duration
+	// result is set for --json: it is filled in and nothing else is printed.
+	result *sendResult
+}
+
+// sendResult is what `ao send --json` prints.
+type sendResult struct {
+	SessionID       string                  `json:"sessionId"`
+	ClientMessageID string                  `json:"clientMessageId,omitempty"`
+	Delivery        *steerOrSendAPIResponse `json:"delivery,omitempty"`
+	Wait            *sessionWaitResult      `json:"wait,omitempty"`
+	Reply           string                  `json:"reply,omitempty"`
 }
 
 // sendAPIRequest mirrors the daemon's SendSessionMessageRequest body for
@@ -30,6 +48,7 @@ type sendAPIRequest struct {
 	UserAuthored       bool   `json:"userAuthored,omitempty"`
 	AutomationAuthored bool   `json:"automationAuthored,omitempty"`
 	SenderSessionID    string `json:"senderSessionId,omitempty"`
+	SenderName         string `json:"senderName,omitempty"`
 	Message            string `json:"message"`
 }
 
@@ -39,6 +58,7 @@ type conversationMessageAPIRequest struct {
 	Text               string `json:"text"`
 	ClientMessageID    string `json:"clientMessageId"`
 	SenderSessionID    string `json:"senderSessionId,omitempty"`
+	SenderName         string `json:"senderName,omitempty"`
 	AutomationAuthored bool   `json:"automationAuthored,omitempty"`
 	RecoverOnly        bool   `json:"recoverOnly,omitempty"`
 }
@@ -54,16 +74,33 @@ type steerOrSendAPIResponse struct {
 
 func newSendCommand(ctx *commandContext) *cobra.Command {
 	var opts sendOptions
+	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   "send",
 		Short: "Send a message to a running agent session",
 		Long: "Send a message to a running agent session.\n\n" +
 			"This messages agents, not shell terminals. To type a command into one of\n" +
 			"this session's terminal tabs, use `ao pane run <tab> <command>` or\n" +
-			"`ao pane send <tab> <text>`; `ao pane` lists the terminal tab keys.",
+			"`ao pane send <tab> <text>`; `ao pane` lists the terminal tab keys.\n\n" +
+			"With --wait, block until the session next finishes a turn or asks for an\n" +
+			"answer, with the exit codes of `ao session wait`. A state the session was\n" +
+			"already in before the message does not count. With --json as well, the\n" +
+			"result includes the agent's reply.",
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return ctx.sendMessage(cmd.Context(), opts)
+			if asJSON {
+				opts.result = &sendResult{}
+			}
+			if opts.wait {
+				return ctx.sendAndWait(cmd, opts)
+			}
+			if cmd.Flags().Changed("timeout") {
+				return usageError{errors.New("usage: --timeout needs --wait")}
+			}
+			if err := ctx.sendMessage(cmd.Context(), opts); err != nil || opts.result == nil {
+				return err
+			}
+			return writeJSON(cmd.OutOrStdout(), opts.result)
 		},
 	}
 	cmd.Flags().StringVar(&opts.session, "session", "", "Session id (required)")
@@ -71,64 +108,152 @@ func newSendCommand(ctx *commandContext) *cobra.Command {
 	cmd.Flags().BoolVar(&opts.steer, "steer", false, "Steer an active Chat turn, or start the next turn when idle")
 	cmd.Flags().StringVar(&opts.clientMessageID, "client-message-id", "", "Stable steering delivery handle")
 	cmd.Flags().BoolVar(&opts.recoverOnly, "recover-only", false, "Recover a steering result without contacting the provider")
+	cmd.Flags().BoolVar(&opts.wait, "wait", false, "After sending, wait until the session finishes a turn or asks for an answer")
+	cmd.Flags().DurationVar(&opts.timeout, "timeout", 10*time.Minute, "With --wait, give up after this long and exit 4")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "Output as JSON")
 	return cmd
 }
 
-func (c *commandContext) sendMessage(ctx context.Context, opts sendOptions) error {
-	opts.clientMessageID = strings.TrimSpace(opts.clientMessageID)
+func (c *commandContext) sendAndWait(cmd *cobra.Command, opts sendOptions) error {
+	if opts.recoverOnly {
+		return usageError{errors.New("usage: --wait cannot be combined with --recover-only")}
+	}
+	if err := opts.usage(); err != nil {
+		return err
+	}
+	if opts.timeout <= 0 {
+		return usageError{errors.New("usage: --timeout must be above zero")}
+	}
+	session := strings.TrimSpace(opts.session)
+	if session == "" {
+		return usageError{errors.New("usage: --session is required")}
+	}
+	var before sessionResponse
+	if err := c.getJSON(cmd.Context(), "sessions/"+url.PathEscape(session), &before); err != nil {
+		return err
+	}
+	if before.Session.Activity.State == "active" && !opts.steer {
+		return fmt.Errorf("%[1]s is in the middle of a turn, so --wait would return when that turn ends, before this message is answered; "+
+			"run `ao session wait %[1]s` first, or add --steer. The message was not sent", session)
+	}
+	if err := c.sendMessage(cmd.Context(), opts); err != nil {
+		return err
+	}
+	var wait sessionWaitResult
+	waitOpts := sessionWaitOptions{
+		timeout: opts.timeout, interval: 2 * time.Second,
+		after: map[string]time.Time{session: before.Session.Activity.LastActivityAt},
+	}
+	if opts.result != nil {
+		waitOpts.result = &wait
+	}
+	err := c.waitForSessions(cmd, []string{session}, waitOpts)
+	var outcome exitError
+	if err != nil && !errors.As(err, &outcome) {
+		err = fmt.Errorf("the message was sent, but waiting for the session failed; do not send it again: %w", err)
+	}
+	if opts.result == nil {
+		return err
+	}
+	if wait.SessionID != "" {
+		opts.result.Wait = &wait
+	}
+	if err == nil {
+		var history sessionHistoryResponse
+		if readErr := c.getJSON(cmd.Context(), "sessions/"+url.PathEscape(session)+"/history?limit=1", &history); readErr != nil {
+			err = fmt.Errorf("the message was sent and answered, but reading the reply failed; read it with %s: %w",
+				c.onHost(fmt.Sprintf("`ao session history %s --limit 1`", session)), readErr)
+		} else if len(history.Turns) > 0 {
+			opts.result.Reply = history.Turns[0].AgentResponse
+		}
+	}
+	if writeErr := writeJSON(cmd.OutOrStdout(), opts.result); writeErr != nil {
+		return writeErr
+	}
+	return err
+}
+
+func (opts sendOptions) usage() error {
 	if opts.recoverOnly && !opts.steer {
 		return usageError{errors.New("usage: --recover-only requires --steer")}
 	}
-	if opts.clientMessageID != "" && !opts.steer {
+	if strings.TrimSpace(opts.clientMessageID) != "" && !opts.steer {
 		return usageError{errors.New("usage: --client-message-id requires --steer")}
 	}
-	if opts.recoverOnly && opts.clientMessageID == "" {
+	if opts.recoverOnly && strings.TrimSpace(opts.clientMessageID) == "" {
 		return usageError{errors.New("usage: --recover-only requires --client-message-id")}
 	}
 	if !opts.recoverOnly && strings.TrimSpace(opts.message) == "" {
 		return usageError{errors.New("usage: --message is required")}
 	}
-	senderSessionID := callerSession()
-	if opts.recoverOnly {
-		// Receipt recovery does not send a message and therefore needs neither
-		// source provenance nor a live source daemon.
-		senderSessionID = ""
+	return nil
+}
+
+func (c *commandContext) sendMessage(ctx context.Context, opts sendOptions) error {
+	if err := opts.usage(); err != nil {
+		return err
 	}
-	sourceSessionID := senderSessionID
-	userAuthored := senderSessionID == ""
-	automationAuthored := false
-	message := opts.message
 	session := strings.TrimSpace(opts.session)
 	if session == "" {
 		return usageError{errors.New("usage: --session is required")}
 	}
-	if c.remote != nil {
-		c.remote.identityPinRequired = true
+	if opts.result != nil {
+		opts.result.SessionID = session
 	}
-	sourceHostID := ""
-	sameHost := c.remote == nil
-	if !opts.recoverOnly && c.remote != nil && senderSessionID != "" {
-		var err error
-		sourceHostID, sameHost, err = c.remoteRelationToSource(ctx, senderSessionID)
-		if err != nil {
-			return err
-		}
-		if !sameHost {
-			if err := c.requireRemoteCoordinationCapability(ctx, coordinationCapabilityAutomationAuthored); err != nil {
-				return fmt.Errorf("remote automation provenance is unavailable: %w", err)
-			}
-			automationAuthored = true
-			// Session IDs are host-local. Keep only the host-qualified readable
-			// source; do not let the destination resolve a same-named session.
+	opts.clientMessageID = strings.TrimSpace(opts.clientMessageID)
+	message := opts.message
+	// who sent this: provenance sent with the message, so the receiving daemon
+	// can tell a person, an agent session and an automation apart.
+	var senderSessionID, senderName string
+	userAuthored, automationAuthored := false, false
+	if c.remote != nil {
+		// A saved host or --url target: session ids are host-local, so a source
+		// session that is not on the target's own host is named, never resolved.
+		senderSessionID = callerSession()
+		if opts.recoverOnly {
+			// Receipt recovery does not send a message and therefore needs neither
+			// source provenance nor a live source daemon.
 			senderSessionID = ""
 		}
-	}
-	if !opts.recoverOnly && sourceSessionID != "" {
-		if c.remote != nil && !sameHost {
-			message = "[from " + sourceSessionID + " on " + sourceHostID + "] " + message
-		} else {
-			message = "[from " + sourceSessionID + "] " + message
+		sourceSessionID := senderSessionID
+		userAuthored = senderSessionID == ""
+		c.remote.identityPinRequired = true
+		sourceHostID, sameHost := "", true
+		if !opts.recoverOnly && senderSessionID != "" {
+			var err error
+			sourceHostID, sameHost, err = c.remoteRelationToSource(ctx, senderSessionID)
+			if err != nil {
+				return err
+			}
+			if !sameHost {
+				if err := c.requireRemoteCoordinationCapability(ctx, coordinationCapabilityAutomationAuthored); err != nil {
+					return fmt.Errorf("remote automation provenance is unavailable: %w", err)
+				}
+				automationAuthored = true
+				senderSessionID = ""
+			}
 		}
+		if !opts.recoverOnly && sourceSessionID != "" {
+			if !sameHost {
+				message = "[from " + sourceSessionID + " on " + sourceHostID + "] " + message
+			} else {
+				message = "[from " + sourceSessionID + "] " + message
+			}
+		}
+	} else {
+		var sender string
+		senderName, sender = c.sender(ctx)
+		prefix := "[from " + sender + "] "
+		if sender == "" {
+			prefix = "[via " + senderName + "] "
+			if strings.HasPrefix(strings.TrimSpace(opts.message), "/") {
+				prefix = ""
+			}
+		}
+		if !opts.recoverOnly {
+			message = prefix + message
+		}
+		senderSessionID, userAuthored = sender, sender == ""
 	}
 
 	// PathEscape: session ids are already "-"/digit safe, but may later come
@@ -137,7 +262,7 @@ func (c *commandContext) sendMessage(ctx context.Context, opts sendOptions) erro
 	if !opts.steer {
 		if err := c.retryWhileCode(ctx, []string{"CHAT_INTERFACE_TRANSITION"}, func() error {
 			return c.postJSON(ctx, path+"/send", sendAPIRequest{
-				Message: message, SenderSessionID: senderSessionID,
+				Message: message, SenderSessionID: senderSessionID, SenderName: senderName,
 				UserAuthored: userAuthored, AutomationAuthored: automationAuthored,
 			}, nil)
 		}); err != nil {
@@ -148,20 +273,61 @@ func (c *commandContext) sendMessage(ctx context.Context, opts sendOptions) erro
 		}
 		return nil
 	}
-	return c.steerMessage(ctx, path, message, senderSessionID, opts.clientMessageID, automationAuthored, opts.recoverOnly)
+	return c.steerMessage(ctx, path, message, senderSessionID, senderName, opts.clientMessageID, automationAuthored, opts.recoverOnly, opts.result)
+}
+
+func (c *commandContext) sender(ctx context.Context) (name, session string) {
+	name = c.fromSession
+	if name != "" && c.host == "" {
+		return "", name
+	}
+	if name == "" {
+		name = "ao send"
+		if match, ok := registry.DetectCaller(os.Getenv); ok {
+			name = string(match.Harness)
+		}
+	}
+	if c.host != "" {
+		name += " on " + c.machineName(ctx)
+	}
+	name = strings.Map(func(r rune) rune {
+		if r == ']' || r == '#' || r == '\n' {
+			return -1
+		}
+		return r
+	}, name)
+	if runes := []rune(name); len(runes) > 60 {
+		name = string(runes[:60])
+	}
+	return name, ""
+}
+
+func (c *commandContext) machineName(ctx context.Context) string {
+	var status remoteHostStatus
+	local := &commandContext{deps: c.deps}
+	if login, err := readCLILogin(); err == nil && login != nil && local.doJSON(ctx, http.MethodGet, "mobile/status", nil, &status) == nil {
+		for _, host := range login.Hosts {
+			if host.HostID == status.HostID && host.Label != "" {
+				return host.Label
+			}
+		}
+	}
+	name, _ := os.Hostname()
+	return fitHostLabel(name)
 }
 
 func (c *commandContext) steerMessage(
 	ctx context.Context,
-	sessionPath, message, senderSessionID, clientMessageID string,
+	sessionPath, message, sender, senderName, clientMessageID string,
 	automationAuthored, recoverOnly bool,
+	into *sendResult,
 ) error {
 	if clientMessageID == "" {
 		clientMessageID = uuid.NewString()
 	}
 	var result steerOrSendAPIResponse
 	err := c.postJSON(ctx, sessionPath+"/conversation/steer-or-send", conversationMessageAPIRequest{
-		Text: message, ClientMessageID: clientMessageID, SenderSessionID: senderSessionID,
+		Text: message, ClientMessageID: clientMessageID, SenderSessionID: sender, SenderName: senderName,
 		AutomationAuthored: automationAuthored, RecoverOnly: recoverOnly,
 	}, &result)
 	if err != nil {
@@ -174,6 +340,10 @@ func (c *commandContext) steerMessage(
 		}
 		var responseErr apiResponseError
 		hasResponseErr := errors.As(err, &responseErr)
+		if recoverOnly && hasResponseErr && responseErr.ErrorBody.Code == "CHAT_MESSAGE_NOT_RECEIVED" {
+			return fmt.Errorf("%w; nothing was delivered under handle %s, so it is safe to send again with --client-message-id %s",
+				err, clientMessageID, clientMessageID)
+		}
 		if hasResponseErr && responseErr.ErrorBody.Code == "CHAT_STEER_UNCERTAIN" {
 			if recoverOnly {
 				return fmt.Errorf("%w; delivery handle %s remains unresolved and was not resent", err, clientMessageID)
@@ -188,6 +358,11 @@ func (c *commandContext) steerMessage(
 				c.steeringRecoveryCommand(strings.TrimPrefix(sessionPath, "sessions/"), clientMessageID))
 		}
 		return err
+	}
+	if into != nil {
+		into.ClientMessageID = clientMessageID
+		into.Delivery = &result
+		return nil
 	}
 
 	if result.Outcome == "steered" {
@@ -213,6 +388,9 @@ func (c *commandContext) steerMessage(
 }
 
 func (c *commandContext) steeringRecoveryCommand(sessionID, clientMessageID string) string {
+	if c.remote == nil && c.host != "" {
+		return c.onHost(fmt.Sprintf("`ao send --session %s --steer --recover-only --client-message-id %s`", sessionID, clientMessageID))
+	}
 	return c.steeringRecoveryCommandForOS(runtime.GOOS, sessionID, clientMessageID)
 }
 

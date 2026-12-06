@@ -142,6 +142,11 @@ type ProjectConfig struct {
 	// project's sessions decide on their own. The zero value is mode off.
 	// Read when a call is raised and when standing instructions are built.
 	Autonomy AutonomyConfig `json:"autonomy,omitempty"`
+	// BrowserTemporary opens every session's desktop browser in a Temporary,
+	// signed-out profile that is cleared when the session ends, instead of the
+	// user's persistent default profile. A profile the user picks for one
+	// session still wins. Read by the desktop app when a session's browser opens.
+	BrowserTemporary bool `json:"browserTemporary,omitempty"`
 
 	// Attribution turns off parts of Orchestrator's credit on this project's
 	// commits and PRs. It only matters while the Orchestrator attribution beta

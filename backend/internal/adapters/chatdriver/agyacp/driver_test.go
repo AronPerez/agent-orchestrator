@@ -157,6 +157,9 @@ func TestSessionPreambleCarriesStandingInstructionsAsText(t *testing.T) {
 	if got := sessionPreamble(acpdriver.LaunchConfig{SystemPrompt: "  "}); got != nil {
 		t.Fatalf("blank prompt preamble = %v", got)
 	}
+	if got := sessionPreamble(acpdriver.LaunchConfig{SystemPrompt: "Return only JSON.", DisableTools: true}); got != nil {
+		t.Fatalf("background DisableTools preamble = %v, want nil", got)
+	}
 	blocks := sessionPreamble(acpdriver.LaunchConfig{SystemPrompt: "Follow AO worker rules."})
 	if len(blocks) != 1 || blocks[0].Text == nil {
 		t.Fatalf("preamble = %#v, want one text block", blocks)
@@ -307,6 +310,26 @@ func TestServerWithoutAppendKeepsThePreambleBesideTheRule(t *testing.T) {
 	}
 	if got := sessionPreamble(acpdriver.LaunchConfig{WorkspacePath: workspace, SystemPrompt: "Follow AO worker rules."}); len(got) != 1 {
 		t.Fatalf("preamble = %#v, want the standing-instructions block", got)
+	}
+}
+
+func TestOptionalDirectoriesSkippedWhenToolsDisabled(t *testing.T) {
+	cfg := buildConfig(nil, resolver{}, nil)
+	dataDir := t.TempDir()
+	skillDir := filepath.Join(dataDir, "skill-bridge", "agy", "background-1")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, ".orchestrator-skill-bridge.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	launch := acpdriver.LaunchConfig{SessionID: "background-1", DataDir: dataDir, DisableTools: true}
+	if got := cfg.OptionalDirectories(launch); got != nil {
+		t.Fatalf("OptionalDirectories(DisableTools=true) = %v, want nil", got)
+	}
+	launch.DisableTools = false
+	if got := cfg.OptionalDirectories(launch); len(got) != 1 {
+		t.Fatalf("OptionalDirectories(DisableTools=false) = %v, want one skill directory", got)
 	}
 }
 
@@ -773,6 +796,11 @@ func TestCLISignedInFollowsAgyModelsExitStatus(t *testing.T) {
 	}
 	if check(script("out", "echo 'Please sign in' >&2; exit 1")) {
 		t.Error("a failing agy models is no sign-in")
+	}
+	// An account session's folder is checked through agy's own flag.
+	inFolder := script("folder", `[ "$1" = --gemini_dir=/accounts/a1 ] && [ "$2" = models ]`)
+	if !cliSignedIn(func(context.Context) (string, error) { return inFolder, nil })(context.Background(), map[string]string{"GEMINI_HOME": "/accounts/a1"}) {
+		t.Error("the session's GEMINI_HOME was not passed as agy's folder flag")
 	}
 	if cliSignedIn(nil)(context.Background(), nil) {
 		t.Error("no CLI is no sign-in")

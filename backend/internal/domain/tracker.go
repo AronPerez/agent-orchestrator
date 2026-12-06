@@ -112,6 +112,7 @@ type TrackerIntakeConfig struct {
 	// Assignee narrows eligible issues to one assignee. Provider-specific values
 	// such as "*" are passed through unchanged.
 	Assignee string `json:"assignee,omitempty"`
+	Label    string `json:"label,omitempty"`
 	// Limits bounds unattended session starts. Omitted fields use safe defaults;
 	// zero never means unlimited.
 	Limits AutomatedSessionLimits `json:"limits,omitempty"`
@@ -169,6 +170,9 @@ func (c TrackerIntakeConfig) Validate() error {
 		return err
 	}
 	if err := validateNoWhitespaceField("trackerIntake.assignee", c.Assignee); err != nil {
+		return err
+	}
+	if err := validateNoWhitespaceField("trackerIntake.label", c.Label); err != nil {
 		return err
 	}
 	if strings.TrimSpace(c.Assignee) == "" {

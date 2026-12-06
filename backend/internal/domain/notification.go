@@ -28,13 +28,16 @@ const (
 	// Needs you. It targets the call, not a session: a synced call may have no
 	// local session or project.
 	NotificationDecisionNeeded NotificationType = "decision_needed"
+	// NotificationBrowserApproval means an agent's browser action is waiting for
+	// the user's approval. It is resolved when the approval ends.
+	NotificationBrowserApproval NotificationType = "browser_approval"
 )
 
 // Valid reports whether t is one of the v1 notification kinds.
 func (t NotificationType) Valid() bool {
 	switch t {
 	case NotificationNeedsInput, NotificationSessionStalled, NotificationReadyToMerge, NotificationPRMerged, NotificationPRClosedUnmerged,
-		NotificationReviewCompleted, NotificationReviewChangesRequested, NotificationDecisionNeeded:
+		NotificationReviewCompleted, NotificationReviewChangesRequested, NotificationDecisionNeeded, NotificationBrowserApproval:
 		return true
 	default:
 		return false
@@ -46,7 +49,7 @@ func (t NotificationType) Valid() bool {
 // Terminal facts — a PR that merged or closed — describe something that already
 // happened, so they are surfaced once as unseen and never held as unresolved.
 func (t NotificationType) NeedsResolution() bool {
-	return t == NotificationNeedsInput || t == NotificationReadyToMerge || t == NotificationDecisionNeeded
+	return t == NotificationNeedsInput || t == NotificationReadyToMerge || t == NotificationDecisionNeeded || t == NotificationBrowserApproval
 }
 
 // TargetsDecision reports whether t is keyed by a decision call rather than a
@@ -138,6 +141,9 @@ const (
 	// NotificationResolved announces that a stored notification's underlying
 	// issue went away, so open dashboards can drop it from the unresolved list.
 	NotificationResolved NotificationEventKind = "resolved"
+	// NotificationReadChanged tells subscribers to reload read state and counts.
+	// It covers single, selected-ID, and whole-inbox acknowledgements.
+	NotificationReadChanged NotificationEventKind = "read_changed"
 	// NotificationDeleted announces that one stored notification was deleted.
 	NotificationDeleted NotificationEventKind = "deleted"
 	// NotificationCleared announces that notification history was deleted.

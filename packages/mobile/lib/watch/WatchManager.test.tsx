@@ -36,7 +36,7 @@ beforeEach(() => {
 	state.hosts = ["alpha", "beta"].map<HostSnapshot>((hostId) => ({
 		hostId, name: hostId, config: { hostId, host: hostId, httpPort: "3011", muxPort: "3011", password: "secret" }, connection: "open", error: null,
 		lastSyncAt: Date.now() - 60_000, sessions: [],
-		appearance: { symbol: "server" }, endpoints: [], loading: false, errorStatus: null,
+		appearance: { symbol: "server" }, endpoints: [], reach: { phase: "connected", attempting: false }, loading: false, errorStatus: null,
 		projects: [], projectsKnown: true, orchestrators: [], orchestratorId: null, stats: {}, notificationsUnread: 0,
 	}));
 });

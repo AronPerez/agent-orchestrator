@@ -2,10 +2,10 @@ package decisionsync
 
 import (
 	"context"
-	"fmt"
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 )
 
 // EngineDeps configures the initiating side of the exchange.
@@ -105,7 +105,7 @@ func (e *Engine) pull(ctx context.Context, peerID string, remote Remote, out *Ou
 			return ExchangeResponse{}, err
 		}
 		if resp.HostID != peerID {
-			return ExchangeResponse{}, fmt.Errorf("%w: expected %s, got %s", ErrPeerIdentityChanged, peerID, resp.HostID)
+			return ExchangeResponse{}, errors.Errorf("%w: expected %s, got %s", ErrPeerIdentityChanged, peerID, resp.HostID)
 		}
 		out.PeerLabel = resp.MachineLabel
 		out.PeerVector = resp.Have
@@ -218,7 +218,7 @@ func (e *Engine) Wait(ctx context.Context, expectedPeer string, remote Remote, w
 		return WaitResult{}, err
 	}
 	if resp.HostID != expectedPeer {
-		return WaitResult{}, fmt.Errorf("%w: expected %s, got %s", ErrPeerIdentityChanged, expectedPeer, resp.HostID)
+		return WaitResult{}, errors.Errorf("%w: expected %s, got %s", ErrPeerIdentityChanged, expectedPeer, resp.HostID)
 	}
 	if _, err := e.deps.Ledger.CheckDecisionHeads(ctx, expectedPeer, resp.Heads, e.deps.Now()); err != nil {
 		return WaitResult{}, err

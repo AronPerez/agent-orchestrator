@@ -20,6 +20,7 @@ type reportOptions struct {
 	noteSet                             bool
 	artifacts, prsCreated, prsReviewed  []string
 	checkpoint, needsInput, stuck, done bool
+	json                                bool
 }
 
 type reportAPIOutput struct {
@@ -62,6 +63,7 @@ func newReportCommand(ctx *commandContext) *cobra.Command {
 	f.BoolVar(&o.stuck, "stuck", false, "Report that work is stuck")
 	f.BoolVar(&o.done, "done", false, "Report that work is done")
 	cmd.AddCommand(newReportShowCommand(ctx))
+	f.BoolVar(&o.json, "json", false, "Output as JSON")
 	return cmd
 }
 
@@ -214,6 +216,9 @@ func (c *commandContext) report(ctx context.Context, stdout io.Writer, args []st
 	}
 	if selected == domain.ReportNeedsInput {
 		_, _ = fmt.Fprintln(c.deps.Err, "Reminder: for a choice, raise or reuse one call; if it blocks all remaining work, send one needs-input report with its link so the orchestrator can resume this session after it is answered. See: ao decision raise --help")
+	}
+	if o.json {
+		return writeJSON(c.deps.Out, response)
 	}
 	if response.Verification == nil || response.Verification.State != string(domain.ReportVerificationFailed) {
 		return nil

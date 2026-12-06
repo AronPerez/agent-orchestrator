@@ -2,11 +2,11 @@ package decision
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 )
 
 // CloseEndedSessions closes every In-progress call raised on this machine

@@ -21,6 +21,7 @@ const shellMocks = vi.hoisted(() => {
 		openFolderPathListener: undefined as ((path: string) => void) | undefined,
 		sessionDeepLinkListener: undefined as ((rawUrl: string) => void) | undefined,
 		remoteLoadedProjectHostIds: [] as string[],
+		harnessNoticeEnabled: [] as boolean[],
 		remoteLoadedSessionHostIds: [] as string[],
 		remoteHostsState: null as null | { hosts: Array<{ hostId: string; status: string }>; listed: boolean; settled: boolean; refresh: () => Promise<void> },
 		routeParams: {} as { hostId?: string; projectId?: string; sessionId?: string },
@@ -77,6 +78,7 @@ const shellMocks = vi.hoisted(() => {
 		}),
 		resolveQuitConfirm: vi.fn(),
 		reportSessionsShown: vi.fn(),
+		shellShown: vi.fn(),
 		onNewShellTerminalShortcut: vi.fn((listener: () => void) => {
 			state.newShellTerminalListener = listener;
 			return vi.fn();
@@ -211,6 +213,7 @@ vi.mock("../lib/bridge", () => ({
 			onOpenSession: () => () => undefined,
 		},
 		remotes: { list: shellMocks.listRemoteHosts },
+		updates: { shellShown: shellMocks.shellShown },
 	},
 }));
 
@@ -219,6 +222,9 @@ vi.mock("../hooks/useWorkspaceQuery", () => ({
 	useWorkspacePolling: () => undefined,
 	useRemoteWorkspaces: () => ({ data: shellMocks.state.remoteWorkspaces, failedHostIds: shellMocks.state.remoteFailedHostIds, loadedProjectHostIds: shellMocks.state.remoteLoadedProjectHostIds, loadedSessionHostIds: shellMocks.state.remoteLoadedSessionHostIds }),
 	useWorkspaceTraySessions: () => ({ data: [] }),
+	useWorkspaceScope: () => ({ data: undefined }),
+	useCloudProjectsQuery: () => ({ data: undefined }),
+	useCloudSessionsQuery: () => ({ data: undefined }),
 	workspaceQueryKey: ["workspaces"],
 	remoteWorkspaceQueryKey: (hostId: string) => ["remote-workspaces", hostId],
 	remoteProjectsQueryKey: (hostId: string) => ["remote-workspaces", hostId, "projects"],
@@ -229,13 +235,16 @@ vi.mock("../hooks/useWorkspaceQuery", () => ({
 	toWorkspaceSession: (session: { id: string }, project: { id: string; name: string }) => ({ ...session, workspaceId: project.id, workspaceName: project.name }),
 }));
 
-vi.mock("../lib/host-clients", () => ({
-	clientForHost: () => ({ DELETE: shellMocks.remoteDelete }),
-	connectHost: vi.fn(),
-	connectedHosts: () => [],
-	disconnectHost: vi.fn(async () => undefined),
-	subscribeConnectedHosts: () => () => undefined,
-}));
+vi.mock("../lib/host-clients", () => {
+	const noHosts: string[] = [];
+	return {
+		clientForHost: () => ({ DELETE: shellMocks.remoteDelete }),
+		connectHost: vi.fn(),
+		connectedHosts: () => noHosts,
+		disconnectHost: vi.fn(async () => undefined),
+		subscribeConnectedHosts: () => () => undefined,
+	};
+});
 
 // Remote-hosts-off (the beforeEach default) looks like listed: false, as the
 // real hook leaves it. When a test leaves remoteHostsState null, the real
@@ -318,9 +327,13 @@ vi.mock("../hooks/useAgentInventoryTelemetry", async (importOriginal) => ({
 }));
 
 vi.mock("../components/NotificationCenter", () => ({ NotificationRuntime: () => null, NotificationCenter: () => <button type="button" aria-label="Notifications" /> }));
+vi.mock("../components/cloud-suggestions/CloudSuggestionsHost", () => ({ CloudSuggestionsHost: () => null }));
 vi.mock("../components/DecisionCallOverlay", () => ({ DecisionCallOverlayHost: () => null }));
 vi.mock("../components/HarnessUpdateNotice", () => ({
-	HarnessUpdateNotice: ({ enabled }: { enabled: boolean }) => <div data-enabled={String(enabled)} data-testid="harness-update-notice" />,
+	HarnessUpdateNotice: ({ enabled }: { enabled: boolean }) => {
+		shellMocks.state.harnessNoticeEnabled.push(enabled);
+		return <div data-enabled={String(enabled)} data-testid="harness-update-notice" />;
+	},
 }));
 vi.mock("../components/SessionTopbarActions", () => ({ SessionTopbarActions: () => null }));
 vi.mock("../components/DaemonStartupLoader", () => ({
@@ -375,6 +388,7 @@ vi.mock("../lib/shell-context", () => ({
 // First-run onboarding and the funnel after it load their own queries;
 // this harness has no query provider and doesn't exercise them.
 vi.mock("../components/onboarding/FirstRunOnboarding", () => ({ FirstRunOnboarding: () => null }));
+vi.mock("../components/ProjectClickOrchestratorNotice", () => ({ ProjectClickOrchestratorNotice: () => null }));
 vi.mock("../components/onboarding/FirstTaskFunnel", () => ({ FirstTaskFunnel: () => null }));
 vi.mock("../components/ui/sidebar", () => ({
 	SidebarProvider: ({ children, open }: PropsWithChildren<{ open?: boolean }>) => (
@@ -569,7 +583,7 @@ describe("shell workspace startup", () => {
 	// that needs it resolves within findBy's default timeout.
 	beforeAll(async () => {
 		await import("../components/chat/OrchestratorStartingChat");
-	});
+	}, 30_000);
 	it.each(["unauthenticated", "sign-out", "account switch"] as const)("keeps a local-paired remote route usable on %s with Developer mode off", async (change) => {
 		shellMocks.state.accountStatus = change === "unauthenticated" ? "unauthenticated" : "authenticated";
 		shellMocks.state.routeParams = { hostId: "box-a", projectId: "remote-project", sessionId: "remote-session" };
@@ -647,6 +661,14 @@ describe("shell workspace startup", () => {
 		expect(shellMocks.reportSessionsShown).not.toHaveBeenCalled();
 	});
 
+	it("acknowledges an update restart while the startup loader is up", async () => {
+		shellMocks.shellShown.mockClear();
+		shellMocks.state.daemonStatus = { state: "starting", port: 4777 };
+		await renderShell();
+		expect(screen.getByTestId("daemon-startup-loader")).toBeInTheDocument();
+		expect(shellMocks.shellShown).toHaveBeenCalledTimes(1);
+	});
+
 	it("opens the shared Project settings dialog for the selected remote host", async () => {
 		shellMocks.state.remoteWorkspaces = [
 			{ hostId: "box-a", id: "shared", name: "Shared", path: "/a", sessions: [] },
@@ -714,7 +736,9 @@ describe("shell workspace startup", () => {
 			});
 			expect(screen.getByTestId("harness-update-notice")).toHaveAttribute("data-enabled", "true");
 
-			// A new daemon that replaces it while still ready waits out its own launch.
+			// A new daemon that replaces it while still ready waits out its own launch,
+			// from its very first render: one enabled render already starts a check.
+			shellMocks.state.harnessNoticeEnabled = [];
 			shellMocks.state.daemonStatus = { state: "ready", port: 4777, pid: 202 };
 			view.rerender(
 				<Suspense fallback={null}>
@@ -722,12 +746,24 @@ describe("shell workspace startup", () => {
 				</Suspense>,
 			);
 			expect(screen.getByTestId("harness-update-notice")).toHaveAttribute("data-enabled", "false");
+			expect(shellMocks.state.harnessNoticeEnabled).not.toContain(true);
 			await act(async () => {
 				vi.advanceTimersByTime(15_000);
 			});
 			expect(screen.getByTestId("harness-update-notice")).toHaveAttribute("data-enabled", "true");
 		} finally {
 			vi.useRealTimers();
+		}
+	});
+
+	it("keeps the harness update notice mounted while the project-click notice modal is open so in-flight update state is preserved", async () => {
+		useUiStore.setState({ projectClickOrchestratorNoticeOpen: true });
+		try {
+			shellMocks.state.daemonStatus = { state: "ready", port: 4777, pid: 101 };
+			await renderShell();
+			expect(screen.getByTestId("harness-update-notice")).toBeInTheDocument();
+		} finally {
+			useUiStore.setState({ projectClickOrchestratorNoticeOpen: false });
 		}
 	});
 
@@ -1838,6 +1874,17 @@ describe("shell session deep links", () => {
 	it("navigates to a live session named by an ao-app link", async () => {
 		await renderShellWithReadyDaemon();
 		emitSessionDeepLink("ao-app://sessions/proj-1/sess-1");
+		expect(shellMocks.navigate).toHaveBeenCalledWith({
+			to: "/projects/$projectId/sessions/$sessionId",
+			params: { projectId: "proj-1", sessionId: "sess-1" },
+		});
+	});
+
+	it("closes global settings so the linked session is not left hidden behind it", async () => {
+		await renderShellWithReadyDaemon();
+		act(() => useUiStore.setState({ settingsModal: { scope: "global" } }));
+		emitSessionDeepLink("ao-app://sessions/proj-1/sess-1");
+		expect(useUiStore.getState().settingsModal).toBeNull();
 		expect(shellMocks.navigate).toHaveBeenCalledWith({
 			to: "/projects/$projectId/sessions/$sessionId",
 			params: { projectId: "proj-1", sessionId: "sess-1" },

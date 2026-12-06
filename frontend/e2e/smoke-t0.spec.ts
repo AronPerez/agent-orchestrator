@@ -146,12 +146,16 @@ test("renderer: board state rehydrates after a renderer relaunch @T0 @DMN", asyn
 	});
 	await page.goto("/#/projects/fake-proj");
 	const firstCard = page.getByTestId("board-session-card").first();
-	await expect(firstCard).toBeVisible();
-	const before = await firstCard.textContent();
+	// The collision-radar badge ("Scan unavailable") resolves asynchronously, so
+	// the card's full text differs before and after the reload. Compare the
+	// daemon-backed parts: the worker's title and status.
+	await expect(firstCard).toContainText("Persisted worker");
+	await expect(firstCard).toContainText("Working");
 
 	await page.reload();
 	await expect(page.getByTestId("daemon-status")).toHaveAttribute("data-state", "ready");
-	await expect(page.getByTestId("board-session-card").first()).toHaveText(before ?? "");
+	await expect(page.getByTestId("board-session-card").first()).toContainText("Persisted worker");
+	await expect(page.getByTestId("board-session-card").first()).toContainText("Working");
 });
 
 // ── BRD: board ──────────────────────────────────────────────────────────────
@@ -170,6 +174,9 @@ test("renderer: board renders all status columns @T0 @BRD", async ({ page }) => 
 
 // #2483 BRD-012.
 test("renderer: route nav home to board to session detail and back @T0 @BRD", async ({ page }) => {
+	await page.addInitScript(() => {
+		window.localStorage.setItem("ao.openOrchestratorOnProjectClick", "false");
+	});
 	// home
 	await page.goto("/");
 	await expect(page.getByText("Jump back right in")).toBeVisible();

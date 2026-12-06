@@ -23,6 +23,7 @@ vi.mock("../../hooks/useSettings", () => ({
 	useUpdateSkillSharing: () => ({ update: updateSkillSharingMock, saving: false, error: skillSharingError.current }),
 	useUpdateCommitAttribution: () => ({ update: updateCommitAttributionMock, saving: false, error: undefined }),
 	useUpdateA2UIChat: () => ({ update: updateA2UIChatMock, saving: false, error: undefined }),
+	useUpdateCanvas: () => ({ update: vi.fn(), saving: false, error: undefined }),
 }));
 
 vi.mock("../../hooks/useEditorHandoff", () => ({

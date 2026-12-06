@@ -2,8 +2,6 @@ package session
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"path"
 	"sort"
 	"strings"
@@ -11,6 +9,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/apierr"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
@@ -72,7 +71,7 @@ func (s *Service) ProjectOverlaps(ctx context.Context, projectID domain.ProjectI
 					unavailable[i] = true
 					return nil
 				}
-				return fmt.Errorf("read workspace manifest for %s: %w", active[i].ID, readErr)
+				return errors.Errorf("read workspace manifest for %s: %w", active[i].ID, readErr)
 			}
 			manifests[i] = manifest
 			return nil
@@ -115,7 +114,7 @@ func (s *Service) ProjectOverlapWatchPaths(ctx context.Context, projectID domain
 			if overlapWorkspaceUnavailable(watchErr) {
 				continue
 			}
-			return nil, fmt.Errorf("list overlap watch paths for %s: %w", record.ID, watchErr)
+			return nil, errors.Errorf("list overlap watch paths for %s: %w", record.ID, watchErr)
 		}
 		for _, workspacePath := range workspacePaths {
 			workspacePath = strings.TrimSpace(workspacePath)
@@ -136,7 +135,7 @@ func (s *Service) ProjectOverlapWatchPaths(ctx context.Context, projectID domain
 func (s *Service) activeProjectOverlapSessions(ctx context.Context, projectID domain.ProjectID) (domain.ProjectRecord, []domain.SessionRecord, error) {
 	project, found, err := s.store.GetProject(ctx, string(projectID))
 	if err != nil {
-		return domain.ProjectRecord{}, nil, fmt.Errorf("get project %s: %w", projectID, err)
+		return domain.ProjectRecord{}, nil, errors.Errorf("get project %s: %w", projectID, err)
 	}
 	if !found {
 		return domain.ProjectRecord{}, nil, apierr.NotFound("PROJECT_NOT_FOUND", "Unknown project")
@@ -146,7 +145,7 @@ func (s *Service) activeProjectOverlapSessions(ctx context.Context, projectID do
 	}
 	records, err := s.store.ListSessions(ctx, projectID)
 	if err != nil {
-		return domain.ProjectRecord{}, nil, fmt.Errorf("list project sessions: %w", err)
+		return domain.ProjectRecord{}, nil, errors.Errorf("list project sessions: %w", err)
 	}
 	active := records[:0]
 	for _, record := range records {

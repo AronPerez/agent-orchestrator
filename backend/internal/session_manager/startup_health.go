@@ -2,13 +2,12 @@ package sessionmanager
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"slices"
 	"sync"
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
 
@@ -18,6 +17,9 @@ func (m *Manager) checkSessionHealth(ctx context.Context, rec domain.SessionReco
 	// An imported history has no workspace until it is opened; it is not an interrupted spawn.
 	if rec.ProvisionState.WithDefault() != domain.SessionProvisionReady || rec.NeedsImportResume() {
 		return nil
+	}
+	if m.isBotSession(rec) {
+		return m.checkBotSessionHealth(ctx, rec)
 	}
 	project, err := m.loadProject(ctx, rec.ProjectID)
 	if err != nil {
@@ -32,12 +34,12 @@ func (m *Manager) checkSessionHealth(ctx context.Context, rec domain.SessionReco
 	}
 	intakeRecovery, pendingIntake, err := m.store.GetPendingTrackerIntakeRecovery(ctx, rec.ID)
 	if err != nil {
-		return fmt.Errorf("check session %s: tracker intake claim: %w", rec.ID, err)
+		return errors.Errorf("check session %s: tracker intake claim: %w", rec.ID, err)
 	}
 	if pendingIntake {
 		current, found, err := m.store.GetSession(ctx, rec.ID)
 		if err != nil {
-			return fmt.Errorf("check session %s: reload tracker intake owner: %w", rec.ID, err)
+			return errors.Errorf("check session %s: reload tracker intake owner: %w", rec.ID, err)
 		}
 		if !found || current.IsTerminated {
 			return nil
@@ -79,7 +81,7 @@ func (m *Manager) checkSessionHealth(ctx context.Context, rec domain.SessionReco
 			return nil
 		}
 		if rec.Metadata.ProviderConversationID == "" {
-			return fmt.Errorf("check session %s: %w", rec.ID, ErrIncompleteHandle)
+			return errors.Errorf("check session %s: %w", rec.ID, ErrIncompleteHandle)
 		}
 		_, err = m.resumeChatController(ctx, "check session", rec, project,
 			workspaceInfo(rec), false, true, "", domain.SessionInterfaceTransitionHistoryStrict)
@@ -88,13 +90,20 @@ func (m *Manager) checkSessionHealth(ctx context.Context, rec domain.SessionReco
 		}
 		return err
 	}
+	return m.checkTerminalHealth(ctx, rec)
+}
+
+// checkTerminalHealth observes a Terminal UI session's runtime at startup,
+// for project and bot sessions alike: a live one is kept as it is, a gone one
+// is recorded stopped and resumable.
+func (m *Manager) checkTerminalHealth(ctx context.Context, rec domain.SessionRecord) error {
 	handle := runtimeHandle(rec.Metadata)
 	if handle.ID == "" {
 		return m.recordTerminalStoppedAtStartup(ctx, rec)
 	}
 	alive, err := m.runtime.IsAlive(ctx, handle)
 	if err != nil {
-		return fmt.Errorf("check session %s: %w", rec.ID, err)
+		return errors.Errorf("check session %s: %w", rec.ID, err)
 	}
 	if alive {
 		// The start hook may fail without stopping the TUI. Keep a live runtime
@@ -114,7 +123,7 @@ func (m *Manager) reconnectReservedTrackerIntakeChat(
 		return ports.ErrChatUnsupported
 	}
 	if rec.Metadata.ProviderConversationID == "" {
-		return fmt.Errorf("check session %s: reserved tracker intake chat has no provider conversation: %w", rec.ID, ErrIncompleteHandle)
+		return errors.Errorf("check session %s: reserved tracker intake chat has no provider conversation: %w", rec.ID, ErrIncompleteHandle)
 	}
 	if !m.chat.HasLiveChatController(rec.ID) {
 		_, err := m.resumeChatController(ctx, "check reserved tracker intake", rec, project,
@@ -128,21 +137,21 @@ func (m *Manager) reconnectReservedTrackerIntakeChat(
 			// when the provider host has since stopped.
 			if !reservation.RelaunchPublished {
 				if publishErr := m.markTrackerIntakeRelaunchPublished(ctx, rec.ID); publishErr != nil {
-					return fmt.Errorf("check session %s: publish recovered tracker intake Chat: %w", rec.ID, publishErr)
+					return errors.Errorf("check session %s: publish recovered tracker intake Chat: %w", rec.ID, publishErr)
 				}
 			}
 			if recordErr := m.recordAgentExited(ctx, rec); recordErr != nil {
 				return recordErr
 			}
 			if releaseErr := m.markTrackerIntakeCapacityReleasedAfterControllerStop(ctx, rec.ID); releaseErr != nil {
-				return fmt.Errorf("check session %s: release stopped published tracker intake chat: %w", rec.ID, releaseErr)
+				return errors.Errorf("check session %s: release stopped published tracker intake chat: %w", rec.ID, releaseErr)
 			}
 			return nil
 		}
 	}
 	if !reservation.RelaunchPublished {
 		if err := m.markTrackerIntakeRelaunchPublished(ctx, rec.ID); err != nil {
-			return fmt.Errorf("check session %s: publish reattached tracker intake Chat: %w", rec.ID, err)
+			return errors.Errorf("check session %s: publish reattached tracker intake Chat: %w", rec.ID, err)
 		}
 	}
 	return nil
@@ -153,7 +162,7 @@ func (m *Manager) reconnectPendingTrackerIntakeChat(ctx context.Context, rec dom
 		return ports.ErrChatUnsupported
 	}
 	if rec.Metadata.ProviderConversationID == "" {
-		return fmt.Errorf("check session %s: pending tracker intake chat has no provider conversation: %w", rec.ID, ErrIncompleteHandle)
+		return errors.Errorf("check session %s: pending tracker intake chat has no provider conversation: %w", rec.ID, ErrIncompleteHandle)
 	}
 	if !m.chat.HasLiveChatController(rec.ID) {
 		_, err := m.resumeChatController(ctx, "check pending tracker intake", rec, project,
@@ -166,7 +175,7 @@ func (m *Manager) reconnectPendingTrackerIntakeChat(ctx context.Context, rec dom
 		}
 	}
 	if err := m.store.CommitTrackerIntakeSession(ctx, rec.ID, m.clock()); err != nil {
-		return fmt.Errorf("check session %s: commit reattached tracker intake chat: %w", rec.ID, err)
+		return errors.Errorf("check session %s: commit reattached tracker intake chat: %w", rec.ID, err)
 	}
 	return nil
 }
@@ -176,7 +185,7 @@ func (m *Manager) settleMissingTrackerIntakeChatHost(ctx context.Context, rec do
 		return err
 	}
 	if err := m.store.CommitStoppedTrackerIntakeSession(ctx, rec.ID, m.clock()); err != nil {
-		return fmt.Errorf("check session %s: preserve missing tracker intake chat claim: %w", rec.ID, err)
+		return errors.Errorf("check session %s: preserve missing tracker intake chat claim: %w", rec.ID, err)
 	}
 	return nil
 }
@@ -187,7 +196,7 @@ func (m *Manager) settleMissingTrackerIntakeChatHost(ctx context.Context, rec do
 // the reaper from reading that death as a crash and archiving the session.
 func (m *Manager) recordTerminalStoppedAtStartup(ctx context.Context, rec domain.SessionRecord) error {
 	if err := m.releaseTerminalRuntime(ctx, rec); err != nil {
-		return fmt.Errorf("check session %s: %w", rec.ID, err)
+		return errors.Errorf("check session %s: %w", rec.ID, err)
 	}
 	return m.recordAgentExited(ctx, rec)
 }
