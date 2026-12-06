@@ -62,8 +62,7 @@ import { captureRendererEvent } from "../lib/telemetry";
 import { captureTopbarAction } from "../lib/topbar-telemetry";
 import { recordManualWorkerOpen } from "../lib/session-management-telemetry";
 import { cn } from "../lib/utils";
-import type { DecisionInboxEntry } from "../lib/decision-inbox";
-import { DecisionCallOverlay } from "./DecisionCallOverlay";
+import { decisionOpensHere, type DecisionInboxEntry } from "../lib/decision-inbox";
 import { DecisionInbox } from "./DecisionInbox";
 import { Button } from "./ui/button";
 import { Pressable } from "./ui/pressable";
@@ -73,6 +72,7 @@ import { useCloudNotifications } from "../hooks/useCloudNotifications";
 import { useCloudCp } from "../hooks/useCloudCp";
 import { useCloudOrg } from "../hooks/useCloudOrg";
 import { useDecisionInbox } from "../hooks/useDecisionInbox";
+import { useDecisionOverlayStore } from "../stores/decision-overlay-store";
 import { clearRemoteNotification, clearRemoteNotifications, connectRemoteNotificationStreams, fetchRemoteNotificationsPage, markRemoteNotificationsRead, remoteNotificationsQueryKey, useRemoteNotificationHosts } from "../hooks/useRemoteNotifications";
 import type { CloudCpNotification } from "../lib/cloud-cp/types";
 import { ASIDE_REPLY, MENTIONED, sessionRowMetadata } from "../lib/cloud-notifications";
@@ -395,8 +395,8 @@ export function NotificationCenter({ style }: NotificationCenterProps) {
 	// when visibleUnreadKey is unchanged (removing ids from the ref alone does not).
 	const [ackRetryNonce, setAckRetryNonce] = useState(0);
 	const [open, setOpen] = useState(false);
-	// A decision call opened from the bell, laid over the current screen.
-	const [overlayCallId, setOverlayCallId] = useState<string | undefined>(undefined);
+	// A decision call opened from the bell is laid over the current screen by the shell's one overlay.
+	const openDecisionOverlay = useDecisionOverlayStore((state) => state.open);
 	const bellButton = useRef<HTMLButtonElement>(null);
 	const markNotificationPick = useTelemetrySurface("notifications_panel", open, { choice: true });
 	// Opening marks unread as read, which would drop the highlight under the
@@ -414,17 +414,12 @@ export function NotificationCenter({ style }: NotificationCenterProps) {
 	const allQuery = useNotificationsQuery("all", open);
 	const remoteUnread = useRemoteNotificationHosts("unread");
 	const remoteAll = useRemoteNotificationHosts("all", open);
-	// The overlay steps through the bell's calls, so they stay fresh while it is open.
-	const decisionInbox = useDecisionInbox(open || overlayCallId !== undefined);
+	const decisionInbox = useDecisionInbox(open);
 	// A call opens over the page when this computer's ledger holds it; one only a linked machine
 	// has listed so far keeps every option in the bell until it syncs.
 	const canOpenDecision = useCallback(
-		(entry: DecisionInboxEntry) => entry.sourceHostId === LOCAL_HOST || decisionInbox.localStates.get(entry.call.id) === "needs_you",
+		(entry: DecisionInboxEntry) => decisionOpensHere(entry, decisionInbox.localStates),
 		[decisionInbox.localStates],
-	);
-	const openableDecisionIds = useMemo(
-		() => decisionInbox.entries.filter(canOpenDecision).map((entry) => entry.call.id),
-		[canOpenDecision, decisionInbox.entries],
 	);
 	// CloudNotificationRuntime keeps this list live; the panel only reads it.
 	// Its response also carries the server's total unread count for the badge.
@@ -827,7 +822,6 @@ export function NotificationCenter({ style }: NotificationCenterProps) {
 	const rowCount = rows.length + decisionInbox.entries.length;
 
 	return (
-		<>
 		<Popover onOpenChange={setPanelOpen} open={open}>
 			{/* Keep the drawer anchored to layout bounds while the bell scales on press. */}
 			<PopoverAnchor asChild>
@@ -971,7 +965,7 @@ export function NotificationCenter({ style }: NotificationCenterProps) {
 							canOpen={canOpenDecision}
 							onOpen={(entry) => {
 								setPanelOpen(false);
-								setOverlayCallId(entry.call.id);
+								openDecisionOverlay(entry.call.id, bellButton.current);
 							}}
 						/>
 						{rows.map((row) => {
@@ -1091,8 +1085,6 @@ export function NotificationCenter({ style }: NotificationCenterProps) {
 				</TooltipProvider>
 			</PopoverContent>
 		</Popover>
-		<DecisionCallOverlay waitingIds={openableDecisionIds} openId={overlayCallId} onOpenIdChange={setOverlayCallId} returnFocus={bellButton} />
-		</>
 	);
 }
 

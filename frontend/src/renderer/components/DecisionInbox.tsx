@@ -74,7 +74,8 @@ export function DecisionInbox({
 				const hold = held?.get(callKey);
 				const disabled = Boolean(pending) || hold !== undefined;
 				// A call this computer can open shows short, with Open for the rest.
-				const openShort = canOpen?.(entry) ? onOpen : undefined;
+				// A card that holds unsent text stays full, so the text stays where it was typed; it turns short once empty.
+				const openShort = canOpen?.(entry) && !notes[callKey]?.trim() ? onOpen : undefined;
 				return (
 					<article
 						className={cn("border-t border-border px-3 py-3 first:border-t-0", unread && "bg-interactive-hover")}

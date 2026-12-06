@@ -596,6 +596,39 @@ describe("DecisionsView", () => {
 			expect(navigateMock).not.toHaveBeenCalled();
 		});
 
+		it("keeps a call that holds unsent text as a tab when another call replaces it from outside, text and all", async () => {
+			answer(board([one, two]), details);
+			const { rerender } = render(view({ callId: "dec_1" }));
+			const note = await openNote();
+			act(() => note.focus());
+			await userEvent.keyboard("not sent yet");
+			// A decision link from elsewhere, or the bell's Open on Decisions page, opens another call.
+			rerender(view({ callId: "dec_2" }));
+			await waitFor(() => expect(tabNames()).toEqual(["Needs you 2", "Board", "Question dec_1"]));
+			expect(kept()).toEqual(["dec_1"]);
+			rerender(view({ callId: "dec_2", tab: "dec_1" }));
+			expect(await screen.findByRole("textbox", { name: "Note for the session" })).toHaveValue("not sent yet");
+		});
+
+		it("lets a call without unsent text, or one closed and discarded on purpose, go when another replaces it", async () => {
+			answer(board([one, two]), details);
+			const { rerender } = render(view({ callId: "dec_1" }));
+			await screen.findByRole("complementary", { name: "Decision" });
+			rerender(view({ callId: "dec_2" }));
+			await screen.findByRole("heading", { level: 2, name: "Question dec_2" });
+			expect(tabNames()).toEqual(["Needs you 2", "Board"]);
+
+			const note = await openNote();
+			act(() => note.focus());
+			await userEvent.keyboard("not sent yet");
+			await userEvent.click(within(screen.getByRole("complementary", { name: "Decision" })).getByRole("button", { name: "Close decision" }));
+			await userEvent.click(within(await screen.findByRole("dialog", { name: "Close this decision?" })).getByRole("button", { name: "Close and discard" }));
+			rerender(view({}));
+			await waitFor(() => expect(screen.queryByRole("complementary", { name: "Decision" })).not.toBeInTheDocument());
+			expect(tabNames()).toEqual(["Needs you 2", "Board"]);
+			expect(kept()).toEqual([]);
+		});
+
 		it("keeps a card on double-click, and keeps tabs across visits and links", async () => {
 			answer(board([one, two]), details);
 			const first = render(view());
