@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "@/lib/utils";
 import { Check, Loader2 } from "@/components/app-icons";
-import { connectorsApi, connectorsQueryKey, type Connector } from "../../hooks/useConnectors";
+import { connectorsApi, connectorsQueryKeyForHost, type Connector } from "../../hooks/useConnectors";
 import { aoBridge } from "../../lib/bridge";
 import { Button } from "../ui/button";
 import { CloseButton } from "../ui/close-button";
@@ -38,7 +38,7 @@ export function ConnectorSignInDialog({ connector, hostId, own, onClose }: {
 	const [copied, setCopied] = useState(false);
 	const started = useRef(false);
 	const queryClient = useQueryClient();
-	const liveKey = [...connectorsQueryKey, connector.id];
+	const liveKey = [...connectorsQueryKeyForHost(hostId), connector.id];
 
 	const start = useMutation({
 		mutationFn: (): Promise<{ authorizationUrl?: string; callbackUrl?: string; connector?: Pick<Connector, "signedIn"> }> =>
