@@ -9,10 +9,10 @@ package decisionsync
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 )
 
 // Ledger is the decision log as replication sees it. The SQLite store and the

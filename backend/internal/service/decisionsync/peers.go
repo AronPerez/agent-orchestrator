@@ -3,13 +3,13 @@ package decisionsync
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/url"
 	"runtime"
 	"strings"
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 )
 
 // unlinkRevokeTimeout bounds the best-effort revoke on the peer.

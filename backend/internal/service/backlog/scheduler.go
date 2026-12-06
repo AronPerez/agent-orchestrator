@@ -2,12 +2,12 @@ package backlog
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/apierr"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
@@ -144,10 +144,10 @@ func (p *pass) load(ctx context.Context, project domain.ProjectID) (domain.Autom
 		return domain.AutomatedSessionLimits{}, err
 	}
 	if !ok {
-		return domain.AutomatedSessionLimits{}, fmt.Errorf("project not found")
+		return domain.AutomatedSessionLimits{}, errors.Errorf("project not found")
 	}
 	if err := record.Config.Concurrency.Validate(); err != nil {
-		return domain.AutomatedSessionLimits{}, fmt.Errorf("concurrency: %w", err)
+		return domain.AutomatedSessionLimits{}, errors.Errorf("concurrency: %w", err)
 	}
 	used, err := p.svc.store.CountActiveBacklogSessions(ctx, project, p.now.Add(-launchGrace))
 	if err != nil {
@@ -246,7 +246,7 @@ func (s *Service) reconcileActive(ctx context.Context, now time.Time) error {
 			err = s.reconcileRunning(ctx, task, now)
 		}
 		if err != nil {
-			problems = append(problems, fmt.Errorf("backlog task %s: %w", task.ID, err))
+			problems = append(problems, errors.Errorf("backlog task %s: %w", task.ID, err))
 		}
 	}
 	return errors.Join(problems...)

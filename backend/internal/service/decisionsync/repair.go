@@ -3,8 +3,6 @@ package decisionsync
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -12,6 +10,7 @@ import (
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 )
 
 // Identity repair: a machine that shares its identity with a copy of itself
@@ -58,11 +57,11 @@ func LoadRepair(path string) (RepairRecord, bool, error) {
 		return RepairRecord{}, false, nil
 	}
 	if err != nil {
-		return RepairRecord{}, false, fmt.Errorf("read decision repair: %w", err)
+		return RepairRecord{}, false, errors.Errorf("read decision repair: %w", err)
 	}
 	var rec RepairRecord
 	if err := json.Unmarshal(raw, &rec); err != nil {
-		return RepairRecord{}, false, fmt.Errorf("decode decision repair: %w", err)
+		return RepairRecord{}, false, errors.Errorf("decode decision repair: %w", err)
 	}
 	return rec, true, nil
 }
@@ -361,7 +360,7 @@ func ResumeRepair(ctx context.Context, deps ResumeDeps) (RepairRecord, bool, err
 				return rec, true, err
 			}
 			if !complete {
-				return rec, true, fmt.Errorf("decision repair %s: its entries are missing", plan.RepairID)
+				return rec, true, errors.Errorf("decision repair %s: its entries are missing", plan.RepairID)
 			}
 			if err := advance(RepairArchived); err != nil {
 				return rec, true, err
