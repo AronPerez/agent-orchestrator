@@ -29,6 +29,9 @@ func (s *Store) EnqueueBacklogTask(ctx context.Context, task domain.BacklogTask)
 		Priority: int64(task.Priority), ExpiresAt: timePtrToNullTime(utcPtr(task.ExpiresAt)),
 		CreatedBy: task.CreatedBy, CreatedAt: task.CreatedAt.UTC(),
 	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.BacklogTask{}, domain.ErrBacklogProjectUnavailable
+	}
 	if err != nil {
 		return domain.BacklogTask{}, fmt.Errorf("enqueue backlog task %s: %w", task.ID, err)
 	}

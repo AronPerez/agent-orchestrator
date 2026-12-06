@@ -43,6 +43,9 @@ func project(id string, maxConcurrent, perPass int) domain.ProjectRecord {
 func (f *fakeStore) EnqueueBacklogTask(_ context.Context, t domain.BacklogTask) (domain.BacklogTask, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if project, ok := f.projects[string(t.ProjectID)]; !ok || !project.ArchivedAt.IsZero() {
+		return domain.BacklogTask{}, domain.ErrBacklogProjectUnavailable
+	}
 	f.nextSeq++
 	t.QueueSeq = f.nextSeq
 	t.Status = domain.BacklogQueued

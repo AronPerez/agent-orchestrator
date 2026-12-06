@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/apierr"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
@@ -72,7 +73,8 @@ type Service struct {
 	nudges  chan struct{}
 
 	launchMu  sync.Mutex
-	launching map[domain.ProjectID]bool
+	launching map[domain.ProjectID]chan struct{}
+	paused    map[domain.ProjectID]int
 	launches  sync.WaitGroup
 }
 
@@ -89,7 +91,8 @@ func New(deps Deps) *Service {
 	}
 	return &Service{
 		store: deps.Store, spawner: deps.Spawner, clock: deps.Clock, newID: deps.NewID,
-		logger: deps.Logger, nudges: make(chan struct{}, 1), launching: make(map[domain.ProjectID]bool),
+		logger: deps.Logger, nudges: make(chan struct{}, 1),
+		launching: make(map[domain.ProjectID]chan struct{}), paused: make(map[domain.ProjectID]int),
 	}
 }
 
@@ -125,11 +128,6 @@ func (s *Service) Enqueue(ctx context.Context, in EnqueueInput) (domain.BacklogT
 	case in.ExpiresIn < 0:
 		return domain.BacklogTask{}, 0, apierr.Invalid("BACKLOG_EXPIRY_INVALID", "Expiry must be a positive duration.", nil)
 	}
-	if _, ok, err := s.store.GetProject(ctx, string(in.ProjectID)); err != nil {
-		return domain.BacklogTask{}, 0, err
-	} else if !ok {
-		return domain.BacklogTask{}, 0, apierr.NotFound("PROJECT_NOT_FOUND", "Project "+string(in.ProjectID)+" was not found.")
-	}
 	if in.CreatedBy != "" && in.CreatedBy != "human" {
 		if _, ok, err := s.store.GetSession(ctx, domain.SessionID(in.CreatedBy)); err != nil {
 			return domain.BacklogTask{}, 0, err
@@ -151,6 +149,9 @@ func (s *Service) Enqueue(ctx context.Context, in EnqueueInput) (domain.BacklogT
 		Harness: in.Harness, Model: in.Model, Effort: in.Effort, Priority: in.Priority,
 		ExpiresAt: &expires, CreatedBy: in.CreatedBy, CreatedAt: now,
 	})
+	if errors.Is(err, domain.ErrBacklogProjectUnavailable) {
+		return domain.BacklogTask{}, 0, apierr.NotFound("PROJECT_NOT_FOUND", "Project "+string(in.ProjectID)+" was not found.")
+	}
 	if err != nil {
 		return domain.BacklogTask{}, 0, err
 	}

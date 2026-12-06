@@ -93,6 +93,7 @@ type Service struct {
 	logger          *slog.Logger
 	githubRepos     ports.GitHubRepositoryResolver
 	onConfigChanged func(domain.ProjectID)
+	pauseBacklog    func(context.Context, domain.ProjectID) (func(), error)
 	preferredAgent  func(context.Context) domain.AgentHarness
 	// addMu serialises the whole body of Add. Workspace registration performs
 	// filesystem mutations (git init, .gitignore writes, commits) that are not
@@ -133,6 +134,8 @@ type Deps struct {
 	// OnConfigChanged is called after a successful collision-radar rule change.
 	// The daemon uses it to refresh only that project's overlap worker.
 	OnConfigChanged func(domain.ProjectID)
+	// PauseBacklog drains launches and holds the project's queue across removal.
+	PauseBacklog func(context.Context, domain.ProjectID) (resume func(), err error)
 }
 
 // New returns a project service backed by the given durable store.
@@ -156,6 +159,7 @@ func NewWithDeps(d Deps) *Service {
 		logger:          d.Logger,
 		githubRepos:     d.GitHubRepos,
 		onConfigChanged: d.OnConfigChanged,
+		pauseBacklog:    d.PauseBacklog,
 		preferredAgent:  d.PreferredAgent,
 	}
 	if s.clock == nil {
@@ -1010,6 +1014,13 @@ func (m *Service) Remove(ctx context.Context, id domain.ProjectID) (RemoveResult
 	}
 	if !ok || !row.ArchivedAt.IsZero() {
 		return RemoveResult{}, apierr.NotFound("PROJECT_NOT_FOUND", "Unknown project")
+	}
+	if m.pauseBacklog != nil {
+		resume, err := m.pauseBacklog(ctx, id)
+		if err != nil {
+			return RemoveResult{}, err
+		}
+		defer resume()
 	}
 	if m.sessions != nil {
 		if err := m.sessions.TeardownProject(ctx, id); err != nil {

@@ -757,7 +757,20 @@ func TestManager_RemoveTeardownsBeforeArchive(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = store.Close() })
 	teardown := &fakeProjectTeardowner{}
-	m := project.NewWithDeps(project.Deps{Store: store, Sessions: teardown})
+	paused, resumed := false, false
+	m := project.NewWithDeps(project.Deps{Store: store, Sessions: teardown, PauseBacklog: func(ctx context.Context, id domain.ProjectID) (func(), error) {
+		if id != "ao" || len(teardown.projects) != 0 {
+			t.Fatal("backlog must pause before session teardown")
+		}
+		paused = true
+		return func() {
+			row, ok, err := store.GetProject(ctx, string(id))
+			if err != nil || !ok || row.ArchivedAt.IsZero() || len(teardown.projects) != 1 {
+				t.Fatalf("backlog resumed before teardown and archival: %+v, %v, %v", row, ok, err)
+			}
+			resumed = true
+		}, nil
+	}})
 
 	if _, err := m.Add(ctx, project.AddInput{Path: gitRepo(t), ProjectID: ptr("ao")}); err != nil {
 		t.Fatalf("Add: %v", err)
@@ -767,6 +780,9 @@ func TestManager_RemoveTeardownsBeforeArchive(t *testing.T) {
 	}
 	if len(teardown.projects) != 1 || teardown.projects[0] != "ao" {
 		t.Fatalf("teardown projects = %#v, want [ao]", teardown.projects)
+	}
+	if !paused || !resumed {
+		t.Fatalf("backlog paused = %v, resumed = %v; want both", paused, resumed)
 	}
 	_, err = m.Get(ctx, "ao")
 	wantCode(t, err, "PROJECT_NOT_FOUND")

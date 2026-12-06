@@ -1,10 +1,14 @@
 package domain
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 )
+
+// ErrBacklogProjectUnavailable means the project is missing or archived when queuing a task.
+var ErrBacklogProjectUnavailable = errors.New("backlog project unavailable")
 
 // BacklogTaskID identifies one queued unit of work in a project's backlog.
 type BacklogTaskID string

@@ -7,7 +7,6 @@ import (
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/observe"
 	backlogsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/backlog"
-	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite"
 )
 
 // backlogTickInterval is the scheduler cadence between nudges.
@@ -17,8 +16,7 @@ const backlogTickInterval = 15 * time.Second
 // scheduler: every backlogTickInterval, and right after a task is queued,
 // bumped or removed. Reconciliation is best effort so one bad row cannot
 // prevent daemon readiness.
-func startBacklog(ctx context.Context, store *sqlite.Store, spawner backlogsvc.SessionSpawner, logger *slog.Logger) (*backlogsvc.Service, <-chan struct{}) {
-	service := backlogsvc.New(backlogsvc.Deps{Store: store, Spawner: spawner, Logger: logger})
+func startBacklog(ctx context.Context, service *backlogsvc.Service, logger *slog.Logger) <-chan struct{} {
 	if err := service.Reconcile(ctx); err != nil {
 		logger.Warn("backlog startup reconciliation completed with errors", "err", err)
 	}
@@ -30,5 +28,5 @@ func startBacklog(ctx context.Context, store *sqlite.Store, spawner backlogsvc.S
 		<-pollDone
 		service.WaitForLaunches()
 	}()
-	return service, done
+	return done
 }
