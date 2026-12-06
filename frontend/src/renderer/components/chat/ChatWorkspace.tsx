@@ -223,7 +223,7 @@ import { ChatTokenSkills } from "./sentComposerTokens";
 import { ChatComposer, type ChatComposerHandle, type ComposerMentionSource, type StoredComposerAttachment } from "./ChatComposer";
 import type { ComposerMention } from "../../lib/cloud-mentions";
 import { ContextMeter } from "./ContextMeter";
-import { nearQuotaWindow, QuotaSign, QuotaStatus } from "./QuotaReadout";
+import { AgyQuotaProbe, nearQuotaWindow, QuotaSign, QuotaStatus, type QuotaWindow } from "./QuotaReadout";
 import { stagedAttachmentParts, attachmentName } from "./messageAttachments";
 import type { QueuedMessageEditOptions } from "../../types/conversation";
 import { QueuedMessageDock, type QueuedMessage } from "./QueuedMessageDock";
@@ -1977,7 +1977,12 @@ function ChatWorkspaceContent({
 	const stableUsage = useStableValue(snapshot.usage);
 	const { t } = useTranslation();
 	// Near the account's usage limit, a warning sign sits right of the model; its tooltip says why.
-	const nearQuota = useStableValue(nearQuotaWindow(snapshot.rateLimits));
+	// agy's chat reports no limits of its own; its one sign-in per computer has them, read from the
+	// same source as the usage gauges (see AgyQuotaProbe). A cloud session runs elsewhere, so this
+	// computer's limits say nothing about it.
+	const [agyQuota, setAgyQuota] = useState<QuotaWindow | undefined>();
+	const watchAgyQuota = snapshot.harness === "agy" && !session?.cloud;
+	const nearQuota = useStableValue(nearQuotaWindow(snapshot.rateLimits) ?? (watchAgyQuota ? agyQuota : undefined));
 	// The running agent's limit; a pending switch names another agent, so the sign steps aside.
 	const runningQuota = agentSwitch?.pending ? undefined : nearQuota;
 	const quotaSign = runningQuota ? <QuotaSign quota={runningQuota} /> : null;
@@ -2687,6 +2692,7 @@ function ChatWorkspaceContent({
 											{/* Normally right of the model control; with no settings bar, beside the ring. */}
 											{composerSettings ? null : quotaSign}
 											<QuotaStatus quota={runningQuota} />
+											{watchAgyQuota ? <AgyQuotaProbe hostId={activeRemoteHostId} model={snapshot.settings?.model} onQuota={setAgyQuota} /> : null}
 											{/* Shown so the chat reads as itself, but nothing runs its picks until it is restored. */}
 											{terminated && composerSettings ? <div inert className="contents">{composerSettings}</div> : composerSettings}
 										</>}

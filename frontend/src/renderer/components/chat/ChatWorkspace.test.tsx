@@ -277,6 +277,43 @@ describe("ChatWorkspace quota fallback", () => {
 	});
 });
 
+describe("ChatWorkspace agy quota warning", () => {
+	const agyChat = (model: string) => ({ ...chatFixtureSettled, harness: "agy", settings: { ...chatFixtureSettled.settings, model } });
+	const limits = (state = "ok") => ({ providers: [{ harness: "agy", state, fetchedAt: "2026-12-05T12:00:00Z", windows: state === "ok" ? [
+		{ id: "gemini-5h", label: "Gemini · Session (5h)", usedPercent: 20 },
+		{ id: "3p-5h", label: "Claude & GPT · Session (5h)", usedPercent: 91, resetsAt: new Date(Date.now() + 2 * 3_600_000).toISOString() },
+	] : [] }] });
+	const answer = (body: unknown) => vi.spyOn(clientForSessionHost(), "GET").mockResolvedValue({ data: body, response: new Response() } as never);
+
+	it("warns from agy's own quota in the sign the other agents use, for the pool of the chosen model", async () => {
+		answer(limits());
+		const { container } = render(<ChatWorkspace snapshot={agyChat("claude-sonnet-5-5-high")} />);
+		await waitFor(() => expect(container.querySelector("[data-quota-sign]")).toHaveAttribute("data-severity", "warn"));
+		expect(screen.getByRole("button", { name: /Approaching limit.*Claude & GPT/ })).toBeInTheDocument();
+	});
+
+	it("stays quiet for a pool that is not close, for a signed-out agy, and for another agent", async () => {
+		const get = answer(limits());
+		const { container, unmount } = render(<ChatWorkspace snapshot={agyChat("gemini-3.8-flash-high")} />);
+		await waitFor(() => expect(get).toHaveBeenCalled());
+		expect(container.querySelector("[data-quota-sign]")).toBeNull();
+		unmount();
+
+		answer(limits("signed_out"));
+		const second = render(<ChatWorkspace snapshot={agyChat("claude-sonnet-5-5-high")} />);
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		expect(second.container.querySelector("[data-quota-sign]")).toBeNull();
+		second.unmount();
+
+		const other = answer(limits());
+		other.mockClear();
+		const third = render(<ChatWorkspace snapshot={{ ...agyChat("claude-sonnet-5-5-high"), harness: "claude-code" }} />);
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		expect(other).not.toHaveBeenCalledWith("/api/v1/usage/provider-limits", expect.anything());
+		expect(third.container.querySelector("[data-quota-sign]")).toBeNull();
+	});
+});
+
 describe("ChatWorkspace prompt suggestions", () => {
 	it("forwards the Cloud message budget to its composer", async () => {
 		const snapshot = { ...chatFixtureSettled, sessionId: "cloud-budget-workspace" };

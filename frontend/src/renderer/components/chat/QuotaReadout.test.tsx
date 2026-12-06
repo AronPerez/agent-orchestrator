@@ -1,7 +1,8 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import { formatQuotaReset, nearQuotaWindow, QuotaSign, QuotaStatus, type QuotaWindow } from "./QuotaReadout";
+import { agyQuotaWindow, formatQuotaReset, nearQuotaWindow, QuotaSign, QuotaStatus, type QuotaWindow } from "./QuotaReadout";
+import type { ProviderLimits } from "../../hooks/useProviderLimits";
 import type { ConversationRateLimits } from "../../types/conversation";
 
 function limits(over: Partial<ConversationRateLimits> = {}): ConversationRateLimits {
@@ -104,4 +105,52 @@ describe("QuotaReadout", () => {
 		expect(formatQuotaReset(4 * 86_400)).toBe("4d");
 	});
 
+	describe("agy", () => {
+		const now = Date.parse("2026-12-05T12:00:00Z");
+		const inTwoHours = "2026-12-05T14:00:00Z";
+		const reading = (windows: ProviderLimits["windows"], state: ProviderLimits["state"] = "ok"): ProviderLimits => ({ harness: "agy", state, windows });
+		const windows: ProviderLimits["windows"] = [
+			{ id: "gemini-5h", label: "Gemini · Session (5h)", usedPercent: 30, resetsAt: inTwoHours },
+			{ id: "gemini-weekly", label: "Gemini · Weekly", usedPercent: 40 },
+			{ id: "3p-5h", label: "Claude & GPT · Session (5h)", usedPercent: 90, resetsAt: inTwoHours },
+			{ id: "3p-weekly", label: "Claude & GPT · Weekly", usedPercent: 50 },
+		];
+
+		it("warns from the pool the chat's model draws from", () => {
+			expect(agyQuotaWindow(reading(windows), "claude-sonnet-5-5-high", now)).toEqual({ percent: 90, resetsIn: 7_200, kind: "session", pool: "thirdParty" });
+			expect(agyQuotaWindow(reading(windows), "gpt-oss-120b", now)?.pool).toBe("thirdParty");
+			// Gemini's own windows are well below the warning.
+			expect(agyQuotaWindow(reading(windows), "gemini-3.8-flash-high", now)).toBeUndefined();
+		});
+
+		it("looks at both pools when the model says nothing, naming the one that is close", () => {
+			expect(agyQuotaWindow(reading(windows), undefined, now)?.pool).toBe("thirdParty");
+			expect(agyQuotaWindow(reading(windows), "something-new", now)?.pool).toBe("thirdParty");
+		});
+
+		it("follows the tighter of a pool's two windows and names the weekly one", () => {
+			const weekly = windows.map((w) => w.id === "gemini-weekly" ? { ...w, usedPercent: 96 } : w);
+			expect(agyQuotaWindow(reading(weekly), "gemini-3.8-flash", now)).toMatchObject({ percent: 96, kind: "weekly", pool: "gemini" });
+		});
+
+		it("says nothing without a current reading", () => {
+			for (const state of ["signed_out", "unsupported", "update_required", "unavailable", "api_key", "not_installed"] as const) {
+				expect(agyQuotaWindow(reading(windows, state), "claude-opus-5-5", now)).toBeUndefined();
+			}
+			expect(agyQuotaWindow(undefined, "claude-opus-5-5", now)).toBeUndefined();
+			expect(agyQuotaWindow(reading([]), "claude-opus-5-5", now)).toBeUndefined();
+		});
+
+		it("ignores a window whose reset has passed, and a window with no id it knows", () => {
+			const old = windows.map((w) => w.id === "3p-5h" ? { ...w, resetsAt: "2026-12-05T11:59:00Z" } : w);
+			expect(agyQuotaWindow(reading(old), "claude-opus-5-5", now)).toBeUndefined();
+			expect(agyQuotaWindow(reading([{ id: "other-5h", label: "x", usedPercent: 99 }]), undefined, now)).toBeUndefined();
+		});
+
+		it("names the pool in the sign's tooltip", async () => {
+			render(<QuotaSign quota={{ percent: 90, kind: "session", resetsIn: 7_200, pool: "thirdParty" }} />);
+			await userEvent.hover(screen.getByRole("button", { name: /Approaching limit/ }));
+			expect(await screen.findByRole("tooltip")).toHaveTextContent("Claude & GPT: Session usage limit 90% used. Resets in 2h.");
+		});
+	});
 });
