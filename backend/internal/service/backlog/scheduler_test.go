@@ -177,6 +177,46 @@ func TestSlowLaunchDoesNotBlockLaterTicks(t *testing.T) {
 	}
 }
 
+func TestShutdownRequeuesOnlyProvenPreLaunchCancellations(t *testing.T) {
+	h := newHarness(t, project("a", 1, 1), project("b", 1, 1), project("c", 1, 1))
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer h.svc.WaitForLaunches()
+	defer cancel()
+	inFlight := make(chan struct{}, 3)
+	h.spawner.fail = func(cfg ports.SpawnConfig) error {
+		inFlight <- struct{}{}
+		<-ctx.Done()
+		if cfg.ProjectID == "c" {
+			return ctx.Err()
+		}
+		return &ports.SpawnCanceledBeforeLaunchError{Cause: ctx.Err()}
+	}
+	a := h.add(t, "a", "prepare a", domain.BacklogNormal)
+	b := h.add(t, "b", "prepare b", domain.BacklogNormal)
+	c := h.add(t, "c", "possibly launched", domain.BacklogNormal)
+	if err := h.svc.Tick(ctx, h.now); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		select {
+		case <-inFlight:
+		case <-ctx.Done():
+			t.Fatal("launch did not reach its cancellation point")
+		}
+	}
+	cancel()
+	h.svc.WaitForLaunches()
+	for _, id := range []domain.BacklogTaskID{a.ID, b.ID} {
+		task := h.store.status(id)
+		if task.Status != domain.BacklogQueued || task.DispatchedAt != nil || task.AttemptCount != 0 || task.NotBefore != nil {
+			t.Fatalf("pre-launch cancellation = %+v, want queued without retry penalty", task)
+		}
+	}
+	if task := h.store.status(c.ID); task.Status != domain.BacklogFailed || !strings.Contains(task.ErrorMessage, "not retried") {
+		t.Fatalf("unclassified cancellation = %+v, want failed without retry", task)
+	}
+}
+
 func TestSlowLaunchUsesCompletionTimeAndSkipsExpiredNextTask(t *testing.T) {
 	h := newHarness(t, project("p", 2, 2))
 	a := h.add(t, "p", "a", domain.BacklogNormal)

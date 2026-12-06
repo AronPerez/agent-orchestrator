@@ -30,6 +30,13 @@ var ErrTrackerIntakeActive = errors.New("tracker intake item already has a live 
 // to issue delivery.
 var ErrAutomatedSessionCapacity = errors.New("automated session capacity exhausted")
 
+// SpawnCanceledBeforeLaunchError proves the request stopped before the session
+// manager could start an agent. Callers can safely retry without a failure.
+type SpawnCanceledBeforeLaunchError struct{ Cause error }
+
+func (e *SpawnCanceledBeforeLaunchError) Error() string { return e.Cause.Error() }
+func (e *SpawnCanceledBeforeLaunchError) Unwrap() error { return e.Cause }
+
 // SpawnConfig is the request to start a new session: which project/issue, which
 // agent harness, and the branch/prompt the agent launches with.
 type SpawnConfig struct {

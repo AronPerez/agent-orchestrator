@@ -155,6 +155,11 @@ func (s *Service) dispatch(ctx context.Context, task domain.BacklogTask) (bool, 
 		_, err := s.store.MarkBacklogTaskRunning(bg, task.ID, session.ID, now)
 		return false, err
 	}
+	var canceledBeforeLaunch *ports.SpawnCanceledBeforeLaunchError
+	if errors.As(spawnErr, &canceledBeforeLaunch) {
+		_, err := s.store.ReleaseBacklogTask(bg, task.ID, task.ErrorMessage, task.NotBefore, false, now)
+		return true, err
+	}
 	s.logger.Warn("backlog: task launch failed", "task", task.ID, "project", task.ProjectID, "err", spawnErr)
 	if rec, ok, err := s.store.GetSessionByClientRequestID(bg, requestID(task)); err != nil {
 		return true, err
