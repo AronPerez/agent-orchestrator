@@ -5,15 +5,24 @@ import { useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { DecisionCall } from "../lib/decision-inbox";
 
-const { getMock, postMock, navigateMock, inbox } = vi.hoisted(() => ({
+const { getMock, postMock, navigateMock, inbox, decisionLinks } = vi.hoisted(() => ({
 	getMock: vi.fn(),
 	postMock: vi.fn(),
 	navigateMock: vi.fn(),
 	inbox: { entries: [] as { sourceHostId: string; call: { id: string } }[] },
+	decisionLinks: { open: true },
 }));
 vi.mock("../lib/host-clients", () => ({ clientForSessionHost: () => ({ GET: getMock, POST: postMock }) }));
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => navigateMock }));
 vi.mock("../hooks/useDecisionSessionTarget", () => ({ useDecisionMachine: () => ({ kind: "checking" }) }));
+// A decision link opens its call on the Decisions page, or, as a file whose session is gone does, opens nothing.
+vi.mock("../lib/use-decision-link-navigation", () => ({
+	useDecisionLinkNavigation: () => (url: string) => {
+		if (!decisionLinks.open) return false;
+		navigateMock({ to: "/decisions", search: { call: url.replace("ao://decisions/", "") } });
+		return true;
+	},
+}));
 // The shell's overlay reads the bell's list of waiting calls; the rest of the hook module is real.
 vi.mock("../hooks/useDecisionInbox", async (importOriginal) => ({
 	...await importOriginal<typeof import("../hooks/useDecisionInbox")>(),
@@ -54,6 +63,7 @@ beforeEach(() => {
 	postMock.mockReset();
 	navigateMock.mockReset();
 	inbox.entries = [];
+	decisionLinks.open = true;
 	useDecisionOverlayStore.setState({ openId: undefined, returnFocus: null });
 });
 
@@ -174,6 +184,25 @@ describe("DecisionCallOverlay", () => {
 		expect(navigateMock).toHaveBeenCalledWith({ to: "/decisions", search: { call: "dec_2" } });
 		expect(openId()).toBe("closed");
 		await waitFor(() => expect(screen.queryByRole("dialog", { name: "Close this decision?" })).not.toBeInTheDocument());
+	});
+
+	it("stays, with its text, when a link inside it opens nothing", async () => {
+		decisionLinks.open = false;
+		details.dec_1 = { ...call("dec_1"), context: "Follows ao://decisions/dec_2." };
+		renderOverlay("dec_1");
+		const dialog = await screen.findByRole("dialog", { name: "Decision 1 of 3" });
+		const link = await within(dialog).findByRole("link", { name: "Question dec_2" });
+		await userEvent.click(link);
+		expect(openId()).toBe("dec_1");
+
+		await userEvent.click(within(dialog).getByRole("button", { name: "Add a note" }));
+		await userEvent.type(within(dialog).getByRole("textbox", { name: "Note for the session" }), "not sent yet");
+		await userEvent.click(link);
+		await userEvent.click(within(await screen.findByRole("dialog", { name: "Close this decision?" })).getByRole("button", { name: "Close and discard" }));
+		// Nothing opened, so nothing was left behind: the call and its note are still there.
+		expect(openId()).toBe("dec_1");
+		expect(within(dialog).getByRole("textbox", { name: "Note for the session" })).toHaveValue("not sent yet");
+		expect(navigateMock).not.toHaveBeenCalled();
 	});
 
 	it("leaves without asking when nothing was typed", async () => {

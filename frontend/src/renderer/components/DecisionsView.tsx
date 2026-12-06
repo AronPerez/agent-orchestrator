@@ -12,7 +12,7 @@ import { decisionArchiveEntries, type DecisionArchiveScope } from "../lib/decisi
 import { buildDecisionBoard, DECISION_LANES } from "../lib/decision-board";
 import { decisionRowFoldKey } from "../lib/decision-folds";
 import { nextWaitingCall } from "../lib/decision-queue";
-import { closeDecisionTab, DECISION_TABS_MAX, keepDecisionTab, readDecisionTabs, writeDecisionTabs } from "../lib/decision-tabs";
+import { closeDecisionTab, DECISION_TABS_MAX, holdDecisionTab, keepDecisionTab, readDecisionTabs, writeDecisionTabs } from "../lib/decision-tabs";
 import { decisionScopeTree, readDecisionListHidden, resolveDecisionScope, scopeDecisionBoard, writeDecisionListHidden, type DecisionScope } from "../lib/decision-scope";
 import { cn } from "../lib/utils";
 import { DecisionArchiveModal } from "./DecisionArchiveModal";
@@ -129,7 +129,7 @@ export function DecisionsView({ view, callId, query, project, stream, tab }: Dec
 		setShownCallId(callId);
 		const replaced = shownCallId;
 		if (replaced !== undefined && replaced !== letGo.current && !keptIds.has(replaced) && draftsNow.current.has(replaced)) {
-			setKept((current) => (current.includes(replaced) ? current : [...current, replaced]));
+			setKept((current) => holdDecisionTab(current, replaced));
 		}
 	}
 	useEffect(() => { letGo.current = undefined; }, [callId]);
@@ -281,6 +281,8 @@ export function DecisionsView({ view, callId, query, project, stream, tab }: Dec
 		// Unsent text is discarded with the tab. When the same decision is also
 		// beside the board, that panel is the one holding the text, so it closes too.
 		const dropPanel = id === callId && draftsNow.current.has(id);
+		// Discarded on purpose: when the route catches up, the call is not kept again for its text.
+		if (dropPanel) letGo.current = id;
 		if (id === activeTab || dropPanel) {
 			void navigate({ to: "/decisions", search: { ...(callId && !dropPanel ? { call: callId } : {}), ...(words ? { q: words } : {}), ...scopeSearch } });
 		}

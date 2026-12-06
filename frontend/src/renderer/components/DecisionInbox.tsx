@@ -46,6 +46,8 @@ export function DecisionInbox({
 	canOpen,
 }: DecisionInboxProps) {
 	const { t } = useTranslation();
+	// Notes are kept by call: a call can move from a linked machine's list to this computer's
+	// while one is being typed, and the text stays with it.
 	const [notes, setNotes] = useState<Record<string, string>>({});
 
 	if (entries.length === 0 && !isLoading && !loadFailed) return null;
@@ -75,7 +77,7 @@ export function DecisionInbox({
 				const disabled = Boolean(pending) || hold !== undefined;
 				// A call this computer can open shows short, with Open for the rest.
 				// A card that holds unsent text stays full, so the text stays where it was typed; it turns short once empty.
-				const openShort = canOpen?.(entry) && !notes[callKey]?.trim() ? onOpen : undefined;
+				const openShort = canOpen?.(entry) && !notes[call.id]?.trim() ? onOpen : undefined;
 				return (
 					<article
 						className={cn("border-t border-border px-3 py-3 first:border-t-0", unread && "bg-interactive-hover")}
@@ -104,7 +106,7 @@ export function DecisionInbox({
 								const describedBy = reasonId ? `${descriptionId} ${reasonId}` : descriptionId;
 								const noteId = `${descriptionId}-note`;
 								const requiresNote = decisionOptionRequiresNote(call, optionNumber);
-								const note = notes[callKey] ?? "";
+								const note = notes[call.id] ?? "";
 								return (
 									<div className="min-w-0" key={`${call.id}:${optionNumber}`}>
 										{requiresNote ? (
@@ -120,7 +122,7 @@ export function DecisionInbox({
 													autoComplete="off"
 													disabled={disabled}
 													id={noteId}
-													onChange={(event) => setNotes((current) => ({ ...current, [callKey]: event.target.value }))}
+													onChange={(event) => setNotes((current) => ({ ...current, [call.id]: event.target.value }))}
 													value={note}
 												/>
 												<Button

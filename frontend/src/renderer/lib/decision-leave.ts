@@ -3,12 +3,16 @@ import { createContext, useContext } from "react";
 /**
  * How a link inside a decision's view opens what it names: a session, a file,
  * another decision. On a page it goes straight there. Over the page, the
- * overlay leaves first (asking about unsent text), then the link goes,
- * even when it names the page already underneath.
+ * overlay asks about unsent text, then the link goes, and the overlay closes
+ * once it has: also when the link names the page already underneath. `open`
+ * returns false when it opened nothing (a file whose session is gone); the
+ * overlay and its text then stay.
  */
-export type DecisionLeave = (go: () => void) => void;
+export type DecisionLeave = (open: () => boolean | void) => void;
 
-const DecisionLeaveContext = createContext<DecisionLeave>((go) => go());
+const DecisionLeaveContext = createContext<DecisionLeave>((open) => {
+	open();
+});
 
 export const DecisionLeaveProvider = DecisionLeaveContext.Provider;
 

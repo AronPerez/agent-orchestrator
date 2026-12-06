@@ -248,6 +248,13 @@ describe("DecisionInbox", () => {
 			expect(screen.getByRole("button", { name: /^Open/ })).toBeInTheDocument();
 		});
 
+		it("keeps a note being typed when the call moves from a linked machine's list to this computer's", async () => {
+			const { rerender } = render(<DecisionInbox {...props()} entries={[planEntry]} canOpen={() => false} />);
+			await userEvent.type(screen.getByLabelText("Changes"), "Keep the old endpoint");
+			rerender(<DecisionInbox {...props()} entries={[{ ...planEntry, sourceHostId: "local", sourceHostLabel: "" }]} canOpen={() => true} />);
+			expect(screen.getByLabelText("Changes")).toHaveValue("Keep the old endpoint");
+		});
+
 		it("keeps every option for a call it cannot open here yet", () => {
 			render(<DecisionInbox {...props()} canOpen={() => false} />);
 			expect(screen.getByText(entry.call.context)).toBeInTheDocument();

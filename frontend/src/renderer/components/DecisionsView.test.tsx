@@ -629,6 +629,23 @@ describe("DecisionsView", () => {
 			expect(kept()).toEqual([]);
 		});
 
+		it("does not keep again a tab whose text was discarded with it, once the route catches up", async () => {
+			answer(board([one, two]), details);
+			const { rerender } = render(view({ callId: "dec_1" }));
+			const panel = await screen.findByRole("complementary", { name: "Decision" });
+			const note = await openNote();
+			act(() => note.focus());
+			await userEvent.keyboard("not sent yet");
+			await userEvent.click(within(panel).getByRole("button", { name: "Keep open" }));
+			await userEvent.click(screen.getByRole("button", { name: "Close Question dec_1" }));
+			await userEvent.click(within(await screen.findByRole("dialog", { name: "Close this decision?" })).getByRole("button", { name: "Close and discard" }));
+			// The tab is gone first; the page's address follows a moment later.
+			rerender(view({}));
+			await waitFor(() => expect(screen.queryByRole("complementary", { name: "Decision" })).not.toBeInTheDocument());
+			expect(tabNames()).toEqual(["Needs you 2", "Board"]);
+			expect(kept()).toEqual([]);
+		});
+
 		it("keeps a card on double-click, and keeps tabs across visits and links", async () => {
 			answer(board([one, two]), details);
 			const first = render(view());

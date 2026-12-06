@@ -20,7 +20,7 @@ type Leave =
 	| { kind: "call"; id: string }
 	| { kind: "page" }
 	| { kind: "close" }
-	| { kind: "link"; go: () => void };
+	| { kind: "link"; open: () => boolean | void };
 
 /**
  * A decision call laid over whatever the person was doing, opened from the
@@ -52,6 +52,8 @@ export function DecisionCallOverlay({
 	const next = position >= 0 ? waitingIds[position + 1] : waitingIds.find((id) => id !== openId);
 
 	const go = useCallback((leave: Leave) => {
+		// The link goes first: one that opens nothing (a file whose session is gone) leaves the call and its text.
+		if (leave.kind === "link" && leave.open() === false) return;
 		hasDraft.current = false;
 		if (leave.kind === "call") {
 			onOpenIdChange(leave.id);
@@ -59,16 +61,15 @@ export function DecisionCallOverlay({
 		}
 		onOpenIdChange(undefined);
 		if (leave.kind === "page" && openId) void navigate({ to: "/decisions", search: { view: "needs", call: openId } });
-		if (leave.kind === "link") leave.go();
 	}, [navigate, onOpenIdChange, openId]);
 	const leave = useCallback((target: Leave) => {
 		if (hasDraft.current) setAsking(target);
 		else go(target);
 	}, [go]);
-	// A link inside the call leaves the overlay first, asking about unsent text as its own buttons do, then
-	// opens: its page never opens behind the overlay, and a link to the page already underneath closes it too.
+	// A link inside the call asks about unsent text as the overlay's own buttons do, opens, then closes the
+	// overlay: its page never opens behind it, and a link to the page already underneath closes it too.
 	// Navigation the page behind starts on its own leaves the overlay and its text alone.
-	const leaveForLink = useCallback<DecisionLeave>((goTo) => leave({ kind: "link", go: goTo }), [leave]);
+	const leaveForLink = useCallback<DecisionLeave>((open) => leave({ kind: "link", open }), [leave]);
 	// After an answer the next waiting call takes this one's place; after the last one the overlay closes.
 	const moveOn = useCallback(() => {
 		const after = waitingIds.find((id) => id !== openId);
