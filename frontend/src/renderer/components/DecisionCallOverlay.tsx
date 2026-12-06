@@ -1,7 +1,11 @@
-import { useBlocker, useNavigate } from "@tanstack/react-router";
-import { useCallback, useRef, useState, type RefObject } from "react";
+import { useNavigate } from "@tanstack/react-router";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronLeft, ChevronRight } from "@/components/app-icons";
+import { useDecisionInbox } from "../hooks/useDecisionInbox";
+import { decisionOpensHere } from "../lib/decision-inbox";
+import { DecisionLeaveProvider, type DecisionLeave } from "../lib/decision-leave";
+import { useDecisionOverlayStore } from "../stores/decision-overlay-store";
 import { DecisionCallPanel } from "./DecisionCallPanel";
 import { DecisionDraftScope, DiscardDraftDialog } from "./DecisionDraftScope";
 import { Button } from "./ui/button";
@@ -10,13 +14,13 @@ import { Dialog, DialogContent, DialogTitle } from "./ui/dialog";
 
 /**
  * Where a request to leave the open call wants to go: another call, the Decisions page, away, or
- * wherever a navigation started inside the call (a link to a session, a file, another decision) goes.
+ * wherever a link inside the call (a session, a file, another decision) opens.
  */
 type Leave =
 	| { kind: "call"; id: string }
 	| { kind: "page" }
 	| { kind: "close" }
-	| { kind: "navigate"; settle: (leave: boolean) => void };
+	| { kind: "link"; open: () => boolean | void };
 
 /**
  * A decision call laid over whatever the person was doing, opened from the
@@ -35,8 +39,8 @@ export function DecisionCallOverlay({
 	/** The call showing; undefined closes the overlay. */
 	openId: string | undefined;
 	onOpenIdChange: (id: string | undefined) => void;
-	/** Where focus goes when the overlay closes. */
-	returnFocus: RefObject<HTMLElement | null>;
+	/** Where focus goes when the overlay closes, while it is still on screen; otherwise the page's own bell. */
+	returnFocus?: HTMLElement | null;
 }) {
 	const { t } = useTranslation();
 	const navigate = useNavigate();
@@ -48,6 +52,8 @@ export function DecisionCallOverlay({
 	const next = position >= 0 ? waitingIds[position + 1] : waitingIds.find((id) => id !== openId);
 
 	const go = useCallback((leave: Leave) => {
+		// The link goes first: one that opens nothing (a file whose session is gone) leaves the call and its text.
+		if (leave.kind === "link" && leave.open() === false) return;
 		hasDraft.current = false;
 		if (leave.kind === "call") {
 			onOpenIdChange(leave.id);
@@ -55,24 +61,15 @@ export function DecisionCallOverlay({
 		}
 		onOpenIdChange(undefined);
 		if (leave.kind === "page" && openId) void navigate({ to: "/decisions", search: { view: "needs", call: openId } });
-		if (leave.kind === "navigate") leave.settle(true);
 	}, [navigate, onOpenIdChange, openId]);
 	const leave = useCallback((target: Leave) => {
 		if (hasDraft.current) setAsking(target);
 		else go(target);
 	}, [go]);
-	// A navigation while the call is open, from a link inside it or from anywhere else, leaves the call first, so
-	// its page never opens behind the overlay. Unsent text asks as the overlay's own buttons do; Cancel stays.
-	const shouldBlockNavigation = useCallback(({ action }: { action: string }): boolean | Promise<boolean> => {
-		// The page behind tidying its own address (a replace, such as the Decisions page settling its view) is not the
-		// person leaving the call: the overlay and its text stay.
-		if (action === "REPLACE") return false;
-		if (!hasDraft.current) {
-			go({ kind: "close" });
-			return false;
-		}
-		return new Promise<boolean>((resolve) => setAsking({ kind: "navigate", settle: (leaving) => resolve(!leaving) }));
-	}, [go]);
+	// A link inside the call asks about unsent text as the overlay's own buttons do, opens, then closes the
+	// overlay: its page never opens behind it, and a link to the page already underneath closes it too.
+	// Navigation the page behind starts on its own leaves the overlay and its text alone.
+	const leaveForLink = useCallback<DecisionLeave>((open) => leave({ kind: "link", open }), [leave]);
 	// After an answer the next waiting call takes this one's place; after the last one the overlay closes.
 	const moveOn = useCallback(() => {
 		const after = waitingIds.find((id) => id !== openId);
@@ -81,7 +78,6 @@ export function DecisionCallOverlay({
 
 	return (
 		<>
-			{openId !== undefined ? <LeaveOnNavigation shouldBlock={shouldBlockNavigation} /> : null}
 			<Dialog open={openId !== undefined} onOpenChange={(open) => { if (!open) leave({ kind: "close" }); }}>
 				<DialogContent
 					showCloseButton={false}
@@ -89,7 +85,8 @@ export function DecisionCallOverlay({
 					className="h-[min(52rem,calc(100vh-4rem))] max-w-[61rem] gap-0 overflow-hidden p-0 sm:w-[calc(100vw-4rem)]"
 					onCloseAutoFocus={(event) => {
 						event.preventDefault();
-						returnFocus.current?.focus();
+						const bell = returnFocus?.isConnected ? returnFocus : document.querySelector<HTMLElement>("[data-telemetry-id='topbar.notifications']");
+						bell?.focus();
 					}}
 				>
 					<div className="flex h-10 shrink-0 items-center gap-1 border-b border-border pl-4 pr-2">
@@ -111,7 +108,9 @@ export function DecisionCallOverlay({
 					{openId ? (
 						<div className="min-h-0 flex-1">
 							<DecisionDraftScope key={openId} onDraftChange={(dirty) => { hasDraft.current = dirty; }}>
-								<DecisionCallPanel callId={openId} layout="page" onAnswered={moveOn} />
+								<DecisionLeaveProvider value={leaveForLink}>
+									<DecisionCallPanel callId={openId} layout="page" onAnswered={moveOn} />
+								</DecisionLeaveProvider>
 							</DecisionDraftScope>
 						</div>
 					) : null}
@@ -120,19 +119,25 @@ export function DecisionCallOverlay({
 			<DiscardDraftDialog
 				open={asking !== undefined}
 				onConfirm={() => { if (asking) go(asking); }}
-				onOpenChange={(open) => {
-					if (open) return;
-					// Cancelled: a navigation waiting on the answer does not happen. (After a confirm it has already gone.)
-					if (asking?.kind === "navigate") asking.settle(false);
-					setAsking(undefined);
-				}}
+				onOpenChange={(open) => { if (!open) setAsking(undefined); }}
 			/>
 		</>
 	);
 }
 
-/** Holds a navigation while a call is open, so the overlay can leave first; mounted only while one is. */
-function LeaveOnNavigation({ shouldBlock }: { shouldBlock: (navigation: { action: string }) => boolean | Promise<boolean> }) {
-	useBlocker({ shouldBlockFn: shouldBlock, enableBeforeUnload: false });
-	return null;
+/**
+ * The one overlay, drawn by the shell so it outlives the bell: a page without a
+ * bell does not close it or lose its text. The bell opens a call in it through
+ * the store; the calls it steps through stay fresh while one is open.
+ */
+export function DecisionCallOverlayHost() {
+	const openId = useDecisionOverlayStore((state) => state.openId);
+	const returnFocus = useDecisionOverlayStore((state) => state.returnFocus);
+	const setOpenId = useDecisionOverlayStore((state) => state.setOpenId);
+	const inbox = useDecisionInbox(openId !== undefined);
+	const waitingIds = useMemo(
+		() => inbox.entries.filter((entry) => decisionOpensHere(entry, inbox.localStates)).map((entry) => entry.call.id),
+		[inbox.entries, inbox.localStates],
+	);
+	return <DecisionCallOverlay waitingIds={waitingIds} openId={openId} onOpenIdChange={setOpenId} returnFocus={returnFocus} />;
 }

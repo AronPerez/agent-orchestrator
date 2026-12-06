@@ -39,6 +39,14 @@ export type DecisionInboxEntry = {
 };
 
 /**
+ * Whether this computer can open a bell entry's call over the page: one of its own, or
+ * one only a linked machine has listed so far that has synced here and still waits.
+ */
+export function decisionOpensHere(entry: DecisionInboxEntry, localStates: ReadonlyMap<string, string>): boolean {
+	return entry.sourceHostId === LOCAL_HOST || localStates.get(entry.call.id) === "needs_you";
+}
+
+/**
  * One answer to a call. The bell sends an offered option; the page can also
  * send "Something else" (`choice: "other"`) and an optional note.
  */

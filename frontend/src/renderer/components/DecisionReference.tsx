@@ -1,6 +1,7 @@
 import type { MouseEvent, ReactNode } from "react";
 import { FileText, MessageSquare } from "@/components/app-icons";
 import { useDecisionDetail } from "../hooks/useDecisionInbox";
+import { useDecisionLeave } from "../lib/decision-leave";
 import type { DecisionTextPart } from "../lib/decision-references";
 import { decisionSessionTarget, type DecisionMachine } from "../lib/decision-session-target";
 import { openLinkInSystemBrowser } from "../lib/external-link-policy";
@@ -38,6 +39,7 @@ export function artifactIcon(name: string) {
 /** A file in a session's artifacts on the call's machine; it opens in that session's Artifacts. */
 function ArtifactChip({ part, host }: { part: Extract<DecisionTextPart, { kind: "artifact" }>; host: HostId }) {
 	const openArtifact = useSessionLinkNavigation(host);
+	const leave = useDecisionLeave();
 	const Icon = artifactIcon(part.name);
 	return (
 		<AppLink
@@ -46,7 +48,7 @@ function ArtifactChip({ part, host }: { part: Extract<DecisionTextPart, { kind: 
 			hoverPreview={() => <ArtifactLinkPreviewCard href={part.href} sourceHostId={host} />}
 			onClick={(event: MouseEvent<HTMLAnchorElement>) => {
 				event.preventDefault();
-				openArtifact(part.href);
+				leave(() => openArtifact(part.href));
 			}}
 		>
 			<Icon aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />
@@ -60,14 +62,16 @@ function DecisionChip({ part }: { part: Extract<DecisionTextPart, { kind: "decis
 	const detail = useDecisionDetail(part.callId);
 	const call = detail.data?.call;
 	const openDecision = useDecisionLinkNavigation();
+	const leave = useDecisionLeave();
+	const open = () => leave(() => openDecision(part.href));
 	return (
 		<AppLink
 			href={part.href}
 			className={decisionChipClass("md", "max-w-80")}
-			hoverPreview={() => <DecisionLinkPreviewCard href={part.href} onOpen={() => openDecision(part.href)} />}
+			hoverPreview={() => <DecisionLinkPreviewCard href={part.href} onOpen={open} />}
 			onClick={(event) => {
 				event.preventDefault();
-				openDecision(part.href);
+				open();
 			}}
 		>
 			{call ? <DecisionStateDot state={call.state} /> : null}
@@ -134,6 +138,7 @@ export function decisionMachineHost(machine: DecisionMachine): HostId | undefine
  */
 export function DecisionSessionChip({ machine, sessionId, children, size = "sm", icon = false }: { machine: DecisionMachine; sessionId: string; children?: ReactNode; size?: DecisionChipSize; icon?: boolean }) {
 	const navigateToSession = useNavigateToSession();
+	const leave = useDecisionLeave();
 	const target = decisionSessionTarget(machine, sessionId);
 	const label = children ?? sessionId;
 	if (target.kind !== "open") return <span className={size === "md" ? undefined : "font-medium text-foreground"}>{label}</span>;
@@ -146,7 +151,7 @@ export function DecisionSessionChip({ machine, sessionId, children, size = "sm",
 			onClick={(event) => {
 				event.preventDefault();
 				// A finished session opens to its existing view; nothing restarts it.
-				navigateToSession(target.projectId, target.sessionId, target.host);
+				leave(() => navigateToSession(target.projectId, target.sessionId, target.host));
 			}}
 		>
 			{icon ? <MessageSquare aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" /> : null}
