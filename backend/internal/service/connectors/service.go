@@ -487,10 +487,15 @@ func setEscapedPath(target *url.URL, segments []string) bool {
 	return true
 }
 
-// secretLikeSegment reports whether a path segment reads as a key or token: 20 or
-// more URL-safe characters that include a digit, or both upper and lower case. A
-// readable slug such as "team-workspace-integration" is not hidden.
-func secretLikeSegment(segment string) bool {
+// secretLikeSegment reports whether an escaped path segment reads as a key or token:
+// 20 or more printable characters without a space, which include a digit or both
+// letter cases. It judges the decoded text, so X%6b3p... is the same as Xk3p....
+// A readable slug such as "team-workspace-integration" is not hidden.
+func secretLikeSegment(escaped string) bool {
+	segment, err := url.PathUnescape(escaped)
+	if err != nil {
+		return len(escaped) >= 20
+	}
 	if len(segment) < 20 {
 		return false
 	}
@@ -503,8 +508,7 @@ func secretLikeSegment(segment string) bool {
 			upper = true
 		case r >= 'a' && r <= 'z':
 			lower = true
-		case r == '-' || r == '_' || r == '.' || r == '~':
-		default:
+		case r <= ' ' || r > '~':
 			return false
 		}
 	}

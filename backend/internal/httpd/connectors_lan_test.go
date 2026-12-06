@@ -304,6 +304,8 @@ const (
 	canaryHeader = "HEADERSECRET-3c5d7e"
 	canaryQuery  = "QUERYSECRET-4d6e6f"
 	canaryPath   = "Xk3pQ9aLmN2vB7cD4eF8gH1j"
+	// The same key as canaryPath, with one letter percent-encoded.
+	canaryEncodedPath = "X%6b3pQ9aLmN2vB7cD4eF8gH1j"
 )
 
 func TestNoSecretValueReachesAnotherMachine(t *testing.T) {
@@ -314,6 +316,9 @@ func TestNoSecretValueReachesAnotherMachine(t *testing.T) {
 	zap := `{"name":"zap","transport":"http","url":"https://actions.example.com/mcp/` + canaryPath + `/sse?api_key=` + canaryQuery + `","auth":"header","headers":{"X-Api-Key":"` + canaryHeader + `"},"enabled":false}`
 	if status, body := h.owner(http.MethodPost, "/api/v1/connectors", zap); status != http.StatusCreated {
 		t.Fatalf("create server = %d %s", status, body)
+	}
+	if status, body := h.owner(http.MethodPost, "/api/v1/connectors", `{"name":"enc","transport":"http","url":"https://actions.example.com/mcp/`+canaryEncodedPath+`==/sse","auth":"none","enabled":false}`); status != http.StatusCreated {
+		t.Fatalf("create server with an encoded key = %d %s", status, body)
 	}
 	if status, body := h.owner(http.MethodPost, "/api/v1/connectors/proposals", `{"sessionId":"s1","key":"prop","transport":"stdio","command":"npx","args":["--token=`+canaryArg+`"]}`); status != http.StatusCreated {
 		t.Fatalf("propose = %d %s", status, body)
@@ -335,7 +340,7 @@ func TestNoSecretValueReachesAnotherMachine(t *testing.T) {
 
 	var everything strings.Builder
 	for name, bearer := range h.full {
-		for _, path := range []string{"/api/v1/connectors", "/api/v1/connectors/zap", "/api/v1/connectors/paper", "/api/v1/sessions/s1/connectors/proposals"} {
+		for _, path := range []string{"/api/v1/connectors", "/api/v1/connectors/zap", "/api/v1/connectors/enc", "/api/v1/connectors/paper", "/api/v1/sessions/s1/connectors/proposals"} {
 			status, body := h.call(http.MethodGet, path, bearer, "")
 			if status != http.StatusOK {
 				t.Fatalf("%s credential, GET %s = %d %s", name, path, status, body)
@@ -355,7 +360,7 @@ func TestNoSecretValueReachesAnotherMachine(t *testing.T) {
 			t.Errorf("the list for another machine lacks %s: %s", want, list)
 		}
 	}
-	for _, secret := range []string{canaryArg, canaryEnv, canaryHeader, canaryQuery, canaryPath} {
+	for _, secret := range []string{canaryArg, canaryEnv, canaryHeader, canaryQuery, canaryPath, canaryEncodedPath, "pQ9aLmN2vB7cD4eF8gH1j"} {
 		if strings.Contains(everything.String(), secret) {
 			t.Errorf("another machine received %s", secret)
 		}

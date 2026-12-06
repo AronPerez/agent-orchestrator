@@ -357,11 +357,16 @@ func TestAKeyCannotHoldTheSeparatorOfToolNames(t *testing.T) {
 func TestAServerAddressForAnotherMachineHidesKeysInItsPath(t *testing.T) {
 	for address, want := range map[string]string{
 		"https://actions.example.com/mcp/Xk3pQ9aLmN2vB7cD4eF8gH1j/sse?api_key=s3cret": "https://actions.example.com/mcp/***/sse?api_key=***",
-		"https://mcp.example.com/mcp":                                     "https://mcp.example.com/mcp",
-		"https://mcp.example.com/team-workspace-integration/mcp":          "https://mcp.example.com/team-workspace-integration/mcp",
-		"https://mcp.example.com/v1/8f14e45f-ceea-467f-a0e6-1c1a3c2e1d00": "https://mcp.example.com/v1/***",
-		"https://mcp.example.com/a%20b/short":                             "https://mcp.example.com/a%20b/short",
-		"https://mcp.example.com":                                         "https://mcp.example.com",
+		"https://mcp.example.com/mcp":                                          "https://mcp.example.com/mcp",
+		"https://mcp.example.com/team-workspace-integration/mcp":               "https://mcp.example.com/team-workspace-integration/mcp",
+		"https://mcp.example.com/v1/8f14e45f-ceea-467f-a0e6-1c1a3c2e1d00":      "https://mcp.example.com/v1/***",
+		"https://mcp.example.com/a%20b/short":                                  "https://mcp.example.com/a%20b/short",
+		"https://actions.example.com/mcp/X%6b3pQ9aLmN2vB7cD4eF8gH1j/sse":       "https://actions.example.com/mcp/***/sse",
+		"https://actions.example.com/mcp/Xk3pQ9aLmN2vB7cD4eF8gH1j%3D%3D/sse":   "https://actions.example.com/mcp/***/sse",
+		"https://actions.example.com/mcp/Xk3pQ9aLmN2vB7cD4eF8gH1j==/sse":       "https://actions.example.com/mcp/***/sse",
+		"https://actions.example.com/mcp/key;Xk3pQ9aLmN2vB7cD4eF8gH1j/sse":     "https://actions.example.com/mcp/***/sse",
+		"https://mcp.example.com/Quarterly%20Report%202024%20Summary%20Page/x": "https://mcp.example.com/Quarterly%20Report%202024%20Summary%20Page/x",
+		"https://mcp.example.com":                                              "https://mcp.example.com",
 	} {
 		if got := MaskedRemoteURL(address); got != want {
 			t.Errorf("MaskedRemoteURL(%q) = %q, want %q", address, got, want)
@@ -400,6 +405,20 @@ func TestAnEditFromAnotherMachineKeepsOrRefusesAHiddenPathKey(t *testing.T) {
 		if got, err := edit(address); errCode(err) != "INVALID_CONNECTOR_URL" || !strings.Contains(got, "Xk3pQ9aLmN2vB7cD4eF8gH1j") {
 			t.Fatalf("a hidden key in %s = %q, %v", address, got, err)
 		}
+	}
+	// A key stored percent-encoded is hidden and comes back as it was stored.
+	encoded, err := svc.Create(ctx, Input{Name: "enc", Transport: TransportHTTP, URL: "https://actions.example.com/mcp/X%6b3pQ9aLmN2vB7cD4eF8gH1j/sse"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hidden := MaskedRemoteURL(encoded.URL); hidden != "https://actions.example.com/mcp/***/sse" {
+		t.Fatalf("an encoded key shows as %q", hidden)
+	}
+	if _, err := svc.Update(ctx, encoded.ID, Input{Name: "enc", Transport: TransportHTTP, URL: "https://actions.example.com/mcp/***/sse"}); err != nil {
+		t.Fatal(err)
+	}
+	if records, _ := readFile(svc.path); records[1].URL != "https://actions.example.com/mcp/X%6b3pQ9aLmN2vB7cD4eF8gH1j/sse" {
+		t.Fatalf("an encoded key after an edit = %q", records[1].URL)
 	}
 	if _, err := svc.Create(ctx, Input{Name: "typed", Transport: TransportHTTP, URL: "https://actions.example.com/mcp/***/sse"}); errCode(err) != "INVALID_CONNECTOR_URL" {
 		t.Fatalf("a new connector with a hidden key = %v", err)
