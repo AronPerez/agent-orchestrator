@@ -259,7 +259,8 @@ export const remoteProjectsQueryKey = (hostId: string) => [...remoteWorkspaceQue
 export const remoteSessionsQueryKey = (hostId: string) => [...remoteWorkspaceQueryKey(hostId), "sessions"] as const;
 const lastRemoteHealthRecheck = new Map<string, number>();
 
-function recheckRemoteHost(hostId: string, status?: number): void {
+/** Asks the app to check a host again after a request to it failed in a way that may mean it is gone. */
+export function recheckRemoteHost(hostId: string, status?: number): void {
 	// 530: Cloudflare answers for a fixed address whose machine is offline.
 	if (status !== undefined && ![401, 403, 426, 502, 503, 504, 530].includes(status)) return;
 	const now = Date.now();
