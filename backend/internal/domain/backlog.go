@@ -1,10 +1,14 @@
 package domain
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 )
+
+// ErrBacklogProjectUnavailable means the project is missing or archived when queuing a task.
+var ErrBacklogProjectUnavailable = errors.New("backlog project unavailable")
 
 // BacklogTaskID identifies one queued unit of work in a project's backlog.
 type BacklogTaskID string
@@ -30,6 +34,15 @@ const (
 	// BacklogExpired stayed queued past its expiry.
 	BacklogExpired BacklogTaskStatus = "expired"
 )
+
+// Valid reports whether s is a stored backlog lifecycle state.
+func (s BacklogTaskStatus) Valid() bool {
+	switch s {
+	case BacklogQueued, BacklogStarting, BacklogRunning, BacklogFinished, BacklogFailed, BacklogRemoved, BacklogExpired:
+		return true
+	}
+	return false
+}
 
 // Terminal reports whether the status is final.
 func (s BacklogTaskStatus) Terminal() bool {
@@ -118,6 +131,7 @@ type BacklogTask struct {
 // tasks are listed; IncludeHistory adds ended ones.
 type BacklogFilter struct {
 	ProjectID      *ProjectID
+	Status         *BacklogTaskStatus
 	IncludeHistory bool
 	Limit          int64
 }

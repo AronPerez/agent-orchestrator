@@ -106,6 +106,25 @@ func TestProjectSetConfig_TrackerIntakeFlags(t *testing.T) {
 	}
 }
 
+func TestProjectSetConfig_ConcurrencyFlags(t *testing.T) {
+	cfg := setConfigEnv(t)
+	srv, capture := projectConfigServer(t, `{"status":"ok","project":{"id":"demo","config":`+storedProjectConfig+`}}`)
+	writeRunFileFor(t, cfg, srv)
+
+	_, errOut, err := executeCLI(t, Deps{ProcessAlive: func(int) bool { return true }},
+		"project", "set-config", "demo", "--concurrency-max", "4", "--concurrency-starts-per-tick", "1")
+	if err != nil {
+		t.Fatalf("unexpected error: %v\nstderr=%s", err, errOut)
+	}
+	got := putConfig(t, capture)
+	if got.Concurrency.MaxConcurrent != 4 || got.Concurrency.MaxStartsPerPass != 1 {
+		t.Fatalf("concurrency = %+v", got.Concurrency)
+	}
+	if got.AgentConfig.Effort != "high" || got.WorkerContracts.StallMinutes != 17 {
+		t.Fatalf("unrelated config was not preserved: %+v", got)
+	}
+}
+
 func TestProjectSetConfig_TrackerIntakeJSON(t *testing.T) {
 	cfg := setConfigEnv(t)
 	srv, capture := projectServer(t, http.StatusOK, `{"project":{"id":"demo","path":"/repo/demo"}}`)

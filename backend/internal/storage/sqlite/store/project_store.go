@@ -285,14 +285,20 @@ func (s *Store) CountProjectsIncludingArchived(ctx context.Context) (int, error)
 func (s *Store) ArchiveProject(ctx context.Context, id string, at time.Time) (bool, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	n, err := s.qw.ArchiveProject(ctx, gen.ArchiveProjectParams{
-		ArchivedAt: nullTime(at),
-		ID:         domain.ProjectID(id),
+	var archived bool
+	err := s.inTx(ctx, "archive project", func(q *gen.Queries) error {
+		n, err := q.ArchiveProject(ctx, gen.ArchiveProjectParams{
+			ArchivedAt: nullTime(at), ID: domain.ProjectID(id),
+		})
+		if err != nil || n == 0 {
+			return err
+		}
+		archived = true
+		return q.RemovePendingBacklogTasksForProject(ctx, gen.RemovePendingBacklogTasksForProjectParams{
+			Now: timeToNullTime(at), ProjectID: domain.ProjectID(id),
+		})
 	})
-	if err != nil {
-		return false, err
-	}
-	return n > 0, nil
+	return archived && err == nil, err
 }
 
 func projectRowFromGen(p gen.Project) domain.ProjectRecord {

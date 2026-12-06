@@ -51,6 +51,7 @@ type APIDeps struct {
 	SessionMoves       controllers.SessionMover
 	ArtifactVersions   controllers.ArtifactVersionService
 	Automations        controllers.AutomationService
+	Backlog            controllers.BacklogService
 	DesktopWorkspaces  controllers.DesktopWorkspaceService
 	Activity           controllers.ActivityRecorder
 	PRRefresh          controllers.PRRefresher
@@ -212,6 +213,7 @@ type API struct {
 	sessions      *controllers.SessionsController
 	sessionForks  *controllers.SessionForksController
 	automations   *controllers.AutomationsController
+	backlog       *controllers.BacklogController
 	desktop       *controllers.DesktopWorkspaceController
 	usage         *controllers.UsageController
 	prs           *controllers.PRsController
@@ -297,6 +299,7 @@ func newAPIWithLogger(cfg config.Config, deps APIDeps, log *slog.Logger) *API {
 			AgentBrowserToken:        cfg.AgentBrowserToken,
 		},
 		automations:   &controllers.AutomationsController{Svc: deps.Automations},
+		backlog:       &controllers.BacklogController{Svc: deps.Backlog},
 		desktop:       &controllers.DesktopWorkspaceController{Svc: deps.DesktopWorkspaces},
 		usage:         &controllers.UsageController{Svc: deps.UsageSummary, Log: loggerOrDefault(log), Memory: deps.SessionMemory, Steps: deps.SessionSteps, Pressure: memoryPressure(deps.SessionMemory), Report: deps.UsageReport, LimitHistory: deps.UsageLimitHistory, LimitHistorySetting: deps.UsageLimitSetting, Prices: deps.UsagePrices, ProviderLimits: deps.UsageProviderLimits},
 		prs:           &controllers.PRsController{Svc: deps.PRs},
@@ -513,6 +516,7 @@ func (a *API) Register(root chi.Router) {
 			a.sessions.Register(r)
 			a.sessionForks.Register(r)
 			a.automations.Register(r)
+			a.backlog.Register(r)
 			a.desktop.Register(r)
 			a.usage.Register(r)
 			a.prs.Register(r)

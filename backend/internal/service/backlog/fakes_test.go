@@ -43,6 +43,9 @@ func project(id string, maxConcurrent, perPass int) domain.ProjectRecord {
 func (f *fakeStore) EnqueueBacklogTask(_ context.Context, t domain.BacklogTask) (domain.BacklogTask, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if project, ok := f.projects[string(t.ProjectID)]; !ok || !project.ArchivedAt.IsZero() {
+		return domain.BacklogTask{}, domain.ErrBacklogProjectUnavailable
+	}
 	f.nextSeq++
 	t.QueueSeq = f.nextSeq
 	t.Status = domain.BacklogQueued
@@ -81,7 +84,9 @@ func (f *fakeStore) ListBacklogTasks(_ context.Context, filter domain.BacklogFil
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.sorted(func(t domain.BacklogTask) bool {
-		return (filter.ProjectID == nil || t.ProjectID == *filter.ProjectID) && (filter.IncludeHistory || !t.Status.Terminal())
+		return (filter.ProjectID == nil || t.ProjectID == *filter.ProjectID) &&
+			(filter.Status == nil || t.Status == *filter.Status) &&
+			(filter.IncludeHistory || !t.Status.Terminal())
 	}), nil
 }
 

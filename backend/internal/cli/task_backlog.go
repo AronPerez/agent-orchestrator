@@ -1,0 +1,248 @@
+package cli
+
+import (
+	"errors"
+	"fmt"
+	"net/url"
+	"strconv"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"github.com/spf13/cobra"
+)
+
+type backlogTaskDTO struct {
+	ID           string     `json:"id"`
+	ProjectID    string     `json:"projectId"`
+	Name         string     `json:"name"`
+	Prompt       string     `json:"prompt"`
+	IssueID      string     `json:"issueId,omitempty"`
+	Harness      string     `json:"harness,omitempty"`
+	Model        string     `json:"model,omitempty"`
+	Effort       string     `json:"effort,omitempty"`
+	Priority     string     `json:"priority"`
+	Status       string     `json:"status"`
+	Position     int        `json:"position,omitempty"`
+	SessionID    string     `json:"sessionId,omitempty"`
+	AttemptCount int64      `json:"attemptCount"`
+	NotBefore    *time.Time `json:"notBefore,omitempty"`
+	StartedAt    *time.Time `json:"startedAt,omitempty"`
+	FinishedAt   *time.Time `json:"finishedAt,omitempty"`
+	ExpiresAt    *time.Time `json:"expiresAt,omitempty"`
+	ErrorMessage string     `json:"errorMessage,omitempty"`
+	CreatedBy    string     `json:"createdBy"`
+	CreatedAt    time.Time  `json:"createdAt"`
+	UpdatedAt    time.Time  `json:"updatedAt"`
+}
+
+type backlogSlotsDTO struct {
+	Used  int `json:"used"`
+	Limit int `json:"limit"`
+}
+
+type backlogProjectDTO struct {
+	ProjectID string          `json:"projectId"`
+	Slots     backlogSlotsDTO `json:"slots"`
+}
+
+type backlogTaskEnvelopeDTO struct {
+	Task     backlogTaskDTO   `json:"task"`
+	Position int              `json:"position"`
+	Slots    *backlogSlotsDTO `json:"slots,omitempty"`
+}
+
+type backlogListDTO struct {
+	Tasks    []backlogTaskDTO    `json:"tasks"`
+	Projects []backlogProjectDTO `json:"projects"`
+}
+
+type enqueueBacklogTaskDTO struct {
+	Name             string `json:"name,omitempty"`
+	Prompt           string `json:"prompt"`
+	IssueID          string `json:"issueId,omitempty"`
+	Harness          string `json:"harness,omitempty"`
+	Model            string `json:"model,omitempty"`
+	Effort           string `json:"effort,omitempty"`
+	Priority         string `json:"priority,omitempty"`
+	ExpiresInSeconds int64  `json:"expiresInSeconds,omitempty"`
+}
+
+type bumpBacklogTaskDTO struct {
+	Priority *string `json:"priority,omitempty"`
+}
+
+func newTaskAddCommand(ctx *commandContext) *cobra.Command {
+	var project, prompt, name, priority, issue, harness, model, effort, expires string
+	var jsonOutput bool
+	cmd := &cobra.Command{Use: "add", Short: "Queue a worker task", Args: usageArgs(cobra.NoArgs), RunE: func(cmd *cobra.Command, _ []string) error {
+		if strings.TrimSpace(project) == "" || strings.TrimSpace(prompt) == "" {
+			return usageError{errors.New("--project and --prompt are required")}
+		}
+		priority, err := parseBacklogPriorityFlag(priority)
+		if err != nil {
+			return err
+		}
+		expiresIn, err := parseBacklogExpiry(expires)
+		if err != nil {
+			return err
+		}
+		body := enqueueBacklogTaskDTO{Name: name, Prompt: prompt, IssueID: issue, Harness: harness, Model: model, Effort: effort, Priority: priority, ExpiresInSeconds: int64(expiresIn / time.Second)}
+		var response backlogTaskEnvelopeDTO
+		if err := ctx.postJSON(cmd.Context(), "projects/"+url.PathEscape(project)+"/backlog", body, &response); err != nil {
+			return err
+		}
+		if jsonOutput {
+			return writeJSON(cmd.OutOrStdout(), response)
+		}
+		if response.Slots == nil {
+			return errors.New("daemon backlog response is missing slot capacity")
+		}
+		_, err = fmt.Fprintf(cmd.OutOrStdout(), "Queued %s at position %d in %s (%d of %d backlog slots in use)\n", response.Task.ID, response.Position, response.Task.ProjectID, response.Slots.Used, response.Slots.Limit)
+		return err
+	}}
+	f := cmd.Flags()
+	f.StringVar(&project, "project", "", "Project id (required)")
+	f.StringVar(&prompt, "prompt", "", "Worker task prompt (required)")
+	f.StringVar(&name, "name", "", "Display name")
+	f.StringVar(&priority, "priority", "normal", "Priority: urgent, high, normal or low")
+	f.StringVar(&issue, "issue", "", "Tracker issue id")
+	f.StringVar(&harness, "agent", "", "Agent harness (empty uses the project worker default)")
+	f.StringVar(&model, "model", "", "Agent model override")
+	f.StringVar(&effort, "effort", "", "Agent reasoning effort override")
+	f.StringVar(&expires, "expires", "7d", "How long the task may wait (for example 12h or 7d)")
+	f.BoolVar(&jsonOutput, "json", false, "Print JSON")
+	return cmd
+}
+
+func newTaskListCommand(ctx *commandContext) *cobra.Command {
+	var project string
+	var all, jsonOutput bool
+	cmd := &cobra.Command{Use: "ls", Aliases: []string{"list"}, Short: "List queued project tasks", Args: usageArgs(cobra.NoArgs), RunE: func(cmd *cobra.Command, _ []string) error {
+		query := url.Values{}
+		if strings.TrimSpace(project) != "" {
+			query.Set("project", strings.TrimSpace(project))
+		}
+		if all {
+			query.Set("all", "true")
+		}
+		var response backlogListDTO
+		if err := ctx.getJSON(cmd.Context(), apiPath("backlog", query), &response); err != nil {
+			return err
+		}
+		if response.Tasks == nil {
+			response.Tasks = []backlogTaskDTO{}
+		}
+		if response.Projects == nil {
+			response.Projects = []backlogProjectDTO{}
+		}
+		if jsonOutput {
+			return writeJSON(cmd.OutOrStdout(), response)
+		}
+		writer := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
+		_, _ = fmt.Fprintln(writer, "ID\tPRI\tPOS\tSTATUS\tPROJECT\tNAME\tAGE\tSESSION")
+		for _, task := range response.Tasks {
+			position := "-"
+			if task.Position > 0 {
+				position = strconv.Itoa(task.Position)
+			}
+			_, _ = fmt.Fprintf(writer, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", task.ID, task.Priority, position, task.Status, task.ProjectID, emptyDash(task.Name), formatSessionAge(ctx.deps.Now().Sub(task.CreatedAt)), emptyDash(task.SessionID))
+		}
+		if err := writer.Flush(); err != nil {
+			return err
+		}
+		for _, summary := range response.Projects {
+			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s: %d of %d backlog slots in use · this queue is per machine\n", summary.ProjectID, summary.Slots.Used, summary.Slots.Limit); err != nil {
+				return err
+			}
+		}
+		return nil
+	}}
+	cmd.Flags().StringVar(&project, "project", "", "Filter by project id")
+	cmd.Flags().BoolVar(&all, "all", false, "Include finished, failed, removed and expired tasks")
+	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Print JSON")
+	return cmd
+}
+
+func newTaskRemoveCommand(ctx *commandContext) *cobra.Command {
+	var jsonOutput bool
+	cmd := &cobra.Command{Use: "rm <task-id>", Aliases: []string{"remove"}, Short: "Remove a queued task", Args: usageArgs(cobra.ExactArgs(1)), RunE: func(cmd *cobra.Command, args []string) error {
+		id := strings.TrimSpace(args[0])
+		if id == "" {
+			return usageError{errors.New("task id is required")}
+		}
+		if err := ctx.deleteJSON(cmd.Context(), "backlog/"+url.PathEscape(id), nil); err != nil {
+			return err
+		}
+		if jsonOutput {
+			return writeJSON(cmd.OutOrStdout(), map[string]any{"removed": true, "taskId": id})
+		}
+		_, err := fmt.Fprintf(cmd.OutOrStdout(), "Removed %s\n", id)
+		return err
+	}}
+	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Print JSON")
+	return cmd
+}
+
+func newTaskBumpCommand(ctx *commandContext) *cobra.Command {
+	var priority string
+	var jsonOutput bool
+	cmd := &cobra.Command{Use: "bump <task-id>", Short: "Move a queued task to the front of its priority band", Args: usageArgs(cobra.ExactArgs(1)), RunE: func(cmd *cobra.Command, args []string) error {
+		id := strings.TrimSpace(args[0])
+		if id == "" {
+			return usageError{errors.New("task id is required")}
+		}
+		body := bumpBacklogTaskDTO{}
+		if cmd.Flags().Changed("priority") {
+			parsed, err := parseBacklogPriorityFlag(priority)
+			if err != nil {
+				return err
+			}
+			body.Priority = &parsed
+		}
+		var response backlogTaskEnvelopeDTO
+		if err := ctx.postJSON(cmd.Context(), "backlog/"+url.PathEscape(id)+"/bump", body, &response); err != nil {
+			return err
+		}
+		if jsonOutput {
+			return writeJSON(cmd.OutOrStdout(), response)
+		}
+		_, err := fmt.Fprintf(cmd.OutOrStdout(), "Moved %s to position %d (%s)\n", response.Task.ID, response.Position, response.Task.Priority)
+		return err
+	}}
+	cmd.Flags().StringVar(&priority, "priority", "", "Move into priority: urgent, high, normal or low")
+	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Print JSON")
+	return cmd
+}
+
+func parseBacklogPriorityFlag(value string) (string, error) {
+	value = strings.ToLower(strings.TrimSpace(value))
+	switch value {
+	case "urgent", "high", "normal", "low":
+		return value, nil
+	default:
+		return "", usageError{fmt.Errorf("--priority must be urgent, high, normal or low")}
+	}
+}
+
+func parseBacklogExpiry(value string) (time.Duration, error) {
+	value = strings.TrimSpace(value)
+	var (
+		duration time.Duration
+		err      error
+	)
+	if strings.HasSuffix(value, "d") {
+		days, parseErr := strconv.ParseInt(strings.TrimSuffix(value, "d"), 10, 64)
+		if parseErr == nil && days > 0 && days <= int64((time.Duration(1<<63-1))/(24*time.Hour)) {
+			duration = time.Duration(days) * 24 * time.Hour
+		} else {
+			err = parseErr
+		}
+	} else {
+		duration, err = time.ParseDuration(value)
+	}
+	if err != nil || duration <= 0 || duration%time.Second != 0 {
+		return 0, usageError{fmt.Errorf("--expires must be a positive whole-second duration such as 12h or 7d")}
+	}
+	return duration, nil
+}

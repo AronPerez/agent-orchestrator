@@ -207,7 +207,8 @@ func TestStartBacklogStartsQueuedTaskOnNudge(t *testing.T) {
 	seedBacklogProject(t, store, "p", 1)
 	ctx, cancel := context.WithCancel(context.Background())
 	spawner := &storeSpawner{store: store, clock: time.Now}
-	svc, done := startBacklog(ctx, store, spawner, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	svc := backlogsvc.New(backlogsvc.Deps{Store: store, Spawner: spawner})
+	done := startBacklog(ctx, svc, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	defer func() {
 		cancel()
 		<-done

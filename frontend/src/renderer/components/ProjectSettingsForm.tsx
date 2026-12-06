@@ -130,6 +130,7 @@ function SettingsBody({ project, projectId, hostId, hostConnected, onSaved, sect
 	const config = project.config ?? {};
 	const isScratchProject = project.kind === "scratch";
 	const workerContractsSupported = projectSupportsWorkerContracts(hostId, config);
+	const concurrencySupported = !hostId || config.concurrency !== undefined;
 	const { settings } = useSettings(hostId);
 	const intakeVisible = !isScratchProject && !!settings?.trackerIntakeEnabled;
 	const workspace = hostId ? remoteProjectQuery.data : workspaceQuery.data?.find((item) => item.id === projectId);
@@ -163,6 +164,8 @@ function SettingsBody({ project, projectId, hostId, hostConnected, onSaved, sect
 				? config.workerContracts?.stallMinutes
 				: 15,
 		),
+		concurrencyMax: String(config.concurrency?.maxConcurrent ?? 0),
+		concurrencyStartsPerTick: String(config.concurrency?.maxStartsPerPass ?? 0),
 		workersRequestReview: config.workersRequestReview ?? false,
 		...initialAutonomyDraft(config.autonomy),
 		browserTemporary: config.browserTemporary ?? false,
@@ -184,6 +187,7 @@ function SettingsBody({ project, projectId, hostId, hostConnected, onSaved, sect
 		const { model: _legacyModel, mode: _legacyMode, effort: _legacyEffort, permissions: _legacyPermissions, ...sharedAgentConfig } = config.agentConfig ?? {};
 		const existingReviewer = config.reviewers?.[0];
 		const existingReviewerAgentConfig = existingReviewer?.harness === values.reviewerHarness ? existingReviewer.agentConfig : undefined;
+		const concurrency = { maxConcurrent: Number(values.concurrencyMax ?? 0), maxStartsPerPass: Number(values.concurrencyStartsPerTick ?? 0) };
 		const next: ProjectConfig = isScratchProject
 			? {
 					...scratchSupportedConfig(config),
@@ -258,6 +262,7 @@ function SettingsBody({ project, projectId, hostId, hostConnected, onSaved, sect
 					autoReview: values.autoReview,
 					workersRequestReview: values.workersRequestReview || undefined,
 					autonomy: decisionKinds ? buildAutonomyConfig(values.autonomyMode ?? "off", values.reservedKinds) : config.autonomy,
+					...(concurrencySupported ? { concurrency: concurrency.maxConcurrent || concurrency.maxStartsPerPass ? concurrency : undefined } : {}),
 					...(workerContractsSupported ? {
 						workerContracts: {
 							...config.workerContracts,
@@ -307,7 +312,7 @@ function SettingsBody({ project, projectId, hostId, hostConnected, onSaved, sect
 		}
 	};
 	return <ProjectSettingsEditor refreshOrchestratorDefaults initialValues={initialValues} section={section} disabled={!hostConnected}
-		capabilities={{ workflow: !isScratchProject, sessionPrefix: !isScratchProject, sessionPrefixPlaceholder: "orchestrator", intake: intakeVisible, reviewer: !isScratchProject, requiredAgents: true, workersRequestReview: !isScratchProject, workerContracts: !isScratchProject && workerContractsSupported, browserTemporary: !hostId, attribution: !isScratchProject && !hostId && !!settings?.commitAttribution }}
+		capabilities={{ workflow: !isScratchProject, sessionPrefix: !isScratchProject, sessionPrefixPlaceholder: "orchestrator", intake: intakeVisible, reviewer: !isScratchProject, requiredAgents: true, workersRequestReview: !isScratchProject, workerContracts: !isScratchProject && workerContractsSupported, concurrency: !isScratchProject && concurrencySupported, browserTemporary: !hostId, attribution: !isScratchProject && !hostId && !!settings?.commitAttribution }}
 		details={[{ label: t("settings.project.path"), value: project.path, href: hostId ? undefined : `file://${encodeURI(project.path)}` }, { label: t("settings.project.repo"), value: project.repo || "—", href: project.repo ? repositoryHref(project.repo) : undefined }]}
 		workspaceRepos={project.kind === "workspace" ? project.workspaceRepos ?? [] : undefined} repository={project.repo}
 		modelScope={() => projectId} defaultReviewer={(draft) => WORKER_DEFAULT_REVIEWERS[draft.workerAgent] ?? "claude-code"}

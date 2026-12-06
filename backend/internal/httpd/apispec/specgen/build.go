@@ -74,6 +74,8 @@ func Build() ([]byte, error) {
 			"Agent session lifecycle and messaging"),
 		*(&openapi31.Tag{Name: "automations"}).WithDescription(
 			"Recurring daemon-owned session schedules and durable run history"),
+		*(&openapi31.Tag{Name: "backlog"}).WithDescription(
+			"Durable per-project worker queues started under deterministic capacity limits"),
 		*(&openapi31.Tag{Name: "prs"}).WithDescription(
 			"Pull-request actions (SCM lane)"),
 		*(&openapi31.Tag{Name: "reviews"}).WithDescription(
@@ -416,6 +418,15 @@ var schemaNames = map[string]string{ //nolint:gosec // Public OpenAPI type names
 	"ControllersAutomationRunResponse":                     "AutomationRunResponse",
 	"ControllersListAutomationRunsResponse":                "ListAutomationRunsResponse",
 	"ControllersAutomationRunEnvelope":                     "AutomationRunEnvelope",
+	"ControllersBacklogTaskIDParam":                        "BacklogTaskIDParam",
+	"ControllersListBacklogTasksQuery":                     "ListBacklogTasksQuery",
+	"ControllersEnqueueBacklogTaskRequest":                 "EnqueueBacklogTaskRequest",
+	"ControllersBumpBacklogTaskRequest":                    "BumpBacklogTaskRequest",
+	"ControllersBacklogTaskResponse":                       "BacklogTaskResponse",
+	"ControllersBacklogSlotsResponse":                      "BacklogSlotsResponse",
+	"ControllersBacklogProjectResponse":                    "BacklogProjectResponse",
+	"ControllersBacklogTaskEnvelope":                       "BacklogTaskEnvelope",
+	"ControllersListBacklogTasksResponse":                  "ListBacklogTasksResponse",
 	// httpd/envelope
 	"EnvelopeAPIError": "APIError",
 	// observe/ownership
@@ -1104,6 +1115,7 @@ func operations() []operation {
 	ops = append(ops, projectOperations()...)
 	ops = append(ops, sessionOperations()...)
 	ops = append(ops, automationOperations()...)
+	ops = append(ops, backlogOperations()...)
 	ops = append(ops, prOperations()...)
 	ops = append(ops, reviewOperations()...)
 	ops = append(ops, notificationOperations()...)
@@ -1176,6 +1188,23 @@ func automationOperations() []operation {
 		{method: http.MethodDelete, path: "/api/v1/automations/{automationId}", id: "deleteAutomation", tag: "automations", summary: "Delete an automation and its run history", pathParams: id, resps: append([]respUnit{{http.StatusNoContent, nil}}, commonErrors...)},
 		{method: http.MethodPost, path: "/api/v1/automations/{automationId}/run", id: "runAutomation", tag: "automations", summary: "Queue one manual run of an automation now", pathParams: id, resps: append([]respUnit{{http.StatusAccepted, controllers.AutomationRunEnvelope{}}, {http.StatusForbidden, envelope.APIError{}}, {http.StatusConflict, envelope.APIError{}}}, commonErrors...)},
 		{method: http.MethodGet, path: "/api/v1/automations/{automationId}/runs", id: "listAutomationRuns", tag: "automations", summary: "List durable automation run history", pathParams: []any{controllers.AutomationIDParam{}, controllers.ListAutomationRunsQuery{}}, resps: append([]respUnit{{http.StatusOK, controllers.ListAutomationRunsResponse{}}}, commonErrors...)},
+	}
+}
+
+func backlogOperations() []operation {
+	taskID := []any{controllers.BacklogTaskIDParam{}}
+	commonErrors := []respUnit{
+		{http.StatusBadRequest, envelope.APIError{}},
+		{http.StatusNotFound, envelope.APIError{}},
+		{http.StatusConflict, envelope.APIError{}},
+		{http.StatusInternalServerError, envelope.APIError{}},
+		{http.StatusNotImplemented, envelope.APIError{}},
+	}
+	return []operation{
+		{method: http.MethodGet, path: "/api/v1/backlog", id: "listBacklogTasks", tag: "backlog", summary: "List durable project backlog tasks", pathParams: []any{controllers.ListBacklogTasksQuery{}}, resps: append([]respUnit{{http.StatusOK, controllers.ListBacklogTasksResponse{}}}, commonErrors...)},
+		{method: http.MethodPost, path: "/api/v1/projects/{id}/backlog", id: "enqueueBacklogTask", tag: "backlog", summary: "Queue a worker task for a project", pathParams: []any{controllers.ProjectIDParam{}}, reqBody: controllers.EnqueueBacklogTaskRequest{}, resps: append([]respUnit{{http.StatusCreated, controllers.BacklogTaskEnvelope{}}}, commonErrors...)},
+		{method: http.MethodDelete, path: "/api/v1/backlog/{taskId}", id: "removeBacklogTask", tag: "backlog", summary: "Remove a queued backlog task", pathParams: taskID, resps: append([]respUnit{{http.StatusNoContent, nil}}, commonErrors...)},
+		{method: http.MethodPost, path: "/api/v1/backlog/{taskId}/bump", id: "bumpBacklogTask", tag: "backlog", summary: "Move a queued task to the front of a priority band", pathParams: taskID, reqBody: controllers.BumpBacklogTaskRequest{}, resps: append([]respUnit{{http.StatusOK, controllers.BacklogTaskEnvelope{}}}, commonErrors...)},
 	}
 }
 

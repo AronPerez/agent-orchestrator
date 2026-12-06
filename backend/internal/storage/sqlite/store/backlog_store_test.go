@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -11,6 +12,38 @@ import (
 )
 
 var backlogNow = time.Date(2026, time.December, 2, 12, 0, 0, 0, time.UTC)
+
+func TestBacklogProjectArchiveRemovesPendingTasks(t *testing.T) {
+	s := newTestStore(t)
+	ctx := t.Context()
+	seedProject(t, s, "removed")
+	seedProject(t, s, "live")
+	enqueueBacklog(t, s, "removed", "starting", domain.BacklogNormal)
+	enqueueBacklog(t, s, "removed", "queued", domain.BacklogNormal)
+	enqueueBacklog(t, s, "live", "unrelated", domain.BacklogNormal)
+	lease := backlogNow.Add(time.Minute)
+	if task, ok, err := s.ClaimBacklogQueueHead(ctx, "removed", backlogNow, lease); err != nil || !ok || task.ID != "starting" {
+		t.Fatalf("claim before archive = %s, %v, %v", task.ID, ok, err)
+	}
+	if ok, err := s.ArchiveProject(ctx, "removed", backlogNow); err != nil || !ok {
+		t.Fatalf("archive = %v, %v", ok, err)
+	}
+	for _, id := range []domain.BacklogTaskID{"starting", "queued"} {
+		task, ok, err := s.GetBacklogTask(ctx, id)
+		if err != nil || !ok || task.Status != domain.BacklogRemoved || task.FinishedAt == nil {
+			t.Fatalf("archived project's task %s = %+v, %v, %v; want removed", id, task, ok, err)
+		}
+	}
+	if _, ok, err := s.ClaimBacklogQueueHead(ctx, "removed", backlogNow, lease); err != nil || ok {
+		t.Fatalf("claim after archive = %v, %v; want refused", ok, err)
+	}
+	if _, err := s.EnqueueBacklogTask(ctx, domain.BacklogTask{ID: "new", ProjectID: "removed"}); !errors.Is(err, domain.ErrBacklogProjectUnavailable) {
+		t.Fatalf("enqueue after archive = %v, want project unavailable", err)
+	}
+	if got := queuedIDs(t, s); !slices.Equal(got, []string{"unrelated"}) {
+		t.Fatalf("queue after archive = %v, want [unrelated]", got)
+	}
+}
 
 func enqueueBacklog(t *testing.T, s *sqlite.Store, project, id string, priority domain.BacklogPriority) domain.BacklogTask {
 	t.Helper()
@@ -218,6 +251,11 @@ func TestBacklogLifecycleRunningFinishedFailed(t *testing.T) {
 	all, err := s.ListBacklogTasks(ctx, domain.BacklogFilter{ProjectID: &project, IncludeHistory: true})
 	if err != nil || len(all) != 3 || all[0].ID != "c" {
 		t.Fatalf("list all = %+v, %v; want c then history", all, err)
+	}
+	finished := domain.BacklogFinished
+	filtered, err := s.ListBacklogTasks(ctx, domain.BacklogFilter{ProjectID: &project, Status: &finished, IncludeHistory: true})
+	if err != nil || len(filtered) != 1 || filtered[0].ID != "a" {
+		t.Fatalf("list finished = %+v, %v; want only a", filtered, err)
 	}
 }
 

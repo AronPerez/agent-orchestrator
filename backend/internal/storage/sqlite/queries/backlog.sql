@@ -2,14 +2,14 @@
 INSERT INTO backlog_tasks (
     id, project_id, name, prompt, issue_id, harness, model, effort, priority,
     queue_seq, status, expires_at, created_by, created_at, updated_at
-) VALUES (
+) SELECT
     sqlc.arg(id), sqlc.arg(project_id), sqlc.arg(name), sqlc.arg(prompt),
     sqlc.arg(issue_id), sqlc.arg(harness), sqlc.arg(model), sqlc.arg(effort),
     sqlc.arg(priority),
     (SELECT COALESCE(MAX(queue_seq), 0) + 1 FROM backlog_tasks),
     'queued', sqlc.narg(expires_at), sqlc.arg(created_by),
     sqlc.arg(created_at), sqlc.arg(created_at)
-)
+WHERE EXISTS (SELECT 1 FROM projects WHERE projects.id = sqlc.arg(project_id) AND archived_at IS NULL)
 RETURNING *;
 
 -- name: GetBacklogTask :one
@@ -19,6 +19,7 @@ SELECT * FROM backlog_tasks WHERE id = ?;
 -- name: ListBacklogTasks :many
 SELECT * FROM backlog_tasks
 WHERE (sqlc.narg(project_id) IS NULL OR project_id = sqlc.narg(project_id))
+  AND (sqlc.narg(task_status) IS NULL OR status = sqlc.narg(task_status))
   AND (sqlc.arg(include_history) OR status IN ('queued', 'starting', 'running'))
 ORDER BY
     CASE status WHEN 'starting' THEN 0 WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END,
@@ -34,7 +35,10 @@ WHERE status = 'queued' AND project_id = sqlc.arg(project_id)
        OR (priority = sqlc.arg(priority) AND queue_seq <= sqlc.arg(queue_seq)));
 
 -- name: ListBacklogQueueProjects :many
-SELECT DISTINCT project_id FROM backlog_tasks WHERE status = 'queued' ORDER BY project_id;
+SELECT DISTINCT project_id FROM backlog_tasks
+WHERE status = 'queued'
+  AND EXISTS (SELECT 1 FROM projects WHERE projects.id = backlog_tasks.project_id AND archived_at IS NULL)
+ORDER BY project_id;
 
 -- Check backoff after picking the head so a later task cannot jump the queue.
 -- name: ClaimBacklogQueueHead :one
@@ -45,11 +49,19 @@ SET status = 'starting', claim_count = claim_count + 1,
 WHERE id = (
     SELECT head.id FROM backlog_tasks head
     WHERE head.project_id = sqlc.arg(project_id) AND head.status = 'queued'
+      AND EXISTS (SELECT 1 FROM projects WHERE projects.id = head.project_id AND archived_at IS NULL)
       AND (head.expires_at IS NULL OR head.expires_at > sqlc.arg(now))
     ORDER BY head.priority, head.queue_seq LIMIT 1
 )
   AND (not_before IS NULL OR not_before <= sqlc.arg(now))
 RETURNING *;
+
+-- name: RemovePendingBacklogTasksForProject :exec
+UPDATE backlog_tasks
+SET status = 'removed', finished_at = sqlc.arg(now), updated_at = sqlc.arg(now),
+    claimed_at = NULL, lease_expires_at = NULL, not_before = NULL,
+    error_message = 'Project removed'
+WHERE project_id = sqlc.arg(project_id) AND status IN ('queued', 'starting');
 
 -- name: MarkBacklogTaskDispatched :execrows
 UPDATE backlog_tasks

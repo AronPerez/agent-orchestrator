@@ -65,6 +65,7 @@ SET status = 'starting', claim_count = claim_count + 1,
 WHERE id = (
     SELECT head.id FROM backlog_tasks head
     WHERE head.project_id = ?3 AND head.status = 'queued'
+      AND EXISTS (SELECT 1 FROM projects WHERE projects.id = head.project_id AND archived_at IS NULL)
       AND (head.expires_at IS NULL OR head.expires_at > ?1)
     ORDER BY head.priority, head.queue_seq LIMIT 1
 )
@@ -243,14 +244,14 @@ const insertBacklogTask = `-- name: InsertBacklogTask :one
 INSERT INTO backlog_tasks (
     id, project_id, name, prompt, issue_id, harness, model, effort, priority,
     queue_seq, status, expires_at, created_by, created_at, updated_at
-) VALUES (
+) SELECT
     ?1, ?2, ?3, ?4,
     ?5, ?6, ?7, ?8,
     ?9,
     (SELECT COALESCE(MAX(queue_seq), 0) + 1 FROM backlog_tasks),
     'queued', ?10, ?11,
     ?12, ?12
-)
+WHERE EXISTS (SELECT 1 FROM projects WHERE projects.id = ?2 AND archived_at IS NULL)
 RETURNING id, project_id, name, prompt, issue_id, harness, model, effort, priority, queue_seq, status, claim_count, attempt_count, not_before, claimed_at, lease_expires_at, session_id, started_at, finished_at, expires_at, error_message, created_by, created_at, updated_at, dispatched_at
 `
 
@@ -371,7 +372,10 @@ func (q *Queries) ListActiveBacklogTasks(ctx context.Context) ([]BacklogTask, er
 }
 
 const listBacklogQueueProjects = `-- name: ListBacklogQueueProjects :many
-SELECT DISTINCT project_id FROM backlog_tasks WHERE status = 'queued' ORDER BY project_id
+SELECT DISTINCT project_id FROM backlog_tasks
+WHERE status = 'queued'
+  AND EXISTS (SELECT 1 FROM projects WHERE projects.id = backlog_tasks.project_id AND archived_at IS NULL)
+ORDER BY project_id
 `
 
 func (q *Queries) ListBacklogQueueProjects(ctx context.Context) ([]domain.ProjectID, error) {
@@ -400,24 +404,31 @@ func (q *Queries) ListBacklogQueueProjects(ctx context.Context) ([]domain.Projec
 const listBacklogTasks = `-- name: ListBacklogTasks :many
 SELECT id, project_id, name, prompt, issue_id, harness, model, effort, priority, queue_seq, status, claim_count, attempt_count, not_before, claimed_at, lease_expires_at, session_id, started_at, finished_at, expires_at, error_message, created_by, created_at, updated_at, dispatched_at FROM backlog_tasks
 WHERE (?1 IS NULL OR project_id = ?1)
-  AND (?2 OR status IN ('queued', 'starting', 'running'))
+  AND (?2 IS NULL OR status = ?2)
+  AND (?3 OR status IN ('queued', 'starting', 'running'))
 ORDER BY
     CASE status WHEN 'starting' THEN 0 WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END,
     CASE WHEN status IN ('starting', 'running', 'queued') THEN priority ELSE 0 END,
     CASE WHEN status IN ('starting', 'running', 'queued') THEN queue_seq ELSE 0 END,
     updated_at DESC, id
-LIMIT ?3
+LIMIT ?4
 `
 
 type ListBacklogTasksParams struct {
 	ProjectID      interface{}
+	TaskStatus     interface{}
 	IncludeHistory interface{}
 	RowLimit       int64
 }
 
 // Live tasks first, queued tasks in start order, then history newest first.
 func (q *Queries) ListBacklogTasks(ctx context.Context, arg ListBacklogTasksParams) ([]BacklogTask, error) {
-	rows, err := q.db.QueryContext(ctx, listBacklogTasks, arg.ProjectID, arg.IncludeHistory, arg.RowLimit)
+	rows, err := q.db.QueryContext(ctx, listBacklogTasks,
+		arg.ProjectID,
+		arg.TaskStatus,
+		arg.IncludeHistory,
+		arg.RowLimit,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -557,4 +568,22 @@ func (q *Queries) RemoveBacklogTask(ctx context.Context, arg RemoveBacklogTaskPa
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const removePendingBacklogTasksForProject = `-- name: RemovePendingBacklogTasksForProject :exec
+UPDATE backlog_tasks
+SET status = 'removed', finished_at = ?1, updated_at = ?1,
+    claimed_at = NULL, lease_expires_at = NULL, not_before = NULL,
+    error_message = 'Project removed'
+WHERE project_id = ?2 AND status IN ('queued', 'starting')
+`
+
+type RemovePendingBacklogTasksForProjectParams struct {
+	Now       sql.NullTime
+	ProjectID domain.ProjectID
+}
+
+func (q *Queries) RemovePendingBacklogTasksForProject(ctx context.Context, arg RemovePendingBacklogTasksForProjectParams) error {
+	_, err := q.db.ExecContext(ctx, removePendingBacklogTasksForProject, arg.Now, arg.ProjectID)
+	return err
 }

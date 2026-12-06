@@ -245,6 +245,31 @@ describe("ProjectSettingsForm", () => {
 		expect(putMock.mock.calls[0]?.[1]?.body.config.workerContracts).toEqual({ stallMinutes: 30 });
 	});
 
+	it("saves per-project backlog concurrency limits", async () => {
+		mockProject({
+			id: "proj-1",
+			name: "Project One",
+			kind: "single_repo",
+			path: "/repo/project-one",
+			repo: "",
+			defaultBranch: "main",
+			config: {
+				worker: { agent: "codex" },
+				orchestrator: { agent: "claude-code" },
+				concurrency: { maxConcurrent: 4, maxStartsPerPass: 1 },
+			},
+		});
+
+		renderSettings();
+		const maxConcurrent = await beginEdit("Concurrent backlog sessions (0 = default 3)");
+		expect(maxConcurrent).toHaveValue("4");
+		await userEvent.clear(maxConcurrent);
+		await userEvent.type(maxConcurrent, "5{Enter}");
+
+		await waitFor(() => expect(putMock).toHaveBeenCalledTimes(1));
+		expect(putMock.mock.calls[0]?.[1]?.body.config.concurrency).toEqual({ maxConcurrent: 5, maxStartsPerPass: 1 });
+	});
+
 	it("saves a changed project setting without a submit action", async () => {
 		mockProject({
 			id: "proj-1",
@@ -265,6 +290,7 @@ describe("ProjectSettingsForm", () => {
 		await waitFor(() => expect(putMock).toHaveBeenCalledWith("/api/v1/projects/{id}", expect.objectContaining({
 			body: expect.objectContaining({ config: expect.objectContaining({ autoReview: true }) }),
 		})));
+		expect(putMock.mock.calls[0]?.[1]?.body.config.concurrency).toBeUndefined();
 	});
 
 	it.each([

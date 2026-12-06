@@ -29,6 +29,9 @@ func (s *Store) EnqueueBacklogTask(ctx context.Context, task domain.BacklogTask)
 		Priority: int64(task.Priority), ExpiresAt: timePtrToNullTime(utcPtr(task.ExpiresAt)),
 		CreatedBy: task.CreatedBy, CreatedAt: task.CreatedAt.UTC(),
 	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.BacklogTask{}, domain.ErrBacklogProjectUnavailable
+	}
 	if err != nil {
 		return domain.BacklogTask{}, fmt.Errorf("enqueue backlog task %s: %w", task.ID, err)
 	}
@@ -58,7 +61,11 @@ func (s *Store) ListBacklogTasks(ctx context.Context, filter domain.BacklogFilte
 	if filter.ProjectID != nil {
 		project = string(*filter.ProjectID)
 	}
-	rows, err := s.qr.ListBacklogTasks(ctx, gen.ListBacklogTasksParams{ProjectID: project, IncludeHistory: filter.IncludeHistory, RowLimit: limit})
+	var status any
+	if filter.Status != nil {
+		status = string(*filter.Status)
+	}
+	rows, err := s.qr.ListBacklogTasks(ctx, gen.ListBacklogTasksParams{ProjectID: project, TaskStatus: status, IncludeHistory: filter.IncludeHistory, RowLimit: limit})
 	if err != nil {
 		return nil, fmt.Errorf("list backlog tasks: %w", err)
 	}

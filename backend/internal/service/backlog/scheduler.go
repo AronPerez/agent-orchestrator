@@ -70,16 +70,18 @@ func (s *Service) Tick(ctx context.Context, at time.Time) error {
 			return errors.Join(append(problems, ctx.Err())...)
 		}
 		s.launchMu.Lock()
-		if s.launching[project] {
+		if s.launching[project] != nil || s.paused[project] > 0 {
 			s.launchMu.Unlock()
 			continue
 		}
-		s.launching[project] = true
+		done := make(chan struct{})
+		s.launching[project] = done
 		s.launchMu.Unlock()
 		s.launches.Go(func() {
 			defer func() {
 				s.launchMu.Lock()
 				delete(s.launching, project)
+				close(done)
 				s.launchMu.Unlock()
 			}()
 			if err := s.startProject(ctx, project); err != nil && !errors.Is(err, context.Canceled) {
@@ -93,12 +95,39 @@ func (s *Service) Tick(ctx context.Context, at time.Time) error {
 // WaitForLaunches drains the current passes after the caller stops ticking.
 func (s *Service) WaitForLaunches() { s.launches.Wait() }
 
+// PauseProject fences new passes and waits for the current pass to settle so
+// project teardown sees every session that pass started.
+func (s *Service) PauseProject(ctx context.Context, project domain.ProjectID) (resume func(), err error) {
+	s.launchMu.Lock()
+	s.paused[project]++
+	done := s.launching[project]
+	s.launchMu.Unlock()
+
+	resume = func() {
+		s.launchMu.Lock()
+		defer s.launchMu.Unlock()
+		s.paused[project]--
+		if s.paused[project] == 0 {
+			delete(s.paused, project)
+		}
+	}
+	if done != nil {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			resume()
+			return nil, ctx.Err()
+		}
+	}
+	return resume, nil
+}
+
 func (s *Service) startProject(ctx context.Context, project domain.ProjectID) error {
 	record, ok, err := s.store.GetProject(ctx, string(project))
 	if err != nil {
 		return err
 	}
-	if !ok {
+	if !ok || !record.ArchivedAt.IsZero() {
 		return nil
 	}
 	if err := record.Config.Concurrency.Validate(); err != nil {
@@ -109,6 +138,12 @@ func (s *Service) startProject(ctx context.Context, project domain.ProjectID) er
 		return err
 	}
 	for range record.Config.Concurrency.RemainingStarts(used, 0) {
+		s.launchMu.Lock()
+		paused := s.paused[project] > 0
+		s.launchMu.Unlock()
+		if paused {
+			break
+		}
 		now := s.clock().UTC()
 		task, ok, err := s.store.ClaimBacklogQueueHead(ctx, project, now, now.Add(spawnLease))
 		if err != nil || !ok {
@@ -241,7 +276,7 @@ func (s *Service) reconcileActive(ctx context.Context, now time.Time) error {
 	for _, task := range tasks {
 		var err error
 		if task.Status == domain.BacklogStarting {
-			if launching[task.ProjectID] {
+			if launching[task.ProjectID] != nil {
 				continue
 			}
 			err = s.reconcileStarting(ctx, task, now)

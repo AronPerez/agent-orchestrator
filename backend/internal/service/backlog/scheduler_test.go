@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
@@ -174,6 +175,74 @@ func TestSlowLaunchDoesNotBlockLaterTicks(t *testing.T) {
 	}
 	if got := h.spawner.prompts(); !slices.Equal(got, []string{"a-1", "b-1"}) {
 		t.Fatalf("starts = %v, want a-1 and b-1", got)
+	}
+}
+
+func TestPauseProjectDrainsLaunchAndHoldsNextTask(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t, project("a", 2, 2), project("b", 1, 1))
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		started, finish := make(chan struct{}), make(chan struct{})
+		h.spawner.fail = func(cfg ports.SpawnConfig) error {
+			if cfg.Prompt == "first" {
+				close(started)
+				select {
+				case <-finish:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+			return nil
+		}
+		first := h.add(t, "a", "first", domain.BacklogNormal)
+		next := h.add(t, "a", "next", domain.BacklogNormal)
+		if err := h.svc.Tick(ctx, h.now); err != nil {
+			t.Fatal(err)
+		}
+		<-started
+
+		paused := make(chan func(), 1)
+		go func() {
+			resume, err := h.svc.PauseProject(ctx, "a")
+			if err != nil {
+				t.Error(err)
+			}
+			paused <- resume
+		}()
+		synctest.Wait()
+		select {
+		case <-paused:
+			t.Fatal("project pause returned before its launch finished")
+		default:
+		}
+		close(finish)
+		resume := <-paused
+		if task := h.store.status(first.ID); task.Status != domain.BacklogRunning || task.SessionID == nil {
+			t.Fatalf("task at teardown = %+v, want the settled session", task)
+		}
+
+		other := h.add(t, "b", "other project", domain.BacklogNormal)
+		h.tick(t)
+		if h.store.status(next.ID).ClaimCount != 0 || h.store.status(other.ID).Status != domain.BacklogRunning {
+			t.Fatalf("starts = %v, want the pause to hold only project a", h.spawner.prompts())
+		}
+		resume()
+		h.tick(t)
+		if h.store.status(next.ID).Status != domain.BacklogRunning {
+			t.Fatal("project stayed paused after removal guard was released")
+		}
+	})
+}
+
+func TestEnqueueRejectsArchivedProject(t *testing.T) {
+	archived := project("p", 1, 1)
+	archived.ArchivedAt = t0
+	h := newHarness(t, archived)
+	_, _, err := h.svc.Enqueue(t.Context(), EnqueueInput{ProjectID: "p", Prompt: "stale project"})
+	var apiErr *apierr.Error
+	if !errors.As(err, &apiErr) || apiErr.Code != "PROJECT_NOT_FOUND" {
+		t.Fatalf("enqueue on archived project = %v, want PROJECT_NOT_FOUND", err)
 	}
 }
 
@@ -665,6 +734,15 @@ func TestEnqueueValidatesInput(t *testing.T) {
 	task, pos, err := h.svc.Enqueue(ctx, EnqueueInput{ProjectID: "p", Prompt: "x", ExpiresIn: time.Hour, CreatedBy: "human"})
 	if err != nil || pos != 1 || !task.ExpiresAt.Equal(t0.Add(time.Hour)) || !strings.HasPrefix(string(task.ID), "task-") {
 		t.Fatalf("enqueue = %+v pos %d, %v", task, pos, err)
+	}
+	h.store.sessions["caller-1"] = &domain.SessionRecord{ID: "caller-1"}
+	called, _, err := h.svc.Enqueue(ctx, EnqueueInput{ProjectID: "p", Prompt: "called", CreatedBy: "caller-1"})
+	if err != nil || called.CreatedBy != "caller-1" {
+		t.Fatalf("known caller task = %+v, %v", called, err)
+	}
+	forged, _, err := h.svc.Enqueue(ctx, EnqueueInput{ProjectID: "p", Prompt: "forged", CreatedBy: "missing-caller"})
+	if err != nil || forged.CreatedBy != "human" {
+		t.Fatalf("unknown caller task = %+v, %v; want human provenance", forged, err)
 	}
 }
 

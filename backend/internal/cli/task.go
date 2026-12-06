@@ -126,7 +126,7 @@ type taskWaitOptions struct {
 func newTaskCommand(ctx *commandContext) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "task",
-		Short: "Start a task and check whether it really started",
+		Short: "Start a task or manage the project backlog",
 		Long: "Start a task on a project and check whether the agent really picked it up.\n\n" +
 			"By default the project's orchestrator receives the task, plans it, and starts workers.\n" +
 			"With --worker a single worker session takes it directly.\n\n" +
@@ -135,8 +135,9 @@ func newTaskCommand(ctx *commandContext) *cobra.Command {
 			"2 usage error, 3 waiting on the user,\n" +
 			"4 the task was submitted but the wait ended before confirming it (timed out or interrupted); do not start it again.\n" +
 			"--wait and `ao task wait` confirm the task started; poll `ao task status` for completion.\n" +
-			"With --json, stdout is {status, taskId, sessionIds, reason, fix}; status is one of\n" +
-			"starting, queued, running, done, failed, needs_input.",
+			"For start, status and wait, --json prints {status, taskId, sessionIds, reason, fix}; status is one of\n" +
+			"starting, queued, running, done, failed, needs_input.\n\n" +
+			"Use add, ls, rm and bump to manage worker tasks in the machine-local project backlog.",
 		// Runnable so a mistyped subcommand (`ao task statuz`) is a usage
 		// error, exit 2, instead of help with exit 0. Bare `ao task` shows help.
 		Args: cobra.ArbitraryArgs,
@@ -150,6 +151,7 @@ func newTaskCommand(ctx *commandContext) *cobra.Command {
 	cmd.AddCommand(newTaskStartCommand(ctx))
 	cmd.AddCommand(newTaskStatusCommand(ctx))
 	cmd.AddCommand(newTaskWaitCommand(ctx))
+	cmd.AddCommand(newTaskAddCommand(ctx), newTaskListCommand(ctx), newTaskRemoveCommand(ctx), newTaskBumpCommand(ctx))
 	return cmd
 }
 
