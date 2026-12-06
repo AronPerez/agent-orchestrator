@@ -35,7 +35,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from ".
 import { Switch } from "./ui/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { HostOfflineStatus } from "./HostOfflineStatus";
+import { HostStatusNotice } from "./HostStatusNotice";
 import { CopyButton } from "./chat/CopyButton";
 import { fetchMobileStatus, mobileStatusQueryKey, tunnelUrl } from "./settings/ConnectMobileContent";
 import { formatDuration } from "./SessionMemoryPanel";
@@ -103,7 +103,6 @@ import {
 	useAutomationRunSupported,
 	daemonProjectId,
 	useAllAutomations,
-	type HostAutomations,
 	useCreateAutomation,
 	useDeleteAutomation,
 	useRunAutomation,
@@ -426,7 +425,8 @@ export function AutomationsView() {
 					{localLoading ? <p role="status" className="px-3 py-8 text-center text-sm text-muted-foreground">{t("automations.loading")}</p> : null}
 					{localError ? <p role="alert" className="text-sm text-destructive">{localError.message}</p> : null}
 					{all.hosts.filter((host) => !isLocal(host.hostId) && (host.stale || host.status === "error")).map((host) => (
-						<HostNotice key={host.hostId} host={host} label={hostLabel(host.hostId)} saved={savedHosts.find((saved) => saved.hostId === host.hostId)} />
+						<HostStatusNotice key={host.hostId} label={hostLabel(host.hostId)} saved={savedHosts.find((saved) => saved.hostId === host.hostId)} kind={host.errorKind} updatedAt={host.updatedAt}
+							unsupportedText={t("automations.host.unsupported", { host: hostLabel(host.hostId) })} failedText={t("automations.host.loadFailed", { host: hostLabel(host.hostId) })} />
 					))}
 					{cloud.error ? <p role="alert" className="text-sm text-destructive">{cloudAutomationErrorMessage(cloud.error, t)}</p> : null}
 					{!all.isLoading && !localError && !hasAutomations ? (
@@ -689,31 +689,6 @@ function StatusDot({ state }: { state: "failed" | "ran" | "waiting" }) {
 		<span aria-hidden="true" className="flex size-icon-sm shrink-0 items-center justify-center">
 			<span className={cn("size-1.5 rounded-full", state === "failed" ? "bg-destructive" : state === "ran" ? "bg-muted-foreground" : "border border-muted-foreground")} />
 		</span>
-	);
-}
-
-/**
- * Why a host's automations may be missing or out of date: it runs a build without
- * Automations, it is away (offline, unauthorized, still connecting), or its list
- * could not be read. The shared host status control offers the retry or the fix.
- */
-function HostNotice({ host, label, saved }: { host: HostAutomations; label: string; saved?: RemoteHost }) {
-	const { t } = useTranslation();
-	// What the host is now outranks what it last answered: an "older build" answer is stale once it is away.
-	const away = saved !== undefined && saved.status !== "connected";
-	const unsupported = host.errorKind === "unsupported" && !away;
-	const reachable = host.errorKind === "other" && saved?.status === "connected";
-	return (
-		<div className="mb-2 flex min-w-0 items-center gap-2 rounded-md bg-card px-2.5 py-1.5 text-xs">
-			{unsupported || reachable ? null : <span className="shrink-0 font-medium text-foreground">{label}</span>}
-			{unsupported ? (
-				<p role="status" className="min-w-0 text-muted-foreground">{t("automations.host.unsupported", { host: label })}</p>
-			) : reachable ? (
-				<p role="alert" className="min-w-0 text-destructive">{t("automations.host.loadFailed", { host: label })}</p>
-			) : (
-				<HostOfflineStatus host={saved} label={label} updatedAt={host.updatedAt || undefined} />
-			)}
-		</div>
 	);
 }
 

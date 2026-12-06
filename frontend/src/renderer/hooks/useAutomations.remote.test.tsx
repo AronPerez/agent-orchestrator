@@ -50,7 +50,7 @@ type Call = { host: string; method: string; path: string; body?: unknown };
 type Reply = { status?: number; body: unknown };
 // One remote daemon per host: a route table and a record of what it was asked.
 const calls: Call[] = [];
-const daemons = new Map<string, (method: string, path: string, body: unknown) => Reply>();
+const daemons = new Map<string, (method: string, path: string, body: unknown) => Reply | Promise<Reply>>();
 
 function errorReply(status: number, code: string, message = code): Reply {
 	return { status, body: { error: message, code, message } };
@@ -72,7 +72,7 @@ beforeEach(() => {
 		const text = await input.clone().text();
 		const body = text ? JSON.parse(text) : undefined;
 		calls.push({ host, method: input.method, path, body });
-		const reply = daemons.get(host)?.(input.method, path.split("?")[0]!, body) ?? errorReply(502, "UPSTREAM_UNAVAILABLE");
+		const reply = await (daemons.get(host)?.(input.method, path.split("?")[0]!, body) ?? errorReply(502, "UPSTREAM_UNAVAILABLE"));
 		return new Response(reply.status === 204 ? null : JSON.stringify(reply.body), { status: reply.status ?? 200, headers: { "content-type": "application/json" } });
 	}));
 });
@@ -199,6 +199,54 @@ describe("writes name their host", () => {
 		const { result } = renderHook(() => useUpdateAutomation("box-a"), { wrapper: wrapperFor(client) });
 		await act(async () => { await result.current.mutateAsync({ id: "automation-1", body: { enabled: true } }).catch(() => undefined); });
 		expect(client.getQueryData(remoteAutomationsQueryKey("box-a"))).toBeUndefined();
+	});
+});
+
+describe("a write stays with the host it was made for", () => {
+	it("rolls a slow failed update back on its own host when the selection has moved to another", async () => {
+		let release!: () => void;
+		const gate = new Promise<void>((resolve) => { release = resolve; });
+		daemons.set("box-a", async (method) => {
+			if (method !== "PATCH") return { body: { automations: [] } };
+			await gate;
+			return errorReply(500, "AUTOMATION_UPDATE_FAILED", "Failed to update automation");
+		});
+		daemons.set("box-b", () => ({ body: { automations: [] } }));
+		await connectHost("http://box-a:3001");
+		await connectHost("http://box-b:3001");
+		const client = newClient();
+		client.setQueryData(remoteAutomationsQueryKey("box-a"), [automation({ displayName: "A before" })]);
+		client.setQueryData(remoteAutomationsQueryKey("box-b"), [automation({ displayName: "B's own" })]);
+		const { result, rerender } = renderHook(({ host }) => useUpdateAutomation(host), { initialProps: { host: "box-a" }, wrapper: wrapperFor(client) });
+		let settled: Promise<unknown> = Promise.resolve();
+		act(() => { settled = result.current.mutateAsync({ id: "automation-1", body: { displayName: "A after" } }).catch(() => undefined); });
+		await waitFor(() => expect(client.getQueryData<Automation[]>(remoteAutomationsQueryKey("box-a"))?.[0]?.displayName).toBe("A after"));
+		// The person selects a row on host B while A's write is still in flight.
+		rerender({ host: "box-b" });
+		release();
+		await act(async () => { await settled; });
+		expect(client.getQueryData<Automation[]>(remoteAutomationsQueryKey("box-a"))?.[0]?.displayName).toBe("A before");
+		expect(client.getQueryData<Automation[]>(remoteAutomationsQueryKey("box-b"))?.[0]?.displayName).toBe("B's own");
+		expect(remoteCalls("box-b")).toEqual([]);
+	});
+
+	it("takes a delete's result onto its own host's list, not the one selected when it settles", async () => {
+		let release!: () => void;
+		const gate = new Promise<void>((resolve) => { release = resolve; });
+		daemons.set("box-a", async () => { await gate; return { status: 204, body: null }; });
+		await connectHost("http://box-a:3001");
+		await connectHost("http://box-b:3001");
+		const client = newClient();
+		client.setQueryData(remoteAutomationsQueryKey("box-a"), [automation({ displayName: "On A" })]);
+		client.setQueryData(remoteAutomationsQueryKey("box-b"), [automation({ displayName: "On B, same id" })]);
+		const { result, rerender } = renderHook(({ host }) => useDeleteAutomation(host), { initialProps: { host: "box-a" }, wrapper: wrapperFor(client) });
+		let settled: Promise<unknown> = Promise.resolve();
+		act(() => { settled = result.current.mutateAsync("automation-1"); });
+		rerender({ host: "box-b" });
+		release();
+		await act(async () => { await settled; });
+		expect(client.getQueryData<Automation[]>(remoteAutomationsQueryKey("box-a"))).toEqual([]);
+		expect(client.getQueryData<Automation[]>(remoteAutomationsQueryKey("box-b"))?.map((item) => item.displayName)).toEqual(["On B, same id"]);
 	});
 });
 

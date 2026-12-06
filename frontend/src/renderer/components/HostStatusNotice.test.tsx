@@ -37,6 +37,12 @@ describe("HostStatusNotice", () => {
 		expect(screen.getByText("M4 Mini")).toBeInTheDocument();
 	});
 
+	it("shows the host as away, not as an older build, once a host that once answered 'older build' is offline", () => {
+		notice({ kind: "unsupported", saved: host("offline", "unauthorized") });
+		expect(screen.getByTestId("host-offline")).toBeInTheDocument();
+		expect(screen.queryByText("M4 Mini is too old.")).not.toBeInTheDocument();
+	});
+
 	it("shows the shared host status for an unreadable host that is not connected", () => {
 		notice({ kind: "other", saved: host("offline") });
 		expect(screen.getByTestId("host-offline")).toBeInTheDocument();

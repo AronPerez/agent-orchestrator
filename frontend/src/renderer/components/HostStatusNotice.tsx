@@ -20,8 +20,10 @@ export function HostStatusNotice({ label, saved, kind, updatedAt, unsupportedTex
 	unsupportedText: ReactNode;
 	failedText: ReactNode;
 }) {
+	// What the host is now outranks what it last answered: an "older build" answer is stale once the host is away.
+	const away = saved !== undefined && saved.status !== "connected";
 	const failed = kind === "other" && saved?.status === "connected";
-	const sentence = kind === "unsupported";
+	const sentence = kind === "unsupported" && !away;
 	return (
 		<div className="mb-2 flex min-w-0 items-center gap-2 rounded-md bg-card px-2.5 py-1.5 text-xs">
 			{sentence || failed ? null : <span className="shrink-0 font-medium text-foreground">{label}</span>}
