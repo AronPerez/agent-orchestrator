@@ -33,6 +33,7 @@ type ConnectorService interface {
 	Delete(ctx context.Context, ref string) error
 	Test(ctx context.Context, ref string) (connectors.Connector, error)
 	StartSignIn(ctx context.Context, ref string) (string, error)
+	StartSignInRemote(ctx context.Context, ref string) (string, error)
 	CompleteSignIn(ctx context.Context, state, code, iss, refusal string) (connectors.Connector, error)
 	SignedInBy(ctx context.Context, state string) (connectors.Connector, bool)
 	FinishFromAddress(ctx context.Context, ref, address string) (connectors.Connector, error)
@@ -448,7 +449,11 @@ func (c *ConnectorsController) connect(w http.ResponseWriter, r *http.Request) {
 	if c.rejectLANLoopbackRef(w, r, ref) {
 		return
 	}
-	page, err := c.Svc.StartSignIn(r.Context(), ref)
+	start := c.Svc.StartSignIn
+	if requestscope.IsLAN(r.Context()) {
+		start = c.Svc.StartSignInRemote
+	}
+	page, err := start(r.Context(), ref)
 	if err != nil {
 		envelope.WriteError(w, r, err)
 		return
@@ -658,6 +663,9 @@ func connectorResponse(r *http.Request, c *connectors.Connector) ConnectorRespon
 	if requestscope.IsLAN(r.Context()) {
 		out.URL = connectors.MaskedRemoteURL(c.URL)
 		out.Args, out.ArgsHidden = hideArgs(c.Transport, out.Args)
+		if out.StatusDetail != nil {
+			out.StatusDetail.Error = connectors.HideInText(out.StatusDetail.Error, c.URL)
+		}
 	}
 	return out
 }

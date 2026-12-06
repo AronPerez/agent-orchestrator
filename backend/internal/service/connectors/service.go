@@ -487,6 +487,60 @@ func setEscapedPath(target *url.URL, segments []string) bool {
 	return true
 }
 
+// minHiddenQueryValue is the shortest query value that is looked for in other text.
+const minHiddenQueryValue = 4
+
+// hiddenParts are the parts of a server address that MaskedRemoteURL hides, in the
+// escaped and the decoded form: its key-like path segments and its query values.
+func hiddenParts(raw string) []string {
+	target, err := url.Parse(raw)
+	if err != nil {
+		return nil
+	}
+	var parts []string
+	for _, segment := range strings.Split(target.EscapedPath(), "/") {
+		if secretLikeSegment(segment) {
+			decoded, _ := url.PathUnescape(segment)
+			parts = append(parts, segment, decoded)
+		}
+	}
+	for _, pair := range strings.Split(target.RawQuery, "&") {
+		if _, value, valued := strings.Cut(pair, "="); valued && len(value) >= minHiddenQueryValue {
+			decoded, _ := url.QueryUnescape(value)
+			parts = append(parts, value, decoded)
+		}
+	}
+	return slices.DeleteFunc(parts, func(part string) bool { return part == "" })
+}
+
+// HideInText hides, wherever they appear in text, the parts of the server address raw
+// that MaskedRemoteURL hides. Use it on a message that a caller on another machine reads.
+func HideInText(text, raw string) string {
+	parts := hiddenParts(raw)
+	slices.SortFunc(parts, func(a, b string) int { return len(b) - len(a) })
+	for _, part := range parts {
+		text = strings.ReplaceAll(text, part, hiddenValue)
+	}
+	return text
+}
+
+// holdsHiddenPart reports whether text, once or twice URL-decoded, carries a part of
+// the address raw that MaskedRemoteURL hides.
+func holdsHiddenPart(text, raw string) bool {
+	forms := []string{text}
+	for range 2 {
+		if next, err := url.QueryUnescape(forms[len(forms)-1]); err == nil {
+			forms = append(forms, next)
+		}
+	}
+	for _, part := range hiddenParts(raw) {
+		if slices.ContainsFunc(forms, func(form string) bool { return strings.Contains(form, part) }) {
+			return true
+		}
+	}
+	return false
+}
+
 // secretLikeSegment reports whether an escaped path segment reads as a key or token:
 // 20 or more printable characters without a space, which include a digit or both
 // letter cases. It judges the decoded text, so X%6b3p... is the same as Xk3p....
