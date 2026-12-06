@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { connectorsApi, connectorsQueryKey, sessionProposalsQueryKey, type Connector, type ConnectorProposal } from "../../hooks/useConnectors";
+import { connectorsApi, connectorsQueryKeyForHost, sessionProposalsQueryKey, type Connector, type ConnectorProposal } from "../../hooks/useConnectors";
 import { ConnectorSignInDialog } from "../settings/ConnectorSignInDialog";
 import { connectorTarget, needsSignIn } from "../settings/ConnectorsSection";
 import { mcpToolName } from "../../lib/mcp-tool";
@@ -61,7 +61,7 @@ export function ConnectorProposalDock({ sessionId, hostId, asked, waiting, resta
 		}, hostId),
 		onSuccess: (connector) => {
 			settle();
-			void queryClient.invalidateQueries({ queryKey: connectorsQueryKey });
+			void queryClient.invalidateQueries({ queryKey: connectorsQueryKeyForHost(hostId) });
 			if (needsSignIn(connector)) setSignIn(connector);
 			else restart?.offer({ key: connector.key, name: connector.name });
 		},

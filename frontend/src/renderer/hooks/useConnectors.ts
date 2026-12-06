@@ -1,9 +1,13 @@
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "../../api/schema";
-import { apiClient } from "../lib/api-client";
+import { AoError } from "../../../../packages/shared/telemetry/ao-error";
 import { apiErrorException } from "../lib/api-error-exception";
 import { clientForSessionHost } from "../lib/host-clients";
+import { classifyHostError, hostErrorCode, type HostErrorKind } from "../lib/host-error";
+import { isLocal, type HostId } from "../lib/hosts";
 import { usesPreviewWorkspaceData } from "../lib/preview-mode";
+import { useConnectedHosts } from "./useHostConnection";
+import { recheckRemoteHost } from "./useWorkspaceQuery";
 
 export type Connector = components["schemas"]["ConnectorResponse"];
 export type ConnectorInput = components["schemas"]["ConnectorRequest"];
@@ -12,7 +16,23 @@ export type ConnectorSignIn = components["schemas"]["ConnectorSignInResponse"];
 export type SessionConnector = components["schemas"]["SessionConnectorResponse"];
 export type ConnectorProposal = components["schemas"]["ConnectorProposalResponse"];
 
+/**
+ * Every call below takes the host that owns the connectors. Left out (or "local"), it is
+ * this computer's daemon, as before. Connectors are one machine's configuration: a key,
+ * a sign-in and a status belong to the daemon that holds them, so a request never names
+ * two hosts and a bare connector id is never looked up across hosts.
+ */
+type ConnectorHost = HostId | undefined;
+
+const remoteHost = (hostId: ConnectorHost): HostId | undefined => (hostId && !isLocal(hostId) ? hostId : undefined);
+
 export const connectorsQueryKey = ["connectors"] as const;
+/** A host's own list, apart from this computer's so that no invalidation or write reaches the wrong one. */
+export const remoteConnectorsQueryKey = (hostId: HostId) => ["remote-connectors", hostId] as const;
+export const connectorsQueryKeyForHost = (hostId?: ConnectorHost) => {
+	const remote = remoteHost(hostId);
+	return remote ? remoteConnectorsQueryKey(remote) : connectorsQueryKey;
+};
 export const connectorImportQueryKey = ["connectors", "import"] as const;
 export const sessionConnectorsQueryKey = (sessionId: string, hostId?: string) => ["connectors", "session", hostId ?? "local", sessionId] as const;
 export const sessionProposalsQueryKey = (sessionId: string, hostId?: string) => ["connectors", "proposals", hostId ?? "local", sessionId] as const;
@@ -25,87 +45,224 @@ const previewConnectors: Connector[] = [
 	{ id: "p3", key: "files", name: "files", transport: "stdio", command: "npx", args: ["-y", "@modelcontextprotocol/server-filesystem", "~/notes"], envKeys: [], headerKeys: [], auth: "none", signedIn: false, enabled: false, status: "unchecked", tools: [], createdAt: previewStamp, updatedAt: previewStamp },
 ];
 
-async function one(result: Promise<{ data?: { connector: Connector }; error?: unknown }>): Promise<Connector> {
-	const { data, error } = await result;
-	if (error || !data) throw apiErrorException(error);
-	return data.connector;
+/** A failed request to a connector route, with what a caller needs to react to it. */
+export type ConnectorRequestError = Error & { code?: string; status?: number; hostId?: HostId };
+
+/**
+ * What a connector request failure means for the person looking at it: the shared host
+ * kinds, plus the refusals a host gives a caller on another machine for a connector that
+ * only its own machine may hold (a command, a server on the machine itself, a sign-in
+ * whose page carries a key from the address).
+ */
+export type ConnectorErrorKind = HostErrorKind | "onHostOnly";
+
+const ON_HOST_ONLY_CODES: ReadonlySet<string | undefined> = new Set([
+	"CONNECTOR_COMMAND_LOOPBACK_REQUIRED",
+	"CONNECTOR_LOOPBACK_REQUIRED",
+	"CONNECTOR_SIGNIN_ON_THIS_MACHINE",
+]);
+
+export function classifyConnectorError(error: unknown): ConnectorErrorKind {
+	return ON_HOST_ONLY_CODES.has(hostErrorCode(error)) ? "onHostOnly" : classifyHostError(error);
+}
+
+/**
+ * A failure of a request to `hostId`'s daemon. A request that never got an answer, or one
+ * a gateway or credential refused, asks the app to check that host again, as its project
+ * and session reads do.
+ */
+function requestFailure(hostId: ConnectorHost, error: unknown, response?: Response): ConnectorRequestError {
+	const remote = remoteHost(hostId);
+	if (remote) recheckRemoteHost(remote, response?.status);
+	return Object.assign(apiErrorException(error), { code: hostErrorCode(error), status: response?.status, hostId: remote });
+}
+
+/** A request that rejected without an answer (the host is unreachable). */
+function networkFailure(hostId: ConnectorHost, cause: unknown): never {
+	const remote = remoteHost(hostId);
+	if (remote) recheckRemoteHost(remote);
+	throw cause;
+}
+
+/** The host answered with success but with nothing where a body belongs. */
+function emptyAnswer(): AoError {
+	return new AoError("CONNECTOR_RESPONSE_EMPTY", "The host's answer had no content");
+}
+
+/** Sends one request to the host's daemon and returns its body, or throws the sorted failure. */
+async function settle<D>(hostId: ConnectorHost, request: Promise<{ data?: D; error?: unknown; response: Response }>): Promise<D> {
+	const { data, error, response } = await request.catch((cause: unknown) => networkFailure(hostId, cause));
+	if (error) throw requestFailure(hostId, error, response);
+	if (data === undefined) throw emptyAnswer();
+	return data;
+}
+
+/** The same for a request whose success has no body (a removal). */
+async function settleVoid(hostId: ConnectorHost, request: Promise<{ error?: unknown; response: Response }>): Promise<void> {
+	const { error, response } = await request.catch((cause: unknown) => networkFailure(hostId, cause));
+	if (error) throw requestFailure(hostId, error, response);
+}
+
+async function one(hostId: ConnectorHost, request: Promise<{ data?: { connector: Connector }; error?: unknown; response: Response }>): Promise<Connector> {
+	return (await settle(hostId, request)).connector;
 }
 
 export const connectorsApi = {
-	async list(): Promise<Connector[]> {
+	async list(hostId?: ConnectorHost): Promise<Connector[]> {
 		if (usesPreviewWorkspaceData) return previewConnectors;
-		const { data, error } = await apiClient.GET("/api/v1/connectors");
-		if (error || !data) throw apiErrorException(error);
+		const data = await settle(hostId, clientForSessionHost(hostId).GET("/api/v1/connectors"));
 		return data.connectors;
 	},
-	get: (connectorId: string, hostId?: string) =>
-		one(clientForSessionHost(hostId).GET("/api/v1/connectors/{connectorId}", { params: { path: { connectorId } } })),
-	create: (body: ConnectorInput) => one(apiClient.POST("/api/v1/connectors", { body })),
-	update: (connectorId: string, body: ConnectorInput) =>
-		one(apiClient.PATCH("/api/v1/connectors/{connectorId}", { params: { path: { connectorId } }, body })),
-	test: (connectorId: string) => one(apiClient.POST("/api/v1/connectors/{connectorId}/test", { params: { path: { connectorId } } })),
-	signOut: (connectorId: string) =>
-		one(apiClient.POST("/api/v1/connectors/{connectorId}/disconnect", { params: { path: { connectorId } } })),
-	async startOwnSignIn(sessionId: string, server: string, hostId?: string): Promise<components["schemas"]["ConversationMCPSignInResponse"]> {
-		const { data, error } = await clientForSessionHost(hostId).POST("/api/v1/sessions/{sessionId}/conversation/mcp/sign-in", { params: { path: { sessionId } }, body: { server } });
-		if (error || !data) throw apiErrorException(error);
+	get: (connectorId: string, hostId?: ConnectorHost) =>
+		one(hostId, clientForSessionHost(hostId).GET("/api/v1/connectors/{connectorId}", { params: { path: { connectorId } } })),
+	create: (body: ConnectorInput, hostId?: ConnectorHost) => one(hostId, clientForSessionHost(hostId).POST("/api/v1/connectors", { body })),
+	update: (connectorId: string, body: ConnectorInput, hostId?: ConnectorHost) =>
+		one(hostId, clientForSessionHost(hostId).PATCH("/api/v1/connectors/{connectorId}", { params: { path: { connectorId } }, body })),
+	test: (connectorId: string, hostId?: ConnectorHost) =>
+		one(hostId, clientForSessionHost(hostId).POST("/api/v1/connectors/{connectorId}/test", { params: { path: { connectorId } } })),
+	signOut: (connectorId: string, hostId?: ConnectorHost) =>
+		one(hostId, clientForSessionHost(hostId).POST("/api/v1/connectors/{connectorId}/disconnect", { params: { path: { connectorId } } })),
+	async startOwnSignIn(sessionId: string, server: string, hostId?: ConnectorHost): Promise<components["schemas"]["ConversationMCPSignInResponse"]> {
+		const data = await settle(hostId, clientForSessionHost(hostId).POST("/api/v1/sessions/{sessionId}/conversation/mcp/sign-in", { params: { path: { sessionId } }, body: { server } }));
 		return data;
 	},
-	async finishOwnSignIn(sessionId: string, server: string, callbackUrl: string, hostId?: string): Promise<void> {
-		const { error } = await clientForSessionHost(hostId).POST("/api/v1/sessions/{sessionId}/conversation/mcp/sign-in/finish", { params: { path: { sessionId } }, body: { server, callbackUrl } });
-		if (error) throw apiErrorException(error);
+	async finishOwnSignIn(sessionId: string, server: string, callbackUrl: string, hostId?: ConnectorHost): Promise<void> {
+		await settleVoid(hostId, clientForSessionHost(hostId).POST("/api/v1/sessions/{sessionId}/conversation/mcp/sign-in/finish", { params: { path: { sessionId } }, body: { server, callbackUrl } }));
 	},
-	finishSignIn: (connectorId: string, callbackUrl: string, hostId?: string) =>
-		one(clientForSessionHost(hostId).POST("/api/v1/connectors/{connectorId}/connect/finish", { params: { path: { connectorId } }, body: { callbackUrl } })),
-	async remove(connectorId: string): Promise<void> {
-		const { error } = await apiClient.DELETE("/api/v1/connectors/{connectorId}", { params: { path: { connectorId } } });
-		if (error) throw apiErrorException(error);
+	finishSignIn: (connectorId: string, callbackUrl: string, hostId?: ConnectorHost) =>
+		one(hostId, clientForSessionHost(hostId).POST("/api/v1/connectors/{connectorId}/connect/finish", { params: { path: { connectorId } }, body: { callbackUrl } })),
+	async remove(connectorId: string, hostId?: ConnectorHost): Promise<void> {
+		await settleVoid(hostId, clientForSessionHost(hostId).DELETE("/api/v1/connectors/{connectorId}", { params: { path: { connectorId } } }));
 	},
-	async startSignIn(connectorId: string, hostId?: string): Promise<ConnectorSignIn> {
+	async startSignIn(connectorId: string, hostId?: ConnectorHost): Promise<ConnectorSignIn> {
 		if (usesPreviewWorkspaceData) {
 			const connector = previewConnectors.find((one) => one.id === connectorId) ?? (previewConnectors[0] as Connector);
 			return { authorizationUrl: "https://mcp.example.com/authorize", callbackUrl: "http://127.0.0.1:3011/oauth/mcp/callback", connector };
 		}
-		const { data, error } = await clientForSessionHost(hostId).POST("/api/v1/connectors/{connectorId}/connect", { params: { path: { connectorId } } });
-		if (error || !data) throw apiErrorException(error);
+		const data = await settle(hostId, clientForSessionHost(hostId).POST("/api/v1/connectors/{connectorId}/connect", { params: { path: { connectorId } } }));
 		return data;
 	},
+	// Reading the agents' configuration files is a thing only this computer does: a host refuses it from another machine.
 	async importCandidates(): Promise<ConnectorImportCandidate[]> {
 		if (usesPreviewWorkspaceData) return [];
-		const { data, error } = await apiClient.GET("/api/v1/connectors/import");
-		if (error || !data) throw apiErrorException(error);
+		const data = await settle(undefined, clientForSessionHost().GET("/api/v1/connectors/import"));
 		return data.candidates;
 	},
 	async importChosen(ids: string[], values: Record<string, Record<string, string>>): Promise<Connector[]> {
-		const { data, error } = await apiClient.POST("/api/v1/connectors/import", { body: { ids, values } });
-		if (error || !data) throw apiErrorException(error);
+		const data = await settle(undefined, clientForSessionHost().POST("/api/v1/connectors/import", { body: { ids, values } }));
 		return data.connectors;
 	},
-	async sessionProposals(sessionId: string, hostId?: string): Promise<ConnectorProposal[]> {
+	async sessionProposals(sessionId: string, hostId?: ConnectorHost): Promise<ConnectorProposal[]> {
 		if (usesPreviewWorkspaceData) return [];
-		const { data, error } = await clientForSessionHost(hostId).GET("/api/v1/sessions/{sessionId}/connectors/proposals", { params: { path: { sessionId } } });
-		if (error || !data) throw apiErrorException(error);
+		const data = await settle(hostId, clientForSessionHost(hostId).GET("/api/v1/sessions/{sessionId}/connectors/proposals", { params: { path: { sessionId } } }));
 		return data.proposals;
 	},
-	async approveProposal(proposalId: string, body: { projectId?: string; values?: Record<string, string> }, hostId?: string): Promise<Connector> {
-		const { data, error } = await clientForSessionHost(hostId).POST("/api/v1/connectors/proposals/{proposalId}/approve", { params: { path: { proposalId } }, body });
-		if (error || !data) throw apiErrorException(error);
+	async approveProposal(proposalId: string, body: { projectId?: string; values?: Record<string, string> }, hostId?: ConnectorHost): Promise<Connector> {
+		const data = await settle(hostId, clientForSessionHost(hostId).POST("/api/v1/connectors/proposals/{proposalId}/approve", { params: { path: { proposalId } }, body }));
 		return data.connector;
 	},
-	async declineProposal(proposalId: string, hostId?: string): Promise<void> {
-		const { error } = await clientForSessionHost(hostId).POST("/api/v1/connectors/proposals/{proposalId}/decline", { params: { path: { proposalId } } });
-		if (error) throw apiErrorException(error);
+	async declineProposal(proposalId: string, hostId?: ConnectorHost): Promise<void> {
+		await settleVoid(hostId, clientForSessionHost(hostId).POST("/api/v1/connectors/proposals/{proposalId}/decline", { params: { path: { proposalId } } }));
 	},
-	async forSession(sessionId: string, hostId?: string): Promise<SessionConnector[]> {
+	async forSession(sessionId: string, hostId?: ConnectorHost): Promise<SessionConnector[]> {
 		if (usesPreviewWorkspaceData) return [];
-		const { data, error } = await clientForSessionHost(hostId).GET("/api/v1/sessions/{sessionId}/connectors", { params: { path: { sessionId } } });
-		if (error || !data) throw apiErrorException(error);
+		const data = await settle(hostId, clientForSessionHost(hostId).GET("/api/v1/sessions/{sessionId}/connectors", { params: { path: { sessionId } } }));
 		return data.connectors;
 	},
 };
 
-export function useConnectors() {
-	return useQuery({ queryKey: connectorsQueryKey, queryFn: connectorsApi.list, refetchInterval: 3000 });
+// This computer's daemon answers at once, so its list follows closely; a host is read less often.
+const LOCAL_POLL_MS = 3_000;
+const REMOTE_POLL_MS = 10_000;
+
+function connectorsQueryOptions(hostId: ConnectorHost, connected = true) {
+	const remote = remoteHost(hostId);
+	return {
+		queryKey: connectorsQueryKeyForHost(hostId),
+		queryFn: () => connectorsApi.list(hostId),
+		refetchInterval: remote ? REMOTE_POLL_MS : LOCAL_POLL_MS,
+		// A host's last list is kept for the whole session (it is small), so reopening the page while the host is away still shows it.
+		...(remote ? { retry: 1, enabled: connected, gcTime: Number.POSITIVE_INFINITY } : {}),
+	};
+}
+
+export function useConnectors(hostId?: HostId) {
+	const connected = useConnectedHosts();
+	const remote = remoteHost(hostId);
+	// A host that is not connected is not asked; whatever was read from it stays.
+	return useQuery(connectorsQueryOptions(hostId, !remote || connected.includes(remote)));
+}
+
+// What a request holds can be a secret value (a header, a key in an address). The
+// mutation is dropped when its page lets go of it, and a caller resets it after a save.
+const SECRET_BEARING = { gcTime: 0 } as const;
+
+function replaceIn(connector: Connector) {
+	return (current: Connector[] | undefined) => current?.map((item) => (item.id === connector.id ? connector : item));
+}
+
+export function useCreateConnector(hostId?: HostId) {
+	const client = useQueryClient();
+	const key = connectorsQueryKeyForHost(hostId);
+	return useMutation({
+		...SECRET_BEARING,
+		mutationFn: (body: ConnectorInput) => connectorsApi.create(body, hostId),
+		onSuccess: (connector) => client.setQueryData<Connector[]>(key, (current) => current && [...current, connector]),
+	});
+}
+
+export type UpdateConnectorVariables = { id: string; body: ConnectorInput };
+
+export function useUpdateConnector(hostId?: HostId) {
+	const client = useQueryClient();
+	const key = connectorsQueryKeyForHost(hostId);
+	return useMutation({
+		...SECRET_BEARING,
+		mutationFn: ({ id, body }: UpdateConnectorVariables) => connectorsApi.update(id, body, hostId),
+		onMutate: async ({ id, body }) => {
+			// Only a switch is shown at once. Anything else may hold secret values and waits for the host's answer.
+			const onlyEnabled = body.enabled !== undefined && Object.keys(body).length === 1;
+			if (!onlyEnabled) return { previous: undefined };
+			await client.cancelQueries({ queryKey: key });
+			const previous = client.getQueryData<Connector[]>(key);
+			client.setQueryData<Connector[]>(key, (current) => current?.map((item) => (item.id === id ? { ...item, enabled: body.enabled as boolean } : item)));
+			return { previous };
+		},
+		onError: (_error, _variables, context) => {
+			if (context?.previous) client.setQueryData(key, context.previous);
+		},
+		onSuccess: (connector) => client.setQueryData<Connector[]>(key, replaceIn(connector)),
+	});
+}
+
+export function useTestConnector(hostId?: HostId) {
+	const client = useQueryClient();
+	const key = connectorsQueryKeyForHost(hostId);
+	return useMutation({
+		mutationFn: (id: string) => connectorsApi.test(id, hostId),
+		onSuccess: (connector) => client.setQueryData<Connector[]>(key, replaceIn(connector)),
+	});
+}
+
+export function useSignOutConnector(hostId?: HostId) {
+	const client = useQueryClient();
+	const key = connectorsQueryKeyForHost(hostId);
+	return useMutation({
+		mutationFn: (id: string) => connectorsApi.signOut(id, hostId),
+		onSuccess: (connector) => client.setQueryData<Connector[]>(key, replaceIn(connector)),
+	});
+}
+
+export function useRemoveConnector(hostId?: HostId) {
+	const client = useQueryClient();
+	const key = connectorsQueryKeyForHost(hostId);
+	return useMutation({
+		mutationFn: async (id: string) => {
+			await connectorsApi.remove(id, hostId);
+			return id;
+		},
+		onSuccess: (id) => client.setQueryData<Connector[]>(key, (current) => current?.filter((item) => item.id !== id)),
+	});
 }
 
 export function splitCommandLine(line: string): string[] {
