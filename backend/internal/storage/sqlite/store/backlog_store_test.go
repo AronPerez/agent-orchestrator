@@ -25,15 +25,17 @@ func enqueueBacklog(t *testing.T, s *sqlite.Store, project, id string, priority 
 	return task
 }
 
-func queuedIDs(t *testing.T, s *sqlite.Store, now time.Time) []string {
+func queuedIDs(t *testing.T, s *sqlite.Store) []string {
 	t.Helper()
-	tasks, err := s.ListQueuedBacklogTasks(context.Background(), now, 100)
+	tasks, err := s.ListBacklogTasks(context.Background(), domain.BacklogFilter{})
 	if err != nil {
 		t.Fatalf("list queued: %v", err)
 	}
 	ids := make([]string, 0, len(tasks))
 	for _, task := range tasks {
-		ids = append(ids, string(task.ID))
+		if task.Status == domain.BacklogQueued {
+			ids = append(ids, string(task.ID))
+		}
 	}
 	return ids
 }
@@ -46,7 +48,7 @@ func TestBacklogEnqueueOrdersByBandThenSequence(t *testing.T) {
 	enqueueBacklog(t, s, "p", "c", domain.BacklogUrgent)
 	enqueueBacklog(t, s, "p", "d", domain.BacklogLow)
 
-	if got, want := queuedIDs(t, s, backlogNow), []string{"c", "a", "b", "d"}; !slices.Equal(got, want) {
+	if got, want := queuedIDs(t, s), []string{"c", "a", "b", "d"}; !slices.Equal(got, want) {
 		t.Fatalf("queue order = %v, want %v", got, want)
 	}
 	if b.Status != domain.BacklogQueued || b.QueueSeq != 2 {
@@ -70,14 +72,14 @@ func TestBacklogBumpMovesToFrontOfBand(t *testing.T) {
 	if _, ok, err := s.BumpBacklogTask(ctx, "b", domain.BacklogNormal, backlogNow); err != nil || !ok {
 		t.Fatalf("bump b: %v %v", ok, err)
 	}
-	if got, want := queuedIDs(t, s, backlogNow), []string{"c", "b", "a", "d"}; !slices.Equal(got, want) {
+	if got, want := queuedIDs(t, s), []string{"c", "b", "a", "d"}; !slices.Equal(got, want) {
 		t.Fatalf("after bump b: %v, want %v", got, want)
 	}
 	moved, ok, err := s.BumpBacklogTask(ctx, "d", domain.BacklogHigh, backlogNow)
 	if err != nil || !ok || moved.Priority != domain.BacklogHigh {
 		t.Fatalf("bump d into high: %+v %v %v", moved, ok, err)
 	}
-	if got, want := queuedIDs(t, s, backlogNow), []string{"c", "d", "b", "a"}; !slices.Equal(got, want) {
+	if got, want := queuedIDs(t, s), []string{"c", "d", "b", "a"}; !slices.Equal(got, want) {
 		t.Fatalf("after bump d: %v, want %v", got, want)
 	}
 	if _, ok, err := s.BumpBacklogTask(ctx, "missing", domain.BacklogNormal, backlogNow); err != nil || ok {
@@ -92,11 +94,11 @@ func TestBacklogClaimIsConditionalAndBlocksRemove(t *testing.T) {
 	enqueueBacklog(t, s, "p", "a", domain.BacklogNormal)
 	lease := backlogNow.Add(2 * time.Minute)
 
-	claimed, ok, err := s.ClaimBacklogTask(ctx, "a", backlogNow, lease)
-	if err != nil || !ok || claimed.Status != domain.BacklogStarting || claimed.ClaimCount != 1 {
+	claimed, ok, err := s.ClaimBacklogQueueHead(ctx, "p", backlogNow, lease)
+	if err != nil || !ok || claimed.ID != "a" || claimed.Status != domain.BacklogStarting || claimed.ClaimCount != 1 {
 		t.Fatalf("first claim = %+v %v %v", claimed, ok, err)
 	}
-	if _, ok, err := s.ClaimBacklogTask(ctx, "a", backlogNow, lease); err != nil || ok {
+	if _, ok, err := s.ClaimBacklogQueueHead(ctx, "p", backlogNow, lease); err != nil || ok {
 		t.Fatalf("second claim = %v %v, want refused", ok, err)
 	}
 	if ok, err := s.RemoveBacklogTask(ctx, "a", backlogNow); err != nil || ok {
@@ -105,8 +107,23 @@ func TestBacklogClaimIsConditionalAndBlocksRemove(t *testing.T) {
 	if _, ok, err := s.BumpBacklogTask(ctx, "a", domain.BacklogUrgent, backlogNow); err != nil || ok {
 		t.Fatalf("bump of a starting task = %v %v, want refused", ok, err)
 	}
+	if ok, err := s.MarkBacklogTaskDispatched(ctx, "a", claimed.ClaimCount+1, backlogNow); err != nil || ok {
+		t.Fatalf("mark another claim dispatched = %v %v, want refused", ok, err)
+	}
+	if ok, err := s.MarkBacklogTaskDispatched(ctx, "a", claimed.ClaimCount, lease); err != nil || ok {
+		t.Fatalf("mark expired claim dispatched = %v %v, want refused", ok, err)
+	}
+	if ok, err := s.MarkBacklogTaskDispatched(ctx, "a", claimed.ClaimCount, backlogNow); err != nil || !ok {
+		t.Fatalf("mark current claim dispatched = %v %v, want success", ok, err)
+	}
+	if task, _, err := s.GetBacklogTask(ctx, "a"); err != nil || task.DispatchedAt == nil || !task.DispatchedAt.Equal(backlogNow) {
+		t.Fatalf("stored dispatch time = %v, %v", task.DispatchedAt, err)
+	}
 	if ok, err := s.ReleaseBacklogTask(ctx, "a", "held", nil, false, backlogNow); err != nil || !ok {
 		t.Fatalf("release: %v %v", ok, err)
+	}
+	if task, _, err := s.GetBacklogTask(ctx, "a"); err != nil || task.DispatchedAt != nil {
+		t.Fatalf("release left dispatch time = %v, %v", task.DispatchedAt, err)
 	}
 	if ok, err := s.RemoveBacklogTask(ctx, "a", backlogNow); err != nil || !ok {
 		t.Fatalf("remove of a queued task = %v %v, want removed", ok, err)
@@ -115,7 +132,7 @@ func TestBacklogClaimIsConditionalAndBlocksRemove(t *testing.T) {
 	if err != nil || got.Status != domain.BacklogRemoved || got.FinishedAt == nil {
 		t.Fatalf("removed task = %+v, %v", got, err)
 	}
-	if _, ok, err := s.ClaimBacklogTask(ctx, "a", backlogNow, lease); err != nil || ok {
+	if _, ok, err := s.ClaimBacklogQueueHead(ctx, "p", backlogNow, lease); err != nil || ok {
 		t.Fatalf("claim of a removed task = %v %v, want refused", ok, err)
 	}
 }
@@ -125,16 +142,17 @@ func TestBacklogReleaseBackoffAndAttempts(t *testing.T) {
 	seedProject(t, s, "p")
 	ctx := context.Background()
 	enqueueBacklog(t, s, "p", "a", domain.BacklogNormal)
+	enqueueBacklog(t, s, "p", "b", domain.BacklogNormal)
 	lease := backlogNow.Add(2 * time.Minute)
 
-	if _, _, err := s.ClaimBacklogTask(ctx, "a", backlogNow, lease); err != nil {
-		t.Fatal(err)
+	if task, ok, err := s.ClaimBacklogQueueHead(ctx, "p", backlogNow, lease); err != nil || !ok || task.ID != "a" {
+		t.Fatalf("first claim: %s %v %v", task.ID, ok, err)
 	}
 	if _, err := s.ReleaseBacklogTask(ctx, "a", "no room", nil, false, backlogNow); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.ClaimBacklogTask(ctx, "a", backlogNow, lease); err != nil {
-		t.Fatal(err)
+	if task, ok, err := s.ClaimBacklogQueueHead(ctx, "p", backlogNow, lease); err != nil || !ok || task.ID != "a" {
+		t.Fatalf("second claim: %s %v %v", task.ID, ok, err)
 	}
 	retryAt := backlogNow.Add(time.Minute)
 	if _, err := s.ReleaseBacklogTask(ctx, "a", "spawn failed", &retryAt, true, backlogNow); err != nil {
@@ -147,11 +165,11 @@ func TestBacklogReleaseBackoffAndAttempts(t *testing.T) {
 	if got.ClaimCount != 2 || got.AttemptCount != 1 || got.ErrorMessage != "spawn failed" || got.Status != domain.BacklogQueued {
 		t.Fatalf("after release = %+v, want 2 claims, 1 attempt, queued", got)
 	}
-	if ids := queuedIDs(t, s, backlogNow); len(ids) != 0 {
-		t.Fatalf("queued before not_before = %v, want none", ids)
+	if _, ok, err := s.ClaimBacklogQueueHead(ctx, "p", backlogNow, lease); err != nil || ok {
+		t.Fatalf("claim before backoff ends: %v %v, want neither task", ok, err)
 	}
-	if ids := queuedIDs(t, s, retryAt); !slices.Equal(ids, []string{"a"}) {
-		t.Fatalf("queued at not_before = %v, want [a]", ids)
+	if task, ok, err := s.ClaimBacklogQueueHead(ctx, "p", retryAt, lease); err != nil || !ok || task.ID != "a" {
+		t.Fatalf("claim at end of backoff: %s %v %v, want a", task.ID, ok, err)
 	}
 }
 
@@ -166,8 +184,8 @@ func TestBacklogLifecycleRunningFinishedFailed(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, id := range []domain.BacklogTaskID{"a", "b"} {
-		if _, _, err := s.ClaimBacklogTask(ctx, id, backlogNow, backlogNow.Add(time.Minute)); err != nil {
-			t.Fatal(err)
+		if task, ok, err := s.ClaimBacklogQueueHead(ctx, "p", backlogNow, backlogNow.Add(time.Minute)); err != nil || !ok || task.ID != id {
+			t.Fatalf("claim %s: %s %v %v", id, task.ID, ok, err)
 		}
 	}
 	if ok, err := s.MarkBacklogTaskRunning(ctx, "a", sess.ID, backlogNow); err != nil || !ok {
@@ -208,7 +226,7 @@ func TestBacklogExpireOnlyQueued(t *testing.T) {
 	seedProject(t, s, "p")
 	ctx := context.Background()
 	past := backlogNow.Add(-time.Hour)
-	for _, id := range []string{"old", "running"} {
+	for _, id := range []string{"running", "old"} {
 		if _, err := s.EnqueueBacklogTask(ctx, domain.BacklogTask{
 			ID: domain.BacklogTaskID(id), ProjectID: "p", Name: id, Prompt: id,
 			Priority: domain.BacklogNormal, ExpiresAt: &past, CreatedBy: "human", CreatedAt: past,
@@ -217,8 +235,14 @@ func TestBacklogExpireOnlyQueued(t *testing.T) {
 		}
 	}
 	enqueueBacklog(t, s, "p", "fresh", domain.BacklogNormal)
-	if _, _, err := s.ClaimBacklogTask(ctx, "running", backlogNow, backlogNow.Add(time.Minute)); err != nil {
-		t.Fatal(err)
+	if task, ok, err := s.ClaimBacklogQueueHead(ctx, "p", past.Add(-time.Minute), backlogNow.Add(time.Minute)); err != nil || !ok || task.ID != "running" {
+		t.Fatalf("claim before expiry: %s %v %v", task.ID, ok, err)
+	}
+	if ok, err := s.MarkBacklogTaskDispatched(ctx, "running", 1, backlogNow); err != nil || ok {
+		t.Fatalf("dispatch after task expiry = %v %v, want refused", ok, err)
+	}
+	if task, ok, err := s.ClaimBacklogQueueHead(ctx, "p", backlogNow, backlogNow.Add(time.Minute)); err != nil || !ok || task.ID != "fresh" {
+		t.Fatalf("claim skips expired head: %s %v %v", task.ID, ok, err)
 	}
 	n, err := s.ExpireBacklogTasks(ctx, backlogNow)
 	if err != nil || n != 1 {
@@ -228,9 +252,6 @@ func TestBacklogExpireOnlyQueued(t *testing.T) {
 	running, _, _ := s.GetBacklogTask(ctx, "running")
 	if old.Status != domain.BacklogExpired || running.Status != domain.BacklogStarting {
 		t.Fatalf("old = %s, running = %s", old.Status, running.Status)
-	}
-	if ids := queuedIDs(t, s, backlogNow); !slices.Equal(ids, []string{"fresh"}) {
-		t.Fatalf("queued = %v, want [fresh]", ids)
 	}
 }
 
@@ -249,8 +270,8 @@ func TestCountActiveBacklogSessions(t *testing.T) {
 	run := func(id string, mutate func(domain.SessionRecord)) {
 		t.Helper()
 		enqueueBacklog(t, s, "p", id, domain.BacklogNormal)
-		if _, _, err := s.ClaimBacklogTask(ctx, domain.BacklogTaskID(id), launchedAt, launchedAt.Add(time.Minute)); err != nil {
-			t.Fatal(err)
+		if task, ok, err := s.ClaimBacklogQueueHead(ctx, "p", launchedAt, launchedAt.Add(time.Minute)); err != nil || !ok || task.ID != domain.BacklogTaskID(id) {
+			t.Fatalf("claim %s: %s %v %v", id, task.ID, ok, err)
 		}
 		rec := sampleRecord("p")
 		rec.Activity = domain.Activity{State: domain.ActivityActive, LastActivityAt: launchedAt}
@@ -313,8 +334,8 @@ func TestCountActiveBacklogSessions(t *testing.T) {
 	}
 	// A claimed launch holds its slot before any session exists.
 	enqueueBacklog(t, s, "p", "claimed", domain.BacklogNormal)
-	if _, _, err := s.ClaimBacklogTask(ctx, "claimed", backlogNow, backlogNow.Add(time.Minute)); err != nil {
-		t.Fatal(err)
+	if task, ok, err := s.ClaimBacklogQueueHead(ctx, "p", backlogNow, backlogNow.Add(time.Minute)); err != nil || !ok || task.ID != "claimed" {
+		t.Fatalf("claim claimed: %s %v %v", task.ID, ok, err)
 	}
 	if got := count(); got != 4 {
 		t.Fatalf("with a manual session and a claimed launch = %d, want 4", got)
@@ -322,8 +343,8 @@ func TestCountActiveBacklogSessions(t *testing.T) {
 
 	// An idle session launched inside the grace window still holds its slot.
 	enqueueBacklog(t, s, "p", "fresh", domain.BacklogNormal)
-	if _, _, err := s.ClaimBacklogTask(ctx, "fresh", backlogNow, backlogNow.Add(time.Minute)); err != nil {
-		t.Fatal(err)
+	if task, ok, err := s.ClaimBacklogQueueHead(ctx, "p", backlogNow, backlogNow.Add(time.Minute)); err != nil || !ok || task.ID != "fresh" {
+		t.Fatalf("claim fresh: %s %v %v", task.ID, ok, err)
 	}
 	fresh := sampleRecord("p")
 	fresh.Activity = domain.Activity{State: domain.ActivityIdle, LastActivityAt: backlogNow}

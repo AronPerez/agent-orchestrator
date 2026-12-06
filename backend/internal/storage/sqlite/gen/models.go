@@ -277,6 +277,7 @@ type BacklogTask struct {
 	CreatedBy      string
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
+	DispatchedAt   sql.NullTime
 }
 
 type Bot struct {

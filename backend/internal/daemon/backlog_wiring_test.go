@@ -117,12 +117,13 @@ func TestBacklogLimitUnderLoad(t *testing.T) {
 		if err := svc.Tick(ctx, now); err != nil {
 			t.Fatalf("tick %d: %v", step, err)
 		}
+		svc.WaitForLaunches()
 		active := midTaskBacklogSessions(t, store)
 		if active > limit {
 			t.Fatalf("tick %d: %d backlog sessions mid-task, limit %d", step, active, limit)
 		}
 		maxSeen = max(maxSeen, active)
-		queued, err := store.ListQueuedBacklogTasks(ctx, now, 100)
+		queued, err := store.ListBacklogQueueProjects(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}

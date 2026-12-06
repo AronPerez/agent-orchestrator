@@ -578,18 +578,16 @@ func TestAutoSpawnPausesBacklogStarts(t *testing.T) {
 	}
 }
 
-// The backlog scheduler retries a launch only when it failed with
-// SPAWN_CREATE_FAILED, i.e. while creating the session row, before any agent
-// could receive its prompt. Pin that mapping so a rename cannot silently turn
-// those retries off, or turn a later stage's failure into a retry.
+// The backlog scheduler uses these stage codes to identify launches that
+// failed before starting an agent.
 func TestSpawnCreateFailureMapsToStableCode(t *testing.T) {
 	err := toSpawnAPIError(fmt.Errorf("spawn: %w: %w", sessionmanager.ErrSpawnCreate, errors.New("database is locked")))
 	if spawnCode(err) != "SPAWN_CREATE_FAILED" {
 		t.Fatalf("create-stage failure = %v, want SPAWN_CREATE_FAILED", err)
 	}
-	later := toSpawnAPIError(fmt.Errorf("spawn x: %w: %w", sessionmanager.ErrSpawnLaunchCommand, errors.New("tmux failed")))
+	later := toSpawnAPIError(fmt.Errorf("spawn x: %w: %w", sessionmanager.ErrRuntimeCreate, errors.New("tmux failed")))
 	if spawnCode(later) == "SPAWN_CREATE_FAILED" {
-		t.Fatalf("launch-command failure mapped to SPAWN_CREATE_FAILED")
+		t.Fatalf("runtime creation failure mapped to SPAWN_CREATE_FAILED")
 	}
 }
 

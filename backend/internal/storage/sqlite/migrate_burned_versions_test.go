@@ -348,6 +348,7 @@ var shippedMigrations = map[int64]string{
 	20261205125655954: "20261205125655954_automation_run_manual.sql",
 	20261202000241867: "20261202000241867_a2ui_chat.sql",
 	20261202183838940: "20261202183838940_backlog_tasks.sql",
+	20261206032731621: "20261206032731621_backlog_dispatch_marker.sql",
 }
 
 // burnedVersion reports version numbers that must never be (re)used: they
