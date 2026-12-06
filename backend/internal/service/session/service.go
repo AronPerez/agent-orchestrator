@@ -695,7 +695,13 @@ func (s *Service) ScheduleTrackerIntakeClaimReconciliation(ctx context.Context) 
 	return reconciler.ScheduleTrackerIntakeClaimReconciliation(ctx)
 }
 
-func (s *Service) spawn(ctx context.Context, cfg ports.SpawnConfig) (domain.Session, int, int, error) {
+func (s *Service) spawn(ctx context.Context, cfg ports.SpawnConfig) (result domain.Session, promptSize, systemPromptSize int, resultErr error) {
+	launching := false
+	defer func() {
+		if !launching && errors.Is(resultErr, context.Canceled) {
+			resultErr = &ports.SpawnCanceledBeforeLaunchError{Cause: resultErr}
+		}
+	}()
 	var project domain.ProjectRecord
 	var err error
 	if cfg.ProjectID != "" {
@@ -738,6 +744,7 @@ func (s *Service) spawn(ctx context.Context, cfg ports.SpawnConfig) (domain.Sess
 		}
 	}
 	cfg = s.withIssueContext(ctx, cfg, project)
+	launching = true
 	rec, promptBytes, systemPromptBytes, err := s.spawnWithTelemetry(ctx, cfg, project)
 	if err != nil {
 		s.invalidateAgentReadinessAfterLaunchFailure(cfg.Harness, err)

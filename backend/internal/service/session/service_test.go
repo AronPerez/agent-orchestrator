@@ -3505,6 +3505,27 @@ func TestSpawnBlocksDefinitelyMissingHarnessBeforeManager(t *testing.T) {
 	}
 }
 
+func TestSpawnMarksOnlyPreLaunchCancellation(t *testing.T) {
+	cfg := ports.SpawnConfig{ProjectID: "mer", Kind: domain.KindWorker, Harness: domain.HarnessCodex}
+	st := newFakeStore()
+	st.projects["mer"] = domain.ProjectRecord{ID: "mer"}
+	manager := &fakeCommander{spawnErr: context.Canceled}
+	readiness := &fakeAgentReadiness{err: context.Canceled}
+	svc := NewWithDeps(Deps{Manager: manager, Store: st, AgentReadiness: readiness})
+
+	_, _, _, err := svc.Spawn(t.Context(), cfg)
+	var beforeLaunch *ports.SpawnCanceledBeforeLaunchError
+	if !errors.As(err, &beforeLaunch) || !errors.Is(err, context.Canceled) || manager.spawnCtx != nil {
+		t.Fatalf("readiness cancellation = %v, manager called = %v", err, manager.spawnCtx != nil)
+	}
+
+	readiness.err = nil
+	_, _, _, err = svc.Spawn(t.Context(), cfg)
+	if err == nil || errors.As(err, &beforeLaunch) || manager.spawnCtx == nil {
+		t.Fatalf("manager cancellation = %v, manager called = %v; want ordinary launch error", err, manager.spawnCtx != nil)
+	}
+}
+
 func TestSpawnProjectClaudeGatewayTreatsGlobalUnauthorizedAsAdvisory(t *testing.T) {
 	st := newFakeStore()
 	st.projects["mer"] = domain.ProjectRecord{

@@ -23,5 +23,12 @@ func startBacklog(ctx context.Context, store *sqlite.Store, spawner backlogsvc.S
 		logger.Warn("backlog startup reconciliation completed with errors", "err", err)
 	}
 	poll := func(ctx context.Context) error { return service.Tick(ctx, time.Now()) }
-	return service, observe.StartTriggeredPollLoop(ctx, backlogTickInterval, service.Nudges(), poll, logger, "backlog")
+	pollDone := observe.StartTriggeredPollLoop(ctx, backlogTickInterval, service.Nudges(), poll, logger, "backlog")
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		<-pollDone
+		service.WaitForLaunches()
+	}()
+	return service, done
 }
