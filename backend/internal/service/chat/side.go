@@ -3,13 +3,14 @@ package chat
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"reflect"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
@@ -249,7 +250,7 @@ func (s *Service) RecoverSideChatLaunch(ctx context.Context, runID string, recor
 	for _, side := range created {
 		if side.State == "failed" && side.ErrorMessage == ErrSidePolicyRecreate.Error() && s.stopProviderHost != nil {
 			if err := s.stopProviderHost(ctx, domain.SessionID(side.ProviderHostID)); err != nil {
-				return fmt.Errorf("stop side provider with an unverifiable boundary: %w", err)
+				return errors.Errorf("stop side provider with an unverifiable boundary: %w", err)
 			}
 		}
 		if side.State == "ready" || side.State == "recovering" {
@@ -281,7 +282,7 @@ func (m *sideManager) claim(ctx context.Context, runID string) error {
 	if !m.started {
 		if err := m.recoverForkRecordsLocked(ctx, runID); err != nil {
 			m.mu.Unlock()
-			return fmt.Errorf("recover side fork cleanup: %w", err)
+			return errors.Errorf("recover side fork cleanup: %w", err)
 		}
 	}
 	m.runID = runID
@@ -480,7 +481,7 @@ func (s *Service) prepareSideStart(ctx context.Context, draft domain.SideConvers
 		models, err := lister.ListModels(ctx)
 		if err != nil {
 			s.log.Warn("side model catalog unavailable", "side", draft.ID, "error", err)
-			return domain.SideConversation{}, fmt.Errorf("%w: model catalog could not be read", ErrSideSettingsUnavailable)
+			return domain.SideConversation{}, errors.Errorf("%w: model catalog could not be read", ErrSideSettingsUnavailable)
 		}
 		if len(models) > 0 {
 			valid := false
@@ -494,7 +495,7 @@ func (s *Service) prepareSideStart(ctx context.Context, draft domain.SideConvers
 				}
 			}
 			if !valid {
-				return domain.SideConversation{}, fmt.Errorf("%w (%s)", ErrSideSettingsUnavailable, cfg.Harness)
+				return domain.SideConversation{}, errors.Errorf("%w (%s)", ErrSideSettingsUnavailable, cfg.Harness)
 			}
 		}
 	}
@@ -673,7 +674,7 @@ func sideQuestionWithReferences(turn domain.SideTurn) string {
 
 func (s *Service) validateSideReferences(ctx context.Context, session domain.SessionID, side domain.SideConversation, excerpts []ports.ChatExcerptReference) ([]domain.SideReference, error) {
 	if len(excerpts) > maxExcerptReferences {
-		return nil, fmt.Errorf("%w: at most %d excerpts may be attached", ErrExcerptInvalid, maxExcerptReferences)
+		return nil, errors.Errorf("%w: at most %d excerpts may be attached", ErrExcerptInvalid, maxExcerptReferences)
 	}
 	if len(excerpts) == 0 {
 		return nil, nil
@@ -784,7 +785,7 @@ func (m *sideManager) open(side domain.SideConversation, cfg StartConfig, driver
 	}()
 	failOpen := func(err error) {
 		if providerID != "" && !errors.Is(err, ErrSidePolicyRecreate) {
-			err = fmt.Errorf("%w: %w", ErrSidePolicyRecreate, err)
+			err = errors.Errorf("%w: %w", ErrSidePolicyRecreate, err)
 		}
 		m.failOpen(side, err)
 	}
@@ -879,16 +880,16 @@ func (m *sideManager) open(side domain.SideConversation, cfg StartConfig, driver
 }
 
 func (m *sideManager) failOpen(side domain.SideConversation, err error) {
-	m.markOpenFailed(side, err)
+	m.recordOpenFailure(side, err)
 	m.announce(side.ID)
 }
 
-// markOpenFailed records a failed open or restore without announcing it. It
-// touches only the side store, so callers may hold m.mu.
-func (m *sideManager) markOpenFailed(side domain.SideConversation, err error) {
+// recordOpenFailure stores a failed open without announcing it, so restore can
+// record it in the same critical section that ends the restore.
+func (m *sideManager) recordOpenFailure(side domain.SideConversation, err error) {
 	m.service.log.Warn("side chat opening failed", "side", side.ID, "error", err)
 	if side.ProviderForkID == "" && errors.Is(err, ports.ErrChatRecoveryInconclusive) && !errors.Is(err, ErrSidePolicyRecreate) {
-		err = fmt.Errorf("%w: %w", ErrSidePolicyRecreate, err)
+		err = errors.Errorf("%w: %w", ErrSidePolicyRecreate, err)
 	}
 	_ = m.store.SetSideFailed(context.Background(), side.ID, side.Generation, err.Error(), m.service.now())
 	if side.OpeningTurnID != "" {
@@ -961,23 +962,24 @@ func (s *Service) RetrySideConnection(ctx context.Context, session domain.Sessio
 
 func (m *sideManager) restore(ctx context.Context, side domain.SideConversation) {
 	connected := false
+	// fail records why the restore failed. It runs under m.mu together with the
+	// end of the restore, so a retry sees either this restore still running or
+	// the side already failed, never a failed side whose retry is a no-op.
+	var fail func()
 	defer func() {
-		// Record the failure and free the restore slot in one m.mu section.
-		// The failure tells the user to retry, and ensureRestore skips a side
-		// whose slot is still held, so a Retry sent as soon as "failed" shows
-		// must find the slot free. Inside m.mu, a newer restore's "recovering"
-		// also cannot be overwritten by this one's late failure.
 		m.mu.Lock()
 		if cancel := m.restoring[side.ID]; cancel != nil {
 			cancel()
 		}
 		delete(m.restoring, side.ID)
-		failed := !connected && m.ctx.Err() == nil
-		if failed {
-			m.markOpenFailed(side, errors.New("side provider could not resume; retry the connection"))
+		if fail == nil && !connected && m.ctx.Err() == nil {
+			fail = func() { m.recordOpenFailure(side, errors.New("side provider could not resume; retry the connection")) }
+		}
+		if fail != nil {
+			fail()
 		}
 		m.mu.Unlock()
-		if failed {
+		if fail != nil {
 			m.announce(side.ID)
 		}
 	}()
@@ -1016,8 +1018,7 @@ func (m *sideManager) restore(ctx context.Context, side domain.SideConversation)
 	}
 	if err := m.reconcileRestoredTurns(ctx, side, conv); err != nil {
 		_ = conv.Close()
-		m.failOpen(side, err)
-		connected = true
+		fail = func() { m.recordOpenFailure(side, err) }
 		return
 	}
 	if activator, ok := conv.(ports.ChatLiveReconnectActivator); ok {
@@ -1067,7 +1068,7 @@ func (m *sideManager) reconcileRestoredTurns(ctx context.Context, side domain.Si
 		events, readErr := history.ReadHistory(readCtx)
 		cancel()
 		if readErr != nil {
-			return fmt.Errorf("could not verify the interrupted side turn; close and reopen the side chat: %w", readErr)
+			return errors.Errorf("could not verify the interrupted side turn; close and reopen the side chat: %w", readErr)
 		}
 		var completion *ports.ChatEvent
 		for i := range events {
@@ -1233,7 +1234,7 @@ func (m *sideManager) consumeEvents(ctx context.Context, runtime *sideRuntime) {
 							runtime.mu.Lock()
 							runtime.dispatchBlocked = true
 							runtime.mu.Unlock()
-							m.failOpen(runtime.side, fmt.Errorf("side provider did not acknowledge compaction; close and reopen the side chat: %w", err))
+							m.failOpen(runtime.side, errors.Errorf("side provider did not acknowledge compaction; close and reopen the side chat: %w", err))
 						}
 					}
 					runtime.mu.Lock()
@@ -1898,7 +1899,7 @@ func (s *Service) holdSideAttachments(ctx context.Context, session domain.Sessio
 	}
 	held, err := leases.HoldChatAttachmentLeases(ctx, session, texts)
 	if err != nil {
-		return nil, fmt.Errorf("commit side question attachments: %w", err)
+		return nil, errors.Errorf("commit side question attachments: %w", err)
 	}
 	return func(accepted bool) {
 		if len(held) == 0 {
@@ -2175,7 +2176,7 @@ func (m *sideManager) finishSideClose(ctx context.Context, side domain.SideConve
 		return nil
 	}
 	if err := m.stopSideHost(ctx, side); err != nil {
-		return fmt.Errorf("stop side provider host: %w", err)
+		return errors.Errorf("stop side provider host: %w", err)
 	}
 	m.announce(side.ID)
 	m.deleteRegisteredFork(ctx, side, side.ProviderForkID)
@@ -2344,7 +2345,7 @@ type frozenSideConfig struct {
 func (s *Service) sideLaunchConfig(side domain.SideConversation) (StartConfig, ports.ChatDriver, error) {
 	var frozen frozenSideConfig
 	if err := json.Unmarshal(side.LaunchConfig, &frozen); err != nil {
-		return StartConfig{}, nil, fmt.Errorf("read frozen side configuration: %w", err)
+		return StartConfig{}, nil, errors.Errorf("read frozen side configuration: %w", err)
 	}
 	driver, err := s.drivers.Driver(side.Harness)
 	return StartConfig{Harness: side.Harness, DataDir: frozen.DataDir, WorkspacePath: frozen.WorkspacePath, Env: frozen.Env, Permissions: frozen.Permissions, ReadOnly: frozen.ReadOnly, SystemPrompt: sideIdentityPrompt(frozen.SystemPrompt), AdditionalDirectories: frozen.AdditionalDirectories, MCPServers: frozen.MCPServers}, driver, err

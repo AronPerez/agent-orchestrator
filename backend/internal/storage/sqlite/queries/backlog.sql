@@ -28,26 +28,37 @@ ORDER BY
     updated_at DESC, id
 LIMIT sqlc.arg(row_limit);
 
--- name: ListQueuedBacklogTasks :many
-SELECT * FROM backlog_tasks
-WHERE status = 'queued'
-  AND (not_before IS NULL OR not_before <= sqlc.arg(now))
-  AND (expires_at IS NULL OR expires_at > sqlc.arg(now))
-ORDER BY priority, queue_seq
-LIMIT sqlc.arg(row_limit);
-
 -- name: BacklogQueuePosition :one
 SELECT COUNT(*) FROM backlog_tasks
 WHERE status = 'queued' AND project_id = sqlc.arg(project_id)
   AND (priority < sqlc.arg(priority)
        OR (priority = sqlc.arg(priority) AND queue_seq <= sqlc.arg(queue_seq)));
 
--- name: ClaimBacklogTask :execrows
+-- name: ListBacklogQueueProjects :many
+SELECT DISTINCT project_id FROM backlog_tasks WHERE status = 'queued' ORDER BY project_id;
+
+-- Check backoff after picking the head so a later task cannot jump the queue.
+-- name: ClaimBacklogQueueHead :one
 UPDATE backlog_tasks
 SET status = 'starting', claim_count = claim_count + 1,
     claimed_at = sqlc.arg(now), lease_expires_at = sqlc.arg(lease_expires_at),
     updated_at = sqlc.arg(now)
-WHERE id = sqlc.arg(id) AND status = 'queued';
+WHERE id = (
+    SELECT head.id FROM backlog_tasks head
+    WHERE head.project_id = sqlc.arg(project_id) AND head.status = 'queued'
+      AND (head.expires_at IS NULL OR head.expires_at > sqlc.arg(now))
+    ORDER BY head.priority, head.queue_seq LIMIT 1
+)
+  AND (not_before IS NULL OR not_before <= sqlc.arg(now))
+RETURNING *;
+
+-- name: MarkBacklogTaskDispatched :execrows
+UPDATE backlog_tasks
+SET dispatched_at = sqlc.arg(now), updated_at = sqlc.arg(now)
+WHERE id = sqlc.arg(id) AND claim_count = sqlc.arg(claim_count)
+  AND status = 'starting' AND dispatched_at IS NULL
+  AND lease_expires_at > sqlc.arg(now)
+  AND (expires_at IS NULL OR expires_at > sqlc.arg(now));
 
 -- name: MarkBacklogTaskRunning :execrows
 UPDATE backlog_tasks
@@ -71,6 +82,7 @@ WHERE id = sqlc.arg(id) AND status IN ('queued', 'starting', 'running');
 -- name: ReleaseBacklogTask :execrows
 UPDATE backlog_tasks
 SET status = 'queued', claimed_at = NULL, lease_expires_at = NULL,
+    dispatched_at = NULL,
     not_before = sqlc.narg(not_before), error_message = sqlc.arg(error_message),
     attempt_count = attempt_count + sqlc.arg(attempt_delta), updated_at = sqlc.arg(now)
 WHERE id = sqlc.arg(id) AND status = 'starting';

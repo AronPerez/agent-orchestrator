@@ -2,12 +2,13 @@ package backlog
 
 import (
 	"context"
-	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/apierr"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
@@ -20,18 +21,12 @@ const (
 	// row reads idle until its first turn reports activity.
 	launchGrace = 2 * time.Minute
 	// maxAttempts failed launches end a task as failed.
-	maxAttempts = 3
-	// queueScanLimit bounds one tick's walk of the queue.
-	queueScanLimit  = 200
-	maxErrorBytes   = 512
-	autoSpawnPaused = "AUTO_SPAWN_PAUSED"
-	// spawnCreateFailed is the session service's code for a launch that failed
-	// while creating its session row, before any agent process started. It is
-	// the only launch failure proven not to have delivered the prompt.
-	spawnCreateFailed = "SPAWN_CREATE_FAILED"
-	requestIDPrefix   = "backlog:"
-	missingSession    = "Linked session is missing"
-	unlaunchedEnding  = "Session ended before its launch completed"
+	maxAttempts      = 3
+	maxErrorBytes    = 512
+	autoSpawnPaused  = "AUTO_SPAWN_PAUSED"
+	requestIDPrefix  = "backlog:"
+	missingSession   = "Linked session is missing"
+	unlaunchedEnding = "Session ended before its launch completed"
 )
 
 // ambiguousLaunch explains why a launch that may have started is never
@@ -60,109 +55,92 @@ func (s *Service) Reconcile(ctx context.Context) error {
 	return errors.Join(s.reconcileActive(ctx, now), s.expire(ctx, now))
 }
 
-// Tick runs one scheduling pass at time at: reconcile, expire, then start
-// queued tasks in (priority, queue order) while their project has free
-// slots. Handled launch failures are logged and recorded on the task; only
-// storage failures are returned.
+// Tick reconciles and expires tasks, then schedules one pass per project.
+// The caller runs ticks serially. Launches in a project stay in queue order,
+// while unrelated projects can make progress on this tick and later ticks.
 func (s *Service) Tick(ctx context.Context, at time.Time) error {
 	now := at.UTC()
 	problems := []error{s.reconcileActive(ctx, now), s.expire(ctx, now)}
-	queued, err := s.store.ListQueuedBacklogTasks(ctx, now, queueScanLimit)
+	projects, err := s.store.ListBacklogQueueProjects(ctx)
 	if err != nil {
 		return errors.Join(append(problems, err)...)
 	}
-	pass := newPass(s, now)
-	for _, task := range queued {
+	for _, project := range projects {
 		if ctx.Err() != nil {
-			problems = append(problems, ctx.Err())
-			break
+			return errors.Join(append(problems, ctx.Err())...)
 		}
-		if !pass.admit(ctx, task.ProjectID) {
+		s.launchMu.Lock()
+		if s.launching[project] {
+			s.launchMu.Unlock()
 			continue
 		}
-		claimed, ok, err := s.store.ClaimBacklogTask(ctx, task.ID, now, now.Add(spawnLease))
-		if err != nil {
-			problems = append(problems, err)
-			pass.hold(task.ProjectID)
-			continue
-		}
-		if !ok {
-			continue
-		}
-		pass.attempted[task.ProjectID]++
-		if err := s.dispatch(ctx, claimed, now, pass); err != nil {
-			problems = append(problems, err)
-		}
+		s.launching[project] = true
+		s.launchMu.Unlock()
+		s.launches.Go(func() {
+			defer func() {
+				s.launchMu.Lock()
+				delete(s.launching, project)
+				s.launchMu.Unlock()
+			}()
+			if err := s.startProject(ctx, project); err != nil && !errors.Is(err, context.Canceled) {
+				s.logger.Warn("backlog: project pass failed", "project", project, "err", err)
+			}
+		})
 	}
 	return errors.Join(problems...)
 }
 
-// pass is one tick's per-project admission state. A project that is full
-// (its remaining starts reach zero and never grow back within a tick) or held
-// starts none of its remaining tasks this tick, so order inside one project is
-// strict, while other projects keep going.
-type pass struct {
-	svc       *Service
-	now       time.Time
-	limits    map[domain.ProjectID]domain.AutomatedSessionLimits
-	used      map[domain.ProjectID]int
-	attempted map[domain.ProjectID]int
-	held      map[domain.ProjectID]bool
-}
+// WaitForLaunches drains the current passes after the caller stops ticking.
+func (s *Service) WaitForLaunches() { s.launches.Wait() }
 
-func newPass(s *Service, now time.Time) *pass {
-	return &pass{
-		svc: s, now: now,
-		limits: map[domain.ProjectID]domain.AutomatedSessionLimits{}, used: map[domain.ProjectID]int{},
-		attempted: map[domain.ProjectID]int{}, held: map[domain.ProjectID]bool{},
-	}
-}
-
-func (p *pass) hold(project domain.ProjectID) { p.held[project] = true }
-
-func (p *pass) admit(ctx context.Context, project domain.ProjectID) bool {
-	if p.held[project] {
-		return false
-	}
-	limits, ok := p.limits[project]
-	if !ok {
-		var err error
-		limits, err = p.load(ctx, project)
-		if err != nil {
-			p.svc.logger.Warn("backlog: skipping project", "project", project, "err", err)
-			p.hold(project)
-			return false
-		}
-		p.limits[project] = limits
-	}
-	return limits.RemainingStarts(p.used[project], p.attempted[project]) > 0
-}
-
-func (p *pass) load(ctx context.Context, project domain.ProjectID) (domain.AutomatedSessionLimits, error) {
-	record, ok, err := p.svc.store.GetProject(ctx, string(project))
+func (s *Service) startProject(ctx context.Context, project domain.ProjectID) error {
+	record, ok, err := s.store.GetProject(ctx, string(project))
 	if err != nil {
-		return domain.AutomatedSessionLimits{}, err
+		return err
 	}
 	if !ok {
-		return domain.AutomatedSessionLimits{}, fmt.Errorf("project not found")
+		return nil
 	}
 	if err := record.Config.Concurrency.Validate(); err != nil {
-		return domain.AutomatedSessionLimits{}, fmt.Errorf("concurrency: %w", err)
+		return errors.Errorf("concurrency: %w", err)
 	}
-	used, err := p.svc.store.CountActiveBacklogSessions(ctx, project, p.now.Add(-launchGrace))
+	used, err := s.store.CountActiveBacklogSessions(ctx, project, s.clock().UTC().Add(-launchGrace))
 	if err != nil {
-		return domain.AutomatedSessionLimits{}, err
+		return err
 	}
-	p.used[project] = used
-	return record.Config.Concurrency.WithDefaults(), nil
+	for range record.Config.Concurrency.RemainingStarts(used, 0) {
+		now := s.clock().UTC()
+		task, ok, err := s.store.ClaimBacklogQueueHead(ctx, project, now, now.Add(spawnLease))
+		if err != nil || !ok {
+			return err
+		}
+		hold, err := s.dispatch(ctx, task)
+		if err != nil || hold {
+			return err
+		}
+	}
+	return nil
 }
 
-// dispatch launches one claimed task and records the outcome.
-func (s *Service) dispatch(ctx context.Context, task domain.BacklogTask, now time.Time, p *pass) error {
+// dispatch reports whether this project should stop starting tasks this pass.
+func (s *Service) dispatch(ctx context.Context, task domain.BacklogTask) (bool, error) {
+	now := s.clock().UTC()
+	bg := context.WithoutCancel(ctx)
 	if s.spawner == nil {
-		_, err := s.store.ReleaseBacklogTask(ctx, task.ID, "Session spawner is unavailable", nil, false, now)
-		p.hold(task.ProjectID)
-		return err
+		_, err := s.store.ReleaseBacklogTask(bg, task.ID, "Session spawner is unavailable", nil, false, now)
+		return true, err
+	}
+	if err := ctx.Err(); err != nil {
+		_, releaseErr := s.store.ReleaseBacklogTask(bg, task.ID, task.ErrorMessage, task.NotBefore, false, now)
+		return true, releaseErr
+	}
+	marked, err := s.store.MarkBacklogTaskDispatched(ctx, task.ID, task.ClaimCount, now)
+	if err != nil {
+		return true, err
+	}
+	if !marked {
+		_, err := s.store.ReleaseBacklogTask(bg, task.ID, task.ErrorMessage, task.NotBefore, false, now)
+		return true, err
 	}
 	session, _, _, spawnErr := s.spawner.Spawn(ctx, ports.SpawnConfig{
 		ProjectID: task.ProjectID, IssueID: task.IssueID, Kind: domain.KindWorker, Harness: task.Harness,
@@ -172,34 +150,51 @@ func (s *Service) dispatch(ctx context.Context, task domain.BacklogTask, now tim
 		CreatedBy:       domain.SessionCreatedByAutomation,
 		ClientRequestID: requestID(task), ClientRequestHash: string(task.ID),
 	})
-	bg := context.WithoutCancel(ctx)
+	now = s.clock().UTC()
 	if spawnErr == nil {
 		_, err := s.store.MarkBacklogTaskRunning(bg, task.ID, session.ID, now)
-		return err
+		return false, err
+	}
+	var canceledBeforeLaunch *ports.SpawnCanceledBeforeLaunchError
+	if errors.As(spawnErr, &canceledBeforeLaunch) {
+		_, err := s.store.ReleaseBacklogTask(bg, task.ID, task.ErrorMessage, task.NotBefore, false, now)
+		return true, err
 	}
 	s.logger.Warn("backlog: task launch failed", "task", task.ID, "project", task.ProjectID, "err", spawnErr)
-	// Only a launch that never created its session row is safe to retry.
 	if rec, ok, err := s.store.GetSessionByClientRequestID(bg, requestID(task)); err != nil {
-		return err
+		return true, err
 	} else if ok {
-		return s.settleCreatedLaunch(bg, task, rec, now)
+		return false, s.settleCreatedLaunch(bg, task, rec, now)
 	}
 	var apiErr *apierr.Error
+	errors.As(spawnErr, &apiErr)
 	switch {
-	case errors.As(spawnErr, &apiErr) && apiErr.Code == autoSpawnPaused:
+	case apiErr != nil && apiErr.Code == autoSpawnPaused:
 		// The breaker holds this launch configuration; it is not this task's
 		// failure. Keep it queued with the reason and hold the project.
-		p.hold(task.ProjectID)
 		_, err := s.store.ReleaseBacklogTask(bg, task.ID, errorText(spawnErr), nil, false, now)
-		return err
-	case errors.As(spawnErr, &apiErr) && apiErr.Code == spawnCreateFailed:
-		return s.retryOrFail(bg, task, spawnErr, now)
-	case errors.As(spawnErr, &apiErr) && (apiErr.Kind == apierr.KindInvalid || apiErr.Kind == apierr.KindNotFound):
+		return true, err
+	case apiErr != nil && safeToRetry(apiErr.Code):
+		return int(task.AttemptCount)+1 < maxAttempts, s.retryOrFail(bg, task, spawnErr, now)
+	case apiErr != nil && (apiErr.Kind == apierr.KindInvalid || apiErr.Kind == apierr.KindNotFound):
 		_, err := s.store.FailBacklogTask(bg, task.ID, errorText(spawnErr), now)
-		return err
+		return false, err
 	}
-	_, err := s.store.FailBacklogTask(bg, task.ID, errorText(errors.New(ambiguousLaunch(spawnErr.Error()))), now)
-	return err
+	_, err = s.store.FailBacklogTask(bg, task.ID, errorText(errors.New(ambiguousLaunch(spawnErr.Error()))), now)
+	return false, err
+}
+
+// Retry only stage codes that the session manager emits before starting an agent.
+func safeToRetry(code string) bool {
+	switch code {
+	case "SPAWN_CREATE_FAILED", "SPAWN_PROMPT_FAILED", "SPAWN_SYSTEM_PROMPT_FAILED",
+		"WORKSPACE_CREATE_FAILED", "WORKSPACE_PROVISION_FAILED", "SPAWN_BROWSER_CAPABILITY_FAILED",
+		"SPAWN_PREPARE_FAILED", "SPAWN_PROMPT_DELIVERY_FAILED", "SPAWN_LAUNCH_COMMAND_FAILED",
+		"SPAWN_SUPERVISOR_FAILED", "SPAWN_PREPARE_LAUNCH_FAILED":
+		return true
+	default:
+		return false
+	}
 }
 
 // settleCreatedLaunch decides a claim whose session row exists. The manager
@@ -233,6 +228,11 @@ func (s *Service) retryOrFail(ctx context.Context, task domain.BacklogTask, caus
 
 // reconcileActive projects session state onto starting and running tasks.
 func (s *Service) reconcileActive(ctx context.Context, now time.Time) error {
+	// Snapshot before reading tasks so a launch that finishes during the read
+	// cannot be reconciled from a stale starting row.
+	s.launchMu.Lock()
+	launching := maps.Clone(s.launching)
+	s.launchMu.Unlock()
 	tasks, err := s.store.ListActiveBacklogTasks(ctx)
 	if err != nil {
 		return err
@@ -241,12 +241,15 @@ func (s *Service) reconcileActive(ctx context.Context, now time.Time) error {
 	for _, task := range tasks {
 		var err error
 		if task.Status == domain.BacklogStarting {
+			if launching[task.ProjectID] {
+				continue
+			}
 			err = s.reconcileStarting(ctx, task, now)
 		} else {
 			err = s.reconcileRunning(ctx, task, now)
 		}
 		if err != nil {
-			problems = append(problems, fmt.Errorf("backlog task %s: %w", task.ID, err))
+			problems = append(problems, errors.Errorf("backlog task %s: %w", task.ID, err))
 		}
 	}
 	return errors.Join(problems...)
@@ -259,6 +262,10 @@ func (s *Service) reconcileStarting(ctx context.Context, task domain.BacklogTask
 	}
 	if ok {
 		return s.settleCreatedLaunch(ctx, task, rec, now)
+	}
+	if task.DispatchedAt == nil {
+		_, err := s.store.ReleaseBacklogTask(ctx, task.ID, task.ErrorMessage, task.NotBefore, false, now)
+		return err
 	}
 	if task.LeaseExpiresAt == nil || task.LeaseExpiresAt.After(now) {
 		return nil

@@ -66,47 +66,50 @@ func TestChatHandoffTurnsCreditEachProviderAndKeepRequestsSentThroughAO(t *testi
 	}
 }
 
-// The history command lists a failed turn with the provider's reason, while the
-// handoff note keeps only completed exchanges. A rolled-back failure stays out
-// of both: the agent no longer remembers it.
-func TestChatTurnsListFailedTurnsForHistoryOnly(t *testing.T) {
+// A turn stopped before it finished keeps its request, marked unfinished, so an
+// agent switched in afterwards can pick it up; withdrawn and live turns, and
+// queued messages Stop swept before they were sent, stay out.
+func TestChatHandoffTurnsKeepUnfinishedTurns(t *testing.T) {
 	message := func(sequence int64, turn string, role domain.MessageRole, text string) domain.ConversationMessage {
 		origin := domain.MessageOriginProvider
 		if role == domain.MessageRoleUser {
-			origin = domain.MessageOriginAutomation
+			origin = domain.MessageOriginHuman
 		}
 		return domain.ConversationMessage{Sequence: sequence, TurnID: turn, Role: role, Origin: origin, Text: text}
 	}
-	rolledBack := time.Date(2026, 11, 28, 20, 0, 0, 0, time.UTC)
+	started := time.Unix(1_700_000_000, 0)
 	turns := []domain.ConversationTurn{
-		{ID: "t1", State: domain.TurnStateCompleted},
-		{ID: "t2", State: domain.TurnStateFailed, ErrorMessage: "  Internal error: Credit balance is too low \n"},
-		{ID: "t3", State: domain.TurnStateFailed},
-		{ID: "t4", State: domain.TurnStateFailed, ErrorMessage: "undone", RolledBackAt: &rolledBack},
-		{ID: "t5", State: domain.TurnStateInterrupted},
+		{ID: "done", State: domain.TurnStateCompleted},
+		{ID: "stopped", State: domain.TurnStateInterrupted, StartedAt: &started},
+		{ID: "swept", State: domain.TurnStateInterrupted},
+		{ID: "failed", State: domain.TurnStateFailed},
+		{ID: "recovered-answered", State: domain.TurnStateRecovered},
+		{ID: "recovered-silent", State: domain.TurnStateRecovered},
+		{ID: "withdrawn", State: domain.TurnStateCancelled},
+		{ID: "live", State: domain.TurnStateRunning},
 	}
 	messages := []domain.ConversationMessage{
-		message(1, "t1", domain.MessageRoleUser, "first ask"),
-		message(2, "t1", domain.MessageRoleAssistant, "first answer"),
-		message(3, "t2", domain.MessageRoleUser, "second ask"),
-		message(4, "t2", domain.MessageRoleAssistant, "Credit balance is too low"),
-		message(5, "t3", domain.MessageRoleUser, "third ask"),
-		message(6, "t4", domain.MessageRoleUser, "rolled back ask"),
-		message(7, "t5", domain.MessageRoleUser, "interrupted ask"),
+		message(1, "done", domain.MessageRoleUser, "lighter fonts"),
+		message(2, "done", domain.MessageRoleAssistant, "done"),
+		message(3, "stopped", domain.MessageRoleUser, "copy the colorful fade-in"),
+		message(4, "stopped", domain.MessageRoleAssistant, "I'll inspect the intro first."),
+		message(5, "failed", domain.MessageRoleUser, "restart the server"),
+		message(8, "swept", domain.MessageRoleUser, "queued behind the stopped turn"),
+		message(9, "recovered-answered", domain.MessageRoleUser, "check the logs"),
+		message(10, "recovered-answered", domain.MessageRoleAssistant, "logs are clean"),
+		message(11, "recovered-silent", domain.MessageRoleUser, "push the branch"),
+		message(6, "withdrawn", domain.MessageRoleUser, "never sent"),
+		message(7, "live", domain.MessageRoleUser, "still running"),
 	}
-
-	history := chatTurns(turns, messages, nil, true)
+	got := chatHandoffTurns(turns, messages, nil)
 	want := []domain.HandoffTurn{
-		{UserRequest: "first ask", AgentResponse: "first answer"},
-		{UserRequest: "second ask", AgentResponse: "Credit balance is too low", Failed: true, ErrorMessage: "Internal error: Credit balance is too low"},
-		{UserRequest: "third ask", Failed: true},
+		{UserRequest: "lighter fonts", AgentResponse: "done"},
+		{UserRequest: "copy the colorful fade-in", AgentResponse: "I'll inspect the intro first.", Unfinished: true},
+		{UserRequest: "restart the server", Unfinished: true},
+		{UserRequest: "check the logs", AgentResponse: "logs are clean"},
+		{UserRequest: "push the branch", Unfinished: true},
 	}
-	if !reflect.DeepEqual(history, want) {
-		t.Fatalf("history turns =\n%+v\nwant\n%+v", history, want)
-	}
-
-	note := chatHandoffTurns(turns, messages, nil)
-	if !reflect.DeepEqual(note, want[:1]) {
-		t.Fatalf("handoff turns = %+v, want only the completed exchange", note)
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("chatHandoffTurns =\n%+v\nwant\n%+v", got, want)
 	}
 }

@@ -34,6 +34,8 @@ type Message struct {
 	CollapseID string `json:"collapseId,omitempty"`
 	// Tag replaces an already-displayed notification on Android only.
 	Tag string `json:"tag,omitempty"`
+	// CategoryID picks the notification's action buttons on the phone.
+	CategoryID string `json:"categoryId,omitempty"`
 }
 
 // Ticket is Expo's synchronous per-message result. Status is "ok" or "error";

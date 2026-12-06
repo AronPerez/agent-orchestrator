@@ -41,6 +41,10 @@ func (*hibernationSettingsStore) SetA2UIChat(context.Context, bool, time.Time) e
 	return nil
 }
 
+func (*hibernationSettingsStore) SetCanvas(context.Context, bool, time.Time) error {
+	return nil
+}
+
 func (*hibernationSettingsStore) SetCommitAttribution(context.Context, bool, time.Time) error {
 	return nil
 }

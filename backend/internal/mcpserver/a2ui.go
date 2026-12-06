@@ -13,8 +13,12 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
 	"github.com/aoagents/agent-orchestrator/backend/internal/config"
 )
+
+const a2uiToolName = "a2ui_render"
 
 // The a2ui_render tool is offered only while the A2UI chat surfaces beta was
 // on as a Claude Code or Codex chat started; the session manager then sets
@@ -49,11 +53,6 @@ func installedA2UIGuide() string {
 	return filepath.ToSlash(filepath.Join(cfg.DataDir, "skills", "using-ao", "commands", "a2ui.md"))
 }
 
-func a2uiOffered() bool {
-	_, ok := a2uiGuide()
-	return ok
-}
-
 // a2uiRequest mirrors the daemon's PublishA2UIRequest.
 type a2uiRequest struct {
 	Title    string          `json:"title"`
@@ -68,7 +67,18 @@ type a2uiResponse struct {
 	Warnings   []string          `json:"warnings"`
 }
 
-func (s *server) callA2UIRender(ctx context.Context, raw json.RawMessage) map[string]any {
+// addA2UITool offers a2ui_render when this server was started with the beta on.
+func (s *server) addA2UITool() {
+	guide, ok := a2uiGuide()
+	if !ok {
+		return
+	}
+	s.mcp.AddTool(a2uiTool(guide), func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return s.callA2UIRender(ctx, req.Params.Arguments), nil
+	})
+}
+
+func (s *server) callA2UIRender(ctx context.Context, raw json.RawMessage) *mcp.CallToolResult {
 	var args a2uiRequest
 	if len(raw) > 0 {
 		if err := json.Unmarshal(raw, &args); err != nil {
@@ -96,7 +106,7 @@ func (s *server) callA2UIRender(ctx context.Context, raw json.RawMessage) map[st
 	if err := s.daemon.PostJSON(ctx, path, a2uiRequest{Title: args.Title, Messages: messages}, &resp); err != nil {
 		return mcpToolError(err)
 	}
-	return map[string]any{"content": []any{mcpText(a2uiShownText(resp))}}
+	return &mcp.CallToolResult{Content: []mcp.Content{mcpText(a2uiShownText(resp))}}
 }
 
 // a2uiShownText tells the agent the surface is shown, with the ids it renamed
@@ -117,18 +127,18 @@ func a2uiShownText(resp a2uiResponse) string {
 }
 
 // a2uiTool is the tool definition, naming the guide to read before the first call.
-func a2uiTool(guide string) map[string]any {
-	return map[string]any{
-		"name":  "a2ui_render",
-		"title": "Render A2UI surface",
-		"description": "Beta. Shows a small native, read-only surface in this chat thread, directly above your final reply: " +
+func a2uiTool(guide string) *mcp.Tool {
+	return &mcp.Tool{
+		Name:  a2uiToolName,
+		Title: "Render A2UI surface",
+		Description: "Beta. Shows a small native, read-only surface in this chat thread, directly above your final reply: " +
 			"a table of peer items (PRs, sessions, checks, artifacts), a status list, or typed links to Orchestrator objects. " +
 			"It is drawn with Orchestrator's own components, so it matches the app in both themes. " +
 			"Send A2UI v1.0 messages for one surface in Orchestrator's chat catalog: Text, Column, Row, Table, Status and EntityLink. " +
 			"Before your first call in this session, read " + guide + ": it lists the catalog and its rules. " +
 			"There are no buttons, inputs, functions, URLs or HTML: a surface cannot act, so ask questions in your reply text. " +
 			"For charts and mockups use html_render. If the call is refused, fix every listed problem and call again once.",
-		"inputSchema": map[string]any{
+		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"title": map[string]any{
@@ -141,8 +151,8 @@ func a2uiTool(guide string) map[string]any {
 			},
 			"required": []string{"title", "messages"},
 		},
-		"annotations": map[string]any{
-			"title": "Render A2UI surface", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false,
+		Annotations: &mcp.ToolAnnotations{
+			Title: "Render A2UI surface", ReadOnlyHint: false, DestructiveHint: boolPtr(false), IdempotentHint: false, OpenWorldHint: boolPtr(false),
 		},
 	}
 }

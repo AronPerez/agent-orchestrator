@@ -5,6 +5,7 @@ import { aoBridge } from "./bridge";
 import { apiClient, eventStreamBaseUrl, getApiBaseUrl, subscribeApiBaseUrl } from "./api-client";
 import { computeSseRetryDelayMs } from "./sse-backoff";
 import { LOCAL_HOST } from "./hosts";
+import { captureRendererEvent } from "./telemetry";
 
 export type NotificationDTO = components["schemas"]["NotificationResponse"];
 export type NotificationsPage = components["schemas"]["ListNotificationsResponse"];
@@ -658,13 +659,20 @@ export function createNotificationsTransport(
 				mergeRecentNotification(queryClient, event.notification);
 				const callId = decisionCallIdOf(event.notification);
 				if (inserted && (!callId || claimDecisionToast(callId))) {
+					const { id, type } = event.notification;
 					void aoBridge.notifications.show({
-						id: callId ? decisionToastId(callId) : event.notification.id,
+						id: callId ? decisionToastId(callId) : id,
 						title: event.notification.title,
 						body: event.notification.body || undefined,
-						type: event.notification.type,
+						type,
 						watched: event.watched,
-					});
+					}).then((shown) => {
+						// The daemon sends the in_app and mobile_push events; the OS
+						// toast is only known here.
+						if (shown?.toasted || shown?.heldOut) {
+							void captureRendererEvent("ao.notifications.sent", { type, channel: "desktop_os", notification_id: id, held_out: shown.heldOut });
+						}
+					}, () => undefined);
 				}
 			};
 
@@ -792,6 +800,11 @@ export function createNotificationsTransport(
 					source.addEventListener("notification_cleared", (event) => {
 						const clear = parseNotificationClearEvent(event);
 						if (clear) receiveLiveNotificationEvent({ kind: "cleared", clear });
+					});
+					// API acknowledgements can come from another client. Reload the
+					// authoritative counts and history without replaying OS alerts.
+					source.addEventListener("notification_read_changed", () => {
+						void invalidateNotifications();
 					});
 				} catch {
 					source = undefined;

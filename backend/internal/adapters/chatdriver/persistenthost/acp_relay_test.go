@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -48,11 +47,67 @@ func TestACPRelayRetainsAvailableCommandsForReconnect(t *testing.T) {
 		t.Fatalf("retained catalog = %s", got)
 	}
 
-	// A catalog for a session the host no longer owns must not be handed to the
-	// controller that reattaches to the live one.
+	// A catalog for a session the host does not own, such as a loaded subagent
+	// session, must not be handed to the controller that reattaches to the live
+	// one, nor replace the live one's.
 	update("other", "stale")
-	if got := relay.snapshot().AvailableCommands; len(got) != 0 {
-		t.Fatalf("foreign catalog leaked into snapshot: %s", got)
+	if got := string(relay.snapshot().AvailableCommands); got != `[{"name":"compact","description":"d"}]` {
+		t.Fatalf("foreign catalog replaced the live one: %s", got)
+	}
+}
+
+func TestACPRelayKeepsItsSessionAcrossAChildSessionLoad(t *testing.T) {
+	relay := newTestACPRelay(t)
+	provider := relayClientFrame(t, relay, []byte(`{"jsonrpc":"2.0","id":1,"method":"session/new","params":{"cwd":"/tmp","mcpServers":[]}}`+"\n"), 1)
+	relayProviderFrame(t, relay, []byte(`{"jsonrpc":"2.0","id":`+frameID(t, provider)+`,"result":{"sessionId":"live"}}`+"\n"), 1, true)
+	sessionResult := string(relay.snapshot().SessionResult)
+
+	load := relayClientFrame(t, relay, []byte(`{"jsonrpc":"2.0","id":2,"method":"session/load","params":{"sessionId":"child","cwd":"/tmp","mcpServers":[],"_meta":{"`+ACPChildSessionMetaKey+`":true}}}`+"\n"), 1)
+	relayProviderFrame(t, relay, []byte(`{"jsonrpc":"2.0","id":`+frameID(t, load)+`,"result":{"sessionId":"child"}}`+"\n"), 1, true)
+	if state := relay.snapshot(); state.SessionID != "live" || string(state.SessionResult) != sessionResult {
+		t.Fatalf("a child session load took the host's session: %+v", state)
+	}
+
+	// An unmarked load is the conversation's own, as before.
+	reload := relayClientFrame(t, relay, []byte(`{"jsonrpc":"2.0","id":3,"method":"session/load","params":{"sessionId":"other","cwd":"/tmp","mcpServers":[]}}`+"\n"), 1)
+	relayProviderFrame(t, relay, []byte(`{"jsonrpc":"2.0","id":`+frameID(t, reload)+`,"result":{}}`+"\n"), 1, true)
+	if state := relay.snapshot(); state.SessionID != "other" {
+		t.Fatalf("session/load = %q, want other", state.SessionID)
+	}
+}
+
+// A controller's state for the live session, such as the subagents Grok
+// announced, is kept for the controller that reattaches after a daemon
+// restart, and never reaches the agent.
+func TestACPRelayKeepsClientStateForReconnect(t *testing.T) {
+	relay := newTestACPRelay(t)
+	provider := relayClientFrame(t, relay, []byte(`{"jsonrpc":"2.0","id":1,"method":"session/new","params":{"cwd":"/tmp","mcpServers":[]}}`+"\n"), 1)
+	relayProviderFrame(t, relay, []byte(`{"jsonrpc":"2.0","id":`+frameID(t, provider)+`,"result":{"sessionId":"live"}}`+"\n"), 1, true)
+	if state := relay.snapshot(); !state.KeepsClientState || len(state.ClientState) != 0 {
+		t.Fatalf("fresh snapshot = keeps %v, state %s; want it kept and empty", state.KeepsClientState, state.ClientState)
+	}
+
+	keep := func(session, state string) {
+		t.Helper()
+		frame := `{"jsonrpc":"2.0","method":"` + ACPClientStateMethod + `","params":{"sessionId":"` + session + `","state":` + state + `}}` + "\n"
+		relayed, err := relay.clientFrame(context.Background(), []byte(frame), 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(relayed.provider) != 0 || len(relayed.client) != 0 {
+			t.Fatalf("client state was answered or forwarded: provider=%q client=%q", relayed.provider, relayed.client)
+		}
+	}
+	keep("live", `{"announcedSubagents":[{"session":"child-1"}]}`)
+	keep("live", `{"announcedSubagents":[{"session":"child-2"}]}`)
+	if got := string(relay.snapshot().ClientState); got != `{"announcedSubagents":[{"session":"child-2"}]}` {
+		t.Fatalf("kept state = %s; want the latest", got)
+	}
+
+	// A state for a session the host no longer owns is not handed back.
+	keep("other", `{"announcedSubagents":[]}`)
+	if got := relay.snapshot().ClientState; len(got) != 0 {
+		t.Fatalf("foreign state leaked into snapshot: %s", got)
 	}
 }
 
@@ -509,76 +564,47 @@ func TestACPRelayStallWatchdogWaitsOnTheClient(t *testing.T) {
 	}
 }
 
-func TestACPRelayStallWatchdogWaitsOnTools(t *testing.T) {
-	for _, status := range []string{"pending", "in_progress", ""} {
-		t.Run(status, func(t *testing.T) {
-			relay, _ := startStallTestPrompt(t)
-			statusField := ""
-			if status != "" {
-				statusField = `,"status":"` + status + `"`
-			}
-			relayProviderFrame(t, relay, []byte(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session-live","update":{"sessionUpdate":"tool_call","toolCallId":"t1","title":"Build"`+statusField+`}}}`+"\n"), 1, true)
-			// Content-only updates must not forget an unfinished tool, even across reattachment.
-			relayProviderFrame(t, relay, []byte(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session-live","update":{"sessionUpdate":"tool_call_update","toolCallId":"t1","content":[]}}}`+"\n"), 2, true)
-			if frames := failStalled(t, relay, 2, time.Now().Add(2*promptStallTimeout)); len(frames.client)+len(frames.provider) != 0 {
-				t.Fatalf("watchdog cancelled an unfinished tool: provider=%s client=%s", frames.provider, frames.client)
-			}
-		})
-	}
-}
-
-func TestACPRelayStallWatchdogResumesAfterAllToolsFinish(t *testing.T) {
-	relay, _ := startStallTestPrompt(t)
-	for _, id := range []string{"t1", "t2"} {
-		relayProviderFrame(t, relay, fmt.Appendf(nil, `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session-live","update":{"sessionUpdate":"tool_call","toolCallId":%q,"title":"Build","status":"in_progress"}}}`+"\n", id), 1, true)
-	}
-	relayProviderFrame(t, relay, []byte(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session-live","update":{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"completed"}}}`+"\n"), 1, true)
-	if frames := failStalled(t, relay, 1, time.Now().Add(2*promptStallTimeout)); len(frames.client)+len(frames.provider) != 0 {
-		t.Fatalf("watchdog ignored the second running tool: provider=%s client=%s", frames.provider, frames.client)
-	}
-	relayProviderFrame(t, relay, []byte(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session-live","update":{"sessionUpdate":"tool_call_update","toolCallId":"t2","status":"failed"}}}`+"\n"), 1, true)
-	if frames := failStalled(t, relay, 1, time.Now()); len(frames.client)+len(frames.provider) != 0 {
-		t.Fatalf("watchdog counted tool execution as adapter silence: provider=%s client=%s", frames.provider, frames.client)
-	}
-	if frames := failStalled(t, relay, 1, time.Now().Add(2*promptStallTimeout)); len(frames.provider) == 0 {
-		t.Fatalf("watchdog ignored adapter silence after all tools finished: provider=%s client=%s", frames.provider, frames.client)
-	}
-}
-
-func TestACPRelayStallWatchdogForgetsToolsAfterPromptResult(t *testing.T) {
+func TestACPRelayStallWatchdogWaitsOnARunningTool(t *testing.T) {
 	relay, promptID := startStallTestPrompt(t)
-	relayProviderFrame(t, relay, []byte(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session-live","update":{"sessionUpdate":"tool_call","toolCallId":"t1","title":"Build","status":"in_progress"}}}`+"\n"), 1, true)
-	if frames := failStalled(t, relay, 1, time.Now().Add(2*promptStallTimeout)); len(frames.client)+len(frames.provider) != 0 {
-		t.Fatalf("watchdog cancelled a quiet tool: provider=%s client=%s", frames.provider, frames.client)
+	relayProviderFrame(t, relay, []byte(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session-live","update":{"sessionUpdate":"tool_call","toolCallId":"watch","title":"gh run watch","kind":"execute"}}}`+"\n"), 1, true)
+	relayProviderFrame(t, relay, []byte(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session-live","update":{"sessionUpdate":"tool_call_update","toolCallId":"watch","title":"gh run watch"}}}`+"\n"), 1, true)
+	relayProviderFrame(t, relay, []byte(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session-live","update":{"sessionUpdate":"tool_call","toolCallId":"read","status":"completed"}}}`+"\n"), 1, true)
+
+	if frames := failStalled(t, relay, 1, time.Now().Add(6*promptStallTimeout)); frames.client != nil || frames.provider != nil {
+		t.Fatalf("watchdog cancelled a turn with a running tool: %+v", frames)
 	}
-	result, _ := relayProviderFrame(t, relay, []byte(`{"jsonrpc":"2.0","id":`+promptID+`,"result":{"stopReason":"end_turn"}}`+"\n"), 1, true)
-	if !strings.Contains(string(result), `"stopReason":"end_turn"`) {
-		t.Fatalf("valid completion lost after a quiet tool: %s", result)
+
+	relayProviderFrame(t, relay, []byte(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session-live","update":{"sessionUpdate":"tool_call_update","toolCallId":"watch","status":"completed"}}}`+"\n"), 1, true)
+	if frames := failStalled(t, relay, 1, time.Now().Add(promptStallTimeout/2)); frames.provider != nil {
+		t.Fatalf("watchdog counted the tool's run time as adapter silence: %+v", frames)
 	}
+	if frames := failStalled(t, relay, 1, time.Now().Add(2*promptStallTimeout)); frames.provider == nil {
+		t.Fatal("watchdog ignored adapter silence after the tool finished")
+	}
+
+	relayProviderFrame(t, relay, []byte(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session-live","update":{"sessionUpdate":"tool_call","toolCallId":"orphan","status":"in_progress"}}}`+"\n"), 1, true)
+	relayProviderFrame(t, relay, []byte(`{"jsonrpc":"2.0","id":`+promptID+`,"result":{"stopReason":"cancelled"}}`+"\n"), 1, true)
 	ack, _ := json.Marshal(map[string]any{
 		"jsonrpc": "2.0", "method": ACPPromptAckMethod,
 		"params": map[string]string{"eventId": relay.snapshot().PendingResultEventID},
 	})
 	relayClientFrame(t, relay, append(ack, '\n'), 1)
 	relayClientFrame(t, relay, []byte(`{"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{"sessionId":"session-live","prompt":[]}}`+"\n"), 1)
-	if frames := failStalled(t, relay, 1, time.Now().Add(2*promptStallTimeout)); len(frames.provider) == 0 {
-		t.Fatal("previous prompt's tools disabled the next prompt's watchdog")
+	relayProviderFrame(t, relay, []byte(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session-live","update":{"sessionUpdate":"tool_call_update","toolCallId":"orphan","status":"in_progress"}}}`+"\n"), 1, true)
+	if frames := failStalled(t, relay, 1, time.Now().Add(2*promptStallTimeout)); frames.provider == nil {
+		t.Fatal("a tool from the previous turn kept the watchdog off")
 	}
 }
 
-func TestACPRelayStallWatchdogIgnoresUnrelatedToolUpdates(t *testing.T) {
-	for _, params := range []string{
-		`{"sessionId":"another-session","update":{"sessionUpdate":"tool_call","toolCallId":"t1","title":"Build","status":"in_progress"}}`,
-		`{"sessionId":"session-live","update":{"sessionUpdate":"tool_call","title":"Build","status":"in_progress"}}`,
-		`{"sessionId":"session-live","update":{"sessionUpdate":"other","toolCallId":"t1","status":"in_progress"}}`,
-	} {
-		t.Run(params, func(t *testing.T) {
-			relay, _ := startStallTestPrompt(t)
-			relayProviderFrame(t, relay, []byte(`{"jsonrpc":"2.0","method":"session/update","params":`+params+`}`+"\n"), 1, true)
-			if frames := failStalled(t, relay, 1, time.Now().Add(2*promptStallTimeout)); len(frames.provider) == 0 {
-				t.Fatal("unrelated tool update disabled the watchdog")
-			}
-		})
+func TestACPRelayStallWatchdogStopsWaitingOnAToolAfterStop(t *testing.T) {
+	relay, _ := startStallTestPrompt(t)
+	relayProviderFrame(t, relay, []byte(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session-live","update":{"sessionUpdate":"tool_call","toolCallId":"watch","status":"in_progress"}}}`+"\n"), 1, true)
+	relayClientFrame(t, relay, []byte(`{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"session-live"}}`+"\n"), 1)
+	if frames := failStalled(t, relay, 1, time.Now().Add(promptStallTimeout/2)); frames.provider != nil {
+		t.Fatalf("watchdog acted before the adapter was silent for the timeout: %+v", frames)
+	}
+	if frames := failStalled(t, relay, 1, time.Now().Add(2*promptStallTimeout)); frames.provider == nil {
+		t.Fatal("an adapter that ignored Stop with a tool open was never recovered")
 	}
 }
 

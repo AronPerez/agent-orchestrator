@@ -2,11 +2,11 @@ package session
 
 import (
 	"context"
-	"fmt"
 	"sync"
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 )
 
 type workspaceManifestIndexEntry struct {
@@ -252,7 +252,7 @@ func (s *Service) refreshWorkspaceManifestOnce(ctx context.Context, id domain.Se
 	}
 	result, ok := v.(refreshResult)
 	if !ok {
-		return WorkspaceManifest{}, false, fmt.Errorf("refresh workspace manifest: unexpected singleflight result type %T", v)
+		return WorkspaceManifest{}, false, errors.Errorf("refresh workspace manifest: unexpected singleflight result type %T", v)
 	}
 	// A joined flight may have started before a reconcile invalidated it, so its
 	// generation is re-checked, not only its publish result.

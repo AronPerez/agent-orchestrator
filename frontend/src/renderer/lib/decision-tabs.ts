@@ -16,6 +16,18 @@ export function keepDecisionTab(ids: readonly string[], id: string): readonly st
 	return [...ids, id];
 }
 
+/**
+ * How many tabs the list can reach when calls holding unsent text are kept open past the
+ * usual limit, so that text is not dropped. Saved tabs are read back up to this many.
+ */
+export const DECISION_TABS_HELD_MAX = DECISION_TABS_MAX * 2;
+
+/** Keep a call holding unsent text open, past the usual limit if need be, up to the ceiling. */
+export function holdDecisionTab(ids: readonly string[], id: string): readonly string[] {
+	if (ids.includes(id) || ids.length >= DECISION_TABS_HELD_MAX || !isDecisionCallId(id)) return ids;
+	return [...ids, id];
+}
+
 /** Close one tab. Returns the same list when it was not kept. */
 export function closeDecisionTab(ids: readonly string[], id: string): readonly string[] {
 	return ids.includes(id) ? ids.filter((item) => item !== id) : ids;
@@ -26,7 +38,7 @@ export function readDecisionTabs(): readonly string[] {
 		const parsed: unknown = JSON.parse(window.localStorage.getItem(DECISION_TABS_STORAGE_KEY) ?? "[]");
 		if (!Array.isArray(parsed)) return [];
 		const ids = parsed.filter((item): item is string => typeof item === "string" && isDecisionCallId(item));
-		return [...new Set(ids)].slice(0, DECISION_TABS_MAX);
+		return [...new Set(ids)].slice(0, DECISION_TABS_HELD_MAX);
 	} catch {
 		return [];
 	}

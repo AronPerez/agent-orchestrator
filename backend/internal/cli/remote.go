@@ -151,6 +151,13 @@ func resolveRemoteTargetForAccount(flagURL, activeAccount string) (*remoteTarget
 	return &remoteTarget{baseURL: base, token: token, accountUserID: accountUserID, source: source}, nil
 }
 
+// savedHostNotFoundError means --host named no desktop-saved host. The root
+// command then tries the signed-in account's machines (ao hosts) before giving
+// up, so one --host flag reaches both kinds of machine.
+type savedHostNotFoundError struct{ message string }
+
+func (e savedHostNotFoundError) Error() string { return e.message }
+
 // resolveSavedHostTarget resolves one exact desktop-saved label or stable host
 // ID. It deliberately ignores password and sealedPassword: --host may use only
 // the route-filtered credential minted for agent coordination. The filter is
@@ -187,7 +194,7 @@ func resolveSavedHostTargetForAccount(name, activeAccount string) (*remoteTarget
 	path, _ := remotesFilePath()
 	switch len(matches) {
 	case 0:
-		return nil, fmt.Errorf("no saved host named %q in %s", name, path)
+		return nil, savedHostNotFoundError{message: fmt.Sprintf("no saved host named %q in %s", name, path)}
 	case 1:
 		// Continue below.
 	default:

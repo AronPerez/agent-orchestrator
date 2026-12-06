@@ -1,12 +1,12 @@
 import { TriangleAlert } from "lucide-react";
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
-import { agentAccountLabel, agentAccountProviderNames, describeAccountProblem, type AgentAccount, type AgentAccountLimitWindow } from "../../hooks/useAgentAccounts";
+import { agentAccountLabel, agentAccountProviderHarness, agentAccountProviderNames, describeAccountProblem, type AgentAccount, type AgentAccountLimitWindow } from "../../hooks/useAgentAccounts";
 import type { ProviderLimits } from "../../hooks/useProviderLimits";
 import { agentTone } from "../../lib/agent-tone";
 import { agentLabel } from "../../lib/agent-options";
 import { providerLimitsIssue, providerLimitsShown } from "../../lib/provider-limits";
-import { formatCountdown, groupAccounts, limitWindowPace, PROVIDER_HARNESS, usedPercent } from "../../lib/usage-limits";
+import { formatCountdown, groupAccounts, limitWindowPace, usedPercent } from "../../lib/usage-limits";
 import { formatRelativeTime } from "../../lib/usage-format";
 import { cn } from "../../lib/utils";
 import { useUiStore } from "../../stores/ui-store";
@@ -22,7 +22,11 @@ function usedTone(used: number): string | null {
 export function UsageLimits({ accounts, providers: signIns = [], now }: { accounts: readonly AgentAccount[]; providers?: readonly ProviderLimits[]; now: Date }) {
 	const { t, i18n } = useTranslation();
 	const providers = useMemo(() => groupAccounts(accounts), [accounts]);
-	const shownSignIns = signIns.filter(providerLimitsShown);
+	// The saved-accounts list now carries a provider's own login ("This computer's
+	// login") with its limits, so a sign-in gauge for a provider that has an
+	// account would draw the same windows twice.
+	const accountHarnesses = new Set(accounts.map((account) => agentAccountProviderHarness[account.provider]));
+	const shownSignIns = signIns.filter(providerLimitsShown).filter((limits) => !accountHarnesses.has(limits.harness as never));
 	const openGlobalSettings = useUiStore((state) => state.openGlobalSettings);
 
 	if (providers.length === 0 && shownSignIns.length === 0) {
@@ -41,7 +45,7 @@ export function UsageLimits({ accounts, providers: signIns = [], now }: { accoun
 				<section key={entry.provider} aria-labelledby={`usage-limits-${entry.provider}`} className="flex flex-col gap-4">
 					<div className="flex flex-wrap items-center gap-x-3 gap-y-1">
 						<h2 id={`usage-limits-${entry.provider}`} className="inline-flex items-center gap-2 text-control font-medium text-foreground">
-							<AgentAvatar provider={PROVIDER_HARNESS[entry.provider]} decorative className="size-4" />
+							<AgentAvatar provider={agentAccountProviderHarness[entry.provider]} decorative className="size-4" />
 							{agentAccountProviderNames[entry.provider]}
 						</h2>
 						<span className="text-xs text-muted-foreground">{t("usage.limits.accounts", { count: entry.accounts.length })}</span>
@@ -51,7 +55,7 @@ export function UsageLimits({ accounts, providers: signIns = [], now }: { accoun
 					</div>
 					<div className={LIMIT_GRID}>
 						{entry.accounts.map((account, index) => (
-							<AccountLimitRows key={account.id} account={account} peers={entry.accounts} harness={PROVIDER_HARNESS[entry.provider]} first={index === 0} now={now} />
+							<AccountLimitRows key={account.id} account={account} peers={entry.accounts} harness={agentAccountProviderHarness[entry.provider]} first={index === 0} now={now} />
 						))}
 					</div>
 				</section>
@@ -108,7 +112,7 @@ function AccountLimitRows({ account, peers, harness, first, now }: { account: Ag
 	// A check that failed on its own clears by itself: no warning for it.
 	const issue = problem
 		? { text: problem.text, detail: problem.detail, needsUser: problem.actionable, kind: account.problemKind ?? "unavailable" }
-		: account.signedIn ? null : { text: t("usage.limits.signedOut"), needsUser: true };
+		: account.signedIn ? null : { text: account.loggedIn ? t("settings.agentAccounts.noSubscription") : t("usage.limits.signedOut"), needsUser: !account.loggedIn };
 	return (
 		<LoginRows
 			id={account.id}

@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -22,6 +23,7 @@ import (
 	aoprocess "github.com/aoagents/agent-orchestrator/backend/internal/process"
 	"github.com/aoagents/agent-orchestrator/backend/internal/processalive"
 	"github.com/aoagents/agent-orchestrator/backend/internal/procmem"
+	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite"
 	"github.com/aoagents/agent-orchestrator/backend/internal/telemetrymeta"
 )
 
@@ -49,8 +51,16 @@ func executeWithDeps(deps Deps, args []string) error {
 	if err != nil && queueSandboxedCommand(deps, executed, args, err, requests) {
 		return nil
 	}
-	if err != nil && ExitCode(err) == 2 {
+	var ue usageError
+	if err != nil && errors.As(err, &ue) {
 		(&commandContext{deps: deps}).emitCLIUsageError(context.Background(), args, err)
+	}
+	var dry dryRunResult
+	if errors.As(err, &dry) {
+		if dry.allowed {
+			return nil
+		}
+		return exitError{code: exitRefused, err: errors.New(dry.Error())}
 	}
 	return err
 }
@@ -68,8 +78,31 @@ func (e usageError) Unwrap() error { return e.err }
 // start can succeed once that process exits.
 const exitDataDirLocked = 75
 
-// ExitCode maps a CLI error to a process exit code: 2 for usage errors, 75 when
-// another AO process owns the data dir, 1 for any other failure, 0 for success.
+const (
+	exitNeedsInput = 3
+	exitTimedOut   = 4
+	exitRefused    = 5
+)
+
+type exitError struct {
+	code int
+	err  error
+}
+
+func (e exitError) Error() string { return e.err.Error() }
+func (e exitError) Unwrap() error { return e.err }
+
+// exitSchemaNewer is the exit code of a daemon or `ao import` that refused a
+// database a newer AO already migrated: sysexits EX_DATAERR, since retrying
+// cannot succeed until AO is updated.
+const exitSchemaNewer = 65
+
+// ExitCode maps a CLI error to a process exit code. One table holds for every
+// command: 0 done, 1 failed, 2 wrong usage, 3 a person must act, 4 still going
+// when the wait ended, 5 refused by the caller's grant or agent token, 10 not
+// set up (`ao setup`), 75 another AO process owns the data dir, 65 a newer AO
+// already migrated the database. A new command uses this table, and a new
+// number needs a new meaning.
 func ExitCode(err error) int {
 	if err == nil {
 		return 0
@@ -78,8 +111,23 @@ func ExitCode(err error) int {
 	if errors.As(err, &ue) {
 		return 2
 	}
+	var ee exitError
+	if errors.As(err, &ee) {
+		return ee.code
+	}
+	var apiErr apiResponseError
+	if errors.As(err, &apiErr) && (apiErr.ErrorBody.Code == "GRANT_REFUSED" || apiErr.ErrorBody.Code == "AGENT_TOKEN_INVALID") {
+		return exitRefused
+	}
+	var te taskExitError
+	if errors.As(err, &te) {
+		return te.code
+	}
 	if errors.Is(err, datadirlock.ErrLocked) {
 		return exitDataDirLocked
+	}
+	if errors.Is(err, sqlite.ErrSchemaNewer) {
+		return exitSchemaNewer
 	}
 	return 1
 }
@@ -94,6 +142,7 @@ type Deps struct {
 	HTTPClient            *http.Client
 	Executable            func() (string, error)
 	StartProcess          func(processStartConfig) error
+	StartDetached         func(processStartConfig) (startedProcess, error)
 	ProcessAlive          func(pid int) bool
 	ProcessStartedAt      func(context.Context, int) (time.Time, bool)
 	LookPath              func(file string) (string, error)
@@ -130,6 +179,7 @@ func DefaultDeps() Deps {
 		HTTPClient:            &http.Client{Timeout: 2 * time.Second},
 		Executable:            os.Executable,
 		StartProcess:          startProcess,
+		StartDetached:         startDetachedProcess,
 		ProcessAlive:          processalive.Alive,
 		ProcessStartedAt:      processStartedAt,
 		PIDMayBeHidden:        pidMayBeHidden,
@@ -197,6 +247,9 @@ func (d Deps) withDefaults() Deps {
 	if d.StartProcess == nil {
 		d.StartProcess = def.StartProcess
 	}
+	if d.StartDetached == nil {
+		d.StartDetached = def.StartDetached
+	}
 	if d.ProcessAlive == nil {
 		d.ProcessAlive = def.ProcessAlive
 	}
@@ -242,6 +295,11 @@ func (d Deps) withDefaults() Deps {
 	return d
 }
 
+var hostCommands = map[string]bool{
+	"task": true, "session": true, "project": true, "send": true, "orchestrator": true,
+	"pr": true, "review": true, "automation": true, "search": true, "artifact": true,
+}
+
 // NewRootCommand builds a testable root command.
 func NewRootCommand(deps Deps) *cobra.Command {
 	deps = deps.withDefaults()
@@ -249,9 +307,13 @@ func NewRootCommand(deps Deps) *cobra.Command {
 	var remoteURL, remoteHost string
 
 	root := &cobra.Command{
-		Use:           "ao",
-		Short:         "Agent Orchestrator",
-		Long:          "Agent Orchestrator manages the local daemon that supervises parallel coding-agent sessions.",
+		Use:   "ao",
+		Short: "Orchestrator",
+		Long: "Orchestrator manages the local daemon that supervises parallel coding-agent sessions.\n\n" +
+			"Start here:\n" +
+			"  ao setup --json                  Get this repository ready: daemon, agent, GitHub, project\n" +
+			"  ao task start \"<brief>\" --wait   Hand the project a task and confirm it started\n" +
+			"  ao task status <task-id>         Follow it (or ao task wait <task-id>)",
 		Version:       VersionString(),
 		SilenceUsage:  true,
 		SilenceErrors: true,
@@ -265,31 +327,58 @@ func NewRootCommand(deps Deps) *cobra.Command {
 					return usageError{errors.New("--all-hosts cannot be combined with --host, --url, or AO_URL")}
 				}
 			}
+			// The root's --host only: a few subcommands take a --host of their own.
+			if f := cmd.Root().PersistentFlags().Lookup("host"); f != nil && f.Changed && strings.TrimSpace(remoteHost) == "" {
+				return usageError{errors.New("--host is empty; pass a saved host, a machine name or ID from `ao hosts`, or cloud")}
+			}
 			// Resolve before anything else: every daemon call below, telemetry
 			// included, depends on which daemon this invocation targets.
-			if strings.TrimSpace(remoteHost) != "" {
+			if host := strings.TrimSpace(remoteHost); host != "" {
 				if strings.TrimSpace(remoteURL) != "" || strings.TrimSpace(os.Getenv("AO_URL")) != "" {
 					return usageError{errors.New("--host cannot be combined with --url or AO_URL")}
 				}
-				if err := ctx.selectSavedHost(cmd.Context(), remoteHost); err != nil {
+				// --host names a machine the desktop app saved, or else one the
+				// signed-in account lists (ao hosts), or Orchestrator Cloud.
+				if !strings.EqualFold(host, "cloud") {
+					err := ctx.selectSavedHost(cmd.Context(), host)
+					var notSaved savedHostNotFoundError
+					switch {
+					case err == nil:
+						if shouldEmitCLIInvocation(cmd) {
+							ctx.emitCLIInvoked(cmd.Context(), cmd)
+						}
+						return nil
+					case !errors.As(err, &notSaved):
+						return err
+					}
+				}
+				ctx.host = host
+			} else {
+				activeAccount := ""
+				if savedRemoteCredentialRequested(remoteURL) {
+					activeAccount = ctx.activeCloudAccount(cmd.Context())
+				}
+				remote, err := resolveRemoteTargetForAccount(remoteURL, activeAccount)
+				if err != nil {
 					return err
 				}
-				if shouldEmitCLIInvocation(cmd) {
-					ctx.emitCLIInvoked(cmd.Context(), cmd)
-				}
-				return nil
+				ctx.remote = remote
 			}
-			activeAccount := ""
-			if savedRemoteCredentialRequested(remoteURL) {
-				activeAccount = ctx.activeCloudAccount(cmd.Context())
-			}
-			remote, err := resolveRemoteTargetForAccount(remoteURL, activeAccount)
-			if err != nil {
-				return err
-			}
-			ctx.remote = remote
 			if shouldEmitCLIInvocation(cmd) {
 				ctx.emitCLIInvoked(cmd.Context(), cmd)
+			}
+			ctx.fromSession = callerSession()
+			if ctx.host != "" && os.Getenv(agentTokenEnv) != "" {
+				return exitError{code: exitRefused, err: errors.New("--host is refused while " + agentTokenEnv + " is set: it would run as your signed-in account, not as the token")}
+			}
+			if ctx.dryRun && ctx.onCloud() {
+				return usageError{errors.New("--dry-run is not available on Orchestrator Cloud")}
+			}
+			if cmd.Flags().Changed("org") && !ctx.onCloud() {
+				return usageError{errors.New("--org applies only with --host cloud")}
+			}
+			if ctx.host != "" {
+				return os.Unsetenv("AO_SESSION_ID")
 			}
 			return nil
 		},
@@ -297,7 +386,7 @@ func NewRootCommand(deps Deps) *cobra.Command {
 	root.PersistentFlags().StringVar(&remoteURL, "url", "",
 		"Base URL of a remote AO daemon, e.g. http://host:3011 (env AO_URL); credential from AO_TOKEN or ~/.ao/remotes.json")
 	root.PersistentFlags().StringVar(&remoteHost, "host", "",
-		"Saved host label or host ID from the desktop app; uses its agent-coordination credential")
+		"Run on another machine: a saved host label or ID from the desktop app (uses its agent-coordination credential), a machine NAME or ID from ao hosts, or cloud for Orchestrator Cloud")
 	root.SetIn(deps.In)
 	root.SetOut(deps.Out)
 	root.SetErr(deps.Err)
@@ -312,20 +401,30 @@ func NewRootCommand(deps Deps) *cobra.Command {
 	root.AddCommand(newStartCommand(ctx))
 	root.AddCommand(newStopCommand(ctx))
 	root.AddCommand(newStatusCommand(ctx))
-	root.AddCommand(newRemoteHostCommand(ctx))
+	root.AddCommand(newServeCommand(ctx))
+	root.AddCommand(newServiceCommand(ctx))
+	root.AddCommand(newSetupCommand(ctx))
+	root.AddCommand(newLoginCommand(ctx))
+	root.AddCommand(newLogoutCommand(ctx))
+	root.AddCommand(newHostsCommand(ctx))
+	root.AddCommand(newRemoteCommand(ctx))
+	root.AddCommand(newRemoteHostAliasCommand(ctx))
 	root.AddCommand(newDoctorCommand(ctx))
 	root.AddCommand(newTriageCommand(ctx))
 	root.AddCommand(newAgentCommand(ctx))
 	root.AddCommand(newAccountCommand(ctx))
 	root.AddCommand(newSpawnCommand(ctx))
 	root.AddCommand(newSendCommand(ctx))
+	root.AddCommand(newTaskCommand(ctx))
 	root.AddCommand(newReportCommand(ctx))
 	root.AddCommand(newDecisionCommand(ctx))
 	root.AddCommand(newArtifactCommand(ctx))
 	root.AddCommand(newPreviewCommand(ctx))
 	root.AddCommand(newPaneCommand(ctx))
+	root.AddCommand(newCloudCommand(ctx))
 	root.AddCommand(newRenderCommand(ctx))
 	root.AddCommand(newMCPCommand(ctx))
+	root.AddCommand(newSkillsCommand())
 	root.AddCommand(newBrowserCommand(ctx))
 	root.AddCommand(newBrowserHostCommand())
 	root.AddCommand(newDeviceCommand(ctx))
@@ -345,11 +444,22 @@ func NewRootCommand(deps Deps) *cobra.Command {
 	root.AddCommand(newPRCommand(ctx))
 	root.AddCommand(newReviewCommand(ctx))
 	root.AddCommand(newAutomationCommand(ctx))
-	root.AddCommand(newTaskCommand(ctx))
-	root.AddCommand(newCueCommand(ctx))
+	root.AddCommand(newBotCommand(ctx))
+	root.AddCommand(newConnectorCommand(ctx))
 	root.AddCommand(newSearchCommand(ctx))
+	root.AddCommand(newTokenCommand(ctx))
+	root.AddCommand(newWhoamiCommand(ctx))
+	root.AddCommand(newActionsCommand(ctx))
+	root.AddCommand(newCallCommand(ctx))
 	root.AddCommand(newCompletionCommand())
 	root.AddCommand(newVersionCommand())
+
+	for _, cmd := range root.Commands() {
+		if hostCommands[cmd.Name()] {
+			cmd.PersistentFlags().BoolVar(&ctx.dryRun, "dry-run", false, "Say whether this caller may run the command, without running it")
+			cmd.PersistentFlags().StringVar(&ctx.org, "org", "", "With --host cloud, the Orchestrator Cloud organization to use, by ID, slug or name (default: the desktop's active organization)")
+		}
+	}
 
 	return root
 }
@@ -365,6 +475,15 @@ type commandContext struct {
 	// request is sent. Aggregate saved-host reads use it to fail closed when the
 	// active Cloud account changes between their individual API calls.
 	beforeRequest func(context.Context) error
+	// host is --host: the account machine this command's daemon calls go to.
+	host        string
+	hostMu      sync.Mutex
+	hostID      string
+	dryRun      bool
+	dry         *dryRunResult
+	cloud       *cloudAccount
+	org         string
+	fromSession string
 	// browserResultObserver, when set, receives each successful browser
 	// command's structured result; `ao browser batch` uses it to judge steps.
 	browserResultObserver func(action string, result map[string]any)
@@ -376,11 +495,11 @@ func shouldEmitCLIInvocation(cmd *cobra.Command) bool {
 		return false
 	}
 	switch commandPath {
-	// "ao daemon"/"ao start" are supervisor-driven bootstrapping, and
+	// "ao daemon"/"ao start"/"ao serve" are supervisor-driven bootstrapping, and
 	// "ao completion"/"ao help" are shell setup and self-documentation.
 	// "ao pty-host", "ao browser-host", "ao agent-process", and "ao mcp" are internal runtime
 	// processes. None reflect user activity.
-	case "ao triage", "ao daemon", "ao start", "ao completion", "ao help", "ao pty-host", "ao chat-host", "ao browser-host", "ao unreal-provider", "ao codex-login", "ao claude-login", "ao agent-process", "ao agent-process supervise", "ao mcp":
+	case "ao triage", "ao daemon", "ao start", "ao serve", "ao completion", "ao help", "ao pty-host", "ao chat-host", "ao browser-host", "ao unreal-provider", "ao codex-login", "ao claude-login", "ao agent-process", "ao agent-process supervise", "ao mcp":
 		return false
 	default:
 		return true

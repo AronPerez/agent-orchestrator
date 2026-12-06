@@ -323,3 +323,61 @@ func TestRequestLoggerCapturesRegisteredFaultCodes(t *testing.T) {
 		}
 	}
 }
+
+func TestLoggersHideHookKey(t *testing.T) {
+	for name, wrap := range map[string]func(*slog.Logger) func(http.Handler) http.Handler{
+		"request": func(l *slog.Logger) func(http.Handler) http.Handler { return requestLoggerWithCapture(l, nil, nil) },
+		"panic":   func(l *slog.Logger) func(http.Handler) http.Handler { return recoverTelemetry(l, nil) },
+	} {
+		var buf bytes.Buffer
+		handler := wrap(slog.New(slog.NewTextHandler(&buf, nil)))(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+			if name == "panic" {
+				panic("boom")
+			}
+		}))
+		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/hooks/secretKey123", nil))
+		if strings.Contains(buf.String(), "secretKey123") || !strings.Contains(buf.String(), "path=/hooks/{hookKey}") {
+			t.Fatalf("%s log = %q, want the hook key hidden", name, buf.String())
+		}
+	}
+}
+
+// The page a sign-in server sends the browser back to carries a one-time code in its
+// query. A sign-in for a connector on another machine ends with that address pasted
+// into the app, but a machine's own return page can receive it too.
+func TestRequestLoggerNeverRecordsAQueryString(t *testing.T) {
+	var buf bytes.Buffer
+	// A quick successful read is logged at trace level, so the handler asks for it.
+	log := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: LevelTrace}))
+	handler := requestLoggerWithCapture(log, nil, nil)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/oauth/mcp/callback?code=ONETIMECODE9&state=STATE9&iss=https%3A%2F%2Fidp.example.com", nil))
+	for _, leaked := range []string{"ONETIMECODE9", "STATE9", "idp.example.com", "code="} {
+		if strings.Contains(buf.String(), leaked) {
+			t.Fatalf("the request log holds %q: %s", leaked, buf.String())
+		}
+	}
+	if !strings.Contains(buf.String(), "path=/oauth/mcp/callback") {
+		t.Fatalf("the request log has no path: %s", buf.String())
+	}
+}
+
+func firstFailureController(w http.ResponseWriter, r *http.Request) {
+	envelope.WriteError(w, r, apierr.Internal("RUNTIME_CREATE_FAILED", "private"))
+}
+func secondFailureController(w http.ResponseWriter, r *http.Request) {
+	envelope.WriteError(w, r, apierr.Internal("RUNTIME_CREATE_FAILED", "private"))
+}
+func TestHTTPFingerprintIncludesFailureSite(t *testing.T) {
+	var fingerprints []string
+	for _, controller := range []http.HandlerFunc{firstFailureController, secondFailureController} {
+		router := chi.NewRouter()
+		router.Use(requestLoggerWithCapture(slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), nil, func(_ context.Context, _ error, _ map[string]string, fingerprint string, _ telemetrymeta.SafeRoute, _ telemetrymeta.FailureSite) {
+			fingerprints = append(fingerprints, fingerprint)
+		}))
+		router.Get("/failure", controller)
+		router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/failure", nil))
+	}
+	if len(fingerprints) != 2 || fingerprints[0] == fingerprints[1] {
+		t.Fatalf("failure sites share a fingerprint: %v", fingerprints)
+	}
+}

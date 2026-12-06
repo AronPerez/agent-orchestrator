@@ -87,18 +87,21 @@ func (f *fakeStore) ListBacklogTasks(_ context.Context, filter domain.BacklogFil
 	}), nil
 }
 
-func (f *fakeStore) ListQueuedBacklogTasks(_ context.Context, now time.Time, limit int64) ([]domain.BacklogTask, error) {
+func (f *fakeStore) ListBacklogQueueProjects(_ context.Context) ([]domain.ProjectID, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	out := f.sorted(func(t domain.BacklogTask) bool {
-		return t.Status == domain.BacklogQueued &&
-			(t.NotBefore == nil || !t.NotBefore.After(now)) &&
-			(t.ExpiresAt == nil || t.ExpiresAt.After(now))
-	})
-	if int64(len(out)) > limit {
-		out = out[:limit]
+	seen := make(map[domain.ProjectID]bool)
+	for _, t := range f.tasks {
+		if t.Status == domain.BacklogQueued {
+			seen[t.ProjectID] = true
+		}
 	}
-	return out, nil
+	var projects []domain.ProjectID
+	for id := range seen {
+		projects = append(projects, id)
+	}
+	slices.Sort(projects)
+	return projects, nil
 }
 
 func (f *fakeStore) BacklogQueuePosition(_ context.Context, task domain.BacklogTask) (int, error) {
@@ -125,15 +128,31 @@ func (f *fakeStore) transition(id domain.BacklogTaskID, from []domain.BacklogTas
 	return true
 }
 
-func (f *fakeStore) ClaimBacklogTask(_ context.Context, id domain.BacklogTaskID, now, lease time.Time) (domain.BacklogTask, bool, error) {
-	ok := f.transition(id, []domain.BacklogTaskStatus{domain.BacklogQueued}, func(t *domain.BacklogTask) {
-		t.Status, t.ClaimCount, t.ClaimedAt, t.LeaseExpiresAt = domain.BacklogStarting, t.ClaimCount+1, &now, &lease
+func (f *fakeStore) ClaimBacklogQueueHead(_ context.Context, project domain.ProjectID, now, lease time.Time) (domain.BacklogTask, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	tasks := f.sorted(func(t domain.BacklogTask) bool {
+		return t.ProjectID == project && t.Status == domain.BacklogQueued &&
+			(t.ExpiresAt == nil || t.ExpiresAt.After(now))
 	})
-	if !ok {
+	if len(tasks) == 0 || (tasks[0].NotBefore != nil && tasks[0].NotBefore.After(now)) {
 		return domain.BacklogTask{}, false, nil
 	}
-	t, _, _ := f.GetBacklogTask(context.Background(), id)
-	return t, true, nil
+	t := f.tasks[tasks[0].ID]
+	t.Status, t.ClaimCount, t.ClaimedAt, t.LeaseExpiresAt = domain.BacklogStarting, t.ClaimCount+1, &now, &lease
+	return *t, true, nil
+}
+
+func (f *fakeStore) MarkBacklogTaskDispatched(_ context.Context, id domain.BacklogTaskID, claimCount int64, now time.Time) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	t, ok := f.tasks[id]
+	if !ok || t.Status != domain.BacklogStarting || t.ClaimCount != claimCount || t.DispatchedAt != nil ||
+		t.LeaseExpiresAt == nil || !t.LeaseExpiresAt.After(now) || (t.ExpiresAt != nil && !t.ExpiresAt.After(now)) {
+		return false, nil
+	}
+	t.DispatchedAt = &now
+	return true, nil
 }
 
 func (f *fakeStore) MarkBacklogTaskRunning(_ context.Context, id domain.BacklogTaskID, sid domain.SessionID, now time.Time) (bool, error) {
@@ -157,6 +176,7 @@ func (f *fakeStore) FailBacklogTask(_ context.Context, id domain.BacklogTaskID, 
 func (f *fakeStore) ReleaseBacklogTask(_ context.Context, id domain.BacklogTaskID, msg string, notBefore *time.Time, countAttempt bool, _ time.Time) (bool, error) {
 	return f.transition(id, []domain.BacklogTaskStatus{domain.BacklogStarting}, func(t *domain.BacklogTask) {
 		t.Status, t.ClaimedAt, t.LeaseExpiresAt, t.NotBefore, t.ErrorMessage = domain.BacklogQueued, nil, nil, notBefore, msg
+		t.DispatchedAt = nil
 		if countAttempt {
 			t.AttemptCount++
 		}

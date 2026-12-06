@@ -323,6 +323,15 @@ func TestFailedChatTurnIsOnSessionReads(t *testing.T) {
 	if sess.Status != domain.StatusNeedsInput {
 		t.Fatalf("status = %q, want needs_input", sess.Status)
 	}
+	// The plain-text field carries the provider's error on list and get alike.
+	if sess.LastTurnError != failure.Error {
+		t.Fatalf("get lastTurnError = %q, want %q", sess.LastTurnError, failure.Error)
+	}
+	for _, listed := range list {
+		if want := map[bool]string{true: failure.Error, false: ""}[listed.ID == "mer-1"]; listed.LastTurnError != want {
+			t.Fatalf("list %s lastTurnError = %q, want %q", listed.ID, listed.LastTurnError, want)
+		}
+	}
 }
 
 func TestTaskPreparationsStayOutOfSessionReads(t *testing.T) {
@@ -2660,6 +2669,7 @@ func TestListWorkspaceFilesScratchUsesFilesystem(t *testing.T) {
 	writeWorkspaceFile(t, root, "README.md", "one\ntwo\n")
 	writeWorkspaceFile(t, root, ".env", "TOKEN=secret\n")
 	writeWorkspaceFile(t, root, "nested/task.txt", "do it")
+	writeWorkspaceFile(t, root, "notes/long.md", strings.Repeat("a line of notes\n", 3000))
 	writeWorkspaceFile(t, root, ".git/config", "[core]\n")
 	if err := os.WriteFile(filepath.Join(root, "image.bin"), []byte{0, 1, 2, 3}, 0o644); err != nil {
 		t.Fatal(err)
@@ -2685,15 +2695,19 @@ func TestListWorkspaceFilesScratchUsesFilesystem(t *testing.T) {
 			t.Fatalf("%s status = %q, want added", file.Path, file.Status)
 		}
 	}
-	wantPaths := []string{".env", "README.md", "image.bin", "nested/task.txt"}
+	wantPaths := []string{".env", "README.md", "image.bin", "nested/task.txt", "notes/long.md"}
 	if strings.Join(paths, "|") != strings.Join(wantPaths, "|") {
 		t.Fatalf("paths = %#v, want %#v", paths, wantPaths)
 	}
-	if byPath["README.md"].Additions != 0 || byPath["README.md"].Deletions != 0 {
-		t.Fatalf("README counts = +%d -%d, want +0 -0", byPath["README.md"].Additions, byPath["README.md"].Deletions)
+	// Every scratch file is new: the row counts its lines, as opening it does.
+	if byPath["README.md"].Additions != 2 || byPath["README.md"].Deletions != 0 {
+		t.Fatalf("README counts = +%d -%d, want +2 -0", byPath["README.md"].Additions, byPath["README.md"].Deletions)
 	}
-	if byPath["nested/task.txt"].Additions != 0 {
-		t.Fatalf("nested/task.txt additions = %d, want 0", byPath["nested/task.txt"].Additions)
+	if byPath["nested/task.txt"].Additions != 1 {
+		t.Fatalf("nested/task.txt additions = %d, want 1", byPath["nested/task.txt"].Additions)
+	}
+	if byPath["notes/long.md"].Additions != 3000 {
+		t.Fatalf("notes/long.md additions = %d, want 3000 past the binary sniff", byPath["notes/long.md"].Additions)
 	}
 	if !byPath["image.bin"].Binary || byPath["image.bin"].Additions != 0 || byPath["image.bin"].Deletions != 0 {
 		t.Fatalf("binary summary = %#v, want binary with zero counts", byPath["image.bin"])
@@ -2945,6 +2959,7 @@ type fakeCommander struct {
 	killsAtSpawn      int
 	restoreErr        error
 	restoreResult     sessionmanager.RestoreResult
+	restorePicks      sessionmanager.RestoreSettings
 	readyErr          error
 	backgroundResult  string
 	backgroundErr     error
@@ -2991,7 +3006,8 @@ func (*fakeCommander) PrepareTaskWorkspace(context.Context, domain.ProjectRecord
 func (*fakeCommander) CancelTaskPreparation(context.Context, domain.TaskPreparationToken) error {
 	return nil
 }
-func (f *fakeCommander) RestoreWithMode(context.Context, domain.SessionID) (sessionmanager.RestoreResult, error) {
+func (f *fakeCommander) RestoreWithSettings(_ context.Context, _ domain.SessionID, picks sessionmanager.RestoreSettings) (sessionmanager.RestoreResult, error) {
+	f.restorePicks = picks
 	if f.restoreErr != nil {
 		return sessionmanager.RestoreResult{}, f.restoreErr
 	}
@@ -3486,6 +3502,27 @@ func TestSpawnBlocksDefinitelyMissingHarnessBeforeManager(t *testing.T) {
 	}
 	if readiness.calls != 1 || readiness.purpose != domain.AgentReadinessPurposeLaunch {
 		t.Fatalf("readiness call = count %d purpose %q", readiness.calls, readiness.purpose)
+	}
+}
+
+func TestSpawnMarksOnlyPreLaunchCancellation(t *testing.T) {
+	cfg := ports.SpawnConfig{ProjectID: "mer", Kind: domain.KindWorker, Harness: domain.HarnessCodex}
+	st := newFakeStore()
+	st.projects["mer"] = domain.ProjectRecord{ID: "mer"}
+	manager := &fakeCommander{spawnErr: context.Canceled}
+	readiness := &fakeAgentReadiness{err: context.Canceled}
+	svc := NewWithDeps(Deps{Manager: manager, Store: st, AgentReadiness: readiness})
+
+	_, _, _, err := svc.Spawn(t.Context(), cfg)
+	var beforeLaunch *ports.SpawnCanceledBeforeLaunchError
+	if !errors.As(err, &beforeLaunch) || !errors.Is(err, context.Canceled) || manager.spawnCtx != nil {
+		t.Fatalf("readiness cancellation = %v, manager called = %v", err, manager.spawnCtx != nil)
+	}
+
+	readiness.err = nil
+	_, _, _, err = svc.Spawn(t.Context(), cfg)
+	if err == nil || errors.As(err, &beforeLaunch) || manager.spawnCtx == nil {
+		t.Fatalf("manager cancellation = %v, manager called = %v; want ordinary launch error", err, manager.spawnCtx != nil)
 	}
 }
 

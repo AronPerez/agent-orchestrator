@@ -52,6 +52,7 @@ func (h *harness) tick(t *testing.T) {
 	if err := h.svc.Tick(context.Background(), h.now); err != nil {
 		t.Fatalf("tick: %v", err)
 	}
+	h.svc.WaitForLaunches()
 }
 
 // idleAll lets every live backlog session finish its turn, freeing its slot.
@@ -80,8 +81,8 @@ func TestTickStartsInPriorityThenSequenceOrder(t *testing.T) {
 	}
 }
 
-// replay runs a fixed 20-task scenario and returns the start order.
-func replay(t *testing.T) []string {
+// replay runs a fixed 20-task scenario and returns each project's start order.
+func replay(t *testing.T) (a, b []string) {
 	h := newHarness(t, project("a", 3, 2), project("b", 2, 2))
 	bands := []domain.BacklogPriority{domain.BacklogNormal, domain.BacklogHigh, domain.BacklogLow, domain.BacklogUrgent}
 	for i := 0; i < 20; i++ {
@@ -96,16 +97,24 @@ func replay(t *testing.T) []string {
 		h.idleAll()
 		h.now = h.now.Add(3 * time.Minute)
 	}
-	return h.spawner.prompts()
+	for _, prompt := range h.spawner.prompts() {
+		if strings.HasPrefix(prompt, "a-") {
+			a = append(a, prompt)
+		} else {
+			b = append(b, prompt)
+		}
+	}
+	return a, b
 }
 
 func TestTickIsReplayable(t *testing.T) {
-	first, second := replay(t), replay(t)
-	if len(first) != 20 {
-		t.Fatalf("started %d tasks, want all 20", len(first))
+	a, b := replay(t)
+	a2, b2 := replay(t)
+	if len(a)+len(b) != 20 {
+		t.Fatalf("started %d tasks, want all 20", len(a)+len(b))
 	}
-	if !slices.Equal(first, second) {
-		t.Fatalf("same input gave different start orders:\n%v\n%v", first, second)
+	if !slices.Equal(a, a2) || !slices.Equal(b, b2) {
+		t.Fatalf("same input gave different per-project start orders:\n%v %v\n%v %v", a, b, a2, b2)
 	}
 }
 
@@ -123,6 +132,115 @@ func TestTickRespectsMaxStartsPerPass(t *testing.T) {
 	used, limit, err := h.svc.Slots(context.Background(), "p")
 	if err != nil || used != 3 || limit != 3 {
 		t.Fatalf("slots = %d/%d, %v; want 3/3", used, limit, err)
+	}
+}
+
+func TestSlowLaunchDoesNotBlockLaterTicks(t *testing.T) {
+	h := newHarness(t, project("a", 2, 2), project("b", 1, 1))
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer h.svc.WaitForLaunches()
+	defer cancel()
+	startedA, startedB := make(chan struct{}), make(chan struct{})
+	h.spawner.fail = func(cfg ports.SpawnConfig) error {
+		if cfg.ProjectID == "a" {
+			close(startedA)
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		close(startedB)
+		return nil
+	}
+	a := h.add(t, "a", "a-1", domain.BacklogUrgent)
+	h.add(t, "a", "a-2", domain.BacklogUrgent)
+	if err := h.svc.Tick(ctx, t0); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-startedA:
+	case <-ctx.Done():
+		t.Fatal("first launch never started")
+	}
+	h.add(t, "b", "b-1", domain.BacklogLow)
+	if err := h.svc.Tick(ctx, t0.Add(spawnLease)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-startedB:
+	case <-ctx.Done():
+		t.Fatal("project b never started during project a's launch")
+	}
+	if task := h.store.status(a.ID); task.Status != domain.BacklogStarting || task.DispatchedAt == nil {
+		t.Fatalf("in-flight task = %+v, want starting even after its lease", task)
+	}
+	if got := h.spawner.prompts(); !slices.Equal(got, []string{"a-1", "b-1"}) {
+		t.Fatalf("starts = %v, want a-1 and b-1", got)
+	}
+}
+
+func TestShutdownRequeuesOnlyProvenPreLaunchCancellations(t *testing.T) {
+	h := newHarness(t, project("a", 1, 1), project("b", 1, 1), project("c", 1, 1))
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer h.svc.WaitForLaunches()
+	defer cancel()
+	inFlight := make(chan struct{}, 3)
+	h.spawner.fail = func(cfg ports.SpawnConfig) error {
+		inFlight <- struct{}{}
+		<-ctx.Done()
+		if cfg.ProjectID == "c" {
+			return ctx.Err()
+		}
+		return &ports.SpawnCanceledBeforeLaunchError{Cause: ctx.Err()}
+	}
+	a := h.add(t, "a", "prepare a", domain.BacklogNormal)
+	b := h.add(t, "b", "prepare b", domain.BacklogNormal)
+	c := h.add(t, "c", "possibly launched", domain.BacklogNormal)
+	if err := h.svc.Tick(ctx, h.now); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		select {
+		case <-inFlight:
+		case <-ctx.Done():
+			t.Fatal("launch did not reach its cancellation point")
+		}
+	}
+	cancel()
+	h.svc.WaitForLaunches()
+	for _, id := range []domain.BacklogTaskID{a.ID, b.ID} {
+		task := h.store.status(id)
+		if task.Status != domain.BacklogQueued || task.DispatchedAt != nil || task.AttemptCount != 0 || task.NotBefore != nil {
+			t.Fatalf("pre-launch cancellation = %+v, want queued without retry penalty", task)
+		}
+	}
+	if task := h.store.status(c.ID); task.Status != domain.BacklogFailed || !strings.Contains(task.ErrorMessage, "not retried") {
+		t.Fatalf("unclassified cancellation = %+v, want failed without retry", task)
+	}
+}
+
+func TestSlowLaunchUsesCompletionTimeAndSkipsExpiredNextTask(t *testing.T) {
+	h := newHarness(t, project("p", 2, 2))
+	a := h.add(t, "p", "a", domain.BacklogNormal)
+	b, _, err := h.svc.Enqueue(context.Background(), EnqueueInput{
+		ProjectID: "p", Prompt: "b", Priority: domain.BacklogNormal, ExpiresIn: time.Minute,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.spawner.fail = func(ports.SpawnConfig) error {
+		h.now = t0.Add(3 * time.Minute)
+		return nil
+	}
+	h.tick(t)
+	task := h.store.status(a.ID)
+	if task.StartedAt == nil || !task.StartedAt.Equal(h.now) {
+		t.Fatalf("launch timestamp = %v, want completion time %v", task.StartedAt, h.now)
+	}
+	if task := h.store.status(b.ID); task.Status != domain.BacklogQueued || task.ClaimCount != 0 {
+		t.Fatalf("task that expired during launch = %+v, want unclaimed", task)
+	}
+	h.tick(t)
+	if task := h.store.status(b.ID); task.Status != domain.BacklogExpired {
+		t.Fatalf("expired task = %+v", task)
 	}
 }
 
@@ -169,7 +287,7 @@ func TestFullProjectDoesNotBlockOtherProjects(t *testing.T) {
 	h := newHarness(t, project("a", 1, 1), project("b", 1, 1))
 	h.add(t, "a", "a-1", domain.BacklogUrgent)
 	h.tick(t)
-	for i := 0; i < 5; i++ {
+	for i := 0; i < 201; i++ {
 		h.add(t, "a", fmt.Sprintf("a-wait-%d", i), domain.BacklogUrgent)
 	}
 	h.add(t, "b", "b-1", domain.BacklogLow)
@@ -196,8 +314,6 @@ func TestPausedConfigHoldsProjectAndKeepsTaskQueued(t *testing.T) {
 	}
 }
 
-// A launch whose session row was never created cannot have delivered its
-// prompt, so it is the one failure that is retried.
 func TestUnstartedLaunchBacksOffThenFails(t *testing.T) {
 	h := newHarness(t, project("p", 3, 3))
 	h.spawner.fail = func(ports.SpawnConfig) error {
@@ -235,13 +351,59 @@ func TestUnstartedLaunchBacksOffThenFails(t *testing.T) {
 	}
 }
 
-// Any other launch failure may come after the prompt was delivered (a TUI
+func TestBackoffHoldsProjectAndUsesFailureTime(t *testing.T) {
+	h := newHarness(t, project("a", 3, 3), project("b", 1, 1))
+	head := h.add(t, "a", "head", domain.BacklogNormal)
+	next := h.add(t, "a", "next", domain.BacklogNormal)
+	h.spawner.fail = func(ports.SpawnConfig) error {
+		h.now = t0.Add(3 * time.Minute)
+		return apierr.Conflict("WORKSPACE_PROVISION_FAILED", "setup failed", nil)
+	}
+	h.tick(t)
+	task := h.store.status(head.ID)
+	if task.NotBefore == nil || !task.NotBefore.Equal(t0.Add(4*time.Minute)) {
+		t.Fatalf("retry time = %v, want a minute after failure", task.NotBefore)
+	}
+	h.spawner.fail = nil
+	b := h.add(t, "b", "other project", domain.BacklogLow)
+	h.tick(t)
+	if h.store.status(next.ID).ClaimCount != 0 || h.store.status(b.ID).Status != domain.BacklogRunning {
+		t.Fatalf("starts = %v, want only the other project to start during backoff", h.spawner.prompts())
+	}
+	h.now = *task.NotBefore
+	h.tick(t)
+	if got := h.spawner.prompts(); !slices.Equal(got, []string{"head", "other project", "head", "next"}) {
+		t.Fatalf("starts = %v, want the retry before the next task", got)
+	}
+}
+
+func TestPreLaunchStageFailuresAreRetryable(t *testing.T) {
+	for _, code := range []string{
+		"SPAWN_CREATE_FAILED", "SPAWN_PROMPT_FAILED", "SPAWN_SYSTEM_PROMPT_FAILED",
+		"WORKSPACE_CREATE_FAILED", "WORKSPACE_PROVISION_FAILED", "SPAWN_BROWSER_CAPABILITY_FAILED",
+		"SPAWN_PREPARE_FAILED", "SPAWN_PROMPT_DELIVERY_FAILED", "SPAWN_LAUNCH_COMMAND_FAILED",
+		"SPAWN_SUPERVISOR_FAILED", "SPAWN_PREPARE_LAUNCH_FAILED",
+	} {
+		t.Run(code, func(t *testing.T) {
+			h := newHarness(t, project("p", 1, 1))
+			h.spawner.fail = func(ports.SpawnConfig) error { return apierr.Internal(code, "stage failed") }
+			task := h.add(t, "p", "task", domain.BacklogNormal)
+			h.tick(t)
+			got := h.store.status(task.ID)
+			if got.Status != domain.BacklogQueued || got.AttemptCount != 1 || got.DispatchedAt != nil || got.NotBefore == nil {
+				t.Fatalf("task after %s = %+v, want requeued with backoff", code, got)
+			}
+		})
+	}
+}
+
+// A runtime failure may come after the prompt was delivered (a TUI
 // gets it when its pane is created, and the manager's rollback deletes the
 // seed row), so it is never retried, even when no session row survives.
 func TestStartedLaunchFailureIsNotRetried(t *testing.T) {
 	h := newHarness(t, project("p", 3, 3))
 	h.spawner.fail = func(ports.SpawnConfig) error {
-		return apierr.Internal("SPAWN_LAUNCH_COMMAND_FAILED", "tmux: set pane option failed")
+		return apierr.Internal("RUNTIME_CREATE_FAILED", "tmux: set pane option failed")
 	}
 	a := h.add(t, "p", "a", domain.BacklogNormal)
 	for i := 0; i < 3; i++ {
@@ -351,9 +513,9 @@ func TestRunningTaskFailsWhenSessionMissing(t *testing.T) {
 // claimOnly simulates a daemon that died after claiming a task.
 func claimOnly(t *testing.T, h *harness, id domain.BacklogTaskID) domain.BacklogTask {
 	t.Helper()
-	task, ok, err := h.store.ClaimBacklogTask(context.Background(), id, h.now, h.now.Add(spawnLease))
-	if err != nil || !ok {
-		t.Fatalf("claim: %v %v", ok, err)
+	task, ok, err := h.store.ClaimBacklogQueueHead(context.Background(), "p", h.now, h.now.Add(spawnLease))
+	if err != nil || !ok || task.ID != id {
+		t.Fatalf("claim: %v %v %v", task.ID, ok, err)
 	}
 	return task
 }
@@ -361,10 +523,13 @@ func claimOnly(t *testing.T, h *harness, id domain.BacklogTaskID) domain.Backlog
 // After a crash, a claim with no session row is ambiguous too: startup
 // reconciliation deletes uncommitted seed rows, including one whose prompt was
 // delivered. It fails rather than retrying.
-func TestReconcileFailsExpiredClaimWithoutSession(t *testing.T) {
+func TestReconcileFailsExpiredDispatchedClaimWithoutSession(t *testing.T) {
 	h := newHarness(t, project("p", 3, 3))
 	a := h.add(t, "p", "a", domain.BacklogNormal)
-	claimOnly(t, h, a.ID)
+	claimed := claimOnly(t, h, a.ID)
+	if ok, err := h.store.MarkBacklogTaskDispatched(context.Background(), a.ID, claimed.ClaimCount, h.now); err != nil || !ok {
+		t.Fatalf("mark dispatched: %v %v", ok, err)
+	}
 	if err := h.svc.Reconcile(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -381,6 +546,22 @@ func TestReconcileFailsExpiredClaimWithoutSession(t *testing.T) {
 	h.tick(t)
 	if len(h.spawner.spawned) != 0 {
 		t.Fatalf("relaunched %d times, want none", len(h.spawner.spawned))
+	}
+}
+
+func TestReconcileRequeuesClaimBeforeDispatch(t *testing.T) {
+	h := newHarness(t, project("p", 3, 3))
+	a := h.add(t, "p", "a", domain.BacklogNormal)
+	claimOnly(t, h, a.ID)
+	if err := h.svc.Reconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if task := h.store.status(a.ID); task.Status != domain.BacklogQueued || task.AttemptCount != 0 {
+		t.Fatalf("task = %+v, want queued without counting a failure", task)
+	}
+	h.tick(t)
+	if task := h.store.status(a.ID); task.Status != domain.BacklogRunning || task.ClaimCount != 2 {
+		t.Fatalf("task = %+v, want running under a fresh claim", task)
 	}
 }
 

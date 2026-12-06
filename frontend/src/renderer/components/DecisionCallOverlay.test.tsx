@@ -1,25 +1,37 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { DecisionCall } from "../lib/decision-inbox";
 
-const { getMock, postMock, navigateMock, blocker } = vi.hoisted(() => ({
+const { getMock, postMock, navigateMock, inbox, decisionLinks } = vi.hoisted(() => ({
 	getMock: vi.fn(),
 	postMock: vi.fn(),
 	navigateMock: vi.fn(),
-	blocker: { current: undefined as undefined | { shouldBlockFn: (navigation: { action: string }) => boolean | Promise<boolean> } },
+	inbox: { entries: [] as { sourceHostId: string; call: { id: string } }[] },
+	decisionLinks: { open: true },
 }));
 vi.mock("../lib/host-clients", () => ({ clientForSessionHost: () => ({ GET: getMock, POST: postMock }) }));
-vi.mock("@tanstack/react-router", () => ({
-	useNavigate: () => navigateMock,
-	useBlocker: (options: { shouldBlockFn: (navigation: { action: string }) => boolean | Promise<boolean> }) => { blocker.current = options; },
-}));
+vi.mock("@tanstack/react-router", () => ({ useNavigate: () => navigateMock }));
 vi.mock("../hooks/useDecisionSessionTarget", () => ({ useDecisionMachine: () => ({ kind: "checking" }) }));
+// A decision link opens its call on the Decisions page, or, as a file whose session is gone does, opens nothing.
+vi.mock("../lib/use-decision-link-navigation", () => ({
+	useDecisionLinkNavigation: () => (url: string) => {
+		if (!decisionLinks.open) return false;
+		navigateMock({ to: "/decisions", search: { call: url.replace("ao://decisions/", "") } });
+		return true;
+	},
+}));
+// The shell's overlay reads the bell's list of waiting calls; the rest of the hook module is real.
+vi.mock("../hooks/useDecisionInbox", async (importOriginal) => ({
+	...await importOriginal<typeof import("../hooks/useDecisionInbox")>(),
+	useDecisionInbox: () => ({ entries: inbox.entries, localStates: new Map() }),
+}));
 
+import { useDecisionOverlayStore } from "../stores/decision-overlay-store";
 import { DECISION_RECEIPT_MS } from "./DecisionCallActions";
-import { DecisionCallOverlay } from "./DecisionCallOverlay";
+import { DecisionCallOverlay, DecisionCallOverlayHost } from "./DecisionCallOverlay";
 
 const call = (id: string): DecisionCall => ({
 	id,
@@ -50,16 +62,18 @@ beforeEach(() => {
 	});
 	postMock.mockReset();
 	navigateMock.mockReset();
-	blocker.current = undefined;
+	inbox.entries = [];
+	decisionLinks.open = true;
+	useDecisionOverlayStore.setState({ openId: undefined, returnFocus: null });
 });
 
 /** The bell's part: which calls wait, which is open, and the button focus returns to. */
 function Harness({ initial, waiting }: { initial: string | undefined; waiting: string[] }) {
 	const [openId, setOpenId] = useState(initial);
-	const bell = useRef<HTMLButtonElement>(null);
+	const [bell, setBell] = useState<HTMLButtonElement | null>(null);
 	return (
 		<>
-			<button ref={bell} type="button">Bell</button>
+			<button ref={setBell} type="button">Bell</button>
 			<span data-testid="open-id">{openId ?? "closed"}</span>
 			<DecisionCallOverlay waitingIds={waiting} openId={openId} onOpenIdChange={setOpenId} returnFocus={bell} />
 		</>
@@ -141,47 +155,54 @@ describe("DecisionCallOverlay", () => {
 		await waitFor(() => expect(screen.queryByRole("dialog", { name: "Close this decision?" })).not.toBeInTheDocument());
 	});
 
-	it("leaves before a link inside the call opens its page, so the page is not hidden behind it", async () => {
-		renderOverlay("dec_1");
-		await screen.findByRole("dialog", { name: "Decision 1 of 3" });
-		let blocked: boolean | Promise<boolean> | undefined;
-		act(() => { blocked = blocker.current!.shouldBlockFn({ action: "PUSH" }); });
-		expect(blocked).toBe(false);
-		expect(openId()).toBe("closed");
-	});
-
-	it("stays, with its text, while the page behind only tidies its own address", async () => {
+	it("leaves before a link inside the call opens what it names, so nothing opens behind it", async () => {
+		// The link names another call; on a page that already shows it, it leaves the overlay all the same.
+		details.dec_1 = { ...call("dec_1"), context: "Follows ao://decisions/dec_2." };
 		renderOverlay("dec_1");
 		const dialog = await screen.findByRole("dialog", { name: "Decision 1 of 3" });
-		await userEvent.click(await within(dialog).findByRole("button", { name: "Add a note" }));
-		await userEvent.type(within(dialog).getByRole("textbox", { name: "Note for the session" }), "not sent yet");
-		let blocked: boolean | Promise<boolean> = true;
-		act(() => { blocked = blocker.current!.shouldBlockFn({ action: "REPLACE" }); });
-		expect(blocked).toBe(false);
-		expect(openId()).toBe("dec_1");
-		expect(screen.queryByRole("dialog", { name: "Close this decision?" })).not.toBeInTheDocument();
-		expect(within(dialog).getByRole("textbox", { name: "Note for the session" })).toHaveValue("not sent yet");
+		await userEvent.click(await within(dialog).findByRole("link", { name: "Question dec_2" }));
+		expect(openId()).toBe("closed");
+		expect(navigateMock).toHaveBeenCalledWith({ to: "/decisions", search: { call: "dec_2" } });
 	});
 
 	it("asks before a link inside the call leaves unsent text behind; Cancel stays, Close and discard goes", async () => {
+		details.dec_1 = { ...call("dec_1"), context: "Follows ao://decisions/dec_2." };
 		renderOverlay("dec_1");
 		const dialog = await screen.findByRole("dialog", { name: "Decision 1 of 3" });
 		await userEvent.click(await within(dialog).findByRole("button", { name: "Add a note" }));
 		await userEvent.type(within(dialog).getByRole("textbox", { name: "Note for the session" }), "not sent yet");
+		const link = await within(dialog).findByRole("link", { name: "Question dec_2" });
 
-		let first: boolean | Promise<boolean> = false;
-		act(() => { first = blocker.current!.shouldBlockFn({ action: "PUSH" }); });
+		await userEvent.click(link);
 		await userEvent.click(within(await screen.findByRole("dialog", { name: "Close this decision?" })).getByRole("button", { name: "Cancel" }));
-		await expect(first).resolves.toBe(true);
+		expect(navigateMock).not.toHaveBeenCalled();
 		expect(openId()).toBe("dec_1");
 		expect(within(dialog).getByRole("textbox", { name: "Note for the session" })).toHaveValue("not sent yet");
 
-		let second: boolean | Promise<boolean> = true;
-		act(() => { second = blocker.current!.shouldBlockFn({ action: "PUSH" }); });
+		await userEvent.click(link);
 		await userEvent.click(within(await screen.findByRole("dialog", { name: "Close this decision?" })).getByRole("button", { name: "Close and discard" }));
-		await expect(second).resolves.toBe(false);
+		expect(navigateMock).toHaveBeenCalledWith({ to: "/decisions", search: { call: "dec_2" } });
 		expect(openId()).toBe("closed");
 		await waitFor(() => expect(screen.queryByRole("dialog", { name: "Close this decision?" })).not.toBeInTheDocument());
+	});
+
+	it("stays, with its text, when a link inside it opens nothing", async () => {
+		decisionLinks.open = false;
+		details.dec_1 = { ...call("dec_1"), context: "Follows ao://decisions/dec_2." };
+		renderOverlay("dec_1");
+		const dialog = await screen.findByRole("dialog", { name: "Decision 1 of 3" });
+		const link = await within(dialog).findByRole("link", { name: "Question dec_2" });
+		await userEvent.click(link);
+		expect(openId()).toBe("dec_1");
+
+		await userEvent.click(within(dialog).getByRole("button", { name: "Add a note" }));
+		await userEvent.type(within(dialog).getByRole("textbox", { name: "Note for the session" }), "not sent yet");
+		await userEvent.click(link);
+		await userEvent.click(within(await screen.findByRole("dialog", { name: "Close this decision?" })).getByRole("button", { name: "Close and discard" }));
+		// Nothing opened, so nothing was left behind: the call and its note are still there.
+		expect(openId()).toBe("dec_1");
+		expect(within(dialog).getByRole("textbox", { name: "Note for the session" })).toHaveValue("not sent yet");
+		expect(navigateMock).not.toHaveBeenCalled();
 	});
 
 	it("leaves without asking when nothing was typed", async () => {
@@ -191,5 +212,37 @@ describe("DecisionCallOverlay", () => {
 		await userEvent.click(within(dialog).getByRole("button", { name: "Next decision" }));
 		expect(openId()).toBe("dec_2");
 		expect(screen.queryByText("Close this decision?")).not.toBeInTheDocument();
+	});
+});
+
+describe("DecisionCallOverlayHost", () => {
+	/** A page whose bell may go away, as Home has none, with the shell's overlay beside it. */
+	function Shell({ withBell }: { withBell: boolean }) {
+		return (
+			<>
+				{withBell ? <button type="button" data-telemetry-id="topbar.notifications">Bell</button> : null}
+				<DecisionCallOverlayHost />
+			</>
+		);
+	}
+
+	it("draws the call the bell opened, steps through the calls that wait, and stays when the bell goes away", async () => {
+		inbox.entries = [{ sourceHostId: "local", call: { id: "dec_1" } }, { sourceHostId: "local", call: { id: "dec_2" } }];
+		const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+		const view = render(<QueryClientProvider client={client}><Shell withBell /></QueryClientProvider>);
+		act(() => useDecisionOverlayStore.getState().open("dec_1", screen.getByRole("button", { name: "Bell" })));
+		const dialog = await screen.findByRole("dialog", { name: "Decision 1 of 2" });
+		await userEvent.click(await within(dialog).findByRole("button", { name: "Add a note" }));
+		await userEvent.type(within(dialog).getByRole("textbox", { name: "Note for the session" }), "not sent yet");
+
+		// The page changes to one without a bell, as a redirect to Home does: the call and its text stay.
+		view.rerender(<QueryClientProvider client={client}><Shell withBell={false} /></QueryClientProvider>);
+		expect(screen.getByRole("dialog", { name: "Decision 1 of 2" })).toBeInTheDocument();
+		expect(screen.getByRole("textbox", { name: "Note for the session" })).toHaveValue("not sent yet");
+
+		await userEvent.click(screen.getByRole("button", { name: "Close decision" }));
+		await userEvent.click(within(await screen.findByRole("dialog", { name: "Close this decision?" })).getByRole("button", { name: "Close and discard" }));
+		await waitFor(() => expect(screen.queryByRole("dialog", { name: "Decision 1 of 2" })).not.toBeInTheDocument());
+		expect(useDecisionOverlayStore.getState().openId).toBeUndefined();
 	});
 });

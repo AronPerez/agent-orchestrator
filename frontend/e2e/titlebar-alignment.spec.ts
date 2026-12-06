@@ -189,6 +189,12 @@ for (const mode of ["chat", "tui"] as const) {
 		// The per-frame variables must stay off <html>, which would restyle the whole document.
 		expect(await page.evaluate(() => document.documentElement.style.getPropertyValue("--ao-sidebar-layout-width"))).toBe("");
 		expect(positions.at(-1)!).toBeLessThan(positions[0] - 20);
-		for (let i = 1; i < positions.length; i++) expect(positions[i]).toBeLessThanOrEqual(positions[i - 1] + 1);
+		// The shell spring may overshoot the rail and settle back a few pixels
+		// (8px on a slow CI runner):
+		// the title sweeps left to its lowest point, then only eases back.
+		const lowestAt = positions.indexOf(Math.min(...positions));
+		for (let i = 1; i <= lowestAt; i++) expect(positions[i]).toBeLessThanOrEqual(positions[i - 1] + 1);
+		for (let i = lowestAt + 1; i < positions.length; i++) expect(positions[i]).toBeGreaterThanOrEqual(positions[i - 1] - 1);
+		expect(positions.at(-1)! - positions[lowestAt]!).toBeLessThan(16);
 	});
 }

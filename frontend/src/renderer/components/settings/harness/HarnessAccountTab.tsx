@@ -69,7 +69,7 @@ export function HarnessAccountTab({ details, hostId, cloud, authWorkflowActive, 
 	// Sessions that must end first turn Update into a way to find them.
 	const blockedBy = advisoryInUse(details.advisory);
 	const updateBlocked = Boolean(blockedBy);
-	// Subscription accounts are for local Claude Code and Codex.
+	// Subscription accounts are for local Claude Code, Codex and agy.
 	const accountProvider = isInstalled ? agentAccountProviderFor(details.agentId) : null;
 	// A harness with one sign-in per computer shows its limits under that sign-in.
 	const signInHarness = isInstalled ? providerLimitsHarness(details.agentId) : null;
@@ -132,6 +132,10 @@ export function HarnessAccountTab({ details, hostId, cloud, authWorkflowActive, 
 		: details.canRelogin || canStartUnknownLogin ? <Button type="button" data-terminal-focus-handoff="true" size="default" variant="secondary" className="min-w-20" disabled={authWorkflowActive} onClick={onLogin}>
 			{t(details.isDocumentationAction ? "settings.harness.viewDocumentation" : details.isSetupAction ? details.canRelogin ? "settings.harness.openSetup" : "settings.harness.setup" : details.canRelogin ? "settings.harness.loginAgain" : "settings.harness.login")}
 		</Button> : null;
+	// Only a row that itself says signed out makes the quota check's answer a repeat:
+	// agy's reads unknown or connected when it cannot tell.
+	const signInLimits = signInHarness ? <ProviderLimitsMeters harness={signInHarness} hostId={hostId} hideSignedOut={details.authStatus === "unauthorized"} signedInNow={signedIn} signInRunning={Boolean(rowAuthWorkflow)}
+		authorized={details.authStatus ? details.authStatus === "authorized" : undefined} className="px-3 py-2.5 [&>div:first-child]:mt-0" /> : null;
 	return <div ref={rootRef} className="flex flex-col gap-6">
 		{/* Always mounted, so the change is announced. A bare live region, not
 		    role="status": the tab's own progress statuses stay the only ones. */}
@@ -170,14 +174,10 @@ export function HarnessAccountTab({ details, hostId, cloud, authWorkflowActive, 
 				{accountAction}
 				{isInstalled && authPlan?.logoutCommand && authPlan.available && (details.authStatus === "authorized" || details.authStatus === "configured") ? <Button type="button" size="sm" variant="secondary" disabled={details.busy || authWorkflowActive} onClick={onLogout}><LogOut aria-hidden="true" />{t("settings.harness.logout")}</Button> : null}
 			</HarnessDetailRow>}
-			{/* Only a row that itself says signed out makes the quota check's answer a repeat:
-			    agy's reads unknown or connected when it cannot tell. */}
-			{signInHarness ? <ProviderLimitsMeters harness={signInHarness} hostId={hostId} hideSignedOut={details.authStatus === "unauthorized"} signedInNow={signedIn} signInRunning={Boolean(rowAuthWorkflow)}
-				authorized={details.authStatus ? details.authStatus === "authorized" : undefined} className="px-3 py-2.5 [&>div:first-child]:mt-0" /> : null}
 			{loginPanel}
 		</HarnessDetailGroup> : null}
 		{savedKeys}
-		{accountProvider ? <AgentAccountsPanel provider={accountProvider} hostId={hostId} loginMethods={authPlan?.methods} customEndpoint={isInstalled ? authPlan?.customEndpoint : undefined} cliLogin={{
+		{accountProvider ? <AgentAccountsPanel provider={accountProvider} hostId={hostId} loginMethods={authPlan?.methods} customEndpoint={isInstalled ? authPlan?.customEndpoint : undefined} signInBlocked={Boolean(loginPanel || rowAuthWorkflow)} signInLimits={signInLimits} cliLogin={{
 			disabled: authBusy || authWorkflowActive || details.busy || !authPlan?.available || authPlan.action === "instructions",
 			canLogout: Boolean(authPlan?.logoutCommand),
 			onSignIn: onLogin,

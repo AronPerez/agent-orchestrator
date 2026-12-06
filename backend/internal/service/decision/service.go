@@ -4,7 +4,6 @@ package decision
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"sort"
@@ -15,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/apierr"
 )
 
@@ -535,7 +535,7 @@ func (s *Service) answeredWithKey(ctx context.Context, callID, key string) (bool
 	}
 	entries, err := s.store.ListDecisionEntries(ctx, callID)
 	if err != nil {
-		return false, fmt.Errorf("read decision entries: %w", err)
+		return false, errors.Errorf("read decision entries: %w", err)
 	}
 	digest := domain.DecisionIdempotencyKeyDigest(key)
 	for _, entry := range entries {

@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent } from "@testing-library/react";
 import { AUTOMATION_TEMPLATES } from "../lib/automation-templates";
+import { AutomationChangedError } from "../lib/automation-host-error";
 import { CloudCpError } from "../lib/cloud-cp";
 import { useUiStore } from "../stores/ui-store";
 import { AutomationsView } from "./AutomationsView";
@@ -16,6 +17,21 @@ const mocks = vi.hoisted(() => ({
 	automations: [] as Array<Record<string, unknown>>,
 	create: vi.fn(),
 	update: vi.fn(),
+	runLocal: vi.fn(),
+	removeLocal: vi.fn(),
+	// Other hosts' automations (unset: only this computer's `automations`), the shell's saved hosts and their projects.
+	hosts: undefined as undefined | Array<Record<string, unknown>>,
+	shell: null as null | Record<string, unknown>,
+	// The host each write hook was built for, in render order (undefined: this computer).
+	hookHosts: { create: [] as unknown[], update: [] as unknown[], remove: [] as unknown[], run: [] as unknown[], runs: [] as unknown[] },
+	// The host each form lookup (agents, project defaults, model lists) was made for.
+	readinessHosts: [] as unknown[],
+	defaultsHosts: [] as unknown[],
+	modelHosts: [] as unknown[],
+	runUnsupported: [] as string[],
+	// The host each edit/toggle was actually sent to, and whether a create is in flight.
+	mutatedOn: [] as unknown[],
+	createPending: false,
 	runsError: null as Error | null,
 	runs: [] as unknown[],
 	capture: vi.fn(),
@@ -31,6 +47,8 @@ const mocks = vi.hoisted(() => ({
 	navigate: vi.fn(),
 	// AO Cloud automations (the cloud hooks below).
 	cloudAvailable: false,
+	// Why AO Cloud gave no model list (unset: it lists the catalog below).
+	cloudCatalogGap: undefined as "failed" | "unavailable" | undefined,
 	cloudAutomations: [] as Array<Record<string, unknown>>,
 	cloudRuns: [] as Array<Record<string, unknown>>,
 	cloudUserId: "u1",
@@ -57,15 +75,24 @@ vi.mock("../lib/platform", async (importOriginal) => ({
 }));
 
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => mocks.navigate }));
+vi.mock("../lib/shell-context", async (importOriginal) => ({
+	...await importOriginal<typeof import("../lib/shell-context")>(),
+	useShellMaybe: () => mocks.shell,
+}));
+vi.mock("./settings/ConnectMobileContent", async (importOriginal) => ({
+	...await importOriginal<typeof import("./settings/ConnectMobileContent")>(),
+	fetchMobileStatus: async () => ({ endpoints: [{ kind: "tunnel", secure: true, host: "box.example.com", port: 443 }] }),
+}));
 const codexSnapshot = { id: "codex", label: "Codex", installation: { state: "installed", freshness: "fresh" }, authentication: { state: "authorized", freshness: "fresh" }, effectiveReadiness: "ready", usageCount: 3, lastUsedAt: null };
 const ampSnapshot = { ...codexSnapshot, id: "amp", label: "Amp" };
+const claudeSnapshot = { ...codexSnapshot, id: "claude-code", label: "Claude Code" };
 const cursorSnapshot = { id: "cursor", label: "Cursor", installation: { state: "not_installed", freshness: "fresh" }, authentication: { state: "unknown", freshness: "stale" }, effectiveReadiness: "not_ready", usageCount: 0, lastUsedAt: null };
-vi.mock("../hooks/useAgentReadinessQuery", () => ({ useAgentReadinessQuery: () => ({ data: { agents: [mocks.fallbackAmp ? { ...codexSnapshot, effectiveReadiness: "not_ready" } : codexSnapshot, cursorSnapshot, ampSnapshot] } }) }));
-vi.mock("../hooks/useProjectDefaultWorker", () => ({ useProjectWorkerDefaults: (projectId: string) => (mocks.lookupProjects.push(projectId), { loaded: mocks.defaultsLoaded, harness: mocks.defaultWorker, agentConfig: mocks.baseTuning, worker: { agent: mocks.defaultWorker, agentConfig: mocks.workerTuning } }) }));
+vi.mock("../hooks/useAgentReadinessQuery", () => ({ useAgentReadinessQuery: (_enabled?: boolean, hostId?: string) => (mocks.readinessHosts.push(hostId), { data: { agents: hostId ? [claudeSnapshot] : [mocks.fallbackAmp ? { ...codexSnapshot, effectiveReadiness: "not_ready" } : codexSnapshot, cursorSnapshot, ampSnapshot] } }) }));
+vi.mock("../hooks/useProjectDefaultWorker", () => ({ useProjectWorkerDefaults: (projectId: string, hostId?: string) => (mocks.lookupProjects.push(projectId), mocks.defaultsHosts.push(hostId), { loaded: mocks.defaultsLoaded, harness: mocks.defaultWorker, agentConfig: mocks.baseTuning, worker: { agent: mocks.defaultWorker, agentConfig: mocks.workerTuning } }) }));
 vi.mock("../hooks/useWorkspaceQuery", () => ({ useWorkspaceQuery: () => ({ data: mocks.workspaces }), useCloudProjectsQuery: () => ({ data: mocks.cloudProjects ?? (mocks.cloudProjectsLoaded ? [] : undefined) }) }));
 vi.mock("../hooks/useAgentModelsQuery", () => ({
 	agentModelsQueryKey: (agentId: string, projectId: string) => ["agent-models", agentId, projectId],
-	agentModelsQueryOptions: (agentId: string, projectId: string) => (mocks.lookupProjects.push(projectId), {
+	agentModelsQueryOptions: (agentId: string, projectId: string, hostId?: string) => (mocks.lookupProjects.push(projectId), mocks.modelHosts.push(hostId), {
 		queryKey: ["agent-models", agentId, projectId],
 		queryFn: async () => agentId === "amp" ? ({ models: [{ id: "smart", label: "Smart", isDefault: true }, { id: "rush", label: "Rush" }], allowCustom: false, customModelEntry: "none", selectionMode: "mode" }) : mocks.catalogWarning ? ({ models: [], warning: mocks.catalogWarning, allowCustom: false, customModelEntry: "none", selectionMode: "catalog" }) : ({
 			models: [{ id: "gpt-5", label: "GPT-5", isDefault: true, efforts: ["low", "high"], defaultEffort: "high" }, { id: "capable", label: "Capable", efforts: ["low", "high"], defaultEffort: "high" }, { id: "plain", label: "Plain", efforts: [] }, { id: "project-model", label: "Project model", efforts: ["minimal", "low"], defaultEffort: "low" }],
@@ -82,13 +109,35 @@ vi.mock("../hooks/useAgentModelsQuery", () => ({
 vi.mock("../hooks/useSettings", () => ({ useSettings: () => ({ settings: {} }) }));
 vi.mock("../hooks/useAutomations", async (importOriginal) => ({
 	...await importOriginal<typeof import("../hooks/useAutomations")>(),
-	useAutomations: () => ({ data: mocks.automations, isLoading: false, error: null }),
-	useCreateAutomation: () => ({ mutateAsync: mocks.create, isPending: false, error: null }),
-	useUpdateAutomation: () => ({ mutateAsync: mocks.update, isPending: false, error: null }),
-	useDeleteAutomation: () => ({ mutate: vi.fn(), isPending: false, error: null }),
-	useAutomationRuns: () => ({ data: mocks.runs, isLoading: false, error: mocks.runsError }),
+	useAllAutomations: () => ({ hosts: mocks.hosts ?? [{ hostId: "local", automations: mocks.automations, status: "ready", stale: false, updatedAt: 0 }], isLoading: false }),
+	useAutomationRunSupported: (hostId?: string) => !mocks.runUnsupported.includes(hostId ?? "local"),
+	useCreateAutomation: (hostId?: string) => (mocks.hookHosts.create.push(hostId), { mutateAsync: mocks.create, isPending: mocks.createPending, error: null }),
+	useUpdateAutomation: (hostId?: string) => (mocks.hookHosts.update.push(hostId), { mutateAsync: (...args: unknown[]) => (mocks.mutatedOn.push(hostId), mocks.update(...args)), isPending: false, error: null }),
+	useDeleteAutomation: (hostId?: string) => (mocks.hookHosts.remove.push(hostId), { mutate: mocks.removeLocal, isPending: false, error: null }),
+	useRunAutomation: (hostId?: string) => (mocks.hookHosts.run.push(hostId), { mutateAsync: mocks.runLocal, isPending: false }),
+	useAutomationRuns: (_id: string | null, hostId?: string) => (mocks.hookHosts.runs.push(hostId), { data: mocks.runs, isLoading: false, error: mocks.runsError }),
 }));
 vi.mock("../hooks/useProviderConnections", () => ({ useProviderConnections: () => ({ data: mocks.providerConnections }) }));
+// AO Cloud's own model list for the account, as the control plane answers it: the same for each agent here.
+vi.mock("../hooks/useCloudModelCatalog", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("../hooks/useCloudModelCatalog")>();
+	const catalog = { models: [
+		{ id: "cloud-pro", displayName: "Cloud Pro", default: true, efforts: ["low", "medium", "high"], defaultEffort: "medium" },
+		{ id: "cloud-lite", displayName: "Cloud Lite", default: false, efforts: ["low", "high"], defaultEffort: "low" },
+	] };
+	return {
+		...actual,
+		useCloudModelCatalog: ({ orgId, enabled }: { orgId?: string; agent: string; enabled: boolean }) => {
+			const active = enabled && Boolean(orgId);
+			const gap = active ? mocks.cloudCatalogGap : undefined;
+			return { catalog: active && !gap ? catalog : undefined, gap, loading: false, isFetching: false, query: { refetch: vi.fn() } };
+		},
+		useCloudAgentCatalogOptions: (orgId?: string) => (agent: string) => orgId
+			// An unreadable list is unreadable on the agent rail too.
+			? { queryKey: ["cloud-models", orgId, agent], queryFn: async () => { if (mocks.cloudCatalogGap) throw new Error("model list unavailable"); return catalog; }, select: (listed: typeof catalog) => actual.cloudCatalogAsAgentCatalog(agent, listed) }
+			: undefined,
+	};
+});
 vi.mock("../hooks/useCloudOffering", () => ({ useCloudOffering: () => ({ chatHarnesses: ["claude-code", "codex", "cursor"] }) }));
 vi.mock("../hooks/useCloudAutomations", async (importOriginal) => ({
 	...await importOriginal<typeof import("../hooks/useCloudAutomations")>(),
@@ -103,9 +152,11 @@ vi.mock("../hooks/useCloudAutomations", async (importOriginal) => ({
 
 // Every test starts with AO Cloud automations off, as on a desktop signed out of AO Cloud.
 beforeEach(() => {
-	mocks.cloudAvailable = false; mocks.cloudAutomations = []; mocks.cloudRuns = []; mocks.cloudUserId = "u1"; mocks.providerConnections = undefined; mocks.cloudProjectsLoaded = false; mocks.cloudProjects = undefined;
+	mocks.cloudAvailable = false; mocks.cloudCatalogGap = undefined; mocks.cloudAutomations = []; mocks.cloudRuns = []; mocks.cloudUserId = "u1"; mocks.providerConnections = undefined; mocks.cloudProjectsLoaded = false; mocks.cloudProjects = undefined;
 	mocks.createCloudError = null; mocks.createCloudVariables = undefined; mocks.updateCloudError = null;
-	for (const mock of [mocks.createCloud, mocks.updateCloud, mocks.removeCloud, mocks.runNow, mocks.subscribe, mocks.navigate]) mock.mockReset();
+	for (const mock of [mocks.createCloud, mocks.updateCloud, mocks.removeCloud, mocks.runNow, mocks.runLocal, mocks.removeLocal, mocks.subscribe, mocks.navigate]) mock.mockReset();
+	mocks.hosts = undefined; mocks.shell = null; mocks.runUnsupported = []; mocks.mutatedOn = []; mocks.createPending = false; mocks.readinessHosts = []; mocks.defaultsHosts = []; mocks.modelHosts = [];
+	for (const key of Object.keys(mocks.hookHosts) as Array<keyof typeof mocks.hookHosts>) mocks.hookHosts[key] = [];
 });
 
 function renderView(ui: ReactNode = <AutomationsView />) {
@@ -508,6 +559,34 @@ describe("AutomationsView", () => {
 		expect(mocks.update).toHaveBeenCalledWith({ id: "automation-1", body: { displayName: "Review renamed", prompt: "Review" } });
 	});
 
+	it("starts each local run fresh unless it is set to continue the last run", async () => {
+		const user = userEvent.setup();
+		renderView();
+		await openBlankCreate(user);
+		let dialog = screen.getByRole("dialog", { name: "New automation" });
+		expect(within(dialog).getByRole("combobox", { name: "Each run" })).toHaveTextContent("Starts fresh");
+		await user.click(within(dialog).getByRole("button", { name: /^Project:/ }));
+		await user.click(screen.getByRole("menuitem", { name: "Demo" }));
+		await user.type(within(dialog).getByRole("textbox", { name: "Name" }), "Triage");
+		await user.type(within(dialog).getByRole("textbox", { name: "Prompt" }), "Triage new issues");
+		await user.click(within(dialog).getByRole("combobox", { name: "Each run" }));
+		await user.click(screen.getByRole("option", { name: "Continues the last run" }));
+		await user.click(within(dialog).getByRole("button", { name: "Create automation" }));
+		expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({ continueSession: true }));
+
+		mocks.automations = [{ id: "automation-1", projectId: "demo", displayName: "Triage", prompt: "Triage new issues", kind: "worker", harness: "codex", rrule: "FREQ=DAILY;BYHOUR=9;BYMINUTE=30;BYSECOND=0", timezone: "UTC", enabled: true, continueSession: true, nextRunAt: "2026-08-27T09:00:00Z", createdAt: "2026-08-26T09:00:00Z", updatedAt: "2026-08-26T09:00:00Z" }];
+		cleanup();
+		renderView();
+		await openDetails(user, "Triage");
+		expect(screen.getByRole("complementary", { name: "Triage" })).toHaveTextContent("Continues the last run");
+		await user.click(screen.getByRole("button", { name: "Edit Triage" }));
+		dialog = screen.getByRole("dialog", { name: "Edit automation" });
+		await user.click(within(dialog).getByRole("combobox", { name: "Each run" }));
+		await user.click(screen.getByRole("option", { name: "Starts fresh" }));
+		await user.click(within(dialog).getByRole("button", { name: "Save changes" }));
+		expect(mocks.update).toHaveBeenCalledWith({ id: "automation-1", body: { displayName: "Triage", prompt: "Triage new issues", continueSession: false } });
+	});
+
 	it("creates a weekly automation on the chosen weekday", async () => {
 		const user = userEvent.setup();
 		renderView();
@@ -535,6 +614,37 @@ describe("AutomationsView", () => {
 				rrule: "FREQ=WEEKLY;BYDAY=FR;BYHOUR=9;BYMINUTE=30;BYSECOND=0",
 			}),
 		);
+	});
+
+	it("creates a when-called automation without a schedule and shows its address", async () => {
+		const user = userEvent.setup();
+		const view = renderView();
+		await openBlankCreate(user);
+
+		const dialog = screen.getByRole("dialog", { name: "New automation" });
+		await user.click(within(dialog).getByRole("button", { name: /^Project:/ }));
+		await user.click(screen.getByRole("menuitem", { name: "Demo" }));
+		await user.type(within(dialog).getByRole("textbox", { name: "Name" }), "Issue triage");
+		await user.type(within(dialog).getByRole("textbox", { name: "Prompt" }), "Triage the issue");
+		await user.click(within(dialog).getByRole("combobox", { name: "Schedule" }));
+		await user.click(screen.getByRole("option", { name: "When called" }));
+		expect(within(dialog).queryByLabelText("Time")).not.toBeInTheDocument();
+		await user.type(within(dialog).getByLabelText("Signature header"), "X-Hub-Signature-256");
+		await user.type(within(dialog).getByLabelText("Secret"), "s3cret");
+		await user.type(within(dialog).getByLabelText("Filters"), "body.action=opened");
+		await user.click(within(dialog).getByRole("button", { name: "Create automation" }));
+
+		const body = mocks.create.mock.calls[0]?.[0];
+		expect(body).toMatchObject({ trigger: "call", hookSecret: "s3cret", hookSignatureHeader: "X-Hub-Signature-256", hookFilters: ["body.action=opened"] });
+		expect(body).not.toHaveProperty("rrule");
+		expect(body).not.toHaveProperty("timezone");
+
+		view.unmount();
+		mocks.automations = [{ id: "called", projectId: "demo", displayName: "Issue triage", prompt: "Triage", kind: "worker", harness: "codex", trigger: "call", hookKey: "hk_abc", rrule: "", timezone: "", enabled: true }];
+		renderView();
+		expect(automationRow("Issue triage")).toHaveTextContent("When called");
+		await openDetails(user, "Issue triage");
+		expect(await screen.findByText("https://box.example.com:443/hooks/hk_abc")).toBeInTheDocument();
 	});
 
 	it("reports the create funnel from dialog open through success", async () => {
@@ -1107,6 +1217,46 @@ describe("AutomationsView", () => {
 		expect(mocks.navigate).toHaveBeenCalledWith({ to: "/sessions/$sessionId", params: { sessionId: "worker-7" } });
 	});
 
+	it("runs a paused automation now from its details and marks Run now runs", async () => {
+		const user = userEvent.setup();
+		mocks.automations = [{ id: "a1", projectId: "demo", displayName: "Morning triage", prompt: "Review", kind: "worker", harness: "codex", rrule: "FREQ=DAILY;BYHOUR=9;BYMINUTE=30;BYSECOND=0", timezone: "UTC", enabled: false, trigger: "schedule" }];
+		const run = { automationId: "a1", attemptCount: 1, createdAt: "2026-11-13T09:15:00Z", updatedAt: "2026-11-14T09:20:00Z" };
+		mocks.runs = [
+			{ ...run, id: "r2", status: "completed", scheduledFor: "2026-11-14T10:02:00Z", startedAt: "2026-11-14T10:02:00Z", finishedAt: "2026-11-14T10:03:00Z", manual: true },
+			{ ...run, id: "r1", status: "completed", scheduledFor: "2026-11-13T09:30:00Z", startedAt: "2026-11-13T09:30:00Z", finishedAt: "2026-11-13T09:31:00Z" },
+		];
+		mocks.runLocal.mockRejectedValueOnce(new Error("This automation already has a run in progress (r3)"));
+		renderView();
+		await openDetails(user, "Morning triage");
+		const details = screen.getByRole("complementary", { name: "Morning triage" });
+		expect(within(details).getAllByText("Run now")).toHaveLength(2);
+		const runNow = within(details).getByRole("button", { name: "Run Morning triage now" });
+		await user.click(runNow);
+		expect(mocks.runLocal).toHaveBeenCalledWith("a1");
+		expect(screen.getByRole("alert")).toHaveTextContent("This automation already has a run in progress (r3)");
+		await user.click(runNow);
+		expect(mocks.runLocal).toHaveBeenCalledTimes(2);
+		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+	});
+
+	it("holds Run now while a run is open and offers none for a when-called automation", async () => {
+		const user = userEvent.setup();
+		const base = { projectId: "demo", prompt: "Review", kind: "worker", harness: "codex", rrule: "FREQ=DAILY;BYHOUR=9;BYMINUTE=30;BYSECOND=0", timezone: "UTC", enabled: true };
+		const waiting = { id: "r1", status: "pending", scheduledFor: "2026-11-14T09:30:00Z" };
+		mocks.automations = [
+			{ ...base, id: "a1", displayName: "Morning triage", trigger: "schedule", latestRun: waiting },
+			{ ...base, id: "a2", displayName: "Issue triage", trigger: "call", hookKey: "hook-1" },
+			{ ...base, id: "a3", displayName: "Night triage", trigger: "schedule", enabled: false, latestRun: waiting },
+		];
+		renderView();
+		await openDetails(user, "Morning triage");
+		expect(within(screen.getByRole("complementary", { name: "Morning triage" })).getByRole("button", { name: "Run Morning triage now" })).toBeDisabled();
+		await openDetails(user, "Night triage");
+		expect(within(screen.getByRole("complementary", { name: "Night triage" })).getByRole("button", { name: "Run Night triage now" })).toBeEnabled();
+		await openDetails(user, "Issue triage");
+		expect(within(screen.getByRole("complementary", { name: "Issue triage" })).queryByRole("button", { name: "Run Issue triage now" })).not.toBeInTheDocument();
+	});
+
 	it("surfaces run-history fetch failures instead of an empty list", async () => {
 		mocks.automations = [{ id: "automation-1", projectId: "demo", displayName: "Morning triage", prompt: "Review", kind: "worker", harness: "codex", rrule: "FREQ=DAILY", timezone: "UTC", enabled: true, nextRunAt: "2026-08-27T09:00:00Z", createdAt: "2026-08-26T09:00:00Z", updatedAt: "2026-08-26T09:00:00Z" }];
 		mocks.runsError = new Error("daemon unavailable");
@@ -1203,17 +1353,17 @@ describe("automation starters", () => {
 		expect(screen.getByText("Morning triage")).toBeInTheDocument();
 	});
 
-	it("validates prompt byte length before creating", async () => {
+	it("sends a long prompt as written", async () => {
 		const user = userEvent.setup();
 		renderView();
 		await user.click(screen.getByRole("button", { name: "PR review inbox" }));
 		const dialog = screen.getByRole("dialog");
 		await user.click(within(dialog).getByRole("button", { name: /^Project:/ }));
 		await user.click(screen.getByRole("menuitem", { name: "Demo" }));
-		fireEvent.change(within(dialog).getByRole("textbox", { name: "Prompt" }), { target: { value: "界".repeat(1366) } });
+		const prompt = "界".repeat(20000);
+		fireEvent.change(within(dialog).getByRole("textbox", { name: "Prompt" }), { target: { value: prompt } });
 		await user.click(within(dialog).getByRole("button", { name: "Create automation" }));
-		expect(mocks.create).not.toHaveBeenCalled();
-		expect(within(dialog).getByText("Keep the prompt within 4,096 UTF-8 bytes.")).toBeInTheDocument();
+		expect(mocks.create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ prompt }));
 	});
 });
 
@@ -1236,7 +1386,7 @@ describe("AO Cloud automations", () => {
 	/** Picks Runs on: AO Cloud in an open create form. */
 	async function runOnCloud(user: User, dialog: HTMLElement) {
 		await user.click(within(dialog).getByRole("combobox", { name: "Runs on" }));
-		await user.click(await screen.findByRole("option", { name: "AO Cloud" }));
+		await user.click(await screen.findByRole("option", { name: "Orchestrator Cloud" }));
 	}
 
 	/** Picks a project from the form's project picker. */
@@ -1282,7 +1432,7 @@ describe("AO Cloud automations", () => {
 		const runsOn = within(screen.getByRole("dialog")).getByRole("combobox", { name: "Runs on" });
 		expect(runsOn).toHaveTextContent("This computer");
 		await user.click(runsOn);
-		expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(["This computer", "AO Cloud"]);
+		expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(["This computer", "Orchestrator Cloud"]);
 	});
 
 	it("creates a cloud automation in a cloud project with its rule and timezone", async () => {
@@ -1293,7 +1443,7 @@ describe("AO Cloud automations", () => {
 		await openBlankCreate(user);
 		const dialog = screen.getByRole("dialog", { name: "New automation" });
 		await runOnCloud(user, dialog);
-		expect(within(dialog).getByText("Runs in AO Cloud with your agent account, whether or not this computer is on. Everyone in your workspace can see it.")).toBeInTheDocument();
+		expect(within(dialog).getByText("Runs in Orchestrator Cloud with your agent account, whether or not this computer is on. Everyone in your workspace can see it.")).toBeInTheDocument();
 		await user.click(within(dialog).getByRole("button", { name: /^Project:/ }));
 		// Only the organization's cloud projects run in AO Cloud: no local project, and no Sessions (the Scratchpad is this computer's).
 		expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["Cloud app"]);
@@ -1307,8 +1457,7 @@ describe("AO Cloud automations", () => {
 		expect(mocks.createCloud.mock.calls[0][0]).toMatchObject({
 			projectId: "cloud-1", displayName: "Nightly debt", prompt: "List the top 10 debt items.", harness: "claude-code",
 			rrule: "FREQ=DAILY;BYHOUR=7;BYMINUTE=0;BYSECOND=0", timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-			// Off by default: the session stays, paused, for the next run.
-			deleteSessionOnComplete: false,
+			deleteSessionOnComplete: true,
 		});
 	});
 
@@ -1409,51 +1558,47 @@ describe("AO Cloud automations", () => {
 		expect(mocks.removeCloud).toHaveBeenCalledWith("c1", expect.anything());
 	});
 
-	it("offers deleting the session after each run, explained, and saves only that change", async () => {
+	it("starts each Cloud run fresh by default, shows the stored choice, and saves it as deleting the session", async () => {
 		const user = userEvent.setup();
 		mocks.cloudAvailable = true;
 		mocks.createCloud.mockResolvedValue({});
 		renderView();
 		await openBlankCreate(user);
 		let dialog = screen.getByRole("dialog", { name: "New automation" });
-		// This computer's automations have no such setting.
-		expect(within(dialog).queryByRole("switch", { name: "Delete each run's session when it finishes" })).toBeNull();
 		await runOnCloud(user, dialog);
-		const toggle = within(dialog).getByRole("switch", { name: "Delete each run's session when it finishes" });
-		expect(toggle).not.toBeChecked();
-		// What it does is visible help the switch is described by, not a tooltip paragraph (DESIGN.md).
-		expect(toggle).toHaveAccessibleDescription(/Off: the session pauses when idle, and the next run continues in it\. On: each run starts a new session/);
-		expect(within(dialog).queryByRole("button", { name: "About deleting the session" })).toBeNull();
-		await user.click(toggle);
+		expect(within(dialog).getByRole("combobox", { name: "Each run" })).toHaveTextContent("Starts fresh");
+		expect(within(dialog).getByText("A new session with only the prompt.")).toBeInTheDocument();
 		await fillCloudForm(user, dialog, "Cloud app", "Nightly debt", "List the top 10 debt items.");
 		await waitFor(() => expect(mocks.createCloud).toHaveBeenCalled());
 		expect(mocks.createCloud.mock.calls[0][0]).toMatchObject({ deleteSessionOnComplete: true });
 		await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
 
-		// An edit that flips only the toggle saves only the toggle.
 		mocks.cloudAutomations = [{ ...cloudAutomation, canEdit: true, runAs: { userId: "u1", displayName: "Me" } }];
 		mocks.updateCloud.mockResolvedValue({});
 		cleanup();
 		renderView();
 		let details = await openCloudDetails(user, "Nightly debt");
+		expect(within(details).getByText("Continues the last run")).toBeInTheDocument();
 		await user.click(within(details).getByRole("button", { name: "Edit Nightly debt" }));
 		dialog = screen.getByRole("dialog", { name: "Edit automation" });
-		await user.click(within(dialog).getByRole("switch", { name: "Delete each run's session when it finishes" }));
+		expect(within(dialog).getByRole("combobox", { name: "Each run" })).toHaveTextContent("Continues the last run");
+		await user.click(within(dialog).getByRole("combobox", { name: "Each run" }));
+		await user.click(screen.getByRole("option", { name: "Starts fresh" }));
 		await user.click(within(dialog).getByRole("button", { name: "Save changes" }));
 		await waitFor(() => expect(mocks.updateCloud).toHaveBeenCalledTimes(1));
 		expect(mocks.updateCloud).toHaveBeenCalledWith({ id: "c1", body: { deleteSessionOnComplete: true } });
 
-		// One that deletes its sessions opens with the switch on, and turning it off saves only that.
 		mocks.cloudAutomations = [{ ...cloudAutomation, canEdit: true, deleteSessionOnComplete: true, runAs: { userId: "u1", displayName: "Me" } }];
 		mocks.updateCloud.mockClear();
 		cleanup();
 		renderView();
 		details = await openCloudDetails(user, "Nightly debt");
+		expect(within(details).getByText("Starts fresh")).toBeInTheDocument();
 		await user.click(within(details).getByRole("button", { name: "Edit Nightly debt" }));
 		dialog = screen.getByRole("dialog", { name: "Edit automation" });
-		const on = within(dialog).getByRole("switch", { name: "Delete each run's session when it finishes" });
-		expect(on).toBeChecked();
-		await user.click(on);
+		await user.click(within(dialog).getByRole("combobox", { name: "Each run" }));
+		await user.click(screen.getByRole("option", { name: "Continues the last run" }));
+		expect(within(dialog).getByText("The prompt goes into the previous run's chat, so it remembers what it found and what you told it.")).toBeInTheDocument();
 		await user.click(within(dialog).getByRole("button", { name: "Save changes" }));
 		await waitFor(() => expect(mocks.updateCloud).toHaveBeenCalledTimes(1));
 		expect(mocks.updateCloud).toHaveBeenCalledWith({ id: "c1", body: { deleteSessionOnComplete: false } });
@@ -1467,7 +1612,7 @@ describe("AO Cloud automations", () => {
 		mocks.createCloudVariables = { harness: "claude-code" };
 		renderView();
 		await openBlankCreate(user);
-		expect(within(screen.getByRole("dialog")).getByText("Log in to Claude Code in AO Cloud first: the automation runs with that login.")).toHaveAttribute("role", "alert");
+		expect(within(screen.getByRole("dialog")).getByText("Log in to Claude Code in Orchestrator Cloud first: the automation runs with that login.")).toHaveAttribute("role", "alert");
 	});
 
 	it("says a full plan means a zero limit when saving, and full right now on Run now", async () => {
@@ -1498,12 +1643,143 @@ describe("AO Cloud automations", () => {
 		await openBlankCreate(user);
 		const dialog = screen.getByRole("dialog", { name: "New automation" });
 		await runOnCloud(user, dialog);
-		// The composer's agent, model and effort picker is this computer's: AO Cloud runs the agent's default model.
-		expect(within(dialog).queryByRole("button", { name: PICKER })).not.toBeInTheDocument();
-		const agent = within(dialog).getByRole("button", { name: /^Agent:/ });
-		expect(agent).toHaveTextContent("Codex");
-		await user.click(agent);
-		expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["Codex"]);
+		// The same agent, model and effort picker as on This computer, its rail only the agents logged in to AO Cloud.
+		expect(within(dialog).queryByRole("button", { name: /^Agent:/ })).not.toBeInTheDocument();
+		// Its chip names AO Cloud's default model for the agent, as the local one names this computer's.
+		expect(within(dialog).getByRole("button", { name: PICKER })).toHaveTextContent("Cloud Pro");
+		await openPicker(user, dialog);
+		const rail = screen.getByRole("radiogroup", { name: "Agents" });
+		expect(within(rail).getByRole("radio", { name: /Codex/ })).toBeChecked();
+		expect(within(rail).queryByRole("radio", { name: /Claude Code|Cursor/ })).not.toBeInTheDocument();
+	});
+
+	it("picks a cloud automation's model and effort from AO Cloud's list, in the local picker", async () => {
+		const user = userEvent.setup();
+		mocks.cloudAvailable = true;
+		mocks.createCloud.mockReset();
+		mocks.createCloud.mockResolvedValue({});
+		renderView();
+		await openBlankCreate(user);
+		const dialog = screen.getByRole("dialog", { name: "New automation" });
+		await runOnCloud(user, dialog);
+		await chooseProject(user, dialog, "Cloud app");
+		await user.type(within(dialog).getByRole("textbox", { name: "Name" }), "Nightly debt");
+		await user.type(within(dialog).getByRole("textbox", { name: "Prompt" }), "List the top 10 debt items.");
+		await setTime(user, dialog, "0700");
+		// AO Cloud's models for the account, not this computer's.
+		await openPicker(user, dialog);
+		expect(await screen.findByRole("menuitemradio", { name: /^Cloud Lite/ })).toBeInTheDocument();
+		expect(screen.queryByRole("menuitemradio", { name: /^GPT-5/ })).not.toBeInTheDocument();
+		await choose(user, dialog, "Model", /^Cloud Lite/);
+		await choose(user, dialog, "Effort", "High");
+		await user.click(within(dialog).getByRole("button", { name: "Create automation" }));
+		await waitFor(() => expect(mocks.createCloud).toHaveBeenCalled());
+		expect(mocks.createCloud.mock.calls[0][0]).toMatchObject({ projectId: "cloud-1", harness: "claude-code", model: "cloud-lite", reasoningEffort: "high", mode: "trusted" });
+	});
+
+	it("creates a cloud automation on the agent's default model and effort when none is picked", async () => {
+		const user = userEvent.setup();
+		mocks.cloudAvailable = true;
+		mocks.createCloud.mockReset();
+		mocks.createCloud.mockResolvedValue({});
+		renderView();
+		await openBlankCreate(user);
+		const dialog = screen.getByRole("dialog", { name: "New automation" });
+		await runOnCloud(user, dialog);
+		await fillCloudForm(user, dialog, "Cloud app", "Nightly debt", "List the top 10 debt items.");
+		await waitFor(() => expect(mocks.createCloud).toHaveBeenCalled());
+		const body = mocks.createCloud.mock.calls[0][0];
+		expect(body).not.toHaveProperty("model");
+		expect(body).not.toHaveProperty("reasoningEffort");
+	});
+
+	it("creates a cloud automation on the agent's defaults when AO Cloud's model list cannot be read", async () => {
+		const user = userEvent.setup();
+		mocks.cloudAvailable = true;
+		mocks.cloudCatalogGap = "failed";
+		mocks.createCloud.mockReset();
+		mocks.createCloud.mockResolvedValue({});
+		renderView();
+		await openBlankCreate(user);
+		const dialog = screen.getByRole("dialog", { name: "New automation" });
+		await runOnCloud(user, dialog);
+		expect(within(dialog).getByRole("button", { name: "Create automation" })).toBeEnabled();
+		await fillCloudForm(user, dialog, "Cloud app", "Nightly debt", "List the top 10 debt items.");
+		await waitFor(() => expect(mocks.createCloud).toHaveBeenCalled());
+		expect(mocks.createCloud.mock.calls[0][0]).not.toHaveProperty("model");
+	});
+
+	it("lets an agent-only switch save when AO Cloud's model list for that agent cannot be read", async () => {
+		const user = userEvent.setup();
+		mocks.cloudAvailable = true;
+		mocks.cloudCatalogGap = "failed";
+		mocks.cloudAutomations = [{ ...cloudAutomation, canEdit: true, runAs: { userId: "u1", displayName: "Me" } }];
+		mocks.updateCloud.mockReset();
+		mocks.updateCloud.mockResolvedValue({});
+		renderView();
+		const details = await openCloudDetails(user, "Nightly debt");
+		await user.click(within(details).getByRole("button", { name: "Edit Nightly debt" }));
+		const dialog = screen.getByRole("dialog", { name: "Edit automation" });
+		await choose(user, dialog, "Agent", /Claude Code/);
+		const save = within(dialog).getByRole("button", { name: "Save changes" });
+		await waitFor(() => expect(save).toBeEnabled());
+		await user.click(save);
+		await waitFor(() => expect(mocks.updateCloud).toHaveBeenCalledTimes(1));
+		expect(mocks.updateCloud.mock.calls[0][0]).toMatchObject({ id: "c1", body: { harness: "claude-code" } });
+	});
+
+	it("saves a rename of a cloud automation whose saved model AO Cloud no longer lists", async () => {
+		const user = userEvent.setup();
+		mocks.cloudAvailable = true;
+		mocks.cloudAutomations = [{ ...cloudAutomation, model: "retired-model", reasoningEffort: "high", canEdit: true, runAs: { userId: "u1", displayName: "Me" } }];
+		mocks.updateCloud.mockReset();
+		mocks.updateCloud.mockResolvedValue({});
+		renderView();
+		const details = await openCloudDetails(user, "Nightly debt");
+		await user.click(within(details).getByRole("button", { name: "Edit Nightly debt" }));
+		const dialog = screen.getByRole("dialog", { name: "Edit automation" });
+		const name = within(dialog).getByRole("textbox", { name: "Name" });
+		await user.type(name, " v2");
+		const save = within(dialog).getByRole("button", { name: "Save changes" });
+		expect(save).toBeEnabled();
+		await user.click(save);
+		await waitFor(() => expect(mocks.updateCloud).toHaveBeenCalledTimes(1));
+		expect(mocks.updateCloud).toHaveBeenCalledWith({ id: "c1", body: { displayName: "Nightly debt v2" } });
+	});
+
+	it("keeps a saved effort the default model does not list when an edit changes only the name", async () => {
+		const user = userEvent.setup();
+		mocks.cloudAvailable = true;
+		// No model pin: the default (Cloud Pro: low, medium, high) does not offer "minimal", so the picker clears it on its own.
+		mocks.cloudAutomations = [{ ...cloudAutomation, reasoningEffort: "minimal", canEdit: true, runAs: { userId: "u1", displayName: "Me" } }];
+		mocks.updateCloud.mockReset();
+		mocks.updateCloud.mockResolvedValue({});
+		renderView();
+		const details = await openCloudDetails(user, "Nightly debt");
+		await user.click(within(details).getByRole("button", { name: "Edit Nightly debt" }));
+		const dialog = screen.getByRole("dialog", { name: "Edit automation" });
+		await user.type(within(dialog).getByRole("textbox", { name: "Name" }), " v2");
+		await user.click(within(dialog).getByRole("button", { name: "Save changes" }));
+		await waitFor(() => expect(mocks.updateCloud).toHaveBeenCalledTimes(1));
+		// That clear is no change of the person's: the save sends no tuning, so it rebinds nothing it did not change.
+		expect(mocks.updateCloud).toHaveBeenCalledWith({ id: "c1", body: { displayName: "Nightly debt v2" } });
+	});
+
+	it("opens a cloud automation's edit on its saved model and effort, and saves only a changed effort", async () => {
+		const user = userEvent.setup();
+		mocks.cloudAvailable = true;
+		mocks.cloudAutomations = [{ ...cloudAutomation, model: "cloud-lite", reasoningEffort: "low", canEdit: true, runAs: { userId: "u1", displayName: "Me" } }];
+		mocks.updateCloud.mockReset();
+		mocks.updateCloud.mockResolvedValue({});
+		renderView();
+		const details = await openCloudDetails(user, "Nightly debt");
+		await user.click(within(details).getByRole("button", { name: "Edit Nightly debt" }));
+		const dialog = screen.getByRole("dialog", { name: "Edit automation" });
+		expect(within(dialog).getByRole("button", { name: PICKER })).toHaveTextContent("Cloud Lite");
+		await choose(user, dialog, "Effort", "High");
+		await user.click(within(dialog).getByRole("button", { name: "Save changes" }));
+		await waitFor(() => expect(mocks.updateCloud).toHaveBeenCalledTimes(1));
+		expect(mocks.updateCloud).toHaveBeenCalledWith({ id: "c1", body: { reasoningEffort: "high" } });
 	});
 
 	it("asks for an agent login when none is connected to AO Cloud", async () => {
@@ -1515,7 +1791,7 @@ describe("AO Cloud automations", () => {
 		const dialog = screen.getByRole("dialog", { name: "New automation" });
 		await runOnCloud(user, dialog);
 		expect(within(dialog).getByRole("button", { name: /^Agent:/ })).toHaveTextContent("Log in to an agent first");
-		expect(within(dialog).getByText("An automation runs with your agent login in AO Cloud. Log in to an agent first.")).toBeInTheDocument();
+		expect(within(dialog).getByText("An automation runs with your agent login in Orchestrator Cloud. Log in to an agent first.")).toBeInTheDocument();
 	});
 
 	it("does not send a cloud automation without an agent, and opens the cloud agent logins", async () => {
@@ -1541,7 +1817,7 @@ describe("AO Cloud automations", () => {
 		mocks.cloudAutomations = [cloudAutomation];
 		mocks.runNow.mockResolvedValue({});
 		renderView();
-		expect(within(automationRow("Nightly debt")).getByText("AO Cloud")).toBeInTheDocument();
+		expect(within(automationRow("Nightly debt")).getByText("Orchestrator Cloud")).toBeInTheDocument();
 		const details = await openCloudDetails(user, "Nightly debt");
 		expect(within(details).getByText("Runs as Priya")).toBeInTheDocument();
 		expect(within(details).getByRole("alert")).toHaveTextContent("Skipped: your workspace is at its session limit.");
@@ -1600,7 +1876,7 @@ describe("AO Cloud automations", () => {
 		renderView();
 		expect(within(await openCloudDetails(user, "Nightly debt")).getByRole("alert")).toHaveTextContent("Skipped: your plan's limit was reached.");
 		expect(within(await openCloudDetails(user, "Docs drift")).getByRole("alert")).toHaveTextContent("Skipped: the automation was turned off before this run started.");
-		expect(within(await openCloudDetails(user, "Security scan")).getByRole("alert")).toHaveTextContent("Failed: the person it runs as has no valid agent login in AO Cloud.");
+		expect(within(await openCloudDetails(user, "Security scan")).getByRole("alert")).toHaveTextContent("Failed: the person it runs as has no valid agent login in Orchestrator Cloud.");
 		// A failed run marks its row, as a local one's does.
 		expect(automationRow("Security scan")).toHaveAccessibleName(/Failed/);
 	});
@@ -1704,7 +1980,7 @@ describe("AO Cloud automations", () => {
 		const details = await openCloudDetails(user, "Nightly debt");
 		await user.click(within(details).getByRole("button", { name: "Edit Nightly debt" }));
 		const dialog = screen.getByRole("dialog", { name: "Edit automation" });
-		expect(within(dialog).getByRole("switch", { name: "Delete each run's session when it finishes" })).not.toBeChecked();
+		expect(within(dialog).getByRole("combobox", { name: "Each run" })).toHaveTextContent("Continues the last run");
 		await user.click(within(dialog).getByRole("button", { name: "Save changes" }));
 		await waitFor(() => expect(screen.queryByRole("dialog", { name: "Edit automation" })).not.toBeInTheDocument());
 		expect(mocks.updateCloud).not.toHaveBeenCalled();
@@ -1719,10 +1995,10 @@ describe("AO Cloud automations", () => {
 		const details = await openCloudDetails(user, "Nightly debt");
 		const toggle = within(details).getByRole("switch", { name: "Enable Nightly debt" });
 		await user.hover(toggle);
-		expect(await screen.findByRole("tooltip")).toHaveTextContent("Turning it on makes it run as you, with your Codex login in AO Cloud.");
+		expect(await screen.findByRole("tooltip")).toHaveTextContent("Turning it on makes it run as you, with your Codex login in Orchestrator Cloud.");
 		await user.click(toggle);
 		expect(mocks.updateCloud).toHaveBeenCalledWith({ id: "c1", body: { enabled: true } });
-		expect(await screen.findByText("Turning it on makes it run as you. Log in to Codex in AO Cloud first.")).toBeInTheDocument();
+		expect(await screen.findByText("Turning it on makes it run as you. Log in to Codex in Orchestrator Cloud first.")).toBeInTheDocument();
 	});
 
 	it("tells an editor who is not its run-as person that saving makes it run as them", async () => {
@@ -1733,7 +2009,7 @@ describe("AO Cloud automations", () => {
 		const details = await openCloudDetails(user, "Nightly debt");
 		await user.click(within(details).getByRole("button", { name: "Edit Nightly debt" }));
 		const dialog = screen.getByRole("dialog", { name: "Edit automation" });
-		expect(within(dialog).getByText("Saving makes it run as you, with your Codex login in AO Cloud.")).toBeInTheDocument();
+		expect(within(dialog).getByText("Saving makes it run as you, with your Codex login in Orchestrator Cloud.")).toBeInTheDocument();
 	});
 
 	it("tells the person it runs as nothing about it running as them", async () => {
@@ -1749,7 +2025,7 @@ describe("AO Cloud automations", () => {
 		expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
 		await user.click(toggle);
 		// The refusal names the agent whose login is missing.
-		expect(await screen.findByText("Log in to Codex in AO Cloud first: the automation runs with that login.")).toBeInTheDocument();
+		expect(await screen.findByText("Log in to Codex in Orchestrator Cloud first: the automation runs with that login.")).toBeInTheDocument();
 		await user.click(within(details).getByRole("button", { name: "Edit Nightly debt" }));
 		const dialog = screen.getByRole("dialog", { name: "Edit automation" });
 		expect(within(dialog).queryByText(/Saving makes it run as you/)).not.toBeInTheDocument();
@@ -1863,5 +2139,383 @@ describe("AO Cloud automations", () => {
 		// The skip still says why that occurrence did not run.
 		expect(within(details).getByRole("alert")).toHaveTextContent("Skipped: the previous run was still going.");
 		expect(within(details).getByRole("button", { name: "Run Nightly debt now" })).toBeDisabled();
+	});
+});
+
+describe("AutomationsView on other hosts", () => {
+	const base = { prompt: "Review", kind: "worker", harness: "codex", rrule: "FREQ=DAILY;BYHOUR=9;BYMINUTE=0;BYSECOND=0", timezone: "America/Chicago", enabled: true, createdAt: "2026-12-01T00:00:00Z", trigger: "schedule" };
+	const entry = (hostId: string, automations: Array<Record<string, unknown>>, extra: Record<string, unknown> = {}) => ({ hostId, automations, status: "ready", stale: false, updatedAt: 0, ...extra });
+	const savedHost = { hostId: "box-a", label: "M4 Mini", url: "http://m4:3011", status: "connected" };
+
+	/** This computer and one connected host, each with a "demo" project and an automation. */
+	function twoHosts(extra: Record<string, unknown> = {}, remote: Array<Record<string, unknown>> = [{ ...base, id: "b1", projectId: "demo", displayName: "Box review" }]) {
+		mocks.workspaces = [{ id: "demo", name: "Demo" }];
+		mocks.hosts = [entry("local", [{ ...base, id: "a1", projectId: "demo", displayName: "Local review" }]), entry("box-a", remote, extra)];
+		mocks.shell = { remoteHosts: [savedHost], remoteWorkspaces: [{ hostId: "box-a", id: "demo", name: "Box demo" }], retryRemoteHosts: vi.fn() };
+	}
+
+	beforeEach(() => { mocks.automations = []; mocks.runs = []; mocks.runsError = null; mocks.update.mockReset(); });
+
+	it("badges a host's automations and names their project from that host, not this computer", () => {
+		twoHosts();
+		renderView();
+		const remoteRow = automationRow("Box review");
+		expect(remoteRow).toHaveTextContent("M4 Mini");
+		expect(remoteRow).toHaveTextContent("Box demo");
+		expect(remoteRow).not.toHaveTextContent("Demo ");
+		const localRow = automationRow("Local review");
+		expect(localRow).not.toHaveTextContent("M4 Mini");
+		expect(localRow).toHaveTextContent("Demo");
+	});
+
+	it("keeps same-named projects on different hosts apart in the project filter", async () => {
+		const user = userEvent.setup();
+		twoHosts();
+		mocks.shell = { ...mocks.shell, remoteWorkspaces: [{ hostId: "box-a", id: "demo", name: "Demo" }] };
+		renderView();
+		await user.click(screen.getByRole("button", { name: "Filter automations" }));
+		const options = within(await screen.findByRole("menu")).getAllByRole("menuitemradio").map((option) => option.textContent);
+		expect(options).toEqual(["All projects", "Demo · This computer", "Demo · M4 Mini"]);
+		await user.click(screen.getByRole("menuitemradio", { name: "Demo · M4 Mini" }));
+		expect(screen.getByRole("heading", { name: "Box review" })).toBeInTheDocument();
+		expect(screen.queryByRole("heading", { name: "Local review" })).not.toBeInTheDocument();
+	});
+
+	it("filters the list to one host", async () => {
+		const user = userEvent.setup();
+		twoHosts();
+		renderView();
+		await user.click(screen.getByRole("button", { name: "Filter by host" }));
+		await user.click(await screen.findByRole("menuitemradio", { name: "M4 Mini" }));
+		expect(screen.getByRole("heading", { name: "Box review" })).toBeInTheDocument();
+		expect(screen.queryByRole("heading", { name: "Local review" })).not.toBeInTheDocument();
+		await user.click(screen.getByRole("button", { name: /Remove filter Host: M4 Mini/ }));
+		expect(screen.getByRole("heading", { name: "Local review" })).toBeInTheDocument();
+	});
+
+	it("offers no host filter when there is only this computer", () => {
+		mocks.automations = [{ ...base, id: "a1", projectId: "demo", displayName: "Local review" }];
+		renderView();
+		expect(screen.queryByRole("button", { name: "Filter by host" })).not.toBeInTheDocument();
+	});
+
+	it("sends a toggle, Run now and the run history to the host that owns the row, and names the host when one fails", async () => {
+		const user = userEvent.setup();
+		twoHosts();
+		mocks.update.mockRejectedValueOnce(new Error("Failed to update automation"));
+		renderView();
+		await openDetails(user, "Box review");
+		const details = screen.getByRole("complementary", { name: "Box review" });
+		expect(within(details).getByText("Run history on M4 Mini")).toBeInTheDocument();
+		await user.click(within(details).getByRole("switch", { name: "Disable Box review" }));
+		expect(mocks.update).toHaveBeenCalledWith({ id: "b1", body: { enabled: false } });
+		expect(mocks.mutatedOn.at(-1)).toBe("box-a");
+		expect(await screen.findByRole("alert")).toHaveTextContent("M4 Mini: Failed to update automation");
+		await user.click(within(details).getByRole("button", { name: "Run Box review now" }));
+		expect(mocks.runLocal).toHaveBeenCalledWith("b1");
+		expect(mocks.hookHosts.run.at(-1)).toBe("box-a");
+		expect(mocks.hookHosts.runs.at(-1)).toBe("box-a");
+		// Only this computer's rows are written to this computer.
+		mocks.hookHosts.update.length = 0;
+		await user.click(automationRow("Local review"));
+		expect(mocks.hookHosts.update).toContain("local");
+	});
+
+	it("names the host when asking to delete a host's automation, and deletes on that host", async () => {
+		const user = userEvent.setup();
+		twoHosts();
+		renderView();
+		await openDetails(user, "Box review");
+		await user.click(within(screen.getByRole("complementary", { name: "Box review" })).getByRole("button", { name: "Delete Box review" }));
+		const dialog = await screen.findByRole("dialog");
+		expect(within(dialog).getByText("Delete automation on M4 Mini?")).toBeInTheDocument();
+		expect(dialog).toHaveTextContent("permanently deletes Box review and its run history from M4 Mini");
+		await user.click(within(dialog).getByRole("button", { name: "Delete automation" }));
+		expect(mocks.removeLocal).toHaveBeenCalledWith("b1", expect.anything());
+		expect(mocks.hookHosts.remove.at(-1)).toBe("box-a");
+	});
+
+	it("opens a run's session on the host that ran it", async () => {
+		const user = userEvent.setup();
+		twoHosts();
+		mocks.runs = [{ id: "r1", automationId: "b1", status: "completed", scheduledFor: "2026-12-04T15:00:00Z", startedAt: "2026-12-04T15:00:00Z", finishedAt: "2026-12-04T15:05:00Z", sessionId: "s9", attemptCount: 1 }];
+		renderView();
+		await openDetails(user, "Box review");
+		await user.click(within(screen.getByRole("complementary", { name: "Box review" })).getByRole("button", { name: "Open session on M4 Mini" }));
+		expect(mocks.navigate).toHaveBeenCalledWith({ to: "/host/$hostId/project/$projectId/session/$sessionId", params: { hostId: "box-a", projectId: "demo", sessionId: "s9" } });
+	});
+
+	it("opens a this-computer run's session here, as before", async () => {
+		const user = userEvent.setup();
+		twoHosts();
+		mocks.runs = [{ id: "r1", automationId: "a1", status: "completed", scheduledFor: "2026-12-04T15:00:00Z", sessionId: "s1", attemptCount: 1 }];
+		renderView();
+		await openDetails(user, "Local review");
+		await user.click(within(screen.getByRole("complementary", { name: "Local review" })).getByRole("button", { name: "Open session" }));
+		expect(mocks.navigate).toHaveBeenCalledWith({ to: "/sessions/$sessionId", params: { sessionId: "s1" } });
+	});
+
+	it("keeps a host's rows read-only while it is away, and says so", async () => {
+		const user = userEvent.setup();
+		twoHosts({ status: "error", stale: true, errorKind: "offline", updatedAt: Date.now() - 4 * 60_000 });
+		mocks.shell = { ...mocks.shell, remoteHosts: [{ ...savedHost, status: "offline" }] };
+		renderView();
+		expect(screen.getByTestId("host-offline")).toBeInTheDocument();
+		expect(automationRow("Box review")).toHaveTextContent("Offline");
+		expect(automationRow("Local review")).not.toHaveTextContent("Offline");
+		await openDetails(user, "Box review");
+		const details = screen.getByRole("complementary", { name: "Box review" });
+		expect(within(details).getByRole("switch")).toBeDisabled();
+		expect(within(details).getByRole("button", { name: "Delete Box review" })).toBeDisabled();
+		expect(within(details).getByRole("button", { name: "Run Box review now" })).toBeDisabled();
+		expect(within(details).getByText("Changes wait until M4 Mini is back.")).toBeInTheDocument();
+		// This computer's own rows stay writable.
+		await user.click(automationRow("Local review"));
+		expect(within(screen.getByRole("complementary", { name: "Local review" })).getByRole("switch")).toBeEnabled();
+	});
+
+	it("says a host runs a build without Automations instead of showing it empty", () => {
+		twoHosts({ status: "error", stale: true, errorKind: "unsupported" }, []);
+		renderView();
+		expect(screen.getByRole("status")).toHaveTextContent("M4 Mini runs an older Orchestrator without Automations. Update it to manage automations here.");
+		expect(screen.getByRole("heading", { name: "Local review" })).toBeInTheDocument();
+	});
+
+	it("shows a host that has since gone away as away, not as the older build it once answered as", () => {
+		twoHosts({ status: "error", stale: true, errorKind: "unsupported", updatedAt: 0 }, []);
+		mocks.shell = { ...mocks.shell, remoteHosts: [{ ...savedHost, status: "offline" }] };
+		renderView();
+		expect(screen.getByTestId("host-offline")).toBeInTheDocument();
+		expect(screen.queryByText(/older Orchestrator/)).not.toBeInTheDocument();
+	});
+
+	it("names a host's schedule zone when it is not this computer's, and leaves it off when it is", () => {
+		const here = Intl.DateTimeFormat().resolvedOptions().timeZone;
+		const elsewhere = here === "Asia/Tokyo" ? "America/Chicago" : "Asia/Tokyo";
+		twoHosts({}, [
+			{ ...base, id: "b1", projectId: "demo", displayName: "Far away", timezone: elsewhere },
+			{ ...base, id: "b2", projectId: "demo", displayName: "Same zone", timezone: here },
+		]);
+		renderView();
+		expect(automationRow("Far away")).toHaveTextContent(`Daily at 9:00 AM (${elsewhere})`);
+		expect(automationRow("Same zone")).not.toHaveTextContent(`(${here})`);
+	});
+
+	it("says a connected host's list could not be read", () => {
+		twoHosts({ status: "error", stale: true, errorKind: "other" }, []);
+		renderView();
+		expect(screen.getByRole("alert")).toHaveTextContent("Couldn't load automations from M4 Mini.");
+	});
+
+	it("leaves out Run now on a host that has no such route, and keeps Edit", async () => {
+		const user = userEvent.setup();
+		twoHosts();
+		mocks.runUnsupported = ["box-a"];
+		renderView();
+		await openDetails(user, "Box review");
+		const details = screen.getByRole("complementary", { name: "Box review" });
+		expect(within(details).queryByRole("button", { name: "Run Box review now" })).not.toBeInTheDocument();
+		expect(within(details).getByRole("button", { name: "Edit Box review" })).toBeInTheDocument();
+		await user.click(automationRow("Local review"));
+		const local = screen.getByRole("complementary", { name: "Local review" });
+		expect(within(local).getByRole("button", { name: "Run Local review now" })).toBeInTheDocument();
+		expect(within(local).getByRole("button", { name: "Edit Local review" })).toBeInTheDocument();
+	});
+
+	it("does not show this computer's address for a host's when-called automation", async () => {
+		const user = userEvent.setup();
+		twoHosts({}, [{ ...base, id: "b2", projectId: "demo", displayName: "On call", trigger: "call", hookKey: "hook-1" }]);
+		renderView();
+		await openDetails(user, "On call");
+		const details = screen.getByRole("complementary", { name: "On call" });
+		expect(within(details).getByText("This automation's address is shown on M4 Mini.")).toBeInTheDocument();
+		expect(details).not.toHaveTextContent("hook-1");
+	});
+
+	describe("creating and editing on a host", () => {
+		const remoteItem = { ...base, id: "b1", projectId: "demo", displayName: "Box review", updatedAt: "2026-12-04T10:00:00Z", harness: "codex" };
+		const runsOnMenu = (dialog: HTMLElement) => within(dialog).getByRole("combobox", { name: "Runs on" });
+
+		async function createOnHost(user: Pick<typeof userEvent, "click">, host = "M4 Mini") {
+			await openBlankCreate(user);
+			const dialog = screen.getByRole("dialog", { name: "New automation" });
+			await user.click(runsOnMenu(dialog));
+			await user.click(await screen.findByRole("option", { name: host }));
+			return dialog;
+		}
+
+		beforeEach(() => twoHosts({}, [remoteItem]));
+
+		it("creates an automation on the host, from that host's projects, agents and defaults", async () => {
+			const user = userEvent.setup();
+			renderView();
+			const dialog = await createOnHost(user);
+			expect(runsOnMenu(dialog)).toHaveTextContent("M4 Mini");
+			expect(within(dialog).getByText("Runs on M4 Mini, with its agents and sign-ins.")).toBeInTheDocument();
+			// The host's project list, not this computer's.
+			await user.click(within(dialog).getByRole("button", { name: /^Project:/ }));
+			expect(screen.getByRole("menuitem", { name: "Box demo" })).toBeInTheDocument();
+			expect(screen.queryByRole("menuitem", { name: "Demo" })).not.toBeInTheDocument();
+			await user.click(screen.getByRole("menuitem", { name: "Box demo" }));
+			await user.type(within(dialog).getByRole("textbox", { name: "Name" }), "On the box");
+			await user.type(within(dialog).getByRole("textbox", { name: "Prompt" }), "Do the thing");
+			expect(within(dialog).getByText("The schedule keeps America/Chicago, your time zone, whatever M4 Mini's own clock says.".replace("America/Chicago", Intl.DateTimeFormat().resolvedOptions().timeZone))).toBeInTheDocument();
+			await user.click(within(dialog).getByRole("button", { name: "Create automation" }));
+			expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({ projectId: "demo", displayName: "On the box", prompt: "Do the thing" }));
+			// The host is not part of the daemon's body: it chose where the request goes.
+			expect(mocks.create.mock.calls[0]![0]).not.toHaveProperty("hostId");
+			expect(mocks.create.mock.calls[0]![0]).not.toHaveProperty("runsOn");
+			expect(mocks.hookHosts.create.at(-1)).toBe("box-a");
+			expect(mocks.readinessHosts).toContain("box-a");
+			expect(mocks.defaultsHosts).toContain("box-a");
+			expect(mocks.modelHosts).toContain("box-a");
+		});
+
+		it("still creates on this computer when nothing else is picked", async () => {
+			const user = userEvent.setup();
+			renderView();
+			await openBlankCreate(user);
+			const dialog = screen.getByRole("dialog", { name: "New automation" });
+			expect(runsOnMenu(dialog)).toHaveTextContent("This computer");
+			await user.click(within(dialog).getByRole("button", { name: /^Project:/ }));
+			await user.click(screen.getByRole("menuitem", { name: "Demo" }));
+			await user.type(within(dialog).getByRole("textbox", { name: "Name" }), "Here");
+			await user.type(within(dialog).getByRole("textbox", { name: "Prompt" }), "Do it");
+			await user.click(within(dialog).getByRole("button", { name: "Create automation" }));
+			expect(mocks.create.mock.calls[0]![0]).not.toHaveProperty("hostId");
+			expect(mocks.hookHosts.create.at(-1)).toBe("local");
+			expect(mocks.readinessHosts.filter(Boolean)).toEqual([]);
+		});
+
+		it("lists a host that is away but does not let it be picked", async () => {
+			const user = userEvent.setup();
+			twoHosts({ status: "error", stale: true, errorKind: "offline", updatedAt: 1 }, [remoteItem]);
+			renderView();
+			await openBlankCreate(user);
+			await user.click(runsOnMenu(screen.getByRole("dialog", { name: "New automation" })));
+			expect(await screen.findByRole("option", { name: "M4 Mini · Offline" })).toHaveAttribute("aria-disabled", "true");
+		});
+
+		it("offers no when-called choice for a host, but does for this computer", async () => {
+			const user = userEvent.setup();
+			renderView();
+			const dialog = await createOnHost(user);
+			await user.click(within(dialog).getByRole("combobox", { name: "Schedule" }));
+			expect(screen.queryByRole("option", { name: "When called" })).not.toBeInTheDocument();
+			await user.keyboard("{Escape}");
+			await user.click(runsOnMenu(dialog));
+			await user.click(await screen.findByRole("option", { name: "This computer" }));
+			await user.click(within(dialog).getByRole("combobox", { name: "Schedule" }));
+			expect(await screen.findByRole("option", { name: "When called" })).toBeInTheDocument();
+		});
+
+		it("starts on the host the list is filtered to", async () => {
+			const user = userEvent.setup();
+			renderView();
+			await user.click(screen.getByRole("button", { name: "Filter by host" }));
+			await user.click(await screen.findByRole("menuitemradio", { name: "M4 Mini" }));
+			await openBlankCreate(user);
+			expect(runsOnMenu(screen.getByRole("dialog", { name: "New automation" }))).toHaveTextContent("M4 Mini");
+			expect(mocks.hookHosts.create.at(-1)).toBe("box-a");
+		});
+
+		it("edits a host's automation on that host, guarded by the copy the form opened with", async () => {
+			const user = userEvent.setup();
+			renderView();
+			await openDetails(user, "Box review");
+			await user.click(screen.getByRole("button", { name: "Edit Box review" }));
+			const dialog = screen.getByRole("dialog", { name: "Edit automation" });
+			expect(mocks.defaultsHosts).toContain("box-a");
+			const name = within(dialog).getByRole("textbox", { name: "Name" });
+			await user.clear(name);
+			await user.type(name, "Renamed");
+			await user.click(within(dialog).getByRole("button", { name: "Save changes" }));
+			expect(mocks.update).toHaveBeenCalledWith({ id: "b1", body: expect.objectContaining({ displayName: "Renamed" }), expectedUpdatedAt: "2026-12-04T10:00:00Z" });
+			expect(mocks.update.mock.calls[0]![0].body).not.toHaveProperty("hostId");
+			expect(mocks.update.mock.calls[0]![0].body).not.toHaveProperty("runsOn");
+			expect(mocks.mutatedOn.at(-1)).toBe("box-a");
+		});
+
+		it("sends an edit to the form's own host even after its row has left the list", async () => {
+			const user = userEvent.setup();
+			const view = renderView();
+			await openDetails(user, "Box review");
+			await user.click(screen.getByRole("button", { name: "Edit Box review" }));
+			const dialog = screen.getByRole("dialog", { name: "Edit automation" });
+			// Another desktop renames it, so the next refresh no longer lists it (as after a search): no row is selected.
+			mocks.hosts = [entry("local", [{ ...base, id: "a1", projectId: "demo", displayName: "Local review" }]), entry("box-a", [])];
+			view.rerender(<AutomationsView />);
+			expect(screen.queryByRole("complementary")).not.toBeInTheDocument();
+			const name = within(dialog).getByRole("textbox", { name: "Name" });
+			await user.clear(name);
+			await user.type(name, "Renamed");
+			await user.click(within(dialog).getByRole("button", { name: "Save changes" }));
+			expect(mocks.update).toHaveBeenCalledWith(expect.objectContaining({ id: "b1", expectedUpdatedAt: "2026-12-04T10:00:00Z" }));
+			expect(mocks.mutatedOn.at(-1)).toBe("box-a");
+		});
+
+		it("keeps the destination fixed while a create is in flight", async () => {
+			const user = userEvent.setup();
+			renderView();
+			const dialog = await createOnHost(user);
+			expect(runsOnMenu(dialog)).toBeEnabled();
+			mocks.createPending = true;
+			cleanup();
+			renderView();
+			await openBlankCreate(user);
+			expect(runsOnMenu(screen.getByRole("dialog", { name: "New automation" }))).toBeDisabled();
+		});
+
+		it("does not guard an edit of this computer's own automation", async () => {
+			const user = userEvent.setup();
+			renderView();
+			await openDetails(user, "Local review");
+			await user.click(screen.getByRole("button", { name: "Edit Local review" }));
+			const dialog = screen.getByRole("dialog", { name: "Edit automation" });
+			const name = within(dialog).getByRole("textbox", { name: "Name" });
+			await user.clear(name);
+			await user.type(name, "Renamed here");
+			await user.click(within(dialog).getByRole("button", { name: "Save changes" }));
+			expect(mocks.update.mock.calls[0]![0]).not.toHaveProperty("expectedUpdatedAt");
+		});
+
+		it("holds a save back when the host's copy changed, keeps the edits, and replaces the change on the next save", async () => {
+			const user = userEvent.setup();
+			mocks.update.mockRejectedValueOnce(new AutomationChangedError("box-a", { ...remoteItem, displayName: "Edited elsewhere", updatedAt: "2026-12-05T09:00:00Z" }));
+			renderView();
+			await openDetails(user, "Box review");
+			await user.click(screen.getByRole("button", { name: "Edit Box review" }));
+			const dialog = screen.getByRole("dialog", { name: "Edit automation" });
+			const name = within(dialog).getByRole("textbox", { name: "Name" });
+			await user.clear(name);
+			await user.type(name, "My edit");
+			await user.click(within(dialog).getByRole("button", { name: "Save changes" }));
+			expect(await within(dialog).findByRole("alert")).toHaveTextContent("This automation changed on M4 Mini since you opened it. Save again to replace those changes.");
+			// Still open, with what the person typed.
+			expect(screen.getByRole("dialog", { name: "Edit automation" })).toBeInTheDocument();
+			expect(within(dialog).getByRole("textbox", { name: "Name" })).toHaveValue("My edit");
+			await user.click(within(dialog).getByRole("button", { name: "Save changes" }));
+			expect(mocks.update).toHaveBeenCalledTimes(2);
+			expect(mocks.update.mock.calls[1]![0]).toMatchObject({ id: "b1", body: expect.objectContaining({ displayName: "My edit" }), expectedUpdatedAt: "2026-12-05T09:00:00Z" });
+			expect(screen.queryByRole("dialog", { name: "Edit automation" })).not.toBeInTheDocument();
+		});
+
+		it("leaves a host's when-called settings on the host and sends none of them", async () => {
+			const user = userEvent.setup();
+			twoHosts({}, [{ ...remoteItem, id: "b2", displayName: "On call", trigger: "call", hookKey: "hook-1", hookSecretSet: true, hookSignatureHeader: "X-Sig" }]);
+			renderView();
+			await openDetails(user, "On call");
+			await user.click(screen.getByRole("button", { name: "Edit On call" }));
+			const dialog = screen.getByRole("dialog", { name: "Edit automation" });
+			expect(within(dialog).getByText("This automation runs when called. Its hook settings are managed on M4 Mini.")).toBeInTheDocument();
+			expect(within(dialog).queryByLabelText(/signature header/i)).not.toBeInTheDocument();
+			const name = within(dialog).getByRole("textbox", { name: "Name" });
+			await user.clear(name);
+			await user.type(name, "Still on call");
+			await user.click(within(dialog).getByRole("button", { name: "Save changes" }));
+			const body = mocks.update.mock.calls[0]![0].body;
+			expect(body).toMatchObject({ displayName: "Still on call" });
+			for (const key of ["hookSecret", "hookSignatureHeader", "hookFilters", "hookDedupeKey", "rrule"]) expect(body).not.toHaveProperty(key);
+		});
 	});
 });

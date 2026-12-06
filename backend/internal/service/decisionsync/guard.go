@@ -2,7 +2,8 @@ package decisionsync
 
 import (
 	"context"
-	"errors"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 )
 
 // ErrCredentialRevoked reports a request whose sync credential was revoked

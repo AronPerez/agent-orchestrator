@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -27,9 +28,10 @@ type Store interface {
 	EnqueueBacklogTask(context.Context, domain.BacklogTask) (domain.BacklogTask, error)
 	GetBacklogTask(context.Context, domain.BacklogTaskID) (domain.BacklogTask, bool, error)
 	ListBacklogTasks(context.Context, domain.BacklogFilter) ([]domain.BacklogTask, error)
-	ListQueuedBacklogTasks(context.Context, time.Time, int64) ([]domain.BacklogTask, error)
+	ListBacklogQueueProjects(context.Context) ([]domain.ProjectID, error)
 	BacklogQueuePosition(context.Context, domain.BacklogTask) (int, error)
-	ClaimBacklogTask(context.Context, domain.BacklogTaskID, time.Time, time.Time) (domain.BacklogTask, bool, error)
+	ClaimBacklogQueueHead(context.Context, domain.ProjectID, time.Time, time.Time) (domain.BacklogTask, bool, error)
+	MarkBacklogTaskDispatched(context.Context, domain.BacklogTaskID, int64, time.Time) (bool, error)
 	MarkBacklogTaskRunning(context.Context, domain.BacklogTaskID, domain.SessionID, time.Time) (bool, error)
 	FinishBacklogTask(context.Context, domain.BacklogTaskID, time.Time) (bool, error)
 	FailBacklogTask(context.Context, domain.BacklogTaskID, string, time.Time) (bool, error)
@@ -68,6 +70,10 @@ type Service struct {
 	newID   func() string
 	logger  *slog.Logger
 	nudges  chan struct{}
+
+	launchMu  sync.Mutex
+	launching map[domain.ProjectID]bool
+	launches  sync.WaitGroup
 }
 
 // New returns a backlog service.
@@ -83,7 +89,7 @@ func New(deps Deps) *Service {
 	}
 	return &Service{
 		store: deps.Store, spawner: deps.Spawner, clock: deps.Clock, newID: deps.NewID,
-		logger: deps.Logger, nudges: make(chan struct{}, 1),
+		logger: deps.Logger, nudges: make(chan struct{}, 1), launching: make(map[domain.ProjectID]bool),
 	}
 }
 
