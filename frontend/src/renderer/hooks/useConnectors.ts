@@ -229,15 +229,17 @@ export function useUpdateConnector() {
 		onMutate: async ({ hostId, id, body }) => {
 			// Only a switch is shown at once. Anything else may hold secret values and waits for the host's answer.
 			const onlyEnabled = body.enabled !== undefined && Object.keys(body).length === 1;
-			if (!onlyEnabled) return { previous: undefined };
+			if (!onlyEnabled) return { previousEnabled: undefined };
 			const key = connectorsQueryKeyForHost(hostId);
 			await client.cancelQueries({ queryKey: key });
-			const previous = client.getQueryData<Connector[]>(key);
+			const previousEnabled = client.getQueryData<Connector[]>(key)?.find((item) => item.id === id)?.enabled;
 			client.setQueryData<Connector[]>(key, (current) => current?.map((item) => (item.id === id ? { ...item, enabled: body.enabled as boolean } : item)));
-			return { previous };
+			return { previousEnabled };
 		},
-		onError: (_error, { hostId }, context) => {
-			if (context?.previous) client.setQueryData(connectorsQueryKeyForHost(hostId), context.previous);
+		// Put back only this connector's switch. Another connector may have changed or gone while this one was pending.
+		onError: (_error, { hostId, id }, context) => {
+			if (context?.previousEnabled === undefined) return;
+			client.setQueryData<Connector[]>(connectorsQueryKeyForHost(hostId), (current) => current?.map((item) => (item.id === id ? { ...item, enabled: context.previousEnabled as boolean } : item)));
 		},
 		onSuccess: (connector, { hostId }) => client.setQueryData<Connector[]>(connectorsQueryKeyForHost(hostId), replaceIn(connector)),
 	});

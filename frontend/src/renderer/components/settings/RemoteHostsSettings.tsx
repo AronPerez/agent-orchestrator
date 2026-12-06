@@ -1,5 +1,5 @@
 import { listRemoteHosts } from "../../lib/remote-host-list";
-import { LoaderCircle, Pencil, Server, Trash2 } from "@/components/app-icons";
+import { LoaderCircle, Pencil, Plug, Server, Trash2 } from "@/components/app-icons";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { aoBridge } from "../../lib/bridge";
@@ -25,6 +25,7 @@ export function RemoteHostsSettings({ titleHidden }: { titleHidden?: boolean }) 
 	const { t } = useTranslation();
 	const enabled = useUiStore((state) => state.remoteHosts);
 	const setEnabled = useUiStore((state) => state.setRemoteHosts);
+	const developerMode = useUiStore((state) => state.developerMode);
 	const autoUpdate = useUiStore((state) => state.autoUpdateRemoteHosts);
 	const setAutoUpdate = useUiStore((state) => state.setAutoUpdateRemoteHosts);
 	const { status, session } = useCloudSession();
@@ -186,6 +187,9 @@ export function RemoteHostsSettings({ titleHidden }: { titleHidden?: boolean }) 
 							<Button aria-label={t("shell.updateMachine", { name: host.label })} disabled={appHost && askingUpdate !== ""} onClick={() => { if (appHost) void askAppHost(host); else void startHostUpdate(host.url); }} size="sm" type="button" variant="quiet">
 								{update.kind === "failed" ? t("notify.retry") : t("shell.update")}
 							</Button>
+						) : null}
+						{developerMode && host.hostId ? (
+							<Button aria-label={t("remote.connectors", { label: host.label })} onClick={() => useUiStore.getState().openGlobalSettings("connectors", { hostId: host.hostId })} size="icon-sm" type="button" variant="ghost"><Plug aria-hidden="true" className="size-icon-base" /></Button>
 						) : null}
 						<Button aria-label={t("remote.editHost", { label: host.label })} disabled={busy || removeBusy} onClick={() => {
 							setEditing(host);

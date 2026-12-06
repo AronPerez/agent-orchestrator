@@ -234,6 +234,30 @@ describe("writes name their host", () => {
 		await waitFor(() => expect(result.current.error?.message).toBe("Could not save"));
 	});
 
+	it("puts back only the connector whose switch failed, not what changed beside it meanwhile", async () => {
+		let failA: () => void = () => undefined;
+		const refused = new Promise<void>((resolve) => { failA = resolve; });
+		daemons.set("box-a", () => errorReply(500, "CONNECTOR_UPDATE_FAILED", "Could not save"));
+		await connectHost("http://box-a:3001");
+		const baseFetch = globalThis.fetch;
+		vi.stubGlobal("fetch", vi.fn(async (input: Request) => {
+			if (input.method === "PATCH") await refused;
+			return baseFetch(input);
+		}));
+		const client = newClient();
+		const key = remoteConnectorsQueryKey("box-a");
+		client.setQueryData(key, [connector({ id: "a", key: "a", enabled: true }), connector({ id: "b", key: "b", enabled: true }), connector({ id: "c", key: "c", enabled: true })]);
+		const { result } = renderHook(() => useUpdateConnector(), { wrapper: wrapperFor(client) });
+		let toggle: Promise<unknown> = Promise.resolve();
+		act(() => { toggle = result.current.mutateAsync({ hostId: "box-a", id: "a", body: { enabled: false } }).catch(() => undefined); });
+		await waitFor(() => expect(client.getQueryData<Connector[]>(key)?.find((item) => item.id === "a")?.enabled).toBe(false));
+		// While that waits: connector b is removed and connector c is switched off, both answered.
+		client.setQueryData<Connector[]>(key, (current) => current?.filter((item) => item.id !== "b").map((item) => (item.id === "c" ? { ...item, enabled: false } : item)));
+		failA();
+		await act(async () => { await toggle; });
+		expect(client.getQueryData<Connector[]>(key)?.map((item) => `${item.id}:${item.enabled}`)).toEqual(["a:true", "c:false"]);
+	});
+
 	it("waits for the host before showing an edit that may hold secret values", async () => {
 		daemons.set("box-a", () => errorReply(500, "CONNECTOR_UPDATE_FAILED"));
 		await connectHost("http://box-a:3001");

@@ -120,7 +120,7 @@ const globalSettingsCatalog: SettingsCatalogItem[] = [
 		icon: Plug,
 		label: (t) => t("settings.connectors"),
 		visible: ({ developerMode }) => developerMode === true,
-		render: (_t, titleHidden) => <ConnectorsSection titleHidden={titleHidden} />,
+		render: (_t, titleHidden, { hostId }) => <ConnectorsSection titleHidden={titleHidden} {...(hostId ? { hostId } : {})} />,
 	},
 	{
 		id: "teams",
