@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -14,6 +13,7 @@ import (
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 )
 
 // Request timeouts (plan decision 13).
@@ -164,7 +164,7 @@ func (c *HTTPClient) RevokeOwnToken(ctx context.Context, peer StoredPeer) error 
 		return err
 	}
 	if hostID != peer.HostID {
-		return fmt.Errorf("%w: expected %s, got %s", ErrPeerIdentityChanged, peer.HostID, hostID)
+		return errors.Errorf("%w: expected %s, got %s", ErrPeerIdentityChanged, peer.HostID, hostID)
 	}
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
@@ -200,7 +200,7 @@ func (r *httpRemote) probe(ctx context.Context) error {
 		return err
 	}
 	if hostID != r.peer.HostID {
-		return fmt.Errorf("%w: expected %s, got %s", ErrPeerIdentityChanged, r.peer.HostID, hostID)
+		return errors.Errorf("%w: expected %s, got %s", ErrPeerIdentityChanged, r.peer.HostID, hostID)
 	}
 	r.probed = true
 	return nil

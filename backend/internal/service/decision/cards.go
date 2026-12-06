@@ -3,14 +3,13 @@ package decision
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/apierr"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
@@ -136,7 +135,7 @@ func (p *CardProjector) Reconcile(ctx context.Context) error {
 	}
 	for _, call := range calls {
 		if err := p.ensureCard(ctx, call); err != nil {
-			errs = append(errs, fmt.Errorf("card for %s: %w", call.ID, err))
+			errs = append(errs, errors.Errorf("card for %s: %w", call.ID, err))
 		}
 	}
 	cards, err := p.store.ListPendingDecisionCards(ctx)
@@ -145,7 +144,7 @@ func (p *CardProjector) Reconcile(ctx context.Context) error {
 	}
 	for _, card := range cards {
 		if err := p.closeIfSettled(ctx, card); err != nil {
-			errs = append(errs, fmt.Errorf("close %s: %w", card.RequestID, err))
+			errs = append(errs, errors.Errorf("close %s: %w", card.RequestID, err))
 		}
 	}
 	return errors.Join(errs...)

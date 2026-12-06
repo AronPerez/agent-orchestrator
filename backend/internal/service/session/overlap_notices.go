@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -12,6 +11,7 @@ import (
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	sessionmanager "github.com/aoagents/agent-orchestrator/backend/internal/session_manager"
 	"github.com/aoagents/agent-orchestrator/backend/internal/sessionguard"
 	"github.com/aoagents/agent-orchestrator/backend/internal/workspacewatch"
@@ -118,7 +118,7 @@ func (s *Service) ReconcileActiveProjectOverlapNotices(ctx context.Context) erro
 			defer func() { <-limit }()
 			if err := s.ReconcileCurrentProjectOverlapNotices(ctx, projectID); err != nil {
 				reconcileMu.Lock()
-				reconcileErrors = append(reconcileErrors, fmt.Errorf("reconcile collision notices for %s: %w", projectID, err))
+				reconcileErrors = append(reconcileErrors, errors.Errorf("reconcile collision notices for %s: %w", projectID, err))
 				reconcileMu.Unlock()
 			}
 		}(projectID)
@@ -148,7 +148,7 @@ func (s *Service) projectOverlapRadarTopology(ctx context.Context) (map[domain.P
 	}
 	records, err := s.store.ListAllSessions(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("list sessions for collision radar topology: %w", err)
+		return nil, errors.Errorf("list sessions for collision radar topology: %w", err)
 	}
 	rows := make(map[domain.ProjectID][]string)
 	for _, record := range records {
@@ -774,7 +774,7 @@ func (s *Service) reconcileProjectOverlapNoticesLocked(ctx context.Context, stor
 			peer, found, err := s.store.GetSession(ctx, key.peerSessionID)
 			if err != nil {
 				state.retry = true
-				recordError(fmt.Errorf("load collision peer %s: %w", key.peerSessionID, err))
+				recordError(errors.Errorf("load collision peer %s: %w", key.peerSessionID, err))
 				continue
 			}
 			if !found || peer.IsTerminated {
@@ -818,7 +818,7 @@ func (s *Service) reconcileProjectOverlapNoticesLocked(ctx context.Context, stor
 				}
 			}
 			if nudgeErr != nil {
-				recordError(fmt.Errorf("nudge collision recipient %s: %w", key.sessionID, nudgeErr))
+				recordError(errors.Errorf("nudge collision recipient %s: %w", key.sessionID, nudgeErr))
 			}
 		}
 	}

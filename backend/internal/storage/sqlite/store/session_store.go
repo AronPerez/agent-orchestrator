@@ -103,6 +103,19 @@ func (s *Store) createSessionLocked(ctx context.Context, q *gen.Queries, rec dom
 		}
 	}
 
+	if rec.BotRepoID != "" {
+		owner, err := q.GetBotRepoOwner(ctx, rec.BotRepoID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return domain.SessionRecord{}, false, fmt.Errorf("create session with bot repo %s: %w", rec.BotRepoID, domain.ErrInvalidBotRepo)
+		}
+		if err != nil {
+			return domain.SessionRecord{}, false, fmt.Errorf("create session with bot repo %s: %w", rec.BotRepoID, err)
+		}
+		if owner != rec.BotID {
+			return domain.SessionRecord{}, false, fmt.Errorf("create session with bot repo %s: %w", rec.BotRepoID, domain.ErrBotRepoNotOwned)
+		}
+	}
+
 	var num int64
 	var err error
 	prefix := string(rec.ProjectID)
@@ -1209,6 +1222,13 @@ ON CONFLICT (id_prefix) DO UPDATE SET max_num = MAX(max_num, excluded.max_num)`,
 	if err := foldDeletedSessionAccountUsage(ctx, s.txQueries(tx), id); err != nil {
 		return false, fmt.Errorf("delete session %s: keep account usage: %w", id, err)
 	}
+	// A bot's session keeps no link to a parent that is gone. Upstream gets this
+	// from a foreign key on parent_session_id; the column here is the fork's
+	// lineage column, which has none because the parent can live on another host.
+	// Lineage of any other session stays as recorded.
+	if _, err := tx.ExecContext(ctx, `UPDATE sessions SET parent_session_id = '' WHERE parent_session_id = ? AND bot_id IS NOT NULL`, string(id)); err != nil {
+		return false, fmt.Errorf("delete session %s: clear bot children's parent link: %w", id, err)
+	}
 	// Retries and branches point at earlier turns and branches with ON DELETE
 	// RESTRICT, which SQLite enforces even when the cascade below removes the
 	// pointing row too. Those links stay inside one conversation, and the
@@ -1433,6 +1453,8 @@ func rowToRecord(row gen.GetSessionRow) domain.SessionRecord {
 		ClientRequestCommitted:    row.ClientRequestCommitted,
 		ProjectID:                 projectIDValue(row.ProjectID),
 		AutomationRunID:           row.AutomationRunID,
+		BotID:                     idValue(row.BotID),
+		BotRepoID:                 idValue(row.BotRepoID),
 		AutomationLaunchCompleted: row.AutomationLaunchCompleted,
 		IssueID:                   row.IssueID,
 		Kind:                      row.Kind,
@@ -1650,6 +1672,8 @@ func recordToInsert(rec domain.SessionRecord, num int64) gen.InsertSessionParams
 		ProvisionError:                   rec.ProvisionError,
 		IsTaskPreparation:                rec.IsTaskPreparation,
 		AutomationRunID:                  rec.AutomationRunID,
+		BotID:                            optionalID(rec.BotID),
+		BotRepoID:                        optionalID(rec.BotRepoID),
 		AutomationLaunchCompleted:        rec.AutomationLaunchCompleted,
 		ClientRequestID:                  rec.ClientRequestID,
 		ClientRequestHash:                rec.ClientRequestHash,

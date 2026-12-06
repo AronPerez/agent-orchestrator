@@ -4,7 +4,6 @@ package controllers
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -14,6 +13,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/apispec"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/envelope"
 )
@@ -214,7 +214,7 @@ func decodeForkSwitchBody(w http.ResponseWriter, r *http.Request, into any) erro
 		return err
 	}
 	if err := dec.Decode(&struct{}{}); err != io.EOF {
-		return fmt.Errorf("trailing JSON data")
+		return errors.Errorf("trailing JSON data")
 	}
 	return nil
 }

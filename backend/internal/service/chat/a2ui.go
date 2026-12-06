@@ -3,12 +3,11 @@ package chat
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"strings"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/a2ui"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 )
 
 const maxA2UITitleRunes = 200
@@ -65,7 +64,7 @@ func (s *Service) PublishA2UI(ctx context.Context, id domain.SessionID, in A2UII
 	}
 	title := strings.TrimSpace(in.Title)
 	if n := len([]rune(title)); n == 0 || n > maxA2UITitleRunes {
-		return A2UIResult{}, fmt.Errorf("%w: the title must be 1-%d characters", ErrA2UIInvalid, maxA2UITitleRunes)
+		return A2UIResult{}, errors.Errorf("%w: the title must be 1-%d characters", ErrA2UIInvalid, maxA2UITitleRunes)
 	}
 	record, err := s.requireChatSession(ctx, id)
 	if err != nil {
@@ -78,7 +77,7 @@ func (s *Service) PublishA2UI(ctx context.Context, id domain.SessionID, in A2UII
 	if err != nil {
 		var invalid *a2ui.InvalidError
 		if errors.As(err, &invalid) {
-			return A2UIResult{}, fmt.Errorf("%w: %s", ErrA2UIInvalid, invalid.Error())
+			return A2UIResult{}, errors.Errorf("%w: %s", ErrA2UIInvalid, invalid.Error())
 		}
 		return A2UIResult{}, err
 	}
@@ -90,7 +89,7 @@ func (s *Service) PublishA2UI(ctx context.Context, id domain.SessionID, in A2UII
 		Title: title, SurfaceID: surface.SurfaceID, CatalogID: a2ui.CatalogID, Messages: surface.Messages,
 	}})
 	if err != nil {
-		return A2UIResult{}, fmt.Errorf("encode a2ui detail: %w", err)
+		return A2UIResult{}, errors.Errorf("encode a2ui detail: %w", err)
 	}
 	activityID, err := controller.recordA2UI(ctx, title, detail)
 	if err != nil {
@@ -117,7 +116,7 @@ func (c *Controller) recordA2UI(ctx context.Context, title string, detail []byte
 		Detail:         detail,
 		ProviderItemID: "a2ui:" + activityID,
 	}, c.now()); err != nil {
-		return "", fmt.Errorf("record a2ui surface on turn %s: %w", providerTurnID, err)
+		return "", errors.Errorf("record a2ui surface on turn %s: %w", providerTurnID, err)
 	}
 	return activityID, nil
 }

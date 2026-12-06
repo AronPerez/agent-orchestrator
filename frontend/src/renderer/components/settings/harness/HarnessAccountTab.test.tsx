@@ -8,6 +8,7 @@ import type { AgentAuthPlan } from "../../../hooks/useAgentAuth";
 import type { InstallJob } from "../../../hooks/useHarnessUpdates";
 import { agentReadiness } from "../../../test/agent-readiness-fixtures";
 import { describeHarness } from "./describe-harness";
+import { TooltipProvider } from "../../ui/tooltip";
 import { HarnessAccountTab } from "./HarnessAccountTab";
 
 const { quota, reads } = vi.hoisted(() => ({ quota: { current: {} as Record<string, unknown> }, reads: [] as boolean[] }));
@@ -18,7 +19,9 @@ vi.mock("./HarnessAuthTerminalPanel", () => ({ HarnessAuthTerminalPanel: () => n
 vi.mock("../../../lib/host-clients", async (importOriginal) => ({
 	...await importOriginal<typeof import("../../../lib/host-clients")>(),
 	clientForSessionHost: () => ({
-		GET: async (_path: string, options: { params: { query: { refresh?: boolean } } }) => {
+		GET: async (path: string, options: { params: { query: { refresh?: boolean } } }) => {
+			// The accounts panel beside the meters reads through this client too.
+			if (path !== "/api/v1/usage/provider-limits") return { data: { accounts: [] }, response: { status: 200 } };
 			reads.push(Boolean(options.params.query.refresh));
 			return { data: { providers: [quota.current] }, response: { status: 200 } };
 		},
@@ -71,11 +74,11 @@ describe("HarnessAccountTab sign-in row", () => {
 describe("HarnessAccountTab limits of a sign-in without accounts", () => {
 	function renderAgy(authentication: "authorized" | "unauthorized" | "unknown") {
 		const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-		const view = render(<QueryClientProvider client={client}>
+		const view = render(<QueryClientProvider client={client}><TooltipProvider>
 			<HarnessAccountTab details={details("fresh", "agy", authentication)} authWorkflowActive={false} copied={false} diagnosticsExpanded={false}
 				onToggleDiagnostics={vi.fn()} onCopyDiagnostics={vi.fn()} onInstall={vi.fn()} onSelectMethod={vi.fn()} onCopyCommand={vi.fn()} onUpdate={vi.fn()}
 				onLogin={vi.fn()} onLogout={vi.fn()} onVerify={vi.fn()} onCloseAuth={vi.fn()} onRetryAuth={vi.fn()} onTerminalState={vi.fn()} />
-		</QueryClientProvider>);
+		</TooltipProvider></QueryClientProvider>);
 		return { ...view, client };
 	}
 
@@ -100,12 +103,12 @@ describe("HarnessAccountTab limits of a sign-in without accounts", () => {
 		reads.length = 0;
 		const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 		const base = details("fresh", "agy");
-		const tab = (running: boolean) => <QueryClientProvider client={client}>
+		const tab = (running: boolean) => <QueryClientProvider client={client}><TooltipProvider>
 			<HarnessAccountTab details={{ ...base, rowAuthWorkflow: running ? { agentId: "agy", action: "login", phase: "running" } as unknown as typeof base.rowAuthWorkflow : null }}
 				authWorkflowActive={running} copied={false} diagnosticsExpanded={false}
 				onToggleDiagnostics={vi.fn()} onCopyDiagnostics={vi.fn()} onInstall={vi.fn()} onSelectMethod={vi.fn()} onCopyCommand={vi.fn()} onUpdate={vi.fn()}
 				onLogin={vi.fn()} onLogout={vi.fn()} onVerify={vi.fn()} onCloseAuth={vi.fn()} onRetryAuth={vi.fn()} onTerminalState={vi.fn()} />
-		</QueryClientProvider>;
+		</TooltipProvider></QueryClientProvider>;
 		const view = render(tab(false));
 		await waitFor(() => expect(reads).toEqual([false]));
 

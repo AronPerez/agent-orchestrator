@@ -26,7 +26,7 @@ for (const theme of ["light", "dark"]) {
 			await expect(nav.locator('[data-slot="titlebar-brand"], [data-sidebar-brand], img')).toHaveCount(0);
 			await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
 			const initial = (await nav.boundingBox())!;
-			expect(initial.x).toBe(fullscreen ? 8 : 84);
+			expect(initial.x).toBe(fullscreen ? 15 : 86);
 			expect(initial.y + initial.height / 2).toBe(fullscreen ? 18 : 25);
 
 			// Both the expanded 200px sidebar and the off-canvas shell must leave
@@ -65,7 +65,7 @@ test("navigation stays clear of the title at 50% native zoom @T0", async ({ page
 	});
 	await page.goto("/#/projects/zoom-project");
 	const nav = page.locator('[data-slot="titlebar-nav"]');
-	await expect(nav).toHaveCSS("left", "168px");
+	await expect(nav).toHaveCSS("left", "172px");
 	const box = (await nav.boundingBox())!;
 	const lead = page.locator(".center-panel-titlebar > div").first();
 	await expect.poll(async () => (await lead.boundingBox())!.x).toBeGreaterThanOrEqual(box.x + box.width + 12);

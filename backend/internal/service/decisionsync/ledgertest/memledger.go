@@ -6,12 +6,12 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"fmt"
 	"slices"
 	"sync"
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 )
 
 // MemLedger is an in-memory decision ledger for one machine. Local appends
@@ -259,7 +259,7 @@ func (l *MemLedger) ReissueDecisionFork(_ context.Context, plan domain.DecisionR
 	for _, id := range plan.ForkIDs {
 		e, ok := l.byID[id]
 		if !ok {
-			return false, fmt.Errorf("fork entry %s is not held", id)
+			return false, errors.Errorf("fork entry %s is not held", id)
 		}
 		fork = append(fork, e)
 	}

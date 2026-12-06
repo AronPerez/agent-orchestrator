@@ -3,14 +3,13 @@ package session
 import (
 	"cmp"
 	"context"
-	"errors"
-	"fmt"
 	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/apierr"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	"github.com/aoagents/agent-orchestrator/backend/internal/sessionartifacts"
@@ -70,12 +69,12 @@ func (s *Service) RegisterArtifacts(ctx context.Context, id domain.SessionID, wo
 	}) {
 		rows, err := s.store.ListSessionArtifactsForSessions(ctx, []domain.SessionID{id})
 		if err != nil {
-			return ArtifactRegistration{}, fmt.Errorf("load registered plan approval of %s: %w", id, err)
+			return ArtifactRegistration{}, errors.Errorf("load registered plan approval of %s: %w", id, err)
 		}
 		for _, row := range rows[id] {
 			if row.Role == domain.SessionArtifactRolePlanApproval {
 				if err := sessionartifacts.PinPlanApproval(dir, row); err != nil {
-					return ArtifactRegistration{}, fmt.Errorf("pin registered plan approval of %s: %w", id, err)
+					return ArtifactRegistration{}, errors.Errorf("pin registered plan approval of %s: %w", id, err)
 				}
 			}
 		}
@@ -86,7 +85,7 @@ func (s *Service) RegisterArtifacts(ctx context.Context, id domain.SessionID, wo
 		s.emitArtifactsRegistered(source, paths, known, files)
 	}
 	if err != nil {
-		return ArtifactRegistration{}, fmt.Errorf("list artifacts of %s: %w", id, err)
+		return ArtifactRegistration{}, errors.Errorf("list artifacts of %s: %w", id, err)
 	}
 	result := ArtifactRegistration{Registered: paths, OtherRootFiles: []string{}}
 	for _, file := range files {
@@ -218,7 +217,7 @@ func (s *Service) UnregisterArtifact(ctx context.Context, id domain.SessionID, p
 		}
 		dir := cmp.Or(rec.Metadata.ArtifactDir, sessionartifacts.Dir(s.dataDir, id))
 		if err := sessionartifacts.RemovePlanApprovalPin(dir, row.ID); err != nil {
-			return fmt.Errorf("remove plan approval pin of %s: %w", id, err)
+			return errors.Errorf("remove plan approval pin of %s: %w", id, err)
 		}
 		break
 	}

@@ -2,8 +2,6 @@ package decisionsync
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"log/slog"
 	"math"
 	"sync"
@@ -11,6 +9,7 @@ import (
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 )
 
 // ServerDeps configures the serving side of the exchange.
@@ -207,7 +206,7 @@ func (s *Server) Exchange(ctx context.Context, peerHostID string, req ExchangeRe
 func (s *Server) page(ctx context.Context, peerHostID string, req ExchangeRequest) (ExchangeResponse, error) {
 	entries, more, err := s.deps.Ledger.ListDecisionEntriesAfter(ctx, req.Have, s.deps.PageEntries, domain.MaxDecisionSyncPageBytes)
 	if err != nil {
-		return ExchangeResponse{}, fmt.Errorf("read sync page: %w", err)
+		return ExchangeResponse{}, errors.Errorf("read sync page: %w", err)
 	}
 	// Recording a conflict is a write: it runs inside the request's guard on
 	// each wake, never across the wait.
@@ -218,11 +217,11 @@ func (s *Server) page(ctx context.Context, peerHostID string, req ExchangeReques
 		if errors.Is(err, ErrCredentialRevoked) {
 			return ExchangeResponse{}, err
 		}
-		return ExchangeResponse{}, fmt.Errorf("check peer heads: %w", err)
+		return ExchangeResponse{}, errors.Errorf("check peer heads: %w", err)
 	}
 	heads, err := s.deps.Ledger.DecisionHeads(ctx)
 	if err != nil {
-		return ExchangeResponse{}, fmt.Errorf("read heads: %w", err)
+		return ExchangeResponse{}, errors.Errorf("read heads: %w", err)
 	}
 	entries = withoutStopped(entries, heads)
 	return ExchangeResponse{
@@ -260,7 +259,7 @@ func (s *Server) Push(ctx context.Context, peerHostID string, req PushRequest) (
 		if errors.Is(err, ErrCredentialRevoked) {
 			return PushResponse{}, err
 		}
-		return PushResponse{}, fmt.Errorf("check peer heads: %w", err)
+		return PushResponse{}, errors.Errorf("check peer heads: %w", err)
 	}
 	var result domain.DecisionApplyResult
 	if len(req.Entries) > 0 {
@@ -284,14 +283,14 @@ func (s *Server) Push(ctx context.Context, peerHostID string, req PushRequest) (
 	}
 	heads, err := s.deps.Ledger.DecisionHeads(ctx)
 	if err != nil {
-		return PushResponse{}, fmt.Errorf("read heads: %w", err)
+		return PushResponse{}, errors.Errorf("read heads: %w", err)
 	}
 	return PushResponse{Result: result, Have: heads.Vector(), Heads: heads}, nil
 }
 
 func checkPageSize(entries []domain.DecisionEntry) error {
 	if len(entries) > domain.MaxDecisionSyncPageEntries {
-		return fmt.Errorf("%w: %d entries, over %d", ErrPageTooLarge, len(entries), domain.MaxDecisionSyncPageEntries)
+		return errors.Errorf("%w: %d entries, over %d", ErrPageTooLarge, len(entries), domain.MaxDecisionSyncPageEntries)
 	}
 	total := 0
 	for _, e := range entries {
@@ -300,7 +299,7 @@ func checkPageSize(entries []domain.DecisionEntry) error {
 	// One entry may exceed the byte cap on its own; only multi-entry pages
 	// are held to it, matching the page reader.
 	if len(entries) > 1 && total > domain.MaxDecisionSyncPageBytes {
-		return fmt.Errorf("%w: %d payload bytes, over %d", ErrPageTooLarge, total, domain.MaxDecisionSyncPageBytes)
+		return errors.Errorf("%w: %d payload bytes, over %d", ErrPageTooLarge, total, domain.MaxDecisionSyncPageBytes)
 	}
 	return nil
 }

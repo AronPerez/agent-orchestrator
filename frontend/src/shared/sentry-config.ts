@@ -8,6 +8,13 @@ export const DEFAULT_DAEMON_SENTRY_DSN = "";
 
 export const DEFAULT_ELECTRON_SENTRY_DSN = "";
 
+// Nightly builds send every non-fatal error (no 1-in-10 install sample) through
+// these keys instead. Blank in the fork, like the defaults above: it must not
+// report to upstream's Sentry projects.
+export const NIGHTLY_DAEMON_SENTRY_DSN = "";
+
+export const NIGHTLY_ELECTRON_SENTRY_DSN = "";
+
 // Only a published stable (0.14.10), release candidate (0.15.8-rc.1) or nightly
 // (0.14.11-nightly.202611100625) build reports errors. A release candidate
 // reports as stable (sentryEnvironment) and differs only by its version. A self-built copy can carry any version (0.13.0,
@@ -20,7 +27,9 @@ export function isPublishedSentryBuild(version: string, isDev: boolean): boolean
 }
 
 export function daemonSentryDsn(override: string | undefined, version: string, isDev: boolean): string {
-	return override ?? (isPublishedSentryBuild(version, isDev) ? DEFAULT_DAEMON_SENTRY_DSN : "");
+	if (override !== undefined) return override;
+	if (!isPublishedSentryBuild(version, isDev)) return "";
+	return sentryEnvironment(version) === "nightly" ? NIGHTLY_DAEMON_SENTRY_DSN : DEFAULT_DAEMON_SENTRY_DSN;
 }
 
 export const SAFE_FUNCTION = /^[A-Za-z_$][A-Za-z0-9_$.:<>]*$/;

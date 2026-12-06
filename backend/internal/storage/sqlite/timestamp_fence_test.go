@@ -135,7 +135,15 @@ func TestTimestampRepairTriggerInventory(t *testing.T) {
 	// 2026-12-01: the upstream sync combines the decision triggers above with
 	// upstream's sessions_cdc_update, telemetry_lifetime_work_sessions_* and
 	// chat_attachment_leases_commit_*; the fork redefines none of them.
-	const reviewed = "c29c4fb2b32f32db1099064c84106dd8e5cd70b8c36d12bf9cfe3d2d48c5d9cc"
+	// 2026-12-05: the sync with main adds upstream's bots_cdc_update,
+	// bots_cdc_delete and bot_repos_cdc_*. bots_cdc_update watches no timestamp
+	// column (it was recreated without objective when that column was dropped),
+	// and bots_cdc_delete fires only on DELETE, which repair never does.
+	// bot_repos_cdc_* fire on any bot_repos write, but bot rows only ever hold
+	// canonical timestamps (they postdate the legacy encodings), so repair has
+	// nothing to rewrite there; a stray event would only be a harmless
+	// invalidation. The fork redefines none of them.
+	const reviewed = "159f73b21c463604f7639770a442612785142df64ba2727772710852369ab553"
 	if got := fmt.Sprintf("%x", hash.Sum(nil)); got != reviewed {
 		t.Fatalf("timestamp trigger inventory changed; review preservation logic before updating fingerprint: %s", got)
 	}

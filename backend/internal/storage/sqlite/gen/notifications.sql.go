@@ -52,7 +52,7 @@ SELECT COUNT(*)
 FROM notifications
 WHERE resolved_at IS NULL
   AND dismissed_at IS NULL
-  AND type IN ('needs_input', 'ready_to_merge', 'decision_needed')
+  AND type IN ('needs_input', 'ready_to_merge', 'decision_needed', 'browser_approval')
   AND (
     CAST(?1 AS TEXT) = ''
     OR type <> 'decision_needed'
@@ -210,6 +210,21 @@ func (q *Queries) DeleteDismissedDecisionNotificationsByCall(ctx context.Context
 	return result.RowsAffected()
 }
 
+const deleteDismissedNotificationBySourceKey = `-- name: DeleteDismissedNotificationBySourceKey :execrows
+DELETE FROM notifications
+WHERE source_key = ?1
+  AND resolved_at IS NULL
+  AND dismissed_at IS NOT NULL
+`
+
+func (q *Queries) DeleteDismissedNotificationBySourceKey(ctx context.Context, sourceKey string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteDismissedNotificationBySourceKey, sourceKey)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const deleteDismissedPRNotificationsByType = `-- name: DeleteDismissedPRNotificationsByType :execrows
 DELETE FROM notifications
 WHERE pr_url = ?1
@@ -248,6 +263,21 @@ type DeleteDismissedSessionNotificationsByTypeParams struct {
 // resolves they have no remaining purpose and must not emit resolved events.
 func (q *Queries) DeleteDismissedSessionNotificationsByType(ctx context.Context, arg DeleteDismissedSessionNotificationsByTypeParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, deleteDismissedSessionNotificationsByType, arg.SessionID, arg.Type)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const deleteOpenDismissedBrowserApprovalNotifications = `-- name: DeleteOpenDismissedBrowserApprovalNotifications :execrows
+DELETE FROM notifications
+WHERE type = 'browser_approval'
+  AND resolved_at IS NULL
+  AND dismissed_at IS NOT NULL
+`
+
+func (q *Queries) DeleteOpenDismissedBrowserApprovalNotifications(ctx context.Context) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteOpenDismissedBrowserApprovalNotifications)
 	if err != nil {
 		return 0, err
 	}
@@ -328,7 +358,7 @@ func (q *Queries) DismissNotification(ctx context.Context, id string) (int64, er
 }
 
 const getNotificationBySourceKey = `-- name: GetNotificationBySourceKey :one
-SELECT id, session_id, project_id, pr_url, type, title, body, status, created_at, resolved_at, dismissed_at, source_key, decision_call_id, decision_origin_host_id FROM notifications WHERE source_key = ? LIMIT 1
+SELECT id, session_id, project_id, pr_url, type, title, body, status, created_at, resolved_at, dismissed_at, source_key, decision_call_id, decision_origin_host_id FROM notifications WHERE source_key = ? AND source_key <> '' LIMIT 1
 `
 
 func (q *Queries) GetNotificationBySourceKey(ctx context.Context, sourceKey string) (Notification, error) {
@@ -618,7 +648,7 @@ SELECT id, session_id, project_id, pr_url, type, title, body, status, created_at
 FROM notifications
 WHERE resolved_at IS NULL
   AND dismissed_at IS NULL
-  AND type IN ('needs_input', 'ready_to_merge', 'decision_needed')
+  AND type IN ('needs_input', 'ready_to_merge', 'decision_needed', 'browser_approval')
   AND (
     CAST(?1 AS TEXT) = ''
     OR created_at < ?2
@@ -641,8 +671,9 @@ type ListUnresolvedNotificationsPageParams struct {
 }
 
 // Unresolved is the still-actionable set: the underlying issue has not gone
-// away yet (an agent waiting on input, a PR waiting on a merge, a decision call
-// waiting in Needs you). Terminal facts (pr_merged, pr_closed_unmerged) describe something
+// away yet (an agent waiting on input or an approval, a PR waiting on a
+// merge, a decision call waiting in Needs you). Terminal facts (pr_merged,
+// pr_closed_unmerged) describe something
 // that already happened, so they are unseen-only and never listed here.
 func (q *Queries) ListUnresolvedNotificationsPage(ctx context.Context, arg ListUnresolvedNotificationsPageParams) ([]Notification, error) {
 	rows, err := q.db.QueryContext(ctx, listUnresolvedNotificationsPage,
@@ -751,6 +782,109 @@ type ResolveDecisionNotificationsByCallParams struct {
 
 func (q *Queries) ResolveDecisionNotificationsByCall(ctx context.Context, arg ResolveDecisionNotificationsByCallParams) ([]Notification, error) {
 	rows, err := q.db.QueryContext(ctx, resolveDecisionNotificationsByCall, arg.ResolvedAt, arg.DecisionCallID, arg.Type)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Notification{}
+	for rows.Next() {
+		var i Notification
+		if err := rows.Scan(
+			&i.ID,
+			&i.SessionID,
+			&i.ProjectID,
+			&i.PRURL,
+			&i.Type,
+			&i.Title,
+			&i.Body,
+			&i.Status,
+			&i.CreatedAt,
+			&i.ResolvedAt,
+			&i.DismissedAt,
+			&i.SourceKey,
+			&i.DecisionCallID,
+			&i.DecisionOriginHostID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const resolveNotificationBySourceKey = `-- name: ResolveNotificationBySourceKey :many
+UPDATE notifications
+SET resolved_at = ?1
+WHERE source_key = ?2
+  AND resolved_at IS NULL
+  AND dismissed_at IS NULL
+RETURNING id, session_id, project_id, pr_url, type, title, body, status, created_at, resolved_at, dismissed_at, source_key, decision_call_id, decision_origin_host_id
+`
+
+type ResolveNotificationBySourceKeyParams struct {
+	ResolvedAt sql.NullTime
+	SourceKey  string
+}
+
+// A browser approval resolves on its own: one session can hold several, each
+// keyed by its approval id.
+func (q *Queries) ResolveNotificationBySourceKey(ctx context.Context, arg ResolveNotificationBySourceKeyParams) ([]Notification, error) {
+	rows, err := q.db.QueryContext(ctx, resolveNotificationBySourceKey, arg.ResolvedAt, arg.SourceKey)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Notification{}
+	for rows.Next() {
+		var i Notification
+		if err := rows.Scan(
+			&i.ID,
+			&i.SessionID,
+			&i.ProjectID,
+			&i.PRURL,
+			&i.Type,
+			&i.Title,
+			&i.Body,
+			&i.Status,
+			&i.CreatedAt,
+			&i.ResolvedAt,
+			&i.DismissedAt,
+			&i.SourceKey,
+			&i.DecisionCallID,
+			&i.DecisionOriginHostID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const resolveOpenBrowserApprovalNotifications = `-- name: ResolveOpenBrowserApprovalNotifications :many
+UPDATE notifications
+SET resolved_at = ?1
+WHERE type = 'browser_approval'
+  AND resolved_at IS NULL
+  AND dismissed_at IS NULL
+RETURNING id, session_id, project_id, pr_url, type, title, body, status, created_at, resolved_at, dismissed_at, source_key, decision_call_id, decision_origin_host_id
+`
+
+// Pending approvals live in the daemon's memory, so none survives a restart:
+// startup closes every approval row still open.
+func (q *Queries) ResolveOpenBrowserApprovalNotifications(ctx context.Context, resolvedAt sql.NullTime) ([]Notification, error) {
+	rows, err := q.db.QueryContext(ctx, resolveOpenBrowserApprovalNotifications, resolvedAt)
 	if err != nil {
 		return nil, err
 	}

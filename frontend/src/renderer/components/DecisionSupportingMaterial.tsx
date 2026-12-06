@@ -6,6 +6,7 @@ import { artifactAtPath } from "../../../../packages/shared/artifacts/deliverabl
 import { useDecisionDetail } from "../hooks/useDecisionInbox";
 import { usePullRequestPreview } from "../hooks/usePullRequestPreview";
 import { decisionKeys, fetchDecisionSearch, type DecisionCall } from "../lib/decision-inbox";
+import { useDecisionLeave } from "../lib/decision-leave";
 import { decisionLink } from "../lib/decision-links";
 import { citesDecision, type DecisionLink, type DecisionMaterial } from "../lib/decision-references";
 import { isWebLink, openLinkInSystemBrowser } from "../lib/external-link-policy";
@@ -58,8 +59,9 @@ export function useLaterDecisions(call: Pick<DecisionCall, "id" | "raisedAt">): 
 function DecisionRow({ call }: { call: DecisionCall }) {
 	const { t } = useTranslation();
 	const openDecision = useDecisionLinkNavigation();
+	const leave = useDecisionLeave();
 	return (
-		<Pressable className={ROW} onClick={() => openDecision(decisionLink(call.id))}>
+		<Pressable className={ROW} onClick={() => leave(() => openDecision(decisionLink(call.id)))}>
 			<DecisionStateDot state={call.state} className="mt-1.5" />
 			<span className="flex min-w-0 flex-1 flex-col gap-0.5">
 				<span className="text-sm font-medium text-foreground">{call.title}</span>
@@ -92,6 +94,7 @@ function ArtifactRow({ href, name, host }: { href: string; name: string; host: H
 	const previewId = useId();
 	const source = useSessionLinkSource(host);
 	const openArtifact = useSessionLinkNavigation(host);
+	const leave = useDecisionLeave();
 	const target = parseArtifactLink(href);
 	const session = target ? source.workspaces.find((workspace) => workspace.id === target.projectId)?.sessions.find((candidate) => candidate.id === target.sessionId) : undefined;
 	const artifact = target ? artifactAtPath(session?.artifactFiles, target.path) : undefined;
@@ -114,7 +117,7 @@ function ArtifactRow({ href, name, host }: { href: string; name: string; host: H
 					<div className="w-full min-w-0">
 						<ArtifactContentPreview artifact={artifact} session={session} remote={host !== LOCAL_HOST} />
 					</div>
-					<Button type="button" size="xs" variant="secondary" onClick={() => openArtifact(href)}>{t("decisions.material.openFile")}</Button>
+					<Button type="button" size="xs" variant="secondary" onClick={() => leave(() => openArtifact(href))}>{t("decisions.material.openFile")}</Button>
 				</div>
 			) : null}
 		</div>

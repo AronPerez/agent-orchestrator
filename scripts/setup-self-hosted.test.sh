@@ -37,7 +37,10 @@ printf '%s\n' '#!/bin/sh' 'case "$1" in' \
 	'      fi' \
 	'    fi' \
 	'    printf '\''{"state":"%s","executablePath":"%s"}\n'\'' "${TEST_AO_STATE:-stopped}" "${TEST_AO_EXE:-}" ;;' \
-	'  remote-host)' \
+	'  remote|remote-host)' \
+	'    [ "$1" = remote ] && [ -n "${TEST_AO_LEGACY:-}" ] && exit 1' \
+	'    [ "$1" = remote ] && [ -z "${2:-}" ] && set -- remote status' \
+	'    [ "$1" = remote ] && [ "$2" = on ] && set -- remote link "${3:-}"' \
 	'    if [ -n "${TEST_AO_TUNNEL_PAIRING:-}" ]; then' \
 	'      case "$2" in' \
 	'        enable) if [ "$TEST_AO_TUNNEL_PAIRING" = unavailable ]; then' \
@@ -623,20 +626,22 @@ PY
 			/bin/bash -s -- --bundle "$bundle" --install-only > "$tmp/out" 2>&1
 		[[ -d "$(readlink "$tmp/host/current")" ]]
 		;;
-	tunnel-pairing|tunnel-pairing-code|tunnel-unavailable|tunnel-linked)
+	tunnel-pairing|tunnel-pairing-code|tunnel-pairing-legacy|tunnel-unavailable|tunnel-linked)
 		printf '%s\n' '#!/bin/sh' 'exit 0' > "$tmp/bin/systemctl"
 		chmod +x "$tmp/bin/systemctl"
 		COPYFILE_DISABLE=1 tar -czf "$bundle" -C "$tmp/pkg" resources
 		mode=1
 		[[ "$1" == tunnel-unavailable ]] && mode=unavailable
 		[[ "$1" == tunnel-linked ]] && mode=linked
-		[[ "$1" == tunnel-pairing-code ]] && mode=code
+		[[ "$1" == tunnel-pairing-code || "$1" == tunnel-pairing-legacy ]] && mode=code
+		legacy=""
+		[[ "$1" == tunnel-pairing-legacy ]] && legacy=1
 		result=0
 		# A release-repo override must outlive the install: the service's
 		# in-place updates (hostupdate) read it from the daemon's environment.
 		release_repo_env=()
 		[[ "$1" == tunnel-pairing ]] && release_repo_env=(AO_RELEASE_REPO=someone/ao-fork)
-		env HOME="$tmp/home" PATH="$tmp/bin" AO_HOST_INSTALL_DIR="$tmp/host" ${release_repo_env[@]+"${release_repo_env[@]}"} \
+		env HOME="$tmp/home" PATH="$tmp/bin" AO_HOST_INSTALL_DIR="$tmp/host" TEST_AO_LEGACY="$legacy" ${release_repo_env[@]+"${release_repo_env[@]}"} \
 			TEST_AO_HOST_ROOT="$tmp/host" TEST_AO_READY_AFTER_INSTALL=1 TEST_AO_TUNNEL_PAIRING="$mode" \
 			/bin/bash "$script" --bundle "$bundle" --tunnel > "$tmp/out" 2>&1 || result=$?
 		if [[ "$1" == tunnel-pairing ]]; then
@@ -644,7 +649,7 @@ PY
 			grep -q '^Address: https://example.trycloudflare.com:443$' "$tmp/out" || { cat "$tmp/out" >&2; exit 1; }
 			awk '/^Address: https:\/\/example.trycloudflare.com:443$/ { address = NR } /^Password: test-secret$/ { password = NR } END { exit !(address && password > address + 1) }' "$tmp/out" || { cat "$tmp/out" >&2; exit 1; }
 			grep -q 'On your laptop: Settings → Remote hosts → Add host' "$tmp/out" || { cat "$tmp/out" >&2; exit 1; }
-			grep -q 'The host is not linked to an Orchestrator account. To link it, run: .*remote-host link$' "$tmp/out" || { cat "$tmp/out" >&2; exit 1; }
+			grep -q 'The host is not linked to an Orchestrator account. To link it, run: .* remote on$' "$tmp/out" || { cat "$tmp/out" >&2; exit 1; }
 			TEST_SERVICE_PATH_CAPTURE="$tmp/service-path" "$tmp/host/run-daemon.sh"
 			[[ ":$(<"$tmp/service-path"):" == *":$tmp/host/current/resources/acp-runtime/node/bin:"* ]] || {
 				printf '%s\n' 'daemon service PATH omits bundled Node' >&2; exit 1;
@@ -656,12 +661,17 @@ PY
 			# A release with pairing codes shows a code, not the password.
 			[[ "$result" == 0 ]] || { cat "$tmp/out" >&2; exit 1; }
 			awk '/^Address: https:\/\/example.trycloudflare.com:443$/ { address = NR } /^Pairing code: fresh-code$/ { code = NR } END { exit !(address && code > address + 1) }' "$tmp/out" || { cat "$tmp/out" >&2; exit 1; }
-			grep -q 'For another, run: .*remote-host pair$' "$tmp/out" || { cat "$tmp/out" >&2; exit 1; }
+			grep -q 'For another, run: .* remote pair$' "$tmp/out" || { cat "$tmp/out" >&2; exit 1; }
 			! grep -q 'stale-code\|^Password' "$tmp/out" || { cat "$tmp/out" >&2; exit 1; }
+		elif [[ "$1" == tunnel-pairing-legacy ]]; then
+			[[ "$result" == 0 ]] || { cat "$tmp/out" >&2; exit 1; }
+			grep -q 'To link it, run: .* remote-host link$' "$tmp/out" || { cat "$tmp/out" >&2; exit 1; }
+			grep -q '^Pairing code: fresh-code$' "$tmp/out" || { cat "$tmp/out" >&2; exit 1; }
+			grep -q 'For another, run: .* remote-host pair$' "$tmp/out" || { cat "$tmp/out" >&2; exit 1; }
 		elif [[ "$1" == tunnel-linked ]]; then
 			[[ "$result" == 0 ]] || { cat "$tmp/out" >&2; exit 1; }
 			grep -q '^Address: https://h-test.useao.dev:443$' "$tmp/out" || { cat "$tmp/out" >&2; exit 1; }
-			! grep -q 'Password\|remote-host link' "$tmp/out" || { cat "$tmp/out" >&2; exit 1; }
+			! grep -q 'Password\|To link it' "$tmp/out" || { cat "$tmp/out" >&2; exit 1; }
 		else
 			[[ "$result" != 0 ]] || { cat "$tmp/out" >&2; exit 1; }
 			grep -q 'Tunnel address is not ready' "$tmp/out" || { cat "$tmp/out" >&2; exit 1; }
@@ -688,6 +698,6 @@ PY
 			printf '%s\n' '--app with --nightly was accepted' >&2; exit 1
 		fi
 		;;
-	*) printf 'Usage: %s {app|release-channels|bootstrap-nightly|release-arm64|bootstrap-arch|bootstrap-dnf|bad-tmux|no-systemd|inactive-systemd|prune|symlinked-home|failed-restarts|failed-first-install|failed-readiness|slow-readiness|failed-mac-bootstrap|failed-mac-readiness|slow-mac-readiness|failed-mac-first|mac-stop|relative-current|concurrent|interrupted|piped|tunnel-pairing|tunnel-pairing-code|tunnel-unavailable|tunnel-linked}\n' "$0" >&2; exit 2 ;;
+	*) printf 'Usage: %s {app|release-channels|bootstrap-nightly|release-arm64|bootstrap-arch|bootstrap-dnf|bad-tmux|no-systemd|inactive-systemd|prune|symlinked-home|failed-restarts|failed-first-install|failed-readiness|failed-mac-bootstrap|failed-mac-readiness|failed-mac-first|relative-current|concurrent|interrupted|piped|tunnel-pairing|tunnel-pairing-code|tunnel-pairing-legacy|tunnel-unavailable|tunnel-linked}\n' "$0" >&2; exit 2 ;;
 esac
 printf 'PASS %s\n' "$1"

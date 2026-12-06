@@ -30,6 +30,8 @@ var claudeUsageLimitPrefixes = []string{
 	"Fable 5 requires usage credits",
 	"You're out of extra usage",
 	"Your seat type doesn't include extra usage",
+	"You have exhausted your quota",
+	"Your organization's prepaid balance is insufficient",
 }
 
 // codexUsageLimitPrefixes are Codex refusals of a ChatGPT workspace with no

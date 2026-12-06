@@ -2,13 +2,13 @@ package backlog
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"maps"
 	"strings"
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/apierr"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
@@ -102,7 +102,7 @@ func (s *Service) startProject(ctx context.Context, project domain.ProjectID) er
 		return nil
 	}
 	if err := record.Config.Concurrency.Validate(); err != nil {
-		return fmt.Errorf("concurrency: %w", err)
+		return errors.Errorf("concurrency: %w", err)
 	}
 	used, err := s.store.CountActiveBacklogSessions(ctx, project, s.clock().UTC().Add(-launchGrace))
 	if err != nil {
@@ -244,7 +244,7 @@ func (s *Service) reconcileActive(ctx context.Context, now time.Time) error {
 			err = s.reconcileRunning(ctx, task, now)
 		}
 		if err != nil {
-			problems = append(problems, fmt.Errorf("backlog task %s: %w", task.ID, err))
+			problems = append(problems, errors.Errorf("backlog task %s: %w", task.ID, err))
 		}
 	}
 	return errors.Join(problems...)

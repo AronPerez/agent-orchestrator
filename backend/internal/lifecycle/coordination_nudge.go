@@ -2,10 +2,9 @@ package lifecycle
 
 import (
 	"context"
-	"errors"
-	"fmt"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/sessionguard"
 )
 
@@ -48,13 +47,13 @@ func (m *Manager) nudgeCoordination(ctx context.Context, id domain.SessionID, me
 	if deliveryID != "" {
 		rec, found, err := m.store.GetSession(ctx, id)
 		if err != nil {
-			return sessionguard.SuppressedUnknown, fmt.Errorf("read coordination recipient: %w", err)
+			return sessionguard.SuppressedUnknown, errors.Errorf("read coordination recipient: %w", err)
 		}
 		if found && domain.NormalizeSessionMode(rec.Mode) == domain.SessionModeTUI {
 			if receipts, ok := m.store.(coordinationDeliveryReceiptStore); ok && rec.Metadata.RuntimeLaunchID != "" {
 				accepted, err := receipts.SemanticDeliveryAccepted(ctx, id, rec.Metadata.RuntimeLaunchID, deliveryID)
 				if err != nil {
-					return sessionguard.SuppressedUnknown, fmt.Errorf("read coordination receipt: %w", err)
+					return sessionguard.SuppressedUnknown, errors.Errorf("read coordination receipt: %w", err)
 				}
 				if accepted {
 					return sessionguard.Sent, nil
