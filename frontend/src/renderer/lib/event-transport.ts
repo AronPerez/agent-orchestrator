@@ -218,6 +218,7 @@ export function createEventTransport(queryClient: QueryClient): EventTransport {
 				const connection = remoteSources.get(hostId);
 				if (connection) connection.lastRefreshAt = Date.now();
 				invalidate(["remote-workspaces", hostId]);
+				invalidate(["remote-automations", hostId]);
 				invalidate(["project", hostId]);
 				invalidate(["project-config", hostId]);
 				// A reconnect may follow a host restart, which settles stranded rows.
