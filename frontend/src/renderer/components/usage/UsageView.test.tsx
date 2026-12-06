@@ -36,7 +36,6 @@ vi.mock("../../hooks/useAgentAccounts", () => ({
 vi.mock("./UsageLimits", () => ({
 	UsageLimits: ({ providers }: { providers?: Array<{ harness: string }> }) => <><p>Limits content</p><p>sign-ins: {providers?.map((entry) => entry.harness).join(",")}</p></>,
 }));
-vi.mock("./UsageLimits", () => ({ UsageLimits: () => <p>Limits content</p> }));
 
 function renderView() {
 	const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
