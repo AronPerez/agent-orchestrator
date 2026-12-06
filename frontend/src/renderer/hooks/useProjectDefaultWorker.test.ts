@@ -4,7 +4,8 @@ import { createElement, type ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useProjectDefaultWorker, useProjectWorkerDefaults } from "./useProjectDefaultWorker";
 
-const get = vi.hoisted(() => vi.fn());
+const { get, hostGet } = vi.hoisted(() => ({ get: vi.fn(), hostGet: vi.fn() }));
+vi.mock("../lib/host-clients", () => ({ clientForSessionHost: (hostId?: string) => hostId ? { GET: hostGet } : { GET: get } }));
 vi.mock("../lib/api-client", () => ({
 	apiClient: { GET: get },
 	apiErrorMessage: (error: { error?: { message?: string } }) => error?.error?.message ?? "request failed",
@@ -16,7 +17,7 @@ function wrapper(client: QueryClient) {
 }
 
 describe("useProjectDefaultWorker", () => {
-	beforeEach(() => get.mockReset());
+	beforeEach(() => { get.mockReset(); hostGet.mockReset(); });
 
 	it("resolves the project worker agent ahead of the daemon-wide default", async () => {
 		get.mockResolvedValue({
@@ -71,4 +72,17 @@ describe("useProjectDefaultWorker", () => {
 		expect(result.current.worker).toBeUndefined();
 	});
 
+
+	it("reads a host's project from that host, apart from this computer's project of the same id", async () => {
+		get.mockResolvedValue({ data: { status: "ok", project: { id: "demo", agent: "claude-code", config: {} } } });
+		hostGet.mockResolvedValue({ data: { status: "ok", project: { id: "demo", agent: "codex", config: { worker: { agent: "gemini" } } } } });
+		const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+		const { result } = renderHook(() => ({ here: useProjectWorkerDefaults("demo"), there: useProjectWorkerDefaults("demo", "box-a") }), { wrapper: wrapper(client) });
+		await waitFor(() => expect(result.current.there.harness).toBe("gemini"));
+		await waitFor(() => expect(result.current.here.harness).toBe("claude-code"));
+		expect(hostGet).toHaveBeenCalledTimes(1);
+		expect(get).toHaveBeenCalledTimes(1);
+		expect(client.getQueryData(["project", "box-a", "demo"])).toBeDefined();
+		expect(client.getQueryData(["project", "demo"])).toBeDefined();
+	});
 });
