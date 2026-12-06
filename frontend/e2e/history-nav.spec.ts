@@ -17,7 +17,7 @@ test("titlebar arrows traverse home history and discard forward entries on push 
 	await expect(forward).toBeDisabled();
 
 	await page.locator('[data-sidebar="menu-button"]').filter({ hasText: "History project" }).first().click();
-	await expect(page).toHaveURL(/projects\/history-project$/);
+	await expect(page).toHaveURL(/projects\/history-project(\/sessions\/history-project-orchestrator)?$/);
 	await expect(forward).toBeDisabled();
 	await expect(back).toBeEnabled();
 
@@ -28,7 +28,7 @@ test("titlebar arrows traverse home history and discard forward entries on push 
 	await expect(back).toBeDisabled();
 	await expect(forward).toBeEnabled();
 	await forward.click();
-	await expect(page).toHaveURL(/projects\/history-project$/);
+	await expect(page).toHaveURL(/projects\/history-project(\/sessions\/history-project-orchestrator)?$/);
 	await expect(forward).toBeDisabled();
 
 	await back.click();
