@@ -52,6 +52,7 @@ import type { RemoteHost } from "../hooks/useRemoteHosts";
 import { labelForHost } from "../lib/host-clients";
 import { isLocal, LOCAL_HOST, refKey, type HostId } from "../lib/hosts";
 import { useShellMaybe } from "../lib/shell-context";
+import { AutomationChangedError } from "../lib/automation-host-error";
 import { CLOUD_PROJECT_KIND, STANDALONE_PROJECT_KIND, STANDALONE_WORKSPACE_ID } from "../types/workspace";
 import { agentLabel } from "../lib/agent-options";
 import {
@@ -252,7 +253,9 @@ export function AutomationsView() {
 	// its run (an automation that keeps it) or end before it (deleted mid-run).
 	const sessionTerminated = useMemo(() => new Map(workspaces.flatMap((workspace) => (workspace.sessions ?? []).map((session) => [session.id, Boolean(session.isTerminated)] as const))), [workspaces]);
 	const harnesses = useAgentReadinessQuery().data?.agents ?? [];
-	const create = useCreateAutomation();
+	// A new automation is saved on the host the form is set to run on.
+	const [createHost, setCreateHost] = useState<HostId>(LOCAL_HOST);
+	const create = useCreateAutomation(createHost);
 	const cloud = useCloudAutomations();
 	const chatHarnesses = useCloudOffering().chatHarnesses;
 	const providerConnections = useProviderConnections().data;
@@ -276,6 +279,18 @@ export function AutomationsView() {
 		setCreateOpen(true);
 	}
 	const [editTarget, setEditTarget] = useState<Automation | null>(null);
+	// The host that owns the automation being edited, the `updatedAt` this form was opened with (a
+	// host's copy is checked against it before saving), and why a save was held back.
+	const [editHost, setEditHost] = useState<HostId>(LOCAL_HOST);
+	const [editBase, setEditBase] = useState<string | undefined>(undefined);
+	const [editConflict, setEditConflict] = useState<string | null>(null);
+	function openEdit(entry: ListedAutomation) {
+		if (!entry.local) return;
+		setEditTarget(entry.local);
+		setEditHost(entry.hostId ?? LOCAL_HOST);
+		setEditBase(entry.local.updatedAt);
+		setEditConflict(null);
+	}
 	const [cloudEditTarget, setCloudEditTarget] = useState<CloudAutomation | null>(null);
 	const [deleteTarget, setDeleteTarget] = useState<ListedAutomation | null>(null);
 	// The selected row's key: local:<id>, host:<host>:<id> or cloud:<id>.
@@ -332,6 +347,8 @@ export function AutomationsView() {
 		return { id: entry.projectKey, name: shared && entry.hostId ? `${name} · ${hostLabel(entry.hostId)}` : name };
 	});
 	const hostOptions = all.hosts.map((host) => ({ id: host.hostId, name: hostLabel(host.hostId) }));
+	// Where a new automation may run besides this computer: a host that is away is listed, not pickable.
+	const formHosts = all.hosts.filter((host) => !isLocal(host.hostId)).map((host) => ({ id: host.hostId, label: hostLabel(host.hostId), available: !host.stale }));
 	const needle = search.trim().toLocaleLowerCase();
 	const visibleAutomations = sortAutomations(
 		automations.filter((item) =>
@@ -553,21 +570,35 @@ export function AutomationsView() {
 					onToggle={(enabled) => updateCloud.mutateAsync({ id: selected.cloud!.id, body: { enabled } })} />
 			) : selected?.local ? (
 				<AutomationDetails key={selected.key} item={selected.local} hostId={selected.hostId ?? LOCAL_HOST} hostLabel={entryHostLabel(selected)} unavailable={staleHosts.has(selected.hostId ?? LOCAL_HOST)} projectName={entryProjectName(selected)} busy={update.isPending}
-					onClose={closeDetails} onEdit={remoteHostOf(selected) ? undefined : () => setEditTarget(selected.local ?? null)} onDelete={() => setDeleteTarget(selected)} onToggle={(enabled) => toggle(selected.local!, enabled)}
+					onClose={closeDetails} onEdit={() => openEdit(selected)} onDelete={() => setDeleteTarget(selected)} onToggle={(enabled) => toggle(selected.local!, enabled)}
 					runNowPending={runNow.isPending} onRunNow={() => void runAutomationNow(selected.local!)} />
 			) : null}
 			</main>
-			<AutomationFormDialog initialTemplateId={starter} open={createOpen} workspaces={workspaces} harnesses={harnesses} cloudOrgId={cloud.available ? cloud.orgId : undefined} cloudHarnesses={chatHarnesses} connectedCloudHarnesses={connectedCloudHarnesses} busy={create.isPending || createCloud.isPending} error={create.error?.message ?? cloudAutomationErrorMessage(createCloud.error, t, { harness: createCloud.variables?.harness, saving: true })} onOpenChange={(open) => { setCreateOpen(open); if (!open) createCloud.reset(); }} onSubmit={async (input) => {
+			<AutomationFormDialog initialTemplateId={starter} open={createOpen} workspaces={workspaces} harnesses={harnesses} hosts={formHosts} hostWorkspaces={remoteWorkspaces} initialHostId={hostFilter || undefined} onHostChange={setCreateHost} cloudOrgId={cloud.available ? cloud.orgId : undefined} cloudHarnesses={chatHarnesses} connectedCloudHarnesses={connectedCloudHarnesses} busy={create.isPending || createCloud.isPending} error={create.error ? failureMessage(create.error, createHost, "") : cloudAutomationErrorMessage(createCloud.error, t, { harness: createCloud.variables?.harness, saving: true })} onOpenChange={(open) => { setCreateOpen(open); if (!open) createCloud.reset(); }} onSubmit={async (input) => {
 				if (input.runsOn === "cloud") {
 					// A cloud run is unattended: trusted mode, the default time limit.
 					await createCloud.mutateAsync({ projectId: input.projectId!, displayName: input.displayName!, prompt: input.prompt!, harness: input.harness!, ...(input.model ? { model: input.model } : {}), ...(input.reasoningEffort ? { reasoningEffort: input.reasoningEffort } : {}), timezone: input.timezone!, rrule: input.rrule, mode: "trusted", maxRuntimeMinutes: 60, deleteSessionOnComplete: input.deleteSessionOnComplete ?? true, enabled: true });
 				} else {
-					const { runsOn: _runsOn, ...body } = input;
+					const { runsOn: _runsOn, hostId: _hostId, ...body } = input;
 					await create.mutateAsync(body as CreateAutomationInput);
 				}
 				setCreateOpen(false);
 			}} />
-			<AutomationFormDialog open={Boolean(editTarget)} automation={editTarget ?? undefined} workspaces={workspaces} harnesses={harnesses} busy={update.isPending} error={update.error?.message ?? null} onOpenChange={(open) => { if (!open) setEditTarget(null); }} onSubmit={async (input) => { if (!editTarget || input.runsOn !== "local") return; const { runsOn: _runsOn, ...body } = input; await update.mutateAsync({ id: editTarget.id, body }); setEditTarget(null); }} />
+			<AutomationFormDialog open={Boolean(editTarget)} automation={editTarget ?? undefined} automationHostId={editHost} hosts={formHosts} workspaces={workspaces} harnesses={harnesses} busy={update.isPending} error={editConflict ?? (update.error ? failureMessage(update.error, editHost, "") : null)} onOpenChange={(open) => { if (!open) { setEditTarget(null); setEditConflict(null); } }} onSubmit={async (input) => {
+				if (!editTarget || input.runsOn !== "local") return;
+				const { runsOn: _runsOn, hostId: _hostId, ...body } = input;
+				setEditConflict(null);
+				try {
+					// A host's copy may have changed since the form opened (another desktop, or `ao automation update` there):
+					// it is checked first and nothing is sent when it has. Saving again then replaces its changes.
+					await update.mutateAsync({ id: editTarget.id, body, ...(isLocal(editHost) ? {} : { expectedUpdatedAt: editBase }) });
+					setEditTarget(null);
+				} catch (error) {
+					if (!(error instanceof AutomationChangedError)) throw error;
+					setEditBase((error.current as Automation).updatedAt);
+					setEditConflict(t("automations.host.changed", { host: hostLabel(editHost) }));
+				}
+			}} />
 			<AutomationFormDialog open={Boolean(cloudEditTarget)} cloudAutomation={cloudEditTarget ?? undefined} cloudProjectName={cloudEditTarget ? projectName(cloudEditTarget.projectId) : undefined} cloudOrgId={cloud.orgId} cloudUserId={cloud.userId} cloudHarnesses={chatHarnesses} connectedCloudHarnesses={connectedCloudHarnesses} workspaces={workspaces} harnesses={harnesses} busy={updateCloud.isPending} error={cloudAutomationErrorMessage(updateCloud.error, t, { harness: updateCloud.variables?.body.harness ?? cloudEditTarget?.harness, saving: true })} onOpenChange={(open) => { if (!open) { setCloudEditTarget(null); updateCloud.reset(); } }} onSubmit={async (input) => {
 				if (!cloudEditTarget || input.runsOn !== "cloud") return;
 				// Only what changed: any change makes the automation run as the editor, so
@@ -668,11 +699,14 @@ function StatusDot({ state }: { state: "failed" | "ran" | "waiting" }) {
  */
 function HostNotice({ host, label, saved }: { host: HostAutomations; label: string; saved?: RemoteHost }) {
 	const { t } = useTranslation();
+	// What the host is now outranks what it last answered: an "older build" answer is stale once it is away.
+	const away = saved !== undefined && saved.status !== "connected";
+	const unsupported = host.errorKind === "unsupported" && !away;
 	const reachable = host.errorKind === "other" && saved?.status === "connected";
 	return (
 		<div className="mb-2 flex min-w-0 items-center gap-2 rounded-md bg-card px-2.5 py-1.5 text-xs">
-			{host.errorKind === "unsupported" || reachable ? null : <span className="shrink-0 font-medium text-foreground">{label}</span>}
-			{host.errorKind === "unsupported" ? (
+			{unsupported || reachable ? null : <span className="shrink-0 font-medium text-foreground">{label}</span>}
+			{unsupported ? (
 				<p role="status" className="min-w-0 text-muted-foreground">{t("automations.host.unsupported", { host: label })}</p>
 			) : reachable ? (
 				<p role="alert" className="min-w-0 text-destructive">{t("automations.host.loadFailed", { host: label })}</p>
@@ -704,7 +738,10 @@ function AutomationRow({ rowKey, item, projectName, hostLabel, unavailable = fal
 					{hostLabel ? <HostBadge label={hostLabel} /> : null}
 				</div>
 				<p className="flex min-w-0 items-center gap-1.5 text-caption leading-5 text-muted-foreground">
-					<span className="truncate">{item.trigger === "call" ? t("automations.whenCalled") : scheduleLabel(item.rrule)}</span>
+					<span className="truncate">{item.trigger === "call" ? t("automations.whenCalled") : hostLabel && item.timezone && item.timezone !== localTimezone()
+						// A host's clock times are in the zone it was saved with, which may not be this computer's.
+						? t("automations.cloud.scheduleInZone", { schedule: scheduleLabel(item.rrule), timezone: item.timezone })
+						: scheduleLabel(item.rrule)}</span>
 					<span aria-hidden="true" className="text-passive">·</span>
 					<span className="truncate">{projectName}</span>
 				</p>
@@ -1218,8 +1255,9 @@ function cloudAutomationEffort(effort: string): CloudAutomationEffort {
 	return CLOUD_AUTOMATION_EFFORTS.has(effort) ? effort as CloudAutomationEffort : "default";
 }
 type AutomationFormSubmit = CloudAutomationFormSubmit | {
-	/** Where the automation runs: this computer's daemon. */
+	/** Where the automation runs: a daemon, this computer's or a connected host's (`hostId`). */
 	runsOn: "local";
+	hostId?: HostId;
 	templateId?: AutomationTemplateID;
 	useCase?: AutomationUseCase;
 	projectId?: string;
@@ -1257,11 +1295,21 @@ type AutomationFormDialogProps = {
 	connectedCloudHarnesses?: string[];
 	workspaces: WorkspaceOption[];
 	harnesses: AgentReadinessSnapshot[];
+	/** Connected hosts a new automation may run on besides this computer; an away host is listed but cannot be picked. */
+	hosts?: Array<{ id: HostId; label: string; available: boolean }>;
+	/** Every connected host's projects; a host's picker lists only its own. */
+	hostWorkspaces?: Array<WorkspaceOption & { hostId?: HostId }>;
+	/** The host a new automation starts on (the page's Host filter), when it is available. */
+	initialHostId?: HostId;
+	/** The host that owns the automation being edited. */
+	automationHostId?: HostId;
+	/** Told where a new automation will be saved, when the form opens and when the person picks another place. */
+	onHostChange?: (hostId: HostId) => void;
 	busy: boolean;
 	error: string | null;
 	onOpenChange: (open: boolean) => void;
 	onSubmit: (input: AutomationFormSubmit) => Promise<void>;
-};
+	};
 
 type AutomationField = "projectId" | "name" | "prompt" | "time" | "hour" | "minute" | "monthDay";
 type AutomationValidationErrors = Partial<Record<AutomationField, string>>;
@@ -1288,11 +1336,16 @@ function AutomationFormDialog({
 	connectedCloudHarnesses,
 	workspaces,
 	harnesses,
+	hosts,
+	hostWorkspaces,
+	initialHostId,
+	automationHostId,
+	onHostChange,
 	busy,
 	error,
 	onOpenChange,
 	onSubmit,
-}: AutomationFormDialogProps) {
+	}: AutomationFormDialogProps) {
 	const { t, i18n } = useTranslation();
 	const edited = automation ?? cloudAutomation;
 	const editing = Boolean(edited);
@@ -1301,8 +1354,15 @@ function AutomationFormDialog({
 	// Scratchpad is this computer's, so it is a local choice only).
 	const [runsOn, setRunsOn] = useState<RunsOn>("local");
 	const isCloud = runsOn === "cloud";
+	// The daemon a local-kind automation runs on: this computer's, or a connected host's. Its
+	// projects, agents, models and defaults are that host's, never this computer's.
+	const [formHost, setFormHost] = useState<HostId>(LOCAL_HOST);
+	const host = automation ? automationHostId ?? LOCAL_HOST : formHost;
+	const remoteHost = !isCloud && !isLocal(host) ? host : undefined;
+	const hostName = remoteHost ? hosts?.find((option) => option.id === remoteHost)?.label ?? labelForHost(remoteHost) ?? remoteHost : "";
 	const [projectId, setProjectId] = useState("");
-	const projectDefaults = useProjectWorkerDefaults(open && !isCloud ? daemonProjectId(automation?.projectId || projectId) : "");
+	const projectDefaults = useProjectWorkerDefaults(open && !isCloud ? daemonProjectId(automation?.projectId || projectId) : "", remoteHost);
+	const hostReadiness = useAgentReadinessQuery(Boolean(open && remoteHost), remoteHost).data?.agents;
 	const projectDefaultWorker = projectDefaults.harness;
 	const [name, setName] = useState("");
 	const nameRef = useRef<HTMLInputElement>(null);
@@ -1364,6 +1424,9 @@ function AutomationFormDialog({
 		if (!open) return;
 		if (!edited) void captureRendererEvent("ao.automations.create_opened");
 		setRunsOn(cloudAutomation ? "cloud" : "local");
+		const startHost = !edited && initialHostId && hosts?.some((option) => option.id === initialHostId && option.available) ? initialHostId : LOCAL_HOST;
+		setFormHost(startHost);
+		if (!edited) onHostChange?.(startHost);
 		setProjectId(edited?.projectId ?? "");
 		setName(edited?.displayName ?? "");
 		setPrompt(edited?.prompt ?? "");
@@ -1429,7 +1492,7 @@ function AutomationFormDialog({
 			.map((item) => ({ value: item.id, label: item.name }))
 		: [
 			{ value: STANDALONE_WORKSPACE_ID, label: t("standalone.workspaceName") },
-			...workspaces
+			...(remoteHost ? (hostWorkspaces ?? []).filter((item) => item.hostId === remoteHost) : workspaces)
 				.filter((item) => item.kind !== CLOUD_PROJECT_KIND && item.kind !== STANDALONE_PROJECT_KIND && !item.standaloneAgent)
 				.map((item) => ({ value: item.id, label: item.name })),
 		];
@@ -1447,7 +1510,7 @@ function AutomationFormDialog({
 	const openGlobalSettings = useUiStore((state) => state.openGlobalSettings);
 	// The ready agents, ranked as the composer offers them.
 	const agentChoices = buildRankedAgentOptions({
-		agents: harnesses,
+		agents: remoteHost ? hostReadiness ?? [] : harnesses,
 		priorityRank: DEFAULT_AGENT_PRIORITY_RANK,
 		fallbackAgents: [],
 	}).filter(isReadyAgent).map(({ id, label }) => ({ id, label }));
@@ -1466,7 +1529,7 @@ function AutomationFormDialog({
 		if (previousHarness.current) previousHarness.current.harness = next.harness;
 		if (next.model) {
 			// Some agents list launch modes in place of models; AO Cloud's catalog lists only models.
-			const catalog = isCloud ? undefined : queryClient.getQueryData(agentModelsQueryOptions(next.harness, daemonProjectId(projectId)).queryKey);
+			const catalog = isCloud ? undefined : queryClient.getQueryData(agentModelsQueryOptions(next.harness, daemonProjectId(projectId), remoteHost).queryKey);
 			if (catalog?.selectionMode === "mode") setMode(next.model);
 			else setModel(next.model);
 		}
@@ -1575,6 +1638,7 @@ function AutomationFormDialog({
 				});
 			} else await onSubmit({
 				runsOn: "local",
+				hostId: host,
 				// Kind is not a form choice: automations are workers, and editing
 				// leaves the stored kind untouched.
 				...(editing ? {} : { projectId, ...(calling ? { trigger: "call" as const } : { timezone }), templateId, useCase: template?.useCase ?? "unknown", kind: "worker" as const }),
@@ -1585,7 +1649,7 @@ function AutomationFormDialog({
 				...(harnessChanged && selectedHarness ? { harness: selectedHarness, model, mode, effort } : {}),
 				...(continueSession !== (automation?.continueSession ?? false) ? { continueSession } : {}),
 				...(calling
-					? {
+					? remoteHost ? {} : {
 							hookSignatureHeader: hookHeader.trim(),
 							hookFilters: hookFilters.split("\n").map((line) => line.trim()).filter(Boolean),
 							hookDedupeKey: hookDedupeKey.trim(),
@@ -1655,19 +1719,26 @@ function AutomationFormDialog({
 					<div className="flex min-h-0 flex-col gap-6 border-t border-border p-4 md:overflow-y-auto md:border-t-0 md:border-s">
 						<section className="flex flex-col gap-2" aria-labelledby="automation-run-in">
 						<h3 id="automation-run-in" className={FORM_CAPTION_CLASS}>{t("automations.section.runIn")}</h3>
-						{cloudOrgId && !editing ? (
+						{(cloudOrgId || (hosts?.length ?? 0) > 0) && !editing ? (
 							<Field label={t("automations.field.runsOn")} hideLabel>
 								<AutomationSelect
 									icon={isCloud ? Cloud : Laptop}
 									label={t("automations.field.runsOn")}
-									value={runsOn}
-									onValueChange={(value) => { setRunsOn(value as RunsOn); setCalling(false); setProjectId(""); setHarness(""); setModel(""); setMode(""); setEffort(""); setModelValid(true); clearValidationError("projectId"); }}
+									value={isCloud ? "cloud" : remoteHost ?? "local"}
+									onValueChange={(value) => {
+										const nextHost = value === "cloud" || value === "local" ? LOCAL_HOST : value;
+										setRunsOn(value === "cloud" ? "cloud" : "local");
+										setFormHost(nextHost);
+										onHostChange?.(nextHost);
+										setCalling(false); setProjectId(""); setHarness(""); setModel(""); setMode(""); setEffort(""); setModelValid(true); clearValidationError("projectId");
+									}}
 									options={[
 										{ value: "local", label: t("automations.runsOn.local") },
-										{ value: "cloud", label: t("automations.runsOn.cloud") },
+										...(hosts ?? []).map((option) => ({ value: option.id, label: option.available ? option.label : `${option.label} · ${t("remote.offline")}`, disabled: !option.available })),
+										...(cloudOrgId ? [{ value: "cloud", label: t("automations.runsOn.cloud") }] : []),
 									]}
 								/>
-								{isCloud ? <p className={onboardingFieldHintClass}>{t("automations.runsOn.cloudHint")}</p> : null}
+								{isCloud ? <p className={onboardingFieldHintClass}>{t("automations.runsOn.cloudHint")}</p> : remoteHost ? <p className={onboardingFieldHintClass}>{t("automations.runsOn.hostHint", { host: hostName })}</p> : null}
 							</Field>
 						) : null}
 						{/* The composer's project picker, then its one agent, model and effort picker: AO Cloud's lists its own models for the agents logged in to it. */}
@@ -1739,11 +1810,12 @@ function AutomationFormDialog({
 							) : open ? (
 								<div className="flex shrink-0 items-center" inert={busy || awaitingInheritedHarness} aria-busy={awaitingInheritedHarness}>
 									<AgentModelField
-										key={selectedHarness + ":" + projectId}
+										key={(remoteHost ?? "") + ":" + selectedHarness + ":" + projectId}
 										role="worker"
 										variant="task"
 										agentId={selectedHarness}
 										projectId={daemonProjectId(projectId)}
+										hostId={remoteHost}
 										model={displayedModel}
 										mode={displayedMode}
 										effort={displayedEffort}
@@ -1751,7 +1823,7 @@ function AutomationFormDialog({
 										onModeChange={setMode}
 										onEffortChange={setEffort}
 										onValidityChange={setModelValid}
-										agentSwitch={{ projectId: daemonProjectId(projectId), agents: agentChoices, disabled: busy, onPendingChange: switchAgent }}
+										agentSwitch={{ projectId: daemonProjectId(projectId), hostId: remoteHost, agents: agentChoices, disabled: busy, onPendingChange: switchAgent }}
 									/>
 								</div>
 							) : null}
@@ -1786,7 +1858,7 @@ function AutomationFormDialog({
 										{ value: "weekdays", label: t("automations.customFrequency.weekdays") },
 										{ value: "weekly", label: t("automations.schedule.weekly") },
 										{ value: "custom", label: t("automations.schedule.custom") },
-										...(editing || isCloud ? [] : [{ value: "call", label: t("automations.whenCalled") }]),
+										...(editing || isCloud || remoteHost ? [] : [{ value: "call", label: t("automations.whenCalled") }]),
 									]}
 								/>
 							</Field>
@@ -1829,7 +1901,10 @@ function AutomationFormDialog({
 									</div>
 								</Field>
 							) : null}
-						{calling ? (
+						{calling && remoteHost ? (
+							// A host's call address is unauthenticated on its network and its secret is not typed into a remote form, so hook settings stay on the host.
+							<p className={onboardingFieldHintClass}>{t("automations.host.hookSettings", { host: hostName })}</p>
+						) : calling ? (
 							<>
 								<Field label={t("automations.hook.address")}>
 									<HookAddress hookKey={automation?.hookKey} inForm />
@@ -1950,6 +2025,7 @@ function AutomationFormDialog({
 							</div>
 						) : null}
 						{calling ? null : <p className={onboardingFieldHintClass}>{t("automations.timezone", { timezone })}</p>}
+						{!calling && remoteHost ? <p className={onboardingFieldHintClass}>{t("automations.host.timezoneHint", { zone: timezone, host: hostName })}</p> : null}
 						</section>
 						<section className="flex flex-col gap-2" aria-labelledby="automation-each-run">
 							<h3 id="automation-each-run" className={FORM_CAPTION_CLASS}>{t("automations.field.eachRun")}</h3>
@@ -2032,8 +2108,8 @@ function AutomationSelect({
 	label: string;
 	value: string;
 	onValueChange: (value: string) => void;
-	options: Array<{ value: string; label: string }>;
-}) {
+	options: Array<{ value: string; label: string; disabled?: boolean }>;
+	}) {
 	return (
 		<Select value={value} onValueChange={onValueChange}>
 			<SelectTrigger size="sm" className="w-full text-control" aria-label={label}>
@@ -2044,7 +2120,7 @@ function AutomationSelect({
 			</SelectTrigger>
 			<SelectContent position="popper" side="bottom" align="start" sideOffset={4} className="max-h-64">
 				{options.map((option) => (
-					<SelectItem key={option.value} value={option.value}>
+					<SelectItem key={option.value} value={option.value} disabled={option.disabled}>
 						{option.label}
 					</SelectItem>
 				))}

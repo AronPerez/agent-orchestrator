@@ -1,6 +1,7 @@
 import { apiErrorException } from "../lib/api-error-exception";
 import { useQuery } from "@tanstack/react-query";
-import { apiClient } from "../lib/api-client";
+import { clientForSessionHost } from "../lib/host-clients";
+import { projectQueryKey } from "./useProjectSettingsQuery";
 
 type WorkerTuning = { model?: string; mode?: string; effort?: string };
 
@@ -8,13 +9,14 @@ type WorkerTuning = { model?: string; mode?: string; effort?: string };
 // project's worker setup first, then the daemon-wide default. This mirrors the
 // resolution the New Task composer performs, so form pickers can preselect the
 // real agent instead of parking on a "project default" label. The query key
-// matches the composer's project query so both share one cache entry.
-export function useProjectWorkerDefaults(projectId: string) {
+// matches the composer's project query so both share one cache entry. With a
+// host, it is that host's project (the same id exists on every machine).
+export function useProjectWorkerDefaults(projectId: string, hostId?: string) {
 	const query = useQuery({
-		queryKey: ["project", projectId],
+		queryKey: projectQueryKey(projectId, hostId),
 		enabled: Boolean(projectId),
 		queryFn: async () => {
-			const { data, error } = await apiClient.GET("/api/v1/projects/{id}", {
+			const { data, error } = await clientForSessionHost(hostId).GET("/api/v1/projects/{id}", {
 				params: { path: { id: projectId } },
 			});
 			if (error) throw apiErrorException(error);
