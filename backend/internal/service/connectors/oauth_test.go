@@ -40,6 +40,11 @@ type fakeServer struct {
 }
 
 func newFakeServer(t *testing.T, needToken bool) *fakeServer {
+	return newFakeServerAt(t, needToken, "/mcp")
+}
+
+// newFakeServerAt serves the MCP endpoint at path, which a test can make carry a key.
+func newFakeServerAt(t *testing.T, needToken bool, path string) *fakeServer {
 	t.Helper()
 	fake := &fakeServer{needToken: needToken}
 	server := mcp.NewServer(&mcp.Implementation{Name: "fake", Version: "1"}, nil)
@@ -54,7 +59,7 @@ func newFakeServer(t *testing.T, needToken bool) *fakeServer {
 		_ = json.NewEncoder(w).Encode(body)
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/mcp", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
 		if fake.down.Load() {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
@@ -76,7 +81,7 @@ func newFakeServer(t *testing.T, needToken bool) *fakeServer {
 		streamable.ServeHTTP(w, r)
 	})
 	mux.HandleFunc("/.well-known/oauth-protected-resource", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"resource": fake.URL + "/mcp", "authorization_servers": []string{fake.URL}})
+		writeJSON(w, http.StatusOK, map[string]any{"resource": fake.URL + path, "authorization_servers": []string{fake.URL}})
 	})
 	mux.HandleFunc("/.well-known/oauth-authorization-server", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -716,5 +721,65 @@ func TestASignOutEndsASignInThatIsStillOpen(t *testing.T) {
 	}
 	if got, _ := svc.Get(ctx, created.ID); got.SignedIn {
 		t.Fatalf("connector = %+v", got)
+	}
+}
+
+func TestASignInPageThatCarriesTheKeyOfTheAddressIsNotGivenToAnotherMachine(t *testing.T) {
+	const key = "Xk3pQ9aLmN2vB7cD4eF8gH1j"
+	fake := newFakeServerAt(t, true, "/mcp/"+key+"/sse")
+	svc := New(t.TempDir(), testBaseURL)
+	ctx := context.Background()
+	created, err := svc.Create(ctx, Input{Name: "keyed", Transport: TransportHTTP, URL: fake.URL + "/mcp/" + key + "/sse", Auth: AuthOAuth})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// This machine's own user gets the page, and the server names its address in it.
+	page, err := svc.StartSignIn(ctx, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unescaped, _ := url.QueryUnescape(page); !strings.Contains(unescaped, key) {
+		t.Fatalf("the premise of this test is gone: the sign-in page does not carry the key: %s", page)
+	}
+	// Another machine does not, and no sign-in stays open for it.
+	if _, err := svc.StartSignInRemote(ctx, created.ID); errCode(err) != "CONNECTOR_SIGNIN_ON_THIS_MACHINE" || strings.Contains(err.Error(), key) {
+		t.Fatalf("a sign-in for another machine = %v", err)
+	}
+	svc.mu.Lock()
+	open := len(svc.signIns)
+	svc.mu.Unlock()
+	if open != 0 {
+		t.Fatalf("%d sign-ins stay open after the refusal", open)
+	}
+}
+
+func TestASignInPageWithoutAKeyIsGivenToAnotherMachine(t *testing.T) {
+	fake := newFakeServer(t, true)
+	svc := New(t.TempDir(), testBaseURL)
+	ctx := context.Background()
+	created, err := svc.Create(ctx, Input{Name: "plain", Transport: TransportHTTP, URL: fake.URL + "/mcp", Auth: AuthOAuth})
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := svc.StartSignInRemote(ctx, created.ID)
+	if err != nil || !strings.HasPrefix(page, fake.URL+"/authorize?") {
+		t.Fatalf("a sign-in for another machine = %q, %v", page, err)
+	}
+	if _, err := svc.CompleteSignIn(ctx, signInState(t, page), "code-1", "", ""); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAMessageForAnotherMachineHidesTheKeysOfTheAddress(t *testing.T) {
+	address := "https://actions.example.com/mcp/Xk3pQ9aLmN2vB7cD4eF8gH1j/sse?api_key=s3cretvalue&team=7"
+	for in, want := range map[string]string{
+		`Post "https://actions.example.com/mcp/Xk3pQ9aLmN2vB7cD4eF8gH1j/sse": EOF`:    `Post "https://actions.example.com/mcp/***/sse": EOF`,
+		"resource=https%3A%2F%2Factions.example.com%2Fmcp%2FXk3pQ9aLmN2vB7cD4eF8gH1j": "resource=https%3A%2F%2Factions.example.com%2Fmcp%2F***",
+		"the server said s3cretvalue and team 7":                                      "the server said *** and team 7",
+		"nothing to hide here":                                                        "nothing to hide here",
+	} {
+		if got := HideInText(in, address); got != want {
+			t.Errorf("HideInText(%q) = %q, want %q", in, got, want)
+		}
 	}
 }

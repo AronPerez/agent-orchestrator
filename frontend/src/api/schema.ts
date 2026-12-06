@@ -9472,6 +9472,8 @@ export interface components {
         };
         ConnectorProposalResponse: {
             args: string[];
+            /** @description True when the arguments of the command read ***, because the caller is on another machine. */
+            argsHidden?: boolean;
             /** @enum {string} */
             auth: "none" | "oauth" | "header";
             command?: string;
@@ -9532,6 +9534,8 @@ export interface components {
         };
         ConnectorResponse: {
             args: string[];
+            /** @description True when the arguments of the command read ***, because the caller is on another machine. */
+            argsHidden?: boolean;
             /** @enum {string} */
             auth: "none" | "oauth" | "header";
             /** Format: date-time */
@@ -9561,7 +9565,7 @@ export interface components {
             transport: "http" | "stdio";
             /** Format: date-time */
             updatedAt: string;
-            /** @description Server URL. Each value of its query string reads ***. */
+            /** @description Server URL. Each value of its query string reads ***. For a caller on another machine, a path segment that looks like a key reads *** too. */
             url?: string;
         };
         ConnectorSignInResponse: {

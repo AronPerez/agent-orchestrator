@@ -27,6 +27,10 @@ On a machine without a browser, the user opens the page on another device. After
 
 Do not ask the user to type a token, a key or a password into the conversation. For a server that needs a header, the user runs `ao connector add` with `--header`, or adds the connector in Settings.
 
+## On another machine
+
+With `--url http://host:3011` and that machine's connection credential (`AO_TOKEN`, or its entry in `~/.ao/remotes.json`), these commands act on that machine's connectors: `list`, `add --url`, `connect`, `test`, `enable`, `disable`, `disconnect` and `remove`. `--host NAME` for a saved host uses a credential limited to agent coordination, and that credential cannot reach connectors. A connector that runs a command, a server URL on that machine itself (`localhost`, `127.0.0.1`) and `import` must be set up on that machine; the command answers that it must be set up there. For a caller on another machine, the arguments of a command and any part of a server address that looks like a key show as `***`. A sign-in whose page would carry a key from the server's address answers that it must be started on that machine. Sign-in works as above: open the page where the user's browser is, then run `ao connector connect <key> --url http://host:3011 --finish "<address>"` with the address the browser ends on.
+
 ## Status
 
 `ao connector list` shows `connected`, `needs_signin`, `unavailable`, `unchecked` or `off`. `ao connector test <key>` connects, lists the tools and shows the step that fails: `reach`, `start`, `sign-in`, `initialize` or `list tools`.

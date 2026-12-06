@@ -134,6 +134,26 @@ func (s *Service) StartSignIn(ctx context.Context, ref string) (string, error) {
 	}
 }
 
+// StartSignInRemote is StartSignIn for a caller on another machine. The page it returns
+// reaches that caller, so it refuses a page that carries a part of the server address
+// that the connector hides from that caller (a server names its own address in the page,
+// and the address can hold a key). The sign-in is then ended; the user starts it on this machine.
+func (s *Service) StartSignInRemote(ctx context.Context, ref string) (string, error) {
+	page, err := s.StartSignIn(ctx, ref)
+	if err != nil || page == "" {
+		return page, err
+	}
+	rec, err := s.snapshot(ref)
+	if err != nil {
+		return "", err
+	}
+	if holdsHiddenPart(page, rec.URL) {
+		s.cancelSignIns(rec.ID)
+		return "", apierr.Forbidden("CONNECTOR_SIGNIN_ON_THIS_MACHINE", "This server's sign-in page carries a key from its address, so the sign-in must be started on the machine that holds the connector")
+	}
+	return page, nil
+}
+
 // SignedInBy returns the connector that the sign-in with this state signed in a short time ago.
 func (s *Service) SignedInBy(ctx context.Context, state string) (Connector, bool) {
 	s.mu.Lock()
