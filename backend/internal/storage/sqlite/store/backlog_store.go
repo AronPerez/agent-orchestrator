@@ -65,16 +65,6 @@ func (s *Store) ListBacklogTasks(ctx context.Context, filter domain.BacklogFilte
 	return backlogTasksFromGen(rows), nil
 }
 
-// ListQueuedBacklogTasks returns startable queued tasks in global start order:
-// past their retry backoff and not yet expired.
-func (s *Store) ListQueuedBacklogTasks(ctx context.Context, now time.Time, limit int64) ([]domain.BacklogTask, error) {
-	rows, err := s.qr.ListQueuedBacklogTasks(ctx, gen.ListQueuedBacklogTasksParams{Now: timeToNullTime(now), RowLimit: limit})
-	if err != nil {
-		return nil, fmt.Errorf("list queued backlog tasks: %w", err)
-	}
-	return backlogTasksFromGen(rows), nil
-}
-
 // BacklogQueuePosition is the task's 1-based place in its project's queue.
 func (s *Store) BacklogQueuePosition(ctx context.Context, task domain.BacklogTask) (int, error) {
 	n, err := s.qr.BacklogQueuePosition(ctx, gen.BacklogQueuePositionParams{
@@ -86,25 +76,38 @@ func (s *Store) BacklogQueuePosition(ctx context.Context, task domain.BacklogTas
 	return int(n), nil
 }
 
-// ClaimBacklogTask moves a queued task to starting under a lease. It returns
-// false when the task is no longer queued.
-func (s *Store) ClaimBacklogTask(ctx context.Context, id domain.BacklogTaskID, now, leaseExpiresAt time.Time) (domain.BacklogTask, bool, error) {
+// ListBacklogQueueProjects returns projects with queued tasks, including held queues.
+func (s *Store) ListBacklogQueueProjects(ctx context.Context) ([]domain.ProjectID, error) {
+	projects, err := s.qr.ListBacklogQueueProjects(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list backlog queue projects: %w", err)
+	}
+	return projects, nil
+}
+
+// ClaimBacklogQueueHead claims the first unexpired task if its backoff has elapsed.
+func (s *Store) ClaimBacklogQueueHead(ctx context.Context, project domain.ProjectID, now, leaseExpiresAt time.Time) (domain.BacklogTask, bool, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	n, err := s.qw.ClaimBacklogTask(ctx, gen.ClaimBacklogTaskParams{
-		Now: timeToNullTime(now), LeaseExpiresAt: timeToNullTime(leaseExpiresAt), ID: id,
+	row, err := s.qw.ClaimBacklogQueueHead(ctx, gen.ClaimBacklogQueueHeadParams{
+		ProjectID: project, Now: timeToNullTime(now), LeaseExpiresAt: timeToNullTime(leaseExpiresAt),
 	})
-	if err != nil {
-		return domain.BacklogTask{}, false, fmt.Errorf("claim backlog task %s: %w", id, err)
-	}
-	if n == 0 {
+	if errors.Is(err, sql.ErrNoRows) {
 		return domain.BacklogTask{}, false, nil
 	}
-	row, err := s.qw.GetBacklogTask(ctx, id)
 	if err != nil {
-		return domain.BacklogTask{}, false, fmt.Errorf("read claimed backlog task %s: %w", id, err)
+		return domain.BacklogTask{}, false, fmt.Errorf("claim backlog queue head for %s: %w", project, err)
 	}
 	return backlogTaskFromGen(row), true, nil
+}
+
+// MarkBacklogTaskDispatched records that this claim is about to call Spawn.
+func (s *Store) MarkBacklogTaskDispatched(ctx context.Context, id domain.BacklogTaskID, claimCount int64, now time.Time) (bool, error) {
+	return s.backlogWrite("mark backlog task dispatched", id, func(q *gen.Queries) (int64, error) {
+		return q.MarkBacklogTaskDispatched(ctx, gen.MarkBacklogTaskDispatchedParams{
+			ID: id, ClaimCount: claimCount, Now: timeToNullTime(now),
+		})
+	})
 }
 
 // MarkBacklogTaskRunning links the launched session to a starting task.
@@ -231,6 +234,7 @@ func backlogTaskFromGen(row gen.BacklogTask) domain.BacklogTask {
 		Priority: domain.BacklogPriority(row.Priority), QueueSeq: row.QueueSeq, Status: row.Status,
 		ClaimCount: row.ClaimCount, AttemptCount: row.AttemptCount,
 		NotBefore: nullTimeToTimePtr(row.NotBefore), ClaimedAt: nullTimeToTimePtr(row.ClaimedAt),
+		DispatchedAt:   nullTimeToTimePtr(row.DispatchedAt),
 		LeaseExpiresAt: nullTimeToTimePtr(row.LeaseExpiresAt), SessionID: row.SessionID,
 		StartedAt: nullTimeToTimePtr(row.StartedAt), FinishedAt: nullTimeToTimePtr(row.FinishedAt),
 		ExpiresAt: nullTimeToTimePtr(row.ExpiresAt), ErrorMessage: row.ErrorMessage,

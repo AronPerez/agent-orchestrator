@@ -57,26 +57,59 @@ func (q *Queries) BumpBacklogTask(ctx context.Context, arg BumpBacklogTaskParams
 	return result.RowsAffected()
 }
 
-const claimBacklogTask = `-- name: ClaimBacklogTask :execrows
+const claimBacklogQueueHead = `-- name: ClaimBacklogQueueHead :one
 UPDATE backlog_tasks
 SET status = 'starting', claim_count = claim_count + 1,
     claimed_at = ?1, lease_expires_at = ?2,
     updated_at = ?1
-WHERE id = ?3 AND status = 'queued'
+WHERE id = (
+    SELECT head.id FROM backlog_tasks head
+    WHERE head.project_id = ?3 AND head.status = 'queued'
+      AND (head.expires_at IS NULL OR head.expires_at > ?1)
+    ORDER BY head.priority, head.queue_seq LIMIT 1
+)
+  AND (not_before IS NULL OR not_before <= ?1)
+RETURNING id, project_id, name, prompt, issue_id, harness, model, effort, priority, queue_seq, status, claim_count, attempt_count, not_before, claimed_at, lease_expires_at, session_id, started_at, finished_at, expires_at, error_message, created_by, created_at, updated_at, dispatched_at
 `
 
-type ClaimBacklogTaskParams struct {
+type ClaimBacklogQueueHeadParams struct {
 	Now            sql.NullTime
 	LeaseExpiresAt sql.NullTime
-	ID             domain.BacklogTaskID
+	ProjectID      domain.ProjectID
 }
 
-func (q *Queries) ClaimBacklogTask(ctx context.Context, arg ClaimBacklogTaskParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, claimBacklogTask, arg.Now, arg.LeaseExpiresAt, arg.ID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
+// Check backoff after picking the head so a later task cannot jump the queue.
+func (q *Queries) ClaimBacklogQueueHead(ctx context.Context, arg ClaimBacklogQueueHeadParams) (BacklogTask, error) {
+	row := q.db.QueryRowContext(ctx, claimBacklogQueueHead, arg.Now, arg.LeaseExpiresAt, arg.ProjectID)
+	var i BacklogTask
+	err := row.Scan(
+		&i.ID,
+		&i.ProjectID,
+		&i.Name,
+		&i.Prompt,
+		&i.IssueID,
+		&i.Harness,
+		&i.Model,
+		&i.Effort,
+		&i.Priority,
+		&i.QueueSeq,
+		&i.Status,
+		&i.ClaimCount,
+		&i.AttemptCount,
+		&i.NotBefore,
+		&i.ClaimedAt,
+		&i.LeaseExpiresAt,
+		&i.SessionID,
+		&i.StartedAt,
+		&i.FinishedAt,
+		&i.ExpiresAt,
+		&i.ErrorMessage,
+		&i.CreatedBy,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.DispatchedAt,
+	)
+	return i, err
 }
 
 const countActiveBacklogSessions = `-- name: CountActiveBacklogSessions :one
@@ -170,7 +203,7 @@ func (q *Queries) FinishBacklogTask(ctx context.Context, arg FinishBacklogTaskPa
 }
 
 const getBacklogTask = `-- name: GetBacklogTask :one
-SELECT id, project_id, name, prompt, issue_id, harness, model, effort, priority, queue_seq, status, claim_count, attempt_count, not_before, claimed_at, lease_expires_at, session_id, started_at, finished_at, expires_at, error_message, created_by, created_at, updated_at FROM backlog_tasks WHERE id = ?
+SELECT id, project_id, name, prompt, issue_id, harness, model, effort, priority, queue_seq, status, claim_count, attempt_count, not_before, claimed_at, lease_expires_at, session_id, started_at, finished_at, expires_at, error_message, created_by, created_at, updated_at, dispatched_at FROM backlog_tasks WHERE id = ?
 `
 
 func (q *Queries) GetBacklogTask(ctx context.Context, id domain.BacklogTaskID) (BacklogTask, error) {
@@ -201,6 +234,7 @@ func (q *Queries) GetBacklogTask(ctx context.Context, id domain.BacklogTaskID) (
 		&i.CreatedBy,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.DispatchedAt,
 	)
 	return i, err
 }
@@ -217,7 +251,7 @@ INSERT INTO backlog_tasks (
     'queued', ?10, ?11,
     ?12, ?12
 )
-RETURNING id, project_id, name, prompt, issue_id, harness, model, effort, priority, queue_seq, status, claim_count, attempt_count, not_before, claimed_at, lease_expires_at, session_id, started_at, finished_at, expires_at, error_message, created_by, created_at, updated_at
+RETURNING id, project_id, name, prompt, issue_id, harness, model, effort, priority, queue_seq, status, claim_count, attempt_count, not_before, claimed_at, lease_expires_at, session_id, started_at, finished_at, expires_at, error_message, created_by, created_at, updated_at, dispatched_at
 `
 
 type InsertBacklogTaskParams struct {
@@ -276,12 +310,13 @@ func (q *Queries) InsertBacklogTask(ctx context.Context, arg InsertBacklogTaskPa
 		&i.CreatedBy,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.DispatchedAt,
 	)
 	return i, err
 }
 
 const listActiveBacklogTasks = `-- name: ListActiveBacklogTasks :many
-SELECT id, project_id, name, prompt, issue_id, harness, model, effort, priority, queue_seq, status, claim_count, attempt_count, not_before, claimed_at, lease_expires_at, session_id, started_at, finished_at, expires_at, error_message, created_by, created_at, updated_at FROM backlog_tasks
+SELECT id, project_id, name, prompt, issue_id, harness, model, effort, priority, queue_seq, status, claim_count, attempt_count, not_before, claimed_at, lease_expires_at, session_id, started_at, finished_at, expires_at, error_message, created_by, created_at, updated_at, dispatched_at FROM backlog_tasks
 WHERE status IN ('starting', 'running')
 ORDER BY priority, queue_seq
 `
@@ -320,6 +355,7 @@ func (q *Queries) ListActiveBacklogTasks(ctx context.Context) ([]BacklogTask, er
 			&i.CreatedBy,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.DispatchedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -334,8 +370,35 @@ func (q *Queries) ListActiveBacklogTasks(ctx context.Context) ([]BacklogTask, er
 	return items, nil
 }
 
+const listBacklogQueueProjects = `-- name: ListBacklogQueueProjects :many
+SELECT DISTINCT project_id FROM backlog_tasks WHERE status = 'queued' ORDER BY project_id
+`
+
+func (q *Queries) ListBacklogQueueProjects(ctx context.Context) ([]domain.ProjectID, error) {
+	rows, err := q.db.QueryContext(ctx, listBacklogQueueProjects)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []domain.ProjectID{}
+	for rows.Next() {
+		var project_id domain.ProjectID
+		if err := rows.Scan(&project_id); err != nil {
+			return nil, err
+		}
+		items = append(items, project_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listBacklogTasks = `-- name: ListBacklogTasks :many
-SELECT id, project_id, name, prompt, issue_id, harness, model, effort, priority, queue_seq, status, claim_count, attempt_count, not_before, claimed_at, lease_expires_at, session_id, started_at, finished_at, expires_at, error_message, created_by, created_at, updated_at FROM backlog_tasks
+SELECT id, project_id, name, prompt, issue_id, harness, model, effort, priority, queue_seq, status, claim_count, attempt_count, not_before, claimed_at, lease_expires_at, session_id, started_at, finished_at, expires_at, error_message, created_by, created_at, updated_at, dispatched_at FROM backlog_tasks
 WHERE (?1 IS NULL OR project_id = ?1)
   AND (?2 OR status IN ('queued', 'starting', 'running'))
 ORDER BY
@@ -387,6 +450,7 @@ func (q *Queries) ListBacklogTasks(ctx context.Context, arg ListBacklogTasksPara
 			&i.CreatedBy,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.DispatchedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -401,66 +465,27 @@ func (q *Queries) ListBacklogTasks(ctx context.Context, arg ListBacklogTasksPara
 	return items, nil
 }
 
-const listQueuedBacklogTasks = `-- name: ListQueuedBacklogTasks :many
-SELECT id, project_id, name, prompt, issue_id, harness, model, effort, priority, queue_seq, status, claim_count, attempt_count, not_before, claimed_at, lease_expires_at, session_id, started_at, finished_at, expires_at, error_message, created_by, created_at, updated_at FROM backlog_tasks
-WHERE status = 'queued'
-  AND (not_before IS NULL OR not_before <= ?1)
+const markBacklogTaskDispatched = `-- name: MarkBacklogTaskDispatched :execrows
+UPDATE backlog_tasks
+SET dispatched_at = ?1, updated_at = ?1
+WHERE id = ?2 AND claim_count = ?3
+  AND status = 'starting' AND dispatched_at IS NULL
+  AND lease_expires_at > ?1
   AND (expires_at IS NULL OR expires_at > ?1)
-ORDER BY priority, queue_seq
-LIMIT ?2
 `
 
-type ListQueuedBacklogTasksParams struct {
-	Now      sql.NullTime
-	RowLimit int64
+type MarkBacklogTaskDispatchedParams struct {
+	Now        sql.NullTime
+	ID         domain.BacklogTaskID
+	ClaimCount int64
 }
 
-func (q *Queries) ListQueuedBacklogTasks(ctx context.Context, arg ListQueuedBacklogTasksParams) ([]BacklogTask, error) {
-	rows, err := q.db.QueryContext(ctx, listQueuedBacklogTasks, arg.Now, arg.RowLimit)
+func (q *Queries) MarkBacklogTaskDispatched(ctx context.Context, arg MarkBacklogTaskDispatchedParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, markBacklogTaskDispatched, arg.Now, arg.ID, arg.ClaimCount)
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
-	defer rows.Close()
-	items := []BacklogTask{}
-	for rows.Next() {
-		var i BacklogTask
-		if err := rows.Scan(
-			&i.ID,
-			&i.ProjectID,
-			&i.Name,
-			&i.Prompt,
-			&i.IssueID,
-			&i.Harness,
-			&i.Model,
-			&i.Effort,
-			&i.Priority,
-			&i.QueueSeq,
-			&i.Status,
-			&i.ClaimCount,
-			&i.AttemptCount,
-			&i.NotBefore,
-			&i.ClaimedAt,
-			&i.LeaseExpiresAt,
-			&i.SessionID,
-			&i.StartedAt,
-			&i.FinishedAt,
-			&i.ExpiresAt,
-			&i.ErrorMessage,
-			&i.CreatedBy,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
+	return result.RowsAffected()
 }
 
 const markBacklogTaskRunning = `-- name: MarkBacklogTaskRunning :execrows
@@ -487,6 +512,7 @@ func (q *Queries) MarkBacklogTaskRunning(ctx context.Context, arg MarkBacklogTas
 const releaseBacklogTask = `-- name: ReleaseBacklogTask :execrows
 UPDATE backlog_tasks
 SET status = 'queued', claimed_at = NULL, lease_expires_at = NULL,
+    dispatched_at = NULL,
     not_before = ?1, error_message = ?2,
     attempt_count = attempt_count + ?3, updated_at = ?4
 WHERE id = ?5 AND status = 'starting'

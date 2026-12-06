@@ -102,6 +102,7 @@ type BacklogTask struct {
 	AttemptCount   int64      `json:"attemptCount"`
 	NotBefore      *time.Time `json:"notBefore,omitempty"`
 	ClaimedAt      *time.Time `json:"claimedAt,omitempty"`
+	DispatchedAt   *time.Time `json:"-"`
 	LeaseExpiresAt *time.Time `json:"leaseExpiresAt,omitempty"`
 	SessionID      *SessionID `json:"sessionId,omitempty"`
 	StartedAt      *time.Time `json:"startedAt,omitempty"`
