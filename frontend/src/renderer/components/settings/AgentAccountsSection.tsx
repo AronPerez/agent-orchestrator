@@ -1,5 +1,5 @@
 import { Info, LoaderCircle, Plus, RefreshCw, RotateCcw, Trash2, TriangleAlert, X } from "@/components/app-icons";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { components } from "../../../api/schema";
 import { getAgentUILogin, type AgentLoginSnapshot } from "../../hooks/useAgentAuth";
@@ -71,7 +71,7 @@ export type CliLoginControls = {
  * accounts added in AO, with their limits, default and sign-in. loginMethods
  * are the harness's own sign-in methods; adding an account or signing one in
  * again offers those that suit it in the same panel, instead of a terminal. */
-export function AgentAccountsPanel({ provider, cliLogin: cliLoginControls, hostId, loginMethods, customEndpoint, signInBlocked = false }: {
+export function AgentAccountsPanel({ provider, cliLogin: cliLoginControls, hostId, loginMethods, customEndpoint, signInBlocked = false, signInLimits }: {
 	provider: AgentAccountProvider;
 	cliLogin?: CliLoginControls;
 	hostId?: string;
@@ -81,6 +81,9 @@ export function AgentAccountsPanel({ provider, cliLogin: cliLoginControls, hostI
 	/** This harness's own login panel or terminal sign-in is open, so adding an
 	 * account or editing the base URL waits for it to close. */
 	signInBlocked?: boolean;
+	/** The limits of the CLI's own sign-in, drawn under its row while no listed
+	 * account stands for it (an account row shows its own limits). */
+	signInLimits?: ReactNode;
 }) {
 	const { t } = useTranslation();
 	const accounts = useAgentAccounts(true, hostId);
@@ -385,6 +388,7 @@ export function AgentAccountsPanel({ provider, cliLogin: cliLoginControls, hostI
 				<p className="truncate text-sm font-medium text-foreground">{t("settings.agentAccounts.cliLoginOf", { provider: providerNames[provider] })}</p>
 				<Button type="button" size="sm" variant="ghost" data-terminal-focus-handoff="true" disabled={busy !== null || cliLogin.disabled} onClick={cliLogin.onSignIn}>{t("settings.harness.login")}</Button>
 			</div> : null}
+			{cliLogin && !providerAccounts.some((account) => account.device) ? signInLimits : null}
 			{customEndpoint && endpointSaved(customEndpoint) ? <EndpointRow endpoint={customEndpoint} agent={harness} disabled={busy !== null || signIn !== null || signInBlocked} onEdit={() => openSignIn(undefined, true)} /> : null}
 			{rows.map((account) => { const cliTwin = cliTwinOf(account); return <AccountRow
 				key={account.id}

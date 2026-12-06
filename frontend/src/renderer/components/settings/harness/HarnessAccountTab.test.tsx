@@ -1,4 +1,5 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import type { TFunction } from "i18next";
 import { appI18n } from "../../../i18n";
 import type { ComponentProps } from "react";
@@ -7,14 +8,32 @@ import type { AgentAuthPlan } from "../../../hooks/useAgentAuth";
 import type { InstallJob } from "../../../hooks/useHarnessUpdates";
 import { agentReadiness } from "../../../test/agent-readiness-fixtures";
 import { describeHarness } from "./describe-harness";
+import { TooltipProvider } from "../../ui/tooltip";
 import { HarnessAccountTab } from "./HarnessAccountTab";
+
+const { quota, reads } = vi.hoisted(() => ({ quota: { current: {} as Record<string, unknown> }, reads: [] as boolean[] }));
+const okQuota = { harness: "agy", state: "ok", windows: [{ id: "gemini-5h", label: "Gemini · Session (5h)", usedPercent: 11 }] };
+
+vi.mock("./HarnessAuthTerminalPanel", () => ({ HarnessAuthTerminalPanel: () => null }));
+
+vi.mock("../../../lib/host-clients", async (importOriginal) => ({
+	...await importOriginal<typeof import("../../../lib/host-clients")>(),
+	clientForSessionHost: () => ({
+		GET: async (path: string, options: { params: { query: { refresh?: boolean } } }) => {
+			// The accounts panel beside the meters reads through this client too.
+			if (path !== "/api/v1/usage/provider-limits") return { data: { accounts: [] }, response: { status: 200 } };
+			reads.push(Boolean(options.params.query.refresh));
+			return { data: { providers: [quota.current] }, response: { status: 200 } };
+		},
+	}),
+}));
 
 afterEach(cleanup);
 
-function details(freshness: "fresh" | "stale" = "fresh") {
+function details(freshness: "fresh" | "stale" = "fresh", agentId: "goose" | "agy" = "goose", authentication: "authorized" | "unauthorized" | "unknown" = "authorized") {
 	return describeHarness({
-		agentId: "goose", t: appI18n.t.bind(appI18n) as TFunction, language: "en",
-		readinessAgent: agentReadiness("goose", "goose", { authentication: "authorized", freshness }),
+		agentId, t: appI18n.t.bind(appI18n) as TFunction, language: "en",
+		readinessAgent: agentReadiness(agentId, agentId, { authentication, freshness }),
 		authPlan: { available: true, action: "login" } as AgentAuthPlan,
 		installed: true, pending: false, readinessPending: false, readinessFailed: false,
 		authPlansPending: false, authPlansFailed: false, authWorkflow: null,
@@ -49,6 +68,62 @@ describe("HarnessAccountTab sign-in row", () => {
 			onLogin={vi.fn()} onLogout={vi.fn()} onVerify={vi.fn()} onCloseAuth={vi.fn()} onRetryAuth={vi.fn()} onTerminalState={vi.fn()} />);
 		expect(announcer).toHaveTextContent("Connected");
 		expect(screen.getByRole("button", { name: "Log in again" })).toHaveFocus();
+	});
+});
+
+describe("HarnessAccountTab limits of a sign-in without accounts", () => {
+	function renderAgy(authentication: "authorized" | "unauthorized" | "unknown") {
+		const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+		const view = render(<QueryClientProvider client={client}><TooltipProvider>
+			<HarnessAccountTab details={details("fresh", "agy", authentication)} authWorkflowActive={false} copied={false} diagnosticsExpanded={false}
+				onToggleDiagnostics={vi.fn()} onCopyDiagnostics={vi.fn()} onInstall={vi.fn()} onSelectMethod={vi.fn()} onCopyCommand={vi.fn()} onUpdate={vi.fn()}
+				onLogin={vi.fn()} onLogout={vi.fn()} onVerify={vi.fn()} onCloseAuth={vi.fn()} onRetryAuth={vi.fn()} onTerminalState={vi.fn()} />
+		</TooltipProvider></QueryClientProvider>);
+		return { ...view, client };
+	}
+
+	it("draws agy's meters under its sign-in row", async () => {
+		quota.current = okQuota;
+		renderAgy("authorized");
+
+		expect(await screen.findByRole("progressbar", { name: "Gemini · Session (5h), 11% used" })).toBeInTheDocument();
+	});
+
+	// agy's row cannot tell: it reads unknown without a Keychain entry, and
+	// connected for any installed agy on Linux.
+	it.each(["unknown", "authorized"] as const)("says agy is signed out when its sign-in row reads %s", async (authentication) => {
+		quota.current = { harness: "agy", state: "signed_out", windows: [] };
+		const { container } = renderAgy(authentication);
+
+		await waitFor(() => expect(container.querySelector('[data-account-problem="signed_out"]')).toHaveTextContent("Signed out"));
+	});
+
+	it("reads the limits again when agy's terminal login ends", async () => {
+		quota.current = { harness: "agy", state: "signed_out", windows: [] };
+		reads.length = 0;
+		const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+		const base = details("fresh", "agy");
+		const tab = (running: boolean) => <QueryClientProvider client={client}><TooltipProvider>
+			<HarnessAccountTab details={{ ...base, rowAuthWorkflow: running ? { agentId: "agy", action: "login", phase: "running" } as unknown as typeof base.rowAuthWorkflow : null }}
+				authWorkflowActive={running} copied={false} diagnosticsExpanded={false}
+				onToggleDiagnostics={vi.fn()} onCopyDiagnostics={vi.fn()} onInstall={vi.fn()} onSelectMethod={vi.fn()} onCopyCommand={vi.fn()} onUpdate={vi.fn()}
+				onLogin={vi.fn()} onLogout={vi.fn()} onVerify={vi.fn()} onCloseAuth={vi.fn()} onRetryAuth={vi.fn()} onTerminalState={vi.fn()} />
+		</TooltipProvider></QueryClientProvider>;
+		const view = render(tab(false));
+		await waitFor(() => expect(reads).toEqual([false]));
+
+		view.rerender(tab(true));
+		view.rerender(tab(false));
+
+		await waitFor(() => expect(reads).toContain(true));
+	});
+
+	it("does not repeat a signed-out sign-in row", async () => {
+		quota.current = { harness: "agy", state: "signed_out", windows: [] };
+		const { container, client } = renderAgy("unauthorized");
+
+		await waitFor(() => expect(client.isFetching()).toBe(0));
+		expect(container.querySelector('[data-account-problem="signed_out"]')).toBeNull();
 	});
 });
 

@@ -8,6 +8,7 @@ import type { TerminalSessionState } from "../../../hooks/useTerminalSession";
 import { aoBridge } from "../../../lib/bridge";
 import { labelForHost } from "../../../lib/host-clients";
 import { MiddleTruncatedText } from "../../MiddleTruncatedText";
+import { ProviderLimitsMeters, providerLimitsHarness } from "../../ProviderLimitsSummary";
 import { Button } from "../../ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../../ui/tooltip";
 import { AgentAccountsPanel } from "../AgentAccountsSection";
@@ -70,6 +71,8 @@ export function HarnessAccountTab({ details, hostId, cloud, authWorkflowActive, 
 	const updateBlocked = Boolean(blockedBy);
 	// Subscription accounts are for local Claude Code, Codex and agy.
 	const accountProvider = isInstalled ? agentAccountProviderFor(details.agentId) : null;
+	// A harness with one sign-in per computer shows its limits under that sign-in.
+	const signInHarness = isInstalled ? providerLimitsHarness(details.agentId) : null;
 	// The running job's steps stay in the Installation card until it finishes on
 	// Done. Done needs readiness to confirm the harness is installed, not just the job.
 	const justFinished = useInstallJustFinished(job) && isInstalled && !failed;
@@ -129,6 +132,10 @@ export function HarnessAccountTab({ details, hostId, cloud, authWorkflowActive, 
 		: details.canRelogin || canStartUnknownLogin ? <Button type="button" data-terminal-focus-handoff="true" size="default" variant="secondary" className="min-w-20" disabled={authWorkflowActive} onClick={onLogin}>
 			{t(details.isDocumentationAction ? "settings.harness.viewDocumentation" : details.isSetupAction ? details.canRelogin ? "settings.harness.openSetup" : "settings.harness.setup" : details.canRelogin ? "settings.harness.loginAgain" : "settings.harness.login")}
 		</Button> : null;
+	// Only a row that itself says signed out makes the quota check's answer a repeat:
+	// agy's reads unknown or connected when it cannot tell.
+	const signInLimits = signInHarness ? <ProviderLimitsMeters harness={signInHarness} hostId={hostId} hideSignedOut={details.authStatus === "unauthorized"} signedInNow={signedIn} signInRunning={Boolean(rowAuthWorkflow)}
+		authorized={details.authStatus ? details.authStatus === "authorized" : undefined} className="px-3 py-2.5 [&>div:first-child]:mt-0" /> : null;
 	return <div ref={rootRef} className="flex flex-col gap-6">
 		{/* Always mounted, so the change is announced. A bare live region, not
 		    role="status": the tab's own progress statuses stay the only ones. */}
@@ -170,7 +177,7 @@ export function HarnessAccountTab({ details, hostId, cloud, authWorkflowActive, 
 			{loginPanel}
 		</HarnessDetailGroup> : null}
 		{savedKeys}
-		{accountProvider ? <AgentAccountsPanel provider={accountProvider} hostId={hostId} loginMethods={authPlan?.methods} customEndpoint={isInstalled ? authPlan?.customEndpoint : undefined} signInBlocked={Boolean(loginPanel || rowAuthWorkflow)} cliLogin={{
+		{accountProvider ? <AgentAccountsPanel provider={accountProvider} hostId={hostId} loginMethods={authPlan?.methods} customEndpoint={isInstalled ? authPlan?.customEndpoint : undefined} signInBlocked={Boolean(loginPanel || rowAuthWorkflow)} signInLimits={signInLimits} cliLogin={{
 			disabled: authBusy || authWorkflowActive || details.busy || !authPlan?.available || authPlan.action === "instructions",
 			canLogout: Boolean(authPlan?.logoutCommand),
 			onSignIn: onLogin,
