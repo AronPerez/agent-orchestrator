@@ -28,7 +28,6 @@ vi.mock("../../hooks/useUsageReport", () => ({
 		mocks.report(days, offset, projectId);
 		return { data: undefined, isLoading: false, isFetching: false, error: null, isPlaceholderData: false, refetch: mocks.reportRefetch };
 	},
-	useUsageLimitWindows: () => ({ data: undefined, isLoading: false, isFetching: false, error: null, refetch: vi.fn() }),
 }));
 vi.mock("../../hooks/useAgentAccounts", () => ({
 	useAgentAccounts: () => ({ data: mocks.accountsError ? undefined : [], isLoading: false, isFetching: false, error: mocks.accountsError }),
@@ -37,7 +36,7 @@ vi.mock("../../hooks/useAgentAccounts", () => ({
 vi.mock("./UsageLimits", () => ({
 	UsageLimits: ({ providers }: { providers?: Array<{ harness: string }> }) => <><p>Limits content</p><p>sign-ins: {providers?.map((entry) => entry.harness).join(",")}</p></>,
 }));
-vi.mock("./UsageWindows", () => ({ UsageWindows: () => <p>Windows content</p> }));
+vi.mock("./UsageLimits", () => ({ UsageLimits: () => <p>Limits content</p> }));
 
 function renderView() {
 	const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -100,13 +99,6 @@ describe("UsageView", () => {
 		await user.click(screen.getByRole("button", { name: "Limits" }));
 		expect(screen.getByRole("alert")).toHaveTextContent("account store unreadable");
 		expect(screen.queryByText("Limits content")).not.toBeInTheDocument();
-	});
-
-	it("offers the experimental windows view only in developer mode", () => {
-		useUiStore.setState({ developerMode: true });
-		renderView();
-		const views = screen.getByRole("group", { name: "Usage view" });
-		expect(within(views).getByRole("button", { name: /Windows/ })).toHaveTextContent("Experimental");
 	});
 
 	it("filters spend by project from the Filter menu and clears it from the chip", async () => {

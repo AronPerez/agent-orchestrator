@@ -36,6 +36,18 @@ func toolNames(t *testing.T) []string {
 	return names
 }
 
+// a2uiListed is the a2ui_render entry of tools/list; the tool is not last.
+func a2uiListed(t *testing.T) mcpListedTool {
+	t.Helper()
+	for _, tool := range runMCP(t, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)[0].Result.Tools {
+		if tool.Name == "a2ui_render" {
+			return tool
+		}
+	}
+	t.Fatal("a2ui_render is not listed")
+	return mcpListedTool{}
+}
+
 func TestA2UIToolOnlyWithTheBeta(t *testing.T) {
 	t.Setenv(config.EnvA2UIChat, "")
 	if names := toolNames(t); strings.Contains(strings.Join(names, ","), "a2ui_render") {
@@ -48,8 +60,7 @@ func TestA2UIToolOnlyWithTheBeta(t *testing.T) {
 
 	t.Setenv(config.EnvA2UIChat, "/ao/skills/using-ao/commands/a2ui.md")
 	t.Setenv("AO_SIDE_CONVERSATION_ID", "")
-	tools := runMCP(t, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)[0].Result.Tools
-	last := tools[len(tools)-1]
+	last := a2uiListed(t)
 	if last.Name != "a2ui_render" || strings.Join(last.InputSchema.Required, ",") != "title,messages" {
 		t.Fatalf("a2ui_render tool = %+v", last)
 	}
@@ -61,8 +72,7 @@ func TestA2UIToolOnlyWithTheBeta(t *testing.T) {
 	// pointed at the installed guide, not told to read "1".
 	setConfigEnv(t)
 	t.Setenv(config.EnvA2UIChat, "1")
-	tools = runMCP(t, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)[0].Result.Tools
-	if d := tools[len(tools)-1].Description; !strings.Contains(d, "/skills/using-ao/commands/a2ui.md") || strings.Contains(d, "read 1:") {
+	if d := a2uiListed(t).Description; !strings.Contains(d, "/skills/using-ao/commands/a2ui.md") || strings.Contains(d, "read 1:") {
 		t.Fatalf("legacy marker description: %q", d)
 	}
 

@@ -2,10 +2,12 @@ package notify
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/approval"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 )
 
@@ -25,7 +27,11 @@ func enrich(intent Intent) (domain.NotificationRecord, error) {
 	if !intent.Type.Valid() {
 		return domain.NotificationRecord{}, domain.ErrInvalidNotificationType
 	}
-	if intent.Type != domain.NotificationNeedsInput && intent.Type != domain.NotificationSessionStalled && rec.PRURL == "" {
+	if intent.Type == domain.NotificationBrowserApproval {
+		if rec.SourceKey == "" {
+			return domain.NotificationRecord{}, domain.ErrInvalidNotificationRecord
+		}
+	} else if intent.Type != domain.NotificationNeedsInput && intent.Type != domain.NotificationSessionStalled && rec.PRURL == "" {
 		return domain.NotificationRecord{}, domain.ErrInvalidNotificationRecord
 	}
 	rec.Title = titleForIntent(intent)
@@ -61,6 +67,8 @@ func titleForIntent(intent Intent) string {
 		return fmt.Sprintf("Review complete for %s", prLabel(intent))
 	case domain.NotificationReviewChangesRequested:
 		return fmt.Sprintf("Review found changes for %s", prLabel(intent))
+	case domain.NotificationBrowserApproval:
+		return "Approval needed"
 	default:
 		return "Notification"
 	}
@@ -98,6 +106,8 @@ func bodyForIntent(intent Intent) string {
 		return "Orchestrator finished reviewing this pull request and approved it."
 	case domain.NotificationReviewChangesRequested:
 		return "Orchestrator finished reviewing this pull request and found changes to address."
+	case domain.NotificationBrowserApproval:
+		return approvalBody(intent)
 	default:
 		return ""
 	}
@@ -164,6 +174,38 @@ func enrichDecision(intent Intent) (domain.NotificationRecord, error) {
 // DecisionSourceKey is the durable dedupe key for one call's notification.
 func DecisionSourceKey(callID string) string { return "decision:" + callID }
 
+// maxApprovalBody caps an approval banner on a lock screen.
+const maxApprovalBody = 140
+
+// approvalVerbs name each approval kind. The banner is built from these, the
+// session's name and the host only: never the approval's own summary.
+var approvalVerbs = map[string]string{
+	approval.CategoryPayment:    "make a payment",
+	approval.CategoryMessage:    "send a message",
+	approval.CategoryPublish:    "post or publish",
+	approval.CategoryDelete:     "delete something",
+	approval.CategorySecurity:   "change a security setting",
+	approval.CategoryAccount:    "change account details",
+	approval.CategorySubmit:     "submit a form",
+	approval.CategoryCredential: "use a saved login",
+}
+
+// approvalBody reads "<agent> wants to <kind>[ on <host>]" as one plain line.
+func approvalBody(intent Intent) string {
+	verb, ok := approvalVerbs[strings.TrimSpace(intent.ApprovalCategory)]
+	if !ok {
+		verb = "run a browser action"
+	}
+	text := fmt.Sprintf("%s wants to %s", oneLine(sessionLabel(intent)), verb)
+	if host := siteHost(intent.ApprovalSite); host != "" {
+		text += " on " + host
+	}
+	if runes := []rune(text); len(runes) > maxApprovalBody {
+		text = strings.TrimSpace(string(runes[:maxApprovalBody-1])) + "…"
+	}
+	return text
+}
+
 // oneLine keeps recorded labels to one visible line: control characters
 // (newlines, tabs) and bidi controls (marks, embeddings, overrides, isolates)
 // become spaces, and runs collapse. Other format characters stay: zero-width
@@ -176,4 +218,12 @@ func oneLine(s string) string {
 		}
 		return r
 	}, s)), " ")
+}
+
+func siteHost(site string) string {
+	u, err := url.Parse(strings.TrimSpace(site))
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	return u.Host
 }

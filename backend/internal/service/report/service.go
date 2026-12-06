@@ -3,13 +3,14 @@ package report
 import (
 	"context"
 	"crypto/sha256"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 
 	"github.com/google/uuid"
 
@@ -200,6 +201,12 @@ func (s *Service) Create(ctx context.Context, input CreateInput) (domain.ReportR
 	if session.Kind != domain.KindWorker {
 		return domain.ReportRecord{}, apierr.Invalid("REPORT_WORKER_REQUIRED", "Reports can only be created by worker sessions", nil)
 	}
+	// A bot's workers have no project orchestrator to report to, and bot
+	// report delivery is not built yet. Refuse rather than store a report no
+	// one would receive.
+	if session.ProjectID == "" && session.BotID != "" {
+		return domain.ReportRecord{}, apierr.Invalid("REPORT_BOT_WORKER_UNSUPPORTED", "Bot workers can't send reports yet", nil)
+	}
 
 	reportID := s.newID()
 	verificationFact, cleanupEvidence, err := s.verifyDone(ctx, reportID, session, input.State)
@@ -255,7 +262,7 @@ func (s *Service) verifyDone(ctx context.Context, reportID string, session domai
 		return nil, nil, err
 	}
 	if !ok {
-		return nil, nil, fmt.Errorf("report: project %s not found", session.ProjectID)
+		return nil, nil, errors.Errorf("report: project %s not found", session.ProjectID)
 	}
 	if !hasVerificationCommands(project.Config.Verify) {
 		return nil, nil, nil
@@ -384,18 +391,18 @@ func writeEvidenceFile(artifactDir, reference, contents string) (err error) {
 	name := filepath.FromSlash(reference)
 	dir := filepath.Dir(name)
 	if err := root.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("create verification evidence directory: %w", err)
+		return errors.Errorf("create verification evidence directory: %w", err)
 	}
 	info, err := root.Lstat(dir)
 	if err != nil {
-		return fmt.Errorf("inspect verification evidence directory: %w", err)
+		return errors.Errorf("inspect verification evidence directory: %w", err)
 	}
 	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 		return errors.New("report: verification evidence directory is not a regular directory")
 	}
 	file, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return fmt.Errorf("create verification evidence: %w", err)
+		return errors.Errorf("create verification evidence: %w", err)
 	}
 	written := false
 	defer func() {
@@ -405,10 +412,10 @@ func writeEvidenceFile(artifactDir, reference, contents string) (err error) {
 		}
 	}()
 	if _, err := file.WriteString(contents); err != nil {
-		return fmt.Errorf("write verification evidence: %w", err)
+		return errors.Errorf("write verification evidence: %w", err)
 	}
 	if err := file.Close(); err != nil {
-		return fmt.Errorf("close verification evidence: %w", err)
+		return errors.Errorf("close verification evidence: %w", err)
 	}
 	written = true
 	return nil
@@ -417,7 +424,7 @@ func writeEvidenceFile(artifactDir, reference, contents string) (err error) {
 func openEvidenceRoot(dir string, create bool) (*os.Root, error) {
 	if create {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return nil, fmt.Errorf("create verification artifact directory: %w", err)
+			return nil, errors.Errorf("create verification artifact directory: %w", err)
 		}
 	}
 	before, err := os.Lstat(dir)
@@ -425,20 +432,20 @@ func openEvidenceRoot(dir string, create bool) (*os.Root, error) {
 		return nil, os.ErrNotExist
 	}
 	if err != nil {
-		return nil, fmt.Errorf("inspect verification artifact directory: %w", err)
+		return nil, errors.Errorf("inspect verification artifact directory: %w", err)
 	}
 	if !before.IsDir() || before.Mode()&os.ModeSymlink != 0 {
 		return nil, errors.New("report: verification artifact directory is not a regular directory")
 	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return nil, fmt.Errorf("open verification artifact directory: %w", err)
+		return nil, errors.Errorf("open verification artifact directory: %w", err)
 	}
 	after, err := root.Stat(".")
 	if err != nil || !os.SameFile(before, after) {
 		_ = root.Close()
 		if err != nil {
-			return nil, fmt.Errorf("verify verification artifact directory: %w", err)
+			return nil, errors.Errorf("verify verification artifact directory: %w", err)
 		}
 		return nil, errors.New("report: verification artifact directory changed while opening")
 	}

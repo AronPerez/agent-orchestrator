@@ -39,6 +39,7 @@ func TestCodewhaleImportAndPrivateNativeIdentity(t *testing.T) {
 	st := &importStore{projects: []domain.ProjectRecord{{ID: "synthetic-cw", Path: cwd}}}
 	svc := New(st, "", func(domain.AgentHarness) bool { return true })
 	svc.roots = map[domain.AgentHarness]string{domain.HarnessCodewhale: root}
+	svc.now = func() time.Time { return time.Date(2026, 11, 4, 0, 0, 0, 0, time.UTC) }
 	preview, err := svc.Scan(context.Background())
 	if err != nil || len(preview.Candidates) != 1 {
 		t.Fatalf("scan = %#v, %v", preview, err)

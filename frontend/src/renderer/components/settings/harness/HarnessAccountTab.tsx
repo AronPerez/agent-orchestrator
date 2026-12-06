@@ -69,7 +69,7 @@ export function HarnessAccountTab({ details, hostId, cloud, authWorkflowActive, 
 	// Sessions that must end first turn Update into a way to find them.
 	const blockedBy = advisoryInUse(details.advisory);
 	const updateBlocked = Boolean(blockedBy);
-	// Subscription accounts are for local Claude Code and Codex.
+	// Subscription accounts are for local Claude Code, Codex and agy.
 	const accountProvider = isInstalled ? agentAccountProviderFor(details.agentId) : null;
 	// A harness with one sign-in per computer shows its limits under that sign-in.
 	const signInHarness = isInstalled ? providerLimitsHarness(details.agentId) : null;
@@ -177,7 +177,7 @@ export function HarnessAccountTab({ details, hostId, cloud, authWorkflowActive, 
 			{loginPanel}
 		</HarnessDetailGroup> : null}
 		{savedKeys}
-		{accountProvider ? <AgentAccountsPanel provider={accountProvider} hostId={hostId} loginMethods={authPlan?.methods} customEndpoint={isInstalled ? authPlan?.customEndpoint : undefined} cliLogin={{
+		{accountProvider ? <AgentAccountsPanel provider={accountProvider} hostId={hostId} loginMethods={authPlan?.methods} customEndpoint={isInstalled ? authPlan?.customEndpoint : undefined} signInBlocked={Boolean(loginPanel || rowAuthWorkflow)} cliLogin={{
 			disabled: authBusy || authWorkflowActive || details.busy || !authPlan?.available || authPlan.action === "instructions",
 			canLogout: Boolean(authPlan?.logoutCommand),
 			onSignIn: onLogin,

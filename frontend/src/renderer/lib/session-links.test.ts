@@ -180,3 +180,12 @@ describe("decision links", () => {
 		expect(findSessionLinks("ao://decisions/dec_3/oops ao://decisions/")).toEqual([]);
 	});
 });
+
+describe("sessionLink", () => {
+	it("builds the canonical URL that parseSessionLink reads back", async () => {
+		const { sessionLink, parseSessionLink } = await import("./session-links");
+		const url = sessionLink("my project", "s 1");
+		expect(url).toBe("ao://sessions/my%20project/s%201");
+		expect(parseSessionLink(url)).toEqual({ projectId: "my project", sessionId: "s 1" });
+	});
+});

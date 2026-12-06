@@ -37,6 +37,8 @@ func (s settingsStore) GetAppSettings(ctx context.Context) (settingssvc.Snapshot
 		CommitAttribution:    row.CommitAttribution,
 		SkillSharing:         row.SkillSharing,
 		A2UIChat:             row.A2UIChat,
+		Canvas:               row.Canvas,
+		BotsExperience:       row.BotsExperience,
 		SessionRetentionDays: row.SessionRetentionDays,
 		AccountHandoff:       row.AccountHandoff,
 		UpdatedAt:            row.UpdatedAt,
@@ -73,6 +75,14 @@ func (s settingsStore) SetSkillSharing(ctx context.Context, enabled bool, now ti
 
 func (s settingsStore) SetA2UIChat(ctx context.Context, enabled bool, now time.Time) error {
 	return s.store.SetA2UIChat(ctx, enabled, now)
+}
+
+func (s settingsStore) SetCanvas(ctx context.Context, enabled bool, now time.Time) error {
+	return s.store.SetCanvas(ctx, enabled, now)
+}
+
+func (s settingsStore) SetBotsExperience(ctx context.Context, enabled bool, now time.Time) error {
+	return s.store.SetBotsExperience(ctx, enabled, now)
 }
 
 func (s settingsStore) SetSessionRetentionDays(ctx context.Context, days int, now time.Time) error {
