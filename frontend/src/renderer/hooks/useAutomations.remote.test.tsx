@@ -313,6 +313,33 @@ describe("host health and capabilities", () => {
 		expect(result.current).toMatchObject({ b: true, local: true });
 	});
 
+	it("offers Run now again once the host's ten minutes are up, with nothing else re-rendering", () => {
+		vi.useFakeTimers();
+		try {
+			const client = newClient();
+			const { result } = renderHook(() => useAutomationRunSupported("box-a"), { wrapper: wrapperFor(client) });
+			act(() => { client.setQueryData(["automation-capability", "box-a", "run"], false); vi.advanceTimersByTime(0); });
+			expect(result.current).toBe(false);
+			act(() => { vi.advanceTimersByTime(9 * 60_000); });
+			expect(result.current).toBe(false);
+			act(() => { vi.advanceTimersByTime(60_000 + 10); });
+			expect(result.current).toBe(true);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("keeps a host's list and the Run now decision for the session, past the default cache lifetime", async () => {
+		daemons.set("box-a", () => ({ body: { automations: [automation()] } }));
+		await connectHost("http://box-a:3001");
+		const client = newClient();
+		const { result, unmount } = renderHook(() => ({ list: useAutomations("box-a"), supported: useAutomationRunSupported("box-a") }), { wrapper: wrapperFor(client) });
+		await waitFor(() => expect(result.current.list.data).toHaveLength(1));
+		unmount();
+		expect(client.getQueryCache().find({ queryKey: remoteAutomationsQueryKey("box-a") })?.gcTime).toBe(Number.POSITIVE_INFINITY);
+		expect(client.getQueryCache().find({ queryKey: ["automation-capability", "box-a", "run"] })?.gcTime).toBe(Number.POSITIVE_INFINITY);
+	});
+
 	it("does not mistake an unknown automation for a missing route", async () => {
 		daemons.set("box-a", () => errorReply(404, "AUTOMATION_NOT_FOUND", "Unknown automation"));
 		await connectHost("http://box-a:3001");

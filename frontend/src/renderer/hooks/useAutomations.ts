@@ -1,4 +1,5 @@
 import { apiErrorException } from "../lib/api-error-exception";
+import { useEffect, useState } from "react";
 import { useMutation, useQueries, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import type { components } from "../../api/schema";
 import { clientForSessionHost } from "../lib/host-clients";
@@ -108,7 +109,9 @@ function automationsQueryOptions(hostId: AutomationHost, connected = true) {
 		queryKey: automationsQueryKeyForHost(hostId),
 		queryFn: () => fetchAutomations(hostId),
 		refetchInterval: 15_000,
-		...(remote ? { retry: 1, enabled: connected } : {}),
+		// A host's last list is kept for the whole session (it is small, and dropped with the host
+		// by forgetRemoteHost), so reopening the page while the host is away still shows it.
+		...(remote ? { retry: 1, enabled: connected, gcTime: Number.POSITIVE_INFINITY } : {}),
 	};
 }
 
@@ -273,8 +276,20 @@ export function useAutomationRunSupported(hostId?: HostId): boolean {
 		queryKey: runCapabilityKey(remote ?? LOCAL_HOST),
 		queryFn: async () => true,
 		enabled: false,
+		// Kept for the session, so the answer outlives the page that learned it.
+		gcTime: Number.POSITIVE_INFINITY,
 	});
-	return !(remote && data === false && Date.now() - dataUpdatedAt < UNSUPPORTED_MEMORY_MS);
+	const unsupported = Boolean(remote) && data === false;
+	// Nothing else re-renders a mounted page when the memory runs out.
+	const [, expire] = useState(0);
+	useEffect(() => {
+		if (!unsupported) return;
+		const left = UNSUPPORTED_MEMORY_MS - (Date.now() - dataUpdatedAt);
+		if (left <= 0) return;
+		const timer = setTimeout(() => expire((count) => count + 1), left);
+		return () => clearTimeout(timer);
+	}, [unsupported, dataUpdatedAt]);
+	return !(unsupported && Date.now() - dataUpdatedAt < UNSUPPORTED_MEMORY_MS);
 }
 
 export function useAutomationRuns(id: string | null, hostId?: HostId) {

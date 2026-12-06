@@ -6,6 +6,7 @@ import { ScrollArea } from "radix-ui";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { ArrowDownUp, ArrowUpRight, Bell, BellRing, CalendarClock, CircleAlert, Cloud, Folder, ChevronDown, Clock, GitPullRequest, Laptop, ListChecks, FileText, Filter, History, Pause, Pencil, Play, Plus, Repeat, Trash2, TriangleAlert, type AppIcon, StickyNote } from "@/components/app-icons";
+import { Badge } from "./ui/badge";
 import { Button, GHOST_PILL_CLASS } from "./ui/button";
 import { CloseButton } from "./ui/close-button";
 import { ResizeHandle } from "./ResizeHandle";
@@ -34,6 +35,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from ".
 import { Switch } from "./ui/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { HostOfflineStatus } from "./HostOfflineStatus";
 import { CopyButton } from "./chat/CopyButton";
 import { fetchMobileStatus, mobileStatusQueryKey, tunnelUrl } from "./settings/ConnectMobileContent";
 import { formatDuration } from "./SessionMemoryPanel";
@@ -46,6 +48,10 @@ import { useAgentReadinessQuery, type AgentReadinessSnapshot } from "../hooks/us
 import { useProjectWorkerDefaults } from "../hooks/useProjectDefaultWorker";
 import { useResizable } from "../hooks/useResizable";
 import { useCloudProjectsQuery, useWorkspaceQuery } from "../hooks/useWorkspaceQuery";
+import type { RemoteHost } from "../hooks/useRemoteHosts";
+import { labelForHost } from "../lib/host-clients";
+import { isLocal, LOCAL_HOST, refKey, type HostId } from "../lib/hosts";
+import { useShellMaybe } from "../lib/shell-context";
 import { CLOUD_PROJECT_KIND, STANDALONE_PROJECT_KIND, STANDALONE_WORKSPACE_ID } from "../types/workspace";
 import { agentLabel } from "../lib/agent-options";
 import {
@@ -93,8 +99,10 @@ import {
 } from "../lib/automation-schedule";
 import {
 	useAutomationRuns,
+	useAutomationRunSupported,
 	daemonProjectId,
-	useAutomations,
+	useAllAutomations,
+	type HostAutomations,
 	useCreateAutomation,
 	useDeleteAutomation,
 	useRunAutomation,
@@ -146,7 +154,12 @@ function localTimezone() {
 	return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 }
 
-/** One row of the list: an automation of this computer's daemon, or one that runs in AO Cloud. */
+/**
+ * One row of the list: an automation of a daemon (this computer's, or a
+ * connected host's, in `local` and owned by `hostId`), or one that runs in AO
+ * Cloud. A project id is only unique on its own host (it is the folder's name),
+ * so `projectKey`, not `projectId`, tells projects apart across hosts.
+ */
 type ListedAutomation = {
 	key: string;
 	displayName: string;
@@ -154,16 +167,29 @@ type ListedAutomation = {
 	nextRunAt?: string;
 	createdAt: string;
 	projectId: string;
+	projectKey: string;
+	/** The host that owns and runs it; absent for an AO Cloud automation. */
+	hostId?: HostId;
 	local?: Automation;
 	cloud?: CloudAutomation;
 };
 
-function listLocal(item: Automation): ListedAutomation {
-	return { key: `local:${item.id}`, displayName: item.displayName, enabled: item.enabled, nextRunAt: item.trigger === "call" ? undefined : item.nextRunAt, createdAt: item.createdAt, projectId: item.projectId, local: item };
+const NO_HOSTS: RemoteHost[] = [];
+
+/** The host that owns a row, when it is not this computer (or AO Cloud). */
+const remoteHostOf = (entry: ListedAutomation): HostId | undefined => entry.hostId && !isLocal(entry.hostId) ? entry.hostId : undefined;
+
+function listHosted(item: Automation, hostId: HostId): ListedAutomation {
+	const here = isLocal(hostId);
+	return {
+		key: here ? `local:${item.id}` : `host:${refKey({ host: hostId, id: item.id })}`,
+		displayName: item.displayName, enabled: item.enabled, nextRunAt: item.trigger === "call" ? undefined : item.nextRunAt, createdAt: item.createdAt,
+		projectId: item.projectId, projectKey: here ? item.projectId : `host:${refKey({ host: hostId, id: item.projectId })}`, hostId, local: item,
+	};
 }
 
 function listCloud(item: CloudAutomation): ListedAutomation {
-	return { key: `cloud:${item.id}`, displayName: item.displayName, enabled: item.enabled, nextRunAt: item.nextRunAt, createdAt: item.createdAt, projectId: item.projectId, cloud: item };
+	return { key: `cloud:${item.id}`, displayName: item.displayName, enabled: item.enabled, nextRunAt: item.nextRunAt, createdAt: item.createdAt, projectId: item.projectId, projectKey: item.projectId, cloud: item };
 }
 
 /** Orders the list: soonest next run first with paused ones last, by name, or newest first. */
@@ -212,16 +238,21 @@ function useScheduleLabel() {
 
 export function AutomationsView() {
 	const { t } = useTranslation();
-	const query = useAutomations();
+	const shell = useShellMaybe();
+	const savedHosts = shell?.remoteHosts ?? NO_HOSTS;
+	const cachedHostIds = useMemo(() => savedHosts.map((host) => host.hostId), [savedHosts]);
+	// This computer's automations, then each connected host's (a saved host that is
+	// not connected shows what was last read from it).
+	const all = useAllAutomations({ cachedHostIds });
+	const thisComputer = all.hosts.find((host) => host.hostId === LOCAL_HOST);
+	const localLoading = thisComputer?.status === "loading";
+	const localError = thisComputer?.error;
 	const workspaces = useWorkspaceQuery().data ?? [];
 	// Whether each listed session has ended: a cloud run's session may outlive
 	// its run (an automation that keeps it) or end before it (deleted mid-run).
 	const sessionTerminated = useMemo(() => new Map(workspaces.flatMap((workspace) => (workspace.sessions ?? []).map((session) => [session.id, Boolean(session.isTerminated)] as const))), [workspaces]);
 	const harnesses = useAgentReadinessQuery().data?.agents ?? [];
 	const create = useCreateAutomation();
-	const update = useUpdateAutomation();
-	const remove = useDeleteAutomation();
-	const runNow = useRunAutomation();
 	const cloud = useCloudAutomations();
 	const chatHarnesses = useCloudOffering().chatHarnesses;
 	const providerConnections = useProviderConnections().data;
@@ -236,7 +267,9 @@ export function AutomationsView() {
 	const [starter, setStarter] = useState<AutomationTemplateID>("custom");
 	const [search, setSearch] = useState("");
 	const [status, setStatus] = useState<StatusFilter>("all");
+	// The project filter holds a project key (see ListedAutomation); the host filter a host id.
 	const [projectId, setProjectId] = useState("");
+	const [hostFilter, setHostFilter] = useState("");
 	const [sort, setSort] = useState<SortOrder>("nextRun");
 	function openCreate(template: AutomationTemplateID = "custom") {
 		setStarter(template);
@@ -245,11 +278,17 @@ export function AutomationsView() {
 	const [editTarget, setEditTarget] = useState<Automation | null>(null);
 	const [cloudEditTarget, setCloudEditTarget] = useState<CloudAutomation | null>(null);
 	const [deleteTarget, setDeleteTarget] = useState<ListedAutomation | null>(null);
-	// The selected row's key: local:<id> or cloud:<id>.
+	// The selected row's key: local:<id>, host:<host>:<id> or cloud:<id>.
 	const [selectedId, setSelectedId] = useState<string | null>(null);
 	const [actionError, setActionError] = useState<string | null>(null);
 	const cloudItems = cloud.available ? cloud.data : undefined;
-	const automations = useMemo(() => [...(query.data ?? []).map(listLocal), ...(cloudItems ?? []).map(listCloud)], [query.data, cloudItems]);
+	const automations = [
+		...all.hosts.flatMap((host) => host.automations.map((item) => listHosted(item, host.hostId))),
+		...(cloudItems ?? []).map(listCloud),
+	];
+	// A host whose list may be out of date (not connected, or its latest read failed) is read-only.
+	const staleHosts = new Set(all.hosts.filter((host) => !isLocal(host.hostId) && host.stale).map((host) => host.hostId));
+	const hostLabel = (id: HostId) => isLocal(id) ? t("automations.host.local") : savedHosts.find((host) => host.hostId === id)?.label ?? labelForHost(id) ?? id;
 	// A cloud automation's project that the loaded project list lacks (deleted:
 	// its automation stays, turned off, until someone deletes it) reads as not
 	// found rather than as its id.
@@ -271,14 +310,35 @@ export function AutomationsView() {
 	}, [listedProjectIds, queryClient]);
 	const projectName = (id: string) => id === STANDALONE_WORKSPACE_ID ? t("standalone.workspaceName") : workspaces.find((workspace) => workspace.id === id)?.name
 		?? (cloudProjectsLoaded && cloudProjectIds.has(id) ? t("automations.cloud.projectNotFound") : id);
-	// Projects that own at least one automation, so the filter never offers an empty choice.
-	const projectOptions = [...new Set(automations.map((item) => item.projectId))].map((id) => ({ id, name: projectName(id) }));
+	// A host's project is named from that host's projects, never from this computer's.
+	const remoteWorkspaces = shell?.remoteWorkspaces;
+	const entryProjectName = (entry: ListedAutomation) => {
+		const host = entry.local && remoteHostOf(entry);
+		if (!host) return projectName(entry.projectId);
+		return entry.projectId === STANDALONE_WORKSPACE_ID ? t("standalone.workspaceName")
+			: remoteWorkspaces?.find((workspace) => workspace.hostId === host && workspace.id === entry.projectId)?.name ?? entry.projectId;
+	};
+	// The host's name beside a row or its details; nothing for this computer.
+	const entryHostLabel = (entry: ListedAutomation) => {
+		const host = remoteHostOf(entry);
+		return host ? hostLabel(host) : undefined;
+	};
+	// Projects that own at least one automation, so the filter never offers an empty choice. The
+	// same name on several hosts names its host too.
+	const projectEntries = [...new Map(automations.map((item) => [item.projectKey, item])).values()];
+	const projectOptions = projectEntries.map((entry) => {
+		const name = entryProjectName(entry);
+		const shared = projectEntries.some((other) => other !== entry && entryProjectName(other) === name);
+		return { id: entry.projectKey, name: shared && entry.hostId ? `${name} · ${hostLabel(entry.hostId)}` : name };
+	});
+	const hostOptions = all.hosts.map((host) => ({ id: host.hostId, name: hostLabel(host.hostId) }));
 	const needle = search.trim().toLocaleLowerCase();
 	const visibleAutomations = sortAutomations(
 		automations.filter((item) =>
 			(status === "all" || (status === "enabled" ? item.enabled : !item.enabled)) &&
-			(!projectId || item.projectId === projectId) &&
-			`${item.displayName} ${projectName(item.projectId)}`.toLocaleLowerCase().includes(needle)),
+			(!hostFilter || item.hostId === hostFilter) &&
+			(!projectId || item.projectKey === projectId) &&
+			`${item.displayName} ${entryProjectName(item)}`.toLocaleLowerCase().includes(needle)),
 		sort,
 	);
 	const hasAutomations = automations.length > 0;
@@ -288,6 +348,15 @@ export function AutomationsView() {
 	useEffect(() => {
 		if (selectedId && !selected) setSelectedId(null);
 	}, [selectedId, selected]);
+	// Each write goes to the host that owns the row it acts on, never to another.
+	const selectedHost = selected?.local ? selected.hostId : undefined;
+	const update = useUpdateAutomation(selectedHost);
+	const runNow = useRunAutomation(selectedHost);
+	const remove = useDeleteAutomation(deleteTarget?.local ? deleteTarget.hostId : undefined);
+	const failureMessage = (error: unknown, host: HostId | undefined, fallback: string) => {
+		const message = error instanceof Error ? error.message : fallback;
+		return host && !isLocal(host) ? t("automations.host.errorOnHost", { host: hostLabel(host), message }) : message;
+	};
 	// Re-render when the day turns, so the rows' Today/Tomorrow labels stay true between refetches.
 	const [dayTick, setDayTick] = useState(0);
 	useEffect(() => {
@@ -305,7 +374,7 @@ export function AutomationsView() {
 		try {
 			await update.mutateAsync({ id: item.id, body: { enabled } });
 		} catch (error) {
-			setActionError(error instanceof Error ? error.message : t("automations.updateError"));
+			setActionError(failureMessage(error, selectedHost, t("automations.updateError")));
 		}
 	}
 	async function runAutomationNow(item: Automation) {
@@ -313,16 +382,20 @@ export function AutomationsView() {
 		try {
 			await runNow.mutateAsync(item.id);
 		} catch (error) {
-			setActionError(error instanceof Error ? error.message : String(error));
+			setActionError(failureMessage(error, selectedHost, String(error)));
 		}
 	}
 	const clearFilters = () => {
 		setSearch("");
 		setStatus("all");
 		setProjectId("");
+		setHostFilter("");
 	};
 	const statusCounts: Record<StatusFilter, number> = { all: automations.length, enabled: automations.filter((item) => item.enabled).length, paused: automations.filter((item) => !item.enabled).length };
 	const filterLabel = t("automations.filter.label");
+	const deleteHost = deleteTarget?.local ? entryHostLabel(deleteTarget) : undefined;
+	const projectOption = projectOptions.find((option) => option.id === projectId);
+	const hostOption = hostOptions.find((option) => option.id === hostFilter);
 
 	return (
 		<div className="flex min-h-0 flex-1 flex-col bg-background">
@@ -333,17 +406,20 @@ export function AutomationsView() {
 				<ScrollArea.Viewport className="h-full w-full overscroll-contain focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/60" tabIndex={0}>
 				<div className="@container pt-4 pr-4 pb-4 pl-(--space-4_5)">
 					{actionError ? <p role="alert" className="mb-3 rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">{actionError}</p> : null}
-					{query.isLoading ? <p role="status" className="px-3 py-8 text-center text-sm text-muted-foreground">{t("automations.loading")}</p> : null}
-					{query.error ? <p role="alert" className="text-sm text-destructive">{query.error.message}</p> : null}
+					{localLoading ? <p role="status" className="px-3 py-8 text-center text-sm text-muted-foreground">{t("automations.loading")}</p> : null}
+					{localError ? <p role="alert" className="text-sm text-destructive">{localError.message}</p> : null}
+					{all.hosts.filter((host) => !isLocal(host.hostId) && (host.stale || host.status === "error")).map((host) => (
+						<HostNotice key={host.hostId} host={host} label={hostLabel(host.hostId)} saved={savedHosts.find((saved) => saved.hostId === host.hostId)} />
+					))}
 					{cloud.error ? <p role="alert" className="text-sm text-destructive">{cloudAutomationErrorMessage(cloud.error, t)}</p> : null}
-					{!query.isLoading && !query.error && !hasAutomations ? (
+					{!all.isLoading && !localError && !hasAutomations ? (
 						<section aria-labelledby="automation-templates">
 							<h2 id="automation-templates" className="text-control font-medium text-foreground">{t("automations.templates.title")}</h2>
 							<p className="mt-1 mb-3 text-xs text-muted-foreground">{t("automations.templates.description")}</p>
 							<TemplateGrid onSelect={openCreate} />
 						</section>
 					) : null}
-					{!query.isLoading && !query.error && !hasAutomations ? (
+					{!all.isLoading && !localError && !hasAutomations ? (
 						<div className="mt-6 flex flex-col items-center gap-3 border-t border-border pt-12 pb-8 text-center">
 							<Clock aria-hidden="true" className="size-5 text-passive" />
 							<p className="text-control text-muted-foreground">{t("automations.empty.title")}</p>
@@ -364,6 +440,27 @@ export function AutomationsView() {
 									</div>
 									<div className="ms-auto flex shrink-0 items-center gap-0.5">
 										<ToolbarSearch label={t("automations.search")} query={search} onQueryChange={setSearch} />
+										{hostOptions.length > 1 ? (
+											<DropdownMenu>
+												<Tooltip>
+													<TooltipTrigger asChild>
+														<DropdownMenuTrigger asChild>
+															<Button type="button" size="icon-sm" variant="quiet" aria-label={t("automations.host.filterLabel")} data-active={hostFilter ? "true" : undefined}>
+																<Laptop aria-hidden="true" className="size-icon-sm" />
+															</Button>
+														</DropdownMenuTrigger>
+													</TooltipTrigger>
+													<TooltipContent side="bottom">{t("automations.host.filterLabel")}</TooltipContent>
+												</Tooltip>
+												<DropdownMenuContent align="end" className="max-h-96 min-w-52 overflow-y-auto" data-browser-native-overlay="true">
+													<DropdownMenuLabel>{t("automations.host.filter")}</DropdownMenuLabel>
+													<DropdownMenuRadioGroup value={hostFilter} onValueChange={setHostFilter}>
+														<DropdownMenuRadioItem value="">{t("automations.host.all")}</DropdownMenuRadioItem>
+														{hostOptions.map((option) => <DropdownMenuRadioItem key={option.id} value={option.id}><span className="truncate">{option.name}</span></DropdownMenuRadioItem>)}
+													</DropdownMenuRadioGroup>
+												</DropdownMenuContent>
+											</DropdownMenu>
+										) : null}
 										{projectOptions.length > 1 ? (
 											<DropdownMenu>
 												<Tooltip>
@@ -405,14 +502,24 @@ export function AutomationsView() {
 										<NewAutomationMenu onCreate={openCreate} />
 									</div>
 								</div>
-								{projectId ? (
+								{projectId || hostFilter ? (
 									<div className="mt-2 flex flex-wrap items-center gap-1.5">
-										<FilterChip
-											label={t("automations.filter.project")}
-											value={projectName(projectId)}
-											removeLabel={t("automations.filter.remove", { filter: `${t("automations.filter.project")}: ${projectName(projectId)}` })}
-											onRemove={() => setProjectId("")}
-										/>
+										{hostFilter ? (
+											<FilterChip
+												label={t("automations.host.filter")}
+												value={hostOption?.name ?? hostFilter}
+												removeLabel={t("automations.filter.remove", { filter: `${t("automations.host.filter")}: ${hostOption?.name ?? hostFilter}` })}
+												onRemove={() => setHostFilter("")}
+											/>
+										) : null}
+										{projectId ? (
+											<FilterChip
+												label={t("automations.filter.project")}
+												value={projectOption?.name ?? projectId}
+												removeLabel={t("automations.filter.remove", { filter: `${t("automations.filter.project")}: ${projectOption?.name ?? projectId}` })}
+												onRemove={() => setProjectId("")}
+											/>
+										) : null}
 									</div>
 								) : null}
 							</div>
@@ -423,7 +530,7 @@ export function AutomationsView() {
 										const onSelect = () => setSelectedId(isSelected ? null : entry.key);
 										return entry.cloud
 											? <CloudAutomationRow key={entry.key} rowKey={entry.key} item={entry.cloud} projectName={projectName(entry.projectId)} selected={isSelected} onSelect={onSelect} />
-											: entry.local ? <AutomationRow key={entry.key} rowKey={entry.key} item={entry.local} projectName={projectName(entry.projectId)} selected={isSelected} onSelect={onSelect} /> : null;
+											: entry.local ? <AutomationRow key={entry.key} rowKey={entry.key} item={entry.local} projectName={entryProjectName(entry)} hostLabel={entryHostLabel(entry)} unavailable={staleHosts.has(entry.hostId ?? LOCAL_HOST)} selected={isSelected} onSelect={onSelect} /> : null;
 									})}
 								</div>
 							) : (
@@ -445,8 +552,8 @@ export function AutomationsView() {
 					onClose={closeDetails} onEdit={() => setCloudEditTarget(selected.cloud ?? null)} onDelete={() => setDeleteTarget(selected)} onError={setActionError}
 					onToggle={(enabled) => updateCloud.mutateAsync({ id: selected.cloud!.id, body: { enabled } })} />
 			) : selected?.local ? (
-				<AutomationDetails key={selected.key} item={selected.local} projectName={projectName(selected.projectId)} busy={update.isPending}
-					onClose={closeDetails} onEdit={() => setEditTarget(selected.local ?? null)} onDelete={() => setDeleteTarget(selected)} onToggle={(enabled) => toggle(selected.local!, enabled)}
+				<AutomationDetails key={selected.key} item={selected.local} hostId={selected.hostId ?? LOCAL_HOST} hostLabel={entryHostLabel(selected)} unavailable={staleHosts.has(selected.hostId ?? LOCAL_HOST)} projectName={entryProjectName(selected)} busy={update.isPending}
+					onClose={closeDetails} onEdit={remoteHostOf(selected) ? undefined : () => setEditTarget(selected.local ?? null)} onDelete={() => setDeleteTarget(selected)} onToggle={(enabled) => toggle(selected.local!, enabled)}
 					runNowPending={runNow.isPending} onRunNow={() => void runAutomationNow(selected.local!)} />
 			) : null}
 			</main>
@@ -469,7 +576,7 @@ export function AutomationsView() {
 				if (Object.keys(body).length > 0) await updateCloud.mutateAsync({ id: cloudEditTarget.id, body });
 				setCloudEditTarget(null);
 			}} />
-			<ConfirmDialog open={Boolean(deleteTarget)} title={t("automations.delete.title")} description={t("automations.delete.description", { name: deleteTarget?.displayName })} confirmLabel={t("automations.delete.confirm")} destructive busy={remove.isPending || removeCloud.isPending} error={deleteTarget?.cloud ? cloudAutomationErrorMessage(removeCloud.error, t) : remove.error?.message ?? null} onOpenChange={(open) => { if (!open) { setDeleteTarget(null); removeCloud.reset(); } }} onConfirm={() => {
+			<ConfirmDialog open={Boolean(deleteTarget)} title={t(deleteHost ? "automations.delete.titleOnHost" : "automations.delete.title", { host: deleteHost })} description={t(deleteHost ? "automations.delete.descriptionOnHost" : "automations.delete.description", { name: deleteTarget?.displayName, host: deleteHost })} confirmLabel={t("automations.delete.confirm")} destructive busy={remove.isPending || removeCloud.isPending} error={deleteTarget?.cloud ? cloudAutomationErrorMessage(removeCloud.error, t) : remove.error?.message ?? null} onOpenChange={(open) => { if (!open) { setDeleteTarget(null); removeCloud.reset(); } }} onConfirm={() => {
 				if (!deleteTarget) return;
 				if (deleteTarget.cloud) removeCloud.mutate(deleteTarget.cloud.id, { onSuccess: () => setDeleteTarget(null) });
 				else if (deleteTarget.local) remove.mutate(deleteTarget.local.id, { onSuccess: () => setDeleteTarget(null) });
@@ -554,7 +661,34 @@ function StatusDot({ state }: { state: "failed" | "ran" | "waiting" }) {
 	);
 }
 
-function AutomationRow({ rowKey, item, projectName, selected, onSelect }: { rowKey: string; item: Automation; projectName: string; selected: boolean; onSelect: () => void }) {
+/**
+ * Why a host's automations may be missing or out of date: it runs a build without
+ * Automations, it is away (offline, unauthorized, still connecting), or its list
+ * could not be read. The shared host status control offers the retry or the fix.
+ */
+function HostNotice({ host, label, saved }: { host: HostAutomations; label: string; saved?: RemoteHost }) {
+	const { t } = useTranslation();
+	const reachable = host.errorKind === "other" && saved?.status === "connected";
+	return (
+		<div className="mb-2 flex min-w-0 items-center gap-2 rounded-md bg-card px-2.5 py-1.5 text-xs">
+			{host.errorKind === "unsupported" || reachable ? null : <span className="shrink-0 font-medium text-foreground">{label}</span>}
+			{host.errorKind === "unsupported" ? (
+				<p role="status" className="min-w-0 text-muted-foreground">{t("automations.host.unsupported", { host: label })}</p>
+			) : reachable ? (
+				<p role="alert" className="min-w-0 text-destructive">{t("automations.host.loadFailed", { host: label })}</p>
+			) : (
+				<HostOfflineStatus host={saved} label={label} updatedAt={host.updatedAt || undefined} />
+			)}
+		</div>
+	);
+}
+
+/** The host a row belongs to, named beside its title as the sidebar names a project's host. */
+function HostBadge({ label }: { label: string }) {
+	return <Badge variant="outline" className="h-4 min-w-0 max-w-1/2 shrink justify-start px-1.5 text-2xs"><span className="truncate">{label}</span></Badge>;
+}
+
+function AutomationRow({ rowKey, item, projectName, hostLabel, unavailable = false, selected, onSelect }: { rowKey: string; item: Automation; projectName: string; hostLabel?: string; unavailable?: boolean; selected: boolean; onSelect: () => void }) {
 	const { t, i18n } = useTranslation();
 	const locale = i18n.resolvedLanguage;
 	const scheduleLabel = useScheduleLabel();
@@ -565,7 +699,10 @@ function AutomationRow({ rowKey, item, projectName, selected, onSelect }: { rowK
 			className={cn("flex w-full min-w-0 items-center gap-3 rounded-md px-2 py-2.5 text-start", selected ? "bg-interactive-hover" : "hover:bg-interactive-hover")}>
 			<StatusMark state={!item.enabled ? "paused" : failed ? "failed" : item.latestRun ? "ran" : "waiting"} />
 			<div className="min-w-0 flex-1">
-				<h2 className="truncate text-control font-medium leading-5 text-foreground">{item.displayName}</h2>
+				<div className="flex min-w-0 items-center gap-2">
+					<h2 className="truncate text-control font-medium leading-5 text-foreground">{item.displayName}</h2>
+					{hostLabel ? <HostBadge label={hostLabel} /> : null}
+				</div>
 				<p className="flex min-w-0 items-center gap-1.5 text-caption leading-5 text-muted-foreground">
 					<span className="truncate">{item.trigger === "call" ? t("automations.whenCalled") : scheduleLabel(item.rrule)}</span>
 					<span aria-hidden="true" className="text-passive">·</span>
@@ -573,7 +710,9 @@ function AutomationRow({ rowKey, item, projectName, selected, onSelect }: { rowK
 				</p>
 			</div>
 			<span className={cn("sr-only shrink-0 text-caption tabular-nums @md:not-sr-only", failed ? "text-destructive" : item.enabled ? "text-foreground" : "text-muted-foreground")}>
-				{!item.enabled
+				{unavailable
+					? t("remote.offline")
+					: !item.enabled
 					? t("automations.paused")
 					: failed && failedAt
 						? t("automations.failedOn", { date: new Intl.DateTimeFormat(locale, { month: "short", day: "numeric" }).format(new Date(failedAt)) })
@@ -717,10 +856,10 @@ function DetailsPrompt({ prompt }: { prompt: string }) {
 	);
 }
 
-function RunNowButton({ name, running, pending, onRun }: { name: string; running: boolean; pending: boolean; onRun: () => void }) {
+function RunNowButton({ name, running, pending, disabled = false, onRun }: { name: string; running: boolean; pending: boolean; disabled?: boolean; onRun: () => void }) {
 	const { t } = useTranslation();
 	const button = (
-		<Button type="button" size="sm" variant="secondary" aria-label={t("automations.cloud.runNow.aria", { name })} disabled={running || pending} onClick={onRun}>
+		<Button type="button" size="sm" variant="secondary" aria-label={t("automations.cloud.runNow.aria", { name })} disabled={running || pending || disabled} onClick={onRun}>
 			<Play aria-hidden="true" className="size-icon-sm" />
 			{t("automations.cloud.runNow")}
 		</Button>
@@ -740,12 +879,16 @@ function RunNowButton({ name, running, pending, onRun }: { name: string; running
 }
 
 /** The selected automation beside the list: its actions, schedule, runs and prompt. */
-function AutomationDetails({ item, projectName, busy, runNowPending, onClose, onEdit, onDelete, onToggle, onRunNow }: { item: Automation; projectName: string; busy: boolean; runNowPending: boolean; onClose: () => void; onEdit: () => void; onDelete: () => void; onToggle: (enabled: boolean) => Promise<void>; onRunNow: () => void }) {
-	const runs = useAutomationRuns(item.id);
+function AutomationDetails({ item, hostId, hostLabel, unavailable = false, projectName, busy, runNowPending, onClose, onEdit, onDelete, onToggle, onRunNow }: { item: Automation; hostId: HostId; hostLabel?: string; unavailable?: boolean; projectName: string; busy: boolean; runNowPending: boolean; onClose: () => void; onEdit?: () => void; onDelete: () => void; onToggle: (enabled: boolean) => Promise<void>; onRunNow: () => void }) {
+	const runs = useAutomationRuns(item.id, hostId);
+	const runSupported = useAutomationRunSupported(hostId);
 	const navigate = useNavigate();
 	const { t, i18n } = useTranslation();
 	const locale = i18n.resolvedLanguage;
 	const scheduleLabel = useScheduleLabel();
+	// A run's session lives on the host that ran it, so a host's row opens it there.
+	const openSession = (sessionId: string) => void navigate(isLocal(hostId) ? { to: "/sessions/$sessionId", params: { sessionId } } : sessionNavigateTarget(item.projectId, sessionId, hostId));
+	const openSessionLabel = t(hostLabel ? "automations.runs.openSessionOnHost" : "automations.runs.openSession", { host: hostLabel });
 	// Runs of one automation never overlap, so a due occurrence waits for the active one.
 	// The two are read apart, so a run that started between the reads can be both: it waits for nothing.
 	const blockingRun = item.enabled && item.latestRun?.status === "pending" && item.activeRun?.id !== item.latestRun.id ? item.activeRun : undefined;
@@ -759,30 +902,37 @@ function AutomationDetails({ item, projectName, busy, runNowPending, onClose, on
 					<div className="flex items-start gap-2">
 						<div className="min-w-0 flex-1">
 							<h2 className="truncate text-subtitle font-semibold leading-6 text-foreground">{item.displayName}</h2>
-							<p className="truncate text-xs text-muted-foreground">{projectName} · {item.harness ? agentLabel(item.harness) : t("automations.projectDefault")}</p>
+							<p className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+								<span className="truncate">{projectName} · {item.harness ? agentLabel(item.harness) : t("automations.projectDefault")}</span>
+								{hostLabel ? <HostBadge label={hostLabel} /> : null}
+							</p>
 						</div>
 						<CloseButton ref={closeRef} aria-label={t("common.close")} onClick={onClose} />
 					</div>
 					<div className="flex items-center gap-1">
-						{item.trigger === "call" ? null : <RunNowButton name={item.displayName} running={runOpen} pending={runNowPending} onRun={onRunNow} />}
-						<Button type="button" size="sm" variant="secondary" aria-label={t("automations.edit.aria", { name: item.displayName })} onClick={onEdit}>
-							<Pencil aria-hidden="true" className="size-icon-sm" />
-							{t("automations.details.edit")}
-						</Button>
-						<Button type="button" size="sm" variant="quiet" aria-label={t("automations.delete.aria", { name: item.displayName })} onClick={onDelete}>
+						{item.trigger === "call" || !runSupported ? null : <RunNowButton name={item.displayName} running={runOpen} pending={runNowPending} disabled={unavailable} onRun={onRunNow} />}
+						{onEdit ? (
+							<Button type="button" size="sm" variant="secondary" aria-label={t("automations.edit.aria", { name: item.displayName })} disabled={unavailable} onClick={onEdit}>
+								<Pencil aria-hidden="true" className="size-icon-sm" />
+								{t("automations.details.edit")}
+							</Button>
+						) : null}
+						<Button type="button" size="sm" variant="quiet" aria-label={t("automations.delete.aria", { name: item.displayName })} disabled={unavailable} onClick={onDelete}>
 							<Trash2 aria-hidden="true" className="size-icon-sm" />
 							{t("automations.details.delete")}
 						</Button>
 						<span aria-hidden="true" className="ms-auto text-xs text-muted-foreground">{t(item.enabled ? "automations.details.on" : "automations.details.off")}</span>
-						<Switch checked={item.enabled} disabled={busy} aria-label={t(item.enabled ? "automations.disable" : "automations.enable", { name: item.displayName })} onCheckedChange={(checked) => void onToggle(checked)} />
+						<Switch checked={item.enabled} disabled={busy || unavailable} aria-label={t(item.enabled ? "automations.disable" : "automations.enable", { name: item.displayName })} onCheckedChange={(checked) => void onToggle(checked)} />
 					</div>
+					{unavailable && hostLabel ? <p className="text-xs text-muted-foreground">{t("automations.host.offlineHint", { host: hostLabel })}</p> : null}
 				</header>
 				<section className="flex flex-col gap-1">
 					<h3 className={FORM_CAPTION_CLASS}>{t("automations.field.schedule")}</h3>
 					{item.trigger === "call" ? (
 						<>
 							<p className="text-sm text-foreground">{t("automations.whenCalled")}</p>
-							<HookAddress hookKey={item.hookKey} />
+							{/* The address is built from this computer's own remote access, so a host's is shown on that host. */}
+							{hostLabel ? <span className="text-caption text-muted-foreground">{t("automations.host.hookAddress", { host: hostLabel })}</span> : <HookAddress hookKey={item.hookKey} />}
 						</>
 					) : (
 						<>
@@ -798,7 +948,7 @@ function AutomationDetails({ item, projectName, busy, runNowPending, onClose, on
 								<div className="flex min-w-0 items-center gap-1 text-xs tabular-nums text-muted-foreground">
 									<span className="min-w-0 truncate">{t("automations.waitingForRun", { time: new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }).format(new Date(blockingRun.scheduledFor)) })}</span>
 									{blockingSessionId ? (
-										<Button type="button" size="icon-xs" variant="quiet" aria-label={t("automations.runs.openSession")} onClick={() => void navigate({ to: "/sessions/$sessionId", params: { sessionId: blockingSessionId } })}>
+										<Button type="button" size="icon-xs" variant="quiet" aria-label={openSessionLabel} onClick={() => openSession(blockingSessionId)}>
 											<ArrowUpRight aria-hidden="true" className="size-icon-sm" />
 										</Button>
 									) : null}
@@ -812,7 +962,7 @@ function AutomationDetails({ item, projectName, busy, runNowPending, onClose, on
 					<p className="text-sm text-foreground">{t(item.continueSession ? "automations.eachRun.continue" : "automations.eachRun.fresh")}</p>
 				</section>
 				<section className="flex flex-col gap-1">
-					<h3 className={FORM_CAPTION_CLASS}>{t("automations.runs.title")}</h3>
+					<h3 className={FORM_CAPTION_CLASS}>{t(hostLabel ? "automations.runs.titleOnHost" : "automations.runs.title", { host: hostLabel })}</h3>
 					{runs.isLoading ? (
 						<p role="status" className="py-2 text-xs text-muted-foreground">{t("automations.runs.loading")}</p>
 					) : runs.error ? (
@@ -847,7 +997,7 @@ function AutomationDetails({ item, projectName, busy, runNowPending, onClose, on
 												<span className={statusClass}>{status}</span>
 											)}
 											{run.sessionId ? (
-												<Button type="button" size="icon-xs" variant="quiet" aria-label={t("automations.runs.openSession")} onClick={() => void navigate({ to: "/sessions/$sessionId", params: { sessionId: run.sessionId! } })}>
+												<Button type="button" size="icon-xs" variant="quiet" aria-label={openSessionLabel} onClick={() => openSession(run.sessionId!)}>
 													<ArrowUpRight aria-hidden="true" className="size-icon-sm" />
 												</Button>
 											) : null}
