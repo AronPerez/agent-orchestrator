@@ -98,6 +98,7 @@
 	"settings.connectors.host.signOutTitle": "Выйти из {{name}} на {{host}}?",
 	"settings.connectors.host.signOutBody": "Сессии на {{host}} не смогут им пользоваться, пока кто-нибудь не войдёт снова.",
 	"settings.connectors.host.unsupported": "На {{host}} установлена более старая версия Orchestrator без коннекторов. Обновите её в разделе «Настройки → Удалённые хосты».",
+	"settings.connectors.host.outdated": "На {{host}} установлена более старая версия Orchestrator, которая показала бы здесь секреты его коннекторов. Обновите её в разделе «Настройки → Удалённые хосты».",
 	"settings.connectors.host.loadFailed": "Не удалось загрузить коннекторы с {{host}}.",
 	"settings.connectors.host.writeOffline": "Не удаётся связаться с {{host}}. Повторите, когда он снова будет доступен.",
 	"settings.connectors.host.writeUnauthorized": "{{host}} отклонил это устройство. Измените подключение в разделе «Настройки → Удалённые хосты».",

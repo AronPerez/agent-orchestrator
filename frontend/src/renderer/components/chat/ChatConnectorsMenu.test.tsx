@@ -122,7 +122,7 @@ describe("ChatConnectorsMenu", () => {
 		const local = vi.spyOn(apiClient, "POST");
 		const remote = {
 			GET: vi.fn(async () => ({ data: { connectors: [{ key: "sentry", name: "Sentry", transport: "http", auth: "oauth", status: "needs_signin", enabled: true, calls: 0 }] } })),
-			POST: vi.fn(async () => ({ data: { authorizationUrl: "https://sentry.example/authorize", callbackUrl: "http://127.0.0.1:3011/oauth/mcp/callback", connector: {} } })),
+			POST: vi.fn(async () => ({ data: { authorizationUrl: "https://sentry.example/authorize", callbackUrl: "http://127.0.0.1:3011/oauth/mcp/callback", connector: { redacted: true } } })),
 		};
 		vi.spyOn(hostClients, "clientForSessionHost").mockReturnValue(remote as never);
 		vi.spyOn(aoBridge.app, "openExternal").mockResolvedValue(undefined as never);

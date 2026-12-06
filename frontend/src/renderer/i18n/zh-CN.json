@@ -104,6 +104,7 @@
 	"settings.connectors.host.signOutTitle": "在 {{host}} 上退出 {{name}}?",
 	"settings.connectors.host.signOutBody": "在有人重新登录之前,{{host}} 上的会话无法使用它。",
 	"settings.connectors.host.unsupported": "{{host}} 运行的 Orchestrator 版本较旧,不支持连接器。请在设置 → 远程主机中更新。",
+	"settings.connectors.host.outdated": "{{host}} 运行的 Orchestrator 版本较旧,会在这里显示其连接器的机密信息。请在设置 → 远程主机中更新。",
 	"settings.connectors.host.loadFailed": "无法加载 {{host}} 的连接器。",
 	"settings.connectors.host.writeOffline": "无法连接到 {{host}}。待它恢复后再试。",
 	"settings.connectors.host.writeUnauthorized": "{{host}} 拒绝了此设备。请在设置 → 远程主机中编辑连接。",

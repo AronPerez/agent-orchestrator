@@ -9607,6 +9607,8 @@ export interface components {
             /** @description Project of the session that asked. Omitted for a session without a project. */
             projectId?: null | string;
             reason?: string;
+            /** @description True when this answer hides secrets from a caller on another machine. A host that never sets it shows the proposal as stored. */
+            redacted?: boolean;
             sessionId: string;
             /** @enum {string} */
             state: "pending" | "approved" | "declined" | "expired";
@@ -9673,6 +9675,8 @@ export interface components {
             presetId?: string;
             /** @description Absent when the connector is for all projects. */
             projectId?: null | string;
+            /** @description True when this answer hides secrets from a caller on another machine: the arguments of a command and key-like parts of the address. A host that never sets it shows them as stored. */
+            redacted?: boolean;
             /** @description Whether a sign-in token is stored. */
             signedIn: boolean;
             /** @enum {string} */

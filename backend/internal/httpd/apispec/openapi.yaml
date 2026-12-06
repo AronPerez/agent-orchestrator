@@ -27932,6 +27932,10 @@ components:
           - string
         reason:
           type: string
+        redacted:
+          description: True when this answer hides secrets from a caller on another
+            machine. A host that never sets it shows the proposal as stored.
+          type: boolean
         sessionId:
           type: string
         state:
@@ -28076,6 +28080,11 @@ components:
           type:
           - "null"
           - string
+        redacted:
+          description: 'True when this answer hides secrets from a caller on another
+            machine: the arguments of a command and key-like parts of the address.
+            A host that never sets it shows them as stored.'
+          type: boolean
         signedIn:
           description: Whether a sign-in token is stored.
           type: boolean

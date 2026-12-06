@@ -3642,6 +3642,7 @@ type ConnectorResponse struct {
 	Command      string                 `json:"command,omitempty"`
 	Args         []string               `json:"args"`
 	ArgsHidden   bool                   `json:"argsHidden,omitempty" description:"True when the arguments of the command read ***, because the caller is on another machine."`
+	Redacted     bool                   `json:"redacted,omitempty" description:"True when this answer hides secrets from a caller on another machine: the arguments of a command and key-like parts of the address. A host that never sets it shows them as stored."`
 	EnvKeys      []string               `json:"envKeys" description:"Names of the stored environment values."`
 	HeaderKeys   []string               `json:"headerKeys" description:"Names of the stored headers."`
 	Auth         string                 `json:"auth" enum:"none,oauth,header"`
@@ -3749,6 +3750,7 @@ type ConnectorProposalResponse struct {
 	Command      string    `json:"command,omitempty"`
 	Args         []string  `json:"args"`
 	ArgsHidden   bool      `json:"argsHidden,omitempty" description:"True when the arguments of the command read ***, because the caller is on another machine."`
+	Redacted     bool      `json:"redacted,omitempty" description:"True when this answer hides secrets from a caller on another machine. A host that never sets it shows the proposal as stored."`
 	EnvKeys      []string  `json:"envKeys"`
 	HeaderKeys   []string  `json:"headerKeys"`
 	Auth         string    `json:"auth" enum:"none,oauth,header"`

@@ -349,6 +349,17 @@ func TestNoSecretValueReachesAnotherMachine(t *testing.T) {
 		}
 	}
 	_, list := h.call(http.MethodGet, "/api/v1/connectors", h.full["device"], "")
+	// Each connector says it was redacted, so an app can tell this host from one that shows them as stored.
+	if got := strings.Count(list, `"redacted":true`); got != 3 {
+		t.Errorf("the list for another machine marks %d connectors as redacted, want 3: %s", got, list)
+	}
+	if strings.Contains(local, `"redacted"`) {
+		t.Errorf("this machine's own list is marked as redacted: %s", local)
+	}
+	_, proposals := h.call(http.MethodGet, "/api/v1/sessions/s1/connectors/proposals", h.full["device"], "")
+	if got := strings.Count(proposals, `"redacted":true`); got != 2 {
+		t.Errorf("the proposals for another machine mark %d as redacted, want 2: %s", got, proposals)
+	}
 	for _, want := range []string{
 		`"url":"https://actions.example.com/mcp/***/sse?api_key=***"`,
 		`"args":["***","***","***"]`,

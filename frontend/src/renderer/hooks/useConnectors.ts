@@ -56,6 +56,9 @@ export type ConnectorRequestError = Error & { code?: string; status?: number; ho
  */
 export type ConnectorErrorKind = HostErrorKind | "onHostOnly";
 
+/** The code of a host whose answers do not say that they hide secrets from another machine. */
+export const HOST_OUTDATED_CODE = "CONNECTOR_HOST_OUTDATED";
+
 const ON_HOST_ONLY_CODES: ReadonlySet<string | undefined> = new Set([
 	"CONNECTOR_COMMAND_LOOPBACK_REQUIRED",
 	"CONNECTOR_LOOPBACK_REQUIRED",
@@ -63,7 +66,9 @@ const ON_HOST_ONLY_CODES: ReadonlySet<string | undefined> = new Set([
 ]);
 
 export function classifyConnectorError(error: unknown): ConnectorErrorKind {
-	return ON_HOST_ONLY_CODES.has(hostErrorCode(error)) ? "onHostOnly" : classifyHostError(error);
+	const code = hostErrorCode(error);
+	if (code === HOST_OUTDATED_CODE) return "unsupported";
+	return ON_HOST_ONLY_CODES.has(code) ? "onHostOnly" : classifyHostError(error);
 }
 
 /**
@@ -103,14 +108,30 @@ async function settleVoid(hostId: ConnectorHost, request: Promise<{ error?: unkn
 	if (error) throw requestFailure(hostId, error, response);
 }
 
+/**
+ * A host's daemon from before connectors were hidden from other machines answers a
+ * command's arguments and the keys in an address as they are stored. It cannot be told
+ * from a newer one by any route, so a host's answer must say it was redacted. One that
+ * does not is refused here, before it reaches the cache or the page.
+ */
+function requireRedacted<T extends { redacted?: boolean }>(hostId: ConnectorHost, answers: readonly T[]): void {
+	const remote = remoteHost(hostId);
+	if (remote && answers.some((answer) => answer.redacted !== true)) {
+		throw Object.assign(new AoError(HOST_OUTDATED_CODE, "The host's answer does not hide secrets from other machines"), { hostId: remote });
+	}
+}
+
 async function one(hostId: ConnectorHost, request: Promise<{ data?: { connector: Connector }; error?: unknown; response: Response }>): Promise<Connector> {
-	return (await settle(hostId, request)).connector;
+	const { connector } = await settle(hostId, request);
+	requireRedacted(hostId, [connector]);
+	return connector;
 }
 
 export const connectorsApi = {
 	async list(hostId?: ConnectorHost): Promise<Connector[]> {
 		if (usesPreviewWorkspaceData) return previewConnectors;
 		const data = await settle(hostId, clientForSessionHost(hostId).GET("/api/v1/connectors"));
+		requireRedacted(hostId, data.connectors);
 		return data.connectors;
 	},
 	get: (connectorId: string, hostId?: ConnectorHost) =>
@@ -140,6 +161,7 @@ export const connectorsApi = {
 			return { authorizationUrl: "https://mcp.example.com/authorize", callbackUrl: "http://127.0.0.1:3011/oauth/mcp/callback", connector };
 		}
 		const data = await settle(hostId, clientForSessionHost(hostId).POST("/api/v1/connectors/{connectorId}/connect", { params: { path: { connectorId } } }));
+		requireRedacted(hostId, [data.connector]);
 		return data;
 	},
 	// Reading the agents' configuration files is a thing only this computer does: a host refuses it from another machine.
@@ -155,10 +177,12 @@ export const connectorsApi = {
 	async sessionProposals(sessionId: string, hostId?: ConnectorHost): Promise<ConnectorProposal[]> {
 		if (usesPreviewWorkspaceData) return [];
 		const data = await settle(hostId, clientForSessionHost(hostId).GET("/api/v1/sessions/{sessionId}/connectors/proposals", { params: { path: { sessionId } } }));
+		requireRedacted(hostId, data.proposals);
 		return data.proposals;
 	},
 	async approveProposal(proposalId: string, body: { projectId?: string; values?: Record<string, string> }, hostId?: ConnectorHost): Promise<Connector> {
 		const data = await settle(hostId, clientForSessionHost(hostId).POST("/api/v1/connectors/proposals/{proposalId}/approve", { params: { path: { proposalId } }, body }));
+		requireRedacted(hostId, [data.connector]);
 		return data.connector;
 	},
 	async declineProposal(proposalId: string, hostId?: ConnectorHost): Promise<void> {

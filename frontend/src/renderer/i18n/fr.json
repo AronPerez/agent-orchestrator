@@ -105,6 +105,7 @@
 	"settings.connectors.host.signOutTitle": "Se déconnecter de {{name}} sur {{host}} ?",
 	"settings.connectors.host.signOutBody": "Les sessions sur {{host}} ne peuvent plus l'utiliser tant que quelqu'un ne s'est pas reconnecté.",
 	"settings.connectors.host.unsupported": "{{host}} exécute une version plus ancienne d'Orchestrator, sans connecteurs. Mettez-la à jour dans Paramètres → Hôtes distants.",
+	"settings.connectors.host.outdated": "{{host}} exécute une version plus ancienne d'Orchestrator qui afficherait ici les secrets de ses connecteurs. Mettez-la à jour dans Paramètres → Hôtes distants.",
 	"settings.connectors.host.loadFailed": "Impossible de charger les connecteurs de {{host}}.",
 	"settings.connectors.host.writeOffline": "{{host}} est injoignable. Réessayez quand il sera de retour.",
 	"settings.connectors.host.writeUnauthorized": "{{host}} a refusé cet appareil. Modifiez sa connexion dans Paramètres → Hôtes distants.",

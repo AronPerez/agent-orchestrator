@@ -104,6 +104,7 @@
 	"settings.connectors.host.signOutTitle": "Sign out of {{name}} on {{host}}?",
 	"settings.connectors.host.signOutBody": "Sessions on {{host}} can't use it until someone signs in again.",
 	"settings.connectors.host.unsupported": "{{host}} runs an older Orchestrator without connectors. Update it in Settings → Remote hosts.",
+	"settings.connectors.host.outdated": "{{host}} runs an older Orchestrator that would show its connectors' secrets here. Update it in Settings → Remote hosts.",
 	"settings.connectors.host.loadFailed": "Couldn't load connectors from {{host}}.",
 	"settings.connectors.host.writeOffline": "Can't reach {{host}}. Try again when it is back.",
 	"settings.connectors.host.writeUnauthorized": "{{host}} refused this device. Edit its connection in Settings → Remote hosts.",

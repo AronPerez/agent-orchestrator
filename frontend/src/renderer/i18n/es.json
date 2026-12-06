@@ -105,6 +105,7 @@
 	"settings.connectors.host.signOutTitle": "¿Cerrar sesión en {{name}} en {{host}}?",
 	"settings.connectors.host.signOutBody": "Las sesiones de {{host}} no podrán usarlo hasta que alguien vuelva a iniciar sesión.",
 	"settings.connectors.host.unsupported": "{{host}} usa una versión anterior de Orchestrator sin conectores. Actualízala en Ajustes → Equipos remotos.",
+	"settings.connectors.host.outdated": "{{host}} usa una versión anterior de Orchestrator que mostraría aquí los secretos de sus conectores. Actualízala en Ajustes → Equipos remotos.",
 	"settings.connectors.host.loadFailed": "No se pudieron cargar los conectores de {{host}}.",
 	"settings.connectors.host.writeOffline": "No se puede conectar con {{host}}. Inténtalo de nuevo cuando vuelva.",
 	"settings.connectors.host.writeUnauthorized": "{{host}} rechazó este dispositivo. Edita su conexión en Ajustes → Equipos remotos.",

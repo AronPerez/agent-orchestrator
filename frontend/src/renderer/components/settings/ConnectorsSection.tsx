@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { Globe, Loader2, LogOut, MoreHorizontal, Pencil, Plus, RefreshCw, Search, Terminal, Trash2 } from "@/components/app-icons";
 import {
 	classifyConnectorError,
+	HOST_OUTDATED_CODE,
 	connectorKeyFrom,
 	connectorsApi,
 	connectorsQueryKeyForHost,
@@ -17,7 +18,7 @@ import {
 import { useConnectedHosts } from "../../hooks/useHostConnection";
 import type { RemoteHost } from "../../hooks/useRemoteHosts";
 import { labelForHost } from "../../lib/host-clients";
-import { classifyHostError } from "../../lib/host-error";
+import { hostErrorCode } from "../../lib/host-error";
 import { LOCAL_HOST } from "../../lib/hosts";
 import { useShellMaybe } from "../../lib/shell-context";
 import { ConfirmDialog } from "../ConfirmDialog";
@@ -124,13 +125,14 @@ export function ConnectorsSection({ titleHidden, hostId }: { titleHidden?: boole
 	const hostMenu = connectedHosts.length > 0 || remoteOffline ? (
 		<SettingsOptionMenu aria-label={t("remote.host")} value={selectedHostId} options={hostOptions} onChange={setSelectedHostId} triggerClassName="w-fit max-w-full" />
 	) : null;
+	const readKind = query.error ? classifyConnectorError(query.error) : undefined;
 	const hostNotice = remote !== undefined && (remoteOffline || readFailure) ? (
 		<HostStatusNotice
 			label={hostName}
 			saved={savedHost}
-			kind={query.error ? classifyHostError(query.error) : undefined}
+			kind={readKind === "onHostOnly" ? "other" : readKind}
 			updatedAt={query.dataUpdatedAt}
-			unsupportedText={t("settings.connectors.host.unsupported", { host: hostName })}
+			unsupportedText={t(hostErrorCode(query.error) === HOST_OUTDATED_CODE ? "settings.connectors.host.outdated" : "settings.connectors.host.unsupported", { host: hostName })}
 			failedText={t("settings.connectors.host.loadFailed", { host: hostName })}
 		/>
 	) : null;

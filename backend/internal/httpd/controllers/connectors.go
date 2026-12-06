@@ -211,6 +211,7 @@ func proposalResponse(r *http.Request, p *connectors.Proposal) ConnectorProposal
 	if requestscope.IsLAN(r.Context()) {
 		out.URL = connectors.MaskedRemoteURL(p.URL)
 		out.Args, out.ArgsHidden = hideArgs(p.Transport, out.Args)
+		out.Redacted = true
 	}
 	return out
 }
@@ -663,6 +664,7 @@ func connectorResponse(r *http.Request, c *connectors.Connector) ConnectorRespon
 	if requestscope.IsLAN(r.Context()) {
 		out.URL = connectors.MaskedRemoteURL(c.URL)
 		out.Args, out.ArgsHidden = hideArgs(c.Transport, out.Args)
+		out.Redacted = true
 		if out.StatusDetail != nil {
 			out.StatusDetail.Error = connectors.HideInText(out.StatusDetail.Error, c.URL)
 		}

@@ -104,6 +104,7 @@
 	"settings.connectors.host.signOutTitle": "{{host}} üzerinde {{name}} oturumu kapatılsın mı?",
 	"settings.connectors.host.signOutBody": "Biri yeniden oturum açana kadar {{host}} üzerindeki oturumlar bunu kullanamaz.",
 	"settings.connectors.host.unsupported": "{{host}} bağlayıcıları olmayan eski bir Orchestrator sürümü çalıştırıyor. Ayarlar → Uzak makineler bölümünden güncelleyin.",
+	"settings.connectors.host.outdated": "{{host}} üzerindeki eski Orchestrator sürümü bağlayıcılarının gizli bilgilerini burada gösterirdi. Ayarlar → Uzak makineler bölümünden güncelleyin.",
 	"settings.connectors.host.loadFailed": "{{host}} üzerindeki bağlayıcılar yüklenemedi.",
 	"settings.connectors.host.writeOffline": "{{host}} makinesine ulaşılamıyor. Geri geldiğinde yeniden deneyin.",
 	"settings.connectors.host.writeUnauthorized": "{{host}} bu cihazı reddetti. Bağlantıyı Ayarlar → Uzak makineler bölümünden düzenleyin.",

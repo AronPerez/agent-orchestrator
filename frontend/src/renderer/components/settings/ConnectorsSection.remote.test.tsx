@@ -31,6 +31,8 @@ const base: Connector = {
 	id: "c1", key: "linear", name: "Linear", transport: "http", url: "https://mcp.linear.app/mcp", args: [], envKeys: [], headerKeys: [],
 	auth: "oauth", signedIn: true, enabled: true, status: "connected", tools: ["list_issues"], createdAt: stamp, updatedAt: stamp,
 };
+// What a host that hides secrets from other machines answers with.
+const fromHost = (connectors: Connector[]) => connectors.map((connector) => ({ ...connector, redacted: true }));
 const onBox: Connector[] = [
 	{ ...base, name: "Linear on box A" },
 	{ ...base, id: "c2", key: "sentry", name: "Sentry", url: "https://mcp.sentry.dev/mcp", signedIn: false, status: "needs_signin", tools: [] },
@@ -87,7 +89,7 @@ const writes = (host: string) => calls.filter((call) => call.host === host && ca
 describe("a host's connectors", () => {
 	it("lists that host's connectors, names the host, and offers no way to add one", async () => {
 		const local = vi.spyOn(apiClient, "GET").mockResolvedValue({ data: { connectors: onLocal } } as never);
-		daemons.set("box-a", () => ({ body: { connectors: onBox } }));
+		daemons.set("box-a", () => ({ body: { connectors: fromHost(onBox) } }));
 		await connectHost("http://box-a:3001");
 		renderSection("box-a");
 		expect(await screen.findByText("Linear on box A")).toBeInTheDocument();
@@ -105,7 +107,7 @@ describe("a host's connectors", () => {
 	});
 
 	it("shows a command connector as the host's own: its words hidden, only its off switch offered", async () => {
-		daemons.set("box-a", () => ({ body: { connectors: onBox } }));
+		daemons.set("box-a", () => ({ body: { connectors: fromHost(onBox) } }));
 		await connectHost("http://box-a:3001");
 		renderSection("box-a");
 		await screen.findByText("paper");
@@ -119,7 +121,7 @@ describe("a host's connectors", () => {
 
 	it("turns a connector off on that host only", async () => {
 		const local = vi.spyOn(apiClient, "PATCH").mockResolvedValue({ data: { connector: base } } as never);
-		daemons.set("box-a", (method) => (method === "PATCH" ? { body: { connector: { ...onBox[0], enabled: false } } } : { body: { connectors: onBox } }));
+		daemons.set("box-a", (method) => (method === "PATCH" ? { body: { connector: { ...fromHost(onBox)[0], enabled: false } } } : { body: { connectors: fromHost(onBox) } }));
 		await connectHost("http://box-a:3001");
 		renderSection("box-a");
 		await userEvent.setup().click(await screen.findByRole("switch", { name: "Give Linear on box A to new sessions" }));
@@ -130,7 +132,7 @@ describe("a host's connectors", () => {
 
 	it("asks before it removes a connector from a host, naming the host, and removes it there", async () => {
 		const local = vi.spyOn(apiClient, "DELETE").mockResolvedValue({} as never);
-		daemons.set("box-a", (method) => (method === "DELETE" ? { status: 204, body: null } : { body: { connectors: onBox } }));
+		daemons.set("box-a", (method) => (method === "DELETE" ? { status: 204, body: null } : { body: { connectors: fromHost(onBox) } }));
 		await connectHost("http://box-a:3001");
 		renderSection("box-a");
 		const user = userEvent.setup();
@@ -145,7 +147,7 @@ describe("a host's connectors", () => {
 	});
 
 	it("asks before it signs a host's connector out, naming the host", async () => {
-		daemons.set("box-a", (method, path) => (method === "POST" && path.endsWith("/disconnect") ? { body: { connector: { ...onBox[0], signedIn: false, status: "needs_signin" } } } : { body: { connectors: onBox } }));
+		daemons.set("box-a", (method, path) => (method === "POST" && path.endsWith("/disconnect") ? { body: { connector: { ...fromHost(onBox)[0], signedIn: false, status: "needs_signin" } } } : { body: { connectors: fromHost(onBox) } }));
 		await connectHost("http://box-a:3001");
 		renderSection("box-a");
 		const user = userEvent.setup();
@@ -159,7 +161,7 @@ describe("a host's connectors", () => {
 	});
 
 	it("says a host that refuses a change cannot be reached, in the host's name", async () => {
-		daemons.set("box-a", (method) => (method === "PATCH" ? { status: 502, body: { code: "UPSTREAM_UNAVAILABLE", message: "unreachable" } } : { body: { connectors: onBox } }));
+		daemons.set("box-a", (method) => (method === "PATCH" ? { status: 502, body: { code: "UPSTREAM_UNAVAILABLE", message: "unreachable" } } : { body: { connectors: fromHost(onBox) } }));
 		await connectHost("http://box-a:3001");
 		renderSection("box-a");
 		await userEvent.setup().click(await screen.findByRole("switch", { name: "Give Linear on box A to new sessions" }));
@@ -178,9 +180,21 @@ describe("a host that cannot be read", () => {
 		expect(screen.queryByRole("list")).not.toBeInTheDocument();
 	});
 
+	it("refuses to show a host whose daemon would show its connectors' secrets", async () => {
+		const raw: Connector = { ...base, id: "r1", key: "paper", name: "paper", transport: "stdio", url: undefined, command: "npx", args: ["--api-key=RAWSECRET"], auth: "none" };
+		daemons.set("box-a", () => ({ body: { connectors: [raw] } }));
+		await connectHost("http://box-a:3001");
+		renderSection("box-a");
+		// A host's read is tried once more before it counts as failed.
+		expect(await screen.findByRole("status", {}, { timeout: 5_000 })).toHaveTextContent("BOX-A runs an older Orchestrator that would show its connectors' secrets here.");
+		expect(document.body.textContent).not.toContain("RAWSECRET");
+		expect(screen.queryByText("paper")).not.toBeInTheDocument();
+		expect(screen.queryByText("No connectors yet.")).not.toBeInTheDocument();
+	});
+
 	it("keeps the last list of a host that went away, and changes nothing in it", async () => {
 		let up = true;
-		daemons.set("box-a", () => (up ? { body: { connectors: onBox } } : { status: 502, body: { code: "UPSTREAM_UNAVAILABLE", message: "unreachable" } }));
+		daemons.set("box-a", () => (up ? { body: { connectors: fromHost(onBox) } } : { status: 502, body: { code: "UPSTREAM_UNAVAILABLE", message: "unreachable" } }));
 		await connectHost("http://box-a:3001");
 		const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
 		const view = render(<QueryClientProvider client={client}><TooltipProvider><ConnectorsSection hostId="box-a" /></TooltipProvider></QueryClientProvider>);
@@ -204,7 +218,7 @@ describe("a host that cannot be read", () => {
 describe("choosing a host", () => {
 	it("moves between this computer and a connected host without mixing their connectors", async () => {
 		const local = vi.spyOn(apiClient, "GET").mockResolvedValue({ data: { connectors: onLocal } } as never);
-		daemons.set("box-a", () => ({ body: { connectors: onBox } }));
+		daemons.set("box-a", () => ({ body: { connectors: fromHost(onBox) } }));
 		await connectHost("http://box-a:3001");
 		renderSection();
 		const user = userEvent.setup();
