@@ -17,6 +17,13 @@ const mocks = vi.hoisted(() => ({
 	create: vi.fn(),
 	update: vi.fn(),
 	runLocal: vi.fn(),
+	removeLocal: vi.fn(),
+	// Other hosts' automations (unset: only this computer's `automations`), the shell's saved hosts and their projects.
+	hosts: undefined as undefined | Array<Record<string, unknown>>,
+	shell: null as null | Record<string, unknown>,
+	// The host each write hook was built for, in render order (undefined: this computer).
+	hookHosts: { update: [] as unknown[], remove: [] as unknown[], run: [] as unknown[], runs: [] as unknown[] },
+	runUnsupported: [] as string[],
 	runsError: null as Error | null,
 	runs: [] as unknown[],
 	capture: vi.fn(),
@@ -60,6 +67,10 @@ vi.mock("../lib/platform", async (importOriginal) => ({
 }));
 
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => mocks.navigate }));
+vi.mock("../lib/shell-context", async (importOriginal) => ({
+	...await importOriginal<typeof import("../lib/shell-context")>(),
+	useShellMaybe: () => mocks.shell,
+}));
 vi.mock("./settings/ConnectMobileContent", async (importOriginal) => ({
 	...await importOriginal<typeof import("./settings/ConnectMobileContent")>(),
 	fetchMobileStatus: async () => ({ endpoints: [{ kind: "tunnel", secure: true, host: "box.example.com", port: 443 }] }),
@@ -89,12 +100,13 @@ vi.mock("../hooks/useAgentModelsQuery", () => ({
 vi.mock("../hooks/useSettings", () => ({ useSettings: () => ({ settings: {} }) }));
 vi.mock("../hooks/useAutomations", async (importOriginal) => ({
 	...await importOriginal<typeof import("../hooks/useAutomations")>(),
-	useAutomations: () => ({ data: mocks.automations, isLoading: false, error: null }),
+	useAllAutomations: () => ({ hosts: mocks.hosts ?? [{ hostId: "local", automations: mocks.automations, status: "ready", stale: false, updatedAt: 0 }], isLoading: false }),
+	useAutomationRunSupported: (hostId?: string) => !mocks.runUnsupported.includes(hostId ?? "local"),
 	useCreateAutomation: () => ({ mutateAsync: mocks.create, isPending: false, error: null }),
-	useUpdateAutomation: () => ({ mutateAsync: mocks.update, isPending: false, error: null }),
-	useDeleteAutomation: () => ({ mutate: vi.fn(), isPending: false, error: null }),
-	useRunAutomation: () => ({ mutateAsync: mocks.runLocal, isPending: false }),
-	useAutomationRuns: () => ({ data: mocks.runs, isLoading: false, error: mocks.runsError }),
+	useUpdateAutomation: (hostId?: string) => (mocks.hookHosts.update.push(hostId), { mutateAsync: mocks.update, isPending: false, error: null }),
+	useDeleteAutomation: (hostId?: string) => (mocks.hookHosts.remove.push(hostId), { mutate: mocks.removeLocal, isPending: false, error: null }),
+	useRunAutomation: (hostId?: string) => (mocks.hookHosts.run.push(hostId), { mutateAsync: mocks.runLocal, isPending: false }),
+	useAutomationRuns: (_id: string | null, hostId?: string) => (mocks.hookHosts.runs.push(hostId), { data: mocks.runs, isLoading: false, error: mocks.runsError }),
 }));
 vi.mock("../hooks/useProviderConnections", () => ({ useProviderConnections: () => ({ data: mocks.providerConnections }) }));
 // AO Cloud's own model list for the account, as the control plane answers it: the same for each agent here.
@@ -133,7 +145,9 @@ vi.mock("../hooks/useCloudAutomations", async (importOriginal) => ({
 beforeEach(() => {
 	mocks.cloudAvailable = false; mocks.cloudCatalogGap = undefined; mocks.cloudAutomations = []; mocks.cloudRuns = []; mocks.cloudUserId = "u1"; mocks.providerConnections = undefined; mocks.cloudProjectsLoaded = false; mocks.cloudProjects = undefined;
 	mocks.createCloudError = null; mocks.createCloudVariables = undefined; mocks.updateCloudError = null;
-	for (const mock of [mocks.createCloud, mocks.updateCloud, mocks.removeCloud, mocks.runNow, mocks.runLocal, mocks.subscribe, mocks.navigate]) mock.mockReset();
+	for (const mock of [mocks.createCloud, mocks.updateCloud, mocks.removeCloud, mocks.runNow, mocks.runLocal, mocks.removeLocal, mocks.subscribe, mocks.navigate]) mock.mockReset();
+	mocks.hosts = undefined; mocks.shell = null; mocks.runUnsupported = [];
+	for (const key of Object.keys(mocks.hookHosts) as Array<keyof typeof mocks.hookHosts>) mocks.hookHosts[key] = [];
 });
 
 function renderView(ui: ReactNode = <AutomationsView />) {
@@ -2116,5 +2130,176 @@ describe("AO Cloud automations", () => {
 		// The skip still says why that occurrence did not run.
 		expect(within(details).getByRole("alert")).toHaveTextContent("Skipped: the previous run was still going.");
 		expect(within(details).getByRole("button", { name: "Run Nightly debt now" })).toBeDisabled();
+	});
+});
+
+describe("AutomationsView on other hosts", () => {
+	const base = { prompt: "Review", kind: "worker", harness: "codex", rrule: "FREQ=DAILY;BYHOUR=9;BYMINUTE=0;BYSECOND=0", timezone: "America/Chicago", enabled: true, createdAt: "2026-12-01T00:00:00Z", trigger: "schedule" };
+	const entry = (hostId: string, automations: Array<Record<string, unknown>>, extra: Record<string, unknown> = {}) => ({ hostId, automations, status: "ready", stale: false, updatedAt: 0, ...extra });
+	const savedHost = { hostId: "box-a", label: "M4 Mini", url: "http://m4:3011", status: "connected" };
+
+	/** This computer and one connected host, each with a "demo" project and an automation. */
+	function twoHosts(extra: Record<string, unknown> = {}, remote: Array<Record<string, unknown>> = [{ ...base, id: "b1", projectId: "demo", displayName: "Box review" }]) {
+		mocks.workspaces = [{ id: "demo", name: "Demo" }];
+		mocks.hosts = [entry("local", [{ ...base, id: "a1", projectId: "demo", displayName: "Local review" }]), entry("box-a", remote, extra)];
+		mocks.shell = { remoteHosts: [savedHost], remoteWorkspaces: [{ hostId: "box-a", id: "demo", name: "Box demo" }], retryRemoteHosts: vi.fn() };
+	}
+
+	beforeEach(() => { mocks.automations = []; mocks.runs = []; mocks.runsError = null; mocks.update.mockReset(); });
+
+	it("badges a host's automations and names their project from that host, not this computer", () => {
+		twoHosts();
+		renderView();
+		const remoteRow = automationRow("Box review");
+		expect(remoteRow).toHaveTextContent("M4 Mini");
+		expect(remoteRow).toHaveTextContent("Box demo");
+		expect(remoteRow).not.toHaveTextContent("Demo ");
+		const localRow = automationRow("Local review");
+		expect(localRow).not.toHaveTextContent("M4 Mini");
+		expect(localRow).toHaveTextContent("Demo");
+	});
+
+	it("keeps same-named projects on different hosts apart in the project filter", async () => {
+		const user = userEvent.setup();
+		twoHosts();
+		mocks.shell = { ...mocks.shell, remoteWorkspaces: [{ hostId: "box-a", id: "demo", name: "Demo" }] };
+		renderView();
+		await user.click(screen.getByRole("button", { name: "Filter automations" }));
+		const options = within(await screen.findByRole("menu")).getAllByRole("menuitemradio").map((option) => option.textContent);
+		expect(options).toEqual(["All projects", "Demo · This computer", "Demo · M4 Mini"]);
+		await user.click(screen.getByRole("menuitemradio", { name: "Demo · M4 Mini" }));
+		expect(screen.getByRole("heading", { name: "Box review" })).toBeInTheDocument();
+		expect(screen.queryByRole("heading", { name: "Local review" })).not.toBeInTheDocument();
+	});
+
+	it("filters the list to one host", async () => {
+		const user = userEvent.setup();
+		twoHosts();
+		renderView();
+		await user.click(screen.getByRole("button", { name: "Filter by host" }));
+		await user.click(await screen.findByRole("menuitemradio", { name: "M4 Mini" }));
+		expect(screen.getByRole("heading", { name: "Box review" })).toBeInTheDocument();
+		expect(screen.queryByRole("heading", { name: "Local review" })).not.toBeInTheDocument();
+		await user.click(screen.getByRole("button", { name: /Remove filter Host: M4 Mini/ }));
+		expect(screen.getByRole("heading", { name: "Local review" })).toBeInTheDocument();
+	});
+
+	it("offers no host filter when there is only this computer", () => {
+		mocks.automations = [{ ...base, id: "a1", projectId: "demo", displayName: "Local review" }];
+		renderView();
+		expect(screen.queryByRole("button", { name: "Filter by host" })).not.toBeInTheDocument();
+	});
+
+	it("sends a toggle, Run now and the run history to the host that owns the row, and names the host when one fails", async () => {
+		const user = userEvent.setup();
+		twoHosts();
+		mocks.update.mockRejectedValueOnce(new Error("Failed to update automation"));
+		renderView();
+		await openDetails(user, "Box review");
+		const details = screen.getByRole("complementary", { name: "Box review" });
+		expect(within(details).getByText("Run history on M4 Mini")).toBeInTheDocument();
+		await user.click(within(details).getByRole("switch", { name: "Disable Box review" }));
+		expect(mocks.update).toHaveBeenCalledWith({ id: "b1", body: { enabled: false } });
+		expect(mocks.hookHosts.update.at(-1)).toBe("box-a");
+		expect(await screen.findByRole("alert")).toHaveTextContent("M4 Mini: Failed to update automation");
+		await user.click(within(details).getByRole("button", { name: "Run Box review now" }));
+		expect(mocks.runLocal).toHaveBeenCalledWith("b1");
+		expect(mocks.hookHosts.run.at(-1)).toBe("box-a");
+		expect(mocks.hookHosts.runs.at(-1)).toBe("box-a");
+		// Only this computer's rows are written to this computer.
+		mocks.hookHosts.update.length = 0;
+		await user.click(automationRow("Local review"));
+		expect(mocks.hookHosts.update.at(-1)).toBe("local");
+	});
+
+	it("names the host when asking to delete a host's automation, and deletes on that host", async () => {
+		const user = userEvent.setup();
+		twoHosts();
+		renderView();
+		await openDetails(user, "Box review");
+		await user.click(within(screen.getByRole("complementary", { name: "Box review" })).getByRole("button", { name: "Delete Box review" }));
+		const dialog = await screen.findByRole("dialog");
+		expect(within(dialog).getByText("Delete automation on M4 Mini?")).toBeInTheDocument();
+		expect(dialog).toHaveTextContent("permanently deletes Box review and its run history from M4 Mini");
+		await user.click(within(dialog).getByRole("button", { name: "Delete automation" }));
+		expect(mocks.removeLocal).toHaveBeenCalledWith("b1", expect.anything());
+		expect(mocks.hookHosts.remove.at(-1)).toBe("box-a");
+	});
+
+	it("opens a run's session on the host that ran it", async () => {
+		const user = userEvent.setup();
+		twoHosts();
+		mocks.runs = [{ id: "r1", automationId: "b1", status: "completed", scheduledFor: "2026-12-04T15:00:00Z", startedAt: "2026-12-04T15:00:00Z", finishedAt: "2026-12-04T15:05:00Z", sessionId: "s9", attemptCount: 1 }];
+		renderView();
+		await openDetails(user, "Box review");
+		await user.click(within(screen.getByRole("complementary", { name: "Box review" })).getByRole("button", { name: "Open session on M4 Mini" }));
+		expect(mocks.navigate).toHaveBeenCalledWith({ to: "/host/$hostId/project/$projectId/session/$sessionId", params: { hostId: "box-a", projectId: "demo", sessionId: "s9" } });
+	});
+
+	it("opens a this-computer run's session here, as before", async () => {
+		const user = userEvent.setup();
+		twoHosts();
+		mocks.runs = [{ id: "r1", automationId: "a1", status: "completed", scheduledFor: "2026-12-04T15:00:00Z", sessionId: "s1", attemptCount: 1 }];
+		renderView();
+		await openDetails(user, "Local review");
+		await user.click(within(screen.getByRole("complementary", { name: "Local review" })).getByRole("button", { name: "Open session" }));
+		expect(mocks.navigate).toHaveBeenCalledWith({ to: "/sessions/$sessionId", params: { sessionId: "s1" } });
+	});
+
+	it("keeps a host's rows read-only while it is away, and says so", async () => {
+		const user = userEvent.setup();
+		twoHosts({ status: "error", stale: true, errorKind: "offline", updatedAt: Date.now() - 4 * 60_000 });
+		mocks.shell = { ...mocks.shell, remoteHosts: [{ ...savedHost, status: "offline" }] };
+		renderView();
+		expect(screen.getByTestId("host-offline")).toBeInTheDocument();
+		expect(automationRow("Box review")).toHaveTextContent("Offline");
+		expect(automationRow("Local review")).not.toHaveTextContent("Offline");
+		await openDetails(user, "Box review");
+		const details = screen.getByRole("complementary", { name: "Box review" });
+		expect(within(details).getByRole("switch")).toBeDisabled();
+		expect(within(details).getByRole("button", { name: "Delete Box review" })).toBeDisabled();
+		expect(within(details).getByRole("button", { name: "Run Box review now" })).toBeDisabled();
+		expect(within(details).getByText("Changes wait until M4 Mini is back.")).toBeInTheDocument();
+		// This computer's own rows stay writable.
+		await user.click(automationRow("Local review"));
+		expect(within(screen.getByRole("complementary", { name: "Local review" })).getByRole("switch")).toBeEnabled();
+	});
+
+	it("says a host runs a build without Automations instead of showing it empty", () => {
+		twoHosts({ status: "error", stale: true, errorKind: "unsupported" }, []);
+		renderView();
+		expect(screen.getByRole("status")).toHaveTextContent("M4 Mini runs an older Orchestrator without Automations. Update it to manage automations here.");
+		expect(screen.getByRole("heading", { name: "Local review" })).toBeInTheDocument();
+	});
+
+	it("says a connected host's list could not be read", () => {
+		twoHosts({ status: "error", stale: true, errorKind: "other" }, []);
+		renderView();
+		expect(screen.getByRole("alert")).toHaveTextContent("Couldn't load automations from M4 Mini.");
+	});
+
+	it("leaves out Run now on a host that has no such route, and Edit until a host's form exists", async () => {
+		const user = userEvent.setup();
+		twoHosts();
+		mocks.runUnsupported = ["box-a"];
+		renderView();
+		await openDetails(user, "Box review");
+		const details = screen.getByRole("complementary", { name: "Box review" });
+		expect(within(details).queryByRole("button", { name: "Run Box review now" })).not.toBeInTheDocument();
+		expect(within(details).queryByRole("button", { name: "Edit Box review" })).not.toBeInTheDocument();
+		await user.click(automationRow("Local review"));
+		const local = screen.getByRole("complementary", { name: "Local review" });
+		expect(within(local).getByRole("button", { name: "Run Local review now" })).toBeInTheDocument();
+		expect(within(local).getByRole("button", { name: "Edit Local review" })).toBeInTheDocument();
+	});
+
+	it("does not show this computer's address for a host's when-called automation", async () => {
+		const user = userEvent.setup();
+		twoHosts({}, [{ ...base, id: "b2", projectId: "demo", displayName: "On call", trigger: "call", hookKey: "hook-1" }]);
+		renderView();
+		await openDetails(user, "On call");
+		const details = screen.getByRole("complementary", { name: "On call" });
+		expect(within(details).getByText("This automation's address is shown on M4 Mini.")).toBeInTheDocument();
+		expect(details).not.toHaveTextContent("hook-1");
 	});
 });
