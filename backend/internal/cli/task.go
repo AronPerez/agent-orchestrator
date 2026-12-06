@@ -130,7 +130,7 @@ func newTaskCommand(ctx *commandContext) *cobra.Command {
 		Long: "Start a task on a project and check whether the agent really picked it up.\n\n" +
 			"By default the project's orchestrator receives the task, plans it, and starts workers.\n" +
 			"With --worker a single worker session takes it directly.\n\n" +
-			"Exit codes for start, status and wait: 0 started (running or done) when the command waits; a one-shot read (status, or start\n" +
+			"Exit codes: 0 started (running or done) when the command waits; a one-shot read (status, or start\n" +
 			"without --wait) also exits 0 while starting or queued, so check status. 1 failed,\n" +
 			"2 usage error, 3 waiting on the user,\n" +
 			"4 the task was submitted but the wait ended before confirming it (timed out or interrupted); do not start it again.\n" +
