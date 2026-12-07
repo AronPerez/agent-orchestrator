@@ -1,0 +1,206 @@
+name: Fork image
+
+# Publishes the headless host image, ghcr.io/aronperez/agent-orchestrator, from a
+# published fork release's host packages. It starts only when a person publishes
+# a release, so a draft never becomes an image, or by hand for an existing one.
+# Pull requests that touch the image build and test it against the latest
+# release and push nothing. It uses only the built-in token. See RELEASING.md.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Published fork release to publish an image for, vX.Y.Z-fork.N"
+        type: string
+        required: true
+  pull_request:
+    paths:
+      - ".github/workflows/fork-image.yml"
+      - "docker/host/**"
+
+permissions:
+  contents: read
+
+# Publishing runs queue behind each other, so `latest` cannot be set out of order.
+concurrency:
+  group: fork-image-${{ github.event.pull_request.number || 'publish' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  IMAGE: ghcr.io/aronperez/agent-orchestrator
+
+jobs:
+  resolve:
+    name: Resolve release
+    if: >-
+      github.repository == 'AronPerez/agent-orchestrator' &&
+      (github.event_name != 'release' || contains(github.event.release.tag_name, '-fork.'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      version: ${{ steps.release.outputs.version }}
+      revision: ${{ steps.release.outputs.revision }}
+      latest: ${{ steps.release.outputs.latest }}
+    steps:
+      - name: Resolve the published release
+        id: release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          latest_tag="$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)"
+          [[ "$EVENT" != "pull_request" ]] || TAG="$latest_tag"
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-fork\.[0-9]+$ ]] || { echo "::error::'$TAG' is not a vX.Y.Z-fork.N tag."; exit 1; }
+          # This endpoint has no drafts; a prerelease is refused here.
+          published="$(gh api "repos/$GH_REPO/releases/tags/$TAG" --jq '(.draft or .prerelease) | not')" \
+            || { echo "::error::$TAG has no published release."; exit 1; }
+          [[ "$published" == "true" ]] || { echo "::error::$TAG is a draft or a prerelease."; exit 1; }
+          revision="$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)"
+          # Any published release gets its version tag. Only the one GitHub marks
+          # as latest also moves `latest`.
+          latest=false
+          [[ "$latest_tag" != "$TAG" ]] || latest=true
+          {
+            echo "tag=$TAG"
+            echo "version=${TAG#v}"
+            echo "revision=$revision"
+            echo "latest=$latest"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build linux/${{ matrix.arch }}
+    needs: resolve
+    strategy:
+      fail-fast: false
+      matrix:
+        # Native runners, so each image is tested on the hardware it is for.
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+            asset: ao-host-linux-x64.tar.gz
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            asset: ao-host-linux-arm64.tar.gz
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    env:
+      TAG: ${{ needs.resolve.outputs.tag }}
+      VERSION: ${{ needs.resolve.outputs.version }}
+      REVISION: ${{ needs.resolve.outputs.revision }}
+      ASSET: ${{ matrix.asset }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download and check the release's host package
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          context="$RUNNER_TEMP/context"
+          mkdir -p "$context"
+          gh release download "$TAG" --dir "$context" --pattern "$ASSET" --pattern SHA256SUMS
+          listed="$(awk -v file="$ASSET" '$2 == file { print $1 }' "$context/SHA256SUMS")"
+          digest="$(gh api "repos/$GH_REPO/releases/tags/$TAG" --jq ".assets[] | select(.name == \"$ASSET\") | .digest")"
+          actual="$(sha256sum "$context/$ASSET" | awk '{print $1}')"
+          [[ "$actual" == "$listed" && "sha256:$actual" == "$digest" ]] \
+            || { echo "::error::$ASSET: file '$actual', SHA256SUMS '$listed', GitHub '$digest'."; exit 1; }
+          cp LICENSE "$context/"
+      - name: Build the image
+        run: |
+          set -euo pipefail
+          # A docker-container builder: needed for attestations, and its cache
+          # makes the push below the same layers the smoke test ran.
+          docker buildx create --use --driver docker-container
+          docker buildx build --pull --load --provenance=false -t ao-host:smoke \
+            -f docker/host/Dockerfile --build-arg VERSION="$VERSION" --build-arg REVISION="$REVISION" \
+            "$RUNNER_TEMP/context"
+      - name: Smoke-test the image
+        run: docker/host/smoke-test.sh ao-host:smoke "$VERSION" "$REVISION"
+      # Login and push stay in one step: a pull request never gets credentials.
+      - name: Push by digest
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx build --sbom=true --provenance=mode=max \
+            --output "type=image,name=$IMAGE,push-by-digest=true,name-canonical=true,push=true" \
+            --metadata-file "$RUNNER_TEMP/metadata.json" \
+            -f docker/host/Dockerfile --build-arg VERSION="$VERSION" --build-arg REVISION="$REVISION" \
+            "$RUNNER_TEMP/context"
+          digest="$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/metadata.json")"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no image digest in the build metadata"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/digests"
+          touch "$RUNNER_TEMP/digests/${digest#sha256:}"
+      - uses: actions/upload-artifact@v4
+        if: github.event_name != 'pull_request'
+        with:
+          name: image-digest-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/*
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    name: Tag the multi-arch image
+    needs: [resolve, build]
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      packages: write
+    env:
+      VERSION: ${{ needs.resolve.outputs.version }}
+      REVISION: ${{ needs.resolve.outputs.revision }}
+      LATEST: ${{ needs.resolve.outputs.latest }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: image-digest-*
+          path: digests
+          merge-multiple: true
+      - name: Tag the multi-arch image
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          sources=()
+          for digest in digests/*; do sources+=("$IMAGE@sha256:${digest##*/}"); done
+          [[ ${#sources[@]} == 2 ]] || { echo "::error::expected two platform digests, got ${#sources[@]}"; exit 1; }
+          tags=(-t "$IMAGE:$VERSION")
+          [[ "$LATEST" != "true" ]] || tags+=(-t "$IMAGE:latest")
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx imagetools create "${tags[@]}" \
+            --annotation "index:org.opencontainers.image.source=https://github.com/$GH_REPO" \
+            --annotation "index:org.opencontainers.image.description=Headless Agent Orchestrator host: the daemon and the ao CLI" \
+            --annotation "index:org.opencontainers.image.licenses=Apache-2.0" \
+            --annotation "index:org.opencontainers.image.version=$VERSION" \
+            --annotation "index:org.opencontainers.image.revision=$REVISION" \
+            "${sources[@]}"
+          {
+            echo "### Host image"
+            echo "\`docker pull $IMAGE:$VERSION\`"
+            echo "- \`latest\` moved: $LATEST"
+          } >> "$GITHUB_STEP_SUMMARY"
+      # A new package starts private, and only its owner can change that.
+      - name: Check that anyone can pull it
+        shell: bash
+        run: |
+          docker logout ghcr.io
+          docker buildx imagetools inspect "$IMAGE:$VERSION" >/dev/null 2>&1 && exit 0
+          echo "::warning::The package is not public yet. Make it public once: https://github.com/users/AronPerez/packages/container/agent-orchestrator/settings → Danger Zone → Change visibility → Public (RELEASING.md, 'Run with Docker')."
