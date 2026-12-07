@@ -794,20 +794,8 @@ It also records these events when you create an automation:
 | Event | When it is sent | Automation-specific properties |
 | --- | --- | --- |
 | `ao.automations.create_opened` | You open the create dialog | None |
-| `ao.renderer.automation_create_succeeded` | The create request succeeds | `project_id_hash`, `schedule_preset`, `prompt_length_bucket`, `host` |
-| `ao.renderer.automation_create_failed` | The create request fails | The same properties as the success event, plus `error_category` |
-| `ao.automations.updated` | A saved edit, enable or disable succeeds | `host` |
-| `ao.automations.update_failed` | That request fails, or is held back because the automation changed on its host | `host`, `error_category` |
-| `ao.automations.deleted` | A delete succeeds | `host` |
-| `ao.automations.delete_failed` | A delete fails | `host`, `error_category` |
-| `ao.automations.run_requested` | Run now is accepted | `host` |
-| `ao.automations.run_failed` | Run now fails | `host`, `error_category` |
-
-`host` is `local` (this computer's daemon) or `remote` (another host you
-connected). It never says which one: no host ID, name or address is sent.
-`error_category` is `unsupported` (an older host), `offline`, `unauthorized`,
-`changed` or `other`; the error message is not sent. Automations on AO Cloud
-send only the create events, without `host` or `error_category`.
+| `ao.renderer.automation_create_succeeded` | The create request succeeds | `project_id_hash`, `schedule_preset`, `prompt_length_bucket` |
+| `ao.renderer.automation_create_failed` | The create request fails | The same properties as the success event |
 
 These events also include the standard installation and environment information
 described above. The project identifier is hashed before transmission.
@@ -955,7 +943,7 @@ the renamed event.
 
 The automation events do not include the prompt text, automation name, raw
 project identifier, exact schedule, timezone, selected agent, or error message.
-Editing an existing automation does not emit the creation events. Closing the
+Editing an existing automation does not emit these creation events. Closing the
 create dialog or failing local validation does not emit a separate event.
 Orchestrator.inc uses the outcome events to understand which schedule presets
 people choose and whether creation succeeds.

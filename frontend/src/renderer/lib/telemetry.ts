@@ -934,7 +934,6 @@ function routeSurface(pathname: string): string {
 
 const AUTOMATION_SCHEDULE_PRESET_SET = new Set(["daily", "weekly", "custom"]);
 const AUTOMATION_PROMPT_LENGTH_BUCKET_SET = new Set(["xs", "s", "m", "l", "xl"]);
-const AUTOMATION_ERROR_CATEGORY_SET = new Set(["unsupported", "offline", "unauthorized", "changed", "other"]);
 
 /**
  * Coarse size of an automation prompt, never the prompt itself. Measured in
@@ -948,17 +947,6 @@ export function automationPromptLengthBucket(prompt: string): string {
 	if (length <= 800) return "m";
 	if (length <= 2000) return "l";
 	return "xl";
-}
-
-/** Whether an automation write went to this computer or another host, and for a failed
- * one what kind of failure it was. Never the host's id, label or address. */
-function automationHostProperties(event: string, properties?: TelemetryProperties): TelemetryProperties {
-	const safe: TelemetryProperties = {};
-	if (properties?.host === "local" || properties?.host === "remote") safe.host = properties.host;
-	if (event.endsWith("_failed") && typeof properties?.error_category === "string" && AUTOMATION_ERROR_CATEGORY_SET.has(properties.error_category)) {
-		safe.error_category = properties.error_category;
-	}
-	return safe;
 }
 
 async function sha256Hex(raw: string): Promise<string> {
@@ -1415,17 +1403,8 @@ export async function sanitizeRendererProperties(
 			if (typeof properties?.prompt_length_bucket === "string" && AUTOMATION_PROMPT_LENGTH_BUCKET_SET.has(properties.prompt_length_bucket)) {
 				safe.prompt_length_bucket = properties.prompt_length_bucket;
 			}
-			Object.assign(safe, automationHostProperties(event, properties));
 			break;
 		}
-		case "ao.automations.updated":
-		case "ao.automations.update_failed":
-		case "ao.automations.deleted":
-		case "ao.automations.delete_failed":
-		case "ao.automations.run_requested":
-		case "ao.automations.run_failed":
-			Object.assign(safe, automationHostProperties(event, properties));
-			break;
 		case "ao.artifacts.session_started":
 		case "ao.artifacts.session_start_failed":
 		case "ao.artifacts.publish_clicked":

@@ -52,7 +52,7 @@ import type { RemoteHost } from "../hooks/useRemoteHosts";
 import { labelForHost } from "../lib/host-clients";
 import { isLocal, LOCAL_HOST, refKey, type HostId } from "../lib/hosts";
 import { useShellMaybe } from "../lib/shell-context";
-import { AutomationChangedError, classifyAutomationError } from "../lib/automation-host-error";
+import { AutomationChangedError } from "../lib/automation-host-error";
 import { CLOUD_PROJECT_KIND, STANDALONE_PROJECT_KIND, STANDALONE_WORKSPACE_ID } from "../types/workspace";
 import { agentLabel } from "../lib/agent-options";
 import {
@@ -1599,8 +1599,6 @@ function AutomationFormDialog({
 					// Telemetry still files Weekdays under custom, where it lived before it was a preset.
 					...(calling ? {} : { schedule_preset: schedule.preset === "weekdays" ? "custom" : schedule.preset }),
 					prompt_length_bucket: automationPromptLengthBucket(prompt.trim()),
-					// Local or another host, never which; AO Cloud is neither.
-					...(isCloud ? {} : { host: remoteHost ? "remote" : "local" }),
 				};
 		try {
 			if (isCloud) {
@@ -1647,7 +1645,7 @@ function AutomationFormDialog({
 			// The dialog already renders the mutation's error, so letting this
 			// reject only reported the same failure a second time as an
 			// unhandled renderer exception.
-			void captureRendererEvent("ao.renderer.automation_create_failed", isCloud ? funnel : { ...funnel, error_category: classifyAutomationError(error) });
+			void captureRendererEvent("ao.renderer.automation_create_failed", funnel);
 			return;
 		}
 		if (funnel) void captureRendererEvent("ao.renderer.automation_create_succeeded", funnel);

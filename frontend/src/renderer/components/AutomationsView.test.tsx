@@ -660,7 +660,7 @@ describe("AutomationsView", () => {
 		await user.type(within(dialog).getByRole("textbox", { name: "Prompt" }), "Review the board");
 		await user.click(within(dialog).getByRole("button", { name: "Create automation" }));
 
-		const funnel = { project_id: "demo", schedule_preset: "daily", prompt_length_bucket: "xs", host: "local" };
+		const funnel = { project_id: "demo", schedule_preset: "daily", prompt_length_bucket: "xs" };
 		expect(mocks.capture).not.toHaveBeenCalledWith("ao.renderer.automation_create_requested", expect.anything());
 		expect(mocks.capture).toHaveBeenCalledWith("ao.renderer.automation_create_succeeded", funnel);
 		expect(mocks.capture).not.toHaveBeenCalledWith("ao.renderer.automation_create_failed", expect.anything());
@@ -679,7 +679,7 @@ describe("AutomationsView", () => {
 		await user.type(within(dialog).getByRole("textbox", { name: "Prompt" }), "Review the board");
 		await user.click(within(dialog).getByRole("button", { name: "Create automation" }));
 
-		expect(mocks.capture).toHaveBeenCalledWith("ao.renderer.automation_create_failed", expect.objectContaining({ project_id: "demo", host: "local", error_category: "other" }));
+		expect(mocks.capture).toHaveBeenCalledWith("ao.renderer.automation_create_failed", expect.objectContaining({ project_id: "demo" }));
 		expect(mocks.capture).not.toHaveBeenCalledWith("ao.renderer.automation_create_succeeded", expect.anything());
 		expect(screen.getByRole("dialog", { name: "New automation" })).toBeInTheDocument();
 	});
@@ -2384,9 +2384,6 @@ describe("AutomationsView on other hosts", () => {
 			expect(mocks.readinessHosts).toContain("box-a");
 			expect(mocks.defaultsHosts).toContain("box-a");
 			expect(mocks.modelHosts).toContain("box-a");
-			expect(mocks.capture).toHaveBeenCalledWith("ao.renderer.automation_create_succeeded", expect.objectContaining({ host: "remote" }));
-			// Never which host: no label, id or address.
-			expect(JSON.stringify(mocks.capture.mock.calls)).not.toMatch(/box-a|M4 Mini|m4:3011/);
 		});
 
 		it("still creates on this computer when nothing else is picked", async () => {
