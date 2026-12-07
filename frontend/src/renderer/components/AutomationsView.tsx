@@ -1396,8 +1396,8 @@ function AutomationFormDialog({
 
 	function patchSchedule(patch: Partial<ScheduleFields>) {
 		setSchedule((current) => {
-			// The run limit is not part of the rule, so changing it keeps the stored rule.
-			const clearsLegacy = Object.keys(patch).some((key) => key !== "legacyRaw" && key !== "runs");
+			// Starts and ends are applied onto the stored rule; only a new recurrence replaces it.
+			const clearsLegacy = Object.keys(patch).some((key) => !["legacyRaw", "startDate", "endMode", "endDate", "runs"].includes(key));
 			return {
 				...current,
 				...patch,
@@ -1601,9 +1601,8 @@ function AutomationFormDialog({
 			return;
 		}
 		const nextRRule = buildRRuleFromSchedule(schedule, timezone);
-		// The run limit travels beside the rule, so changing only it keeps the rule's anchor.
-		const scheduleChanged = !(editing && initialSchedule && schedulesEqual({ ...schedule, runs: initialSchedule.runs }, initialSchedule)
-			&& nextRRule === buildRRuleFromSchedule(initialSchedule, timezone));
+		// The run limit travels beside the rule, so an edit sends the rule only when the rule itself differs.
+		const scheduleChanged = !editing || !initialSchedule || nextRRule !== buildRRuleFromSchedule(initialSchedule, timezone);
 		const nextLimit = schedule.endMode === "runs" ? Number(schedule.runs) : undefined;
 		const limit = !calling && canRepeat && nextLimit !== (automation?.runsLeft ?? undefined) ? { runsLeft: nextLimit ?? 0 } : {};
 		const tuning = {

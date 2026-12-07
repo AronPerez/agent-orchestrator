@@ -42,6 +42,28 @@ describe("repeating schedules", () => {
 		expect(describeSchedule(stored, "America/Chicago")).toMatchObject({ kind: "repeat", every: 30, until: "2026-12-18" });
 	});
 
+	it("never replaces a rule the form cannot show when only its limits change", () => {
+		// Every second month on the 15th: the form's fallback fields say the 1st of each month.
+		const stored = "DTSTART;TZID=UTC:20260115T143000\nRRULE:FREQ=MONTHLY;INTERVAL=2;BYMONTHDAY=15";
+		const fields = scheduleFieldsFromRRule(stored, "UTC");
+		expect(buildRRuleFromSchedule({ ...fields, endMode: "runs", runs: "3" }, "UTC")).toBe(stored);
+		expect(buildRRuleFromSchedule({ ...fields, endMode: "date", endDate: "2027-06-30" }, "UTC")).toBe(`${stored};UNTIL=20270630T235959`);
+		// The anchor's clock sets this rule's time of day, so a new start date keeps it.
+		expect(buildRRuleFromSchedule({ ...fields, startDate: "2099-03-15" }, "UTC")).toBe(
+			"DTSTART;TZID=UTC:20990315T143000\nRRULE:FREQ=MONTHLY;INTERVAL=2;BYMONTHDAY=15",
+		);
+	});
+
+	it("shows and keeps the end of a rule the form cannot show", () => {
+		const stored = "DTSTART;TZID=UTC:20260115T143000\nRRULE:FREQ=MONTHLY;INTERVAL=2;UNTIL=20270630T235959Z;BYMONTHDAY=15";
+		const fields = scheduleFieldsFromRRule(stored, "UTC");
+		expect(fields).toMatchObject({ endMode: "date", endDate: "2027-06-30" });
+		expect(buildRRuleFromSchedule(fields, "UTC")).toBe(stored);
+		expect(buildRRuleFromSchedule({ ...fields, endMode: "never" }, "UTC")).toBe(
+			"DTSTART;TZID=UTC:20260115T143000\nRRULE:FREQ=MONTHLY;INTERVAL=2;BYMONTHDAY=15",
+		);
+	});
+
 	it("never calls several runs a day daily", () => {
 		expect(describeSchedule("FREQ=DAILY;BYHOUR=9,17;BYMINUTE=0;BYSECOND=0").kind).toBe("other");
 		expect(describeSchedule("FREQ=HOURLY;BYMINUTE=5,20,35,50;BYSECOND=0")).toMatchObject({ kind: "other", frequency: null });

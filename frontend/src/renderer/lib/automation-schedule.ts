@@ -148,6 +148,25 @@ function ruleEndDate(until: string | undefined, timezone?: string): string {
 	return dateInZone(new Date(Date.UTC(+year, +month - 1, +day, +hour, +minute, +second)), timezone);
 }
 
+/** A DTSTART's date when it is still ahead, which is what a start date means; "" otherwise. */
+function futureStart(anchorLine: string, timezone?: string): string {
+	const match = anchorLine.slice(anchorLine.lastIndexOf(":") + 1).match(/^(\d{4})(\d{2})(\d{2})/);
+	const date = match ? `${match[1]}-${match[2]}-${match[3]}` : "";
+	return date > dateInZone(new Date(), timezone) ? date : "";
+}
+
+function ruleLines(rruleText: string): { anchor: string; rule: string } {
+	const lines = rruleText.split("\n").map((line) => line.trim()).filter(Boolean);
+	const anchor = lines.find((line) => line.startsWith("DTSTART")) ?? "";
+	return { anchor, rule: (lines.find((line) => line !== anchor) ?? "").replace(/^RRULE:/, "") };
+}
+
+function ruleLimits(rruleText: string, timezone?: string) {
+	const { anchor } = ruleLines(rruleText);
+	const endDate = ruleEndDate(parseRRuleParts(rruleText).UNTIL, timezone);
+	return { ...NO_LIMITS, startDate: anchor ? futureStart(anchor, timezone) : "", endMode: (endDate ? "date" : "never") as ScheduleEnd, endDate };
+}
+
 export function scheduleFieldsFromRRule(rruleText: string, timezone?: string): ScheduleFields {
 	const trimmed = rruleText.trim();
 	const defaultTime = nowLocalHHMM();
@@ -162,7 +181,7 @@ export function scheduleFieldsFromRRule(rruleText: string, timezone?: string): S
 		minute: defaultMinute,
 		legacyRaw: trimmed || null,
 		...DEFAULT_WINDOW,
-		...NO_LIMITS,
+		...ruleLimits(trimmed, timezone),
 	});
 
 	if (!trimmed) {
@@ -192,17 +211,8 @@ export function scheduleFieldsFromRRule(rruleText: string, timezone?: string): S
 	const legacyRaw = anchored ? trimmed : null;
 
 	const parts = parseRRuleParts(trimmed);
-	const endDate = ruleEndDate(parts.UNTIL, timezone);
 	delete parts.UNTIL;
-	const anchor = anchored ? lines[0].slice(lines[0].lastIndexOf(":") + 1).match(/^(\d{4})(\d{2})(\d{2})/) : null;
-	const anchorDate = anchor ? `${anchor[1]}-${anchor[2]}-${anchor[3]}` : "";
-	const limits = {
-		...DEFAULT_WINDOW,
-		...NO_LIMITS,
-		startDate: anchorDate > dateInZone(new Date(), timezone) ? anchorDate : "",
-		endMode: (endDate ? "date" : "never") as ScheduleEnd,
-		endDate,
-	};
+	const limits = { ...DEFAULT_WINDOW, ...ruleLimits(trimmed, timezone) };
 	const repeat = parseRepeat(parts);
 	if (repeat) {
 		return {
@@ -275,11 +285,33 @@ export function scheduleFieldsFromRRule(rruleText: string, timezone?: string): S
  * an UNTIL without Z, which the daemon reads in the schedule's own zone.
  */
 export function buildRRuleFromSchedule(fields: ScheduleFields, timezone?: string): string {
-	if (fields.legacyRaw) return fields.legacyRaw;
+	if (fields.legacyRaw) return withLimits(fields.legacyRaw, fields, timezone);
 	let rule = recurrence(fields);
 	if (fields.endMode === "date" && fields.endDate) rule += `;UNTIL=${fields.endDate.replaceAll("-", "")}T235959`;
 	if (!fields.startDate || !timezone) return rule;
 	return `DTSTART;TZID=${timezone}:${fields.startDate.replaceAll("-", "")}T000000\nRRULE:${rule}`;
+}
+
+/**
+ * A stored rule with only its start and end changed. Its recurrence and anchor
+ * stay as saved, so a rule the form cannot show is never replaced.
+ */
+function withLimits(stored: string, fields: ScheduleFields, timezone?: string): string {
+	const saved = ruleLimits(stored, timezone);
+	const endDate = fields.endMode === "date" ? fields.endDate : "";
+	if (saved.endDate === endDate && saved.startDate === fields.startDate) return stored;
+	let { anchor, rule } = ruleLines(stored);
+	if (saved.endDate !== endDate) {
+		rule = rule.split(";").filter((part) => !part.startsWith("UNTIL=")).join(";");
+		if (endDate) rule += `;UNTIL=${endDate.replaceAll("-", "")}T235959`;
+	}
+	if (saved.startDate !== fields.startDate && timezone) {
+		// Without BYHOUR the anchor's clock is the time of day; with it, a start day begins at midnight.
+		const parts = parseRRuleParts(rule);
+		const clock = parts.BYHOUR === undefined && parts.FREQ !== "HOURLY" ? anchor.match(/T(\d{6})/)?.[1] ?? "000000" : "000000";
+		anchor = fields.startDate ? `DTSTART;TZID=${timezone}:${fields.startDate.replaceAll("-", "")}T${clock}` : "";
+	}
+	return anchor ? `${anchor}\nRRULE:${rule}` : rule;
 }
 
 function recurrence(fields: ScheduleFields): string {

@@ -2584,6 +2584,21 @@ describe("AutomationsView repeating schedules", () => {
 		expect(sent.body).not.toHaveProperty("rrule");
 	});
 
+	it("adds a run limit to a rule the form cannot show without touching the rule", async () => {
+		const user = userEvent.setup();
+		mocks.automations = [{ ...item, rrule: "DTSTART;TZID=UTC:20260115T143000\nRRULE:FREQ=MONTHLY;INTERVAL=2;BYMONTHDAY=15" }];
+		renderView();
+		await user.click(automationRow("Watch CI"));
+		await user.click(screen.getByRole("button", { name: /^Edit/ }));
+		const dialog = screen.getByRole("dialog", { name: "Edit automation" });
+		await user.click(within(dialog).getByRole("combobox", { name: "Ends" }));
+		await user.click(screen.getByRole("option", { name: "After runs" }));
+		await user.click(within(dialog).getByRole("button", { name: "Save changes" }));
+		const sent = mocks.update.mock.calls[0]![0] as { body: Record<string, unknown> };
+		expect(sent.body).toMatchObject({ runsLeft: 10 });
+		expect(sent.body).not.toHaveProperty("rrule");
+	});
+
 	it("offers only today's schedules on a host too old to preview them", async () => {
 		const user = userEvent.setup();
 		mocks.preview = { unsupported: true };
