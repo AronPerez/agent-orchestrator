@@ -272,6 +272,7 @@ export function AutomationsView() {
 	// The project filter holds a project key (see ListedAutomation); the host filter a host id.
 	const [projectId, setProjectId] = useState("");
 	const [hostFilter, setHostFilter] = useState("");
+	const hostFilterRef = useRef<HTMLButtonElement>(null);
 	const [sort, setSort] = useState<SortOrder>("nextRun");
 	function openCreate(template: AutomationTemplateID = "custom") {
 		setStarter(template);
@@ -465,7 +466,7 @@ export function AutomationsView() {
 												<Tooltip>
 													<TooltipTrigger asChild>
 														<DropdownMenuTrigger asChild>
-															<Button type="button" size="icon-sm" variant="quiet" aria-label={t("automations.host.filterLabel")} data-active={hostFilter ? "true" : undefined}>
+															<Button ref={hostFilterRef} type="button" size="icon-sm" variant="quiet" aria-label={hostFilter ? `${t("automations.host.filterLabel")}: ${hostOption?.name ?? hostFilter}` : t("automations.host.filterLabel")} data-active={hostFilter ? "true" : undefined}>
 																<Laptop aria-hidden="true" className="size-icon-sm" />
 															</Button>
 														</DropdownMenuTrigger>
@@ -529,7 +530,11 @@ export function AutomationsView() {
 												label={t("automations.host.filter")}
 												value={hostOption?.name ?? hostFilter}
 												removeLabel={t("automations.filter.remove", { filter: `${t("automations.host.filter")}: ${hostOption?.name ?? hostFilter}` })}
-												onRemove={() => setHostFilter("")}
+												onRemove={() => {
+													// The chip leaves with the filter; focus goes to the control that set it.
+													flushSync(() => setHostFilter(""));
+													hostFilterRef.current?.focus();
+												}}
 											/>
 										) : null}
 										{projectId ? (
@@ -1702,6 +1707,7 @@ function AutomationFormDialog({
 								<AutomationSelect
 									icon={isCloud ? Cloud : Laptop}
 									label={t("automations.field.runsOn")}
+									describedBy={isCloud || remoteHost ? "automation-runs-on-hint" : undefined}
 									value={isCloud ? "cloud" : remoteHost ?? "local"}
 								disabled={busy}
 									onValueChange={(value) => {
@@ -1717,7 +1723,7 @@ function AutomationFormDialog({
 										...(cloudOrgId ? [{ value: "cloud", label: t("automations.runsOn.cloud") }] : []),
 									]}
 								/>
-								{isCloud ? <p className={onboardingFieldHintClass}>{t("automations.runsOn.cloudHint")}</p> : remoteHost ? <p className={onboardingFieldHintClass}>{t("automations.runsOn.hostHint", { host: hostName })}</p> : null}
+								{isCloud || remoteHost ? <p id="automation-runs-on-hint" className={onboardingFieldHintClass}>{isCloud ? t("automations.runsOn.cloudHint") : t("automations.runsOn.hostHint", { host: hostName })}</p> : null}
 							</Field>
 						) : null}
 						{/* The composer's project picker, then its one agent, model and effort picker: AO Cloud's lists its own models for the agents logged in to it. */}
@@ -2083,9 +2089,11 @@ function AutomationSelect({
 	options,
 	icon: Icon,
 	disabled,
+	describedBy,
 }: {
 	icon?: AppIcon;
 	label: string;
+	describedBy?: string;
 	value: string;
 	onValueChange: (value: string) => void;
 	options: Array<{ value: string; label: string; disabled?: boolean }>;
@@ -2093,7 +2101,7 @@ function AutomationSelect({
 }) {
 	return (
 		<Select value={value} onValueChange={onValueChange} disabled={disabled}>
-			<SelectTrigger size="sm" className="w-full text-control" aria-label={label}>
+			<SelectTrigger size="sm" className="w-full text-control" aria-label={label} aria-describedby={describedBy}>
 				<span className="flex min-w-0 items-center gap-2">
 					{Icon ? <Icon aria-hidden="true" className="size-icon-sm shrink-0 text-muted-foreground" /> : null}
 					<SelectValue />

@@ -1,8 +1,8 @@
 import type { InfiniteData, QueryClient, QueryKey } from "@tanstack/react-query";
 import type { ConversationSnapshot } from "../types/conversation";
 
-// What a remote host showed last: its project and session lists and the live page
-// of each chat. It shows at once after a restart, also while the host connects or
+// What a remote host showed last: its project, session and automation lists and the
+// live page of each chat. It shows at once after a restart, also while the host connects or
 // is offline, and fresh reads replace it. Renderer IndexedDB is in Electron
 // userData, which main.ts pins under ~/.ao/electron.
 // ponytail: whole live page per chat, newest MAX_CHATS kept; trim items if pages grow large.
@@ -11,6 +11,9 @@ const DB_NAME = "ao-remote-chats";
 const STORE = "pages";
 const MAX_CHATS = 50;
 const WRITE_DELAY_MS = 1_000;
+
+/** An automation edit, which shows in the list before the host has confirmed it. */
+export const AUTOMATION_UPDATE_MUTATION_KEY = ["automation-update"] as const;
 
 type Entry = { key: string; hostId: string; queryKey: QueryKey; savedAt: number; data: unknown };
 
@@ -33,15 +36,32 @@ export function done<T>(request: IDBRequest<T>): Promise<T> {
 	});
 }
 
-/** The host of a query worth keeping: a chat, or the host's project or session list. */
+/** The host of a query worth keeping: a chat, or the host's project, session or automation list. */
 function cachedHost(key: QueryKey): string | undefined {
-	if (typeof key[1] !== "string" || key.length !== 3) return undefined;
+	if (typeof key[1] !== "string") return undefined;
+	if (key[0] === "remote-automations" && key.length === 2) return key[1];
+	if (key.length !== 3) return undefined;
 	if (key[0] === "remote-conversation" && typeof key[2] === "string") return key[1];
 	if (key[0] === "remote-workspaces" && (key[2] === "projects" || key[2] === "sessions")) return key[1];
 	return undefined;
 }
 
 const isChat = (key: QueryKey) => key[0] === "remote-conversation";
+const isAutomationList = (key: QueryKey) => key[0] === "remote-automations";
+
+// The disk holds what a host said, so an edit it has not answered waits.
+function unconfirmed(queryClient: QueryClient, key: QueryKey): boolean {
+	return isAutomationList(key) && queryClient.isMutating({
+		mutationKey: AUTOMATION_UPDATE_MUTATION_KEY,
+		predicate: (mutation) => (mutation.state.variables as { host?: string } | undefined)?.host === key[1],
+	}) > 0;
+}
+
+// A webhook automation's key starts it with no other credential, so it stays with
+// the host that issued it and is read again when the host answers.
+function diskCopy(key: QueryKey, data: unknown): unknown {
+	return isAutomationList(key) ? (data as { hookKey?: string }[]).map(({ hookKey: _hookKey, ...automation }) => automation) : data;
+}
 
 function removeObservedQueries(queryClient: QueryClient, queryKey: QueryKey, exact = false): void {
 	const filters = { queryKey, exact };
@@ -51,7 +71,8 @@ function removeObservedQueries(queryClient: QueryClient, queryKey: QueryKey, exa
 	queryClient.removeQueries(filters);
 }
 
-// These queries share the host's access lifetime but are never written to disk.
+// These queries share the host's access lifetime and are dropped from memory with it.
+// Of them only the automation list is also written to disk (see cachedHost).
 function memoryHost(key: QueryKey): string | undefined {
 	if (typeof key[1] !== "string") return undefined;
 	if (key[0] === "session-coordination" || (key[0] === "project" && key.length === 3) || key[0] === "project-avatar" || key[0] === "remote-automations" || key[0] === "automation-capability" || key[0] === "remote-connectors") return key[1];
@@ -96,6 +117,9 @@ export async function syncRemoteCache(queryClient: QueryClient, hostIds: string[
 			if (queryClient.getQueryData(entry.queryKey) !== undefined) continue;
 			saved.add(entry.data as object);
 			const data = isChat(entry.queryKey) ? { pages: [entry.data], pageParams: [undefined] } : entry.data;
+			// The sidebar watches the other lists from launch; nothing watches this one until
+			// the Automations page opens, so keep it from being collected before then.
+			if (isAutomationList(entry.queryKey)) queryClient.getQueryCache().build(queryClient, { queryKey: entry.queryKey, gcTime: Number.POSITIVE_INFINITY });
 			queryClient.setQueryData(entry.queryKey, data, { updatedAt: entry.savedAt });
 		}
 	} catch {
@@ -131,18 +155,23 @@ export function persistRemoteCache(queryClient: QueryClient): () => void {
 		const hostId = cachedHost(queryKey);
 		if (!hostId) return;
 		const key = JSON.stringify(queryKey);
-		clearTimeout(timers.get(key));
-		timers.set(key, setTimeout(() => {
+		const write = () => {
 			timers.delete(key);
+			if (unconfirmed(queryClient, queryKey)) {
+				timers.set(key, setTimeout(write, WRITE_DELAY_MS));
+				return;
+			}
 			const state = event.query.state.data;
 			const data = isChat(queryKey) ? (state as InfiniteData<ConversationSnapshot> | undefined)?.pages[0] : state;
 			if (!data || saved.has(data as object)) return;
 			saved.add(data as object);
-			const entry: Entry = { key, hostId, queryKey, savedAt: Date.now(), data };
+			const entry: Entry = { key, hostId, queryKey, savedAt: Date.now(), data: diskCopy(queryKey, data) };
 			void openDatabase()
 				.then((db) => done(db.transaction(STORE, "readwrite").objectStore(STORE).put(entry)))
 				.catch(() => saved.delete(data as object));
-		}, WRITE_DELAY_MS));
+		};
+		clearTimeout(timers.get(key));
+		timers.set(key, setTimeout(write, WRITE_DELAY_MS));
 	});
 	return () => {
 		unsubscribe();

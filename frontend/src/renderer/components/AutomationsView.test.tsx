@@ -2193,6 +2193,20 @@ describe("AutomationsView on other hosts", () => {
 		expect(screen.getByRole("heading", { name: "Local review" })).toBeInTheDocument();
 	});
 
+	it("names the filtered host on the filter button and keeps focus there once the filter is removed", async () => {
+		const user = userEvent.setup();
+		twoHosts();
+		renderView();
+		await user.click(screen.getByRole("button", { name: "Filter by host" }));
+		await user.click(await screen.findByRole("menuitemradio", { name: "M4 Mini" }));
+		const filter = screen.getByRole("button", { name: "Filter by host: M4 Mini" });
+		screen.getByRole("button", { name: /Remove filter Host: M4 Mini/ }).focus();
+		await user.keyboard("{Enter}");
+		// The chip is gone with the filter; focus must not fall back to the page.
+		expect(filter).toHaveFocus();
+		expect(filter).toHaveAccessibleName("Filter by host");
+	});
+
 	it("offers no host filter when there is only this computer", () => {
 		mocks.automations = [{ ...base, id: "a1", projectId: "demo", displayName: "Local review" }];
 		renderView();
@@ -2352,6 +2366,7 @@ describe("AutomationsView on other hosts", () => {
 			const dialog = await createOnHost(user);
 			expect(runsOnMenu(dialog)).toHaveTextContent("M4 Mini");
 			expect(within(dialog).getByText("Runs on M4 Mini, with its agents and sign-ins.")).toBeInTheDocument();
+			expect(runsOnMenu(dialog)).toHaveAccessibleDescription("Runs on M4 Mini, with its agents and sign-ins.");
 			// The host's project list, not this computer's.
 			await user.click(within(dialog).getByRole("button", { name: /^Project:/ }));
 			expect(screen.getByRole("menuitem", { name: "Box demo" })).toBeInTheDocument();
