@@ -104,18 +104,23 @@ func CanonicalizeSchedule(input ScheduleInput, now time.Time) (Schedule, error) 
 	return Schedule{RRuleText: option.String(), Timezone: zone, NextRunAt: next.UTC()}, nil
 }
 
-// shortestGap is the smallest wall-clock distance between two runs of a rule,
-// and false for a rule that runs at most once. It reads the rule's clock pattern
-// in UTC, so a daylight-saving change cannot shorten a gap. 200 runs cover two
-// whole days of the fastest rule the floor allows.
-func shortestGap(option rrule.ROption) (time.Duration, bool) {
-	// Keep the anchor's date as well as its clock: which days and weeks an
-	// INTERVAL lands on depends on it.
+// clockPattern is a rule read on its own wall clock: in UTC, so a
+// daylight-saving change cannot move a run, and with no end. The anchor keeps its
+// date as well as its clock, because which days and weeks an INTERVAL lands on
+// depends on it.
+func clockPattern(option rrule.ROption) rrule.ROption {
 	if start := option.Dtstart; !start.IsZero() {
 		option.Dtstart = time.Date(start.Year(), start.Month(), start.Day(), start.Hour(), start.Minute(), start.Second(), 0, time.UTC)
 	}
 	option.Until = time.Time{}
-	rule, err := buildRule(option)
+	return option
+}
+
+// shortestGap is the smallest wall-clock distance between two runs of a rule,
+// and false for a rule that runs at most once. 200 runs cover two whole days of
+// the fastest rule the floor allows.
+func shortestGap(option rrule.ROption) (time.Duration, bool) {
+	rule, err := buildRule(clockPattern(option))
 	if err != nil {
 		return 0, false
 	}
@@ -132,6 +137,31 @@ func shortestGap(option rrule.ROption) (time.Duration, bool) {
 		}
 	}
 	return shortest, shortest > 0
+}
+
+// runsPerDay is the most runs a rule puts on one calendar day: days differ when a
+// window runs past midnight, or an interval does not divide a day. 2000 runs
+// cover at least 20 days of the fastest rule the floor allows.
+func runsPerDay(option rrule.ROption) int {
+	rule, err := buildRule(clockPattern(option))
+	if err != nil {
+		return 0
+	}
+	next := rule.Iterator()
+	var day time.Time
+	most, count := 0, 0
+	for i := 0; i < 2000; i++ {
+		at, more := next()
+		if !more {
+			break
+		}
+		if date := at.Truncate(24 * time.Hour); !date.Equal(day) {
+			day, count = date, 0
+		}
+		count++
+		most = max(most, count)
+	}
+	return most
 }
 
 // runInterval returns the shortest gap of a stored rule that runs more than once
@@ -191,17 +221,7 @@ func PreviewSchedule(input ScheduleInput, now time.Time, runsLeft *int64) (Previ
 		until := option.Until.UTC()
 		preview.EndsAt = &until
 	}
-	// Count one whole day of the clock pattern, starting the day before so the
-	// anchor's time of day hides none of it.
-	day := schedule.NextRunAt.In(loc)
-	midnight := time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, time.UTC)
-	anchor := option.Dtstart
-	pattern := *option
-	pattern.Dtstart = midnight.AddDate(0, 0, -1).Add(time.Duration(anchor.Hour())*time.Hour + time.Duration(anchor.Minute())*time.Minute)
-	pattern.Until = time.Time{}
-	if daily, err := buildRule(pattern); err == nil {
-		preview.RunsPerDay = len(daily.Between(midnight, midnight.Add(24*time.Hour-time.Second), true))
-	}
+	preview.RunsPerDay = runsPerDay(*option)
 	return preview, nil
 }
 

@@ -3283,7 +3283,7 @@ type SchedulePreviewResponse struct {
 	RRule      string      `json:"rrule"`
 	Timezone   string      `json:"timezone"`
 	NextRuns   []time.Time `json:"nextRuns"`
-	RunsPerDay int         `json:"runsPerDay" description:"Runs on a day the schedule is active."`
+	RunsPerDay int         `json:"runsPerDay" description:"The most runs on any one calendar day, not an average. Days differ when a window runs past midnight or an interval does not divide a day."`
 	EndsAt     *time.Time  `json:"endsAt,omitempty"`
 }
 
