@@ -1,10 +1,25 @@
-export type SchedulePreset = "daily" | "weekdays" | "weekly" | "custom";
+export type SchedulePreset = "daily" | "weekdays" | "weekly" | "custom" | "repeat";
 export type CustomFrequency = "daily" | "weekly" | "weekdays" | "monthly";
 export type WeekdayCode = "MO" | "TU" | "WE" | "TH" | "FR" | "SA" | "SU";
 
 export const WEEKDAY_CODES: WeekdayCode[] = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"];
 
-export type ScheduleFields = {
+/** Minutes between runs a repeating schedule can use: each divides an hour or a day evenly, so the times are the same every day. */
+export const REPEAT_INTERVALS = [15, 20, 30, 60, 120, 180, 240, 360, 480, 720];
+
+/** Runs start at or after `fromHour` and before `toHour` (1 to 24). A `toHour` at or below `fromHour` runs past midnight. */
+export type RepeatWindow = { every: number; fromHour: number; toHour: number; days: WeekdayCode[] };
+
+export type ScheduleEnd = "never" | "date" | "runs";
+
+export type ScheduleFields = RepeatWindow & {
+	/** yyyy-mm-dd the schedule begins, or "" for now. */
+	startDate: string;
+	endMode: ScheduleEnd;
+	/** yyyy-mm-dd of the last day, used when `endMode` is "date". */
+	endDate: string;
+	/** How many more runs, used when `endMode` is "runs". Not part of the rule. */
+	runs: string;
 	preset: SchedulePreset;
 	time: string;
 	customFrequency: CustomFrequency;
@@ -80,7 +95,60 @@ function isSimpleMonthly(parts: Record<string, string>): boolean {
 	);
 }
 
-export function scheduleFieldsFromRRule(rruleText: string): ScheduleFields {
+const DEFAULT_WINDOW = { every: 30, fromHour: 9, toHour: 17, days: WEEKDAY_CODES.slice(0, 5) };
+const NO_LIMITS = { startDate: "", endMode: "never" as ScheduleEnd, endDate: "", runs: "10" };
+
+function repeatMinutes(every: number): number[] {
+	return every >= 60 ? [0] : Array.from({ length: 60 / every }, (_, index) => index * every);
+}
+
+/** The clock hours a window covers, in ascending order. */
+function repeatHours({ every, fromHour, toHour }: Pick<RepeatWindow, "every" | "fromHour" | "toHour">): number[] {
+	const span = (toHour - fromHour + 24) % 24 || 24;
+	const step = every >= 60 ? every / 60 : 1;
+	const hours: number[] = [];
+	for (let offset = 0; offset < span; offset += step) hours.push((fromHour + offset) % 24);
+	return hours.sort((a, b) => a - b);
+}
+
+const numberList = (value: string) => [...new Set(value.split(",").map(Number))].sort((a, b) => a - b);
+
+/** Reads the HOURLY-with-lists shape the form and `--cron` steps write, or null when it is anything else. */
+function parseRepeat(parts: Record<string, string>): RepeatWindow | null {
+	const known = ["FREQ", "BYDAY", "BYHOUR", "BYMINUTE", "BYSECOND", "INTERVAL"];
+	if (parts.FREQ !== "HOURLY" || parts.BYSECOND !== "0" || parts.BYMINUTE === undefined) return null;
+	if (Object.keys(parts).some((key) => !known.includes(key)) || (parts.INTERVAL && parts.INTERVAL !== "1")) return null;
+	const days = parts.BYDAY ? parts.BYDAY.split(",") : WEEKDAY_CODES;
+	if (days.some((day) => !WEEKDAY_CODES.includes(day as WeekdayCode))) return null;
+	const minutes = numberList(parts.BYMINUTE).join();
+	const hours = parts.BYHOUR ? numberList(parts.BYHOUR) : Array.from({ length: 24 }, (_, hour) => hour);
+	for (const every of REPEAT_INTERVALS) {
+		if (repeatMinutes(every).join() !== minutes) continue;
+		const step = every >= 60 ? every / 60 : 1;
+		for (const fromHour of hours) {
+			const toHour = (fromHour + Math.min(24, hours.length * step)) % 24 || 24;
+			if (repeatHours({ every, fromHour, toHour }).join() !== hours.join()) continue;
+			return { every, fromHour, toHour, days: WEEKDAY_CODES.filter((code) => days.includes(code)) };
+		}
+	}
+	return null;
+}
+
+/** yyyy-mm-dd of an instant in `timezone`. */
+export function dateInZone(instant: Date, timezone?: string): string {
+	return new Intl.DateTimeFormat("en-CA", { year: "numeric", month: "2-digit", day: "2-digit", timeZone: timezone }).format(instant);
+}
+
+/** The last day a rule runs on, read in its own zone; "" when it never ends. */
+function ruleEndDate(until: string | undefined, timezone?: string): string {
+	const match = until?.match(/^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})(Z)?)?$/);
+	if (!match) return "";
+	const [, year, month, day, hour = "0", minute = "0", second = "0", utc] = match;
+	if (!utc) return `${year}-${month}-${day}`;
+	return dateInZone(new Date(Date.UTC(+year, +month - 1, +day, +hour, +minute, +second)), timezone);
+}
+
+export function scheduleFieldsFromRRule(rruleText: string, timezone?: string): ScheduleFields {
 	const trimmed = rruleText.trim();
 	const defaultTime = nowLocalHHMM();
 	const [defaultHour, defaultMinute] = defaultTime.split(":");
@@ -93,6 +161,8 @@ export function scheduleFieldsFromRRule(rruleText: string): ScheduleFields {
 		hour: defaultHour,
 		minute: defaultMinute,
 		legacyRaw: trimmed || null,
+		...DEFAULT_WINDOW,
+		...NO_LIMITS,
 	});
 
 	if (!trimmed) {
@@ -105,6 +175,8 @@ export function scheduleFieldsFromRRule(rruleText: string): ScheduleFields {
 			hour: defaultHour,
 			minute: defaultMinute,
 			legacyRaw: null,
+			...DEFAULT_WINDOW,
+			...NO_LIMITS,
 		};
 	}
 
@@ -120,6 +192,24 @@ export function scheduleFieldsFromRRule(rruleText: string): ScheduleFields {
 	const legacyRaw = anchored ? trimmed : null;
 
 	const parts = parseRRuleParts(trimmed);
+	const endDate = ruleEndDate(parts.UNTIL, timezone);
+	delete parts.UNTIL;
+	const anchor = anchored ? lines[0].slice(lines[0].lastIndexOf(":") + 1).match(/^(\d{4})(\d{2})(\d{2})/) : null;
+	const anchorDate = anchor ? `${anchor[1]}-${anchor[2]}-${anchor[3]}` : "";
+	const limits = {
+		...DEFAULT_WINDOW,
+		...NO_LIMITS,
+		startDate: anchorDate > dateInZone(new Date(), timezone) ? anchorDate : "",
+		endMode: (endDate ? "date" : "never") as ScheduleEnd,
+		endDate,
+	};
+	const repeat = parseRepeat(parts);
+	if (repeat) {
+		return {
+			preset: "repeat", time: defaultTime, customFrequency: "daily", monthDay: "1",
+			weekday: "MO", hour: defaultHour, minute: defaultMinute, legacyRaw, ...limits, ...repeat,
+		};
+	}
 	const hour = parts.BYHOUR ?? defaultHour;
 	const minute = parts.BYMINUTE ?? defaultMinute;
 	const time = `${hour.padStart(2, "0")}:${minute.padStart(2, "0")}`;
@@ -137,6 +227,7 @@ export function scheduleFieldsFromRRule(rruleText: string): ScheduleFields {
 			hour,
 			minute,
 			legacyRaw,
+			...limits,
 		};
 	}
 	if (
@@ -146,7 +237,7 @@ export function scheduleFieldsFromRRule(rruleText: string): ScheduleFields {
 	) {
 		return {
 			preset: "weekdays", time, customFrequency: "weekdays", monthDay: "1",
-			weekday: "MO", hour, minute, legacyRaw,
+			weekday: "MO", hour, minute, legacyRaw, ...limits,
 		};
 	}
 	if (isSimpleWeekly(parts)) {
@@ -159,6 +250,7 @@ export function scheduleFieldsFromRRule(rruleText: string): ScheduleFields {
 			hour,
 			minute,
 			legacyRaw,
+			...limits,
 		};
 	}
 	if (isSimpleMonthly(parts)) {
@@ -171,14 +263,36 @@ export function scheduleFieldsFromRRule(rruleText: string): ScheduleFields {
 			hour,
 			minute,
 			legacyRaw,
+			...limits,
 		};
 	}
 
 	return emptyCustom();
 }
 
-export function buildRRuleFromSchedule(fields: ScheduleFields): string {
+/**
+ * The rule to save. A start date adds a DTSTART in `timezone`; an end date adds
+ * an UNTIL without Z, which the daemon reads in the schedule's own zone.
+ */
+export function buildRRuleFromSchedule(fields: ScheduleFields, timezone?: string): string {
 	if (fields.legacyRaw) return fields.legacyRaw;
+	let rule = recurrence(fields);
+	if (fields.endMode === "date" && fields.endDate) rule += `;UNTIL=${fields.endDate.replaceAll("-", "")}T235959`;
+	if (!fields.startDate || !timezone) return rule;
+	return `DTSTART;TZID=${timezone}:${fields.startDate.replaceAll("-", "")}T000000\nRRULE:${rule}`;
+}
+
+function recurrence(fields: ScheduleFields): string {
+	if (fields.preset === "repeat") {
+		const hours = repeatHours(fields);
+		return [
+			"FREQ=HOURLY",
+			...(fields.days.length < 7 ? [`BYDAY=${WEEKDAY_CODES.filter((code) => fields.days.includes(code)).join()}`] : []),
+			...(hours.length < 24 ? [`BYHOUR=${hours.join()}`] : []),
+			`BYMINUTE=${repeatMinutes(fields.every).join()}`,
+			"BYSECOND=0",
+		].join(";");
+	}
 	if (fields.preset !== "custom") {
 		const parsed = parseTimeValue(fields.time);
 		const hour = parsed?.hour ?? 0;
@@ -214,6 +328,14 @@ export function schedulesEqual(a: ScheduleFields, b: ScheduleFields): boolean {
 		a.weekday === b.weekday &&
 		a.hour === b.hour &&
 		a.minute === b.minute &&
+		a.every === b.every &&
+		a.fromHour === b.fromHour &&
+		a.toHour === b.toHour &&
+		a.days.join() === b.days.join() &&
+		a.startDate === b.startDate &&
+		a.endMode === b.endMode &&
+		a.endDate === b.endDate &&
+		a.runs === b.runs &&
 		a.legacyRaw === b.legacyRaw
 	);
 }
@@ -296,12 +418,14 @@ export function formatTimeDraft(raw: string): string {
 }
 
 /** A recurrence rule reduced to what a person reads in a list: cadence and clock time. */
-export type ScheduleSummary =
+export type ScheduleSummary = { until?: string } & (
+	| ({ kind: "repeat"; time: null } & RepeatWindow)
 	| { kind: "daily"; time: { hour: number; minute: number } | null }
 	| { kind: "weekdays"; time: { hour: number; minute: number } | null }
 	| { kind: "weekly"; days: WeekdayCode[]; time: { hour: number; minute: number } | null }
 	| { kind: "monthly"; day: number; time: { hour: number; minute: number } | null }
-	| { kind: "other"; frequency: string | null; time: { hour: number; minute: number } | null };
+	| { kind: "other"; frequency: string | null; time: { hour: number; minute: number } | null }
+);
 
 /**
  * Summarizes a daemon RRULE (optionally with a DTSTART line) for display.
@@ -309,12 +433,22 @@ export type ScheduleSummary =
  * `other` with only their frequency so the list never claims a cadence
  * the scheduler will not follow.
  */
-export function describeSchedule(rruleText: string): ScheduleSummary {
+export function describeSchedule(rruleText: string, timezone?: string): ScheduleSummary {
 	const parts = parseRRuleParts(rruleText);
+	const until = ruleEndDate(parts.UNTIL, timezone) || undefined;
+	delete parts.UNTIL;
+	const summary = describeRecurrence(parts);
+	return until ? { ...summary, until } : summary;
+}
+
+function describeRecurrence(parts: Record<string, string>): ScheduleSummary {
+	const repeat = parseRepeat(parts);
+	if (repeat) return { kind: "repeat", time: null, ...repeat };
 	const frequency = parts.FREQ?.toLowerCase() || null;
 	const time = parts.BYHOUR !== undefined && parts.BYMINUTE !== undefined ? parseHourMinute(parts.BYHOUR, parts.BYMINUTE) : null;
-	const simple = !parts.INTERVAL || parts.INTERVAL === "1";
-	if (!simple) return { kind: "other", frequency, time };
+	const simple = (!parts.INTERVAL || parts.INTERVAL === "1") && !parts.BYHOUR?.includes(",") && !parts.BYMINUTE?.includes(",");
+	// Several runs inside one period has no one-word cadence.
+	if (!simple) return { kind: "other", frequency: parts.BYMINUTE?.includes(",") || parts.BYHOUR?.includes(",") ? null : frequency, time };
 	if (frequency === "daily" && !parts.BYDAY) return { kind: "daily", time };
 	if (frequency === "weekly" || (frequency === "daily" && parts.BYDAY)) {
 		const raw = parts.BYDAY?.split(",") ?? [];

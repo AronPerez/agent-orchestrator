@@ -5,7 +5,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { ScrollArea } from "radix-ui";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
-import { ArrowDownUp, ArrowUpRight, Bell, BellRing, CalendarClock, CircleAlert, Cloud, Folder, ChevronDown, Clock, GitPullRequest, Laptop, ListChecks, FileText, Filter, History, Pause, Pencil, Play, Plus, Repeat, Trash2, TriangleAlert, type AppIcon, StickyNote } from "@/components/app-icons";
+import { ArrowDownUp, ArrowUpRight, Bell, BellRing, CalendarClock, CircleAlert, Cloud, Folder, ChevronDown, Clock, GitPullRequest, Laptop, ListChecks, FileText, Filter, History, Pause, Pencil, Play, Plus, Repeat, Trash2, TriangleAlert, StickyNote } from "@/components/app-icons";
 import { Badge } from "./ui/badge";
 import { Button, GHOST_PILL_CLASS } from "./ui/button";
 import { CloseButton } from "./ui/close-button";
@@ -31,7 +31,8 @@ import {
 } from "./ui/dropdown-menu";
 import { Input } from "./ui/input";
 import { Pressable } from "./ui/pressable";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
+import type { AutomationRequestError } from "../lib/automation-host-error";
+import { AutomationSelect, RepeatFields, ScheduleLimitFields, SchedulePreviewBox, hourLabel, shortWeekday } from "./AutomationScheduleFields";
 import { Switch } from "./ui/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -89,7 +90,6 @@ import {
 	describeSchedule,
 	formatTimeDraft,
 	nextScheduledRun,
-	nowLocalHHMM,
 	parseHourMinute,
 	parseTimeValue,
 	scheduleFieldsFromRRule,
@@ -100,6 +100,7 @@ import {
 } from "../lib/automation-schedule";
 import {
 	useAutomationRuns,
+	useSchedulePreview,
 	useAutomationRunSupported,
 	daemonProjectId,
 	useAllAutomations,
@@ -183,7 +184,7 @@ function listHosted(item: Automation, hostId: HostId): ListedAutomation {
 	const here = isLocal(hostId);
 	return {
 		key: here ? `local:${item.id}` : `host:${refKey({ host: hostId, id: item.id })}`,
-		displayName: item.displayName, enabled: item.enabled, nextRunAt: item.trigger === "call" ? undefined : item.nextRunAt, createdAt: item.createdAt,
+		displayName: item.displayName, enabled: item.enabled, nextRunAt: item.trigger === "call" || item.endedAt ? undefined : item.nextRunAt, createdAt: item.createdAt,
 		projectId: item.projectId, projectKey: here ? item.projectId : `host:${refKey({ host: hostId, id: item.projectId })}`, hostId, local: item,
 	};
 }
@@ -209,8 +210,24 @@ function sortAutomations(items: ListedAutomation[], order: SortOrder) {
 function useScheduleLabel() {
 	const { t, i18n } = useTranslation();
 	const locale = i18n.resolvedLanguage;
-	return (rrule: string) => {
-		const summary = describeSchedule(rrule);
+	const label = (rrule: string, timezone?: string, runsLeft?: number | null) => {
+		const summary = describeSchedule(rrule, timezone);
+		let text = cadence(summary);
+		if (summary.until) text = t("automations.summary.until", { schedule: text, date: new Intl.DateTimeFormat(locale, { day: "numeric", month: "short", timeZone: "UTC" }).format(new Date(`${summary.until}T00:00:00Z`)) });
+		// A spent limit is already said by "Ended".
+		if (runsLeft) text = `${text} · ${t("automations.summary.runsLeft", { count: runsLeft })}`;
+		return text;
+	};
+	const cadence = (summary: ReturnType<typeof describeSchedule>) => {
+		if (summary.kind === "repeat") {
+			const days = summary.days.length === 7 ? t("automations.summary.everyDay")
+				: summary.days.join() === "MO,TU,WE,TH,FR" ? t("automations.summary.weekdays")
+					: summary.days.map((day) => shortWeekday(day, locale)).join(", ");
+			const every = summary.every < 60 ? t("automations.summary.everyMinutes", { count: summary.every }) : t("automations.summary.everyHours", { count: summary.every / 60 });
+			return summary.toHour % 24 === summary.fromHour
+				? t("automations.summary.repeatAllDay", { days, every })
+				: t("automations.summary.repeat", { days, every, from: hourLabel(summary.fromHour, locale), to: hourLabel(summary.toHour, locale) });
+		}
 		// Rule times are wall-clock values in the automation's timezone, so format them without shifting.
 		const time = summary.time
 			? new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit", timeZone: "UTC" }).format(new Date(Date.UTC(2000, 0, 1, summary.time.hour, summary.time.minute)))
@@ -222,8 +239,7 @@ function useScheduleLabel() {
 			case "weekdays":
 				return t(`automations.summary.weekdays${at}`, { time });
 			case "weekly": {
-				const shortDay = (day: WeekdayCode) => new Intl.DateTimeFormat(locale, { weekday: "short", timeZone: "UTC" }).format(new Date(Date.UTC(2026, 0, 5 + WEEKDAY_CODES.indexOf(day))));
-				const days = summary.days.length === 1 ? t(`automations.weekday.${summary.days[0]}`) : summary.days.map(shortDay).join(", ");
+				const days = summary.days.length === 1 ? t(`automations.weekday.${summary.days[0]}`) : summary.days.map((day) => shortWeekday(day, locale)).join(", ");
 				return t(`automations.summary.weekly${at}`, { days, time });
 			}
 			case "monthly":
@@ -234,6 +250,7 @@ function useScheduleLabel() {
 					: t("automations.summary.custom");
 		}
 	};
+	return label;
 }
 
 export function AutomationsView() {
@@ -714,7 +731,7 @@ function AutomationRow({ rowKey, item, projectName, hostLabel, unavailable = fal
 	return <article>
 		<Pressable id={automationRowId(rowKey)} aria-expanded={selected} aria-controls={selected ? AUTOMATION_DETAILS_ID : undefined} onClick={onSelect}
 			className={cn("flex w-full min-w-0 items-center gap-3 rounded-md px-2 py-2.5 text-start", selected ? "bg-interactive-hover" : "hover:bg-interactive-hover")}>
-			<StatusMark state={!item.enabled ? "paused" : failed ? "failed" : item.latestRun ? "ran" : "waiting"} />
+			<StatusMark state={!item.enabled || item.endedAt ? "paused" : failed ? "failed" : item.latestRun && item.latestRun.status !== "skipped" ? "ran" : "waiting"} />
 			<div className="min-w-0 flex-1">
 				<div className="flex min-w-0 items-center gap-2">
 					<h2 className="truncate text-control font-medium leading-5 text-foreground">{item.displayName}</h2>
@@ -723,8 +740,8 @@ function AutomationRow({ rowKey, item, projectName, hostLabel, unavailable = fal
 				<p className="flex min-w-0 items-center gap-1.5 text-caption leading-5 text-muted-foreground">
 					<span className="truncate">{item.trigger === "call" ? t("automations.whenCalled") : hostLabel && item.timezone && item.timezone !== localTimezone()
 						// A host's clock times are in the zone it was saved with, which may not be this computer's.
-						? t("automations.cloud.scheduleInZone", { schedule: scheduleLabel(item.rrule), timezone: item.timezone })
-						: scheduleLabel(item.rrule)}</span>
+						? t("automations.cloud.scheduleInZone", { schedule: scheduleLabel(item.rrule, item.timezone, item.runsLeft), timezone: item.timezone })
+						: scheduleLabel(item.rrule, item.timezone, item.runsLeft)}</span>
 					<span aria-hidden="true" className="text-passive">·</span>
 					<span className="truncate">{projectName}</span>
 				</p>
@@ -736,6 +753,7 @@ function AutomationRow({ rowKey, item, projectName, hostLabel, unavailable = fal
 					? t("automations.paused")
 					: failed && failedAt
 						? t("automations.failedOn", { date: new Intl.DateTimeFormat(locale, { month: "short", day: "numeric" }).format(new Date(failedAt)) })
+						: item.endedAt ? t("automations.ended")
 						: item.nextRunAt && item.trigger !== "call" ? displayRelativeTime(new Date(item.nextRunAt), t, locale) : null}
 			</span>
 		</Pressable>
@@ -957,12 +975,12 @@ function AutomationDetails({ item, hostId, hostLabel, unavailable = false, proje
 					) : (
 						<>
 							<p className="text-sm text-foreground">
-								{scheduleLabel(item.rrule)}
+								{scheduleLabel(item.rrule, item.timezone, item.runsLeft)}
 								<span aria-hidden="true" className="text-passive"> · </span>
 								<span className="text-muted-foreground">{item.timezone}</span>
 							</p>
 							<p className="text-xs tabular-nums text-muted-foreground">
-								{item.enabled ? t("automations.nextRunAt", { time: item.nextRunAt ? displayRelativeTime(new Date(item.nextRunAt), t, locale) : "—" }) : t("automations.paused")}
+								{item.endedAt ? t("automations.ended") : item.enabled ? t("automations.nextRunAt", { time: item.nextRunAt ? displayRelativeTime(new Date(item.nextRunAt), t, locale) : "—" }) : t("automations.paused")}
 							</p>
 							{blockingRun ? (
 								<div className="flex min-w-0 items-center gap-1 text-xs tabular-nums text-muted-foreground">
@@ -1006,9 +1024,9 @@ function AutomationDetails({ item, hostId, hostLabel, unavailable = false, proje
 												// The error stays one hover or focus away, so a long message never stretches the row.
 												<Tooltip>
 													<TooltipTrigger asChild>
-														<button type="button" aria-label={`${status}: ${run.errorMessage}`} className={cn(GHOST_PILL_CLASS, statusClass, "-mx-1.5 inline-flex h-control-sm items-center gap-1 rounded-md px-1.5 outline-none")}>
+														<button type="button" aria-label={runStatusLabel(status, run.errorMessage)} className={cn(GHOST_PILL_CLASS, statusClass, "-mx-1.5 inline-flex h-control-sm items-center gap-1 rounded-md px-1.5 outline-none")}>
 															{status}
-															<CircleAlert aria-hidden="true" className="size-icon-sm text-destructive" />
+															<CircleAlert aria-hidden="true" className={cn("size-icon-sm", failed ? "text-destructive" : "text-muted-foreground")} />
 														</button>
 													</TooltipTrigger>
 													<TooltipContent side="left" className="max-w-72">{run.errorMessage}</TooltipContent>
@@ -1253,6 +1271,7 @@ type AutomationFormSubmit = CloudAutomationFormSubmit | {
 	effort?: string;
 	timezone?: string;
 	rrule?: string;
+	runsLeft?: number;
 	trigger?: "schedule" | "call";
 	hookSecret?: string;
 	hookSignatureHeader?: string;
@@ -1294,7 +1313,7 @@ type AutomationFormDialogProps = {
 	onSubmit: (input: AutomationFormSubmit) => Promise<void>;
 	};
 
-type AutomationField = "projectId" | "name" | "prompt" | "time" | "hour" | "minute" | "monthDay";
+type AutomationField = "projectId" | "name" | "prompt" | "time" | "hour" | "minute" | "monthDay" | "endDate" | "runs";
 type AutomationValidationErrors = Partial<Record<AutomationField, string>>;
 
 const AUTOMATION_FIELD_IDS: Record<AutomationField, string> = {
@@ -1305,6 +1324,8 @@ const AUTOMATION_FIELD_IDS: Record<AutomationField, string> = {
 	hour: "automation-hour",
 	minute: "automation-minute",
 	monthDay: "automation-month-day",
+	endDate: "automation-end-date",
+	runs: "automation-runs",
 };
 
 function AutomationFormDialog({
@@ -1364,16 +1385,7 @@ function AutomationFormDialog({
 	// picker clearing a saved effort on its own is no change, so an untouched
 	// save sends no tuning (any change rebinds who it runs as).
 	const [cloudTuningTouched, setCloudTuningTouched] = useState(false);
-	const [schedule, setSchedule] = useState<ScheduleFields>(() => ({
-		preset: "daily",
-		time: nowLocalHHMM(),
-		customFrequency: "monthly",
-		monthDay: "1",
-		weekday: "MO",
-		hour: "9",
-		minute: "0",
-		legacyRaw: null,
-	}));
+	const [schedule, setSchedule] = useState<ScheduleFields>(() => scheduleFieldsFromRRule(""));
 	const [initialSchedule, setInitialSchedule] = useState<ScheduleFields | null>(null);
 	const [calling, setCalling] = useState(false);
 	const [hookSecret, setHookSecret] = useState("");
@@ -1384,7 +1396,8 @@ function AutomationFormDialog({
 
 	function patchSchedule(patch: Partial<ScheduleFields>) {
 		setSchedule((current) => {
-			const clearsLegacy = Object.keys(patch).some((key) => key !== "legacyRaw");
+			// The run limit is not part of the rule, so changing it keeps the stored rule.
+			const clearsLegacy = Object.keys(patch).some((key) => key !== "legacyRaw" && key !== "runs");
 			return {
 				...current,
 				...patch,
@@ -1426,20 +1439,8 @@ function AutomationFormDialog({
 		setHookHeader(automation?.hookSignatureHeader ?? "");
 		setHookFilters((automation?.hookFilters ?? []).join("\n"));
 		setHookDedupeKey(automation?.hookDedupeKey ?? "");
-		const defaultTime = nowLocalHHMM();
-		const [defaultHour, defaultMinute] = defaultTime.split(":");
-		const nextSchedule = edited
-			? scheduleFieldsFromRRule(edited.rrule)
-			: {
-					preset: "daily" as const,
-					time: defaultTime,
-					customFrequency: "daily" as const,
-					monthDay: "1",
-					weekday: "MO" as WeekdayCode,
-					hour: defaultHour,
-					minute: defaultMinute,
-					legacyRaw: null,
-				};
+		const parsed = edited ? scheduleFieldsFromRRule(edited.rrule, edited.timezone) : scheduleFieldsFromRRule("");
+		const nextSchedule: ScheduleFields = automation?.runsLeft == null ? parsed : { ...parsed, endMode: "runs", runs: String(automation.runsLeft) };
 		setInitialSchedule(nextSchedule);
 		setSchedule(nextSchedule);
 		setValidationErrors({});
@@ -1449,7 +1450,20 @@ function AutomationFormDialog({
 	// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [open, automation, cloudAutomation, initialTemplateId]);
 
-	const nextRun = calling || schedule.legacyRaw || (edited && edited.timezone !== localTimezone())
+	const clockReady = schedule.preset === "repeat" || Boolean(schedule.preset === "custom" ? parseHourMinute(schedule.hour, schedule.minute) : parseTimeValue(schedule.time));
+	const runLimit = schedule.endMode === "runs" ? Number(schedule.runs) : 0;
+	const { preview, error: previewError, unsupported: outdatedHost } = useSchedulePreview(
+		remoteHost,
+		// A spent run limit has no next run to list.
+		open && !calling && !isCloud && clockReady && !(schedule.endMode === "runs" && !runLimit) ? { rrule: buildRRuleFromSchedule(schedule, timezone), timezone, ...(runLimit > 0 ? { runsLeft: runLimit } : {}) } : null,
+	);
+	const canRepeat = !isCloud && !outdatedHost;
+	// A saved rule that is only being looked at is not judged by today's rules.
+	const scheduleEdited = !initialSchedule || !schedulesEqual(schedule, initialSchedule);
+	// Only a refused schedule is worth saying; any other failure leaves the plain next run.
+	const previewMessage = !previewError || (previewError as AutomationRequestError).code !== "INVALID_AUTOMATION_SCHEDULE" || (editing && !scheduleEdited) ? undefined
+		: previewError.message.includes("no future occurrence") ? t("automations.preview.none") : previewError.message;
+	const nextRun = preview || previewMessage || calling || schedule.legacyRaw || (edited && edited.timezone !== localTimezone())
 		? null
 		: nextScheduledRun(schedule);
 	// Re-render when the shown run passes or the day turns, so Next run and its
@@ -1566,9 +1580,11 @@ function AutomationFormDialog({
 		if (!editing && !projectId) nextErrors.projectId = t("automations.validation.project");
 		if (!name.trim()) nextErrors.name = t("automations.validation.name");
 		if (!prompt.trim()) nextErrors.prompt = t("automations.validation.prompt");
-		if (!calling && schedule.preset !== "custom") {
+		if (!calling && schedule.endMode === "date" && !schedule.endDate) nextErrors.endDate = t("automations.validation.endDate");
+		if (!calling && schedule.endMode === "runs" && !(Number(schedule.runs) > 0) && !(automation && !scheduleEdited)) nextErrors.runs = t("automations.validation.runs");
+		if (!calling && schedule.preset !== "custom" && schedule.preset !== "repeat") {
 			if (!parseTimeValue(schedule.time)) nextErrors.time = t("automations.validation.time");
-		} else if (!calling) {
+		} else if (!calling && schedule.preset === "custom") {
 			if (!parseHourMinute(schedule.hour, schedule.minute)) {
 				nextErrors.hour = t("automations.validation.hour");
 				nextErrors.minute = t("automations.validation.minute");
@@ -1578,14 +1594,18 @@ function AutomationFormDialog({
 			}
 		}
 		setValidationErrors(nextErrors);
-		const firstInvalid = (["projectId", "name", "prompt", "time", "hour", "minute", "monthDay"] as const).find((field) => nextErrors[field]);
+		const firstInvalid = (["projectId", "name", "prompt", "time", "hour", "minute", "monthDay", "endDate", "runs"] as const).find((field) => nextErrors[field]);
 		if (firstInvalid) {
 			if (firstInvalid === "projectId") projectRef.current?.focus();
 			else document.getElementById(AUTOMATION_FIELD_IDS[firstInvalid])?.focus();
 			return;
 		}
-		const nextRRule = buildRRuleFromSchedule(schedule);
-		const scheduleChanged = !(editing && initialSchedule && schedulesEqual(schedule, initialSchedule));
+		const nextRRule = buildRRuleFromSchedule(schedule, timezone);
+		// The run limit travels beside the rule, so changing only it keeps the rule's anchor.
+		const scheduleChanged = !(editing && initialSchedule && schedulesEqual({ ...schedule, runs: initialSchedule.runs }, initialSchedule)
+			&& nextRRule === buildRRuleFromSchedule(initialSchedule, timezone));
+		const nextLimit = schedule.endMode === "runs" ? Number(schedule.runs) : undefined;
+		const limit = !calling && canRepeat && nextLimit !== (automation?.runsLeft ?? undefined) ? { runsLeft: nextLimit ?? 0 } : {};
 		const tuning = {
 			...(!editing || model !== (automation?.model ?? "") ? { model } : {}),
 			...(!editing || mode !== (automation?.mode ?? "") ? { mode } : {}),
@@ -1639,6 +1659,7 @@ function AutomationFormDialog({
 							...(hookSecret || !hookHeader.trim() ? { hookSecret } : {}),
 						}
 					: scheduleChanged ? { rrule: nextRRule } : {}),
+				...limit,
 			});
 		} catch (error) {
 			if (!funnel) throw error;
@@ -1715,7 +1736,7 @@ function AutomationFormDialog({
 										setRunsOn(value === "cloud" ? "cloud" : "local");
 										setFormHost(nextHost);
 										onHostChange?.(nextHost);
-										setCalling(false); setProjectId(""); setHarness(""); setModel(""); setMode(""); setEffort(""); setModelValid(true); clearValidationError("projectId");
+										setCalling(false); patchSchedule({ preset: schedule.preset === "repeat" ? "daily" : schedule.preset, startDate: "", endMode: "never" }); setProjectId(""); setHarness(""); setModel(""); setMode(""); setEffort(""); setModelValid(true); clearValidationError("projectId");
 									}}
 									options={[
 										{ value: "local", label: t("automations.runsOn.local") },
@@ -1839,6 +1860,7 @@ function AutomationFormDialog({
 										clearValidationError("monthDay");
 									}}
 									options={editing && calling ? [{ value: "call", label: t("automations.whenCalled") }] : [
+										...(isCloud ? [] : [{ value: "repeat", label: t("automations.schedule.repeat"), disabled: !canRepeat }]),
 										{ value: "daily", label: t("automations.schedule.daily") },
 										{ value: "weekdays", label: t("automations.customFrequency.weekdays") },
 										{ value: "weekly", label: t("automations.schedule.weekly") },
@@ -1847,6 +1869,8 @@ function AutomationFormDialog({
 									]}
 								/>
 							</Field>
+							{outdatedHost && !calling ? <p className={onboardingFieldHintClass}>{t("automations.host.outdatedSchedules", { host: hostName })}</p> : null}
+							{!calling && schedule.preset === "repeat" ? <RepeatFields schedule={schedule} onChange={patchSchedule} /> : null}
 							{!calling && schedule.preset === "weekly" ? (
 								<Field label={t("automations.field.weekday")} hideLabel>
 									<AutomationSelect
@@ -1861,7 +1885,7 @@ function AutomationFormDialog({
 									/>
 								</Field>
 							) : null}
-							{!calling && schedule.preset !== "custom" ? (
+							{!calling && schedule.preset !== "custom" && schedule.preset !== "repeat" ? (
 								<Field label={t("automations.field.localTime")} id={AUTOMATION_FIELD_IDS.time} error={validationErrors.time} hideLabel>
 									<div className="relative">
 									<Clock aria-hidden="true" className="pointer-events-none absolute start-3 top-1/2 size-icon-sm -translate-y-1/2 text-muted-foreground" />
@@ -2012,6 +2036,7 @@ function AutomationFormDialog({
 						{calling ? null : <p className={onboardingFieldHintClass}>{t("automations.timezone", { timezone })}</p>}
 						{!calling && remoteHost ? <p className={onboardingFieldHintClass}>{t("automations.host.timezoneHint", { zone: timezone, host: hostName })}</p> : null}
 						</section>
+						{!calling && canRepeat ? <ScheduleLimitFields schedule={schedule} timezone={timezone} errors={validationErrors} onChange={(patch) => { patchSchedule(patch); clearValidationError("endDate"); clearValidationError("runs"); }} /> : null}
 						<section className="flex flex-col gap-2" aria-labelledby="automation-each-run">
 							<h3 id="automation-each-run" className={FORM_CAPTION_CLASS}>{t("automations.field.eachRun")}</h3>
 							<Field label={t("automations.field.eachRun")} hideLabel>
@@ -2030,6 +2055,7 @@ function AutomationFormDialog({
 						</section>
 						{rebindsToEditor && cloudHarness ? <p className={onboardingFieldHintClass}>{t("automations.cloud.rebindNotice", { agent: agentLabel(cloudHarness) })}</p> : null}
 						{error ? <p role="alert" className={onboardingFieldErrorClass}>{error}</p> : null}
+						{!calling && !isCloud ? <SchedulePreviewBox preview={preview} error={previewMessage} timezone={timezone} repeating={schedule.preset === "repeat"} /> : null}
 						{nextRun ? (
 							<div className="mt-auto flex flex-col gap-1 rounded-lg border border-border px-4 py-3">
 								<span className="text-xs text-muted-foreground">{t("automations.nextRun")}</span>
@@ -2043,7 +2069,7 @@ function AutomationFormDialog({
 						<Button type="button" variant="secondary" disabled={busy} onClick={() => onOpenChange(false)}>
 							{t("automations.cancel")}
 						</Button>
-						<Button type="submit" variant="primary" disabled={busy || tuningBlocks || (isCloud ? !cloudHarness : awaitingInheritedHarness)}>
+						<Button type="submit" variant="primary" disabled={busy || tuningBlocks || (!calling && schedule.preset === "repeat" && !canRepeat && !isCloud) || (isCloud ? !cloudHarness : awaitingInheritedHarness)}>
 							{busy ? t(editing ? "automations.saving" : "automations.creating") : t(editing ? "automations.save" : "automations.create")}
 						</Button>
 					</div>
@@ -2080,42 +2106,6 @@ function HookAddress({ hookKey, inForm = false }: { hookKey?: string; inForm?: b
 function ProjectMark({ projectId, cloud = false, className }: { projectId?: string; cloud?: boolean; className: string }) {
 	const Icon = projectId === STANDALONE_WORKSPACE_ID ? StickyNote : cloud ? Cloud : Folder;
 	return <Icon aria-hidden="true" className={cn("shrink-0", className)} />;
-}
-
-function AutomationSelect({
-	label,
-	value,
-	onValueChange,
-	options,
-	icon: Icon,
-	disabled,
-	describedBy,
-}: {
-	icon?: AppIcon;
-	label: string;
-	describedBy?: string;
-	value: string;
-	onValueChange: (value: string) => void;
-	options: Array<{ value: string; label: string; disabled?: boolean }>;
-	disabled?: boolean;
-}) {
-	return (
-		<Select value={value} onValueChange={onValueChange} disabled={disabled}>
-			<SelectTrigger size="sm" className="w-full text-control" aria-label={label} aria-describedby={describedBy}>
-				<span className="flex min-w-0 items-center gap-2">
-					{Icon ? <Icon aria-hidden="true" className="size-icon-sm shrink-0 text-muted-foreground" /> : null}
-					<SelectValue />
-				</span>
-			</SelectTrigger>
-			<SelectContent position="popper" side="bottom" align="start" sideOffset={4} className="max-h-64">
-				{options.map((option) => (
-					<SelectItem key={option.value} value={option.value} disabled={option.disabled}>
-						{option.label}
-					</SelectItem>
-				))}
-			</SelectContent>
-		</Select>
-	);
 }
 
 function Field({ label, id, error, hideLabel, children }: { label: string; id?: string; error?: string; hideLabel?: boolean; children: React.ReactNode }) {

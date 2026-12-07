@@ -1,6 +1,6 @@
 import { apiErrorException } from "../lib/api-error-exception";
 import { useEffect, useState } from "react";
-import { useMutation, useQueries, useQuery, useQueryClient, type MutateOptions, type QueryClient, type UseMutationResult } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQueries, useQuery, useQueryClient, type MutateOptions, type QueryClient, type UseMutationResult } from "@tanstack/react-query";
 import type { components } from "../../api/schema";
 import { clientForSessionHost } from "../lib/host-clients";
 import { isLocal, LOCAL_HOST, type HostId } from "../lib/hosts";
@@ -20,6 +20,7 @@ export type Automation = components["schemas"]["AutomationResponse"];
 export type AutomationRun = components["schemas"]["AutomationRunResponse"];
 export type CreateAutomationInput = components["schemas"]["CreateAutomationRequest"];
 export type UpdateAutomationInput = components["schemas"]["UpdateAutomationRequest"];
+export type SchedulePreview = components["schemas"]["SchedulePreviewResponse"];
 
 /**
  * Every hook below takes the host that owns the automations. Left out (or
@@ -314,6 +315,35 @@ export function useAutomationRunSupported(hostId?: HostId): boolean {
 		return () => clearTimeout(timer);
 	}, [unsupported, dataUpdatedAt]);
 	return !(unsupported && Date.now() - dataUpdatedAt < UNSUPPORTED_MEMORY_MS);
+}
+
+/**
+ * What a schedule would do, asked of the daemon that will run it; `request` null
+ * asks nothing. `unsupported` is a host too old to preview, repeat or end a
+ * schedule: it has no such route, and answers 404 or, because the path also
+ * matches one automation, 405.
+ */
+export function useSchedulePreview(hostId: HostId | undefined, request: components["schemas"]["SchedulePreviewRequest"] | null) {
+	const query = useQuery({
+		queryKey: ["automation-preview", hostId ?? LOCAL_HOST, request],
+		enabled: request !== null,
+		retry: false,
+		staleTime: 30_000,
+		placeholderData: keepPreviousData,
+		queryFn: async () => {
+			const { data, error, response } = await clientForSessionHost(hostId)
+				.POST("/api/v1/automations/schedule-preview", { body: request! })
+				.catch((cause: unknown) => networkFailure(hostId, cause));
+			if (response.status === 404 || response.status === 405) return null;
+			if (error) throw requestFailure(hostId, error, response);
+			return data;
+		},
+	});
+	return {
+		preview: request && !query.error ? query.data ?? undefined : undefined,
+		error: request ? query.error : null,
+		unsupported: Boolean(remoteHost(hostId)) && query.data === null,
+	};
 }
 
 export function useAutomationRuns(id: string | null, hostId?: HostId) {
