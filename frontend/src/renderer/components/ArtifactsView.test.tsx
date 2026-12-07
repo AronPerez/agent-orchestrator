@@ -283,8 +283,8 @@ describe("ArtifactsView", () => {
 		window.localStorage.clear();
 		useRecentlyOpenedStore.setState({ key: null, entries: [] });
 		window.localStorage.removeItem("ao.artifacts.view");
-		// These tests are about the one list (Library under All); Recently opened
-		// repeats recent cards above it and is folded away here. Its own tests open it.
+		// These tests are about the one list (Library under All); Recently opened,
+		// which appears once a shared link was opened, is folded away here. Its own tests open it.
 		useArtifactsViewStore.setState({ view: "gallery", collapsedSections: ["recent"], pinnedArtifactIds: [] });
 		vi.stubGlobal("IntersectionObserver", class {
 			constructor(private callback: (entries: { isIntersecting: boolean }[]) => void) {}
@@ -316,12 +316,14 @@ describe("ArtifactsView", () => {
 		useUiStore.getState().clearGlobalToast();
 	});
 
-	it("lists every artifact once in Library, newest first, with its machine and owner, under Recently opened", () => {
+	it("lists every artifact once, newest first, with its machine and owner, and no Recently opened that would repeat them", () => {
 		renderView();
 
 		expect(screen.getByRole("heading", { level: 1, name: "Artifacts" })).not.toHaveClass("sr-only");
-		// All has two sections: Recently opened (folded in these tests) and Library.
-		expect(screen.getAllByRole("region").map((region) => region.getAttribute("aria-label"))).toEqual(["Recently opened", "Library"]);
+		// With nothing opened from someone else, All is the one list: this person's
+		// own newest files are its first cards, so a Recently opened section would list them twice.
+		expect(screen.queryByRole("region", { name: "Recently opened" })).not.toBeInTheDocument();
+		expect(screen.queryByRole("region", { name: "Library" })).not.toBeInTheDocument();
 		expect(screen.queryByRole("heading", { level: 2 })).not.toBeInTheDocument();
 		const gallery = within(artifactList());
 		expect(gallery.getAllByRole("listitem").map((row) => row.textContent)).toEqual([
@@ -1797,7 +1799,8 @@ describe("ArtifactsView Recently opened", () => {
 		await user.click(within(await screen.findByRole("dialog", { name: "roadmap.md" })).getByRole("button", { name: "Link opens" }));
 		expect(stored()?.entries.map((entry) => entry.linkId)).toEqual(["roadmap"]);
 		await user.keyboard("{Escape}");
-		expect(within(recentList()).queryByText("roadmap.md")).not.toBeInTheDocument();
+		// The link is this computer's own file, already in the list, so no section appears for it.
+		expect(screen.queryByRole("list", { name: "Recently opened" })).not.toBeInTheDocument();
 	});
 
 	it("removes one link, and clears the list after asking", async () => {
@@ -1813,8 +1816,8 @@ describe("ArtifactsView Recently opened", () => {
 		await user.click(dialog.getByRole("button", { name: "Clear" }));
 		expect(stored()).toBeNull();
 		expect(mocks.capture).toHaveBeenCalledWith("ao.artifacts.recent_removed", { action: "clear", count: 1 });
-		// Own recent artifacts stay; they are not stored, so nothing clears them.
-		expect(within(recentList()).queryByText("roadmap.md")).not.toBeInTheDocument();
+		// With no shared link left the section goes; own artifacts are still in the list below.
+		expect(screen.queryByRole("list", { name: "Recently opened" })).not.toBeInTheDocument();
 		expect(screen.queryByRole("button", { name: "Clear" })).not.toBeInTheDocument();
 	});
 
@@ -1849,7 +1852,8 @@ describe("ArtifactsView Recently opened", () => {
 		mocks.cloudCp = { ready: true, baseUrl: "https://cp.test", userId: "user-2" };
 		renderView();
 		expect(screen.queryByText("roadmap.md")).not.toBeInTheDocument();
-		expect(within(recentList()).getAllByRole("listitem")).toHaveLength(3);
+		// The second account opened nothing, so it gets no Recently opened section at all.
+		expect(screen.queryByRole("list", { name: "Recently opened" })).not.toBeInTheDocument();
 	});
 
 	it("draws other people's links live on their Recently opened cards, their pages first in the live cap", () => {

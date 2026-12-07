@@ -477,7 +477,10 @@ export function ArtifactsView() {
 			{t("artifacts.recentlyOpened.remove")}
 		</Button>
 	) : undefined;
-	const showRecent = recentCards.length > 0;
+	// Recently opened earns its place only when it holds something Library does
+	// not: a link someone else shared. This person's own newest files are also
+	// the first cards of Library, so on their own they would be listed twice.
+	const showRecent = recentCards.some((item) => "entry" in item);
 	const listClass = view === "gallery" ? ARTIFACT_GRID_CLASS : "grid grid-cols-[minmax(0,1fr)] gap-1.5";
 	const libraryList = (
 		<ul ref={grid.listRef} aria-label={t("artifacts.title")} className={listClass}>
