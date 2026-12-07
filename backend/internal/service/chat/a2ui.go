@@ -55,7 +55,9 @@ type A2UIActivity struct {
 }
 
 // PublishA2UI checks an agent's A2UI surface against the read-only chat
-// catalog and shows it in the turn the agent is running, above its reply.
+// catalog and shows it in the turn the agent is running, above its reply. id is
+// the session's, or the one a side chat's own tools run under, which puts the
+// surface in that side chat.
 // The beta setting is read on every publish, so turning it off stops new
 // surfaces even in chats that started with the tool.
 func (s *Service) PublishA2UI(ctx context.Context, id domain.SessionID, in A2UIInput) (A2UIResult, error) {
@@ -66,11 +68,18 @@ func (s *Service) PublishA2UI(ctx context.Context, id domain.SessionID, in A2UII
 	if n := len([]rune(title)); n == 0 || n > maxA2UITitleRunes {
 		return A2UIResult{}, errors.Errorf("%w: the title must be 1-%d characters", ErrA2UIInvalid, maxA2UITitleRunes)
 	}
-	record, err := s.requireChatSession(ctx, id)
-	if err != nil {
-		return A2UIResult{}, err
+	var harness domain.AgentHarness
+	side := s.sideByHostID(string(id))
+	if side != nil {
+		harness = side.side.Harness
+	} else {
+		record, err := s.requireChatSession(ctx, id)
+		if err != nil {
+			return A2UIResult{}, err
+		}
+		harness = record.Harness
 	}
-	if !a2ui.Harness(record.Harness) {
+	if !a2ui.Harness(harness) {
 		return A2UIResult{}, ErrA2UIHarness
 	}
 	surface, err := a2ui.Validate(in.Messages)
@@ -81,17 +90,21 @@ func (s *Service) PublishA2UI(ctx context.Context, id domain.SessionID, in A2UII
 		}
 		return A2UIResult{}, err
 	}
-	controller, err := s.Controller(id)
-	if err != nil {
-		return A2UIResult{}, err
-	}
 	detail, err := json.Marshal(A2UIDetail{Event: "a2ui", A2UI: A2UIActivity{
 		Title: title, SurfaceID: surface.SurfaceID, CatalogID: a2ui.CatalogID, Messages: surface.Messages,
 	}})
 	if err != nil {
 		return A2UIResult{}, errors.Errorf("encode a2ui detail: %w", err)
 	}
-	activityID, err := controller.recordA2UI(ctx, title, detail)
+	var activityID string
+	if side != nil {
+		activityID, err = s.sides.recordA2UI(side, title, detail)
+	} else {
+		var controller *Controller
+		if controller, err = s.Controller(id); err == nil {
+			activityID, err = controller.recordA2UI(ctx, title, detail)
+		}
+	}
 	if err != nil {
 		return A2UIResult{}, err
 	}
@@ -118,5 +131,47 @@ func (c *Controller) recordA2UI(ctx context.Context, title string, detail []byte
 	}, c.now()); err != nil {
 		return "", errors.Errorf("record a2ui surface on turn %s: %w", providerTurnID, err)
 	}
+	return activityID, nil
+}
+
+// sideByHostID finds the running side chat whose provider, and so whose `ao`
+// tool server, runs under hostID.
+func (s *Service) sideByHostID(hostID string) *sideRuntime {
+	if s.sides == nil {
+		return nil
+	}
+	s.sides.mu.Lock()
+	defer s.sides.mu.Unlock()
+	for _, runtime := range s.sides.runtimes {
+		if runtime.side.ProviderHostID == hostID {
+			return runtime
+		}
+	}
+	return nil
+}
+
+// recordA2UI attaches a surface to the side chat's turn in flight.
+func (m *sideManager) recordA2UI(runtime *sideRuntime, title string, detail []byte) (string, error) {
+	runtime.mu.Lock()
+	turnID := runtime.activeTurnID
+	runtime.mu.Unlock()
+	if turnID == "" {
+		return "", ErrNoActiveTurn
+	}
+	activityID := m.service.newID()
+	if err := m.store.UpsertSideActivity(runtime.side.ID, runtime.side.Generation, domain.SideActivity{
+		ID:             activityID,
+		SideID:         runtime.side.ID,
+		TurnID:         turnID,
+		ProviderItemID: "a2ui:" + activityID,
+		Kind:           string(domain.ActivityKindSystem),
+		Status:         string(domain.ActivityStatusCompleted),
+		Summary:        title,
+		Detail:         detail,
+		CreatedAt:      m.service.now(),
+	}); err != nil {
+		return "", errors.Errorf("record a2ui surface on side turn %s: %w", turnID, err)
+	}
+	m.announce(runtime.side.ID)
 	return activityID, nil
 }

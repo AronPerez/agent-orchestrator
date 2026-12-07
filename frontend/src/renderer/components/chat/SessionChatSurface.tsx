@@ -61,6 +61,7 @@ import { clientForSessionHost } from "../../lib/host-clients";
 import type { ShellTerminal } from "../../hooks/useShellTerminals";
 import { useSessionLinkNavigation } from "../../lib/use-session-link-navigation";
 import { usePullRequestLinkOpen } from "../../lib/use-pr-link-open";
+import { A2uiChatContext, type A2uiChat } from "../../lib/a2ui";
 import type { Theme } from "../../stores/ui-store";
 import { activeTurn, can } from "../../types/conversation";
 import type { ConversationItem, ConversationSnapshot, McpServer, TurnSettings } from "../../types/conversation";
@@ -729,6 +730,11 @@ export const SessionChatSurface = memo(function SessionChatSurface({
 	const openLinkInBrowser = useSessionBrowserLink(session, onOpenLinkInBrowser, paths, onOpenFile);
 	const openSessionLink = useSessionLinkNavigation(hostId);
 	const openPullRequestLink = usePullRequestLinkOpen(session, hostId);
+	// What an A2UI surface's references resolve against, in this chat and its side chats.
+	const a2uiChat = useMemo<A2uiChat>(
+		() => ({ session, hostId, files: { paths, truncated }, openFile: onOpenFile, openPullRequest: openPullRequestLink }),
+		[session, hostId, paths, truncated, onOpenFile, openPullRequestLink],
+	);
 	const loopbackReach = useLoopbackReach(hostId);
 	const promptSuggestion = useConversationPromptSuggestion(snapshot, Boolean(
 		controllerCatalogsEnabled && !controllerBusy && !localEchos.length &&
@@ -1016,7 +1022,7 @@ export const SessionChatSurface = memo(function SessionChatSurface({
 	}
 
 	return (
-		<>
+		<A2uiChatContext.Provider value={a2uiChat}>
 		{showingSavedPage ? <span role="status" className="sr-only">Loading conversation…</span> : null}
 		<div ref={surfaceRef} className="relative h-full min-h-0" inert={showingSavedPage ? true : undefined}>
 			{refreshError && !hostUnreachable ? <p role="alert" className="px-4 py-2 text-xs text-destructive">{refreshError}</p> : null}
@@ -1240,7 +1246,7 @@ export const SessionChatSurface = memo(function SessionChatSurface({
 			/>
 			</ForkSessionContext.Provider>
 		</div>
-		</>
+		</A2uiChatContext.Provider>
 	);
 });
 

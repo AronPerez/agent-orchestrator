@@ -6,8 +6,10 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	chatsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/chat"
 	store "github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 )
@@ -92,5 +94,62 @@ func TestPublishA2UIWithoutARunningTurn(t *testing.T) {
 	_, err := h.svc.PublishA2UI(context.Background(), testSession, chatsvc.A2UIInput{Title: "PRs", Messages: json.RawMessage(a2uiSurface)})
 	if !errors.Is(err, chatsvc.ErrNoActiveTurn) {
 		t.Fatalf("err = %v, want ErrNoActiveTurn", err)
+	}
+}
+
+func TestPublishA2UIFromASideChatStaysInThatSideChat(t *testing.T) {
+	h := newSideWorkflow(t, "")
+	ctx := context.Background()
+	side := h.startedSide(t, "a2ui")
+	// The id the side's own tool server publishes under (AO_SESSION_ID).
+	h.driver.mu.Lock()
+	alias := domain.SessionID(h.driver.configs[len(h.driver.configs)-1].Env["AO_SESSION_ID"])
+	fork := h.driver.forks[len(h.driver.forks)-1]
+	h.driver.mu.Unlock()
+	if alias == "" || alias == testSession {
+		t.Fatalf("side session id = %q", alias)
+	}
+	running := h.awaitSide(t, side.ID, func(s domain.SideSnapshot) bool {
+		return len(s.Turns) == 1 && s.Turns[0].State == "running" && s.Turns[0].ProviderTurnID != ""
+	}).Turns[0]
+
+	result, err := h.svc.PublishA2UI(ctx, alias, chatsvc.A2UIInput{Title: "Open PRs", Messages: json.RawMessage(a2uiSurface)})
+	if err != nil {
+		t.Fatalf("publish from the side chat: %v", err)
+	}
+	snap, err := h.svc.SideSnapshot(ctx, testSession, side.ID, time.Time{}, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var detail chatsvc.A2UIDetail
+	var found domain.SideActivity
+	for _, activity := range snap.Activities {
+		if activity.ID == result.ActivityID {
+			found = activity
+		}
+	}
+	if err := json.Unmarshal(found.Detail, &detail); err != nil {
+		t.Fatalf("no surface on the side chat: %v (%+v)", err, snap.Activities)
+	}
+	if found.TurnID != running.ID || found.Kind != "system" || found.Status != "completed" || found.Summary != "Open PRs" || detail.Event != "a2ui" || detail.A2UI.SurfaceID != result.SurfaceID {
+		t.Fatalf("side activity = %+v detail = %+v", found, detail)
+	}
+	main := h.awaitSnapshot(t, func(store.ConversationSnapshot) bool { return true })
+	if len(main.Activities) != 0 {
+		t.Fatalf("the main chat got the side's surface: %+v", main.Activities)
+	}
+
+	fork.emit(ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, ProviderTurnID: running.ProviderTurnID, TurnState: domain.TurnStateCompleted})
+	h.awaitSide(t, side.ID, func(s domain.SideSnapshot) bool { return s.Turns[0].State == "completed" })
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		_, err = h.svc.PublishA2UI(ctx, alias, chatsvc.A2UIInput{Title: "Late", Messages: json.RawMessage(a2uiSurface)})
+		if errors.Is(err, chatsvc.ErrNoActiveTurn) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("publish after the side turn ended = %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

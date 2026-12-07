@@ -3,13 +3,13 @@
  * primitives and tokens. Nothing falls back to A2UI's basic catalog: the
  * catalog document lists six components and every one is drawn here.
  *
- * Read-only by construction: no view renders a control, a link or HTML.
+ * Read-only by construction: no view renders a control that acts, or HTML.
  * Text is a React text node (never Markdown), and an EntityLink is a labelled
- * reference, not something to click. The daemon refuses anything else before
+ * reference that, when the app knows what it names, opens it (entity-open.tsx). The daemon refuses anything else before
  * it is stored; the message processor checks the stored messages again
  * against the same catalog.
  */
-import type { CSSProperties, ReactNode } from "react";
+import { useContext, type CSSProperties, type ReactNode } from "react";
 import { createComponentImplementation, type ReactCatalogComponent } from "@a2ui/react";
 import { Catalog, type ComponentApi, type FunctionApi, type FunctionImplementation } from "@a2ui/web_core/v1_0";
 import {
@@ -26,9 +26,11 @@ import {
 	QuestionMark,
 	SquareTerminal,
 } from "@/components/app-icons";
+import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
 import catalogDocument from "./catalog.json";
+import { EntityOpenContext } from "./entity-open";
 
 type Props = Record<string, unknown>;
 type View = (p: { props: Props; buildChild: (id: string, basePath?: string) => ReactNode }) => ReactNode;
@@ -90,20 +92,22 @@ const ENTITY_ICON: Record<string, ReactNode> = {
 const MONO_KINDS = new Set(["session", "file", "branch"]);
 
 /**
- * A typed reference the agent named. The pilot draws it; it does not act. It
+ * A typed reference the agent named, openable when the app knows it. It
  * always wraps, even inside a table cell that keeps other values on one line,
  * so a long label, path or branch is readable in full without hovering; a
  * labelled reference names the reference on hover.
  */
 export function A2uiEntity({ kind, refId, label, style }: { kind: string; refId: string; label?: string; style?: CSSProperties }) {
+	const open = useContext(EntityOpenContext)(kind, refId);
 	const shown = label || refId;
-	return (
-		<span
-			className="inline-flex min-w-0 max-w-full items-start gap-1.5 text-sm text-foreground"
-			data-a2ui-entity={kind}
-			style={style}
-			title={label && label !== refId ? refId : undefined}
-		>
+	const props = {
+		className: "inline-flex min-w-0 max-w-full items-start gap-1.5 text-sm text-foreground",
+		"data-a2ui-entity": kind,
+		style,
+		title: label && label !== refId ? refId : undefined,
+	};
+	const content = (
+		<>
 			<span aria-hidden="true" className="inline-flex h-5 shrink-0 items-center text-muted-foreground">
 				{ENTITY_ICON[kind] ?? ENTITY_ICON.file}
 			</span>
@@ -116,7 +120,13 @@ export function A2uiEntity({ kind, refId, label, style }: { kind: string; refId:
 			>
 				{shown}
 			</span>
-		</span>
+		</>
+	);
+	if (!open) return <span {...props}>{content}</span>;
+	return (
+		<Button type="button" variant="link" {...props} className={cn(props.className, "shrink justify-start whitespace-normal text-left")} onClick={open}>
+			{content}
+		</Button>
 	);
 }
 

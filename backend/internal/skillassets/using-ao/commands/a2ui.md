@@ -67,7 +67,10 @@ Any cell may instead be plain text; use `""` for an empty cell.
 
 ### EntityLink references
 
-The app opens the object; you never give a URL.
+The app opens the object when it knows it (a session it lists, a pull request a
+session owns, a file or artifact of this session, a decision) and shows a plain
+label otherwise, as it always does for a branch. Opening only navigates; you
+never give a URL.
 
 | `kind` | `ref` |
 |---|---|

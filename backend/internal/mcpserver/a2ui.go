@@ -26,12 +26,11 @@ const a2uiToolName = "a2ui_render"
 // beta again on every publish, so turning it off stops new surfaces at once.
 
 // a2uiGuide returns the A2UI guide's path when this server offers a2ui_render.
-// A side chat's server is a clone of its main chat's, with its own synthetic
-// session id that the publish route cannot attach a surface to, so side chats
-// do not get the tool.
+// A side chat's server is a clone of its main chat's with its own session id,
+// which the daemon matches to the side chat's running turn.
 func a2uiGuide() (string, bool) {
 	guide := strings.TrimSpace(os.Getenv(config.EnvA2UIChat))
-	if guide == "" || os.Getenv("AO_SIDE_CONVERSATION_ID") != "" {
+	if guide == "" {
 		return "", false
 	}
 	if guide == legacyA2UIMarker {
