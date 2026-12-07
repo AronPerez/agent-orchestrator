@@ -181,7 +181,7 @@ ao task wait my-app-3 --timeout 5m
 
 ## Project backlog
 
-Manage the durable backlog that Orchestrator schedules for registered projects on this machine. Its concurrency settings count only sessions started from the backlog. Manual starts and issue intake use separate capacity.
+Manage the durable backlog that Orchestrator schedules for registered projects on this machine. Its concurrency settings count only sessions started from the backlog. Manual starts and issue intake use separate capacity. Issue intake does not also start a ticket that is queued, starting, running or finished in the backlog.
 
 ### Queue a task
 

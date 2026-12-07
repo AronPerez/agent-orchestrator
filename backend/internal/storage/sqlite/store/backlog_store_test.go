@@ -407,3 +407,31 @@ func TestCountActiveBacklogSessions(t *testing.T) {
 		t.Fatalf("other project = %d, %v; want 0", n, err)
 	}
 }
+
+func TestListBacklogIssueIDs(t *testing.T) {
+	s := newTestStore(t)
+	ctx := t.Context()
+	seedProject(t, s, "ao")
+	seedProject(t, s, "other")
+	add := func(project, id, issue string) {
+		t.Helper()
+		if _, err := s.EnqueueBacklogTask(ctx, domain.BacklogTask{
+			ID: domain.BacklogTaskID(id), ProjectID: domain.ProjectID(project), Name: id, Prompt: id,
+			IssueID: domain.IssueID(issue), Priority: domain.BacklogNormal, CreatedBy: "human", CreatedAt: backlogNow,
+		}); err != nil {
+			t.Fatalf("enqueue %s: %v", id, err)
+		}
+	}
+	add("ao", "queued", "github:acme/demo#1")
+	add("ao", "again", "github:acme/demo#1")
+	add("ao", "removed", "github:acme/demo#2")
+	add("ao", "no-issue", "")
+	add("other", "elsewhere", "github:acme/demo#3")
+	if ok, err := s.RemoveBacklogTask(ctx, "removed", backlogNow); err != nil || !ok {
+		t.Fatalf("remove = %v, %v", ok, err)
+	}
+	got, err := s.ListBacklogIssueIDs(ctx, "ao")
+	if err != nil || !slices.Equal(got, []domain.IssueID{"github:acme/demo#1"}) {
+		t.Fatalf("backlog issues = %v, %v; want the one live ticket, once", got, err)
+	}
+}

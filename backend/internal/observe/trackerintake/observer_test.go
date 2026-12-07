@@ -534,6 +534,50 @@ func TestPollStopsProjectWhenHandledLedgerReadFails(t *testing.T) {
 	}
 }
 
+// A ticket the backlog holds or already worked is not started a second time by
+// intake, however the task spelled its id.
+func TestPollSkipsIssuesTheBacklogHolds(t *testing.T) {
+	store := &fakeStore{
+		projects: []domain.ProjectRecord{{
+			ID:            "demo",
+			RepoOriginURL: "https://github.com/acme/demo.git",
+			Config:        domain.ProjectConfig{TrackerIntake: domain.TrackerIntakeConfig{Enabled: true, Assignee: "alice"}},
+		}},
+		backlogIssues: map[domain.ProjectID][]domain.IssueID{"demo": {"github:acme/demo#1", "2"}},
+	}
+	issue := func(n string) domain.Issue {
+		return domain.Issue{ID: domain.TrackerID{Provider: domain.TrackerProviderGitHub, Native: "acme/demo#" + n}, State: domain.IssueOpen, Assignees: []string{"alice"}}
+	}
+	tracker := &fakeTracker{issues: []domain.Issue{issue("1"), issue("2"), issue("3")}}
+	spawner := &fakeSpawner{}
+
+	if err := New(singleResolver(tracker), store, spawner, Config{Logger: discardLogger()}).Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(spawner.calls) != 1 || spawner.calls[0].IssueID != "github:acme/demo#3" {
+		t.Fatalf("spawn calls = %+v, want only the issue the backlog does not hold", spawner.calls)
+	}
+}
+
+func TestPollStopsProjectWhenBacklogReadFails(t *testing.T) {
+	store := &fakeStore{
+		projects: []domain.ProjectRecord{{
+			ID:            "demo",
+			RepoOriginURL: "https://github.com/acme/demo.git",
+			Config:        domain.ProjectConfig{TrackerIntake: domain.TrackerIntakeConfig{Enabled: true, Assignee: "alice"}},
+		}},
+		backlogErr: errors.New("queue unavailable"),
+	}
+	tracker := &fakeTracker{}
+
+	if err := New(singleResolver(tracker), store, &fakeSpawner{}, Config{Logger: discardLogger()}).Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(tracker.repos) != 0 {
+		t.Fatalf("tracker calls = %d, want 0 when the queue cannot be read", len(tracker.repos))
+	}
+}
+
 func TestPollStopsProjectWhenPendingClaimReconciliationFails(t *testing.T) {
 	store := &fakeStore{
 		projects: []domain.ProjectRecord{{
@@ -944,6 +988,13 @@ type fakeStore struct {
 	handledErr   error
 	pending      []domain.TrackerIntakePendingClaim
 	pendingErr   error
+
+	backlogIssues map[domain.ProjectID][]domain.IssueID
+	backlogErr    error
+}
+
+func (f *fakeStore) ListBacklogIssueIDs(_ context.Context, projectID domain.ProjectID) ([]domain.IssueID, error) {
+	return append([]domain.IssueID(nil), f.backlogIssues[projectID]...), f.backlogErr
 }
 
 func (f *fakeStore) ListProjects(context.Context) ([]domain.ProjectRecord, error) {
