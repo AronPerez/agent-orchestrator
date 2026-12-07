@@ -50,16 +50,7 @@ func (s *Service) probe(ctx context.Context, rec *record) (tools []string, step 
 	var refused atomic.Bool
 	step = "reach"
 	if rec.Transport == TransportHTTP {
-		base := s.http.Transport
-		if base == nil {
-			base = http.DefaultTransport
-		}
-		transport = &mcp.StreamableClientTransport{
-			Endpoint:             rec.URL,
-			HTTPClient:           &http.Client{Transport: &probeTransport{service: s, rec: rec, base: base, refused: &refused}, CheckRedirect: sameHostRedirect},
-			MaxRetries:           -1,
-			DisableStandaloneSSE: true,
-		}
+		transport = s.httpTransport(rec, &refused)
 	} else {
 		step = "start"
 		cmd := process.CommandContext(ctx, rec.Command, rec.Args...)
@@ -84,6 +75,21 @@ func (s *Service) probe(ctx context.Context, rec *record) (tools []string, step 
 		tools = append(tools, tool.Name)
 	}
 	return tools, "", nil
+}
+
+// httpTransport is the signed-in MCP transport for an HTTP connector. refused is
+// set when the server asks for a new sign-in.
+func (s *Service) httpTransport(rec *record, refused *atomic.Bool) mcp.Transport {
+	base := s.http.Transport
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	return &mcp.StreamableClientTransport{
+		Endpoint:             rec.URL,
+		HTTPClient:           &http.Client{Transport: &probeTransport{service: s, rec: rec, base: base, refused: refused}, CheckRedirect: sameHostRedirect},
+		MaxRetries:           -1,
+		DisableStandaloneSSE: true,
+	}
 }
 
 func failedStep(step string, err error, refused bool) string {

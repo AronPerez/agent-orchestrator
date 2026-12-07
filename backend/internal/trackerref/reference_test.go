@@ -61,3 +61,18 @@ func TestGitHubRepositoryIdentityIsCaseInsensitive(t *testing.T) {
 		t.Fatal("case-variant GitHub issue URL did not match canonical intake identity")
 	}
 }
+
+func TestLinearIdentifiersAreCanonical(t *testing.T) {
+	id, ok := ParseCanonical("linear:abc-12")
+	if !ok || id.Provider != domain.TrackerProviderLinear || id.Native != "ABC-12" {
+		t.Fatalf("ParseCanonical = %+v, %v", id, ok)
+	}
+	if got := Canonical(domain.TrackerID{Provider: domain.TrackerProviderLinear, Native: "abc-12"}); got != "linear:ABC-12" {
+		t.Fatalf("Canonical = %q", got)
+	}
+	for _, bad := range []string{"linear:ABC", "linear:ABC-0", "linear:acme/demo#1", "linear:ABC-1@host"} {
+		if _, ok := ParseCanonical(bad); ok {
+			t.Errorf("ParseCanonical(%q) accepted", bad)
+		}
+	}
+}

@@ -119,3 +119,25 @@ func TestEnqueueStoresTheCanonicalIssueID(t *testing.T) {
 		}
 	}
 }
+
+func TestTicketsFromLinearNeedNoRepository(t *testing.T) {
+	tracker := &fakeTracker{issues: []domain.Issue{{
+		ID: domain.TrackerID{Provider: domain.TrackerProviderLinear, Native: "ABC-1"}, Title: "Fix it", Priority: "high",
+	}}}
+	svc := ticketService(tracker, repoProject("", ""))
+
+	got, err := svc.Tickets(context.Background(), "ao", TicketFilter{Source: domain.TrackerProviderLinear, Team: "ABC"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tracker.repo.Provider != domain.TrackerProviderLinear || tracker.repo.Native != "ABC" {
+		t.Fatalf("repo = %+v", tracker.repo)
+	}
+	if len(got.Tickets) != 1 || got.Tickets[0].ID != "linear:ABC-1" || got.Tickets[0].Ref != "ABC-1" || got.Tickets[0].Priority != "high" {
+		t.Fatalf("tickets = %+v", got.Tickets)
+	}
+	failing := ticketService(&fakeTracker{err: errors.New("connector is not connected")}, repoProject("", ""))
+	if _, err := failing.Tickets(context.Background(), "ao", TicketFilter{Source: domain.TrackerProviderLinear}); apiCode(err) != "TICKETS_LINEAR_NOT_CONNECTED" {
+		t.Fatalf("code = %q (%v)", apiCode(err), err)
+	}
+}

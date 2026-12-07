@@ -3756,6 +3756,7 @@ func TestSpawnIssueContextReadsCanonicalIDs(t *testing.T) {
 		host     string
 	}{
 		{"github:acme/repo#42", domain.TrackerProviderGitHub, "acme/repo#42", ""},
+		{"linear:ABC-7", domain.TrackerProviderLinear, "ABC-7", ""},
 		{"gitlab:group/repo#7", domain.TrackerProviderGitLab, "group/repo#7", ""},
 		{"gitlab:group/sub/repo#7@gitlab.example.com", domain.TrackerProviderGitLab, "group/sub/repo#7", "gitlab.example.com"},
 	} {

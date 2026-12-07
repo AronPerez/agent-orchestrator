@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -25,8 +26,11 @@ func Canonical(id domain.TrackerID) domain.IssueID {
 	if native == "" {
 		return ""
 	}
-	if provider == domain.TrackerProviderGitHub {
+	switch provider {
+	case domain.TrackerProviderGitHub:
 		native = strings.ToLower(native)
+	case domain.TrackerProviderLinear:
+		native = strings.ToUpper(native)
 	}
 	host := normalizeHost(provider, id.Host)
 	if host != "" {
@@ -124,6 +128,10 @@ func ParseCanonical(raw string) (domain.TrackerID, bool) {
 		return domain.TrackerID{}, false
 	}
 	provider := domain.TrackerProvider(strings.ToLower(strings.TrimSpace(providerText)))
+	if provider == domain.TrackerProviderLinear {
+		native := strings.ToUpper(strings.TrimSpace(scoped))
+		return domain.TrackerID{Provider: provider, Native: native}, linearIdentifier.MatchString(native)
+	}
 	if provider != domain.TrackerProviderGitHub && provider != domain.TrackerProviderGitLab {
 		return domain.TrackerID{}, false
 	}
@@ -140,6 +148,9 @@ func ParseCanonical(raw string) (domain.TrackerID, bool) {
 	}
 	return domain.TrackerID{Provider: provider, Native: strings.TrimSpace(scoped), Host: host}, true
 }
+
+// linearIdentifier is a team key and issue number, such as ABC-12.
+var linearIdentifier = regexp.MustCompile(`^[A-Z][A-Z0-9]*-[1-9]\d*$`)
 
 func parseGitHubNative(raw string) (string, bool) {
 	if strings.Contains(raw, "://") {

@@ -11740,7 +11740,8 @@ export interface components {
         };
         ListProjectTicketsResponse: {
             /** @enum {string} */
-            provider: "github" | "gitlab";
+            provider: "github" | "gitlab" | "linear";
+            /** @description Repository path, or the Linear team asked for. */
             repo: string;
             tickets: components["schemas"]["TicketResponse"][];
         };
@@ -14051,6 +14052,11 @@ export interface components {
             /** @description Canonical issue id to queue. */
             id: string;
             labels: string[];
+            /**
+             * @description Band the tracker suggests.
+             * @enum {string}
+             */
+            priority?: "urgent" | "high" | "normal" | "low";
             /** @description Short reference such as #12. */
             ref: string;
             title: string;
@@ -27847,9 +27853,13 @@ export interface operations {
             query?: {
                 /** @description Match the title or ticket number among the first 100 open tickets. */
                 q?: string;
-                /** @description Provider login to filter by. */
+                /** @description Provider login to filter by; me on Linear. */
                 assignee?: string;
                 label?: string;
+                /** @description linear reads the user's Linear connector; empty reads the project's repository. */
+                source?: "linear";
+                /** @description Linear team key or name. */
+                team?: string;
             };
             header?: never;
             path: {

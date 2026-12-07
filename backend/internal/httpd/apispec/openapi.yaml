@@ -10040,15 +10040,31 @@ paths:
         schema:
           description: Match the title or ticket number among the first 100 open tickets.
           type: string
-      - description: Provider login to filter by.
+      - description: Provider login to filter by; me on Linear.
         in: query
         name: assignee
         schema:
-          description: Provider login to filter by.
+          description: Provider login to filter by; me on Linear.
           type: string
       - in: query
         name: label
         schema:
+          type: string
+      - description: linear reads the user's Linear connector; empty reads the project's
+          repository.
+        in: query
+        name: source
+        schema:
+          description: linear reads the user's Linear connector; empty reads the project's
+            repository.
+          enum:
+          - linear
+          type: string
+      - description: Linear team key or name.
+        in: query
+        name: team
+        schema:
+          description: Linear team key or name.
           type: string
       responses:
         "200":
@@ -33383,8 +33399,10 @@ components:
           enum:
           - github
           - gitlab
+          - linear
           type: string
         repo:
+          description: Repository path, or the Linear team asked for.
           type: string
         tickets:
           items:
@@ -39247,6 +39265,14 @@ components:
           items:
             type: string
           type: array
+        priority:
+          description: Band the tracker suggests.
+          enum:
+          - urgent
+          - high
+          - normal
+          - low
+          type: string
         ref:
           description: 'Short reference such as #12.'
           type: string

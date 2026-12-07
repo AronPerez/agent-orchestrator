@@ -10,11 +10,12 @@ import (
 // TrackerProvider identifies an issue-tracker provider implementation.
 type TrackerProvider string
 
-// TrackerProviderGitHub and TrackerProviderGitLab are the supported issue-tracker
-// providers.
+// The supported issue-tracker providers. Linear is read through the user's
+// connector and is not an issue-intake source.
 const (
 	TrackerProviderGitHub TrackerProvider = "github"
 	TrackerProviderGitLab TrackerProvider = "gitlab"
+	TrackerProviderLinear TrackerProvider = "linear"
 )
 
 // TrackerID identifies one issue. Native is the provider's own canonical form
@@ -55,6 +56,9 @@ type Issue struct {
 	URL       string               `json:"url"`
 	Labels    []string             `json:"labels,omitempty"`
 	Assignees []string             `json:"assignees,omitempty"`
+	// Priority is the backlog band the tracker suggests ("urgent", "high",
+	// "normal", "low"), empty when it has none.
+	Priority string `json:"priority,omitempty"`
 }
 
 // TrackerRepo identifies a repository for cross-issue queries like Tracker.List.
