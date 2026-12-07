@@ -3333,6 +3333,49 @@ paths:
       summary: List durable automation run history
       tags:
       - automations
+  /api/v1/automations/schedule-preview:
+    post:
+      operationId: previewAutomationSchedule
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SchedulePreviewRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SchedulePreviewResponse'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: List a schedule's next runs without saving it
+      tags:
+      - automations
   /api/v1/awake:
     get:
       operationId: getAwake
@@ -24747,6 +24790,13 @@ components:
           type: string
         enabled:
           type: boolean
+        endedAt:
+          description: When the schedule ran out, by its end date or run limit. nextRunAt
+            then holds its last occurrence.
+          format: date-time
+          type:
+          - "null"
+          - string
         harness:
           type: string
         hookDedupeKey:
@@ -24788,6 +24838,11 @@ components:
           type: string
         rrule:
           type: string
+        runsLeft:
+          description: Scheduled runs still allowed; omitted when there is no limit.
+          type:
+          - "null"
+          - integer
         templateId:
           enum:
           - custom
@@ -24890,6 +24945,7 @@ components:
           - running
           - completed
           - failed
+          - skipped
           type: string
         updatedAt:
           format: date-time
@@ -24933,6 +24989,7 @@ components:
           - running
           - completed
           - failed
+          - skipped
           type: string
       required:
       - id
@@ -30434,7 +30491,17 @@ components:
         prompt:
           type: string
         rrule:
+          description: RFC 5545 rule. It may carry UNTIL (a time without Z is read
+            in timezone) but not COUNT. Runs of a new or changed rule are at least
+            15 minutes apart.
           type: string
+        runsLeft:
+          description: Stop after this many scheduled runs have started. 0 or omitted
+            is no limit.
+          minimum: 0
+          type:
+          - "null"
+          - integer
         templateId:
           enum:
           - custom
@@ -35946,6 +36013,47 @@ components:
       - path
       - name
       type: object
+    SchedulePreviewRequest:
+      properties:
+        cron:
+          type: string
+        rrule:
+          type: string
+        runsLeft:
+          minimum: 0
+          type:
+          - "null"
+          - integer
+        timezone:
+          type: string
+      required:
+      - timezone
+      type: object
+    SchedulePreviewResponse:
+      properties:
+        endsAt:
+          format: date-time
+          type:
+          - "null"
+          - string
+        nextRuns:
+          items:
+            format: date-time
+            type: string
+          type: array
+        rrule:
+          type: string
+        runsPerDay:
+          description: Runs on a day the schedule is active.
+          type: integer
+        timezone:
+          type: string
+      required:
+      - rrule
+      - timezone
+      - nextRuns
+      - runsPerDay
+      type: object
     SendConversationMessageRequest:
       properties:
         attachments:
@@ -39297,6 +39405,12 @@ components:
           type:
           - "null"
           - string
+        runsLeft:
+          description: Replace the run limit; 0 removes it.
+          minimum: 0
+          type:
+          - "null"
+          - integer
         timezone:
           type:
           - "null"

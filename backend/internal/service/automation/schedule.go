@@ -12,9 +12,17 @@ import (
 	rrule "github.com/teambition/rrule-go"
 )
 
+// MinInterval is the closest two runs of a new or changed schedule may be:
+// every run is a whole agent session.
+const MinInterval = 15 * time.Minute
+
+// errNoFutureOccurrence marks a schedule that has run out.
+var errNoFutureOccurrence = errors.New("schedule has no future occurrence")
+
 // ScheduleInput is the user-facing schedule choice. Exactly one source is set.
 // AnchorTimezone is set only when RRule is a persisted rule being moved to a
-// new Timezone, and names the zone its DTSTART anchor was stored in.
+// new Timezone, and names the zone its DTSTART anchor was stored in. Such a
+// rule is not held to MinInterval, so one saved before the floor keeps working.
 type ScheduleInput struct {
 	RRule          string
 	Cron           string
@@ -71,8 +79,8 @@ func CanonicalizeSchedule(input ScheduleInput, now time.Time) (Schedule, error) 
 	if option.Freq == rrule.SECONDLY {
 		return Schedule{}, errors.Errorf("schedule frequency cannot be faster than one minute")
 	}
-	if option.Count > 0 || !option.Until.IsZero() {
-		return Schedule{}, errors.Errorf("finite COUNT and UNTIL schedules are not supported")
+	if option.Count > 0 {
+		return Schedule{}, errors.Errorf("COUNT is not supported; use runsLeft to stop after a number of runs")
 	}
 	if option.Dtstart.IsZero() {
 		option.Dtstart = now.In(loc).Truncate(time.Minute).Add(time.Minute)
@@ -86,20 +94,112 @@ func CanonicalizeSchedule(input ScheduleInput, now time.Time) (Schedule, error) 
 	}
 	next := rule.After(now, false)
 	if next.IsZero() {
-		return Schedule{}, errors.Errorf("schedule has no future occurrence")
+		return Schedule{}, errNoFutureOccurrence
 	}
-	previous := next
-	for i := 0; i < 16; i++ {
-		following := rule.After(previous, false)
-		if following.IsZero() {
-			break
+	if input.AnchorTimezone == "" {
+		if gap, repeats := shortestGap(*option); repeats && gap < MinInterval {
+			return Schedule{}, errors.Errorf("schedule cannot run more than once every 15 minutes")
 		}
-		if following.Sub(previous) < time.Minute {
-			return Schedule{}, errors.Errorf("schedule frequency cannot be faster than one minute")
-		}
-		previous = following
 	}
 	return Schedule{RRuleText: option.String(), Timezone: zone, NextRunAt: next.UTC()}, nil
+}
+
+// shortestGap is the smallest wall-clock distance between two runs of a rule,
+// and false for a rule that runs at most once. It reads the rule's clock pattern
+// in UTC, so a daylight-saving change cannot shorten a gap. 200 runs cover two
+// whole days of the fastest rule the floor allows.
+func shortestGap(option rrule.ROption) (time.Duration, bool) {
+	start := option.Dtstart
+	option.Dtstart = time.Date(2024, time.January, 1, start.Hour(), start.Minute(), start.Second(), 0, time.UTC)
+	option.Until = time.Time{}
+	rule, err := buildRule(option)
+	if err != nil {
+		return 0, false
+	}
+	next := rule.Iterator()
+	previous, more := next()
+	var shortest time.Duration
+	for i := 0; i < 200 && more; i++ {
+		var at time.Time
+		if at, more = next(); more {
+			if gap := at.Sub(previous); shortest == 0 || gap < shortest {
+				shortest = gap
+			}
+			previous = at
+		}
+	}
+	return shortest, shortest > 0
+}
+
+// runInterval returns the shortest gap of a stored rule that runs more than once
+// a day. Daily and slower rules report false and are never skipped.
+func runInterval(rruleText, timezone string) (time.Duration, bool) {
+	loc, err := time.LoadLocation(timezone)
+	if err != nil {
+		return 0, false
+	}
+	option, err := rrule.StrToROptionInLocation(rruleText, loc)
+	if err != nil {
+		return 0, false
+	}
+	gap, repeats := shortestGap(*option)
+	return gap, repeats && gap < 24*time.Hour
+}
+
+// Preview is what a schedule would do if it were saved now.
+type Preview struct {
+	Schedule   Schedule
+	NextRuns   []time.Time
+	RunsPerDay int
+	EndsAt     *time.Time
+}
+
+// previewRuns is how many upcoming runs a preview lists.
+const previewRuns = 5
+
+// PreviewSchedule validates a schedule as saving it would, and lists its next
+// runs. A positive runsLeft also bounds the list.
+func PreviewSchedule(input ScheduleInput, now time.Time, runsLeft *int64) (Preview, error) {
+	schedule, err := CanonicalizeSchedule(input, now)
+	if err != nil {
+		return Preview{}, err
+	}
+	loc, err := time.LoadLocation(schedule.Timezone)
+	if err != nil {
+		return Preview{}, errors.Errorf("load timezone %q: %w", schedule.Timezone, err)
+	}
+	option, err := rrule.StrToROptionInLocation(schedule.RRuleText, loc)
+	if err != nil {
+		return Preview{}, errors.Errorf("parse rrule: %w", err)
+	}
+	rule, err := buildRule(*option)
+	if err != nil {
+		return Preview{}, errors.Errorf("build rrule: %w", err)
+	}
+	preview := Preview{Schedule: schedule}
+	count := previewRuns
+	if runsLeft != nil && *runsLeft > 0 && *runsLeft < int64(count) {
+		count = int(*runsLeft)
+	}
+	for at := schedule.NextRunAt; !at.IsZero() && len(preview.NextRuns) < count; at = rule.After(at, false) {
+		preview.NextRuns = append(preview.NextRuns, at.UTC())
+	}
+	if !option.Until.IsZero() {
+		until := option.Until.UTC()
+		preview.EndsAt = &until
+	}
+	// Count one whole day of the clock pattern, starting the day before so the
+	// anchor's time of day hides none of it.
+	day := schedule.NextRunAt.In(loc)
+	midnight := time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, time.UTC)
+	anchor := option.Dtstart
+	pattern := *option
+	pattern.Dtstart = midnight.AddDate(0, 0, -1).Add(time.Duration(anchor.Hour())*time.Hour + time.Duration(anchor.Minute())*time.Minute)
+	pattern.Until = time.Time{}
+	if daily, err := buildRule(pattern); err == nil {
+		preview.RunsPerDay = len(daily.Between(midnight, midnight.Add(24*time.Hour-time.Second), true))
+	}
+	return preview, nil
 }
 
 // buildRule is the only way to a rule that will be searched for occurrences. It
@@ -167,6 +267,10 @@ func rebaseRRule(rruleText, anchorZone string, loc *time.Location, now time.Time
 	if err != nil {
 		return "", errors.Errorf("parse rrule: %w", err)
 	}
+	if until := option.Until; !until.IsZero() {
+		local := until.In(anchorLoc)
+		option.Until = time.Date(local.Year(), local.Month(), local.Day(), local.Hour(), local.Minute(), local.Second(), 0, loc)
+	}
 	anchor := option.Dtstart
 	if anchor.IsZero() {
 		return option.String(), nil
@@ -221,45 +325,110 @@ func NextOccurrence(rruleText, timezone string, after time.Time) (time.Time, err
 	}
 	next := rule.After(after, false)
 	if next.IsZero() {
-		return time.Time{}, errors.Errorf("schedule has no future occurrence")
+		return time.Time{}, errNoFutureOccurrence
 	}
 	return next.UTC(), nil
 }
 
 // cronToRRule intentionally accepts the unambiguous minute/hour + optional
-// weekday subset used by the desktop presets. Other valid cron constructs are
-// rejected instead of being translated with different semantics.
+// weekday subset used by the desktop presets. Minute and hour may be a number,
+// a comma list of numbers, * or a */N step; steps keep cron's clock alignment
+// (*/15 is minutes 0, 15, 30 and 45), so they become BYMINUTE/BYHOUR lists
+// rather than an INTERVAL that would drift with the start time. Other valid
+// cron constructs are rejected instead of being translated with different
+// semantics.
 func cronToRRule(value string) (string, error) {
 	fields := strings.Fields(value)
 	if len(fields) != 5 {
 		return "", errors.Errorf("cron must contain exactly five fields")
 	}
-	minute, err := boundedInt(fields[0], 59, "minute")
+	minutes, err := cronTimeField(fields[0], 59, "minute")
 	if err != nil {
 		return "", err
 	}
-	hour, err := boundedInt(fields[1], 23, "hour")
+	hours, err := cronTimeField(fields[1], 23, "hour")
 	if err != nil {
 		return "", err
 	}
 	if fields[2] != "*" || fields[3] != "*" {
 		return "", errors.Errorf("cron day-of-month and month must be *")
 	}
-	parts := []string{"FREQ=DAILY"}
+	// A schedule that fires once a day stays DAILY/WEEKLY, as before. One that
+	// fires several times a day iterates hourly with BYHOUR/BYMINUTE picking the
+	// wall-clock times, so the desktop never summarizes it as a daily rule.
+	freq := "FREQ=DAILY"
+	if len(minutes) > 1 || len(hours) > 1 {
+		freq = "FREQ=HOURLY"
+	}
+	parts := []string{freq}
 	if fields[4] != "*" {
 		days, err := cronWeekdays(fields[4])
 		if err != nil {
 			return "", err
 		}
-		parts[0] = "FREQ=WEEKLY"
+		if freq == "FREQ=DAILY" {
+			parts[0] = "FREQ=WEEKLY"
+		}
 		parts = append(parts, "BYDAY="+strings.Join(days, ","))
 	}
+	if len(hours) < 24 {
+		parts = append(parts, "BYHOUR="+joinInts(hours))
+	}
 	parts = append(parts,
-		"BYHOUR="+strconv.Itoa(hour),
-		"BYMINUTE="+strconv.Itoa(minute),
+		"BYMINUTE="+joinInts(minutes),
 		"BYSECOND=0",
 	)
 	return strings.Join(parts, ";"), nil
+}
+
+// cronTimeField expands a minute or hour field into its ascending values. It
+// accepts a number, a comma list of numbers, * and */N; ranges, offset steps
+// such as 5/15 and mixed lists are rejected.
+func cronTimeField(value string, maxValue int, label string) ([]int, error) {
+	if value == "*" {
+		return cronStepValues(1, maxValue), nil
+	}
+	if step, ok := strings.CutPrefix(value, "*/"); ok {
+		n, err := strconv.Atoi(step)
+		if err != nil || n < 1 || n > maxValue {
+			return nil, errors.Errorf("cron %s step */N must use N from 1 to %d", label, maxValue)
+		}
+		return cronStepValues(n, maxValue), nil
+	}
+	if strings.ContainsAny(value, "/-*") {
+		return nil, errors.Errorf("cron %s supports only a number, a comma list of numbers, * or */N", label)
+	}
+	seen := map[int]bool{}
+	for _, token := range strings.Split(value, ",") {
+		n, err := boundedInt(token, maxValue, label)
+		if err != nil {
+			return nil, err
+		}
+		seen[n] = true
+	}
+	values := make([]int, 0, len(seen))
+	for n := 0; n <= maxValue; n++ {
+		if seen[n] {
+			values = append(values, n)
+		}
+	}
+	return values, nil
+}
+
+func cronStepValues(step, maxValue int) []int {
+	values := make([]int, 0, maxValue/step+1)
+	for n := 0; n <= maxValue; n += step {
+		values = append(values, n)
+	}
+	return values
+}
+
+func joinInts(values []int) string {
+	text := make([]string, len(values))
+	for i, n := range values {
+		text[i] = strconv.Itoa(n)
+	}
+	return strings.Join(text, ",")
 }
 
 func boundedInt(value string, maxValue int, label string) (int, error) {
@@ -271,6 +440,9 @@ func boundedInt(value string, maxValue int, label string) (int, error) {
 }
 
 func cronWeekdays(value string) ([]string, error) {
+	if strings.Contains(value, "/") {
+		return nil, errors.Errorf("cron weekday does not support steps")
+	}
 	seen := map[int]bool{}
 	for _, token := range strings.Split(value, ",") {
 		bounds := strings.Split(token, "-")

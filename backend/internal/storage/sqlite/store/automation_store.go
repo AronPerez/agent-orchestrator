@@ -140,6 +140,12 @@ func (s *Store) UpdateAutomation(ctx context.Context, rec domain.Automation) (bo
 			HookDedupeKey:       rec.HookDedupeKey,
 			ContinueSession:     rec.ContinueSession,
 		})
+		if err == nil && rows > 0 && rec.SetRunsLeft {
+			err = q.SetAutomationRunsLeft(ctx, gen.SetAutomationRunsLeftParams{RunsLeft: ptrInt64ToNull(rec.RunsLeft), ID: rec.ID})
+		}
+		if err == nil && rows > 0 && rec.SetEndedAt {
+			err = q.SetAutomationEndedAt(ctx, gen.SetAutomationEndedAtParams{EndedAt: timePtrToNullTime(rec.EndedAt), ID: rec.ID})
+		}
 		if err != nil || rows == 0 || rec.Enabled || rec.Trigger != domain.AutomationTriggerCall {
 			return err
 		}
@@ -183,7 +189,8 @@ func (s *Store) ListDueAutomations(ctx context.Context, now time.Time, limit int
 
 // MaterializeAutomationRuns atomically inserts a bounded occurrence batch and
 // advances the definition cursor. expectedNext is a compare-and-swap fence
-// against stale or concurrent scheduler passes.
+// against stale or concurrent scheduler passes. A zero nextRunAt ends the
+// schedule. A skipped run that repeats the previous run's reason is not stored.
 func (s *Store) MaterializeAutomationRuns(
 	ctx context.Context,
 	id domain.AutomationID,
@@ -197,6 +204,10 @@ func (s *Store) MaterializeAutomationRuns(
 	defer s.writeMu.Unlock()
 	applied := false
 	err := s.inTx(ctx, "materialize automation runs", func(q *gen.Queries) error {
+		ended := nextRunAt.IsZero()
+		if ended {
+			nextRunAt = lastRunAt
+		}
 		rows, err := q.AdvanceAutomationSchedule(ctx, gen.AdvanceAutomationScheduleParams{
 			LastRunAt: timePtrToNullTime(&lastRunAt), NextRunAt: nextRunAt,
 			UpdatedAt: updatedAt, ID: id, NextRunAt_2: expectedNext,
@@ -208,7 +219,21 @@ func (s *Store) MaterializeAutomationRuns(
 			return nil
 		}
 		for _, run := range runs {
+			if run.Status == domain.AutomationRunSkipped {
+				repeats, err := repeatsSkip(ctx, q, run, run.ErrorMessage)
+				if err != nil {
+					return err
+				}
+				if repeats {
+					continue
+				}
+			}
 			if _, err := q.InsertAutomationRun(ctx, automationRunToInsert(run)); err != nil {
+				return err
+			}
+		}
+		if ended {
+			if err := q.SetAutomationEndedAt(ctx, gen.SetAutomationEndedAtParams{EndedAt: timePtrToNullTime(&updatedAt), ID: id}); err != nil {
 				return err
 			}
 		}
@@ -289,6 +314,8 @@ func automationToInsert(rec domain.Automation) gen.InsertAutomationParams {
 		HookFilters:         strings.Join(rec.HookFilters, "\n"),
 		HookDedupeKey:       rec.HookDedupeKey,
 		ContinueSession:     rec.ContinueSession,
+		RunsLeft:            ptrInt64ToNull(rec.RunsLeft),
+		EndedAt:             timePtrToNullTime(rec.EndedAt),
 	}
 }
 
@@ -320,6 +347,8 @@ func automationFromGen(row gen.Automation) domain.Automation {
 		HookFilters:         splitLines(row.HookFilters),
 		HookDedupeKey:       row.HookDedupeKey,
 		ContinueSession:     row.ContinueSession,
+		RunsLeft:            nullInt64Ptr(row.RunsLeft),
+		EndedAt:             nullTimeToTimePtr(row.EndedAt),
 	}
 }
 
@@ -483,17 +512,103 @@ func automationRunsFromGen(rows []gen.AutomationRun) []domain.AutomationRun {
 	return items
 }
 
-// MarkAutomationRunRunning links the unique spawned session.
+// MarkAutomationRunRunning links the unique spawned session, and counts the
+// start against its automation's run limit.
 func (s *Store) MarkAutomationRunRunning(ctx context.Context, id domain.AutomationRunID, sessionID domain.SessionID, now time.Time) (bool, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	rows, err := s.qw.MarkAutomationRunRunning(ctx, gen.MarkAutomationRunRunningParams{
-		SessionID: &sessionID, StartedAt: timePtrToNullTime(&now), UpdatedAt: now, ID: id,
+	var rows int64
+	err := s.inTx(ctx, "mark automation run running", func(q *gen.Queries) error {
+		var err error
+		rows, err = q.MarkAutomationRunRunning(ctx, gen.MarkAutomationRunRunningParams{
+			SessionID: &sessionID, StartedAt: timePtrToNullTime(&now), UpdatedAt: now, ID: id,
+		})
+		if err != nil || rows == 0 {
+			return err
+		}
+		if err := q.CountDownAutomationRuns(ctx, gen.CountDownAutomationRunsParams{Now: timePtrToNullTime(&now), RunID: id}); err != nil {
+			return err
+		}
+		return q.SkipRunsBeyondLimit(ctx, gen.SkipRunsBeyondLimitParams{Now: timePtrToNullTime(&now), RunID: id})
 	})
 	if err != nil {
 		return false, fmt.Errorf("mark automation run %s running: %w", id, err)
 	}
 	return rows > 0, nil
+}
+
+// SkipAutomationRun ends a run that will not start. A run that repeats the
+// previous run's reason is removed, so one row stands for the whole streak.
+func (s *Store) SkipAutomationRun(ctx context.Context, id domain.AutomationRunID, reason string, now time.Time) (bool, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	var rows int64
+	err := s.inTx(ctx, "skip automation run", func(q *gen.Queries) error {
+		row, err := q.GetAutomationRun(ctx, id)
+		if err != nil {
+			return err
+		}
+		repeats, err := repeatsSkip(ctx, q, automationRunFromGen(row), reason)
+		if err != nil {
+			return err
+		}
+		if repeats {
+			rows, err = q.DeleteAutomationRun(ctx, id)
+			return err
+		}
+		rows, err = q.MarkAutomationRunSkipped(ctx, gen.MarkAutomationRunSkippedParams{
+			FinishedAt: timePtrToNullTime(&now), ErrorMessage: nullableString(reason), UpdatedAt: now, ID: id,
+		})
+		return err
+	})
+	if err != nil {
+		return false, fmt.Errorf("skip automation run %s: %w", id, err)
+	}
+	return rows > 0, nil
+}
+
+func repeatsSkip(ctx context.Context, q *gen.Queries, run domain.AutomationRun, reason string) (bool, error) {
+	previous, err := q.GetPreviousAutomationRun(ctx, gen.GetPreviousAutomationRunParams{AutomationID: run.AutomationID, ScheduledFor: run.ScheduledFor})
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return previous.Status == domain.AutomationRunSkipped && previous.ErrorMessage.String == reason, nil
+}
+
+// CountOpenAutomationSessions counts the live sessions this automation's runs
+// have started or continued.
+func (s *Store) CountOpenAutomationSessions(ctx context.Context, id domain.AutomationID) (int64, error) {
+	n, err := s.qr.CountOpenAutomationSessions(ctx, id)
+	if err != nil {
+		return 0, fmt.Errorf("count open automation sessions %s: %w", id, err)
+	}
+	return n, nil
+}
+
+// SessionUsageLimit returns the usage-limit refusal that ended the session's
+// newest finished chat turn, or nil.
+func (s *Store) SessionUsageLimit(ctx context.Context, id domain.SessionID) (*domain.ConversationUsageLimit, error) {
+	row, err := s.qr.GetLatestSettledSessionTurn(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("session usage limit %s: %w", id, err)
+	}
+	if row.State != domain.TurnStateFailed {
+		return nil, nil
+	}
+	limit := domain.ParseConversationUsageLimit(row.ErrorMessage, nullTimeToTimePtr(row.CompletedAt))
+	if row.UsageLimitResetsAt.Valid {
+		if limit == nil {
+			limit = &domain.ConversationUsageLimit{}
+		}
+		limit.ResetsAt = &row.UsageLimitResetsAt.Time
+	}
+	return limit, nil
 }
 
 // RecordAutomationRunOutcome stores, on a running run, the failure it takes

@@ -230,6 +230,40 @@ func (q *Queries) CountAutomations(ctx context.Context, arg CountAutomationsPara
 	return count, err
 }
 
+const countDownAutomationRuns = `-- name: CountDownAutomationRuns :exec
+UPDATE automations
+SET runs_left = runs_left - 1,
+    ended_at = CASE WHEN runs_left = 1 THEN ?1 ELSE ended_at END
+WHERE id = (SELECT automation_id FROM automation_runs r WHERE r.id = ?2 AND r.manual = 0)
+  AND runs_left > 0
+`
+
+type CountDownAutomationRunsParams struct {
+	Now   sql.NullTime
+	RunID domain.AutomationRunID
+}
+
+// Count one started scheduled run against its automation's limit, ending the
+// schedule with the last one. A Run now never counts.
+func (q *Queries) CountDownAutomationRuns(ctx context.Context, arg CountDownAutomationRunsParams) error {
+	_, err := q.db.ExecContext(ctx, countDownAutomationRuns, arg.Now, arg.RunID)
+	return err
+}
+
+const countOpenAutomationSessions = `-- name: CountOpenAutomationSessions :one
+SELECT COUNT(DISTINCT s.id)
+FROM automation_runs r
+JOIN sessions s ON s.id = r.session_id
+WHERE r.automation_id = ? AND s.is_terminated = 0 AND s.moved_to = ''
+`
+
+func (q *Queries) CountOpenAutomationSessions(ctx context.Context, automationID domain.AutomationID) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countOpenAutomationSessions, automationID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countPendingAutomationRuns = `-- name: CountPendingAutomationRuns :one
 SELECT COUNT(*) FROM automation_runs WHERE automation_id = ? AND status IN ('pending', 'spawning')
 `
@@ -247,6 +281,18 @@ DELETE FROM automations WHERE id = ?
 
 func (q *Queries) DeleteAutomation(ctx context.Context, id domain.AutomationID) (int64, error) {
 	result, err := q.db.ExecContext(ctx, deleteAutomation, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const deleteAutomationRun = `-- name: DeleteAutomationRun :execrows
+DELETE FROM automation_runs WHERE id = ?
+`
+
+func (q *Queries) DeleteAutomationRun(ctx context.Context, id domain.AutomationRunID) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteAutomationRun, id)
 	if err != nil {
 		return 0, err
 	}
@@ -309,7 +355,8 @@ func (q *Queries) FailPendingAutomationRuns(ctx context.Context, arg FailPending
 const getAutomation = `-- name: GetAutomation :one
 SELECT id, project_id, display_name, prompt, kind, harness, rrule_text,
     timezone, enabled, next_run_at, last_run_at, created_at, updated_at, model, mode, effort, template_id, use_case,
-    trigger_kind, hook_key, hook_secret, hook_signature_header, hook_filters, hook_dedupe_key, continue_session
+    trigger_kind, hook_key, hook_secret, hook_signature_header, hook_filters, hook_dedupe_key, continue_session,
+    runs_left, ended_at
 FROM automations
 WHERE id = ?
 `
@@ -343,6 +390,8 @@ func (q *Queries) GetAutomation(ctx context.Context, id domain.AutomationID) (Au
 		&i.HookFilters,
 		&i.HookDedupeKey,
 		&i.ContinueSession,
+		&i.RunsLeft,
+		&i.EndedAt,
 	)
 	return i, err
 }
@@ -350,7 +399,8 @@ func (q *Queries) GetAutomation(ctx context.Context, id domain.AutomationID) (Au
 const getAutomationByHookKey = `-- name: GetAutomationByHookKey :one
 SELECT id, project_id, display_name, prompt, kind, harness, rrule_text,
     timezone, enabled, next_run_at, last_run_at, created_at, updated_at, model, mode, effort, template_id, use_case,
-    trigger_kind, hook_key, hook_secret, hook_signature_header, hook_filters, hook_dedupe_key, continue_session
+    trigger_kind, hook_key, hook_secret, hook_signature_header, hook_filters, hook_dedupe_key, continue_session,
+    runs_left, ended_at
 FROM automations
 WHERE hook_key = ?
 `
@@ -384,6 +434,8 @@ func (q *Queries) GetAutomationByHookKey(ctx context.Context, hookKey sql.NullSt
 		&i.HookFilters,
 		&i.HookDedupeKey,
 		&i.ContinueSession,
+		&i.RunsLeft,
+		&i.EndedAt,
 	)
 	return i, err
 }
@@ -471,6 +523,38 @@ func (q *Queries) GetLatestAutomationRunSessionID(ctx context.Context, automatio
 	return session_id, err
 }
 
+const getLatestSettledSessionTurn = `-- name: GetLatestSettledSessionTurn :one
+SELECT t.state, t.error_message, t.completed_at, t.usage_limit_resets_at
+FROM conversation_turns t
+JOIN conversations c ON c.id = t.conversation_id
+WHERE t.handled_by_session_id = ?1 AND c.scope IN ('session', 'project')
+  AND t.state NOT IN ('queued', 'running')
+  AND t.rolled_back_at IS NULL AND t.promoted_to_turn_id IS NULL
+  AND t.branch_id = c.active_branch_id
+ORDER BY t.requested_at DESC, t.rowid DESC
+LIMIT 1
+`
+
+type GetLatestSettledSessionTurnRow struct {
+	State              domain.TurnState
+	ErrorMessage       string
+	CompletedAt        sql.NullTime
+	UsageLimitResetsAt sql.NullTime
+}
+
+// The newest turn a session has finished with, to see a usage-limit refusal.
+func (q *Queries) GetLatestSettledSessionTurn(ctx context.Context, sessionID domain.SessionID) (GetLatestSettledSessionTurnRow, error) {
+	row := q.db.QueryRowContext(ctx, getLatestSettledSessionTurn, sessionID)
+	var i GetLatestSettledSessionTurnRow
+	err := row.Scan(
+		&i.State,
+		&i.ErrorMessage,
+		&i.CompletedAt,
+		&i.UsageLimitResetsAt,
+	)
+	return i, err
+}
+
 const getNextClaimableAutomationRun = `-- name: GetNextClaimableAutomationRun :one
 SELECT r.id, r.automation_id, r.scheduled_for, r.session_id, r.status,
     r.attempt_count, r.claimed_at, r.lease_expires_at, r.started_at,
@@ -547,12 +631,52 @@ func (q *Queries) GetOpenAutomationRun(ctx context.Context, automationID domain.
 	return i, err
 }
 
+const getPreviousAutomationRun = `-- name: GetPreviousAutomationRun :one
+SELECT id, automation_id, scheduled_for, session_id, status, attempt_count,
+    claimed_at, lease_expires_at, started_at, finished_at, error_message,
+    created_at, updated_at, prompt, dedupe_key, manual
+FROM automation_runs
+WHERE automation_id = ? AND scheduled_for < ?
+ORDER BY scheduled_for DESC, id DESC
+LIMIT 1
+`
+
+type GetPreviousAutomationRunParams struct {
+	AutomationID domain.AutomationID
+	ScheduledFor time.Time
+}
+
+func (q *Queries) GetPreviousAutomationRun(ctx context.Context, arg GetPreviousAutomationRunParams) (AutomationRun, error) {
+	row := q.db.QueryRowContext(ctx, getPreviousAutomationRun, arg.AutomationID, arg.ScheduledFor)
+	var i AutomationRun
+	err := row.Scan(
+		&i.ID,
+		&i.AutomationID,
+		&i.ScheduledFor,
+		&i.SessionID,
+		&i.Status,
+		&i.AttemptCount,
+		&i.ClaimedAt,
+		&i.LeaseExpiresAt,
+		&i.StartedAt,
+		&i.FinishedAt,
+		&i.ErrorMessage,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Prompt,
+		&i.DedupeKey,
+		&i.Manual,
+	)
+	return i, err
+}
+
 const insertAutomation = `-- name: InsertAutomation :exec
 INSERT INTO automations (
     id, project_id, display_name, prompt, kind, harness, rrule_text,
     timezone, enabled, next_run_at, last_run_at, created_at, updated_at, model, mode, effort, template_id, use_case,
-    trigger_kind, hook_key, hook_secret, hook_signature_header, hook_filters, hook_dedupe_key, continue_session
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    trigger_kind, hook_key, hook_secret, hook_signature_header, hook_filters, hook_dedupe_key, continue_session,
+    runs_left, ended_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `
 
 type InsertAutomationParams struct {
@@ -581,6 +705,8 @@ type InsertAutomationParams struct {
 	HookFilters         string
 	HookDedupeKey       string
 	ContinueSession     bool
+	RunsLeft            sql.NullInt64
+	EndedAt             sql.NullTime
 }
 
 func (q *Queries) InsertAutomation(ctx context.Context, arg InsertAutomationParams) error {
@@ -610,6 +736,8 @@ func (q *Queries) InsertAutomation(ctx context.Context, arg InsertAutomationPara
 		arg.HookFilters,
 		arg.HookDedupeKey,
 		arg.ContinueSession,
+		arg.RunsLeft,
+		arg.EndedAt,
 	)
 	return err
 }
@@ -782,7 +910,8 @@ func (q *Queries) ListAutomationRuns(ctx context.Context, arg ListAutomationRuns
 const listAutomations = `-- name: ListAutomations :many
 SELECT id, project_id, display_name, prompt, kind, harness, rrule_text,
     timezone, enabled, next_run_at, last_run_at, created_at, updated_at, model, mode, effort, template_id, use_case,
-    trigger_kind, hook_key, hook_secret, hook_signature_header, hook_filters, hook_dedupe_key, continue_session
+    trigger_kind, hook_key, hook_secret, hook_signature_header, hook_filters, hook_dedupe_key, continue_session,
+    runs_left, ended_at
 FROM automations
 WHERE (?1 = '' OR project_id = ?1)
   AND (?2 < 0 OR enabled = ?2)
@@ -837,6 +966,8 @@ func (q *Queries) ListAutomations(ctx context.Context, arg ListAutomationsParams
 			&i.HookFilters,
 			&i.HookDedupeKey,
 			&i.ContinueSession,
+			&i.RunsLeft,
+			&i.EndedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -854,9 +985,10 @@ func (q *Queries) ListAutomations(ctx context.Context, arg ListAutomationsParams
 const listDueAutomations = `-- name: ListDueAutomations :many
 SELECT id, project_id, display_name, prompt, kind, harness, rrule_text,
     timezone, enabled, next_run_at, last_run_at, created_at, updated_at, model, mode, effort, template_id, use_case,
-    trigger_kind, hook_key, hook_secret, hook_signature_header, hook_filters, hook_dedupe_key, continue_session
+    trigger_kind, hook_key, hook_secret, hook_signature_header, hook_filters, hook_dedupe_key, continue_session,
+    runs_left, ended_at
 FROM automations
-WHERE enabled = 1 AND trigger_kind = 'schedule' AND next_run_at <= ?
+WHERE enabled = 1 AND trigger_kind = 'schedule' AND next_run_at <= ? AND ended_at IS NULL
   AND project_id IN (SELECT id FROM projects WHERE archived_at IS NULL)
 ORDER BY next_run_at, id
 LIMIT ?
@@ -902,6 +1034,8 @@ func (q *Queries) ListDueAutomations(ctx context.Context, arg ListDueAutomations
 			&i.HookFilters,
 			&i.HookDedupeKey,
 			&i.ContinueSession,
+			&i.RunsLeft,
+			&i.EndedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1032,6 +1166,33 @@ func (q *Queries) MarkAutomationRunRunning(ctx context.Context, arg MarkAutomati
 	return result.RowsAffected()
 }
 
+const markAutomationRunSkipped = `-- name: MarkAutomationRunSkipped :execrows
+UPDATE automation_runs
+SET status = 'skipped', finished_at = ?, claimed_at = NULL,
+    lease_expires_at = NULL, error_message = ?, updated_at = ?
+WHERE id = ? AND status IN ('pending', 'spawning')
+`
+
+type MarkAutomationRunSkippedParams struct {
+	FinishedAt   sql.NullTime
+	ErrorMessage sql.NullString
+	UpdatedAt    time.Time
+	ID           domain.AutomationRunID
+}
+
+func (q *Queries) MarkAutomationRunSkipped(ctx context.Context, arg MarkAutomationRunSkippedParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, markAutomationRunSkipped,
+		arg.FinishedAt,
+		arg.ErrorMessage,
+		arg.UpdatedAt,
+		arg.ID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const recordAutomationRunOutcome = `-- name: RecordAutomationRunOutcome :execrows
 UPDATE automation_runs
 SET error_message = ?, updated_at = ?
@@ -1075,6 +1236,53 @@ func (q *Queries) ReleaseAutomationRun(ctx context.Context, arg ReleaseAutomatio
 	return result.RowsAffected()
 }
 
+const setAutomationEndedAt = `-- name: SetAutomationEndedAt :exec
+UPDATE automations SET ended_at = ? WHERE id = ?
+`
+
+type SetAutomationEndedAtParams struct {
+	EndedAt sql.NullTime
+	ID      domain.AutomationID
+}
+
+func (q *Queries) SetAutomationEndedAt(ctx context.Context, arg SetAutomationEndedAtParams) error {
+	_, err := q.db.ExecContext(ctx, setAutomationEndedAt, arg.EndedAt, arg.ID)
+	return err
+}
+
+const setAutomationRunsLeft = `-- name: SetAutomationRunsLeft :exec
+UPDATE automations SET runs_left = ? WHERE id = ?
+`
+
+type SetAutomationRunsLeftParams struct {
+	RunsLeft sql.NullInt64
+	ID       domain.AutomationID
+}
+
+func (q *Queries) SetAutomationRunsLeft(ctx context.Context, arg SetAutomationRunsLeftParams) error {
+	_, err := q.db.ExecContext(ctx, setAutomationRunsLeft, arg.RunsLeft, arg.ID)
+	return err
+}
+
+const skipRunsBeyondLimit = `-- name: SkipRunsBeyondLimit :exec
+UPDATE automation_runs
+SET status = 'skipped', finished_at = ?1, updated_at = ?1,
+    error_message = 'Skipped: the run limit was reached'
+WHERE status = 'pending' AND manual = 0
+  AND automation_id = (SELECT automation_id FROM automation_runs r WHERE r.id = ?2)
+  AND EXISTS (SELECT 1 FROM automations a WHERE a.id = automation_runs.automation_id AND a.runs_left = 0)
+`
+
+type SkipRunsBeyondLimitParams struct {
+	Now   sql.NullTime
+	RunID domain.AutomationRunID
+}
+
+func (q *Queries) SkipRunsBeyondLimit(ctx context.Context, arg SkipRunsBeyondLimitParams) error {
+	_, err := q.db.ExecContext(ctx, skipRunsBeyondLimit, arg.Now, arg.RunID)
+	return err
+}
+
 const supersedePendingAutomationRuns = `-- name: SupersedePendingAutomationRuns :exec
 UPDATE automation_runs
 SET status = 'failed', finished_at = ?1, updated_at = ?1,
@@ -1085,7 +1293,7 @@ WHERE status = 'pending' AND manual = 0 AND scheduled_for <= ?1
   AND EXISTS (
       SELECT 1 FROM automation_runs newer
       WHERE newer.automation_id = automation_runs.automation_id
-        AND newer.manual = 0
+        AND newer.manual = 0 AND newer.status <> 'skipped'
         AND newer.scheduled_for > automation_runs.scheduled_for
         AND newer.scheduled_for <= ?1
   )

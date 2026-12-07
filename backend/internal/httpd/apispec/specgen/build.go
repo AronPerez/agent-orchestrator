@@ -414,6 +414,8 @@ var schemaNames = map[string]string{ //nolint:gosec // Public OpenAPI type names
 	"ControllersAutomationRunSummaryResponse":              "AutomationRunSummaryResponse",
 	"ControllersAutomationResponse":                        "AutomationResponse",
 	"ControllersAutomationEnvelope":                        "AutomationEnvelope",
+	"ControllersSchedulePreviewRequest":                    "SchedulePreviewRequest",
+	"ControllersSchedulePreviewResponse":                   "SchedulePreviewResponse",
 	"ControllersListAutomationsResponse":                   "ListAutomationsResponse",
 	"ControllersAutomationRunResponse":                     "AutomationRunResponse",
 	"ControllersListAutomationRunsResponse":                "ListAutomationRunsResponse",
@@ -1183,6 +1185,7 @@ func automationOperations() []operation {
 	return []operation{
 		{method: http.MethodGet, path: "/api/v1/automations", id: "listAutomations", tag: "automations", summary: "List recurring automations", pathParams: []any{controllers.ListAutomationsQuery{}}, resps: append([]respUnit{{http.StatusOK, controllers.ListAutomationsResponse{}}}, commonErrors...)},
 		{method: http.MethodPost, path: "/api/v1/automations", id: "createAutomation", tag: "automations", summary: "Create a recurring automation", reqBody: controllers.CreateAutomationRequest{}, resps: append([]respUnit{{http.StatusCreated, controllers.AutomationEnvelope{}}}, commonErrors...)},
+		{method: http.MethodPost, path: "/api/v1/automations/schedule-preview", id: "previewAutomationSchedule", tag: "automations", summary: "List a schedule's next runs without saving it", reqBody: controllers.SchedulePreviewRequest{}, resps: append([]respUnit{{http.StatusOK, controllers.SchedulePreviewResponse{}}}, commonErrors...)},
 		{method: http.MethodGet, path: "/api/v1/automations/{automationId}", id: "getAutomation", tag: "automations", summary: "Get one recurring automation", pathParams: id, resps: append([]respUnit{{http.StatusOK, controllers.AutomationEnvelope{}}}, commonErrors...)},
 		{method: http.MethodPatch, path: "/api/v1/automations/{automationId}", id: "updateAutomation", tag: "automations", summary: "Update a recurring automation", pathParams: id, reqBody: controllers.UpdateAutomationRequest{}, resps: append([]respUnit{{http.StatusOK, controllers.AutomationEnvelope{}}}, commonErrors...)},
 		{method: http.MethodDelete, path: "/api/v1/automations/{automationId}", id: "deleteAutomation", tag: "automations", summary: "Delete an automation and its run history", pathParams: id, resps: append([]respUnit{{http.StatusNoContent, nil}}, commonErrors...)},

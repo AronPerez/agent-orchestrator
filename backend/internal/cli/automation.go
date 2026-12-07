@@ -30,6 +30,8 @@ type automationDTO struct {
 	Enabled     bool                     `json:"enabled"`
 	NextRunAt   time.Time                `json:"nextRunAt"`
 	LastRunAt   *time.Time               `json:"lastRunAt,omitempty"`
+	RunsLeft    *int64                   `json:"runsLeft,omitempty"`
+	EndedAt     *time.Time               `json:"endedAt,omitempty"`
 	LatestRun   *automationRunSummaryDTO `json:"latestRun,omitempty"`
 	Trigger     string                   `json:"trigger,omitempty"`
 	HookKey     string                   `json:"hookKey,omitempty"`
@@ -90,6 +92,7 @@ type automationCreateDTO struct {
 	Cron        string `json:"cron,omitempty"`
 	Timezone    string `json:"timezone,omitempty"`
 	Enabled     *bool  `json:"enabled,omitempty"`
+	RunsLeft    *int64 `json:"runsLeft,omitempty"`
 
 	Trigger             string   `json:"trigger,omitempty"`
 	HookSecret          string   `json:"hookSecret,omitempty"`
@@ -110,6 +113,7 @@ type automationUpdateDTO struct {
 	Cron        *string `json:"cron,omitempty"`
 	Timezone    *string `json:"timezone,omitempty"`
 	Enabled     *bool   `json:"enabled,omitempty"`
+	RunsLeft    *int64  `json:"runsLeft,omitempty"`
 
 	HookSecret          *string   `json:"hookSecret,omitempty"`
 	HookSignatureHeader *string   `json:"hookSignatureHeader,omitempty"`
@@ -128,6 +132,7 @@ func newAutomationCreateCommand(ctx *commandContext) *cobra.Command {
 	var project, name, prompt, rrule, cron, timezone, kind, harness, model, effort, templateID, useCase, hookSecret, hookHeader, dedupeKey string
 	var filters []string
 	var disabled, whenCalled, continueSession, jsonOutput bool
+	var runsLeft int64
 	cmd := &cobra.Command{Use: "create", Short: "Create a recurring or called automation", Args: usageArgs(cobra.NoArgs), RunE: func(cmd *cobra.Command, _ []string) error {
 		if strings.TrimSpace(project) == "" || strings.TrimSpace(name) == "" || strings.TrimSpace(prompt) == "" {
 			return usageError{errors.New("--project, --name, and --prompt are required")}
@@ -155,6 +160,9 @@ func newAutomationCreateCommand(ctx *commandContext) *cobra.Command {
 			Trigger: trigger, HookSecret: hookSecret, HookSignatureHeader: hookHeader, HookFilters: filters, HookDedupeKey: dedupeKey}
 		if continueSession {
 			body.ContinueSession = &continueSession
+		}
+		if cmd.Flags().Changed("runs-left") {
+			body.RunsLeft = &runsLeft
 		}
 		var response automationEnvelopeDTO
 		if err := ctx.postJSON(cmd.Context(), "automations", body, &response); err != nil {
@@ -187,6 +195,7 @@ func newAutomationCreateCommand(ctx *commandContext) *cobra.Command {
 	cmd.Flags().StringVar(&harness, "harness", "", "Agent harness (empty uses project default)")
 	addModelEffortFlags(cmd, &model, &effort)
 	cmd.Flags().BoolVar(&disabled, "disabled", false, "Create disabled")
+	cmd.Flags().Int64Var(&runsLeft, "runs-left", 0, "Stop after this many scheduled runs have started (0 is no limit)")
 	addHookFlags(cmd, &hookSecret, &hookHeader, &filters, &dedupeKey)
 	cmd.Flags().BoolVar(&whenCalled, "when-called", false, "Run when a POST reaches /hooks/<key> instead of on a schedule")
 	cmd.Flags().BoolVar(&continueSession, "continue-session", false, "Send each run's prompt to the last run's chat instead of starting a new session")
@@ -237,9 +246,19 @@ func automationEachRun(a automationDTO) string {
 	return "Starts fresh"
 }
 
+func automationLimitLine(a automationDTO) string {
+	if a.RunsLeft == nil {
+		return ""
+	}
+	return fmt.Sprintf("Runs left: %d\n", *a.RunsLeft)
+}
+
 func automationWhen(a automationDTO) string {
 	if a.Trigger == "call" {
 		return "when called"
+	}
+	if a.EndedAt != nil {
+		return "Ended"
 	}
 	if !a.Enabled {
 		return "Paused"
@@ -327,7 +346,7 @@ func newAutomationGetCommand(ctx *commandContext) *cobra.Command {
 			_, err := fmt.Fprint(cmd.OutOrStdout(), out+"Prompt: "+a.Prompt+"\n")
 			return err
 		}
-		_, err := fmt.Fprintf(cmd.OutOrStdout(), "%s\nProject: %s\nSchedule: %s (%s)\nEnabled: %t\nNext run: %s\nEach run: %s\n%sPrompt: %s\n", a.DisplayName, a.ProjectID, a.RRule, a.Timezone, a.Enabled, automationWhen(a), automationEachRun(a), automationModelLines(a), a.Prompt)
+		_, err := fmt.Fprintf(cmd.OutOrStdout(), "%s\nProject: %s\nSchedule: %s (%s)\nEnabled: %t\nNext run: %s\nEach run: %s\n%sPrompt: %s\n", a.DisplayName, a.ProjectID, a.RRule, a.Timezone, a.Enabled, automationWhen(a), automationEachRun(a), automationLimitLine(a)+automationModelLines(a), a.Prompt)
 		return err
 	}}
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Print JSON")
@@ -338,6 +357,7 @@ func newAutomationUpdateCommand(ctx *commandContext) *cobra.Command {
 	var name, prompt, rrule, cron, timezone, kind, harness, model, effort, useCase, hookSecret, hookHeader, dedupeKey string
 	var filters []string
 	var enabled, continueSession, jsonOutput bool
+	var runsLeft int64
 	cmd := &cobra.Command{Use: "update <id>", Short: "Update an automation", Args: usageArgs(cobra.ExactArgs(1)), RunE: func(cmd *cobra.Command, args []string) error {
 		body := automationUpdateDTO{}
 		changed := false
@@ -377,6 +397,10 @@ func newAutomationUpdateCommand(ctx *commandContext) *cobra.Command {
 			body.ContinueSession = &continueSession
 			changed = true
 		}
+		if cmd.Flags().Changed("runs-left") {
+			body.RunsLeft = &runsLeft
+			changed = true
+		}
 		if !changed {
 			return usageError{errors.New("provide at least one field to update")}
 		}
@@ -404,6 +428,7 @@ func newAutomationUpdateCommand(ctx *commandContext) *cobra.Command {
 	cmd.Flags().StringVar(&model, "model", "", "New agent model; \"\" clears it back to the agent default")
 	cmd.Flags().StringVar(&effort, "effort", "", "New reasoning effort; \"\" clears it back to the agent/model default")
 	cmd.Flags().BoolVar(&enabled, "enabled", true, "Enable or disable future dispatch")
+	cmd.Flags().Int64Var(&runsLeft, "runs-left", 0, "Replace the run limit; 0 removes it")
 	cmd.Flags().BoolVar(&continueSession, "continue-session", true, "Send each run's prompt to the last run's chat; --continue-session=false starts each run fresh")
 	addHookFlags(cmd, &hookSecret, &hookHeader, &filters, &dedupeKey)
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Print JSON")

@@ -114,6 +114,7 @@ var catalog = []Action{
 	onSession("review.submit", LevelOperate, http.MethodPost, "/reviews/submit"),
 
 	everyProject("automation.list", LevelRead, http.MethodGet, "/api/v1/automations"),
+	everyProject("automation.preview", LevelRead, http.MethodPost, "/api/v1/automations/schedule-preview"),
 	everyProject("automation.get", LevelRead, http.MethodGet, "/api/v1/automations/{automationId}"),
 	everyProject("automation.runs", LevelRead, http.MethodGet, "/api/v1/automations/{automationId}/runs"),
 	everyProject("automation.run", LevelOperate, http.MethodPost, "/api/v1/automations/{automationId}/run"),

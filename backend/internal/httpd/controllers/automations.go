@@ -26,6 +26,7 @@ type AutomationService interface {
 	Runs(context.Context, domain.AutomationRunFilter) (domain.AutomationRunPage, error)
 	RunNow(context.Context, domain.AutomationID) (domain.AutomationRun, error)
 	Call(context.Context, string, automationsvc.CallInput) (automationsvc.CallResult, error)
+	Preview(automationsvc.ScheduleInput, *int64) (automationsvc.Preview, error)
 }
 
 const maxHookBodyBytes = 1 << 20
@@ -37,6 +38,7 @@ type AutomationsController struct{ Svc AutomationService }
 func (c *AutomationsController) Register(r chi.Router) {
 	r.Get("/automations", c.list)
 	r.Post("/automations", c.create)
+	r.Post("/automations/schedule-preview", c.preview)
 	r.Get("/automations/{automationId}", c.get)
 	r.Patch("/automations/{automationId}", c.update)
 	r.Delete("/automations/{automationId}", c.delete)
@@ -93,12 +95,34 @@ func (c *AutomationsController) create(w http.ResponseWriter, r *http.Request) {
 		Model: req.Model, Mode: req.Mode, Effort: req.Effort,
 		Trigger: req.Trigger, HookSecret: req.HookSecret, HookSignatureHeader: req.HookSignatureHeader,
 		HookFilters: req.HookFilters, HookDedupeKey: req.HookDedupeKey, ContinueSession: req.ContinueSession,
+		RunsLeft: req.RunsLeft,
 	})
 	if err != nil {
 		envelope.WriteError(w, r, err)
 		return
 	}
 	envelope.WriteJSON(w, http.StatusCreated, AutomationEnvelope{Automation: automationResponse(rec)})
+}
+
+func (c *AutomationsController) preview(w http.ResponseWriter, r *http.Request) {
+	if c.Svc == nil {
+		apispec.NotImplemented(w, r, "POST", "/api/v1/automations/schedule-preview")
+		return
+	}
+	var req SchedulePreviewRequest
+	if err := decodeJSONStrict(r, &req); err != nil {
+		envelope.WriteAPIError(w, r, http.StatusBadRequest, "bad_request", "INVALID_JSON", "Invalid JSON body", nil)
+		return
+	}
+	preview, err := c.Svc.Preview(automationsvc.ScheduleInput{RRule: req.RRule, Cron: req.Cron, Timezone: req.Timezone}, req.RunsLeft)
+	if err != nil {
+		envelope.WriteError(w, r, err)
+		return
+	}
+	envelope.WriteJSON(w, http.StatusOK, SchedulePreviewResponse{
+		RRule: preview.Schedule.RRuleText, Timezone: preview.Schedule.Timezone,
+		NextRuns: preview.NextRuns, RunsPerDay: preview.RunsPerDay, EndsAt: preview.EndsAt,
+	})
 }
 
 func (c *AutomationsController) get(w http.ResponseWriter, r *http.Request) {
@@ -165,7 +189,7 @@ func (c *AutomationsController) update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	input := automationsvc.UpdateInput{UseCase: req.UseCase, Model: req.Model, Mode: req.Mode, Effort: req.Effort, DisplayName: req.DisplayName, Prompt: req.Prompt, RRule: req.RRule, Cron: req.Cron, Timezone: req.Timezone, Enabled: req.Enabled,
-		HookSecret: req.HookSecret, HookSignatureHeader: req.HookSignatureHeader, HookFilters: req.HookFilters, HookDedupeKey: req.HookDedupeKey, ContinueSession: req.ContinueSession}
+		HookSecret: req.HookSecret, HookSignatureHeader: req.HookSignatureHeader, HookFilters: req.HookFilters, HookDedupeKey: req.HookDedupeKey, ContinueSession: req.ContinueSession, RunsLeft: req.RunsLeft}
 	if req.Kind != nil {
 		value := domain.SessionKind(*req.Kind)
 		input.Kind = &value
@@ -244,7 +268,7 @@ func automationResponse(rec domain.Automation) AutomationResponse {
 		response := automationRunSummaryResponse(*rec.ActiveRun)
 		active = &response
 	}
-	return AutomationResponse{ID: string(rec.ID), ProjectID: string(rec.ProjectID), DisplayName: rec.DisplayName, Prompt: rec.Prompt, TemplateID: rec.TemplateID, UseCase: rec.UseCase, Kind: string(rec.Kind), Harness: string(rec.Harness), Model: rec.Model, Mode: rec.Mode, Effort: rec.Effort, RRule: rec.RRuleText, Timezone: rec.Timezone, Enabled: rec.Enabled, NextRunAt: rec.NextRunAt, LastRunAt: rec.LastRunAt, CreatedAt: rec.CreatedAt, UpdatedAt: rec.UpdatedAt, LatestRun: latest, ActiveRun: active,
+	return AutomationResponse{ID: string(rec.ID), ProjectID: string(rec.ProjectID), DisplayName: rec.DisplayName, Prompt: rec.Prompt, TemplateID: rec.TemplateID, UseCase: rec.UseCase, Kind: string(rec.Kind), Harness: string(rec.Harness), Model: rec.Model, Mode: rec.Mode, Effort: rec.Effort, RRule: rec.RRuleText, Timezone: rec.Timezone, Enabled: rec.Enabled, NextRunAt: rec.NextRunAt, LastRunAt: rec.LastRunAt, RunsLeft: rec.RunsLeft, EndedAt: rec.EndedAt, CreatedAt: rec.CreatedAt, UpdatedAt: rec.UpdatedAt, LatestRun: latest, ActiveRun: active,
 		Trigger: rec.Trigger, HookKey: rec.HookKey, HookSecretSet: rec.HookSecret != "", HookSignatureHeader: rec.HookSignatureHeader, HookFilters: rec.HookFilters, HookDedupeKey: rec.HookDedupeKey, ContinueSession: rec.ContinueSession}
 }
 func automationRunSummaryResponse(run domain.AutomationRun) AutomationRunSummaryResponse {

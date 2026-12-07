@@ -20,6 +20,23 @@ type schedulerMemoryStore struct {
 	ready    bool
 	readyErr error
 	turnOnly []bool
+	open     int64
+	limits   map[domain.SessionID]*domain.ConversationUsageLimit
+}
+
+func (f *schedulerMemoryStore) SkipAutomationRun(_ context.Context, id domain.AutomationRunID, reason string, now time.Time) (bool, error) {
+	run := f.runs[id]
+	run.Status, run.ErrorMessage, run.FinishedAt, run.UpdatedAt = domain.AutomationRunSkipped, reason, &now, now
+	f.runs[id] = run
+	return true, nil
+}
+
+func (f *schedulerMemoryStore) CountOpenAutomationSessions(context.Context, domain.AutomationID) (int64, error) {
+	return f.open, nil
+}
+
+func (f *schedulerMemoryStore) SessionUsageLimit(_ context.Context, id domain.SessionID) (*domain.ConversationUsageLimit, error) {
+	return f.limits[id], nil
 }
 
 func newSchedulerStore() *schedulerMemoryStore {
@@ -29,7 +46,7 @@ func newSchedulerStore() *schedulerMemoryStore {
 func (f *schedulerMemoryStore) ListDueAutomations(_ context.Context, now time.Time, _ int64) ([]domain.Automation, error) {
 	var out []domain.Automation
 	for _, rec := range f.automations {
-		if rec.Enabled && !rec.NextRunAt.After(now) {
+		if rec.Enabled && rec.EndedAt == nil && !rec.NextRunAt.After(now) {
 			out = append(out, rec)
 		}
 	}
@@ -46,6 +63,9 @@ func (f *schedulerMemoryStore) MaterializeAutomationRuns(_ context.Context, id d
 		f.runs[run.ID] = run
 	}
 	rec.LastRunAt, rec.NextRunAt, rec.UpdatedAt = &last, next, updated
+	if next.IsZero() {
+		rec.NextRunAt, rec.EndedAt = last, &updated
+	}
 	f.automations[id] = rec
 	return true, nil
 }

@@ -3230,10 +3230,11 @@ type CreateAutomationRequest struct {
 	TemplateID  string `json:"templateId,omitempty" enum:"custom,daily_pr_review_v1,daily_issue_triage_v1,weekly_release_notes_v1"`
 	Kind        string `json:"kind" enum:"worker,orchestrator"`
 	Harness     string `json:"harness,omitempty"`
-	RRule       string `json:"rrule,omitempty"`
+	RRule       string `json:"rrule,omitempty" description:"RFC 5545 rule. It may carry UNTIL (a time without Z is read in timezone) but not COUNT. Runs of a new or changed rule are at least 15 minutes apart."`
 	Cron        string `json:"cron,omitempty"`
 	Timezone    string `json:"timezone,omitempty"`
 	Enabled     *bool  `json:"enabled,omitempty"`
+	RunsLeft    *int64 `json:"runsLeft,omitempty" minimum:"0" description:"Stop after this many scheduled runs have started. 0 or omitted is no limit."`
 	Model       string `json:"model,omitempty"`
 	Mode        string `json:"mode,omitempty"`
 	Effort      string `json:"effort,omitempty"`
@@ -3257,6 +3258,7 @@ type UpdateAutomationRequest struct {
 	Cron        *string `json:"cron,omitempty"`
 	Timezone    *string `json:"timezone,omitempty"`
 	Enabled     *bool   `json:"enabled,omitempty"`
+	RunsLeft    *int64  `json:"runsLeft,omitempty" minimum:"0" description:"Replace the run limit; 0 removes it."`
 	Model       *string `json:"model,omitempty"`
 	Mode        *string `json:"mode,omitempty"`
 	Effort      *string `json:"effort,omitempty"`
@@ -3268,10 +3270,27 @@ type UpdateAutomationRequest struct {
 	ContinueSession     *bool     `json:"continueSession,omitempty"`
 }
 
+// SchedulePreviewRequest is a schedule to check without saving it.
+type SchedulePreviewRequest struct {
+	RRule    string `json:"rrule,omitempty"`
+	Cron     string `json:"cron,omitempty"`
+	Timezone string `json:"timezone"`
+	RunsLeft *int64 `json:"runsLeft,omitempty" minimum:"0"`
+}
+
+// SchedulePreviewResponse is what a schedule would do if it were saved now.
+type SchedulePreviewResponse struct {
+	RRule      string      `json:"rrule"`
+	Timezone   string      `json:"timezone"`
+	NextRuns   []time.Time `json:"nextRuns"`
+	RunsPerDay int         `json:"runsPerDay" description:"Runs on a day the schedule is active."`
+	EndsAt     *time.Time  `json:"endsAt,omitempty"`
+}
+
 // AutomationRunSummaryResponse is the latest-run projection attached to a definition.
 type AutomationRunSummaryResponse struct {
 	ID           string     `json:"id"`
-	Status       string     `json:"status" enum:"pending,spawning,running,completed,failed"`
+	Status       string     `json:"status" enum:"pending,spawning,running,completed,failed,skipped"`
 	ScheduledFor time.Time  `json:"scheduledFor"`
 	SessionID    string     `json:"sessionId,omitempty"`
 	ErrorMessage string     `json:"errorMessage,omitempty"`
@@ -3296,6 +3315,8 @@ type AutomationResponse struct {
 	Enabled     bool                          `json:"enabled"`
 	NextRunAt   time.Time                     `json:"nextRunAt"`
 	LastRunAt   *time.Time                    `json:"lastRunAt,omitempty"`
+	RunsLeft    *int64                        `json:"runsLeft,omitempty" description:"Scheduled runs still allowed; omitted when there is no limit."`
+	EndedAt     *time.Time                    `json:"endedAt,omitempty" description:"When the schedule ran out, by its end date or run limit. nextRunAt then holds its last occurrence."`
 	CreatedAt   time.Time                     `json:"createdAt"`
 	UpdatedAt   time.Time                     `json:"updatedAt"`
 	LatestRun   *AutomationRunSummaryResponse `json:"latestRun,omitempty"`
@@ -3336,7 +3357,7 @@ type AutomationRunResponse struct {
 	AutomationID   string     `json:"automationId"`
 	ScheduledFor   time.Time  `json:"scheduledFor"`
 	SessionID      string     `json:"sessionId,omitempty"`
-	Status         string     `json:"status" enum:"pending,spawning,running,completed,failed"`
+	Status         string     `json:"status" enum:"pending,spawning,running,completed,failed,skipped"`
 	AttemptCount   int64      `json:"attemptCount"`
 	ClaimedAt      *time.Time `json:"claimedAt,omitempty"`
 	LeaseExpiresAt *time.Time `json:"leaseExpiresAt,omitempty"`

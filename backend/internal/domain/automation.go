@@ -22,6 +22,9 @@ const (
 	AutomationRunCompleted AutomationRunStatus = "completed"
 	// AutomationRunFailed could not complete successfully.
 	AutomationRunFailed AutomationRunStatus = "failed"
+	// AutomationRunSkipped never started; ErrorMessage says why. One row stands
+	// for a streak of occurrences skipped for the same reason.
+	AutomationRunSkipped AutomationRunStatus = "skipped"
 )
 
 // Automation is the durable user-authored recurring definition. RRuleText is
@@ -52,6 +55,14 @@ type Automation struct {
 	HookFilters         []string     `json:"hookFilters,omitempty"`
 	HookDedupeKey       string       `json:"hookDedupeKey,omitempty"`
 	ContinueSession     bool         `json:"continueSession"`
+	// RunsLeft is how many more scheduled runs may start; nil is no limit.
+	// EndedAt is set once the schedule has run out. UpdateAutomation writes them
+	// only when the matching Set field is true, so a save of other settings never
+	// undoes a countdown the scheduler made in between.
+	RunsLeft    *int64     `json:"runsLeft,omitempty"`
+	EndedAt     *time.Time `json:"endedAt,omitempty"`
+	SetRunsLeft bool       `json:"-"`
+	SetEndedAt  bool       `json:"-"`
 	// LatestRun and ActiveRun are populated by list/get service reads for API
 	// projection. They are derived from automation_runs and never persisted on
 	// the definition row. ActiveRun is the spawning or running run, if any,
