@@ -17,7 +17,7 @@ vi.mock("./PageTopbar", () => ({
 import { useDecisionBoard } from "../hooks/useDecisionInbox";
 import { TooltipProvider } from "./ui/tooltip";
 import { DECISION_FOLD_STORAGE_KEY, decisionRowFoldKey } from "../lib/decision-folds";
-import { DECISION_TABS_STORAGE_KEY } from "../lib/decision-tabs";
+import { DECISION_TABS_HELD_MAX, DECISION_TABS_STORAGE_KEY } from "../lib/decision-tabs";
 import { DECISION_RECEIPT_MS } from "./DecisionCallActions";
 import { DecisionsView } from "./DecisionsView";
 
@@ -606,6 +606,20 @@ describe("DecisionsView", () => {
 			rerender(view({ callId: "dec_2" }));
 			await waitFor(() => expect(tabNames()).toEqual(["Needs you 2", "Board", "Question dec_1"]));
 			expect(kept()).toEqual(["dec_1"]);
+			rerender(view({ callId: "dec_2", tab: "dec_1" }));
+			expect(await screen.findByRole("textbox", { name: "Note for the session" })).toHaveValue("not sent yet");
+		});
+
+		it("still keeps the text of a replaced call when 24 tabs are already held", async () => {
+			const held = Array.from({ length: DECISION_TABS_HELD_MAX }, (_, index) => `dec_held_${index}`);
+			window.localStorage.setItem(DECISION_TABS_STORAGE_KEY, JSON.stringify(held));
+			answer(board([one, two]), details);
+			const { rerender } = render(view({ callId: "dec_1" }));
+			const note = await openNote();
+			act(() => note.focus());
+			await userEvent.keyboard("not sent yet");
+			rerender(view({ callId: "dec_2" }));
+			await waitFor(() => expect(kept()).toEqual([...held, "dec_1"]));
 			rerender(view({ callId: "dec_2", tab: "dec_1" }));
 			expect(await screen.findByRole("textbox", { name: "Note for the session" })).toHaveValue("not sent yet");
 		});

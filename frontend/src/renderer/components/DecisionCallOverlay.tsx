@@ -1,10 +1,10 @@
-import { useNavigate } from "@tanstack/react-router";
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useNavigate, useRouter } from "@tanstack/react-router";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronLeft, ChevronRight } from "@/components/app-icons";
 import { useDecisionInbox } from "../hooks/useDecisionInbox";
 import { decisionOpensHere } from "../lib/decision-inbox";
-import { DecisionLeaveProvider, type DecisionLeave } from "../lib/decision-leave";
+import { afterLinkCommits, DecisionLeaveProvider, type DecisionLeave } from "../lib/decision-leave";
 import { useDecisionOverlayStore } from "../stores/decision-overlay-store";
 import { DecisionCallPanel } from "./DecisionCallPanel";
 import { DecisionDraftScope, DiscardDraftDialog } from "./DecisionDraftScope";
@@ -44,30 +44,44 @@ export function DecisionCallOverlay({
 }) {
 	const { t } = useTranslation();
 	const navigate = useNavigate();
+	const { history } = useRouter();
 	const hasDraft = useRef(false);
+	// A link's navigation the page underneath has not let through yet. Another call, closing, or
+	// another link makes it irrelevant.
+	const cancelLink = useRef<(() => void) | undefined>(undefined);
+	useEffect(() => () => cancelLink.current?.(), [openId]);
 	const [asking, setAsking] = useState<Leave | undefined>(undefined);
 	const position = openId === undefined ? -1 : waitingIds.indexOf(openId);
 	// Once answered, a call is no longer among those that wait: "next" is then the first still waiting.
 	const previous = position > 0 ? waitingIds[position - 1] : undefined;
 	const next = position >= 0 ? waitingIds[position + 1] : waitingIds.find((id) => id !== openId);
 
-	const go = useCallback((leave: Leave) => {
-		// The link goes first: one that opens nothing (a file whose session is gone) leaves the call and its text.
-		if (leave.kind === "link" && leave.open() === false) return;
+	const close = useCallback(() => {
 		hasDraft.current = false;
+		onOpenIdChange(undefined);
+	}, [onOpenIdChange]);
+	const go = useCallback((leave: Leave) => {
+		cancelLink.current?.();
+		if (leave.kind === "link") {
+			// The link goes first: one that opens nothing (a file whose session is gone), or that the
+			// page underneath refuses, leaves the call and its text.
+			cancelLink.current = afterLinkCommits(history, leave.open, close);
+			return;
+		}
 		if (leave.kind === "call") {
+			hasDraft.current = false;
 			onOpenIdChange(leave.id);
 			return;
 		}
-		onOpenIdChange(undefined);
+		close();
 		if (leave.kind === "page" && openId) void navigate({ to: "/decisions", search: { view: "needs", call: openId } });
-	}, [navigate, onOpenIdChange, openId]);
+	}, [close, history, navigate, onOpenIdChange, openId]);
 	const leave = useCallback((target: Leave) => {
 		if (hasDraft.current) setAsking(target);
 		else go(target);
 	}, [go]);
 	// A link inside the call asks about unsent text as the overlay's own buttons do, opens, then closes the
-	// overlay: its page never opens behind it, and a link to the page already underneath closes it too.
+	// overlay once the router has gone there; a link to the page already underneath closes it too.
 	// Navigation the page behind starts on its own leaves the overlay and its text alone.
 	const leaveForLink = useCallback<DecisionLeave>((open) => leave({ kind: "link", open }), [leave]);
 	// After an answer the next waiting call takes this one's place; after the last one the overlay closes.

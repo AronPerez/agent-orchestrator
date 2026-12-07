@@ -18,14 +18,15 @@ describe("kept decision tabs", () => {
 		expect(keepDecisionTab(some, "not/an id")).toBe(some);
 	});
 
-	it("holds a call with unsent text past the cap, up to the ceiling, and it comes back on the next visit", () => {
+	it("holds a call with unsent text past the cap, however many are held, and saved tabs come back", () => {
 		const full = Array.from({ length: DECISION_TABS_MAX }, (_, index) => `dec_${index}`);
 		const held = holdDecisionTab(full, "dec_held");
 		expect(held).toEqual([...full, "dec_held"]);
 		writeDecisionTabs(held);
 		expect(readDecisionTabs()).toEqual(held);
 		const ceiling = Array.from({ length: DECISION_TABS_HELD_MAX }, (_, index) => `dec_${index}`);
-		expect(holdDecisionTab(ceiling, "dec_more")).toBe(ceiling);
+		// The 25th is still held: dropping it would drop what was typed.
+		expect(holdDecisionTab(ceiling, "dec_more")).toEqual([...ceiling, "dec_more"]);
 		expect(holdDecisionTab(full, "not/an id")).toBe(full);
 	});
 
