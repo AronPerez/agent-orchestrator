@@ -10,16 +10,16 @@
   Run a fleet of coding agents while keeping branches, reviews, and CI failures manageable.
 </p>
 
-[![GitHub stars](https://img.shields.io/github/stars/OrchestratorInc/agent-orchestrator?style=flat&logo=github&color=1A9BF0)](https://github.com/OrchestratorInc/agent-orchestrator/stargazers)
-[![GitHub release](https://img.shields.io/github/v/release/OrchestratorInc/agent-orchestrator?style=flat&logo=github&color=1A9BF0)](https://github.com/OrchestratorInc/agent-orchestrator/releases/latest)
-[![GitHub downloads](https://img.shields.io/github/downloads/OrchestratorInc/agent-orchestrator/total?style=flat&logo=github&color=1A9BF0)](https://github.com/OrchestratorInc/agent-orchestrator/releases)
+[![Upstream GitHub stars](https://img.shields.io/github/stars/OrchestratorInc/agent-orchestrator?style=flat&logo=github&color=1A9BF0&label=upstream%20stars)](https://github.com/OrchestratorInc/agent-orchestrator)
+[![Fork release](https://img.shields.io/github/v/release/AronPerez/agent-orchestrator?style=flat&logo=github&color=1A9BF0&label=fork%20release)](https://github.com/AronPerez/agent-orchestrator/releases/latest)
+[![Fork downloads](https://img.shields.io/github/downloads/AronPerez/agent-orchestrator/total?style=flat&logo=github&color=1A9BF0&label=fork%20downloads)](https://github.com/AronPerez/agent-orchestrator/releases)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-0B1A33?style=flat)](LICENSE)
 [![X](https://img.shields.io/badge/@useOrchestrator-0B1A33?style=flat&logo=x&logoColor=white)](https://x.com/useOrchestrator)
 [![Discord](https://img.shields.io/badge/Discord-5865F2?style=flat&logo=discord&logoColor=white)](https://discord.com/invite/UZv7JjxbwG)
 
 <br />
 
-[**Get Orchestrator.inc**](https://orchestrator.inc) &nbsp;&bull;&nbsp; [Documentation](https://docs.orchestrator.inc) &nbsp;&bull;&nbsp; [Releases](https://github.com/OrchestratorInc/agent-orchestrator/releases) &nbsp;&bull;&nbsp; [Contributing](CONTRIBUTING.md) &nbsp;&bull;&nbsp; [Discord](https://discord.com/invite/UZv7JjxbwG)
+[**Install**](#install) &nbsp;&bull;&nbsp; [Documentation](https://docs.orchestrator.inc) &nbsp;&bull;&nbsp; [Releases](https://github.com/AronPerez/agent-orchestrator/releases) &nbsp;&bull;&nbsp; [Upstream](https://github.com/OrchestratorInc/agent-orchestrator) &nbsp;&bull;&nbsp; [Contributing](CONTRIBUTING.md) &nbsp;&bull;&nbsp; [Discord](https://discord.com/invite/UZv7JjxbwG)
 
 **English** · [简体中文](translations/README.zh-CN.md) · [日本語](translations/README.ja.md) · [한국어](translations/README.ko.md) · [Español](translations/README.es.md) · [Français](translations/README.fr.md) · [Deutsch](translations/README.de.md) · [Português (Brasil)](translations/README.pt-BR.md)
 
@@ -30,6 +30,8 @@
 </div>
 
 <br />
+
+> **This is a fork.** [AronPerez/agent-orchestrator](https://github.com/AronPerez/agent-orchestrator) is built on [OrchestratorInc/agent-orchestrator](https://github.com/OrchestratorInc/agent-orchestrator), the project behind [Orchestrator.inc](https://orchestrator.inc), and publishes its own builds with [telemetry off](#product-telemetry) and no Cloud sign-in. The product, its website and docs.orchestrator.inc are upstream's work.
 
 ## Why Orchestrator.inc
 
@@ -159,6 +161,8 @@ Control the agents running on your desktop from your phone. Install the app for 
 
 ### Cloud Agents
 
+**Not in this fork's builds:** they have no Cloud sign-in. This section describes upstream's app.
+
 Run workers in hosted workspaces instead of on your machine. Choose **New cloud project** and pick a GitHub repository to start.
 
 - **Keep running.** Tasks keep going with your laptop closed.
@@ -169,40 +173,66 @@ See the [Cloud guide](https://docs.orchestrator.inc/guides/cloud) for setup.
 
 ### Remote hosts
 
-Run Orchestrator on your own Linux VM and use it from the desktop and mobile apps. Install it on the VM with one command and sign in to the same account; the host then shows up on your devices. Sessions stay on the machine that started them. Manage and update hosts in **Settings → Remote hosts**. Setup is in [docs/self-hosted-remote.md](docs/self-hosted-remote.md). This is experimental.
+Run Orchestrator on your own Linux VM and use it from the desktop and mobile apps. [Install the headless host](#headless-host) with one command and pair it. Sessions stay on the machine that started them. Manage and update hosts in **Settings → Remote hosts**. [docs/self-hosted-remote.md](docs/self-hosted-remote.md) has the details, but its install commands and account sign-in are upstream's. This is experimental.
 
 ## Install
 
-Download from [orchestrator.inc/download](https://orchestrator.inc/download/) or [GitHub Releases](https://github.com/OrchestratorInc/agent-orchestrator/releases/latest). The app updates itself.
+Get this fork from its [latest release](https://github.com/AronPerez/agent-orchestrator/releases/latest). The download page at orchestrator.inc, Homebrew's `agent-orchestrator` cask and the winget package all install **upstream's** app instead.
 
 | Platform | Download |
 | :-- | :-- |
-| **macOS** (Apple silicon) | [`Orchestrator-darwin-arm64.dmg`](https://github.com/OrchestratorInc/agent-orchestrator/releases/latest/download/Orchestrator-darwin-arm64.dmg) |
-| **macOS** (Intel) | [`Orchestrator-darwin-x64.dmg`](https://github.com/OrchestratorInc/agent-orchestrator/releases/latest/download/Orchestrator-darwin-x64.dmg) |
-| **Windows** | [`agent-orchestrator-win32-x64.exe`](https://github.com/OrchestratorInc/agent-orchestrator/releases/latest/download/agent-orchestrator-win32-x64.exe) |
-| **Linux** (AppImage) | [`agent-orchestrator-linux-x64.AppImage`](https://github.com/OrchestratorInc/agent-orchestrator/releases/latest/download/agent-orchestrator-linux-x64.AppImage) |
-| **Linux** (Debian/Ubuntu) | [`agent-orchestrator-linux-x64.deb`](https://github.com/OrchestratorInc/agent-orchestrator/releases/latest/download/agent-orchestrator-linux-x64.deb) |
-| **Linux** (Fedora/RHEL) | [`agent-orchestrator-linux-x64.rpm`](https://github.com/OrchestratorInc/agent-orchestrator/releases/latest/download/agent-orchestrator-linux-x64.rpm) |
+| **macOS** (Apple silicon) | [`agent-orchestrator-darwin-arm64.dmg`](https://github.com/AronPerez/agent-orchestrator/releases/latest/download/agent-orchestrator-darwin-arm64.dmg) |
+| **macOS** (Intel) | [`agent-orchestrator-darwin-x64.dmg`](https://github.com/AronPerez/agent-orchestrator/releases/latest/download/agent-orchestrator-darwin-x64.dmg) |
+| **Linux x64** (AppImage) | [`agent-orchestrator-linux-x64.AppImage`](https://github.com/AronPerez/agent-orchestrator/releases/latest/download/agent-orchestrator-linux-x64.AppImage) |
+| **Linux x64** (Debian/Ubuntu) | [`agent-orchestrator-linux-x64.deb`](https://github.com/AronPerez/agent-orchestrator/releases/latest/download/agent-orchestrator-linux-x64.deb) |
+| **Linux x64** (Fedora/RHEL) | [`agent-orchestrator-linux-x64.rpm`](https://github.com/AronPerez/agent-orchestrator/releases/latest/download/agent-orchestrator-linux-x64.rpm) |
+| **Headless host** (Linux x64) | [`ao-host-linux-x64.tar.gz`](https://github.com/AronPerez/agent-orchestrator/releases/latest/download/ao-host-linux-x64.tar.gz) |
+| **Headless host** (Linux arm64) | [`ao-host-linux-arm64.tar.gz`](https://github.com/AronPerez/agent-orchestrator/releases/latest/download/ao-host-linux-arm64.tar.gz) |
 
-Open Orchestrator.inc and point it at the repository you want it to manage. The desktop app runs the daemon for you, so no CLI is required. See the [installation guide](https://docs.orchestrator.inc/installation) for agent CLI setup and troubleshooting.
+There is no Windows build. The macOS app is signed and notarized. It and the AppImage update themselves from this fork's releases; the `.deb` and `.rpm` do not, so install each new release the same way. [`SHA256SUMS`](https://github.com/AronPerez/agent-orchestrator/releases/latest/download/SHA256SUMS) lists the checksums ([how to check](RELEASING.md#verifying-a-download)).
 
-### Install with your coding agent
+The fork uses the same app identity and `~/.ao` data as upstream, so **installing it replaces an upstream install**, and going back may not be safe ([why](RELEASING.md#installing)). An upstream or self-built app never updates itself to a fork release: install the fork once by hand.
 
-Ask your coding agent to "set up Orchestrator" and point it at [orchestrator.inc/install.md](https://orchestrator.inc/install.md), or at [Use Orchestrator from your coding agent](https://docs.orchestrator.inc/agent-setup) in the docs. Both walk through the install, adding a repository, and starting a worker with the `ao` CLI. The docs page leads with the one-command path (`ao setup --json`, then `ao task start "<brief>" --wait`); `install.md` still walks the manual `ao project add` and `ao spawn` steps.
+Open the app and point it at the repository you want it to manage. It runs the daemon for you, so no CLI is required. Upstream's [installation guide](https://docs.orchestrator.inc/installation) covers agent CLI setup and troubleshooting.
 
-Install from a terminal:
+### Homebrew
+
+On macOS 13 or newer, this installs the same app and puts `ao` on your `PATH`:
 
 ```bash
-# macOS: installs the app and puts `ao` on your PATH
-brew install --cask agent-orchestrator
+brew install --cask aronperez/tap/agent-orchestrator-fork
 ```
 
-```powershell
-# Windows
-winget install --id OrchestratorInc.AgentOrchestrator -e
+Add `--force` to replace an Agent Orchestrator that is already in Applications. If you installed upstream's cask, run `brew uninstall --cask agent-orchestrator` first: the two cannot be installed together. The app updates itself, so `brew upgrade` skips it unless you pass `--greedy`.
+
+### Linux packages
+
+```bash
+chmod +x agent-orchestrator-linux-x64.AppImage && ./agent-orchestrator-linux-x64.AppImage
+sudo apt install ./agent-orchestrator-linux-x64.deb   # Debian/Ubuntu
+sudo dnf install ./agent-orchestrator-linux-x64.rpm   # Fedora/RHEL
 ```
 
-The app bundles the `ao` CLI. Without the Homebrew cask, it isn't on your `PATH`; on macOS it is at `/Applications/Agent Orchestrator.app/Contents/Resources/daemon/ao`. Signing in to a coding agent and to GitHub (`gh auth login`) still needs a person.
+### Headless host
+
+On Debian or Ubuntu (x64 or arm64) with systemd, run this as the user who will run the agents, not as root. It uses `sudo` for packages.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/AronPerez/agent-orchestrator/develop/scripts/bootstrap-fork-host.sh | bash
+
+# or install a specific release
+curl -fsSL https://raw.githubusercontent.com/AronPerez/agent-orchestrator/develop/scripts/bootstrap-fork-host.sh | bash -s -- --release v0.15.3-fork.2
+```
+
+[`bootstrap-fork-host.sh`](scripts/bootstrap-fork-host.sh) downloads the `ao-host-linux-*.tar.gz` bundle from the release, checks its SHA-256 and installs it as a systemd user service. Run it again to upgrade. The host is reached through a Cloudflare quick tunnel; pass `--lan` to use plain HTTP on your own network instead.
+
+If it offers an account sign-in, press Ctrl-C: fork builds do not use accounts. Then, in the desktop app, open **Settings → Remote hosts**, turn on **Connect to remote hosts**, and use **Add host** with the address and pairing code it printed. The code works once, for 10 minutes; the installer also prints the command for a new one.
+
+### Set up with your coding agent
+
+Install the app as above first, because upstream's agent instructions download upstream's build. Then ask your coding agent to "set up Orchestrator": `ao setup --json` gets it ready, and `ao task start "<brief>" --wait` starts the first task.
+
+Without the Homebrew cask, `ao` isn't on your `PATH`; on macOS it is at `/Applications/Agent Orchestrator.app/Contents/Resources/daemon/ao`. Signing in to a coding agent and to GitHub (`gh auth login`) still needs a person.
 
 ## Documentation
 
