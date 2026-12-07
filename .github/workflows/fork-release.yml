@@ -231,7 +231,6 @@ jobs:
       - name: Build
         env:
           AO_RELEASE_REPO: ${{ github.repository }}
-          AO_PUBLISHED_BUILD: "1"
         run: npm run make
       - name: Verify baked update feed repo
         run: |
@@ -372,7 +371,6 @@ jobs:
       - name: Build desktop packages
         env:
           AO_RELEASE_REPO: ${{ github.repository }}
-          AO_PUBLISHED_BUILD: "1"
         run: npm run make
       - name: Verify baked update feed repo
         run: |

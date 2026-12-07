@@ -8,7 +8,7 @@ import { getTelemetryIdentity, type SessionMode } from "../api";
 import type { ServerConfig } from "../config";
 import { cachedInstallId, installIdCreatedThisLaunch, primeInstallId } from "../installId";
 import { cachedFirstAppVersion, primeFirstAppVersion } from "./firstAppVersion";
-import { setMobileDaemonVersions, setMobileSentryConsent, setMobileSentryPairedInstallId } from "../sentry";
+import { mobileSentryConfigured, setMobileDaemonVersions, setMobileSentryConsent, setMobileSentryPairedInstallId } from "../sentry";
 import { buildMobileContext } from "./context";
 import { ACTIVE_STORAGE_KEY, type ActiveStorage } from "./dailyActive";
 import {
@@ -22,7 +22,7 @@ import { accountTelemetry } from "./accountEvents";
 import type { AccountEvent } from "../account";
 import { checkRateLimit, mergeRateState, type RateLimitState } from "./rateLimit";
 import { createDesktopIdentitySync } from "./identitySync";
-import { createMobileTelemetry, type MobileTelemetry } from "./telemetry";
+import { createMobileTelemetry, type MobileTelemetry, type MobileTelemetryClient } from "./telemetry";
 import { launchKind, launchProperties, LAUNCH_TIMEOUT_MS, type LaunchOutcome, type StartupMarks } from "./launchTiming";
 import { createUiUsageTracker, type PersistedUiUsage, type UiUsageTracker } from "./uiUsage";
 import { setUiUsageTracker } from "./uiUsageRegistry";
@@ -31,6 +31,15 @@ import { setConnectionWaitSink } from "./connectionWaits";
 // The one file that touches the SDK and the native runtime. Everything else in
 // telemetry/ is pure and unit-tested; this wires the real PostHog client and is
 // verified on a device via an EAS build, not in unit tests.
+
+const NO_POSTHOG: MobileTelemetryClient = {
+	capture: () => {},
+	register: () => {},
+	unregister: () => {},
+	reset: () => {},
+	optOut: () => {},
+	optIn: () => {},
+};
 
 let telemetry: MobileTelemetry | null = null;
 let connectedConfigs: ServerConfig[] = [];
@@ -94,14 +103,20 @@ export function initMobileTelemetry(): MobileTelemetry | null {
 	// Dev gate: a dev client (npm start / Expo Go) must never send to the
 	// production project. Desktop constructs no client unless packaged.
 	if (__DEV__ || MOBILE_TELEMETRY_DISABLED) return null;
+	// Fork builds ship with neither, so nothing at all is built.
+	if (!MOBILE_POSTHOG_KEY && !mobileSentryConfigured()) return null;
 
-	const client = new PostHog(MOBILE_POSTHOG_KEY, {
-		host: MOBILE_POSTHOG_HOST,
-		enableSessionReplay: false,
-		captureAppLifecycleEvents: false,
-		// Keep the phone's own anonymous SDK identity across desktop pairings.
-		personProfiles: "identified_only",
-	});
+	// Without a PostHog key the SDK is never built; the facade stays because it
+	// carries the paired desktop's choice to Sentry.
+	const client = MOBILE_POSTHOG_KEY
+		? new PostHog(MOBILE_POSTHOG_KEY, {
+				host: MOBILE_POSTHOG_HOST,
+				enableSessionReplay: false,
+				captureAppLifecycleEvents: false,
+				// Keep the phone's own anonymous SDK identity across desktop pairings.
+				personProfiles: "identified_only",
+			})
+		: NO_POSTHOG;
 
 	const version =
 		(Constants.expoConfig?.version as string | undefined) ??
@@ -135,10 +150,7 @@ export function initMobileTelemetry(): MobileTelemetry | null {
 			uiUsageTracker?.setEnabled(!optedOut);
 			consentGeneration += 1;
 			if (!optedOut && connectedConfigs.length) void syncDesktopTelemetryIdentity(connectedConfigs).catch(() => {});
-			void (optedOut
-				? AsyncStorage.setItem(OPT_OUT_STORAGE_KEY, "1")
-				: AsyncStorage.removeItem(OPT_OUT_STORAGE_KEY)
-			).catch(() => {});
+			void AsyncStorage.setItem(OPT_OUT_STORAGE_KEY, optedOut ? "1" : "0").catch(() => {});
 		},
 	});
 	// Read before the daily heartbeat can write the active marker this launch.
@@ -183,11 +195,12 @@ export async function loadMobileOptOut(): Promise<void> {
 			if (!reset) telemetry.resetPhoneIdentity();
 		}
 	}
-	let stored = false;
+	// Fork policy: opted out unless an opted-in desktop was recorded ("0").
+	let stored = true;
 	try {
-		stored = (await AsyncStorage.getItem(OPT_OUT_STORAGE_KEY)) === "1";
+		stored = (await AsyncStorage.getItem(OPT_OUT_STORAGE_KEY)) !== "0";
 	} catch {
-		/* unreadable storage: stay opted in rather than guess */
+		/* unreadable storage: stay opted out */
 	}
 	telemetry?.restoreOptOut(stored);
 	// After the preference, so an opted-out phone never sends a saved window.

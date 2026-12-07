@@ -1,5 +1,11 @@
 # Product telemetry
 
+> **This fork ships with telemetry off.** There is no Sentry DSN or PostHog key
+> in fork builds, and both Privacy switches start off, including on installs
+> from earlier fork builds. See [RELEASING.md](../RELEASING.md#telemetry-is-off-in-fork-builds).
+> The rest of this page describes upstream's design, which applies only when a
+> key is configured and you opt in.
+
 Orchestrator.inc collects limited product-usage and reliability data to learn which parts of
 the app are useful and whether releases are working as expected. If you sign in
 to AO Cloud, Orchestrator.inc sends the email address of that account to PostHog

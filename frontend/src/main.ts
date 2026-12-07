@@ -65,7 +65,8 @@ import { REMOTE_APP_UPDATE_ACTION, runRemoteAppUpdate } from "./main/remote-app-
 import { listFeatureBuilds, getActiveFeatureBuild } from "./main/feature-builds";
 import { createArchiveIdentityReader, InstalledBuildGuard, sessionsAndReviewsAreIdle, watchInstalledBuild } from "./main/installed-build";
 import { pinRendererResources } from "./main/renderer-resource-cache";
-import { clearMainSentryCache, initMainSentry, sanitizeRendererCapture, setMainSentryPlan } from "./main/sentry-main";
+import { clearMainSentryCache, electronMainSentryDsn, initMainSentry, sanitizeRendererCapture, setMainSentryPlan } from "./main/sentry-main";
+import { applyTelemetryForkDefault } from "./main/telemetry-fork-default";
 import { cloudPlan } from "./shared/cloud-plan";
 import { TelemetryPolicyAuthority, resolveDesktopDataDir } from "./main/telemetry-policy-file";
 import { DesktopTelemetryController } from "./main/desktop-telemetry-controller";
@@ -719,9 +720,11 @@ function menuQuitWithTelemetry(fromShortcut: boolean): void {
 	quitTelemetry.begin(fromShortcut ? "cmd_q" : "app_menu_quit");
 	quitConfirm.menuQuit(fromShortcut);
 }
-/** Usage analytics on for the renderer: the same conditions that hand out its PostHog bootstrap. */
+// Empty in fork builds (shared/posthog-config.ts).
+const rendererPostHogKey = import.meta.env.VITE_AO_POSTHOG_KEY?.trim() || DEFAULT_POSTHOG_PROJECT_KEY;
+/** Usage analytics on for the renderer: the same conditions that hand out its PostHog bootstrap, and a key to send with. */
 function exitFeedbackAnalyticsOn(): boolean {
-	return telemetryPolicyController !== null && !telemetryIdentity.isOptedOut() && rendererTelemetryEnabled(process.env, app.isPackaged);
+	return Boolean(rendererPostHogKey) && telemetryPolicyController !== null && !telemetryIdentity.isOptedOut() && rendererTelemetryEnabled(process.env, app.isPackaged);
 }
 function decideExitFeedbackNow() {
 	if (systemSessionEnding || isUpdateRestartRequested() || browserQuitRequested) return null;
@@ -5455,9 +5458,15 @@ app.whenReady().then(async () => {
 	powerMonitor.on("unlock-screen", () => recheckSavedSignIn(cloudDataDir()));
 	app.on("browser-window-focus", () => recheckSavedSignIn(cloudDataDir()));
 	void refreshGitHubOwners();
-	const authority = new TelemetryPolicyAuthority({ dataDir: desktopDataDir, packagedDefault: app.isPackaged, platform: process.platform });
+	// Fork policy: telemetry is off until the user turns it on.
+	await applyTelemetryForkDefault(desktopDataDir).catch((error: unknown) => console.warn("telemetry fork default failed:", error));
+	const authority = new TelemetryPolicyAuthority({ dataDir: desktopDataDir, packagedDefault: false, platform: process.platform });
 	const policyController = new DesktopTelemetryController({
 		authority,
+		keys: {
+			analytics: Boolean(rendererPostHogKey || process.env.AO_TELEMETRY_POSTHOG_KEY?.trim()),
+			errorEvents: Boolean(electronMainSentryDsn(app.getVersion(), isDev) || daemonSentryDsn(process.env.AO_SENTRY_DSN, app.getVersion(), isDev)),
+		},
 		environmentAllowsEvents: rendererTelemetryEnabled(process.env, app.isPackaged),
 		transportFactory: () => initMainSentry(app.getVersion(), desktopDataDir, app.getPath("userData"), isDev),
 		clearTransportCache: () => clearMainSentryCache(app.getPath("userData")),

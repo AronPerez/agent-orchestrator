@@ -535,6 +535,17 @@ describe("GlobalSettingsForm", () => {
 		expect(setTelemetryEvents).not.toHaveBeenCalled();
 	});
 
+	it("says nothing is sent when the build has no telemetry keys", async () => {
+		useTelemetryPolicyStore.setState({ view: { eventsEnabled: false, consentGeneration: "generation-off", updatedAt: "2026-08-28T10:15:30.000Z", acknowledged: true, state: "applied", environmentVeto: false, durabilitySupported: true, keys: { analytics: false, errorEvents: false } }, loaded: true });
+		renderForm();
+		expect(await screen.findByText("No analytics key is configured in this build, so nothing is sent even when this is on.")).toBeInTheDocument();
+		expect(screen.getByText("No error-reporting key is configured in this build, so nothing is sent even when this is on.")).toBeInTheDocument();
+		expect(screen.queryByText(/your email is used only as a person property/)).not.toBeInTheDocument();
+		// The switch still works: it records the choice.
+		await waitFor(() => expect(screen.getByRole("switch", { name: "Share usage analytics" })).toBeEnabled());
+		expect(screen.getByRole("switch", { name: "Share error events" })).toBeEnabled();
+	});
+
 	it("labels an analytics preference load failure as a load failure", async () => {
 		getAnalyticsOptOut.mockRejectedValueOnce(new Error("unavailable"));
 		renderForm();

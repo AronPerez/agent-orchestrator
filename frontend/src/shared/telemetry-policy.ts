@@ -23,7 +23,11 @@ export type TelemetryPolicyView = TelemetryPolicySnapshot & {
 	environmentVeto: boolean;
 	durabilitySupported: boolean;
 	reason?: "environment_veto" | "durability_unsupported" | "release_blocked" | "invalid_authority" | "cleanup_failed";
+	/** Which senders have a key in this build. Fork builds ship with none. */
+	keys?: TelemetryKeys;
 };
+
+export type TelemetryKeys = { analytics: boolean; errorEvents: boolean };
 
 export type RendererTelemetryCapture = {
 	consentGeneration: string;

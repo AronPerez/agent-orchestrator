@@ -1,5 +1,5 @@
 import type { MainErrorCapture } from "./main-error-capture";
-import { AGENT_SWITCH_FAILURE_PRODUCTION_ENABLED, type RendererTelemetryCapture, type TelemetryPolicySnapshot, type TelemetryPolicyView } from "../shared/telemetry-policy";
+import { AGENT_SWITCH_FAILURE_PRODUCTION_ENABLED, type RendererTelemetryCapture, type TelemetryKeys, type TelemetryPolicySnapshot, type TelemetryPolicyView } from "../shared/telemetry-policy";
 
 const RETRY_BACKOFF_INIT_MS = 2_000;
 const RETRY_BACKOFF_MAX_MS = 60_000;
@@ -42,6 +42,7 @@ export class DesktopTelemetryController {
 		broadcast?: (view: TelemetryPolicyView) => void;
 		clearRendererQueues?: () => Promise<void>;
 		clearTransportCache?: () => Promise<void>;
+		keys?: TelemetryKeys;
 	}) {
 		this.view = this.toView(options.authority.snapshot(), "applied");
 		this.operation = Promise.resolve(this.view);
@@ -185,7 +186,7 @@ export class DesktopTelemetryController {
 	}
 
 	private toView(snapshot: TelemetryPolicySnapshot, state: TelemetryPolicyView["state"], reason = this.baseReason()): TelemetryPolicyView {
-		return { ...snapshot, state, environmentVeto: !this.options.environmentAllowsEvents, durabilitySupported: this.options.authority.durabilitySupported, reason };
+		return { ...snapshot, state, environmentVeto: !this.options.environmentAllowsEvents, durabilitySupported: this.options.authority.durabilitySupported, reason, keys: this.options.keys };
 	}
 
 	private baseReason(): TelemetryPolicyView["reason"] {

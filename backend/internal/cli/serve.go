@@ -153,7 +153,7 @@ func (c *commandContext) serve(ctx context.Context, out, errOut io.Writer, opts 
 	if res, err := c.existingDaemon(ctx, errOut, cfg, opts); err != nil || res != nil {
 		return res, err
 	}
-	env := serveEnv(os.Environ(), opts.port, telemetryOptedOut(cfg.DataDir), Version)
+	env := forkServeEnv(cfg, opts.port)
 	noteAnalyticsOnce(errOut, cfg, env)
 	exe, err := c.deps.Executable()
 	if err != nil {
@@ -355,7 +355,7 @@ func (c *commandContext) serveForegroundLoop(ctx context.Context, out, errOut io
 	}
 	defer func() { _ = os.Remove(marker) }()
 	if res == nil {
-		env := absoluteStatePaths(serveEnv(os.Environ(), opts.port, telemetryOptedOut(cfg.DataDir), Version), cfg)
+		env := absoluteStatePaths(forkServeEnv(cfg, opts.port), cfg)
 		noteAnalyticsOnce(errOut, cfg, env)
 		// daemon.Run installs its own SIGINT/SIGTERM handler only after the
 		// data-dir lock and store setup; until then serveForeground's handler
