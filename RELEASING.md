@@ -5,6 +5,8 @@ macOS and Linux. People download and set them up themselves. The desktop app's
 updater follows **only** this fork's releases.
 
 - Workflow: [`.github/workflows/fork-release.yml`](.github/workflows/fork-release.yml)
+- Publishing a release also updates the Homebrew tap and the
+  [container image](#run-with-docker).
 - Releases are cut from **`develop`**. `main` mirrors upstream and is never released.
 - A tag push builds everything and creates a **draft**. A person reviews the
   draft and publishes it. The workflow never publishes, pushes tags, or edits
@@ -229,6 +231,8 @@ prepare everything up to step 3 and report that it is ready, but never tag.
    ```
 
    It only ever takes the release GitHub marks as latest.
+8. **Check the image.** Publishing also starts the **Fork image** workflow,
+   which puts the release on `ghcr.io` ([Run with Docker](#run-with-docker)).
 
 **Redoing a release.** If a draft is wrong, delete the draft
 (`gh release delete <tag>`) and fix `develop`. Then cut the **next** number
@@ -380,6 +384,142 @@ grep ' agent-orchestrator-darwin-arm64.dmg$' SHA256SUMS | shasum -a 256 -c -
 spctl --assess -vv "/Applications/Agent Orchestrator.app"   # expect: source=Notarized Developer ID
 ```
 
+## Run with Docker
+
+Each published release is also a container image of the headless host (the
+daemon and the `ao` CLI) for `linux/amd64` and `linux/arm64`, listed on the
+repository's **Packages** tab:
+
+- `ghcr.io/aronperez/agent-orchestrator:<version>`, for example `0.15.3-fork.2`
+- `ghcr.io/aronperez/agent-orchestrator:latest`, the release GitHub marks as latest
+
+It is the release's own `ao-host-linux-*.tar.gz` on Debian slim, so `ao version`
+inside it reports the release commit. Telemetry is off, as in every fork build.
+
+```sh
+docker run -d --name ao --hostname ao-docker --restart unless-stopped \
+  -p 3011:3011 -v ao-data:/data \
+  ghcr.io/aronperez/agent-orchestrator:latest
+
+docker inspect -f '{{.State.Health.Status}}' ao   # healthy after a few seconds
+docker logs ao
+```
+
+**What is inside.** The daemon, `ao`, its chat runtime (with its own Node) and
+tmux, plus `git`, `gh`, `ssh` and `curl`. It runs as the user `ao` (uid 1000)
+and holds no secrets or sign-ins.
+
+**What is not.** No agent CLI, no `npm`, compiler or other project toolchain, and
+no browser. `cloudflared` is not baked in; the daemon downloads its own pinned
+copy if you ask for a tunnel.
+
+### Data
+
+Everything is in the one volume at `/data`: the database, worktrees, logs and
+remote-access settings, and in `/data/home` (the container's `HOME`) the agent
+CLIs you install, their sign-ins, `git` and `gh` settings and your clones. It
+holds credentials, so back it up and share it accordingly.
+
+- Without `-v ao-data:/data`, Docker makes an anonymous volume that a new
+  container does not reuse.
+- A bind-mounted directory must be writable by uid 1000.
+- Use one container per volume.
+- The container's own `/tmp` and anything installed outside `/data` are lost
+  when you replace it.
+
+**Upgrading** replaces the container and keeps the volume. Running agents stop
+with the old container. Their sessions and worktrees are kept, and one with a
+saved conversation resumes with `ao session restore <id>`.
+
+```sh
+docker pull ghcr.io/aronperez/agent-orchestrator:latest
+docker rm -f ao   # then the `docker run` above again
+```
+
+The desktop app cannot update a container host in place; upgrade it this way.
+
+### Agent CLIs and projects
+
+Install the agents you use into the volume with their own installers, then sign
+in. They survive upgrades.
+
+```sh
+docker exec -it ao bash
+curl -fsSL https://claude.ai/install.sh | bash             # Claude Code
+curl -fsSL https://chatgpt.com/codex/install.sh | sh       # Codex
+curl -fsSL https://antigravity.google/cli/install.sh | bash   # Antigravity (agy)
+claude          # or `codex`, `agy`: follow the sign-in prompt
+
+gh auth login && gh auth setup-git
+gh repo clone OWNER/REPO ~/projects/REPO
+ao project add --path ~/projects/REPO
+ao agent ls --refresh
+```
+
+For tools that need `apt-get` or `npm`, build your own image on top and use it
+in place of the one above:
+
+```dockerfile
+FROM ghcr.io/aronperez/agent-orchestrator:latest
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends nodejs npm build-essential \
+ && rm -rf /var/lib/apt/lists/*
+USER ao
+```
+
+### Pairing with a desktop
+
+The daemon's API on port 3001 has no authentication and stays inside the
+container. Other machines use the authenticated listener on 3011, which is off
+until you turn it on:
+
+```sh
+docker exec ao ao remote on --lan-only   # opens 3011 and prints a one-time code
+docker exec ao ao remote pair            # a new code, for another device
+```
+
+In the desktop app, turn on remote hosts in **Settings → General**, then open
+**Settings → Remote hosts → Add host**. Enter the address of the **Docker
+machine** (`http://<machine>:3011`, not the container address `ao` prints) and
+the code. A code pairs one device, within 10 minutes. Pairing and the listener
+survive restarts and upgrades.
+
+Port 3011 is plain HTTP, so publish it only on a network you trust, for example
+a Tailscale address (`-p 100.x.y.z:3011:3011`).
+
+Without a reachable port, a Cloudflare quick tunnel gives an HTTPS address and
+needs no `-p`. Cloudflare can read that traffic, and the address changes on
+restart. If LAN access is already on, run `ao remote off` first.
+
+```sh
+docker exec ao ao remote-host enable --tunnel-only
+docker exec ao ao remote        # repeat until it shows an https:// address
+docker exec ao ao remote pair
+```
+
+### Publishing the image (maintainer)
+
+[`.github/workflows/fork-image.yml`](.github/workflows/fork-image.yml) runs when
+a person publishes a fork release; a draft never becomes an image. It builds
+each architecture from that release's checksummed host package, tests the
+container, pushes it with an SBOM and provenance, and then tags it. `latest`
+moves only for the release GitHub marks as latest. It needs no secret.
+
+To publish the image of an existing release, or to retry a failed run:
+
+```sh
+gh workflow run fork-image.yml -R AronPerez/agent-orchestrator -f tag=v0.15.3-fork.2
+```
+
+A hand-run uses the `Dockerfile` of the branch it runs on (`develop`) with the
+release's own binaries.
+
+**Once, after the first run:** a new package is private. Open
+[the package's settings](https://github.com/users/AronPerez/packages/container/agent-orchestrator/settings),
+then **Danger Zone → Change visibility → Public**, and confirm with the package
+name. GitHub does not allow making a public package private again. Check from a
+signed-out shell with `docker logout ghcr.io && docker pull ghcr.io/aronperez/agent-orchestrator:latest`.
+
 ## How the updater stays on the fork
 
 - Every build bakes `AronPerez/agent-orchestrator` into `app-update.yml`
@@ -417,3 +557,5 @@ spctl --assess -vv "/Applications/Agent Orchestrator.app"   # expect: source=Not
 | `The HOMEBREW_TAP_DEPLOY_KEY secret is not set` | Do the "Homebrew tap" setup above, then run **Fork packages** again with the tag. |
 | `… is not the latest published release, so the tap is left alone` | Publish with **Set as the latest release** checked, or pass the tag that is latest. |
 | `Permission denied (publickey)` while pushing the cask | The secret does not match a read-write deploy key on the tap. Replace the key (above). |
+| `<tag> has no published release` (Fork image) | Publish the draft first; only published releases become images. |
+| `denied` or `unauthorized` on `docker pull` | The package is still private. See "Run with Docker", "Publishing the image". |

@@ -8,6 +8,13 @@ press Ctrl-C at the installer's sign-in link and use the address and one-time
 code it prints. The account steps below apply to the mobile app and to upstream
 desktop builds.
 
+## Run it in a container instead
+
+This fork also publishes the host as an image,
+`ghcr.io/aronperez/agent-orchestrator`. See
+[Run with Docker](../RELEASING.md#run-with-docker) for the `docker run` command,
+the data volume, installing agent CLIs and pairing a desktop.
+
 ## Set up a VM
 
 You need a fresh Ubuntu 24.04 or Amazon Linux 2023 machine, x64 or arm64 (for

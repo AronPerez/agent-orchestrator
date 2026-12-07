@@ -176,6 +176,66 @@ describe("desktop release workflows", () => {
     }
   });
 
+  it("publishes a host image only for a published release, moving latest only for the latest one", async () => {
+    const contents = await readFile(path.join(workflowsDirectory, "fork-image.yml"), "utf8");
+
+    // Published releases only, no new secret, and a pull request never logs in.
+    expect(contents).toMatch(/^ {2}release:\n {4}types: \[published\]$/m);
+    expect(contents).not.toContain("secrets.");
+    expect(contents.match(/docker login/g)).toHaveLength(2);
+    expect(contents).toMatch(/- name: Push by digest\n {8}if: github\.event_name != 'pull_request'/);
+    expect(contents).toMatch(/needs: \[resolve, build\]\n {4}if: github\.event_name != 'pull_request'/);
+
+    const script = stepRunScript(contents, "Resolve the published release");
+    const dir = await mkdtemp(path.join(tmpdir(), "fork-image-resolve-"));
+    try {
+      // A fake gh: v0.15.3-fork.2 is latest, fork.1 is older, fork.3 is a draft
+      // (404 by tag) and fork.4 a prerelease.
+      await writeFile(
+        path.join(dir, "gh"),
+        `#!/bin/sh
+case "$2" in
+  */releases/latest) echo v0.15.3-fork.2 ;;
+  */releases/tags/v0.15.3-fork.3) exit 1 ;;
+  */releases/tags/v0.15.3-fork.4) echo false ;;
+  */releases/tags/*) echo true ;;
+  */commits/*) echo 152ed25c866fabaeec028f6aecf7706ec22cc55d ;;
+esac
+`,
+      );
+      await chmod(path.join(dir, "gh"), 0o755);
+      const resolveWith = async (event: string, tag: string) => {
+        const output = path.join(dir, "output");
+        await writeFile(output, "");
+        try {
+          await execFileAsync("bash", ["-c", script], {
+            env: {
+              ...process.env,
+              PATH: `${dir}:${process.env.PATH}`,
+              GH_REPO: "AronPerez/agent-orchestrator",
+              GITHUB_OUTPUT: output,
+              EVENT: event,
+              TAG: tag,
+            },
+          });
+        } catch {
+          return "refused";
+        }
+        return await readFile(output, "utf8");
+      };
+
+      expect(await resolveWith("release", "v0.15.3-fork.2")).toContain("version=0.15.3-fork.2\n");
+      expect(await resolveWith("release", "v0.15.3-fork.2")).toContain("latest=true\n");
+      expect(await resolveWith("workflow_dispatch", "v0.15.3-fork.1")).toContain("latest=false\n");
+      expect(await resolveWith("pull_request", "")).toContain("tag=v0.15.3-fork.2\n");
+      expect(await resolveWith("workflow_dispatch", "v0.15.3-fork.3")).toBe("refused");
+      expect(await resolveWith("workflow_dispatch", "v0.15.3-fork.4")).toBe("refused");
+      expect(await resolveWith("workflow_dispatch", "v0.15.3")).toBe("refused");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("lets the fork release workflow create only a gated draft release", async () => {
     const contents = await readFile(
       path.join(workflowsDirectory, FORK_RELEASE_WORKFLOW),
