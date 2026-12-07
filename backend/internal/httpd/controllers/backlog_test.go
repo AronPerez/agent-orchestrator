@@ -3,6 +3,8 @@ package controllers
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -18,11 +20,12 @@ import (
 )
 
 type fakeBacklogService struct {
-	enqueue backlogsvc.EnqueueInput
-	filter  domain.BacklogFilter
-	tasks   []domain.BacklogTask
-	remove  error
-	bump    error
+	enqueue  backlogsvc.EnqueueInput
+	filter   domain.BacklogFilter
+	tasks    []domain.BacklogTask
+	remove   error
+	bump     error
+	slotsErr error
 }
 
 func (f *fakeBacklogService) Enqueue(_ context.Context, input backlogsvc.EnqueueInput) (domain.BacklogTask, int, error) {
@@ -32,7 +35,11 @@ func (f *fakeBacklogService) Enqueue(_ context.Context, input backlogsvc.Enqueue
 }
 func (f *fakeBacklogService) List(_ context.Context, filter domain.BacklogFilter) ([]domain.BacklogTask, error) {
 	f.filter = filter
-	return f.tasks, nil
+	start := min(int(filter.Offset), len(f.tasks))
+	return f.tasks[start:min(start+int(filter.Limit), len(f.tasks))], nil
+}
+func (f *fakeBacklogService) QueuePosition(_ context.Context, task domain.BacklogTask) (int, error) {
+	return int(task.QueueSeq), nil
 }
 func (f *fakeBacklogService) Remove(context.Context, domain.BacklogTaskID) error { return f.remove }
 func (f *fakeBacklogService) Bump(_ context.Context, id domain.BacklogTaskID, priority *domain.BacklogPriority) (domain.BacklogTask, int, error) {
@@ -46,7 +53,7 @@ func (f *fakeBacklogService) Bump(_ context.Context, id domain.BacklogTaskID, pr
 	return domain.BacklogTask{ID: id, ProjectID: "demo", Priority: p, Status: domain.BacklogQueued}, 1, nil
 }
 func (f *fakeBacklogService) Slots(context.Context, domain.ProjectID) (int, int, error) {
-	return 2, 3, nil
+	return 2, 3, f.slotsErr
 }
 
 func backlogTestRouter(service BacklogService) http.Handler {
@@ -92,6 +99,38 @@ func TestBacklogRemoveRunningIs409(t *testing.T) {
 	backlogTestRouter(service).ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/backlog/task-1", nil))
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestBacklogEnqueueKeepsTaskWhenSlotsReadFails(t *testing.T) {
+	service := &fakeBacklogService{slotsErr: errors.New("capacity unavailable")}
+	rec := httptest.NewRecorder()
+	backlogTestRouter(service).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/projects/demo/backlog", strings.NewReader(`{"prompt":"repair it"}`)))
+	var response BacklogTaskEnvelope
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); rec.Code != http.StatusCreated || err != nil || response.Task.ID != "task-ab12" || response.Slots != nil {
+		t.Fatalf("status=%d response=%+v body=%s", rec.Code, response, rec.Body.String())
+	}
+}
+
+func TestBacklogListPagesPastFiveHundred(t *testing.T) {
+	service := &fakeBacklogService{}
+	for i := 1; i <= 501; i++ {
+		service.tasks = append(service.tasks, domain.BacklogTask{
+			ID: domain.BacklogTaskID(fmt.Sprintf("task-%d", i)), ProjectID: "demo", Status: domain.BacklogQueued, QueueSeq: int64(i),
+		})
+	}
+	router := backlogTestRouter(service)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/backlog?project=demo", nil))
+	var first ListBacklogTasksResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &first); rec.Code != http.StatusOK || err != nil || len(first.Tasks) != 500 || first.NextOffset == nil || *first.NextOffset != 500 {
+		t.Fatalf("first page: status=%d tasks=%d next=%v err=%v", rec.Code, len(first.Tasks), first.NextOffset, err)
+	}
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/backlog?project=demo&offset=500", nil))
+	var second ListBacklogTasksResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &second); rec.Code != http.StatusOK || err != nil || len(second.Tasks) != 1 || second.Tasks[0].ID != "task-501" || second.Tasks[0].Position != 501 || second.NextOffset != nil {
+		t.Fatalf("second page: status=%d body=%s err=%v", rec.Code, rec.Body.String(), err)
 	}
 }
 

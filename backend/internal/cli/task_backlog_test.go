@@ -60,6 +60,35 @@ func TestTaskAddRequiresProjectAndPrompt(t *testing.T) {
 	}
 }
 
+func TestTaskAddPrintsCommittedIDWithoutSlots(t *testing.T) {
+	cfg := setConfigEnv(t)
+	server := taskServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"task":{"id":"task-ab12","projectId":"demo","status":"queued"},"position":0}`)
+	})
+	writeRunFileFor(t, cfg, server)
+	out, errOut, err := executeCLI(t, Deps{ProcessAlive: func(int) bool { return true }},
+		"task", "add", "--project", "demo", "--prompt", "work")
+	if err != nil || out != "Queued task-ab12 in demo\n" {
+		t.Fatalf("stdout=%q stderr=%q err=%v", out, errOut, err)
+	}
+}
+
+func TestTaskListShowsContinuation(t *testing.T) {
+	cfg := setConfigEnv(t)
+	server := taskServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/backlog" || r.URL.Query().Get("offset") != "500" || r.URL.Query().Get("all") != "true" {
+			t.Errorf("request=%s", r.URL)
+		}
+		_, _ = io.WriteString(w, `{"tasks":[{"id":"task-501","projectId":"demo","position":501}],"projects":[],"nextOffset":1000}`)
+	})
+	writeRunFileFor(t, cfg, server)
+	out, errOut, err := executeCLI(t, Deps{ProcessAlive: func(int) bool { return true }},
+		"task", "ls", "--all", "--offset", "500")
+	if err != nil || !strings.Contains(out, "task-501") || !strings.Contains(out, "--offset 1000") {
+		t.Fatalf("stdout=%q stderr=%q err=%v", out, errOut, err)
+	}
+}
+
 func TestTaskListPrintsTableAndMachineScope(t *testing.T) {
 	cfg := setConfigEnv(t)
 	server := taskServer(t, func(w http.ResponseWriter, r *http.Request) {

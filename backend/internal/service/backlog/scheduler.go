@@ -69,27 +69,34 @@ func (s *Service) Tick(ctx context.Context, at time.Time) error {
 		if ctx.Err() != nil {
 			return errors.Join(append(problems, ctx.Err())...)
 		}
-		s.launchMu.Lock()
-		if s.launching[project] != nil || s.paused[project] > 0 {
-			s.launchMu.Unlock()
+		finish := s.beginLaunch(project)
+		if finish == nil {
 			continue
 		}
-		done := make(chan struct{})
-		s.launching[project] = done
-		s.launchMu.Unlock()
 		s.launches.Go(func() {
-			defer func() {
-				s.launchMu.Lock()
-				delete(s.launching, project)
-				close(done)
-				s.launchMu.Unlock()
-			}()
+			defer finish()
 			if err := s.startProject(ctx, project); err != nil && !errors.Is(err, context.Canceled) {
 				s.logger.Warn("backlog: project pass failed", "project", project, "err", err)
 			}
 		})
 	}
 	return errors.Join(problems...)
+}
+
+func (s *Service) beginLaunch(project domain.ProjectID) func() {
+	s.launchMu.Lock()
+	defer s.launchMu.Unlock()
+	if s.launching[project] != nil || s.paused[project] > 0 {
+		return nil
+	}
+	done := make(chan struct{})
+	s.launching[project] = done
+	return func() {
+		s.launchMu.Lock()
+		defer s.launchMu.Unlock()
+		delete(s.launching, project)
+		close(done)
+	}
 }
 
 // WaitForLaunches drains the current passes after the caller stops ticking.
@@ -145,7 +152,7 @@ func (s *Service) startProject(ctx context.Context, project domain.ProjectID) er
 			break
 		}
 		now := s.clock().UTC()
-		task, ok, err := s.store.ClaimBacklogQueueHead(ctx, project, now, now.Add(spawnLease))
+		task, ok, err := s.store.ClaimBacklogQueueHead(ctx, project, now, now.Add(spawnLease), "")
 		if err != nil || !ok {
 			return err
 		}
@@ -155,6 +162,30 @@ func (s *Service) startProject(ctx context.Context, project domain.ProjectID) er
 		}
 	}
 	return nil
+}
+
+func (s *Service) startEnqueuedTask(ctx context.Context, task domain.BacklogTask) domain.BacklogTask {
+	finish := s.beginLaunch(task.ProjectID)
+	if finish == nil {
+		return task
+	}
+	defer finish()
+	used, limit, err := s.Slots(ctx, task.ProjectID)
+	if err != nil || used >= limit {
+		return task
+	}
+	now := s.clock().UTC()
+	claim, ok, err := s.store.ClaimBacklogQueueHead(ctx, task.ProjectID, now, now.Add(spawnLease), task.ID)
+	if err != nil || !ok {
+		return task
+	}
+	if _, err := s.dispatch(ctx, claim); err != nil {
+		s.logger.Warn("backlog: start on enqueue failed", "task", task.ID, "err", err)
+	}
+	if current, ok, err := s.store.GetBacklogTask(context.WithoutCancel(ctx), task.ID); err == nil && ok {
+		return current
+	}
+	return claim
 }
 
 // dispatch reports whether this project should stop starting tasks this pass.
@@ -177,8 +208,13 @@ func (s *Service) dispatch(ctx context.Context, task domain.BacklogTask) (bool, 
 		_, err := s.store.ReleaseBacklogTask(bg, task.ID, task.ErrorMessage, task.NotBefore, false, now)
 		return true, err
 	}
+	var parent domain.SessionID
+	if task.CreatedBy != "human" {
+		parent = domain.SessionID(task.CreatedBy)
+	}
 	session, _, _, spawnErr := s.spawner.Spawn(ctx, ports.SpawnConfig{
 		ProjectID: task.ProjectID, IssueID: task.IssueID, Kind: domain.KindWorker, Harness: task.Harness,
+		ParentSessionID: parent, RequireParentSession: parent != "",
 		AgentConfig:    ports.AgentConfig{Model: task.Model, Effort: task.Effort},
 		EffortOverride: task.Model != "" || task.Effort != "",
 		Prompt:         task.Prompt, DisplayName: task.Name, DisplayNameExplicit: task.Name != "",

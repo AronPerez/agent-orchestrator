@@ -26,7 +26,7 @@ ORDER BY
     CASE WHEN status IN ('starting', 'running', 'queued') THEN priority ELSE 0 END,
     CASE WHEN status IN ('starting', 'running', 'queued') THEN queue_seq ELSE 0 END,
     updated_at DESC, id
-LIMIT sqlc.arg(row_limit);
+LIMIT sqlc.arg(row_limit) OFFSET sqlc.arg(row_offset);
 
 -- name: BacklogQueuePosition :one
 SELECT COUNT(*) FROM backlog_tasks
@@ -53,6 +53,7 @@ WHERE id = (
       AND (head.expires_at IS NULL OR head.expires_at > sqlc.arg(now))
     ORDER BY head.priority, head.queue_seq LIMIT 1
 )
+  AND (sqlc.arg(only_id) = '' OR id = sqlc.arg(only_id))
   AND (not_before IS NULL OR not_before <= sqlc.arg(now))
 RETURNING *;
 

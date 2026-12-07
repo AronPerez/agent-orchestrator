@@ -369,8 +369,9 @@ func projectOrchestratorScope(project promptProject) orchestratorScope {
 			strings.ReplaceAll(`- `+"`"+`ao session ls --project %s`+"`"+` - list sessions for this project.`, "%s", project.ID),
 		},
 		spawn: []string{
-			strings.ReplaceAll(`- `+"`"+`ao spawn --project %s --name "<label>" --prompt "<clear worker task>"`+"`"+` - spawn a freeform worker.`, "%s", project.ID),
-			strings.ReplaceAll(`- `+"`"+`ao spawn --project %s --name "<label>" --issue <issue-id>`+"`"+` - spawn a worker for an issue.`, "%s", project.ID),
+			strings.ReplaceAll(`- `+"`"+`ao spawn --queue-if-full --project %s --name "<label>" --prompt "<clear worker task>"`+"`"+` - start or queue a project worker. Add `+"`"+`--issue <issue-id>`+"`"+` to link an issue.`, "%s", project.ID),
+			"- Set urgency with `--priority urgent|high|normal|low`. You decide what to do and how urgent it is. The daemon starts queued work in order when a backlog slot frees. Keep no private list of pending work. Inspect it with `ao task ls --project " + project.ID + "`, reorder it with `ao task bump <task-id>`, or drop it with `ao task rm <task-id>`.",
+			"- A queued task has a task ID. Use its linked session ID to contact the worker after it starts. Use immediate `ao spawn` when the assignment needs `--claim-pr`, `--plan-first`, or a custom branch.",
 		},
 		firstStep:  `1. Inspect current state with ` + "`" + `ao status` + "`" + `.`,
 		links:      true,

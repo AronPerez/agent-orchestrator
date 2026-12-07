@@ -532,6 +532,55 @@ func TestSpawnConfirmationIncludesDisplayName(t *testing.T) {
 	}
 }
 
+func TestSpawnQueueFlagsUseBacklog(t *testing.T) {
+	for _, flag := range []string{"--queue", "--queue-if-full"} {
+		t.Run(flag, func(t *testing.T) {
+			cfg := setConfigEnv(t)
+			server := taskServer(t, func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/demo":
+					_, _ = io.WriteString(w, `{"project":{"id":"demo","config":{"worker":{"agent":"codex"}}}}`)
+				case r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects/demo/backlog":
+					var in enqueueBacklogTaskDTO
+					if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.StartIfAvailable != (flag == "--queue-if-full") ||
+						in.Name != "worker" || in.Priority != "high" || in.Prompt != "fix it" || in.IssueID != "42" || in.Harness != "" {
+						t.Errorf("enqueue=%+v err=%v", in, err)
+					}
+					if in.StartIfAvailable {
+						_, _ = io.WriteString(w, `{"task":{"id":"task-1","sessionId":"demo-1","status":"running","name":"worker"}}`)
+					} else {
+						_, _ = io.WriteString(w, `{"task":{"id":"task-1","projectId":"demo","status":"queued"},"position":2}`)
+					}
+				default:
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL)
+					http.NotFound(w, r)
+				}
+			})
+			writeRunFileFor(t, cfg, server)
+			out, errOut, err := executeCLI(t, Deps{ProcessAlive: func(int) bool { return true }},
+				"spawn", flag, "--project", "demo", "--name", "worker", "--prompt", "fix it", "--issue", "42", "--priority", "high")
+			want := "Queued task-1 at position 2 in demo"
+			if flag == "--queue-if-full" {
+				want = `spawned session demo-1 "worker" (backlog task task-1)`
+			}
+			if err != nil || strings.TrimSpace(out) != want {
+				t.Fatalf("stdout=%q stderr=%q err=%v", out, errOut, err)
+			}
+		})
+	}
+}
+
+func TestSpawnQueueRejectsIncompatibleFlags(t *testing.T) {
+	for _, extra := range [][]string{
+		{"--queue-if-full"}, {"--claim-pr", "42"}, {"--kind", "orchestrator"}, {"--plan-first"}, {"--permission", "auto"},
+	} {
+		args := append([]string{"spawn", "--queue", "--project", "demo", "--name", "worker", "--prompt", "fix it"}, extra...)
+		if _, _, err := executeCLI(t, Deps{}, args...); err == nil || ExitCode(err) != 2 {
+			t.Errorf("%v: error=%v", args, err)
+		}
+	}
+}
+
 func TestSpawnResolvesProjectFromEnvAndDefaultAgent(t *testing.T) {
 	cfg := setConfigEnv(t)
 	var requests []string

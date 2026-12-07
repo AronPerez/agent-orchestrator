@@ -2416,6 +2416,29 @@ func TestSpawn_OrchestratorPermissionCeilingUsesParentSessionWithoutChat(t *test
 	}
 }
 
+type parentDeletedWithConversationStore struct{ *fakeStore }
+
+func (s parentDeletedWithConversationStore) ConversationForSession(_ context.Context, id domain.SessionID) (domain.ConversationRecord, error) {
+	delete(s.sessions, id)
+	return domain.ConversationRecord{}, domain.ErrNoConversation
+}
+
+func TestSpawn_RequiresDeferredCreatorThroughPermissionLookup(t *testing.T) {
+	for _, deletedDuringLookup := range []bool{false, true} {
+		m, st, rt, _ := newManager()
+		if deletedDuringLookup {
+			st.sessions["mer-0"] = domain.SessionRecord{ID: "mer-0", ProjectID: "mer", Kind: domain.KindOrchestrator}
+			m.store = parentDeletedWithConversationStore{st}
+		}
+		_, _, _, err := m.Spawn(t.Context(), ports.SpawnConfig{
+			ProjectID: "mer", Kind: domain.KindWorker, ParentSessionID: "mer-0", RequireParentSession: true,
+		})
+		if !errors.Is(err, ErrSpawnParentMissing) || rt.created != 0 {
+			t.Fatalf("deleted during lookup=%t: spawn error=%v runtimes=%d, want refusal before start", deletedDuringLookup, err, rt.created)
+		}
+	}
+}
+
 func TestSpawn_MastraDefaultDoesNotBecomeProjectPermissionCeiling(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -9635,7 +9658,7 @@ func TestSpawnOrchestrator_UsesCoordinatorPrompt(t *testing.T) {
 	systemPrompt := agent.lastLaunch.SystemPrompt
 	for _, want := range []string{
 		"You are the human-facing orchestrator for project mer",
-		`ao spawn --project mer --name "<label>" --prompt "<clear worker task>"`,
+		`ao spawn --queue-if-full --project mer --name "<label>" --prompt "<clear worker task>"`,
 		"Before running `ao spawn`, count the `--name` label yourself",
 		"coordination-only by default",
 		"always spawn or redirect a worker session",

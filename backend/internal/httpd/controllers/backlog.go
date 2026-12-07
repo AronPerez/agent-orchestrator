@@ -2,6 +2,7 @@ package controllers
 
 import (
 	"context"
+	"math"
 	"net/http"
 	"sort"
 	"strconv"
@@ -22,6 +23,7 @@ import (
 type BacklogService interface {
 	Enqueue(context.Context, backlogsvc.EnqueueInput) (domain.BacklogTask, int, error)
 	List(context.Context, domain.BacklogFilter) ([]domain.BacklogTask, error)
+	QueuePosition(context.Context, domain.BacklogTask) (int, error)
 	Remove(context.Context, domain.BacklogTaskID) error
 	Bump(context.Context, domain.BacklogTaskID, *domain.BacklogPriority) (domain.BacklogTask, int, error)
 	Slots(context.Context, domain.ProjectID) (used, limit int, err error)
@@ -63,18 +65,17 @@ func (c *BacklogController) enqueue(w http.ResponseWriter, r *http.Request) {
 		ProjectID: domain.ProjectID(chi.URLParam(r, "id")), Name: req.Name, Prompt: req.Prompt,
 		IssueID: domain.IssueID(req.IssueID), Harness: domain.AgentHarness(req.Harness), Model: req.Model,
 		Effort: req.Effort, Priority: priority, ExpiresIn: time.Duration(req.ExpiresInSeconds) * time.Second,
-		CreatedBy: createdBy,
+		CreatedBy: createdBy, StartIfAvailable: req.StartIfAvailable,
 	})
 	if err != nil {
 		envelope.WriteError(w, r, err)
 		return
 	}
-	slots, err := c.slots(r.Context(), task.ProjectID)
-	if err != nil {
-		envelope.WriteError(w, r, err)
-		return
+	response := BacklogTaskEnvelope{Task: backlogTaskResponse(task, position), Position: position}
+	if slots, err := c.slots(r.Context(), task.ProjectID); err == nil {
+		response.Slots = &slots
 	}
-	envelope.WriteJSON(w, http.StatusCreated, BacklogTaskEnvelope{Task: backlogTaskResponse(task, position), Position: position, Slots: &slots})
+	envelope.WriteJSON(w, http.StatusCreated, response)
 }
 
 func (c *BacklogController) list(w http.ResponseWriter, r *http.Request) {
@@ -82,7 +83,15 @@ func (c *BacklogController) list(w http.ResponseWriter, r *http.Request) {
 		apispec.NotImplemented(w, r, http.MethodGet, "/api/v1/backlog")
 		return
 	}
-	filter := domain.BacklogFilter{}
+	filter := domain.BacklogFilter{Limit: domain.BacklogPageSize + 1}
+	if raw := r.URL.Query().Get("offset"); raw != "" {
+		offset, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || offset < 0 || offset > math.MaxInt64-domain.BacklogPageSize {
+			envelope.WriteAPIError(w, r, http.StatusBadRequest, "bad_request", "INVALID_QUERY", "offset must be a non-negative page offset", nil)
+			return
+		}
+		filter.Offset = offset
+	}
 	projectID := strings.TrimSpace(r.URL.Query().Get("project"))
 	if projectID != "" {
 		project := domain.ProjectID(projectID)
@@ -110,6 +119,12 @@ func (c *BacklogController) list(w http.ResponseWriter, r *http.Request) {
 		envelope.WriteError(w, r, err)
 		return
 	}
+	var nextOffset *int64
+	if len(tasks) > domain.BacklogPageSize {
+		tasks = tasks[:domain.BacklogPageSize]
+		next := filter.Offset + domain.BacklogPageSize
+		nextOffset = &next
+	}
 	positions := make(map[domain.ProjectID]int)
 	items := make([]BacklogTaskResponse, 0, len(tasks))
 	projects := make(map[domain.ProjectID]struct{})
@@ -117,8 +132,16 @@ func (c *BacklogController) list(w http.ResponseWriter, r *http.Request) {
 		projects[task.ProjectID] = struct{}{}
 		position := 0
 		if task.Status == domain.BacklogQueued {
-			positions[task.ProjectID]++
-			position = positions[task.ProjectID]
+			previous, seen := positions[task.ProjectID]
+			position = previous + 1
+			if filter.Offset > 0 && !seen {
+				position, err = c.Svc.QueuePosition(r.Context(), task)
+				if err != nil {
+					envelope.WriteError(w, r, err)
+					return
+				}
+			}
+			positions[task.ProjectID] = position
 		}
 		items = append(items, backlogTaskResponse(task, position))
 	}
@@ -139,7 +162,7 @@ func (c *BacklogController) list(w http.ResponseWriter, r *http.Request) {
 		}
 		summaries = append(summaries, BacklogProjectResponse{ProjectID: id, Slots: slots})
 	}
-	envelope.WriteJSON(w, http.StatusOK, ListBacklogTasksResponse{Tasks: items, Projects: summaries})
+	envelope.WriteJSON(w, http.StatusOK, ListBacklogTasksResponse{Tasks: items, Projects: summaries, NextOffset: nextOffset})
 }
 
 func (c *BacklogController) remove(w http.ResponseWriter, r *http.Request) {

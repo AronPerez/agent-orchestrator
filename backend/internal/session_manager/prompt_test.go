@@ -123,6 +123,9 @@ func TestBuildSystemPrompt_OrchestratorRequiresConfirmationAndAOOnlyDelegation(t
 		"operating-system deep links",
 		"ao session overlaps --project mer",
 		"before assigning implementation work",
+		"ao spawn --queue-if-full --project mer",
+		"Keep no private list of pending work",
+		"ao task ls --project mer",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("orchestrator prompt missing %q:\n%s", want, got)

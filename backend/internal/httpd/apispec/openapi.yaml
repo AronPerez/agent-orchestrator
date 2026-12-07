@@ -3839,6 +3839,16 @@ paths:
           type:
           - "null"
           - boolean
+      - description: Start at this offset in the current ordering. Each page has at
+          most 500 tasks.
+        in: query
+        name: offset
+        schema:
+          description: Start at this offset in the current ordering. Each page has
+            at most 500 tasks.
+          format: int64
+          minimum: 0
+          type: integer
       responses:
         "200":
           content:
@@ -32134,6 +32144,10 @@ components:
           type: string
         prompt:
           type: string
+        startIfAvailable:
+          description: Try to start the task immediately if it is at the head of the
+            queue and a backlog slot is free.
+          type: boolean
       required:
       - prompt
       type: object
@@ -33057,6 +33071,11 @@ components:
       type: object
     ListBacklogTasksResponse:
       properties:
+        nextOffset:
+          description: Offset of the next page, if any. Keep the same filters.
+          type:
+          - "null"
+          - integer
         projects:
           items:
             $ref: '#/components/schemas/BacklogProjectResponse'

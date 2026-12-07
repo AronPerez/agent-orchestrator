@@ -131,13 +131,16 @@ func (f *fakeStore) transition(id domain.BacklogTaskID, from []domain.BacklogTas
 	return true
 }
 
-func (f *fakeStore) ClaimBacklogQueueHead(_ context.Context, project domain.ProjectID, now, lease time.Time) (domain.BacklogTask, bool, error) {
+func (f *fakeStore) ClaimBacklogQueueHead(_ context.Context, project domain.ProjectID, now, lease time.Time, onlyID domain.BacklogTaskID) (domain.BacklogTask, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	tasks := f.sorted(func(t domain.BacklogTask) bool {
 		return t.ProjectID == project && t.Status == domain.BacklogQueued &&
 			(t.ExpiresAt == nil || t.ExpiresAt.After(now))
 	})
+	if len(tasks) > 0 && onlyID != "" && tasks[0].ID != onlyID {
+		return domain.BacklogTask{}, false, nil
+	}
 	if len(tasks) == 0 || (tasks[0].NotBefore != nil && tasks[0].NotBefore.After(now)) {
 		return domain.BacklogTask{}, false, nil
 	}

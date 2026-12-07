@@ -180,7 +180,8 @@ ao task wait my-app-3 --timeout 5m
 ```
 
 ## Project backlog
-+Manage the durable backlog that Orchestrator schedules for registered projects on this machine. The queue is machine-local. Its concurrency settings count only sessions started from the backlog; manual starts and issue intake use separate capacity.
+
+Manage the durable backlog that Orchestrator schedules for registered projects on this machine. Its concurrency settings count only sessions started from the backlog. Manual starts and issue intake use separate capacity.
 
 ### Queue a task
 
@@ -210,10 +211,14 @@ ao task add --project agent-orchestrator \
 ### List tasks
 
 ```bash
-ao task ls [--project <project-id>] [--all] [--json]
+ao task ls [--project <project-id>] [--all] [--offset <n>] [--json]
 ```
 
 By default, the list shows live queue work. `--all` also includes finished, failed, removed, and expired tasks. Capacity summaries are per project and per machine.
+
+Each page shows up to 500 tasks. If more are available, the output shows the
+next `--offset` and JSON output includes `nextOffset`. Repeat with the same
+filters. Offsets follow the current order, which can change as tasks move.
 
 ### Remove a queued task
 
@@ -222,6 +227,9 @@ ao task rm <task-id> [--json]
 ```
 
 Only queued tasks can be removed. If a task already started, end its linked session instead.
+
+If the session that queued a task is deleted before launch, the task fails
+and stays in history so a current session or a person can re-add it.
 
 ### Move a queued task forward
 

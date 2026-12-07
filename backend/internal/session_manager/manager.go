@@ -81,6 +81,8 @@ var (
 	// ErrSpawnPermissionExceedsPolicy rejects a worker mode more permissive than
 	// the project's role setting or an orchestrator parent's mode.
 	ErrSpawnPermissionExceedsPolicy = errors.New("session: spawn permission exceeds the project or parent permission ceiling")
+	// ErrSpawnParentMissing refuses a deferred launch whose creator was deleted.
+	ErrSpawnParentMissing = errors.New("session: the session that queued this worker no longer exists")
 	// ErrTerminalUnsupported means a terminal launch was requested for a
 	// harness that runs in Chat only. Unlike ports.ErrChatUnsupported it must
 	// not prompt a terminal retry. The API maps it to a 400.
@@ -1260,10 +1262,15 @@ func (m *Manager) Spawn(ctx context.Context, cfg ports.SpawnConfig) (result doma
 	if cfg.ParentSessionID == "" {
 		cfg.ParentHostID = ""
 	}
+	var parent domain.SessionRecord
 	if cfg.ParentSessionID != "" && cfg.ParentHostID == "" {
-		parent, found, err := m.store.GetSession(ctx, cfg.ParentSessionID)
+		var found bool
+		parent, found, err = m.store.GetSession(ctx, cfg.ParentSessionID)
 		if err != nil {
 			return domain.SessionRecord{}, 0, 0, errors.Errorf("spawn: load parent: %w", err)
+		}
+		if !found && cfg.RequireParentSession {
+			return domain.SessionRecord{}, 0, 0, ErrSpawnParentMissing
 		}
 		// Preserve stale/cross-project caller behavior without recording false lineage.
 		if !found || parent.ProjectID != cfg.ProjectID {
@@ -1296,40 +1303,39 @@ func (m *Manager) Spawn(ctx context.Context, cfg ports.SpawnConfig) (result doma
 	}
 	// A parent on another host is not a local session to inherit from.
 	if cfg.ParentSessionID != "" && cfg.ParentHostID == "" {
-		parentPermission, isOrchestrator, sameProject, err := m.inheritedSpawnPermissions(ctx, cfg.ProjectID, cfg.ParentSessionID)
+		parentPermission, err := m.inheritedSpawnPermission(ctx, parent, cfg.RequireParentSession)
 		if err != nil {
 			return domain.SessionRecord{}, 0, 0, errors.Errorf("spawn: %w", err)
 		}
-		if sameProject {
-			ceiling := projectPermission
-			if ceiling == "" && isOrchestrator {
-				ceiling = parentPermission
-				if ceiling == "" {
-					ceiling = ports.PermissionModeAuto
+		isOrchestrator := parent.Kind == domain.KindOrchestrator
+		ceiling := projectPermission
+		if ceiling == "" && isOrchestrator {
+			ceiling = parentPermission
+			if ceiling == "" {
+				ceiling = ports.PermissionModeAuto
+			}
+		}
+		requested := cfg.AgentConfig.Permissions
+		if requested == "" && resolvedHarness == domain.HarnessUnreal {
+			requested = ports.PermissionModeBypassPermissions
+		}
+		if requested != "" && ceiling != "" {
+			allowed := false
+			for _, mode := range ports.PermissionModesStrictestFirst {
+				if mode == requested {
+					allowed = true
+					break
+				}
+				if mode == ceiling {
+					break
 				}
 			}
-			requested := cfg.AgentConfig.Permissions
-			if requested == "" && resolvedHarness == domain.HarnessUnreal {
-				requested = ports.PermissionModeBypassPermissions
+			if !allowed {
+				return domain.SessionRecord{}, 0, 0, errors.Errorf("spawn: %w: requested %q exceeds %q", ErrSpawnPermissionExceedsPolicy, requested, ceiling)
 			}
-			if requested != "" && ceiling != "" {
-				allowed := false
-				for _, mode := range ports.PermissionModesStrictestFirst {
-					if mode == requested {
-						allowed = true
-						break
-					}
-					if mode == ceiling {
-						break
-					}
-				}
-				if !allowed {
-					return domain.SessionRecord{}, 0, 0, errors.Errorf("spawn: %w: requested %q exceeds %q", ErrSpawnPermissionExceedsPolicy, requested, ceiling)
-				}
-			}
-			if isOrchestrator && cfg.AgentConfig.Permissions == "" && projectPermission == "" {
-				cfg.AgentConfig.Permissions = parentPermission
-			}
+		}
+		if isOrchestrator && cfg.AgentConfig.Permissions == "" && projectPermission == "" {
+			cfg.AgentConfig.Permissions = parentPermission
 		}
 	}
 	// A per-project role override picks the harness when the spawn names none,
@@ -2641,38 +2647,38 @@ func containsString(values []string, value string) bool {
 	return false
 }
 
-// inheritedSpawnPermissions identifies an in-project parent and derives a
-// worker override only from an orchestrator. Saved Chat settings take precedence
-// over the orchestrator's starting permission mode.
-func (m *Manager) inheritedSpawnPermissions(ctx context.Context, projectID domain.ProjectID, parentID domain.SessionID) (domain.PermissionMode, bool, bool, error) {
-	parent, ok, err := m.store.GetSession(ctx, parentID)
-	if err != nil {
-		return "", false, false, errors.Errorf("load parent session %s: %w", parentID, err)
-	}
-	if !ok || parent.ProjectID != projectID {
-		return "", false, false, nil
-	}
+// inheritedSpawnPermission prefers the parent's saved Chat approval mode over
+// its starting mode.
+func (m *Manager) inheritedSpawnPermission(ctx context.Context, parent domain.SessionRecord, requireParent bool) (domain.PermissionMode, error) {
 	if parent.Kind != domain.KindOrchestrator {
-		// AO_SESSION_ID is available in every session, not only orchestrators.
-		// Workers do not provide an inherited mode, but the project's ceiling
-		// still applies to a worker-initiated spawn.
-		return "", false, true, nil
+		return "", nil
 	}
 	conversations, ok := m.store.(conversationSettingsStore)
 	if !ok {
-		return parent.Metadata.Permissions, true, true, nil
+		return parent.Metadata.Permissions, nil
 	}
-	conversation, err := conversations.ConversationForSession(ctx, parentID)
+	conversation, err := conversations.ConversationForSession(ctx, parent.ID)
 	if errors.Is(err, domain.ErrNoConversation) {
-		return parent.Metadata.Permissions, true, true, nil
+		// Deletion also removes the conversation, which may have a stricter
+		// mode than the parent record. Only fall back for a surviving parent.
+		if requireParent {
+			_, found, err := m.store.GetSession(ctx, parent.ID)
+			if err != nil {
+				return "", errors.Errorf("reload parent session %s: %w", parent.ID, err)
+			}
+			if !found {
+				return "", ErrSpawnParentMissing
+			}
+		}
+		return parent.Metadata.Permissions, nil
 	}
 	if err != nil {
-		return "", false, false, errors.Errorf("load parent conversation %s: %w", parentID, err)
+		return "", errors.Errorf("load parent conversation %s: %w", parent.ID, err)
 	}
 	if conversation.Settings.ApprovalMode != "" {
-		return conversation.Settings.ApprovalMode, true, true, nil
+		return conversation.Settings.ApprovalMode, nil
 	}
-	return parent.Metadata.Permissions, true, true, nil
+	return parent.Metadata.Permissions, nil
 }
 
 // loadProject loads the project record so spawn can resolve its per-project

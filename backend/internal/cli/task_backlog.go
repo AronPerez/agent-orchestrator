@@ -1,8 +1,10 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"strconv"
 	"strings"
@@ -53,8 +55,9 @@ type backlogTaskEnvelopeDTO struct {
 }
 
 type backlogListDTO struct {
-	Tasks    []backlogTaskDTO    `json:"tasks"`
-	Projects []backlogProjectDTO `json:"projects"`
+	Tasks      []backlogTaskDTO    `json:"tasks"`
+	Projects   []backlogProjectDTO `json:"projects"`
+	NextOffset *int64              `json:"nextOffset,omitempty"`
 }
 
 type enqueueBacklogTaskDTO struct {
@@ -66,6 +69,7 @@ type enqueueBacklogTaskDTO struct {
 	Effort           string `json:"effort,omitempty"`
 	Priority         string `json:"priority,omitempty"`
 	ExpiresInSeconds int64  `json:"expiresInSeconds,omitempty"`
+	StartIfAvailable bool   `json:"startIfAvailable,omitempty"`
 }
 
 type bumpBacklogTaskDTO struct {
@@ -88,18 +92,14 @@ func newTaskAddCommand(ctx *commandContext) *cobra.Command {
 			return err
 		}
 		body := enqueueBacklogTaskDTO{Name: name, Prompt: prompt, IssueID: issue, Harness: harness, Model: model, Effort: effort, Priority: priority, ExpiresInSeconds: int64(expiresIn / time.Second)}
-		var response backlogTaskEnvelopeDTO
-		if err := ctx.postJSON(cmd.Context(), "projects/"+url.PathEscape(project)+"/backlog", body, &response); err != nil {
+		response, err := ctx.enqueueBacklogTask(cmd.Context(), project, body)
+		if err != nil {
 			return err
 		}
 		if jsonOutput {
 			return writeJSON(cmd.OutOrStdout(), response)
 		}
-		if response.Slots == nil {
-			return errors.New("daemon backlog response is missing slot capacity")
-		}
-		_, err = fmt.Fprintf(cmd.OutOrStdout(), "Queued %s at position %d in %s (%d of %d backlog slots in use)\n", response.Task.ID, response.Position, response.Task.ProjectID, response.Slots.Used, response.Slots.Limit)
-		return err
+		return writeBacklogEnqueue(cmd.OutOrStdout(), response)
 	}}
 	f := cmd.Flags()
 	f.StringVar(&project, "project", "", "Project id (required)")
@@ -115,9 +115,44 @@ func newTaskAddCommand(ctx *commandContext) *cobra.Command {
 	return cmd
 }
 
+func (c *commandContext) enqueueBacklogTask(ctx context.Context, project string, body enqueueBacklogTaskDTO) (backlogTaskEnvelopeDTO, error) {
+	var response backlogTaskEnvelopeDTO
+	path := "projects/" + url.PathEscape(project) + "/backlog"
+	post := c.postJSON
+	if body.StartIfAvailable {
+		post = c.postSetupJSON
+	}
+	err := post(ctx, path, body, &response)
+	return response, err
+}
+
+func writeBacklogEnqueue(out io.Writer, response backlogTaskEnvelopeDTO) error {
+	task := response.Task
+	var message string
+	switch {
+	case task.SessionID != "":
+		message = fmt.Sprintf("spawned session %s %q (backlog task %s)", task.SessionID, task.Name, task.ID)
+	case task.Status != "" && task.Status != "queued":
+		message = fmt.Sprintf("Backlog task %s in %s is %s", task.ID, task.ProjectID, task.Status)
+		if task.ErrorMessage != "" {
+			message += ": " + task.ErrorMessage
+		}
+	case response.Position > 0:
+		message = fmt.Sprintf("Queued %s at position %d in %s", task.ID, response.Position, task.ProjectID)
+	default:
+		message = fmt.Sprintf("Queued %s in %s", task.ID, task.ProjectID)
+	}
+	if response.Slots != nil {
+		message += fmt.Sprintf(" (%d of %d backlog slots in use)", response.Slots.Used, response.Slots.Limit)
+	}
+	_, err := fmt.Fprintln(out, message)
+	return err
+}
+
 func newTaskListCommand(ctx *commandContext) *cobra.Command {
 	var project string
 	var all, jsonOutput bool
+	var offset int64
 	cmd := &cobra.Command{Use: "ls", Aliases: []string{"list"}, Short: "List queued project tasks", Args: usageArgs(cobra.NoArgs), RunE: func(cmd *cobra.Command, _ []string) error {
 		query := url.Values{}
 		if strings.TrimSpace(project) != "" {
@@ -125,6 +160,12 @@ func newTaskListCommand(ctx *commandContext) *cobra.Command {
 		}
 		if all {
 			query.Set("all", "true")
+		}
+		if offset < 0 {
+			return usageError{errors.New("--offset must be non-negative")}
+		}
+		if offset > 0 {
+			query.Set("offset", strconv.FormatInt(offset, 10))
 		}
 		var response backlogListDTO
 		if err := ctx.getJSON(cmd.Context(), apiPath("backlog", query), &response); err != nil {
@@ -156,10 +197,15 @@ func newTaskListCommand(ctx *commandContext) *cobra.Command {
 				return err
 			}
 		}
+		if response.NextOffset != nil {
+			_, err := fmt.Fprintf(cmd.OutOrStdout(), "More tasks are available. Repeat with the same filters and --offset %d.\n", *response.NextOffset)
+			return err
+		}
 		return nil
 	}}
 	cmd.Flags().StringVar(&project, "project", "", "Filter by project id")
 	cmd.Flags().BoolVar(&all, "all", false, "Include finished, failed, removed and expired tasks")
+	cmd.Flags().Int64Var(&offset, "offset", 0, "Start at this offset in the current ordering (500 tasks per page)")
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Print JSON")
 	return cmd
 }

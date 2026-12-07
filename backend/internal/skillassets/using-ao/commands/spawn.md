@@ -32,10 +32,25 @@ ao spawn [flags]
 | `--project string` | Project id to spawn the session in | Optional when `--standalone` is used; defaults to `AO_PROJECT_ID` or the current repo's registered project |
 | `--standalone` | Spawn a projectless worker session in an Orchestrator-managed directory | Disabled when `--project` is set |
 | `--prompt string` | Initial prompt for the agent | - |
+| `--queue` | Add the worker to the project backlog for the scheduler to start | Off |
+| `--queue-if-full` | Try to start the worker now when it is next and a backlog slot is free. Otherwise, leave it queued | Off |
+| `--priority string` | Backlog start-order band with either queue flag | `normal` |
 | `--skip-agent-check` | Skip CLI readiness warnings; the daemon still validates launch readiness | - |
 | `--tracker-provider string` | Issue tracker provider: `github` or `gitlab` | `github` |
 
 `--agent` is an alias for `--harness`.
+
+The queue flags are mutually exclusive and require a local registered project
+worker with `--prompt`. They support `--issue`, `--agent`, `--model` and
+`--effort`. The daemon resolves worker defaults and checks launch readiness
+when it starts the task. Use ordinary `ao spawn` for PR claims, plan-first
+workers, custom branches and other session-specific settings.
+
+Both flags return a durable backlog task. With `--json`, read `task.id` and
+`task.status`. If the task started, `task.sessionId` identifies its worker.
+Use `ao task ls --project <id>` to find the session after a queued task starts.
+Both flags use the project backlog cap. An ordinary spawn starts immediately
+and uses no backlog slot.
 
 With `--host`, pass `--project` explicitly (or use `--standalone`): local
 `AO_PROJECT_ID`, `AO_SESSION_ID`, and the current directory never select a
@@ -56,6 +71,11 @@ Available harnesses: `claude-code`, `codex`, `aider`, `opencode`, `opencode-v2`,
 `command-code` is Terminal UI only: spawn it with `--agent command-code --mode tui`.
 
 ## Examples
+
+```bash
+ao spawn --queue-if-full --project agent-orchestrator --name "Fix session leak" \
+  --priority high --prompt "Diagnose and fix the session leak."
+```
 
 ```bash
 # Spawn a worker for issue 142 in the agent-orchestrator project
