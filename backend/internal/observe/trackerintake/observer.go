@@ -45,6 +45,7 @@ type Store interface {
 	ReconcileTrackerIntakeClaims(ctx context.Context, projectID domain.ProjectID, handledAt time.Time) error
 	ListTrackerIntakeHandled(ctx context.Context, projectID domain.ProjectID) ([]domain.TrackerIntakeHandledRecord, error)
 	ListPendingTrackerIntakeClaims(ctx context.Context) ([]domain.TrackerIntakePendingClaim, error)
+	ListBacklogIssueIDs(ctx context.Context, projectID domain.ProjectID) ([]domain.IssueID, error)
 }
 
 // Spawner is the session creation surface used by intake.
@@ -231,7 +232,19 @@ func (o *Observer) pollProject(ctx context.Context, project domain.ProjectRecord
 		}
 		handled[i].IssueID = issueID
 	}
+	queued, err := o.store.ListBacklogIssueIDs(ctx, projectID)
+	if err != nil {
+		o.logger.Error("tracker intake: list backlog issues failed", "project", project.ID, "err", err)
+		return true
+	}
 	seen, active := intakeSessionState(sessions, pending, handled, projectID)
+	// A ticket in the backlog starts through the backlog, never also from here.
+	for _, issueID := range queued {
+		if canonical, ok := trackerref.Resolve(issueID, project); ok {
+			issueID = canonical
+		}
+		seen[issueID] = true
+	}
 	remaining := cfg.Limits.RemainingStarts(active, 0)
 	if remaining == 0 {
 		o.logger.Debug("tracker intake: project at automated session capacity", "project", project.ID, "active", active, "maxConcurrent", cfg.Limits.MaxConcurrent)

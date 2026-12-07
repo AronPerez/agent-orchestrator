@@ -73,6 +73,20 @@ func (s *Store) ListBacklogTasks(ctx context.Context, filter domain.BacklogFilte
 	return backlogTasksFromGen(rows), nil
 }
 
+// ListBacklogIssueIDs returns the tickets the project's backlog holds or has
+// already worked. Removed, failed and expired tasks are not included.
+func (s *Store) ListBacklogIssueIDs(ctx context.Context, projectID domain.ProjectID) ([]domain.IssueID, error) {
+	rows, err := s.qr.ListBacklogIssueIDs(ctx, projectID)
+	if err != nil {
+		return nil, fmt.Errorf("list backlog issues of %s: %w", projectID, err)
+	}
+	ids := make([]domain.IssueID, len(rows))
+	for i, row := range rows {
+		ids[i] = domain.IssueID(row)
+	}
+	return ids, nil
+}
+
 // BacklogQueuePosition is the task's 1-based place in its project's queue.
 func (s *Store) BacklogQueuePosition(ctx context.Context, task domain.BacklogTask) (int, error) {
 	n, err := s.qr.BacklogQueuePosition(ctx, gen.BacklogQueuePositionParams{

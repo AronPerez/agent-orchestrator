@@ -28,6 +28,12 @@ ORDER BY
     updated_at DESC, id
 LIMIT sqlc.arg(row_limit) OFFSET sqlc.arg(row_offset);
 
+-- name: ListBacklogIssueIDs :many
+-- Tickets the backlog holds or has already worked: tracker intake leaves them alone.
+SELECT DISTINCT issue_id FROM backlog_tasks
+WHERE project_id = sqlc.arg(project_id) AND issue_id <> ''
+  AND status IN ('queued', 'starting', 'running', 'finished');
+
 -- name: BacklogQueuePosition :one
 SELECT COUNT(*) FROM backlog_tasks
 WHERE status = 'queued' AND project_id = sqlc.arg(project_id)

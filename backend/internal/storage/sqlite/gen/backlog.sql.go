@@ -378,6 +378,36 @@ func (q *Queries) ListActiveBacklogTasks(ctx context.Context) ([]BacklogTask, er
 	return items, nil
 }
 
+const listBacklogIssueIDs = `-- name: ListBacklogIssueIDs :many
+SELECT DISTINCT issue_id FROM backlog_tasks
+WHERE project_id = ?1 AND issue_id <> ''
+  AND status IN ('queued', 'starting', 'running', 'finished')
+`
+
+// Tickets the backlog holds or has already worked: tracker intake leaves them alone.
+func (q *Queries) ListBacklogIssueIDs(ctx context.Context, projectID domain.ProjectID) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listBacklogIssueIDs, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var issue_id string
+		if err := rows.Scan(&issue_id); err != nil {
+			return nil, err
+		}
+		items = append(items, issue_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listBacklogQueueProjects = `-- name: ListBacklogQueueProjects :many
 SELECT DISTINCT project_id FROM backlog_tasks
 WHERE status = 'queued'
