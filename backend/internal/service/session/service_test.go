@@ -3746,6 +3746,46 @@ func TestSpawnEnrichesIssueContextFromTracker(t *testing.T) {
 	}
 }
 
+// Intake and the backlog store the canonical id ("<provider>:owner/repo#n"):
+// the launch must still read that issue.
+func TestSpawnIssueContextReadsCanonicalIDs(t *testing.T) {
+	for _, tc := range []struct {
+		id       domain.IssueID
+		provider domain.TrackerProvider
+		native   string
+		host     string
+	}{
+		{"github:acme/repo#42", domain.TrackerProviderGitHub, "acme/repo#42", ""},
+		{"gitlab:group/repo#7", domain.TrackerProviderGitLab, "group/repo#7", ""},
+		{"gitlab:group/sub/repo#7@gitlab.example.com", domain.TrackerProviderGitLab, "group/sub/repo#7", "gitlab.example.com"},
+	} {
+		st := newFakeStore()
+		st.projects["mer"] = domain.ProjectRecord{ID: "mer", RepoOriginURL: "https://github.com/acme/repo.git"}
+		tracker := &fakeTracker{issue: domain.Issue{Title: "Fix it"}}
+		svc := NewWithDeps(Deps{Manager: &fakeCommander{}, Store: st, Tracker: tracker})
+		if _, _, _, err := svc.Spawn(context.Background(), ports.SpawnConfig{ProjectID: "mer", Kind: domain.KindWorker, IssueID: tc.id}); err != nil {
+			t.Fatalf("Spawn %s: %v", tc.id, err)
+		}
+		if len(tracker.ids) != 1 || tracker.ids[0].Provider != tc.provider || tracker.ids[0].Native != tc.native || tracker.ids[0].Host != tc.host {
+			t.Errorf("%s: tracker ids = %+v, want %s %s %q", tc.id, tracker.ids, tc.provider, tc.native, tc.host)
+		}
+	}
+}
+
+// Intake's prompt already holds the ticket, so the launch does not add it again.
+func TestSpawnFromIntakeDoesNotRepeatTheIssue(t *testing.T) {
+	st := newFakeStore()
+	st.projects["mer"] = domain.ProjectRecord{ID: "mer", RepoOriginURL: "https://github.com/acme/repo.git"}
+	tracker := &fakeTracker{issue: domain.Issue{Title: "Fix it"}}
+	svc := NewWithDeps(Deps{Manager: &fakeCommander{}, Store: st, Tracker: tracker})
+	cfg := svc.withIssueContext(context.Background(), ports.SpawnConfig{
+		ProjectID: "mer", Kind: domain.KindWorker, IssueID: "github:acme/repo#42", TrackerIntakeLimits: &domain.AutomatedSessionLimits{},
+	}, st.projects["mer"])
+	if cfg.IssueContext != "" || len(tracker.ids) != 0 {
+		t.Fatalf("intake spawn read the issue again: %+v, %q", tracker.ids, cfg.IssueContext)
+	}
+}
+
 func TestSpawnIssueContextFetchFailureFallsBack(t *testing.T) {
 	st := newFakeStore()
 	st.projects["mer"] = domain.ProjectRecord{ID: "mer", RepoOriginURL: "https://github.com/acme/repo"}
