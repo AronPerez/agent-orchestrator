@@ -232,9 +232,11 @@ describe("DecisionCallOverlay", () => {
 		expect(within(dialog).getByRole("textbox", { name: "Note for the session" })).toHaveValue("not sent yet");
 		expect(router.history.location.href).toBe("/sessions/w-1");
 
-		// Another navigation of the page behind is not the link that was refused.
+		// Later navigations of the page behind are not the link that was refused,
+		// not even one to the same address (a deep link, a shortcut).
 		unblock();
 		act(() => router.history.push("/sessions/w-2"));
+		act(() => router.history.push("/decisions?call=dec_2"));
 		expect(openId()).toBe("dec_1");
 		// The note is still unsent, so closing still asks.
 		await userEvent.click(within(dialog).getByRole("button", { name: "Close decision" }));

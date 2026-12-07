@@ -27,6 +27,11 @@ describe.each([
 		expect(left).not.toHaveBeenCalled();
 		expect(history.location.pathname).toBe("/");
 		unblock();
+		// The same address reached some other way later is not that link arriving.
+		await router.navigate({ to: "/decisions", search: { call: "dec_1 café" } });
+		expect(history.location.pathname).toBe("/decisions");
+		expect(left).not.toHaveBeenCalled();
+		await router.navigate({ to: "/" });
 
 		history.block({ blockerFn: async () => false });
 		afterLinkCommits(history, open("dec_2 café"), left);

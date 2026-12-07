@@ -23,28 +23,44 @@ export function useDecisionLeave(): DecisionLeave {
 
 /**
  * Runs `open`, then `left` once the navigation it started is in history. The page
- * underneath may refuse a navigation to ask about its own unsent work; a refused
- * one never commits, so `left` never runs. A link to where the router already is
- * pushes nothing and cannot be refused, so `left` runs at once. Returns a cancel
- * for a navigation still waiting to be let through.
+ * underneath may refuse a navigation to ask about its own unsent work. A refusal
+ * is silent, so the wait also ends at the next navigation anyone attempts: the
+ * link's was then refused or replaced, and a later arrival at the same address is
+ * not it. A link to where the router already is pushes nothing and cannot be
+ * refused, so `left` runs at once. Returns a cancel for a wait still open.
  */
 export function afterLinkCommits(history: RouterHistory, open: () => boolean | void, left: () => void): () => void {
-	const { push, replace } = history;
+	const { push, replace, back, forward, go } = history;
 	let target: string | undefined;
-	const cancel = history.subscribe(() => {
-		if (target === undefined || history.location.href !== target) return;
+	let unsubscribe = () => {};
+	const cancel = () => {
+		unsubscribe();
+		Object.assign(history, { push, replace, back, forward, go });
+		unsubscribe = () => {};
+	};
+	// The router pushes before `open` returns, so the first attempt is the link's own and names its
+	// address. Any attempt after it ends the wait.
+	const attempt = (path: string) => {
+		if (target === undefined) target = path;
+		else cancel();
+	};
+	history.push = (path, ...rest) => { attempt(path); push(path, ...rest); };
+	history.replace = (path, ...rest) => { attempt(path); replace(path, ...rest); };
+	history.back = (...args) => { cancel(); back(...args); };
+	history.forward = (...args) => { cancel(); forward(...args); };
+	history.go = (...args) => { cancel(); go(...args); };
+	unsubscribe = history.subscribe(({ action }) => {
+		// The window's own Back and Forward are not the link arriving.
+		if ((action.type !== "PUSH" && action.type !== "REPLACE") || history.location.href !== target) return;
 		cancel();
 		left();
 	});
-	// The router pushes before `open` returns; that is how the link's address is known.
-	history.push = (path, ...rest) => { target = path; push(path, ...rest); };
-	history.replace = (path, ...rest) => { target = path; replace(path, ...rest); };
 	let opened: boolean | void;
 	try {
 		opened = open();
-	} finally {
-		history.push = push;
-		history.replace = replace;
+	} catch (error) {
+		cancel();
+		throw error;
 	}
 	if (opened === false) cancel();
 	else if (target === undefined) {
