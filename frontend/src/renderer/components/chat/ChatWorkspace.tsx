@@ -2062,6 +2062,8 @@ function ChatWorkspaceContent({
 	// computer's limits say nothing about it.
 	const [agyQuota, setAgyQuota] = useState<QuotaWindow | undefined>();
 	const watchAgyQuota = snapshot.harness === "agy" && !session?.cloud;
+	// The model the picker shows: the agent's own model option, else the saved choice.
+	const agyModel = configOptions?.find((option) => option.category === "model" || option.id === "model")?.currentValue ?? snapshot.settings?.model;
 	const nearQuota = useStableValue(nearQuotaWindow(snapshot.rateLimits) ?? (watchAgyQuota ? agyQuota : undefined));
 	// The running agent's limit; a pending switch names another agent, so the sign steps aside.
 	const runningQuota = agentSwitch?.pending ? undefined : nearQuota;
@@ -2164,12 +2166,12 @@ function ChatWorkspaceContent({
 					{/* Normally right of the model control; with no settings bar, beside the ring. */}
 					{composerSettings ? null : quotaSign}
 					<QuotaStatus quota={runningQuota} />
-					{watchAgyQuota ? <AgyQuotaProbe hostId={activeRemoteHostId} model={snapshot.settings?.model} onQuota={setAgyQuota} /> : null}
+					{watchAgyQuota ? <AgyQuotaProbe hostId={activeRemoteHostId} model={agyModel} onQuota={setAgyQuota} /> : null}
 					{/* Shown so the chat reads as itself, but nothing runs its picks until it is restored. */}
 					{terminated && composerSettings ? <div inert className="contents">{composerSettings}</div> : composerSettings}
 				</>
 			),
-		[draftSettings, agentSwitch, stableUsage, compactsAt, meterCompact, meterCompactBlocked, composerSettings, terminated, quotaSign, runningQuota, watchAgyQuota, activeRemoteHostId, snapshot.settings?.model],
+		[draftSettings, agentSwitch, stableUsage, compactsAt, meterCompact, meterCompactBlocked, composerSettings, terminated, quotaSign, runningQuota, watchAgyQuota, activeRemoteHostId, agyModel],
 	);
 	const composerAddMenuItems = useMemo(
 		() =>

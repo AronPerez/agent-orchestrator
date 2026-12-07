@@ -1,7 +1,9 @@
-import { render, screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
-import { agyQuotaWindow, formatQuotaReset, nearQuotaWindow, QuotaSign, QuotaStatus, type QuotaWindow } from "./QuotaReadout";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { clientForSessionHost } from "../../lib/host-clients";
+import { AgyQuotaProbe, agyQuotaWindow, formatQuotaReset, nearQuotaWindow, QuotaSign, QuotaStatus, type QuotaWindow } from "./QuotaReadout";
 import type { ProviderLimits } from "../../hooks/useProviderLimits";
 import type { ConversationRateLimits } from "../../types/conversation";
 
@@ -152,5 +154,38 @@ describe("QuotaReadout", () => {
 			await userEvent.hover(screen.getByRole("button", { name: /Approaching limit/ }));
 			expect(await screen.findByRole("tooltip")).toHaveTextContent("Claude & GPT: Session usage limit 90% used. Resets in 2h.");
 		});
+	});
+});
+
+describe("AgyQuotaProbe", () => {
+	afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+
+	/** An agy chat's probe over a reading whose Claude & GPT window is full for `resetsInMs`. */
+	async function probe(resetsInMs: number) {
+		vi.useFakeTimers({ now: Date.parse("2026-12-07T12:00:00Z") });
+		const windows = [{ id: "3p-5h", label: "Claude & GPT", usedPercent: 100, resetsAt: new Date(Date.now() + resetsInMs).toISOString() }];
+		const get = vi.spyOn(clientForSessionHost(), "GET").mockResolvedValue({ data: { providers: [{ harness: "agy", state: "ok", windows }] }, response: new Response() } as never);
+		const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+		const seen = vi.fn();
+		render(<QueryClientProvider client={client}><AgyQuotaProbe model="claude-opus-5-5" onQuota={seen} /></QueryClientProvider>);
+		await act(() => vi.advanceTimersByTimeAsync(10));
+		expect(seen).toHaveBeenLastCalledWith(expect.objectContaining({ percent: 100 }));
+		return { client, get, seen };
+	}
+
+	it("drops the warning when the window resets while the daemon still serves the same reading", async () => {
+		const { seen } = await probe(30_000);
+		await act(() => vi.advanceTimersByTimeAsync(31_000));
+		expect(seen).toHaveBeenLastCalledWith(undefined);
+	});
+
+	it("drops the warning when a later read fails, rather than repeating the old one", async () => {
+		const { client, get, seen } = await probe(3_600_000);
+		get.mockResolvedValue({ error: { message: "host is gone" }, response: new Response(null, { status: 502 }) } as never);
+		await act(async () => {
+			void client.refetchQueries();
+			await vi.advanceTimersByTimeAsync(10);
+		});
+		expect(seen).toHaveBeenLastCalledWith(undefined);
 	});
 });

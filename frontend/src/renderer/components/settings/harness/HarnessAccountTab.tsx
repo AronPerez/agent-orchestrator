@@ -134,7 +134,7 @@ export function HarnessAccountTab({ details, hostId, cloud, authWorkflowActive, 
 		</Button> : null;
 	// Only a row that itself says signed out makes the quota check's answer a repeat:
 	// agy's reads unknown or connected when it cannot tell.
-	const signInLimits = signInHarness ? <ProviderLimitsMeters harness={signInHarness} hostId={hostId} hideSignedOut={details.authStatus === "unauthorized"} signedInNow={signedIn} signInRunning={Boolean(rowAuthWorkflow)}
+	const signInLimits = signInHarness ? <ProviderLimitsMeters harness={signInHarness} hostId={hostId} hideSignedOut={details.authStatus === "unauthorized"} signedInNow={signedIn} signInRunning={rowAuthWorkflow?.phase === "running"}
 		authorized={details.authStatus ? details.authStatus === "authorized" : undefined} className="px-3 py-2.5 [&>div:first-child]:mt-0" /> : null;
 	return <div ref={rootRef} className="flex flex-col gap-6">
 		{/* Always mounted, so the change is announced. A bare live region, not

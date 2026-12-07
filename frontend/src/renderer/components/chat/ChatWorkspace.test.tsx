@@ -299,6 +299,17 @@ describe("ChatWorkspace agy quota warning", () => {
 		expect(screen.getByRole("button", { name: /Approaching limit.*Claude & GPT/ })).toBeInTheDocument();
 	});
 
+	it("takes the pool from the model the picker shows when none is saved", async () => {
+		answer(limits());
+		const unsaved = { ...chatFixtureSettled, harness: "agy", settings: { ...chatFixtureSettled.settings, model: undefined } };
+		const live = (currentValue: string) => [{ id: "model", name: "Model", category: "model", type: "select" as const, currentValue, choices: [{ value: currentValue, name: currentValue }] }];
+		const view = render(<ChatWorkspace snapshot={unsaved} configOptions={live("claude-sonnet-5-5-high")} />);
+		await waitFor(() => expect(view.container.querySelector("[data-quota-sign]")).not.toBeNull());
+		// Only the Claude & GPT pool is close, and a Gemini model does not draw from it.
+		view.rerender(<ChatWorkspace snapshot={unsaved} configOptions={live("gemini-3.8-flash-high")} />);
+		await waitFor(() => expect(view.container.querySelector("[data-quota-sign]")).toBeNull());
+	});
+
 	it("stays quiet for a pool that is not close, for a signed-out agy, and for another agent", async () => {
 		const get = answer(limits());
 		const { container, unmount } = render(<ChatWorkspace snapshot={agyChat("gemini-3.8-flash-high")} />);
