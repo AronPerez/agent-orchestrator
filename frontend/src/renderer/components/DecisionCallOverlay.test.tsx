@@ -2,10 +2,12 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
+import { createMemoryHistory } from "@tanstack/react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { DecisionCall } from "../lib/decision-inbox";
 
-const { getMock, postMock, navigateMock, inbox, decisionLinks } = vi.hoisted(() => ({
+const { getMock, postMock, navigateMock, inbox, decisionLinks, router } = vi.hoisted(() => ({
+	router: {} as { history: import("@tanstack/react-router").RouterHistory },
 	getMock: vi.fn(),
 	postMock: vi.fn(),
 	navigateMock: vi.fn(),
@@ -13,7 +15,11 @@ const { getMock, postMock, navigateMock, inbox, decisionLinks } = vi.hoisted(() 
 	decisionLinks: { open: true },
 }));
 vi.mock("../lib/host-clients", () => ({ clientForSessionHost: () => ({ GET: getMock, POST: postMock }) }));
-vi.mock("@tanstack/react-router", () => ({ useNavigate: () => navigateMock }));
+vi.mock("@tanstack/react-router", async (importOriginal) => ({
+	createMemoryHistory: (await importOriginal<typeof import("@tanstack/react-router")>()).createMemoryHistory,
+	useNavigate: () => navigateMock,
+	useRouter: () => router,
+}));
 vi.mock("../hooks/useDecisionSessionTarget", () => ({ useDecisionMachine: () => ({ kind: "checking" }) }));
 // A decision link opens its call on the Decisions page, or, as a file whose session is gone does, opens nothing.
 vi.mock("../lib/use-decision-link-navigation", () => ({
@@ -61,7 +67,9 @@ beforeEach(() => {
 		return Promise.resolve(found ? { data: { call: found, history: [] }, response: { status: 200 } } : { data: undefined, error: { code: "DECISION_NOT_FOUND", message: "Unknown" }, response: { status: 404 } });
 	});
 	postMock.mockReset();
-	navigateMock.mockReset();
+	router.history = createMemoryHistory({ initialEntries: ["/sessions/w-1"] });
+	// As the router does: a navigation is a history push, which a page may refuse.
+	navigateMock.mockReset().mockImplementation(({ search }: { search: { call: string } }) => router.history.push(`/decisions?call=${search.call}`));
 	inbox.entries = [];
 	decisionLinks.open = true;
 	useDecisionOverlayStore.setState({ openId: undefined, returnFocus: null });
@@ -203,6 +211,50 @@ describe("DecisionCallOverlay", () => {
 		expect(openId()).toBe("dec_1");
 		expect(within(dialog).getByRole("textbox", { name: "Note for the session" })).toHaveValue("not sent yet");
 		expect(navigateMock).not.toHaveBeenCalled();
+	});
+
+	/** A call whose text links another, open with a note typed in it. */
+	async function withNoteAndLink() {
+		details.dec_1 = { ...call("dec_1"), context: "Follows ao://decisions/dec_2." };
+		renderOverlay("dec_1");
+		const dialog = await screen.findByRole("dialog", { name: "Decision 1 of 3" });
+		await userEvent.click(await within(dialog).findByRole("button", { name: "Add a note" }));
+		await userEvent.type(within(dialog).getByRole("textbox", { name: "Note for the session" }), "not sent yet");
+		await userEvent.click(await within(dialog).findByRole("link", { name: "Question dec_2" }));
+		await userEvent.click(within(await screen.findByRole("dialog", { name: "Close this decision?" })).getByRole("button", { name: "Close and discard" }));
+		return dialog;
+	}
+
+	it("keeps the call and its note when the page underneath refuses the link, whatever navigates later", async () => {
+		const unblock = router.history.block({ blockerFn: async () => true });
+		const dialog = await withNoteAndLink();
+		expect(openId()).toBe("dec_1");
+		expect(within(dialog).getByRole("textbox", { name: "Note for the session" })).toHaveValue("not sent yet");
+		expect(router.history.location.href).toBe("/sessions/w-1");
+
+		// Another navigation of the page behind is not the link that was refused.
+		unblock();
+		act(() => router.history.push("/sessions/w-2"));
+		expect(openId()).toBe("dec_1");
+		// The note is still unsent, so closing still asks.
+		await userEvent.click(within(dialog).getByRole("button", { name: "Close decision" }));
+		expect(await screen.findByRole("dialog", { name: "Close this decision?" })).toBeInTheDocument();
+	});
+
+	it("closes only once the page underneath lets the link through", async () => {
+		let letGo!: () => void;
+		router.history.block({ blockerFn: () => new Promise<boolean>((resolve) => { letGo = () => resolve(false); }) });
+		await withNoteAndLink();
+		expect(openId()).toBe("dec_1");
+		await act(async () => letGo());
+		expect(openId()).toBe("closed");
+		expect(router.history.location.href).toBe("/decisions?call=dec_2");
+	});
+
+	it("closes at once for a link to where the router already is, which pushes nothing", async () => {
+		navigateMock.mockImplementation(() => {});
+		await withNoteAndLink();
+		expect(openId()).toBe("closed");
 	});
 
 	it("leaves without asking when nothing was typed", async () => {

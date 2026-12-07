@@ -17,14 +17,14 @@ export function keepDecisionTab(ids: readonly string[], id: string): readonly st
 }
 
 /**
- * How many tabs the list can reach when calls holding unsent text are kept open past the
- * usual limit, so that text is not dropped. Saved tabs are read back up to this many.
+ * How many saved tabs are read back. Calls holding unsent text are held past the usual
+ * limit; the text does not outlive the page, so a later visit may trim them.
  */
 export const DECISION_TABS_HELD_MAX = DECISION_TABS_MAX * 2;
 
-/** Keep a call holding unsent text open, past the usual limit if need be, up to the ceiling. */
+/** Keep a call holding unsent text open, however many tabs that makes: leaving it out would drop the text. */
 export function holdDecisionTab(ids: readonly string[], id: string): readonly string[] {
-	if (ids.includes(id) || ids.length >= DECISION_TABS_HELD_MAX || !isDecisionCallId(id)) return ids;
+	if (ids.includes(id) || !isDecisionCallId(id)) return ids;
 	return [...ids, id];
 }
 
