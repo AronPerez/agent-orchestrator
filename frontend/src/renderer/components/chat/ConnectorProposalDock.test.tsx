@@ -94,6 +94,27 @@ describe("ConnectorProposalDock", () => {
 		expect(local).not.toHaveBeenCalled();
 	});
 
+	it.each([
+		["a plain link", "http://m4-mini:3011", true],
+		["an encrypted address", "https://h-1.useao.dev", false],
+	])("takes a typed value for the chat's machine over %s only when it is encrypted", async (_link, url, refused) => {
+		const asking = { ...sentry, auth: "header", headerKeys: ["X-Api-Key"], redacted: true };
+		const remote = { GET: vi.fn(async () => ({ data: { proposals: [asking] } })), POST: vi.fn(async () => ({ data: {} })) };
+		vi.spyOn(hostClients, "clientForSessionHost").mockReturnValue(remote as never);
+		vi.spyOn(hostClients, "connectedHost").mockReturnValue({ hostId: "air", label: "Air", url, base: url } as never);
+		vi.spyOn(hostClients, "labelForHost").mockReturnValue("Air");
+		renderDock({ asked: true, waiting: true, hostId: "air" });
+		await screen.findByRole("group", { name: "Connector request" });
+		if (refused) {
+			expect(screen.getByRole("alert")).toHaveTextContent("Air is reached without encryption");
+			expect(screen.queryByLabelText("Value for X-Api-Key")).not.toBeInTheDocument();
+			expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled();
+		} else {
+			expect(screen.getByLabelText("Value for X-Api-Key")).toBeInTheDocument();
+			expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+		}
+	});
+
 	it("shows what would be added, approves it for the chosen projects and starts the sign-in", async () => {
 		let pending = [sentry];
 		vi.spyOn(apiClient, "GET").mockImplementation((async () => ({ data: { proposals: pending } })) as never);

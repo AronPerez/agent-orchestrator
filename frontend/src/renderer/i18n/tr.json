@@ -108,7 +108,7 @@
 	"settings.connectors.host.addTitle": "{{host}} makinesine bağlayıcı ekle",
 	"settings.connectors.host.editTitle": "{{host}} üzerinde {{name}} düzenle",
 	"settings.connectors.host.dialogOnHost": "Bir komut veya içe aktarma {{host}} makinesinin kendisinde ayarlanır.",
-	"settings.connectors.host.plainHttp": "{{host}} şifrelenmemiş bir bağlantıyla erişiliyor, bu yüzden yazdığınız anahtar gönderilmez. Otomatik oturum açmayı kullanın veya bu bağlayıcıyı {{host}} makinesinin kendisinde ekleyin.",
+	"settings.connectors.host.plainHttp": "{{host}} şifrelenmemiş bir bağlantıyla erişiliyor, bu yüzden anahtar olabilecek hiçbir şey gönderilmez: yazılan değerler gönderilmez, yalnızca https://example.com/mcp gibi standart bir adres gönderilir. Diğerlerini {{host}} makinesinin kendisinde ayarlayın.",
 	"settings.connectors.host.signInAccount": "{{host}} üzerindeki oturumlar, tarayıcınızda oturum açtığınız hesabı kullanır.",
 	"settings.connectors.host.signInPaste": "Onayladıktan sonra açılan sayfa yüklenmez. Bu beklenen bir durumdur: adresini kopyalayıp buraya yapıştırın.",
 	"settings.connectors.host.loadFailed": "{{host}} üzerindeki bağlayıcılar yüklenemedi.",

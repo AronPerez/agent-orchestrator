@@ -108,7 +108,7 @@
 	"settings.connectors.host.addTitle": "{{host}} にコネクタを追加",
 	"settings.connectors.host.editTitle": "{{host}} の {{name}} を編集",
 	"settings.connectors.host.dialogOnHost": "コマンドとインポートは {{host}} 自体で設定します。",
-	"settings.connectors.host.plainHttp": "{{host}} には暗号化されていない接続でつないでいるため、入力したキーは送信されません。自動サインインを使うか、このコネクタを {{host}} 自体で追加してください。",
+	"settings.connectors.host.plainHttp": "{{host}} には暗号化されていない接続でつないでいるため、キーになり得るものは送信されません。入力した値は送らず、アドレスは https://example.com/mcp のような標準的なものだけです。それ以外は {{host}} 自体で設定してください。",
 	"settings.connectors.host.signInAccount": "{{host}} のセッションは、ブラウザーでサインインしたアカウントを使います。",
 	"settings.connectors.host.signInPaste": "承認すると開くページは読み込まれません。それで正常です。そのアドレスをコピーして、ここに貼り付けてください。",
 	"settings.connectors.host.loadFailed": "{{host}} のコネクタを読み込めませんでした。",

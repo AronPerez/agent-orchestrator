@@ -341,15 +341,23 @@ describe("adding, editing and signing in on a host", () => {
 		renderSection("box-a");
 		const user = userEvent.setup();
 		await user.click(await screen.findByRole("button", { name: "Add connector" }));
-		expect(await screen.findByText(/BOX-A is reached without encryption, so a typed key is not sent/)).toBeInTheDocument();
+		expect(await screen.findByText(/BOX-A is reached without encryption, so nothing that could be a key is sent/)).toBeInTheDocument();
 		// A header sign-in needs a typed key, so it is not offered.
 		await user.click(within(dialog()).getByRole("button", { name: "Sign-in" }));
 		expect(await screen.findByRole("menuitem", { name: "Header" })).toHaveAttribute("aria-disabled", "true");
 		await user.keyboard("{Escape}");
 		// A key in the address is refused with the reason, and nothing is sent.
 		await user.type(within(dialog()).getByLabelText("URL"), "https://mcp.example.com/mcp?api_key=s3cret");
-		expect(await within(dialog()).findByRole("alert")).toHaveTextContent("a typed key is not sent");
+		expect(await within(dialog()).findByRole("alert")).toHaveTextContent("nothing that could be a key is sent");
 		expect(within(dialog()).getByRole("button", { name: "Add connector" })).toBeDisabled();
+		expect(post("box-a")).toBeUndefined();
+		// Neither is a short key in the path, nor text that does not read as an address.
+		for (const typed of ["https://example.com/mcp/AbCdEfGhIjKlMnOp", "mcp.example.com/mcp?api_key=s3cret"]) {
+			await user.clear(within(dialog()).getByLabelText("URL"));
+			await user.type(within(dialog()).getByLabelText("URL"), typed);
+			expect(await within(dialog()).findByRole("alert")).toHaveTextContent("nothing that could be a key is sent");
+			expect(within(dialog()).getByRole("button", { name: "Add connector" })).toBeDisabled();
+		}
 		expect(post("box-a")).toBeUndefined();
 		// Without a key in it, the same server is added.
 		await user.clear(within(dialog()).getByLabelText("URL"));

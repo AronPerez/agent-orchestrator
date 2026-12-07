@@ -102,7 +102,7 @@
 	"settings.connectors.host.addTitle": "Добавить коннектор на {{host}}",
 	"settings.connectors.host.editTitle": "Изменить {{name}} на {{host}}",
 	"settings.connectors.host.dialogOnHost": "Команда или импорт настраиваются на самом {{host}}.",
-	"settings.connectors.host.plainHttp": "{{host}} подключён без шифрования, поэтому введённый ключ не отправляется. Используйте автоматический вход или добавьте этот коннектор на самом {{host}}.",
+	"settings.connectors.host.plainHttp": "{{host}} подключён без шифрования, поэтому ничего похожего на ключ не отправляется: никакие введённые значения, и только стандартный адрес вида https://example.com/mcp. Остальное настройте на самом {{host}}.",
 	"settings.connectors.host.signInAccount": "Сессии на {{host}} будут использовать аккаунт, в который вы войдёте в браузере.",
 	"settings.connectors.host.signInPaste": "После подтверждения открывшаяся страница не загрузится. Так и должно быть: скопируйте её адрес и вставьте сюда.",
 	"settings.connectors.host.loadFailed": "Не удалось загрузить коннекторы с {{host}}.",

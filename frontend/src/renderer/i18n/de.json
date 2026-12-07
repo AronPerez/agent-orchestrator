@@ -108,7 +108,7 @@
 	"settings.connectors.host.addTitle": "Konnektor zu {{host}} hinzufügen",
 	"settings.connectors.host.editTitle": "{{name}} auf {{host}} bearbeiten",
 	"settings.connectors.host.dialogOnHost": "Ein Befehl oder ein Import wird auf {{host}} selbst eingerichtet.",
-	"settings.connectors.host.plainHttp": "{{host}} ist ohne Verschlüsselung erreichbar, deshalb wird ein eingegebener Schlüssel nicht gesendet. Verwenden Sie die automatische Anmeldung oder fügen Sie diesen Konnektor auf {{host}} selbst hinzu.",
+	"settings.connectors.host.plainHttp": "{{host}} ist ohne Verschlüsselung erreichbar, deshalb wird nichts gesendet, was ein Schlüssel sein könnte: kein eingegebener Wert und nur eine Standardadresse wie https://example.com/mcp. Richten Sie alles andere auf {{host}} selbst ein.",
 	"settings.connectors.host.signInAccount": "Sitzungen auf {{host}} verwenden das Konto, mit dem Sie sich in Ihrem Browser anmelden.",
 	"settings.connectors.host.signInPaste": "Nach der Freigabe lädt die geöffnete Seite nicht. Das ist normal: Kopieren Sie ihre Adresse und fügen Sie sie hier ein.",
 	"settings.connectors.host.loadFailed": "Konnektoren von {{host}} konnten nicht geladen werden.",

@@ -109,7 +109,7 @@
 	"settings.connectors.host.addTitle": "Ajouter un connecteur à {{host}}",
 	"settings.connectors.host.editTitle": "Modifier {{name}} sur {{host}}",
 	"settings.connectors.host.dialogOnHost": "Une commande ou une importation se configure sur {{host}} lui-même.",
-	"settings.connectors.host.plainHttp": "{{host}} est joint sans chiffrement, donc une clé saisie n'est pas envoyée. Utilisez la connexion automatique, ou ajoutez ce connecteur sur {{host}} lui-même.",
+	"settings.connectors.host.plainHttp": "{{host}} est joint sans chiffrement, donc rien qui puisse être une clé n'est envoyé : aucune valeur saisie, et seulement une adresse standard comme https://example.com/mcp. Configurez le reste sur {{host}} lui-même.",
 	"settings.connectors.host.signInAccount": "Les sessions sur {{host}} utiliseront le compte avec lequel vous vous connectez dans votre navigateur.",
 	"settings.connectors.host.signInPaste": "Après votre approbation, la page qui s'ouvre ne se chargera pas. C'est normal : copiez son adresse et collez-la ici.",
 	"settings.connectors.host.loadFailed": "Impossible de charger les connecteurs de {{host}}.",

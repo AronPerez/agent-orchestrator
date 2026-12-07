@@ -108,7 +108,7 @@
 	"settings.connectors.host.addTitle": "Add connector to {{host}}",
 	"settings.connectors.host.editTitle": "Edit {{name}} on {{host}}",
 	"settings.connectors.host.dialogOnHost": "A command or an import is set up on {{host}} itself.",
-	"settings.connectors.host.plainHttp": "{{host}} is reached without encryption, so a typed key is not sent. Use automatic sign-in, or add this connector on {{host}} itself.",
+	"settings.connectors.host.plainHttp": "{{host}} is reached without encryption, so nothing that could be a key is sent: no typed value, and only a standard address such as https://example.com/mcp. Set anything else up on {{host}} itself.",
 	"settings.connectors.host.signInAccount": "Sessions on {{host}} will use the account you sign in with in your browser.",
 	"settings.connectors.host.signInPaste": "After you approve, the page that opens will not load. That is expected: copy its address and paste it here.",
 	"settings.connectors.host.loadFailed": "Couldn't load connectors from {{host}}.",

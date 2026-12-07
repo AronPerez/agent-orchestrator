@@ -1,6 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { hostLinkIsPlain } from "../../lib/connector-transit";
+import { labelForHost } from "../../lib/host-clients";
 import { connectorsApi, connectorsQueryKeyForHost, sessionProposalsQueryKey, type Connector, type ConnectorProposal } from "../../hooks/useConnectors";
 import { ConnectorSignInDialog } from "../settings/ConnectorSignInDialog";
 import { connectorTarget, needsSignIn } from "../settings/ConnectorsSection";
@@ -109,6 +111,8 @@ export function ConnectorProposalDock({ sessionId, hostId, asked, waiting, resta
 	}
 
 	const needed = [...proposal.envKeys, ...proposal.headerKeys];
+	// A value typed here travels to the machine that runs the chat; over a plain link it is not sent.
+	const valuesRefused = hostId !== undefined && needed.length > 0 && hostLinkIsPlain(hostId);
 	const busy = approve.isPending || decline.isPending;
 	const error = approve.error ?? decline.error;
 	const projectId = proposal.projectId ?? ALL_PROJECTS;
@@ -148,7 +152,8 @@ export function ConnectorProposalDock({ sessionId, hostId, asked, waiting, resta
 						<p className="break-all font-mono text-xs text-muted-foreground">{connectorTarget(proposal)}</p>
 					</div>
 				)}
-				{(reviewed ? needed : []).map((name) => (
+				{valuesRefused ? <p role="alert" className="text-xs leading-snug text-destructive">{t("settings.connectors.host.plainHttp", { host: labelForHost(hostId) ?? hostId })}</p> : null}
+				{(reviewed && !valuesRefused ? needed : []).map((name) => (
 					<Input
 						key={name}
 						type="password"
@@ -184,7 +189,7 @@ export function ConnectorProposalDock({ sessionId, hostId, asked, waiting, resta
 							{t("chat.connectorProposal.decline")}
 						</Button>
 						{reviewed ? (
-							<Button type="button" variant="accent" size="sm" disabled={busy || needed.some((name) => !values[name])} onClick={() => approve.mutate(proposal)}>
+							<Button type="button" variant="accent" size="sm" disabled={busy || valuesRefused || needed.some((name) => !values[name])} onClick={() => approve.mutate(proposal)}>
 								{t("chat.connectorProposal.approve")}
 							</Button>
 						) : (

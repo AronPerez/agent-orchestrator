@@ -27,44 +27,36 @@ export function hostLinkIsPlain(hostId: HostId): boolean {
 	}
 }
 
-// The daemon hides a path segment that looks like a key (20 or more printable characters,
-// no space, with a digit or both letter cases). The same rule here tells a key being typed
-// in an address from one the host hid and sent back.
+// What the daemon puts in place of a value it hides from another machine.
 const HIDDEN = "***";
 
-function keyLike(escapedSegment: string): boolean {
-	let segment = escapedSegment;
-	try {
-		segment = decodeURIComponent(escapedSegment);
-	} catch {
-		return escapedSegment.length >= 20;
-	}
-	if (segment.length < 20 || segment === HIDDEN) return false;
-	let digit = false;
-	let upper = false;
-	let lower = false;
-	for (const char of segment) {
-		if (char <= " " || char > "~") return false;
-		if (char >= "0" && char <= "9") digit = true;
-		else if (char >= "A" && char <= "Z") upper = true;
-		else if (char >= "a" && char <= "z") lower = true;
-	}
-	return digit || (upper && lower);
-}
+// Path words that name an MCP endpoint and cannot be a key. Keys come in every length and
+// alphabet, so anything else typed into a path is taken to be one.
+const PUBLIC_SEGMENTS = new Set(["", "mcp", "sse", "v1", "v2", "api", "http", "stream", HIDDEN]);
 
-/**
- * Whether a server address holds a key someone typed: a query value, or a path segment
- * that reads as a key. A value the host hid and sent back (`***`) is not typed.
- */
-export function addressHoldsTypedKey(address: string): boolean {
-	let parsed: URL;
+/** Whether the text reads as a whole server address. */
+export function isServerAddress(address: string): boolean {
 	try {
-		parsed = new URL(address.trim());
+		const parsed = new URL(address.trim());
+		return (parsed.protocol === "https:" || parsed.protocol === "http:") && parsed.hostname !== "";
 	} catch {
 		return false;
 	}
-	for (const [, value] of parsed.searchParams) {
-		if (value !== "" && value !== HIDDEN) return true;
-	}
-	return parsed.pathname.split("/").some(keyLike);
+}
+
+/**
+ * Whether a server address could carry a key, so that it must not be sent over a plain
+ * link. Only an address that provably cannot is let through: no user, query or fragment
+ * that was typed, and a path of standard endpoint words. Text that does not read as an
+ * address could be anything and counts. `shown` is the address the host itself sent for a
+ * connector being edited: left as it is, nothing new is typed.
+ */
+export function addressMayHoldKey(address: string, shown?: string): boolean {
+	const typed = address.trim();
+	if (shown !== undefined && typed === shown) return false;
+	if (!isServerAddress(typed)) return true;
+	const parsed = new URL(typed);
+	if (parsed.username || parsed.password || parsed.hash) return true;
+	if (parsed.search && ![...parsed.searchParams.values()].every((value) => value === HIDDEN)) return true;
+	return !parsed.pathname.split("/").every((segment) => PUBLIC_SEGMENTS.has(segment.toLowerCase()));
 }

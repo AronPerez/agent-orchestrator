@@ -109,7 +109,7 @@
 	"settings.connectors.host.addTitle": "Añadir conector a {{host}}",
 	"settings.connectors.host.editTitle": "Editar {{name}} en {{host}}",
 	"settings.connectors.host.dialogOnHost": "Un comando o una importación se configura en {{host}} mismo.",
-	"settings.connectors.host.plainHttp": "A {{host}} se llega sin cifrado, así que no se envía una clave escrita. Usa el inicio de sesión automático, o añade este conector en {{host}} mismo.",
+	"settings.connectors.host.plainHttp": "A {{host}} se llega sin cifrado, así que no se envía nada que pueda ser una clave: ningún valor escrito y solo una dirección estándar como https://example.com/mcp. Configura lo demás en {{host}} mismo.",
 	"settings.connectors.host.signInAccount": "Las sesiones de {{host}} usarán la cuenta con la que inicies sesión en tu navegador.",
 	"settings.connectors.host.signInPaste": "Tras aprobar, la página que se abre no cargará. Es lo esperado: copia su dirección y pégala aquí.",
 	"settings.connectors.host.loadFailed": "No se pudieron cargar los conectores de {{host}}.",

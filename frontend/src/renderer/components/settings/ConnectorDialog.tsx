@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next";
 import { cn } from "@/lib/utils";
 import { connectorImportQueryKey, connectorKeyFrom, connectorsApi, joinCommandLine, splitCommandLine, type Connector, type ConnectorInput } from "../../hooks/useConnectors";
 import { useRemoteHostWorkspacesQuery, useWorkspaceQuery } from "../../hooks/useWorkspaceQuery";
-import { addressHoldsTypedKey, hostLinkIsPlain } from "../../lib/connector-transit";
+import { addressMayHoldKey, hostLinkIsPlain, isServerAddress } from "../../lib/connector-transit";
 import { STANDALONE_WORKSPACE_ID } from "../../types/workspace";
 import { Button } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
@@ -89,10 +89,13 @@ export function ConnectorDialog({ connector, preset, hostId, hostName, onClose, 
 	const [typed, setTyped] = useState<Record<string, Record<string, string>>>({});
 
 	const candidates = useQuery({ queryKey: connectorImportQueryKey, queryFn: connectorsApi.importCandidates, enabled: mode === "import" && !remote });
-	// What is typed here travels to the host. Over a link that is not encrypted, a key typed in
-	// an address or a header is not sent: automatic sign-in and a server that needs none still work.
+	// What is typed here travels to the host. Over a link that is not encrypted, nothing that could
+	// be a key is sent: automatic sign-in and a server with a standard address still work.
 	const plainLink = remote && mode === "url" && hostLinkIsPlain(hostId);
-	const keyRefused = plainLink && (addressHoldsTypedKey(url) || (auth === "header" && headerValue !== ""));
+	const headerTyped = auth === "header" && headerValue !== "";
+	const keyRefused = plainLink && (headerTyped || (url.trim() !== "" && addressMayHoldKey(url, connector?.url)));
+	// Say so in red once there is something to refuse, not on the first letters of an address.
+	const refusalShown = keyRefused && (headerTyped || isServerAddress(url) || url.includes("?"));
 	const headerBlocked = plainLink && connector?.auth !== "header";
 	const envValues = parseEnvLines(env);
 	const argv = splitCommandLine(command);
@@ -250,7 +253,7 @@ export function ConnectorDialog({ connector, preset, hostId, hostName, onClose, 
 												]}
 											/>
 										</div>
-										{plainLink ? <p role={keyRefused ? "alert" : undefined} className={cn("text-caption leading-4", keyRefused ? "text-error" : "text-settings-muted")}>{t("settings.connectors.host.plainHttp", { host })}</p> : null}
+										{plainLink ? <p role={refusalShown ? "alert" : undefined} className={cn("text-caption leading-4", refusalShown ? "text-error" : "text-settings-muted")}>{t("settings.connectors.host.plainHttp", { host })}</p> : null}
 										{auth === "header" ? (
 											<div className="grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)] gap-2">
 												<Input aria-label={t("settings.connectors.dialog.headerName")} className="font-mono text-xs" value={headerName} onChange={(event) => setHeaderName(event.target.value)} />
