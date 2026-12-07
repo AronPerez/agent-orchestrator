@@ -14,8 +14,12 @@ for (const mode of ["light", "dark"]) {
 		await expect(page.locator(".workspace-topbar-actions").first()).toBeVisible({ timeout: 20_000 });
 		await page.evaluate((theme) => { document.documentElement.dataset.theme = theme; }, mode);
 		const actions = page.locator(".center-panel-shell--floating-topbar .workspace-topbar-actions");
-		const button = actions.locator("button.group\\/button:not(:disabled)").first();
-		await expect(button).toBeVisible();
+		// The strip fills in after first paint: "Notifications" mounts first, then "New
+		// terminal" ahead of it, and the two take different hover fills. `.first()` would
+		// resolve to a different button between the hover and the reads below, so pin the
+		// one that mounts last and measure that.
+		const button = actions.getByRole("button", { name: "New terminal", exact: true });
+		await expect(button).toBeEnabled();
 		if (mode === "light") {
 			const foreground = await button.evaluate((element) => {
 				const reference = document.createElement("span");
