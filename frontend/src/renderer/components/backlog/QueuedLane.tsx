@@ -1,0 +1,220 @@
+import { useState } from "react";
+import { useTranslation } from "react-i18next";
+import { ChevronLeft, ListChecks, LoaderCircle, Plus, Zap } from "@/components/app-icons";
+import { BACKLOG_PRIORITIES, type Backlog, type BacklogPriority, type BacklogTask } from "../../hooks/useBacklog";
+import { formatTimeCompact } from "../../lib/format-time";
+import { trackerIssueLink } from "../../types/workspace";
+import { Button } from "../ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "../ui/dropdown-menu";
+import { Pressable } from "../ui/pressable";
+import { Skeleton } from "../ui/skeleton";
+import { AddBacklogTaskDialog, BacklogTaskMenu, LimitStepper, PRIORITY_KEYS, PriorityMark, SlotMeter, backlogTaskTitle } from "./BacklogParts";
+
+const FOLD_STORAGE_KEY = "ao.board.queued-lane.v1";
+const HOUR_MS = 3_600_000;
+
+function readFolds(): Record<string, boolean> {
+	try {
+		return JSON.parse(window.localStorage.getItem(FOLD_STORAGE_KEY) ?? "{}") as Record<string, boolean>;
+	} catch {
+		return {};
+	}
+}
+
+/**
+ * The lane starts folded only while nothing waits, and the person's own fold is
+ * kept per board (the Decisions board's rule).
+ */
+function useLaneFold(scopeKey: string, nothingWaiting: boolean) {
+	const [folds, setFolds] = useState(readFolds);
+	const folded = folds[scopeKey] ?? nothingWaiting;
+	const setFolded = (next: boolean) => {
+		const updated = { ...folds, [scopeKey]: next };
+		setFolds(updated);
+		window.localStorage.setItem(FOLD_STORAGE_KEY, JSON.stringify(updated));
+	};
+	return [folded, setFolded] as const;
+}
+
+function QueueRow({ task, position, backlog }: { task: BacklogTask; position?: number; backlog: Backlog }) {
+	const { t } = useTranslation();
+	const issue = trackerIssueLink(task.issueId);
+	const reference = issue ? `#${issue.number}` : task.issueId;
+	const addedBy = task.createdBy === "human" ? t("backlog.addedByYou") : task.createdBy;
+	const hoursLeft = task.expiresAt ? Math.ceil((Date.parse(task.expiresAt) - Date.now()) / HOUR_MS) : undefined;
+	const expiresSoon = task.status === "queued" && hoursLeft !== undefined && hoursLeft > 0 && hoursLeft <= 24;
+	return (
+		<li className="group flex items-start gap-2 py-2 pl-2.5 pr-1.5">
+			<span className="w-4 shrink-0 pt-px text-right text-2xs tabular-nums text-passive">
+				{position ?? <LoaderCircle className="inline size-3 animate-spin text-status-working" aria-hidden="true" />}
+			</span>
+			<span className="min-w-0 flex-1">
+				<span className="line-clamp-2 break-words text-xs leading-4 text-foreground">{backlogTaskTitle(task)}</span>
+				<span className="mt-0.5 flex items-center gap-1.5 text-2xs text-muted-foreground">
+					<span className="truncate">{task.status === "starting" ? t("backlog.starting") : (reference ?? addedBy)}</span>
+					<span aria-hidden="true">·</span>
+					{expiresSoon ? (
+						<span className="shrink-0 text-status-in-review">{t("backlog.expiresIn", { count: hoursLeft })}</span>
+					) : (
+						<span className="shrink-0 tabular-nums">{formatTimeCompact(task.createdAt)}</span>
+					)}
+				</span>
+				{task.errorMessage ? <span className="mt-0.5 block break-words text-2xs leading-4 text-destructive">{task.errorMessage}</span> : null}
+			</span>
+			{task.status === "queued" ? (
+				<span className="shrink-0 opacity-0 focus-within:opacity-100 group-hover:opacity-100 has-[[data-state=open]]:opacity-100">
+					<BacklogTaskMenu task={task} backlog={backlog} />
+				</span>
+			) : null}
+		</li>
+	);
+}
+
+export type QueuedLaneProps = {
+	backlog: Backlog;
+	scopeKey: string;
+	/** Project, and machine when it is not this one: the add dialog's subtitle. */
+	where: string;
+	/** Set while the project's machine is not connected: nothing it holds is known. */
+	offlineHost?: string;
+	intakeOn?: boolean;
+	onOpenSession: (sessionId: string) => void;
+};
+
+export function QueuedLane({ backlog, scopeKey, where, offlineHost, intakeOn, onOpenSession }: QueuedLaneProps) {
+	const { t } = useTranslation();
+	const [adding, setAdding] = useState(false);
+	const { query } = backlog;
+	const data = offlineHost ? undefined : query.data;
+	const tasks = data?.tasks ?? [];
+	const queued = tasks.filter((task) => task.status === "queued");
+	const starting = tasks.filter((task) => task.status === "starting");
+	const running = tasks.filter((task) => task.status === "running" && task.sessionId);
+	const slots = data?.slots;
+	const nothingWaiting = Boolean(data) && queued.length === 0 && starting.length === 0;
+	const [folded, setFolded] = useLaneFold(scopeKey, nothingWaiting);
+	const count = data ? queued.length + starting.length : undefined;
+	// Only the latest action speaks: an older failure is stale once something else was done.
+	const failed = [backlog.bump, backlog.remove, backlog.setLimit].sort((a, b) => b.submittedAt - a.submittedAt)[0].error;
+	const positions = new Map(queued.map((task, index) => [task.id, index + 1]));
+
+	const lane = folded ? (
+		<section aria-label={t("backlog.laneAria")} className="flex w-10 min-w-0 flex-col items-center gap-1 pt-2" data-testid="board-queued-lane" data-folded="">
+			<Pressable aria-label={t("backlog.openLane")} aria-expanded={false} onClick={() => setFolded(false)} className="flex w-full flex-1 flex-col items-center gap-2 pt-2 text-muted-foreground hover:bg-interactive-hover focus-visible:bg-interactive-hover">
+				<span className="size-[var(--size-swatch)] rounded-full bg-muted-foreground" />
+				<span className="text-xs tabular-nums">{count}</span>
+				<span className="text-xs font-medium [writing-mode:vertical-rl]">{t("backlog.queued")}</span>
+			</Pressable>
+			{offlineHost ? null : (
+				<Button variant="quiet" size="icon-xs" className="mb-2" aria-label={t("backlog.addTask")} onClick={() => setAdding(true)}>
+					<Plus aria-hidden="true" />
+				</Button>
+			)}
+		</section>
+	) : (
+		<section aria-label={t("backlog.laneAria")} className="flex w-64 min-w-0 flex-col overflow-hidden" data-testid="board-queued-lane">
+			<div className="flex h-12 shrink-0 items-center gap-2.5 pl-4 pr-2">
+				<span className="size-[var(--size-swatch)] rounded-full bg-muted-foreground" />
+				<span className="text-xs font-medium text-foreground">{t("backlog.queued")}</span>
+				<span className="tabular-nums text-xs leading-none text-passive">{count}</span>
+				<span className="ml-auto flex items-center">
+					<Button variant="quiet" size="xs" disabled={!data} onClick={() => setAdding(true)}>
+						<Plus aria-hidden="true" />
+						{t("backlog.add")}
+					</Button>
+					<Button variant="quiet" size="icon-xs" aria-label={t("backlog.foldLane")} aria-expanded onClick={() => setFolded(true)}>
+						<ChevronLeft aria-hidden="true" />
+					</Button>
+				</span>
+			</div>
+
+			{slots ? (
+				<div className="flex shrink-0 items-center gap-1.5 pl-3 pr-2 pt-3 text-xs text-muted-foreground">
+					<DropdownMenu>
+						<DropdownMenuTrigger asChild>
+							<Pressable className="flex min-w-0 items-center gap-1.5 rounded-sm focus-visible:ring-2 focus-visible:ring-ring/60">
+								<SlotMeter used={slots.used} limit={slots.limit} />
+								<span className="truncate tabular-nums">{t("backlog.slots", { used: slots.used, limit: slots.limit })}</span>
+							</Pressable>
+						</DropdownMenuTrigger>
+						<DropdownMenuContent align="start" className="w-64">
+							<DropdownMenuLabel>{t("backlog.slotsTitle")}</DropdownMenuLabel>
+							{running.map((task) => (
+								<DropdownMenuItem key={task.id} onSelect={() => onOpenSession(task.sessionId!)}>
+									<span className="truncate">{backlogTaskTitle(task)}</span>
+								</DropdownMenuItem>
+							))}
+							{running.length === 0 ? <p className="px-2 py-1 text-xs text-muted-foreground">{t("backlog.slotsNone")}</p> : null}
+							<p className="px-2 py-1 text-2xs leading-4 text-passive">{t("backlog.slotsNote")}</p>
+						</DropdownMenuContent>
+					</DropdownMenu>
+					<span className="ml-auto" />
+					<LimitStepper limit={slots.limit} disabled={backlog.setLimit.isPending} onChange={(limit) => backlog.setLimit.mutate(limit)} />
+				</div>
+			) : null}
+
+			<div className="scrollbar-none min-h-0 flex-1 overflow-y-auto px-3 py-3">
+				{failed ? <p role="alert" className="mb-2 break-words text-xs text-destructive">{failed.message}</p> : null}
+				{offlineHost ? (
+					<p className="text-xs leading-row text-muted-foreground">{t("backlog.offline", { host: offlineHost })}</p>
+				) : query.isError && !data ? (
+					<div role="alert" className="flex flex-col items-start gap-2">
+						<p className="text-xs text-muted-foreground">{t("backlog.loadFailed")}</p>
+						<Button variant="secondary" size="xs" onClick={() => void query.refetch()}>{t("backlog.retry")}</Button>
+					</div>
+				) : !data ? (
+					<div className="flex flex-col gap-2" aria-busy="true">
+						{[0, 1, 2].map((row) => <Skeleton key={row} className="h-12 w-full rounded-md" />)}
+					</div>
+				) : nothingWaiting ? (
+					<div className="flex flex-col items-center gap-2 px-2 py-6 text-center">
+						<ListChecks className="size-5 text-muted-foreground" aria-hidden="true" />
+						<p className="text-xs font-medium text-foreground">{t("backlog.empty")}</p>
+						{slots ? <p className="text-2xs leading-4 text-muted-foreground">{t("backlog.emptyHint", { limit: slots.limit })}</p> : null}
+						<Button variant="secondary" size="sm" onClick={() => setAdding(true)}>
+							<Plus aria-hidden="true" />
+							{t("backlog.addTask")}
+						</Button>
+					</div>
+				) : (
+					<div className="flex flex-col gap-3">
+						{starting.length > 0 ? (
+							<ul className="divide-y divide-border overflow-hidden rounded-md bg-card">
+								{starting.map((task) => <QueueRow key={task.id} task={task} backlog={backlog} />)}
+							</ul>
+						) : null}
+						{BACKLOG_PRIORITIES.map((priority: BacklogPriority) => {
+							const rows = queued.filter((task) => task.priority === priority);
+							if (rows.length === 0) return null;
+							return (
+								<div key={priority}>
+									<h3 className="mb-1 flex items-center gap-1.5 px-0.5 text-2xs font-medium text-muted-foreground">
+										<PriorityMark priority={priority} />
+										{t(PRIORITY_KEYS[priority])}
+									</h3>
+									<ul className="divide-y divide-border overflow-hidden rounded-md bg-card">
+										{rows.map((task) => <QueueRow key={task.id} task={task} position={positions.get(task.id)} backlog={backlog} />)}
+									</ul>
+								</div>
+							);
+						})}
+					</div>
+				)}
+			</div>
+
+			{intakeOn && data ? (
+				<p className="flex shrink-0 items-start gap-1.5 px-3 pb-2 text-2xs leading-4 text-passive">
+					<Zap className="mt-0.5 size-3 shrink-0" aria-hidden="true" />
+					{t("backlog.intakeOn")}
+				</p>
+			) : null}
+		</section>
+	);
+	// The dialog stays outside the lane: a task arriving unfolds it, and a draft must survive that.
+	return (
+		<>
+			{lane}
+			<AddBacklogTaskDialog open={adding} onOpenChange={setAdding} backlog={backlog} where={where} />
+		</>
+	);
+}
