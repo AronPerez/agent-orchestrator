@@ -27,7 +27,7 @@ function isPullRequest(url: string, ref: string): boolean {
 }
 
 export function ChatEntityOpener({ chat, children }: { chat: A2uiChat; children: ReactNode }) {
-	const { session, hostId, files, openFile, openPullRequest } = chat;
+	const { session, hostId, filePaths, openFile, openPullRequest } = chat;
 	const { workspaces } = useSessionLinkSource(hostId, session.cloud ? "cloud" : undefined);
 	const navigateToSession = useNavigateToSession();
 	const openDecision = useDecisionLinkNavigation();
@@ -49,7 +49,9 @@ export function ChatEntityOpener({ chat, children }: { chat: A2uiChat; children:
 				return artifact && (() => requestWorkspaceFileOpen(session.id, artifact.path, hostId, "artifact"));
 			}
 			case "file":
-				return openFile && (files.truncated || files.paths.includes(ref)) ? () => openFile(ref) : undefined;
+				// A path the list does not hold would open a same-named file elsewhere, even
+				// when the list was cut short, so it stays a label.
+				return openFile && filePaths.includes(ref) ? () => openFile(ref) : undefined;
 			case "pullRequest": {
 				const url = [session, ...sessions].flatMap((candidate) => candidate.prs).find((pr) => isPullRequest(pr.url, ref))?.url;
 				return url ? () => { if (!openPullRequest?.(url)) void openLinkInSystemBrowser(url); } : undefined;
@@ -57,6 +59,6 @@ export function ChatEntityOpener({ chat, children }: { chat: A2uiChat; children:
 			default:
 				return undefined;
 		}
-	}, [workspaces, session, hostId, files, openFile, openPullRequest, navigateToSession, openDecision, requestWorkspaceFileOpen]);
+	}, [workspaces, session, hostId, filePaths, openFile, openPullRequest, navigateToSession, openDecision, requestWorkspaceFileOpen]);
 	return <EntityOpenContext.Provider value={open}>{children}</EntityOpenContext.Provider>;
 }

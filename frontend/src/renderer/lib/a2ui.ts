@@ -10,8 +10,8 @@ import type { HostId } from "./hosts";
 export type A2uiChat = {
 	session: WorkspaceSession;
 	hostId?: HostId;
-	/** The workspace's files, as far as they were listed. */
-	files: { paths: readonly string[]; truncated: boolean };
+	/** The workspace's files, as far as they were listed. Only these open. */
+	filePaths: readonly string[];
 	openFile?: (path: string) => void;
 	/** Opens a pull request in the app; false when no session owns it. */
 	openPullRequest?: (url: string) => boolean;

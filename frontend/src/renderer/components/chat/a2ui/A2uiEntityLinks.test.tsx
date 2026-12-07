@@ -38,7 +38,7 @@ const openFile = vi.fn();
 const openPullRequest = vi.fn(() => true);
 const chat: A2uiChat = {
 	session: { id: "app-1", workspaceId: "app", prs: [], artifactFiles: [{ path: "report.md" }] } as unknown as WorkspaceSession,
-	files: { paths: ["src/main.go"], truncated: false },
+	filePaths: ["src/main.go"],
 	openFile,
 	openPullRequest,
 };
@@ -66,6 +66,16 @@ describe("A2UI entity references", () => {
 		await userEvent.click(screen.getByRole("button", { name: "acme/app#331" }));
 		expect(openPullRequest).toHaveBeenCalledWith("https://github.com/acme/app/pull/331");
 		expect(mocks.browser).not.toHaveBeenCalled();
+	});
+
+	it("never offers a file the list does not hold, even when another has its name", async () => {
+		// Opening an unlisted path falls back to a file of the same name elsewhere,
+		// so a cut-short list proves nothing about the paths it left out.
+		const elsewhere = { ...chat, filePaths: ["old/main.go"] };
+		render(<A2uiChatContext.Provider value={elsewhere}><A2uiSurfaceRow activityId="act-1" surface={surface} /></A2uiChatContext.Provider>);
+		await screen.findByRole("button", { name: "app-48" });
+		expect(screen.queryByRole("button", { name: "src/main.go" })).toBeNull();
+		expect(screen.queryByRole("button", { name: "src/nowhere.go" })).toBeNull();
 	});
 
 	it("opens a known pull request in the system browser when the chat has no view for it", async () => {
