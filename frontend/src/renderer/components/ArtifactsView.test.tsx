@@ -1694,6 +1694,16 @@ describe("ArtifactsView Recently opened", () => {
 		expect(within(artifactList()).getAllByRole("listitem")).toHaveLength(3);
 	});
 
+	it("keeps the section and its Clear for a stored link that newer own files pushed past the cap", () => {
+		// List view shows two; both slots go to this person's own newer files.
+		useArtifactsViewStore.setState({ view: "list", collapsedSections: [] });
+		seed([opened("old", "2020-01-01T00:00:00Z")]);
+		renderView();
+		expect(within(recentList()).getAllByRole("listitem")).toHaveLength(2);
+		expect(within(recentList()).queryByText("old.md")).not.toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "Clear" })).toBeInTheDocument();
+	});
+
 	it("keeps two rows: past two in list view, and the gallery hides cards past two rows by width", async () => {
 		const user = userEvent.setup();
 		seed([opened("a1", "2026-10-13T00:00:00Z"), opened("a2", "2026-10-13T01:00:00Z"), opened("a3", "2026-10-13T02:00:00Z"), opened("a4", "2026-10-13T03:00:00Z"), opened("a5", "2026-10-13T04:00:00Z"), opened("a6", "2026-10-13T05:00:00Z"), opened("a7", "2026-10-13T06:00:00Z")]);

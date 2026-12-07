@@ -477,10 +477,12 @@ export function ArtifactsView() {
 			{t("artifacts.recentlyOpened.remove")}
 		</Button>
 	) : undefined;
-	// Recently opened earns its place only when it holds something Library does
-	// not: a link someone else shared. This person's own newest files are also
-	// the first cards of Library, so on their own they would be listed twice.
-	const showRecent = recentCards.some((item) => "entry" in item);
+	// Recently opened earns its place only when this person has opened a link
+	// someone else shared. Their own newest files are also the first cards of
+	// Library, so on their own they would be listed twice. A stored link counts
+	// even when newer own files have pushed it past the cap: the section is the
+	// only way to Clear it.
+	const showRecent = showSections && recentOthers.length > 0;
 	const listClass = view === "gallery" ? ARTIFACT_GRID_CLASS : "grid grid-cols-[minmax(0,1fr)] gap-1.5";
 	const libraryList = (
 		<ul ref={grid.listRef} aria-label={t("artifacts.title")} className={listClass}>

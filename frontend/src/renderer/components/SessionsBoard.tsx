@@ -297,6 +297,11 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 		? connected && remoteProjectQuery.isSuccess && Boolean(workspace) && liveSessions.length === 0
 		: presentation.showProjectEmpty;
 	const boardLoadFailed = !hostId && (presentation.workspaceStartupState === "error" || localWorkspaceQuery.isError);
+	// A project with no sessions yet has no orchestrator by design: its empty
+	// state offers to open one, so a warning there read as an error.
+	const newProjectWithoutOrchestrator = health.state === "missing" && showProjectEmpty;
+	const showOrchestratorNotice = Boolean(projectId) && !guest && health.state !== "ok"
+		&& !newProjectWithoutOrchestrator && (!hostId || connected);
 	const canShowFleet = Boolean(projectId && workspace && workspace.kind !== CLOUD_PROJECT_KIND);
 	// Memory and CPU monitoring is a developer tool: the light, the card chips
 	// and the window behind them only exist with Diagnostics on in Developer mode.
@@ -455,7 +460,7 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 				/>
 			</> : <>
 			<div className={cn("relative min-h-0 flex-1 overflow-hidden", hostOffline && workspace && "opacity-75")} data-host-offline={hostOffline && workspace ? "" : undefined}>
-				{projectId && !guest && health.state !== "ok" && (!hostId || connected) ? (
+				{showOrchestratorNotice ? (
 					<div className="mx-3 my-3 flex items-center gap-3 rounded-md border border-border bg-surface px-3 py-2 text-xs text-muted-foreground">
 						<AlertTriangle className="size-icon-base shrink-0 text-warning" aria-hidden="true" />
 						<span className="min-w-0 flex-1">{health.message}</span>

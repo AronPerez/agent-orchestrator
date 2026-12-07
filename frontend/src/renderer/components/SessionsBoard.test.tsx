@@ -360,6 +360,13 @@ describe("SessionsBoard", () => {
 		expect(screen.getAllByRole("button", { name: /^(Task|New task)$/ }).length).toBeGreaterThan(0);
 	});
 
+	it("warns about a missing orchestrator once the project has workers with nobody to report to", () => {
+		const worker = boardSession({ id: "s1", title: "Upgrade to React 20", status: "working" });
+		workspaceQueryMock.mockReturnValue({ data: [workspaceWithSessions([worker])], isSuccess: true });
+		renderBoard("p1");
+		expect(screen.getByText("No orchestrator is running for this project.")).toBeInTheDocument();
+	});
+
 	it("leaves an unflagged cloud project on its board", () => {
 		workspaceQueryMock.mockReturnValue({ data: [{ id: "p1", name: "Cloud project", kind: "cloud", path: "", sessions: [] }], isSuccess: true });
 		cloudProjectsMock.mockReturnValue([{ id: "p1", config: { sandboxProvider: "freestyle" } }]);

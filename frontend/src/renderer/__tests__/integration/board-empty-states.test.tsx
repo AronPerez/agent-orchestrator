@@ -497,6 +497,14 @@ describe("project board with no sessions", () => {
 		expect(columnCount()).toBe(0);
 	});
 
+	it("does not warn that no orchestrator is running: that is how a new project starts", async () => {
+		respondWith([project], []);
+		renderBoard(<SessionsBoard projectId="proj-1" />);
+
+		await screen.findByTestId("project-board-empty");
+		expect(screen.queryByText("No orchestrator is running for this project.")).not.toBeInTheDocument();
+	});
+
 	it("surfaces the daemon error when spawning the orchestrator fails", async () => {
 		respondWith([project], []);
 		spawnOrchestratorMock.mockRejectedValue(new Error("branch is already checked out in another worktree"));
