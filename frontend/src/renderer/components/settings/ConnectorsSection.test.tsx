@@ -10,6 +10,8 @@ import { ConnectorsSection, connectorTarget, needsSignIn } from "./ConnectorsSec
 
 vi.mock("../../hooks/useWorkspaceQuery", () => ({
 	useWorkspaceQuery: () => ({ data: [{ id: "p1", name: "api" }, { id: "remote", name: "remote", hostId: "vm" }] }),
+	// Idle for this computer: a host's projects are read only when a host's connector is edited.
+	useRemoteHostWorkspacesQuery: () => ({ data: undefined }),
 }));
 
 const stamp = new Date(0).toISOString();

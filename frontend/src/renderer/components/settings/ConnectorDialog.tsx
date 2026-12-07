@@ -3,7 +3,9 @@ import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "@/lib/utils";
 import { connectorImportQueryKey, connectorKeyFrom, connectorsApi, joinCommandLine, splitCommandLine, type Connector, type ConnectorInput } from "../../hooks/useConnectors";
-import { useWorkspaceQuery } from "../../hooks/useWorkspaceQuery";
+import { useRemoteHostWorkspacesQuery, useWorkspaceQuery } from "../../hooks/useWorkspaceQuery";
+import { addressMayHoldKey, hostLinkIsPlain, isServerAddress } from "../../lib/connector-transit";
+import { STANDALONE_WORKSPACE_ID } from "../../types/workspace";
 import { Button } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
 import { CloseButton } from "../ui/close-button";
@@ -50,15 +52,27 @@ function Field({ id, label, hint, children }: { id: string; label: string; hint?
 	);
 }
 
-export function ConnectorDialog({ connector, preset, onClose, onSaved }: {
+export function ConnectorDialog({ connector, preset, hostId, hostName, onClose, onSaved }: {
 	connector?: Connector;
 	preset?: ConnectorPreset;
+	/** The connected host whose connector this is. Left out, it is this computer's. */
+	hostId?: string;
+	/** What the host is called, for a dialog about another machine. */
+	hostName?: string;
 	onClose: () => void;
 	onSaved: (saved: Connector[]) => void;
 }) {
 	const { t } = useTranslation();
 	const ids = useId();
-	const workspaces = (useWorkspaceQuery().data ?? []).filter((workspace) => !workspace.hostId);
+	// A command and an import belong to the machine they run on or read from.
+	const remote = hostId !== undefined;
+	// A host's projects are its own, read from that host: an id means a project of that host and no other.
+	const ownWorkspaces = useWorkspaceQuery().data;
+	const hostWorkspaces = useRemoteHostWorkspacesQuery(hostId ?? "", { enabled: remote }).data;
+	const workspaces = remote
+		? (hostWorkspaces ?? []).filter((workspace) => workspace.id !== STANDALONE_WORKSPACE_ID)
+		: (ownWorkspaces ?? []).filter((workspace) => !workspace.hostId);
+	const host = hostName ?? hostId ?? "";
 	const [mode, setMode] = useState<Mode>(connector?.transport === "stdio" ? "command" : "url");
 	const [presetId, setPresetId] = useState(connector?.presetId ?? preset?.id ?? "");
 	const [name, setName] = useState(connector?.name ?? preset?.name ?? "");
@@ -74,7 +88,15 @@ export function ConnectorDialog({ connector, preset, onClose, onSaved }: {
 	const [chosen, setChosen] = useState<ReadonlySet<string>>(() => new Set());
 	const [typed, setTyped] = useState<Record<string, Record<string, string>>>({});
 
-	const candidates = useQuery({ queryKey: connectorImportQueryKey, queryFn: connectorsApi.importCandidates, enabled: mode === "import" });
+	const candidates = useQuery({ queryKey: connectorImportQueryKey, queryFn: connectorsApi.importCandidates, enabled: mode === "import" && !remote });
+	// What is typed here travels to the host. Over a link that is not encrypted, nothing that could
+	// be a key is sent: automatic sign-in and a server with a standard address still work.
+	const plainLink = remote && mode === "url" && hostLinkIsPlain(hostId);
+	const headerTyped = auth === "header" && headerValue !== "";
+	const keyRefused = plainLink && (headerTyped || (url.trim() !== "" && addressMayHoldKey(url, connector?.url)));
+	// Say so in red once there is something to refuse, not on the first letters of an address.
+	const refusalShown = keyRefused && (headerTyped || isServerAddress(url) || url.includes("?"));
+	const headerBlocked = plainLink && connector?.auth !== "header";
 	const envValues = parseEnvLines(env);
 	const argv = splitCommandLine(command);
 	const shownKey = keyEdited ? key : connectorKeyFrom(name || (mode === "url" ? url.replace(/^https?:\/\//, "").split(/[./]/).find((part) => part && part !== "mcp" && part !== "www") ?? "" : argv[argv.length - 1] ?? ""));
@@ -94,16 +116,19 @@ export function ConnectorDialog({ connector, preset, onClose, onSaved }: {
 			} else {
 				Object.assign(input, { transport: "stdio", command: argv[0] ?? "", args: argv.slice(1), env: envValues ?? {} });
 			}
-			return [connector ? await connectorsApi.update(connector.id, input) : await connectorsApi.create(input)];
+			return [connector ? await connectorsApi.update(connector.id, input, hostId) : await connectorsApi.create(input, hostId)];
 		},
 		onSuccess: onSaved,
 	});
 
+	const projectOptions = [{ value: ALL_PROJECTS, label: t("settings.connectors.dialog.allProjects") }, ...workspaces.map((workspace) => ({ value: workspace.id, label: workspace.name }))];
+	// A scope that is already set stays named even when the list it comes from cannot be read now.
+	if (projectId && !projectOptions.some((option) => option.value === projectId)) projectOptions.push({ value: projectId, label: projectId });
 	const importable = (candidates.data ?? []).filter((candidate) => !candidate.exists);
 	const missingValue = importable.some((candidate) => chosen.has(candidate.id) && (candidate.needsValue ?? []).some((needed) => !typed[candidate.id]?.[needed]));
 	const ready = mode === "import"
 		? chosen.size > 0 && !missingValue
-		: Boolean(shownKey) && (mode === "url"
+		: !keyRefused && Boolean(shownKey) && (mode === "url"
 			? Boolean(url.trim()) && (auth !== "header" || (Boolean(headerName.trim()) && (Boolean(headerValue) || Boolean(connector?.headerKeys.includes(headerName.trim())))))
 			: argv.length > 0 && envValues !== null);
 
@@ -115,7 +140,9 @@ export function ConnectorDialog({ connector, preset, onClose, onSaved }: {
 				</DialogClose>
 				<div className={cn(settingsDialogHeaderClass, "border-b-0 pb-0 pr-12")}>
 					<DialogTitle className="settings-dialog-title text-base">
-						{connector ? t("settings.connectors.dialog.editTitle", { name: connector.name }) : t("settings.connectors.dialog.addTitle")}
+						{connector
+							? t(remote ? "settings.connectors.host.editTitle" : "settings.connectors.dialog.editTitle", { name: connector.name, host })
+							: remote ? t("settings.connectors.host.addTitle", { host }) : t("settings.connectors.dialog.addTitle")}
 					</DialogTitle>
 				</div>
 				<form
@@ -126,7 +153,8 @@ export function ConnectorDialog({ connector, preset, onClose, onSaved }: {
 					}}
 				>
 					<div className={cn(settingsDialogBodyClass, "gap-3")}>
-						{connector ? null : (
+						{remote ? <p className="text-caption leading-4 text-settings-muted">{t("settings.connectors.host.dialogOnHost", { host })}</p> : null}
+						{connector || remote ? null : (
 							<>
 								<Tabs
 									value={mode}
@@ -220,11 +248,12 @@ export function ConnectorDialog({ connector, preset, onClose, onSaved }: {
 												onChange={setAuth}
 												options={[
 													{ value: "oauth", label: t("settings.connectors.dialog.authOAuth") },
-													{ value: "header", label: t("settings.connectors.dialog.authHeader") },
+													{ value: "header", label: t("settings.connectors.dialog.authHeader"), disabled: headerBlocked },
 													{ value: "none", label: t("settings.connectors.dialog.authNone") },
 												]}
 											/>
 										</div>
+										{plainLink ? <p role={refusalShown ? "alert" : undefined} className={cn("text-caption leading-4", refusalShown ? "text-error" : "text-settings-muted")}>{t("settings.connectors.host.plainHttp", { host })}</p> : null}
 										{auth === "header" ? (
 											<div className="grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)] gap-2">
 												<Input aria-label={t("settings.connectors.dialog.headerName")} className="font-mono text-xs" value={headerName} onChange={(event) => setHeaderName(event.target.value)} />
@@ -259,7 +288,7 @@ export function ConnectorDialog({ connector, preset, onClose, onSaved }: {
 										aria-label={t("settings.connectors.dialog.projects")}
 										value={projectId}
 										onChange={setProjectId}
-										options={[{ value: ALL_PROJECTS, label: t("settings.connectors.dialog.allProjects") }, ...workspaces.map((workspace) => ({ value: workspace.id, label: workspace.name }))]}
+										options={projectOptions}
 									/>
 								</div>
 							</>
