@@ -145,7 +145,15 @@ async function installSwitchingChat(
 		}
 		await route.fulfill({ json: { status: "ok" } });
 	});
-	await page.goto(`/#/projects/${projectId}/sessions/${sessionId}`);
+	// The chat chunk loads lazily, and a busy dev server can take longer than an
+	// assertion's 5 s to serve it. The chat asks for its conversation only once it
+	// is mounted, so wait for that request instead of racing a visibility timeout.
+	await Promise.all([
+		page.waitForResponse((response) =>
+			new URL(response.url()).pathname === `/api/v1/sessions/${sessionId}/conversation`
+			&& response.request().method() === "GET" && response.ok()),
+		page.goto(`/#/projects/${projectId}/sessions/${sessionId}`),
+	]);
 	await expect(page.getByRole("region", { name: "Chat" })).toBeVisible();
 	return requests;
 }
