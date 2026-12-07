@@ -74,21 +74,33 @@ export function ConnectorsSection({ titleHidden, hostId }: { titleHidden?: boole
 	const [signingIn, setSigningIn] = useState<Connector | null>(null);
 	const [removing, setRemoving] = useState<Connector | null>(null);
 	const [signingOut, setSigningOut] = useState<Connector | null>(null);
+	const update = useUpdateConnector();
+	const test = useTestConnector();
+	const signOut = useSignOutConnector();
+	const removal = useRemoveConnector();
+	const { reset: resetUpdate } = update;
+	const { reset: resetTest } = test;
+	const { reset: resetSignOut } = signOut;
+	const { reset: resetRemoval } = removal;
 	useEffect(() => {
 		setEditing(null);
 		setSigningIn(null);
 		setRemoving(null);
 		setSigningOut(null);
-	}, [selectedHostId]);
+		// A change that failed on another host is not this host's to report.
+		resetUpdate();
+		resetTest();
+		resetSignOut();
+		resetRemoval();
+	}, [selectedHostId, resetUpdate, resetTest, resetSignOut, resetRemoval]);
 	const refresh = () => queryClient.invalidateQueries({ queryKey: connectorsQueryKeyForHost(remote) });
 
-	const update = useUpdateConnector();
-	const test = useTestConnector();
-	const signOut = useSignOutConnector();
-	const removal = useRemoveConnector();
-	const actions = [update, test, signOut, removal];
+	// Only a change started for the host shown speaks here, so a failure on one host is never worded with another's name.
+	const actions = [update, test, signOut, removal].filter((action) => action.variables?.hostId === remote);
 	const busyId = actions.find((action) => action.isPending)?.variables?.id ?? null;
 	const actionError = actions.find((action) => action.error)?.error ?? null;
+	const removalError = removing && actions.includes(removal) ? removal.error : null;
+	const signOutError = signingOut && actions.includes(signOut) ? signOut.error : null;
 	const failureText = (error: Error) => {
 		const kind = classifyConnectorError(error);
 		if (remote !== undefined && kind === "offline") return t("settings.connectors.host.writeOffline", { host: hostName });
@@ -164,12 +176,12 @@ export function ConnectorsSection({ titleHidden, hostId }: { titleHidden?: boole
 						{hostNotice ? <div className="pt-2">{hostNotice}</div> : null}
 					</div>
 				)}
-				action={remote === undefined ? (
-					<Button type="button" variant="ghost" size="sm" onClick={() => setEditing("new")}>
+				action={(
+					<Button type="button" variant="ghost" size="sm" disabled={writesBlocked} onClick={() => setEditing("new")}>
 						<Plus aria-hidden="true" />
 						{t("settings.connectors.add")}
 					</Button>
-				) : undefined}
+				)}
 			>
 				{query.isLoading ? (
 					<div className="settings-row-bar text-caption text-settings-muted">
@@ -205,8 +217,8 @@ export function ConnectorsSection({ titleHidden, hostId }: { titleHidden?: boole
 									)}
 								>
 									<div className="flex items-center gap-2">
-									{remote === undefined && needsSignIn(connector) && connector.enabled ? (
-										<Button type="button" variant="secondary" size="sm" className="mr-1.5" onClick={() => setSigningIn(connector)}>
+									{needsSignIn(connector) && connector.enabled && !hostCommand ? (
+										<Button type="button" variant="secondary" size="sm" className="mr-1.5" disabled={writesBlocked} onClick={() => setSigningIn(connector)}>
 											{t("settings.connectors.signIn")}
 										</Button>
 									) : null}
@@ -228,12 +240,10 @@ export function ConnectorsSection({ titleHidden, hostId }: { titleHidden?: boole
 													<RefreshCw aria-hidden="true" />
 													{t("settings.connectors.test")}
 												</DropdownMenuItem>
-												{remote === undefined ? (
-													<DropdownMenuItem onSelect={() => setEditing(connector)}>
-														<Pencil aria-hidden="true" />
-														{t("settings.connectors.edit")}
-													</DropdownMenuItem>
-												) : null}
+												<DropdownMenuItem onSelect={() => setEditing(connector)}>
+													<Pencil aria-hidden="true" />
+													{t("settings.connectors.edit")}
+												</DropdownMenuItem>
 												{connector.signedIn ? (
 													<DropdownMenuItem onSelect={() => (remote === undefined ? signOut.mutate({ id: connector.id }, settled) : setSigningOut(connector))}>
 														<LogOut aria-hidden="true" />
@@ -260,7 +270,7 @@ export function ConnectorsSection({ titleHidden, hostId }: { titleHidden?: boole
 				{actionError && !removing && !signingOut ? <div className="settings-row-bar text-caption text-error" role="alert">{failureText(actionError)}</div> : null}
 			</SettingsSection>
 			<p className="px-(--settings-row-inset) text-control leading-4 text-settings-muted">{remote === undefined ? t("settings.connectors.note") : t("settings.connectors.host.note", { host: hostName })}</p>
-			{remote !== undefined ? null : connectorShelves.map((shelf) => {
+			{writesBlocked ? null : connectorShelves.map((shelf) => {
 				const presets = offered.filter((preset) => preset.shelf === shelf);
 				if (presets.length === 0) return null;
 				return (
@@ -289,19 +299,23 @@ export function ConnectorsSection({ titleHidden, hostId }: { titleHidden?: boole
 				<ConnectorDialog
 					connector={editing !== "new" && "key" in editing ? editing : undefined}
 					preset={editing !== "new" && "shelf" in editing ? editing : undefined}
+					hostId={remote}
+					hostName={remote === undefined ? undefined : hostName}
 					onClose={() => setEditing(null)}
 					onSaved={(saved) => {
 						setEditing(null);
 						void refresh();
 						const first = saved[0];
 						if (saved.length === 1 && first && needsSignIn(first)) setSigningIn(first);
-						else void Promise.allSettled(saved.map((connector) => connectorsApi.test(connector.id))).then(refresh);
+						else void Promise.allSettled(saved.map((connector) => connectorsApi.test(connector.id, remote))).then(refresh);
 					}}
 				/>
 			) : null}
 			{signingIn ? (
 				<ConnectorSignInDialog
 					connector={all.find((connector) => connector.id === signingIn.id) ?? signingIn}
+					hostId={remote}
+					hostName={remote === undefined ? undefined : hostName}
 					onClose={() => {
 						setSigningIn(null);
 						void refresh();
@@ -315,7 +329,7 @@ export function ConnectorsSection({ titleHidden, hostId }: { titleHidden?: boole
 				confirmLabel={t("settings.connectors.remove")}
 				destructive
 				busy={removal.isPending}
-				error={removing && removal.error ? failureText(removal.error) : null}
+				error={removalError ? failureText(removalError) : null}
 				onConfirm={() => {
 					if (removing) removal.mutate({ hostId: remote, id: removing.id }, { onSuccess: () => setRemoving(null), ...settled });
 				}}
@@ -329,7 +343,7 @@ export function ConnectorsSection({ titleHidden, hostId }: { titleHidden?: boole
 				description={t("settings.connectors.host.signOutBody", { host: hostName })}
 				confirmLabel={t("settings.connectors.signOut")}
 				busy={signOut.isPending}
-				error={signingOut && signOut.error ? failureText(signOut.error) : null}
+				error={signOutError ? failureText(signOutError) : null}
 				onConfirm={() => {
 					if (signingOut) signOut.mutate({ hostId: remote, id: signingOut.id }, { onSuccess: () => setSigningOut(null), ...settled });
 				}}

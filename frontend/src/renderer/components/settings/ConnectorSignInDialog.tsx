@@ -27,9 +27,11 @@ function openPage(url: string) {
 	void Promise.resolve().then(() => aoBridge.app.openExternal(url)).catch(() => undefined);
 }
 
-export function ConnectorSignInDialog({ connector, hostId, own, onClose }: {
+export function ConnectorSignInDialog({ connector, hostId, hostName, own, onClose }: {
 	connector: Pick<Connector, "id" | "name" | "signedIn">;
 	hostId?: string;
+	/** What the host is called, for a sign-in that is for another machine: the page opens here, the account is then used there. */
+	hostName?: string;
 	own?: { sessionId: string; ready: boolean; refused?: string };
 	onClose: (signedIn: boolean) => void;
 }) {
@@ -110,6 +112,7 @@ export function ConnectorSignInDialog({ connector, hostId, own, onClose }: {
 								<Loader2 className="size-4 animate-spin text-settings-muted" aria-hidden="true" />
 								{t("settings.connectors.signInDialog.waiting")}
 							</p>
+							{hostName ? <p className="text-caption leading-4 text-settings-muted">{t("settings.connectors.host.signInAccount", { host: hostName })}</p> : null}
 							<div className="flex flex-wrap gap-2">
 								<Button type="button" variant="secondary" size="sm" onClick={() => openPage(page)}>
 									{t("settings.connectors.signInDialog.openAgain")}
@@ -131,7 +134,7 @@ export function ConnectorSignInDialog({ connector, hostId, own, onClose }: {
 								}}
 							>
 								<Label htmlFor="connector-callback-address" className="text-control font-medium text-settings-label">
-									{t("settings.connectors.signInDialog.pasteLabel")}
+									{hostName ? t("settings.connectors.host.signInPaste") : t("settings.connectors.signInDialog.pasteLabel")}
 								</Label>
 								<div className="flex gap-2">
 									<Input
