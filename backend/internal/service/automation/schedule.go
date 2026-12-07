@@ -2,6 +2,7 @@
 package automation
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -79,7 +80,7 @@ func CanonicalizeSchedule(input ScheduleInput, now time.Time) (Schedule, error) 
 	if len(option.Bysecond) > 1 {
 		return Schedule{}, errors.Errorf("schedule frequency cannot be faster than one minute")
 	}
-	rule, err := rrule.NewRRule(*option)
+	rule, err := buildRule(*option)
 	if err != nil {
 		return Schedule{}, errors.Errorf("build rrule: %w", err)
 	}
@@ -99,6 +100,57 @@ func CanonicalizeSchedule(input ScheduleInput, now time.Time) (Schedule, error) 
 		previous = following
 	}
 	return Schedule{RRuleText: option.String(), Timezone: zone, NextRunAt: next.UTC()}, nil
+}
+
+// buildRule is the only way to a rule that will be searched for occurrences. It
+// refuses the rules the library cannot finish searching.
+func buildRule(option rrule.ROption) (*rrule.RRule, error) {
+	rule, err := rrule.NewRRule(option)
+	if err != nil {
+		return nil, err
+	}
+	if neverOccurs(rule.Options) {
+		return nil, errors.Errorf("schedule has no future occurrence: its interval never reaches the requested time or position")
+	}
+	return rule, nil
+}
+
+// neverOccurs reports an hourly or minutely rule that can never fire. The
+// library steps by INTERVAL until a time passes BYHOUR and BYMINUTE with no
+// iteration limit, so a filter the steps never land on loops forever. A
+// BYSETPOS beyond the times in one step selects nothing, which for a minutely
+// rule means billions of steps before the library gives up.
+func neverOccurs(option rrule.ROption) bool {
+	// An omitted BYMINUTE or BYSECOND is one value, taken from DTSTART.
+	var stepsPerDay, anchor, timesPerStep int
+	switch option.Freq {
+	case rrule.HOURLY:
+		stepsPerDay, anchor, timesPerStep = 24, option.Dtstart.Hour(), max(len(option.Byminute), 1)*max(len(option.Bysecond), 1)
+	case rrule.MINUTELY:
+		stepsPerDay, anchor, timesPerStep = 24*60, option.Dtstart.Hour()*60+option.Dtstart.Minute(), max(len(option.Bysecond), 1)
+	default:
+		return false
+	}
+	if len(option.Bysetpos) > 0 && !slices.ContainsFunc(option.Bysetpos, func(pos int) bool { return max(pos, -pos) <= timesPerStep }) {
+		return true
+	}
+	// Stepping from the anchor visits exactly the times of day that differ from
+	// it by a multiple of gcd(INTERVAL, steps per day).
+	stride, rest := stepsPerDay, option.Interval
+	for rest != 0 {
+		stride, rest = rest, stride%rest
+	}
+	for step := anchor % stride; step < stepsPerDay; step += stride {
+		hour, minuteAllowed := step, true
+		if option.Freq == rrule.MINUTELY {
+			hour = step / 60
+			minuteAllowed = len(option.Byminute) == 0 || slices.Contains(option.Byminute, step%60)
+		}
+		if minuteAllowed && (len(option.Byhour) == 0 || slices.Contains(option.Byhour, hour)) {
+			return false
+		}
+	}
+	return true
 }
 
 // rebaseRRule moves a persisted rule's DTSTART anchor into a new timezone.
@@ -163,7 +215,7 @@ func NextOccurrence(rruleText, timezone string, after time.Time) (time.Time, err
 	if err != nil {
 		return time.Time{}, errors.Errorf("parse rrule: %w", err)
 	}
-	rule, err := rrule.NewRRule(*option)
+	rule, err := buildRule(*option)
 	if err != nil {
 		return time.Time{}, errors.Errorf("build rrule: %w", err)
 	}
@@ -267,7 +319,7 @@ func latestOccurrence(rruleText, timezone string, at time.Time) (time.Time, erro
 	if err != nil {
 		return time.Time{}, err
 	}
-	rule, err := rrule.NewRRule(*option)
+	rule, err := buildRule(*option)
 	if err != nil {
 		return time.Time{}, err
 	}

@@ -110,6 +110,56 @@ func TestCanonicalizeScheduleAllowsLowFrequencySecondOffsets(t *testing.T) {
 	}
 }
 
+// Removing the never-occurs guard must make this test fail: the recurrence
+// library searches for the next time of each of these rules with no limit. The
+// last case is a timezone-only edit, which moves a 09:00 anchor to 10:00.
+func TestCanonicalizeScheduleRejectsRulesThatNeverOccur(t *testing.T) {
+	now := time.Date(2026, time.December, 7, 12, 34, 0, 0, time.UTC)
+	for _, input := range []ScheduleInput{
+		{RRule: "FREQ=MINUTELY;INTERVAL=1440;BYHOUR=9", Timezone: "UTC"},
+		{RRule: "FREQ=HOURLY;INTERVAL=24;BYHOUR=9", Timezone: "UTC"},
+		{RRule: "FREQ=MINUTELY;INTERVAL=60;BYMINUTE=0", Timezone: "UTC"},
+		{RRule: "FREQ=MINUTELY;BYSETPOS=2", Timezone: "UTC"},
+		{RRule: "FREQ=HOURLY;BYMINUTE=0,30;BYSETPOS=3,-3", Timezone: "UTC"},
+		{
+			RRule:    "DTSTART;TZID=America/Chicago:20261207T090000\nRRULE:FREQ=MINUTELY;INTERVAL=1440;BYHOUR=9",
+			Timezone: "America/New_York", AnchorTimezone: "America/Chicago",
+		},
+	} {
+		done := make(chan error, 1)
+		go func() {
+			_, err := CanonicalizeSchedule(input, now)
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			if err == nil || !strings.Contains(err.Error(), "no future occurrence") {
+				t.Errorf("CanonicalizeSchedule(%q) error = %v, want no future occurrence", input.RRule, err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("CanonicalizeSchedule(%q) did not return", input.RRule)
+		}
+	}
+}
+
+// Refusing every filtered hourly or minutely rule, instead of only those whose
+// steps never reach the filter, must make this test fail.
+func TestCanonicalizeScheduleKeepsReachableFilteredRules(t *testing.T) {
+	now := time.Date(2026, time.December, 7, 12, 34, 0, 0, time.UTC) // The anchor is 12:35.
+	for _, rule := range []string{
+		"FREQ=MINUTELY;INTERVAL=30;BYHOUR=9,10,11,12,13,14,15,16;BYDAY=MO,TU,WE,TH,FR",
+		"FREQ=MINUTELY;INTERVAL=1440;BYHOUR=12;BYMINUTE=35",
+		"FREQ=MINUTELY;INTERVAL=50;BYHOUR=9",
+		"FREQ=HOURLY;INTERVAL=2;BYHOUR=14",
+		"FREQ=HOURLY;INTERVAL=5;BYHOUR=9",
+		"FREQ=HOURLY;BYMINUTE=0,30;BYSETPOS=-1",
+	} {
+		if _, err := CanonicalizeSchedule(ScheduleInput{RRule: rule, Timezone: "UTC"}, now); err != nil {
+			t.Errorf("CanonicalizeSchedule(%q): %v", rule, err)
+		}
+	}
+}
+
 // Breaking five-field weekday cron conversion or timezone-local recurrence
 // must make this test fail. The expected UTC instant is hand-derived from New
 // York switching to daylight time on 8 March 2026.
