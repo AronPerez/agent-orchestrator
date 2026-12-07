@@ -75,7 +75,7 @@ function removeObservedQueries(queryClient: QueryClient, queryKey: QueryKey, exa
 // Of them only the automation list is also written to disk (see cachedHost).
 function memoryHost(key: QueryKey): string | undefined {
 	if (typeof key[1] !== "string") return undefined;
-	if (key[0] === "session-coordination" || (key[0] === "project" && key.length === 3) || key[0] === "project-avatar" || key[0] === "remote-automations" || key[0] === "automation-capability" || key[0] === "remote-connectors") return key[1];
+	if ((key[0] === "project" && key.length === 3) || key[0] === "project-avatar" || key[0] === "remote-automations" || key[0] === "automation-capability" || key[0] === "remote-connectors") return key[1];
 	return undefined;
 }
 

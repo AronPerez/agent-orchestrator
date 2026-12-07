@@ -8,7 +8,7 @@ function seeded() {
 		client.setQueryData(["remote-conversation", hostId, "session-1"], { pages: [], pageParams: [] });
 		client.setQueryData(["remote-workspaces", hostId, "sessions"], []);
 		client.setQueryData(["remote-workspaces", hostId, "projects"], []);
-		client.setQueryData(["session-coordination", hostId, "session-1"], { events: [], hasMore: false });
+		client.setQueryData(["project-avatar", hostId, "session-1"], { events: [], hasMore: false });
 		client.setQueryData(["remote-automations", hostId], []);
 		client.setQueryData(["remote-automations", hostId, "automation-1", "runs"], []);
 		client.setQueryData(["automation-capability", hostId, "run"], false);
@@ -19,7 +19,7 @@ function seeded() {
 		client.setQueryData(["project-avatar", hostId, "same", "metadata"], { repo: `https://github.com/${hostId}/repo` });
 	}
 	client.setQueryData(["project", "same"], { repo: "https://github.com/local/repo" });
-	client.setQueryData(["session-coordination", "", "session-1"], { events: [], hasMore: false });
+	client.setQueryData(["project-avatar", "", "session-1"], { events: [], hasMore: false });
 	client.setQueryData(["remote-conversation-refresh-error", "box-b", "session-1"], true);
 	return client;
 }
@@ -32,9 +32,9 @@ it("prunes a removed account host while keeping locally paired and local history
 	expect(client.getQueryData(["remote-workspaces", "box-a", "sessions"])).toBeDefined();
 	expect(client.getQueryData(["remote-conversation", "box-b", "session-1"])).toBeUndefined();
 	expect(client.getQueryData(["remote-workspaces", "box-b", "projects"])).toBeUndefined();
-	expect(client.getQueryData(["session-coordination", "box-b", "session-1"])).toBeUndefined();
-	expect(client.getQueryData(["session-coordination", "box-a", "session-1"])).toBeDefined();
-	expect(client.getQueryData(["session-coordination", "", "session-1"])).toBeDefined();
+	expect(client.getQueryData(["project-avatar", "box-b", "session-1"])).toBeUndefined();
+	expect(client.getQueryData(["project-avatar", "box-a", "session-1"])).toBeDefined();
+	expect(client.getQueryData(["project-avatar", "", "session-1"])).toBeDefined();
 	expect(client.getQueryData(["remote-automations", "box-b"])).toBeUndefined();
 	expect(client.getQueryData(["remote-automations", "box-b", "automation-1", "runs"])).toBeUndefined();
 	expect(client.getQueryData(["automation-capability", "box-b", "run"])).toBeUndefined();
@@ -57,8 +57,8 @@ it("drops everything kept for a host that refused this device", async () => {
 	await forgetRemoteHost(client, "box-b");
 	expect(client.getQueryData(["remote-conversation", "box-b", "session-1"])).toBeUndefined();
 	expect(client.getQueryData(["remote-workspaces", "box-b", "sessions"])).toBeUndefined();
-	expect(client.getQueryData(["session-coordination", "box-b", "session-1"])).toBeUndefined();
-	expect(client.getQueryData(["session-coordination", "box-a", "session-1"])).toBeDefined();
+	expect(client.getQueryData(["project-avatar", "box-b", "session-1"])).toBeUndefined();
+	expect(client.getQueryData(["project-avatar", "box-a", "session-1"])).toBeDefined();
 	expect(client.getQueryData(["remote-conversation", "box-a", "session-1"])).toBeDefined();
 	expect(client.getQueryData(["remote-connectors", "box-b"])).toBeUndefined();
 	expect(client.getQueryData(["remote-connectors", "box-a"])).toBeDefined();
@@ -80,7 +80,7 @@ it("cancels forgotten-host coordination so a late response cannot repopulate it"
 	let finish!: (value: unknown) => void;
 	let signal!: AbortSignal;
 	const fetch = client.fetchQuery({
-		queryKey: ["session-coordination", "box-b", "session-1"],
+		queryKey: ["project-avatar", "box-b", "session-1"],
 		queryFn: (context) => {
 			signal = context.signal;
 			return new Promise((resolve) => { finish = resolve; });
@@ -90,7 +90,7 @@ it("cancels forgotten-host coordination so a late response cannot repopulate it"
 	expect(signal.aborted).toBe(true);
 	finish({ events: [{ summary: "Private account history" }], hasMore: false });
 	await fetch;
-	expect(client.getQueryData(["session-coordination", "box-b", "session-1"])).toBeUndefined();
+	expect(client.getQueryData(["project-avatar", "box-b", "session-1"])).toBeUndefined();
 });
 
 it("does not add coordination or avatar data to the persistent remote cache", async () => {
@@ -100,7 +100,7 @@ it("does not add coordination or avatar data to the persistent remote cache", as
 	const client = new QueryClient();
 	const stop = persistRemoteCache(client);
 	try {
-		client.setQueryData(["session-coordination", "box-a", "session-1"], { events: [], hasMore: false });
+		client.setQueryData(["project-avatar", "box-a", "session-1"], { events: [], hasMore: false });
 		client.setQueryData(["project-avatar", "box-a", "same", "metadata"], { repo: "https://github.com/box-a/repo" });
 		client.setQueryData(["project-avatar", "box-a", "same", "https://avatars.githubusercontent.com/u/42"], "data:image/png;base64,cGl4ZWxz");
 		await vi.advanceTimersByTimeAsync(1_100);

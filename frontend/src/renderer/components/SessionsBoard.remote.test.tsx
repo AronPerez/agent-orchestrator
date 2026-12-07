@@ -145,7 +145,7 @@ beforeEach(() => {
 		"box-a": { hostId: "box-a", id: "shared", name: "Todo App", path: "/todo", orchestratorAgent: "opencode", sessions: [worker("box-a")] },
 		"box-b": { hostId: "box-b", id: "shared", name: "Todo App", path: "/todo", orchestratorAgent: "opencode", sessions: [worker("box-b", "Fix billing")] },
 	};
-	mocks.remoteGet.mockImplementation((_host, path) => Promise.resolve({ data: path.endsWith("/coordination") ? { events: [], hasMore: false } : { prs: [] } }));
+	mocks.remoteGet.mockResolvedValue({ data: { prs: [] } });
 	mocks.remotePost.mockResolvedValue({ data: {}, error: undefined });
 });
 
@@ -190,7 +190,6 @@ it("opens Fleet on A and B with equal project/session IDs and keeps GET/Open on 
 	// This computer's project with the same ID is a different project.
 	expect(screen.queryByText("Local worker")).toBeNull();
 	fireEvent.click(screen.getByRole("treeitem", { name: /^Fix login, Worker/ }));
-	await waitFor(() => expect(mocks.remoteGet).toHaveBeenCalledWith("box-a", "/api/v1/sessions/{sessionId}/coordination", expect.objectContaining({ params: { path: { sessionId: "worker-1" } } })));
 	fireEvent.click(screen.getByRole("button", { name: "Open session" }));
 	expect(mocks.navigate).toHaveBeenLastCalledWith({ to: "/host/$hostId/project/$projectId/session/$sessionId", params: { hostId: "box-a", projectId: "shared", sessionId: "worker-1" } });
 	showHost("box-b");
@@ -198,7 +197,6 @@ it("opens Fleet on A and B with equal project/session IDs and keeps GET/Open on 
 	fireEvent.click(screen.getByRole("button", { name: "Fleet" }));
 	expect(screen.queryByText("Fix login")).toBeNull();
 	fireEvent.click(screen.getByRole("treeitem", { name: /^Fix billing, Worker/ }));
-	await waitFor(() => expect(mocks.remoteGet).toHaveBeenCalledWith("box-b", "/api/v1/sessions/{sessionId}/coordination", expect.objectContaining({ params: { path: { sessionId: "worker-1" } } })));
 	fireEvent.click(screen.getByRole("button", { name: "Open session" }));
 	expect(mocks.navigate).toHaveBeenLastCalledWith({ to: "/host/$hostId/project/$projectId/session/$sessionId", params: { hostId: "box-b", projectId: "shared", sessionId: "worker-1" } });
 	expect(localReadsOtherThanIdentity()).toHaveLength(0);
@@ -220,7 +218,6 @@ it("passes full remote lineage to Fleet, including an archived orchestrator ance
 	expect(screen.queryByRole("treeitem", { name: /^Child, Worker/ })).toBeNull();
 	fireEvent.click(manager);
 	expect(within(screen.getByRole("group", { name: "Selected session" })).getByText("Spawned by Archived orchestrator")).toBeVisible();
-	await screen.findByText("No recorded communication in this history.");
 });
 
 it("keeps cached Fleet accessible offline and does not query the local daemon", () => {
@@ -230,7 +227,8 @@ it("keeps cached Fleet accessible offline and does not query the local daemon", 
 	expect(screen.getByRole("treeitem", { name: /^box-a, Offline/ })).toBeVisible();
 	const row = screen.getByRole("treeitem", { name: /^Fix login, Worker/ });
 	fireEvent.click(row);
-	expect(within(screen.getByRole("group", { name: "Selected session" })).getByRole("status")).toHaveTextContent("Offline");
+	// The details come from the cached session alone, so an offline host needs no read.
+	expect(within(screen.getByRole("group", { name: "Selected session" })).getByRole("button", { name: "Open session" })).toBeVisible();
 	expect(mocks.remoteGet.mock.calls.filter(([, path]) => path.endsWith("/coordination"))).toHaveLength(0);
 	expect(localReadsOtherThanIdentity()).toHaveLength(0);
 });
@@ -241,7 +239,7 @@ it("labels a remote Fleet snapshot stale when its project refresh fails", async 
 	fireEvent.click(screen.getByRole("button", { name: "Fleet" }));
 	expect(screen.getByText("Could not refresh sessions. Showing the last snapshot.")).toHaveAttribute("role", "alert");
 	fireEvent.click(screen.getByRole("treeitem", { name: /^Fix login, Worker/ }));
-	await screen.findByText("No recorded communication in this history.");
+	expect(screen.getByRole("group", { name: "Selected session" })).toBeVisible();
 });
 
 it("does not require Developer mode to open a locally paired host's Fleet", async () => {
@@ -250,7 +248,7 @@ it("does not require Developer mode to open a locally paired host's Fleet", asyn
 	fireEvent.click(screen.getByRole("button", { name: "Fleet" }));
 	expect(screen.getByRole("region", { name: "Session fleet" })).toBeVisible();
 	fireEvent.click(screen.getByRole("treeitem", { name: /^Fix login, Worker/ }));
-	await screen.findByText("No recorded communication in this history.");
+	expect(screen.getByRole("group", { name: "Selected session" })).toBeVisible();
 });
 
 it("archives and restores through the selected host with host-scoped navigation", async () => {

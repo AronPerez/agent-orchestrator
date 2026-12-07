@@ -8,23 +8,20 @@ import { LOCAL_HOST } from "../lib/hosts";
 import type { WorkspaceSession, WorkspaceSummary } from "../types/workspace";
 import { FleetOverview } from "./FleetOverview";
 
-// The details' history reads are covered in FleetSessionDetails.test.tsx; here
-// only what the tree hands them matters.
+// The details block is covered in FleetSessionDetails.test.tsx; here only what
+// the tree hands it matters.
 vi.mock("./FleetSessionDetails", () => ({
 	FleetSessionDetails: (props: {
 		session: WorkspaceSession;
-		hostId?: string;
 		parentName?: string;
 		roleLabel: string;
 		statusLabel: string;
-		sessionNames: ReadonlyMap<string, string>;
 		onOpen: () => void;
 		onClose: () => void;
 	}) => (
-		<div role="group" aria-label={`Details for ${props.session.title}`} data-host={props.hostId}>
+		<div role="group" aria-label={`Details for ${props.session.title}`}>
 			<p>{`${props.roleLabel} · ${props.statusLabel}`}</p>
 			<p>{props.parentName ? `Spawned by ${props.parentName}` : "No recorded parent"}</p>
-			<p>{`Known: ${[...props.sessionNames.values()].join(", ")}`}</p>
 			<button type="button" onClick={props.onOpen}>Open session</button>
 			<button type="button" onClick={props.onClose}>Close details</button>
 		</div>
@@ -156,7 +153,7 @@ describe("FleetOverview", () => {
 
 		await userEvent.click(sessions[1]!);
 		expect(onOpen).not.toHaveBeenCalled();
-		expect(screen.getByRole("group", { name: "Details for Fix cache" })).toHaveAttribute("data-host", "build-box");
+		expect(screen.getByRole("group", { name: "Details for Fix cache" })).toBeInTheDocument();
 		await userEvent.dblClick(sessions[1]!);
 		expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ id: "same" }), "build-box");
 	});
@@ -459,10 +456,7 @@ describe("FleetOverview", () => {
 
 		await userEvent.click(child);
 		const details = screen.getByRole("group", { name: "Details for Remote worker" });
-		expect(details).toHaveAttribute("data-host", "build-box");
 		expect(details).toHaveTextContent("Spawned by Coordinator");
-		// History names come from the worker's own machine, not from this computer.
-		expect(details).toHaveTextContent("Known: Remote worker, Remote namesake");
 		await userEvent.click(within(details).getByRole("button", { name: "Open session" }));
 		expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ id: "worker" }), "build-box");
 	});

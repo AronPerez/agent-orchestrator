@@ -88,7 +88,6 @@ type ScmRollup = {
 };
 
 const rollupOrder: AttentionZone[] = ["action", "merge", "pending", "working", "done"];
-const noSessionNames: ReadonlyMap<string, string> = new Map();
 /** A row's left padding; its title starts one chevron and gap (28px) further in. */
 const rowIndent = (depth: number) => 12 + (depth - 1) * 20;
 const FLEET_COLLAPSE_STORAGE_KEY = "ao.fleet.branch-state.v1";
@@ -784,12 +783,10 @@ export function FleetOverview({
 							{selected && row.kind === "session" ? (
 								<FleetSessionDetails
 									className="mb-2 mr-3 mt-1"
-									hostId={row.node.machineId}
 									onClose={closeDetails}
 									onOpen={() => openSession(row.node)}
 									parentName={parentName(row.node)}
 									roleLabel={roleLabel(row)}
-									sessionNames={sessionNames.get(row.node.machineId) ?? noSessionNames}
 									session={row.node.session}
 									statusLabel={sessionStatus(row)}
 									style={{ marginLeft: `${rowIndent(row.depth) + 28}px` }}

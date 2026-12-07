@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import { installFakeBridge } from "./support/fake-bridge";
 
 // Renderer evidence with synthetic data, not proof of live fleet relationships.
-test("project fleet shows hierarchy, work and recorded communication @T0", async ({ page }, testInfo) => {
+test("project fleet shows hierarchy and a session's work @T0", async ({ page }, testInfo) => {
 	await page.setViewportSize({ width: 1280, height: 900 });
 	await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "dark" });
 	await installFakeBridge(page);
@@ -14,8 +14,9 @@ test("project fleet shows hierarchy, work and recorded communication @T0", async
 	await expect(page.getByRole("treeitem", { name: /^This computer/ })).toHaveAttribute("aria-level", "1");
 	await page.getByRole("treeitem", { name: /^Build screenshot-ready dashboard data, Manager/ }).click();
 	const details = page.getByRole("group", { name: "Selected session" });
-	await expect(details.getByText(/Worker PRs are in review/)).toBeVisible();
-	await expect(details.getByText(/Recorded or acknowledged does not mean acted on/)).toBeVisible();
+	await expect(details.getByRole("button", { name: "Open session" })).toBeVisible();
+	// Reports and messages are read in the session, not listed in Fleet.
+	await expect(details.getByText("Communication")).toHaveCount(0);
 	await page.screenshot({ path: testInfo.outputPath("fleet-dark.png"), fullPage: true });
 	await page.getByRole("button", { name: "Collapse Build screenshot-ready dashboard data" }).click();
 	await expect(page.getByRole("treeitem", { name: /^Resolve reviewer feedback on terminal polish, Worker/ })).toHaveCount(0);
