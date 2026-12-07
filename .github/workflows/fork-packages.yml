@@ -1,0 +1,105 @@
+name: Fork packages
+
+# Puts a published fork release into the Homebrew tap. It starts only when a
+# person publishes the release, so a draft never reaches the tap, or by hand to
+# retry. It reads this repository and writes only to the tap, with a deploy key
+# that is held in ssh-agent and never written to a file. See RELEASING.md.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Published fork release to put in the tap, vX.Y.Z-fork.N"
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-packages
+  cancel-in-progress: false
+
+jobs:
+  homebrew:
+    name: Homebrew cask
+    if: >-
+      github.repository == 'AronPerez/agent-orchestrator' &&
+      (github.event_name == 'workflow_dispatch' || contains(github.event.release.tag_name, '-fork.'))
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Require the tap key
+        env:
+          HAS_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY != '' }}
+        run: |
+          [[ "$HAS_KEY" == "true" ]] || { echo "::error::The HOMEBREW_TAP_DEPLOY_KEY secret is not set. Follow RELEASING.md, 'Homebrew', then run this workflow again."; exit 1; }
+      # releases/latest is never a draft or a prerelease, so this one check also
+      # keeps an older release from taking the cask backwards.
+      - name: Resolve the published release
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-fork\.[0-9]+$ ]] || { echo "::error::'$TAG' is not a vX.Y.Z-fork.N tag."; exit 1; }
+          latest="$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)"
+          [[ "$latest" == "$TAG" ]] || { echo "::error::$TAG is not the latest published release ($latest is), so the tap is left alone."; exit 1; }
+          echo "VERSION=${TAG#v}" >> "$GITHUB_ENV"
+      - name: Check the checksums against GitHub's digests
+        run: |
+          set -euo pipefail
+          gh release download "$TAG" --pattern SHA256SUMS
+          digests="$(gh api "repos/$GH_REPO/releases/tags/$TAG" --jq '.assets[] | [.name, .digest] | @tsv')"
+          for arch in arm64 x64; do
+            file="Orchestrator-darwin-$arch-$VERSION.zip"
+            listed="$(awk -v file="$file" '$2 == file { print $1 }' SHA256SUMS)"
+            actual="$(awk -F '\t' -v file="$file" '$1 == file { print $2 }' <<<"$digests")"
+            [[ -n "$listed" && "sha256:$listed" == "$actual" ]] \
+              || { echo "::error::$file: SHA256SUMS says '$listed', GitHub says '$actual'."; exit 1; }
+          done
+      # Install it on this runner before anyone else can: a cask that does not
+      # download, verify or link never reaches the tap.
+      - name: Build and install the cask
+        run: |
+          set -euo pipefail
+          tap="$(brew --repository)/Library/Taps/aronperez/homebrew-tap"
+          git clone https://github.com/AronPerez/homebrew-tap.git "$tap"
+          mkdir -p "$tap/Casks"
+          scripts/render-homebrew-cask.sh "$VERSION" SHA256SUMS > "$tap/Casks/agent-orchestrator-fork.rb"
+          brew trust --tap aronperez/tap
+          brew style aronperez/tap/agent-orchestrator-fork
+          brew install --cask aronperez/tap/agent-orchestrator-fork
+          actual="$("$(brew --prefix)/bin/ao" version | awk '{print $1}')"
+          [[ "$actual" == "$VERSION" ]] || { echo "::error::the installed ao reports $actual, expected $VERSION"; exit 1; }
+          spctl --assess --type execute -vv "/Applications/Agent Orchestrator.app"
+          echo "TAP=$tap" >> "$GITHUB_ENV"
+      - name: Push the cask to the tap
+        env:
+          HOMEBREW_TAP_DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+        run: |
+          set -euo pipefail
+          cd "$TAP"
+          git add Casks/agent-orchestrator-fork.rb
+          if git diff --cached --quiet; then
+            echo "The tap already has this cask."
+            exit 0
+          fi
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -m "agent-orchestrator-fork $VERSION"
+          # GitHub's host keys, fetched over TLS rather than trusted on first use.
+          gh api meta --jq '.ssh_keys[] | "github.com \(.)"' > "$RUNNER_TEMP/known_hosts"
+          eval "$(ssh-agent -s)" > /dev/null
+          trap 'ssh-agent -k > /dev/null' EXIT
+          printf '%s\n' "$HOMEBREW_TAP_DEPLOY_KEY" | tr -d '\r' | ssh-add -q -
+          GIT_SSH_COMMAND="ssh -o UserKnownHostsFile=$RUNNER_TEMP/known_hosts -o StrictHostKeyChecking=yes" \
+            git push git@github.com:AronPerez/homebrew-tap.git HEAD
+          echo "Pushed agent-orchestrator-fork $VERSION to the tap."

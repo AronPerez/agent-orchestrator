@@ -145,6 +145,37 @@ rm release-signing-key.asc
 On GitHub, **Settings → SSH and GPG keys** should now list the key under
 **Signing keys** (SSH) or **GPG keys**.
 
+## One-time setup: Homebrew tap
+
+Publishing a release puts the macOS app into the fork's tap,
+[`AronPerez/homebrew-tap`](https://github.com/AronPerez/homebrew-tap), through
+[`.github/workflows/fork-packages.yml`](.github/workflows/fork-packages.yml).
+The workflow needs the tap to exist and an SSH deploy key that can write to it
+and nothing else. Run this once, from a terminal on your Mac:
+
+```sh
+gh repo create AronPerez/homebrew-tap --public --add-readme \
+  --description "Homebrew casks for the AronPerez Agent Orchestrator fork"
+
+# The key pair lives in a private temporary directory just long enough to
+# register the public half on the tap and store the private half as a secret.
+(
+  set -e
+  dir="$(mktemp -d)"
+  trap 'rm -rf "$dir"' EXIT
+  ssh-keygen -q -t ed25519 -N '' -C ao-tap-publish -f "$dir/key"
+  gh repo deploy-key add "$dir/key.pub" -R AronPerez/homebrew-tap --allow-write --title ao-tap-publish
+  gh secret set HOMEBREW_TAP_DEPLOY_KEY -R AronPerez/agent-orchestrator < "$dir/key"
+)
+
+gh repo deploy-key list -R AronPerez/homebrew-tap          # ao-tap-publish, read-write
+gh secret list -R AronPerez/agent-orchestrator             # HOMEBREW_TAP_DEPLOY_KEY
+```
+
+Whoever holds that key can change what `brew install` downloads. To replace it,
+delete it with `gh repo deploy-key delete` and run the block above again,
+without the `gh repo create` line.
+
 ## Cutting a release
 
 Only the maintainer pushes release tags, and always as signed tags. Agents may
@@ -189,6 +220,15 @@ prepare everything up to step 3 and report that it is ready, but never tag.
    `gh release edit v0.15.3-fork.1 -R AronPerez/agent-orchestrator --draft=false --latest`.
    Installed apps see the update on their next check, and `bootstrap-fork-host.sh`
    installs it by default.
+7. **Check the tap.** Publishing starts the **Fork packages** workflow. It
+   installs the new cask on a macOS runner and only then pushes it to the tap.
+   If it fails, fix the cause and run it again:
+
+   ```sh
+   gh workflow run fork-packages.yml -R AronPerez/agent-orchestrator -f tag=v0.15.3-fork.1
+   ```
+
+   It only ever takes the release GitHub marks as latest.
 
 **Redoing a release.** If a draft is wrong, delete the draft
 (`gh release delete <tag>`) and fix `develop`. Then cut the **next** number
@@ -275,6 +315,18 @@ build has already migrated.
 Applications. The build is signed and notarized, so it opens without
 Gatekeeper warnings and updates itself.
 
+**macOS with Homebrew** (macOS 13 or newer) installs the same app and puts `ao`
+on your `PATH`:
+
+```sh
+brew install --cask aronperez/tap/agent-orchestrator-fork
+```
+
+If Agent Orchestrator is already in Applications, add `--force` to replace it.
+Homebrew's own `agent-orchestrator` cask is **upstream's** build, not this one,
+and the two cannot be installed together. The app still updates itself, so
+`brew upgrade` skips it unless you pass `--greedy`.
+
 **Linux AppImage.**
 
 ```sh
@@ -345,3 +397,6 @@ spctl --assess -vv "/Applications/Agent Orchestrator.app"   # expect: source=Not
 | Two drafts for one tag | A re-pushed **pre-guard** tag ran without the guard (see "Re-signing an existing tag", step 3). Keep the one created first and delete the other. |
 | The tag shows **Unverified** on GitHub | Add the signing key to your GitHub account (signing key, not only authentication key) and sign with a GitHub-verified email; see "Signing your release tags". |
 | Notarization step fails | Check that the API key has the Developer role and that `APPLE_API_ISSUER` is the Issuer ID, not the Key ID. |
+| `The HOMEBREW_TAP_DEPLOY_KEY secret is not set` | Do the "Homebrew tap" setup above, then run **Fork packages** again with the tag. |
+| `… is not the latest published release, so the tap is left alone` | Publish with **Set as the latest release** checked, or pass the tag that is latest. |
+| `Permission denied (publickey)` while pushing the cask | The secret does not match a read-write deploy key on the tap. Replace the key (above). |
