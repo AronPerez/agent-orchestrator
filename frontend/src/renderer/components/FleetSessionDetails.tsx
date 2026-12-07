@@ -9,7 +9,8 @@ import { Button } from "./ui/button";
 /**
  * One fleet session's state and work, unfolded under its row in the fleet
  * tree. Its reports and messages are not listed here: they made the block
- * longer than the window, and they are read by opening the session.
+ * longer than the window. A worker's reports are drawn in its orchestrator's
+ * chat; whether a report was delivered is not shown on the desktop.
  */
 export function FleetSessionDetails({
 	session,
