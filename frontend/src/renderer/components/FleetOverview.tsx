@@ -146,20 +146,23 @@ function orderProjects(nodes: readonly FleetProjectNode<WorkspaceSession>[]): Fl
 
 const fleetHostKey = (machineId: string): string => JSON.stringify(["host", machineId]);
 
+/** This computer first, then saved hosts in their saved order, then any machine that is not saved. */
+function hostRank(machineId: string, hostOrder: readonly string[]): number {
+	if (machineId === LOCAL_HOST) return -1;
+	const index = hostOrder.indexOf(machineId);
+	return index < 0 ? hostOrder.length : index;
+}
+
 const machineIcon = (machineId: string) => machineId === LOCAL_HOST
 	? <Monitor aria-hidden="true" className="size-icon-sm" />
 	: <Server aria-hidden="true" className="size-icon-sm" />;
 
 /**
  * Regroup the builder's project → machine tree as machine → project, so each
- * machine is one row however many projects it runs. This computer comes first,
- * then saved hosts in their saved order: a machine's place must not move as
- * its sessions change state. Projects keep their attention order within it.
+ * machine is one row however many projects it runs. Projects keep their
+ * attention order within it; flattenRows puts the machines in order.
  */
-function groupByHost(
-	projects: readonly FleetProjectNode<WorkspaceSession>[],
-	hostOrder: readonly string[],
-): FleetHostGroup[] {
+function groupByHost(projects: readonly FleetProjectNode<WorkspaceSession>[]): FleetHostGroup[] {
 	const groups = new Map<string, FleetHostGroup>();
 	for (const project of projects) {
 		for (const node of project.machines) {
@@ -172,20 +175,13 @@ function groupByHost(
 			group.branches.push({ node, project: project.project });
 		}
 	}
-	const rank = (machineId: string) => {
-		if (machineId === LOCAL_HOST) return -1;
-		const index = hostOrder.indexOf(machineId);
-		return index < 0 ? hostOrder.length : index;
-	};
-	return [...groups.values()]
-		.map((group, index) => ({ group, index }))
-		.sort((left, right) => rank(left.group.machine.id) - rank(right.group.machine.id) || left.index - right.index)
-		.map(({ group }) => group);
+	return [...groups.values()];
 }
 
 function flattenRows(
 	projects: readonly FleetProjectNode<WorkspaceSession>[],
 	hosts: readonly FleetHostGroup[],
+	hostOrder: readonly string[],
 	unscopedHosts: readonly RemoteHost[],
 	collapsed: ReadonlySet<string>,
 	scoped: boolean,
@@ -219,18 +215,27 @@ function flattenRows(
 				if (!collapsed.has(machine.key)) addSessions(machine.sessions, 2, machine.key, machine.machine.id);
 			}
 		}
-	} else {
-		for (const group of hosts) {
-			rows.push({ kind: "host", key: group.key, depth: 1, group });
-			if (collapsed.has(group.key)) continue;
-			for (const { node, project } of group.branches) {
-				rows.push({ kind: "machine", key: node.key, parentKey: group.key, depth: 2, node, project });
-				if (!collapsed.has(node.key)) addSessions(node.sessions, 3, node.key, node.machine.id);
-			}
-		}
+		return rows;
 	}
-	for (const item of unscopedHosts) {
-		rows.push({ kind: "unscoped-machine", key: JSON.stringify(["unscoped-machine", item.hostId]), depth: 1, host: item });
+	// One sequence for every machine: this computer, then saved hosts in their
+	// saved order. A machine's place must not move as its sessions change state,
+	// and a saved host with nothing cached yet must not jump when its first
+	// project loads. The sort is stable, so equal ranks keep their given order.
+	const top = [
+		...hosts.map((group) => ({ id: group.machine.id, group, host: undefined })),
+		...unscopedHosts.map((host) => ({ id: host.hostId, group: undefined, host })),
+	].sort((left, right) => hostRank(left.id, hostOrder) - hostRank(right.id, hostOrder));
+	for (const { group, host } of top) {
+		if (host) {
+			rows.push({ kind: "unscoped-machine", key: JSON.stringify(["unscoped-machine", host.hostId]), depth: 1, host });
+			continue;
+		}
+		rows.push({ kind: "host", key: group.key, depth: 1, group });
+		if (collapsed.has(group.key)) continue;
+		for (const { node, project } of group.branches) {
+			rows.push({ kind: "machine", key: node.key, parentKey: group.key, depth: 2, node, project });
+			if (!collapsed.has(node.key)) addSessions(node.sessions, 3, node.key, node.machine.id);
+		}
 	}
 	return rows;
 }
@@ -438,9 +443,10 @@ export function FleetOverview({
 		() => scoped ? [] : remoteHosts.filter((host) => !scopedHostIds.has(host.hostId)),
 		[remoteHosts, scoped, scopedHostIds],
 	);
+	const hostOrder = useMemo(() => remoteHosts.map((host) => host.hostId), [remoteHosts]);
 	const hostGroups = useMemo(
-		() => scoped ? [] : groupByHost(visibleProjects, remoteHosts.map((host) => host.hostId)),
-		[remoteHosts, scoped, visibleProjects],
+		() => scoped ? [] : groupByHost(visibleProjects),
+		[scoped, visibleProjects],
 	);
 	const collapsed = useMemo(() => {
 		const keys = resolveFleetCollapsedKeys(visibleProjects, collapsePreferences);
@@ -463,8 +469,8 @@ export function FleetOverview({
 		return keys;
 	}, [collapsePreferences, hostGroups, scoped, visibleProjects]);
 	const rows = useMemo(
-		() => flattenRows(visibleProjects, hostGroups, unscopedHosts, collapsed, scoped, adoptedParents),
-		[visibleProjects, hostGroups, unscopedHosts, collapsed, scoped, adoptedParents],
+		() => flattenRows(visibleProjects, hostGroups, hostOrder, unscopedHosts, collapsed, scoped, adoptedParents),
+		[visibleProjects, hostGroups, hostOrder, unscopedHosts, collapsed, scoped, adoptedParents],
 	);
 	// Session IDs are host-local: history and parents are named per machine.
 	const sessionNames = useMemo(() => {
@@ -625,8 +631,20 @@ export function FleetOverview({
 		if (remoteReadState(host.hostId) === "pending") return t("session.statusChecking");
 		return t("fleet.empty");
 	};
-	const scmRollupText = (key: string) => {
-		const rollup = scmRollups.get(key) ?? emptyScmRollup();
+	/**
+	 * A row counts what is under it only while that is folded away: an open row
+	 * has its sessions right beneath it, and repeating their totals on every
+	 * ancestor drew the same numbers several times. A row with nothing to open
+	 * (an empty project) still says so.
+	 */
+	const showsCounts = (row: FleetOverviewRow) => !hasChildren(row) || collapsed.has(row.key);
+	/** An open session row keeps its own pull requests; folded, it speaks for its workers too. */
+	const scmRollupFor = (row: FleetOverviewRow): ScmRollup => {
+		if (showsCounts(row)) return scmRollups.get(row.key) ?? emptyScmRollup();
+		return row.kind === "session" ? ownScmRollup(row.node.session) : emptyScmRollup();
+	};
+	const scmRollupText = (row: FleetOverviewRow) => {
+		const rollup = scmRollupFor(row);
 		return [
 			rollup.pullRequests > 0 ? t("fleet.prCount", { count: rollup.pullRequests }) : undefined,
 			rollup.checksFailing ? t("pr.card.checksFailing") : undefined,
@@ -637,14 +655,14 @@ export function FleetOverview({
 			case "host": return [
 				row.group.machine.name,
 				connectionLabel(row),
-				rollupText(row.group.rollup),
-				scmRollupText(row.key),
+				showsCounts(row) ? rollupText(row.group.rollup) : undefined,
+				scmRollupText(row),
 			].filter(Boolean).join(", ");
 			case "machine": return [
 				row.project?.name ?? row.node.machine.name,
 				connectionLabel(row),
-				rollupText(row.node.rollup),
-				scmRollupText(row.key),
+				showsCounts(row) ? rollupText(row.node.rollup) : undefined,
+				scmRollupText(row),
 			].filter(Boolean).join(", ");
 			case "session": return [
 				row.node.session.title,
@@ -654,8 +672,8 @@ export function FleetOverview({
 				adoptedParentText(row),
 				row.node.session.isTerminated ? t("fleet.archived") : undefined,
 				parentUnavailableText(row),
-				rollupOrder.some((zone) => row.node.rollup[zone] > 0) ? rollupText(row.node.rollup) : undefined,
-				scmRollupText(row.key),
+				showsCounts(row) && rollupOrder.some((zone) => row.node.rollup[zone] > 0) ? rollupText(row.node.rollup) : undefined,
+				scmRollupText(row),
 			].filter(Boolean).join(", ");
 			case "unscoped-machine": return [
 				row.host.label,
@@ -742,8 +760,8 @@ export function FleetOverview({
 									{row.kind === "host" || row.kind === "machine" ? (
 											<span className="flex min-w-0 flex-wrap items-center justify-end gap-x-3 gap-y-1">
 												{connectionLabel(row) ? <span className="text-xs text-muted-foreground">{connectionLabel(row)}</span> : null}
-												<Rollup rollup={row.kind === "host" ? row.group.rollup : row.node.rollup} />
-												<ScmRollupView rollup={scmRollups.get(row.key) ?? emptyScmRollup()} />
+												{showsCounts(row) ? <Rollup rollup={row.kind === "host" ? row.group.rollup : row.node.rollup} /> : null}
+												<ScmRollupView rollup={scmRollupFor(row)} />
 											</span>
 										)
 										: row.kind === "unscoped-machine" ? (
@@ -757,8 +775,8 @@ export function FleetOverview({
 												{adoptedParentText(row) ? <span>{adoptedParentText(row)}</span> : null}
 												{row.node.session.isTerminated ? <span>{t("fleet.archived")}</span> : null}
 												{parentUnavailableText(row) ? <span>{parentUnavailableText(row)}</span> : null}
-												{rollupOrder.some((zone) => row.node.rollup[zone] > 0) ? <Rollup rollup={row.node.rollup} /> : null}
-												<ScmRollupView rollup={scmRollups.get(row.key) ?? emptyScmRollup()} />
+												{showsCounts(row) && rollupOrder.some((zone) => row.node.rollup[zone] > 0) ? <Rollup rollup={row.node.rollup} /> : null}
+												<ScmRollupView rollup={scmRollupFor(row)} />
 											</span>
 										)}
 								</div>

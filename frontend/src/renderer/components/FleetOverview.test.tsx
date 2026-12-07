@@ -123,6 +123,14 @@ function mappedSessionWithFailingPR(): WorkspaceSession {
 	return toWorkspaceSession(view, { id: "project", name: "Project" });
 }
 
+/** A row counts what is under it only while it is folded, so fold it to read its roll-up. */
+function fold(row: HTMLElement): HTMLElement {
+	// The chevron folds any row; a click on a session row picks it instead.
+	fireEvent.click(within(row).getByRole("button", { name: /^Collapse / }));
+	expect(row).toHaveAttribute("aria-expanded", "false");
+	return row;
+}
+
 describe("FleetOverview", () => {
 	beforeEach(() => window.localStorage.clear());
 
@@ -181,17 +189,19 @@ describe("FleetOverview", () => {
 		const machines = level("1");
 		expect(machines).toHaveLength(1);
 		expect(machines[0]).toHaveTextContent("This computer");
-		expect(machines[0]).toHaveTextContent("1 Needs you");
-		expect(machines[0]).toHaveTextContent("2 Working");
 		const projects = level("2");
 		expect(projects[0]).toHaveTextContent("Urgent");
-		expect(projects[0]).toHaveTextContent("1 Needs you");
-		expect(projects[0]).toHaveTextContent("1 Working");
 		expect(projects[1]).toHaveTextContent("Background");
 
-		const managerRow = screen.getByRole("treeitem", { name: /Release manager/ });
+		const managerRow = fold(screen.getByRole("treeitem", { name: /Release manager/ }));
 		expect(managerRow).toHaveTextContent("Working");
 		expect(managerRow).toHaveTextContent("1 Needs you");
+		fold(projects[0]!);
+		expect(projects[0]).toHaveTextContent("1 Needs you");
+		expect(projects[0]).toHaveTextContent("1 Working");
+		fold(machines[0]!);
+		expect(machines[0]).toHaveTextContent("1 Needs you");
+		expect(machines[0]).toHaveTextContent("2 Working");
 	});
 
 	it("keeps cached sessions visible on unreachable machines and lists hosts without a cache", () => {
@@ -304,22 +314,25 @@ describe("FleetOverview", () => {
 		});
 		render(<FleetOverview localWorkspaces={[workspace("project", "Project", [coordinator, worker])]} onOpen={vi.fn()} />);
 
-		for (const row of [
+		// Each ancestor carries the roll-up once it is folded, innermost first.
+		const rows = [
+			screen.getByRole("treeitem", { name: /Ship release/ }),
+			screen.getByRole("treeitem", { name: /Coordinator/ }),
 			screen.getByRole("treeitem", { name: /^Project/ }),
 			screen.getByRole("treeitem", { name: /This computer/ }),
-			screen.getByRole("treeitem", { name: /Coordinator/ }),
-			screen.getByRole("treeitem", { name: /Ship release/ }),
-		]) {
+		];
+		for (const [index, row] of rows.entries()) {
+			if (index > 0) fold(row);
 			expect(within(row).getByText("PRs: 2")).toBeInTheDocument();
 			expect(within(row).getByText("Checks failing")).toBeInTheDocument();
 		}
-		expect(screen.getByRole("treeitem", { name: /^Project/ })).toHaveTextContent("1 Needs you");
+		expect(rows[2]).toHaveTextContent("1 Needs you");
 	});
 
 	it("rolls failing checks from the real lightweight workspace mapper without inventing a count", () => {
 		render(<FleetOverview localWorkspaces={[workspace("project", "Project", [mappedSessionWithFailingPR()])]} onOpen={vi.fn()} />);
 
-		const project = screen.getByRole("treeitem", { name: /^Project/ });
+		const project = fold(screen.getByRole("treeitem", { name: /^Project/ }));
 		expect(within(project).getByText("PRs: 1")).toBeInTheDocument();
 		expect(within(project).getByText("Checks failing")).toBeInTheDocument();
 		expect(project).not.toHaveTextContent("Checks failing:");
@@ -334,7 +347,7 @@ describe("FleetOverview", () => {
 		});
 		render(<FleetOverview localWorkspaces={[workspace("project", "Project", [commented, blocked])]} onOpen={vi.fn()} />);
 
-		const project = screen.getByRole("treeitem", { name: /^Project/ });
+		const project = fold(screen.getByRole("treeitem", { name: /^Project/ }));
 		expect(project).toHaveTextContent("1 Needs you");
 		expect(project).toHaveTextContent("1 In review");
 		expect(project).not.toHaveTextContent("Ready");
@@ -347,7 +360,7 @@ describe("FleetOverview", () => {
 		});
 		render(<FleetOverview localWorkspaces={[workspace("project", "Project", [blocked])]} onOpen={vi.fn()} />);
 
-		const project = screen.getByRole("treeitem", { name: /^Project/ });
+		const project = fold(screen.getByRole("treeitem", { name: /^Project/ }));
 		expect(project).toHaveTextContent("1 Needs you");
 		expect(project).not.toHaveTextContent("In review");
 	});
@@ -359,7 +372,7 @@ describe("FleetOverview", () => {
 		});
 		render(<FleetOverview localWorkspaces={[workspace("project", "Project", [worker])]} onOpen={vi.fn()} />);
 
-		const project = screen.getByRole("treeitem", { name: /^Project/ });
+		const project = fold(screen.getByRole("treeitem", { name: /^Project/ }));
 		expect(project).toHaveTextContent("1 Working");
 		expect(project).not.toHaveTextContent("Ready");
 	});
@@ -372,10 +385,10 @@ describe("FleetOverview", () => {
 		});
 		render(<FleetOverview localWorkspaces={[workspace("project", "Project", [worker])]} onOpen={vi.fn()} />);
 
-		const project = screen.getByRole("treeitem", { name: /^Project/ });
+		expect(screen.getByRole("treeitem", { name: /Continue work/ })).toHaveTextContent("Merged");
+		const project = fold(screen.getByRole("treeitem", { name: /^Project/ }));
 		expect(project).toHaveTextContent("1 Working");
 		expect(project).not.toHaveTextContent("Ready");
-		expect(screen.getByRole("treeitem", { name: /Continue work/ })).toHaveTextContent("Merged");
 	});
 
 	it("collapses branches and reveals archived sessions on request", async () => {
@@ -538,9 +551,76 @@ describe("FleetOverview", () => {
 		expect(level("2").map((row) => row.getAttribute("aria-label")?.split(",")[0])).toEqual(["Docs", "Api", "Site", "Deploy"]);
 		// Both local projects sit under the one row for this computer.
 		const machine = level("1")[0]!;
-		expect(rows.indexOf(screen.getByRole("treeitem", { name: /^Docs,/ }))).toBeGreaterThan(rows.indexOf(machine));
-		expect(rows.indexOf(screen.getByRole("treeitem", { name: /^Api,/ }))).toBeLessThan(rows.indexOf(level("1")[1]!));
-		expect(level("1")[2]).toHaveTextContent("1 Needs you");
+		expect(rows.indexOf(screen.getByRole("treeitem", { name: "Docs" }))).toBeGreaterThan(rows.indexOf(machine));
+		expect(rows.indexOf(screen.getByRole("treeitem", { name: "Api" }))).toBeLessThan(rows.indexOf(level("1")[1]!));
+		expect(fold(level("1")[2]!)).toHaveTextContent("1 Needs you");
+	});
+
+	it("shows counts on a parent row only while it is folded", async () => {
+		const manager = session("manager", "Release manager", "working");
+		const blocked = session("blocked", "Answer deploy question", "needs_input", { parentSessionId: manager.id });
+		render(<FleetOverview localWorkspaces={[workspace("project", "Project", [manager, blocked])]} onOpen={vi.fn()} />);
+
+		const machine = screen.getByRole("treeitem", { name: /^This computer/ });
+		const project = screen.getByRole("treeitem", { name: /^Project/ });
+		const managerRow = screen.getByRole("treeitem", { name: /^Release manager/ });
+		// Open rows: their sessions are right under them, so they carry no counts.
+		for (const row of [machine, project, managerRow]) {
+			expect(row).not.toHaveTextContent("Needs you");
+			expect(row.getAttribute("aria-label")).not.toMatch(/Needs you/);
+		}
+		// A session row still says its own state.
+		expect(managerRow).toHaveTextContent("Manager · Working");
+
+		await userEvent.click(screen.getByRole("button", { name: "Collapse Release manager" }));
+		expect(managerRow).toHaveTextContent("1 Needs you");
+		expect(managerRow.getAttribute("aria-label")).toMatch(/1 Needs you/);
+		expect(project).not.toHaveTextContent("Needs you");
+
+		await userEvent.click(project);
+		expect(project).toHaveTextContent("1 Needs you");
+		expect(project).toHaveTextContent("1 Working");
+		expect(machine).not.toHaveTextContent("Needs you");
+
+		await userEvent.click(machine);
+		expect(machine).toHaveTextContent("1 Needs you");
+		expect(machine.getAttribute("aria-label")).toMatch(/1 Needs you, 1 Working/);
+
+		await userEvent.click(machine);
+		expect(machine).not.toHaveTextContent("Needs you");
+	});
+
+	it("shows only a session's own pull requests while its workers are in view", async () => {
+		const manager = session("manager", "Release manager", "working", { prs: [pr(1)] });
+		const worker = session("worker", "Fix the build", "working", { parentSessionId: manager.id, prs: [pr(2), pr(3, { ci: "failing" })] });
+		render(<FleetOverview localWorkspaces={[workspace("project", "Project", [manager, worker])]} onOpen={vi.fn()} />);
+
+		const managerRow = screen.getByRole("treeitem", { name: /^Release manager/ });
+		expect(managerRow).toHaveTextContent("PRs: 1");
+		expect(managerRow).not.toHaveTextContent("Checks failing");
+		expect(screen.getByRole("treeitem", { name: /^Fix the build/ })).toHaveTextContent("PRs: 2");
+		expect(screen.getByRole("treeitem", { name: /^Project/ })).not.toHaveTextContent("PRs:");
+
+		await userEvent.click(screen.getByRole("button", { name: "Collapse Release manager" }));
+		expect(managerRow).toHaveTextContent("PRs: 3");
+		expect(managerRow).toHaveTextContent("Checks failing");
+	});
+
+	it("keeps a saved host with nothing cached in its saved place among the machines", () => {
+		const cached = workspace("deploy", "Deploy", [session("deploy-worker", "Deploy worker", "idle", { hostId: "build-box" })], { hostId: "build-box" });
+
+		render(
+			<FleetOverview
+				localWorkspaces={[workspace("docs", "Docs", [session("docs-worker", "Docs worker", "idle")])]}
+				onOpen={vi.fn()}
+				// The first saved host has no cache yet; it must not drop below the second.
+				remoteHosts={[host("empty-box", "Empty box", "connecting"), host("build-box", "Build box", "connected"), host("last-box", "Last box", "offline")]}
+				remoteWorkspaces={[cached]}
+			/>,
+		);
+
+		const machines = screen.getAllByRole("treeitem").filter((row) => row.getAttribute("aria-level") === "1");
+		expect(machines.map((row) => row.getAttribute("aria-label")?.split(",")[0])).toEqual(["This computer", "Empty box", "Build box", "Last box"]);
 	});
 
 	it("says a machine's connection state once, on its own row", () => {
@@ -694,7 +774,7 @@ describe("FleetOverview", () => {
 		const child = screen.getByRole("treeitem", { name: /^Remote worker/ });
 		expect(child).toHaveAttribute("aria-level", "3");
 		expect(within(child).getByText("On Build box")).toBeInTheDocument();
-		expect(screen.getByRole("treeitem", { name: /^This computer/ })).toHaveTextContent("1 Needs you");
+		expect(fold(screen.getByRole("treeitem", { name: /^This computer/ }))).toHaveTextContent("1 Needs you");
 	});
 
 	it("opens a project-scoped tree on its machine and top sessions, folding only deeper large branches", () => {
@@ -778,7 +858,6 @@ describe("FleetOverview", () => {
 			/>,
 		);
 
-		expect(screen.getByRole("treeitem", { name: /^M4 Mini/ })).toHaveTextContent("1 Working");
 		const row = screen.getByRole("treeitem", { name: /^Rotation aide.*Spawned by M6 coordinator/ });
 		expect(row).toHaveAttribute("aria-level", "2");
 		expect(screen.queryByText("M6 coordinator")).not.toBeInTheDocument();
