@@ -76,15 +76,12 @@ func TestA2UIToolOnlyWithTheBeta(t *testing.T) {
 		t.Fatalf("legacy marker description: %q", d)
 	}
 
-	// A side chat's server is a clone with a synthetic session id the publish
-	// route cannot attach a surface to.
+	// A side chat's server is a clone of its main chat's with its own session
+	// id; the daemon attaches what it publishes to the side's own turn.
+	t.Setenv(config.EnvA2UIChat, "/ao/skills/using-ao/commands/a2ui.md")
 	t.Setenv("AO_SIDE_CONVERSATION_ID", "side-1")
-	if names := toolNames(t); strings.Contains(strings.Join(names, ","), "a2ui_render") {
-		t.Fatalf("side chat offered a2ui_render: %v", names)
-	}
-	reply = runMCP(t, mcpCall("a2ui_render", map[string]any{"title": "x", "messages": json.RawMessage(a2uiMessages)}))[0]
-	if reply.Error == nil {
-		t.Fatalf("side chat could call a2ui_render: %+v", reply)
+	if names := toolNames(t); !strings.Contains(strings.Join(names, ","), "a2ui_render") {
+		t.Fatalf("side chat not offered a2ui_render: %v", names)
 	}
 }
 

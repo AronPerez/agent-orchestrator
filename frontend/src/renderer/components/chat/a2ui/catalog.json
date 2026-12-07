@@ -258,7 +258,7 @@
 		},
 		"EntityLink": {
 			"type": "object",
-			"description": "Names an Orchestrator object: a session, pull request, artifact, decision, file or branch. Give its reference, never a URL. Shown as a labelled reference; it does not act.",
+			"description": "Names an Orchestrator object: a session, pull request, artifact, decision, file or branch. Give its reference, never a URL. Shown as a labelled reference the user can open when the app knows it; opening it only navigates.",
 			"properties": {
 				"component": {
 					"const": "EntityLink"
