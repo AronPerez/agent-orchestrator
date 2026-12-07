@@ -24,6 +24,7 @@ vi.mock("./useCloudOrg", () => ({ useCloudOrg: () => ({ org: undefined, ready: f
 
 import { connectHost, connectedHosts, disconnectHost } from "../lib/host-clients";
 import { AutomationChangedError } from "../lib/automation-host-error";
+import { AUTOMATION_UPDATE_MUTATION_KEY } from "../lib/remote-chat-cache";
 import { useUiStore } from "../stores/ui-store";
 import {
 	automationsQueryKey,
@@ -442,5 +443,20 @@ describe("telemetry", () => {
 			["ao.automations.delete_failed", { host: "remote", error_category: "other" }],
 			["ao.automations.run_failed", { host: "remote", error_category: "unsupported" }],
 		]);
+	});
+});
+
+describe("an update in flight", () => {
+	it("is visible to the disk cache with the host it went to", async () => {
+		let answer!: (reply: Reply) => void;
+		daemons.set("box-a", () => new Promise<Reply>((resolve) => { answer = resolve; }));
+		await connectHost("http://box-a:3001");
+		const client = newClient();
+		const { result } = renderHook(() => useUpdateAutomation("box-a"), { wrapper: wrapperFor(client) });
+		act(() => result.current.mutate({ id: "automation-1", body: { enabled: false } }));
+		await waitFor(() => expect(answer).toBeDefined());
+		expect(client.getMutationCache().findAll({ mutationKey: AUTOMATION_UPDATE_MUTATION_KEY, status: "pending" }).map((mutation) => (mutation.state.variables as { host?: string }).host)).toEqual(["box-a"]);
+		await act(async () => answer({ body: { automation: automation({ enabled: false }) } }));
+		await waitFor(() => expect(client.isMutating()).toBe(0));
 	});
 });

@@ -161,3 +161,37 @@ it("shows a host's automations after a restart, without the webhook key, and not
 		before.clear(); after.clear(); vi.unstubAllGlobals(); vi.useRealTimers(); vi.resetModules();
 	}
 });
+
+it("keeps an unconfirmed automation edit off the disk until the host answers", async () => {
+	vi.useFakeTimers();
+	const disk = diskIndexedDB();
+	vi.stubGlobal("indexedDB", disk.indexedDB);
+	const client = new QueryClient();
+	const onDisk = () => (disk.rows.get(JSON.stringify(["remote-automations", "box-a"])) as { data?: { enabled: boolean }[] } | undefined)?.data?.[0]?.enabled;
+	try {
+		vi.resetModules();
+		const cache = await import("./remote-chat-cache");
+		const stop = cache.persistRemoteCache(client);
+		client.setQueryData(["remote-automations", "box-a"], [{ id: "automation-1", enabled: true }]);
+		await vi.advanceTimersByTimeAsync(1_100);
+		expect(onDisk()).toBe(true);
+
+		let answer!: () => void;
+		const write = client.getMutationCache().build(client, {
+			mutationKey: cache.AUTOMATION_UPDATE_MUTATION_KEY,
+			mutationFn: (_variables: { host: string }) => new Promise<void>((resolve) => { answer = resolve; }),
+		}).execute({ host: "box-a" });
+		// The optimistic copy the page shows while the host has not answered.
+		client.setQueryData(["remote-automations", "box-a"], [{ id: "automation-1", enabled: false }]);
+		await vi.advanceTimersByTimeAsync(10_000);
+		expect(onDisk()).toBe(true);
+
+		answer();
+		await write;
+		await vi.advanceTimersByTimeAsync(1_100);
+		expect(onDisk()).toBe(false);
+		stop();
+	} finally {
+		client.clear(); vi.unstubAllGlobals(); vi.useRealTimers(); vi.resetModules();
+	}
+});

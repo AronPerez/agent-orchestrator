@@ -11,6 +11,7 @@ import {
 	type AutomationRequestError,
 } from "../lib/automation-host-error";
 import { classifyHostError, type HostErrorKind } from "../lib/host-error";
+import { AUTOMATION_UPDATE_MUTATION_KEY } from "../lib/remote-chat-cache";
 import { captureRendererEvent } from "../lib/telemetry";
 import { STANDALONE_WORKSPACE_ID } from "../types/workspace";
 import { useConnectedHosts } from "./useHostConnection";
@@ -222,6 +223,7 @@ export type UpdateAutomationVariables = {
 export function useUpdateAutomation(hostId?: HostId) {
 	const client = useQueryClient();
 	const mutation = useMutation({
+		mutationKey: AUTOMATION_UPDATE_MUTATION_KEY,
 		mutationFn: async ({ host, id, body }: OnHost & UpdateAutomationVariables) => {
 			const { data, error, response } = await clientForSessionHost(host)
 				.PATCH("/api/v1/automations/{automationId}", { params: { path: { automationId: id } }, body })

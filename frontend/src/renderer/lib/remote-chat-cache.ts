@@ -12,6 +12,9 @@ const STORE = "pages";
 const MAX_CHATS = 50;
 const WRITE_DELAY_MS = 1_000;
 
+/** An automation edit, which shows in the list before the host has confirmed it. */
+export const AUTOMATION_UPDATE_MUTATION_KEY = ["automation-update"] as const;
+
 type Entry = { key: string; hostId: string; queryKey: QueryKey; savedAt: number; data: unknown };
 
 let database: Promise<IDBDatabase> | undefined;
@@ -45,6 +48,14 @@ function cachedHost(key: QueryKey): string | undefined {
 
 const isChat = (key: QueryKey) => key[0] === "remote-conversation";
 const isAutomationList = (key: QueryKey) => key[0] === "remote-automations";
+
+// The disk holds what a host said, so an edit it has not answered waits.
+function unconfirmed(queryClient: QueryClient, key: QueryKey): boolean {
+	return isAutomationList(key) && queryClient.isMutating({
+		mutationKey: AUTOMATION_UPDATE_MUTATION_KEY,
+		predicate: (mutation) => (mutation.state.variables as { host?: string } | undefined)?.host === key[1],
+	}) > 0;
+}
 
 // A webhook automation's key starts it with no other credential, so it stays with
 // the host that issued it and is read again when the host answers.
@@ -144,9 +155,12 @@ export function persistRemoteCache(queryClient: QueryClient): () => void {
 		const hostId = cachedHost(queryKey);
 		if (!hostId) return;
 		const key = JSON.stringify(queryKey);
-		clearTimeout(timers.get(key));
-		timers.set(key, setTimeout(() => {
+		const write = () => {
 			timers.delete(key);
+			if (unconfirmed(queryClient, queryKey)) {
+				timers.set(key, setTimeout(write, WRITE_DELAY_MS));
+				return;
+			}
 			const state = event.query.state.data;
 			const data = isChat(queryKey) ? (state as InfiniteData<ConversationSnapshot> | undefined)?.pages[0] : state;
 			if (!data || saved.has(data as object)) return;
@@ -155,7 +169,9 @@ export function persistRemoteCache(queryClient: QueryClient): () => void {
 			void openDatabase()
 				.then((db) => done(db.transaction(STORE, "readwrite").objectStore(STORE).put(entry)))
 				.catch(() => saved.delete(data as object));
-		}, WRITE_DELAY_MS));
+		};
+		clearTimeout(timers.get(key));
+		timers.set(key, setTimeout(write, WRITE_DELAY_MS));
 	});
 	return () => {
 		unsubscribe();
