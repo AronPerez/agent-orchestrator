@@ -92,6 +92,7 @@ import {
 	nextScheduledRun,
 	parseHourMinute,
 	parseTimeValue,
+	runsAllDay,
 	scheduleFieldsFromRRule,
 	schedulesEqual,
 	WEEKDAY_CODES,
@@ -224,7 +225,7 @@ function useScheduleLabel() {
 				: summary.days.join() === "MO,TU,WE,TH,FR" ? t("automations.summary.weekdays")
 					: summary.days.map((day) => shortWeekday(day, locale)).join(", ");
 			const every = summary.every < 60 ? t("automations.summary.everyMinutes", { count: summary.every }) : t("automations.summary.everyHours", { count: summary.every / 60 });
-			return summary.toHour % 24 === summary.fromHour
+			return runsAllDay(summary)
 				? t("automations.summary.repeatAllDay", { days, every })
 				: t("automations.summary.repeat", { days, every, from: hourLabel(summary.fromHour, locale), to: hourLabel(summary.toHour, locale) });
 		}

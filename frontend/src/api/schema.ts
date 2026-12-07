@@ -12791,7 +12791,7 @@ export interface components {
             endsAt?: null | string;
             nextRuns: string[];
             rrule: string;
-            /** @description Runs on a day the schedule is active. */
+            /** @description The most runs on any one calendar day, not an average. Days differ when a window runs past midnight or an interval does not divide a day. */
             runsPerDay: number;
             timezone: string;
         };
