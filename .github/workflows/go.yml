@@ -313,13 +313,40 @@ jobs:
     if: github.event_name != 'pull_request' || (!github.event.pull_request.draft && (github.base_ref == 'main' || github.base_ref == 'develop'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # One process over every package took 222-297s of golangci-lint's 5m timeout.
+    # Each linter judges a package on its own, so two halves find the same things
+    # in about half the time and memory.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1]
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-go@v5
         with:
           go-version-file: backend/go.mod
+          # No Go build cache: it is hundreds of MB per ref in a repository
+          # already over its cache budget, and the race jobs need theirs more.
           cache: false
+
+      # Also downloads the modules, outside golangci-lint's timeout.
+      - name: Pick this shard's packages
+        id: packages
+        shell: bash
+        working-directory: backend
+        run: |
+          packages=$(go list -f '{{.Dir}}' ./... | sed "s|^$PWD|.|" | awk '(NR - 1) % 2 == ${{ matrix.shard }}' | tr '\n' ' ')
+          test -n "$packages"
+          echo "packages=$packages" >> "$GITHUB_OUTPUT"
+
+      # golangci-lint's own results, a few MB. The action's cache has one key for
+      # both shards and is never saved again after a hit, so keep our own.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/golangci-lint
+          key: golangci-${{ runner.os }}-${{ matrix.shard }}-${{ hashFiles('backend/go.sum', 'backend/.golangci.yml') }}-${{ github.sha }}
+          restore-keys: golangci-${{ runner.os }}-${{ matrix.shard }}-${{ hashFiles('backend/go.sum', 'backend/.golangci.yml') }}-
 
       - name: golangci-lint
         # v8 of the action drives golangci-lint v2 (the schema this config uses);
@@ -333,6 +360,8 @@ jobs:
           # v2.13.2 cannot read packages compiled by Go 1.27.3 or later.
           version: v2.14.0
           working-directory: backend
+          skip-cache: true
+          args: ${{ steps.packages.outputs.packages }}
           # Blocking on the full ruleset: the tree is clean at zero findings, so
           # any new issue fails CI rather than being grandfathered.
 

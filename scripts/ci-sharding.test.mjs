@@ -21,7 +21,9 @@ function runStep(block, name) {
   const run = step.match(/^        run: (.*)$/m);
   assert.ok(run, `missing command for ${name}`);
   if (run[1] !== '|') return run[1];
+  // The block ends at the first line indented less than its own.
   return step.slice(run.index + run[0].length + 1)
+    .split(/\n(?!          |\n)/)[0]
     .split('\n').map(line => line.replace(/^          /, '')).join('\n').trim();
 }
 
@@ -146,4 +148,23 @@ test('vitest matrix and command agree on two complete shards', () => {
   assert.match(block, /timeout-minutes: 30/);
   assert.match(job(go, 'backend-core'), /timeout-minutes: 20/);
   assert.match(job(go, 'storage-race'), /timeout-minutes: 30/);
+});
+
+test('two lint shards cover every package exactly once, and an empty one fails', t => {
+  const block = job(go, 'lint');
+  assert.match(block, /shard: \[0, 1\]/);
+  const dir = mkdtempSync(join(tmpdir(), 'ao-ci-lint-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const packages = Array.from({ length: 7 }, (_, i) => `/internal/pkg${i}`);
+  const inventory = packages.map(pkg => process.cwd() + pkg).join('\n') + '\n';
+  const script = shard => runStep(block, "Pick this shard's packages").replaceAll('${{ matrix.shard }}', String(shard));
+  const linted = [];
+  for (const shard of [0, 1]) {
+    process.env.GITHUB_OUTPUT = join(dir, `out${shard}`);
+    const { result } = execute(t, script(shard), inventory);
+    assert.equal(result.status, 0, result.stderr);
+    linted.push(...readFileSync(process.env.GITHUB_OUTPUT, 'utf8').replace('packages=', '').trim().split(' '));
+  }
+  assert.deepEqual(linted.sort(), packages.map(pkg => `.${pkg}`));
+  assert.notEqual(execute(t, script(0), '').result.status, 0);
 });
