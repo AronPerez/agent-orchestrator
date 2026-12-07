@@ -34,6 +34,7 @@ describe("automation-schedule", () => {
 	it("builds weekly RRULE from custom weekly fields", () => {
 		expect(
 			buildRRuleFromSchedule({
+				...scheduleFieldsFromRRule(""),
 				preset: "custom",
 				time: "09:00",
 				customFrequency: "weekly",

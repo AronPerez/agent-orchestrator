@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/apierr"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	sessionmanager "github.com/aoagents/agent-orchestrator/backend/internal/session_manager"
@@ -93,6 +94,8 @@ type CreateInput struct {
 	HookFilters         []string
 	HookDedupeKey       string
 	ContinueSession     *bool
+	// RunsLeft stops a schedule after that many started runs; nil or 0 is no limit.
+	RunsLeft *int64
 }
 
 // UpdateInput distinguishes omitted fields from explicit false/empty values.
@@ -116,6 +119,8 @@ type UpdateInput struct {
 	HookFilters         *[]string
 	HookDedupeKey       *string
 	ContinueSession     *bool
+	// RunsLeft replaces the run limit; 0 removes it.
+	RunsLeft *int64
 }
 
 // Create validates, canonicalizes, and persists an automation definition.
@@ -195,6 +200,10 @@ func (s *Service) Create(ctx context.Context, input CreateInput) (domain.Automat
 	default:
 		return domain.Automation{}, apierr.Invalid("INVALID_AUTOMATION_TRIGGER", "Trigger must be schedule or call", nil)
 	}
+	runsLeft, err := runLimit(input.RunsLeft, input.Trigger == domain.AutomationTriggerCall)
+	if err != nil {
+		return domain.Automation{}, err
+	}
 	enabled := true
 	if input.Enabled != nil {
 		enabled = *input.Enabled
@@ -225,6 +234,7 @@ func (s *Service) Create(ctx context.Context, input CreateInput) (domain.Automat
 		HookFilters:         input.HookFilters,
 		HookDedupeKey:       input.HookDedupeKey,
 		ContinueSession:     input.ContinueSession != nil && *input.ContinueSession,
+		RunsLeft:            runsLeft,
 	}
 	created, err := s.store.CreateAutomation(ctx, rec)
 	if err != nil {
@@ -431,18 +441,44 @@ func (s *Service) Update(ctx context.Context, id domain.AutomationID, input Upda
 		}
 		rec.RRuleText, rec.Timezone, rec.NextRunAt = schedule.RRuleText, schedule.Timezone, schedule.NextRunAt
 	}
+	if input.RunsLeft != nil {
+		runsLeft, err := runLimit(input.RunsLeft, called)
+		if err != nil {
+			return domain.Automation{}, err
+		}
+		rec.RunsLeft, rec.SetRunsLeft = runsLeft, true
+	}
+	// A new schedule or run limit brings an ended automation back, unless its
+	// end date or run limit still holds.
+	if rec.EndedAt != nil && (scheduleChanged || input.RunsLeft != nil) && (rec.RunsLeft == nil || *rec.RunsLeft > 0) {
+		next := rec.NextRunAt
+		var nextErr error
+		if !scheduleChanged {
+			next, nextErr = NextOccurrence(rec.RRuleText, rec.Timezone, now)
+		}
+		if nextErr == nil {
+			rec.NextRunAt, rec.EndedAt, rec.SetEndedAt = next, nil, true
+		} else if !errors.Is(nextErr, errNoFutureOccurrence) {
+			return domain.Automation{}, apierr.Invalid("INVALID_AUTOMATION_SCHEDULE", nextErr.Error(), nil)
+		}
+	}
 	if input.ContinueSession != nil {
 		rec.ContinueSession = *input.ContinueSession
 	}
 	if input.Enabled != nil {
 		wasEnabled := rec.Enabled
 		rec.Enabled = *input.Enabled
-		if !wasEnabled && rec.Enabled && !scheduleChanged && !called {
+		if !wasEnabled && rec.Enabled && !scheduleChanged && !called && rec.EndedAt == nil {
 			next, nextErr := NextOccurrence(rec.RRuleText, rec.Timezone, now)
-			if nextErr != nil {
+			switch {
+			case errors.Is(nextErr, errNoFutureOccurrence):
+				// The end date passed while it was paused.
+				rec.EndedAt, rec.SetEndedAt = &now, true
+			case nextErr != nil:
 				return domain.Automation{}, apierr.Invalid("INVALID_AUTOMATION_SCHEDULE", nextErr.Error(), nil)
+			default:
+				rec.NextRunAt = next
 			}
-			rec.NextRunAt = next
 		}
 	}
 	rec.UpdatedAt = now
@@ -454,6 +490,33 @@ func (s *Service) Update(ctx context.Context, id domain.AutomationID, input Upda
 		return domain.Automation{}, apierr.NotFound("AUTOMATION_NOT_FOUND", "Unknown automation")
 	}
 	return s.Get(ctx, id)
+}
+
+// runLimit validates a requested run limit. 0 means none.
+func runLimit(requested *int64, called bool) (*int64, error) {
+	if requested == nil || *requested == 0 {
+		return nil, nil
+	}
+	if *requested < 0 {
+		return nil, apierr.Invalid("INVALID_AUTOMATION_SCHEDULE", "runsLeft cannot be negative", nil)
+	}
+	if called {
+		return nil, apierr.Invalid("INVALID_AUTOMATION_SCHEDULE", "An automation that runs when called has no schedule", nil)
+	}
+	limit := *requested
+	return &limit, nil
+}
+
+// Preview lists what a schedule would do if it were saved now.
+func (s *Service) Preview(input ScheduleInput, runsLeft *int64) (Preview, error) {
+	if _, err := runLimit(runsLeft, false); err != nil {
+		return Preview{}, err
+	}
+	preview, err := PreviewSchedule(input, s.clock().UTC(), runsLeft)
+	if err != nil {
+		return Preview{}, apierr.Invalid("INVALID_AUTOMATION_SCHEDULE", err.Error(), nil)
+	}
+	return preview, nil
 }
 
 // checkEffort refuses, before it is saved, an effort that every run would fail

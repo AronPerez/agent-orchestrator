@@ -60,6 +60,17 @@ func (f *fakeAutomationService) Call(_ context.Context, key string, in automatio
 	return f.result, nil
 }
 
+func (f *fakeAutomationService) Preview(input automationsvc.ScheduleInput, runsLeft *int64) (automationsvc.Preview, error) {
+	if runsLeft == nil || *runsLeft != 2 {
+		return automationsvc.Preview{}, apierr.Invalid("INVALID_AUTOMATION_SCHEDULE", "unexpected runsLeft", nil)
+	}
+	return automationsvc.Preview{
+		Schedule:   automationsvc.Schedule{RRuleText: input.RRule, Timezone: input.Timezone},
+		NextRuns:   []time.Time{time.Date(2026, 12, 7, 16, 30, 0, 0, time.UTC)},
+		RunsPerDay: 16,
+	}, nil
+}
+
 func automationTestRouter(service AutomationService) http.Handler {
 	r := chi.NewRouter()
 	c := &AutomationsController{Svc: service}
@@ -216,6 +227,25 @@ func TestRunNowRoute(t *testing.T) {
 		}
 		if tc.code == "AUTOMATION_RUN_IN_PROGRESS" && !strings.Contains(rec.Body.String(), "automation-run-0") {
 			t.Fatalf("conflict body %s does not name the active run", rec.Body.String())
+		}
+	}
+}
+
+func TestAutomationSchedulePreview(t *testing.T) {
+	router := automationTestRouter(&fakeAutomationService{})
+	for _, tc := range []struct {
+		body   string
+		status int
+		want   string
+	}{
+		{`{"rrule":"FREQ=HOURLY","timezone":"UTC","runsLeft":2}`, http.StatusOK, `"nextRuns":["2026-12-07T16:30:00Z"],"runsPerDay":16`},
+		{`{"rrule":"FREQ=HOURLY","timezone":"UTC"}`, http.StatusBadRequest, `"INVALID_AUTOMATION_SCHEDULE"`},
+		{`{"rrule":"FREQ=HOURLY","timezone":"UTC","every":30}`, http.StatusBadRequest, `"INVALID_JSON"`},
+	} {
+		res := httptest.NewRecorder()
+		router.ServeHTTP(res, httptest.NewRequest(http.MethodPost, "/automations/schedule-preview", strings.NewReader(tc.body)))
+		if res.Code != tc.status || !strings.Contains(res.Body.String(), tc.want) {
+			t.Fatalf("%s: %d %s", tc.body, res.Code, res.Body.String())
 		}
 	}
 }

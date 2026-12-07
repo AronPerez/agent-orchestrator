@@ -1239,6 +1239,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/automations/schedule-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** List a schedule's next runs without saving it */
+        post: operations["previewAutomationSchedule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/awake": {
         parameters: {
             query?: never;
@@ -8360,6 +8377,11 @@ export interface components {
             displayName: string;
             effort?: string;
             enabled: boolean;
+            /**
+             * Format: date-time
+             * @description When the schedule ran out, by its end date or run limit. nextRunAt then holds its last occurrence.
+             */
+            endedAt?: null | string;
             harness?: string;
             hookDedupeKey?: string;
             hookFilters?: string[];
@@ -8379,6 +8401,8 @@ export interface components {
             projectId: string;
             prompt: string;
             rrule: string;
+            /** @description Scheduled runs still allowed; omitted when there is no limit. */
+            runsLeft?: null | number;
             /** @enum {string} */
             templateId: "custom" | "daily_pr_review_v1" | "daily_issue_triage_v1" | "weekly_release_notes_v1";
             timezone: string;
@@ -8413,7 +8437,7 @@ export interface components {
             /** Format: date-time */
             startedAt?: null | string;
             /** @enum {string} */
-            status: "pending" | "spawning" | "running" | "completed" | "failed";
+            status: "pending" | "spawning" | "running" | "completed" | "failed" | "skipped";
             /** Format: date-time */
             updatedAt: string;
         };
@@ -8429,7 +8453,7 @@ export interface components {
             /** Format: date-time */
             startedAt?: null | string;
             /** @enum {string} */
-            status: "pending" | "spawning" | "running" | "completed" | "failed";
+            status: "pending" | "spawning" | "running" | "completed" | "failed" | "skipped";
         };
         AutonomyConfig: {
             /** @enum {string} */
@@ -10604,7 +10628,10 @@ export interface components {
             model?: string;
             projectId: string;
             prompt: string;
+            /** @description RFC 5545 rule. It may carry UNTIL (a time without Z is read in timezone) but not COUNT. Runs of a new or changed rule are at least 15 minutes apart. */
             rrule?: string;
+            /** @description Stop after this many scheduled runs have started. 0 or omitted is no limit. */
+            runsLeft?: null | number;
             /** @enum {string} */
             templateId?: "custom" | "daily_pr_review_v1" | "daily_issue_triage_v1" | "weekly_release_notes_v1";
             timezone?: string;
@@ -12753,6 +12780,21 @@ export interface components {
             /** @description The file, relative to the session's artifact directory. */
             path: string;
         };
+        SchedulePreviewRequest: {
+            cron?: string;
+            rrule?: string;
+            runsLeft?: null | number;
+            timezone: string;
+        };
+        SchedulePreviewResponse: {
+            /** Format: date-time */
+            endsAt?: null | string;
+            nextRuns: string[];
+            rrule: string;
+            /** @description Runs on a day the schedule is active. */
+            runsPerDay: number;
+            timezone: string;
+        };
         SendConversationMessageRequest: {
             attachments?: components["schemas"]["ConversationImageContentRequest"][];
             clientMessageId?: string;
@@ -14069,6 +14111,8 @@ export interface components {
             model?: null | string;
             prompt?: null | string;
             rrule?: null | string;
+            /** @description Replace the run limit; 0 removes it. */
+            runsLeft?: null | number;
             timezone?: null | string;
             /** @enum {null|string} */
             useCase?: "pr_review" | "issue_triage" | "repo_digest" | "ci_triage" | "release_notes" | "security_audit" | "dependency_maintenance" | "docs_maintenance" | "other" | "unknown" | null;
@@ -18793,6 +18837,66 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ListAutomationRunsResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    previewAutomationSchedule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SchedulePreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SchedulePreviewResponse"];
                 };
             };
             /** @description Bad Request */

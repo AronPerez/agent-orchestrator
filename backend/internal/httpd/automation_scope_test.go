@@ -23,6 +23,7 @@ type automationRoute struct{ method, path string }
 var automationRoutes = []automationRoute{
 	{http.MethodGet, "/api/v1/automations"},
 	{http.MethodPost, "/api/v1/automations"},
+	{http.MethodPost, "/api/v1/automations/schedule-preview"},
 	{http.MethodGet, "/api/v1/automations/automation-1"},
 	{http.MethodPatch, "/api/v1/automations/automation-1"},
 	{http.MethodDelete, "/api/v1/automations/automation-1"},

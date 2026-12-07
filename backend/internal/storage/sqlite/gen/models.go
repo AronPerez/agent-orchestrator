@@ -226,6 +226,8 @@ type Automation struct {
 	HookFilters         string
 	HookDedupeKey       string
 	ContinueSession     bool
+	RunsLeft            sql.NullInt64
+	EndedAt             sql.NullTime
 }
 
 type AutomationRun struct {

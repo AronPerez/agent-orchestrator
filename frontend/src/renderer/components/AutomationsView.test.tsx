@@ -15,6 +15,7 @@ vi.mock("./NotificationCenter", () => ({ NotificationCenter: () => <button type=
 
 const mocks = vi.hoisted(() => ({
 	automations: [] as Array<Record<string, unknown>>,
+	preview: {} as { preview?: Record<string, unknown>; unsupported?: boolean },
 	create: vi.fn(),
 	update: vi.fn(),
 	runLocal: vi.fn(),
@@ -110,6 +111,7 @@ vi.mock("../hooks/useSettings", () => ({ useSettings: () => ({ settings: {} }) }
 vi.mock("../hooks/useAutomations", async (importOriginal) => ({
 	...await importOriginal<typeof import("../hooks/useAutomations")>(),
 	useAllAutomations: () => ({ hosts: mocks.hosts ?? [{ hostId: "local", automations: mocks.automations, status: "ready", stale: false, updatedAt: 0 }], isLoading: false }),
+	useSchedulePreview: () => ({ preview: mocks.preview.preview, error: null, unsupported: Boolean(mocks.preview.unsupported) }),
 	useAutomationRunSupported: (hostId?: string) => !mocks.runUnsupported.includes(hostId ?? "local"),
 	useCreateAutomation: (hostId?: string) => (mocks.hookHosts.create.push(hostId), { mutateAsync: mocks.create, isPending: mocks.createPending, error: null }),
 	useUpdateAutomation: (hostId?: string) => (mocks.hookHosts.update.push(hostId), { mutateAsync: (...args: unknown[]) => (mocks.mutatedOn.push(hostId), mocks.update(...args)), isPending: false, error: null }),
@@ -2532,5 +2534,87 @@ describe("AutomationsView on other hosts", () => {
 			expect(body).toMatchObject({ displayName: "Still on call" });
 			for (const key of ["hookSecret", "hookSignatureHeader", "hookFilters", "hookDedupeKey", "rrule"]) expect(body).not.toHaveProperty(key);
 		});
+	});
+});
+
+describe("AutomationsView repeating schedules", () => {
+	const item = {
+		id: "watch", projectId: "demo", displayName: "Watch CI", prompt: "Check CI", kind: "worker", trigger: "schedule",
+		enabled: true, timezone: "UTC", rrule: "FREQ=HOURLY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=9,10,11,12,13,14,15,16;BYMINUTE=0,30;BYSECOND=0",
+		nextRunAt: "2027-01-04T09:00:00Z", createdAt: "2026-12-07T00:00:00Z", updatedAt: "2026-12-07T00:00:00Z", templateId: "custom", useCase: "unknown", continueSession: false,
+	};
+	beforeEach(() => { mocks.preview = {}; mocks.automations = []; mocks.hosts = undefined; mocks.workspaces = [{ id: "demo", name: "Demo" }]; mocks.defaultWorker = "codex"; mocks.defaultsLoaded = true; mocks.create.mockReset(); mocks.update.mockReset(); });
+
+	it("creates an every-30-minutes schedule that ends on a date, and shows the host's preview", async () => {
+		const user = userEvent.setup();
+		mocks.preview = { preview: { nextRuns: ["2027-01-04T09:00:00Z", "2027-01-04T09:30:00Z"], runsPerDay: 16, rrule: "", timezone: "UTC" } };
+		renderView();
+		await openBlankCreate(user);
+		const dialog = screen.getByRole("dialog", { name: "New automation" });
+		await user.click(within(dialog).getByRole("button", { name: /^Project:/ }));
+		await user.click(screen.getByRole("menuitem", { name: "Demo" }));
+		await user.type(within(dialog).getByRole("textbox", { name: "Name" }), "Watch CI");
+		await user.type(within(dialog).getByRole("textbox", { name: "Prompt" }), "Check CI");
+		await user.click(within(dialog).getByRole("combobox", { name: "Schedule" }));
+		await user.click(screen.getByRole("option", { name: "Repeats during the day" }));
+		await user.click(within(dialog).getByRole("combobox", { name: "Ends" }));
+		await user.click(screen.getByRole("option", { name: "On a date" }));
+		fireEvent.change(within(dialog).getByLabelText("End date"), { target: { value: "2027-01-15" } });
+		expect(within(dialog).getByText("Up to 16 runs a day.")).toBeInTheDocument();
+		await user.click(within(dialog).getByRole("button", { name: "Create automation" }));
+		expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({
+			rrule: "FREQ=HOURLY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=9,10,11,12,13,14,15,16;BYMINUTE=0,30;BYSECOND=0;UNTIL=20270115T235959",
+		}));
+		expect(mocks.create.mock.calls[0]![0]).not.toHaveProperty("runsLeft");
+	});
+
+	it("changes only the run limit without resending the rule", async () => {
+		const user = userEvent.setup();
+		mocks.automations = [{ ...item, runsLeft: 3 }];
+		renderView();
+		await user.click(automationRow("Watch CI"));
+		await user.click(screen.getByRole("button", { name: /^Edit/ }));
+		const dialog = screen.getByRole("dialog", { name: "Edit automation" });
+		const runs = within(dialog).getByLabelText("Number of runs");
+		await user.clear(runs);
+		await user.type(runs, "8");
+		await user.click(within(dialog).getByRole("button", { name: "Save changes" }));
+		const sent = mocks.update.mock.calls[0]![0] as { body: Record<string, unknown> };
+		expect(sent.body).toMatchObject({ runsLeft: 8 });
+		expect(sent.body).not.toHaveProperty("rrule");
+	});
+
+	it("adds a run limit to a rule the form cannot show without touching the rule", async () => {
+		const user = userEvent.setup();
+		mocks.automations = [{ ...item, rrule: "DTSTART;TZID=UTC:20260115T143000\nRRULE:FREQ=MONTHLY;INTERVAL=2;BYMONTHDAY=15" }];
+		renderView();
+		await user.click(automationRow("Watch CI"));
+		await user.click(screen.getByRole("button", { name: /^Edit/ }));
+		const dialog = screen.getByRole("dialog", { name: "Edit automation" });
+		await user.click(within(dialog).getByRole("combobox", { name: "Ends" }));
+		await user.click(screen.getByRole("option", { name: "After runs" }));
+		await user.click(within(dialog).getByRole("button", { name: "Save changes" }));
+		const sent = mocks.update.mock.calls[0]![0] as { body: Record<string, unknown> };
+		expect(sent.body).toMatchObject({ runsLeft: 10 });
+		expect(sent.body).not.toHaveProperty("rrule");
+	});
+
+	it("offers only today's schedules on a host too old to preview them", async () => {
+		const user = userEvent.setup();
+		mocks.preview = { unsupported: true };
+		renderView();
+		await openBlankCreate(user);
+		const dialog = screen.getByRole("dialog", { name: "New automation" });
+		expect(within(dialog).getByText(/to use repeating schedules and end dates/)).toBeInTheDocument();
+		expect(within(dialog).queryByRole("combobox", { name: "Ends" })).not.toBeInTheDocument();
+		await user.click(within(dialog).getByRole("combobox", { name: "Schedule" }));
+		expect(screen.getByRole("option", { name: "Repeats during the day" })).toHaveAttribute("aria-disabled", "true");
+	});
+
+	it("describes a repeating schedule and says when one has ended", () => {
+		mocks.automations = [item, { ...item, id: "done", displayName: "Finished", runsLeft: 0, endedAt: "2026-12-07T10:00:00Z" }];
+		renderView();
+		expect(automationRow("Watch CI")).toHaveTextContent("Weekdays, every 30 minutes, 9:00 AM to 5:00 PM");
+		expect(automationRow("Finished")).toHaveTextContent("Ended");
 	});
 });

@@ -20,6 +20,17 @@ const (
 	maxRunErrorBytes  = 512
 
 	unfinishedRunMessage = "Did not finish before the next scheduled run"
+
+	// maxOpenSessions is how many sessions a schedule that runs more than once a
+	// day may leave open before it stops starting more.
+	maxOpenSessions = 3
+
+	// Skip reasons. A streak with one reason is stored as one run, so these
+	// carry no times.
+	skippedMissed  = "Skipped: Orchestrator was not running at the scheduled time"
+	skippedBusy    = "Skipped: the previous run was still working"
+	skippedOpen    = "Skipped: 3 sessions from this automation are still open"
+	skippedLimited = "Skipped: the last run is stopped at a usage limit"
 )
 
 // SessionSpawner is the existing user-facing session launch boundary.
@@ -50,6 +61,9 @@ type schedulerStore interface {
 	CompleteAutomationRun(context.Context, domain.AutomationRunID, time.Time) (bool, error)
 	FailAutomationRun(context.Context, domain.AutomationRunID, string, time.Time) (bool, error)
 	ReleaseAutomationRun(context.Context, domain.AutomationRunID, string, time.Time) (bool, error)
+	SkipAutomationRun(context.Context, domain.AutomationRunID, string, time.Time) (bool, error)
+	CountOpenAutomationSessions(context.Context, domain.AutomationID) (int64, error)
+	SessionUsageLimit(context.Context, domain.SessionID) (*domain.ConversationUsageLimit, error)
 }
 
 func (s *Service) schedulerStore() (schedulerStore, error) {
@@ -124,17 +138,77 @@ func (s *Service) materializeDefinition(ctx context.Context, store schedulerStor
 	if last.Before(definition.NextRunAt) {
 		return errors.Errorf("latest occurrence precedes schedule cursor")
 	}
+	// A zero next occurrence ends the schedule once this last one is stored.
 	occurrence, err := NextOccurrence(definition.RRuleText, definition.Timezone, last)
-	if err != nil {
+	if err != nil && !errors.Is(err, errNoFutureOccurrence) {
 		return err
 	}
-	runs := []domain.AutomationRun{{
+	run := domain.AutomationRun{
 		ID: domain.AutomationRunID("automation-run-" + s.newID()), AutomationID: definition.ID,
 		ScheduledFor: last, Status: domain.AutomationRunPending,
 		CreatedAt: now, UpdatedAt: now,
-	}}
-	_, err = store.MaterializeAutomationRuns(ctx, definition.ID, definition.NextRunAt, runs, last, occurrence, now)
+	}
+	if interval, frequent := runInterval(definition.RRuleText, definition.Timezone); frequent {
+		reason, err := s.skipReason(ctx, store, definition.ID, last, interval, now)
+		if err != nil {
+			return err
+		}
+		if reason != "" {
+			run.Status, run.ErrorMessage, run.FinishedAt = domain.AutomationRunSkipped, reason, &now
+		}
+	}
+	_, err = store.MaterializeAutomationRuns(ctx, definition.ID, definition.NextRunAt, []domain.AutomationRun{run}, last, occurrence, now)
 	return err
+}
+
+// skipReason says why a schedule that runs more than once a day passes over an
+// occurrence, so it can neither pile up sessions nor burn quota. "" starts it.
+func (s *Service) skipReason(ctx context.Context, store schedulerStore, id domain.AutomationID, occurrence time.Time, interval time.Duration, now time.Time) (string, error) {
+	// A time missed by sleep or downtime is caught up only while it is the
+	// current one.
+	if now.Sub(occurrence) >= interval {
+		return skippedMissed, nil
+	}
+	active, err := store.ListActiveAutomationRuns(ctx)
+	if err != nil {
+		return "", err
+	}
+	for _, run := range active {
+		if run.AutomationID == id && run.Status == domain.AutomationRunSpawning {
+			return skippedBusy, nil
+		}
+	}
+	sessionID, found, err := store.LatestAutomationRunSessionID(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	if found {
+		session, found, err := store.GetSession(ctx, sessionID)
+		if err != nil {
+			return "", err
+		}
+		if found && !session.IsTerminated {
+			limit, err := store.SessionUsageLimit(ctx, sessionID)
+			if err != nil {
+				return "", err
+			}
+			if limit != nil && (limit.ResetsAt == nil || limit.ResetsAt.After(now)) {
+				return skippedLimited, nil
+			}
+			switch session.Activity.State {
+			case domain.ActivityActive, domain.ActivityWaitingInput, domain.ActivityBlocked:
+				return skippedBusy, nil
+			}
+		}
+	}
+	open, err := store.CountOpenAutomationSessions(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	if open >= maxOpenSessions {
+		return skippedOpen, nil
+	}
+	return "", nil
 }
 
 func (s *Service) dispatch(ctx context.Context, store schedulerStore, run domain.AutomationRun, now time.Time) error {
@@ -206,6 +280,14 @@ func (s *Service) dispatch(ctx context.Context, store schedulerStore, run domain
 		// schedule. Only a scheduler that is stopping hands it back.
 		if run.Manual && ctx.Err() == nil {
 			permanent = true
+		}
+		// A schedule that runs more than once a day would fill its history with
+		// the same pause, so it records the pause as one skipped streak.
+		if !run.Manual && apiError != nil && apiError.Code == "AUTO_SPAWN_PAUSED" {
+			if _, frequent := runInterval(definition.RRuleText, definition.Timezone); frequent {
+				_, skipErr := store.SkipAutomationRun(context.WithoutCancel(ctx), run.ID, runError(errors.Errorf("Skipped: %w", spawnErr)), now)
+				return errors.Join(spawnErr, skipErr)
+			}
 		}
 		if permanent {
 			_, markErr := store.FailAutomationRun(context.WithoutCancel(ctx), run.ID, runError(spawnErr), now)
