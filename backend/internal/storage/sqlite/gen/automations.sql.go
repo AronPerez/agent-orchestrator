@@ -1283,6 +1283,32 @@ func (q *Queries) SkipRunsBeyondLimit(ctx context.Context, arg SkipRunsBeyondLim
 	return err
 }
 
+const skipWaitingAutomationRuns = `-- name: SkipWaitingAutomationRuns :exec
+UPDATE automation_runs
+SET status = 'skipped', finished_at = ?1, updated_at = ?1,
+    claimed_at = NULL, lease_expires_at = NULL, error_message = ?2
+WHERE automation_id = ?3 AND status = 'pending' AND manual = 0
+  AND scheduled_for < ?4
+`
+
+type SkipWaitingAutomationRunsParams struct {
+	Now          sql.NullTime
+	Reason       sql.NullString
+	AutomationID domain.AutomationID
+	Before       time.Time
+}
+
+// A skipped occurrence retires the scheduled runs still waiting before it.
+func (q *Queries) SkipWaitingAutomationRuns(ctx context.Context, arg SkipWaitingAutomationRunsParams) error {
+	_, err := q.db.ExecContext(ctx, skipWaitingAutomationRuns,
+		arg.Now,
+		arg.Reason,
+		arg.AutomationID,
+		arg.Before,
+	)
+	return err
+}
+
 const supersedePendingAutomationRuns = `-- name: SupersedePendingAutomationRuns :exec
 UPDATE automation_runs
 SET status = 'failed', finished_at = ?1, updated_at = ?1,
@@ -1293,7 +1319,7 @@ WHERE status = 'pending' AND manual = 0 AND scheduled_for <= ?1
   AND EXISTS (
       SELECT 1 FROM automation_runs newer
       WHERE newer.automation_id = automation_runs.automation_id
-        AND newer.manual = 0 AND newer.status <> 'skipped'
+        AND newer.manual = 0
         AND newer.scheduled_for > automation_runs.scheduled_for
         AND newer.scheduled_for <= ?1
   )

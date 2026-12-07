@@ -109,8 +109,11 @@ func CanonicalizeSchedule(input ScheduleInput, now time.Time) (Schedule, error) 
 // in UTC, so a daylight-saving change cannot shorten a gap. 200 runs cover two
 // whole days of the fastest rule the floor allows.
 func shortestGap(option rrule.ROption) (time.Duration, bool) {
-	start := option.Dtstart
-	option.Dtstart = time.Date(2024, time.January, 1, start.Hour(), start.Minute(), start.Second(), 0, time.UTC)
+	// Keep the anchor's date as well as its clock: which days and weeks an
+	// INTERVAL lands on depends on it.
+	if start := option.Dtstart; !start.IsZero() {
+		option.Dtstart = time.Date(start.Year(), start.Month(), start.Day(), start.Hour(), start.Minute(), start.Second(), 0, time.UTC)
+	}
 	option.Until = time.Time{}
 	rule, err := buildRule(option)
 	if err != nil {

@@ -60,6 +60,9 @@ func TestCanonicalizeScheduleRefusesRunsCloserThanFifteenMinutes(t *testing.T) {
 		{RRule: "FREQ=DAILY;BYHOUR=23,0;BYMINUTE=0,50"}, // 23:50 then 00:00.
 		{Cron: "*/10 * * * *"},
 		{Cron: "* * * * *"},
+		// Two runs five minutes apart on alternate-week Tuesdays only: measuring
+		// from any other anchor date finds no runs at all.
+		{RRule: "DTSTART:20261208T090000Z\nRRULE:FREQ=DAILY;INTERVAL=7;BYDAY=TU;BYHOUR=9;BYMINUTE=0,5"},
 	} {
 		input.Timezone = "UTC"
 		if _, err := CanonicalizeSchedule(input, now); err == nil || !strings.Contains(err.Error(), "every 15 minutes") {

@@ -84,6 +84,14 @@ SET status = 'skipped', finished_at = ?, claimed_at = NULL,
     lease_expires_at = NULL, error_message = ?, updated_at = ?
 WHERE id = ? AND status IN ('pending', 'spawning');
 
+-- A skipped occurrence retires the scheduled runs still waiting before it.
+-- name: SkipWaitingAutomationRuns :exec
+UPDATE automation_runs
+SET status = 'skipped', finished_at = sqlc.arg(now), updated_at = sqlc.arg(now),
+    claimed_at = NULL, lease_expires_at = NULL, error_message = sqlc.arg(reason)
+WHERE automation_id = sqlc.arg(automation_id) AND status = 'pending' AND manual = 0
+  AND scheduled_for < sqlc.arg(before);
+
 -- name: DeleteAutomationRun :execrows
 DELETE FROM automation_runs WHERE id = ?;
 
@@ -296,7 +304,7 @@ WHERE status = 'pending' AND manual = 0 AND scheduled_for <= sqlc.arg(now)
   AND EXISTS (
       SELECT 1 FROM automation_runs newer
       WHERE newer.automation_id = automation_runs.automation_id
-        AND newer.manual = 0 AND newer.status <> 'skipped'
+        AND newer.manual = 0
         AND newer.scheduled_for > automation_runs.scheduled_for
         AND newer.scheduled_for <= sqlc.arg(now)
   );

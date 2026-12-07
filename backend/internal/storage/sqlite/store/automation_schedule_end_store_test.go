@@ -133,3 +133,37 @@ func TestSessionUsageLimitReadsTheNewestFinishedTurn(t *testing.T) {
 		t.Fatalf("limit after a completed turn = %+v, %v; want none", limit, err)
 	}
 }
+
+// A run still waiting when a later time is skipped is stale: starting it would
+// undo the skip, whether or not the skip added its own row.
+func TestSkippedOccurrenceRetiresOlderWaitingRuns(t *testing.T) {
+	store := newTestStore(t)
+	seedProject(t, store, "scheduled")
+	ctx := context.Background()
+	base := time.Date(2026, time.December, 7, 9, 0, 0, 0, time.UTC)
+	if _, err := store.CreateAutomation(ctx, domain.Automation{
+		ID: "automation-1", ProjectID: "scheduled", DisplayName: "Watch", Prompt: "Check",
+		Kind: domain.KindWorker, RRuleText: "FREQ=HOURLY", Timezone: "UTC", Enabled: true,
+		NextRunAt: base, CreatedAt: base, UpdatedAt: base,
+	}); err != nil {
+		t.Fatalf("CreateAutomation: %v", err)
+	}
+	at := func(i int) time.Time { return base.Add(time.Duration(i) * time.Hour) }
+	for i, run := range []domain.AutomationRun{
+		{ID: "skip-1", Status: domain.AutomationRunSkipped, ErrorMessage: "missed"},
+		{ID: "waiting", Status: domain.AutomationRunPending},
+		{ID: "skip-2", Status: domain.AutomationRunSkipped, ErrorMessage: "missed"},
+	} {
+		run.AutomationID, run.ScheduledFor, run.CreatedAt, run.UpdatedAt = "automation-1", at(i), at(i), at(i)
+		if applied, err := store.MaterializeAutomationRuns(ctx, "automation-1", at(i), []domain.AutomationRun{run}, at(i), at(i+1), at(i)); err != nil || !applied {
+			t.Fatalf("materialize %s: %v %v", run.ID, applied, err)
+		}
+	}
+	if claimed, ok, err := store.ClaimNextAutomationRun(ctx, at(2), at(2).Add(time.Minute)); err != nil || ok {
+		t.Fatalf("claimed stale run %s: %v", claimed.ID, err)
+	}
+	waiting, _, err := store.GetAutomationRun(ctx, "waiting")
+	if err != nil || waiting.Status != domain.AutomationRunSkipped || waiting.ErrorMessage != "missed" {
+		t.Fatalf("waiting run = %+v, %v; want skipped", waiting, err)
+	}
+}

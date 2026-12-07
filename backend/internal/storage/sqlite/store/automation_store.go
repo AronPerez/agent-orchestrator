@@ -220,6 +220,12 @@ func (s *Store) MaterializeAutomationRuns(
 		}
 		for _, run := range runs {
 			if run.Status == domain.AutomationRunSkipped {
+				// First, so a run still waiting joins the streak it is part of.
+				if err := q.SkipWaitingAutomationRuns(ctx, gen.SkipWaitingAutomationRunsParams{
+					Now: timePtrToNullTime(&updatedAt), Reason: nullableString(run.ErrorMessage), AutomationID: id, Before: run.ScheduledFor,
+				}); err != nil {
+					return err
+				}
 				repeats, err := repeatsSkip(ctx, q, run, run.ErrorMessage)
 				if err != nil {
 					return err
