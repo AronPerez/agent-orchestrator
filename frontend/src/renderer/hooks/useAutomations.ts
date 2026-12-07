@@ -11,6 +11,7 @@ import {
 	type AutomationRequestError,
 } from "../lib/automation-host-error";
 import { classifyHostError, type HostErrorKind } from "../lib/host-error";
+import { captureRendererEvent } from "../lib/telemetry";
 import { STANDALONE_WORKSPACE_ID } from "../types/workspace";
 import { useConnectedHosts } from "./useHostConnection";
 import { recheckRemoteHost } from "./useWorkspaceQuery";
@@ -29,6 +30,11 @@ export type UpdateAutomationInput = components["schemas"]["UpdateAutomationReque
 type AutomationHost = HostId | undefined;
 
 const remoteHost = (hostId: AutomationHost): HostId | undefined => (hostId && !isLocal(hostId) ? hostId : undefined);
+
+/** Telemetry for a settled write. It says whether the host was another machine, never which one. */
+function reportWrite(event: string, hostId: AutomationHost, error?: unknown) {
+	void captureRendererEvent(event, { host: remoteHost(hostId) ? "remote" : "local", ...(error ? { error_category: classifyAutomationError(error) } : {}) });
+}
 
 export const automationsQueryKey = ["automations"] as const;
 export const remoteAutomationsQueryKey = (hostId: HostId) => ["remote-automations", hostId] as const;
@@ -238,6 +244,7 @@ export function useUpdateAutomation(hostId?: HostId) {
 			return { previous };
 		},
 		onError: (error, { host }, context) => {
+			reportWrite("ao.automations.update_failed", host, error);
 			const key = automationsQueryKeyForHost(host);
 			if (error instanceof AutomationChangedError) {
 				// What the host holds now replaces what the list showed.
@@ -247,7 +254,10 @@ export function useUpdateAutomation(hostId?: HostId) {
 				client.setQueryData(key, context.previous);
 			}
 		},
-		onSuccess: (automation, { host }) => client.setQueryData<Automation[]>(automationsQueryKeyForHost(host), (current) => current?.map((item) => item.id === automation.id ? automation : item)),
+		onSuccess: (automation, { host }) => {
+			reportWrite("ao.automations.updated", host);
+			client.setQueryData<Automation[]>(automationsQueryKeyForHost(host), (current) => current?.map((item) => item.id === automation.id ? automation : item));
+		},
 	});
 	return bindHost(mutation, (variables: UpdateAutomationVariables) => ({ host: hostId, ...variables }));
 }
@@ -262,7 +272,11 @@ export function useDeleteAutomation(hostId?: HostId) {
 			if (error) throw requestFailure(host, error, response);
 			return id;
 		},
-		onSuccess: (id, { host }) => client.setQueryData<Automation[]>(automationsQueryKeyForHost(host), (current) => current?.filter((item) => item.id !== id)),
+		onSuccess: (id, { host }) => {
+			reportWrite("ao.automations.deleted", host);
+			client.setQueryData<Automation[]>(automationsQueryKeyForHost(host), (current) => current?.filter((item) => item.id !== id));
+		},
+		onError: (error, { host }) => reportWrite("ao.automations.delete_failed", host, error),
 	});
 	return bindHost(mutation, (id: string) => ({ host: hostId, id }));
 }
@@ -281,7 +295,11 @@ export function useRunAutomation(hostId?: HostId) {
 				.catch((cause: unknown) => networkFailure(host, cause));
 			if (error) throw requestFailure(host, error, response);
 		},
-		onError: (error, { host }) => rememberRunUnsupported(client, host, error),
+		onSuccess: (_data, { host }) => reportWrite("ao.automations.run_requested", host),
+		onError: (error, { host }) => {
+			reportWrite("ao.automations.run_failed", host, error);
+			rememberRunUnsupported(client, host, error);
+		},
 		onSettled: (_data, _error, { host }) => client.invalidateQueries({ queryKey: automationsQueryKeyForHost(host) }),
 	});
 	return bindHost(mutation, (id: string) => ({ host: hostId, id }));

@@ -109,3 +109,55 @@ it("does not add coordination or avatar data to the persistent remote cache", as
 		stop(); client.clear(); vi.unstubAllGlobals(); vi.useRealTimers();
 	}
 });
+
+/** Just enough IndexedDB for the cache: one object store, kept across module reloads like the disk. */
+function diskIndexedDB(rows = new Map<string, { key: string }>()) {
+	const request = <T,>(result: T) => {
+		const pending = { result } as { result: T; onsuccess?: () => void };
+		queueMicrotask(() => pending.onsuccess?.());
+		return pending;
+	};
+	const store = {
+		put: (entry: { key: string }) => request(rows.set(entry.key, structuredClone(entry))),
+		getAll: () => request([...rows.values()].map((row) => structuredClone(row))),
+		getAllKeys: () => request([...rows.keys()]),
+		delete: (key: string) => request(rows.delete(key)),
+	};
+	return { rows, indexedDB: { open: () => request({ transaction: () => ({ objectStore: () => store }) }) } };
+}
+
+it("shows a host's automations after a restart, without the webhook key, and not its run history", async () => {
+	vi.useFakeTimers();
+	const disk = diskIndexedDB();
+	vi.stubGlobal("indexedDB", disk.indexedDB);
+	const before = new QueryClient();
+	const after = new QueryClient();
+	const hooked = { id: "automation-1", displayName: "On push", trigger: "call", hookKey: "secret-hook-key", prompt: "Review" };
+	try {
+		vi.resetModules();
+		const first = await import("./remote-chat-cache");
+		const stop = first.persistRemoteCache(before);
+		before.setQueryData(["remote-automations", "box-a"], [hooked]);
+		before.setQueryData(["remote-automations", "box-a", "automation-1", "runs"], [{ id: "run-1" }]);
+		await vi.advanceTimersByTimeAsync(1_100);
+		stop();
+		expect(JSON.stringify([...disk.rows.values()])).not.toContain("secret-hook-key");
+		// The running app keeps the key it read: only the copy on disk is without it.
+		expect(before.getQueryData(["remote-automations", "box-a"])).toEqual([hooked]);
+
+		vi.resetModules();
+		const second = await import("./remote-chat-cache");
+		await second.syncRemoteCache(after, ["box-a"]);
+		const { hookKey: _hookKey, ...kept } = hooked;
+		expect(after.getQueryData(["remote-automations", "box-a"])).toEqual([kept]);
+		expect(after.getQueryData(["remote-automations", "box-a", "automation-1", "runs"])).toBeUndefined();
+		// No page is open at launch; the list must still be there when one opens later.
+		await vi.advanceTimersByTimeAsync(60 * 60_000);
+		expect(after.getQueryData(["remote-automations", "box-a"])).toEqual([kept]);
+
+		await second.forgetRemoteHost(after, "box-a");
+		expect(disk.rows.size).toBe(0);
+	} finally {
+		before.clear(); after.clear(); vi.unstubAllGlobals(); vi.useRealTimers(); vi.resetModules();
+	}
+});

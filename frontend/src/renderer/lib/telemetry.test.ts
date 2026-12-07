@@ -489,6 +489,18 @@ describe("telemetry sanitizers", () => {
 		expect(await sanitizeRendererProperties("ao.automations.create_opened", { project_id: "demo-project" })).toEqual({});
 	});
 
+	it("keeps only the host kind and error category of an automation event", async () => {
+		const hostile = { host: "remote", error_category: "offline", host_id: "box-a", label: "M4 Mini", url: "http://m4:3011", prompt: "secret", message: "bad password" };
+		for (const event of ["ao.automations.update_failed", "ao.automations.delete_failed", "ao.automations.run_failed"]) {
+			expect(await sanitizeRendererProperties(event, hostile)).toEqual({ host: "remote", error_category: "offline" });
+		}
+		for (const event of ["ao.automations.updated", "ao.automations.deleted", "ao.automations.run_requested", "ao.renderer.automation_create_succeeded"]) {
+			expect(await sanitizeRendererProperties(event, hostile)).toEqual({ host: "remote" });
+		}
+		expect(await sanitizeRendererProperties("ao.renderer.automation_create_failed", hostile)).toEqual({ host: "remote", error_category: "offline" });
+		expect(await sanitizeRendererProperties("ao.automations.update_failed", { host: "m4-mini.local", error_category: "bad password" })).toEqual({});
+	});
+
 	it("bands prompt length in the bytes the daemon counts", () => {
 		expect(automationPromptLengthBucket("")).toBe("xs");
 		expect(automationPromptLengthBucket("a".repeat(80))).toBe("xs");

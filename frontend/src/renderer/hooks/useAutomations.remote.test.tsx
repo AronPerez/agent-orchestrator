@@ -3,7 +3,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 
-const { localGet, localPost, localPatch, localDelete, remoteConnect } = vi.hoisted(() => ({
+const { localGet, localPost, localPatch, localDelete, remoteConnect, capture } = vi.hoisted(() => ({
+	capture: vi.fn(),
 	localGet: vi.fn(),
 	localPost: vi.fn(),
 	localPatch: vi.fn(),
@@ -17,7 +18,7 @@ vi.mock("../lib/api-client", () => ({
 	reportingFetch: (input: Request) => fetch(input),
 }));
 vi.mock("../lib/bridge", () => ({ aoBridge: { remotes: { connect: remoteConnect, previewUrl: vi.fn(), disconnect: vi.fn() } } }));
-vi.mock("../lib/telemetry", () => ({ captureRendererEvent: vi.fn() }));
+vi.mock("../lib/telemetry", () => ({ captureRendererEvent: capture }));
 vi.mock("./useCloudCp", () => ({ useCloudCp: () => ({ ready: false, baseUrl: "", client: {} }) }));
 vi.mock("./useCloudOrg", () => ({ useCloudOrg: () => ({ org: undefined, ready: false }) }));
 
@@ -57,7 +58,7 @@ function errorReply(status: number, code: string, message = code): Reply {
 }
 
 beforeEach(() => {
-	for (const mock of [localGet, localPost, localPatch, localDelete, remoteConnect]) mock.mockReset();
+	for (const mock of [localGet, localPost, localPatch, localDelete, remoteConnect, capture]) mock.mockReset();
 	calls.length = 0;
 	daemons.clear();
 	useUiStore.setState({ developerMode: true, remoteHosts: true });
@@ -403,5 +404,43 @@ describe("host health and capabilities", () => {
 		await waitFor(() => expect(result.current.data?.map((run) => run.id)).toEqual(["run-1"]));
 		expect(remoteCalls("box-a")[0]?.path).toBe("/api/v1/automations/automation-1/runs?limit=100");
 		expect(localGet).not.toHaveBeenCalled();
+	});
+});
+
+describe("telemetry", () => {
+	it("says whether a write went to this computer or another host, and never which", async () => {
+		daemons.set("box-a", (method) => method === "DELETE" ? { status: 204, body: null } : { body: { automation: automation(), run: {} } });
+		localPatch.mockResolvedValue({ data: { automation: automation() } });
+		await connectHost("http://box-a:3001");
+		const { result } = renderHook(() => ({ local: useUpdateAutomation(), update: useUpdateAutomation("box-a"), remove: useDeleteAutomation("box-a"), run: useRunAutomation("box-a") }), { wrapper: wrapperFor(newClient()) });
+		await act(async () => {
+			await result.current.local.mutateAsync({ id: "automation-1", body: { enabled: false } });
+			await result.current.update.mutateAsync({ id: "automation-1", body: { enabled: false } });
+			await result.current.run.mutateAsync("automation-1");
+			await result.current.remove.mutateAsync("automation-1");
+		});
+		expect(capture.mock.calls).toEqual([
+			["ao.automations.updated", { host: "local" }],
+			["ao.automations.updated", { host: "remote" }],
+			["ao.automations.run_requested", { host: "remote" }],
+			["ao.automations.deleted", { host: "remote" }],
+		]);
+	});
+
+	it("sorts a failed write into a category and carries none of the daemon's text", async () => {
+		daemons.set("box-a", (method) => method === "PATCH" ? errorReply(401, "UNAUTHORIZED", "bad password for box-a")
+			: method === "DELETE" ? errorReply(500, "INTERNAL", "disk full") : errorReply(404, "ROUTE_NOT_FOUND"));
+		await connectHost("http://box-a:3001");
+		const { result } = renderHook(() => ({ update: useUpdateAutomation("box-a"), remove: useDeleteAutomation("box-a"), run: useRunAutomation("box-a") }), { wrapper: wrapperFor(newClient()) });
+		await act(async () => {
+			await result.current.update.mutateAsync({ id: "automation-1", body: { enabled: false } }).catch(() => undefined);
+			await result.current.remove.mutateAsync("automation-1").catch(() => undefined);
+			await result.current.run.mutateAsync("automation-1").catch(() => undefined);
+		});
+		expect(capture.mock.calls).toEqual([
+			["ao.automations.update_failed", { host: "remote", error_category: "unauthorized" }],
+			["ao.automations.delete_failed", { host: "remote", error_category: "other" }],
+			["ao.automations.run_failed", { host: "remote", error_category: "unsupported" }],
+		]);
 	});
 });

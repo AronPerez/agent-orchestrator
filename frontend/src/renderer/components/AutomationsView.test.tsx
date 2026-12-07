@@ -660,7 +660,7 @@ describe("AutomationsView", () => {
 		await user.type(within(dialog).getByRole("textbox", { name: "Prompt" }), "Review the board");
 		await user.click(within(dialog).getByRole("button", { name: "Create automation" }));
 
-		const funnel = { project_id: "demo", schedule_preset: "daily", prompt_length_bucket: "xs" };
+		const funnel = { project_id: "demo", schedule_preset: "daily", prompt_length_bucket: "xs", host: "local" };
 		expect(mocks.capture).not.toHaveBeenCalledWith("ao.renderer.automation_create_requested", expect.anything());
 		expect(mocks.capture).toHaveBeenCalledWith("ao.renderer.automation_create_succeeded", funnel);
 		expect(mocks.capture).not.toHaveBeenCalledWith("ao.renderer.automation_create_failed", expect.anything());
@@ -679,7 +679,7 @@ describe("AutomationsView", () => {
 		await user.type(within(dialog).getByRole("textbox", { name: "Prompt" }), "Review the board");
 		await user.click(within(dialog).getByRole("button", { name: "Create automation" }));
 
-		expect(mocks.capture).toHaveBeenCalledWith("ao.renderer.automation_create_failed", expect.objectContaining({ project_id: "demo" }));
+		expect(mocks.capture).toHaveBeenCalledWith("ao.renderer.automation_create_failed", expect.objectContaining({ project_id: "demo", host: "local", error_category: "other" }));
 		expect(mocks.capture).not.toHaveBeenCalledWith("ao.renderer.automation_create_succeeded", expect.anything());
 		expect(screen.getByRole("dialog", { name: "New automation" })).toBeInTheDocument();
 	});
@@ -2193,6 +2193,20 @@ describe("AutomationsView on other hosts", () => {
 		expect(screen.getByRole("heading", { name: "Local review" })).toBeInTheDocument();
 	});
 
+	it("names the filtered host on the filter button and keeps focus there once the filter is removed", async () => {
+		const user = userEvent.setup();
+		twoHosts();
+		renderView();
+		await user.click(screen.getByRole("button", { name: "Filter by host" }));
+		await user.click(await screen.findByRole("menuitemradio", { name: "M4 Mini" }));
+		const filter = screen.getByRole("button", { name: "Filter by host: M4 Mini" });
+		screen.getByRole("button", { name: /Remove filter Host: M4 Mini/ }).focus();
+		await user.keyboard("{Enter}");
+		// The chip is gone with the filter; focus must not fall back to the page.
+		expect(filter).toHaveFocus();
+		expect(filter).toHaveAccessibleName("Filter by host");
+	});
+
 	it("offers no host filter when there is only this computer", () => {
 		mocks.automations = [{ ...base, id: "a1", projectId: "demo", displayName: "Local review" }];
 		renderView();
@@ -2352,6 +2366,7 @@ describe("AutomationsView on other hosts", () => {
 			const dialog = await createOnHost(user);
 			expect(runsOnMenu(dialog)).toHaveTextContent("M4 Mini");
 			expect(within(dialog).getByText("Runs on M4 Mini, with its agents and sign-ins.")).toBeInTheDocument();
+			expect(runsOnMenu(dialog)).toHaveAccessibleDescription("Runs on M4 Mini, with its agents and sign-ins.");
 			// The host's project list, not this computer's.
 			await user.click(within(dialog).getByRole("button", { name: /^Project:/ }));
 			expect(screen.getByRole("menuitem", { name: "Box demo" })).toBeInTheDocument();
@@ -2369,6 +2384,9 @@ describe("AutomationsView on other hosts", () => {
 			expect(mocks.readinessHosts).toContain("box-a");
 			expect(mocks.defaultsHosts).toContain("box-a");
 			expect(mocks.modelHosts).toContain("box-a");
+			expect(mocks.capture).toHaveBeenCalledWith("ao.renderer.automation_create_succeeded", expect.objectContaining({ host: "remote" }));
+			// Never which host: no label, id or address.
+			expect(JSON.stringify(mocks.capture.mock.calls)).not.toMatch(/box-a|M4 Mini|m4:3011/);
 		});
 
 		it("still creates on this computer when nothing else is picked", async () => {
