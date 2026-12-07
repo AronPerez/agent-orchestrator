@@ -69,6 +69,7 @@ WHERE id = (
       AND (head.expires_at IS NULL OR head.expires_at > ?1)
     ORDER BY head.priority, head.queue_seq LIMIT 1
 )
+  AND (?4 = '' OR id = ?4)
   AND (not_before IS NULL OR not_before <= ?1)
 RETURNING id, project_id, name, prompt, issue_id, harness, model, effort, priority, queue_seq, status, claim_count, attempt_count, not_before, claimed_at, lease_expires_at, session_id, started_at, finished_at, expires_at, error_message, created_by, created_at, updated_at, dispatched_at
 `
@@ -77,11 +78,17 @@ type ClaimBacklogQueueHeadParams struct {
 	Now            sql.NullTime
 	LeaseExpiresAt sql.NullTime
 	ProjectID      domain.ProjectID
+	OnlyID         interface{}
 }
 
 // Check backoff after picking the head so a later task cannot jump the queue.
 func (q *Queries) ClaimBacklogQueueHead(ctx context.Context, arg ClaimBacklogQueueHeadParams) (BacklogTask, error) {
-	row := q.db.QueryRowContext(ctx, claimBacklogQueueHead, arg.Now, arg.LeaseExpiresAt, arg.ProjectID)
+	row := q.db.QueryRowContext(ctx, claimBacklogQueueHead,
+		arg.Now,
+		arg.LeaseExpiresAt,
+		arg.ProjectID,
+		arg.OnlyID,
+	)
 	var i BacklogTask
 	err := row.Scan(
 		&i.ID,
@@ -411,13 +418,14 @@ ORDER BY
     CASE WHEN status IN ('starting', 'running', 'queued') THEN priority ELSE 0 END,
     CASE WHEN status IN ('starting', 'running', 'queued') THEN queue_seq ELSE 0 END,
     updated_at DESC, id
-LIMIT ?4
+LIMIT ?5 OFFSET ?4
 `
 
 type ListBacklogTasksParams struct {
 	ProjectID      interface{}
 	TaskStatus     interface{}
 	IncludeHistory interface{}
+	RowOffset      int64
 	RowLimit       int64
 }
 
@@ -427,6 +435,7 @@ func (q *Queries) ListBacklogTasks(ctx context.Context, arg ListBacklogTasksPara
 		arg.ProjectID,
 		arg.TaskStatus,
 		arg.IncludeHistory,
+		arg.RowOffset,
 		arg.RowLimit,
 	)
 	if err != nil {

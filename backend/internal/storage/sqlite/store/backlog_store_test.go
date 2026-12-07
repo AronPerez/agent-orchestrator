@@ -22,7 +22,7 @@ func TestBacklogProjectArchiveRemovesPendingTasks(t *testing.T) {
 	enqueueBacklog(t, s, "removed", "queued", domain.BacklogNormal)
 	enqueueBacklog(t, s, "live", "unrelated", domain.BacklogNormal)
 	lease := backlogNow.Add(time.Minute)
-	if task, ok, err := s.ClaimBacklogQueueHead(ctx, "removed", backlogNow, lease); err != nil || !ok || task.ID != "starting" {
+	if task, ok, err := s.ClaimBacklogQueueHead(ctx, "removed", backlogNow, lease, ""); err != nil || !ok || task.ID != "starting" {
 		t.Fatalf("claim before archive = %s, %v, %v", task.ID, ok, err)
 	}
 	if ok, err := s.ArchiveProject(ctx, "removed", backlogNow); err != nil || !ok {
@@ -34,7 +34,7 @@ func TestBacklogProjectArchiveRemovesPendingTasks(t *testing.T) {
 			t.Fatalf("archived project's task %s = %+v, %v, %v; want removed", id, task, ok, err)
 		}
 	}
-	if _, ok, err := s.ClaimBacklogQueueHead(ctx, "removed", backlogNow, lease); err != nil || ok {
+	if _, ok, err := s.ClaimBacklogQueueHead(ctx, "removed", backlogNow, lease, ""); err != nil || ok {
 		t.Fatalf("claim after archive = %v, %v; want refused", ok, err)
 	}
 	if _, err := s.EnqueueBacklogTask(ctx, domain.BacklogTask{ID: "new", ProjectID: "removed"}); !errors.Is(err, domain.ErrBacklogProjectUnavailable) {
@@ -127,11 +127,14 @@ func TestBacklogClaimIsConditionalAndBlocksRemove(t *testing.T) {
 	enqueueBacklog(t, s, "p", "a", domain.BacklogNormal)
 	lease := backlogNow.Add(2 * time.Minute)
 
-	claimed, ok, err := s.ClaimBacklogQueueHead(ctx, "p", backlogNow, lease)
+	if _, ok, err := s.ClaimBacklogQueueHead(ctx, "p", backlogNow, lease, "other"); err != nil || ok {
+		t.Fatalf("nonmatching claim = %v %v, want refused", ok, err)
+	}
+	claimed, ok, err := s.ClaimBacklogQueueHead(ctx, "p", backlogNow, lease, "a")
 	if err != nil || !ok || claimed.ID != "a" || claimed.Status != domain.BacklogStarting || claimed.ClaimCount != 1 {
 		t.Fatalf("first claim = %+v %v %v", claimed, ok, err)
 	}
-	if _, ok, err := s.ClaimBacklogQueueHead(ctx, "p", backlogNow, lease); err != nil || ok {
+	if _, ok, err := s.ClaimBacklogQueueHead(ctx, "p", backlogNow, lease, ""); err != nil || ok {
 		t.Fatalf("second claim = %v %v, want refused", ok, err)
 	}
 	if ok, err := s.RemoveBacklogTask(ctx, "a", backlogNow); err != nil || ok {
@@ -165,7 +168,7 @@ func TestBacklogClaimIsConditionalAndBlocksRemove(t *testing.T) {
 	if err != nil || got.Status != domain.BacklogRemoved || got.FinishedAt == nil {
 		t.Fatalf("removed task = %+v, %v", got, err)
 	}
-	if _, ok, err := s.ClaimBacklogQueueHead(ctx, "p", backlogNow, lease); err != nil || ok {
+	if _, ok, err := s.ClaimBacklogQueueHead(ctx, "p", backlogNow, lease, ""); err != nil || ok {
 		t.Fatalf("claim of a removed task = %v %v, want refused", ok, err)
 	}
 }
@@ -178,13 +181,13 @@ func TestBacklogReleaseBackoffAndAttempts(t *testing.T) {
 	enqueueBacklog(t, s, "p", "b", domain.BacklogNormal)
 	lease := backlogNow.Add(2 * time.Minute)
 
-	if task, ok, err := s.ClaimBacklogQueueHead(ctx, "p", backlogNow, lease); err != nil || !ok || task.ID != "a" {
+	if task, ok, err := s.ClaimBacklogQueueHead(ctx, "p", backlogNow, lease, ""); err != nil || !ok || task.ID != "a" {
 		t.Fatalf("first claim: %s %v %v", task.ID, ok, err)
 	}
 	if _, err := s.ReleaseBacklogTask(ctx, "a", "no room", nil, false, backlogNow); err != nil {
 		t.Fatal(err)
 	}
-	if task, ok, err := s.ClaimBacklogQueueHead(ctx, "p", backlogNow, lease); err != nil || !ok || task.ID != "a" {
+	if task, ok, err := s.ClaimBacklogQueueHead(ctx, "p", backlogNow, lease, ""); err != nil || !ok || task.ID != "a" {
 		t.Fatalf("second claim: %s %v %v", task.ID, ok, err)
 	}
 	retryAt := backlogNow.Add(time.Minute)
@@ -198,10 +201,10 @@ func TestBacklogReleaseBackoffAndAttempts(t *testing.T) {
 	if got.ClaimCount != 2 || got.AttemptCount != 1 || got.ErrorMessage != "spawn failed" || got.Status != domain.BacklogQueued {
 		t.Fatalf("after release = %+v, want 2 claims, 1 attempt, queued", got)
 	}
-	if _, ok, err := s.ClaimBacklogQueueHead(ctx, "p", backlogNow, lease); err != nil || ok {
+	if _, ok, err := s.ClaimBacklogQueueHead(ctx, "p", backlogNow, lease, ""); err != nil || ok {
 		t.Fatalf("claim before backoff ends: %v %v, want neither task", ok, err)
 	}
-	if task, ok, err := s.ClaimBacklogQueueHead(ctx, "p", retryAt, lease); err != nil || !ok || task.ID != "a" {
+	if task, ok, err := s.ClaimBacklogQueueHead(ctx, "p", retryAt, lease, ""); err != nil || !ok || task.ID != "a" {
 		t.Fatalf("claim at end of backoff: %s %v %v, want a", task.ID, ok, err)
 	}
 }
@@ -217,7 +220,7 @@ func TestBacklogLifecycleRunningFinishedFailed(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, id := range []domain.BacklogTaskID{"a", "b"} {
-		if task, ok, err := s.ClaimBacklogQueueHead(ctx, "p", backlogNow, backlogNow.Add(time.Minute)); err != nil || !ok || task.ID != id {
+		if task, ok, err := s.ClaimBacklogQueueHead(ctx, "p", backlogNow, backlogNow.Add(time.Minute), ""); err != nil || !ok || task.ID != id {
 			t.Fatalf("claim %s: %s %v %v", id, task.ID, ok, err)
 		}
 	}
@@ -252,6 +255,10 @@ func TestBacklogLifecycleRunningFinishedFailed(t *testing.T) {
 	if err != nil || len(all) != 3 || all[0].ID != "c" {
 		t.Fatalf("list all = %+v, %v; want c then history", all, err)
 	}
+	second, err := s.ListBacklogTasks(ctx, domain.BacklogFilter{ProjectID: &project, IncludeHistory: true, Limit: 1, Offset: 1})
+	if err != nil || len(second) != 1 || second[0].ID != all[1].ID {
+		t.Fatalf("second page = %+v, %v; want %s", second, err, all[1].ID)
+	}
 	finished := domain.BacklogFinished
 	filtered, err := s.ListBacklogTasks(ctx, domain.BacklogFilter{ProjectID: &project, Status: &finished, IncludeHistory: true})
 	if err != nil || len(filtered) != 1 || filtered[0].ID != "a" {
@@ -273,13 +280,13 @@ func TestBacklogExpireOnlyQueued(t *testing.T) {
 		}
 	}
 	enqueueBacklog(t, s, "p", "fresh", domain.BacklogNormal)
-	if task, ok, err := s.ClaimBacklogQueueHead(ctx, "p", past.Add(-time.Minute), backlogNow.Add(time.Minute)); err != nil || !ok || task.ID != "running" {
+	if task, ok, err := s.ClaimBacklogQueueHead(ctx, "p", past.Add(-time.Minute), backlogNow.Add(time.Minute), ""); err != nil || !ok || task.ID != "running" {
 		t.Fatalf("claim before expiry: %s %v %v", task.ID, ok, err)
 	}
 	if ok, err := s.MarkBacklogTaskDispatched(ctx, "running", 1, backlogNow); err != nil || ok {
 		t.Fatalf("dispatch after task expiry = %v %v, want refused", ok, err)
 	}
-	if task, ok, err := s.ClaimBacklogQueueHead(ctx, "p", backlogNow, backlogNow.Add(time.Minute)); err != nil || !ok || task.ID != "fresh" {
+	if task, ok, err := s.ClaimBacklogQueueHead(ctx, "p", backlogNow, backlogNow.Add(time.Minute), ""); err != nil || !ok || task.ID != "fresh" {
 		t.Fatalf("claim skips expired head: %s %v %v", task.ID, ok, err)
 	}
 	n, err := s.ExpireBacklogTasks(ctx, backlogNow)
@@ -308,7 +315,7 @@ func TestCountActiveBacklogSessions(t *testing.T) {
 	run := func(id string, mutate func(domain.SessionRecord)) {
 		t.Helper()
 		enqueueBacklog(t, s, "p", id, domain.BacklogNormal)
-		if task, ok, err := s.ClaimBacklogQueueHead(ctx, "p", launchedAt, launchedAt.Add(time.Minute)); err != nil || !ok || task.ID != domain.BacklogTaskID(id) {
+		if task, ok, err := s.ClaimBacklogQueueHead(ctx, "p", launchedAt, launchedAt.Add(time.Minute), ""); err != nil || !ok || task.ID != domain.BacklogTaskID(id) {
 			t.Fatalf("claim %s: %s %v %v", id, task.ID, ok, err)
 		}
 		rec := sampleRecord("p")
@@ -372,7 +379,7 @@ func TestCountActiveBacklogSessions(t *testing.T) {
 	}
 	// A claimed launch holds its slot before any session exists.
 	enqueueBacklog(t, s, "p", "claimed", domain.BacklogNormal)
-	if task, ok, err := s.ClaimBacklogQueueHead(ctx, "p", backlogNow, backlogNow.Add(time.Minute)); err != nil || !ok || task.ID != "claimed" {
+	if task, ok, err := s.ClaimBacklogQueueHead(ctx, "p", backlogNow, backlogNow.Add(time.Minute), ""); err != nil || !ok || task.ID != "claimed" {
 		t.Fatalf("claim claimed: %s %v %v", task.ID, ok, err)
 	}
 	if got := count(); got != 4 {
@@ -381,7 +388,7 @@ func TestCountActiveBacklogSessions(t *testing.T) {
 
 	// An idle session launched inside the grace window still holds its slot.
 	enqueueBacklog(t, s, "p", "fresh", domain.BacklogNormal)
-	if task, ok, err := s.ClaimBacklogQueueHead(ctx, "p", backlogNow, backlogNow.Add(time.Minute)); err != nil || !ok || task.ID != "fresh" {
+	if task, ok, err := s.ClaimBacklogQueueHead(ctx, "p", backlogNow, backlogNow.Add(time.Minute), ""); err != nil || !ok || task.ID != "fresh" {
 		t.Fatalf("claim fresh: %s %v %v", task.ID, ok, err)
 	}
 	fresh := sampleRecord("p")

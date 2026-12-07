@@ -31,7 +31,7 @@ type Store interface {
 	ListBacklogTasks(context.Context, domain.BacklogFilter) ([]domain.BacklogTask, error)
 	ListBacklogQueueProjects(context.Context) ([]domain.ProjectID, error)
 	BacklogQueuePosition(context.Context, domain.BacklogTask) (int, error)
-	ClaimBacklogQueueHead(context.Context, domain.ProjectID, time.Time, time.Time) (domain.BacklogTask, bool, error)
+	ClaimBacklogQueueHead(context.Context, domain.ProjectID, time.Time, time.Time, domain.BacklogTaskID) (domain.BacklogTask, bool, error)
 	MarkBacklogTaskDispatched(context.Context, domain.BacklogTaskID, int64, time.Time) (bool, error)
 	MarkBacklogTaskRunning(context.Context, domain.BacklogTaskID, domain.SessionID, time.Time) (bool, error)
 	FinishBacklogTask(context.Context, domain.BacklogTaskID, time.Time) (bool, error)
@@ -111,10 +111,12 @@ type EnqueueInput struct {
 	ExpiresIn time.Duration
 	// CreatedBy is the calling session id, or "human".
 	CreatedBy string
+	// StartIfAvailable tries one launch if this task is at the head and has a slot.
+	StartIfAvailable bool
 }
 
-// Enqueue validates and queues a task, returning it with its 1-based position
-// in the project's queue.
+// Enqueue persists a task and optionally tries to launch it. Once committed,
+// it returns the task's ID even if the launch or a supplementary read fails.
 func (s *Service) Enqueue(ctx context.Context, in EnqueueInput) (domain.BacklogTask, int, error) {
 	in.Prompt = strings.TrimSpace(in.Prompt)
 	in.Name = strings.TrimSpace(in.Name)
@@ -155,17 +157,29 @@ func (s *Service) Enqueue(ctx context.Context, in EnqueueInput) (domain.BacklogT
 	if err != nil {
 		return domain.BacklogTask{}, 0, err
 	}
-	pos, err := s.store.BacklogQueuePosition(ctx, task)
-	if err != nil {
-		return domain.BacklogTask{}, 0, err
+	defer s.Nudge()
+	if in.StartIfAvailable {
+		task = s.startEnqueuedTask(ctx, task)
 	}
-	s.Nudge()
+	if task.Status != domain.BacklogQueued {
+		return task, 0, nil
+	}
+	pos, err := s.QueuePosition(ctx, task)
+	if err != nil {
+		s.logger.Warn("backlog: could not read position after enqueue", "task", task.ID, "err", err)
+		return task, 0, nil
+	}
 	return task, pos, nil
 }
 
 // List returns tasks per filter.
 func (s *Service) List(ctx context.Context, filter domain.BacklogFilter) ([]domain.BacklogTask, error) {
 	return s.store.ListBacklogTasks(ctx, filter)
+}
+
+// QueuePosition returns the task's one-based position in its project.
+func (s *Service) QueuePosition(ctx context.Context, task domain.BacklogTask) (int, error) {
+	return s.store.BacklogQueuePosition(ctx, task)
 }
 
 // Remove takes a queued task off the queue. A task that already started is

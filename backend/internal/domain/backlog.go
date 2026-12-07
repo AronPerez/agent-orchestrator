@@ -96,6 +96,9 @@ func ParseBacklogPriority(value string) (BacklogPriority, error) {
 // expires, unless the task sets its own expiry.
 const DefaultBacklogExpiry = 7 * 24 * time.Hour
 
+// BacklogPageSize is the default and maximum public backlog page size.
+const BacklogPageSize = 500
+
 // BacklogTask is one queued unit of work and its outcome.
 type BacklogTask struct {
 	ID        BacklogTaskID     `json:"id"`
@@ -134,4 +137,5 @@ type BacklogFilter struct {
 	Status         *BacklogTaskStatus
 	IncludeHistory bool
 	Limit          int64
+	Offset         int64
 }

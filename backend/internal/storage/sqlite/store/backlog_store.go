@@ -11,8 +11,6 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/gen"
 )
 
-const defaultBacklogListLimit = 500
-
 // EnqueueBacklogTask stores a new queued task at the end of the queue.
 func (s *Store) EnqueueBacklogTask(ctx context.Context, task domain.BacklogTask) (domain.BacklogTask, error) {
 	if task.ID == "" || task.ProjectID == "" {
@@ -55,7 +53,7 @@ func (s *Store) GetBacklogTask(ctx context.Context, id domain.BacklogTaskID) (do
 func (s *Store) ListBacklogTasks(ctx context.Context, filter domain.BacklogFilter) ([]domain.BacklogTask, error) {
 	limit := filter.Limit
 	if limit <= 0 {
-		limit = defaultBacklogListLimit
+		limit = domain.BacklogPageSize
 	}
 	var project any
 	if filter.ProjectID != nil {
@@ -65,7 +63,10 @@ func (s *Store) ListBacklogTasks(ctx context.Context, filter domain.BacklogFilte
 	if filter.Status != nil {
 		status = string(*filter.Status)
 	}
-	rows, err := s.qr.ListBacklogTasks(ctx, gen.ListBacklogTasksParams{ProjectID: project, TaskStatus: status, IncludeHistory: filter.IncludeHistory, RowLimit: limit})
+	rows, err := s.qr.ListBacklogTasks(ctx, gen.ListBacklogTasksParams{
+		ProjectID: project, TaskStatus: status, IncludeHistory: filter.IncludeHistory,
+		RowLimit: limit, RowOffset: filter.Offset,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("list backlog tasks: %w", err)
 	}
@@ -93,10 +94,11 @@ func (s *Store) ListBacklogQueueProjects(ctx context.Context) ([]domain.ProjectI
 }
 
 // ClaimBacklogQueueHead claims the first unexpired task if its backoff has elapsed.
-func (s *Store) ClaimBacklogQueueHead(ctx context.Context, project domain.ProjectID, now, leaseExpiresAt time.Time) (domain.BacklogTask, bool, error) {
+func (s *Store) ClaimBacklogQueueHead(ctx context.Context, project domain.ProjectID, now, leaseExpiresAt time.Time, onlyID domain.BacklogTaskID) (domain.BacklogTask, bool, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	row, err := s.qw.ClaimBacklogQueueHead(ctx, gen.ClaimBacklogQueueHeadParams{
+		OnlyID:    onlyID,
 		ProjectID: project, Now: timeToNullTime(now), LeaseExpiresAt: timeToNullTime(leaseExpiresAt),
 	})
 	if errors.Is(err, sql.ErrNoRows) {

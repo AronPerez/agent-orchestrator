@@ -3370,6 +3370,7 @@ type ListBacklogTasksQuery struct {
 	Project string `query:"project,omitempty" description:"Project identifier."`
 	Status  string `query:"status,omitempty" enum:"queued,starting,running,finished,failed,removed,expired"`
 	All     *bool  `query:"all,omitempty" description:"Include finished, failed, removed and expired task history."`
+	Offset  int64  `query:"offset,omitempty" minimum:"0" description:"Start at this offset in the current ordering. Each page has at most 500 tasks."`
 }
 
 // EnqueueBacklogTaskRequest is one worker task to start when capacity is free.
@@ -3382,6 +3383,7 @@ type EnqueueBacklogTaskRequest struct {
 	Effort           string `json:"effort,omitempty"`
 	Priority         string `json:"priority,omitempty" enum:"urgent,high,normal,low" description:"Start-order band; defaults to normal."`
 	ExpiresInSeconds int64  `json:"expiresInSeconds,omitempty" minimum:"0" description:"How long the task may wait; zero uses 7 days."`
+	StartIfAvailable bool   `json:"startIfAvailable,omitempty" description:"Try to start the task immediately if it is at the head of the queue and a backlog slot is free."`
 }
 
 // BumpBacklogTaskRequest optionally moves a task into another priority band.
@@ -3435,8 +3437,9 @@ type BacklogTaskEnvelope struct {
 
 // ListBacklogTasksResponse lists tasks and the capacity of their projects.
 type ListBacklogTasksResponse struct {
-	Tasks    []BacklogTaskResponse    `json:"tasks"`
-	Projects []BacklogProjectResponse `json:"projects"`
+	Tasks      []BacklogTaskResponse    `json:"tasks"`
+	Projects   []BacklogProjectResponse `json:"projects"`
+	NextOffset *int64                   `json:"nextOffset,omitempty" description:"Offset of the next page, if any. Keep the same filters."`
 }
 
 // AgentInstallResponse is shared by the agent harness start and status routes.

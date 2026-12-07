@@ -47,6 +47,9 @@ type spawnOptions struct {
 	noTakeover      bool
 	review          bool
 	planFirst       bool
+	queue           bool
+	queueIfFull     bool
+	priority        string
 	skipAgentCheck  bool
 	json            bool
 	trackerProvider string
@@ -183,6 +186,12 @@ func newSpawnCommand(ctx *commandContext) *cobra.Command {
 				return usageError{errRepoFlagRemoved}
 			}
 			botWorker := botWorkerSpawn(opts)
+			if opts.queue || opts.queueIfFull {
+				return ctx.spawnThroughBacklog(cmd, opts, name, botWorker)
+			}
+			if cmd.Flags().Changed("priority") {
+				return usageError{fmt.Errorf("--priority requires --queue or --queue-if-full")}
+			}
 			if botWorker {
 				if err := checkBotSpawn(&opts); err != nil {
 					return err
@@ -396,8 +405,51 @@ func newSpawnCommand(ctx *commandContext) *cobra.Command {
 	f.BoolVar(&opts.noTakeover, "no-takeover", false, "Refuse if another active session owns the claimed PR (requires --claim-pr)")
 	f.BoolVar(&opts.review, "review", false, "Claim the PR to review it, not work on it: start with automatic CI and review-comment fixing and native auto-review off; implies --no-takeover (requires --claim-pr)")
 	f.BoolVar(&opts.skipAgentCheck, "skip-agent-check", false, "Skip CLI readiness warnings (the daemon still validates launch readiness)")
+	f.BoolVar(&opts.queue, "queue", false, "Queue a project worker for the backlog scheduler")
+	f.BoolVar(&opts.queueIfFull, "queue-if-full", false, "Start a project worker when it has a free backlog slot and is next in order, or leave it queued")
+	f.StringVar(&opts.priority, "priority", "normal", "Backlog priority with --queue or --queue-if-full: urgent, high, normal or low")
 	f.BoolVar(&opts.json, "json", false, "Output as JSON")
 	return cmd
+}
+
+func (c *commandContext) spawnThroughBacklog(cmd *cobra.Command, opts spawnOptions, name string, botWorker bool) error {
+	switch {
+	case opts.queue && opts.queueIfFull:
+		return usageError{fmt.Errorf("--queue and --queue-if-full cannot be used together")}
+	case opts.claimPR != "":
+		return usageError{fmt.Errorf("--claim-pr requires an immediate session and cannot be used with --queue or --queue-if-full")}
+	case opts.standalone || botWorker || opts.kind == "orchestrator":
+		return usageError{fmt.Errorf("--queue and --queue-if-full require a registered project worker")}
+	case c.remote != nil:
+		return usageError{fmt.Errorf("--queue and --queue-if-full require the local daemon")}
+	case strings.TrimSpace(opts.prompt) == "":
+		return usageError{fmt.Errorf("--prompt is required with --queue or --queue-if-full")}
+	}
+	for _, flag := range []string{"branch", "base", "mode", "goal", "timebox", "output", "plan-first", "account", "permission", "tracker-provider"} {
+		if cmd.Flags().Changed(flag) {
+			return usageError{fmt.Errorf("--%s cannot be used with --queue or --queue-if-full", flag)}
+		}
+	}
+	priority, err := parseBacklogPriorityFlag(opts.priority)
+	if err != nil {
+		return err
+	}
+	project, err := c.resolveSpawnProject(cmd.Context(), opts.project)
+	if err != nil {
+		return err
+	}
+	response, err := c.enqueueBacklogTask(cmd.Context(), project.ID, enqueueBacklogTaskDTO{
+		Name: name, Prompt: opts.prompt, IssueID: opts.issue, Harness: strings.TrimSpace(opts.harness),
+		Model: strings.TrimSpace(opts.model), Effort: strings.TrimSpace(opts.effort), Priority: priority,
+		StartIfAvailable: opts.queueIfFull,
+	})
+	if err != nil {
+		return err
+	}
+	if opts.json {
+		return writeJSON(cmd.OutOrStdout(), response)
+	}
+	return writeBacklogEnqueue(cmd.OutOrStdout(), response)
 }
 
 // spawnStartPollInterval paces the wait for a session started in the background.

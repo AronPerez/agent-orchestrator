@@ -136,6 +136,61 @@ func TestTickRespectsMaxStartsPerPass(t *testing.T) {
 	}
 }
 
+func TestEnqueueStartsOnlyQueueHeadWithCapacity(t *testing.T) {
+	h := newHarness(t, project("p", 1, 1))
+	h.add(t, "p", "older", domain.BacklogNormal)
+	start := func(prompt string, priority domain.BacklogPriority) domain.BacklogTask {
+		t.Helper()
+		task, _, err := h.svc.Enqueue(t.Context(), EnqueueInput{
+			ProjectID: "p", Prompt: prompt, Priority: priority, StartIfAvailable: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return task
+	}
+	if task := start("later", domain.BacklogNormal); task.Status != domain.BacklogQueued {
+		t.Fatalf("later task jumped the queue: %+v", task)
+	}
+	if task := start("urgent", domain.BacklogUrgent); task.Status != domain.BacklogRunning || task.SessionID == nil {
+		t.Fatalf("eligible task did not start: %+v", task)
+	}
+	if task := start("full", domain.BacklogUrgent); task.Status != domain.BacklogQueued {
+		t.Fatalf("task started past the cap: %+v", task)
+	}
+	h.tick(t)
+	if got := h.spawner.prompts(); !slices.Equal(got, []string{"urgent"}) {
+		t.Fatalf("started despite cap: %v", got)
+	}
+}
+
+func TestEnqueueDoesNotStartAlongsideSchedulerLaunch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t, project("p", 1, 1))
+		h.add(t, "p", "scheduled", domain.BacklogNormal)
+		release := make(chan struct{})
+		h.spawner.fail = func(ports.SpawnConfig) error {
+			<-release
+			return nil
+		}
+		if err := h.svc.Tick(t.Context(), t0); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		task, _, err := h.svc.Enqueue(t.Context(), EnqueueInput{
+			ProjectID: "p", Prompt: "conditional", Priority: domain.BacklogUrgent, StartIfAvailable: true,
+		})
+		close(release)
+		h.svc.WaitForLaunches()
+		if err != nil || task.Status != domain.BacklogQueued {
+			t.Fatalf("enqueue during scheduler launch: %+v, %v", task, err)
+		}
+		if got := h.spawner.prompts(); !slices.Equal(got, []string{"scheduled"}) {
+			t.Fatalf("starts = %v, want only the scheduler task", got)
+		}
+	})
+}
+
 func TestSlowLaunchDoesNotBlockLaterTicks(t *testing.T) {
 	h := newHarness(t, project("a", 2, 2), project("b", 1, 1))
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -582,7 +637,7 @@ func TestRunningTaskFailsWhenSessionMissing(t *testing.T) {
 // claimOnly simulates a daemon that died after claiming a task.
 func claimOnly(t *testing.T, h *harness, id domain.BacklogTaskID) domain.BacklogTask {
 	t.Helper()
-	task, ok, err := h.store.ClaimBacklogQueueHead(context.Background(), "p", h.now, h.now.Add(spawnLease))
+	task, ok, err := h.store.ClaimBacklogQueueHead(context.Background(), "p", h.now, h.now.Add(spawnLease), "")
 	if err != nil || !ok || task.ID != id {
 		t.Fatalf("claim: %v %v %v", task.ID, ok, err)
 	}

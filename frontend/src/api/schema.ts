@@ -11273,6 +11273,8 @@ export interface components {
              */
             priority?: "urgent" | "high" | "normal" | "low";
             prompt: string;
+            /** @description Try to start the task immediately if it is at the head of the queue and a backlog slot is free. */
+            startIfAvailable?: boolean;
         };
         EnsureAgentReadinessRequest: {
             agentIds?: string[];
@@ -11635,6 +11637,8 @@ export interface components {
             sessions: components["schemas"]["BackgroundTasksResponse"][];
         };
         ListBacklogTasksResponse: {
+            /** @description Offset of the next page, if any. Keep the same filters. */
+            nextOffset?: null | number;
             projects: components["schemas"]["BacklogProjectResponse"][];
             tasks: components["schemas"]["BacklogTaskResponse"][];
         };
@@ -19519,6 +19523,8 @@ export interface operations {
                 status?: "queued" | "starting" | "running" | "finished" | "failed" | "removed" | "expired";
                 /** @description Include finished, failed, removed and expired task history. */
                 all?: null | boolean;
+                /** @description Start at this offset in the current ordering. Each page has at most 500 tasks. */
+                offset?: number;
             };
             header?: never;
             path?: never;
