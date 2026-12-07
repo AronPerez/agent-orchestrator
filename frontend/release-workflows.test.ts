@@ -109,6 +109,16 @@ describe("desktop release workflows", () => {
     ).toEqual([]);
   });
 
+  it("builds fork releases without telemetry keys or the published-build marker", async () => {
+    const contents = await readFile(
+      path.join(workflowsDirectory, FORK_RELEASE_WORKFLOW),
+      "utf8",
+    );
+
+    // AO_PUBLISHED_BUILD turns on Sentry; the others would bake in a key.
+    expect(contents).not.toMatch(/AO_PUBLISHED_BUILD|SENTRY|POSTHOG/);
+  });
+
   it("checks for an existing release or draft in the publish job, before creating one", async () => {
     const contents = await readFile(
       path.join(workflowsDirectory, FORK_RELEASE_WORKFLOW),

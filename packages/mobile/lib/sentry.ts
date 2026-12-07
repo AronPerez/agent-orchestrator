@@ -36,6 +36,11 @@ function dsn(): string {
 	return override === undefined ? DEFAULT_SENTRY_DSN : override.trim();
 }
 
+/** Whether this build has anywhere to send errors. */
+export function mobileSentryConfigured(): boolean {
+	return dsn() !== "";
+}
+
 function environment(channel?: string): string {
 	return channel === "production" ? "stable" : channel === "preview" ? "preview" : "development";
 }

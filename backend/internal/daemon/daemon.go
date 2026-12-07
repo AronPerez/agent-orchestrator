@@ -339,6 +339,7 @@ func Run(buildVersion string) (retErr error) {
 		log.Warn("link a stable ao for sessions of this AppImage", "err", err)
 	}
 
+	applyForkTelemetry(&cfg, log)
 	// The app owns the user's "Share error events" choice and writes it to the
 	// policy file. It gates Sentry capture only: product telemetry answers to
 	// AO_TELEMETRY_EVENTS alone, as documented.

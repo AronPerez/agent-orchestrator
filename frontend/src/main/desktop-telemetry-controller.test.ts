@@ -7,6 +7,18 @@ import { DesktopTelemetryController, telemetryRetryDelayMs } from "./desktop-tel
 import { nodeTelemetryPolicyFileSystem, TelemetryPolicyAuthority } from "./telemetry-policy-file";
 
 describe("DesktopTelemetryController", () => {
+	it("tells the renderer which keys this build has, through every state change", async () => {
+		const keys = { analytics: false, errorEvents: false };
+		const controller = new DesktopTelemetryController({
+			authority: new AuthorityFake(false, "generation-off"), environmentAllowsEvents: true, productionEnabled: true, keys,
+			transportFactory: async () => ({ capture: vi.fn(), closeAndDrain: async () => {}, clearCache: async () => {} }),
+		});
+		await controller.initialize();
+		expect(controller.snapshot().keys).toEqual(keys);
+		await controller.setEventsEnabled(true, "generation-off");
+		expect(controller.snapshot()).toMatchObject({ eventsEnabled: true, keys });
+	});
+
 	it.each(["daemon", "side_chat"] as const)("gates held %s errors on consent and discards them before a later opt-in", async (category) => {
 		const { captureMainError, resetMainErrorCaptureForTests, setMainErrorSink } = await import("./main-error-capture");
 		resetMainErrorCaptureForTests();

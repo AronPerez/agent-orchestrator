@@ -248,6 +248,23 @@ git show "$commit:.github/workflows/fork-release.yml" \
 4. **Check and publish.** The tag's page shows **Verified**. Then publish the
    original draft (step 6 above).
 
+## Telemetry is off in fork builds
+
+Fork releases send no Sentry error reports and no PostHog analytics.
+
+- No Sentry DSN or PostHog key is committed, and `fork-release.yml` passes
+  none. It also leaves `AO_PUBLISHED_BUILD` unset, so no build is treated as one
+  that reports errors. Keep it that way: after an upstream sync,
+  `release-workflows.test.ts`, `telemetry-defaults.test.ts` and the mobile
+  `runtime.fork.test.ts` fail if a key or the marker comes back.
+- Both switches in Settings > General > Privacy are off for a new install. An
+  install from an earlier fork build is switched off once, on its first start.
+  A choice made after that is kept.
+- Turning a switch on sends nothing without a key, and Settings says so. To use
+  your own PostHog project, set `VITE_AO_POSTHOG_KEY` when building the app and
+  `AO_TELEMETRY_POSTHOG_KEY` where the daemon runs. On a headless host, also
+  delete `telemetry_opt_out` from the data directory and restart `ao serve`.
+
 ## Release assets
 
 | Asset | For |

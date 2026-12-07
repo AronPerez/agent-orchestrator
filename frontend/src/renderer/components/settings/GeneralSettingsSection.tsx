@@ -599,6 +599,7 @@ function AnalyticsRow() {
 	const saveError = useAnalyticsOptOutStore((state) => state.saveError);
 	const load = useAnalyticsOptOutStore((state) => state.load);
 	const setOptedOut = useAnalyticsOptOutStore((state) => state.setOptedOut);
+	const hasKey = useTelemetryPolicyStore((state) => state.view?.keys?.analytics);
 	useEffect(() => {
 		void load();
 	}, [load]);
@@ -607,7 +608,7 @@ function AnalyticsRow() {
 			label={t("settings.analytics.label")}
 			description={
 				<span className={cn((loadError || saveError) && "text-error")} role={loadError || saveError ? "alert" : undefined}>
-					{t(loadError ? "settings.analytics.loadFailed" : saveError ? "settings.analytics.saveFailed" : "settings.analytics.description")}
+					{t(loadError ? "settings.analytics.loadFailed" : saveError ? "settings.analytics.saveFailed" : hasKey === false ? "settings.analytics.noKey" : "settings.analytics.description")}
 				</span>
 			}
 		>
@@ -638,6 +639,7 @@ function TelemetryEventsRow() {
 		: view.state === "cleanup_pending" ? "pending"
 		: view.reason === "environment_veto" ? "veto"
 		: view.reason === "release_blocked" ? "releaseBlocked"
+		: view.keys?.errorEvents === false ? "noKey"
 		: null;
 	return (
 		<SettingsRow
