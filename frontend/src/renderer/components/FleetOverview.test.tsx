@@ -177,7 +177,13 @@ describe("FleetOverview", () => {
 
 		render(<FleetOverview localWorkspaces={[background, urgent]} onOpen={vi.fn()} />);
 
-		const projects = screen.getAllByRole("treeitem").filter((row) => row.getAttribute("aria-level") === "1");
+		const level = (depth: string) => screen.getAllByRole("treeitem").filter((row) => row.getAttribute("aria-level") === depth);
+		const machines = level("1");
+		expect(machines).toHaveLength(1);
+		expect(machines[0]).toHaveTextContent("This computer");
+		expect(machines[0]).toHaveTextContent("1 Needs you");
+		expect(machines[0]).toHaveTextContent("2 Working");
+		const projects = level("2");
 		expect(projects[0]).toHaveTextContent("Urgent");
 		expect(projects[0]).toHaveTextContent("1 Needs you");
 		expect(projects[0]).toHaveTextContent("1 Working");
@@ -385,7 +391,13 @@ describe("FleetOverview", () => {
 		expect(project).toHaveAttribute("aria-expanded", "true");
 		await userEvent.click(project);
 		expect(project).toHaveAttribute("aria-expanded", "false");
-		expect(screen.queryByText("This computer")).not.toBeInTheDocument();
+		expect(screen.queryByText("Active worker")).not.toBeInTheDocument();
+
+		const machine = screen.getByRole("treeitem", { name: /^This computer/ });
+		expect(machine).toHaveAttribute("aria-expanded", "true");
+		await userEvent.click(machine);
+		expect(machine).toHaveAttribute("aria-expanded", "false");
+		expect(screen.queryByRole("treeitem", { name: /^Project/ })).not.toBeInTheDocument();
 	});
 
 	it("includes archived and missing-parent state in the accessible name without a leaf rollup", async () => {
@@ -479,19 +491,95 @@ describe("FleetOverview", () => {
 		const worker = session("worker", "Keyboard worker");
 		render(<FleetOverview localWorkspaces={[workspace("project", "Project", [worker])]} onOpen={onOpen} />);
 
-		const project = screen.getByRole("treeitem", { name: /^Project/ });
 		const machine = screen.getByRole("treeitem", { name: /This computer/ });
+		const project = screen.getByRole("treeitem", { name: /^Project/ });
 		const workerRow = screen.getByRole("treeitem", { name: /Keyboard worker/ });
-		project.focus();
+		machine.focus();
 
-		fireEvent.keyDown(project, { key: "ArrowRight" });
-		expect(machine).toHaveFocus();
 		fireEvent.keyDown(machine, { key: "ArrowRight" });
+		expect(project).toHaveFocus();
+		fireEvent.keyDown(project, { key: "ArrowRight" });
 		expect(workerRow).toHaveFocus();
 		fireEvent.keyDown(workerRow, { key: "Enter" });
 		expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ id: "worker" }), undefined);
 		fireEvent.keyDown(workerRow, { key: "ArrowLeft" });
+		expect(project).toHaveFocus();
+		// Left folds an open branch first, then steps out to the machine above it.
+		fireEvent.keyDown(project, { key: "ArrowLeft" });
+		expect(project).toHaveAttribute("aria-expanded", "false");
+		fireEvent.keyDown(project, { key: "ArrowLeft" });
 		expect(machine).toHaveFocus();
+	});
+
+	it("draws each machine once with its projects under it, this computer first and saved hosts in saved order", () => {
+		const remote = (id: string, name: string, hostId: string, status: WorkspaceSession["status"]) =>
+			workspace(id, name, [session(`${id}-worker`, `${name} worker`, status, { hostId })], { hostId });
+
+		render(
+			<FleetOverview
+				localWorkspaces={[
+					workspace("docs", "Docs", [session("docs-worker", "Docs worker", "idle")]),
+					workspace("api", "Api", [session("api-worker", "Api worker", "idle")]),
+				]}
+				onOpen={vi.fn()}
+				remoteHosts={[host("zeta", "Zeta box", "connected"), host("build-box", "Build box", "connected")]}
+				// The machine that needs a person is saved second: it must not jump ahead.
+				remoteWorkspaces={[remote("deploy", "Deploy", "build-box", "needs_input"), remote("site", "Site", "zeta", "idle")]}
+			/>,
+		);
+
+		const rows = screen.getAllByRole("treeitem");
+		const level = (depth: string) => rows.filter((row) => row.getAttribute("aria-level") === depth);
+		expect(level("1").map((row) => row.textContent)).toEqual([
+			expect.stringContaining("This computer"),
+			expect.stringContaining("Zeta box"),
+			expect.stringContaining("Build box"),
+		]);
+		expect(level("2").map((row) => row.getAttribute("aria-label")?.split(",")[0])).toEqual(["Docs", "Api", "Site", "Deploy"]);
+		// Both local projects sit under the one row for this computer.
+		const machine = level("1")[0]!;
+		expect(rows.indexOf(screen.getByRole("treeitem", { name: /^Docs,/ }))).toBeGreaterThan(rows.indexOf(machine));
+		expect(rows.indexOf(screen.getByRole("treeitem", { name: /^Api,/ }))).toBeLessThan(rows.indexOf(level("1")[1]!));
+		expect(level("1")[2]).toHaveTextContent("1 Needs you");
+	});
+
+	it("says a machine's connection state once, on its own row", () => {
+		const cached = workspace(
+			"remote-project",
+			"Remote project",
+			[session("cached-worker", "Cached worker", "idle", { hostId: "build-box" })],
+			{ hostId: "build-box" },
+		);
+
+		render(
+			<FleetOverview
+				localWorkspaces={[]}
+				onOpen={vi.fn()}
+				remoteHosts={[host("build-box", "Build box", "offline")]}
+				remoteWorkspaces={[cached]}
+			/>,
+		);
+
+		expect(screen.getByRole("treeitem", { name: /^Build box, Offline/ })).toBeInTheDocument();
+		const project = screen.getByRole("treeitem", { name: /^Remote project/ });
+		expect(project).not.toHaveTextContent("Offline");
+		expect(screen.getAllByText("Offline")).toHaveLength(1);
+	});
+
+	it("keeps a machine open however many sessions it holds, and remembers a person folding it", async () => {
+		const busy = Array.from({ length: 9 }, (_, index) => workspace(`p${index}`, `Project ${index}`, [session(`w${index}`, `Worker ${index}`)]));
+		const view = render(<FleetOverview localWorkspaces={busy} onOpen={vi.fn()} />);
+
+		const machine = screen.getByRole("treeitem", { name: /^This computer/ });
+		expect(machine).toHaveAttribute("aria-expanded", "true");
+		expect(screen.getByRole("treeitem", { name: /^Project 0/ })).toBeInTheDocument();
+
+		await userEvent.click(machine);
+		expect(machine).toHaveAttribute("aria-expanded", "false");
+		view.unmount();
+		render(<FleetOverview localWorkspaces={busy} onOpen={vi.fn()} />);
+		expect(screen.getByRole("treeitem", { name: /^This computer/ })).toHaveAttribute("aria-expanded", "false");
+		expect(screen.queryByRole("treeitem", { name: /^Project 0/ })).not.toBeInTheDocument();
 	});
 
 	it("starts a large branch collapsed, keeps its rollup visible, and remembers an explicit expansion", async () => {
@@ -501,16 +589,16 @@ describe("FleetOverview", () => {
 		const project = screen.getByRole("treeitem", { name: /^Busy project/ });
 		expect(project).toHaveAttribute("aria-expanded", "false");
 		expect(project).toHaveTextContent("8 Working");
-		expect(screen.queryByText("This computer")).not.toBeInTheDocument();
+		expect(screen.queryByText("Worker 0")).not.toBeInTheDocument();
 
 		await userEvent.click(project);
-		expect(screen.getByText("This computer")).toBeInTheDocument();
+		expect(screen.getByText("Worker 0")).toBeInTheDocument();
 		expect(Object.values(JSON.parse(window.localStorage.getItem("ao.fleet.branch-state.v1") ?? "{}"))).toContain(false);
 
 		view.unmount();
 		render(<FleetOverview localWorkspaces={[workspace("project", "Busy project", busy)]} onOpen={vi.fn()} />);
 		expect(screen.getByRole("treeitem", { name: /^Busy project/ })).toHaveAttribute("aria-expanded", "true");
-		expect(screen.getByText("This computer")).toBeInTheDocument();
+		expect(screen.getByText("Worker 0")).toBeInTheDocument();
 	});
 
 	it("evicts the oldest collapse choice when storage is full", async () => {
