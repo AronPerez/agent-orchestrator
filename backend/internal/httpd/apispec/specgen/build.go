@@ -429,6 +429,9 @@ var schemaNames = map[string]string{ //nolint:gosec // Public OpenAPI type names
 	"ControllersBacklogProjectResponse":                    "BacklogProjectResponse",
 	"ControllersBacklogTaskEnvelope":                       "BacklogTaskEnvelope",
 	"ControllersListBacklogTasksResponse":                  "ListBacklogTasksResponse",
+	"ControllersListProjectTicketsQuery":                   "ListProjectTicketsQuery",
+	"ControllersTicketResponse":                            "TicketResponse",
+	"ControllersListProjectTicketsResponse":                "ListProjectTicketsResponse",
 	// httpd/envelope
 	"EnvelopeAPIError": "APIError",
 	// observe/ownership
@@ -1206,6 +1209,7 @@ func backlogOperations() []operation {
 	return []operation{
 		{method: http.MethodGet, path: "/api/v1/backlog", id: "listBacklogTasks", tag: "backlog", summary: "List durable project backlog tasks", pathParams: []any{controllers.ListBacklogTasksQuery{}}, resps: append([]respUnit{{http.StatusOK, controllers.ListBacklogTasksResponse{}}}, commonErrors...)},
 		{method: http.MethodPost, path: "/api/v1/projects/{id}/backlog", id: "enqueueBacklogTask", tag: "backlog", summary: "Queue a worker task for a project", pathParams: []any{controllers.ProjectIDParam{}}, reqBody: controllers.EnqueueBacklogTaskRequest{}, resps: append([]respUnit{{http.StatusCreated, controllers.BacklogTaskEnvelope{}}}, commonErrors...)},
+		{method: http.MethodGet, path: "/api/v1/projects/{id}/tickets", id: "listProjectTickets", tag: "backlog", summary: "List a project's open tracker tickets", pathParams: []any{controllers.ProjectIDParam{}, controllers.ListProjectTicketsQuery{}}, resps: append([]respUnit{{http.StatusOK, controllers.ListProjectTicketsResponse{}}, {http.StatusServiceUnavailable, envelope.APIError{}}}, commonErrors...)},
 		{method: http.MethodDelete, path: "/api/v1/backlog/{taskId}", id: "removeBacklogTask", tag: "backlog", summary: "Remove a queued backlog task", pathParams: taskID, resps: append([]respUnit{{http.StatusNoContent, nil}}, commonErrors...)},
 		{method: http.MethodPost, path: "/api/v1/backlog/{taskId}/bump", id: "bumpBacklogTask", tag: "backlog", summary: "Move a queued task to the front of a priority band", pathParams: taskID, reqBody: controllers.BumpBacklogTaskRequest{}, resps: append([]respUnit{{http.StatusOK, controllers.BacklogTaskEnvelope{}}}, commonErrors...)},
 	}

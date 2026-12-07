@@ -20,12 +20,15 @@ import (
 )
 
 type fakeBacklogService struct {
-	enqueue  backlogsvc.EnqueueInput
-	filter   domain.BacklogFilter
-	tasks    []domain.BacklogTask
-	remove   error
-	bump     error
-	slotsErr error
+	ticketsFor   domain.ProjectID
+	ticketFilter backlogsvc.TicketFilter
+	tickets      backlogsvc.TicketList
+	enqueue      backlogsvc.EnqueueInput
+	filter       domain.BacklogFilter
+	tasks        []domain.BacklogTask
+	remove       error
+	bump         error
+	slotsErr     error
 }
 
 func (f *fakeBacklogService) Enqueue(_ context.Context, input backlogsvc.EnqueueInput) (domain.BacklogTask, int, error) {
@@ -52,6 +55,11 @@ func (f *fakeBacklogService) Bump(_ context.Context, id domain.BacklogTaskID, pr
 	}
 	return domain.BacklogTask{ID: id, ProjectID: "demo", Priority: p, Status: domain.BacklogQueued}, 1, nil
 }
+func (f *fakeBacklogService) Tickets(_ context.Context, project domain.ProjectID, filter backlogsvc.TicketFilter) (backlogsvc.TicketList, error) {
+	f.ticketsFor, f.ticketFilter = project, filter
+	return f.tickets, nil
+}
+
 func (f *fakeBacklogService) Slots(context.Context, domain.ProjectID) (int, int, error) {
 	return 2, 3, f.slotsErr
 }
@@ -157,5 +165,23 @@ func TestBacklogListFiltersByProject(t *testing.T) {
 	var response ListBacklogTasksResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil || len(response.Tasks) != 1 || len(response.Projects) != 1 || response.Projects[0].Slots.Used != 2 {
 		t.Fatalf("response=%+v err=%v", response, err)
+	}
+}
+
+func TestProjectTicketsPassesTheFilterAndNeverSendsNullLists(t *testing.T) {
+	service := &fakeBacklogService{tickets: backlogsvc.TicketList{
+		Provider: domain.TrackerProviderGitHub, Repo: "acme/demo",
+		Tickets: []backlogsvc.Ticket{{ID: "github:acme/demo#7", Ref: "#7", Title: "Fix it"}},
+	}}
+	rec := httptest.NewRecorder()
+	backlogTestRouter(service).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/projects/demo/tickets?q=fix&assignee=alice&label=bug", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if service.ticketsFor != "demo" || service.ticketFilter != (backlogsvc.TicketFilter{Query: "fix", Assignee: "alice", Label: "bug"}) {
+		t.Fatalf("project=%s filter=%+v", service.ticketsFor, service.ticketFilter)
+	}
+	if body := rec.Body.String(); !strings.Contains(body, `"labels":[]`) || !strings.Contains(body, `"assignees":[]`) || !strings.Contains(body, `"repo":"acme/demo"`) {
+		t.Fatalf("body=%s", body)
 	}
 }

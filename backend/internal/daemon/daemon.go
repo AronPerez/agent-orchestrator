@@ -939,7 +939,7 @@ func Run(buildVersion string) (retErr error) {
 	if githubRepos != nil {
 		sessionSvc.SetGitHubRepositoryResolver(githubRepos)
 	}
-	backlogSvc := backlogsvc.New(backlogsvc.Deps{Store: store, Spawner: sessionSvc, Logger: log})
+	backlogSvc := backlogsvc.New(backlogsvc.Deps{Store: store, Spawner: sessionSvc, Tracker: tracker, Logger: log})
 	projectSvc := projectsvc.NewWithDeps(projectsvc.Deps{Store: store, Sessions: sessionSvc, DefaultHarness: domain.AgentHarness(cfg.Agent), PreferredAgent: preferredProjectAgent(agentSvc), Telemetry: telemetrySink, Milestones: installMilestones(cfg), Logger: log, GitHubRepos: githubRepos, OnConfigChanged: sessionSvc.SignalProjectOverlapRadar, PauseBacklog: backlogSvc.PauseProject})
 	// Neither project creation nor session start saves an uninstalled fallback:
 	// when no launchable agent is found, empty roles stay empty so the next

@@ -3394,6 +3394,30 @@ type ListBacklogTasksQuery struct {
 	Offset  int64  `query:"offset,omitempty" minimum:"0" description:"Start at this offset in the current ordering. Each page has at most 500 tasks."`
 }
 
+// ListProjectTicketsQuery narrows a project's open tickets.
+type ListProjectTicketsQuery struct {
+	Q        string `query:"q,omitempty" description:"Match the title or ticket number among the first 100 open tickets."`
+	Assignee string `query:"assignee,omitempty" description:"Provider login to filter by."`
+	Label    string `query:"label,omitempty"`
+}
+
+// TicketResponse is one open tracker issue that can be queued.
+type TicketResponse struct {
+	ID        string   `json:"id" description:"Canonical issue id to queue."`
+	Ref       string   `json:"ref" description:"Short reference such as #12."`
+	Title     string   `json:"title"`
+	URL       string   `json:"url"`
+	Labels    []string `json:"labels"`
+	Assignees []string `json:"assignees"`
+}
+
+// ListProjectTicketsResponse lists a project's open tickets and their source.
+type ListProjectTicketsResponse struct {
+	Provider string           `json:"provider" enum:"github,gitlab"`
+	Repo     string           `json:"repo"`
+	Tickets  []TicketResponse `json:"tickets"`
+}
+
 // EnqueueBacklogTaskRequest is one worker task to start when capacity is free.
 type EnqueueBacklogTaskRequest struct {
 	Name             string `json:"name,omitempty"`
