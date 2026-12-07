@@ -1,6 +1,7 @@
 import {
 	attentionZone,
 	buildFleetTree,
+	emptyFleetRollup,
 	getDisplayStatusLabel,
 	limitFleetCollapsePreferences,
 	parseFleetCollapsePreferences,
@@ -28,11 +29,21 @@ import { FleetSessionDetails } from "./FleetSessionDetails";
 import { Button } from "./ui/button";
 import { Pressable } from "./ui/pressable";
 
-type ProjectRow = {
-	kind: "project";
+/** A machine's project branches, in the order they are drawn under it. */
+type FleetHostGroup = {
+	key: string;
+	machine: FleetMachineNode<WorkspaceSession>["machine"];
+	/** Every session drawn under this machine, across its projects. */
+	rollup: FleetRollup;
+	branches: { node: FleetMachineNode<WorkspaceSession>; project: FleetProjectNode<WorkspaceSession>["project"] }[];
+};
+
+/** One machine, drawn once at the top of the whole-fleet tree. */
+type HostRow = {
+	kind: "host";
 	key: string;
 	depth: number;
-	node: FleetProjectNode<WorkspaceSession>;
+	group: FleetHostGroup;
 };
 
 type MachineRow = {
@@ -42,6 +53,12 @@ type MachineRow = {
 	parentKey?: string;
 	depth: number;
 	node: FleetMachineNode<WorkspaceSession>;
+	/**
+	 * Set in the whole-fleet tree, where this branch sits under its machine's row
+	 * and is drawn as the project it holds. Absent on a project's own tab, where
+	 * the page names the project and the branch is drawn as its machine.
+	 */
+	project?: FleetProjectNode<WorkspaceSession>["project"];
 };
 
 type SessionRow = {
@@ -63,7 +80,7 @@ type UnscopedMachineRow = {
 	host: RemoteHost;
 };
 
-type FleetOverviewRow = ProjectRow | MachineRow | SessionRow | UnscopedMachineRow;
+type FleetOverviewRow = HostRow | MachineRow | SessionRow | UnscopedMachineRow;
 
 type ScmRollup = {
 	pullRequests: number;
@@ -127,8 +144,48 @@ function orderProjects(nodes: readonly FleetProjectNode<WorkspaceSession>[]): Fl
 	}));
 }
 
+const fleetHostKey = (machineId: string): string => JSON.stringify(["host", machineId]);
+
+const machineIcon = (machineId: string) => machineId === LOCAL_HOST
+	? <Monitor aria-hidden="true" className="size-icon-sm" />
+	: <Server aria-hidden="true" className="size-icon-sm" />;
+
+/**
+ * Regroup the builder's project → machine tree as machine → project, so each
+ * machine is one row however many projects it runs. This computer comes first,
+ * then saved hosts in their saved order: a machine's place must not move as
+ * its sessions change state. Projects keep their attention order within it.
+ */
+function groupByHost(
+	projects: readonly FleetProjectNode<WorkspaceSession>[],
+	hostOrder: readonly string[],
+): FleetHostGroup[] {
+	const groups = new Map<string, FleetHostGroup>();
+	for (const project of projects) {
+		for (const node of project.machines) {
+			let group = groups.get(node.machine.id);
+			if (!group) {
+				group = { key: fleetHostKey(node.machine.id), machine: node.machine, rollup: emptyFleetRollup(), branches: [] };
+				groups.set(node.machine.id, group);
+			}
+			for (const zone of rollupOrder) group.rollup[zone] += node.rollup[zone];
+			group.branches.push({ node, project: project.project });
+		}
+	}
+	const rank = (machineId: string) => {
+		if (machineId === LOCAL_HOST) return -1;
+		const index = hostOrder.indexOf(machineId);
+		return index < 0 ? hostOrder.length : index;
+	};
+	return [...groups.values()]
+		.map((group, index) => ({ group, index }))
+		.sort((left, right) => rank(left.group.machine.id) - rank(right.group.machine.id) || left.index - right.index)
+		.map(({ group }) => group);
+}
+
 function flattenRows(
 	projects: readonly FleetProjectNode<WorkspaceSession>[],
+	hosts: readonly FleetHostGroup[],
 	unscopedHosts: readonly RemoteHost[],
 	collapsed: ReadonlySet<string>,
 	scoped: boolean,
@@ -154,16 +211,22 @@ function flattenRows(
 			if (!collapsed.has(node.key)) addSessions(node.children, depth + 1, node.key, machineId);
 		}
 	};
-	// A project-scoped tree starts at its machines: the page already names the project.
-	const machineDepth = scoped ? 1 : 2;
-	for (const node of projects) {
-		if (!scoped) {
-			rows.push({ kind: "project", key: node.key, depth: 1, node });
-			if (collapsed.has(node.key)) continue;
+	if (scoped) {
+		// A project-scoped tree starts at its machines: the page already names the project.
+		for (const node of projects) {
+			for (const machine of node.machines) {
+				rows.push({ kind: "machine", key: machine.key, depth: 1, node: machine });
+				if (!collapsed.has(machine.key)) addSessions(machine.sessions, 2, machine.key, machine.machine.id);
+			}
 		}
-		for (const machine of node.machines) {
-			rows.push({ kind: "machine", key: machine.key, parentKey: scoped ? undefined : node.key, depth: machineDepth, node: machine });
-			if (!collapsed.has(machine.key)) addSessions(machine.sessions, machineDepth + 1, machine.key, machine.machine.id);
+	} else {
+		for (const group of hosts) {
+			rows.push({ kind: "host", key: group.key, depth: 1, group });
+			if (collapsed.has(group.key)) continue;
+			for (const { node, project } of group.branches) {
+				rows.push({ kind: "machine", key: node.key, parentKey: group.key, depth: 2, node, project });
+				if (!collapsed.has(node.key)) addSessions(node.sessions, 3, node.key, node.machine.id);
+			}
 		}
 	}
 	for (const item of unscopedHosts) {
@@ -257,7 +320,7 @@ function fleetRollupStatus(session: WorkspaceSession): SessionStatus {
 
 function hasChildren(row: FleetOverviewRow): boolean {
 	switch (row.kind) {
-		case "project": return row.node.machines.length > 0;
+		case "host": return row.group.branches.length > 0;
 		case "machine": return row.node.sessions.length > 0;
 		case "session": return row.node.children.length > 0;
 		case "unscoped-machine": return false;
@@ -375,8 +438,17 @@ export function FleetOverview({
 		() => scoped ? [] : remoteHosts.filter((host) => !scopedHostIds.has(host.hostId)),
 		[remoteHosts, scoped, scopedHostIds],
 	);
+	const hostGroups = useMemo(
+		() => scoped ? [] : groupByHost(visibleProjects, remoteHosts.map((host) => host.hostId)),
+		[remoteHosts, scoped, visibleProjects],
+	);
 	const collapsed = useMemo(() => {
 		const keys = resolveFleetCollapsedKeys(visibleProjects, collapsePreferences);
+		// A machine is the top of the whole-fleet tree, so it starts open whatever
+		// its size; its projects keep the size default. A person's fold still wins.
+		for (const group of hostGroups) {
+			if (collapsePreferences[group.key]) keys.add(group.key);
+		}
 		// A project's own tab opens on its machines and their top sessions; only
 		// deeper large branches start folded. Explicit choices still win.
 		if (scoped) {
@@ -389,10 +461,10 @@ export function FleetOverview({
 			}
 		}
 		return keys;
-	}, [collapsePreferences, scoped, visibleProjects]);
+	}, [collapsePreferences, hostGroups, scoped, visibleProjects]);
 	const rows = useMemo(
-		() => flattenRows(visibleProjects, unscopedHosts, collapsed, scoped, adoptedParents),
-		[visibleProjects, unscopedHosts, collapsed, scoped, adoptedParents],
+		() => flattenRows(visibleProjects, hostGroups, unscopedHosts, collapsed, scoped, adoptedParents),
+		[visibleProjects, hostGroups, unscopedHosts, collapsed, scoped, adoptedParents],
 	);
 	// Session IDs are host-local: history and parents are named per machine.
 	const sessionNames = useMemo(() => {
@@ -415,17 +487,19 @@ export function FleetOverview({
 			return rollup;
 		};
 		for (const project of visibleProjects) {
-			const projectRollup = emptyScmRollup();
 			for (const machine of project.machines) {
 				const machineRollup = emptyScmRollup();
 				for (const session of machine.sessions) addScmRollup(machineRollup, visitSession(session));
 				values.set(machine.key, machineRollup);
-				addScmRollup(projectRollup, machineRollup);
 			}
-			values.set(project.key, projectRollup);
+		}
+		for (const group of hostGroups) {
+			const hostRollup = emptyScmRollup();
+			for (const { node } of group.branches) addScmRollup(hostRollup, values.get(node.key) ?? emptyScmRollup());
+			values.set(group.key, hostRollup);
 		}
 		return values;
-	}, [visibleProjects]);
+	}, [hostGroups, visibleProjects]);
 	const activeFocusKey = rows.some((row) => row.key === focusedKey) ? focusedKey : rows[0]?.key;
 
 	useEffect(() => {
@@ -528,15 +602,20 @@ export function FleetOverview({
 	const sessionStatus = (row: SessionRow) => row.node.session.displayStatus
 		? getDisplayStatusLabel(row.node.session.displayStatus, (key, values) => t(key as MessageKey, values))
 		: getSessionStatusView(row.node.session.status, t).label;
-	const machineConnectionLabel = (row: MachineRow) => {
-		if (row.node.machine.id === LOCAL_HOST) return undefined;
-		const host = hostsById.get(row.node.machine.id);
+	const machineConnectionLabel = (machine: FleetMachineNode<WorkspaceSession>["machine"]) => {
+		if (machine.id === LOCAL_HOST) return undefined;
+		const host = hostsById.get(machine.id);
 		const status = host?.status;
 		if (status === "connecting") return t("session.statusChecking");
-		if (status === "offline" || !row.node.machine.reachable) return t("remote.offline");
-		if (remoteReadState(row.node.machine.id) === "failed") return t("fleet.stale");
-		if (remoteReadState(row.node.machine.id) === "pending") return t("session.statusChecking");
+		if (status === "offline" || !machine.reachable) return t("remote.offline");
+		if (remoteReadState(machine.id) === "failed") return t("fleet.stale");
+		if (remoteReadState(machine.id) === "pending") return t("session.statusChecking");
 		return undefined;
+	};
+	/** Under its machine's row a branch is a project; the machine's state is said once, on that row. */
+	const connectionLabel = (row: HostRow | MachineRow) => {
+		if (row.kind === "host") return machineConnectionLabel(row.group.machine);
+		return row.project ? undefined : machineConnectionLabel(row.node.machine);
 	};
 	const unscopedMachineLabel = (host: RemoteHost) => {
 		if (host.failureReason === "unauthorized") return t("remote.passwordRejected");
@@ -555,10 +634,15 @@ export function FleetOverview({
 	};
 	const rowLabel = (row: FleetOverviewRow) => {
 		switch (row.kind) {
-			case "project": return [row.node.project.name, rollupText(row.node.rollup), scmRollupText(row.key)].filter(Boolean).join(", ");
+			case "host": return [
+				row.group.machine.name,
+				connectionLabel(row),
+				rollupText(row.group.rollup),
+				scmRollupText(row.key),
+			].filter(Boolean).join(", ");
 			case "machine": return [
-				row.node.machine.name,
-				machineConnectionLabel(row),
+				row.project?.name ?? row.node.machine.name,
+				connectionLabel(row),
 				rollupText(row.node.rollup),
 				scmRollupText(row.key),
 			].filter(Boolean).join(", ");
@@ -594,13 +678,13 @@ export function FleetOverview({
 					{rows.map((row, index) => {
 						const expandable = hasChildren(row);
 						const expanded = expandable ? !collapsed.has(row.key) : undefined;
-						const title = row.kind === "project" ? row.node.project.name
-							: row.kind === "machine" ? row.node.machine.name
+						const title = row.kind === "host" ? row.group.machine.name
+							: row.kind === "machine" ? row.project?.name ?? row.node.machine.name
 								: row.kind === "session" ? row.node.session.title : row.host.label;
-						const icon = row.kind === "project" ? <Folder aria-hidden="true" className="size-icon-sm" />
-							: row.kind === "machine" ? row.node.machine.id === LOCAL_HOST
-								? <Monitor aria-hidden="true" className="size-icon-sm" />
-								: <Server aria-hidden="true" className="size-icon-sm" />
+						const icon = row.kind === "host" ? machineIcon(row.group.machine.id)
+							: row.kind === "machine" ? row.project
+								? <Folder aria-hidden="true" className="size-icon-sm" />
+								: machineIcon(row.node.machine.id)
 								: row.kind === "unscoped-machine" ? <Server aria-hidden="true" className="size-icon-sm" />
 									: row.node.role === "orchestrator" ? <Workflow aria-hidden="true" className="size-icon-sm" />
 										: row.node.role === "manager" ? <Users aria-hidden="true" className="size-icon-sm" />
@@ -622,7 +706,7 @@ export function FleetOverview({
 										"flex min-h-9 w-full min-w-0 cursor-default items-center gap-2 pr-3 text-sm hover:bg-interactive-hover/50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
 										selected && "bg-interactive-hover hover:bg-interactive-hover",
 										row.depth === 1 && index > 0 && "border-t border-border/70",
-										row.kind === "project" && "font-medium",
+										row.kind === "host" && "font-medium",
 										row.kind === "unscoped-machine" && "text-muted-foreground",
 									)}
 									onFocus={() => setFocusedKey(row.key)}
@@ -655,11 +739,10 @@ export function FleetOverview({
 									<span className={cn("shrink-0 text-muted-foreground", row.kind === "session" && getSessionStatusView(row.node.session.status, t).className)}>{icon}</span>
 									{/* The title keeps part of a narrow row; the status text wraps instead. */}
 									<span className="min-w-[30%] flex-1 truncate">{title}</span>
-									{row.kind === "project" ? <span className="flex min-w-0 flex-wrap items-center justify-end gap-x-3 gap-y-1"><Rollup rollup={row.node.rollup} /><ScmRollupView rollup={scmRollups.get(row.key) ?? emptyScmRollup()} /></span>
-										: row.kind === "machine" ? (
+									{row.kind === "host" || row.kind === "machine" ? (
 											<span className="flex min-w-0 flex-wrap items-center justify-end gap-x-3 gap-y-1">
-												{machineConnectionLabel(row) ? <span className="text-xs text-muted-foreground">{machineConnectionLabel(row)}</span> : null}
-												<Rollup rollup={row.node.rollup} />
+												{connectionLabel(row) ? <span className="text-xs text-muted-foreground">{connectionLabel(row)}</span> : null}
+												<Rollup rollup={row.kind === "host" ? row.group.rollup : row.node.rollup} />
 												<ScmRollupView rollup={scmRollups.get(row.key) ?? emptyScmRollup()} />
 											</span>
 										)
