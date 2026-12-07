@@ -3,8 +3,9 @@ import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "@/lib/utils";
 import { connectorImportQueryKey, connectorKeyFrom, connectorsApi, joinCommandLine, splitCommandLine, type Connector, type ConnectorInput } from "../../hooks/useConnectors";
-import { useWorkspaceQuery } from "../../hooks/useWorkspaceQuery";
+import { useRemoteHostWorkspacesQuery, useWorkspaceQuery } from "../../hooks/useWorkspaceQuery";
 import { addressHoldsTypedKey, hostLinkIsPlain } from "../../lib/connector-transit";
+import { STANDALONE_WORKSPACE_ID } from "../../types/workspace";
 import { Button } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
 import { CloseButton } from "../ui/close-button";
@@ -63,10 +64,14 @@ export function ConnectorDialog({ connector, preset, hostId, hostName, onClose, 
 }) {
 	const { t } = useTranslation();
 	const ids = useId();
-	// A host's projects are its own: an id means a project of that host and no other.
-	const workspaces = (useWorkspaceQuery().data ?? []).filter((workspace) => (hostId ? workspace.hostId === hostId : !workspace.hostId));
 	// A command and an import belong to the machine they run on or read from.
 	const remote = hostId !== undefined;
+	// A host's projects are its own, read from that host: an id means a project of that host and no other.
+	const ownWorkspaces = useWorkspaceQuery().data;
+	const hostWorkspaces = useRemoteHostWorkspacesQuery(hostId ?? "", { enabled: remote }).data;
+	const workspaces = remote
+		? (hostWorkspaces ?? []).filter((workspace) => workspace.id !== STANDALONE_WORKSPACE_ID)
+		: (ownWorkspaces ?? []).filter((workspace) => !workspace.hostId);
 	const host = hostName ?? hostId ?? "";
 	const [mode, setMode] = useState<Mode>(connector?.transport === "stdio" ? "command" : "url");
 	const [presetId, setPresetId] = useState(connector?.presetId ?? preset?.id ?? "");
@@ -113,6 +118,9 @@ export function ConnectorDialog({ connector, preset, hostId, hostName, onClose, 
 		onSuccess: onSaved,
 	});
 
+	const projectOptions = [{ value: ALL_PROJECTS, label: t("settings.connectors.dialog.allProjects") }, ...workspaces.map((workspace) => ({ value: workspace.id, label: workspace.name }))];
+	// A scope that is already set stays named even when the list it comes from cannot be read now.
+	if (projectId && !projectOptions.some((option) => option.value === projectId)) projectOptions.push({ value: projectId, label: projectId });
 	const importable = (candidates.data ?? []).filter((candidate) => !candidate.exists);
 	const missingValue = importable.some((candidate) => chosen.has(candidate.id) && (candidate.needsValue ?? []).some((needed) => !typed[candidate.id]?.[needed]));
 	const ready = mode === "import"
@@ -277,7 +285,7 @@ export function ConnectorDialog({ connector, preset, hostId, hostName, onClose, 
 										aria-label={t("settings.connectors.dialog.projects")}
 										value={projectId}
 										onChange={setProjectId}
-										options={[{ value: ALL_PROJECTS, label: t("settings.connectors.dialog.allProjects") }, ...workspaces.map((workspace) => ({ value: workspace.id, label: workspace.name }))]}
+										options={projectOptions}
 									/>
 								</div>
 							</>

@@ -22,7 +22,8 @@ vi.mock("../../lib/api-client", () => ({
 vi.mock("../../lib/telemetry", () => ({ captureRendererEvent: vi.fn() }));
 vi.mock("../../hooks/useWorkspaceQuery", async (importOriginal) => ({
 	...(await importOriginal<typeof import("../../hooks/useWorkspaceQuery")>()),
-	useWorkspaceQuery: () => ({ data: [{ id: "p1", name: "api" }, { id: "remote", name: "remote", hostId: "box-a" }] }),
+	// Like the real hook: this computer's projects only. A host's come from the host's own query, which is real here.
+	useWorkspaceQuery: () => ({ data: [{ id: "api", name: "api on this computer" }] }),
 	recheckRemoteHost: vi.fn(),
 }));
 
@@ -240,8 +241,12 @@ describe("choosing a host", () => {
 
 describe("adding, editing and signing in on a host", () => {
 	const notion: Connector = { ...base, id: "n1", key: "notion", name: "notion", url: "https://mcp.notion.com/mcp", signedIn: false, status: "unchecked", tools: [], redacted: true } as Connector;
+	// The host's own projects. "api" is also the id of a project on this computer.
+	const hostProjects = [{ id: "api", name: "api on box A", path: "/srv/api" }, { id: "web", name: "web on box A", path: "/srv/web" }];
 	const hostDaemon = () => {
 		daemons.set("box-a", (method, path) => {
+			if (path === "/api/v1/projects") return { body: { projects: hostProjects } };
+			if (path === "/api/v1/sessions") return { body: { sessions: [] } };
 			if (method === "POST" && path === "/api/v1/connectors") return { status: 201, body: { connector: notion } };
 			if (method === "POST" && path.endsWith("/connect")) return { body: { authorizationUrl: "https://auth.example.com/authorize?state=s", callbackUrl: "http://127.0.0.1:3001/oauth/mcp/callback", connector: notion } };
 			if (method === "POST" && path.endsWith("/connect/finish")) return { body: { connector: { ...fromHost(onBox)[1], signedIn: true, status: "connected" } } };
@@ -265,14 +270,16 @@ describe("adding, editing and signing in on a host", () => {
 		expect(screen.getByText("A command or an import is set up on BOX-A itself.")).toBeInTheDocument();
 		expect(screen.queryByRole("tab", { name: "Local command" })).not.toBeInTheDocument();
 		expect(screen.queryByRole("tab", { name: "Import" })).not.toBeInTheDocument();
+		await waitFor(() => expect(calls.some((call) => call.host === "box-a" && call.path === "/api/v1/projects")).toBe(true));
 		await user.click(within(dialog()).getByRole("button", { name: "Projects" }));
-		expect(await screen.findByRole("menuitem", { name: "remote" })).toBeInTheDocument();
-		expect(screen.queryByRole("menuitem", { name: "api" })).not.toBeInTheDocument();
-		await user.keyboard("{Escape}");
+		expect(await screen.findByRole("menuitem", { name: "web on box A" })).toBeInTheDocument();
+		expect(screen.getByRole("menuitem", { name: "api on box A" })).toBeInTheDocument();
+		expect(screen.queryByRole("menuitem", { name: "api on this computer" })).not.toBeInTheDocument();
+		await user.click(screen.getByRole("menuitem", { name: "web on box A" }));
 		await user.type(within(dialog()).getByLabelText("URL"), "https://mcp.notion.com/mcp");
 		await user.click(within(dialog()).getByRole("button", { name: "Add connector" }));
 		await waitFor(() => expect(post("box-a")).toBeDefined());
-		expect(post("box-a")?.body).toMatchObject({ key: "notion", transport: "http", url: "https://mcp.notion.com/mcp", auth: "oauth" });
+		expect(post("box-a")?.body).toMatchObject({ key: "notion", transport: "http", url: "https://mcp.notion.com/mcp", auth: "oauth", projectId: "web" });
 		// A new server that needs a sign-in goes straight to it, for that host.
 		expect(await screen.findByRole("heading", { name: "Sign in to notion" })).toBeInTheDocument();
 		expect(screen.getByText("Sessions on BOX-A will use the account you sign in with in your browser.")).toBeInTheDocument();
@@ -304,6 +311,28 @@ describe("adding, editing and signing in on a host", () => {
 		// A saved connector is tested at once, on the host, as it is for this computer.
 		await waitFor(() => expect(writes("box-a")).toEqual(["PATCH /api/v1/connectors/c1", "POST /api/v1/connectors/c1/test"]));
 		expect(calls.find((call) => call.method === "PATCH")?.body).toMatchObject({ url: "https://mcp.linear.app/mcp", auth: "oauth" });
+	});
+
+	it.each([
+		["its name from the host", true, "api on box A"],
+		["its id when the host's projects cannot be read", false, "api"],
+	])("keeps the project of a connector it edits, showing %s", async (_case, readable, shown) => {
+		hostDaemon();
+		const serve = daemons.get("box-a")!;
+		daemons.set("box-a", (method, path, body) => {
+			if (path === "/api/v1/projects" && !readable) return { status: 500, body: { code: "PROJECT_LIST_FAILED", message: "no list" } };
+			if (method === "GET" && path === "/api/v1/connectors") return { body: { connectors: fromHost([{ ...onBox[0]!, projectId: "api" }]) } };
+			return serve(method, path, body);
+		});
+		await connectHost("https://box-a:3001");
+		renderSection("box-a");
+		const user = userEvent.setup();
+		await screen.findByText("Linear on box A");
+		await user.click(within(row("linear")).getByRole("button", { name: "Actions for Linear on box A" }));
+		await user.click(await screen.findByRole("menuitem", { name: "Edit" }));
+		await waitFor(() => expect(within(dialog()).getByRole("button", { name: "Projects" })).toHaveTextContent(shown));
+		await user.click(within(dialog()).getByRole("button", { name: "Save" }));
+		await waitFor(() => expect(calls.find((call) => call.method === "PATCH")?.body).toMatchObject({ projectId: "api" }));
 	});
 
 	it("does not send a key typed for a host reached without encryption", async () => {
