@@ -4,7 +4,7 @@
  * hovering or focusing it shows the usage and when it resets.
  */
 
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AlertTriangle, Clock } from "@/components/app-icons";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "../ui/tooltip";
@@ -157,8 +157,19 @@ export function QuotaStatus({ quota }: { quota: QuotaWindow | undefined }) {
  * warn about. It is its own component so that only an agy chat needs the query client.
  */
 export function AgyQuotaProbe({ hostId, model, onQuota }: { hostId?: HostId; model: string | undefined; onQuota: (quota: QuotaWindow | undefined) => void }) {
-	const limits = useProviderLimits(true, hostId).data?.find((entry) => entry.harness === "agy");
+	const { data, isError } = useProviderLimits(true, hostId);
+	// A failed read keeps the previous answer in `data`, which says nothing about now.
+	const limits = isError ? undefined : data?.find((entry) => entry.harness === "agy");
 	const quota = agyQuotaWindow(limits, model);
+	// The daemon may serve one reading across a reset, which changes nothing here, so
+	// look again just after the next one.
+	const nextReset = Math.min(...(limits?.windows ?? []).map((window) => Date.parse(window.resetsAt ?? "")).filter((at) => at > Date.now()));
+	const [, lookAgain] = useState(0);
+	useEffect(() => {
+		if (!Number.isFinite(nextReset)) return;
+		const timer = setTimeout(() => lookAgain((count) => count + 1), nextReset - Date.now() + 1_000);
+		return () => clearTimeout(timer);
+	}, [nextReset]);
 	const changed = JSON.stringify(quota ?? null);
 	// eslint-disable-next-line react-hooks/exhaustive-deps -- `changed` stands for the quota's content
 	useEffect(() => onQuota(quota), [changed, onQuota]);

@@ -118,6 +118,26 @@ describe("HarnessAccountTab limits of a sign-in without accounts", () => {
 		await waitFor(() => expect(reads).toContain(true));
 	});
 
+	it("reads the limits again as soon as the login command exits, even when the check stays inconclusive", async () => {
+		quota.current = { harness: "agy", state: "signed_out", windows: [] };
+		reads.length = 0;
+		const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+		const base = details("fresh", "agy");
+		const tab = (phase: "running" | "unverified" | null) => <QueryClientProvider client={client}><TooltipProvider>
+			<HarnessAccountTab details={{ ...base, rowAuthWorkflow: phase ? { agentId: "agy", action: "login", phase } as unknown as typeof base.rowAuthWorkflow : null }}
+				authWorkflowActive={Boolean(phase)} copied={false} diagnosticsExpanded={false}
+				onToggleDiagnostics={vi.fn()} onCopyDiagnostics={vi.fn()} onInstall={vi.fn()} onSelectMethod={vi.fn()} onCopyCommand={vi.fn()} onUpdate={vi.fn()}
+				onLogin={vi.fn()} onLogout={vi.fn()} onVerify={vi.fn()} onCloseAuth={vi.fn()} onRetryAuth={vi.fn()} onTerminalState={vi.fn()} />
+		</TooltipProvider></QueryClientProvider>;
+		const view = render(tab("running"));
+		await waitFor(() => expect(reads).toEqual([false]));
+
+		// The panel stays open on "could not verify".
+		view.rerender(tab("unverified"));
+
+		await waitFor(() => expect(reads).toContain(true));
+	});
+
 	it("does not repeat a signed-out sign-in row", async () => {
 		quota.current = { harness: "agy", state: "signed_out", windows: [] };
 		const { container, client } = renderAgy("unauthorized");

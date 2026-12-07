@@ -21,8 +21,8 @@ export function ProviderLimitsMeters({ harness, hostId, hideSignedOut = false, s
 	hideSignedOut?: boolean;
 	/** A sign-in was just verified here. */
 	signedInNow?: boolean;
-	/** A login or logout terminal for this harness is open. It may end with no
-	 * verdict, and without the sign-in status changing. */
+	/** A login or logout command for this harness is running in its terminal. It may
+	 * end with no verdict, and without the sign-in status changing. */
 	signInRunning?: boolean;
 	/** Whether the harness reads as signed in; losing it is a sign-out. */
 	authorized?: boolean;
