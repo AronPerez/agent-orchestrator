@@ -71,6 +71,7 @@ import { useUiStore } from "../../stores/ui-store";
 import { STANDALONE_PROJECT_KIND } from "../../types/workspace";
 import { AgentAvatar } from "../AgentAvatar";
 import { CloudLocalSignInDialog } from "../CloudLocalSignInDialog";
+import { FORK_BUILD } from "../../../shared/fork-build";
 import { GitHubIcon } from "../GitHubIcon";
 import { FocusScope } from "@radix-ui/react-focus-scope";
 import { Badge } from "../ui/badge";
@@ -100,10 +101,14 @@ import { EASE_OUT, MOTION_S } from "@/lib/motion";
 // always shows. Then the real app takes over with Add Project open: no tour, the
 // app has to make the first project and task obvious on its own
 // (FirstTaskFunnel only measures whether it does).
-const STEPS = ["welcome", "signin", "tools", "defaults"] as const;
-type Step = (typeof STEPS)[number];
+const ALL_STEPS = ["welcome", "signin", "tools", "defaults"] as const;
+type Step = (typeof ALL_STEPS)[number];
+// A fork build has no account to sign in to.
+const STEPS: readonly Step[] = FORK_BUILD ? ALL_STEPS.filter((step) => step !== "signin") : ALL_STEPS;
 // Where a step stored by the earlier seven-page flow resumes.
 const LEGACY_STEPS: Record<string, Step> = {
+	// Only reached in a fork build, which has no Sign in page.
+	signin: "tools",
 	github: "tools",
 	agents: "tools",
 	orchestrator: "tools",

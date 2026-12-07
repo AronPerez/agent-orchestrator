@@ -12,6 +12,7 @@ import {
 import { createServer, type Server } from "node:http";
 import path from "node:path";
 import { isWebDistinctId, type CloudAccount, type CloudSignInContext } from "../shared/cloud-account";
+import { FORK_BUILD } from "../shared/fork-build";
 // Static import (not dynamic): the dynamic import created a static+dynamic
 // import cycle with cloud-auth-local that made the bundler split chunks
 // incorrectly and panic. Both modules only use each other's exports inside
@@ -647,9 +648,12 @@ function isTerminalRefreshFailure(error: unknown): boolean {
   );
 }
 
+// A fork build treats a login saved by an earlier build as inert: the three
+// readers below hand out nothing, and the file stays as it is.
 export async function getCloudSession(
   dataDir: string,
 ): Promise<CloudAccount | null> {
+  if (FORK_BUILD) return null;
   const store = await readAuthStore(dataDir);
   // Local (opaque-token) sessions never refresh and do not require WorkOS to be
   // configured; return the stored identity directly.
@@ -691,6 +695,7 @@ export async function getCloudSession(
 export async function getCloudSessionCached(
   dataDir: string,
 ): Promise<CloudAccount | null> {
+  if (FORK_BUILD) return null;
   const store = await readAuthStore(dataDir);
   // Local sessions carry no rotating token — return the stored identity as-is.
   if (isLocalSession(store.session)) return publicAccount(store.session);
@@ -714,6 +719,7 @@ export async function getCloudSessionCached(
 export async function getCloudAccessToken(
   dataDir: string,
 ): Promise<string | null> {
+  if (FORK_BUILD) return null;
   const store = await readAuthStore(dataDir);
   // The local opaque token is returned verbatim (no JWT refresh path).
   if (isLocalSession(store.session)) return store.session.accessToken;

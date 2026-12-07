@@ -322,5 +322,7 @@ export default defineConfig({
 		exclude: ["**/node_modules/**", "dist/**", "dist-electron/**", "e2e/**", "src/docs/**"],
 		globals: true,
 		setupFiles: "./src/renderer/test/setup.ts",
+		// The tests cover upstream's UI; fork-only behaviour mocks src/shared/fork-build.
+		env: { VITE_AO_FORK_BUILD: "0" },
 	},
 });

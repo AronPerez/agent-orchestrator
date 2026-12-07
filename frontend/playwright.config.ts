@@ -21,5 +21,7 @@ export default defineConfig({
 			: `npm run dev:web -- --port ${port} --host 127.0.0.1`,
 		port,
 		reuseExistingServer: !process.env.CI,
+		// The specs cover upstream's UI, Cloud included (src/shared/fork-build.ts).
+		env: { VITE_AO_FORK_BUILD: "0" },
 	},
 });
