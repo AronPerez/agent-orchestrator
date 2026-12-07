@@ -6,10 +6,12 @@
  */
 import { createContext, useCallback, type ReactNode } from "react";
 import { artifactAtPath } from "../../../../../../packages/shared/artifacts/deliverables";
+import { useSessionScmSummary } from "../../../hooks/useSessionScmSummary";
 import type { A2uiChat } from "../../../lib/a2ui";
 import { decisionLink, parseDecisionLink } from "../../../lib/decision-links";
 import { openLinkInSystemBrowser } from "../../../lib/external-link-policy";
 import { useNavigateToSession } from "../../../lib/navigate-to-session";
+import { sessionPRDisplaySummaries } from "../../../lib/pr-display";
 import { useDecisionLinkNavigation } from "../../../lib/use-decision-link-navigation";
 import { useSessionLinkSource } from "../../../lib/use-session-link-navigation";
 import { useUiStore } from "../../../stores/ui-store";
@@ -27,11 +29,13 @@ function isPullRequest(url: string, ref: string): boolean {
 }
 
 export function ChatEntityOpener({ chat, children }: { chat: A2uiChat; children: ReactNode }) {
-	const { session, hostId, files, openFile, openPullRequest } = chat;
+	const { session, hostId, filePaths, openFile, openPullRequest } = chat;
 	const { workspaces } = useSessionLinkSource(hostId, session.cloud ? "cloud" : undefined);
 	const navigateToSession = useNavigateToSession();
 	const openDecision = useDecisionLinkNavigation();
 	const requestWorkspaceFileOpen = useUiStore((state) => state.requestWorkspaceFileOpen);
+	// The chat session's PRs as its Summary card lists them, which is what the PR opener knows.
+	const scm = useSessionScmSummary(session.id, !session.cloud, undefined, false, hostId).data;
 	const open = useCallback<EntityOpener>((kind, ref) => {
 		const sessions = workspaces.flatMap((workspace) => workspace.sessions);
 		switch (kind) {
@@ -49,14 +53,20 @@ export function ChatEntityOpener({ chat, children }: { chat: A2uiChat; children:
 				return artifact && (() => requestWorkspaceFileOpen(session.id, artifact.path, hostId, "artifact"));
 			}
 			case "file":
-				return openFile && (files.truncated || files.paths.includes(ref)) ? () => openFile(ref) : undefined;
+				// A path the list does not hold would open a same-named file elsewhere, even
+				// when the list was cut short, so it stays a label.
+				return openFile && filePaths.includes(ref) ? () => openFile(ref) : undefined;
 			case "pullRequest": {
-				const url = [session, ...sessions].flatMap((candidate) => candidate.prs).find((pr) => isPullRequest(pr.url, ref))?.url;
+				// A summary may hold the API's address in `url` and the web one in `htmlUrl`.
+				const url = [
+					...sessionPRDisplaySummaries(session, scm?.prs).flatMap((pr) => [pr.htmlUrl, pr.url]),
+					...sessions.flatMap((candidate) => candidate.prs.map((pr) => pr.url)),
+				].find((candidate) => candidate && isPullRequest(candidate, ref));
 				return url ? () => { if (!openPullRequest?.(url)) void openLinkInSystemBrowser(url); } : undefined;
 			}
 			default:
 				return undefined;
 		}
-	}, [workspaces, session, hostId, files, openFile, openPullRequest, navigateToSession, openDecision, requestWorkspaceFileOpen]);
+	}, [workspaces, session, hostId, filePaths, openFile, openPullRequest, navigateToSession, openDecision, requestWorkspaceFileOpen, scm]);
 	return <EntityOpenContext.Provider value={open}>{children}</EntityOpenContext.Provider>;
 }

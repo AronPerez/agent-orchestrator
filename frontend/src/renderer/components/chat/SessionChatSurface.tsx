@@ -732,8 +732,8 @@ export const SessionChatSurface = memo(function SessionChatSurface({
 	const openPullRequestLink = usePullRequestLinkOpen(session, hostId);
 	// What an A2UI surface's references resolve against, in this chat and its side chats.
 	const a2uiChat = useMemo<A2uiChat>(
-		() => ({ session, hostId, files: { paths, truncated }, openFile: onOpenFile, openPullRequest: openPullRequestLink }),
-		[session, hostId, paths, truncated, onOpenFile, openPullRequestLink],
+		() => ({ session, hostId, filePaths: paths, openFile: onOpenFile, openPullRequest: openPullRequestLink }),
+		[session, hostId, paths, onOpenFile, openPullRequestLink],
 	);
 	const loopbackReach = useLoopbackReach(hostId);
 	const promptSuggestion = useConversationPromptSuggestion(snapshot, Boolean(
