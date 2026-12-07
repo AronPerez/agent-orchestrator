@@ -8,6 +8,7 @@ import { OrchestratorIcon } from "../icons";
 import { AgentOutline } from "./AgentOutline";
 import type { PhoneWorker } from "./OnboardingPhone";
 import { APP_HEIGHT, APP_WIDTH, type PreviewCard, type ScenePage } from "./OnboardingPreviews";
+import { FORK_BUILD } from "../../../shared/fork-build";
 
 // The onboarding illustration: the whole app as an isometric line drawing.
 // The window lies flat and is projected at fixed 30° axes with no
@@ -627,7 +628,7 @@ function Sidebar({ page, project, sessions }: { page: ScenePage; project: string
 			</div>
 			<SectionRow>{t("standalone.workspaceName")}</SectionRow>
 			<div className="mt-auto flex flex-col">
-				<NavRow icon={<LogIn className="size-3.5" {...ICON} />}>{t("shell.signInToAOCloud")}</NavRow>
+				{FORK_BUILD ? null : <NavRow icon={<LogIn className="size-3.5" {...ICON} />}>{t("shell.signInToAOCloud")}</NavRow>}
 				<NavRow icon={<Smartphone className="size-3.5" {...ICON} />}>{t("settings.connectMobile")}</NavRow>
 				<NavRow icon={<Settings className="size-3.5" {...ICON} />} trailing={<Coffee className="size-3.5" {...ICON} />}>
 					{t("shell.settings")}

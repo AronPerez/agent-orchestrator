@@ -2,6 +2,7 @@ import { useEffect, useSyncExternalStore } from "react";
 import { aoBridge } from "./bridge";
 import { noteCloudSession } from "./cloud-telemetry";
 import type { CloudAccount } from "../../shared/cloud-account";
+import { FORK_BUILD } from "../../shared/fork-build";
 
 export type { CloudAccount };
 
@@ -23,7 +24,7 @@ const DEFAULT_WORKOS_CLIENT_ID = "client_01KZ3VRKC374HS91XGRDPT3671";
 export function isCloudSignInConfigured(
   clientId = import.meta.env.VITE_WORKOS_CLIENT_ID ?? DEFAULT_WORKOS_CLIENT_ID,
 ): boolean {
-  return Boolean(clientId?.trim());
+  return !FORK_BUILD && Boolean(clientId?.trim());
 }
 
 // One store for the whole renderer. Many components read the session at once

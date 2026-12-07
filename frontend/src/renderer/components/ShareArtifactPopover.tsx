@@ -18,6 +18,7 @@ import {
 	isUnplayableShareVideo,
 	sameShareFingerprint,
 } from "../../shared/cloud-share";
+import { FORK_BUILD } from "../../shared/fork-build";
 import { useCloudMeUserId } from "../hooks/useCloudMeUserId";
 import { useCloudOrg } from "../hooks/useCloudOrg";
 import { useTeamsEnabled } from "../hooks/useTeamsEnabled";
@@ -135,12 +136,13 @@ const shareAvailabilityChecks = new Map<string, Promise<boolean | null>>();
  * Whether the control plane serves share links. Its share routes exist only
  * while its share flag is on; until the main process has checked, and when
  * they are off, Publish is not offered. The answer is kept for this run.
+ * A fork build never offers it, having no account to publish with.
  */
 export function useShareAvailable(): boolean {
 	const { baseUrl } = useShareAccess();
 	const [available, setAvailable] = useState(() => shareAvailability.get(baseUrl) ?? false);
 	useEffect(() => {
-		if (!baseUrl) return setAvailable(false);
+		if (FORK_BUILD || !baseUrl) return setAvailable(false);
 		const known = shareAvailability.get(baseUrl);
 		if (known !== undefined) return setAvailable(known);
 		let cancelled = false;

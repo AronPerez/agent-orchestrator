@@ -3,9 +3,11 @@
  *
  * While settings are still loading (or the daemon predates the gates), cloud
  * stays off and local stays on, so the UI never flashes cloud affordances at
- * a deployment that may not have them.
+ * a deployment that may not have them. A fork build has no Cloud at all, even
+ * where the daemon offers it: there is no way to sign in to use it.
  */
 
+import { FORK_BUILD } from "../../shared/fork-build";
 import { useSettings } from "./useSettings";
 
 export interface CloudGate {
@@ -23,7 +25,7 @@ export interface CloudGate {
 export function useCloudGate(enabled = true): CloudGate {
 	const { settings, isLoading } = useSettings(undefined, enabled);
 	return {
-		cloudEnabled: settings?.cloudEnabled ?? false,
+		cloudEnabled: !FORK_BUILD && (settings?.cloudEnabled ?? false),
 		localEnabled: settings?.localEnabled ?? true,
 		client: settings?.client ?? "",
 		loading: isLoading,
