@@ -134,7 +134,7 @@ func (s *Service) Enqueue(ctx context.Context, in EnqueueInput) (domain.BacklogT
 		if _, ok, err := s.store.GetSession(ctx, domain.SessionID(in.CreatedBy)); err != nil {
 			return domain.BacklogTask{}, 0, err
 		} else if !ok {
-			in.CreatedBy = "human"
+			return domain.BacklogTask{}, 0, apierr.NotFound("BACKLOG_CREATOR_NOT_FOUND", "The session queuing this task no longer exists.")
 		}
 	}
 	if in.ExpiresIn == 0 {

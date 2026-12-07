@@ -69,6 +69,9 @@ type SpawnConfig struct {
 	// through `ao spawn`. A local parent is validated before the daemon derives
 	// inherited settings; callers never supply an inherited policy.
 	ParentSessionID domain.SessionID
+	// RequireParentSession keeps deferred launches from dropping a deleted
+	// local parent and its inherited permission ceiling.
+	RequireParentSession bool
 	// BotID binds the spawn to a local bot. Callers never choose it: the bot
 	// service sets it for a bot's home session, and Spawn derives it from a
 	// bot-owned parent session for everything a bot starts.

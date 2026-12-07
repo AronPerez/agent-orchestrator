@@ -228,6 +228,9 @@ ao task rm <task-id> [--json]
 
 Only queued tasks can be removed. If a task already started, end its linked session instead.
 
+If the session that queued a task is deleted before launch, the task fails
+and stays in history so a current session or a person can re-add it.
+
 ### Move a queued task forward
 
 ```bash

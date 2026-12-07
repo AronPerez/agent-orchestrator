@@ -2472,6 +2472,8 @@ func mapSessionError(err error) error {
 		return apierr.Invalid("UNSUPPORTED_MODEL", err.Error(), nil)
 	case errors.Is(err, sessionmanager.ErrSpawnPermissionExceedsPolicy):
 		return apierr.Invalid("SPAWN_PERMISSION_EXCEEDS_POLICY", err.Error(), nil)
+	case errors.Is(err, sessionmanager.ErrSpawnParentMissing):
+		return apierr.NotFound("SPAWN_PARENT_MISSING", "The session that queued this worker no longer exists.")
 	case errors.Is(err, sessionmanager.ErrTerminalUnsupported):
 		return apierr.Invalid("TERMINAL_UNSUPPORTED", err.Error(), nil)
 	case errors.Is(err, sessionmanager.ErrTargetAgentUnauthorized):

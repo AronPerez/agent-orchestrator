@@ -795,9 +795,30 @@ func TestEnqueueValidatesInput(t *testing.T) {
 	if err != nil || called.CreatedBy != "caller-1" {
 		t.Fatalf("known caller task = %+v, %v", called, err)
 	}
-	forged, _, err := h.svc.Enqueue(ctx, EnqueueInput{ProjectID: "p", Prompt: "forged", CreatedBy: "missing-caller"})
-	if err != nil || forged.CreatedBy != "human" {
-		t.Fatalf("unknown caller task = %+v, %v; want human provenance", forged, err)
+	if _, _, err := h.svc.Enqueue(ctx, EnqueueInput{ProjectID: "p", Prompt: "work", CreatedBy: "missing-caller"}); err == nil {
+		t.Fatal("enqueue accepted a missing caller")
+	}
+}
+
+func TestBacklogLaunchRequiresItsRecordedCreator(t *testing.T) {
+	h := newHarness(t, project("p", 1, 1))
+	h.store.sessions["creator"] = &domain.SessionRecord{ID: "creator", ProjectID: "p"}
+	task, _, err := h.svc.Enqueue(t.Context(), EnqueueInput{
+		ProjectID: "p", Prompt: "work", Priority: domain.BacklogNormal, CreatedBy: "creator",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(h.store.sessions, "creator")
+	h.spawner.fail = func(cfg ports.SpawnConfig) error {
+		if cfg.ParentSessionID != "creator" || !cfg.RequireParentSession {
+			t.Errorf("launch omitted required creator: %+v", cfg)
+		}
+		return apierr.NotFound("SPAWN_PARENT_MISSING", "The session that queued this worker no longer exists.")
+	}
+	h.tick(t)
+	if got := h.store.status(task.ID); got.Status != domain.BacklogFailed || got.SessionID != nil {
+		t.Fatalf("task = %+v, want failed without a session", got)
 	}
 }
 

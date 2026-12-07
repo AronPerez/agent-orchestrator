@@ -214,10 +214,10 @@ func (s *Service) dispatch(ctx context.Context, task domain.BacklogTask) (bool, 
 	}
 	session, _, _, spawnErr := s.spawner.Spawn(ctx, ports.SpawnConfig{
 		ProjectID: task.ProjectID, IssueID: task.IssueID, Kind: domain.KindWorker, Harness: task.Harness,
-		ParentSessionID: parent,
-		AgentConfig:     ports.AgentConfig{Model: task.Model, Effort: task.Effort},
-		EffortOverride:  task.Model != "" || task.Effort != "",
-		Prompt:          task.Prompt, DisplayName: task.Name, DisplayNameExplicit: task.Name != "",
+		ParentSessionID: parent, RequireParentSession: parent != "",
+		AgentConfig:    ports.AgentConfig{Model: task.Model, Effort: task.Effort},
+		EffortOverride: task.Model != "" || task.Effort != "",
+		Prompt:         task.Prompt, DisplayName: task.Name, DisplayNameExplicit: task.Name != "",
 		CreatedBy:       domain.SessionCreatedByAutomation,
 		ClientRequestID: requestID(task), ClientRequestHash: string(task.ID),
 	})
