@@ -19,6 +19,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/apierr"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
+	"github.com/aoagents/agent-orchestrator/backend/internal/trackerref"
 )
 
 // maxNameRunes matches the `ao spawn --name` limit.
@@ -58,6 +59,8 @@ type SessionSpawner interface {
 type Deps struct {
 	Store   Store
 	Spawner SessionSpawner
+	// Tracker lists tickets; nil when no tracker has credentials.
+	Tracker ports.Tracker
 	Clock   func() time.Time
 	NewID   func() string
 	Logger  *slog.Logger
@@ -67,6 +70,7 @@ type Deps struct {
 type Service struct {
 	store   Store
 	spawner SessionSpawner
+	tracker ports.Tracker
 	clock   func() time.Time
 	newID   func() string
 	logger  *slog.Logger
@@ -90,7 +94,7 @@ func New(deps Deps) *Service {
 		deps.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
 	return &Service{
-		store: deps.Store, spawner: deps.Spawner, clock: deps.Clock, newID: deps.NewID,
+		store: deps.Store, spawner: deps.Spawner, tracker: deps.Tracker, clock: deps.Clock, newID: deps.NewID,
 		logger: deps.Logger, nudges: make(chan struct{}, 1),
 		launching: make(map[domain.ProjectID]chan struct{}), paused: make(map[domain.ProjectID]int),
 	}
@@ -142,6 +146,16 @@ func (s *Service) Enqueue(ctx context.Context, in EnqueueInput) (domain.BacklogT
 	}
 	if in.CreatedBy == "" {
 		in.CreatedBy = "human"
+	}
+	// A short id means the project's repository as it is now, so write it in full.
+	if in.IssueID != "" {
+		if project, ok, err := s.store.GetProject(ctx, string(in.ProjectID)); err != nil {
+			return domain.BacklogTask{}, 0, err
+		} else if ok {
+			if canonical, ok := trackerref.Resolve(in.IssueID, project); ok {
+				in.IssueID = canonical
+			}
+		}
 	}
 	now := s.clock().UTC()
 	expires := now.Add(in.ExpiresIn)

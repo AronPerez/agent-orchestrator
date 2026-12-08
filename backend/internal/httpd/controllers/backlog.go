@@ -27,6 +27,7 @@ type BacklogService interface {
 	Remove(context.Context, domain.BacklogTaskID) error
 	Bump(context.Context, domain.BacklogTaskID, *domain.BacklogPriority) (domain.BacklogTask, int, error)
 	Slots(context.Context, domain.ProjectID) (used, limit int, err error)
+	Tickets(context.Context, domain.ProjectID, backlogsvc.TicketFilter) (backlogsvc.TicketList, error)
 }
 
 // BacklogController serves the project backlog routes.
@@ -36,6 +37,7 @@ type BacklogController struct{ Svc BacklogService }
 func (c *BacklogController) Register(r chi.Router) {
 	r.Get("/backlog", c.list)
 	r.Post("/projects/{id}/backlog", c.enqueue)
+	r.Get("/projects/{id}/tickets", c.tickets)
 	r.Delete("/backlog/{taskId}", c.remove)
 	r.Post("/backlog/{taskId}/bump", c.bump)
 }
@@ -76,6 +78,29 @@ func (c *BacklogController) enqueue(w http.ResponseWriter, r *http.Request) {
 		response.Slots = &slots
 	}
 	envelope.WriteJSON(w, http.StatusCreated, response)
+}
+
+func (c *BacklogController) tickets(w http.ResponseWriter, r *http.Request) {
+	if c.Svc == nil {
+		apispec.NotImplemented(w, r, http.MethodGet, "/api/v1/projects/{id}/tickets")
+		return
+	}
+	query := r.URL.Query()
+	list, err := c.Svc.Tickets(r.Context(), domain.ProjectID(chi.URLParam(r, "id")), backlogsvc.TicketFilter{
+		Query: query.Get("q"), Assignee: query.Get("assignee"), Label: query.Get("label"),
+	})
+	if err != nil {
+		envelope.WriteError(w, r, err)
+		return
+	}
+	response := ListProjectTicketsResponse{Provider: string(list.Provider), Repo: list.Repo, Tickets: make([]TicketResponse, 0, len(list.Tickets))}
+	for _, ticket := range list.Tickets {
+		response.Tickets = append(response.Tickets, TicketResponse{
+			ID: string(ticket.ID), Ref: ticket.Ref, Title: ticket.Title, URL: ticket.URL,
+			Labels: append([]string{}, ticket.Labels...), Assignees: append([]string{}, ticket.Assignees...),
+		})
+	}
+	envelope.WriteJSON(w, http.StatusOK, response)
 }
 
 func (c *BacklogController) list(w http.ResponseWriter, r *http.Request) {

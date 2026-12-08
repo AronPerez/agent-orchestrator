@@ -44,7 +44,7 @@ func Resolve(raw domain.IssueID, project domain.ProjectRecord) (domain.IssueID, 
 	if text == "" {
 		return "", false
 	}
-	if id, ok := parseCanonical(text); ok {
+	if id, ok := ParseCanonical(text); ok {
 		return Canonical(id), true
 	}
 	if id, ok := parseIssueURL(text); ok {
@@ -117,7 +117,8 @@ func RepositoryFromOrigin(raw string) (domain.TrackerRepo, bool) {
 	}, true
 }
 
-func parseCanonical(raw string) (domain.TrackerID, bool) {
+// ParseCanonical reads the durable form Canonical writes.
+func ParseCanonical(raw string) (domain.TrackerID, bool) {
 	providerText, scoped, ok := strings.Cut(strings.TrimSpace(raw), ":")
 	if !ok {
 		return domain.TrackerID{}, false

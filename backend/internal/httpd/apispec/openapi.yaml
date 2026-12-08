@@ -10023,6 +10023,79 @@ paths:
       summary: Speculatively create the next task's worktree
       tags:
       - projects
+  /api/v1/projects/{id}/tickets:
+    get:
+      operationId: listProjectTickets
+      parameters:
+      - description: Project identifier (registry key).
+        in: path
+        name: id
+        required: true
+        schema:
+          description: Project identifier (registry key).
+          type: string
+      - description: Match the title or ticket number among the first 100 open tickets.
+        in: query
+        name: q
+        schema:
+          description: Match the title or ticket number among the first 100 open tickets.
+          type: string
+      - description: Provider login to filter by.
+        in: query
+        name: assignee
+        schema:
+          description: Provider login to filter by.
+          type: string
+      - in: query
+        name: label
+        schema:
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListProjectTicketsResponse'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Conflict
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Service Unavailable
+      summary: List a project's open tracker tickets
+      tags:
+      - backlog
   /api/v1/projects/clone:
     post:
       operationId: cloneProject
@@ -33304,6 +33377,24 @@ components:
       - truncated
       - summary
       type: object
+    ListProjectTicketsResponse:
+      properties:
+        provider:
+          enum:
+          - github
+          - gitlab
+          type: string
+        repo:
+          type: string
+        tickets:
+          items:
+            $ref: '#/components/schemas/TicketResponse'
+          type: array
+      required:
+      - provider
+      - repo
+      - tickets
+      type: object
     ListProjectsAPIResponse:
       anyOf:
       - $ref: '#/components/schemas/ListProjectsResponse'
@@ -39142,6 +39233,34 @@ components:
       required:
       - default
       - shells
+      type: object
+    TicketResponse:
+      properties:
+        assignees:
+          items:
+            type: string
+          type: array
+        id:
+          description: Canonical issue id to queue.
+          type: string
+        labels:
+          items:
+            type: string
+          type: array
+        ref:
+          description: 'Short reference such as #12.'
+          type: string
+        title:
+          type: string
+        url:
+          type: string
+      required:
+      - id
+      - ref
+      - title
+      - url
+      - labels
+      - assignees
       type: object
     TrackerIntakeConfig:
       properties:

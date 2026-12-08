@@ -9,12 +9,14 @@ import (
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
+	"github.com/aoagents/agent-orchestrator/backend/internal/trackerref"
 )
 
 const issueContextBodyLimit = 12000
 
 func (s *Service) withIssueContext(ctx context.Context, cfg ports.SpawnConfig, project domain.ProjectRecord) ports.SpawnConfig {
-	if cfg.IssueContext != "" || cfg.IssueID == "" || s.tracker == nil {
+	// Intake writes the ticket into its own prompt; reading it again would repeat it.
+	if cfg.IssueContext != "" || cfg.IssueID == "" || s.tracker == nil || cfg.TrackerIntakeLimits != nil {
 		return cfg
 	}
 	if cfg.Kind != "" && cfg.Kind != domain.KindWorker {
@@ -38,6 +40,10 @@ func (s *Service) trackerIDForIssue(cfg ports.SpawnConfig, project domain.Projec
 	issue := strings.TrimPrefix(strings.TrimSpace(string(cfg.IssueID)), "#")
 	if issue == "" {
 		return domain.TrackerID{}, false
+	}
+	// The canonical form intake and the backlog store names its provider and host.
+	if id, ok := trackerref.ParseCanonical(string(cfg.IssueID)); ok {
+		return id, true
 	}
 	// 1. Try GitHub URL or owner/repo#N native form.
 	if native, ok := canonicalGitHubIssueNative(issue); ok {

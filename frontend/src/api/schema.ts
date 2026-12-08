@@ -3607,6 +3607,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{id}/tickets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List a project's open tracker tickets */
+        get: operations["listProjectTickets"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/clone": {
         parameters: {
             query?: never;
@@ -11721,6 +11738,12 @@ export interface components {
             summary: components["schemas"]["WorkspaceSummary"];
             truncated: boolean;
         };
+        ListProjectTicketsResponse: {
+            /** @enum {string} */
+            provider: "github" | "gitlab";
+            repo: string;
+            tickets: components["schemas"]["TicketResponse"][];
+        };
         ListProjectsAPIResponse: components["schemas"]["ListProjectsResponse"] | components["schemas"]["CoordinationListProjectsResponse"];
         ListProjectsResponse: {
             projects: components["schemas"]["ProjectSummary"][];
@@ -14022,6 +14045,16 @@ export interface components {
             default: components["schemas"]["TerminalShellResponse"];
             /** @description Installed shells, one per real binary. */
             shells: components["schemas"]["TerminalShellResponse"][];
+        };
+        TicketResponse: {
+            assignees: string[];
+            /** @description Canonical issue id to queue. */
+            id: string;
+            labels: string[];
+            /** @description Short reference such as #12. */
+            ref: string;
+            title: string;
+            url: string;
         };
         TrackerIntakeConfig: {
             assignee?: string;
@@ -27800,6 +27833,89 @@ export interface operations {
             };
             /** @description Not Implemented */
             501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    listProjectTickets: {
+        parameters: {
+            query?: {
+                /** @description Match the title or ticket number among the first 100 open tickets. */
+                q?: string;
+                /** @description Provider login to filter by. */
+                assignee?: string;
+                label?: string;
+            };
+            header?: never;
+            path: {
+                /** @description Project identifier (registry key). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListProjectTicketsResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
