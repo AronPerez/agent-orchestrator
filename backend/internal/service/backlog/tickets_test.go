@@ -88,6 +88,20 @@ func TestTicketsPrefersTheConfiguredRepository(t *testing.T) {
 	}
 }
 
+// Intake reads the configured provider even with no repository override, and so
+// must the picker.
+func TestTicketsFollowsTheConfiguredProvider(t *testing.T) {
+	tracker := &fakeTracker{}
+	p := repoProject("git@gitlab.com:acme/demo.git", "")
+	p.Config.TrackerIntake.Provider = domain.TrackerProviderGitHub
+	if _, err := ticketService(tracker, p).Tickets(context.Background(), "ao", TicketFilter{}); err != nil {
+		t.Fatal(err)
+	}
+	if tracker.repo.Provider != domain.TrackerProviderGitHub || tracker.repo.Native != "acme/demo" || tracker.repo.Host != "" {
+		t.Fatalf("repo = %+v, want github acme/demo", tracker.repo)
+	}
+}
+
 func TestTicketsSaysWhyNoneCanBeListed(t *testing.T) {
 	origin := "git@github.com:acme/demo.git"
 	cases := map[string]struct {

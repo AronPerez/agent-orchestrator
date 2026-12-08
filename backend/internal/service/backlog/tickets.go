@@ -97,19 +97,23 @@ func (s *Service) Tickets(ctx context.Context, projectID domain.ProjectID, filte
 	return list, nil
 }
 
+// ticketRepo follows intake's scope rules: a configured provider or repository
+// wins over what the git origin says.
 func ticketRepo(project domain.ProjectRecord) (domain.TrackerRepo, bool) {
 	repo, ok := trackerref.RepositoryFromOrigin(project.RepoOriginURL)
 	intake := project.Config.TrackerIntake
-	override := strings.TrimSpace(intake.Repo)
-	if override == "" {
-		return repo, ok
-	}
-	repo.Native = override
-	if intake.Provider != "" {
+	if intake.Provider != "" && intake.Provider != repo.Provider {
 		repo.Provider = intake.Provider
+		if repo.Provider == domain.TrackerProviderGitHub {
+			repo.Host = ""
+		}
+	}
+	if override := strings.TrimSpace(intake.Repo); override != "" {
+		repo.Native = override
+		ok = true
 	}
 	if repo.Provider == "" {
 		repo.Provider = domain.TrackerProviderGitHub
 	}
-	return repo, true
+	return repo, ok
 }
