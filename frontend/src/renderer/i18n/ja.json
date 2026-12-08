@@ -7641,5 +7641,6 @@
 	"backlog.queueSelected": "選択をキューに入れる（{{count}}）",
 	"backlog.queueOne": "キューに入れる",
 	"backlog.openConnectors": "コネクタ設定を開く",
-	"backlog.addTickets": "チケットを追加"
+	"backlog.addTickets": "チケットを追加",
+	"backlog.historyTruncated": "古いタスクは表示されません。"
 }

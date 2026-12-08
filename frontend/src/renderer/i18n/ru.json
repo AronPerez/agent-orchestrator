@@ -8108,5 +8108,6 @@
 	"backlog.queueSelected": "Поставить выбранные ({{count}})",
 	"backlog.queueOne": "В очередь",
 	"backlog.openConnectors": "Открыть настройки коннекторов",
-	"backlog.addTickets": "Добавить задачи"
+	"backlog.addTickets": "Добавить задачи",
+	"backlog.historyTruncated": "Более старые задачи не показаны."
 }

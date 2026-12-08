@@ -7620,5 +7620,6 @@
 	"backlog.queueSelected": "Seçilenleri sıraya al ({{count}})",
 	"backlog.queueOne": "Sıraya al",
 	"backlog.openConnectors": "Bağlayıcı ayarlarını aç",
-	"backlog.addTickets": "Bilet ekle"
+	"backlog.addTickets": "Bilet ekle",
+	"backlog.historyTruncated": "Daha eski görevler gösterilmiyor."
 }

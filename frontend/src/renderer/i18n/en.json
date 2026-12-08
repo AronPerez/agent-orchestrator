@@ -7620,5 +7620,6 @@
 	"backlog.queueSelected": "Queue selected ({{count}})",
 	"backlog.queueOne": "Queue",
 	"backlog.openConnectors": "Open connector settings",
-	"backlog.addTickets": "Add tickets"
+	"backlog.addTickets": "Add tickets",
+	"backlog.historyTruncated": "Older tasks are not shown."
 }
