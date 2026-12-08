@@ -7855,5 +7855,18 @@
 	"backlog.taskPlaceholder": "Que doit faire le worker ?",
 	"backlog.expiryNote": "Expire après 7 jours",
 	"backlog.queueTask": "Mettre en file",
-	"backlog.queueing": "Mise en file"
+	"backlog.queueing": "Mise en file",
+	"backlog.tab": "Backlog",
+	"backlog.running": "Lancées depuis la file",
+	"backlog.waiting": "En attente",
+	"backlog.startOrder": "Démarrage de haut en bas",
+	"backlog.intakeSection": "Lancées par la prise en charge des tickets",
+	"backlog.countedApart": "Comptées en dehors des places",
+	"backlog.ended": "Terminées ces 7 derniers jours",
+	"backlog.statusFinished": "Terminée",
+	"backlog.statusFailed": "Échouée",
+	"backlog.statusRemoved": "Retirée",
+	"backlog.statusExpired": "Expirée",
+	"backlog.queueAgain": "Remettre en file",
+	"backlog.truncated": "Seules les 500 premières tâches sont affichées."
 }

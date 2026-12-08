@@ -7593,5 +7593,18 @@
 	"backlog.taskPlaceholder": "Worker ne yapmalı?",
 	"backlog.expiryNote": "7 gün sonra sona erer",
 	"backlog.queueTask": "Sıraya al",
-	"backlog.queueing": "Sıraya alınıyor"
+	"backlog.queueing": "Sıraya alınıyor",
+	"backlog.tab": "İş listesi",
+	"backlog.running": "Sıradan çalışanlar",
+	"backlog.waiting": "Bekleyenler",
+	"backlog.startOrder": "Yukarıdan aşağıya başlar",
+	"backlog.intakeSection": "Issue alımıyla başlatılanlar",
+	"backlog.countedApart": "Yuvalardan ayrı sayılır",
+	"backlog.ended": "Son 7 günde bitenler",
+	"backlog.statusFinished": "Tamamlandı",
+	"backlog.statusFailed": "Başarısız",
+	"backlog.statusRemoved": "Kaldırıldı",
+	"backlog.statusExpired": "Süresi doldu",
+	"backlog.queueAgain": "Yeniden sıraya al",
+	"backlog.truncated": "Yalnızca ilk 500 görev gösteriliyor."
 }

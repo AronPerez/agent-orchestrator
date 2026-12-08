@@ -4,6 +4,7 @@ import { ChevronDown, Ellipsis, Minus, Plus } from "@/components/app-icons";
 import { BACKLOG_PRIORITIES, MAX_BACKLOG_LIMIT, type Backlog, type BacklogPriority, type BacklogTask } from "../../hooks/useBacklog";
 import type { MessageKey } from "../../i18n";
 import { cn } from "../../lib/utils";
+import { trackerIssueLink } from "../../types/workspace";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { Button } from "../ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "../ui/dialog";
@@ -29,6 +30,21 @@ export const PRIORITY_KEYS: Record<BacklogPriority, MessageKey> = {
 
 /** A task is named by its name, or by the first line of what it asks for. */
 export const backlogTaskTitle = (task: BacklogTask) => task.name || task.prompt.split("\n", 1)[0];
+
+const HOUR_MS = 3_600_000;
+
+/** The ticket a task came from, as people write it. */
+export function backlogTaskTicket(task: BacklogTask): string | undefined {
+	const issue = trackerIssueLink(task.issueId);
+	return issue ? `#${issue.number}` : task.issueId?.replace(/^linear:/, "");
+}
+
+/** Hours left, only in a waiting task's last day. */
+export function backlogHoursLeft(task: BacklogTask): number | undefined {
+	if (task.status !== "queued" || !task.expiresAt) return undefined;
+	const hours = Math.ceil((Date.parse(task.expiresAt) - Date.now()) / HOUR_MS);
+	return hours > 0 && hours <= 24 ? hours : undefined;
+}
 
 /** Priority is a shape, never a colour: status colours already mean other things. */
 export function PriorityMark({ priority }: { priority: BacklogPriority }) {

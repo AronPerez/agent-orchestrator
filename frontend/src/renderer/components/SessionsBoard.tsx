@@ -1,4 +1,5 @@
 import { FleetOverview } from "./FleetOverview";
+import { BacklogView } from "./backlog/BacklogView";
 import { QueuedLane } from "./backlog/QueuedLane";
 import { useBacklog } from "../hooks/useBacklog";
 import { useProjectSettingsQuery } from "../hooks/useProjectSettingsQuery";
@@ -100,7 +101,7 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 	const savedHost = hostId ? shell?.remoteHosts?.find((host) => host.hostId === hostId) : undefined;
 	const hostLabel = hostId ? labelForHost(hostId) ?? savedHost?.label ?? hostId : undefined;
 	const scopeKey = refKey({ host: hostId ?? LOCAL_HOST, id: projectId ?? "all" });
-	const [view, setView] = useState<"board" | "fleet">("board");
+	const [view, setView] = useState<"board" | "backlog" | "fleet">("board");
 	const boardRef = useRef<HTMLDivElement>(null);
 	useEffect(() => {
 		setView("board");
@@ -307,10 +308,12 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 	const projectSettings = useProjectSettingsQuery(projectId ?? "", hostId, canQueue);
 	// A daemon without a backlog answers null: no lane at all.
 	const showQueue = canQueue && backlog.query.data !== null;
-	const hasQueuedWork = Boolean(backlog.query.data?.tasks.some((task) => task.status === "queued" || task.status === "starting"));
+	const queuedCount = backlog.query.data?.tasks.filter((task) => task.status === "queued" || task.status === "starting").length ?? 0;
+	const hasQueuedWork = queuedCount > 0;
 	// A project with no sessions yet has no orchestrator by design: its empty
 	// state offers to open one, so a warning there read as an error.
-	const newProjectWithoutOrchestrator = health.state === "missing" && showProjectEmpty;
+	// Queued work shows the lanes without the empty state's Orchestrator button, so warn then.
+	const newProjectWithoutOrchestrator = health.state === "missing" && showProjectEmpty && !hasQueuedWork;
 	const showOrchestratorNotice = Boolean(projectId) && !guest && health.state !== "ok"
 		&& !newProjectWithoutOrchestrator && (!hostId || connected);
 	const canShowFleet = Boolean(projectId && workspace && workspace.kind !== CLOUD_PROJECT_KIND);
@@ -346,6 +349,7 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 	// A fleet row can be a session on another machine, drawn under its parent here.
 	const openFleetSession = useOpenFleetSession();
 	const showFleet = canShowFleet && view === "fleet";
+	const showBacklog = showQueue && view === "backlog";
 	const localHostId = useLocalHostId(showFleet);
 	// The board's own read of a remote project is the freshest copy of it; the
 	// rest of the fleet comes from the same cached lists as the Fleet page.
@@ -451,10 +455,28 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 			{canShowFleet ? (
 				<div className="flex gap-1 border-b border-border px-3 py-2" role="group" aria-label={t("fleet.view")}>
 					<Button variant={view === "board" ? "secondary" : "ghost"} size="sm" aria-pressed={view === "board"} onClick={() => setView("board")}>{t("shell.board")}</Button>
+					{showQueue ? (
+						<Button variant={view === "backlog" ? "secondary" : "ghost"} size="sm" aria-pressed={view === "backlog"} onClick={() => setView("backlog")}>
+							{t("backlog.tab")}
+							{queuedCount > 0 ? <span className="tabular-nums text-passive">{queuedCount}</span> : null}
+						</Button>
+					) : null}
 					<Button variant={view === "fleet" ? "secondary" : "ghost"} size="sm" aria-pressed={view === "fleet"} onClick={() => setView("fleet")}>{t("fleet.tab")}</Button>
 				</div>
 			) : null}
-			{showFleet && workspace ? <>
+			{showBacklog && workspace ? (
+				<BacklogView
+					key={scopeKey}
+					backlog={backlog}
+					projectId={workspace.id}
+					hostId={hostId}
+					where={hostLabel ? `${workspace.name} · ${hostLabel}` : workspace.name}
+					offlineHost={hostOffline ? hostLabel : undefined}
+					intakeOn={projectSettings.query.data?.config?.trackerIntake?.enabled}
+					sessions={workspace.sessions}
+					onOpenSession={openSession}
+				/>
+			) : showFleet && workspace ? <>
 				{boardLoadFailed || (hostId && remoteProjectQuery.isError) ? <p role="alert" className="px-4 py-2 text-xs text-destructive">{t("fleet.stale")}</p> : null}
 				{usesPreviewWorkspaceData && !hostId ? <p className="px-4 py-2 text-xs text-muted-foreground">{t("fleet.preview")}</p> : null}
 				<FleetOverview
@@ -521,7 +543,7 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 						actions={guest ? null : <ProjectBoardActions actions={projectActions} placement="empty" />}
 						offer={projectId && !hostId ? <ProjectImportOffer className="mt-8 w-full text-left" projectId={projectId} /> : null}
 					/>
-				) : searchMissed ? (
+				) : searchMissed && !hasQueuedWork ? (
 					<div className="flex h-full min-h-0 flex-col items-center justify-center gap-1 px-4 pb-empty-offset-y text-center" data-testid="board-search-empty">
 						<p className="text-control font-medium text-foreground" role="status">
 							{t("board.searchNoMatches", { query: deferredSearchQuery.trim() })}

@@ -16,6 +16,24 @@ const REFRESH_MS = 5_000;
 
 export const backlogQueryKey = (projectId: string, hostId?: string) => ["backlog", hostId ?? "local", projectId] as const;
 
+export const backlogHistoryQueryKey = (projectId: string, hostId?: string) => ["backlog-history", hostId ?? "local", projectId] as const;
+
+/** Every task the project still remembers, ended ones included. Read by the Backlog tab. */
+export function useBacklogHistory(projectId: string, { hostId, enabled }: { hostId?: string; enabled: boolean }) {
+	return useQuery({
+		queryKey: backlogHistoryQueryKey(projectId, hostId),
+		enabled,
+		refetchInterval: REFRESH_MS * 3,
+		queryFn: async () => {
+			const { data, error } = await clientForSessionHost(hostId).GET("/api/v1/backlog", {
+				params: { query: { project: projectId, all: true } },
+			});
+			if (error) throw apiErrorException(error);
+			return data?.tasks ?? [];
+		},
+	});
+}
+
 /**
  * One project's queue on its own machine. `data` is null when that daemon has no
  * backlog (an older host), so callers draw nothing rather than an error.
@@ -37,13 +55,18 @@ export function useBacklog(projectId: string, { hostId, enabled }: { hostId?: st
 			return {
 				tasks: data.tasks,
 				slots: data.projects?.find((project) => project.projectId === projectId)?.slots,
+				// One page is read; say so when the queue is longer than that.
+				truncated: data.nextOffset != null,
 			};
 		},
 	});
-	const refresh = () => queryClient.invalidateQueries({ queryKey });
+	const refresh = () => Promise.all([
+		queryClient.invalidateQueries({ queryKey }),
+		queryClient.invalidateQueries({ queryKey: backlogHistoryQueryKey(projectId, hostId) }),
+	]);
 
 	const enqueue = useMutation({
-		mutationFn: async (body: { prompt: string; priority: BacklogPriority }) => {
+		mutationFn: async (body: { prompt: string; priority: BacklogPriority; name?: string; issueId?: string }) => {
 			const { error } = await clientForSessionHost(hostId).POST("/api/v1/projects/{id}/backlog", {
 				params: { path: { id: projectId } },
 				body,

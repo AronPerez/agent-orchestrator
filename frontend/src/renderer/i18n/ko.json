@@ -7614,5 +7614,18 @@
 	"backlog.taskPlaceholder": "워커가 무엇을 해야 하나요?",
 	"backlog.expiryNote": "7일 후 만료",
 	"backlog.queueTask": "대기열에 넣기",
-	"backlog.queueing": "넣는 중"
+	"backlog.queueing": "넣는 중",
+	"backlog.tab": "백로그",
+	"backlog.running": "대기열에서 실행 중",
+	"backlog.waiting": "대기 중",
+	"backlog.startOrder": "위에서부터 시작",
+	"backlog.intakeSection": "이슈 자동 접수로 시작됨",
+	"backlog.countedApart": "슬롯과 별도로 계산",
+	"backlog.ended": "지난 7일 동안 종료됨",
+	"backlog.statusFinished": "완료",
+	"backlog.statusFailed": "실패",
+	"backlog.statusRemoved": "제거됨",
+	"backlog.statusExpired": "만료됨",
+	"backlog.queueAgain": "다시 대기열에 넣기",
+	"backlog.truncated": "처음 500개 작업만 표시됩니다."
 }

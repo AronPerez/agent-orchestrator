@@ -7614,5 +7614,18 @@
 	"backlog.taskPlaceholder": "ワーカーに何をさせますか？",
 	"backlog.expiryNote": "7 日後に期限切れ",
 	"backlog.queueTask": "キューに入れる",
-	"backlog.queueing": "追加中"
+	"backlog.queueing": "追加中",
+	"backlog.tab": "バックログ",
+	"backlog.running": "キューから実行中",
+	"backlog.waiting": "待機中",
+	"backlog.startOrder": "上から順に開始",
+	"backlog.intakeSection": "Issue の自動取り込みで開始",
+	"backlog.countedApart": "枠とは別に数えます",
+	"backlog.ended": "過去 7 日間に終了",
+	"backlog.statusFinished": "完了",
+	"backlog.statusFailed": "失敗",
+	"backlog.statusRemoved": "削除済み",
+	"backlog.statusExpired": "期限切れ",
+	"backlog.queueAgain": "もう一度キューに入れる",
+	"backlog.truncated": "最初の 500 件のみ表示しています。"
 }

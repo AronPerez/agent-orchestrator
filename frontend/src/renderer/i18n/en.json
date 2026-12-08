@@ -7593,5 +7593,18 @@
 	"backlog.taskPlaceholder": "What should the worker do?",
 	"backlog.expiryNote": "Expires after 7 days",
 	"backlog.queueTask": "Queue task",
-	"backlog.queueing": "Queueing"
+	"backlog.queueing": "Queueing",
+	"backlog.tab": "Backlog",
+	"backlog.running": "Running from the queue",
+	"backlog.waiting": "Waiting",
+	"backlog.startOrder": "Starts top to bottom",
+	"backlog.intakeSection": "Started by issue intake",
+	"backlog.countedApart": "Counted apart from the slots",
+	"backlog.ended": "Ended in the last 7 days",
+	"backlog.statusFinished": "Finished",
+	"backlog.statusFailed": "Failed",
+	"backlog.statusRemoved": "Removed",
+	"backlog.statusExpired": "Expired",
+	"backlog.queueAgain": "Queue again",
+	"backlog.truncated": "Only the first 500 tasks are shown."
 }

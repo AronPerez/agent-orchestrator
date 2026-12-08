@@ -7855,5 +7855,18 @@
 	"backlog.taskPlaceholder": "O que o worker deve fazer?",
 	"backlog.expiryNote": "Expira após 7 dias",
 	"backlog.queueTask": "Colocar na fila",
-	"backlog.queueing": "Colocando na fila"
+	"backlog.queueing": "Colocando na fila",
+	"backlog.tab": "Backlog",
+	"backlog.running": "Em execução a partir da fila",
+	"backlog.waiting": "Aguardando",
+	"backlog.startOrder": "Começam de cima para baixo",
+	"backlog.intakeSection": "Iniciadas pela entrada de issues",
+	"backlog.countedApart": "Contadas à parte das vagas",
+	"backlog.ended": "Encerradas nos últimos 7 dias",
+	"backlog.statusFinished": "Concluída",
+	"backlog.statusFailed": "Falhou",
+	"backlog.statusRemoved": "Removida",
+	"backlog.statusExpired": "Expirada",
+	"backlog.queueAgain": "Colocar na fila de novo",
+	"backlog.truncated": "Apenas as primeiras 500 tarefas são exibidas."
 }

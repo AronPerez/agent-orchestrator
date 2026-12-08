@@ -7614,5 +7614,18 @@
 	"backlog.taskPlaceholder": "Was soll der Worker tun?",
 	"backlog.expiryNote": "Läuft nach 7 Tagen ab",
 	"backlog.queueTask": "Aufgabe einreihen",
-	"backlog.queueing": "Wird eingereiht"
+	"backlog.queueing": "Wird eingereiht",
+	"backlog.tab": "Backlog",
+	"backlog.running": "Aus der Warteschlange gestartet",
+	"backlog.waiting": "Wartend",
+	"backlog.startOrder": "Start von oben nach unten",
+	"backlog.intakeSection": "Von der Issue-Übernahme gestartet",
+	"backlog.countedApart": "Getrennt von den Plätzen gezählt",
+	"backlog.ended": "In den letzten 7 Tagen beendet",
+	"backlog.statusFinished": "Fertig",
+	"backlog.statusFailed": "Fehlgeschlagen",
+	"backlog.statusRemoved": "Entfernt",
+	"backlog.statusExpired": "Abgelaufen",
+	"backlog.queueAgain": "Erneut einreihen",
+	"backlog.truncated": "Nur die ersten 500 Aufgaben werden angezeigt."
 }
