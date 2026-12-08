@@ -3,15 +3,23 @@ import { useTranslation } from "react-i18next";
 import { ChevronLeft, ListChecks, LoaderCircle, Plus, Zap } from "@/components/app-icons";
 import { BACKLOG_PRIORITIES, type Backlog, type BacklogPriority, type BacklogTask } from "../../hooks/useBacklog";
 import { formatTimeCompact } from "../../lib/format-time";
-import { trackerIssueLink } from "../../types/workspace";
 import { Button } from "../ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "../ui/dropdown-menu";
 import { Pressable } from "../ui/pressable";
 import { Skeleton } from "../ui/skeleton";
-import { AddBacklogTaskDialog, BacklogTaskMenu, LimitStepper, PRIORITY_KEYS, PriorityMark, SlotMeter, backlogTaskTitle } from "./BacklogParts";
+import {
+	AddBacklogTaskDialog,
+	BacklogTaskMenu,
+	LimitStepper,
+	PRIORITY_KEYS,
+	PriorityMark,
+	SlotMeter,
+	backlogHoursLeft,
+	backlogTaskTicket,
+	backlogTaskTitle,
+} from "./BacklogParts";
 
 const FOLD_STORAGE_KEY = "ao.board.queued-lane.v1";
-const HOUR_MS = 3_600_000;
 
 function readFolds(): Record<string, boolean> {
 	try {
@@ -38,11 +46,8 @@ function useLaneFold(scopeKey: string, nothingWaiting: boolean) {
 
 function QueueRow({ task, position, backlog }: { task: BacklogTask; position?: number; backlog: Backlog }) {
 	const { t } = useTranslation();
-	const issue = trackerIssueLink(task.issueId);
-	const reference = issue ? `#${issue.number}` : task.issueId;
 	const addedBy = task.createdBy === "human" ? t("backlog.addedByYou") : task.createdBy;
-	const hoursLeft = task.expiresAt ? Math.ceil((Date.parse(task.expiresAt) - Date.now()) / HOUR_MS) : undefined;
-	const expiresSoon = task.status === "queued" && hoursLeft !== undefined && hoursLeft > 0 && hoursLeft <= 24;
+	const hoursLeft = backlogHoursLeft(task);
 	return (
 		<li className="group flex items-start gap-2 py-2 pl-2.5 pr-1.5">
 			<span className="w-4 shrink-0 pt-px text-right text-2xs tabular-nums text-passive">
@@ -51,9 +56,9 @@ function QueueRow({ task, position, backlog }: { task: BacklogTask; position?: n
 			<span className="min-w-0 flex-1">
 				<span className="line-clamp-2 break-words text-xs leading-4 text-foreground">{backlogTaskTitle(task)}</span>
 				<span className="mt-0.5 flex items-center gap-1.5 text-2xs text-muted-foreground">
-					<span className="truncate">{task.status === "starting" ? t("backlog.starting") : (reference ?? addedBy)}</span>
+					<span className="truncate">{task.status === "starting" ? t("backlog.starting") : (backlogTaskTicket(task) ?? addedBy)}</span>
 					<span aria-hidden="true">·</span>
-					{expiresSoon ? (
+					{hoursLeft !== undefined ? (
 						<span className="shrink-0 text-status-in-review">{t("backlog.expiresIn", { count: hoursLeft })}</span>
 					) : (
 						<span className="shrink-0 tabular-nums">{formatTimeCompact(task.createdAt)}</span>
@@ -155,6 +160,7 @@ export function QueuedLane({ backlog, scopeKey, where, offlineHost, intakeOn, on
 
 			<div className="scrollbar-none min-h-0 flex-1 overflow-y-auto px-3 py-3">
 				{failed ? <p role="alert" className="mb-2 break-words text-xs text-destructive">{failed.message}</p> : null}
+				{data?.truncated ? <p className="mb-2 text-2xs text-muted-foreground">{t("backlog.truncated")}</p> : null}
 				{offlineHost ? (
 					<p className="text-xs leading-row text-muted-foreground">{t("backlog.offline", { host: offlineHost })}</p>
 				) : query.isError && !data ? (

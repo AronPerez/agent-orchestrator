@@ -7855,5 +7855,18 @@
 	"backlog.taskPlaceholder": "¿Qué debe hacer el worker?",
 	"backlog.expiryNote": "Caduca a los 7 días",
 	"backlog.queueTask": "Poner en cola",
-	"backlog.queueing": "Poniendo en cola"
+	"backlog.queueing": "Poniendo en cola",
+	"backlog.tab": "Backlog",
+	"backlog.running": "En ejecución desde la cola",
+	"backlog.waiting": "Esperando",
+	"backlog.startOrder": "Empiezan de arriba abajo",
+	"backlog.intakeSection": "Iniciadas por la entrada de incidencias",
+	"backlog.countedApart": "Se cuentan aparte de los huecos",
+	"backlog.ended": "Terminadas en los últimos 7 días",
+	"backlog.statusFinished": "Terminada",
+	"backlog.statusFailed": "Fallida",
+	"backlog.statusRemoved": "Quitada",
+	"backlog.statusExpired": "Caducada",
+	"backlog.queueAgain": "Volver a poner en cola",
+	"backlog.truncated": "Solo se muestran las primeras 500 tareas."
 }

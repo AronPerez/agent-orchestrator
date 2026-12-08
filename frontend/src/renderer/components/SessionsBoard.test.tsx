@@ -229,6 +229,32 @@ describe("SessionsBoard", () => {
 		return sessions;
 	}
 
+	const serveBacklog = (tasks: unknown[]) =>
+		getMock.mockImplementation(async (path: string) =>
+			path === "/api/v1/backlog" ? { data: { tasks, projects: [{ projectId: "p1", slots: { used: 0, limit: 3 } }] }, response: { status: 200 } } : { data: undefined },
+		);
+	const queuedTask = { id: "task-1", projectId: "p1", name: "Queued fix", prompt: "Fix it", priority: "normal", status: "queued", createdBy: "human", createdAt: new Date().toISOString() };
+
+	it("offers the Backlog tab on a project with no sessions and nothing queued", async () => {
+		workspaceQueryMock.mockReturnValue({ data: [workspaceWithSessions([])], isSuccess: true, isError: false });
+		serveBacklog([]);
+		renderBoard("p1");
+
+		await userEvent.click(await screen.findByRole("button", { name: "Backlog" }));
+		expect(await screen.findByRole("button", { name: "Add a task" })).toBeInTheDocument();
+	});
+
+	it("keeps the queue on screen when a search matches no session", async () => {
+		workspaceQueryMock.mockReturnValue({ data: [workspaceWithSessions([boardSession({ id: "s1", title: "API cleanup", status: "working" })])], isSuccess: true, isError: false });
+		serveBacklog([queuedTask]);
+		renderBoard("p1");
+		await screen.findByText("Queued fix");
+
+		await userEvent.type(screen.getByRole("searchbox"), "no such session");
+		await waitFor(() => expect(screen.queryByText("API cleanup")).not.toBeInTheDocument());
+		expect(screen.getByTestId("board-queued-lane")).toHaveTextContent("Queued fix");
+	});
+
 	it("keeps the lanes, led by the queue, for a project with queued work and no sessions", async () => {
 		workspaceQueryMock.mockReturnValue({ data: [workspaceWithSessions([])], isSuccess: true, isError: false });
 		getMock.mockImplementation(async (path: string) =>
@@ -245,8 +271,10 @@ describe("SessionsBoard", () => {
 		renderBoard("p1");
 
 		const lane = await screen.findByTestId("board-queued-lane");
-		expect(within(lane).getByText("Queued fix")).toBeInTheDocument();
+		expect(await within(lane).findByText("Queued fix")).toBeInTheDocument();
 		expect(screen.getAllByTestId("board-column")).toHaveLength(4);
+		// Queued workers would have nobody to report to, so the board says so.
+		expect(screen.getByText(/No orchestrator is running/)).toBeInTheDocument();
 	});
 
 	it("shows an incomplete collision scan when an unavailable peer leaves no known pairs", () => {
