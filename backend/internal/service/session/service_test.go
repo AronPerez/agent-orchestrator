@@ -3767,7 +3767,7 @@ func TestSpawnIssueContextReadsCanonicalIDs(t *testing.T) {
 		if _, _, _, err := svc.Spawn(context.Background(), ports.SpawnConfig{ProjectID: "mer", Kind: domain.KindWorker, IssueID: tc.id}); err != nil {
 			t.Fatalf("Spawn %s: %v", tc.id, err)
 		}
-		if len(tracker.ids) != 1 || tracker.ids[0].Provider != tc.provider || tracker.ids[0].Native != tc.native || tracker.ids[0].Host != tc.host {
+		if len(tracker.ids) != 1 || tracker.ids[0].Provider != tc.provider || tracker.ids[0].Native != tc.native || tracker.ids[0].Host != tc.host || tracker.ids[0].Project != "mer" {
 			t.Errorf("%s: tracker ids = %+v, want %s %s %q", tc.id, tracker.ids, tc.provider, tc.native, tc.host)
 		}
 	}

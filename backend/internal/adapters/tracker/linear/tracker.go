@@ -21,9 +21,9 @@ const (
 
 var listFields = []string{"id", "title", "url", "priority", "statusType", "labels", "assignee"}
 
-// Caller runs one tool on the user's connector of a preset kind.
+// Caller runs one tool, for a project, on the user's connector of a preset kind.
 type Caller interface {
-	CallPreset(ctx context.Context, presetID, tool string, args map[string]any) (string, error)
+	CallPreset(ctx context.Context, projectID, presetID, tool string, args map[string]any) (string, error)
 }
 
 // Tracker is a ports.Tracker over the Linear connector. TrackerRepo.Native is a
@@ -51,7 +51,7 @@ type issue struct {
 // Get returns one issue with its description.
 func (t *Tracker) Get(ctx context.Context, id domain.TrackerID) (domain.Issue, error) {
 	var got issue
-	if err := t.call(ctx, "get_issue", map[string]any{"id": id.Native, "fields": append([]string{"description"}, listFields...)}, &got); err != nil {
+	if err := t.call(ctx, id.Project, "get_issue", map[string]any{"id": id.Native, "fields": append([]string{"description"}, listFields...)}, &got); err != nil {
 		return domain.Issue{}, err
 	}
 	if got.ID == "" {
@@ -75,7 +75,7 @@ func (t *Tracker) List(ctx context.Context, repo domain.TrackerRepo, filter doma
 	var page struct {
 		Issues []issue `json:"issues"`
 	}
-	if err := t.call(ctx, "list_issues", args, &page); err != nil {
+	if err := t.call(ctx, repo.Project, "list_issues", args, &page); err != nil {
 		return nil, err
 	}
 	issues := make([]domain.Issue, 0, len(page.Issues))
@@ -96,8 +96,8 @@ func (t *Tracker) List(ctx context.Context, repo domain.TrackerRepo, filter doma
 // Preflight does nothing: whether the connector is signed in is its own status.
 func (t *Tracker) Preflight(context.Context) error { return nil }
 
-func (t *Tracker) call(ctx context.Context, tool string, args map[string]any, out any) error {
-	text, err := t.caller.CallPreset(ctx, preset, tool, args)
+func (t *Tracker) call(ctx context.Context, project domain.ProjectID, tool string, args map[string]any, out any) error {
+	text, err := t.caller.CallPreset(ctx, string(project), preset, tool, args)
 	if err != nil {
 		return err
 	}

@@ -69,6 +69,7 @@ func (s *Service) Tickets(ctx context.Context, projectID domain.ProjectID, filte
 	if s.tracker == nil {
 		return TicketList{}, unavailable
 	}
+	repo.Project = projectID
 	query := domain.ListFilter{State: domain.ListOpen, Assignee: strings.TrimSpace(filter.Assignee), Limit: maxTickets}
 	if label := strings.TrimSpace(filter.Label); label != "" {
 		query.Labels = []string{label}

@@ -14,11 +14,12 @@ import (
 var ErrPresetNotConnected = errors.New("connector is not connected")
 
 // CallPreset runs one tool on the user's connector of a preset kind, such as
-// "linear", and returns its text. It is for the daemon's own reads: callers
+// "linear", for a project, and returns its text. It uses only a connector that
+// project's sessions would be given. It is for the daemon's own reads: callers
 // name only tools that change nothing, because the connector's sign-in may
 // allow writes.
-func (s *Service) CallPreset(ctx context.Context, presetID, tool string, args map[string]any) (string, error) {
-	rec, err := s.presetRecord(presetID)
+func (s *Service) CallPreset(ctx context.Context, projectID, presetID, tool string, args map[string]any) (string, error) {
+	rec, err := s.presetRecord(projectID, presetID)
 	if err != nil {
 		return "", err
 	}
@@ -46,29 +47,29 @@ func (s *Service) CallPreset(ctx context.Context, presetID, tool string, args ma
 	return text.String(), nil
 }
 
-// presetRecord picks the switched-on HTTP connector of a preset kind, one for
-// every project before one scoped to a single project.
-func (s *Service) presetRecord(presetID string) (record, error) {
+// presetRecord picks the switched-on HTTP connector of a preset kind: the
+// project's own, else one for every project, never another project's.
+func (s *Service) presetRecord(projectID, presetID string) (record, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.load(); err != nil {
 		return record{}, err
 	}
-	var scoped *record
+	var global *record
 	for i := range s.records {
 		rec := &s.records[i]
 		if rec.PresetID != presetID || !rec.Enabled || rec.Transport != TransportHTTP {
 			continue
 		}
-		if rec.ProjectID == "" {
+		switch rec.ProjectID {
+		case "":
+			global = rec
+		case projectID:
 			return *rec, nil
 		}
-		if scoped == nil {
-			scoped = rec
-		}
 	}
-	if scoped != nil {
-		return *scoped, nil
+	if global != nil {
+		return *global, nil
 	}
 	return record{}, ErrPresetNotConnected
 }

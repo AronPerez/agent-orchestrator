@@ -10,13 +10,15 @@ import (
 
 // The answers below are made up, in the shape Linear's MCP tools reply with.
 type fakeCaller struct {
-	reply string
-	err   error
-	tool  string
-	args  map[string]any
+	project string
+	reply   string
+	err     error
+	tool    string
+	args    map[string]any
 }
 
-func (f *fakeCaller) CallPreset(_ context.Context, preset, tool string, args map[string]any) (string, error) {
+func (f *fakeCaller) CallPreset(_ context.Context, project, preset, tool string, args map[string]any) (string, error) {
+	f.project = project
 	if preset != "linear" {
 		return "", errors.New("wrong preset " + preset)
 	}
@@ -32,12 +34,12 @@ func TestListReturnsOpenIssuesWithTheirPriority(t *testing.T) {
 		{"id":"ABC-4","title":"Dropped","statusType":"canceled"}
 	],"hasNextPage":false}`}
 
-	got, err := New(caller).List(context.Background(), domain.TrackerRepo{Provider: domain.TrackerProviderLinear, Native: "ABC"},
+	got, err := New(caller).List(context.Background(), domain.TrackerRepo{Provider: domain.TrackerProviderLinear, Native: "ABC", Project: "shop"},
 		domain.ListFilter{State: domain.ListOpen, Assignee: "me", Labels: []string{"Bug"}, Limit: 100})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if caller.tool != "list_issues" || caller.args["team"] != "ABC" || caller.args["assignee"] != "me" || caller.args["label"] != "Bug" {
+	if caller.project != "shop" || caller.tool != "list_issues" || caller.args["team"] != "ABC" || caller.args["assignee"] != "me" || caller.args["label"] != "Bug" {
 		t.Fatalf("call = %s %v", caller.tool, caller.args)
 	}
 	if len(got) != 2 {
@@ -54,11 +56,11 @@ func TestListReturnsOpenIssuesWithTheirPriority(t *testing.T) {
 
 func TestGetReadsOneIssueWithItsText(t *testing.T) {
 	caller := &fakeCaller{reply: `{"id":"ABC-7","title":"Fix it","description":"The details","url":"u","priority":{"value":3},"statusType":"unstarted","labels":["Bug"]}`}
-	got, err := New(caller).Get(context.Background(), domain.TrackerID{Provider: domain.TrackerProviderLinear, Native: "ABC-7"})
+	got, err := New(caller).Get(context.Background(), domain.TrackerID{Provider: domain.TrackerProviderLinear, Native: "ABC-7", Project: "shop"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if caller.tool != "get_issue" || caller.args["id"] != "ABC-7" || got.Body != "The details" || got.Priority != "normal" {
+	if caller.project != "shop" || caller.tool != "get_issue" || caller.args["id"] != "ABC-7" || got.Body != "The details" || got.Priority != "normal" {
 		t.Fatalf("call = %s %v; issue = %+v", caller.tool, caller.args, got)
 	}
 }

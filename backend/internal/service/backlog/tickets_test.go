@@ -144,7 +144,7 @@ func TestTicketsFromLinearNeedNoRepository(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if tracker.repo.Provider != domain.TrackerProviderLinear || tracker.repo.Native != "ABC" {
+	if tracker.repo.Provider != domain.TrackerProviderLinear || tracker.repo.Native != "ABC" || tracker.repo.Project != "ao" {
 		t.Fatalf("repo = %+v", tracker.repo)
 	}
 	if len(got.Tickets) != 1 || got.Tickets[0].ID != "linear:ABC-1" || got.Tickets[0].Ref != "ABC-1" || got.Tickets[0].Priority != "high" {

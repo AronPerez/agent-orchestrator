@@ -30,6 +30,9 @@ type TrackerID struct {
 	Native   string          `json:"native"`
 	// Host is the GitLab instance host; "" means gitlab.com.
 	Host string `json:"host,omitempty"`
+	// Project is the project asking. A tracker read through a connector uses it
+	// to choose only a connector that project may use.
+	Project ProjectID `json:"-"`
 }
 
 // NormalizedIssueState is the cross-provider issue-state vocabulary every
@@ -73,6 +76,8 @@ type TrackerRepo struct {
 	Native   string          `json:"native"`
 	// Host is the GitLab instance host; "" means gitlab.com.
 	Host string `json:"host,omitempty"`
+	// Project is the project asking, as on TrackerID.
+	Project ProjectID `json:"-"`
 }
 
 // ListStateFilter narrows Tracker.List results by the provider's coarse
