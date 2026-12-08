@@ -681,7 +681,8 @@ func Run(buildVersion string) (retErr error) {
 	// blocked. May be nil (no usable credentials) — the session service's
 	// nil-guard and the intake resolver's backoff both tolerate that
 	// (issue #2685).
-	tracker := newMultiTracker(cfg.GitLab, log)
+	connectorSvc := connectors.New(cfg.DataDir, fmt.Sprintf("http://%s:%d", config.LoopbackHost, cfg.Port))
+	tracker := newMultiTracker(cfg.GitLab, connectorSvc, log)
 	codexPlugin := codexagent.New()
 	codexHome, err := codexPlugin.NativeSessionConfigDir(ctx, nil)
 	if err != nil {
@@ -1083,7 +1084,6 @@ func Run(buildVersion string) (retErr error) {
 	sessMgr.SetComputerUseBinding(computerUse.BindSession)
 	// A restored chat keeps the computer its history names.
 	sessMgr.SetComputerUseSessionTarget(computerUse.SessionBinding)
-	connectorSvc := connectors.New(cfg.DataDir, fmt.Sprintf("http://%s:%d", config.LoopbackHost, cfg.Port))
 	wireConnectors(connectorSvc, store, sessMgr)
 	sessMgr.SetVersionRefreshPolicy(func() sessionmanager.VersionRefreshPolicy {
 		return versionRefreshPolicy(ctx, cfg, settingsSvc)

@@ -10,11 +10,12 @@ import (
 // TrackerProvider identifies an issue-tracker provider implementation.
 type TrackerProvider string
 
-// TrackerProviderGitHub and TrackerProviderGitLab are the supported issue-tracker
-// providers.
+// The supported issue-tracker providers. Linear is read through the user's
+// connector and is not an issue-intake source.
 const (
 	TrackerProviderGitHub TrackerProvider = "github"
 	TrackerProviderGitLab TrackerProvider = "gitlab"
+	TrackerProviderLinear TrackerProvider = "linear"
 )
 
 // TrackerID identifies one issue. Native is the provider's own canonical form
@@ -29,6 +30,9 @@ type TrackerID struct {
 	Native   string          `json:"native"`
 	// Host is the GitLab instance host; "" means gitlab.com.
 	Host string `json:"host,omitempty"`
+	// Project is the project asking. A tracker read through a connector uses it
+	// to choose only a connector that project may use.
+	Project ProjectID `json:"-"`
 }
 
 // NormalizedIssueState is the cross-provider issue-state vocabulary every
@@ -55,6 +59,9 @@ type Issue struct {
 	URL       string               `json:"url"`
 	Labels    []string             `json:"labels,omitempty"`
 	Assignees []string             `json:"assignees,omitempty"`
+	// Priority is the backlog band the tracker suggests ("urgent", "high",
+	// "normal", "low"), empty when it has none.
+	Priority string `json:"priority,omitempty"`
 }
 
 // TrackerRepo identifies a repository for cross-issue queries like Tracker.List.
@@ -69,6 +76,8 @@ type TrackerRepo struct {
 	Native   string          `json:"native"`
 	// Host is the GitLab instance host; "" means gitlab.com.
 	Host string `json:"host,omitempty"`
+	// Project is the project asking, as on TrackerID.
+	Project ProjectID `json:"-"`
 }
 
 // ListStateFilter narrows Tracker.List results by the provider's coarse

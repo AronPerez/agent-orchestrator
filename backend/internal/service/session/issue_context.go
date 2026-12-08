@@ -26,6 +26,7 @@ func (s *Service) withIssueContext(ctx context.Context, cfg ports.SpawnConfig, p
 	if !ok {
 		return cfg
 	}
+	id.Project = cfg.ProjectID
 	issue, err := s.tracker.Get(ctx, id)
 	if err != nil {
 		return cfg

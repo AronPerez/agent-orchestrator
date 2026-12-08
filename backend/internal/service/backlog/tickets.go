@@ -19,6 +19,10 @@ type TicketFilter struct {
 	Query    string
 	Assignee string
 	Label    string
+	// Source is linear, or empty for the project's own repository.
+	Source domain.TrackerProvider
+	// Team narrows Linear to one team; ignored for a repository.
+	Team string
 }
 
 // Ticket is one open tracker issue that can be queued.
@@ -30,6 +34,8 @@ type Ticket struct {
 	URL       string
 	Labels    []string
 	Assignees []string
+	// Priority is the band the tracker suggests, empty when it has none.
+	Priority string
 }
 
 // TicketList is a project's open tickets and where they were read from.
@@ -49,14 +55,21 @@ func (s *Service) Tickets(ctx context.Context, projectID domain.ProjectID, filte
 	if !ok || !project.ArchivedAt.IsZero() {
 		return TicketList{}, apierr.NotFound("PROJECT_NOT_FOUND", "Project "+string(projectID)+" was not found.")
 	}
-	repo, ok := ticketRepo(project)
-	if !ok {
-		return TicketList{}, apierr.Conflict("TICKETS_NO_REPOSITORY", "This project has no GitHub or GitLab repository to read tickets from.", nil)
+	var repo domain.TrackerRepo
+	var unavailable *apierr.Error
+	if filter.Source == domain.TrackerProviderLinear {
+		repo = domain.TrackerRepo{Provider: filter.Source, Native: strings.TrimSpace(filter.Team)}
+		unavailable = apierr.Unavailable("TICKETS_LINEAR_NOT_CONNECTED", "Linear could not be read. Add the Linear connector in Settings, Connectors, and sign in on this machine.")
+	} else {
+		if repo, ok = ticketRepo(project); !ok {
+			return TicketList{}, apierr.Conflict("TICKETS_NO_REPOSITORY", "This project has no GitHub or GitLab repository to read tickets from.", nil)
+		}
+		unavailable = apierr.Unavailable("TICKETS_UNAVAILABLE", "Tickets could not be read. Check that you are signed in to "+string(repo.Provider)+" on this machine.")
 	}
-	unavailable := apierr.Unavailable("TICKETS_UNAVAILABLE", "Tickets could not be read. Check that you are signed in to "+string(repo.Provider)+" on this machine.")
 	if s.tracker == nil {
 		return TicketList{}, unavailable
 	}
+	repo.Project = projectID
 	query := domain.ListFilter{State: domain.ListOpen, Assignee: strings.TrimSpace(filter.Assignee), Limit: maxTickets}
 	if label := strings.TrimSpace(filter.Label); label != "" {
 		query.Labels = []string{label}
@@ -79,25 +92,29 @@ func (s *Service) Tickets(ctx context.Context, projectID domain.ProjectID, filte
 		}
 		list.Tickets = append(list.Tickets, Ticket{
 			ID: trackerref.Canonical(issue.ID), Ref: ref, Title: issue.Title, URL: issue.URL,
-			Labels: issue.Labels, Assignees: issue.Assignees,
+			Labels: issue.Labels, Assignees: issue.Assignees, Priority: issue.Priority,
 		})
 	}
 	return list, nil
 }
 
+// ticketRepo follows intake's scope rules: a configured provider or repository
+// wins over what the git origin says.
 func ticketRepo(project domain.ProjectRecord) (domain.TrackerRepo, bool) {
 	repo, ok := trackerref.RepositoryFromOrigin(project.RepoOriginURL)
 	intake := project.Config.TrackerIntake
-	override := strings.TrimSpace(intake.Repo)
-	if override == "" {
-		return repo, ok
-	}
-	repo.Native = override
-	if intake.Provider != "" {
+	if intake.Provider != "" && intake.Provider != repo.Provider {
 		repo.Provider = intake.Provider
+		if repo.Provider == domain.TrackerProviderGitHub {
+			repo.Host = ""
+		}
+	}
+	if override := strings.TrimSpace(intake.Repo); override != "" {
+		repo.Native = override
+		ok = true
 	}
 	if repo.Provider == "" {
 		repo.Provider = domain.TrackerProviderGitHub
 	}
-	return repo, true
+	return repo, ok
 }

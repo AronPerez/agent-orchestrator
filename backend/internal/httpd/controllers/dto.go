@@ -3397,8 +3397,10 @@ type ListBacklogTasksQuery struct {
 // ListProjectTicketsQuery narrows a project's open tickets.
 type ListProjectTicketsQuery struct {
 	Q        string `query:"q,omitempty" description:"Match the title or ticket number among the first 100 open tickets."`
-	Assignee string `query:"assignee,omitempty" description:"Provider login to filter by."`
+	Assignee string `query:"assignee,omitempty" description:"Provider login to filter by; me on Linear."`
 	Label    string `query:"label,omitempty"`
+	Source   string `query:"source,omitempty" enum:"linear" description:"linear reads the user's Linear connector; empty reads the project's repository."`
+	Team     string `query:"team,omitempty" description:"Linear team key or name."`
 }
 
 // TicketResponse is one open tracker issue that can be queued.
@@ -3409,12 +3411,13 @@ type TicketResponse struct {
 	URL       string   `json:"url"`
 	Labels    []string `json:"labels"`
 	Assignees []string `json:"assignees"`
+	Priority  string   `json:"priority,omitempty" enum:"urgent,high,normal,low" description:"Band the tracker suggests."`
 }
 
 // ListProjectTicketsResponse lists a project's open tickets and their source.
 type ListProjectTicketsResponse struct {
-	Provider string           `json:"provider" enum:"github,gitlab"`
-	Repo     string           `json:"repo"`
+	Provider string           `json:"provider" enum:"github,gitlab,linear"`
+	Repo     string           `json:"repo" description:"Repository path, or the Linear team asked for."`
 	Tickets  []TicketResponse `json:"tickets"`
 }
 

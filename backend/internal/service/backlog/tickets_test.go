@@ -88,6 +88,20 @@ func TestTicketsPrefersTheConfiguredRepository(t *testing.T) {
 	}
 }
 
+// Intake reads the configured provider even with no repository override, and so
+// must the picker.
+func TestTicketsFollowsTheConfiguredProvider(t *testing.T) {
+	tracker := &fakeTracker{}
+	p := repoProject("git@gitlab.com:acme/demo.git", "")
+	p.Config.TrackerIntake.Provider = domain.TrackerProviderGitHub
+	if _, err := ticketService(tracker, p).Tickets(context.Background(), "ao", TicketFilter{}); err != nil {
+		t.Fatal(err)
+	}
+	if tracker.repo.Provider != domain.TrackerProviderGitHub || tracker.repo.Native != "acme/demo" || tracker.repo.Host != "" {
+		t.Fatalf("repo = %+v, want github acme/demo", tracker.repo)
+	}
+}
+
 func TestTicketsSaysWhyNoneCanBeListed(t *testing.T) {
 	origin := "git@github.com:acme/demo.git"
 	cases := map[string]struct {
@@ -117,5 +131,27 @@ func TestEnqueueStoresTheCanonicalIssueID(t *testing.T) {
 		if err != nil || task.IssueID != want {
 			t.Errorf("issue %q stored as %q (%v), want %q", raw, task.IssueID, err, want)
 		}
+	}
+}
+
+func TestTicketsFromLinearNeedNoRepository(t *testing.T) {
+	tracker := &fakeTracker{issues: []domain.Issue{{
+		ID: domain.TrackerID{Provider: domain.TrackerProviderLinear, Native: "ABC-1"}, Title: "Fix it", Priority: "high",
+	}}}
+	svc := ticketService(tracker, repoProject("", ""))
+
+	got, err := svc.Tickets(context.Background(), "ao", TicketFilter{Source: domain.TrackerProviderLinear, Team: "ABC"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tracker.repo.Provider != domain.TrackerProviderLinear || tracker.repo.Native != "ABC" || tracker.repo.Project != "ao" {
+		t.Fatalf("repo = %+v", tracker.repo)
+	}
+	if len(got.Tickets) != 1 || got.Tickets[0].ID != "linear:ABC-1" || got.Tickets[0].Ref != "ABC-1" || got.Tickets[0].Priority != "high" {
+		t.Fatalf("tickets = %+v", got.Tickets)
+	}
+	failing := ticketService(&fakeTracker{err: errors.New("connector is not connected")}, repoProject("", ""))
+	if _, err := failing.Tickets(context.Background(), "ao", TicketFilter{Source: domain.TrackerProviderLinear}); apiCode(err) != "TICKETS_LINEAR_NOT_CONNECTED" {
+		t.Fatalf("code = %q (%v)", apiCode(err), err)
 	}
 }

@@ -86,8 +86,14 @@ func (c *BacklogController) tickets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := r.URL.Query()
+	source := query.Get("source")
+	if source != "" && source != string(domain.TrackerProviderLinear) {
+		envelope.WriteError(w, r, apierr.Invalid("TICKETS_SOURCE_INVALID", "Source must be linear or left empty.", nil))
+		return
+	}
 	list, err := c.Svc.Tickets(r.Context(), domain.ProjectID(chi.URLParam(r, "id")), backlogsvc.TicketFilter{
 		Query: query.Get("q"), Assignee: query.Get("assignee"), Label: query.Get("label"),
+		Source: domain.TrackerProvider(source), Team: query.Get("team"),
 	})
 	if err != nil {
 		envelope.WriteError(w, r, err)
@@ -97,7 +103,7 @@ func (c *BacklogController) tickets(w http.ResponseWriter, r *http.Request) {
 	for _, ticket := range list.Tickets {
 		response.Tickets = append(response.Tickets, TicketResponse{
 			ID: string(ticket.ID), Ref: ticket.Ref, Title: ticket.Title, URL: ticket.URL,
-			Labels: append([]string{}, ticket.Labels...), Assignees: append([]string{}, ticket.Assignees...),
+			Labels: append([]string{}, ticket.Labels...), Assignees: append([]string{}, ticket.Assignees...), Priority: ticket.Priority,
 		})
 	}
 	envelope.WriteJSON(w, http.StatusOK, response)
