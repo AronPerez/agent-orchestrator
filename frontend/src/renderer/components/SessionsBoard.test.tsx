@@ -229,6 +229,26 @@ describe("SessionsBoard", () => {
 		return sessions;
 	}
 
+	it("keeps the lanes, led by the queue, for a project with queued work and no sessions", async () => {
+		workspaceQueryMock.mockReturnValue({ data: [workspaceWithSessions([])], isSuccess: true, isError: false });
+		getMock.mockImplementation(async (path: string) =>
+			path === "/api/v1/backlog"
+				? {
+						data: {
+							tasks: [{ id: "task-1", projectId: "p1", name: "Queued fix", prompt: "Fix it", priority: "normal", status: "queued", createdBy: "human", createdAt: new Date().toISOString() }],
+							projects: [{ projectId: "p1", slots: { used: 0, limit: 3 } }],
+						},
+						response: { status: 200 },
+					}
+				: { data: undefined },
+		);
+		renderBoard("p1");
+
+		const lane = await screen.findByTestId("board-queued-lane");
+		expect(within(lane).getByText("Queued fix")).toBeInTheDocument();
+		expect(screen.getAllByTestId("board-column")).toHaveLength(4);
+	});
+
 	it("shows an incomplete collision scan when an unavailable peer leaves no known pairs", () => {
 		localCollisionBoard();
 		projectOverlapsMock.mockReturnValue({

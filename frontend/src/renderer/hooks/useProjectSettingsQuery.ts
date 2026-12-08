@@ -9,13 +9,13 @@ import { useConnectedHosts } from "./useHostConnection";
 
 export const projectQueryKey = (id: string, hostId?: string) => hostId ? ["project", hostId, id] as const : ["project", id] as const;
 
-export function useProjectSettingsQuery(projectId: string, hostId?: string) {
+export function useProjectSettingsQuery(projectId: string, hostId?: string, enabled = true) {
 	const { t } = useTranslation();
 	const connected = useConnectedHosts();
 	const hostConnected = !hostId || connected.includes(hostId);
 	const query = useQuery({
 		queryKey: projectQueryKey(projectId, hostId),
-		enabled: hostConnected,
+		enabled: enabled && hostConnected,
 		queryFn: async () => {
 			const { data, error } = await (hostId ? clientForHost(hostId) : apiClient).GET("/api/v1/projects/{id}", {
 				params: { path: { id: projectId } },

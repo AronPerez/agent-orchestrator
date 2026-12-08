@@ -1,4 +1,7 @@
 import { FleetOverview } from "./FleetOverview";
+import { QueuedLane } from "./backlog/QueuedLane";
+import { useBacklog } from "../hooks/useBacklog";
+import { useProjectSettingsQuery } from "../hooks/useProjectSettingsQuery";
 import type { MessageKey } from "../i18n";
 import { useTelemetrySurface } from "../lib/ui-usage-telemetry";
 import { OrchestratorStartingChat } from "./chat/OrchestratorStartingChat";
@@ -297,6 +300,14 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 		? connected && remoteProjectQuery.isSuccess && Boolean(workspace) && liveSessions.length === 0
 		: presentation.showProjectEmpty;
 	const boardLoadFailed = !hostId && (presentation.workspaceStartupState === "error" || localWorkspaceQuery.isError);
+	// The queue lives on the project's own machine; Cloud and scratch projects have none.
+	const canQueue = Boolean(projectId && workspace && workspace.kind !== CLOUD_PROJECT_KIND && workspace.kind !== "scratch" && !isScratchpadWorkspace(workspace) && !guest)
+		&& !(usesPreviewWorkspaceData && !hostId);
+	const backlog = useBacklog(projectId ?? "", { hostId, enabled: canQueue && (!hostId || connected) });
+	const projectSettings = useProjectSettingsQuery(projectId ?? "", hostId, canQueue);
+	// A daemon without a backlog answers null: no lane at all.
+	const showQueue = canQueue && backlog.query.data !== null;
+	const hasQueuedWork = Boolean(backlog.query.data?.tasks.some((task) => task.status === "queued" || task.status === "starting"));
 	// A project with no sessions yet has no orchestrator by design: its empty
 	// state offers to open one, so a warning there read as an error.
 	const newProjectWithoutOrchestrator = health.state === "missing" && showProjectEmpty;
@@ -505,7 +516,7 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 					</div>
 				) : hostId && !workspace ? null : showWelcome ? (
 				<BoardWelcome />
-				) : showProjectEmpty ? (
+				) : showProjectEmpty && !hasQueuedWork ? (
 					<ProjectBoardEmpty
 						actions={guest ? null : <ProjectBoardActions actions={projectActions} placement="empty" />}
 						offer={projectId && !hostId ? <ProjectImportOffer className="mt-8 w-full text-left" projectId={projectId} /> : null}
@@ -524,6 +535,19 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 						columns={columns}
 						key={scopeKey}
 						labels={boardLabels}
+						leading={showQueue && workspace ? (
+							<QueuedLane
+								backlog={backlog}
+								scopeKey={scopeKey}
+								where={hostLabel ? `${workspace.name} · ${hostLabel}` : workspace.name}
+								offlineHost={hostOffline ? hostLabel : undefined}
+								intakeOn={projectSettings.query.data?.config?.trackerIntake?.enabled}
+								onOpenSession={(sessionId) => {
+									const target = workspace.sessions.find((candidate) => candidate.id === sessionId);
+									if (target) openSession(target);
+								}}
+							/>
+						) : undefined}
 						renderSessionCard={(session) => (
 							<BoardSessionCardAdapter
 								collisionScanState={collisionScanState}

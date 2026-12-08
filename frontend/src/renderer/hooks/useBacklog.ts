@@ -1,0 +1,100 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { components } from "../../api/schema";
+import { AoError } from "../../../../packages/shared/telemetry/ao-error";
+import { apiErrorException } from "../lib/api-error-exception";
+import { clientForSessionHost } from "../lib/host-clients";
+import { projectQueryKey } from "./useProjectSettingsQuery";
+
+export type BacklogTask = components["schemas"]["BacklogTaskResponse"];
+export type BacklogSlots = components["schemas"]["BacklogSlotsResponse"];
+export const BACKLOG_PRIORITIES = ["urgent", "high", "normal", "low"] as const;
+export type BacklogPriority = (typeof BACKLOG_PRIORITIES)[number];
+export const MAX_BACKLOG_LIMIT = 100;
+
+// The scheduler ticks every 15 s; a queue on screen is re-read often enough to follow it.
+const REFRESH_MS = 5_000;
+
+export const backlogQueryKey = (projectId: string, hostId?: string) => ["backlog", hostId ?? "local", projectId] as const;
+
+/**
+ * One project's queue on its own machine. `data` is null when that daemon has no
+ * backlog (an older host), so callers draw nothing rather than an error.
+ */
+export function useBacklog(projectId: string, { hostId, enabled }: { hostId?: string; enabled: boolean }) {
+	const queryClient = useQueryClient();
+	const queryKey = backlogQueryKey(projectId, hostId);
+	const query = useQuery({
+		queryKey,
+		enabled,
+		refetchInterval: REFRESH_MS,
+		queryFn: async () => {
+			const { data, error, response } = await clientForSessionHost(hostId).GET("/api/v1/backlog", {
+				params: { query: { project: projectId } },
+			});
+			if (response?.status === 404 || response?.status === 501) return null;
+			if (error) throw apiErrorException(error);
+			if (!Array.isArray(data?.tasks)) return null;
+			return {
+				tasks: data.tasks,
+				slots: data.projects?.find((project) => project.projectId === projectId)?.slots,
+			};
+		},
+	});
+	const refresh = () => queryClient.invalidateQueries({ queryKey });
+
+	const enqueue = useMutation({
+		mutationFn: async (body: { prompt: string; priority: BacklogPriority }) => {
+			const { error } = await clientForSessionHost(hostId).POST("/api/v1/projects/{id}/backlog", {
+				params: { path: { id: projectId } },
+				body,
+			});
+			if (error) throw apiErrorException(error);
+		},
+		onSuccess: refresh,
+	});
+	/** Moves a task to the front of its band, or of `priority`'s band. */
+	const bump = useMutation({
+		mutationFn: async ({ taskId, priority }: { taskId: string; priority?: BacklogPriority }) => {
+			const { error } = await clientForSessionHost(hostId).POST("/api/v1/backlog/{taskId}/bump", {
+				params: { path: { taskId } },
+				body: { priority },
+			});
+			if (error) throw apiErrorException(error);
+		},
+		// A task the scheduler claimed first answers with an error: re-read either way.
+		onSettled: refresh,
+	});
+	const remove = useMutation({
+		mutationFn: async (taskId: string) => {
+			const { error } = await clientForSessionHost(hostId).DELETE("/api/v1/backlog/{taskId}", {
+				params: { path: { taskId } },
+			});
+			if (error) throw apiErrorException(error);
+		},
+		onSettled: refresh,
+	});
+	const setLimit = useMutation({
+		// The project is replaced as a whole, so it is read just before it is written.
+		mutationFn: async (maxConcurrent: number) => {
+			const client = clientForSessionHost(hostId);
+			const path = { id: projectId };
+			const read = await client.GET("/api/v1/projects/{id}", { params: { path } });
+			if (read.error) throw apiErrorException(read.error);
+			if (read.data?.status !== "ok") throw new AoError("PROJECT_SETTINGS_DEGRADED", "The project cannot be changed right now.");
+			const project = read.data.project as components["schemas"]["Project"];
+			const { error } = await client.PUT("/api/v1/projects/{id}", {
+				params: { path },
+				body: {
+					displayName: project.name,
+					config: { ...project.config, concurrency: { ...project.config?.concurrency, maxConcurrent } },
+				},
+			});
+			if (error) throw apiErrorException(error);
+		},
+		onSettled: () => Promise.all([refresh(), queryClient.invalidateQueries({ queryKey: projectQueryKey(projectId, hostId) })]),
+	});
+
+	return { query, enqueue, bump, remove, setLimit };
+}
+
+export type Backlog = ReturnType<typeof useBacklog>;
