@@ -32,7 +32,7 @@ const session = (id: string, issueId?: string) =>
 const live = [task("running-one", { status: "running", sessionId: "demo-1" }), task("waiting-one", { priority: "high" })];
 const history = [
 	...live,
-	task("expired-one", { status: "expired", priority: "low", issueId: "github:acme/demo#4" }),
+	task("expired-one", { status: "expired", priority: "low", issueId: "github:acme/demo#4", harness: "codex", model: "gpt-x", effort: "high" }),
 	task("finished-one", { status: "finished", sessionId: "demo-3" }),
 	task("long-gone", { status: "failed", updatedAt: new Date(Date.now() - 30 * 24 * 3_600_000).toISOString() }),
 ];
@@ -40,7 +40,7 @@ const sessions = [session("demo-1"), session("demo-2", "github:acme/demo#9"), se
 
 function View({ intakeOn, offlineHost }: { intakeOn?: boolean; offlineHost?: string }) {
 	const backlog = useBacklog("demo", { enabled: !offlineHost });
-	return <BacklogView backlog={backlog} projectId="demo" where="Demo" intakeOn={intakeOn} offlineHost={offlineHost} sessions={sessions} onOpenSession={() => undefined} />;
+	return <BacklogView backlog={backlog} projectId="demo" intakeOn={intakeOn} offlineHost={offlineHost} sessions={sessions} onOpenSession={() => undefined} />;
 }
 
 const renderView = (props: { intakeOn?: boolean; offlineHost?: string } = {}) =>
@@ -79,7 +79,7 @@ describe("BacklogView", () => {
 		await waitFor(() =>
 			expect(POST).toHaveBeenCalledWith("/api/v1/projects/{id}/backlog", {
 				params: { path: { id: "demo" } },
-				body: { prompt: "Do expired-one", priority: "low", name: "expired-one", issueId: "github:acme/demo#4" },
+				body: { prompt: "Do expired-one", priority: "low", name: "expired-one", issueId: "github:acme/demo#4", harness: "codex", model: "gpt-x", effort: "high" },
 			}),
 		);
 	});

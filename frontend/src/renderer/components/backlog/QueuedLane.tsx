@@ -8,7 +8,6 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
 import { Pressable } from "../ui/pressable";
 import { Skeleton } from "../ui/skeleton";
 import {
-	AddBacklogTaskDialog,
 	BacklogTaskMenu,
 	LimitStepper,
 	PRIORITY_KEYS,
@@ -18,6 +17,7 @@ import {
 	backlogTaskTicket,
 	backlogTaskTitle,
 } from "./BacklogParts";
+import { AddToQueueDialog } from "./AddToQueue";
 
 const FOLD_STORAGE_KEY = "ao.board.queued-lane.v1";
 
@@ -77,6 +77,9 @@ function QueueRow({ task, position, backlog }: { task: BacklogTask; position?: n
 
 export type QueuedLaneProps = {
 	backlog: Backlog;
+	projectId: string;
+	hostId?: string;
+	runningIssues?: ReadonlySet<string>;
 	scopeKey: string;
 	/** Project, and machine when it is not this one: the add dialog's subtitle. */
 	where: string;
@@ -86,7 +89,7 @@ export type QueuedLaneProps = {
 	onOpenSession: (sessionId: string) => void;
 };
 
-export function QueuedLane({ backlog, scopeKey, where, offlineHost, intakeOn, onOpenSession }: QueuedLaneProps) {
+export function QueuedLane({ backlog, projectId, hostId, runningIssues, scopeKey, where, offlineHost, intakeOn, onOpenSession }: QueuedLaneProps) {
 	const { t } = useTranslation();
 	const [adding, setAdding] = useState(false);
 	const { query } = backlog;
@@ -220,7 +223,7 @@ export function QueuedLane({ backlog, scopeKey, where, offlineHost, intakeOn, on
 	return (
 		<>
 			{lane}
-			<AddBacklogTaskDialog open={adding} onOpenChange={setAdding} backlog={backlog} where={where} />
+			<AddToQueueDialog open={adding} onOpenChange={setAdding} backlog={backlog} projectId={projectId} hostId={hostId} runningIssues={runningIssues} where={where} />
 		</>
 	);
 }

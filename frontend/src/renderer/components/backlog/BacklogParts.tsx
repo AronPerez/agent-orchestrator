@@ -1,13 +1,12 @@
-import { useId, useState } from "react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ChevronDown, Ellipsis, Minus, Plus } from "@/components/app-icons";
+import { Ellipsis, Minus, Plus } from "@/components/app-icons";
 import { BACKLOG_PRIORITIES, MAX_BACKLOG_LIMIT, type Backlog, type BacklogPriority, type BacklogTask } from "../../hooks/useBacklog";
 import type { MessageKey } from "../../i18n";
 import { cn } from "../../lib/utils";
 import { trackerIssueLink } from "../../types/workspace";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { Button } from "../ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from "../ui/dialog";
 import {
 	DropdownMenu,
 	DropdownMenuContent,
@@ -18,8 +17,6 @@ import {
 	DropdownMenuSeparator,
 	DropdownMenuTrigger,
 } from "../ui/dropdown-menu";
-import { Label } from "../ui/label";
-import { Textarea } from "../ui/textarea";
 
 export const PRIORITY_KEYS: Record<BacklogPriority, MessageKey> = {
 	urgent: "backlog.priorityUrgent",
@@ -134,84 +131,5 @@ export function BacklogTaskMenu({ task, backlog }: { task: BacklogTask; backlog:
 				}}
 			/>
 		</>
-	);
-}
-
-export function AddBacklogTaskDialog({ open, onOpenChange, backlog, where }: {
-	open: boolean;
-	onOpenChange: (open: boolean) => void;
-	backlog: Backlog;
-	/** Project, and machine when it is not this one. */
-	where: string;
-}) {
-	const { t } = useTranslation();
-	const fieldId = useId();
-	const [prompt, setPrompt] = useState("");
-	const [priority, setPriority] = useState<BacklogPriority>("normal");
-	const { enqueue } = backlog;
-	const submit = () => {
-		if (!prompt.trim() || enqueue.isPending) return;
-		enqueue.mutate({ prompt: prompt.trim(), priority }, {
-			onSuccess: () => {
-				setPrompt("");
-				setPriority("normal");
-				onOpenChange(false);
-			},
-		});
-	};
-	return (
-		<Dialog
-			open={open}
-			onOpenChange={(next) => {
-				if (!next) enqueue.reset();
-				onOpenChange(next);
-			}}
-		>
-			<DialogContent showCloseButton={false} className="flex w-full max-w-lg flex-col gap-3">
-				<div className="flex flex-col gap-1">
-					<DialogTitle className="text-subtitle font-semibold">{t("backlog.dialogTitle")}</DialogTitle>
-					<DialogDescription className="text-xs text-muted-foreground">{where}</DialogDescription>
-				</div>
-				<div className="flex flex-col gap-1.5">
-					<Label htmlFor={fieldId} className="text-xs text-muted-foreground">{t("backlog.taskLabel")}</Label>
-					<Textarea
-						id={fieldId}
-						autoFocus
-						rows={5}
-						value={prompt}
-						placeholder={t("backlog.taskPlaceholder")}
-						onChange={(event) => setPrompt(event.target.value)}
-						onKeyDown={(event) => {
-							if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) submit();
-						}}
-					/>
-				</div>
-				{enqueue.error ? <p role="alert" className="text-xs text-destructive">{enqueue.error.message}</p> : null}
-				<div className="flex items-center gap-2">
-					<DropdownMenu>
-						<DropdownMenuTrigger asChild>
-							<Button variant="secondary" size="sm">
-								<PriorityMark priority={priority} />
-								{t(PRIORITY_KEYS[priority])}
-								<ChevronDown aria-hidden="true" />
-							</Button>
-						</DropdownMenuTrigger>
-						<DropdownMenuContent align="start">
-							<DropdownMenuRadioGroup value={priority} onValueChange={(value) => setPriority(value as BacklogPriority)}>
-								{BACKLOG_PRIORITIES.map((value) => (
-									<DropdownMenuRadioItem key={value} value={value}>{t(PRIORITY_KEYS[value])}</DropdownMenuRadioItem>
-								))}
-							</DropdownMenuRadioGroup>
-						</DropdownMenuContent>
-					</DropdownMenu>
-					<span className="text-2xs text-passive">{t("backlog.expiryNote")}</span>
-					<span className="ml-auto" />
-					<Button variant="ghost" size="sm" onClick={() => onOpenChange(false)}>{t("confirm.cancel")}</Button>
-					<Button variant="primary" size="sm" disabled={!prompt.trim() || enqueue.isPending} onClick={submit}>
-						{enqueue.isPending ? t("backlog.queueing") : t("backlog.queueTask")}
-					</Button>
-				</div>
-			</DialogContent>
-		</Dialog>
 	);
 }

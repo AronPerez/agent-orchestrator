@@ -8094,5 +8094,19 @@
 	"backlog.statusRemoved": "Убрана",
 	"backlog.statusExpired": "Истекла",
 	"backlog.queueAgain": "Поставить снова",
-	"backlog.truncated": "Показаны только первые 500 задач."
+	"backlog.truncated": "Показаны только первые 500 задач.",
+	"backlog.sourceLabel": "Источник задач",
+	"backlog.sourceIssues": "Задачи трекера",
+	"backlog.sourceLinear": "Linear",
+	"backlog.sourceWrite": "Написать самому",
+	"backlog.searchTickets": "Поиск задач",
+	"backlog.team": "Ключ команды",
+	"backlog.assignedToMe": "Назначенные мне",
+	"backlog.noTickets": "Подходящих открытых задач нет.",
+	"backlog.ticketRunning": "Выполняется",
+	"backlog.ticketPriority": "Приоритет задачи",
+	"backlog.queueSelected": "Поставить выбранные ({{count}})",
+	"backlog.queueOne": "В очередь",
+	"backlog.openConnectors": "Открыть настройки коннекторов",
+	"backlog.addTickets": "Добавить задачи"
 }

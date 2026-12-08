@@ -7627,5 +7627,19 @@
 	"backlog.statusRemoved": "제거됨",
 	"backlog.statusExpired": "만료됨",
 	"backlog.queueAgain": "다시 대기열에 넣기",
-	"backlog.truncated": "처음 500개 작업만 표시됩니다."
+	"backlog.truncated": "처음 500개 작업만 표시됩니다.",
+	"backlog.sourceLabel": "티켓 출처",
+	"backlog.sourceIssues": "이슈",
+	"backlog.sourceLinear": "Linear",
+	"backlog.sourceWrite": "직접 작성",
+	"backlog.searchTickets": "티켓 검색",
+	"backlog.team": "팀 키",
+	"backlog.assignedToMe": "나에게 할당됨",
+	"backlog.noTickets": "일치하는 열린 티켓이 없습니다.",
+	"backlog.ticketRunning": "실행 중",
+	"backlog.ticketPriority": "티켓의 우선순위",
+	"backlog.queueSelected": "선택 항목 대기열에 넣기 ({{count}})",
+	"backlog.queueOne": "대기열에 넣기",
+	"backlog.openConnectors": "커넥터 설정 열기",
+	"backlog.addTickets": "티켓 추가"
 }

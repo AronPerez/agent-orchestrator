@@ -29,7 +29,8 @@ export function useBacklogHistory(projectId: string, { hostId, enabled }: { host
 				params: { query: { project: projectId, all: true } },
 			});
 			if (error) throw apiErrorException(error);
-			return data?.tasks ?? [];
+			// Live tasks come first, then ended ones newest first, one page of both.
+			return { tasks: data?.tasks ?? [], truncated: data?.nextOffset != null };
 		},
 	});
 }
@@ -66,7 +67,7 @@ export function useBacklog(projectId: string, { hostId, enabled }: { hostId?: st
 	]);
 
 	const enqueue = useMutation({
-		mutationFn: async (body: { prompt: string; priority: BacklogPriority; name?: string; issueId?: string }) => {
+		mutationFn: async (body: { prompt: string; priority: BacklogPriority; name?: string; issueId?: string; harness?: string; model?: string; effort?: string }) => {
 			const { error } = await clientForSessionHost(hostId).POST("/api/v1/projects/{id}/backlog", {
 				params: { path: { id: projectId } },
 				body,

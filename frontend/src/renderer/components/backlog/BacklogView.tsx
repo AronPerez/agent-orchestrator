@@ -1,7 +1,7 @@
 import { getBoardSessionStatusLabel } from "@aoagents/product-ui";
 import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { ArrowUp, ChevronDown, ChevronRight, GitPullRequest, LoaderCircle, Plus, RotateCcw, Zap } from "@/components/app-icons";
+import { ArrowUp, ChevronDown, ChevronRight, GitPullRequest, LoaderCircle, PanelRight, RotateCcw, Zap } from "@/components/app-icons";
 import { BACKLOG_PRIORITIES, useBacklogHistory, type Backlog, type BacklogTask } from "../../hooks/useBacklog";
 import type { MessageKey } from "../../i18n";
 import { formatTimeCompact } from "../../lib/format-time";
@@ -12,7 +12,6 @@ import { Button } from "../ui/button";
 import { Pressable } from "../ui/pressable";
 import { Skeleton } from "../ui/skeleton";
 import {
-	AddBacklogTaskDialog,
 	BacklogTaskMenu,
 	LimitStepper,
 	PRIORITY_KEYS,
@@ -22,6 +21,7 @@ import {
 	backlogTaskTicket,
 	backlogTaskTitle,
 } from "./BacklogParts";
+import { AddToQueue } from "./AddToQueue";
 
 const RECENT_MS = 7 * 24 * 3_600_000;
 const ENDED_KEYS: Partial<Record<BacklogTask["status"], MessageKey>> = {
@@ -71,7 +71,6 @@ export type BacklogViewProps = {
 	backlog: Backlog;
 	projectId: string;
 	hostId?: string;
-	where: string;
 	offlineHost?: string;
 	intakeOn?: boolean;
 	sessions: WorkspaceSession[];
@@ -79,9 +78,10 @@ export type BacklogViewProps = {
 };
 
 /** One project's queue in full: what is running, what waits, and what ended. */
-export function BacklogView({ backlog, projectId, hostId, where, offlineHost, intakeOn, sessions, onOpenSession }: BacklogViewProps) {
+export function BacklogView({ backlog, projectId, hostId, offlineHost, intakeOn, sessions, onOpenSession }: BacklogViewProps) {
 	const { t } = useTranslation();
 	const [adding, setAdding] = useState(false);
+	const runningIssues = new Set(sessions.filter((session) => !session.isTerminated && session.issueId).map((session) => session.issueId!));
 	const [showEnded, setShowEnded] = useState(false);
 	const history = useBacklogHistory(projectId, { hostId, enabled: !offlineHost });
 	const { query } = backlog;
@@ -92,16 +92,17 @@ export function BacklogView({ backlog, projectId, hostId, where, offlineHost, in
 	const slots = data?.slots;
 	const byId = new Map(sessions.map((session) => [session.id, session]));
 	// Intake and the queue both write full ticket ids; a session no task points to came from intake.
-	const queueSessions = new Set((history.data ?? []).map((task) => task.sessionId));
+	const queueSessions = new Set((history.data?.tasks ?? []).map((task) => task.sessionId));
 	const fromIntake = intakeOn
 		? sessions.filter((session) => !session.isTerminated && !queueSessions.has(session.id) && trackerIssueLink(session.issueId)?.intake)
 		: [];
-	const ended = (history.data ?? []).filter((task) => ENDED_KEYS[task.status] && Date.now() - Date.parse(task.updatedAt) < RECENT_MS);
+	const ended = (history.data?.tasks ?? []).filter((task) => ENDED_KEYS[task.status] && Date.now() - Date.parse(task.updatedAt) < RECENT_MS);
 	const failed = [backlog.bump, backlog.remove, backlog.setLimit, backlog.enqueue].sort((a, b) => b.submittedAt - a.submittedAt)[0].error;
 	const positions = new Map(queued.map((task, index) => [task.id, index + 1]));
 
 	return (
-		<div className="@container min-h-0 flex-1 overflow-y-auto px-4 py-4" data-testid="backlog-view">
+		<div className="flex min-h-0 flex-1" data-testid="backlog-view">
+		<div className="@container min-h-0 min-w-0 flex-1 overflow-y-auto px-4 py-4">
 			<div className="mx-auto flex max-w-4xl flex-col gap-5">
 				{offlineHost ? <p className="text-xs text-muted-foreground">{t("backlog.offline", { host: offlineHost })}</p> : null}
 				{failed && !adding ? <p role="alert" className="break-words text-xs text-destructive">{failed.message}</p> : null}
@@ -127,9 +128,9 @@ export function BacklogView({ backlog, projectId, hostId, where, offlineHost, in
 							) : null}
 							<span className="ml-auto" />
 							{slots ? <LimitStepper limit={slots.limit} disabled={backlog.setLimit.isPending} onChange={(limit) => backlog.setLimit.mutate(limit)} /> : null}
-							<Button variant="secondary" size="sm" onClick={() => setAdding(true)}>
-								<Plus aria-hidden="true" />
-								{t("backlog.addTask")}
+							<Button variant="secondary" size="sm" aria-pressed={adding} onClick={() => setAdding(!adding)}>
+								<PanelRight aria-hidden="true" />
+								{t("backlog.addTickets")}
 							</Button>
 						</div>
 
@@ -224,6 +225,7 @@ export function BacklogView({ backlog, projectId, hostId, where, offlineHost, in
 								}
 								count={ended.length}
 							>
+								{showEnded && history.data?.truncated ? <p className="px-1 text-2xs text-muted-foreground">{t("backlog.truncated")}</p> : null}
 								{showEnded ? (
 									<ul className={LIST}>
 										{ended.map((task) => (
@@ -239,7 +241,15 @@ export function BacklogView({ backlog, projectId, hostId, where, offlineHost, in
 														variant="quiet"
 														size="xs"
 														disabled={backlog.enqueue.isPending}
-														onClick={() => backlog.enqueue.mutate({ prompt: task.prompt, priority: task.priority, name: task.name || undefined, issueId: task.issueId || undefined })}
+														onClick={() => backlog.enqueue.mutate({
+															prompt: task.prompt,
+															priority: task.priority,
+															name: task.name || undefined,
+															issueId: task.issueId || undefined,
+															harness: task.harness || undefined,
+															model: task.model || undefined,
+															effort: task.effort || undefined,
+														})}
 													>
 														<RotateCcw aria-hidden="true" />
 														{t("backlog.queueAgain")}
@@ -254,7 +264,12 @@ export function BacklogView({ backlog, projectId, hostId, where, offlineHost, in
 					</>
 				) : null}
 			</div>
-			<AddBacklogTaskDialog open={adding} onOpenChange={setAdding} backlog={backlog} where={where} />
+		</div>
+		{adding && !offlineHost ? (
+			<aside aria-label={t("backlog.addTickets")} className="flex w-80 shrink-0 flex-col border-l border-border p-3">
+				<AddToQueue backlog={backlog} projectId={projectId} hostId={hostId} runningIssues={runningIssues} mode="panel" />
+			</aside>
+		) : null}
 		</div>
 	);
 }

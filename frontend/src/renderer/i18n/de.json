@@ -7627,5 +7627,19 @@
 	"backlog.statusRemoved": "Entfernt",
 	"backlog.statusExpired": "Abgelaufen",
 	"backlog.queueAgain": "Erneut einreihen",
-	"backlog.truncated": "Nur die ersten 500 Aufgaben werden angezeigt."
+	"backlog.truncated": "Nur die ersten 500 Aufgaben werden angezeigt.",
+	"backlog.sourceLabel": "Ticketquelle",
+	"backlog.sourceIssues": "Issues",
+	"backlog.sourceLinear": "Linear",
+	"backlog.sourceWrite": "Selbst schreiben",
+	"backlog.searchTickets": "Tickets suchen",
+	"backlog.team": "Teamkürzel",
+	"backlog.assignedToMe": "Mir zugewiesen",
+	"backlog.noTickets": "Keine offenen Tickets gefunden.",
+	"backlog.ticketRunning": "Läuft",
+	"backlog.ticketPriority": "Priorität des Tickets",
+	"backlog.queueSelected": "Auswahl einreihen ({{count}})",
+	"backlog.queueOne": "Einreihen",
+	"backlog.openConnectors": "Connector-Einstellungen öffnen",
+	"backlog.addTickets": "Tickets hinzufügen"
 }

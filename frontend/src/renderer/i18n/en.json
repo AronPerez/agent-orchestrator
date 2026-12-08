@@ -7606,5 +7606,19 @@
 	"backlog.statusRemoved": "Removed",
 	"backlog.statusExpired": "Expired",
 	"backlog.queueAgain": "Queue again",
-	"backlog.truncated": "Only the first 500 tasks are shown."
+	"backlog.truncated": "Only the first 500 tasks are shown.",
+	"backlog.sourceLabel": "Ticket source",
+	"backlog.sourceIssues": "Issues",
+	"backlog.sourceLinear": "Linear",
+	"backlog.sourceWrite": "Write one",
+	"backlog.searchTickets": "Search tickets",
+	"backlog.team": "Team key",
+	"backlog.assignedToMe": "Assigned to me",
+	"backlog.noTickets": "No open tickets match.",
+	"backlog.ticketRunning": "Running",
+	"backlog.ticketPriority": "Ticket’s priority",
+	"backlog.queueSelected": "Queue selected ({{count}})",
+	"backlog.queueOne": "Queue",
+	"backlog.openConnectors": "Open connector settings",
+	"backlog.addTickets": "Add tickets"
 }

@@ -7868,5 +7868,19 @@
 	"backlog.statusRemoved": "Removida",
 	"backlog.statusExpired": "Expirada",
 	"backlog.queueAgain": "Colocar na fila de novo",
-	"backlog.truncated": "Apenas as primeiras 500 tarefas são exibidas."
+	"backlog.truncated": "Apenas as primeiras 500 tarefas são exibidas.",
+	"backlog.sourceLabel": "Origem dos tickets",
+	"backlog.sourceIssues": "Issues",
+	"backlog.sourceLinear": "Linear",
+	"backlog.sourceWrite": "Escrever uma",
+	"backlog.searchTickets": "Buscar tickets",
+	"backlog.team": "Chave do time",
+	"backlog.assignedToMe": "Atribuídos a mim",
+	"backlog.noTickets": "Nenhum ticket aberto corresponde.",
+	"backlog.ticketRunning": "Em execução",
+	"backlog.ticketPriority": "Prioridade do ticket",
+	"backlog.queueSelected": "Colocar a seleção na fila ({{count}})",
+	"backlog.queueOne": "Colocar na fila",
+	"backlog.openConnectors": "Abrir configurações de conectores",
+	"backlog.addTickets": "Adicionar tickets"
 }
