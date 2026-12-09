@@ -1,6 +1,6 @@
 import { apiErrorException } from "../lib/api-error-exception";
 import { useEffect, useState } from "react";
-import { keepPreviousData, useMutation, useQueries, useQuery, useQueryClient, type MutateOptions, type QueryClient, type UseMutationResult } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQueries, useQuery, useQueryClient, type MutateOptions, type QueryClient, type UseMutationResult, type QueryKey } from "@tanstack/react-query";
 import type { components } from "../../api/schema";
 import { clientForSessionHost } from "../lib/host-clients";
 import { isLocal, LOCAL_HOST, type HostId } from "../lib/hosts";
@@ -215,6 +215,22 @@ export type UpdateAutomationVariables = {
 	expectedUpdatedAt?: string;
 };
 
+// For each automation with an update waiting: the copy the host last confirmed,
+// which is what a failed update goes back to. A snapshot taken at the time of the
+// edit could already hold another update's unconfirmed value.
+type Confirmed = { automation?: Automation; waiting: number };
+const confirmedUpdates = new WeakMap<QueryClient, Map<string, Confirmed>>();
+
+function trackUpdate(client: QueryClient, key: QueryKey, id: string) {
+	const entries = confirmedUpdates.get(client) ?? new Map<string, Confirmed>();
+	confirmedUpdates.set(client, entries);
+	const entryKey = JSON.stringify([key, id]);
+	const entry = entries.get(entryKey) ?? { automation: client.getQueryData<Automation[]>(key)?.find((item) => item.id === id), waiting: 0 };
+	entry.waiting += 1;
+	entries.set(entryKey, entry);
+	return { entry, done: () => { if (--entry.waiting === 0) entries.delete(entryKey); } };
+}
+
 export function useUpdateAutomation(hostId?: HostId) {
 	const client = useQueryClient();
 	const mutation = useMutation({
@@ -236,21 +252,22 @@ export function useUpdateAutomation(hostId?: HostId) {
 			}
 			const key = automationsQueryKeyForHost(host);
 			await client.cancelQueries({ queryKey: key });
-			const previous = client.getQueryData<Automation[]>(key);
+			const tracked = trackUpdate(client, key, id);
 			client.setQueryData<Automation[]>(key, (current) => current?.map((item) => item.id === id ? { ...item, ...body } as Automation : item));
-			return { previous };
+			return tracked;
 		},
-		onError: (error, { host }, context) => {
-			const key = automationsQueryKeyForHost(host);
-			if (error instanceof AutomationChangedError) {
-				// What the host holds now replaces what the list showed.
-				const latest = error.current as Automation;
-				client.setQueryData<Automation[]>(key, (current) => current?.map((item) => item.id === latest.id ? latest : item));
-			} else if (context) {
-				client.setQueryData(key, context.previous);
-			}
+		onError: (error, { host, id }, context) => {
+			// What the host holds replaces what the list showed. A list that is gone
+			// (its host was removed or refused this device) is not brought back.
+			const confirmed = error instanceof AutomationChangedError ? error.current as Automation : context?.entry.automation;
+			if (!confirmed) return;
+			client.setQueryData<Automation[]>(automationsQueryKeyForHost(host), (current) => current?.map((item) => item.id === id ? confirmed : item));
 		},
-		onSuccess: (automation, { host }) => client.setQueryData<Automation[]>(automationsQueryKeyForHost(host), (current) => current?.map((item) => item.id === automation.id ? automation : item)),
+		onSuccess: (automation, { host }, context) => {
+			if (context) context.entry.automation = automation;
+			client.setQueryData<Automation[]>(automationsQueryKeyForHost(host), (current) => current?.map((item) => item.id === automation.id ? automation : item));
+		},
+		onSettled: (_data, _error, _variables, context) => context?.done(),
 	});
 	return bindHost(mutation, (variables: UpdateAutomationVariables) => ({ host: hostId, ...variables }));
 }

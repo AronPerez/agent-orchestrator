@@ -196,3 +196,23 @@ it("keeps an unconfirmed automation edit off the disk until the host answers", a
 		client.clear(); vi.unstubAllGlobals(); vi.useRealTimers(); vi.resetModules();
 	}
 });
+
+it("does not write a removed host back when a write was still waiting", async () => {
+	vi.useFakeTimers();
+	const disk = diskIndexedDB();
+	vi.stubGlobal("indexedDB", disk.indexedDB);
+	const client = new QueryClient();
+	try {
+		vi.resetModules();
+		const cache = await import("./remote-chat-cache");
+		const stop = cache.persistRemoteCache(client);
+		client.setQueryData(["remote-workspaces", "box-a", "projects"], [{ id: "project-1" }]);
+		// The host is removed within the write delay.
+		await cache.syncRemoteCache(client, []);
+		await vi.advanceTimersByTimeAsync(5_000);
+		expect([...disk.rows.keys()]).toEqual([]);
+		stop();
+	} finally {
+		client.clear(); vi.unstubAllGlobals(); vi.useRealTimers(); vi.resetModules();
+	}
+});

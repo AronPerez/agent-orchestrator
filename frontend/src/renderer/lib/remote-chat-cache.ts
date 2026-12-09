@@ -157,6 +157,8 @@ export function persistRemoteCache(queryClient: QueryClient): () => void {
 		const key = JSON.stringify(queryKey);
 		const write = () => {
 			timers.delete(key);
+			// Removed since the change that queued this write (its host left): not written back.
+			if (queryClient.getQueryCache().get(event.query.queryHash) !== event.query) return;
 			if (unconfirmed(queryClient, queryKey)) {
 				timers.set(key, setTimeout(write, WRITE_DELAY_MS));
 				return;
