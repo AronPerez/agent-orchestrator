@@ -101,7 +101,7 @@ const stateOrder: FleetState[] = ["action", "merge", "pending", "working", "idle
 /** A row's left padding; its title starts one chevron and gap (28px) further in. */
 const rowIndent = (depth: number) => 12 + (depth - 1) * 20;
 const FLEET_COLLAPSE_STORAGE_KEY = "ao.fleet.branch-state.v1";
-const NO_FOLDS: ReadonlySet<string> = new Set();
+const NO_KEYS: ReadonlySet<string> = new Set();
 
 function readCollapsePreferences(): FleetCollapsePreferences {
 	try {
@@ -352,31 +352,39 @@ const fleetState = (node: FleetSessionNode<WorkspaceSession>): FleetState => isI
 
 /**
  * The tree with only the sessions that match and the rows that lead to them.
- * Roll-ups are counted again over what is left, so a row folded while the tree
- * is narrowed counts its matches, not everything it held before.
+ * Roll-ups are counted again over the matches alone, so a row folded while the
+ * tree is narrowed counts its matches: not everything it held before, and not
+ * a parent that is only there to lead to one (`leadIns`, by key).
  */
 function narrowFleet(
 	projects: readonly FleetProjectNode<WorkspaceSession>[],
 	matches: (node: FleetSessionNode<WorkspaceSession>) => boolean,
-): FleetProjectNode<WorkspaceSession>[] {
+): { projects: FleetProjectNode<WorkspaceSession>[]; leadIns: ReadonlySet<string> } {
+	const leadIns = new Set<string>();
 	const sum = (rollups: readonly FleetRollup[]) => {
 		const total = emptyFleetRollup();
 		for (const rollup of rollups) for (const zone of rollupOrder) total[zone] += rollup[zone];
 		return total;
 	};
-	const withOwn = (node: FleetSessionNode<WorkspaceSession>) => ({ ...node.rollup, [node.zone]: node.rollup[node.zone] + 1 });
+	const withOwn = (node: FleetSessionNode<WorkspaceSession>) =>
+		leadIns.has(node.key) ? node.rollup : { ...node.rollup, [node.zone]: node.rollup[node.zone] + 1 };
 	const narrowSessions = (nodes: readonly FleetSessionNode<WorkspaceSession>[]): FleetSessionNode<WorkspaceSession>[] =>
 		nodes.flatMap((node) => {
 			const children = narrowSessions(node.children);
-			return children.length || matches(node) ? [{ ...node, children, rollup: sum(children.map(withOwn)) }] : [];
+			if (!matches(node)) {
+				if (!children.length) return [];
+				leadIns.add(node.key);
+			}
+			return [{ ...node, children, rollup: sum(children.map(withOwn)) }];
 		});
-	return projects.flatMap((project) => {
+	const narrowed = projects.flatMap((project) => {
 		const machines = project.machines.flatMap((machine) => {
 			const sessions = narrowSessions(machine.sessions);
 			return sessions.length ? [{ ...machine, sessions, rollup: sum(sessions.map(withOwn)) }] : [];
 		});
 		return machines.length ? [{ ...project, machines, rollup: sum(machines.map((machine) => machine.rollup)) }] : [];
 	});
+	return { projects: narrowed, leadIns };
 }
 
 function hasChildren(row: FleetOverviewRow): boolean {
@@ -438,7 +446,7 @@ export function FleetOverview({
 	const [ownQuery, setOwnQuery] = useState("");
 	const [stateFilter, setStateFilter] = useState<FleetState>();
 	// Folds made while the tree is narrowed last only as long as that search and state do.
-	const [foldsWhileNarrowed, setFoldsWhileNarrowed] = useState<{ narrowedBy: string; keys: ReadonlySet<string> }>();
+	const [foldsWhileNarrowed, setFoldsWhileNarrowed] = useState({ narrowedBy: "", keys: NO_KEYS });
 	const rowRefs = useRef(new Map<string, HTMLElement>());
 	const hostsById = useMemo(() => new Map(remoteHosts.map((host) => [host.hostId, host])), [remoteHosts]);
 	const refusedHostIds = useMemo(
@@ -508,8 +516,8 @@ export function FleetOverview({
 	const searchWords = boardSearchTokens(pageQuery ?? ownQuery).join(" ");
 	const isNarrowed = Boolean(stateFilter || searchWords);
 	const narrowedBy = `${stateFilter ?? ""}\n${searchWords}`;
-	const visibleProjects = useMemo(() => {
-		if (!stateFilter && !searchWords) return allProjects;
+	const { projects: visibleProjects, leadIns } = useMemo(() => {
+		if (!stateFilter && !searchWords) return { projects: allProjects, leadIns: NO_KEYS };
 		const words = searchWords ? searchWords.split(" ") : [];
 		return narrowFleet(allProjects, (node) => {
 			if (stateFilter && fleetState(node) !== stateFilter) return false;
@@ -517,7 +525,9 @@ export function FleetOverview({
 			return words.every((word) => text.includes(word));
 		});
 	}, [allProjects, searchWords, stateFilter]);
-	const narrowedFolds = foldsWhileNarrowed?.narrowedBy === narrowedBy ? foldsWhileNarrowed.keys : NO_FOLDS;
+	// Every change of search or state starts with the whole tree open, a return to an earlier one included.
+	if (foldsWhileNarrowed.narrowedBy !== narrowedBy) setFoldsWhileNarrowed({ narrowedBy, keys: NO_KEYS });
+	const narrowedFolds = foldsWhileNarrowed.narrowedBy === narrowedBy ? foldsWhileNarrowed.keys : NO_KEYS;
 	// The buttons count the whole tree, whatever is typed, so their numbers stay put.
 	const stateCounts = useMemo(() => {
 		const counts = new Map<FleetState, number>();
@@ -583,7 +593,7 @@ export function FleetOverview({
 		const visitSession = (node: FleetSessionNode<WorkspaceSession>): number => {
 			const under = node.children.reduce((total, child) => total + visitSession(child), 0);
 			values.set(node.key, under);
-			return under + (isIdle(node) ? 1 : 0);
+			return under + (isIdle(node) && !leadIns.has(node.key) ? 1 : 0);
 		};
 		for (const project of visibleProjects) {
 			for (const machine of project.machines) {
@@ -594,14 +604,17 @@ export function FleetOverview({
 			values.set(group.key, group.branches.reduce((total, { node }) => total + (values.get(node.key) ?? 0), 0));
 		}
 		return values;
-	}, [hostGroups, visibleProjects]);
+	}, [hostGroups, leadIns, visibleProjects]);
 	const scmRollups = useMemo(() => {
 		const values = new Map<string, ScmRollup>();
+		// A session's own row keeps its pull requests; the rows above count them only if it matched.
 		const visitSession = (node: FleetSessionNode<WorkspaceSession>): ScmRollup => {
+			const under = emptyScmRollup();
+			for (const child of node.children) addScmRollup(under, visitSession(child));
 			const rollup = ownScmRollup(node.session);
-			for (const child of node.children) addScmRollup(rollup, visitSession(child));
+			addScmRollup(rollup, under);
 			values.set(node.key, rollup);
-			return rollup;
+			return leadIns.has(node.key) ? under : rollup;
 		};
 		for (const project of visibleProjects) {
 			for (const machine of project.machines) {
@@ -616,7 +629,7 @@ export function FleetOverview({
 			values.set(group.key, hostRollup);
 		}
 		return values;
-	}, [hostGroups, visibleProjects]);
+	}, [hostGroups, leadIns, visibleProjects]);
 	const activeFocusKey = rows.some((row) => row.key === focusedKey) ? focusedKey : rows[0]?.key;
 
 	useEffect(() => {
