@@ -205,6 +205,9 @@ jobs:
           fi
 
           summary "$(cat "$body")" ""
+          # maintainer_can_modify=false: the head is upstream's branch, and GITHUB_TOKEN
+          # may not grant maintainer edits on it (422 "fork_collab"), which is what the
+          # API asks for when the field is left out.
           write "open a draft PR '$PR_TITLE' from $PR_HEAD into main" \
             gh api -X POST "repos/$GH_REPO/pulls" -f title="$PR_TITLE" -f head="$PR_HEAD" -f base=main \
-            -F draft=true -F body=@"$body" --jq .html_url
+            -F draft=true -F maintainer_can_modify=false -F body=@"$body" --jq .html_url
