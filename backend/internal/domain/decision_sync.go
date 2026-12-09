@@ -3,11 +3,12 @@ package domain
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"regexp"
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 )
 
 // Limits for decision ledger replication between machines.
@@ -78,30 +79,30 @@ func ValidateDecisionSyncEntry(e DecisionEntry) error {
 		}
 	}
 	if !decisionSyncKindPattern.MatchString(string(e.Kind)) {
-		return fmt.Errorf("%w: kind %q is not a lowercase identifier", ErrDecisionEntryInvalid, e.Kind)
+		return errors.Errorf("%w: kind %q is not a lowercase identifier", ErrDecisionEntryInvalid, e.Kind)
 	}
 	if !decisionSyncKindPattern.MatchString(string(e.AuthorKind)) {
-		return fmt.Errorf("%w: author kind %q is not a lowercase identifier", ErrDecisionEntryInvalid, e.AuthorKind)
+		return errors.Errorf("%w: author kind %q is not a lowercase identifier", ErrDecisionEntryInvalid, e.AuthorKind)
 	}
 	if e.OriginSeq < 1 {
-		return fmt.Errorf("%w: origin sequence %d is below 1", ErrDecisionEntryInvalid, e.OriginSeq)
+		return errors.Errorf("%w: origin sequence %d is below 1", ErrDecisionEntryInvalid, e.OriginSeq)
 	}
 	if e.Stamp.WallMS <= 0 || e.Stamp.Counter < 0 {
-		return fmt.Errorf("%w: stamp %d/%d is out of range", ErrDecisionEntryInvalid, e.Stamp.WallMS, e.Stamp.Counter)
+		return errors.Errorf("%w: stamp %d/%d is out of range", ErrDecisionEntryInvalid, e.Stamp.WallMS, e.Stamp.Counter)
 	}
 	if e.WrittenAt.IsZero() {
-		return fmt.Errorf("%w: written-at is missing", ErrDecisionEntryInvalid)
+		return errors.Errorf("%w: written-at is missing", ErrDecisionEntryInvalid)
 	}
 	if len(e.Payload) > MaxDecisionSyncPayloadBytes {
-		return fmt.Errorf("%w: payload is %d bytes, over %d", ErrDecisionEntryInvalid, len(e.Payload), MaxDecisionSyncPayloadBytes)
+		return errors.Errorf("%w: payload is %d bytes, over %d", ErrDecisionEntryInvalid, len(e.Payload), MaxDecisionSyncPayloadBytes)
 	}
 	// Invalid UTF-8 would not survive a JSON round trip byte-for-byte, so it is
 	// refused here rather than drifting on the next relay.
 	if !utf8.Valid(e.Payload) || !json.Valid(e.Payload) {
-		return fmt.Errorf("%w: payload is not valid JSON", ErrDecisionEntryInvalid)
+		return errors.Errorf("%w: payload is not valid JSON", ErrDecisionEntryInvalid)
 	}
 	if trimmed := bytes.TrimLeft(e.Payload, " \t\r\n"); len(trimmed) == 0 || trimmed[0] != '{' {
-		return fmt.Errorf("%w: payload is not a JSON object", ErrDecisionEntryInvalid)
+		return errors.Errorf("%w: payload is not a JSON object", ErrDecisionEntryInvalid)
 	}
 	return nil
 }
@@ -109,19 +110,19 @@ func ValidateDecisionSyncEntry(e DecisionEntry) error {
 func validateDecisionSyncField(name, value string, required bool) error {
 	if value == "" {
 		if required {
-			return fmt.Errorf("%w: %s is missing", ErrDecisionEntryInvalid, name)
+			return errors.Errorf("%w: %s is missing", ErrDecisionEntryInvalid, name)
 		}
 		return nil
 	}
 	if len(value) > MaxDecisionSyncIDLength {
-		return fmt.Errorf("%w: %s is %d bytes, over %d", ErrDecisionEntryInvalid, name, len(value), MaxDecisionSyncIDLength)
+		return errors.Errorf("%w: %s is %d bytes, over %d", ErrDecisionEntryInvalid, name, len(value), MaxDecisionSyncIDLength)
 	}
 	if !utf8.ValidString(value) {
-		return fmt.Errorf("%w: %s is not valid UTF-8", ErrDecisionEntryInvalid, name)
+		return errors.Errorf("%w: %s is not valid UTF-8", ErrDecisionEntryInvalid, name)
 	}
 	for _, r := range value {
 		if unicode.IsControl(r) {
-			return fmt.Errorf("%w: %s contains a control character", ErrDecisionEntryInvalid, name)
+			return errors.Errorf("%w: %s contains a control character", ErrDecisionEntryInvalid, name)
 		}
 	}
 	return nil

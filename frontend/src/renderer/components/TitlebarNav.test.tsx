@@ -37,7 +37,7 @@ describe("TitlebarNav", () => {
 		vi.clearAllMocks();
 		history.location.state.__TSR_index = 0;
 		canGoBack.mockReturnValue(false);
-		useUiStore.setState({ isSidebarOpen: true });
+		useUiStore.setState({ isSidebarOpen: true, developerMode: false, leftSidebarV2: false });
 	});
 
 	it.each([
@@ -51,7 +51,7 @@ describe("TitlebarNav", () => {
 		const nav = container.querySelector('[data-slot="titlebar-nav"]');
 		expect(nav).toBeVisible();
 		expect(nav).toHaveClass("top-0", fullscreen ? "left-titlebar-cluster-left-fullscreen" : "left-titlebar-cluster-left");
-		expect(nav).toHaveClass(fullscreen ? "h-toolbar" : "h-traffic-light-clearance");
+		expect(nav).toHaveClass("h-traffic-light-clearance");
 		expect(nav?.querySelector('[data-slot="titlebar-brand"], [data-sidebar-brand], img')).toBeNull();
 		for (const name of ["Go back", "Go forward"]) {
 			const button = screen.getByRole("button", { name });
@@ -77,6 +77,37 @@ describe("TitlebarNav", () => {
 		expect(useUiStore.getState().isSidebarOpen).toBe(true);
 		expect(back).toBeVisible();
 		expect(forward).toBeVisible();
+	});
+
+	it("places Left sidebar v2's toggle from the sidebar's own width, so a resized or restored width moves it", () => {
+		useUiStore.setState({ developerMode: true, leftSidebarV2: true });
+		const sidebar = document.createElement("div");
+		sidebar.setAttribute("data-slot", "sidebar-container");
+		Object.defineProperty(sidebar, "offsetWidth", { configurable: true, value: 320 });
+		document.body.append(sidebar);
+		try {
+			render(<TitlebarNav />);
+			expect(screen.getByRole("navigation", { name: "Window navigation" }).style.left).toBe("280px");
+		} finally {
+			sidebar.remove();
+		}
+	});
+
+	it("leaves only the toggle, at the sidebar's right end, while Left sidebar v2 is on and the sidebar is open", () => {
+		useUiStore.setState({ developerMode: true, leftSidebarV2: true });
+		const { container, rerender } = render(<TitlebarNav />);
+		const nav = screen.getByRole("navigation", { name: "Window navigation" });
+		// The brand is the sidebar's own top row, and the arrows wait for the sidebar to shut.
+		expect(container.querySelector("[data-brand-label]")).toBeNull();
+		expect(container.querySelector('[data-slot="titlebar-history"]')).toBeNull();
+		expect(screen.getByRole("button", { name: "Collapse sidebar" })).toBeInTheDocument();
+		expect(nav).not.toHaveClass("left-titlebar-cluster-left");
+		expect(nav.style.left).toBe("calc(var(--sidebar-width) - 40px)");
+		// Shut, it is the usual cluster beside the traffic lights.
+		useUiStore.setState({ isSidebarOpen: false });
+		rerender(<TooltipProvider><TitlebarNav /></TooltipProvider>);
+		expect(screen.getByRole("navigation", { name: "Window navigation" })).toHaveClass("left-titlebar-cluster-left");
+		expect(screen.getByRole("button", { name: "Go back" })).toBeInTheDocument();
 	});
 
 	it.each([false, true])("navigates available history with sidebar open=%s", (open) => {

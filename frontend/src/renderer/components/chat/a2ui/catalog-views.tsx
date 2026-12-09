@@ -57,14 +57,14 @@ function children(props: Props, buildChild: (id: string) => ReactNode): ReactNod
  * ready to merge, a green check is checks that passed.
  */
 const STATUS: Record<string, { glyph: ReactNode; tone: string }> = {
-	working: { glyph: <LoaderCircle className="size-3.5 animate-spin motion-reduce:animate-none" />, tone: "text-status-working" },
-	needsYou: { glyph: <QuestionMark className="size-3.5" />, tone: "text-status-in-review" },
-	validating: { glyph: <LoaderCircle className="size-3.5 animate-spin motion-reduce:animate-none" />, tone: "text-status-validating" },
-	inReview: { glyph: <CircleAlert className="size-3.5" />, tone: "text-status-in-review" },
-	ready: { glyph: <GitPullRequest className="size-3.5" />, tone: "text-status-ready" },
-	passed: { glyph: <CircleCheck className="size-3.5" />, tone: "text-status-ready" },
-	merged: { glyph: <GitMerge className="size-3.5 opacity-70" />, tone: "text-status-merged" },
-	failed: { glyph: <CircleX className="size-3.5" />, tone: "text-destructive" },
+	working: { glyph: <LoaderCircle className="size-icon-sm animate-spin motion-reduce:animate-none" />, tone: "text-status-working" },
+	needsYou: { glyph: <QuestionMark className="size-icon-sm" />, tone: "text-status-in-review" },
+	validating: { glyph: <LoaderCircle className="size-icon-sm animate-spin motion-reduce:animate-none" />, tone: "text-status-validating" },
+	inReview: { glyph: <CircleAlert className="size-icon-sm" />, tone: "text-status-in-review" },
+	ready: { glyph: <GitPullRequest className="size-icon-sm" />, tone: "text-status-ready" },
+	passed: { glyph: <CircleCheck className="size-icon-sm" />, tone: "text-status-ready" },
+	merged: { glyph: <GitMerge className="size-icon-sm opacity-70" />, tone: "text-status-merged" },
+	failed: { glyph: <CircleX className="size-icon-sm" />, tone: "text-destructive" },
 	idle: { glyph: <span className="size-2 rounded-full border border-muted-foreground/60" />, tone: "text-muted-foreground" },
 };
 
@@ -81,12 +81,12 @@ export function A2uiStatus({ state, label, style }: { state: string; label: stri
 }
 
 const ENTITY_ICON: Record<string, ReactNode> = {
-	session: <SquareTerminal className="size-3.5" />,
-	pullRequest: <GitPullRequest className="size-3.5" />,
-	artifact: <FileText className="size-3.5" />,
-	decision: <ListChecks className="size-3.5" />,
-	file: <File className="size-3.5" />,
-	branch: <GitBranch className="size-3.5" />,
+	session: <SquareTerminal className="size-icon-sm" />,
+	pullRequest: <GitPullRequest className="size-icon-sm" />,
+	artifact: <FileText className="size-icon-sm" />,
+	decision: <ListChecks className="size-icon-sm" />,
+	file: <File className="size-icon-sm" />,
+	branch: <GitBranch className="size-icon-sm" />,
 };
 // Code-like references read in mono (DESIGN.md §7).
 const MONO_KINDS = new Set(["session", "file", "branch"]);
@@ -115,7 +115,7 @@ export function A2uiEntity({ kind, refId, label, style }: { kind: string; refId:
 				className={cn(
 					"min-w-0 whitespace-normal",
 					label ? "break-words" : "break-all",
-					MONO_KINDS.has(kind) && !label && "font-mono text-[12px]",
+					MONO_KINDS.has(kind) && !label && "font-mono text-xs",
 				)}
 			>
 				{shown}
@@ -135,7 +135,7 @@ const TEXT_VARIANT: Record<string, string> = {
 	secondary: "text-sm text-muted-foreground",
 	caption: "text-caption text-muted-foreground",
 	heading: "text-subtitle font-semibold text-foreground",
-	code: "font-mono text-[12px] text-foreground",
+	code: "font-mono text-xs text-foreground",
 };
 
 type Cell = { state?: unknown; label?: unknown; kind?: unknown; ref?: unknown } | string | number | null | undefined;
@@ -145,7 +145,7 @@ function TableCellContent({ kind, value }: { kind: string; value: Cell }) {
 	if (value && typeof value === "object" && "ref" in value) {
 		return <A2uiEntity kind={text(value.kind)} refId={text(value.ref)} label={optionalText(value.label)} />;
 	}
-	if (kind === "code") return <span className="font-mono text-[12px]">{text(value)}</span>;
+	if (kind === "code") return <span className="font-mono text-xs">{text(value)}</span>;
 	return <>{text(value)}</>;
 }
 

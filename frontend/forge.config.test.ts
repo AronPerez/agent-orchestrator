@@ -2,6 +2,7 @@ vi.mock("./scripts/build-mac-dmg.mjs", () => ({ checkMacDmgLayout: vi.fn(async (
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import fs, { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import type { ForgeHookFn, ResolvedForgeConfig } from "@electron-forge/shared-types";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MachOParseError } from "./makers/macho-archs";
@@ -493,6 +494,7 @@ describe("desktop release feed", () => {
 	afterEach(() => {
 		vi.unstubAllEnvs();
 		vi.restoreAllMocks();
+		syncBuiltinESMExports();
 	});
 
 	it.each([
@@ -505,6 +507,9 @@ describe("desktop release feed", () => {
 		vi.stubEnv("AO_RELEASE_REPO", repo);
 		vi.resetModules();
 		const writeFile = vi.spyOn(fs, "writeFileSync").mockImplementation(() => {});
+		// forge.config imports writeFileSync by name; without this the spy misses
+		// it and the test writes a real app-update.yml.
+		syncBuiltinESMExports();
 		const { default: releaseConfig } = await import("./forge.config");
 		const prePackage = releaseConfig.hooks!.prePackage as ForgeHookFn<"prePackage">;
 		await prePackage(releaseConfig as ResolvedForgeConfig, "linux", "x64");

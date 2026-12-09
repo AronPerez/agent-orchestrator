@@ -4,13 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/gen"
 	"github.com/aoagents/agent-orchestrator/backend/internal/trackerref"
@@ -22,14 +21,14 @@ import (
 // create or termination. The manager promotes the claim after launch succeeds.
 func (s *Store) CreateTrackerIntakeSession(ctx context.Context, rec domain.SessionRecord, limits domain.AutomatedSessionLimits) (domain.SessionRecord, error) {
 	if rec.ProjectID == "" {
-		return domain.SessionRecord{}, fmt.Errorf("tracker intake project id is required")
+		return domain.SessionRecord{}, errors.Errorf("tracker intake project id is required")
 	}
 	if rec.IssueID == "" {
-		return domain.SessionRecord{}, fmt.Errorf("tracker intake issue id is required")
+		return domain.SessionRecord{}, errors.Errorf("tracker intake issue id is required")
 	}
 	limits = limits.WithDefaults()
 	if err := limits.Validate(); err != nil {
-		return domain.SessionRecord{}, fmt.Errorf("tracker intake limits: %w", err)
+		return domain.SessionRecord{}, errors.Errorf("tracker intake limits: %w", err)
 	}
 
 	s.writeMu.Lock()
@@ -38,7 +37,7 @@ func (s *Store) CreateTrackerIntakeSession(ctx context.Context, rec domain.Sessi
 	err := s.inTx(ctx, "create tracker intake session", func(q *gen.Queries) error {
 		projectRow, err := q.GetProject(ctx, rec.ProjectID)
 		if err != nil {
-			return fmt.Errorf("load tracker intake project %s: %w", rec.ProjectID, err)
+			return errors.Errorf("load tracker intake project %s: %w", rec.ProjectID, err)
 		}
 		project := projectRowFromGen(projectRow)
 		claim, err := q.GetTrackerIntakeClaim(ctx, gen.GetTrackerIntakeClaimParams{
@@ -48,42 +47,42 @@ func (s *Store) CreateTrackerIntakeSession(ctx context.Context, rec domain.Sessi
 		switch {
 		case err == nil:
 			if claim.State == "handled" {
-				return fmt.Errorf("%w: %s/%s", ports.ErrTrackerIntakeHandled, rec.ProjectID, rec.IssueID)
+				return errors.Errorf("%w: %s/%s", ports.ErrTrackerIntakeHandled, rec.ProjectID, rec.IssueID)
 			}
-			return fmt.Errorf("%w: %s/%s", ports.ErrTrackerIntakeActive, rec.ProjectID, rec.IssueID)
+			return errors.Errorf("%w: %s/%s", ports.ErrTrackerIntakeActive, rec.ProjectID, rec.IssueID)
 		case !errors.Is(err, sql.ErrNoRows):
-			return fmt.Errorf("find tracker intake claim %s/%s: %w", rec.ProjectID, rec.IssueID, err)
+			return errors.Errorf("find tracker intake claim %s/%s: %w", rec.ProjectID, rec.IssueID, err)
 		}
 		claims, err := q.ListTrackerIntakeClaims(ctx, string(rec.ProjectID))
 		if err != nil {
-			return fmt.Errorf("find tracker intake aliases %s/%s: %w", rec.ProjectID, rec.IssueID, err)
+			return errors.Errorf("find tracker intake aliases %s/%s: %w", rec.ProjectID, rec.IssueID, err)
 		}
 		for _, claim := range claims {
 			if !trackerref.Equivalent(domain.IssueID(claim.IssueID), rec.IssueID, project) {
 				continue
 			}
 			if claim.State == "handled" {
-				return fmt.Errorf("%w: %s/%s", ports.ErrTrackerIntakeHandled, rec.ProjectID, rec.IssueID)
+				return errors.Errorf("%w: %s/%s", ports.ErrTrackerIntakeHandled, rec.ProjectID, rec.IssueID)
 			}
-			return fmt.Errorf("%w: %s/%s", ports.ErrTrackerIntakeActive, rec.ProjectID, rec.IssueID)
+			return errors.Errorf("%w: %s/%s", ports.ErrTrackerIntakeActive, rec.ProjectID, rec.IssueID)
 		}
 
 		issueRefs, err := q.ListLiveTrackerIssueReferences(ctx, optionalProjectID(rec.ProjectID))
 		if err != nil {
-			return fmt.Errorf("find live tracker issue session %s/%s: %w", rec.ProjectID, rec.IssueID, err)
+			return errors.Errorf("find live tracker issue session %s/%s: %w", rec.ProjectID, rec.IssueID, err)
 		}
 		for _, issueRef := range issueRefs {
 			if trackerref.Equivalent(issueRef, rec.IssueID, project) {
-				return fmt.Errorf("%w: %s/%s", ports.ErrTrackerIntakeActive, rec.ProjectID, rec.IssueID)
+				return errors.Errorf("%w: %s/%s", ports.ErrTrackerIntakeActive, rec.ProjectID, rec.IssueID)
 			}
 		}
 
 		active, err := q.CountLiveIssueLinkedSessions(ctx, optionalProjectID(rec.ProjectID))
 		if err != nil {
-			return fmt.Errorf("count live issue sessions for %s: %w", rec.ProjectID, err)
+			return errors.Errorf("count live issue sessions for %s: %w", rec.ProjectID, err)
 		}
 		if active >= int64(limits.MaxConcurrent) {
-			return fmt.Errorf("%w: project %s has %d live issue sessions (limit %d)", ports.ErrAutomatedSessionCapacity, rec.ProjectID, active, limits.MaxConcurrent)
+			return errors.Errorf("%w: project %s has %d live issue sessions (limit %d)", ports.ErrAutomatedSessionCapacity, rec.ProjectID, active, limits.MaxConcurrent)
 		}
 
 		created, _, err = s.createSessionLocked(ctx, q, rec)
@@ -96,7 +95,7 @@ func (s *Store) CreateTrackerIntakeSession(ctx context.Context, rec domain.Sessi
 			SessionID:  string(created.ID),
 			RecordedAt: created.CreatedAt,
 		}); err != nil {
-			return fmt.Errorf("record tracker intake claim %s/%s: %w", created.ProjectID, created.IssueID, err)
+			return errors.Errorf("record tracker intake claim %s/%s: %w", created.ProjectID, created.IssueID, err)
 		}
 		return nil
 	})
@@ -126,7 +125,7 @@ func (s *Store) CommitStoppedTrackerIntakeSession(ctx context.Context, id domain
 		SessionID:  string(id),
 	})
 	if err != nil {
-		return fmt.Errorf("commit stopped tracker intake session %s: %w", id, err)
+		return errors.Errorf("commit stopped tracker intake session %s: %w", id, err)
 	}
 	if rows == 1 {
 		return nil
@@ -136,12 +135,12 @@ func (s *Store) CommitStoppedTrackerIntakeSession(ctx context.Context, id domain
 		return nil
 	}
 	if errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("commit stopped tracker intake session %s: claim is missing", id)
+		return errors.Errorf("commit stopped tracker intake session %s: claim is missing", id)
 	}
 	if err != nil {
-		return fmt.Errorf("commit stopped tracker intake session %s: reload claim: %w", id, err)
+		return errors.Errorf("commit stopped tracker intake session %s: reload claim: %w", id, err)
 	}
-	return fmt.Errorf("commit stopped tracker intake session %s: claim state is %q", id, claim.State)
+	return errors.Errorf("commit stopped tracker intake session %s: claim state is %q", id, claim.State)
 }
 
 func (s *Store) commitTrackerIntakeSessionLocked(ctx context.Context, q *gen.Queries, id domain.SessionID, handledAt time.Time) error {
@@ -150,7 +149,7 @@ func (s *Store) commitTrackerIntakeSessionLocked(ctx context.Context, q *gen.Que
 		SessionID:  string(id),
 	})
 	if err != nil {
-		return fmt.Errorf("commit tracker intake session %s: %w", id, err)
+		return errors.Errorf("commit tracker intake session %s: %w", id, err)
 	}
 	if rows == 1 {
 		return nil
@@ -160,12 +159,12 @@ func (s *Store) commitTrackerIntakeSessionLocked(ctx context.Context, q *gen.Que
 		return nil
 	}
 	if errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("commit tracker intake session %s: claim is missing", id)
+		return errors.Errorf("commit tracker intake session %s: claim is missing", id)
 	}
 	if err != nil {
-		return fmt.Errorf("commit tracker intake session %s: reload claim: %w", id, err)
+		return errors.Errorf("commit tracker intake session %s: reload claim: %w", id, err)
 	}
-	return fmt.Errorf("commit tracker intake session %s: claim state is %q", id, claim.State)
+	return errors.Errorf("commit tracker intake session %s: claim state is %q", id, claim.State)
 }
 
 // ReconcileTrackerIntakeSession settles one claim after an uncertain launch.
@@ -186,7 +185,7 @@ func (s *Store) ReconcileTrackerIntakeClaims(ctx context.Context, projectID doma
 	defer s.writeMu.Unlock()
 	claims, err := s.qw.ListPendingTrackerIntakeClaims(ctx, string(projectID))
 	if err != nil {
-		return fmt.Errorf("list pending tracker intake claims for %s: %w", projectID, err)
+		return errors.Errorf("list pending tracker intake claims for %s: %w", projectID, err)
 	}
 	for _, claim := range claims {
 		if err := s.reconcileTrackerIntakeSessionLocked(ctx, s.qw, domain.SessionID(claim.SessionID), handledAt); err != nil {
@@ -202,7 +201,7 @@ func (s *Store) reconcileTrackerIntakeSessionLocked(ctx context.Context, q *gen.
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("reconcile tracker intake session %s: load claim: %w", id, err)
+		return errors.Errorf("reconcile tracker intake session %s: load claim: %w", id, err)
 	}
 	row, err := q.GetSession(ctx, id)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -222,7 +221,7 @@ func (s *Store) reconcileTrackerIntakeSessionLocked(ctx context.Context, q *gen.
 		return s.deletePendingTrackerIntakeClaimLocked(ctx, q, id)
 	}
 	if err != nil {
-		return fmt.Errorf("reconcile tracker intake session %s: load session: %w", id, err)
+		return errors.Errorf("reconcile tracker intake session %s: load session: %w", id, err)
 	}
 	rec := rowToRecord(row)
 	if rec.IsTerminated {
@@ -257,7 +256,7 @@ func (s *Store) reconcileTrackerIntakeSessionLocked(ctx context.Context, q *gen.
 
 func (s *Store) deletePendingTrackerIntakeClaimLocked(ctx context.Context, q *gen.Queries, id domain.SessionID) error {
 	if _, err := q.DeletePendingTrackerIntakeClaim(ctx, string(id)); err != nil {
-		return fmt.Errorf("release pending tracker intake session %s: %w", id, err)
+		return errors.Errorf("release pending tracker intake session %s: %w", id, err)
 	}
 	return nil
 }
@@ -278,7 +277,7 @@ func trackerIntakeSessionHasExternalEffect(rec domain.SessionRecord) bool {
 func (s *Store) ReserveTrackerIntakeRecovery(ctx context.Context, id domain.SessionID, reservation domain.TrackerIntakeRecoveryReservation) error {
 	encoded, err := json.Marshal(normalizeTrackerIntakeRecovery(reservation))
 	if err != nil {
-		return fmt.Errorf("encode tracker intake recovery for %s: %w", id, err)
+		return errors.Errorf("encode tracker intake recovery for %s: %w", id, err)
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
@@ -287,10 +286,10 @@ func (s *Store) ReserveTrackerIntakeRecovery(ctx context.Context, id domain.Sess
 		SessionID:     string(id),
 	})
 	if err != nil {
-		return fmt.Errorf("reserve tracker intake recovery for %s: %w", id, err)
+		return errors.Errorf("reserve tracker intake recovery for %s: %w", id, err)
 	}
 	if rows != 1 {
-		return fmt.Errorf("reserve tracker intake recovery for %s: pending claim is missing", id)
+		return errors.Errorf("reserve tracker intake recovery for %s: pending claim is missing", id)
 	}
 	return nil
 }
@@ -308,13 +307,13 @@ func (s *Store) GetPendingTrackerIntakeRecovery(ctx context.Context, id domain.S
 func (s *Store) ListPendingTrackerIntakeClaims(ctx context.Context) ([]domain.TrackerIntakePendingClaim, error) {
 	rows, err := s.qr.ListAllPendingTrackerIntakeClaims(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("list pending tracker intake claims: %w", err)
+		return nil, errors.Errorf("list pending tracker intake claims: %w", err)
 	}
 	out := make([]domain.TrackerIntakePendingClaim, 0, len(rows))
 	for _, row := range rows {
 		var reservation domain.TrackerIntakeRecoveryReservation
 		if err := json.Unmarshal([]byte(row.RecoveryState), &reservation); err != nil {
-			return nil, fmt.Errorf("decode tracker intake recovery for %s: %w", row.SessionID, err)
+			return nil, errors.Errorf("decode tracker intake recovery for %s: %w", row.SessionID, err)
 		}
 		out = append(out, domain.TrackerIntakePendingClaim{
 			ProjectID:  domain.ProjectID(row.ProjectID),
@@ -333,11 +332,11 @@ func getPendingTrackerIntakeRecovery(ctx context.Context, q *gen.Queries, id dom
 		return domain.TrackerIntakeRecoveryReservation{}, false, nil
 	}
 	if err != nil {
-		return domain.TrackerIntakeRecoveryReservation{}, false, fmt.Errorf("read tracker intake recovery for %s: %w", id, err)
+		return domain.TrackerIntakeRecoveryReservation{}, false, errors.Errorf("read tracker intake recovery for %s: %w", id, err)
 	}
 	var reservation domain.TrackerIntakeRecoveryReservation
 	if err := json.Unmarshal([]byte(raw), &reservation); err != nil {
-		return domain.TrackerIntakeRecoveryReservation{}, false, fmt.Errorf("decode tracker intake recovery for %s: %w", id, err)
+		return domain.TrackerIntakeRecoveryReservation{}, false, errors.Errorf("decode tracker intake recovery for %s: %w", id, err)
 	}
 	return normalizeTrackerIntakeRecovery(reservation), true, nil
 }
@@ -418,7 +417,7 @@ func (s *Store) ReleaseTrackerIntakeSession(ctx context.Context, id domain.Sessi
 // primary key makes retries idempotent and preserves the first delivery facts.
 func (s *Store) RecordTrackerIntakeHandled(ctx context.Context, record domain.TrackerIntakeHandledRecord) error {
 	if project, ok, err := s.GetProject(ctx, string(record.ProjectID)); err != nil {
-		return fmt.Errorf("record tracker intake handled %s/%s: load project: %w", record.ProjectID, record.IssueID, err)
+		return errors.Errorf("record tracker intake handled %s/%s: load project: %w", record.ProjectID, record.IssueID, err)
 	} else if ok {
 		if canonical, resolved := trackerref.Resolve(record.IssueID, project); resolved {
 			record.IssueID = canonical
@@ -432,7 +431,7 @@ func (s *Store) RecordTrackerIntakeHandled(ctx context.Context, record domain.Tr
 		SessionID:  string(record.SessionID),
 		RecordedAt: record.HandledAt,
 	}); err != nil {
-		return fmt.Errorf("record tracker intake handled %s/%s: %w", record.ProjectID, record.IssueID, err)
+		return errors.Errorf("record tracker intake handled %s/%s: %w", record.ProjectID, record.IssueID, err)
 	}
 	return nil
 }
@@ -441,17 +440,17 @@ func (s *Store) RecordTrackerIntakeHandled(ctx context.Context, record domain.Tr
 func (s *Store) ListTrackerIntakeHandled(ctx context.Context, projectID domain.ProjectID) ([]domain.TrackerIntakeHandledRecord, error) {
 	rows, err := s.qr.ListTrackerIntakeHandled(ctx, string(projectID))
 	if err != nil {
-		return nil, fmt.Errorf("list tracker intake handled for %s: %w", projectID, err)
+		return nil, errors.Errorf("list tracker intake handled for %s: %w", projectID, err)
 	}
 	project, projectFound, projectErr := s.GetProject(ctx, string(projectID))
 	if projectErr != nil {
-		return nil, fmt.Errorf("list tracker intake handled for %s: load project: %w", projectID, projectErr)
+		return nil, errors.Errorf("list tracker intake handled for %s: load project: %w", projectID, projectErr)
 	}
 	out := make([]domain.TrackerIntakeHandledRecord, 0, len(rows))
 	for _, row := range rows {
 		var recovery domain.TrackerIntakeRecoveryReservation
 		if err := json.Unmarshal([]byte(row.RecoveryState), &recovery); err != nil {
-			return nil, fmt.Errorf("list tracker intake handled for %s: decode recovery for %s: %w", projectID, row.SessionID, err)
+			return nil, errors.Errorf("list tracker intake handled for %s: decode recovery for %s: %w", projectID, row.SessionID, err)
 		}
 		issueID := domain.IssueID(row.IssueID)
 		if projectFound {

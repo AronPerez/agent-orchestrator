@@ -172,7 +172,7 @@ export function DecisionScopeList({ tree, scope, onChoose, className }: Decision
 												setExpanded(row.project, !row.expanded);
 											}}
 										>
-											<ChevronRight aria-hidden="true" className={cn("size-3 transition-transform duration-(--duration-fast) motion-reduce:transition-none", row.expanded && "rotate-90")} />
+											<ChevronRight aria-hidden="true" className={cn("size-icon-xs transition-transform duration-(--duration-fast) motion-reduce:transition-none", row.expanded && "rotate-90")} />
 										</Button>
 										<Folder aria-hidden="true" className="size-icon-sm shrink-0 text-muted-foreground" />
 									</>

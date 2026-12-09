@@ -989,7 +989,7 @@ SELECT id, project_id, display_name, prompt, kind, harness, rrule_text,
     runs_left, ended_at
 FROM automations
 WHERE enabled = 1 AND trigger_kind = 'schedule' AND next_run_at <= ? AND ended_at IS NULL
-  AND project_id IN (SELECT id FROM projects WHERE archived_at IS NULL)
+  AND (project_id IS NULL OR project_id IN (SELECT id FROM projects WHERE archived_at IS NULL))
 ORDER BY next_run_at, id
 LIMIT ?
 `

@@ -11,7 +11,6 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -24,6 +23,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	aoprocess "github.com/aoagents/agent-orchestrator/backend/internal/process"
 	"github.com/aoagents/agent-orchestrator/backend/internal/processalive"
 )
@@ -294,7 +294,7 @@ func readDescriptorOnce(dataDir, sessionID string) (Descriptor, error) {
 	}
 	var d Descriptor
 	if err := json.Unmarshal(b, &d); err != nil {
-		return Descriptor{}, fmt.Errorf("decode chat host descriptor: %w", err)
+		return Descriptor{}, errors.Errorf("decode chat host descriptor: %w", err)
 	}
 	if d.SessionID != sessionID || d.Address == "" || d.Token == "" {
 		return Descriptor{}, errors.New("invalid chat host descriptor")
@@ -344,7 +344,7 @@ func randomToken() (string, error) {
 
 func validateDescriptor(cfg Config, d Descriptor) error {
 	if d.Protocol != cfg.Protocol {
-		return fmt.Errorf("%w: host protocol=%q requested=%q", ErrIncompatible, d.Protocol, cfg.Protocol)
+		return errors.Errorf("%w: host protocol=%q requested=%q", ErrIncompatible, d.Protocol, cfg.Protocol)
 	}
 	// Codex raw hosts predate this ACP compatibility contract and retain their
 	// existing version/protocol fencing.
@@ -352,7 +352,7 @@ func validateDescriptor(cfg Config, d Descriptor) error {
 		return nil
 	}
 	if cfg.OwnershipFingerprint == "" || d.OwnershipFingerprint != cfg.OwnershipFingerprint {
-		return fmt.Errorf("%w: provider launch configuration changed", ErrIncompatible)
+		return errors.Errorf("%w: provider launch configuration changed", ErrIncompatible)
 	}
 	return nil
 }
@@ -397,7 +397,7 @@ func ConnectOrStart(ctx context.Context, cfg Config) (*Transport, error) {
 		// process observation permits clearing the descriptor and falling back to
 		// native resume in a new host.
 		if !processalive.Exited(d.PID) {
-			return nil, fmt.Errorf("%w: %w", ErrOwnershipInconclusive, attachErr)
+			return nil, errors.Errorf("%w: %w", ErrOwnershipInconclusive, attachErr)
 		}
 		// Do not remove stale ownership files here. Another starter may have
 		// already reclaimed the dead lock and published a replacement descriptor
@@ -406,7 +406,7 @@ func ConnectOrStart(ctx context.Context, cfg Config) (*Transport, error) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		// A malformed or unreadable ownership record is not proof that no host
 		// exists. Fail closed instead of launching a competing process.
-		return nil, fmt.Errorf("%w: %w", ErrOwnershipInconclusive, err)
+		return nil, errors.Errorf("%w: %w", ErrOwnershipInconclusive, err)
 	}
 	if err := probeUnpublishedHost(cfg.DataDir, cfg.SessionID); err != nil {
 		return nil, err
@@ -416,6 +416,13 @@ func ConnectOrStart(ctx context.Context, cfg Config) (*Transport, error) {
 	}
 	if !filepath.IsAbs(cfg.Workdir) {
 		return nil, errors.New("chat host start requires an absolute workdir")
+	}
+	info, err := os.Stat(cfg.Workdir)
+	if err != nil {
+		return nil, hostStartError{err: errors.Errorf("chat host workdir %q: %w", cfg.Workdir, err)}
+	}
+	if !info.IsDir() {
+		return nil, hostStartError{err: errors.Errorf("chat host workdir %q is not a directory", cfg.Workdir)}
 	}
 	if cfg.Prepare != nil {
 		prepared, err := cfg.Prepare(ctx)
@@ -462,12 +469,12 @@ func ConnectOrStart(ctx context.Context, cfg Config) (*Transport, error) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	if d, readErr := readDescriptor(cfg.DataDir, cfg.SessionID); readErr == nil && processalive.Alive(d.PID) {
-		return nil, fmt.Errorf("%w: %w", ErrOwnershipInconclusive, lastErr)
+		return nil, errors.Errorf("%w: %w", ErrOwnershipInconclusive, lastErr)
 	}
 	if ownershipErr := probeUnpublishedHost(cfg.DataDir, cfg.SessionID); ownershipErr != nil {
 		return nil, ownershipErr
 	}
-	return nil, hostStartError{err: fmt.Errorf("start chat host: %w", lastErr)}
+	return nil, hostStartError{err: errors.Errorf("start chat host: %w", lastErr)}
 }
 
 // hostStartError marks a detached chat host that could not be launched or
@@ -521,7 +528,7 @@ func Reconcile(ctx context.Context, dataDir string, keep map[string]struct{}) er
 			continue
 		}
 		if shutdownErr := Shutdown(ctx, dataDir, sessionID); shutdownErr != nil {
-			errs = append(errs, fmt.Errorf("reap chat host %s: %w", sessionID, shutdownErr))
+			errs = append(errs, errors.Errorf("reap chat host %s: %w", sessionID, shutdownErr))
 		}
 	}
 	return errors.Join(errs...)
@@ -529,7 +536,7 @@ func Reconcile(ctx context.Context, dataDir string, keep map[string]struct{}) er
 
 func attach(ctx context.Context, d Descriptor, reconnected bool) (*Transport, error) {
 	if d.Version != ProtocolVersion {
-		return nil, fmt.Errorf("%w: host=%d daemon=%d", ErrIncompatible, d.Version, ProtocolVersion)
+		return nil, errors.Errorf("%w: host=%d daemon=%d", ErrIncompatible, d.Version, ProtocolVersion)
 	}
 	handshakeCtx, cancel := context.WithTimeout(ctx, handshakeTimeout)
 	defer cancel()
@@ -710,7 +717,7 @@ func shutdown(ctx context.Context, dataDir, sessionID string, quick bool) error 
 		}
 		select {
 		case <-waitCtx.Done():
-			return fmt.Errorf("wait for chat host shutdown: %w", waitCtx.Err())
+			return errors.Errorf("wait for chat host shutdown: %w", waitCtx.Err())
 		case <-ticker.C:
 		}
 	}

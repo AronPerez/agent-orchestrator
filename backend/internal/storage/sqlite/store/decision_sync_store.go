@@ -3,11 +3,10 @@ package store
 import (
 	"context"
 	"database/sql"
-	"errors"
-	"fmt"
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/gen"
 )
 
@@ -15,7 +14,7 @@ import (
 func (s *Store) DecisionVector(ctx context.Context) (domain.DecisionVector, error) {
 	rows, err := s.qr.DecisionVector(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("decision vector: %w", err)
+		return nil, errors.Errorf("decision vector: %w", err)
 	}
 	v := make(domain.DecisionVector, len(rows))
 	for _, row := range rows {
@@ -29,7 +28,7 @@ func (s *Store) DecisionVector(ctx context.Context) (domain.DecisionVector, erro
 func (s *Store) DecisionHeads(ctx context.Context) (domain.DecisionHeads, error) {
 	rows, err := s.qr.DecisionHeads(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("decision heads: %w", err)
+		return nil, errors.Errorf("decision heads: %w", err)
 	}
 	conflicts, err := s.ListDecisionSyncConflicts(ctx)
 	if err != nil {
@@ -51,7 +50,7 @@ func (s *Store) DecisionHeads(ctx context.Context) (domain.DecisionHeads, error)
 func (s *Store) DecisionOriginsLastHeard(ctx context.Context) (map[string]time.Time, error) {
 	rows, err := s.qr.DecisionHeads(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("decision origins last heard: %w", err)
+		return nil, errors.Errorf("decision origins last heard: %w", err)
 	}
 	out := make(map[string]time.Time, len(rows))
 	for _, row := range rows {
@@ -84,7 +83,7 @@ func (s *Store) ListDecisionEntriesAfter(ctx context.Context, have domain.Decisi
 				Origin: origin, AfterSeq: after, BeforeSeq: before, ResultLimit: int64(limit),
 			})
 			if err != nil {
-				return nil, fmt.Errorf("list decision entries for %s after %d: %w", origin, after, err)
+				return nil, errors.Errorf("list decision entries for %s after %d: %w", origin, after, err)
 			}
 			return decisionEntriesFromGen(rows), nil
 		})
@@ -123,7 +122,7 @@ func (s *Store) ApplyDecisionEntries(ctx context.Context, peerHostID string, ent
 		return nil
 	})
 	if err != nil {
-		return domain.DecisionApplyResult{}, fmt.Errorf("apply decision entries: %w", err)
+		return domain.DecisionApplyResult{}, errors.Errorf("apply decision entries: %w", err)
 	}
 	return result, nil
 }
@@ -143,7 +142,7 @@ func (s *Store) CheckDecisionHeads(ctx context.Context, peerHostID string, heads
 		return err
 	})
 	if err != nil {
-		return nil, fmt.Errorf("check decision heads: %w", err)
+		return nil, errors.Errorf("check decision heads: %w", err)
 	}
 	return out, nil
 }
@@ -152,7 +151,7 @@ func (s *Store) CheckDecisionHeads(ctx context.Context, peerHostID string, heads
 func (s *Store) ListDecisionSyncConflicts(ctx context.Context) ([]domain.DecisionSyncConflict, error) {
 	rows, err := s.qr.ListDecisionSyncConflicts(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("list decision sync conflicts: %w", err)
+		return nil, errors.Errorf("list decision sync conflicts: %w", err)
 	}
 	return decisionSyncConflictsFromGen(rows), nil
 }
@@ -162,7 +161,7 @@ func (s *Store) ListDecisionSyncConflicts(ctx context.Context) ([]domain.Decisio
 func (s *Store) AuditDecisionOrigins(ctx context.Context) ([]domain.DecisionSyncGap, error) {
 	rows, err := s.qr.AuditDecisionOrigins(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("audit decision origins: %w", err)
+		return nil, errors.Errorf("audit decision origins: %w", err)
 	}
 	gaps := make([]domain.DecisionSyncGap, len(rows))
 	for i, row := range rows {

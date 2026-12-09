@@ -14,6 +14,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/observe/reaper"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite"
+	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/sqlitetest"
 )
 
 type failingPendingClaimListStore struct {
@@ -47,7 +48,7 @@ func (s *failPendingRecoveryStore) GetPendingTrackerIntakeRecovery(
 // orchestrator, which removes it from the project.
 func TestStartupHealthKeepsDeadTerminalOrchestratorThroughTheReaper(t *testing.T) {
 	ctx := context.Background()
-	st, err := sqlite.Open(t.TempDir())
+	st, err := sqlitetest.Open(t.TempDir())
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}

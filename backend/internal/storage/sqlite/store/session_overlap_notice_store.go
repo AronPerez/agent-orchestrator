@@ -2,9 +2,9 @@ package store
 
 import (
 	"context"
-	"fmt"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/gen"
 )
 
@@ -13,7 +13,7 @@ import (
 func (s *Store) ListProjectSessionOverlapNotices(ctx context.Context, projectID domain.ProjectID) ([]domain.SessionOverlapNotice, error) {
 	rows, err := s.qr.ListProjectSessionOverlapNotices(ctx, &projectID)
 	if err != nil {
-		return nil, fmt.Errorf("list overlap notices for project %s: %w", projectID, err)
+		return nil, errors.Errorf("list overlap notices for project %s: %w", projectID, err)
 	}
 	result := make([]domain.SessionOverlapNotice, 0, len(rows))
 	for _, row := range rows {
@@ -35,7 +35,7 @@ func (s *Store) UpsertSessionOverlapNotice(ctx context.Context, notice domain.Se
 		PeerSessionID: string(notice.PeerSessionID),
 		NotifiedAt:    notice.NotifiedAt,
 	}); err != nil {
-		return fmt.Errorf("upsert overlap notice %s -> %s: %w", notice.SessionID, notice.PeerSessionID, err)
+		return errors.Errorf("upsert overlap notice %s -> %s: %w", notice.SessionID, notice.PeerSessionID, err)
 	}
 	return nil
 }
@@ -48,7 +48,7 @@ func (s *Store) DeleteSessionOverlapNotice(ctx context.Context, sessionID, peerS
 		SessionID:     string(sessionID),
 		PeerSessionID: string(peerSessionID),
 	}); err != nil {
-		return fmt.Errorf("delete overlap notice %s -> %s: %w", sessionID, peerSessionID, err)
+		return errors.Errorf("delete overlap notice %s -> %s: %w", sessionID, peerSessionID, err)
 	}
 	return nil
 }

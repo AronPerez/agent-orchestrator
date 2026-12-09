@@ -10,6 +10,7 @@
 # toolchain. cli.releaseRepo is deliberately NOT set, so it keeps its default
 # (AgentWrapper/agent-orchestrator); the -X flags below only carry build
 # identity, which is a different thing.
+# toolchain. Release credentials are injected only when explicitly supplied.
 set -euo pipefail
 
 # Repo layout: this script lives at <repo>/packages/build-binaries.sh.
@@ -45,6 +46,11 @@ ldflags="-X ${stamp_pkg}.buildStamp=${build_stamp}"
 ldflags="${ldflags} -X ${cli_pkg}.Version=${cli_version}"
 ldflags="${ldflags} -X ${cli_pkg}.Commit=${build_stamp}"
 ldflags="${ldflags} -X ${cli_pkg}.Date=${build_date}"
+TELEMETRY_LDFLAGS=""
+if [[ -n "${AO_RELEASE_POSTHOG_KEY:-}" ]]; then
+  CLI_PACKAGE="github.com/aoagents/agent-orchestrator/backend/internal/cli"
+  TELEMETRY_LDFLAGS="-X ${CLI_PACKAGE}.servePostHogKey=${AO_RELEASE_POSTHOG_KEY} -X ${CLI_PACKAGE}.officialBuild=true"
+fi
 
 echo "Building ao binaries from ${BACKEND_DIR}/cmd/ao (${cli_version})"
 for t in "${TARGETS[@]}"; do
@@ -53,7 +59,7 @@ for t in "${TARGETS[@]}"; do
   mkdir -p "${SCRIPT_DIR}/${pkg}/bin"
   echo "  -> ${pkg} (GOOS=${goos} GOARCH=${goarch}) -> bin/${bin}"
   (cd "${BACKEND_DIR}" && CGO_ENABLED=0 GOOS="${goos}" GOARCH="${goarch}" \
-    go build -ldflags "${ldflags}" -o "${out}" ./cmd/ao)
+    go build -ldflags "${ldflags} ${TELEMETRY_LDFLAGS}" -o "${out}" ./cmd/ao)
   chmod 0755 "${out}"
 done
 

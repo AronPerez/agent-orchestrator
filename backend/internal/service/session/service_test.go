@@ -304,7 +304,9 @@ func TestFailedChatTurnIsOnSessionReads(t *testing.T) {
 		Error:       "The 'gpt-daybreak-blue-latest' model is not supported when using Codex with a ChatGPT account.",
 		FailureCode: domain.ConversationFailureModelUnavailable,
 	}
-	st.turnFailures = map[domain.SessionID]domain.SessionTurnFailure{"mer-1": failure}
+	// A Chat turn from before the switch to Terminal is not reported.
+	st.sessions["mer-4"] = domain.SessionRecord{ID: "mer-4", ProjectID: "mer", Mode: domain.SessionModeTUI, Activity: domain.Activity{State: domain.ActivityIdle}}
+	st.turnFailures = map[domain.SessionID]domain.SessionTurnFailure{"mer-1": failure, "mer-4": failure}
 	svc := &Service{store: st}
 
 	list, err := svc.List(context.Background(), ListFilter{ProjectID: "mer"})
@@ -331,6 +333,10 @@ func TestFailedChatTurnIsOnSessionReads(t *testing.T) {
 		if want := map[bool]string{true: failure.Error, false: ""}[listed.ID == "mer-1"]; listed.LastTurnError != want {
 			t.Fatalf("list %s lastTurnError = %q, want %q", listed.ID, listed.LastTurnError, want)
 		}
+	}
+	terminal, err := svc.Get(context.Background(), "mer-4")
+	if err != nil || terminal.LastTurnFailure != nil || terminal.LastTurnError != "" {
+		t.Fatalf("get terminal turn failure = %+v, %q, %v; want none", terminal.LastTurnFailure, terminal.LastTurnError, err)
 	}
 }
 

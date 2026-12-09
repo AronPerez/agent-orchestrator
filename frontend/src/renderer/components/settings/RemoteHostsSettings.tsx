@@ -222,13 +222,13 @@ export function RemoteHostsSettings({ titleHidden }: { titleHidden?: boolean }) 
 							</Button>
 						) : null}
 						{developerMode && host.hostId ? (
-							<Button aria-label={t("remote.connectors", { label: host.label })} onClick={() => useUiStore.getState().openGlobalSettings("connectors", { hostId: host.hostId })} size="icon-sm" type="button" variant="ghost"><Plug aria-hidden="true" className="size-icon-base" /></Button>
+							<Button aria-label={t("remote.connectors", { label: host.label })} onClick={() => useUiStore.getState().openGlobalSettings("connectors", { hostId: host.hostId })} size="icon-sm" type="button" variant="ghost"><Plug aria-hidden="true" className="size-icon-md" /></Button>
 						) : null}
-						<Button aria-label={t("remote.editHost", { label: host.label })} disabled={busy || removeBusy} onClick={() => startEditing(host)} size="icon-sm" type="button" variant="ghost"><Pencil aria-hidden="true" className="size-icon-base" /></Button>
+						<Button aria-label={t("remote.editHost", { label: host.label })} disabled={busy || removeBusy} onClick={() => startEditing(host)} size="icon-sm" type="button" variant="ghost"><Pencil aria-hidden="true" className="size-icon-md" /></Button>
 						<Button aria-label={t("remote.removeHost", { label: host.label })} disabled={busy || removeBusy} onClick={() => {
 							setConfirmingRemoval(host);
 							setRemoveError("");
-						}} size="icon-sm" type="button" variant="ghost"><Trash2 aria-hidden="true" className="size-icon-base" /></Button>
+						}} size="icon-sm" type="button" variant="ghost"><Trash2 aria-hidden="true" className="size-icon-md" /></Button>
 					</div>
 				</SettingsRow>
 				{!host.hostId ? <p className="px-3 py-1 text-xs text-settings-muted">{t("remote.repairRequired")}</p> : null}

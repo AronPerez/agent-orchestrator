@@ -1,4 +1,5 @@
 import { artifactAtPath } from "../../../../packages/shared/artifacts/deliverables";
+import { isAppLink } from "./app-links";
 import { decodePath } from "./workspace-file-path";
 import { parseDecisionLink } from "./decision-links";
 
@@ -12,7 +13,8 @@ export type SessionLinkWorkspace = {
 
 const SESSION_LINK_PREFIX = "ao://sessions/";
 const ARTIFACT_SEGMENT = "artifacts";
-const RAW_SESSION_LINK = /ao:\/\/(?:sessions|decisions)\/\S+/g;
+// Session, artifact and decision links, and in-app place links (app-links.ts).
+const RAW_SESSION_LINK = /ao:\/\/(?:sessions|decisions|settings|artifacts|automations|projects)\b\S*/g;
 const TRAILING_PUNCTUATION = /[.,;:!?]+$/;
 const TRAILING_DELIMITERS = [
 	["(", ")"],
@@ -151,9 +153,9 @@ export function sessionArtifactPath(path: string, sessionId: string): string | u
 	return artifact.split("/").every((segment) => segment !== "" && segment !== "." && segment !== "..") ? artifact : undefined;
 }
 
-/** True for an in-app route: a session, one of its artifacts, or a decision call. */
+/** True for any in-app route: a session, one of its artifacts, a decision call, or a place in the app (app-links.ts). */
 export function isAoLink(value: string): boolean {
-	return parseSessionLink(value) !== undefined || parseArtifactLink(value) !== undefined || parseDecisionLink(value) !== undefined;
+	return parseSessionLink(value) !== undefined || parseArtifactLink(value) !== undefined || parseDecisionLink(value) !== undefined || isAppLink(value);
 }
 
 function linkSegments(value: string): string[] | undefined {

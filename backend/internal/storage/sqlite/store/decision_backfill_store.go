@@ -2,9 +2,8 @@ package store
 
 import (
 	"context"
-	"errors"
-	"fmt"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/gen"
 )
 
@@ -23,7 +22,7 @@ WHERE COALESCE(json_extract(raised.payload, '$.recommendWhy'), '') <> ''
 func (s *Store) BackfillDecisionRecommendWhy(ctx context.Context) (int, error) {
 	ids, err := s.callsMissingRecommendWhy(ctx)
 	if err != nil {
-		return 0, fmt.Errorf("find decision calls missing their recommendation reason: %w", err)
+		return 0, errors.Errorf("find decision calls missing their recommendation reason: %w", err)
 	}
 	changed := 0
 	var errs []error
@@ -33,7 +32,7 @@ func (s *Store) BackfillDecisionRecommendWhy(ctx context.Context) (int, error) {
 			return err
 		})
 		if err != nil {
-			errs = append(errs, fmt.Errorf("reproject decision call %s: %w", id, err))
+			errs = append(errs, errors.Errorf("reproject decision call %s: %w", id, err))
 			continue
 		}
 		changed++

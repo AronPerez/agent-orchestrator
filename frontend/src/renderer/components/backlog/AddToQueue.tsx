@@ -115,7 +115,7 @@ function WriteTask({ backlog, onDone }: Pick<AddToQueueProps, "backlog" | "onDon
 			{enqueue.error ? <p role="alert" className="text-xs text-destructive">{enqueue.error.message}</p> : null}
 			<div className="mt-auto flex flex-wrap items-center gap-2">
 				<PriorityPicker value={priority} onChange={setPriority} />
-				<span className="text-2xs text-passive">{t("backlog.expiryNote")}</span>
+				<span className="text-caption text-passive">{t("backlog.expiryNote")}</span>
 				<span className="ml-auto" />
 				{onDone ? <Button variant="ghost" size="sm" onClick={onDone}>{t("confirm.cancel")}</Button> : null}
 				<Button variant="primary" size="sm" disabled={!prompt.trim() || enqueue.isPending} onClick={submit}>
@@ -206,7 +206,7 @@ function TicketList({ source, backlog, projectId, hostId, runningIssues, mode, o
 		<div className="flex min-h-0 flex-1 flex-col gap-2">
 			<div className="flex flex-wrap items-center gap-2">
 				<label className="flex h-8 min-w-40 flex-1 items-center gap-2 rounded-md bg-input px-2.5">
-					<Search className="size-3.5 shrink-0 text-passive" aria-hidden="true" />
+					<Search className="size-icon-sm shrink-0 text-passive" aria-hidden="true" />
 					<input
 						data-field="none"
 						aria-label={t("backlog.searchTickets")}
@@ -231,7 +231,7 @@ function TicketList({ source, backlog, projectId, hostId, runningIssues, mode, o
 						<Button variant="ghost" size="xs" shape="pill" aria-pressed={mine} onClick={() => setMine(!mine)}>{t("backlog.assignedToMe")}</Button>
 					</>
 				) : query.data ? (
-					<span className="truncate text-2xs text-passive">{query.data.repo}</span>
+					<span className="truncate text-caption text-passive">{query.data.repo}</span>
 				) : null}
 			</div>
 
@@ -272,14 +272,14 @@ function TicketList({ source, backlog, projectId, hostId, runningIssues, mode, o
 									) : null}
 									<span className="min-w-0 flex-1">
 										<span className="block break-words text-xs leading-4 text-foreground">{ticket.title}</span>
-										<span className="mt-0.5 flex items-center gap-1.5 text-2xs text-muted-foreground">
+										<span className="mt-0.5 flex items-center gap-1.5 text-caption text-muted-foreground">
 											{ticket.priority ? <PriorityMark priority={ticket.priority} /> : null}
 											<span className="shrink-0 font-mono">{ticket.ref}</span>
 											{detail ? <span className="truncate">· {detail}</span> : null}
 										</span>
 									</span>
 									{state ? (
-										<span className="shrink-0 text-2xs text-muted-foreground">{state}</span>
+										<span className="shrink-0 text-caption text-muted-foreground">{state}</span>
 									) : mode === "panel" ? (
 										<Button variant="secondary" size="xs" disabled={busy} aria-label={`${t("backlog.queueOne")}: ${ticket.ref}`} onClick={() => void queue([ticket])}>
 											<Plus aria-hidden="true" />
@@ -297,7 +297,7 @@ function TicketList({ source, backlog, projectId, hostId, runningIssues, mode, o
 			{mode === "dialog" ? (
 				<div className="flex flex-wrap items-center gap-2">
 					<PriorityPicker value={priority} onChange={setPriority} withTicket />
-					<span className="text-2xs text-passive">{t("backlog.expiryNote")}</span>
+					<span className="text-caption text-passive">{t("backlog.expiryNote")}</span>
 					<span className="ml-auto" />
 					<Button variant="ghost" size="sm" onClick={onDone}>{t("confirm.cancel")}</Button>
 					<Button variant="primary" size="sm" disabled={chosen.length === 0 || busy} onClick={() => void queue(chosen)}>

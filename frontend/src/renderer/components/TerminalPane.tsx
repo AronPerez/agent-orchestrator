@@ -301,6 +301,9 @@ function CachedTerminalPortal({
 	onFatal: (cacheKey: string, message: string) => void;
 	onTerminalReady: (cacheKey: string, terminal: AttachableTerminal) => void;
 }) {
+	// CachedTerminalEntry fields (activationPhase, activationId, terminal) are mutated in
+	// place on a stable entry object; keep React Compiler from collapsing effect deps to `entry`.
+	"use no memo";
 	const handleFatal = useCallback(
 		(message: string) => onFatal(entry.cacheKey, message),
 		[entry.cacheKey, onFatal],
@@ -1593,7 +1596,7 @@ function CloudConnectError({ onRetry }: { onRetry: () => void }) {
 					size="sm"
 					variant="secondary"
 				>
-					<RotateCcw className="size-3" aria-hidden="true" />
+					<RotateCcw className="size-icon-xs" aria-hidden="true" />
 					{t("terminal.cloudConnectRetry")}
 				</Button>
 			</div>
@@ -1699,7 +1702,7 @@ function TerminalEndedStrip({ runtimeUnavailable, canRestore, contentExpired, er
 									onClick={onRestore}
 									variant="secondary"
 								>
-									<RotateCcw className={cn("size-icon-base", isRestoring && "animate-spin")} aria-hidden="true" />
+									<RotateCcw className={cn("size-icon-md", isRestoring && "animate-spin")} aria-hidden="true" />
 									{t("terminal.restoreSession")}
 								</Button>
 							</span>

@@ -251,7 +251,7 @@ function DecisionCallDetail({ call, history, layout, onRecheck, onAnswered }: De
 						<RaisedBy call={call} machine={machine} machineName={machineName} />
 						{call.changedAfterClose ? (
 							<p className="mt-1 flex items-center gap-1.5 text-caption text-status-in-review">
-								<TriangleAlert aria-hidden="true" className="size-3.5 shrink-0" />
+								<TriangleAlert aria-hidden="true" className="size-icon-sm shrink-0" />
 								{t("decisions.changedAfterClose")}
 							</p>
 						) : null}
@@ -383,7 +383,7 @@ function DecidedDetails({ call, exactTime }: { call: DecisionCall; exactTime: (i
 		<section className="flex flex-col gap-2 text-sm">
 			{outsidePolicy ? (
 				<p className="flex items-start gap-1.5 text-caption text-status-in-review">
-					<ShieldAlert aria-hidden="true" className="mt-px size-3.5 shrink-0" />
+					<ShieldAlert aria-hidden="true" className="mt-px size-icon-sm shrink-0" />
 					{outsidePolicy}
 				</p>
 			) : null}

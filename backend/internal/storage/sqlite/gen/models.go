@@ -531,6 +531,7 @@ type ConversationTurn struct {
 	ProviderDeliveryState string
 	ReleasedAfterSequence sql.NullInt64
 	ReleasedRank          sql.NullInt64
+	ProviderSwitchJson    string
 }
 
 type DecisionCall struct {
@@ -851,6 +852,7 @@ type Report struct {
 	VerificationWorkspaceRevision string
 	VerificationInteractionAt     sql.NullTime
 	UnacknowledgedAttempts        int64
+	TargetSessionID               string
 }
 
 type ReportOutput struct {
@@ -1282,6 +1284,13 @@ type UsageBinding struct {
 	LastErrorCode  string
 	UpdatedAt      time.Time
 	ProviderHint   string
+}
+
+type UsageBrowserToolCount struct {
+	SessionID string
+	Family    string
+	Count     int64
+	FirstAt   time.Time
 }
 
 type UsageCodexPendingChild struct {

@@ -74,7 +74,8 @@ describe("AccountSettingsSection", () => {
 		// The answer arrives: a loopback control plane in a dev build.
 		mocks.localAuthChecked = true;
 		mocks.localAuthAvailable = true;
-		rerender(<AccountSettingsSection />);
+		// The mocked hook cannot notify React, so remount to read the answer.
+		rerender(<AccountSettingsSection key="answered" />);
 		await userEvent.click(screen.getByRole("button", { name: "Sign in" }));
 		expect(mocks.openDialog).toHaveBeenCalledOnce();
 		expect(mocks.session.signIn).not.toHaveBeenCalled();

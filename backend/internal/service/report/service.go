@@ -130,10 +130,14 @@ func (s *Service) CreateImmediateOnce(ctx context.Context, input CreateInput, ke
 	if session.Kind != domain.KindWorker {
 		return domain.ReportRecord{}, apierr.Invalid("REPORT_WORKER_REQUIRED", "Reports can only be created by worker sessions", nil)
 	}
+	target, err := s.reportTarget(ctx, session)
+	if err != nil {
+		return domain.ReportRecord{}, err
+	}
 	now := s.now().UTC()
 	sum := sha256.Sum256([]byte(key))
 	rec := domain.ReportRecord{
-		ID: fmt.Sprintf("rpt_contract_%x", sum[:16]), SessionID: session.ID, ProjectID: session.ProjectID,
+		ID: fmt.Sprintf("rpt_contract_%x", sum[:16]), SessionID: session.ID, ProjectID: session.ProjectID, TargetSessionID: target,
 		State: input.State, Note: input.Note, Message: input.Message, Outputs: input.Outputs,
 		CreatedAt: now, DeliveryState: domain.ReportPending, AvailableAt: now, RepeatCount: 1,
 	}
@@ -225,8 +229,12 @@ func (s *Service) Create(ctx context.Context, input CreateInput) (domain.ReportR
 	default:
 		availableAt = now.Add(domain.ReportBatchFallback)
 	}
+	target, err := s.reportTarget(ctx, session)
+	if err != nil {
+		return domain.ReportRecord{}, err
+	}
 	rec := domain.ReportRecord{
-		ID: reportID, SessionID: session.ID, ProjectID: session.ProjectID,
+		ID: reportID, SessionID: session.ID, ProjectID: session.ProjectID, TargetSessionID: target,
 		State: input.State, Note: input.Note, Message: input.Message, Outputs: input.Outputs,
 		CreatedAt: now, DeliveryState: domain.ReportPending, AvailableAt: availableAt,
 		SettlementDeadline: settlementDeadline, RepeatCount: 1, Verification: verificationFact,
@@ -494,4 +502,16 @@ func contractOutcomeForReport(session domain.SessionRecord, state domain.ReportS
 	default:
 		return domain.SessionContractOutcomeNone
 	}
+}
+
+func (s *Service) reportTarget(ctx context.Context, worker domain.SessionRecord) (domain.SessionID, error) {
+	// A parent on another host is only an id here, and ids repeat across hosts.
+	if worker.ParentSessionID == "" || worker.ParentHostID != "" {
+		return "", nil
+	}
+	parent, found, err := s.store.GetSession(ctx, worker.ParentSessionID)
+	if err != nil || !found || parent.Kind == domain.KindOrchestrator {
+		return "", err
+	}
+	return parent.ID, nil
 }

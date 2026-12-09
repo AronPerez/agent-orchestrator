@@ -22,7 +22,7 @@ function ProjectHeading({ entry, children }: { entry: QueueProject; children?: R
 	return (
 		<div className="flex min-w-0 flex-wrap items-center gap-2 px-1 text-xs">
 			<h2 className="truncate font-medium text-foreground">{entry.workspace.name}</h2>
-			{entry.hostLabel ? <span className="shrink-0 rounded-full bg-foreground/8 px-1.5 text-2xs text-muted-foreground">{entry.hostLabel}</span> : null}
+			{entry.hostLabel ? <span className="shrink-0 rounded-full bg-foreground/8 px-1.5 text-caption text-muted-foreground">{entry.hostLabel}</span> : null}
 			{children}
 		</div>
 	);
@@ -86,14 +86,14 @@ function ProjectQueue({ entry }: { entry: QueueProject }) {
 						const hoursLeft = backlogHoursLeft(task);
 						return (
 							<li key={task.id} className="group flex min-h-9 items-center gap-2 px-3 py-1">
-								<span className="w-4 shrink-0 text-right text-2xs tabular-nums text-passive">{index + 1}</span>
+								<span className="w-4 shrink-0 text-right text-caption tabular-nums text-passive">{index + 1}</span>
 								<PriorityMark priority={task.priority} />
-								<span className="w-20 shrink-0 truncate font-mono text-2xs text-muted-foreground">{backlogTaskTicket(task)}</span>
+								<span className="w-20 shrink-0 truncate font-mono text-caption text-muted-foreground">{backlogTaskTicket(task)}</span>
 								<span className="min-w-0 flex-1">
 									<span className="block truncate text-xs text-foreground">{backlogTaskTitle(task)}</span>
-									{task.errorMessage ? <span className="block break-words text-2xs text-destructive">{task.errorMessage}</span> : null}
+									{task.errorMessage ? <span className="block break-words text-caption text-destructive">{task.errorMessage}</span> : null}
 								</span>
-								<span className={hoursLeft !== undefined ? "shrink-0 text-2xs tabular-nums text-status-in-review" : "shrink-0 text-2xs tabular-nums text-passive"}>
+								<span className={hoursLeft !== undefined ? "shrink-0 text-caption tabular-nums text-status-in-review" : "shrink-0 text-caption tabular-nums text-passive"}>
 									{hoursLeft !== undefined ? t("backlog.expiresIn", { count: hoursLeft }) : formatTimeCompact(task.createdAt)}
 								</span>
 								<span className="shrink-0 opacity-0 focus-within:opacity-100 group-hover:opacity-100 has-[[data-state=open]]:opacity-100">
@@ -193,7 +193,7 @@ function ProjectInbox({ entry }: { entry: QueueProject }) {
 									<li key={ticket.id} className="flex items-start gap-2 px-3 py-2">
 										<span className="min-w-0 flex-1">
 											<span className="block break-words text-xs leading-4 text-foreground">{ticket.title}</span>
-											<span className="mt-0.5 flex items-center gap-1.5 text-2xs text-muted-foreground">
+											<span className="mt-0.5 flex items-center gap-1.5 text-caption text-muted-foreground">
 												<span className="shrink-0 font-mono">{ticket.ref}</span>
 												{ticket.labels.length > 0 ? <span className="truncate">· {ticket.labels.join(", ")}</span> : null}
 											</span>

@@ -4,11 +4,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"net"
 	"os"
 	"path/filepath"
 	"sort"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 
 	"github.com/google/uuid"
 )
@@ -99,7 +100,7 @@ func EnsureIdentityFor(path string, ifaces []net.Interface) (Identity, error) {
 			return existing, nil
 		}
 	} else if !os.IsNotExist(err) {
-		return Identity{}, fmt.Errorf("read mobile identity: %w", err)
+		return Identity{}, errors.Errorf("read mobile identity: %w", err)
 	}
 
 	issued := Identity{
@@ -127,14 +128,14 @@ func equalStrings(a, b []string) bool {
 
 func writeIdentity(path string, id Identity) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return fmt.Errorf("mkdir mobile dir: %w", err)
+		return errors.Errorf("mkdir mobile dir: %w", err)
 	}
 	b, err := json.MarshalIndent(id, "", "  ")
 	if err != nil {
 		return err
 	}
 	if err := os.WriteFile(path, append(b, '\n'), 0o600); err != nil {
-		return fmt.Errorf("write mobile identity: %w", err)
+		return errors.Errorf("write mobile identity: %w", err)
 	}
 	return nil
 }
@@ -146,7 +147,7 @@ func writeIdentity(path string, id Identity) error {
 func EnsureLocalIdentity(dataDir string) (Identity, error) {
 	ifaces, err := net.Interfaces()
 	if err != nil {
-		return Identity{}, fmt.Errorf("read interfaces: %w", err)
+		return Identity{}, errors.Errorf("read interfaces: %w", err)
 	}
 	return EnsureIdentityFor(IdentityPath(dataDir), ifaces)
 }
@@ -155,11 +156,11 @@ func EnsureLocalIdentity(dataDir string) (Identity, error) {
 func ReadHostID(path string) (string, error) {
 	b, err := os.ReadFile(path) // #nosec G304 -- path is the daemon's own identity file.
 	if err != nil {
-		return "", fmt.Errorf("read mobile identity: %w", err)
+		return "", errors.Errorf("read mobile identity: %w", err)
 	}
 	var id Identity
 	if err := json.Unmarshal(b, &id); err != nil || id.HostID == "" {
-		return "", fmt.Errorf("mobile identity has no host id")
+		return "", errors.Errorf("mobile identity has no host id")
 	}
 	return id.HostID, nil
 }
@@ -171,11 +172,11 @@ func ReadHostID(path string) (string, error) {
 func ReplaceHostID(path, hostID string) error {
 	b, err := os.ReadFile(path) // #nosec G304 -- path is the daemon's own identity file.
 	if err != nil {
-		return fmt.Errorf("read mobile identity: %w", err)
+		return errors.Errorf("read mobile identity: %w", err)
 	}
 	var id Identity
 	if err := json.Unmarshal(b, &id); err != nil {
-		return fmt.Errorf("decode mobile identity: %w", err)
+		return errors.Errorf("decode mobile identity: %w", err)
 	}
 	id.HostID = hostID
 	raw, err := json.MarshalIndent(id, "", "  ")
@@ -184,7 +185,7 @@ func ReplaceHostID(path, hostID string) error {
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".identity-*.json")
 	if err != nil {
-		return fmt.Errorf("write mobile identity: %w", err)
+		return errors.Errorf("write mobile identity: %w", err)
 	}
 	tmpName := tmp.Name()
 	_, werr := tmp.Write(append(raw, '\n'))
@@ -202,7 +203,7 @@ func ReplaceHostID(path, hostID string) error {
 	}
 	if werr != nil {
 		_ = os.Remove(tmpName)
-		return fmt.Errorf("replace mobile identity: %w", werr)
+		return errors.Errorf("replace mobile identity: %w", werr)
 	}
 	return nil
 }

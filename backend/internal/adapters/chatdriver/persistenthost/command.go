@@ -2,10 +2,12 @@ package persistenthost
 
 import (
 	"context"
-	"errors"
 	"os"
 	"os/signal"
 	"strings"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
+	"github.com/aoagents/agent-orchestrator/backend/internal/observe/helpererrors"
 )
 
 // ErrCommandUsage distinguishes invalid arguments from runtime failures.
@@ -16,11 +18,19 @@ var ErrCommandUsage = errors.New("chat-host requires <session> <data-dir> <workd
 // it stops the provider tree and clears the launch records. Without this the
 // default signal action would end the host with its records still fencing the
 // session until the next reboot.
+// A runtime failure or panic also leaves a helper record for the daemon to
+// report, since the host has no Sentry client of its own.
 func RunCommand(ctx context.Context, args []string) error {
 	cfg, err := commandConfig(args)
 	if err != nil {
 		return err
 	}
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			helpererrors.WritePanic(cfg.DataDir, helpererrors.ProcessChatHost, recovered)
+			panic(recovered)
+		}
+	}()
 	cfg.Env = os.Environ()
 	ctx, stop := signal.NotifyContext(ctx, hostShutdownSignals...)
 	defer stop()
@@ -29,7 +39,12 @@ func RunCommand(ctx context.Context, args []string) error {
 	// example on a child that holds the provider's stderr). That abrupt exit
 	// skips the deferred clear, so the session stays fenced.
 	context.AfterFunc(ctx, stop)
-	return Run(ctx, cfg)
+	err = Run(ctx, cfg)
+	// Another host already serving the session is a lost race, not a fault.
+	if !errors.Is(err, ErrHostExists) {
+		helpererrors.WriteError(cfg.DataDir, helpererrors.ProcessChatHost, err)
+	}
+	return err
 }
 
 func commandConfig(args []string) (Config, error) {

@@ -50,12 +50,12 @@ function QueueRow({ task, position, backlog }: { task: BacklogTask; position?: n
 	const hoursLeft = backlogHoursLeft(task);
 	return (
 		<li className="group flex items-start gap-2 py-2 pl-2.5 pr-1.5">
-			<span className="w-4 shrink-0 pt-px text-right text-2xs tabular-nums text-passive">
-				{position ?? <LoaderCircle className="inline size-3 animate-spin text-status-working" aria-hidden="true" />}
+			<span className="w-4 shrink-0 pt-px text-right text-caption tabular-nums text-passive">
+				{position ?? <LoaderCircle className="inline size-icon-xs animate-spin text-status-working" aria-hidden="true" />}
 			</span>
 			<span className="min-w-0 flex-1">
 				<span className="line-clamp-2 break-words text-xs leading-4 text-foreground">{backlogTaskTitle(task)}</span>
-				<span className="mt-0.5 flex items-center gap-1.5 text-2xs text-muted-foreground">
+				<span className="mt-0.5 flex items-center gap-1.5 text-caption text-muted-foreground">
 					<span className="truncate">{task.status === "starting" ? t("backlog.starting") : (backlogTaskTicket(task) ?? addedBy)}</span>
 					<span aria-hidden="true">·</span>
 					{hoursLeft !== undefined ? (
@@ -64,7 +64,7 @@ function QueueRow({ task, position, backlog }: { task: BacklogTask; position?: n
 						<span className="shrink-0 tabular-nums">{formatTimeCompact(task.createdAt)}</span>
 					)}
 				</span>
-				{task.errorMessage ? <span className="mt-0.5 block break-words text-2xs leading-4 text-destructive">{task.errorMessage}</span> : null}
+				{task.errorMessage ? <span className="mt-0.5 block break-words text-caption leading-4 text-destructive">{task.errorMessage}</span> : null}
 			</span>
 			{task.status === "queued" ? (
 				<span className="shrink-0 opacity-0 focus-within:opacity-100 group-hover:opacity-100 has-[[data-state=open]]:opacity-100">
@@ -153,7 +153,7 @@ export function QueuedLane({ backlog, projectId, hostId, runningIssues, scopeKey
 								</DropdownMenuItem>
 							))}
 							{running.length === 0 ? <p className="px-2 py-1 text-xs text-muted-foreground">{t("backlog.slotsNone")}</p> : null}
-							<p className="px-2 py-1 text-2xs leading-4 text-passive">{t("backlog.slotsNote")}</p>
+							<p className="px-2 py-1 text-caption leading-4 text-passive">{t("backlog.slotsNote")}</p>
 						</DropdownMenuContent>
 					</DropdownMenu>
 					<span className="ml-auto" />
@@ -163,7 +163,7 @@ export function QueuedLane({ backlog, projectId, hostId, runningIssues, scopeKey
 
 			<div className="scrollbar-none min-h-0 flex-1 overflow-y-auto px-3 py-3">
 				{failed ? <p role="alert" className="mb-2 break-words text-xs text-destructive">{failed.message}</p> : null}
-				{data?.truncated ? <p className="mb-2 text-2xs text-muted-foreground">{t("backlog.truncated")}</p> : null}
+				{data?.truncated ? <p className="mb-2 text-caption text-muted-foreground">{t("backlog.truncated")}</p> : null}
 				{offlineHost ? (
 					<p className="text-xs leading-row text-muted-foreground">{t("backlog.offline", { host: offlineHost })}</p>
 				) : query.isError && !data ? (
@@ -177,9 +177,9 @@ export function QueuedLane({ backlog, projectId, hostId, runningIssues, scopeKey
 					</div>
 				) : nothingWaiting ? (
 					<div className="flex flex-col items-center gap-2 px-2 py-6 text-center">
-						<ListChecks className="size-5 text-muted-foreground" aria-hidden="true" />
+						<ListChecks className="size-icon-lg text-muted-foreground" aria-hidden="true" />
 						<p className="text-xs font-medium text-foreground">{t("backlog.empty")}</p>
-						{slots ? <p className="text-2xs leading-4 text-muted-foreground">{t("backlog.emptyHint", { limit: slots.limit })}</p> : null}
+						{slots ? <p className="text-caption leading-4 text-muted-foreground">{t("backlog.emptyHint", { limit: slots.limit })}</p> : null}
 						<Button variant="secondary" size="sm" onClick={() => setAdding(true)}>
 							<Plus aria-hidden="true" />
 							{t("backlog.addTask")}
@@ -197,7 +197,7 @@ export function QueuedLane({ backlog, projectId, hostId, runningIssues, scopeKey
 							if (rows.length === 0) return null;
 							return (
 								<div key={priority}>
-									<h3 className="mb-1 flex items-center gap-1.5 px-0.5 text-2xs font-medium text-muted-foreground">
+									<h3 className="mb-1 flex items-center gap-1.5 px-0.5 text-caption font-medium text-muted-foreground">
 										<PriorityMark priority={priority} />
 										{t(PRIORITY_KEYS[priority])}
 									</h3>
@@ -212,8 +212,8 @@ export function QueuedLane({ backlog, projectId, hostId, runningIssues, scopeKey
 			</div>
 
 			{intakeOn && data ? (
-				<p className="flex shrink-0 items-start gap-1.5 px-3 pb-2 text-2xs leading-4 text-passive">
-					<Zap className="mt-0.5 size-3 shrink-0" aria-hidden="true" />
+				<p className="flex shrink-0 items-start gap-1.5 px-3 pb-2 text-caption leading-4 text-passive">
+					<Zap className="mt-0.5 size-icon-xs shrink-0" aria-hidden="true" />
 					{t("backlog.intakeOn")}
 				</p>
 			) : null}

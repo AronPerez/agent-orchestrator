@@ -19,7 +19,7 @@ import { FORK_BUILD } from "../shared/fork-build";
 // functions, so the static ES cycle is safe at module-init time.
 import { authCallbackReturnUrl, renderAuthCallbackPage } from "./auth-callback-page";
 import { revokeLocalSession } from "./cloud-auth-local";
-import { providerAuthFlow } from "./provider-auth-flow";
+import { providerAuthAvailable, providerAuthFlow } from "./provider-auth-flow";
 
 // persistLocalClaudeOAuthToken writes a captured Claude setup-token under the AO
 // data dir so local claude sessions can authenticate with the SAME credential
@@ -1138,6 +1138,9 @@ export function installCloudIPC(
     await onSignedOut().catch(() => undefined);
     notifyRenderers(null);
   });
+  ipcMain.handle("cloud:providerAuthAvailable", (_event, provider: unknown) =>
+    typeof provider === "string" && providerAuthAvailable(provider),
+  );
   ipcMain.handle("cloud:cancelProviderAuth", async () => {
     if (activeProviderAuthAbort) {
       activeProviderAuthAbort.abort();
@@ -1163,11 +1166,12 @@ export function installCloudIPC(
     const token = await getCloudAccessToken(dataDir);
     if (!token) throw new Error("Sign in to Orchestrator Cloud before connecting a provider.");
     
+    const basePath = base.pathname.replace(/\/+$/, "");
     if (activeProviderAuthAbort) activeProviderAuthAbort.abort();
     activeProviderAuthAbort = new AbortController();
     let credential;
     try {
-      credential = await providerAuthFlow(provider).authenticate(dataDir, activeProviderAuthAbort.signal);
+      credential = await providerAuthFlow(provider).authenticate(dataDir, activeProviderAuthAbort.signal, { apiBase: `${base.origin}${basePath}/api/cloud/v1`, token });
     } finally {
       activeProviderAuthAbort = null;
     }
@@ -1186,7 +1190,6 @@ export function installCloudIPC(
       };
     }
 
-    const basePath = base.pathname.replace(/\/+$/, "");
     // Cloud agent credentials are always personal: the caller's own connection,
     // usable in every org they belong to.
     const save = account === "new"
