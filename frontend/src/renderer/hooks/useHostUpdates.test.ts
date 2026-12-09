@@ -16,6 +16,18 @@ describe("compareVersions", () => {
 		expect(compareVersions("", "0.15.0")).toBeNull();
 		expect(compareVersions("0.15.0-dev", "0.15.0")).toBeNull();
 	});
+
+	it("orders fork releases by base version, then release number", () => {
+		expect(compareVersions("0.15.3-fork.2", "0.15.10-fork.1")).toBeLessThan(0);
+		expect(compareVersions("0.15.10-fork.2", "0.15.10-fork.10")).toBeLessThan(0);
+		expect(compareVersions("v0.15.10-fork.1", "0.15.10-fork.1")).toBe(0);
+	});
+
+	it("does not compare a fork release with a build from another channel", () => {
+		expect(compareVersions("0.15.3", "0.15.10-fork.1")).toBeNull();
+		expect(compareVersions("0.15.10", "0.15.10-fork.1")).toBeNull();
+		expect(compareVersions("0.15.10-fork.1", "0.15.11-nightly.202612090012")).toBeNull();
+	});
 });
 
 describe("hostUpdateAction", () => {
@@ -28,6 +40,11 @@ describe("hostUpdateAction", () => {
 		expect(hostUpdateAction({ view: view("0.15.0", "failed") }, "0.15.0")).toBeNull();
 		expect(hostUpdateAction({ view: null, updating: { from: "0.14.10", since: 0 } }, "0.15.0")).toEqual({ kind: "updating" });
 		expect(hostUpdateAction({ view: view("0.14.10") }, undefined)).toBeNull();
+	});
+
+	it("asks a fork host that is behind a fork desktop to update", () => {
+		expect(hostUpdateAction({ view: view("0.15.3-fork.2") }, "0.15.10-fork.1")).toEqual({ kind: "update", version: "0.15.3-fork.2" });
+		expect(hostUpdateAction({ view: view("0.15.10-fork.1") }, "0.15.10-fork.1")).toBeNull();
 	});
 });
 
