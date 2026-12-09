@@ -5,7 +5,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { DEDICATED_STORAGE_PACKAGES } from './ci-go-affected.mjs';
+
+// This fork keeps its own CI layout, so these checks describe this repository's
+// workflows, not upstream's reusable ones.
 
 const go = readFileSync(new URL('../.github/workflows/go.yml', import.meta.url), 'utf8');
 const frontend = readFileSync(new URL('../.github/workflows/frontend.yml', import.meta.url), 'utf8');
@@ -68,79 +70,67 @@ if (args[0] === 'list' && args[1] === '-m') {
 function assertRace(args) {
   assert.ok(args.includes('-race'));
   assert.ok(args.includes('-count=1'));
-  assert.ok(args.includes('-timeout=10m'));
+  assert.ok(args.some(arg => /^-timeout=\d+m$/.test(arg)));
 }
 
 const DEDICATED = ['example/backend/internal/storage/sqlite', 'example/backend/internal/service/chat', 'example/backend/internal/session_manager', 'example/backend/internal/storage/sqlite/store'];
 
-test('three core shards execute every non-dedicated package exactly once', t => {
-  const block = job(go, 'backend-core');
-  assert.match(block, /shard: \$\{\{ fromJSON\(inputs\.core_shards\) \}\}/);
-  const core = Array.from({ length: 7 }, (_, i) => `example/backend/internal/pkg${i}`);
-  const script = `${runStep(block, 'Select shard packages')}\n${runStep(block, 'Test')}`;
-  const ran = [];
-  for (const shard of [0, 1, 2]) {
-    const { result, calls } = execute(t, script, [...core, ...DEDICATED].join('\n') + '\n', {
-      CORE_PACKAGES: 'all',
-      SHARD: String(shard),
-      SHARD_COUNT: '3',
-    });
-    assert.equal(result.status, 0, result.stderr);
-    assert.equal(calls.length, 1);
-    assertRace(calls[0]);
-    ran.push(...calls[0].filter(arg => arg.startsWith('example/')));
-  }
-  assert.deepEqual([...ran].sort(), [...core].sort());
-});
+// The packages backend-core leaves to a race job of their own.
+function dedicatedPackages() {
+  return [...runStep(job(go, 'backend-core'), 'Test').matchAll(/-e '\/(internal\/[\w\/]+)\$'/g)].map(match => `./${match[1]}`);
+}
 
-test('affected core selection runs only requested packages and sets shellterm flag', t => {
-  const block = job(go, 'backend-core');
-  const core = [
-    'example/backend/internal/cli',
-    'example/backend/internal/foo/backend',
-    'example/backend/internal/service/shellterm',
-    'example/backend/internal/unrelated',
-  ];
-  const script = `${runStep(block, 'Select shard packages')}\n${runStep(block, 'Test')}`;
-  const { result, calls, outputs } = execute(t, script, [...core, ...DEDICATED].join('\n') + '\n', {
-    CORE_PACKAGES: './internal/cli ./internal/foo/backend ./internal/service/shellterm',
-    SHARD: '0',
-    SHARD_COUNT: '1',
-  });
+test('backend-core runs every non-dedicated package exactly once', t => {
+  const core = Array.from({ length: 7 }, (_, i) => `example/backend/internal/pkg${i}`);
+  const { result, calls } = execute(t, runStep(job(go, 'backend-core'), 'Test'), [...core, ...DEDICATED].join('\n') + '\n');
   assert.equal(result.status, 0, result.stderr);
   assert.equal(calls.length, 1);
   assertRace(calls[0]);
-  assert.deepEqual(calls[0].filter(arg => arg.startsWith('example/')), [
-    'example/backend/internal/cli',
-    'example/backend/internal/foo/backend',
-    'example/backend/internal/service/shellterm',
-  ]);
-  assert.match(outputs, /has_shellterm=true/);
+  assert.deepEqual(calls[0].filter(arg => arg.startsWith('example/')), core);
 });
 
-test('an empty core selection fails rather than falsely passes on full runs', t => {
-  const block = job(go, 'backend-core');
-  const script = runStep(block, 'Select shard packages');
-  const { result, calls } = execute(t, script, '', {
-    CORE_PACKAGES: 'all',
-    SHARD: '0',
-    SHARD_COUNT: '3',
-  });
+test('an empty core selection fails rather than falsely passes', t => {
+  const { result, calls } = execute(t, runStep(job(go, 'backend-core'), 'Test'), '');
   assert.notEqual(result.status, 0);
   assert.equal(calls.length, 0);
 });
 
-test('storage-race runs exactly the packages backend-core leaves out', () => {
-  const excluded = [...runStep(job(go, 'backend-core'), 'Select shard packages').matchAll(/-e '\/(internal\/[\w\/]+)\$'/g)].map(match => `./${match[1]}`);
-  const defaultMatch = go.match(/storage_packages:\n(?:.*\n){0,4}        default: '([^']+)'/);
-  assert.ok(defaultMatch, 'missing storage_packages default');
-  const storageDefault = defaultMatch[1].split(/\s+/);
+test('each package backend-core leaves out has exactly one race job, which build-test gates', () => {
+  const raced = [
+    ['chat-race', 'Test chat'],
+    ['session-store-race', 'Test session manager and SQLite store'],
+    ['sqlite-race', 'Test SQLite shard'],
+  ].flatMap(([id, step]) => {
+    assert.match(job(go, 'build-test'), new RegExp(`needs\\.${id}\\.result \\}\\}' = success`));
+    return [...new Set(runStep(job(go, id), step).match(/(?<=\s)\.\/internal\/[\w\/]+/g))];
+  });
+  const excluded = dedicatedPackages();
   assert.equal(excluded.length, 4);
-  assert.deepEqual([...storageDefault].sort(), [...excluded].sort());
-  assert.deepEqual([...DEDICATED_STORAGE_PACKAGES].sort(), [...excluded].sort());
+  assert.deepEqual(raced.sort(), excluded.sort());
 });
 
-test('go-test-parallel.sh runs every test of every package exactly once', t => {
+test('the sqlite shards run every SQLite test exactly once, and an empty one fails', t => {
+  const block = job(go, 'sqlite-race');
+  assert.match(block, /shard: \[0, 1, 2, 3\]/);
+  const names = [...Array.from({ length: 9 }, (_, i) => `TestCase${i}`), 'ExampleStore', 'FuzzDecode'];
+  const script = shard => runStep(block, 'Test SQLite shard').replaceAll('${{ matrix.shard }}', String(shard));
+  const patterns = [0, 1, 2, 3].map(shard => {
+    const { result, calls } = execute(t, script(shard), [...names, 'BenchmarkIgnored'].join('\n') + '\n');
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(calls.length, 1);
+    assertRace(calls[0]);
+    return new RegExp(calls[0][calls[0].indexOf('-run') + 1]);
+  });
+  for (const name of [...names, 'BenchmarkIgnored']) {
+    assert.equal(patterns.filter(pattern => pattern.test(name)).length, name.startsWith('Benchmark') ? 0 : 1, name);
+  }
+  assert.notEqual(execute(t, script(0), '').result.status, 0);
+});
+
+// The script needs bash 4, which macOS does not ship.
+const noMapfile = spawnSync('bash', ['-c', 'type mapfile']).status !== 0 && 'bash has no mapfile';
+
+test('go-test-parallel.sh runs every test of every package exactly once', { skip: noMapfile }, t => {
   const dir = mkdtempSync(join(tmpdir(), 'ao-go-parallel-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const capture = join(dir, 'runs.jsonl');
@@ -190,31 +180,21 @@ if (args[0] === 'list') {
   }
 });
 
-test('vitest matrix and command agree on two complete shards', () => {
-  const block = job(frontend, 'vitest');
-  assert.match(block, /shard: \[1, 2\]/);
-  const script = runStep(block, 'Run vitest shard');
-  assert.match(script, /^ *npx vitest run --shard=\$\{\{ matrix\.shard \}\}\/2$/m);
-  assert.match(script, /^ *npx vitest related --run --passWithNoTests --shard=\$\{\{ matrix\.shard \}\}\/2 /m);
-  assert.match(block, /timeout-minutes: 30/);
-  assert.match(job(go, 'backend-core'), /timeout-minutes: 20/);
-  assert.match(job(go, 'storage-race'), /timeout-minutes: 30/);
+test('the frontend job checks this file and runs the whole vitest suite', () => {
+  assert.equal(runStep(job(frontend, 'test'), 'Run vitest suite'), 'node --test ../scripts/ci-sharding.test.mjs && npx vitest run');
 });
 
 test('two lint shards cover every package exactly once, and an empty one fails', t => {
   const block = job(go, 'lint');
   assert.match(block, /shard: \[0, 1\]/);
-  const dir = mkdtempSync(join(tmpdir(), 'ao-ci-lint-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const packages = Array.from({ length: 7 }, (_, i) => `/internal/pkg${i}`);
   const inventory = packages.map(pkg => process.cwd() + pkg).join('\n') + '\n';
   const script = shard => runStep(block, "Pick this shard's packages").replaceAll('${{ matrix.shard }}', String(shard));
   const linted = [];
   for (const shard of [0, 1]) {
-    process.env.GITHUB_OUTPUT = join(dir, `out${shard}`);
-    const { result } = execute(t, script(shard), inventory);
+    const { result, outputs } = execute(t, script(shard), inventory);
     assert.equal(result.status, 0, result.stderr);
-    linted.push(...readFileSync(process.env.GITHUB_OUTPUT, 'utf8').replace('packages=', '').trim().split(' '));
+    linted.push(...outputs.replace('packages=', '').trim().split(' '));
   }
   assert.deepEqual(linted.sort(), packages.map(pkg => `.${pkg}`));
   assert.notEqual(execute(t, script(0), '').result.status, 0);
