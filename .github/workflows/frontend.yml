@@ -158,7 +158,7 @@ jobs:
       - name: Run vitest suite
         env:
           AO_AGENT_BROWSER_TEST_BINARY: ${{ github.workspace }}/frontend/agent-browser/agent-browser
-        run: npx vitest run
+        run: node --test ../scripts/ci-sharding.test.mjs && npx vitest run
 
       - name: Run guarded-navigation browser integration
         run: npm run test:browser-postcondition-integration
