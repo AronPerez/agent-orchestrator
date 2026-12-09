@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useUiStore } from "../../stores/ui-store";
 import { useHostUpdateStore } from "../../hooks/useHostUpdates";
+import type { RemoteHost } from "../../hooks/useRemoteHosts";
 
 const saved = vi.hoisted(() => ({ entries: [] as Array<{ hostId: string; label: string; url: string }> }));
 const account = vi.hoisted(() => ({ status: "unauthenticated" as "authenticated" | "unauthenticated" | "loading" }));
@@ -30,6 +31,9 @@ vi.mock("../../lib/account-remote-hosts", () => cloud);
 vi.mock("../../hooks/useSettings", () => ({ useSettings: () => ({ settings: { cloudControlPlaneUrl: "https://cloud.example" } }) }));
 const localUpdate = vi.hoisted(() => ({ status: { state: "idle" } as { state: string; version?: string } }));
 vi.mock("../../hooks/useUpdateStatus", () => ({ useUpdateStatus: () => localUpdate.status }));
+// What the app shell knows about each saved host right now; absent outside the shell.
+const shell = vi.hoisted(() => ({ value: undefined as undefined | { remoteHosts: RemoteHost[]; retryRemoteHosts?: () => void } }));
+vi.mock("../../lib/shell-context", async (original) => ({ ...(await original<typeof import("../../lib/shell-context")>()), useShellMaybe: () => shell.value }));
 
 import { RemoteHostsSettings } from "./RemoteHostsSettings";
 
@@ -42,6 +46,7 @@ beforeEach(() => {
 
 afterEach(() => {
 	saved.entries = [];
+	shell.value = undefined;
 	useUiStore.setState({ remoteHosts: false });
 	remotes.connect.mockClear();
 	remotes.list.mockClear();
@@ -288,4 +293,67 @@ it("opens a saved host's connectors, in Developer mode only", async () => {
 	fireEvent.click(await screen.findByRole("button", { name: "Connectors on Box A" }));
 	expect(useUiStore.getState().settingsModal).toMatchObject({ scope: "global", section: "connectors", hostId: "box-a" });
 	useUiStore.setState({ settingsModal: null, developerMode: false });
+});
+
+const live = (hostId: string, status: RemoteHost["status"], failureReason?: RemoteHost["failureReason"]): RemoteHost =>
+	({ hostId, label: hostId, url: `http://${hostId}:3001`, status, ...(failureReason ? { failureReason } : {}) });
+
+it("says each saved host's state at the end of its row, with the one thing to do about it", async () => {
+	useUiStore.setState({ remoteHosts: true });
+	saved.entries = [
+		{ hostId: "box-a", label: "Box A", url: "http://box-a:3001" },
+		{ hostId: "box-b", label: "Box B", url: "http://box-b:3001" },
+		{ hostId: "box-c", label: "Box C", url: "http://box-c:3001" },
+	];
+	const retryRemoteHosts = vi.fn();
+	shell.value = { remoteHosts: [live("box-a", "connected"), live("box-b", "offline"), live("box-c", "offline", "unauthorized")], retryRemoteHosts };
+	renderSettings();
+
+	expect(await screen.findByText("Connected")).toBeVisible();
+	// A healthy host offers nothing to do.
+	expect(screen.queryByRole("button", { name: "Retry Box A" })).not.toBeInTheDocument();
+	expect(screen.getByText("Offline")).toBeVisible();
+	fireEvent.click(screen.getByRole("button", { name: "Retry Box B" }));
+	expect(retryRemoteHosts).toHaveBeenCalledTimes(1);
+
+	// A host that rejected this computer is not helped by a retry: it needs a new pairing code.
+	expect(screen.getByText("Access rejected")).toBeVisible();
+	expect(screen.queryByRole("button", { name: "Retry Box C" })).not.toBeInTheDocument();
+	fireEvent.click(screen.getByRole("button", { name: "Pair Box C again" }));
+	expect(screen.getByRole("textbox", { name: "Name" })).toHaveValue("Box C");
+	expect(screen.getByLabelText("Pairing code or password")).toHaveFocus();
+});
+
+it("says a host is connecting, or runs a version this computer cannot talk to", async () => {
+	useUiStore.setState({ remoteHosts: true });
+	saved.entries = [
+		{ hostId: "box-a", label: "Box A", url: "http://box-a:3001" },
+		{ hostId: "box-b", label: "Box B", url: "http://box-b:3001" },
+	];
+	shell.value = { remoteHosts: [live("box-a", "connecting"), live("box-b", "offline", "incompatible")] };
+	renderSettings();
+
+	expect(await screen.findByText("Connecting")).toBeVisible();
+	expect(screen.getByText("Incompatible version")).toBeVisible();
+	// Neither a retry nor a new pairing code fixes a version mismatch.
+	expect(screen.queryByRole("button", { name: /^(Retry|Pair) Box/ })).not.toBeInTheDocument();
+});
+
+it("says no state while remote hosts are off, or for a host with no live record", async () => {
+	saved.entries = [
+		{ hostId: "box-a", label: "Box A", url: "http://box-a:3001" },
+		{ hostId: "box-b", label: "Box B", url: "http://box-b:3001" },
+	];
+	shell.value = { remoteHosts: [live("box-a", "connected")] };
+	// Off: nothing is connecting, so even a remembered state is not shown.
+	useUiStore.setState({ remoteHosts: false });
+	const view = renderSettings();
+	await screen.findByText("Box A");
+	expect(screen.queryByText("Connected")).not.toBeInTheDocument();
+	view.unmount();
+
+	useUiStore.setState({ remoteHosts: true });
+	renderSettings();
+	expect(await screen.findAllByText("Connected")).toHaveLength(1);
+	expect(screen.queryByText("Offline")).not.toBeInTheDocument();
 });
