@@ -10,6 +10,8 @@ export type BacklogSlots = components["schemas"]["BacklogSlotsResponse"];
 export const BACKLOG_PRIORITIES = ["urgent", "high", "normal", "low"] as const;
 export type BacklogPriority = (typeof BACKLOG_PRIORITIES)[number];
 export const MAX_BACKLOG_LIMIT = 100;
+// Live tasks sort before ended ones, so a long queue pushes history off the first page.
+const MAX_HISTORY_PAGES = 4;
 
 // The scheduler ticks every 15 s; a queue on screen is re-read often enough to follow it.
 const REFRESH_MS = 5_000;
@@ -25,12 +27,18 @@ export function useBacklogHistory(projectId: string, { hostId, enabled }: { host
 		enabled,
 		refetchInterval: REFRESH_MS * 3,
 		queryFn: async () => {
-			const { data, error } = await clientForSessionHost(hostId).GET("/api/v1/backlog", {
-				params: { query: { project: projectId, all: true } },
-			});
-			if (error) throw apiErrorException(error);
-			// Live tasks come first, then ended ones newest first, one page of both.
-			return { tasks: data?.tasks ?? [], truncated: data?.nextOffset != null };
+			const tasks: BacklogTask[] = [];
+			let offset: number | undefined;
+			for (let page = 0; page < MAX_HISTORY_PAGES; page += 1) {
+				const { data, error } = await clientForSessionHost(hostId).GET("/api/v1/backlog", {
+					params: { query: { project: projectId, all: true, offset } },
+				});
+				if (error) throw apiErrorException(error);
+				tasks.push(...(data?.tasks ?? []));
+				if (data?.nextOffset == null) return { tasks, truncated: false };
+				offset = data.nextOffset;
+			}
+			return { tasks, truncated: true };
 		},
 	});
 }

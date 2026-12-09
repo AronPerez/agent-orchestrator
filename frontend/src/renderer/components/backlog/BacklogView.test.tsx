@@ -84,6 +84,20 @@ describe("BacklogView", () => {
 		);
 	});
 
+	it("reads further pages of history, so a long queue does not hide what ended", async () => {
+		const answer = GET.getMockImplementation()!;
+		GET.mockImplementation(async (path: string, options: { params: { query: { all?: boolean; offset?: number } } }) => {
+			if (!options.params.query.all) return answer(path, options);
+			return options.params.query.offset
+				? { data: { tasks: [task("on-page-two", { status: "failed" })] }, response: { status: 200 } }
+				: { data: { tasks: live, nextOffset: 500 }, response: { status: 200 } };
+		});
+		renderView();
+		await userEvent.click(await screen.findByRole("button", { name: "Ended in the last 7 days" }));
+		expect(screen.getByText("on-page-two")).toBeInTheDocument();
+		expect(screen.queryByText("Only the first 500 tasks are shown.")).not.toBeInTheDocument();
+	});
+
 	it("reads nothing from a machine that is not connected", () => {
 		renderView({ offlineHost: "M4" });
 		expect(screen.getByText("Connect to M4 to see its queue.")).toBeInTheDocument();

@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { components } from "../../../api/schema";
 import { ChevronDown, Plus, Search } from "@/components/app-icons";
@@ -158,16 +158,30 @@ function TicketList({ source, backlog, projectId, hostId, runningIssues, mode, o
 
 	const tasks = backlog.query.data?.tasks ?? [];
 	const taken = (ticket: Ticket) => {
-		const task = tasks.find((candidate) => candidate.issueId === ticket.id);
+		// A worker started by hand, or an old queue row, may hold the bare number.
+		const number = ticket.ref.replace(/^#/, "");
+		const same = (issueId?: string) => issueId === ticket.id || (!linear && issueId?.replace(/^#/, "") === number);
+		const task = tasks.find((candidate) => same(candidate.issueId));
 		if (task?.status === "queued" || task?.status === "starting") return t("backlog.queued");
-		return task || runningIssues?.has(ticket.id) ? t("backlog.ticketRunning") : undefined;
+		return task || [...(runningIssues ?? [])].some(same) ? t("backlog.ticketRunning") : undefined;
 	};
+	// Someone else may queue a ticket while it is picked here.
+	const chosen = picked.filter((ticket) => !taken(ticket));
+	// Closing the picker stops a batch: what was not sent yet is not queued.
+	const closed = useRef(false);
+	useEffect(() => {
+		closed.current = false;
+		return () => {
+			closed.current = true;
+		};
+	}, []);
 
 	// One request per ticket; a failure keeps what is left selected.
 	const queue = async (tickets: Ticket[]) => {
 		setBusy(true);
 		try {
 			for (const ticket of tickets) {
+				if (closed.current) return;
 				await backlog.enqueue.mutateAsync({
 					prompt: ticketPrompt(ticket),
 					name: [...ticket.title].slice(0, MAX_NAME).join(""),
@@ -250,7 +264,7 @@ function TicketList({ source, backlog, projectId, hostId, runningIssues, mode, o
 											className="mt-0.5"
 											aria-label={`${ticket.ref} ${ticket.title}`}
 											disabled={Boolean(state) || busy}
-											checked={picked.some((candidate) => candidate.id === ticket.id)}
+											checked={chosen.some((candidate) => candidate.id === ticket.id)}
 											onCheckedChange={() => toggle(ticket)}
 										/>
 									) : null}
@@ -284,8 +298,8 @@ function TicketList({ source, backlog, projectId, hostId, runningIssues, mode, o
 					<span className="text-2xs text-passive">{t("backlog.expiryNote")}</span>
 					<span className="ml-auto" />
 					<Button variant="ghost" size="sm" onClick={onDone}>{t("confirm.cancel")}</Button>
-					<Button variant="primary" size="sm" disabled={picked.length === 0 || busy} onClick={() => void queue(picked)}>
-						{busy ? t("backlog.queueing") : picked.length > 0 ? t("backlog.queueSelected", { count: picked.length }) : t("backlog.queueOne")}
+					<Button variant="primary" size="sm" disabled={chosen.length === 0 || busy} onClick={() => void queue(chosen)}>
+						{busy ? t("backlog.queueing") : chosen.length > 0 ? t("backlog.queueSelected", { count: chosen.length }) : t("backlog.queueOne")}
 					</Button>
 				</div>
 			) : null}

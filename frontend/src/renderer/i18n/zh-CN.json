@@ -7626,5 +7626,6 @@
 	"backlog.queueSelected": "将所选加入队列（{{count}}）",
 	"backlog.queueOne": "加入队列",
 	"backlog.openConnectors": "打开连接器设置",
-	"backlog.addTickets": "添加工单"
+	"backlog.addTickets": "添加工单",
+	"backlog.historyTruncated": "未显示更早的任务。"
 }
