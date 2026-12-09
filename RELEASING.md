@@ -18,17 +18,29 @@ updater follows **only** this fork's releases.
 
 Tags are `vX.Y.Z-fork.N`:
 
-- `X.Y.Z` is `frontend/package.json` on the tagged `develop` commit, which is
-  the upstream version the fork has merged. The workflow refuses a tag whose
-  `X.Y.Z` differs.
+- `X.Y.Z` is `frontend/package.json` on the tagged `develop` commit, and names
+  the newest upstream stable release the fork contains. The workflow refuses a
+  tag whose `X.Y.Z` differs.
 - `N` starts at `1` for each base version and goes up by one per release:
-  `v0.15.3-fork.1`, `v0.15.3-fork.2`, then `v0.15.4-fork.1` after an upstream
-  sync bumps `package.json`.
+  `v0.15.10-fork.1`, `v0.15.10-fork.2`, then `v0.15.11-fork.1`.
 
-The version is stamped from the tag at build time; never edit `package.json`
-to make a release. Fork tags never collide with upstream's `vX.Y.Z` tags, and
-they sort correctly across syncs (`0.15.3-fork.2 < 0.15.4-fork.1`). The app
-treats `-fork.N` builds as the Stable channel.
+**Raising the base.** Upstream stamps versions from its tags and does not keep
+`package.json` current, so a sync does not move the base by itself. When
+`develop` has all of a newer upstream stable release, set `version` in
+`frontend/package.json` and `frontend/package-lock.json` in a pull request:
+
+```sh
+cd frontend && npm version X.Y.Z --no-git-tag-version
+```
+
+Upstream cuts stable releases from a release branch, so a release tag is not an
+ancestor of its `main`: check that the release's changes are in, not its commit.
+Never lower the base, because installed apps do not update to a lower version.
+
+The `-fork.N` suffix is stamped from the tag at build time; never add it to
+`package.json`. Fork tags never collide with upstream's `vX.Y.Z` tags, and they
+sort correctly across bases (`0.15.3-fork.2 < 0.15.10-fork.1`). The app treats
+`-fork.N` builds as the Stable channel.
 
 ## One-time setup: Apple signing secrets
 
@@ -191,7 +203,7 @@ prepare everything up to step 3 and report that it is ready, but never tag.
 
    ```sh
    gh workflow run fork-release.yml -R AronPerez/agent-orchestrator \
-     -f ref=develop -f version=0.15.3-fork.1
+     -f ref=develop -f version=0.15.10-fork.1
    ```
 
    Before the Apple secrets exist, add `-f skip-mac-signing=true`. That builds
@@ -200,9 +212,9 @@ prepare everything up to step 3 and report that it is ready, but never tag.
 
    ```sh
    git fetch origin develop
-   git tag -s v0.15.3-fork.1 origin/develop -m "Orchestrator v0.15.3-fork.1"
-   git tag -v v0.15.3-fork.1                    # must report a good signature
-   git push origin refs/tags/v0.15.3-fork.1
+   git tag -s v0.15.10-fork.1 origin/develop -m "Orchestrator v0.15.10-fork.1"
+   git tag -v v0.15.10-fork.1                    # must report a good signature
+   git push origin refs/tags/v0.15.10-fork.1
    ```
 
    The workflow checks the version, that the commit is on `develop`, and that
@@ -219,7 +231,7 @@ prepare everything up to step 3 and report that it is ready, but never tag.
      release, under an install header.
 6. **Publish.** Edit the draft, keep **Set as the latest release** checked, and
    click **Publish release**. Or run
-   `gh release edit v0.15.3-fork.1 -R AronPerez/agent-orchestrator --draft=false --latest`.
+   `gh release edit v0.15.10-fork.1 -R AronPerez/agent-orchestrator --draft=false --latest`.
    Installed apps see the update on their next check, and `bootstrap-fork-host.sh`
    installs it by default.
 7. **Check the tap.** Publishing starts the **Fork packages** workflow. It
@@ -227,7 +239,7 @@ prepare everything up to step 3 and report that it is ready, but never tag.
    If it fails, fix the cause and run it again:
 
    ```sh
-   gh workflow run fork-packages.yml -R AronPerez/agent-orchestrator -f tag=v0.15.3-fork.1
+   gh workflow run fork-packages.yml -R AronPerez/agent-orchestrator -f tag=v0.15.10-fork.1
    ```
 
    It only ever takes the release GitHub marks as latest.
