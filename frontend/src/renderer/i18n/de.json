@@ -7650,5 +7650,6 @@
 	"backlog.showIgnored": "{{count}} ignorierte anzeigen",
 	"backlog.noNewTickets": "Keine neuen Tickets.",
 	"backlog.needsRule": "Lege fest, welche Tickets beobachtet werden: Bearbeiter in den Issue-Einstellungen des Projekts setzen oder beim Hinzufügen ein Linear-Team wählen.",
-	"backlog.projectSettings": "Projekteinstellungen"
+	"backlog.projectSettings": "Projekteinstellungen",
+	"backlog.historyTruncated": "Ältere Aufgaben werden nicht angezeigt."
 }

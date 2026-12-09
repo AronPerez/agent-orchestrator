@@ -7629,5 +7629,6 @@
 	"backlog.showIgnored": "Yok sayılan {{count}} bileti göster",
 	"backlog.noNewTickets": "Yeni bilet yok.",
 	"backlog.needsRule": "Hangi biletlerin izleneceğini seçin: projenin issue ayarlarında bir atanan belirleyin veya bilet eklerken bir Linear ekibi seçin.",
-	"backlog.projectSettings": "Proje ayarları"
+	"backlog.projectSettings": "Proje ayarları",
+	"backlog.historyTruncated": "Daha eski görevler gösterilmiyor."
 }

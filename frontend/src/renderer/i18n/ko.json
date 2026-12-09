@@ -7650,5 +7650,6 @@
 	"backlog.showIgnored": "무시한 {{count}}개 보기",
 	"backlog.noNewTickets": "새 티켓이 없습니다.",
 	"backlog.needsRule": "볼 티켓을 정하세요. 이 프로젝트의 이슈 설정에서 담당자를 지정하거나, 티켓을 추가할 때 Linear 팀을 선택합니다.",
-	"backlog.projectSettings": "프로젝트 설정"
+	"backlog.projectSettings": "프로젝트 설정",
+	"backlog.historyTruncated": "이전 작업은 표시되지 않습니다."
 }

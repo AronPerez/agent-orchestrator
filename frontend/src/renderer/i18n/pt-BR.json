@@ -7891,5 +7891,6 @@
 	"backlog.showIgnored": "Mostrar {{count}} ignorados",
 	"backlog.noNewTickets": "Nenhum ticket novo.",
 	"backlog.needsRule": "Escolha quais tickets acompanhar: defina um responsável nas configurações de issues do projeto ou escolha um time do Linear ao adicionar tickets.",
-	"backlog.projectSettings": "Configurações do projeto"
+	"backlog.projectSettings": "Configurações do projeto",
+	"backlog.historyTruncated": "As tarefas mais antigas não são exibidas."
 }

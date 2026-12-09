@@ -7650,5 +7650,6 @@
 	"backlog.showIgnored": "無視した {{count}} 件を表示",
 	"backlog.noNewTickets": "新しいチケットはありません。",
 	"backlog.needsRule": "見るチケットを選んでください。このプロジェクトの Issue 設定で担当者を設定するか、チケットを追加するときに Linear のチームを選びます。",
-	"backlog.projectSettings": "プロジェクト設定"
+	"backlog.projectSettings": "プロジェクト設定",
+	"backlog.historyTruncated": "古いタスクは表示されません。"
 }

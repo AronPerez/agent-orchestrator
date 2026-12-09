@@ -8117,5 +8117,6 @@
 	"backlog.showIgnored": "Показать скрытые: {{count}}",
 	"backlog.noNewTickets": "Новых задач нет.",
 	"backlog.needsRule": "Выберите, за какими задачами следить: укажите исполнителя в настройках задач проекта или выберите команду Linear при добавлении задач.",
-	"backlog.projectSettings": "Настройки проекта"
+	"backlog.projectSettings": "Настройки проекта",
+	"backlog.historyTruncated": "Более старые задачи не показаны."
 }

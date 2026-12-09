@@ -7629,5 +7629,6 @@
 	"backlog.showIgnored": "Show {{count}} ignored",
 	"backlog.noNewTickets": "No new tickets.",
 	"backlog.needsRule": "Choose which tickets to watch: set an assignee in this project's issue settings, or pick a Linear team when adding tickets.",
-	"backlog.projectSettings": "Project settings"
+	"backlog.projectSettings": "Project settings",
+	"backlog.historyTruncated": "Older tasks are not shown."
 }
