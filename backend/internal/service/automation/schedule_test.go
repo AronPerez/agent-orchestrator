@@ -327,9 +327,10 @@ func TestCronStepRunsAcrossDST(t *testing.T) {
 	// 01:10 EST: 01:30 EST, then 03:00 and 03:30 EDT.
 	assertRuns(t, "*/30 spring forward", ny("*/30 * * * *", utc(time.March, 8, 6, 10), 3),
 		utc(time.March, 8, 6, 30), utc(time.March, 8, 7, 0), utc(time.March, 8, 7, 30))
-	// 23:10 EST: 00:00 EST, the nonexistent 02:00 (06:00 UTC), 04:00 EDT, 06:00 EDT.
+	// 23:10 EST: 00:00 EST, the skipped 02:00 when the clocks jump to 03:00 EDT
+	// (07:00 UTC), then 04:00 and 06:00 EDT.
 	assertRuns(t, "0 */2 spring forward", ny("0 */2 * * *", utc(time.March, 8, 4, 10), 4),
-		utc(time.March, 8, 5, 0), utc(time.March, 8, 6, 0), utc(time.March, 8, 8, 0), utc(time.March, 8, 10, 0))
+		utc(time.March, 8, 5, 0), utc(time.March, 8, 7, 0), utc(time.March, 8, 8, 0), utc(time.March, 8, 10, 0))
 	// 00:40 EDT: 01:00 and 01:30 EDT, then 02:00 and 02:30 EST.
 	assertRuns(t, "*/30 fall back", ny("*/30 * * * *", utc(time.November, 1, 4, 40), 4),
 		utc(time.November, 1, 5, 0), utc(time.November, 1, 5, 30), utc(time.November, 1, 7, 0), utc(time.November, 1, 7, 30))
