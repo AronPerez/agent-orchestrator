@@ -851,13 +851,13 @@ describe("FleetOverview", () => {
 		expect(onOpen).not.toHaveBeenCalled();
 
 		await userEvent.click(row);
-		expect(screen.queryByRole("group")).not.toBeInTheDocument();
+		expect(screen.queryByRole("group", { name: /^Details for/ })).not.toBeInTheDocument();
 
 		row.focus();
 		fireEvent.keyDown(row, { key: " " });
 		expect(screen.getByRole("group", { name: "Details for Picked worker" })).toBeInTheDocument();
 		fireEvent.keyDown(row, { key: "Escape" });
-		expect(screen.queryByRole("group")).not.toBeInTheDocument();
+		expect(screen.queryByRole("group", { name: /^Details for/ })).not.toBeInTheDocument();
 		expect(row).toHaveFocus();
 
 		await userEvent.click(screen.getByRole("treeitem", { name: /^Orphan/ }));
@@ -866,8 +866,108 @@ describe("FleetOverview", () => {
 		expect(screen.queryByRole("group", { name: "Details for Orphan" })).not.toBeInTheDocument();
 		expect(screen.getByRole("group", { name: "Details for Coordinator" })).toHaveTextContent("No recorded parent");
 		await userEvent.click(screen.getByRole("button", { name: "Close details" }));
-		expect(screen.queryByRole("group")).not.toBeInTheDocument();
+		expect(screen.queryByRole("group", { name: /^Details for/ })).not.toBeInTheDocument();
 		expect(screen.getByRole("treeitem", { name: /^Coordinator/ })).toHaveFocus();
+	});
+
+	describe("narrowing by search and state", () => {
+		const titles = () => screen.queryAllByRole("treeitem").map((row) => row.getAttribute("aria-label")!.split(",")[0]);
+		const stateButton = (name: RegExp) => within(screen.getByRole("group", { name: "Show one state" })).getByRole("button", { name });
+		const manager = session("manager", "Release manager", "working");
+		const blocked = session("blocked", "Answer deploy question", "needs_input", { parentSessionId: manager.id });
+		const docs = session("docs", "Write release notes", "idle", { parentSessionId: manager.id, prs: [pr(12, { state: "merged" })] });
+		const other = session("other", "Tidy the changelog", "working");
+		const fleet = [workspace("alpha", "Alpha", [manager, blocked, docs]), workspace("beta", "Beta", [other])];
+
+		it("keeps the sessions a search matches and the rows that lead to them", async () => {
+			render(<FleetOverview localWorkspaces={fleet} onOpen={vi.fn()} />);
+			const search = screen.getByRole("searchbox", { name: "Search fleet" });
+
+			await userEvent.type(search, "DEPLOY");
+			expect(titles()).toEqual(["This computer", "Alpha", "Release manager", "Answer deploy question"]);
+			// A parent kept only for its match has nothing else under it.
+			fold(screen.getByRole("treeitem", { name: /^Release manager/ }));
+			expect(screen.getByRole("treeitem", { name: /^Release manager/ })).toHaveTextContent("1 Needs you");
+			expect(screen.getByRole("treeitem", { name: /^Release manager/ })).not.toHaveTextContent("Idle");
+
+			// Searched as the board searches: every word, and a PR number too.
+			await userEvent.clear(search);
+			await userEvent.type(search, "notes #12");
+			expect(titles()).toEqual(["This computer", "Alpha", "Release manager", "Write release notes"]);
+			// A search that matches a parent does not bring its children.
+			await userEvent.clear(search);
+			await userEvent.type(search, "manager");
+			expect(titles()).toEqual(["This computer", "Alpha", "Release manager"]);
+			expect(screen.getByRole("treeitem", { name: /^Release manager/ })).not.toHaveAttribute("aria-expanded");
+
+			await userEvent.clear(search);
+			expect(titles()).toHaveLength(7);
+		});
+
+		it("shows one state at a time, counts the whole fleet on the buttons, and combines with a search", async () => {
+			render(<FleetOverview localWorkspaces={fleet} onOpen={vi.fn()} />);
+			expect(stateButton(/^Needs you/)).toHaveTextContent("Needs you1");
+			expect(stateButton(/^Working/)).toHaveTextContent("Working2");
+			expect(stateButton(/^Idle/)).toHaveTextContent("Idle1");
+			// A state nothing is in has no button.
+			expect(within(screen.getByRole("group", { name: "Show one state" })).getAllByRole("button")).toHaveLength(3);
+
+			await userEvent.click(stateButton(/^Working/));
+			expect(stateButton(/^Working/)).toHaveAttribute("aria-pressed", "true");
+			expect(titles()).toEqual(["This computer", "Alpha", "Release manager", "Beta", "Tidy the changelog"]);
+
+			await userEvent.type(screen.getByRole("searchbox", { name: "Search fleet" }), "tidy");
+			expect(titles()).toEqual(["This computer", "Beta", "Tidy the changelog"]);
+			// The numbers do not move with what is typed.
+			expect(stateButton(/^Working/)).toHaveTextContent("Working2");
+
+			await userEvent.click(stateButton(/^Idle/));
+			expect(stateButton(/^Working/)).toHaveAttribute("aria-pressed", "false");
+			expect(screen.queryByRole("tree")).not.toBeInTheDocument();
+			expect(screen.getByText("No sessions match.")).toBeInTheDocument();
+
+			await userEvent.click(stateButton(/^Idle/));
+			expect(stateButton(/^Idle/)).toHaveAttribute("aria-pressed", "false");
+			expect(titles()).toEqual(["This computer", "Beta", "Tidy the changelog"]);
+		});
+
+		it("opens saved folds while narrowed, and brings them back after", async () => {
+			render(<FleetOverview localWorkspaces={fleet} onOpen={vi.fn()} />);
+			fold(screen.getByRole("treeitem", { name: /^Alpha/ }));
+			expect(screen.queryByRole("treeitem", { name: /^Answer deploy question/ })).not.toBeInTheDocument();
+
+			await userEvent.click(stateButton(/^Needs you/));
+			expect(titles()).toEqual(["This computer", "Alpha", "Release manager", "Answer deploy question"]);
+			// A fold made while narrowed counts only the matches and is not remembered.
+			const alpha = fold(screen.getByRole("treeitem", { name: /^Alpha/ }));
+			expect(alpha).toHaveTextContent("1 Needs you");
+			expect(alpha).toHaveTextContent("1 Working");
+			expect(alpha).not.toHaveTextContent("Idle");
+			await userEvent.click(stateButton(/^Idle/));
+			expect(titles()).toEqual(["This computer", "Alpha", "Release manager", "Write release notes"]);
+
+			await userEvent.click(stateButton(/^Idle/));
+			expect(screen.getByRole("treeitem", { name: /^Alpha/ })).toHaveAttribute("aria-expanded", "false");
+			expect(titles()).toEqual(["This computer", "Alpha", "Beta", "Tidy the changelog"]);
+		});
+
+		it("leaves out machines with nothing to match and narrows a project's own tab", async () => {
+			const view = render(<FleetOverview localWorkspaces={fleet} onOpen={vi.fn()} remoteHosts={[host("m4", "M4 Mini", "connected")]} />);
+			expect(screen.getByRole("treeitem", { name: /^M4 Mini/ })).toBeInTheDocument();
+			await userEvent.click(stateButton(/^Idle/));
+			expect(screen.queryByRole("treeitem", { name: /^M4 Mini/ })).not.toBeInTheDocument();
+			view.unmount();
+
+			// A project's tab is searched from its page's own field, so Fleet draws none.
+			const scope = { projectId: "alpha", machineId: LOCAL_HOST };
+			const tab = render(<FleetOverview localWorkspaces={fleet} onOpen={vi.fn()} query="" scope={scope} />);
+			expect(screen.queryByRole("searchbox")).not.toBeInTheDocument();
+			// Only this project's sessions are counted.
+			expect(stateButton(/^Working/)).toHaveTextContent("Working1");
+			expect(titles()).toHaveLength(4);
+			tab.rerender(<FleetOverview localWorkspaces={fleet} onOpen={vi.fn()} query="notes" scope={scope} />);
+			expect(titles()).toEqual(["This computer", "Release manager", "Write release notes"]);
+		});
 	});
 	it("keeps this project's session spawned from another machine as a root that names its parent", async () => {
 		const orchestrator = session("orch", "M6 coordinator", "working", { kind: "orchestrator" });
