@@ -66,7 +66,7 @@ import { listFeatureBuilds, getActiveFeatureBuild } from "./main/feature-builds"
 import { createArchiveIdentityReader, InstalledBuildGuard, sessionsAndReviewsAreIdle, watchInstalledBuild } from "./main/installed-build";
 import { pinRendererResources } from "./main/renderer-resource-cache";
 import { clearMainSentryCache, electronMainSentryDsn, initMainSentry, sanitizeRendererCapture, setMainSentryPlan } from "./main/sentry-main";
-import { applyTelemetryForkDefault } from "./main/telemetry-fork-default";
+import { applyTelemetryForkDefaultOrHoldOff } from "./main/telemetry-fork-default";
 import { cloudPlan } from "./shared/cloud-plan";
 import { TelemetryPolicyAuthority, resolveDesktopDataDir } from "./main/telemetry-policy-file";
 import { DesktopTelemetryController } from "./main/desktop-telemetry-controller";
@@ -5629,7 +5629,7 @@ app.whenReady().then(async () => {
 	app.on("browser-window-focus", () => recheckSavedSignIn(cloudDataDir()));
 	void refreshGitHubOwners();
 	// Fork policy: telemetry is off until the user turns it on.
-	await applyTelemetryForkDefault(desktopDataDir).catch((error: unknown) => console.warn("telemetry fork default failed:", error));
+	const telemetryDefaultRecorded = await applyTelemetryForkDefaultOrHoldOff(desktopDataDir, telemetryIdentity);
 	const authority = new TelemetryPolicyAuthority({ dataDir: desktopDataDir, packagedDefault: false, platform: process.platform });
 	let telemetryRetryTimer: ReturnType<typeof setInterval> | null = null;
 	const syncTelemetryRetryTimer = (view: TelemetryPolicyView) => {
@@ -5657,7 +5657,8 @@ app.whenReady().then(async () => {
 			analytics: Boolean(rendererPostHogKey || process.env.AO_TELEMETRY_POSTHOG_KEY?.trim()),
 			errorEvents: Boolean(electronMainSentryDsn(app.getVersion(), isDev) || daemonSentryDsn(process.env.AO_SENTRY_DSN, app.getVersion(), isDev)),
 		},
-		environmentAllowsEvents: rendererTelemetryEnabled(process.env, app.isPackaged),
+		environmentAllowsEvents: telemetryDefaultRecorded && rendererTelemetryEnabled(process.env, app.isPackaged),
+		heldOff: !telemetryDefaultRecorded,
 		transportFactory: () => initMainSentry(app.getVersion(), desktopDataDir, app.getPath("userData"), isDev),
 		clearTransportCache: () => clearMainSentryCache(app.getPath("userData")),
 		clearRendererQueues: clearRendererTelemetryQueues,

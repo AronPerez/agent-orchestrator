@@ -37,6 +37,8 @@ export class DesktopTelemetryController {
 		authority: Authority;
 		transportFactory: () => Promise<DesktopTelemetryTransport | null>;
 		environmentAllowsEvents: boolean;
+		/** Reports events as off whatever the saved policy says; pair with environmentAllowsEvents: false. */
+		heldOff?: boolean;
 		productionEnabled?: boolean;
 		now?: () => number;
 		broadcast?: (view: TelemetryPolicyView) => void;
@@ -186,7 +188,7 @@ export class DesktopTelemetryController {
 	}
 
 	private toView(snapshot: TelemetryPolicySnapshot, state: TelemetryPolicyView["state"], reason = this.baseReason()): TelemetryPolicyView {
-		return { ...snapshot, state, environmentVeto: !this.options.environmentAllowsEvents, durabilitySupported: this.options.authority.durabilitySupported, reason, keys: this.options.keys };
+		return { ...snapshot, eventsEnabled: snapshot.eventsEnabled && !this.options.heldOff, state, environmentVeto: !this.options.environmentAllowsEvents, durabilitySupported: this.options.authority.durabilitySupported, reason, keys: this.options.keys };
 	}
 
 	private baseReason(): TelemetryPolicyView["reason"] {
