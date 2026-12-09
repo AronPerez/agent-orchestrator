@@ -31,17 +31,23 @@ function serve(ticketAnswer: unknown = { data: { provider: "github", repo: "acme
 	);
 }
 
+let running = new Set<string>(["github:acme/demo#4"]);
+
 function Picker({ mode, onDone }: { mode: "dialog" | "panel"; onDone?: () => void }) {
 	const backlog = useBacklog("demo", { enabled: true });
-	return <AddToQueue backlog={backlog} projectId="demo" mode={mode} onDone={onDone} runningIssues={new Set(["github:acme/demo#4"])} />;
+	return <AddToQueue backlog={backlog} projectId="demo" mode={mode} onDone={onDone} runningIssues={running} />;
 }
 
-const renderPicker = (mode: "dialog" | "panel" = "dialog", onDone?: () => void) =>
-	render(
-		<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+const renderPicker = (mode: "dialog" | "panel" = "dialog", onDone?: () => void) => {
+	const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+	const tree = () => (
+		<QueryClientProvider client={client}>
 			<Picker mode={mode} onDone={onDone} />
-		</QueryClientProvider>,
+		</QueryClientProvider>
 	);
+	const view = render(tree());
+	return { ...view, rerenderPicker: () => view.rerender(tree()) };
+};
 
 const queued = () => POST.mock.calls.map(([, options]) => options.body);
 
@@ -50,6 +56,7 @@ describe("AddToQueue", () => {
 		window.localStorage.clear();
 		GET.mockReset();
 		POST.mockReset().mockResolvedValue({});
+		running = new Set(["github:acme/demo#4"]);
 		serve();
 	});
 
@@ -73,6 +80,38 @@ describe("AddToQueue", () => {
 		expect(screen.getByRole("checkbox", { name: "#4 Ticket #4" })).toBeDisabled();
 		expect(screen.getByText("Running")).toBeInTheDocument();
 		expect(screen.getByText("Queued")).toBeInTheDocument();
+	});
+
+	it("recognises a ticket worked under its short number", async () => {
+		running = new Set(["2", "#4"]);
+		renderPicker();
+		expect(await screen.findByRole("checkbox", { name: "#2 Ticket #2" })).toBeDisabled();
+		expect(screen.getByRole("checkbox", { name: "#4 Ticket #4" })).toBeDisabled();
+		expect(screen.getByRole("checkbox", { name: "#1 Ticket #1" })).toBeEnabled();
+	});
+
+	it("does not send a pick that someone else queued meanwhile", async () => {
+		const view = renderPicker();
+		await userEvent.click(await screen.findByRole("checkbox", { name: "#1 Ticket #1" }));
+		await userEvent.click(screen.getByRole("checkbox", { name: "#2 Ticket #2" }));
+		running = new Set(["github:acme/demo#2"]);
+		view.rerenderPicker();
+		await userEvent.click(screen.getByRole("button", { name: "Queue selected (1)" }));
+		await waitFor(() => expect(queued()).toHaveLength(1));
+		expect(queued()[0].issueId).toBe("github:acme/demo#1");
+	});
+
+	it("stops sending the rest once it is closed", async () => {
+		let release = () => {};
+		POST.mockImplementationOnce(() => new Promise((resolve) => { release = () => resolve({}); }));
+		const view = renderPicker();
+		await userEvent.click(await screen.findByRole("checkbox", { name: "#1 Ticket #1" }));
+		await userEvent.click(screen.getByRole("checkbox", { name: "#2 Ticket #2" }));
+		await userEvent.click(screen.getByRole("button", { name: "Queue selected (2)" }));
+		view.unmount();
+		release();
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		expect(queued()).toHaveLength(1);
 	});
 
 	it("queues one ticket per press in the side panel", async () => {

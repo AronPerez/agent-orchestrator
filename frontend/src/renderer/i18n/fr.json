@@ -7885,5 +7885,6 @@
 	"backlog.queueSelected": "Mettre en file la sélection ({{count}})",
 	"backlog.queueOne": "Mettre en file",
 	"backlog.openConnectors": "Ouvrir les réglages des connecteurs",
-	"backlog.addTickets": "Ajouter des tickets"
+	"backlog.addTickets": "Ajouter des tickets",
+	"backlog.historyTruncated": "Les tâches plus anciennes ne sont pas affichées."
 }
