@@ -7646,5 +7646,14 @@
 	"backlog.queueOne": "キューに入れる",
 	"backlog.openConnectors": "コネクタ設定を開く",
 	"backlog.addTickets": "チケットを追加",
+	"backlog.pageQueues": "キュー",
+	"backlog.pageNew": "新しいチケット",
+	"backlog.openBoard": "ボードを開く",
+	"backlog.noQueueProjects": "ここにはキューを使えるプロジェクトがまだありません。",
+	"backlog.ignore": "無視",
+	"backlog.showIgnored": "無視した {{count}} 件を表示",
+	"backlog.noNewTickets": "新しいチケットはありません。",
+	"backlog.needsRule": "見るチケットを選んでください。このプロジェクトの Issue 設定で担当者を設定するか、チケットを追加するときに Linear のチームを選びます。",
+	"backlog.projectSettings": "プロジェクト設定",
 	"backlog.historyTruncated": "古いタスクは表示されません。"
 }

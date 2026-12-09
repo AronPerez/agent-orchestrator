@@ -7628,5 +7628,14 @@
 	"backlog.queueOne": "加入队列",
 	"backlog.openConnectors": "打开连接器设置",
 	"backlog.addTickets": "添加工单",
+	"backlog.pageQueues": "队列",
+	"backlog.pageNew": "新工单",
+	"backlog.openBoard": "打开看板",
+	"backlog.noQueueProjects": "这里还没有可以排队的项目。",
+	"backlog.ignore": "忽略",
+	"backlog.showIgnored": "显示 {{count}} 个已忽略",
+	"backlog.noNewTickets": "没有新工单。",
+	"backlog.needsRule": "选择要关注的工单：在项目的 Issue 设置中指定负责人，或在添加工单时选择 Linear 团队。",
+	"backlog.projectSettings": "项目设置",
 	"backlog.historyTruncated": "未显示更早的任务。"
 }

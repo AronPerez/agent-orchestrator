@@ -30,6 +30,7 @@ import {
 	Package,
 	Gauge,
 	FolderTree,
+	ListTodo,
 	MoreVertical,
 	PanelLeft,
 	Pin,
@@ -589,6 +590,7 @@ function useSelection() {
 		search: waiting === undefined ? { view: "auto" } : waiting > 0 ? { view: "needs" } : {},
 	}), [navigate]);
 	const goFleet = useCallback(() => void navigate({ to: "/fleet" }), [navigate]);
+	const goBacklog = useCallback(() => void navigate({ to: "/backlog" }), [navigate]);
 	const goThreads = useCallback(() => void navigate({ to: "/threads" }), [navigate]);
 	const goUsage = useCallback(() => void navigate({ to: "/usage" }), [navigate]);
 	const goStandaloneBoard = useCallback(() => void navigate({ to: "/sessions" }), [navigate]);
@@ -619,6 +621,7 @@ function useSelection() {
 		isArtifacts: pathname === "/artifacts",
 		isDecisions: pathname === "/decisions",
 		isFleet: pathname === "/fleet",
+		isBacklog: pathname === "/backlog",
 		isThreads: pathname === "/threads",
 		isUsage: pathname === "/usage",
 		activeRemoteHostId: params.hostId,
@@ -631,6 +634,7 @@ function useSelection() {
 		goArtifacts,
 		goDecisions,
 		goFleet,
+		goBacklog,
 		goThreads,
 		goUsage,
 		goStandaloneBoard,
@@ -641,7 +645,7 @@ function useSelection() {
 		goSettings,
 		goProject,
 		goSession,
-	}), [goArtifacts, goAutomations, goDecisions, goFleet, goThreads, goUsage, goConnectMobile, goGlobalSettings, goHome, goProject, goSession, goSettings, goStandaloneBoard, params.hostId, params.projectId, params.sessionId, pathname]);
+	}), [goArtifacts, goAutomations, goDecisions, goFleet, goBacklog, goThreads, goUsage, goConnectMobile, goGlobalSettings, goHome, goProject, goSession, goSettings, goStandaloneBoard, params.hostId, params.projectId, params.sessionId, pathname]);
 }
 
 // The sidebar's resize line traces the center panel's left border, wherever its inset puts it.
@@ -1273,6 +1277,15 @@ export const Sidebar = memo(function Sidebar({
 							label={t("fleet.tab")}
 							onClick={selection.goFleet}
 							tooltip={isCollapsed ? t("fleet.tab") : undefined}
+						/>
+					</SidebarMenuItem>
+					<SidebarMenuItem>
+						<SidebarTopNavRow
+							active={selection.isBacklog}
+							icon={<ListTodo aria-hidden="true" />}
+							label={t("backlog.tab")}
+							onClick={selection.goBacklog}
+							tooltip={isCollapsed ? t("backlog.tab") : undefined}
 						/>
 					</SidebarMenuItem>
 					{/* The comment threads the person is in, once the control plane has the view. */}
