@@ -25,6 +25,20 @@ test("project fleet shows hierarchy and a session's work @T0", async ({ page }, 
 	// Picking another session moves the one details block under it.
 	await expect(page.getByRole("group", { name: "Selected session" })).toHaveCount(1);
 	await expect(details.getByText(/CI:/)).toBeVisible();
+	// The project's own search field narrows its Fleet tab: the match stays with the rows that lead to it.
+	const rowCount = await page.getByRole("treeitem").count();
+	await page.getByRole("searchbox", { name: "Search through board" }).fill("reviewer feedback");
+	await expect(page.getByRole("treeitem")).toHaveCount(4);
+	await expect(page.getByRole("treeitem", { name: /^Build screenshot-ready dashboard data, Manager/ })).toBeVisible();
+	await expect(details.getByText(/CI:/)).toBeVisible();
+	// A state button narrows it further, and a second press lets go.
+	const working = page.getByRole("group", { name: "Show one state" }).getByRole("button", { name: /^Working/ });
+	await working.click();
+	await expect(page.getByText("No sessions match.")).toBeVisible();
+	await working.click();
+	await page.getByRole("searchbox", { name: "Search through board" }).fill("");
+	await expect(page.getByRole("treeitem")).toHaveCount(rowCount);
+	await expect(page.getByRole("searchbox", { name: "Search fleet" })).toHaveCount(0);
 	await page.setViewportSize({ width: 640, height: 900 });
 	await page.emulateMedia({ colorScheme: "light" });
 	await expect(page.getByRole("button", { name: "Open session" })).toBeVisible();
