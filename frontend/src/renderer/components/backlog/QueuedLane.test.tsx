@@ -27,7 +27,9 @@ const task = (id: string, priority: BacklogTask["priority"], extra: Partial<Back
 
 function serve(tasks: BacklogTask[], slots = { used: 1, limit: 3 }) {
 	GET.mockImplementation(async (path: string) =>
-		path === "/api/v1/backlog"
+		path === "/api/v1/projects/{id}/tickets"
+			? { data: { provider: "github", repo: "acme/demo", tickets: [] } }
+			: path === "/api/v1/backlog"
 			? { data: { tasks, projects: [{ projectId: "demo", slots }] }, response: { status: 200 } }
 			: { data: { status: "ok", project: { id: "demo", name: "Demo", config: { defaultBranch: "develop", concurrency: { maxStartsPerPass: 1 } } } } },
 	);
@@ -35,7 +37,7 @@ function serve(tasks: BacklogTask[], slots = { used: 1, limit: 3 }) {
 
 function Lane({ offlineHost }: { offlineHost?: string }) {
 	const backlog = useBacklog("demo", { enabled: !offlineHost });
-	return <QueuedLane backlog={backlog} scopeKey="demo" where="Demo" offlineHost={offlineHost} onOpenSession={() => undefined} />;
+	return <QueuedLane backlog={backlog} projectId="demo" scopeKey="demo" where="Demo" offlineHost={offlineHost} onOpenSession={() => undefined} />;
 }
 
 const renderLane = (props: { offlineHost?: string } = {}) =>
@@ -84,6 +86,7 @@ describe("QueuedLane", () => {
 		serve([task("a", "normal")]);
 		renderLane();
 		await userEvent.click(await screen.findByRole("button", { name: "Add" }));
+		await userEvent.click(screen.getByRole("tab", { name: "Write one" }));
 		await userEvent.type(screen.getByRole("textbox", { name: "Task" }), "Fix the flaky test");
 		await userEvent.click(screen.getByRole("button", { name: "Queue task" }));
 		await waitFor(() =>
@@ -126,6 +129,7 @@ describe("QueuedLane", () => {
 		);
 		await screen.findByRole("button", { name: "Show the Queued lane" });
 		await userEvent.click(screen.getByRole("button", { name: "Add a task" }));
+		await userEvent.click(screen.getByRole("tab", { name: "Write one" }));
 		await userEvent.type(screen.getByRole("textbox", { name: "Task" }), "Half written");
 		serve([task("from-elsewhere", "normal")]);
 		await client.refetchQueries();

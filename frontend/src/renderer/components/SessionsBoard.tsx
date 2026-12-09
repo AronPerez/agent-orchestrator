@@ -470,7 +470,6 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 					backlog={backlog}
 					projectId={workspace.id}
 					hostId={hostId}
-					where={hostLabel ? `${workspace.name} · ${hostLabel}` : workspace.name}
 					offlineHost={hostOffline ? hostLabel : undefined}
 					intakeOn={projectSettings.query.data?.config?.trackerIntake?.enabled}
 					sessions={workspace.sessions}
@@ -560,6 +559,9 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 						leading={showQueue && workspace ? (
 							<QueuedLane
 								backlog={backlog}
+								projectId={workspace.id}
+								hostId={hostId}
+								runningIssues={new Set(workspace.sessions.filter((candidate) => !candidate.isTerminated && candidate.issueId).map((candidate) => candidate.issueId!))}
 								scopeKey={scopeKey}
 								where={hostLabel ? `${workspace.name} · ${hostLabel}` : workspace.name}
 								offlineHost={hostOffline ? hostLabel : undefined}

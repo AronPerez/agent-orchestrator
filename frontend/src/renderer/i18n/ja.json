@@ -7627,5 +7627,19 @@
 	"backlog.statusRemoved": "削除済み",
 	"backlog.statusExpired": "期限切れ",
 	"backlog.queueAgain": "もう一度キューに入れる",
-	"backlog.truncated": "最初の 500 件のみ表示しています。"
+	"backlog.truncated": "最初の 500 件のみ表示しています。",
+	"backlog.sourceLabel": "チケットの取得元",
+	"backlog.sourceIssues": "Issue",
+	"backlog.sourceLinear": "Linear",
+	"backlog.sourceWrite": "自分で書く",
+	"backlog.searchTickets": "チケットを検索",
+	"backlog.team": "チームキー",
+	"backlog.assignedToMe": "自分に割り当て",
+	"backlog.noTickets": "一致する未完了のチケットはありません。",
+	"backlog.ticketRunning": "実行中",
+	"backlog.ticketPriority": "チケットの優先度",
+	"backlog.queueSelected": "選択をキューに入れる（{{count}}）",
+	"backlog.queueOne": "キューに入れる",
+	"backlog.openConnectors": "コネクタ設定を開く",
+	"backlog.addTickets": "チケットを追加"
 }

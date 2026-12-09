@@ -7606,5 +7606,19 @@
 	"backlog.statusRemoved": "Kaldırıldı",
 	"backlog.statusExpired": "Süresi doldu",
 	"backlog.queueAgain": "Yeniden sıraya al",
-	"backlog.truncated": "Yalnızca ilk 500 görev gösteriliyor."
+	"backlog.truncated": "Yalnızca ilk 500 görev gösteriliyor.",
+	"backlog.sourceLabel": "Bilet kaynağı",
+	"backlog.sourceIssues": "Issue'lar",
+	"backlog.sourceLinear": "Linear",
+	"backlog.sourceWrite": "Kendin yaz",
+	"backlog.searchTickets": "Bilet ara",
+	"backlog.team": "Ekip anahtarı",
+	"backlog.assignedToMe": "Bana atananlar",
+	"backlog.noTickets": "Eşleşen açık bilet yok.",
+	"backlog.ticketRunning": "Çalışıyor",
+	"backlog.ticketPriority": "Biletin önceliği",
+	"backlog.queueSelected": "Seçilenleri sıraya al ({{count}})",
+	"backlog.queueOne": "Sıraya al",
+	"backlog.openConnectors": "Bağlayıcı ayarlarını aç",
+	"backlog.addTickets": "Bilet ekle"
 }

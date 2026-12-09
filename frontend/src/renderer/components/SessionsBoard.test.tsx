@@ -241,7 +241,7 @@ describe("SessionsBoard", () => {
 		renderBoard("p1");
 
 		await userEvent.click(await screen.findByRole("button", { name: "Backlog" }));
-		expect(await screen.findByRole("button", { name: "Add a task" })).toBeInTheDocument();
+		expect(await screen.findByRole("button", { name: "Add tickets" })).toBeInTheDocument();
 	});
 
 	it("keeps the queue on screen when a search matches no session", async () => {

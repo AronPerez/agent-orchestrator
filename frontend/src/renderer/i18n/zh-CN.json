@@ -7609,5 +7609,19 @@
 	"backlog.statusRemoved": "已移除",
 	"backlog.statusExpired": "已过期",
 	"backlog.queueAgain": "重新加入队列",
-	"backlog.truncated": "仅显示前 500 个任务。"
+	"backlog.truncated": "仅显示前 500 个任务。",
+	"backlog.sourceLabel": "工单来源",
+	"backlog.sourceIssues": "Issue",
+	"backlog.sourceLinear": "Linear",
+	"backlog.sourceWrite": "自己写一个",
+	"backlog.searchTickets": "搜索工单",
+	"backlog.team": "团队代号",
+	"backlog.assignedToMe": "指派给我",
+	"backlog.noTickets": "没有匹配的未关闭工单。",
+	"backlog.ticketRunning": "运行中",
+	"backlog.ticketPriority": "工单自带优先级",
+	"backlog.queueSelected": "将所选加入队列（{{count}}）",
+	"backlog.queueOne": "加入队列",
+	"backlog.openConnectors": "打开连接器设置",
+	"backlog.addTickets": "添加工单"
 }
