@@ -21,7 +21,8 @@ usage() {
 
 release=""
 ref=""
-repo=https://github.com/AronPerez/agent-orchestrator.git
+default_repo=https://github.com/AronPerez/agent-orchestrator.git
+repo="$default_repo"
 bundle=""
 tunnel=true
 while (($#)); do
@@ -40,6 +41,12 @@ sources=0
 for chosen in "$release" "$ref" "$bundle"; do [[ -z "$chosen" ]] || sources=$((sources + 1)); done
 ((sources <= 1)) || { printf '%s\n' '--release, --ref and --bundle cannot be combined.' >&2; exit 2; }
 ((sources == 1)) || release=latest
+# What an upgrade must repeat: a branch build, LAN access and another repository.
+# A pinned --release is not repeated, so an upgrade gets the latest one.
+upgrade_args=""
+[[ -z "$ref" || -n "$bundle" ]] || upgrade_args+=" --ref $ref"
+"$tunnel" || upgrade_args+=" --lan"
+[[ "$repo" == "$default_repo" ]] || upgrade_args+=" --repo $repo"
 # The --bundle path fetches the installer from this ref.
 [[ -n "$ref" || -z "$bundle" ]] || ref=develop
 
@@ -172,5 +179,5 @@ bash "$installer" "${args[@]}"
 
 printf '\nDay-two commands: %s\n' "$HOME/.ao/host/current/resources/daemon/ao remote-host status"
 printf 'Service logs: journalctl --user -u ao-self-hosted.service -n 100 --no-pager\n'
-printf 'Upgrade: curl -fsSL https://raw.githubusercontent.com/%s/develop/scripts/bootstrap-fork-host.sh | bash\n' "$repo_path"
+printf 'Upgrade: curl -fsSL https://raw.githubusercontent.com/%s/develop/scripts/bootstrap-fork-host.sh | bash%s\n' "$repo_path" "${upgrade_args:+ -s --$upgrade_args}"
 printf "\nIn this fork's desktop app, turn on Settings → Remote hosts → Connect to remote hosts, then Add host with the details above.\n"

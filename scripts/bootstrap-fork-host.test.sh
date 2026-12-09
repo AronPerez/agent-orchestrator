@@ -96,7 +96,7 @@ case "${1:-}" in
 		! grep -q cloudflared "$TEST_LOG_DIR/apt-get.log" || fail 'reinstalled a present cloudflared'
 		grep -q 'turn on Settings → Remote hosts → Connect to remote hosts, then Add host' "$tmp/out" || fail 'missing the fork pairing hint'
 		! grep -q 'only in upstream' "$tmp/out" || fail 'told the user to ignore a page this fork has'
-		grep -q 'Upgrade: curl -fsSL https://raw.githubusercontent.com/AronPerez/agent-orchestrator/develop/scripts/bootstrap-fork-host.sh | bash' "$tmp/out" || fail 'upgrade hint does not name the fork command'
+		grep -q 'Upgrade: curl -fsSL https://raw.githubusercontent.com/AronPerez/agent-orchestrator/develop/scripts/bootstrap-fork-host.sh | bash$' "$tmp/out" || fail 'upgrade hint does not name the fork command'
 		grep -q 'Address: http://192.0.2.1:3011' "$tmp/out" || fail 'installer output not shown'
 		;;
 	release-tag)
@@ -130,7 +130,7 @@ case "${1:-}" in
 		! grep -q cloudflared "$TEST_LOG_DIR/apt-get.log" || fail 'reinstalled a present cloudflared'
 		grep -q 'turn on Settings → Remote hosts → Connect to remote hosts, then Add host' "$tmp/out" || fail 'missing the fork pairing hint'
 		! grep -q 'only in upstream' "$tmp/out" || fail 'told the user to ignore a page this fork has'
-		grep -q 'Upgrade: curl -fsSL https://raw.githubusercontent.com/AronPerez/agent-orchestrator/develop/scripts/bootstrap-fork-host.sh | bash' "$tmp/out" || fail 'upgrade hint does not name the fork command'
+		grep -q 'Upgrade: curl -fsSL https://raw.githubusercontent.com/AronPerez/agent-orchestrator/develop/scripts/bootstrap-fork-host.sh | bash -s -- --ref develop$' "$tmp/out" || fail 'upgrade hint does not name the fork command'
 		grep -q 'Address: http://192.0.2.1:3011' "$tmp/out" || fail 'installer output not shown'
 		;;
 	lan-ref)
@@ -139,12 +139,15 @@ case "${1:-}" in
 		grep -qE '^clone .*--branch my-branch ' "$TEST_LOG_DIR/git.log" || fail 'did not clone the requested ref'
 		[[ "$(cat "$TEST_SETUP_ARGS")" == "--bundle "*"/frontend/dist-host/ao-host-linux-arm64.tar.gz" ]] || fail "installer args: $(cat "$TEST_SETUP_ARGS")"
 		! grep -q cloudflared "$TEST_LOG_DIR/apt-get.log" || fail '--lan installed cloudflared'
+		# Upgrading must not turn a LAN host into a tunnelled one, or a branch build into a release.
+		grep -q 'bootstrap-fork-host.sh | bash -s -- --ref my-branch --lan$' "$tmp/out" || fail 'upgrade hint dropped the install options'
 		;;
 	bundle)
 		: > "$tmp/prebuilt.tar.gz"
-		run --lan --bundle "$tmp/prebuilt.tar.gz" || fail 'bundle run failed'
+		run --lan --bundle "$tmp/prebuilt.tar.gz" --repo https://github.com/someone/their-fork || fail 'bundle run failed'
+		grep -q 'raw.githubusercontent.com/someone/their-fork/develop/scripts/bootstrap-fork-host.sh | bash -s -- --lan --repo https://github.com/someone/their-fork$' "$tmp/out" || fail 'upgrade hint dropped the repository'
 		[[ ! -e "$TEST_LOG_DIR/git.log" && ! -e "$TEST_LOG_DIR/npm.log" ]] || fail '--bundle still cloned or built'
-		grep -q 'raw.githubusercontent.com/AronPerez/agent-orchestrator/develop/scripts/setup-self-hosted.sh' "$TEST_LOG_DIR/curl.log" || fail 'installer not fetched from the fork at the ref'
+		grep -q 'raw.githubusercontent.com/someone/their-fork/develop/scripts/setup-self-hosted.sh' "$TEST_LOG_DIR/curl.log" || fail 'installer not fetched from the fork at the ref'
 		[[ "$(cat "$TEST_SETUP_ARGS")" == "--bundle $tmp/prebuilt.tar.gz" ]] || fail "installer args: $(cat "$TEST_SETUP_ARGS")"
 		;;
 	unsupported)
