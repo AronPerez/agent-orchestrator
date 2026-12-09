@@ -779,7 +779,9 @@ export function registerRemotesIpc(
 		return body;
 	}));
 	const updatableHost = async (url: string) => {
-		const account = await accountID();
+		// Hand-paired hosts need no Cloud account (a fork build has none); owned()
+		// still keeps an account's hosts to that account.
+		const account = await getAccountId();
 		const entry = (await owned()).find((saved) => saved.url === url);
 		if (!entry?.hostId) throw new ExpectedIpcError("Host does not belong to this account.");
 		const localHostId = await requireLocalIdentity();
