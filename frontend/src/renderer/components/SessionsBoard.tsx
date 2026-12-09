@@ -484,6 +484,7 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 					localHostId={localHostId}
 					localWorkspaces={localWorkspaceQuery.data ?? []}
 					onOpen={openFleetSession}
+					query={deferredSearchQuery}
 					remoteHosts={fleetRemoteHosts}
 					remoteWorkspaces={fleetRemoteWorkspaces}
 					remoteFailedHostIds={shell?.remoteFailedHostIds}

@@ -21,12 +21,14 @@ import { useTranslation } from "react-i18next";
 import { Bot, ChevronDown, ChevronRight, Folder, Monitor, Server, Users, Workflow } from "@/components/app-icons";
 import type { RemoteHost } from "../hooks/useRemoteHosts";
 import type { MessageKey } from "../i18n";
+import { boardSearchText, boardSearchTokens } from "../lib/board-search";
 import { scopeFleetTree } from "../lib/fleet-scope";
 import { LOCAL_HOST } from "../lib/hosts";
 import { getAttentionZoneViewForZone, getSessionStatusView } from "../lib/session-presentation";
 import { cn } from "../lib/utils";
 import { CLOUD_PROJECT_KIND, type WorkspaceSession, type WorkspaceSummary } from "../types/workspace";
 import { FleetSessionDetails } from "./FleetSessionDetails";
+import { ToolbarSearch } from "./PageToolbar";
 import { Button } from "./ui/button";
 import { Pressable } from "./ui/pressable";
 
@@ -89,9 +91,17 @@ type ScmRollup = {
 };
 
 const rollupOrder: AttentionZone[] = ["action", "merge", "pending", "working", "done"];
+/**
+ * A session's state as Fleet says it. The shared zones have no place for an
+ * idle session and file it under Working, so a branch with nothing running
+ * read as busy; here idle is a state of its own, after Working.
+ */
+type FleetState = AttentionZone | "idle";
+const stateOrder: FleetState[] = ["action", "merge", "pending", "working", "idle", "done"];
 /** A row's left padding; its title starts one chevron and gap (28px) further in. */
 const rowIndent = (depth: number) => 12 + (depth - 1) * 20;
 const FLEET_COLLAPSE_STORAGE_KEY = "ao.fleet.branch-state.v1";
+const NO_FOLDS: ReadonlySet<string> = new Set();
 
 function readCollapsePreferences(): FleetCollapsePreferences {
 	try {
@@ -240,24 +250,20 @@ function flattenRows(
 	return rows;
 }
 
-type RollupEntry = { key: string; count: number; label: string; dotClassName: string };
+type RollupEntry = { key: FleetState; count: number; label: string; dotClassName: string };
 
-/**
- * What a roll-up says, in order. The shared zones have no place for an idle
- * session and file it under Working, so a branch with nothing running read as
- * busy. Here idle sessions are taken out of Working and counted on their own.
- */
+function stateView(state: FleetState, t: TFunction): { label: string; dotClassName: string } {
+	if (state === "idle") return { label: getSessionStatusView("idle", t).label, dotClassName: "bg-muted-foreground/60" };
+	const view = getAttentionZoneViewForZone(state, t);
+	return { label: view.label, dotClassName: view.dotClassName };
+}
+
+/** What a roll-up says, in order: idle sessions are taken out of Working and counted on their own. */
 function rollupEntries(rollup: FleetRollup, idle: number, t: TFunction): RollupEntry[] {
-	const entries: RollupEntry[] = [];
-	for (const zone of rollupOrder) {
-		const count = zone === "working" ? rollup.working - idle : rollup[zone];
-		const view = getAttentionZoneViewForZone(zone, t);
-		if (count > 0) entries.push({ key: zone, count, label: view.label, dotClassName: view.dotClassName });
-		if (zone === "working" && idle > 0) {
-			entries.push({ key: "idle", count: idle, label: getSessionStatusView("idle", t).label, dotClassName: "bg-muted-foreground/60" });
-		}
-	}
-	return entries;
+	const count = (state: FleetState) => state === "idle" ? idle : state === "working" ? rollup.working - idle : rollup[state];
+	return stateOrder
+		.map((state) => ({ key: state, count: count(state), ...stateView(state, t) }))
+		.filter((entry) => entry.count > 0);
 }
 
 function Rollup({ rollup, idle }: { rollup: FleetRollup; idle: number }) {
@@ -340,6 +346,39 @@ function fleetRollupStatus(session: WorkspaceSession): SessionStatus {
 		: deliveryStatus;
 }
 
+const isIdle = (node: FleetSessionNode<WorkspaceSession>) =>
+	node.zone === "working" && fleetRollupStatus(node.session) === "idle";
+const fleetState = (node: FleetSessionNode<WorkspaceSession>): FleetState => isIdle(node) ? "idle" : node.zone;
+
+/**
+ * The tree with only the sessions that match and the rows that lead to them.
+ * Roll-ups are counted again over what is left, so a row folded while the tree
+ * is narrowed counts its matches, not everything it held before.
+ */
+function narrowFleet(
+	projects: readonly FleetProjectNode<WorkspaceSession>[],
+	matches: (node: FleetSessionNode<WorkspaceSession>) => boolean,
+): FleetProjectNode<WorkspaceSession>[] {
+	const sum = (rollups: readonly FleetRollup[]) => {
+		const total = emptyFleetRollup();
+		for (const rollup of rollups) for (const zone of rollupOrder) total[zone] += rollup[zone];
+		return total;
+	};
+	const withOwn = (node: FleetSessionNode<WorkspaceSession>) => ({ ...node.rollup, [node.zone]: node.rollup[node.zone] + 1 });
+	const narrowSessions = (nodes: readonly FleetSessionNode<WorkspaceSession>[]): FleetSessionNode<WorkspaceSession>[] =>
+		nodes.flatMap((node) => {
+			const children = narrowSessions(node.children);
+			return children.length || matches(node) ? [{ ...node, children, rollup: sum(children.map(withOwn)) }] : [];
+		});
+	return projects.flatMap((project) => {
+		const machines = project.machines.flatMap((machine) => {
+			const sessions = narrowSessions(machine.sessions);
+			return sessions.length ? [{ ...machine, sessions, rollup: sum(sessions.map(withOwn)) }] : [];
+		});
+		return machines.length ? [{ ...project, machines, rollup: sum(machines.map((machine) => machine.rollup)) }] : [];
+	});
+}
+
 function hasChildren(row: FleetOverviewRow): boolean {
 	switch (row.kind) {
 		case "host": return row.group.branches.length > 0;
@@ -368,7 +407,13 @@ export function FleetOverview({
 	remoteLoadedSessionHostIds,
 	onOpen,
 	scope,
+	query: pageQuery,
 }: {
+	/**
+	 * The page's own search text. A page that already has a search field (a
+	 * project's board) hands its text over and Fleet draws no second field.
+	 */
+	query?: string;
 	/**
 	 * Show one project on one machine (a project's own Fleet tab). The whole
 	 * fleet is still built so cross-machine lineage resolves, then only the
@@ -390,6 +435,10 @@ export function FleetOverview({
 	const [showArchived, setShowArchived] = useState(false);
 	const [focusedKey, setFocusedKey] = useState<string>();
 	const [selectedKey, setSelectedKey] = useState<string>();
+	const [ownQuery, setOwnQuery] = useState("");
+	const [stateFilter, setStateFilter] = useState<FleetState>();
+	// Folds made while the tree is narrowed last only as long as that search and state do.
+	const [foldsWhileNarrowed, setFoldsWhileNarrowed] = useState<{ narrowedBy: string; keys: ReadonlySet<string> }>();
 	const rowRefs = useRef(new Map<string, HTMLElement>());
 	const hostsById = useMemo(() => new Map(remoteHosts.map((host) => [host.hostId, host])), [remoteHosts]);
 	const refusedHostIds = useMemo(
@@ -442,7 +491,7 @@ export function FleetOverview({
 	const scopeProjectId = scope?.projectId;
 	const scopeMachineId = scope?.machineId;
 	const scoped = scopeProjectId !== undefined && scopeMachineId !== undefined;
-	const { projects: visibleProjects, adoptedParents } = useMemo(() => {
+	const { projects: allProjects, adoptedParents } = useMemo(() => {
 		if (!scoped) return { projects: fleet.projects, adoptedParents: new Map<string, FleetSessionNode<WorkspaceSession>>() };
 		const target = fleet.scopes.find((candidate) => candidate.project.id === scopeProjectId && candidate.machine.id === scopeMachineId) ?? {
 			project: { id: scopeProjectId, name: scopeProjectId },
@@ -455,6 +504,30 @@ export function FleetOverview({
 		const narrowed = scopeFleetTree(fleet.projects, target);
 		return { projects: orderProjects(narrowed.projects), adoptedParents: narrowed.adoptedParents };
 	}, [fleet, hostsById, scoped, scopeMachineId, scopeProjectId, t]);
+	// Searched as the board searches: every word, in a session's title, ID, branch or PR numbers.
+	const searchWords = boardSearchTokens(pageQuery ?? ownQuery).join(" ");
+	const isNarrowed = Boolean(stateFilter || searchWords);
+	const narrowedBy = `${stateFilter ?? ""}\n${searchWords}`;
+	const visibleProjects = useMemo(() => {
+		if (!stateFilter && !searchWords) return allProjects;
+		const words = searchWords ? searchWords.split(" ") : [];
+		return narrowFleet(allProjects, (node) => {
+			if (stateFilter && fleetState(node) !== stateFilter) return false;
+			const text = words.length ? boardSearchText(node.session) : "";
+			return words.every((word) => text.includes(word));
+		});
+	}, [allProjects, searchWords, stateFilter]);
+	const narrowedFolds = foldsWhileNarrowed?.narrowedBy === narrowedBy ? foldsWhileNarrowed.keys : NO_FOLDS;
+	// The buttons count the whole tree, whatever is typed, so their numbers stay put.
+	const stateCounts = useMemo(() => {
+		const counts = new Map<FleetState, number>();
+		const visit = (node: FleetSessionNode<WorkspaceSession>) => {
+			counts.set(fleetState(node), (counts.get(fleetState(node)) ?? 0) + 1);
+			node.children.forEach(visit);
+		};
+		for (const project of allProjects) for (const machine of project.machines) machine.sessions.forEach(visit);
+		return counts;
+	}, [allProjects]);
 	const scopedHostIds = useMemo(() => new Set(visibleRemoteWorkspaces.map((workspace) => workspace.hostId).filter(Boolean)), [visibleRemoteWorkspaces]);
 	const unscopedHosts = useMemo(
 		() => scoped ? [] : remoteHosts.filter((host) => !scopedHostIds.has(host.hostId)),
@@ -466,6 +539,8 @@ export function FleetOverview({
 		[scoped, visibleProjects],
 	);
 	const collapsed = useMemo(() => {
+		// While narrowed, every branch is open so the matches show; saved folds come back after.
+		if (isNarrowed) return narrowedFolds;
 		const keys = resolveFleetCollapsedKeys(visibleProjects, collapsePreferences);
 		// A machine is the top of the whole-fleet tree, so it starts open whatever
 		// its size; its projects keep the size default. A person's fold still wins.
@@ -484,10 +559,11 @@ export function FleetOverview({
 			}
 		}
 		return keys;
-	}, [collapsePreferences, hostGroups, scoped, visibleProjects]);
+	}, [collapsePreferences, hostGroups, isNarrowed, narrowedFolds, scoped, visibleProjects]);
 	const rows = useMemo(
-		() => flattenRows(visibleProjects, hostGroups, hostOrder, unscopedHosts, collapsed, scoped, adoptedParents),
-		[visibleProjects, hostGroups, hostOrder, unscopedHosts, collapsed, scoped, adoptedParents],
+		// A machine with nothing to show cannot match, so it leaves with the rest.
+		() => flattenRows(visibleProjects, hostGroups, hostOrder, isNarrowed ? [] : unscopedHosts, collapsed, scoped, adoptedParents),
+		[visibleProjects, hostGroups, hostOrder, isNarrowed, unscopedHosts, collapsed, scoped, adoptedParents],
 	);
 	// Session IDs are host-local: history and parents are named per machine.
 	const sessionNames = useMemo(() => {
@@ -504,8 +580,6 @@ export function FleetOverview({
 	// Idle sessions at or under each row: descendants only for a session, like its roll-up.
 	const idleCounts = useMemo(() => {
 		const values = new Map<string, number>();
-		const isIdle = (node: FleetSessionNode<WorkspaceSession>) =>
-			node.zone === "working" && fleetRollupStatus(node.session) === "idle";
 		const visitSession = (node: FleetSessionNode<WorkspaceSession>): number => {
 			const under = node.children.reduce((total, child) => total + visitSession(child), 0);
 			values.set(node.key, under);
@@ -550,6 +624,12 @@ export function FleetOverview({
 	}, [activeFocusKey, focusedKey]);
 
 	const toggle = (key: string) => {
+		if (isNarrowed) {
+			const keys = new Set(narrowedFolds);
+			if (!keys.delete(key)) keys.add(key);
+			setFoldsWhileNarrowed({ narrowedBy, keys });
+			return;
+		}
 		setCollapsePreferences((current) => {
 			const next = rememberFleetCollapsePreference(current, key, !collapsed.has(key));
 			writeCollapsePreferences(next);
@@ -721,13 +801,26 @@ export function FleetOverview({
 
 	return (
 		<section aria-label={t("fleet.title")} className="flex min-h-0 flex-1 flex-col">
-			<div className="flex justify-end border-b border-border px-3 py-2">
+			<div className="flex flex-wrap items-center justify-end gap-x-2 gap-y-1 border-b border-border px-3 py-2">
+				<div aria-label={t("fleet.states")} className="me-auto flex min-w-0 flex-wrap items-center gap-1" role="group">
+					{stateOrder.filter((state) => stateCounts.get(state) || state === stateFilter).map((state) => {
+						const view = stateView(state, t);
+						return (
+							<Button aria-pressed={state === stateFilter} key={state} onClick={() => setStateFilter(state === stateFilter ? undefined : state)} size="sm" variant="quiet">
+								<span aria-hidden="true" className={cn("size-1.5 rounded-full", view.dotClassName)} />
+								{view.label}
+								<span className="tabular-nums text-muted-foreground">{stateCounts.get(state) ?? 0}</span>
+							</Button>
+						);
+					})}
+				</div>
+				{pageQuery === undefined ? <ToolbarSearch label={t("fleet.search")} onQueryChange={setOwnQuery} persistent query={ownQuery} /> : null}
 				<Button aria-pressed={showArchived} onClick={() => setShowArchived((value) => !value)} size="sm" variant="ghost">
 					{t("fleet.showArchived")}
 				</Button>
 			</div>
 			{rows.length === 0 ? (
-				<p className="p-6 text-sm text-muted-foreground">{t("fleet.empty")}</p>
+				<p className="p-6 text-sm text-muted-foreground">{t(isNarrowed ? "fleet.noMatches" : "fleet.empty")}</p>
 			) : (
 				<div aria-label={t("fleet.hierarchy")} className="board-scrollbar min-h-0 flex-1 overflow-y-auto py-1" role="tree">
 					{rows.map((row, index) => {
