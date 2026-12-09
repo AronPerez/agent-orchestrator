@@ -264,7 +264,7 @@ describe("Cloud harness tab", () => {
 		await waitFor(() => expect(openPage()).toBe("cursor"));
 		view.rerender(content("no-such-harness"));
 		await waitFor(() => expect(openPage()).toBeUndefined());
-		expect(screen.getByText("No harnesses match your search.")).toBeInTheDocument();
+		expect(screen.getByText("No agents match your search.")).toBeInTheDocument();
 	});
 
 	it("still lets a person remove a GitHub token they saved before, and offers nothing to save one", async () => {
@@ -369,10 +369,10 @@ describe("Cloud harness tab", () => {
 		expect(within(codex).getByText("Installed version")).toBeInTheDocument();
 		expect(within(codex).getByText("v0.172.0")).toBeInTheDocument();
 		// Claude Code's release is Cloud's to manage, so a missing version is worth saying.
-		fireEvent.click(screen.getByRole("button", { name: "All harnesses" }));
+		fireEvent.click(screen.getByRole("button", { name: "All agents" }));
 		expect(within(await openHarness("claude-code")).getByText("Version unavailable")).toBeInTheDocument();
 		// OpenCode runs whatever its image ships: no Installation card at all.
-		fireEvent.click(screen.getByRole("button", { name: "All harnesses" }));
+		fireEvent.click(screen.getByRole("button", { name: "All agents" }));
 		const opencode = await openHarness("opencode");
 		expect(within(opencode).getByText("Not connected")).toBeInTheDocument();
 		expect(within(opencode).queryByRole("heading", { name: "Installation" })).toBeNull();
@@ -403,7 +403,7 @@ describe("Cloud harness tab", () => {
 		expect(within(claude).getByText("Signed in with an account")).toBeInTheDocument();
 		expect(within(claude).getByRole("button", { name: "Log in again" })).toBeInTheDocument();
 		expect(within(claude).queryByRole("button", { name: "Login" })).toBeNull();
-		fireEvent.click(screen.getByRole("button", { name: "All harnesses" }));
+		fireEvent.click(screen.getByRole("button", { name: "All agents" }));
 		expect(within(await openHarness("codex")).getByText("Using an API key")).toBeInTheDocument();
 	});
 

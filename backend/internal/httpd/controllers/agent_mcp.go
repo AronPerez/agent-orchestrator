@@ -144,6 +144,9 @@ func (c *AgentMCPController) setEnabled(w http.ResponseWriter, r *http.Request) 
 		envelope.WriteError(w, r, apierr.Invalid("INVALID_JSON", "Say whether to turn the tool server on.", nil))
 		return
 	}
+	if c.rejectLANEnable(w, r, req.Name, *req.Enabled) {
+		return
+	}
 	if err := c.Svc.SetEnabled(r.Context(), agentHarness(r), req.Name, *req.Enabled); err != nil {
 		writeAgentMCPError(w, r, err)
 		return

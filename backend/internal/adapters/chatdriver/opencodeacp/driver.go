@@ -40,6 +40,9 @@ func configure(_ context.Context, cfg acpdriver.LaunchConfig) ([]string, map[str
 	if err != nil {
 		return nil, nil, err
 	}
+	if content, err = withinEnvLimit(cfg, content); err != nil {
+		return nil, nil, err
+	}
 	return []string{"acp"}, map[string]string{"OPENCODE_CONFIG_CONTENT": content}, nil
 }
 

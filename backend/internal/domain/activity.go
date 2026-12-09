@@ -25,8 +25,9 @@ const (
 	ActivityExited       ActivityState = "exited"
 )
 
-// ChatTurnFailedEvent is the activity event of a primary Chat turn that failed
-// and left the session waiting on someone to step in.
+// ChatTurnFailedEvent is the activity event of a primary Chat turn that failed.
+// With waiting_input it left the session waiting on someone to step in; with
+// idle the session goes on by itself.
 const ChatTurnFailedEvent = "chat.turn.failed"
 
 // IsSticky reports whether an activity state must NOT be aged/demoted by the

@@ -7,10 +7,10 @@ import "testing"
 func TestAutomationScheduleEndMigrationKeepsExistingRows(t *testing.T) {
 	const baseline int64 = 20261206032731621
 	db := openMigratedDatabaseCopy(t, baseline)
-	mustExec(t, db, `INSERT INTO automations(id,project_id,display_name,prompt,kind,harness,rrule_text,timezone,next_run_at,created_at,updated_at)
+	forkMustExec(t, db, `INSERT INTO automations(id,project_id,display_name,prompt,kind,harness,rrule_text,timezone,next_run_at,created_at,updated_at)
 		VALUES ('daily',NULL,'Digest','Summarise','worker','codex','FREQ=DAILY;BYHOUR=9;BYMINUTE=0;BYSECOND=0','America/Chicago','2026-12-08 15:00:00+00:00',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`)
 	run := `INSERT INTO automation_runs(id,automation_id,scheduled_for,status,created_at,updated_at) VALUES (?,'daily',?,?,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`
-	mustExec(t, db, run, "done", "2026-12-06 15:00:00+00:00", "completed")
+	forkMustExec(t, db, run, "done", "2026-12-06 15:00:00+00:00", "completed")
 	if _, err := db.Exec(run, "early", "2026-12-07 15:00:00+00:00", "skipped"); err == nil {
 		t.Fatal("a skipped run was stored before the migration")
 	}
@@ -27,7 +27,7 @@ func TestAutomationScheduleEndMigrationKeepsExistingRows(t *testing.T) {
 	if err := db.QueryRow(`SELECT status FROM automation_runs WHERE id='done'`).Scan(&status); err != nil || status != "completed" {
 		t.Fatalf("existing run = %q, %v", status, err)
 	}
-	mustExec(t, db, run, "later", "2026-12-07 15:00:00+00:00", "skipped")
+	forkMustExec(t, db, run, "later", "2026-12-07 15:00:00+00:00", "skipped")
 	var integrity string
 	if err := db.QueryRow(`PRAGMA integrity_check`).Scan(&integrity); err != nil || integrity != "ok" {
 		t.Fatalf("integrity %s: %v", integrity, err)

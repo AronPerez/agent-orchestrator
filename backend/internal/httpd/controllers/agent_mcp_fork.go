@@ -54,3 +54,33 @@ func rejectLANAgentMCPTarget(w http.ResponseWriter, r *http.Request, target stri
 	}
 	return true
 }
+
+// rejectLANEnable refuses turning on, from another machine, a server that adding
+// from there would refuse. A name that is not listed is refused too.
+func (c *AgentMCPController) rejectLANEnable(w http.ResponseWriter, r *http.Request, name string, enabled bool) bool {
+	if !enabled || !requestscope.IsLAN(r.Context()) {
+		return false
+	}
+	servers, err := c.Svc.List(r.Context(), agentHarness(r))
+	if err != nil {
+		writeAgentMCPError(w, r, err)
+		return true
+	}
+	target := ""
+	for _, server := range servers {
+		if server.Name == name {
+			target = server.Target
+		}
+	}
+	return rejectLANAgentMCPTarget(w, r, target)
+}
+
+// rejectLANChatMCPEnable refuses turning on a chat's own tool server from
+// another machine: it is known there by name only, so it may run a command.
+func rejectLANChatMCPEnable(w http.ResponseWriter, r *http.Request, enabled bool) bool {
+	if !enabled || !requestscope.IsLAN(r.Context()) {
+		return false
+	}
+	envelope.WriteAPIError(w, r, http.StatusForbidden, "forbidden", "CONNECTOR_COMMAND_LOOPBACK_REQUIRED", "Turn this tool server on from the machine that runs it", nil)
+	return true
+}

@@ -681,6 +681,9 @@ func (c *ConversationsController) setMCPServerEnabled(w http.ResponseWriter, r *
 		envelope.WriteAPIError(w, r, http.StatusBadRequest, "validation", "CHAT_MCP_ENABLED_REQUIRED", "enabled is required", nil)
 		return
 	}
+	if rejectLANChatMCPEnable(w, r, *in.Enabled) {
+		return
+	}
 	if err := c.Svc.SetMCPServerEnabled(r.Context(), domain.SessionID(chi.URLParam(r, "sessionId")), in.Server, *in.Enabled); err != nil {
 		writeConversationError(w, r, err)
 		return
