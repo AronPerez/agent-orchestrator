@@ -374,7 +374,7 @@ describe("FleetOverview", () => {
 		expect(project).not.toHaveTextContent("Ready");
 	});
 
-	it.each(["merged", undefined] as const)("keeps a non-terminated merged session live with scmStatus %s", (scmStatus) => {
+	it.each(["merged", undefined] as const)("counts a non-terminated merged session as idle, not ready or working, with scmStatus %s", (scmStatus) => {
 		const worker = session("worker", "Continue work", "merged", {
 			isTerminated: false,
 			scmStatus,
@@ -384,7 +384,9 @@ describe("FleetOverview", () => {
 
 		expect(screen.getByRole("treeitem", { name: /Continue work/ })).toHaveTextContent("Merged");
 		const project = fold(screen.getByRole("treeitem", { name: /^Project/ }));
-		expect(project).toHaveTextContent("1 Working");
+		// Its work is merged and its agent is still up with nothing to do.
+		expect(project).toHaveTextContent("1 Idle");
+		expect(project).not.toHaveTextContent("Working");
 		expect(project).not.toHaveTextContent("Ready");
 	});
 
@@ -615,6 +617,35 @@ describe("FleetOverview", () => {
 
 		const machines = screen.getAllByRole("treeitem").filter((row) => row.getAttribute("aria-level") === "1");
 		expect(machines.map((row) => row.getAttribute("aria-label")?.split(",")[0])).toEqual(["This computer", "Empty box", "Build box", "Last box"]);
+	});
+
+	it("counts idle sessions as Idle, not Working", () => {
+		const working = session("working", "Ship release", "working");
+		const idleA = session("idle-a", "Waiting on review notes", "idle");
+		const idleB = session("idle-b", "Done for now", "idle");
+		render(<FleetOverview localWorkspaces={[workspace("project", "Project", [working, idleA, idleB])]} onOpen={vi.fn()} />);
+
+		const project = fold(screen.getByRole("treeitem", { name: /^Project/ }));
+		expect(project).toHaveTextContent("1 Working");
+		expect(project).toHaveTextContent("2 Idle");
+		expect(project).not.toHaveTextContent("3 Working");
+		expect(project.getAttribute("aria-label")).toMatch(/1 Working, 2 Idle/);
+		const machine = fold(screen.getByRole("treeitem", { name: /^This computer/ }));
+		expect(machine).toHaveTextContent("1 Working");
+		expect(machine).toHaveTextContent("2 Idle");
+	});
+
+	it("shows no Working count for a branch whose sessions are all idle", () => {
+		const manager = session("manager", "Release manager", "idle");
+		const worker = session("worker", "Fix the build", "idle", { parentSessionId: manager.id });
+		render(<FleetOverview localWorkspaces={[workspace("project", "Project", [manager, worker])]} onOpen={vi.fn()} />);
+
+		const managerRow = fold(screen.getByRole("treeitem", { name: /^Release manager/ }));
+		expect(managerRow).toHaveTextContent("1 Idle");
+		expect(managerRow).not.toHaveTextContent("1 Working");
+		const project = fold(screen.getByRole("treeitem", { name: /^Project/ }));
+		expect(project).toHaveTextContent("2 Idle");
+		expect(project).not.toHaveTextContent("Working");
 	});
 
 	it("says a machine's connection state once, on its own row", () => {

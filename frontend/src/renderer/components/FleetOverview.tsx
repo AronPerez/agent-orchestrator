@@ -16,6 +16,7 @@ import {
 	type SessionStatus,
 } from "@aoagents/product-ui";
 import { Fragment, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { Bot, ChevronDown, ChevronRight, Folder, Monitor, Server, Users, Workflow } from "@/components/app-icons";
 import type { RemoteHost } from "../hooks/useRemoteHosts";
@@ -239,21 +240,38 @@ function flattenRows(
 	return rows;
 }
 
-function Rollup({ rollup }: { rollup: FleetRollup }) {
+type RollupEntry = { key: string; count: number; label: string; dotClassName: string };
+
+/**
+ * What a roll-up says, in order. The shared zones have no place for an idle
+ * session and file it under Working, so a branch with nothing running read as
+ * busy. Here idle sessions are taken out of Working and counted on their own.
+ */
+function rollupEntries(rollup: FleetRollup, idle: number, t: TFunction): RollupEntry[] {
+	const entries: RollupEntry[] = [];
+	for (const zone of rollupOrder) {
+		const count = zone === "working" ? rollup.working - idle : rollup[zone];
+		const view = getAttentionZoneViewForZone(zone, t);
+		if (count > 0) entries.push({ key: zone, count, label: view.label, dotClassName: view.dotClassName });
+		if (zone === "working" && idle > 0) {
+			entries.push({ key: "idle", count: idle, label: getSessionStatusView("idle", t).label, dotClassName: "bg-muted-foreground/60" });
+		}
+	}
+	return entries;
+}
+
+function Rollup({ rollup, idle }: { rollup: FleetRollup; idle: number }) {
 	const { t } = useTranslation();
-	const entries = rollupOrder.filter((zone) => rollup[zone] > 0);
+	const entries = rollupEntries(rollup, idle, t);
 	if (!entries.length) return <span className="text-xs text-muted-foreground">{t("fleet.empty")}</span>;
 	return (
 		<span className="flex min-w-0 flex-wrap items-center justify-end gap-x-3 gap-y-1 text-xs text-muted-foreground">
-			{entries.map((zone) => {
-				const view = getAttentionZoneViewForZone(zone, t);
-				return (
-					<span className="inline-flex items-center gap-1.5 whitespace-nowrap" key={zone}>
-						<span aria-hidden="true" className={cn("size-1.5 rounded-full", view.dotClassName)} />
-						<span className="tabular-nums">{rollup[zone]}</span> {view.label}
-					</span>
-				);
-			})}
+			{entries.map((entry) => (
+				<span className="inline-flex items-center gap-1.5 whitespace-nowrap" key={entry.key}>
+					<span aria-hidden="true" className={cn("size-1.5 rounded-full", entry.dotClassName)} />
+					<span className="tabular-nums">{entry.count}</span> {entry.label}
+				</span>
+			))}
 		</span>
 	);
 }
@@ -483,6 +501,26 @@ export function FleetOverview({
 		for (const workspace of visibleRemoteWorkspaces) if (workspace.hostId) add(workspace.hostId, workspace.sessions);
 		return names;
 	}, [localWorkspaces, visibleRemoteWorkspaces]);
+	// Idle sessions at or under each row: descendants only for a session, like its roll-up.
+	const idleCounts = useMemo(() => {
+		const values = new Map<string, number>();
+		const isIdle = (node: FleetSessionNode<WorkspaceSession>) =>
+			node.zone === "working" && fleetRollupStatus(node.session) === "idle";
+		const visitSession = (node: FleetSessionNode<WorkspaceSession>): number => {
+			const under = node.children.reduce((total, child) => total + visitSession(child), 0);
+			values.set(node.key, under);
+			return under + (isIdle(node) ? 1 : 0);
+		};
+		for (const project of visibleProjects) {
+			for (const machine of project.machines) {
+				values.set(machine.key, machine.sessions.reduce((total, session) => total + visitSession(session), 0));
+			}
+		}
+		for (const group of hostGroups) {
+			values.set(group.key, group.branches.reduce((total, { node }) => total + (values.get(node.key) ?? 0), 0));
+		}
+		return values;
+	}, [hostGroups, visibleProjects]);
 	const scmRollups = useMemo(() => {
 		const values = new Map<string, ScmRollup>();
 		const visitSession = (node: FleetSessionNode<WorkspaceSession>): ScmRollup => {
@@ -579,9 +617,9 @@ export function FleetOverview({
 			case "worker": return t("settings.models.workerRole");
 		}
 	};
-	const rollupText = (rollup: FleetRollup) => rollupOrder
-		.filter((zone) => rollup[zone] > 0)
-		.map((zone) => `${rollup[zone]} ${getAttentionZoneViewForZone(zone, t).label}`)
+	const idleUnder = (row: FleetOverviewRow) => idleCounts.get(row.key) ?? 0;
+	const rollupText = (rollup: FleetRollup, idle: number) => rollupEntries(rollup, idle, t)
+		.map((entry) => `${entry.count} ${entry.label}`)
 		.join(", ") || t("fleet.empty");
 	const machineLabel = (machineId: string) => machineId === LOCAL_HOST
 		? t("remote.thisComputer")
@@ -654,13 +692,13 @@ export function FleetOverview({
 			case "host": return [
 				row.group.machine.name,
 				connectionLabel(row),
-				showsCounts(row) ? rollupText(row.group.rollup) : undefined,
+				showsCounts(row) ? rollupText(row.group.rollup, idleUnder(row)) : undefined,
 				scmRollupText(row),
 			].filter(Boolean).join(", ");
 			case "machine": return [
 				row.project?.name ?? row.node.machine.name,
 				connectionLabel(row),
-				showsCounts(row) ? rollupText(row.node.rollup) : undefined,
+				showsCounts(row) ? rollupText(row.node.rollup, idleUnder(row)) : undefined,
 				scmRollupText(row),
 			].filter(Boolean).join(", ");
 			case "session": return [
@@ -671,7 +709,7 @@ export function FleetOverview({
 				adoptedParentText(row),
 				row.node.session.isTerminated ? t("fleet.archived") : undefined,
 				parentUnavailableText(row),
-				showsCounts(row) && rollupOrder.some((zone) => row.node.rollup[zone] > 0) ? rollupText(row.node.rollup) : undefined,
+				showsCounts(row) && rollupOrder.some((zone) => row.node.rollup[zone] > 0) ? rollupText(row.node.rollup, idleUnder(row)) : undefined,
 				scmRollupText(row),
 			].filter(Boolean).join(", ");
 			case "unscoped-machine": return [
@@ -759,7 +797,7 @@ export function FleetOverview({
 									{row.kind === "host" || row.kind === "machine" ? (
 											<span className="flex min-w-0 flex-wrap items-center justify-end gap-x-3 gap-y-1">
 												{connectionLabel(row) ? <span className="text-xs text-muted-foreground">{connectionLabel(row)}</span> : null}
-												{showsCounts(row) ? <Rollup rollup={row.kind === "host" ? row.group.rollup : row.node.rollup} /> : null}
+												{showsCounts(row) ? <Rollup idle={idleUnder(row)} rollup={row.kind === "host" ? row.group.rollup : row.node.rollup} /> : null}
 												<ScmRollupView rollup={scmRollupFor(row)} />
 											</span>
 										)
@@ -774,7 +812,7 @@ export function FleetOverview({
 												{adoptedParentText(row) ? <span>{adoptedParentText(row)}</span> : null}
 												{row.node.session.isTerminated ? <span>{t("fleet.archived")}</span> : null}
 												{parentUnavailableText(row) ? <span>{parentUnavailableText(row)}</span> : null}
-												{showsCounts(row) && rollupOrder.some((zone) => row.node.rollup[zone] > 0) ? <Rollup rollup={row.node.rollup} /> : null}
+												{showsCounts(row) && rollupOrder.some((zone) => row.node.rollup[zone] > 0) ? <Rollup idle={idleUnder(row)} rollup={row.node.rollup} /> : null}
 												<ScmRollupView rollup={scmRollupFor(row)} />
 											</span>
 										)}
