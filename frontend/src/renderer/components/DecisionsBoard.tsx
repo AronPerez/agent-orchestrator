@@ -211,7 +211,7 @@ function FoldChevron({ open, className }: { open: boolean; className?: string })
 	return (
 		<ChevronRight
 			aria-hidden="true"
-			className={cn("size-3 shrink-0 text-muted-foreground transition-transform duration-(--duration-fast) motion-reduce:transition-none", open && "rotate-90", className)}
+			className={cn("size-icon-xs shrink-0 text-muted-foreground transition-transform duration-(--duration-fast) motion-reduce:transition-none", open && "rotate-90", className)}
 		/>
 	);
 }

@@ -3,10 +3,10 @@ package store
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"strings"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 )
 
 // Hand-written because sqlc cannot parse FTS5 MATCH or rowid.
@@ -48,23 +48,23 @@ func (s *Store) searchDecisionCalls(ctx context.Context, match string, project d
 	}
 	rows, err := s.readDB.QueryContext(ctx, searchDecisionCallsSQL, match, preference, string(project), limit)
 	if err != nil {
-		return nil, fmt.Errorf("search decision calls: %w", err)
+		return nil, errors.Errorf("search decision calls: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 	calls := make([]domain.DecisionCall, 0)
 	for rows.Next() {
 		var body string
 		if err := rows.Scan(&body); err != nil {
-			return nil, fmt.Errorf("scan decision call search result: %w", err)
+			return nil, errors.Errorf("scan decision call search result: %w", err)
 		}
 		var call domain.DecisionCall
 		if err := json.Unmarshal([]byte(body), &call); err != nil {
-			return nil, fmt.Errorf("decode decision call search result: %w", err)
+			return nil, errors.Errorf("decode decision call search result: %w", err)
 		}
 		calls = append(calls, call)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("search decision calls: %w", err)
+		return nil, errors.Errorf("search decision calls: %w", err)
 	}
 	return calls, nil
 }

@@ -4,11 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/gen"
 )
 
@@ -17,7 +16,7 @@ import (
 func (s *Store) AppendDecisionEntry(ctx context.Context, entry domain.DecisionEntry, now time.Time) (domain.DecisionEntry, domain.DecisionCall, error) {
 	stored, calls, err := s.appendDecisionEntries(ctx, []domain.DecisionEntry{entry}, now)
 	if err != nil {
-		return domain.DecisionEntry{}, domain.DecisionCall{}, fmt.Errorf("append decision entry %s: %w", entry.ID, err)
+		return domain.DecisionEntry{}, domain.DecisionCall{}, errors.Errorf("append decision entry %s: %w", entry.ID, err)
 	}
 	return stored[0], calls[0], nil
 }
@@ -27,18 +26,18 @@ func (s *Store) AppendDecisionEntry(ctx context.Context, entry domain.DecisionEn
 func (s *Store) AppendDecisionEntries(ctx context.Context, entries []domain.DecisionEntry, now time.Time) ([]domain.DecisionEntry, []domain.DecisionCall, error) {
 	stored, calls, err := s.appendDecisionEntries(ctx, entries, now)
 	if err != nil {
-		return nil, nil, fmt.Errorf("append decision entries: %w", err)
+		return nil, nil, errors.Errorf("append decision entries: %w", err)
 	}
 	return stored, calls, nil
 }
 
 func (s *Store) appendDecisionEntries(ctx context.Context, entries []domain.DecisionEntry, now time.Time) ([]domain.DecisionEntry, []domain.DecisionCall, error) {
 	if len(entries) == 0 {
-		return nil, nil, fmt.Errorf("%w: at least one entry is required", domain.ErrDecisionEntryInvalid)
+		return nil, nil, errors.Errorf("%w: at least one entry is required", domain.ErrDecisionEntryInvalid)
 	}
 	for _, entry := range entries {
 		if entry.ID == "" || entry.Origin == "" || entry.CallID == "" || entry.Kind == "" || entry.AuthorKind == "" {
-			return nil, nil, fmt.Errorf("%w: id, origin, call id, kind and author kind are required", domain.ErrDecisionEntryInvalid)
+			return nil, nil, errors.Errorf("%w: id, origin, call id, kind and author kind are required", domain.ErrDecisionEntryInvalid)
 		}
 	}
 
@@ -121,7 +120,7 @@ func reprojectDecisionCall(ctx context.Context, q *gen.Queries, callID string) (
 	}
 	body, err := json.Marshal(call)
 	if err != nil {
-		return domain.DecisionCall{}, false, fmt.Errorf("encode decision call: %w", err)
+		return domain.DecisionCall{}, false, errors.Errorf("encode decision call: %w", err)
 	}
 	_, err = q.UpsertDecisionCall(ctx, gen.UpsertDecisionCallParams{
 		CallID: call.ID, Origin: call.Origin, ProjectID: string(call.Raised.ProjectID),
@@ -149,7 +148,7 @@ func (s *Store) ReprojectDecisionCall(ctx context.Context, callID string) (domai
 		return err
 	})
 	if err != nil {
-		return domain.DecisionCall{}, false, fmt.Errorf("reproject decision call %s: %w", callID, err)
+		return domain.DecisionCall{}, false, errors.Errorf("reproject decision call %s: %w", callID, err)
 	}
 	return call, ok, nil
 }
@@ -161,11 +160,11 @@ func (s *Store) GetDecisionCall(ctx context.Context, callID string) (domain.Deci
 		return domain.DecisionCall{}, false, nil
 	}
 	if err != nil {
-		return domain.DecisionCall{}, false, fmt.Errorf("get decision call %s: %w", callID, err)
+		return domain.DecisionCall{}, false, errors.Errorf("get decision call %s: %w", callID, err)
 	}
 	call, err := decisionCallFromGen(row)
 	if err != nil {
-		return domain.DecisionCall{}, false, fmt.Errorf("get decision call %s: %w", callID, err)
+		return domain.DecisionCall{}, false, errors.Errorf("get decision call %s: %w", callID, err)
 	}
 	return call, true, nil
 }
@@ -174,7 +173,7 @@ func (s *Store) GetDecisionCall(ctx context.Context, callID string) (domain.Deci
 func (s *Store) ListDecisionEntries(ctx context.Context, callID string) ([]domain.DecisionEntry, error) {
 	rows, err := s.qr.ListDecisionEntries(ctx, callID)
 	if err != nil {
-		return nil, fmt.Errorf("list decision entries for %s: %w", callID, err)
+		return nil, errors.Errorf("list decision entries for %s: %w", callID, err)
 	}
 	return decisionEntriesFromGen(rows), nil
 }
@@ -186,7 +185,7 @@ func (s *Store) ListDecisionCallsForSession(ctx context.Context, origin string, 
 		Origin: origin, SessionID: string(session), ResultLimit: int64(limit),
 	})
 	if err != nil {
-		return nil, fmt.Errorf("list decision calls for session: %w", err)
+		return nil, errors.Errorf("list decision calls for session: %w", err)
 	}
 	return decisionCallsFromGen(rows)
 }
@@ -197,7 +196,7 @@ func (s *Store) ListDecisionCallsByState(ctx context.Context, state domain.Decis
 		State: string(state), Limit: int64(limit),
 	})
 	if err != nil {
-		return nil, fmt.Errorf("list decision calls by state: %w", err)
+		return nil, errors.Errorf("list decision calls by state: %w", err)
 	}
 	return decisionCallsFromGen(rows)
 }
@@ -209,7 +208,7 @@ func (s *Store) ListDecisionCallsByState(ctx context.Context, state domain.Decis
 func (s *Store) ListDecisionCallsForBoard(ctx context.Context, doneSince time.Time) ([]domain.DecisionCall, error) {
 	rows, err := s.qr.ListDecisionCallsForBoard(ctx, sql.NullTime{Time: doneSince.UTC(), Valid: true})
 	if err != nil {
-		return nil, fmt.Errorf("list decision board calls: %w", err)
+		return nil, errors.Errorf("list decision board calls: %w", err)
 	}
 	return decisionCallsFromGen(rows)
 }
@@ -219,14 +218,14 @@ func (s *Store) ListDecisionCallsForBoard(ctx context.Context, doneSince time.Ti
 func (s *Store) ListDecisionCallsAwaitingDelivery(ctx context.Context, origin string) ([]domain.DecisionCall, error) {
 	rows, err := s.qr.ListDecisionEntriesAwaitingDelivery(ctx, origin)
 	if err != nil {
-		return nil, fmt.Errorf("list decisions awaiting delivery: %w", err)
+		return nil, errors.Errorf("list decisions awaiting delivery: %w", err)
 	}
 	calls := make([]domain.DecisionCall, 0, len(rows))
 	for _, row := range rows {
 		pending := decisionEntryFromGen(row)
 		entryRows, err := s.qr.ListDecisionEntries(ctx, pending.CallID)
 		if err != nil {
-			return nil, fmt.Errorf("list decision entries for pending delivery %s: %w", pending.ID, err)
+			return nil, errors.Errorf("list decision entries for pending delivery %s: %w", pending.ID, err)
 		}
 		entries := make([]domain.DecisionEntry, 0, len(entryRows))
 		for _, entryRow := range entryRows {
@@ -237,7 +236,7 @@ func (s *Store) ListDecisionCallsAwaitingDelivery(ctx context.Context, origin st
 		}
 		call, ok := domain.ReduceDecisionCall(entries)
 		if !ok || call.StandingEntryID != pending.ID {
-			return nil, fmt.Errorf("reduce pending decision delivery %s", pending.ID)
+			return nil, errors.Errorf("reduce pending decision delivery %s", pending.ID)
 		}
 		calls = append(calls, call)
 	}
@@ -248,7 +247,7 @@ func (s *Store) ListDecisionCallsAwaitingDelivery(ctx context.Context, origin st
 func (s *Store) ListDecisionStreams(ctx context.Context) ([]domain.DecisionStream, error) {
 	rows, err := s.qr.ListDecisionStreams(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("list decision streams: %w", err)
+		return nil, errors.Errorf("list decision streams: %w", err)
 	}
 	streams := make([]domain.DecisionStream, len(rows))
 	for i, row := range rows {
@@ -271,7 +270,7 @@ func (s *Store) ListDecisionStreamsFor(ctx context.Context, sessions []domain.Se
 	}
 	rows, err := s.qr.ListDecisionStreamsForSessions(ctx, ids)
 	if err != nil {
-		return nil, fmt.Errorf("list decision streams for sessions: %w", err)
+		return nil, errors.Errorf("list decision streams for sessions: %w", err)
 	}
 	streams := make([]domain.DecisionStream, len(rows))
 	for i, row := range rows {
@@ -312,7 +311,7 @@ func decisionEntriesFromGen(rows []gen.DecisionEntry) []domain.DecisionEntry {
 func decisionCallFromGen(row gen.DecisionCall) (domain.DecisionCall, error) {
 	var call domain.DecisionCall
 	if err := json.Unmarshal([]byte(row.Body), &call); err != nil {
-		return domain.DecisionCall{}, fmt.Errorf("decode decision call body: %w", err)
+		return domain.DecisionCall{}, errors.Errorf("decode decision call body: %w", err)
 	}
 	return call, nil
 }

@@ -1,6 +1,8 @@
 package domain
 
-import "fmt"
+import (
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
+)
 
 // DecisionKindID names one kind of decision in the fixed vocabulary that
 // calls, decided entries and a project's reserved list all share.
@@ -115,15 +117,15 @@ func (c AutonomyConfig) Validate() error {
 	switch c.Mode {
 	case "", AutonomyOff, AutonomyObserve, AutonomyOn:
 	default:
-		return fmt.Errorf("autonomy.mode: unknown mode %q", c.Mode)
+		return errors.Errorf("autonomy.mode: unknown mode %q", c.Mode)
 	}
 	seen := make(map[DecisionKindID]bool, len(c.Reserved))
 	for _, id := range c.Reserved {
 		if _, ok := LookupDecisionKind(string(id)); !ok {
-			return fmt.Errorf("autonomy.reserved: unknown decision kind %q", id)
+			return errors.Errorf("autonomy.reserved: unknown decision kind %q", id)
 		}
 		if seen[id] {
-			return fmt.Errorf("autonomy.reserved: %q is listed twice", id)
+			return errors.Errorf("autonomy.reserved: %q is listed twice", id)
 		}
 		seen[id] = true
 	}

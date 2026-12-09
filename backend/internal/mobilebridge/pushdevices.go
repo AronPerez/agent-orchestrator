@@ -2,8 +2,6 @@ package mobilebridge
 
 import (
 	"encoding/json"
-	"errors"
-	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -13,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 
 	"github.com/google/uuid"
 )
@@ -106,11 +106,11 @@ func LoadRegistry(path string) (*DeviceRegistry, error) {
 		return reg, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read push devices: %w", err)
+		return nil, errors.Errorf("read push devices: %w", err)
 	}
 	var file pushDevicesFile
 	if err := json.Unmarshal(b, &file); err != nil {
-		return nil, fmt.Errorf("parse push devices: %w", err)
+		return nil, errors.Errorf("parse push devices: %w", err)
 	}
 	migrated := false
 	for _, d := range file.Devices {
@@ -136,7 +136,7 @@ func LoadRegistry(path string) (*DeviceRegistry, error) {
 		err := reg.persistLocked()
 		reg.mu.Unlock()
 		if err != nil {
-			return nil, fmt.Errorf("persist migrated push devices: %w", err)
+			return nil, errors.Errorf("persist migrated push devices: %w", err)
 		}
 	}
 	return reg, nil
@@ -170,10 +170,10 @@ func LoadRegistry(path string) (*DeviceRegistry, error) {
 // When non-empty it must still be a well-formed Expo push token.
 func (r *DeviceRegistry) Upsert(dev PushDevice) error {
 	if dev.Token != "" && !ValidPushToken(dev.Token) {
-		return fmt.Errorf("invalid push token %q", dev.Token)
+		return errors.Errorf("invalid push token %q", dev.Token)
 	}
 	if dev.InstallID == "" {
-		return fmt.Errorf("install id required")
+		return errors.Errorf("install id required")
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -384,12 +384,12 @@ func (r *DeviceRegistry) SetMuted(installID string, muted bool) error {
 	defer r.mu.Unlock()
 	before, ok := r.devices[installID]
 	if !ok {
-		return fmt.Errorf("%w: %q", ErrDeviceNotFound, installID)
+		return errors.Errorf("%w: %q", ErrDeviceNotFound, installID)
 	}
 	after := before
 	after.Muted = muted
 	if err := r.commitLocked(func() { r.devices[installID] = after }); err != nil {
-		return fmt.Errorf("persist mute: %w", err)
+		return errors.Errorf("persist mute: %w", err)
 	}
 	return nil
 }
@@ -447,7 +447,7 @@ func (r *DeviceRegistry) persistLocked() error {
 		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(r.path), 0o700); err != nil {
-		return fmt.Errorf("mkdir mobile dir: %w", err)
+		return errors.Errorf("mkdir mobile dir: %w", err)
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(r.path), ".push-devices-*.tmp")
 	if err != nil {

@@ -509,7 +509,7 @@ function DesktopSessionCard({
 			}
 			branchAction={branchAction}
 			branchLabel={sessionBranchPresentation(session).naming ? <BranchNamingLabel /> : undefined}
-			branchIcon={<GitBranch aria-hidden="true" className="size-icon-2xs shrink-0" />}
+			branchIcon={<GitBranch aria-hidden="true" className="size-icon-xs shrink-0" />}
 			compact={compact}
 			error={termination.error ?? undefined}
 			externalLink={openPRFor ? SessionCardLink : ProductExternalLink}
@@ -688,7 +688,7 @@ function BoardVerificationMarker({
 	const tone = presentation.state === "verified" ? "text-success" : presentation.state === "tampering_suspected" ? "text-status-in-review" : "text-passive";
 	const content = (
 		<>
-			<Icon aria-hidden="true" className={cn("size-icon-2xs shrink-0", tone)} />
+			<Icon aria-hidden="true" className={cn("size-icon-xs shrink-0", tone)} />
 			<span className="truncate">{label}</span>
 		</>
 	);
@@ -696,7 +696,7 @@ function BoardVerificationMarker({
 		return (
 			<Button
 				aria-label={t("verification.viewEvidence")}
-				className="h-auto min-w-0 self-start gap-1.5 px-0 py-0 text-2xs font-normal hover:underline"
+				className="h-auto min-w-0 self-start gap-1.5 px-0 py-0 text-caption font-normal hover:underline"
 				data-session-verification={presentation.state}
 				onClick={(event) => {
 					event.stopPropagation();
@@ -711,7 +711,7 @@ function BoardVerificationMarker({
 		);
 	}
 	return (
-		<div className="flex min-w-0 items-center gap-1.5 text-2xs" data-session-verification={presentation.state}>
+		<div className="flex min-w-0 items-center gap-1.5 text-caption" data-session-verification={presentation.state}>
 			{content}
 		</div>
 	);
@@ -757,7 +757,7 @@ function BoardArtifactLinks({
 	const latest = sorted.slice(0, expanded ? BOARD_ARTIFACT_EXPANDED_LIMIT : BOARD_ARTIFACT_LIMIT);
 	return (
 		<div
-			className="flex min-w-0 flex-col gap-0.5 font-sans text-2xs"
+			className="flex min-w-0 flex-col gap-0.5 font-sans text-caption"
 			data-testid="board-session-artifacts"
 			onPointerLeave={() => {
 				cancelPendingPreview();
@@ -786,6 +786,7 @@ function BoardArtifactLinks({
 								<HoverCardTrigger asChild>
 									<Pressable
 										aria-label={t("shell.openArtifactNamed", { name: artifact.name })}
+										data-telemetry-id="board.artifact_link"
 										className="flex min-w-0 max-w-full items-center gap-1.5 self-start rounded-sm py-0.5 text-foreground hover:underline"
 										onFocus={() => {
 											cancelPendingPreview();
@@ -809,7 +810,7 @@ function BoardArtifactLinks({
 										}}
 										type="button"
 									>
-										<File aria-hidden="true" className="size-icon-2xs shrink-0 text-muted-foreground" />
+										<File aria-hidden="true" className="size-icon-xs shrink-0 text-muted-foreground" />
 										<span className="-my-[0.15em] truncate py-[0.15em] leading-none">{artifact.name}</span>
 									</Pressable>
 								</HoverCardTrigger>
@@ -822,6 +823,7 @@ function BoardArtifactLinks({
 			{artifacts.length > BOARD_ARTIFACT_LIMIT ? (
 				<div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
 					<Pressable
+						data-telemetry-id="board.artifact_list_toggle"
 						aria-controls={listId}
 						aria-expanded={expanded}
 						className="self-start rounded-sm py-0.5 text-muted-foreground hover:text-foreground hover:underline"
@@ -838,6 +840,7 @@ function BoardArtifactLinks({
 					</Pressable>
 					{expanded && artifacts.length > BOARD_ARTIFACT_EXPANDED_LIMIT && onOpenInspector ? (
 						<Pressable
+							data-telemetry-id="board.open_artifacts"
 							className="rounded-sm py-0.5 text-muted-foreground hover:text-foreground hover:underline"
 							onClick={(event) => {
 								event.stopPropagation();
@@ -981,7 +984,7 @@ function ArchiveDeleteButton({
 							}}
 							type="button"
 						>
-							<Trash2 className="size-icon-md" aria-hidden="true" />
+							<Trash2 className="size-icon-sm" aria-hidden="true" />
 						</Button>
 					</span>
 				</TooltipTrigger>
@@ -1124,7 +1127,7 @@ function ArchiveRestoreButton({
 						onClick={onClick}
 						type="button"
 					>
-						<RotateCcw className={cn("size-icon-md", isRestoring && "animate-spin")} aria-hidden="true" />
+						<RotateCcw className={cn("size-icon-sm", isRestoring && "animate-spin")} aria-hidden="true" />
 					</Button>
 				</span>
 			</TooltipTrigger>
@@ -1137,7 +1140,7 @@ function ArchiveRestoreButton({
 
 function ArchiveRestoreError({ message }: { message?: string }) {
 	return message ? (
-		<div className="border-t border-border px-2 py-1.5 text-2xs text-destructive" role="alert">
+		<div className="border-t border-border px-2 py-1.5 text-caption text-destructive" role="alert">
 			{message}
 		</div>
 	) : null;
@@ -1187,9 +1190,9 @@ function CopyActionButton({
 					type="button"
 				>
 					{copied ? (
-						<Check className="size-icon-2xs text-success" aria-hidden="true" />
+						<Check className="size-icon-xs text-success" aria-hidden="true" />
 					) : (
-						<Copy className="size-icon-2xs" aria-hidden="true" />
+						<Copy className="size-icon-xs" aria-hidden="true" />
 					)}
 				</Button>
 			</TooltipTrigger>

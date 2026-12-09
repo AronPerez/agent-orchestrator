@@ -3,21 +3,20 @@ package store
 import (
 	"context"
 	"database/sql"
-	"errors"
-	"fmt"
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/gen"
 )
 
 // EnqueueBacklogTask stores a new queued task at the end of the queue.
 func (s *Store) EnqueueBacklogTask(ctx context.Context, task domain.BacklogTask) (domain.BacklogTask, error) {
 	if task.ID == "" || task.ProjectID == "" {
-		return domain.BacklogTask{}, fmt.Errorf("backlog task id and project id are required")
+		return domain.BacklogTask{}, errors.Errorf("backlog task id and project id are required")
 	}
 	if !task.Priority.Valid() {
-		return domain.BacklogTask{}, fmt.Errorf("backlog task priority %d is out of range", task.Priority)
+		return domain.BacklogTask{}, errors.Errorf("backlog task priority %d is out of range", task.Priority)
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
@@ -31,7 +30,7 @@ func (s *Store) EnqueueBacklogTask(ctx context.Context, task domain.BacklogTask)
 		return domain.BacklogTask{}, domain.ErrBacklogProjectUnavailable
 	}
 	if err != nil {
-		return domain.BacklogTask{}, fmt.Errorf("enqueue backlog task %s: %w", task.ID, err)
+		return domain.BacklogTask{}, errors.Errorf("enqueue backlog task %s: %w", task.ID, err)
 	}
 	return backlogTaskFromGen(row), nil
 }
@@ -43,7 +42,7 @@ func (s *Store) GetBacklogTask(ctx context.Context, id domain.BacklogTaskID) (do
 		return domain.BacklogTask{}, false, nil
 	}
 	if err != nil {
-		return domain.BacklogTask{}, false, fmt.Errorf("get backlog task %s: %w", id, err)
+		return domain.BacklogTask{}, false, errors.Errorf("get backlog task %s: %w", id, err)
 	}
 	return backlogTaskFromGen(row), true, nil
 }
@@ -68,7 +67,7 @@ func (s *Store) ListBacklogTasks(ctx context.Context, filter domain.BacklogFilte
 		RowLimit: limit, RowOffset: filter.Offset,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("list backlog tasks: %w", err)
+		return nil, errors.Errorf("list backlog tasks: %w", err)
 	}
 	return backlogTasksFromGen(rows), nil
 }
@@ -78,7 +77,7 @@ func (s *Store) ListBacklogTasks(ctx context.Context, filter domain.BacklogFilte
 func (s *Store) ListBacklogIssueIDs(ctx context.Context, projectID domain.ProjectID) ([]domain.IssueID, error) {
 	rows, err := s.qr.ListBacklogIssueIDs(ctx, projectID)
 	if err != nil {
-		return nil, fmt.Errorf("list backlog issues of %s: %w", projectID, err)
+		return nil, errors.Errorf("list backlog issues of %s: %w", projectID, err)
 	}
 	ids := make([]domain.IssueID, len(rows))
 	for i, row := range rows {
@@ -93,7 +92,7 @@ func (s *Store) BacklogQueuePosition(ctx context.Context, task domain.BacklogTas
 		ProjectID: task.ProjectID, Priority: int64(task.Priority), QueueSeq: task.QueueSeq,
 	})
 	if err != nil {
-		return 0, fmt.Errorf("backlog queue position of %s: %w", task.ID, err)
+		return 0, errors.Errorf("backlog queue position of %s: %w", task.ID, err)
 	}
 	return int(n), nil
 }
@@ -102,7 +101,7 @@ func (s *Store) BacklogQueuePosition(ctx context.Context, task domain.BacklogTas
 func (s *Store) ListBacklogQueueProjects(ctx context.Context) ([]domain.ProjectID, error) {
 	projects, err := s.qr.ListBacklogQueueProjects(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("list backlog queue projects: %w", err)
+		return nil, errors.Errorf("list backlog queue projects: %w", err)
 	}
 	return projects, nil
 }
@@ -119,7 +118,7 @@ func (s *Store) ClaimBacklogQueueHead(ctx context.Context, project domain.Projec
 		return domain.BacklogTask{}, false, nil
 	}
 	if err != nil {
-		return domain.BacklogTask{}, false, fmt.Errorf("claim backlog queue head for %s: %w", project, err)
+		return domain.BacklogTask{}, false, errors.Errorf("claim backlog queue head for %s: %w", project, err)
 	}
 	return backlogTaskFromGen(row), true, nil
 }
@@ -180,20 +179,20 @@ func (s *Store) RemoveBacklogTask(ctx context.Context, id domain.BacklogTaskID, 
 // BumpBacklogTask puts a queued task at the front of the given band.
 func (s *Store) BumpBacklogTask(ctx context.Context, id domain.BacklogTaskID, priority domain.BacklogPriority, now time.Time) (domain.BacklogTask, bool, error) {
 	if !priority.Valid() {
-		return domain.BacklogTask{}, false, fmt.Errorf("backlog task priority %d is out of range", priority)
+		return domain.BacklogTask{}, false, errors.Errorf("backlog task priority %d is out of range", priority)
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	n, err := s.qw.BumpBacklogTask(ctx, gen.BumpBacklogTaskParams{Priority: int64(priority), Now: now.UTC(), ID: id})
 	if err != nil {
-		return domain.BacklogTask{}, false, fmt.Errorf("bump backlog task %s: %w", id, err)
+		return domain.BacklogTask{}, false, errors.Errorf("bump backlog task %s: %w", id, err)
 	}
 	if n == 0 {
 		return domain.BacklogTask{}, false, nil
 	}
 	row, err := s.qw.GetBacklogTask(ctx, id)
 	if err != nil {
-		return domain.BacklogTask{}, false, fmt.Errorf("read bumped backlog task %s: %w", id, err)
+		return domain.BacklogTask{}, false, errors.Errorf("read bumped backlog task %s: %w", id, err)
 	}
 	return backlogTaskFromGen(row), true, nil
 }
@@ -204,7 +203,7 @@ func (s *Store) ExpireBacklogTasks(ctx context.Context, now time.Time) (int64, e
 	defer s.writeMu.Unlock()
 	n, err := s.qw.ExpireBacklogTasks(ctx, timeToNullTime(now))
 	if err != nil {
-		return 0, fmt.Errorf("expire backlog tasks: %w", err)
+		return 0, errors.Errorf("expire backlog tasks: %w", err)
 	}
 	return n, nil
 }
@@ -213,7 +212,7 @@ func (s *Store) ExpireBacklogTasks(ctx context.Context, now time.Time) (int64, e
 func (s *Store) ListActiveBacklogTasks(ctx context.Context) ([]domain.BacklogTask, error) {
 	rows, err := s.qr.ListActiveBacklogTasks(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("list active backlog tasks: %w", err)
+		return nil, errors.Errorf("list active backlog tasks: %w", err)
 	}
 	return backlogTasksFromGen(rows), nil
 }
@@ -226,7 +225,7 @@ func (s *Store) CountActiveBacklogSessions(ctx context.Context, project domain.P
 		ProjectID: project, LaunchedAfter: timeToNullTime(launchedAfter),
 	})
 	if err != nil {
-		return 0, fmt.Errorf("count active backlog sessions for %s: %w", project, err)
+		return 0, errors.Errorf("count active backlog sessions for %s: %w", project, err)
 	}
 	return int(n), nil
 }
@@ -236,7 +235,7 @@ func (s *Store) backlogWrite(what string, id domain.BacklogTaskID, write func(*g
 	defer s.writeMu.Unlock()
 	n, err := write(s.qw)
 	if err != nil {
-		return false, fmt.Errorf("%s %s: %w", what, id, err)
+		return false, errors.Errorf("%s %s: %w", what, id, err)
 	}
 	return n > 0, nil
 }

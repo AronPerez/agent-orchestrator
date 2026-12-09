@@ -8,7 +8,7 @@ import { TooltipProvider } from "./ui/tooltip";
 import type { UpdateStatus } from "../../main/update-settings";
 import { appI18n } from "../i18n";
 
-const { discardRetained, updInstall, updRelaunch, restartInstalled, updGetStatus, updOnStatus, openExternal, workspaceData } = vi.hoisted(() => ({
+const { discardRetained, updInstall, updRelaunch, restartInstalled, updGetStatus, updOnStatus, openExternal, useWorkspaceQueryMock, workspaceData } = vi.hoisted(() => ({
 	discardRetained: vi.fn(),
 	updInstall: vi.fn(),
 	restartInstalled: vi.fn(),
@@ -16,6 +16,7 @@ const { discardRetained, updInstall, updRelaunch, restartInstalled, updGetStatus
 	updRelaunch: vi.fn(),
 	updGetStatus: vi.fn(),
 	updOnStatus: vi.fn(),
+	useWorkspaceQueryMock: vi.fn(),
 	workspaceData: { current: [] as unknown[] },
 }));
 
@@ -27,7 +28,7 @@ vi.mock("../lib/bridge", () => ({
 	},
 }));
 vi.mock("../hooks/useWorkspaceQuery", () => ({
-	useWorkspaceQuery: () => ({ data: workspaceData.current }),
+	useWorkspaceQuery: (options?: unknown) => useWorkspaceQueryMock(options),
 }));
 
 function session(overrides: Record<string, unknown> = {}) {
@@ -52,9 +53,10 @@ function renderDialog(status: UpdateStatus) {
 }
 
 beforeEach(() => {
-	for (const m of [discardRetained, updInstall, updRelaunch, restartInstalled, updGetStatus, updOnStatus, openExternal]) m.mockReset();
+	for (const m of [discardRetained, updInstall, updRelaunch, restartInstalled, updGetStatus, updOnStatus, openExternal, useWorkspaceQueryMock]) m.mockReset();
 	openExternal.mockResolvedValue(undefined);
 	updOnStatus.mockReturnValue(() => undefined);
+	useWorkspaceQueryMock.mockImplementation(() => ({ data: workspaceData.current }));
 	workspaceData.current = [];
 	useUiStore.setState({ updateInstallPromptOpen: false });
 });
@@ -332,12 +334,15 @@ it("stays quiet when nothing is at risk", async () => {
 				session({ id: "s2", provider: "codex", chatProviderPreserved: true }),
 				session({ id: "s3", provider: "claude-code", chatProviderPreserved: true }),
 				session({ id: "s4", provider: "cursor", chatProviderPreserved: true }),
+				session({ id: "s5", cloud: { orgId: "org-1" } }),
+				session({ id: "s6", hostId: "remote-host-1" }),
 			],
 		},
 	];
 	useUiStore.setState({ updateInstallPromptOpen: true });
 	renderDialog({ state: "downloaded", version: "1.2.3" });
 	await screen.findByTestId("restart-to-update-dialog");
+	expect(useWorkspaceQueryMock).toHaveBeenCalledWith({ includeCloud: false });
 	expect(screen.queryByTestId("restart-sessions-warning")).toBeNull();
 });
 

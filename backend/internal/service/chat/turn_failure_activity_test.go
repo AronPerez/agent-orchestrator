@@ -36,10 +36,11 @@ func TestFailedPrimaryTurnWaitsForInputWithItsReason(t *testing.T) {
 		{
 			// Usage-limit auto-resume refuses a session waiting on input, so a
 			// quota refusal stays idle; the session read reports the failure.
+			// The event still says the turn failed, which the webhook reports.
 			name:      "Codex workspace out of credits stays resumable",
 			err:       ports.NewChatProviderFailure("Your workspace is out of credits. Ask your workspace owner to refill in order to continue.", "", nil),
 			wantState: domain.ActivityIdle,
-			wantEvent: "chat.turn.completed",
+			wantEvent: domain.ChatTurnFailedEvent,
 		},
 		{
 			name:        "other provider error",
@@ -60,7 +61,7 @@ func TestFailedPrimaryTurnWaitsForInputWithItsReason(t *testing.T) {
 			name:      "watchdog stall stays idle",
 			err:       fmt.Errorf("ACP session/prompt: %w", ports.ErrChatPromptStalled),
 			wantState: domain.ActivityIdle,
-			wantEvent: "chat.turn.completed",
+			wantEvent: domain.ChatTurnFailedEvent,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

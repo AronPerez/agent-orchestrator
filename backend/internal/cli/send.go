@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -35,6 +36,7 @@ type sendOptions struct {
 // sendResult is what `ao send --json` prints.
 type sendResult struct {
 	SessionID       string                  `json:"sessionId"`
+	URL             string                  `json:"url,omitempty"`
 	ClientMessageID string                  `json:"clientMessageId,omitempty"`
 	Delivery        *steerOrSendAPIResponse `json:"delivery,omitempty"`
 	Wait            *sessionWaitResult      `json:"wait,omitempty"`
@@ -100,6 +102,9 @@ func newSendCommand(ctx *commandContext) *cobra.Command {
 			if err := ctx.sendMessage(cmd.Context(), opts); err != nil || opts.result == nil {
 				return err
 			}
+			if opts.result.URL == "" {
+				opts.result.URL = ctx.sessionURL(cmd.Context(), opts.result.SessionID)
+			}
 			return writeJSON(cmd.OutOrStdout(), opts.result)
 		},
 	}
@@ -154,6 +159,9 @@ func (c *commandContext) sendAndWait(cmd *cobra.Command, opts sendOptions) error
 	}
 	if opts.result == nil {
 		return err
+	}
+	if opts.result.URL == "" {
+		opts.result.URL = before.Session.URL
 	}
 	if wait.SessionID != "" {
 		opts.result.Wait = &wait
@@ -260,12 +268,27 @@ func (c *commandContext) sendMessage(ctx context.Context, opts sendOptions) erro
 	// from sanitized issue refs; keep the URL well-formed regardless.
 	path := "sessions/" + url.PathEscape(session)
 	if !opts.steer {
-		if err := c.retryWhileCode(ctx, []string{"CHAT_INTERFACE_TRANSITION"}, func() error {
+		var raw *rawResponse
+		var out any
+		if opts.result != nil {
+			raw = &rawResponse{}
+			out = raw
+		}
+		err := c.retryWhileCode(ctx, []string{"CHAT_INTERFACE_TRANSITION"}, func() error {
 			return c.postJSON(ctx, path+"/send", sendAPIRequest{
 				Message: message, SenderSessionID: senderSessionID, SenderName: senderName,
 				UserAuthored: userAuthored, AutomationAuthored: automationAuthored,
-			}, nil)
-		}); err != nil {
+			}, out)
+		})
+		if raw != nil && raw.body != nil {
+			var receipt struct {
+				URL string `json:"url"`
+			}
+			_ = json.Unmarshal(raw.body, &receipt)
+			opts.result.URL = receipt.URL
+			return nil
+		}
+		if err != nil {
 			return err
 		}
 		if suffix := c.resolvedBySuffix(); suffix != "" {

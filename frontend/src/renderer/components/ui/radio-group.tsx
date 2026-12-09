@@ -19,7 +19,7 @@ const RadioGroupItem = React.forwardRef<
 	<RadioGroupPrimitive.Item
 		data-slot="radio-group-item"
 		className={cn(
-			"grid size-3.5 shrink-0 place-items-center rounded-full border border-border-strong bg-input/90 outline-none transition-[border-color,box-shadow] duration-fast focus-visible:ring-2 focus-visible:ring-ring/60 disabled:cursor-not-allowed disabled:opacity-60 data-[state=checked]:border-primary",
+			"grid size-3.5 shrink-0 place-items-center rounded-full border border-border-strong bg-input/90 outline-none transition-[border-color,box-shadow] duration-fast focus-visible:ring-2 focus-visible:ring-ring/60 disabled:opacity-60 data-[state=checked]:border-primary",
 			className,
 		)}
 		ref={ref}

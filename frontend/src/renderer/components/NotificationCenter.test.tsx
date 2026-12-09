@@ -452,7 +452,7 @@ describe("NotificationCenter", () => {
 		const bell = trigger.querySelector("svg");
 		const badge = trigger.querySelector("span");
 
-		expect(bell?.classList.contains("size-icon-base")).toBe(true);
+		expect(bell?.classList.contains("size-icon-md")).toBe(true);
 		expect(badge?.classList.contains("h-3")).toBe(true);
 		expect(badge?.classList.contains("min-w-3")).toBe(true);
 		expect(badge?.classList.contains("text-glyph-xs")).toBe(true);

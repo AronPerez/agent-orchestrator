@@ -34,7 +34,7 @@ export function DecisionLinkPreviewCard({ href, onOpen }: { href: string; onOpen
 			<HoverCardContent
 				collisionPadding={8}
 				sideOffset={6}
-				className={cn(CARD_CLASS, onOpen && "cursor-pointer transition-colors hover:bg-accent")}
+				className={cn(CARD_CLASS, onOpen && "transition-colors hover:bg-accent")}
 				onClick={onOpen}
 			>
 				<div className="space-y-1" role="status" aria-label={`${call.title}, ${decisionStateLabel(call.state, t)}`}>

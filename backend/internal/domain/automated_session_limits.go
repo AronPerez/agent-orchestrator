@@ -1,6 +1,8 @@
 package domain
 
-import "fmt"
+import (
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
+)
 
 const (
 	// DefaultAutomatedSessionMaxConcurrent bounds unattended work per project
@@ -39,10 +41,10 @@ func (l AutomatedSessionLimits) WithDefaults() AutomatedSessionLimits {
 // it selects the safe default.
 func (l AutomatedSessionLimits) Validate() error {
 	if l.MaxConcurrent < 0 || l.MaxConcurrent > MaxAutomatedSessionLimit {
-		return fmt.Errorf("maxConcurrent must be between 0 and %d", MaxAutomatedSessionLimit)
+		return errors.Errorf("maxConcurrent must be between 0 and %d", MaxAutomatedSessionLimit)
 	}
 	if l.MaxStartsPerPass < 0 || l.MaxStartsPerPass > MaxAutomatedSessionLimit {
-		return fmt.Errorf("maxStartsPerPass must be between 0 and %d", MaxAutomatedSessionLimit)
+		return errors.Errorf("maxStartsPerPass must be between 0 and %d", MaxAutomatedSessionLimit)
 	}
 	return nil
 }

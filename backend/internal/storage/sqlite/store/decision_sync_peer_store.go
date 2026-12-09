@@ -4,11 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/gen"
 )
 
@@ -21,7 +20,7 @@ func (s *Store) UpsertDecisionSyncPeer(ctx context.Context, peer domain.Decision
 		HostID: peer.HostID, Label: peer.Label, URL: peer.URL, Direction: string(peer.Direction),
 		DeviceID: peer.DeviceID, CreatedAt: peer.CreatedAt.UTC(),
 	}); err != nil {
-		return fmt.Errorf("upsert decision sync peer %s: %w", peer.HostID, err)
+		return errors.Errorf("upsert decision sync peer %s: %w", peer.HostID, err)
 	}
 	return nil
 }
@@ -35,7 +34,7 @@ func (s *Store) RecordInboundDecisionSyncPeer(ctx context.Context, hostID, label
 	if _, err := s.qw.RecordInboundDecisionSyncPeer(ctx, gen.RecordInboundDecisionSyncPeerParams{
 		HostID: hostID, Label: label, At: at.UTC(), PeerProtocol: int64(protocol),
 	}); err != nil {
-		return fmt.Errorf("record inbound decision sync peer %s: %w", hostID, err)
+		return errors.Errorf("record inbound decision sync peer %s: %w", hostID, err)
 	}
 	return nil
 }
@@ -59,7 +58,7 @@ func (s *Store) RecordDecisionSyncAttempt(ctx context.Context, hostID string, at
 		}
 		raw, encErr := json.Marshal(vector)
 		if encErr != nil {
-			return false, fmt.Errorf("encode peer vector: %w", encErr)
+			return false, errors.Errorf("encode peer vector: %w", encErr)
 		}
 		n, err = s.qw.RecordDecisionSyncSuccess(ctx, gen.RecordDecisionSyncSuccessParams{
 			At: at, InSync: boolInt(attempt.InSync), PeerVector: string(raw),
@@ -68,7 +67,7 @@ func (s *Store) RecordDecisionSyncAttempt(ctx context.Context, hostID string, at
 		})
 	}
 	if err != nil {
-		return false, fmt.Errorf("record decision sync attempt for %s: %w", hostID, err)
+		return false, errors.Errorf("record decision sync attempt for %s: %w", hostID, err)
 	}
 	return n == 1, nil
 }
@@ -77,7 +76,7 @@ func (s *Store) RecordDecisionSyncAttempt(ctx context.Context, hostID string, at
 func (s *Store) ListDecisionSyncPeers(ctx context.Context) ([]domain.DecisionSyncPeer, error) {
 	rows, err := s.qr.ListDecisionSyncPeers(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("list decision sync peers: %w", err)
+		return nil, errors.Errorf("list decision sync peers: %w", err)
 	}
 	out := make([]domain.DecisionSyncPeer, len(rows))
 	for i, row := range rows {
@@ -93,7 +92,7 @@ func (s *Store) GetDecisionSyncPeer(ctx context.Context, hostID string) (domain.
 		return domain.DecisionSyncPeer{}, false, nil
 	}
 	if err != nil {
-		return domain.DecisionSyncPeer{}, false, fmt.Errorf("get decision sync peer %s: %w", hostID, err)
+		return domain.DecisionSyncPeer{}, false, errors.Errorf("get decision sync peer %s: %w", hostID, err)
 	}
 	return decisionSyncPeerFromGen(row), true, nil
 }
@@ -104,7 +103,7 @@ func (s *Store) DeleteDecisionSyncPeer(ctx context.Context, hostID string) (bool
 	defer s.writeMu.Unlock()
 	n, err := s.qw.DeleteDecisionSyncPeer(ctx, hostID)
 	if err != nil {
-		return false, fmt.Errorf("delete decision sync peer %s: %w", hostID, err)
+		return false, errors.Errorf("delete decision sync peer %s: %w", hostID, err)
 	}
 	return n == 1, nil
 }
@@ -114,7 +113,7 @@ func (s *Store) DeleteDecisionSyncPeer(ctx context.Context, hostID string) (bool
 func (s *Store) DecisionOriginLabels(ctx context.Context) (map[string]string, error) {
 	rows, err := s.qr.DecisionOriginLabels(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("decision origin labels: %w", err)
+		return nil, errors.Errorf("decision origin labels: %w", err)
 	}
 	out := make(map[string]string, len(rows))
 	for _, row := range rows {

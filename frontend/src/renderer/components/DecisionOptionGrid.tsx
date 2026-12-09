@@ -84,7 +84,7 @@ export function DecisionOptionGrid({
 						{option.consequence ? <span id={consequenceId} className="flex-1 break-words text-caption leading-relaxed text-muted-foreground">{option.consequence}</span> : null}
 						{isChosen ? (
 							<span className="mt-1 flex items-center gap-1 text-caption font-medium text-foreground">
-								<Check aria-hidden="true" className="size-3.5" />
+								<Check aria-hidden="true" className="size-icon-sm" />
 								{t("decisions.chosen")}
 							</span>
 						) : null}

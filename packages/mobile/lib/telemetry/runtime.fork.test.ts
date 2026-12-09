@@ -87,6 +87,7 @@ describe("fork mobile telemetry", () => {
 
 	it("is opted out until a choice is recorded", async () => {
 		vi.stubEnv("EXPO_PUBLIC_POSTHOG_KEY", "test-key");
+		vi.stubEnv("EXPO_PUBLIC_AO_OFFICIAL_BUILD", "true");
 		const telemetry = await launch();
 		expect(sentryConsent).toHaveBeenLastCalledWith(false);
 

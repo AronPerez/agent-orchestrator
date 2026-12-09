@@ -79,7 +79,7 @@ export function SlotMeter({ used, limit }: { used: number; limit: number }) {
 export function LimitStepper({ limit, disabled, onChange }: { limit: number; disabled?: boolean; onChange: (limit: number) => void }) {
 	const { t } = useTranslation();
 	return (
-		<span className="flex shrink-0 items-center gap-0.5 text-2xs text-passive">
+		<span className="flex shrink-0 items-center gap-0.5 text-caption text-passive">
 			{t("backlog.limit")}
 			<Button variant="quiet" size="icon-xs" aria-label={t("backlog.lowerLimit")} disabled={disabled || limit <= 1} onClick={() => onChange(limit - 1)}>
 				<Minus aria-hidden="true" />
