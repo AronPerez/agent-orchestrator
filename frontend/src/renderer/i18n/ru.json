@@ -8108,5 +8108,14 @@
 	"backlog.queueSelected": "Поставить выбранные ({{count}})",
 	"backlog.queueOne": "В очередь",
 	"backlog.openConnectors": "Открыть настройки коннекторов",
-	"backlog.addTickets": "Добавить задачи"
+	"backlog.addTickets": "Добавить задачи",
+	"backlog.pageQueues": "Очереди",
+	"backlog.pageNew": "Новые задачи",
+	"backlog.openBoard": "Открыть доску",
+	"backlog.noQueueProjects": "Пока ни один проект здесь не может ставить работу в очередь.",
+	"backlog.ignore": "Скрыть",
+	"backlog.showIgnored": "Показать скрытые: {{count}}",
+	"backlog.noNewTickets": "Новых задач нет.",
+	"backlog.needsRule": "Выберите, за какими задачами следить: укажите исполнителя в настройках задач проекта или выберите команду Linear при добавлении задач.",
+	"backlog.projectSettings": "Настройки проекта"
 }

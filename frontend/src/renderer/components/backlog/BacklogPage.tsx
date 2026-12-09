@@ -1,0 +1,262 @@
+import { useNavigate } from "@tanstack/react-router";
+import { useState } from "react";
+import { useTranslation } from "react-i18next";
+import { ChevronDown, ExternalLink, Plus } from "@/components/app-icons";
+import { BACKLOG_PRIORITIES, useBacklog, type BacklogPriority } from "../../hooks/useBacklog";
+import { useProjectSettingsQuery } from "../../hooks/useProjectSettingsQuery";
+import { useProjectTickets } from "../../hooks/useProjectTickets";
+import { useQueueProjects, type QueueProject } from "../../hooks/useQueueProjects";
+import { clearIgnoredTickets, ignoredTickets, ignoreTicket } from "../../lib/backlog-ignored";
+import { formatTimeCompact } from "../../lib/format-time";
+import { useUiStore } from "../../stores/ui-store";
+import { PageTopbar, PageTopbarTitle } from "../PageTopbar";
+import { Button } from "../ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "../ui/dropdown-menu";
+import { Skeleton } from "../ui/skeleton";
+import { AddToQueueDialog, linearTeamKey, ticketPrompt } from "./AddToQueue";
+import { BacklogTaskMenu, LimitStepper, PRIORITY_KEYS, PriorityMark, SlotMeter, backlogHoursLeft, backlogTaskTicket, backlogTaskTitle } from "./BacklogParts";
+
+const MAX_NAME = 100;
+
+function ProjectHeading({ entry, children }: { entry: QueueProject; children?: React.ReactNode }) {
+	return (
+		<div className="flex min-w-0 flex-wrap items-center gap-2 px-1 text-xs">
+			<h2 className="truncate font-medium text-foreground">{entry.workspace.name}</h2>
+			{entry.hostLabel ? <span className="shrink-0 rounded-full bg-foreground/8 px-1.5 text-2xs text-muted-foreground">{entry.hostLabel}</span> : null}
+			{children}
+		</div>
+	);
+}
+
+/** One project's queue on its own machine: slots, limit and the waiting tasks. */
+function ProjectQueue({ entry }: { entry: QueueProject }) {
+	const { t } = useTranslation();
+	const navigate = useNavigate();
+	const [adding, setAdding] = useState(false);
+	const projectId = entry.workspace.id;
+	const backlog = useBacklog(projectId, { hostId: entry.hostId, enabled: !entry.offline });
+	const { query } = backlog;
+	const data = entry.offline ? undefined : query.data;
+	const queued = data?.tasks.filter((task) => task.status === "queued" || task.status === "starting") ?? [];
+	const slots = data?.slots;
+	const runningIssues = new Set(entry.workspace.sessions.filter((session) => !session.isTerminated && session.issueId).map((session) => session.issueId!));
+	const openBoard = () =>
+		void navigate(entry.hostId
+			? { to: "/host/$hostId/project/$projectId", params: { hostId: entry.hostId, projectId } }
+			: { to: "/projects/$projectId", params: { projectId } });
+	const failed = [backlog.bump, backlog.remove, backlog.setLimit, backlog.enqueue].sort((a, b) => b.submittedAt - a.submittedAt)[0].error;
+
+	return (
+		<section className="flex flex-col gap-1.5" data-testid="backlog-project-queue">
+			<ProjectHeading entry={entry}>
+				{slots ? (
+					<>
+						<SlotMeter used={slots.used} limit={slots.limit} />
+						<span className="tabular-nums text-muted-foreground">{t("backlog.slots", { used: slots.used, limit: slots.limit })}</span>
+					</>
+				) : null}
+				<span className="ml-auto" />
+				{slots ? <LimitStepper limit={slots.limit} disabled={backlog.setLimit.isPending} onChange={(limit) => backlog.setLimit.mutate(limit)} /> : null}
+				<Button variant="quiet" size="xs" onClick={openBoard}>
+					<ExternalLink aria-hidden="true" />
+					{t("backlog.openBoard")}
+				</Button>
+				{data ? (
+					<Button variant="secondary" size="xs" onClick={() => setAdding(true)}>
+						<Plus aria-hidden="true" />
+						{t("backlog.addTickets")}
+					</Button>
+				) : null}
+			</ProjectHeading>
+			{failed ? <p role="alert" className="px-1 text-xs text-destructive">{failed.message}</p> : null}
+			{entry.offline ? (
+				<p className="rounded-lg bg-card px-3 py-2.5 text-xs text-muted-foreground">{t("backlog.offline", { host: entry.hostLabel })}</p>
+			) : query.isError && !data ? (
+				<div role="alert" className="flex items-center gap-2 rounded-lg bg-card px-3 py-2.5">
+					<p className="text-xs text-muted-foreground">{t("backlog.loadFailed")}</p>
+					<Button variant="secondary" size="xs" onClick={() => void query.refetch()}>{t("backlog.retry")}</Button>
+				</div>
+			) : !data ? (
+				<Skeleton className="h-9 w-full rounded-lg" aria-busy="true" />
+			) : queued.length === 0 ? (
+				<p className="rounded-lg bg-card px-3 py-2.5 text-xs text-muted-foreground">{t("backlog.empty")}</p>
+			) : (
+				<ul className="divide-y divide-border overflow-hidden rounded-lg bg-card">
+					{queued.map((task, index) => {
+						const hoursLeft = backlogHoursLeft(task);
+						return (
+							<li key={task.id} className="group flex min-h-9 items-center gap-2 px-3 py-1">
+								<span className="w-4 shrink-0 text-right text-2xs tabular-nums text-passive">{index + 1}</span>
+								<PriorityMark priority={task.priority} />
+								<span className="w-20 shrink-0 truncate font-mono text-2xs text-muted-foreground">{backlogTaskTicket(task)}</span>
+								<span className="min-w-0 flex-1">
+									<span className="block truncate text-xs text-foreground">{backlogTaskTitle(task)}</span>
+									{task.errorMessage ? <span className="block break-words text-2xs text-destructive">{task.errorMessage}</span> : null}
+								</span>
+								<span className={hoursLeft !== undefined ? "shrink-0 text-2xs tabular-nums text-status-in-review" : "shrink-0 text-2xs tabular-nums text-passive"}>
+									{hoursLeft !== undefined ? t("backlog.expiresIn", { count: hoursLeft }) : formatTimeCompact(task.createdAt)}
+								</span>
+								<span className="shrink-0 opacity-0 focus-within:opacity-100 group-hover:opacity-100 has-[[data-state=open]]:opacity-100">
+									<BacklogTaskMenu task={task} backlog={backlog} />
+								</span>
+							</li>
+						);
+					})}
+				</ul>
+			)}
+			<AddToQueueDialog
+				open={adding}
+				onOpenChange={setAdding}
+				backlog={backlog}
+				projectId={projectId}
+				hostId={entry.hostId}
+				runningIssues={runningIssues}
+				where={entry.hostLabel ? `${entry.workspace.name} · ${entry.hostLabel}` : entry.workspace.name}
+			/>
+		</section>
+	);
+}
+
+/**
+ * New tickets for one project: the issues its intake rule would pick up (the
+ * assignee and label from the project's settings), and Linear tickets assigned
+ * to the person for the team they chose when adding tickets here.
+ */
+function ProjectInbox({ entry }: { entry: QueueProject }) {
+	const { t } = useTranslation();
+	const projectId = entry.workspace.id;
+	const hostId = entry.hostId;
+	const [version, setVersion] = useState(0);
+	const [priorities, setPriorities] = useState<Record<string, BacklogPriority>>({});
+	const backlog = useBacklog(projectId, { hostId, enabled: !entry.offline });
+	const settings = useProjectSettingsQuery(projectId, hostId).query;
+	const intake = settings.data?.config?.trackerIntake;
+	const assignee = intake?.assignee?.trim() || undefined;
+	const team = window.localStorage.getItem(linearTeamKey(hostId, projectId))?.trim() || undefined;
+	const watching = !entry.offline && Boolean(assignee || team);
+	const issues = useProjectTickets({ projectId, hostId, source: "issues", assignee, label: intake?.label, enabled: watching && Boolean(assignee) });
+	const linear = useProjectTickets({ projectId, hostId, source: "linear", team, enabled: watching && Boolean(team) });
+
+	const ignored = ignoredTickets(hostId, projectId);
+	const tasks = backlog.query.data?.tasks ?? [];
+	const live = new Set(entry.workspace.sessions.filter((session) => !session.isTerminated && session.issueId).map((session) => session.issueId!));
+	const all = [...(issues.data ?? []), ...(linear.data ?? [])];
+	const isTaken = (ticket: (typeof all)[number]) => {
+		const number = ticket.ref.replace(/^#/, "");
+		const same = (id?: string) => id === ticket.id || (!ticket.id.startsWith("linear:") && id?.replace(/^#/, "") === number);
+		return tasks.some((task) => same(task.issueId)) || [...live].some(same);
+	};
+	const fresh = all.filter((ticket) => !ignored.has(ticket.id) && !isTaken(ticket));
+	const ignoredCount = all.filter((ticket) => ignored.has(ticket.id)).length;
+	// No repository is not a fault: such a project simply has no issues to list.
+	const errors = [issues, linear].filter((source) => source.isError && (source.error?.cause as { code?: string } | undefined)?.code !== "TICKETS_NO_REPOSITORY");
+	const loading = watching && !issues.data && !linear.data && errors.length === 0;
+
+	const queue = (ticket: (typeof all)[number]) =>
+		backlog.enqueue.mutate({
+			prompt: ticketPrompt(ticket),
+			name: [...ticket.title].slice(0, MAX_NAME).join(""),
+			issueId: ticket.id,
+			priority: priorities[ticket.id] ?? ticket.priority ?? "normal",
+		});
+
+	return (
+		<section className="flex flex-col gap-1.5" data-testid="backlog-project-inbox">
+			<ProjectHeading entry={entry}>
+				<span className="ml-auto" />
+				{ignoredCount > 0 ? (
+					<Button variant="quiet" size="xs" onClick={() => { clearIgnoredTickets(hostId, projectId); setVersion(version + 1); }}>
+						{t("backlog.showIgnored", { count: ignoredCount })}
+					</Button>
+				) : null}
+			</ProjectHeading>
+			{backlog.enqueue.error ? <p role="alert" className="px-1 text-xs text-destructive">{backlog.enqueue.error.message}</p> : null}
+			{entry.offline ? (
+				<p className="rounded-lg bg-card px-3 py-2.5 text-xs text-muted-foreground">{t("backlog.offline", { host: entry.hostLabel })}</p>
+			) : !watching ? (
+				<div className="flex items-center gap-3 rounded-lg bg-card px-3 py-2.5">
+					<p className="min-w-0 flex-1 text-xs leading-row text-muted-foreground">{t("backlog.needsRule")}</p>
+					<Button variant="secondary" size="xs" onClick={() => useUiStore.getState().openProjectSettings(projectId, hostId)}>{t("backlog.projectSettings")}</Button>
+				</div>
+			) : loading ? (
+				<Skeleton className="h-11 w-full rounded-lg" aria-busy="true" />
+			) : (
+				<>
+					{errors.map((source, index) => <p key={index} role="alert" className="px-1 text-xs text-destructive">{source.error?.message}</p>)}
+					{fresh.length === 0 ? (
+						<p className="rounded-lg bg-card px-3 py-2.5 text-xs text-muted-foreground">{t("backlog.noNewTickets")}</p>
+					) : (
+						<ul className="divide-y divide-border overflow-hidden rounded-lg bg-card">
+							{fresh.map((ticket) => {
+								const priority = priorities[ticket.id] ?? ticket.priority ?? "normal";
+								return (
+									<li key={ticket.id} className="flex items-start gap-2 px-3 py-2">
+										<span className="min-w-0 flex-1">
+											<span className="block break-words text-xs leading-4 text-foreground">{ticket.title}</span>
+											<span className="mt-0.5 flex items-center gap-1.5 text-2xs text-muted-foreground">
+												<span className="shrink-0 font-mono">{ticket.ref}</span>
+												{ticket.labels.length > 0 ? <span className="truncate">· {ticket.labels.join(", ")}</span> : null}
+											</span>
+										</span>
+										<DropdownMenu>
+											<DropdownMenuTrigger asChild>
+												<Button variant="quiet" size="xs" aria-label={`${t("backlog.priority")}: ${t(PRIORITY_KEYS[priority])}`}>
+													<PriorityMark priority={priority} />
+													<ChevronDown aria-hidden="true" />
+												</Button>
+											</DropdownMenuTrigger>
+											<DropdownMenuContent align="end">
+												<DropdownMenuRadioGroup value={priority} onValueChange={(next) => setPriorities({ ...priorities, [ticket.id]: next as BacklogPriority })}>
+													{BACKLOG_PRIORITIES.map((band) => <DropdownMenuRadioItem key={band} value={band}>{t(PRIORITY_KEYS[band])}</DropdownMenuRadioItem>)}
+												</DropdownMenuRadioGroup>
+											</DropdownMenuContent>
+										</DropdownMenu>
+										<Button variant="secondary" size="xs" disabled={backlog.enqueue.isPending} aria-label={`${t("backlog.queueOne")}: ${ticket.ref}`} onClick={() => queue(ticket)}>
+											{t("backlog.queueOne")}
+										</Button>
+										<Button
+											variant="ghost"
+											size="xs"
+											aria-label={`${t("backlog.ignore")}: ${ticket.ref}`}
+											onClick={() => { ignoreTicket(hostId, projectId, ticket.id); setVersion(version + 1); }}
+										>
+											{t("backlog.ignore")}
+										</Button>
+									</li>
+								);
+							})}
+						</ul>
+					)}
+				</>
+			)}
+		</section>
+	);
+}
+
+/** Every project's queue, and the tickets waiting to be queued, across this computer and saved machines. */
+export function BacklogPage() {
+	const { t } = useTranslation();
+	const [view, setView] = useState<"queues" | "new">("queues");
+	const { projects, loading, failed } = useQueueProjects();
+	return (
+		<div className="relative flex h-full min-h-0 flex-col bg-background text-foreground" data-testid="backlog-page">
+			<PageTopbar lead={<PageTopbarTitle>{t("backlog.tab")}</PageTopbarTitle>} />
+			<div className="flex gap-1 border-b border-border px-3 py-2" role="group" aria-label={t("backlog.tab")}>
+				<Button variant={view === "queues" ? "secondary" : "ghost"} size="sm" aria-pressed={view === "queues"} onClick={() => setView("queues")}>{t("backlog.pageQueues")}</Button>
+				<Button variant={view === "new" ? "secondary" : "ghost"} size="sm" aria-pressed={view === "new"} onClick={() => setView("new")}>{t("backlog.pageNew")}</Button>
+			</div>
+			<div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
+				<div className="mx-auto flex max-w-3xl flex-col gap-5">
+					{failed ? <p role="alert" className="text-xs text-destructive">{t("backlog.loadFailed")}</p> : null}
+					{loading ? (
+						<Skeleton className="h-9 w-full rounded-lg" aria-busy="true" />
+					) : projects.length === 0 ? (
+						<p className="py-10 text-center text-xs text-muted-foreground">{t("backlog.noQueueProjects")}</p>
+					) : (
+						projects.map((entry) => (view === "queues" ? <ProjectQueue key={entry.key} entry={entry} /> : <ProjectInbox key={entry.key} entry={entry} />))
+					)}
+				</div>
+			</div>
+		</div>
+	);
+}

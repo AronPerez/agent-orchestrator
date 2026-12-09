@@ -23,6 +23,8 @@ type Source = "issues" | "linear" | "write";
 
 const SOURCE_STORAGE_KEY = "ao.backlog.source";
 const TEAM_STORAGE_KEY = "ao.backlog.linear-team";
+/** Where the picker remembers a project's Linear team; the New tickets page reads it too. */
+export const linearTeamKey = (hostId: string | undefined, projectId: string) => `${TEAM_STORAGE_KEY}.${hostId ?? "local"}.${projectId}`;
 const SEARCH_DELAY_MS = 250;
 const MAX_NAME = 100;
 
@@ -127,7 +129,7 @@ function WriteTask({ backlog, onDone }: Pick<AddToQueueProps, "backlog" | "onDon
 function TicketList({ source, backlog, projectId, hostId, runningIssues, mode, onDone }: AddToQueueProps & { source: "issues" | "linear" }) {
 	const { t } = useTranslation();
 	const linear = source === "linear";
-	const teamKey = `${TEAM_STORAGE_KEY}.${hostId ?? "local"}.${projectId}`;
+	const teamKey = linearTeamKey(hostId, projectId);
 	const [search, setSearch] = useState("");
 	const [team, setTeam] = useState(() => (linear ? (window.localStorage.getItem(teamKey) ?? "") : ""));
 	const [mine, setMine] = useState(false);

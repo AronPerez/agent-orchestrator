@@ -7641,5 +7641,14 @@
 	"backlog.queueSelected": "선택 항목 대기열에 넣기 ({{count}})",
 	"backlog.queueOne": "대기열에 넣기",
 	"backlog.openConnectors": "커넥터 설정 열기",
-	"backlog.addTickets": "티켓 추가"
+	"backlog.addTickets": "티켓 추가",
+	"backlog.pageQueues": "대기열",
+	"backlog.pageNew": "새 티켓",
+	"backlog.openBoard": "보드 열기",
+	"backlog.noQueueProjects": "여기에는 아직 작업을 대기열에 넣을 수 있는 프로젝트가 없습니다.",
+	"backlog.ignore": "무시",
+	"backlog.showIgnored": "무시한 {{count}}개 보기",
+	"backlog.noNewTickets": "새 티켓이 없습니다.",
+	"backlog.needsRule": "볼 티켓을 정하세요. 이 프로젝트의 이슈 설정에서 담당자를 지정하거나, 티켓을 추가할 때 Linear 팀을 선택합니다.",
+	"backlog.projectSettings": "프로젝트 설정"
 }
