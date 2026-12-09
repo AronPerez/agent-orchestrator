@@ -129,4 +129,64 @@ describe("BacklogPage", () => {
 		expect(await screen.findByText("Ticket 7")).toBeInTheDocument();
 		expect(GET).toHaveBeenCalledWith("/api/v1/projects/{id}/tickets", { params: { path: { id: "web" }, query: { source: "linear", team: "ABC", assignee: "me" } } });
 	});
+
+	const openNewTickets = async () => {
+		await userEvent.click(await screen.findByRole("button", { name: "New tickets" }));
+		return (await screen.findAllByTestId("backlog-project-inbox"))[0];
+	};
+
+	it("settles when the only ticket source has no repository", async () => {
+		projects.current = [local];
+		settings.current = { trackerIntake: { assignee: "alice" } };
+		GET.mockImplementation(async (path: string) =>
+			path === "/api/v1/projects/{id}/tickets"
+				? { error: { code: "TICKETS_NO_REPOSITORY", message: "This project has no GitHub or GitLab repository to read tickets from." } }
+				: { data: { tasks: [], projects: [] }, response: { status: 200 } },
+		);
+		renderPage();
+		const inbox = await openNewTickets();
+		expect(await within(inbox).findByText("No new tickets.")).toBeInTheDocument();
+	});
+
+	it("says a machine too old for a backlog needs an update, instead of loading for ever", async () => {
+		projects.current = [{ ...remote, offline: false }];
+		settings.current = { trackerIntake: { assignee: "alice" } };
+		GET.mockImplementation(async (path: string) =>
+			path === "/api/v1/projects/{id}/tickets"
+				? { data: { provider: "github", repo: "acme/web", tickets: [ticket(1)] } }
+				: { error: { message: "not found" }, response: { status: 404 } },
+		);
+		renderPage();
+		expect(await screen.findByText("Update M4 to queue work there.")).toBeInTheDocument();
+		const inbox = await openNewTickets();
+		expect(await within(inbox).findByText("Update M4 to queue work there.")).toBeInTheDocument();
+		expect(within(inbox).queryByRole("button", { name: "Queue: #1" })).not.toBeInTheDocument();
+	});
+
+	it("offers no Queue until the backlog has loaded, and a retry when it cannot be read", async () => {
+		projects.current = [local];
+		settings.current = { trackerIntake: { assignee: "alice" } };
+		let fail = true;
+		GET.mockImplementation(async (path: string) => {
+			if (path === "/api/v1/projects/{id}/tickets") return { data: { provider: "github", repo: "acme/web", tickets: [ticket(1)] } };
+			return fail
+				? { error: { message: "boom" }, response: { status: 500 } }
+				: { data: { tasks: [], projects: [] }, response: { status: 200 } };
+		});
+		renderPage();
+		const inbox = await openNewTickets();
+		expect(await within(inbox).findByRole("button", { name: "Queue: #1" })).toBeDisabled();
+		expect(await within(inbox).findByText("Couldn't load the queue.")).toBeInTheDocument();
+		fail = false;
+		await userEvent.click(within(inbox).getByRole("button", { name: "Retry" }));
+		await waitFor(() => expect(within(inbox).getByRole("button", { name: "Queue: #1" })).toBeEnabled());
+	});
+
+	it("says a queue is incomplete rather than empty when more of it was not read", async () => {
+		projects.current = [local];
+		GET.mockResolvedValue({ data: { tasks: [task("busy", { status: "running" })], projects: [], nextOffset: 500 }, response: { status: 200 } });
+		renderPage();
+		expect(await screen.findByText("Only the first 500 tasks are shown.")).toBeInTheDocument();
+		expect(screen.queryByText("Nothing queued")).not.toBeInTheDocument();
+	});
 });

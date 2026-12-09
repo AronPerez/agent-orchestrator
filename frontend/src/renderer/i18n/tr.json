@@ -7893,6 +7893,7 @@
 	"backlog.loadFailed": "Sıra yüklenemedi.",
 	"backlog.retry": "Yeniden dene",
 	"backlog.offline": "Sırasını görmek için {{host}} makinesine bağlanın.",
+	"backlog.unsupported": "Orada iş kuyruğa almak için {{host}} makinesini güncelleyin.",
 	"backlog.intakeOn": "Issue alımı açık ve ayrı sayılıyor.",
 	"backlog.dialogTitle": "Sıraya ekle",
 	"backlog.taskLabel": "Görev",

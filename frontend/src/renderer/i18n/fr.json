@@ -8164,6 +8164,7 @@
 	"backlog.loadFailed": "Impossible de charger la file.",
 	"backlog.retry": "Réessayer",
 	"backlog.offline": "Connectez-vous à {{host}} pour voir sa file.",
+	"backlog.unsupported": "Mettez à jour {{host}} pour y mettre du travail en file.",
 	"backlog.intakeOn": "La prise en charge des tickets est active et comptée à part.",
 	"backlog.dialogTitle": "Ajouter à la file",
 	"backlog.taskLabel": "Tâche",

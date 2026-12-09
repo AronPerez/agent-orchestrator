@@ -92,7 +92,7 @@ export function BacklogView({ backlog, projectId, hostId, offlineHost, intakeOn,
 	const slots = data?.slots;
 	const byId = new Map(sessions.map((session) => [session.id, session]));
 	// Intake and the queue both write full ticket ids; a session no task points to came from intake.
-	const queueSessions = new Set((history.data?.tasks ?? []).map((task) => task.sessionId));
+	const queueSessions = new Set([...tasks, ...(history.data?.tasks ?? [])].map((task) => task.sessionId));
 	const fromIntake = intakeOn
 		? sessions.filter((session) => !session.isTerminated && !queueSessions.has(session.id) && trackerIssueLink(session.issueId)?.intake)
 		: [];

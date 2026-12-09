@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useBacklog } from "../../hooks/useBacklog";
 import "../../i18n";
 import { useUiStore } from "../../stores/ui-store";
-import { AddToQueue, ticketPrompt } from "./AddToQueue";
+import { AddToQueue, AddToQueueDialog, ticketPrompt } from "./AddToQueue";
 
 const { GET, POST } = vi.hoisted(() => ({ GET: vi.fn(), POST: vi.fn() }));
 
@@ -109,6 +109,46 @@ describe("AddToQueue", () => {
 		await userEvent.click(screen.getByRole("checkbox", { name: "#2 Ticket #2" }));
 		await userEvent.click(screen.getByRole("button", { name: "Queue selected (2)" }));
 		view.unmount();
+		release();
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		expect(queued()).toHaveLength(1);
+	});
+
+	it("rechecks each pick before sending it, for one queued while the batch was going out", async () => {
+		POST.mockImplementationOnce(async () => {
+			GET.mockImplementation(async (path: string) =>
+				path === "/api/v1/projects/{id}/tickets"
+					? { data: { provider: "github", repo: "acme/demo", tickets } }
+					: { data: { tasks: [{ id: "t2", issueId: "acme/demo#2", status: "queued" }], projects: [] }, response: { status: 200 } },
+			);
+			return {};
+		});
+		const done = vi.fn();
+		renderPicker("dialog", done);
+		await userEvent.click(await screen.findByRole("checkbox", { name: "#1 Ticket #1" }));
+		await userEvent.click(screen.getByRole("checkbox", { name: "#2 Ticket #2" }));
+		await userEvent.click(screen.getByRole("button", { name: "Queue selected (2)" }));
+		await waitFor(() => expect(done).toHaveBeenCalled());
+		expect(queued().map((body) => body.issueId)).toEqual(["github:acme/demo#1"]);
+	});
+
+	// The dialog stays mounted for its close animation, so unmounting is too late.
+	it("stops sending the rest when Cancel is pressed, while the dialog is still there", async () => {
+		let release = () => {};
+		POST.mockImplementationOnce(() => new Promise((resolve) => { release = () => resolve({}); }));
+		function Dialog() {
+			const backlog = useBacklog("demo", { enabled: true });
+			return <AddToQueueDialog open onOpenChange={() => undefined} where="demo" backlog={backlog} projectId="demo" />;
+		}
+		render(
+			<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+				<Dialog />
+			</QueryClientProvider>,
+		);
+		await userEvent.click(await screen.findByRole("checkbox", { name: "#1 Ticket #1" }));
+		await userEvent.click(screen.getByRole("checkbox", { name: "#2 Ticket #2" }));
+		await userEvent.click(screen.getByRole("button", { name: "Queue selected (2)" }));
+		await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
 		release();
 		await new Promise((resolve) => setTimeout(resolve, 20));
 		expect(queued()).toHaveLength(1);

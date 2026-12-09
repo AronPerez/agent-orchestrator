@@ -52,8 +52,8 @@ const renderView = (props: { intakeOn?: boolean; offlineHost?: string } = {}) =>
 
 describe("BacklogView", () => {
 	beforeEach(() => {
-		GET.mockReset().mockImplementation(async (_path: string, options: { params: { query: { all?: boolean } } }) => ({
-			data: { tasks: options.params.query.all ? history : live, projects: [{ projectId: "demo", slots: { used: 1, limit: 3 } }] },
+		GET.mockReset().mockImplementation(async (_path: string, options: { params: { query: { status?: string } } }) => ({
+			data: { tasks: options.params.query.status ? history.filter((item) => item.status === options.params.query.status) : live, projects: [{ projectId: "demo", slots: { used: 1, limit: 3 } }] },
 			response: { status: 200 },
 		}));
 		POST.mockReset().mockResolvedValue({});
@@ -84,18 +84,29 @@ describe("BacklogView", () => {
 		);
 	});
 
-	it("reads further pages of history, so a long queue does not hide what ended", async () => {
+	it("reads what ended on its own, however long the queue is", async () => {
 		const answer = GET.getMockImplementation()!;
-		GET.mockImplementation(async (path: string, options: { params: { query: { all?: boolean; offset?: number } } }) => {
-			if (!options.params.query.all) return answer(path, options);
-			return options.params.query.offset
-				? { data: { tasks: [task("on-page-two", { status: "failed" })] }, response: { status: 200 } }
-				: { data: { tasks: live, nextOffset: 500 }, response: { status: 200 } };
+		GET.mockImplementation(async (path: string, options: { params: { query: { status?: string } } }) => {
+			// Live rows fill every page of the unfiltered list.
+			if (!options.params.query.status) return { data: { tasks: live, nextOffset: 500 }, response: { status: 200 } };
+			return answer(path, options);
 		});
 		renderView();
 		await userEvent.click(await screen.findByRole("button", { name: "Ended in the last 7 days" }));
-		expect(screen.getByText("on-page-two")).toBeInTheDocument();
-		expect(screen.queryByText("Only the first 500 tasks are shown.")).not.toBeInTheDocument();
+		expect(screen.getByText("finished-one")).toBeInTheDocument();
+		expect(GET).not.toHaveBeenCalledWith("/api/v1/backlog", { params: { query: expect.objectContaining({ all: true }) } });
+		expect(screen.queryByText("Older tasks are not shown.")).not.toBeInTheDocument();
+	});
+
+	it("says so when there are more ended tasks than one read returns", async () => {
+		const answer = GET.getMockImplementation()!;
+		GET.mockImplementation(async (path: string, options: { params: { query: { status?: string } } }) => {
+			const reply = await answer(path, options);
+			return options.params.query.status === "finished" ? { ...reply, data: { ...reply.data, nextOffset: 500 } } : reply;
+		});
+		renderView();
+		await userEvent.click(await screen.findByRole("button", { name: "Ended in the last 7 days" }));
+		expect(screen.getByText("Older tasks are not shown.")).toBeInTheDocument();
 	});
 
 	it("reads nothing from a machine that is not connected", () => {

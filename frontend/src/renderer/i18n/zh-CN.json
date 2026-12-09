@@ -7896,6 +7896,7 @@
 	"backlog.loadFailed": "无法加载队列。",
 	"backlog.retry": "重试",
 	"backlog.offline": "连接到 {{host}} 以查看其队列。",
+	"backlog.unsupported": "更新 {{host}} 后即可在其上排队任务。",
 	"backlog.intakeOn": "Issue 自动接收已开启，单独计数。",
 	"backlog.dialogTitle": "添加到队列",
 	"backlog.taskLabel": "任务",

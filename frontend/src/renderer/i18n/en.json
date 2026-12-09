@@ -7893,6 +7893,7 @@
 	"backlog.loadFailed": "Couldn't load the queue.",
 	"backlog.retry": "Retry",
 	"backlog.offline": "Connect to {{host}} to see its queue.",
+	"backlog.unsupported": "Update {{host}} to queue work there.",
 	"backlog.intakeOn": "Issue intake is on and counted apart.",
 	"backlog.dialogTitle": "Add to the queue",
 	"backlog.taskLabel": "Task",

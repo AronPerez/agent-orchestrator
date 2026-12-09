@@ -7,6 +7,7 @@ import { useProjectSettingsQuery } from "../../hooks/useProjectSettingsQuery";
 import { useProjectTickets } from "../../hooks/useProjectTickets";
 import { useQueueProjects, type QueueProject } from "../../hooks/useQueueProjects";
 import { clearIgnoredTickets, ignoredTickets, ignoreTicket } from "../../lib/backlog-ignored";
+import { namesTicket } from "../../lib/backlog-tickets";
 import { formatTimeCompact } from "../../lib/format-time";
 import { useUiStore } from "../../stores/ui-store";
 import { PageTopbar, PageTopbarTitle } from "../PageTopbar";
@@ -24,6 +25,18 @@ function ProjectHeading({ entry, children }: { entry: QueueProject; children?: R
 			<h2 className="truncate font-medium text-foreground">{entry.workspace.name}</h2>
 			{entry.hostLabel ? <span className="shrink-0 rounded-full bg-foreground/8 px-1.5 text-caption text-muted-foreground">{entry.hostLabel}</span> : null}
 			{children}
+		</div>
+	);
+}
+
+const NOTE = "rounded-lg bg-card px-3 py-2.5 text-xs text-muted-foreground";
+
+function LoadFailed({ onRetry }: { onRetry: () => void }) {
+	const { t } = useTranslation();
+	return (
+		<div role="alert" className="flex items-center gap-2 rounded-lg bg-card px-3 py-2.5">
+			<p className="text-xs text-muted-foreground">{t("backlog.loadFailed")}</p>
+			<Button variant="secondary" size="xs" onClick={onRetry}>{t("backlog.retry")}</Button>
 		</div>
 	);
 }
@@ -69,17 +82,19 @@ function ProjectQueue({ entry }: { entry: QueueProject }) {
 				) : null}
 			</ProjectHeading>
 			{failed ? <p role="alert" className="px-1 text-xs text-destructive">{failed.message}</p> : null}
+			{data?.truncated && queued.length > 0 ? <p className="px-1 text-caption text-muted-foreground">{t("backlog.truncated")}</p> : null}
 			{entry.offline ? (
 				<p className="rounded-lg bg-card px-3 py-2.5 text-xs text-muted-foreground">{t("backlog.offline", { host: entry.hostLabel })}</p>
 			) : query.isError && !data ? (
-				<div role="alert" className="flex items-center gap-2 rounded-lg bg-card px-3 py-2.5">
-					<p className="text-xs text-muted-foreground">{t("backlog.loadFailed")}</p>
-					<Button variant="secondary" size="xs" onClick={() => void query.refetch()}>{t("backlog.retry")}</Button>
-				</div>
+				<LoadFailed onRetry={() => void query.refetch()} />
+			) : data === null ? (
+				// An older daemon has no backlog at all.
+				<p className={NOTE}>{t("backlog.unsupported", { host: entry.hostLabel })}</p>
 			) : !data ? (
 				<Skeleton className="h-9 w-full rounded-lg" aria-busy="true" />
 			) : queued.length === 0 ? (
-				<p className="rounded-lg bg-card px-3 py-2.5 text-xs text-muted-foreground">{t("backlog.empty")}</p>
+				// More tasks than one read returns: an empty list proves nothing.
+				<p className={NOTE}>{t(data.truncated ? "backlog.truncated" : "backlog.empty")}</p>
 			) : (
 				<ul className="divide-y divide-border overflow-hidden rounded-lg bg-card">
 					{queued.map((task, index) => {
@@ -141,16 +156,15 @@ function ProjectInbox({ entry }: { entry: QueueProject }) {
 	const tasks = backlog.query.data?.tasks ?? [];
 	const live = new Set(entry.workspace.sessions.filter((session) => !session.isTerminated && session.issueId).map((session) => session.issueId!));
 	const all = [...(issues.data ?? []), ...(linear.data ?? [])];
-	const isTaken = (ticket: (typeof all)[number]) => {
-		const number = ticket.ref.replace(/^#/, "");
-		const same = (id?: string) => id === ticket.id || (!ticket.id.startsWith("linear:") && id?.replace(/^#/, "") === number);
-		return tasks.some((task) => same(task.issueId)) || [...live].some(same);
-	};
+	const isTaken = (ticket: (typeof all)[number]) =>
+		tasks.some((task) => namesTicket(ticket, task.issueId)) || [...live].some((issueId) => namesTicket(ticket, issueId));
 	const fresh = all.filter((ticket) => !ignored.has(ticket.id) && !isTaken(ticket));
 	const ignoredCount = all.filter((ticket) => ignored.has(ticket.id)).length;
 	// No repository is not a fault: such a project simply has no issues to list.
 	const errors = [issues, linear].filter((source) => source.isError && (source.error?.cause as { code?: string } | undefined)?.code !== "TICKETS_NO_REPOSITORY");
-	const loading = watching && !issues.data && !linear.data && errors.length === 0;
+	// A source that failed is settled: only a request still out keeps the skeleton.
+	const waiting = (Boolean(assignee) && issues.isPending) || (Boolean(team) && linear.isPending);
+	const loading = watching && !issues.data && !linear.data && waiting;
 
 	const queue = (ticket: (typeof all)[number]) =>
 		backlog.enqueue.mutate({
@@ -171,8 +185,11 @@ function ProjectInbox({ entry }: { entry: QueueProject }) {
 				) : null}
 			</ProjectHeading>
 			{backlog.enqueue.error ? <p role="alert" className="px-1 text-xs text-destructive">{backlog.enqueue.error.message}</p> : null}
+			{!entry.offline && backlog.query.isError && !backlog.query.data ? <LoadFailed onRetry={() => void backlog.query.refetch()} /> : null}
 			{entry.offline ? (
 				<p className="rounded-lg bg-card px-3 py-2.5 text-xs text-muted-foreground">{t("backlog.offline", { host: entry.hostLabel })}</p>
+			) : backlog.query.data === null ? (
+				<p className={NOTE}>{t("backlog.unsupported", { host: entry.hostLabel })}</p>
 			) : !watching ? (
 				<div className="flex items-center gap-3 rounded-lg bg-card px-3 py-2.5">
 					<p className="min-w-0 flex-1 text-xs leading-row text-muted-foreground">{t("backlog.needsRule")}</p>
@@ -211,7 +228,7 @@ function ProjectInbox({ entry }: { entry: QueueProject }) {
 												</DropdownMenuRadioGroup>
 											</DropdownMenuContent>
 										</DropdownMenu>
-										<Button variant="secondary" size="xs" disabled={backlog.enqueue.isPending} aria-label={`${t("backlog.queueOne")}: ${ticket.ref}`} onClick={() => queue(ticket)}>
+										<Button variant="secondary" size="xs" disabled={!backlog.query.data || backlog.enqueue.isPending} aria-label={`${t("backlog.queueOne")}: ${ticket.ref}`} onClick={() => queue(ticket)}>
 											{t("backlog.queueOne")}
 										</Button>
 										<Button

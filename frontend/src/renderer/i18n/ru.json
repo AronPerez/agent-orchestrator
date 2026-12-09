@@ -8399,6 +8399,7 @@
 	"backlog.loadFailed": "Не удалось загрузить очередь.",
 	"backlog.retry": "Повторить",
 	"backlog.offline": "Подключитесь к {{host}}, чтобы увидеть его очередь.",
+	"backlog.unsupported": "Обновите {{host}}, чтобы ставить там задачи в очередь.",
 	"backlog.intakeOn": "Приём задач из трекера включён и считается отдельно.",
 	"backlog.dialogTitle": "Добавить в очередь",
 	"backlog.taskLabel": "Задача",
