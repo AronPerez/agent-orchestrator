@@ -938,10 +938,10 @@ describe("FleetOverview", () => {
 
 			await userEvent.click(stateButton(/^Needs you/));
 			expect(titles()).toEqual(["This computer", "Alpha", "Release manager", "Answer deploy question"]);
-			// A fold made while narrowed counts only the matches and is not remembered.
+			// A fold made while narrowed counts only the matches, not the manager that leads to one, and is not remembered.
 			const alpha = fold(screen.getByRole("treeitem", { name: /^Alpha/ }));
 			expect(alpha).toHaveTextContent("1 Needs you");
-			expect(alpha).toHaveTextContent("1 Working");
+			expect(alpha).not.toHaveTextContent("Working");
 			expect(alpha).not.toHaveTextContent("Idle");
 			await userEvent.click(stateButton(/^Idle/));
 			expect(titles()).toEqual(["This computer", "Alpha", "Release manager", "Write release notes"]);
@@ -949,6 +949,36 @@ describe("FleetOverview", () => {
 			await userEvent.click(stateButton(/^Idle/));
 			expect(screen.getByRole("treeitem", { name: /^Alpha/ })).toHaveAttribute("aria-expanded", "false");
 			expect(titles()).toEqual(["This computer", "Alpha", "Beta", "Tidy the changelog"]);
+		});
+
+		it("counts only matches on a folded row, leaving out a parent that only leads to one", async () => {
+			const lead = session("lead", "Release manager", "working", { prs: [pr(1)] });
+			const idle = session("idle", "Write release notes", "idle", { parentSessionId: lead.id });
+			render(<FleetOverview localWorkspaces={[workspace("alpha", "Alpha", [lead, idle])]} onOpen={vi.fn()} />);
+
+			await userEvent.click(stateButton(/^Idle/));
+			expect(titles()).toEqual(["This computer", "Alpha", "Release manager", "Write release notes"]);
+			// The manager's own row still says what is its own.
+			expect(screen.getByRole("treeitem", { name: /^Release manager/ })).toHaveTextContent("PRs: 1");
+			for (const name of [/^Alpha/, /^This computer/]) {
+				const row = fold(screen.getByRole("treeitem", { name }));
+				expect(row).toHaveTextContent("1 Idle");
+				expect(row).not.toHaveTextContent("Working");
+				expect(row).not.toHaveTextContent("PRs");
+				expect(row.getAttribute("aria-label")).not.toMatch(/Working|PRs/);
+			}
+		});
+
+		it("opens the whole tree again on returning to a search or state that was folded before", async () => {
+			render(<FleetOverview localWorkspaces={fleet} onOpen={vi.fn()} />);
+			await userEvent.click(stateButton(/^Needs you/));
+			fold(screen.getByRole("treeitem", { name: /^Alpha/ }));
+			expect(screen.queryByRole("treeitem", { name: /^Answer deploy question/ })).not.toBeInTheDocument();
+
+			await userEvent.click(stateButton(/^Needs you/));
+			await userEvent.click(stateButton(/^Needs you/));
+			expect(screen.getByRole("treeitem", { name: /^Alpha/ })).toHaveAttribute("aria-expanded", "true");
+			expect(screen.getByRole("treeitem", { name: /^Answer deploy question/ })).toBeInTheDocument();
 		});
 
 		it("leaves out machines with nothing to match and narrows a project's own tab", async () => {
