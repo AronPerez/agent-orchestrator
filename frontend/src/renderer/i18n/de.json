@@ -7641,5 +7641,6 @@
 	"backlog.queueSelected": "Auswahl einreihen ({{count}})",
 	"backlog.queueOne": "Einreihen",
 	"backlog.openConnectors": "Connector-Einstellungen öffnen",
-	"backlog.addTickets": "Tickets hinzufügen"
+	"backlog.addTickets": "Tickets hinzufügen",
+	"backlog.historyTruncated": "Ältere Aufgaben werden nicht angezeigt."
 }

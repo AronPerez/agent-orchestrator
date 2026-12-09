@@ -225,7 +225,7 @@ export function BacklogView({ backlog, projectId, hostId, offlineHost, intakeOn,
 								}
 								count={ended.length}
 							>
-								{showEnded && history.data?.truncated ? <p className="px-1 text-2xs text-muted-foreground">{t("backlog.truncated")}</p> : null}
+								{showEnded && history.data?.truncated ? <p className="px-1 text-2xs text-muted-foreground">{t("backlog.historyTruncated")}</p> : null}
 								{showEnded ? (
 									<ul className={LIST}>
 										{ended.map((task) => (
