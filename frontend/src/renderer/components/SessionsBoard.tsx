@@ -1,6 +1,7 @@
 import { FleetOverview } from "./FleetOverview";
 import { BacklogView } from "./backlog/BacklogView";
 import { QueuedLane } from "./backlog/QueuedLane";
+import { canQueue as canQueueWorkspace } from "../lib/backlog-projects";
 import { useBacklog } from "../hooks/useBacklog";
 import { useProjectSettingsQuery } from "../hooks/useProjectSettingsQuery";
 import type { MessageKey } from "../i18n";
@@ -302,8 +303,7 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 		: presentation.showProjectEmpty;
 	const boardLoadFailed = !hostId && (presentation.workspaceStartupState === "error" || localWorkspaceQuery.isError);
 	// The queue lives on the project's own machine; Cloud and scratch projects have none.
-	const canQueue = Boolean(projectId && workspace && workspace.kind !== CLOUD_PROJECT_KIND && workspace.kind !== "scratch" && !isScratchpadWorkspace(workspace) && !guest)
-		&& !(usesPreviewWorkspaceData && !hostId);
+	const canQueue = Boolean(projectId && canQueueWorkspace(workspace) && !guest) && !(usesPreviewWorkspaceData && !hostId);
 	const backlog = useBacklog(projectId ?? "", { hostId, enabled: canQueue && (!hostId || connected) });
 	const projectSettings = useProjectSettingsQuery(projectId ?? "", hostId, canQueue);
 	// A daemon without a backlog answers null: no lane at all.

@@ -7886,5 +7886,14 @@
 	"backlog.queueOne": "Poner en cola",
 	"backlog.openConnectors": "Abrir ajustes de conectores",
 	"backlog.addTickets": "Añadir tickets",
+	"backlog.pageQueues": "Colas",
+	"backlog.pageNew": "Tickets nuevos",
+	"backlog.openBoard": "Abrir tablero",
+	"backlog.noQueueProjects": "Aquí ningún proyecto puede poner trabajo en cola todavía.",
+	"backlog.ignore": "Ignorar",
+	"backlog.showIgnored": "Mostrar {{count}} ignorados",
+	"backlog.noNewTickets": "No hay tickets nuevos.",
+	"backlog.needsRule": "Elige qué tickets vigilar: define un responsable en los ajustes de incidencias del proyecto o elige un equipo de Linear al añadir tickets.",
+	"backlog.projectSettings": "Ajustes del proyecto",
 	"backlog.historyTruncated": "No se muestran las tareas más antiguas."
 }

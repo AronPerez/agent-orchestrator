@@ -18,6 +18,7 @@ import { Route as ShellSessionsRouteImport } from './routes/_shell.sessions'
 import { Route as ShellNewRouteImport } from './routes/_shell.new'
 import { Route as ShellFleetRouteImport } from './routes/_shell.fleet'
 import { Route as ShellDecisionsRouteImport } from './routes/_shell.decisions'
+import { Route as ShellBacklogRouteImport } from './routes/_shell.backlog'
 import { Route as ShellAutomationsRouteImport } from './routes/_shell.automations'
 import { Route as ShellArtifactsRouteImport } from './routes/_shell.artifacts'
 import { Route as ShellSessionsIndexRouteImport } from './routes/_shell.sessions.index'
@@ -72,6 +73,11 @@ const ShellFleetRoute = ShellFleetRouteImport.update({
 const ShellDecisionsRoute = ShellDecisionsRouteImport.update({
   id: '/decisions',
   path: '/decisions',
+  getParentRoute: () => ShellRoute,
+} as any)
+const ShellBacklogRoute = ShellBacklogRouteImport.update({
+  id: '/backlog',
+  path: '/backlog',
   getParentRoute: () => ShellRoute,
 } as any)
 const ShellAutomationsRoute = ShellAutomationsRouteImport.update({
@@ -139,6 +145,7 @@ export interface FileRoutesByFullPath {
   '/': typeof ShellIndexRoute
   '/artifacts': typeof ShellArtifactsRoute
   '/automations': typeof ShellAutomationsRoute
+  '/backlog': typeof ShellBacklogRoute
   '/decisions': typeof ShellDecisionsRoute
   '/fleet': typeof ShellFleetRoute
   '/new': typeof ShellNewRoute
@@ -159,6 +166,7 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/artifacts': typeof ShellArtifactsRoute
   '/automations': typeof ShellAutomationsRoute
+  '/backlog': typeof ShellBacklogRoute
   '/decisions': typeof ShellDecisionsRoute
   '/fleet': typeof ShellFleetRoute
   '/new': typeof ShellNewRoute
@@ -181,6 +189,7 @@ export interface FileRoutesById {
   '/_shell': typeof ShellRouteWithChildren
   '/_shell/artifacts': typeof ShellArtifactsRoute
   '/_shell/automations': typeof ShellAutomationsRoute
+  '/_shell/backlog': typeof ShellBacklogRoute
   '/_shell/decisions': typeof ShellDecisionsRoute
   '/_shell/fleet': typeof ShellFleetRoute
   '/_shell/new': typeof ShellNewRoute
@@ -205,6 +214,7 @@ export interface FileRouteTypes {
     | '/'
     | '/artifacts'
     | '/automations'
+    | '/backlog'
     | '/decisions'
     | '/fleet'
     | '/new'
@@ -225,6 +235,7 @@ export interface FileRouteTypes {
   to:
     | '/artifacts'
     | '/automations'
+    | '/backlog'
     | '/decisions'
     | '/fleet'
     | '/new'
@@ -246,6 +257,7 @@ export interface FileRouteTypes {
     | '/_shell'
     | '/_shell/artifacts'
     | '/_shell/automations'
+    | '/_shell/backlog'
     | '/_shell/decisions'
     | '/_shell/fleet'
     | '/_shell/new'
@@ -332,6 +344,13 @@ declare module '@tanstack/react-router' {
       path: '/decisions'
       fullPath: '/decisions'
       preLoaderRoute: typeof ShellDecisionsRouteImport
+      parentRoute: typeof ShellRoute
+    }
+    '/_shell/backlog': {
+      id: '/_shell/backlog'
+      path: '/backlog'
+      fullPath: '/backlog'
+      preLoaderRoute: typeof ShellBacklogRouteImport
       parentRoute: typeof ShellRoute
     }
     '/_shell/automations': {
@@ -431,6 +450,7 @@ const ShellSessionsRouteWithChildren = ShellSessionsRoute._addFileChildren(
 interface ShellRouteChildren {
   ShellArtifactsRoute: typeof ShellArtifactsRoute
   ShellAutomationsRoute: typeof ShellAutomationsRoute
+  ShellBacklogRoute: typeof ShellBacklogRoute
   ShellDecisionsRoute: typeof ShellDecisionsRoute
   ShellFleetRoute: typeof ShellFleetRoute
   ShellNewRoute: typeof ShellNewRoute
@@ -451,6 +471,7 @@ interface ShellRouteChildren {
 const ShellRouteChildren: ShellRouteChildren = {
   ShellArtifactsRoute: ShellArtifactsRoute,
   ShellAutomationsRoute: ShellAutomationsRoute,
+  ShellBacklogRoute: ShellBacklogRoute,
   ShellDecisionsRoute: ShellDecisionsRoute,
   ShellFleetRoute: ShellFleetRoute,
   ShellNewRoute: ShellNewRoute,

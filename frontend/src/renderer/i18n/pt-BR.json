@@ -7886,5 +7886,14 @@
 	"backlog.queueOne": "Colocar na fila",
 	"backlog.openConnectors": "Abrir configurações de conectores",
 	"backlog.addTickets": "Adicionar tickets",
+	"backlog.pageQueues": "Filas",
+	"backlog.pageNew": "Tickets novos",
+	"backlog.openBoard": "Abrir quadro",
+	"backlog.noQueueProjects": "Nenhum projeto aqui pode colocar trabalho na fila ainda.",
+	"backlog.ignore": "Ignorar",
+	"backlog.showIgnored": "Mostrar {{count}} ignorados",
+	"backlog.noNewTickets": "Nenhum ticket novo.",
+	"backlog.needsRule": "Escolha quais tickets acompanhar: defina um responsável nas configurações de issues do projeto ou escolha um time do Linear ao adicionar tickets.",
+	"backlog.projectSettings": "Configurações do projeto",
 	"backlog.historyTruncated": "As tarefas mais antigas não são exibidas."
 }

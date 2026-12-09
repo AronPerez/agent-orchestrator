@@ -7645,5 +7645,14 @@
 	"backlog.queueOne": "Einreihen",
 	"backlog.openConnectors": "Connector-Einstellungen öffnen",
 	"backlog.addTickets": "Tickets hinzufügen",
+	"backlog.pageQueues": "Warteschlangen",
+	"backlog.pageNew": "Neue Tickets",
+	"backlog.openBoard": "Board öffnen",
+	"backlog.noQueueProjects": "Hier kann noch kein Projekt Arbeit einreihen.",
+	"backlog.ignore": "Ignorieren",
+	"backlog.showIgnored": "{{count}} ignorierte anzeigen",
+	"backlog.noNewTickets": "Keine neuen Tickets.",
+	"backlog.needsRule": "Lege fest, welche Tickets beobachtet werden: Bearbeiter in den Issue-Einstellungen des Projekts setzen oder beim Hinzufügen ein Linear-Team wählen.",
+	"backlog.projectSettings": "Projekteinstellungen",
 	"backlog.historyTruncated": "Ältere Aufgaben werden nicht angezeigt."
 }
