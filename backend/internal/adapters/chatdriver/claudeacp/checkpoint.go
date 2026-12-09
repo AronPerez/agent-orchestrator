@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"os"
 	"slices"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/claudecode"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
 
@@ -30,7 +30,7 @@ type checkpointDriver struct {
 func (d *checkpointDriver) Reconnect(ctx context.Context, cfg ports.ChatResumeConfig) (ports.ChatConversation, error) {
 	reconnector, ok := d.ChatDriver.(ports.ChatDriverReconnector)
 	if !ok {
-		return nil, fmt.Errorf("%w: wrapped Claude driver cannot probe an existing host", ports.ErrChatRecoveryInconclusive)
+		return nil, errors.Errorf("%w: wrapped Claude driver cannot probe an existing host", ports.ErrChatRecoveryInconclusive)
 	}
 	return reconnector.Reconnect(ctx, cfg)
 }
@@ -77,7 +77,7 @@ func (d *checkpointDriver) VerifyNativeCheckpoint(ctx context.Context, request p
 var checkpointRetainedBytes, checkpointTranscriptBytes int64 = 64 << 20, 1 << 30
 
 func checkpointUnsettled(reason string) error {
-	return fmt.Errorf("claude native checkpoint: %s: %w", reason,
+	return errors.Errorf("claude native checkpoint: %s: %w", reason,
 		&ports.ChatHistoryUnsettledError{Dimensions: []ports.ChatHistoryMismatchDimension{ports.ChatHistoryMismatchUnsettledBoundary}})
 }
 

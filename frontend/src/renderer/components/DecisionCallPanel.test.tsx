@@ -12,7 +12,7 @@ const { navigateMock, sessionMachine } = vi.hoisted(() => ({
 	navigateMock: vi.fn(),
 	sessionMachine: { current: { kind: "checking" } as import("../lib/decision-session-target").DecisionMachine },
 }));
-vi.mock("@tanstack/react-router", () => ({ useNavigate: () => navigateMock }));
+vi.mock("@tanstack/react-router", () => ({ useNavigate: () => navigateMock, useRouter: () => ({}) }));
 vi.mock("../hooks/useDecisionSessionTarget", () => ({ useDecisionMachine: () => sessionMachine.current }));
 
 import { useDecisionBoard } from "../hooks/useDecisionInbox";

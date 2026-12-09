@@ -1,10 +1,11 @@
 package domain
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 )
 
 // ErrBacklogProjectUnavailable means the project is missing or archived when queuing a task.
@@ -89,7 +90,7 @@ func ParseBacklogPriority(value string) (BacklogPriority, error) {
 			return BacklogPriority(i), nil
 		}
 	}
-	return 0, fmt.Errorf("unknown priority %q: use urgent, high, normal or low", value)
+	return 0, errors.Errorf("unknown priority %q: use urgent, high, normal or low", value)
 }
 
 // DefaultBacklogExpiry is how long a task may wait in the queue before it

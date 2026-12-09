@@ -53,7 +53,7 @@ export function FleetSessionDetails({
 					<h2 className="min-w-0 break-words text-sm font-semibold">{session.title}</h2>
 					<Button variant="secondary" size="sm" onClick={onOpen}>
 						{t("notify.openSessionTitle")}
-						<ExternalLink className="size-3" />
+						<ExternalLink className="size-icon-xs" />
 					</Button>
 				</div>
 				<p className="break-all font-mono text-xs text-muted-foreground">{session.id}</p>
@@ -67,7 +67,7 @@ export function FleetSessionDetails({
 				{session.issueId ? <p className="text-xs">{session.issueId}</p> : null}
 				{session.branch ? (
 					<p className="flex items-center gap-2 break-all text-xs text-muted-foreground">
-						<GitBranch className="size-3 shrink-0" />
+						<GitBranch className="size-icon-xs shrink-0" />
 						{session.branch}
 					</p>
 				) : null}

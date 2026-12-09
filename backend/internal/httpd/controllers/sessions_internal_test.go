@@ -74,7 +74,7 @@ func TestCoordinationSessionViewRedactsTurnFailureError(t *testing.T) {
 		Error: providerText, FailureCode: domain.ConversationFailureModelUnavailable,
 	}
 
-	owner := sessionView(httptest.NewRequest(http.MethodGet, "/api/v1/sessions/ao-1", nil), sess)
+	owner := sessionView(httptest.NewRequest(http.MethodGet, "/api/v1/sessions/ao-1", nil), "", sess)
 	if owner.LastTurnFailure == nil || owner.LastTurnFailure.Error != providerText {
 		t.Fatalf("owner view = %+v, want the provider's text", owner.LastTurnFailure)
 	}
@@ -83,7 +83,7 @@ func TestCoordinationSessionViewRedactsTurnFailureError(t *testing.T) {
 	req = req.WithContext(requestscope.WithCredential(req.Context(), requestscope.Credential{
 		Kind: requestscope.CredentialDevice, Scopes: []string{mobilebridge.DeviceScopeAgentCoordination},
 	}))
-	peer := sessionView(req, sess)
+	peer := sessionView(req, "", sess)
 	if peer.LastTurnFailure == nil || peer.LastTurnFailure.Error != "" ||
 		peer.LastTurnFailure.Summary != sess.LastTurnFailure.Summary || peer.LastTurnFailure.FailureCode != domain.ConversationFailureModelUnavailable {
 		t.Fatalf("peer view = %+v, want the summary and code without the provider's text", peer.LastTurnFailure)

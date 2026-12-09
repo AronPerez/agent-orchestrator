@@ -8,7 +8,7 @@
  * so useCloudSession flips to "authenticated" on its own — no manual refresh.
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import type { CloudAccount } from "../../shared/cloud-account";
 import { aoBridge } from "../lib/bridge";
 import { useSettings } from "./useSettings";
@@ -45,6 +45,12 @@ export interface UseCloudLocalAuthResult {
 // URL, so it never changes while the app runs: a later mount (opening
 // Settings again) reads it at once instead of waiting on the IPC round trip.
 const answers = new Map<string, boolean>();
+const listeners = new Set<() => void>();
+
+function subscribe(listener: () => void): () => void {
+	listeners.add(listener);
+	return () => void listeners.delete(listener);
+}
 
 /** Forgets every answer; tests only. */
 export function resetCloudLocalAuthAnswers(): void {
@@ -54,8 +60,8 @@ export function resetCloudLocalAuthAnswers(): void {
 export function useCloudLocalAuth(): UseCloudLocalAuthResult {
 	const { settings, isLoading } = useSettings();
 	const cpUrl = settings?.cloudControlPlaneUrl ?? "";
-	// Re-renders once main answers; the answer itself lives in `answers`.
-	const [, setAnswered] = useState(0);
+	// Read through React: the compiler would memoize a plain read of `answers`.
+	const answer = useSyncExternalStore(subscribe, () => answers.get(cpUrl));
 	// A failed ask is not cached (the next mount asks again), but it ends this
 	// mount's wait: the WorkOS flow is the safe fallback.
 	const [failedUrl, setFailedUrl] = useState<string | null>(null);
@@ -67,7 +73,7 @@ export function useCloudLocalAuth(): UseCloudLocalAuthResult {
 			.localAuthAvailable(cpUrl)
 			.then((ok) => {
 				answers.set(cpUrl, ok);
-				if (active) setAnswered((n) => n + 1);
+				for (const listener of listeners) listener();
 			})
 			.catch(() => {
 				if (active) setFailedUrl(cpUrl);
@@ -80,8 +86,8 @@ export function useCloudLocalAuth(): UseCloudLocalAuthResult {
 	// Without a control plane there is nothing to ask once settings are known
 	// (a failed settings read counts as known: there is no URL to ask about).
 	const settingsKnown = settings !== undefined || !isLoading;
-	const checked = cpUrl === "" ? settingsKnown : answers.has(cpUrl) || failedUrl === cpUrl;
-	const available = cpUrl !== "" && answers.get(cpUrl) === true;
+	const checked = cpUrl === "" ? settingsKnown : answer !== undefined || failedUrl === cpUrl;
+	const available = cpUrl !== "" && answer === true;
 
 	return {
 		available,

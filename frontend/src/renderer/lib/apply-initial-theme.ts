@@ -2,6 +2,7 @@ import { aoBridge } from "./bridge";
 import { isMacPlatform } from "./platform";
 import { applyDocumentTheme, applyDocumentThemeStyle, readStoredThemePreference, readStoredThemeStyle, resolveTheme } from "./theme";
 import { applyNewDesktopUi, readStoredNewDesktopUi } from "./new-desktop-ui";
+import { applyPointerCursor, readStoredPointerCursor } from "./pointer-cursor";
 import { applyWindowTranslucency, readStoredWindowTranslucency } from "./window-translucency";
 
 // Runs as the first main.tsx import, before styles.css, so data-theme and
@@ -20,4 +21,5 @@ applyDocumentTheme(resolveTheme(themePreference));
 applyDocumentThemeStyle(readStoredThemeStyle());
 applyWindowTranslucency(readStoredWindowTranslucency());
 applyNewDesktopUi(readStoredNewDesktopUi());
+applyPointerCursor(readStoredPointerCursor());
 void aoBridge.theme?.set(themePreference)?.catch(() => undefined);

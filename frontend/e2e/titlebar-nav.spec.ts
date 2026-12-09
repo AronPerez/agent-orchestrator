@@ -27,7 +27,8 @@ for (const theme of ["light", "dark"]) {
 			await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
 			const initial = (await nav.boundingBox())!;
 			expect(initial.x).toBe(fullscreen ? 15 : 86);
-			expect(initial.y + initial.height / 2).toBe(fullscreen ? 18 : 25);
+			// Native fullscreen keeps the floating top bar, so the centreline stays.
+			expect(initial.y + initial.height / 2).toBe(25);
 
 			// Both the expanded 200px sidebar and the off-canvas shell must leave
 			// room for the cluster, including at a narrow desktop width.

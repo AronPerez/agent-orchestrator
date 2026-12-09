@@ -22,7 +22,7 @@ vi.mock("../lib/account-remote-hosts", () => ({ listAccountRemoteHosts: cloud.li
 
 import { baseUrlForHost, connectedHosts } from "../lib/host-clients";
 import { useConnectedHosts } from "./useHostConnection";
-import { requestRemoteHostCheck, requestRemoteHostsRefresh, retryDelayMs, useRemoteHosts } from "./useRemoteHosts";
+import { keepUnchangedHosts, requestRemoteHostCheck, requestRemoteHostsRefresh, retryDelayMs, useRemoteHosts, type RemoteHost } from "./useRemoteHosts";
 import { remoteWorkspaceQueryKey, useRemoteWorkspaces } from "./useWorkspaceQuery";
 import { savedRemoteHosts } from "../lib/saved-remote-hosts";
 
@@ -390,6 +390,18 @@ it("rereads the saved hosts when the saved list changes", async () => {
 	remotes.list.mockResolvedValue([{ hostId: "box-a", label: "Box A", url: "http://box-a:3001" }, { hostId: "box-b", label: "Box B", url: "http://box-b:3001" }]);
 	act(() => requestRemoteHostsRefresh());
 	await waitFor(() => expect(result.current.hosts.map(({ hostId, status }) => [hostId, status])).toEqual([["box-a", "connected"], ["box-b", "connected"]]));
+});
+
+it("keeps the host list when a retry leaves every host as it was", () => {
+	const offline: RemoteHost = { hostId: "box-a", label: "Box A", url: "http://a", status: "offline" };
+	const connected: RemoteHost = { hostId: "box-b", label: "Box B", url: "http://b", status: "connected" };
+	const previous = [offline, connected];
+	expect(keepUnchangedHosts(previous, [{ ...offline }, { ...connected }])).toBe(previous);
+	const next = keepUnchangedHosts(previous, [{ ...offline, status: "connected" }, { ...connected }]);
+	expect(next).not.toBe(previous);
+	expect(next[0]).toEqual({ ...offline, status: "connected" });
+	expect(next[1]).toBe(connected);
+	expect(keepUnchangedHosts(previous, [{ ...offline }])).toEqual([offline]);
 });
 
 it("backs off reconnect attempts from 1 s to 10 s", () => {

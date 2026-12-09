@@ -68,7 +68,7 @@ export function ArtifactGeneralAccess({ access, invited, onChange, choosable = t
 			<p className="text-xs text-muted-foreground">{t("artifacts.share.access.title")}</p>
 			<div className={cn("flex items-start gap-2.5 rounded-md bg-muted/40 py-2 pr-2 pl-2.5", inactive && "opacity-70")} aria-busy={inactive || undefined}>
 				<span className={cn("grid size-6 shrink-0 place-items-center rounded-full bg-muted", iconClass)} aria-hidden="true">
-					<Icon className="size-3.5" />
+					<Icon className="size-icon-sm" />
 				</span>
 				<div className="flex min-w-0 flex-1 flex-col">
 					{choosable ? (
@@ -83,7 +83,7 @@ export function ArtifactGeneralAccess({ access, invited, onChange, choosable = t
 									variant="quiet"
 								>
 									{name}
-									<ChevronDown aria-hidden="true" className="size-3 shrink-0" />
+									<ChevronDown aria-hidden="true" className="size-icon-xs shrink-0" />
 								</Button>
 							</DropdownMenuTrigger>
 							<DropdownMenuContent align="start" className="w-72">

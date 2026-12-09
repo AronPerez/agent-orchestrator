@@ -110,7 +110,7 @@ function ArtifactRow({ href, name, host }: { href: string; name: string; host: H
 						{[author, artifact ? formatTimeCompact(artifact.updatedAt) : t("artifactLink.unavailable")].filter(Boolean).join(" · ")}
 					</span>
 				</span>
-				{artifact ? <ChevronRight aria-hidden="true" className={cn("mt-0.5 size-3.5 shrink-0 text-muted-foreground transition-transform duration-(--duration-fast) motion-reduce:transition-none", open && "rotate-90")} /> : null}
+				{artifact ? <ChevronRight aria-hidden="true" className={cn("mt-0.5 size-icon-sm shrink-0 text-muted-foreground transition-transform duration-(--duration-fast) motion-reduce:transition-none", open && "rotate-90")} /> : null}
 			</Pressable>
 			{open && artifact && session ? (
 				<div id={previewId} className="flex flex-col items-start gap-2 px-3 pb-3 pl-8">
@@ -148,7 +148,7 @@ function PullRequestRow({ url }: { url: string }) {
 	const number = preview?.number ?? url.split("/").filter(Boolean).pop();
 	return (
 		<Pressable className={ROW} onClick={() => void openLinkInSystemBrowser(url)}>
-			{StateIcon ? <StateIcon aria-hidden="true" className={cn("mt-0.5 size-3.5 shrink-0", preview?.state === "draft" ? "text-muted-foreground" : state.className)} /> : <Link2 aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />}
+			{StateIcon ? <StateIcon aria-hidden="true" className={cn("mt-0.5 size-icon-sm shrink-0", preview?.state === "draft" ? "text-muted-foreground" : state.className)} /> : <Link2 aria-hidden="true" className="mt-0.5 size-icon-sm shrink-0 text-muted-foreground" />}
 			<span className="flex min-w-0 flex-1 flex-col gap-0.5">
 				<span className="text-sm font-medium text-foreground"><span className="tabular-nums">#{number}</span>{preview ? ` ${preview.title}` : ""}</span>
 				<span className="truncate text-caption text-muted-foreground">{preview ? [t(`prLink.state.${preview.state}`), preview.repo].join(" · ") : url.replace(/^https?:\/\//, "")}</span>
@@ -162,7 +162,7 @@ function LinkRow({ link }: { link: DecisionLink }) {
 	const web = isWebLink(link.url);
 	const body = (
 		<>
-			<Link2 aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
+			<Link2 aria-hidden="true" className="mt-0.5 size-icon-sm shrink-0 text-muted-foreground" />
 			<span className="flex min-w-0 flex-1 flex-col gap-0.5">
 				<span className={cn("text-sm font-medium", web ? "text-foreground" : "text-muted-foreground")}>{link.label || link.url}</span>
 				{web ? <span className="truncate text-caption text-muted-foreground">{link.url.replace(/^https?:\/\//, "")}</span> : null}

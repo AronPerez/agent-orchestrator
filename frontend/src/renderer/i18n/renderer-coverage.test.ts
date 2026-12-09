@@ -38,6 +38,8 @@ const approvedLiterals: Record<string, readonly string[]> = {
 	"components/SessionInspector.tsx": ["PR #"],
 	"components/Sidebar.tsx": ["Orchestrator.inc", "Orchestrator", "daemon"],
 	"components/QuitConfirmDialog.tsx": ["Esc"],
+	// Left sidebar v2 carries the same brand name and hidden daemon-status marker.
+	"components/SidebarV2.tsx": ["Orchestrator", "daemon"],
 	"components/WindowTitlebar.tsx": [
 		"Alt+F4",
 		"Ctrl+Z",

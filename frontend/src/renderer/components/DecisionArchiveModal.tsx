@@ -145,7 +145,7 @@ export function DecisionArchiveModal({ open, onOpenChange, entries, scope, onOpe
 		>
 			<div className="contents" onKeyDown={onKeyDown}>
 				<CommandBar>
-					<Search className="size-icon-base shrink-0 text-muted-foreground" aria-hidden="true" />
+					<Search className="size-icon-md shrink-0 text-muted-foreground" aria-hidden="true" />
 					<input
 						aria-activedescendant={active ? cellId(active) : undefined}
 						aria-autocomplete="list"
@@ -229,7 +229,7 @@ export function DecisionArchiveModal({ open, onOpenChange, entries, scope, onOpe
 												<span className="line-clamp-2 min-w-0 flex-1 text-sm font-medium leading-5 text-foreground">{entry.card.title}</span>
 												{entry.card.changedAfterClose ? (
 													<span className="mt-1 inline-flex shrink-0 text-status-in-review">
-														<TriangleAlert aria-hidden="true" className="size-3" />
+														<TriangleAlert aria-hidden="true" className="size-icon-xs" />
 														<span className="sr-only">{t("decisions.changedAfterClose")}</span>
 													</span>
 												) : null}

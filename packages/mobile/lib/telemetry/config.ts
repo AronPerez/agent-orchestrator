@@ -10,6 +10,7 @@
 // 09d842346). The upstream baked-in default is cleared, so nothing is sent
 // unless a build or user explicitly supplies one via the override below.
 export const MOBILE_POSTHOG_KEY = process.env.EXPO_PUBLIC_POSTHOG_KEY?.trim() || "";
+export const MOBILE_OFFICIAL_BUILD = process.env.EXPO_PUBLIC_AO_OFFICIAL_BUILD === "true";
 
 export const MOBILE_POSTHOG_HOST =
 	process.env.EXPO_PUBLIC_POSTHOG_HOST?.trim() || "https://us.i.posthog.com";

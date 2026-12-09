@@ -12,12 +12,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/agy"
-
 	acpsdk "github.com/coder/acp-go-sdk"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/agy"
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/binaryutil"
 	acpdriver "github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/acp"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors/errorstest"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
 
@@ -825,4 +825,9 @@ func TestChatLaunchCarriesNoSandboxQueueToken(t *testing.T) {
 	if !set || token != "" {
 		t.Fatalf("Chat launch env %s = %q (set %v); it must be blanked", agy.SandboxQueueTokenEnv, token, set)
 	}
+}
+
+func TestFailureOriginStack(t *testing.T) {
+	err := validateInitialize(acpsdk.InitializeResponse{})
+	errorstest.RequireOriginStack(t, err, "adapters/chatdriver/agyacp")
 }

@@ -4,13 +4,12 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
-	"errors"
-	"fmt"
 	"math"
 	"slices"
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/gen"
 )
 
@@ -22,7 +21,7 @@ func (s *Store) DecisionOriginIDs(ctx context.Context, origin string, from int64
 		Origin: origin, FromSeq: from, ResultLimit: int64(max(limit, 1)),
 	})
 	if err != nil {
-		return nil, fmt.Errorf("decision origin ids for %s: %w", origin, err)
+		return nil, errors.Errorf("decision origin ids for %s: %w", origin, err)
 	}
 	out := make([]domain.DecisionOriginID, len(rows))
 	for i, row := range rows {
@@ -38,7 +37,7 @@ func (s *Store) DecisionEntriesFrom(ctx context.Context, origin string, from int
 		Origin: origin, AfterSeq: from - 1, BeforeSeq: math.MaxInt64, ResultLimit: math.MaxInt32,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("decision entries for %s from %d: %w", origin, from, err)
+		return nil, errors.Errorf("decision entries for %s from %d: %w", origin, from, err)
 	}
 	return decisionEntriesFromGen(rows), nil
 }
@@ -64,7 +63,7 @@ func (s *Store) ReissueDecisionFork(ctx context.Context, plan domain.DecisionRep
 		for _, id := range plan.ForkIDs {
 			row, err := q.GetDecisionEntryByID(ctx, id)
 			if err != nil {
-				return fmt.Errorf("fork entry %s: %w", id, err)
+				return errors.Errorf("fork entry %s: %w", id, err)
 			}
 			fork = append(fork, decisionEntryFromGen(row))
 		}
@@ -111,7 +110,7 @@ func (s *Store) ReissueDecisionFork(ctx context.Context, plan domain.DecisionRep
 		return nil
 	})
 	if err != nil {
-		return false, fmt.Errorf("reissue decision fork: %w", err)
+		return false, errors.Errorf("reissue decision fork: %w", err)
 	}
 	return wrote, nil
 }
@@ -138,7 +137,7 @@ func (s *Store) ArchiveDecisionFork(ctx context.Context, repairID string, now ti
 		return nil
 	})
 	if err != nil {
-		return false, fmt.Errorf("archive decision fork: %w", err)
+		return false, errors.Errorf("archive decision fork: %w", err)
 	}
 	return complete, nil
 }
@@ -154,7 +153,7 @@ type ArchivedDecisionEntry struct {
 func (s *Store) ListArchivedDecisionEntries(ctx context.Context, repairID string) ([]ArchivedDecisionEntry, error) {
 	rows, err := s.qr.ListArchivedDecisionEntries(ctx, repairID)
 	if err != nil {
-		return nil, fmt.Errorf("list archived decision entries: %w", err)
+		return nil, errors.Errorf("list archived decision entries: %w", err)
 	}
 	out := make([]ArchivedDecisionEntry, len(rows))
 	for i, row := range rows {
@@ -177,11 +176,11 @@ func (s *Store) ListArchivedDecisionEntries(ctx context.Context, repairID string
 func reprojectOrDropDecisionCall(ctx context.Context, q *gen.Queries, callID string) (domain.DecisionCall, bool, error) {
 	call, ok, err := reprojectDecisionCall(ctx, q, callID)
 	if err != nil {
-		return domain.DecisionCall{}, false, fmt.Errorf("reproject decision call %s: %w", callID, err)
+		return domain.DecisionCall{}, false, errors.Errorf("reproject decision call %s: %w", callID, err)
 	}
 	if !ok {
 		if _, err := q.DeleteDecisionCall(ctx, callID); err != nil {
-			return domain.DecisionCall{}, false, fmt.Errorf("drop decision call %s: %w", callID, err)
+			return domain.DecisionCall{}, false, errors.Errorf("drop decision call %s: %w", callID, err)
 		}
 	}
 	return call, ok, nil
@@ -212,11 +211,11 @@ func (v *sqlDecisionApplyView) ArchiveForked(repairID string, ids []string, now 
 			return nil, err
 		}
 		if _, err := v.q.ArchiveDecisionEntry(v.ctx, gen.ArchiveDecisionEntryParams{ID: id, ArchivedAt: now.UTC(), RepairID: repairID}); err != nil {
-			return nil, fmt.Errorf("archive decision entry %s: %w", id, err)
+			return nil, errors.Errorf("archive decision entry %s: %w", id, err)
 		}
 		n, err := v.q.RemoveArchivedDecisionEntry(v.ctx, id)
 		if err != nil {
-			return nil, fmt.Errorf("remove archived decision entry %s: %w", id, err)
+			return nil, errors.Errorf("remove archived decision entry %s: %w", id, err)
 		}
 		if n == 1 {
 			moved = append(moved, decisionEntryFromGen(row))

@@ -154,7 +154,7 @@ export function DecisionSessionChip({ machine, sessionId, children, size = "sm",
 				leave(() => navigateToSession(target.projectId, target.sessionId, target.host));
 			}}
 		>
-			{icon ? <MessageSquare aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" /> : null}
+			{icon ? <MessageSquare aria-hidden="true" className="size-icon-xs shrink-0 text-muted-foreground" /> : null}
 			<span className="truncate">{label}</span>
 		</AppLink>
 	);

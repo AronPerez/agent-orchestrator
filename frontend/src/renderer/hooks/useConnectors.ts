@@ -150,6 +150,9 @@ export const connectorsApi = {
 	async finishOwnSignIn(sessionId: string, server: string, callbackUrl: string, hostId?: ConnectorHost): Promise<void> {
 		await settleVoid(hostId, clientForSessionHost(hostId).POST("/api/v1/sessions/{sessionId}/conversation/mcp/sign-in/finish", { params: { path: { sessionId } }, body: { server, callbackUrl } }));
 	},
+	async setOwnEnabled(sessionId: string, server: string, enabled: boolean, hostId?: ConnectorHost): Promise<void> {
+		await settleVoid(hostId, clientForSessionHost(hostId).POST("/api/v1/sessions/{sessionId}/conversation/mcp/enabled", { params: { path: { sessionId } }, body: { server, enabled } }));
+	},
 	finishSignIn: (connectorId: string, callbackUrl: string, hostId?: ConnectorHost) =>
 		one(hostId, clientForSessionHost(hostId).POST("/api/v1/connectors/{connectorId}/connect/finish", { params: { path: { connectorId } }, body: { callbackUrl } })),
 	async remove(connectorId: string, hostId?: ConnectorHost): Promise<void> {

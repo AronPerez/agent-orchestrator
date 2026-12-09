@@ -168,6 +168,12 @@ jobs:
           test -n "$selected"
           go test -race -count=1 -timeout=45m -run "^($selected)$" ./internal/storage/sqlite
 
+      # The historical migration tests are single-threaded and tagged !race, so
+      # the race shards above do not build them.
+      - name: Test migration history without the race detector
+        if: matrix.shard == 0
+        run: go test -count=1 -timeout=15m ./internal/storage/sqlite
+
   # Keep the existing required check as the gate for every backend race test.
   build-test:
     if: ${{ always() && (github.event_name != 'pull_request' || (!github.event.pull_request.draft && (github.base_ref == 'main' || github.base_ref == 'develop'))) }}

@@ -9,7 +9,7 @@ func TestTrackerIntakeHandledMigrationBackfillsLiveIssueSessions(t *testing.T) {
 	const before = int64(20261116173733857)
 	db := openMigratedDatabaseCopy(t, before)
 	now := time.Date(2026, 11, 17, 15, 0, 0, 0, time.UTC)
-	mustExec(t, db, `INSERT INTO projects (id, path, display_name, registered_at) VALUES ('demo','/tmp/demo','Demo',?)`, now)
+	forkMustExec(t, db, `INSERT INTO projects (id, path, display_name, registered_at) VALUES ('demo','/tmp/demo','Demo',?)`, now)
 	for _, row := range []struct {
 		id         string
 		num        int
@@ -23,7 +23,7 @@ func TestTrackerIntakeHandledMigrationBackfillsLiveIssueSessions(t *testing.T) {
 		// Upgrade must collapse them into a single handled record.
 		{id: "demo-4", num: 4, issueID: "github:acme/demo#1"},
 	} {
-		mustExec(t, db, `INSERT INTO sessions
+		forkMustExec(t, db, `INSERT INTO sessions
 			(id, project_id, num, kind, issue_id, activity_state, activity_last_at, is_terminated, session_mode, created_at, updated_at)
 			VALUES (?, 'demo', ?, 'worker', ?, 'idle', ?, ?, 'tui', ?, ?)`,
 			row.id, row.num, row.issueID, now, row.terminated, now, now)

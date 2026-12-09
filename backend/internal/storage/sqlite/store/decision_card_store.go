@@ -3,10 +3,9 @@ package store
 import (
 	"context"
 	"database/sql"
-	"errors"
-	"fmt"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/gen"
 )
 
@@ -15,7 +14,7 @@ import (
 func (s *Store) ListPendingDecisionCards(ctx context.Context) ([]domain.DecisionCardRef, error) {
 	rows, err := s.qr.ListPendingDecisionCards(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("list pending decision cards: %w", err)
+		return nil, errors.Errorf("list pending decision cards: %w", err)
 	}
 	out := make([]domain.DecisionCardRef, 0, len(rows))
 	for _, row := range rows {
@@ -37,7 +36,7 @@ func (s *Store) ConversationActivityByRequest(
 		return domain.ConversationActivity{}, false, nil
 	}
 	if err != nil {
-		return domain.ConversationActivity{}, false, fmt.Errorf("select activity %s: %w", requestID, err)
+		return domain.ConversationActivity{}, false, errors.Errorf("select activity %s: %w", requestID, err)
 	}
 	return activityToDomain(row), true, nil
 }
@@ -47,7 +46,7 @@ func (s *Store) ConversationActivityByRequest(
 func (s *Store) pendingDecisionCardsBefore(ctx context.Context, conversationID string, before int64) ([]domain.ConversationActivity, error) {
 	rows, err := s.qr.SelectPendingDecisionCards(ctx, conversationID)
 	if err != nil {
-		return nil, fmt.Errorf("select pending decision cards: %w", err)
+		return nil, errors.Errorf("select pending decision cards: %w", err)
 	}
 	var out []domain.ConversationActivity
 	for _, row := range rows {

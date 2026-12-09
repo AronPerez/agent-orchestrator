@@ -2,11 +2,12 @@ package domain
 
 import (
 	"cmp"
-	"fmt"
 	"maps"
 	"math"
 	"slices"
 	"time"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 )
 
 // DecisionApplyView is one ledger inside a write transaction, as the sync
@@ -147,7 +148,7 @@ func ApplyDecisionSyncBatch(view DecisionApplyView, peerHostID string, entries [
 	var result DecisionApplyResult
 	for _, e := range entries {
 		if err := ValidateDecisionSyncEntry(e); err != nil {
-			return DecisionApplyResult{}, nil, fmt.Errorf("entry %q: %w", e.ID, err)
+			return DecisionApplyResult{}, nil, errors.Errorf("entry %q: %w", e.ID, err)
 		}
 	}
 	ordered := slices.Clone(entries)

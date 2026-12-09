@@ -3,9 +3,9 @@ package domain
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"time"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 )
 
 // DecisionKindIdentityRepaired records that a machine gave up an identity it
@@ -174,11 +174,11 @@ func BuildDecisionRepairEntries(in DecisionRepairInput) ([]DecisionEntry, error)
 	pairs := make([][2]string, len(in.Fork))
 	for i, orig := range in.Fork {
 		if orig.Origin != in.Origin || orig.OriginSeq < in.FromSeq {
-			return nil, fmt.Errorf("entry %s is not in the fork of %s from %d", orig.ID, in.Origin, in.FromSeq)
+			return nil, errors.Errorf("entry %s is not in the fork of %s from %d", orig.ID, in.Origin, in.FromSeq)
 		}
 		payload, err := ReissueDecisionPayload(orig.Payload, orig.ID)
 		if err != nil {
-			return nil, fmt.Errorf("re-issue %s: %w", orig.ID, err)
+			return nil, errors.Errorf("re-issue %s: %w", orig.ID, err)
 		}
 		c := orig
 		c.ID = in.NewID()

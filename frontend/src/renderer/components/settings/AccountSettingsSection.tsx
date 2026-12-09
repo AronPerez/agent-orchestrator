@@ -120,7 +120,7 @@ function AccountAvatar({ user }: { user: AccountUser }) {
 			aria-hidden="true"
 			className={cn(
 				"grid size-7 shrink-0 place-items-center rounded-full bg-[var(--color-bg-tertiary)] text-[length:var(--font-size-xs)] font-medium leading-none text-settings-label",
-				!initials && "[&_svg]:size-icon-md",
+				!initials && "[&_svg]:size-icon-sm",
 			)}
 		>
 			{initials || <User />}

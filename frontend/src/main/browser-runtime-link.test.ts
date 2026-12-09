@@ -1,3 +1,4 @@
+// @vitest-environment node
 import net from "node:net";
 import { HANDSHAKE_CLOSED_BEFORE_ACCEPT } from "../shared/daemon-takeover";
 import type { BrowserRuntimeState } from "./browser-view-host";

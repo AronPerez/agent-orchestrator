@@ -1,7 +1,8 @@
 import { useCanGoBack, useRouter } from "@tanstack/react-router";
 import { ArrowLeft, ArrowRight, PanelLeft } from "@/components/app-icons";
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useLeftSidebarV2Enabled } from "../lib/left-sidebar-v2";
 import { isLinuxPlatform, isMacPlatform } from "../lib/platform";
 import { sidebarIsVisible, useUiStore } from "../stores/ui-store";
 import type { AppShortcutId } from "../../shared/shortcuts";
@@ -41,6 +42,9 @@ export function useCanGoForward(): boolean {
   return canGoForward;
 }
 
+/** Stable, so a re-render never puts back the default over the measured left. */
+const V2_TOGGLE_FALLBACK_STYLE = { left: "calc(var(--sidebar-width) - 40px)" } as const;
+
 export function TitlebarNav({
   onBack,
   isFullScreen = false,
@@ -52,6 +56,8 @@ export function TitlebarNav({
 }) {
   const { t } = useTranslation();
   const toggleSidebar = useUiStore((state) => state.toggleSidebar);
+  // Left sidebar v2 draws its own top row.
+  const leftSidebarV2 = useLeftSidebarV2Enabled();
   const isSidebarOpen = useUiStore(sidebarIsVisible);
   const router = useRouter();
   const canGoBack = useCanGoBack();
@@ -60,6 +66,29 @@ export function TitlebarNav({
   useEffect(() => {
     if (isSidebarOpen) window.dispatchEvent(new Event("resize"));
   }, [isSidebarOpen, isFullScreen, zoomFactor]);
+
+  // The sidebar's width variable is written to the sidebar's own elements, not
+  // to this row, so v2's toggle reads the sidebar's width from the element. It
+  // writes its own left straight from the observer, not through React state: the
+  // observer runs in the frame the sidebar resized, before paint, so the toggle
+  // moves in that frame instead of a render behind the drag.
+  const v2NavRef = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    if (!leftSidebarV2 || !isSidebarOpen) return;
+    const nav = v2NavRef.current;
+    const sidebar = document.querySelector<HTMLElement>('[data-slot="sidebar-container"]');
+    if (!nav || !sidebar) return;
+    const place = (width: number) => {
+      if (width > 0) nav.style.left = `${Math.round(width) - 40}px`;
+    };
+    place(sidebar.offsetWidth);
+    // The observer's own size, so a drag forces no extra layout read.
+    const observer = new ResizeObserver((entries) => {
+      place(entries[0]?.borderBoxSize?.[0]?.inlineSize ?? sidebar.offsetWidth);
+    });
+    observer.observe(sidebar);
+    return () => observer.disconnect();
+  }, [leftSidebarV2, isSidebarOpen]);
 
   if (!isMac && !isLinux) return null;
   // Native fullscreen changes only the horizontal traffic-light reserve.
@@ -74,10 +103,32 @@ export function TitlebarNav({
   // top-0 plus the traffic-light row height puts this row on the native
   // buttons' centreline; fullscreen has no frame, so it uses the flush row.
   const topClass = isMac ? "top-0" : "top-0.75";
-  const heightClass = isMac && !isFullScreen ? "h-traffic-light-clearance" : "h-toolbar";
+  const heightClass = isMac ? "h-traffic-light-clearance" : "h-toolbar";
+
+  // Left sidebar v2, open: only the toggle, lined up over the sidebar's Search
+  // button (the sidebar header's 12px inset, then the 28px button). The arrows
+  // wait for the sidebar to shut. Until the sidebar is measured it sits at the
+  // default width.
+  if (leftSidebarV2 && isSidebarOpen) {
+    return (
+      <nav
+        aria-label={t("shell.titlebarNavLabel")}
+        className={`fixed ${topClass} z-titlebar flex ${heightClass} items-center`}
+        data-slot="titlebar-nav"
+        ref={v2NavRef}
+        // Until the sidebar is measured; the effect above then owns it.
+        style={V2_TOGGLE_FALLBACK_STYLE}
+      >
+        <TitlebarButton label={t("shell.collapseSidebar")} onClick={toggleSidebar} shortcut="toggle-sidebar">
+          <PanelLeft className="size-icon-md" aria-hidden="true" />
+        </TitlebarButton>
+      </nav>
+    );
+  }
 
   return (
-    <div
+    <nav
+      aria-label={t("shell.titlebarNavLabel")}
       className={`fixed ${topClass} ${leftClass} z-titlebar flex ${heightClass} items-center gap-1`}
       data-slot="titlebar-nav"
     >
@@ -88,7 +139,7 @@ export function TitlebarNav({
         onClick={toggleSidebar}
         shortcut="toggle-sidebar"
       >
-        <PanelLeft className="size-icon-lg" aria-hidden="true" />
+        <PanelLeft className="size-icon-md" aria-hidden="true" />
       </TitlebarButton>
       <div className="flex items-center gap-1" data-slot="titlebar-history">
         <TitlebarButton
@@ -97,7 +148,7 @@ export function TitlebarNav({
           onClick={onBack ?? (() => router.history.back())}
           shortcut="history-back"
         >
-          <ArrowLeft className="size-icon-lg" aria-hidden="true" />
+          <ArrowLeft className="size-icon-md" aria-hidden="true" />
         </TitlebarButton>
         <TitlebarButton
           disabled={!canGoForward}
@@ -105,10 +156,10 @@ export function TitlebarNav({
           onClick={() => router.history.forward()}
           shortcut="history-forward"
         >
-          <ArrowRight className="size-icon-lg" aria-hidden="true" />
+          <ArrowRight className="size-icon-md" aria-hidden="true" />
         </TitlebarButton>
       </div>
-    </div>
+    </nav>
   );
 }
 

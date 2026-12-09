@@ -397,7 +397,7 @@ export function DecisionsView({ view, callId, query, project, stream, tab }: Dec
 				{board.data ? t("decisions.navNeedsYou", { count: board.data.needsYouCount }) : ""}
 			</p>
 			<PageTopbar
-				lead={<PageTopbarTitle as="h1" icon={<ListChecks className="size-icon-md" aria-hidden="true" />}>{t("decisions.title")}</PageTopbarTitle>}
+				lead={<PageTopbarTitle as="h1" icon={<ListChecks className="size-icon-sm" aria-hidden="true" />}>{t("decisions.title")}</PageTopbarTitle>}
 				actions={(
 					<>
 						{/* The list and folding apply to the board, so their controls leave with it during a search. */}

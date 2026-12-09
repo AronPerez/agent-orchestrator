@@ -5,8 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -19,6 +17,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/persistenthost"
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/processenv"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
 
@@ -77,13 +76,13 @@ func (d *Driver) Probe(ctx context.Context) (ports.ChatCapabilities, error) {
 		return nil, err
 	}
 	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
-		return nil, fmt.Errorf("%w: Unreal Agent supports macOS and Linux", ports.ErrChatDriverUnavailable)
+		return nil, errors.Errorf("%w: Unreal Agent supports macOS and Linux", ports.ErrChatDriverUnavailable)
 	}
 	if d.plugin == nil {
-		return nil, fmt.Errorf("%w: Unreal Agent plugin is unavailable", ports.ErrChatDriverUnavailable)
+		return nil, errors.Errorf("%w: Unreal Agent plugin is unavailable", ports.ErrChatDriverUnavailable)
 	}
 	if _, err := d.executable(); err != nil {
-		return nil, fmt.Errorf("%w: locate Orchestrator executable: %w", ports.ErrChatDriverUnavailable, err)
+		return nil, errors.Errorf("%w: locate Orchestrator executable: %w", ports.ErrChatDriverUnavailable, err)
 	}
 	status, err := d.plugin.AuthStatus(ctx)
 	if err != nil {
@@ -116,7 +115,7 @@ func (d *Driver) Start(ctx context.Context, cfg ports.ChatStartConfig) (ports.Ch
 	}
 	if conv.reconnected {
 		_ = conv.Close()
-		return nil, fmt.Errorf("%w: fresh Unreal Agent start found a live provider", ports.ErrChatRecoveryInconclusive)
+		return nil, errors.Errorf("%w: fresh Unreal Agent start found a live provider", ports.ErrChatRecoveryInconclusive)
 	}
 	return conv, nil
 }
@@ -124,7 +123,7 @@ func (d *Driver) Start(ctx context.Context, cfg ports.ChatStartConfig) (ports.Ch
 // Resume reconnects to a live host or resumes Unreal's durable native session.
 func (d *Driver) Resume(ctx context.Context, cfg ports.ChatResumeConfig) (ports.ChatConversation, error) {
 	if strings.TrimSpace(cfg.ProviderConversationID) == "" {
-		return nil, fmt.Errorf("%w: Unreal Agent conversation id is empty", ports.ErrChatResumeFailed)
+		return nil, errors.Errorf("%w: Unreal Agent conversation id is empty", ports.ErrChatResumeFailed)
 	}
 	if err := validateStart(cfg.WorkspacePath, cfg.Permissions, cfg.ReadOnly, cfg.AdditionalDirectories); err != nil {
 		return nil, err
@@ -139,7 +138,7 @@ func (d *Driver) Resume(ctx context.Context, cfg ports.ChatResumeConfig) (ports.
 		SystemPrompt: cfg.SystemPrompt,
 	}, cfg.Env, cfg.PrepareEnv, cfg.ProviderScopeID)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ports.ErrChatResumeFailed, err)
+		return nil, errors.Errorf("%w: %w", ports.ErrChatResumeFailed, err)
 	}
 	return conv, nil
 }
@@ -150,7 +149,7 @@ func (d *Driver) Resume(ctx context.Context, cfg ports.ChatResumeConfig) (ports.
 // capacity. Every other probe failure remains inconclusive.
 func (d *Driver) Reconnect(ctx context.Context, cfg ports.ChatResumeConfig) (ports.ChatConversation, error) {
 	if strings.TrimSpace(cfg.ProviderConversationID) == "" {
-		return nil, fmt.Errorf("%w: Unreal Agent conversation id is empty", ports.ErrChatResumeFailed)
+		return nil, errors.Errorf("%w: Unreal Agent conversation id is empty", ports.ErrChatResumeFailed)
 	}
 	if err := validateStart(cfg.WorkspacePath, cfg.Permissions, cfg.ReadOnly, cfg.AdditionalDirectories); err != nil {
 		return nil, err
@@ -165,14 +164,14 @@ func (d *Driver) Reconnect(ctx context.Context, cfg ports.ChatResumeConfig) (por
 		if errors.Is(err, ports.ErrChatHostNotRunning) || errors.Is(err, ports.ErrChatRecoveryInconclusive) {
 			return nil, err
 		}
-		return nil, fmt.Errorf("%w: probe persistent Unreal Agent host: %w", ports.ErrChatRecoveryInconclusive, err)
+		return nil, errors.Errorf("%w: probe persistent Unreal Agent host: %w", ports.ErrChatRecoveryInconclusive, err)
 	}
 	return conv, nil
 }
 
 func validateStart(workspace string, permissions ports.PermissionMode, readOnly bool, additional []string) error {
 	if !filepath.IsAbs(workspace) {
-		return fmt.Errorf("workspace path must be absolute, got %q", workspace)
+		return errors.Errorf("workspace path must be absolute, got %q", workspace)
 	}
 	if ports.NormalizePermissionMode(permissions) != ports.PermissionModeBypassPermissions {
 		return errors.New("unreal agent currently requires bypass-permissions because its harness has no interactive approval channel")
@@ -248,7 +247,7 @@ func (d *Driver) connectMode(
 			}
 			executable, err := d.executable()
 			if err != nil {
-				return persistenthost.PreparedProvider{}, fmt.Errorf("locate Orchestrator executable: %w", err)
+				return persistenthost.PreparedProvider{}, errors.Errorf("locate Orchestrator executable: %w", err)
 			}
 			configPath, err := writeProviderConfig(cfg)
 			if err != nil {
@@ -269,12 +268,12 @@ func (d *Driver) connectMode(
 			errors.Is(err, persistenthost.ErrAttached) ||
 			errors.Is(err, persistenthost.ErrIncompatible) ||
 			errors.Is(err, persistenthost.ErrUnauthorized) {
-			return nil, fmt.Errorf("%w: persistent Unreal Agent host: %w", ports.ErrChatRecoveryInconclusive, err)
+			return nil, errors.Errorf("%w: persistent Unreal Agent host: %w", ports.ErrChatRecoveryInconclusive, err)
 		}
 		if reconnectOnly {
-			return nil, fmt.Errorf("%w: persistent Unreal Agent host probe: %w", ports.ErrChatRecoveryInconclusive, err)
+			return nil, errors.Errorf("%w: persistent Unreal Agent host probe: %w", ports.ErrChatRecoveryInconclusive, err)
 		}
-		return nil, fmt.Errorf("%w: persistent Unreal Agent host: %w", ports.ErrChatDriverUnavailable, err)
+		return nil, errors.Errorf("%w: persistent Unreal Agent host: %w", ports.ErrChatDriverUnavailable, err)
 	}
 	conv := newConversation(cfg, transport, d.log, d.shutdownHost)
 	if !transport.Reconnected {
@@ -291,7 +290,7 @@ func (d *Driver) connectMode(
 		} else {
 			_ = conv.Terminate()
 		}
-		return nil, fmt.Errorf("replay Unreal Agent events: %w", err)
+		return nil, errors.Errorf("replay Unreal Agent events: %w", err)
 	}
 	return conv, nil
 }

@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { QueryClient } from "@tanstack/react-query";
 import { expect, it, vi } from "vitest";
 import { forgetRemoteHost, persistRemoteCache, syncRemoteCache } from "./remote-chat-cache";

@@ -11,10 +11,10 @@ package sessionguard
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"log/slog"
 	"sync"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
@@ -503,7 +503,7 @@ func (g *Guard) sendAdmittedChecked(ctx context.Context, id domain.SessionID, ms
 func (g *Guard) sendAdmittedCheckedWithWriter(ctx context.Context, id domain.SessionID, msg string, refuse func(domain.SessionRecord) (Outcome, bool), preWrite func(context.Context, domain.SessionRecord) error, composerBusy func(context.Context, domain.SessionRecord) (bool, func()), writer MessageWriter) (Outcome, error) {
 	rec, ok, err := g.store.GetSession(ctx, id)
 	if err != nil {
-		return SuppressedUnknown, fmt.Errorf("guard %s: read session: %w", id, err)
+		return SuppressedUnknown, errors.Errorf("guard %s: read session: %w", id, err)
 	}
 	if !ok {
 		g.logger.Info("sessionguard: write suppressed", "sessionID", id, "reason", "not_found")
@@ -523,7 +523,7 @@ func (g *Guard) sendAdmittedCheckedWithWriter(ctx context.Context, id domain.Ses
 	}
 	if preWrite != nil {
 		if err := preWrite(ctx, rec); err != nil {
-			return SuppressedUnknown, fmt.Errorf("guard %s: pre-write check: %w", id, err)
+			return SuppressedUnknown, errors.Errorf("guard %s: pre-write check: %w", id, err)
 		}
 	}
 	g.leaseMu.RLock()
@@ -534,7 +534,7 @@ func (g *Guard) sendAdmittedCheckedWithWriter(ctx context.Context, id domain.Ses
 			if errors.Is(err, ports.ErrTerminalMessageNotReady) {
 				return SuppressedAwaitingUser, nil
 			}
-			return SuppressedUnknown, fmt.Errorf("guard %s: terminal input: %w", id, err)
+			return SuppressedUnknown, errors.Errorf("guard %s: terminal input: %w", id, err)
 		}
 	}
 	// Composer-occupancy check runs last, under the held input lease and on the
@@ -555,7 +555,7 @@ func (g *Guard) sendAdmittedCheckedWithWriter(ctx context.Context, id domain.Ses
 	// A cancelled probe reports "no draft" so it fails open, but its caller is
 	// gone: never let that turn into a write.
 	if err := ctx.Err(); err != nil {
-		return SuppressedUnknown, fmt.Errorf("guard %s: %w", id, err)
+		return SuppressedUnknown, errors.Errorf("guard %s: %w", id, err)
 	}
 	// Tau's Textual composer needs a complete paste event: raw chunked
 	// multiline text can submit mid-message and leave a remainder draft.
@@ -570,7 +570,7 @@ func (g *Guard) sendAdmittedCheckedWithWriter(ctx context.Context, id domain.Ses
 		}
 	}
 	if err := writer(ctx, rec, msg); err != nil {
-		return Sent, fmt.Errorf("guard %s: send: %w", id, err)
+		return Sent, errors.Errorf("guard %s: send: %w", id, err)
 	}
 	return Sent, nil
 }

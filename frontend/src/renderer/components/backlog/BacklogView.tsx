@@ -38,7 +38,7 @@ function Section({ title, count, aside, children }: { title: ReactNode; count?: 
 			<div className="flex min-w-0 items-center gap-2 px-1">
 				<h2 className="text-xs font-medium text-foreground">{title}</h2>
 				{count !== undefined ? <span className="text-xs tabular-nums text-passive">{count}</span> : null}
-				{aside ? <span className="ml-auto truncate text-2xs text-passive">{aside}</span> : null}
+				{aside ? <span className="ml-auto truncate text-caption text-passive">{aside}</span> : null}
 			</div>
 			{children}
 		</section>
@@ -54,15 +54,15 @@ function SessionRow({ session, title, ticket, onOpen }: { session?: WorkspaceSes
 	return (
 		<li className="flex min-h-9 items-center gap-2 px-3 py-1">
 			{hasPullRequest ? (
-				<GitPullRequest className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+				<GitPullRequest className="size-icon-sm shrink-0 text-muted-foreground" aria-hidden="true" />
 			) : (
-				<LoaderCircle className={cn("size-3.5 shrink-0 text-muted-foreground", session?.status === "working" && "animate-spin text-status-working")} aria-hidden="true" />
+				<LoaderCircle className={cn("size-icon-sm shrink-0 text-muted-foreground", session?.status === "working" && "animate-spin text-status-working")} aria-hidden="true" />
 			)}
-			<span className="w-20 shrink-0 truncate font-mono text-2xs text-muted-foreground">{ticket}</span>
+			<span className="w-20 shrink-0 truncate font-mono text-caption text-muted-foreground">{ticket}</span>
 			<Pressable className="min-w-0 flex-1 truncate text-xs text-foreground enabled:hover:underline" disabled={!session} onClick={() => session && onOpen(session)}>
 				{title}
 			</Pressable>
-			<span className="shrink-0 text-2xs text-muted-foreground">{status}</span>
+			<span className="shrink-0 text-caption text-muted-foreground">{status}</span>
 		</li>
 	);
 }
@@ -151,7 +151,7 @@ export function BacklogView({ backlog, projectId, hostId, offlineHost, intakeOn,
 						) : null}
 
 						<Section title={t("backlog.waiting")} count={queued.length} aside={queued.length > 0 ? t("backlog.startOrder") : undefined}>
-							{data.truncated ? <p className="px-1 text-2xs text-muted-foreground">{t("backlog.truncated")}</p> : null}
+							{data.truncated ? <p className="px-1 text-caption text-muted-foreground">{t("backlog.truncated")}</p> : null}
 							{queued.length === 0 ? (
 								<p className="rounded-lg bg-card px-3 py-2.5 text-xs text-muted-foreground">
 									{slots ? t("backlog.emptyHint", { limit: slots.limit }) : t("backlog.empty")}
@@ -163,7 +163,7 @@ export function BacklogView({ backlog, projectId, hostId, offlineHost, intakeOn,
 										if (rows.length === 0) return null;
 										return (
 											<div key={priority} className="border-b border-border last:border-b-0">
-												<h3 className="flex h-7 items-center gap-1.5 border-b border-border bg-foreground/4 px-3 text-2xs font-medium text-muted-foreground">
+												<h3 className="flex h-7 items-center gap-1.5 border-b border-border bg-foreground/4 px-3 text-caption font-medium text-muted-foreground">
 													<PriorityMark priority={priority} />
 													{t(PRIORITY_KEYS[priority])}
 												</h3>
@@ -172,16 +172,16 @@ export function BacklogView({ backlog, projectId, hostId, offlineHost, intakeOn,
 														const hoursLeft = backlogHoursLeft(task);
 														return (
 															<li key={task.id} className="group flex min-h-9 items-center gap-2 px-3 py-1">
-																<span className="w-5 shrink-0 text-right text-2xs tabular-nums text-passive">{positions.get(task.id)}</span>
-																<span className="w-20 shrink-0 truncate font-mono text-2xs text-muted-foreground">{backlogTaskTicket(task)}</span>
+																<span className="w-5 shrink-0 text-right text-caption tabular-nums text-passive">{positions.get(task.id)}</span>
+																<span className="w-20 shrink-0 truncate font-mono text-caption text-muted-foreground">{backlogTaskTicket(task)}</span>
 																<span className="min-w-0 flex-1">
 																	<span className="block truncate text-xs text-foreground">{backlogTaskTitle(task)}</span>
-																	{task.errorMessage ? <span className="block break-words text-2xs text-destructive">{task.errorMessage}</span> : null}
+																	{task.errorMessage ? <span className="block break-words text-caption text-destructive">{task.errorMessage}</span> : null}
 																</span>
-																<span className="w-24 shrink-0 truncate text-2xs text-muted-foreground @max-2xl:hidden">
+																<span className="w-24 shrink-0 truncate text-caption text-muted-foreground @max-2xl:hidden">
 																	{task.createdBy === "human" ? t("backlog.addedByYou") : task.createdBy}
 																</span>
-																<span className={cn("shrink-0 text-right text-2xs tabular-nums", hoursLeft !== undefined ? "text-status-in-review" : "w-16 text-muted-foreground")}>
+																<span className={cn("shrink-0 text-right text-caption tabular-nums", hoursLeft !== undefined ? "text-status-in-review" : "w-16 text-muted-foreground")}>
 																	{hoursLeft !== undefined ? t("backlog.expiresIn", { count: hoursLeft }) : formatTimeCompact(task.createdAt)}
 																</span>
 																<span className="flex shrink-0 opacity-0 focus-within:opacity-100 group-hover:opacity-100 has-[[data-state=open]]:opacity-100">
@@ -203,7 +203,7 @@ export function BacklogView({ backlog, projectId, hostId, offlineHost, intakeOn,
 
 						{fromIntake.length > 0 ? (
 							<Section
-								title={<span className="flex items-center gap-1.5"><Zap className="size-3" aria-hidden="true" />{t("backlog.intakeSection")}</span>}
+								title={<span className="flex items-center gap-1.5"><Zap className="size-icon-xs" aria-hidden="true" />{t("backlog.intakeSection")}</span>}
 								count={fromIntake.length}
 								aside={t("backlog.countedApart")}
 							>
@@ -225,17 +225,17 @@ export function BacklogView({ backlog, projectId, hostId, offlineHost, intakeOn,
 								}
 								count={ended.length}
 							>
-								{showEnded && history.data?.truncated ? <p className="px-1 text-2xs text-muted-foreground">{t("backlog.historyTruncated")}</p> : null}
+								{showEnded && history.data?.truncated ? <p className="px-1 text-caption text-muted-foreground">{t("backlog.historyTruncated")}</p> : null}
 								{showEnded ? (
 									<ul className={LIST}>
 										{ended.map((task) => (
 											<li key={task.id} className="flex min-h-9 items-center gap-2 px-3 py-1">
-												<span className={cn("w-20 shrink-0 text-2xs", task.status === "failed" ? "text-destructive" : "text-muted-foreground")}>{t(ENDED_KEYS[task.status]!)}</span>
+												<span className={cn("w-20 shrink-0 text-caption", task.status === "failed" ? "text-destructive" : "text-muted-foreground")}>{t(ENDED_KEYS[task.status]!)}</span>
 												<span className="min-w-0 flex-1">
 													<span className="block truncate text-xs text-foreground">{backlogTaskTitle(task)}</span>
-													{task.errorMessage ? <span className="block break-words text-2xs text-muted-foreground">{task.errorMessage}</span> : null}
+													{task.errorMessage ? <span className="block break-words text-caption text-muted-foreground">{task.errorMessage}</span> : null}
 												</span>
-												<span className="shrink-0 text-2xs tabular-nums text-passive">{formatTimeCompact(task.updatedAt)}</span>
+												<span className="shrink-0 text-caption tabular-nums text-passive">{formatTimeCompact(task.updatedAt)}</span>
 												{task.status !== "finished" ? (
 													<Button
 														variant="quiet"
