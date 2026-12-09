@@ -1732,3 +1732,32 @@ func (s *Service) Usage(ctx context.Context, days int) ([]AccountUsage, error) {
 	sort.Slice(out, func(i, j int) bool { return out[i].AccountID < out[j].AccountID })
 	return out, nil
 }
+
+// NewSessionFull reports whether the account a new session of harness would
+// start on has used up a limit that model draws on, and when it resets. With
+// read, a stale reading is refreshed first, which can take as long as the
+// provider's CLI does; without it only what is already known is used. Anything
+// unknown is not full.
+func (s *Service) NewSessionFull(ctx context.Context, harness domain.AgentHarness, model string, read bool) (bool, *time.Time) {
+	p, ok := domain.AgentAccountProviderFor(harness)
+	if !ok || s.providers[p] == nil {
+		return false, nil
+	}
+	// A custom model provider or endpoint does not draw on the account's limits.
+	if (p == domain.AgentAccountProviderCodex && codexagent.UsesCustomModelProvider()) || s.usesCustomEndpoint(p) {
+		return false, nil
+	}
+	account, err := s.newSessionAccount(ctx, p)
+	if err != nil {
+		return false, nil
+	}
+	if read && s.needsReading(account.ID, false) {
+		s.read(ctx, account)
+	}
+	r := s.cachedReading(account.ID)
+	if r == nil || r.limits == nil {
+		return false, nil
+	}
+	resetsAt, full := r.limits.FullUntil(p, model, s.now())
+	return full, resetsAt
+}

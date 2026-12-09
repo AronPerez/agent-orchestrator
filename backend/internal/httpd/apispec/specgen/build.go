@@ -437,6 +437,7 @@ var schemaNames = map[string]string{ //nolint:gosec // Public OpenAPI type names
 	"ControllersBacklogTaskResponse":                       "BacklogTaskResponse",
 	"ControllersBacklogSlotsResponse":                      "BacklogSlotsResponse",
 	"ControllersBacklogProjectResponse":                    "BacklogProjectResponse",
+	"ControllersBacklogHoldResponse":                       "BacklogHoldResponse",
 	"ControllersBacklogTaskEnvelope":                       "BacklogTaskEnvelope",
 	"ControllersListBacklogTasksResponse":                  "ListBacklogTasksResponse",
 	"ControllersListProjectTicketsQuery":                   "ListProjectTicketsQuery",

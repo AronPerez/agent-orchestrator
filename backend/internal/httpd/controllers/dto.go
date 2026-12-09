@@ -3502,6 +3502,15 @@ type BacklogSlotsResponse struct {
 type BacklogProjectResponse struct {
 	ProjectID string               `json:"projectId"`
 	Slots     BacklogSlotsResponse `json:"slots"`
+	Hold      *BacklogHoldResponse `json:"hold,omitempty" description:"Why the project's next queued task is not being started. Absent when nothing holds it."`
+}
+
+// BacklogHoldResponse says why a project's next task, and those behind it, wait.
+type BacklogHoldResponse struct {
+	Reason   string     `json:"reason" enum:"memory_pressure,account_limit"`
+	Message  string     `json:"message"`
+	Harness  string     `json:"harness,omitempty" description:"Agent whose account is full."`
+	ResetsAt *time.Time `json:"resetsAt,omitempty" description:"When the full limit resets, if the provider says."`
 }
 
 // BacklogTaskEnvelope wraps a queued or bumped task.

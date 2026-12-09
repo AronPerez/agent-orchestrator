@@ -27289,8 +27289,34 @@ components:
       - availability
       - tasks
       type: object
+    BacklogHoldResponse:
+      properties:
+        harness:
+          description: Agent whose account is full.
+          type: string
+        message:
+          type: string
+        reason:
+          enum:
+          - memory_pressure
+          - account_limit
+          type: string
+        resetsAt:
+          description: When the full limit resets, if the provider says.
+          format: date-time
+          type:
+          - "null"
+          - string
+      required:
+      - reason
+      - message
+      type: object
     BacklogProjectResponse:
       properties:
+        hold:
+          $ref: '#/components/schemas/BacklogHoldResponse'
+          description: Why the project's next queued task is not being started. Absent
+            when nothing holds it.
         projectId:
           type: string
         slots:

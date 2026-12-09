@@ -20,6 +20,7 @@ import (
 )
 
 type fakeBacklogService struct {
+	hold         *domain.BacklogHold
 	ticketsFor   domain.ProjectID
 	ticketFilter backlogsvc.TicketFilter
 	tickets      backlogsvc.TicketList
@@ -58,6 +59,10 @@ func (f *fakeBacklogService) Bump(_ context.Context, id domain.BacklogTaskID, pr
 func (f *fakeBacklogService) Tickets(_ context.Context, project domain.ProjectID, filter backlogsvc.TicketFilter) (backlogsvc.TicketList, error) {
 	f.ticketsFor, f.ticketFilter = project, filter
 	return f.tickets, nil
+}
+
+func (f *fakeBacklogService) Hold(context.Context, domain.ProjectID) (*domain.BacklogHold, error) {
+	return f.hold, nil
 }
 
 func (f *fakeBacklogService) Slots(context.Context, domain.ProjectID) (int, int, error) {
@@ -165,6 +170,30 @@ func TestBacklogListFiltersByProject(t *testing.T) {
 	var response ListBacklogTasksResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil || len(response.Tasks) != 1 || len(response.Projects) != 1 || response.Projects[0].Slots.Used != 2 {
 		t.Fatalf("response=%+v err=%v", response, err)
+	}
+}
+
+func TestBacklogListSaysWhyAProjectIsHeld(t *testing.T) {
+	resets := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	service := &fakeBacklogService{hold: &domain.BacklogHold{
+		Reason: domain.BacklogHoldAccount, Message: "used its limit", Harness: domain.HarnessClaudeCode, ResetsAt: &resets,
+	}}
+	rec := httptest.NewRecorder()
+	backlogTestRouter(service).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/backlog?project=demo", nil))
+	var response ListBacklogTasksResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil || len(response.Projects) != 1 {
+		t.Fatalf("response=%s err=%v", rec.Body.String(), err)
+	}
+	hold := response.Projects[0].Hold
+	if hold == nil || hold.Reason != "account_limit" || hold.Message != "used its limit" || hold.Harness != "claude-code" || hold.ResetsAt == nil || !hold.ResetsAt.Equal(resets) {
+		t.Fatalf("hold=%+v", hold)
+	}
+
+	service.hold = nil
+	rec = httptest.NewRecorder()
+	backlogTestRouter(service).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/backlog?project=demo", nil))
+	if strings.Contains(rec.Body.String(), "hold") {
+		t.Fatalf("an unheld project says nothing: %s", rec.Body.String())
 	}
 }
 

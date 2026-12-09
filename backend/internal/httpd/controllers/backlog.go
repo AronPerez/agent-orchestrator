@@ -27,6 +27,7 @@ type BacklogService interface {
 	Remove(context.Context, domain.BacklogTaskID) error
 	Bump(context.Context, domain.BacklogTaskID, *domain.BacklogPriority) (domain.BacklogTask, int, error)
 	Slots(context.Context, domain.ProjectID) (used, limit int, err error)
+	Hold(context.Context, domain.ProjectID) (*domain.BacklogHold, error)
 	Tickets(context.Context, domain.ProjectID, backlogsvc.TicketFilter) (backlogsvc.TicketList, error)
 }
 
@@ -191,7 +192,16 @@ func (c *BacklogController) list(w http.ResponseWriter, r *http.Request) {
 			envelope.WriteError(w, r, err)
 			return
 		}
-		summaries = append(summaries, BacklogProjectResponse{ProjectID: id, Slots: slots})
+		hold, err := c.Svc.Hold(r.Context(), domain.ProjectID(id))
+		if err != nil {
+			envelope.WriteError(w, r, err)
+			return
+		}
+		summary := BacklogProjectResponse{ProjectID: id, Slots: slots}
+		if hold != nil {
+			summary.Hold = &BacklogHoldResponse{Reason: string(hold.Reason), Message: hold.Message, Harness: string(hold.Harness), ResetsAt: hold.ResetsAt}
+		}
+		summaries = append(summaries, summary)
 	}
 	envelope.WriteJSON(w, http.StatusOK, ListBacklogTasksResponse{Tasks: items, Projects: summaries, NextOffset: nextOffset})
 }

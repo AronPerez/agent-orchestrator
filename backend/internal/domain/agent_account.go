@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"slices"
 	"strings"
 	"time"
 )
@@ -322,4 +323,33 @@ type AgentAccountIdentityCheck struct {
 	Plan     string
 	OrgID    string
 	OrgName  string
+}
+
+// FullUntil reports whether a limit that a request for model draws on is used up,
+// and when the last such limit resets, if the provider says. A window whose
+// reset has passed is an old reading, and nothing unread counts as full. With
+// no model named, only account-wide limits are judged.
+func (l AgentAccountLimits) FullUntil(p AgentAccountProvider, model string, now time.Time) (resetsAt *time.Time, full bool) {
+	model = normalizeLimitScope(model)
+	draws := func(scope string) bool {
+		scope = normalizeLimitScope(scope)
+		return scope == "" || model != "" && (strings.Contains(model, scope) || p == AgentAccountProviderClaude && strings.Contains(scope, model))
+	}
+	unknown := false
+	for _, w := range l.Windows {
+		if !draws(w.Scope) || w.UsedPercent < 100 || w.ResetsAt != nil && !w.ResetsAt.After(now) {
+			continue
+		}
+		full = true
+		switch {
+		case w.ResetsAt == nil:
+			unknown = true
+		case resetsAt == nil || w.ResetsAt.After(*resetsAt):
+			resetsAt = w.ResetsAt
+		}
+	}
+	if unknown {
+		resetsAt = nil
+	}
+	return resetsAt, full || slices.ContainsFunc(l.ReachedScopes, draws)
 }

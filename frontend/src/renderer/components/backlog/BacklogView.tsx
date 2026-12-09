@@ -13,6 +13,8 @@ import { Pressable } from "../ui/pressable";
 import { Skeleton } from "../ui/skeleton";
 import {
 	BacklogTaskMenu,
+	HoldMark,
+	HoldNotice,
 	LimitStepper,
 	PRIORITY_KEYS,
 	PriorityMark,
@@ -134,6 +136,8 @@ export function BacklogView({ backlog, projectId, hostId, offlineHost, intakeOn,
 							</Button>
 						</div>
 
+						{data.hold ? <HoldNotice hold={data.hold} hostId={hostId} /> : null}
+
 						{running.length > 0 ? (
 							<Section title={t("backlog.running")} count={running.length} aside={t("backlog.slotsNote")}>
 								<ul className={LIST}>
@@ -172,7 +176,7 @@ export function BacklogView({ backlog, projectId, hostId, offlineHost, intakeOn,
 														const hoursLeft = backlogHoursLeft(task);
 														return (
 															<li key={task.id} className="group flex min-h-9 items-center gap-2 px-3 py-1">
-																<span className="w-5 shrink-0 text-right text-caption tabular-nums text-passive">{positions.get(task.id)}</span>
+																<span className="w-5 shrink-0 text-right text-caption tabular-nums text-passive">{data.hold && positions.get(task.id) === 1 ? <HoldMark /> : positions.get(task.id)}</span>
 																<span className="w-20 shrink-0 truncate font-mono text-caption text-muted-foreground">{backlogTaskTicket(task)}</span>
 																<span className="min-w-0 flex-1">
 																	<span className="block truncate text-xs text-foreground">{backlogTaskTitle(task)}</span>

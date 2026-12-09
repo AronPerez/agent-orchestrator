@@ -46,6 +46,14 @@ type backlogSlotsDTO struct {
 type backlogProjectDTO struct {
 	ProjectID string          `json:"projectId"`
 	Slots     backlogSlotsDTO `json:"slots"`
+	Hold      *backlogHoldDTO `json:"hold,omitempty"`
+}
+
+type backlogHoldDTO struct {
+	Reason   string     `json:"reason"`
+	Message  string     `json:"message"`
+	Harness  string     `json:"harness,omitempty"`
+	ResetsAt *time.Time `json:"resetsAt,omitempty"`
 }
 
 type backlogTaskEnvelopeDTO struct {
@@ -195,6 +203,15 @@ func newTaskListCommand(ctx *commandContext) *cobra.Command {
 		for _, summary := range response.Projects {
 			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s: %d of %d backlog slots in use · this queue is per machine\n", summary.ProjectID, summary.Slots.Used, summary.Slots.Limit); err != nil {
 				return err
+			}
+			if hold := summary.Hold; hold != nil {
+				reset := ""
+				if hold.ResetsAt != nil {
+					reset = " Resets " + hold.ResetsAt.Local().Format("Mon Jan 2 15:04 MST") + "."
+				}
+				if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s: starts held. %s%s\n", summary.ProjectID, hold.Message, reset); err != nil {
+					return err
+				}
 			}
 		}
 		if response.NextOffset != nil {

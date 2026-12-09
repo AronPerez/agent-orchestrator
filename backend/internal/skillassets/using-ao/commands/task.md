@@ -221,6 +221,8 @@ ao task ls [--project <project-id>] [--all] [--offset <n>] [--json]
 
 By default, the list shows live queue work. `--all` also includes finished, failed, removed, and expired tasks. Capacity summaries are per project and per machine.
 
+A `starts held` line says why a project's next task is not starting: the machine is critically low on memory, or the account that task would run on (the agent's default account) has used its limit. The tasks behind it wait too. A hold is not a failed attempt, so do not remove and re-add the task; starts resume by themselves. For an account hold, the person can change the default account or wait for the reset.
+
 Each page shows up to 500 tasks. If more are available, the output shows the
 next `--offset` and JSON output includes `nextOffset`. Repeat with the same
 filters. Offsets follow the current order, which can change as tasks move.

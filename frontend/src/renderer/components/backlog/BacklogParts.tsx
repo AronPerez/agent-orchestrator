@@ -1,11 +1,15 @@
+import { agentLabel } from "@aoagents/product-ui";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Ellipsis, Minus, Plus } from "@/components/app-icons";
-import { BACKLOG_PRIORITIES, MAX_BACKLOG_LIMIT, type Backlog, type BacklogPriority, type BacklogTask } from "../../hooks/useBacklog";
+import { Ellipsis, Minus, Pause, Plus } from "@/components/app-icons";
+import { BACKLOG_PRIORITIES, MAX_BACKLOG_LIMIT, type Backlog, type BacklogHold, type BacklogPriority, type BacklogTask } from "../../hooks/useBacklog";
 import type { MessageKey } from "../../i18n";
+import { labelForHost } from "../../lib/host-clients";
 import { cn } from "../../lib/utils";
+import { useUiStore } from "../../stores/ui-store";
 import { trackerIssueLink } from "../../types/workspace";
 import { ConfirmDialog } from "../ConfirmDialog";
+import { SessionMemoryPanel } from "../SessionMemoryPanel";
 import { Button } from "../ui/button";
 import {
 	DropdownMenu,
@@ -131,5 +135,52 @@ export function BacklogTaskMenu({ task, backlog }: { task: BacklogTask; backlog:
 				}}
 			/>
 		</>
+	);
+}
+
+/** Takes the next task's position number while something holds it. */
+export function HoldMark() {
+	const { t } = useTranslation();
+	return <Pause className="inline size-icon-xs text-status-in-review" aria-label={t("backlog.heldMark")} />;
+}
+
+/**
+ * Why a queue is not starting, in one sentence, with the one place to act on it.
+ * `everyQueue` words a memory hold for the machine rather than for one project.
+ */
+export function HoldNotice({ hold, hostId, everyQueue, className }: { hold: BacklogHold; hostId?: string; everyQueue?: boolean; className?: string }) {
+	const { t, i18n } = useTranslation();
+	const [memoryOpen, setMemoryOpen] = useState(false);
+	const account = hold.reason === "account_limit";
+	const host = hostId ? (labelForHost(hostId) ?? hostId) : undefined;
+	const values = { host, agent: agentLabel(hold.harness ?? "") };
+	const sentence = account
+		? t(host ? "backlog.heldAccountHost" : "backlog.heldAccount", values)
+		: everyQueue
+			? t(host ? "backlog.heldEveryQueueHost" : "backlog.heldEveryQueue", values)
+			: t(host ? "backlog.heldMemoryHost" : "backlog.heldMemory", values);
+	const resets = account && hold.resetsAt
+		? t("backlog.heldResets", { when: new Intl.DateTimeFormat(i18n.language, { weekday: "short", hour: "numeric", minute: "2-digit" }).format(new Date(hold.resetsAt)) })
+		: undefined;
+	// The memory window shows this computer only.
+	const action = account || !hostId;
+	return (
+		<div role="status" className={cn("flex items-start gap-2 rounded-md bg-card px-2.5 py-2 text-xs leading-4", className)}>
+			<Pause className="mt-0.5 size-icon-xs shrink-0 text-status-in-review" aria-hidden="true" />
+			<span className="min-w-0 flex-1 text-foreground">
+				{resets ? `${sentence} ${resets}` : sentence}
+				{action ? (
+					<Button
+						variant="link"
+						size="xs"
+						className="ml-1 h-auto px-0 align-baseline"
+						onClick={() => (account ? useUiStore.getState().openGlobalSettings("harness", { focusAgentId: hold.harness, hostId }) : setMemoryOpen(true))}
+					>
+						{t(account ? "backlog.heldAccounts" : "backlog.heldMemoryLink")}
+					</Button>
+				) : null}
+			</span>
+			{memoryOpen ? <SessionMemoryPanel open onOpenChange={setMemoryOpen} /> : null}
+		</div>
 	);
 }

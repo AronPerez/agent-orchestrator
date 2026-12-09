@@ -151,13 +151,23 @@ func (s *Service) startProject(ctx context.Context, project domain.ProjectID) er
 		if paused {
 			break
 		}
+		// Checked before the claim, so a hold touches no task and counts no
+		// attempt; the whole queue waits behind its next task.
+		hold, err := s.holdNext(ctx, record, true)
+		if err != nil {
+			return err
+		}
+		if hold != nil {
+			s.logger.Debug("backlog: starts held", "project", project, "reason", hold.Reason)
+			break
+		}
 		now := s.clock().UTC()
 		task, ok, err := s.store.ClaimBacklogQueueHead(ctx, project, now, now.Add(spawnLease), "")
 		if err != nil || !ok {
 			return err
 		}
-		hold, err := s.dispatch(ctx, task)
-		if err != nil || hold {
+		stop, err := s.dispatch(ctx, task)
+		if err != nil || stop {
 			return err
 		}
 	}
@@ -172,6 +182,10 @@ func (s *Service) startEnqueuedTask(ctx context.Context, task domain.BacklogTask
 	defer finish()
 	used, limit, err := s.Slots(ctx, task.ProjectID)
 	if err != nil || used >= limit {
+		return task
+	}
+	record, ok, err := s.store.GetProject(ctx, string(task.ProjectID))
+	if err != nil || !ok || s.holdTask(ctx, record, task, true) != nil {
 		return task
 	}
 	now := s.clock().UTC()
