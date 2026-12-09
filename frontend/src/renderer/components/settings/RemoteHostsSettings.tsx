@@ -4,12 +4,14 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { aoBridge } from "../../lib/bridge";
 import { disconnectHost } from "../../lib/host-clients";
-import { requestRemoteHostsRefresh } from "../../hooks/useRemoteHosts";
+import { requestRemoteHostsRefresh, type RemoteHost } from "../../hooks/useRemoteHosts";
 import { compareVersions, hostUpdateAction, hostUpdateError, startHostUpdate, useHostUpdateStore } from "../../hooks/useHostUpdates";
 import { useUpdateStatus } from "../../hooks/useUpdateStatus";
 import { useCloudSession } from "../../lib/cloud-session";
 import { deleteAccountRemoteHost } from "../../lib/account-remote-hosts";
 import { useSettings } from "../../hooks/useSettings";
+import type { MessageKey } from "../../i18n";
+import { useShellMaybe } from "../../lib/shell-context";
 import { useUiStore } from "../../stores/ui-store";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { Button } from "../ui/button";
@@ -18,8 +20,22 @@ import { Switch } from "../ui/switch";
 import { SettingsRow } from "./SettingsRow";
 import { SettingsSection } from "./SettingsSection";
 import { DecisionSyncRow, useDecisionPeers } from "./DecisionSyncRow";
+import { HarnessStateText, type HarnessTone } from "./harness/harness-ui";
 
 type SavedHost = { hostId: string; label: string; url: string };
+
+/**
+ * What a saved host's row says about its connection: a state word, the sentence
+ * behind it for a problem, and the one thing to do about it. The words are the
+ * sidebar's, so a host reads the same in both places.
+ */
+function hostConnectionState(live: RemoteHost): { tone: HarnessTone; word: MessageKey; reason?: MessageKey; action?: "retry" | "pair" } {
+	if (live.status === "connected") return { tone: "ok", word: "remote.connected" };
+	if (live.status === "connecting") return { tone: "off", word: "terminal.connecting" };
+	if (live.failureReason === "unauthorized") return { tone: "error", word: "remote.passwordRejected", reason: "remote.hostUnauthorized", action: "pair" };
+	if (live.failureReason === "incompatible") return { tone: "error", word: "remote.incompatible", reason: "remote.hostIncompatible" };
+	return { tone: "off", word: "remote.offline", reason: "remote.hostOffline", action: "retry" };
+}
 
 export function RemoteHostsSettings({ titleHidden }: { titleHidden?: boolean }) {
 	const { t } = useTranslation();
@@ -46,6 +62,8 @@ export function RemoteHostsSettings({ titleHidden }: { titleHidden?: boolean }) 
 	const [removeBusy, setRemoveBusy] = useState(false);
 	const [removeError, setRemoveError] = useState("");
 	const formRef = useRef<HTMLFormElement>(null);
+	const passwordRef = useRef<HTMLInputElement>(null);
+	const shell = useShellMaybe();
 	const decisionPeers = useDecisionPeers();
 	const loadGeneration = useRef(0);
 	const localVersion = useHostUpdateStore((state) => state.localVersion);
@@ -87,6 +105,15 @@ export function RemoteHostsSettings({ titleHidden }: { titleHidden?: boolean }) 
 		} finally {
 			setAskingUpdate("");
 		}
+	};
+
+	const startEditing = (host: SavedHost) => {
+		setEditing(host);
+		setLabel(host.label);
+		setUrl(host.url);
+		setPassword("");
+		setFormError("");
+		formRef.current?.scrollIntoView?.({ block: "nearest" });
 	};
 
 	const resetForm = () => {
@@ -173,6 +200,9 @@ export function RemoteHostsSettings({ titleHidden }: { titleHidden?: boolean }) 
 				const update = hostUpdateAction(hostUpdates[host.url], localVersion);
 				const appHost = hostUpdates[host.url]?.view?.method === "app";
 				const target = version && localVersion && (compareVersions(version, localVersion) ?? 0) < 0 ? newest : undefined;
+				// Nothing is connecting while remote hosts are off, so there is no state to say.
+				const live = enabled && host.hostId ? shell?.remoteHosts?.find((item) => item.hostId === host.hostId) : undefined;
+				const connection = live ? hostConnectionState(live) : undefined;
 				return <div key={host.url}>
 				<SettingsRow icon={Server} label={host.label} description={<>
 					{host.url}
@@ -181,6 +211,9 @@ export function RemoteHostsSettings({ titleHidden }: { titleHidden?: boolean }) 
 					{update?.kind === "failed" ? <span className="mt-0.5 block text-error" role="alert">{update.error || (update.unconfirmed ? t("remote.updateUnconfirmed") : t("shell.updateFailed"))}</span> : null}
 				</>}>
 					<div className="flex items-center gap-1">
+						{connection ? <span className="px-2" title={connection.reason ? t(connection.reason) : undefined}><HarnessStateText tone={connection.tone}>{t(connection.word)}</HarnessStateText></span> : null}
+						{connection?.action === "retry" ? <Button aria-label={t("remote.retryHost", { label: host.label })} disabled={!shell?.retryRemoteHosts} onClick={() => shell?.retryRemoteHosts?.()} size="sm" type="button" variant="quiet">{t("remote.retry")}</Button> : null}
+						{connection?.action === "pair" ? <Button aria-label={t("remote.pairHostAgain", { label: host.label })} disabled={busy || removeBusy} onClick={() => { startEditing(host); passwordRef.current?.focus(); }} size="sm" type="button" variant="quiet">{t("remote.pairAgain")}</Button> : null}
 						{update?.kind === "updating" ? <span className="flex items-center gap-1.5 px-2 text-xs text-settings-muted" role="status"><LoaderCircle aria-hidden="true" className="size-icon-sm animate-spin" />{t("shell.updating")}</span> : null}
 						{askingUpdate === host.url ? <span className="flex items-center gap-1.5 px-2 text-xs text-settings-muted" role="status"><LoaderCircle aria-hidden="true" className="size-icon-sm animate-spin" />{t("session.statusChecking")}</span> : null}
 						{askingUpdate !== host.url && (update?.kind === "update" || update?.kind === "failed") ? (
@@ -191,14 +224,7 @@ export function RemoteHostsSettings({ titleHidden }: { titleHidden?: boolean }) 
 						{developerMode && host.hostId ? (
 							<Button aria-label={t("remote.connectors", { label: host.label })} onClick={() => useUiStore.getState().openGlobalSettings("connectors", { hostId: host.hostId })} size="icon-sm" type="button" variant="ghost"><Plug aria-hidden="true" className="size-icon-base" /></Button>
 						) : null}
-						<Button aria-label={t("remote.editHost", { label: host.label })} disabled={busy || removeBusy} onClick={() => {
-							setEditing(host);
-							setLabel(host.label);
-							setUrl(host.url);
-							setPassword("");
-							setFormError("");
-							formRef.current?.scrollIntoView?.({ block: "nearest" });
-						}} size="icon-sm" type="button" variant="ghost"><Pencil aria-hidden="true" className="size-icon-base" /></Button>
+						<Button aria-label={t("remote.editHost", { label: host.label })} disabled={busy || removeBusy} onClick={() => startEditing(host)} size="icon-sm" type="button" variant="ghost"><Pencil aria-hidden="true" className="size-icon-base" /></Button>
 						<Button aria-label={t("remote.removeHost", { label: host.label })} disabled={busy || removeBusy} onClick={() => {
 							setConfirmingRemoval(host);
 							setRemoveError("");
@@ -217,7 +243,7 @@ export function RemoteHostsSettings({ titleHidden }: { titleHidden?: boolean }) 
 			<form className="flex flex-col gap-1.5" onSubmit={(event) => void save(event)} ref={formRef}>
 				<SettingsRow label={t("remote.name")}><Input aria-label={t("remote.name")} className="w-80 max-w-full" disabled={busy} maxLength={64} onChange={(event) => setLabel(event.target.value)} required value={label} /></SettingsRow>
 				<SettingsRow label={t("mobile.address")}><Input aria-label={t("mobile.address")} className="w-80 max-w-full" disabled={busy} inputMode="url" onChange={(event) => setUrl(event.target.value)} placeholder={t("remote.addressPlaceholder")} required value={url} /></SettingsRow>
-				<SettingsRow label={t("remote.connectionPassword")}><Input aria-label={t("remote.connectionPassword")} autoComplete="off" className="w-80 max-w-full" disabled={busy} onChange={(event) => setPassword(event.target.value)} placeholder={editing?.hostId ? t("remote.keepPassword") : undefined} required={!editing?.hostId} type="password" value={password} /></SettingsRow>
+				<SettingsRow label={t("remote.connectionPassword")}><Input aria-label={t("remote.connectionPassword")} autoComplete="off" className="w-80 max-w-full" disabled={busy} onChange={(event) => setPassword(event.target.value)} placeholder={editing?.hostId ? t("remote.keepPassword") : undefined} ref={passwordRef} required={!editing?.hostId} type="password" value={password} /></SettingsRow>
 				{formError ? <p className="px-3 text-xs text-error" role="alert">{formError}</p> : null}
 				<div className="flex justify-end gap-2 px-3 pt-1">
 					{editing ? <Button disabled={busy} onClick={resetForm} size="sm" type="button" variant="outline">{t("confirm.cancel")}</Button> : null}
