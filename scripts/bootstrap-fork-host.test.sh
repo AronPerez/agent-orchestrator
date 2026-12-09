@@ -94,7 +94,9 @@ case "${1:-}" in
 		grep -q 'enable-linger ao' "$TEST_LOG_DIR/loginctl.log" || fail 'linger not enabled'
 		! grep -q 'build-essential' "$TEST_LOG_DIR/apt-get.log" || fail 'release install pulled build tools'
 		! grep -q cloudflared "$TEST_LOG_DIR/apt-get.log" || fail 'reinstalled a present cloudflared'
-		grep -q 'Add project' "$tmp/out" || fail 'missing the fork pairing hint'
+		grep -q 'turn on Settings → Remote hosts → Connect to remote hosts, then Add host' "$tmp/out" || fail 'missing the fork pairing hint'
+		! grep -q 'only in upstream' "$tmp/out" || fail 'told the user to ignore a page this fork has'
+		grep -q 'Upgrade: curl -fsSL https://raw.githubusercontent.com/AronPerez/agent-orchestrator/develop/scripts/bootstrap-fork-host.sh | bash' "$tmp/out" || fail 'upgrade hint does not name the fork command'
 		grep -q 'Address: http://192.0.2.1:3011' "$tmp/out" || fail 'installer output not shown'
 		;;
 	release-tag)
@@ -126,7 +128,9 @@ case "${1:-}" in
 		grep -q 'enable-linger ao' "$TEST_LOG_DIR/loginctl.log" || fail 'linger not enabled'
 		grep -q 'install -y build-essential' "$TEST_LOG_DIR/apt-get.log" || fail 'build prerequisites not installed'
 		! grep -q cloudflared "$TEST_LOG_DIR/apt-get.log" || fail 'reinstalled a present cloudflared'
-		grep -q 'Add project' "$tmp/out" || fail 'missing the fork pairing hint'
+		grep -q 'turn on Settings → Remote hosts → Connect to remote hosts, then Add host' "$tmp/out" || fail 'missing the fork pairing hint'
+		! grep -q 'only in upstream' "$tmp/out" || fail 'told the user to ignore a page this fork has'
+		grep -q 'Upgrade: curl -fsSL https://raw.githubusercontent.com/AronPerez/agent-orchestrator/develop/scripts/bootstrap-fork-host.sh | bash' "$tmp/out" || fail 'upgrade hint does not name the fork command'
 		grep -q 'Address: http://192.0.2.1:3011' "$tmp/out" || fail 'installer output not shown'
 		;;
 	lan-ref)

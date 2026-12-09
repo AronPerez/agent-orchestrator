@@ -172,6 +172,5 @@ bash "$installer" "${args[@]}"
 
 printf '\nDay-two commands: %s\n' "$HOME/.ao/host/current/resources/daemon/ao remote-host status"
 printf 'Service logs: journalctl --user -u ao-self-hosted.service -n 100 --no-pager\n'
-printf 'Upgrade: re-run this script (the default installs the latest published fork release).\n'
-printf "\nPair from this fork's desktop app (ignore the Settings → Remote hosts line above; that page exists only in upstream AO):\n"
-printf 'Settings → General → turn on Remote hosts, then Add project → host selector → Add remote host, with the Address and Password printed above.\n'
+printf 'Upgrade: curl -fsSL https://raw.githubusercontent.com/%s/develop/scripts/bootstrap-fork-host.sh | bash\n' "$repo_path"
+printf "\nIn this fork's desktop app, turn on Settings → Remote hosts → Connect to remote hosts, then Add host with the details above.\n"

@@ -209,6 +209,7 @@ PY
 			else
 				[[ "$result" != 0 && ! -e "$tmp/host-$fixture/current" ]]
 				grep -q 'No verified release asset: ao-host-linux-arm64.tar.gz; this release predates Linux arm64 support' "$tmp/out" || { cat "$tmp/out" >&2; exit 1; }
+				grep -q 'build from source with bootstrap-fork-host.sh --ref develop' "$tmp/out" || { cat "$tmp/out" >&2; exit 1; }
 			fi
 		done
 		result=0

@@ -158,7 +158,7 @@ if sys.argv[3] == 'true':
 item = next((a for a in release.get('assets', []) if a['name'] == sys.argv[2]), None)
 if not item or not re.fullmatch(r'sha256:[0-9a-f]{64}', item.get('digest') or ''):
     hint = ('; this release predates Linux arm64 support: build from source with'
-            ' bootstrap-self-hosted.sh --source-ref main, or pass --bundle') if sys.argv[2].startswith('ao-host-') else ''
+            ' bootstrap-fork-host.sh --ref develop, or pass --bundle') if sys.argv[2].startswith('ao-host-') else ''
     raise SystemExit(f'No verified release asset: {sys.argv[2]}{hint}')
 print(f"Downloading Orchestrator release: {release['tag_name']}", file=sys.stderr)
 print(item['browser_download_url'])

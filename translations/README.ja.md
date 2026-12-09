@@ -10,16 +10,16 @@
   ブランチ、レビュー、CI の失敗を管理しやすく保ちながら、複数のコーディングエージェントを一斉に動かせます。
 </p>
 
-[![GitHub stars](https://img.shields.io/github/stars/OrchestratorInc/agent-orchestrator?style=flat&logo=github&color=1A9BF0)](https://github.com/OrchestratorInc/agent-orchestrator/stargazers)
-[![GitHub release](https://img.shields.io/github/v/release/OrchestratorInc/agent-orchestrator?style=flat&logo=github&color=1A9BF0)](https://github.com/OrchestratorInc/agent-orchestrator/releases/latest)
-[![GitHub downloads](https://img.shields.io/github/downloads/OrchestratorInc/agent-orchestrator/total?style=flat&logo=github&color=1A9BF0)](https://github.com/OrchestratorInc/agent-orchestrator/releases)
+[![Upstream GitHub stars](https://img.shields.io/github/stars/OrchestratorInc/agent-orchestrator?style=flat&logo=github&color=1A9BF0&label=upstream%20stars)](https://github.com/OrchestratorInc/agent-orchestrator)
+[![Fork release](https://img.shields.io/github/v/release/AronPerez/agent-orchestrator?style=flat&logo=github&color=1A9BF0&label=fork%20release)](https://github.com/AronPerez/agent-orchestrator/releases/latest)
+[![Fork downloads](https://img.shields.io/github/downloads/AronPerez/agent-orchestrator/total?style=flat&logo=github&color=1A9BF0&label=fork%20downloads)](https://github.com/AronPerez/agent-orchestrator/releases)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-0B1A33?style=flat)](../LICENSE)
 [![X](https://img.shields.io/badge/@useOrchestrator-0B1A33?style=flat&logo=x&logoColor=white)](https://x.com/useOrchestrator)
 [![Discord](https://img.shields.io/badge/Discord-5865F2?style=flat&logo=discord&logoColor=white)](https://discord.com/invite/UZv7JjxbwG)
 
 <br />
 
-[**Orchestrator.inc を入手**](https://orchestrator.inc) &nbsp;&bull;&nbsp; [ドキュメント](https://docs.orchestrator.inc) &nbsp;&bull;&nbsp; [リリース](https://github.com/OrchestratorInc/agent-orchestrator/releases) &nbsp;&bull;&nbsp; [コントリビューション](../CONTRIBUTING.md) &nbsp;&bull;&nbsp; [Discord](https://discord.com/invite/UZv7JjxbwG)
+[**インストール**](#インストール) &nbsp;&bull;&nbsp; [ドキュメント](https://docs.orchestrator.inc) &nbsp;&bull;&nbsp; [リリース](https://github.com/AronPerez/agent-orchestrator/releases) &nbsp;&bull;&nbsp; [アップストリーム](https://github.com/OrchestratorInc/agent-orchestrator) &nbsp;&bull;&nbsp; [コントリビューション](../CONTRIBUTING.md) &nbsp;&bull;&nbsp; [Discord](https://discord.com/invite/UZv7JjxbwG)
 
 [English](../README.md) · [简体中文](README.zh-CN.md) · **日本語** · [한국어](README.ko.md) · [Español](README.es.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [Português (Brasil)](README.pt-BR.md)
 
@@ -30,6 +30,8 @@
 </div>
 
 <br />
+
+> **これはフォークです。** [AronPerez/agent-orchestrator](https://github.com/AronPerez/agent-orchestrator) は [Orchestrator.inc](https://orchestrator.inc) を手がけるプロジェクト [OrchestratorInc/agent-orchestrator](https://github.com/OrchestratorInc/agent-orchestrator) をもとにしており、[テレメトリを無効](#製品テレメトリ)にし、Cloud サインインを省いた独自ビルドを公開しています。製品、Web サイト、docs.orchestrator.inc はアップストリームの成果です。
 
 ## Orchestrator.inc を使う理由
 
@@ -165,18 +167,56 @@
 
 ## インストール
 
-[orchestrator.inc/download](https://orchestrator.inc/download/) または [GitHub Releases](https://github.com/OrchestratorInc/agent-orchestrator/releases/latest) からダウンロードしてください。アプリは自動で更新されます。
+このフォークは[最新リリース](https://github.com/AronPerez/agent-orchestrator/releases/latest)から入手してください。orchestrator.inc のダウンロードページ、Homebrew の `agent-orchestrator` cask、winget パッケージがインストールするのは、いずれも**アップストリーム**のアプリです。
 
 | プラットフォーム | ダウンロード |
 | :-- | :-- |
-| **macOS** (Apple silicon) | [`Orchestrator-darwin-arm64.dmg`](https://github.com/OrchestratorInc/agent-orchestrator/releases/latest/download/Orchestrator-darwin-arm64.dmg) |
-| **macOS** (Intel) | [`Orchestrator-darwin-x64.dmg`](https://github.com/OrchestratorInc/agent-orchestrator/releases/latest/download/Orchestrator-darwin-x64.dmg) |
-| **Windows** | [`agent-orchestrator-win32-x64.exe`](https://github.com/OrchestratorInc/agent-orchestrator/releases/latest/download/agent-orchestrator-win32-x64.exe) |
-| **Linux** (AppImage) | [`agent-orchestrator-linux-x64.AppImage`](https://github.com/OrchestratorInc/agent-orchestrator/releases/latest/download/agent-orchestrator-linux-x64.AppImage) |
-| **Linux** (Debian/Ubuntu) | [`agent-orchestrator-linux-x64.deb`](https://github.com/OrchestratorInc/agent-orchestrator/releases/latest/download/agent-orchestrator-linux-x64.deb) |
-| **Linux** (Fedora/RHEL) | [`agent-orchestrator-linux-x64.rpm`](https://github.com/OrchestratorInc/agent-orchestrator/releases/latest/download/agent-orchestrator-linux-x64.rpm) |
+| **macOS** (Apple silicon) | [`agent-orchestrator-darwin-arm64.dmg`](https://github.com/AronPerez/agent-orchestrator/releases/latest/download/agent-orchestrator-darwin-arm64.dmg) |
+| **macOS** (Intel) | [`agent-orchestrator-darwin-x64.dmg`](https://github.com/AronPerez/agent-orchestrator/releases/latest/download/agent-orchestrator-darwin-x64.dmg) |
+| **Linux x64** (AppImage) | [`agent-orchestrator-linux-x64.AppImage`](https://github.com/AronPerez/agent-orchestrator/releases/latest/download/agent-orchestrator-linux-x64.AppImage) |
+| **Linux x64** (Debian/Ubuntu) | [`agent-orchestrator-linux-x64.deb`](https://github.com/AronPerez/agent-orchestrator/releases/latest/download/agent-orchestrator-linux-x64.deb) |
+| **Linux x64** (Fedora/RHEL) | [`agent-orchestrator-linux-x64.rpm`](https://github.com/AronPerez/agent-orchestrator/releases/latest/download/agent-orchestrator-linux-x64.rpm) |
+| **ヘッドレスホスト** (Linux x64) | [`ao-host-linux-x64.tar.gz`](https://github.com/AronPerez/agent-orchestrator/releases/latest/download/ao-host-linux-x64.tar.gz) |
+| **ヘッドレスホスト** (Linux arm64) | [`ao-host-linux-arm64.tar.gz`](https://github.com/AronPerez/agent-orchestrator/releases/latest/download/ao-host-linux-arm64.tar.gz) |
 
-Orchestrator.inc を開き、管理させたいリポジトリを指定します。デスクトップアプリがデーモンを実行するため、CLI は不要です。エージェント CLI のセットアップとトラブルシューティングは[インストールガイド](https://docs.orchestrator.inc/installation)を参照してください。
+Windows 版はありません。macOS アプリは署名と公証を済ませています。macOS アプリと AppImage はこのフォークのリリースから自動更新されます。`.deb` と `.rpm` は自動更新されないため、新しいリリースのたびに同じ方法でインストールしてください。チェックサムは [`SHA256SUMS`](https://github.com/AronPerez/agent-orchestrator/releases/latest/download/SHA256SUMS) にあります（[確認方法](../RELEASING.md#verifying-a-download)）。
+
+フォークはアップストリームと同じアプリ ID と `~/.ao` のデータを使うため、**インストールするとアップストリーム版が置き換わります**。元に戻すのは安全でない場合があります（[理由](../RELEASING.md#installing)）。アップストリーム版や自分でビルドしたアプリがフォークのリリースに自動更新されることはないので、最初の 1 回は手動でインストールしてください。
+
+アプリを開き、管理させたいリポジトリを指定します。デーモンはアプリが実行するため、CLI は不要です。エージェント CLI の設定とトラブルシューティングは、アップストリームの[インストールガイド](https://docs.orchestrator.inc/installation)を参照してください。
+
+### Homebrew
+
+macOS 13 以降では、次のコマンドで同じアプリがインストールされ、`ao` が `PATH` に追加されます。
+
+```bash
+brew install --cask aronperez/tap/agent-orchestrator-fork
+```
+
+「アプリケーション」にすでにある Agent Orchestrator を置き換える場合は `--force` を付けます。アップストリームの cask を入れている場合は、先に `brew uninstall --cask agent-orchestrator` を実行してください。両方を同時にインストールすることはできません。アプリは自動更新されるため、`--greedy` を指定しない限り `brew upgrade` はスキップします。
+
+### Linux パッケージ
+
+```bash
+chmod +x agent-orchestrator-linux-x64.AppImage && ./agent-orchestrator-linux-x64.AppImage
+sudo apt install ./agent-orchestrator-linux-x64.deb   # Debian/Ubuntu
+sudo dnf install ./agent-orchestrator-linux-x64.rpm   # Fedora/RHEL
+```
+
+### ヘッドレスホスト
+
+systemd を使う Debian または Ubuntu（x64 か arm64）で、root ではなくエージェントを実行するユーザーとして次を実行します。パッケージの導入には `sudo` を使います。
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/AronPerez/agent-orchestrator/develop/scripts/bootstrap-fork-host.sh | bash
+
+# 特定のリリースをインストールする場合
+curl -fsSL https://raw.githubusercontent.com/AronPerez/agent-orchestrator/develop/scripts/bootstrap-fork-host.sh | bash -s -- --release v0.15.3-fork.2
+```
+
+[`bootstrap-fork-host.sh`](../scripts/bootstrap-fork-host.sh) はリリースから `ao-host-linux-*.tar.gz` をダウンロードし、SHA-256 を確認して systemd のユーザーサービスとしてインストールします。更新するときはもう一度実行してください。ホストには Cloudflare のクイックトンネル経由で接続します。自分のネットワークで平文の HTTP を使う場合は `--lan` を指定します。
+
+アカウントへのサインインを求められたら Ctrl-C を押してください。フォークのビルドはアカウントを使いません。次にデスクトップアプリで **Settings → Remote hosts** を開き、**Connect to remote hosts** をオンにして、表示されたアドレスとペアリングコードを **Add host** に入力します。コードは 10 分間に 1 回だけ使えます。新しいコードを発行するコマンドもインストーラーが表示します。
 
 ## ドキュメント
 
@@ -216,6 +256,8 @@ Orchestrator.inc を開き、管理させたいリポジトリを指定します
 </a>
 
 ## 製品テレメトリ
+
+**このフォークではテレメトリは無効です。** フォークのビルドには Sentry の DSN も PostHog のキーも含まれず、Settings > General > Privacy の 2 つのスイッチは最初からオフです（[詳細](../RELEASING.md#telemetry-is-off-in-fork-builds)）。この節の残りは、キーが設定され、オプトインした場合のアップストリームの動作を説明しています。
 
 Orchestrator.inc は限定的な利用状況と信頼性のテレメトリを収集しますが、コード、プロンプト、エージェントとの会話、認証情報を収集することはありません。収集対象にはインストール ID と GitHub ユーザー名が含まれます。AO Cloud にサインインしている場合は、AO Cloud のユーザー ID とそのアカウントのメールアドレスも含まれ、PostHog の person プロパティとして一度だけ設定されます（git config から読み取ることはありません）。Settings > General > Privacy > Share usage analytics ですべてオフにでき、この設定はデスクトップ、デーモン、ペアリングしたスマートフォンに適用されます。[収集内容とオプトアウト方法の詳細](../docs/telemetry.md)。
 
