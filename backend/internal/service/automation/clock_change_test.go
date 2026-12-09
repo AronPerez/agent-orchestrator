@@ -1,6 +1,7 @@
 package automation
 
 import (
+	"context"
 	"slices"
 	"testing"
 	"time"
@@ -103,3 +104,67 @@ func TestEndDateOnTheClockChangeDay(t *testing.T) {
 		t.Fatalf("next = %s, want no run after the end", got)
 	}
 }
+
+// A next run stored before skipped times moved to the clock jump sits on the
+// other side of it: later in Europe and Australia, earlier in the Americas.
+func TestNextRunStoredBeforeTheChangeStillRunsOnce(t *testing.T) {
+	const daily = "\nRRULE:FREQ=DAILY;BYHOUR=2;BYMINUTE=30;BYSECOND=0"
+	utc := func(day, hour, minute int) time.Time { return time.Date(2027, 3, day, hour, minute, 0, 0, time.UTC) }
+	berlin := "DTSTART;TZID=Europe/Berlin:20270301T000000" + daily
+	chicago := "DTSTART;TZID=America/Chicago:20270301T000000" + daily
+	for _, test := range []struct {
+		name, rule, zone string
+		stored           time.Time
+		lastRun          *time.Time
+		ticks            []time.Time
+		ran              time.Time
+		next             time.Time
+		ended            bool
+	}{
+		{
+			// The jump is 01:00 UTC; the old rules said 03:30 CEST, 01:30 UTC.
+			name: "stored late", rule: berlin, zone: "Europe/Berlin", stored: utc(28, 1, 30), lastRun: ptr(utc(27, 1, 30)),
+			ticks: []time.Time{utc(28, 1, 30)}, ran: utc(28, 1, 0), next: utc(29, 0, 30),
+		},
+		{
+			name: "stored late on the last day", rule: berlin + ";UNTIL=20270328T215959Z", zone: "Europe/Berlin",
+			stored: utc(28, 1, 30), lastRun: ptr(utc(27, 1, 30)),
+			ticks: []time.Time{utc(28, 1, 30), utc(28, 2, 0)}, ran: utc(28, 1, 0), ended: true,
+		},
+		{
+			// The jump is 08:00 UTC; the old rules said 01:30 CST, 07:30 UTC.
+			name: "stored early", rule: chicago, zone: "America/Chicago", stored: utc(14, 7, 30), lastRun: ptr(utc(13, 8, 30)),
+			ticks: []time.Time{utc(14, 7, 30), utc(14, 7, 45), utc(14, 8, 0)}, ran: utc(14, 8, 0), next: utc(15, 7, 30),
+		},
+		{
+			name: "stored early, never run", rule: chicago, zone: "America/Chicago", stored: utc(14, 7, 30),
+			ticks: []time.Time{utc(14, 7, 30), utc(14, 8, 0)}, ran: utc(14, 8, 0), next: utc(15, 7, 30),
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			store, spawner, svc := guarded(test.rule)
+			rec := store.automations["automation-1"]
+			rec.Timezone, rec.NextRunAt, rec.LastRunAt = test.zone, test.stored, test.lastRun
+			store.automations["automation-1"] = rec
+			for _, at := range test.ticks {
+				if err := svc.Tick(context.Background(), at.Add(5*time.Second)); err != nil {
+					t.Fatalf("Tick at %s: %v", at, err)
+				}
+			}
+			runs := newRuns(store)
+			if len(spawner.calls) != 1 || len(runs) != 1 || !runs[0].ScheduledFor.Equal(test.ran) {
+				t.Fatalf("starts = %d, runs = %+v; want one for %s", len(spawner.calls), runs, test.ran)
+			}
+			rec = store.automations["automation-1"]
+			if test.ended {
+				if rec.EndedAt == nil {
+					t.Fatalf("schedule did not end: %+v", rec)
+				}
+			} else if !rec.NextRunAt.Equal(test.next) {
+				t.Fatalf("next = %s, want %s", rec.NextRunAt, test.next)
+			}
+		})
+	}
+}
+
+func ptr(t time.Time) *time.Time { return &t }
