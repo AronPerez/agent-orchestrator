@@ -33,7 +33,7 @@ ao spawn [flags]
 | `--standalone` | Spawn a projectless worker session in an Orchestrator-managed directory | Disabled when `--project` is set |
 | `--prompt string` | Initial prompt for the agent | - |
 | `--queue` | Add the worker to the project backlog for the scheduler to start | Off |
-| `--queue-if-full` | Try to start the worker now when it is next and a backlog slot is free. Otherwise, leave it queued | Off |
+| `--queue-if-full` | Try to start the worker now when it is next and a backlog slot is free. Otherwise, leave it queued. Exits non-zero if that launch failed and nothing was queued | Off |
 | `--priority string` | Backlog start-order band with either queue flag | `normal` |
 | `--skip-agent-check` | Skip CLI readiness warnings; the daemon still validates launch readiness | - |
 | `--tracker-provider string` | Issue tracker provider: `github` or `gitlab` | `github` |
