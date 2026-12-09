@@ -926,7 +926,7 @@ type SessionView struct {
 	domain.Session
 	// Fork compatibility: legacy switch progress for the frozen UI.
 	ActiveAgentSwitch *AgentSwitchView `json:"activeAgentSwitch,omitempty"`
-	URL               string           `json:"url,omitempty" description:"Web address that opens this session in the Orchestrator app on a computer or phone, or offers to install it."`
+	URL               string           `json:"url,omitempty" description:"Link that opens this session in the Orchestrator desktop app on this computer."`
 	Branch            string           `json:"branch,omitempty"`
 	// TerminalGeneration is an opaque renderer fence. A restarted controller
 	// may deliberately reuse its terminal handle; clients must still discard the
@@ -1943,7 +1943,7 @@ type SendSessionMessageRequest struct {
 type SendSessionMessageResponse struct {
 	OK        bool             `json:"ok"`
 	SessionID domain.SessionID `json:"sessionId"`
-	URL       string           `json:"url,omitempty" description:"Web address that opens this session in the Orchestrator app on a computer or phone, or offers to install it."`
+	URL       string           `json:"url,omitempty" description:"Link that opens this session in the Orchestrator desktop app on this computer."`
 	Message   string           `json:"message"`
 }
 
@@ -6303,7 +6303,7 @@ type ForkSessionRequest struct {
 // ForkSessionResponse is the body of POST /sessions/{sessionId}/fork.
 type ForkSessionResponse struct {
 	SessionID   domain.SessionID `json:"sessionId"`
-	URL         string           `json:"url,omitempty" description:"Web address that opens the new session in the Orchestrator app on a computer or phone, or offers to install it."`
+	URL         string           `json:"url,omitempty" description:"Link that opens the new session in the Orchestrator desktop app on this computer."`
 	DisplayName string           `json:"displayName"`
 }
 

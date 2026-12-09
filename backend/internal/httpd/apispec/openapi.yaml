@@ -30199,8 +30199,8 @@ components:
         sessionId:
           type: string
         url:
-          description: Web address that opens the new session in the Orchestrator
-            app on a computer or phone, or offers to install it.
+          description: Link that opens the new session in the Orchestrator desktop
+            app on this computer.
           type: string
       required:
       - sessionId
@@ -31108,8 +31108,8 @@ components:
           format: date-time
           type: string
         url:
-          description: Web address that opens this session in the Orchestrator app
-            on a computer or phone, or offers to install it.
+          description: Link that opens this session in the Orchestrator desktop app
+            on this computer.
           type: string
         workspaceCleanup:
           enum:
@@ -38205,8 +38205,8 @@ components:
         sessionId:
           type: string
         url:
-          description: Web address that opens this session in the Orchestrator app
-            on a computer or phone, or offers to install it.
+          description: Link that opens this session in the Orchestrator desktop app
+            on this computer.
           type: string
       required:
       - ok

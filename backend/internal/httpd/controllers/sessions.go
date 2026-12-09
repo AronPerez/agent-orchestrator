@@ -3634,16 +3634,16 @@ func previewFileURL(r *http.Request, id domain.SessionID, entry string) (string,
 	return previewutil.FileURL("http://"+r.Host, id, entry)
 }
 
-func sessionLinkURL(hostID string, projectID domain.ProjectID, id domain.SessionID) string {
+// sessionLinkURL is the fork's own app link, which the desktop app on this
+// computer opens. Upstream links to its website here; the fork sends nothing
+// there (ao://decisions/dec_2360c6a3-89ee-414b-9e76-475c8b17c2b0). The app's
+// link carries no host.
+func sessionLinkURL(_ string, projectID domain.ProjectID, id domain.SessionID) string {
 	project := string(projectID)
 	if project == "" {
 		project = "__standalone__"
 	}
-	link := "https://orchestrator.inc/open/session/" + url.PathEscape(project) + "/" + url.PathEscape(string(id))
-	if hostID != "" {
-		link += "?host=" + url.QueryEscape(hostID)
-	}
-	return link
+	return "ao-app://sessions/" + url.PathEscape(project) + "/" + url.PathEscape(string(id))
 }
 
 func sessionView(r *http.Request, hostID string, s domain.Session) SessionView {

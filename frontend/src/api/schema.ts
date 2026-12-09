@@ -10286,7 +10286,7 @@ export interface components {
         ControllersForkSessionResponse: {
             displayName: string;
             sessionId: string;
-            /** @description Web address that opens the new session in the Orchestrator app on a computer or phone, or offers to install it. */
+            /** @description Link that opens the new session in the Orchestrator desktop app on this computer. */
             url?: string;
         };
         ControllersInterruptConversationRequest: {
@@ -10676,7 +10676,7 @@ export interface components {
             timeboxDeadlineAt?: null | string;
             /** Format: date-time */
             updatedAt: string;
-            /** @description Web address that opens this session in the Orchestrator app on a computer or phone, or offers to install it. */
+            /** @description Link that opens this session in the Orchestrator desktop app on this computer. */
             url?: string;
             /** @enum {string} */
             workspaceCleanup?: "pending" | "removed" | "preserved_dirty" | "failed" | "not_applicable";
@@ -13441,7 +13441,7 @@ export interface components {
             message: string;
             ok: boolean;
             sessionId: string;
-            /** @description Web address that opens this session in the Orchestrator app on a computer or phone, or offers to install it. */
+            /** @description Link that opens this session in the Orchestrator desktop app on this computer. */
             url?: string;
         };
         SendSideQuestionRequest: {

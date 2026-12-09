@@ -1366,9 +1366,11 @@ func TestSessionsAPI_URLOpensTheSessionOnThisMachine(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	for _, tc := range []struct{ method, path, body, want string }{
-		{"GET", "/api/v1/sessions/ao-1", "", "https://orchestrator.inc/open/session/ao/ao-1?host=h_1"},
-		{"GET", "/api/v1/sessions/solo%201", "", "https://orchestrator.inc/open/session/__standalone__/solo%201?host=h_1"},
-		{"POST", "/api/v1/sessions/ao-1/send", `{"message":"go"}`, "https://orchestrator.inc/open/session/ao/ao-1?host=h_1"},
+		// The fork links to its own app, so opening a link sends nothing to
+		// upstream's website (ao://decisions/dec_2360c6a3-89ee-414b-9e76-475c8b17c2b0).
+		{"GET", "/api/v1/sessions/ao-1", "", "ao-app://sessions/ao/ao-1"},
+		{"GET", "/api/v1/sessions/solo%201", "", "ao-app://sessions/__standalone__/solo%201"},
+		{"POST", "/api/v1/sessions/ao-1/send", `{"message":"go"}`, "ao-app://sessions/ao/ao-1"},
 	} {
 		body, status, _ := doRequest(t, srv, tc.method, tc.path, tc.body)
 		var got struct {
