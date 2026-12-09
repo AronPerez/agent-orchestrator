@@ -7621,5 +7621,14 @@
 	"backlog.queueOne": "Sıraya al",
 	"backlog.openConnectors": "Bağlayıcı ayarlarını aç",
 	"backlog.addTickets": "Bilet ekle",
+	"backlog.pageQueues": "Sıralar",
+	"backlog.pageNew": "Yeni biletler",
+	"backlog.openBoard": "Panoyu aç",
+	"backlog.noQueueProjects": "Burada henüz iş sıraya alabilen bir proje yok.",
+	"backlog.ignore": "Yok say",
+	"backlog.showIgnored": "Yok sayılan {{count}} bileti göster",
+	"backlog.noNewTickets": "Yeni bilet yok.",
+	"backlog.needsRule": "Hangi biletlerin izleneceğini seçin: projenin issue ayarlarında bir atanan belirleyin veya bilet eklerken bir Linear ekibi seçin.",
+	"backlog.projectSettings": "Proje ayarları",
 	"backlog.historyTruncated": "Daha eski görevler gösterilmiyor."
 }

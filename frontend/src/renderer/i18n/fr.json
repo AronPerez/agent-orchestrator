@@ -7883,5 +7883,14 @@
 	"backlog.queueOne": "Mettre en file",
 	"backlog.openConnectors": "Ouvrir les réglages des connecteurs",
 	"backlog.addTickets": "Ajouter des tickets",
+	"backlog.pageQueues": "Files",
+	"backlog.pageNew": "Nouveaux tickets",
+	"backlog.openBoard": "Ouvrir le tableau",
+	"backlog.noQueueProjects": "Aucun projet ici ne peut encore mettre du travail en file.",
+	"backlog.ignore": "Ignorer",
+	"backlog.showIgnored": "Afficher {{count}} ignorés",
+	"backlog.noNewTickets": "Aucun nouveau ticket.",
+	"backlog.needsRule": "Choisissez les tickets à suivre : définissez un assigné dans les réglages des tickets du projet, ou choisissez une équipe Linear en ajoutant des tickets.",
+	"backlog.projectSettings": "Réglages du projet",
 	"backlog.historyTruncated": "Les tâches plus anciennes ne sont pas affichées."
 }
