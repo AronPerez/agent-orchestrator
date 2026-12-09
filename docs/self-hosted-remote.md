@@ -31,21 +31,19 @@ with `sudo`. Other Linux works too with glibc 2.34 or newer and `apt-get` or
 2. Install AO:
 
    ```bash
-   curl -fsSL https://raw.githubusercontent.com/OrchestratorInc/agent-orchestrator/main/scripts/bootstrap-self-hosted.sh | bash
+   curl -fsSL https://raw.githubusercontent.com/AronPerez/agent-orchestrator/develop/scripts/bootstrap-self-hosted.sh | bash
    ```
 
-   This installs the prerequisites, the latest stable AO, a user service that
-   keeps running after you log out, and the tunnel. For the newest nightly
-   instead, end the command with `bash -s -- --nightly`. On an image without
+   This installs the prerequisites, this fork's latest release, a user service
+   that keeps running after you log out, and the tunnel. On an image without
    curl, install it first (`sudo apt-get install -y curl` or
-   `sudo dnf install -y curl`).
+   `sudo dnf install -y curl`). The fork publishes no nightlies.
 
-   On arm64, if the installer stops with `No verified release asset:
-   ao-host-linux-arm64.tar.gz`, that release predates arm64 support. Build
-   from the main branch instead (this takes several minutes):
+   To build the `develop` branch instead of installing a release (this takes
+   several minutes):
 
    ```bash
-   curl -fsSL https://raw.githubusercontent.com/OrchestratorInc/agent-orchestrator/main/scripts/bootstrap-self-hosted.sh | bash -s -- --source-ref main
+   curl -fsSL https://raw.githubusercontent.com/AronPerez/agent-orchestrator/develop/scripts/bootstrap-self-hosted.sh | bash -s -- --source-ref develop
    ```
 
 3. Sign in. The installer ends with a sign-in link and a QR code. Open the link
@@ -74,10 +72,8 @@ linked VM stays linked and skips the sign-in. The
 installer uses `~/.ao/host`; it does not copy agent or GitHub credentials from
 your laptop.
 
-Use the same channel on the VM and your desktop: stable with stable, nightly
-with nightly. Updating your laptop alone does not update the VM, but the
-desktop shows each host's version and flags a host that runs an older build of
-its channel. Click **Update** next to the host in **Settings → Remote hosts**
+Updating your laptop alone does not update the VM, but the desktop shows each
+host's version and flags a host that runs an older release. Click **Update** next to the host in **Settings → Remote hosts**
 to install the newest release of the VM's channel and restart its service;
 sessions keep running. Turn on **Auto update remote hosts** there to have the
 desktop start that update by itself whenever a saved host runs an older version
@@ -98,27 +94,21 @@ A host on a release from before desktop updates has to be updated by hand
 once. Releases before `ao remote` name its commands `ao remote-host status`,
 `enable`, `disable`, `link`, `pair`, `devices` and
 `require-device-credentials`, and have no `ao login` or `ao hosts`. A release without `ao remote-host link` prints an address and password
-instead of the sign-in link; pair it by hand, or install nightly. A release without
+instead of the sign-in link; pair it by hand, or update it. A release without
 `ao remote-host pair` prints the pairing password where a newer one prints a
 pairing code.
 
 ### Other install options
 
-**Nightly** (the newest published nightly; experimental):
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/OrchestratorInc/agent-orchestrator/main/scripts/bootstrap-self-hosted.sh | bash -s -- --nightly
-```
-
 **An unreleased branch** (builds from that branch): replace both
 `codex/your-pr-branch` with the branch name published on GitHub.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/OrchestratorInc/agent-orchestrator/codex/your-pr-branch/scripts/bootstrap-self-hosted.sh | bash -s -- --source-ref codex/your-pr-branch
+curl -fsSL https://raw.githubusercontent.com/AronPerez/agent-orchestrator/codex/your-pr-branch/scripts/bootstrap-self-hosted.sh | bash -s -- --source-ref codex/your-pr-branch
 ```
 
 **A trusted LAN/VPN** instead of the tunnel: append `--lan` to the script
-arguments (`bash -s -- --lan`, or `bash -s -- --nightly --lan`). This uses plaintext HTTP and pairing
+arguments (`bash -s -- --lan`). This uses plaintext HTTP and pairing
 by hand; never expose the port publicly. The VM must stay powered on.
 
 ## Set up a VM as an agent
@@ -142,10 +132,8 @@ session.
 1. Install:
 
    ```bash
-   ssh USER@HOST 'set -o pipefail; curl -fsSL https://raw.githubusercontent.com/OrchestratorInc/agent-orchestrator/main/scripts/bootstrap-self-hosted.sh | bash'
+   ssh USER@HOST 'set -o pipefail; curl -fsSL https://raw.githubusercontent.com/AronPerez/agent-orchestrator/develop/scripts/bootstrap-self-hosted.sh | bash'
    ```
-
-   For nightly, end it with `bash -s -- --nightly`.
 
    `pipefail` makes a failed download exit non-zero. The output ends with a
    `Pairing code:` line (`Password:` from an older release). Do not write it
@@ -237,7 +225,7 @@ only if you want to replace that local credential with an account-scoped one.
 | Not listed on the laptop | Open the AO window: the desktop looks for new machines only while it is visible. Sign in to the same AO account as the VM. On the VM, `ao remote` shows `Fixed address`. |
 | Listed but does not connect, after you paired it by hand | That desktop keeps the credential it paired with. If the VM revoked it or its password changed since, remove the host in **Settings → Remote hosts**; it comes back with the account's credential within 30 seconds. |
 | The sign-in link expired | Run `~/.local/bin/ao remote on` again. |
-| No sign-in link at the end of the install | You ran it without a terminal, pressed Ctrl-C, or used `--lan`. Run `~/.local/bin/ao remote on`; on a `--lan` machine it adds a Cloudflare tunnel next to the LAN listener. A release without `ao remote` or `ao remote-host link` needs an update, or nightly. |
+| No sign-in link at the end of the install | You ran it without a terminal, pressed Ctrl-C, or used `--lan`. Run `~/.local/bin/ao remote on`; on a `--lan` machine it adds a Cloudflare tunnel next to the LAN listener. A release without `ao remote` or `ao remote-host link` needs an update. |
 
 ## Status and other hosts
 
@@ -247,8 +235,7 @@ or `journalctl --user -u ao-self-hosted.service -n 100 --no-pager` for logs.
 Run `~/.local/bin/ao remote off` to stop remote access.
 
 For macOS or another service manager, use the
-[lower-level installer](../scripts/setup-self-hosted.sh); pass `--nightly` to
-select the nightly channel. On macOS it installs
+[lower-level installer](../scripts/setup-self-hosted.sh). On macOS it installs
 a LaunchAgent that runs only while the user is logged in; for a container,
 use `--install-only` and supervise `ao daemon` yourself. Windows is not a
 native host. Projects still need their own build dependencies on the host.

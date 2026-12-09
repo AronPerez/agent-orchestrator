@@ -10,7 +10,7 @@ describe("expandComponents", () => {
       for (const [, asset] of assets) expect(out).toContain(`(${downloadUrl(asset)})`);
     }
     expect(out).toContain(
-      "- macOS Apple silicon: [Disk image](https://github.com/OrchestratorInc/agent-orchestrator/releases/latest/download/Orchestrator-darwin-arm64.dmg)",
+      "- macOS Apple silicon: [Disk image](https://github.com/AronPerez/agent-orchestrator/releases/latest/download/agent-orchestrator-darwin-arm64.dmg)",
     );
     expect(out.startsWith("Start here.\n\nDownload the latest")).toBe(true);
     expect(out.endsWith("\n\nThen open the app.")).toBe(true);

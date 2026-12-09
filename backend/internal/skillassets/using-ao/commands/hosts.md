@@ -75,13 +75,14 @@ non-root user with `sudo`. No inbound ports.
    a failed download exit non-zero:
 
    ```bash
-   ssh USER@HOST 'set -o pipefail; curl -fsSL https://raw.githubusercontent.com/OrchestratorInc/agent-orchestrator/main/scripts/bootstrap-self-hosted.sh | bash'
+   ssh USER@HOST 'set -o pipefail; curl -fsSL https://raw.githubusercontent.com/AronPerez/agent-orchestrator/develop/scripts/bootstrap-self-hosted.sh | bash'
    ```
 
-   This installs stable. For nightly, end it with `bash -s -- --nightly`. On
-   arm64, if it stops with `No verified release asset: ao-host-linux-arm64.tar.gz`,
-   that release predates arm64 support: end it with `bash -s -- --source-ref main`
-   to build from the main branch (several minutes).
+   This installs the latest release of this fork, which publishes no nightlies.
+   Use this URL as written: upstream's script and this fork's `main` branch
+   install upstream's build instead. To build the `develop` branch rather than
+   install a release, end it with `bash -s -- --source-ref develop` (several
+   minutes).
 
    If the user's network does not allow a Cloudflare tunnel, end it with
    `bash -s -- --lan` instead and skip steps 3 to 6. The user then reaches the VM
@@ -130,4 +131,4 @@ while its window is open.
 | Listed but does not connect, on a desktop that paired by hand earlier | The host's password changed since. The user removes the host in **Settings → Remote hosts**; it comes back with the account's credential within 30 seconds. |
 | Link expired | Run `ao remote on` again. |
 
-Full guide: [docs/self-hosted-remote.md](https://github.com/OrchestratorInc/agent-orchestrator/blob/main/docs/self-hosted-remote.md).
+Full guide: [docs/self-hosted-remote.md](https://github.com/AronPerez/agent-orchestrator/blob/develop/docs/self-hosted-remote.md).

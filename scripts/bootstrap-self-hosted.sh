@@ -85,7 +85,8 @@ stage="$(mktemp -d)"
 trap 'rm -rf -- "$stage"' EXIT
 installer="$stage/setup-self-hosted.sh"
 if [[ -z "$source_ref" ]]; then
-	curl -fsSL https://raw.githubusercontent.com/OrchestratorInc/agent-orchestrator/main/scripts/setup-self-hosted.sh -o "$installer"
+	# develop, not main: this fork's main mirrors upstream, whose installer takes upstream's releases.
+	curl -fsSL https://raw.githubusercontent.com/AronPerez/agent-orchestrator/develop/scripts/setup-self-hosted.sh -o "$installer"
 else
 	if [[ "$pm" == apt ]]; then
 		sudo apt-get install -y build-essential pkg-config xz-utils
@@ -112,7 +113,7 @@ else
 		tar -xJf "$stage/node.tar.xz" -C "$tools"
 	fi
 	export PATH="$tools/go/bin:$tools/$node_dist/bin:$PATH"
-	git clone --depth 1 --single-branch --branch "$source_ref" https://github.com/OrchestratorInc/agent-orchestrator.git "$stage/source"
+	git clone --depth 1 --single-branch --branch "$source_ref" https://github.com/AronPerez/agent-orchestrator.git "$stage/source"
 	(
 		cd "$stage/source/frontend"
 		export GOMAXPROCS=2 NODE_OPTIONS=--max-old-space-size=1536
