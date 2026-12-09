@@ -24,7 +24,7 @@ import type { MessageKey } from "../i18n";
 import { boardSearchText, boardSearchTokens } from "../lib/board-search";
 import { scopeFleetTree } from "../lib/fleet-scope";
 import { LOCAL_HOST } from "../lib/hosts";
-import { getAttentionZoneViewForZone, getSessionStatusView } from "../lib/session-presentation";
+import { getAttentionZoneViewForZone, getSessionStatusView, sessionNeedsInput } from "../lib/session-presentation";
 import { cn } from "../lib/utils";
 import { CLOUD_PROJECT_KIND, type WorkspaceSession, type WorkspaceSummary } from "../types/workspace";
 import { FleetSessionDetails } from "./FleetSessionDetails";
@@ -324,6 +324,11 @@ function fleetPrStatus(pr: WorkspaceSession["prs"][number]): SessionStatus {
 }
 
 function fleetRollupStatus(session: WorkspaceSession): SessionStatus {
+	// A running agent is working, whatever its pull request says: comments,
+	// failing checks or requested changes are what it is working on, and they
+	// count again the moment it stops. Only an agent that is waiting on the
+	// person is theirs to act on while it runs.
+	if (session.activity?.state === "active" && !sessionNeedsInput(session)) return "working";
 	const liveStatus = session.status === "merged" && !session.isTerminated ? "idle" : session.status;
 	const active = session.prs.filter((pr) => pr.state === "open" || pr.state === "draft");
 	const statuses = new Set(active.map(fleetPrStatus));

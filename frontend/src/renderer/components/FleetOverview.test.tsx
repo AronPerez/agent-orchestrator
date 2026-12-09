@@ -390,6 +390,56 @@ describe("FleetOverview", () => {
 		expect(project).not.toHaveTextContent("Ready");
 	});
 
+	describe("a session whose agent is running", () => {
+		const running = { activity: { state: "active" as const, lastActivityAt: "2026-11-17T12:00:00Z" } };
+		const stopped = { activity: { state: "idle" as const, lastActivityAt: "2026-11-17T12:00:00Z" } };
+		const states = () => within(screen.getByRole("group", { name: "Show one state" })).getAllByRole("button").map((button) => button.textContent);
+
+		it("counts as Working whatever its pull request says, and by its pull request once the agent stops", () => {
+			const prStates = [
+				{ scmStatus: "commented" as const, prs: [pr(1, { reviewComments: true })] },
+				{ scmStatus: "ci_failed" as const, prs: [pr(2, { ci: "failing" })] },
+				{ scmStatus: "changes_requested" as const, prs: [pr(3, { review: "changes_requested" })] },
+				{ scmStatus: "review_pending" as const, prs: [pr(4)] },
+				{ scmStatus: "mergeable" as const, prs: [pr(5, { review: "approved", mergeability: "mergeable" })] },
+			];
+			const fleet = (activity: typeof running | typeof stopped) =>
+				[workspace("project", "Project", prStates.map((state, index) => session(`s${index}`, `Session ${index}`, "working", { ...state, ...activity })))];
+			const view = render(<FleetOverview localWorkspaces={fleet(running)} onOpen={vi.fn()} />);
+			expect(states()).toEqual(["Working5"]);
+			const project = fold(screen.getByRole("treeitem", { name: /^Project/ }));
+			expect(project).toHaveTextContent("5 Working");
+			expect(project).not.toHaveTextContent("Needs you");
+			// The row still says its own pull requests and failing checks.
+			expect(project).toHaveTextContent("Checks failing");
+			view.unmount();
+			window.localStorage.clear();
+
+			render(<FleetOverview localWorkspaces={fleet(stopped)} onOpen={vi.fn()} />);
+			expect(states()).toEqual(["Needs you3", "Ready to merge1", "In review1"]);
+		});
+
+		it("still needs you when it is waiting on you", () => {
+			const comments = { scmStatus: "commented" as const, prs: [pr(1, { reviewComments: true })] };
+			render(<FleetOverview
+				localWorkspaces={[workspace("project", "Project", [
+					// The daemon says the agent runs, and also that it asked a question.
+					session("asked", "Asked a question", "needs_input", { ...comments, ...running }),
+					session("waiting", "Waiting for an answer", "working", { ...comments, activity: { state: "waiting_input", lastActivityAt: "2026-11-17T12:00:00Z" } }),
+					session("busy", "Addressing comments", "working", { ...comments, ...running }),
+				])]}
+				onOpen={vi.fn()}
+			/>);
+			expect(states()).toEqual(["Needs you2", "Working1"]);
+		});
+
+		it("counts as Working after its work merged, not Idle", () => {
+			const merged = session("merged", "Tidy up after merge", "merged", { isTerminated: false, scmStatus: "merged", prs: [pr(1, { state: "merged" })], ...running });
+			render(<FleetOverview localWorkspaces={[workspace("project", "Project", [merged])]} onOpen={vi.fn()} />);
+			expect(states()).toEqual(["Working1"]);
+		});
+	});
+
 	it("collapses branches and reveals archived sessions on request", async () => {
 		const active = session("active", "Active worker");
 		const archived = session("archived", "Archived worker", "terminated", { isTerminated: true });
