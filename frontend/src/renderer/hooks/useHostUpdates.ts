@@ -33,13 +33,14 @@ export const useHostUpdateStore = create<Store>((set) => ({
 	retain: (urls) => set((state) => ({ byUrl: Object.fromEntries(Object.entries(state.byUrl).filter(([url, entry]) => urls.includes(url) || entry.updating)) })),
 }));
 
-const PUBLISHED = /^(\d+)\.(\d+)\.(\d+)(?:-nightly\.(\d{12}))?$/;
+// Stable X.Y.Z, a nightly stamp, or a fork release X.Y.Z-fork.N.
+const PUBLISHED = /^(\d+)\.(\d+)\.(\d+)(?:-nightly\.(\d{12})|-fork\.(\d+))?$/;
 
 export function compareVersions(a: string, b: string): number | null {
 	const left = PUBLISHED.exec(a.replace(/^v/i, ""));
 	const right = PUBLISHED.exec(b.replace(/^v/i, ""));
-	if (!left || !right || isNightlyBuild(a) !== isNightlyBuild(b)) return null;
-	for (let index = 1; index <= 4; index++) {
+	if (!left || !right || isNightlyBuild(a) !== isNightlyBuild(b) || Boolean(left[5]) !== Boolean(right[5])) return null;
+	for (let index = 1; index <= 5; index++) {
 		const difference = Number(left[index] ?? 0) - Number(right[index] ?? 0);
 		if (difference !== 0) return difference;
 	}
