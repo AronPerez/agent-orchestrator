@@ -1,0 +1,48 @@
+name: Self-hosted setup script
+
+# scripts/setup-self-hosted.test.sh fakes uname, systemctl, launchctl and the
+# daemon, so every case runs on one Linux runner. It takes one case per run;
+# the case list is read from its top-level case labels (not its usage line,
+# which omits some), so a new case is covered without editing this file.
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/self-hosted-setup.yml"
+      - "scripts/setup-self-hosted.sh"
+      - "scripts/setup-self-hosted.test.sh"
+  push:
+    branches: [develop, main]
+    paths:
+      - ".github/workflows/self-hosted-setup.yml"
+      - "scripts/setup-self-hosted.sh"
+      - "scripts/setup-self-hosted.test.sh"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run every case
+        run: |
+          set -euo pipefail
+          cases="$(awk '/^case "\$\{1:-\}" in/ { on = 1; next } on && /^\t[a-z0-9|-]+\)$/ { gsub(/[\t)]/, ""); gsub(/\|/, " "); print }' scripts/setup-self-hosted.test.sh)"
+          [[ -n "$cases" ]] || { echo "no cases found in scripts/setup-self-hosted.test.sh" >&2; exit 1; }
+          failed=()
+          for c in $cases; do
+            echo "::group::$c"
+            bash scripts/setup-self-hosted.test.sh "$c" || failed+=("$c")
+            echo "::endgroup::"
+          done
+          if ((${#failed[@]})); then
+            echo "Failed: ${failed[*]}" >&2
+            exit 1
+          fi
