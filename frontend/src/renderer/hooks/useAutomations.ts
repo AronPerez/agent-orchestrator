@@ -220,11 +220,12 @@ export type UpdateAutomationVariables = {
 // edit could already hold another update's unconfirmed value.
 type Confirmed = { automation?: Automation; waiting: number };
 const confirmedUpdates = new WeakMap<QueryClient, Map<string, Confirmed>>();
+const confirmedKey = (key: QueryKey, id: string) => JSON.stringify([key, id]);
 
 function trackUpdate(client: QueryClient, key: QueryKey, id: string) {
 	const entries = confirmedUpdates.get(client) ?? new Map<string, Confirmed>();
 	confirmedUpdates.set(client, entries);
-	const entryKey = JSON.stringify([key, id]);
+	const entryKey = confirmedKey(key, id);
 	const entry = entries.get(entryKey) ?? { automation: client.getQueryData<Automation[]>(key)?.find((item) => item.id === id), waiting: 0 };
 	entry.waiting += 1;
 	entries.set(entryKey, entry);
@@ -259,7 +260,11 @@ export function useUpdateAutomation(hostId?: HostId) {
 		onError: (error, { host, id }, context) => {
 			// What the host holds replaces what the list showed. A list that is gone
 			// (its host was removed or refused this device) is not brought back.
-			const confirmed = error instanceof AutomationChangedError ? error.current as Automation : context?.entry.automation;
+			const changed = error instanceof AutomationChangedError ? error.current as Automation : undefined;
+			// The host just confirmed this copy, so a waiting update goes back to it too.
+			const waiting = changed && confirmedUpdates.get(client)?.get(confirmedKey(automationsQueryKeyForHost(host), id));
+			if (waiting) waiting.automation = changed;
+			const confirmed = changed ?? context?.entry.automation;
 			if (!confirmed) return;
 			client.setQueryData<Automation[]>(automationsQueryKeyForHost(host), (current) => current?.map((item) => item.id === id ? confirmed : item));
 		},
