@@ -187,7 +187,7 @@ import { Input } from "./ui/input";
 import { useUiStore } from "../stores/ui-store";
 import { useLeaveShareSupported } from "../lib/leave-share";
 import { newDesktopUiEnabled } from "../lib/new-desktop-ui";
-import { useSidebarOrderStore } from "../stores/sidebar-order-store";
+import { hiddenProjectKey, useSidebarOrderStore } from "../stores/sidebar-order-store";
 import { useSessionImportStore } from "../stores/session-import-store";
 import { isSessionUnread, sessionReadKey, useSessionReadStore, useSessionUnread } from "../stores/session-read-store";
 import { useOrchestratorReplyState } from "../stores/orchestrator-reply-store";
@@ -210,6 +210,7 @@ import { sessionNavigateTarget } from "../lib/navigate-to-session";
 import { sessionUiKey } from "../lib/hosts";
 import { openPR } from "../lib/pr-tabs";
 import { RemoteHostsSection } from "./RemoteHostsSection";
+import { HiddenProjectsGroup } from "./Sidebar";
 
 // macOS paints framed chrome: the fixed TitlebarNav cluster carries the
 // sidebar toggle + history arrows above this surface. Windows hangs the sidebar
@@ -473,6 +474,14 @@ function useShowMoreCap<T extends { id: string }>(
 	useEffect(() => {
 		if (activeBeyondLimit && !showAllDismissed) setShowAll(true);
 	}, [activeBeyondLimit, showAllDismissed]);
+	const [revealId, setRevealId] = useState<string>();
+	useEffect(() => {
+		if (revealId === undefined) return;
+		const index = items.findIndex((item) => item.id === revealId);
+		if (index === -1) return;
+		if (index >= limit) setShowAll(true);
+		setRevealId(undefined);
+	}, [items, limit, revealId]);
 	const listed = useMemo(
 		() => (isCollapsed || showAll || items.length <= limit ? items : items.slice(0, limit)),
 		[isCollapsed, items, limit, showAll],
@@ -482,7 +491,7 @@ function useShowMoreCap<T extends { id: string }>(
 		setShowAll(next);
 		setShowAllDismissed(!next);
 	};
-	return { listed, hiddenCount: Math.max(0, items.length - limit), showAll, toggleShowAll };
+	return { listed, hiddenCount: Math.max(0, items.length - limit), showAll, toggleShowAll, reveal: setRevealId };
 }
 
 function SidebarSectionScroller({
@@ -989,10 +998,21 @@ export const SidebarV2 = memo(function SidebarV2({
 	// gets its own Sessions section above the project list rather than a
 	// project row appended to the end of it. The person's own Cloud standalone
 	// agents join it there; each keeps its project, which routes it.
-	const projectWorkspaces = useMemo(() => {
+	const allProjectWorkspaces = useMemo(() => {
 		const scratchpads = new Set(ownScratchpadWorkspaces(orderedWorkspaces));
 		return orderedWorkspaces.filter((workspace) => !scratchpads.has(workspace));
 	}, [orderedWorkspaces]);
+	// Hidden projects leave the sidebar's lists, as in Sidebar; pickers keep them.
+	const hiddenProjectKeys = useSidebarOrderStore((state) => state.hiddenProjectKeys);
+	const { projectWorkspaces, listedRemoteWorkspaces, hiddenWorkspaces } = useMemo(() => {
+		const hiddenKeys = new Set(hiddenProjectKeys);
+		const isHidden = (workspace: WorkspaceSummary) => hiddenKeys.has(hiddenProjectKey(workspace));
+		return {
+			projectWorkspaces: allProjectWorkspaces.filter((workspace) => !isHidden(workspace)),
+			listedRemoteWorkspaces: remoteWorkspaces.filter((workspace) => !isHidden(workspace)),
+			hiddenWorkspaces: [...allProjectWorkspaces, ...remoteWorkspaces].filter(isHidden),
+		};
+	}, [allProjectWorkspaces, hiddenProjectKeys, remoteWorkspaces]);
 	const standaloneWorkspace = useMemo((): WorkspaceSummary => {
 		const scratchpads = ownScratchpadWorkspaces(workspaces);
 		const local = scratchpads.find((workspace) => workspace.kind === STANDALONE_PROJECT_KIND);
@@ -1004,7 +1024,11 @@ export const SidebarV2 = memo(function SidebarV2({
 			sessions: scratchpads.flatMap((workspace) => workspace.sessions),
 		};
 	}, [t, workspaces]);
-	const projectAvatars = useProjectAvatars(projectWorkspaces);
+	const avatarWorkspaces = useMemo(
+		() => [...projectWorkspaces, ...hiddenWorkspaces.filter((workspace) => !workspace.hostId)],
+		[hiddenWorkspaces, projectWorkspaces],
+	);
+	const projectAvatars = useProjectAvatars(avatarWorkspaces);
 	// A pinned session lives under its project, so a project that holds one
 	// stays listed rather than hiding behind Show more.
 	const projectLimit = useMemo(() => Math.max(SIDEBAR_INITIAL_SECTION_LIMIT, projectWorkspaces.reduce(
@@ -1016,8 +1040,14 @@ export const SidebarV2 = memo(function SidebarV2({
 		hiddenCount: hiddenProjectCount,
 		showAll: showAllProjects,
 		toggleShowAll: toggleShowAllProjects,
+		reveal: revealProject,
 	} = useShowMoreCap(projectWorkspaces, projectLimit, selection.activeProjectId, isIconRail);
-	const projectContentOpen = (projectWorkspaces.length > 0 || remoteHosts.length > 0);
+	// A local error drops the local rows; hidden remote ones must stay possible to show again.
+	const hiddenGroupWorkspaces = useMemo(
+		() => (workspaceError ? hiddenWorkspaces.filter((workspace) => workspace.hostId) : hiddenWorkspaces),
+		[hiddenWorkspaces, workspaceError],
+	);
+	const projectContentOpen = projectWorkspaces.length > 0 || remoteHosts.length > 0 || hiddenWorkspaces.length > 0;
 	const projectIds = useMemo(
 		() => projectWorkspaces.map((workspace) => workspace.id),
 		[projectWorkspaces],
@@ -1153,15 +1183,17 @@ export const SidebarV2 = memo(function SidebarV2({
 				});
 			}
 		};
+		const hiddenKeys = new Set(hiddenProjectKeys);
 		for (const workspace of workspaces) {
+			if (!scratchpads.has(workspace) && hiddenKeys.has(hiddenProjectKey(workspace))) continue;
 			// A Cloud standalone agent opens on its own project's route, a local one on the scratchpad's.
 			add(workspace, scratchpads.has(workspace)
 				? (session) => (session.cloud ? session.workspaceId : STANDALONE_WORKSPACE_ID)
 				: () => workspace.id);
 		}
-		for (const workspace of remoteWorkspaces) add(workspace, () => workspace.id);
+		for (const workspace of listedRemoteWorkspaces) add(workspace, () => workspace.id);
 		return entries.sort(compareListEntries);
-	}, [groupBy, remoteHosts, remoteWorkspaces, workspaces]);
+	}, [groupBy, hiddenProjectKeys, listedRemoteWorkspaces, remoteHosts, workspaces]);
 	const folders = useSidebarViewStore((state) => state.folders);
 	const collapsedFolderIds = useSidebarViewStore((state) => state.collapsedFolderIds);
 	const folderView = useMemo((): { unfiled: SidebarListEntry[]; groups: { folder: SidebarFolder; entries: SidebarListEntry[] }[] } => {
@@ -1244,6 +1276,10 @@ export const SidebarV2 = memo(function SidebarV2({
 			connected: Boolean(workspace.hostId && connected.has(workspace.hostId)),
 		}));
 	}, [remoteHosts, remoteWorkspaces]);
+	const listedRemoteProjects = useMemo(
+		() => remoteProjects.filter(({ workspace }) => listedRemoteWorkspaces.includes(workspace)),
+		[listedRemoteWorkspaces, remoteProjects],
+	);
 	// A Cloud standalone agent shared with the person has no board: it opens its one session.
 	const openProjectFromMenu = (projectId: string) => {
 		const workspace = projectWorkspaces.find((candidate) => candidate.id === projectId);
@@ -1447,7 +1483,7 @@ export const SidebarV2 = memo(function SidebarV2({
 								onOpenProject={openProjectFromMenu}
 								onOpenRemoteProject={onOpenRemoteProject}
 								projects={projectWorkspaces}
-								remoteProjects={remoteProjects}
+								remoteProjects={listedRemoteProjects}
 							/>
 						</SidebarMenuItem>
 					) : null}
@@ -1522,7 +1558,7 @@ export const SidebarV2 = memo(function SidebarV2({
 								projects={projectWorkspaces}
 							/>
 						) : null}
-						{!isIconRail ? <SessionsSectionHeader onMarkAllRead={markAllRead} projects={projectWorkspaces} remoteProjects={remoteProjects} /> : null}
+						{!isIconRail ? <SessionsSectionHeader onMarkAllRead={markAllRead} projects={allProjectWorkspaces} remoteProjects={remoteProjects} /> : null}
 						{workspaceError ? (
 							<div className="sidebar-expanded-chrome px-2.5 py-3 group-data-[collapsible=icon]:hidden">
 								<p className="text-sm text-foreground">{t("shell.couldNotLoadProjects")}</p>
@@ -1554,7 +1590,7 @@ export const SidebarV2 = memo(function SidebarV2({
 								isCollapsed={isIconRail}
 							/>
 						) : null}
-						{groupBy === "projects" && (projectWorkspaces.length > 0 || remoteHosts.length > 0) ? (
+						{groupBy === "projects" && projectContentOpen ? (
 							<SectionBody open={projectContentOpen} className="min-h-0 flex-initial group-data-[collapsible=icon]:flex-none">
 								<SidebarSectionScroller
 									className={`${SECTION_SCROLLER_CLASS} min-h-0 flex-1`}
@@ -1583,7 +1619,7 @@ export const SidebarV2 = memo(function SidebarV2({
 										))}
 										<RemoteHostsSection
 											hosts={remoteHosts}
-											workspaces={remoteWorkspaces}
+											workspaces={listedRemoteWorkspaces}
 											failedHostIds={remoteFailedHostIds}
 											renderProject={(host, workspace) => {
 												const hostId = host.hostId;
@@ -1620,6 +1656,16 @@ export const SidebarV2 = memo(function SidebarV2({
 											}}
 											onRetry={onRetryRemoteHosts}
 										/>
+										{!isIconRail && hiddenGroupWorkspaces.length > 0 ? (
+											<HiddenProjectsGroup
+												workspaces={hiddenGroupWorkspaces}
+												hostLabels={new Map(remoteHosts.map((host) => [host.hostId, host.label]))}
+												avatars={projectAvatars}
+												onShown={(workspace) => {
+													if (!workspace.hostId) revealProject(workspace.id);
+												}}
+											/>
+										) : null}
 										{isIconRail && <CreateProjectListItem />}
 										<div
 											aria-hidden="true"
@@ -1715,7 +1761,7 @@ projects={workspaceError ? null : (
 									onOpenProject={openProjectFromMenu}
 									onOpenRemoteProject={onOpenRemoteProject}
 									projects={projectWorkspaces}
-									remoteProjects={remoteProjects}
+									remoteProjects={listedRemoteProjects}
 								/>
 							)}
 							threadsActive={selection.isThreads}
