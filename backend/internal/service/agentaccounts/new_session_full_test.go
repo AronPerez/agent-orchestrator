@@ -45,3 +45,33 @@ func TestNewSessionFullJudgesTheDefaultAccount(t *testing.T) {
 		t.Fatal("an agent without accounts is never full")
 	}
 }
+
+// The queue list asks without reading, so it must never wait on a provider's
+// CLI, even when the default account looks signed out and a stand-in is needed.
+func TestNewSessionFullWithoutReadingNeverProbes(t *testing.T) {
+	svc, store, provider := sessionLimitsFixture(t)
+	ctx := context.Background()
+	now := time.Now()
+	svc.now = func() time.Time { return now }
+	resets := now.Add(48 * time.Hour)
+	provider.read = func(context.Context, string) (domain.AgentAccountLimits, error) {
+		return domain.AgentAccountLimits{Windows: []domain.AgentAccountLimitWindow{{ID: "weekly", UsedPercent: 100, ResetsAt: &resets}}}, nil
+	}
+	// Read the stand-in-to-be, then sign the default out and read that.
+	store.defaults[domain.AgentAccountProviderClaude] = "b"
+	svc.NewSessionFull(ctx, domain.HarnessClaudeCode, "", true)
+	store.defaults[domain.AgentAccountProviderClaude] = "a"
+	delete(provider.signedInAs, "/account-a")
+	svc.NewSessionFull(ctx, domain.HarnessClaudeCode, "", true)
+
+	// Both readings are now old.
+	now = now.Add(time.Hour)
+	probes := len(provider.homes)
+	full, _ := svc.NewSessionFull(ctx, domain.HarnessClaudeCode, "", false)
+	if len(provider.homes) != probes {
+		t.Fatalf("probed %v while only asked what is known", provider.homes[probes:])
+	}
+	if !full {
+		t.Fatal("the cached stand-in is at its limit")
+	}
+}

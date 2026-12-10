@@ -28,6 +28,11 @@ func TestAgentAccountLimitsFullUntil(t *testing.T) {
 		{name: "another model's limit", limits: AgentAccountLimits{Windows: []AgentAccountLimitWindow{window("Fable", 100, &later)}}, model: "claude-sonnet-5-5"},
 		{name: "no model named", limits: AgentAccountLimits{Windows: []AgentAccountLimitWindow{window("Fable", 100, &later)}}},
 		{name: "provider says reached", limits: AgentAccountLimits{ReachedScopes: []string{""}}, full: true},
+		// A reached flag is as old as its reading: it lapses with the window it was about.
+		{name: "reached, window since reset", limits: AgentAccountLimits{ReachedScopes: []string{""}, Windows: []AgentAccountLimitWindow{window("", 100, &past), window("", 40, &latest)}}},
+		{name: "reached below 100, fullest window still open", limits: AgentAccountLimits{ReachedScopes: []string{""}, Windows: []AgentAccountLimitWindow{window("", 30, &past), window("", 99, &latest)}}, full: true},
+		{name: "reached, reset unknown", limits: AgentAccountLimits{ReachedScopes: []string{""}, Windows: []AgentAccountLimitWindow{window("", 99, nil)}}, full: true},
+		{name: "another scope's reset does not lift it", limits: AgentAccountLimits{ReachedScopes: []string{""}, Windows: []AgentAccountLimitWindow{window("Fable", 100, &past)}}, model: "claude-fable-5-2", full: true},
 	} {
 		resets, full := test.limits.FullUntil(AgentAccountProviderClaude, test.model, now)
 		if full != test.full || (resets == nil) != (test.resets == nil) || resets != nil && !resets.Equal(*test.resets) {

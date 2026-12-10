@@ -351,5 +351,17 @@ func (l AgentAccountLimits) FullUntil(p AgentAccountProvider, model string, now 
 	if unknown {
 		resetsAt = nil
 	}
-	return resetsAt, full || slices.ContainsFunc(l.ReachedScopes, draws)
+	// A provider's "reached" flag has no time of its own. It is about the fullest
+	// window of its scope, and is old news once that window has reset: a reading
+	// that could not be refreshed must not hold anything past it.
+	reached := func(scope string) bool {
+		var fullest *AgentAccountLimitWindow
+		for i, w := range l.Windows {
+			if normalizeLimitScope(w.Scope) == normalizeLimitScope(scope) && (fullest == nil || w.UsedPercent > fullest.UsedPercent) {
+				fullest = &l.Windows[i]
+			}
+		}
+		return draws(scope) && (fullest == nil || fullest.ResetsAt == nil || fullest.ResetsAt.After(now))
+	}
+	return resetsAt, full || slices.ContainsFunc(l.ReachedScopes, reached)
 }
