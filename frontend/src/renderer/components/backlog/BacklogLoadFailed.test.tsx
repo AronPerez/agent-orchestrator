@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -85,6 +85,25 @@ describe("a queue that cannot be read", () => {
 		expect(document.querySelector("[aria-busy=true]")).not.toBeInTheDocument();
 		answer(LOADED);
 		await vi.waitFor(() => expect(screen.queryByText("Couldn't load the queue.")).not.toBeInTheDocument());
+	});
+
+	// The "no backlog" answer is data, so it outlives a later failure.
+	it.each([404, 501])("shows a failure that follows a %i, on the page and in New tickets", async (status) => {
+		let reads = 0;
+		GET.mockImplementation(async (path: string) => {
+			if (path !== "/api/v1/backlog") return { data: { provider: "github", repo: "acme/web", tickets: [] } };
+			reads += 1;
+			return reads === 1 ? { response: { status } } : FAILED;
+		});
+		const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+		render(<QueryClientProvider client={client}><BacklogPage /></QueryClientProvider>);
+		await screen.findByText("Update M4 to queue work there.");
+
+		await act(() => client.refetchQueries({ queryKey: ["backlog"] }));
+		expect(await screen.findByRole("button", { name: "Retry" })).toBeInTheDocument();
+		expect(screen.getByText("Couldn't load the queue.")).toBeInTheDocument();
+		await userEvent.click(screen.getByRole("button", { name: "New tickets" }));
+		expect(await screen.findByRole("button", { name: "Retry" })).toBeInTheDocument();
 	});
 
 	it("drops the error when the next read finds a machine with no backlog", async () => {

@@ -244,6 +244,26 @@ describe("SessionsBoard", () => {
 		expect(await screen.findByRole("button", { name: "Add tickets" })).toBeInTheDocument();
 	});
 
+	// Nothing is known to be queued, but the empty screen would hide that the queue was never read.
+	it("shows the queue's error instead of the empty screen when a project with no sessions cannot read it", async () => {
+		workspaceQueryMock.mockReturnValue({ data: [workspaceWithSessions([])], isSuccess: true, isError: false });
+		getMock.mockImplementation(async (path: string) =>
+			path === "/api/v1/backlog" ? { error: { message: "boom" }, response: { status: 500 } } : { data: undefined },
+		);
+		renderBoard("p1");
+
+		await screen.findByText("Couldn't load the queue.");
+		const lane = screen.getByTestId("board-queued-lane");
+		expect(screen.queryByText("No worker sessions yet")).not.toBeInTheDocument();
+		// The lanes have no Orchestrator button of their own, so the board says it is missing.
+		expect(screen.getByText(/No orchestrator is running/)).toBeInTheDocument();
+
+		serveBacklog([]);
+		await userEvent.click(within(lane).getByRole("button", { name: "Retry" }));
+		expect(await screen.findByText("No worker sessions yet")).toBeInTheDocument();
+		expect(screen.queryByTestId("board-queued-lane")).not.toBeInTheDocument();
+	});
+
 	it("keeps the queue on screen when a search matches no session", async () => {
 		workspaceQueryMock.mockReturnValue({ data: [workspaceWithSessions([boardSession({ id: "s1", title: "API cleanup", status: "working" })])], isSuccess: true, isError: false });
 		serveBacklog([queuedTask]);

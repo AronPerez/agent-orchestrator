@@ -48,11 +48,12 @@ export function useBacklogHistory(projectId: string, { hostId, enabled }: { host
 }
 
 /**
- * No read has succeeded and at least one has failed. Not `isError`: each refetch
- * puts a query with no data back to pending, which would hide the error.
+ * There is no queue to show and a read has failed. `isError` alone is not enough:
+ * each refetch puts a query with no data back to pending, which would hide the
+ * error. Data of `null` (no backlog there) survives a refetch and a failure.
  */
-export const backlogLoadFailed = (query: { data: unknown; errorUpdateCount: number }) =>
-	query.data === undefined && query.errorUpdateCount > 0;
+export const backlogLoadFailed = (query: { data: unknown; isError: boolean; errorUpdateCount: number }) =>
+	!query.data && (query.isError || (query.data === undefined && query.errorUpdateCount > 0));
 
 /** The live queue's read, shared so one query serves every view of a project. */
 export const backlogQueryOptions = (projectId: string, hostId: string | undefined, enabled: boolean) => ({

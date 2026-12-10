@@ -2,7 +2,7 @@ import { FleetOverview } from "./FleetOverview";
 import { BacklogView } from "./backlog/BacklogView";
 import { QueuedLane } from "./backlog/QueuedLane";
 import { canQueue as canQueueWorkspace } from "../lib/backlog-projects";
-import { useBacklog } from "../hooks/useBacklog";
+import { backlogLoadFailed, useBacklog } from "../hooks/useBacklog";
 import { useProjectSettingsQuery } from "../hooks/useProjectSettingsQuery";
 import type { MessageKey } from "../i18n";
 import { useTelemetrySurface } from "../lib/ui-usage-telemetry";
@@ -310,10 +310,12 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 	const showQueue = canQueue && backlog.query.data !== null;
 	const queuedCount = backlog.query.data?.tasks.filter((task) => task.status === "queued" || task.status === "starting").length ?? 0;
 	const hasQueuedWork = queuedCount > 0;
+	// A queue that could not be read may hold work, so its lane stays, with the error.
+	const queueNeedsLane = hasQueuedWork || (showQueue && backlogLoadFailed(backlog.query));
 	// A project with no sessions yet has no orchestrator by design: its empty
 	// state offers to open one, so a warning there read as an error.
-	// Queued work shows the lanes without the empty state's Orchestrator button, so warn then.
-	const newProjectWithoutOrchestrator = health.state === "missing" && showProjectEmpty && !hasQueuedWork;
+	// The lanes have no Orchestrator button like the empty state's, so warn then.
+	const newProjectWithoutOrchestrator = health.state === "missing" && showProjectEmpty && !queueNeedsLane;
 	const showOrchestratorNotice = Boolean(projectId) && !guest && health.state !== "ok"
 		&& !newProjectWithoutOrchestrator && (!hostId || connected);
 	const canShowFleet = Boolean(projectId && workspace && workspace.kind !== CLOUD_PROJECT_KIND);
@@ -540,7 +542,7 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 					</div>
 				) : hostId && !workspace ? null : showWelcome ? (
 				<BoardWelcome />
-				) : showProjectEmpty && !hasQueuedWork ? (
+				) : showProjectEmpty && !queueNeedsLane ? (
 					<ProjectBoardEmpty
 						actions={guest ? null : <ProjectBoardActions actions={projectActions} placement="empty" />}
 						offer={projectId && !hostId ? <ProjectImportOffer className="mt-8 w-full text-left" projectId={projectId} /> : null}
