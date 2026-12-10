@@ -29,7 +29,7 @@ import (
 )
 
 // freshFor is how long a read of an account's identity and limits is reused.
-const freshFor = 5 * time.Minute
+const freshFor = domain.AgentAccountLimitsFreshFor
 
 // retryEmptyAfter is how long an answer with no limit windows is reused. A
 // folder read just after its sign-in can answer before its limits are known.
