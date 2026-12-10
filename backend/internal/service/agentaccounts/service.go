@@ -829,6 +829,13 @@ func (s *Service) RunsOnComputerLogin(ctx context.Context, harness domain.AgentH
 // shows which.
 // Only a bad default costs CLI calls; a good one is answered from the cache.
 func (s *Service) newSessionAccount(ctx context.Context, p domain.AgentAccountProvider) (domain.AgentAccount, error) {
+	return s.sessionAccount(ctx, p, true)
+}
+
+// sessionAccount is newSessionAccount, probing the provider's CLI only with
+// probe. Without it an old reading stands and an unread account is passed over,
+// so the answer comes at once.
+func (s *Service) sessionAccount(ctx context.Context, p domain.AgentAccountProvider, probe bool) (domain.AgentAccount, error) {
 	def, err := s.defaultID(ctx, p)
 	if err != nil {
 		return domain.AgentAccount{}, err
@@ -847,7 +854,7 @@ func (s *Service) newSessionAccount(ctx context.Context, p domain.AgentAccountPr
 		return account, nil
 	}
 	// The user may have signed it in outside AO since an old reading.
-	if s.now().Sub(r.at) > freshFor {
+	if probe && s.now().Sub(r.at) > freshFor {
 		if r = s.read(ctx, account); !r.knownUnusable() {
 			return account, nil
 		}
@@ -862,7 +869,7 @@ func (s *Service) newSessionAccount(ctx context.Context, p domain.AgentAccountPr
 			continue
 		}
 		r := s.cachedReading(other.ID)
-		if r == nil || r.identityErr != "" || s.now().Sub(r.at) > freshFor {
+		if probe && (r == nil || r.identityErr != "" || s.now().Sub(r.at) > freshFor) {
 			r = s.read(ctx, other)
 		}
 		if r != nil && r.identity.SignedIn {
@@ -1736,8 +1743,8 @@ func (s *Service) Usage(ctx context.Context, days int) ([]AccountUsage, error) {
 // NewSessionFull reports whether the account a new session of harness would
 // start on has used up a limit that model draws on, and when it resets. With
 // read, a stale reading is refreshed first, which can take as long as the
-// provider's CLI does; without it only what is already known is used. Anything
-// unknown is not full.
+// provider's CLI does; without it no CLI is run and only what is already known
+// is used. Anything unknown is not full.
 func (s *Service) NewSessionFull(ctx context.Context, harness domain.AgentHarness, model string, read bool) (bool, *time.Time) {
 	p, ok := domain.AgentAccountProviderFor(harness)
 	if !ok || s.providers[p] == nil {
@@ -1747,7 +1754,7 @@ func (s *Service) NewSessionFull(ctx context.Context, harness domain.AgentHarnes
 	if (p == domain.AgentAccountProviderCodex && codexagent.UsesCustomModelProvider()) || s.usesCustomEndpoint(p) {
 		return false, nil
 	}
-	account, err := s.newSessionAccount(ctx, p)
+	account, err := s.sessionAccount(ctx, p, read)
 	if err != nil {
 		return false, nil
 	}

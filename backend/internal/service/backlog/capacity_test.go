@@ -161,3 +161,39 @@ func TestNothingQueuedIsNotHeld(t *testing.T) {
 		t.Fatalf("hold = %+v with nothing queued", hold)
 	}
 }
+
+// limitsCapacity judges a stored limit reading against the scheduler's clock, as
+// the account service does with a reading that could not be refreshed.
+type limitsCapacity struct {
+	limits domain.AgentAccountLimits
+	now    *time.Time
+}
+
+func (limitsCapacity) MemoryCritical(context.Context) bool { return false }
+
+func (c limitsCapacity) AccountFull(context.Context, domain.AgentHarness, string, bool) (bool, *time.Time) {
+	resets, full := c.limits.FullUntil(domain.AgentAccountProviderCodex, "", *c.now)
+	return full, resets
+}
+
+func TestHoldLiftsWhenTheLimitWindowResets(t *testing.T) {
+	h := newHarness(t, claudeProject("p"))
+	resets := t0.Add(time.Hour)
+	h.svc.capacity = limitsCapacity{now: &h.now, limits: domain.AgentAccountLimits{
+		ReachedScopes: []string{""},
+		Windows:       []domain.AgentAccountLimitWindow{{UsedPercent: 100, ResetsAt: &resets}},
+	}}
+	h.add(t, "p", "one", domain.BacklogNormal)
+	h.tick(t)
+	if got := h.spawner.prompts(); len(got) != 0 {
+		t.Fatalf("started %v at the limit", got)
+	}
+	h.now = resets.Add(time.Second)
+	h.tick(t)
+	if got := h.spawner.prompts(); !slices.Equal(got, []string{"one"}) {
+		t.Fatalf("started %v after the reset, want the held task", got)
+	}
+	if hold := holdOf(t, h, "p"); hold != nil {
+		t.Fatalf("hold = %+v after the reset", hold)
+	}
+}
