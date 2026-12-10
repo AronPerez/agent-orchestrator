@@ -144,7 +144,7 @@ func (s *Service) startProject(ctx context.Context, project domain.ProjectID) er
 	if err != nil {
 		return err
 	}
-	for range record.Config.Concurrency.RemainingStarts(used, 0) {
+	for starts := record.Config.Concurrency.RemainingStarts(used, 0); starts > 0; {
 		s.launchMu.Lock()
 		paused := s.paused[project] > 0
 		s.launchMu.Unlock()
@@ -153,23 +153,32 @@ func (s *Service) startProject(ctx context.Context, project domain.ProjectID) er
 		}
 		// Checked before the claim, so a hold touches no task and counts no
 		// attempt; the whole queue waits behind its next task.
-		hold, err := s.holdNext(ctx, record, true)
-		if err != nil {
+		head, ok, err := s.queueHead(ctx, project)
+		if err != nil || !ok {
 			return err
 		}
-		if hold != nil {
+		if hold := s.holdTask(ctx, record, head, true); hold != nil {
 			s.logger.Debug("backlog: starts held", "project", project, "reason", hold.Reason)
 			break
 		}
 		now := s.clock().UTC()
-		task, ok, err := s.store.ClaimBacklogQueueHead(ctx, project, now, now.Add(spawnLease), "")
-		if err != nil || !ok {
+		task, ok, err := s.store.ClaimBacklogQueueHead(ctx, project, now, now.Add(spawnLease), head.ID)
+		if err != nil {
 			return err
+		}
+		if !ok {
+			// Another task moved ahead during the check: judge that one.
+			moved, queued, err := s.queueHead(ctx, project)
+			if err != nil || !queued || moved.ID == head.ID {
+				return err
+			}
+			continue
 		}
 		stop, err := s.dispatch(ctx, task)
 		if err != nil || stop {
 			return err
 		}
+		starts--
 	}
 	return nil
 }

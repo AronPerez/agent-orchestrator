@@ -16,6 +16,8 @@ type Capacity interface {
 	// start on has used up a limit that model draws on. With read, a stale
 	// reading may be refreshed, which can be slow.
 	AccountFull(ctx context.Context, harness domain.AgentHarness, model string, read bool) (bool, *time.Time)
+	// DefaultHarness is spawn's pick for a project with no worker agent; without read, from cache.
+	DefaultHarness(ctx context.Context, read bool) domain.AgentHarness
 }
 
 // Hold says why project's next queued task would not start now, or nil. It uses
@@ -25,20 +27,21 @@ func (s *Service) Hold(ctx context.Context, project domain.ProjectID) (*domain.B
 	if err != nil || !ok || !record.ArchivedAt.IsZero() {
 		return nil, err
 	}
-	return s.holdNext(ctx, record, false)
-}
-
-// holdNext judges the task at the head of the project's queue.
-func (s *Service) holdNext(ctx context.Context, record domain.ProjectRecord, read bool) (*domain.BacklogHold, error) {
-	if s.capacity == nil {
-		return nil, nil
-	}
-	project, queued := domain.ProjectID(record.ID), domain.BacklogQueued
-	tasks, err := s.store.ListBacklogTasks(ctx, domain.BacklogFilter{ProjectID: &project, Status: &queued, Limit: 1})
-	if err != nil || len(tasks) == 0 {
+	head, ok, err := s.queueHead(ctx, project)
+	if err != nil || !ok {
 		return nil, err
 	}
-	return s.holdTask(ctx, record, tasks[0], read), nil
+	return s.holdTask(ctx, record, head, false), nil
+}
+
+// queueHead is the task the project would start next.
+func (s *Service) queueHead(ctx context.Context, project domain.ProjectID) (domain.BacklogTask, bool, error) {
+	queued := domain.BacklogQueued
+	tasks, err := s.store.ListBacklogTasks(ctx, domain.BacklogFilter{ProjectID: &project, Status: &queued, Limit: 1})
+	if err != nil || len(tasks) == 0 {
+		return domain.BacklogTask{}, false, err
+	}
+	return tasks[0], true, nil
 }
 
 func (s *Service) holdTask(ctx context.Context, record domain.ProjectRecord, task domain.BacklogTask, read bool) *domain.BacklogHold {
@@ -51,6 +54,9 @@ func (s *Service) holdTask(ctx context.Context, record domain.ProjectRecord, tas
 	// As the spawn resolves them: the task's own agent and model, else the
 	// project's worker, whose model belongs to the worker's agent only.
 	worker := record.Config.Worker
+	if worker.Harness == "" {
+		worker.Harness = s.capacity.DefaultHarness(ctx, read)
+	}
 	harness, model := task.Harness, task.Model
 	if harness == "" {
 		harness = worker.Harness

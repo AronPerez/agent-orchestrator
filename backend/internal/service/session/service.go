@@ -440,6 +440,15 @@ func (s *Service) fillMissingRoleAgents(ctx context.Context, project domain.Proj
 	return row
 }
 
+// LaunchableProjectAgent is the agent a spawn would give a project role that
+// names none, or "" when none can launch.
+func (s *Service) LaunchableProjectAgent(ctx context.Context) domain.AgentHarness {
+	if s.preferredAgent == nil {
+		return ""
+	}
+	return s.pickLaunchableProjectAgent(ctx)
+}
+
 // pickLaunchableProjectAgent validates the ranked candidate under the launch
 // readiness policy before it can be saved to a project. When cached readiness
 // went stale (for example, an agent was uninstalled or signed out), the launch
