@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import "../../i18n";
 import type { QueueProject } from "../../hooks/useQueueProjects";
+import { LOCAL_HOST, refKey } from "../../lib/hosts";
 import { useUiStore } from "../../stores/ui-store";
 import { BacklogPage } from "./BacklogPage";
 
@@ -70,6 +71,19 @@ describe("BacklogPage", () => {
 		expect(within(queues[1]).queryByText(/slots/)).not.toBeInTheDocument();
 		await userEvent.click(within(queues[0]).getByRole("button", { name: "Open board" }));
 		expect(navigate).toHaveBeenCalledWith({ to: "/projects/$projectId", params: { projectId: "web" } });
+	});
+
+	it("opens the project's board with the queue lane unfolded from the slot line", async () => {
+		projects.current = [local];
+		serve([], []);
+		window.localStorage.setItem("ao.board.queued-lane.v1", JSON.stringify({ "local/web": true, other: true }));
+		renderPage();
+
+		await userEvent.click(await screen.findByRole("button", { name: /1 of 3 slots/ }));
+		expect(navigate).toHaveBeenCalledWith({ to: "/projects/$projectId", params: { projectId: "web" } });
+		const folds = JSON.parse(window.localStorage.getItem("ao.board.queued-lane.v1")!) as Record<string, boolean>;
+		expect(folds[refKey({ host: LOCAL_HOST, id: "web" })]).toBe(false);
+		expect(folds.other).toBe(true);
 	});
 
 	it("asks how to choose tickets when a project has no rule, and opens its settings", async () => {

@@ -279,6 +279,8 @@ export type SessionCardViewProps = {
 	overlay?: ReactNode;
 	prs?: BoardPullRequestPresentation[];
 	renderAvatar: (provider: string) => ReactNode;
+	/** A short fact the host adds to the footer line, before the usage and time. */
+	mark?: ReactNode;
 	/** A static rendering of the card (a hover preview): no attention pulse. */
 	still?: boolean;
 	renderUsage?: (usage: BoardUsagePresentation) => ReactNode;
@@ -323,6 +325,7 @@ export function SessionCardView({
 	footer,
 	interactive = true,
 	labels,
+	mark,
 	onOpen,
 	overlay,
 	prs = [],
@@ -408,6 +411,8 @@ export function SessionCardView({
 	);
 	const metrics = (
 		<>
+			{mark}
+			{mark ? <span aria-hidden="true" className="text-border-strong">·</span> : null}
 			{resource ? (
 				<SessionUsageMetricView
 					className={cn(resource.tone === "critical" && "text-destructive", resource.tone === "warning" && "text-warning")}

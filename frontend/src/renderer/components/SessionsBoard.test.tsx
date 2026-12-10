@@ -268,6 +268,26 @@ describe("SessionsBoard", () => {
 		);
 	});
 
+	it("marks the cards whose sessions hold a queue slot, and no others", async () => {
+		const worker = (id: string, title: string, state: "active" | "idle" | "waiting_input") =>
+			boardSession({ id, title, status: "working", activity: { state, lastActivityAt: new Date().toISOString() } });
+		workspaceQueryMock.mockReturnValue({
+			data: [workspaceWithSessions([worker("s1", "Queued and working", "active"), worker("s2", "Queued and asking", "waiting_input"), worker("s3", "Queued and idle", "idle"), worker("s4", "Started by hand", "active")])],
+			isSuccess: true,
+			isError: false,
+		});
+		const started = new Date(Date.now() - 600_000).toISOString();
+		serveBacklog(["s1", "s2", "s3"].map((sessionId) => ({ ...queuedTask, id: `task-${sessionId}`, status: "running", sessionId, startedAt: started })));
+		renderBoard("p1");
+
+		await waitFor(() => expect(screen.getAllByTestId("board-slot-mark")).toHaveLength(2));
+		const marked = (title: string) => within(screen.getByText(title).closest('[data-testid="board-session-card"]') as HTMLElement).queryByText("Slot");
+		expect(marked("Queued and working")).toBeInTheDocument();
+		expect(marked("Queued and asking")).toBeInTheDocument();
+		expect(marked("Queued and idle")).not.toBeInTheDocument();
+		expect(marked("Started by hand")).not.toBeInTheDocument();
+	});
+
 	// Nothing is known to be queued, but the empty screen would hide that the queue was never read.
 	it("shows the queue's error instead of the empty screen when a project with no sessions cannot read it", async () => {
 		workspaceQueryMock.mockReturnValue({ data: [workspaceWithSessions([])], isSuccess: true, isError: false });

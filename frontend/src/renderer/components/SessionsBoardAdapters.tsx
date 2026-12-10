@@ -158,6 +158,7 @@ export function BoardSessionCardAdapter({
 	collision,
 	collisionScanState,
 	backgroundTasks,
+	holdsSlot,
 	me,
 	participants,
 	memory,
@@ -172,6 +173,8 @@ export function BoardSessionCardAdapter({
 	collision?: BoardCollision;
 	collisionScanState?: ProjectOverlapScanState;
 	backgroundTasks?: ReactNode;
+	/** This session fills one of its project's backlog slots. */
+	holdsSlot?: boolean;
 	/** Live reading of the session's process tree, for the card's resource chip. */
 	memory?: SessionMemoryReading;
 	/** Colour for the chip; neutral unless this card is part of the fix. */
@@ -194,6 +197,7 @@ export function BoardSessionCardAdapter({
 			collision={collision}
 			collisionScanState={collisionScanState}
 			footer={backgroundTasks}
+			holdsSlot={holdsSlot}
 			me={me}
 			participants={participants}
 			memory={memory}
@@ -316,6 +320,7 @@ function DesktopSessionCard({
 	footer,
 	hidePullRequestProgress = false,
 	hideTerminatedStatus = false,
+	holdsSlot = false,
 	interactive = true,
 	live = true,
 	memory,
@@ -338,6 +343,7 @@ function DesktopSessionCard({
 	footer?: ReactNode;
 	hidePullRequestProgress?: boolean;
 	hideTerminatedStatus?: boolean;
+	holdsSlot?: boolean;
 	interactive?: boolean;
 	/** Fetch and follow the session's PRs and archive state (on by default). */
 	live?: boolean;
@@ -528,6 +534,13 @@ function DesktopSessionCard({
 				updatedAt: (timestamp: string) =>
 					t("shell.lastMessageAt", { time: formatTimeCompact(timestamp) }),
 			}}
+			// The slot meter's own pill, so a filled slot and its card read as one thing.
+			mark={holdsSlot ? (
+				<span className="flex items-center gap-1" data-testid="board-slot-mark">
+					<span aria-hidden="true" className="h-1.5 w-2 rounded-full bg-status-working" />
+					{t("backlog.slot")}
+				</span>
+			) : undefined}
 			onOpen={onOpen}
 			resource={resourcePresentation}
 			overlay={people || shareButton ? (

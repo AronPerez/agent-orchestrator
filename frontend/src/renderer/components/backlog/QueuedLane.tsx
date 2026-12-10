@@ -1,8 +1,10 @@
 import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ChevronLeft, ListChecks, LoaderCircle, Plus, Zap } from "@/components/app-icons";
-import { BACKLOG_PRIORITIES, backlogLoadFailed, type Backlog, type BacklogPriority, type BacklogTask } from "../../hooks/useBacklog";
+import { ChevronDown, ChevronLeft, ChevronRight, ListChecks, LoaderCircle, Plus, RotateCcw, Zap } from "@/components/app-icons";
+import { BACKLOG_PRIORITIES, backlogLoadFailed, useBacklogHistory, type Backlog, type BacklogPriority, type BacklogTask } from "../../hooks/useBacklog";
+import type { MessageKey } from "../../i18n";
 import { formatTimeCompact } from "../../lib/format-time";
+import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "../ui/dropdown-menu";
 import { Pressable } from "../ui/pressable";
@@ -29,6 +31,11 @@ function readFolds(): Record<string, boolean> {
 	} catch {
 		return {};
 	}
+}
+
+/** Opens a board's lane before navigating to it: the person asked to see the queue. */
+export function unfoldQueuedLane(scopeKey: string) {
+	window.localStorage.setItem(FOLD_STORAGE_KEY, JSON.stringify({ ...readFolds(), [scopeKey]: false }));
 }
 
 /**
@@ -77,6 +84,69 @@ function QueueRow({ task, position, backlog, held }: { task: BacklogTask; positi
 	);
 }
 
+const RECENT_MS = 7 * 24 * 3_600_000;
+const ENDED_KEYS: Partial<Record<BacklogTask["status"], MessageKey>> = {
+	finished: "backlog.statusFinished",
+	failed: "backlog.statusFailed",
+	removed: "backlog.statusRemoved",
+	expired: "backlog.statusExpired",
+};
+
+/** The week's finished, failed, removed and expired tasks, folded until asked for. */
+function EndedTasks({ tasks, truncated, backlog }: { tasks: BacklogTask[]; truncated?: boolean; backlog: Backlog }) {
+	const { t } = useTranslation();
+	const [open, setOpen] = useState(false);
+	return (
+		<div className="mt-3">
+			<Button variant="quiet" size="xs" className="mb-1" aria-expanded={open} onClick={() => setOpen(!open)}>
+				{open ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
+				{t("backlog.ended")}
+				<span className="tabular-nums text-passive">{tasks.length}</span>
+			</Button>
+			{open && truncated ? <p className="mb-1 px-0.5 text-caption text-muted-foreground">{t("backlog.historyTruncated")}</p> : null}
+			{open ? (
+				<ul className="divide-y divide-border overflow-hidden rounded-md bg-card">
+					{tasks.map((task) => (
+						<li key={task.id} className="py-2 pl-2.5 pr-1.5">
+							<div className="flex items-start gap-2">
+								<span className="min-w-0 flex-1">
+									<span className="line-clamp-2 break-words text-xs leading-4 text-foreground">{backlogTaskTitle(task)}</span>
+									<span className="mt-0.5 flex items-center gap-1.5 text-caption text-muted-foreground">
+										<span className={cn("truncate", task.status === "failed" && "text-destructive")}>{t(ENDED_KEYS[task.status]!)}</span>
+										<span aria-hidden="true">·</span>
+										<span className="shrink-0 tabular-nums">{formatTimeCompact(task.updatedAt)}</span>
+									</span>
+								</span>
+								{task.status !== "finished" ? (
+									<Button
+										variant="quiet"
+										size="xs"
+										disabled={backlog.enqueue.isPending}
+										aria-label={`${t("backlog.queueAgain")}: ${backlogTaskTitle(task)}`}
+										onClick={() => backlog.enqueue.mutate({
+											prompt: task.prompt,
+											priority: task.priority,
+											name: task.name || undefined,
+											issueId: task.issueId || undefined,
+											harness: task.harness || undefined,
+											model: task.model || undefined,
+											effort: task.effort || undefined,
+										})}
+									>
+										<RotateCcw aria-hidden="true" />
+										{t("backlog.queueAgain")}
+									</Button>
+								) : null}
+							</div>
+							{task.errorMessage ? <p className="mt-0.5 break-words text-caption leading-4 text-muted-foreground">{task.errorMessage}</p> : null}
+						</li>
+					))}
+				</ul>
+			) : null}
+		</div>
+	);
+}
+
 export type QueuedLaneProps = {
 	backlog: Backlog;
 	projectId: string;
@@ -106,8 +176,11 @@ export function QueuedLane({ backlog, projectId, hostId, runningIssues, scopeKey
 	const nothingWaiting = Boolean(data) && queued.length === 0 && starting.length === 0;
 	const [folded, setFolded] = useLaneFold(scopeKey, nothingWaiting);
 	const count = data ? queued.length + starting.length : undefined;
+	const history = useBacklogHistory(projectId, { hostId, enabled: !folded && Boolean(data) });
+	const ended = (history.data?.tasks ?? []).filter((task) => ENDED_KEYS[task.status] && Date.now() - Date.parse(task.updatedAt) < RECENT_MS);
 	// Only the latest action speaks: an older failure is stale once something else was done.
-	const failed = [backlog.bump, backlog.remove, backlog.setLimit].sort((a, b) => b.submittedAt - a.submittedAt)[0].error;
+	// The add dialog shows its own enqueue errors, so those count only while it is closed.
+	const failed = [backlog.bump, backlog.remove, backlog.setLimit, ...(adding ? [] : [backlog.enqueue])].sort((a, b) => b.submittedAt - a.submittedAt)[0].error;
 	const positions = new Map(queued.map((task, index) => [task.id, index + 1]));
 
 	const lane = folded ? (
@@ -222,6 +295,7 @@ export function QueuedLane({ backlog, projectId, hostId, runningIssues, scopeKey
 						})}
 					</div>
 				)}
+				{data && ended.length > 0 ? <EndedTasks tasks={ended} truncated={history.data?.truncated} backlog={backlog} /> : null}
 			</div>
 
 			{intakeOn && data ? (

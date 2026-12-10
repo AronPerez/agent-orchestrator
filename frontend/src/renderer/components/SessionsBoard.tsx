@@ -2,6 +2,7 @@ import { FleetOverview } from "./FleetOverview";
 import { AddToQueueDialog } from "./backlog/AddToQueue";
 import { QueuedLane } from "./backlog/QueuedLane";
 import { canQueue as canQueueWorkspace } from "../lib/backlog-projects";
+import { slotHolders } from "../lib/backlog-slots";
 import { backlogLoadFailed, useBacklog } from "../hooks/useBacklog";
 import { useProjectSettingsQuery } from "../hooks/useProjectSettingsQuery";
 import type { MessageKey } from "../i18n";
@@ -314,6 +315,8 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 	const [queueingFor, setQueueingFor] = useState<string>();
 	const runningIssues = new Set(workspace?.sessions.filter((session) => !session.isTerminated && session.issueId).map((session) => session.issueId!));
 	const queueWhere = [workspace?.name, hostLabel].filter(Boolean).join(" · ");
+	// The cards that fill a slot say so. A machine that is not connected says nothing.
+	const slotCards = showQueue && !hostOffline ? slotHolders(backlog.query.data?.tasks ?? [], workspace?.sessions ?? [], Date.now()) : undefined;
 	// A queue that could not be read may hold work, so its lane stays, with the error.
 	const queueNeedsLane = hasQueuedWork || (showQueue && backlogLoadFailed(backlog.query));
 	// A project with no sessions yet has no orchestrator by design: its empty
@@ -585,6 +588,7 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 								})()}
 								participants={participantsBySession.get(session.id)}
 								me={cloudUserId}
+								holdsSlot={slotCards?.has(session.id)}
 								memory={memoryBySession?.get(session.id)}
 								memoryTone={chipToneOf(session)}
 								onOpen={() => openSession(session)}
