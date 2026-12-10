@@ -2,7 +2,7 @@ import { getBoardSessionStatusLabel } from "@aoagents/product-ui";
 import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { ArrowUp, ChevronDown, ChevronRight, GitPullRequest, LoaderCircle, PanelRight, RotateCcw, Zap } from "@/components/app-icons";
-import { BACKLOG_PRIORITIES, useBacklogHistory, type Backlog, type BacklogTask } from "../../hooks/useBacklog";
+import { BACKLOG_PRIORITIES, backlogLoadFailed, useBacklogHistory, type Backlog, type BacklogTask } from "../../hooks/useBacklog";
 import type { MessageKey } from "../../i18n";
 import { formatTimeCompact } from "../../lib/format-time";
 import { cn } from "../../lib/utils";
@@ -108,7 +108,7 @@ export function BacklogView({ backlog, projectId, hostId, offlineHost, intakeOn,
 			<div className="mx-auto flex max-w-4xl flex-col gap-5">
 				{offlineHost ? <p className="text-xs text-muted-foreground">{t("backlog.offline", { host: offlineHost })}</p> : null}
 				{failed && !adding ? <p role="alert" className="break-words text-xs text-destructive">{failed.message}</p> : null}
-				{!offlineHost && query.isError && !data ? (
+				{!offlineHost && backlogLoadFailed(query) ? (
 					<div role="alert" className="flex items-center gap-2">
 						<p className="text-xs text-muted-foreground">{t("backlog.loadFailed")}</p>
 						<Button variant="secondary" size="xs" onClick={() => void query.refetch()}>{t("backlog.retry")}</Button>
