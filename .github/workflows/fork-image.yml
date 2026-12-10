@@ -24,9 +24,11 @@ permissions:
   contents: read
 
 # Publishing runs queue behind each other, so `latest` cannot be set out of order.
+# GitHub refuses `queue: max` beside cancelling, so a pull request's builds queue too.
 concurrency:
   group: fork-image-${{ github.event.pull_request.number || 'publish' }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  queue: max
+  cancel-in-progress: false
 
 env:
   IMAGE: ghcr.io/aronperez/agent-orchestrator
