@@ -18,7 +18,7 @@ On the box. It keeps `ao` in `/workspace/ao-bot/bin` and skips the download when
 ```sh
 f(){ export PATH="/workspace/ao-bot/bin:$PATH"; D=/workspace/ao-bot; mkdir -p "$D/bin" "$D/out"
   if ao call --help 2>/dev/null | grep -q -- '--host'; then ao version | head -1; return 0; fi
-  R="https://github.com/OrchestratorInc/agent-orchestrator/releases/${AO_BOT_RELEASE:-latest/download}"; t=$(mktemp -d)
+  R="https://github.com/AronPerez/agent-orchestrator/releases/${AO_BOT_RELEASE:-latest/download}"; t=$(mktemp -d)
   case "$(uname -m)" in
     x86_64) curl -fsSL -o "$t/o.AppImage" "$R/agent-orchestrator-linux-x64.AppImage" && chmod +x "$t/o.AppImage" &&
             printf '\0\0\0' | dd of="$t/o.AppImage" bs=1 seek=8 conv=notrunc status=none &&
@@ -34,7 +34,7 @@ f(){ export PATH="/workspace/ao-bot/bin:$PATH"; D=/workspace/ao-bot; mkdir -p "$
 | Last line | Next step |
 |---|---|
 | A version | Go on |
-| `TOO_OLD` | "Orchestrator's newest release doesn't have the commands I need yet. I can try again when the next release is out." Stop. Only if the user asks for a test build: run it again with `AO_BOT_RELEASE=download/<tag>` for the newest tag from `curl -fsSL https://api.github.com/repos/OrchestratorInc/agent-orchestrator/releases?per_page=5` |
+| `TOO_OLD` | "Orchestrator's newest release doesn't have the commands I need yet. I can try again when the next release is out." Stop. Only if the user asks for a test build: run it again with `AO_BOT_RELEASE=download/<tag>` for the newest tag from `curl -fsSL https://api.github.com/repos/AronPerez/agent-orchestrator/releases?per_page=5` |
 | `DOWNLOAD_FAILED`, `UNSUPPORTED` | Say what happened. Try again later |
 
 ## 2. Connect
