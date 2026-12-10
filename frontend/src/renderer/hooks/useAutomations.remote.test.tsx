@@ -451,6 +451,31 @@ describe("a failed update restores only what the host confirmed", () => {
 		expect(list()).toEqual([["Daily PR review", false], ["Daily PR review", true]]);
 	});
 
+	it("to the newer copy an edit found while an update waited", async () => {
+		const newer = automation({ displayName: "Edited elsewhere", updatedAt: "2026-12-05T12:30:00Z" });
+		const replies: ((reply: Reply) => void)[] = [];
+		daemons.set("box-a", (method) => method === "GET" ? { body: { automation: newer } } : new Promise<Reply>((resolve) => { replies.push(resolve); }));
+		await connectHost("http://box-a:3001");
+		const client = newClient();
+		client.setQueryData(remoteAutomationsQueryKey("box-a"), [automation()]);
+		const { result } = renderHook(() => useUpdateAutomation("box-a"), { wrapper: wrapperFor(client) });
+		const settled: Promise<unknown>[] = [];
+		const send = async (variables: Parameters<typeof result.current.mutateAsync>[0]) => {
+			const sent = replies.length;
+			act(() => { settled.push(result.current.mutateAsync(variables).catch(() => undefined)); });
+			await waitFor(() => expect(replies).toHaveLength(sent + 1));
+		};
+		await send({ id: "automation-1", body: { enabled: false } });
+		await act(async () => {
+			await result.current.mutateAsync({ id: "automation-1", body: { displayName: "Mine" }, expectedUpdatedAt: NOW }).catch(() => undefined);
+		});
+		await send({ id: "automation-1", body: { displayName: "Mine" } });
+		for (const [index, reply] of replies.entries()) {
+			await act(async () => { reply(unreachable); await settled[index]; });
+		}
+		expect(client.getQueryData<Automation[]>(remoteAutomationsQueryKey("box-a"))).toEqual([newer]);
+	});
+
 	it("and brings nothing back for a host forgotten while the update waited", async () => {
 		const { client, answer, list } = await twoUpdates({ id: "automation-1", body: { enabled: false } }, { id: "automation-2", body: { enabled: false } });
 		await forgetRemoteHost(client, "box-a");
