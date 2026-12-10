@@ -10,16 +10,16 @@
   Pilotez une flotte d'agents de développement tout en gardant la maîtrise des branches, des revues et des échecs de CI.
 </p>
 
-[![GitHub stars](https://img.shields.io/github/stars/OrchestratorInc/agent-orchestrator?style=flat&logo=github&color=1A9BF0)](https://github.com/OrchestratorInc/agent-orchestrator/stargazers)
-[![GitHub release](https://img.shields.io/github/v/release/OrchestratorInc/agent-orchestrator?style=flat&logo=github&color=1A9BF0)](https://github.com/OrchestratorInc/agent-orchestrator/releases/latest)
-[![GitHub downloads](https://img.shields.io/github/downloads/OrchestratorInc/agent-orchestrator/total?style=flat&logo=github&color=1A9BF0)](https://github.com/OrchestratorInc/agent-orchestrator/releases)
+[![Upstream GitHub stars](https://img.shields.io/github/stars/OrchestratorInc/agent-orchestrator?style=flat&logo=github&color=1A9BF0&label=upstream%20stars)](https://github.com/OrchestratorInc/agent-orchestrator)
+[![Fork release](https://img.shields.io/github/v/release/AronPerez/agent-orchestrator?style=flat&logo=github&color=1A9BF0&label=fork%20release)](https://github.com/AronPerez/agent-orchestrator/releases/latest)
+[![Fork downloads](https://img.shields.io/github/downloads/AronPerez/agent-orchestrator/total?style=flat&logo=github&color=1A9BF0&label=fork%20downloads)](https://github.com/AronPerez/agent-orchestrator/releases)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-0B1A33?style=flat)](../LICENSE)
 [![X](https://img.shields.io/badge/@useOrchestrator-0B1A33?style=flat&logo=x&logoColor=white)](https://x.com/useOrchestrator)
 [![Discord](https://img.shields.io/badge/Discord-5865F2?style=flat&logo=discord&logoColor=white)](https://discord.com/invite/UZv7JjxbwG)
 
 <br />
 
-[**Télécharger Orchestrator.inc**](https://orchestrator.inc) &nbsp;&bull;&nbsp; [Documentation](https://docs.orchestrator.inc) &nbsp;&bull;&nbsp; [Versions](https://github.com/OrchestratorInc/agent-orchestrator/releases) &nbsp;&bull;&nbsp; [Contribuer](../CONTRIBUTING.md) &nbsp;&bull;&nbsp; [Discord](https://discord.com/invite/UZv7JjxbwG)
+[**Installer**](#installation) &nbsp;&bull;&nbsp; [Documentation](https://docs.orchestrator.inc) &nbsp;&bull;&nbsp; [Versions](https://github.com/AronPerez/agent-orchestrator/releases) &nbsp;&bull;&nbsp; [Upstream](https://github.com/OrchestratorInc/agent-orchestrator) &nbsp;&bull;&nbsp; [Contribuer](../CONTRIBUTING.md) &nbsp;&bull;&nbsp; [Discord](https://discord.com/invite/UZv7JjxbwG)
 
 [English](../README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md) · **Français** · [Deutsch](README.de.md) · [Português (Brasil)](README.pt-BR.md)
 
@@ -30,6 +30,8 @@
 </div>
 
 <br />
+
+> **Ceci est un fork.** [AronPerez/agent-orchestrator](https://github.com/AronPerez/agent-orchestrator) est construit sur [OrchestratorInc/agent-orchestrator](https://github.com/OrchestratorInc/agent-orchestrator), le projet derrière [Orchestrator.inc](https://orchestrator.inc), et publie ses propres versions avec la [télémétrie désactivée](#télémétrie-produit) et sans connexion à Cloud. Le produit, son site web et docs.orchestrator.inc sont l’œuvre du projet d’origine.
 
 ## Pourquoi Orchestrator.inc
 
@@ -165,18 +167,56 @@ Consultez le [guide Cloud](https://docs.orchestrator.inc/guides/cloud) pour la c
 
 ## Installation
 
-Téléchargez l'application depuis [orchestrator.inc/download](https://orchestrator.inc/download/) ou les [GitHub Releases](https://github.com/OrchestratorInc/agent-orchestrator/releases/latest). Elle se met à jour automatiquement.
+Récupérez ce fork depuis sa [dernière version](https://github.com/AronPerez/agent-orchestrator/releases/latest). La page de téléchargement d’orchestrator.inc, le cask Homebrew `agent-orchestrator` et le paquet winget installent à la place l’application du **projet d’origine**.
 
 | Plateforme | Téléchargement |
 | :-- | :-- |
-| **macOS** (Apple silicon) | [`Orchestrator-darwin-arm64.dmg`](https://github.com/OrchestratorInc/agent-orchestrator/releases/latest/download/Orchestrator-darwin-arm64.dmg) |
-| **macOS** (Intel) | [`Orchestrator-darwin-x64.dmg`](https://github.com/OrchestratorInc/agent-orchestrator/releases/latest/download/Orchestrator-darwin-x64.dmg) |
-| **Windows** | [`agent-orchestrator-win32-x64.exe`](https://github.com/OrchestratorInc/agent-orchestrator/releases/latest/download/agent-orchestrator-win32-x64.exe) |
-| **Linux** (AppImage) | [`agent-orchestrator-linux-x64.AppImage`](https://github.com/OrchestratorInc/agent-orchestrator/releases/latest/download/agent-orchestrator-linux-x64.AppImage) |
-| **Linux** (Debian/Ubuntu) | [`agent-orchestrator-linux-x64.deb`](https://github.com/OrchestratorInc/agent-orchestrator/releases/latest/download/agent-orchestrator-linux-x64.deb) |
-| **Linux** (Fedora/RHEL) | [`agent-orchestrator-linux-x64.rpm`](https://github.com/OrchestratorInc/agent-orchestrator/releases/latest/download/agent-orchestrator-linux-x64.rpm) |
+| **macOS** (Apple silicon) | [`agent-orchestrator-darwin-arm64.dmg`](https://github.com/AronPerez/agent-orchestrator/releases/latest/download/agent-orchestrator-darwin-arm64.dmg) |
+| **macOS** (Intel) | [`agent-orchestrator-darwin-x64.dmg`](https://github.com/AronPerez/agent-orchestrator/releases/latest/download/agent-orchestrator-darwin-x64.dmg) |
+| **Linux x64** (AppImage) | [`agent-orchestrator-linux-x64.AppImage`](https://github.com/AronPerez/agent-orchestrator/releases/latest/download/agent-orchestrator-linux-x64.AppImage) |
+| **Linux x64** (Debian/Ubuntu) | [`agent-orchestrator-linux-x64.deb`](https://github.com/AronPerez/agent-orchestrator/releases/latest/download/agent-orchestrator-linux-x64.deb) |
+| **Linux x64** (Fedora/RHEL) | [`agent-orchestrator-linux-x64.rpm`](https://github.com/AronPerez/agent-orchestrator/releases/latest/download/agent-orchestrator-linux-x64.rpm) |
+| **Hôte sans interface** (Linux x64) | [`ao-host-linux-x64.tar.gz`](https://github.com/AronPerez/agent-orchestrator/releases/latest/download/ao-host-linux-x64.tar.gz) |
+| **Hôte sans interface** (Linux arm64) | [`ao-host-linux-arm64.tar.gz`](https://github.com/AronPerez/agent-orchestrator/releases/latest/download/ao-host-linux-arm64.tar.gz) |
 
-Ouvrez Orchestrator.inc et sélectionnez le dépôt qu'il doit gérer. L'application de bureau exécute le daemon pour vous, aucune CLI n'est donc nécessaire. Consultez le [guide d'installation](https://docs.orchestrator.inc/installation) pour configurer les CLI des agents et résoudre les problèmes.
+Il n’y a pas de version Windows. L’application macOS est signée et notariée. Elle et l’AppImage se mettent à jour depuis les versions de ce fork ; le `.deb` et le `.rpm` non, installez donc chaque nouvelle version de la même façon. [`SHA256SUMS`](https://github.com/AronPerez/agent-orchestrator/releases/latest/download/SHA256SUMS) liste les sommes de contrôle ([comment vérifier](../RELEASING.md#verifying-a-download)).
+
+Le fork utilise la même identité d’application et les mêmes données `~/.ao` que le projet d’origine : **l’installer remplace donc une installation d’origine**, et revenir en arrière n’est peut-être pas sûr ([pourquoi](../RELEASING.md#installing)). Une application d’origine ou compilée par vos soins ne se met jamais à jour vers une version du fork : installez le fork une fois à la main.
+
+Ouvrez l’application et choisissez le dépôt qu’elle doit gérer. Elle exécute le daemon pour vous, aucune CLI n’est donc nécessaire. Le [guide d’installation](https://docs.orchestrator.inc/installation) du projet d’origine couvre la configuration des CLI d’agents et le dépannage.
+
+### Homebrew
+
+Sur macOS 13 ou plus récent, ceci installe la même application et ajoute `ao` à votre `PATH` :
+
+```bash
+brew install --cask aronperez/tap/agent-orchestrator-fork
+```
+
+Ajoutez `--force` pour remplacer un Agent Orchestrator déjà présent dans Applications. Si vous avez installé le cask d’origine, lancez d’abord `brew uninstall --cask agent-orchestrator` : les deux ne peuvent pas coexister. L’application se met à jour toute seule, `brew upgrade` l’ignore donc sauf avec `--greedy`.
+
+### Paquets Linux
+
+```bash
+chmod +x agent-orchestrator-linux-x64.AppImage && ./agent-orchestrator-linux-x64.AppImage
+sudo apt install ./agent-orchestrator-linux-x64.deb   # Debian/Ubuntu
+sudo dnf install ./agent-orchestrator-linux-x64.rpm   # Fedora/RHEL
+```
+
+### Hôte sans interface
+
+Sur Debian ou Ubuntu (x64 ou arm64) avec systemd, lancez ceci avec l’utilisateur qui exécutera les agents, pas en root. `sudo` sert pour les paquets.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/AronPerez/agent-orchestrator/develop/scripts/bootstrap-fork-host.sh | bash
+
+# ou installer une version précise
+curl -fsSL https://raw.githubusercontent.com/AronPerez/agent-orchestrator/develop/scripts/bootstrap-fork-host.sh | bash -s -- --release v0.15.3-fork.2
+```
+
+[`bootstrap-fork-host.sh`](../scripts/bootstrap-fork-host.sh) télécharge le paquet `ao-host-linux-*.tar.gz` de la version, vérifie son SHA-256 et l’installe comme service utilisateur systemd. Relancez-le pour mettre à jour. L’hôte est joint par un tunnel rapide Cloudflare ; passez `--lan` pour utiliser du HTTP simple sur votre propre réseau.
+
+S’il propose une connexion à un compte, appuyez sur Ctrl-C : les versions du fork n’utilisent pas de comptes. Ensuite, dans l’application de bureau, ouvrez **Settings → Remote hosts**, activez **Connect to remote hosts** et utilisez **Add host** avec l’adresse et le code d’appairage affichés. Le code fonctionne une fois, pendant 10 minutes ; l’installateur affiche aussi la commande pour en obtenir un nouveau.
 
 ## Documentation
 
@@ -216,6 +256,8 @@ Rejoignez [Discord](https://discord.com/invite/UZv7JjxbwG) pour obtenir de l'aid
 </a>
 
 ## Télémétrie produit
+
+**Dans ce fork, la télémétrie est désactivée.** Les versions du fork n’embarquent ni DSN Sentry ni clé PostHog, et les deux interrupteurs de Settings > General > Privacy sont éteints au départ ([détails](../RELEASING.md#telemetry-is-off-in-fork-builds)). Le reste de cette section décrit le comportement du projet d’origine lorsqu’une clé est configurée et que vous acceptez.
 
 Orchestrator.inc collecte une télémétrie limitée d'usage et de fiabilité, jamais votre code, vos prompts, vos conversations avec les agents ni vos identifiants de connexion. Elle inclut un identifiant d'installation et votre nom d'utilisateur GitHub ; si vous vous connectez à AO Cloud, elle inclut aussi votre identifiant utilisateur AO Cloud et l'adresse e-mail de ce compte, définie une seule fois comme propriété de personne PostHog (jamais lue depuis la configuration git). Désactivez-la entièrement dans Settings > General > Privacy > Share usage analytics, ce qui couvre l'application de bureau, le daemon et un téléphone associé. [Découvrez précisément ce que nous collectons et comment la désactiver](../docs/telemetry.md).
 

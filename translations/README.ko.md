@@ -10,16 +10,16 @@
   브랜치, 리뷰, CI 실패를 관리 가능한 상태로 유지하면서 여러 코딩 에이전트를 함께 실행하세요.
 </p>
 
-[![GitHub stars](https://img.shields.io/github/stars/OrchestratorInc/agent-orchestrator?style=flat&logo=github&color=1A9BF0)](https://github.com/OrchestratorInc/agent-orchestrator/stargazers)
-[![GitHub release](https://img.shields.io/github/v/release/OrchestratorInc/agent-orchestrator?style=flat&logo=github&color=1A9BF0)](https://github.com/OrchestratorInc/agent-orchestrator/releases/latest)
-[![GitHub downloads](https://img.shields.io/github/downloads/OrchestratorInc/agent-orchestrator/total?style=flat&logo=github&color=1A9BF0)](https://github.com/OrchestratorInc/agent-orchestrator/releases)
+[![Upstream GitHub stars](https://img.shields.io/github/stars/OrchestratorInc/agent-orchestrator?style=flat&logo=github&color=1A9BF0&label=upstream%20stars)](https://github.com/OrchestratorInc/agent-orchestrator)
+[![Fork release](https://img.shields.io/github/v/release/AronPerez/agent-orchestrator?style=flat&logo=github&color=1A9BF0&label=fork%20release)](https://github.com/AronPerez/agent-orchestrator/releases/latest)
+[![Fork downloads](https://img.shields.io/github/downloads/AronPerez/agent-orchestrator/total?style=flat&logo=github&color=1A9BF0&label=fork%20downloads)](https://github.com/AronPerez/agent-orchestrator/releases)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-0B1A33?style=flat)](../LICENSE)
 [![X](https://img.shields.io/badge/@useOrchestrator-0B1A33?style=flat&logo=x&logoColor=white)](https://x.com/useOrchestrator)
 [![Discord](https://img.shields.io/badge/Discord-5865F2?style=flat&logo=discord&logoColor=white)](https://discord.com/invite/UZv7JjxbwG)
 
 <br />
 
-[**Orchestrator.inc 받기**](https://orchestrator.inc) &nbsp;&bull;&nbsp; [문서](https://docs.orchestrator.inc) &nbsp;&bull;&nbsp; [릴리스](https://github.com/OrchestratorInc/agent-orchestrator/releases) &nbsp;&bull;&nbsp; [기여하기](../CONTRIBUTING.md) &nbsp;&bull;&nbsp; [Discord](https://discord.com/invite/UZv7JjxbwG)
+[**설치**](#설치) &nbsp;&bull;&nbsp; [문서](https://docs.orchestrator.inc) &nbsp;&bull;&nbsp; [릴리스](https://github.com/AronPerez/agent-orchestrator/releases) &nbsp;&bull;&nbsp; [업스트림](https://github.com/OrchestratorInc/agent-orchestrator) &nbsp;&bull;&nbsp; [기여하기](../CONTRIBUTING.md) &nbsp;&bull;&nbsp; [Discord](https://discord.com/invite/UZv7JjxbwG)
 
 [English](../README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · **한국어** · [Español](README.es.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [Português (Brasil)](README.pt-BR.md)
 
@@ -30,6 +30,8 @@
 </div>
 
 <br />
+
+> **이 저장소는 포크입니다.** [AronPerez/agent-orchestrator](https://github.com/AronPerez/agent-orchestrator)는 [Orchestrator.inc](https://orchestrator.inc)를 만드는 프로젝트인 [OrchestratorInc/agent-orchestrator](https://github.com/OrchestratorInc/agent-orchestrator)를 기반으로 하며, [텔레메트리를 끄고](#제품-텔레메트리) Cloud 로그인을 뺀 자체 빌드를 배포합니다. 제품과 웹사이트, docs.orchestrator.inc는 업스트림의 작업물입니다.
 
 ## 왜 Orchestrator.inc인가
 
@@ -165,18 +167,56 @@
 
 ## 설치
 
-[orchestrator.inc/download](https://orchestrator.inc/download/) 또는 [GitHub Releases](https://github.com/OrchestratorInc/agent-orchestrator/releases/latest)에서 다운로드하세요. 앱은 자동으로 업데이트됩니다.
+이 포크는 [최신 릴리스](https://github.com/AronPerez/agent-orchestrator/releases/latest)에서 받으세요. orchestrator.inc의 다운로드 페이지, Homebrew의 `agent-orchestrator` cask, winget 패키지는 모두 **업스트림** 앱을 설치합니다.
 
 | 플랫폼 | 다운로드 |
 | :-- | :-- |
-| **macOS** (Apple silicon) | [`Orchestrator-darwin-arm64.dmg`](https://github.com/OrchestratorInc/agent-orchestrator/releases/latest/download/Orchestrator-darwin-arm64.dmg) |
-| **macOS** (Intel) | [`Orchestrator-darwin-x64.dmg`](https://github.com/OrchestratorInc/agent-orchestrator/releases/latest/download/Orchestrator-darwin-x64.dmg) |
-| **Windows** | [`agent-orchestrator-win32-x64.exe`](https://github.com/OrchestratorInc/agent-orchestrator/releases/latest/download/agent-orchestrator-win32-x64.exe) |
-| **Linux** (AppImage) | [`agent-orchestrator-linux-x64.AppImage`](https://github.com/OrchestratorInc/agent-orchestrator/releases/latest/download/agent-orchestrator-linux-x64.AppImage) |
-| **Linux** (Debian/Ubuntu) | [`agent-orchestrator-linux-x64.deb`](https://github.com/OrchestratorInc/agent-orchestrator/releases/latest/download/agent-orchestrator-linux-x64.deb) |
-| **Linux** (Fedora/RHEL) | [`agent-orchestrator-linux-x64.rpm`](https://github.com/OrchestratorInc/agent-orchestrator/releases/latest/download/agent-orchestrator-linux-x64.rpm) |
+| **macOS** (Apple silicon) | [`agent-orchestrator-darwin-arm64.dmg`](https://github.com/AronPerez/agent-orchestrator/releases/latest/download/agent-orchestrator-darwin-arm64.dmg) |
+| **macOS** (Intel) | [`agent-orchestrator-darwin-x64.dmg`](https://github.com/AronPerez/agent-orchestrator/releases/latest/download/agent-orchestrator-darwin-x64.dmg) |
+| **Linux x64** (AppImage) | [`agent-orchestrator-linux-x64.AppImage`](https://github.com/AronPerez/agent-orchestrator/releases/latest/download/agent-orchestrator-linux-x64.AppImage) |
+| **Linux x64** (Debian/Ubuntu) | [`agent-orchestrator-linux-x64.deb`](https://github.com/AronPerez/agent-orchestrator/releases/latest/download/agent-orchestrator-linux-x64.deb) |
+| **Linux x64** (Fedora/RHEL) | [`agent-orchestrator-linux-x64.rpm`](https://github.com/AronPerez/agent-orchestrator/releases/latest/download/agent-orchestrator-linux-x64.rpm) |
+| **헤드리스 호스트** (Linux x64) | [`ao-host-linux-x64.tar.gz`](https://github.com/AronPerez/agent-orchestrator/releases/latest/download/ao-host-linux-x64.tar.gz) |
+| **헤드리스 호스트** (Linux arm64) | [`ao-host-linux-arm64.tar.gz`](https://github.com/AronPerez/agent-orchestrator/releases/latest/download/ao-host-linux-arm64.tar.gz) |
 
-Orchestrator.inc를 열고 관리할 저장소를 지정하세요. 데스크톱 앱이 데몬을 실행하므로 CLI는 필요하지 않습니다. 에이전트 CLI 설정 및 문제 해결은 [설치 가이드](https://docs.orchestrator.inc/installation)를 참고하세요.
+Windows 빌드는 없습니다. macOS 앱은 서명과 공증을 거쳤습니다. macOS 앱과 AppImage는 이 포크의 릴리스에서 스스로 업데이트합니다. `.deb`와 `.rpm`은 그렇지 않으므로 새 릴리스마다 같은 방법으로 설치하세요. 체크섬은 [`SHA256SUMS`](https://github.com/AronPerez/agent-orchestrator/releases/latest/download/SHA256SUMS)에 있습니다([확인 방법](../RELEASING.md#verifying-a-download)).
+
+포크는 업스트림과 같은 앱 식별자와 `~/.ao` 데이터를 사용하므로 **설치하면 업스트림 설치를 대체합니다**. 되돌리는 것은 안전하지 않을 수 있습니다([이유](../RELEASING.md#installing)). 업스트림 앱이나 직접 빌드한 앱은 포크 릴리스로 자동 업데이트되지 않으니, 처음 한 번은 직접 설치하세요.
+
+앱을 열고 관리할 저장소를 지정하세요. 앱이 데몬을 대신 실행하므로 CLI는 필요하지 않습니다. 에이전트 CLI 설정과 문제 해결은 업스트림의 [설치 가이드](https://docs.orchestrator.inc/installation)를 참고하세요.
+
+### Homebrew
+
+macOS 13 이상에서는 다음 명령으로 같은 앱을 설치하고 `ao`를 `PATH`에 추가합니다.
+
+```bash
+brew install --cask aronperez/tap/agent-orchestrator-fork
+```
+
+응용 프로그램에 이미 있는 Agent Orchestrator를 바꾸려면 `--force`를 붙이세요. 업스트림 cask를 설치했다면 먼저 `brew uninstall --cask agent-orchestrator`를 실행하세요. 두 가지를 함께 설치할 수 없습니다. 앱이 스스로 업데이트하므로 `--greedy`를 주지 않으면 `brew upgrade`는 건너뜁니다.
+
+### Linux 패키지
+
+```bash
+chmod +x agent-orchestrator-linux-x64.AppImage && ./agent-orchestrator-linux-x64.AppImage
+sudo apt install ./agent-orchestrator-linux-x64.deb   # Debian/Ubuntu
+sudo dnf install ./agent-orchestrator-linux-x64.rpm   # Fedora/RHEL
+```
+
+### 헤드리스 호스트
+
+systemd가 있는 Debian 또는 Ubuntu(x64 또는 arm64)에서 root가 아니라 에이전트를 실행할 사용자로 실행하세요. 패키지 설치에는 `sudo`를 사용합니다.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/AronPerez/agent-orchestrator/develop/scripts/bootstrap-fork-host.sh | bash
+
+# 또는 특정 릴리스 설치
+curl -fsSL https://raw.githubusercontent.com/AronPerez/agent-orchestrator/develop/scripts/bootstrap-fork-host.sh | bash -s -- --release v0.15.3-fork.2
+```
+
+[`bootstrap-fork-host.sh`](../scripts/bootstrap-fork-host.sh)는 릴리스에서 `ao-host-linux-*.tar.gz`를 내려받아 SHA-256을 확인한 뒤 systemd 사용자 서비스로 설치합니다. 업데이트하려면 다시 실행하세요. 호스트에는 Cloudflare 퀵 터널로 접속합니다. 자신의 네트워크에서 일반 HTTP를 쓰려면 `--lan`을 지정하세요.
+
+계정 로그인을 권하면 Ctrl-C를 누르세요. 포크 빌드는 계정을 사용하지 않습니다. 그런 다음 데스크톱 앱에서 **Settings → Remote hosts**를 열고 **Connect to remote hosts**를 켠 뒤, 출력된 주소와 페어링 코드로 **Add host**를 사용하세요. 코드는 10분 동안 한 번만 쓸 수 있으며, 설치 스크립트가 새 코드를 만드는 명령도 알려 줍니다.
 
 ## 문서
 
@@ -216,6 +256,8 @@ Orchestrator.inc를 열고 관리할 저장소를 지정하세요. 데스크톱 
 </a>
 
 ## 제품 텔레메트리
+
+**이 포크에서는 텔레메트리가 꺼져 있습니다.** 포크 빌드에는 Sentry DSN이나 PostHog 키가 없고, Settings > General > Privacy의 두 스위치는 처음부터 꺼져 있습니다([자세히](../RELEASING.md#telemetry-is-off-in-fork-builds)). 이 절의 나머지는 키가 설정되어 있고 사용자가 동의한 경우의 업스트림 동작을 설명합니다.
 
 Orchestrator.inc는 제한된 사용 및 안정성 텔레메트리를 수집하며, 코드, 프롬프트, 에이전트 대화, 자격 증명은 절대 수집하지 않습니다. 여기에는 설치 ID와 GitHub 사용자 이름이 포함됩니다. AO Cloud에 로그인하면 AO Cloud 사용자 ID와 해당 계정의 이메일 주소도 포함되며, 이는 PostHog person 속성으로 한 번 설정됩니다(git config에서 읽지 않음). Settings > General > Privacy > Share usage analytics에서 모두 끌 수 있으며, 이 설정은 데스크톱, 데몬, 페어링된 휴대폰에 모두 적용됩니다. [수집 항목과 옵트아웃 방법 자세히 보기](../docs/telemetry.md).
 

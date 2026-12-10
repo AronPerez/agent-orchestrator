@@ -10,16 +10,16 @@
   运行一整支编程智能体队伍，同时让分支、评审和 CI 失败始终可控。
 </p>
 
-[![GitHub stars](https://img.shields.io/github/stars/OrchestratorInc/agent-orchestrator?style=flat&logo=github&color=1A9BF0)](https://github.com/OrchestratorInc/agent-orchestrator/stargazers)
-[![GitHub release](https://img.shields.io/github/v/release/OrchestratorInc/agent-orchestrator?style=flat&logo=github&color=1A9BF0)](https://github.com/OrchestratorInc/agent-orchestrator/releases/latest)
-[![GitHub downloads](https://img.shields.io/github/downloads/OrchestratorInc/agent-orchestrator/total?style=flat&logo=github&color=1A9BF0)](https://github.com/OrchestratorInc/agent-orchestrator/releases)
+[![Upstream GitHub stars](https://img.shields.io/github/stars/OrchestratorInc/agent-orchestrator?style=flat&logo=github&color=1A9BF0&label=upstream%20stars)](https://github.com/OrchestratorInc/agent-orchestrator)
+[![Fork release](https://img.shields.io/github/v/release/AronPerez/agent-orchestrator?style=flat&logo=github&color=1A9BF0&label=fork%20release)](https://github.com/AronPerez/agent-orchestrator/releases/latest)
+[![Fork downloads](https://img.shields.io/github/downloads/AronPerez/agent-orchestrator/total?style=flat&logo=github&color=1A9BF0&label=fork%20downloads)](https://github.com/AronPerez/agent-orchestrator/releases)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-0B1A33?style=flat)](../LICENSE)
 [![X](https://img.shields.io/badge/@useOrchestrator-0B1A33?style=flat&logo=x&logoColor=white)](https://x.com/useOrchestrator)
 [![Discord](https://img.shields.io/badge/Discord-5865F2?style=flat&logo=discord&logoColor=white)](https://discord.com/invite/UZv7JjxbwG)
 
 <br />
 
-[**获取 Orchestrator.inc**](https://orchestrator.inc) &nbsp;&bull;&nbsp; [文档](https://docs.orchestrator.inc) &nbsp;&bull;&nbsp; [版本](https://github.com/OrchestratorInc/agent-orchestrator/releases) &nbsp;&bull;&nbsp; [参与贡献](../CONTRIBUTING.md) &nbsp;&bull;&nbsp; [Discord](https://discord.com/invite/UZv7JjxbwG)
+[**安装**](#安装) &nbsp;&bull;&nbsp; [文档](https://docs.orchestrator.inc) &nbsp;&bull;&nbsp; [版本](https://github.com/AronPerez/agent-orchestrator/releases) &nbsp;&bull;&nbsp; [上游](https://github.com/OrchestratorInc/agent-orchestrator) &nbsp;&bull;&nbsp; [参与贡献](../CONTRIBUTING.md) &nbsp;&bull;&nbsp; [Discord](https://discord.com/invite/UZv7JjxbwG)
 
 [English](../README.md) · **简体中文** · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [Português (Brasil)](README.pt-BR.md)
 
@@ -30,6 +30,8 @@
 </div>
 
 <br />
+
+> **这是一个分支版本。** [AronPerez/agent-orchestrator](https://github.com/AronPerez/agent-orchestrator) 基于 [Orchestrator.inc](https://orchestrator.inc) 背后的项目 [OrchestratorInc/agent-orchestrator](https://github.com/OrchestratorInc/agent-orchestrator)，发布自己的构建版本：[关闭遥测](#产品遥测)，且不提供 Cloud 登录。产品本身、官网和 docs.orchestrator.inc 都是上游的成果。
 
 ## 为什么选择 Orchestrator.inc
 
@@ -165,18 +167,56 @@
 
 ## 安装
 
-从 [orchestrator.inc/download](https://orchestrator.inc/download/) 或 [GitHub Releases](https://github.com/OrchestratorInc/agent-orchestrator/releases/latest) 下载。应用会自动更新。
+请从[最新发布版本](https://github.com/AronPerez/agent-orchestrator/releases/latest)获取本分支。orchestrator.inc 的下载页、Homebrew 的 `agent-orchestrator` cask 以及 winget 软件包安装的都是**上游**的应用。
 
 | 平台 | 下载 |
 | :-- | :-- |
-| **macOS**（Apple 芯片） | [`Orchestrator-darwin-arm64.dmg`](https://github.com/OrchestratorInc/agent-orchestrator/releases/latest/download/Orchestrator-darwin-arm64.dmg) |
-| **macOS**（Intel） | [`Orchestrator-darwin-x64.dmg`](https://github.com/OrchestratorInc/agent-orchestrator/releases/latest/download/Orchestrator-darwin-x64.dmg) |
-| **Windows** | [`agent-orchestrator-win32-x64.exe`](https://github.com/OrchestratorInc/agent-orchestrator/releases/latest/download/agent-orchestrator-win32-x64.exe) |
-| **Linux**（AppImage） | [`agent-orchestrator-linux-x64.AppImage`](https://github.com/OrchestratorInc/agent-orchestrator/releases/latest/download/agent-orchestrator-linux-x64.AppImage) |
-| **Linux**（Debian/Ubuntu） | [`agent-orchestrator-linux-x64.deb`](https://github.com/OrchestratorInc/agent-orchestrator/releases/latest/download/agent-orchestrator-linux-x64.deb) |
-| **Linux**（Fedora/RHEL） | [`agent-orchestrator-linux-x64.rpm`](https://github.com/OrchestratorInc/agent-orchestrator/releases/latest/download/agent-orchestrator-linux-x64.rpm) |
+| **macOS** (Apple silicon) | [`agent-orchestrator-darwin-arm64.dmg`](https://github.com/AronPerez/agent-orchestrator/releases/latest/download/agent-orchestrator-darwin-arm64.dmg) |
+| **macOS** (Intel) | [`agent-orchestrator-darwin-x64.dmg`](https://github.com/AronPerez/agent-orchestrator/releases/latest/download/agent-orchestrator-darwin-x64.dmg) |
+| **Linux x64** (AppImage) | [`agent-orchestrator-linux-x64.AppImage`](https://github.com/AronPerez/agent-orchestrator/releases/latest/download/agent-orchestrator-linux-x64.AppImage) |
+| **Linux x64** (Debian/Ubuntu) | [`agent-orchestrator-linux-x64.deb`](https://github.com/AronPerez/agent-orchestrator/releases/latest/download/agent-orchestrator-linux-x64.deb) |
+| **Linux x64** (Fedora/RHEL) | [`agent-orchestrator-linux-x64.rpm`](https://github.com/AronPerez/agent-orchestrator/releases/latest/download/agent-orchestrator-linux-x64.rpm) |
+| **无界面主机** (Linux x64) | [`ao-host-linux-x64.tar.gz`](https://github.com/AronPerez/agent-orchestrator/releases/latest/download/ao-host-linux-x64.tar.gz) |
+| **无界面主机** (Linux arm64) | [`ao-host-linux-arm64.tar.gz`](https://github.com/AronPerez/agent-orchestrator/releases/latest/download/ao-host-linux-arm64.tar.gz) |
 
-打开 Orchestrator.inc，并选择你希望它管理的仓库。桌面应用会为你运行守护进程，因此无需使用 CLI。有关智能体 CLI 的设置和故障排除，请参阅[安装指南](https://docs.orchestrator.inc/installation)。
+没有 Windows 版本。macOS 应用已签名并通过公证。macOS 应用和 AppImage 会从本分支的发布版本自动更新；`.deb` 和 `.rpm` 不会，请用同样的方式安装每个新版本。[`SHA256SUMS`](https://github.com/AronPerez/agent-orchestrator/releases/latest/download/SHA256SUMS) 列出了校验和（[如何校验](../RELEASING.md#verifying-a-download)）。
+
+本分支与上游使用相同的应用标识和 `~/.ao` 数据，因此**安装它会替换上游版本**，而且换回去可能并不安全（[原因](../RELEASING.md#installing)）。上游版本或自行构建的应用永远不会自动更新到本分支的版本：首次请手动安装。
+
+打开应用并指定要管理的仓库。应用会替你运行守护进程，因此不需要 CLI。智能体 CLI 的配置和故障排查见上游的[安装指南](https://docs.orchestrator.inc/installation)。
+
+### Homebrew
+
+在 macOS 13 或更高版本上，以下命令会安装同一个应用，并把 `ao` 加入你的 `PATH`：
+
+```bash
+brew install --cask aronperez/tap/agent-orchestrator-fork
+```
+
+如果“应用程序”中已有 Agent Orchestrator，请加上 `--force` 将其替换。如果装过上游的 cask，请先运行 `brew uninstall --cask agent-orchestrator`：两者不能同时安装。应用会自行更新，因此除非传入 `--greedy`，`brew upgrade` 会跳过它。
+
+### Linux 软件包
+
+```bash
+chmod +x agent-orchestrator-linux-x64.AppImage && ./agent-orchestrator-linux-x64.AppImage
+sudo apt install ./agent-orchestrator-linux-x64.deb   # Debian/Ubuntu
+sudo dnf install ./agent-orchestrator-linux-x64.rpm   # Fedora/RHEL
+```
+
+### 无界面主机
+
+在带 systemd 的 Debian 或 Ubuntu（x64 或 arm64）上，以将要运行智能体的用户身份（不要用 root）执行以下命令。安装软件包时会用到 `sudo`。
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/AronPerez/agent-orchestrator/develop/scripts/bootstrap-fork-host.sh | bash
+
+# 或安装指定的发布版本
+curl -fsSL https://raw.githubusercontent.com/AronPerez/agent-orchestrator/develop/scripts/bootstrap-fork-host.sh | bash -s -- --release v0.15.3-fork.2
+```
+
+[`bootstrap-fork-host.sh`](../scripts/bootstrap-fork-host.sh) 会从发布版本下载 `ao-host-linux-*.tar.gz`，校验其 SHA-256，并安装为 systemd 用户服务。再次运行即可升级。主机通过 Cloudflare 快速隧道访问；加上 `--lan` 可改为在自己的网络中使用明文 HTTP。
+
+如果脚本提示登录账号，请按 Ctrl-C：分支构建版本不使用账号。然后在桌面应用中打开 **Settings → Remote hosts**，开启 **Connect to remote hosts**，用脚本输出的地址和配对码执行 **Add host**。配对码只能使用一次，有效期 10 分钟；安装脚本还会给出重新生成配对码的命令。
 
 ## 文档
 
@@ -216,6 +256,8 @@
 </a>
 
 ## 产品遥测
+
+**在本分支中，遥测是关闭的。** 分支构建版本不包含 Sentry DSN 或 PostHog 密钥，Settings > General > Privacy 中的两个开关默认关闭（[详情](../RELEASING.md#telemetry-is-off-in-fork-builds)）。本节其余内容描述的是配置了密钥且你选择启用时上游的行为。
 
 Orchestrator.inc 收集有限的使用情况和可靠性遥测数据，绝不收集你的代码、提示词、智能体对话或凭据。这些数据包括安装 ID 和你的 GitHub 用户名；如果你登录了 AO Cloud，还会包括你的 AO Cloud 用户 ID 和该账号的电子邮件地址，它们只会作为 PostHog 人员属性设置一次（绝不从 git config 读取）。你可以在 Settings > General > Privacy > Share usage analytics 中将其全部关闭，该设置同时适用于桌面端、守护进程和已配对的手机。[详细了解我们收集哪些数据以及如何选择退出](../docs/telemetry.md)。
 
