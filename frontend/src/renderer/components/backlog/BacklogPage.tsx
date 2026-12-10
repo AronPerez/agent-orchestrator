@@ -3,7 +3,7 @@ import { useState } from "react";
 import { useQueries } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { ChevronDown, ExternalLink, LoaderCircle, Plus } from "@/components/app-icons";
-import { BACKLOG_PRIORITIES, backlogQueryOptions, useBacklog, type BacklogHold, type BacklogPriority } from "../../hooks/useBacklog";
+import { BACKLOG_PRIORITIES, backlogLoadFailed, backlogQueryOptions, useBacklog, type BacklogHold, type BacklogPriority } from "../../hooks/useBacklog";
 import { useProjectSettingsQuery } from "../../hooks/useProjectSettingsQuery";
 import { useProjectTickets } from "../../hooks/useProjectTickets";
 import { useQueueProjects, type QueueProject } from "../../hooks/useQueueProjects";
@@ -90,7 +90,7 @@ function ProjectQueue({ entry }: { entry: QueueProject }) {
 			{data?.truncated && queued.length > 0 ? <p className="px-1 text-caption text-muted-foreground">{t("backlog.truncated")}</p> : null}
 			{entry.offline ? (
 				<p className="rounded-lg bg-card px-3 py-2.5 text-xs text-muted-foreground">{t("backlog.offline", { host: entry.hostLabel })}</p>
-			) : query.isError && !data ? (
+			) : backlogLoadFailed(query) ? (
 				<LoadFailed onRetry={() => void query.refetch()} />
 			) : data === null ? (
 				// An older daemon has no backlog at all.
@@ -199,7 +199,7 @@ function ProjectInbox({ entry }: { entry: QueueProject }) {
 				) : null}
 			</ProjectHeading>
 			{backlog.enqueue.error ? <p role="alert" className="px-1 text-xs text-destructive">{backlog.enqueue.error.message}</p> : null}
-			{!entry.offline && backlog.query.isError && !backlog.query.data ? <LoadFailed onRetry={() => void backlog.query.refetch()} /> : null}
+			{!entry.offline && backlogLoadFailed(backlog.query) ? <LoadFailed onRetry={() => void backlog.query.refetch()} /> : null}
 			{entry.offline ? (
 				<p className="rounded-lg bg-card px-3 py-2.5 text-xs text-muted-foreground">{t("backlog.offline", { host: entry.hostLabel })}</p>
 			) : backlog.query.data === null ? (

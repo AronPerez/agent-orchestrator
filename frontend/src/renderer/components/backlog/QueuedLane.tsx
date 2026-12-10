@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronLeft, ListChecks, LoaderCircle, Plus, Zap } from "@/components/app-icons";
-import { BACKLOG_PRIORITIES, type Backlog, type BacklogPriority, type BacklogTask } from "../../hooks/useBacklog";
+import { BACKLOG_PRIORITIES, backlogLoadFailed, type Backlog, type BacklogPriority, type BacklogTask } from "../../hooks/useBacklog";
 import { formatTimeCompact } from "../../lib/format-time";
 import { Button } from "../ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "../ui/dropdown-menu";
@@ -169,7 +169,7 @@ export function QueuedLane({ backlog, projectId, hostId, runningIssues, scopeKey
 				{data?.truncated ? <p className="mb-2 text-caption text-muted-foreground">{t("backlog.truncated")}</p> : null}
 				{offlineHost ? (
 					<p className="text-xs leading-row text-muted-foreground">{t("backlog.offline", { host: offlineHost })}</p>
-				) : query.isError && !data ? (
+				) : backlogLoadFailed(query) ? (
 					<div role="alert" className="flex flex-col items-start gap-2">
 						<p className="text-xs text-muted-foreground">{t("backlog.loadFailed")}</p>
 						<Button variant="secondary" size="xs" onClick={() => void query.refetch()}>{t("backlog.retry")}</Button>

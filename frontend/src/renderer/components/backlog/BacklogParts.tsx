@@ -3,6 +3,7 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Ellipsis, Minus, Pause, Plus } from "@/components/app-icons";
 import { BACKLOG_PRIORITIES, MAX_BACKLOG_LIMIT, type Backlog, type BacklogHold, type BacklogPriority, type BacklogTask } from "../../hooks/useBacklog";
+import { useDiagnosticsEnabled } from "../../hooks/useSessionMemory";
 import type { MessageKey } from "../../i18n";
 import { labelForHost } from "../../lib/host-clients";
 import { cn } from "../../lib/utils";
@@ -162,8 +163,9 @@ export function HoldNotice({ hold, hostId, everyQueue, className }: { hold: Back
 	const resets = account && hold.resetsAt
 		? t("backlog.heldResets", { when: new Intl.DateTimeFormat(i18n.language, { weekday: "short", hour: "numeric", minute: "2-digit" }).format(new Date(hold.resetsAt)) })
 		: undefined;
-	// The memory window shows this computer only.
-	const action = account || !hostId;
+	// The memory window shows this computer only, and reads nothing with Diagnostics off.
+	const diagnostics = useDiagnosticsEnabled();
+	const action = account || (!hostId && diagnostics);
 	return (
 		<div role="status" className={cn("flex items-start gap-2 rounded-md bg-card px-2.5 py-2 text-xs leading-4", className)}>
 			<Pause className="mt-0.5 size-icon-xs shrink-0 text-status-in-review" aria-hidden="true" />
