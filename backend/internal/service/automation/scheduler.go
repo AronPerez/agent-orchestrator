@@ -136,7 +136,10 @@ func (s *Service) materializeDefinition(ctx context.Context, store schedulerStor
 		return err
 	}
 	if last.Before(definition.NextRunAt) {
-		return errors.Errorf("latest occurrence precedes schedule cursor")
+		due, err := storedAcrossClockChange(definition, last)
+		if err != nil || !due {
+			return err
+		}
 	}
 	// A zero next occurrence ends the schedule once this last one is stored.
 	occurrence, err := NextOccurrence(definition.RRuleText, definition.Timezone, last)
@@ -159,6 +162,26 @@ func (s *Service) materializeDefinition(ctx context.Context, store schedulerStor
 	}
 	_, err = store.MaterializeAutomationRuns(ctx, definition.ID, definition.NextRunAt, []domain.AutomationRun{run}, last, occurrence, now)
 	return err
+}
+
+// clockShift bounds how far a stored next run can sit from the time computed
+// now: the longest daylight-saving change.
+const clockShift = 2 * time.Hour
+
+// storedAcrossClockChange reconciles a next run stored when a skipped spring time
+// was placed elsewhere, later in some zones and earlier in others. It reports
+// whether last, the newest time due, is the run to start now; false with no
+// error means the real time has not come yet.
+func storedAcrossClockChange(definition domain.Automation, last time.Time) (bool, error) {
+	stored := definition.NextRunAt
+	if stored.Sub(last) <= clockShift && (definition.LastRunAt == nil || last.After(*definition.LastRunAt)) {
+		return true, nil
+	}
+	upcoming, err := NextOccurrence(definition.RRuleText, definition.Timezone, stored.Add(-time.Second))
+	if err == nil && upcoming.Sub(stored) <= clockShift {
+		return false, nil
+	}
+	return false, errors.Errorf("latest occurrence precedes schedule cursor")
 }
 
 // skipReason says why a schedule that runs more than once a day passes over an

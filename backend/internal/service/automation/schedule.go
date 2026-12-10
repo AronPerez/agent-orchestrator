@@ -2,6 +2,7 @@
 package automation
 
 import (
+	"iter"
 	"slices"
 	"strconv"
 	"strings"
@@ -88,11 +89,11 @@ func CanonicalizeSchedule(input ScheduleInput, now time.Time) (Schedule, error) 
 	if len(option.Bysecond) > 1 {
 		return Schedule{}, errors.Errorf("schedule frequency cannot be faster than one minute")
 	}
-	rule, err := buildRule(*option)
+	rule, err := buildRuns(*option)
 	if err != nil {
 		return Schedule{}, errors.Errorf("build rrule: %w", err)
 	}
-	next := rule.After(now, false)
+	next := rule.after(now)
 	if next.IsZero() {
 		return Schedule{}, errNoFutureOccurrence
 	}
@@ -205,7 +206,7 @@ func PreviewSchedule(input ScheduleInput, now time.Time, runsLeft *int64) (Previ
 	if err != nil {
 		return Preview{}, errors.Errorf("parse rrule: %w", err)
 	}
-	rule, err := buildRule(*option)
+	rule, err := buildRuns(*option)
 	if err != nil {
 		return Preview{}, errors.Errorf("build rrule: %w", err)
 	}
@@ -214,7 +215,7 @@ func PreviewSchedule(input ScheduleInput, now time.Time, runsLeft *int64) (Previ
 	if runsLeft != nil && *runsLeft > 0 && *runsLeft < int64(count) {
 		count = int(*runsLeft)
 	}
-	for at := schedule.NextRunAt; !at.IsZero() && len(preview.NextRuns) < count; at = rule.After(at, false) {
+	for at := schedule.NextRunAt; !at.IsZero() && len(preview.NextRuns) < count; at = rule.after(at) {
 		preview.NextRuns = append(preview.NextRuns, at.UTC())
 	}
 	if !option.Until.IsZero() {
@@ -223,6 +224,91 @@ func PreviewSchedule(input ScheduleInput, now time.Time, runsLeft *int64) (Previ
 	}
 	preview.RunsPerDay = runsPerDay(*option)
 	return preview, nil
+}
+
+// runs is when a rule fires. The library expands the plain wall clock (in UTC)
+// and each time is placed in the zone here: left to itself it puts a time the
+// spring clock change skips an hour early in some zones and an hour late in
+// others.
+type runs struct {
+	pattern *rrule.RRule
+	loc     *time.Location
+	until   time.Time
+}
+
+func buildRuns(option rrule.ROption) (runs, error) {
+	// DTSTART carries the zone the wall clock belongs to.
+	loc, until := option.Dtstart.Location(), option.Until
+	pattern := clockPattern(option)
+	if !until.IsZero() {
+		// A day's margin bounds the search; the instant itself is checked in all.
+		local := until.In(loc)
+		pattern.Until = time.Date(local.Year(), local.Month(), local.Day()+1, local.Hour(), local.Minute(), local.Second(), 0, time.UTC)
+	}
+	rule, err := buildRule(pattern)
+	return runs{pattern: rule, loc: loc, until: until}, err
+}
+
+// all yields every run in order, from the start of the rule.
+func (r runs) all() iter.Seq[time.Time] {
+	return func(yield func(time.Time) bool) {
+		next := r.pattern.Iterator()
+		var last time.Time
+		for wall, more := next(); more; wall, more = next() {
+			at := atWallClock(wall, r.loc)
+			if !r.until.IsZero() && at.After(r.until) {
+				return
+			}
+			// Skipped times fold into the one the clocks jump to.
+			if !at.After(last) {
+				continue
+			}
+			last = at
+			if !yield(at) {
+				return
+			}
+		}
+	}
+}
+
+// after is the first run strictly after t, or zero.
+func (r runs) after(t time.Time) time.Time {
+	for at := range r.all() {
+		if at.After(t) {
+			return at
+		}
+	}
+	return time.Time{}
+}
+
+// latestBy is the newest run at or before t, or zero.
+func (r runs) latestBy(t time.Time) time.Time {
+	var latest time.Time
+	for at := range r.all() {
+		if at.After(t) {
+			break
+		}
+		latest = at
+	}
+	return latest
+}
+
+// atWallClock is when loc's clocks show wall (a wall-clock time held in UTC). A
+// time the spring change skips happens when the clocks jump, so a run is never
+// early or lost.
+func atWallClock(wall time.Time, loc *time.Location) time.Time {
+	at := time.Date(wall.Year(), wall.Month(), wall.Day(), wall.Hour(), wall.Minute(), wall.Second(), 0, loc)
+	shown := time.Date(at.Year(), at.Month(), at.Day(), at.Hour(), at.Minute(), at.Second(), 0, time.UTC)
+	if shown.Equal(wall) {
+		return at
+	}
+	// For a skipped time, time.Date answers from either side of the gap,
+	// depending on the zone; the zone's boundary there is the jump.
+	start, end := at.ZoneBounds()
+	if shown.Before(wall) {
+		return end
+	}
+	return start
 }
 
 // buildRule is the only way to a rule that will be searched for occurrences. It
@@ -342,11 +428,11 @@ func NextOccurrence(rruleText, timezone string, after time.Time) (time.Time, err
 	if err != nil {
 		return time.Time{}, errors.Errorf("parse rrule: %w", err)
 	}
-	rule, err := buildRule(*option)
+	rule, err := buildRuns(*option)
 	if err != nil {
 		return time.Time{}, errors.Errorf("build rrule: %w", err)
 	}
-	next := rule.After(after, false)
+	next := rule.after(after)
 	if next.IsZero() {
 		return time.Time{}, errNoFutureOccurrence
 	}
@@ -514,11 +600,11 @@ func latestOccurrence(rruleText, timezone string, at time.Time) (time.Time, erro
 	if err != nil {
 		return time.Time{}, err
 	}
-	rule, err := buildRule(*option)
+	rule, err := buildRuns(*option)
 	if err != nil {
 		return time.Time{}, err
 	}
-	latest := rule.Before(at, true)
+	latest := rule.latestBy(at)
 	if latest.IsZero() {
 		return time.Time{}, errors.Errorf("schedule has no due occurrence")
 	}

@@ -135,8 +135,8 @@ func TestEditorWindowStartDate(t *testing.T) {
 	}
 }
 
-// Spring passes over the missing hour and autumn runs the repeated hour once,
-// with the Saturday night still ending on Sunday.
+// Spring folds the missing hour into the jump and autumn runs the repeated hour
+// once, with the Saturday night still ending on Sunday.
 func TestEditorWindowOverAClockChange(t *testing.T) {
 	loc := chicago(t)
 	var rule string
