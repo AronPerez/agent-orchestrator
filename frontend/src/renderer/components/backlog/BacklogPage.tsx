@@ -2,7 +2,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { useQueries } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { ChevronDown, ExternalLink, Plus } from "@/components/app-icons";
+import { ChevronDown, ExternalLink, LoaderCircle, Plus } from "@/components/app-icons";
 import { BACKLOG_PRIORITIES, backlogQueryOptions, useBacklog, type BacklogHold, type BacklogPriority } from "../../hooks/useBacklog";
 import { useProjectSettingsQuery } from "../../hooks/useProjectSettingsQuery";
 import { useProjectTickets } from "../../hooks/useProjectTickets";
@@ -53,7 +53,8 @@ function ProjectQueue({ entry }: { entry: QueueProject }) {
 	const data = entry.offline ? undefined : query.data;
 	const queued = data?.tasks.filter((task) => task.status === "queued" || task.status === "starting") ?? [];
 	const slots = data?.slots;
-	const next = data?.hold ? queued.find((task) => task.status === "queued") : undefined;
+	// A starting task has left the line, as on the board: only waiting ones are numbered.
+	const positions = new Map(queued.filter((task) => task.status === "queued").map((task, index) => [task.id, index + 1]));
 	const runningIssues = new Set(entry.workspace.sessions.filter((session) => !session.isTerminated && session.issueId).map((session) => session.issueId!));
 	const openBoard = () =>
 		void navigate(entry.hostId
@@ -101,11 +102,20 @@ function ProjectQueue({ entry }: { entry: QueueProject }) {
 				<p className={NOTE}>{t(data.truncated ? "backlog.truncated" : "backlog.empty")}</p>
 			) : (
 				<ul className="divide-y divide-border overflow-hidden rounded-lg bg-card">
-					{queued.map((task, index) => {
+					{queued.map((task) => {
+						const position = positions.get(task.id);
 						const hoursLeft = backlogHoursLeft(task);
 						return (
 							<li key={task.id} className="group flex min-h-9 items-center gap-2 px-3 py-1">
-								<span className="w-4 shrink-0 text-right text-caption tabular-nums text-passive">{task.id === next?.id ? <HoldMark /> : index + 1}</span>
+								<span className="w-4 shrink-0 text-right text-caption tabular-nums text-passive">
+									{position === undefined ? (
+										<LoaderCircle className="inline size-icon-xs animate-spin text-status-working" aria-label={t("backlog.starting")} />
+									) : data.hold && position === 1 ? (
+										<HoldMark />
+									) : (
+										position
+									)}
+								</span>
 								<PriorityMark priority={task.priority} />
 								<span className="w-20 shrink-0 truncate font-mono text-caption text-muted-foreground">{backlogTaskTicket(task)}</span>
 								<span className="min-w-0 flex-1">
