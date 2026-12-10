@@ -33,16 +33,16 @@ function serve(ticketAnswer: unknown = { data: { provider: "github", repo: "acme
 
 let running = new Set<string>(["github:acme/demo#4"]);
 
-function Picker({ mode, onDone }: { mode: "dialog" | "panel"; onDone?: () => void }) {
+function Picker({ onDone }: { onDone?: () => void }) {
 	const backlog = useBacklog("demo", { enabled: true });
-	return <AddToQueue backlog={backlog} projectId="demo" mode={mode} onDone={onDone} runningIssues={running} />;
+	return <AddToQueue backlog={backlog} projectId="demo" onDone={onDone} runningIssues={running} />;
 }
 
-const renderPicker = (mode: "dialog" | "panel" = "dialog", onDone?: () => void) => {
+const renderPicker = (onDone?: () => void) => {
 	const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 	const tree = () => (
 		<QueryClientProvider client={client}>
-			<Picker mode={mode} onDone={onDone} />
+			<Picker onDone={onDone} />
 		</QueryClientProvider>
 	);
 	const view = render(tree());
@@ -62,7 +62,7 @@ describe("AddToQueue", () => {
 
 	it("queues the picked tickets with their own priority, without their text in the prompt", async () => {
 		const done = vi.fn();
-		renderPicker("dialog", done);
+		renderPicker(done);
 		await userEvent.click(await screen.findByRole("checkbox", { name: "#1 Ticket #1" }));
 		await userEvent.click(screen.getByRole("checkbox", { name: "#2 Ticket #2" }));
 		await userEvent.click(screen.getByRole("button", { name: "Queue selected (2)" }));
@@ -124,7 +124,7 @@ describe("AddToQueue", () => {
 			return {};
 		});
 		const done = vi.fn();
-		renderPicker("dialog", done);
+		renderPicker(done);
 		await userEvent.click(await screen.findByRole("checkbox", { name: "#1 Ticket #1" }));
 		await userEvent.click(screen.getByRole("checkbox", { name: "#2 Ticket #2" }));
 		await userEvent.click(screen.getByRole("button", { name: "Queue selected (2)" }));
@@ -154,17 +154,10 @@ describe("AddToQueue", () => {
 		expect(queued()).toHaveLength(1);
 	});
 
-	it("queues one ticket per press in the side panel", async () => {
-		renderPicker("panel");
-		await userEvent.click(await screen.findByRole("button", { name: "Queue: #2" }));
-		await waitFor(() => expect(queued()).toHaveLength(1));
-		expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
-	});
-
 	it("keeps what is left selected when a ticket cannot be queued", async () => {
 		POST.mockResolvedValueOnce({}).mockResolvedValue({ error: { message: "Queue is full" } });
 		const done = vi.fn();
-		renderPicker("dialog", done);
+		renderPicker(done);
 		await userEvent.click(await screen.findByRole("checkbox", { name: "#1 Ticket #1" }));
 		await userEvent.click(screen.getByRole("checkbox", { name: "#2 Ticket #2" }));
 		await userEvent.click(screen.getByRole("button", { name: "Queue selected (2)" }));
