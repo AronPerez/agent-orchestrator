@@ -126,7 +126,7 @@ func TestTimestampRepairTriggerInventory(t *testing.T) {
 	// pr_cdc_update also watches the merge queue columns, which repair never writes.
 	// 2026-11-24: the upstream sync combines the decision triggers above with
 	// that pr_cdc_update; no other trigger changed.
-	// sessions_cdc_update also watches role_agent, which repair never writes,
+	// sessions_cdc_update also watches role_agent and owner_name, which repair never writes,
 	// and stamps CURRENT_TIMESTAMP into change_log.created_at when updated_at
 	// is preserved; repair already removes emitted CDC rows transactionally.
 	// telemetry_lifetime_work_sessions_* fire on INSERT and on
@@ -150,7 +150,7 @@ func TestTimestampRepairTriggerInventory(t *testing.T) {
 	// or last_error_code changes that repair never writes, and adds the standard
 	// timestamp guards of usage_browser_tool_counts. All are upstream's; the
 	// fork redefines none of them.
-	const reviewed = "ebf24033db7346041c7fb04194950084d90503a6b62c26eaf3bad1a9721b5a89"
+	const reviewed = "f58d9fc0fc1673a7df3377d617f05a6f2971bd79f71547827ca2bd69bb02ecf4"
 	if got := fmt.Sprintf("%x", hash.Sum(nil)); got != reviewed {
 		t.Fatalf("timestamp trigger inventory changed; review preservation logic before updating fingerprint: %s", got)
 	}
