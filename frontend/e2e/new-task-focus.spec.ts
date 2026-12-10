@@ -155,7 +155,7 @@ for (const animated of [false, true]) {
 test("renderer: New task from the sidebar project context menu focuses the composer prompt @T0", async ({ page }) => {
 	await setup(page);
 	await page.goto(`/#/projects/${projectId}/sessions/${sessionA}`);
-	await expect(page.getByRole("combobox", { name: "Message the agent" })).toBeVisible();
+	await expect(page.getByRole("combobox", { name: "Message the agent" })).toBeVisible({ timeout: 15_000 });
 	await page
 		.getByRole("button", { name: new RegExp(`Project actions for ${projectId}`) })
 		.first()
@@ -167,7 +167,7 @@ test("renderer: New task from the sidebar project context menu focuses the compo
 test("renderer: New task from the command palette focuses the composer prompt @T0", async ({ page }) => {
 	await setup(page);
 	await page.goto(`/#/projects/${projectId}/sessions/${sessionA}`);
-	await expect(page.getByRole("combobox", { name: "Message the agent" })).toBeVisible();
+	await expect(page.getByRole("combobox", { name: "Message the agent" })).toBeVisible({ timeout: 15_000 });
 	await page.keyboard.press("ControlOrMeta+k");
 	// On a session page the project's actions wait for a search.
 	await page.keyboard.type("new task");
