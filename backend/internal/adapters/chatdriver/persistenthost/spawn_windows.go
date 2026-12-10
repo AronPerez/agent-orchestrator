@@ -37,19 +37,19 @@ func spawnDetached(ctx context.Context, cfg Config) error {
 			// launch record so recovery can fence the provider tree.
 			releaseErr := cmd.Process.Release()
 			return errors.Join(
-				fmt.Errorf("publish detached chat host readiness: %w", err),
+				errors.Errorf("publish detached chat host readiness: %w", err),
 				releaseErr,
 			)
 		}
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
-		return fmt.Errorf("publish detached chat host readiness: %w", err)
+		return errors.Errorf("publish detached chat host readiness: %w", err)
 	}
 	if err := cmd.Process.Release(); err != nil {
 		// Readiness already admitted the detached child, which may have started
 		// its provider. Preserve the launch fence for recovery instead of turning
 		// a process-handle failure into proof that no external effect occurred.
-		return fmt.Errorf("%w: release detached chat host: %w", ErrOwnershipInconclusive, err)
+		return errors.Errorf("%w: release detached chat host: %w", ErrOwnershipInconclusive, err)
 	}
 	return nil
 }
