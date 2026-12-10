@@ -99,6 +99,16 @@ describe("a queue that cannot be read", () => {
 		expect(await screen.findByRole("button", { name: "Retry" })).toBeInTheDocument();
 	});
 
+	it("says so on a folded lane, which opens to the error and Retry", async () => {
+		window.localStorage.setItem("ao.board.queued-lane.v1", JSON.stringify({ web: true }));
+		GET.mockResolvedValue(FAILED);
+		wrap(<Lane />);
+		const strip = screen.getByRole("button", { name: "Show the Queued lane" });
+		await vi.waitFor(() => expect(strip).toHaveAccessibleDescription("Couldn't load the queue."));
+		await userEvent.click(strip);
+		expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+	});
+
 	it("drops the error when the next read finds a machine with no backlog", async () => {
 		const answer = failThenWait();
 		wrap(<BacklogPage />);
