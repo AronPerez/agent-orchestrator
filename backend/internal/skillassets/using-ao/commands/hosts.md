@@ -4,6 +4,10 @@ Sign this machine in to the user's Orchestrator account, list the account's
 machines, run commands on one of them, and let the user's other devices reach
 this machine.
 
+This fork's desktop app has no account sign-in, so it never lists the account's
+machines: pair it by hand, with the address and one-time code from `ao remote
+pair`. Signing in and linking serve the phone app and upstream's desktop app.
+
 ## Syntax
 
 ```
@@ -85,28 +89,23 @@ non-root user with `sudo`. No inbound ports.
    minutes).
 
    If the user's network does not allow a Cloudflare tunnel, end it with
-   `bash -s -- --lan` instead and skip steps 3 to 6. The user then reaches the VM
-   over a VPN or trusted LAN and adds it in **Settings → Remote hosts → Add
-   host** with the `Address:` and code from `~/.local/bin/ao remote pair`.
+   `bash -s -- --lan` instead. The user then reaches the VM over a VPN or trusted
+   LAN, and step 3 prints that address.
 
-3. Start the sign-in in the background, then read the link:
+3. Pair it with the user's desktop. Ask them to open **Settings → Remote
+   hosts**, turn on **Connect to remote hosts**, choose **Add host**, and tell you
+   when that form is open. Then:
 
    ```bash
-   ssh USER@HOST 'nohup ~/.local/bin/ao remote on --no-qr > ~/.ao/link.log 2>&1 < /dev/null & sleep 5; cat ~/.ao/link.log'
+   ssh USER@HOST '~/.local/bin/ao remote pair'
    ```
 
-4. Give the user the `https://…/device?user_code=…` link and its code. Ask them
-   to open it, check that the page shows the same code, and sign in within 5
-   minutes.
+   Give them the `Address:` and `Pairing code:` lines, only to them, and write the
+   code nowhere else. One device can use it, within 10 minutes; run the command
+   again if it expires. The tunnel's address changes when the VM restarts, and
+   they then add the host again.
 
-5. When they confirm, read the log again. Success is
-   `Linked "<name>" to <email>.` or `already linked`, then
-   `Address: https://h-….useao.dev`. Do not repeat its `Pairing code:` line. If
-   it says the link expired, repeat step 3.
-
-6. Remove the log: `ssh USER@HOST 'rm -f ~/.ao/link.log'`.
-
-7. Make the VM ready for work. Run each check over SSH and fix what it reports:
+4. Make the VM ready for work. Run each check over SSH and fix what it reports:
    - `~/.local/bin/ao agent ls --refresh` must show the user's coding agent
      `installed` and `authorized`. You cannot install or sign in to an agent for
      them: ask them to open **Settings → Harness** in the desktop app, select
@@ -118,15 +117,37 @@ non-root user with `sudo`. No inbound ports.
      run `git clone` on the VM and each `ao` command as
      `ssh USER@HOST '~/.local/bin/ao …'`.
 
-Tell the user that the machine appears within about 30 seconds on devices
-signed in to that account, and that the desktop app looks for new machines only
-while its window is open.
+## Link it to an Orchestrator account instead
+
+Only for the phone app or upstream's desktop app, after step 2 above:
+
+1. Start the sign-in in the background, then read the link:
+
+   ```bash
+   ssh USER@HOST 'nohup ~/.local/bin/ao remote on --no-qr > ~/.ao/link.log 2>&1 < /dev/null & sleep 5; cat ~/.ao/link.log'
+   ```
+
+2. Give the user the `https://…/device?user_code=…` link and its code. Ask them
+   to open it, check that the page shows the same code, and sign in within 5
+   minutes.
+
+3. When they confirm, read the log again. Success is
+   `Linked "<name>" to <email>.` or `already linked`, then
+   `Address: https://h-….useao.dev`. Do not repeat its `Pairing code:` line. If
+   it says the link expired, repeat step 1.
+
+4. Remove the log: `ssh USER@HOST 'rm -f ~/.ao/link.log'`.
+
+The machine then appears within about 30 seconds on devices signed in to that
+account.
 
 ## If it does not show up
 
 | Symptom | Fix |
 |---|---|
-| Not listed on the user's desktop | The Orchestrator window must be open and signed in to the same account. On the host, `ao remote` shows `Fixed address`. |
+| The desktop refuses the code | It was used or is older than 10 minutes. Run `ao remote pair` again. |
+| A hand-paired host went offline after the VM restarted | The tunnel's address changed. `ao remote` shows the new one; the user adds the host again. |
+| Linked, but not listed on the user's phone or upstream desktop | That app must be open and signed in to the same account. On the host, `ao remote` shows `Fixed address`. |
 | `login` says to run `remote on` | `login` only signs in. Run `ao remote on` to add this machine to the account. |
 | Listed but does not connect, on a desktop that paired by hand earlier | The host's password changed since. The user removes the host in **Settings → Remote hosts**; it comes back with the account's credential within 30 seconds. |
 | Link expired | Run `ao remote on` again. |

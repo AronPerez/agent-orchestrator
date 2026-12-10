@@ -19,7 +19,26 @@ Where available, Orchestrator can manage a remote-access connector using `cloudf
 
 ## Use this desktop from another machine
 
-When both computers are signed in to the same AO account, you do not need the address or password. On the computer you want to connect to, open **Settings → Remote hosts** and turn on **Allow access from your devices**. Orchestrator links the computer to your account under its computer name, then starts its authenticated remote listener and a `cloudflared` tunnel at the computer's fixed address; this takes about 20 seconds. Your other desktops signed in to the account with **Connect to remote hosts** on, and phones signed in to it, list the computer within about 30 seconds. Turning the switch off stops remote access, which also disconnects phones paired through Connect Mobile, and removes the computer from your account. Cloudflare terminates TLS and can read tunneled traffic.
+This fork's desktop app has no AO account sign-in, so you pair computers by hand, with an address and a one-time code.
+
+1. On the computer you want to reach, open **Settings → Mobile** and choose **Generate**. This turns on the authenticated remote listener, and a `cloudflared` tunnel where it is available.
+2. In a terminal on that computer, show the address and a pairing code:
+
+   ```bash
+   ao remote pair
+   ```
+
+   If it reports that remote access is off, finish step 1 first. On a trusted network you can instead run `ao remote on --lan-only`, which serves plain HTTP on the LAN.
+
+3. On the other desktop, open **Settings → Remote hosts**, turn on **Connect to remote hosts**, and use **Add host** with that address and code. A code pairs one device, within 10 minutes; run `ao remote pair` again for another.
+
+The tunnel starts asynchronously; run `ao remote` until an HTTPS address appears. The tunnel's address changes when the host restarts, so add the host again with the new address. Cloudflare terminates TLS and can read tunneled traffic. A displayed `http://` address works only on a trusted network that can reach it.
+
+Enable **Connect to remote hosts** in **Settings → General → Advanced** or **Settings → Remote hosts**; both switches share the same preference. Neither needs a sign-in or Developer mode.
+
+If `ao` is missing from your Mac's PATH or points to an old install, use the current desktop app's bundled CLI instead: `"/Applications/Agent Orchestrator.app/Contents/Resources/daemon/ao" remote pair`. Adjust the app path if you installed or named it differently. Releases before `ao remote` name these commands `ao remote-host pair`, `enable` and `status`.
+
+On macOS, **Quit / Cmd+Q** closes the desktop window and removes AO from the Dock while its tray, daemon, and enabled remote access keep running. Use the tray's **Quit AO Completely** to stop the app-owned server. The host must stay awake and reachable; closing the window does not enable remote access by itself.
 
 ## Connect a VM or other headless machine
 
@@ -31,35 +50,17 @@ curl -fsSL https://raw.githubusercontent.com/AronPerez/agent-orchestrator/develo
 
 This installs the latest release of this fork, which publishes no nightlies. To build the `develop` branch instead of installing a release, end the command with `bash -s -- --source-ref develop`.
 
-It installs AO as a service that keeps running after you log out, then prints a sign-in link and a QR code. Open the link on any device, or scan the code with your phone, check that the page shows the same code as the terminal, and sign in to your AO account. The VM joins your account the same way as a desktop, at a fixed address, and keeps your sign-in so `ao hosts` and `--host` work there; `ao logout` removes it. Your desktops and phones signed in to that account list it within about 30 seconds; the desktop looks for new machines only while its window is open.
+It installs AO as a service that keeps running after you log out, then offers a sign-in link. This fork's desktop app cannot sign in, so press **Ctrl-C** at the link (run without a terminal, the installer skips it). It then prints the address and a one-time pairing code. On your desktop, open **Settings → Remote hosts**, turn on **Connect to remote hosts**, and use **Add host** with them.
 
-If the link expired, or AO was already installed on the machine with remote access off, run `ao remote on` there: it prints a new link and turns on remote access, so your other devices can reach the VM. See [Self-hosted remote hosts](https://github.com/AronPerez/agent-orchestrator/blob/develop/docs/self-hosted-remote.md) for other install options, agent setup over SSH, and troubleshooting.
+For another code, or once the first expires, run `ao remote pair` on the VM (`~/.local/bin/ao remote pair` if `ao` is not on its `PATH`). The tunnel's address changes when the VM restarts: `ao remote` shows the new one, and you add the host again.
 
-## Pair without an account
-
-To connect a machine without linking it to your account, open Orchestrator on the machine you want to connect to. With the current `ao` CLI, show its address and a one-time pairing code without changing remote access:
-
-```bash
-ao remote pair
-```
-
-If it reports that remote access is off, turn it on under **Connect Mobile** in Orchestrator's settings on that machine, then run `ao remote pair` again. On a trusted network you can instead run `ao remote on --lan-only`, which needs no account and serves plain HTTP on the LAN.
-
-The tunnel starts asynchronously; run `ao remote` until an HTTPS address appears. On the other desktop, sign in to Orchestrator and open **Settings → Remote hosts → Add host**, then enter that address and the pairing code. A code pairs one device, within 10 minutes; run `ao remote pair` again for another. Cloudflare terminates TLS and can read tunneled traffic. Until a signed-in desktop adds the machine, it uses a quick tunnel whose address changes on restart; once added, it moves to a fixed address that your devices follow.
-
-Local pairing and remote session management do not require AO Cloud sign-in or Developer mode. Account host synchronization requires sign-in. Enable **Connect to remote hosts** in **Settings → General → Advanced** or **Settings → Remote hosts**; both switches share the same preference.
-
-If the host already has LAN access enabled, its displayed HTTP address works only on a trusted reachable network. `ao remote on` adds HTTPS access while keeping that LAN listener, and adds the machine to your account.
-
-If `ao` is missing from your Mac's PATH or points to an old install, use the current desktop app's bundled CLI instead: `"/Applications/Agent Orchestrator.app/Contents/Resources/daemon/ao" remote pair`. Adjust the app path if you installed or named it differently. Releases before `ao remote` name these commands `ao remote-host pair`, `enable` and `status`.
-
-On macOS, **Quit / Cmd+Q** closes the desktop window and removes AO from the Dock while its tray, daemon, and enabled remote access keep running. Use the tray's **Quit AO Completely** to stop the app-owned server. The host must stay awake and reachable; closing the window does not enable remote access by itself.
+Signing in at the link instead adds the VM to an AO account, which the phone app and upstream's desktop app can use; `ao hosts` and `--host` then work on the VM, and `ao logout` removes the sign-in. See [Self-hosted remote hosts](https://github.com/AronPerez/agent-orchestrator/blob/develop/docs/self-hosted-remote.md) for other install options, agent setup over SSH, and troubleshooting.
 
 ## Tailscale
 
-By default phones and other computers reach this computer through Orchestrator's tunnel. To keep them on your tailnet instead, turn on **Use Tailscale** under **Settings → Mobile → Advanced** or **Settings → Remote hosts → This computer**; both show the same switch. Orchestrator checks that Tailscale is installed and signed in on this computer, that MagicDNS and HTTPS certificates are on for your tailnet, and that no other app serves Tailscale's HTTPS port. It then points `tailscale serve` at the authenticated mobile listener, confirms `https://<computer>.<tailnet>.ts.net` reaches it, and only then stops the tunnel. The pairing code carries that HTTPS address, which iPhones accept. Install Tailscale on the phone and sign in to the same tailnet. On the same Wi-Fi, devices still connect directly over the LAN address. Turning the switch off brings the tunnel back.
+By default phones and other computers reach this computer through Orchestrator's tunnel. To keep them on your tailnet instead, turn on **Use Tailscale** under **Settings → Mobile → Advanced**. Orchestrator checks that Tailscale is installed and signed in on this computer, that MagicDNS and HTTPS certificates are on for your tailnet, and that no other app serves Tailscale's HTTPS port. It then points `tailscale serve` at the authenticated mobile listener, confirms `https://<computer>.<tailnet>.ts.net` reaches it, and only then stops the tunnel. The pairing code carries that HTTPS address, which iPhones accept. Install Tailscale on the phone and sign in to the same tailnet. On the same Wi-Fi, devices still connect directly over the LAN address. Turning the switch off brings the tunnel back.
 
-If a check fails, the switch stays off and names what to fix. Orchestrator never replaces another app's `tailscale serve` route on port 443. On Linux, `tailscale serve` may first need `sudo tailscale set --operator=$USER`. If Tailscale stops later, the phone cannot connect until it runs again; Orchestrator does not fall back to the tunnel. With **Allow access from your devices** on, your account lists this computer at its Tailscale address instead of the tunnel, so your signed-in devices on the same tailnet open it without a password; devices off the tailnet cannot reach it. Turning Use Tailscale on or off moves that listing within about a minute.
+If a check fails, the switch stays off and names what to fix. Orchestrator never replaces another app's `tailscale serve` route on port 443. On Linux, `tailscale serve` may first need `sudo tailscale set --operator=$USER`. If Tailscale stops later, the phone cannot connect until it runs again; Orchestrator does not fall back to the tunnel.
 
 A direct plaintext LAN or `100.x` Tailscale address remains suitable only for a trusted network, and iOS blocks cleartext requests to `100.64.0.0/10`. The phone races only the endpoints in the offer, and uses TLS only when an endpoint is marked `secure: true`.
 

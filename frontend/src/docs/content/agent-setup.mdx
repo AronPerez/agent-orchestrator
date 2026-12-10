@@ -15,6 +15,14 @@ If the desktop app is already installed, [Set up with your coding agent](/guides
    curl -fsSL https://raw.githubusercontent.com/AronPerez/agent-orchestrator/develop/scripts/install.sh | sh
    ```
 
+   The installer puts `ao` in `~/.local/bin`, which your current shell may not have on its `PATH`. Add it before the next step, ahead of any older `ao`:
+
+   ```bash
+   export PATH="$HOME/.local/bin:$PATH"
+   ```
+
+   This lasts for the current shell; the installer prints the line that keeps it for new ones.
+
    On macOS the fork publishes no command-line package, so install the desktop app with `brew install --cask aronperez/tap/agent-orchestrator-fork`, then open it. There is no Windows build.
 
 2. Set up the repository in one command. `ao setup` starts or reuses the daemon, picks a ready coding agent (the one you are running in, when it can tell), checks GitHub access, and registers the repository that contains the current directory:
@@ -67,6 +75,7 @@ If `ao` isn't on your `PATH`, call the bundled copy by its full path:
 | Platform | Bundled `ao` |
 | --- | --- |
 | macOS | `/Applications/Agent Orchestrator.app/Contents/Resources/daemon/ao` |
+| Linux one-line installer | `~/.local/bin/ao` |
 | Linux `.deb` / `.rpm` | `resources/daemon/ao` inside the app's install folder |
 
 Use the bundled `ao`, not the legacy npm package `@aoagents/ao`, which is frozen at `0.10.3`. To put the bundled `ao` on the `PATH` on macOS, or on Linux with a `.deb` or `.rpm` install, a person can open **Settings → General** and choose **Install** beside **ao command**. See [Run the CLI](/cli#run-the-cli).
