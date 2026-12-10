@@ -7,6 +7,7 @@ import { projectQueryKey } from "./useProjectSettingsQuery";
 
 export type BacklogTask = components["schemas"]["BacklogTaskResponse"];
 export type BacklogSlots = components["schemas"]["BacklogSlotsResponse"];
+export type BacklogHold = components["schemas"]["BacklogHoldResponse"];
 export const BACKLOG_PRIORITIES = ["urgent", "high", "normal", "low"] as const;
 export type BacklogPriority = (typeof BACKLOG_PRIORITIES)[number];
 export const MAX_BACKLOG_LIMIT = 100;
@@ -46,6 +47,30 @@ export function useBacklogHistory(projectId: string, { hostId, enabled }: { host
 	});
 }
 
+/** The live queue's read, shared so one query serves every view of a project. */
+export const backlogQueryOptions = (projectId: string, hostId: string | undefined, enabled: boolean) => ({
+	queryKey: backlogQueryKey(projectId, hostId),
+	enabled,
+	refetchInterval: REFRESH_MS,
+	queryFn: async () => {
+		const { data, error, response } = await clientForSessionHost(hostId).GET("/api/v1/backlog", {
+			params: { query: { project: projectId } },
+		});
+		if (response?.status === 404 || response?.status === 501) return null;
+		if (error) throw apiErrorException(error);
+		if (!Array.isArray(data?.tasks)) return null;
+		const project = data.projects?.find((candidate) => candidate.projectId === projectId);
+		return {
+			tasks: data.tasks,
+			slots: project?.slots,
+			// Why the next task is not being started, if something holds it.
+			hold: project?.hold,
+			// One page is read; say so when the queue is longer than that.
+			truncated: data.nextOffset != null,
+		};
+	},
+});
+
 /**
  * One project's queue on its own machine. `data` is null when that daemon has no
  * backlog (an older host), so callers draw nothing rather than an error.
@@ -53,25 +78,7 @@ export function useBacklogHistory(projectId: string, { hostId, enabled }: { host
 export function useBacklog(projectId: string, { hostId, enabled }: { hostId?: string; enabled: boolean }) {
 	const queryClient = useQueryClient();
 	const queryKey = backlogQueryKey(projectId, hostId);
-	const query = useQuery({
-		queryKey,
-		enabled,
-		refetchInterval: REFRESH_MS,
-		queryFn: async () => {
-			const { data, error, response } = await clientForSessionHost(hostId).GET("/api/v1/backlog", {
-				params: { query: { project: projectId } },
-			});
-			if (response?.status === 404 || response?.status === 501) return null;
-			if (error) throw apiErrorException(error);
-			if (!Array.isArray(data?.tasks)) return null;
-			return {
-				tasks: data.tasks,
-				slots: data.projects?.find((project) => project.projectId === projectId)?.slots,
-				// One page is read; say so when the queue is longer than that.
-				truncated: data.nextOffset != null,
-			};
-		},
-	});
+	const query = useQuery(backlogQueryOptions(projectId, hostId, enabled));
 	const refresh = () => Promise.all([
 		queryClient.invalidateQueries({ queryKey }),
 		queryClient.invalidateQueries({ queryKey: backlogHistoryQueryKey(projectId, hostId) }),

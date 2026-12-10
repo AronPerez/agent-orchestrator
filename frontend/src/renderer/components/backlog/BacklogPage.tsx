@@ -1,8 +1,9 @@
 import { useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
+import { useQueries } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { ChevronDown, ExternalLink, Plus } from "@/components/app-icons";
-import { BACKLOG_PRIORITIES, useBacklog, type BacklogPriority } from "../../hooks/useBacklog";
+import { BACKLOG_PRIORITIES, backlogQueryOptions, useBacklog, type BacklogHold, type BacklogPriority } from "../../hooks/useBacklog";
 import { useProjectSettingsQuery } from "../../hooks/useProjectSettingsQuery";
 import { useProjectTickets } from "../../hooks/useProjectTickets";
 import { useQueueProjects, type QueueProject } from "../../hooks/useQueueProjects";
@@ -15,7 +16,7 @@ import { Button } from "../ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "../ui/dropdown-menu";
 import { Skeleton } from "../ui/skeleton";
 import { AddToQueueDialog, linearTeamKey, ticketPrompt } from "./AddToQueue";
-import { BacklogTaskMenu, LimitStepper, PRIORITY_KEYS, PriorityMark, SlotMeter, backlogHoursLeft, backlogTaskTicket, backlogTaskTitle } from "./BacklogParts";
+import { BacklogTaskMenu, HoldMark, HoldNotice, LimitStepper, PRIORITY_KEYS, PriorityMark, SlotMeter, backlogHoursLeft, backlogTaskTicket, backlogTaskTitle } from "./BacklogParts";
 
 const MAX_NAME = 100;
 
@@ -52,6 +53,7 @@ function ProjectQueue({ entry }: { entry: QueueProject }) {
 	const data = entry.offline ? undefined : query.data;
 	const queued = data?.tasks.filter((task) => task.status === "queued" || task.status === "starting") ?? [];
 	const slots = data?.slots;
+	const next = data?.hold ? queued.find((task) => task.status === "queued") : undefined;
 	const runningIssues = new Set(entry.workspace.sessions.filter((session) => !session.isTerminated && session.issueId).map((session) => session.issueId!));
 	const openBoard = () =>
 		void navigate(entry.hostId
@@ -81,6 +83,8 @@ function ProjectQueue({ entry }: { entry: QueueProject }) {
 					</Button>
 				) : null}
 			</ProjectHeading>
+			{/* A memory hold is the machine's, said once at the top of the page. */}
+			{data?.hold?.reason === "account_limit" ? <HoldNotice hold={data.hold} hostId={entry.hostId} /> : null}
 			{failed ? <p role="alert" className="px-1 text-xs text-destructive">{failed.message}</p> : null}
 			{data?.truncated && queued.length > 0 ? <p className="px-1 text-caption text-muted-foreground">{t("backlog.truncated")}</p> : null}
 			{entry.offline ? (
@@ -101,7 +105,7 @@ function ProjectQueue({ entry }: { entry: QueueProject }) {
 						const hoursLeft = backlogHoursLeft(task);
 						return (
 							<li key={task.id} className="group flex min-h-9 items-center gap-2 px-3 py-1">
-								<span className="w-4 shrink-0 text-right text-caption tabular-nums text-passive">{index + 1}</span>
+								<span className="w-4 shrink-0 text-right text-caption tabular-nums text-passive">{task.id === next?.id ? <HoldMark /> : index + 1}</span>
 								<PriorityMark priority={task.priority} />
 								<span className="w-20 shrink-0 truncate font-mono text-caption text-muted-foreground">{backlogTaskTicket(task)}</span>
 								<span className="min-w-0 flex-1">
@@ -250,6 +254,17 @@ function ProjectInbox({ entry }: { entry: QueueProject }) {
 	);
 }
 
+/** One notice for each machine whose queues are held by memory pressure. */
+function MemoryHolds({ projects }: { projects: QueueProject[] }) {
+	const queries = useQueries({ queries: projects.map((entry) => backlogQueryOptions(entry.workspace.id, entry.hostId, !entry.offline)) });
+	const held = new Map<string | undefined, BacklogHold>();
+	projects.forEach((entry, index) => {
+		const hold = entry.offline ? undefined : queries[index]?.data?.hold;
+		if (hold?.reason === "memory_pressure") held.set(entry.hostId, hold);
+	});
+	return [...held].map(([hostId, hold]) => <HoldNotice key={hostId ?? "local"} hold={hold} hostId={hostId} everyQueue />);
+}
+
 /** Every project's queue, and the tickets waiting to be queued, across this computer and saved machines. */
 export function BacklogPage() {
 	const { t } = useTranslation();
@@ -264,6 +279,7 @@ export function BacklogPage() {
 			</div>
 			<div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
 				<div className="mx-auto flex max-w-3xl flex-col gap-5">
+					{view === "queues" ? <MemoryHolds projects={projects} /> : null}
 					{failed ? <p role="alert" className="text-xs text-destructive">{t("backlog.loadFailed")}</p> : null}
 					{loading ? (
 						<Skeleton className="h-9 w-full rounded-lg" aria-busy="true" />

@@ -5,12 +5,32 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/observe"
+	"github.com/aoagents/agent-orchestrator/backend/internal/procmem"
+	"github.com/aoagents/agent-orchestrator/backend/internal/service/agentaccounts"
 	backlogsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/backlog"
 )
 
 // backlogTickInterval is the scheduler cadence between nudges.
 const backlogTickInterval = 15 * time.Second
+
+// backlogCapacity is what the scheduler asks before a start: the machine's
+// memory pressure and the account a new session would run on.
+type backlogCapacity struct{ accounts *agentaccounts.Service }
+
+func (c backlogCapacity) MemoryCritical(context.Context) bool {
+	// A platform that reports no pressure holds nothing.
+	pressure, err := procmem.ReadPressure()
+	return err == nil && pressure.Critical()
+}
+
+func (c backlogCapacity) AccountFull(ctx context.Context, harness domain.AgentHarness, model string, read bool) (bool, *time.Time) {
+	if c.accounts == nil {
+		return false, nil
+	}
+	return c.accounts.NewSessionFull(ctx, harness, model, read)
+}
 
 // startBacklog repairs crash-interrupted backlog claims, then runs the
 // scheduler: every backlogTickInterval, and right after a task is queued,

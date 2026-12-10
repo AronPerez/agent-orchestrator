@@ -9,6 +9,8 @@ import { Pressable } from "../ui/pressable";
 import { Skeleton } from "../ui/skeleton";
 import {
 	BacklogTaskMenu,
+	HoldMark,
+	HoldNotice,
 	LimitStepper,
 	PRIORITY_KEYS,
 	PriorityMark,
@@ -44,14 +46,14 @@ function useLaneFold(scopeKey: string, nothingWaiting: boolean) {
 	return [folded, setFolded] as const;
 }
 
-function QueueRow({ task, position, backlog }: { task: BacklogTask; position?: number; backlog: Backlog }) {
+function QueueRow({ task, position, backlog, held }: { task: BacklogTask; position?: number; backlog: Backlog; held?: boolean }) {
 	const { t } = useTranslation();
 	const addedBy = task.createdBy === "human" ? t("backlog.addedByYou") : task.createdBy;
 	const hoursLeft = backlogHoursLeft(task);
 	return (
 		<li className="group flex items-start gap-2 py-2 pl-2.5 pr-1.5">
 			<span className="w-4 shrink-0 pt-px text-right text-caption tabular-nums text-passive">
-				{position ?? <LoaderCircle className="inline size-icon-xs animate-spin text-status-working" aria-hidden="true" />}
+				{held ? <HoldMark /> : position ?? <LoaderCircle className="inline size-icon-xs animate-spin text-status-working" aria-hidden="true" />}
 			</span>
 			<span className="min-w-0 flex-1">
 				<span className="line-clamp-2 break-words text-xs leading-4 text-foreground">{backlogTaskTitle(task)}</span>
@@ -162,6 +164,7 @@ export function QueuedLane({ backlog, projectId, hostId, runningIssues, scopeKey
 			) : null}
 
 			<div className="scrollbar-none min-h-0 flex-1 overflow-y-auto px-3 py-3">
+				{data?.hold ? <HoldNotice hold={data.hold} hostId={hostId} className="mb-3" /> : null}
 				{failed ? <p role="alert" className="mb-2 break-words text-xs text-destructive">{failed.message}</p> : null}
 				{data?.truncated ? <p className="mb-2 text-caption text-muted-foreground">{t("backlog.truncated")}</p> : null}
 				{offlineHost ? (
@@ -202,7 +205,7 @@ export function QueuedLane({ backlog, projectId, hostId, runningIssues, scopeKey
 										{t(PRIORITY_KEYS[priority])}
 									</h3>
 									<ul className="divide-y divide-border overflow-hidden rounded-md bg-card">
-										{rows.map((task) => <QueueRow key={task.id} task={task} position={positions.get(task.id)} backlog={backlog} />)}
+										{rows.map((task) => <QueueRow key={task.id} task={task} position={positions.get(task.id)} backlog={backlog} held={Boolean(data.hold) && positions.get(task.id) === 1} />)}
 									</ul>
 								</div>
 							);

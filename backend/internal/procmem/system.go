@@ -221,3 +221,18 @@ func parseLoadavg(raw []byte) float64 {
 	}
 	return float64(binary.LittleEndian.Uint32(raw[0:4])) / float64(scale)
 }
+
+// Critical reports memory pressure high enough to start nothing more: the level
+// the desktop shows as tight (product-ui pressureStateFromRaw).
+func (p Pressure) Critical() bool {
+	switch p.Source {
+	case PressureSourcePSI:
+		return p.Raw > 20
+	case PressureSourceMemoryStatus:
+		// 1 normal, 2 warn, 4 critical.
+		return p.Raw >= 4
+	case PressureSourceAvailablePct:
+		return p.Raw > 90
+	}
+	return false
+}

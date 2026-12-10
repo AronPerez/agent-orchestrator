@@ -9123,7 +9123,21 @@ export interface components {
             sessionId: string;
             tasks: components["schemas"]["BackgroundTaskResponse"][];
         };
+        BacklogHoldResponse: {
+            /** @description Agent whose account is full. */
+            harness?: string;
+            message: string;
+            /** @enum {string} */
+            reason: "memory_pressure" | "account_limit";
+            /**
+             * Format: date-time
+             * @description When the full limit resets, if the provider says.
+             */
+            resetsAt?: null | string;
+        };
         BacklogProjectResponse: {
+            /** @description Why the project's next queued task is not being started. Absent when nothing holds it. */
+            hold?: components["schemas"]["BacklogHoldResponse"];
             projectId: string;
             slots: components["schemas"]["BacklogSlotsResponse"];
         };

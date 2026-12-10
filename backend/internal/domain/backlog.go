@@ -54,6 +54,27 @@ func (s BacklogTaskStatus) Terminal() bool {
 	return false
 }
 
+// BacklogHoldReason is why a project's next task is not being started.
+type BacklogHoldReason string
+
+const (
+	// BacklogHoldMemory holds every start while memory pressure is critical.
+	BacklogHoldMemory BacklogHoldReason = "memory_pressure"
+	// BacklogHoldAccount holds a start whose account has used up a limit.
+	BacklogHoldAccount BacklogHoldReason = "account_limit"
+)
+
+// BacklogHold says why a project's next task would not start now. It is derived
+// when asked, never stored, and counts as no attempt. The tasks behind that one
+// wait with it.
+type BacklogHold struct {
+	Reason  BacklogHoldReason
+	Message string
+	// Harness and ResetsAt describe an account hold.
+	Harness  AgentHarness
+	ResetsAt *time.Time
+}
+
 // BacklogPriority is a band. Lower values start first; inside a band tasks
 // start in queue order.
 type BacklogPriority int

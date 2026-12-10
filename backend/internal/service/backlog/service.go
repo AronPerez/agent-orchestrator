@@ -61,20 +61,23 @@ type Deps struct {
 	Spawner SessionSpawner
 	// Tracker lists tickets; nil when no tracker has credentials.
 	Tracker ports.Tracker
-	Clock   func() time.Time
-	NewID   func() string
-	Logger  *slog.Logger
+	// Capacity holds starts back; nil holds nothing.
+	Capacity Capacity
+	Clock    func() time.Time
+	NewID    func() string
+	Logger   *slog.Logger
 }
 
 // Service owns the backlog queue and its scheduler.
 type Service struct {
-	store   Store
-	spawner SessionSpawner
-	tracker ports.Tracker
-	clock   func() time.Time
-	newID   func() string
-	logger  *slog.Logger
-	nudges  chan struct{}
+	store    Store
+	spawner  SessionSpawner
+	tracker  ports.Tracker
+	capacity Capacity
+	clock    func() time.Time
+	newID    func() string
+	logger   *slog.Logger
+	nudges   chan struct{}
 
 	launchMu  sync.Mutex
 	launching map[domain.ProjectID]chan struct{}
@@ -94,7 +97,7 @@ func New(deps Deps) *Service {
 		deps.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
 	return &Service{
-		store: deps.Store, spawner: deps.Spawner, tracker: deps.Tracker, clock: deps.Clock, newID: deps.NewID,
+		store: deps.Store, spawner: deps.Spawner, tracker: deps.Tracker, capacity: deps.Capacity, clock: deps.Clock, newID: deps.NewID,
 		logger: deps.Logger, nudges: make(chan struct{}, 1),
 		launching: make(map[domain.ProjectID]chan struct{}), paused: make(map[domain.ProjectID]int),
 	}

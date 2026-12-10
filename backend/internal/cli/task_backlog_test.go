@@ -109,6 +109,23 @@ func TestTaskListPrintsTableAndMachineScope(t *testing.T) {
 	}
 }
 
+func TestTaskListSaysWhyAProjectIsHeld(t *testing.T) {
+	cfg := setConfigEnv(t)
+	server := taskServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"tasks":[],"projects":[{"projectId":"demo","slots":{"used":0,"limit":3},"hold":{"reason":"account_limit","message":"The default account has used its limit.","harness":"claude-code","resetsAt":"2026-12-11T12:00:00Z"}}]}`)
+	})
+	writeRunFileFor(t, cfg, server)
+	out, errOut, err := executeCLI(t, Deps{ProcessAlive: func(int) bool { return true }}, "task", "ls")
+	if err != nil {
+		t.Fatalf("task ls: %v\nstderr=%s", err, errOut)
+	}
+	reset := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC).Local().Format("Mon Jan 2 15:04 MST")
+	want := "demo: starts held. The default account has used its limit. Resets " + reset + "."
+	if !strings.Contains(out, want) {
+		t.Fatalf("output missing %q:\n%s", want, out)
+	}
+}
+
 func TestTaskJSONOnAllCommands(t *testing.T) {
 	tests := []struct {
 		name string
