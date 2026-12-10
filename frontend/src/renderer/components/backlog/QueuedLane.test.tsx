@@ -119,6 +119,24 @@ describe("QueuedLane", () => {
 		expect(await screen.findByText("Nothing queued")).toBeInTheDocument();
 	});
 
+	// Work started straight from the queue fills slots while nothing waits.
+	it("shows the slots in use on the folded strip", async () => {
+		serve([], { used: 2, limit: 3 });
+		renderLane();
+		const strip = await screen.findByRole("button", { name: "Show the Queued lane" });
+		await waitFor(() => expect(strip).toHaveTextContent("2/3"));
+		expect(strip).toHaveAccessibleDescription("2 of 3 slots");
+	});
+
+	it("keeps the folded strip quiet while no slot is used", async () => {
+		serve([], { used: 0, limit: 3 });
+		renderLane();
+		const strip = await screen.findByRole("button", { name: "Show the Queued lane" });
+		await waitFor(() => expect(strip).toHaveTextContent("0"));
+		expect(strip).not.toHaveTextContent("0/3");
+		expect(strip).not.toHaveAccessibleDescription();
+	});
+
 	it("keeps what is being typed when another task arrives and unfolds the lane", async () => {
 		serve([]);
 		const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });

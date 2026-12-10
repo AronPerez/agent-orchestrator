@@ -1,5 +1,5 @@
 import { FleetOverview } from "./FleetOverview";
-import { BacklogView } from "./backlog/BacklogView";
+import { AddToQueueDialog } from "./backlog/AddToQueue";
 import { QueuedLane } from "./backlog/QueuedLane";
 import { canQueue as canQueueWorkspace } from "../lib/backlog-projects";
 import { backlogLoadFailed, useBacklog } from "../hooks/useBacklog";
@@ -18,7 +18,7 @@ import {
 	getBoardSessionStatusLabel,
 	type ChipTone,
 } from "@aoagents/product-ui";
-import { AlertTriangle, Archive, LogOut, RotateCw } from "@/components/app-icons";
+import { AlertTriangle, Archive, LogOut, Plus, RotateCw } from "@/components/app-icons";
 import {
 	CLOUD_PROJECT_KIND,
 	isScratchpadWorkspace,
@@ -102,7 +102,7 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 	const savedHost = hostId ? shell?.remoteHosts?.find((host) => host.hostId === hostId) : undefined;
 	const hostLabel = hostId ? labelForHost(hostId) ?? savedHost?.label ?? hostId : undefined;
 	const scopeKey = refKey({ host: hostId ?? LOCAL_HOST, id: projectId ?? "all" });
-	const [view, setView] = useState<"board" | "backlog" | "fleet">("board");
+	const [view, setView] = useState<"board" | "fleet">("board");
 	const boardRef = useRef<HTMLDivElement>(null);
 	useEffect(() => {
 		setView("board");
@@ -308,8 +308,12 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 	const projectSettings = useProjectSettingsQuery(projectId ?? "", hostId, canQueue);
 	// A daemon without a backlog answers null: no lane at all.
 	const showQueue = canQueue && backlog.query.data !== null;
-	const queuedCount = backlog.query.data?.tasks.filter((task) => task.status === "queued" || task.status === "starting").length ?? 0;
-	const hasQueuedWork = queuedCount > 0;
+	const hasQueuedWork = Boolean(backlog.query.data?.tasks.some((task) => task.status === "queued" || task.status === "starting"));
+	// The empty screen's way into the queue. Keyed by board, and held here so the
+	// dialog outlives that screen when the first queued task brings the lanes in.
+	const [queueingFor, setQueueingFor] = useState<string>();
+	const runningIssues = new Set(workspace?.sessions.filter((session) => !session.isTerminated && session.issueId).map((session) => session.issueId!));
+	const queueWhere = [workspace?.name, hostLabel].filter(Boolean).join(" · ");
 	// A queue that could not be read may hold work, so its lane stays, with the error.
 	const queueNeedsLane = hasQueuedWork || (showQueue && backlogLoadFailed(backlog.query));
 	// A project with no sessions yet has no orchestrator by design: its empty
@@ -351,7 +355,6 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 	// A fleet row can be a session on another machine, drawn under its parent here.
 	const openFleetSession = useOpenFleetSession();
 	const showFleet = canShowFleet && view === "fleet";
-	const showBacklog = showQueue && view === "backlog";
 	const localHostId = useLocalHostId(showFleet);
 	// The board's own read of a remote project is the freshest copy of it; the
 	// rest of the fleet comes from the same cached lists as the Fleet page.
@@ -458,27 +461,10 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 			{canShowFleet ? (
 				<div className="flex gap-1 border-b border-border px-3 py-2" role="group" aria-label={t("fleet.view")}>
 					<Button variant={view === "board" ? "secondary" : "ghost"} size="sm" aria-pressed={view === "board"} onClick={() => setView("board")}>{t("shell.board")}</Button>
-					{showQueue ? (
-						<Button variant={view === "backlog" ? "secondary" : "ghost"} size="sm" aria-pressed={view === "backlog"} onClick={() => setView("backlog")}>
-							{t("backlog.tab")}
-							{queuedCount > 0 ? <span className="tabular-nums text-passive">{queuedCount}</span> : null}
-						</Button>
-					) : null}
 					<Button variant={view === "fleet" ? "secondary" : "ghost"} size="sm" aria-pressed={view === "fleet"} onClick={() => setView("fleet")}>{t("fleet.tab")}</Button>
 				</div>
 			) : null}
-			{showBacklog && workspace ? (
-				<BacklogView
-					key={scopeKey}
-					backlog={backlog}
-					projectId={workspace.id}
-					hostId={hostId}
-					offlineHost={hostOffline ? hostLabel : undefined}
-					intakeOn={projectSettings.query.data?.config?.trackerIntake?.enabled}
-					sessions={workspace.sessions}
-					onOpenSession={openSession}
-				/>
-			) : showFleet && workspace ? <>
+			{showFleet && workspace ? <>
 				{boardLoadFailed || (hostId && remoteProjectQuery.isError) ? <p role="alert" className="px-4 py-2 text-xs text-destructive">{t("fleet.stale")}</p> : null}
 				{usesPreviewWorkspaceData && !hostId ? <p className="px-4 py-2 text-xs text-muted-foreground">{t("fleet.preview")}</p> : null}
 				<FleetOverview
@@ -544,7 +530,17 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 				<BoardWelcome />
 				) : showProjectEmpty && !queueNeedsLane ? (
 					<ProjectBoardEmpty
-						actions={guest ? null : <ProjectBoardActions actions={projectActions} placement="empty" />}
+						actions={guest ? null : (
+							<>
+								<ProjectBoardActions actions={projectActions} placement="empty" />
+								{showQueue && backlog.query.data ? (
+									<Button type="button" size="sm" variant="quiet" className="mt-2" onClick={() => setQueueingFor(scopeKey)}>
+										<Plus className="size-icon-sm" aria-hidden="true" />
+										{t("backlog.addTickets")}
+									</Button>
+								) : null}
+							</>
+						)}
 						offer={projectId && !hostId ? <ProjectImportOffer className="mt-8 w-full text-left" projectId={projectId} /> : null}
 					/>
 				) : searchMissed && !hasQueuedWork ? (
@@ -566,9 +562,9 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 								backlog={backlog}
 								projectId={workspace.id}
 								hostId={hostId}
-								runningIssues={new Set(workspace.sessions.filter((candidate) => !candidate.isTerminated && candidate.issueId).map((candidate) => candidate.issueId!))}
+								runningIssues={runningIssues}
 								scopeKey={scopeKey}
-								where={hostLabel ? `${workspace.name} · ${hostLabel}` : workspace.name}
+								where={queueWhere}
 								offlineHost={hostOffline ? hostLabel : undefined}
 								intakeOn={projectSettings.query.data?.config?.trackerIntake?.enabled}
 								onOpenSession={(sessionId) => {
@@ -645,6 +641,17 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 				/>
 			) : null}
 			</>}
+			{canQueue && workspace ? (
+				<AddToQueueDialog
+					open={queueingFor === scopeKey}
+					onOpenChange={(open) => setQueueingFor(open ? scopeKey : undefined)}
+					backlog={backlog}
+					projectId={workspace.id}
+					hostId={hostId}
+					runningIssues={runningIssues}
+					where={queueWhere}
+				/>
+			) : null}
 		</div>
 	);
 }

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronLeft, ListChecks, LoaderCircle, Plus, Zap } from "@/components/app-icons";
 import { BACKLOG_PRIORITIES, backlogLoadFailed, type Backlog, type BacklogPriority, type BacklogTask } from "../../hooks/useBacklog";
@@ -94,6 +94,7 @@ export type QueuedLaneProps = {
 export function QueuedLane({ backlog, projectId, hostId, runningIssues, scopeKey, where, offlineHost, intakeOn, onOpenSession }: QueuedLaneProps) {
 	const { t } = useTranslation();
 	const [adding, setAdding] = useState(false);
+	const slotsId = useId();
 	const { query } = backlog;
 	const data = offlineHost ? undefined : query.data;
 	const tasks = data?.tasks ?? [];
@@ -101,6 +102,7 @@ export function QueuedLane({ backlog, projectId, hostId, runningIssues, scopeKey
 	const starting = tasks.filter((task) => task.status === "starting");
 	const running = tasks.filter((task) => task.status === "running" && task.sessionId);
 	const slots = data?.slots;
+	const slotsLabel = slots ? t("backlog.slots", { used: slots.used, limit: slots.limit }) : undefined;
 	const nothingWaiting = Boolean(data) && queued.length === 0 && starting.length === 0;
 	const [folded, setFolded] = useLaneFold(scopeKey, nothingWaiting);
 	const count = data ? queued.length + starting.length : undefined;
@@ -110,10 +112,18 @@ export function QueuedLane({ backlog, projectId, hostId, runningIssues, scopeKey
 
 	const lane = folded ? (
 		<section aria-label={t("backlog.laneAria")} className="flex w-10 min-w-0 flex-col items-center gap-1 pt-2" data-testid="board-queued-lane" data-folded="">
-			<Pressable aria-label={t("backlog.openLane")} aria-expanded={false} onClick={() => setFolded(false)} className="flex w-full flex-1 flex-col items-center gap-2 pt-2 text-muted-foreground hover:bg-interactive-hover focus-visible:bg-interactive-hover">
+			<Pressable aria-label={t("backlog.openLane")} aria-expanded={false} aria-describedby={slots?.used ? slotsId : undefined} onClick={() => setFolded(false)} className="flex w-full flex-1 flex-col items-center gap-2 pt-2 text-muted-foreground hover:bg-interactive-hover focus-visible:bg-interactive-hover">
 				<span className="size-[var(--size-swatch)] rounded-full bg-muted-foreground" />
 				<span className="text-xs tabular-nums">{count}</span>
 				<span className="text-xs font-medium [writing-mode:vertical-rl]">{t("backlog.queued")}</span>
+				{/* Work started from the queue fills slots while nothing waits. */}
+				{slots?.used ? (
+					<span className="flex flex-col items-center gap-1 text-caption tabular-nums" title={slotsLabel}>
+						<span aria-hidden="true" className="h-1.5 w-2 rounded-full bg-status-working" />
+						<span aria-hidden="true">{`${slots.used}/${slots.limit}`}</span>
+						<span id={slotsId} className="sr-only">{slotsLabel}</span>
+					</span>
+				) : null}
 			</Pressable>
 			{offlineHost ? null : (
 				<Button variant="quiet" size="icon-xs" className="mb-2" aria-label={t("backlog.addTask")} onClick={() => setAdding(true)}>
@@ -144,7 +154,7 @@ export function QueuedLane({ backlog, projectId, hostId, runningIssues, scopeKey
 						<DropdownMenuTrigger asChild>
 							<Pressable className="flex min-w-0 items-center gap-1.5 rounded-sm focus-visible:ring-2 focus-visible:ring-ring/60">
 								<SlotMeter used={slots.used} limit={slots.limit} />
-								<span className="truncate tabular-nums">{t("backlog.slots", { used: slots.used, limit: slots.limit })}</span>
+								<span className="truncate tabular-nums">{slotsLabel}</span>
 							</Pressable>
 						</DropdownMenuTrigger>
 						<DropdownMenuContent align="start" className="w-64">

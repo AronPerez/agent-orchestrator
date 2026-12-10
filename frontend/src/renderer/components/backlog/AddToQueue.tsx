@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState, type MutableRefObject } from "react";
 import { useTranslation } from "react-i18next";
 import type { components } from "../../../api/schema";
-import { ChevronDown, Plus, Search } from "@/components/app-icons";
+import { ChevronDown, Search } from "@/components/app-icons";
 import { BACKLOG_PRIORITIES, backlogQueryKey, type Backlog, type BacklogPriority, type BacklogTask } from "../../hooks/useBacklog";
 import { apiErrorException } from "../../lib/api-error-exception";
 import { namesTicket } from "../../lib/backlog-tickets";
@@ -53,8 +53,6 @@ export type AddToQueueProps = {
 	hostId?: string;
 	/** Ticket ids with a live session, so they are not offered twice. */
 	runningIssues?: ReadonlySet<string>;
-	/** A dialog picks several and queues them together; a panel queues one per press. */
-	mode: "dialog" | "panel";
 	onDone?: () => void;
 	/** Counts the times the picker was dismissed; a batch stops when it moves. */
 	dismissals?: MutableRefObject<number>;
@@ -129,7 +127,7 @@ function WriteTask({ backlog, onDone }: Pick<AddToQueueProps, "backlog" | "onDon
 	);
 }
 
-function TicketList({ source, backlog, projectId, hostId, runningIssues, mode, onDone, dismissals }: AddToQueueProps & { source: "issues" | "linear" }) {
+function TicketList({ source, backlog, projectId, hostId, runningIssues, onDone, dismissals }: AddToQueueProps & { source: "issues" | "linear" }) {
 	const { t } = useTranslation();
 	const linear = source === "linear";
 	const teamKey = linearTeamKey(hostId, projectId);
@@ -195,7 +193,7 @@ function TicketList({ source, backlog, projectId, hostId, runningIssues, mode, o
 				});
 				setPicked((current) => current.filter((candidate) => candidate.id !== ticket.id));
 			}
-			if (mode === "dialog") onDone?.();
+			onDone?.();
 		} catch {
 			// The mutation holds the error; it is shown below.
 		} finally {
@@ -264,15 +262,13 @@ function TicketList({ source, backlog, projectId, hostId, runningIssues, mode, o
 							const detail = [...ticket.labels, ...ticket.assignees].join(", ");
 							return (
 								<li key={ticket.id} className={cn("flex items-start gap-2.5 px-3 py-2", state && "opacity-60")}>
-									{mode === "dialog" ? (
-										<Checkbox
-											className="mt-0.5"
-											aria-label={`${ticket.ref} ${ticket.title}`}
-											disabled={Boolean(state) || busy}
-											checked={chosen.some((candidate) => candidate.id === ticket.id)}
-											onCheckedChange={() => toggle(ticket)}
-										/>
-									) : null}
+									<Checkbox
+										className="mt-0.5"
+										aria-label={`${ticket.ref} ${ticket.title}`}
+										disabled={Boolean(state) || busy}
+										checked={chosen.some((candidate) => candidate.id === ticket.id)}
+										onCheckedChange={() => toggle(ticket)}
+									/>
 									<span className="min-w-0 flex-1">
 										<span className="block break-words text-xs leading-4 text-foreground">{ticket.title}</span>
 										<span className="mt-0.5 flex items-center gap-1.5 text-caption text-muted-foreground">
@@ -281,14 +277,7 @@ function TicketList({ source, backlog, projectId, hostId, runningIssues, mode, o
 											{detail ? <span className="truncate">· {detail}</span> : null}
 										</span>
 									</span>
-									{state ? (
-										<span className="shrink-0 text-caption text-muted-foreground">{state}</span>
-									) : mode === "panel" ? (
-										<Button variant="secondary" size="xs" disabled={busy} aria-label={`${t("backlog.queueOne")}: ${ticket.ref}`} onClick={() => void queue([ticket])}>
-											<Plus aria-hidden="true" />
-											{t("backlog.queueOne")}
-										</Button>
-									) : null}
+									{state ? <span className="shrink-0 text-caption text-muted-foreground">{state}</span> : null}
 								</li>
 							);
 						})}
@@ -297,17 +286,15 @@ function TicketList({ source, backlog, projectId, hostId, runningIssues, mode, o
 			</div>
 
 			{backlog.enqueue.error ? <p role="alert" className="text-xs text-destructive">{backlog.enqueue.error.message}</p> : null}
-			{mode === "dialog" ? (
-				<div className="flex flex-wrap items-center gap-2">
-					<PriorityPicker value={priority} onChange={setPriority} withTicket />
-					<span className="text-caption text-passive">{t("backlog.expiryNote")}</span>
-					<span className="ml-auto" />
-					<Button variant="ghost" size="sm" onClick={onDone}>{t("confirm.cancel")}</Button>
-					<Button variant="primary" size="sm" disabled={chosen.length === 0 || busy} onClick={() => void queue(chosen)}>
-						{busy ? t("backlog.queueing") : chosen.length > 0 ? t("backlog.queueSelected", { count: chosen.length }) : t("backlog.queueOne")}
-					</Button>
-				</div>
-			) : null}
+			<div className="flex flex-wrap items-center gap-2">
+				<PriorityPicker value={priority} onChange={setPriority} withTicket />
+				<span className="text-caption text-passive">{t("backlog.expiryNote")}</span>
+				<span className="ml-auto" />
+				<Button variant="ghost" size="sm" onClick={onDone}>{t("confirm.cancel")}</Button>
+				<Button variant="primary" size="sm" disabled={chosen.length === 0 || busy} onClick={() => void queue(chosen)}>
+					{busy ? t("backlog.queueing") : chosen.length > 0 ? t("backlog.queueSelected", { count: chosen.length }) : t("backlog.queueOne")}
+				</Button>
+			</div>
 		</div>
 	);
 }
@@ -347,7 +334,7 @@ export function AddToQueue(props: AddToQueueProps) {
 	);
 }
 
-export function AddToQueueDialog({ open, onOpenChange, where, ...props }: Omit<AddToQueueProps, "mode" | "onDone"> & {
+export function AddToQueueDialog({ open, onOpenChange, where, ...props }: Omit<AddToQueueProps, "onDone"> & {
 	open: boolean;
 	onOpenChange: (open: boolean) => void;
 	/** Project, and machine when it is not this one. */
@@ -370,7 +357,7 @@ export function AddToQueueDialog({ open, onOpenChange, where, ...props }: Omit<A
 					<DialogTitle className="text-subtitle font-semibold">{t("backlog.dialogTitle")}</DialogTitle>
 					<DialogDescription className="text-xs text-muted-foreground">{where}</DialogDescription>
 				</div>
-				<AddToQueue {...props} mode="dialog" onDone={() => close(false)} dismissals={dismissals} />
+				<AddToQueue {...props} onDone={() => close(false)} dismissals={dismissals} />
 			</DialogContent>
 		</Dialog>
 	);
