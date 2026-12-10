@@ -7914,6 +7914,7 @@
 	"backlog.loadFailed": "대기열을 불러오지 못했습니다.",
 	"backlog.retry": "다시 시도",
 	"backlog.offline": "대기열을 보려면 {{host}}에 연결하세요.",
+	"backlog.unsupported": "거기에 작업을 대기열로 보내려면 {{host}}을(를) 업데이트하세요.",
 	"backlog.intakeOn": "이슈 자동 접수가 켜져 있으며 따로 계산됩니다.",
 	"backlog.dialogTitle": "대기열에 추가",
 	"backlog.taskLabel": "작업",

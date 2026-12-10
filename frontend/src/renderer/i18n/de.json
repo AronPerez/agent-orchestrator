@@ -7914,6 +7914,7 @@
 	"backlog.loadFailed": "Die Warteschlange konnte nicht geladen werden.",
 	"backlog.retry": "Erneut versuchen",
 	"backlog.offline": "Verbinde dich mit {{host}}, um die Warteschlange zu sehen.",
+	"backlog.unsupported": "Aktualisiere {{host}}, um dort Arbeit einzureihen.",
 	"backlog.intakeOn": "Die Issue-Übernahme ist an und wird getrennt gezählt.",
 	"backlog.dialogTitle": "Zur Warteschlange hinzufügen",
 	"backlog.taskLabel": "Aufgabe",

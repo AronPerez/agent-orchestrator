@@ -10,8 +10,7 @@ export type BacklogSlots = components["schemas"]["BacklogSlotsResponse"];
 export const BACKLOG_PRIORITIES = ["urgent", "high", "normal", "low"] as const;
 export type BacklogPriority = (typeof BACKLOG_PRIORITIES)[number];
 export const MAX_BACKLOG_LIMIT = 100;
-// Live tasks sort before ended ones, so a long queue pushes history off the first page.
-const MAX_HISTORY_PAGES = 4;
+const ENDED_STATUSES = ["finished", "failed", "removed", "expired"] as const;
 
 // The scheduler ticks every 15 s; a queue on screen is re-read often enough to follow it.
 const REFRESH_MS = 5_000;
@@ -20,25 +19,29 @@ export const backlogQueryKey = (projectId: string, hostId?: string) => ["backlog
 
 export const backlogHistoryQueryKey = (projectId: string, hostId?: string) => ["backlog-history", hostId ?? "local", projectId] as const;
 
-/** Every task the project still remembers, ended ones included. Read by the Backlog tab. */
+/**
+ * What the project's queue has ended, newest first. Read per status: the full
+ * list sorts live tasks first, so a long queue would crowd ended ones out.
+ */
 export function useBacklogHistory(projectId: string, { hostId, enabled }: { hostId?: string; enabled: boolean }) {
 	return useQuery({
 		queryKey: backlogHistoryQueryKey(projectId, hostId),
 		enabled,
 		refetchInterval: REFRESH_MS * 3,
 		queryFn: async () => {
-			const tasks: BacklogTask[] = [];
-			let offset: number | undefined;
-			for (let page = 0; page < MAX_HISTORY_PAGES; page += 1) {
-				const { data, error } = await clientForSessionHost(hostId).GET("/api/v1/backlog", {
-					params: { query: { project: projectId, all: true, offset } },
-				});
-				if (error) throw apiErrorException(error);
-				tasks.push(...(data?.tasks ?? []));
-				if (data?.nextOffset == null) return { tasks, truncated: false };
-				offset = data.nextOffset;
-			}
-			return { tasks, truncated: true };
+			const pages = await Promise.all(
+				ENDED_STATUSES.map(async (status) => {
+					const { data, error } = await clientForSessionHost(hostId).GET("/api/v1/backlog", {
+						params: { query: { project: projectId, status } },
+					});
+					if (error) throw apiErrorException(error);
+					return data;
+				}),
+			);
+			return {
+				tasks: pages.flatMap((page) => page?.tasks ?? []).sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)),
+				truncated: pages.some((page) => page?.nextOffset != null),
+			};
 		},
 	});
 }

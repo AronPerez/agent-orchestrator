@@ -8164,6 +8164,7 @@
 	"backlog.loadFailed": "Não foi possível carregar a fila.",
 	"backlog.retry": "Tentar de novo",
 	"backlog.offline": "Conecte-se a {{host}} para ver a fila dele.",
+	"backlog.unsupported": "Atualize {{host}} para enfileirar trabalho lá.",
 	"backlog.intakeOn": "A entrada de issues está ativada e é contada à parte.",
 	"backlog.dialogTitle": "Adicionar à fila",
 	"backlog.taskLabel": "Tarefa",

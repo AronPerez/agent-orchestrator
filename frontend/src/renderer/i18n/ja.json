@@ -7914,6 +7914,7 @@
 	"backlog.loadFailed": "キューを読み込めませんでした。",
 	"backlog.retry": "再試行",
 	"backlog.offline": "キューを表示するには {{host}} に接続してください。",
+	"backlog.unsupported": "そこで作業をキューに追加するには、{{host}} を更新してください。",
 	"backlog.intakeOn": "Issue の自動取り込みがオンです（別枠で数えます）。",
 	"backlog.dialogTitle": "キューに追加",
 	"backlog.taskLabel": "タスク",

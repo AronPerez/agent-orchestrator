@@ -1,10 +1,11 @@
-import { useQuery } from "@tanstack/react-query";
-import { useEffect, useId, useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useId, useRef, useState, type MutableRefObject } from "react";
 import { useTranslation } from "react-i18next";
 import type { components } from "../../../api/schema";
 import { ChevronDown, Plus, Search } from "@/components/app-icons";
-import { BACKLOG_PRIORITIES, type Backlog, type BacklogPriority } from "../../hooks/useBacklog";
+import { BACKLOG_PRIORITIES, backlogQueryKey, type Backlog, type BacklogPriority, type BacklogTask } from "../../hooks/useBacklog";
 import { apiErrorException } from "../../lib/api-error-exception";
+import { namesTicket } from "../../lib/backlog-tickets";
 import { clientForSessionHost } from "../../lib/host-clients";
 import { cn } from "../../lib/utils";
 import { useUiStore } from "../../stores/ui-store";
@@ -55,6 +56,8 @@ export type AddToQueueProps = {
 	/** A dialog picks several and queues them together; a panel queues one per press. */
 	mode: "dialog" | "panel";
 	onDone?: () => void;
+	/** Counts the times the picker was dismissed; a batch stops when it moves. */
+	dismissals?: MutableRefObject<number>;
 };
 
 function PriorityPicker<T extends BacklogPriority | "ticket">({ value, onChange, withTicket }: { value: T; onChange: (value: T) => void; withTicket?: boolean }) {
@@ -126,7 +129,7 @@ function WriteTask({ backlog, onDone }: Pick<AddToQueueProps, "backlog" | "onDon
 	);
 }
 
-function TicketList({ source, backlog, projectId, hostId, runningIssues, mode, onDone }: AddToQueueProps & { source: "issues" | "linear" }) {
+function TicketList({ source, backlog, projectId, hostId, runningIssues, mode, onDone, dismissals }: AddToQueueProps & { source: "issues" | "linear" }) {
 	const { t } = useTranslation();
 	const linear = source === "linear";
 	const teamKey = linearTeamKey(hostId, projectId);
@@ -158,32 +161,32 @@ function TicketList({ source, backlog, projectId, hostId, runningIssues, mode, o
 		},
 	});
 
-	const tasks = backlog.query.data?.tasks ?? [];
-	const taken = (ticket: Ticket) => {
-		// A worker started by hand, or an old queue row, may hold the bare number.
-		const number = ticket.ref.replace(/^#/, "");
-		const same = (issueId?: string) => issueId === ticket.id || (!linear && issueId?.replace(/^#/, "") === number);
-		const task = tasks.find((candidate) => same(candidate.issueId));
+	const queryClient = useQueryClient();
+	// Read at each send, not at the press: the batch spans several requests.
+	const running = useRef(runningIssues);
+	running.current = runningIssues;
+	const stateIn = (ticket: Ticket, tasks: BacklogTask[]) => {
+		const task = tasks.find((candidate) => namesTicket(ticket, candidate.issueId));
 		if (task?.status === "queued" || task?.status === "starting") return t("backlog.queued");
-		return task || [...(runningIssues ?? [])].some(same) ? t("backlog.ticketRunning") : undefined;
+		return task || [...(running.current ?? [])].some((issueId) => namesTicket(ticket, issueId)) ? t("backlog.ticketRunning") : undefined;
 	};
+	const taken = (ticket: Ticket) => stateIn(ticket, backlog.query.data?.tasks ?? []);
 	// Someone else may queue a ticket while it is picked here.
 	const chosen = picked.filter((ticket) => !taken(ticket));
-	// Closing the picker stops a batch: what was not sent yet is not queued.
-	const closed = useRef(false);
-	useEffect(() => {
-		closed.current = false;
-		return () => {
-			closed.current = true;
-		};
-	}, []);
+	// Dismissing the picker stops a batch: what was not sent yet is not queued.
+	const ownDismissals = useRef(0);
+	const dismissed = dismissals ?? ownDismissals;
+	useEffect(() => () => void (dismissed.current += 1), [dismissed]);
 
 	// One request per ticket; a failure keeps what is left selected.
 	const queue = async (tickets: Ticket[]) => {
 		setBusy(true);
+		const started = dismissed.current;
 		try {
 			for (const ticket of tickets) {
-				if (closed.current) return;
+				if (dismissed.current !== started) return;
+				const latest = queryClient.getQueryData<{ tasks: BacklogTask[] } | null>(backlogQueryKey(projectId, hostId));
+				if (stateIn(ticket, latest?.tasks ?? [])) continue;
 				await backlog.enqueue.mutateAsync({
 					prompt: ticketPrompt(ticket),
 					name: [...ticket.title].slice(0, MAX_NAME).join(""),
@@ -351,8 +354,13 @@ export function AddToQueueDialog({ open, onOpenChange, where, ...props }: Omit<A
 	where: string;
 }) {
 	const { t } = useTranslation();
+	// The content stays mounted for the close animation, so the batch is told here.
+	const dismissals = useRef(0);
 	const close = (next: boolean) => {
-		if (!next) props.backlog.enqueue.reset();
+		if (!next) {
+			dismissals.current += 1;
+			props.backlog.enqueue.reset();
+		}
 		onOpenChange(next);
 	};
 	return (
@@ -362,7 +370,7 @@ export function AddToQueueDialog({ open, onOpenChange, where, ...props }: Omit<A
 					<DialogTitle className="text-subtitle font-semibold">{t("backlog.dialogTitle")}</DialogTitle>
 					<DialogDescription className="text-xs text-muted-foreground">{where}</DialogDescription>
 				</div>
-				<AddToQueue {...props} mode="dialog" onDone={() => close(false)} />
+				<AddToQueue {...props} mode="dialog" onDone={() => close(false)} dismissals={dismissals} />
 			</DialogContent>
 		</Dialog>
 	);

@@ -8164,6 +8164,7 @@
 	"backlog.loadFailed": "No se pudo cargar la cola.",
 	"backlog.retry": "Reintentar",
 	"backlog.offline": "Conéctate a {{host}} para ver su cola.",
+	"backlog.unsupported": "Actualiza {{host}} para poner trabajo en cola allí.",
 	"backlog.intakeOn": "La entrada de incidencias está activada y se cuenta aparte.",
 	"backlog.dialogTitle": "Añadir a la cola",
 	"backlog.taskLabel": "Tarea",
