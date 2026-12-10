@@ -293,7 +293,7 @@ SELECT id, project_id, num, issue_id, kind, harness,
     hibernated_at, stale_binary_since, stale_binary_version, stale_binary_launch, stale_binary_switch_failed_at,
     client_request_id, client_request_hash, client_request_committed,
     runtime_released_launch_id, import_source, parent_session_id, parent_host_id, role_agent, moved_to, move_conversation_placed, move_started,
-    bot_id, bot_repo_id
+    bot_id, bot_repo_id, owner_id, owner_name
 FROM sessions WHERE id = ?
 `
 
@@ -393,6 +393,8 @@ type GetSessionRow struct {
 	MoveStarted                      string
 	BotID                            *domain.BotID
 	BotRepoID                        *domain.BotRepoID
+	OwnerID                          string
+	OwnerName                        string
 }
 
 func (q *Queries) GetSession(ctx context.Context, id domain.SessionID) (GetSessionRow, error) {
@@ -494,6 +496,8 @@ func (q *Queries) GetSession(ctx context.Context, id domain.SessionID) (GetSessi
 		&i.MoveStarted,
 		&i.BotID,
 		&i.BotRepoID,
+		&i.OwnerID,
+		&i.OwnerName,
 	)
 	return i, err
 }
@@ -519,7 +523,7 @@ SELECT id, project_id, num, issue_id, kind, harness,
     hibernated_at, stale_binary_since, stale_binary_version, stale_binary_launch, stale_binary_switch_failed_at,
     client_request_id, client_request_hash, client_request_committed,
     runtime_released_launch_id, import_source, parent_session_id, parent_host_id, role_agent, moved_to, move_conversation_placed, move_started,
-    bot_id, bot_repo_id
+    bot_id, bot_repo_id, owner_id, owner_name
 FROM sessions WHERE automation_run_id = ?
 `
 
@@ -619,6 +623,8 @@ type GetSessionByAutomationRunIDRow struct {
 	MoveStarted                      string
 	BotID                            *domain.BotID
 	BotRepoID                        *domain.BotRepoID
+	OwnerID                          string
+	OwnerName                        string
 }
 
 func (q *Queries) GetSessionByAutomationRunID(ctx context.Context, automationRunID *domain.AutomationRunID) (GetSessionByAutomationRunIDRow, error) {
@@ -720,6 +726,8 @@ func (q *Queries) GetSessionByAutomationRunID(ctx context.Context, automationRun
 		&i.MoveStarted,
 		&i.BotID,
 		&i.BotRepoID,
+		&i.OwnerID,
+		&i.OwnerName,
 	)
 	return i, err
 }
@@ -943,7 +951,7 @@ SELECT id, project_id, num, issue_id, kind, harness,
     hibernated_at, stale_binary_since, stale_binary_version, stale_binary_launch, stale_binary_switch_failed_at,
     client_request_id, client_request_hash, client_request_committed,
     runtime_released_launch_id, import_source, parent_session_id, parent_host_id, role_agent, moved_to, move_conversation_placed, move_started,
-    bot_id, bot_repo_id
+    bot_id, bot_repo_id, owner_id, owner_name
 FROM sessions ORDER BY project_id, num
 `
 
@@ -1043,6 +1051,8 @@ type ListAllSessionsRow struct {
 	MoveStarted                      string
 	BotID                            *domain.BotID
 	BotRepoID                        *domain.BotRepoID
+	OwnerID                          string
+	OwnerName                        string
 }
 
 func (q *Queries) ListAllSessions(ctx context.Context) ([]ListAllSessionsRow, error) {
@@ -1150,6 +1160,8 @@ func (q *Queries) ListAllSessions(ctx context.Context) ([]ListAllSessionsRow, er
 			&i.MoveStarted,
 			&i.BotID,
 			&i.BotRepoID,
+			&i.OwnerID,
+			&i.OwnerName,
 		); err != nil {
 			return nil, err
 		}
@@ -1320,7 +1332,7 @@ SELECT id, project_id, num, issue_id, kind, harness,
     hibernated_at, stale_binary_since, stale_binary_version, stale_binary_launch, stale_binary_switch_failed_at,
     client_request_id, client_request_hash, client_request_committed,
     runtime_released_launch_id, import_source, parent_session_id, parent_host_id, role_agent, moved_to, move_conversation_placed, move_started,
-    bot_id, bot_repo_id
+    bot_id, bot_repo_id, owner_id, owner_name
 FROM sessions
 WHERE bot_id = ?1 AND is_task_preparation = 0
 ORDER BY created_at, id
@@ -1422,6 +1434,8 @@ type ListSessionsByBotRow struct {
 	MoveStarted                      string
 	BotID                            *domain.BotID
 	BotRepoID                        *domain.BotRepoID
+	OwnerID                          string
+	OwnerName                        string
 }
 
 // Every session one bot started, including its home session, oldest first.
@@ -1531,6 +1545,8 @@ func (q *Queries) ListSessionsByBot(ctx context.Context, botID *domain.BotID) ([
 			&i.MoveStarted,
 			&i.BotID,
 			&i.BotRepoID,
+			&i.OwnerID,
+			&i.OwnerName,
 		); err != nil {
 			return nil, err
 		}
@@ -1566,7 +1582,7 @@ SELECT id, project_id, num, issue_id, kind, harness,
     hibernated_at, stale_binary_since, stale_binary_version, stale_binary_launch, stale_binary_switch_failed_at,
     client_request_id, client_request_hash, client_request_committed,
     runtime_released_launch_id, import_source, parent_session_id, parent_host_id, role_agent, moved_to, move_conversation_placed, move_started,
-    bot_id, bot_repo_id
+    bot_id, bot_repo_id, owner_id, owner_name
 FROM sessions WHERE project_id IS ? ORDER BY num
 `
 
@@ -1666,6 +1682,8 @@ type ListSessionsByProjectRow struct {
 	MoveStarted                      string
 	BotID                            *domain.BotID
 	BotRepoID                        *domain.BotRepoID
+	OwnerID                          string
+	OwnerName                        string
 }
 
 func (q *Queries) ListSessionsByProject(ctx context.Context, projectID *domain.ProjectID) ([]ListSessionsByProjectRow, error) {
@@ -1773,6 +1791,8 @@ func (q *Queries) ListSessionsByProject(ctx context.Context, projectID *domain.P
 			&i.MoveStarted,
 			&i.BotID,
 			&i.BotRepoID,
+			&i.OwnerID,
+			&i.OwnerName,
 		); err != nil {
 			return nil, err
 		}
@@ -2566,6 +2586,30 @@ type SetSessionMoveStartedParams struct {
 
 func (q *Queries) SetSessionMoveStarted(ctx context.Context, arg SetSessionMoveStartedParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, setSessionMoveStarted, arg.MoveStarted, arg.UpdatedAt, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const setSessionOwner = `-- name: SetSessionOwner :execrows
+UPDATE sessions SET owner_id = ?, owner_name = ?, updated_at = ? WHERE id = ? AND is_task_preparation = 0
+`
+
+type SetSessionOwnerParams struct {
+	OwnerID   string
+	OwnerName string
+	UpdatedAt time.Time
+	ID        domain.SessionID
+}
+
+func (q *Queries) SetSessionOwner(ctx context.Context, arg SetSessionOwnerParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, setSessionOwner,
+		arg.OwnerID,
+		arg.OwnerName,
+		arg.UpdatedAt,
+		arg.ID,
+	)
 	if err != nil {
 		return 0, err
 	}
