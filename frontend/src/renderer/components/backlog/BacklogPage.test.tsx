@@ -189,4 +189,13 @@ describe("BacklogPage", () => {
 		expect(await screen.findByText("Only the first 500 tasks are shown.")).toBeInTheDocument();
 		expect(screen.queryByText("Nothing queued")).not.toBeInTheDocument();
 	});
+
+	it("shows a starting task as starting, and numbers only the waiting ones", async () => {
+		projects.current = [local];
+		serve([task("going", { status: "starting" }), task("next"), task("later")], []);
+		renderPage();
+		const rows = await screen.findAllByRole("listitem");
+		expect(within(rows[0]).getByLabelText("Starting")).toBeInTheDocument();
+		expect(rows.map((row) => row.textContent?.match(/^\d*/)?.[0])).toEqual(["", "1", "2"]);
+	});
 });
