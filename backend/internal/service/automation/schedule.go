@@ -311,9 +311,15 @@ func atWallClock(wall time.Time, loc *time.Location) time.Time {
 	return start
 }
 
+// A far larger INTERVAL overflows the library's month arithmetic.
+const maxInterval = 1_000_000
+
 // buildRule is the only way to a rule that will be searched for occurrences. It
-// refuses the rules the library cannot finish searching.
+// refuses the rules the library cannot finish searching, or panics on.
 func buildRule(option rrule.ROption) (*rrule.RRule, error) {
+	if err := checkLibraryLimits(option); err != nil {
+		return nil, err
+	}
 	rule, err := rrule.NewRRule(option)
 	if err != nil {
 		return nil, err
@@ -322,6 +328,29 @@ func buildRule(option rrule.ROption) (*rrule.RRule, error) {
 		return nil, errors.Errorf("schedule has no future occurrence: its interval never reaches the requested time or position")
 	}
 	return rule, nil
+}
+
+// rrule-go does not check these itself and indexes out of range on them.
+func checkLibraryLimits(option rrule.ROption) error {
+	for _, offset := range option.Byeaster {
+		if offset < -80 || offset > 257 {
+			return errors.Errorf("BYEASTER must be between -80 and 257 days from Easter")
+		}
+	}
+	if option.Freq == rrule.MONTHLY || (option.Freq == rrule.YEARLY && len(option.Bymonth) > 0) {
+		for _, day := range option.Byweekday {
+			if day.N() < -5 || day.N() > 5 {
+				return errors.Errorf("BYDAY position within a month must be between -5 and 5")
+			}
+		}
+	}
+	if option.Interval > maxInterval {
+		return errors.Errorf("INTERVAL must be at most %d", maxInterval)
+	}
+	if !option.Dtstart.IsZero() && option.Dtstart.Year() < 1 {
+		return errors.Errorf("DTSTART year must be 1 or later")
+	}
+	return nil
 }
 
 // neverOccurs reports an hourly or minutely rule that can never fire. The
