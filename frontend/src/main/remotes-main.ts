@@ -879,8 +879,9 @@ export function registerRemotesIpc(
 		if (await getAccountId() !== account) throw new ExpectedIpcError("Account changed during remote connection.");
 		return registry.externalUrl(hostId, url);
 	});
+	// Hand-paired hosts need no Cloud account (a fork build has none).
 	ipcMain.handle("remotes:loopbackReach", async (_event, hostId: string) => {
-		await requireAccount();
+		if (!(await owned()).some((entry) => entry.hostId === hostId)) throw new ExpectedIpcError("Host does not belong to this account.");
 		return registry.loopbackReach(hostId);
 	});
 

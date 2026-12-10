@@ -243,6 +243,24 @@ describe("registerRemotesIpc", () => {
 		expect(read).not.toHaveBeenCalled();
 	});
 
+	it("reports a hand-paired host's localhost reach with no Cloud account", async () => {
+		const file = await tempFile();
+		await writeFile(file, '{"remotes":[{"hostId":"h_workbox","label":"workbox","url":"http://192.0.2.1:1","password":"old"}]}', "utf8");
+		const loopbackReach = vi.fn(async () => true);
+		const ipc = fakeIpc();
+		registerRemotes(ipc.ipcMain, { file, registry: { loopbackReach } as unknown as RemoteRegistry, ...signedOut });
+		await expect(ipc.invoke("remotes:loopbackReach", "h_workbox")).resolves.toBe(true);
+		expect(loopbackReach).toHaveBeenCalledWith("h_workbox");
+	});
+
+	it("does not probe an account's host for localhost reach while signed out", async () => {
+		const loopbackReach = vi.fn(async () => true);
+		const ipc = fakeIpc();
+		registerRemotes(ipc.ipcMain, { file: await tempFile(), registry: { loopbackReach } as unknown as RemoteRegistry, ...signedOut });
+		await expect(ipc.invoke("remotes:loopbackReach", "h_workbox")).rejects.toThrow(/does not belong/);
+		expect(loopbackReach).not.toHaveBeenCalled();
+	});
+
 	it("refuses an address that resolves to self under another saved host ID before authentication", async () => {
 		const file = await tempFile();
 		const probe = vi.fn(async () => "online" as const);
