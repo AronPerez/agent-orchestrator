@@ -15,7 +15,7 @@ If the desktop app is already installed, [Set up with your coding agent](/guides
    curl -fsSL https://raw.githubusercontent.com/AronPerez/agent-orchestrator/develop/scripts/install.sh | sh
    ```
 
-   The installer ends by printing the command to run next. Run that exact command in step 2, and use the same path wherever the steps below say `ao`. It prints plain `ao setup` only when typing `ao` already runs the copy it installed. Otherwise it prints a full path: usually `~/.local/bin/ao` written out, or the daemon's own path when an unrelated `ao` was already in `~/.local/bin`, which the installer leaves in place. So don't put `~/.local/bin` first on your `PATH` by hand.
+   The installer ends by printing the command to run next. Wherever the steps below say `ao`, use the program that command names, and keep each step's flags: step 2 needs `--json`, which the printed command leaves out. It prints plain `ao setup` only when typing `ao` already runs the copy it installed. Otherwise it prints a full path: usually `~/.local/bin/ao` written out, or the daemon's own path when an unrelated `ao` was already in `~/.local/bin`, which the installer leaves in place. So don't put `~/.local/bin` first on your `PATH` by hand.
 
    On macOS the fork publishes no command-line package, so install the desktop app with `brew install --cask aronperez/tap/agent-orchestrator-fork`, then open it. There is no Windows build.
 

@@ -11,7 +11,7 @@ vi.mock("motion/react", async (importOriginal) => {
 		AnimatePresence: ({ children }: { children: React.ReactNode }) => children,
 	};
 });
-import { fireEvent, render, screen, within, waitFor } from "@testing-library/react";
+import { createEvent, fireEvent, render, screen, within, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useSyncExternalStore } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -870,6 +870,25 @@ describe("hidden projects", () => {
 		expect(menu).toHaveTextContent("Alpha");
 		expect(menu).not.toHaveTextContent("Bravo");
 		expect(menu).not.toHaveTextContent("Charlie");
+	});
+
+	it("keep their saved place when another project is dragged", () => {
+		const delta: WorkspaceSummary = { ...workspace, id: "delta", name: "Delta", sessions: [] };
+		useSidebarOrderStore.getState().setProjectHidden(bravo, true);
+		renderSidebar({ workspaces: [alpha, bravo, delta] });
+		const dataTransfer = { setData: () => {}, getData: () => "", setDragImage: () => {}, dropEffect: "", effectAllowed: "" };
+		const target = document.querySelector('li[data-project-drop-target][data-project-id="alpha"]')!;
+
+		fireEvent.dragStart(document.querySelector('[data-project-drag-row][data-project-id="delta"]')!, { dataTransfer });
+		// jsdom has no drag events: without a clientY every drop reads as "after".
+		for (const type of ["dragOver", "drop"] as const) {
+			const event = createEvent[type](target, { dataTransfer });
+			Object.defineProperty(event, "clientY", { value: 0 });
+			fireEvent(target, event);
+		}
+
+		expect(labels()).toEqual(["Delta", "Alpha"]);
+		expect(useSidebarOrderStore.getState().projectOrder).toEqual(["delta", "bravo", "alpha"]);
 	});
 
 	it("leave the project list and come back from its N hidden row", async () => {
