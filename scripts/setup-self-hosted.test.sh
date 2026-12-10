@@ -655,6 +655,12 @@ PY
 			[[ ":$(<"$tmp/service-path"):" == *":$tmp/host/current/resources/acp-runtime/node/bin:"* ]] || {
 				printf '%s\n' 'daemon service PATH omits bundled Node' >&2; exit 1;
 			}
+			# The bundled Node is a fallback: the user's own node must win, since
+			# this hardened-runtime build refuses native addons (rolldown, esbuild)
+			# signed by another team, breaking npm builds run inside agent sessions.
+			[[ "$(<"$tmp/service-path")" == *":$tmp/bin:$tmp/host/current/resources/acp-runtime/node/bin" ]] || {
+				printf 'daemon service PATH puts bundled Node ahead of the user PATH: %s\n' "$(<"$tmp/service-path")" >&2; exit 1;
+			}
 			grep -qx 'export AO_RELEASE_REPO=someone/ao-fork' "$tmp/host/run-daemon.sh" || {
 				printf '%s\n' 'daemon service drops AO_RELEASE_REPO' >&2; cat "$tmp/host/run-daemon.sh" >&2; exit 1;
 			}

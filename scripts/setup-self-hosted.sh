@@ -205,12 +205,12 @@ done
 }
 "$ao" version >/dev/null
 if "$ao" remote --help >/dev/null 2>&1; then
-	status=(remote)
+	remote_status=(remote)
 	pair=(remote pair)
 	share=(remote on --lan-only)
 	login=(remote on)
 elif "$ao" remote-host --help >/dev/null; then
-	status=(remote-host status)
+	remote_status=(remote-host status)
 	pair=(remote-host pair)
 	share=(remote-host enable)
 	login=(remote-host link)
@@ -303,8 +303,11 @@ runner="$host_root/run-daemon.sh"
 if ! "$upgrade"; then
 # A daemon launched by a service must see the same harness tools as this shell.
 # AO_RELEASE_REPO is kept so in-place updates (ao's hostupdate) install from
-# the same release repo as this install.
-service_path="$HOME/.local/bin:$HOME/.ao/bin:$host_root/current/resources/acp-runtime/node/bin:$PATH"
+# the same release repo as this install. The bundled Node comes last, only as a
+# fallback for hosts without one: it is a hardened-runtime build that refuses
+# native addons signed by another team (rolldown, esbuild), so ahead of the
+# user's node it breaks npm builds run in agent sessions.
+service_path="$HOME/.local/bin:$HOME/.ao/bin:$PATH:$host_root/current/resources/acp-runtime/node/bin"
 printf '#!/usr/bin/env bash\nexport PATH=%q\n' "$service_path" > "$runner"
 for name in AO_DATA_DIR AO_RUN_FILE AO_PORT AO_RELEASE_REPO; do
 	if [[ -n "${!name-}" ]]; then
@@ -476,7 +479,7 @@ if "$tunnel" && [[ "$enable_output" != *"Address: https://"* ]]; then
 	address=""
 	for attempt in {1..60}; do
 		[[ "$enable_output" == *"Tunnel unavailable:"* ]] && break
-		if status_output="$("$host_root/current/resources/daemon/ao" "${status[@]}" 2>/dev/null)"; then
+		if status_output="$("$host_root/current/resources/daemon/ao" "${remote_status[@]}" 2>/dev/null)"; then
 			while IFS= read -r line; do
 				if [[ "$line" == "Address: https://"* ]]; then
 					address="$line"
@@ -491,7 +494,7 @@ if "$tunnel" && [[ "$enable_output" != *"Address: https://"* ]]; then
 	if [[ -n "$address" ]]; then
 		addresses+=("$address")
 	else
-		printf '\nTunnel address is not ready. On this host, run: %s %s\n' "$host_root/current/resources/daemon/ao" "${status[*]}"
+		printf '\nTunnel address is not ready. On this host, run: %s %s\n' "$host_root/current/resources/daemon/ao" "${remote_status[*]}"
 		printf '%s\n' 'Add the host on your laptop once status shows its HTTPS address.'
 		exit 1
 	fi
