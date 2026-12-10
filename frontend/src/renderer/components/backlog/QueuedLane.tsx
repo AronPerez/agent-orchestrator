@@ -33,6 +33,9 @@ function readFolds(): Record<string, boolean> {
 	}
 }
 
+/** Whether the person last left this board's lane open. */
+export const queuedLaneLeftOpen = (scopeKey: string) => readFolds()[scopeKey] === false;
+
 /** Opens a board's lane before navigating to it: the person asked to see the queue. */
 export function unfoldQueuedLane(scopeKey: string) {
 	window.localStorage.setItem(FOLD_STORAGE_KEY, JSON.stringify({ ...readFolds(), [scopeKey]: false }));
