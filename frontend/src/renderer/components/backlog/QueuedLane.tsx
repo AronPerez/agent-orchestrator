@@ -1,6 +1,6 @@
 import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ChevronDown, ChevronLeft, ChevronRight, ListChecks, LoaderCircle, Plus, RotateCcw, Zap } from "@/components/app-icons";
+import { ChevronDown, ChevronLeft, ChevronRight, CircleAlert, ListChecks, LoaderCircle, Plus, RotateCcw, Zap } from "@/components/app-icons";
 import { BACKLOG_PRIORITIES, backlogLoadFailed, useBacklogHistory, type Backlog, type BacklogPriority, type BacklogTask } from "../../hooks/useBacklog";
 import type { MessageKey } from "../../i18n";
 import { formatTimeCompact } from "../../lib/format-time";
@@ -168,7 +168,9 @@ export function QueuedLane({ backlog, projectId, hostId, runningIssues, scopeKey
 	const { t } = useTranslation();
 	const [adding, setAdding] = useState(false);
 	const slotsId = useId();
+	const loadErrorId = useId();
 	const { query } = backlog;
+	const loadFailed = !offlineHost && backlogLoadFailed(query);
 	const data = offlineHost ? undefined : query.data;
 	const tasks = data?.tasks ?? [];
 	const queued = tasks.filter((task) => task.status === "queued");
@@ -188,9 +190,16 @@ export function QueuedLane({ backlog, projectId, hostId, runningIssues, scopeKey
 
 	const lane = folded ? (
 		<section aria-label={t("backlog.laneAria")} className="flex w-10 min-w-0 flex-col items-center gap-1 pt-2" data-testid="board-queued-lane" data-folded="">
-			<Pressable aria-label={t("backlog.openLane")} aria-expanded={false} aria-describedby={slots?.used ? slotsId : undefined} onClick={() => setFolded(false)} className="flex w-full flex-1 flex-col items-center gap-2 pt-2 text-muted-foreground hover:bg-interactive-hover focus-visible:bg-interactive-hover">
+			<Pressable aria-label={t("backlog.openLane")} aria-expanded={false} aria-describedby={loadFailed ? loadErrorId : slots?.used ? slotsId : undefined} onClick={() => setFolded(false)} className="flex w-full flex-1 flex-col items-center gap-2 pt-2 text-muted-foreground hover:bg-interactive-hover focus-visible:bg-interactive-hover">
 				<span className="size-[var(--size-swatch)] rounded-full bg-muted-foreground" />
-				<span className="text-xs tabular-nums">{count}</span>
+				{loadFailed ? (
+					<span title={t("backlog.loadFailed")}>
+						<CircleAlert className="size-icon-sm text-destructive" aria-hidden="true" />
+						<span id={loadErrorId} className="sr-only">{t("backlog.loadFailed")}</span>
+					</span>
+				) : (
+					<span className="text-xs tabular-nums">{count}</span>
+				)}
 				<span className="text-xs font-medium [writing-mode:vertical-rl]">{t("backlog.queued")}</span>
 				{/* Work started from the queue fills slots while nothing waits. */}
 				{slots?.used ? (
@@ -255,7 +264,7 @@ export function QueuedLane({ backlog, projectId, hostId, runningIssues, scopeKey
 				{data?.truncated ? <p className="mb-2 text-caption text-muted-foreground">{t("backlog.truncated")}</p> : null}
 				{offlineHost ? (
 					<p className="text-xs leading-row text-muted-foreground">{t("backlog.offline", { host: offlineHost })}</p>
-				) : backlogLoadFailed(query) ? (
+				) : loadFailed ? (
 					<div role="alert" className="flex flex-col items-start gap-2">
 						<p className="text-xs text-muted-foreground">{t("backlog.loadFailed")}</p>
 						<Button variant="secondary" size="xs" onClick={() => void query.refetch()}>{t("backlog.retry")}</Button>
