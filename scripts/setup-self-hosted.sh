@@ -303,8 +303,11 @@ runner="$host_root/run-daemon.sh"
 if ! "$upgrade"; then
 # A daemon launched by a service must see the same harness tools as this shell.
 # AO_RELEASE_REPO is kept so in-place updates (ao's hostupdate) install from
-# the same release repo as this install.
-service_path="$HOME/.local/bin:$HOME/.ao/bin:$host_root/current/resources/acp-runtime/node/bin:$PATH"
+# the same release repo as this install. The bundled Node comes last, only as a
+# fallback for hosts without one: it is a hardened-runtime build that refuses
+# native addons signed by another team (rolldown, esbuild), so ahead of the
+# user's node it breaks npm builds run in agent sessions.
+service_path="$HOME/.local/bin:$HOME/.ao/bin:$PATH:$host_root/current/resources/acp-runtime/node/bin"
 printf '#!/usr/bin/env bash\nexport PATH=%q\n' "$service_path" > "$runner"
 for name in AO_DATA_DIR AO_RUN_FILE AO_PORT AO_RELEASE_REPO; do
 	if [[ -n "${!name-}" ]]; then
