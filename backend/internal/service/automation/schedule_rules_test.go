@@ -174,3 +174,39 @@ func TestRebaseKeepsTheEndDateInTheNewZone(t *testing.T) {
 		t.Fatalf("rrule = %q, want the end of 18 December in New York", moved.RRuleText)
 	}
 }
+
+func TestRulesTheLibraryCannotExpandAreRefused(t *testing.T) {
+	now := time.Date(2026, 12, 7, 10, 10, 0, 0, time.UTC)
+	for rule, want := range map[string]string{
+		"FREQ=YEARLY;BYEASTER=400":                    "BYEASTER",
+		"FREQ=DAILY;BYEASTER=0,-81":                   "BYEASTER",
+		"FREQ=MONTHLY;BYDAY=8MO":                      "BYDAY",
+		"FREQ=MONTHLY;BYDAY=-6FR":                     "BYDAY",
+		"FREQ=YEARLY;BYMONTH=12;BYDAY=20MO":           "BYDAY",
+		"FREQ=MONTHLY;INTERVAL=9223372036854775807":   "INTERVAL",
+		"DTSTART:00000101T090000Z\nRRULE:FREQ=WEEKLY": "DTSTART",
+	} {
+		if _, err := CanonicalizeSchedule(ScheduleInput{RRule: rule, Timezone: "UTC"}, now); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("CanonicalizeSchedule(%q) err = %v, want one naming %s", rule, err, want)
+		}
+		if _, err := NextOccurrence(rule, "UTC", now); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("NextOccurrence(%q) err = %v, want one naming %s", rule, err, want)
+		}
+		if _, err := latestOccurrence(rule, "UTC", now); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("latestOccurrence(%q) err = %v, want one naming %s", rule, err, want)
+		}
+		if _, ok := runInterval(rule, "UTC"); ok {
+			t.Errorf("runInterval(%q) reported a gap", rule)
+		}
+	}
+	for _, rule := range []string{
+		"FREQ=YEARLY;BYEASTER=-80",
+		"FREQ=YEARLY;BYEASTER=257",
+		"FREQ=MONTHLY;BYDAY=-5FR",
+		"FREQ=YEARLY;BYDAY=20MO", // The 20th Monday of the year.
+	} {
+		if _, err := CanonicalizeSchedule(ScheduleInput{RRule: rule, Timezone: "UTC"}, now); err != nil {
+			t.Errorf("CanonicalizeSchedule(%q): %v", rule, err)
+		}
+	}
+}
