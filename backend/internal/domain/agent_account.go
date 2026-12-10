@@ -325,6 +325,9 @@ type AgentAccountIdentityCheck struct {
 	OrgName  string
 }
 
+// AgentAccountLimitsFreshFor is how long a reading of an account stands.
+const AgentAccountLimitsFreshFor = 5 * time.Minute
+
 // FullUntil reports whether a limit that a request for model draws on is used up,
 // and when the last such limit resets, if the provider says. A window whose
 // reset has passed is an old reading, and nothing unread counts as full. With
@@ -351,9 +354,10 @@ func (l AgentAccountLimits) FullUntil(p AgentAccountProvider, model string, now 
 	if unknown {
 		resetsAt = nil
 	}
-	// A provider's "reached" flag has no time of its own. It is about the fullest
-	// window of its scope, and is old news once that window has reset: a reading
-	// that could not be refreshed must not hold anything past it.
+	// A provider's "reached" flag has no time of its own, and a fresh one stands: it
+	// can be about spend, not a window. In a reading that could not be refreshed it
+	// is old news once the fullest window of its scope has reset.
+	stale := now.Sub(l.FetchedAt) > AgentAccountLimitsFreshFor
 	reached := func(scope string) bool {
 		var fullest *AgentAccountLimitWindow
 		for i, w := range l.Windows {
@@ -361,7 +365,7 @@ func (l AgentAccountLimits) FullUntil(p AgentAccountProvider, model string, now 
 				fullest = &l.Windows[i]
 			}
 		}
-		return draws(scope) && (fullest == nil || fullest.ResetsAt == nil || fullest.ResetsAt.After(now))
+		return draws(scope) && (!stale || fullest == nil || fullest.ResetsAt == nil || fullest.ResetsAt.After(now))
 	}
 	return resetsAt, full || slices.ContainsFunc(l.ReachedScopes, reached)
 }

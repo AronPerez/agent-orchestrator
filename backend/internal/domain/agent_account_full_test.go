@@ -28,7 +28,9 @@ func TestAgentAccountLimitsFullUntil(t *testing.T) {
 		{name: "another model's limit", limits: AgentAccountLimits{Windows: []AgentAccountLimitWindow{window("Fable", 100, &later)}}, model: "claude-sonnet-5-5"},
 		{name: "no model named", limits: AgentAccountLimits{Windows: []AgentAccountLimitWindow{window("Fable", 100, &later)}}},
 		{name: "provider says reached", limits: AgentAccountLimits{ReachedScopes: []string{""}}, full: true},
-		// A reached flag is as old as its reading: it lapses with the window it was about.
+		// A reached flag is as old as its reading: a stale one lapses with the window it was about.
+		{name: "fresh reading, reached past the window's reset", limits: AgentAccountLimits{FetchedAt: now.Add(-time.Minute), ReachedScopes: []string{""}, Windows: []AgentAccountLimitWindow{window("", 40, &past)}}, full: true},
+		{name: "stale reading, reached past the window's reset", limits: AgentAccountLimits{FetchedAt: now.Add(-time.Hour), ReachedScopes: []string{""}, Windows: []AgentAccountLimitWindow{window("", 40, &past)}}},
 		{name: "reached, window since reset", limits: AgentAccountLimits{ReachedScopes: []string{""}, Windows: []AgentAccountLimitWindow{window("", 100, &past), window("", 40, &latest)}}},
 		{name: "reached below 100, fullest window still open", limits: AgentAccountLimits{ReachedScopes: []string{""}, Windows: []AgentAccountLimitWindow{window("", 30, &past), window("", 99, &latest)}}, full: true},
 		{name: "reached, reset unknown", limits: AgentAccountLimits{ReachedScopes: []string{""}, Windows: []AgentAccountLimitWindow{window("", 99, nil)}}, full: true},
