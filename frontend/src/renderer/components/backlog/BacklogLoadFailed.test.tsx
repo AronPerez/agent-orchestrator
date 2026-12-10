@@ -7,7 +7,6 @@ import "../../i18n";
 import { useBacklog } from "../../hooks/useBacklog";
 import type { QueueProject } from "../../hooks/useQueueProjects";
 import { BacklogPage } from "./BacklogPage";
-import { BacklogView } from "./BacklogView";
 import { QueuedLane } from "./QueuedLane";
 
 const { GET, projects } = vi.hoisted(() => ({ GET: vi.fn(), projects: { current: [] as unknown[] } }));
@@ -48,14 +47,8 @@ function Lane() {
 	return <QueuedLane backlog={backlog} projectId="web" scopeKey="web" where="web" onOpenSession={() => undefined} />;
 }
 
-function Tab() {
-	const backlog = useBacklog("web", { enabled: true });
-	return <BacklogView backlog={backlog} projectId="web" sessions={[]} onOpenSession={() => undefined} />;
-}
-
 const surfaces = [
 	{ name: "the Board lane", open: async () => void wrap(<Lane />) },
-	{ name: "the Backlog tab", open: async () => void wrap(<Tab />) },
 	{ name: "the Backlog page", open: async () => void wrap(<BacklogPage />) },
 	{
 		name: "New tickets on the Backlog page",

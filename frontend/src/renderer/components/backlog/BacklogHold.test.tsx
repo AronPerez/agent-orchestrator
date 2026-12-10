@@ -8,7 +8,6 @@ import { useBacklog } from "../../hooks/useBacklog";
 import type { QueueProject } from "../../hooks/useQueueProjects";
 import { useUiStore } from "../../stores/ui-store";
 import { BacklogPage } from "./BacklogPage";
-import { BacklogView } from "./BacklogView";
 import { QueuedLane } from "./QueuedLane";
 
 const { GET, projects } = vi.hoisted(() => ({ GET: vi.fn(), projects: { current: [] as unknown[] } }));
@@ -43,11 +42,6 @@ function Lane({ hostId }: { hostId?: string }) {
 	return <QueuedLane backlog={backlog} projectId="web" hostId={hostId} scopeKey="web" where="web" onOpenSession={() => undefined} />;
 }
 
-function Tab() {
-	const backlog = useBacklog("web", { enabled: true });
-	return <BacklogView backlog={backlog} projectId="web" sessions={[]} onOpenSession={() => undefined} />;
-}
-
 const rows = () => screen.getAllByRole("listitem");
 
 describe("a held queue", () => {
@@ -70,10 +64,10 @@ describe("a held queue", () => {
 		expect(openGlobalSettings).toHaveBeenCalledWith("harness", { focusAgentId: "claude-code", hostId: undefined });
 	});
 
-	it("says why on the Backlog tab and opens the memory window", async () => {
+	it("says a memory hold on the lane and opens the memory window", async () => {
 		useUiStore.setState({ developerMode: true, diagnostics: true });
 		serve(memory);
-		wrap(<Tab />);
+		wrap(<Lane />);
 		const notice = await screen.findByRole("status");
 		expect(notice).toHaveTextContent("Held: this computer is critically low on memory. Starts resume when it eases.");
 		expect(within(rows()[0]).getByLabelText("Held")).toBeInTheDocument();
@@ -89,7 +83,7 @@ describe("a held queue", () => {
 	])("says why without a memory link when Diagnostics cannot show it (%o)", async (settings) => {
 		useUiStore.setState(settings);
 		serve(memory);
-		wrap(<Tab />);
+		wrap(<Lane />);
 		const notice = await screen.findByRole("status");
 		expect(notice).toHaveTextContent("Held: this computer is critically low on memory.");
 		expect(within(notice).queryByRole("button")).not.toBeInTheDocument();

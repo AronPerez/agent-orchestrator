@@ -235,13 +235,37 @@ describe("SessionsBoard", () => {
 		);
 	const queuedTask = { id: "task-1", projectId: "p1", name: "Queued fix", prompt: "Fix it", priority: "normal", status: "queued", createdBy: "human", createdAt: new Date().toISOString() };
 
-	it("offers the Backlog tab on a project with no sessions and nothing queued", async () => {
-		workspaceQueryMock.mockReturnValue({ data: [workspaceWithSessions([])], isSuccess: true, isError: false });
-		serveBacklog([]);
+	it("has no Backlog tab: the board's lane is the project's queue", async () => {
+		workspaceQueryMock.mockReturnValue({ data: [workspaceWithSessions([boardSession({ id: "s1", title: "API cleanup", status: "working" })])], isSuccess: true, isError: false });
+		serveBacklog([queuedTask]);
 		renderBoard("p1");
 
-		await userEvent.click(await screen.findByRole("button", { name: "Backlog" }));
-		expect(await screen.findByRole("button", { name: "Add tickets" })).toBeInTheDocument();
+		await screen.findByText("Queued fix");
+		expect(screen.getByRole("button", { name: "Board" })).toBeInTheDocument();
+		expect(screen.queryByRole("button", { name: /^Backlog/ })).not.toBeInTheDocument();
+	});
+
+	// The empty screen has no lane, so it needs its own way into the queue.
+	it("lets a project with no sessions queue its first task, and keeps the draft when the lanes appear", async () => {
+		workspaceQueryMock.mockReturnValue({ data: [workspaceWithSessions([])], isSuccess: true, isError: false });
+		serveBacklog([]);
+		const client = renderBoard("p1");
+
+		await userEvent.click(await screen.findByRole("button", { name: "Add tickets" }));
+		await userEvent.click(screen.getByRole("tab", { name: "Write one" }));
+		await userEvent.type(screen.getByRole("textbox", { name: "Task" }), "First task");
+		serveBacklog([queuedTask]);
+		await act(() => client.refetchQueries({ queryKey: ["backlog"] }));
+		await screen.findByTestId("board-queued-lane");
+
+		expect(screen.getByRole("textbox", { name: "Task" })).toHaveValue("First task");
+		await userEvent.click(screen.getByRole("button", { name: "Queue task" }));
+		await waitFor(() =>
+			expect(postMock).toHaveBeenCalledWith("/api/v1/projects/{id}/backlog", {
+				params: { path: { id: "p1" } },
+				body: { prompt: "First task", priority: "normal" },
+			}),
+		);
 	});
 
 	// Nothing is known to be queued, but the empty screen would hide that the queue was never read.
