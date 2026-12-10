@@ -215,6 +215,34 @@ describe("registerRemotesIpc", () => {
 		expect(check).toHaveBeenCalledOnce();
 	});
 
+	// A fork build has no Cloud sign-in: requireAccount always rejects and there is
+	// no account ID, while hosts are paired by hand.
+	const signedOut = {
+		requireAccount: async () => { throw new Error("Sign in to Orchestrator Cloud to use remote hosts."); },
+		getAccountId: async () => "",
+	};
+
+	it("updates a hand-paired host with no Cloud account", async () => {
+		const file = await tempFile();
+		await writeFile(file, '{"remotes":[{"hostId":"h_workbox","label":"workbox","url":"http://192.0.2.1:1","password":"old"}]}', "utf8");
+		const read = vi.fn(async () => ({ version: "0.15.3-fork.2", supported: true, state: "idle" as const }));
+		const start = vi.fn(async () => ({ version: "0.15.3-fork.2", supported: true, state: "updating" as const }));
+		const check = vi.fn(async () => "0.15.10-fork.1");
+		const ipc = fakeIpc();
+		registerRemotes(ipc.ipcMain, { file, registry: new RemoteRegistry(async () => { throw new Error("unused"); }), ...signedOut, identity: async () => "h_workbox", hostUpdate: { read, start, check } });
+		await expect(ipc.invoke("remotes:hostUpdate", "http://192.0.2.1:1")).resolves.toMatchObject({ version: "0.15.3-fork.2" });
+		await expect(ipc.invoke("remotes:checkHostUpdate", "http://192.0.2.1:1")).resolves.toBe("0.15.10-fork.1");
+		await expect(ipc.invoke("remotes:startHostUpdate", "http://192.0.2.1:1")).resolves.toMatchObject({ state: "updating" });
+	});
+
+	it("does not update an account's host while signed out", async () => {
+		const read = vi.fn(async () => null);
+		const ipc = fakeIpc();
+		registerRemotes(ipc.ipcMain, { file: await tempFile(), registry: new RemoteRegistry(async () => { throw new Error("unused"); }), ...signedOut, identity: async () => "h_workbox", hostUpdate: { read, start: vi.fn(), check: vi.fn() } });
+		await expect(ipc.invoke("remotes:hostUpdate", "http://192.0.2.1:1")).rejects.toThrow(/does not belong/);
+		expect(read).not.toHaveBeenCalled();
+	});
+
 	it("refuses an address that resolves to self under another saved host ID before authentication", async () => {
 		const file = await tempFile();
 		const probe = vi.fn(async () => "online" as const);
