@@ -2,11 +2,11 @@
 # Orchestrator CLI installer: the `ao` command and its daemon, no desktop app.
 # shellcheck disable=SC2020 # tr maps several separators to newlines on purpose.
 #
-#   curl -fsSL https://orchestrator.inc/cli/install.sh | sh
-#   curl -fsSL https://orchestrator.inc/cli/install.sh | sh -s -- --nightly
+#   curl -fsSL https://raw.githubusercontent.com/AronPerez/agent-orchestrator/develop/scripts/install.sh | sh
 #
-# Downloads the headless host package for this machine (macOS or Linux, arm64
-# or x64) from the latest GitHub release, checks its SHA-256, installs it under
+# Downloads the headless host package for this machine (the fork publishes Linux
+# arm64 and x64; on macOS install the desktop app) from this fork's latest
+# GitHub release, checks its SHA-256, installs it under
 # ~/.ao/host and writes ~/.local/bin/ao, a three-line script that runs it. No
 # sudo, nothing outside ~/.ao and that one file. Safe to re-run: each run
 # installs the newest release next to the old one and switches
@@ -14,12 +14,12 @@
 #
 # Then run `ao setup` in your repository.
 #
-# Source: scripts/install.sh in github.com/OrchestratorInc/agent-orchestrator.
-# orchestrator.inc serves a byte-identical copy (ao-landing public/cli/install.sh).
+# Source: scripts/install.sh in github.com/AronPerez/agent-orchestrator. The
+# fork installs only its own releases, never upstream's.
 #
 # Options:
 #   --nightly         install the newest nightly instead of the latest stable
-#   --version X.Y.Z   install that release (e.g. 0.15.9 or v0.15.9)
+#   --version VERSION install that release (e.g. 0.15.10-fork.1 or v0.15.10-fork.1)
 #   --bundle FILE     install a local ao-host-<os>-<arch>.tar.gz (no download)
 #   --sha256 HEX      with --bundle: refuse it unless its SHA-256 matches
 #   -h, --help        show this help
@@ -27,16 +27,16 @@
 # Environment (all optional):
 #   AO_INSTALL_BIN_DIR   where `ao` goes (default: ~/.local/bin)
 #   AO_INSTALL_BASE_URL  release download base, for mirrors and tests
-#                        (default: https://github.com/OrchestratorInc/agent-orchestrator/releases)
-#   AO_INSTALL_API_URL   release API base (default: https://api.github.com/repos/OrchestratorInc/agent-orchestrator)
+#                        (default: https://github.com/AronPerez/agent-orchestrator/releases)
+#   AO_INSTALL_API_URL   release API base (default: https://api.github.com/repos/AronPerez/agent-orchestrator)
 
 set -eu
 
 # Everything runs from main, called on the last line, so a download cut off
 # partway defines a function that never runs instead of running half a script.
 main() {
-REPO_URL="${AO_INSTALL_BASE_URL:-https://github.com/OrchestratorInc/agent-orchestrator/releases}"
-API_URL="${AO_INSTALL_API_URL:-https://api.github.com/repos/OrchestratorInc/agent-orchestrator}"
+REPO_URL="${AO_INSTALL_BASE_URL:-https://github.com/AronPerez/agent-orchestrator/releases}"
+API_URL="${AO_INSTALL_API_URL:-https://api.github.com/repos/AronPerez/agent-orchestrator}"
 HOST_ROOT="${HOME:?HOME is not set}/.ao/host"
 BIN_DIR="${AO_INSTALL_BIN_DIR:-$HOME/.local/bin}"
 # Absolute, so the printed `<bin>/ao setup` and PATH line work from any folder.
@@ -83,7 +83,7 @@ case "$os" in
 	Darwin) os=darwin ;;
 	Linux) os=linux ;;
 	MINGW*|MSYS*|CYGWIN*|Windows_NT)
-		die "Windows is not supported by this installer yet. Install the desktop app: https://orchestrator.inc/download" ;;
+		die "Windows is not supported: this fork publishes no Windows build." ;;
 	*) die "unsupported OS: $os (supported: macOS and Linux)" ;;
 esac
 case "$arch" in
@@ -250,7 +250,7 @@ else
 	esac
 	say "Downloading Orchestrator for $target ($label)"
 	if ! fetch "$base/$asset" "$archive"; then
-		die "could not download $asset from $base. If this release predates the CLI-only install, use the desktop app (https://orchestrator.inc/download) or try --nightly."
+		die "could not download $asset from $base. This fork publishes CLI packages for Linux only, and no nightlies; on macOS install the desktop app: https://github.com/AronPerez/agent-orchestrator/releases"
 	fi
 	expected=""
 	if fetch "$base/$asset.sha256" "$stage/asset.sha256" 2>/dev/null; then
@@ -643,7 +643,7 @@ printf '\n%sOrchestrator %s is installed.%s\n\n' "$BOLD" "$new_version" "$RESET"
 printf 'Next, in your repository:\n\n    %s setup\n\n' "$ao_cmd"
 printf 'It starts the daemon, picks your coding agent and registers the project.\n'
 printf 'Then hand it work:  %s task start "<what to do>" --wait\n' "$ao_cmd"
-printf 'Want the desktop app too? https://orchestrator.inc/download\n'
+printf 'Want the desktop app too? https://github.com/AronPerez/agent-orchestrator/releases\n'
 }
 
 main "$@"

@@ -4,7 +4,7 @@ description: Orchestrator のデスクトップアプリをダウンロードし
 translatedFrom: 282b3a04bf68
 ---
 
-最新の安定版デスクトップビルドは、[Orchestrator の公式ダウンロードページ](https://orchestrator.inc/download/)から入手してください。ナイトリービルドとモバイルアプリもこのページにあります。デスクトップのパッケージを直接入手したい場合は、以下から選んでください。
+以下から、またはこのフォークの[最新リリース](https://github.com/AronPerez/agent-orchestrator/releases/latest)からデスクトップのパッケージを入手してください。このフォークは macOS と Linux のビルドを公開しています。Windows のビルドとナイトリービルドはありません。
 
 <InstallDownloads />
 
@@ -18,33 +18,23 @@ translatedFrom: 282b3a04bf68
 
 推奨するインストール方法は、上のデスクトップ版のダウンロードです。同じデスクトップアプリを、パッケージマネージャーでインストールすることもできます。
 
-macOS では、公式の Homebrew cask を使います。アプリをインストールし、`ao` コマンドを Homebrew の `bin` フォルダーにリンクするので、`ao` が `PATH` から使えるようになります。
+macOS では、このフォークの Homebrew cask を使います。アプリをインストールし、`ao` コマンドを Homebrew の `bin` フォルダーにリンクするので、`ao` が `PATH` から使えるようになります。Agent Orchestrator がすでにアプリケーションフォルダーにある場合は、`--force` を付けてください。
 
 ```bash
-brew install --cask agent-orchestrator
+brew install --cask aronperez/tap/agent-orchestrator-fork
 ```
 
-Windows では winget を使います。
-
-```powershell
-winget install --id OrchestratorInc.AgentOrchestrator -e
-```
-
-デスクトップアプリは通常、自動で更新されます。パッケージマネージャーで管理しているインストールを更新するには、同じ方法でアップグレードします。
+デスクトップアプリは通常、自動で更新されるため、`brew upgrade` はこのアプリを対象外にします。それでも Homebrew でアップグレードするには、次を実行します。
 
 ```bash
-brew upgrade --cask agent-orchestrator
+brew upgrade --cask --greedy aronperez/tap/agent-orchestrator-fork
 ```
 
-```powershell
-winget upgrade --id OrchestratorInc.AgentOrchestrator -e
-```
-
-以前の `agentwrapper/tap` からインストールした場合は、`ao` をリンクする公式の cask に切り替えてください。
+Homebrew 本体の `agent-orchestrator` cask は、このフォークではなくアップストリームのビルドで、両方を同時にインストールすることはできません。そちらから切り替えるには、次を実行します。
 
 ```bash
-brew uninstall --cask agentwrapper/tap/agent-orchestrator
-brew install --cask agent-orchestrator
+brew uninstall --cask agent-orchestrator
+brew install --cask aronperez/tap/agent-orchestrator-fork
 ```
 
 <span id="where-ao-is" />
@@ -57,7 +47,6 @@ brew install --cask agent-orchestrator
 | --- | --- |
 | Homebrew cask（macOS） | アプリバンドルからリンクされ、`ao` として `PATH` から使えます |
 | ディスクイメージまたは zip（macOS） | `/Applications/Agent Orchestrator.app/Contents/Resources/daemon/ao` |
-| Windows のインストーラーまたは winget | アプリのインストールフォルダー内の `resources\daemon\ao.exe` |
 | Linux の `.deb` または `.rpm` | アプリのインストールフォルダー内の `resources/daemon/ao` |
 
 cask を使わない場合は、`ao` をフルパスで実行するか、シェルのプロファイルにエイリアスを追加します。エイリアスは対話シェルでのみ有効で、スクリプトからは見えません。スクリプトではフルパスか、リンクした `ao` を使ってください。

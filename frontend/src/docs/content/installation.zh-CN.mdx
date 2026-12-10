@@ -4,7 +4,7 @@ description: 下载 Orchestrator 桌面应用，并连接你的编程工具。
 translatedFrom: 282b3a04bf68
 ---
 
-如需最新的稳定版桌面构建，请从 [Orchestrator 官方下载页面](https://orchestrator.inc/download/)开始。该页面还列出了每夜构建和移动应用。如果你想直接获取桌面安装包，请从下面选择：
+请从下面选择桌面安装包，或从本分支的[最新发布版本](https://github.com/AronPerez/agent-orchestrator/releases/latest)下载。本分支发布 macOS 和 Linux 构建：没有 Windows 构建，也没有每夜构建。
 
 <InstallDownloads />
 
@@ -18,33 +18,23 @@ translatedFrom: 282b3a04bf68
 
 推荐使用上面的桌面下载进行安装。你也可以用包管理器安装同一个桌面应用。
 
-在 macOS 上，使用官方 Homebrew cask。它会安装应用，并把 `ao` 命令链接到 Homebrew 的 `bin` 目录，因此 `ao` 会在你的 `PATH` 中：
+在 macOS 上，使用本分支的 Homebrew cask。它会安装应用，并把 `ao` 命令链接到 Homebrew 的 `bin` 目录，因此 `ao` 会在你的 `PATH` 中。如果“应用程序”文件夹中已有 Agent Orchestrator，请加上 `--force`：
 
 ```bash
-brew install --cask agent-orchestrator
+brew install --cask aronperez/tap/agent-orchestrator-fork
 ```
 
-在 Windows 上，使用 winget：
-
-```powershell
-winget install --id OrchestratorInc.AgentOrchestrator -e
-```
-
-桌面应用通常会自动更新。要更新由包管理器管理的安装，用同样的方式升级：
+桌面应用通常会自动更新，所以 `brew upgrade` 会跳过它。如果仍想通过 Homebrew 升级：
 
 ```bash
-brew upgrade --cask agent-orchestrator
+brew upgrade --cask --greedy aronperez/tap/agent-orchestrator-fork
 ```
 
-```powershell
-winget upgrade --id OrchestratorInc.AgentOrchestrator -e
-```
-
-如果你之前从 `agentwrapper/tap` 安装，请切换到官方 cask，它才会链接 `ao`：
+Homebrew 官方的 `agent-orchestrator` cask 是上游的构建，不是本分支的，两者不能同时安装。要从它切换过来：
 
 ```bash
-brew uninstall --cask agentwrapper/tap/agent-orchestrator
-brew install --cask agent-orchestrator
+brew uninstall --cask agent-orchestrator
+brew install --cask aronperez/tap/agent-orchestrator-fork
 ```
 
 <span id="where-ao-is" />
@@ -57,7 +47,6 @@ brew install --cask agent-orchestrator
 | --- | --- |
 | Homebrew cask（macOS） | 从应用包链接，在 `PATH` 中名为 `ao` |
 | 磁盘映像或 zip（macOS） | `/Applications/Agent Orchestrator.app/Contents/Resources/daemon/ao` |
-| Windows 安装程序或 winget | 应用安装目录中的 `resources\daemon\ao.exe` |
 | Linux `.deb` 或 `.rpm` | 应用安装目录中的 `resources/daemon/ao` |
 
 不使用 cask 时，请用完整路径调用 `ao`，或在 shell 配置文件中添加别名。别名只在交互式 shell 中有效，脚本看不到它，因此脚本应使用完整路径或已链接的 `ao`：
