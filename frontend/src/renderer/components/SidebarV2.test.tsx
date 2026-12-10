@@ -391,7 +391,7 @@ beforeEach(() => {
 	window.localStorage.clear();
 	useUiStore.setState({ openOrchestratorOnProjectClick: true });
 	useSessionReadStore.setState({ baseline: Date.now(), readAt: {} });
-	useSidebarOrderStore.setState({ projectOrder: [], pendingCreatedProjectIds: [], pinnedProjectIds: [], sessionOrders: {} });
+	useSidebarOrderStore.setState({ projectOrder: [], pendingCreatedProjectIds: [], pinnedProjectIds: [], hiddenProjectKeys: [], sessionOrders: {} });
 	useSidebarViewStore.setState({ groupBy: "projects", density: "compact", folders: [], collapsedFolderIds: [], editingFolderId: null, orchestratorProjectIds: [], orchestratorDensity: "compact", orchestratorSort: "recent" });
 	useSessionImportStore.setState({ importedCounts: {} });
 	dragEnds.clear();
@@ -840,5 +840,47 @@ describe("Sessions view menu (group by, density, folders)", () => {
 		const footer = document.querySelector<HTMLElement>("[data-sidebar-footer-expanded]")!;
 		expect(within(footer).getByRole("button", { name: "Automations" })).toBeInTheDocument();
 		expect(within(footer).getByRole("button", { name: "Artifacts" })).toBeInTheDocument();
+	});
+});
+
+describe("hidden projects", () => {
+	const worker = (id: string, title: string) => ({ ...session, id: `${id}-1`, workspaceId: id, title });
+	const alpha: WorkspaceSummary = { ...workspace, id: "alpha", name: "Alpha", sessions: [worker("alpha", "alpha work")] };
+	const bravo: WorkspaceSummary = { ...workspace, id: "bravo", name: "Bravo", sessions: [worker("bravo", "bravo work")] };
+	const charlie: WorkspaceSummary = { ...workspace, id: "charlie", name: "Charlie", hostId: "m4", sessions: [worker("charlie", "charlie work")] };
+	const machines: RemoteHost[] = [{ hostId: "m4", label: "M4 Mini", url: "http://m4:3001", status: "connected" }];
+	const render = () => {
+		useSidebarOrderStore.getState().setProjectHidden(bravo, true);
+		useSidebarOrderStore.getState().setProjectHidden(charlie, true);
+		renderSidebar({ workspaces: [alpha, bravo], remoteHosts: machines, remoteWorkspaces: [charlie] });
+	};
+	const labels = () => Array.from(document.querySelectorAll("[data-project-label]"), (node) => node.textContent);
+
+	it("stay out of the session list, Orchestrators and the Projects menu", async () => {
+		const user = userEvent.setup();
+		useSidebarViewStore.setState({ groupBy: "none", orchestratorProjectIds: ["alpha", "bravo"] });
+		render();
+
+		const flat = screen.getByTestId("session-list-flat");
+		expect(Array.from(flat.querySelectorAll("[data-session-row] button[aria-label^='Open ']"), (node) => node.getAttribute("aria-label"))).toEqual(["Open alpha work"]);
+		expect(Array.from(document.querySelectorAll("[data-orchestrator-row]"), (row) => row.getAttribute("data-orchestrator-row"))).toEqual(["alpha"]);
+
+		await user.click(screen.getByRole("button", { name: "Projects" }));
+		const menu = await screen.findByRole("menu");
+		expect(menu).toHaveTextContent("Alpha");
+		expect(menu).not.toHaveTextContent("Bravo");
+		expect(menu).not.toHaveTextContent("Charlie");
+	});
+
+	it("leave the project list and come back from its N hidden row", async () => {
+		const user = userEvent.setup();
+		render();
+		expect(labels()).toEqual(["Alpha"]);
+
+		await user.click(screen.getByRole("button", { name: "Hidden projects: 2" }));
+		await user.click(screen.getByRole("button", { name: "Show Bravo" }));
+
+		expect(labels()).toEqual(["Alpha", "Bravo"]);
+		expect(screen.getByRole("button", { name: "Hidden projects: 1" })).toBeInTheDocument();
 	});
 });

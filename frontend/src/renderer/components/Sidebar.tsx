@@ -3948,7 +3948,7 @@ function FooterMobileMenu({ onConnectMobile, tabIndex }: { onConnectMobile: () =
  * Projects, opening the hidden rows in place, each with Show. Hidden rows are
  * not navigation; their sessions stay reachable from Fleet, search and links.
  */
-function HiddenProjectsGroup({
+export function HiddenProjectsGroup({
 	workspaces,
 	hostLabels,
 	avatars,
