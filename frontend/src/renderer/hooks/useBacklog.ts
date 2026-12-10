@@ -11,11 +11,41 @@ export type BacklogHold = components["schemas"]["BacklogHoldResponse"];
 export const BACKLOG_PRIORITIES = ["urgent", "high", "normal", "low"] as const;
 export type BacklogPriority = (typeof BACKLOG_PRIORITIES)[number];
 export const MAX_BACKLOG_LIMIT = 100;
+const ENDED_STATUSES = ["finished", "failed", "removed", "expired"] as const;
 
 // The scheduler ticks every 15 s; a queue on screen is re-read often enough to follow it.
 const REFRESH_MS = 5_000;
 
 export const backlogQueryKey = (projectId: string, hostId?: string) => ["backlog", hostId ?? "local", projectId] as const;
+
+export const backlogHistoryQueryKey = (projectId: string, hostId?: string) => ["backlog-history", hostId ?? "local", projectId] as const;
+
+/**
+ * What the project's queue has ended, newest first. Read per status: the full
+ * list sorts live tasks first, so a long queue would crowd ended ones out.
+ */
+export function useBacklogHistory(projectId: string, { hostId, enabled }: { hostId?: string; enabled: boolean }) {
+	return useQuery({
+		queryKey: backlogHistoryQueryKey(projectId, hostId),
+		enabled,
+		refetchInterval: REFRESH_MS * 3,
+		queryFn: async () => {
+			const pages = await Promise.all(
+				ENDED_STATUSES.map(async (status) => {
+					const { data, error } = await clientForSessionHost(hostId).GET("/api/v1/backlog", {
+						params: { query: { project: projectId, status } },
+					});
+					if (error) throw apiErrorException(error);
+					return data;
+				}),
+			);
+			return {
+				tasks: pages.flatMap((page) => page?.tasks ?? []).sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)),
+				truncated: pages.some((page) => page?.nextOffset != null),
+			};
+		},
+	});
+}
 
 /**
  * There is no queue to show and a read has failed. `isError` alone is not enough:
@@ -57,7 +87,10 @@ export function useBacklog(projectId: string, { hostId, enabled }: { hostId?: st
 	const queryClient = useQueryClient();
 	const queryKey = backlogQueryKey(projectId, hostId);
 	const query = useQuery(backlogQueryOptions(projectId, hostId, enabled));
-	const refresh = () => queryClient.invalidateQueries({ queryKey });
+	const refresh = () => Promise.all([
+		queryClient.invalidateQueries({ queryKey }),
+		queryClient.invalidateQueries({ queryKey: backlogHistoryQueryKey(projectId, hostId) }),
+	]);
 
 	const enqueue = useMutation({
 		mutationFn: async (body: { prompt: string; priority: BacklogPriority; name?: string; issueId?: string; harness?: string; model?: string; effort?: string }) => {

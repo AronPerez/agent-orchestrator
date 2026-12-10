@@ -171,6 +171,7 @@ vi.mock("../lib/platform", async (importOriginal) => {
 
 import { isMacPlatform } from "../lib/platform";
 import { useUiStore } from "../stores/ui-store";
+import { LOCAL_HOST, refKey } from "../lib/hosts";
 import { sessionScmSummaryQueryKey } from "../hooks/useSessionScmSummary";
 import { ArchiveModalHost } from "./ArchiveModalHost";
 import { SessionsBoard } from "./SessionsBoard";
@@ -266,6 +267,75 @@ describe("SessionsBoard", () => {
 				body: { prompt: "First task", priority: "normal" },
 			}),
 		);
+	});
+
+	/** A project with no sessions whose only queue history is one failed task. */
+	const serveFailedTaskOnly = () =>
+		getMock.mockImplementation(async (path: string, options?: { params?: { query?: { status?: string } } }) => {
+			if (path !== "/api/v1/backlog") return { data: undefined };
+			const tasks = options?.params?.query?.status === "failed" ? [{ ...queuedTask, status: "failed", updatedAt: new Date().toISOString() }] : [];
+			return { data: { tasks, projects: [{ projectId: "p1", slots: { used: 0, limit: 3 } }] }, response: { status: 200 } };
+		});
+	const expectQueueAgain = async () => {
+		await userEvent.click(await screen.findByRole("button", { name: /Ended in the last 7 days/ }));
+		expect(screen.getByRole("button", { name: "Queue again: Queued fix" })).toBeInTheDocument();
+	};
+
+	it("opens the queue's lane, with its ended tasks, from the empty screen", async () => {
+		window.localStorage.clear();
+		workspaceQueryMock.mockReturnValue({ data: [workspaceWithSessions([])], isSuccess: true, isError: false });
+		serveFailedTaskOnly();
+		renderBoard("p1");
+
+		await userEvent.click(await screen.findByRole("button", { name: "Show the Queued lane" }));
+		expect(screen.queryByText("No worker sessions yet")).not.toBeInTheDocument();
+		await expectQueueAgain();
+	});
+
+	// The Backlog page's slot link opens the lane before it navigates here.
+	it("shows the lanes of a project with no sessions whose queue lane was left open", async () => {
+		window.localStorage.clear();
+		workspaceQueryMock.mockReturnValue({ data: [workspaceWithSessions([])], isSuccess: true, isError: false });
+		window.localStorage.setItem("ao.board.queued-lane.v1", JSON.stringify({ [refKey({ host: LOCAL_HOST, id: "p1" })]: false }));
+		serveFailedTaskOnly();
+		renderBoard("p1");
+
+		await expectQueueAgain();
+		window.localStorage.clear();
+	});
+
+	it("keeps the lanes when a sessionless project's last queued task ends in front of you", async () => {
+		window.localStorage.clear();
+		workspaceQueryMock.mockReturnValue({ data: [workspaceWithSessions([])], isSuccess: true, isError: false });
+		serveBacklog([queuedTask]);
+		const client = renderBoard("p1");
+		await screen.findByText("Queued fix");
+
+		serveFailedTaskOnly();
+		await act(() => client.refetchQueries({ queryKey: ["backlog"] }));
+		await waitFor(() => expect(screen.queryByText("Queued fix")).not.toBeInTheDocument());
+		expect(screen.getByTestId("board-queued-lane")).toBeInTheDocument();
+		expect(screen.queryByText("No worker sessions yet")).not.toBeInTheDocument();
+	});
+
+	it("marks the cards whose sessions hold a queue slot, and no others", async () => {
+		const worker = (id: string, title: string, state: "active" | "idle" | "waiting_input") =>
+			boardSession({ id, title, status: "working", activity: { state, lastActivityAt: new Date().toISOString() } });
+		workspaceQueryMock.mockReturnValue({
+			data: [workspaceWithSessions([worker("s1", "Queued and working", "active"), worker("s2", "Queued and asking", "waiting_input"), worker("s3", "Queued and idle", "idle"), worker("s4", "Started by hand", "active")])],
+			isSuccess: true,
+			isError: false,
+		});
+		const started = new Date(Date.now() - 600_000).toISOString();
+		serveBacklog(["s1", "s2", "s3"].map((sessionId) => ({ ...queuedTask, id: `task-${sessionId}`, status: "running", sessionId, startedAt: started })));
+		renderBoard("p1");
+
+		await waitFor(() => expect(screen.getAllByTestId("board-slot-mark")).toHaveLength(2));
+		const marked = (title: string) => within(screen.getByText(title).closest('[data-testid="board-session-card"]') as HTMLElement).queryByText("Slot");
+		expect(marked("Queued and working")).toBeInTheDocument();
+		expect(marked("Queued and asking")).toBeInTheDocument();
+		expect(marked("Queued and idle")).not.toBeInTheDocument();
+		expect(marked("Started by hand")).not.toBeInTheDocument();
 	});
 
 	// Nothing is known to be queued, but the empty screen would hide that the queue was never read.

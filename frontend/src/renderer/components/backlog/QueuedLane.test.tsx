@@ -155,6 +155,56 @@ describe("QueuedLane", () => {
 		expect(screen.getByRole("textbox", { name: "Task" })).toHaveValue("Half written");
 	});
 
+	const endedTasks = [
+		task("broke", "high", { status: "failed", errorMessage: "Workspace could not be created.", harness: "codex" }),
+		task("done", "normal", { status: "finished" }),
+		task("old", "normal", { status: "expired", updatedAt: new Date(Date.now() - 8 * 24 * 3_600_000).toISOString() }),
+	];
+	/** The live queue, and each ended status on its own, as the daemon answers. */
+	const serveWithHistory = (live: BacklogTask[]) =>
+		GET.mockImplementation(async (path: string, options: { params: { query?: { status?: string } } }) => {
+			const status = options.params.query?.status;
+			const tasks = status ? endedTasks.filter((candidate) => candidate.status === status) : live;
+			return path === "/api/v1/backlog" ? { data: { tasks, projects: [{ projectId: "demo", slots: { used: 0, limit: 3 } }] }, response: { status: 200 } } : { data: undefined };
+		});
+
+	it("keeps the week's ended tasks folded under the queue, and queues one again as it was", async () => {
+		serveWithHistory([task("a", "normal")]);
+		renderLane();
+		const toggle = await screen.findByRole("button", { name: /Ended in the last 7 days/ });
+		expect(toggle).toHaveTextContent("2");
+		expect(screen.queryByText("Do broke")).not.toBeInTheDocument();
+
+		await userEvent.click(toggle);
+		expect(screen.getByText("Workspace could not be created.")).toBeInTheDocument();
+		expect(screen.getByText("Finished")).toBeInTheDocument();
+		expect(screen.queryByText("Do old")).not.toBeInTheDocument();
+		// A finished task is not offered again.
+		expect(screen.getAllByRole("button", { name: /^Queue again/ })).toHaveLength(1);
+		await userEvent.click(screen.getByRole("button", { name: "Queue again: Do broke" }));
+		await waitFor(() =>
+			expect(POST).toHaveBeenCalledWith("/api/v1/projects/{id}/backlog", {
+				params: { path: { id: "demo" } },
+				body: { prompt: "Do broke\nwith details", priority: "high", harness: "codex" },
+			}),
+		);
+	});
+
+	it("reads the ended tasks only once the lane is open", async () => {
+		serveWithHistory([]);
+		renderLane();
+		await userEvent.click(await screen.findByRole("button", { name: "Show the Queued lane" }));
+		expect(GET.mock.calls.filter(([, options]) => options.params.query?.status)).not.toHaveLength(0);
+		await screen.findByRole("button", { name: /Ended in the last 7 days/ });
+	});
+
+	it("asks nothing about ended tasks while folded", async () => {
+		serveWithHistory([]);
+		renderLane();
+		await screen.findByRole("button", { name: "Show the Queued lane" });
+		expect(GET.mock.calls.filter(([, options]) => options.params.query?.status)).toHaveLength(0);
+	});
+
 	it("shows no counts for a machine that is not connected", () => {
 		renderLane({ offlineHost: "M4" });
 		expect(screen.getByText("Connect to M4 to see its queue.")).toBeInTheDocument();

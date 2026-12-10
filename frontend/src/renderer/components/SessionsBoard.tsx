@@ -1,7 +1,8 @@
 import { FleetOverview } from "./FleetOverview";
 import { AddToQueueDialog } from "./backlog/AddToQueue";
-import { QueuedLane } from "./backlog/QueuedLane";
+import { QueuedLane, queuedLaneLeftOpen, unfoldQueuedLane } from "./backlog/QueuedLane";
 import { canQueue as canQueueWorkspace } from "../lib/backlog-projects";
+import { slotHolders } from "../lib/backlog-slots";
 import { backlogLoadFailed, useBacklog } from "../hooks/useBacklog";
 import { useProjectSettingsQuery } from "../hooks/useProjectSettingsQuery";
 import type { MessageKey } from "../i18n";
@@ -314,8 +315,18 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 	const [queueingFor, setQueueingFor] = useState<string>();
 	const runningIssues = new Set(workspace?.sessions.filter((session) => !session.isTerminated && session.issueId).map((session) => session.issueId!));
 	const queueWhere = [workspace?.name, hostLabel].filter(Boolean).join(" · ");
+	// The cards that fill a slot say so. A machine that is not connected says nothing.
+	const slotCards = showQueue && !hostOffline ? slotHolders(backlog.query.data?.tasks ?? [], workspace?.sessions ?? [], Date.now()) : undefined;
+	// The empty screen has no lane. A board keeps its lanes instead once the
+	// person opened this queue, or once queued work brought them in, so that what
+	// ended there stays in reach.
+	const [lanesKeptFor, setLanesKeptFor] = useState<string>();
+	const laneLeftOpen = useMemo(() => queuedLaneLeftOpen(scopeKey), [scopeKey]);
+	useEffect(() => {
+		if (hasQueuedWork) setLanesKeptFor(scopeKey);
+	}, [hasQueuedWork, scopeKey]);
 	// A queue that could not be read may hold work, so its lane stays, with the error.
-	const queueNeedsLane = hasQueuedWork || (showQueue && backlogLoadFailed(backlog.query));
+	const queueNeedsLane = hasQueuedWork || (showQueue && (backlogLoadFailed(backlog.query) || laneLeftOpen || lanesKeptFor === scopeKey));
 	// A project with no sessions yet has no orchestrator by design: its empty
 	// state offers to open one, so a warning there read as an error.
 	// The lanes have no Orchestrator button like the empty state's, so warn then.
@@ -534,10 +545,15 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 							<>
 								<ProjectBoardActions actions={projectActions} placement="empty" />
 								{showQueue && backlog.query.data ? (
-									<Button type="button" size="sm" variant="quiet" className="mt-2" onClick={() => setQueueingFor(scopeKey)}>
-										<Plus className="size-icon-sm" aria-hidden="true" />
-										{t("backlog.addTickets")}
-									</Button>
+									<div className="mt-2 flex items-center gap-2">
+										<Button type="button" size="sm" variant="quiet" onClick={() => setQueueingFor(scopeKey)}>
+											<Plus className="size-icon-sm" aria-hidden="true" />
+											{t("backlog.addTickets")}
+										</Button>
+										<Button type="button" size="sm" variant="quiet" onClick={() => { unfoldQueuedLane(scopeKey); setLanesKeptFor(scopeKey); }}>
+											{t("backlog.openLane")}
+										</Button>
+									</div>
 								) : null}
 							</>
 						)}
@@ -585,6 +601,7 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 								})()}
 								participants={participantsBySession.get(session.id)}
 								me={cloudUserId}
+								holdsSlot={slotCards?.has(session.id)}
 								memory={memoryBySession?.get(session.id)}
 								memoryTone={chipToneOf(session)}
 								onOpen={() => openSession(session)}

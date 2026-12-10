@@ -2,7 +2,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { useQueries } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { ChevronDown, ExternalLink, LoaderCircle, Plus } from "@/components/app-icons";
+import { ChevronDown, ChevronRight, ExternalLink, LoaderCircle, Plus } from "@/components/app-icons";
 import { BACKLOG_PRIORITIES, backlogLoadFailed, backlogQueryOptions, useBacklog, type BacklogHold, type BacklogPriority } from "../../hooks/useBacklog";
 import { useProjectSettingsQuery } from "../../hooks/useProjectSettingsQuery";
 import { useProjectTickets } from "../../hooks/useProjectTickets";
@@ -10,12 +10,14 @@ import { useQueueProjects, type QueueProject } from "../../hooks/useQueueProject
 import { clearIgnoredTickets, ignoredTickets, ignoreTicket } from "../../lib/backlog-ignored";
 import { namesTicket } from "../../lib/backlog-tickets";
 import { formatTimeCompact } from "../../lib/format-time";
+import { LOCAL_HOST, refKey } from "../../lib/hosts";
 import { useUiStore } from "../../stores/ui-store";
 import { PageTopbar, PageTopbarTitle } from "../PageTopbar";
 import { Button } from "../ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "../ui/dropdown-menu";
 import { Skeleton } from "../ui/skeleton";
 import { AddToQueueDialog, linearTeamKey, ticketPrompt } from "./AddToQueue";
+import { unfoldQueuedLane } from "./QueuedLane";
 import { BacklogTaskMenu, HoldMark, HoldNotice, LimitStepper, PRIORITY_KEYS, PriorityMark, SlotMeter, backlogHoursLeft, backlogTaskTicket, backlogTaskTitle } from "./BacklogParts";
 
 const MAX_NAME = 100;
@@ -66,10 +68,21 @@ function ProjectQueue({ entry }: { entry: QueueProject }) {
 		<section className="flex flex-col gap-1.5" data-testid="backlog-project-queue">
 			<ProjectHeading entry={entry}>
 				{slots ? (
-					<>
+					// The board marks which sessions hold the slots, so the count leads there.
+					<Button
+						variant="link"
+						size="xs"
+						className="h-auto gap-1.5 px-0 text-muted-foreground underline underline-offset-4"
+						title={t("backlog.openBoard")}
+						onClick={() => {
+							unfoldQueuedLane(refKey({ host: entry.hostId ?? LOCAL_HOST, id: projectId }));
+							openBoard();
+						}}
+					>
 						<SlotMeter used={slots.used} limit={slots.limit} />
-						<span className="tabular-nums text-muted-foreground">{t("backlog.slots", { used: slots.used, limit: slots.limit })}</span>
-					</>
+						<span className="tabular-nums">{t("backlog.slots", { used: slots.used, limit: slots.limit })}</span>
+						<ChevronRight aria-hidden="true" />
+					</Button>
 				) : null}
 				<span className="ml-auto" />
 				{slots ? <LimitStepper limit={slots.limit} disabled={backlog.setLimit.isPending} onChange={(limit) => backlog.setLimit.mutate(limit)} /> : null}
