@@ -56,7 +56,7 @@ describe("a held queue", () => {
 		window.localStorage.clear();
 		GET.mockReset();
 		openGlobalSettings.mockReset();
-		useUiStore.setState({ openGlobalSettings });
+		useUiStore.setState({ openGlobalSettings, developerMode: false, diagnostics: false });
 	});
 
 	it("says why on the lane, marks only the next task and leads to the account", async () => {
@@ -71,6 +71,7 @@ describe("a held queue", () => {
 	});
 
 	it("says why on the Backlog tab and opens the memory window", async () => {
+		useUiStore.setState({ developerMode: true, diagnostics: true });
 		serve(memory);
 		wrap(<Tab />);
 		const notice = await screen.findByRole("status");
@@ -80,7 +81,22 @@ describe("a held queue", () => {
 		expect(screen.getByText("memory window")).toBeInTheDocument();
 	});
 
+	// The window only reads memory with Diagnostics on, so it would never load.
+	it.each([
+		{ developerMode: false, diagnostics: false },
+		{ developerMode: true, diagnostics: false },
+		{ developerMode: false, diagnostics: true },
+	])("says why without a memory link when Diagnostics cannot show it (%o)", async (settings) => {
+		useUiStore.setState(settings);
+		serve(memory);
+		wrap(<Tab />);
+		const notice = await screen.findByRole("status");
+		expect(notice).toHaveTextContent("Held: this computer is critically low on memory.");
+		expect(within(notice).queryByRole("button")).not.toBeInTheDocument();
+	});
+
 	it("names another machine, and offers no memory window for it", async () => {
+		useUiStore.setState({ developerMode: true, diagnostics: true });
 		serve(memory);
 		wrap(<Lane hostId="m4" />);
 		const notice = await screen.findByRole("status");
