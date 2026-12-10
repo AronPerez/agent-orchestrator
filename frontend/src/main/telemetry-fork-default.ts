@@ -28,3 +28,20 @@ export async function applyTelemetryForkDefault(dataDir: string): Promise<void> 
 	// The marker goes last, so an interrupted run is repeated.
 	await write(TELEMETRY_FORK_DEFAULT_FILE, "1\n");
 }
+
+/**
+ * Applies the default before anything can send. When it cannot be recorded (a
+ * full disk, a read-only data dir), the files may still say what an earlier build
+ * enabled by itself, so both switches stay off for this launch, as in the
+ * daemon, and false is returned. The next launch tries again.
+ */
+export async function applyTelemetryForkDefaultOrHoldOff(dataDir: string, analytics: { holdOptedOut(): void }): Promise<boolean> {
+	try {
+		await applyTelemetryForkDefault(dataDir);
+		return true;
+	} catch (error) {
+		console.warn("telemetry stays off: could not record the opted-out default:", error);
+		analytics.holdOptedOut();
+		return false;
+	}
+}

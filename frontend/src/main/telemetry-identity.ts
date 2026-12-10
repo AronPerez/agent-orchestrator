@@ -65,11 +65,21 @@ export class TelemetryIdentityController {
 		private readonly broadcast: (optedOut: boolean) => void = () => undefined,
 	) {}
 
+	// Set when the fork's opted-out default could not be recorded.
+	private heldOptedOut = false;
+
+	/** Reads as opted out until the app restarts, whatever the files say. */
+	holdOptedOut(): void {
+		this.heldOptedOut = true;
+	}
+
 	isOptedOut(): boolean {
-		return existsSync(path.join(this.dataDir, TELEMETRY_OPT_OUT_FILE));
+		return this.heldOptedOut || existsSync(path.join(this.dataDir, TELEMETRY_OPT_OUT_FILE));
 	}
 
 	async setOptedOut(optedOut: boolean): Promise<boolean> {
+		// The next launch applies the default again, so an opt-in now would not last.
+		if (this.heldOptedOut && !optedOut) return true;
 		const file = path.join(this.dataDir, TELEMETRY_OPT_OUT_FILE);
 		if (optedOut) {
 			await mkdir(this.dataDir, { recursive: true });
