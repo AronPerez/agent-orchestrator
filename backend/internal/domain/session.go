@@ -515,6 +515,8 @@ type SessionRecord struct {
 	// BotRepoID is which of the bot's repos the session works in. Empty for
 	// the home session, a scratch session, or after the repo was removed.
 	BotRepoID BotRepoID `json:"-"`
+	OwnerID   string    `json:"-"`
+	OwnerName string    `json:"ownerName,omitempty"`
 	// ClientRequestID binds one manual task creation attempt to its durable row.
 	// A retry may return this row only after ClientRequestCommitted is set.
 	ClientRequestID        string       `json:"-"`

@@ -1025,6 +1025,8 @@ type Session struct {
 	MoveStarted                      string
 	BotID                            *domain.BotID
 	BotRepoID                        *domain.BotRepoID
+	OwnerID                          string
+	OwnerName                        string
 }
 
 type SessionAgentAccount struct {
