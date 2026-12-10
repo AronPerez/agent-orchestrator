@@ -12,9 +12,12 @@ import (
 )
 
 type fakeCapacity struct {
-	memory bool
-	full   map[domain.AgentHarness]bool
-	resets *time.Time
+	memory    bool
+	full      map[domain.AgentHarness]bool
+	resets    *time.Time
+	preferred domain.AgentHarness
+	// onAsk runs while an account is being checked.
+	onAsk func()
 	// Each project's pass asks from its own goroutine.
 	mu    sync.Mutex
 	asked []string
@@ -22,7 +25,12 @@ type fakeCapacity struct {
 
 func (f *fakeCapacity) MemoryCritical(context.Context) bool { return f.memory }
 
+func (f *fakeCapacity) DefaultHarness(context.Context, bool) domain.AgentHarness { return f.preferred }
+
 func (f *fakeCapacity) AccountFull(_ context.Context, harness domain.AgentHarness, model string, _ bool) (bool, *time.Time) {
+	if f.onAsk != nil {
+		f.onAsk()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.asked = append(f.asked, string(harness)+"/"+model)
@@ -171,6 +179,8 @@ type limitsCapacity struct {
 
 func (limitsCapacity) MemoryCritical(context.Context) bool { return false }
 
+func (limitsCapacity) DefaultHarness(context.Context, bool) domain.AgentHarness { return "" }
+
 func (c limitsCapacity) AccountFull(context.Context, domain.AgentHarness, string, bool) (bool, *time.Time) {
 	resets, full := c.limits.FullUntil(domain.AgentAccountProviderCodex, "", *c.now)
 	return full, resets
@@ -195,5 +205,46 @@ func TestHoldLiftsWhenTheLimitWindowResets(t *testing.T) {
 	}
 	if hold := holdOf(t, h, "p"); hold != nil {
 		t.Fatalf("hold = %+v after the reset", hold)
+	}
+}
+
+func TestTickHoldsAProjectWithNoWorkerAgentOnTheAgentSpawnWouldPick(t *testing.T) {
+	capacity := &fakeCapacity{preferred: domain.HarnessClaudeCode, full: map[domain.AgentHarness]bool{domain.HarnessClaudeCode: true}}
+	record := project("p", 10, 10)
+	record.Config.AgentConfig.Model = "claude-sonnet-5-5"
+	h := heldHarness(t, capacity, record)
+	h.add(t, "p", "one", domain.BacklogNormal)
+	h.tick(t)
+	if got := h.spawner.prompts(); len(got) != 0 {
+		t.Fatalf("started %v on a full account", got)
+	}
+	hold := holdOf(t, h, "p")
+	if hold == nil || hold.Harness != domain.HarnessClaudeCode || !slices.Contains(capacity.asked, "claude-code/claude-sonnet-5-5") {
+		t.Fatalf("hold = %+v after asking %v, want a Claude account hold", hold, capacity.asked)
+	}
+}
+
+func TestTickDoesNotStartATaskBumpedAheadDuringTheCheck(t *testing.T) {
+	capacity := &fakeCapacity{full: map[domain.AgentHarness]bool{domain.HarnessClaudeCode: true}}
+	h := heldHarness(t, capacity, claudeProject("p"))
+	first := h.add(t, "p", "codex-first", domain.BacklogNormal)
+	h.store.tasks[first.ID].Harness = domain.HarnessCodex
+	var once sync.Once
+	capacity.onAsk = func() { once.Do(func() { h.add(t, "p", "claude-urgent", domain.BacklogUrgent) }) }
+	h.tick(t)
+	if got := h.spawner.prompts(); len(got) != 0 {
+		t.Fatalf("started %v without checking its account", got)
+	}
+}
+
+func TestTickChecksAndStartsATaskBumpedAheadInTheSamePass(t *testing.T) {
+	capacity := &fakeCapacity{}
+	h := heldHarness(t, capacity, claudeProject("p"))
+	h.add(t, "p", "first", domain.BacklogNormal)
+	var once sync.Once
+	capacity.onAsk = func() { once.Do(func() { h.add(t, "p", "urgent", domain.BacklogUrgent) }) }
+	h.tick(t)
+	if got := h.spawner.prompts(); !slices.Equal(got, []string{"urgent", "first"}) || len(capacity.asked) != 3 {
+		t.Fatalf("started %v after %d checks, want the new head checked first", got, len(capacity.asked))
 	}
 }

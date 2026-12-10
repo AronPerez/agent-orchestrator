@@ -1760,6 +1760,10 @@ func (s *Service) NewSessionFull(ctx context.Context, harness domain.AgentHarnes
 	}
 	if read && s.needsReading(account.ID, false) {
 		s.read(ctx, account)
+		// A login found signed out hands the session to its stand-in.
+		if account, err = s.sessionAccount(ctx, p, read); err != nil {
+			return false, nil
+		}
 	}
 	r := s.cachedReading(account.ID)
 	if r == nil || r.limits == nil {

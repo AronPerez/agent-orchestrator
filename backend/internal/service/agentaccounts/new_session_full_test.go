@@ -75,3 +75,15 @@ func TestNewSessionFullWithoutReadingNeverProbes(t *testing.T) {
 		t.Fatal("the cached stand-in is at its limit")
 	}
 }
+
+func TestNewSessionFullJudgesTheStandInOfADefaultFoundSignedOut(t *testing.T) {
+	svc, _, provider := sessionLimitsFixture(t)
+	resets := time.Now().Add(time.Hour)
+	provider.read = func(context.Context, string) (domain.AgentAccountLimits, error) {
+		return domain.AgentAccountLimits{Windows: []domain.AgentAccountLimitWindow{{ID: "weekly", UsedPercent: 100, ResetsAt: &resets}}}, nil
+	}
+	delete(provider.signedInAs, "/account-a")
+	if full, _ := svc.NewSessionFull(context.Background(), domain.HarnessClaudeCode, "", true); !full {
+		t.Fatal("a session would start on the stand-in, which is at its limit")
+	}
+}
