@@ -448,9 +448,16 @@ func (c *commandContext) spawnThroughBacklog(cmd *cobra.Command, opts spawnOptio
 		return err
 	}
 	if opts.json {
-		return writeJSON(cmd.OutOrStdout(), response)
+		err = writeJSON(cmd.OutOrStdout(), response)
+	} else {
+		err = writeBacklogEnqueue(cmd.OutOrStdout(), response)
 	}
-	return writeBacklogEnqueue(cmd.OutOrStdout(), response)
+	// A launch that failed outright leaves nothing queued, so the work was not
+	// taken on. A launch that will be retried is still "queued".
+	if err == nil && response.Task.Status == "failed" {
+		err = fmt.Errorf("backlog task %s failed to start and was not queued: %s", response.Task.ID, response.Task.ErrorMessage)
+	}
+	return err
 }
 
 // spawnStartPollInterval paces the wait for a session started in the background.

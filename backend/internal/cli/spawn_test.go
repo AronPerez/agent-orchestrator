@@ -570,6 +570,30 @@ func TestSpawnQueueFlagsUseBacklog(t *testing.T) {
 	}
 }
 
+// A launch that failed outright leaves nothing queued, so scripts must see it.
+func TestSpawnQueueIfFullFailsWhenTheLaunchFailed(t *testing.T) {
+	for _, mode := range [][]string{nil, {"--json"}} {
+		cfg := setConfigEnv(t)
+		server := taskServer(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet {
+				_, _ = io.WriteString(w, `{"project":{"id":"demo","config":{"worker":{"agent":"codex"}}}}`)
+				return
+			}
+			w.WriteHeader(http.StatusCreated)
+			_, _ = io.WriteString(w, `{"task":{"id":"task-1","projectId":"demo","status":"failed","errorMessage":"codex is not installed"}}`)
+		})
+		writeRunFileFor(t, cfg, server)
+		args := append([]string{"spawn", "--queue-if-full", "--project", "demo", "--name", "worker", "--prompt", "fix it"}, mode...)
+		out, _, err := executeCLI(t, Deps{ProcessAlive: func(int) bool { return true }}, args...)
+		if err == nil || ExitCode(err) != 1 || !strings.Contains(err.Error(), "task-1") || !strings.Contains(err.Error(), "codex is not installed") {
+			t.Fatalf("%v: error = %v, want a failure naming the task and its reason", mode, err)
+		}
+		if !strings.Contains(out, "task-1") || !strings.Contains(out, "codex is not installed") {
+			t.Fatalf("%v: stdout = %q, want the task and its reason", mode, out)
+		}
+	}
+}
+
 func TestSpawnQueueRejectsIncompatibleFlags(t *testing.T) {
 	for _, extra := range [][]string{
 		{"--queue-if-full"}, {"--claim-pr", "42"}, {"--kind", "orchestrator"}, {"--plan-first"}, {"--permission", "auto"},

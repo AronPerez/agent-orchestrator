@@ -391,7 +391,9 @@ func setupRoute(req *http.Request) bool {
 		// A fork spawns a session, whose Setup runs in its new worktree.
 		"/api/v1/sessions/{sessionId}/fork",
 		// A session moved from AO Cloud is spawned, which runs Setup.
-		"/api/v1/sessions/move/import":
+		"/api/v1/sessions/move/import",
+		// Queuing with startIfAvailable launches the task inside the request.
+		"/api/v1/projects/{id}/backlog":
 		return true
 	}
 	return false
