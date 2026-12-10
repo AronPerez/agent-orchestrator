@@ -180,8 +180,8 @@ if (args[0] === 'list') {
   }
 });
 
-test('the frontend job checks this file and runs the whole vitest suite', () => {
-  assert.equal(runStep(job(frontend, 'test'), 'Run vitest suite'), 'node --test ../scripts/ci-sharding.test.mjs && npx vitest run');
+test('the frontend job checks the CI script tests and runs the whole vitest suite', () => {
+  assert.equal(runStep(job(frontend, 'test'), 'Run vitest suite'), 'node --test ../scripts/ci-sharding.test.mjs ../scripts/ci-lanes.test.mjs ../scripts/ci-go-affected.test.mjs && npx vitest run');
 });
 
 test('two lint shards cover every package exactly once, and an empty one fails', t => {

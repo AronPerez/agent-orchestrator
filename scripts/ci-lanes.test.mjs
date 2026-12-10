@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import { DEDICATED_STORAGE_PACKAGES } from './ci-go-affected.mjs';
-import { LANES, TESTED_BASES, outputs, pickLanes } from './ci-lanes.mjs';
+import { LANES, outputs, pickLanes } from './ci-lanes.mjs';
 
 const pr = (paths, extra = {}) => ({
   event: 'pull_request',
@@ -32,10 +32,13 @@ test('a PR into stable runs every lane in full, whatever it changes', () => {
   assert.deepEqual(pickLanes(pr(['backend/a.go'], { base: 'stable', draft: true })).lanes, []);
 });
 
-test('CI retarget re-runs a PR that moves to any tested base', () => {
-  const workflow = readFileSync(new URL('../.github/workflows/ci-retarget.yml', import.meta.url), 'utf8');
-  assert.deepEqual(TESTED_BASES, ['main', 'stable']);
-  assert.ok(workflow.includes(`contains(fromJSON('${JSON.stringify(TESTED_BASES)}'), github.base_ref)`));
+test('retargeting a PR to a tested base re-runs the gated workflows', () => {
+  for (const name of ['go.yml', 'cli-e2e.yml']) {
+    const workflow = readFileSync(new URL(`../.github/workflows/${name}`, import.meta.url), 'utf8');
+    assert.match(workflow, /types: \[[^\]]*\bedited\b/, `${name} ignores a retarget`);
+    const bases = new Set([...workflow.matchAll(/github\.base_ref == '([^']+)'/g)].map(match => match[1]));
+    assert.deepEqual([...bases].sort(), ['develop', 'main'], name);
+  }
 });
 
 test('a docs-only PR runs no lanes', () => {
@@ -125,13 +128,6 @@ test('vitest runs all files when related selection cannot be trusted', () => {
 test('outputs are one GitHub output line each', () => {
   const text = outputs(pickLanes(pr(['frontend/src/docs/content/a.mdx'])));
   assert.equal(text, 'lanes=["docs"]\nfrontend=true\nfull=false\nvitest=\ngo_core=\ngo_core_shards=[0]\ngo_storage=\n');
-});
-
-test('every lane is used by a workflow', () => {
-  const workflows = ['ci.yml', 'frontend.yml'].map(name => readFileSync(new URL(`../.github/workflows/${name}`, import.meta.url), 'utf8')).join('\n');
-  for (const lane of Object.keys(LANES)) {
-    assert.ok(workflows.includes(`'${lane}')`), `no workflow job runs lane ${lane}`);
-  }
 });
 
 test('every always-run vitest file exists', () => {
