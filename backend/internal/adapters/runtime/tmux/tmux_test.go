@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors/errorstest"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
 
@@ -2791,4 +2792,9 @@ func TestRestartDoesNotResetSessionOptions(t *testing.T) {
 			t.Fatalf("Restart issued set-option at call[%d]: %#v", i, c.args)
 		}
 	}
+}
+
+func TestErrorOriginStack(t *testing.T) {
+	_, err := New(Options{}).Create(context.Background(), ports.RuntimeConfig{SessionID: "stack-test"})
+	errorstest.RequireOriginStack(t, err, "adapters/runtime/tmux")
 }
