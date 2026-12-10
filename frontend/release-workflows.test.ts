@@ -176,6 +176,13 @@ describe("desktop release workflows", () => {
     }
   });
 
+  // By default a group keeps one pending run, so a release published while one waits is dropped.
+  it.each(["fork-image.yml", "fork-packages.yml"])("queues every release in %s", async (name) => {
+    const contents = await readFile(path.join(workflowsDirectory, name), "utf8");
+
+    expect(contents).toMatch(/^concurrency:\n {2}group: .+\n {2}queue: max\n {2}cancel-in-progress: false$/m);
+  });
+
   it("publishes a host image only for a published release, moving latest only for the latest one", async () => {
     const contents = await readFile(path.join(workflowsDirectory, "fork-image.yml"), "utf8");
 
