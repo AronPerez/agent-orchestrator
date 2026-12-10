@@ -23,7 +23,7 @@ vi.mock("./useCloudOrg", () => ({ useCloudOrg: () => ({ org: undefined, ready: f
 
 import { connectHost, connectedHosts, disconnectHost } from "../lib/host-clients";
 import { AutomationChangedError } from "../lib/automation-host-error";
-import { AUTOMATION_UPDATE_MUTATION_KEY } from "../lib/remote-chat-cache";
+import { AUTOMATION_UPDATE_MUTATION_KEY, forgetRemoteHost } from "../lib/remote-chat-cache";
 import { useUiStore } from "../stores/ui-store";
 import {
 	automationsQueryKey,
@@ -404,6 +404,59 @@ describe("host health and capabilities", () => {
 		await waitFor(() => expect(result.current.data?.map((run) => run.id)).toEqual(["run-1"]));
 		expect(remoteCalls("box-a")[0]?.path).toBe("/api/v1/automations/automation-1/runs?limit=100");
 		expect(localGet).not.toHaveBeenCalled();
+	});
+});
+
+describe("a failed update restores only what the host confirmed", () => {
+	// Each PATCH waits until the test answers it, in whatever order it likes.
+	async function twoUpdates(first: { id: string; body: object }, second: { id: string; body: object }) {
+		const replies: ((reply: Reply) => void)[] = [];
+		daemons.set("box-a", () => new Promise<Reply>((resolve) => { replies.push(resolve); }));
+		await connectHost("http://box-a:3001");
+		const client = newClient();
+		client.setQueryData(remoteAutomationsQueryKey("box-a"), [automation(), automation({ id: "automation-2" })]);
+		const { result } = renderHook(() => useUpdateAutomation("box-a"), { wrapper: wrapperFor(client) });
+		const settled: Promise<unknown>[] = [];
+		for (const [index, update] of [first, second].entries()) {
+			act(() => { settled.push(result.current.mutateAsync(update).catch(() => undefined)); });
+			await waitFor(() => expect(replies).toHaveLength(index + 1));
+		}
+		const answer = async (index: number, reply: Reply) => {
+			await act(async () => { replies[index]!(reply); await settled[index]; });
+		};
+		const list = () => client.getQueryData<Automation[]>(remoteAutomationsQueryKey("box-a"))?.map(({ enabled, displayName }) => [displayName, enabled]);
+		return { client, answer, list };
+	}
+	const unreachable = errorReply(502, "UPSTREAM_UNAVAILABLE");
+	const untouched = [["Daily PR review", true], ["Daily PR review", true]];
+
+	it("when updates to two automations fail one after the other", async () => {
+		const { answer, list } = await twoUpdates({ id: "automation-1", body: { enabled: false } }, { id: "automation-2", body: { enabled: false } });
+		await answer(0, unreachable);
+		await answer(1, unreachable);
+		expect(list()).toEqual(untouched);
+	});
+
+	it("when two updates to one automation both fail", async () => {
+		const { answer, list } = await twoUpdates({ id: "automation-1", body: { enabled: false } }, { id: "automation-1", body: { displayName: "After" } });
+		await answer(0, unreachable);
+		await answer(1, unreachable);
+		expect(list()).toEqual(untouched);
+	});
+
+	it("when the update before it was saved", async () => {
+		const { answer, list } = await twoUpdates({ id: "automation-1", body: { enabled: false } }, { id: "automation-1", body: { displayName: "After" } });
+		await answer(0, { body: { automation: automation({ enabled: false }) } });
+		await answer(1, unreachable);
+		expect(list()).toEqual([["Daily PR review", false], ["Daily PR review", true]]);
+	});
+
+	it("and brings nothing back for a host forgotten while the update waited", async () => {
+		const { client, answer, list } = await twoUpdates({ id: "automation-1", body: { enabled: false } }, { id: "automation-2", body: { enabled: false } });
+		await forgetRemoteHost(client, "box-a");
+		await answer(0, unreachable);
+		await answer(1, unreachable);
+		expect(list()).toBeUndefined();
 	});
 });
 
