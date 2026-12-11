@@ -11332,6 +11332,47 @@ paths:
       summary: Merge a pull request (squash, merge commit, or rebase)
       tags:
       - prs
+  /api/v1/prs/{id}/merge-access:
+    get:
+      operationId: getPRMergeAccess
+      parameters:
+      - description: PR number.
+        in: path
+        name: id
+        required: true
+        schema:
+          description: PR number.
+          type: string
+      - description: The pull request's URL.
+        in: query
+        name: prUrl
+        required: true
+        schema:
+          description: The pull request's URL.
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PRMergeAccessResponse'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+      summary: Whether the signed-in account may merge a pull request past its branch's
+        rules
+      tags:
+      - prs
   /api/v1/prs/{id}/resolve-comments:
     post:
       operationId: resolveComments
@@ -25504,6 +25545,10 @@ components:
           type: boolean
         model:
           type: string
+        models:
+          items:
+            type: string
+          type: array
         supportsModel:
           type: boolean
       required:
@@ -35830,6 +35875,8 @@ components:
       type: object
     MergePRRequest:
       properties:
+        admin:
+          type: boolean
         allowNoChecks:
           type: boolean
         expectedHeadSha:
@@ -36492,6 +36539,13 @@ components:
       - name
       - contentType
       - data
+      type: object
+    PRMergeAccessResponse:
+      properties:
+        canMergeAsAdmin:
+          type: boolean
+      required:
+      - canMergeAsAdmin
       type: object
     PRPreviewResponse:
       properties:
@@ -39919,6 +39973,13 @@ components:
           description: Default model. Omit it to keep the saved model or use the first
             model the endpoint lists.
           type: string
+        models:
+          description: Model IDs to offer for an endpoint that does not list its own.
+            Omit it to keep the saved list while the base URL stays the same; an empty
+            list clears it.
+          items:
+            type: string
+          type: array
       required:
       - baseUrl
       type: object

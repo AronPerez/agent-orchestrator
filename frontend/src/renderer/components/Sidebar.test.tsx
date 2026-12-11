@@ -573,7 +573,6 @@ beforeEach(() => {
 	cloudSessionState.signOut.mockReset().mockResolvedValue(undefined);
 	useUiStore.setState({
 		developerMode: false,
-		newDesktopUi: false,
 		prView: false,
 		isCommandPaletteOpen: false,
 		newTaskRequest: null,
@@ -996,11 +995,13 @@ describe("Sidebar", () => {
 		// the footer content while the sidebar slides away and leave its border behind.
 		expect(expandedButton?.closest("[hidden]")).toBeNull();
 		expect(collapsedButton).toHaveAttribute("tabindex", "0");
-		// The sidebar content is off-screen while collapsed: inert + aria-hidden, but the
-		// edge rail that reopens it stays live.
-		const inertRegion = collapsedButton?.closest("[inert]");
-		expect(inertRegion).toHaveAttribute("aria-hidden", "true");
-		expect(inertRegion?.closest('[data-slot="sidebar-container"]')).not.toBeNull();
+		// Collapsed, the sidebar is a rail of its nav buttons: the rail and its
+		// Settings control stay live, and only the faded lists are inert and hidden
+		// from assistive tech.
+		expect(collapsedButton?.closest("[inert]")).toBeNull();
+		const lists = document.querySelector("[data-sidebar-sections]");
+		expect(lists).toHaveAttribute("inert");
+		expect(lists).toHaveAttribute("aria-hidden", "true");
 		expect(document.querySelector('[data-sidebar="rail"]')?.closest("[inert]")).toBeNull();
 	});
 
@@ -1256,7 +1257,10 @@ describe("Sidebar", () => {
 
 		// Its only project actions are a new task and hiding the row.
 		await user.click(within(row).getByRole("button", { name: "Project actions for Scratchpad · Host A" }));
-		expect((await screen.findAllByRole("menuitem")).map((item) => item.textContent)).toEqual(["New task", "Hide project"]);
+		const items = await screen.findAllByRole("menuitem");
+		expect(items).toHaveLength(2);
+		expect(items[0]).toHaveAccessibleName(/^New task\b/);
+		expect(items[1]).toHaveAccessibleName("Hide project");
 		await user.keyboard("{Escape}");
 		await user.click(within(row).getByRole("button", { name: "Open a new agent" }));
 
@@ -1800,18 +1804,11 @@ describe("Sidebar", () => {
 			"opacity-100",
 			"focus-visible-in-session-row:opacity-0",
 		);
-		// Without Interface v2 a project's rows keep their plain indent.
-		expect(openSession).toHaveClass("pl-1.5");
-		expect(openSession.closest("li")).toHaveClass("pl-0.5");
-		expect(openSession.closest(".sidebar-tree")).toBeNull();
-		// Under Interface v2 they sit in its tree: the rail fills the indent and the
+		// A project's rows sit in its tree: the rail fills the indent and the
 		// pill starts after the arm, with the indent still pressable.
-		act(() => useUiStore.setState({ developerMode: true, newDesktopUi: true }));
-		const treeSession = screen.getByLabelText("Open fix login");
-		expect(treeSession).toHaveClass("pl-0.5", "before:w-(--tree-indent)");
-		expect(treeSession.closest("li")).toHaveClass("sidebar-tree-item");
-		expect(treeSession.closest(".sidebar-tree")).not.toHaveAttribute("data-tree-more");
-		act(() => useUiStore.setState({ newDesktopUi: false }));
+		expect(openSession).toHaveClass("pl-0.5", "before:w-(--tree-indent)");
+		expect(openSession.closest("li")).toHaveClass("sidebar-tree-item");
+		expect(openSession.closest(".sidebar-tree")).not.toHaveAttribute("data-tree-more");
 	});
 
 	it("keeps session status and actions stable when an action receives keyboard focus", async () => {
@@ -3095,7 +3092,6 @@ describe("Sidebar", () => {
 
 	it("starts the same inline rename from the session context menu", async () => {
 		const user = userEvent.setup();
-		useUiStore.setState({ developerMode: true, newDesktopUi: true });
 		renderSidebar({ workspaces: [{ ...workspace, sessions: [session] }] });
 
 		fireEvent.contextMenu(screen.getByRole("button", { name: "Open fix login" }));
@@ -3124,18 +3120,8 @@ describe("Sidebar", () => {
 		expect(navigateMock).not.toHaveBeenCalled();
 	});
 
-	it("shows no letter keys on menu rows without Interface v2", async () => {
-		renderSidebar({ workspaces: [{ ...workspace, sessions: [session] }] });
-
-		fireEvent.contextMenu(screen.getByRole("button", { name: "Open fix login" }));
-		const rename = await screen.findByRole("menuitem", { name: "Rename fix login" });
-		expect(rename).not.toHaveAttribute("aria-keyshortcuts");
-		expect(rename.closest('[role="menu"]')?.querySelector("[data-menu-accelerator]")).toBeNull();
-	});
-
 	it("runs a session menu row from its letter while the menu is open", async () => {
 		const user = userEvent.setup();
-		useUiStore.setState({ developerMode: true, newDesktopUi: true });
 		renderSidebar({ workspaces: [{ ...workspace, sessions: [session] }] });
 
 		fireEvent.contextMenu(screen.getByRole("button", { name: "Open fix login" }));
@@ -3389,12 +3375,9 @@ describe("Sidebar", () => {
 		expect(within(list).getByText("Agent 6")).toBeInTheDocument();
 		expect(screen.queryByText("Agent 7")).not.toBeInTheDocument();
 		expect(screen.getByRole("button", { name: "Show 3 more agents" })).toBeInTheDocument();
-		expect(list.closest(".sidebar-tree")).toBeNull();
-		// Under Interface v2, Show more is the tree's last leaf, so the rail's elbow ends on it.
-		act(() => useUiStore.setState({ developerMode: true, newDesktopUi: true }));
+		// Show more is the tree's last leaf, so the rail's elbow ends on it.
 		expect(list.closest(".sidebar-tree")).toHaveAttribute("data-tree-more", "");
 		expect(screen.getByRole("button", { name: "Show 3 more agents" }).closest(".sidebar-tree-item")).toHaveAttribute("data-tree-more", "");
-		act(() => useUiStore.setState({ newDesktopUi: false }));
 
 		await user.click(screen.getByRole("button", { name: "Show 3 more agents" }));
 
@@ -5204,8 +5187,8 @@ describe("Sidebar", () => {
 	it("offers Hide project on a local row right after Pin to top", async () => {
 		renderSidebar({ workspaces: [{ ...workspace, id: "alpha", name: "Alpha" }] });
 		fireEvent.contextMenu(document.querySelector('[data-project-id="alpha"] [data-project-label]')!);
-		const items = (await screen.findAllByRole("menuitem")).map((item) => item.textContent);
-		expect(items.indexOf("Hide project")).toBe(items.indexOf("Pin to top") + 1);
+		const items = await screen.findAllByRole("menuitem");
+		expect(items.indexOf(screen.getByRole("menuitem", { name: "Hide project" }))).toBe(items.indexOf(screen.getByRole("menuitem", { name: /^Pin to top\b/ })) + 1);
 	});
 
 	it("does not drop an unpinned project into the pinned group", () => {

@@ -17,6 +17,7 @@ describe("apply-initial-theme", () => {
 		window.localStorage.clear();
 		delete document.documentElement.dataset.theme;
 		delete document.documentElement.dataset.aoPlatform;
+		delete document.documentElement.dataset.newDesktopUi;
 		vi.restoreAllMocks();
 		vi.resetModules();
 	});
@@ -54,5 +55,14 @@ describe("apply-initial-theme", () => {
 
 		expect(document.documentElement.dataset.theme).toBe("light");
 		expect(setTheme).toHaveBeenCalledWith("light");
+	});
+
+	it("always starts in the current interface and forgets the old Interface v2 switch", async () => {
+		window.localStorage.setItem("ao.newDesktopUi", "false");
+
+		await import("./apply-initial-theme");
+
+		expect(document.documentElement.dataset.newDesktopUi).toBe("true");
+		expect(window.localStorage.getItem("ao.newDesktopUi")).toBeNull();
 	});
 });

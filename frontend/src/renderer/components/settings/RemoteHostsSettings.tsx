@@ -8,7 +8,7 @@ import { requestRemoteHostsRefresh, type RemoteHost } from "../../hooks/useRemot
 import { compareVersions, hostUpdateAction, hostUpdateError, startHostUpdate, useHostUpdateStore } from "../../hooks/useHostUpdates";
 import { useUpdateStatus } from "../../hooks/useUpdateStatus";
 import { useCloudSession } from "../../lib/cloud-session";
-import { deleteAccountRemoteHost } from "../../lib/account-remote-hosts";
+import { removeRemoteHost } from "../../lib/remote-host-removal";
 import { useSettings } from "../../hooks/useSettings";
 import type { MessageKey } from "../../i18n";
 import { useShellMaybe } from "../../lib/shell-context";
@@ -46,7 +46,7 @@ export function RemoteHostsSettings({ titleHidden }: { titleHidden?: boolean }) 
 	const setAutoUpdate = useUiStore((state) => state.setAutoUpdateRemoteHosts);
 	const { status, session } = useCloudSession();
 	const { settings } = useSettings();
-	const cloudBaseUrl = settings?.cloudControlPlaneUrl ?? "";
+	const cloudBaseUrl = status === "authenticated" ? (settings?.cloudControlPlaneUrl ?? "") : "";
 	const [saved, setSaved] = useState<SavedHost[]>([]);
 	const [loading, setLoading] = useState(true);
 	const [loadError, setLoadError] = useState("");
@@ -164,14 +164,9 @@ export function RemoteHostsSettings({ titleHidden }: { titleHidden?: boolean }) 
 		setRemoveBusy(true);
 		setRemoveError("");
 		try {
-			// Removing it here first stops its decision sync, or refuses and keeps
-			// everything; only then does the account directory forget it.
-			await aoBridge.remotes.remove(confirmingRemoval.url);
-			if (status === "authenticated" && confirmingRemoval.hostId && cloudBaseUrl) await deleteAccountRemoteHost(cloudBaseUrl, confirmingRemoval.hostId);
-			if (confirmingRemoval.hostId) await disconnectHost(confirmingRemoval.hostId);
+			await removeRemoteHost(confirmingRemoval, cloudBaseUrl);
 			await load();
 			setConfirmingRemoval(null);
-			requestRemoteHostsRefresh();
 		} catch (cause) {
 			setRemoveError(cause instanceof Error ? cause.message : t("remote.removeHostFailed"));
 		} finally {
@@ -266,7 +261,7 @@ export function RemoteHostsSettings({ titleHidden }: { titleHidden?: boolean }) 
 		<ConfirmDialog
 			busy={removeBusy}
 			confirmLabel={t("shell.remove")}
-			description={t("remote.removeDescription")}
+			description={confirmingRemoval?.hostId && cloudBaseUrl ? t("remote.removeAccountDescription", { label: confirmingRemoval.label }) : t("remote.removeDescription")}
 			destructive
 			error={removeError || null}
 			onConfirm={() => void remove()}
