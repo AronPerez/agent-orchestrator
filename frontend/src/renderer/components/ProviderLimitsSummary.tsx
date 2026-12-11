@@ -5,7 +5,7 @@ import type { HostId } from "../lib/hosts";
 import { providerLimitsIssue, providerLimitsShown } from "../lib/provider-limits";
 import { formatRelativeTime } from "../lib/usage-format";
 import { cn } from "../lib/utils";
-import { AccountLimits, ProblemNote } from "./settings/AgentAccountsSection";
+import { LimitMeters, ProblemNote } from "./settings/AgentAccountsSection";
 
 /** The harness whose one sign-in per computer has limits to show, or null. */
 export function providerLimitsHarness(harness: string | undefined): ProviderLimits["harness"] | null {
@@ -56,7 +56,7 @@ export function ProviderLimitsMeters({ harness, hostId, hideSignedOut = false, s
 		<div className={cn("min-w-0", className)}>
 			{issue ? <ProblemNote text={staleFrom ? `${issue.text} · ${staleFrom}` : issue.text} detail={issue.detail} actionable={issue.needsUser} kind={limits.state} className="mt-0" /> : null}
 			{!issue && limits.windows.length === 0 ? <p className="text-xs text-muted-foreground">{t("usage.limits.noWindows")}</p> : null}
-			<AccountLimits limits={limits} />
+			<LimitMeters windows={limits.windows} />
 		</div>
 	);
 }

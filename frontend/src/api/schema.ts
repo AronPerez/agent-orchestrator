@@ -3984,6 +3984,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/prs/{id}/merge-access": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Whether the signed-in account may merge a pull request past its branch's rules */
+        get: operations["getPRMergeAccess"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/prs/{id}/resolve-comments": {
         parameters: {
             query?: never;
@@ -8365,6 +8382,7 @@ export interface components {
             error?: string;
             hasApiKey: boolean;
             model?: string;
+            models?: string[];
             supportsModel: boolean;
         };
         AgentInfo: {
@@ -12442,6 +12460,7 @@ export interface components {
             pressureSource: "psi" | "available_pct" | "memorystatus";
         };
         MergePRRequest: {
+            admin?: boolean;
             allowNoChecks?: boolean;
             expectedHeadSha: string;
             /** @enum {string} */
@@ -12693,6 +12712,9 @@ export interface components {
             contentType: string;
             data: string;
             name: string;
+        };
+        PRMergeAccessResponse: {
+            canMergeAsAdmin: boolean;
         };
         PRPreviewResponse: {
             additions: number;
@@ -14066,6 +14088,8 @@ export interface components {
             baseUrl: string;
             /** @description Default model. Omit it to keep the saved model or use the first model the endpoint lists. */
             model?: string;
+            /** @description Model IDs to offer for an endpoint that does not list its own. Omit it to keep the saved list while the base URL stays the same; an empty list clears it. */
+            models?: string[];
         };
         SetAgentMCPServerEnabledRequest: {
             enabled: boolean;
@@ -30196,6 +30220,50 @@ export interface operations {
             };
             /** @description Not Implemented */
             501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    getPRMergeAccess: {
+        parameters: {
+            query: {
+                /** @description The pull request's URL. */
+                prUrl: string;
+            };
+            header?: never;
+            path: {
+                /** @description PR number. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PRMergeAccessResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

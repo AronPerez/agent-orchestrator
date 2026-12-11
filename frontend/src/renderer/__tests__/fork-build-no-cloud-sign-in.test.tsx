@@ -1,6 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, renderHook, screen, waitFor } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { FirstRunOnboarding } from "../components/onboarding/FirstRunOnboarding";
@@ -54,6 +53,15 @@ vi.mock("../hooks/useWorkspaceQuery", async (importOriginal) => ({
 	useWorkspaceQuery: () => ({ data: [], isSuccess: true }),
 	useCloudProjectsQuery: () => ({ isLoading: false }),
 	useSharedCloudWorkspacesQuery: () => ({ isLoading: false }),
+}));
+vi.mock("../hooks/useSystemRequirementsGate", async (importOriginal) => ({
+	...(await importOriginal<typeof import("../hooks/useSystemRequirementsGate")>()),
+	useSystemRequirementsGate: () => ({ checking: false, requirements: [{ id: "gh", satisfied: false }] }),
+	useGitHubAuthRequirement: () => ({ isPending: false, data: { satisfied: false } }),
+}));
+vi.mock("../hooks/useAgentReadinessQuery", async (importOriginal) => ({
+	...(await importOriginal<typeof import("../hooks/useAgentReadinessQuery")>()),
+	useAgentReadinessQuery: () => ({ data: { agents: [] } }),
 }));
 
 function wrapper({ children }: { children: ReactNode }) {
@@ -120,14 +128,13 @@ describe("a fork build offers no Cloud sign-in", () => {
 		expect(screen.queryByText("Sign in to Orchestrator Cloud")).toBeNull();
 	});
 
-	it("goes from the welcome page to Your tools, with no account page", async () => {
+	it("starts at Your tools with no welcome or account page", async () => {
 		vi.spyOn(aoBridge.appState, "getFirstRunProjectPrompt").mockResolvedValue("pending");
 		render(<FirstRunOnboarding />, { wrapper });
 
-		expect(await screen.findByText("Step 1 of 3")).toBeInTheDocument();
-		await userEvent.click(screen.getByRole("button", { name: "Get started" }));
-
+		expect(await screen.findByText("Step 1 of 2")).toBeInTheDocument();
 		expect(await screen.findByRole("heading", { name: "Your tools" })).toBeInTheDocument();
+		expect(screen.queryByRole("button", { name: "Get started" })).toBeNull();
 		expect(screen.queryByText("Continue with an account")).toBeNull();
 		expect(screen.queryByRole("button", { name: "Create account" })).toBeNull();
 	});

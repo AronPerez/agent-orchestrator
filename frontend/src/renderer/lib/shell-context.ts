@@ -37,7 +37,7 @@ export type ShellContextValue = {
 	remoteLoadedProjectHostIds?: string[];
 	/** Connected hosts that completed a session read on their current connection. */
 	remoteLoadedSessionHostIds?: string[];
-	retryRemoteHosts?: () => void;
+	retryRemoteHosts?: () => Promise<void> | void;
 	/** Removes a project the way the sidebar's Remove project does, after its confirm. */
 	removeProject?: (projectId: string, cloud: boolean) => void;
 	/** Navigate to a project's board, e.g. a cloud project just created. */
