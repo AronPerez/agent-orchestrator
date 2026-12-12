@@ -60,6 +60,7 @@ type Manager struct {
 	clock     func() time.Time
 	newID     func() string
 	telemetry *notifytelemetry.Recorder
+	onRepeat  func(domain.NotificationRecord)
 }
 
 // Deps configures a Manager.
@@ -89,6 +90,10 @@ func New(d Deps) *Manager {
 	return m
 }
 
+// OnRepeatedQuestion sets what hears of a question that an open notification
+// already covers. It must not block. Set it before the first Notify.
+func (m *Manager) OnRepeatedQuestion(hear func(domain.NotificationRecord)) { m.onRepeat = hear }
+
 // Notify stores one notification intent and publishes it after persistence.
 // Duplicate unread rows are treated as a clean no-op.
 func (m *Manager) Notify(ctx context.Context, intent Intent) error {
@@ -112,7 +117,13 @@ func (m *Manager) Notify(ctx context.Context, intent Intent) error {
 	if err != nil {
 		return errors.Errorf("notify store: %w", err)
 	}
-	if !inserted || intent.InitiallyRead {
+	if !inserted {
+		if rec.Type == domain.NotificationNeedsInput && m.onRepeat != nil {
+			m.onRepeat(rec)
+		}
+		return nil
+	}
+	if intent.InitiallyRead {
 		return nil
 	}
 	// In-app notifications are never held out.

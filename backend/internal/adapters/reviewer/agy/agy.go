@@ -4,7 +4,6 @@ package agy
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -17,6 +16,7 @@ import (
 	agentagy "github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/agy"
 	"github.com/aoagents/agent-orchestrator/backend/internal/agentlaunch"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	aoprocess "github.com/aoagents/agent-orchestrator/backend/internal/process"
 	"github.com/aoagents/agent-orchestrator/backend/internal/reviewgateway"
@@ -155,15 +155,15 @@ func (r *Reviewer) ReviewCommand(ctx context.Context, inv ports.ReviewInvocation
 	}
 	env, err := reviewgateway.PrepareHostTrustedEnvironment(inv.DataDir, inv.ReviewerID)
 	if err != nil {
-		return ports.ReviewCommandSpec{}, fmt.Errorf("agy reviewer: prepare Orchestrator-owned profile: %w", err)
+		return ports.ReviewCommandSpec{}, errors.Errorf("agy reviewer: prepare Orchestrator-owned profile: %w", err)
 	}
 	envVars := env.TUIEnvironment()
 	envVars["AO_DATA_DIR"] = env.DataDir
 	if err := seedOnboardingComplete(env.ConfigRoot); err != nil {
-		return ports.ReviewCommandSpec{}, fmt.Errorf("agy reviewer: seed first-run state: %w", err)
+		return ports.ReviewCommandSpec{}, errors.Errorf("agy reviewer: seed first-run state: %w", err)
 	}
 	if err := seedTrustedWorkspace(env.ConfigRoot, inv.WorkspacePath); err != nil {
-		return ports.ReviewCommandSpec{}, fmt.Errorf("agy reviewer: seed workspace trust: %w", err)
+		return ports.ReviewCommandSpec{}, errors.Errorf("agy reviewer: seed workspace trust: %w", err)
 	}
 	r.seedHostAuth(env.ConfigRoot)
 	if err := r.verifyCompatibility(ctx, binary, envVars); err != nil {
@@ -178,7 +178,7 @@ func (r *Reviewer) ReviewCommand(ctx context.Context, inv ports.ReviewInvocation
 		return ports.ReviewCommandSpec{}, errors.New("agy reviewer: no activity hook installer")
 	}
 	if err := r.installHooks(ctx, inv.WorkspacePath); err != nil {
-		return ports.ReviewCommandSpec{}, fmt.Errorf("agy reviewer: install activity hooks: %w", err)
+		return ports.ReviewCommandSpec{}, errors.Errorf("agy reviewer: install activity hooks: %w", err)
 	}
 	prompt := inv.Prompt
 	if strings.TrimSpace(inv.SystemPromptFile) != "" {
@@ -208,19 +208,19 @@ func (r *Reviewer) ReviewPreflight(ctx context.Context, _ string) error {
 func (r *Reviewer) verifyCompatibility(ctx context.Context, binary string, env map[string]string) error {
 	help, err := r.run(ctx, env, binary, "--help")
 	if err != nil {
-		return fmt.Errorf("run agy --help: %w", err)
+		return errors.Errorf("run agy --help: %w", err)
 	}
 	for _, flag := range requiredFlags {
 		if !strings.Contains(string(help), flag) {
-			return fmt.Errorf("installed Agy is incompatible: required flag %s is unavailable", flag)
+			return errors.Errorf("installed Agy is incompatible: required flag %s is unavailable", flag)
 		}
 	}
 	version, err := r.run(ctx, env, binary, "--version")
 	if err != nil {
-		return fmt.Errorf("run agy --version: %w", err)
+		return errors.Errorf("run agy --version: %w", err)
 	}
 	if !versionAtLeast(strings.TrimSpace(string(version)), minimumVersion) {
-		return fmt.Errorf("installed Agy %q is incompatible: version %s or newer is required", strings.TrimSpace(string(version)), minimumVersion)
+		return errors.Errorf("installed Agy %q is incompatible: version %s or newer is required", strings.TrimSpace(string(version)), minimumVersion)
 	}
 	return nil
 }

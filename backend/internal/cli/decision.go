@@ -268,7 +268,7 @@ func newDecisionRaiseCommand(ctx *commandContext) *cobra.Command {
 	f.StringVar(&opts.why, "why", "", "Why you would have picked it (with --would-decide)")
 	f.StringVar(&opts.undo, "undo", "", "How the person could undo it (with --would-decide)")
 	f.StringVar(&opts.file, "file", "", "Read the call JSON from a file, or - for stdin")
-	f.BoolVar(&opts.json, "json", false, "Print JSON")
+	ctx.bindJSON(cmd, &opts.json)
 	return cmd
 }
 
@@ -370,7 +370,7 @@ func newDecisionObserveCommand(ctx *commandContext) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&project, "project", "", "Project id (the person's shell only; a session always gets its own project)")
-	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Print JSON")
+	ctx.bindJSON(cmd, &jsonOutput)
 	return cmd
 }
 
@@ -440,7 +440,7 @@ func newDecisionKindsCommand(ctx *commandContext) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&project, "project", "", "Project id (the person's shell only; a session always gets its own project)")
-	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Print JSON")
+	ctx.bindJSON(cmd, &jsonOutput)
 	return cmd
 }
 
@@ -496,7 +496,7 @@ func newDecisionSearchCommand(ctx *commandContext) *cobra.Command {
 			return writeDecisionCalls(cmd.OutOrStdout(), response.Calls, "No decisions match.", false, ctx.decisionMachines(cmd))
 		},
 	}
-	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Print JSON")
+	ctx.bindJSON(cmd, &jsonOutput)
 	return cmd
 }
 
@@ -535,7 +535,7 @@ func newDecisionListCommand(ctx *commandContext) *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&needsYou, "needs-you", false, "List calls waiting for the person")
 	cmd.Flags().BoolVar(&decided, "decided", false, "List decisions made for the person that stand")
-	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Print JSON")
+	ctx.bindJSON(cmd, &jsonOutput)
 	return cmd
 }
 
@@ -577,7 +577,7 @@ func newDecisionShowCommand(ctx *commandContext) *cobra.Command {
 			return writeDecisionDetail(cmd.OutOrStdout(), response, ctx.decisionMachines(cmd))
 		},
 	}
-	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Print JSON")
+	ctx.bindJSON(cmd, &jsonOutput)
 	return cmd
 }
 
@@ -606,6 +606,9 @@ func newDecisionAnswerCommand(ctx *commandContext) *cobra.Command {
 			if err := ctx.postJSON(cmd.Context(), decisionActionPath(id, "answer"), request, &response); err != nil {
 				return err
 			}
+			if ctx.json {
+				return writeJSON(cmd.OutOrStdout(), response)
+			}
 			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Answered %s: %s\n", response.ID, response.ChosenLabel)
 			return err
 		},
@@ -613,7 +616,7 @@ func newDecisionAnswerCommand(ctx *commandContext) *cobra.Command {
 	cmd.Flags().IntVar(&pick, "pick", 0, "Position of the option to choose")
 	cmd.Flags().BoolVar(&other, "other", false, "Choose something outside the listed options")
 	cmd.Flags().StringVar(&note, "note", "", "Optional note for the owning session")
-	return cmd
+	return markJSON(cmd)
 }
 
 func newDecisionDecideCommand(ctx *commandContext) *cobra.Command {
@@ -664,7 +667,7 @@ func newDecisionDecideCommand(ctx *commandContext) *cobra.Command {
 	f.StringVar(&request.Verify, "verify", "", "Optional: how to tell it worked")
 	f.StringArrayVar(&links, "link", nil, `Supporting link as "<label>=<url>" (repeatable)`)
 	f.StringVar(&request.Reference, "ref", "", "Issue or plan reference")
-	f.BoolVar(&jsonOutput, "json", false, "Print JSON")
+	ctx.bindJSON(cmd, &jsonOutput)
 	return cmd
 }
 
@@ -705,7 +708,7 @@ func outsidePolicyNote(id string, decided *decisionDecidedAPI) string {
 }
 
 func newDecisionCarriedOutCommand(ctx *commandContext) *cobra.Command {
-	return &cobra.Command{
+	return markJSON(&cobra.Command{
 		Use:   "carried-out <id>",
 		Short: "Confirm this session carried out a decision it recorded",
 		Args:  decisionIDArgs,
@@ -721,6 +724,9 @@ func newDecisionCarriedOutCommand(ctx *commandContext) *cobra.Command {
 			if err := ctx.postJSON(cmd.Context(), decisionActionPath(id, "carried-out"), struct{}{}, &response); err != nil {
 				return err
 			}
+			if ctx.json {
+				return writeJSON(cmd.OutOrStdout(), response)
+			}
 			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "Confirmed %s as carried out\n", response.ID); err != nil {
 				return err
 			}
@@ -729,7 +735,7 @@ func newDecisionCarriedOutCommand(ctx *commandContext) *cobra.Command {
 			}
 			return err
 		},
-	}
+	})
 }
 
 func outsidePolicyReason(reason string) string {
@@ -760,12 +766,15 @@ func newDecisionOverruleCommand(ctx *commandContext) *cobra.Command {
 			if err := ctx.postJSON(cmd.Context(), decisionActionPath(id, "overrule"), decisionOverruleAPIRequest{Note: note}, &response); err != nil {
 				return err
 			}
+			if ctx.json {
+				return writeJSON(cmd.OutOrStdout(), response)
+			}
 			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Overruled %s\n", response.ID)
 			return err
 		},
 	}
 	cmd.Flags().StringVar(&note, "note", "", "What the session should do instead")
-	return cmd
+	return markJSON(cmd)
 }
 
 func newDecisionDismissCommand(ctx *commandContext) *cobra.Command {
@@ -783,12 +792,15 @@ func newDecisionDismissCommand(ctx *commandContext) *cobra.Command {
 			if err := ctx.postJSON(cmd.Context(), decisionActionPath(id, "dismiss"), decisionDismissAPIRequest{Note: note}, &response); err != nil {
 				return err
 			}
+			if ctx.json {
+				return writeJSON(cmd.OutOrStdout(), response)
+			}
 			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Dismissed %s\n", response.ID)
 			return err
 		},
 	}
 	cmd.Flags().StringVar(&note, "note", "", "Optional reason for dismissing the call")
-	return cmd
+	return markJSON(cmd)
 }
 
 func newDecisionOutcomeCommand(ctx *commandContext) *cobra.Command {
@@ -812,6 +824,9 @@ func newDecisionOutcomeCommand(ctx *commandContext) *cobra.Command {
 			if err := ctx.postJSON(cmd.Context(), decisionActionPath(id, "outcome"), decisionOutcomeAPIRequest{ForEntry: forEntry, Text: text, Link: link}, &response); err != nil {
 				return err
 			}
+			if ctx.json {
+				return writeJSON(cmd.OutOrStdout(), response)
+			}
 			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Recorded the outcome of %s\n", response.ID)
 			return err
 		},
@@ -819,11 +834,11 @@ func newDecisionOutcomeCommand(ctx *commandContext) *cobra.Command {
 	cmd.Flags().StringVar(&text, "text", "", "One-line outcome")
 	cmd.Flags().StringVar(&link, "link", "", "Optional supporting URL")
 	cmd.Flags().StringVar(&forEntry, "for-answer", "", "Answer entry named by the delivered instruction")
-	return cmd
+	return markJSON(cmd)
 }
 
 func newDecisionWithdrawCommand(ctx *commandContext) *cobra.Command {
-	return &cobra.Command{
+	return markJSON(&cobra.Command{
 		Use:   "withdraw <id>",
 		Short: "Withdraw a decision call",
 		Args:  decisionIDArgs,
@@ -839,10 +854,13 @@ func newDecisionWithdrawCommand(ctx *commandContext) *cobra.Command {
 			if err := ctx.postJSON(cmd.Context(), decisionActionPath(id, "withdraw"), nil, &response); err != nil {
 				return err
 			}
+			if ctx.json {
+				return writeJSON(cmd.OutOrStdout(), response)
+			}
 			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Withdrew %s\n", response.ID)
 			return err
 		},
-	}
+	})
 }
 
 func newDecisionRetireCommand(ctx *commandContext) *cobra.Command {
@@ -860,6 +878,9 @@ func newDecisionRetireCommand(ctx *commandContext) *cobra.Command {
 			if err := ctx.postJSON(cmd.Context(), decisionActionPath(id, "retire"), decisionRetireAPIRequest{Retired: !undo}, &response); err != nil {
 				return err
 			}
+			if ctx.json {
+				return writeJSON(cmd.OutOrStdout(), response)
+			}
 			message := "no longer applies"
 			if undo {
 				message = "applies again"
@@ -869,7 +890,7 @@ func newDecisionRetireCommand(ctx *commandContext) *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&undo, "undo", false, "Mark the decision as applying again")
-	return cmd
+	return markJSON(cmd)
 }
 
 func decisionIDArgs(_ *cobra.Command, args []string) error {

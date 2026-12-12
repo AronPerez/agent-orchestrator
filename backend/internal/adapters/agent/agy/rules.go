@@ -1,13 +1,12 @@
 package agy
 
 import (
-	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/hookutil"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 )
 
 const (
@@ -39,21 +38,21 @@ func installStandingRule(workspacePath, inline, file string) error {
 	rulePath := agyStandingRulePath(workspacePath)
 	if data, err := os.ReadFile(rulePath); err == nil { //nolint:gosec // path built from caller-owned workspace dir
 		if !strings.Contains(string(data), agyStandingRuleMark) {
-			return fmt.Errorf("refusing to overwrite non-AO file at %s", rulePath)
+			return errors.Errorf("refusing to overwrite non-AO file at %s", rulePath)
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("read %s: %w", rulePath, err)
+		return errors.Errorf("read %s: %w", rulePath, err)
 	}
 
 	if err := os.MkdirAll(filepath.Dir(rulePath), 0o750); err != nil {
-		return fmt.Errorf("create %s: %w", filepath.Dir(rulePath), err)
+		return errors.Errorf("create %s: %w", filepath.Dir(rulePath), err)
 	}
 	content := agyStandingRuleFront + "<!-- " + agyStandingRuleMark + " -->\n\n" + prompt + "\n"
 	if err := hookutil.AtomicWriteFile(rulePath, []byte(content), 0o600); err != nil {
-		return fmt.Errorf("write %s: %w", rulePath, err)
+		return errors.Errorf("write %s: %w", rulePath, err)
 	}
 	if err := hookutil.EnsureWorkspaceGitignore(filepath.Dir(rulePath), agyStandingRuleName); err != nil {
-		return fmt.Errorf("gitignore: %w", err)
+		return errors.Errorf("gitignore: %w", err)
 	}
 	return nil
 }
@@ -70,7 +69,7 @@ func removeStandingRule(workspacePath string) error {
 		return nil
 	}
 	if err := os.Remove(rulePath); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("remove %s: %w", rulePath, err)
+		return errors.Errorf("remove %s: %w", rulePath, err)
 	}
 	return nil
 }
@@ -83,7 +82,7 @@ func standingRuleText(inline, file string) (string, error) {
 	if strings.TrimSpace(file) != "" {
 		data, err := os.ReadFile(file) //nolint:gosec // path is AO-owned launch config
 		if err != nil {
-			return "", fmt.Errorf("read system prompt file: %w", err)
+			return "", errors.Errorf("read system prompt file: %w", err)
 		}
 		return strings.TrimSpace(string(data)), nil
 	}
@@ -96,7 +95,7 @@ func isAOManagedRule(path string) (bool, error) {
 		return false, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("read %s: %w", path, err)
+		return false, errors.Errorf("read %s: %w", path, err)
 	}
 	return strings.Contains(string(data), agyStandingRuleMark), nil
 }

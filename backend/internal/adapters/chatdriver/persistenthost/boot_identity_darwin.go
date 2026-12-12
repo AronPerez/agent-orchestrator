@@ -3,10 +3,11 @@
 package persistenthost
 
 import (
-	"errors"
 	"strings"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 )
 
 func currentBootIdentity() (string, error) {

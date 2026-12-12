@@ -1474,7 +1474,7 @@ func (w *Workspace) Exists(_ context.Context, info ports.WorkspaceInfo) (bool, e
 		if errors.Is(err, os.ErrNotExist) {
 			return false, nil
 		}
-		return false, fmt.Errorf("gitworktree: stat worktree %q: %w", path, err)
+		return false, errors.Errorf("gitworktree: stat worktree %q: %w", path, err)
 	}
 	return fi.IsDir(), nil
 }

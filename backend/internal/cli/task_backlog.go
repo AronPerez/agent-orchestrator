@@ -119,7 +119,7 @@ func newTaskAddCommand(ctx *commandContext) *cobra.Command {
 	f.StringVar(&model, "model", "", "Agent model override")
 	f.StringVar(&effort, "effort", "", "Agent reasoning effort override")
 	f.StringVar(&expires, "expires", "7d", "How long the task may wait (for example 12h or 7d)")
-	f.BoolVar(&jsonOutput, "json", false, "Print JSON")
+	ctx.bindJSON(cmd, &jsonOutput)
 	return cmd
 }
 
@@ -223,7 +223,7 @@ func newTaskListCommand(ctx *commandContext) *cobra.Command {
 	cmd.Flags().StringVar(&project, "project", "", "Filter by project id")
 	cmd.Flags().BoolVar(&all, "all", false, "Include finished, failed, removed and expired tasks")
 	cmd.Flags().Int64Var(&offset, "offset", 0, "Start at this offset in the current ordering (500 tasks per page)")
-	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Print JSON")
+	ctx.bindJSON(cmd, &jsonOutput)
 	return cmd
 }
 
@@ -243,7 +243,7 @@ func newTaskRemoveCommand(ctx *commandContext) *cobra.Command {
 		_, err := fmt.Fprintf(cmd.OutOrStdout(), "Removed %s\n", id)
 		return err
 	}}
-	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Print JSON")
+	ctx.bindJSON(cmd, &jsonOutput)
 	return cmd
 }
 
@@ -274,7 +274,7 @@ func newTaskBumpCommand(ctx *commandContext) *cobra.Command {
 		return err
 	}}
 	cmd.Flags().StringVar(&priority, "priority", "", "Move into priority: urgent, high, normal or low")
-	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Print JSON")
+	ctx.bindJSON(cmd, &jsonOutput)
 	return cmd
 }
 

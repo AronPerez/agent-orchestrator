@@ -193,7 +193,7 @@ func newDecisionIdentityStatusCommand(ctx *commandContext) *cobra.Command {
 			return writeDecisionIdentity(cmd.OutOrStdout(), identity)
 		},
 	}
-	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Print JSON")
+	ctx.bindJSON(cmd, &jsonOutput)
 	return cmd
 }
 

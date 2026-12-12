@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -13,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/processalive"
 )
 
@@ -79,7 +78,7 @@ func reserveLaunchIntent(dataDir, sessionID string) (string, error) {
 	}
 	bootID, err := currentBootIdentity()
 	if err != nil {
-		return "", fmt.Errorf("read system boot identity: %w", err)
+		return "", errors.Errorf("read system boot identity: %w", err)
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return "", err
@@ -112,7 +111,7 @@ func publishLaunchReadyAfterWrite(
 	}
 	defer func() {
 		if releaseErr := ownershipLock.Release(); releaseErr != nil {
-			retErr = errors.Join(retErr, fmt.Errorf("%w: release chat host readiness publication: %w", ErrOwnershipInconclusive, releaseErr))
+			retErr = errors.Join(retErr, errors.Errorf("%w: release chat host readiness publication: %w", ErrOwnershipInconclusive, releaseErr))
 		}
 	}()
 	intent, err := readLaunchIntent(dataDir, sessionID, token)
@@ -124,7 +123,7 @@ func publishLaunchReadyAfterWrite(
 	}
 	bootID, err := currentBootIdentity()
 	if err != nil {
-		return fmt.Errorf("read system boot identity: %w", err)
+		return errors.Errorf("read system boot identity: %w", err)
 	}
 	path, err := launchReadyPath(dataDir, sessionID, token)
 	if err != nil {
@@ -145,7 +144,7 @@ func publishLaunchReadyAfterWrite(
 			return writeErr
 		default:
 			return errors.Join(
-				fmt.Errorf("%w: confirm chat host readiness after write failure", ErrOwnershipInconclusive),
+				errors.Errorf("%w: confirm chat host readiness after write failure", ErrOwnershipInconclusive),
 				writeErr,
 				confirmErr,
 			)
@@ -344,7 +343,7 @@ func retirePriorBootHostOwnershipAfterValidation(dataDir, sessionID string, afte
 	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
 		return nil
 	} else if err != nil {
-		return fmt.Errorf("%w: inspect prior-boot chat host directory: %w", ErrOwnershipInconclusive, err)
+		return errors.Errorf("%w: inspect prior-boot chat host directory: %w", ErrOwnershipInconclusive, err)
 	}
 	ownershipLock, err := acquireHostOwnershipMutationLock(dataDir, sessionID)
 	if err != nil {
@@ -353,7 +352,7 @@ func retirePriorBootHostOwnershipAfterValidation(dataDir, sessionID string, afte
 	defer func() { _ = ownershipLock.Release() }()
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return fmt.Errorf("%w: inspect prior-boot chat host ownership: %w", ErrOwnershipInconclusive, err)
+		return errors.Errorf("%w: inspect prior-boot chat host ownership: %w", ErrOwnershipInconclusive, err)
 	}
 	currentBootID, _ := currentBootIdentity()
 	if currentBootID == "" {
@@ -392,7 +391,7 @@ func retirePriorBootHostOwnershipAfterValidation(dataDir, sessionID string, afte
 			return nil // The normal descriptor/absent-host path retains the fence.
 		}
 		if readyErr != nil {
-			return fmt.Errorf("%w: inspect prior-boot chat host readiness: %w", ErrOwnershipInconclusive, readyErr)
+			return errors.Errorf("%w: inspect prior-boot chat host readiness: %w", ErrOwnershipInconclusive, readyErr)
 		}
 		if !priorBootIdentity(ready.BootID, currentBootID) {
 			return nil
@@ -407,29 +406,29 @@ func retirePriorBootHostOwnershipAfterValidation(dataDir, sessionID string, afte
 			return nil
 		}
 	} else if !errors.Is(readErr, os.ErrNotExist) {
-		return fmt.Errorf("%w: inspect prior-boot chat host descriptor: %w", ErrOwnershipInconclusive, readErr)
+		return errors.Errorf("%w: inspect prior-boot chat host descriptor: %w", ErrOwnershipInconclusive, readErr)
 	}
 	lock, _ := lockPath(dataDir, sessionID)
 	if b, readErr := os.ReadFile(lock); readErr == nil { //nolint:gosec // AO-owned path derived from validated session id.
 		pid, parseErr := strconv.Atoi(strings.TrimSpace(string(b)))
 		if parseErr != nil {
-			return fmt.Errorf("%w: invalid prior-boot chat host lock", ErrOwnershipInconclusive)
+			return errors.Errorf("%w: invalid prior-boot chat host lock", ErrOwnershipInconclusive)
 		}
 		if _, ok := stalePIDs[pid]; !ok {
 			return nil
 		}
 	} else if !errors.Is(readErr, os.ErrNotExist) {
-		return fmt.Errorf("%w: inspect prior-boot chat host lock: %w", ErrOwnershipInconclusive, readErr)
+		return errors.Errorf("%w: inspect prior-boot chat host lock: %w", ErrOwnershipInconclusive, readErr)
 	}
 	if afterValidation != nil {
 		afterValidation()
 	}
 	descriptor, _ := descriptorPath(dataDir, sessionID)
 	if err := os.Remove(descriptor); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("retire prior-boot chat host descriptor: %w", err)
+		return errors.Errorf("retire prior-boot chat host descriptor: %w", err)
 	}
 	if err := os.Remove(lock); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("retire prior-boot chat host lock: %w", err)
+		return errors.Errorf("retire prior-boot chat host lock: %w", err)
 	}
 	for token := range tokens {
 		clearLaunchIntentUnlocked(dataDir, sessionID, token)
@@ -447,7 +446,7 @@ func probeUnpublishedHost(dataDir, sessionID string) error {
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("%w: read unpublished chat host ownership: %w", ErrOwnershipInconclusive, err)
+		return errors.Errorf("%w: read unpublished chat host ownership: %w", ErrOwnershipInconclusive, err)
 	}
 	tokens := make(map[string]struct{})
 	for _, entry := range entries {
@@ -479,14 +478,14 @@ func probeUnpublishedHost(dataDir, sessionID string) error {
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("%w: read unpublished chat host lock: %w", ErrOwnershipInconclusive, err)
+		return errors.Errorf("%w: read unpublished chat host lock: %w", ErrOwnershipInconclusive, err)
 	}
 	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
 	if err != nil || pid <= 0 {
-		return fmt.Errorf("%w: invalid unpublished chat host lock", ErrOwnershipInconclusive)
+		return errors.Errorf("%w: invalid unpublished chat host lock", ErrOwnershipInconclusive)
 	}
 	if !processalive.Exited(pid) {
-		return fmt.Errorf("%w: unpublished chat host process %d is not proven absent", ErrOwnershipInconclusive, pid)
+		return errors.Errorf("%w: unpublished chat host process %d is not proven absent", ErrOwnershipInconclusive, pid)
 	}
 	return nil
 }
@@ -543,10 +542,10 @@ func probeLaunchTokenWithProbesAndClear(
 	intent, intentErr := readLaunchIntent(dataDir, sessionID, token)
 	ready, readyErr := readLaunchReady(dataDir, sessionID, token)
 	if intentErr != nil && !errors.Is(intentErr, os.ErrNotExist) {
-		return fmt.Errorf("%w: read chat host launch intent: %w", ErrOwnershipInconclusive, intentErr)
+		return errors.Errorf("%w: read chat host launch intent: %w", ErrOwnershipInconclusive, intentErr)
 	}
 	if readyErr != nil && !errors.Is(readyErr, os.ErrNotExist) {
-		return fmt.Errorf("%w: read chat host launch readiness: %w", ErrOwnershipInconclusive, readyErr)
+		return errors.Errorf("%w: read chat host launch readiness: %w", ErrOwnershipInconclusive, readyErr)
 	}
 	if readyErr == nil {
 		return settleAdmittedHostOwnership(
@@ -561,7 +560,7 @@ func probeLaunchTokenWithProbesAndClear(
 			return nil
 		}
 		if !exited(intent.ParentPID) {
-			return fmt.Errorf("%w: chat host launcher %d has not published readiness", ErrOwnershipInconclusive, intent.ParentPID)
+			return errors.Errorf("%w: chat host launcher %d has not published readiness", ErrOwnershipInconclusive, intent.ParentPID)
 		}
 		// The launcher cannot publish after Exited reports conclusive absence.
 		// Re-read after that proof so a readiness file published between the
@@ -574,7 +573,7 @@ func probeLaunchTokenWithProbesAndClear(
 			)
 		}
 		if !errors.Is(readyErr, os.ErrNotExist) {
-			return fmt.Errorf("%w: re-read chat host launch readiness: %w", ErrOwnershipInconclusive, readyErr)
+			return errors.Errorf("%w: re-read chat host launch readiness: %w", ErrOwnershipInconclusive, readyErr)
 		}
 		clearIntent(dataDir, sessionID, token)
 	}
@@ -610,7 +609,7 @@ func admittedHostOwnershipError(
 		return nil
 	}
 	if !exited(ready.HostPID) {
-		return fmt.Errorf("%w: unpublished chat host process %d is not proven absent", ErrOwnershipInconclusive, ready.HostPID)
+		return errors.Errorf("%w: unpublished chat host process %d is not proven absent", ErrOwnershipInconclusive, ready.HostPID)
 	}
 	if providerTreeDies {
 		// Windows puts the provider tree in a kill-on-close Job Object owned by
@@ -618,15 +617,15 @@ func admittedHostOwnershipError(
 		return nil
 	}
 	if ready.BootID == "" {
-		return fmt.Errorf("%w: admitted chat host %d exited with no durable boot identity", ErrOwnershipInconclusive, ready.HostPID)
+		return errors.Errorf("%w: admitted chat host %d exited with no durable boot identity", ErrOwnershipInconclusive, ready.HostPID)
 	}
 	if bootErr != nil {
-		return fmt.Errorf("%w: verify boot identity after admitted chat host %d exited: %w", ErrOwnershipInconclusive, ready.HostPID, bootErr)
+		return errors.Errorf("%w: verify boot identity after admitted chat host %d exited: %w", ErrOwnershipInconclusive, ready.HostPID, bootErr)
 	}
 	// The host can die after starting its Unix provider process group. On the
 	// same boot, only orderly host teardown can prove provider-tree cleanup by
 	// clearing the readiness record.
-	return fmt.Errorf("%w: admitted chat host %d exited on the current boot without proving provider-tree cleanup", ErrOwnershipInconclusive, ready.HostPID)
+	return errors.Errorf("%w: admitted chat host %d exited on the current boot without proving provider-tree cleanup", ErrOwnershipInconclusive, ready.HostPID)
 }
 
 func priorBootIdentity(stored, current string) bool {

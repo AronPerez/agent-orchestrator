@@ -27,7 +27,6 @@ import { SettingsOptionMenu } from "./SettingsOptionMenu";
 
 type Mode = "url" | "command" | "import";
 type Auth = "oauth" | "header" | "none";
-const ALL_PROJECTS = "";
 
 export function parseEnvLines(text: string): Record<string, string> | null {
 	const out: Record<string, string> = {};
@@ -63,15 +62,16 @@ export function ConnectorDialog({ connector, preset, hostId, hostName, onClose, 
 }) {
 	const { t } = useTranslation();
 	const ids = useId();
-	// A command and an import belong to the machine they run on or read from.
 	const remote = hostId !== undefined;
-	// A host's projects are its own, read from that host: an id means a project of that host and no other.
-	const ownWorkspaces = useWorkspaceQuery().data;
-	const hostWorkspaces = useRemoteHostWorkspacesQuery(hostId ?? "", { enabled: remote }).data;
+	const workspaceQuery = useWorkspaceQuery({ includeCloud: false });
+	const hostWorkspaceQuery = useRemoteHostWorkspacesQuery(hostId ?? "", { enabled: remote });
+	const scopeQuery = remote ? hostWorkspaceQuery : workspaceQuery;
 	const workspaces = remote
-		? (hostWorkspaces ?? []).filter((workspace) => workspace.id !== STANDALONE_WORKSPACE_ID)
-		: (ownWorkspaces ?? []).filter((workspace) => !workspace.hostId);
+		? (hostWorkspaceQuery.data ?? []).filter((workspace) => workspace.id !== STANDALONE_WORKSPACE_ID)
+		: (workspaceQuery.data ?? []).filter((workspace) => !workspace.hostId && workspace.id !== STANDALONE_WORKSPACE_ID);
 	const host = hostName ?? hostId ?? "";
+	const singleProjectScope = remote && !connector?.projectIds && !connector?.excludedProjectIds;
+	const [projectId, setProjectId] = useState(connector?.projectId ?? "");
 	const [mode, setMode] = useState<Mode>(connector?.transport === "stdio" ? "command" : "url");
 	const [presetId, setPresetId] = useState(connector?.presetId ?? preset?.id ?? "");
 	const [name, setName] = useState(connector?.name ?? preset?.name ?? "");
@@ -83,7 +83,18 @@ export function ConnectorDialog({ connector, preset, hostId, hostName, onClose, 
 	const [headerValue, setHeaderValue] = useState("");
 	const [command, setCommand] = useState(connector?.transport === "stdio" ? joinCommandLine([connector.command ?? "", ...connector.args]) : "");
 	const [env, setEnv] = useState((connector?.envKeys ?? []).map((envKey) => `${envKey}=`).join("\n"));
-	const [projectId, setProjectId] = useState(connector?.projectId ?? ALL_PROJECTS);
+	const [includeFuture, setIncludeFuture] = useState(!connector?.projectId && !connector?.projectIds);
+	const [exceptions, setExceptions] = useState(() => new Set(
+		connector?.projectId ? [connector.projectId] : connector?.projectIds ?? connector?.excludedProjectIds ?? [],
+	));
+	const projects = new Map(workspaces.map(({ id, name }) => [id, name]));
+	for (const id of exceptions) {
+		if (!projects.has(id)) projects.set(id, id);
+	}
+	const names = [...exceptions].map((id) => projects.get(id)).join(", ");
+	const summary = includeFuture
+		? names ? t("settings.connectors.dialog.allExcept", { names }) : t("settings.connectors.dialog.allProjects")
+		: names ? t("settings.connectors.dialog.onlyProjects", { names }) : t("settings.connectors.dialog.selectProject");
 	const [chosen, setChosen] = useState<ReadonlySet<string>>(() => new Set());
 	const [typed, setTyped] = useState<Record<string, Record<string, string>>>({});
 
@@ -103,7 +114,11 @@ export function ConnectorDialog({ connector, preset, hostId, hostName, onClose, 
 	const save = useMutation({
 		mutationFn: async (): Promise<Connector[]> => {
 			if (mode === "import") return connectorsApi.importChosen([...chosen], typed);
-			const input: ConnectorInput = { key: shownKey, name: name.trim() || shownKey, projectId };
+			const input: ConnectorInput = { key: shownKey, name: name.trim() || shownKey };
+			if (singleProjectScope) input.projectId = projectId;
+			else if (!includeFuture) input.projectIds = [...exceptions];
+			else if (exceptions.size) input.excludedProjectIds = [...exceptions];
+			else input.projectId = "";
 			if (presetId) input.presetId = presetId;
 			if (mode === "url") {
 				Object.assign(input, { transport: "http", url: url.trim(), auth });
@@ -120,14 +135,14 @@ export function ConnectorDialog({ connector, preset, hostId, hostName, onClose, 
 		onSuccess: onSaved,
 	});
 
-	const projectOptions = [{ value: ALL_PROJECTS, label: t("settings.connectors.dialog.allProjects") }, ...workspaces.map((workspace) => ({ value: workspace.id, label: workspace.name }))];
+	const projectOptions = [{ value: "", label: t("settings.connectors.dialog.allProjects") }, ...workspaces.map((workspace) => ({ value: workspace.id, label: workspace.name }))];
 	// A scope that is already set stays named even when the list it comes from cannot be read now.
 	if (projectId && !projectOptions.some((option) => option.value === projectId)) projectOptions.push({ value: projectId, label: projectId });
 	const importable = (candidates.data ?? []).filter((candidate) => !candidate.exists);
 	const missingValue = importable.some((candidate) => chosen.has(candidate.id) && (candidate.needsValue ?? []).some((needed) => !typed[candidate.id]?.[needed]));
 	const ready = mode === "import"
 		? chosen.size > 0 && !missingValue
-		: !keyRefused && Boolean(shownKey) && (mode === "url"
+		: !keyRefused && (singleProjectScope || includeFuture || exceptions.size > 0) && Boolean(shownKey) && (mode === "url"
 			? Boolean(url.trim()) && (auth !== "header" || (Boolean(headerName.trim()) && (Boolean(headerValue) || Boolean(connector?.headerKeys.includes(headerName.trim())))))
 			: argv.length > 0 && envValues !== null);
 
@@ -278,6 +293,7 @@ export function ConnectorDialog({ connector, preset, hostId, hostName, onClose, 
 										{envValues === null ? <p className="text-caption leading-4 text-error" role="alert">{t("settings.connectors.dialog.invalidEnv")}</p> : null}
 									</Field>
 								)}
+								{singleProjectScope ? (
 								<div className="flex items-center justify-between gap-3">
 									<span className="text-control font-medium text-settings-label">{t("settings.connectors.dialog.projects")}</span>
 									<SettingsOptionMenu<string>
@@ -287,6 +303,41 @@ export function ConnectorDialog({ connector, preset, hostId, hostName, onClose, 
 										options={projectOptions}
 									/>
 								</div>
+								) : (
+								<fieldset className="flex min-w-0 flex-col gap-1.5">
+									<legend className="text-control font-medium text-foreground">{t("settings.connectors.dialog.projects")}</legend>
+									<p aria-live="polite" className="truncate text-xs text-muted-foreground" title={summary}>{summary}</p>
+									<div className="settings-grouped-rows divide-y divide-border text-control">
+										<div className="max-h-40 overflow-y-auto">
+											{[...projects].map(([id, name]) => (
+												<label key={id} className="flex items-center gap-2 px-3 py-2">
+													<Checkbox
+														checked={includeFuture !== exceptions.has(id)}
+														onCheckedChange={(checked) => {
+															const next = new Set(exceptions);
+															if (checked === includeFuture) next.delete(id);
+															else next.add(id);
+															setExceptions(next);
+														}}
+													/>
+													<span className="truncate">{name}</span>
+												</label>
+											))}
+										</div>
+										<label className="flex items-center gap-2 px-3 py-2">
+											<Checkbox
+												checked={includeFuture}
+												disabled={!scopeQuery.data || scopeQuery.isError}
+												onCheckedChange={(checked) => {
+													setExceptions(new Set([...projects.keys()].filter((id) => !exceptions.has(id))));
+													setIncludeFuture(checked === true);
+												}}
+											/>
+											{t("settings.connectors.dialog.futureProjects")}
+										</label>
+									</div>
+								</fieldset>
+								)}
 							</>
 						)}
 						{save.error ? <p role="alert" className="text-caption leading-4 text-error">{save.error.message}</p> : null}

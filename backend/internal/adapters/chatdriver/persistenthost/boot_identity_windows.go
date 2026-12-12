@@ -3,10 +3,11 @@
 package persistenthost
 
 import (
-	"errors"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 )
 
 type systemBootEnvironmentInformation struct {

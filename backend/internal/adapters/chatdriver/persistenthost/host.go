@@ -437,7 +437,7 @@ func ConnectOrStart(ctx context.Context, cfg Config) (*Transport, error) {
 	}
 	launchToken, err := reserveLaunchIntent(cfg.DataDir, cfg.SessionID)
 	if err != nil {
-		return nil, fmt.Errorf("reserve chat host launch: %w", err)
+		return nil, errors.Errorf("reserve chat host launch: %w", err)
 	}
 	cfg.launchToken = launchToken
 	if err := spawnDetached(ctx, cfg); err != nil {
