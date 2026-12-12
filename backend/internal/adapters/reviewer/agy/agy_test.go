@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors/errorstest"
+
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
@@ -752,4 +754,9 @@ func TestReviewCommandKeepsDenyRulesSavedInTheReviewerHome(t *testing.T) {
 	if _, ok := settings.Permissions["ask"]; ok {
 		t.Fatal("session settings must not set ask: it would replace the saved list")
 	}
+}
+
+func TestErrorOriginStack(t *testing.T) {
+	err := testReviewer("", "").verifyCompatibility(context.Background(), "/opt/agy/bin/agy", nil)
+	errorstest.RequireOriginStack(t, err, "adapters/reviewer/agy")
 }

@@ -232,7 +232,7 @@ If it offers an account sign-in, press Ctrl-C: fork builds do not use accounts. 
 
 Install the app as above first, because upstream's agent instructions download upstream's build. Then ask your coding agent to "set up Orchestrator": `ao setup --json` gets it ready, and `ao task start "<brief>" --wait` starts the first task.
 
-Without the Homebrew cask, `ao` isn't on your `PATH`; on macOS it is at `/Applications/Agent Orchestrator.app/Contents/Resources/daemon/ao`. Signing in to a coding agent and to GitHub (`gh auth login`) still needs a person.
+The app bundles `ao` and links it onto your `PATH` on first launch when it can; the fork's Homebrew cask also links it. Otherwise, on macOS it is at `/Applications/Agent Orchestrator.app/Contents/Resources/daemon/ao`. Signing in to a coding agent and to GitHub (`gh auth login`) still needs a person.
 
 ## Documentation
 

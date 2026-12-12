@@ -5,13 +5,12 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/hookutil"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 )
 
 // agy runs a worker's shell commands in its terminal sandbox (Auto mode,
@@ -165,12 +164,12 @@ const sandboxQueueMarkerText = "Orchestrator: agy sandbox queue.\n" +
 func installSandboxQueue(workspacePath string) error {
 	dir := filepath.Join(workspacePath, agyHooksDirName, SandboxQueueDirName)
 	if info, err := os.Lstat(dir); err == nil && !info.IsDir() {
-		return fmt.Errorf("refusing to use %s: not a folder", dir)
+		return errors.Errorf("refusing to use %s: not a folder", dir)
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("create %s: %w", dir, err)
+		return errors.Errorf("create %s: %w", dir, err)
 	}
 	if err := hookutil.AtomicWriteFile(filepath.Join(dir, SandboxQueueMarker), []byte(sandboxQueueMarkerText), 0o600); err != nil {
 		return err

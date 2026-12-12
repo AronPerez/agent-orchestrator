@@ -3,8 +3,6 @@ package persistenthost
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -13,6 +11,7 @@ import (
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/datadirlock"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/processalive"
 )
 
@@ -48,7 +47,7 @@ func (l *hostOwnershipQueueLock) Release() error {
 	}
 	l.once.Do(func() {
 		if err := os.Remove(l.path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			l.err = fmt.Errorf("release chat host ownership queue: %w", err)
+			l.err = errors.Errorf("release chat host ownership queue: %w", err)
 		}
 	})
 	return l.err
@@ -72,13 +71,13 @@ func acquireHostOwnershipMutationLockWith(
 		return lock, nil
 	}
 	if !errors.Is(err, datadirlock.ErrUnsupported) {
-		return nil, fmt.Errorf("%w: lock chat host ownership: %w", ErrOwnershipInconclusive, err)
+		return nil, errors.Errorf("%w: lock chat host ownership: %w", ErrOwnershipInconclusive, err)
 	}
 	queueLock, queueErr := acquireHostOwnershipQueueLock(
 		context.Background(), filepath.Join(lockDir, "queue"), startupTimeout,
 	)
 	if queueErr != nil {
-		return nil, fmt.Errorf("%w: lock chat host ownership without advisory locks: %w", ErrOwnershipInconclusive, queueErr)
+		return nil, errors.Errorf("%w: lock chat host ownership without advisory locks: %w", ErrOwnershipInconclusive, queueErr)
 	}
 	return queueLock, nil
 }
@@ -96,7 +95,7 @@ func acquireHostOwnershipQueueLock(
 	}
 	bootID, err := currentBootIdentity()
 	if err != nil {
-		return nil, fmt.Errorf("read system boot identity: %w", err)
+		return nil, errors.Errorf("read system boot identity: %w", err)
 	}
 	token, err := randomToken()
 	if err != nil {
@@ -132,7 +131,7 @@ func acquireHostOwnershipQueueLock(
 		}
 	}()
 	if err := os.Remove(choosingPath); err != nil {
-		return nil, fmt.Errorf("finish chat host ownership ticket selection: %w", err)
+		return nil, errors.Errorf("finish chat host ownership ticket selection: %w", err)
 	}
 
 	deadline := time.Now().Add(wait)
@@ -216,7 +215,7 @@ func readActiveHostOwnershipRecords(
 		}
 		token := strings.TrimSuffix(strings.TrimPrefix(name, prefix), hostOwnershipRecordSuffix)
 		if !validLaunchToken(token) {
-			return nil, fmt.Errorf("invalid chat host ownership record %q", name)
+			return nil, errors.Errorf("invalid chat host ownership record %q", name)
 		}
 		path := filepath.Join(dir, name)
 		var record hostOwnershipRecord
@@ -224,10 +223,10 @@ func readActiveHostOwnershipRecords(
 			if errors.Is(err, os.ErrNotExist) {
 				continue
 			}
-			return nil, fmt.Errorf("read chat host ownership record %q: %w", name, err)
+			return nil, errors.Errorf("read chat host ownership record %q: %w", name, err)
 		}
 		if record.Token != token || record.PID <= 0 {
-			return nil, fmt.Errorf("invalid chat host ownership record %q", name)
+			return nil, errors.Errorf("invalid chat host ownership record %q", name)
 		}
 		if priorBootIdentity(record.BootID, currentBootID) || processalive.Exited(record.PID) {
 			_ = os.Remove(path)

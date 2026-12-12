@@ -3,9 +3,10 @@
 package persistenthost
 
 import (
-	"errors"
 	"os"
 	"strings"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 )
 
 func currentBootIdentity() (string, error) {

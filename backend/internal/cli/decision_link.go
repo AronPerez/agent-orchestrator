@@ -132,7 +132,7 @@ func newDecisionLinkAddCommand(ctx *commandContext) *cobra.Command {
 			if err := ctx.postJSON(cmd.Context(), "decision-peers", req, &linked); err != nil {
 				return err
 			}
-			out := cmd.OutOrStdout()
+			out := ctx.humanOut(cmd)
 			if _, err := fmt.Fprintf(out, "Linked %s (%s).\n", peerName(linked.Peer.Label, linked.Peer.HostID), linked.Peer.HostID); err != nil {
 				return err
 			}
@@ -144,6 +144,9 @@ func newDecisionLinkAddCommand(ctx *commandContext) *cobra.Command {
 			var synced decisionSyncAPIResponse
 			if err := ctx.postJSON(cmd.Context(), "decision-peers/sync", decisionSyncAPIRequest{HostID: linked.Peer.HostID}, &synced); err != nil {
 				_, _ = fmt.Fprintf(out, "First sync did not run: %v\n", err)
+				if ctx.json {
+					return writeJSON(cmd.OutOrStdout(), linked)
+				}
 				return nil
 			}
 			for _, r := range synced.Results {
@@ -151,13 +154,16 @@ func newDecisionLinkAddCommand(ctx *commandContext) *cobra.Command {
 					return err
 				}
 			}
+			if ctx.json {
+				return writeJSON(cmd.OutOrStdout(), linked)
+			}
 			return nil
 		},
 	}
 	cmd.Flags().StringVar(&host, "host", "", "A machine saved in the desktop app, by label or host id")
 	cmd.Flags().StringVar(&label, "label", "", "Name to show for the machine (default: its saved label or address)")
 	cmd.Flags().BoolVar(&passwordStdin, "password-stdin", false, "Read the machine's password from standard input")
-	return cmd
+	return markJSON(cmd)
 }
 
 // linkCredential reads the other machine's password from stdin or AO_TOKEN.
@@ -215,7 +221,7 @@ func newDecisionLinkListCommand(ctx *commandContext) *cobra.Command {
 			return writeDecisionPeers(cmd.OutOrStdout(), peers.Peers, ctx.now())
 		},
 	}
-	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Print JSON")
+	ctx.bindJSON(cmd, &jsonOutput)
 	return cmd
 }
 
@@ -261,7 +267,7 @@ func peerStateText(p decisionPeerAPI) string {
 }
 
 func newDecisionLinkRemoveCommand(ctx *commandContext) *cobra.Command {
-	return &cobra.Command{
+	return markJSON(&cobra.Command{
 		Use:   "rm <machine>",
 		Short: "Unlink a machine; decisions stay on both machines",
 		Args:  cobra.ExactArgs(1),
@@ -276,14 +282,17 @@ func newDecisionLinkRemoveCommand(ctx *commandContext) *cobra.Command {
 			if err := ctx.deleteJSON(cmd.Context(), "decision-peers/"+url.PathEscape(peer.HostID), nil); err != nil {
 				return err
 			}
+			if ctx.json {
+				return writeJSON(cmd.OutOrStdout(), map[string]any{"hostId": peer.HostID, "removed": true})
+			}
 			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Unlinked %s. Its decisions stay on both machines.\n", peerName(peer.Label, peer.HostID))
 			return err
 		},
-	}
+	})
 }
 
 func newDecisionSyncCommand(ctx *commandContext) *cobra.Command {
-	return &cobra.Command{
+	return markJSON(&cobra.Command{
 		Use:   "sync [<machine>]",
 		Short: "Sync decisions with linked machines now",
 		Args:  cobra.MaximumNArgs(1),
@@ -303,6 +312,9 @@ func newDecisionSyncCommand(ctx *commandContext) *cobra.Command {
 			if err := ctx.postJSON(cmd.Context(), "decision-peers/sync", req, &synced); err != nil {
 				return err
 			}
+			if ctx.json {
+				return writeJSON(cmd.OutOrStdout(), synced)
+			}
 			out := cmd.OutOrStdout()
 			if len(synced.Results) == 0 {
 				_, err := fmt.Fprintln(out, "No linked machines.")
@@ -315,7 +327,7 @@ func newDecisionSyncCommand(ctx *commandContext) *cobra.Command {
 			}
 			return nil
 		},
-	}
+	})
 }
 
 func syncResultText(r decisionSyncResultAPI) string {

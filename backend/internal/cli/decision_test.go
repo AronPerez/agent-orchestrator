@@ -340,9 +340,10 @@ func TestDecisionActionsSendTheRightRequest(t *testing.T) {
 		body       string
 		wantCaller string
 		wantOut    string
+		wantJSON   bool
 	}{
 		{
-			name: "answer option", args: []string{"decision", "answer", "ao://decisions/dec_1", "--pick", "2", "--note", "Rotate monthly"},
+			name: "answer option JSON", wantJSON: true, args: []string{"--json", "decision", "answer", "ao://decisions/dec_1", "--pick", "2", "--note", "Rotate monthly"},
 			path: "/api/v1/decisions/dec_1/answer", body: `{"choice":"option","option":2,"note":"Rotate monthly"}`,
 			wantOut: "Answered dec_1: Per-tenant API keys\n",
 		},
@@ -401,8 +402,16 @@ func TestDecisionActionsSendTheRightRequest(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if gotMethod != http.MethodPost || gotPath != tt.path || gotCaller != tt.wantCaller || out != tt.wantOut {
+			if gotMethod != http.MethodPost || gotPath != tt.path || gotCaller != tt.wantCaller {
 				t.Fatalf("method=%s path=%s caller=%q out=%q", gotMethod, gotPath, gotCaller, out)
+			}
+			if tt.wantJSON {
+				var response decisionCallAPI
+				if err := json.Unmarshal([]byte(out), &response); err != nil || response.ID != "dec_1" || response.ChosenLabel != "Per-tenant API keys" {
+					t.Fatalf("decision JSON = %q, err = %v", out, err)
+				}
+			} else if out != tt.wantOut {
+				t.Fatalf("output = %q, want %q", out, tt.wantOut)
 			}
 			assertDecisionJSONBody(t, gotBody, tt.body)
 		})

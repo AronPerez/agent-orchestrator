@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +14,7 @@ import (
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	aoprocess "github.com/aoagents/agent-orchestrator/backend/internal/process"
 	"github.com/aoagents/agent-orchestrator/backend/internal/providerkeys"
@@ -182,13 +181,13 @@ func (q *Quota) prepare() (work, stubs string, err error) {
 	work, stubs = filepath.Join(q.Dir, "work"), filepath.Join(q.Dir, "bin")
 	for _, dir := range []string{work, stubs} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return "", "", fmt.Errorf("prepare agy quota folder: %w", err)
+			return "", "", errors.Errorf("prepare agy quota folder: %w", err)
 		}
 	}
 	for _, name := range browserOpeners {
 		path := filepath.Join(stubs, name)
 		if err := os.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil { //nolint:gosec // must be executable.
-			return "", "", fmt.Errorf("prepare agy quota folder: %w", err)
+			return "", "", errors.Errorf("prepare agy quota folder: %w", err)
 		}
 	}
 	return work, stubs, nil

@@ -409,7 +409,7 @@ func newSpawnCommand(ctx *commandContext) *cobra.Command {
 	f.BoolVar(&opts.queue, "queue", false, "Queue a project worker for the backlog scheduler")
 	f.BoolVar(&opts.queueIfFull, "queue-if-full", false, "Start a project worker when it has a free backlog slot and is next in order, or leave it queued")
 	f.StringVar(&opts.priority, "priority", "normal", "Backlog priority with --queue or --queue-if-full: urgent, high, normal or low")
-	f.BoolVar(&opts.json, "json", false, "Output as JSON")
+	ctx.bindJSON(cmd, &opts.json)
 	return cmd
 }
 

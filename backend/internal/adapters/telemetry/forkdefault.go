@@ -1,7 +1,6 @@
 package telemetry
 
 import (
-	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -11,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/telemetry/policyauthority"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 )
 
 // forkDefaultFile records that the fork's opted-out default was applied. The
@@ -26,10 +26,10 @@ func ApplyForkDefault(dataDir string) error {
 	if _, err := os.Stat(marker); err == nil {
 		return nil
 	} else if !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("check telemetry fork default: %w", err)
+		return errors.Errorf("check telemetry fork default: %w", err)
 	}
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
-		return fmt.Errorf("create data dir for telemetry fork default: %w", err)
+		return errors.Errorf("create data dir for telemetry fork default: %w", err)
 	}
 	// The app accepts only this exact record shape and timestamp format.
 	policy := fmt.Sprintf(`{"schema_version":1,"events_enabled":false,"consent_generation":%q,"updated_at":%q}`+"\n",
@@ -41,7 +41,7 @@ func ApplyForkDefault(dataDir string) error {
 		{forkDefaultFile, "1\n"},
 	} {
 		if err := writeFileAtomic(filepath.Join(dataDir, file.name), []byte(file.content)); err != nil {
-			return fmt.Errorf("write telemetry fork default %s: %w", file.name, err)
+			return errors.Errorf("write telemetry fork default %s: %w", file.name, err)
 		}
 	}
 	return nil
