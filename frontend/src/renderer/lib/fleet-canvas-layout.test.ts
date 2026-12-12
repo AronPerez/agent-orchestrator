@@ -62,7 +62,8 @@ describe("layoutFleetCanvas", () => {
 
 		expect(keys(layout)).toEqual(["root", fleetStackKey("root", "done")]);
 		expect(stack).toMatchObject({ kind: "stack", parentKey: "root", level: 2, width: FLEET_CARD_WIDTH, height: FLEET_STACK_HEIGHT });
-		expect(stack.pile).toEqual({ state: "done", memberKeys: ["t1", "t2", "t3", "t4", "t5"] });
+		expect(stack.pile).toEqual({ state: "done", memberKeys: ["t1", "t2", "t3", "t4", "t5"], open: false });
+		expect(layout.trays).toEqual([]);
 		expect(layout.connectors.map((connector) => connector.toKey)).toEqual([fleetStackKey("root", "done")]);
 	});
 
@@ -122,6 +123,88 @@ describe("layoutFleetCanvas", () => {
 		expect(boxOf(layout, stackKey).x).toBeLessThan(boxOf(layout, "after").x);
 	});
 
+	it("opens a stack into a tray under its row, with its sessions in rows of four", () => {
+		const stackKey = fleetStackKey("root", "done");
+		const layout = layoutFleetCanvas(
+			[item("root"), item("before", "root"), ...children("root", "t", 6, { pileState: "done" })],
+			{ openStacks: new Set([stackKey]) },
+		);
+		const [tray] = layout.trays;
+
+		expect(keys(layout)).toEqual(["root", "before", stackKey, "t1", "t2", "t3", "t4", "t5", "t6"]);
+		expect(boxOf(layout, stackKey).pile).toMatchObject({ open: true });
+		expect(tray).toMatchObject({ stackKey, x: 0, y: 178, width: 1052, height: 140 });
+		expect(boxOf(layout, "t1")).toMatchObject({ kind: "card", parentKey: stackKey, level: 3, x: 12, y: 190 });
+		expect(boxOf(layout, "t4")).toMatchObject({ x: 792, y: 190 });
+		expect(boxOf(layout, "t5")).toMatchObject({ x: 12, y: 254 });
+		expect(layout).toMatchObject({ width: 1052, height: 318 });
+	});
+
+	it("keeps an open stack's siblings on its row and draws no line to the sessions in the tray", () => {
+		const stackKey = fleetStackKey("root", "done");
+		const layout = layoutFleetCanvas(
+			[item("root"), item("before", "root"), ...children("root", "t", 6, { pileState: "done" })],
+			{ openStacks: new Set([stackKey]) },
+		);
+
+		expect(boxOf(layout, "before")).toMatchObject({ x: 268, y: 96 });
+		expect(boxOf(layout, stackKey)).toMatchObject({ x: 536, y: 96, width: FLEET_CARD_WIDTH, height: FLEET_STACK_HEIGHT });
+		expect(layout.connectors.map((connector) => connector.toKey)).toEqual(["before", stackKey]);
+	});
+
+	it("draws one line from an open stack into its tray", () => {
+		const stackKey = fleetStackKey("root", "done");
+		const layout = layoutFleetCanvas(
+			[item("root"), item("before", "root"), ...children("root", "t", 6, { pileState: "done" })],
+			{ openStacks: new Set([stackKey]) },
+		);
+		const stack = boxOf(layout, stackKey);
+		const { connector } = layout.trays[0]!;
+
+		expect(connector.tip).toEqual({ x: centre(stack), y: 176 });
+		expect(connector.path).toBe(`M ${centre(stack)} ${stack.y + stack.height} V 176`);
+	});
+
+	it("sets the trays of two open stacks on one row under each other", () => {
+		const done = fleetStackKey("root", "done");
+		const working = fleetStackKey("root", "working");
+		const layout = layoutFleetCanvas(
+			[item("root"), ...children("root", "d", 5, { pileState: "done" }), ...children("root", "w", 5, { pileState: "working" })],
+			{ openStacks: new Set([done, working]) },
+		);
+		const [first, second] = layout.trays;
+
+		expect([first!.stackKey, second!.stackKey]).toEqual([done, working]);
+		expect(second!.y).toBe(first!.y + first!.height + 30);
+		expect(boxOf(layout, done).y).toBe(boxOf(layout, working).y);
+	});
+
+	it("keeps a tray clear of the sessions under the stack's siblings and of the tree that follows", () => {
+		const stackKey = fleetStackKey("root", "done");
+		const layout = layoutFleetCanvas(
+			[
+				item("root"),
+				item("sibling", "root"),
+				...children("sibling", "s", 3),
+				...children("root", "t", 9, { pileState: "done" }),
+				item("next"),
+			],
+			{ openStacks: new Set([stackKey]) },
+		);
+		const [tray] = layout.trays;
+		const trayBox = { ...boxOf(layout, stackKey), ...tray! };
+
+		for (const box of layout.boxes) {
+			expect(overlaps(box, trayBox), `${box.key} and the tray`).toBe(box.parentKey === stackKey);
+		}
+		for (const [index, box] of layout.boxes.entries()) {
+			for (const other of layout.boxes.slice(index + 1)) {
+				expect(overlaps(box, other), `${box.key} overlaps ${other.key}`).toBe(false);
+			}
+		}
+		expect(tray!.y + tray!.height).toBeLessThanOrEqual(layout.height);
+	});
+
 	it("sets each tree under the one before it, with no line between them", () => {
 		const layout = layoutFleetCanvas([item("one"), ...children("one", "c", 3), item("two")]);
 
@@ -162,7 +245,7 @@ describe("layoutFleetCanvas", () => {
 	});
 
 	it("returns an empty drawing for no sessions", () => {
-		expect(layoutFleetCanvas([])).toEqual({ boxes: [], connectors: [], width: 0, height: 0 });
+		expect(layoutFleetCanvas([])).toEqual({ boxes: [], connectors: [], trays: [], width: 0, height: 0 });
 	});
 
 	it("never lets two boxes overlap in a wide and deep fleet", () => {

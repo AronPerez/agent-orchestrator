@@ -12,6 +12,11 @@ const WRAP_WIDTH = 5 * (FLEET_CARD_WIDTH + SIBLING_GAP);
 const BUS_RISE = ROW_GAP / 2;
 const CORNER = 8;
 const TIP_GAP = 2;
+const TRAY_COLUMNS = 4;
+const TRAY_GAP = 12;
+const TRAY_PADDING = 12;
+const TRAY_DROP = 30;
+const TRAY_TIP_INSET = 24;
 
 export type FleetCanvasItem = {
 	key: string;
@@ -30,8 +35,10 @@ export type FleetCanvasBox = {
 	y: number;
 	width: number;
 	height: number;
-	pile?: { state: string; memberKeys: string[] };
+	pile?: FleetCanvasPile;
 };
+
+export type FleetCanvasPile = { state: string; memberKeys: string[]; open: boolean };
 
 export type FleetCanvasConnector = {
 	fromKey: string;
@@ -40,12 +47,24 @@ export type FleetCanvasConnector = {
 	tip: { x: number; y: number };
 };
 
+export type FleetCanvasTray = {
+	stackKey: string;
+	x: number;
+	y: number;
+	width: number;
+	height: number;
+	connector: Pick<FleetCanvasConnector, "path" | "tip">;
+};
+
 export type FleetCanvasLayout = {
 	boxes: FleetCanvasBox[];
 	connectors: FleetCanvasConnector[];
+	trays: FleetCanvasTray[];
 	width: number;
 	height: number;
 };
+
+export type FleetCanvasOptions = { pile?: boolean; openStacks?: ReadonlySet<string> };
 
 type LayoutNode = {
 	key: string;
@@ -55,7 +74,8 @@ type LayoutNode = {
 	height: number;
 	below: number;
 	pileState?: string;
-	pile?: { state: string; memberKeys: string[] };
+	pile?: FleetCanvasPile;
+	tray?: { members: LayoutNode[]; columns: number; width: number; height: number; x: number; y: number };
 	children: LayoutNode[];
 	rows: LayoutNode[][];
 	rowWidths: number[];
@@ -95,7 +115,24 @@ function createNode(key: string, kind: LayoutNode["kind"], parent: LayoutNode | 
 
 const pileStateOf = (node: LayoutNode) => (node.children.length === 0 ? node.pileState : undefined);
 
-function pileChildren(parent: LayoutNode): LayoutNode[] {
+function openTray(stack: LayoutNode, members: LayoutNode[]): LayoutNode["tray"] {
+	const columns = Math.min(TRAY_COLUMNS, members.length);
+	const lines = Math.ceil(members.length / columns);
+	for (const member of members) {
+		member.parent = stack;
+		member.level = stack.level + 1;
+	}
+	return {
+		members,
+		columns,
+		width: columns * FLEET_CARD_WIDTH + (columns - 1) * TRAY_GAP + 2 * TRAY_PADDING,
+		height: lines * FLEET_CARD_HEIGHT + (lines - 1) * TRAY_GAP + 2 * TRAY_PADDING,
+		x: 0,
+		y: 0,
+	};
+}
+
+function pileChildren(parent: LayoutNode, openStacks: ReadonlySet<string>): LayoutNode[] {
 	const membersByState = new Map<string, LayoutNode[]>();
 	for (const child of parent.children) {
 		const state = pileStateOf(child);
@@ -107,12 +144,13 @@ function pileChildren(parent: LayoutNode): LayoutNode[] {
 		if (state === undefined || members.length < FLEET_PILE_FROM) return [child];
 		if (members[0] !== child) return [];
 		const stack = createNode(fleetStackKey(parent.key, state), "stack", parent);
-		stack.pile = { state, memberKeys: members.map((member) => member.key) };
+		stack.pile = { state, memberKeys: members.map((member) => member.key), open: openStacks.has(stack.key) };
+		if (stack.pile.open) stack.tray = openTray(stack, members);
 		return [stack];
 	});
 }
 
-function buildTrees(items: readonly FleetCanvasItem[], pile: boolean): LayoutNode[] {
+function buildTrees(items: readonly FleetCanvasItem[], { pile = true, openStacks = new Set() }: FleetCanvasOptions): LayoutNode[] {
 	const nodes = new Map<string, LayoutNode>();
 	const roots: LayoutNode[] = [];
 	for (const item of items) {
@@ -123,12 +161,14 @@ function buildTrees(items: readonly FleetCanvasItem[], pile: boolean): LayoutNod
 		nodes.set(item.key, node);
 		(parent ? parent.children : roots).push(node);
 	}
-	if (pile) for (const node of nodes.values()) node.children = pileChildren(node);
+	if (pile) for (const node of nodes.values()) node.children = pileChildren(node, openStacks);
 	return roots;
 }
 
 const sum = (values: readonly number[]) => values.reduce((total, value) => total + value, 0);
 const isRailed = (node: LayoutNode) => node.rows.length > 1;
+const tallestTree = (line: readonly LayoutNode[]) => Math.max(...line.map((child) => child.treeHeight));
+const traysOf = (line: readonly LayoutNode[]) => line.flatMap((child) => (child.tray ? [{ stack: child, tray: child.tray }] : []));
 
 function measure(node: LayoutNode): void {
 	node.children.forEach(measure);
@@ -147,8 +187,9 @@ function measure(node: LayoutNode): void {
 	}
 	if (row.length) node.rows.push(row);
 	node.rowWidths = node.rows.map((line) => sum(line.map((child) => child.treeWidth)) + SIBLING_GAP * (line.length - 1));
-	node.rowHeights = node.rows.map((line) => Math.max(...line.map((child) => child.treeHeight)));
-	node.contentWidth = Math.max(0, ...node.rowWidths) + (isRailed(node) ? RAIL_INSET : 0);
+	node.rowHeights = node.rows.map((line) => tallestTree(line) + sum(traysOf(line).map(({ tray }) => TRAY_DROP + tray.height)));
+	const trayWidths = node.children.map((child) => child.tray?.width ?? 0);
+	node.contentWidth = Math.max(0, ...node.rowWidths, ...trayWidths) + (isRailed(node) ? RAIL_INSET : 0);
 	node.treeWidth = Math.max(FLEET_CARD_WIDTH, node.contentWidth);
 	node.treeHeight = node.height + node.below + sum(node.rowHeights.map((height) => ROW_GAP + height));
 }
@@ -165,8 +206,26 @@ function place(node: LayoutNode, left: number, top: number): void {
 			place(child, childLeft, rowTop);
 			childLeft += child.treeWidth + SIBLING_GAP;
 		}
+		placeTrays(node, line, rowTop + tallestTree(line));
 		rowTop += node.rowHeights[index]!;
 	});
+}
+
+function placeTrays(parent: LayoutNode, line: readonly LayoutNode[], bottom: number): void {
+	const spanLeft = parent.contentLeft + (isRailed(parent) ? RAIL_INSET : 0);
+	const spanRight = parent.contentLeft + parent.contentWidth;
+	let top = bottom;
+	for (const { stack, tray } of traysOf(line)) {
+		top += TRAY_DROP;
+		const centred = stack.x + FLEET_CARD_WIDTH / 2 - tray.width / 2;
+		tray.x = Math.max(spanLeft, Math.min(centred, spanRight - tray.width));
+		tray.y = top;
+		tray.members.forEach((member, index) => {
+			member.x = tray.x + TRAY_PADDING + (index % tray.columns) * (FLEET_CARD_WIDTH + TRAY_GAP);
+			member.y = tray.y + TRAY_PADDING + Math.floor(index / tray.columns) * (FLEET_CARD_HEIGHT + TRAY_GAP);
+		});
+		top += tray.height;
+	}
 }
 
 function dropInto(fromX: number, busY: number, tip: { x: number; y: number }): string {
@@ -177,16 +236,27 @@ function dropInto(fromX: number, busY: number, tip: { x: number; y: number }): s
 	return `V ${busY - radius} Q ${fromX} ${busY} ${fromX + turn} ${busY} H ${tip.x - turn} Q ${tip.x} ${busY} ${tip.x} ${busY + radius} V ${tip.y}`;
 }
 
+function alongRail(fromX: number, firstBusY: number, railX: number): string {
+	return `V ${firstBusY - CORNER} Q ${fromX} ${firstBusY} ${fromX - CORNER} ${firstBusY} H ${railX + CORNER} Q ${railX} ${firstBusY} ${railX} ${firstBusY + CORNER}`;
+}
+
 function connect(parent: LayoutNode, child: LayoutNode): FleetCanvasConnector {
 	const fromX = parent.x + FLEET_CARD_WIDTH / 2;
 	const tip = { x: child.x + FLEET_CARD_WIDTH / 2, y: child.y - TIP_GAP };
-	const start = `M ${fromX} ${parent.y + parent.height}`;
 	const firstBusY = parent.rows[0]![0]!.y - BUS_RISE;
 	const busY = child.y - BUS_RISE;
-	if (busY === firstBusY) return { fromKey: parent.key, toKey: child.key, tip, path: `${start} ${dropInto(fromX, busY, tip)}` };
 	const railX = parent.contentLeft + RAIL_OFFSET;
-	const toRail = `V ${firstBusY - CORNER} Q ${fromX} ${firstBusY} ${fromX - CORNER} ${firstBusY} H ${railX + CORNER} Q ${railX} ${firstBusY} ${railX} ${firstBusY + CORNER}`;
-	return { fromKey: parent.key, toKey: child.key, tip, path: `${start} ${toRail} ${dropInto(railX, busY, tip)}` };
+	const route = busY === firstBusY ? dropInto(fromX, busY, tip) : `${alongRail(fromX, firstBusY, railX)} ${dropInto(railX, busY, tip)}`;
+	return { fromKey: parent.key, toKey: child.key, tip, path: `M ${fromX} ${parent.y + parent.height} ${route}` };
+}
+
+function connectTray(stack: LayoutNode, tray: NonNullable<LayoutNode["tray"]>): FleetCanvasTray["connector"] {
+	const fromX = stack.x + FLEET_CARD_WIDTH / 2;
+	const tip = {
+		x: Math.max(tray.x + TRAY_TIP_INSET, Math.min(fromX, tray.x + tray.width - TRAY_TIP_INSET)),
+		y: tray.y - TIP_GAP,
+	};
+	return { tip, path: `M ${fromX} ${stack.y + stack.height} ${dropInto(fromX, tray.y - TRAY_DROP / 2, tip)}` };
 }
 
 function collect(node: LayoutNode, layout: FleetCanvasLayout): void {
@@ -201,16 +271,22 @@ function collect(node: LayoutNode, layout: FleetCanvasLayout): void {
 		height: node.height,
 		...(node.pile ? { pile: node.pile } : {}),
 	});
+	if (node.tray) {
+		const { x, y, width, height } = node.tray;
+		layout.trays.push({ stackKey: node.key, x, y, width, height, connector: connectTray(node, node.tray) });
+		for (const member of node.tray.members) collect(member, layout);
+	}
 	for (const child of node.children) {
 		layout.connectors.push(connect(node, child));
 		collect(child, layout);
 	}
 }
 
-export function layoutFleetCanvas(items: readonly FleetCanvasItem[], options: { pile?: boolean } = {}): FleetCanvasLayout {
-	const trees = buildTrees(items, options.pile ?? true);
+export function layoutFleetCanvas(items: readonly FleetCanvasItem[], options: FleetCanvasOptions = {}): FleetCanvasLayout {
+	const trees = buildTrees(items, options);
 	trees.forEach(measure);
-	const layout: FleetCanvasLayout = { boxes: [], connectors: [], width: Math.max(0, ...trees.map((tree) => tree.treeWidth)), height: 0 };
+	const width = Math.max(0, ...trees.map((tree) => tree.treeWidth));
+	const layout: FleetCanvasLayout = { boxes: [], connectors: [], trays: [], width, height: 0 };
 	for (const tree of trees) {
 		place(tree, (layout.width - tree.treeWidth) / 2, layout.height ? layout.height + TREE_GAP : 0);
 		layout.height = tree.y + tree.treeHeight;
