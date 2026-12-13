@@ -1,7 +1,9 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, renderHook, screen, waitFor } from "@testing-library/react";
+import { act, render, renderHook, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { CloudSignInState } from "../../shared/cloud-sign-in";
+import { CloudSignInLinkPrompt, LINK_PROMPT_DELAY_MS } from "../components/CloudSignInLinkPrompt";
 import { FirstRunOnboarding } from "../components/onboarding/FirstRunOnboarding";
 import { SchematicScene } from "../components/onboarding/OnboardingSchematic";
 import { GeneralSettingsSection } from "../components/settings/GeneralSettingsSection";
@@ -137,5 +139,29 @@ describe("a fork build offers no Cloud sign-in", () => {
 		expect(screen.queryByRole("button", { name: "Get started" })).toBeNull();
 		expect(screen.queryByText("Continue with an account")).toBeNull();
 		expect(screen.queryByRole("button", { name: "Create account" })).toBeNull();
+	});
+
+	it("never asks for a pasted sign-in link, and does not listen for a sign-in", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		let emit: ((state: CloudSignInState) => void) | undefined;
+		const listen = vi.spyOn(aoBridge.cloud, "onSignInState").mockImplementation((listener) => {
+			emit = listener;
+			return () => undefined;
+		});
+		const promptOpen = vi.spyOn(aoBridge.cloud, "setSignInLinkPromptOpen").mockImplementation(() => undefined);
+		render(<CloudSignInLinkPrompt />, { wrapper });
+
+		// Upstream shows the prompt once a sign-in has waited on the browser this long.
+		act(() => emit?.({ phase: "waiting", startedAt: Date.now(), linkPrompt: true }));
+		await act(async () => {
+			vi.advanceTimersByTime(LINK_PROMPT_DELAY_MS + 1_000);
+		});
+
+		expect(screen.queryByRole("dialog")).toBeNull();
+		expect(listen).not.toHaveBeenCalled();
+		expect(promptOpen).not.toHaveBeenCalled();
+		vi.useRealTimers();
+		listen.mockRestore();
+		promptOpen.mockRestore();
 	});
 });

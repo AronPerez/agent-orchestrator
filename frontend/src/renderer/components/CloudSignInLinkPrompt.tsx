@@ -4,6 +4,7 @@ import { cn } from "@/lib/utils";
 import { aoBridge } from "../lib/bridge";
 import { noteCloudSignInLinkPromptShown, noteCloudSignInLinkSubmitted, noteCloudSignInState } from "../lib/cloud-telemetry";
 import type { CloudSignInLinkResult, CloudSignInState } from "../../shared/cloud-sign-in";
+import { FORK_BUILD } from "../../shared/fork-build";
 import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle, settingsDialogContentClass, settingsDialogFooterClass } from "./ui/dialog";
 import { Input } from "./ui/input";
@@ -17,6 +18,10 @@ type Attempt = { startedAt: number; linkPrompt: boolean };
 
 /** Offers to finish a Linux sign-in from its pasted return link when the browser never hands it back. */
 export function CloudSignInLinkPrompt() {
+	return FORK_BUILD ? null : <SignInLinkPrompt />;
+}
+
+function SignInLinkPrompt() {
 	const [attempt, setAttempt] = useState<Attempt | null>(null);
 	const [open, setOpen] = useState(false);
 	const [browserError, setBrowserError] = useState<{ reason: ErrorReason; at: number } | null>(null);
