@@ -5117,6 +5117,7 @@
 	"common.or": "veya",
 	"home.newStandaloneAgent": "Bağımsız bir aracı başlatın",
 	"createProject.standaloneDesc": "Proje olmadan keşfedin veya prototip oluşturun",
+	"createProject.botDesc": "Depolarınızdaki işleri koordine eden bir sohbet ajanı",
 	"executionContext.active": "etkin",
 	"executionContext.configured": "yapılandırıldı",
 	"executionContext.title": "yürütme bağlamı",

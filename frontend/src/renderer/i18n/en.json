@@ -5117,6 +5117,7 @@
 	"common.or": "or",
 	"home.newStandaloneAgent": "Start a standalone agent",
 	"createProject.standaloneDesc": "Explore or prototype without a project",
+	"createProject.botDesc": "A chat agent that coordinates work across your repos",
 	"executionContext.active": "active",
 	"executionContext.configured": "configured",
 	"executionContext.title": "execution context",

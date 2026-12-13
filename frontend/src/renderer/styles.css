@@ -22,6 +22,7 @@
 @custom-variant focus-visible-in-group (:where(.group)[data-focus-visible-within] &);
 @custom-variant focus-visible-in-session-row (:where(.group\/session-row)[data-focus-visible-within] &);
 @custom-variant focus-visible-in-scratchpad (:where(.group\/scratchpad)[data-focus-visible-within] &);
+@custom-variant focus-visible-in-project-row (:where(.group\/project-row)[data-focus-visible-within] &);
 
 @custom-media --layout-narrow (width <= 680px); /* --breakpoint-layout-narrow */
 
@@ -3597,6 +3598,18 @@ body.is-resizing-x .session-split[data-workspace-resizing="true"] [data-slot="in
 	/* A detailed row's activity label gives way too: the hover actions take its place. */
 	.group\/session-row:hover :is([data-session-message-age], [data-session-pin-mark], [data-session-activity]) {
 		opacity: 0;
+	}
+}
+
+/* A project row's buttons, and a hidden project's Show, show on hover,
+   keyboard focus or while the row's menu is open (DESIGN.md §4); a pinned
+   row's pin stays as its mark. Touch screens, with no hover, keep them
+   shown. Opacity only, so nothing moves. */
+@media (hover: hover) {
+	[data-project-drag-row]:not(:hover, [data-focus-visible-within], [data-menu-open]) [data-project-hover-action],
+	[data-hidden-project-id]:not(:hover, [data-focus-visible-within]) [data-project-hover-action] {
+		opacity: 0;
+		pointer-events: none;
 	}
 }
 

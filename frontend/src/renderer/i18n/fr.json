@@ -1354,6 +1354,7 @@
 	"createProject.workspaceAgents": "Agents de l'espace de travail",
 	"createProject.workspaceDesc": "Travaillez sur plusieurs dépôts à la fois",
 	"createProject.standaloneDesc": "Explorez ou prototypez sans projet",
+	"createProject.botDesc": "Un agent de chat qui coordonne le travail sur vos dépôts",
 	"createProject.workspaceRoot": "Racine de l'espace de travail",
 	"createProject.workspaceNeedsGitRepo": "Aucun dépôt Git enfant n’existe dans ce dossier. Ajoutez un dépôt enfant ou choisissez un autre dossier d’espace de travail.",
 	"createProject.workspaceRootIsProject": "Il s’agit d’un seul dépôt, pas d’une collection de dépôts. Importez-le plutôt comme projet.",

@@ -83,6 +83,8 @@ function BotsSection({ renderHeader }: { renderHeader: (props: BotsSectionHeader
 		select: (state) => /^\/bots\/([^/]+)$/.exec(state.location.pathname)?.[1],
 	});
 	const list = bots.data ?? [];
+	// No bots, no section: New bot is in the Projects "+" and the command palette.
+	if (list.length === 0) return null;
 
 	return (
 		<div

@@ -30,6 +30,7 @@ A quiet, warm monoline chrome icon set fitted to Orchestrator's warm charcoal su
 
 - **Automations (`CalendarClock`):** Uses a clockwise open orbit arc with a tangent chevron and minimal clock hands instead of a calendar+clock compound glyph, which crowds at 14px.
 - **Artifacts (`Package`):** Uses two overlapping rounded cards with the back card tilted slightly counter-clockwise so the silhouette reads cleanly at 14–16px.
+- **Backlog (`Layers`):** Three stacked sheets for queued work, so the Backlog row no longer shares the list-with-checks silhouette of Decisions (`ListChecks`); `ListTodo` stays for plan mode and task lists.
 - **Orchestrator (`OrchestratorIcon`):** Replaces rigid 90° org-chart elbows with smooth cubic curves branching from 1 parent node (`r=1.75`) to 3 child nodes (`r=1.45`), preserving the 1-to-3 hierarchy while matching the warm monoline family.
 - **Settings vs. General (`Settings` vs. `Settings2`):** Main Settings uses a 6-lobe soft rounded gear (`r_inner=4.95`, `r_outer=7.05`) for clean silhouette legibility at 14px; General Settings uses two horizontal sliders with open circular knobs.
 - **Long-tail icons:** Icons outside the primary visible chrome continue to fall back to `@mynaui/icons-react` / `lucide-react` at `1.5` stroke inside `app-icons.tsx`, which matches this set's optical weight.
