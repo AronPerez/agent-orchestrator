@@ -989,6 +989,24 @@ describe("FleetOverview", () => {
 		});
 	});
 
+	it("keeps a picked session picked while the fleet changes, and closes its panel once the session is gone", async () => {
+		const lead = session("lead", "Lead", "working", { kind: "orchestrator" });
+		const worker = (status: WorkspaceSession["status"]) => session("worker", "Picked worker", status, { parentSessionId: "lead" });
+		const fleet = (sessions: WorkspaceSession[]) => [workspace("project", "Project", sessions)];
+		const { rerender } = render(<FleetOverview localWorkspaces={fleet([lead, worker("working")])} onOpen={vi.fn()} />);
+		const panel = () => screen.queryByRole("complementary", { name: "Session details" });
+
+		await userEvent.click(screen.getByRole("treeitem", { name: /^Picked worker/ }));
+		expect(within(panel()!).getByRole("group", { name: "Details for Picked worker" })).toHaveTextContent("Worker · Working");
+
+		rerender(<FleetOverview localWorkspaces={fleet([lead, worker("idle")])} onOpen={vi.fn()} />);
+		expect(screen.getByRole("treeitem", { name: /^Picked worker/ })).toHaveAttribute("aria-selected", "true");
+		expect(within(panel()!).getByRole("group", { name: "Details for Picked worker" })).toHaveTextContent("Worker · Idle");
+
+		rerender(<FleetOverview localWorkspaces={fleet([lead])} onOpen={vi.fn()} />);
+		expect(panel()).not.toBeInTheDocument();
+	});
+
 	it("stays fitted when its room changes, until the person moves the view", async () => {
 		let room = 1200;
 		const width = vi.spyOn(Element.prototype, "clientWidth", "get").mockImplementation(() => room);
