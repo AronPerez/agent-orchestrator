@@ -1109,6 +1109,10 @@ func (f *fakeSessionLifecycle) Send(_ context.Context, _ domain.SessionID, messa
 	return nil
 }
 
+func (f *fakeSessionLifecycle) SendBotAutomationPrompt(ctx context.Context, id domain.SessionID, message, clientMessageID, _ string) error {
+	return f.SendWithClientMessageID(ctx, id, message, clientMessageID)
+}
+
 func (f *fakeSessionLifecycle) SendWithClientMessageID(_ context.Context, _ domain.SessionID, message, clientMessageID string) error {
 	f.sends = append(f.sends, clientMessageID+":"+message)
 	return nil
@@ -1160,6 +1164,7 @@ func (f *fakeSessionLifecycle) ReconcileBackground(_ context.Context) error {
 }
 
 func (*fakeSessionLifecycle) HibernateIdleChats(context.Context) error        { return nil }
+func (*fakeSessionLifecycle) HibernateIdleSubagents(context.Context) error    { return nil }
 func (*fakeSessionLifecycle) ReconcileWorkspaceCleanup(context.Context) error { return nil }
 func (*fakeSessionLifecycle) RefreshStaleChats(context.Context, time.Duration) error {
 	return nil
@@ -1188,10 +1193,16 @@ func (*fakeSessionLifecycle) SetComputerUseSessionTarget(func(context.Context, s
 }
 func (*fakeSessionLifecycle) SetSessionConnectors(func(context.Context, sessionmanager.SessionConnectorsInput) []ports.ChatMCPServerConfig) {
 }
-func (*fakeSessionLifecycle) SetDevicesOffered(func() bool)                             {}
-func (*fakeSessionLifecycle) SetCommitAttributionEnabled(func(context.Context) bool)    {}
-func (*fakeSessionLifecycle) SetSkillSharingEnabled(func(context.Context) bool)         {}
-func (*fakeSessionLifecycle) SetCanvasEnabled(func(context.Context) bool)               {}
+func (*fakeSessionLifecycle) SetDevicesOffered(func() bool)                          {}
+func (*fakeSessionLifecycle) SetCommitAttributionEnabled(func(context.Context) bool) {}
+func (*fakeSessionLifecycle) SetSkillSharingEnabled(func(context.Context) bool)      {}
+func (*fakeSessionLifecycle) SetCanvasEnabled(func(context.Context) bool)            {}
+func (*fakeSessionLifecycle) SetClaudeInChrome(func(context.Context) domain.ClaudeInChromeMode, func(domain.ClaudeInChromeMode, map[string]string, string) bool) {
+}
+func (*fakeSessionLifecycle) RefreshClaudeInChrome(context.Context) {}
+func (*fakeSessionLifecycle) ClaudeInChromeProgress() domain.ClaudeInChromeProgress {
+	return domain.ClaudeInChromeProgress{}
+}
 func (*fakeSessionLifecycle) RetryVersionMoves(context.Context) error                   { return nil }
 func (*fakeSessionLifecycle) ObserveChatVersionSwitch(domain.SessionID, string, string) {}
 func (*fakeSessionLifecycle) SetA2UIChatEnabled(func(context.Context) bool)             {}

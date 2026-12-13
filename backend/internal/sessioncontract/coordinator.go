@@ -13,6 +13,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/observe"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
+	"github.com/aoagents/agent-orchestrator/backend/pkg/contract"
 )
 
 const (
@@ -330,7 +331,7 @@ func (c *Coordinator) prStallBlocker(ctx context.Context, id domain.SessionID) (
 		}
 		unresolved := false
 		for _, comment := range comments {
-			if domain.IsActionableReviewComment(comment.Resolved, comment.IsBot, comment.File, comment.Line) {
+			if contract.IsActionableReviewComment(comment.Resolved, comment.IsBot, comment.File, comment.Line) {
 				unresolved = true
 				break
 			}

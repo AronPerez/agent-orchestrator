@@ -198,6 +198,7 @@ type AppSetting struct {
 	BotsExperience       bool
 	A2uiChat             bool
 	Canvas               bool
+	ClaudeInChrome       string
 }
 
 type Automation struct {
@@ -228,6 +229,8 @@ type Automation struct {
 	ContinueSession     bool
 	RunsLeft            sql.NullInt64
 	EndedAt             sql.NullTime
+	OwnerID             string
+	OwnerName           string
 }
 
 type AutomationRun struct {
@@ -1188,6 +1191,16 @@ type SessionTerminalTurn struct {
 	AgentResponse   string
 	RequestedAt     time.Time
 	RespondedAt     sql.NullTime
+}
+
+type SessionTransfer struct {
+	SessionID     string
+	TransferID    string
+	DestHostID    string
+	DestLabel     string
+	DestProjectID string
+	DestSessionID string
+	CreatedAt     time.Time
 }
 
 type SessionVersionMove struct {

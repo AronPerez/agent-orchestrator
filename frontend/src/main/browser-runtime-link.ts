@@ -65,6 +65,7 @@ export interface BrowserRuntimeLinkHandle {
 	readonly connected: boolean;
 	reconnect(): void;
 	dispose(): void;
+	sendRows(rows: string[]): Promise<void>;
 }
 
 type BrowserRuntimeLinkOptions = {
@@ -76,6 +77,8 @@ type BrowserRuntimeLinkOptions = {
 	log?: (message: string) => void;
 	onStateChange?: (state: BrowserRuntimeState) => void;
 	onHandshakeRejected?: (reason: string) => void;
+	dial?: () => Duplex;
+	rows?: () => string[];
 };
 
 function handshakeRejectionReason(error: BrowserRuntimeCommandError | undefined): string {
@@ -313,6 +316,7 @@ export function connectBrowserRuntime(
 			return;
 		}
 		const command = message as BrowserRuntimeCommand;
+		command.sessionId ??= "";
 		if (
 			command.type !== "command" ||
 			typeof command.requestId !== "string" ||
@@ -378,7 +382,7 @@ export function connectBrowserRuntime(
 		decoder = new StringDecoder("utf8");
 		const epoch = ++connectionEpoch;
 		const ws = address instanceof URL ? new WebSocket(address, { handshakeTimeout: 8_000, maxPayload: MAX_COMMAND_BYTES }) : null;
-		const next = ws ? createWebSocketStream(ws, { decodeStrings: false }) : typeof address === "string" ? net.connect(address) : net.connect(address as net.TcpNetConnectOpts);
+		const next: Duplex = options.dial ? options.dial() : ws ? createWebSocketStream(ws, { decodeStrings: false }) : typeof address === "string" ? net.connect(address) : net.connect(address as net.TcpNetConnectOpts);
 		socket = next;
 		let opened = false;
 		let accepted = false;
@@ -420,12 +424,13 @@ export function connectBrowserRuntime(
 			opened = true;
 			// Both transports must acknowledge the v4 registration before accepting claims.
 			helloSessions = new Set(sessions);
-			void send({ type: "hello", version: PROTOCOL_VERSION, runtimeId, sessions: [...helloSessions], token: options.token }, next, epoch).catch((error) => {
+			void send({ type: "hello", version: PROTOCOL_VERSION, runtimeId, sessions: [...helloSessions], token: options.token, ...(options.rows ? { rows: options.rows() } : {}) }, next, epoch).catch((error) => {
 				log(`browser-runtime-link: hello failed: ${String(error)}`);
 				next.destroy();
 			});
 		};
-		if (ws) ws.on("open", ready);
+		if (options.dial) ready();
+		else if (ws) ws.on("open", ready);
 		else next.on("connect", ready);
 		next.on("data", (chunk) => consume(chunk, next, epoch, handshake));
 		next.on("error", (error) => log(`browser-runtime-link: error: ${error.message}`));
@@ -507,6 +512,10 @@ export function connectBrowserRuntime(
 			setConnected(false);
 			clearRetry();
 			destroySocket();
+		},
+		async sendRows(rows: string[]) {
+			if (!socket) return;
+			await send({ type: "rows", rows }, socket, connectionEpoch).catch(() => undefined);
 		},
 	};
 }

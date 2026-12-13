@@ -476,6 +476,41 @@ func removeEvidence(artifactDir, reference string) error {
 	return err
 }
 
+// SubagentReport is what AO reports for a subagent.
+type SubagentReport struct {
+	// ID is fixed per turn or question, so each is reported once.
+	ID    string
+	State domain.ReportState
+	Note  string
+	// Silent records the report without sending it.
+	Silent bool
+}
+
+// FileForSubagent reports for a subagent to the session that started it.
+func (s *Service) FileForSubagent(ctx context.Context, subagent domain.SessionRecord, report SubagentReport) error {
+	target, err := s.reportTarget(ctx, subagent)
+	if err != nil {
+		return err
+	}
+	now := s.now().UTC()
+	rec := domain.ReportRecord{
+		ID: report.ID, SessionID: subagent.ID, ProjectID: subagent.ProjectID, TargetSessionID: target,
+		State: report.State, Note: report.Note, CreatedAt: now, DeliveryState: domain.ReportPending, AvailableAt: now, RepeatCount: 1,
+	}
+	if report.Silent {
+		rec.DeliveryState = domain.ReportAbandoned
+	}
+	if report.State == domain.ReportDone {
+		rec.SettlementDeadline = now.Add(domain.ReportSettlementWindow)
+		rec.AvailableAt = rec.SettlementDeadline
+	}
+	created, inserted, err := s.store.CreateReportWithContractOutcomeOnce(ctx, rec, domain.SessionContractOutcomeNone)
+	if err == nil && inserted && s.onCreated != nil {
+		s.onCreated(created)
+	}
+	return err
+}
+
 func (s *Service) recordArtifacts(ctx context.Context, rec domain.ReportRecord) {
 	if s.artifacts == nil {
 		return
@@ -510,7 +545,7 @@ func (s *Service) reportTarget(ctx context.Context, worker domain.SessionRecord)
 		return "", nil
 	}
 	parent, found, err := s.store.GetSession(ctx, worker.ParentSessionID)
-	if err != nil || !found || parent.Kind == domain.KindOrchestrator {
+	if err != nil || !found || (parent.Kind == domain.KindOrchestrator && worker.Kind != domain.KindSubagent) {
 		return "", err
 	}
 	return parent.ID, nil

@@ -34,6 +34,7 @@ func (s settingsStore) GetAppSettings(ctx context.Context) (settingssvc.Snapshot
 		CloudOffering:        row.CloudOffering,
 		VersionRefresh:       row.VersionRefresh,
 		ComputerUse:          row.ComputerUse,
+		ClaudeInChrome:       row.ClaudeInChrome,
 		CommitAttribution:    row.CommitAttribution,
 		SkillSharing:         row.SkillSharing,
 		A2UIChat:             row.A2UIChat,
@@ -63,6 +64,10 @@ func (s settingsStore) SetVersionRefresh(ctx context.Context, enabled bool, now 
 
 func (s settingsStore) SetComputerUse(ctx context.Context, enabled bool, now time.Time) error {
 	return s.store.SetComputerUse(ctx, enabled, now)
+}
+
+func (s settingsStore) SetClaudeInChrome(ctx context.Context, mode domain.ClaudeInChromeMode, now time.Time) error {
+	return s.store.SetClaudeInChrome(ctx, mode, now)
 }
 
 func (s settingsStore) SetCommitAttribution(ctx context.Context, enabled bool, now time.Time) error {

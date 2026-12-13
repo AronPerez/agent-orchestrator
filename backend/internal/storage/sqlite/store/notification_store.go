@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"slices"
 	"time"
 
 	moderncsqlite "modernc.org/sqlite"
@@ -11,6 +12,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/gen"
+	"github.com/aoagents/agent-orchestrator/backend/pkg/contract"
 )
 
 // CreateNotification inserts one unread notification. It returns created=false
@@ -178,13 +180,26 @@ func (s *Store) ResolveSessionNotifications(
 	typ domain.NotificationType,
 	at time.Time,
 ) ([]domain.NotificationRecord, error) {
+	canResolve := typ != domain.NotificationNeedsInput
 	rows, err := s.resolveNotifications(ctx, "resolve session notifications",
 		func(q *gen.Queries) ([]gen.Notification, error) {
+			if typ == domain.NotificationNeedsInput {
+				answered, err := q.ListAnsweredNeedsInputSessions(ctx)
+				canResolve = slices.ContainsFunc(answered, func(sessionID *domain.SessionID) bool {
+					return sessionID != nil && *sessionID == id
+				})
+				if err != nil || !canResolve {
+					return nil, err
+				}
+			}
 			return q.ResolveSessionNotificationsByType(ctx, gen.ResolveSessionNotificationsByTypeParams{
 				ResolvedAt: nullTime(at), SessionID: &id, Type: typ,
 			})
 		},
 		func(q *gen.Queries) (int64, error) {
+			if !canResolve {
+				return 0, nil
+			}
 			return q.DeleteDismissedSessionNotificationsByType(ctx, gen.DeleteDismissedSessionNotificationsByTypeParams{
 				SessionID: &id, Type: typ,
 			})
@@ -193,6 +208,22 @@ func (s *Store) ResolveSessionNotifications(
 		return nil, errors.Errorf("resolve session notifications %s/%s: %w", id, typ, err)
 	}
 	return rows, nil
+}
+
+func resolveSessionNotifications(ctx context.Context, q *gen.Queries, id domain.SessionID, typ domain.NotificationType, at time.Time) ([]gen.Notification, error) {
+	rows, err := q.ResolveSessionNotificationsByType(ctx, gen.ResolveSessionNotificationsByTypeParams{
+		ResolvedAt: nullTime(at),
+		SessionID:  &id,
+		Type:       typ,
+	})
+	if err != nil {
+		return nil, err
+	}
+	_, err = q.DeleteDismissedSessionNotificationsByType(ctx, gen.DeleteDismissedSessionNotificationsByTypeParams{
+		SessionID: &id,
+		Type:      typ,
+	})
+	return rows, err
 }
 
 // ResolvePRNotifications marks every open notification of one type on a PR
@@ -333,7 +364,7 @@ func (s *Store) ReconcileResolvedNotifications(ctx context.Context, at time.Time
 		}
 		unresolved := false
 		for _, c := range comments {
-			if domain.IsActionableReviewComment(c.Resolved, c.IsBot, c.File, c.Line) {
+			if contract.IsActionableReviewComment(c.Resolved, c.IsBot, c.File, c.Line) {
 				unresolved = true
 				break
 			}
@@ -347,14 +378,20 @@ func (s *Store) ReconcileResolvedNotifications(ctx context.Context, at time.Time
 	defer s.writeMu.Unlock()
 	var resolved []domain.NotificationRecord
 	err = s.inTx(ctx, "reconcile resolved notifications", func(q *gen.Queries) error {
-		needsInput, err := q.ResolveStaleNeedsInputNotifications(ctx, nullTime(at))
+		answered, err := q.ListAnsweredNeedsInputSessions(ctx)
 		if err != nil {
-			return errors.Errorf("reconcile needs-input notifications: %w", err)
+			return errors.Errorf("list answered needs-input notifications: %w", err)
 		}
-		if _, err := q.DeleteStaleDismissedNeedsInputNotifications(ctx); err != nil {
-			return errors.Errorf("delete dismissed needs-input notifications: %w", err)
+		for _, id := range answered {
+			if id == nil {
+				continue
+			}
+			rows, err := resolveSessionNotifications(ctx, q, *id, domain.NotificationNeedsInput, at)
+			if err != nil {
+				return errors.Errorf("reconcile needs-input notifications %s: %w", *id, err)
+			}
+			resolved = append(resolved, notificationsFromGen(rows)...)
 		}
-		resolved = notificationsFromGen(needsInput)
 		decisions, err := q.ResolveStaleDecisionNotifications(ctx, nullTime(at))
 		if err != nil {
 			return errors.Errorf("reconcile decision notifications: %w", err)

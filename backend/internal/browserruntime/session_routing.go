@@ -75,6 +75,9 @@ func (b *Broker) sendNotices(ctx context.Context, notices []sessionNotice) {
 }
 
 func (b *Broker) selectPeerLocked(id domain.SessionID, action string) (*runtimePeer, error) {
+	if !b.sessionScoped {
+		return b.local, nil
+	}
 	if action == "__render-check" || action == "__render-measure" {
 		return b.local, nil
 	}
@@ -176,7 +179,7 @@ func (b *Broker) executeOnPeer(ctx context.Context, p *runtimePeer, id domain.Se
 		p.writeGate <- struct{}{}
 		return Result{}, errPeerChanged
 	}
-	ownerScoped := checkOwner && action != "__render-check" && action != "__render-measure"
+	ownerScoped := b.sessionScoped && checkOwner && action != "__render-check" && action != "__render-measure"
 	if ownerScoped {
 		b.owners[id] = p.id
 		p.sessions[id] = struct{}{}
@@ -220,7 +223,7 @@ func (b *Broker) DestroySession(ctx context.Context, id domain.SessionID) error 
 	var peers []*runtimePeer
 	for _, p := range b.peers {
 		// Legacy desktops can open native views without advertising a claim.
-		if _, ok := p.sessions[id]; ok || p.version < 4 {
+		if _, ok := p.sessions[id]; ok || p.version < 4 || !b.sessionScoped {
 			peers = append(peers, p)
 		}
 	}

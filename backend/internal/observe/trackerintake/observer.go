@@ -239,6 +239,19 @@ func (o *Observer) pollProject(ctx context.Context, project domain.ProjectRecord
 		return true
 	}
 	seen, active := intakeSessionState(sessions, pending, handled, projectID)
+	if lister, ok := o.store.(movedSessionLister); ok {
+		moved, err := lister.ListMovedSessionIDs(ctx)
+		if err != nil {
+			o.logger.Error("tracker intake: list moved sessions failed", "project", project.ID, "err", err)
+			return true
+		}
+		for _, sess := range sessions {
+			if sess.ProjectID == projectID && sess.IssueID != "" && moved[sess.ID] {
+				seen[sess.IssueID] = true
+			}
+		}
+	}
+
 	// A ticket in the backlog starts through the backlog, never also from here.
 	for _, issueID := range queued {
 		if canonical, ok := trackerref.Resolve(issueID, project); ok {
@@ -358,6 +371,10 @@ func containsFold(values []string, needle string) bool {
 		}
 	}
 	return false
+}
+
+type movedSessionLister interface {
+	ListMovedSessionIDs(ctx context.Context) (map[domain.SessionID]bool, error)
 }
 
 // intakeSessionState combines live issue-linked rows with the durable pending

@@ -33,6 +33,8 @@ export type RemoteEntry = {
 	pendingCoordinationDeviceIds?: string[];
 	/** Hidden tombstone retaining the original host authority until child cleanup succeeds. */
 	cleanupOnly?: true;
+	/** What this Mac lends the host: its browser, its screen, or where another Mac took it over. */
+	lend?: { browser?: true; screen?: true; movedTo?: { name: string; at: string }; pendingOff?: true };
 };
 
 export const DEVICE_TOKEN_PREFIX = "aod_";
@@ -115,17 +117,20 @@ function isMissing(error: unknown): boolean {
 	return (error as NodeJS.ErrnoException | undefined)?.code === "ENOENT";
 }
 
-export async function readRemotes(path: string): Promise<RemoteEntry[]> {
+type Saved = { remotes: StoredRemote[]; revoking?: StoredRemote[]; devicesOff?: string[] };
+
+export async function readRemotes(path: string, includeRevoking = false): Promise<RemoteEntry[]> {
+	const { remotes, revoking = [] } = await readStoredRemotes(path);
 	const cipher = currentCipher();
-	return (await readStoredRemotes(path)).map((stored) => unseal(stored, cipher));
+	return (includeRevoking ? [...remotes, ...revoking] : remotes).map((stored) => unseal(stored, cipher));
 }
 
-async function readStoredRemotes(path: string): Promise<StoredRemote[]> {
+async function readStoredRemotes(path: string): Promise<Saved> {
 	let mode: number;
 	try {
 		mode = (await stat(path)).mode & 0o777;
 	} catch (error) {
-		if (isMissing(error)) return [];
+		if (isMissing(error)) return { remotes: [] };
 		throw error;
 	}
 	// Mirrors the CLI: a world-readable credential file is refused, not tolerated.
@@ -134,28 +139,33 @@ async function readStoredRemotes(path: string): Promise<StoredRemote[]> {
 	// every remotes.json on that platform and take saved hosts down with it.
 	if (process.platform !== "win32" && mode & 0o077) throw new RemotesFilePermissionError(path, mode);
 
-	const parsed = JSON.parse(await readFile(path, "utf8")) as { remotes?: StoredRemote[] };
-	return parsed.remotes ?? [];
+	const parsed = JSON.parse(await readFile(path, "utf8")) as Partial<Saved>;
+	return { ...parsed, remotes: parsed.remotes ?? [] };
 }
 
 /** Rewrites plaintext passwords encrypted, when a cipher is available. */
 export async function sealSavedPasswords(path: string): Promise<void> {
 	return serializeMutation(async () => {
-		if (!currentCipher() || !(await readStoredRemotes(path)).some((stored) => stored.password || stored.fallbackPassword)) return;
-		await writeRemotes(path, await readRemotes(path));
+		const saved = await readStoredRemotes(path);
+		if (!currentCipher() || ![...saved.remotes, ...(saved.revoking ?? [])].some((stored) => stored.password || stored.fallbackPassword)) return;
+		await writeRemotes(path, saved);
 	});
 }
 
 // Write beside the existing file so interruption never truncates the only
 // saved copy. The temporary file is 0600 before its contents are written.
-async function writeRemotes(path: string, remotes: RemoteEntry[]): Promise<void> {
+async function writeRemotes(path: string, saved: Saved): Promise<void> {
 	await mkdir(dirname(path), { recursive: true, mode: 0o700 });
 	const temporary = `${path}.${randomUUID()}.tmp`;
 	let renamed = false;
 	try {
 		const cipher = currentCipher();
-		const stored = remotes.map((entry) => seal(entry, cipher));
-		await writeFile(temporary, `${JSON.stringify({ remotes: stored }, null, 2)}\n`, {
+		const protect = (entry: StoredRemote) => seal(unseal(entry, cipher), cipher);
+		const stored = {
+			...saved, remotes: saved.remotes.map(protect),
+			revoking: saved.revoking?.length ? saved.revoking.map(protect) : undefined,
+		};
+		await writeFile(temporary, `${JSON.stringify(stored, null, 2)}\n`, {
 			encoding: "utf8",
 			mode: 0o600,
 			flag: "wx",
@@ -178,8 +188,9 @@ function serializeMutation<T>(operation: () => Promise<T>): Promise<T> {
 
 export async function addRemote(path: string, entry: RemoteEntry): Promise<void> {
 	return serializeMutation(async () => {
-		const existing = await readRemotes(path);
-		const sameHost = (candidate: RemoteEntry) => !!entry.hostId && candidate.hostId === entry.hostId;
+		const saved = await readStoredRemotes(path);
+		const existing = saved.remotes.map((entry) => unseal(entry, currentCipher()));
+		const sameHost = (candidate: Pick<RemoteEntry, "hostId">) => !!entry.hostId && candidate.hostId === entry.hostId;
 		const legacySameAddress = (candidate: RemoteEntry) => candidate.url === entry.url && (!candidate.hostId || !entry.hostId);
 		const replaced = existing.filter((candidate) => sameHost(candidate) || legacySameAddress(candidate));
 		const pendingCoordinationDeviceIds = [...new Set([
@@ -189,18 +200,22 @@ export async function addRemote(path: string, entry: RemoteEntry): Promise<void>
 				...(candidate.coordinationDeviceId ? [candidate.coordinationDeviceId] : []),
 			]),
 		])].filter((deviceId) => deviceId !== entry.coordinationDeviceId);
+		const previousLend = replaced.find((candidate) => candidate.lend)?.lend ?? saved.revoking?.find((candidate) => sameHost(candidate))?.lend;
+		saved.revoking = saved.revoking?.filter((candidate) => !sameHost(candidate));
+		const withLend = entry.lend || !previousLend ? entry : { ...entry, lend: previousLend };
 		const replacement: RemoteEntry = pendingCoordinationDeviceIds.length > 0
-			? { ...entry, cleanupOnly: undefined, pendingCoordinationDeviceIds }
-			: { ...entry, cleanupOnly: undefined };
+			? { ...withLend, cleanupOnly: undefined, pendingCoordinationDeviceIds }
+			: { ...withLend, cleanupOnly: undefined };
 		const displaced = existing
 			.filter((candidate) => candidate.url === entry.url && !sameHost(candidate) && !legacySameAddress(candidate))
 			.map((candidate) => toCleanupRemote(candidate))
 			.filter((candidate): candidate is RemoteEntry => candidate !== undefined);
-		await writeRemotes(path, [
+		saved.remotes = [
 			...existing.filter((candidate) => !replaced.includes(candidate) && candidate.url !== entry.url),
 			...displaced,
 			replacement,
-		]);
+		];
+		await writeRemotes(path, saved);
 	});
 }
 
@@ -230,10 +245,24 @@ function toCleanupRemote(entry: RemoteEntry, extraDeviceIDs: string[] = []): Rem
 	};
 }
 
+function queueLendStop(saved: Saved, entry: RemoteEntry): void {
+	if (!entry.hostId || !(entry.lend?.browser || entry.lend?.screen || entry.lend?.pendingOff)) return;
+	const {
+		fallbackPassword: _fallback, sealedFallbackPassword: _sealed,
+		coordinationToken: _coordination, coordinationDeviceId: _device, coordinationParentHash: _parent,
+		pendingCoordinationDeviceIds: _pending, cleanupOnly: _cleanup, ...connection
+	} = entry;
+	saved.revoking = [
+		...(saved.revoking ?? []).filter((candidate) => candidate.hostId !== entry.hostId || candidate.accountUserId !== entry.accountUserId),
+		{ ...connection, lend: { pendingOff: true } },
+	];
+}
+
 /** Hide an active host locally while durably retaining any remote child cleanup. */
 export async function queueRemoteCleanup(path: string, url: string, hostId: string | undefined, extraDeviceIDs: string[] = []): Promise<RemoteEntry | undefined> {
 	return serializeMutation(async () => {
-		const existing = await readRemotes(path);
+		const saved = await readStoredRemotes(path);
+		const existing = saved.remotes.map((entry) => unseal(entry, currentCipher()));
 		const current = existing.find((candidate) => candidate.url === url
 			&& (!hostId || candidate.hostId === hostId)
 			&& !candidate.cleanupOnly)
@@ -242,9 +271,11 @@ export async function queueRemoteCleanup(path: string, url: string, hostId: stri
 				&& candidate.cleanupOnly);
 		if (!current) return undefined;
 		const cleanup = toCleanupRemote(current, extraDeviceIDs);
-		await writeRemotes(path, existing.flatMap((candidate) => candidate === current
+		queueLendStop(saved, current);
+		saved.remotes = existing.flatMap((candidate) => candidate === current
 			? (cleanup ? [cleanup] : [])
-			: [candidate]));
+			: [candidate]);
+		await writeRemotes(path, saved);
 		return cleanup;
 	});
 }
@@ -252,11 +283,12 @@ export async function queueRemoteCleanup(path: string, url: string, hostId: stri
 /** Drop exactly one completed cleanup tombstone without touching an active row at the same address. */
 export async function removeCleanupRemote(path: string, url: string, hostId?: string): Promise<void> {
 	return serializeMutation(async () => {
-		const existing = await readRemotes(path);
+		const saved = await readStoredRemotes(path);
+		const existing = saved.remotes;
 		const remaining = existing.filter((candidate) => !(candidate.cleanupOnly
 			&& candidate.url === url
 			&& (!hostId || candidate.hostId === hostId)));
-		if (remaining.length !== existing.length) await writeRemotes(path, remaining);
+		if (remaining.length !== existing.length) await writeRemotes(path, { ...saved, remotes: remaining });
 	});
 }
 
@@ -290,12 +322,14 @@ export function applyRemoteChanges(entry: RemoteEntry, changes: RemoteChanges): 
 		coordinationParentHash: passwordChanged ? undefined : changedString(changes.coordinationParentHash, entry.coordinationParentHash),
 		pendingCoordinationDeviceIds: pending && pending.length > 0 ? pending : undefined,
 		cleanupOnly: entry.cleanupOnly,
+		lend: changes.lend ?? entry.lend,
 	};
 }
 
 export async function updateRemote(path: string, url: string, changes: RemoteChanges): Promise<RemoteEntry> {
 	return serializeMutation(async () => {
-		const existing = await readRemotes(path);
+		const saved = await readStoredRemotes(path);
+		const existing = saved.remotes.map((entry) => unseal(entry, currentCipher()));
 		const current = existing.find((candidate) => candidate.url === url && !candidate.cleanupOnly);
 		if (!current) throw new AoError("SAVED_REMOTE_NOT_FOUND", `no saved host for ${url}`);
 		const updated = applyRemoteChanges(current, changes);
@@ -314,17 +348,44 @@ export async function updateRemote(path: string, url: string, changes: RemoteCha
 			if (updated.hostId && candidate.hostId === updated.hostId) return [];
 			return [candidate];
 		});
-		await writeRemotes(path, remotes);
+		if (changes.lend?.movedTo && updated.hostId && !saved.devicesOff?.includes(updated.hostId)) {
+			(saved.devicesOff ??= []).push(updated.hostId);
+		}
+		await writeRemotes(path, { ...saved, remotes });
 		return updated;
 	});
 }
 
 export async function removeRemote(path: string, url: string): Promise<void> {
 	return serializeMutation(async () => {
-		const existing = await readRemotes(path);
-		const remaining = existing.filter((candidate) => candidate.cleanupOnly || candidate.url !== url);
-		// Removing what is not there is not an error, but it is not a write either.
-		if (remaining.length === existing.length) return;
-		await writeRemotes(path, remaining);
+		const saved = await readStoredRemotes(path);
+		const existing = saved.remotes;
+		const entry = existing.find((candidate) => !candidate.cleanupOnly && candidate.url === url);
+		if (!entry) return;
+		saved.remotes = existing.filter((candidate) => candidate.cleanupOnly || candidate.url !== url);
+		queueLendStop(saved, unseal(entry, currentCipher()));
+		await writeRemotes(path, saved);
+	});
+}
+
+export async function forgetRevoked(path: string, hostId: string, account: string): Promise<void> {
+	return serializeMutation(async () => {
+		const saved = await readStoredRemotes(path);
+		if (!saved.revoking?.length) return;
+		saved.revoking = saved.revoking.filter((entry) => entry.hostId !== hostId || (entry.accountUserId ?? account) !== account);
+		await writeRemotes(path, saved);
+	});
+}
+
+export async function pendingDeviceStops(path: string): Promise<string[]> {
+	return (await readStoredRemotes(path)).devicesOff ?? [];
+}
+
+export async function completeDeviceStops(path: string, completed: Set<string>): Promise<void> {
+	return serializeMutation(async () => {
+		const saved = await readStoredRemotes(path);
+		saved.devicesOff = saved.devicesOff?.filter((id) => !completed.has(id));
+		if (!saved.devicesOff?.length) delete saved.devicesOff;
+		await writeRemotes(path, saved);
 	});
 }

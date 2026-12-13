@@ -493,6 +493,8 @@ type Manager struct {
 	forkRetry ForkRetrier
 	// forkWorkspaces holds new forks' worktree paths until their setup runs.
 	forkWorkspaces sync.Map
+	// transferLocks serializes work on one session's move; see lockTransfer.
+	transferLocks sync.Map
 	// botHomeSyncs serializes refreshes of one bot home session's repo
 	// copies: domain.SessionID -> *sync.Mutex.
 	botHomeSyncs sync.Map
@@ -562,6 +564,7 @@ type Manager struct {
 	// deliberately separate from agentOperations so explicit Kill/Resume can
 	// resolve the ambiguity instead of being blocked by it.
 	trackerIntakeReaperFenced map[domain.SessionID]struct{}
+	subagentMu                sync.Mutex
 	asyncChatSpawnsMu         sync.Mutex
 	asyncChatSpawns           map[domain.SessionID]*asyncChatSpawnRun
 	// provisionObserver hears provision-state writes (SetProvisionObserver).
@@ -691,6 +694,9 @@ type Manager struct {
 	// canvas reports the design canvas setting; nil is off.
 	canvasMu sync.Mutex
 	canvas   func(context.Context) bool
+	// claudeInChrome applies the app's Claude in Chrome choice; see
+	// claude_in_chrome.go.
+	claudeInChrome claudeInChromeState
 	// skillSharing reports the skill sharing setting; nil is off.
 	skillSharingMu sync.Mutex
 	skillSharing   func(context.Context) bool
@@ -1215,6 +1221,9 @@ func (m *Manager) Spawn(ctx context.Context, cfg ports.SpawnConfig) (result doma
 	defer func() {
 		resultErr = RelabelSpawnTimeout(resultErr, requestCtx, budget)
 	}()
+	if cfg.Kind == domain.KindSubagent {
+		return m.spawnSubagent(ctx, cfg)
+	}
 	if isBot, err := m.isBotSpawn(ctx, &cfg); err != nil {
 		return domain.SessionRecord{}, 0, 0, errors.Errorf("spawn: %w", err)
 	} else if isBot {
@@ -1224,9 +1233,11 @@ func (m *Manager) Spawn(ctx context.Context, cfg ports.SpawnConfig) (result doma
 		return domain.SessionRecord{}, 0, 0, errors.Errorf("spawn: %w", err)
 	}
 	cfg.Goal = strings.TrimSpace(cfg.Goal)
-	if cfg.Transfer != nil {
+	if cfg.Transfer != nil && cfg.Transfer.NativeArchive != "" {
 		// A moved conversation resumes in its CLI's terminal.
 		cfg.RequestedMode = domain.SessionModeTUI
+	} else if cfg.Transfer != nil && cfg.Transfer.FallbackPrompt != "" {
+		cfg.Prompt = cfg.Transfer.FallbackPrompt
 	}
 	if cfg.RequestedOutput == domain.RequestedOutputArtifact && m.artifactDir("") == "" {
 		return domain.SessionRecord{}, 0, 0, errors.Errorf("spawn: %w", ErrArtifactOutputUnavailable)
@@ -1301,37 +1312,41 @@ func (m *Manager) Spawn(ctx context.Context, cfg ports.SpawnConfig) (result doma
 	if rolePermission := roleOverride(cfg.Kind, project.Config).AgentConfig.Permissions; rolePermission != "" {
 		projectPermission = rolePermission
 	}
-	// A parent on another host is not a local session to inherit from.
 	if cfg.ParentSessionID != "" && cfg.ParentHostID == "" {
 		parentPermission, err := m.inheritedSpawnPermission(ctx, parent, cfg.RequireParentSession)
+		parentHarness, isOrchestrator, sameProject := parent.Harness, parent.Kind == domain.KindOrchestrator, parent.ProjectID == cfg.ProjectID
 		if err != nil {
 			return domain.SessionRecord{}, 0, 0, errors.Errorf("spawn: %w", err)
 		}
-		isOrchestrator := parent.Kind == domain.KindOrchestrator
-		ceiling := projectPermission
-		if ceiling == "" && isOrchestrator {
-			ceiling = parentPermission
-			if ceiling == "" {
-				ceiling = ports.PermissionModeAuto
-			}
-		}
-		requested := cfg.AgentConfig.Permissions
-		if requested == "" && resolvedHarness == domain.HarnessUnreal {
-			requested = ports.PermissionModeBypassPermissions
-		}
-		if requested != "" && ceiling != "" {
-			allowed := false
-			for _, mode := range ports.PermissionModesStrictestFirst {
-				if mode == requested {
-					allowed = true
-					break
-				}
-				if mode == ceiling {
-					break
+		if sameProject {
+			// Compared by what each mode allows: Codex's default is full access.
+			ceiling := domain.PortablePermissionMode(resolvedHarness, projectPermission)
+			if ceiling == "" && isOrchestrator {
+				ceiling = domain.PortablePermissionMode(parentHarness, parentPermission)
+				if ceiling == "" {
+					ceiling = ports.PermissionModeAuto
 				}
 			}
-			if !allowed {
-				return domain.SessionRecord{}, 0, 0, errors.Errorf("spawn: %w: requested %q exceeds %q", ErrSpawnPermissionExceedsPolicy, requested, ceiling)
+			requested := cfg.AgentConfig.Permissions
+			if requested == "" && resolvedHarness == domain.HarnessUnreal {
+				requested = ports.PermissionModeBypassPermissions
+			}
+			if isOrchestrator && cfg.AgentConfig.Permissions == "" && projectPermission == "" {
+				cfg.AgentConfig.Permissions = parentPermission
+				if requested == "" {
+					requested = parentPermission
+				}
+			}
+			if requested != "" && ceiling != "" {
+				mode := domain.PortablePermissionMode(resolvedHarness, requested)
+				if permissionRank(mode) > permissionRank(ceiling) {
+					return domain.SessionRecord{}, 0, 0, errors.Errorf("spawn: %w: requested %q exceeds %q", ErrSpawnPermissionExceedsPolicy, mode, ceiling)
+				}
+			}
+		}
+		if !sameProject || !isOrchestrator {
+			if cfg.AgentConfig.Permissions, err = m.clampToParent(ctx, cfg, resolvedHarness, project.Config); err != nil {
+				return domain.SessionRecord{}, 0, 0, errors.Errorf("spawn: %w", err)
 			}
 		}
 		if isOrchestrator && cfg.AgentConfig.Permissions == "" && projectPermission == "" {
@@ -1780,6 +1795,7 @@ func (m *Manager) Spawn(ctx context.Context, cfg ports.SpawnConfig) (result doma
 	if ws.Path == "" {
 		fetched := BeginSpawnStep(ctx, SpawnStepBranchFetch)
 		baseRefs := m.refreshDefaultBranchesBestEffort(ctx, project)
+		m.fetchRequestedBranchBestEffort(ctx, project, cfg.Branch)
 		fetched(nil)
 		created := BeginSpawnStep(ctx, SpawnStepWorktree)
 		ws, workspaceProject, err = m.createSessionWorkspace(ctx, project, cfg, id, branch, baseRefs)
@@ -1801,6 +1817,33 @@ func (m *Manager) Spawn(ctx context.Context, cfg ports.SpawnConfig) (result doma
 			return domain.SessionRecord{}, 0, 0, wrapSpawnStage(id, ErrSpawnCommit, err)
 		}
 	}
+	if cfg.Transfer != nil && cfg.Transfer.ExpectedHead != "" {
+		git, ok := m.workspace.(ports.WorkspaceTransfer)
+		var tip string
+		if ok {
+			tip, err = git.RevParse(ctx, ws.Path, "HEAD")
+		}
+		if err != nil || tip != cfg.Transfer.ExpectedHead {
+			m.rollbackSeedSpawnWorkspace(ctx, rec, ws, workspaceProject, false, false)
+			return domain.SessionRecord{}, 0, 0, wrapSpawnStage(id, ErrSpawnTransfer, errors.Join(ports.ErrTransferBranchDiverged, err))
+		}
+	}
+	if cfg.Transfer != nil {
+		// A moved session's work goes into this worktree next. Recording it keeps
+		// the row through a daemon restart, so a retried receive ends this attempt
+		// instead of reusing its id and worktree.
+		if err := m.recordSpawnWorkspace(ctx, id, ws); err != nil {
+			m.rollbackSeedSpawnWorkspace(ctx, rec, ws, workspaceProject, false, false)
+			return domain.SessionRecord{}, 0, 0, wrapSpawnStage(id, ErrSpawnTransfer, err)
+		}
+	}
+	if cfg.Transfer != nil && cfg.Transfer.PreservedRef != "" {
+		if err := m.workspace.ApplyPreserved(ctx, ws, cfg.Transfer.PreservedRef); err != nil {
+			m.rollbackSeedSpawnWorkspace(ctx, rec, ws, workspaceProject, false, false)
+			return domain.SessionRecord{}, 0, 0, wrapSpawnStage(id, ErrSpawnTransfer, err)
+		}
+	}
+
 	// Per-project workspace provisioning: symlink shared files, copy the files
 	// .worktreeinclude names, then run any post-create commands (e.g.
 	// `pnpm install`) before the agent launches.
@@ -1811,6 +1854,17 @@ func (m *Manager) Spawn(ctx context.Context, cfg ports.SpawnConfig) (result doma
 		m.rollbackSeedSpawnWorkspace(ctx, rec, ws, workspaceProject, false, false)
 		return domain.SessionRecord{}, 0, 0, wrapSpawnStage(id, ErrWorkspaceProvision, err)
 	}
+
+	// Setup may change the index. Restore the source staging before launch.
+	if cfg.Transfer != nil && cfg.Transfer.PreservedRef != "" {
+		if git, ok := m.workspace.(ports.WorkspaceTransfer); ok {
+			if err := git.RestoreTransferIndex(ctx, ws, cfg.Transfer.PreservedRef); err != nil {
+				m.rollbackSeedSpawnWorkspace(ctx, rec, ws, workspaceProject, false, false)
+				return domain.SessionRecord{}, 0, 0, wrapSpawnStage(id, ErrSpawnTransfer, err)
+			}
+		}
+	}
+
 	// CLI agents receive the prompt as text and cannot consume inline binary
 	// data, so any pasted/dropped images are written into the worktree and
 	// referenced by path in the prompt. Done after provisioning (so the worktree
@@ -2709,6 +2763,26 @@ type defaultBranchRefreshTarget struct {
 	resolved         ports.WorkspaceDefaultBranch
 }
 
+// fetchRequestedBranchBestEffort updates origin/<branch> for a branch the
+// caller named. Without it, a branch pushed from another machine but not yet
+// fetched here is treated as new and seeded from the default branch.
+func (m *Manager) fetchRequestedBranchBestEffort(ctx context.Context, project domain.ProjectRecord, branch string) {
+	if strings.TrimSpace(branch) == "" || project.Kind.WithDefault() != domain.ProjectKindSingleRepo || strings.TrimSpace(project.Path) == "" {
+		return
+	}
+	refresher, ok := m.workspace.(ports.WorkspaceDefaultBranchRefresher)
+	if !ok {
+		return
+	}
+	fetchCtx, cancel := context.WithTimeout(ctx, m.defaultBranchRefreshTimeout)
+	defer cancel()
+	target := ports.WorkspaceDefaultBranch{Remote: "origin", Branch: branch, BaseRef: "refs/remotes/origin/" + branch}
+	if err := refresher.FetchDefaultBranch(fetchCtx, project.Path, target); err != nil {
+		m.logger.Debug("spawn: requested branch fetch failed; continuing with local refs",
+			"projectID", project.ID, "branch", branch, "error", err)
+	}
+}
+
 func (m *Manager) refreshDefaultBranchesBestEffort(ctx context.Context, project domain.ProjectRecord) map[string]string {
 	if project.Kind.WithDefault() == domain.ProjectKindScratch {
 		return nil
@@ -3505,9 +3579,8 @@ func (m *Manager) rollbackSeedSpawnWorkspace(ctx context.Context, rec domain.Ses
 			m.cleanupAgentWorkspace(cleanupCtx, rec, ws.Path)
 			cancel()
 		}
-		if published {
-			m.clearProvisionedWorkspace(ctx, rec.ID, ws.Path)
-		} else {
+		m.clearProvisionedWorkspace(ctx, rec.ID, ws.Path)
+		if !published {
 			m.rollbackSpawnSeedRowAfterFailure(ctx, rec.ID)
 			m.cleanupArtifactDir(rec.ID)
 		}
@@ -3550,6 +3623,16 @@ func (m *Manager) settleTrackerIntakeWorkspaceCleanup(ctx context.Context, id do
 		// settle the ledger row even if this final write was interrupted.
 		m.logger.Warn("spawn rollback: tracker intake claim settlement deferred", "sessionID", id, "error", settleErr)
 	}
+}
+
+func (m *Manager) recordSpawnWorkspace(ctx context.Context, id domain.SessionID, ws ports.WorkspaceInfo) error {
+	rec, err := m.getRecord(ctx, id)
+	if err != nil {
+		return err
+	}
+	rec.Metadata.Branch, rec.Metadata.WorkspacePath, rec.Metadata.WorkspaceRepoPath = ws.Branch, ws.Path, ws.RepoPath
+	rec.UpdatedAt = m.clock()
+	return m.store.UpdateSession(ctx, rec)
 }
 
 func (m *Manager) preserveFailedSpawnWorkspace(ctx context.Context, id domain.SessionID, ws ports.WorkspaceInfo, runtimeDestroyed bool) {
@@ -4008,14 +4091,14 @@ type KillResult struct {
 
 // Kill waits for workspace retirement for internal callers that depend on it.
 func (m *Manager) Kill(ctx context.Context, id domain.SessionID) (bool, error) {
-	result, err := m.kill(ctx, id, false)
+	result, err := m.kill(ctx, id, cleanupNow)
 	return result.Freed, err
 }
 
 // RequestKill stops the agent and persists terminal intent before returning.
 // Configured cleanup commands use the daemon's existing background workers.
 func (m *Manager) RequestKill(ctx context.Context, id domain.SessionID) (KillResult, error) {
-	return m.kill(ctx, id, true)
+	return m.kill(ctx, id, cleanupInBackground)
 }
 
 // stopSessionController tears down a session's one controller for a kill,
@@ -4031,6 +4114,9 @@ func (m *Manager) RequestKill(ctx context.Context, id domain.SessionID) (KillRes
 // pointing at it.
 func (m *Manager) stopSessionController(ctx context.Context, rec domain.SessionRecord) error {
 	if domain.NormalizeSessionMode(rec.Mode) == domain.SessionModeChat {
+		if strings.HasPrefix(rec.ClientRequestID, "transfer-") {
+			return m.stopReceivedChat(ctx, rec.ID)
+		}
 		m.stopChatBestEffort(ctx, rec.ID)
 		return nil
 	}
@@ -4040,7 +4126,15 @@ func (m *Manager) stopSessionController(ctx context.Context, rec domain.SessionR
 	return nil
 }
 
-func (m *Manager) kill(ctx context.Context, id domain.SessionID, backgroundCleanup bool) (KillResult, error) {
+type killCleanup uint8
+
+const (
+	cleanupNow killCleanup = iota
+	cleanupInBackground
+	keepWorkspace
+)
+
+func (m *Manager) kill(ctx context.Context, id domain.SessionID, cleanup killCleanup) (KillResult, error) {
 	// Teardown deliberately stops riding the caller's context. Kill runs a
 	// sequence (stop the agent, tear the controller down, mark the row
 	// terminated, drop the worktree) where being cancelled partway leaves a session
@@ -4084,6 +4178,9 @@ func (m *Manager) kill(ctx context.Context, id domain.SessionID, backgroundClean
 	}
 	if !ok {
 		return KillResult{}, nil // already gone: benign race
+	}
+	if err := m.EndSubagents(ctx, id); err != nil {
+		return KillResult{}, errors.Errorf("kill %s: end subagents: %w", id, err)
 	}
 	if m.isBotSession(rec) {
 		return m.killBot(ctx, rec)
@@ -4203,7 +4300,11 @@ func (m *Manager) kill(ctx context.Context, id domain.SessionID, backgroundClean
 		if err := m.recordTermination(ctx, id, !workspaceProject); err != nil {
 			return KillResult{}, err
 		}
-		if backgroundCleanup {
+		if cleanup == keepWorkspace {
+			m.recordSettledWorkspaceCleanup(ctx, rec, domain.DispositionNotApplicable)
+			return KillResult{}, nil
+		}
+		if cleanup == cleanupInBackground {
 			project, err := m.loadProject(ctx, rec.ProjectID)
 			if err != nil {
 				return KillResult{}, err
@@ -4321,6 +4422,9 @@ func (m *Manager) RetireForReplacement(ctx context.Context, id domain.SessionID)
 	}
 	if !ok || rec.IsTerminated {
 		return nil
+	}
+	if err := m.EndSubagents(ctx, id); err != nil {
+		return errors.Errorf("retire replacement %s: end subagents: %w", id, err)
 	}
 	m.stopPreviewBestEffort(ctx, id)
 	m.destroyBrowserBestEffort(ctx, id)
@@ -4574,6 +4678,9 @@ func (m *Manager) RestoreWithSettings(ctx context.Context, id domain.SessionID, 
 			return nil
 		}
 	}
+	if err := m.refuseMoved(ctx, id); err != nil {
+		return RestoreResult{}, errors.Errorf("restore %s: %w", id, err)
+	}
 	if err := m.endMoveHere(ctx, rec); err != nil {
 		return RestoreResult{}, errors.Errorf("restore %s: %w", id, err)
 	}
@@ -4680,6 +4787,10 @@ func (m *Manager) relaunchRestoredSession(ctx context.Context, rec domain.Sessio
 // terminal identity, and provider-native conversation remain available for an
 // exact ResumeAgentWithMode call.
 func (m *Manager) ExitAgent(ctx context.Context, id domain.SessionID) (domain.SessionRecord, error) {
+	return m.exitAgent(ctx, id, true)
+}
+
+func (m *Manager) exitAgent(ctx context.Context, id domain.SessionID, stopTurn bool) (domain.SessionRecord, error) {
 	if err := m.beginAgentOperation(ctx, id, agentOperationExit); err != nil {
 		if errors.Is(err, errAgentOperationInProgress) {
 			err = ErrAgentExitInProgress
@@ -4702,6 +4813,18 @@ func (m *Manager) ExitAgent(ctx context.Context, id domain.SessionID) (domain.Se
 	}
 	if rec.IsTerminated {
 		return domain.SessionRecord{}, errors.Errorf("exit agent %s: %w", id, ErrTerminated)
+	}
+	if !stopTurn && rec.Activity.State != domain.ActivityExited && domain.NormalizeSessionMode(rec.Mode) == domain.SessionModeTUI {
+		lastInput, release := m.beginTerminalInputDrain(rec)
+		if release != nil {
+			defer release()
+		}
+		if !lastInput.IsZero() && !tuiIdleAfterInput(rec, lastInput) {
+			return domain.SessionRecord{}, ErrTransferAgentBusy
+		}
+	}
+	if !stopTurn && (rec.Activity.State == domain.ActivityActive || rec.Activity.State == domain.ActivityBlocked) {
+		return domain.SessionRecord{}, ErrTransferAgentBusy
 	}
 	if rec.Activity.State == domain.ActivityExited {
 		return domain.SessionRecord{}, errors.Errorf("exit agent %s: %w", id, ErrAgentExited)
@@ -4825,6 +4948,27 @@ func (m *Manager) HibernateIdleChats(ctx context.Context) error {
 		err := m.hibernateEligibleChat(ctx, id)
 		if err != nil {
 			errs = append(errs, errors.Errorf("hibernate chat %s: %w", id, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// HibernateIdleSubagents does the same for subagents only.
+func (m *Manager) HibernateIdleSubagents(ctx context.Context) error {
+	lister, ok := m.store.(interface {
+		ListLiveSubagents(context.Context) ([]domain.LiveSubagent, error)
+	})
+	if !ok {
+		return nil
+	}
+	subagents, err := lister.ListLiveSubagents(ctx)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, subagent := range subagents {
+		if subagent.Activity == domain.ActivityIdle {
+			errs = append(errs, m.hibernateEligibleChat(ctx, subagent.ID))
 		}
 	}
 	return errors.Join(errs...)
@@ -4981,6 +5125,9 @@ func (m *Manager) resumeAgentWithExpectedOwner(ctx context.Context, id domain.Se
 	}
 	if rec.MovedTo != nil {
 		return RestoreResult{}, errors.Errorf("resume agent %s: %w", id, ErrSessionMoved)
+	}
+	if err := m.refuseMoved(ctx, id); err != nil {
+		return RestoreResult{}, errors.Errorf("resume agent %s: %w", id, err)
 	}
 	if err := m.endMoveHere(ctx, rec); err != nil {
 		return RestoreResult{}, errors.Errorf("resume agent %s: %w", id, err)
@@ -5159,6 +5306,9 @@ func (m *Manager) resumeAgentRecordWithReservedGeneration(
 	if m.isBotSession(rec) {
 		return m.resumeBotRecord(ctx, operation, rec, forceFresh, requireNativeHistory, reservedGeneration)
 	}
+	if rec.BorrowsWorkspace() {
+		return m.resumeSubagent(ctx, operation, rec, requireNativeHistory, false, reservedGeneration)
+	}
 	project, err := m.loadProject(ctx, rec.ProjectID)
 	if err != nil {
 		return RestoreResult{}, errors.Errorf("%s %s: %w", operation, rec.ID, err)
@@ -5262,6 +5412,9 @@ func (m *Manager) relaunchSessionWithPolicy(
 }
 
 func (m *Manager) relaunchSessionWithPolicyAndGeneration(ctx context.Context, operation string, rec domain.SessionRecord, project domain.ProjectRecord, ws ports.WorkspaceInfo, restartHandle *ports.RuntimeHandle, forceFresh, requireNativeHistory bool, reservedGeneration string, historyPolicy domain.SessionInterfaceTransitionHistoryPolicy, promptOverride *string) (RestoreResult, error) {
+	if err := m.refuseMoved(ctx, rec.ID); err != nil {
+		return RestoreResult{}, errors.Errorf("%s %s: %w", operation, rec.ID, err)
+	}
 	// Relaunch dispatches from the currently committed persisted mode, never from
 	// a caller hint. The interface-transition coordinator changes that fact only
 	// after stopping the old controller, then reuses this ordinary restore path.
@@ -5912,6 +6065,13 @@ func (m *Manager) reconcileLive(ctx context.Context, rec domain.SessionRecord) e
 	if m.isBotSession(rec) {
 		return m.reconcileBot(ctx, rec)
 	}
+	if rec.BorrowsWorkspace() {
+		if rec.ProvisionState.WithDefault() != domain.SessionProvisionReady {
+			return nil
+		}
+		_, err := m.resumeSubagent(ctx, "reconcile", rec, false, false, "")
+		return err
+	}
 	project, err := m.loadProject(ctx, rec.ProjectID)
 	if err != nil {
 		return err
@@ -6219,6 +6379,7 @@ func (m *Manager) ReconcileBackground(ctx context.Context) (resultErr error) {
 		m.statusRecoveryMu.Unlock()
 		m.startupBackgroundReconcileOnce.Do(func() { close(m.startupBackgroundReconcileDone) })
 	}()
+	m.retryTransferCleanup(ctx)
 	for _, interrupted := range m.startupTaskPreparations {
 		releaseWorkspaceGate := m.acquireWorkspaceGate(interrupted.ProjectID)
 		rec, ok, err := m.store.GetSession(ctx, interrupted.ID)
@@ -7143,6 +7304,25 @@ func (m *Manager) SendWithOptions(ctx context.Context, id domain.SessionID, mess
 // queued for a sleeping session, or failed. Terminal sessions deliver as Send.
 func (m *Manager) SendWithClientMessageID(ctx context.Context, id domain.SessionID, message, clientMessageID string) error {
 	return m.send(ctx, id, message, clientMessageID, ports.MessageDeliveryOptions{InteractionAt: m.clock()})
+}
+
+// SendBotAutomationPrompt admits a prompt to Chat without deferring it across an interface switch.
+func (m *Manager) SendBotAutomationPrompt(ctx context.Context, id domain.SessionID, message, clientMessageID, ownerID string) error {
+	if store, ok := m.store.(interfaceTransitionStore); ok {
+		if _, active, err := store.GetActiveSessionInterfaceTransition(ctx, id); err != nil {
+			return err
+		} else if active {
+			return ErrInterfaceTransitionInProgress
+		}
+	}
+	handled, err := m.sendChat(ctx, id, message, clientMessageID, ports.MessageDeliveryOptions{InteractionAt: m.clock(), ExpectedOwnerID: ownerID})
+	if err != nil {
+		return err
+	}
+	if !handled {
+		return ports.ErrChatUnsupported
+	}
+	return nil
 }
 
 type semanticDeliveryStore interface {
@@ -8356,6 +8536,8 @@ func seedRecordWithDefault(cfg ports.SpawnConfig, projectConfig domain.ProjectCo
 		ProjectID:           cfg.ProjectID,
 		IssueID:             cfg.IssueID,
 		AutomationRunID:     cfg.AutomationRunID,
+		OwnerID:             cfg.AutomationOwnerID,
+		OwnerName:           cfg.AutomationOwnerName,
 		ClientRequestID:     cfg.ClientRequestID,
 		ClientRequestHash:   cfg.ClientRequestHash,
 		Kind:                cfg.Kind,
@@ -8686,6 +8868,13 @@ func (m *Manager) buildSystemPrompt(ctx context.Context, kind domain.SessionKind
 	if err != nil {
 		return "", err
 	}
+	if kind == domain.KindSubagent {
+		rec, err := m.getRecord(ctx, sessionID)
+		if err != nil {
+			return "", err
+		}
+		return m.subagentSystemPrompt(ctx, project, projectID, sessionID, !rec.BorrowsWorkspace())
+	}
 	// The first-run chat's agent answers questions and may add a first
 	// project; it gets the onboarding guide instead of the worker role and none
 	// of the artifact or computer-use guidance.
@@ -8693,6 +8882,7 @@ func (m *Manager) buildSystemPrompt(ctx context.Context, kind domain.SessionKind
 	cfg := systemPromptConfig{
 		Role:       promptRoleForKind(kind),
 		Standalone: projectID == "",
+		Chat:       chat,
 		Onboarding: onboarding,
 		Project:    promptProjectContext(projectID, project),
 	}
@@ -8816,7 +9006,7 @@ func (m *Manager) devicesAreOffered() bool {
 func (m *Manager) aoSkillPointer(chat bool) string {
 	dir := filepath.ToSlash(skillassets.Dir(m.dataDir))
 	bugTriageFile := filepath.ToSlash(filepath.Join(skillassets.BugTriageDir(m.dataDir), "SKILL.md"))
-	const ownBrowser = "Do not use a Codex/host in-app browser connector, `agent.browsers.get(\"iab\")`, or a browser MCP instead: those are separate browsers and cannot see or control it. "
+	const ownBrowser = "The `browser` tool on Orchestrator's `ao` MCP server runs the same actions. Do not use a Codex/host in-app browser connector, `agent.browsers.get(\"iab\")`, or a third-party browser MCP instead: those are separate browsers and cannot see or control it. "
 	browserSection := "## Orchestrator desktop Browser panel\n\n" +
 		"To inspect or interact with a page, read `commands/browser.md` and use `ao browser`: it operates the same live page the user sees in this panel. " + ownBrowser
 	if m.agentBrowserURL != "" {
@@ -9708,6 +9898,11 @@ func (m *Manager) augmentAgentRuntimeEnv(agent ports.Agent, env map[string]strin
 		AugmentRuntimeEnv(map[string]string, string)
 	}); ok {
 		augmenter.AugmentRuntimeEnv(env, m.dataDir)
+	}
+	if applier, ok := agent.(interface {
+		ApplyClaudeInChrome(map[string]string, domain.ClaudeInChromeMode)
+	}); ok {
+		applier.ApplyClaudeInChrome(env, m.claudeInChromeMode(m.versionContext()))
 	}
 	// Every agent, not only Cursor: CLIs that follow the terminal theme (Claude
 	// Code's "auto", Codex) otherwise fall back to dark when their OSC 11 probe

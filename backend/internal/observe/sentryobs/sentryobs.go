@@ -298,6 +298,7 @@ var safeErrorCodes = map[string]struct{}{
 	"PANE_COMMAND_TIMEOUT":                {},
 	"PANE_LAYOUT_INVALID":                 {},
 	"PR_OPERATION_FAILED":                 {},
+	"PROJECT_MOVE_UNAVAILABLE":            {},
 	"PR_PREVIEW_FETCH_FAILED":             {},
 	"PUSH_REGISTER":                       {},
 	"PUSH_UNREGISTER":                     {},
@@ -329,6 +330,8 @@ var safeErrorCodes = map[string]struct{}{
 	"DECISION_SYNC_STATUS":        {},
 	"DECISION_WITHDRAW_FAILED":    {},
 	"DEVICE_MUTE_FAILED":          {},
+	"TRANSFER_FAILED":             {},
+	"TRANSFER_UNAVAILABLE":        {},
 }
 
 // Config configures the daemon Sentry client.
