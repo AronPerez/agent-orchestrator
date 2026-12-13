@@ -10126,7 +10126,10 @@ html[data-window-inactive="true"] .multi-step-loader__shimmer {
 }
 
 .fleet-canvas[data-tiles] .fleet-canvas-mark {
-	background-color: transparent;
 	transform: scale(1.9);
 	transform-origin: left center;
+}
+
+.fleet-canvas[data-tiles] .fleet-canvas-card:not([data-fleet-stack]) .fleet-canvas-mark {
+	background-color: transparent;
 }
