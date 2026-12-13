@@ -114,28 +114,24 @@ const TREE_UNSAFE_CSS = `
   :host([data-pointer-focus]) button[data-type="item"][data-item-focused="true"]:before {
     outline: none;
   }
-  /* Names are cut once, at the end, with an ellipsis. Pierre's middle cut
-     keeps the extension in view by drawing each half twice with an overlaid
-     marker and the tail right-to-left, which garbles in this theme
-     ("ComponentPreviewCli…tsx", a dropped dot). Flatten its halves back into
-     one left-to-right line and let the row truncate it. */
-  [data-item-section="content"] > [data-truncate-group-container="middle"] {
+  /* Names are cut once, at the end, with an ellipsis. Pierre splits a name
+     before its extension and cuts the middle, keeping the extension in view,
+     which drops the dot in this theme ("ComponentPreviewCli… tsx"). Join the
+     halves back into one left-to-right line and let that line cut at its end. */
+  [data-item-section="content"] > [data-truncate-container] {
+    direction: ltr !important;
+  }
+  [data-item-section="content"] > [data-truncate-container] > [data-truncate-priority] {
     display: block !important;
-    min-width: 0;
     overflow: hidden;
-    white-space: nowrap;
+    white-space: pre;
     text-overflow: ellipsis;
   }
-  [data-item-section="content"] > [data-truncate-group-container="middle"] :is([data-truncate-segment-priority], [data-truncate-container], [data-truncate-grid], [data-truncate-grid] > div, [data-truncate-content="visible"], [data-truncate-content="visible"] > span) {
+  [data-item-section="content"] > [data-truncate-container] > [data-truncate-priority] :is([data-truncate-container], [data-truncate-content]) {
     display: inline !important;
-    position: static !important;
     overflow: visible !important;
     direction: ltr !important;
     unicode-bidi: normal !important;
-    margin: 0 !important;
-  }
-  [data-item-section="content"] > [data-truncate-group-container="middle"] :is([data-truncate-content="overflow"], [data-truncate-marker-cell], [data-truncate-fill]) {
-    display: none !important;
   }
 `;
 
