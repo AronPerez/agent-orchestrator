@@ -706,21 +706,6 @@ describe("open orchestrator on project click", () => {
 	});
 });
 
-describe("left sidebar v2 switch", () => {
-	it("still switches when localStorage.setItem throws", () => {
-		useUiStore.setState({ leftSidebarV2: false });
-		const setItemSpy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
-			throw new DOMException("QuotaExceededError");
-		});
-		try {
-			expect(() => useUiStore.getState().setLeftSidebarV2(true)).not.toThrow();
-			expect(useUiStore.getState().leftSidebarV2).toBe(true);
-		} finally {
-			setItemSpy.mockRestore();
-			useUiStore.setState({ leftSidebarV2: false });
-		}
-	});
-});
 
 describe("folder drop request", () => {
 	it("marks a taken drop as handled and leaves the next one pending", () => {
@@ -1127,5 +1112,11 @@ describe("modular inspector tab reordering", () => {
 		// Reviews is hidden from the strip; Browser is dragged before Files.
 		store.reorderInspectorTabs("sess-1", ["summary", "browser", "files"]);
 		expect(useUiStore.getState().inspectorSessions["sess-1"]?.openTabs).toEqual(["summary", "browser", "reviews", "files"]);
+	});
+});
+
+describe("retired Left sidebar v2 switch", () => {
+	it("is not part of the store, so a stored switch has no effect", () => {
+		expect("leftSidebarV2" in useUiStore.getState()).toBe(false);
 	});
 });
