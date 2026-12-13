@@ -888,6 +888,22 @@ export const Sidebar = memo(function Sidebar({
 		);
 		if (workspace) selection.goProject(workspace.id);
 	});
+	// Folded machine sections (see groupByMachine). Declared before the
+	// active-session reveal, which opens the section holding the session.
+	const [closedMachines, setClosedMachines] = useState<ReadonlySet<string>>(readClosedMachines);
+	const toggleMachine = useCallback((machineKey: string) => setClosedMachines((previous) => {
+		const next = new Set(previous);
+		if (!next.delete(machineKey)) next.add(machineKey);
+		saveClosedMachines(next);
+		return next;
+	}), []);
+	const openMachine = useCallback((machineKey: string) => setClosedMachines((previous) => {
+		if (!previous.has(machineKey)) return previous;
+		const next = new Set(previous);
+		next.delete(machineKey);
+		saveClosedMachines(next);
+		return next;
+	}), []);
 	const initialActiveSessionProjectId = useRef(
 		selection.activeSessionId ? selection.activeProjectId : undefined,
 	).current;
@@ -997,6 +1013,10 @@ export const Sidebar = memo(function Sidebar({
 				.find((workspace) => workspace.hostId === remoteHostId && workspace.id === remoteProjectId)
 				?.sessions.find((session) => session.id === selection.activeRemoteSessionId)
 			: undefined;
+		// Its machine's section opens too, once per navigation: a fold made after
+		// this stays, as a project's does.
+		if (remoteHostId && remoteProjectId && remoteSession && !isOrchestratorSession(remoteSession)) openMachine(remoteHostId);
+		else if (activeProjectKey && !openedFromOrchestratorButton) openMachine(LOCAL_MACHINE_KEY);
 		if (remoteHostId && remoteProjectId && remoteSession && !isOrchestratorSession(remoteSession)) {
 			const remoteKey = sessionUiKey(remoteProjectId, remoteHostId);
 			setCollapsedRemoteProjects((prev) => {
@@ -1158,13 +1178,6 @@ export const Sidebar = memo(function Sidebar({
 	// first, then saved hosts in their order) and rows drop the machine badge.
 	// The icon rail keeps its plain list.
 	const groupByMachine = remoteHosts.length > 0 && !isIconRail;
-	const [closedMachines, setClosedMachines] = useState<ReadonlySet<string>>(readClosedMachines);
-	const toggleMachine = useCallback((machineKey: string) => setClosedMachines((previous) => {
-		const next = new Set(previous);
-		if (!next.delete(machineKey)) next.add(machineKey);
-		saveClosedMachines(next);
-		return next;
-	}), []);
 	const localMachineOpen = !groupByMachine || !closedMachines.has(LOCAL_MACHINE_KEY);
 	const localHiddenWorkspaces = useMemo(() => hiddenGroupWorkspaces.filter((workspace) => !workspace.hostId), [hiddenGroupWorkspaces]);
 	const showMoreProjectsLabel = showAllProjects ? t("shell.showLessProjects") : t("shell.showMoreProjects", { count: hiddenProjectCount });
