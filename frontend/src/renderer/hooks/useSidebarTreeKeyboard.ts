@@ -1,4 +1,4 @@
-import { useEffect, type RefObject } from "react";
+import { useCallback, type RefCallback } from "react";
 
 /**
  * Keyboard for the sidebar's project and session tree (DESIGN.md §4 and §11):
@@ -80,9 +80,14 @@ function parentRow(row: HTMLElement, rows: HTMLElement[]): HTMLElement | null {
 	return null;
 }
 
-export function useSidebarTreeKeyboard(rootRef: RefObject<HTMLElement | null>) {
-	useEffect(() => {
-		const root = rootRef.current;
+/**
+ * Returns a ref for the tree's container. A callback ref, not an effect on a
+ * ref object: Settings swaps the container out and back, and the listeners
+ * must follow the node that is mounted now (React 19 runs the returned
+ * cleanup when the node goes).
+ */
+export function useSidebarTreeKeyboard(): RefCallback<HTMLElement> {
+	return useCallback((root: HTMLElement | null) => {
 		if (!root) return;
 		const doc = root.ownerDocument;
 		let lastRow: HTMLElement | null = null;
@@ -199,5 +204,5 @@ export function useSidebarTreeKeyboard(rootRef: RefObject<HTMLElement | null>) {
 			root.removeEventListener("focusin", onFocusIn);
 			doc.removeEventListener("keydown", onDocKeyDown, true);
 		};
-	}, [rootRef]);
+	}, []);
 }

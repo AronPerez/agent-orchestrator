@@ -851,8 +851,7 @@ export const Sidebar = memo(function Sidebar({
 	// icon rail only; toggling an offcanvas sidebar must not change any list.
 	const isIconRail = isCollapsed && collapsible === "icon";
 	// One Tab stop for the project and session tree; arrow keys between rows.
-	const sectionsRef = useRef<HTMLDivElement>(null);
-	useSidebarTreeKeyboard(sectionsRef);
+	const sectionsRef = useSidebarTreeKeyboard();
 	useTelemetrySurface("sidebar", !isCollapsed || isIconRail);
 	const [expandedChromeVisible, setExpandedChromeVisible] = useState(!isCollapsed);
 	// One IPC subscription for both footer variants of the restart-to-update prompt.
