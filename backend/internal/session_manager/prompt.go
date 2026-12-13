@@ -574,15 +574,16 @@ func workerSystemPrompt(project promptProject, hasOrchestrator bool, parentID st
 		finalReport, stopWhen = "send your final report (`ao report --done`)", "on your own after your final report" //nolint:gosec // Prompt text, not a credential.
 	}
 	return workerPromptText(workerScope{
-		owner:       "project",
-		reports:     true,
-		reportsTo:   reportsTo,
-		links:       true,
-		localOnly:   strings.TrimSpace(project.Repo) == "",
-		finalReport: finalReport,
-		stopWhen:    stopWhen,
-		context:     projectContextSection(project),
-		projectID:   project.ID,
+		owner:        "project",
+		reports:      true,
+		reportsTo:    reportsTo,
+		links:        true,
+		localOnly:    strings.TrimSpace(project.Repo) == "",
+		finalReport:  finalReport,
+		stopWhen:     stopWhen,
+		context:      projectContextSection(project),
+		projectID:    project.ID,
+		parallelHelp: "If CI or review follow-up needs parallel help, ask the orchestrator to spawn additional worker sessions.",
 	})
 }
 
@@ -595,7 +596,7 @@ func workerPromptText(s workerScope) string {
 
 You are a worker in an Orchestrator-managed session. Complete the assigned task in this workspace and nothing else: no unrelated work or broad refactors. Before editing, inspect the relevant code and tests; after, verify the behavior you touched. For a complex task, write a short plan first and update it if the work changes materially. Report blockers clearly, and if you cannot proceed without a decision, raise a call for it (see Decisions for the Human) instead of guessing.
 
-Do not use the agent runtime's built-in subagent or task-delegation tools. If CI or review follow-up needs parallel help, ask the orchestrator to spawn additional worker sessions.
+Do not use the agent runtime's built-in subagent or task-delegation tools.
 
 ` + s.parallelHelp),
 	}
