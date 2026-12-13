@@ -648,21 +648,6 @@ export function FleetOverview({
 	};
 	const openSession = (node: FleetSessionNode<WorkspaceSession>) =>
 		onOpen(node.session, node.machineId === LOCAL_HOST ? undefined : node.machineId);
-	const activate = (row: FleetOverviewRow) => {
-		if (row.kind === "session") {
-			openSession(row.node);
-			return;
-		}
-		if (hasChildren(row)) toggle(row.key);
-	};
-	/** A session row unfolds its details below it; picking it again folds them away. */
-	const select = (row: FleetOverviewRow) => {
-		if (row.kind !== "session") {
-			activate(row);
-			return;
-		}
-		setSelectedKey((current) => current === row.key ? undefined : row.key);
-	};
 	const closeDetails = () => {
 		const key = selectedKey;
 		setSelectedKey(undefined);
@@ -880,10 +865,7 @@ export function FleetOverview({
 							const row = rowsByKey.get(key);
 							if (row?.kind === "session") openSession(row.node);
 						}}
-						onPick={(key) => {
-							const row = rowsByKey.get(key);
-							if (row) select(row);
-						}}
+						onPick={(key) => setSelectedKey((current) => current === key ? undefined : key)}
 						onToggle={toggle}
 						pile={!isNarrowed}
 						ref={canvasRef}

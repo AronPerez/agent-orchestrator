@@ -128,6 +128,13 @@ function fold(row: HTMLElement): HTMLElement {
 	return row;
 }
 
+/** Where a card sits in the canvas's room: its place in the drawing with the pan and zoom applied. */
+function drawnAt(card: HTMLElement) {
+	const [x, y, k] = card.parentElement!.style.transform.match(/-?[\d.]+/g)!.map(Number);
+	const top = parseFloat(card.style.top);
+	return { left: x + k * parseFloat(card.style.left), top: y + k * top, bottom: y + k * (top + parseFloat(card.style.height)) };
+}
+
 describe("FleetOverview", () => {
 	beforeEach(() => window.localStorage.clear());
 
@@ -964,6 +971,16 @@ describe("FleetOverview", () => {
 			expect(screen.queryByRole("treeitem", { name: /^Builder 1/ })).not.toBeInTheDocument();
 		});
 
+		it("holds a stack where it is drawn when it opens into its tray", async () => {
+			render(<FleetOverview localWorkspaces={[workspace("project", "Project", [lead, ...workers(5, "working", "Builder")])]} onOpen={vi.fn()} />);
+			const stack = screen.getByRole("treeitem", { name: "5 Working" });
+			const place = drawnAt(stack);
+
+			await userEvent.click(stack);
+			expect(screen.getByRole("treeitem", { name: /^Builder 1,/ })).toBeInTheDocument();
+			expect(drawnAt(stack)).toEqual(place);
+		});
+
 		it("leaves four alone, and never piles sessions that need the person", () => {
 			render(
 				<FleetOverview
@@ -1007,7 +1024,73 @@ describe("FleetOverview", () => {
 		expect(panel()).not.toBeInTheDocument();
 	});
 
-	it("stays fitted when its room changes, until the person moves the view", async () => {
+	it("holds a card where it is drawn when the person opens or closes it, with its line still on it", () => {
+		const width = vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(1200);
+		const height = vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(700);
+		const lead = session("lead", "Lead", "working", { kind: "orchestrator" });
+		const statuses: WorkspaceSession["status"][] = ["working", "idle", "exited"];
+		const workers = statuses.map((status, index) => session(`worker-${index}`, `Worker ${index}`, status, { parentSessionId: "lead" }));
+		const { container } = render(<FleetOverview localWorkspaces={[workspace("project", "Project", [lead, ...workers])]} onOpen={vi.fn()} />);
+		const card = screen.getByRole("treeitem", { name: /^Lead/ });
+		// The arrowhead of the line into the card, measured from the card's corner.
+		const lineEnd = () => {
+			const line = [...container.querySelectorAll(".fleet-canvas-line-strong")].at(-1)!;
+			const [, , tipX, tipY] = line.lastElementChild!.getAttribute("d")!.match(/-?[\d.]+/g)!.map(Number);
+			const drawing = line.parentElement as unknown as SVGSVGElement;
+			return [
+				parseFloat(drawing.style.left || "0") + tipX - parseFloat(card.style.left),
+				parseFloat(drawing.style.top || "0") + tipY - parseFloat(card.style.top),
+			];
+		};
+		fireEvent.focus(card);
+		const place = drawnAt(card);
+		const end = lineEnd();
+
+		// Folded, the drawing is one card wide, so the card's place in it changes.
+		fold(card);
+		expect(drawnAt(card)).toEqual(place);
+		expect(lineEnd()).toEqual(end);
+
+		fireEvent.keyDown(card, { key: "ArrowDown" });
+		expect(card).toHaveAttribute("aria-expanded", "true");
+		expect(drawnAt(card)).toEqual(place);
+		expect(lineEnd()).toEqual(end);
+
+		// A click anywhere on a project card folds it, and it holds its place the same way.
+		const project = screen.getByRole("treeitem", { name: /^Project/ });
+		const projectPlace = drawnAt(project);
+		fireEvent.click(project);
+		expect(project).toHaveAttribute("aria-expanded", "false");
+		expect(drawnAt(project)).toEqual(projectPlace);
+		width.mockRestore();
+		height.mockRestore();
+	});
+
+	it("keeps the fitted drawing, and a card brought into view, above the zoom controls", async () => {
+		const width = vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(1200);
+		const height = vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(700);
+		// Machine, project and six sessions under each other are taller than the room.
+		const chain = Array.from({ length: 6 }, (_, index) =>
+			session(`link-${index}`, `Link ${index}`, "working", index ? { parentSessionId: `link-${index - 1}` } : {}));
+		render(<FleetOverview localWorkspaces={[workspace("project", "Project", chain)]} onOpen={vi.fn()} />);
+		const last = screen.getByRole("treeitem", { name: /^Link 5/ });
+		// The controls are 34px tall and sit 12px above the bottom edge.
+		const controlsTop = 700 - 46;
+
+		expect(Number(screen.getByRole("tree").getAttribute("data-zoom"))).toBeLessThan(1);
+		expect(drawnAt(last).bottom).toBeLessThanOrEqual(controlsTop);
+
+		await userEvent.click(screen.getByRole("button", { name: "Zoom in" }));
+		await userEvent.click(screen.getByRole("button", { name: "Zoom in" }));
+		expect(drawnAt(last).bottom).toBeGreaterThan(700);
+		fireEvent.keyDown(screen.getByRole("treeitem", { name: /^Link 0/ }), { key: "End" });
+		expect(last).toHaveFocus();
+		expect(drawnAt(last).bottom).toBeLessThanOrEqual(controlsTop);
+		width.mockRestore();
+		height.mockRestore();
+	});
+
+	it("stays fitted when its room changes, until the person moves the view or opens or closes a card", async () => {
 		let room = 1200;
 		const width = vi.spyOn(Element.prototype, "clientWidth", "get").mockImplementation(() => room);
 		const height = vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(700);
@@ -1049,6 +1132,17 @@ describe("FleetOverview", () => {
 		const chosen = zoom();
 		resizeTo(800);
 		expect(zoom()).toBe(chosen);
+
+		await userEvent.click(screen.getByRole("button", { name: "Fit to view" }));
+		expect(zoom()).toBeLessThan(1);
+		resizeTo(1200);
+		expect(zoom()).toBe(1);
+		// Opening a card is the person arranging the view too: the wider drawing is not squeezed into less room.
+		const folded = fold(screen.getByRole("treeitem", { name: /^Lead/ }));
+		await userEvent.click(screen.getByRole("button", { name: "Fit to view" }));
+		fireEvent.click(within(folded).getByRole("button", { name: /^Expand / }));
+		resizeTo(800);
+		expect(zoom()).toBe(1);
 
 		vi.unstubAllGlobals();
 		width.mockRestore();

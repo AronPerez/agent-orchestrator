@@ -1,6 +1,6 @@
 import { select } from "d3-selection";
 import { zoom, zoomIdentity, zoomTransform, type ZoomBehavior } from "d3-zoom";
-import { Fragment, useEffect, useImperativeHandle, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type Ref } from "react";
+import { Fragment, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type Ref } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronDown, ChevronRight, Maximize2, Minus, Plus } from "@/components/app-icons";
 import { layoutFleetCanvas, type FleetCanvasBox, type FleetCanvasConnector } from "../lib/fleet-canvas-layout";
@@ -32,6 +32,7 @@ const MIN_ZOOM = 0.1;
 const MAX_ZOOM = 1.5;
 const ZOOM_STEP = 1.2;
 const MARGIN = 24;
+const CONTROLS_CLEARANCE = 56;
 const COUNT_LINE_HEIGHT = 18;
 const COUNTS_GAP = 8;
 const GROUND_DOT_SPACING = 20;
@@ -40,7 +41,7 @@ const CAPTION_SEPARATOR = " · ";
 const arrowhead = ({ x, y }: FleetCanvasConnector["tip"]) => `M ${x - 4} ${y - 5} L ${x} ${y} L ${x + 4} ${y - 5}`;
 const shiftIntoView = (start: number, end: number, limit: number) => {
 	if (start < MARGIN) return MARGIN - start;
-	return end > limit - MARGIN ? limit - MARGIN - end : 0;
+	return end > limit ? limit - end : 0;
 };
 
 export function FleetCanvas({
@@ -72,6 +73,7 @@ export function FleetCanvas({
 	const [openStacks, setOpenStacks] = useState<ReadonlySet<string>>(new Set());
 	const [transform, setTransform] = useState({ x: 0, y: 0, k: 1 });
 	const [size, setSize] = useState({ width: 0, height: 0 });
+	const [shift, setShift] = useState({ x: 0, y: 0 });
 	const [focusedKey, setFocusedKey] = useState<string>();
 	const [hoveredKey, setHoveredKey] = useState<string>();
 	const [hasFocus, setHasFocus] = useState(false);
@@ -80,7 +82,7 @@ export function FleetCanvas({
 	const cardRefs = useRef(new Map<string, HTMLElement>());
 	const fittedView = useRef<string>(undefined);
 	const staysFitted = useRef(false);
-	const revealAfterLayout = useRef<string>(undefined);
+	const held = useRef<{ key: string; x: number; y: number }>(undefined);
 
 	const cardsByKey = useMemo(() => new Map(cards.map((card) => [card.key, card])), [cards]);
 	const layout = useMemo(
@@ -118,8 +120,9 @@ export function FleetCanvas({
 	};
 	const fit = () => {
 		if (!size.width || !size.height || !layout.width) return;
-		const k = Math.min(1, Math.max(MIN_ZOOM, Math.min((size.width - 2 * MARGIN) / layout.width, (size.height - 2 * MARGIN) / layout.height)));
-		applyTransform({ k, x: Math.max(MARGIN, (size.width - layout.width * k) / 2), y: MARGIN });
+		const room = { width: size.width - 2 * MARGIN, height: size.height - MARGIN - CONTROLS_CLEARANCE };
+		const k = Math.min(1, Math.max(MIN_ZOOM, Math.min(room.width / layout.width, room.height / layout.height)));
+		applyTransform({ k, x: Math.max(MARGIN, (size.width - layout.width * k) / 2) - shift.x * k, y: MARGIN - shift.y * k });
 		staysFitted.current = true;
 	};
 	const zoomBy = (factor: number) => {
@@ -133,10 +136,10 @@ export function FleetCanvas({
 		const box = boxesByKey.get(key);
 		if (!surface || !box || !size.width || !size.height) return;
 		const current = zoomTransform(surface);
-		const left = current.x + box.x * current.k;
-		const top = current.y + box.y * current.k;
-		const dx = shiftIntoView(left, left + box.width * current.k, size.width);
-		const dy = shiftIntoView(top, top + box.height * current.k, size.height);
+		const left = current.x + (box.x + shift.x) * current.k;
+		const top = current.y + (box.y + shift.y) * current.k;
+		const dx = shiftIntoView(left, left + box.width * current.k, size.width - MARGIN);
+		const dy = shiftIntoView(top, top + box.height * current.k, size.height - CONTROLS_CLEARANCE);
 		if (dx || dy) applyTransform({ k: current.k, x: current.x + dx, y: current.y + dy });
 	};
 	const focusCard = (key?: string) => {
@@ -190,23 +193,27 @@ export function FleetCanvas({
 		if (selectedKey) reveal(selectedKey);
 		else if (staysFitted.current) fit();
 	}, [selectedKey, size.width, size.height]);
-	useEffect(() => {
-		if (!revealAfterLayout.current) return;
-		reveal(revealAfterLayout.current);
-		revealAfterLayout.current = undefined;
+	useLayoutEffect(() => {
+		const anchor = held.current;
+		const box = anchor && boxesByKey.get(anchor.key);
+		if (box) setShift({ x: anchor.x - box.x, y: anchor.y - box.y });
+		held.current = undefined;
 	}, [layout]);
 
-	const toggleStack = (key: string) => {
-		revealAfterLayout.current = key;
+	const toggle = (box: FleetCanvasBox) => {
+		held.current = { key: box.key, x: box.x + shift.x, y: box.y + shift.y };
+		staysFitted.current = false;
+		if (box.kind !== "stack") return onToggle(box.key);
 		setOpenStacks((current) => {
 			const next = new Set(current);
-			if (!next.delete(key)) next.add(key);
+			if (!next.delete(box.key)) next.add(box.key);
 			return next;
 		});
 	};
 	const activate = (box: FleetCanvasBox) => {
-		if (box.kind === "stack") toggleStack(box.key);
-		else onPick(box.key);
+		const card = cardsByKey.get(box.key);
+		if (card?.session) onPick(box.key);
+		else if (box.kind === "stack" || card?.expanded !== undefined) toggle(box);
 	};
 	const handleKeyDown = (event: KeyboardEvent<HTMLElement>, box: FleetCanvasBox) => {
 		const siblings = childrenByKey.get(box.parentKey) ?? [];
@@ -217,8 +224,7 @@ export function FleetCanvas({
 			case "ArrowDown": {
 				const first = childrenByKey.get(box.key)?.[0];
 				if (first) focusCard(first.key);
-				else if (box.kind === "stack") toggleStack(box.key);
-				else if (card?.expanded === false) onToggle(box.key);
+				else if (box.kind === "stack" || card?.expanded === false) toggle(box);
 				else handled = false;
 				break;
 			}
@@ -252,7 +258,7 @@ export function FleetCanvas({
 			else cardRefs.current.delete(box.key);
 		},
 		role: "treeitem" as const,
-		style: { left: box.x, top: box.y, width: box.width, height: box.height },
+		style: { left: box.x + shift.x, top: box.y + shift.y, width: box.width, height: box.height },
 		tabIndex: tabStopKey === box.key ? 0 : -1,
 	});
 	const cardClassName = "fleet-canvas-card absolute flex cursor-default items-center rounded-lg border border-border bg-surface text-control hover:bg-interactive-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring";
@@ -261,7 +267,7 @@ export function FleetCanvas({
 		const pileOf = box.pile!;
 		const view = stackView(pileOf.state, pileOf.memberKeys.length);
 		return (
-			<Pressable asChild key={box.key} onClick={() => toggleStack(box.key)}>
+			<Pressable asChild key={box.key} onClick={() => toggle(box)}>
 				<div
 					{...itemProps(box)}
 					aria-expanded={pileOf.open}
@@ -282,7 +288,7 @@ export function FleetCanvas({
 		const selected = card.session && box.key === selectedKey;
 		const facts = [...card.caption.map((text) => ({ text, alert: false })), ...(card.alert ? [{ text: card.alert, alert: true }] : [])];
 		return (
-			<Pressable asChild key={box.key} onClick={() => onPick(box.key)} onDoubleClick={card.session ? () => onOpen(box.key) : undefined}>
+			<Pressable asChild key={box.key} onClick={() => activate(box)} onDoubleClick={card.session ? () => onOpen(box.key) : undefined}>
 				<div
 					{...itemProps(box)}
 					aria-expanded={card.expanded}
@@ -312,7 +318,7 @@ export function FleetCanvas({
 							aria-label={card.foldLabel}
 							onClick={(event) => {
 								event.stopPropagation();
-								onToggle(box.key);
+								toggle(box);
 							}}
 							onDoubleClick={(event) => event.stopPropagation()}
 							size="icon-xs"
@@ -365,7 +371,7 @@ export function FleetCanvas({
 				className="absolute left-0 top-0 origin-top-left"
 				style={{ transform: `translate(${transform.x}px, ${transform.y}px) scale(${transform.k})`, width: layout.width, height: layout.height }}
 			>
-				<svg aria-hidden="true" className="pointer-events-none absolute left-0 top-0 overflow-visible" height={layout.height} width={layout.width}>
+				<svg aria-hidden="true" className="pointer-events-none absolute overflow-visible" height={layout.height} style={{ left: shift.x, top: shift.y }} width={layout.width}>
 					{lines(false)}
 					{lines(true)}
 				</svg>
@@ -374,7 +380,7 @@ export function FleetCanvas({
 						aria-hidden="true"
 						className="fleet-canvas-tray absolute rounded-lg border border-border"
 						key={tray.stackKey}
-						style={{ left: tray.x, top: tray.y, width: tray.width, height: tray.height }}
+						style={{ left: tray.x + shift.x, top: tray.y + shift.y, width: tray.width, height: tray.height }}
 					/>
 				))}
 				{layout.boxes.map((box) => {
