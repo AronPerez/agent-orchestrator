@@ -15,10 +15,10 @@ import {
 	type FleetSessionNode,
 	type SessionStatus,
 } from "@aoagents/product-ui";
-import { Fragment, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useMemo, useRef, useState } from "react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
-import { Bot, ChevronDown, ChevronRight, Folder, Monitor, Server, Users, Workflow } from "@/components/app-icons";
+import { Bot, Folder, Monitor, Server, Users, Workflow } from "@/components/app-icons";
 import type { RemoteHost } from "../hooks/useRemoteHosts";
 import type { MessageKey } from "../i18n";
 import { boardSearchText, boardSearchTokens } from "../lib/board-search";
@@ -27,10 +27,11 @@ import { LOCAL_HOST } from "../lib/hosts";
 import { getAttentionZoneViewForZone, getSessionStatusView, sessionNeedsInput } from "../lib/session-presentation";
 import { cn } from "../lib/utils";
 import { CLOUD_PROJECT_KIND, type WorkspaceSession, type WorkspaceSummary } from "../types/workspace";
+import { FleetCanvas, type FleetCanvasCard, type FleetCanvasHandle } from "./FleetCanvas";
 import { FleetSessionDetails } from "./FleetSessionDetails";
 import { ToolbarSearch } from "./PageToolbar";
 import { Button } from "./ui/button";
-import { Pressable } from "./ui/pressable";
+import { CloseButton } from "./ui/close-button";
 
 /** A machine's project branches, in the order they are drawn under it. */
 type FleetHostGroup = {
@@ -98,8 +99,6 @@ const rollupOrder: AttentionZone[] = ["action", "merge", "pending", "working", "
  */
 type FleetState = AttentionZone | "idle";
 const stateOrder: FleetState[] = ["action", "merge", "pending", "working", "idle", "done"];
-/** A row's left padding; its title starts one chevron and gap (28px) further in. */
-const rowIndent = (depth: number) => 12 + (depth - 1) * 20;
 const FLEET_COLLAPSE_STORAGE_KEY = "ao.fleet.branch-state.v1";
 const NO_KEYS: ReadonlySet<string> = new Set();
 
@@ -164,8 +163,8 @@ function hostRank(machineId: string, hostOrder: readonly string[]): number {
 }
 
 const machineIcon = (machineId: string) => machineId === LOCAL_HOST
-	? <Monitor aria-hidden="true" className="size-icon-sm" />
-	: <Server aria-hidden="true" className="size-icon-sm" />;
+	? <Monitor aria-hidden="true" className="size-icon-md" />
+	: <Server aria-hidden="true" className="size-icon-md" />;
 
 /**
  * Regroup the builder's project → machine tree as machine → project, so each
@@ -446,13 +445,12 @@ export function FleetOverview({
 	const { t } = useTranslation();
 	const [collapsePreferences, setCollapsePreferences] = useState<FleetCollapsePreferences>(readCollapsePreferences);
 	const [showArchived, setShowArchived] = useState(false);
-	const [focusedKey, setFocusedKey] = useState<string>();
 	const [selectedKey, setSelectedKey] = useState<string>();
 	const [ownQuery, setOwnQuery] = useState("");
 	const [stateFilter, setStateFilter] = useState<FleetState>();
 	// Folds made while the tree is narrowed last only as long as that search and state do.
 	const [foldsWhileNarrowed, setFoldsWhileNarrowed] = useState({ narrowedBy: "", keys: NO_KEYS });
-	const rowRefs = useRef(new Map<string, HTMLElement>());
+	const canvasRef = useRef<FleetCanvasHandle>(null);
 	const hostsById = useMemo(() => new Map(remoteHosts.map((host) => [host.hostId, host])), [remoteHosts]);
 	const refusedHostIds = useMemo(
 		() => new Set(remoteHosts.filter((host) => host.failureReason === "unauthorized").map((host) => host.hostId)),
@@ -635,12 +633,6 @@ export function FleetOverview({
 		}
 		return values;
 	}, [hostGroups, leadIns, visibleProjects]);
-	const activeFocusKey = rows.some((row) => row.key === focusedKey) ? focusedKey : rows[0]?.key;
-
-	useEffect(() => {
-		if (focusedKey !== activeFocusKey) setFocusedKey(activeFocusKey);
-	}, [activeFocusKey, focusedKey]);
-
 	const toggle = (key: string) => {
 		if (isNarrowed) {
 			const keys = new Set(narrowedFolds);
@@ -653,11 +645,6 @@ export function FleetOverview({
 			writeCollapsePreferences(next);
 			return next;
 		});
-	};
-	const focusRow = (row?: FleetOverviewRow) => {
-		if (!row) return;
-		setFocusedKey(row.key);
-		rowRefs.current.get(row.key)?.focus();
 	};
 	const openSession = (node: FleetSessionNode<WorkspaceSession>) =>
 		onOpen(node.session, node.machineId === LOCAL_HOST ? undefined : node.machineId);
@@ -674,39 +661,12 @@ export function FleetOverview({
 			activate(row);
 			return;
 		}
-		setFocusedKey(row.key);
 		setSelectedKey((current) => current === row.key ? undefined : row.key);
 	};
 	const closeDetails = () => {
 		const key = selectedKey;
 		setSelectedKey(undefined);
-		if (key) rowRefs.current.get(key)?.focus();
-	};
-	const handleKeyDown = (event: KeyboardEvent<HTMLElement>, row: FleetOverviewRow, index: number) => {
-		let handled = true;
-		switch (event.key) {
-			case "ArrowDown": focusRow(rows[index + 1]); break;
-			case "ArrowUp": focusRow(rows[index - 1]); break;
-			case "Home": focusRow(rows[0]); break;
-			case "End": focusRow(rows.at(-1)); break;
-			case "ArrowRight":
-				if (hasChildren(row) && collapsed.has(row.key)) toggle(row.key);
-				else if (hasChildren(row)) focusRow(rows[index + 1]);
-				else handled = false;
-				break;
-			case "ArrowLeft":
-				if (hasChildren(row) && !collapsed.has(row.key)) toggle(row.key);
-				else focusRow(rows.find((candidate) => candidate.key === ("parentKey" in row ? row.parentKey : undefined)));
-				break;
-			case "Enter": activate(row); break;
-			case " ": select(row); break;
-			case "Escape":
-				if (selectedKey) closeDetails();
-				else handled = false;
-				break;
-			default: handled = false;
-		}
-		if (handled) event.preventDefault();
+		if (key) canvasRef.current?.focusCard(key);
 	};
 	const roleLabel = (row: SessionRow) => {
 		switch (row.node.role) {
@@ -817,6 +777,73 @@ export function FleetOverview({
 		}
 	};
 
+	const rowsByKey = new Map(rows.map((row) => [row.key, row]));
+	const selectedRow = selectedKey ? rowsByKey.get(selectedKey) : undefined;
+	const selectedSession = selectedRow?.kind === "session" ? selectedRow : undefined;
+	const titleOf = (row: FleetOverviewRow) => row.kind === "host" ? row.group.machine.name
+		: row.kind === "machine" ? row.project?.name ?? row.node.machine.name
+			: row.kind === "session" ? row.node.session.title : row.host.label;
+	const iconOf = (row: FleetOverviewRow) => row.kind === "host" ? machineIcon(row.group.machine.id)
+		: row.kind === "machine" ? row.project
+			? <Folder aria-hidden="true" className="size-icon-md" />
+			: machineIcon(row.node.machine.id)
+			: row.kind === "unscoped-machine" ? <Server aria-hidden="true" className="size-icon-md" />
+				: row.node.role === "orchestrator" ? <Workflow aria-hidden="true" className="size-icon-md" />
+					: row.node.role === "manager" ? <Users aria-hidden="true" className="size-icon-md" />
+						: <Bot aria-hidden="true" className="size-icon-md" />;
+	const captionOf = (row: FleetOverviewRow): string[] => {
+		const said = (parts: (string | undefined)[]) => parts.filter((part): part is string => Boolean(part));
+		if (row.kind === "unscoped-machine") return [unscopedMachineLabel(row.host)];
+		if (row.kind !== "session") {
+			const rollup = row.kind === "host" ? row.group.rollup : row.node.rollup;
+			return said([connectionLabel(row), hasChildren(row) ? undefined : rollupText(rollup, idleUnder(row))]);
+		}
+		const pullRequests = scmRollupFor(row).pullRequests;
+		return said([
+			`${roleLabel(row)} · ${sessionStatus(row)}`,
+			otherMachineText(row),
+			adoptedParentText(row),
+			row.node.session.isTerminated ? t("fleet.archived") : undefined,
+			parentUnavailableText(row),
+			pullRequests > 0 ? t("fleet.prCount", { count: pullRequests }) : undefined,
+		]);
+	};
+	const countsOf = (row: FleetOverviewRow): Pick<FleetCanvasCard, "counts" | "countLines"> => {
+		if (row.kind === "unscoped-machine" || !hasChildren(row) || !collapsed.has(row.key)) return {};
+		const rollup = row.kind === "host" ? row.group.rollup : row.node.rollup;
+		const scm = row.kind === "session" ? emptyScmRollup() : scmRollupFor(row);
+		const entries = rollupEntries(rollup, idleUnder(row), t).length + (scm.pullRequests > 0 ? 1 : 0) + (scm.checksFailing ? 1 : 0);
+		if (!entries) return {};
+		return {
+			counts: <><Rollup idle={idleUnder(row)} rollup={rollup} /><ScmRollupView rollup={scm} /></>,
+			countLines: Math.ceil(entries / 2),
+		};
+	};
+	const pileStateOf = (row: FleetOverviewRow) => {
+		if (row.kind !== "session" || hasChildren(row)) return undefined;
+		const state = fleetState(row.node);
+		return state === "action" ? undefined : state;
+	};
+	const cards = rows.map((row): FleetCanvasCard => {
+		const expanded = hasChildren(row) ? !collapsed.has(row.key) : undefined;
+		return {
+			key: row.key,
+			parentKey: "parentKey" in row ? row.parentKey : undefined,
+			label: rowLabel(row),
+			title: titleOf(row),
+			caption: captionOf(row),
+			alert: row.kind === "session" && scmRollupFor(row).checksFailing ? t("pr.card.checksFailing") : undefined,
+			icon: iconOf(row),
+			iconClassName: row.kind === "session" ? getSessionStatusView(row.node.session.status, t).className : undefined,
+			muted: row.kind === "unscoped-machine",
+			session: row.kind === "session",
+			expanded,
+			foldLabel: t(expanded ? "fleet.collapse" : "fleet.expand", { title: titleOf(row) }),
+			pileState: pileStateOf(row),
+			...countsOf(row),
+		};
+	});
+
 	return (
 		<section aria-label={t("fleet.title")} className="flex min-h-0 flex-1 flex-col">
 			<div className="flex flex-wrap items-center justify-end gap-x-2 gap-y-1 border-b border-border px-3 py-2">
@@ -840,110 +867,53 @@ export function FleetOverview({
 			{rows.length === 0 ? (
 				<p className="p-6 text-sm text-muted-foreground">{t(isNarrowed ? "fleet.noMatches" : "fleet.empty")}</p>
 			) : (
-				<div aria-label={t("fleet.hierarchy")} className="board-scrollbar min-h-0 flex-1 overflow-y-auto py-1" role="tree">
-					{rows.map((row, index) => {
-						const expandable = hasChildren(row);
-						const expanded = expandable ? !collapsed.has(row.key) : undefined;
-						const title = row.kind === "host" ? row.group.machine.name
-							: row.kind === "machine" ? row.project?.name ?? row.node.machine.name
-								: row.kind === "session" ? row.node.session.title : row.host.label;
-						const icon = row.kind === "host" ? machineIcon(row.group.machine.id)
-							: row.kind === "machine" ? row.project
-								? <Folder aria-hidden="true" className="size-icon-sm" />
-								: machineIcon(row.node.machine.id)
-								: row.kind === "unscoped-machine" ? <Server aria-hidden="true" className="size-icon-sm" />
-									: row.node.role === "orchestrator" ? <Workflow aria-hidden="true" className="size-icon-sm" />
-										: row.node.role === "manager" ? <Users aria-hidden="true" className="size-icon-sm" />
-											: <Bot aria-hidden="true" className="size-icon-sm" />;
-						const selected = row.kind === "session" && row.key === selectedKey;
-						return (
-							<Fragment key={row.key}>
-							<Pressable
-								asChild
-								onClick={() => select(row)}
-								onDoubleClick={row.kind === "session" ? () => openSession(row.node) : undefined}
-							>
-								<div
-									aria-expanded={expanded}
-									aria-label={rowLabel(row)}
-									aria-level={row.depth}
-									aria-selected={row.kind === "session" ? selected : undefined}
-									className={cn(
-										"flex min-h-9 w-full min-w-0 cursor-default items-center gap-2 pr-3 text-sm hover:bg-interactive-hover/50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
-										selected && "bg-interactive-hover hover:bg-interactive-hover",
-										row.depth === 1 && index > 0 && "border-t border-border/70",
-										row.kind === "host" && "font-medium",
-										row.kind === "unscoped-machine" && "text-muted-foreground",
-									)}
-									onFocus={() => setFocusedKey(row.key)}
-									onKeyDown={(event) => handleKeyDown(event, row, index)}
-									ref={(element) => {
-										if (element) rowRefs.current.set(row.key, element);
-										else rowRefs.current.delete(row.key);
-									}}
-									role="treeitem"
-									style={{ paddingLeft: `${rowIndent(row.depth)}px` }}
-									tabIndex={activeFocusKey === row.key ? 0 : -1}
-								>
-									{expandable ? (
-										<Button
-											aria-label={t(expanded ? "fleet.collapse" : "fleet.expand", { title })}
-											className="-ml-1"
-											onClick={(event) => {
-												event.stopPropagation();
-												toggle(row.key);
-											}}
-											// A double-click on the chevron toggles twice; it must not open the session.
-											onDoubleClick={(event) => event.stopPropagation()}
-											size="icon-xs"
-											tabIndex={-1}
-											variant="quiet"
-										>
-											{expanded ? <ChevronDown /> : <ChevronRight />}
-										</Button>
-									) : <span aria-hidden="true" className="w-5 shrink-0" />}
-									<span className={cn("shrink-0 text-muted-foreground", row.kind === "session" && getSessionStatusView(row.node.session.status, t).className)}>{icon}</span>
-									{/* The title keeps part of a narrow row; the status text wraps instead. */}
-									<span className="min-w-[30%] flex-1 truncate">{title}</span>
-									{row.kind === "host" || row.kind === "machine" ? (
-											<span className="flex min-w-0 flex-wrap items-center justify-end gap-x-3 gap-y-1">
-												{connectionLabel(row) ? <span className="text-xs text-muted-foreground">{connectionLabel(row)}</span> : null}
-												{showsCounts(row) ? <Rollup idle={idleUnder(row)} rollup={row.kind === "host" ? row.group.rollup : row.node.rollup} /> : null}
-												<ScmRollupView rollup={scmRollupFor(row)} />
-											</span>
-										)
-										: row.kind === "unscoped-machine" ? (
-											<span className="text-xs text-muted-foreground">
-												{unscopedMachineLabel(row.host)}
-											</span>
-										) : (
-											<span className="flex min-w-0 flex-wrap items-center justify-end gap-x-3 gap-y-1 text-xs text-muted-foreground">
-												<span>{roleLabel(row)} · {sessionStatus(row)}</span>
-												{otherMachineText(row) ? <span>{otherMachineText(row)}</span> : null}
-												{adoptedParentText(row) ? <span>{adoptedParentText(row)}</span> : null}
-												{row.node.session.isTerminated ? <span>{t("fleet.archived")}</span> : null}
-												{parentUnavailableText(row) ? <span>{parentUnavailableText(row)}</span> : null}
-												{showsCounts(row) && rollupOrder.some((zone) => row.node.rollup[zone] > 0) ? <Rollup idle={idleUnder(row)} rollup={row.node.rollup} /> : null}
-												<ScmRollupView rollup={scmRollupFor(row)} />
-											</span>
-										)}
-								</div>
-							</Pressable>
-							{selected && row.kind === "session" ? (
-								<FleetSessionDetails
-									className="mb-2 mr-3 mt-1"
-									onClose={closeDetails}
-									onOpen={() => openSession(row.node)}
-									parentName={parentName(row.node)}
-									roleLabel={roleLabel(row)}
-									session={row.node.session}
-									statusLabel={sessionStatus(row)}
-									style={{ marginLeft: `${rowIndent(row.depth) + 28}px` }}
-								/>
-							) : null}
-							</Fragment>
-						);
-					})}
+				<div className="@container relative flex min-h-0 flex-1">
+					<FleetCanvas
+						cards={cards}
+						label={t("fleet.hierarchy")}
+						onEscape={() => {
+							if (!selectedKey) return false;
+							closeDetails();
+							return true;
+						}}
+						onOpen={(key) => {
+							const row = rowsByKey.get(key);
+							if (row?.kind === "session") openSession(row.node);
+						}}
+						onPick={(key) => {
+							const row = rowsByKey.get(key);
+							if (row) select(row);
+						}}
+						onToggle={toggle}
+						pile={!isNarrowed}
+						ref={canvasRef}
+						selectedKey={selectedSession?.key}
+						stackView={(state, count) => {
+							const view = stateView(state as FleetState, t);
+							return { label: t("fleet.stack", { count, state: view.label }), dotClassName: view.dotClassName };
+						}}
+						viewKey={`${narrowedBy}\n${showArchived}`}
+					/>
+					{selectedSession ? (
+						<aside
+							aria-label={t("fleet.detailsPanel")}
+							className="flex w-[340px] shrink-0 flex-col overflow-y-auto border-l border-border bg-background @max-[720px]:absolute @max-[720px]:inset-0 @max-[720px]:w-auto @max-[720px]:border-l-0"
+						>
+							<div className="flex h-9 shrink-0 items-center justify-between pl-4 pr-1.5">
+								<span className="text-xs text-muted-foreground">{t("fleet.detailsPanel")}</span>
+								<CloseButton aria-label={t("fleet.closeDetails")} onClick={closeDetails} size="icon-sm" />
+							</div>
+							<FleetSessionDetails
+								className="mx-2 mb-2"
+								onClose={closeDetails}
+								onOpen={() => openSession(selectedSession.node)}
+								parentName={parentName(selectedSession.node)}
+								roleLabel={roleLabel(selectedSession)}
+								session={selectedSession.node.session}
+								statusLabel={sessionStatus(selectedSession)}
+							/>
+						</aside>
+					) : null}
 				</div>
 			)}
 		</section>
