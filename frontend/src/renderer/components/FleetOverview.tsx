@@ -8,6 +8,7 @@ import {
 	rememberFleetCollapsePreference,
 	resolveFleetCollapsedKeys,
 	type AttentionZone,
+	type DisplayStatus,
 	type FleetCollapsePreferences,
 	type FleetMachineNode,
 	type FleetProjectNode,
@@ -92,6 +93,7 @@ type ScmRollup = {
 };
 
 const rollupOrder: AttentionZone[] = ["action", "merge", "pending", "working", "done"];
+const AWAITING_REVIEW: DisplayStatus = "Awaiting review";
 /**
  * A session's state as Fleet says it. The shared zones have no place for an
  * idle session and file it under Working, so a branch with nothing running
@@ -343,7 +345,11 @@ function fleetRollupStatus(session: WorkspaceSession): SessionStatus {
 	] as const).find((status) => statuses.has(status));
 	const deliveryStatus = session.scmStatus ?? derivedStatus ??
 		(session.prs.some((pr) => pr.state === "merged") ? "merged" : undefined);
-	if (!deliveryStatus) return liveStatus;
+	if (!deliveryStatus) {
+		// Files a settled agent left for review, with no pull request to say so: in review, as its row says.
+		const filesAwaitReview = liveStatus === "idle" && session.displayStatus === AWAITING_REVIEW;
+		return filesAwaitReview ? "review_pending" : liveStatus;
+	}
 	const deliveryZone = deliveryStatus === "merged" ? "done" : attentionZone(deliveryStatus);
 	return rollupOrder.indexOf(attentionZone(liveStatus)) <= rollupOrder.indexOf(deliveryZone)
 		? liveStatus

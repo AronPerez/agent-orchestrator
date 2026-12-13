@@ -735,6 +735,29 @@ describe("FleetOverview", () => {
 		expect(machine).toHaveTextContent("2 Idle");
 	});
 
+	it("counts a settled session whose row says Awaiting review as In review, not Idle", async () => {
+		// Files, not a pull request: once its agent settles the daemon says the work waits for review.
+		const waiting = session("guide", "Write the migration guide", "idle", { displayStatus: "Awaiting review" });
+		const resting = session("rest", "Resting worker", "idle", { displayStatus: "Idle" });
+		render(<FleetOverview localWorkspaces={[workspace("project", "Project", [waiting, resting])]} onOpen={vi.fn()} />);
+		const states = within(screen.getByRole("group", { name: "Show one state" }));
+
+		expect(screen.getByRole("treeitem", { name: /^Write the migration guide, Worker, Awaiting review/ })).toBeInTheDocument();
+		expect(states.getByRole("button", { name: /^In review/ })).toHaveTextContent("In review1");
+		expect(states.getByRole("button", { name: /^Idle/ })).toHaveTextContent("Idle1");
+
+		await userEvent.click(states.getByRole("button", { name: /^Idle/ }));
+		expect(screen.getByRole("treeitem", { name: /^Resting worker/ })).toBeInTheDocument();
+		expect(screen.queryByRole("treeitem", { name: /^Write the migration guide/ })).not.toBeInTheDocument();
+		await userEvent.click(states.getByRole("button", { name: /^In review/ }));
+		expect(screen.getByRole("treeitem", { name: /^Write the migration guide/ })).toBeInTheDocument();
+		expect(screen.queryByRole("treeitem", { name: /^Resting worker/ })).not.toBeInTheDocument();
+		await userEvent.click(states.getByRole("button", { name: /^In review/ }));
+
+		const project = fold(screen.getByRole("treeitem", { name: /^Project/ }));
+		expect(project.getAttribute("aria-label")).toMatch(/1 In review, 1 Idle/);
+	});
+
 	it("shows no Working count for a branch whose sessions are all idle", () => {
 		const manager = session("manager", "Release manager", "idle");
 		const worker = session("worker", "Fix the build", "idle", { parentSessionId: manager.id });
