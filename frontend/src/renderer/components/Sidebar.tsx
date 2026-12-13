@@ -576,6 +576,29 @@ const sectionsStorageKey = "ao.sidebar.sections";
 type SidebarSection = "projects" | "scratchpad";
 
 /** Saved open state per section. A missing entry means open. */
+/** Machine sections the person folded: saved host ids, and LOCAL_MACHINE_KEY for this computer. */
+const closedMachinesStorageKey = "ao.sidebar.machines-closed";
+const LOCAL_MACHINE_KEY = LOCAL_HOST;
+
+function readClosedMachines(): ReadonlySet<string> {
+	if (typeof window === "undefined" || !window.localStorage) return new Set();
+	try {
+		const value: unknown = JSON.parse(window.localStorage.getItem(closedMachinesStorageKey) ?? "null");
+		return new Set(Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string") : []);
+	} catch {
+		return new Set();
+	}
+}
+
+function saveClosedMachines(closed: ReadonlySet<string>) {
+	try {
+		if (closed.size === 0) window.localStorage?.removeItem(closedMachinesStorageKey);
+		else window.localStorage?.setItem(closedMachinesStorageKey, JSON.stringify([...closed]));
+	} catch {
+		// Storage can be full or blocked; the fold still applies for this run.
+	}
+}
+
 function readSectionsOpen(): Record<SidebarSection, boolean> {
 	const open = { projects: true, scratchpad: true };
 	if (typeof window === "undefined" || !window.localStorage) return open;
@@ -1131,6 +1154,20 @@ export const Sidebar = memo(function Sidebar({
 		[hiddenWorkspaces, workspaceError],
 	);
 	const hasProjectRows = projectWorkspaces.length > 0 || remoteHosts.length > 0 || hiddenWorkspaces.length > 0;
+	// Once another machine is saved, each machine is a section (this computer
+	// first, then saved hosts in their order) and rows drop the machine badge.
+	// The icon rail keeps its plain list.
+	const groupByMachine = remoteHosts.length > 0 && !isIconRail;
+	const [closedMachines, setClosedMachines] = useState<ReadonlySet<string>>(readClosedMachines);
+	const toggleMachine = useCallback((machineKey: string) => setClosedMachines((previous) => {
+		const next = new Set(previous);
+		if (!next.delete(machineKey)) next.add(machineKey);
+		saveClosedMachines(next);
+		return next;
+	}), []);
+	const localMachineOpen = !groupByMachine || !closedMachines.has(LOCAL_MACHINE_KEY);
+	const localHiddenWorkspaces = useMemo(() => hiddenGroupWorkspaces.filter((workspace) => !workspace.hostId), [hiddenGroupWorkspaces]);
+	const showMoreProjectsLabel = showAllProjects ? t("shell.showLessProjects") : t("shell.showMoreProjects", { count: hiddenProjectCount });
 	const projectContentOpen = hasProjectRows && (projectsOpen || isIconRail);
 	const projectIds = useMemo(
 		() => projectWorkspaces.map((workspace) => workspace.id),
@@ -1595,7 +1632,15 @@ export const Sidebar = memo(function Sidebar({
 									wrapperClassName="flex flex-col flex-1"
 								>
 									<SidebarMenu ref={projectMenuRef} className="relative gap-0.5 rounded-lg group-data-[collapsible=icon]:gap-1 group-data-[collapsible=icon]:rounded-none">
-										{!workspaceError && visibleWorkspaces.map((workspace) => (
+										{groupByMachine && !workspaceError && (visibleWorkspaces.length > 0 || localHiddenWorkspaces.length > 0) ? (
+											<MachineSectionHeader
+												hostId={undefined}
+												label={t("settings.harness.thisComputer")}
+												open={localMachineOpen}
+												onToggle={() => toggleMachine(LOCAL_MACHINE_KEY)}
+											/>
+										) : null}
+										{!workspaceError && localMachineOpen && visibleWorkspaces.map((workspace) => (
 											<ProjectItem
 												key={workspace.id}
 												workspace={workspace}
@@ -1612,14 +1657,53 @@ export const Sidebar = memo(function Sidebar({
 												onProjectDrop={handleProjectDrop}
 											/>
 										))}
+										{/* Grouped, the local cap's Show more stays inside its machine's section. */}
+										{groupByMachine && localMachineOpen && hiddenProjectCount > 0 ? (
+											<li className="sidebar-expanded-chrome list-none">
+												<ShowMoreRow
+													expanded={showAllProjects}
+													label={showMoreProjectsLabel}
+													onClick={toggleShowAllProjects}
+												/>
+											</li>
+										) : null}
+										{groupByMachine && localMachineOpen && localHiddenWorkspaces.length > 0 ? (
+											<HiddenProjectsGroup
+												workspaces={localHiddenWorkspaces}
+												machineLabel={t("settings.harness.thisComputer")}
+												hostLabels={remoteHostLabels}
+												avatars={projectAvatars}
+												onShown={(workspace) => revealProject(workspace.id)}
+											/>
+										) : null}
 										<RemoteHostsSection
 											hosts={remoteHosts}
 											workspaces={listedRemoteWorkspaces}
 											failedHostIds={remoteFailedHostIds}
 											renderProject={renderRemoteProject}
 											onRetry={onRetryRemoteHosts}
+											isHostOpen={(hostId) => !groupByMachine || !closedMachines.has(hostId)}
+											renderHeader={groupByMachine ? (host) => (
+												<MachineSectionHeader
+													hostId={host.hostId}
+													label={host.label}
+													open={!closedMachines.has(host.hostId)}
+													onToggle={() => toggleMachine(host.hostId)}
+												/>
+											) : undefined}
+											renderHidden={groupByMachine ? (host) => {
+												const hidden = hiddenGroupWorkspaces.filter((workspace) => workspace.hostId === host.hostId);
+												return hidden.length > 0 ? (
+													<HiddenProjectsGroup
+														workspaces={hidden}
+														machineLabel={host.label}
+														hostLabels={remoteHostLabels}
+														avatars={projectAvatars}
+													/>
+												) : null;
+											} : undefined}
 										/>
-										{!isIconRail && hiddenGroupWorkspaces.length > 0 ? (
+										{!groupByMachine && !isIconRail && hiddenGroupWorkspaces.length > 0 ? (
 											<HiddenProjectsGroup
 												workspaces={hiddenGroupWorkspaces}
 												hostLabels={remoteHostLabels}
@@ -1639,14 +1723,10 @@ export const Sidebar = memo(function Sidebar({
 										/>
 									</SidebarMenu>
 								</SidebarSectionScroller>
-								{!isIconRail && hiddenProjectCount > 0 ? (
+								{!isIconRail && !groupByMachine && hiddenProjectCount > 0 ? (
 									<ShowMoreRow
 										expanded={showAllProjects}
-										label={
-											showAllProjects
-												? t("shell.showLessProjects")
-												: t("shell.showMoreProjects", { count: hiddenProjectCount })
-										}
+										label={showMoreProjectsLabel}
 											onClick={toggleShowAllProjects}
 									/>
 								) : null}
@@ -2515,16 +2595,8 @@ const ProjectItem = memo(function ProjectItem({
 										{workspace.name}
 									</span>
 									{workspace.shared ? <SharedProjectMark share={workspace.shared} /> : null}
-									{/* The host badge shrinks and truncates in narrow sidebars so it never
-									    runs under the row actions; half the row stays for the name. */}
-									{hostLabel && (
-										<Badge
-											variant="outline"
-											className="sidebar-expanded-chrome relative z-[1] h-4 min-w-0 max-w-1/2 shrink justify-start px-1.5 text-caption group-data-[collapsible=icon]:hidden"
-										>
-											<span className="truncate">{hostLabel}</span>
-										</Badge>
-									)}
+									{/* No machine badge: a remote row sits under its machine's section label;
+									    its tooltip and accessible name still say the machine. */}
 									{workspace.kind === "cloud" && (
 										<CloudMark className="sidebar-expanded-chrome relative z-[1] translate-y-px group-data-[collapsible=icon]:hidden" />
 									)}
@@ -3991,15 +4063,18 @@ function FooterMobileMenu({ onConnectMobile, tabIndex }: { onConnectMobile: () =
  */
 export function HiddenProjectsGroup({
 	workspaces,
+	machineLabel,
 	hostLabels,
 	avatars,
 	onShown,
 }: {
 	workspaces: readonly WorkspaceSummary[];
+	/** The machine section this group closes, named in its accessible labels. */
+	machineLabel?: string;
 	hostLabels: ReadonlyMap<string, string>;
 	avatars: ReadonlyMap<string, string>;
 	/** Called once a project is shown again, before focus moves to its row. */
-	onShown: (workspace: WorkspaceSummary) => void;
+	onShown?: (workspace: WorkspaceSummary) => void;
 }) {
 	const { t } = useTranslation();
 	const [open, setOpen] = useState(false);
@@ -4008,7 +4083,7 @@ export function HiddenProjectsGroup({
 	const setProjectHidden = useSidebarOrderStore((state) => state.setProjectHidden);
 	const show = (workspace: WorkspaceSummary) => {
 		setProjectHidden(workspace, false);
-		onShown(workspace);
+		onShown?.(workspace);
 		// The row leaves with its Show button; keep focus in the list: on the
 		// "N hidden" row while others stay hidden, else on the project shown.
 		requestAnimationFrame(() => {
@@ -4028,7 +4103,7 @@ export function HiddenProjectsGroup({
 					ref={toggleRef}
 					aria-controls={groupId}
 					aria-expanded={open}
-					aria-label={t("shell.hiddenProjectsAria", { count: workspaces.length })}
+					aria-label={machineLabel ? t("shell.hiddenProjectsOnMachineAria", { machine: machineLabel, count: workspaces.length }) : t("shell.hiddenProjectsAria", { count: workspaces.length })}
 					className={cn(SECTION_ROW_CLASS, NAV_ROW_HIGHLIGHT_HOST_CLASS, "rounded-lg text-left text-muted-foreground")}
 					data-hidden-projects-toggle=""
 					onClick={() => setOpen((value) => !value)}
@@ -4047,7 +4122,7 @@ export function HiddenProjectsGroup({
 			</SidebarMenuItem>
 			{open ? (
 				<li className="sidebar-expanded-chrome list-none" data-sidebar="menu-item">
-					<ul aria-label={t("shell.hiddenProjects")} className="flex flex-col gap-0.5" id={groupId}>
+					<ul aria-label={machineLabel ? t("shell.hiddenProjectsOnMachine", { machine: machineLabel }) : t("shell.hiddenProjects")} className="flex flex-col gap-0.5" id={groupId}>
 						{workspaces.map((workspace) => {
 							const key = hiddenProjectKey(workspace);
 							const hostLabel = workspace.hostId ? hostLabels.get(workspace.hostId) ?? workspace.hostId : undefined;
@@ -4063,11 +4138,6 @@ export function HiddenProjectsGroup({
 										<ProjectIcon avatarUrl={avatars.get(projectAvatarKey(workspace))} expanded={false} name={workspace.name} seed={workspace.path || workspace.id} />
 									</span>
 									<span className="min-w-0 flex-1 translate-y-px truncate" data-hidden-project-label="">{workspace.name}</span>
-									{hostLabel ? (
-										<Badge variant="outline" className="h-4 min-w-0 max-w-1/2 shrink justify-start px-1.5 text-caption">
-											<span className="truncate">{hostLabel}</span>
-										</Badge>
-									) : null}
 									<Button
 										size="xs"
 										variant="quiet"
@@ -4218,6 +4288,55 @@ function SectionDisclosure({
 				{labelRow}
 			</span>
 		</Pressable>
+	);
+}
+
+/** A machine's section label (this computer or a saved remote host) once the
+ *  sidebar lists more than one machine: its projects sit under it, so their rows
+ *  carry no machine badge. The label folds the section; its + (on hover or
+ *  focus) opens Add Project on that machine. */
+function MachineSectionHeader({
+	hostId,
+	label,
+	open,
+	onToggle,
+}: {
+	hostId: string | undefined;
+	label: string;
+	open: boolean;
+	onToggle: () => void;
+}) {
+	const { t } = useTranslation();
+	const addLabel = hostId ? t("remote.addProjectOn", { label, defaultValue: "New project on {{label}}" }) : t("shell.newProjectOnThisComputer");
+	return (
+		<SidebarMenuItem className="sidebar-expanded-chrome pt-1 first:pt-0" data-machine-header="" data-host-id={hostId}>
+			<SectionDisclosure
+				icon={<Monitor aria-hidden="true" />}
+				label={label}
+				open={open}
+				onToggle={onToggle}
+				trailing={
+					<Tooltip>
+						<TooltipTrigger asChild>
+							<span className="inline-flex" data-project-hover-action="">
+								<Button
+									size="icon-xs"
+									variant="quiet"
+									data-telemetry-id="sidebar.machine_new_project"
+									aria-label={addLabel}
+									className={ROW_ACTION_BUTTON_CLASS}
+									onClick={() => useUiStore.getState().requestCreateProjectOn(hostId)}
+									type="button"
+								>
+									<Plus aria-hidden="true" />
+								</Button>
+							</span>
+						</TooltipTrigger>
+						<TooltipContent>{addLabel}</TooltipContent>
+					</Tooltip>
+				}
+			/>
+		</SidebarMenuItem>
 	);
 }
 
@@ -4494,6 +4613,14 @@ function CreateProjectButton({
 		() => (cloneElsewhere && cloneElsewhere.nonce === cloneNonce ? { source: "clone" as const, nonce: cloneElsewhere.nonce, remoteUrl: cloneElsewhere.remoteUrl } : null),
 		[cloneElsewhere, cloneNonce],
 	);
+	// Each open request names its machine: a machine section's + opens on that
+	// machine, ⌘N and the Projects + on this computer.
+	const createProjectHostId = useUiStore((state) => state.createProjectHostId);
+	const [seenCreateNonce, setSeenCreateNonce] = useState(createProjectNonce);
+	if (createProjectNonce !== seenCreateNonce) {
+		setSeenCreateNonce(createProjectNonce);
+		setHostId(createProjectHostId);
+	}
 	const host = remoteHosts?.find((candidate) => candidate.hostId === hostId);
 	return (
 		<CreateProjectFlow

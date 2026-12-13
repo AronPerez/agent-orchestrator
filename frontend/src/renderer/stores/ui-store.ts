@@ -439,6 +439,8 @@ export type UiState = {
 	// Bumps to ask the sidebar's create-project flow to open (the ⌘N fallback
 	// when no project is in scope).
 	createProjectNonce: number;
+	/** The machine the create-project flow opens on: a remote host id, or undefined for this computer. */
+	createProjectHostId: string | undefined;
 	/** Opens the sidebar's clone flow for another computer with the repository filled in. */
 	cloneElsewhereRequest: { hostId: string; remoteUrl: string; nonce: number } | null;
 	requestCloneElsewhere: (hostId: string, remoteUrl: string) => void;
@@ -591,6 +593,8 @@ export type UiState = {
 	requestChatMessageFocus: (sessionId: string, messageId: string, text: string, reviewId?: string) => void;
 	clearChatMessageFocusRequest: (nonce: number) => void;
 	requestCreateProject: () => void;
+	/** Opens the create-project flow on a machine (a sidebar machine section's +); undefined is this computer. */
+	requestCreateProjectOn: (hostId: string | undefined) => void;
 	/** Opens Add Project on its Cloud step (Try Cloud): sign-in and the first Cloud project are part of that flow. */
 	requestCreateCloudProject: () => void;
 	requestCreateProjectFromPath: (path: string) => void;
@@ -881,6 +885,7 @@ export const useUiStore = create<UiState>((set, get) => ({
 	workspaceFileOpenRequest: null,
 	chatMessageFocusRequest: null,
 	createProjectNonce: 0,
+	createProjectHostId: undefined,
 	cloneElsewhereRequest: null,
 	requestCloneElsewhere: (hostId, remoteUrl) =>
 		set((state) => ({ cloneElsewhereRequest: { hostId, remoteUrl, nonce: Math.max(state.cloneElsewhereRequest?.nonce ?? 0, state.createCloudProjectNonce) + 1 } })),
@@ -1702,7 +1707,8 @@ export const useUiStore = create<UiState>((set, get) => ({
 		set((state) => state.chatMessageFocusRequest?.nonce === nonce
 			? { chatMessageFocusRequest: null }
 			: state),
-	requestCreateProject: () => set((state) => ({ createProjectNonce: state.createProjectNonce + 1 })),
+	requestCreateProject: () => set((state) => ({ createProjectNonce: state.createProjectNonce + 1, createProjectHostId: undefined })),
+	requestCreateProjectOn: (hostId) => set((state) => ({ createProjectNonce: state.createProjectNonce + 1, createProjectHostId: hostId })),
 	requestCreateCloudProject: () => set((state) => ({ createCloudProjectNonce: Math.max(state.createCloudProjectNonce, state.cloneElsewhereRequest?.nonce ?? 0) + 1 })),
 	requestCreateProjectFromPath: (path) =>
 		set((state) => ({

@@ -18,10 +18,16 @@ type Props = {
 	failedHostIds?: string[];
 	renderProject: (host: RemoteHost, workspace: WorkspaceSummary) => ReactNode;
 	onRetry: () => Promise<void> | void;
+	/** A connected host's section label; without it its projects list unlabelled. */
+	renderHeader?: (host: RemoteHost) => ReactNode;
+	/** A host's hidden projects, closing its section. */
+	renderHidden?: (host: RemoteHost) => ReactNode;
+	/** False while the host's section is folded: its rows stay out. */
+	isHostOpen?: (hostId: string) => boolean;
 };
 
 /** Only host-specific chrome lives here; project and session rows are shared. */
-export function RemoteHostsSection({ hosts, workspaces, failedHostIds = [], renderProject, onRetry }: Props) {
+export function RemoteHostsSection({ hosts, workspaces, failedHostIds = [], renderProject, onRetry, renderHeader, renderHidden, isHostOpen = () => true }: Props) {
 	const { t } = useTranslation();
 	const { settings } = useSettings();
 	const { status } = useCloudSession();
@@ -153,13 +159,17 @@ export function RemoteHostsSection({ hosts, workspaces, failedHostIds = [], rend
 						</p>
 					</SidebarMenuItem> : null}
 					{host.failureReason !== "unauthorized" && projects.map((workspace) => <Fragment key={`${host.hostId}:${workspace.id}`}>{renderProject(host, workspace)}</Fragment>)}
+					{host.failureReason !== "unauthorized" ? renderHidden?.(host) : null}
 				</Fragment>;
 			}
+			const open = isHostOpen(host.hostId);
 			return <Fragment key={host.url}>
-				{projects.map((workspace) => <Fragment key={`${host.hostId}:${workspace.id}`}>{renderProject(host, workspace)}</Fragment>)}
-				{failedHostIds.includes(host.hostId) && <SidebarMenuItem>
+				{renderHeader?.(host)}
+				{open ? projects.map((workspace) => <Fragment key={`${host.hostId}:${workspace.id}`}>{renderProject(host, workspace)}</Fragment>) : null}
+				{open && failedHostIds.includes(host.hostId) && <SidebarMenuItem>
 					<SidebarMenuButton className="h-8 rounded-lg px-2.5 text-left text-xs text-destructive hover:bg-interactive-hover" onClick={() => void onRetry()}>{t("remoteHosts.loadFailed")}</SidebarMenuButton>
 				</SidebarMenuItem>}
+				{open ? renderHidden?.(host) : null}
 			</Fragment>;
 		})}
 		<ConfirmDialog
