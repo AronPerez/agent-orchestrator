@@ -87,7 +87,14 @@ describe("BotsSidebarSection", () => {
 		expect(screen.getByRole("button", { name: "Open Bot 1" })).not.toHaveAttribute("aria-current");
 	});
 
+	it("renders nothing while there are no bots: New bot is in the Projects + and the palette", () => {
+		state.bots = [];
+		const { container } = renderSection();
+		expect(container).toBeEmptyDOMElement();
+	});
+
 	it("starts a new bot from the header's +", async () => {
+		state.bots = [bot({})];
 		renderSection();
 		await userEvent.click(screen.getByRole("button", { name: "New bot" }));
 		expect(start).toHaveBeenCalledTimes(1);

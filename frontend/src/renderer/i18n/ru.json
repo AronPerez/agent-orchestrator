@@ -5315,6 +5315,7 @@
 	"common.or": "или",
 	"home.newStandaloneAgent": "Запустить отдельного агента",
 	"createProject.standaloneDesc": "Исследуйте и прототипируйте без проекта",
+	"createProject.botDesc": "Чат-агент, который координирует работу в ваших репозиториях",
 	"executionContext.active": "активен",
 	"executionContext.configured": "настроен",
 	"executionContext.title": "контекст выполнения",

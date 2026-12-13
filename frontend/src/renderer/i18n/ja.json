@@ -1327,6 +1327,7 @@
 	"createProject.workspaceAgents": "ワークスペースエージェント",
 	"createProject.workspaceDesc": "複数のリポジトリをまとめて扱う",
 	"createProject.standaloneDesc": "プロジェクトなしで調査・試作",
+	"createProject.botDesc": "リポジトリをまたいで作業を調整するチャットエージェント",
 	"createProject.workspaceRoot": "ワークスペースルート",
 	"createProject.workspaceNeedsGitRepo": "このフォルダーには子 Git リポジトリがありません。子リポジトリを追加するか、別のワークスペースフォルダーを選択してください。",
 	"createProject.workspaceRootIsProject": "これはリポジトリのコレクションではなく、単一のリポジトリです。代わりにプロジェクトとしてインポートしてください。",

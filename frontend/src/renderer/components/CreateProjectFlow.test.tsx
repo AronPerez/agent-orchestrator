@@ -666,6 +666,27 @@ describe("CreateProjectFlow droppedPath", () => {
 		await waitFor(() => expect(screen.queryByRole("button", { name: "Start a standalone agent" })).not.toBeInTheDocument());
 	});
 
+	it("shows New bot beside the standalone agent when the host provides it", async () => {
+		const onCreateBot = vi.fn();
+		const user = userEvent.setup();
+		renderChooseFlow({ onCreateStandaloneAgent: vi.fn(), onCreateBot });
+
+		await user.click(screen.getByRole("button", { name: "New project" }));
+		await user.click(await screen.findByRole("button", { name: "New bot" }));
+
+		expect(onCreateBot).toHaveBeenCalledOnce();
+		await waitFor(() => expect(screen.queryByRole("button", { name: "New bot" })).not.toBeInTheDocument());
+	});
+
+	it("offers no New bot when the host does not provide it", async () => {
+		const user = userEvent.setup();
+		renderChooseFlow({ onCreateStandaloneAgent: vi.fn() });
+
+		await user.click(screen.getByRole("button", { name: "New project" }));
+		expect(await screen.findByRole("button", { name: "Start a standalone agent" })).toBeInTheDocument();
+		expect(screen.queryByRole("button", { name: "New bot" })).not.toBeInTheDocument();
+	});
+
 	it("does not open on mount", () => {
 		render(<CreateProjectFlow mode="choose" {...noop} droppedPath={null} />);
 		expect(screen.queryByRole("button", { name: "Open a workspace" })).not.toBeInTheDocument();

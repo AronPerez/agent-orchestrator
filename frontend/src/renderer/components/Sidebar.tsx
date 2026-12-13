@@ -29,11 +29,11 @@ import {
 	LogOut,
 	Eye,
 	EyeOff,
+	Layers,
 	LayoutGrid,
 	Package,
 	Gauge,
 	FolderTree,
-	ListTodo,
 	MoreVertical,
 	PanelLeft,
 	Pin,
@@ -183,6 +183,8 @@ import { NAV_ROW_HIGHLIGHT_HOST_CLASS, NavRowHighlight } from "./NavRowHighlight
 import { SessionActivityGlyph, SessionMarkerIcon } from "./SessionMarkerGlyph";
 import { BotMascot } from "./bots/BotMascot";
 import { BotsSidebarRail, BotsSidebarSection } from "./bots/BotsSidebarSection";
+import { useBotsExperience } from "../hooks/useBotsExperience";
+import { useStartBotCreation } from "../hooks/useBotCreation";
 import { isBotSession } from "../lib/bots";
 import { isLinuxPlatform, isMacPlatform } from "../lib/platform";
 import type { RemoteHost } from "../hooks/useRemoteHosts";
@@ -207,6 +209,15 @@ const noDragStyle = isMac ? ({ WebkitAppRegion: "no-drag" } as React.CSSProperti
 // right edge lines up. `.sidebar-icon-action` opts out of the sidebar focus fill
 // in styles.css; the Button's hover pill owns the fill.
 const ROW_ACTIONS_CLASS = "absolute inset-y-0 right-1 flex items-center gap-0.5";
+/** A project row's buttons show on hover, keyboard focus, while their menu is
+ *  open, and always on touch screens (DESIGN.md §4). The name gives up their
+ *  room only then, by button count (index), as a session row's title does. */
+const PROJECT_ACTIONS_REVEAL_PADDING = [
+	undefined,
+	"group-hover/project-row:pr-sidebar-project-actions-single focus-visible-in-project-row:pr-sidebar-project-actions-single group-data-[menu-open]/project-row:pr-sidebar-project-actions-single [@media(hover:none)]:pr-sidebar-project-actions-single",
+	"group-hover/project-row:pr-sidebar-project-actions focus-visible-in-project-row:pr-sidebar-project-actions group-data-[menu-open]/project-row:pr-sidebar-project-actions [@media(hover:none)]:pr-sidebar-project-actions",
+	"group-hover/project-row:pr-sidebar-project-actions-pinned focus-visible-in-project-row:pr-sidebar-project-actions-pinned group-data-[menu-open]/project-row:pr-sidebar-project-actions-pinned [@media(hover:none)]:pr-sidebar-project-actions-pinned",
+] as const;
 /** Long enough that sweeping the pointer across the list starts no agents. */
 const AGENT_WARM_UP_HOVER_MS = 300;
 /** How long the pointer rests on a chat row before its history is read. */
@@ -1483,7 +1494,7 @@ export const Sidebar = memo(function Sidebar({
 					<SidebarMenuItem>
 						<SidebarTopNavRow
 							active={selection.isBacklog}
-							icon={<ListTodo aria-hidden="true" />}
+							icon={<Layers aria-hidden="true" />}
 							label={t("backlog.tab")}
 							onClick={selection.goBacklog}
 							tooltip={isCollapsed ? t("backlog.tab") : undefined}
@@ -1541,6 +1552,10 @@ export const Sidebar = memo(function Sidebar({
 								workspace={standaloneWorkspace}
 								selection={selection}
 								isCollapsed={isIconRail}
+								// With projects listed, an empty Sessions section is left out;
+								// New agent is in the Projects "+". A new install keeps it, so
+								// its "+" is there to start a first agent.
+								hideWhenEmpty={hasProjectRows}
 								open={scratchpadOpen}
 								onToggle={() => toggleSection("scratchpad", scratchpadOpen, setScratchpadOpen)}
 							/>
@@ -1910,6 +1925,8 @@ const ProjectItem = memo(function ProjectItem({
 	const [moveTo, setMoveTo] = useState<MoveTarget>();
 	const moveProject = useMoveProject();
 	const [isSpawning, setIsSpawning] = useState(false);
+	// While the row's ⋯ menu is open its buttons stay shown.
+	const [menuOpen, setMenuOpen] = useState(false);
 	const projectKey = sessionUiKey(workspace.id, workspace.hostId);
 	const developerMode = useUiStore((state) => state.developerMode);
 	const canMoveProject = developerMode || workspace.intakeMovePending;
@@ -2130,10 +2147,11 @@ const ProjectItem = memo(function ProjectItem({
 	const clickOpensOrchestrator =
 		openOrchestratorOnProjectClick && !isStandalone && !isAgent && (!workspace.shared || Boolean(orchestrator));
 	const collapsedReply = !expanded && (projectActivity === "working" || projectActivity === "unread") ? projectActivity : null;
-	const rowOrchestratorReply = clickOpensOrchestrator ? orchestratorReply : null;
-	const folderReply = collapsedReply === "unread" || rowOrchestratorReply === "unread"
+	// The orchestrator button hides at rest, so its reply state (working, an
+	// unread turn) rides on the project icon whichever way a click goes.
+	const folderReply = collapsedReply === "unread" || orchestratorReply === "unread"
 		? "unread"
-		: collapsedReply ?? rowOrchestratorReply;
+		: collapsedReply ?? orchestratorReply;
 
 	// When "Open orchestrator on project click" is on: expanded + already on
 	// the orchestrator → collapse; expanded + elsewhere → orchestrator;
@@ -2371,14 +2389,11 @@ const ProjectItem = memo(function ProjectItem({
 		Number(showNewAgentAction) +
 		Number(showOrchestratorAction) +
 		Number(showMenuAction);
-	const projectActionsPaddingClass =
-		actionCount >= 3
-			? "pr-sidebar-project-actions-pinned"
-			: actionCount === 2
-				? "pr-sidebar-project-actions"
-				: actionCount === 1
-					? "pr-sidebar-project-actions-single"
-					: undefined;
+	// At rest only a pinned row's pin (its pinned mark) holds room.
+	const projectActionsPaddingClass = cn(
+		showPinAction && "pr-sidebar-project-actions-single",
+		PROJECT_ACTIONS_REVEAL_PADDING[Math.min(actionCount, 3)],
+	);
 
 	return (
 		<ContextMenu>
@@ -2397,11 +2412,12 @@ const ProjectItem = memo(function ProjectItem({
 					<div
 						ref={projectHeaderRef}
 						className={cn(
-							"relative",
+							"group/project-row relative",
 							activeProjectMatches && "sticky top-0 z-20 bg-sidebar group-data-[collapsible=icon]:static",
 						)}
 						data-project-drag-row=""
 						data-project-id={workspace.id}
+						data-menu-open={menuOpen ? "" : undefined}
 						draggable={!workspace.hostId}
 						onDragStart={(event) => onProjectDragStart(event, workspace.id)}
 						onDragEnd={onProjectDragEnd}
@@ -2460,7 +2476,7 @@ const ProjectItem = memo(function ProjectItem({
 											{!(!expanded && projectActivity === "input") && folderReply ? (
 												<ReplyBadge
 													data-project-marker={collapsedReply ?? undefined}
-													data-orchestrator-reply={rowOrchestratorReply ?? undefined}
+													data-orchestrator-reply={orchestratorReply ?? undefined}
 													reply={folderReply}
 													surface="sidebar"
 												/>
@@ -2542,29 +2558,10 @@ const ProjectItem = memo(function ProjectItem({
 									onClick={(event) => event.stopPropagation()}
 									onPointerDown={(event) => event.stopPropagation()}
 								>
-									{showPinAction ? (
-										<Tooltip>
-											<TooltipTrigger asChild>
-												<Button
-													size="icon-xs"
-													variant="quiet"
-													data-telemetry-id="sidebar.project_unpin"
-													aria-label={t("shell.unpinProject")}
-													className={HOVER_ACTION_CLASS}
-													data-project-pinned=""
-													onClick={() => setProjectPinned(workspace.id, false)}
-													type="button"
-												>
-													<Pin aria-hidden="true" />
-												</Button>
-											</TooltipTrigger>
-											<TooltipContent>{t("shell.unpinProject")}</TooltipContent>
-										</Tooltip>
-									) : null}
 									{showNewAgentAction ? (
 										<Tooltip>
 											<TooltipTrigger asChild>
-												<span className="inline-flex">
+												<span className="inline-flex" data-project-hover-action="">
 													<Button
 														size="icon-xs"
 														variant="quiet"
@@ -2589,7 +2586,7 @@ const ProjectItem = memo(function ProjectItem({
 									{clickOpensOrchestrator ? (
 										<Tooltip>
 											<TooltipTrigger asChild>
-												<span className="inline-flex">
+												<span className="inline-flex" data-project-hover-action="">
 													<Button
 														size="icon-xs"
 														variant="quiet"
@@ -2613,7 +2610,7 @@ const ProjectItem = memo(function ProjectItem({
 										<>
 											<Tooltip>
 												<TooltipTrigger asChild>
-													<span className="inline-flex">
+													<span className="inline-flex" data-project-hover-action="">
 														<Button
 															size="icon-xs"
 															variant="quiet"
@@ -2657,11 +2654,12 @@ const ProjectItem = memo(function ProjectItem({
 									) : null}
 									{showMenuAction ? (
 										<>
-											<DropdownMenu>
+											<DropdownMenu onOpenChange={setMenuOpen}>
 												<DropdownMenuTrigger asChild>
 													<Button
 														size="icon-xs"
 														variant="quiet"
+														data-project-hover-action=""
 														data-telemetry-id="sidebar.project_menu"
 														aria-label={t("shell.projectActions", {
 																	name: nameWithHost,
@@ -2679,6 +2677,26 @@ const ProjectItem = memo(function ProjectItem({
 												</DropdownMenuContent>
 											</DropdownMenu>
 										</>
+									) : null}
+									{/* Last, so at rest the pin sits at the row's end on its own. */}
+									{showPinAction ? (
+										<Tooltip>
+											<TooltipTrigger asChild>
+												<Button
+													size="icon-xs"
+													variant="quiet"
+													data-telemetry-id="sidebar.project_unpin"
+													aria-label={t("shell.unpinProject")}
+													className={HOVER_ACTION_CLASS}
+													data-project-pinned=""
+													onClick={() => setProjectPinned(workspace.id, false)}
+													type="button"
+												>
+													<Pin aria-hidden="true" />
+												</Button>
+											</TooltipTrigger>
+											<TooltipContent>{t("shell.unpinProject")}</TooltipContent>
+										</Tooltip>
 									) : null}
 								</div>
 							) : null}
@@ -2888,12 +2906,14 @@ function ScratchpadSection({
 	workspace,
 	selection,
 	isCollapsed,
+	hideWhenEmpty = false,
 	open,
 	onToggle,
 }: {
 	workspace: WorkspaceSummary;
 	selection: Selection;
 	isCollapsed: boolean;
+	hideWhenEmpty?: boolean;
 	open: boolean;
 	onToggle: () => void;
 }) {
@@ -2958,6 +2978,7 @@ function ScratchpadSection({
 		}
 	});
 
+	if (hideWhenEmpty && sessions.length === 0 && !showArchivedRow) return null;
 	return (
 		<div
 			className="sidebar-expanded-chrome mb-2 flex min-h-0 flex-col overflow-hidden group-data-[collapsible=icon]:hidden"
@@ -4051,6 +4072,7 @@ export function HiddenProjectsGroup({
 										size="xs"
 										variant="quiet"
 										aria-label={t("shell.showHiddenProject", { name: nameWithHost })}
+										data-project-hover-action=""
 										data-telemetry-id="sidebar.hidden_project_show"
 										onClick={() => show(workspace)}
 										type="button"
@@ -4455,6 +4477,10 @@ function CreateProjectButton({
 		state.folderDropRequest && state.folderDropRequest.nonce !== state.folderDropHandledNonce ? state.folderDropRequest : null);
 	const consumeFolderDropRequest = useUiStore((state) => state.consumeFolderDropRequest);
 	const requestNewTask = useUiStore((state) => state.requestNewTask);
+	// New bot sits beside New agent while Bots is on: an empty Bots section is
+	// left out, so its "+" is not there.
+	const botsEnabled = useBotsExperience();
+	const { start: startBotCreation } = useStartBotCreation();
 	const [hostId, setHostId] = useState<string>();
 	// "Add to another computer" picks the host in the same render that opens the
 	// clone source, so the flow never prepares the clone on the previous host.
@@ -4494,6 +4520,7 @@ function CreateProjectButton({
 				} else await onCreateProject(input);
 			}}
 			onCreateStandaloneAgent={() => requestNewTask(STANDALONE_WORKSPACE_ID, hostId)}
+			onCreateBot={botsEnabled && !hostId ? () => void startBotCreation() : undefined}
 			onInitializeProject={(path) => hostId ? onInitializeRemoteProject(hostId, path) : onInitializeProject(path)}
 			onOpenExistingProject={onOpenExistingProject}
 			openSignal={createProjectNonce}

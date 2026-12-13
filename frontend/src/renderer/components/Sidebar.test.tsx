@@ -1297,9 +1297,9 @@ describe("Sidebar", () => {
 	});
 
 	it("optically centers the Project and Scratchpad header add icons", () => {
+		// No project rows, so the empty Sessions section keeps its header and "+".
 		renderSidebar({
 			workspaces: [
-				workspace,
 				{
 					id: STANDALONE_WORKSPACE_ID,
 					name: "Scratchpad",
@@ -1509,11 +1509,23 @@ describe("Sidebar", () => {
 		expect(within(local).queryByRole("button", { name: /^Archived sessions, / })).toBeNull();
 	});
 
-	it("shows the Sessions section with its + before any standalone session exists", async () => {
-		const user = userEvent.setup();
+	it("leaves out an empty Sessions section while projects are listed; New agent is in the Projects +", () => {
 		renderSidebar({
 			workspaces: [
 				workspace,
+				{ id: STANDALONE_WORKSPACE_ID, name: "Sessions", kind: STANDALONE_PROJECT_KIND, path: "", sessions: [] },
+			],
+		});
+
+		expect(document.querySelector("[data-scratchpad-section]")).toBeNull();
+		expect(screen.queryByRole("button", { name: "Open a new agent" })).toBeNull();
+		expect(screen.getByRole("button", { name: "New project" })).toBeInTheDocument();
+	});
+
+	it("shows the Sessions section with its + on a new install, before any project or standalone session exists", async () => {
+		const user = userEvent.setup();
+		renderSidebar({
+			workspaces: [
 				{ id: "agent-refused", name: "Refused start", kind: "cloud", cloudOrgId: "org-1", standaloneAgent: true, path: "", sessions: [] },
 			],
 		});
@@ -3262,18 +3274,34 @@ describe("Sidebar", () => {
 		expect(screen.getByLabelText("Open fix login")).toBeInTheDocument();
 	});
 
-	it("always shows action icons and reserves padding for them", () => {
+	it("shows a project row's buttons on hover or focus and makes room for them only then", async () => {
+		const user = userEvent.setup();
 		renderSidebar();
 
 		const projectRow = screen.getByText("Project One").closest('button, [role="button"]');
-		const actionCluster = screen.getByLabelText("Project actions for Project One").parentElement;
+		const menuButton = screen.getByLabelText("Project actions for Project One");
+		const actionCluster = menuButton.parentElement;
+		const dragRow = projectRow?.closest("[data-project-drag-row]");
 
-		if (!projectRow) throw new Error("Project row button not found");
-		expect(projectRow).toHaveClass("pr-sidebar-project-actions");
+		if (!projectRow || !dragRow) throw new Error("Project row button not found");
+		// At rest the name runs to the row's end; the room comes with the buttons.
+		expect(projectRow).not.toHaveClass("pr-sidebar-project-actions");
+		expect(projectRow).toHaveClass(
+			"group-hover/project-row:pr-sidebar-project-actions",
+			"focus-visible-in-project-row:pr-sidebar-project-actions",
+			"group-data-[menu-open]/project-row:pr-sidebar-project-actions",
+		);
+		expect(dragRow).toHaveClass("group/project-row");
 		expect(actionCluster).toHaveAttribute("data-project-actions");
 		expect(actionCluster).toHaveClass("right-1", "gap-0.5");
-		expect(within(actionCluster as HTMLElement).getAllByRole("button")).toHaveLength(2);
-		expect(screen.getByLabelText("Project actions for Project One")).not.toHaveClass("opacity-0");
+		const buttons = within(actionCluster as HTMLElement).getAllByRole("button");
+		expect(buttons).toHaveLength(2);
+		for (const button of buttons) expect(button.closest("[data-project-hover-action]")).not.toBeNull();
+
+		// While the ⋯ menu is open the buttons stay shown.
+		expect(dragRow).not.toHaveAttribute("data-menu-open");
+		await user.click(menuButton);
+		expect(dragRow).toHaveAttribute("data-menu-open", "");
 	});
 
 	it("reserves right padding only for the actions a shared project row actually shows", () => {
@@ -3303,12 +3331,14 @@ describe("Sidebar", () => {
 		expect(noActionRow).not.toHaveClass("pr-sidebar-project-actions");
 		expect(noActionRow).not.toHaveClass("pr-sidebar-project-actions-single");
 		expect(noActionRow).not.toHaveClass("pr-sidebar-project-actions-pinned");
+		expect(noActionRow?.className).not.toContain("pr-sidebar-project-actions");
 		expect(noActionItem.querySelector("[data-project-actions]")).toBeNull();
 
 		const oneActionItem = document.querySelector('li[data-project-id="shared-with-orc"]') as HTMLElement;
 		const oneActionRow = within(oneActionItem).getByText("Shared Project").closest('button, [role="button"]');
-		expect(oneActionRow).toHaveClass("pr-sidebar-project-actions-single");
-		expect(oneActionRow).not.toHaveClass("pr-sidebar-project-actions");
+		expect(oneActionRow).toHaveClass("group-hover/project-row:pr-sidebar-project-actions-single");
+		expect(oneActionRow).not.toHaveClass("pr-sidebar-project-actions-single");
+		expect(oneActionRow).not.toHaveClass("group-hover/project-row:pr-sidebar-project-actions");
 		const actionCluster = oneActionItem.querySelector("[data-project-actions]") as HTMLElement;
 		expect(actionCluster).not.toBeNull();
 		expect(within(actionCluster).getAllByRole("button")).toHaveLength(1);
@@ -5228,7 +5258,8 @@ describe("Sidebar", () => {
 					name: "Scratchpad",
 					kind: STANDALONE_PROJECT_KIND,
 					path: "",
-					sessions: [],
+					// One agent, so the section shows beside the projects.
+					sessions: [{ ...session, id: "adhoc-1", workspaceId: STANDALONE_WORKSPACE_ID, title: "Ad hoc agent" }],
 				},
 			],
 		});
