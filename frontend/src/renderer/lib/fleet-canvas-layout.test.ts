@@ -25,8 +25,30 @@ const boxOf = (layout: FleetCanvasLayout, key: string): FleetCanvasBox => {
 };
 const centre = (box: FleetCanvasBox) => box.x + box.width / 2;
 const keys = (layout: FleetCanvasLayout) => layout.boxes.map((box) => box.key);
-const overlaps = (a: FleetCanvasBox, b: FleetCanvasBox) =>
+type Rectangle = Pick<FleetCanvasBox, "x" | "y" | "width" | "height">;
+const overlaps = (a: Rectangle, b: Rectangle) =>
 	a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+const cornersOf = (path: string): { x: number; y: number }[] => {
+	const points: { x: number; y: number }[] = [];
+	for (const [, command, values] of path.matchAll(/([MVHQ])([^MVHQ]*)/g)) {
+		const numbers = values!.trim().split(/\s+/).map(Number);
+		const last = points.at(-1) ?? { x: 0, y: 0 };
+		if (command === "M") points.push({ x: numbers[0]!, y: numbers[1]! });
+		if (command === "V") points.push({ x: last.x, y: numbers[0]! });
+		if (command === "H") points.push({ x: numbers[0]!, y: last.y });
+		if (command === "Q") points.push({ x: numbers[0]!, y: numbers[1]! }, { x: numbers[2]!, y: numbers[3]! });
+	}
+	return points;
+};
+const crosses = (path: string, rectangle: Rectangle) => {
+	const points = cornersOf(path);
+	return points.slice(1).some((point, index) => {
+		const from = points[index]!;
+		const x = Math.min(from.x, point.x);
+		const y = Math.min(from.y, point.y);
+		return overlaps({ x, y, width: Math.abs(point.x - from.x) || 0.1, height: Math.abs(point.y - from.y) || 0.1 }, rectangle);
+	});
+};
 
 describe("layoutFleetCanvas", () => {
 	it("puts children in one row under their parent, each centred on the other", () => {
@@ -177,6 +199,28 @@ describe("layoutFleetCanvas", () => {
 		expect([first!.stackKey, second!.stackKey]).toEqual([done, working]);
 		expect(second!.y).toBe(first!.y + first!.height + 30);
 		expect(boxOf(layout, done).y).toBe(boxOf(layout, working).y);
+	});
+
+	it("routes a later tray's line beside the trays above it, never through them", () => {
+		const states = ["done", "idle", "working"];
+		const layout = layoutFleetCanvas(
+			[item("root"), ...states.flatMap((state) => children("root", `${state}-`, 6, { pileState: state }))],
+			{ openStacks: new Set(states.map((state) => fleetStackKey("root", state))) },
+		);
+
+		expect(layout.trays).toHaveLength(3);
+		for (const tray of layout.trays) {
+			expect(tray.connector.path.endsWith(` V ${tray.y - 2}`)).toBe(true);
+			expect(tray.connector.tip.x).toBeGreaterThan(tray.x);
+			expect(tray.connector.tip.x).toBeLessThan(tray.x + tray.width);
+			for (const other of layout.trays) {
+				if (other !== tray) expect(crosses(tray.connector.path, other), `${tray.stackKey} through ${other.stackKey}`).toBe(false);
+			}
+			for (const box of layout.boxes) {
+				expect(crosses(tray.connector.path, box), `${tray.stackKey} through ${box.key}`).toBe(false);
+			}
+			expect(Math.max(...cornersOf(tray.connector.path).map((point) => point.x))).toBeLessThanOrEqual(layout.width);
+		}
 	});
 
 	it("keeps a tray clear of the sessions under the stack's siblings and of the tree that follows", () => {

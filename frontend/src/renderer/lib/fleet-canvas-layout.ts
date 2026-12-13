@@ -17,6 +17,7 @@ const TRAY_GAP = 12;
 const TRAY_PADDING = 12;
 const TRAY_DROP = 30;
 const TRAY_TIP_INSET = 24;
+const TRAY_CORRIDOR = 24;
 
 export type FleetCanvasItem = {
 	key: string;
@@ -75,7 +76,15 @@ type LayoutNode = {
 	below: number;
 	pileState?: string;
 	pile?: FleetCanvasPile;
-	tray?: { members: LayoutNode[]; columns: number; width: number; height: number; x: number; y: number };
+	tray?: {
+		members: LayoutNode[];
+		columns: number;
+		width: number;
+		height: number;
+		x: number;
+		y: number;
+		detour?: { busY: number; corridorX: number };
+	};
 	children: LayoutNode[];
 	rows: LayoutNode[][];
 	rowWidths: number[];
@@ -169,6 +178,7 @@ const sum = (values: readonly number[]) => values.reduce((total, value) => total
 const isRailed = (node: LayoutNode) => node.rows.length > 1;
 const tallestTree = (line: readonly LayoutNode[]) => Math.max(...line.map((child) => child.treeHeight));
 const traysOf = (line: readonly LayoutNode[]) => line.flatMap((child) => (child.tray ? [{ stack: child, tray: child.tray }] : []));
+const corridorOf = (line: readonly LayoutNode[]) => (traysOf(line).length > 1 ? TRAY_CORRIDOR : 0);
 
 function measure(node: LayoutNode): void {
 	node.children.forEach(measure);
@@ -188,7 +198,7 @@ function measure(node: LayoutNode): void {
 	if (row.length) node.rows.push(row);
 	node.rowWidths = node.rows.map((line) => sum(line.map((child) => child.treeWidth)) + SIBLING_GAP * (line.length - 1));
 	node.rowHeights = node.rows.map((line) => tallestTree(line) + sum(traysOf(line).map(({ tray }) => TRAY_DROP + tray.height)));
-	const trayWidths = node.children.map((child) => child.tray?.width ?? 0);
+	const trayWidths = node.rows.flatMap((line) => traysOf(line).map(({ tray }) => tray.width + corridorOf(line)));
 	node.contentWidth = Math.max(0, ...node.rowWidths, ...trayWidths) + (isRailed(node) ? RAIL_INSET : 0);
 	node.treeWidth = Math.max(FLEET_CARD_WIDTH, node.contentWidth);
 	node.treeHeight = node.height + node.below + sum(node.rowHeights.map((height) => ROW_GAP + height));
@@ -213,9 +223,10 @@ function place(node: LayoutNode, left: number, top: number): void {
 
 function placeTrays(parent: LayoutNode, line: readonly LayoutNode[], bottom: number): void {
 	const spanLeft = parent.contentLeft + (isRailed(parent) ? RAIL_INSET : 0);
-	const spanRight = parent.contentLeft + parent.contentWidth;
+	const spanRight = parent.contentLeft + parent.contentWidth - corridorOf(line);
+	const trays = traysOf(line);
 	let top = bottom;
-	for (const { stack, tray } of traysOf(line)) {
+	for (const { stack, tray } of trays) {
 		top += TRAY_DROP;
 		const centred = stack.x + FLEET_CARD_WIDTH / 2 - tray.width / 2;
 		tray.x = Math.max(spanLeft, Math.min(centred, spanRight - tray.width));
@@ -226,6 +237,8 @@ function placeTrays(parent: LayoutNode, line: readonly LayoutNode[], bottom: num
 		});
 		top += tray.height;
 	}
+	const corridorX = Math.max(0, ...trays.map(({ tray }) => tray.x + tray.width)) + TRAY_CORRIDOR / 2;
+	for (const { tray } of trays.slice(1)) tray.detour = { busY: bottom + TRAY_DROP / 2, corridorX };
 }
 
 function dropInto(fromX: number, busY: number, tip: { x: number; y: number }): string {
@@ -252,11 +265,20 @@ function connect(parent: LayoutNode, child: LayoutNode): FleetCanvasConnector {
 
 function connectTray(stack: LayoutNode, tray: NonNullable<LayoutNode["tray"]>): FleetCanvasTray["connector"] {
 	const fromX = stack.x + FLEET_CARD_WIDTH / 2;
-	const tip = {
-		x: Math.max(tray.x + TRAY_TIP_INSET, Math.min(fromX, tray.x + tray.width - TRAY_TIP_INSET)),
-		y: tray.y - TIP_GAP,
-	};
-	return { tip, path: `M ${fromX} ${stack.y + stack.height} ${dropInto(fromX, tray.y - TRAY_DROP / 2, tip)}` };
+	const start = `M ${fromX} ${stack.y + stack.height}`;
+	const turnY = tray.y - TRAY_DROP / 2;
+	if (!tray.detour) {
+		const tip = {
+			x: Math.max(tray.x + TRAY_TIP_INSET, Math.min(fromX, tray.x + tray.width - TRAY_TIP_INSET)),
+			y: tray.y - TIP_GAP,
+		};
+		return { tip, path: `${start} ${dropInto(fromX, turnY, tip)}` };
+	}
+	const { busY, corridorX } = tray.detour;
+	const tip = { x: tray.x + tray.width - TRAY_TIP_INSET, y: tray.y - TIP_GAP };
+	const downCorridor = dropInto(fromX, busY, { x: corridorX, y: turnY - CORNER });
+	const intoTray = `Q ${corridorX} ${turnY} ${corridorX - CORNER} ${turnY} H ${tip.x + CORNER} Q ${tip.x} ${turnY} ${tip.x} ${turnY + CORNER} V ${tip.y}`;
+	return { tip, path: `${start} ${downCorridor} ${intoTray}` };
 }
 
 function collect(node: LayoutNode, layout: FleetCanvasLayout): void {
