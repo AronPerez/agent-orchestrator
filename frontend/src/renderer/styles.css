@@ -3601,13 +3601,15 @@ body.is-resizing-x .session-split[data-workspace-resizing="true"] [data-slot="in
 	}
 }
 
-/* A project row's buttons, and a hidden project's Show, show on hover,
+/* A project row's buttons, a hidden project's Show and a machine section's +
+   show on hover,
    keyboard focus or while the row's menu is open (DESIGN.md §4); a pinned
    row's pin stays as its mark. Touch screens, with no hover, keep them
    shown. Opacity only, so nothing moves. */
 @media (hover: hover) {
 	[data-project-drag-row]:not(:hover, [data-focus-visible-within], [data-menu-open]) [data-project-hover-action],
-	[data-hidden-project-id]:not(:hover, [data-focus-visible-within]) [data-project-hover-action] {
+	[data-hidden-project-id]:not(:hover, [data-focus-visible-within]) [data-project-hover-action],
+	[data-machine-header]:not(:hover, [data-focus-visible-within]) [data-project-hover-action] {
 		opacity: 0;
 		pointer-events: none;
 	}

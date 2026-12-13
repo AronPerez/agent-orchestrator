@@ -5085,9 +5085,9 @@ describe("Sidebar", () => {
 		expect(sessionsRow()).toBeNull();
 		expect(useSidebarOrderStore.getState().hiddenProjectKeys).toEqual([`remote:m4:${encodeURIComponent(STANDALONE_WORKSPACE_ID)}`]);
 
-		await user.click(screen.getByRole("button", { name: "Hidden projects: 1" }));
-		const group = screen.getByRole("list", { name: "Hidden projects" });
-		expect(within(group).getByText("M4 Mini")).toBeInTheDocument();
+		// The hidden line closes M4 Mini's section, so it names the machine.
+		await user.click(screen.getByRole("button", { name: "Hidden projects on M4 Mini: 1" }));
+		const group = screen.getByRole("list", { name: "Hidden projects on M4 Mini" });
 		await user.click(within(group).getByRole("button", { name: "Show Sessions · M4 Mini" }));
 		expect(sessionsRow()).not.toBeNull();
 	});
@@ -5108,7 +5108,76 @@ describe("Sidebar", () => {
 		});
 		const rows = Array.from(document.querySelectorAll("li[data-project-id]"), (node) => `${node.getAttribute("data-project-id")}@${node.getAttribute("data-host-id") ?? "local"}`);
 		expect(rows).toEqual(["web@local", "web@m4"]);
-		expect(screen.getByRole("button", { name: "Hidden projects: 2" })).toHaveTextContent("2 hidden");
+		// Each machine's section ends in its own hidden line.
+		expect(screen.getByRole("button", { name: "Hidden projects on This computer: 1" })).toHaveTextContent("1 hidden");
+		expect(screen.getByRole("button", { name: "Hidden projects on M6 Mini: 1" })).toHaveTextContent("1 hidden");
+	});
+
+	it("lists each machine as a section, this computer first, with no machine badge on its rows", () => {
+		renderSidebar({
+			workspaces: [{ ...workspace, id: "alpha", name: "Alpha", sessions: [] }],
+			remoteHosts: [
+				{ hostId: "m4", label: "M4 Mini", url: "http://m4:3001", status: "connected" },
+				{ hostId: "m6", label: "M6 Mini", url: "http://m6:3001", status: "connected" },
+			],
+			remoteWorkspaces: [
+				{ ...workspace, id: "web", name: "web", hostId: "m4", sessions: [] },
+				{ ...workspace, id: "web", name: "web", hostId: "m6", sessions: [] },
+			],
+		});
+		const order = Array.from(document.querySelectorAll("[data-machine-header], li[data-project-id]"), (node) =>
+			node.hasAttribute("data-machine-header") ? `# ${node.textContent}` : `${node.getAttribute("data-project-id")}@${node.getAttribute("data-host-id") ?? "local"}`);
+		expect(order).toEqual(["# This computer", "alpha@local", "# M4 Mini", "web@m4", "# M6 Mini", "web@m6"]);
+		for (const row of document.querySelectorAll("li[data-project-id]")) {
+			expect(row.querySelector("[data-project-drag-row]")?.textContent).not.toMatch(/M[46] Mini/);
+		}
+		// The machine is still in the row's accessible name.
+		expect(screen.getByRole("button", { name: "Project actions for web · M4 Mini" })).toBeInTheDocument();
+	});
+
+	it("folds a machine's section and remembers it", async () => {
+		const user = userEvent.setup();
+		renderSidebar({
+			workspaces: [{ ...workspace, id: "alpha", name: "Alpha", sessions: [] }],
+			remoteHosts: [{ hostId: "m4", label: "M4 Mini", url: "http://m4:3001", status: "connected" }],
+			remoteWorkspaces: [{ ...workspace, id: "web", name: "web", hostId: "m4", sessions: [] }],
+		});
+		const header = document.querySelector('[data-machine-header][data-host-id="m4"]') as HTMLElement;
+		const toggle = within(header).getByRole("button", { name: "M4 Mini" });
+		expect(toggle).toHaveAttribute("aria-expanded", "true");
+
+		await user.click(toggle);
+		expect(toggle).toHaveAttribute("aria-expanded", "false");
+		expect(document.querySelector('li[data-project-id="web"][data-host-id="m4"]')).toBeNull();
+		expect(document.querySelector('li[data-project-id="alpha"]')).not.toBeNull();
+		expect(JSON.parse(window.localStorage.getItem("ao.sidebar.machines-closed") ?? "null")).toEqual(["m4"]);
+
+		await user.click(toggle);
+		expect(document.querySelector('li[data-project-id="web"][data-host-id="m4"]')).not.toBeNull();
+		expect(window.localStorage.getItem("ao.sidebar.machines-closed")).toBeNull();
+	});
+
+	it("opens Add Project on a machine from its section's +", async () => {
+		const user = userEvent.setup();
+		renderSidebar({
+			workspaces: [{ ...workspace, id: "alpha", name: "Alpha", sessions: [] }],
+			remoteHosts: [{ hostId: "m4", label: "M4 Mini", url: "http://m4:3001", status: "connected" }],
+			remoteWorkspaces: [{ ...workspace, id: "web", name: "web", hostId: "m4", sessions: [] }],
+		});
+		const before = useUiStore.getState().createProjectNonce;
+
+		await user.click(screen.getByRole("button", { name: "New project on M4 Mini" }));
+		expect(useUiStore.getState().createProjectNonce).toBe(before + 1);
+		expect(useUiStore.getState().createProjectHostId).toBe("m4");
+
+		await user.keyboard("{Escape}");
+		await user.click(await screen.findByRole("button", { name: "New project on this computer" }));
+		expect(useUiStore.getState().createProjectHostId).toBeUndefined();
+	});
+
+	it("shows no machine sections while no other machine is saved", () => {
+		renderSidebar({ workspaces: [{ ...workspace, id: "alpha", name: "Alpha", sessions: [] }] });
+		expect(document.querySelector("[data-machine-header]")).toBeNull();
 	});
 
 	it("hides a Cloud project without hiding a local project with the same id", async () => {
@@ -5194,8 +5263,8 @@ describe("Sidebar", () => {
 			remoteWorkspaces: [{ ...workspace, id: "web", name: "web", hostId: "m4", sessions: [] }],
 		});
 
-		await user.click(screen.getByRole("button", { name: "Hidden projects: 1" }));
-		const group = screen.getByRole("list", { name: "Hidden projects" });
+		await user.click(screen.getByRole("button", { name: "Hidden projects on M4 Mini: 1" }));
+		const group = screen.getByRole("list", { name: "Hidden projects on M4 Mini" });
 		expect(within(group).queryByText("Alpha")).not.toBeInTheDocument();
 		await user.click(within(group).getByRole("button", { name: "Show web · M4 Mini" }));
 		expect(document.querySelector('li[data-project-id="web"][data-host-id="m4"]')).not.toBeNull();
