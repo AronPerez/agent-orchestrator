@@ -158,8 +158,9 @@ export function RemoteHostsSection({ hosts, workspaces, failedHostIds = [], rend
 							{host.failureReason ? reason : t("remote.retryFailed", { label: host.label, reason })}
 						</p>
 					</SidebarMenuItem> : null}
-					{host.failureReason !== "unauthorized" && projects.map((workspace) => <Fragment key={`${host.hostId}:${workspace.id}`}>{renderProject(host, workspace)}</Fragment>)}
-					{host.failureReason !== "unauthorized" ? renderHidden?.(host) : null}
+					{/* A folded host stays folded while it reconnects: only its status row shows. */}
+					{host.failureReason !== "unauthorized" && isHostOpen(host.hostId) && projects.map((workspace) => <Fragment key={`${host.hostId}:${workspace.id}`}>{renderProject(host, workspace)}</Fragment>)}
+					{host.failureReason !== "unauthorized" && isHostOpen(host.hostId) ? renderHidden?.(host) : null}
 				</Fragment>;
 			}
 			const open = isHostOpen(host.hostId);

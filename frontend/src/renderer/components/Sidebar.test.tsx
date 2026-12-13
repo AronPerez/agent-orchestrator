@@ -5198,6 +5198,17 @@ describe("Sidebar", () => {
 		expect(webRow()).toBeNull();
 	});
 
+	it("keeps a folded machine folded while it reconnects, showing only its status row", () => {
+		window.localStorage.setItem("ao.sidebar.machines-closed", JSON.stringify(["m4"]));
+		renderSidebar({
+			workspaces: [{ ...workspace, id: "alpha", name: "Alpha", sessions: [] }],
+			remoteHosts: [{ hostId: "m4", label: "M4 Mini", url: "http://m4:3001", status: "offline" }],
+			remoteWorkspaces: [{ ...workspace, id: "web", name: "web", hostId: "m4", sessions: [] }],
+		});
+		expect(screen.getByRole("button", { name: "Retry M4 Mini" })).toBeInTheDocument();
+		expect(document.querySelector('li[data-project-id="web"][data-host-id="m4"]')).toBeNull();
+	});
+
 	it("opens Add Project on a machine from its section's +", async () => {
 		const user = userEvent.setup();
 		renderSidebar({
