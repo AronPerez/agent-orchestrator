@@ -71,4 +71,8 @@ test("a stack keeps its state dot when Fleet is zoomed out to tiles @T0", async 
 	// A tile hides the stack's label, so the dot is all that still says its state.
 	await expect(stack.getByText(/^\d+ Working$/)).toBeHidden();
 	await expect(dot).toHaveCSS("background-color", colour);
+	// One dot stands for many sessions, so it is drawn at least as large as a single card's icon.
+	const icon = tree.getByRole("treeitem", { name: /^This computer/ }).locator("svg").first();
+	const [dotBox, iconBox] = [await dot.boundingBox(), await icon.boundingBox()];
+	expect(dotBox!.width).toBeGreaterThanOrEqual(iconBox!.width);
 });

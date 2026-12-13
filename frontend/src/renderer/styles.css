@@ -10171,3 +10171,7 @@ html[data-window-inactive="true"] .multi-step-loader__shimmer {
 .fleet-canvas[data-tiles] .fleet-canvas-card:not([data-fleet-stack]) .fleet-canvas-mark {
 	background-color: transparent;
 }
+
+.fleet-canvas[data-tiles] .fleet-canvas-card[data-fleet-stack] .fleet-canvas-mark {
+	transform: scale(4);
+}
