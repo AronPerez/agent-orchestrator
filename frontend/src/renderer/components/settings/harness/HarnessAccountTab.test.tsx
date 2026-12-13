@@ -41,9 +41,12 @@ function details(freshness: "fresh" | "stale" = "fresh", agentId: "goose" | "agy
 }
 
 function renderTab(props: Partial<ComponentProps<typeof HarnessAccountTab>> = {}) {
+	const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 	return render(<HarnessAccountTab details={details()} authWorkflowActive={false} copied={false} diagnosticsExpanded={false}
 		onToggleDiagnostics={vi.fn()} onCopyDiagnostics={vi.fn()} onInstall={vi.fn()} onSelectMethod={vi.fn()} onCopyCommand={vi.fn()} onUpdate={vi.fn()}
-		onLogin={vi.fn()} onLogout={vi.fn()} onVerify={vi.fn()} onCloseAuth={vi.fn()} onRetryAuth={vi.fn()} onTerminalState={vi.fn()} {...props} />);
+		onLogin={vi.fn()} onLogout={vi.fn()} onVerify={vi.fn()} onCloseAuth={vi.fn()} onRetryAuth={vi.fn()} onTerminalState={vi.fn()} {...props} />, {
+		wrapper: ({ children }) => <QueryClientProvider client={client}><TooltipProvider>{children}</TooltipProvider></QueryClientProvider>,
+	});
 }
 
 describe("HarnessAccountTab sign-in row", () => {
@@ -165,5 +168,20 @@ describe("HarnessAccountTab diagnostics", () => {
 		expect(button).toHaveAccessibleName("Copied");
 		expect(button?.querySelector(".icon-check")).not.toBeNull();
 		expect(button?.querySelector(".icon-copy")).toBeNull();
+	});
+});
+
+describe("HarnessAccountTab with accounts", () => {
+	it("hands the CLI's sign-in to the accounts list, with no Account card of its own", () => {
+		const claude = describeHarness({
+			agentId: "claude-code", t: appI18n.t.bind(appI18n) as TFunction, language: "en",
+			readinessAgent: agentReadiness("claude-code", "Claude Code", { authentication: "authorized" }),
+			authPlan: { available: true, action: "login" } as AgentAuthPlan,
+			installed: true, pending: false, readinessPending: false, readinessFailed: false,
+			authPlansPending: false, authPlansFailed: false, authWorkflow: null,
+		});
+		renderTab({ details: claude, loginPanel: <button type="button">Save and verify</button> });
+		expect(screen.getByRole("heading", { name: "Accounts" }).closest("section")).toContainElement(screen.getByRole("button", { name: "Save and verify" }));
+		expect(screen.queryByRole("heading", { name: "Account" })).toBeNull();
 	});
 });

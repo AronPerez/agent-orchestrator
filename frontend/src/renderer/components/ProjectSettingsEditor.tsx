@@ -103,7 +103,7 @@ const roleFields: Record<ProjectSettingsRole, RoleFields> = {
 
 // Both persistence adapters render this page. Drafts, validation, autosave and
 // common controls live here so a UI change applies to local and Cloud projects.
-export function ProjectSettingsEditor({ initialValues, section, capabilities, details, workspaceRepos, repository, renderAgent, defaultReviewer = () => "", modelScope, modelHostId, cloudOrgId, reviewerWarning, autoReviewDescription, intakeDescription, save, onSaveState, saveUnchanged = false, disabled = false, generalExtra, decisionKinds, refreshOrchestratorDefaults = false }: {
+export function ProjectSettingsEditor({ initialValues, section, capabilities, details, workspaceRepos, repository, renderAgent, defaultReviewer = () => "", modelScope, modelHostId, cloudOrgId, reviewerWarning, autoReviewDescription, intakeDescription, save, onSaveState, saveUnchanged = false, disabled = false, generalExtra, intakeWarning, decisionKinds, refreshOrchestratorDefaults = false }: {
 	initialValues: ProjectSettingsDraft;
 	section: SettingsSection;
 	capabilities: Capabilities;
@@ -121,6 +121,8 @@ export function ProjectSettingsEditor({ initialValues, section, capabilities, de
 	autoReviewDescription?: string;
 	/** The issue intake row's description, for an intake with rules of its own. */
 	intakeDescription?: string;
+	/** Shown while intake is on, when another computer also picks up this repository's issues. */
+	intakeWarning?: string;
 	/** The saved baseline stays authoritative while project queries catch up. */
 	save: (values: ProjectSettingsDraft, baseline: ProjectSettingsDraft) => Promise<{ values?: ProjectSettingsDraft; replacementError?: string | null }>;
 	onSaveState?: (state: ProjectSettingsSaveState) => void;
@@ -290,7 +292,7 @@ export function ProjectSettingsEditor({ initialValues, section, capabilities, de
 						{settingRow("concurrencyMax", ["concurrencyMax"], <ProjectSettingsInputRow id="concurrencyMax" label={t("settings.project.backlogConcurrencyMax", { defaultValue: "Concurrent backlog sessions (0 = default 3)" })} editLabel={t("settings.field.edit", { label: t("settings.project.backlogConcurrencyMax", { defaultValue: "Concurrent backlog sessions (0 = default 3)" }) })} editIcon={<Pencil className="settings-inline-edit-icon" aria-hidden="true" />} value={draft.concurrencyMax ?? "0"} invalid={inlineError !== undefined && failed?.field === "concurrency"} onChange={(concurrencyMax) => patch({ concurrencyMax })} />)}
 						{settingRow("concurrencyStartsPerTick", ["concurrencyStartsPerTick"], <ProjectSettingsInputRow id="concurrencyStartsPerTick" label={t("settings.project.backlogConcurrencyStarts", { defaultValue: "Backlog starts per tick (0 = default 2)" })} editLabel={t("settings.field.edit", { label: t("settings.project.backlogConcurrencyStarts", { defaultValue: "Backlog starts per tick (0 = default 2)" }) })} editIcon={<Pencil className="settings-inline-edit-icon" aria-hidden="true" />} value={draft.concurrencyStartsPerTick ?? "0"} invalid={inlineError !== undefined && failed?.field === "concurrency"} onChange={(concurrencyStartsPerTick) => patch({ concurrencyStartsPerTick })} />)}
 					</ProjectSettingsSection>}
-					{capabilities.intake && <ProjectSettingsSection title={t("settings.project.issues")} grouped>{settingRow("intake", ["intakeEnabled", "intakeRepo", "intakeAssignee", "intakeLabel"], <IntakeFields variant="settings" description={intakeDescription} form={intake} onChange={(values) => patch({ intakeEnabled: values.enabled ?? draft.intakeEnabled, intakeRepo: values.repo ?? draft.intakeRepo, intakeAssignee: values.assignee ?? draft.intakeAssignee, intakeLabel: values.label ?? draft.intakeLabel })} repoPreview={{ value: draft.intakeRepo.trim() || deriveRepoPath(repository ?? ""), host: deriveRepoHost(repository ?? "") }} />)}</ProjectSettingsSection>}
+					{capabilities.intake && <ProjectSettingsSection title={t("settings.project.issues")} grouped>{settingRow("intake", ["intakeEnabled", "intakeRepo", "intakeAssignee", "intakeLabel"], <IntakeFields variant="settings" description={intakeDescription} form={intake} onChange={(values) => patch({ intakeEnabled: values.enabled ?? draft.intakeEnabled, intakeRepo: values.repo ?? draft.intakeRepo, intakeAssignee: values.assignee ?? draft.intakeAssignee, intakeLabel: values.label ?? draft.intakeLabel })} repoPreview={{ value: draft.intakeRepo.trim() || deriveRepoPath(repository ?? ""), host: deriveRepoHost(repository ?? "") }} />)}{draft.intakeEnabled && intakeWarning ? <p className="px-(--settings-row-inset) text-xs text-warning" role="status">{intakeWarning}</p> : null}</ProjectSettingsSection>}
 					<ProjectSettingsSection title={t("settings.project.pullRequests")} grouped>
 						{settingRow("autoReview", ["autoReview"], <ProjectAutoReviewToggle description={autoReviewDescription} checked={draft.autoReview} onCheckedChange={(autoReview) => patch({ autoReview })} />)}
 						{capabilities.workersRequestReview && settingRow("workersRequestReview", ["workersRequestReview"], <ProjectWorkersRequestReviewToggle checked={draft.workersRequestReview ?? false} onCheckedChange={(workersRequestReview) => patch({ workersRequestReview })} />)}

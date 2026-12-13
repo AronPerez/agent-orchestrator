@@ -138,6 +138,8 @@ func (s *Store) UpdateAutomation(ctx context.Context, rec domain.Automation) (bo
 			HookFilters:         strings.Join(rec.HookFilters, "\n"),
 			HookDedupeKey:       rec.HookDedupeKey,
 			ContinueSession:     rec.ContinueSession,
+			OwnerID:             rec.OwnerID,
+			OwnerName:           rec.OwnerName,
 		})
 		if err == nil && rows > 0 && rec.SetRunsLeft {
 			err = q.SetAutomationRunsLeft(ctx, gen.SetAutomationRunsLeftParams{RunsLeft: ptrInt64ToNull(rec.RunsLeft), ID: rec.ID})
@@ -321,6 +323,8 @@ func automationToInsert(rec domain.Automation) gen.InsertAutomationParams {
 		ContinueSession:     rec.ContinueSession,
 		RunsLeft:            ptrInt64ToNull(rec.RunsLeft),
 		EndedAt:             timePtrToNullTime(rec.EndedAt),
+		OwnerID:             rec.OwnerID,
+		OwnerName:           rec.OwnerName,
 	}
 }
 
@@ -354,6 +358,8 @@ func automationFromGen(row gen.Automation) domain.Automation {
 		ContinueSession:     row.ContinueSession,
 		RunsLeft:            nullInt64Ptr(row.RunsLeft),
 		EndedAt:             nullTimeToTimePtr(row.EndedAt),
+		OwnerID:             row.OwnerID,
+		OwnerName:           row.OwnerName,
 	}
 }
 

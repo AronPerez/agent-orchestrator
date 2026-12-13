@@ -13,7 +13,7 @@ for (const mode of ["light", "dark"]) {
 		await page.goto("/#/projects/ao-demo/sessions/demo-working");
 		await expect(page.locator(".workspace-topbar-actions").first()).toBeVisible({ timeout: 20_000 });
 		await page.evaluate((theme) => { document.documentElement.dataset.theme = theme; }, mode);
-		const actions = page.locator(".center-panel-shell--floating-topbar .workspace-topbar-actions");
+		const actions = page.locator(".center-panel-shell--floating-topbar .workspace-topbar-container .workspace-topbar-actions");
 		// The strip fills in after first paint: "Notifications" mounts first, then "New
 		// terminal" ahead of it, and the two take different hover fills. `.first()` would
 		// resolve to a different button between the hover and the reads below, so pin the

@@ -44,6 +44,7 @@ var jsonRefused = map[string]string{
 	"ao hooks":                    jsonRefusedInternal,
 	"ao claude-login":             jsonRefusedInternal,
 	"ao codex-login":              jsonRefusedInternal,
+	"ao opencode-v2-auth":         jsonRefusedInternal,
 	"ao review post-github":       jsonRefusedInternal,
 }
 

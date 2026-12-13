@@ -54,6 +54,8 @@ type Automation struct {
 	HookSignatureHeader string       `json:"hookSignatureHeader,omitempty"`
 	HookFilters         []string     `json:"hookFilters,omitempty"`
 	HookDedupeKey       string       `json:"hookDedupeKey,omitempty"`
+	OwnerID             string       `json:"-"`
+	OwnerName           string       `json:"-"`
 	ContinueSession     bool         `json:"continueSession"`
 	// RunsLeft is how many more scheduled runs may start; nil is no limit.
 	// EndedAt is set once the schedule has run out. UpdateAutomation writes them

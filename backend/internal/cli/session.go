@@ -76,24 +76,25 @@ type sessionRenameRequest struct {
 }
 
 type sessionDTO struct {
-	ID           string          `json:"id"`
-	ProjectID    string          `json:"projectId"`
-	URL          string          `json:"url,omitempty"`
-	IssueID      string          `json:"issueId,omitempty"`
-	Kind         string          `json:"kind"`
-	Harness      string          `json:"harness,omitempty"`
-	Model        string          `json:"model,omitempty"`
-	ModelPending bool            `json:"modelPending,omitempty"`
-	Effort       string          `json:"effort,omitempty"`
-	DisplayName  string          `json:"displayName,omitempty"`
-	Activity     sessionActivity `json:"activity"`
-	IsTerminated bool            `json:"isTerminated"`
-	CreatedAt    time.Time       `json:"createdAt"`
-	UpdatedAt    time.Time       `json:"updatedAt"`
-	Status       string          `json:"status"`
-	Branch       string          `json:"branch,omitempty"`
-	BranchState  *branchStateDTO `json:"branchState,omitempty"`
-	PRs          []sessionPRDTO  `json:"prs"`
+	ID            string          `json:"id"`
+	ProjectID     string          `json:"projectId"`
+	URL           string          `json:"url,omitempty"`
+	IssueID       string          `json:"issueId,omitempty"`
+	Kind          string          `json:"kind"`
+	Harness       string          `json:"harness,omitempty"`
+	Model         string          `json:"model,omitempty"`
+	ModelPending  bool            `json:"modelPending,omitempty"`
+	Effort        string          `json:"effort,omitempty"`
+	DisplayName   string          `json:"displayName,omitempty"`
+	Activity      sessionActivity `json:"activity"`
+	IsTerminated  bool            `json:"isTerminated"`
+	CreatedAt     time.Time       `json:"createdAt"`
+	UpdatedAt     time.Time       `json:"updatedAt"`
+	Status        string          `json:"status"`
+	DisplayStatus string          `json:"displayStatus,omitempty"`
+	Branch        string          `json:"branch,omitempty"`
+	BranchState   *branchStateDTO `json:"branchState,omitempty"`
+	PRs           []sessionPRDTO  `json:"prs"`
 	// RuntimeUnreachable means AO's last liveness probe could not reach the
 	// session's runtime, so its reported status describes a session AO can no
 	// longer see.
@@ -369,8 +370,10 @@ func newSessionCommand(ctx *commandContext) *cobra.Command {
 	cmd.AddCommand(newSessionOverlapsCommand(ctx))
 	cmd.AddCommand(newSessionHistoryCommand(ctx))
 	cmd.AddCommand(newSessionForkCommand(ctx))
+	cmd.AddCommand(newSessionMoveCommand(ctx))
 	cmd.AddCommand(newSessionSwitchCommand(ctx))
 	cmd.AddCommand(newSessionWaitCommand(ctx))
+	cmd.AddCommand(newSessionAnswerCommand(ctx))
 	return cmd
 }
 
@@ -2137,8 +2140,8 @@ func formatBranchState(sess sessionDTO) string {
 }
 
 func sessionRole(sess sessionDTO) string {
-	if sess.Kind == "orchestrator" {
-		return "orchestrator"
+	if sess.Kind == "orchestrator" || sess.Kind == "subagent" {
+		return sess.Kind
 	}
 	return "worker"
 }

@@ -40,6 +40,9 @@ import {
 import { cn } from "../lib/utils";
 import { useWorkspaceQuery, workspaceQueryKeyForHost } from "../hooks/useWorkspaceQuery";
 import { useRestoreSession } from "../hooks/useRestoreSession";
+import { usePendingMove, useSessionMovedTo } from "../hooks/useSessionMovedTo";
+import { LOCAL_HOST } from "../lib/hosts";
+import { moveKey, useMoveStore } from "../lib/move-runner";
 import { useShellTerminals } from "../hooks/useShellTerminals";
 import { placeCloudAttachment, uploadCloudAttachment } from "../lib/cloud-attachments";
 import { useCloudCp } from "../hooks/useCloudCp";
@@ -1414,6 +1417,9 @@ function AttachedTerminal({
 	// disconnected: an open timeout lifts it, the backoff reconnect would
 	// otherwise pull it straight back down, and the "reattaching" banner already
 	// explains that window better than a blank overlay does.
+	// A session on another computer replays over the network, which takes long
+	// enough to read as a blank pane, so its cover says Connecting as Cloud's does.
+	const onOtherComputer = Boolean(session?.hostId) && session?.hostId !== LOCAL_HOST;
 	const showReplayCover =
 		Boolean(handleId) &&
 		(!replaySettled || replayPaintPending) &&
@@ -1473,6 +1479,9 @@ function AttachedTerminal({
 	if (hasVisibleContent || state === "exited" || state === "error") switchingHeldRef.current = undefined;
 	const coverLabel = switchingLabel ?? switchingHeldRef.current;
 	const switchingCover = Boolean(coverLabel) && !hasVisibleContent && state !== "exited" && state !== "error";
+	// A move stops the agent first, which leaves an empty terminal; say what is happening instead.
+	const move = useMoveStore((store) => (session ? store.moves[moveKey(session.hostId, session.id)] : undefined));
+	const movingLabel = move?.phase === "moving" && terminalTarget?.kind === "worker" ? t("moveSession.moving", { host: move.targetLabel }) : undefined;
 	// A Cloud session's socket also closes for a pause, a handoff or a reviewer
 	// whose verdict is still landing, so the strip shows there only for an end
 	// the control plane recorded: the agent process gone in a live session, or
@@ -1533,10 +1542,10 @@ function AttachedTerminal({
 				/>
 				</Suspense>
 				</LazyChunkBoundary>
-				{(showEmptyState || booting || switchingCover) && (
+				{(showEmptyState || booting || switchingCover || movingLabel) && (
 					<div className="terminal-surface absolute inset-0 grid place-items-center font-mono text-control">
 						{session ? (
-							<TerminalBootStatus subject={session.kind === "orchestrator" ? "orchestrator" : "agent"} label={coverLabel} />
+							<TerminalBootStatus subject={session.kind === "orchestrator" ? "orchestrator" : "agent"} label={movingLabel ?? coverLabel} />
 						) : (
 							<div className="text-center">
 								<div className="text-terminal">{"Orchestrator"}</div>
@@ -1554,7 +1563,7 @@ function AttachedTerminal({
 					</div>
 				)}
 				{showReplayCover && !isCloudConnecting && (
-					<ReplayCover message={attachSession?.cloud ? t("terminal.connecting") : undefined} />
+					<ReplayCover message={attachSession?.cloud || onOtherComputer ? t("terminal.connecting") : undefined} />
 				)}
 				{isCloudConnectError && <CloudConnectError onRetry={handleRetry} />}
 				{banner && !showEndedState && (
@@ -1633,14 +1642,27 @@ type TerminalEndedStripProps = {
 	variant: "reviewer" | "session" | "shell";
 };
 
-function TerminalEndedStrip({ runtimeUnavailable, canRestore, contentExpired, error, errorDetail, isRestoring, onRestore, reviewStatus, session, variant }: TerminalEndedStripProps) {
+function TerminalEndedStrip({ runtimeUnavailable, canRestore: restorable, contentExpired, error, errorDetail, isRestoring, onRestore, reviewStatus, session, variant }: TerminalEndedStripProps) {
 	const { t } = useTranslation();
 	const reviewDelivered = variant === "reviewer" && reviewStatus === "delivered";
 	const terminated = variant === "session" && session && !sessionIsActive(session);
+	// A session that moved to another computer is refused here; point there instead.
+	const movedTo = useSessionMovedTo(terminated ? session : undefined);
+	const move = useMoveStore((state) => (session ? state.moves[moveKey(session.hostId, session.id)] : undefined));
+	const moving = move?.phase === "moving" || move?.phase === "done" ? move.targetLabel : undefined;
+	const canRestore = restorable && !movedTo;
 	const agentExited = variant === "session" && sessionAgentExited(session);
+	// A move that did not finish keeps the agent from resuming; offer the two ways out instead.
+	const pendingMove = usePendingMove(agentExited && !moving ? session : undefined);
+	// The move banner above the session shows a move in progress.
+	if (moving) return null;
 	const startupFailed = variant === "session" && session?.provisionState === "failed";
 	const movedToCloud = variant === "session" && Boolean(session?.movedTo);
-	const heading = movedToCloud
+	const heading = pendingMove
+		? t("moveSession.pendingHeading", { host: pendingMove.label })
+		: movedTo
+		? t("moveSession.movedHeading", { host: movedTo.label })
+		: movedToCloud
 		? t("move.movedToCloud")
 		: reviewDelivered
 		? t("terminal.reviewCompleted")
@@ -1653,8 +1675,9 @@ function TerminalEndedStrip({ runtimeUnavailable, canRestore, contentExpired, er
 				: agentExited
 					? t("terminal.agentExited")
 					: t("terminal.ended");
-	const message = runtimeUnavailable
-		? t("terminal.runtimeUnavailable")
+	const message = movedTo
+		? t("moveSession.movedMessage", { sessionId: movedTo.sessionId })
+		: runtimeUnavailable ? t("terminal.runtimeUnavailable")
 		: reviewDelivered
 		? t("terminal.reviewerCompleted")
 		: contentExpired
@@ -1674,7 +1697,7 @@ function TerminalEndedStrip({ runtimeUnavailable, canRestore, contentExpired, er
 					<div
 						className={cn(
 							"font-mono text-caption font-medium uppercase tracking-wide-md",
-							terminated || startupFailed ? "text-destructive" : "text-muted-foreground",
+							(terminated && !movedTo) || startupFailed ? "text-destructive" : "text-muted-foreground",
 						)}
 					>
 						{heading}
@@ -1685,12 +1708,27 @@ function TerminalEndedStrip({ runtimeUnavailable, canRestore, contentExpired, er
 						<MovedHereNote session={session} className="mt-0.5" />
 					) : (
 						<div className="mt-0.5 text-xs text-muted-foreground">
-							{startupFailed && session?.provisionError ? session.provisionError : runtimeUnavailable ? t("terminal.runtimeUnavailable") : agentExited ? t("terminal.agentExitedHelp") : message}
+							{pendingMove ? t("moveSession.pendingBody") : startupFailed && session?.provisionError ? session.provisionError : runtimeUnavailable ? t("terminal.runtimeUnavailable") : agentExited ? t("terminal.agentExitedHelp") : message}
 						</div>
 					)}
 				</div>
-				{error && <div className="max-w-content-max text-xs text-destructive"><div className="truncate">{error}</div><CloudErrorDetails detail={errorDetail} /></div>}
-				{variant === "session" && session ? <ResumeAgentControl session={session} hostId={session.hostId} /> : null}
+				{error && <div className="max-w-content-max text-xs text-destructive"><div>{error}</div><CloudErrorDetails detail={errorDetail} /></div>}
+				{variant === "session" && session && !movedTo && !pendingMove ? <ResumeAgentControl session={session} hostId={session.hostId} /> : null}
+				{pendingMove ? (
+					<>
+						<Button type="button" variant="secondary" disabled={!pendingMove.finish} onClick={pendingMove.finish}>
+							{t("moveSession.finish")}
+						</Button>
+						<Button type="button" variant="ghost" disabled={pendingMove.keeping} onClick={() => void pendingMove.keepHere()}>
+							{t("moveSession.keepHere")}
+						</Button>
+					</>
+				) : null}
+				{movedTo?.open ? (
+					<Button type="button" variant="secondary" onClick={movedTo.open}>
+						{t("moveSession.open")}
+					</Button>
+				) : null}
 				{canRestore && (
 					<Tooltip>
 						<TooltipTrigger asChild>

@@ -128,6 +128,9 @@ type NotificationRecord struct {
 	// DecisionOriginHostID is the host that raised the call. Empty for every
 	// other type.
 	DecisionOriginHostID string
+
+	ChatRequestID        string    `json:"-"`
+	ChatRequestSessionID SessionID `json:"-"`
 }
 
 // Resolved reports whether the issue behind this notification is closed.

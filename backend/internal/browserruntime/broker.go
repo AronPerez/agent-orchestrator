@@ -94,6 +94,8 @@ type Status struct {
 	ClientVersion string
 	// Target is set by the session router: which browser the session uses.
 	Target string
+	// RunsOn names the lending Mac while one serves this runtime.
+	RunsOn string
 }
 
 // Command is one session-scoped operation sent to the Electron browser runtime.
@@ -142,6 +144,7 @@ type wireMessage struct {
 	OK            bool                   `json:"ok,omitempty"`
 	Result        json.RawMessage        `json:"result,omitempty"`
 	Error         *CommandError          `json:"error,omitempty"`
+	Rows          []string               `json:"rows,omitempty"`
 }
 
 type pendingResult struct {
@@ -163,10 +166,16 @@ type Broker struct {
 	transport         string
 	verifyPeer        func(net.Conn) error
 	exclusive         bool
+	sessionScoped     bool
+	onRows            func(net.Conn, []string)
+	admit             func(net.Conn, []string) bool
 	liveness          livenessConfig
 }
 
 type runtimePeer struct {
+	ioMu                  sync.Mutex
+	writing               bool
+	detached              bool
 	conn                  net.Conn
 	id                    string
 	remote                bool
@@ -202,7 +211,14 @@ func New(log *slog.Logger, token ...string) *Broker {
 		runtimeToken = token[0]
 	}
 	return &Broker{log: log, peers: make(map[string]*runtimePeer), owners: make(map[domain.SessionID]string),
-		connectionChanged: make(chan struct{}), token: runtimeToken, transport: TransportElectron, liveness: defaultLiveness}
+		connectionChanged: make(chan struct{}), token: runtimeToken, transport: TransportElectron, liveness: defaultLiveness, sessionScoped: true}
+}
+
+// SetSessionScoped enables per-session ownership; lending runtimes disable it.
+func (b *Broker) SetSessionScoped(enabled bool) {
+	b.mu.Lock()
+	b.sessionScoped = enabled
+	b.mu.Unlock()
 }
 
 // TransportElectron is the desktop app's WebContentsView runtime.
@@ -232,6 +248,38 @@ func (b *Broker) SetPeerVerifier(verify func(net.Conn) error) {
 	b.mu.Lock()
 	b.verifyPeer = verify
 	b.mu.Unlock()
+}
+
+// OnRows is called with the connection and the rows a lending runtime reports
+// in its hello and in every later rows message. Call before ServeConn.
+func (b *Broker) OnRows(fn func(conn net.Conn, rows []string)) {
+	b.mu.Lock()
+	b.onRows = fn
+	b.mu.Unlock()
+}
+
+// OnHello decides whether a connection whose hello is valid replaces the
+// current one; false refuses it. Call before ServeConn.
+func (b *Broker) OnHello(admit func(conn net.Conn, rows []string) bool) {
+	b.mu.Lock()
+	b.admit = admit
+	b.mu.Unlock()
+}
+
+func (b *Broker) reportRows(conn net.Conn, rows []string) {
+	b.mu.Lock()
+	fn := b.onRows
+	b.mu.Unlock()
+	if fn != nil {
+		fn(conn, rows)
+	}
+}
+
+// ServeConn serves one already-accepted runtime connection and returns when it ends.
+func (b *Broker) ServeConn(ctx context.Context, conn net.Conn) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	b.serveConn(ctx, conn)
 }
 
 // NewToken returns a per-daemon-launch secret used to authenticate the desktop
@@ -309,7 +357,7 @@ func (b *Broker) serveRuntimeConn(ctx context.Context, conn net.Conn, remote boo
 		return
 	}
 	id := hello.RuntimeID
-	if id == "" && (!remote && (hello.Version < 4 || b.exclusive)) {
+	if id == "" && (!remote && (hello.Version < 4 || b.exclusive || !b.sessionScoped)) {
 		id = "local"
 	}
 	if id == "" || len(id) > 128 || (remote && id == "local") {
@@ -323,6 +371,14 @@ func (b *Broker) serveRuntimeConn(ctx context.Context, conn net.Conn, remote boo
 	b.mu.Unlock()
 	if busy || collision {
 		_ = writeHelloReply(conn, wireMessage{Type: "hello-rejected", Error: errRuntimeBusy})
+		return
+	}
+	b.mu.Lock()
+	admit := b.admit
+	b.mu.Unlock()
+	if admit != nil && !admit(conn, hello.Rows) {
+		_ = writeHelloReply(conn, wireMessage{Type: "hello-rejected", Error: errRuntimeBusy})
+		_ = conn.Close()
 		return
 	}
 	_ = conn.SetReadDeadline(time.Time{})
@@ -346,6 +402,9 @@ func (b *Broker) serveRuntimeConn(ctx context.Context, conn net.Conn, remote boo
 	}
 	var notices []sessionNotice
 	for _, sessionID := range hello.Sessions {
+		if !b.sessionScoped {
+			break
+		}
 		notices = append(notices, b.claimLocked(p, sessionID, false, "")...)
 	}
 	b.signalConnectionChangedLocked()
@@ -355,6 +414,7 @@ func (b *Broker) serveRuntimeConn(ctx context.Context, conn net.Conn, remote boo
 	}
 	defer b.disconnect(p, nil)
 	b.sendNotices(ctx, notices)
+	b.reportRows(conn, hello.Rows)
 	b.log.Info("browser runtime connected", "transport", b.transport, "remote", remote, "client", hello.Client)
 	if hello.Version >= 3 {
 		go b.runLiveness(ctx, p)
@@ -377,7 +437,7 @@ func (b *Broker) serveRuntimeConn(ctx context.Context, conn net.Conn, remote boo
 			p.pongAt = time.Now()
 			b.mu.Unlock()
 		case "attach-session":
-			if hello.Version < 4 || b.exclusive {
+			if hello.Version < 4 || b.exclusive || !b.sessionScoped {
 				continue
 			}
 			b.mu.Lock()
@@ -388,6 +448,9 @@ func (b *Broker) serveRuntimeConn(ctx context.Context, conn net.Conn, remote boo
 			if msg.RequestID != "" {
 				b.resolve(p, msg)
 			}
+		}
+		if msg.Type == "rows" {
+			b.reportRows(conn, msg.Rows)
 		}
 	}
 	b.disconnect(p, scanner.Err())
@@ -434,14 +497,27 @@ func (p *runtimePeer) write(ctx context.Context, msg wireMessage) error {
 
 // The caller holds writeGate, including when registering a command for cancellation.
 func (p *runtimePeer) writeFrame(ctx context.Context, msg wireMessage) error {
+	p.ioMu.Lock()
+	if p.detached {
+		p.ioMu.Unlock()
+		return ErrUnavailable
+	}
 	conn := p.conn
 	deadline := time.Now().Add(30 * time.Second)
 	if requested, ok := ctx.Deadline(); ok && requested.Before(deadline) {
 		deadline = requested
 	}
 	if err := conn.SetWriteDeadline(deadline); err != nil {
+		p.ioMu.Unlock()
 		return err
 	}
+	p.writing = true
+	p.ioMu.Unlock()
+	defer func() {
+		p.ioMu.Lock()
+		p.writing = false
+		p.ioMu.Unlock()
+	}()
 	interruptDone := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() {
 		_ = conn.SetWriteDeadline(time.Now())
@@ -559,7 +635,24 @@ func (b *Broker) resolve(p *runtimePeer, msg wireMessage) {
 	ch <- pendingResult{value: value}
 }
 
-func (b *Broker) disconnect(p *runtimePeer, cause error) {
+// Detach stops dispatch and waits for writes without closing the connection.
+func (b *Broker) Detach(conn net.Conn) bool {
+	b.mu.Lock()
+	var peer *runtimePeer
+	for _, p := range b.peers {
+		if p.conn == conn {
+			peer = p
+			break
+		}
+	}
+	b.mu.Unlock()
+	if peer == nil {
+		return false
+	}
+	return b.detachPeer(peer)
+}
+
+func (b *Broker) detachPeer(p *runtimePeer) bool {
 	b.mu.Lock()
 	current := b.peers[p.id] == p
 	if current {
@@ -571,11 +664,24 @@ func (b *Broker) disconnect(p *runtimePeer, cause error) {
 	}
 	pending := p.pending
 	p.pending = make(map[string]pendingRequest)
+	p.ioMu.Lock()
+	p.detached = true
+	if p.writing {
+		_ = p.conn.SetWriteDeadline(time.Now())
+	}
+	p.ioMu.Unlock()
 	b.mu.Unlock()
-	_ = p.conn.Close()
 	for _, r := range pending {
 		r.result <- pendingResult{err: ErrUnavailable}
 	}
+	<-p.writeGate
+	p.writeGate <- struct{}{}
+	return current
+}
+
+func (b *Broker) disconnect(p *runtimePeer, cause error) {
+	current := b.detachPeer(p)
+	_ = p.conn.Close()
 	if current {
 		if cause != nil && !errors.Is(cause, io.EOF) && !errors.Is(cause, net.ErrClosed) {
 			b.log.Warn("browser runtime disconnected", "err", cause)

@@ -439,6 +439,9 @@ func (c *Controller) lockSend(ctx context.Context) error {
 // ErrNoActiveTurn reports an interrupt with nothing to cancel.
 var ErrNoActiveTurn = errors.New("no active turn")
 
+// ErrTurnAlreadyStopped reports a Stop for a turn an earlier Stop ended.
+var ErrTurnAlreadyStopped = errors.New("turn already stopped")
+
 // ErrControllerHandoff reports a send attempted after a controller handoff has
 // closed source intake. The client should retain the draft and retry after the
 // session_updated event announces the target mode.
@@ -1857,6 +1860,7 @@ func (c *Controller) sendLocked(
 		SpawnOpeningPrompt:  msg.SpawnOpeningPrompt,
 		Continuation:        msg.Continuation,
 		InteractionAt:       msg.InteractionAt,
+		ExpectedOwnerID:     msg.ExpectedOwnerID,
 	}
 	if waitsForSwitch {
 		record.ProviderSwitchJSON = msg.QueuedProviderSwitch
@@ -3237,17 +3241,16 @@ func (c *Controller) Interrupt(ctx context.Context) error {
 // turn ended and a later one started: a slow request, a retry, a second click.
 // Following "whatever runs now" would cancel work nobody asked to stop, so a
 // Stop for a turn that is no longer the running one is refused with
-// ErrNoActiveTurn, and one for a turn that already stopped answers nil without
-// reaching the provider. An empty expectedTurnID keeps the untargeted behaviour
+// ErrNoActiveTurn, and one for a turn that already stopped with
+// ErrTurnAlreadyStopped, without reaching the provider. An empty expectedTurnID keeps the untargeted behaviour
 // for internal callers (handoffs, provider switches) that mean "the current turn".
 func (c *Controller) InterruptTurn(ctx context.Context, expectedTurnID string) error {
 	var aimed domain.ConversationTurn
 	if expectedTurnID != "" {
 		// Answer the common stale case before cancelling forks or withdrawing steers
 		// that belong to a later turn. The check is repeated under sendMu below.
-		var stopped bool
 		var err error
-		if aimed, stopped, err = c.stopTarget(ctx, expectedTurnID); err != nil || stopped {
+		if aimed, err = c.stopTarget(ctx, expectedTurnID); err != nil {
 			return err
 		}
 	}
@@ -3286,10 +3289,9 @@ func (c *Controller) InterruptTurn(ctx context.Context, expectedTurnID string) e
 		// Read again now that dispatch is complete: no turn can start while sendMu
 		// is held, so a target still running here is the turn in flight, not one a
 		// later turn replaced.
-		var stopped bool
 		var err error
-		target, stopped, err = c.stopTarget(ctx, expectedTurnID)
-		if err != nil || stopped {
+		target, err = c.stopTarget(ctx, expectedTurnID)
+		if err != nil {
 			c.sendMu.Unlock()
 			restoreSteering()
 			return err
@@ -3402,21 +3404,21 @@ func (c *Controller) InterruptTurn(ctx context.Context, expectedTurnID string) e
 // already ended by being stopped, which answers a repeated Stop without reaching
 // the provider. A turn that ended any other way is ErrNoActiveTurn: there is
 // nothing left to stop, and the client should show the turn's real outcome.
-func (c *Controller) stopTarget(ctx context.Context, turnID string) (domain.ConversationTurn, bool, error) {
+func (c *Controller) stopTarget(ctx context.Context, turnID string) (domain.ConversationTurn, error) {
 	target, err := c.store.TurnByID(ctx, turnID)
 	if err != nil {
-		return domain.ConversationTurn{}, false, err
+		return domain.ConversationTurn{}, err
 	}
 	if target.ConversationID != c.conversation.ID {
-		return domain.ConversationTurn{}, false, domain.ErrNoConversationTurn
+		return domain.ConversationTurn{}, domain.ErrNoConversationTurn
 	}
 	switch target.State {
 	case domain.TurnStateRunning, domain.TurnStateQueued:
-		return target, false, nil
+		return target, nil
 	case domain.TurnStateInterrupted, domain.TurnStateCancelled:
-		return target, true, nil
+		return target, ErrTurnAlreadyStopped
 	default:
-		return target, false, ErrNoActiveTurn
+		return target, ErrNoActiveTurn
 	}
 }
 
@@ -4568,11 +4570,11 @@ func (c *Controller) afterProject(ctx context.Context, event ports.ChatEvent, pr
 	case ports.ChatEventProviderState:
 		c.reportProviderState(ctx, event.ThreadState, now)
 	case ports.ChatEventApprovalRequested:
-		c.reportActivity(ctx, domain.ActivityWaitingInput, "chat.approval.requested", now)
+		c.reportActivityRequest(ctx, domain.ActivityWaitingInput, "chat.approval.requested", now, event.RequestID)
 	case ports.ChatEventApprovalResolved:
 		c.reportInteractionResolved(ctx, "chat.approval.resolved", now)
 	case ports.ChatEventInputRequested:
-		c.reportActivity(ctx, domain.ActivityWaitingInput, "chat.input.requested", now)
+		c.reportActivityRequest(ctx, domain.ActivityWaitingInput, "chat.input.requested", now, event.RequestID)
 	case ports.ChatEventInputResolved:
 		c.reportInteractionResolved(ctx, "chat.input.resolved", now)
 	case ports.ChatEventCompacted:
@@ -5319,11 +5321,13 @@ func (c *Controller) reportActivity(
 	event string,
 	now time.Time,
 ) {
-	c.applyActivity(ctx, ports.ActivitySignal{State: state, Timestamp: now, Event: event})
+	c.reportActivityRequest(ctx, state, event, now, "")
 }
 
-// applyActivity reports a primary-session activity signal under this
-// controller's generation. Review controllers report none.
+func (c *Controller) reportActivityRequest(ctx context.Context, state domain.ActivityState, event string, now time.Time, requestID string) {
+	c.applyActivity(ctx, ports.ActivitySignal{State: state, Timestamp: now, Event: event, ChatRequestID: requestID})
+}
+
 func (c *Controller) applyActivity(ctx context.Context, signal ports.ActivitySignal) {
 	if c.activity == nil || c.reviewID != "" {
 		return

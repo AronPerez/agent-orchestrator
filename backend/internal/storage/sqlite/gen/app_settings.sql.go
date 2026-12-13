@@ -14,7 +14,7 @@ import (
 
 const getAppSettings = `-- name: GetAppSettings :one
 
-SELECT id, default_session_mode, updated_at, cloud_offering, harness_defaults, version_refresh, computer_use, session_retention_days, account_handoff, limit_history, commit_attribution, skill_sharing, bots_experience, a2ui_chat, canvas FROM app_settings WHERE id = 1
+SELECT id, default_session_mode, updated_at, cloud_offering, harness_defaults, version_refresh, computer_use, session_retention_days, account_handoff, limit_history, commit_attribution, skill_sharing, bots_experience, a2ui_chat, canvas, claude_in_chrome FROM app_settings WHERE id = 1
 `
 
 // Daemon-owned user preferences. One row, seeded by migration 0042, so a read
@@ -38,6 +38,7 @@ func (q *Queries) GetAppSettings(ctx context.Context) (AppSetting, error) {
 		&i.BotsExperience,
 		&i.A2uiChat,
 		&i.Canvas,
+		&i.ClaudeInChrome,
 	)
 	return i, err
 }
@@ -123,6 +124,20 @@ type SetCanvasParams struct {
 
 func (q *Queries) SetCanvas(ctx context.Context, arg SetCanvasParams) error {
 	_, err := q.db.ExecContext(ctx, setCanvas, arg.Canvas, arg.UpdatedAt)
+	return err
+}
+
+const setClaudeInChrome = `-- name: SetClaudeInChrome :exec
+UPDATE app_settings SET claude_in_chrome = ?, updated_at = ? WHERE id = 1
+`
+
+type SetClaudeInChromeParams struct {
+	ClaudeInChrome string
+	UpdatedAt      time.Time
+}
+
+func (q *Queries) SetClaudeInChrome(ctx context.Context, arg SetClaudeInChromeParams) error {
+	_, err := q.db.ExecContext(ctx, setClaudeInChrome, arg.ClaudeInChrome, arg.UpdatedAt)
 	return err
 }
 
