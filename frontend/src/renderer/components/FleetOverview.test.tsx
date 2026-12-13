@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { components } from "../../api/schema";
@@ -126,6 +126,13 @@ function fold(row: HTMLElement): HTMLElement {
 	fireEvent.click(within(row).getByRole("button", { name: /^Collapse / }));
 	expect(row).toHaveAttribute("aria-expanded", "false");
 	return row;
+}
+
+/** Where a card sits in the canvas's room: its place in the drawing with the pan and zoom applied. */
+function drawnAt(card: HTMLElement) {
+	const [x, y, k] = card.parentElement!.style.transform.match(/-?[\d.]+/g)!.map(Number);
+	const top = parseFloat(card.style.top);
+	return { left: x + k * parseFloat(card.style.left), top: y + k * top, bottom: y + k * (top + parseFloat(card.style.height)) };
 }
 
 describe("FleetOverview", () => {
@@ -545,28 +552,46 @@ describe("FleetOverview", () => {
 		expect(unknown).toHaveAccessibleName(/Parent on an unknown machine/);
 	});
 
-	it("uses tree keyboard navigation and opens sessions with Enter", () => {
+	it("moves along the drawing with the arrow keys and opens sessions with Enter", () => {
 		const onOpen = vi.fn();
-		const worker = session("worker", "Keyboard worker");
-		render(<FleetOverview localWorkspaces={[workspace("project", "Project", [worker])]} onOpen={onOpen} />);
+		const lead = session("lead", "Lead", "working", { kind: "orchestrator" });
+		const first = session("first", "First worker", "working", { parentSessionId: "lead" });
+		const second = session("second", "Second worker", "idle", { parentSessionId: "lead" });
+		render(<FleetOverview localWorkspaces={[workspace("project", "Project", [lead, first, second])]} onOpen={onOpen} />);
 
 		const machine = screen.getByRole("treeitem", { name: /This computer/ });
 		const project = screen.getByRole("treeitem", { name: /^Project/ });
-		const workerRow = screen.getByRole("treeitem", { name: /Keyboard worker/ });
+		const leadCard = screen.getByRole("treeitem", { name: /^Lead/ });
+		const firstCard = screen.getByRole("treeitem", { name: /^First worker/ });
+		const secondCard = screen.getByRole("treeitem", { name: /^Second worker/ });
 		machine.focus();
 
-		fireEvent.keyDown(machine, { key: "ArrowRight" });
+		// Down goes to the first card under this one, up to the card above it.
+		fireEvent.keyDown(machine, { key: "ArrowDown" });
 		expect(project).toHaveFocus();
-		fireEvent.keyDown(project, { key: "ArrowRight" });
-		expect(workerRow).toHaveFocus();
-		fireEvent.keyDown(workerRow, { key: "Enter" });
-		expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ id: "worker" }), undefined);
-		fireEvent.keyDown(workerRow, { key: "ArrowLeft" });
+		fireEvent.keyDown(project, { key: "ArrowDown" });
+		expect(leadCard).toHaveFocus();
+		fireEvent.keyDown(leadCard, { key: "ArrowDown" });
+		expect(firstCard).toHaveFocus();
+		// Left and right move along the cards that share a parent.
+		fireEvent.keyDown(firstCard, { key: "ArrowRight" });
+		expect(secondCard).toHaveFocus();
+		fireEvent.keyDown(secondCard, { key: "ArrowLeft" });
+		expect(firstCard).toHaveFocus();
+		fireEvent.keyDown(firstCard, { key: "Enter" });
+		expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ id: "first" }), undefined);
+		fireEvent.keyDown(firstCard, { key: "ArrowUp" });
+		expect(leadCard).toHaveFocus();
+		fireEvent.keyDown(leadCard, { key: "ArrowUp" });
 		expect(project).toHaveFocus();
-		// Left folds an open branch first, then steps out to the machine above it.
-		fireEvent.keyDown(project, { key: "ArrowLeft" });
+		// Enter folds a card that is not a session; Down on a folded card opens it again.
+		fireEvent.keyDown(project, { key: "Enter" });
 		expect(project).toHaveAttribute("aria-expanded", "false");
-		fireEvent.keyDown(project, { key: "ArrowLeft" });
+		fireEvent.keyDown(project, { key: "ArrowDown" });
+		expect(project).toHaveAttribute("aria-expanded", "true");
+		fireEvent.keyDown(project, { key: "End" });
+		expect(screen.getByRole("treeitem", { name: /^Second worker/ })).toHaveFocus();
+		fireEvent.keyDown(screen.getByRole("treeitem", { name: /^Second worker/ }), { key: "Home" });
 		expect(machine).toHaveFocus();
 	});
 
@@ -746,14 +771,16 @@ describe("FleetOverview", () => {
 		expect(project).toHaveTextContent("8 Working");
 		expect(screen.queryByText("Worker 0")).not.toBeInTheDocument();
 
+		// Opened, its eight working sessions are one stack; the stack opens into them.
 		await userEvent.click(project);
+		await userEvent.click(screen.getByRole("treeitem", { name: "8 Working" }));
 		expect(screen.getByText("Worker 0")).toBeInTheDocument();
 		expect(Object.values(JSON.parse(window.localStorage.getItem("ao.fleet.branch-state.v1") ?? "{}"))).toContain(false);
 
 		view.unmount();
 		render(<FleetOverview localWorkspaces={[workspace("project", "Busy project", busy)]} onOpen={vi.fn()} />);
 		expect(screen.getByRole("treeitem", { name: /^Busy project/ })).toHaveAttribute("aria-expanded", "true");
-		expect(screen.getByText("Worker 0")).toBeInTheDocument();
+		expect(screen.getByRole("treeitem", { name: "8 Working" })).toHaveAttribute("aria-expanded", "false");
 	});
 
 	it("evicts the oldest collapse choice when storage is full", async () => {
@@ -882,42 +909,291 @@ describe("FleetOverview", () => {
 		expect(screen.queryByText("Elsewhere")).not.toBeInTheDocument();
 	});
 
-	it("unfolds a session's details under its row and folds them with a second pick, Escape or Close", async () => {
+	it("opens a picked session's details in a panel beside the tree, and closes them with a second pick, Escape or the close button", async () => {
 		const onOpen = vi.fn();
 		const orchestrator = session("orch", "Coordinator", "working", { kind: "orchestrator" });
 		const worker = session("worker", "Picked worker", "working", { parentSessionId: "orch" });
 		const orphan = session("orphan", "Orphan", "working", { parentSessionId: "gone", parentHostId: "h_unpaired" });
 		render(<FleetOverview localWorkspaces={[workspace("project", "Project", [orchestrator, worker, orphan])]} onOpen={onOpen} />);
+		const panel = () => screen.queryByRole("complementary", { name: "Session details" });
 
-		const row = screen.getByRole("treeitem", { name: /^Picked worker/ });
-		expect(row).toHaveAttribute("aria-selected", "false");
-		await userEvent.click(row);
-		expect(row).toHaveAttribute("aria-selected", "true");
-		const details = screen.getByRole("group", { name: "Details for Picked worker" });
+		const card = screen.getByRole("treeitem", { name: /^Picked worker/ });
+		expect(card).toHaveAttribute("aria-selected", "false");
+		await userEvent.click(card);
+		expect(card).toHaveAttribute("aria-selected", "true");
+		const details = within(panel()!).getByRole("group", { name: "Details for Picked worker" });
 		expect(details).toHaveTextContent("Worker · Working");
 		expect(details).toHaveTextContent("Spawned by Coordinator");
-		// The details sit directly under the picked row.
-		expect(row.nextElementSibling).toBe(details);
+		expect(screen.getByRole("tree")).not.toContainElement(panel());
 		expect(onOpen).not.toHaveBeenCalled();
 
-		await userEvent.click(row);
-		expect(screen.queryByRole("group", { name: /^Details for/ })).not.toBeInTheDocument();
+		await userEvent.click(card);
+		expect(panel()).not.toBeInTheDocument();
 
-		row.focus();
-		fireEvent.keyDown(row, { key: " " });
-		expect(screen.getByRole("group", { name: "Details for Picked worker" })).toBeInTheDocument();
-		fireEvent.keyDown(row, { key: "Escape" });
-		expect(screen.queryByRole("group", { name: /^Details for/ })).not.toBeInTheDocument();
-		expect(row).toHaveFocus();
+		card.focus();
+		fireEvent.keyDown(card, { key: " " });
+		expect(within(panel()!).getByRole("group", { name: "Details for Picked worker" })).toBeInTheDocument();
+		fireEvent.keyDown(card, { key: "Escape" });
+		expect(panel()).not.toBeInTheDocument();
+		expect(card).toHaveFocus();
 
 		await userEvent.click(screen.getByRole("treeitem", { name: /^Orphan/ }));
-		expect(screen.getByRole("group", { name: "Details for Orphan" })).toHaveTextContent("Spawned by h_unpaired/gone");
+		expect(within(panel()!).getByRole("group", { name: "Details for Orphan" })).toHaveTextContent("Spawned by h_unpaired/gone");
 		await userEvent.click(screen.getByRole("treeitem", { name: /^Coordinator/ }));
-		expect(screen.queryByRole("group", { name: "Details for Orphan" })).not.toBeInTheDocument();
-		expect(screen.getByRole("group", { name: "Details for Coordinator" })).toHaveTextContent("No recorded parent");
-		await userEvent.click(screen.getByRole("button", { name: "Close details" }));
-		expect(screen.queryByRole("group", { name: /^Details for/ })).not.toBeInTheDocument();
+		expect(screen.getAllByRole("group", { name: /^Details for/ })).toHaveLength(1);
+		expect(within(panel()!).getByRole("group", { name: "Details for Coordinator" })).toHaveTextContent("No recorded parent");
+		await userEvent.click(within(panel()!).getAllByRole("button", { name: "Close details" })[0]!);
+		expect(panel()).not.toBeInTheDocument();
 		expect(screen.getByRole("treeitem", { name: /^Coordinator/ })).toHaveFocus();
+	});
+
+	describe("stacks", () => {
+		const lead = session("lead", "Lead", "working", { kind: "orchestrator" });
+		// A branch of eight or more starts folded, so each of these stays under that.
+		const workers = (count: number, status: WorkspaceSession["status"], name: string) =>
+			Array.from({ length: count }, (_, index) => session(`${name}-${index}`, `${name} ${index + 1}`, status, { parentSessionId: "lead" }));
+
+		it("piles five sessions in one state under their parent into one stack, and opens it into its sessions", async () => {
+			render(<FleetOverview localWorkspaces={[workspace("project", "Project", [lead, ...workers(5, "working", "Builder")])]} onOpen={vi.fn()} />);
+
+			const stack = screen.getByRole("treeitem", { name: "5 Working" });
+			expect(stack).toHaveAttribute("aria-expanded", "false");
+			expect(screen.queryByRole("treeitem", { name: /^Builder 1/ })).not.toBeInTheDocument();
+
+			await userEvent.click(stack);
+			expect(stack).toHaveAttribute("aria-expanded", "true");
+			const level = Number(stack.getAttribute("aria-level"));
+			for (const index of [1, 2, 3, 4, 5]) {
+				expect(screen.getByRole("treeitem", { name: new RegExp(`^Builder ${index},`) })).toHaveAttribute("aria-level", String(level + 1));
+			}
+
+			await userEvent.click(stack);
+			expect(screen.queryByRole("treeitem", { name: /^Builder 1/ })).not.toBeInTheDocument();
+		});
+
+		it("holds a stack where it is drawn when it opens into its tray", async () => {
+			render(<FleetOverview localWorkspaces={[workspace("project", "Project", [lead, ...workers(5, "working", "Builder")])]} onOpen={vi.fn()} />);
+			const stack = screen.getByRole("treeitem", { name: "5 Working" });
+			const place = drawnAt(stack);
+
+			await userEvent.click(stack);
+			expect(screen.getByRole("treeitem", { name: /^Builder 1,/ })).toBeInTheDocument();
+			expect(drawnAt(stack)).toEqual(place);
+		});
+
+		it("leaves four alone, and never piles sessions that need the person", () => {
+			render(
+				<FleetOverview
+					localWorkspaces={[
+						workspace("builders", "Builders", [lead, ...workers(4, "working", "Builder")]),
+						workspace("askers", "Askers", [lead, ...workers(5, "needs_input", "Asker")]),
+					]}
+					onOpen={vi.fn()}
+				/>,
+			);
+
+			expect(screen.getAllByRole("treeitem", { name: /^Builder \d/ })).toHaveLength(4);
+			expect(screen.getAllByRole("treeitem", { name: /^Asker \d/ })).toHaveLength(5);
+		});
+
+		it("draws every match while a state button narrows the fleet", async () => {
+			render(<FleetOverview localWorkspaces={[workspace("project", "Project", [lead, ...workers(5, "idle", "Sleeper")])]} onOpen={vi.fn()} />);
+
+			expect(screen.getByRole("treeitem", { name: "5 Idle" })).toBeInTheDocument();
+			await userEvent.click(within(screen.getByRole("group", { name: "Show one state" })).getByRole("button", { name: /^Idle/ }));
+			expect(screen.queryByRole("treeitem", { name: "5 Idle" })).not.toBeInTheDocument();
+			expect(screen.getAllByRole("treeitem", { name: /^Sleeper \d/ })).toHaveLength(5);
+		});
+	});
+
+	it("keeps a picked session picked while the fleet changes, and closes its panel once the session is gone", async () => {
+		const lead = session("lead", "Lead", "working", { kind: "orchestrator" });
+		const worker = (status: WorkspaceSession["status"]) => session("worker", "Picked worker", status, { parentSessionId: "lead" });
+		const fleet = (sessions: WorkspaceSession[]) => [workspace("project", "Project", sessions)];
+		const { rerender } = render(<FleetOverview localWorkspaces={fleet([lead, worker("working")])} onOpen={vi.fn()} />);
+		const panel = () => screen.queryByRole("complementary", { name: "Session details" });
+
+		await userEvent.click(screen.getByRole("treeitem", { name: /^Picked worker/ }));
+		expect(within(panel()!).getByRole("group", { name: "Details for Picked worker" })).toHaveTextContent("Worker · Working");
+
+		rerender(<FleetOverview localWorkspaces={fleet([lead, worker("idle")])} onOpen={vi.fn()} />);
+		expect(screen.getByRole("treeitem", { name: /^Picked worker/ })).toHaveAttribute("aria-selected", "true");
+		expect(within(panel()!).getByRole("group", { name: "Details for Picked worker" })).toHaveTextContent("Worker · Idle");
+
+		rerender(<FleetOverview localWorkspaces={fleet([lead])} onOpen={vi.fn()} />);
+		expect(panel()).not.toBeInTheDocument();
+	});
+
+	it("holds a card where it is drawn when the person opens or closes it, with its line still on it", () => {
+		const width = vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(1200);
+		const height = vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(700);
+		const lead = session("lead", "Lead", "working", { kind: "orchestrator" });
+		const statuses: WorkspaceSession["status"][] = ["working", "idle", "exited"];
+		const workers = statuses.map((status, index) => session(`worker-${index}`, `Worker ${index}`, status, { parentSessionId: "lead" }));
+		const { container } = render(<FleetOverview localWorkspaces={[workspace("project", "Project", [lead, ...workers])]} onOpen={vi.fn()} />);
+		const card = screen.getByRole("treeitem", { name: /^Lead/ });
+		// The arrowhead of the line into the card, measured from the card's corner.
+		const lineEnd = () => {
+			const line = [...container.querySelectorAll(".fleet-canvas-line-strong")].at(-1)!;
+			const [, , tipX, tipY] = line.lastElementChild!.getAttribute("d")!.match(/-?[\d.]+/g)!.map(Number);
+			const drawing = line.parentElement as unknown as SVGSVGElement;
+			return [
+				parseFloat(drawing.style.left || "0") + tipX - parseFloat(card.style.left),
+				parseFloat(drawing.style.top || "0") + tipY - parseFloat(card.style.top),
+			];
+		};
+		fireEvent.focus(card);
+		const place = drawnAt(card);
+		const end = lineEnd();
+
+		// Folded, the drawing is one card wide, so the card's place in it changes.
+		fold(card);
+		expect(drawnAt(card)).toEqual(place);
+		expect(lineEnd()).toEqual(end);
+
+		fireEvent.keyDown(card, { key: "ArrowDown" });
+		expect(card).toHaveAttribute("aria-expanded", "true");
+		expect(drawnAt(card)).toEqual(place);
+		expect(lineEnd()).toEqual(end);
+
+		// A click anywhere on a project card folds it, and it holds its place the same way.
+		const project = screen.getByRole("treeitem", { name: /^Project/ });
+		const projectPlace = drawnAt(project);
+		fireEvent.click(project);
+		expect(project).toHaveAttribute("aria-expanded", "false");
+		expect(drawnAt(project)).toEqual(projectPlace);
+		width.mockRestore();
+		height.mockRestore();
+	});
+
+	it("keeps the fitted drawing, and a card brought into view, above the zoom controls", async () => {
+		const width = vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(1200);
+		const height = vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(700);
+		// Machine, project and six sessions under each other are taller than the room.
+		const chain = Array.from({ length: 6 }, (_, index) =>
+			session(`link-${index}`, `Link ${index}`, "working", index ? { parentSessionId: `link-${index - 1}` } : {}));
+		render(<FleetOverview localWorkspaces={[workspace("project", "Project", chain)]} onOpen={vi.fn()} />);
+		const last = screen.getByRole("treeitem", { name: /^Link 5/ });
+		// The controls are 34px tall and sit 12px above the bottom edge.
+		const controlsTop = 700 - 46;
+
+		expect(Number(screen.getByRole("tree").getAttribute("data-zoom"))).toBeLessThan(1);
+		expect(drawnAt(last).bottom).toBeLessThanOrEqual(controlsTop);
+
+		await userEvent.click(screen.getByRole("button", { name: "Zoom in" }));
+		await userEvent.click(screen.getByRole("button", { name: "Zoom in" }));
+		expect(drawnAt(last).bottom).toBeGreaterThan(700);
+		fireEvent.keyDown(screen.getByRole("treeitem", { name: /^Link 0/ }), { key: "End" });
+		expect(last).toHaveFocus();
+		expect(drawnAt(last).bottom).toBeLessThanOrEqual(controlsTop);
+		width.mockRestore();
+		height.mockRestore();
+	});
+
+	it("stays fitted when its room changes, until the person moves the view or opens or closes a card", async () => {
+		let room = 1200;
+		const width = vi.spyOn(Element.prototype, "clientWidth", "get").mockImplementation(() => room);
+		const height = vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(700);
+		const resized: ResizeObserverCallback[] = [];
+		vi.stubGlobal("ResizeObserver", class {
+			constructor(callback: ResizeObserverCallback) {
+				resized.push(callback);
+			}
+			observe() {}
+			unobserve() {}
+			disconnect() {}
+		});
+		const resizeTo = (next: number) => {
+			room = next;
+			act(() => resized.forEach((callback) => callback([], {} as ResizeObserver)));
+		};
+		const lead = session("lead", "Lead", "working", { kind: "orchestrator" });
+		const statuses: WorkspaceSession["status"][] = ["working", "idle", "needs_input", "exited"];
+		const workers = statuses.map((status, index) => session(`worker-${index}`, `Worker ${index}`, status, { parentSessionId: "lead" }));
+		render(<FleetOverview localWorkspaces={[workspace("project", "Project", [lead, ...workers])]} onOpen={vi.fn()} />);
+		const zoom = () => Number(screen.getByRole("tree").getAttribute("data-zoom"));
+
+		expect(zoom()).toBe(1);
+		resizeTo(800);
+		expect(zoom()).toBeLessThan(1);
+		resizeTo(1200);
+		expect(zoom()).toBe(1);
+
+		// The details panel takes room too, but a picked card is kept in view at the size it had, not squeezed.
+		const card = screen.getByRole("treeitem", { name: /^Worker 0/ });
+		await userEvent.click(card);
+		resizeTo(860);
+		expect(zoom()).toBe(1);
+		fireEvent.keyDown(card, { key: "Escape" });
+		resizeTo(1200);
+		expect(zoom()).toBe(1);
+
+		await userEvent.click(screen.getByRole("button", { name: "Zoom in" }));
+		const chosen = zoom();
+		resizeTo(800);
+		expect(zoom()).toBe(chosen);
+
+		await userEvent.click(screen.getByRole("button", { name: "Fit to view" }));
+		expect(zoom()).toBeLessThan(1);
+		resizeTo(1200);
+		expect(zoom()).toBe(1);
+		// Opening a card is the person arranging the view too: the wider drawing is not squeezed into less room.
+		const folded = fold(screen.getByRole("treeitem", { name: /^Lead/ }));
+		await userEvent.click(screen.getByRole("button", { name: "Fit to view" }));
+		fireEvent.click(within(folded).getByRole("button", { name: /^Expand / }));
+		resizeTo(800);
+		expect(zoom()).toBe(1);
+
+		vi.unstubAllGlobals();
+		width.mockRestore();
+		height.mockRestore();
+	});
+
+	it("draws the line from the focused or picked card back to its machine stronger", () => {
+		const lead = session("lead", "Lead", "working", { kind: "orchestrator" });
+		const worker = session("worker", "Traced worker", "working", { parentSessionId: "lead" });
+		const other = session("other", "Other worker", "idle", { parentSessionId: "lead" });
+		const { container } = render(<FleetOverview localWorkspaces={[workspace("project", "Project", [lead, worker, other])]} onOpen={vi.fn()} />);
+		const strongLines = () => container.querySelectorAll(".fleet-canvas-line-strong").length;
+		const card = screen.getByRole("treeitem", { name: /^Traced worker/ });
+
+		expect(container.querySelectorAll(".fleet-canvas-line")).toHaveLength(4);
+		expect(strongLines()).toBe(0);
+		// Machine to project, project to lead, lead to this worker.
+		fireEvent.focus(card);
+		expect(strongLines()).toBe(3);
+		expect(container.querySelectorAll(".fleet-canvas-line")).toHaveLength(1);
+		fireEvent.blur(card);
+		expect(strongLines()).toBe(0);
+		fireEvent.keyDown(card, { key: " " });
+		fireEvent.blur(card);
+		expect(strongLines()).toBe(3);
+	});
+
+	it("keeps the view where the person left it when the fleet changes, and fits it again when they change what is shown", async () => {
+		const width = vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(1200);
+		const height = vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(700);
+		const fleet = (status: WorkspaceSession["status"]) => [workspace("project", "Project", [session("worker", "Steady worker", status)])];
+		const { rerender } = render(<FleetOverview localWorkspaces={fleet("working")} onOpen={vi.fn()} />);
+		const zoom = () => screen.getByRole("tree").getAttribute("data-zoom");
+
+		expect(zoom()).toBe("1.000");
+		await userEvent.click(screen.getByRole("button", { name: "Zoom out" }));
+		const chosen = zoom();
+		expect(chosen).not.toBe("1.000");
+
+		rerender(<FleetOverview localWorkspaces={fleet("idle")} onOpen={vi.fn()} />);
+		expect(screen.getByRole("treeitem", { name: /^Steady worker, Worker, Idle/ })).toBeInTheDocument();
+		expect(zoom()).toBe(chosen);
+
+		await userEvent.click(within(screen.getByRole("group", { name: "Show one state" })).getByRole("button", { name: /^Idle/ }));
+		expect(zoom()).toBe("1.000");
+		await userEvent.click(screen.getByRole("button", { name: "Zoom in" }));
+		expect(zoom()).not.toBe("1.000");
+		await userEvent.click(screen.getByRole("button", { name: "Fit to view" }));
+		expect(zoom()).toBe("1.000");
+		width.mockRestore();
+		height.mockRestore();
 	});
 
 	describe("narrowing by search and state", () => {

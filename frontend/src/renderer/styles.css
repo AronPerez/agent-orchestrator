@@ -10070,3 +10070,49 @@ html[data-window-inactive="true"] .animate-attention-card-pulse::before {
 html[data-window-inactive="true"] .multi-step-loader__shimmer {
 	animation-play-state: running, paused !important;
 }
+
+/* Fleet canvas: a dotted ground that pans and zooms with the drawing. The lines
+   follow the tree rails' weight, drawn stronger because here they carry the
+   structure; the picked or hovered card's path back to its machine is stronger
+   still. A closed stack shows two more card edges under it; that is a drawing of
+   a pile, not elevation. */
+.fleet-canvas {
+	--fleet-canvas-line: color-mix(in srgb, var(--color-text-muted) 42%, var(--color-bg-primary));
+	--fleet-canvas-line-strong: color-mix(in srgb, var(--color-text-primary) 78%, var(--color-bg-primary));
+	--fleet-canvas-edge: color-mix(in srgb, var(--color-text-primary) 9%, var(--color-bg-secondary));
+	background-image: radial-gradient(circle, color-mix(in srgb, var(--color-text-muted) 22%, transparent) 1px, transparent 1.5px);
+	touch-action: none;
+}
+
+.fleet-canvas-card {
+	transition: left 200ms ease-out, top 200ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.fleet-canvas-card {
+		transition: none;
+	}
+}
+
+.fleet-canvas-line path,
+.fleet-canvas-line-strong path {
+	fill: none;
+	stroke: var(--fleet-canvas-line);
+	stroke-width: 1.5px;
+}
+
+.fleet-canvas-line-strong path {
+	stroke: var(--fleet-canvas-line-strong);
+}
+
+.fleet-canvas-pile {
+	box-shadow:
+		0 5px 0 -2px var(--color-bg-secondary),
+		0 5px 0 -1px var(--fleet-canvas-edge),
+		0 10px 0 -5px var(--color-bg-secondary),
+		0 10px 0 -4px var(--fleet-canvas-edge);
+}
+
+.fleet-canvas-tray {
+	background-color: color-mix(in srgb, var(--color-bg-secondary) 40%, transparent);
+}
