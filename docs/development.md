@@ -7,7 +7,7 @@ How to set up, build, run, and test Agent Orchestrator locally.
 | Tool       | Minimum version | Notes                                                                  |
 | ---------- | --------------- | ---------------------------------------------------------------------- |
 | Go         | 1.27.4          | `go version` to check; install via [go.dev](https://go.dev/dl/)        |
-| Node.js    | 24         | `node --version`; install via [nodejs.org](https://nodejs.org/)        |
+| Node.js    | 24              | Use Node 26 for development and Node 24 for desktop packaging.          |
 | npm        | 10              | Ships with Node.js                                                     |
 | Nix (opt.) | -               | `nix develop` drops you into a shell with all deps; see `../flake.nix` |
 
@@ -188,6 +188,8 @@ desktop app (see `.agents/skills/ao-desktop-dev/SKILL.md`).
 
 ### Build
 
+Use `nvm use 24` before packaging. On Node 26, Electron Forge can exit successfully without writing the app. Run `nvm use` afterward to return to the development version.
+
 ```bash
 cd frontend
 npm run package        # Package for current platform
@@ -316,7 +318,7 @@ If CI fails on the schema.ts drift step of `codegen-drift`, the OpenAPI-generate
 npm run api
 ```
 
-If regeneration introduces unexpected diffs beyond your changes, check that your local tool versions match CI (Go 1.27.4+, Node 24, npm 10+).
+If regeneration introduces unexpected diffs beyond your changes, check that your local tool versions match CI (Go 1.27.4+, Node 26, npm 10+).
 
 ## OpenAPI spec and generated types
 

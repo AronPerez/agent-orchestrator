@@ -42,6 +42,9 @@
 		"test:e2e:renderer": "playwright test --grep \"@T0|@P0\"",
 		"api:ts": "openapi-typescript ../backend/internal/httpd/apispec/openapi.yaml -o src/api/schema.ts"
 	},
+	"overrides": {
+		"@electron/rebuild": "$@electron/rebuild"
+	},
 	"devDependencies": {
 		"@electron-forge/cli": "^7.8.0",
 		"@electron-forge/maker-base": "^7.8.0",
@@ -165,5 +168,8 @@
 	"optionalDependencies": {
 		"electron-installer-debian": "^3.2.0",
 		"electron-installer-redhat": "^3.4.0"
+	},
+	"allowScripts": {
+		"better-sqlite3@12.11.1": true
 	}
 }
