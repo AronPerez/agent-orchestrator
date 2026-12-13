@@ -5198,6 +5198,29 @@ describe("Sidebar", () => {
 		expect(webRow()).toBeNull();
 	});
 
+	it("opens a folded machine once a remote session opened before its host's list arrives shows up", async () => {
+		window.localStorage.setItem("ao.sidebar.machines-closed", JSON.stringify(["m4"]));
+		mockParams.hostId = "m4";
+		mockParams.projectId = "web";
+		mockParams.sessionId = "web-1";
+		const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+		const noop = vi.fn().mockResolvedValue(undefined);
+		const hosts = [{ hostId: "m4", label: "M4 Mini", url: "http://m4:3001", status: "connected" as const }];
+		const web = { ...workspace, id: "web", name: "web", hostId: "m4" };
+		const tree = (remoteWorkspaces: WorkspaceSummary[]) => (
+			<QueryClientProvider client={client}><TooltipProvider><SidebarProvider>
+				<Sidebar workspaces={[{ ...workspace, id: "alpha", name: "Alpha", sessions: [] }]} remoteHosts={hosts} remoteWorkspaces={remoteWorkspaces} onCloneProject={noop} onCreateProject={noop} onInitializeProject={noop} onRemoveProject={noop} onCreateRemoteProject={noop} onInitializeRemoteProject={noop} />
+			</SidebarProvider></TooltipProvider></QueryClientProvider>
+		);
+		const webRow = () => document.querySelector('li[data-project-id="web"][data-host-id="m4"]');
+		// The route is there before the host's sessions are.
+		const view = render(tree([{ ...web, sessions: [] }]));
+		expect(webRow()).toBeNull();
+
+		view.rerender(tree([{ ...web, sessions: [{ ...session, id: "web-1", workspaceId: "web", title: "Web task" }] }]));
+		await waitFor(() => expect(webRow()).not.toBeNull());
+	});
+
 	it("keeps a folded machine folded while it reconnects, showing only its status row", () => {
 		window.localStorage.setItem("ao.sidebar.machines-closed", JSON.stringify(["m4"]));
 		renderSidebar({

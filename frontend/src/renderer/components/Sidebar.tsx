@@ -894,7 +894,12 @@ export const Sidebar = memo(function Sidebar({
 	// Folded machine sections (see groupByMachine). Declared before the
 	// active-session reveal, which opens the section holding the session.
 	const [closedMachines, setClosedMachines] = useState<ReadonlySet<string>>(readClosedMachines);
+	// A remote session opened before its host's list arrived: its machine and
+	// project open once the session shows up, unless the person folds that
+	// machine first or moves on to another session.
+	const pendingRemoteReveal = useRef<{ sessionId: string; hostId: string; projectId: string } | null>(null);
 	const toggleMachine = useCallback((machineKey: string) => setClosedMachines((previous) => {
+		if (pendingRemoteReveal.current?.hostId === machineKey) pendingRemoteReveal.current = null;
 		const next = new Set(previous);
 		if (!next.delete(machineKey)) next.add(machineKey);
 		saveClosedMachines(next);
@@ -1018,6 +1023,9 @@ export const Sidebar = memo(function Sidebar({
 			: undefined;
 		// Its machine's section opens too, once per navigation: a fold made after
 		// this stays, as a project's does.
+		pendingRemoteReveal.current = remoteHostId && remoteProjectId && !remoteSession
+			? { sessionId: activeSessionKey, hostId: remoteHostId, projectId: remoteProjectId }
+			: null;
 		if (remoteHostId && remoteProjectId && remoteSession && !isOrchestratorSession(remoteSession)) openMachine(remoteHostId);
 		else if (activeProjectKey && !openedFromOrchestratorButton) openMachine(LOCAL_MACHINE_KEY);
 		if (remoteHostId && remoteProjectId && remoteSession && !isOrchestratorSession(remoteSession)) {
@@ -1055,6 +1063,29 @@ export const Sidebar = memo(function Sidebar({
 		return () => cancelAnimationFrame(frame);
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [activeSessionKey]);
+	useEffect(() => {
+		const pending = pendingRemoteReveal.current;
+		if (!pending) return;
+		if (pending.sessionId !== activeSessionKey) {
+			pendingRemoteReveal.current = null;
+			return;
+		}
+		const session = remoteWorkspaces
+			.find((workspace) => workspace.hostId === pending.hostId && workspace.id === pending.projectId)
+			?.sessions.find((candidate) => candidate.id === pending.sessionId);
+		if (!session) return;
+		pendingRemoteReveal.current = null;
+		// An orchestrator has no row, so nothing opens for it.
+		if (isOrchestratorSession(session)) return;
+		openMachine(pending.hostId);
+		const remoteKey = sessionUiKey(pending.projectId, pending.hostId);
+		setCollapsedRemoteProjects((prev) => {
+			if (!prev.has(remoteKey)) return prev;
+			const next = new Set(prev);
+			next.delete(remoteKey);
+			return next;
+		});
+	}, [activeSessionKey, openMachine, remoteWorkspaces]);
 
 	// agent-orchestrator's sidebar resize: drag the right edge (200-420px,
 	// persisted), double-click to reset to 240px. Drives --ao-sidebar-w on :root,
