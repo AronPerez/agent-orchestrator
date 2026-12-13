@@ -357,8 +357,6 @@ export type UiState = {
 	prView: boolean;
 	/** Compact Quick Details panel, left chat scroll scrubber, and modular right-sidebar tabs. Only takes effect in Developer mode. Default on; only an explicit "false" turns it off. */
 	modularSidebar: boolean;
-	/** Developer Mode preview of the redesigned left sidebar. Off by default; see lib/left-sidebar-v2. */
-	leftSidebarV2: boolean;
 	/** Local Project Settings → Instructions page for editing worker and orchestrator rules. Only takes effect in Developer mode. Default off. */
 	projectInstructions: boolean;
 	/** Developer Mode, macOS only: blur the desktop behind a translucent window. */
@@ -483,7 +481,6 @@ export type UiState = {
 	setPointerCursor: (enabled: boolean) => void;
 	setPRView: (enabled: boolean) => void;
 	setModularSidebar: (enabled: boolean) => void;
-	setLeftSidebarV2: (enabled: boolean) => void;
 	setProjectInstructions: (enabled: boolean) => void;
 	setWindowTranslucency: (enabled: boolean) => void;
 	setTerminalCopyOnSelect: (enabled: boolean) => void;
@@ -621,7 +618,6 @@ const diagnosticsStorageKey = "ao.diagnostics";
 const splitPanesStorageKey = "ao.splitPanes";
 const prViewStorageKey = "ao.prView";
 const modularSidebarStorageKey = "ao.modularSidebar";
-export const leftSidebarV2StorageKey = "ao.leftSidebarV2";
 const projectInstructionsStorageKey = "ao.projectInstructions";
 const terminalCopyOnSelectStorageKey = "ao.terminalCopyOnSelect";
 const terminalClickModeStorageKey = "ao.terminalClickMode";
@@ -825,6 +821,14 @@ let systemThemeChange = 0;
 const initialThemeStyle = readStoredThemeStyle();
 const initialDeveloperModeValue = initialDeveloperMode();
 
+// Left sidebar v2 was retired on 2026-12-13; its stored switch is dropped so a
+// person who had it on simply gets the current sidebar.
+try {
+	getLocalStorage()?.removeItem("ao.leftSidebarV2");
+} catch {
+	// A blocked store keeps the stale key; nothing reads it any more.
+}
+
 export const useUiStore = create<UiState>((set, get) => ({
 	workbenchTab: "changes",
 	isSidebarOpen: initialSidebarOpen(),
@@ -845,7 +849,6 @@ export const useUiStore = create<UiState>((set, get) => ({
 	pointerCursor: readStoredPointerCursor(),
 	prView: getLocalStorage()?.getItem(prViewStorageKey) === "true",
 	modularSidebar: getLocalStorage()?.getItem(modularSidebarStorageKey) !== "false",
-	leftSidebarV2: getLocalStorage()?.getItem(leftSidebarV2StorageKey) === "true",
 	projectInstructions: getLocalStorage()?.getItem(projectInstructionsStorageKey) === "true",
 	windowTranslucency: readStoredWindowTranslucency(),
 	terminalCopyOnSelect: initialTerminalCopyOnSelect(),
@@ -1020,15 +1023,6 @@ export const useUiStore = create<UiState>((set, get) => ({
 	setModularSidebar: (modularSidebar) => {
 		getLocalStorage()?.setItem(modularSidebarStorageKey, String(modularSidebar));
 		set({ modularSidebar });
-	},
-	setLeftSidebarV2: (leftSidebarV2) => {
-		// Best effort: a full or blocked store must not stop the switch itself.
-		try {
-			getLocalStorage()?.setItem(leftSidebarV2StorageKey, String(leftSidebarV2));
-		} catch {
-			// The choice still applies for this run.
-		}
-		set({ leftSidebarV2 });
 	},
 	setProjectInstructions: (projectInstructions) => {
 		getLocalStorage()?.setItem(projectInstructionsStorageKey, String(projectInstructions));
