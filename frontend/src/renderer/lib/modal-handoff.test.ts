@@ -1,5 +1,5 @@
-import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
-import { beginModalHandoff } from "./modal-handoff";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { beginModalHandoff as begin } from "./modal-handoff";
 
 const standIn = () => document.querySelector("[data-slot='modal-handoff-backdrop']");
 const flushObservers = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -12,17 +12,22 @@ function addOverlay(state?: "open" | "closed"): HTMLElement {
 	return overlay;
 }
 
+// End every handoff a test starts, so none of its timers outlives the test
+// (one that fires after jsdom is torn down fails the run with "document is
+// not defined").
+const running: Array<() => void> = [];
+const beginModalHandoff = () => {
+	const end = begin();
+	running.push(end);
+	return end;
+};
+
 afterEach(() => {
+	for (const end of running.splice(0)) end();
 	vi.useRealTimers();
 	document.body.innerHTML = "";
 	delete document.documentElement.dataset.modalHandoff;
 });
-
-// The real-timer cases leave a handoff's timers running (its 250 ms timeout,
-// then 50 ms to clear the fade flag). Let them fire while the DOM still
-// exists: run last in a CI worker, they fired after jsdom was torn down and
-// failed the run with "document is not defined".
-afterAll(() => new Promise((resolve) => setTimeout(resolve, 350)));
 
 describe("beginModalHandoff", () => {
 	it("holds a stand-in backdrop until the next modal's backdrop arrives, then marks that one", async () => {
@@ -70,5 +75,25 @@ describe("beginModalHandoff", () => {
 		expect(standIn()).toBeNull();
 		vi.advanceTimersByTime(50);
 		expect(document.documentElement.dataset.modalHandoff).toBeUndefined();
+	});
+
+	it("ends a waiting handoff at once and leaves no timer behind", () => {
+		vi.useFakeTimers();
+		const end = beginModalHandoff();
+		end();
+		expect(standIn()).toBeNull();
+		expect(document.documentElement.dataset.modalHandoff).toBeUndefined();
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it("cancels the fade-flag timer of a handoff that already finished", () => {
+		vi.useFakeTimers();
+		const end = beginModalHandoff();
+		vi.advanceTimersByTime(250);
+		expect(standIn()).toBeNull();
+		expect(vi.getTimerCount()).toBe(1);
+		end();
+		expect(document.documentElement.dataset.modalHandoff).toBeUndefined();
+		expect(vi.getTimerCount()).toBe(0);
 	});
 });
