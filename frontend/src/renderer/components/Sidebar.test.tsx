@@ -5217,8 +5217,46 @@ describe("Sidebar", () => {
 		const view = render(tree([{ ...web, sessions: [] }]));
 		expect(webRow()).toBeNull();
 
-		view.rerender(tree([{ ...web, sessions: [{ ...session, id: "web-1", workspaceId: "web", title: "Web task" }] }]));
-		await waitFor(() => expect(webRow()).not.toBeNull());
+		const scroll = vi.spyOn(Element.prototype, "scrollIntoView");
+		try {
+			view.rerender(tree([{ ...web, sessions: [{ ...session, id: "web-1", workspaceId: "web", title: "Web task" }] }]));
+			await waitFor(() => expect(webRow()).not.toBeNull());
+			// The active row is brought into view after the late reveal.
+			await waitFor(() => expect(scroll.mock.contexts.some((element) => (element as Element).getAttribute("aria-label")?.includes("Web task"))).toBe(true));
+		} finally {
+			scroll.mockRestore();
+		}
+	});
+
+	it("drops a pending remote reveal when a namesake session on another machine is opened", async () => {
+		window.localStorage.setItem("ao.sidebar.machines-closed", JSON.stringify(["m4", "m6"]));
+		mockParams.hostId = "m4";
+		mockParams.projectId = "web";
+		mockParams.sessionId = "web-1";
+		const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+		const noop = vi.fn().mockResolvedValue(undefined);
+		const hosts = [
+			{ hostId: "m4", label: "M4 Mini", url: "http://m4:3001", status: "connected" as const },
+			{ hostId: "m6", label: "M6 Mini", url: "http://m6:3001", status: "connected" as const },
+		];
+		const web = (hostId: string, loaded: boolean) => ({ ...workspace, id: "web", name: "web", hostId, sessions: loaded ? [{ ...session, id: "web-1", workspaceId: "web", title: `Web task ${hostId}` }] : [] });
+		const tree = (remoteWorkspaces: WorkspaceSummary[]) => (
+			<QueryClientProvider client={client}><TooltipProvider><SidebarProvider>
+				<Sidebar workspaces={[{ ...workspace, id: "alpha", name: "Alpha", sessions: [] }]} remoteHosts={hosts} remoteWorkspaces={remoteWorkspaces} onCloneProject={noop} onCreateProject={noop} onInitializeProject={noop} onRemoveProject={noop} onCreateRemoteProject={noop} onInitializeRemoteProject={noop} />
+			</SidebarProvider></TooltipProvider></QueryClientProvider>
+		);
+		const row = (hostId: string) => document.querySelector(`li[data-project-id="web"][data-host-id="${hostId}"]`);
+		// M4's session is pending; the person moves to the same id on M6, which is loaded.
+		const view = render(tree([web("m4", false), web("m6", true)]));
+		act(() => {
+			mockParams.hostId = "m6";
+			notifyRouteChange();
+		});
+		await waitFor(() => expect(row("m6")).not.toBeNull());
+		// M4 loads later: its machine stays folded.
+		view.rerender(tree([web("m4", true), web("m6", true)]));
+		await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+		expect(row("m4")).toBeNull();
 	});
 
 	it("keeps a folded machine folded while it reconnects, showing only its status row", () => {
