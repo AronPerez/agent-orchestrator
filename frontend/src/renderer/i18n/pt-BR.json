@@ -7122,6 +7122,7 @@
 	"fleet.detailsPanel": "Detalhes da sessão",
 	"fleet.closeDetails": "Fechar detalhes",
 	"fleet.stack": "{{count}} {{state}}",
+	"fleet.stacks": "Pilhas",
 	"fleet.noMatches": "Nenhuma sessão corresponde.",
 	"fleet.states": "Mostrar um estado",
 	"fleet.preview": "Dados de prévia · Sessões sintéticas, não a frota ativa.",

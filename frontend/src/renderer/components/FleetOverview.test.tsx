@@ -595,6 +595,31 @@ describe("FleetOverview", () => {
 		expect(machine).toHaveFocus();
 	});
 
+	it("folds and opens a session branch from the keyboard alone, without picking or opening the session", async () => {
+		const onOpen = vi.fn();
+		const lead = session("lead", "Lead", "working", { kind: "orchestrator" });
+		const worker = session("worker", "Only worker", "working", { parentSessionId: "lead" });
+		render(<FleetOverview localWorkspaces={[workspace("project", "Project", [lead, worker])]} onOpen={onOpen} />);
+		const user = userEvent.setup();
+		const card = screen.getByRole("treeitem", { name: /^Lead/ });
+
+		// Space picks a session and Enter opens it, so its chevron is the way to fold it: Tab reaches it from the card.
+		act(() => card.focus());
+		await user.tab();
+		expect(screen.getByRole("button", { name: "Collapse Lead" })).toHaveFocus();
+		await user.keyboard("{Enter}");
+		expect(card).toHaveAttribute("aria-expanded", "false");
+		expect(screen.getByRole("button", { name: "Expand Lead" })).toHaveFocus();
+		await user.keyboard(" ");
+		expect(card).toHaveAttribute("aria-expanded", "true");
+		expect(onOpen).not.toHaveBeenCalled();
+		expect(screen.queryByRole("complementary", { name: "Session details" })).not.toBeInTheDocument();
+
+		// Only the focused card's chevron is a tab stop, so Tab still leaves the tree after it.
+		const chevrons = screen.getAllByRole("button", { name: /^(Collapse|Expand) / });
+		expect(chevrons.filter((chevron) => chevron.tabIndex === 0)).toEqual([screen.getByRole("button", { name: "Collapse Lead" })]);
+	});
+
 	it("draws each machine once with its projects under it, this computer first and saved hosts in saved order", () => {
 		const remote = (id: string, name: string, hostId: string, status: WorkspaceSession["status"]) =>
 			workspace(id, name, [session(`${id}-worker`, `${name} worker`, status, { hostId })], { hostId });
@@ -1003,6 +1028,26 @@ describe("FleetOverview", () => {
 			await userEvent.click(within(screen.getByRole("group", { name: "Show one state" })).getByRole("button", { name: /^Idle/ }));
 			expect(screen.queryByRole("treeitem", { name: "5 Idle" })).not.toBeInTheDocument();
 			expect(screen.getAllByRole("treeitem", { name: /^Sleeper \d/ })).toHaveLength(5);
+			// Nothing piles while the fleet is narrowed, so there is nothing for the Stacks button to turn off.
+			expect(screen.getByRole("button", { name: "Stacks" })).toBeDisabled();
+			expect(screen.getByRole("button", { name: "Stacks" })).toHaveAttribute("aria-pressed", "false");
+		});
+
+		it("draws every session with Stacks turned off, and piles them again when it is turned back on", async () => {
+			render(<FleetOverview localWorkspaces={[workspace("project", "Project", [lead, ...workers(5, "working", "Builder")])]} onOpen={vi.fn()} />);
+			const stacks = screen.getByRole("button", { name: "Stacks" });
+
+			expect(stacks).toHaveAttribute("aria-pressed", "true");
+			expect(screen.getByRole("treeitem", { name: "5 Working" })).toBeInTheDocument();
+
+			await userEvent.click(stacks);
+			expect(stacks).toHaveAttribute("aria-pressed", "false");
+			expect(screen.queryByRole("treeitem", { name: "5 Working" })).not.toBeInTheDocument();
+			expect(screen.getAllByRole("treeitem", { name: /^Builder \d/ })).toHaveLength(5);
+
+			await userEvent.click(stacks);
+			expect(screen.getByRole("treeitem", { name: "5 Working" })).toBeInTheDocument();
+			expect(screen.queryByRole("treeitem", { name: /^Builder \d/ })).not.toBeInTheDocument();
 		});
 	});
 
@@ -1192,6 +1237,34 @@ describe("FleetOverview", () => {
 		expect(zoom()).not.toBe("1.000");
 		await userEvent.click(screen.getByRole("button", { name: "Fit to view" }));
 		expect(zoom()).toBe("1.000");
+		// Turning stacks off or on changes what is shown too; it is available once the state button is released.
+		await userEvent.click(within(screen.getByRole("group", { name: "Show one state" })).getByRole("button", { name: /^Idle/ }));
+		await userEvent.click(screen.getByRole("button", { name: "Zoom in" }));
+		expect(zoom()).not.toBe("1.000");
+		await userEvent.click(screen.getByRole("button", { name: "Stacks" }));
+		expect(zoom()).toBe("1.000");
+		width.mockRestore();
+		height.mockRestore();
+	});
+
+	it("draws cards as tiles below 50% zoom, still named for assistive technology and on hover", async () => {
+		const width = vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(1200);
+		const height = vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(700);
+		render(<FleetOverview localWorkspaces={[workspace("project", "Project", [session("worker", "Far worker")])]} onOpen={vi.fn()} />);
+		const tree = screen.getByRole("tree");
+		const zoomOut = screen.getByRole("button", { name: "Zoom out" });
+
+		// Three steps of 1.2 leave 58%, the fourth 48%.
+		for (let step = 0; step < 3; step += 1) await userEvent.click(zoomOut);
+		expect(tree).not.toHaveAttribute("data-tiles");
+		await userEvent.click(zoomOut);
+		expect(Number(tree.getAttribute("data-zoom"))).toBeLessThan(0.5);
+		expect(tree).toHaveAttribute("data-tiles");
+		const card = screen.getByRole("treeitem", { name: /^Far worker, Worker, Working/ });
+		expect(card).toHaveAttribute("title", "Far worker");
+
+		await userEvent.click(screen.getByRole("button", { name: "Zoom in" }));
+		expect(tree).not.toHaveAttribute("data-tiles");
 		width.mockRestore();
 		height.mockRestore();
 	});

@@ -6896,6 +6896,7 @@
 	"fleet.detailsPanel": "会话详情",
 	"fleet.closeDetails": "关闭详情",
 	"fleet.stack": "{{state}} {{count}} 个",
+	"fleet.stacks": "堆叠",
 	"fleet.noMatches": "没有匹配的会话。",
 	"fleet.states": "按状态筛选",
 	"fleet.preview": "预览数据 · 这是模拟会话，并非实时集群。",
