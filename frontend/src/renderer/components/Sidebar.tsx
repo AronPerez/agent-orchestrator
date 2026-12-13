@@ -4259,7 +4259,10 @@ function SectionDisclosure({
 	className,
 	trailing,
 	collapsible = true,
+	navKind = "section",
 }: {
+	/** The row's kind for the tree keyboard: a machine's label is "machine". */
+	navKind?: "section" | "machine";
 	icon?: ReactNode;
 	label: string;
 	open?: boolean;
@@ -4318,7 +4321,7 @@ function SectionDisclosure({
 					aria-expanded={open}
 					aria-label={label}
 					className="relative z-[1] flex min-w-0 flex-1 self-stretch items-center gap-2 pl-2.5 pr-2 text-left"
-					data-sidebar-nav-row="section"
+					data-sidebar-nav-row={navKind}
 					onClick={onToggle}
 					type="button"
 				>
@@ -4334,7 +4337,7 @@ function SectionDisclosure({
 			aria-expanded={open}
 			aria-label={label}
 			data-sidebar-nav-box=""
-			data-sidebar-nav-row="section"
+			data-sidebar-nav-row={navKind}
 			className={cn(
 				SECTION_ROW_CLASS,
 				NAV_ROW_HIGHLIGHT_HOST_CLASS,
@@ -4372,6 +4375,7 @@ function MachineSectionHeader({
 	return (
 		<SidebarMenuItem className="sidebar-expanded-chrome pt-1 first:pt-0" data-machine-header="" data-host-id={hostId}>
 			<SectionDisclosure
+				navKind="machine"
 				icon={<Monitor aria-hidden="true" />}
 				label={label}
 				open={open}

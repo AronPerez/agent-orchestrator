@@ -66,7 +66,9 @@ function toggleOf(row: HTMLElement): HTMLElement {
 }
 
 /** The row that holds this one: a session's project or Sessions section, a
- *  bot's Bots section; anything else, the section label above it. */
+ *  bot's Bots section, a hidden project's "N hidden" line, a project's (or a
+ *  "N hidden" or Show more line's) machine or section label, a machine's
+ *  Projects label. */
 function parentRow(row: HTMLElement, rows: HTMLElement[]): HTMLElement | null {
 	const kind = row.dataset.sidebarNavRow;
 	if (kind === "session") {
@@ -74,9 +76,26 @@ function parentRow(row: HTMLElement, rows: HTMLElement[]): HTMLElement | null {
 			?.querySelector<HTMLElement>('[data-sidebar-nav-row="project"], [data-sidebar-nav-row="section"]') ?? null;
 	}
 	if (kind === "bot") return row.closest("[data-bots-section]")?.querySelector<HTMLElement>('[data-sidebar-nav-row="section"]') ?? null;
+	const holders = kind === "show" ? ["toggle"] : kind === "machine" ? ["section"] : kind === "section" ? [] : ["machine", "section"];
 	for (let at = rows.indexOf(row) - 1; at >= 0; at--) {
-		if (rows[at]!.dataset.sidebarNavRow === "section") return rows[at]!;
+		if (holders.includes(rows[at]!.dataset.sidebarNavRow ?? "")) return rows[at]!;
 	}
+	return null;
+}
+
+/** The first row an open row holds, or null when it holds none on screen. */
+function firstChild(row: HTMLElement, rows: HTMLElement[]): HTMLElement | null {
+	const kind = row.dataset.sidebarNavRow;
+	if (kind === "project") {
+		const session = row.closest("li[data-project-id]")?.querySelector<HTMLElement>('[data-sidebar-nav-row="session"]');
+		return session && rows.includes(session) ? session : null;
+	}
+	const next = rows[rows.indexOf(row) + 1];
+	if (!next) return null;
+	const nextKind = next.dataset.sidebarNavRow;
+	if (kind === "toggle") return nextKind === "show" ? next : null;
+	if (kind === "machine") return nextKind === "machine" || nextKind === "section" ? null : next;
+	if (kind === "section") return nextKind === "section" ? null : next;
 	return null;
 }
 
@@ -156,8 +175,9 @@ export function useSidebarTreeKeyboard(): RefCallback<HTMLElement> {
 						lastRow = row;
 						row.focus();
 					} else if (expanded === "true") {
+						// Into its first child; an open row with nothing under it stays.
 						event.preventDefault();
-						focusRow(rows[index + 1]);
+						focusRow(firstChild(row, rows));
 					}
 					return;
 				case "ArrowLeft":

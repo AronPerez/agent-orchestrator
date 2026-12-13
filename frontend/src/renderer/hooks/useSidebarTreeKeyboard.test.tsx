@@ -40,3 +40,42 @@ describe("useSidebarTreeKeyboard", () => {
 		expect(screen.getByRole("button", { name: "Second" })).toHaveFocus();
 	});
 });
+
+function Tree() {
+	const treeRef = useSidebarTreeKeyboard();
+	return (
+		<div ref={treeRef}>
+			<button aria-expanded="true" data-sidebar-nav-row="section" type="button">Projects</button>
+			<button aria-expanded="true" data-sidebar-nav-row="machine" type="button">Empty box</button>
+			<button aria-expanded="true" data-sidebar-nav-row="machine" type="button">Build box</button>
+			<button data-sidebar-nav-row="project" type="button">web-app</button>
+			<button aria-expanded="true" data-sidebar-nav-row="toggle" type="button">1 hidden</button>
+			<button data-sidebar-nav-row="show" type="button">Show docs-site</button>
+		</div>
+	);
+}
+
+describe("useSidebarTreeKeyboard tree relationships", () => {
+	const focused = () => document.activeElement?.textContent;
+
+	it("stays on an open machine with nothing under it when Right is pressed", async () => {
+		const user = userEvent.setup();
+		render(<Tree />);
+		screen.getByRole("button", { name: "Empty box" }).focus();
+		await user.keyboard("{ArrowRight}");
+		expect(focused()).toBe("Empty box");
+	});
+
+	it("goes from a hidden project to its N hidden line, and from a project to its machine, with Left", async () => {
+		const user = userEvent.setup();
+		render(<Tree />);
+		screen.getByRole("button", { name: "Show docs-site" }).focus();
+		await user.keyboard("{ArrowLeft}");
+		expect(focused()).toBe("1 hidden");
+		screen.getByRole("button", { name: "web-app" }).focus();
+		await user.keyboard("{ArrowLeft}");
+		expect(focused()).toBe("Build box");
+		await user.keyboard("{ArrowRight}");
+		expect(focused()).toBe("web-app");
+	});
+});
