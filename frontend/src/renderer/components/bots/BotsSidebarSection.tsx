@@ -187,11 +187,13 @@ function LiveBotRow({ bot, active }: { bot: Bot; active: boolean }) {
 							active && "text-foreground",
 						)}
 						data-bot-row=""
+						data-sidebar-nav-box=""
 					>
 						<NavRowHighlight active={active} />
 						<Pressable
 							aria-current={active ? "page" : undefined}
 							aria-label={t("bots.sidebar.open", { name: bot.name })}
+							data-sidebar-nav-row="bot"
 							data-telemetry-id="sidebar.bot_row"
 							className="relative z-[1] flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg px-2.5 text-left outline-hidden focus-visible:ring-2 focus-visible:ring-sidebar-ring group-hover/bot-row:pr-9 group-focus-within/bot-row:pr-9"
 							onClick={() => void navigate({ to: "/bots/$botId", params: { botId: bot.id } })}

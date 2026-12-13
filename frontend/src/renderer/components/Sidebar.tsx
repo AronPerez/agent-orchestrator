@@ -184,6 +184,7 @@ import { SessionActivityGlyph, SessionMarkerIcon } from "./SessionMarkerGlyph";
 import { BotMascot } from "./bots/BotMascot";
 import { BotsSidebarRail, BotsSidebarSection } from "./bots/BotsSidebarSection";
 import { useBotsExperience } from "../hooks/useBotsExperience";
+import { useSidebarTreeKeyboard } from "../hooks/useSidebarTreeKeyboard";
 import { useStartBotCreation } from "../hooks/useBotCreation";
 import { isBotSession } from "../lib/bots";
 import { isLinuxPlatform, isMacPlatform } from "../lib/platform";
@@ -849,6 +850,9 @@ export const Sidebar = memo(function Sidebar({
 	// List behavior (force-open sections, lifted Show more caps) belongs to the
 	// icon rail only; toggling an offcanvas sidebar must not change any list.
 	const isIconRail = isCollapsed && collapsible === "icon";
+	// One Tab stop for the project and session tree; arrow keys between rows.
+	const sectionsRef = useRef<HTMLDivElement>(null);
+	useSidebarTreeKeyboard(sectionsRef);
 	useTelemetrySurface("sidebar", !isCollapsed || isIconRail);
 	const [expandedChromeVisible, setExpandedChromeVisible] = useState(!isCollapsed);
 	// One IPC subscription for both footer variants of the restart-to-update prompt.
@@ -1584,6 +1588,7 @@ export const Sidebar = memo(function Sidebar({
 			</div>
 
 			<SidebarContent
+				ref={sectionsRef}
 				aria-hidden={(isCollapsed && collapsible === "rail") || undefined}
 				inert={isCollapsed && collapsible === "rail"}
 				data-sidebar-sections=""
@@ -2511,6 +2516,7 @@ const ProjectItem = memo(function ProjectItem({
 						data-project-drag-row=""
 						data-project-id={workspace.id}
 						data-menu-open={menuOpen ? "" : undefined}
+						data-sidebar-nav-box=""
 						draggable={!workspace.hostId}
 						onDragStart={(event) => onProjectDragStart(event, workspace.id)}
 						onDragEnd={onProjectDragEnd}
@@ -2520,6 +2526,7 @@ const ProjectItem = memo(function ProjectItem({
 								{/* project-sidebar__proj-row */}
 								<SidebarMenuButton
 									data-telemetry-id="sidebar.project_row"
+									data-sidebar-nav-row="project"
 									aria-label={isStandalone
 										? hostLabel ? t("shell.toggleProject", { name: nameWithHost }) : undefined
 										: clickOpensOrchestrator
@@ -3177,6 +3184,7 @@ function ScratchpadSection({
 						aria-label={t("shell.archivedSessionsAria", { count: archivedCount })}
 						className={cn(SECTION_ROW_CLASS, NAV_ROW_HIGHLIGHT_HOST_CLASS, "mb-1 shrink-0 rounded-lg text-left text-muted-foreground")}
 						data-scratchpad-archived-row=""
+						data-sidebar-nav-row="more"
 						onClick={selection.goStandaloneBoard}
 					>
 						<Archive aria-hidden="true" className="size-icon-sm shrink-0" />
@@ -3601,6 +3609,7 @@ const SessionRow = memo(function SessionRow({
 				"hover:text-foreground",
 				active && "text-foreground",
 			)}
+			data-sidebar-nav-box=""
 			data-session-row=""
 			data-dragging={isDragging ? "true" : undefined}
 			data-preview-open={preview.open ? "" : undefined}
@@ -3636,6 +3645,7 @@ const SessionRow = memo(function SessionRow({
 					data-testid={session.hostId ? "remote-session-row" : undefined}
 					aria-keyshortcuts="F2"
 					data-telemetry-id="sidebar.session_row"
+					data-sidebar-nav-row="session"
 					aria-label={t("shell.openSession", { title: [session.title, hostLabel, cloud ? t("shell.cloudProjectBadge") : undefined].filter(Boolean).join(" · ") })}
 					className={cn(
 						"flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-lg py-0 text-left text-sm outline-hidden focus-visible:ring-2 focus-visible:ring-sidebar-ring",
@@ -4119,6 +4129,7 @@ export function HiddenProjectsGroup({
 					aria-label={machineLabel ? t("shell.hiddenProjectsOnMachineAria", { machine: machineLabel, count: workspaces.length }) : t("shell.hiddenProjectsAria", { count: workspaces.length })}
 					className={cn(SECTION_ROW_CLASS, NAV_ROW_HIGHLIGHT_HOST_CLASS, "rounded-lg text-left text-muted-foreground")}
 					data-hidden-projects-toggle=""
+					data-sidebar-nav-row="toggle"
 					onClick={() => setOpen((value) => !value)}
 					type="button"
 				>
@@ -4145,6 +4156,7 @@ export function HiddenProjectsGroup({
 									key={key}
 									className={cn(SIDEBAR_ROW_CLASS, "flex min-w-0 items-center rounded-lg pl-2.5 pr-1 text-sm font-medium text-muted-foreground")}
 									data-hidden-project-id={workspace.id}
+									data-sidebar-nav-box=""
 									data-host-id={workspace.hostId}
 								>
 									<span aria-hidden="true" className="inline-flex size-icon-sm shrink-0 translate-y-px items-center justify-center opacity-60">
@@ -4155,6 +4167,7 @@ export function HiddenProjectsGroup({
 										size="xs"
 										variant="quiet"
 										aria-label={t("shell.showHiddenProject", { name: nameWithHost })}
+										data-sidebar-nav-row="show"
 										data-project-hover-action=""
 										data-telemetry-id="sidebar.hidden_project_show"
 										onClick={() => show(workspace)}
@@ -4192,6 +4205,7 @@ function ShowMoreRow({
 	return (
 		<button
 			aria-label={label}
+			data-sidebar-nav-row="more"
 			className={cn(
 				SECTION_ROW_CLASS,
 				NAV_ROW_HIGHLIGHT_HOST_CLASS,
@@ -4253,6 +4267,7 @@ function SectionDisclosure({
 	if (trailing) {
 		return (
 			<div
+				data-sidebar-nav-box=""
 				className={cn(
 					SECTION_ROW_CLASS,
 					NAV_ROW_HIGHLIGHT_HOST_CLASS,
@@ -4273,6 +4288,7 @@ function SectionDisclosure({
 					aria-expanded={open}
 					aria-label={label}
 					className="relative z-[1] flex min-w-0 flex-1 self-stretch items-center gap-2 pl-2.5 pr-2 text-left"
+					data-sidebar-nav-row="section"
 					onClick={onToggle}
 					type="button"
 				>
@@ -4287,6 +4303,8 @@ function SectionDisclosure({
 		<Pressable
 			aria-expanded={open}
 			aria-label={label}
+			data-sidebar-nav-box=""
+			data-sidebar-nav-row="section"
 			className={cn(
 				SECTION_ROW_CLASS,
 				NAV_ROW_HIGHLIGHT_HOST_CLASS,

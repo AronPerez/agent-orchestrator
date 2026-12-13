@@ -1,0 +1,203 @@
+import { useEffect, type RefObject } from "react";
+
+/**
+ * Keyboard for the sidebar's project and session tree (DESIGN.md §4 and §11):
+ * one Tab stop, arrow keys between rows, as in Fleet and the Decisions list.
+ *
+ * - A row is an element marked `data-sidebar-nav-row` (a project, session,
+ *   bot, section label, "N hidden", Show more). Its box, the nearest
+ *   `data-sidebar-nav-box`, holds the row and the row's own buttons.
+ * - Up and Down move between rows, Home and End to the first and last.
+ *   Right opens a closed row, or moves into an open one; Left closes an open
+ *   row, or moves to the row that holds it.
+ * - Tab from a row goes through that row's own buttons (board, ⋯, a
+ *   section's +, a session's pin and archive), then leaves the tree; Shift+Tab
+ *   goes back the same way. Coming back in with Tab lands on the row last used.
+ * - Shift+F10 or the context-menu key opens the row's right-click menu.
+ * - Nothing here runs while a list is being dragged with the keyboard.
+ */
+const ROW = "[data-sidebar-nav-row]";
+const BOX = "[data-sidebar-nav-box]";
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+function isShown(element: HTMLElement, root: HTMLElement): boolean {
+	for (let node: HTMLElement | null = element; node && node !== root.parentElement; node = node.parentElement) {
+		if (node.hidden || node.inert || node.getAttribute("aria-hidden") === "true") return false;
+		if (node.ownerDocument.defaultView?.getComputedStyle(node).display === "none") return false;
+	}
+	return true;
+}
+
+function rowsIn(root: HTMLElement): HTMLElement[] {
+	return Array.from(root.querySelectorAll<HTMLElement>(ROW)).filter((row) => !(row as HTMLButtonElement).disabled && isShown(row, root));
+}
+
+function rowOf(element: Element | null): HTMLElement | null {
+	if (!(element instanceof HTMLElement)) return null;
+	if (element.matches(ROW)) return element;
+	return element.closest<HTMLElement>(BOX)?.querySelector<HTMLElement>(ROW) ?? null;
+}
+
+/** The row's own focusable controls, the row first, in document order. */
+function boxStops(row: HTMLElement, root: HTMLElement): HTMLElement[] {
+	const box = row.closest<HTMLElement>(BOX);
+	if (!box) return [row];
+	const stops = Array.from(box.querySelectorAll<HTMLElement>(FOCUSABLE)).filter((element) =>
+		// A nested box (a project's session rows) belongs to its own rows.
+		element.closest(BOX) === box && isShown(element, root) && (element === row || (element.tabIndex >= 0 && !element.matches(ROW))));
+	return stops.includes(row) ? stops : [row, ...stops];
+}
+
+/** The first focusable outside the tree, after it or before it. */
+function outside(root: HTMLElement, after: boolean): HTMLElement | null {
+	const all = Array.from(root.ownerDocument.querySelectorAll<HTMLElement>(FOCUSABLE)).filter((element) =>
+		!root.contains(element) && element.tabIndex >= 0 && !element.closest("[inert], [aria-hidden='true']"));
+	const position = (element: HTMLElement) => root.compareDocumentPosition(element);
+	if (after) return all.find((element) => position(element) & Node.DOCUMENT_POSITION_FOLLOWING) ?? null;
+	return all.filter((element) => position(element) & Node.DOCUMENT_POSITION_PRECEDING).at(-1) ?? null;
+}
+
+/** The control that opens or closes the row: a project row's folder toggle, else the row. */
+function toggleOf(row: HTMLElement): HTMLElement {
+	if (row.dataset.sidebarNavRow === "project") {
+		return row.parentElement?.querySelector<HTMLElement>("[data-project-folder]") ?? row;
+	}
+	return row;
+}
+
+/** The row that holds this one: a session's project or Sessions section, a
+ *  bot's Bots section; anything else, the section label above it. */
+function parentRow(row: HTMLElement, rows: HTMLElement[]): HTMLElement | null {
+	const kind = row.dataset.sidebarNavRow;
+	if (kind === "session") {
+		return row.closest("li[data-project-id], [data-scratchpad-section]")
+			?.querySelector<HTMLElement>('[data-sidebar-nav-row="project"], [data-sidebar-nav-row="section"]') ?? null;
+	}
+	if (kind === "bot") return row.closest("[data-bots-section]")?.querySelector<HTMLElement>('[data-sidebar-nav-row="section"]') ?? null;
+	for (let at = rows.indexOf(row) - 1; at >= 0; at--) {
+		if (rows[at]!.dataset.sidebarNavRow === "section") return rows[at]!;
+	}
+	return null;
+}
+
+export function useSidebarTreeKeyboard(rootRef: RefObject<HTMLElement | null>) {
+	useEffect(() => {
+		const root = rootRef.current;
+		if (!root) return;
+		const doc = root.ownerDocument;
+		let lastRow: HTMLElement | null = null;
+		let tabbing = false;
+
+		const focusRow = (row: HTMLElement | undefined | null) => {
+			if (!row) return;
+			lastRow = row;
+			row.focus();
+			row.scrollIntoView?.({ block: "nearest" });
+		};
+
+		const onKeyDown = (event: KeyboardEvent) => {
+			if (event.defaultPrevented || event.altKey || event.metaKey || event.ctrlKey) return;
+			const active = doc.activeElement;
+			if (!(active instanceof HTMLElement) || !root.contains(active)) return;
+			if (active.closest('[data-list-dragging="true"]') || active.matches("input, textarea, [contenteditable='true']")) return;
+			const row = rowOf(active);
+			if (!row) return;
+
+			if (event.key === "Tab") {
+				const stops = boxStops(row, root);
+				const at = stops.indexOf(active);
+				const next = event.shiftKey ? (at > 0 ? stops[at - 1] : outside(root, false)) : (at >= 0 && at < stops.length - 1 ? stops[at + 1] : outside(root, true));
+				if (!next) return;
+				event.preventDefault();
+				if (root.contains(next)) next.focus();
+				else {
+					lastRow = row;
+					next.focus();
+				}
+				return;
+			}
+			if (event.key === "F10" && event.shiftKey || event.key === "ContextMenu") {
+				event.preventDefault();
+				const rect = row.getBoundingClientRect();
+				row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: rect.left + Math.min(24, rect.width / 2), clientY: rect.top + rect.height / 2 }));
+				return;
+			}
+			if (event.shiftKey || active !== row) return;
+			const rows = rowsIn(root);
+			const index = rows.indexOf(row);
+			if (index < 0) return;
+			const expanded = toggleOf(row).getAttribute("aria-expanded") ?? row.getAttribute("aria-expanded");
+			switch (event.key) {
+				case "ArrowDown":
+					event.preventDefault();
+					focusRow(rows[index + 1]);
+					return;
+				case "ArrowUp":
+					event.preventDefault();
+					focusRow(rows[index - 1]);
+					return;
+				case "Home":
+					event.preventDefault();
+					focusRow(rows[0]);
+					return;
+				case "End":
+					event.preventDefault();
+					focusRow(rows.at(-1));
+					return;
+				case "ArrowRight":
+					if (expanded === "false") {
+						event.preventDefault();
+						toggleOf(row).click();
+						lastRow = row;
+						row.focus();
+					} else if (expanded === "true") {
+						event.preventDefault();
+						focusRow(rows[index + 1]);
+					}
+					return;
+				case "ArrowLeft":
+					event.preventDefault();
+					if (expanded === "true") {
+						toggleOf(row).click();
+						lastRow = row;
+						row.focus();
+					} else {
+						focusRow(parentRow(row, rows));
+					}
+					return;
+			}
+		};
+
+		// Tab into the tree lands on the row last used, not on whichever button
+		// happens to come first or last in the page.
+		const onDocKeyDown = (event: KeyboardEvent) => {
+			if (event.key !== "Tab") return;
+			tabbing = true;
+			requestAnimationFrame(() => { tabbing = false; });
+		};
+		const onFocusIn = (event: FocusEvent) => {
+			const target = event.target;
+			if (!(target instanceof HTMLElement)) return;
+			const from = event.relatedTarget;
+			const entering = tabbing && !(from instanceof Node && root.contains(from));
+			if (entering) {
+				const rows = rowsIn(root);
+				const landing = lastRow && lastRow.isConnected && rows.includes(lastRow) ? lastRow : rows[0];
+				if (landing && landing !== target) {
+					landing.focus();
+					return;
+				}
+			}
+			if (target.matches(ROW)) lastRow = target;
+		};
+
+		root.addEventListener("keydown", onKeyDown);
+		root.addEventListener("focusin", onFocusIn);
+		doc.addEventListener("keydown", onDocKeyDown, true);
+		return () => {
+			root.removeEventListener("keydown", onKeyDown);
+			root.removeEventListener("focusin", onFocusIn);
+			doc.removeEventListener("keydown", onDocKeyDown, true);
+		};
+	}, [rootRef]);
+}
