@@ -216,6 +216,8 @@ export function FleetCanvas({
 		else if (box.kind === "stack" || card?.expanded !== undefined) toggle(box);
 	};
 	const handleKeyDown = (event: KeyboardEvent<HTMLElement>, box: FleetCanvasBox) => {
+		const onChevron = event.target !== event.currentTarget;
+		if (onChevron && (event.key === "Enter" || event.key === " ")) return;
 		const siblings = childrenByKey.get(box.parentKey) ?? [];
 		const position = siblings.indexOf(box);
 		const card = cardsByKey.get(box.key);
@@ -322,7 +324,7 @@ export function FleetCanvas({
 							}}
 							onDoubleClick={(event) => event.stopPropagation()}
 							size="icon-xs"
-							tabIndex={-1}
+							tabIndex={tabStopKey === box.key ? 0 : -1}
 							variant="quiet"
 						>
 							{card.expanded ? <ChevronDown /> : <ChevronRight />}

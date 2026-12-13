@@ -595,6 +595,31 @@ describe("FleetOverview", () => {
 		expect(machine).toHaveFocus();
 	});
 
+	it("folds and opens a session branch from the keyboard alone, without picking or opening the session", async () => {
+		const onOpen = vi.fn();
+		const lead = session("lead", "Lead", "working", { kind: "orchestrator" });
+		const worker = session("worker", "Only worker", "working", { parentSessionId: "lead" });
+		render(<FleetOverview localWorkspaces={[workspace("project", "Project", [lead, worker])]} onOpen={onOpen} />);
+		const user = userEvent.setup();
+		const card = screen.getByRole("treeitem", { name: /^Lead/ });
+
+		// Space picks a session and Enter opens it, so its chevron is the way to fold it: Tab reaches it from the card.
+		act(() => card.focus());
+		await user.tab();
+		expect(screen.getByRole("button", { name: "Collapse Lead" })).toHaveFocus();
+		await user.keyboard("{Enter}");
+		expect(card).toHaveAttribute("aria-expanded", "false");
+		expect(screen.getByRole("button", { name: "Expand Lead" })).toHaveFocus();
+		await user.keyboard(" ");
+		expect(card).toHaveAttribute("aria-expanded", "true");
+		expect(onOpen).not.toHaveBeenCalled();
+		expect(screen.queryByRole("complementary", { name: "Session details" })).not.toBeInTheDocument();
+
+		// Only the focused card's chevron is a tab stop, so Tab still leaves the tree after it.
+		const chevrons = screen.getAllByRole("button", { name: /^(Collapse|Expand) / });
+		expect(chevrons.filter((chevron) => chevron.tabIndex === 0)).toEqual([screen.getByRole("button", { name: "Collapse Lead" })]);
+	});
+
 	it("draws each machine once with its projects under it, this computer first and saved hosts in saved order", () => {
 		const remote = (id: string, name: string, hostId: string, status: WorkspaceSession["status"]) =>
 			workspace(id, name, [session(`${id}-worker`, `${name} worker`, status, { hostId })], { hostId });
