@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { components } from "../../api/schema";
@@ -987,6 +987,54 @@ describe("FleetOverview", () => {
 			expect(screen.queryByRole("treeitem", { name: "5 Idle" })).not.toBeInTheDocument();
 			expect(screen.getAllByRole("treeitem", { name: /^Sleeper \d/ })).toHaveLength(5);
 		});
+	});
+
+	it("stays fitted when its room changes, until the person moves the view", async () => {
+		let room = 1200;
+		const width = vi.spyOn(Element.prototype, "clientWidth", "get").mockImplementation(() => room);
+		const height = vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(700);
+		const resized: ResizeObserverCallback[] = [];
+		vi.stubGlobal("ResizeObserver", class {
+			constructor(callback: ResizeObserverCallback) {
+				resized.push(callback);
+			}
+			observe() {}
+			unobserve() {}
+			disconnect() {}
+		});
+		const resizeTo = (next: number) => {
+			room = next;
+			act(() => resized.forEach((callback) => callback([], {} as ResizeObserver)));
+		};
+		const lead = session("lead", "Lead", "working", { kind: "orchestrator" });
+		const statuses: WorkspaceSession["status"][] = ["working", "idle", "needs_input", "exited"];
+		const workers = statuses.map((status, index) => session(`worker-${index}`, `Worker ${index}`, status, { parentSessionId: "lead" }));
+		render(<FleetOverview localWorkspaces={[workspace("project", "Project", [lead, ...workers])]} onOpen={vi.fn()} />);
+		const zoom = () => Number(screen.getByRole("tree").getAttribute("data-zoom"));
+
+		expect(zoom()).toBe(1);
+		resizeTo(800);
+		expect(zoom()).toBeLessThan(1);
+		resizeTo(1200);
+		expect(zoom()).toBe(1);
+
+		// The details panel takes room too, but a picked card is kept in view at the size it had, not squeezed.
+		const card = screen.getByRole("treeitem", { name: /^Worker 0/ });
+		await userEvent.click(card);
+		resizeTo(860);
+		expect(zoom()).toBe(1);
+		fireEvent.keyDown(card, { key: "Escape" });
+		resizeTo(1200);
+		expect(zoom()).toBe(1);
+
+		await userEvent.click(screen.getByRole("button", { name: "Zoom in" }));
+		const chosen = zoom();
+		resizeTo(800);
+		expect(zoom()).toBe(chosen);
+
+		vi.unstubAllGlobals();
+		width.mockRestore();
+		height.mockRestore();
 	});
 
 	it("draws the line from the focused or picked card back to its machine stronger", () => {

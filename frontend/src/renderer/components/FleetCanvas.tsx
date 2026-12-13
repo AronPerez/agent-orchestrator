@@ -79,6 +79,7 @@ export function FleetCanvas({
 	const behaviorRef = useRef<ZoomBehavior<HTMLDivElement, unknown>>(undefined);
 	const cardRefs = useRef(new Map<string, HTMLElement>());
 	const fittedView = useRef<string>(undefined);
+	const staysFitted = useRef(false);
 	const revealAfterLayout = useRef<string>(undefined);
 
 	const cardsByKey = useMemo(() => new Map(cards.map((card) => [card.key, card])), [cards]);
@@ -119,11 +120,13 @@ export function FleetCanvas({
 		if (!size.width || !size.height || !layout.width) return;
 		const k = Math.min(1, Math.max(MIN_ZOOM, Math.min((size.width - 2 * MARGIN) / layout.width, (size.height - 2 * MARGIN) / layout.height)));
 		applyTransform({ k, x: Math.max(MARGIN, (size.width - layout.width * k) / 2), y: MARGIN });
+		staysFitted.current = true;
 	};
 	const zoomBy = (factor: number) => {
 		const surface = surfaceRef.current;
 		const behavior = behaviorRef.current;
 		if (surface && behavior) select(surface).call(behavior.scaleBy, factor);
+		staysFitted.current = false;
 	};
 	const reveal = (key: string) => {
 		const surface = surfaceRef.current;
@@ -154,7 +157,8 @@ export function FleetCanvas({
 				if (event.type === "wheel") return (event as WheelEvent).ctrlKey || (event as WheelEvent).metaKey;
 				return !(event as MouseEvent).button && !(event.target as Element).closest('[role="treeitem"], button');
 			})
-			.on("zoom", (event: { transform: { x: number; y: number; k: number } }) => {
+			.on("zoom", (event: { sourceEvent: Event | null; transform: { x: number; y: number; k: number } }) => {
+				if (event.sourceEvent) staysFitted.current = false;
 				setTransform({ x: event.transform.x, y: event.transform.y, k: event.transform.k });
 			});
 		const selection = select(surface);
@@ -164,6 +168,7 @@ export function FleetCanvas({
 			event.preventDefault();
 			const { k } = zoomTransform(surface);
 			selection.call(behavior.translateBy, -event.deltaX / k, -event.deltaY / k);
+			staysFitted.current = false;
 		};
 		surface.addEventListener("wheel", pan, { passive: false });
 		const observer = new ResizeObserver(() => setSize({ width: surface.clientWidth, height: surface.clientHeight }));
@@ -183,6 +188,7 @@ export function FleetCanvas({
 	}, [viewKey, size.width, size.height]);
 	useEffect(() => {
 		if (selectedKey) reveal(selectedKey);
+		else if (staysFitted.current) fit();
 	}, [selectedKey, size.width, size.height]);
 	useEffect(() => {
 		if (!revealAfterLayout.current) return;

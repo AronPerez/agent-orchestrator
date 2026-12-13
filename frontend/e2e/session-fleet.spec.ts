@@ -10,11 +10,14 @@ test("project fleet shows hierarchy and a session's work @T0", async ({ page }, 
 	await page.getByRole("button", { name: "Fleet", exact: true }).click();
 	await expect(page.getByRole("region", { name: "Session fleet" })).toBeVisible();
 	await expect(page.getByText("Preview data · Synthetic sessions, not the live fleet.")).toBeVisible();
-	// The project tab is the shared fleet tree, scoped to this project and starting at its machine.
+	// The project tab is the shared fleet canvas, scoped to this project and starting at its machine.
 	await expect(page.getByRole("treeitem", { name: /^This computer/ })).toHaveAttribute("aria-level", "1");
 	await page.getByRole("treeitem", { name: /^Build screenshot-ready dashboard data, Manager/ }).click();
-	const details = page.getByRole("group", { name: "Selected session" });
+	// A picked session's details open in a panel beside the canvas, not inside it.
+	const panel = page.getByRole("complementary", { name: "Session details" });
+	const details = panel.getByRole("group", { name: "Selected session" });
 	await expect(details.getByRole("button", { name: "Open session" })).toBeVisible();
+	await expect(page.getByRole("tree", { name: "Session hierarchy" }).getByRole("group", { name: "Selected session" })).toHaveCount(0);
 	// Reports and messages are read in the session, not listed in Fleet.
 	await expect(details.getByText("Communication")).toHaveCount(0);
 	await page.screenshot({ path: testInfo.outputPath("fleet-dark.png"), fullPage: true });
@@ -22,10 +25,10 @@ test("project fleet shows hierarchy and a session's work @T0", async ({ page }, 
 	await expect(page.getByRole("treeitem", { name: /^Resolve reviewer feedback on terminal polish, Worker/ })).toHaveCount(0);
 	await page.getByRole("button", { name: "Expand Build screenshot-ready dashboard data" }).click();
 	await page.getByRole("treeitem", { name: /^Resolve reviewer feedback on terminal polish, Worker/ }).click();
-	// Picking another session moves the one details block under it.
+	// Picking another session swaps what the one panel shows.
 	await expect(page.getByRole("group", { name: "Selected session" })).toHaveCount(1);
 	await expect(details.getByText(/CI:/)).toBeVisible();
-	// The project's own search field narrows its Fleet tab: the match stays with the rows that lead to it.
+	// The project's own search field narrows its Fleet tab: the match stays with the cards that lead to it.
 	const rowCount = await page.getByRole("treeitem").count();
 	await page.getByRole("searchbox", { name: "Search through board" }).fill("reviewer feedback");
 	await expect(page.getByRole("treeitem")).toHaveCount(4);
