@@ -257,6 +257,7 @@ func (l *Lender) Status() browserruntime.Status {
 	return status
 }
 
+// StatusForSession returns the shared lending runtime's status.
 func (l *Lender) StatusForSession(_ domain.SessionID) browserruntime.Status {
 	return l.Status()
 }

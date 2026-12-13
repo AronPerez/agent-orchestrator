@@ -409,7 +409,7 @@ describe("registerRemotesIpc", () => {
 		const registry = new RemoteRegistry(async () => ({ base: "http://127.0.0.1:5000/token", previewUrl: (_sessionId, sourceUrl) => sourceUrl, resolvePreviewUrl: (_sessionId, viewedUrl) => viewedUrl, openLoopbackTunnel: async () => { throw new Error("no tunnel"); }, loopbackReach: async () => false, close }));
 		const ipc = fakeIpc();
 		const requireAccount = vi.fn(async () => { throw new Error("Sign in to AO Cloud to use remote hosts."); });
-		registerRemotes(ipc.ipcMain, { file, registry, requireAccount, getAccountId: async () => account, identity: async () => "h_local", probe: async () => "online" });
+		const remotes = registerRemotes(ipc.ipcMain, { file, registry, requireAccount, getAccountId: async () => account, identity: async () => "h_local", probe: async () => "online" });
 		const input = { label: "Local pairing", url: "http://192.0.2.9:3011", password: "local-password" };
 		await expect(ipc.invoke("remotes:add", input)).resolves.toBe("online");
 		expect(JSON.parse(await readFile(file, "utf8")).remotes).toContainEqual({ ...input, hostId: "h_local" });
@@ -418,10 +418,15 @@ describe("registerRemotesIpc", () => {
 		await expect(ipc.invoke("remotes:connect", input.url, "h_local")).resolves.toMatchObject({ hostId: "h_local", label: "Renamed" });
 		await expect(ipc.invoke("remotes:previewUrl", "h_local", "s_1", "http://localhost:3000")).resolves.toBe("http://localhost:3000");
 		await expect(ipc.invoke("remotes:resolvePreviewUrl", "h_local", "s_1", "http://localhost:3000")).resolves.toBe("http://localhost:3000");
+		await remotes.setLend("h_local", "browser", true);
+		expect(await remotes.lendHosts()).toContainEqual(expect.objectContaining({ hostId: "h_local", lend: { browser: true } }));
 		await ipc.invoke("remotes:disconnect", input.url);
 		expect(close).toHaveBeenCalledOnce();
 		await ipc.invoke("remotes:remove", input.url);
 		expect(JSON.parse(await readFile(file, "utf8")).remotes).toHaveLength(1);
+		expect(JSON.parse(await readFile(file, "utf8")).revoking).toContainEqual(expect.objectContaining({ hostId: "h_local", lend: { pendingOff: true } }));
+		await remotes.lendRevoked("h_local");
+		expect(JSON.parse(await readFile(file, "utf8")).revoking).toBeUndefined();
 		expect(requireAccount).not.toHaveBeenCalled();
 	});
 

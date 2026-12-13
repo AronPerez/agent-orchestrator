@@ -125,7 +125,7 @@ export type LendKind = "browser" | "screen";
 export type RemotesIpc = {
 	setLend: (hostId: string, kind: LendKind, on: boolean) => Promise<void>;
 	lendMoved: (hostId: string, to: { name: string; at: string }) => Promise<void>;
-	/** The signed-in account's hosts with a lend row on or a turn-off not yet delivered; none while signed out. */
+	/** Owned account hosts and local pairings with a lend row or an undelivered turn-off. */
 	lendHosts: () => Promise<RemoteEntry[]>;
 	/** Forgets a host's undelivered turn-off once the host has it. */
 	lendRevoked: (hostId: string) => Promise<void>;

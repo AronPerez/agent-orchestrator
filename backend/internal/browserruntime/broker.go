@@ -214,6 +214,7 @@ func New(log *slog.Logger, token ...string) *Broker {
 		connectionChanged: make(chan struct{}), token: runtimeToken, transport: TransportElectron, liveness: defaultLiveness, sessionScoped: true}
 }
 
+// SetSessionScoped enables per-session ownership; lending runtimes disable it.
 func (b *Broker) SetSessionScoped(enabled bool) {
 	b.mu.Lock()
 	b.sessionScoped = enabled
@@ -634,6 +635,7 @@ func (b *Broker) resolve(p *runtimePeer, msg wireMessage) {
 	ch <- pendingResult{value: value}
 }
 
+// Detach stops dispatch and waits for writes without closing the connection.
 func (b *Broker) Detach(conn net.Conn) bool {
 	b.mu.Lock()
 	var peer *runtimePeer

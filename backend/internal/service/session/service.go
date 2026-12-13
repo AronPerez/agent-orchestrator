@@ -2959,11 +2959,6 @@ func withSubagentActivity(rec domain.SessionRecord, subagents map[domain.Session
 	return rec
 }
 
-// failedLatestTurnLister is the optional store read behind LastTurnError.
-type failedLatestTurnLister interface {
-	ListFailedLatestTurns(ctx context.Context, ids []domain.SessionID) (map[domain.SessionID]string, error)
-}
-
 // lastTurnError is the error a failed latest Chat turn carries on the read
 // model's LastTurnError (the older, plain-text field of LastTurnFailure): the
 // provider's own words, or a fixed line when it gave none.
