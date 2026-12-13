@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { installFakeBridge } from "./support/fake-bridge";
+import { installFakeAgent, installFakeBridge } from "./support/fake-bridge";
 
 // Renderer evidence with synthetic data, not proof of live fleet relationships.
 test("project fleet shows hierarchy and a session's work @T0", async ({ page }, testInfo) => {
@@ -48,4 +48,27 @@ test("project fleet shows hierarchy and a session's work @T0", async ({ page }, 
 	await page.screenshot({ path: testInfo.outputPath("fleet-narrow.png"), fullPage: true });
 	await page.getByRole("button", { name: "Open session" }).click();
 	await expect(page).toHaveURL(/sessions\/demo-needs-input/);
+});
+
+test("a stack keeps its state dot when Fleet is zoomed out to tiles @T0", async ({ page }) => {
+	await page.setViewportSize({ width: 1280, height: 900 });
+	await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "dark" });
+	// Sessions in one state with nothing under them pile into one stack from five up.
+	await installFakeAgent(page, {
+		workers: Array.from({ length: 5 }, (_, index) => ({ id: `piled-${index}`, title: `Piled worker ${index + 1}` })),
+	});
+	await page.goto("/#/fleet");
+	const tree = page.getByRole("tree", { name: "Session hierarchy" });
+	const stack = tree.getByRole("treeitem", { name: /^\d+ Working$/ });
+	const dot = stack.locator(".fleet-canvas-mark");
+	await expect(stack).toBeVisible();
+	const colour = await dot.evaluate((element) => getComputedStyle(element).backgroundColor);
+	expect(colour).not.toBe("rgba(0, 0, 0, 0)");
+
+	const zoomOut = page.getByRole("button", { name: "Zoom out" });
+	for (let step = 0; step < 8 && (await tree.getAttribute("data-tiles")) === null; step += 1) await zoomOut.click();
+	await expect(tree).toHaveAttribute("data-tiles", "");
+	// A tile hides the stack's label, so the dot is all that still says its state.
+	await expect(stack.getByText(/^\d+ Working$/)).toBeHidden();
+	await expect(dot).toHaveCSS("background-color", colour);
 });
