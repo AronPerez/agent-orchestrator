@@ -110,8 +110,7 @@ if [ "$skip_build" -eq 0 ]; then
   # @electron/packager 18's extract-zip@2/yauzl@2 silently stalls unzipping
   # Electron on Node >= 26 (promise never settles), so `package` hangs forever.
   # ponytail: drop this once packager stops using extract-zip.
-  # Switch to the repo's .nvmrc when nvm is installed; the check below catches the rest.
-  node_want=$(cat "$repo_root/.nvmrc")
+  node_want=24
   nvm_sh="${NVM_DIR:-$HOME/.nvm}/nvm.sh"
   [ -s "$nvm_sh" ] || nvm_sh="$(brew --prefix nvm 2>/dev/null || true)/nvm.sh"
   if [ -s "$nvm_sh" ]; then
@@ -121,7 +120,7 @@ if [ "$skip_build" -eq 0 ]; then
   node_major=$(node -p 'process.versions.node.split(".")[0]')
   if [ "$node_major" -ge 26 ]; then
     echo "error: Node $(node -v) hangs electron-forge package (extract-zip unzip stall)." >&2
-    echo "       Use Node $node_want: nvm use && $0" >&2
+    echo "       Use Node $node_want: nvm use $node_want && $0" >&2
     exit 1
   fi
   # `package`, not `make`: this script installs the .app from out/, so the zip
