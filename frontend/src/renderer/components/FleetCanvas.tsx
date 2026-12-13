@@ -31,6 +31,7 @@ export type FleetCanvasHandle = { focusCard: (key: string) => void };
 const MIN_ZOOM = 0.1;
 const MAX_ZOOM = 1.5;
 const ZOOM_STEP = 1.2;
+const TILE_ZOOM = 0.5;
 const MARGIN = 24;
 const CONTROLS_CLEARANCE = 56;
 const COUNT_LINE_HEIGHT = 18;
@@ -71,6 +72,7 @@ export function FleetCanvas({
 }) {
 	const { t } = useTranslation();
 	const [openStacks, setOpenStacks] = useState<ReadonlySet<string>>(new Set());
+	const [stacksOn, setStacksOn] = useState(true);
 	const [transform, setTransform] = useState({ x: 0, y: 0, k: 1 });
 	const [size, setSize] = useState({ width: 0, height: 0 });
 	const [shift, setShift] = useState({ x: 0, y: 0 });
@@ -84,6 +86,8 @@ export function FleetCanvas({
 	const staysFitted = useRef(false);
 	const held = useRef<{ key: string; x: number; y: number }>(undefined);
 
+	const piles = pile && stacksOn;
+	const shown = `${viewKey}\n${stacksOn}`;
 	const cardsByKey = useMemo(() => new Map(cards.map((card) => [card.key, card])), [cards]);
 	const layout = useMemo(
 		() => layoutFleetCanvas(
@@ -93,9 +97,9 @@ export function FleetCanvas({
 				pileState: card.pileState,
 				below: card.counts ? COUNTS_GAP + (card.countLines ?? 1) * COUNT_LINE_HEIGHT : 0,
 			})),
-			{ pile, openStacks },
+			{ pile: piles, openStacks },
 		),
-		[cards, pile, openStacks],
+		[cards, piles, openStacks],
 	);
 	const boxesByKey = useMemo(() => new Map(layout.boxes.map((box) => [box.key, box])), [layout]);
 	const childrenByKey = useMemo(() => {
@@ -185,10 +189,10 @@ export function FleetCanvas({
 		};
 	}, []);
 	useEffect(() => {
-		if (!size.width || !size.height || fittedView.current === viewKey) return;
-		fittedView.current = viewKey;
+		if (!size.width || !size.height || fittedView.current === shown) return;
+		fittedView.current = shown;
 		fit();
-	}, [viewKey, size.width, size.height]);
+	}, [shown, size.width, size.height]);
 	useEffect(() => {
 		if (selectedKey) reveal(selectedKey);
 		else if (staysFitted.current) fit();
@@ -276,10 +280,11 @@ export function FleetCanvas({
 					aria-label={view.label}
 					className={cn(cardClassName, "gap-2 pl-3 pr-2", !pileOf.open && "fleet-canvas-pile")}
 					data-fleet-stack={pileOf.state}
+					title={view.label}
 				>
-					<span aria-hidden="true" className={cn("size-2 shrink-0 rounded-full", view.dotClassName)} />
-					<span className="min-w-0 flex-1 truncate">{view.label}</span>
-					<span aria-hidden="true" className="text-muted-foreground">
+					<span aria-hidden="true" className={cn("fleet-canvas-mark size-2 shrink-0 rounded-full", view.dotClassName)} />
+					<span className="fleet-canvas-detail min-w-0 flex-1 truncate">{view.label}</span>
+					<span aria-hidden="true" className="fleet-canvas-fold text-muted-foreground">
 						{pileOf.open ? <ChevronDown className="size-icon-sm" /> : <ChevronRight className="size-icon-sm" />}
 					</span>
 				</div>
@@ -299,10 +304,10 @@ export function FleetCanvas({
 					className={cn(cardClassName, "gap-2.5 pl-2 pr-1.5", selected && "border-border-strong bg-interactive-hover", card.muted && "text-muted-foreground")}
 					title={card.title}
 				>
-					<span className={cn("flex size-8 shrink-0 items-center justify-center rounded-md bg-background text-muted-foreground", card.iconClassName)}>
+					<span className={cn("fleet-canvas-mark flex size-8 shrink-0 items-center justify-center rounded-md bg-background text-muted-foreground", card.iconClassName)}>
 						{card.icon}
 					</span>
-					<span className="flex min-w-0 flex-1 flex-col">
+					<span className="fleet-canvas-detail flex min-w-0 flex-1 flex-col">
 						<span className="truncate font-medium leading-5">{card.title}</span>
 						{facts.length ? (
 							<span className="truncate text-xs leading-4 text-muted-foreground">
@@ -318,6 +323,7 @@ export function FleetCanvas({
 					{card.expanded === undefined ? null : (
 						<Button
 							aria-label={card.foldLabel}
+							className="fleet-canvas-fold"
 							onClick={(event) => {
 								event.stopPropagation();
 								toggle(box);
@@ -331,7 +337,7 @@ export function FleetCanvas({
 						</Button>
 					)}
 					{card.counts ? (
-						<span className="absolute left-0 top-full mt-2 flex w-full flex-wrap content-start justify-center gap-x-3 gap-y-0.5 font-normal [&>span]:justify-center">
+						<span className="fleet-canvas-detail absolute left-0 top-full mt-2 flex w-full flex-wrap content-start justify-center gap-x-3 gap-y-0.5 font-normal [&>span]:justify-center">
 							{card.counts}
 						</span>
 					) : null}
@@ -359,6 +365,7 @@ export function FleetCanvas({
 		<div
 			aria-label={label}
 			className="fleet-canvas relative min-h-0 min-w-0 flex-1 cursor-grab overflow-clip active:cursor-grabbing"
+			data-tiles={transform.k < TILE_ZOOM ? "" : undefined}
 			data-zoom={transform.k.toFixed(3)}
 			onBlur={() => setHasFocus(false)}
 			onFocus={() => setHasFocus(true)}
@@ -396,6 +403,8 @@ export function FleetCanvas({
 				<span className="w-10 text-center text-xs tabular-nums text-muted-foreground">{Math.round(transform.k * 100)}%</span>
 				<Button aria-label={t("fleet.zoomIn")} onClick={() => zoomBy(ZOOM_STEP)} size="icon-sm" variant="quiet"><Plus /></Button>
 				<Button aria-label={t("fleet.fitToView")} onClick={fit} size="icon-sm" variant="quiet"><Maximize2 /></Button>
+				<span aria-hidden="true" className="mx-1 h-4 w-px bg-border" />
+				<Button aria-pressed={piles} disabled={!pile} onClick={() => setStacksOn((on) => !on)} size="sm" variant="quiet">{t("fleet.stacks")}</Button>
 			</div>
 		</div>
 	);

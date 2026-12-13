@@ -6914,6 +6914,7 @@
 	"fleet.detailsPanel": "세션 세부 정보",
 	"fleet.closeDetails": "세부 정보 닫기",
 	"fleet.stack": "{{state}} {{count}}개",
+	"fleet.stacks": "스택",
 	"fleet.noMatches": "일치하는 세션이 없습니다.",
 	"fleet.states": "상태별로 보기",
 	"fleet.preview": "미리보기 데이터 · 실제 운영 중인 그룹이 아닌 예시 세션입니다.",

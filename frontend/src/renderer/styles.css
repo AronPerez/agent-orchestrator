@@ -10116,3 +10116,17 @@ html[data-window-inactive="true"] .multi-step-loader__shimmer {
 .fleet-canvas-tray {
 	background-color: color-mix(in srgb, var(--color-bg-secondary) 40%, transparent);
 }
+
+.fleet-canvas[data-tiles] .fleet-canvas-detail {
+	visibility: hidden;
+}
+
+.fleet-canvas[data-tiles] .fleet-canvas-card:not(:hover, :focus-within) .fleet-canvas-fold {
+	opacity: 0;
+}
+
+.fleet-canvas[data-tiles] .fleet-canvas-mark {
+	background-color: transparent;
+	transform: scale(1.9);
+	transform-origin: left center;
+}

@@ -6914,6 +6914,7 @@
 	"fleet.detailsPanel": "Sitzungsdetails",
 	"fleet.closeDetails": "Details schließen",
 	"fleet.stack": "{{count}} {{state}}",
+	"fleet.stacks": "Stapel",
 	"fleet.noMatches": "Keine passenden Sitzungen.",
 	"fleet.states": "Einen Status anzeigen",
 	"fleet.preview": "Vorschaudaten · Synthetische Sitzungen, nicht die aktive Flotte.",

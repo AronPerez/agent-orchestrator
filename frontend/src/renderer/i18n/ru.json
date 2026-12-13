@@ -7295,6 +7295,7 @@
 	"fleet.detailsPanel": "Сведения о сессии",
 	"fleet.closeDetails": "Закрыть сведения",
 	"fleet.stack": "{{count}} {{state}}",
+	"fleet.stacks": "Стопки",
 	"fleet.noMatches": "Нет подходящих сессий.",
 	"fleet.states": "Показать одно состояние",
 	"fleet.preview": "Preview data · Synthetic sessions, not the live fleet.",

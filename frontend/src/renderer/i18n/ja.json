@@ -6914,6 +6914,7 @@
 	"fleet.detailsPanel": "セッションの詳細",
 	"fleet.closeDetails": "詳細を閉じる",
 	"fleet.stack": "{{state}} {{count}}件",
+	"fleet.stacks": "スタック",
 	"fleet.noMatches": "一致するセッションはありません。",
 	"fleet.states": "状態で絞り込む",
 	"fleet.preview": "プレビューデータ · 実際の稼働中セッションではなく、サンプルです。",

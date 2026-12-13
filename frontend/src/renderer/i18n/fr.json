@@ -7122,6 +7122,7 @@
 	"fleet.detailsPanel": "Détails de la session",
 	"fleet.closeDetails": "Fermer les détails",
 	"fleet.stack": "{{count}} {{state}}",
+	"fleet.stacks": "Piles",
 	"fleet.noMatches": "Aucune session ne correspond.",
 	"fleet.states": "Afficher un seul état",
 	"fleet.preview": "Aperçu · Sessions synthétiques, pas le parc actif.",

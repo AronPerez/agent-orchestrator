@@ -6943,6 +6943,7 @@
 	"fleet.detailsPanel": "Session details",
 	"fleet.closeDetails": "Close details",
 	"fleet.stack": "{{count}} {{state}}",
+	"fleet.stacks": "Stacks",
 	"fleet.noMatches": "No sessions match.",
 	"fleet.states": "Show one state",
 	"fleet.preview": "Preview data · Synthetic sessions, not the live fleet.",

@@ -7009,6 +7009,7 @@
 	"fleet.detailsPanel": "Oturum ayrıntıları",
 	"fleet.closeDetails": "Ayrıntıları kapat",
 	"fleet.stack": "{{count}} {{state}}",
+	"fleet.stacks": "Yığınlar",
 	"fleet.noMatches": "Eşleşen oturum yok.",
 	"fleet.states": "Tek bir durumu göster",
 	"fleet.preview": "Preview data · Synthetic sessions, not the live fleet.",
