@@ -113,3 +113,76 @@ describe("Sidebar session rows with the real DndContext", () => {
 		expect(screen.getByLabelText("Rename fix login")).toHaveFocus();
 	});
 });
+
+describe("Sidebar tree keyboard: one Tab stop, arrow keys between rows", () => {
+	const sections = () => document.querySelector("[data-sidebar-sections]") as HTMLElement;
+	const projectRow = () => document.querySelector<HTMLElement>('[data-sidebar-nav-row="project"]')!;
+	const label = () => (document.activeElement as HTMLElement | null)?.getAttribute("aria-label") ?? document.activeElement?.textContent;
+	// Session rows in the order the list shows them.
+	const sessionRows = () => Array.from(document.querySelectorAll<HTMLElement>('[data-sidebar-nav-row="session"]'));
+
+	it("moves between rows with Up, Down, Home and End", async () => {
+		const user = userEvent.setup();
+		renderSidebar();
+		projectRow().focus();
+		const [first, second] = sessionRows();
+		await user.keyboard("{ArrowDown}");
+		expect(first).toHaveFocus();
+		await user.keyboard("{ArrowDown}");
+		expect(second).toHaveFocus();
+		await user.keyboard("{ArrowUp}{ArrowUp}");
+		expect(projectRow()).toHaveFocus();
+		await user.keyboard("{Home}");
+		expect(label()).toBe("Projects");
+		await user.keyboard("{End}");
+		expect(second).toHaveFocus();
+	});
+
+	it("goes from a session to its project with Left, folds it with Left and opens it with Right", async () => {
+		const user = userEvent.setup();
+		renderSidebar();
+		screen.getByLabelText("Open second task").focus();
+		await user.keyboard("{ArrowLeft}");
+		expect(projectRow()).toHaveFocus();
+		expect(projectRow()).toHaveAttribute("aria-expanded", "true");
+
+		await user.keyboard("{ArrowLeft}");
+		expect(projectRow()).toHaveAttribute("aria-expanded", "false");
+		expect(screen.queryByLabelText("Open fix login")).toBeNull();
+		expect(projectRow()).toHaveFocus();
+		expect(navigateMock).not.toHaveBeenCalled();
+
+		await user.keyboard("{ArrowRight}");
+		expect(projectRow()).toHaveAttribute("aria-expanded", "true");
+		await user.keyboard("{ArrowRight}");
+		expect(sessionRows()[0]).toHaveFocus();
+	});
+
+	it("tabs through the row's own buttons, then out of the tree", async () => {
+		const user = userEvent.setup();
+		renderSidebar();
+		projectRow().focus();
+		const buttons = Array.from(projectRow().closest("[data-sidebar-nav-box]")!.querySelectorAll("[data-project-actions] button"));
+		expect(buttons.length).toBeGreaterThan(0);
+		for (const button of buttons) {
+			await user.tab();
+			expect(button).toHaveFocus();
+		}
+		await user.tab();
+		expect(sections().contains(document.activeElement)).toBe(false);
+		// The session rows below were never Tab stops.
+		expect(screen.getByLabelText("Open fix login")).not.toHaveFocus();
+	});
+
+	it("comes back in with Shift+Tab on the row last used", async () => {
+		const user = userEvent.setup();
+		renderSidebar();
+		screen.getByLabelText("Open fix login").focus();
+		// Through this row's pin and archive, then out.
+		for (let index = 0; index < 10 && sections().contains(document.activeElement); index++) await user.tab();
+		expect(sections().contains(document.activeElement)).toBe(false);
+
+		await user.tab({ shift: true });
+		expect(screen.getByLabelText("Open fix login")).toHaveFocus();
+	});
+});

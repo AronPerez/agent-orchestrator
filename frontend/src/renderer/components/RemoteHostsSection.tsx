@@ -117,10 +117,11 @@ export function RemoteHostsSection({ hosts, workspaces, failedHostIds = [], rend
 				const reason = offline ? offlineReason(host, t) : undefined;
 				const showReason = offline && retried.has(host.hostId);
 				return <Fragment key={host.url}>
-					<SidebarMenuItem data-host-id={host.hostId}>
+					<SidebarMenuItem data-host-id={host.hostId} data-sidebar-nav-box="">
 						<SidebarMenuButton
 							aria-label={offline ? t("remote.retryHost", { label: host.label }) : undefined}
 							aria-busy={connecting || undefined}
+							data-sidebar-nav-row="section"
 							className="peer/menu-button h-9 gap-2 rounded-lg px-2.5 text-sm text-muted-foreground hover:bg-interactive-hover group-hover/menu-item:pr-8 group-focus-within/menu-item:pr-8 [&_svg]:size-icon-sm"
 							disabled={connecting}
 							onClick={() => void retry(host)}
@@ -158,8 +159,9 @@ export function RemoteHostsSection({ hosts, workspaces, failedHostIds = [], rend
 							{host.failureReason ? reason : t("remote.retryFailed", { label: host.label, reason })}
 						</p>
 					</SidebarMenuItem> : null}
-					{host.failureReason !== "unauthorized" && projects.map((workspace) => <Fragment key={`${host.hostId}:${workspace.id}`}>{renderProject(host, workspace)}</Fragment>)}
-					{host.failureReason !== "unauthorized" ? renderHidden?.(host) : null}
+					{/* A folded host stays folded while it reconnects: only its status row shows. */}
+					{host.failureReason !== "unauthorized" && isHostOpen(host.hostId) && projects.map((workspace) => <Fragment key={`${host.hostId}:${workspace.id}`}>{renderProject(host, workspace)}</Fragment>)}
+					{host.failureReason !== "unauthorized" && isHostOpen(host.hostId) ? renderHidden?.(host) : null}
 				</Fragment>;
 			}
 			const open = isHostOpen(host.hostId);

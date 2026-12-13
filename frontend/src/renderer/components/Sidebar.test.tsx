@@ -5157,6 +5157,58 @@ describe("Sidebar", () => {
 		expect(window.localStorage.getItem("ao.sidebar.machines-closed")).toBeNull();
 	});
 
+	it("opens a folded machine's section when one of its sessions is opened, and keeps a later fold", async () => {
+		const user = userEvent.setup();
+		renderSidebar({
+			workspaces: [{ ...workspace, id: "alpha", name: "Alpha", sessions: [{ ...session, id: "alpha-1", workspaceId: "alpha", title: "Alpha task" }] }],
+			remoteHosts: [{ hostId: "m4", label: "M4 Mini", url: "http://m4:3001", status: "connected" }],
+			remoteWorkspaces: [{ ...workspace, id: "web", name: "web", hostId: "m4", sessions: [{ ...session, id: "web-1", workspaceId: "web", title: "Web task" }] }],
+		});
+		const machineToggle = (hostId: string) => within(document.querySelector(`[data-machine-header][data-host-id="${hostId}"]`) as HTMLElement).getByRole("button", { name: "M4 Mini" });
+		const webRow = () => document.querySelector('li[data-project-id="web"][data-host-id="m4"]');
+
+		await user.click(machineToggle("m4"));
+		expect(webRow()).toBeNull();
+
+		// A notification, Fleet or a shortcut opens the session: its machine opens.
+		act(() => {
+			mockParams.hostId = "m4";
+			mockParams.projectId = "web";
+			mockParams.sessionId = "web-1";
+			notifyRouteChange();
+		});
+		await waitFor(() => expect(webRow()).not.toBeNull());
+		expect(JSON.parse(window.localStorage.getItem("ao.sidebar.machines-closed") ?? "[]")).not.toContain("m4");
+
+		// Folding it again while on that session sticks.
+		await user.click(machineToggle("m4"));
+		expect(webRow()).toBeNull();
+
+		// The same for this computer.
+		const localHeader = document.querySelector("[data-machine-header]:not([data-host-id])") as HTMLElement;
+		await user.click(within(localHeader).getByRole("button", { name: "This computer" }));
+		expect(document.querySelector('li[data-project-id="alpha"]')).toBeNull();
+		act(() => {
+			mockParams.hostId = undefined;
+			mockParams.projectId = "alpha";
+			mockParams.sessionId = "alpha-1";
+			notifyRouteChange();
+		});
+		await waitFor(() => expect(document.querySelector('li[data-project-id="alpha"]')).not.toBeNull());
+		expect(webRow()).toBeNull();
+	});
+
+	it("keeps a folded machine folded while it reconnects, showing only its status row", () => {
+		window.localStorage.setItem("ao.sidebar.machines-closed", JSON.stringify(["m4"]));
+		renderSidebar({
+			workspaces: [{ ...workspace, id: "alpha", name: "Alpha", sessions: [] }],
+			remoteHosts: [{ hostId: "m4", label: "M4 Mini", url: "http://m4:3001", status: "offline" }],
+			remoteWorkspaces: [{ ...workspace, id: "web", name: "web", hostId: "m4", sessions: [] }],
+		});
+		expect(screen.getByRole("button", { name: "Retry M4 Mini" })).toBeInTheDocument();
+		expect(document.querySelector('li[data-project-id="web"][data-host-id="m4"]')).toBeNull();
+	});
+
 	it("opens Add Project on a machine from its section's +", async () => {
 		const user = userEvent.setup();
 		renderSidebar({

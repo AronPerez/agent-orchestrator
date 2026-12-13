@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { beginModalHandoff } from "./modal-handoff";
 
 const standIn = () => document.querySelector("[data-slot='modal-handoff-backdrop']");
@@ -17,6 +17,12 @@ afterEach(() => {
 	document.body.innerHTML = "";
 	delete document.documentElement.dataset.modalHandoff;
 });
+
+// The real-timer cases leave a handoff's timers running (its 250 ms timeout,
+// then 50 ms to clear the fade flag). Let them fire while the DOM still
+// exists: run last in a CI worker, they fired after jsdom was torn down and
+// failed the run with "document is not defined".
+afterAll(() => new Promise((resolve) => setTimeout(resolve, 350)));
 
 describe("beginModalHandoff", () => {
 	it("holds a stand-in backdrop until the next modal's backdrop arrives, then marks that one", async () => {
