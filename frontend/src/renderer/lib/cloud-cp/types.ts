@@ -56,7 +56,8 @@ export type CloudCpBillingMode = "self_serve" | "contract" | "off";
 
 /**
  * Which product an organization is on, derived from its allowed providers:
- * coder only is "b2b", freestyle only is "b2c", both is "both", none is "none".
+ * coder only is "b2b", the Cloud VM only (boat, or freestyle) is "b2c", both is
+ * "both", none is "none".
  */
 export type CloudCpOfferingKind = "b2b" | "b2c" | "both" | "none";
 
@@ -601,6 +602,7 @@ export interface CloudCpProjectListQuery extends CloudCpListQuery {
 
 import type { ChatFileReference, FileAnnotationResolution } from "../../../shared/chat-file-reference";
 import type { AddAgentAccountInput, BillingNudgeSignals, CloudAgentAccount, CloudAgentAccountLimits, CloudAgentAccountLimitWindow, CloudAgentAccountTokenUsage, CloudTokenCounts, CloudTokenUsageByModel, CloudTokenUsageHour, OfferingCloudSuggestions, OfferingNudges, SessionAgentAccount } from "../../../../../packages/cloud-client/src/types";
+import type { SessionForkOptions } from "../../../../../packages/cloud-client/src/types";
 import type { CreateCustomModelConnectionInput, CustomModelCheck, CustomModelCheckResult, CustomModelConnection, CustomModelConnectionList, CustomModelProtocol, UpdateCustomModelConnectionInput, VerifyCustomModelInput } from "../../../../../packages/cloud-client/src/types";
 import type { ComputeConnection, ComputeProvider, ComputeProviderField, CreateComputeConnectionInput, SessionCompute, SessionFailureOwner, UpdateComputeConnectionInput } from "../../../../../packages/cloud-client/src/types";
 
@@ -662,7 +664,7 @@ export interface CloudCpVerifyCustomModelResponse {
 export type CloudCpProjectRoleConfig = ProjectRoleConfig;
 /**
  * Where a Coder project's orchestrator runs (config.orchestratorSandboxProvider):
- * "freestyle", the default and the same as absent, or "coder".
+ * "freestyle", the default and the same as absent (the Cloud VM: boat), or "coder".
  */
 export type CloudCpOrchestratorSandboxProvider = NonNullable<ProjectConfig["orchestratorSandboxProvider"]>;
 export type CloudCpProjectReviewer = ProjectReviewer;
@@ -1332,6 +1334,13 @@ export type CloudCpArtifactCommentsResult =
 export interface CloudCpArtifactAccessResponse {
 	/** Control-plane path ending in "/"; append a file's escaped path. */
 	filesPrefix: string;
+	expiresAt: string;
+}
+
+/** POST /orgs/{orgId}/sessions/{sessionId}/renders/{renderId}/access */
+export interface CloudCpRenderAccessResponse {
+	/** Control-plane path that serves the one render. */
+	url: string;
 	expiresAt: string;
 }
 
@@ -2174,6 +2183,15 @@ export interface CloudCpRestoreSessionResponse {
 	};
 }
 
+/** GET /orgs/{orgId}/sessions/{sessionId}/fork-options. */
+export type CloudCpSessionForkOptions = SessionForkOptions;
+
+/** POST /orgs/{orgId}/sessions/{sessionId}/forks responds 201 with the new session. */
+export interface CloudCpForkSessionResponse {
+	session: CloudCpSession;
+	textHandoff: boolean;
+}
+
 // ---------------------------------------------------------------------------
 // Chat events (`event_handlers.go`)
 // ---------------------------------------------------------------------------
@@ -2209,6 +2227,42 @@ export interface CloudCpSteerTurnRequest {
 	composerEpoch?: number;
 	/** The people and teams the guidance notifies (at most 20); the agent reads only `text`. */
 	mentions?: CloudCpMentionToken[];
+}
+
+export interface CloudCpChatSkill {
+	name: string;
+	displayName: string;
+	description?: string;
+	inputHint?: string;
+	/** agent, repo, ao or user. */
+	source?: string;
+}
+
+export interface CloudCpChatSkillsResponse {
+	skills: CloudCpChatSkill[];
+}
+
+export interface CloudCpPersonalSkill {
+	folder: string;
+	name: string;
+	description: string;
+	source: "laptop" | "cloud";
+	/** The computer that uploaded a laptop skill. */
+	device: string | null;
+	hash: string;
+	bytes: number;
+	files: number;
+}
+
+export interface CloudCpPersonalSkillLibrary {
+	enabled: boolean;
+	/** Organizations besides the personal one whose sessions also get the skills. */
+	orgIds: string[];
+	preloadCount: number;
+	usedBytes: number;
+	limitBytes: number;
+	maxSkills: number;
+	skills: CloudCpPersonalSkill[];
 }
 
 export interface CloudCpChatModelsResponse {
@@ -2294,6 +2348,19 @@ export interface CloudCpEditQueuedMessageRequest {
 /** The chat.user_message_edited event the edit appended. */
 export interface CloudCpEditQueuedMessageResponse {
 	event: CloudCpClientEvent;
+}
+
+export interface CloudCpChatBranches {
+	/** "main" until a message is edited. */
+	activeBranchId: string;
+	/** The conversation leaves these turns' events out. */
+	hiddenTurnIds: string[];
+	branchPoints: Array<{ turnId: string; position: number; total: number; previousBranchId?: string; nextBranchId?: string }>;
+}
+
+export interface CloudCpRerunEditedMessageResponse {
+	event: CloudCpClientEvent;
+	branchId: string;
 }
 
 export interface CloudCpChatEventsQuery {

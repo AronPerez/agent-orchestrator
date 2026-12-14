@@ -27,6 +27,7 @@ import { CloudModelCatalogWarmer } from "../components/CloudModelCatalogWarmer";
 import { NewTaskNavigator } from "../components/NewTaskNavigator";
 import { FirstRunOnboarding } from "../components/onboarding/FirstRunOnboarding";
 import { ProjectClickOrchestratorNotice } from "../components/ProjectClickOrchestratorNotice";
+import { ArchiveOnMergeNotice } from "../components/ArchiveOnMergeNotice";
 import { BotOnboarding } from "../components/bots/BotOnboarding";
 import { projectDefaultsConfig, readProjectDefaults, remoteProjectDefaults, type ProjectDefaults } from "../lib/project-defaults";
 import { FirstTaskFunnel } from "../components/onboarding/FirstTaskFunnel";
@@ -111,6 +112,7 @@ import { useSessionSwitchSnap } from "../hooks/useSessionSwitchSnap";
 import { useHeldSession } from "../hooks/useHeldSession";
 import { useSwitchHistoryRead } from "../hooks/useSwitchHistoryRead";
 import { useLinkThisComputerOnSignIn } from "../hooks/useLinkThisComputerOnSignIn";
+import { useSyncPersonalSkillsToCloud } from "../hooks/useSyncPersonalSkillsToCloud";
 import { remoteWorkspaceQueryKey } from "../hooks/useWorkspaceQuery";
 import { clientForHost } from "../lib/host-clients";
 import { useCloudSession } from "../lib/cloud-session";
@@ -406,6 +408,7 @@ function ShellLayout() {
 	useSetupCheckedTelemetry();
 	useSessionSwitchSnap();
 	useLinkThisComputerOnSignIn();
+	useSyncPersonalSkillsToCloud();
 	useReturnToUpgradeAfterSignIn();
 	const { t } = useTranslation();
 	const navigate = useNavigate();
@@ -1834,6 +1837,7 @@ const replacementErrorCount = Object.keys(orchestratorReplacementErrors).length;
 				<FirstRunOnboarding shellReady={shellReady} />
 				{shellReady ? (<>
 				<ProjectClickOrchestratorNotice />
+				<ArchiveOnMergeNotice />
 				<BotOnboarding />
 				<FirstTaskFunnel />
 				<ArchiveModalHost />

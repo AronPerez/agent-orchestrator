@@ -377,12 +377,13 @@ func (m sessionLifecycleMessenger) Send(ctx context.Context, id domain.SessionID
 
 func (m sessionLifecycleMessenger) SendSemantic(ctx context.Context, id domain.SessionID, message, deliveryID string) error {
 	semantic, ok := m.sessionLifecycle.(interface {
-		SendSemantic(context.Context, domain.SessionID, string, string) error
+		SendSemantic(context.Context, domain.SessionID, string, string) (string, error)
 	})
 	if !ok {
 		return sessionmanager.ErrSemanticDeliveryNotAttempted
 	}
-	return semantic.SendSemantic(ctx, id, message, deliveryID)
+	_, err := semantic.SendSemantic(ctx, id, message, deliveryID)
+	return err
 }
 
 func (m sessionLifecycleMessenger) ConfirmSemantic(ctx context.Context, id domain.SessionID, message, deliveryID string) error {

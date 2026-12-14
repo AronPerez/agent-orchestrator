@@ -176,6 +176,9 @@ jobs:
       - name: Build docs
         run: npm run build --prefix src/docs
 
+      - name: Design lint
+        run: npm run lint:design -- --warn-only
+
       - name: Typecheck project
         run: npm run typecheck
 

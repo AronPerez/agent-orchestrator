@@ -901,6 +901,18 @@ export function registerRemotesIpc(
 		if (await getAccountId() !== account) throw new AoError("ACCOUNT_CHANGED_DURING_CONNECT", "Account changed during remote connection.");
 		return registry.previewUrl(hostId, sessionId, sourceUrl);
 	});
+	ipcMain.handle("remotes:previewUrls", async (_event, hostId: string, requests: unknown) => {
+		if (!Array.isArray(requests)) throw new ExpectedIpcError("preview addresses must be a list");
+		const account = await getAccountId();
+		if (!(await owned()).some((entry) => entry.hostId === hostId)) throw new AoError("REMOTE_HOST_NOT_OWNED", "Host does not belong to this account.");
+		refuseSelf(hostId, await localIdentity());
+		if (await getAccountId() !== account) throw new AoError("ACCOUNT_CHANGED_DURING_CONNECT", "Account changed during remote connection.");
+		return requests.map((request: unknown) => {
+			const { sessionId, sourceUrl } = (request ?? {}) as { sessionId?: unknown; sourceUrl?: unknown };
+			if (typeof sessionId !== "string" || typeof sourceUrl !== "string") throw new ExpectedIpcError("each preview address needs a session and a source URL");
+			return registry.previewUrl(hostId, sessionId, sourceUrl);
+		});
+	});
 	ipcMain.handle("remotes:resolvePreviewUrl", async (_event, hostId: string, sessionId: string, viewedUrl: string) => {
 		const account = await getAccountId();
 		if (!(await owned()).some((entry) => entry.hostId === hostId)) throw new AoError("REMOTE_HOST_NOT_OWNED", "Host does not belong to this account.");

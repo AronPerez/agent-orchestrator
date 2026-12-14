@@ -540,6 +540,8 @@ type commandContext struct {
 	// browserResultObserver, when set, receives each successful browser
 	// command's structured result; `ao browser batch` uses it to judge steps.
 	browserResultObserver func(action string, result map[string]any)
+	local                 *localDaemon
+	noTaskRoute           bool
 }
 
 func shouldEmitCLIInvocation(cmd *cobra.Command) bool {
@@ -655,7 +657,7 @@ func newDaemonCommand(ctx *commandContext) *cobra.Command {
 			if err := ctx.refuseDaemonURLFlag(); err != nil {
 				return err
 			}
-			return daemon.Run(Version)
+			return daemon.Run(Version, daemonTaskStatus)
 		},
 	}
 }

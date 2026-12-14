@@ -299,6 +299,7 @@ type ReportRecord struct {
 	DeliveryBatchID    string
 	Verification       *ReportVerification
 	TargetSessionID    SessionID
+	DeliveredTurnID    string
 	// FromSubagent is resolved at delivery time and not persisted.
 	FromSubagent bool
 }

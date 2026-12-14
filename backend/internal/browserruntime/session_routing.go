@@ -2,13 +2,12 @@ package browserruntime
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 )
 
 var errSessionBusy = &CommandError{Code: "BROWSER_SESSION_BUSY", Message: "Browser is controlled by another desktop."}
@@ -140,7 +139,7 @@ func (b *Broker) waitForConnection(ctx context.Context, id domain.SessionID, act
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			return nil, fmt.Errorf("%w: %w", ErrReconnecting, ErrUnavailable)
+			return nil, errors.Errorf("%w: %w", ErrReconnecting, ErrUnavailable)
 		case <-changed:
 		}
 	}
@@ -193,7 +192,7 @@ func (b *Broker) executeOnPeer(ctx context.Context, p *runtimePeer, id domain.Se
 		if ctx.Err() != nil {
 			return Result{}, ctx.Err()
 		}
-		b.disconnect(p, fmt.Errorf("write browser command: %w", err))
+		b.disconnect(p, errors.Errorf("write browser command: %w", err))
 		return Result{}, ErrUnavailable
 	}
 	select {
