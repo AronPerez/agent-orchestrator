@@ -72,6 +72,8 @@ class Ledger {
 
 async function openDecisions(page: Page, ledger: Ledger, path = "/#/decisions", setup?: (page: Page) => Promise<void>) {
 	await installFakeAgent(page, { projectId: "shop", projectName: "Shop", workers: [] });
+	await page.route("http://127.0.0.1:8080/api/v1/decision-sync/status", (route) =>
+		route.fulfill({ json: { hostId: HOST, machineLabel: "mac-mini", peers: [], origins: [], conflicts: [] } }));
 	await setup?.(page);
 	await page.route("http://127.0.0.1:8080/api/v1/decisions**", async (route) => {
 		const url = new URL(route.request().url());

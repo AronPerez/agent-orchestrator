@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"net/url"
@@ -16,6 +15,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/config"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 )
 
 const a2uiToolName = "a2ui_render"
@@ -81,7 +81,7 @@ func (s *server) callA2UIRender(ctx context.Context, raw json.RawMessage) *mcp.C
 	var args a2uiRequest
 	if len(raw) > 0 {
 		if err := json.Unmarshal(raw, &args); err != nil {
-			return mcpToolError(fmt.Errorf("invalid arguments: %w", err))
+			return mcpToolError(errors.Errorf("invalid arguments: %w", err))
 		}
 	}
 	messages := bytes.TrimSpace(args.Messages)
@@ -89,7 +89,7 @@ func (s *server) callA2UIRender(ctx context.Context, raw json.RawMessage) *mcp.C
 	if len(messages) > 0 && messages[0] == '"' {
 		var text string
 		if err := json.Unmarshal(messages, &text); err != nil {
-			return mcpToolError(fmt.Errorf("invalid messages: %w", err))
+			return mcpToolError(errors.Errorf("invalid messages: %w", err))
 		}
 		messages = []byte(strings.TrimSpace(text))
 	}

@@ -7,8 +7,6 @@ package workspacewatch
 import (
 	"bytes"
 	"context"
-	"errors"
-	"fmt"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -18,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 
 	"github.com/fsnotify/fsnotify"
 
@@ -194,7 +194,7 @@ func watchRoots(ctx context.Context, roots []string, strict bool) (Subscription,
 				cancel()
 				return Subscription{}, err
 			}
-			rootErrors = append(rootErrors, fmt.Errorf("watch %s: %w", cleanRoot, err))
+			rootErrors = append(rootErrors, errors.Errorf("watch %s: %w", cleanRoot, err))
 			continue
 		}
 		sources = append(sources, source)
@@ -250,14 +250,14 @@ func watchRoots(ctx context.Context, roots []string, strict bool) (Subscription,
 // uniqueWatchRoots resolves roots to absolute paths, dropping duplicates.
 func uniqueWatchRoots(roots []string) ([]string, error) {
 	if len(roots) == 0 {
-		return nil, fmt.Errorf("at least one workspace path is required")
+		return nil, errors.Errorf("at least one workspace path is required")
 	}
 	unique := make(map[string]struct{}, len(roots))
 	uniqueRoots := make([]string, 0, len(roots))
 	for _, root := range roots {
 		cleanRoot, err := filepath.Abs(root)
 		if err != nil {
-			return nil, fmt.Errorf("resolve workspace path: %w", err)
+			return nil, errors.Errorf("resolve workspace path: %w", err)
 		}
 		if _, seen := unique[cleanRoot]; seen {
 			continue
@@ -282,19 +282,19 @@ func WatchSkipping(ctx context.Context, root string, skip func(rel string) bool)
 func watchRoot(ctx context.Context, root string, skip func(rel string) bool) (Subscription, error) {
 	root, err := filepath.Abs(root)
 	if err != nil {
-		return Subscription{}, fmt.Errorf("resolve workspace path: %w", err)
+		return Subscription{}, errors.Errorf("resolve workspace path: %w", err)
 	}
 	info, err := os.Stat(root)
 	if err != nil {
-		return Subscription{}, fmt.Errorf("stat workspace path: %w", err)
+		return Subscription{}, errors.Errorf("stat workspace path: %w", err)
 	}
 	if !info.IsDir() {
-		return Subscription{}, fmt.Errorf("workspace path is not a directory")
+		return Subscription{}, errors.Errorf("workspace path is not a directory")
 	}
 
 	watcher, err := fsnotify.NewWatcher()
 	if err != nil {
-		return Subscription{}, fmt.Errorf("create workspace watcher: %w", err)
+		return Subscription{}, errors.Errorf("create workspace watcher: %w", err)
 	}
 
 	git := discoverGitWorkspace(ctx, root)
@@ -429,7 +429,7 @@ func addInitialDirectories(ctx context.Context, limiter *dirWatchLimiter, root s
 		dirs[path] = struct{}{}
 		return nil
 	}); err != nil {
-		return fmt.Errorf("walk workspace directories: %w", err)
+		return errors.Errorf("walk workspace directories: %w", err)
 	}
 	// A repository can list a skipped directory's files.
 	for dir := range dirs {

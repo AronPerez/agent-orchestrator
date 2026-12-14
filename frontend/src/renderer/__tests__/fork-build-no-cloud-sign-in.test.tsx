@@ -35,6 +35,7 @@ vi.mock("../hooks/useSettings", () => ({
 	useUpdateSessionInterface: () => idle,
 	useUpdateVersionRefresh: () => idle,
 	useUpdateSessionRetention: () => idle,
+	useUpdateArchiveOnMerge: () => idle,
 	useUpdateSkillSharing: () => idle,
 	useUpdateCommitAttribution: () => idle,
 	useUpdateA2UIChat: () => idle,

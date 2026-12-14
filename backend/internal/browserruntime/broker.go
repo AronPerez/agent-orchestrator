@@ -9,7 +9,6 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -19,6 +18,7 @@ import (
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 )
 
 const (
@@ -47,7 +47,7 @@ func ReadRuntimeToken(r io.Reader) (string, error) {
 	const maxTokenBytes = 256
 	line, err := bufio.NewReader(io.LimitReader(r, maxTokenBytes+1)).ReadString('\n')
 	if err != nil && !errors.Is(err, io.EOF) {
-		return "", fmt.Errorf("read browser runtime token: %w", err)
+		return "", errors.Errorf("read browser runtime token: %w", err)
 	}
 	token := strings.TrimSpace(line)
 	if token == "" {
@@ -287,7 +287,7 @@ func (b *Broker) ServeConn(ctx context.Context, conn net.Conn) {
 func NewToken() (string, error) {
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
-		return "", fmt.Errorf("generate browser runtime token: %w", err)
+		return "", errors.Errorf("generate browser runtime token: %w", err)
 	}
 	return base64.RawURLEncoding.EncodeToString(raw), nil
 }
@@ -306,7 +306,7 @@ func (b *Broker) Serve(ctx context.Context, ln net.Listener) error {
 			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
 				return nil //nolint:nilerr // listener closure is the expected shutdown path
 			}
-			return fmt.Errorf("accept browser runtime: %w", err)
+			return errors.Errorf("accept browser runtime: %w", err)
 		}
 		go b.serveConn(ctx, conn)
 	}
@@ -525,7 +525,7 @@ func (p *runtimePeer) writeFrame(ctx context.Context, msg wireMessage) error {
 	})
 	frame, err := json.Marshal(msg)
 	if err == nil && len(frame)+1 > maxRuntimeFrameBytes {
-		err = fmt.Errorf("browser runtime frame exceeds %d bytes", maxRuntimeFrameBytes)
+		err = errors.Errorf("browser runtime frame exceeds %d bytes", maxRuntimeFrameBytes)
 	}
 	if err == nil {
 		frame = append(frame, '\n')

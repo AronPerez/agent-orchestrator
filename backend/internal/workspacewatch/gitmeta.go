@@ -2,8 +2,6 @@ package workspacewatch
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +9,7 @@ import (
 
 	"github.com/fsnotify/fsnotify"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	aoprocess "github.com/aoagents/agent-orchestrator/backend/internal/process"
 )
 
@@ -44,7 +43,7 @@ func WatchGitMetadata(ctx context.Context, roots ...string) (Subscription, error
 	}
 	watcher, err := fsnotify.NewWatcher()
 	if err != nil {
-		return Subscription{}, fmt.Errorf("create git metadata watcher: %w", err)
+		return Subscription{}, errors.Errorf("create git metadata watcher: %w", err)
 	}
 
 	gitDirs := make(map[string]struct{}, len(uniqueRoots))
@@ -62,7 +61,7 @@ func WatchGitMetadata(ctx context.Context, roots ...string) (Subscription, error
 			}
 		}
 		if err != nil {
-			rootErr := fmt.Errorf("watch git metadata for %s: %w", root, err)
+			rootErr := errors.Errorf("watch git metadata for %s: %w", root, err)
 			if DescriptorsExhausted(err) {
 				// Keeping the roots already watched would hold descriptors the
 				// rest of the daemon (SQLite, locks, the Git commands of the
@@ -180,11 +179,11 @@ func resolveGitDir(ctx context.Context, root string) (string, error) {
 	case err == nil:
 		raw, readErr := os.ReadFile(dotGit)
 		if readErr != nil {
-			return "", fmt.Errorf("read %s: %w", dotGit, readErr)
+			return "", errors.Errorf("read %s: %w", dotGit, readErr)
 		}
 		gitDir, ok := strings.CutPrefix(strings.TrimSpace(string(raw)), "gitdir:")
 		if !ok {
-			return "", fmt.Errorf("%s is not a gitdir file", dotGit)
+			return "", errors.Errorf("%s is not a gitdir file", dotGit)
 		}
 		gitDir = strings.TrimSpace(gitDir)
 		if !filepath.IsAbs(gitDir) {
@@ -194,10 +193,10 @@ func resolveGitDir(ctx context.Context, root string) (string, error) {
 	case errors.Is(err, os.ErrNotExist):
 		out, gitErr := aoprocess.CommandContext(ctx, "git", "-C", root, "rev-parse", "--absolute-git-dir").Output()
 		if gitErr != nil {
-			return "", fmt.Errorf("find git directory: %w", gitErr)
+			return "", errors.Errorf("find git directory: %w", gitErr)
 		}
 		return filepath.Clean(strings.TrimSpace(string(out))), nil
 	default:
-		return "", fmt.Errorf("stat %s: %w", dotGit, err)
+		return "", errors.Errorf("stat %s: %w", dotGit, err)
 	}
 }

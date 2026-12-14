@@ -14,7 +14,7 @@ import (
 
 const getAppSettings = `-- name: GetAppSettings :one
 
-SELECT id, default_session_mode, updated_at, cloud_offering, harness_defaults, version_refresh, computer_use, session_retention_days, account_handoff, limit_history, commit_attribution, skill_sharing, bots_experience, a2ui_chat, canvas, claude_in_chrome FROM app_settings WHERE id = 1
+SELECT id, default_session_mode, updated_at, cloud_offering, harness_defaults, version_refresh, computer_use, session_retention_days, account_handoff, limit_history, commit_attribution, skill_sharing, bots_experience, a2ui_chat, canvas, claude_in_chrome, archive_on_merge FROM app_settings WHERE id = 1
 `
 
 // Daemon-owned user preferences. One row, seeded by migration 0042, so a read
@@ -39,6 +39,7 @@ func (q *Queries) GetAppSettings(ctx context.Context) (AppSetting, error) {
 		&i.A2uiChat,
 		&i.Canvas,
 		&i.ClaudeInChrome,
+		&i.ArchiveOnMerge,
 	)
 	return i, err
 }
@@ -96,6 +97,20 @@ type SetAccountHandoffParams struct {
 
 func (q *Queries) SetAccountHandoff(ctx context.Context, arg SetAccountHandoffParams) error {
 	_, err := q.db.ExecContext(ctx, setAccountHandoff, arg.AccountHandoff, arg.UpdatedAt)
+	return err
+}
+
+const setArchiveOnMerge = `-- name: SetArchiveOnMerge :exec
+UPDATE app_settings SET archive_on_merge = ?, updated_at = ? WHERE id = 1
+`
+
+type SetArchiveOnMergeParams struct {
+	ArchiveOnMerge bool
+	UpdatedAt      time.Time
+}
+
+func (q *Queries) SetArchiveOnMerge(ctx context.Context, arg SetArchiveOnMergeParams) error {
+	_, err := q.db.ExecContext(ctx, setArchiveOnMerge, arg.ArchiveOnMerge, arg.UpdatedAt)
 	return err
 }
 

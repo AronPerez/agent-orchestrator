@@ -168,7 +168,7 @@ describe("registerRemotesIpc", () => {
 		]);
 	});
 
-	it.each(["remotes:add", "remotes:update", "remotes:connect", "remotes:linkAccountHost", "remotes:previewUrl", "remotes:resolvePreviewUrl", "remotes:externalUrl", "remotes:hostUpdate", "remotes:startHostUpdate"])("rejects direct self access through %s before credentials or proxies", async (channel) => {
+	it.each(["remotes:add", "remotes:update", "remotes:connect", "remotes:linkAccountHost", "remotes:previewUrl", "remotes:previewUrls", "remotes:resolvePreviewUrl", "remotes:externalUrl", "remotes:hostUpdate", "remotes:startHostUpdate"])("rejects direct self access through %s before credentials or proxies", async (channel) => {
 		const file = await tempFile();
 		const original = await readFile(file, "utf8");
 		const probe = vi.fn(async () => "online" as const);
@@ -177,7 +177,9 @@ describe("registerRemotesIpc", () => {
 		registerRemotes(ipc.ipcMain, { file, registry: new RemoteRegistry(start), requireAccount: signedIn, localIdentity: async () => "h_workbox", identity: async () => "h_workbox", probe });
 		const args = channel === "remotes:add" ? [{ label: "self", url: "https://self.example", password: "new" }]
 			: channel === "remotes:update" ? ["http://192.0.2.1:1", { password: "new" }]
-			: channel.includes("Preview") || channel === "remotes:previewUrl" || channel === "remotes:externalUrl" ? ["h_workbox", "s_1", "http://localhost:3000"]
+			: channel.includes("Preview") || channel === "remotes:previewUrl" ? ["h_workbox", "s_1", "http://localhost:3000"]
+			: channel === "remotes:previewUrls" ? ["h_workbox", [{ sessionId: "s_1", sourceUrl: "http://localhost:3000" }]]
+			: channel === "remotes:externalUrl" ? ["h_workbox", "https://ao-preview-0123456789abcdef0123456789abcdef.localhost:41000/"]
 			: ["http://192.0.2.1:1"];
 		await expect(ipc.invoke(channel, ...args)).rejects.toThrow(/itself/);
 		expect(probe).not.toHaveBeenCalled();
@@ -417,6 +419,7 @@ describe("registerRemotesIpc", () => {
 		await expect(ipc.invoke("remotes:update", input.url, { label: "Renamed" })).resolves.toBe("online");
 		await expect(ipc.invoke("remotes:connect", input.url, "h_local")).resolves.toMatchObject({ hostId: "h_local", label: "Renamed" });
 		await expect(ipc.invoke("remotes:previewUrl", "h_local", "s_1", "http://localhost:3000")).resolves.toBe("http://localhost:3000");
+		await expect(ipc.invoke("remotes:previewUrls", "h_local", [{ sessionId: "s_1", sourceUrl: "http://localhost:3000" }])).resolves.toEqual(["http://localhost:3000"]);
 		await expect(ipc.invoke("remotes:resolvePreviewUrl", "h_local", "s_1", "http://localhost:3000")).resolves.toBe("http://localhost:3000");
 		await remotes.setLend("h_local", "browser", true);
 		expect(await remotes.lendHosts()).toContainEqual(expect.objectContaining({ hostId: "h_local", lend: { browser: true } }));
@@ -441,6 +444,7 @@ describe("registerRemotesIpc", () => {
 		await expect(ipc.invoke("remotes:update", "http://192.0.2.1:1", { password: "new" })).rejects.toThrow(/does not belong/);
 		await expect(ipc.invoke("remotes:remove", "http://192.0.2.1:1")).rejects.toThrow(/does not belong/);
 		await expect(ipc.invoke("remotes:previewUrl", "h_workbox", "s_1", "http://localhost:3000")).rejects.toThrow(/does not belong/);
+		await expect(ipc.invoke("remotes:previewUrls", "h_workbox", [{ sessionId: "s_1", sourceUrl: "http://localhost:3000" }])).rejects.toThrow(/does not belong/);
 		await expect(ipc.invoke("remotes:resolvePreviewUrl", "h_workbox", "s_1", "http://localhost:3000")).rejects.toThrow(/does not belong/);
 		expect(probe).not.toHaveBeenCalled();
 		expect(await readFile(file, "utf8")).toBe(original);
@@ -453,6 +457,25 @@ describe("registerRemotesIpc", () => {
 		registerRemotes(ipc.ipcMain, { file, registry: new RemoteRegistry(async () => { throw new Error("unused"); }), requireAccount: signedIn, getAccountId: async () => "" });
 		await expect(ipc.invoke("remotes:syncAccountHosts", "")).rejects.toThrow(/Sign in/);
 		expect(await readFile(file, "utf8")).toBe(original);
+	});
+
+	it("maps a list of preview addresses for an owned host in one call, in order", async () => {
+		const file = await tempFile();
+		const registry = new RemoteRegistry(async () => { throw new Error("unused"); });
+		const previewUrl = vi.spyOn(registry, "previewUrl").mockImplementation((_hostId, sessionId, sourceUrl) => `http://127.0.0.1:41000/${sessionId}?u=${encodeURIComponent(sourceUrl)}`);
+		const requireAccount = vi.fn(signedIn);
+		const ipc = fakeIpc();
+		registerRemotes(ipc.ipcMain, { file, registry, requireAccount, localIdentity: async () => "h_self" });
+		const requests = [
+			{ sessionId: "s_1", sourceUrl: "http://localhost:3000/a.html" },
+			{ sessionId: "s_2", sourceUrl: "http://localhost:3000/b.png" },
+			{ sessionId: "s_1", sourceUrl: "http://localhost:3000/c.md" },
+		];
+		await expect(ipc.invoke("remotes:previewUrls", "h_workbox", requests)).resolves.toEqual(requests.map(({ sessionId, sourceUrl }) => `http://127.0.0.1:41000/${sessionId}?u=${encodeURIComponent(sourceUrl)}`));
+		expect(previewUrl).toHaveBeenCalledTimes(3);
+		expect(requireAccount).not.toHaveBeenCalled();
+		await expect(ipc.invoke("remotes:previewUrls", "h_workbox", [{ sessionId: "s_1" }])).rejects.toThrow(/session and a source URL/);
+		await expect(ipc.invoke("remotes:previewUrls", "h_workbox", "not a list")).rejects.toThrow(/must be a list/);
 	});
 
 	it("saves the observed host ID and authenticates only after the identity probe", async () => {

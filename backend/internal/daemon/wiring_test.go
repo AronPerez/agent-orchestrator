@@ -63,11 +63,11 @@ func TestModeAwareMessengerPreservesDefiniteComposerRefusal(t *testing.T) {
 	}
 }
 
-func (s *semanticLifecycleStub) SendSemantic(_ context.Context, sessionID domain.SessionID, message, deliveryID string) error {
+func (s *semanticLifecycleStub) SendSemantic(_ context.Context, sessionID domain.SessionID, message, deliveryID string) (string, error) {
 	s.sessionID = sessionID
 	s.message = message
 	s.deliveryID = deliveryID
-	return nil
+	return "turn-1", nil
 }
 
 func (s *semanticLifecycleStub) ConfirmSemantic(_ context.Context, sessionID domain.SessionID, message, deliveryID string) error {

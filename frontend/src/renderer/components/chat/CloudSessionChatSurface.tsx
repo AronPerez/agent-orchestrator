@@ -9,9 +9,11 @@ import { useCachedQueryData } from "../../hooks/useCloudScriptRuns";
 import { invalidateCloudModelCatalogs } from "../../hooks/useCloudModelCatalog";
 import { useCloudOffering } from "../../hooks/useCloudOffering";
 import { MENTIONS_FEATURE, QUEUED_DELETE_FEATURE, QUEUED_EDIT_FEATURE, QUEUED_STEER_FEATURE } from "../../lib/cloud-offering";
+import { useCloudChatControls } from "./useCloudChatControls";
 import type { ShellTerminal } from "../../hooks/useShellTerminals";
 import { useRestoreSession } from "../../hooks/useRestoreSession";
 import { SessionRestoreComposerRow, useSessionRestoreInFlight } from "../SessionRestoreComposerRow";
+import { ForkSessionContext } from "../SessionForkControls";
 import { useCloudSessionStartRequestInFlight, useCloudWorkspaceReady } from "../../hooks/useCloudWorkspaceReady";
 import { WORKER_STARTING_CODE, cloudWorkerReadRetry, cloudWorkerRequest, cloudWorkerStartingRetryDelay, cloudWorkerStartingWaits, recordCloudWorkspaceStartupEvent } from "../../lib/cloud-worker-starting";
 import { useChatMessageFocus, useChatNavigationRequest, type ChatMessageFocusTarget } from "../../hooks/useChatMessageFocus";
@@ -25,6 +27,7 @@ import { useComposerLease } from "../../hooks/useComposerLease";
 import { cloudSessionsQueryKey, refreshCloudSessionLifecycle, sharedCloudWorkspacesQueryKey } from "../../hooks/useWorkspaceQuery";
 import { useUiStore } from "../../stores/ui-store";
 import { sessionArtifactPath } from "../../lib/session-links";
+import { readCloudRenderRef } from "../../lib/render-frame";
 import { appI18n } from "../../i18n";
 import { CLOUD_AGENT_PROVIDERS, isCloudHarnessConnected } from "../../lib/cloud-agents";
 import { providerConnectionsQueryKey, useProviderConnections } from "../../hooks/useProviderConnections";
@@ -44,7 +47,7 @@ import { cloudSessionScriptsEnded, groupScriptRuns, parseScriptStepPayload, SCRI
 import { CHAT_EVENTS_CACHE_MS, cloudChatHistoryKey, loadCloudChatHistory, loadOlderCloudChatEvents, readBackToCloudChat, mergeCloudEvents, streamedCloudChatEvents, type CloudChatHistory } from "../../lib/cloud-chat-history";
 import { useSessionLinkNavigation } from "../../lib/use-session-link-navigation";
 import type { ChatDraftExcerptReference } from "../../lib/chat-drafts";
-import type { ActivityKind, ApprovalMode, ChatConfigOption, ConversationActivity, ConversationContentSummary, ConversationItem, ConversationMessage, ConversationPlan, ConversationSnapshot, ConversationTurn, ConversationUsage, DiffFile, FileChangeFile, PlanStep, SessionEndedBy, SystemEventDetail, TurnStoppedBy, TurnSettings } from "../../types/conversation";
+import type { ActivityKind, ApprovalMode, ChatConfigOption, ChatSkill, ConversationActivity, ConversationBranchPoint, ConversationContentSummary, ConversationItem, ConversationMessage, ConversationPlan, ConversationSnapshot, ConversationTurn, ConversationUsage, DiffFile, FileChangeFile, PlanStep, SessionEndedBy, SystemEventDetail, TurnStoppedBy, TurnSettings } from "../../types/conversation";
 import type { TerminalTarget } from "../../types/terminal";
 import type { SessionProvisionStep, WorkspaceSession } from "../../types/workspace";
 import { requestWorkspaceRetry, startupRetryErrorText } from "../CloudSessionStartupError";
@@ -101,6 +104,10 @@ import { CloudChatNudge } from "../nudges/Nudges";
 
 type EventPayload = {
 	attempt?: unknown;
+	/** chat.user_message: the failed turn a retry sends again. */
+	retryOfTurnId?: unknown;
+	/** chat.user_message from a parked agent's own background work, which a retry cannot send again. */
+	agentWake?: unknown;
 	/** chat.turn_started: the epoch of the worker that took the turn. */
 	workerEpoch?: unknown;
 	/** worker.connected and worker.ready: the epoch of the worker that connected. */
@@ -1167,7 +1174,17 @@ export function withCloudLoginRefusal(snapshot: ConversationSnapshot, agentSigne
 	return { ...snapshot, turns: snapshot.turns.map((turn) => turn === latest ? { ...turn, failureCode: "auth_required" } : turn) };
 }
 
-export function toSnapshot(session: WorkspaceSession, events: CloudCpClientEvent[], viewerUserId?: string, { partial = false }: { partial?: boolean } = {}): ConversationSnapshot {
+const CHAT_BRANCH_ACTIVATED_EVENT = "chat.branch_activated";
+const CHAT_COMPACTED_EVENT = "chat.compacted";
+
+/** A Cloud chat's conversation branches (getChatBranches), and whether its answered messages can be edited and run again. */
+export interface CloudChatBranchView {
+	hiddenTurnIds: ReadonlySet<string>;
+	branchPoints: ConversationBranchPoint[];
+	activeBranchId: string;
+}
+
+export function toSnapshot(session: WorkspaceSession, events: CloudCpClientEvent[], viewerUserId?: string, { partial = false, branches, editable = false }: { partial?: boolean; branches?: CloudChatBranchView; editable?: boolean } = {}): ConversationSnapshot {
 	const turns = new Map<string, ConversationTurn>();
 	const assistant = new Map<string, ConversationMessage>();
 	const approvals = new Map<string, ConversationActivity>();
@@ -1227,9 +1244,28 @@ export function toSnapshot(session: WorkspaceSession, events: CloudCpClientEvent
 		const key = eventPayload(event).clientMessageId;
 		if (asideId && typeof key === "string" && key !== "") steerAsides.set(key, asideId);
 	}
+	let compactedAt: string | undefined;
+	const hiddenRetrySources = new Set<string>();
 	for (const event of events) {
 		// Comments are between people: they show in the comment pane, never in the conversation.
 		if (event.type === ASIDE_REPLY_EVENT || ASIDE_STATE_EVENTS.has(event.type)) continue;
+		// A branch not shown leaves the conversation, as a local chat's does. A retry there still
+		// used up its failed turn's one retry, which the control plane would answer with it again.
+		if (branches?.hiddenTurnIds.size && branches.hiddenTurnIds.has(eventTurnID(event) ?? "")) {
+			const retryOf = event.type === "chat.user_message" ? eventPayload(event).retryOfTurnId : undefined;
+			if (typeof retryOf === "string") hiddenRetrySources.add(retryOf);
+			continue;
+		}
+		if (event.type === CHAT_BRANCH_ACTIVATED_EVENT) continue;
+		if (event.type === CHAT_COMPACTED_EVENT) {
+			compactedAt = event.createdAt;
+			items.push({
+				kind: "activity", id: `cloud-compaction-${event.sequence}`, sequence: event.sequence, revision: 1,
+				activityKind: "system", status: "completed", summary: "Compacted: the agent restarts from a summary",
+				detail: { event: "compaction", restartsFromSummary: true }, createdAt: event.createdAt,
+			});
+			continue;
+		}
 		if (event.type === "chat.user_message_edited") {
 			// The edit of a message still queued: it reads as edited, in place,
 			// and starts nothing of its own. One whose message is not loaded has
@@ -1269,7 +1305,13 @@ export function toSnapshot(session: WorkspaceSession, events: CloudCpClientEvent
 			// Its start is above the loaded events, and so is whatever its agent did.
 			if (startedEarlier) agentTurns.add(turnID);
 		}
-		if (turnID && event.type === "chat.user_message") promptedTurns.add(turnID);
+		if (turnID && event.type === "chat.user_message") {
+			promptedTurns.add(turnID);
+			const retryOf = eventPayload(event).retryOfTurnId;
+			if (typeof retryOf === "string") turns.get(turnID)!.retryOfTurnId = retryOf;
+			if (eventPayload(event).origin !== "automation") turns.get(turnID)!.hasHumanPrompt = true;
+			else if (!eventPayload(event).agentWake) turns.get(turnID)!.hasEventPrompt = true;
+		}
 		if (event.type === "worker.connected" || event.type === "worker.ready") {
 			const epoch = eventPayload(event).epoch;
 			if (typeof epoch === "number") currentEpoch = epoch;
@@ -1280,6 +1322,9 @@ export function toSnapshot(session: WorkspaceSession, events: CloudCpClientEvent
 			turn.startedAt = event.createdAt;
 			delete turn.usageLimit;
 			startedTurns.add(turnID);
+			// A worker took it: the agent was given the message, so a failure is
+			// one a retry may send again (retryTurn refuses any other).
+			turn.providerTurnId = turnID;
 			// A new attempt (a retry, a new worker) waits for its own agent.
 			agentTurns.delete(turnID);
 			const epoch = eventPayload(event).workerEpoch;
@@ -1428,9 +1473,24 @@ export function toSnapshot(session: WorkspaceSession, events: CloudCpClientEvent
 			// The worker's one turn notice: the approval mode it ran in place of
 			// one the turn's model does not offer. Only its words are kept, so a
 			// worker row can never name a page or artifact this desktop would open.
+			// A page the agent rendered (ao render, html_render) is the one
+			// exception: the control plane records it, and it is framed only when
+			// it names a render of this session, which the control plane serves.
 			if (value.kind === "system") {
 				const key = `${turnID}:${value.id}`;
-				if (detail.event !== "approval_mode.substituted" || typeof value.summary !== "string" || activities.has(key)) continue;
+				if (activities.has(key)) continue;
+				const render = session.cloud?.orgId ? readCloudRenderRef(detail as ConversationActivity["detail"], session.cloud.orgId, session.id) : undefined;
+				if (render) {
+					const activity: ConversationActivity = {
+						kind: "activity", id: `cloud-activity-${key}`, turnId: turnID, sequence: event.sequence, revision: 1,
+						activityKind: "system", status: "completed", summary: render.title,
+						detail: { event: "render", render }, createdAt: event.createdAt,
+					};
+					activities.set(key, activity);
+					items.push(activity);
+					continue;
+				}
+				if (detail.event !== "approval_mode.substituted" || typeof value.summary !== "string") continue;
 				const activity: ConversationActivity = {
 					kind: "activity", id: `cloud-activity-${key}`, turnId: turnID, sequence: event.sequence, revision: 1,
 					activityKind: "system", status: "completed", summary: value.summary,
@@ -1550,6 +1610,8 @@ export function toSnapshot(session: WorkspaceSession, events: CloudCpClientEvent
 				...(automation ? {} : fromAsideItem(payload)),
 				...(pullRequestEvent ? { pullRequestEvent } : {}),
 				...(attachments.length > 0 ? { cloudAttachments: attachments } : {}),
+				// The control plane edits and runs again a person's own typed text.
+				...(editable && !automation && !content && fromAsideItem(payload).fromAside === undefined && payload.authorUserId === viewerUserId ? { editAvailable: true } : {}),
 				streaming: false, delivery: "accepted", createdAt: event.createdAt,
 			};
 			items.push(message);
@@ -1626,6 +1688,10 @@ export function toSnapshot(session: WorkspaceSession, events: CloudCpClientEvent
 	}
 	// A withdrawn message shows nowhere: not its bubble, its files or its edits.
 	const shownItems = withdrawnTurns.size > 0 ? items.filter((item) => !item.turnId || !withdrawnTurns.has(item.turnId)) : items;
+	for (const source of hiddenRetrySources) {
+		const turn = turns.get(source);
+		if (turn) turn.hasRetryAttempt = true;
+	}
 	const orderedTurns = [...turns.values()];
 	// The first durable send may wait briefly for the worker to claim it. It is
 	// the active request; only later messages should appear in the queue. While
@@ -1687,14 +1753,19 @@ export function toSnapshot(session: WorkspaceSession, events: CloudCpClientEvent
 		conversationId: `cloud:${session.id}`, sessionId: session.id, harness: session.provider, mode: "chat",
 		controller: { state: hasRunningTurn ? "busy" : "ready" }, turns: orderedTurns, items: shownItems.filter((item) => !echoesLimit(item)),
 		latestSequence: events.at(-1)?.sequence ?? 0, oldestSequence: events[0]?.sequence ?? 1,
-		hasMoreBefore: partial, settings: {}, capabilities: activeTurn && steerableTurns.has(activeTurn.id) ? ["steer"] : [],
+		hasMoreBefore: partial, settings: {},
+		// A Cloud edit starts the agent afresh from a record of the turns before it.
+		capabilities: [...(activeTurn && steerableTurns.has(activeTurn.id) ? ["steer"] : []), ...(editable ? ["prompt_replay", "embedded_context"] : [])],
 		...(usage ? { usage } : {}),
+		...(compactedAt ? { compactedAt } : {}),
+		...(branches && branches.activeBranchId !== "main" ? { activeBranchId: branches.activeBranchId } : {}),
+		...(branches?.branchPoints.length ? { branchPoints: branches.branchPoints } : {}),
 		// File captures reach a Cloud agent inlined in the message text.
 		supportsFileReferences: true,
 	};
 }
 
-// Where a Freestyle (and Docker) sandbox checks the repository out.
+// Where a boat, Freestyle (and Docker) sandbox checks the repository out.
 const SANDBOX_CHECKOUT_ROOT = "/workspace/repository/";
 
 /**
@@ -1740,6 +1811,9 @@ function isTransportTimeout(error: unknown): boolean {
 function isWorkerOperationFailed(error: unknown): boolean {
 	return error instanceof CloudCpError && error.code === "WORKER_OPERATION_FAILED";
 }
+// The list changes when the agent restarts (terminalGeneration is in the key)
+// or the worker refreshes the owner's skills, every five minutes.
+const CLOUD_SKILLS_POLL_MS = 5 * 60_000;
 const MODELS_FAILED_RETRIES = 6;
 // The worker says it is still setting up the coding agent or its Chat adapter
 // (a template installing its tools in the background, or the worker's own
@@ -2010,6 +2084,23 @@ export function CloudSessionChatSurface({
 			return { ...catalog, selectionVersionAtFetch };
 		},
 	});
+	const skillsQuery = useQuery({
+		queryKey: ["cloud-chat-skills", cloud?.orgId ?? "", session.id, session.provider, session.terminalGeneration ?? ""],
+		enabled: Boolean(cloud && ready && workspaceReady && session.isTerminated !== true),
+		staleTime: CLOUD_SKILLS_POLL_MS,
+		refetchInterval: CLOUD_SKILLS_POLL_MS,
+		retry: (failures, error) => liveRef.current.connected && !liveRef.current.terminated &&
+			(isWorkerUnavailable(error) || cloudWorkerStartingWaits(error) || failures < 3),
+		retryDelay: (failures, error) => isWorkerStarting(error) && cloudWorkerStartingWaits(error)
+			? cloudWorkerStartingRetryDelay(cloud?.orgId ?? "", session.id, failures, error)
+			: modelsRetryDelay(failures, error),
+		queryFn: async ({ signal }) =>
+			(await cloudWorkerRequest(cloud!.orgId, session.id, () => client.listChatSkills(cloud!.orgId, session.id, { signal }))).skills,
+	});
+	const skills = useMemo<ChatSkill[]>(
+		() => (skillsQuery.data ?? []).map((skill) => ({ ...skill, displayName: skill.displayName || skill.name })),
+		[skillsQuery.data],
+	);
 	const streaming = useCloudChatEventStream(cloud?.orgId, session.id, Boolean(cloud && ready));
 	const eventsQuery = useQuery({
 		queryKey: ["cloud-chat-events", cloud?.orgId ?? "", session.id],
@@ -2327,6 +2418,11 @@ export function CloudSessionChatSurface({
 		onSuccess: () => void invalidate(),
 	});
 	const queuedEditOffered = offering.features.includes(QUEUED_EDIT_FEATURE) && !readOnly && session.isTerminated !== true;
+	const chatControls = useCloudChatControls({
+		client, orgId: cloud?.orgId, sessionId: session.id, features: offering.features,
+		disabled: readOnly || session.isTerminated === true, events: eventsQuery.data,
+		composerEpoch: () => leaseRef.current.epoch, refresh: () => void invalidate(),
+	});
 	const ownTurns = useMemo(() => ownMessageTurns(eventsQuery.data, me), [eventsQuery.data, me]);
 	// Only the author's own message, and only one whose text alone is what the
 	// agent receives. The control plane takes an edit of a message with quotes
@@ -2450,7 +2546,10 @@ export function CloudSessionChatSurface({
 		(CLOUD_AGENT_PROVIDERS as readonly string[]).includes(session.provider) &&
 		!isCloudHarnessConnected(providerConnections.data, session.provider);
 	const snapshot = useMemo(() => {
-		const projected = toSnapshot(session, eventsQuery.data ?? fallbackEvents ?? [], me, { partial: history?.hasOlder || Boolean(fallbackEvents) });
+		// While the shown branch is unknown the conversation waits rather than showing every branch's turns.
+		const projected = toSnapshot(session, chatControls.branchesUnknown ? [] : eventsQuery.data ?? fallbackEvents ?? [], me, {
+			partial: history?.hasOlder || Boolean(fallbackEvents), branches: chatControls.branches, editable: chatControls.editable,
+		});
 		// A failed Setup is reported by the checklist while the start is failed, as a
 		// failed local start does; once a retry passes, only the Setup that passed stays.
 		const failedSetupDropped = withoutFailedSetupAttempts(projected.items, startFailed);
@@ -2458,7 +2557,7 @@ export function CloudSessionChatSurface({
 		// No agent runs until a retry prepares the workspace, as a failed local start reports.
 		const controller = startStopped ? { ...projected.controller, state: "stopped" as const } : projected.controller;
 		return withCloudLoginRefusal({ ...projected, items, controller, settings: { ...shownSettings, approvalMode: shownApprovalMode } }, agentSignedOut);
-	}, [agentSignedOut, eventsQuery.data, fallbackEvents, history?.hasOlder, me, runningSwitch, session, shownSettings, shownApprovalMode, startFailed, startStopped]);
+	}, [agentSignedOut, chatControls.branches, chatControls.branchesUnknown, chatControls.editable, eventsQuery.data, fallbackEvents, history?.hasOlder, me, runningSwitch, session, shownSettings, shownApprovalMode, startFailed, startStopped]);
 	// A turn that just failed may be the control plane refusing the agent's login,
 	// which it records on the connection: read the connections again to know.
 	const latestFailedTurn = snapshot.turns.findLast((turn) => turn.state === "failed")?.id;
@@ -3048,6 +3147,8 @@ export function CloudSessionChatSurface({
 					? cancelQueued.error
 			: eventsQuery.error instanceof Error
 					? eventsQuery.error
+				: chatControls.branchesFailed
+					? new AoError("CLOUD_CHAT_BRANCHES_FAILED", appI18n.t("cloud.chat.branchesFailed"))
 				: send.error instanceof Error
 					? send.error
 					: undefined;
@@ -3060,6 +3161,7 @@ export function CloudSessionChatSurface({
 		{/* Replies pace their reveal to how the stream arrives (a poll at a time while it is down). */}
 		<AdaptiveStreamPacingContext.Provider value>
 		{accountSwitch.dialog}
+		<ForkSessionContext.Provider value={session}>
 		<ChatWorkspace
 			snapshot={snapshot}
 			// Until the first read the chat's history is unknown, not empty: a Cloud
@@ -3069,7 +3171,7 @@ export function CloudSessionChatSurface({
 			// worker may start with its task, and a woken session has history: both
 			// wait for the read. A read that found only session and pull request
 			// updates is still pending while it reads back to a message (readingBack).
-			historyPending={Boolean(cloud && ready) && ((eventsQuery.data === undefined && !eventsQuery.isError) || readingBack) && !openedNew}
+			historyPending={(Boolean(cloud && ready) && ((eventsQuery.data === undefined && !eventsQuery.isError) || readingBack) && !openedNew) || chatControls.branchesUnknown}
 			hasOlder={history?.hasOlder}
 			loadingOlder={history?.loadingOlder}
 			onLoadOlder={onLoadOlder}
@@ -3080,6 +3182,9 @@ export function CloudSessionChatSurface({
 			onSessionLinkOpen={openSessionLink}
 			agentSwitch={agentSwitch}
 			models={models}
+			skills={skills}
+			skillsLoading={skillsQuery.isLoading && skillsQuery.fetchStatus === "fetching"}
+			skillsFailed={skillsQuery.isError && skillsQuery.data === undefined}
 			configOptions={configOptions}
 			onChooseConfigOption={configOptions?.length ? (id, choice) => {
 				if (!("value" in choice)) return;
@@ -3107,6 +3212,18 @@ export function CloudSessionChatSurface({
 					...(shownOnly("reasoningEffort") ? { reasoningEffort: undefined } : {}),
 				});
 			}}
+			retryControl={chatControls.retryControl}
+			onEditMessage={chatControls.onEditMessage}
+			editMessagePending={chatControls.editMessagePending}
+			editMessageError={chatControls.editMessageError}
+			onActivateBranch={chatControls.onActivateBranch}
+			activateBranchPending={chatControls.activateBranchPending}
+			activateBranchTarget={chatControls.activateBranchTarget}
+			activateBranchError={chatControls.activateBranchError}
+			onCompact={chatControls.onCompact}
+			compacting={chatControls.compacting}
+			compactUnavailable={chatControls.compactUnavailable}
+			compactNote={chatControls.onCompact ? appI18n.t("cloud.chat.compactNote") : undefined}
 			showApprovalMode={sessionApprovalModes.length > 0}
 			approvalModes={approvalModes}
 			approvalModeLimits={approvalModeLimits}
@@ -3305,6 +3422,7 @@ export function CloudSessionChatSurface({
 			workspaceTabs={workspaceTabs}
 			workspaceActiveTabKey={workspaceActiveTabKey}
 		/>
+		</ForkSessionContext.Provider>
 		</AdaptiveStreamPacingContext.Provider>
 		</CloudAttachmentSourceProvider>
 		</MentionTintContext.Provider>
