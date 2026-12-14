@@ -199,6 +199,7 @@ type AppSetting struct {
 	A2uiChat             bool
 	Canvas               bool
 	ClaudeInChrome       string
+	ArchiveOnMerge       bool
 }
 
 type Automation struct {
@@ -381,6 +382,7 @@ type Conversation struct {
 	AutoCompactWindow          string
 	QueueHeldTurnID            sql.NullString
 	PlanMode                   bool
+	ConfigOptionsRevision      int64
 }
 
 type ConversationActivity struct {
@@ -856,6 +858,7 @@ type Report struct {
 	VerificationInteractionAt     sql.NullTime
 	UnacknowledgedAttempts        int64
 	TargetSessionID               string
+	DeliveredTurnID               string
 }
 
 type ReportOutput struct {

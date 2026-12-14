@@ -29,6 +29,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
 import { endpointHost, endpointSaved } from "./harness/CustomEndpointMethod";
 import { HarnessLoginPanel } from "./harness/HarnessLoginPanel";
 import { HarnessDetailGroup, HarnessDetailRow } from "./harness/harness-ui";
+import { Pressable } from "../ui/pressable";
 
 const providerNames = agentAccountProviderNames;
 
@@ -566,7 +567,7 @@ export function ProblemNote({ text, detail, actionable, kind, className }: { tex
 		{actionable ? <TriangleAlert aria-hidden="true" className="mt-px size-icon-sm shrink-0" /> : null}
 		<span className="min-w-0">
 			{text}
-			{detail ? <> <Tooltip><TooltipTrigger asChild><button type="button" className="text-muted-foreground underline decoration-dotted underline-offset-2 hover:text-foreground focus-visible:text-foreground">{t("settings.agentAccounts.problemDetails")}</button></TooltipTrigger><TooltipContent className="max-w-sm break-words font-mono">{detail}</TooltipContent></Tooltip></> : null}
+			{detail ? <> <Tooltip><TooltipTrigger asChild><Pressable type="button" className="text-muted-foreground underline decoration-dotted underline-offset-2 hover:text-foreground focus-visible:text-foreground">{t("settings.agentAccounts.problemDetails")}</Pressable></TooltipTrigger><TooltipContent className="max-w-sm break-words font-mono">{detail}</TooltipContent></Tooltip></> : null}
 		</span>
 	</p>;
 }

@@ -35,6 +35,7 @@ import { idleFleet } from "../../../lib/workers-idle-copy";
 import { WorkersIdleState } from "../../../lib/workers-idle-state";
 import { hostedProjectKey, type HostedSession } from "../../../lib/hostedRows";
 import { workerFilterMenu } from "../../../lib/worker-filter-menu";
+import { useWorkerSearch, WorkerSearchField } from "../../../lib/worker-search-bar";
 import { classifyLink, EMPTY_LINK_TRACKER } from "../../../lib/linkHealth";
 import { WorkerMachineState } from "../../../lib/worker-machine-state";
 import { useRefreshActions } from "../../../lib/useRefreshActions";
@@ -135,6 +136,7 @@ export default function FleetScreen() {
 	// The tab bar's New task button starts a task on the board's own machine
 	// and project filters while the board is the page in front.
 	useFocusEffect(useCallback(() => setNewTaskHandler(spawnWorker), [spawnWorker]));
+	const search = useWorkerSearch();
 	const boardListRef = useRef<FlatList<BoardRow>>(null);
 	const fleetListRef = useRef<FlatList<MobileFleetRow>>(null);
 
@@ -155,7 +157,7 @@ export default function FleetScreen() {
 		() => filterWorkersByEnvironmentAndProject(boardSessions, workerEnvironmentId, workerProjectId, allProjects),
 		[boardSessions, allProjects, workerEnvironmentId, workerProjectId],
 	);
-	const showFleetHierarchy = workerEnvironmentId === ALL_WORKER_ENVIRONMENTS
+	const showFleetHierarchy = !search.open && workerEnvironmentId === ALL_WORKER_ENVIRONMENTS
 		&& workerProjectId === ALL_WORKER_PROJECTS
 		&& allProjects.length > 0
 		&& (projectSessions.some((session) => !isArchived(session))
@@ -206,16 +208,27 @@ export default function FleetScreen() {
 		setWorkerEnvironmentId(environmentId);
 		setWorkerProjectId((projectId) => workerProjectForEnvironment(allProjects, environmentId, projectId));
 	}, [allProjects]);
-	// The header's filter is the projects alone; machines are the chip row's. One
-	// project leaves nothing for it to narrow the board to.
-	const filterable = allProjects.length > 1;
-	const filterMenu = useMemo(() => filterable ? workerFilterMenu({
+	const openSearch = search.start;
+	const searchOpen = search.open;
+	// Search scrolls to the field once it has laid out; under iOS's glass bar the list's top is above 0.
+	const revealSearch = useCallback(() => {
+		const top = Platform.OS === "ios" && SYSTEM_GLASS_HEADER ? -headerOverlap : 0;
+		const list = showFleetHierarchy ? fleetListRef.current : boardListRef.current;
+		list?.scrollToOffset({ offset: top, animated: true });
+	}, [headerOverlap, showFleetHierarchy]);
+	const startSearch = useCallback(() => {
+		if (searchOpen) revealSearch();
+		openSearch();
+	}, [openSearch, searchOpen, revealSearch]);
+	const endSearch = search.end;
+	const filterMenu = useMemo(() => workerFilterMenu({
 		selectedEnvironmentId: workerEnvironmentId,
 		projects: allProjects,
 		selectedProjectId: workerProjectId,
 		onSelectProject: setWorkerProjectId,
+		onSearch: startSearch,
 		badgeColor: t.accent,
-	}) : null, [filterable, allProjects, t.accent, workerEnvironmentId, workerProjectId]);
+	}), [allProjects, t.accent, workerEnvironmentId, workerProjectId, startSearch]);
 
 	useEffect(() => {
 		if (
@@ -253,6 +266,9 @@ export default function FleetScreen() {
 	// Unpaired only once the stored config has been read: until then an empty
 	// store means "still finding the machine", and the board shows its spinner.
 	const unpaired = configResolved && !configured && hostStates.length === 0 && !cloud && !cloudPending;
+	useEffect(() => {
+		if (unpaired) endSearch();
+	}, [unpaired, endSearch]);
 	const resolving = !configured && hostStates.length === 0 && !cloud && (!configResolved || cloudPending);
 	// Which empty state the board shows when it has no rows; only the idle one
 	// offers its own way to start a task (New agent).
@@ -363,6 +379,7 @@ export default function FleetScreen() {
 		<>
 			{largeTitle.header}
 			{largeTitle.accessory}
+			<WorkerSearchField search={search} onShown={revealSearch} />
 			<AccountExpiredBanner />
 			{showsEnvironmentFilter(environments) ? (
 				<WorkerEnvironmentFilter
@@ -417,6 +434,8 @@ export default function FleetScreen() {
 				</View>
 			)}
 		/>
+	) : search.query.trim() ? (
+		<EmptyState icon="search" title="No workers found" message={`No workers match “${search.query.trim()}”.`} />
 	) : emptyView === "project" ? (
 		<EmptyState
 			icon="folder"
@@ -475,6 +494,7 @@ export default function FleetScreen() {
 				// board's rows measured.
 				rowWidths={rowWidths}
 				sessions={projectSessions}
+				query={search.query}
 				extraProjects={sharedProjects}
 				archiveSources={archiveSources}
 				archiveFooter

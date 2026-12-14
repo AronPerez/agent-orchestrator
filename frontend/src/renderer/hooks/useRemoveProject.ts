@@ -17,6 +17,7 @@ import {
 	trackOptimisticProjectRemoval,
 } from "./optimistic-project-removals";
 import { cloudAutomationsQueryKey } from "./useCloudAutomations";
+import { keptArtifactsQueryKey } from "./useKeptArtifacts";
 import { useLatestCallback } from "./useStable";
 import {
 	cloudProjectsQueryKey,
@@ -218,6 +219,12 @@ export function useRemoveProject({ findWorkspace, isViewing, cloud }: {
 			if (!hostId) useSidebarOrderStore.getState().setProjectPinned(projectId, false);
 			useSidebarOrderStore.getState().setProjectHidden(workspace, false);
 		};
+		// A removed local project's session artifacts become kept ones. The
+		// optimistic removal above took it out of the workspace list before the
+		// daemon removed it, so the event transport's list watch fired too early.
+		const refreshKept = () => {
+			if (!isCloud && !hostId) void queryClient.invalidateQueries({ queryKey: keptArtifactsQueryKey });
+		};
 
 		try {
 			await sendRemove(target, orgId);
@@ -229,6 +236,7 @@ export function useRemoveProject({ findWorkspace, isViewing, cloud }: {
 			// up has removed the project, and putting it back would be wrong.
 			const read = await refetchLists(queryClient, target);
 			if (read && !serverStillLists(queryClient, target)) {
+				refreshKept();
 				forgetRowPreferences();
 				return;
 			}
@@ -249,6 +257,7 @@ export function useRemoveProject({ findWorkspace, isViewing, cloud }: {
 		// as it accepted the deletion: read them again now, not at the list's
 		// next poll, so their rows say Paused at once.
 		if (isCloud) void queryClient.invalidateQueries({ queryKey: cloudAutomationsQueryKey });
+		refreshKept();
 		forgetRowPreferences();
 		const read = await refetchLists(queryClient, target);
 		// A cloud archive finishes after the request returns and its ids are never

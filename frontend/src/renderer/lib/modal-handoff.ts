@@ -10,8 +10,11 @@ const HANDOFF_TIMEOUT_MS = 250;
  * paint, since mutation callbacks run first), or after a timeout if no modal
  * opens. The arriving backdrop is marked so it never fades in later; it still
  * fades out when its modal closes.
+ *
+ * Returns `end`, which finishes the handoff at once and cancels its timers,
+ * for an owner that goes away before they fire.
  */
-export function beginModalHandoff(): void {
+export function beginModalHandoff(): () => void {
 	const root = document.documentElement;
 	const standIn = document.createElement("div");
 	standIn.className = "dialog-overlay";
@@ -22,7 +25,11 @@ export function beginModalHandoff(): void {
 	const isOpen = (overlay: Element) => overlay.getAttribute("data-state") !== "closed";
 	const openAtStart = new Set([...document.querySelectorAll(".dialog-overlay")].filter(isOpen));
 
+	const clearFlag = () => {
+		if (!document.querySelector("[data-slot='modal-handoff-backdrop']")) delete root.dataset.modalHandoff;
+	};
 	let finished = false;
+	let flagTimer: number | undefined;
 	const finish = () => {
 		if (finished) return;
 		finished = true;
@@ -31,9 +38,7 @@ export function beginModalHandoff(): void {
 		standIn.remove();
 		// Leave the fades off while the next backdrop first paints. A timer, not
 		// a frame callback, so a window in the background still clears it.
-		window.setTimeout(() => {
-			if (!document.querySelector("[data-slot='modal-handoff-backdrop']")) delete root.dataset.modalHandoff;
-		}, 50);
+		flagTimer = window.setTimeout(clearFlag, 50);
 	};
 	const observer = new MutationObserver(() => {
 		for (const overlay of document.querySelectorAll(".dialog-overlay")) {
@@ -53,4 +58,10 @@ export function beginModalHandoff(): void {
 	root.dataset.modalHandoff = "true";
 	document.body.appendChild(standIn);
 	observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-state"] });
+
+	return () => {
+		finish();
+		window.clearTimeout(flagTimer);
+		clearFlag();
+	};
 }

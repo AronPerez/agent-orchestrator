@@ -99,6 +99,28 @@ describe("FileTree", () => {
 		expect(markdownFile.querySelector("[data-icon-token]")?.getAttribute("data-icon-token")).toBe("markdown");
 	});
 
+	it("still finds Pierre's split-name markup that its one-line name override targets, in both trees", async () => {
+		// TREE_UNSAFE_CSS joins Pierre's two name halves into one line cut at its
+		// end. If Pierre renames that markup, the override silently stops applying
+		// and long names show a middle cut with a dropped dot ("…Navig… tsx").
+		const name = "ComponentPreviewCollectionPanelWithKeyboardNavigation.tsx";
+		const split = '[data-item-section="content"] > [data-truncate-container] > [data-truncate-priority] > [data-truncate-container]';
+		getMock.mockResolvedValue(treeResponse("", [{ name, path: name, type: "file", status: "unmodified" }]));
+		const changed: TreeNode[] = [{ name, path: name, type: "file", status: "modified" }];
+		const view = renderWithQuery(
+			<FileTree changedOnly={false} changedOnlyData={[]} onSelectPath={vi.fn()} selectedPath={null} sessionId="sess-1" filterText="" />,
+		);
+		const halves = (row: HTMLElement) => [...row.querySelectorAll(split)].map((half) => half.textContent);
+		expect(halves(await findTreeRow("workspace-file-tree", name))).toEqual(["ComponentPreviewCollectionPanelWithKeyboardNavigation.", "tsx"]);
+
+		view.rerender(
+			<QueryClientProvider client={new QueryClient()}>
+				<FileTree changedOnly changedOnlyData={changed} onSelectPath={vi.fn()} selectedPath={null} sessionId="sess-1" filterText="" />
+			</QueryClientProvider>,
+		);
+		expect(halves(await findTreeRow("changed-file-tree", name))).toEqual(["ComponentPreviewCollectionPanelWithKeyboardNavigation.", "tsx"]);
+	});
+
 	it("lazily fetches a directory's children on expand", async () => {
 		getMock.mockImplementation(async (_path: string, options: unknown) => {
 			const query = (options as { params?: { query?: { path?: string } } }).params?.query?.path;

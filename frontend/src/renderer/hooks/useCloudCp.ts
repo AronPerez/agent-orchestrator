@@ -12,6 +12,7 @@
  */
 
 import { useMemo } from "react";
+import { FORK_BUILD } from "../../shared/fork-build";
 import type { CloudCpClient } from "../lib/cloud-cp";
 import { createRendererCloudCpClient } from "../lib/cloud-cp/renderer-client";
 import { useCloudSession } from "../lib/cloud-session";
@@ -23,7 +24,7 @@ export interface UseCloudCpResult {
 	client: CloudCpClient;
 	/** Cloud offering on, user signed in, and control-plane URL known. */
 	ready: boolean;
-	/** Configuration or sign-in state is still loading before Cloud can be enabled. */
+	/** Not ready yet only because settings, the Cloud gate, or the sign-in are still being read. */
 	loading: boolean;
 	/** Control-plane base URL the client is bound to; include it in query keys. */
 	baseUrl: string;
@@ -40,14 +41,15 @@ export { cloudCpFetch, createRendererCloudCpClient } from "../lib/cloud-cp/rende
 
 export function useCloudCp(enabled = true): UseCloudCpResult {
 	const { settings } = useSettings(undefined, enabled);
-	const { cloudEnabled, loading } = useCloudGate(enabled);
+	const { cloudEnabled, loading: gateLoading } = useCloudGate(enabled);
 	const { session, status } = useCloudSession();
 	const baseUrl = settings?.cloudControlPlaneUrl ?? "";
 	const client = useMemo(() => createRendererCloudCpClient(baseUrl), [baseUrl]);
+	const ready = cloudEnabled && status === "authenticated" && baseUrl !== "";
 	return {
 		client,
-		ready: cloudEnabled && status === "authenticated" && baseUrl !== "",
-		loading: enabled && (loading || (cloudEnabled && status === "loading")),
+		ready,
+		loading: !FORK_BUILD && enabled && !ready && (settings === undefined || gateLoading || (cloudEnabled && status === "loading")),
 		baseUrl,
 		userId: session?.user.id ?? "",
 	};

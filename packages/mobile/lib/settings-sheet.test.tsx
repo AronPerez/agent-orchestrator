@@ -1,7 +1,6 @@
 vi.mock("expo-router/react-navigation", () => ({ getFocusedRouteNameFromRoute: () => undefined }));
 vi.mock("./appFonts", () => ({ appFonts: {} }));
 vi.mock("./symbolFonts", () => ({ symbolFonts: {} }));
-vi.mock("./themeStore", () => ({ loadThemeSettings: async () => ({ preference: "dark", style: "default" }) }));
 import { act, create } from "react-test-renderer";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -25,14 +24,16 @@ vi.mock("react-native-keyboard-controller", () => ({ KeyboardProvider: "Keyboard
 vi.mock("./KeyboardResumeResync", () => ({ KeyboardResumeResync: () => null }));
 vi.mock("react-native-safe-area-context", () => ({ SafeAreaProvider: "SafeAreaProvider" }));
 vi.mock("./ThemeProvider", () => ({ ThemeProvider: "ThemeProvider", useTheme: () => fixtures.theme, useThemeState: () => ({ scheme: "dark" }) }));
-vi.mock("./themeStore", () => ({ loadThemeSettings: async () => ({ preference: "system", style: "orchestrate" }) }));
+vi.mock("./themeStore", () => ({ loadThemeSettings: async () => ({ preference: "system", style: "orchestrate" }), readThemeSettingsSync: () => null }));
 vi.mock("./store", () => ({ AppProvider: "AppProvider", startLaunchConnect: () => {} }));
 vi.mock("./KeyboardPreloader", () => ({ KeyboardPreloader: () => null }));
 vi.mock("./warmMainQueueModules", () => ({ warmMainQueueModules: () => {} }));
 vi.mock("./cloud/CloudProvider", () => ({ CloudProvider: "CloudProvider" }));
+vi.mock("./cloud/renderAccess", () => ({ CloudRenderAccessRoot: "CloudRenderAccessRoot" }));
 vi.mock("./OnboardingGate", () => ({ OnboardingGate: () => null }));
 vi.mock("./RouteRestorer", () => ({ RouteRestorer: () => null }));
 vi.mock("./files/reviewPersistence", () => ({ startReviewPersistence: async () => {} }));
+vi.mock("./incomingShare", () => ({ sweepSharedFiles: () => {} }));
 vi.mock("./TelemetryManager", () => ({ TelemetryManager: () => null }));
 vi.mock("./watch/WatchManager", () => ({ WatchManager: () => null }));
 vi.mock("./PushManager", () => ({ PushManager: () => null }));

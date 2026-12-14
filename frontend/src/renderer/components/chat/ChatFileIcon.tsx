@@ -40,13 +40,20 @@ const PALETTE = {
 
 const TOKEN_COLOR: Record<string, keyof typeof PALETTE> = {
 	astro: "purple", babel: "yellow", bash: "green", biome: "blue", bootstrap: "indigo", browserslist: "yellow",
-	bun: "mauve", c: "blue", claude: "orange", cpp: "blue", css: "indigo", database: "purple", docker: "blue",
-	eslint: "indigo", git: "vermilion", go: "cyan", graphql: "pink", html: "orange", image: "pink", javascript: "yellow", json: "orange",
-	markdown: "green", mcp: "teal", npm: "red", oxc: "cyan", postcss: "red", prettier: "teal", python: "blue", react: "cyan",
+	bun: "mauve", c: "blue", claude: "orange", cpp: "blue", csharp: "purple", css: "indigo", database: "purple", docker: "blue",
+	drizzle: "green", elixir: "purple", eslint: "indigo", git: "vermilion", go: "cyan", graphql: "pink", html: "orange", image: "pink",
+	javascript: "yellow", "javascript-test": "red", json: "orange", kotlin: "pink",
+	markdown: "green", mcp: "teal", mise: "purple", npm: "red", nuxt: "green", oxc: "cyan", pnpm: "orange", postcss: "red", prettier: "teal",
+	prisma: "cyan", "prisma-legacy": "indigo", python: "blue", react: "cyan",
 	ruby: "red", rust: "orange", sass: "pink", svelte: "red", svg: "orange", svgo: "green", swift: "orange",
-	table: "teal", tailwind: "cyan", terraform: "indigo", typescript: "blue", vite: "purple", vscode: "blue",
+	table: "teal", tailwind: "cyan", terraform: "indigo", typescript: "blue", "typescript-test": "red", vite: "purple", vitest: "green", vscode: "blue",
 	vue: "green", wasm: "indigo", webpack: "blue", yml: "red", zig: "orange", zip: "orange",
 };
+
+/** The colour the Files tree gives an icon token, light then dark. */
+export function fileIconColor(token: string | undefined): string {
+	return PALETTE[TOKEN_COLOR[token ?? ""] ?? "gray"];
+}
 
 export function ChatFileIcon({ path, className }: { path: string; className?: string }) {
 	const icon = resolver.resolveIcon("file-tree-icon-file", path);
@@ -58,7 +65,7 @@ export function ChatFileIcon({ path, className }: { path: string; className?: st
 			data-file-icon={icon.token ?? "default"}
 			viewBox={shape.viewBox}
 			className={cn("inline-block size-icon-sm shrink-0", className)}
-			style={{ color: PALETTE[TOKEN_COLOR[icon.token ?? ""] ?? "gray"] }}
+			style={{ color: fileIconColor(icon.token) }}
 			// Static markup from the icon package's own sprite sheet, never chat text.
 			dangerouslySetInnerHTML={{ __html: shape.body }}
 		/>
