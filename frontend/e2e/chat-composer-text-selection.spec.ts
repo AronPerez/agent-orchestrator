@@ -155,10 +155,10 @@ async function selectComposerText(page: Page, composer: Locator) {
 		const firstRect = firstRange.getBoundingClientRect();
 		const lastRect = lastRange.getBoundingClientRect();
 		return {
-			startX: lastRect.right - 1,
-			startY: lastRect.top + lastRect.height / 2,
-			endX: firstRect.left + 1,
-			endY: firstRect.top + firstRect.height / 2,
+			startX: Math.round(lastRect.right - 1),
+			startY: Math.round(lastRect.top + lastRect.height / 2),
+			endX: Math.round(firstRect.left + 1),
+			endY: Math.round(firstRect.top + firstRect.height / 2),
 		};
 	});
 	await page.mouse.move(textBounds.startX, textBounds.startY);
