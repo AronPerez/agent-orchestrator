@@ -1042,12 +1042,14 @@ export const Sidebar = memo(function Sidebar({
 		};
 		frame = requestAnimationFrame(() => requestAnimationFrame(reveal));
 		return () => cancelAnimationFrame(frame);
+		// Session ids can repeat across machines, so the host and project are
+		// part of what counts as a new navigation.
 		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [activeSessionKey]);
+	}, [activeSessionKey, selection.activeRemoteHostId, selection.activeRemoteProjectId]);
 	useEffect(() => {
 		const pending = pendingRemoteReveal.current;
 		if (!pending) return;
-		if (pending.sessionId !== activeSessionKey) {
+		if (pending.sessionId !== activeSessionKey || pending.hostId !== selection.activeRemoteHostId || pending.projectId !== selection.activeRemoteProjectId) {
 			pendingRemoteReveal.current = null;
 			return;
 		}
@@ -1066,7 +1068,16 @@ export const Sidebar = memo(function Sidebar({
 			next.delete(remoteKey);
 			return next;
 		});
-	}, [activeSessionKey, openMachine, remoteWorkspaces]);
+		// The first reveal's scroll retries may be long spent: bring the row into
+		// view once the opened machine and project have rendered.
+		let frame = requestAnimationFrame(() => {
+			frame = requestAnimationFrame(() => {
+				document.querySelector<HTMLElement>("[data-slot='sidebar-container'] [data-session-row] button[aria-current='page']")
+					?.scrollIntoView?.({ block: "nearest" });
+			});
+		});
+		return () => cancelAnimationFrame(frame);
+	}, [activeSessionKey, openMachine, remoteWorkspaces, selection.activeRemoteHostId, selection.activeRemoteProjectId]);
 
 	// agent-orchestrator's sidebar resize: drag the right edge (200-420px,
 	// persisted), double-click to reset to 240px. Drives --ao-sidebar-w on :root,

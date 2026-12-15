@@ -28,9 +28,18 @@ function isShown(element: HTMLElement, root: HTMLElement): boolean {
 	return true;
 }
 
-function rowsIn(root: HTMLElement): HTMLElement[] {
-	return Array.from(root.querySelectorAll<HTMLElement>(ROW)).filter((row) => !(row as HTMLButtonElement).disabled && isShown(row, root));
+/** Rows on screen, disabled ones too: a connecting machine's label is disabled
+ *  but still bounds its rows, so parents and children are resolved on these. */
+function shownRows(root: HTMLElement): HTMLElement[] {
+	return Array.from(root.querySelectorAll<HTMLElement>(ROW)).filter((row) => isShown(row, root));
 }
+
+/** The rows focus moves between: the shown ones that are not disabled. */
+function rowsIn(root: HTMLElement): HTMLElement[] {
+	return shownRows(root).filter((row) => !(row as HTMLButtonElement).disabled);
+}
+
+const focusable = (row: HTMLElement | null) => (row && !(row as HTMLButtonElement).disabled ? row : null);
 
 function rowOf(element: Element | null): HTMLElement | null {
 	if (!(element instanceof HTMLElement)) return null;
@@ -177,7 +186,7 @@ export function useSidebarTreeKeyboard(): RefCallback<HTMLElement> {
 					} else if (expanded === "true") {
 						// Into its first child; an open row with nothing under it stays.
 						event.preventDefault();
-						focusRow(firstChild(row, rows));
+						focusRow(focusable(firstChild(row, shownRows(root))));
 					}
 					return;
 				case "ArrowLeft":
@@ -187,7 +196,7 @@ export function useSidebarTreeKeyboard(): RefCallback<HTMLElement> {
 						lastRow = row;
 						row.focus();
 					} else {
-						focusRow(parentRow(row, rows));
+						focusRow(focusable(parentRow(row, shownRows(root))));
 					}
 					return;
 			}

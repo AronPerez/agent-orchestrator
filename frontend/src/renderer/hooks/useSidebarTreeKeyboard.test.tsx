@@ -79,3 +79,33 @@ describe("useSidebarTreeKeyboard tree relationships", () => {
 		expect(focused()).toBe("web-app");
 	});
 });
+
+describe("useSidebarTreeKeyboard with a connecting machine", () => {
+	function WithConnecting() {
+		const treeRef = useSidebarTreeKeyboard();
+		return (
+			<div ref={treeRef}>
+				<button aria-expanded="true" data-sidebar-nav-row="machine" type="button">Empty box</button>
+				<button data-sidebar-nav-row="machine" disabled type="button">Test box</button>
+				<button data-sidebar-nav-row="project" type="button">web-app</button>
+			</div>
+		);
+	}
+	const focused = () => document.activeElement?.textContent;
+
+	it("keeps a connecting machine as the boundary of its rows", async () => {
+		const user = userEvent.setup();
+		render(<WithConnecting />);
+		screen.getByRole("button", { name: "Empty box" }).focus();
+		await user.keyboard("{ArrowRight}");
+		expect(focused()).toBe("Empty box");
+		screen.getByRole("button", { name: "web-app" }).focus();
+		await user.keyboard("{ArrowLeft}");
+		// Its machine is connecting and cannot take focus, so focus stays put.
+		expect(focused()).toBe("web-app");
+		// Down still skips the disabled label.
+		screen.getByRole("button", { name: "Empty box" }).focus();
+		await user.keyboard("{ArrowDown}");
+		expect(focused()).toBe("web-app");
+	});
+});
