@@ -802,8 +802,8 @@ export function FleetTreeList({
 			contentContainerStyle={{ flexGrow: 1, paddingBottom: contentBottomInset }}
 			contentInsetAdjustmentBehavior={contentInsetAdjustmentBehavior}
 			keyboardShouldPersistTaps="handled"
-			ListEmptyComponent={ListEmptyComponent}
-			ListHeaderComponent={ListHeaderComponent}
+			ListEmptyComponent={ListEmptyComponent ?? undefined}
+			ListHeaderComponent={ListHeaderComponent ?? undefined}
 			onEndReached={archiveOpen ? archive.loadMore : undefined}
 			onEndReachedThreshold={1.5}
 			onScroll={onScroll}
