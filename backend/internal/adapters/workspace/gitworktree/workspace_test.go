@@ -1191,6 +1191,8 @@ func TestAddWorktreeReportsBranchNotFetched(t *testing.T) {
 			return nil, nil
 		case strings.Contains(joined, "rev-parse"):
 			return nil, commandError{args: args, err: exitOne}
+		case strings.HasSuffix(joined, " remote"), strings.Contains(joined, " fetch "):
+			return nil, commandError{args: args, err: exitOne}
 		default:
 			t.Fatalf("unexpected git invocation: %v", args)
 			return nil, nil
@@ -1233,7 +1235,7 @@ func TestResolveWorktreeRefsInfersRepoDefaultBranchWhenUnset(t *testing.T) {
 			return nil, nil
 		}
 	}
-	refs, err := ws.resolveWorktreeRefs(context.Background(), context.Background(), "/repo/child", "ao/work", "")
+	refs, err := ws.resolveWorktreeRefs(context.Background(), context.Background(), "/repo/child", "ao/work", "", true)
 	if err != nil {
 		t.Fatalf("resolveWorktreeRefs err = %v", err)
 	}
