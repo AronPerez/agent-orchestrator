@@ -155,21 +155,22 @@ type pendingResult struct {
 // Broker routes session commands to independent desktop connections. Chrome
 // retains its exclusive single-runtime policy.
 type Broker struct {
-	log               *slog.Logger
-	mu                sync.Mutex
-	peers             map[string]*runtimePeer
-	local             *runtimePeer
-	owners            map[domain.SessionID]string
-	revision          uint64
-	connectionChanged chan struct{}
-	token             string
-	transport         string
-	verifyPeer        func(net.Conn) error
-	exclusive         bool
-	sessionScoped     bool
-	onRows            func(net.Conn, []string)
-	admit             func(net.Conn, []string) bool
-	liveness          livenessConfig
+	log                  *slog.Logger
+	mu                   sync.Mutex
+	peers                map[string]*runtimePeer
+	local                *runtimePeer
+	owners               map[domain.SessionID]string
+	pendingForceDestroys map[domain.SessionID]map[string]struct{}
+	revision             uint64
+	connectionChanged    chan struct{}
+	token                string
+	transport            string
+	verifyPeer           func(net.Conn) error
+	exclusive            bool
+	sessionScoped        bool
+	onRows               func(net.Conn, []string)
+	admit                func(net.Conn, []string) bool
+	liveness             livenessConfig
 }
 
 type runtimePeer struct {
@@ -211,7 +212,7 @@ func New(log *slog.Logger, token ...string) *Broker {
 		runtimeToken = token[0]
 	}
 	return &Broker{log: log, peers: make(map[string]*runtimePeer), owners: make(map[domain.SessionID]string),
-		connectionChanged: make(chan struct{}), token: runtimeToken, transport: TransportElectron, liveness: defaultLiveness, sessionScoped: true}
+		pendingForceDestroys: make(map[domain.SessionID]map[string]struct{}), connectionChanged: make(chan struct{}), token: runtimeToken, transport: TransportElectron, liveness: defaultLiveness, sessionScoped: true}
 }
 
 // SetSessionScoped enables per-session ownership; lending runtimes disable it.
@@ -414,6 +415,7 @@ func (b *Broker) serveRuntimeConn(ctx context.Context, conn net.Conn, remote boo
 	}
 	defer b.disconnect(p, nil)
 	b.sendNotices(ctx, notices)
+	go b.drainPendingForceDestroys(ctx, p)
 	b.reportRows(conn, hello.Rows)
 	b.log.Info("browser runtime connected", "transport", b.transport, "remote", remote, "client", hello.Client)
 	if hello.Version >= 3 {

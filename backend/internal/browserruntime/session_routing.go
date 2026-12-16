@@ -218,6 +218,15 @@ func (b *Broker) removePending(p *runtimePeer, id string) {
 // DestroySession cleans every desktop that has used the session, not just its
 // current owner. Forgetting ownership must never move another session's work.
 func (b *Broker) DestroySession(ctx context.Context, id domain.SessionID) error {
+	return b.destroySession(ctx, id, false)
+}
+
+// ForceDestroySession removes the session's browser views on every desktop.
+func (b *Broker) ForceDestroySession(ctx context.Context, id domain.SessionID) error {
+	return b.destroySession(ctx, id, true)
+}
+
+func (b *Broker) destroySession(ctx context.Context, id domain.SessionID, force bool) error {
 	b.mu.Lock()
 	var peers []*runtimePeer
 	for _, p := range b.peers {
@@ -226,11 +235,33 @@ func (b *Broker) DestroySession(ctx context.Context, id domain.SessionID) error 
 			peers = append(peers, p)
 		}
 	}
+	if force {
+		if b.pendingForceDestroys[id] == nil {
+			b.pendingForceDestroys[id] = make(map[string]struct{})
+		}
+		for _, p := range peers {
+			b.pendingForceDestroys[id][p.id] = struct{}{}
+		}
+		if len(peers) == 0 {
+			target := b.owners[id]
+			if target == "" {
+				target = "*"
+			}
+			b.pendingForceDestroys[id][target] = struct{}{}
+		}
+	}
 	b.mu.Unlock()
 	results := make(chan error, len(peers))
 	for _, p := range peers {
 		go func() {
-			_, err := b.executeOnPeer(ctx, p, id, "__destroy-session", nil, false)
+			var args map[string]interface{}
+			if force {
+				args = map[string]interface{}{"force": true}
+			}
+			_, err := b.executeOnPeer(ctx, p, id, "__destroy-session", args, false)
+			if force && err == nil {
+				b.clearPendingForceDestroy(id, p.id)
+			}
 			results <- err
 		}()
 	}
@@ -248,4 +279,36 @@ func (b *Broker) DestroySession(ctx context.Context, id domain.SessionID) error 
 	b.signalConnectionChangedLocked()
 	b.mu.Unlock()
 	return errors.Join(errs...)
+}
+
+func (b *Broker) clearPendingForceDestroy(id domain.SessionID, peerID string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	pending := b.pendingForceDestroys[id]
+	delete(pending, peerID)
+	delete(pending, "*")
+	if len(pending) == 0 {
+		delete(b.pendingForceDestroys, id)
+	}
+}
+
+func (b *Broker) drainPendingForceDestroys(ctx context.Context, peer *runtimePeer) {
+	b.mu.Lock()
+	var sessions []domain.SessionID
+	for id, pending := range b.pendingForceDestroys {
+		_, known := pending[peer.id]
+		_, anyPeer := pending["*"]
+		if known || anyPeer {
+			sessions = append(sessions, id)
+		}
+	}
+	b.mu.Unlock()
+	for _, id := range sessions {
+		callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		_, err := b.executeOnPeer(callCtx, peer, id, "__destroy-session", map[string]interface{}{"force": true}, false)
+		cancel()
+		if err == nil {
+			b.clearPendingForceDestroy(id, peer.id)
+		}
+	}
 }

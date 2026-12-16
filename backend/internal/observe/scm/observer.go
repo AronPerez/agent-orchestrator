@@ -1596,7 +1596,7 @@ func (o *Observer) workspaceSCMSessionRepos(ctx context.Context, proj domain.Pro
 			o.logger.Debug("scm observer: unsupported SCM origin", "project", proj.ID, "repo", child.Name, "origin", child.RepoOriginURL)
 			continue
 		}
-		childPath := filepath.Join(proj.Path, filepath.FromSlash(child.RelativePath))
+		childPath := child.SourcePathUnder(proj.Path)
 		childCheckouts := checkoutSessionRepos(sess, branch, true, o.resolveScanRepos(ctx, domain.ProjectRecord{Path: childPath}, repo))
 		for i := range childCheckouts {
 			childCheckouts[i].workspacePath = filepath.Join(sess.Metadata.WorkspacePath, filepath.FromSlash(child.RelativePath))

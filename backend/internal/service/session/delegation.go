@@ -2,7 +2,6 @@ package session
 
 import (
 	"context"
-	"path/filepath"
 	"strings"
 	"time"
 	"unicode"
@@ -159,7 +158,7 @@ func (s *Service) requireUnusedTaskBranch(ctx context.Context, project domain.Pr
 		}
 		for _, repo := range repos {
 			if repo.GitStatus.WithDefault() == domain.GitStatusReady {
-				paths = append(paths, filepath.Join(project.Path, filepath.FromSlash(repo.RelativePath)))
+				paths = append(paths, repo.SourcePathUnder(project.Path))
 			}
 		}
 	}
