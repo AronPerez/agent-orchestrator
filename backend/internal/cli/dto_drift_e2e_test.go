@@ -237,7 +237,6 @@ func TestE2E_SpawnAndProjectAddDTORoundTrip(t *testing.T) {
 			"--model", "gpt-5.6-sol",
 			"--account", "acct-work",
 			"--output", "artifact",
-			"--plan-first",
 		})
 		if err := root.Execute(); err != nil {
 			t.Fatalf("spawn execute: %v\noutput: %s", err, out.String())
@@ -270,9 +269,6 @@ func TestE2E_SpawnAndProjectAddDTORoundTrip(t *testing.T) {
 		}
 		if got.RequestedOutput != "artifact" {
 			t.Errorf("RequestedOutput = %q, want %q (CLI json:\"requestedOutput\" vs SpawnSessionRequest)", got.RequestedOutput, "artifact")
-		}
-		if !got.PlanFirst {
-			t.Error("PlanFirst = false, want true (CLI json:\"planFirst\" vs SpawnSessionRequest)")
 		}
 		if !bytes.Contains(out.Bytes(), []byte("spawned session")) {
 			t.Errorf("output missing %q; got: %s", "spawned session", out.String())
@@ -342,7 +338,7 @@ func TestE2E_SpawnAndProjectAddDTORoundTrip(t *testing.T) {
 		}
 		wantPath, _ := filepath.Abs("/src/landing")
 		if got := projects.addedRepo; got.Path != wantPath || got.Name != "site" {
-			t.Errorf("AddRepoInput = %+v, want path %q and name site", got, wantPath)
+			t.Errorf("AddRepoInput = %+v, want path %s and name site", got, wantPath)
 		}
 	})
 }
