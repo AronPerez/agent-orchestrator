@@ -2,10 +2,12 @@ package controllers_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -113,5 +115,70 @@ func TestLinkErrorsAreCredentialFree(t *testing.T) {
 	rec := peerRequest(peersRouter(svc), http.MethodPost, "/api/v1/decision-peers", `{"url":"http://mini:3011","credential":"pw-secret-9"}`, nil)
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "DECISION_SYNC_LINK_REFUSED") || strings.Contains(rec.Body.String(), "pw-secret-9") {
 		t.Fatalf("refused link: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// listedPeerService lists the given peers and links the first of them.
+type listedPeerService struct {
+	fakePeerService
+	peers []decisionsync.PeerStatus
+}
+
+func (f *listedPeerService) List(context.Context) ([]decisionsync.PeerStatus, error) {
+	return f.peers, nil
+}
+
+func (f *listedPeerService) Link(context.Context, decisionsync.LinkInput) (decisionsync.PeerStatus, []decisionsync.SecretWarning, error) {
+	return f.peers[0], nil, nil
+}
+
+func TestDecisionPeerDTOMarksUnencryptedLinksAndLinkTime(t *testing.T) {
+	linkedAt := time.Date(2026, 12, 14, 15, 41, 0, 0, time.UTC)
+	outbound := func(hostID, url string) decisionsync.PeerStatus {
+		return decisionsync.PeerStatus{DecisionSyncPeer: domain.DecisionSyncPeer{
+			HostID: hostID, Label: hostID, URL: url, Direction: domain.DecisionSyncOutbound, DeviceID: "dev_hidden_" + hostID, CreatedAt: linkedAt,
+		}, State: decisionsync.PeerLinkedBehind}
+	}
+	svc := &listedPeerService{peers: []decisionsync.PeerStatus{
+		outbound("h_far", "http://203.0.113.9:3011"),
+		outbound("h_near", "http://127.0.0.1:3011"),
+		{DecisionSyncPeer: domain.DecisionSyncPeer{HostID: "h_in", Direction: domain.DecisionSyncInbound, DeviceID: "dev_hidden_h_in", CreatedAt: linkedAt}, State: decisionsync.PeerInbound},
+	}}
+	h := peersRouter(svc)
+
+	rec := peerRequest(h, http.MethodGet, "/api/v1/decision-peers", "", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list: %d %s", rec.Code, rec.Body)
+	}
+	var listed struct {
+		Peers []map[string]any `json:"peers"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &listed); err != nil || len(listed.Peers) != 3 {
+		t.Fatalf("list body: %v %s", err, rec.Body)
+	}
+	byHost := map[string]map[string]any{}
+	for _, p := range listed.Peers {
+		byHost[p["hostId"].(string)] = p
+	}
+	if byHost["h_far"]["unencrypted"] != true {
+		t.Errorf("plain http to another machine is not marked unencrypted: %v", byHost["h_far"])
+	}
+	for _, host := range []string{"h_near", "h_in"} {
+		if _, ok := byHost[host]["unencrypted"]; ok {
+			t.Errorf("%s is marked unencrypted: %v", host, byHost[host])
+		}
+	}
+	for host, p := range byHost {
+		if p["linkedAt"] != "2026-12-14T15:41:00Z" {
+			t.Errorf("%s linkedAt = %v", host, p["linkedAt"])
+		}
+	}
+	if strings.Contains(rec.Body.String(), "dev_hidden") {
+		t.Fatalf("list shows a device id: %s", rec.Body)
+	}
+
+	rec = peerRequest(h, http.MethodPost, "/api/v1/decision-peers", `{"url":"http://203.0.113.9:3011","credential":"pw"}`, nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"unencrypted":true`) || strings.Contains(rec.Body.String(), "dev_hidden") {
+		t.Fatalf("link: %d %s", rec.Code, rec.Body)
 	}
 }

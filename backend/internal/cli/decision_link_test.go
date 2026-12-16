@@ -182,3 +182,33 @@ func TestDecisionLinkAddReadsPasswordFromStdin(t *testing.T) {
 		t.Fatalf("missing password err = %v", err)
 	}
 }
+
+func TestDecisionLinkAddWarnsWhenTheLinkIsUnencrypted(t *testing.T) {
+	deps := decisionCLIServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/internal/"):
+			w.WriteHeader(http.StatusAccepted)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/decision-peers":
+			_, _ = io.WriteString(w, `{"peer":{"hostId":"h_box","label":"build-box","url":"http://203.0.113.9:3011","direction":"outbound","state":"linked_behind","inSync":false,"clockAheadMs":0,"unencrypted":true},"warnings":[{"callId":"dec_1","field":"context"}]}`)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/decision-peers/sync":
+			_, _ = io.WriteString(w, `{"results":[{"hostId":"h_box","label":"build-box","pulled":0,"pushed":0,"inSync":true}]}`)
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	deps.In = strings.NewReader("pw\n")
+	out, _, err := executeCLI(t, deps, "decision", "link", "add", "http://203.0.113.9:3011", "--password-stdin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	const warning = "Warning: this link is not encrypted (plain http); others on the network can read the decisions. Use https or a Tailscale address."
+	if len(lines) < 3 || lines[0] != "Linked build-box (h_box)." || lines[1] != warning || !strings.HasPrefix(lines[2], "Warning: dec_1 may hold a credential") {
+		t.Fatalf("out = %q", out)
+	}
+	if strings.Count(out, "not encrypted") != 1 {
+		t.Fatalf("the warning is not printed once: %q", out)
+	}
+}

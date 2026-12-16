@@ -24,7 +24,11 @@ type decisionPeerAPI struct {
 	LastErrorCode string     `json:"lastErrorCode,omitempty"`
 	InSync        bool       `json:"inSync"`
 	ClockAheadMs  int64      `json:"clockAheadMs"`
+	Unencrypted   bool       `json:"unencrypted,omitempty"`
 }
+
+// unencryptedLinkWarning follows "Linked …" when the daemon marks the link unencrypted.
+const unencryptedLinkWarning = "Warning: this link is not encrypted (plain http); others on the network can read the decisions. Use https or a Tailscale address."
 
 type decisionPeersAPIResponse struct {
 	Peers []decisionPeerAPI `json:"peers"`
@@ -135,6 +139,11 @@ func newDecisionLinkAddCommand(ctx *commandContext) *cobra.Command {
 			out := ctx.humanOut(cmd)
 			if _, err := fmt.Fprintf(out, "Linked %s (%s).\n", peerName(linked.Peer.Label, linked.Peer.HostID), linked.Peer.HostID); err != nil {
 				return err
+			}
+			if linked.Peer.Unencrypted {
+				if _, err := fmt.Fprintln(out, unencryptedLinkWarning); err != nil {
+					return err
+				}
 			}
 			for _, w := range linked.Warnings {
 				if _, err := fmt.Fprintf(out, "Warning: %s may hold a credential in its %s; it is now copied to that machine.\n", w.CallID, w.Field); err != nil {

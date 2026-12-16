@@ -4615,6 +4615,10 @@ type DecisionPeer struct {
 	LastErrorCode string     `json:"lastErrorCode,omitempty"`
 	InSync        bool       `json:"inSync"`
 	ClockAheadMs  int64      `json:"clockAheadMs"`
+	// LinkedAt is when the link was made; for an inbound link, its first sync here.
+	LinkedAt *time.Time `json:"linkedAt,omitempty"`
+	// Unencrypted is set for an outbound link over plain http to another machine that is not on Tailscale.
+	Unencrypted bool `json:"unencrypted,omitempty"`
 }
 
 // DecisionSecretWarning names an existing entry that looks like it holds a credential.

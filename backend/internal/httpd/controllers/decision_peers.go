@@ -7,6 +7,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/envelope"
 	"github.com/aoagents/agent-orchestrator/backend/internal/service/decisionsync"
@@ -157,5 +158,7 @@ func decisionPeerDTO(p decisionsync.PeerStatus) DecisionPeer {
 		HostID: p.HostID, Label: p.Label, URL: p.URL, Direction: string(p.Direction), State: string(p.State),
 		LastSuccessAt: optionalTime(p.LastSuccessAt.UTC()), LastAttemptAt: optionalTime(p.LastAttemptAt.UTC()),
 		LastErrorCode: p.LastErrorCode, InSync: p.InSync, ClockAheadMs: p.ClockAheadMS,
+		LinkedAt:    optionalTime(p.CreatedAt.UTC()),
+		Unencrypted: p.Direction == domain.DecisionSyncOutbound && decisionsync.UnencryptedPeerURL(p.URL),
 	}
 }
