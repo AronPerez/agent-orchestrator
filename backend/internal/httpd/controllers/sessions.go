@@ -520,7 +520,10 @@ func (c *SessionsController) spawn(w http.ResponseWriter, r *http.Request) {
 	envelope.WriteJSON(w, http.StatusCreated, SpawnSessionResponse{Session: sessionView(r, c.HostID, sess), PromptBytes: promptBytes, SystemPromptBytes: systemPromptBytes})
 }
 
-const coordinationSpawnFailureMessage = "Remote session could not be started. Check the destination host for details."
+const (
+	coordinationSpawnFailureMessage    = "Remote session could not be started. Check the destination host for details."
+	coordinationSpawnPermissionMessage = "That project does not allow this permission mode for workers started from another machine. Change it in the project's settings on that machine."
+)
 
 func writeSpawnError(w http.ResponseWriter, r *http.Request, err error) {
 	var apiError *apierr.Error
@@ -528,7 +531,11 @@ func writeSpawnError(w http.ResponseWriter, r *http.Request, err error) {
 		// Service errors may carry local paths or setup output. Keep the original in
 		// request diagnostics while returning its stable kind/code across the
 		// coordination credential boundary.
-		envelope.WriteRedactedError(w, r, err, apierr.New(apiError.Kind, apiError.Code, coordinationSpawnFailureMessage, nil))
+		message := coordinationSpawnFailureMessage
+		if apiError.Code == "SPAWN_PERMISSION_EXCEEDS_POLICY" {
+			message = coordinationSpawnPermissionMessage
+		}
+		envelope.WriteRedactedError(w, r, err, apierr.New(apiError.Kind, apiError.Code, message, nil))
 		return
 	}
 	envelope.WriteError(w, r, err)
