@@ -119,7 +119,7 @@ func (s *Service) reconcileBranchStates(ctx context.Context, writer branchStateW
 		}
 		rows, rowsErr := s.store.ListSessionWorktrees(ctx, rec.ID)
 		workspaceRevision := ""
-		if rowsErr == nil && (project.rec.Kind.WithDefault() != domain.ProjectKindWorkspace || len(rows) > 0) {
+		if rowsErr == nil && len(project.rec.Config.Verify) > 0 && (project.rec.Kind.WithDefault() != domain.ProjectKindWorkspace || len(rows) > 0) {
 			workspaceRevision, _ = workspacesnapshot.Capture(ctx, rec.Metadata.WorkspacePath, rows)
 		}
 		state := domain.SessionBranchState{}
