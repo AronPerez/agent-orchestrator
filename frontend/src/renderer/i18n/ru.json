@@ -7690,7 +7690,7 @@
 	"decisions.linkNotice.inboundUndated": "{{machine}} читает решения этого компьютера и отправляет сюда свои.",
 	"decisions.linkNotice.encryptOne": "Чтобы зашифровать её, удалите её командой ao decision link rm {{hostId}} и подключите снова через https или адрес Tailscale.",
 	"decisions.linkNotice.removeSaved": "Чтобы удалить её, выключите «Синхронизировать решения» для этой машины в разделе Настройки › Удалённые хосты.",
-	"decisions.linkNotice.encryptSaved": "Чтобы зашифровать её, выключите «Синхронизировать решения» для этой машины в разделе Настройки › Удалённые хосты, затем подключите снова через https или адрес Tailscale.",
+	"decisions.linkNotice.encryptSaved": "Чтобы зашифровать её, выключите «Синхронизировать решения» для этой машины в разделе Настройки › Удалённые хосты, замените адрес машины на адрес https или Tailscale, затем снова включите «Синхронизировать решения».",
 	"settings.remoteHosts.notEncrypted": "Не зашифровано · используйте https или адрес Tailscale",
 	"decisions.peerState.inbound": "Связан с этим компьютером",
 	"mention.hereNow": "Сейчас здесь",

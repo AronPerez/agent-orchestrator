@@ -7428,7 +7428,7 @@
 	"decisions.linkNotice.inboundUndated": "{{machine}} lê as decisões deste computador e envia as suas para cá.",
 	"decisions.linkNotice.encryptOne": "Para criptografá-lo, remova-o com ao decision link rm {{hostId}} e vincule de novo usando https ou um endereço do Tailscale.",
 	"decisions.linkNotice.removeSaved": "Para removê-lo, desative \"Sincronizar decisões\" para essa máquina em Configurações › Hosts remotos.",
-	"decisions.linkNotice.encryptSaved": "Para criptografá-lo, desative \"Sincronizar decisões\" para essa máquina em Configurações › Hosts remotos e vincule de novo usando https ou um endereço do Tailscale.",
+	"decisions.linkNotice.encryptSaved": "Para criptografá-lo, desative \"Sincronizar decisões\" para essa máquina em Configurações › Hosts remotos, troque o endereço dela por um endereço https ou do Tailscale e ative \"Sincronizar decisões\" de novo.",
 	"settings.remoteHosts.notEncrypted": "Sem criptografia · use https ou um endereço do Tailscale",
 	"decisions.peerState.inbound": "Vincula-se a este computador",
 	"mention.hereNow": "Aqui agora",

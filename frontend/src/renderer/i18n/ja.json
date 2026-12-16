@@ -7211,7 +7211,7 @@
 	"decisions.linkNotice.inboundUndated": "{{machine}} はこのコンピューターの判断を読み取り、自分の判断をこちらに送ります。",
 	"decisions.linkNotice.encryptOne": "暗号化するには、ao decision link rm {{hostId}} で削除し、https または Tailscale のアドレスでリンクし直してください。",
 	"decisions.linkNotice.removeSaved": "削除するには、設定 › リモートホストでこのマシンの「判断を同期」をオフにしてください。",
-	"decisions.linkNotice.encryptSaved": "暗号化するには、設定 › リモートホストでこのマシンの「判断を同期」をオフにし、https または Tailscale のアドレスでリンクし直してください。",
+	"decisions.linkNotice.encryptSaved": "暗号化するには、設定 › リモートホストでこのマシンの「判断を同期」をオフにし、アドレスを https または Tailscale のアドレスに変更してから、「判断を同期」を再びオンにしてください。",
 	"settings.remoteHosts.notEncrypted": "暗号化されていません · https または Tailscale のアドレスを使用してください",
 	"decisions.peerState.inbound": "このコンピューターにリンク",
 	"mention.hereNow": "参加中",

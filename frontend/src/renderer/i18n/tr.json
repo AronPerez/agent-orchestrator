@@ -7235,7 +7235,7 @@
 	"decisions.linkNotice.inboundUndated": "{{machine}} bu bilgisayarın kararlarını okur ve kendi kararlarını buraya gönderir.",
 	"decisions.linkNotice.encryptOne": "Şifrelemek için ao decision link rm {{hostId}} ile kaldırın ve https ya da bir Tailscale adresiyle yeniden bağlayın.",
 	"decisions.linkNotice.removeSaved": "Kaldırmak için Ayarlar › Uzak ana makineler bölümünde bu makine için \"Kararları eşitle\" seçeneğini kapatın.",
-	"decisions.linkNotice.encryptSaved": "Şifrelemek için Ayarlar › Uzak ana makineler bölümünde bu makine için \"Kararları eşitle\" seçeneğini kapatın, ardından https ya da bir Tailscale adresiyle yeniden bağlayın.",
+	"decisions.linkNotice.encryptSaved": "Şifrelemek için Ayarlar › Uzak ana makineler bölümünde bu makine için \"Kararları eşitle\" seçeneğini kapatın, adresini bir https ya da Tailscale adresiyle değiştirin, ardından \"Kararları eşitle\" seçeneğini yeniden açın.",
 	"settings.remoteHosts.notEncrypted": "Şifreli değil · https ya da bir Tailscale adresi kullanın",
 	"decisions.peerState.inbound": "Bu bilgisayara bağlanıyor",
 	"mention.hereNow": "Şu an burada",

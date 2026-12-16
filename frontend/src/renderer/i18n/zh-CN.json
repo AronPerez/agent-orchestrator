@@ -7193,7 +7193,7 @@
 	"decisions.linkNotice.inboundUndated": "{{machine}} 读取此电脑的决策，并将自己的决策发送到这里。",
 	"decisions.linkNotice.encryptOne": "要加密，请用 ao decision link rm {{hostId}} 移除，然后使用 https 或 Tailscale 地址重新关联。",
 	"decisions.linkNotice.removeSaved": "要移除，请在 设置 › 远程主机 中为它关闭“同步决策”。",
-	"decisions.linkNotice.encryptSaved": "要加密，请在 设置 › 远程主机 中为它关闭“同步决策”，然后使用 https 或 Tailscale 地址重新关联。",
+	"decisions.linkNotice.encryptSaved": "要加密，请在 设置 › 远程主机 中为它关闭“同步决策”，将其地址改为 https 或 Tailscale 地址，然后重新打开“同步决策”。",
 	"settings.remoteHosts.notEncrypted": "未加密 · 请使用 https 或 Tailscale 地址",
 	"decisions.peerState.inbound": "已关联到此电脑",
 	"mention.hereNow": "在这里",

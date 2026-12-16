@@ -7315,7 +7315,7 @@
 	"decisions.linkNotice.inboundUndated": "{{machine}} reads this computer's decisions and sends its own here.",
 	"decisions.linkNotice.encryptOne": "To encrypt it, remove it with ao decision link rm {{hostId}} and link again using https or a Tailscale address.",
 	"decisions.linkNotice.removeSaved": "To remove it, turn off Sync decisions for it in Settings › Remote hosts.",
-	"decisions.linkNotice.encryptSaved": "To encrypt it, turn off Sync decisions for it in Settings › Remote hosts, then link again using https or a Tailscale address.",
+	"decisions.linkNotice.encryptSaved": "To encrypt it, turn off Sync decisions for it in Settings › Remote hosts, change its address to an https or Tailscale address, then turn Sync decisions on again.",
 	"settings.remoteHosts.notEncrypted": "Not encrypted · use https or a Tailscale address",
 	"decisions.peerState.inbound": "Links to this computer",
 	"mention.hereNow": "Here now",

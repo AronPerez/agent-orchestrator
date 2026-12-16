@@ -519,7 +519,7 @@ describe("DecisionCallOverlayHost decision link notices", () => {
 		peers = [link({ hostId: "h_build", label: "Build Box", url: "http://192.0.2.4:3011", unencrypted: true })];
 		mountShell();
 		await waitFor(() => expect(notices()).toHaveLength(1));
-		expect(notices()[0].body).toMatch(/To encrypt it, turn off Sync decisions for it in Settings › Remote hosts, then link again using https or a Tailscale address\.$/);
+		expect(notices()[0].body).toMatch(/To encrypt it, turn off Sync decisions for it in Settings › Remote hosts, change its address to an https or Tailscale address, then turn Sync decisions on again\.$/);
 	});
 
 	it("gives the command form and no action when the saved hosts cannot be read", async () => {

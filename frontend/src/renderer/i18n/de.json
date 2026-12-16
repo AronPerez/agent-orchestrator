@@ -7211,7 +7211,7 @@
 	"decisions.linkNotice.inboundUndated": "{{machine}} liest die Entscheidungen dieses Computers und sendet seine eigenen hierher.",
 	"decisions.linkNotice.encryptOne": "Zum Verschlüsseln mit ao decision link rm {{hostId}} entfernen und erneut über https oder eine Tailscale-Adresse verknüpfen.",
 	"decisions.linkNotice.removeSaved": "Zum Entfernen unter Einstellungen › Remote-Hosts „Entscheidungen synchronisieren“ dafür ausschalten.",
-	"decisions.linkNotice.encryptSaved": "Zum Verschlüsseln unter Einstellungen › Remote-Hosts „Entscheidungen synchronisieren“ dafür ausschalten und dann erneut über https oder eine Tailscale-Adresse verknüpfen.",
+	"decisions.linkNotice.encryptSaved": "Zum Verschlüsseln unter Einstellungen › Remote-Hosts „Entscheidungen synchronisieren“ dafür ausschalten, die Adresse in eine https- oder Tailscale-Adresse ändern und „Entscheidungen synchronisieren“ wieder einschalten.",
 	"settings.remoteHosts.notEncrypted": "Nicht verschlüsselt · https oder eine Tailscale-Adresse verwenden",
 	"decisions.peerState.inbound": "Verknüpft mit diesem Computer",
 	"mention.hereNow": "Gerade hier",
