@@ -351,6 +351,7 @@ import { startRemoteProxy } from "./main/remote-proxy";
 import { registerBrowserRuntimeIpc } from "./main/browser-runtime-ipc";
 import { attachRemoteBrowserRuntime } from "./main/remote-browser-runtime";
 import { createLoopbackTunnels } from "./main/loopback-tunnel";
+import { guardRemotePartition } from "./main/remote-partition-guard";
 import { captureMainError, reportDaemonFailure, ExpectedIpcError, installIpcErrorCapture, setMainErrorSink } from "./main/main-error-capture";
 
 // Every ipcMain.handle registered from here on reports unexpected throws.
@@ -1784,7 +1785,7 @@ async function createWindowInternal(): Promise<void> {
 				platform: process.platform,
 				languages: acceptLanguages(app.getLocale(), app.getPreferredSystemLanguages()),
 			}),
-		routeBrowserPartition: (partition, hostId) => routeLoopback(session.fromPartition(partition), hostId),
+		routeBrowserPartition: (partition, hostId) => routeLoopback(guardRemotePartition(session.fromPartition(partition)), hostId),
 		clipboard: { writeImage: writeClipboardImage },
 		onNativeViewAdded: () => windowComposition?.restackShell(),
 	});
