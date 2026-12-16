@@ -522,15 +522,13 @@ describe("DecisionCallOverlayHost decision link notices", () => {
 		expect(notices()[0].body).toMatch(/To encrypt it, turn off Sync decisions for it in Settings › Remote hosts, then link again using https or a Tailscale address\.$/);
 	});
 
-	it("gives the command form when the saved hosts cannot be read", async () => {
+	it("gives the command form and no action when the saved hosts cannot be read", async () => {
 		savedHosts.mockResolvedValue({ code: "REMOTE_HOSTS_UNAVAILABLE", message: "Unavailable" });
 		peers = [studio];
 		mountShell();
 		await waitFor(() => expect(notices()).toHaveLength(1));
 		expect(notices()[0].body).toMatch(/To remove it, run ao decision link rm h_studio in a terminal\.$/);
-		act(() => notices()[0].action?.run());
-		expect(navigateMock).toHaveBeenLastCalledWith({ to: "/decisions", search: {} });
-		expect(useUiStore.getState().settingsModal).toBeNull();
+		expect(notices()[0].action).toBeUndefined();
 	});
 
 	it("reads the saved hosts only when there are links to announce", async () => {
@@ -573,24 +571,27 @@ describe("DecisionCallOverlayHost decision link notices", () => {
 		expect(body).not.toContain(", linked");
 	});
 
-	it("opens Settings › Remote hosts from Review when a listed outbound link is to a saved host", async () => {
-		savedHosts.mockResolvedValue([{ hostId: "h_studio", label: "Studio Mac", url: "https://studio.example:8443" }]);
-		peers = [studio, laptop];
+	it("offers Review, opening Settings › Remote hosts, when every listed link is to a saved host", async () => {
+		savedHosts.mockResolvedValue([
+			{ hostId: "h_studio", label: "Studio Mac", url: "https://studio.example:8443" },
+			{ hostId: "h_build", label: "Build Box", url: "http://100.101.102.103:3011" },
+		]);
+		peers = [studio, buildBox];
 		mountShell();
 		await waitFor(() => expect(notices()).toHaveLength(1));
+		expect(notices()[0].action?.label).toBe("Review");
 		act(() => notices()[0].action?.run());
 		expect(useUiStore.getState().settingsModal).toMatchObject({ scope: "global", section: "remoteHosts" });
 		expect(navigateMock).not.toHaveBeenCalled();
 	});
 
-	it("opens the Decisions page from Review when a saved host's link is inbound", async () => {
+	it("gives no action when a saved host's link is inbound", async () => {
 		savedHosts.mockResolvedValue([{ hostId: "h_laptop", label: "Test Laptop", url: "https://laptop.example:8443" }]);
 		peers = [laptop];
 		mountShell();
 		await waitFor(() => expect(notices()).toHaveLength(1));
-		act(() => notices()[0].action?.run());
-		expect(navigateMock).toHaveBeenLastCalledWith({ to: "/decisions", search: {} });
-		expect(useUiStore.getState().settingsModal).toBeNull();
+		expect(notices()[0].action).toBeUndefined();
+		expect(notices()[0]).toMatchObject({ durationMs: 0, dismissible: true });
 	});
 
 	it("names the machine, the direction and when it was linked", async () => {
@@ -627,23 +628,21 @@ describe("DecisionCallOverlayHost decision link notices", () => {
 		expect(text).toContain("(http://203.0.113.9:3011)");
 	});
 
-	it("opens the Decisions page from Review when no listed link is to a saved host", async () => {
+	it("gives no action when any listed link is not to a saved host", async () => {
 		peers = [studio];
 		const first = mountShell();
 		await waitFor(() => expect(notices()).toHaveLength(1));
-		expect(notices()[0].action?.label).toBe("Review");
-		act(() => notices()[0].action?.run());
-		expect(navigateMock).toHaveBeenLastCalledWith({ to: "/decisions", search: {} });
-		expect(useUiStore.getState().settingsModal).toBeNull();
+		expect(notices()[0].action).toBeUndefined();
 		first.unmount();
 
 		useUiStore.getState().clearGlobalToast();
-		navigateMock.mockClear();
+		window.localStorage.clear();
+		savedHosts.mockResolvedValue([{ hostId: "h_studio", label: "Studio Mac", url: "https://studio.example:8443" }]);
 		peers = [studio, laptop];
 		mountShell();
 		await waitFor(() => expect(notices()).toHaveLength(1));
-		act(() => notices()[0].action?.run());
-		expect(navigateMock).toHaveBeenLastCalledWith({ to: "/decisions", search: {} });
-		expect(useUiStore.getState().settingsModal).toBeNull();
+		expect(notices()[0].title).toBe("2 machines share decisions with this computer");
+		expect(notices()[0].action).toBeUndefined();
+		expect(navigateMock).not.toHaveBeenCalled();
 	});
 });

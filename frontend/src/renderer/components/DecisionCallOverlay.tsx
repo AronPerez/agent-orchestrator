@@ -205,7 +205,6 @@ function removalSentence(only: DecisionPeer | undefined, saved: boolean, t: TFun
 // One notice per batch of decision sync links this computer has not shown yet.
 function useDecisionLinkNotice() {
 	const { t, i18n } = useTranslation();
-	const navigate = useNavigate();
 	const showGlobalToast = useUiStore((state) => state.showGlobalToast);
 	const openGlobalSettings = useUiStore((state) => state.openGlobalSettings);
 	const peers = useQuery({ queryKey: decisionPeersKey(), queryFn: ({ signal }) => fetchDecisionPeers(signal) }).data;
@@ -230,18 +229,16 @@ function useDecisionLinkNotice() {
 			const title = only
 				? t(unencrypted ? "decisions.linkNotice.titleUnencrypted" : "decisions.linkNotice.title")
 				: t(unencrypted ? "decisions.linkNotice.titleManyUnencrypted" : "decisions.linkNotice.titleMany", { count: fresh.length });
-			const toSettings = fresh.some(toSavedHost);
 			showGlobalToast(title, sentences.join(" "), {
 				tone: "info",
 				durationMs: 0,
 				dismissible: true,
 				dedupeKey: `decision-sync-links:${keys.join(",")}`,
-				action: {
-					label: t("decisions.linkNotice.review"),
-					run: () => (toSettings ? openGlobalSettings("remoteHosts") : void navigate({ to: "/decisions", search: {} })),
-				},
+				action: fresh.every(toSavedHost)
+					? { label: t("decisions.linkNotice.review"), run: () => openGlobalSettings("remoteHosts") }
+					: undefined,
 			});
 			rememberShownLinks(fresh, peers);
 		});
-	}, [i18n.language, navigate, openGlobalSettings, peers, showGlobalToast, t]);
+	}, [i18n.language, openGlobalSettings, peers, showGlobalToast, t]);
 }
