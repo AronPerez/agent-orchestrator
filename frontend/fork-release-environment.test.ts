@@ -23,6 +23,10 @@ const anyName = secretNames.join("|");
 // secrets.NAME or secrets['NAME'], not the bare name: the signing action has
 // inputs and variables with the same words.
 const readsReleaseSecret = new RegExp(`secrets(?:\\.(?:${anyName})\\b|\\[\\s*['"](?:${anyName})['"]\\s*\\])`);
+// `environment: fork-release`, or `environment:` with fork-release in the
+// `name:` on the next line.
+const namesReleaseEnvironment = /^\s*environment:(?:[^\n]*fork-release|[^\S\n]*\n\s*name:[^\n]*fork-release)/m;
+const signingWorkflows = [".github/workflows/fork-packages.yml", ".github/workflows/fork-release.yml"];
 
 async function read(file: string) {
   return readFile(path.join(repositoryRoot, file), "utf8");
@@ -74,14 +78,18 @@ describe("fork-release environment", () => {
     expect(jobs(await read(".github/workflows/fork-packages.yml")).homebrew).toMatch(/^ {4}environment: fork-release$/m);
   });
 
-  it("names the release secrets in no other file under .github", async () => {
+  it("names the release secrets and the fork-release environment in no other file under .github", async () => {
     const entries = await readdir(path.join(repositoryRoot, ".github"), { recursive: true, withFileTypes: true });
     const naming: string[] = [];
+    const inEnvironment: string[] = [];
     for (const entry of entries.filter((item) => item.isFile())) {
       const file = path.relative(repositoryRoot, path.join(entry.parentPath, entry.name));
-      if (readsReleaseSecret.test(await read(file))) naming.push(file);
+      const text = await read(file);
+      if (readsReleaseSecret.test(text)) naming.push(file);
+      if (namesReleaseEnvironment.test(text)) inEnvironment.push(file);
     }
-    expect(naming.sort()).toEqual([".github/workflows/fork-packages.yml", ".github/workflows/fork-release.yml"]);
+    expect(naming.sort()).toEqual(signingWorkflows);
+    expect(inEnvironment.sort()).toEqual(signingWorkflows);
   });
 
   it("signs a build only from a commit on develop", async () => {
@@ -178,12 +186,19 @@ describe("fork-release environment", () => {
     for (const ref of outside) expect(ref).toMatch(/^[\w.-]+\/[\w./-]+@[0-9a-f]{40}$/);
   });
 
-  it("stores each secret in fork-release and deletes copies at repository level", async () => {
+  it("stores each secret in fork-release and checks the environment before deleting copies at repository level", async () => {
     const guide = await read("RELEASING.md");
     const sets = guide.split("\n").filter((line) => /gh secret set [A-Z]/.test(line));
     expect(sets.map((line) => line.match(/gh secret set (\w+)/)?.[1]).sort()).toEqual([...secretNames].sort());
     for (const line of sets) expect(line).toContain("--env fork-release");
     const removal = guide.match(/for name in ([A-Z0-9_ ]+); do\n\s*gh secret delete "\$name" -R AronPerez\/agent-orchestrator\n/);
     expect(removal?.[1].split(" ").sort()).toEqual([...secretNames].sort());
+    // In the same section, the environment's list comes before the first delete,
+    // in a block of its own.
+    const firstDelete = guide.indexOf("gh secret delete");
+    const beforeDelete = guide.slice(guide.lastIndexOf("\n## ", firstDelete), firstDelete);
+    const check = beforeDelete.indexOf("gh secret list --env fork-release");
+    expect(check).toBeGreaterThan(-1);
+    expect(beforeDelete.slice(check)).toContain("```\n");
   });
 });

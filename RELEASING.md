@@ -64,7 +64,8 @@ until you approve it. Create it once under the repository's
 - Untick **Allow administrators to bypass configured protection rules**.
 
 An unsigned dry run uses the environment `fork-unsigned` instead. GitHub
-creates it on first use; it has no secrets and waits for nobody.
+creates it on first use; it has no secrets and waits for nobody. Keep it that
+way: never add a secret there.
 
 Add the secrets below with the GitHub CLI from a terminal on your Mac.
 `gh secret set` reads the value from stdin or prompts for it, so the value
@@ -211,16 +212,24 @@ without the `gh repo create` line.
 ## One-time setup: remove earlier copies
 
 If these seven names also exist as repository secrets from an earlier setup,
-delete them once a dry run is green. The environment is then the only place
-that holds them.
+delete them once a signed dry run is green. First check that the environment
+holds all seven. A green run does not show that by itself: a job in an
+environment also gets the repository's secrets.
+
+```sh
+gh secret list --env fork-release -R AronPerez/agent-orchestrator   # all seven must be listed
+```
+
+Delete only when all seven are listed:
 
 ```sh
 for name in CSC_LINK CSC_KEY_PASSWORD APPLE_SIGNING_IDENTITY APPLE_API_KEY_BASE64 APPLE_API_KEY_ID APPLE_API_ISSUER HOMEBREW_TAP_DEPLOY_KEY; do
   gh secret delete "$name" -R AronPerez/agent-orchestrator
 done
-gh secret list --env fork-release -R AronPerez/agent-orchestrator   # all seven
-gh secret list -R AronPerez/agent-orchestrator                      # none of the seven
+gh secret list -R AronPerez/agent-orchestrator   # none of the seven
 ```
+
+The environment is then the only place that holds them.
 
 ## Cutting a release
 
