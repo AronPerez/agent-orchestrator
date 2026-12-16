@@ -159,8 +159,10 @@ jobs:
   macos:
     name: macOS ${{ matrix.arch }}
     needs: prepare
-    # Holds the signing secrets; each run waits for the maintainer's approval.
-    environment: fork-release
+    # Signed builds run in fork-release, which holds their secrets and waits for
+    # the maintainer's approval. Unsigned dry runs need neither.
+    environment:
+      name: ${{ needs.prepare.outputs.sign-mac == 'true' && 'fork-release' || 'fork-unsigned' }}
     strategy:
       fail-fast: false
       matrix:

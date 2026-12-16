@@ -1,4 +1,4 @@
-// The jobs that sign the macOS app and update the Homebrew tap run in the GitHub
+// Signed macOS builds and the Homebrew tap update run in the GitHub
 // environment fork-release, which holds their secrets and waits for the
 // maintainer's approval (RELEASING.md, "One-time setup: Apple signing secrets").
 import { execFile } from "node:child_process";
@@ -58,12 +58,16 @@ async function actionsUsed(text: string): Promise<string[]> {
 }
 
 describe("fork-release environment", () => {
-  it("reads secrets in fork-release.yml only in the macos job, which runs in fork-release", async () => {
+  it("reads secrets in fork-release.yml only in the macos job, which runs in fork-release when it signs", async () => {
     const workflow = await read(".github/workflows/fork-release.yml");
     const byJob = jobs(workflow);
     expect(Object.keys(byJob).filter((name) => byJob[name].includes("secrets."))).toEqual(["macos"]);
     expect(workflow.match(/secrets\./g)).toHaveLength(byJob.macos.match(/secrets\./g)?.length ?? 0);
-    expect(byJob.macos).toMatch(/^ {4}environment: fork-release$/m);
+    // One environment, chosen by the signing mode; fork-unsigned has no secrets.
+    expect(byJob.macos.split("\n").filter((line) => /^\s*environment:/.test(line))).toEqual(["    environment:"]);
+    expect(byJob.macos).toContain(
+      "    environment:\n      name: ${{ needs.prepare.outputs.sign-mac == 'true' && 'fork-release' || 'fork-unsigned' }}\n",
+    );
   });
 
   it("runs the homebrew job of fork-packages.yml in fork-release", async () => {

@@ -63,6 +63,9 @@ until you approve it. Create it once under the repository's
   branch `develop` and the tag `v*-fork.*`.
 - Untick **Allow administrators to bypass configured protection rules**.
 
+An unsigned dry run uses the environment `fork-unsigned` instead. GitHub
+creates it on first use; it has no secrets and waits for nobody.
+
 Add the secrets below with the GitHub CLI from a terminal on your Mac.
 `gh secret set` reads the value from stdin or prompts for it, so the value
 never lands in a file or your shell history. Or use the environment's own page,
@@ -239,9 +242,9 @@ leave it waiting.
      -f ref=develop -f version=0.15.10-fork.1
    ```
 
-   The macOS jobs wait until you approve them (the run's page →
-   **Review deployments** → `fork-release` → **Approve and deploy**). A signed
-   build is made only from a commit on `develop`. Before the Apple secrets
+   The macOS jobs of a signed dry run wait until you approve them (the run's
+   page → **Review deployments** → `fork-release` → **Approve and deploy**). A
+   signed build is made only from a commit on `develop`. Before the Apple secrets
    exist, or to try another branch, add `-f skip-mac-signing=true`. That builds
    macOS unsigned, and only a dry run may do so.
 4. **Sign the tag and push it** (maintainer only):
