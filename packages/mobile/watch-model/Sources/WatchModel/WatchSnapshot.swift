@@ -56,15 +56,30 @@ struct WatchSnapshot: Codable, Equatable {
 
 // Shared on the Watch only. The phone's bearer/config never enters this suite.
 enum WatchCache {
-    static let group = "group.aoagents.ao.watch"
     static let key = "needs-you-v1"
+    /// `group.<phone id>.watch`, read from the running build: the Watch app is
+    /// `<phone id>.watch` and its widget `<phone id>.watch.attention`, so the group
+    /// follows a personal build's bundle id (plugins/withPersonalIosBuild.js).
+    static func appGroup(forBundleIdentifier bundleIdentifier: String?) -> String? {
+        guard var id = bundleIdentifier else { return nil }
+        if id.hasSuffix(".watch.attention") { id.removeLast(".attention".count) }
+        return id.hasSuffix(".watch") ? "group." + id : nil
+    }
+    /// The group's shared suite. A build without the app group (AO_IOS_NO_APP_GROUP=1)
+    /// uses its own defaults: the Watch app keeps its last snapshot, the widget sees none.
+    static let defaults: UserDefaults = {
+        guard let group = appGroup(forBundleIdentifier: Bundle.main.bundleIdentifier),
+              FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) != nil,
+              let shared = UserDefaults(suiteName: group) else { return .standard }
+        return shared
+    }()
     static func load() -> WatchSnapshot? {
-        guard let data = UserDefaults(suiteName: group)?.data(forKey: key),
+        guard let data = defaults.data(forKey: key),
               let snapshot = try? JSONDecoder().decode(WatchSnapshot.self, from: data), snapshot.version == 1 else { return nil }
         return snapshot
     }
     static func save(_ snapshot: WatchSnapshot) {
         guard let data = try? JSONEncoder().encode(snapshot) else { return }
-        UserDefaults(suiteName: group)?.set(data, forKey: key)
+        defaults.set(data, forKey: key)
     }
 }

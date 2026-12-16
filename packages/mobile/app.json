@@ -73,6 +73,7 @@
 		},
 		"plugins": [
 			"expo-router",
+      "./plugins/withPersonalIosBuild",
       "@bacons/apple-targets",
 			"@sentry/react-native/expo",
 			"./plugins/withCircleDashedCheck",

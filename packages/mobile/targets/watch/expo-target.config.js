@@ -1,5 +1,9 @@
-/** @type {import('@bacons/apple-targets/app.plugin').Config} */
-module.exports = {
+const { watchEntitlements } = require("../../plugins/withPersonalIosBuild");
+
+// A function, so the app group follows the phone's bundle id (a personal build
+// changes it; see plugins/withPersonalIosBuild.js).
+/** @type {import('@bacons/apple-targets/build/config').ConfigFunction} */
+module.exports = (config) => ({
   type: "watch",
   name: "AOWatch",
   displayName: "AO",
@@ -7,5 +11,5 @@ module.exports = {
   deploymentTarget: "10.0",
   icon: "../../assets/icon.png",
   frameworks: ["SwiftUI", "WatchConnectivity", "WidgetKit"],
-  entitlements: { "com.apple.security.application-groups": ["group.aoagents.ao.watch"] },
-};
+  entitlements: watchEntitlements(config),
+});
