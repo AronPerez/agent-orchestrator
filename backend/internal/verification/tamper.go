@@ -19,6 +19,7 @@ const (
 	tamperAnalysisTimeout = 10 * time.Second
 	tamperNamesLimit      = 1 << 20
 	tamperPatchLimit      = 16 << 20
+	tamperPathspecLimit   = 128 << 10
 )
 
 var (
@@ -60,12 +61,54 @@ func AssessPullRequestTampering(ctx context.Context, workspacePath, baseSHA, hea
 	if err != nil {
 		return domain.PRTamperAssessment{}, err
 	}
-	patch, err := tamperGitOutput(analysisCtx, workspacePath, tamperPatchLimit,
-		"diff", "--no-ext-diff", "--no-textconv", "--no-color", "--text", "--unified=0", revision, "--")
-	if err != nil {
-		return domain.PRTamperAssessment{}, err
+	changedPaths := nullSeparatedPaths(changed)
+	removedPaths, renames := removedTestPaths(removed)
+	var patch []byte
+	for _, pathspecs := range testPathspecChunks(changedPaths, renames) {
+		args := append([]string{"diff", "--no-ext-diff", "--no-textconv", "--no-color", "--text", "--unified=0", revision, "--"}, pathspecs...)
+		part, err := tamperGitOutput(analysisCtx, workspacePath, tamperPatchLimit-len(patch), args...)
+		if err != nil {
+			return domain.PRTamperAssessment{}, err
+		}
+		patch = append(patch, part...)
 	}
-	return assessPullRequestDiff(headSHA, assessedAt, nullSeparatedPaths(changed), removedTestPaths(removed), patch), nil
+	return assessPullRequestDiff(headSHA, assessedAt, changedPaths, removedPaths, patch), nil
+}
+
+// testPathspecChunks keeps each rename's two paths in one chunk so git can still pair them.
+func testPathspecChunks(changedPaths []string, renames [][2]string) [][]string {
+	var chunks [][]string
+	var chunk []string
+	size := 0
+	seen := map[string]bool{}
+	addGroup := func(paths ...string) {
+		group := make([]string, 0, len(paths))
+		groupSize := 0
+		for _, path := range paths {
+			seen[path] = true
+			group = append(group, ":(top,literal)"+path)
+			groupSize += len(group[len(group)-1]) + 1
+		}
+		if len(chunk) > 0 && size+groupSize > tamperPathspecLimit {
+			chunks, chunk, size = append(chunks, chunk), nil, 0
+		}
+		chunk = append(chunk, group...)
+		size += groupSize
+	}
+	for _, rename := range renames {
+		if isTestFile(rename[0]) || isTestFile(rename[1]) {
+			addGroup(rename[0], rename[1])
+		}
+	}
+	for _, path := range changedPaths {
+		if isTestFile(path) && !seen[path] {
+			addGroup(path)
+		}
+	}
+	if len(chunk) > 0 {
+		chunks = append(chunks, chunk)
+	}
+	return chunks
 }
 
 func tamperGitOutput(ctx context.Context, workspacePath string, limit int, args ...string) ([]byte, error) {
@@ -122,9 +165,8 @@ func nullSeparatedPaths(output []byte) []string {
 	return paths
 }
 
-func removedTestPaths(output []byte) []string {
+func removedTestPaths(output []byte) (removed []string, renames [][2]string) {
 	parts := bytes.Split(bytes.TrimSuffix(output, []byte{0}), []byte{0})
-	removed := make([]string, 0, len(parts)/2)
 	for i := 0; i < len(parts); {
 		status := string(parts[i])
 		i++
@@ -139,16 +181,17 @@ func removedTestPaths(output []byte) []string {
 			oldPath := filepath.ToSlash(string(parts[i]))
 			newPath := filepath.ToSlash(string(parts[i+1]))
 			i += 2
+			renames = append(renames, [2]string{oldPath, newPath})
 			if isDiscoveredTestFile(oldPath) && !isDiscoveredTestFile(newPath) {
 				removed = append(removed, oldPath)
 			}
 		default:
 			// Ignore a truncated or unexpected record. Git is invoked with a
 			// deletion/rename-only filter, so supported output is handled above.
-			return removed
+			return removed, renames
 		}
 	}
-	return removed
+	return removed, renames
 }
 
 func assessPullRequestDiff(headSHA string, assessedAt time.Time, changedPaths, deletedPaths []string, patch []byte) domain.PRTamperAssessment {

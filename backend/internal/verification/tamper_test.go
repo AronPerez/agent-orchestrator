@@ -2,6 +2,7 @@ package verification
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -185,6 +186,44 @@ func TestAssessPullRequestTamperingReadsAddedLinesThatLookLikeFileHeaders(t *tes
 	assertOneRemovedTestAndOneSkip(t, repo, base, head)
 }
 
+func TestAssessPullRequestTamperingCountsTestChangesBesideLargeBinaryFile(t *testing.T) {
+	files := skipAndRemoveGoTest()
+	files[1]["assets/large.bin"] = string(make([]byte, tamperPatchLimit+1))
+	repo, base, head := commitTamperRange(t, files)
+	assertOneRemovedTestAndOneSkip(t, repo, base, head)
+}
+
+func TestAssessPullRequestTamperingReadsRenamedTestFileChanges(t *testing.T) {
+	shared := strings.Repeat("// shared helper line\n", 20)
+	repo := newTamperRepo(t)
+	base := commitTamperFiles(t, repo, map[string]string{
+		"pkg/old_test.go": "package pkg\n\n" + shared + "func TestKeep(t *testing.T) {\n}\n\nfunc TestRemove(t *testing.T) {\n}\n",
+	})
+	runTestGit(t, repo, "mv", "pkg/old_test.go", "pkg/new_test.go")
+	head := commitTamperFiles(t, repo, map[string]string{
+		"pkg/new_test.go": "package pkg\n\n" + shared + "func TestKeep(t *testing.T) {\n\tt.Skip(\"later\")\n}\n",
+	})
+	assertOneRemovedTestAndOneSkip(t, repo, base, head)
+}
+
+func TestAssessPullRequestTamperingReadsEveryPathspecChunk(t *testing.T) {
+	name := func(i int) string { return fmt.Sprintf("pkg/%s%04d_test.go", strings.Repeat("w", 200), i) }
+	count := tamperPathspecLimit/len(name(0)) + 1
+	files := [2]map[string]string{{}, {}}
+	for i := range count {
+		files[0][name(i)] = "package pkg\n\nfunc TestRemove(t *testing.T) {\n}\n"
+		files[1][name(i)] = "package pkg\n"
+	}
+	repo, base, head := commitTamperRange(t, files)
+	assessment, err := AssessPullRequestTampering(context.Background(), repo, base, head, time.Unix(2, 0).UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if assessment.TestCasesRemoved != count {
+		t.Fatalf("removed test cases = %d, want %d", assessment.TestCasesRemoved, count)
+	}
+}
+
 func skipAndRemoveGoTest() [2]map[string]string {
 	return [2]map[string]string{
 		{"pkg/widget_test.go": "package pkg\n\nfunc TestKeep(t *testing.T) {\n}\n\nfunc TestRemove(t *testing.T) {\n}\n"},
@@ -194,21 +233,28 @@ func skipAndRemoveGoTest() [2]map[string]string {
 
 func commitTamperRange(t *testing.T, files [2]map[string]string) (repo, base, head string) {
 	t.Helper()
-	repo = t.TempDir()
+	repo = newTamperRepo(t)
+	return repo, commitTamperFiles(t, repo, files[0]), commitTamperFiles(t, repo, files[1])
+}
+
+func newTamperRepo(t *testing.T) string {
+	t.Helper()
+	repo := t.TempDir()
 	runTestGit(t, repo, "init")
 	runTestGit(t, repo, "config", "user.name", "AO Test")
 	runTestGit(t, repo, "config", "user.email", "ao@example.test")
 	runTestGit(t, repo, "config", "commit.gpgsign", "false")
-	var shas [2]string
-	for i, commit := range files {
-		for name, contents := range commit {
-			writeTestFile(t, repo, name, contents)
-		}
-		runTestGit(t, repo, "add", "-A")
-		runTestGit(t, repo, "commit", "-m", "commit")
-		shas[i] = strings.TrimSpace(runTestGit(t, repo, "rev-parse", "HEAD"))
+	return repo
+}
+
+func commitTamperFiles(t *testing.T, repo string, files map[string]string) string {
+	t.Helper()
+	for name, contents := range files {
+		writeTestFile(t, repo, name, contents)
 	}
-	return repo, shas[0], shas[1]
+	runTestGit(t, repo, "add", "-A")
+	runTestGit(t, repo, "commit", "-m", "commit")
+	return strings.TrimSpace(runTestGit(t, repo, "rev-parse", "HEAD"))
 }
 
 func assertOneRemovedTestAndOneSkip(t *testing.T, repo, base, head string) {
