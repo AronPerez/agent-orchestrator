@@ -43,7 +43,8 @@ import (
 // it. An entry runs only if it carries this launch's session and token (so a
 // file from the checkout or an earlier session never runs), the session's
 // approval mode already lets the worker run commands without asking, no agy
-// deny or ask rule of the person's covers it, and it passes
+// deny or ask rule of the person's covers it (an agy settings file that is
+// there but cannot be read stops it too), and it passes
 // validateSandboxQueueArgs. It then runs in this process through
 // Orchestrator's own CLI code as the hook's session, against this machine's
 // daemon. Every file operation goes through a root opened from the hook's own
@@ -218,7 +219,11 @@ func agyRuleRestricts(args []string) string {
 	}
 	raw, err := os.ReadFile(filepath.Join(home, agy.CLIStorageDir, "settings.json")) //nolint:gosec // agy's own settings path
 	if err != nil {
-		return ""
+		// A file that exists but cannot be read may hold a rule.
+		if errors.Is(err, fs.ErrNotExist) {
+			return ""
+		}
+		return "agy settings.json is unreadable"
 	}
 	var settings struct {
 		Permissions map[string][]string `json:"permissions"`

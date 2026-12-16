@@ -1290,3 +1290,66 @@ func TestALongSessionIDStillGetsARetryLock(t *testing.T) {
 		t.Fatal("different sessions share a retry lock")
 	}
 }
+
+// makeAgySettingsUnreadable leaves agy's settings.json present but unreadable.
+func makeAgySettingsUnreadable(t *testing.T, how string) {
+	t.Helper()
+	dir := filepath.Join(os.Getenv("GEMINI_HOME"), agy.CLIStorageDir)
+	path := filepath.Join(dir, "settings.json")
+	switch how {
+	case "folder":
+		if err := os.MkdirAll(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	case "no read permission":
+		if os.Geteuid() == 0 {
+			t.Skip("root reads a file without read permission")
+		}
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(`{}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, 0); err != nil {
+			t.Fatal(err)
+		}
+	default:
+		t.Fatalf("unknown way %q", how)
+	}
+}
+
+func TestAQueuedCommandIsNotRunWhenAgySettingsCannotBeRead(t *testing.T) {
+	for _, how := range []string{"folder", "no read permission"} {
+		t.Run(how, func(t *testing.T) {
+			agySession(t, "")
+			makeAgySettingsUnreadable(t, how)
+			daemon := startQueueDaemon(t, 0)
+			workspace, queue := agyWorkspace(t)
+			writeQueueItem(t, queue, "1-a.json", []string{"report", "--checkpoint", "--note", "x"})
+			runAgyHook(t, workspace, nil)
+			if got := daemon.paths(); len(got) != 0 {
+				t.Fatalf("delivered %v", got)
+			}
+			if result := readResult(t, queue, "1-a.json"); !strings.Contains(result, "not run") || !strings.Contains(result, "agy settings.json is unreadable") {
+				t.Fatalf("result = %q", result)
+			}
+		})
+	}
+}
+
+func TestACommandIsNotQueuedWhenAgySettingsCannotBeRead(t *testing.T) {
+	for _, how := range []string{"folder", "no read permission"} {
+		t.Run(how, func(t *testing.T) {
+			agySession(t, "")
+			makeAgySettingsUnreadable(t, how)
+			workspace, queue := agyWorkspace(t)
+			if _, err := runInSandbox(t, workspace, sandboxTransport{}, "report", "--checkpoint", "--note", "x"); err == nil {
+				t.Fatal("succeeded; want the original error")
+			}
+			if items := queuedItems(t, queue); len(items) != 0 {
+				t.Fatalf("queued %+v", items)
+			}
+		})
+	}
+}
