@@ -3,6 +3,5 @@
 <plist version="1.0"><dict>
 <key>CFBundleDisplayName</key><string>AO</string>
 <key>WKApplication</key><true/>
-<key>WKCompanionAppBundleIdentifier</key><string>aoagents.ao</string>
 <key>WKRunsIndependentlyOfCompanionApp</key><false/>
 </dict></plist>

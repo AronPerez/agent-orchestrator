@@ -9,6 +9,7 @@ struct SnapshotTests {
         tests.testLastKnownAttentionStaysVisibleButNotCurrent()
         tests.testUnknownPhoneSnapshotRetainsWatchCacheButForgettingRemovesIt()
         tests.testIncompleteHostCoverageDoesNotClaimZero()
+        tests.testAppGroupFollowsTheBuildsBundleId()
         print("Watch snapshot checks passed")
     }
     let now = Date(timeIntervalSince1970: 1_800_000_000)
@@ -39,6 +40,15 @@ struct SnapshotTests {
         var partial = snapshot()
         partial.omittedHosts = 1
         assertEqual(partial.countLabel(at: now), "—")
+    }
+    func testAppGroupFollowsTheBuildsBundleId() {
+        // Watch app `<phone id>.watch`, widget `<phone id>.watch.attention`: one group.
+        assertEqual(WatchCache.appGroup(forBundleIdentifier: "aoagents.ao.watch"), "group.aoagents.ao.watch")
+        assertEqual(WatchCache.appGroup(forBundleIdentifier: "aoagents.ao.watch.attention"), "group.aoagents.ao.watch")
+        assertEqual(WatchCache.appGroup(forBundleIdentifier: "com.example.ao.watch"), "group.com.example.ao.watch")
+        assertEqual(WatchCache.appGroup(forBundleIdentifier: "com.example.ao.watch.attention"), "group.com.example.ao.watch")
+        assertEqual(WatchCache.appGroup(forBundleIdentifier: "watch-tests"), nil)
+        assertEqual(WatchCache.appGroup(forBundleIdentifier: nil), nil)
     }
 }
 
