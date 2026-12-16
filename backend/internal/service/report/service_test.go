@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -209,6 +210,63 @@ func TestCreateDoneDoesNotBindVerificationWhenWorkspaceReposCannotBeListed(t *te
 	}
 	if report.Verification == nil || report.Verification.State != domain.ReportVerificationPassed || report.Verification.WorkspaceRevision != "" {
 		t.Fatalf("verification = %+v, want unbound pass", report.Verification)
+	}
+}
+
+func TestCreateDoneDoesNotBindVerificationToSkipWorktreeEdit(t *testing.T) {
+	repo := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		if out, err := exec.Command("git", append([]string{"-C", repo}, args...)...).CombinedOutput(); err != nil { //nolint:gosec // Test owns every argument.
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	write := func(contents string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(repo, "tracked.txt"), []byte(contents), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git("init")
+	git("config", "user.name", "AO Test")
+	git("config", "user.email", "ao@example.test")
+	git("config", "commit.gpgsign", "false")
+	write("base")
+	git("add", ".")
+	git("commit", "-m", "base")
+
+	verifiedAt := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
+	passed := verification.Result{Passed: true, StartedAt: verifiedAt, CompletedAt: verifiedAt}
+	st := &fakeStore{
+		ok: true, projectOK: true,
+		session: domain.SessionRecord{ID: "ao-7", ProjectID: "ao", Kind: domain.KindWorker, Metadata: domain.SessionMetadata{WorkspacePath: repo}},
+		project: domain.ProjectRecord{ID: "ao", Config: domain.ProjectConfig{Verify: []string{"true"}}},
+	}
+	ids := []string{"rpt_1", "rpt_2"}
+	svc := New(Deps{
+		Store: st, Verifier: &fakeVerifier{results: []verification.Result{passed, passed}, errs: []error{nil, nil}},
+		EvidenceArtifacts: &fakeEvidenceArtifacts{}, DataDir: t.TempDir(),
+		NewID: func() string { id := ids[0]; ids = ids[1:]; return id }, Now: func() time.Time { return verifiedAt },
+	})
+
+	for _, step := range []struct {
+		name   string
+		hidden bool
+	}{
+		{name: "clean"},
+		{name: "skip-worktree edit", hidden: true},
+	} {
+		if step.hidden {
+			git("update-index", "--skip-worktree", "tracked.txt")
+			write("changed")
+		}
+		report, err := svc.Create(context.Background(), CreateInput{SessionID: "ao-7", State: domain.ReportDone, Note: "done"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if report.Verification == nil || report.Verification.State != domain.ReportVerificationPassed || (report.Verification.WorkspaceRevision == "") != step.hidden {
+			t.Fatalf("%s: verification = %+v, want a passed run bound to a revision only when clean", step.name, report.Verification)
+		}
 	}
 }
 

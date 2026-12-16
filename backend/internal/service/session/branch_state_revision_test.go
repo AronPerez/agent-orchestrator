@@ -46,6 +46,81 @@ func TestReconcileWorkspaceBranchStateTracksAllReposAndFailsClosedWhenDirty(t *t
 	}
 }
 
+func TestReconcileBranchStateRecordsNoRevisionForSkipWorktreeEdit(t *testing.T) {
+	root := newWorkspaceRepo(t)
+	st := &branchStateStore{fakeStore: newFakeStore()}
+	st.projects["p"] = domain.ProjectRecord{ID: "p", Path: root, Config: domain.ProjectConfig{Verify: []string{"go test ./..."}}}
+	st.sessions["s1"] = domain.SessionRecord{ID: "s1", ProjectID: "p", Metadata: domain.SessionMetadata{WorkspacePath: root}}
+	clean := workspaceRevision(t, root, nil)
+
+	for _, step := range []struct {
+		name   string
+		hidden bool
+		want   string
+	}{
+		{name: "clean", want: clean},
+		{name: "hidden edit", hidden: true},
+		{name: "clean again", want: clean},
+	} {
+		setSkipWorktreeEdit(t, root, step.hidden)
+		if err := (&Service{store: st}).ReconcileSessionBranchState(context.Background(), "s1"); err != nil {
+			t.Fatal(err)
+		}
+		if got := recordedRevision(st); got != step.want {
+			t.Fatalf("%s: recorded revision = %q, want %q", step.name, got, step.want)
+		}
+	}
+}
+
+func TestReconcileBranchStateRecordsNoRevisionForSkipWorktreeEditOnceVerifyIsAdded(t *testing.T) {
+	root := newWorkspaceRepo(t)
+	st := &branchStateStore{fakeStore: newFakeStore()}
+	st.projects["p"] = domain.ProjectRecord{ID: "p", Path: root}
+	st.sessions["s1"] = domain.SessionRecord{ID: "s1", ProjectID: "p", Metadata: domain.SessionMetadata{WorkspacePath: root}}
+	clean := workspaceRevision(t, root, nil)
+	setSkipWorktreeEdit(t, root, true)
+
+	for _, step := range []struct {
+		name   string
+		verify []string
+		hidden bool
+		want   string
+	}{
+		{name: "no verify commands", hidden: true},
+		{name: "verify added with hidden edit", verify: []string{"go test ./..."}, hidden: true},
+		{name: "verify added and clean", verify: []string{"go test ./..."}, want: clean},
+	} {
+		project := st.projects["p"]
+		project.Config.Verify = step.verify
+		st.projects["p"] = project
+		setSkipWorktreeEdit(t, root, step.hidden)
+		if err := (&Service{store: st}).ReconcileSessionBranchState(context.Background(), "s1"); err != nil {
+			t.Fatal(err)
+		}
+		if got := recordedRevision(st); got != step.want {
+			t.Fatalf("%s: recorded revision = %q, want %q", step.name, got, step.want)
+		}
+	}
+}
+
+func setSkipWorktreeEdit(t *testing.T, root string, hidden bool) {
+	t.Helper()
+	if hidden {
+		runGit(t, root, "update-index", "--skip-worktree", "README.md")
+		writeWorkspaceFile(t, root, "README.md", "changed\n")
+		return
+	}
+	writeWorkspaceFile(t, root, "README.md", "hello\n")
+	runGit(t, root, "update-index", "--no-skip-worktree", "README.md")
+}
+
+func recordedRevision(st *branchStateStore) string {
+	if state := st.sessions["s1"].BranchState; state != nil {
+		return state.WorkspaceRevision
+	}
+	return ""
+}
+
 // Only verification reads the workspace revision, and taking it runs git in
 // every worktree on each branch-state round, so a project without verify
 // commands records none. A project with them records the same revision as

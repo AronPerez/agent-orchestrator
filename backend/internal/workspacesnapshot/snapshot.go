@@ -48,12 +48,41 @@ func Capture(ctx context.Context, root string, rows []domain.SessionWorktreeReco
 		if len(status) != 0 {
 			return "", fmt.Errorf("%w: %s", ErrDirty, repo.name)
 		}
+		flagged, err := hasIndexFlaggedChanges(ctx, repo.path)
+		if err != nil {
+			return "", fmt.Errorf("workspace snapshot: read %s index flags: %w", repo.name, err)
+		}
+		if flagged {
+			return "", fmt.Errorf("%w: %s", ErrDirty, repo.name)
+		}
 		_, _ = hash.Write([]byte(repo.name))
 		_, _ = hash.Write([]byte{0})
 		_, _ = hash.Write([]byte(strings.TrimSpace(string(head))))
 		_, _ = hash.Write([]byte{0})
 	}
 	return "ws1:" + hex.EncodeToString(hash.Sum(nil)), nil
+}
+
+func hasIndexFlaggedChanges(ctx context.Context, repo string) (bool, error) {
+	out, err := gitOutput(ctx, repo, "ls-files", "-v", "-z")
+	if err != nil {
+		return false, err
+	}
+	for _, entry := range strings.Split(string(out), "\x00") {
+		if len(entry) < 3 {
+			continue
+		}
+		switch tag := entry[0]; {
+		case tag >= 'a' && tag <= 'z':
+			return true, nil
+		case tag == 'S':
+			// A sparse checkout flags files it leaves off disk the same way.
+			if _, err := os.Lstat(filepath.Join(repo, entry[2:])); err == nil {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }
 
 func snapshotRepositories(root string, rows []domain.SessionWorktreeRecord) []repository {

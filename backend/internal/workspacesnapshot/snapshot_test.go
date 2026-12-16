@@ -2,6 +2,7 @@ package workspacesnapshot
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -63,6 +64,66 @@ func TestCaptureBindsEveryWorkspaceRepository(t *testing.T) {
 	}
 	if before == after {
 		t.Fatalf("snapshot did not change after child commit: %q", before)
+	}
+}
+
+func TestCaptureTreatsIndexFlaggedChangesAsDirty(t *testing.T) {
+	edit := func(t *testing.T, path string) {
+		if err := os.WriteFile(path, []byte("changed"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	remove := func(t *testing.T, path string) {
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		flag   string
+		change func(*testing.T, string)
+	}{
+		{name: "skip-worktree edit", flag: "--skip-worktree", change: edit},
+		{name: "assume-unchanged edit", flag: "--assume-unchanged", change: edit},
+		{name: "assume-unchanged deletion", flag: "--assume-unchanged", change: remove},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := snapshotRepo(t)
+			snapshotGit(t, repo, "update-index", tc.flag, "tracked.txt")
+			tc.change(t, filepath.Join(repo, "tracked.txt"))
+			if status := snapshotGit(t, repo, "status", "--porcelain"); status != "" {
+				t.Fatalf("git status = %q, want the change hidden from status", status)
+			}
+			if got, err := Capture(context.Background(), repo, nil); !errors.Is(err, ErrDirty) || got != "" {
+				t.Fatalf("snapshot = %q, err=%v; want ErrDirty", got, err)
+			}
+		})
+	}
+}
+
+func TestCaptureKeepsSparseCheckoutClean(t *testing.T) {
+	repo := snapshotRepo(t)
+	for _, name := range []string{"kept/a.txt", "outside/b.txt"} {
+		if err := os.MkdirAll(filepath.Join(repo, filepath.Dir(name)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(repo, name), []byte(name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	snapshotGit(t, repo, "add", ".")
+	snapshotGit(t, repo, "commit", "-m", "dirs")
+	snapshotGit(t, repo, "sparse-checkout", "set", "kept")
+	if _, err := os.Lstat(filepath.Join(repo, "outside", "b.txt")); !os.IsNotExist(err) {
+		t.Fatalf("outside/b.txt is still on disk (err=%v); the sparse checkout did not apply", err)
+	}
+
+	first, err := Capture(context.Background(), repo, nil)
+	if err != nil || first == "" {
+		t.Fatalf("sparse snapshot = %q, err=%v", first, err)
+	}
+	if second, err := Capture(context.Background(), repo, nil); err != nil || second != first {
+		t.Fatalf("second sparse snapshot = %q, err=%v; want %q", second, err, first)
 	}
 }
 
