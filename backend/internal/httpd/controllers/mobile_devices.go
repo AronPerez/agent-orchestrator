@@ -1,14 +1,12 @@
 package controllers
 
 import (
-	"encoding/json"
 	"net/http"
 	"sort"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/envelope"
 	"github.com/aoagents/agent-orchestrator/backend/internal/mobilebridge"
 )
@@ -17,7 +15,6 @@ import (
 // *mobilebridge.DeviceRegistry.
 type DeviceRoster interface {
 	List() []mobilebridge.PushDevice
-	SetMuted(installID string, muted bool) error
 	Delete(installID string) error
 }
 
@@ -143,7 +140,6 @@ func (c *MobileDevicesController) List(w http.ResponseWriter, r *http.Request) {
 			Token:                d.Token,
 			Platform:             d.Platform,
 			DeviceName:           d.DeviceName,
-			Muted:                d.Muted,
 			Live:                 live[d.InstallID],
 			NotificationsEnabled: d.Token != "",
 			CreatedAt:            d.CreatedAt,
@@ -161,39 +157,10 @@ func (c *MobileDevicesController) List(w http.ResponseWriter, r *http.Request) {
 	envelope.WriteJSON(w, http.StatusOK, MobileDevicesResponse{Devices: out})
 }
 
-// Mute handles PATCH /api/v1/mobile/devices/{installId}.
-func (c *MobileDevicesController) Mute(w http.ResponseWriter, r *http.Request) {
-	if c.Registry == nil {
-		writeRegistryUnavailable(w, r)
-		return
-	}
-	installID := chi.URLParam(r, "installId")
-	var req MuteDeviceRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		envelope.WriteAPIError(w, r, http.StatusBadRequest, "bad_request", "INVALID_JSON", "Invalid JSON body", nil)
-		return
-	}
-	if err := c.Registry.SetMuted(installID, req.Muted); err != nil {
-		// A failed write is not a missing device. Answering 404 for a full or
-		// read-only disk sends the user hunting for a device that is plainly in
-		// the list, and disguises a fault as a routine miss.
-		if errors.Is(err, mobilebridge.ErrDeviceNotFound) {
-			envelope.WriteAPIError(w, r, http.StatusNotFound, "not_found", "DEVICE_NOT_FOUND", "Unknown device", nil)
-			return
-		}
-		envelope.WriteAPIError(w, r, http.StatusInternalServerError, "internal", "DEVICE_MUTE_FAILED",
-			"Could not save the device's notification setting", nil)
-		return
-	}
-	envelope.WriteJSON(w, http.StatusOK, map[string]bool{"muted": req.Muted})
-}
-
-// Remove handles DELETE /api/v1/mobile/devices/{installId}.
+// Remove handles DELETE /api/v1/mobile/devices/{id}: it revokes a device or unlinks
+// the account. A phone on the pairing password only loses its notifications.
 func (c *MobileDevicesController) Remove(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	if id == "" {
-		id = chi.URLParam(r, "installId")
-	}
 	if c.Access != nil {
 		if id == AccountDevicesID {
 			if err := c.Access.UnlinkAccount(); err != nil {
