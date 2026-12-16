@@ -761,6 +761,15 @@ var catalog = []catalogTool{
 		routeTool{method: http.MethodPost, path: "sessions/{sessionId}/pr/claim",
 			body: func(string, map[string]any) map[string]any { return map[string]any{"allowTakeover": false} },
 			pick: func(m map[string]any) any { return keep(m, "ok", "sessionId", "branchChanged", "takenOverFrom") }})),
+	ownSession(routed("pr_watch", "Be told when a pull request merges", "Sends your text into this session once a pull request merges or closes without merging, so you need not poll for it. "+
+		"It fires once; if this session has ended by then, the text goes to the project's orchestrator. Orchestrator must track the pull request through a live session. "+
+		"After 14 days it reports the pull request still open and ends. List or remove watches with ao pr watch ls and ao pr watch rm.", true,
+		map[string]any{
+			"pr":  stringProp("Pull request URL, or its number in this session's project."),
+			"say": stringProp("Text to send when it merges or closes, at most 2000 bytes."),
+		}, []string{"pr", "say"},
+		routeTool{method: http.MethodPost, path: "sessions/{sessionId}/pr-watches",
+			pick: func(m map[string]any) any { return keep(m, "prUrl", "prNumber", "prState", "watch", "replaced") }})),
 	routed("review_trigger", "Start a code review", "Starts Orchestrator's code reviewer on a worker session's pull request.", true,
 		map[string]any{
 			"sessionId": sessionProp,
