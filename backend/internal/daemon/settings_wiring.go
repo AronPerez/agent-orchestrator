@@ -40,6 +40,7 @@ func (s settingsStore) GetAppSettings(ctx context.Context) (settingssvc.Snapshot
 		A2UIChat:             row.A2UIChat,
 		Canvas:               row.Canvas,
 		BotsExperience:       row.BotsExperience,
+		OrchestratorMode:     row.OrchestratorMode,
 		SessionRetentionDays: row.SessionRetentionDays,
 		AccountHandoff:       row.AccountHandoff,
 		ArchiveOnMerge:       row.ArchiveOnMerge,
@@ -93,6 +94,10 @@ func (s settingsStore) SetCanvas(ctx context.Context, enabled bool, now time.Tim
 
 func (s settingsStore) SetBotsExperience(ctx context.Context, enabled bool, now time.Time) error {
 	return s.store.SetBotsExperience(ctx, enabled, now)
+}
+
+func (s settingsStore) SetOrchestratorMode(ctx context.Context, mode domain.OrchestratorMode, now time.Time) error {
+	return s.store.SetOrchestratorMode(ctx, mode, now)
 }
 
 func (s settingsStore) SetSessionRetentionDays(ctx context.Context, days int, now time.Time) error {

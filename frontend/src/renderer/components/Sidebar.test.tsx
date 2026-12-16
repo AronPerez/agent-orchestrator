@@ -223,8 +223,10 @@ vi.mock("../lib/bridge", async (importOriginal) => {
 	};
 });
 
+let mockOrchestratorMode: "v1" | "v2" = "v1";
+
 vi.mock("../hooks/useSettings", () => ({
-	useSettings: () => ({ settings: { trackerIntakeEnabled: true }, isLoading: false, error: undefined }),
+	useSettings: () => ({ settings: { trackerIntakeEnabled: true, orchestratorMode: mockOrchestratorMode }, isLoading: false, error: undefined }),
 }));
 
 vi.mock("../lib/api-client", () => ({
@@ -554,6 +556,7 @@ function fireDrag(
 }
 
 beforeEach(() => {
+	mockOrchestratorMode = "v1";
 	window.localStorage.clear();
 	useUiStore.setState({ openOrchestratorOnProjectClick: true });
 	useSessionReadStore.setState({ baseline: Date.now(), readAt: {} });
@@ -5286,7 +5289,8 @@ describe("Sidebar", () => {
 		expect(document.querySelector('li[data-project-id="web"][data-host-id="m4"]')).toBeNull();
 	});
 
-	it("opens Add Project on a machine from its section's +", async () => {
+	it.each(["v1", "v2"] as const)("opens Add Project on a machine from its section's + in %s", async (mode) => {
+		mockOrchestratorMode = mode;
 		const user = userEvent.setup();
 		renderSidebar({
 			workspaces: [{ ...workspace, id: "alpha", name: "Alpha", sessions: [] }],
@@ -5298,6 +5302,7 @@ describe("Sidebar", () => {
 		await user.click(screen.getByRole("button", { name: "New project on M4 Mini" }));
 		expect(useUiStore.getState().createProjectNonce).toBe(before + 1);
 		expect(useUiStore.getState().createProjectHostId).toBe("m4");
+		expect(await screen.findByRole("combobox", { name: "Machine" })).toHaveTextContent("M4 Mini");
 
 		await user.keyboard("{Escape}");
 		await user.click(await screen.findByRole("button", { name: "New project on this computer" }));

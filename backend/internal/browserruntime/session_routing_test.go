@@ -285,39 +285,51 @@ func TestSessionRoutingLocalRestart(t *testing.T) {
 }
 
 func TestSessionRoutingDestroy(t *testing.T) {
-	b := New(nil, "local-secret")
-	a := newRoutingPeer(t, b, false, uuid.NewString(), "a")
-	c := newRoutingPeer(t, b, true, uuid.NewString())
-	c.claim(t, "a", true)
-	a.next(t, "session-state")
-	done := make(chan error, 1)
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		done <- b.DestroySession(ctx, "a")
-	}()
-	// Either peer may be first; both readers answer without depending on map order.
-	var wg sync.WaitGroup
-	for _, p := range []*routingPeer{a, c} {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			m := p.next(t, "command")
-			if m.Action != "__destroy-session" {
-				t.Errorf("action=%s", m.Action)
+	for _, force := range []bool{false, true} {
+		t.Run(fmt.Sprintf("force=%t", force), func(t *testing.T) {
+			b := New(nil, "local-secret")
+			a := newRoutingPeer(t, b, false, uuid.NewString(), "a")
+			c := newRoutingPeer(t, b, true, uuid.NewString())
+			c.claim(t, "a", true)
+			a.next(t, "session-state")
+			done := make(chan error, 1)
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				defer cancel()
+				if force {
+					done <- b.ForceDestroySession(ctx, "a")
+				} else {
+					done <- b.DestroySession(ctx, "a")
+				}
+			}()
+			// Either peer may be first; both readers answer without depending on map order.
+			var wg sync.WaitGroup
+			for _, p := range []*routingPeer{a, c} {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					m := p.next(t, "command")
+					if force && m.Args["force"] != true {
+						t.Errorf("force destroy omitted force flag: %+v", m.Args)
+					}
+					if m.Action != "__destroy-session" {
+						t.Errorf("action=%s", m.Action)
+					}
+					p.send(t, map[string]any{"type": "result", "requestId": m.RequestID, "ok": true})
+				}()
 			}
-			p.send(t, map[string]any{"type": "result", "requestId": m.RequestID, "ok": true})
-		}()
-	}
-	wg.Wait()
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
-	b.mu.Lock()
-	_, owned := b.owners["a"]
-	b.mu.Unlock()
-	if owned {
-		t.Fatal("destroy retained ownership")
+			wg.Wait()
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			b.mu.Lock()
+			_, owned := b.owners["a"]
+			b.mu.Unlock()
+			if owned {
+				t.Fatal("destroy retained ownership")
+			}
+
+		})
 	}
 }
 

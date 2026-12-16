@@ -138,6 +138,7 @@ type fakeStore struct {
 	workspaceRepo                      map[string][]domain.WorkspaceRepoRecord
 	workspaceRepoErr                   error
 	workspaceRepoErrOnce               bool  // fail only the next lookup
+	workspaceRepoErrAfter              int   // lookups that succeed before the error applies
 	commitAttributionErr               error // fails trailer writes
 	commitAttributionMu                sync.Mutex
 	commitAttribution                  map[domain.SessionID]string
@@ -199,7 +200,9 @@ func (f *fakeStore) GetProject(_ context.Context, id string) (domain.ProjectReco
 	return r, ok, nil
 }
 func (f *fakeStore) ListWorkspaceRepos(_ context.Context, projectID string) ([]domain.WorkspaceRepoRecord, error) {
-	if err := f.workspaceRepoErr; err != nil {
+	if err := f.workspaceRepoErr; err != nil && f.workspaceRepoErrAfter > 0 {
+		f.workspaceRepoErrAfter--
+	} else if err != nil {
 		if f.workspaceRepoErrOnce {
 			f.workspaceRepoErr = nil
 		}
@@ -10082,11 +10085,13 @@ func TestSpawnOrchestrator_ProjectRulesInSystemPrompt(t *testing.T) {
 	cfg := testRoleAgents()
 	cfg.AgentRules = "Worker-only rule."
 	cfg.OrchestratorRules = "Coordinate through workers."
+	cfg.Identity = &domain.OrchestratorIdentity{Name: "Ops", Objective: "Keep CI green."}
 	st := newFakeStore()
 	st.projects["mer"] = domain.ProjectRecord{ID: "mer", Config: cfg}
 	agent := &recordingAgent{}
 	lookPath := func(string) (string, error) { return "/bin/true", nil }
-	m := New(Deps{Runtime: &fakeRuntime{}, Agents: singleAgent{agent: agent}, Workspace: &fakeWorkspace{}, Store: st, Messenger: &fakeMessenger{}, Lifecycle: &fakeLCM{store: st}, LookPath: lookPath})
+	dataDir := t.TempDir()
+	m := New(Deps{Runtime: &fakeRuntime{}, Agents: singleAgent{agent: agent}, Workspace: &fakeWorkspace{}, Store: st, Messenger: &fakeMessenger{}, Lifecycle: &fakeLCM{store: st}, LookPath: lookPath, DataDir: dataDir})
 
 	if _, _, _, err := m.Spawn(ctx, ports.SpawnConfig{ProjectID: "mer", Kind: domain.KindOrchestrator}); err != nil {
 		t.Fatal(err)
@@ -10098,6 +10103,13 @@ func TestSpawnOrchestrator_ProjectRulesInSystemPrompt(t *testing.T) {
 	}
 	if strings.Contains(systemPrompt, "Worker-only rule.") {
 		t.Fatalf("worker rules must not be in orchestrator system prompt:\n%s", systemPrompt)
+	}
+	objectiveFile := domain.ProjectObjectivePath(dataDir, "mer")
+	if !strings.Contains(systemPrompt, "## Your Objective\n\nKeep CI green.") || !strings.Contains(systemPrompt, objectiveFile) {
+		t.Fatalf("objective missing from orchestrator system prompt:\n%s", systemPrompt)
+	}
+	if data, err := os.ReadFile(objectiveFile); err != nil || string(data) != "Keep CI green.\n" {
+		t.Fatalf("OBJECTIVE.md = %q, %v", data, err)
 	}
 }
 
@@ -10328,17 +10340,22 @@ func TestSystemPrompt_AppendsArtifactGuidance(t *testing.T) {
 		t.Fatalf("system prompt missing artifact dir %q:\n%s", wantDir, sp)
 	}
 	for _, want := range []string{
-		"summaries, final answers, and validation results stay in chat or report notes",
-		"Everything produced along the way is working material and goes in the system temp directory unless the user asked for it",
+		"Create a deliverable only when the user asks for a durable output or the task needs a reviewable one",
+		"An orchestrator instruction counts as a user request only when it says the human asked",
+		"chat or terminal reply",
+		"Do not register plans, status notes or test evidence unless the user explicitly requests them as deliverables",
+		"Other working material goes in the system temp directory unless the user asked for it",
 		"the scripts that generate the deliverable",
+		"Register and attach only the entry file",
+		"Leave supporting files unregistered unless separately requested",
 		"does not authorize publishing it",
-		"`ao session get mer-7` lists its public link",
+		"it makes a private link only the user can open, and only the user makes a link public",
 		// A feedback round revises the artifact it already made.
 		"A later round on the same thread or topic is a revision, not a new deliverable",
 		"to retitle it, rename it with `mv` to an unused name",
 		// A terminal session has no thread, so a requested before/after goes on the page.
 		"When the user asks to see or keep before/after comparisons, keep one HTML page per thread, register it once, and add each round to it.",
-		"Review visuals nobody asked to see go in the system temp directory, not here.",
+		"Keep internal review visuals in the system temp directory.",
 		"neither `ao report --artifact` nor a kept render registers one",
 		"the `commands/artifact.md` guide",
 	} {
@@ -10363,7 +10380,7 @@ func TestSystemPrompt_AppendsArtifactGuidance(t *testing.T) {
 	}
 	for _, want := range []string{
 		"When the user asks to keep before/after comparisons, keep one HTML page per thread, register it once, and add each round to it.",
-		"Other review visuals go in the thread with `html_render`, or in the system temp directory when nobody asked to see them, not here.",
+		"Show one-off feedback visuals in the thread with `html_render`.",
 	} {
 		if !strings.Contains(chatPrompt, want) {
 			t.Fatalf("chat session prompt missing %q", want)
@@ -10420,7 +10437,18 @@ func TestSystemPrompt_OrchestratorGetsArtifactGuidance(t *testing.T) {
 			t.Fatalf("buildSystemPrompt chat=%v: %v", chat, err)
 		}
 		wantDir := filepath.ToSlash(filepath.Join(m.dataDir, "artifacts", "mer-orchestrator-2"))
-		for _, want := range []string{"## Session Artifacts", wantDir, "Run `ao artifact add <path>`"} {
+		for _, want := range []string{
+			"## Session Artifacts", wantDir, "Run `ao artifact add <path>`",
+			"needs to review it to make a decision",
+			"When files outside a PR or MR are the only deliverables, spawn the worker with `--output artifact`",
+			"For a PR or MR plus a separate file, have the ordinary worker register the file separately",
+			"register one entry file per deliverable",
+			"ask the human how to transfer the file",
+			"Do not copy a worker's file into your own artifact directory",
+			"Only link a local artifact if a worker attached it to a report or `ao artifact ls <session> --json`",
+			"Link the worker's original deliverable when it exists locally",
+			"name the cloud session and file",
+		} {
 			if !strings.Contains(sp, want) {
 				t.Fatalf("orchestrator prompt (chat=%v) missing %q:\n%s", chat, want, sp)
 			}
@@ -10458,6 +10486,9 @@ func TestSystemPrompt_ArtifactRequestedOutput(t *testing.T) {
 				t.Fatalf("artifact output section present = %v, want %v:\n%s", got, tc.want, sp)
 			}
 			if tc.want {
+				if !strings.Contains(sp, "If the human neither requested a file nor needs one to make a decision, skip file creation") {
+					t.Error("artifact output bypasses the user-facing deliverable criteria")
+				}
 				if !strings.Contains(sp, "Do not push or open a PR/MR unless") ||
 					!strings.Contains(sp, "later direct human instruction or authorized orchestrator scope update") {
 					t.Errorf("artifact prompt missing conditional publishing rule:\n%s", sp)
@@ -17698,5 +17729,36 @@ func TestAOSkillPointerNamesDeviceGuideOnlyWhenOffered(t *testing.T) {
 		if !strings.Contains(pointer, want) {
 			t.Fatalf("device section missing %q:\n%s", want, pointer)
 		}
+	}
+}
+
+// A session made as a single-repo checkout before its project moved onto an
+// owned root still sees its own repo and setup, so restore and cleanup treat
+// it the way it was made. A newer nested session sees the owned root.
+func TestSessionsKeepTheProjectShapeTheyWereMadeWith(t *testing.T) {
+	ctx := context.Background()
+	st := newFakeStore()
+	st.projects["ao"] = domain.ProjectRecord{ID: "ao", Path: "/data/projects/ao", Kind: domain.ProjectKindWorkspace, RootManaged: true}
+	st.workspaceRepo["ao"] = []domain.WorkspaceRepoRecord{
+		{Name: "ao", RelativePath: "ao", SourcePath: "/code/ao", DefaultBranch: "develop", Origin: domain.WorkspaceRepoOriginAdded,
+			Setup: domain.WorkspaceRepoSetup{PostCreate: []string{"npm ci"}}},
+		{Name: "landing", RelativePath: "landing", SourcePath: "/code/landing", Origin: domain.WorkspaceRepoOriginAdded},
+	}
+	m := &Manager{store: st, logger: slog.Default()}
+
+	old := domain.SessionRecord{ID: "ao-1", ProjectID: "ao", WorkspaceLayout: domain.SessionWorkspaceLayoutSingle,
+		Metadata: domain.SessionMetadata{WorkspaceRepoPath: "/code/ao"}}
+	got, err := m.loadSessionProject(ctx, old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Kind != domain.ProjectKindSingleRepo || got.Path != "/code/ao" || got.RootManaged ||
+		got.Config.DefaultBranch != "develop" || len(got.Config.PostCreate) != 1 {
+		t.Fatalf("old session's project = %+v, want single-repo on /code/ao with its setup", got)
+	}
+
+	nested := domain.SessionRecord{ID: "ao-2", ProjectID: "ao", WorkspaceLayout: domain.SessionWorkspaceLayoutNested}
+	if got, err := m.loadSessionProject(ctx, nested); err != nil || got.Kind != domain.ProjectKindWorkspace || got.Path != "/data/projects/ao" {
+		t.Fatalf("nested session's project = %+v, %v; want the owned root", got, err)
 	}
 }

@@ -20,6 +20,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/service/reposetup"
+
 	"github.com/google/uuid"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/access"
@@ -844,6 +846,9 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 	if switcher, ok := wiredSessMgr.(chatsvc.TerminalProviderSwitcher); ok {
 		chatSvc.SetTerminalProviderSwitcher(switcher)
 	}
+	if augmenter, ok := wiredSessMgr.(chatsvc.TargetEnvPreparer); ok {
+		chatSvc.SetTargetEnvPreparer(augmenter)
+	}
 	if recorder, ok := wiredSessMgr.(chatsvc.AgentChoiceRecorder); ok {
 		chatSvc.SetAgentChoiceRecorder(recorder)
 	}
@@ -853,6 +858,10 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 	// The mode-aware messenger, so a Chat original is told as a chat message.
 	sessionForkSvc := wireSessionFork(cfg.DataDir, store, sessionSvc, wiredSessMgr, chatSvc, chatDrivers, agentAccountSvc, lcStack.ArtifactVersions, lifecycleMessenger, log)
 	chatSvc.SetUsageLimitAccounts(agentAccountSvc)
+	chatSvc.SetTelemetryObserver(&chatLimitTelemetry{
+		sink: telemetrySink, sessions: store, grouping: lcStack.LCM.DeliveryTelemetry(),
+		readiness: agentSvc, accounts: agentAccountSvc, log: log, now: time.Now,
+	})
 	if mover, ok := wiredSessMgr.(chatsvc.AccountHandoffMover); ok {
 		chatSvc.SetAccountHandoff(settingsSvc.AccountHandoffEnabled, agentAccountSvc, mover)
 	}
@@ -1028,6 +1037,11 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 			lcStack.LCM.ArchiveMergedWorkers(ctx, sessions)
 		}()
 	})
+	// PR feedback goes to an agent per session: PRs checked within this window
+	// go together, and Chat feedback parks in the queue for the user's message.
+	lcStack.LCM.SetBatchWindow(2 * time.Second)
+	lcStack.LCM.SetChatQueue(chatSvc)
+	chatSvc.SetDraftClearedHook(lcStack.LCM.KickFeedback)
 	// Lifecycle reactions deliberately do not hold Session Manager's input
 	// lease: they reach the agent through sessMgr.Send, which leases its own
 	// pane writes. Holding it here deadlocked every reaction to a hibernated
@@ -1039,7 +1053,8 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 		sessionSvc.SetGitHubRepositoryResolver(githubRepos)
 	}
 	backlogSvc := backlogsvc.New(backlogsvc.Deps{Store: store, Spawner: sessionSvc, Tracker: tracker, Capacity: backlogCapacity{accounts: agentAccountSvc, sessions: sessionSvc, agents: agentSvc}, Logger: log})
-	projectSvc := projectsvc.NewWithDeps(projectsvc.Deps{Store: store, Sessions: sessionSvc, DefaultHarness: domain.AgentHarness(cfg.Agent), PreferredAgent: preferredProjectAgent(agentSvc), Telemetry: telemetrySink, Milestones: installMilestones(cfg), Logger: log, GitHubRepos: githubRepos, OnConfigChanged: sessionSvc.SignalProjectOverlapRadar, PauseBacklog: backlogSvc.PauseProject})
+	projectSvc := projectsvc.NewWithDeps(projectsvc.Deps{Store: store, Sessions: sessionSvc, DefaultHarness: domain.AgentHarness(cfg.Agent), PreferredAgent: preferredProjectAgent(agentSvc), Telemetry: telemetrySink, Milestones: installMilestones(cfg), Logger: log, GitHubRepos: githubRepos, OnConfigChanged: sessionSvc.SignalProjectOverlapRadar, PauseBacklog: backlogSvc.PauseProject, DataDir: cfg.DataDir, ProjectFiles: sessMgr, SupportsChat: chatDrivers.SupportsChat})
+	sessMgr.SetOwnedRootRepairer(projectSvc)
 	// Neither project creation nor session start saves an uninstalled fallback:
 	// when no launchable agent is found, empty roles stay empty so the next
 	// start fills them once an agent is installed.
@@ -1722,6 +1737,8 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 		BotFolders:                  botSvc,
 		Connectors:                  connectorSvc,
 		AgentAuth:                   agentAuthSvc,
+		ShareLinks:                  sessionSvc.ShareLinks(),
+		RepoSetup:                   reposetup.New(reposetup.Deps{}),
 		AgentMCP: agentmcp.New(agentmcp.Deps{
 			Binary: func(ctx context.Context, h domain.AgentHarness) (string, error) {
 				if h == domain.HarnessCodex {
@@ -1765,6 +1782,7 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 		LifetimeSessions:    store.LifetimeSessions,
 		LifetimeWork:        store.LifetimeWorkSessions,
 		DaemonVersion:       cfg.Telemetry.AppVersion,
+		TaskChanges:         chatSvc.SubscribeBackgroundTasks,
 		UsageFlush: func(ctx context.Context) {
 			if usage != nil {
 				usage.flush(ctx, false)
@@ -2738,3 +2756,8 @@ func claudeModelGate(ctx context.Context, agentID string, catalog ports.AgentMod
 	}
 	return claudecodeagent.GateModelCatalog(ctx, binary, catalog)
 }
+
+// The composer draft route reaches the Chat service through this wrapper.
+var _ interface {
+	SetComposerDraft(domain.SessionID, bool)
+} = sessionConversationService{}

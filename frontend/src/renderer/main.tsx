@@ -15,6 +15,7 @@ import { createAppRouter } from "./router";
 import { TelemetryBoundary } from "./components/TelemetryBoundary";
 import { CloudOnboardingGate } from "./components/CloudOnboardingGate";
 import { CloudNotificationRuntime } from "./components/CloudNotificationRuntime";
+import { CloudDefaultInterfaceSync } from "./components/CloudDefaultInterfaceSync";
 import { TelemetryIdentityRuntime } from "./components/TelemetryIdentityRuntime";
 import { CloudSignInLinkPrompt } from "./components/CloudSignInLinkPrompt";
 import { applyAnalyticsOptOut, applyRendererTelemetryPolicy, bindRendererErrorHandlers, clearRendererTelemetryQueues, initTelemetry, isDeniedEvent } from "./lib/telemetry";
@@ -158,6 +159,7 @@ async function renderApp(): Promise<void> {
 					{buildMatches ? <>
 						<CloudNotificationRuntime />
 						<TelemetryIdentityRuntime />
+						<CloudDefaultInterfaceSync />
 						<RouterProvider router={router} />
 						<CloudSignInLinkPrompt />
 						<CloudOnboardingGate />

@@ -135,7 +135,7 @@ describe("a fork build offers no Cloud sign-in", () => {
 		vi.spyOn(aoBridge.appState, "getFirstRunProjectPrompt").mockResolvedValue("pending");
 		render(<FirstRunOnboarding />, { wrapper });
 
-		expect(await screen.findByText("Step 1 of 2")).toBeInTheDocument();
+		expect(await screen.findByText("Step 1 of 1")).toBeInTheDocument();
 		expect(await screen.findByRole("heading", { name: "Your tools" })).toBeInTheDocument();
 		expect(screen.queryByRole("button", { name: "Get started" })).toBeNull();
 		expect(screen.queryByText("Continue with an account")).toBeNull();

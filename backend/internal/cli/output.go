@@ -46,6 +46,7 @@ var jsonRefused = map[string]string{
 	"ao codex-login":              jsonRefusedInternal,
 	"ao opencode-v2-auth":         jsonRefusedInternal,
 	"ao review post-github":       jsonRefusedInternal,
+	"ao chat-bridge":              jsonRefusedInternal,
 }
 
 func markJSON(cmd *cobra.Command) *cobra.Command {

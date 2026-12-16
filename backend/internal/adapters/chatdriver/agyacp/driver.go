@@ -182,6 +182,7 @@ func buildConfig(plugin Plugin, resolve resolver, log *slog.Logger) acpdriver.Co
 		// that does not keeps the plain-text preamble above.
 		SessionMetaForAgent:     sessionMetaForAgent,
 		SessionPreambleForAgent: sessionPreambleForAgent,
+		PromptErrorFailure:      promptErrorFailure,
 		// Every request Antigravity raises is answered by the user, except under
 		// `agy acp` in AO's auto modes (see permissionPolicy). AO never selects
 		// allow_always, which would let a cached grant survive a later switch to
@@ -402,4 +403,12 @@ func sessionPreambleForAgent(init acpsdk.InitializeResponse) func(acpdriver.Laun
 		return nil
 	}
 	return func(acpdriver.LaunchConfig) []acpsdk.ContentBlock { return nil }
+}
+
+func promptErrorFailure(err error, _ bool) error {
+	sentence := acpdriver.RequestErrorUsageLimit(err)
+	if sentence == "" {
+		return nil
+	}
+	return ports.NewChatProviderFailure(sentence, "", err)
 }

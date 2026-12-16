@@ -94,11 +94,11 @@ func waitServing(t *testing.T, l *Lender, kind, wantMac string) {
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		got, on := l.Serving(kind)
-		if on && got == wantMac {
+		if on && got == wantMac && l.Status().Connected {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("Serving(%q) = %q,%v; want %q,true", kind, got, on, wantMac)
+			t.Fatalf("Serving(%q) = %q,%v connected=%v; want %q,true and connected", kind, got, on, l.Status().Connected, wantMac)
 		}
 		time.Sleep(time.Millisecond)
 	}
