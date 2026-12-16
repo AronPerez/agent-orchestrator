@@ -449,6 +449,12 @@ var schemaNames = map[string]string{ //nolint:gosec // Public OpenAPI type names
 	"ControllersBacklogHoldResponse":                       "BacklogHoldResponse",
 	"ControllersBacklogTaskEnvelope":                       "BacklogTaskEnvelope",
 	"ControllersListBacklogTasksResponse":                  "ListBacklogTasksResponse",
+	"ControllersPRWatchIDParam":                            "PRWatchIDParam",
+	"ControllersListPRWatchesQuery":                        "ListPRWatchesQuery",
+	"ControllersCreatePRWatchRequest":                      "CreatePRWatchRequest",
+	"ControllersPRWatchResponse":                           "PRWatchResponse",
+	"ControllersCreatePRWatchResponse":                     "CreatePRWatchResponse",
+	"ControllersListPRWatchesResponse":                     "ListPRWatchesResponse",
 	"ControllersListProjectTicketsQuery":                   "ListProjectTicketsQuery",
 	"ControllersTicketResponse":                            "TicketResponse",
 	"ControllersListProjectTicketsResponse":                "ListProjectTicketsResponse",
@@ -1244,6 +1250,7 @@ func operations() []operation {
 	ops = append(ops, sessionOperations()...)
 	ops = append(ops, automationOperations()...)
 	ops = append(ops, backlogOperations()...)
+	ops = append(ops, prWatchOperations()...)
 	ops = append(ops, prOperations()...)
 	ops = append(ops, reviewOperations()...)
 	ops = append(ops, notificationOperations()...)
@@ -1338,6 +1345,23 @@ func backlogOperations() []operation {
 		{method: http.MethodGet, path: "/api/v1/projects/{id}/tickets", id: "listProjectTickets", tag: "backlog", summary: "List a project's open tracker tickets", pathParams: []any{controllers.ProjectIDParam{}, controllers.ListProjectTicketsQuery{}}, resps: append([]respUnit{{http.StatusOK, controllers.ListProjectTicketsResponse{}}, {http.StatusServiceUnavailable, envelope.APIError{}}}, commonErrors...)},
 		{method: http.MethodDelete, path: "/api/v1/backlog/{taskId}", id: "removeBacklogTask", tag: "backlog", summary: "Remove a queued backlog task", pathParams: taskID, resps: append([]respUnit{{http.StatusNoContent, nil}}, commonErrors...)},
 		{method: http.MethodPost, path: "/api/v1/backlog/{taskId}/bump", id: "bumpBacklogTask", tag: "backlog", summary: "Move a queued task to the front of a priority band", pathParams: taskID, reqBody: controllers.BumpBacklogTaskRequest{}, resps: append([]respUnit{{http.StatusOK, controllers.BacklogTaskEnvelope{}}}, commonErrors...)},
+	}
+}
+
+// prWatchOperations declares the merge alerts a session sets on pull requests.
+func prWatchOperations() []operation {
+	commonErrors := []respUnit{
+		{http.StatusBadRequest, envelope.APIError{}},
+		{http.StatusNotFound, envelope.APIError{}},
+		{http.StatusConflict, envelope.APIError{}},
+		{http.StatusInternalServerError, envelope.APIError{}},
+		{http.StatusNotImplemented, envelope.APIError{}},
+	}
+	session := []any{controllers.SessionIDParam{}}
+	return []operation{
+		{method: http.MethodPost, path: "/api/v1/sessions/{sessionId}/pr-watches", id: "createPRWatch", tag: "prs", summary: "Ask to be told when a pull request merges or closes", pathParams: session, reqBody: controllers.CreatePRWatchRequest{}, resps: append([]respUnit{{http.StatusCreated, controllers.CreatePRWatchResponse{}}, {http.StatusOK, controllers.CreatePRWatchResponse{}}}, commonErrors...)},
+		{method: http.MethodGet, path: "/api/v1/sessions/{sessionId}/pr-watches", id: "listPRWatches", tag: "prs", summary: "List a session's pull request watches", pathParams: []any{controllers.SessionIDParam{}, controllers.ListPRWatchesQuery{}}, resps: append([]respUnit{{http.StatusOK, controllers.ListPRWatchesResponse{}}}, commonErrors...)},
+		{method: http.MethodDelete, path: "/api/v1/sessions/{sessionId}/pr-watches/{watchId}", id: "removePRWatch", tag: "prs", summary: "Remove a pull request watch that has not fired", pathParams: []any{controllers.PRWatchIDParam{}}, resps: append([]respUnit{{http.StatusNoContent, nil}}, commonErrors...)},
 	}
 }
 

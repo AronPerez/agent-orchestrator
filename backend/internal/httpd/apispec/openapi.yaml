@@ -20934,6 +20934,179 @@ paths:
       summary: List pull requests owned by a session
       tags:
       - sessions
+  /api/v1/sessions/{sessionId}/pr-watches:
+    get:
+      operationId: listPRWatches
+      parameters:
+      - description: Session identifier, e.g. project-1.
+        in: path
+        name: sessionId
+        required: true
+        schema:
+          description: Session identifier, e.g. project-1.
+          type: string
+      - description: Include watches that have already fired.
+        in: query
+        name: all
+        schema:
+          description: Include watches that have already fired.
+          type: boolean
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListPRWatchesResponse'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Conflict
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: List a session's pull request watches
+      tags:
+      - prs
+    post:
+      operationId: createPRWatch
+      parameters:
+      - description: Session identifier, e.g. project-1.
+        in: path
+        name: sessionId
+        required: true
+        schema:
+          description: Session identifier, e.g. project-1.
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreatePRWatchRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreatePRWatchResponse'
+          description: OK
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreatePRWatchResponse'
+          description: Created
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Conflict
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Ask to be told when a pull request merges or closes
+      tags:
+      - prs
+  /api/v1/sessions/{sessionId}/pr-watches/{watchId}:
+    delete:
+      operationId: removePRWatch
+      parameters:
+      - description: Session identifier, e.g. project-1.
+        in: path
+        name: sessionId
+        required: true
+        schema:
+          description: Session identifier, e.g. project-1.
+          type: string
+      - description: Watch identifier.
+        in: path
+        name: watchId
+        required: true
+        schema:
+          description: Watch identifier.
+          type: string
+      responses:
+        "204":
+          description: No Content
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Conflict
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Remove a pull request watch that has not fired
+      tags:
+      - prs
   /api/v1/sessions/{sessionId}/pr/{prNumber}/file:
     get:
       operationId: getSessionPRFile
@@ -34695,6 +34868,44 @@ components:
       required:
       - side
       type: object
+    CreatePRWatchRequest:
+      properties:
+        pr:
+          description: Pull request URL, or its number in the session's project.
+          minLength: 1
+          type: string
+        say:
+          description: Text sent into this session when the pull request merges or
+            closes.
+          maxLength: 2000
+          minLength: 1
+          type: string
+      required:
+      - pr
+      - say
+      type: object
+    CreatePRWatchResponse:
+      properties:
+        prNumber:
+          type: integer
+        prState:
+          enum:
+          - open
+          - merged
+          - closed
+          type: string
+        prUrl:
+          type: string
+        replaced:
+          description: The session already watched this pull request; its text and
+            expiry were replaced.
+          type: boolean
+        watch:
+          $ref: '#/components/schemas/PRWatchResponse'
+      required:
+      - prUrl
+      - prState
+      type: object
     CreateReportRequest:
       properties:
         message:
@@ -37621,6 +37832,15 @@ components:
       - truncated
       - summary
       type: object
+    ListPRWatchesResponse:
+      properties:
+        watches:
+          items:
+            $ref: '#/components/schemas/PRWatchResponse'
+          type: array
+      required:
+      - watches
+      type: object
     ListProjectTicketsResponse:
       properties:
         provider:
@@ -38894,6 +39114,63 @@ components:
       required:
       - headSha
       - assessedAt
+      type: object
+    PRWatchResponse:
+      properties:
+        createdAt:
+          format: date-time
+          type: string
+        deliveredAt:
+          format: date-time
+          type:
+          - "null"
+          - string
+        deliveredTo:
+          type: string
+        delivery:
+          description: Where its message stands once it fired.
+          enum:
+          - pending
+          - sent
+          - no_session
+          type: string
+        deliveryFallback:
+          description: The message went to the project's orchestrator because this
+            session had ended.
+          type: boolean
+        expiresAt:
+          format: date-time
+          type: string
+        firedAt:
+          format: date-time
+          type:
+          - "null"
+          - string
+        id:
+          type: string
+        outcome:
+          description: Why the watch fired; empty while it waits.
+          enum:
+          - merged
+          - closed
+          - untracked
+          - expired
+          type: string
+        prNumber:
+          type: integer
+        prUrl:
+          type: string
+        say:
+          type: string
+        sessionId:
+          type: string
+      required:
+      - id
+      - sessionId
+      - prUrl
+      - say
+      - createdAt
+      - expiresAt
       type: object
     PostPRCommentRequest:
       properties:

@@ -278,6 +278,7 @@ type Manager struct {
 	deferredRetryDelay time.Duration
 	teardownAdmitted   map[domain.SessionID]bool
 	archiveOnMerge     func(context.Context) bool
+	prSettled          prSettledSink
 	// reviewThreads is late-bound because the SCM observer itself depends on
 	// this lifecycle reducer. Nil relays review feedback from the stored threads.
 	reviewThreads reviewThreadReader

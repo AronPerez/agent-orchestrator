@@ -764,6 +764,9 @@ the report. Re-running skips rows that already exist.
 | `ao session history [<id>]`        | `GET /api/v1/sessions/{id}/history`; turns newest first, defaulting to the current session. |
 | `ao session top`                    | `GET /api/v1/sessions` and `GET /api/v1/usage/sessions/memory`; memory per live session. |
 | `ao session claim-pr [<id>] <pr-ref>` | `POST /api/v1/sessions/{id}/pr/claim`        |
+| `ao pr watch <pr-ref> --say <text>` | `POST /api/v1/sessions/{id}/pr-watches` for the calling session (`--session` to name another) |
+| `ao pr watch ls [--all]`           | `GET /api/v1/sessions/{id}/pr-watches`; `--all` adds `?all=true` for watches that already fired |
+| `ao pr watch rm <watch-id>`        | `DELETE /api/v1/sessions/{id}/pr-watches/{watchId}` |
 | `ao session fork <id> [--check]` | `POST /api/v1/sessions/{id}/fork`             |
 | `ao session switch <id> [agent]` / `--from <agent> [agent]` `[--model <m>] [--effort <e>] [--permission <p>] [--force] [-m <text>]` | `--from` lists via `GET /api/v1/sessions?active=true`; each switch is `POST /api/v1/sessions/{id}/provider-switch`, then `POST /api/v1/sessions/{id}/send` for `-m` |
 | `ao session answer <id> [<answer>...]` | `GET /api/v1/sessions/{id}/conversation`, then `POST .../conversation/approvals/{requestId}/resolve` or `.../inputs/{requestId}/resolve` |
@@ -968,6 +971,23 @@ ao pr merge 42 --url https://github.com/acme/widgets/pull/42 --expected-head-sha
 Both flags are required. The URL identifies the repository, and the daemon
 rejects the request if the tracked or provider head has changed. A rejected
 head must be reviewed again before retrying with a new SHA.
+
+Ask to be told when a tracked PR merges or closes, instead of polling for it:
+
+```bash
+ao pr watch https://github.com/acme/widgets/pull/42 --say "Rebase the docs branch on develop and open its PR"
+```
+
+The daemon sends the `--say` text into the calling session once, saying whether
+the PR merged or closed without merging. If that session has ended, the text goes
+to the project's orchestrator instead, marked as written by the ended session. A
+number is resolved among the PRs tracked in the session's project. The PR must be
+owned by a live session (otherwise the watch is refused); if it has already merged
+or closed, the command says so and sets nothing. If the owning session ends first,
+the watch reports that the PR is no longer tracked and should be checked by hand.
+After 14 days it reports the PR still open and ends. Each watch fires exactly once,
+also across a daemon restart. Setting a watch again on the same PR replaces its
+text and expiry. Chat sessions get the same as the `pr_watch` tool.
 
 PR actions are available through `ao pr merge` and
 `ao pr resolve-comments`. Review actions are available through `ao review ls`,
