@@ -1294,6 +1294,12 @@ func (m *Manager) Spawn(ctx context.Context, cfg ports.SpawnConfig) (result doma
 		if !found && cfg.RequireParentSession {
 			return domain.SessionRecord{}, 0, 0, ErrSpawnParentMissing
 		}
+		if found && parent.ProjectID != cfg.ProjectID {
+			// A starter in another project still limits the worker's mode; only the lineage is dropped below.
+			if cfg.AgentConfig.Permissions, err = m.clampToParent(ctx, cfg, effectiveHarness(cfg.Harness, cfg.Kind, project.Config), project.Config); err != nil {
+				return domain.SessionRecord{}, 0, 0, errors.Errorf("spawn: %w", err)
+			}
+		}
 		// Preserve stale/cross-project caller behavior without recording false lineage.
 		if !found || parent.ProjectID != cfg.ProjectID {
 			cfg.ParentSessionID = ""
