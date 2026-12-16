@@ -190,6 +190,31 @@ describe("remote desktop browser routing", () => {
 		expect(execute).not.toHaveBeenCalled();
 	});
 
+	it.each(["vault-describe", "fill-secret", "login"])("refuses the saved-login action %s without running it", async (action) => {
+		const host = await remote();
+		const execute = vi.fn(async () => ({}));
+		attach("host-a", host.proxy, execute);
+		await vi.waitFor(() => expect(host.messages).toHaveLength(1));
+		host.send({ ...command, requestId: "v1", action, args: { projectId: "project-1", approvedOrigin: "https://example.com", itemId: "item-1", field: "password", ref: "e1" } });
+		await vi.waitFor(() => expect(host.messages.at(-1)).toMatchObject({
+			type: "result", requestId: "v1", ok: false, error: { code: "LEND_ACTION_REFUSED", message: expect.stringContaining(action) },
+		}));
+		expect(execute).not.toHaveBeenCalled();
+	});
+
+	it("still runs ordinary actions after refusing a saved-login action", async () => {
+		const host = await remote();
+		const execute = vi.fn(async () => ({}));
+		attach("host-a", host.proxy, execute);
+		await vi.waitFor(() => expect(host.messages).toHaveLength(1));
+		host.send({ ...command, requestId: "v1", action: "login", args: { projectId: "project-1", approvedOrigin: "https://example.com", itemId: "item-1" } });
+		await vi.waitFor(() => expect(host.messages.at(-1)).toMatchObject({ type: "result", requestId: "v1", ok: false }));
+		host.send({ ...command, requestId: "r2", args: { url: "https://example.com/" } });
+		await vi.waitFor(() => expect(execute).toHaveBeenCalledOnce());
+		expect(execute.mock.calls[0]).toEqual([expect.objectContaining({ action: "open", args: { url: "https://example.com/" } }), expect.any(AbortSignal)]);
+		await vi.waitFor(() => expect(host.messages.at(-1)).toMatchObject({ type: "result", requestId: "r2", ok: true }));
+	});
+
 	it("isolates colliding sessions and cancels commands on disconnect", async () => {
 		const a = await remote("host-a"), b = await remote("host-b");
 		const signals: AbortSignal[] = [];
