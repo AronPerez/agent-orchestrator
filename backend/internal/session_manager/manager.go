@@ -1284,6 +1284,7 @@ func (m *Manager) Spawn(ctx context.Context, cfg ports.SpawnConfig) (result doma
 	if cfg.ParentSessionID == "" {
 		cfg.ParentHostID = ""
 	}
+	requestedPermission := cfg.AgentConfig.Permissions
 	var parent domain.SessionRecord
 	if cfg.ParentSessionID != "" && cfg.ParentHostID == "" {
 		var found bool
@@ -1368,6 +1369,11 @@ func (m *Manager) Spawn(ctx context.Context, cfg ports.SpawnConfig) (result doma
 		}
 		if isOrchestrator && cfg.AgentConfig.Permissions == "" && projectPermission == "" {
 			cfg.AgentConfig.Permissions = parentPermission
+		}
+	}
+	if cfg.CapApprovalAtProject {
+		if cfg.AgentConfig.Permissions, err = m.capApproval(ctx, resolvedHarness, requestedPermission, cfg.AgentConfig.Permissions, projectPermission); err != nil {
+			return domain.SessionRecord{}, 0, 0, errors.Errorf("spawn: %w", err)
 		}
 	}
 	// A per-project role override picks the harness when the spawn names none,

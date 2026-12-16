@@ -1,6 +1,7 @@
 package sessionmanager
 
 import (
+	"cmp"
 	"context"
 	"slices"
 	"strings"
@@ -114,11 +115,18 @@ func (m *Manager) spawnSubagent(ctx context.Context, cfg ports.SpawnConfig) (dom
 	if err := validateSpawnModel(cfg.Harness, cfg.AgentConfig.Model); err != nil {
 		return fail(errors.Errorf("%w: %s", ErrUnsupportedModel, err.Error()))
 	}
+	requested := cfg.AgentConfig.Permissions
 	cfg.AgentConfig.Permissions, err = clampPermission(
 		cfg.Harness, cfg.AgentConfig.Permissions, "",
 		m.childPermissionCeiling(settings.ApprovalMode, cfg.Harness, project.Config), m.chatPermissionModes(ctx, cfg.Harness))
 	if err != nil {
 		return fail(err)
+	}
+	if cfg.CapApprovalAtProject {
+		setting := cmp.Or(roleOverride(cfg.Kind, project.Config).AgentConfig.Permissions, project.Config.AgentConfig.Permissions)
+		if cfg.AgentConfig.Permissions, err = m.capApproval(ctx, cfg.Harness, requested, cfg.AgentConfig.Permissions, setting); err != nil {
+			return fail(err)
+		}
 	}
 	if cfg.AgentConfig, err = m.resolveAgentConfig(ctx, cfg, project.Config); err != nil {
 		return fail(err)
@@ -547,6 +555,17 @@ func (m *Manager) childPermissionCeiling(parent domain.PermissionMode, harness d
 		return setting
 	}
 	return parent
+}
+
+// capApproval keeps a spawn's mode within setting, or within auto when setting is empty.
+// A requested mode above it is refused; any other mode becomes the current one when that
+// is within it, else the loosest mode the harness supports within it.
+func (m *Manager) capApproval(ctx context.Context, harness domain.AgentHarness, requested, current, setting domain.PermissionMode) (domain.PermissionMode, error) {
+	limit := domain.PortablePermissionMode(harness, setting)
+	if limit == "" {
+		limit = ports.PermissionModeAuto
+	}
+	return clampPermission(harness, requested, current, limit, m.chatPermissionModes(ctx, harness))
 }
 
 func permissionRank(mode domain.PermissionMode) int {
