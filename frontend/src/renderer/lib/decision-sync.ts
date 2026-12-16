@@ -79,7 +79,7 @@ export function originFreshness(
 	return { machine, lastHeardAt, stale: !syncedRecently(lastHeardAt, now) };
 }
 
-/** This computer's decision sync links, under the sync prefix so a decision_sync_updated event refreshes them. */
+// Under the sync prefix, so a decision_sync_updated event refreshes it.
 export const decisionPeersKey = () => [...decisionSyncKey(), "peers"] as const;
 
 /** This computer's decision sync links, read from its own daemon. Holds no tokens. */
@@ -89,16 +89,14 @@ export async function fetchDecisionPeers(signal?: AbortSignal): Promise<Decision
 	return data.peers;
 }
 
-// The links this computer has already shown in a notice. The list is kept in
-// the app's own storage; a missing or unreadable list shows every link again.
+// Links already shown in a notice; an unreadable list shows them all again.
 const SHOWN_LINKS_KEY = "ao.decisionSync.shownLinks.v1";
 
-/** One link: the same machine at a new address, or linked again, is a new link. */
+// A new address or a new link time makes it a new link.
 export function linkNoticeKey(peer: Pick<DecisionPeer, "direction" | "hostId" | "url" | "linkedAt">): string {
 	return [peer.direction, peer.hostId, peer.url ?? "", peer.linkedAt ?? ""].join("|");
 }
 
-/** A link's address as scheme, host and port only, or "" when there is none. */
 export function peerAddress(url: string | undefined): string {
 	if (!url) return "";
 	try {
@@ -109,7 +107,6 @@ export function peerAddress(url: string | undefined): string {
 	}
 }
 
-/** The keys already shown; empty when the list is missing, unreadable or not a list of strings. */
 export function readShownLinks(): Set<string> {
 	try {
 		const parsed: unknown = JSON.parse(window.localStorage.getItem(SHOWN_LINKS_KEY) ?? "null");
@@ -119,42 +116,37 @@ export function readShownLinks(): Set<string> {
 	}
 }
 
-/** Adds links to the shown list and keeps only keys of current links. A full or blocked storage is ignored. */
 export function rememberShownLinks(shown: readonly DecisionPeer[], current: readonly DecisionPeer[]): void {
 	const live = new Set(current.map(linkNoticeKey));
 	const keys = new Set([...readShownLinks(), ...shown.map(linkNoticeKey)]);
 	try {
 		window.localStorage.setItem(SHOWN_LINKS_KEY, JSON.stringify([...keys].filter((key) => live.has(key))));
 	} catch {
-		// Nothing to do: the links show again next time.
+		// The links show again next time.
 	}
 }
 
-// Machines the person is linking with the Sync decisions switch right now.
+// Machines the Sync decisions switch is linking; that link gives no notice.
 const switchLinks = new Set<string>();
 
-/** Called by the switch before it links a machine, so its own link gives no notice. */
 export function startSwitchLink(hostId: string): void {
 	switchLinks.add(hostId);
 }
 
-/** Called by the switch once its link call has finished. */
 export function endSwitchLink(hostId: string): void {
 	switchLinks.delete(hostId);
 }
 
-/** Current links not shown before, except the one the switch is making. */
 export function linksToAnnounce(peers: readonly DecisionPeer[]): DecisionPeer[] {
 	const shown = readShownLinks();
 	return peers.filter((peer) => !shown.has(linkNoticeKey(peer)) && !(peer.direction === "outbound" && switchLinks.has(peer.hostId)));
 }
 
-/** Records the switch's new link as shown, from freshly read links. Never throws. */
 export async function rememberSwitchLink(hostId: string): Promise<void> {
 	try {
 		const peers = await fetchDecisionPeers();
 		rememberShownLinks(peers.filter((peer) => peer.direction === "outbound" && peer.hostId === hostId), peers);
 	} catch {
-		// The link then shows in a notice, which is the safe side.
+		// The link then shows in a notice.
 	}
 }

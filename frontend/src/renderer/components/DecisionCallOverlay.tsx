@@ -170,10 +170,8 @@ export function DecisionCallOverlayHost() {
 	return <DecisionCallOverlay waitingIds={waitingIds} openId={openId} onOpenIdChange={setOpenId} returnFocus={returnFocus} />;
 }
 
-/** A notice writes out this many links and counts the rest. */
 const LINK_NOTICE_LINES = 3;
 
-/** When a link was made, in the person's locale: "today at 3:41 PM", or a day such as "Dec 14". */
 function linkedWhen(iso: string | null | undefined, locale: string, t: TFunction): string {
 	if (!iso) return "";
 	const at = new Date(iso);
@@ -182,7 +180,6 @@ function linkedWhen(iso: string | null | undefined, locale: string, t: TFunction
 	return t("decisions.linkNotice.todayAt", { time: at.toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" }) });
 }
 
-/** One sentence for a link, and one more when it is not encrypted. */
 function linkSentences(peer: DecisionPeer, locale: string, t: TFunction): string[] {
 	const machine = peer.label || peer.hostId;
 	const when = linkedWhen(peer.linkedAt, locale, t);
@@ -192,29 +189,22 @@ function linkSentences(peer: DecisionPeer, locale: string, t: TFunction): string
 	return peer.unencrypted ? [line, t("decisions.linkNotice.unencrypted", { machine })] : [line];
 }
 
-/**
- * Shows one notice for the decision sync links this computer has not shown
- * yet, in either direction: every existing link at the first launch, then each
- * new batch. What was shown is kept in the app's own storage. The person's own
- * link from the Sync decisions switch gives none.
- */
+// One notice per batch of decision sync links this computer has not shown yet.
 function useDecisionLinkNotice() {
 	const { t, i18n } = useTranslation();
 	const navigate = useNavigate();
 	const showGlobalToast = useUiStore((state) => state.showGlobalToast);
-	const openGlobalSettings = useUiStore((state) => state.openGlobalSettings);
 	const peers = useQuery({ queryKey: decisionPeersKey(), queryFn: ({ signal }) => fetchDecisionPeers(signal) }).data;
-	// What this window showed, so a storage that cannot be written does not repeat a notice on every sync.
+	// Stops repeats when the storage cannot be written.
 	const shownHere = useRef(new Set<string>());
 	useEffect(() => {
 		if (!peers) return;
 		const fresh = linksToAnnounce(peers).filter((peer) => !shownHere.current.has(linkNoticeKey(peer)));
 		if (fresh.length === 0) return;
-		// Unencrypted links first, so their warning is among the links written out.
+		// Unencrypted first, so their warning is always written out.
 		const ordered = [...fresh].sort((a, b) => Number(Boolean(b.unencrypted)) - Number(Boolean(a.unencrypted)));
 		const sentences = ordered.slice(0, LINK_NOTICE_LINES).flatMap((peer) => linkSentences(peer, i18n.language, t));
 		if (ordered.length > LINK_NOTICE_LINES) sentences.push(t("decisions.linkNotice.more", { count: ordered.length - LINK_NOTICE_LINES }));
-		const outbound = fresh.some((peer) => peer.direction === "outbound");
 		const keys = fresh.map(linkNoticeKey);
 		showGlobalToast(
 			fresh.length === 1 ? t("decisions.linkNotice.title") : t("decisions.linkNotice.titleMany", { count: fresh.length }),
@@ -226,12 +216,11 @@ function useDecisionLinkNotice() {
 				dedupeKey: `decision-sync-links:${keys.join(",")}`,
 				action: {
 					label: t("decisions.linkNotice.review"),
-					// The Decisions page's footer names inbound machines; outbound links live in Remote hosts.
-					run: () => (outbound ? openGlobalSettings("remoteHosts") : void navigate({ to: "/decisions", search: {} })),
+					run: () => void navigate({ to: "/decisions", search: {} }),
 				},
 			},
 		);
 		for (const key of keys) shownHere.current.add(key);
 		rememberShownLinks(fresh, peers);
-	}, [i18n.language, navigate, openGlobalSettings, peers, showGlobalToast, t]);
+	}, [i18n.language, navigate, peers, showGlobalToast, t]);
 }

@@ -488,22 +488,23 @@ describe("DecisionCallOverlayHost decision link notices", () => {
 		expect(text).toContain("(http://203.0.113.9:3011)");
 	});
 
-	it("reviews outbound links in Settings › Remote hosts and inbound-only links on the Decisions page", async () => {
+	it("opens the Decisions page from Review for outbound and inbound links", async () => {
 		peers = [studio];
 		const first = mountShell();
 		await waitFor(() => expect(notices()).toHaveLength(1));
 		expect(notices()[0].action?.label).toBe("Review");
 		act(() => notices()[0].action?.run());
-		expect(useUiStore.getState().settingsModal).toMatchObject({ scope: "global", section: "remoteHosts" });
+		expect(navigateMock).toHaveBeenLastCalledWith({ to: "/decisions", search: {} });
+		expect(useUiStore.getState().settingsModal).toBeNull();
 		first.unmount();
 
 		useUiStore.getState().clearGlobalToast();
-		useUiStore.setState({ settingsModal: null });
+		navigateMock.mockClear();
 		peers = [studio, laptop];
 		mountShell();
 		await waitFor(() => expect(notices()).toHaveLength(1));
 		act(() => notices()[0].action?.run());
-		expect(navigateMock).toHaveBeenCalledWith(expect.objectContaining({ to: "/decisions" }));
+		expect(navigateMock).toHaveBeenLastCalledWith({ to: "/decisions", search: {} });
 		expect(useUiStore.getState().settingsModal).toBeNull();
 	});
 });

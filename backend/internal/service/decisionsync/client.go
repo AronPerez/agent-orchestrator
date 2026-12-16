@@ -107,16 +107,13 @@ func NormalizePeerURL(raw string) (string, error) {
 	return strings.TrimRight(u.Scheme+"://"+u.Host+u.Path, "/"), nil
 }
 
-// Address ranges a plain-http link may use without counting as unencrypted:
 // Tailscale encrypts its own traffic.
 var (
 	tailscaleIPv4 = netip.MustParsePrefix("100.64.0.0/10")
 	tailscaleIPv6 = netip.MustParsePrefix("fd7a:115c:a1e0::/48")
 )
 
-// UnencryptedPeerURL reports whether a peer's base URL is plain http to an
-// address that is neither this computer (loopback or localhost) nor a
-// Tailscale address. Such a link is still allowed; callers only warn.
+// UnencryptedPeerURL reports plain http to a host that is neither local nor on Tailscale.
 func UnencryptedPeerURL(base string) bool {
 	u, err := url.Parse(strings.TrimSpace(base))
 	if err != nil || u.Scheme != "http" {

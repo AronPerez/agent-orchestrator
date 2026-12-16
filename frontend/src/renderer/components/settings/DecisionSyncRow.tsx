@@ -27,7 +27,7 @@ export function DecisionSyncRow({ host, peers, onChanged }: {
 		setBusy(true);
 		setError("");
 		setWarnings([]);
-		// The person's own link gives no notice, even if its sync event comes before this call returns.
+		// Set before the call: its sync event can arrive first.
 		if (next) startSwitchLink(host.hostId);
 		try {
 			const result = await aoBridge.remotes.setDecisionSync(host.url, next);

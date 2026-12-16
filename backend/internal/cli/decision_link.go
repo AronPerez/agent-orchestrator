@@ -27,7 +27,6 @@ type decisionPeerAPI struct {
 	Unencrypted   bool       `json:"unencrypted,omitempty"`
 }
 
-// unencryptedLinkWarning follows "Linked …" when the daemon marks the link unencrypted.
 const unencryptedLinkWarning = "Warning: this link is not encrypted (plain http); others on the network can read the decisions. Use https or a Tailscale address."
 
 type decisionPeersAPIResponse struct {
