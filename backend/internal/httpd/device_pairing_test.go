@@ -278,6 +278,39 @@ func TestCoordinationTokenIsLimitedToAgentCoordinationRoutes(t *testing.T) {
 	}
 }
 
+func TestLendRouteAppliesCredentialScopes(t *testing.T) {
+	h := newPairingHost(t)
+	h.lan.SetLender(acceptingLender())
+
+	_, decisionSync := h.mustIssueDecisionSync("secret12", "h_laptop")
+	status, issued := h.remote(http.MethodPost, "/api/v1/remote-host/coordination-token", "secret12", map[string]string{"clientId": "h_desk"})
+	coordination, _ := issued["token"].(string)
+	if status != http.StatusOK || issued["scope"] != mobilebridge.DeviceScopeAgentCoordination || coordination == "" {
+		t.Fatalf("issue coordination token: status=%d body=%v", status, issued)
+	}
+
+	scoped := []struct{ kind, token string }{
+		{mobilebridge.DeviceScopeDecisionSync, decisionSync},
+		{mobilebridge.DeviceScopeAgentCoordination, coordination},
+	}
+	for _, tc := range scoped {
+		resp, err := dialLend(h.port, tc.token)
+		if err == nil || resp == nil || resp.StatusCode != http.StatusForbidden {
+			t.Errorf("%s token on %s: err=%v resp=%v, want 403", tc.kind, lendPath, err, resp)
+			continue
+		}
+		if body, _ := io.ReadAll(resp.Body); !strings.Contains(string(body), "CREDENTIAL_SCOPE_DENIED") {
+			t.Errorf("%s token on %s: body=%s, want CREDENTIAL_SCOPE_DENIED", tc.kind, lendPath, body)
+		}
+	}
+
+	// A full paired-device token still opens the lend route.
+	_, full := h.pair("secret12", "Laptop")
+	if resp, err := dialLend(h.port, full); err != nil || resp == nil || resp.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("full device token on %s: err=%v resp=%v, want 101", lendPath, err, resp)
+	}
+}
+
 type coordinationProjectManager struct {
 	projectsvc.Manager
 	project *projectsvc.Project
