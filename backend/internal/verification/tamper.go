@@ -113,7 +113,7 @@ func testPathspecChunks(changedPaths []string, renames [][2]string) [][]string {
 }
 
 func tamperGitOutput(ctx context.Context, workspacePath string, limit int, args ...string) ([]byte, error) {
-	cmdArgs := append([]string{"-C", workspacePath}, args...)
+	cmdArgs := append([]string{"-C", workspacePath, "-c", "diff.relative=false"}, args...)
 	cmd := aoprocess.CommandContext(ctx, "git", cmdArgs...)
 	aoprocess.ConfigureTreeCancellation(cmd)
 	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "GIT_PAGER=cat")

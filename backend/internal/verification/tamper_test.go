@@ -193,6 +193,17 @@ func TestAssessPullRequestTamperingIgnoresRepoDiffPrefixSettings(t *testing.T) {
 	assertOneRemovedTestAndOneSkip(t, repo, base, head)
 }
 
+func TestAssessPullRequestTamperingIgnoresRepoRelativeDiffSetting(t *testing.T) {
+	repo, base, head := commitTamperRange(t, skipAndRemoveGoTest())
+	parent := t.TempDir()
+	worktree := filepath.Join(parent, "wt")
+	runTestGit(t, repo, "worktree", "add", "--detach", worktree, head)
+	runTestGit(t, repo, "config", "extensions.worktreeConfig", "true")
+	runTestGit(t, worktree, "config", "--worktree", "core.worktree", parent)
+	runTestGit(t, repo, "config", "diff.relative", "true")
+	assertOneRemovedTestAndOneSkip(t, worktree, base, head)
+}
+
 func TestAssessPullRequestTamperingReadsQuotedTestFileNames(t *testing.T) {
 	for _, name := range []string{"pkg/café_test.go", `pkg/quote"and\backslash_test.go`} {
 		t.Run(name, func(t *testing.T) {
@@ -207,9 +218,9 @@ func TestAssessPullRequestTamperingReadsQuotedTestFileNames(t *testing.T) {
 	}
 }
 
-func TestAssessPullRequestTamperingCountsTestChangesBesideLargeBinaryFile(t *testing.T) {
+func TestAssessPullRequestTamperingCountsTestChangesWithLargeBinaryNonTestFile(t *testing.T) {
 	files := skipAndRemoveGoTest()
-	files[1]["assets/large.bin"] = string(make([]byte, tamperPatchLimit+1))
+	files[1]["assets/large.bin"] = string(make([]byte, 17<<20))
 	repo, base, head := commitTamperRange(t, files)
 	assertOneRemovedTestAndOneSkip(t, repo, base, head)
 }

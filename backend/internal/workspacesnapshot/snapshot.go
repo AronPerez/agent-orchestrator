@@ -86,6 +86,7 @@ func hasIndexFlaggedChanges(ctx context.Context, repo string) (bool, error) {
 }
 
 func snapshotRepositories(root string, rows []domain.SessionWorktreeRecord) []repository {
+	// Every path must be a worktree top, because gitOutput passes it as --work-tree.
 	root = strings.TrimSpace(root)
 	byName := make(map[string]repository, len(rows)+1)
 	for _, row := range rows {
