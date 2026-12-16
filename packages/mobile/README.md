@@ -570,8 +570,8 @@ settings stay.
 **If App Groups signing fails**, add `export AO_IOS_NO_APP_GROUP=1` and run the commands
 again (keep `--clean`). This drops every app group. The Watch app still works and keeps
 its last snapshot, but the AOAttention complication cannot read it and shows **—** and
-**Stale** ("AO — · stale" inline). Sharing into Orchestrator from other apps' share
-sheets then delivers nothing.
+**Stale** ("AO — · stale" inline). Sharing into the app from other apps then does
+nothing, so use this only if signing refuses App Groups.
 
 **Next to the App Store app:** both are named Orchestrator. The fork app has no push
 notifications, so keep the App Store app installed and paired if you want them. Pair the
