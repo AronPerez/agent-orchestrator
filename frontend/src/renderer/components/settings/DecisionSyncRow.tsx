@@ -1,6 +1,6 @@
 import { AoError } from "../../../../../packages/shared/telemetry/ao-error";
 import { RefreshCw } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { aoBridge } from "../../lib/bridge";
 import { endSwitchLink, fetchDecisionPeers, rememberSwitchLink, startSwitchLink, type DecisionPeer } from "../../lib/decision-sync";
@@ -23,6 +23,8 @@ export function DecisionSyncRow({ host, peers, onChanged }: {
 	const [warnings, setWarnings] = useState<string[]>([]);
 	const peer = peers?.find((item) => item.hostId === host.hostId);
 	const linked = peer?.direction === "outbound";
+	const notEncrypted = linked && peer?.unencrypted === true;
+	const notEncryptedId = useId();
 	const toggle = async (next: boolean) => {
 		setBusy(true);
 		setError("");
@@ -51,11 +53,12 @@ export function DecisionSyncRow({ host, peers, onChanged }: {
 				<Switch
 					aria-label={`${t("settings.remoteHosts.syncDecisions")} · ${host.label}`}
 					checked={linked}
+					aria-describedby={notEncrypted ? notEncryptedId : undefined}
 					disabled={!host.hostId || busy || peers === undefined}
 					onCheckedChange={(next) => void toggle(next)}
 				/>
 			</SettingsRow>
-			{linked && peer?.unencrypted ? <p className="px-3 py-1 text-xs text-status-in-review">{t("settings.remoteHosts.notEncrypted")}</p> : null}
+			{notEncrypted ? <p id={notEncryptedId} className="px-3 py-1 text-xs text-status-in-review">{t("settings.remoteHosts.notEncrypted")}</p> : null}
 			{error ? <p className="px-3 py-1 text-xs text-error" role="alert">{error}</p> : null}
 			{warnings.length > 0 ? (
 				<div className="px-3 py-1 text-xs text-status-in-review" role="status">

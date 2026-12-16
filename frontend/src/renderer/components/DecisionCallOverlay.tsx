@@ -17,6 +17,7 @@ import {
 	type DecisionPeer,
 } from "../lib/decision-sync";
 import { formatNudgeDay } from "../lib/nudges/format";
+import { listRemoteHosts } from "../lib/remote-host-list";
 import { useDecisionOverlayStore } from "../stores/decision-overlay-store";
 import { useUiStore } from "../stores/ui-store";
 import { DecisionCallPanel } from "./DecisionCallPanel";
@@ -185,10 +186,20 @@ function linkedWhen(iso: string | null | undefined, locale: string, t: TFunction
 function linkSentences(peer: DecisionPeer, locale: string, t: TFunction): string[] {
 	const machine = peer.label || peer.hostId;
 	const when = linkedWhen(peer.linkedAt, locale, t);
+	const address = peerAddress(peer.url);
 	const line = peer.direction === "outbound"
-		? t("decisions.linkNotice.outbound", { machine, address: peerAddress(peer.url), when })
-		: t("decisions.linkNotice.inbound", { machine, when });
-	return peer.unencrypted ? [line, t("decisions.linkNotice.unencrypted", { machine })] : [line];
+		? t(when ? "decisions.linkNotice.outbound" : "decisions.linkNotice.outboundUndated", { machine, address, when })
+		: t(when ? "decisions.linkNotice.inbound" : "decisions.linkNotice.inboundUndated", { machine, when });
+	return peer.unencrypted ? [t("decisions.linkNotice.unencrypted", { machine }), line] : [line];
+}
+
+function removalSentence(only: DecisionPeer | undefined, saved: boolean, t: TFunction): string {
+	if (!only) return t("decisions.linkNotice.removeMany");
+	if (saved) return only.unencrypted ? t("decisions.linkNotice.encryptSaved") : t("decisions.linkNotice.removeSaved");
+	if (!COMMAND_HOST_ID.test(only.hostId)) return t("decisions.linkNotice.removeMany");
+	return only.unencrypted
+		? t("decisions.linkNotice.encryptOne", { hostId: only.hostId })
+		: t("decisions.linkNotice.removeOne", { hostId: only.hostId });
 }
 
 // One notice per batch of decision sync links this computer has not shown yet.
@@ -196,6 +207,7 @@ function useDecisionLinkNotice() {
 	const { t, i18n } = useTranslation();
 	const navigate = useNavigate();
 	const showGlobalToast = useUiStore((state) => state.showGlobalToast);
+	const openGlobalSettings = useUiStore((state) => state.openGlobalSettings);
 	const peers = useQuery({ queryKey: decisionPeersKey(), queryFn: ({ signal }) => fetchDecisionPeers(signal) }).data;
 	// Stops repeats when the storage cannot be written.
 	const shownHere = useRef(new Set<string>());
@@ -203,30 +215,33 @@ function useDecisionLinkNotice() {
 		if (!peers) return;
 		const fresh = linksToAnnounce(peers).filter((peer) => !shownHere.current.has(linkNoticeKey(peer)));
 		if (fresh.length === 0) return;
-		// Unencrypted first, so their warning is always written out.
-		const ordered = [...fresh].sort((a, b) => Number(Boolean(b.unencrypted)) - Number(Boolean(a.unencrypted)));
-		const sentences = ordered.slice(0, LINK_NOTICE_LINES).flatMap((peer) => linkSentences(peer, i18n.language, t));
-		if (ordered.length > LINK_NOTICE_LINES) sentences.push(t("decisions.linkNotice.more", { count: ordered.length - LINK_NOTICE_LINES }));
-		const only = fresh.length === 1 ? fresh[0] : undefined;
-		sentences.push(only && COMMAND_HOST_ID.test(only.hostId)
-			? t("decisions.linkNotice.removeOne", { hostId: only.hostId })
-			: t("decisions.linkNotice.removeMany"));
 		const keys = fresh.map(linkNoticeKey);
-		showGlobalToast(
-			fresh.length === 1 ? t("decisions.linkNotice.title") : t("decisions.linkNotice.titleMany", { count: fresh.length }),
-			sentences.join(" "),
-			{
+		for (const key of keys) shownHere.current.add(key);
+		void listRemoteHosts().catch(() => []).then((hosts) => {
+			const savedHostIds = new Set(hosts.map((host) => host.hostId).filter(Boolean));
+			const toSavedHost = (peer: DecisionPeer) => peer.direction === "outbound" && savedHostIds.has(peer.hostId);
+			// Unencrypted first, so their warning is always written out.
+			const ordered = [...fresh].sort((a, b) => Number(Boolean(b.unencrypted)) - Number(Boolean(a.unencrypted)));
+			const sentences = ordered.slice(0, LINK_NOTICE_LINES).flatMap((peer) => linkSentences(peer, i18n.language, t));
+			if (ordered.length > LINK_NOTICE_LINES) sentences.push(t("decisions.linkNotice.more", { count: ordered.length - LINK_NOTICE_LINES }));
+			const only = fresh.length === 1 ? fresh[0] : undefined;
+			sentences.push(removalSentence(only, only !== undefined && toSavedHost(only), t));
+			const unencrypted = fresh.some((peer) => peer.unencrypted);
+			const title = only
+				? t(unencrypted ? "decisions.linkNotice.titleUnencrypted" : "decisions.linkNotice.title")
+				: t(unencrypted ? "decisions.linkNotice.titleManyUnencrypted" : "decisions.linkNotice.titleMany", { count: fresh.length });
+			const toSettings = fresh.some(toSavedHost);
+			showGlobalToast(title, sentences.join(" "), {
 				tone: "info",
 				durationMs: 0,
 				dismissible: true,
 				dedupeKey: `decision-sync-links:${keys.join(",")}`,
 				action: {
 					label: t("decisions.linkNotice.review"),
-					run: () => void navigate({ to: "/decisions", search: {} }),
+					run: () => (toSettings ? openGlobalSettings("remoteHosts") : void navigate({ to: "/decisions", search: {} })),
 				},
-			},
-		);
-		for (const key of keys) shownHere.current.add(key);
-		rememberShownLinks(fresh, peers);
-	}, [i18n.language, navigate, peers, showGlobalToast, t]);
+			});
+			rememberShownLinks(fresh, peers);
+		});
+	}, [i18n.language, navigate, openGlobalSettings, peers, showGlobalToast, t]);
 }

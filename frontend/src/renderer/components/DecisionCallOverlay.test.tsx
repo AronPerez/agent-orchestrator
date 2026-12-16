@@ -3,7 +3,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { createMemoryHistory } from "@tanstack/react-router";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import type { DecisionCall } from "../lib/decision-inbox";
 
 const { getMock, postMock, navigateMock, inbox, decisionLinks, router } = vi.hoisted(() => ({
@@ -319,9 +319,11 @@ describe("DecisionCallOverlayHost decision link notices", () => {
 	const buildBox = link({ hostId: "h_build", label: "Build Box", url: "http://100.101.102.103:3011" });
 	const laptop = link({ hostId: "h_laptop", label: "Test Laptop", url: undefined, direction: "inbound", state: "inbound" });
 	let peers: DecisionPeer[] = [];
+	let savedHosts: MockInstance<typeof aoBridge.remotes.list>;
 
 	beforeEach(() => {
 		peers = [];
+		savedHosts = vi.spyOn(aoBridge.remotes, "list").mockResolvedValue([]);
 		window.localStorage.clear();
 		useUiStore.getState().clearGlobalToast();
 		useUiStore.setState({ settingsModal: null });
@@ -330,6 +332,8 @@ describe("DecisionCallOverlayHost decision link notices", () => {
 			? { data: { peers: [...peers] }, response: { status: 200 } }
 			: { data: undefined, error: { code: "NOT_FOUND", message: "Unknown" }, response: { status: 404 } }));
 	});
+
+	afterEach(() => savedHosts.mockRestore());
 
 	const notices = () => useUiStore.getState().globalToasts;
 	const shownKeys = () => JSON.parse(window.localStorage.getItem(SHOWN_LINKS) ?? "[]") as string[];
@@ -450,12 +454,12 @@ describe("DecisionCallOverlayHost decision link notices", () => {
 		await waitFor(() => expect(notices()).toHaveLength(1));
 		const body = notices()[0].body ?? "";
 		expect(body.match(/, linked /g)).toHaveLength(3);
-		expect(body).toMatch(/and 2 more\. /);
+		expect(body).toMatch(/\. And 2 more\. /);
 		expect(body).not.toContain("\n");
 	});
 
 	it("gives the remove command with the host id for one link", async () => {
-		peers = [link({ hostId: "h_7b3e91d0", url: "http://ops:tok-123@192.0.2.4:3011/private?token=abc", unencrypted: true })];
+		peers = [link({ hostId: "h_7b3e91d0", url: "https://ops:tok-123@studio.example:8443/private?token=abc" })];
 		mountShell();
 		await waitFor(() => expect(notices()).toHaveLength(1));
 		const body = notices()[0].body ?? "";
@@ -481,6 +485,112 @@ describe("DecisionCallOverlayHost decision link notices", () => {
 		const body = notices()[0].body ?? "";
 		expect(body).toMatch(/To remove one, run ao decision link rm with its host id in a terminal; ao decision link ls lists them\.$/);
 		expect(body).not.toContain("link rm h_odd");
+	});
+
+	it("gives the remove command for one inbound link", async () => {
+		peers = [laptop];
+		mountShell();
+		await waitFor(() => expect(notices()).toHaveLength(1));
+		expect(notices()[0].body).toMatch(/To remove it, run ao decision link rm h_laptop in a terminal\.$/);
+	});
+
+	it("gives the encrypt command for one unencrypted link that is not to a saved host", async () => {
+		peers = [link({ hostId: "h_7b3e91d0", url: "http://ops:tok-123@192.0.2.4:3011/private?token=abc", unencrypted: true })];
+		mountShell();
+		await waitFor(() => expect(notices()).toHaveLength(1));
+		const body = notices()[0].body ?? "";
+		expect(body).toMatch(/To encrypt it, remove it with ao decision link rm h_7b3e91d0 and link again using https or a Tailscale address\.$/);
+		expect(body).not.toContain("To remove it");
+		for (const hidden of ["/private", "ops", "tok-123", "token"]) expect(body).not.toContain(hidden);
+	});
+
+	it("points to the Sync decisions switch for one link to a saved host", async () => {
+		savedHosts.mockResolvedValue([{ hostId: "h_studio", label: "Studio Mac", url: "https://studio.example:8443" }]);
+		peers = [studio];
+		mountShell();
+		await waitFor(() => expect(notices()).toHaveLength(1));
+		const body = notices()[0].body ?? "";
+		expect(body).toMatch(/To remove it, turn off Sync decisions for it in Settings › Remote hosts\.$/);
+		expect(body).not.toContain("link rm");
+	});
+
+	it("points to the Sync decisions switch to encrypt one link to a saved host", async () => {
+		savedHosts.mockResolvedValue([{ hostId: "h_build", label: "Build Box", url: "http://192.0.2.4:3011" }]);
+		peers = [link({ hostId: "h_build", label: "Build Box", url: "http://192.0.2.4:3011", unencrypted: true })];
+		mountShell();
+		await waitFor(() => expect(notices()).toHaveLength(1));
+		expect(notices()[0].body).toMatch(/To encrypt it, turn off Sync decisions for it in Settings › Remote hosts, then link again using https or a Tailscale address\.$/);
+	});
+
+	it("gives the command form when the saved hosts cannot be read", async () => {
+		savedHosts.mockResolvedValue({ code: "REMOTE_HOSTS_UNAVAILABLE", message: "Unavailable" });
+		peers = [studio];
+		mountShell();
+		await waitFor(() => expect(notices()).toHaveLength(1));
+		expect(notices()[0].body).toMatch(/To remove it, run ao decision link rm h_studio in a terminal\.$/);
+		act(() => notices()[0].action?.run());
+		expect(navigateMock).toHaveBeenLastCalledWith({ to: "/decisions", search: {} });
+		expect(useUiStore.getState().settingsModal).toBeNull();
+	});
+
+	it("reads the saved hosts only when there are links to announce", async () => {
+		peers = [studio];
+		rememberShownLinks([studio], peers);
+		const shell = mountShell();
+		await loaded();
+		expect(savedHosts).not.toHaveBeenCalled();
+		peers = [studio, buildBox];
+		await shell.refresh();
+		expect(notices()).toHaveLength(1);
+		expect(savedHosts).toHaveBeenCalledTimes(1);
+	});
+
+	it("leads with the encryption warning in the title and before the link's own sentence", async () => {
+		const plain = link({ hostId: "h_build", label: "Build Box", url: "http://192.0.2.4:3011", unencrypted: true });
+		peers = [plain];
+		const first = mountShell();
+		await waitFor(() => expect(notices()).toHaveLength(1));
+		expect(notices()[0].title).toBe("Decision sync linked without encryption");
+		expect(notices()[0].body).toMatch(/^The link to Build Box is not encrypted, so others on the network can read these decisions\. This computer reads Build Box's decisions/);
+		first.unmount();
+
+		useUiStore.getState().clearGlobalToast();
+		window.localStorage.clear();
+		peers = [studio, plain, laptop];
+		mountShell();
+		await waitFor(() => expect(notices()).toHaveLength(1));
+		expect(notices()[0].title).toBe("3 machines share decisions with this computer, some without encryption");
+		expect(notices()[0].body).toMatch(/^The link to Build Box is not encrypted/);
+	});
+
+	it("leaves out when a link was made if that time is unknown", async () => {
+		peers = [link({ linkedAt: undefined }), link({ hostId: "h_laptop", label: "Test Laptop", url: undefined, direction: "inbound", state: "inbound", linkedAt: "not a date" })];
+		mountShell();
+		await waitFor(() => expect(notices()).toHaveLength(1));
+		const body = notices()[0].body ?? "";
+		expect(body).toContain("This computer reads Studio Mac's decisions and sends its own there (https://studio.example:8443).");
+		expect(body).toContain("Test Laptop reads this computer's decisions and sends its own here.");
+		expect(body).not.toContain(", linked");
+	});
+
+	it("opens Settings › Remote hosts from Review when a listed outbound link is to a saved host", async () => {
+		savedHosts.mockResolvedValue([{ hostId: "h_studio", label: "Studio Mac", url: "https://studio.example:8443" }]);
+		peers = [studio, laptop];
+		mountShell();
+		await waitFor(() => expect(notices()).toHaveLength(1));
+		act(() => notices()[0].action?.run());
+		expect(useUiStore.getState().settingsModal).toMatchObject({ scope: "global", section: "remoteHosts" });
+		expect(navigateMock).not.toHaveBeenCalled();
+	});
+
+	it("opens the Decisions page from Review when a saved host's link is inbound", async () => {
+		savedHosts.mockResolvedValue([{ hostId: "h_laptop", label: "Test Laptop", url: "https://laptop.example:8443" }]);
+		peers = [laptop];
+		mountShell();
+		await waitFor(() => expect(notices()).toHaveLength(1));
+		act(() => notices()[0].action?.run());
+		expect(navigateMock).toHaveBeenLastCalledWith({ to: "/decisions", search: {} });
+		expect(useUiStore.getState().settingsModal).toBeNull();
 	});
 
 	it("names the machine, the direction and when it was linked", async () => {
@@ -517,7 +627,7 @@ describe("DecisionCallOverlayHost decision link notices", () => {
 		expect(text).toContain("(http://203.0.113.9:3011)");
 	});
 
-	it("opens the Decisions page from Review for outbound and inbound links", async () => {
+	it("opens the Decisions page from Review when no listed link is to a saved host", async () => {
 		peers = [studio];
 		const first = mountShell();
 		await waitFor(() => expect(notices()).toHaveLength(1));
