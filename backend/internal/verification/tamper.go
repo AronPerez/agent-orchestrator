@@ -61,7 +61,7 @@ func AssessPullRequestTampering(ctx context.Context, workspacePath, baseSHA, hea
 		return domain.PRTamperAssessment{}, err
 	}
 	patch, err := tamperGitOutput(analysisCtx, workspacePath, tamperPatchLimit,
-		"diff", "--no-ext-diff", "--no-textconv", "--unified=0", revision, "--")
+		"diff", "--no-ext-diff", "--no-textconv", "--no-color", "--text", "--unified=0", revision, "--")
 	if err != nil {
 		return domain.PRTamperAssessment{}, err
 	}
@@ -165,13 +165,20 @@ func assessPullRequestDiff(headSHA string, assessedAt time.Time, changedPaths, d
 	}
 
 	var oldPath, currentPath string
+	inHeader := false
 	for _, raw := range bytes.Split(patch, []byte{'\n'}) {
 		line := string(raw)
 		switch {
-		case strings.HasPrefix(line, "--- "):
+		case strings.HasPrefix(line, "diff --git "):
+			inHeader = true
+			continue
+		case strings.HasPrefix(line, "@@"):
+			inHeader = false
+			continue
+		case inHeader && strings.HasPrefix(line, "--- "):
 			oldPath = diffHeaderPath(strings.TrimPrefix(line, "--- "))
 			continue
-		case strings.HasPrefix(line, "+++ "):
+		case inHeader && strings.HasPrefix(line, "+++ "):
 			currentPath = diffHeaderPath(strings.TrimPrefix(line, "+++ "))
 			if currentPath == "" {
 				currentPath = oldPath
