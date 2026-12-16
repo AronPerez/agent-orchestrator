@@ -514,6 +514,71 @@ snapshot. Cached titles can remain on a disconnected Watch until it reconnects. 
 refresh is OS-budgeted, not real-time; the timeline schedules a stale entry at expiry.
 An "Open on iPhone" label is an instruction, not a promise to remotely launch iOS.
 
+### Install the fork build on your own iPhone and Apple Watch
+
+This builds the iPhone app and its Watch app under a bundle id of your own and signs
+them with your own Apple ID; a free one (Xcode's "Personal Team") is enough. It installs
+beside the App Store app rather than replacing it. Not yet tried on a device: the first
+install will show whether a free team can sign App Groups (see the opt-out below).
+
+**Before the first build**
+
+- Install Xcode with the iOS and watchOS platforms (Xcode > Settings > Components; this
+  also brings the simulator runtimes).
+- Add your Apple ID in Xcode > Settings > Accounts yourself; nothing here signs in for you.
+  Under **Manage Certificates…**, add an **Apple Development** certificate if none is
+  listed: `expo run:ios` looks for one in your keychain.
+- Turn on Developer Mode on the iPhone (Settings > Privacy & Security > Developer Mode).
+  Plug the iPhone in, unlock it and open Xcode > Window > Devices and Simulators; the paired
+  Watch then offers the same switch under Settings > Privacy & Security. Turn it on too.
+
+**Build and install** (with the iPhone connected and unlocked)
+
+```sh
+cd packages/mobile
+npm ci
+export AO_IOS_BUNDLE_ID=com.example.ao   # a reverse-DNS id of your own
+npx expo prebuild --clean --platform ios
+SENTRY_DISABLE_AUTO_UPLOAD=true npx expo run:ios --device --configuration Release
+```
+
+`AO_IOS_BUNDLE_ID` (read by `plugins/withPersonalIosBuild.js`) gives the four targets
+`<id>`, `<id>.expo-sharing-extension`, `<id>.watch` and `<id>.watch.attention`, and the app
+groups `group.<id>` and `group.<id>.watch`. Pick it once and keep it: Apple limits how many
+new App IDs a free team registers per week, and each id here is one. Prebuild without the
+variable and you get the official ids back. The build has no Push Notifications
+entitlement, which personal teams cannot sign, and over-the-air updates are off: the
+Release build runs the JavaScript it was built with and never downloads the App Store
+app's updates. Being a Release build, it needs no Metro, so it works away from your Mac.
+
+`expo run:ios` picks your Apple Development certificate and puts its team on all four
+targets (Orchestrator, expo-sharing-extension, AOWatch, AOAttention). If the build still
+stops on signing, open `ios/Orchestrator.xcworkspace` and, for each of those targets,
+choose your Personal Team under Signing & Capabilities with "Automatically manage signing"
+on, then run the command again. On the iPhone, trust the profile once: Settings > General >
+VPN & Device Management > your Apple ID > Trust.
+
+**The Watch app** ships inside the iPhone app. Open the Watch app on the iPhone and install
+AO under Available Apps (it installs by itself if Automatic App Install is on). If it is not
+listed, open `ios/Orchestrator.xcworkspace`, choose the AOWatch scheme with your Watch as
+the destination, and Run.
+
+**Every 7 days** a free team's profile expires and the apps stop opening. Connect the
+iPhone and run the same commands again, with the same `AO_IOS_BUNDLE_ID`; your pairing and
+settings stay.
+
+**If App Groups signing fails**, add `export AO_IOS_NO_APP_GROUP=1` and run the commands
+again (keep `--clean`). This drops every app group. The Watch app still works and keeps
+its last snapshot, but the AOAttention complication cannot read it and shows **—** and
+**Stale** ("AO — · stale" inline). Sharing into Orchestrator from other apps' share
+sheets then delivers nothing.
+
+**Next to the App Store app:** both are named Orchestrator. The fork app has no push
+notifications, so keep the App Store app installed and paired if you want them. Pair the
+fork app with your desktop the same way (Step 3), from its own **Pair a machine** or
+**Scan pairing code**; a desktop can authorize several phones and apps. While both are
+installed, an `ao-app://` or `aomobile://` link may open either one.
+
 ### Local checks and simulator QA
 
 ```sh
@@ -525,8 +590,8 @@ npm test
 npx expo prebuild --clean --platform ios
 # Pair an iOS and watchOS simulator in Xcode > Devices and Simulators first.
 xcrun simctl list pairs
-xcodebuild -list -workspace ios/AO.xcworkspace
-xcodebuild -workspace ios/AO.xcworkspace -scheme AOWatch \
+xcodebuild -list -workspace ios/Orchestrator.xcworkspace
+xcodebuild -workspace ios/Orchestrator.xcworkspace -scheme AOWatch \
   -destination 'platform=watchOS Simulator,id=<paired-watch-UDID>' \
   -derivedDataPath /tmp/ao-watch-build CODE_SIGNING_ALLOWED=NO build
 ```
