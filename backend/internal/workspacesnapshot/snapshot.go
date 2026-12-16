@@ -110,7 +110,12 @@ func snapshotRepositories(root string, rows []domain.SessionWorktreeRecord) []re
 }
 
 func gitOutput(ctx context.Context, repo string, args ...string) ([]byte, error) {
-	cmd := aoprocess.CommandContext(ctx, "git", append([]string{"-C", repo}, args...)...)
+	repo, err := filepath.Abs(repo)
+	if err != nil {
+		return nil, err
+	}
+	cmdArgs := append([]string{"-C", repo, "--work-tree=" + repo, "-c", "core.fsmonitor=false", "-c", "core.checkStat=default", "-c", "core.trustctime=true"}, args...)
+	cmd := aoprocess.CommandContext(ctx, "git", cmdArgs...)
 	aoprocess.ConfigureTreeCancellation(cmd)
 	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "GIT_PAGER=cat")
 	output, err := cmd.Output()

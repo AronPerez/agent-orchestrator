@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -65,7 +66,7 @@ func AssessPullRequestTampering(ctx context.Context, workspacePath, baseSHA, hea
 	removedPaths, renames := removedTestPaths(removed)
 	var patch []byte
 	for _, pathspecs := range testPathspecChunks(changedPaths, renames) {
-		args := append([]string{"diff", "--no-ext-diff", "--no-textconv", "--no-color", "--text", "--unified=0", revision, "--"}, pathspecs...)
+		args := append([]string{"diff", "--no-ext-diff", "--no-textconv", "--no-color", "--text", "--src-prefix=a/", "--dst-prefix=b/", "--unified=0", revision, "--"}, pathspecs...)
 		part, err := tamperGitOutput(analysisCtx, workspacePath, tamperPatchLimit-len(patch), args...)
 		if err != nil {
 			return domain.PRTamperAssessment{}, err
@@ -259,6 +260,11 @@ func diffHeaderPath(value string) string {
 	}
 	if cut := strings.IndexByte(value, '\t'); cut >= 0 {
 		value = value[:cut]
+	}
+	if strings.HasPrefix(value, `"`) {
+		if unquoted, err := strconv.Unquote(value); err == nil {
+			value = unquoted
+		}
 	}
 	value = strings.TrimPrefix(value, "a/")
 	value = strings.TrimPrefix(value, "b/")

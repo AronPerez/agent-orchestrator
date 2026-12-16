@@ -6,7 +6,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 )
@@ -124,6 +126,76 @@ func TestCaptureKeepsSparseCheckoutClean(t *testing.T) {
 	}
 	if second, err := Capture(context.Background(), repo, nil); err != nil || second != first {
 		t.Fatalf("second sparse snapshot = %q, err=%v; want %q", second, err, first)
+	}
+}
+
+func TestCaptureReadsTheWorktreeItWasGivenWhenConfigPointsElsewhere(t *testing.T) {
+	repo := snapshotRepo(t)
+	worktree := filepath.Join(t.TempDir(), "wt")
+	snapshotGit(t, repo, "worktree", "add", "--detach", worktree)
+	elsewhere := t.TempDir()
+	if err := os.WriteFile(filepath.Join(elsewhere, "tracked.txt"), []byte("base"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	snapshotGit(t, repo, "config", "extensions.worktreeConfig", "true")
+	snapshotGit(t, worktree, "config", "--worktree", "core.worktree", elsewhere)
+	if err := os.WriteFile(filepath.Join(worktree, "tracked.txt"), []byte("changed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	assertHiddenFromStatusButDirty(t, worktree)
+}
+
+func TestCaptureIgnoresRepoFileSystemMonitor(t *testing.T) {
+	repo := snapshotRepo(t)
+	hook := filepath.Join(t.TempDir(), "fsmonitor-hook")
+	if err := os.WriteFile(hook, []byte("#!/bin/sh\nprintf 'token\\0'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	snapshotGit(t, repo, "config", "core.fsmonitor", hook)
+	snapshotGit(t, repo, "status")
+	if err := os.WriteFile(filepath.Join(repo, "tracked.txt"), []byte("changed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	assertHiddenFromStatusButDirty(t, repo)
+}
+
+func TestCaptureChecksFullFileStatus(t *testing.T) {
+	repo := snapshotRepo(t)
+	path := filepath.Join(repo, "tracked.txt")
+	past := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	if err := os.Chtimes(path, past, past); err != nil {
+		t.Fatal(err)
+	}
+	snapshotGit(t, repo, "config", "core.checkStat", "minimal")
+	snapshotGit(t, repo, "config", "core.trustctime", "false")
+	snapshotGit(t, repo, "update-index", "--refresh")
+	// git compares change times in whole seconds, so the edit lands in a later one.
+	time.Sleep(1100 * time.Millisecond)
+	if err := os.WriteFile(path, []byte("edit"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, past, past); err != nil {
+		t.Fatal(err)
+	}
+	assertHiddenFromStatusButDirty(t, repo)
+}
+
+func TestCaptureRecordsRevisionForCleanLinkedWorktree(t *testing.T) {
+	repo := snapshotRepo(t)
+	worktree := filepath.Join(t.TempDir(), "wt")
+	snapshotGit(t, repo, "worktree", "add", "--detach", worktree)
+	if got, err := Capture(context.Background(), worktree, nil); err != nil || !strings.HasPrefix(got, "ws1:") {
+		t.Fatalf("linked worktree snapshot = %q, err=%v; want a revision", got, err)
+	}
+}
+
+func assertHiddenFromStatusButDirty(t *testing.T, repo string) {
+	t.Helper()
+	if status := snapshotGit(t, repo, "status", "--porcelain"); status != "" {
+		t.Fatalf("git status = %q, want the change hidden from status", status)
+	}
+	if got, err := Capture(context.Background(), repo, nil); !errors.Is(err, ErrDirty) || got != "" {
+		t.Fatalf("snapshot = %q, err=%v; want ErrDirty", got, err)
 	}
 }
 

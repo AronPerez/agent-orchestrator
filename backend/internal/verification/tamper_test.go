@@ -186,6 +186,27 @@ func TestAssessPullRequestTamperingReadsAddedLinesThatLookLikeFileHeaders(t *tes
 	assertOneRemovedTestAndOneSkip(t, repo, base, head)
 }
 
+func TestAssessPullRequestTamperingIgnoresRepoDiffPrefixSettings(t *testing.T) {
+	repo, base, head := commitTamperRange(t, skipAndRemoveGoTest())
+	runTestGit(t, repo, "config", "diff.srcPrefix", "old\t/")
+	runTestGit(t, repo, "config", "diff.dstPrefix", "new\t/")
+	assertOneRemovedTestAndOneSkip(t, repo, base, head)
+}
+
+func TestAssessPullRequestTamperingReadsQuotedTestFileNames(t *testing.T) {
+	for _, name := range []string{"pkg/café_test.go", `pkg/quote"and\backslash_test.go`} {
+		t.Run(name, func(t *testing.T) {
+			files := skipAndRemoveGoTest()
+			for _, commit := range files {
+				commit[name] = commit["pkg/widget_test.go"]
+				delete(commit, "pkg/widget_test.go")
+			}
+			repo, base, head := commitTamperRange(t, files)
+			assertOneRemovedTestAndOneSkip(t, repo, base, head)
+		})
+	}
+}
+
 func TestAssessPullRequestTamperingCountsTestChangesBesideLargeBinaryFile(t *testing.T) {
 	files := skipAndRemoveGoTest()
 	files[1]["assets/large.bin"] = string(make([]byte, tamperPatchLimit+1))
