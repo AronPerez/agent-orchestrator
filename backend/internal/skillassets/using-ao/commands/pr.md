@@ -77,6 +77,24 @@ If the user asks you to take it over, run
 `ao session claim-pr <pr-ref> --review=false`, which turns fixing back on, and read
 the comments already on the PR: those posted meanwhile are not sent to you.
 
+## Waiting for a merge
+
+When a step must wait until a pull request merges, do not poll for it. Run
+`ao pr watch <pr-url or number> --say "<what to do then>"` (or the `pr_watch`
+tool) and end your turn. Orchestrator sends your text into this session once,
+saying whether the pull request merged or closed without merging. If this
+session has ended by then, the text goes to the project's orchestrator.
+
+- The pull request must be one a live session owns, such as your own or one
+  claimed into another session; anything else is refused. A number means a pull
+  request tracked in this session's project.
+- If it has already merged or closed, the command says so and sets nothing.
+- If the session that owns it ends first, you are told it is no longer tracked
+  and should check it by hand. After 14 days you are told it is still open.
+- Setting a watch again on the same pull request replaces its text.
+  `ao pr watch ls` lists your watches and `ao pr watch rm <watch-id>` removes one
+  that has not fired.
+
 ## Without a remote
 
 Work locally, verify the result, and report the changed files, tests, and risks.

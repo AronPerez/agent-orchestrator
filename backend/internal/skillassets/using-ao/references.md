@@ -44,6 +44,7 @@ Natural-language-to-command mappings for common Orchestrator tasks.
 | Claim an existing PR for another session | `ao session claim-pr <id> <pr-ref>` |
 | Merge a pull request | `ao pr merge <pr-number> --url <pr-url> --expected-head-sha <sha>` |
 | Resolve pull-request review threads | `ao pr resolve-comments <pr-number> [comment-id...]` |
+| Be told when a pull request merges or closes | `ao pr watch <pr-url or number> --say "<what to do then>"`; `ao pr watch ls` and `ao pr watch rm <watch-id>` list and remove your watches |
 | Submit a code review verdict | `ao review submit <session-id> --run <run-id> --verdict approved` |
 | Get an independent / adversarial review of a worker's implementation PR | `ao review trigger` (inside the owning worker), or `ao review trigger <worker-session-id>` |
 | Review someone else's PR | Spawn or use a normal review-only worker without claiming the target PR; submit the requested provider review directly |
