@@ -26,6 +26,7 @@ on:
       - "scripts/ci-*.mjs"
       - ".github/scripts/go-test-parallel.sh"
       - ".github/workflows/frontend.yml"
+      - "desktop-version-floor.json"
 
 permissions:
   contents: read

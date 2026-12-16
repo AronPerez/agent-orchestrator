@@ -45,4 +45,12 @@ describe("fork release defaults", () => {
 		const floor = JSON.parse(read("../desktop-version-floor.json")) as { downloadUrl?: string };
 		expect(floor.downloadUrl).toBe(`https://github.com/${FORK}/releases/latest`);
 	});
+
+	// A sync can bring in upstream's `min` or `latest` without a conflict, and a
+	// `min` above an install's version force-quits it. To change one on purpose,
+	// change it here and in the file.
+	it("keeps the fork's own minimum and recommended versions in the floor file", () => {
+		const floor = JSON.parse(read("../desktop-version-floor.json")) as { min?: string; latest?: string };
+		expect({ min: floor.min, latest: floor.latest }).toEqual({ min: "", latest: "" });
+	});
 });

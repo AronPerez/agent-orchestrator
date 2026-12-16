@@ -548,9 +548,12 @@ signed-out shell with `docker logout ghcr.io && docker pull ghcr.io/aronperez/ag
   `setup-self-hosted.sh` with `AO_RELEASE_REPO` set to record it.
 - The minimum-version check reads
   [`desktop-version-floor.json`](desktop-version-floor.json) from this fork's
-  `develop`, so upstream cannot force-quit fork installs. Set `latest` to
+  `develop`. A sync can bring in upstream's `min` or `latest` without a
+  conflict, so `frontend/src/main/fork-release-feed.test.ts` pins both; a
+  deliberate change edits the file and the test together. Set `latest` to
   nudge users to update. Set `min` only to **block** every older build: they
-  get a forced-quit dialog.
+  get a forced-quit dialog. The check ignores the `-fork.N` part, so it cannot
+  require `fork.2` over `fork.1`.
 - The fork publishes no `nightly` or `pr<N>` feeds. A fork install set to
   Nightly finds no update; it never falls back to upstream.
 
