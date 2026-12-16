@@ -61,7 +61,9 @@ func newKeptFixture(t *testing.T) keptFixture {
 	t.Helper()
 	dataDir := t.TempDir()
 	store := sqlitetest.MustOpenAt(t, dataDir)
-	now := time.Date(2026, 11, 16, 10, 0, 0, 0, time.UTC)
+	// The database stamps terminated_at with the real time, so the fixture's
+	// clock must start from it too.
+	now := time.Now().UTC().Truncate(time.Second)
 	if err := store.UpsertProject(context.Background(), domain.ProjectRecord{ID: "mer", Path: "/tmp/mer", RegisteredAt: now}); err != nil {
 		t.Fatal(err)
 	}
