@@ -2,21 +2,10 @@ import { AoError } from "../../../../../packages/shared/telemetry/ao-error";
 import { RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { components } from "../../../api/schema";
 import { aoBridge } from "../../lib/bridge";
-import { clientForSessionHost } from "../../lib/host-clients";
-import { LOCAL_HOST } from "../../lib/hosts";
+import { endSwitchLink, fetchDecisionPeers, rememberSwitchLink, startSwitchLink, type DecisionPeer } from "../../lib/decision-sync";
 import { Switch } from "../ui/switch";
 import { SettingsRow } from "./SettingsRow";
-
-type DecisionPeer = components["schemas"]["DecisionPeer"];
-
-/** This computer's decision sync links, read from its own daemon. Holds no tokens. */
-export async function fetchDecisionPeers(): Promise<DecisionPeer[]> {
-	const { data, error } = await clientForSessionHost(LOCAL_HOST).GET("/api/v1/decision-peers");
-	if (error || !data) throw new AoError("DECISION_SYNC_LINKS_UNAVAILABLE", "Could not load decision sync links");
-	return data.peers;
-}
 
 /**
  * The "Sync decisions" switch for one saved host. Turning it on links the host
@@ -38,14 +27,18 @@ export function DecisionSyncRow({ host, peers, onChanged }: {
 		setBusy(true);
 		setError("");
 		setWarnings([]);
+		// The person's own link gives no notice, even if its sync event comes before this call returns.
+		if (next) startSwitchLink(host.hostId);
 		try {
 			const result = await aoBridge.remotes.setDecisionSync(host.url, next);
 			if (!result.ok) throw new AoError("DECISION_SYNC_CHANGE_FAILED", result.code);
 			setWarnings(result.warnings.map((warning) => `ao://decisions/${warning.callId}`));
 			onChanged();
+			if (next) await rememberSwitchLink(host.hostId);
 		} catch {
 			setError(t("settings.remoteHosts.syncFailed"));
 		} finally {
+			if (next) endSwitchLink(host.hostId);
 			setBusy(false);
 		}
 	};
@@ -62,6 +55,7 @@ export function DecisionSyncRow({ host, peers, onChanged }: {
 					onCheckedChange={(next) => void toggle(next)}
 				/>
 			</SettingsRow>
+			{linked && peer?.unencrypted ? <p className="px-3 py-1 text-xs text-status-in-review">{t("settings.remoteHosts.notEncrypted")}</p> : null}
 			{error ? <p className="px-3 py-1 text-xs text-error" role="alert">{error}</p> : null}
 			{warnings.length > 0 ? (
 				<div className="px-3 py-1 text-xs text-status-in-review" role="status">

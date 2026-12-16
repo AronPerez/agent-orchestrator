@@ -38,6 +38,12 @@ vi.mock("../hooks/useDecisionInbox", async (importOriginal) => ({
 import { useDecisionOverlayStore } from "../stores/decision-overlay-store";
 import { DECISION_RECEIPT_MS } from "./DecisionCallActions";
 import { DecisionCallOverlay, DecisionCallOverlayHost } from "./DecisionCallOverlay";
+import type { ReactNode } from "react";
+import type { components } from "../../api/schema";
+import { aoBridge } from "../lib/bridge";
+import { decisionSyncKey, linkNoticeKey, readShownLinks, rememberShownLinks } from "../lib/decision-sync";
+import { useUiStore } from "../stores/ui-store";
+import { DecisionSyncRow } from "./settings/DecisionSyncRow";
 
 const call = (id: string): DecisionCall => ({
 	id,
@@ -298,5 +304,206 @@ describe("DecisionCallOverlayHost", () => {
 		await userEvent.click(within(await screen.findByRole("dialog", { name: "Close this decision?" })).getByRole("button", { name: "Close and discard" }));
 		await waitFor(() => expect(screen.queryByRole("dialog", { name: "Decision 1 of 2" })).not.toBeInTheDocument());
 		expect(useDecisionOverlayStore.getState().openId).toBeUndefined();
+	});
+});
+
+describe("DecisionCallOverlayHost decision link notices", () => {
+	type DecisionPeer = components["schemas"]["DecisionPeer"];
+	const SHOWN_LINKS = "ao.decisionSync.shownLinks.v1";
+	const minuteAgo = () => new Date(Date.now() - 60_000).toISOString();
+	const link = (peer: Partial<DecisionPeer> = {}): DecisionPeer => ({
+		hostId: "h_studio", label: "Studio Mac", url: "https://studio.example:8443", direction: "outbound",
+		state: "linked_in_sync", inSync: true, clockAheadMs: 0, linkedAt: "2026-12-14T15:41:00Z", ...peer,
+	});
+	const studio = link();
+	const buildBox = link({ hostId: "h_build", label: "Build Box", url: "http://100.101.102.103:3011" });
+	const laptop = link({ hostId: "h_laptop", label: "Test Laptop", url: undefined, direction: "inbound", state: "inbound" });
+	let peers: DecisionPeer[] = [];
+
+	beforeEach(() => {
+		peers = [];
+		window.localStorage.clear();
+		useUiStore.getState().clearGlobalToast();
+		useUiStore.setState({ settingsModal: null });
+		navigateMock.mockImplementation(() => undefined);
+		getMock.mockImplementation((path: string) => Promise.resolve(path === "/api/v1/decision-peers"
+			? { data: { peers: [...peers] }, response: { status: 200 } }
+			: { data: undefined, error: { code: "NOT_FOUND", message: "Unknown" }, response: { status: 404 } }));
+	});
+
+	const notices = () => useUiStore.getState().globalToasts;
+	const shownKeys = () => JSON.parse(window.localStorage.getItem(SHOWN_LINKS) ?? "[]") as string[];
+	function mountShell(extra?: ReactNode) {
+		const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+		const view = render(<QueryClientProvider client={client}><DecisionCallOverlayHost />{extra}</QueryClientProvider>);
+		// As a decision_sync_updated event does.
+		const refresh = async () => {
+			await act(() => client.invalidateQueries({ queryKey: decisionSyncKey() }));
+			await settle(10);
+		};
+		return { ...view, client, refresh };
+	}
+	const loaded = async () => {
+		await waitFor(() => expect(getMock).toHaveBeenCalledWith("/api/v1/decision-peers", expect.anything()));
+		await settle(10);
+	};
+
+	it("gives one notice naming three existing links when nothing was shown yet, and saves all three", async () => {
+		peers = [studio, buildBox, laptop];
+		mountShell();
+		await waitFor(() => expect(notices()).toHaveLength(1));
+		const [notice] = notices();
+		expect(notice.title).toBe("3 machines share decisions with this computer");
+		for (const machine of ["Studio Mac", "Build Box", "Test Laptop"]) expect(notice.body).toContain(machine);
+		expect(notice).toMatchObject({ tone: "info", durationMs: 0, dismissible: true });
+		expect(shownKeys().sort()).toEqual([studio, buildBox, laptop].map(linkNoticeKey).sort());
+	});
+
+	it("gives no notice for the same links again, while open or at the next launch", async () => {
+		peers = [studio, laptop];
+		const first = mountShell();
+		await waitFor(() => expect(notices()).toHaveLength(1));
+		useUiStore.getState().clearGlobalToast();
+		await first.refresh();
+		expect(notices()).toHaveLength(0);
+		first.unmount();
+		mountShell();
+		await loaded();
+		expect(notices()).toHaveLength(0);
+	});
+
+	it("gives one notice for one later link", async () => {
+		peers = [studio];
+		rememberShownLinks([studio], peers);
+		const shell = mountShell();
+		await loaded();
+		expect(notices()).toHaveLength(0);
+		peers = [studio, buildBox];
+		await shell.refresh();
+		expect(notices()).toHaveLength(1);
+		expect(notices()[0].title).toBe("Decision sync linked");
+		expect(notices()[0].body).toContain("Build Box");
+		expect(notices()[0].body).not.toContain("Studio Mac");
+	});
+
+	it("gives one notice for two links that appear at once", async () => {
+		peers = [studio];
+		rememberShownLinks([studio], peers);
+		const shell = mountShell();
+		await loaded();
+		peers = [studio, buildBox, laptop];
+		await shell.refresh();
+		expect(notices()).toHaveLength(1);
+		expect(notices()[0].title).toBe("2 machines share decisions with this computer");
+	});
+
+	it("gives no notice for a link made with the Sync decisions switch, even when the sync event comes first", async () => {
+		const setDecisionSync = vi.spyOn(aoBridge.remotes, "setDecisionSync").mockImplementation(async () => {
+			peers = [...peers, studio];
+			// The daemon's sync event arrives before the switch's call returns.
+			await shell.client.invalidateQueries({ queryKey: decisionSyncKey() });
+			await new Promise((done) => setTimeout(done, 20));
+			return { ok: true, warnings: [] };
+		});
+		const shell = mountShell(<DecisionSyncRow host={{ hostId: "h_studio", label: "Studio Mac", url: "https://studio.example:8443" }} peers={[]} onChanged={vi.fn()} />);
+		await loaded();
+		await userEvent.click(screen.getByRole("switch", { name: "Sync decisions · Studio Mac" }));
+		await waitFor(() => expect(readShownLinks().has(linkNoticeKey(studio))).toBe(true));
+		expect(setDecisionSync).toHaveBeenCalledWith("https://studio.example:8443", true);
+		expect(notices()).toHaveLength(0);
+		await shell.refresh();
+		expect(notices()).toHaveLength(0);
+		setDecisionSync.mockRestore();
+	});
+
+	it("gives a notice for a link removed and made again", async () => {
+		peers = [studio];
+		rememberShownLinks([studio], peers);
+		const shell = mountShell();
+		await loaded();
+		peers = [];
+		await shell.refresh();
+		peers = [link({ linkedAt: minuteAgo() })];
+		await shell.refresh();
+		expect(notices()).toHaveLength(1);
+		expect(notices()[0].body).toContain("Studio Mac");
+	});
+
+	it("shows every link again, in one notice, when the shown list was cleared", async () => {
+		peers = [studio, laptop];
+		rememberShownLinks(peers, peers);
+		const first = mountShell();
+		await loaded();
+		expect(notices()).toHaveLength(0);
+		first.unmount();
+		window.localStorage.clear();
+		mountShell();
+		await waitFor(() => expect(notices()).toHaveLength(1));
+		expect(notices()[0].title).toBe("2 machines share decisions with this computer");
+		expect(notices()[0].body).toContain("Studio Mac");
+		expect(notices()[0].body).toContain("Test Laptop");
+	});
+
+	it("lists three links and counts the rest", async () => {
+		peers = ["Studio Mac", "Build Box", "Test Laptop", "Spare Mini", "Lab Tower"].map((label, index) => link({ hostId: `h_${index}`, label }));
+		mountShell();
+		await waitFor(() => expect(notices()).toHaveLength(1));
+		const body = notices()[0].body ?? "";
+		expect(body.match(/, linked /g)).toHaveLength(3);
+		expect(body).toMatch(/and 2 more\.$/);
+		expect(body).not.toContain("\n");
+	});
+
+	it("names the machine, the direction and when it was linked", async () => {
+		const today = minuteAgo();
+		peers = [link({ linkedAt: today }), link({ hostId: "h_8c1f", label: "", url: undefined, direction: "inbound", state: "inbound" })];
+		mountShell();
+		await waitFor(() => expect(notices()).toHaveLength(1));
+		const body = notices()[0].body ?? "";
+		expect(body).toMatch(/This computer reads Studio Mac's decisions and sends its own there \(https:\/\/studio\.example:8443\), linked today at \d{1,2}:\d{2}\s?[AP]M\./);
+		const day = new Date("2026-12-14T15:41:00Z").toLocaleDateString("en", { month: "short", day: "numeric" });
+		expect(body).toContain(`h_8c1f reads this computer's decisions and sends its own here, linked ${day}.`);
+	});
+
+	it("says which links are not encrypted", async () => {
+		peers = [studio, link({ hostId: "h_build", label: "Build Box", url: "http://192.0.2.4:3011", unencrypted: true })];
+		mountShell();
+		await waitFor(() => expect(notices()).toHaveLength(1));
+		const body = notices()[0].body ?? "";
+		expect(body).toContain("(http://192.0.2.4:3011)");
+		expect(body).toContain("The link to Build Box is not encrypted, so others on the network can read these decisions.");
+		expect(body).not.toContain("The link to Studio Mac is not encrypted");
+	});
+
+	it("never shows a path, user name or query from an address", async () => {
+		peers = [
+			link({ url: "https://studio.example:8443/private/path" }),
+			link({ hostId: "h_build", label: "Build Box", url: "http://ops:tok-123@203.0.113.9:3011/x?token=abc#frag", unencrypted: true }),
+		];
+		mountShell();
+		await waitFor(() => expect(notices()).toHaveLength(1));
+		const text = `${notices()[0].title} ${notices()[0].body}`;
+		for (const hidden of ["/private", "/path", "ops", "tok-123", "token", "/x", "frag"]) expect(text).not.toContain(hidden);
+		expect(text).toContain("(https://studio.example:8443)");
+		expect(text).toContain("(http://203.0.113.9:3011)");
+	});
+
+	it("reviews outbound links in Settings › Remote hosts and inbound-only links on the Decisions page", async () => {
+		peers = [studio];
+		const first = mountShell();
+		await waitFor(() => expect(notices()).toHaveLength(1));
+		expect(notices()[0].action?.label).toBe("Review");
+		act(() => notices()[0].action?.run());
+		expect(useUiStore.getState().settingsModal).toMatchObject({ scope: "global", section: "remoteHosts" });
+		first.unmount();
+
+		useUiStore.getState().clearGlobalToast();
+		useUiStore.setState({ settingsModal: null });
+		peers = [studio, laptop];
+		mountShell();
+		await waitFor(() => expect(notices()).toHaveLength(1));
+		act(() => notices()[0].action?.run());
+		expect(navigateMock).toHaveBeenCalledWith(expect.objectContaining({ to: "/decisions" }));
+		expect(useUiStore.getState().settingsModal).toBeNull();
 	});
 });

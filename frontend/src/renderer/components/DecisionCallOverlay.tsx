@@ -1,11 +1,24 @@
+import { useQuery } from "@tanstack/react-query";
 import { useNavigate, useRouter } from "@tanstack/react-router";
+import type { TFunction } from "i18next";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronLeft, ChevronRight } from "@/components/app-icons";
 import { useDecisionInbox } from "../hooks/useDecisionInbox";
 import { decisionOpensHere } from "../lib/decision-inbox";
 import { afterLinkCommits, DecisionLeaveProvider, type DecisionLeave } from "../lib/decision-leave";
+import {
+	decisionPeersKey,
+	fetchDecisionPeers,
+	linkNoticeKey,
+	linksToAnnounce,
+	peerAddress,
+	rememberShownLinks,
+	type DecisionPeer,
+} from "../lib/decision-sync";
+import { formatNudgeDay } from "../lib/nudges/format";
 import { useDecisionOverlayStore } from "../stores/decision-overlay-store";
+import { useUiStore } from "../stores/ui-store";
 import { DecisionCallPanel } from "./DecisionCallPanel";
 import { DecisionDraftScope, DiscardDraftDialog } from "./DecisionDraftScope";
 import { Button } from "./ui/button";
@@ -145,6 +158,7 @@ export function DecisionCallOverlay({
  * the store; the calls it steps through stay fresh while one is open.
  */
 export function DecisionCallOverlayHost() {
+	useDecisionLinkNotice();
 	const openId = useDecisionOverlayStore((state) => state.openId);
 	const returnFocus = useDecisionOverlayStore((state) => state.returnFocus);
 	const setOpenId = useDecisionOverlayStore((state) => state.setOpenId);
@@ -154,4 +168,70 @@ export function DecisionCallOverlayHost() {
 		[inbox.entries, inbox.localStates],
 	);
 	return <DecisionCallOverlay waitingIds={waitingIds} openId={openId} onOpenIdChange={setOpenId} returnFocus={returnFocus} />;
+}
+
+/** A notice writes out this many links and counts the rest. */
+const LINK_NOTICE_LINES = 3;
+
+/** When a link was made, in the person's locale: "today at 3:41 PM", or a day such as "Dec 14". */
+function linkedWhen(iso: string | null | undefined, locale: string, t: TFunction): string {
+	if (!iso) return "";
+	const at = new Date(iso);
+	if (Number.isNaN(at.getTime())) return "";
+	if (at.toDateString() !== new Date().toDateString()) return formatNudgeDay(iso, locale);
+	return t("decisions.linkNotice.todayAt", { time: at.toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" }) });
+}
+
+/** One sentence for a link, and one more when it is not encrypted. */
+function linkSentences(peer: DecisionPeer, locale: string, t: TFunction): string[] {
+	const machine = peer.label || peer.hostId;
+	const when = linkedWhen(peer.linkedAt, locale, t);
+	const line = peer.direction === "outbound"
+		? t("decisions.linkNotice.outbound", { machine, address: peerAddress(peer.url), when })
+		: t("decisions.linkNotice.inbound", { machine, when });
+	return peer.unencrypted ? [line, t("decisions.linkNotice.unencrypted", { machine })] : [line];
+}
+
+/**
+ * Shows one notice for the decision sync links this computer has not shown
+ * yet, in either direction: every existing link at the first launch, then each
+ * new batch. What was shown is kept in the app's own storage. The person's own
+ * link from the Sync decisions switch gives none.
+ */
+function useDecisionLinkNotice() {
+	const { t, i18n } = useTranslation();
+	const navigate = useNavigate();
+	const showGlobalToast = useUiStore((state) => state.showGlobalToast);
+	const openGlobalSettings = useUiStore((state) => state.openGlobalSettings);
+	const peers = useQuery({ queryKey: decisionPeersKey(), queryFn: ({ signal }) => fetchDecisionPeers(signal) }).data;
+	// What this window showed, so a storage that cannot be written does not repeat a notice on every sync.
+	const shownHere = useRef(new Set<string>());
+	useEffect(() => {
+		if (!peers) return;
+		const fresh = linksToAnnounce(peers).filter((peer) => !shownHere.current.has(linkNoticeKey(peer)));
+		if (fresh.length === 0) return;
+		// Unencrypted links first, so their warning is among the links written out.
+		const ordered = [...fresh].sort((a, b) => Number(Boolean(b.unencrypted)) - Number(Boolean(a.unencrypted)));
+		const sentences = ordered.slice(0, LINK_NOTICE_LINES).flatMap((peer) => linkSentences(peer, i18n.language, t));
+		if (ordered.length > LINK_NOTICE_LINES) sentences.push(t("decisions.linkNotice.more", { count: ordered.length - LINK_NOTICE_LINES }));
+		const outbound = fresh.some((peer) => peer.direction === "outbound");
+		const keys = fresh.map(linkNoticeKey);
+		showGlobalToast(
+			fresh.length === 1 ? t("decisions.linkNotice.title") : t("decisions.linkNotice.titleMany", { count: fresh.length }),
+			sentences.join(" "),
+			{
+				tone: "info",
+				durationMs: 0,
+				dismissible: true,
+				dedupeKey: `decision-sync-links:${keys.join(",")}`,
+				action: {
+					label: t("decisions.linkNotice.review"),
+					// The Decisions page's footer names inbound machines; outbound links live in Remote hosts.
+					run: () => (outbound ? openGlobalSettings("remoteHosts") : void navigate({ to: "/decisions", search: {} })),
+				},
+			},
+		);
+		for (const key of keys) shownHere.current.add(key);
+		rememberShownLinks(fresh, peers);
+	}, [i18n.language, navigate, openGlobalSettings, peers, showGlobalToast, t]);
 }
