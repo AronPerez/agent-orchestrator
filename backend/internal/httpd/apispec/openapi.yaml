@@ -9566,16 +9566,16 @@ paths:
       summary: List the devices that can reach this host, with their live status
       tags:
       - mobile
-  /api/v1/mobile/devices/{installId}:
+  /api/v1/mobile/devices/{id}:
     delete:
       operationId: removeMobileDevice
       parameters:
-      - description: The device's stable install id.
+      - description: The row's id from the device list.
         in: path
-        name: installId
+        name: id
         required: true
         schema:
-          description: The device's stable install id.
+          description: The row's id from the device list.
           type: string
       responses:
         "204":
@@ -9593,52 +9593,6 @@ paths:
                 $ref: '#/components/schemas/APIError'
           description: Service Unavailable
       summary: Remove a paired device from the roster
-      tags:
-      - mobile
-    patch:
-      operationId: muteMobileDevice
-      parameters:
-      - description: The device's stable install id.
-        in: path
-        name: installId
-        required: true
-        schema:
-          description: The device's stable install id.
-          type: string
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/MuteDeviceRequest'
-        required: true
-      responses:
-        "200":
-          content:
-            application/json:
-              schema:
-                additionalProperties:
-                  type: boolean
-                type: object
-          description: OK
-        "400":
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/APIError'
-          description: Bad Request
-        "404":
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/APIError'
-          description: Not Found
-        "503":
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/APIError'
-          description: Service Unavailable
-      summary: Mute or unmute push notifications for a paired device
       tags:
       - mobile
   /api/v1/mobile/disable:
@@ -38169,8 +38123,6 @@ components:
           description: True when the device is connected, or the phone's app is open
             and polling.
           type: boolean
-        muted:
-          type: boolean
         notificationsEnabled:
           description: True when this device has a push token registered.
           type: boolean
@@ -38182,7 +38134,6 @@ components:
       - id
       - kind
       - installId
-      - muted
       - live
       - notificationsEnabled
       - createdAt
@@ -38532,14 +38483,6 @@ components:
           $ref: '#/components/schemas/MoveRequest'
       required:
       - request
-      type: object
-    MuteDeviceRequest:
-      properties:
-        muted:
-          description: True to stop sending push notifications to this device.
-          type: boolean
-      required:
-      - muted
       type: object
     NotificationEnvelope:
       properties:
