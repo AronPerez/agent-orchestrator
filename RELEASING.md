@@ -45,17 +45,31 @@ sort correctly across bases (`0.15.3-fork.2 < 0.15.10-fork.1`). The app treats
 ## One-time setup: Apple signing secrets
 
 macOS releases are always signed with an Apple Developer ID and notarized. A
-tag build **fails** if any of these six repository secrets is missing; it never
-ships an unsigned Mac build. You need a paid
+tag build **fails** if any of these six secrets of the `fork-release`
+environment is missing; it never ships an unsigned Mac build. You need a paid
 [Apple Developer Program](https://developer.apple.com/programs/) membership
 (USD 99 per year).
 
-Add secrets with the GitHub CLI from a terminal on your Mac. `gh secret set`
-reads the value from stdin or prompts for it, so the value never lands in a
-file or your shell history. Or use the repository's
-**Settings → Secrets and variables → Actions → New repository secret** page.
-Delete the temporary `.p12` and `.p8` copies afterwards, or keep them only in
-your password manager.
+### First: the `fork-release` environment
+
+The jobs that sign the macOS app and update the Homebrew tap run in the GitHub
+environment `fork-release`. It holds their secrets, and each run waits there
+until you approve it. Create it once under the repository's
+**Settings → Environments → New environment**, named `fork-release`:
+
+- **Required reviewers:** yourself. Leave **Prevent self-review** off, so you
+  can approve your own runs.
+- **Deployment branches and tags:** **Selected branches and tags**, with the
+  branch `develop` and the tag `v*-fork.*`.
+- Untick **Allow administrators to bypass configured protection rules**.
+
+Add the secrets below with the GitHub CLI from a terminal on your Mac.
+`gh secret set` reads the value from stdin or prompts for it, so the value
+never lands in a file or your shell history. Or use the environment's own page,
+**Settings → Environments → fork-release → Add environment secret**.
+
+GitHub never shows a stored value again, so keep the originals: the `.p12`, its
+password and the `.p8` belong in your password manager. Delete any other copies.
 
 ### 1. `CSC_LINK`: the Developer ID certificate (.p12), base64
 
@@ -73,13 +87,13 @@ your password manager.
 4. Store it:
 
    ```sh
-   base64 -i DeveloperID.p12 | gh secret set CSC_LINK -R AronPerez/agent-orchestrator
+   base64 -i DeveloperID.p12 | gh secret set CSC_LINK --env fork-release -R AronPerez/agent-orchestrator
    ```
 
 ### 2. `CSC_KEY_PASSWORD`: the .p12 export password
 
 ```sh
-gh secret set CSC_KEY_PASSWORD -R AronPerez/agent-orchestrator   # paste the password at the prompt
+gh secret set CSC_KEY_PASSWORD --env fork-release -R AronPerez/agent-orchestrator   # paste the password at the prompt
 ```
 
 ### 3. `APPLE_SIGNING_IDENTITY`: the certificate's full name
@@ -87,7 +101,7 @@ gh secret set CSC_KEY_PASSWORD -R AronPerez/agent-orchestrator   # paste the pas
 ```sh
 security find-identity -v -p codesigning
 # copy the quoted name, e.g. Developer ID Application: Jane Doe (AB12CD34EF)
-gh secret set APPLE_SIGNING_IDENTITY -R AronPerez/agent-orchestrator   # paste it at the prompt
+gh secret set APPLE_SIGNING_IDENTITY --env fork-release -R AronPerez/agent-orchestrator   # paste it at the prompt
 ```
 
 ### 4–6. App Store Connect API key for notarization
@@ -99,15 +113,15 @@ gh secret set APPLE_SIGNING_IDENTITY -R AronPerez/agent-orchestrator   # paste i
 4. Store them:
 
    ```sh
-   base64 -i AuthKey_<KEYID>.p8 | gh secret set APPLE_API_KEY_BASE64 -R AronPerez/agent-orchestrator
-   gh secret set APPLE_API_KEY_ID -R AronPerez/agent-orchestrator   # paste the Key ID
-   gh secret set APPLE_API_ISSUER -R AronPerez/agent-orchestrator   # paste the Issuer ID (a UUID)
+   base64 -i AuthKey_<KEYID>.p8 | gh secret set APPLE_API_KEY_BASE64 --env fork-release -R AronPerez/agent-orchestrator
+   gh secret set APPLE_API_KEY_ID --env fork-release -R AronPerez/agent-orchestrator   # paste the Key ID
+   gh secret set APPLE_API_ISSUER --env fork-release -R AronPerez/agent-orchestrator   # paste the Issuer ID (a UUID)
    ```
 
 Check that all six exist (values are never shown):
 
 ```sh
-gh secret list -R AronPerez/agent-orchestrator
+gh secret list --env fork-release -R AronPerez/agent-orchestrator
 ```
 
 ### Optional repository variables
@@ -165,7 +179,8 @@ Publishing a release puts the macOS app into the fork's tap,
 [`AronPerez/homebrew-tap`](https://github.com/AronPerez/homebrew-tap), through
 [`.github/workflows/fork-packages.yml`](.github/workflows/fork-packages.yml).
 The workflow needs the tap to exist and an SSH deploy key that can write to it
-and nothing else. Run this once, from a terminal on your Mac:
+and nothing else, stored in the `fork-release` environment (create it first, as
+in "Apple signing secrets" above). Run this once, from a terminal on your Mac:
 
 ```sh
 gh repo create AronPerez/homebrew-tap --public --add-readme \
@@ -179,21 +194,39 @@ gh repo create AronPerez/homebrew-tap --public --add-readme \
   trap 'rm -rf "$dir"' EXIT
   ssh-keygen -q -t ed25519 -N '' -C ao-tap-publish -f "$dir/key"
   gh repo deploy-key add "$dir/key.pub" -R AronPerez/homebrew-tap --allow-write --title ao-tap-publish
-  gh secret set HOMEBREW_TAP_DEPLOY_KEY -R AronPerez/agent-orchestrator < "$dir/key"
+  gh secret set HOMEBREW_TAP_DEPLOY_KEY --env fork-release -R AronPerez/agent-orchestrator < "$dir/key"
 )
 
 gh repo deploy-key list -R AronPerez/homebrew-tap          # ao-tap-publish, read-write
-gh secret list -R AronPerez/agent-orchestrator             # HOMEBREW_TAP_DEPLOY_KEY
+gh secret list --env fork-release -R AronPerez/agent-orchestrator   # HOMEBREW_TAP_DEPLOY_KEY
 ```
 
 Whoever holds that key can change what `brew install` downloads. To replace it,
 delete it with `gh repo deploy-key delete` and run the block above again,
 without the `gh repo create` line.
 
+## One-time setup: remove earlier copies
+
+If these seven names also exist as repository secrets from an earlier setup,
+delete them once a dry run is green. The environment is then the only place
+that holds them.
+
+```sh
+for name in CSC_LINK CSC_KEY_PASSWORD APPLE_SIGNING_IDENTITY APPLE_API_KEY_BASE64 APPLE_API_KEY_ID APPLE_API_ISSUER HOMEBREW_TAP_DEPLOY_KEY; do
+  gh secret delete "$name" -R AronPerez/agent-orchestrator
+done
+gh secret list --env fork-release -R AronPerez/agent-orchestrator   # all seven
+gh secret list -R AronPerez/agent-orchestrator                      # none of the seven
+```
+
 ## Cutting a release
 
 Only the maintainer pushes release tags, and always as signed tags. Agents may
 prepare everything up to step 3 and report that it is ready, but never tag.
+
+Approve only a run for a tag you pushed or a run you started yourself, and
+reject every other one. A run that waits holds up the next one, so do not
+leave it waiting.
 
 1. **Check `develop`.** CI is green and the changes you want are merged.
 2. **Pick the version.** Base = `jq -r .version frontend/package.json` on
@@ -206,7 +239,10 @@ prepare everything up to step 3 and report that it is ready, but never tag.
      -f ref=develop -f version=0.15.10-fork.1
    ```
 
-   Before the Apple secrets exist, add `-f skip-mac-signing=true`. That builds
+   The macOS jobs wait until you approve them (the run's page →
+   **Review deployments** → `fork-release` → **Approve and deploy**). A signed
+   build is made only from a commit on `develop`. Before the Apple secrets
+   exist, or to try another branch, add `-f skip-mac-signing=true`. That builds
    macOS unsigned, and only a dry run may do so.
 4. **Sign the tag and push it** (maintainer only):
 
@@ -216,6 +252,9 @@ prepare everything up to step 3 and report that it is ready, but never tag.
    git tag -v v0.15.10-fork.1                    # must report a good signature
    git push origin refs/tags/v0.15.10-fork.1
    ```
+
+   The macOS jobs wait until you approve them (the run's page →
+   **Review deployments** → `fork-release` → **Approve and deploy**).
 
    The workflow checks the version, that the commit is on `develop`, and that
    no published release uses the tag. It then builds, signs and notarizes the
@@ -234,9 +273,12 @@ prepare everything up to step 3 and report that it is ready, but never tag.
    `gh release edit v0.15.10-fork.1 -R AronPerez/agent-orchestrator --draft=false --latest`.
    Installed apps see the update on their next check, and `bootstrap-fork-host.sh`
    installs it by default.
-7. **Check the tap.** Publishing starts the **Fork packages** workflow. It
-   installs the new cask on a macOS runner and only then pushes it to the tap.
-   If it fails, fix the cause and run it again:
+7. **Check the tap.** Publishing starts the **Fork packages** workflow. Its job
+   waits until you approve it (the run's page → **Review deployments** →
+   `fork-release` → **Approve and deploy**), each time it runs.
+
+   It installs the new cask on a macOS runner and only then pushes it to the
+   tap. If it fails, fix the cause and run it again:
 
    ```sh
    gh workflow run fork-packages.yml -R AronPerez/agent-orchestrator -f tag=v0.15.10-fork.1
@@ -561,15 +603,15 @@ signed-out shell with `docker logout ghcr.io && docker pull ghcr.io/aronperez/ag
 
 | Error | Fix |
 |---|---|
-| `Missing repository secrets for macOS signing: …` | Add the named secrets (above). Only a dry run may use `skip-mac-signing`. |
+| `Missing signing secrets in the fork-release environment: …` | Add the named secrets to the `fork-release` environment (above). Only a dry run may use `skip-mac-signing`. |
 | `Version base X.Y.Z does not match frontend/package.json` | Tag `v<package.json version>-fork.N`. |
-| `… is not on develop` | Tag a commit on `origin/develop`. |
+| `… is not on develop. Signed builds are made from develop only.` | Tag a commit on `origin/develop`. For a dry run of another branch, set `skip-mac-signing`; macOS is then built unsigned. |
 | `A published release for <tag> already exists` | Cut the next `-fork.N`. |
 | `<tag> already has a release or draft, so no new draft was created` | Expected after re-pushing a guarded tag (for example, re-signed): keep the existing draft. To rebuild on purpose, delete that draft first. |
 | Two drafts for one tag | A re-pushed **pre-guard** tag ran without the guard (see "Re-signing an existing tag", step 3). Keep the one created first and delete the other. |
 | The tag shows **Unverified** on GitHub | Add the signing key to your GitHub account (signing key, not only authentication key) and sign with a GitHub-verified email; see "Signing your release tags". |
 | Notarization step fails | Check that the API key has the Developer role and that `APPLE_API_ISSUER` is the Issuer ID, not the Key ID. |
-| `The HOMEBREW_TAP_DEPLOY_KEY secret is not set` | Do the "Homebrew tap" setup above, then run **Fork packages** again with the tag. |
+| `The fork-release environment has no HOMEBREW_TAP_DEPLOY_KEY` | Do the "Homebrew tap" setup above, then run **Fork packages** again with the tag. |
 | `… is not the latest published release, so the tap is left alone` | Publish with **Set as the latest release** checked, or pass the tag that is latest. |
 | `Permission denied (publickey)` while pushing the cask | The secret does not match a read-write deploy key on the tap. Replace the key (above). |
 | `<tag> has no published release` (Fork image) | Publish the draft first; only published releases become images. |

@@ -5,8 +5,8 @@ name: Fork release
 #
 #   tag push vX.Y.Z-fork.N   build, sign, notarize, then create a draft release
 #   workflow_dispatch        dry run: the same build, run artifacts only, no
-#                            release. `skip-mac-signing` (dry runs only) builds
-#                            macOS unsigned when the Apple secrets are absent.
+#                            release. Signed builds are made from develop only.
+#   skip-mac-signing         dry runs only: build macOS unsigned, from any branch
 #
 # This is the one workflow release-workflows.test.ts lets create a release, and
 # only as a draft on the tag that triggered it. It never pushes tags, never
@@ -28,7 +28,7 @@ on:
         type: string
         required: true
       skip-mac-signing:
-        description: "DRY RUN ONLY: build macOS unsigned (never publishable)"
+        description: "DRY RUN ONLY: build macOS unsigned, from any branch (never publishable)"
         type: boolean
         default: false
 
@@ -61,7 +61,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          # Full history and branches, for the "tag is on develop" check.
+          # Full history and branches, for the "commit is on develop" check.
           fetch-depth: 0
       - name: Resolve version, commit and mode
         id: resolve
@@ -100,11 +100,14 @@ jobs:
             exit 1
           fi
 
-          if [[ "$publish" == "true" ]]; then
+          if [[ "$sign_mac" == "true" ]]; then
             if ! git merge-base --is-ancestor "$sha" origin/develop; then
-              echo "::error::Tag $tag points at $sha, which is not on develop. Fork releases are cut from develop only."
+              echo "::error::$sha is not on develop. Signed builds are made from develop only. To try another branch, set skip-mac-signing."
               exit 1
             fi
+          fi
+
+          if [[ "$publish" == "true" ]]; then
             # Fails fast on a PUBLISHED release. This job's read-only token cannot
             # see drafts; the publish job checks for those before creating one.
             if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
@@ -135,28 +138,6 @@ jobs:
             echo "- macOS signing: $sign_mac"
             echo "- notes start after: ${previous:-<first fork release>}"
           } >> "$GITHUB_STEP_SUMMARY"
-      - name: Require Apple signing secrets
-        if: steps.resolve.outputs.sign-mac == 'true'
-        shell: bash
-        env:
-          HAS_CSC_LINK: ${{ secrets.CSC_LINK != '' }}
-          HAS_CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD != '' }}
-          HAS_APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY != '' }}
-          HAS_APPLE_API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 != '' }}
-          HAS_APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID != '' }}
-          HAS_APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER != '' }}
-        run: |
-          set -euo pipefail
-          missing=()
-          for name in CSC_LINK CSC_KEY_PASSWORD APPLE_SIGNING_IDENTITY APPLE_API_KEY_BASE64 APPLE_API_KEY_ID APPLE_API_ISSUER; do
-            has="HAS_$name"
-            [[ "${!has}" == "true" ]] || missing+=("$name")
-          done
-          if ((${#missing[@]})); then
-            echo "::error::Missing repository secrets for macOS signing: ${missing[*]}. See RELEASING.md, 'Apple signing secrets'. A release is never built unsigned; only a workflow_dispatch dry run may set skip-mac-signing."
-            exit 1
-          fi
-          echo "All six Apple signing secrets are set."
       - name: Resolve WorkOS client
         id: workos
         shell: bash
@@ -178,6 +159,8 @@ jobs:
   macos:
     name: macOS ${{ matrix.arch }}
     needs: prepare
+    # Holds the signing secrets; each run waits for the maintainer's approval.
+    environment: fork-release
     strategy:
       fail-fast: false
       matrix:
@@ -200,6 +183,28 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.prepare.outputs.sha }}
+      - name: Require Apple signing secrets
+        if: env.SIGN_MAC == 'true'
+        shell: bash
+        env:
+          HAS_CSC_LINK: ${{ secrets.CSC_LINK != '' }}
+          HAS_CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD != '' }}
+          HAS_APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY != '' }}
+          HAS_APPLE_API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 != '' }}
+          HAS_APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID != '' }}
+          HAS_APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER != '' }}
+        run: |
+          set -euo pipefail
+          missing=()
+          for name in CSC_LINK CSC_KEY_PASSWORD APPLE_SIGNING_IDENTITY APPLE_API_KEY_BASE64 APPLE_API_KEY_ID APPLE_API_ISSUER; do
+            has="HAS_$name"
+            [[ "${!has}" == "true" ]] || missing+=("$name")
+          done
+          if ((${#missing[@]})); then
+            echo "::error::Missing signing secrets in the fork-release environment: ${missing[*]}. See RELEASING.md, 'Apple signing secrets'. A release is never built unsigned; only a workflow_dispatch dry run may set skip-mac-signing."
+            exit 1
+          fi
+          echo "All six Apple signing secrets are set."
       - uses: actions/setup-node@v4
         with:
           node-version: 24
