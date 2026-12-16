@@ -7202,6 +7202,8 @@
 	"decisions.linkNotice.unencrypted": "Die Verbindung zu {{machine}} ist nicht verschlüsselt, daher können andere im Netzwerk diese Entscheidungen lesen.",
 	"decisions.linkNotice.review": "Prüfen",
 	"decisions.linkNotice.todayAt": "heute um {{time}}",
+	"decisions.linkNotice.removeOne": "Zum Entfernen in einem Terminal ao decision link rm {{hostId}} ausführen.",
+	"decisions.linkNotice.removeMany": "Zum Entfernen einer Verbindung in einem Terminal ao decision link rm mit ihrer Host-ID ausführen; ao decision link ls listet sie auf.",
 	"settings.remoteHosts.notEncrypted": "Nicht verschlüsselt",
 	"decisions.peerState.inbound": "Verknüpft mit diesem Computer",
 	"mention.hereNow": "Gerade hier",

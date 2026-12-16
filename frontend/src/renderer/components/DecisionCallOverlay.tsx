@@ -171,6 +171,8 @@ export function DecisionCallOverlayHost() {
 }
 
 const LINK_NOTICE_LINES = 3;
+// The host ids the sync token route accepts; any other is left out of the command.
+const COMMAND_HOST_ID = /^h_[A-Za-z0-9-]{1,120}$/;
 
 function linkedWhen(iso: string | null | undefined, locale: string, t: TFunction): string {
 	if (!iso) return "";
@@ -205,6 +207,10 @@ function useDecisionLinkNotice() {
 		const ordered = [...fresh].sort((a, b) => Number(Boolean(b.unencrypted)) - Number(Boolean(a.unencrypted)));
 		const sentences = ordered.slice(0, LINK_NOTICE_LINES).flatMap((peer) => linkSentences(peer, i18n.language, t));
 		if (ordered.length > LINK_NOTICE_LINES) sentences.push(t("decisions.linkNotice.more", { count: ordered.length - LINK_NOTICE_LINES }));
+		const only = fresh.length === 1 ? fresh[0] : undefined;
+		sentences.push(only && COMMAND_HOST_ID.test(only.hostId)
+			? t("decisions.linkNotice.removeOne", { hostId: only.hostId })
+			: t("decisions.linkNotice.removeMany"));
 		const keys = fresh.map(linkNoticeKey);
 		showGlobalToast(
 			fresh.length === 1 ? t("decisions.linkNotice.title") : t("decisions.linkNotice.titleMany", { count: fresh.length }),

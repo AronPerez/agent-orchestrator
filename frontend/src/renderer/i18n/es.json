@@ -7418,6 +7418,8 @@
 	"decisions.linkNotice.unencrypted": "La conexión con {{machine}} no está cifrada, así que otros en la red pueden leer estas decisiones.",
 	"decisions.linkNotice.review": "Revisar",
 	"decisions.linkNotice.todayAt": "hoy a las {{time}}",
+	"decisions.linkNotice.removeOne": "Para quitarla, ejecuta ao decision link rm {{hostId}} en una terminal.",
+	"decisions.linkNotice.removeMany": "Para quitar una, ejecuta ao decision link rm con su ID de host en una terminal; ao decision link ls las muestra.",
 	"settings.remoteHosts.notEncrypted": "Sin cifrar",
 	"decisions.peerState.inbound": "Se vincula a este equipo",
 	"mention.hereNow": "Aquí ahora",

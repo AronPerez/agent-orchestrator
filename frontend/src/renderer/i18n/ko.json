@@ -7202,6 +7202,8 @@
 	"decisions.linkNotice.unencrypted": "{{machine}}과(와)의 연결은 암호화되지 않아 네트워크의 다른 사람이 이 결정을 읽을 수 있습니다.",
 	"decisions.linkNotice.review": "검토",
 	"decisions.linkNotice.todayAt": "오늘 {{time}}",
+	"decisions.linkNotice.removeOne": "삭제하려면 터미널에서 ao decision link rm {{hostId}} 명령을 실행하세요.",
+	"decisions.linkNotice.removeMany": "삭제하려면 터미널에서 호스트 ID와 함께 ao decision link rm 명령을 실행하세요. ao decision link ls 명령으로 목록을 볼 수 있습니다.",
 	"settings.remoteHosts.notEncrypted": "암호화되지 않음",
 	"decisions.peerState.inbound": "이 컴퓨터에 연결됨",
 	"mention.hereNow": "지금 여기",

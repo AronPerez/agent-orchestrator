@@ -7418,6 +7418,8 @@
 	"decisions.linkNotice.unencrypted": "Le lien vers {{machine}} n’est pas chiffré : d’autres personnes sur le réseau peuvent lire ces décisions.",
 	"decisions.linkNotice.review": "Vérifier",
 	"decisions.linkNotice.todayAt": "aujourd’hui à {{time}}",
+	"decisions.linkNotice.removeOne": "Pour le supprimer, lancez ao decision link rm {{hostId}} dans un terminal.",
+	"decisions.linkNotice.removeMany": "Pour en supprimer un, lancez ao decision link rm avec son identifiant d’hôte dans un terminal ; ao decision link ls les liste.",
 	"settings.remoteHosts.notEncrypted": "Non chiffré",
 	"decisions.peerState.inbound": "Se lie à cet ordinateur",
 	"mention.hereNow": "Présent",

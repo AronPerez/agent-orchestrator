@@ -7226,6 +7226,8 @@
 	"decisions.linkNotice.unencrypted": "{{machine}} ile bağlantı şifreli değil, bu yüzden ağdaki başkaları bu kararları okuyabilir.",
 	"decisions.linkNotice.review": "İncele",
 	"decisions.linkNotice.todayAt": "bugün {{time}}",
+	"decisions.linkNotice.removeOne": "Kaldırmak için bir terminalde ao decision link rm {{hostId}} komutunu çalıştırın.",
+	"decisions.linkNotice.removeMany": "Birini kaldırmak için bir terminalde ao decision link rm komutunu ana makine kimliğiyle çalıştırın; ao decision link ls bunları listeler.",
 	"settings.remoteHosts.notEncrypted": "Şifreli değil",
 	"decisions.peerState.inbound": "Bu bilgisayara bağlanıyor",
 	"mention.hereNow": "Şu an burada",

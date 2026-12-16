@@ -7306,6 +7306,8 @@
 	"decisions.linkNotice.unencrypted": "The link to {{machine}} is not encrypted, so others on the network can read these decisions.",
 	"decisions.linkNotice.review": "Review",
 	"decisions.linkNotice.todayAt": "today at {{time}}",
+	"decisions.linkNotice.removeOne": "To remove it, run ao decision link rm {{hostId}} in a terminal.",
+	"decisions.linkNotice.removeMany": "To remove one, run ao decision link rm with its host id in a terminal; ao decision link ls lists them.",
 	"settings.remoteHosts.notEncrypted": "Not encrypted",
 	"decisions.peerState.inbound": "Links to this computer",
 	"mention.hereNow": "Here now",

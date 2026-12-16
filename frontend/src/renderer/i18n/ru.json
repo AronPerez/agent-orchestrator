@@ -7679,6 +7679,8 @@
 	"decisions.linkNotice.unencrypted": "Связь с {{machine}} не зашифрована, поэтому другие в сети могут читать эти решения.",
 	"decisions.linkNotice.review": "Просмотреть",
 	"decisions.linkNotice.todayAt": "сегодня в {{time}}",
+	"decisions.linkNotice.removeOne": "Чтобы удалить её, выполните в терминале ao decision link rm {{hostId}}.",
+	"decisions.linkNotice.removeMany": "Чтобы удалить одну из них, выполните в терминале ao decision link rm с её ID хоста; ao decision link ls покажет их список.",
 	"settings.remoteHosts.notEncrypted": "Не зашифровано",
 	"decisions.peerState.inbound": "Связан с этим компьютером",
 	"mention.hereNow": "Сейчас здесь",

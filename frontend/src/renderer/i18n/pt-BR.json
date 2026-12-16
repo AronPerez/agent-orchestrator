@@ -7418,6 +7418,8 @@
 	"decisions.linkNotice.unencrypted": "O vínculo com {{machine}} não é criptografado, então outras pessoas na rede podem ler estas decisões.",
 	"decisions.linkNotice.review": "Revisar",
 	"decisions.linkNotice.todayAt": "hoje às {{time}}",
+	"decisions.linkNotice.removeOne": "Para removê-lo, execute ao decision link rm {{hostId}} em um terminal.",
+	"decisions.linkNotice.removeMany": "Para remover um, execute ao decision link rm com o ID do host dele em um terminal; ao decision link ls lista todos.",
 	"settings.remoteHosts.notEncrypted": "Sem criptografia",
 	"decisions.peerState.inbound": "Vincula-se a este computador",
 	"mention.hereNow": "Aqui agora",

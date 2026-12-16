@@ -450,8 +450,37 @@ describe("DecisionCallOverlayHost decision link notices", () => {
 		await waitFor(() => expect(notices()).toHaveLength(1));
 		const body = notices()[0].body ?? "";
 		expect(body.match(/, linked /g)).toHaveLength(3);
-		expect(body).toMatch(/and 2 more\.$/);
+		expect(body).toMatch(/and 2 more\. /);
 		expect(body).not.toContain("\n");
+	});
+
+	it("gives the remove command with the host id for one link", async () => {
+		peers = [link({ hostId: "h_7b3e91d0", url: "http://ops:tok-123@192.0.2.4:3011/private?token=abc", unencrypted: true })];
+		mountShell();
+		await waitFor(() => expect(notices()).toHaveLength(1));
+		const body = notices()[0].body ?? "";
+		expect(body).toMatch(/To remove it, run ao decision link rm h_7b3e91d0 in a terminal\.$/);
+		for (const hidden of ["/private", "ops", "tok-123", "token"]) expect(body).not.toContain(hidden);
+	});
+
+	it("gives one remove sentence for several links", async () => {
+		peers = [link({ url: "https://studio.example:8443/private?token=abc" }), laptop];
+		mountShell();
+		await waitFor(() => expect(notices()).toHaveLength(1));
+		const body = notices()[0].body ?? "";
+		expect(body).toMatch(/To remove one, run ao decision link rm with its host id in a terminal; ao decision link ls lists them\.$/);
+		expect(body).not.toContain("To remove it");
+		expect(body).not.toContain("link rm h_");
+		for (const hidden of ["/private", "token"]) expect(body).not.toContain(hidden);
+	});
+
+	it("gives the general remove sentence when a host id has other characters", async () => {
+		peers = [link({ hostId: "h_odd id;x", label: "" })];
+		mountShell();
+		await waitFor(() => expect(notices()).toHaveLength(1));
+		const body = notices()[0].body ?? "";
+		expect(body).toMatch(/To remove one, run ao decision link rm with its host id in a terminal; ao decision link ls lists them\.$/);
+		expect(body).not.toContain("link rm h_odd");
 	});
 
 	it("names the machine, the direction and when it was linked", async () => {
