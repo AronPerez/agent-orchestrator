@@ -381,6 +381,9 @@ func newRootCommand(deps Deps) (*cobra.Command, *commandContext) {
 				if strings.TrimSpace(remoteURL) != "" || strings.TrimSpace(os.Getenv("AO_URL")) != "" {
 					return usageError{errors.New("--host cannot be combined with --url or AO_URL")}
 				}
+				if os.Getenv(agentTokenEnv) != "" {
+					return exitError{code: exitRefused, err: errors.New("--host is refused while " + agentTokenEnv + " is set: it uses the destination credential, not the token")}
+				}
 				// --host names a machine the desktop app saved, or else one the
 				// signed-in account lists (ao hosts), or Orchestrator Cloud.
 				if !strings.EqualFold(host, "cloud") {
@@ -412,9 +415,6 @@ func newRootCommand(deps Deps) (*cobra.Command, *commandContext) {
 				ctx.emitCLIInvoked(cmd.Context(), cmd)
 			}
 			ctx.fromSession = callerSession()
-			if ctx.host != "" && os.Getenv(agentTokenEnv) != "" {
-				return exitError{code: exitRefused, err: errors.New("--host is refused while " + agentTokenEnv + " is set: it would run as your signed-in account, not as the token")}
-			}
 			if ctx.dryRun && ctx.onCloud() {
 				return usageError{errors.New("--dry-run is not available on Orchestrator Cloud")}
 			}
