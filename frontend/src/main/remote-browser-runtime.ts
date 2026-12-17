@@ -6,6 +6,9 @@ import { isRemoteLoopbackURL, type ActiveProxy } from "./remote-proxy";
 
 type Execute = (command: BrowserRuntimeCommand, signal: AbortSignal) => Promise<unknown>;
 
+// Saved-login actions run only for this computer's own sessions, as for a lent browser (lent-links.ts).
+const CREDENTIAL_ACTIONS = new Set(["fill-secret", "login", "vault-describe"]);
+
 /** Attach the desktop's native Browser panel to a paired daemon's broker. */
 export function attachRemoteBrowserRuntime(hostId: string, proxy: ActiveProxy, execute: Execute, onStateChange?: (state: BrowserRuntimeState) => void, onSessionState?: (state: BrowserRuntimeSessionState) => void): ActiveProxy {
 	const endpoint = new URL(`${proxy.base}/browser-runtime`);
@@ -17,6 +20,9 @@ export function attachRemoteBrowserRuntime(hostId: string, proxy: ActiveProxy, e
 		execute: async (command, signal) => {
 			if (command.action.startsWith("__") && command.action !== "__destroy-session") {
 				throw new AoError("REMOTE_BROWSER_OFFSCREEN_UNSUPPORTED", "Remote browser does not support offscreen rendering");
+			}
+			if (CREDENTIAL_ACTIONS.has(command.action)) {
+				throw new AoError("LEND_ACTION_REFUSED", `${command.action} can't run in a browser on another computer.`);
 			}
 			const id = command.sessionId;
 			const sessionId = sessionUiKey(id, hostId);
