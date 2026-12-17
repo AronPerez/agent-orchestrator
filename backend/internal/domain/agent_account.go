@@ -424,8 +424,7 @@ const AgentAccountLimitsFreshFor = 5 * time.Minute
 func (l AgentAccountLimits) FullUntil(p AgentAccountProvider, model string, now time.Time) (resetsAt *time.Time, full bool) {
 	model = normalizeLimitScope(model)
 	draws := func(scope string) bool {
-		scope = normalizeLimitScope(scope)
-		return scope == "" || model != "" && (strings.Contains(model, scope) || p == AgentAccountProviderClaude && strings.Contains(scope, model))
+		return normalizeLimitScope(scope) == "" || model != "" && limitScopeMatches(p, scope, model)
 	}
 	unknown := false
 	for _, w := range l.Windows {
