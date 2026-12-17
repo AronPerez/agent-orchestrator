@@ -354,6 +354,79 @@ func TestReconcileKeepsLaunchCompletedDuringRead(t *testing.T) {
 	}
 }
 
+func TestReconcileKeepsExpiredLaunchReleasedDuringRead(t *testing.T) {
+	for _, paused := range []bool{false, true} {
+		t.Run(fmt.Sprintf("paused=%v", paused), func(t *testing.T) {
+			h := newHarness(t, project("p", 1, 1))
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			started, copied, launchDone := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			h.svc.store = &reconcileReadStore{
+				fakeStore: h.store,
+				afterRead: func(ctx context.Context, rows []domain.BacklogTask) error {
+					if len(rows) != 1 || rows[0].Status != domain.BacklogStarting || rows[0].DispatchedAt == nil || rows[0].LeaseExpiresAt == nil || rows[0].LeaseExpiresAt.After(h.now) {
+						t.Errorf("active read=%+v, want an expired dispatched claim", rows)
+					}
+					close(copied)
+					return waitForBacklogSignal(ctx, launchDone)
+				},
+			}
+			var startOnce sync.Once
+			h.spawner.fail = func(ports.SpawnConfig) error {
+				startOnce.Do(func() { close(started) })
+				if err := waitForBacklogSignal(ctx, copied); err != nil {
+					return err
+				}
+				if paused {
+					return apierr.Conflict(autoSpawnPaused, "paused", nil)
+				}
+				return apierr.Internal("SPAWN_CREATE_FAILED", "create failed")
+			}
+			var task domain.BacklogTask
+			var enqueueErr error
+			go func() {
+				task, _, enqueueErr = h.svc.Enqueue(ctx, EnqueueInput{
+					ProjectID: "p", Prompt: "work", Priority: domain.BacklogNormal, StartIfAvailable: true,
+				})
+				close(launchDone)
+			}()
+			if err := waitForBacklogSignal(ctx, started); err != nil {
+				t.Fatal(err)
+			}
+			h.now = t0.Add(spawnLease)
+			if err := h.svc.Reconcile(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := waitForBacklogSignal(ctx, launchDone); err != nil {
+				t.Fatal(err)
+			}
+			if enqueueErr != nil {
+				t.Fatal(enqueueErr)
+			}
+			current := h.store.status(task.ID)
+			if task.Status != domain.BacklogQueued || current.Status != domain.BacklogQueued || current.ClaimCount != 1 || current.DispatchedAt != nil || current.SessionID != nil || current.ErrorMessage != task.ErrorMessage {
+				t.Fatalf("enqueue=%+v final=%+v, want the queued launch outcome preserved", task, current)
+			}
+			if paused {
+				if current.AttemptCount != 0 || current.NotBefore != nil || !strings.Contains(current.ErrorMessage, "paused") {
+					t.Fatalf("paused task=%+v, want no failure penalty", current)
+				}
+			} else if current.AttemptCount != 1 || current.NotBefore == nil || !current.NotBefore.Equal(h.now.Add(retryBackoff[0])) || !strings.Contains(current.ErrorMessage, "create failed") {
+				t.Fatalf("retry task=%+v, want the backoff from launch completion", current)
+			}
+			h.tick(t)
+			final := h.store.status(task.ID)
+			wantStarts := 1
+			if paused {
+				wantStarts = 2
+			}
+			if final.Status != domain.BacklogQueued || final.ClaimCount != int64(wantStarts) || final.AttemptCount != current.AttemptCount || final.ErrorMessage != current.ErrorMessage || len(h.spawner.prompts()) != wantStarts || len(h.store.sessions) != 0 {
+				t.Fatalf("after next tick: task=%+v starts=%v sessions=%d", final, h.spawner.prompts(), len(h.store.sessions))
+			}
+		})
+	}
+}
+
 func TestSlowLaunchDoesNotBlockLaterTicks(t *testing.T) {
 	h := newHarness(t, project("a", 2, 2), project("b", 1, 1))
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
