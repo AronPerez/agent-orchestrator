@@ -345,6 +345,14 @@ function importValidation(path: string, overrides: Partial<ImportValidationResul
 	};
 }
 
+/** Opens a project menu's Organize submenu by keyboard: jsdom has no layout, so a pointer path into it would close it. */
+async function openOrganize() {
+	const organize = await screen.findByRole("menuitem", { name: "Organize" });
+	act(() => organize.focus());
+	await userEvent.keyboard("{ArrowRight}");
+	await waitFor(() => expect(organize).toHaveAttribute("aria-expanded", "true"));
+}
+
 function renderSidebar({
 	onCloneProject = vi.fn().mockResolvedValue(undefined) as CloneProjectHandler,
 	onCreateProject = vi.fn().mockResolvedValue(undefined) as CreateProjectHandler,
@@ -1132,6 +1140,7 @@ describe("Sidebar", () => {
 		const onRemoveProject = renderSidebar();
 
 		await user.click(screen.getByLabelText("Project actions for Project One"));
+		await openOrganize();
 		await user.click(await screen.findByRole("menuitem", { name: "Remove project" }));
 
 		// The ConfirmDialog renders via Radix Portal — find it by role
@@ -1155,6 +1164,7 @@ describe("Sidebar", () => {
 		renderSidebar({ onRemoveProject });
 
 		await user.click(screen.getByLabelText("Project actions for Project One"));
+		await openOrganize();
 		await user.click(await screen.findByRole("menuitem", { name: "Remove project" }));
 		await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Remove" }));
 
@@ -1170,6 +1180,7 @@ describe("Sidebar", () => {
 		const onRemoveProject = renderSidebar();
 
 		await user.click(screen.getByLabelText("Project actions for Project One"));
+		await openOrganize();
 		await user.click(await screen.findByRole("menuitem", { name: "Remove project" }));
 
 		await screen.findByRole("dialog", { name: "Remove project" });
@@ -1261,12 +1272,14 @@ describe("Sidebar", () => {
 		});
 		const row = document.querySelector<HTMLElement>(`li[data-project-id="${STANDALONE_WORKSPACE_ID}"][data-host-id="box-a"]`)!;
 
-		// Its only project actions are a new task and hiding the row.
+		// Its only project actions are a new task and, in Organize, hiding the row.
 		await user.click(within(row).getByRole("button", { name: "Project actions for Scratchpad · Host A" }));
 		const items = await screen.findAllByRole("menuitem");
-		expect(items).toHaveLength(6);
+		expect(items).toHaveLength(3);
 		expect(items[0]).toHaveAccessibleName(/^New task\b/);
-		expect(items[1]).toHaveAccessibleName("Hide project");
+		expect(items[1]).toHaveAccessibleName("Organize");
+		await openOrganize();
+		expect(await screen.findByRole("menuitem", { name: "Hide project" })).toBeInTheDocument();
 		await user.keyboard("{Escape}");
 		await user.click(within(row).getByRole("button", { name: "Open a new agent" }));
 
@@ -1458,6 +1471,7 @@ describe("Sidebar", () => {
 		// starts no task in it: someone else's agent takes no session but its own.
 		const row = document.querySelector('li[data-project-id="agent-shared"]') as HTMLElement;
 		fireEvent.contextMenu(within(row).getAllByText("Shared agent")[0]!);
+		await openOrganize();
 		expect(await screen.findByRole("menuitem", { name: /Pin to top/ })).toBeInTheDocument();
 		for (const name of [/New task/, /Open board/, /Project settings/, /Remove project/, /orchestrator/i]) {
 			expect(screen.queryByRole("menuitem", { name })).toBeNull();
@@ -2142,6 +2156,7 @@ describe("Sidebar", () => {
 		};
 		renderSidebar({ workspaces: [shared], expandedProjectIds: ["proj-1"] });
 		await userEvent.click(screen.getByRole("button", { name: "Project actions for Project One" }));
+		await openOrganize();
 		const leave = await screen.findByRole("menuitem", { name: "Leave project" });
 		// None of the owner's project actions come with it.
 		expect(screen.queryByRole("menuitem", { name: "Delete Cloud project" })).toBeNull();
@@ -2151,6 +2166,7 @@ describe("Sidebar", () => {
 		useUiStore.setState({ leaveShareTarget: null });
 		renderSidebar({ workspaces: [shared], expandedProjectIds: ["proj-1"] });
 		fireEvent.contextMenu(document.querySelector('[data-project-id="proj-1"] [data-project-label]')!);
+		await openOrganize();
 		expect(await screen.findByRole("menuitem", { name: "Leave project" })).toBeTruthy();
 	});
 
@@ -2165,6 +2181,8 @@ describe("Sidebar", () => {
 			renderSidebar({ workspaces: [candidate], expandedProjectIds: ["proj-1"] });
 			fireEvent.contextMenu(document.querySelector('[data-project-id="proj-1"] [data-project-label]')!);
 			expect((await screen.findAllByRole("menuitem")).length).toBeGreaterThan(0);
+			expect(screen.queryByRole("menuitem", { name: "Leave project" })).toBeNull();
+			await openOrganize();
 			expect(screen.queryByRole("menuitem", { name: "Leave project" })).toBeNull();
 			cleanup();
 		}
@@ -2182,6 +2200,8 @@ describe("Sidebar", () => {
 			expect(screen.queryByRole("button", { name: "Project actions for Project One" })).toBeNull();
 			fireEvent.contextMenu(document.querySelector('[data-project-id="proj-1"] [data-project-label]')!);
 			expect((await screen.findAllByRole("menuitem")).length).toBeGreaterThan(0);
+			expect(screen.queryByRole("menuitem", { name: "Leave project" })).toBeNull();
+			await openOrganize();
 			expect(screen.queryByRole("menuitem", { name: "Leave project" })).toBeNull();
 		} finally {
 			useLeaveShareSupportStore.setState({ unsupported: false });
@@ -3024,6 +3044,7 @@ describe("Sidebar", () => {
 		renderSidebar();
 
 		await user.click(screen.getByLabelText("Project actions for Project One"));
+		await openOrganize();
 		await user.click(await screen.findByRole("menuitem", { name: "Remove project" }));
 
 		const dialog = await screen.findByRole("dialog", { name: "Remove project" });
@@ -3038,6 +3059,7 @@ describe("Sidebar", () => {
 		const onRemoveProject = renderSidebar({ workspaces: [cloudProject] });
 
 		await user.click(screen.getByLabelText("Project actions for Cloud One"));
+		await openOrganize();
 		expect(screen.queryByRole("menuitem", { name: "Remove project" })).not.toBeInTheDocument();
 		await user.click(await screen.findByRole("menuitem", { name: "Delete project" }));
 
@@ -3059,6 +3081,7 @@ describe("Sidebar", () => {
 		expect(screen.queryByLabelText("Project actions for Their Cloud")).toBeNull();
 		const row = document.querySelector('li[data-project-id="their-cloud"]') as HTMLElement;
 		fireEvent.contextMenu(within(row).getAllByText("Their Cloud")[0]!);
+		await openOrganize();
 		expect(await screen.findByRole("menuitem", { name: /Pin to top/ })).toBeInTheDocument();
 		expect(screen.queryByRole("menuitem", { name: "Delete project" })).not.toBeInTheDocument();
 		expect(screen.queryByRole("menuitem", { name: "Remove project" })).not.toBeInTheDocument();
@@ -3085,6 +3108,7 @@ describe("Sidebar", () => {
 		renderSidebar({ workspaces: [workspaceWithPullRequests] });
 
 		await user.click(screen.getByLabelText("Project actions for Project One"));
+		await openOrganize();
 		await user.click(await screen.findByRole("menuitem", { name: "Remove project" }));
 
 		expect(await screen.findByRole("dialog", { name: "Remove project" })).toHaveTextContent(
@@ -5018,6 +5042,7 @@ describe("Sidebar", () => {
 		const labels = () => Array.from(document.querySelectorAll("[data-project-label]"), (node) => node.textContent);
 
 		fireEvent.contextMenu(document.querySelector('[data-project-id="bravo"] [data-project-label]')!);
+		await openOrganize();
 		await user.click(await screen.findByRole("menuitem", { name: "Pin to top" }));
 
 		expect(labels()).toEqual(["Bravo", "Alpha"]);
@@ -5048,6 +5073,7 @@ describe("Sidebar", () => {
 		expect(rows()).toEqual(["web@local", "web@m4", "web@m6"]);
 
 		await user.click(screen.getByRole("button", { name: "Project actions for web · Build box" }));
+		await openOrganize();
 		await user.click(await screen.findByRole("menuitem", { name: "Hide project" }));
 
 		expect(rows()).toEqual(["web@local", "web@m6"]);
@@ -5066,6 +5092,7 @@ describe("Sidebar", () => {
 		expect(screen.queryByRole("button", { name: /Hidden projects/ })).not.toBeInTheDocument();
 
 		fireEvent.contextMenu(document.querySelector('[data-project-id="bravo"] [data-project-label]')!);
+		await openOrganize();
 		await user.click(await screen.findByRole("menuitem", { name: "Hide project" }));
 		expect(labels()).toEqual(["Alpha"]);
 
@@ -5099,6 +5126,7 @@ describe("Sidebar", () => {
 		expect(sessionsRow()).not.toBeNull();
 
 		await user.click(screen.getByRole("button", { name: "Project actions for Sessions · Build box" }));
+		await openOrganize();
 		await user.click(await screen.findByRole("menuitem", { name: "Hide project" }));
 		expect(sessionsRow()).toBeNull();
 		expect(useSidebarOrderStore.getState().hiddenProjectKeys).toEqual([`remote:m4:${encodeURIComponent(STANDALONE_WORKSPACE_ID)}`]);
@@ -5300,6 +5328,7 @@ describe("Sidebar", () => {
 		expect(labels()).toEqual(["Alpha", "web cloud"]);
 
 		fireEvent.contextMenu(screen.getByText("web cloud"));
+		await openOrganize();
 		await user.click(await screen.findByRole("menuitem", { name: "Hide project" }));
 		expect(labels()).toEqual(["Alpha"]);
 		// Showing the Cloud project again leaves the local project's hide alone.
@@ -5320,6 +5349,7 @@ describe("Sidebar", () => {
 		});
 		const labels = () => Array.from(document.querySelectorAll("[data-project-label]"), (node) => node.textContent);
 		fireEvent.contextMenu(document.querySelector('[data-project-id="bravo"] [data-project-label]')!);
+		await openOrganize();
 		await user.click(await screen.findByRole("menuitem", { name: "Hide project" }));
 
 		const charlieRow = document.querySelector('[data-project-drag-row][data-project-id="charlie"]')!;
@@ -5351,6 +5381,7 @@ describe("Sidebar", () => {
 		expect(order()).toEqual(["Open Second", "Open First"]);
 
 		fireEvent.contextMenu(document.querySelector('[data-project-id="proj-1"] [data-project-label]')!);
+		await openOrganize();
 		await user.click(await screen.findByRole("menuitem", { name: "Hide project" }));
 		await user.click(screen.getByRole("button", { name: "Hidden projects: 1" }));
 		await user.click(screen.getByRole("button", { name: "Show Project One" }));
@@ -5401,6 +5432,7 @@ describe("Sidebar", () => {
 	it("offers Hide project on a local row right after Pin to top", async () => {
 		renderSidebar({ workspaces: [{ ...workspace, id: "alpha", name: "Alpha" }] });
 		fireEvent.contextMenu(document.querySelector('[data-project-id="alpha"] [data-project-label]')!);
+		await openOrganize();
 		const items = await screen.findAllByRole("menuitem");
 		expect(items.indexOf(screen.getByRole("menuitem", { name: "Hide project" }))).toBe(items.indexOf(screen.getByRole("menuitem", { name: /^Pin to top\b/ })) + 1);
 	});

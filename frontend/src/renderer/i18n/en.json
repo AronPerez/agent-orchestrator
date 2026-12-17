@@ -3584,6 +3584,7 @@
 	"shell.pinProject": "Pin to top",
 	"shell.unpinProject": "Unpin",
 	"shell.hideProject": "Hide project",
+	"shell.organizeProject": "Organize",
 	"shell.hideOrchestrator": "Hide orchestrator",
 	"shell.showProject": "Show project",
 	"shell.showOrchestrator": "Show orchestrator",

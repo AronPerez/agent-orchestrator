@@ -62,19 +62,57 @@ export function QuietMachineCaption({ label, host }: { label?: string; host?: Re
 	return <span ref={captionRef} aria-hidden="true" data-machine-caption="" data-quiet-status-text={status ? "icon" : undefined} className="pointer-events-none relative inline-flex min-w-0 items-center justify-end gap-1 text-caption text-passive group-data-[collapsible=icon]:hidden" title={[name, status].filter(Boolean).join(" · ")}><span data-quiet-machine-name="" className="min-w-0 truncate">{name}</span>{status ? <span className="inline-flex shrink-0 items-center gap-0.5"><span data-quiet-status-icon="" className="size-icon-xs shrink-0">{state === "connecting" || machine?.retrying ? <LoaderCircle className="size-icon-xs!" /> : <WifiOff className="size-icon-xs!" />}</span><span data-quiet-status-label="" className="whitespace-nowrap">{status}</span></span> : null}</span>;
 }
 
-export function QuietMachineMenu() {
+function useQuietMachineEntries(): MenuEntry[] {
 	const { t } = useTranslation();
 	const machine = useContext(QuietMachineContext);
-	if (!machine) return null;
+	if (!machine) return [];
 	const { host, retry, remove, retrying } = machine;
-	const entries: MenuEntry[] = [
-		{ kind: "separator", id: "machine-actions" },
+	return [
 		{ kind: "item", id: "machine-project", label: t("remote.addProjectOn", { label: host.label, defaultValue: "New project on {{label}}" }), icon: <Plus aria-hidden="true" className="size-icon-sm" />, disabled: host.status !== "connected", onSelect: () => useUiStore.getState().requestCreateProjectOn(host.hostId) },
 		{ kind: "item", id: "machine-retry", label: t("remote.retry"), icon: <RotateCw aria-hidden="true" />, disabled: host.status === "connecting" || retrying, onSelect: retry },
 		{ kind: "item", id: "machine-settings", label: t("settings.remoteHosts"), icon: <Settings2 aria-hidden="true" />, onSelect: () => useUiStore.getState().openGlobalSettings("remoteHosts", { preserveProject: true }) },
+		{ kind: "separator", id: "machine-remove-sep" },
 		{ kind: "item", id: "machine-remove", label: t("remote.removeHost", { label: host.label }), icon: <Trash2 aria-hidden="true" />, destructive: true, onSelect: remove },
 	];
-	return <MenuEntries entries={entries} />;
+}
+
+/** A saved machine's own actions, for the row that stands for the machine. */
+export function QuietMachineMenu() {
+	return <MenuEntries entries={useQuietMachineEntries()} />;
+}
+
+const EVERYDAY_PROJECT_ACTIONS = new Set(["new-task", "orchestrator", "board", "archive"]);
+const ORGANIZE_ORDER = ["pin", "hide", "copy-path"];
+/** Known actions in their order, then any other in the order it came. */
+const organizeRank = (entry: MenuEntry) => ORGANIZE_ORDER.includes(entry.id) ? ORGANIZE_ORDER.indexOf(entry.id) : ORGANIZE_ORDER.length;
+
+/**
+ * A project row's short menu, the same from its ⋮ button and a right-click:
+ * the everyday actions, settings, then Organize for the rest and, on a saved
+ * machine's project, the machine's own actions under its name. An action this
+ * does not know lands in Organize, so one added upstream is never lost.
+ */
+export function QuietProjectMenu({ build }: { build: () => MenuEntry[] }) {
+	const { t } = useTranslation();
+	const machine = useContext(QuietMachineContext);
+	const machineEntries = useQuietMachineEntries();
+	const actions = build().filter((entry) => entry.kind !== "separator");
+	const destructive = (entry: MenuEntry) => entry.kind === "item" && Boolean(entry.destructive);
+	const everyday = actions.filter((entry) => EVERYDAY_PROJECT_ACTIONS.has(entry.id));
+	const settings = actions.filter((entry) => entry.id === "settings");
+	const rest = actions.filter((entry) => !EVERYDAY_PROJECT_ACTIONS.has(entry.id) && entry.id !== "settings");
+	const organize: MenuEntry[] = [
+		...rest.filter((entry) => !destructive(entry)).sort((a, b) => organizeRank(a) - organizeRank(b)),
+		{ kind: "separator", id: "organize-remove-sep" },
+		...rest.filter(destructive),
+	];
+	return <MenuEntries entries={[
+		...everyday,
+		{ kind: "separator", id: "project-sep" },
+		...settings,
+		...(rest.length ? [{ kind: "submenu" as const, id: "organize", label: t("shell.organizeProject"), items: organize }] : []),
+		...(machine ? [{ kind: "submenu" as const, id: "machine", label: machine.host.label, items: machineEntries }] : []),
+	]} />;
 }
 
 export function QuietProjectChooser({ hosts, mode, disabled, chooseLocal, children }: { hosts: RemoteHost[]; mode: "v1" | "v2"; disabled: boolean; chooseLocal: () => void; children?: ReactNode }) {

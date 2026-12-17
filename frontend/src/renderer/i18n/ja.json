@@ -4319,6 +4319,7 @@
 	"shell.pinProject": "Pin to top",
 	"shell.unpinProject": "Unpin",
 	"shell.hideProject": "プロジェクトを非表示",
+	"shell.organizeProject": "整理",
 	"shell.hideOrchestrator": "オーケストレーターを非表示",
 	"shell.showProject": "プロジェクトを表示",
 	"shell.showOrchestrator": "オーケストレーターを表示",

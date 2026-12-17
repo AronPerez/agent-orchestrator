@@ -4413,6 +4413,7 @@
 	"shell.pinProject": "Pin to top",
 	"shell.unpinProject": "Unpin",
 	"shell.hideProject": "Ocultar proyecto",
+	"shell.organizeProject": "Organizar",
 	"shell.hideOrchestrator": "Ocultar orquestador",
 	"shell.showProject": "Mostrar proyecto",
 	"shell.showOrchestrator": "Mostrar orquestador",
