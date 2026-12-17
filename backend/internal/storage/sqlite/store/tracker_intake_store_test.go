@@ -796,3 +796,84 @@ func TestTrackerIntakeHandledRecordSurvivesSessionDeletion(t *testing.T) {
 		t.Fatalf("handled after session deletion = %+v", handled)
 	}
 }
+
+func TestFailedTrackerCapacityRequiresMatchingTerminalRelease(t *testing.T) {
+	for _, tt := range []struct {
+		name                                  string
+		failed, claim, chat, legacy, wantFree bool
+		launch, release, legacyRelease        string
+	}{
+		{name: "failed matching release", failed: true, claim: true, launch: "launch-current", release: "launch-current", wantFree: true},
+		{name: "unrelated exited", launch: "launch-current", release: "launch-current"},
+		{name: "failed unproven", failed: true, claim: true, launch: "launch-current"},
+		{name: "failed changed generation", failed: true, claim: true, launch: "launch-new", release: "launch-old"},
+		{name: "failed empty generation", failed: true, claim: true},
+		{name: "failed Chat", failed: true, claim: true, chat: true, launch: "launch-current", release: "launch-current"},
+		{name: "successful handled", claim: true, launch: "launch-current", release: "launch-current"},
+		{name: "legacy stale", claim: true, legacy: true, launch: "launch-new", release: "launch-new", legacyRelease: "launch-old"},
+		{name: "legacy matching", claim: true, legacy: true, launch: "launch-current", release: "launch-current", legacyRelease: "launch-current", wantFree: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			st := newTestStore(t)
+			seedProject(t, st, "demo")
+			limits := domain.AutomatedSessionLimits{MaxConcurrent: 1, MaxStartsPerPass: 1}
+			seed := sampleRecord("demo")
+			seed.IssueID = "github:acme/demo#1"
+			seed.Mode = domain.SessionModeTUI
+			seed.Activity.State = domain.ActivityExited
+			seed.Metadata.RuntimeHandleID = "old-runtime"
+			seed.Metadata.RuntimeLaunchID = tt.launch
+			seed.Metadata.RuntimeReleasedLaunchID = tt.release
+			if tt.chat {
+				seed.Mode = domain.SessionModeChat
+			}
+			if tt.release != "" {
+				seed.Metadata.RuntimeLaunchID = tt.release
+			}
+
+			var rec domain.SessionRecord
+			var err error
+			if tt.claim {
+				rec, err = st.CreateTrackerIntakeSession(ctx, seed, limits)
+			} else {
+				rec, err = st.CreateSession(ctx, seed)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.release != "" {
+				if ok, err := st.SetSessionRuntimeReleased(ctx, rec.ID, tt.release); err != nil || !ok {
+					t.Fatalf("record terminal release: ok=%t err=%v", ok, err)
+				}
+				rec.Metadata.RuntimeLaunchID = tt.launch
+				if err := st.UpdateSession(ctx, rec); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if tt.claim {
+				if err := st.ReserveTrackerIntakeRecovery(ctx, rec.ID, domain.TrackerIntakeRecoveryReservation{CapacityReleased: tt.legacy, ReleasedRuntimeLaunchID: tt.legacyRelease}); err != nil {
+					t.Fatal(err)
+				}
+				if tt.failed {
+					err = st.FailTrackerIntakeSession(ctx, rec.ID, time.Now())
+				} else {
+					err = st.CommitTrackerIntakeSession(ctx, rec.ID, time.Now())
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			next := sampleRecord("demo")
+			next.IssueID = "github:acme/demo#2"
+			_, err = st.CreateTrackerIntakeSession(ctx, next, limits)
+			if tt.wantFree && err != nil {
+				t.Fatalf("matching stopped capacity not freed: %v", err)
+			}
+			if !tt.wantFree && !errors.Is(err, ports.ErrAutomatedSessionCapacity) {
+				t.Fatalf("unproven capacity admitted: %v", err)
+			}
+		})
+	}
+}

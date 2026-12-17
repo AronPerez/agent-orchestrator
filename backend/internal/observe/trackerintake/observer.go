@@ -382,6 +382,7 @@ func intakeSessionState(
 ) (map[domain.IssueID]bool, int) {
 	seen := make(map[domain.IssueID]bool)
 	active := make(map[domain.SessionID]struct{})
+	failed := make(map[domain.SessionID]bool)
 	released := make(map[domain.SessionID]domain.TrackerIntakeRecoveryReservation)
 	for _, claim := range pending {
 		if claim.ProjectID != projectID {
@@ -398,6 +399,10 @@ func intakeSessionState(
 		if claim.ProjectID != projectID {
 			continue
 		}
+		if claim.Failed {
+			failed[claim.SessionID] = true
+		}
+
 		seen[claim.IssueID] = true
 		if claim.CapacityReleased {
 			released[claim.SessionID] = domain.TrackerIntakeRecoveryReservation{
@@ -420,7 +425,7 @@ func intakeSessionState(
 			continue
 		}
 		seen[sess.IssueID] = true
-		if sess.Activity.State == domain.ActivityExited {
+		if failed[sess.ID] && domain.NormalizeSessionMode(sess.Mode) != domain.SessionModeChat && sess.RuntimeReleased() {
 			continue
 		}
 

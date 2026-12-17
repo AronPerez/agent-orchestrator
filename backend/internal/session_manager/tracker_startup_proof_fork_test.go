@@ -348,3 +348,76 @@ func (s *trackerStartupLookupBarrierStore) GetPendingTrackerIntakeRecovery(ctx c
 	}
 	return s.Store.GetPendingTrackerIntakeRecovery(ctx, id)
 }
+
+func TestTrackerStartupReapsFailedOwnerWithoutReplacement(t *testing.T) {
+	for _, tt := range []struct {
+		name             string
+		reserved         string
+		launch           string
+		probe            ports.FencedProbeResult
+		replacementAlive bool
+		wantDestroy      int
+	}{
+		{name: "workspace only", wantDestroy: 1},
+		{name: "absent replacement", reserved: "other-runtime", launch: "other-launch", probe: ports.FencedProbeResult{Liveness: ports.FencedDead, Reason: ports.FencedReasonExactAbsent}, wantDestroy: 1},
+		{name: "unknown replacement", reserved: "other-runtime", launch: "other-launch", probe: ports.FencedProbeResult{Liveness: ports.FencedUnknown, Reason: ports.FencedReasonProbeFailed}},
+		{name: "live replacement", reserved: "other-runtime", launch: "other-launch", probe: ports.FencedProbeResult{Liveness: ports.FencedAlive, Reason: ports.FencedReasonExactMatch}, replacementAlive: true},
+		{name: "shared handle", reserved: "prior-runtime", launch: "other-launch", probe: ports.FencedProbeResult{Liveness: ports.FencedUnknown, Reason: ports.FencedReasonGenerationMismatch}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			st := sqlitetest.MustOpen(t)
+			if err := st.UpsertProject(ctx, domain.ProjectRecord{ID: "mer", Config: testRoleAgents()}); err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now().UTC()
+			rec, err := st.CreateTrackerIntakeSession(ctx, domain.SessionRecord{ProjectID: "mer", IssueID: "github:acme/mer#leaked", Kind: domain.KindWorker, Harness: domain.HarnessFake, Mode: domain.SessionModeTUI, Activity: domain.Activity{State: domain.ActivityExited}, IsTerminated: true, CreatedAt: now, UpdatedAt: now, Metadata: domain.SessionMetadata{WorkspacePath: "/ws/leaked", Branch: "ao/leaked/root", RuntimeHandleID: "prior-runtime", RuntimeLaunchID: "prior-launch"}}, domain.AutomatedSessionLimits{MaxConcurrent: 1, MaxStartsPerPass: 1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			owner := domain.TrackerIntakeRecoveryReservation{WorkspacePath: "/ws/leaked"}
+			if tt.reserved != "" {
+				owner.RuntimeHandleIDs = []string{tt.reserved}
+				owner.RuntimeLaunchID = tt.launch
+			}
+			if err := st.ReserveTrackerIntakeRecovery(ctx, rec.ID, owner); err != nil {
+				t.Fatal(err)
+			}
+			before, found, err := st.GetSession(ctx, rec.ID)
+			if err != nil || !found {
+				t.Fatal(err)
+			}
+			rt := &fakeRuntime{aliveByHandle: map[string]bool{"prior-runtime": true}, fencedResult: tt.probe}
+			if tt.reserved != "prior-runtime" && tt.reserved != "" {
+				rt.aliveByHandle[tt.reserved] = tt.replacementAlive
+			}
+			ws := &fakeWorkspace{}
+			lcm := lifecycle.New(st, nil)
+			m := New(Deps{Store: st, Runtime: rt, Workspace: ws, Lifecycle: lcm, BackgroundContext: ctx})
+			lcm.SetSessionOperationGate(m)
+			if err := m.Reconcile(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if rt.destroyed != tt.wantDestroy {
+				t.Fatalf("runtime destroy=%d, want%d", rt.destroyed, tt.wantDestroy)
+			}
+			if err := m.reconcileReap(ctx, before); err != nil {
+				t.Fatal(err)
+			}
+			if rt.destroyed != tt.wantDestroy {
+				t.Fatalf("repeated reap destroy=%d, want%d", rt.destroyed, tt.wantDestroy)
+			}
+			current, found, err := st.GetSession(ctx, rec.ID)
+			if err != nil || !found || !reflect.DeepEqual(before, current) {
+				t.Fatalf("reap changed stored owner: found=%t err=%v current=%+v", found, err, current)
+			}
+			if rt.created != 0 || ws.destroyed != 0 || ws.projectDestroyed != 0 {
+				t.Fatal("reap replayed a task or touched the workspace")
+			}
+			if tt.wantDestroy == 0 && !rt.aliveByHandle["prior-runtime"] {
+				t.Fatal("uncertain or replacement owner was destroyed")
+			}
+		})
+	}
+}

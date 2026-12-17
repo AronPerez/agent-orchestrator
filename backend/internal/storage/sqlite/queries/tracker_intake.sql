@@ -50,7 +50,18 @@ FROM (
       AND issue_id IS NOT NULL
       AND trim(issue_id) <> ''
       AND is_terminated = FALSE
-      AND activity_state <> 'exited'
+      AND NOT EXISTS (
+          SELECT 1
+          FROM tracker_intake_handled AS failed_claim
+          WHERE failed_claim.session_id = sessions.id
+            AND failed_claim.state = 'handled'
+            AND json_type(failed_claim.recovery_state, '$.failed') = 'text'
+            AND trim(json_extract(failed_claim.recovery_state, '$.failed')) <> ''
+            AND sessions.session_mode = 'tui'
+            AND sessions.activity_state = 'exited'
+            AND sessions.runtime_launch_id <> ''
+            AND sessions.runtime_launch_id = sessions.runtime_released_launch_id
+      )
       AND NOT EXISTS (
           SELECT 1
           FROM tracker_intake_handled AS released_claim

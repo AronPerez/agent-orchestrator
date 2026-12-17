@@ -52,3 +52,30 @@ func (m *Manager) checkStartupTrackerIntakeRuntime(ctx context.Context, rec doma
 	m.fenceStatusRecoveryFromReaper(rec.ID)
 	return true, errors.Errorf("verify startup tracker intake runtime ownership (%s): %w", lastReason, ports.ErrRuntimeProbeInconclusive)
 }
+
+func (m *Manager) failedTrackerIntakeReapNeedsFence(ctx context.Context, rec domain.SessionRecord, owner domain.TrackerIntakeRecoveryReservation) bool {
+	if owner.DeliveryPossible || owner.ControllerPossible || owner.RelaunchPublished || strings.TrimSpace(owner.ControllerGeneration) != "" || trackerIntakeRuntimeTeardownOutstanding(owner) {
+		return true
+	}
+	handles := uniqueTrackerIntakeHandles(owner.RuntimeHandleIDs)
+	launch := strings.TrimSpace(owner.RuntimeLaunchID)
+	if len(handles) == 0 {
+		return launch != ""
+	}
+	if launch == "" {
+		return true
+	}
+	for _, id := range handles {
+		if id == strings.TrimSpace(rec.Metadata.RuntimeHandleID) {
+			return true
+		}
+		proof := m.runtime.ProbeFencedRuntime(ctx, ports.FencedRuntimeRef{Handle: ports.RuntimeHandle{ID: id}, SessionID: rec.ID, Generation: launch, NativeIdentity: strings.TrimSpace(rec.Metadata.AgentSessionID)})
+		if proof.Liveness != ports.FencedDead || (proof.Reason != ports.FencedReasonExactAbsent && proof.Reason != ports.FencedReasonExactExited && proof.Reason != ports.FencedReasonBackendAbsent) {
+			return true
+		}
+		if alive, err := m.runtime.IsAlive(ctx, ports.RuntimeHandle{ID: id}); err != nil || alive {
+			return true
+		}
+	}
+	return false
+}

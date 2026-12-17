@@ -6401,9 +6401,9 @@ func (m *Manager) reconcileReap(ctx context.Context, snapshot domain.SessionReco
 	}
 
 	if rec.IssueID != "" {
-		if _, failed, err := m.store.GetFailedTrackerIntakeRecovery(ctx, rec.ID); err != nil {
+		if owner, failed, err := m.store.GetFailedTrackerIntakeRecovery(ctx, rec.ID); err != nil {
 			return errors.Errorf("reconcile reap %s: inspect failed tracker intake owner: %w", rec.ID, err)
-		} else if failed {
+		} else if failed && m.failedTrackerIntakeReapNeedsFence(ctx, rec, owner) {
 			return nil
 		}
 	}

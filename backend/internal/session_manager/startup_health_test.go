@@ -290,6 +290,8 @@ func TestStartupHealthPendingDeliveredTrackerChatReattachesWithoutReplay(t *test
 
 func TestStartupHealthPendingDeliveredTrackerChatRunsPastAsyncClaimInspection(t *testing.T) {
 	m, st, rt, ws := newManager()
+	m.reconcileWorkers = 2
+	rt.aliveByHandle = map[string]bool{"slow-runtime": true}
 	rec := startupChatRecord()
 	rec.ID = "mer-chat-intake-async-claim"
 	rec.IssueID = "github:acme/mer#461"
@@ -311,6 +313,11 @@ func TestStartupHealthPendingDeliveredTrackerChatRunsPastAsyncClaimInspection(t 
 	checked := make(chan ChatStart, 1)
 	launcher := &healthCheckLauncher{onStart: func(cfg ChatStart) {
 		if cfg.SessionID == rec.ID {
+			select {
+			case <-barrier.started:
+			case <-barrier.release:
+				return
+			}
 			checked <- cfg
 		}
 	}}
@@ -352,6 +359,10 @@ func TestStartupHealthPendingDeliveredTrackerChatRunsPastAsyncClaimInspection(t 
 	if err := m.WaitBackgroundWorkers(waitCtx); err != nil {
 		t.Fatal(err)
 	}
+	if len(launcher.checks) != 1 || !launcher.checks[0].ReconnectOnly {
+		t.Fatalf("pending delivered chat reconnects=%+v, want one reconnect-only start", launcher.checks)
+	}
+
 	if st.trackerIntakePending[key] != "" || st.trackerIntakeHandled[key] != rec.ID {
 		t.Fatalf("pending=%q handled=%q", st.trackerIntakePending[key], st.trackerIntakeHandled[key])
 	}

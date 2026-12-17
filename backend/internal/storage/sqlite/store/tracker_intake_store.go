@@ -441,6 +441,7 @@ func (s *Store) ListTrackerIntakeHandled(ctx context.Context, projectID domain.P
 			}
 		}
 		out = append(out, domain.TrackerIntakeHandledRecord{
+			Failed:                       strings.TrimSpace(recovery.Failed) != "",
 			ProjectID:                    domain.ProjectID(row.ProjectID),
 			IssueID:                      issueID,
 			SessionID:                    domain.SessionID(row.SessionID),

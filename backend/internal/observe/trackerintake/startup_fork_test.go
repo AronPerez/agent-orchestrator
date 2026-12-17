@@ -202,3 +202,84 @@ func TestStartupClaimListFailureHoldsWatcherUntilSafeRetry(t *testing.T) {
 		t.Fatalf("retry swept active claim: pending=%t err=%v", pending, err)
 	}
 }
+
+func TestFailedTrackerCapacityRequiresMatchingTerminalRelease(t *testing.T) {
+	for _, tt := range []struct {
+		name                                  string
+		failed, claim, chat, legacy, wantFree bool
+		launch, release, legacyRelease        string
+	}{
+		{name: "failed matching release", failed: true, claim: true, launch: "launch-current", release: "launch-current", wantFree: true},
+		{name: "unrelated exited", launch: "launch-current", release: "launch-current"},
+		{name: "failed unproven", failed: true, claim: true, launch: "launch-current"},
+		{name: "failed changed generation", failed: true, claim: true, launch: "launch-new", release: "launch-old"},
+		{name: "failed empty generation", failed: true, claim: true},
+		{name: "failed Chat", failed: true, claim: true, chat: true, launch: "launch-current", release: "launch-current"},
+		{name: "successful handled", claim: true, launch: "launch-current", release: "launch-current"},
+		{name: "legacy stale", claim: true, legacy: true, launch: "launch-new", release: "launch-new", legacyRelease: "launch-old"},
+		{name: "legacy matching", claim: true, legacy: true, launch: "launch-current", release: "launch-current", legacyRelease: "launch-current", wantFree: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			st := sqlitetest.MustOpen(t)
+			limits := domain.AutomatedSessionLimits{MaxConcurrent: 1, MaxStartsPerPass: 1}
+			if err := st.UpsertProject(ctx, domain.ProjectRecord{ID: "demo", RepoOriginURL: "https://github.com/acme/demo.git", Config: domain.ProjectConfig{TrackerIntake: domain.TrackerIntakeConfig{Enabled: true, Assignee: "alice", Limits: limits}}}); err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now().UTC()
+			seed := domain.SessionRecord{ProjectID: "demo", IssueID: "github:acme/demo#1", Kind: domain.KindWorker, Harness: domain.HarnessFake, Mode: domain.SessionModeTUI, Activity: domain.Activity{State: domain.ActivityExited}, CreatedAt: now, UpdatedAt: now, Metadata: domain.SessionMetadata{RuntimeHandleID: "old-runtime", RuntimeLaunchID: tt.launch, RuntimeReleasedLaunchID: tt.release}}
+			if tt.chat {
+				seed.Mode = domain.SessionModeChat
+			}
+			if tt.release != "" {
+				seed.Metadata.RuntimeLaunchID = tt.release
+			}
+
+			var rec domain.SessionRecord
+			var err error
+			if tt.claim {
+				rec, err = st.CreateTrackerIntakeSession(ctx, seed, limits)
+			} else {
+				rec, err = st.CreateSession(ctx, seed)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.release != "" {
+				if ok, err := st.SetSessionRuntimeReleased(ctx, rec.ID, tt.release); err != nil || !ok {
+					t.Fatalf("record terminal release: ok=%t err=%v", ok, err)
+				}
+				rec.Metadata.RuntimeLaunchID = tt.launch
+				if err := st.UpdateSession(ctx, rec); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if tt.claim {
+				if err := st.ReserveTrackerIntakeRecovery(ctx, rec.ID, domain.TrackerIntakeRecoveryReservation{CapacityReleased: tt.legacy, ReleasedRuntimeLaunchID: tt.legacyRelease}); err != nil {
+					t.Fatal(err)
+				}
+				if tt.failed {
+					err = st.FailTrackerIntakeSession(ctx, rec.ID, now)
+				} else {
+					err = st.CommitTrackerIntakeSession(ctx, rec.ID, now)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			tracker := &fakeTracker{issues: []domain.Issue{{ID: domain.TrackerID{Provider: domain.TrackerProviderGitHub, Native: "acme/demo#2"}, State: domain.IssueOpen, Assignees: []string{"alice"}}}}
+			spawner := &fakeSpawner{}
+			if err := New(singleResolver(tracker), st, spawner, Config{Logger: discardLogger()}).Poll(ctx); err != nil {
+				t.Fatal(err)
+			}
+			want := 0
+			if tt.wantFree {
+				want = 1
+			}
+			if len(spawner.calls) != want {
+				t.Fatalf("starts=%d, want%d under MaxConcurrent1", len(spawner.calls), want)
+			}
+		})
+	}
+}
