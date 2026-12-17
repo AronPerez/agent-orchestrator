@@ -158,3 +158,20 @@ func TestLoopbackTunnelRefusesAnotherHost(t *testing.T) {
 		}
 	}
 }
+
+func TestLoopbackTunnelIsOffByDefault(t *testing.T) {
+	st := &authState{}
+	st.setHash(mobilebridge.HashPassword("secret12"))
+	m := NewLANManager(http.NotFoundHandler(), st, 0, slog.Default(), nil)
+	lanPort, err := m.Start(0)
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	t.Cleanup(func() { _ = m.Stop(context.Background()) })
+	echo := startEcho(t)
+
+	_, resp, err := dialLoopbackTunnel(lanPort, echo, "secret12")
+	if err == nil || resp == nil || resp.StatusCode != http.StatusNotFound || resp.Header.Get(loopbackRefusedHeader) != "" {
+		t.Fatalf("tunnel while off: err=%v resp=%v, want a plain 404", err, resp)
+	}
+}
