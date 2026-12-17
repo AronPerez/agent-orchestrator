@@ -23,7 +23,8 @@ Full path — prereqs, project registration, verification, pitfalls:
 | `mobile-web-server.sh`   | launchd wrapper for the mobile FE — Expo/Metro on the LAN at `:8081` (serves `packages/mobile`)                                                                                   |
 | `ao-svc`                 | `up/down/status` for the env + `mobile-web` jobs; `reload` rebuilds the `ao` CLI and refreshes `~/.ao/bin/ao`                                                                     |
 | `daemon-build.sh`        | builds `ao` from `backend/` and installs it on PATH (`~/.local/bin/ao` → `~/.cache/aoagents/.../ao`)                                                                              |
-| `install-desktop-app.sh` | build + install the desktop Electron app locally (macOS): `npm run make`, ao CLI rebuild, deep ad-hoc re-sign (fixes launchd error 162 on unsigned builds), de-quarantine, launch |
+| `install-build.sh`       | refresh Go and frontend dependencies, then install the desktop app on this Mac. Add `--remote` for a self-hosted Mac. |
+| `install-desktop-app.sh` | package, sign, install and launch the desktop app on macOS. Installs the self-hosted daemon unless given `--no-daemon`. |
 | `bootstrap-fork-host.sh` | one command on a fresh Debian/Ubuntu x64 or arm64 host: builds this fork's daemon from `--ref` (default `develop`) and installs it as a systemd user service through upstream's `setup-self-hosted.sh`; re-run to upgrade; `ssh -t user@box 'bash -s -- --lan' < scripts/bootstrap-fork-host.sh` runs it from your laptop. Its test: `bash scripts/bootstrap-fork-host.test.sh {default|lan-ref|bundle|unsupported}` |
 
 The plists at `~/Library/LaunchAgents/dev.agent-orchestrator.{env,mobile-web}.plist`
@@ -66,24 +67,36 @@ run `install-desktop-app.sh` (below). Live agents keep their old argv across a
 daemon replace; to pick up new flags/config, cycle each session:
 `ao session kill <id> && ao session restore <id>`.
 
-## Install the desktop app locally
+## Install a new build on a Mac
 
-A local `npm run make` produces an **ad-hoc-signed** app (no Apple Developer
-ID). macOS auto-update refuses it (its signature can't satisfy the installed
-app's code requirement), and the default electron-forge ad-hoc signature is
-often broken for a customized bundle, so `open` fails with launchd error 162.
-`install-desktop-app.sh` does the manual dance instead:
+Run one command on the target Mac from the checkout you want to install.
 
 ```sh
-scripts/install-desktop-app.sh                 # build + install + launch (spawns its bundled daemon)
-scripts/install-desktop-app.sh --skip-build    # reinstall an existing build; --help for all flags
+./scripts/install-build.sh            # Desktop only
+./scripts/install-build.sh --remote   # Desktop and self-hosted daemon with LAN access
 ```
 
-The app and its bundled daemon come from the same `npm run make`, so they always
-match. Don't mutate the tree mid-run: a running daemon with a _different_
+Add `--no-launch` to either command to leave the app closed. The script needs Go,
+Xcode Command Line Tools, nvm and the Node version in the repo's `.nvmrc`.
+It runs `go work use ./backend`, `go work sync` and `go work vendor` at the repo
+root, then `nvm use` and `npm ci` in `frontend/`. It builds the current checkout
+without pulling changes.
+
+The wrapper calls `install-desktop-app.sh --no-daemon` by default. With
+`--remote`, the desktop installer also runs `setup-self-hosted.sh --app` once
+using the newly installed app. This updates the service and CLI from the same
+build and enables LAN access. No separate setup command is needed.
+
+**Packaging.** The desktop installer switches to Node 24 for `npm run package`
+because Electron Forge can hang on Node 26. It re-signs local ad-hoc builds to
+avoid launchd error 162. macOS auto-update refuses ad-hoc builds, so rerun the
+wrapper to update. To reinstall an existing build without refreshing dependencies,
+run `scripts/install-desktop-app.sh --skip-build` and add `--no-daemon` for a
+desktop-only install.
+
+Don't mutate the tree mid-run. A running daemon with a _different_
 `buildIdentity` (git revision + `-dirty`, reported in `/healthz`) surfaces as a
-"different build" error instead of a clean takeover. The script also rebuilds
-the `ao` CLI to the same commit unless `--no-daemon`.
+"different build" error instead of a clean takeover.
 
 **Update feed.** `forge.config.ts` bakes the GitHub repo the app's updater
 polls from `AO_RELEASE_REPO`, defaulting to upstream — so a plain
@@ -93,11 +106,11 @@ sets `AO_RELEASE_REPO` from this checkout's `origin` remote (an explicit
 bake). This fork publishes no releases, so the updater stays quiet instead of
 offering upstream's app.
 
-**Updating the client on another Mac.** There is no release channel; rebuild
-from source there (it needs Go, Node and the Xcode CLT):
+**Updating a desktop client over SSH.** Add `--remote` only if that Mac also
+hosts sessions for other devices.
 
 ```sh
-ssh -t user@othermac 'cd ~/dev/agent-orchestrator && git pull --ff-only && scripts/install-desktop-app.sh'
+ssh -t user@othermac 'cd ~/dev/agent-orchestrator && git pull --ff-only && ./scripts/install-build.sh'
 ```
 
 It quits the running app, installs, re-signs, and launches in that Mac's GUI
