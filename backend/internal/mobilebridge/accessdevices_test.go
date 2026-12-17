@@ -89,11 +89,11 @@ func TestAccessDevicesIssueScopedPersistsCapabilities(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := devices.IssueScoped("Not actually scoped", "cli", []string{"", "  "}, now); !errors.Is(err, ErrInvalidDeviceScopes) {
+	if _, _, _, err := devices.IssueScopedByClient("Not actually scoped", "cli", []string{"", "  "}, "", "", now); !errors.Is(err, ErrInvalidDeviceScopes) {
 		t.Fatalf("blank scoped issuance = %v, want ErrInvalidDeviceScopes", err)
 	}
 
-	issued, token, err := devices.IssueScoped("Agent coordination", "cli", []string{DeviceScopeAgentCoordination}, now)
+	issued, token, _, err := devices.IssueScopedByClient("Agent coordination", "cli", []string{DeviceScopeAgentCoordination}, "", "", now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,14 +171,14 @@ func TestAccessDevicesScopedIssuerPersistsAndCanBeRevoked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	accountDevice, accountToken, err := devices.IssueScopedBy(
-		"Account agent", "cli", []string{DeviceScopeAgentCoordination}, SharedAccount, now,
+	accountDevice, accountToken, _, err := devices.IssueScopedByClient(
+		"Account agent", "cli", []string{DeviceScopeAgentCoordination}, SharedAccount, "", now,
 	)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, passwordToken, err := devices.IssueScopedBy(
-		"Password agent", "cli", []string{DeviceScopeAgentCoordination}, SharedPassword, now.Add(time.Minute),
+	_, passwordToken, _, err := devices.IssueScopedByClient(
+		"Password agent", "cli", []string{DeviceScopeAgentCoordination}, SharedPassword, "", now.Add(time.Minute),
 	)
 	if err != nil {
 		t.Fatal(err)

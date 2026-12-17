@@ -16,7 +16,7 @@ func TestRemovalWaitsForAWriteWhileLive(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			dev, _, err := r.IssueScoped("Decision sync from laptop", "darwin", []string{DeviceScopeDecisionSync}, time.Now())
+			dev, _, _, err := r.IssueScopedByClient("Decision sync from laptop", "darwin", []string{DeviceScopeDecisionSync}, "", "", time.Now())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -52,11 +52,11 @@ func TestOnlyTheRemovedDeviceWaitsForItsWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	scopes := []string{DeviceScopeDecisionSync}
-	a, _, err := r.IssueScoped("Decision sync from a", "darwin", scopes, time.Now())
+	a, _, _, err := r.IssueScopedByClient("Decision sync from a", "darwin", scopes, "", "", time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, _, err := r.IssueScoped("Decision sync from b", "darwin", scopes, time.Now())
+	b, _, _, err := r.IssueScopedByClient("Decision sync from b", "darwin", scopes, "", "", time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}

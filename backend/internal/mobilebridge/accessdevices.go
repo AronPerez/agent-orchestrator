@@ -152,20 +152,6 @@ func (r *AccessDevices) Issue(name, platform string, now time.Time) (AccessDevic
 	return device, token, err
 }
 
-// IssueScoped registers a new device token carrying the given capability
-// scopes. Full app credentials are issued only through Issue.
-func (r *AccessDevices) IssueScoped(name, platform string, scopes []string, now time.Time) (AccessDevice, string, error) {
-	return r.IssueScopedBy(name, platform, scopes, "", now)
-}
-
-// IssueScopedBy registers a scoped token and records the full credential that
-// delegated its authority. An empty issuer is accepted for callers that do not
-// have an authentication context; network issuance always supplies one.
-func (r *AccessDevices) IssueScopedBy(name, platform string, scopes []string, issuer string, now time.Time) (AccessDevice, string, error) {
-	device, token, _, err := r.IssueScopedByClient(name, platform, scopes, issuer, "", now)
-	return device, token, err
-}
-
 // IssueScopedByClient registers a scoped token for one stable originating
 // client. A retry atomically replaces the prior token for the same exact scopes
 // and client ID, even if the full parent credential changed after a lost
