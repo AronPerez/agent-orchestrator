@@ -55,7 +55,6 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/browserruntime"
 	"github.com/aoagents/agent-orchestrator/backend/internal/browserstream"
 	"github.com/aoagents/agent-orchestrator/backend/internal/caller"
-	"github.com/aoagents/agent-orchestrator/backend/internal/cdc"
 	"github.com/aoagents/agent-orchestrator/backend/internal/clienttz"
 	"github.com/aoagents/agent-orchestrator/backend/internal/codexops"
 	"github.com/aoagents/agent-orchestrator/backend/internal/config"
@@ -476,16 +475,7 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 	}
 	messenger := newSessionMessenger(store, runtimeAdapter, log, agents)
 
-	// A staged decision identity repair changes the host identity, so it
-	// finishes before the identity is read.
-	resumeDecisionRepair(ctx, cfg.DataDir, store, log)
-	// A call synced to this machine before it understood the reason for a
-	// recommendation was stored without it; read it again from its entries.
-	if n, err := store.BackfillDecisionRecommendWhy(ctx); err != nil {
-		log.Warn("could not restore the reason on older decision calls", "restored", n, "err", err)
-	} else if n > 0 {
-		log.Info("restored the reason on older decision calls", "restored", n)
-	}
+	restoreForkDecisions(ctx, cfg.DataDir, store, log)
 	// Stable, machine-bound host identity, served by the unauthenticated
 	// GET /api/v1/identity probe. A failure here is not fatal: the probe then
 	// answers 501 and the phone falls back to pairing without identity
@@ -1020,13 +1010,7 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 	})
 	lifecycleMessenger.Bind(sessionLifecycleMessenger{sessMgr})
 	lcStack.LCM.SetCompletionTerminator(sessMgr)
-	// #114 effects 3+4: lifecycle verifies a hook-reported exit against the
-	// supervisor before believing it, and delivery heals a stale exited state.
-	// A runtime without the strict inspector simply leaves both unprobed.
-	sessMgr.SetStaleExitClearer(lcStack.LCM)
-	if insp, ok := sessMgr.RuntimeExactInspector(); ok {
-		lcStack.LCM.SetExitInspector(insp)
-	}
+	wireForkExitInspection(sessMgr, lcStack)
 	lcStack.LCM.SetArchiveOnMergeEnabled(settingsSvc.ArchiveOnMergeEnabled)
 	settingsSvc.SetArchiveOnMergeObserver(func() {
 		go func() {
@@ -1694,57 +1678,49 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 	// PUT /devices/availability, and only then do new sessions hear of them.
 	sessMgr.SetDevicesOffered(deviceSvc.Offered)
 	srv, err := httpd.NewWithDeps(cfg, log, termMgr, httpd.APIDeps{
-		ForkPurgeAgentSwitchReports: store.PurgeForkAgentSwitchReports,
-		SessionForks:                sessionForkSvc,
-		Awake:                       awakeSvc,
-		Projects:                    projectSvc,
-		ArtifactVersions:            lcStack.ArtifactVersions,
-		HostID:                      hostIdentity.HostID,
-		Endpoints:                   bs,
-		HostUpdate:                  hostupdate.New(cfg.Telemetry.AppVersion, cfg.DataDir, browserBroker),
-		Agents:                      agentSvc,
-		CodexAccounts:               agentSvc,
-		AgentAccounts:               freshAccountUsage{agentAccountSvc, usagePipeline},
-		SystemChecks:                systemChecks,
-		Installer:                   systemInstall,
-		ComputerUse:                 computerUse,
-		Sessions:                    sessionSvc,
-		SessionMoves:                sessionSvc,
-		Automations:                 automationSvc,
-		Backlog:                     backlogSvc,
-		PRWatches:                   prWatches,
-		DesktopWorkspaces:           sessionSvc,
-		PRs:                         prActions,
-		Reviews:                     reviewSvc,
-		Notifications:               notifier,
-		Reports:                     reportSvc,
-		Decisions:                   decisionSvc,
-		DecisionCards:               decisionsvc.NewCards(decisionsvc.CardsDeps{Service: decisionSvc, Store: store}),
-		DecisionSync:                decisionSync.server,
-		DecisionPeers:               decisionsync.PeerService{Peers: decisionSync.peers, Scheduler: decisionSync.scheduler},
-		DecisionIdentity:            decisionSync.repairer,
-		NotificationStream:          notificationHub,
-		Push:                        pushRegistry,
-		Webhook:                     webhooks,
-		Attention:                   desktopAttention,
-		Presence:                    presenceTracker,
-		ClientTimeZone:              clienttz.NewRecorder(ctx, cfg.DataDir),
-		DeviceRoster:                deviceRoster,
-		DeviceLive:                  presenceTracker,
-		DeviceAccess:                bs,
-		AccessDevices:               accessDevices,
-		Access:                      agentTokens,
-		Import:                      importsvc.New(importsvc.Deps{Store: store}),
-		SessionImport:               sessionImportSvc,
-		Directories:                 fsbrowsersvc.New(),
-		ShellTerminals:              shellTermSvc,
-		PaneTerminals:               shellTermSvc,
-		Bots:                        botDeletes,
-		BotFolders:                  botSvc,
-		Connectors:                  connectorSvc,
-		AgentAuth:                   agentAuthSvc,
-		ShareLinks:                  sessionSvc.ShareLinks(),
-		RepoSetup:                   reposetup.New(reposetup.Deps{}),
+		SessionForks:       sessionForkSvc,
+		Awake:              awakeSvc,
+		Projects:           projectSvc,
+		ArtifactVersions:   lcStack.ArtifactVersions,
+		ShareLinks:         sessionSvc.ShareLinks(),
+		HostID:             hostIdentity.HostID,
+		Endpoints:          bs,
+		HostUpdate:         hostupdate.New(cfg.Telemetry.AppVersion, cfg.DataDir, browserBroker),
+		Agents:             agentSvc,
+		CodexAccounts:      agentSvc,
+		AgentAccounts:      freshAccountUsage{agentAccountSvc, usagePipeline},
+		SystemChecks:       systemChecks,
+		Installer:          systemInstall,
+		ComputerUse:        computerUse,
+		Sessions:           sessionSvc,
+		SessionMoves:       sessionSvc,
+		Automations:        automationSvc,
+		DesktopWorkspaces:  sessionSvc,
+		PRs:                prActions,
+		Reviews:            reviewSvc,
+		Notifications:      notifier,
+		Reports:            reportSvc,
+		NotificationStream: notificationHub,
+		Push:               pushRegistry,
+		Webhook:            webhooks,
+		Attention:          desktopAttention,
+		Presence:           presenceTracker,
+		ClientTimeZone:     clienttz.NewRecorder(ctx, cfg.DataDir),
+		DeviceRoster:       deviceRoster,
+		DeviceLive:         presenceTracker,
+		DeviceAccess:       bs,
+		AccessDevices:      accessDevices,
+		Access:             agentTokens,
+		Import:             importsvc.New(importsvc.Deps{Store: store}),
+		SessionImport:      sessionImportSvc,
+		Directories:        fsbrowsersvc.New(),
+		ShellTerminals:     shellTermSvc,
+		PaneTerminals:      shellTermSvc,
+		Bots:               botDeletes,
+		BotFolders:         botSvc,
+		RepoSetup:          reposetup.New(reposetup.Deps{}),
+		Connectors:         connectorSvc,
+		AgentAuth:          agentAuthSvc,
 		AgentMCP: agentmcp.New(agentmcp.Deps{
 			Binary: func(ctx context.Context, h domain.AgentHarness) (string, error) {
 				if h == domain.HarnessCodex {
@@ -1759,49 +1735,47 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 				return ptyexec.Spawn(ctx, argv, env, 24, 4000)
 			},
 		}),
-		GitHub:              newGitHubStatusService(githubpat.New(cfg.DataDir), prReader),
-		GitHubRepos:         githubRepos,
-		Conversations:       sessionConversationService{Service: chatSvc, sessions: sessMgr, subagents: subagents},
-		ConversationSearch:  store,
-		TaskStatus:          taskStatus,
-		Settings:            settingsSvc,
-		ClaudeInChrome:      chromeStatus,
-		CDC:                 store,
-		Events:              cdcPipe.Broadcaster,
-		Activity:            hookActivity,
-		PRRefresh:           reviewRefresher,
-		CreatedPRs:          createdPRs,
-		NativeSessions:      nativeSessions,
-		TerminalReplies:     agents,
-		UsageHooks:          usageHooks,
-		UsageSummary:        freshUsageSummary{usagesvc.NewSummaryReader(store), usagePipeline},
-		UsageReport:         freshUsageReport{usageReportReader(store, usagePricing), usagePipeline},
-		UsageLimitHistory:   usagesvc.NewLimitHistoryReader(store, agentAccountSvc),
-		UsageLimitSetting:   store,
-		UsageProviderLimits: newProviderLimits(cfg),
-		UsagePrices:         usagePrices(usagePricing),
-		SessionMemory:       memoryReader,
-		SessionSteps:        lcStack.LCM,
-		LatestMessages:      store,
-		Telemetry:           telemetrySink,
-		TelemetryIdentity:   telemetryIdentity,
-		LifetimeSessions:    store.LifetimeSessions,
-		LifetimeWork:        store.LifetimeWorkSessions,
-		DaemonVersion:       cfg.Telemetry.AppVersion,
-		TaskChanges:         chatSvc.SubscribeBackgroundTasks,
+		GitHub:             newGitHubStatusService(githubpat.New(cfg.DataDir), prReader),
+		GitHubRepos:        githubRepos,
+		Conversations:      sessionConversationService{Service: chatSvc, sessions: sessMgr, subagents: subagents},
+		ConversationSearch: store,
+		TaskStatus:         taskStatus,
+		Settings:           settingsSvc,
+		ClaudeInChrome:     chromeStatus,
+		CDC:                store,
+		Events:             cdcPipe.Broadcaster,
+		TaskChanges:        chatSvc.SubscribeBackgroundTasks,
+		Activity:           hookActivity,
+		PRRefresh:          reviewRefresher,
+		CreatedPRs:         createdPRs,
+		NativeSessions:     nativeSessions,
+		TerminalReplies:    agents,
+		UsageHooks:         usageHooks,
+		UsageSummary:       freshUsageSummary{usagesvc.NewSummaryReader(store), usagePipeline},
+		UsageReport:        freshUsageReport{usageReportReader(store, usagePricing), usagePipeline},
+		UsageLimitHistory:  usagesvc.NewLimitHistoryReader(store, agentAccountSvc),
+		UsageLimitSetting:  store,
+		UsagePrices:        usagePrices(usagePricing),
+		SessionMemory:      memoryReader,
+		SessionSteps:       lcStack.LCM,
+		LatestMessages:     store,
+		Telemetry:          telemetrySink,
+		TelemetryIdentity:  telemetryIdentity,
+		LifetimeSessions:   store.LifetimeSessions,
+		LifetimeWork:       store.LifetimeWorkSessions,
+		DaemonVersion:      cfg.Telemetry.AppVersion,
 		UsageFlush: func(ctx context.Context) {
 			if usage != nil {
 				usage.flush(ctx, false)
 			}
 		},
-		Mobile:             mc,
-		BrowserLive:        browserLive,
-		BrowserRuntime:     browserBroker,
 		SessionStateCounts: sessionStates.Counts,
 		SessionStatesQuit: func(ctx context.Context, method string, hidden bool) {
 			// The desktop stops waiting after 1 s; finish the send regardless.
 			sessionStates.Quit(context.WithoutCancel(ctx), method, hidden)
 		},
+		Mobile:      mc,
+		BrowserLive: browserLive,
 		DevImport: devimportsvc.New(devimportsvc.Deps{
 			Store:         store,
 			TargetDataDir: cfg.DataDir,
@@ -1821,6 +1795,17 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 		Devices:                  deviceSvc,
 		SessionCapabilities:      browserAuthority,
 		ShellPreviewCapabilities: shellTermSvc,
+
+		ForkPurgeAgentSwitchReports: store.PurgeForkAgentSwitchReports,
+		Backlog:                     backlogSvc,
+		PRWatches:                   prWatches,
+		Decisions:                   decisionSvc,
+		DecisionCards:               decisionsvc.NewCards(decisionsvc.CardsDeps{Service: decisionSvc, Store: store}),
+		DecisionSync:                decisionSync.server,
+		DecisionPeers:               decisionsync.PeerService{Peers: decisionSync.peers, Scheduler: decisionSync.scheduler},
+		DecisionIdentity:            decisionSync.repairer,
+		UsageProviderLimits:         newProviderLimits(cfg),
+		BrowserRuntime:              browserBroker,
 	})
 	if err != nil {
 		stop()
@@ -1992,22 +1977,7 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 				emitStartupSteps(telemetrySink, daemonStartupReconciledEvent, restore, daemonReconcileTotal)
 			}
 		}()
-		go func() {
-			defer sentryobs.RecoverBackground()
-			select {
-			case <-done:
-			case <-ctx.Done():
-				return
-			}
-			unsubscribe := cdcPipe.Broadcaster.Subscribe(func(event cdc.Event) {
-				if event.Type != cdc.EventSessionCreated && event.Type != cdc.EventSessionUpdated {
-					return
-				}
-				sessionSvc.SignalProjectOverlapRadarSession(domain.ProjectID(event.ProjectID))
-			})
-			defer unsubscribe()
-			sessionSvc.RunProjectOverlapNoticeRadar(ctx)
-		}()
+		startForkOverlapRadar(ctx, done, cdcPipe.Broadcaster, sessionSvc)
 		go func() {
 			defer sentryobs.RecoverBackground()
 			// The session operation gate skips reconciliation in progress, so
@@ -2263,28 +2233,12 @@ type reportEvidenceArtifacts struct {
 	unregister func(context.Context, domain.SessionID, string) error
 }
 
-func (a reportEvidenceArtifacts) Register(ctx context.Context, id domain.SessionID, reference string) error {
-	return a.register(ctx, id, reference)
-}
-
-func (a reportEvidenceArtifacts) Unregister(ctx context.Context, id domain.SessionID, reference string) error {
-	return a.unregister(ctx, id, reference)
-}
-
 type decisionMessageSession interface {
 	DeliverDecisionAnswer(context.Context, domain.SessionID, string, string, time.Time) error
 }
 
 type decisionMessenger struct {
 	sessions decisionMessageSession
-}
-
-func (m decisionMessenger) DeliverAsPerson(ctx context.Context, id domain.SessionID, message, deliveryID string, at time.Time) error {
-	err := m.sessions.DeliverDecisionAnswer(ctx, id, message, deliveryID, at)
-	if errors.Is(err, sessionmanager.ErrNotFound) || errors.Is(err, sessionmanager.ErrTerminated) || errors.Is(err, sessionmanager.ErrAgentExited) {
-		return errors.Errorf("%w: %w", decisionsvc.ErrSessionEnded, err)
-	}
-	return err
 }
 
 // sessionConversationService adds an explicit Stop turn endpoint. The existing
@@ -2420,18 +2374,6 @@ func installedAgentHarness(target systeminstall.Target) (string, bool) {
 		return string(target), true
 	}
 	return "", false
-}
-
-// codexAccountRoots resolves a relocated AO home (for example ~/.ao symlinked
-// to another directory) once here, because Codex credential storage rejects
-// every symlinked ancestor and would otherwise block Codex launches for good.
-// Symlinks below the state directory are still rejected.
-func codexAccountRoots(stateDir string) (accounts, pending, staging string) {
-	if resolved, err := filepath.EvalSymlinks(stateDir); err == nil {
-		stateDir = resolved
-	}
-	base := filepath.Join(stateDir, "harnesses", "codex")
-	return filepath.Join(base, "accounts"), filepath.Join(base, "pending-accounts"), filepath.Join(base, "switch-staging")
 }
 
 // harnessBinaryCache holds agent plugins that cache the executable they resolved.
@@ -2666,20 +2608,6 @@ func (l accountUILogin) StartAccountLogin(ctx context.Context, harness domain.Ag
 func (l accountUILogin) CancelAccountLogin(ctx context.Context, harness domain.AgentHarness, id string) error {
 	_, err := l.auth.CancelLogin(ctx, string(harness), id)
 	return err
-}
-
-// newProviderLimits reads the limits of Agy, which keeps one sign-in per
-// computer user and so has no saved accounts.
-func newProviderLimits(cfg config.Config) *usagesvc.ProviderLimitsReader {
-	return usagesvc.NewProviderLimitsReader(&agyagent.Quota{
-		// Looked up on every check, so an agy installed or updated since
-		// the daemon started is the one asked.
-		Binary: agyagent.ResolveAgyBinary,
-		Dir:    filepath.Join(cfg.DataDir, "agy-quota"),
-		Env: func(ctx context.Context) map[string]string {
-			return providerkeys.HoldBack(ctx, nil, cfg.DataDir, "agy")
-		},
-	})
 }
 
 // claudeDeviceConfig is the computer's own Claude Code folder and global config.
