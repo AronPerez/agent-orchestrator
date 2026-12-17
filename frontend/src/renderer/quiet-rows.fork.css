@@ -1,0 +1,52 @@
+[data-quiet-row][data-quiet-has-actions] [data-machine-caption] {
+	visibility: hidden;
+}
+
+[data-machine-caption] {
+	flex: 1 0 var(--quiet-actions-width, var(--size-sidebar-project-actions));
+	min-width: var(--quiet-actions-width, var(--size-sidebar-project-actions));
+}
+
+[data-quiet-row][data-quiet-pinned] [data-machine-caption] {
+	padding-right: calc(var(--size-control-sm) + var(--space-1));
+}
+
+[data-machine-caption][data-quiet-status-text="icon"] [data-quiet-status-label] {
+	position: absolute;
+	right: 0;
+	visibility: hidden;
+}
+
+[data-quiet-row] [data-project-label],
+[data-hidden-project-id] [data-hidden-project-label],
+[data-quiet-row] > [data-quiet-label] {
+	flex: 0 1 auto;
+}
+
+[data-quiet-controls],
+[data-hidden-project-id] [data-sidebar-nav-row="show"] {
+	position: absolute;
+	inset-block: 0;
+	right: var(--space-1);
+	margin-block: auto;
+	height: fit-content;
+}
+
+@media (hover: hover) {
+	[data-quiet-row][data-quiet-has-actions]:not(:hover, :focus-within, [data-menu-open]) [data-machine-caption] {
+		visibility: visible;
+	}
+
+	[data-quiet-row]:not(:hover, :focus-within, [data-menu-open]) [data-quiet-controls] [data-project-hover-action] {
+		visibility: hidden;
+	}
+}
+
+[data-quiet-row]:focus-within [data-project-hover-action] {
+	opacity: 1;
+	pointer-events: auto;
+}
+
+[data-quiet-row] [data-sidebar-nav-row="project"] {
+	padding-right: var(--space-1);
+}

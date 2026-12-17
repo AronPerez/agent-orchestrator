@@ -1,3 +1,4 @@
+import { QuietMachineCaption, QuietMachineMenu, QuietStandaloneActions, QuietProjectChooser, quietHiddenWorkspaces, useQuietMachineDescription } from "./QuietRows.fork";
 import { CloudSuggestionSidebarBanner } from "./cloud-suggestions/CloudSuggestionSidebarBanner";
 import { markNavRowPending, settleNavRowPending } from "../lib/optimistic-nav-row";
 import { useTelemetrySurface } from "../lib/ui-usage-telemetry";
@@ -215,15 +216,6 @@ const noDragStyle = isMac ? ({ WebkitAppRegion: "no-drag" } as React.CSSProperti
 // right edge lines up. `.sidebar-icon-action` opts out of the sidebar focus fill
 // in styles.css; the Button's hover pill owns the fill.
 const ROW_ACTIONS_CLASS = "absolute inset-y-0 right-1 flex items-center gap-0.5";
-/** A project row's buttons show on hover, keyboard focus, while their menu is
- *  open, and always on touch screens (DESIGN.md §4). The name gives up their
- *  room only then, by button count (index), as a session row's title does. */
-const PROJECT_ACTIONS_REVEAL_PADDING = [
-	undefined,
-	"group-hover/project-row:pr-sidebar-project-actions-single focus-visible-in-project-row:pr-sidebar-project-actions-single group-data-[menu-open]/project-row:pr-sidebar-project-actions-single [@media(hover:none)]:pr-sidebar-project-actions-single",
-	"group-hover/project-row:pr-sidebar-project-actions focus-visible-in-project-row:pr-sidebar-project-actions group-data-[menu-open]/project-row:pr-sidebar-project-actions [@media(hover:none)]:pr-sidebar-project-actions",
-	"group-hover/project-row:pr-sidebar-project-actions-pinned focus-visible-in-project-row:pr-sidebar-project-actions-pinned group-data-[menu-open]/project-row:pr-sidebar-project-actions-pinned [@media(hover:none)]:pr-sidebar-project-actions-pinned",
-] as const;
 /** Long enough that sweeping the pointer across the list starts no agents. */
 const AGENT_WARM_UP_HOVER_MS = 300;
 /** How long the pointer rests on a chat row before its history is read. */
@@ -576,29 +568,6 @@ const sectionsStorageKey = "ao.sidebar.sections";
 type SidebarSection = "projects" | "scratchpad";
 
 /** Saved open state per section. A missing entry means open. */
-/** Machine sections the person folded: saved host ids, and LOCAL_MACHINE_KEY for this computer. */
-const closedMachinesStorageKey = "ao.sidebar.machines-closed";
-const LOCAL_MACHINE_KEY = LOCAL_HOST;
-
-function readClosedMachines(): ReadonlySet<string> {
-	if (typeof window === "undefined" || !window.localStorage) return new Set();
-	try {
-		const value: unknown = JSON.parse(window.localStorage.getItem(closedMachinesStorageKey) ?? "null");
-		return new Set(Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string") : []);
-	} catch {
-		return new Set();
-	}
-}
-
-function saveClosedMachines(closed: ReadonlySet<string>) {
-	try {
-		if (closed.size === 0) window.localStorage?.removeItem(closedMachinesStorageKey);
-		else window.localStorage?.setItem(closedMachinesStorageKey, JSON.stringify([...closed]));
-	} catch {
-		// Storage can be full or blocked; the fold still applies for this run.
-	}
-}
-
 function readSectionsOpen(): Record<SidebarSection, boolean> {
 	const open = { projects: true, scratchpad: true };
 	if (typeof window === "undefined" || !window.localStorage) return open;
@@ -875,27 +844,7 @@ export const Sidebar = memo(function Sidebar({
 		);
 		if (workspace) selection.goProject(workspace.id);
 	});
-	// Folded machine sections (see groupByMachine). Declared before the
-	// active-session reveal, which opens the section holding the session.
-	const [closedMachines, setClosedMachines] = useState<ReadonlySet<string>>(readClosedMachines);
-	// A remote session opened before its host's list arrived: its machine and
-	// project open once the session shows up, unless the person folds that
-	// machine first or moves on to another session.
 	const pendingRemoteReveal = useRef<{ sessionId: string; hostId: string; projectId: string } | null>(null);
-	const toggleMachine = useCallback((machineKey: string) => setClosedMachines((previous) => {
-		if (pendingRemoteReveal.current?.hostId === machineKey) pendingRemoteReveal.current = null;
-		const next = new Set(previous);
-		if (!next.delete(machineKey)) next.add(machineKey);
-		saveClosedMachines(next);
-		return next;
-	}), []);
-	const openMachine = useCallback((machineKey: string) => setClosedMachines((previous) => {
-		if (!previous.has(machineKey)) return previous;
-		const next = new Set(previous);
-		next.delete(machineKey);
-		saveClosedMachines(next);
-		return next;
-	}), []);
 	const initialActiveSessionProjectId = useRef(
 		selection.activeSessionId ? selection.activeProjectId : undefined,
 	).current;
@@ -1005,13 +954,9 @@ export const Sidebar = memo(function Sidebar({
 				.find((workspace) => workspace.hostId === remoteHostId && workspace.id === remoteProjectId)
 				?.sessions.find((session) => session.id === selection.activeRemoteSessionId)
 			: undefined;
-		// Its machine's section opens too, once per navigation: a fold made after
-		// this stays, as a project's does.
 		pendingRemoteReveal.current = remoteHostId && remoteProjectId && !remoteSession
 			? { sessionId: activeSessionKey, hostId: remoteHostId, projectId: remoteProjectId }
 			: null;
-		if (remoteHostId && remoteProjectId && remoteSession && !isOrchestratorSession(remoteSession)) openMachine(remoteHostId);
-		else if (activeProjectKey && !openedFromOrchestratorButton) openMachine(LOCAL_MACHINE_KEY);
 		if (remoteHostId && remoteProjectId && remoteSession && !isOrchestratorSession(remoteSession)) {
 			const remoteKey = sessionUiKey(remoteProjectId, remoteHostId);
 			setCollapsedRemoteProjects((prev) => {
@@ -1037,6 +982,7 @@ export const Sidebar = memo(function Sidebar({
 			if (attempts === 0) {
 				if (standaloneWorkspace.sessions.some((session) => session.id === activeSessionKey)) {
 					setScratchpadOpen(true);
+					setProjectsOpen(true);
 				} else {
 					setProjectsOpen(true);
 				}
@@ -1063,7 +1009,6 @@ export const Sidebar = memo(function Sidebar({
 		pendingRemoteReveal.current = null;
 		// An orchestrator has no row, so nothing opens for it.
 		if (isOrchestratorSession(session)) return;
-		openMachine(pending.hostId);
 		const remoteKey = sessionUiKey(pending.projectId, pending.hostId);
 		setCollapsedRemoteProjects((prev) => {
 			if (!prev.has(remoteKey)) return prev;
@@ -1080,7 +1025,7 @@ export const Sidebar = memo(function Sidebar({
 			});
 		});
 		return () => cancelAnimationFrame(frame);
-	}, [activeSessionKey, openMachine, remoteWorkspaces, selection.activeRemoteHostId, selection.activeRemoteProjectId]);
+	}, [activeSessionKey, remoteWorkspaces, selection.activeRemoteHostId, selection.activeRemoteProjectId]);
 
 	// agent-orchestrator's sidebar resize: drag the right edge (200-420px,
 	// persisted), double-click to reset to 240px. Drives --ao-sidebar-w on :root,
@@ -1197,19 +1142,8 @@ export const Sidebar = memo(function Sidebar({
 		toggleShowAll: toggleShowAllProjects,
 		reveal: revealProject,
 	} = useShowMoreCap(projectWorkspaces, projectLimit, selection.activeProjectId, isIconRail);
-	// A local error drops the local rows, but remote ones are still listed and
-	// must stay possible to show again.
-	const hiddenGroupWorkspaces = useMemo(
-		() => (workspaceError ? hiddenWorkspaces.filter((workspace) => workspace.hostId) : hiddenWorkspaces),
-		[hiddenWorkspaces, workspaceError],
-	);
-	const hasProjectRows = projectWorkspaces.length > 0 || remoteHosts.length > 0 || hiddenWorkspaces.length > 0;
-	// Once another machine is saved, each machine is a section (this computer
-	// first, then saved hosts in their order) and rows drop the machine badge.
-	// The icon rail keeps its plain list.
-	const groupByMachine = remoteHosts.length > 0 && !isIconRail;
-	const localMachineOpen = !groupByMachine || !closedMachines.has(LOCAL_MACHINE_KEY);
-	const localHiddenWorkspaces = useMemo(() => hiddenGroupWorkspaces.filter((workspace) => !workspace.hostId), [hiddenGroupWorkspaces]);
+	const hiddenGroupWorkspaces = useMemo(() => quietHiddenWorkspaces(workspaceError ? hiddenWorkspaces.filter((workspace) => workspace.hostId) : hiddenWorkspaces, remoteHosts), [hiddenWorkspaces, remoteHosts, workspaceError]);
+	const hasProjectRows = projectWorkspaces.length > 0 || remoteHosts.length > 0 || hiddenWorkspaces.length > 0 || standaloneWorkspace.sessions.length > 0;
 	const showMoreProjectsLabel = showAllProjects ? t(orchestratorMode === "v2" ? "shell.showFewerOrchestrators" : "shell.showLessProjects") : t(orchestratorMode === "v2" ? "shell.showMoreOrchestrators" : "shell.showMoreProjects", { count: hiddenProjectCount });
 	const projectContentOpen = hasProjectRows && (projectsOpen || isIconRail);
 	const projectIds = useMemo(
@@ -1626,9 +1560,7 @@ export const Sidebar = memo(function Sidebar({
 						className="sidebar-sections-container grid min-h-0 flex-1 auto-rows-[minmax(0,auto)] content-start group-data-[collapsible=icon]:flex group-data-[collapsible=icon]:flex-col"
 					>
 						<BotsSidebarSection renderHeader={(header) => <SectionDisclosure {...header} />} />
-						{/* Sessions (projectless agents) sit above Projects so standalone
-						    agents are easy to find and start. */}
-						{!workspaceError ? (
+						{!workspaceError && !hasProjectRows ? (
 							<ScratchpadSection
 								workspace={standaloneWorkspace}
 								selection={selection}
@@ -1643,7 +1575,8 @@ export const Sidebar = memo(function Sidebar({
 						) : null}
 						{/* Projects — collapsible; the "+" stays mounted through the empty
 						    state so it keeps owning the ⌘N create flow. */}
-						<div className="sidebar-expanded-chrome flex shrink-0 pb-0.5 group-data-[collapsible=icon]:hidden">
+						<div data-quiet-projects-header=""
+							className="sidebar-expanded-chrome flex shrink-0 pb-0.5 group-data-[collapsible=icon]:hidden">
 							<SectionDisclosure
 								label={orchestratorMode === "v2" ? t("shell.orchestrators") : t("shell.projects")}
 								open={projectsOpen}
@@ -1675,16 +1608,8 @@ export const Sidebar = memo(function Sidebar({
 									testId="sidebar-projects-scroller"
 									wrapperClassName="flex flex-col flex-1"
 								>
-									<SidebarMenu ref={projectMenuRef} className="relative gap-0.5 rounded-lg group-data-[collapsible=icon]:gap-1 group-data-[collapsible=icon]:rounded-none">
-										{groupByMachine && !workspaceError && (visibleWorkspaces.length > 0 || localHiddenWorkspaces.length > 0) ? (
-											<MachineSectionHeader
-												hostId={undefined}
-												label={t("settings.harness.thisComputer")}
-												open={localMachineOpen}
-												onToggle={() => toggleMachine(LOCAL_MACHINE_KEY)}
-											/>
-										) : null}
-										{!workspaceError && localMachineOpen && visibleWorkspaces.map((workspace) => (
+									<SidebarMenu data-quiet-projects-list="" ref={projectMenuRef} className="relative gap-0.5 rounded-lg group-data-[collapsible=icon]:gap-1 group-data-[collapsible=icon]:rounded-none">
+										{!workspaceError && visibleWorkspaces.map((workspace) => (
 											<ProjectItem
 												key={workspace.id}
 												workspace={workspace}
@@ -1701,23 +1626,17 @@ export const Sidebar = memo(function Sidebar({
 												onProjectDrop={handleProjectDrop}
 											/>
 										))}
-										{/* Grouped, the local cap's Show more stays inside its machine's section. */}
-										{groupByMachine && localMachineOpen && hiddenProjectCount > 0 ? (
-											<li className="sidebar-expanded-chrome list-none">
-												<ShowMoreRow
-													expanded={showAllProjects}
-													label={showMoreProjectsLabel}
-													onClick={toggleShowAllProjects}
-												/>
-											</li>
-										) : null}
-										{groupByMachine && localMachineOpen && localHiddenWorkspaces.length > 0 ? (
-											<HiddenProjectsGroup
-												workspaces={localHiddenWorkspaces}
-												machineLabel={t("settings.harness.thisComputer")}
-												hostLabels={remoteHostLabels}
-												avatars={projectAvatars}
-												onShown={(workspace) => revealProject(workspace.id)}
+										{!workspaceError ? (
+											<ScratchpadSection
+												workspace={standaloneWorkspace}
+												selection={selection}
+												isCollapsed={isIconRail}
+												// With projects listed, an empty Sessions section is left out;
+												// New agent is in the Projects "+". A new install keeps it, so
+												// its "+" is there to start a first agent.
+												hideWhenEmpty={hasProjectRows}
+												open={scratchpadOpen}
+												onToggle={() => toggleSection("scratchpad", scratchpadOpen, setScratchpadOpen)}
 											/>
 										) : null}
 										<RemoteHostsSection
@@ -1726,29 +1645,10 @@ export const Sidebar = memo(function Sidebar({
 											failedHostIds={remoteFailedHostIds}
 											renderProject={renderRemoteProject}
 											onRetry={onRetryRemoteHosts}
-											isHostOpen={(hostId) => !groupByMachine || !closedMachines.has(hostId)}
-											renderHeader={groupByMachine ? (host) => (
-												<MachineSectionHeader
-													hostId={host.hostId}
-													label={host.label}
-													open={!closedMachines.has(host.hostId)}
-													onToggle={() => toggleMachine(host.hostId)}
-												/>
-											) : undefined}
-											renderHidden={groupByMachine ? (host) => {
-												const hidden = hiddenGroupWorkspaces.filter((workspace) => workspace.hostId === host.hostId);
-												return hidden.length > 0 ? (
-													<HiddenProjectsGroup
-														workspaces={hidden}
-														machineLabel={host.label}
-														hostLabels={remoteHostLabels}
-														avatars={projectAvatars}
-													/>
-												) : null;
-											} : undefined}
 										/>
-										{!groupByMachine && !isIconRail && hiddenGroupWorkspaces.length > 0 ? (
+										{!isIconRail && hiddenGroupWorkspaces.length > 0 ? (
 											<HiddenProjectsGroup
+												hosts={remoteHosts}
 												workspaces={hiddenGroupWorkspaces}
 												hostLabels={remoteHostLabels}
 												avatars={projectAvatars}
@@ -1767,12 +1667,9 @@ export const Sidebar = memo(function Sidebar({
 										/>
 									</SidebarMenu>
 								</SidebarSectionScroller>
-								{!isIconRail && !groupByMachine && hiddenProjectCount > 0 ? (
-									<ShowMoreRow
-										expanded={showAllProjects}
-										label={showMoreProjectsLabel}
-											onClick={toggleShowAllProjects}
-									/>
+
+								{!isIconRail && hiddenProjectCount > 0 ? (
+									<ShowMoreRow expanded={showAllProjects} label={showMoreProjectsLabel} onClick={toggleShowAllProjects} />
 								) : null}
 							</SectionBody>
 						) : null}
@@ -2034,6 +1931,7 @@ const ProjectItem = memo(function ProjectItem({
 	const v2Bot = useProjectOrchestratorBot(workspace);
 	const displayName = v2Bot?.name ?? workspace.name;
 	const nameWithHost = hostLabel ? `${displayName} · ${hostLabel}` : displayName;
+	const machineDescription = useQuietMachineDescription(workspace.kind === CLOUD_PROJECT_KIND ? t("shell.cloudProjectBadge") : undefined);
 	const isStandalone = workspace.id === STANDALONE_WORKSPACE_ID;
 	// A Cloud standalone agent (here, one shared with the person) is one
 	// session: it has no board, orchestrator or project settings to offer.
@@ -2518,10 +2416,7 @@ const ProjectItem = memo(function ProjectItem({
 		Number(showOrchestratorAction) +
 		Number(showMenuAction);
 	// At rest only a pinned row's pin (its pinned mark) holds room.
-	const projectActionsPaddingClass = cn(
-		showPinAction && "pr-sidebar-project-actions-single",
-		PROJECT_ACTIONS_REVEAL_PADDING[Math.min(actionCount, 3)],
-	);
+	const projectActionsPaddingClass = actionCount >= 3 ? "pr-sidebar-project-actions-pinned" : "pr-sidebar-project-actions";
 
 	return (
 		<ContextMenu>
@@ -2544,6 +2439,9 @@ const ProjectItem = memo(function ProjectItem({
 							activeProjectMatches && "sticky top-0 z-20 bg-sidebar group-data-[collapsible=icon]:static",
 						)}
 						data-project-drag-row=""
+						data-quiet-row=""
+						data-quiet-has-actions={actionCount > 0 ? "" : undefined}
+						data-quiet-pinned={showPinAction || undefined}
 						data-project-id={workspace.id}
 						data-menu-open={menuOpen ? "" : undefined}
 						data-sidebar-nav-box=""
@@ -2557,6 +2455,7 @@ const ProjectItem = memo(function ProjectItem({
 								<SidebarMenuButton
 									data-telemetry-id="sidebar.project_row"
 									data-sidebar-nav-row="project"
+									aria-description={machineDescription}
 									aria-label={isStandalone
 										? hostLabel ? t("shell.toggleProject", { name: nameWithHost }) : undefined
 										: clickOpensOrchestrator
@@ -2649,11 +2548,10 @@ const ProjectItem = memo(function ProjectItem({
 										{v2Bot ? v2Bot.name : workspace.name}
 									</span>
 									{workspace.shared ? <SharedProjectMark share={workspace.shared} /> : null}
-									{/* No machine badge: a remote row sits under its machine's section label;
-									    its tooltip and accessible name still say the machine. */}
 									{workspace.kind === "cloud" && (
 										<CloudMark className="sidebar-expanded-chrome relative z-[1] translate-y-px group-data-[collapsible=icon]:hidden" />
 									)}
+									<QuietMachineCaption label={workspace.kind === CLOUD_PROJECT_KIND ? t("shell.cloudProjectBadge") : undefined} />
 								</SidebarMenuButton>
 								{/* Folder disclosure toggle: sibling of the nav button, absolutely positioned over
 	    the icon area so it intercepts clicks there without nesting buttons. */}
@@ -2798,7 +2696,7 @@ const ProjectItem = memo(function ProjectItem({
 												</DropdownMenuTrigger>
 												<DropdownMenuContent side="right" align="start" className="min-w-44">
 													<MenuKitContext.Provider value={dropdownMenuKit}>
-														<LazyMenuEntries build={buildMenuEntries} />
+														<LazyMenuEntries build={buildMenuEntries} /><QuietMachineMenu />
 													</MenuKitContext.Provider>
 												</DropdownMenuContent>
 											</DropdownMenu>
@@ -2915,7 +2813,7 @@ const ProjectItem = memo(function ProjectItem({
 				</li>
 			</ContextMenuTrigger>
 			<ContextMenuContent className="w-48">
-				<LazyMenuEntries build={buildMenuEntries} />
+				<LazyMenuEntries build={buildMenuEntries} /><QuietMachineMenu />
 			</ContextMenuContent>
 		</ContextMenu>
 	);
@@ -3045,6 +2943,7 @@ function ScratchpadSection({
 	onToggle: () => void;
 }) {
 	const { t } = useTranslation();
+	const [menuOpen, setMenuOpen] = useState(false);
 	const requestNewTask = useUiStore((state) => state.requestNewTask);
 	const visibleSessions = useMemo(
 		() => sortedWorkerSessions(workspace.sessions).filter(scratchpadListsSession),
@@ -3108,7 +3007,7 @@ function ScratchpadSection({
 			className="sidebar-expanded-chrome mb-2 flex min-h-0 flex-col overflow-hidden group-data-[collapsible=icon]:hidden"
 			data-scratchpad-section=""
 		>
-			<ContextMenu>
+			<ContextMenu onOpenChange={setMenuOpen}>
 				<ContextMenuTrigger asChild>
 					<div className="shrink-0">
 						<SectionDisclosure
@@ -3116,58 +3015,9 @@ function ScratchpadSection({
 							open={open}
 							onToggle={onToggle}
 							className="group/scratchpad"
-							trailing={
-								<div className="relative inline-flex items-center">
-									<span
-										className={cn(
-											"pointer-events-none absolute right-full top-0 flex h-full origin-center pr-1.5 scale-[0.8] items-center opacity-0",
-											"focus-visible-in-scratchpad:pointer-events-auto focus-visible-in-scratchpad:scale-100 focus-visible-in-scratchpad:opacity-100",
-										)}
-										data-scratchpad-archive-action=""
-									>
-										<Tooltip>
-											<TooltipTrigger asChild>
-												<span className="inline-flex">
-													<Button
-														size="icon-xs"
-														variant="quiet"
-														data-telemetry-id="sidebar.archived_sessions"
-														aria-label={t("shell.archivedSessions")}
-														className={ROW_ACTION_BUTTON_CLASS}
-														onClick={(event) => {
-															event.stopPropagation();
-															selection.goStandaloneBoard();
-														}}
-														type="button"
-													>
-														<Archive aria-hidden="true" />
-													</Button>
-												</span>
-											</TooltipTrigger>
-											<TooltipContent>{t("shell.archivedSessions")}</TooltipContent>
-										</Tooltip>
-									</span>
-									<Tooltip>
-										<TooltipTrigger asChild>
-											<span className="inline-flex">
-												<Button
-													size="icon-xs"
-													variant="quiet"
-													data-telemetry-id="sidebar.project_new_session"
-													data-ao-target="new-session"
-													aria-label={t("shell.openNewAgent")}
-													className={ROW_ACTION_BUTTON_CLASS}
-													onClick={() => requestNewTask(STANDALONE_WORKSPACE_ID)}
-													type="button"
-												>
-													<Plus aria-hidden="true" />
-												</Button>
-											</span>
-										</TooltipTrigger>
-										<TooltipContent>{t("shell.openNewAgent")}</TooltipContent>
-									</Tooltip>
-								</div>
-							}
+							quietCaption={<QuietMachineCaption />}
+							quietMenuOpen={menuOpen}
+							trailing={<QuietStandaloneActions name={workspace.name} onBoard={selection.goStandaloneBoard} onNew={() => requestNewTask(STANDALONE_WORKSPACE_ID)} onOpenChange={setMenuOpen} />}
 						/>
 					</div>
 				</ContextMenuTrigger>
@@ -4117,15 +3967,15 @@ function FooterMobileMenu({ onConnectMobile, tabIndex }: { onConnectMobile: () =
  * not navigation; their sessions stay reachable from Fleet, search and links.
  */
 export function HiddenProjectsGroup({
+	hosts = [],
 	workspaces,
-	machineLabel,
 	hostLabels,
 	avatars,
 	onShown,
 }: {
+	hosts?: readonly RemoteHost[];
+
 	workspaces: readonly WorkspaceSummary[];
-	/** The machine section this group closes, named in its accessible labels. */
-	machineLabel?: string;
 	hostLabels: ReadonlyMap<string, string>;
 	avatars: ReadonlyMap<string, string>;
 	/** Called once a project is shown again, before focus moves to its row. */
@@ -4158,7 +4008,7 @@ export function HiddenProjectsGroup({
 					ref={toggleRef}
 					aria-controls={groupId}
 					aria-expanded={open}
-					aria-label={machineLabel ? t("shell.hiddenProjectsOnMachineAria", { machine: machineLabel, count: workspaces.length }) : t("shell.hiddenProjectsAria", { count: workspaces.length })}
+					aria-label={t("shell.hiddenProjectsAria", { count: workspaces.length })}
 					className={cn(SECTION_ROW_CLASS, NAV_ROW_HIGHLIGHT_HOST_CLASS, "rounded-lg text-left text-muted-foreground")}
 					data-hidden-projects-toggle=""
 					data-sidebar-nav-row="toggle"
@@ -4169,7 +4019,7 @@ export function HiddenProjectsGroup({
 					<ChevronRight
 						aria-hidden="true"
 						className={cn(
-							"relative z-[1] transition-[rotate] duration-normal ease-[var(--ease-out)] motion-reduce:transition-none",
+							"relative z-[1] transition-[rotate] duration-normal ease-out motion-reduce:transition-none",
 							open && "rotate-90",
 						)}
 					/>
@@ -4178,28 +4028,34 @@ export function HiddenProjectsGroup({
 			</SidebarMenuItem>
 			{open ? (
 				<li className="sidebar-expanded-chrome list-none" data-sidebar="menu-item">
-					<ul aria-label={machineLabel ? t("shell.hiddenProjectsOnMachine", { machine: machineLabel }) : t("shell.hiddenProjects")} className="flex flex-col gap-0.5" id={groupId}>
+					<ul aria-label={t("shell.hiddenProjects")} className="flex flex-col gap-0.5" id={groupId}>
 						{workspaces.map((workspace) => {
 							const key = hiddenProjectKey(workspace);
 							const hostLabel = workspace.hostId ? hostLabels.get(workspace.hostId) ?? workspace.hostId : undefined;
+							const host = hosts.find((host) => host.hostId === workspace.hostId);
+							const machineDescription = [hostLabel ?? t(workspace.kind === CLOUD_PROJECT_KIND ? "shell.cloudProjectBadge" : "remote.thisComputer"), host && host.status !== "connected" ? t(host.status === "connecting" ? "terminal.connecting" : "remote.offline") : undefined].filter(Boolean).join(" · ");
 							const nameWithHost = hostLabel ? `${workspace.name} · ${hostLabel}` : workspace.name;
 							return (
 								<li
 									key={key}
-									className={cn(SIDEBAR_ROW_CLASS, "flex min-w-0 items-center rounded-lg pl-2.5 pr-1 text-sm font-medium text-muted-foreground")}
+									className={cn(SIDEBAR_ROW_CLASS, "relative flex min-w-0 items-center rounded-lg pl-2.5 pr-1 text-sm font-medium text-muted-foreground")}
 									data-hidden-project-id={workspace.id}
+									data-quiet-row=""
+									data-quiet-has-actions=""
 									data-sidebar-nav-box=""
 									data-host-id={workspace.hostId}
 								>
-									<span aria-hidden="true" className="inline-flex size-icon-sm shrink-0 translate-y-px items-center justify-center opacity-60">
+									<span aria-hidden="true" className="inline-flex size-icon-sm shrink-0 translate-y-px items-center justify-center text-passive">
 										<ProjectIcon avatarUrl={avatars.get(projectAvatarKey(workspace))} expanded={false} name={workspace.name} seed={workspace.path || workspace.id} />
 									</span>
 									<span className="min-w-0 flex-1 translate-y-px truncate" data-hidden-project-label="">{workspace.name}</span>
+									<QuietMachineCaption label={workspace.kind === CLOUD_PROJECT_KIND ? t("shell.cloudProjectBadge") : hostLabel} host={host} />
 									<Button
 										size="xs"
 										variant="quiet"
 										aria-label={t("shell.showHiddenProject", { name: nameWithHost })}
 										data-sidebar-nav-row="show"
+										aria-description={machineDescription}
 										data-project-hover-action=""
 										data-telemetry-id="sidebar.hidden_project_show"
 										onClick={() => show(workspace)}
@@ -4254,6 +4110,8 @@ function ShowMoreRow({
 }
 
 function SectionDisclosure({
+	quietMenuOpen,
+	quietCaption,
 	icon,
 	label,
 	open = true,
@@ -4263,6 +4121,9 @@ function SectionDisclosure({
 	collapsible = true,
 	navKind = "section",
 }: {
+	quietCaption?: ReactNode;
+	quietMenuOpen?: boolean;
+
 	/** The row's kind for the tree keyboard: a machine's label is "machine". */
 	navKind?: "section" | "machine";
 	icon?: ReactNode;
@@ -4275,6 +4136,7 @@ function SectionDisclosure({
 	/** When false, render a static label row with no chevron, toggle, or hover fill. */
 	collapsible?: boolean;
 }) {
+	const machineDescription = useQuietMachineDescription();
 	const labelRow = (
 		<>
 			{icon}
@@ -4303,6 +4165,9 @@ function SectionDisclosure({
 		return (
 			<div
 				data-sidebar-nav-box=""
+				data-quiet-row={quietCaption ? "" : undefined}
+				data-menu-open={quietMenuOpen ? "" : undefined}
+				data-quiet-has-actions={quietCaption ? "" : undefined}
 				className={cn(
 					SECTION_ROW_CLASS,
 					NAV_ROW_HIGHLIGHT_HOST_CLASS,
@@ -4322,6 +4187,8 @@ function SectionDisclosure({
 				<Pressable
 					aria-expanded={open}
 					aria-label={label}
+					aria-description={quietCaption ? machineDescription : undefined}
+					data-quiet-label={quietCaption ? "" : undefined}
 					className="relative z-[1] flex min-w-0 flex-1 self-stretch items-center gap-2 pl-2.5 pr-2 text-left"
 					data-sidebar-nav-row={navKind}
 					onClick={onToggle}
@@ -4329,7 +4196,8 @@ function SectionDisclosure({
 				>
 					{labelRow}
 				</Pressable>
-				<span className="relative z-[1] shrink-0">{trailing}</span>
+				<span className="relative z-[1] shrink-0" data-quiet-controls={quietCaption ? "" : undefined}>{trailing}</span>
+				{quietCaption}
 			</div>
 		);
 	}
@@ -4354,56 +4222,6 @@ function SectionDisclosure({
 				{labelRow}
 			</span>
 		</Pressable>
-	);
-}
-
-/** A machine's section label (this computer or a saved remote host) once the
- *  sidebar lists more than one machine: its projects sit under it, so their rows
- *  carry no machine badge. The label folds the section; its + (on hover or
- *  focus) opens Add Project on that machine. */
-function MachineSectionHeader({
-	hostId,
-	label,
-	open,
-	onToggle,
-}: {
-	hostId: string | undefined;
-	label: string;
-	open: boolean;
-	onToggle: () => void;
-}) {
-	const { t } = useTranslation();
-	const addLabel = hostId ? t("remote.addProjectOn", { label, defaultValue: "New project on {{label}}" }) : t("shell.newProjectOnThisComputer");
-	return (
-		<SidebarMenuItem className="sidebar-expanded-chrome pt-1 first:pt-0" data-machine-header="" data-host-id={hostId}>
-			<SectionDisclosure
-				navKind="machine"
-				icon={<Monitor aria-hidden="true" />}
-				label={label}
-				open={open}
-				onToggle={onToggle}
-				trailing={
-					<Tooltip>
-						<TooltipTrigger asChild>
-							<span className="inline-flex" data-project-hover-action="">
-								<Button
-									size="icon-xs"
-									variant="quiet"
-									data-telemetry-id="sidebar.machine_new_project"
-									aria-label={addLabel}
-									className={ROW_ACTION_BUTTON_CLASS}
-									onClick={() => useUiStore.getState().requestCreateProjectOn(hostId)}
-									type="button"
-								>
-									<Plus aria-hidden="true" />
-								</Button>
-							</span>
-						</TooltipTrigger>
-						<TooltipContent>{addLabel}</TooltipContent>
-					</Tooltip>
-				}
-			/>
-		</SidebarMenuItem>
 	);
 }
 
@@ -4727,6 +4545,7 @@ function CreateProjectButton({
 			sourceSignal={(cloneSignal?.nonce ?? 0) > (cloudSourceSignal?.nonce ?? 0) ? cloneSignal : cloudSourceSignal}
 		>
 			{({ disabled, choosePath, label }) => (
+				<QuietProjectChooser hosts={remoteHosts ?? []} mode={orchestratorMode} disabled={disabled} chooseLocal={() => { useUiStore.getState().requestCreateProjectOn(undefined); if (orchestratorMode === "v2") newOrchestrator.open(); }}>
 				<Tooltip>
 					<TooltipTrigger asChild>
 						<span className="inline-flex">
@@ -4747,6 +4566,7 @@ function CreateProjectButton({
 					</TooltipTrigger>
 					<TooltipContent>{orchestratorMode === "v2" ? t("projectBots.create.title") : label}</TooltipContent>
 				</Tooltip>
+				</QuietProjectChooser>
 			)}
 		</CreateProjectFlow>
 		{newOrchestrator.dialog}

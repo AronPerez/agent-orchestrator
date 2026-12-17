@@ -57,7 +57,7 @@ it("shows the last saved projects of a host that is offline or connecting", () =
 		renderProject={renderProject}
 		onRetry={vi.fn()}
 	/></SidebarMenu></SidebarProvider>);
-	expect(screen.getByRole("button", { name: "Retry Box A" })).toBeVisible();
+	expect(screen.queryByRole("button", { name: "Retry Box A" })).toBeNull();
 	expect(screen.getByTestId("project-box-a")).toHaveTextContent("Project A");
 	expect(screen.getByTestId("project-box-b")).toHaveTextContent("Project B");
 });
@@ -262,4 +262,12 @@ it("says a removal only forgets a host saved before host IDs here, even with an 
 	await user.click(screen.getByRole("button", { name: "Actions for Orchestrator" }));
 	await user.click(await screen.findByRole("menuitem", { name: "Remove Orchestrator" }));
 	expect(await screen.findByRole("dialog")).toHaveTextContent("This forgets the connection on this computer.");
+});
+
+it("keeps load failure and Retry visible for an empty connected host", async () => {
+	const onRetry = vi.fn();
+	render(<SidebarProvider><SidebarMenu><RemoteHostsSection hosts={[{ ...dead, status: "connected" }]} failedHostIds={[dead.hostId]} workspaces={[]} renderProject={() => null} onRetry={onRetry} /></SidebarMenu></SidebarProvider>);
+	fireEvent.click(screen.getByRole("button", { name: "Retry Orchestrator" }));
+	expect(onRetry).toHaveBeenCalledOnce();
+	expect(screen.getByText("Could not load sessions. Retry")).toBeVisible();
 });
