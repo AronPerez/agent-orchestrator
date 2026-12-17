@@ -322,15 +322,14 @@ func (s *Service) retryOrFail(ctx context.Context, task domain.BacklogTask, caus
 
 // reconcileActive projects session state onto starting and running tasks.
 func (s *Service) reconcileActive(ctx context.Context, now time.Time) error {
-	// Snapshot before reading tasks so a launch that finishes during the read
-	// cannot be reconciled from a stale starting row.
-	s.launchMu.Lock()
-	launching := maps.Clone(s.launching)
-	s.launchMu.Unlock()
 	tasks, err := s.store.ListActiveBacklogTasks(ctx)
 	if err != nil {
 		return err
 	}
+	// Include launches claimed while the active tasks were being read.
+	s.launchMu.Lock()
+	launching := maps.Clone(s.launching)
+	s.launchMu.Unlock()
 	var problems []error
 	for _, task := range tasks {
 		var err error
