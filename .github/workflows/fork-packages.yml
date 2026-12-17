@@ -29,6 +29,8 @@ jobs:
     if: >-
       github.repository == 'AronPerez/agent-orchestrator' &&
       (github.event_name == 'workflow_dispatch' || contains(github.event.release.tag_name, '-fork.'))
+    # Holds the tap key; each run waits for the maintainer's approval.
+    environment: fork-release
     runs-on: macos-latest
     timeout-minutes: 30
     env:
@@ -45,7 +47,7 @@ jobs:
         env:
           HAS_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY != '' }}
         run: |
-          [[ "$HAS_KEY" == "true" ]] || { echo "::error::The HOMEBREW_TAP_DEPLOY_KEY secret is not set. Follow RELEASING.md, 'Homebrew', then run this workflow again."; exit 1; }
+          [[ "$HAS_KEY" == "true" ]] || { echo "::error::The fork-release environment has no HOMEBREW_TAP_DEPLOY_KEY. Follow RELEASING.md, 'Homebrew tap', then run this workflow again."; exit 1; }
       # releases/latest is never a draft or a prerelease, so this one check also
       # keeps an older release from taking the cask backwards.
       - name: Resolve the published release
