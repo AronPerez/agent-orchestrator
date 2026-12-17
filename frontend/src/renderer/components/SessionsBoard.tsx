@@ -206,8 +206,7 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 	) : null;
 	// The archive itself is the shell's modal; the board only shows its count.
 	const archivedCount = sessions.filter(isArchivedSession).length;
-	const searchableSessions = sessions.filter((candidate) => !isArchivedSession(candidate));
-	const activeSessions = searchableSessions;
+	const activeSessions = sessions.filter((candidate) => !isArchivedSession(candidate));
 	// Who is in each shared cloud session, read without joining any of them.
 	const participantsBySession = useSessionParticipants(activeSessions, !hostId);
 	const cloudBoard = !hostId && activeSessions.some((session) => Boolean(session.cloud));
