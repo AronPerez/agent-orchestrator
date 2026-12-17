@@ -3599,6 +3599,7 @@
 	"shell.pinProject": "Закрепить проект",
 	"shell.unpinProject": "Открепить проект",
 	"shell.hideProject": "Скрыть проект",
+	"shell.organizeProject": "Упорядочить",
 	"shell.hideOrchestrator": "Скрыть оркестратор",
 	"shell.showProject": "Показать проект",
 	"shell.showOrchestrator": "Показать оркестратор",

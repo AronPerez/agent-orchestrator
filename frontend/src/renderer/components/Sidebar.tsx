@@ -1,4 +1,4 @@
-import { QuietMachineCaption, QuietMachineMenu, QuietStandaloneActions, QuietProjectChooser, quietHiddenWorkspaces, useQuietMachineDescription } from "./QuietRows.fork";
+import { QuietMachineCaption, QuietProjectMenu, QuietStandaloneActions, QuietProjectChooser, quietHiddenWorkspaces, useQuietMachineDescription } from "./QuietRows.fork";
 import { CloudSuggestionSidebarBanner } from "./cloud-suggestions/CloudSuggestionSidebarBanner";
 import { markNavRowPending, settleNavRowPending } from "../lib/optimistic-nav-row";
 import { useTelemetrySurface } from "../lib/ui-usage-telemetry";
@@ -96,7 +96,7 @@ import {
 import { SessionContextMenuItems, useCopyToClipboard } from "./SessionContextMenuItems";
 import { warmSessionArtifactPreviews } from "../lib/artifact-preview";
 import { prefetchEditorHandoffState } from "../hooks/useEditorHandoff";
-import { dropdownMenuKit, MenuEntries, MenuKitContext, useMenuKit, type MenuEntry } from "./menu-model";
+import { dropdownMenuKit, MenuKitContext, useMenuKit, type MenuEntry } from "./menu-model";
 import { isArchivedSession } from "../lib/standalone-archive";
 import { apiErrorCode, hasTrustedApiBaseUrl } from "../lib/api-client";
 import { useEdgeFade } from "../hooks/useEdgeFade";
@@ -1904,11 +1904,6 @@ function projectItemPropsEqual(previous: ProjectItemProps, next: ProjectItemProp
 		a.goSettings === b.goSettings && projectSelectionKey(previous.workspace, a) === projectSelectionKey(next.workspace, b);
 }
 
-/** Builds a menu's rows when the open menu mounts them. */
-function LazyMenuEntries({ build }: { build: () => MenuEntry[] }) {
-	return <MenuEntries entries={build()} />;
-}
-
 const ProjectItem = memo(function ProjectItem({
 	workspace,
 	avatarUrl,
@@ -2696,7 +2691,7 @@ const ProjectItem = memo(function ProjectItem({
 												</DropdownMenuTrigger>
 												<DropdownMenuContent side="right" align="start" className="min-w-44">
 													<MenuKitContext.Provider value={dropdownMenuKit}>
-														<LazyMenuEntries build={buildMenuEntries} /><QuietMachineMenu />
+														<QuietProjectMenu build={buildMenuEntries} />
 													</MenuKitContext.Provider>
 												</DropdownMenuContent>
 											</DropdownMenu>
@@ -2813,7 +2808,7 @@ const ProjectItem = memo(function ProjectItem({
 				</li>
 			</ContextMenuTrigger>
 			<ContextMenuContent className="w-48">
-				<LazyMenuEntries build={buildMenuEntries} /><QuietMachineMenu />
+				<QuietProjectMenu build={buildMenuEntries} />
 			</ContextMenuContent>
 		</ContextMenu>
 	);

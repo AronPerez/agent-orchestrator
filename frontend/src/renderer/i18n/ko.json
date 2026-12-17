@@ -4319,6 +4319,7 @@
 	"shell.pinProject": "Pin to top",
 	"shell.unpinProject": "Unpin",
 	"shell.hideProject": "프로젝트 숨기기",
+	"shell.organizeProject": "정리",
 	"shell.hideOrchestrator": "오케스트레이터 숨기기",
 	"shell.showProject": "프로젝트 표시",
 	"shell.showOrchestrator": "오케스트레이터 표시",

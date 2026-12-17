@@ -102,7 +102,10 @@ describe("Sidebar in Orchestrator V2", () => {
 		renderSidebar();
 		await userEvent.click(screen.getByRole("button", { name: "Orchestrator actions for Shipper" }));
 		expect(await screen.findByRole("menuitem", { name: /Orchestrator settings/ })).toBeInTheDocument();
-		expect(screen.getByRole("menuitem", { name: /Remove orchestrator/ })).toBeInTheDocument();
+		const organize = screen.getByRole("menuitem", { name: "Organize" });
+		organize.focus();
+		await userEvent.keyboard("{ArrowRight}");
+		expect(await screen.findByRole("menuitem", { name: /Remove orchestrator/ })).toBeInTheDocument();
 		expect(screen.queryByRole("menuitem", { name: /project/i })).not.toBeInTheDocument();
 	});
 

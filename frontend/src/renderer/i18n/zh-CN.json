@@ -3025,6 +3025,7 @@
 	"shell.pinProject": "Pin to top",
 	"shell.unpinProject": "Unpin",
 	"shell.hideProject": "隐藏项目",
+	"shell.organizeProject": "整理",
 	"shell.hideOrchestrator": "隐藏编排器",
 	"shell.showProject": "显示项目",
 	"shell.showOrchestrator": "显示编排器",
