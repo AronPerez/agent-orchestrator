@@ -822,6 +822,24 @@ type PRURLAlias struct {
 	CanonicalURL string
 }
 
+type PRWatch struct {
+	ID               string
+	SessionID        string
+	ProjectID        string
+	SessionName      string
+	PRURL            string
+	PRNumber         int64
+	Say              string
+	CreatedAt        time.Time
+	ExpiresAt        time.Time
+	FiredAt          sql.NullTime
+	Outcome          string
+	Delivery         string
+	DeliveredAt      sql.NullTime
+	DeliveredTo      string
+	DeliveryFallback bool
+}
+
 type Project struct {
 	ID               domain.ProjectID
 	Path             string
@@ -901,6 +919,7 @@ type Review struct {
 	ControllerGeneration   string
 	ControllerError        string
 	IsArchived             bool
+	WorkspaceCheckoutRunID string
 }
 
 type ReviewRun struct {

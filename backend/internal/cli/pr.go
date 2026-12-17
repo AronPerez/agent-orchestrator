@@ -46,6 +46,7 @@ func newPRCommand(ctx *commandContext) *cobra.Command {
 	}
 	cmd.AddCommand(newPRMergeCommand(ctx))
 	cmd.AddCommand(newPRResolveCommentsCommand(ctx))
+	cmd.AddCommand(newPRWatchCommand(ctx))
 	return cmd
 }
 

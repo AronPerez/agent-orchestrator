@@ -106,6 +106,7 @@ import (
 	prsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/pr"
 	projectsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/project"
 	prpreviewsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/prpreview"
+	prwatchsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/prwatch"
 	reportsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/report"
 	"github.com/aoagents/agent-orchestrator/backend/internal/service/sessionimport"
 	settingssvc "github.com/aoagents/agent-orchestrator/backend/internal/service/settings"
@@ -1583,6 +1584,10 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 		<-decisionSync.done
 		<-endedSessionsDone
 	}()
+	prWatches := prwatchsvc.New(prwatchsvc.Deps{Store: store, Nudger: contractNudger{store: store, chat: chatSvc, tui: lcStack.LCM}, Log: log})
+	lcStack.LCM.SetPRSettledSink(prWatches)
+	prWatchesDone := prWatches.Start(ctx)
+	defer func() { stop(); <-prWatchesDone }()
 
 	// Managed remote-access connector. Reap first: a daemon that died without
 	// stopping its connector leaves a public tunnel to this machine running
@@ -1707,6 +1712,7 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 		SessionMoves:                sessionSvc,
 		Automations:                 automationSvc,
 		Backlog:                     backlogSvc,
+		PRWatches:                   prWatches,
 		DesktopWorkspaces:           sessionSvc,
 		PRs:                         prActions,
 		Reviews:                     reviewSvc,

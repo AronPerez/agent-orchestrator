@@ -1777,6 +1777,7 @@ async function createWindowInternal(): Promise<void> {
 		clearBrowserProfileData: clearElectronBrowserProfileData,
 		openInUserBrowser: (url) => userBrowser.open(url),
 		describeUserBrowser: () => userBrowser.describe(),
+		openSessionLink: (url) => void handleCloudDeepLinkAndFocus(url),
 		prepareBrowserPartition: (partition) =>
 			applyBrowserIdentity(session.fromPartition(partition), {
 				chromeVersion: process.versions.chrome,

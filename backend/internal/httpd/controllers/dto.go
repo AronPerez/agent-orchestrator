@@ -6105,7 +6105,6 @@ type MobileDeviceResponse struct {
 	Token                string    `json:"token,omitempty"`
 	Platform             string    `json:"platform,omitempty"`
 	DeviceName           string    `json:"deviceName,omitempty"`
-	Muted                bool      `json:"muted"`
 	Live                 bool      `json:"live" description:"True when the device is connected, or the phone's app is open and polling."`
 	NotificationsEnabled bool      `json:"notificationsEnabled" description:"True when this device has a push token registered."`
 	CreatedAt            time.Time `json:"createdAt"`
@@ -6115,17 +6114,6 @@ type MobileDeviceResponse struct {
 // MobileDevicesResponse is the { devices } envelope for the roster.
 type MobileDevicesResponse struct {
 	Devices []MobileDeviceResponse `json:"devices"`
-}
-
-// MuteDeviceRequest is the body of PATCH /api/v1/mobile/devices/{installId}.
-type MuteDeviceRequest struct {
-	Muted bool `json:"muted" description:"True to stop sending push notifications to this device."`
-}
-
-// InstallIDParam is the {installId} path parameter for mobile-device roster
-// routes.
-type InstallIDParam struct {
-	InstallID string `path:"installId" description:"The device's stable install id."`
 }
 
 // MobileDeviceIDParam is the {id} path parameter for the device list routes.
@@ -7280,4 +7268,53 @@ type TaskStatusResponse struct {
 	Phase      string   `json:"phase,omitempty"`
 	TurnID     string   `json:"turnId,omitempty"`
 	Harness    string   `json:"harness,omitempty"`
+}
+
+// PRWatchIDParam names one of a session's pull request watches.
+type PRWatchIDParam struct {
+	SessionID string `path:"sessionId" description:"Session identifier, e.g. project-1."`
+	WatchID   string `path:"watchId" description:"Watch identifier."`
+}
+
+// ListPRWatchesQuery selects which of a session's watches to list.
+type ListPRWatchesQuery struct {
+	All bool `query:"all,omitempty" description:"Include watches that have already fired."`
+}
+
+// CreatePRWatchRequest is the body of POST /sessions/{sessionId}/pr-watches.
+type CreatePRWatchRequest struct {
+	PR  string `json:"pr" minLength:"1" description:"Pull request URL, or its number in the session's project."`
+	Say string `json:"say" minLength:"1" maxLength:"2000" description:"Text sent into this session when the pull request merges or closes."`
+}
+
+// PRWatchResponse is one pull request watch.
+type PRWatchResponse struct {
+	ID               string           `json:"id"`
+	SessionID        domain.SessionID `json:"sessionId"`
+	PRURL            string           `json:"prUrl"`
+	PRNumber         int              `json:"prNumber,omitempty"`
+	Say              string           `json:"say"`
+	CreatedAt        time.Time        `json:"createdAt"`
+	ExpiresAt        time.Time        `json:"expiresAt"`
+	FiredAt          *time.Time       `json:"firedAt,omitempty"`
+	Outcome          string           `json:"outcome,omitempty" enum:"merged,closed,untracked,expired" description:"Why the watch fired; empty while it waits."`
+	Delivery         string           `json:"delivery,omitempty" enum:"pending,sent,no_session" description:"Where its message stands once it fired."`
+	DeliveredTo      domain.SessionID `json:"deliveredTo,omitempty"`
+	DeliveredAt      *time.Time       `json:"deliveredAt,omitempty"`
+	DeliveryFallback bool             `json:"deliveryFallback,omitempty" description:"The message went to the project's orchestrator because this session had ended."`
+}
+
+// CreatePRWatchResponse reports the watch that was set, or the pull request's
+// state when it had already merged or closed and no watch was needed.
+type CreatePRWatchResponse struct {
+	PRURL    string           `json:"prUrl"`
+	PRNumber int              `json:"prNumber,omitempty"`
+	PRState  string           `json:"prState" enum:"open,merged,closed"`
+	Watch    *PRWatchResponse `json:"watch,omitempty"`
+	Replaced bool             `json:"replaced,omitempty" description:"The session already watched this pull request; its text and expiry were replaced."`
+}
+
+// ListPRWatchesResponse lists a session's pull request watches.
+type ListPRWatchesResponse struct {
+	Watches []PRWatchResponse `json:"watches"`
 }
