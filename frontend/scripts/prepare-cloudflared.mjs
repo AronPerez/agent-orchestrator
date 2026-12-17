@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { prepareCloudflaredLicense } from "./packaging-downloads.fork.mjs";
 
 // The packaged macOS app ships cloudflared, so turning on remote access never
 // waits for an install (or needs Homebrew). Windows and Linux keep the
@@ -52,10 +53,7 @@ if (sha256(await readOrEmpty(binaryPath)) !== target.binary) {
 }
 
 const licensePath = path.join(OUTPUT_DIR, "LICENSE-cloudflared");
-if ((await readOrEmpty(licensePath)).length === 0) {
-	const license = await download(`https://raw.githubusercontent.com/cloudflare/cloudflared/${VERSION}/LICENSE`);
-	await writeFile(licensePath, license);
-}
+await prepareCloudflaredLicense(VERSION, licensePath, download);
 
 console.log(`Prepared cloudflared ${VERSION} for ${process.platform}-${process.arch}`);
 
