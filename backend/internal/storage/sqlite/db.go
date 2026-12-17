@@ -547,6 +547,9 @@ func migrate(db *sql.DB) (err error) {
 	if err := prepareSessionReviewerAgentConfigMigration(db); err != nil {
 		return errors.Errorf("prepare session reviewer agent-config migration: %w", err)
 	}
+	if err := prepareForkUpstreamUpgrade(ctx, db); err != nil {
+		return errors.Errorf("prepare fork upstream compatibility: %w", err)
+	}
 	// Builds can advance a database past a migration that is added or
 	// renumbered later (notably across fast-moving Nightly releases). Apply
 	// those embedded migrations instead of permanently wedging daemon startup
