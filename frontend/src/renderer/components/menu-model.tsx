@@ -156,13 +156,19 @@ function runMenuAccelerator(event: KeyboardEvent) {
 	row.click();
 }
 
+let openLetterMenus = 0;
+
 function useMenuAccelerators(entries: MenuEntry[]) {
 	const active = entries.some((entry) => entry.kind === "item" && entry.accelerator);
 	useEffect(() => {
 		if (!active) return;
 		// Capture, so the letter is not first taken by the menu's type-to-find.
-		document.addEventListener("keydown", runMenuAccelerator, true);
-		return () => document.removeEventListener("keydown", runMenuAccelerator, true);
+		// One shared listener, counted: a closing submenu must not take its parent menu's
+		// letters with it. (A function per menu would not do: React Compiler merges them.)
+		if (openLetterMenus++ === 0) document.addEventListener("keydown", runMenuAccelerator, true);
+		return () => {
+			if (--openLetterMenus === 0) document.removeEventListener("keydown", runMenuAccelerator, true);
+		};
 	}, [active]);
 }
 

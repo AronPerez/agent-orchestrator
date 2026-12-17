@@ -96,6 +96,23 @@ describe("QuietProjectMenu", () => {
 		expect(pin.onSelect).toHaveBeenCalledOnce();
 	});
 
+	it("keeps the menu's own letters working after Organize was opened and closed", async () => {
+		const user = userEvent.setup();
+		const entries = projectEntries();
+		const newTask = entries[0] as Extract<MenuEntry, { kind: "item" }>;
+		renderRow(entries);
+		screen.getByRole("button", { name: "Actions" }).focus();
+		await user.keyboard("{Enter}");
+		const organize = await screen.findByRole("menuitem", { name: "Organize" });
+		await user.keyboard("{End}{ArrowRight}");
+		await submenuOf("Remove project");
+		await user.keyboard("{ArrowLeft}");
+		await waitFor(() => expect(screen.queryByRole("menuitem", { name: "Remove project" })).not.toBeInTheDocument());
+		expect(organize).toHaveFocus();
+		await user.keyboard("n");
+		expect(newTask.onSelect).toHaveBeenCalledOnce();
+	});
+
 	it("puts a saved machine's actions under its name, with removing it behind a divider", async () => {
 		const user = userEvent.setup();
 		const remove = vi.fn();
