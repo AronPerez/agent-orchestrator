@@ -1,0 +1,75 @@
+name: Watch Swift and simulator build
+
+on:
+  pull_request:
+    paths:
+      - "packages/mobile/targets/**"
+      - "packages/mobile/watch-model/**"
+      - "packages/mobile/modules/**"
+      - "packages/mobile/plugins/**"
+      - "packages/mobile/native/**"
+      - "packages/mobile/app.json"
+      - "packages/mobile/app.config.js"
+      - "packages/mobile/package.json"
+      - "packages/mobile/package-lock.json"
+      - "packages/mobile/scripts/test-watch-*.sh"
+      - ".github/workflows/fork-mobile-ios.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || format('{0}-{1}', github.event_name, github.ref) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  swift-tests:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: packages/mobile
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Watch model checks
+        run: ./scripts/test-watch-model.sh
+
+      - name: Watch background delivery checks
+        run: ./scripts/test-watch-background.sh
+
+  watch-build:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: packages/mobile
+    env:
+      CI: "1"
+      EXPO_NO_TELEMETRY: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26"
+
+      - name: Install mobile dependencies
+        run: npm ci
+
+      - name: Generate the iOS project without CocoaPods
+        run: npx expo prebuild --platform ios --no-install
+
+      - name: Build unsigned Watch app and widget
+        run: |
+          xcodebuild -project ios/Orchestrator.xcodeproj -target AOWatch \
+            -configuration Debug -sdk watchsimulator \
+            SYMROOT="$RUNNER_TEMP/ao-watch-build/Build/Products" \
+            OBJROOT="$RUNNER_TEMP/ao-watch-build/Build/Intermediates.noindex" \
+            CODE_SIGNING_ALLOWED=NO build
+          test -d "$RUNNER_TEMP/ao-watch-build/Build/Products/Debug-watchsimulator/AOWatch.app/PlugIns/AOAttention.appex"

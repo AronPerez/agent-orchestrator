@@ -607,9 +607,12 @@ and version alignment in the generated project before signing. Choose signing te
 and provision the two bundle IDs plus `group.aoagents.ao.watch` in the authorized
 release environment; do not use EAS/store publishing as a validation step.
 
-**CI gap:** Mobile CI runs Node 20 TypeScript/Vitest on Ubuntu, not iOS/watchOS builds
-or Swift checks. A prebuild without CocoaPods is only project-generation evidence,
-not a compiled app. Native simulator build and physical paired-device QA are merge gates.
+**CI gap:** Mobile CI runs Node 20 TypeScript/Vitest on Ubuntu. The separate
+`fork-mobile-ios.yml` workflow runs the Watch model/background Swift checks and builds
+the unsigned Watch app and embedded AOAttention widget for the simulator on macOS,
+for PRs touching native mobile inputs or the workflow, and on manual dispatch. It builds
+the generated project without CocoaPods; the iPhone app's own Swift files and signed
+physical paired-device behavior remain unchecked by this workflow and require separate QA.
 
 ### Physical paired iPhone + Watch checklist
 
