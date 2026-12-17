@@ -1,50 +1,14 @@
 import { useTranslation } from "react-i18next";
-import { type AppIcon } from "@/components/app-icons";
 import type { SchedulePreview } from "../hooks/useAutomations";
 import { REPEAT_INTERVALS, WEEKDAY_CODES, dateInZone, type ScheduleEnd, type ScheduleFields, type WeekdayCode } from "../lib/automation-schedule";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
+import { AutomationSelect } from "./AutomationsView";
+export { AutomationSelect } from "./AutomationsView";
 
 const CAPTION = "text-xs font-medium text-muted-foreground";
 const ROW = "grid grid-cols-[4.5rem_minmax(0,1fr)] items-center gap-2";
 const ROW_LABEL = "text-xs text-muted-foreground";
-
-export function AutomationSelect({
-	label,
-	value,
-	onValueChange,
-	options,
-	icon: Icon,
-	disabled,
-	describedBy,
-}: {
-	icon?: AppIcon;
-	label: string;
-	describedBy?: string;
-	value: string;
-	onValueChange: (value: string) => void;
-	options: Array<{ value: string; label: string; disabled?: boolean }>;
-	disabled?: boolean;
-}) {
-	return (
-		<Select value={value} onValueChange={onValueChange} disabled={disabled}>
-			<SelectTrigger size="sm" className="w-full text-control" aria-label={label} aria-describedby={describedBy}>
-				<span className="flex min-w-0 items-center gap-2">
-					{Icon ? <Icon aria-hidden="true" className="size-icon-sm shrink-0 text-muted-foreground" /> : null}
-					<SelectValue />
-				</span>
-			</SelectTrigger>
-			<SelectContent position="popper" side="bottom" align="start" sideOffset={4} className="max-h-64">
-				{options.map((option) => (
-					<SelectItem key={option.value} value={option.value} disabled={option.disabled}>
-						{option.label}
-					</SelectItem>
-				))}
-			</SelectContent>
-		</Select>
-	);
-}
 
 /** A clock hour as the person reads it; 24 reads as midnight. */
 export function hourLabel(hour: number, locale: string | undefined) {
