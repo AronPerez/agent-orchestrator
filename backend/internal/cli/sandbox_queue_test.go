@@ -1290,3 +1290,200 @@ func TestALongSessionIDStillGetsARetryLock(t *testing.T) {
 		t.Fatal("different sessions share a retry lock")
 	}
 }
+
+// startSessionLookupDaemon is startQueueDaemon that also answers GET /api/v1/sessions/<target>.
+func startSessionLookupDaemon(t *testing.T, target string, status int, body string) *queueDaemon {
+	t.Helper()
+	cfg := setConfigEnv(t)
+	// A new data folder has a new key; reissue the session's token under it.
+	if os.Getenv(agy.SandboxQueueTokenEnv) != "" {
+		useQueueToken(t)
+	}
+	d := &queueDaemon{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		d.mu.Lock()
+		d.requests = append(d.requests, queueDaemonRequest{path: r.URL.Path, caller: r.Header.Get(caller.Header), body: string(raw)})
+		d.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/sessions/"+target {
+			w.WriteHeader(status)
+			_, _ = io.WriteString(w, body)
+			return
+		}
+		_, _ = io.WriteString(w, `{}`)
+	}))
+	t.Cleanup(srv.Close)
+	writeRunFileFor(t, cfg, srv)
+	return d
+}
+
+// deliverQueuedSend runs the hook once on a queued ao send from w-1 (proj-a) to o-2.
+func deliverQueuedSend(t *testing.T, status int, body string, client *http.Client) (daemon *queueDaemon, workspace, queue string) {
+	t.Helper()
+	agySession(t, "")
+	daemon = startSessionLookupDaemon(t, "o-2", status, body)
+	// After the daemon: setConfigEnv clears AO_PROJECT_ID.
+	t.Setenv("AO_PROJECT_ID", "proj-a")
+	workspace, queue = agyWorkspace(t)
+	writeQueueItem(t, queue, "1-a.json", []string{"send", "--session", "o-2", "--message", "hello"})
+	runAgyHook(t, workspace, client)
+	return daemon, workspace, queue
+}
+
+// assertQueuedSendNotRun checks the send was refused for reason and left the queue.
+func assertQueuedSendNotRun(t *testing.T, daemon *queueDaemon, queue, reason string) {
+	t.Helper()
+	if got := daemon.paths(); slices.Contains(got, "/api/v1/sessions/o-2/send") {
+		t.Fatalf("the message was sent: %v", got)
+	}
+	if items := queuedItems(t, queue); len(items) != 0 {
+		t.Fatalf("a refused entry must leave the queue, queue = %+v", items)
+	}
+	if result := readResult(t, queue, "1-a.json"); !strings.Contains(result, "not run") || !strings.Contains(result, reason) {
+		t.Fatalf("result = %q, want not run: %s", result, reason)
+	}
+}
+
+func TestAQueuedSendToAnotherProjectIsNotRun(t *testing.T) {
+	daemon, _, queue := deliverQueuedSend(t, http.StatusOK, `{"session":{"id":"o-2","projectId":"proj-b"}}`, nil)
+	assertQueuedSendNotRun(t, daemon, queue, "the target session is in another project")
+}
+
+func TestAQueuedSendInTheWorkersProjectIsDelivered(t *testing.T) {
+	daemon, _, queue := deliverQueuedSend(t, http.StatusOK, `{"session":{"id":"o-2","projectId":"proj-a"}}`, nil)
+	if got := daemon.paths(); !slices.Equal(got, []string{"/api/v1/sessions/o-2", "/api/v1/sessions/o-2/send"}) {
+		t.Fatalf("delivered %v, want the lookup of o-2 and then the send", got)
+	}
+	if result := readResult(t, queue, "1-a.json"); !strings.Contains(result, "exit: 0") {
+		t.Fatalf("result = %q", result)
+	}
+	if items := queuedItems(t, queue); len(items) != 0 {
+		t.Fatalf("a delivered entry stays queued: %+v", items)
+	}
+}
+
+func TestAQueuedSendToAnUnknownSessionIsNotRun(t *testing.T) {
+	daemon, _, queue := deliverQueuedSend(t, http.StatusNotFound, `{"message":"Unknown session","code":"SESSION_NOT_FOUND"}`, nil)
+	assertQueuedSendNotRun(t, daemon, queue, "Orchestrator does not know the target session")
+}
+
+func TestAQueuedSendIsNotRunWhenTheLookupFails(t *testing.T) {
+	daemon, _, queue := deliverQueuedSend(t, http.StatusInternalServerError, `{"message":"boom","code":"INTERNAL"}`, nil)
+	assertQueuedSendNotRun(t, daemon, queue, "Orchestrator could not say which project the target session is in")
+	// Refused, not kept for another try: the lookup was made once.
+	if got := daemon.paths(); !slices.Equal(got, []string{"/api/v1/sessions/o-2"}) {
+		t.Fatalf("requests = %v, want one lookup", got)
+	}
+}
+
+func TestAQueuedSendIsNotRunWithoutTheTargetsProject(t *testing.T) {
+	daemon, _, queue := deliverQueuedSend(t, http.StatusOK, `{"session":{"id":"o-2"}}`, nil)
+	assertQueuedSendNotRun(t, daemon, queue, "Orchestrator could not say which project the target session is in")
+}
+
+func TestAQueuedSendIsNotRunWhenTheDaemonNamesAnotherSession(t *testing.T) {
+	daemon, _, queue := deliverQueuedSend(t, http.StatusOK, `{"session":{"id":"o-3","projectId":"proj-a"}}`, nil)
+	assertQueuedSendNotRun(t, daemon, queue, "name the target session by its id")
+}
+
+// refuseLookupTransport refuses only the GET to path, as a stopped daemon would.
+type refuseLookupTransport struct{ path string }
+
+func (r refuseLookupTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Method == http.MethodGet && req.URL.Path == r.path {
+		return sandboxTransport{}.RoundTrip(req)
+	}
+	return http.DefaultTransport.RoundTrip(req)
+}
+
+func TestAQueuedSendWaitsWhileTheLookupCannotReachTheDaemon(t *testing.T) {
+	takeLaterDrains()
+	// Only the lookup is refused, so a send without it would still reach the daemon.
+	daemon, workspace, queue := deliverQueuedSend(t, http.StatusOK, `{"session":{"id":"o-2","projectId":"proj-a"}}`,
+		&http.Client{Transport: refuseLookupTransport{path: "/api/v1/sessions/o-2"}})
+	if got := daemon.paths(); len(got) != 0 {
+		t.Fatalf("requests = %v, want none while the lookup cannot connect", got)
+	}
+	if items := queuedItems(t, queue); len(items) != 1 {
+		t.Fatalf("the entry must wait for the next hook, queue = %+v", items)
+	}
+	if _, err := os.Stat(filepath.Join(queue, "results", "1-a.txt")); !os.IsNotExist(err) {
+		t.Fatalf("an entry kept for the next hook has no result yet: %v", err)
+	}
+	if got := takeLaterDrains(); len(got) != 1 {
+		t.Fatalf("a kept entry needs a later drain, got %v", got)
+	}
+
+	// The next hook reaches the daemon and delivers it.
+	runAgyHook(t, workspace, nil)
+	if got := daemon.paths(); !slices.Equal(got, []string{"/api/v1/sessions/o-2", "/api/v1/sessions/o-2/send"}) {
+		t.Fatalf("delivered %v, want the lookup and then the send", got)
+	}
+	if result := readResult(t, queue, "1-a.json"); !strings.Contains(result, "exit: 0") {
+		t.Fatalf("result = %q", result)
+	}
+}
+
+// makeAgySettingsUnreadable leaves agy's settings.json present but unreadable.
+func makeAgySettingsUnreadable(t *testing.T, how string) {
+	t.Helper()
+	dir := filepath.Join(os.Getenv("GEMINI_HOME"), agy.CLIStorageDir)
+	path := filepath.Join(dir, "settings.json")
+	switch how {
+	case "folder":
+		if err := os.MkdirAll(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	case "no read permission":
+		if os.Geteuid() == 0 {
+			t.Skip("root reads a file without read permission")
+		}
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(`{}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, 0); err != nil {
+			t.Fatal(err)
+		}
+	default:
+		t.Fatalf("unknown way %q", how)
+	}
+}
+
+func TestAQueuedCommandIsNotRunWhenAgySettingsCannotBeRead(t *testing.T) {
+	for _, how := range []string{"folder", "no read permission"} {
+		t.Run(how, func(t *testing.T) {
+			agySession(t, "")
+			makeAgySettingsUnreadable(t, how)
+			daemon := startQueueDaemon(t, 0)
+			workspace, queue := agyWorkspace(t)
+			writeQueueItem(t, queue, "1-a.json", []string{"report", "--checkpoint", "--note", "x"})
+			runAgyHook(t, workspace, nil)
+			if got := daemon.paths(); len(got) != 0 {
+				t.Fatalf("delivered %v", got)
+			}
+			if result := readResult(t, queue, "1-a.json"); !strings.Contains(result, "not run") || !strings.Contains(result, "agy settings.json is unreadable") {
+				t.Fatalf("result = %q", result)
+			}
+		})
+	}
+}
+
+func TestACommandIsNotQueuedWhenAgySettingsCannotBeRead(t *testing.T) {
+	for _, how := range []string{"folder", "no read permission"} {
+		t.Run(how, func(t *testing.T) {
+			agySession(t, "")
+			makeAgySettingsUnreadable(t, how)
+			workspace, queue := agyWorkspace(t)
+			if _, err := runInSandbox(t, workspace, sandboxTransport{}, "report", "--checkpoint", "--note", "x"); err == nil {
+				t.Fatal("succeeded; want the original error")
+			}
+			if items := queuedItems(t, queue); len(items) != 0 {
+				t.Fatalf("queued %+v", items)
+			}
+		})
+	}
+}

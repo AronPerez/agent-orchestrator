@@ -15,6 +15,7 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -43,15 +44,20 @@ import (
 // it. An entry runs only if it carries this launch's session and token (so a
 // file from the checkout or an earlier session never runs), the session's
 // approval mode already lets the worker run commands without asking, no agy
-// deny or ask rule of the person's covers it, and it passes
-// validateSandboxQueueArgs. It then runs in this process through
-// Orchestrator's own CLI code as the hook's session, against this machine's
-// daemon. Every file operation goes through a root opened from the hook's own
-// working directory, so a swapped symlink cannot point it elsewhere.
+// deny or ask rule of the person's covers it (an agy settings file that is
+// there but cannot be read stops it too), and it passes
+// validateSandboxQueueArgs. A queued `ao send` also reaches only a session
+// the daemon places in the worker's own project (queuedSendRefusal). It then
+// runs in this process through Orchestrator's own CLI code as the hook's
+// session, against this machine's daemon. Every file operation goes through a
+// root opened from the hook's own working directory, so a swapped symlink
+// cannot point it elsewhere.
 
 // sandboxQueueCommands are the commands a worker's standing instructions ask
-// it to run that only act as, or report for, its own session. Reads such as
-// `ao decision ls` cannot be queued because their answer would come too late.
+// it to run that only act as, or report for, its own session. `ao send`
+// messages another session, so a queued one reaches only sessions in the
+// worker's own project. Reads such as `ao decision ls` cannot be queued
+// because their answer would come too late.
 var sandboxQueueCommands = map[string]bool{
 	"ao report":               true,
 	"ao decision raise":       true,
@@ -218,7 +224,11 @@ func agyRuleRestricts(args []string) string {
 	}
 	raw, err := os.ReadFile(filepath.Join(home, agy.CLIStorageDir, "settings.json")) //nolint:gosec // agy's own settings path
 	if err != nil {
-		return ""
+		// A file that exists but cannot be read may hold a rule.
+		if errors.Is(err, fs.ErrNotExist) {
+			return ""
+		}
+		return "agy settings.json is unreadable"
 	}
 	var settings struct {
 		Permissions map[string][]string `json:"permissions"`
@@ -738,6 +748,13 @@ func (c *commandContext) deliverSandboxQueueItem(ctx context.Context, queue *os.
 	if rule := agyRuleRestricts(item.Args); rule != "" {
 		return notRun(rule + " covers it; run the ao command directly so agy can apply the rule")
 	}
+	reason, retry := c.queuedSendRefusal(ctx, item.Args)
+	if retry {
+		return sandboxDelivery{retry: true}
+	}
+	if reason != "" {
+		return notRun(reason)
+	}
 	restore, err := enterQueuedDir(workspace, item.Dir)
 	if err != nil {
 		return notRun("its folder is not inside the workspace: " + err.Error())
@@ -763,6 +780,58 @@ func (c *commandContext) deliverSandboxQueueItem(ctx context.Context, queue *os.
 		out.WriteString(runErr.Error() + "\n")
 	}
 	return sandboxDelivery{ran: true, result: command + "exit: " + strconv.Itoa(ExitCode(runErr)) + "\n" + out.String()}
+}
+
+// queuedSendRefusal refuses a queued ao send unless its target is in AO_PROJECT_ID.
+func (c *commandContext) queuedSendRefusal(ctx context.Context, args []string) (reason string, retry bool) {
+	project := strings.TrimSpace(os.Getenv("AO_PROJECT_ID"))
+	if project == "" {
+		return "", false
+	}
+	target, isSend := queuedSendTarget(c.deps, args)
+	if !isSend {
+		return "", false
+	}
+	if target == "" {
+		return "name the target session by its id", false
+	}
+	deps, requests := trackDaemonRequests(c.deps)
+	var res sessionResponse
+	if err := (&commandContext{deps: deps}).getJSON(ctx, "sessions/"+url.PathEscape(target), &res); err != nil {
+		var responseErr apiResponseError
+		switch {
+		case errors.Is(err, errDaemonUnavailable) && requests.nothingReachedDaemon(err):
+			return "", true
+		case errors.As(err, &responseErr) && responseErr.StatusCode == http.StatusNotFound:
+			return "Orchestrator does not know the target session", false
+		}
+		return "Orchestrator could not say which project the target session is in", false
+	}
+	got := res.Session
+	switch {
+	case got.ID == "" || got.ProjectID == "":
+		return "Orchestrator could not say which project the target session is in", false
+	case got.ID != target:
+		return "Orchestrator answered for another session; name the target session by its id", false
+	case got.ProjectID != project:
+		return "the target session is in another project; run the ao command directly so agy can ask the person", false
+	}
+	return "", false
+}
+
+// queuedSendTarget reads a queued ao send's --session the way the command does.
+func queuedSendTarget(deps Deps, args []string) (target string, isSend bool) {
+	deps.Out, deps.Err, deps.In = io.Discard, io.Discard, strings.NewReader("")
+	root := NewRootCommand(deps)
+	cmd, rest, err := root.Find(args)
+	if err != nil || cmd.CommandPath() != "ao send" {
+		return "", false
+	}
+	if cmd.ParseFlags(rest) != nil {
+		return "", true
+	}
+	target, _ = cmd.Flags().GetString("session")
+	return strings.TrimSpace(target), true
 }
 
 // enterQueuedDir makes the command's folder, relative to the workspace, the
