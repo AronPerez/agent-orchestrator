@@ -43,7 +43,6 @@ const (
 type Store interface {
 	ListProjects(ctx context.Context) ([]domain.ProjectRecord, error)
 	ListAllSessions(ctx context.Context) ([]domain.SessionRecord, error)
-	ReconcileTrackerIntakeClaims(ctx context.Context, projectID domain.ProjectID, handledAt time.Time) error
 	ListTrackerIntakeHandled(ctx context.Context, projectID domain.ProjectID) ([]domain.TrackerIntakeHandledRecord, error)
 	ListPendingTrackerIntakeClaims(ctx context.Context) ([]domain.TrackerIntakePendingClaim, error)
 	ListBacklogIssueIDs(ctx context.Context, projectID domain.ProjectID) ([]domain.IssueID, error)
@@ -52,10 +51,6 @@ type Store interface {
 // Spawner is the session creation surface used by intake.
 type Spawner interface {
 	Spawn(ctx context.Context, cfg ports.SpawnConfig) (domain.Session, int, int, error)
-}
-
-type claimReconciler interface {
-	ScheduleTrackerIntakeClaimReconciliation(context.Context) error
 }
 
 // TrackerResolver picks the tracker adapter for a project's configured
@@ -86,6 +81,8 @@ func (s SingleTrackerResolver) Resolve(provider domain.TrackerProvider) (ports.T
 
 // Config holds optional observer knobs. Zero values use production defaults.
 type Config struct {
+	BeforePoll func(context.Context) error
+
 	Tick           time.Duration
 	FailureBackoff time.Duration
 	Clock          func() time.Time
@@ -97,6 +94,8 @@ type Config struct {
 
 // Observer polls configured projects and starts sessions for eligible issues.
 type Observer struct {
+	beforePoll func(context.Context) error
+
 	resolver          TrackerResolver
 	store             Store
 	spawner           Spawner
@@ -111,7 +110,7 @@ type Observer struct {
 
 // New constructs an Observer with safe defaults.
 func New(resolver TrackerResolver, store Store, spawner Spawner, cfg Config) *Observer {
-	o := &Observer{resolver: resolver, store: store, spawner: spawner, tick: cfg.Tick, failureBackoff: cfg.FailureBackoff, clock: cfg.Clock, logger: cfg.Logger, startGate: cfg.StartGate, backoffUntil: map[string]time.Time{}, issueBackoffUntil: map[string]time.Time{}}
+	o := &Observer{beforePoll: cfg.BeforePoll, resolver: resolver, store: store, spawner: spawner, tick: cfg.Tick, failureBackoff: cfg.FailureBackoff, clock: cfg.Clock, logger: cfg.Logger, startGate: cfg.StartGate, backoffUntil: map[string]time.Time{}, issueBackoffUntil: map[string]time.Time{}}
 	if o.tick <= 0 {
 		o.tick = DefaultTickInterval
 	}
@@ -157,14 +156,12 @@ func (o *Observer) Poll(ctx context.Context) error {
 	if o.resolver == nil || o.store == nil || o.spawner == nil {
 		return nil
 	}
-	if reconciler, ok := o.spawner.(claimReconciler); ok {
-		if err := reconciler.ScheduleTrackerIntakeClaimReconciliation(ctx); err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			o.logger.Error("tracker intake: reconcile external claims failed", "err", err)
+	if o.beforePoll != nil {
+		if err := o.beforePoll(ctx); err != nil {
+			return err
 		}
 	}
+
 	now := o.clock().UTC()
 	projects, err := o.store.ListProjects(ctx)
 	if err != nil {
@@ -212,10 +209,6 @@ func (o *Observer) pollProject(ctx context.Context, project domain.ProjectRecord
 		return true
 	}
 	projectID := domain.ProjectID(project.ID)
-	if err := o.store.ReconcileTrackerIntakeClaims(ctx, projectID, now); err != nil {
-		o.logger.Error("tracker intake: reconcile pending claims failed", "project", project.ID, "err", err)
-		return true
-	}
 	pending, err := o.store.ListPendingTrackerIntakeClaims(ctx)
 	if err != nil {
 		o.logger.Error("tracker intake: list pending claims failed", "project", project.ID, "err", err)
@@ -427,6 +420,10 @@ func intakeSessionState(
 			continue
 		}
 		seen[sess.IssueID] = true
+		if sess.Activity.State == domain.ActivityExited {
+			continue
+		}
+
 		if release, ok := released[sess.ID]; ok && release.ReleasesCapacityFor(sess) {
 			continue
 		}

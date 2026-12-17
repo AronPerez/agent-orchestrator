@@ -88,7 +88,7 @@ func TestPollReconciliationFailureDoesNotBlockUnrelatedProjects(t *testing.T) {
 	if err := New(singleResolver(tracker), store, spawner, Config{Logger: discardLogger()}).Poll(context.Background()); err != nil {
 		t.Fatalf("Poll() error = %v, want claim failure isolated", err)
 	}
-	if spawner.reconcileCalls != 1 || len(tracker.filters) != 1 || len(spawner.calls) != 1 {
+	if spawner.reconcileCalls != 0 || len(tracker.filters) != 1 || len(spawner.calls) != 1 {
 		t.Fatalf("reconcile/list/spawn = %d/%d/%d, want unrelated admission to continue", spawner.reconcileCalls, len(tracker.filters), len(spawner.calls))
 	}
 }
@@ -585,14 +585,18 @@ func TestPollStopsProjectWhenPendingClaimReconciliationFails(t *testing.T) {
 			RepoOriginURL: "https://github.com/acme/demo.git",
 			Config:        domain.ProjectConfig{TrackerIntake: domain.TrackerIntakeConfig{Enabled: true, Assignee: "alice"}},
 		}},
-		reconcileErr: errors.New("ledger unavailable"),
+		pendingErr: errors.New("ledger unavailable"),
+		pending:    []domain.TrackerIntakePendingClaim{{ProjectID: "demo", SessionID: "current-owner", IssueID: "github:acme/demo#1"}},
 	}
 	tracker := &fakeTracker{}
 	if err := New(singleResolver(tracker), store, &fakeSpawner{}, Config{Logger: discardLogger()}).Poll(context.Background()); err != nil {
 		t.Fatalf("Poll() error = %v", err)
 	}
-	if len(store.reconciled) != 1 || store.reconciled[0] != "demo" {
-		t.Fatalf("reconciled projects = %v, want [demo]", store.reconciled)
+	if len(store.reconciled) != 0 {
+		t.Fatalf("reconciled projects = %v, want no poll reconciliation", store.reconciled)
+	}
+	if len(store.pending) != 1 || store.pending[0].SessionID != "current-owner" {
+		t.Fatal("poll changed current claim")
 	}
 	if len(tracker.repos) != 0 {
 		t.Fatalf("tracker calls = %d, want 0 after reconciliation failure", len(tracker.repos))

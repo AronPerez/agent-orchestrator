@@ -70,6 +70,7 @@ FROM (
       AND issue_id IS NOT NULL
       AND trim(issue_id) <> ''
       AND is_terminated = FALSE
+      AND activity_state <> 'exited'
       AND NOT EXISTS (
           SELECT 1
           FROM tracker_intake_handled AS released_claim
@@ -105,6 +106,39 @@ func (q *Queries) DeletePendingTrackerIntakeClaim(ctx context.Context, sessionID
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const failPendingTrackerIntakeSession = `-- name: FailPendingTrackerIntakeSession :exec
+UPDATE tracker_intake_handled
+SET state = 'handled',
+    recovery_state = json_set(recovery_state, '$.failed', 'Ticket session start did not finish. Start this ticket again manually.'),
+    recorded_at = ?
+WHERE session_id = ? AND state = 'pending'
+`
+
+type FailPendingTrackerIntakeSessionParams struct {
+	RecordedAt time.Time
+	SessionID  string
+}
+
+func (q *Queries) FailPendingTrackerIntakeSession(ctx context.Context, arg FailPendingTrackerIntakeSessionParams) error {
+	_, err := q.db.ExecContext(ctx, failPendingTrackerIntakeSession, arg.RecordedAt, arg.SessionID)
+	return err
+}
+
+const getFailedTrackerIntakeRecovery = `-- name: GetFailedTrackerIntakeRecovery :one
+SELECT recovery_state
+FROM tracker_intake_handled
+WHERE session_id = ? AND state = 'handled'
+  AND json_type(recovery_state, '$.failed') = 'text'
+  AND trim(json_extract(recovery_state, '$.failed')) <> ''
+`
+
+func (q *Queries) GetFailedTrackerIntakeRecovery(ctx context.Context, sessionID string) (string, error) {
+	row := q.db.QueryRowContext(ctx, getFailedTrackerIntakeRecovery, sessionID)
+	var recovery_state string
+	err := row.Scan(&recovery_state)
+	return recovery_state, err
 }
 
 const getPendingTrackerIntakeRecovery = `-- name: GetPendingTrackerIntakeRecovery :one

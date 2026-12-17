@@ -408,6 +408,8 @@ type Store interface {
 	SetSessionPRFooter(ctx context.Context, id domain.SessionID, footer bool) error
 	SessionPRFooter(ctx context.Context, id domain.SessionID) (footer, recorded bool, err error)
 	CreateSession(ctx context.Context, rec domain.SessionRecord) (domain.SessionRecord, error)
+	GetFailedTrackerIntakeRecovery(ctx context.Context, id domain.SessionID) (domain.TrackerIntakeRecoveryReservation, bool, error)
+	FailTrackerIntakeSession(ctx context.Context, id domain.SessionID, failedAt time.Time) error
 	CreateTrackerIntakeSession(ctx context.Context, rec domain.SessionRecord, limits domain.AutomatedSessionLimits) (domain.SessionRecord, error)
 	CommitTrackerIntakeSession(ctx context.Context, id domain.SessionID, handledAt time.Time) error
 	CommitStoppedTrackerIntakeSession(ctx context.Context, id domain.SessionID, handledAt time.Time) error
@@ -477,6 +479,13 @@ type conversationSettingsStore interface {
 // Manager coordinates internal session spawn, restore, kill, and cleanup over
 // the outbound ports. User-facing read-model assembly lives in the service package.
 type Manager struct {
+	startupTrackerIntakeOwners map[domain.SessionID]domain.TrackerIntakeRecoveryReservation
+
+	startupTrackerIntakeMu         sync.Mutex
+	startupTrackerIntakeLoaded     bool
+	startupTrackerIntakeListFailed bool
+	startupTrackerIntakeClaims     []domain.TrackerIntakePendingClaim
+
 	runtime runtimeController
 	// staleExit is lifecycle's ClearStaleExit, late-bound during daemon
 	// assembly (#114 effect 4). Nil means delivery refuses on an exited
@@ -562,7 +571,6 @@ type Manager struct {
 	runBackground           func(func())
 	backgroundWorkers       sync.WaitGroup
 	trackerIntakeRecoveryMu sync.Mutex
-	trackerIntakeRecovering map[domain.SessionID]struct{}
 	// trackerIntakeReaperFenced keeps observation-driven runtime death from
 	// terminating a session whose exact intake owner is still unresolved. It is
 	// deliberately separate from agentOperations so explicit Kill/Resume can
@@ -1150,7 +1158,6 @@ func New(d Deps) *Manager {
 		taskPreparations:               make(map[domain.TaskPreparationToken]*taskPreparation),
 		taskNamingSlots:                make(chan struct{}, 4),
 		asyncChatSpawns:                make(map[domain.SessionID]*asyncChatSpawnRun),
-		trackerIntakeRecovering:        make(map[domain.SessionID]struct{}),
 		trackerIntakeReaperFenced:      make(map[domain.SessionID]struct{}),
 		taskPreparationTTL:             defaultTaskPreparationTTL,
 		openTranscriptFile:             os.Open,
@@ -6393,6 +6400,14 @@ func (m *Manager) reconcileReap(ctx context.Context, snapshot domain.SessionReco
 		return nil
 	}
 
+	if rec.IssueID != "" {
+		if _, failed, err := m.store.GetFailedTrackerIntakeRecovery(ctx, rec.ID); err != nil {
+			return errors.Errorf("reconcile reap %s: inspect failed tracker intake owner: %w", rec.ID, err)
+		} else if failed {
+			return nil
+		}
+	}
+
 	handle := runtimeHandle(rec.Metadata)
 	if handle.ID == "" {
 		return nil
@@ -6427,6 +6442,12 @@ func (m *Manager) Reconcile(ctx context.Context) error {
 // ReconcileStartupSafety closes interrupted operations or quarantines ambiguous
 // interface targets with a restored input fence before the API accepts input.
 func (m *Manager) ReconcileStartupSafety(ctx context.Context) error {
+	if err := m.failStartupTrackerIntakeClaims(ctx); err != nil {
+		if !errors.Is(err, errTrackerIntakeStartupListUnavailable) {
+			return errors.Errorf("reconcile: interrupted tracker intake starts: %w", err)
+		}
+		m.logger.Warn("tracker intake starts held until startup claims can be read", "error", err)
+	}
 	m.startTransitionMessageDispatcher(ctx)
 	_, err := m.recoverInterruptedInterfaceTransitions(ctx)
 	if err != nil {
@@ -6508,22 +6529,12 @@ func (m *Manager) ReconcileBackground(ctx context.Context) (resultErr error) {
 		}
 	}
 	m.startupProvisioningRetries = nil
-	if err := m.scheduleTrackerIntakeClaimInspection(ctx); err != nil {
-		m.logger.Warn("reconcile: pending tracker intake inspection scheduling deferred", "error", err)
-	}
+
 	recs, err := m.store.ListAllSessions(ctx)
 	if err != nil {
 		return errors.Errorf("reconcile: list sessions: %w", err)
 	}
-	if m.reconcileStartupTrackerIntakeTerminalClaims(ctx, recs) {
-		// Exact-generation recovery can publish an intentional terminal stop.
-		// Refresh the startup snapshot so the ordinary health pass and boot reaper
-		// see that stopped owner instead of the stale pre-recovery activity.
-		recs, err = m.store.ListAllSessions(ctx)
-		if err != nil {
-			return errors.Errorf("reconcile: refresh sessions after tracker intake recovery: %w", err)
-		}
-	}
+
 	m.reconcileLivePass(ctx, recs)
 	for _, rec := range recs {
 		if !rec.IsTerminated {
@@ -6538,9 +6549,7 @@ func (m *Manager) ReconcileBackground(ctx context.Context) (resultErr error) {
 		m.logger.Error("reconcile: transition-message delivery deferred for retry", "error", err)
 	}
 	m.wakeTransitionMessageDispatcher()
-	if err := m.ScheduleTrackerIntakeClaimReconciliation(ctx); err != nil {
-		m.logger.Warn("reconcile: pending tracker intake cleanup scheduling deferred", "error", err)
-	}
+
 	return nil
 }
 
@@ -6556,17 +6565,12 @@ func (m *Manager) reconcileLivePass(ctx context.Context, recs []domain.SessionRe
 		if rec.IsTerminated || rec.IsTaskPreparation || rec.HibernatedAt != nil || rec.ProvisionState.WithDefault() != domain.SessionProvisionReady {
 			continue
 		}
-		reservation, pending, err := m.store.GetPendingTrackerIntakeRecovery(ctx, rec.ID)
+		_, _, err := m.store.GetPendingTrackerIntakeRecovery(ctx, rec.ID)
 		if err != nil {
 			m.fenceStatusRecoveryFromReaper(rec.ID)
 			m.finishStatusRecovery(ctx, rec, err)
 			m.logger.Warn("reconcile: tracker intake claim lookup failed, retrying in live pass", "sessionID", rec.ID, "error", err)
 			captureBackgroundFault(ctx, err, "reconcile", "tracker_intake_claim")
-		} else if pending && !trackerIntakeClaimNeedsStartupHealth(rec, reservation) {
-			// The per-claim job owns terminal and interrupted-Chat recovery. Letting
-			// the generic live pass reserve the same operation fence can starve that
-			// job for the entire startup sweep without doing any useful health work.
-			continue
 		}
 		candidates = append(candidates, rec)
 		ids = append(ids, rec.ID)

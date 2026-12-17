@@ -592,7 +592,7 @@ func TestChatTrackerIntakePreSendCleanupFailureResumePublishesControllerFence(t 
 			resumed.Session.Metadata.ControllerGeneration, reservation.ControllerGeneration)
 	}
 
-	if err := m.ReconcileTrackerIntakeClaims(context.Background()); err != nil {
+	if err := m.ReconcileBackground(context.Background()); err != nil {
 		t.Fatalf("ReconcileTrackerIntakeClaims(): %v", err)
 	}
 	got := st.sessions[id]
@@ -675,7 +675,7 @@ func TestReconcileTrackerIntake_PublishedUndeliveredChatExitReleasesCapacityWith
 	}
 	launcher.live = false
 	launcher.startErr = ports.ErrChatHostNotRunning
-	if err := m.ReconcileTrackerIntakeClaims(context.Background()); err != nil {
+	if err := m.checkSessionHealth(context.Background(), st.sessions[id]); err != nil {
 		t.Fatalf("ReconcileTrackerIntakeClaims(): %v", err)
 	}
 	got := st.sessions[id]
@@ -716,7 +716,7 @@ func TestReconcileTrackerIntake_PublishedChatInconclusiveDisconnectKeepsCapacity
 		ControllerPossible: true, ControllerGeneration: "resumed-generation", RelaunchPublished: true,
 	}
 
-	err := m.ReconcileTrackerIntakeClaims(context.Background())
+	err := m.checkSessionHealth(context.Background(), st.sessions[id])
 	if !errors.Is(err, ports.ErrChatRecoveryInconclusive) {
 		t.Fatalf("ReconcileTrackerIntakeClaims() error = %v, want inconclusive recovery", err)
 	}

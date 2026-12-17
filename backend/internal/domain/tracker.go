@@ -215,6 +215,8 @@ type TrackerIntakeHandledRecord struct {
 // and every opaque runtime identity needed to settle an interrupted launch
 // without starting a second worker for the same tracker item.
 type TrackerIntakeRecoveryReservation struct {
+	Failed string `json:"failed,omitempty"`
+
 	Branch            string `json:"branch,omitempty"`
 	WorkspacePath     string `json:"workspacePath,omitempty"`
 	WorkspaceRepoPath string `json:"workspaceRepoPath,omitempty"`

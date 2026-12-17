@@ -188,38 +188,7 @@ func TestStartupHealthUnavailableRuntimeProbePreservesSession(t *testing.T) {
 }
 
 func TestTrackerIntakeClaimReconciliationStopsPossibleChatControllerBeforeRetry(t *testing.T) {
-	m, st, _, _ := newManager()
-	chat := &recordingLauncher{}
-	m.chat = chat
-	m.runBackground = func(work func()) { work() }
-	rec := domain.SessionRecord{
-		ID: "mer-chat-intake", ProjectID: "mer", Kind: domain.KindWorker,
-		IssueID: "github:acme/mer#44",
-		Harness: domain.HarnessCodex, Mode: domain.SessionModeChat,
-		Activity: domain.Activity{State: domain.ActivityIdle},
-	}
-	st.sessions[rec.ID] = rec
-	key := "mer\x00github:acme/mer#44"
-	st.trackerIntakePending[key] = rec.ID
-	st.trackerIntakeRecovery[rec.ID] = domain.TrackerIntakeRecoveryReservation{
-		Branch:             "ao/mer-chat-intake/root",
-		WorkspacePath:      "/ws/mer-chat-intake",
-		WorkspaceRepoPath:  "/ws/mer-chat-intake",
-		ControllerPossible: true,
-	}
-
-	if err := m.ScheduleTrackerIntakeClaimReconciliation(context.Background()); err != nil {
-		t.Fatalf("ScheduleTrackerIntakeClaimReconciliation(): %v", err)
-	}
-	if len(chat.stopped) != 1 || chat.stopped[0] != rec.ID {
-		t.Fatalf("stopped controllers = %v, want %s", chat.stopped, rec.ID)
-	}
-	if got := st.trackerIntakePending[key]; got != "" {
-		t.Fatalf("pending claim after confirmed controller stop = %q, want released", got)
-	}
-	if got := st.trackerIntakeHandled[key]; got != "" {
-		t.Fatalf("controller metadata inferred prompt delivery: handled=%q", got)
-	}
+	verifyTrackerStartupFailure(t, trackerStartupFailureFixture{chat: true, recovery: `{"branch":"ao/mer-chat-intake/root","workspacePath":"/ws/mer-chat-intake","workspaceRepoPath":"/ws/mer-chat-intake","controllerPossible":true,"unknownLegacyKey":{"keep":true}}`, missing: false, terminated: false})
 }
 
 type failingStopChatLauncher struct {
@@ -233,42 +202,11 @@ func (l *failingStopChatLauncher) StopChat(_ context.Context, id domain.SessionI
 }
 
 func TestTrackerIntakeClaimReconciliationPreservesChatClaimWhenControllerStopIsUnconfirmed(t *testing.T) {
-	m, st, _, ws := newManager()
-	stopErr := errors.New("controller owner unavailable")
-	chat := &failingStopChatLauncher{recordingLauncher: &recordingLauncher{}, err: stopErr}
-	m.chat = chat
-	m.runBackground = func(work func()) { work() }
-	rec := domain.SessionRecord{
-		ID: "mer-chat-intake", ProjectID: "mer", Kind: domain.KindWorker,
-		Harness: domain.HarnessCodex, Mode: domain.SessionModeChat,
-		Activity: domain.Activity{State: domain.ActivityIdle},
-	}
-	st.sessions[rec.ID] = rec
-	key := "mer\x00github:acme/mer#45"
-	st.trackerIntakePending[key] = rec.ID
-	st.trackerIntakeRecovery[rec.ID] = domain.TrackerIntakeRecoveryReservation{
-		Branch:             "ao/mer-chat-intake/root",
-		WorkspacePath:      "/ws/mer-chat-intake",
-		WorkspaceRepoPath:  "/ws/mer-chat-intake",
-		ControllerPossible: true,
-	}
-
-	if err := m.ScheduleTrackerIntakeClaimReconciliation(context.Background()); err != nil {
-		t.Fatalf("ScheduleTrackerIntakeClaimReconciliation(): %v", err)
-	}
-	if got := st.trackerIntakePending[key]; got != rec.ID {
-		t.Fatalf("pending claim after unconfirmed controller stop = %q, want %q", got, rec.ID)
-	}
-	if stored := st.sessions[rec.ID]; stored.IsTerminated {
-		t.Fatalf("unconfirmed controller session was terminated: %+v", stored)
-	}
-	if ws.destroyed != 0 {
-		t.Fatalf("workspace cleanup calls = %d, want none while controller may be alive", ws.destroyed)
-	}
+	verifyTrackerStartupFailure(t, trackerStartupFailureFixture{chat: true, recovery: `{"branch":"ao/mer-chat-intake/root","workspacePath":"/ws/mer-chat-intake","workspaceRepoPath":"/ws/mer-chat-intake","controllerPossible":true,"unknownLegacyKey":{"keep":true}}`, missing: false, terminated: false})
 }
 
 func TestStartupHealthDoesNotWaitForInterruptedTrackerChatCleanup(t *testing.T) {
-	m, st, _, ws := newManager()
+	m, st, rt, ws := newManager()
 	chat := &recordingLauncher{}
 	m.chat = chat
 	rec := startupChatRecord()
@@ -291,7 +229,7 @@ func TestStartupHealthDoesNotWaitForInterruptedTrackerChatCleanup(t *testing.T) 
 	}
 
 	returned := make(chan error, 1)
-	go func() { returned <- m.ReconcileBackground(context.Background()) }()
+	go func() { returned <- m.Reconcile(context.Background()) }()
 	select {
 	case err := <-returned:
 		if err != nil {
@@ -304,11 +242,17 @@ func TestStartupHealthDoesNotWaitForInterruptedTrackerChatCleanup(t *testing.T) 
 	}
 	select {
 	case <-cleanupStarted:
-	case <-time.After(time.Second):
 		close(releaseCleanup)
-		t.Fatal("per-claim background cleanup did not start")
+		t.Fatal("startup launched retired per-claim cleanup")
+	default:
 	}
 	close(releaseCleanup)
+	if rt.created != 0 || rt.destroyed != 0 || ws.destroyed != 0 || len(chat.turns) != 0 {
+		t.Fatal("startup replayed or destroyed resources")
+	}
+	if st.trackerIntakePending[key] != "" || st.trackerIntakeHandled[key] != rec.ID {
+		t.Fatal("startup failure lost no-replay guard")
+	}
 	waitCtx, cancelWait := context.WithTimeout(context.Background(), time.Second)
 	defer cancelWait()
 	if err := m.WaitBackgroundWorkers(waitCtx); err != nil {
@@ -345,9 +289,7 @@ func TestStartupHealthPendingDeliveredTrackerChatReattachesWithoutReplay(t *test
 }
 
 func TestStartupHealthPendingDeliveredTrackerChatRunsPastAsyncClaimInspection(t *testing.T) {
-	m, st, _, _ := newManager()
-	launcher := &healthCheckLauncher{}
-	m.chat = launcher
+	m, st, rt, ws := newManager()
 	rec := startupChatRecord()
 	rec.ID = "mer-chat-intake-async-claim"
 	rec.IssueID = "github:acme/mer#461"
@@ -355,48 +297,66 @@ func TestStartupHealthPendingDeliveredTrackerChatRunsPastAsyncClaimInspection(t 
 	st.sessions[rec.ID] = rec
 	key := "mer\x00" + string(rec.IssueID)
 	st.trackerIntakePending[key] = rec.ID
-	st.trackerIntakeRecovery[rec.ID] = domain.TrackerIntakeRecoveryReservation{
-		Branch: rec.Metadata.Branch, WorkspacePath: rec.Metadata.WorkspacePath,
-		WorkspaceRepoPath: rec.Metadata.WorkspaceRepoPath, ControllerPossible: true, DeliveryPossible: true,
-	}
-	claimStarted := make(chan struct{})
-	releaseClaim := make(chan struct{})
-	var hookMu sync.Mutex
-	firstLookup := true
-	st.trackerIntakeRecoveryHook = func(domain.SessionID) {
-		hookMu.Lock()
-		block := firstLookup
-		firstLookup = false
-		hookMu.Unlock()
-		if block {
-			close(claimStarted)
-			<-releaseClaim
-		}
-	}
-	m.runBackground = func(work func()) {
-		go work()
-		select {
-		case <-claimStarted:
-		case <-time.After(time.Second):
-			t.Fatal("claim reconciliation did not begin")
-		}
-	}
+	st.trackerIntakeRecovery[rec.ID] = domain.TrackerIntakeRecoveryReservation{Branch: rec.Metadata.Branch, WorkspacePath: rec.Metadata.WorkspacePath, WorkspaceRepoPath: rec.Metadata.WorkspaceRepoPath, ControllerPossible: true, DeliveryPossible: true}
+	slow := startupChatRecord()
+	slow.ID = "mer-slow-claim"
+	slow.IssueID = "github:acme/mer#slow"
+	slow.Mode = domain.SessionModeTUI
+	slow.Metadata.RuntimeHandleID = "slow-runtime"
+	slow.Metadata.RuntimeLaunchID = "slow-launch"
 
-	if err := m.ReconcileBackground(context.Background()); err != nil {
-		close(releaseClaim)
-		t.Fatalf("ReconcileBackground(): %v", err)
+	st.sessions[slow.ID] = slow
+	barrier := &trackerStartupLookupBarrierStore{Store: st, id: slow.ID, started: make(chan struct{}), release: make(chan struct{})}
+	m.store = barrier
+	checked := make(chan ChatStart, 1)
+	launcher := &healthCheckLauncher{onStart: func(cfg ChatStart) {
+		if cfg.SessionID == rec.ID {
+			checked <- cfg
+		}
+	}}
+	m.chat = launcher
+	returned := make(chan error, 1)
+	go func() { returned <- m.Reconcile(context.Background()) }()
+	var once sync.Once
+	release := func() { once.Do(func() { close(barrier.release) }) }
+	defer release()
+	select {
+	case <-barrier.started:
+	case <-time.After(time.Second):
+		t.Fatal("slow claim lookup did not begin")
 	}
-	close(releaseClaim)
+	select {
+	case cfg := <-checked:
+		if !cfg.ReconnectOnly {
+			t.Fatalf("replayed pending chat: %+v", cfg)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("unrelated Chat health waited for slow claim lookup")
+	}
+	select {
+	case err := <-returned:
+		t.Fatalf("live pass finished before blocked lookup was released: %v", err)
+	default:
+	}
+	release()
+	select {
+	case err := <-returned:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("live pass did not finish after release")
+	}
 	waitCtx, cancelWait := context.WithTimeout(context.Background(), time.Second)
 	defer cancelWait()
 	if err := m.WaitBackgroundWorkers(waitCtx); err != nil {
-		t.Fatalf("WaitBackgroundWorkers(): %v", err)
-	}
-	if len(launcher.checks) != 1 || !launcher.checks[0].ReconnectOnly {
-		t.Fatalf("pending delivered chat reconnects = %+v, want health check while claim lookup is blocked", launcher.checks)
+		t.Fatal(err)
 	}
 	if st.trackerIntakePending[key] != "" || st.trackerIntakeHandled[key] != rec.ID {
-		t.Fatalf("async claim chat pending=%q handled=%q", st.trackerIntakePending[key], st.trackerIntakeHandled[key])
+		t.Fatalf("pending=%q handled=%q", st.trackerIntakePending[key], st.trackerIntakeHandled[key])
+	}
+	if rt.created != 0 || rt.destroyed != 0 || ws.destroyed != 0 || len(launcher.turns) != 0 {
+		t.Fatal("health replayed a task or destroyed resources")
 	}
 }
 
@@ -420,30 +380,8 @@ func TestStartupReaperDoesNotDestroyPendingTrackerIntakeAdoption(t *testing.T) {
 	}
 	rt.aliveByHandle = map[string]bool{"replacement-runtime": true}
 
-	claimStarted := make(chan struct{})
-	releaseClaim := make(chan struct{})
-	var releaseOnce sync.Once
-	release := func() { releaseOnce.Do(func() { close(releaseClaim) }) }
-	defer release()
-	var hookMu sync.Mutex
-	firstLookup := true
-	st.trackerIntakeRecoveryHook = func(domain.SessionID) {
-		hookMu.Lock()
-		block := firstLookup
-		firstLookup = false
-		hookMu.Unlock()
-		if block {
-			close(claimStarted)
-			<-releaseClaim
-		}
-	}
-	m.runBackground = func(work func()) {
-		go work()
-		select {
-		case <-claimStarted:
-		case <-time.After(time.Second):
-			t.Fatal("claim reconciliation did not begin")
-		}
+	if err := m.ReconcileStartupSafety(context.Background()); err != nil {
+		t.Fatal(err)
 	}
 
 	if err := m.ReconcileBackground(context.Background()); err != nil {
@@ -452,18 +390,23 @@ func TestStartupReaperDoesNotDestroyPendingTrackerIntakeAdoption(t *testing.T) {
 	if rt.destroyed != 0 {
 		t.Fatalf("startup reaper destroyed pending replacement %d time(s)", rt.destroyed)
 	}
-	release()
 	waitCtx, cancelWait := context.WithTimeout(context.Background(), time.Second)
 	defer cancelWait()
 	if err := m.WaitBackgroundWorkers(waitCtx); err != nil {
 		t.Fatalf("WaitBackgroundWorkers(): %v", err)
 	}
+	if err := m.reconcileReap(context.Background(), st.sessions[id]); err != nil {
+		t.Fatal(err)
+	}
+	if rt.created != 0 {
+		t.Fatal("startup replayed replacement")
+	}
 	got := st.sessions[id]
-	if got.IsTerminated || got.Activity.State != domain.ActivityIdle ||
+	if !got.IsTerminated || got.Activity.State != domain.ActivityExited ||
 		got.Metadata.RuntimeHandleID != "replacement-runtime" || got.Metadata.RuntimeLaunchID != "replacement-launch" {
 		t.Fatalf("adopted startup owner = %+v, want live replacement", got)
 	}
-	if rt.destroyed != 0 || st.trackerIntakePending[key] != id {
+	if rt.destroyed != 0 || st.trackerIntakePending[key] != "" || st.trackerIntakeHandled[key] != id {
 		t.Fatalf("startup adoption destroyed runtime=%d or settled pending=%q", rt.destroyed, st.trackerIntakePending[key])
 	}
 }
@@ -559,8 +502,8 @@ func TestScheduledClaimReconciliationSettlesDeliveredChatThatExitedAfterStartup(
 		fenced = m.agentOperationIs(rec.ID, agentOperationReconcile)
 	}
 
-	if err := m.ScheduleTrackerIntakeClaimReconciliation(context.Background()); err != nil {
-		t.Fatalf("ScheduleTrackerIntakeClaimReconciliation(): %v", err)
+	if m.retryStartupHealthCheck(context.Background(), rec.ID, true) {
+		t.Fatal("live health requested another retry")
 	}
 	if !fenced || len(launcher.checks) != 1 || !launcher.checks[0].ReconnectOnly {
 		t.Fatalf("exited Chat health check fenced=%t checks=%+v", fenced, launcher.checks)

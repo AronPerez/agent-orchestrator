@@ -50,6 +50,7 @@ FROM (
       AND issue_id IS NOT NULL
       AND trim(issue_id) <> ''
       AND is_terminated = FALSE
+      AND activity_state <> 'exited'
       AND NOT EXISTS (
           SELECT 1
           FROM tracker_intake_handled AS released_claim
@@ -112,3 +113,17 @@ WHERE session_id = ? AND state = 'pending';
 -- name: DeletePendingTrackerIntakeClaim :execrows
 DELETE FROM tracker_intake_handled
 WHERE session_id = ? AND state = 'pending';
+
+-- name: FailPendingTrackerIntakeSession :exec
+UPDATE tracker_intake_handled
+SET state = 'handled',
+    recovery_state = json_set(recovery_state, '$.failed', 'Ticket session start did not finish. Start this ticket again manually.'),
+    recorded_at = ?
+WHERE session_id = ? AND state = 'pending';
+
+-- name: GetFailedTrackerIntakeRecovery :one
+SELECT recovery_state
+FROM tracker_intake_handled
+WHERE session_id = ? AND state = 'handled'
+  AND json_type(recovery_state, '$.failed') = 'text'
+  AND trim(json_extract(recovery_state, '$.failed')) <> '';

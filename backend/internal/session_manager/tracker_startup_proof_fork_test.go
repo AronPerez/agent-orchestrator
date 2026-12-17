@@ -1,0 +1,350 @@
+package sessionmanager
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/lifecycle"
+	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
+	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite"
+	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/sqlitetest"
+)
+
+type trackerStartupFailureFixture struct {
+	recovery    string
+	missing     bool
+	terminated  bool
+	replacement bool
+	failWrite   bool
+	rowHandle   string
+	rowLaunch   string
+	controller  string
+	chat        bool
+}
+
+type trackerStartupWriteFailureStore struct {
+	*sqlite.Store
+	fail bool
+}
+
+func (s *trackerStartupWriteFailureStore) FailTrackerIntakeSession(ctx context.Context, id domain.SessionID, at time.Time) error {
+	if s.fail {
+		s.fail = false
+		return errors.New("startup failure write unavailable")
+	}
+	return s.Store.FailTrackerIntakeSession(ctx, id, at)
+}
+
+func verifyTrackerStartupFailure(t *testing.T, fixture trackerStartupFailureFixture) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	dir := t.TempDir()
+	st := sqlitetest.MustOpenAt(t, dir)
+	if err := st.UpsertProject(ctx, domain.ProjectRecord{ID: "mer", Config: testRoleAgents()}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Add(-time.Minute)
+	metadata := domain.SessionMetadata{WorkspacePath: "/ws/original", Branch: "ao/original/root", RuntimeHandleID: "original-runtime", RuntimeLaunchID: "original-launch"}
+	if fixture.replacement {
+		metadata.RuntimeHandleID, metadata.RuntimeLaunchID, metadata.ControllerGeneration = "replacement-runtime", "replacement-launch", "replacement-controller"
+	}
+	if fixture.rowHandle != "" {
+		metadata.RuntimeHandleID = fixture.rowHandle
+	}
+	if fixture.rowLaunch != "" {
+		metadata.RuntimeLaunchID = fixture.rowLaunch
+	}
+	if fixture.controller != "" {
+		metadata.ControllerGeneration = fixture.controller
+	}
+	if fixture.chat {
+		metadata.RuntimeHandleID, metadata.RuntimeLaunchID = "", ""
+	}
+	seed := domain.SessionRecord{ProjectID: "mer", IssueID: "github:acme/mer#1", Kind: domain.KindWorker, Harness: domain.HarnessFake, Mode: domain.SessionModeTUI, Metadata: metadata, Activity: domain.Activity{State: domain.ActivityIdle}, CreatedAt: now, UpdatedAt: now}
+	if fixture.chat {
+		seed.Mode = domain.SessionModeChat
+	}
+	limits := domain.AutomatedSessionLimits{MaxConcurrent: 3, MaxStartsPerPass: 2}
+	rec, err := st.CreateTrackerIntakeSession(ctx, seed, limits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fixture.missing {
+		if _, err := st.DeleteSession(ctx, rec.ID); err != nil {
+			t.Fatal(err)
+		}
+	} else if fixture.terminated {
+		rec.IsTerminated = true
+		if err := st.UpdateSession(ctx, rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before, beforeFound, err := st.GetSession(ctx, rec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", filepath.Join(dir, "ao.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.ExecContext(ctx, "UPDATE tracker_intake_handled SET recovery_state = ? WHERE session_id = ?", fixture.recovery, rec.ID); err != nil {
+		t.Fatal(err)
+	}
+	rt, ws := &fakeRuntime{}, &fakeWorkspace{}
+	wrapped := &trackerStartupWriteFailureStore{Store: st, fail: fixture.failWrite}
+	m := New(Deps{Store: wrapped, Runtime: rt, Workspace: ws, Lifecycle: lifecycle.New(st, nil), BackgroundContext: ctx, DataDir: dir})
+	if fixture.failWrite {
+		if err := m.ReconcileStartupSafety(ctx); err == nil || !strings.Contains(err.Error(), "startup failure write unavailable") {
+			t.Fatalf("startup error = %v, want write failure", err)
+		}
+		var state, raw string
+		if err := db.QueryRowContext(ctx, "SELECT state, recovery_state FROM tracker_intake_handled WHERE session_id = ?", rec.ID).Scan(&state, &raw); err != nil {
+			t.Fatal(err)
+		}
+		if state != "pending" || raw != fixture.recovery {
+			t.Fatalf("failed write changed claim: %s %s", state, raw)
+		}
+	}
+	if err := m.ReconcileStartupSafety(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var state, raw, recorded string
+	if err := db.QueryRowContext(ctx, "SELECT state, recovery_state, recorded_at FROM tracker_intake_handled WHERE session_id = ?", rec.ID).Scan(&state, &raw, &recorded); err != nil {
+		t.Fatal(err)
+	}
+	var original, actual map[string]any
+	if err := json.Unmarshal([]byte(fixture.recovery), &original); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(raw), &actual); err != nil {
+		t.Fatal(err)
+	}
+	reason, _ := actual["failed"].(string)
+	delete(actual, "failed")
+	if state != "handled" || !strings.Contains(reason, "start") || !reflect.DeepEqual(original, actual) {
+		t.Fatalf("startup claim = %s %s, want retained JSON plus failure", state, raw)
+	}
+	for range 2 {
+		restarted := New(Deps{Store: st, Runtime: rt, Workspace: ws, Lifecycle: lifecycle.New(st, nil), BackgroundContext: ctx, DataDir: dir})
+		if err := restarted.ReconcileStartupSafety(ctx); err != nil {
+			t.Fatal(err)
+		}
+		var again, at string
+		if err := db.QueryRowContext(ctx, "SELECT recovery_state, recorded_at FROM tracker_intake_handled WHERE session_id = ?", rec.ID).Scan(&again, &at); err != nil {
+			t.Fatal(err)
+		}
+		if again != raw || at != recorded {
+			t.Fatal("another startup rewrote a completed failure")
+		}
+	}
+	after, found, err := st.GetSession(ctx, rec.ID)
+	if err != nil || found != beforeFound || !reflect.DeepEqual(before, after) {
+		t.Fatalf("startup changed session owner: before=%+v after=%+v found=%t err=%v", before, after, found, err)
+	}
+	if rt.created != 0 || rt.destroyed != 0 || ws.destroyed != 0 || ws.projectDestroyed != 0 || len(rt.fencedRefs) != 0 {
+		t.Fatalf("startup touched resources: runtime create=%d destroy=%d probes=%v workspace=%d project=%d", rt.created, rt.destroyed, rt.fencedRefs, ws.destroyed, ws.projectDestroyed)
+	}
+	if _, err := st.CreateTrackerIntakeSession(ctx, seed, limits); !errors.Is(err, ports.ErrTrackerIntakeHandled) {
+		t.Fatalf("automated retry error = %v, want handled guard", err)
+	}
+	if _, err := st.CreateSession(ctx, seed); err != nil {
+		t.Fatalf("manual start rejected: %v", err)
+	}
+}
+
+func TestTrackerStartupExactOwnerSurvivesRepeatedRestart(t *testing.T) {
+	for _, proof := range []ports.FencedProbeResult{
+		{Liveness: ports.FencedAlive, Reason: ports.FencedReasonExactMatch},
+		{Liveness: ports.FencedUnknown, Reason: ports.FencedReasonProbeFailed},
+	} {
+		t.Run(fmt.Sprint(proof.Liveness), func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			st := sqlitetest.MustOpen(t)
+			if err := st.UpsertProject(ctx, domain.ProjectRecord{ID: "mer", Config: testRoleAgents()}); err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now().UTC().Add(-time.Minute)
+			rec, err := st.CreateTrackerIntakeSession(ctx, domain.SessionRecord{
+				ProjectID: "mer", IssueID: "github:acme/mer#repeat", Kind: domain.KindWorker, Harness: domain.HarnessFake, Mode: domain.SessionModeTUI,
+				Activity: domain.Activity{State: domain.ActivityIdle}, CreatedAt: now, UpdatedAt: now,
+				Metadata: domain.SessionMetadata{WorkspacePath: "/ws/repeat", Branch: "b", RuntimeHandleID: "repeat-runtime", RuntimeLaunchID: "repeat-launch"},
+			}, domain.AutomatedSessionLimits{MaxConcurrent: 3, MaxStartsPerPass: 2})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := st.ReserveTrackerIntakeRecovery(ctx, rec.ID, domain.TrackerIntakeRecoveryReservation{RuntimeLaunchID: "repeat-launch", RuntimeHandleIDs: []string{"repeat-runtime"}, DeliveryPossible: true}); err != nil {
+				t.Fatal(err)
+			}
+			rt, ws := &fakeRuntime{fencedResult: proof}, &fakeWorkspace{}
+			for restart := range 2 {
+				lcm := lifecycle.New(st, nil)
+				m := New(Deps{Store: st, Runtime: rt, Workspace: ws, Lifecycle: lcm, BackgroundContext: ctx})
+				m.startupHealthRetryDelays = nil
+				lcm.SetSessionOperationGate(m)
+				if err := m.Reconcile(ctx); err != nil {
+					t.Fatal(err)
+				}
+				current, found, err := st.GetSession(ctx, rec.ID)
+				if err != nil || !found {
+					t.Fatalf("read owner: found=%t err=%v", found, err)
+				}
+				if current.IsTerminated || current.Activity.State != domain.ActivityIdle || current.RuntimeReleased() || !m.SessionOwnershipObservationInProgress(rec.ID) || m.SessionMutationInProgress(rec.ID) {
+					t.Fatalf("restart %d lost exact-owner safety: session=%+v observation=%t mutation=%t", restart+1, current, m.SessionOwnershipObservationInProgress(rec.ID), m.SessionMutationInProgress(rec.ID))
+				}
+				pending, err := st.ListPendingTrackerIntakeClaims(ctx)
+				if err != nil || len(pending) != 0 {
+					t.Fatalf("restart %d pending=%+v err=%v", restart+1, pending, err)
+				}
+				handled, err := st.ListTrackerIntakeHandled(ctx, "mer")
+				if err != nil || len(handled) != 1 || handled[0].SessionID != rec.ID {
+					t.Fatalf("restart %d handled=%+v err=%v", restart+1, handled, err)
+				}
+			}
+			if rt.created != 0 || rt.destroyed != 0 || ws.destroyed != 0 {
+				t.Fatal("restart launched or destroyed a resource")
+			}
+		})
+	}
+}
+
+func TestTrackerStartupReapPreservesTerminatedReplacement(t *testing.T) {
+	for _, sharedHandle := range []bool{false, true} {
+		t.Run(fmt.Sprint(sharedHandle), func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			st := sqlitetest.MustOpen(t)
+			if err := st.UpsertProject(ctx, domain.ProjectRecord{ID: "mer", Config: testRoleAgents()}); err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now().UTC()
+			rec, err := st.CreateTrackerIntakeSession(ctx, domain.SessionRecord{ProjectID: "mer", IssueID: "github:acme/mer#replacement", Kind: domain.KindWorker, Harness: domain.HarnessFake, Mode: domain.SessionModeTUI, IsTerminated: true, Activity: domain.Activity{State: domain.ActivityExited}, CreatedAt: now, UpdatedAt: now, Metadata: domain.SessionMetadata{WorkspacePath: "/ws/kept", RuntimeHandleID: "prior-runtime", RuntimeLaunchID: "prior-launch"}}, domain.AutomatedSessionLimits{MaxConcurrent: 1, MaxStartsPerPass: 1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			replacement := "replacement-runtime"
+			if sharedHandle {
+				replacement = "prior-runtime"
+			}
+			if err := st.ReserveTrackerIntakeRecovery(ctx, rec.ID, domain.TrackerIntakeRecoveryReservation{WorkspacePath: "/ws/kept", RuntimeHandleIDs: []string{replacement}, RuntimeLaunchID: "replacement-launch", DeliveryPossible: true}); err != nil {
+				t.Fatal(err)
+			}
+			before, found, err := st.GetSession(ctx, rec.ID)
+			if err != nil || !found {
+				t.Fatal(err)
+			}
+
+			rt := &fakeRuntime{aliveByHandle: map[string]bool{"prior-runtime": true, replacement: true}, fencedResult: ports.FencedProbeResult{Liveness: ports.FencedAlive, Reason: ports.FencedReasonExactMatch}}
+			ws := &fakeWorkspace{}
+			lcm := lifecycle.New(st, nil)
+			m := New(Deps{Store: st, Runtime: rt, Workspace: ws, Lifecycle: lcm, BackgroundContext: ctx})
+			lcm.SetSessionOperationGate(m)
+			if err := m.Reconcile(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if rt.destroyed != 0 || ws.destroyed != 0 || !rt.aliveByHandle[replacement] {
+				t.Fatalf("startup reaped live replacement: runtimeDestroy=%d workspaceDestroy=%d replacementAlive=%t", rt.destroyed, ws.destroyed, rt.aliveByHandle[replacement])
+			}
+			current, found, err := st.GetSession(ctx, rec.ID)
+			if err != nil || !found || !reflect.DeepEqual(before, current) {
+				t.Fatalf("terminated owner changed: found=%t err=%v current=%+v", found, err, current)
+			}
+			if _, pending, err := st.GetPendingTrackerIntakeRecovery(ctx, rec.ID); err != nil || pending {
+				t.Fatalf("startup claim pending=%t err=%v", pending, err)
+			}
+			if rt.created != 0 {
+				t.Fatal("startup replayed ticket")
+			}
+		})
+	}
+}
+
+func TestTrackerStartupStoppedResumableOwnerFreesCapacity(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	st := sqlitetest.MustOpen(t)
+	if err := st.UpsertProject(ctx, domain.ProjectRecord{ID: "mer", Config: testRoleAgents()}); err != nil {
+		t.Fatal(err)
+	}
+	limits := domain.AutomatedSessionLimits{MaxConcurrent: 1, MaxStartsPerPass: 1}
+	now := time.Now().UTC()
+	seed := domain.SessionRecord{ProjectID: "mer", IssueID: "github:acme/mer#stopped", Kind: domain.KindWorker, Harness: domain.HarnessFake, Mode: domain.SessionModeTUI, Activity: domain.Activity{State: domain.ActivityIdle}, CreatedAt: now, UpdatedAt: now, Metadata: domain.SessionMetadata{WorkspacePath: "/ws/stopped", Branch: "ao/stopped/root", RuntimeHandleID: "stopped-runtime", RuntimeLaunchID: "stopped-launch"}}
+	rec, err := st.CreateTrackerIntakeSession(ctx, seed, limits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ReserveTrackerIntakeRecovery(ctx, rec.ID, domain.TrackerIntakeRecoveryReservation{RuntimeHandleIDs: []string{"stopped-runtime"}, RuntimeLaunchID: "stopped-launch"}); err != nil {
+		t.Fatal(err)
+	}
+	rt, ws := &fakeRuntime{}, &fakeWorkspace{}
+	lcm := lifecycle.New(st, nil)
+	m := New(Deps{Store: st, Runtime: rt, Workspace: ws, Lifecycle: lcm, BackgroundContext: ctx})
+	lcm.SetSessionOperationGate(m)
+	if err := m.Reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	stopped, found, err := st.GetSession(ctx, rec.ID)
+	if err != nil || !found || stopped.IsTerminated || stopped.Activity.State != domain.ActivityExited || !stopped.RuntimeReleased() {
+		t.Fatalf("owner not stopped and resumable: %+v found=%t err=%v", stopped, found, err)
+	}
+	seed.IssueID = "github:acme/mer#next"
+	seed.Metadata = domain.SessionMetadata{}
+	next, err := st.CreateTrackerIntakeSession(ctx, seed, limits)
+	if err != nil {
+		t.Fatalf("stopped resumable owner consumes capacity: %v", err)
+	}
+	seed.IssueID = "github:acme/mer#third"
+	if _, err := st.CreateTrackerIntakeSession(ctx, seed, limits); !errors.Is(err, ports.ErrAutomatedSessionCapacity) {
+		t.Fatalf("active replacement capacity error=%v", err)
+	}
+	next.IsTerminated = true
+	if err := st.UpdateSession(ctx, next); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ReconcileTrackerIntakeSession(ctx, next.ID, now); err != nil {
+		t.Fatal(err)
+	}
+	stopped.Activity.State = domain.ActivityIdle
+	stopped.Metadata.RuntimeLaunchID = "restored-launch"
+	if err := st.UpdateSession(ctx, stopped); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateTrackerIntakeSession(ctx, seed, limits); !errors.Is(err, ports.ErrAutomatedSessionCapacity) {
+		t.Fatalf("restored owner capacity error=%v", err)
+	}
+	if rt.created != 0 || rt.destroyed != 0 || ws.destroyed != 0 {
+		t.Fatal("startup launched or destroyed resources")
+	}
+}
+
+type trackerStartupLookupBarrierStore struct {
+	Store
+	id      domain.SessionID
+	calls   atomic.Int32
+	started chan struct{}
+	release chan struct{}
+}
+
+func (s *trackerStartupLookupBarrierStore) GetPendingTrackerIntakeRecovery(ctx context.Context, id domain.SessionID) (domain.TrackerIntakeRecoveryReservation, bool, error) {
+	if id == s.id && s.calls.Add(1) == 2 {
+		close(s.started)
+		select {
+		case <-s.release:
+		case <-ctx.Done():
+			return domain.TrackerIntakeRecoveryReservation{}, false, ctx.Err()
+		}
+	}
+	return s.Store.GetPendingTrackerIntakeRecovery(ctx, id)
+}

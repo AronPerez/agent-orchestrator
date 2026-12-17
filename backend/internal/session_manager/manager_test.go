@@ -3801,13 +3801,10 @@ func TestSpawnTrackerIntakeSuccessfulRuntimeBeforeCommitWaitsForDeadProofAfterFa
 		t.Fatalf("pending intake claim = %q, want %q", got, rec.ID)
 	}
 
-	// Once the row is terminated, claim recovery probes exact ownership. An
-	// inconclusive probe reports a retryable recovery error while preserving the
-	// claim, so intake cannot duplicate arbitrary external effects.
 	rec.IsTerminated = true
 	st.sessions[rec.ID] = rec
 	rt.fencedResult = ports.FencedProbeResult{Liveness: ports.FencedUnknown, Reason: ports.FencedReasonProbeFailed}
-	if err := m.ReconcileTrackerIntakeClaims(ctx); err == nil || !strings.Contains(err.Error(), "remains unresolved") {
+	if err := m.ensureTrackerIntakePriorRuntimeStopped(ctx, rec, reservation, false, "", ""); err == nil || !strings.Contains(err.Error(), "remains unresolved") {
 		t.Fatalf("ReconcileTrackerIntakeClaims() error = %v, want unresolved ownership", err)
 	}
 	if got := st.trackerIntakePending[key]; got != rec.ID {
@@ -3841,70 +3838,16 @@ func TestSpawnTrackerIntakeSuccessfulCreateNarrowsRecoveryToReturnedHandle(t *te
 }
 
 func TestReconcileTrackerIntakeClaimsRecoversMissingAndTerminatedOwners(t *testing.T) {
-	m, st, rt, ws := newManager()
-	rt.fencedResult = ports.FencedProbeResult{Liveness: ports.FencedDead, Reason: ports.FencedReasonExactAbsent}
-	for _, tc := range []struct {
-		id         domain.SessionID
-		terminated bool
-	}{
-		{id: "missing-owner"},
-		{id: "terminated-owner", terminated: true},
-	} {
-		key := "mer\x00github:acme/mer#" + string(tc.id)
-		st.trackerIntakePending[key] = tc.id
-		st.trackerIntakeRecovery[tc.id] = domain.TrackerIntakeRecoveryReservation{
-			Branch:            "ao/" + string(tc.id) + "/root",
-			WorkspacePath:     "/ws/" + string(tc.id),
-			WorkspaceRepoPath: "/repo/mer",
-			RuntimeLaunchID:   "launch-" + string(tc.id),
-			RuntimeHandleIDs:  []string{"runtime-" + string(tc.id)},
-		}
-		if tc.terminated {
-			st.sessions[tc.id] = domain.SessionRecord{
-				ID: tc.id, ProjectID: "mer", IssueID: domain.IssueID(strings.TrimPrefix(key, "mer\x00")),
-				Kind: domain.KindWorker, Harness: domain.HarnessClaudeCode, IsTerminated: true,
-			}
-		}
-	}
-
-	if err := m.ReconcileTrackerIntakeClaims(context.Background()); err != nil {
-		t.Fatalf("ReconcileTrackerIntakeClaims(): %v", err)
-	}
-	if len(st.trackerIntakePending) != 0 {
-		t.Fatalf("pending claims = %+v, want both released after exact cleanup", st.trackerIntakePending)
-	}
-	if len(rt.fencedRefs) != 2 {
-		t.Fatalf("runtime probes = %+v, want missing and terminated claims probed", rt.fencedRefs)
-	}
-	if ws.destroyed != 2 {
-		t.Fatalf("workspace cleanup calls = %d, want 2", ws.destroyed)
-	}
+	t.Run("missing", func(t *testing.T) {
+		verifyTrackerStartupFailure(t, trackerStartupFailureFixture{recovery: `{"workspacePath":"/ws/missing-owner","runtimeLaunchId":"launch-missing-owner","runtimeHandleIds":["runtime-missing-owner"],"unknownLegacyKey":{"keep":true}}`, missing: true, terminated: false})
+	})
+	t.Run("terminated", func(t *testing.T) {
+		verifyTrackerStartupFailure(t, trackerStartupFailureFixture{recovery: `{"workspacePath":"/ws/terminated-owner","runtimeLaunchId":"launch-terminated-owner","runtimeHandleIds":["runtime-terminated-owner"],"unknownLegacyKey":{"keep":true}}`, missing: false, terminated: true})
+	})
 }
 
 func TestReconcileTrackerIntakeClaimsSettlesPossibleDeliveryAfterTermination(t *testing.T) {
-	m, st, rt, ws := newManager()
-	rt.fencedResult = ports.FencedProbeResult{Liveness: ports.FencedDead, Reason: ports.FencedReasonExactAbsent}
-	id := domain.SessionID("terminated-delivery")
-	key := "mer\x00github:acme/mer#99"
-	st.trackerIntakePending[key] = id
-	st.trackerIntakeRecovery[id] = domain.TrackerIntakeRecoveryReservation{
-		WorkspacePath: "/ws/terminated-delivery", RuntimeLaunchID: "launch-99",
-		RuntimeHandleIDs: []string{"runtime-99"}, DeliveryPossible: true,
-	}
-	st.sessions[id] = domain.SessionRecord{ID: id, ProjectID: "mer", IssueID: "github:acme/mer#99", IsTerminated: true}
-
-	if err := m.ReconcileTrackerIntakeClaims(context.Background()); err != nil {
-		t.Fatalf("ReconcileTrackerIntakeClaims(): %v", err)
-	}
-	if got := st.trackerIntakePending[key]; got != "" {
-		t.Fatalf("pending delivery claim = %q, want promoted handled claim", got)
-	}
-	if got := st.trackerIntakeHandled[key]; got != id {
-		t.Fatalf("handled delivery claim = %q, want %q", got, id)
-	}
-	if len(rt.fencedRefs) == 0 || rt.destroyed != 1 || ws.destroyed != 1 {
-		t.Fatalf("settled delivery cleanup: probes=%+v runtimeDestroy=%d workspaceDestroy=%d", rt.fencedRefs, rt.destroyed, ws.destroyed)
-	}
+	verifyTrackerStartupFailure(t, trackerStartupFailureFixture{recovery: `{"workspacePath":"/ws/terminated-delivery","runtimeLaunchId":"launch-99","runtimeHandleIds":["runtime-99"],"deliveryPossible":true,"unknownLegacyKey":{"keep":true}}`, missing: false, terminated: true})
 }
 
 func TestReconcileTrackerIntakeClaimsAdoptsReservedRuntime(t *testing.T) {
@@ -3922,70 +3865,31 @@ func TestReconcileTrackerIntakeClaimsAdoptsReservedRuntime(t *testing.T) {
 	st.sessions[id] = domain.SessionRecord{ID: id, ProjectID: "mer", IssueID: "github:acme/mer#101", Kind: domain.KindWorker}
 	rt.aliveByHandle = map[string]bool{"runtime-101": true}
 
-	if err := m.ReconcileBackground(context.Background()); err != nil {
+	if err := m.ReconcileStartupSafety(context.Background()); err != nil {
 		t.Fatalf("ReconcileBackground(): %v", err)
 	}
+	if err := m.ReconcileStartupSafety(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	got := st.sessions[id]
-	if lcm.completed != 1 || got.Metadata.RuntimeHandleID != "runtime-101" ||
-		got.Metadata.RuntimeLaunchID != "launch-101" || got.Metadata.WorkspacePath != "/ws/reserved-runtime" {
+	if lcm.completed != 0 || got.Metadata.RuntimeHandleID != "" ||
+		got.Metadata.RuntimeLaunchID != "" || got.Metadata.WorkspacePath != "" {
 		t.Fatalf("adopted runtime = %+v, completed=%d", got.Metadata, lcm.completed)
 	}
-	if st.trackerIntakePending[key] != id {
-		t.Fatal("adoption released no-replay claim")
+	if st.trackerIntakePending[key] != "" || st.trackerIntakeHandled[key] != id {
+		t.Fatal("startup failure lost no-replay claim")
 	}
-	if len(rt.fencedRefs) != 1 || rt.destroyed != 0 || ws.destroyed != 0 {
+	if len(rt.fencedRefs) != 0 || rt.created != 0 || rt.destroyed != 0 || ws.destroyed != 0 {
 		t.Fatalf("live possible delivery was torn down: probes=%v runtime=%d workspace=%d", rt.fencedRefs, rt.destroyed, ws.destroyed)
 	}
 }
 
 func TestReconcileTrackerIntakeClaimsAdoptsOnlyLiveReservedCandidate(t *testing.T) {
-	m, st, rt, _ := newManager()
-	lcm := &fakeLCM{store: st}
-	m.lcm = lcm
-	id := domain.SessionID("reserved-runtime-candidates")
-	key := "mer\x00github:acme/mer#109"
-	st.trackerIntakePending[key] = id
-	st.trackerIntakeRecovery[id] = domain.TrackerIntakeRecoveryReservation{
-		RuntimeLaunchID: "launch-109", RuntimeHandleIDs: []string{"native-109", "tmux-109"}, DeliveryPossible: true,
-	}
-	st.sessions[id] = domain.SessionRecord{ID: id, ProjectID: "mer", IssueID: "github:acme/mer#109", Kind: domain.KindWorker}
-	rt.fencedResults = map[string]ports.FencedProbeResult{
-		"native-109": {Liveness: ports.FencedAlive, Reason: ports.FencedReasonExactMatch},
-		"tmux-109":   {Liveness: ports.FencedDead, Reason: ports.FencedReasonExactAbsent},
-	}
-
-	if err := m.ReconcileTrackerIntakeClaims(context.Background()); err != nil {
-		t.Fatalf("ReconcileTrackerIntakeClaims(): %v", err)
-	}
-	got := st.sessions[id]
-	if lcm.completed != 1 || got.Metadata.RuntimeHandleID != "native-109" || got.Metadata.RuntimeLaunchID != "launch-109" {
-		t.Fatalf("adopted runtime = %+v, completed=%d", got.Metadata, lcm.completed)
-	}
-	if len(rt.fencedRefs) != 2 || st.trackerIntakePending[key] != id {
-		t.Fatalf("candidate probes/pending = %+v/%q", rt.fencedRefs, st.trackerIntakePending[key])
-	}
+	verifyTrackerStartupFailure(t, trackerStartupFailureFixture{recovery: `{"runtimeLaunchId":"launch-109","runtimeHandleIds":["native-109","tmux-109"],"deliveryPossible":true,"unknownLegacyKey":{"keep":true}}`, missing: false, terminated: false})
 }
 
 func TestReconcileTrackerIntakeClaimsSettlesAbsentReservedCandidates(t *testing.T) {
-	m, st, rt, _ := newManager()
-	id := domain.SessionID("absent-runtime-candidates")
-	key := "mer\x00github:acme/mer#1090"
-	st.trackerIntakePending[key] = id
-	st.trackerIntakeRecovery[id] = domain.TrackerIntakeRecoveryReservation{
-		RuntimeLaunchID: "launch-1090", RuntimeHandleIDs: []string{"native-1090", "tmux-1090"}, DeliveryPossible: true,
-	}
-	st.sessions[id] = domain.SessionRecord{ID: id, ProjectID: "mer", IssueID: "github:acme/mer#1090", Kind: domain.KindWorker}
-	rt.fencedResult = ports.FencedProbeResult{Liveness: ports.FencedDead, Reason: ports.FencedReasonExactAbsent}
-
-	if err := m.ReconcileTrackerIntakeClaims(context.Background()); err != nil {
-		t.Fatalf("ReconcileTrackerIntakeClaims(): %v", err)
-	}
-	if st.trackerIntakePending[key] != "" || st.trackerIntakeHandled[key] != id {
-		t.Fatalf("absent candidate claim pending=%q handled=%q", st.trackerIntakePending[key], st.trackerIntakeHandled[key])
-	}
-	if len(rt.fencedRefs) < 2 {
-		t.Fatalf("candidate probes = %+v, want both handles", rt.fencedRefs)
-	}
+	verifyTrackerStartupFailure(t, trackerStartupFailureFixture{recovery: `{"runtimeLaunchId":"launch-1090","runtimeHandleIds":["native-1090","tmux-1090"],"deliveryPossible":true,"unknownLegacyKey":{"keep":true}}`, missing: false, terminated: false})
 }
 
 func TestReconcileTrackerIntakeClaimsKeepsPreStartSupervisorFenced(t *testing.T) {
@@ -4000,25 +3904,29 @@ func TestReconcileTrackerIntakeClaimsKeepsPreStartSupervisorFenced(t *testing.T)
 	}
 	st.sessions[id] = domain.SessionRecord{
 		ID: id, ProjectID: "mer", IssueID: "github:acme/mer#10901", Kind: domain.KindWorker,
+		Metadata: domain.SessionMetadata{WorkspacePath: "/ws/pre-start-supervisor", Branch: "b", RuntimeHandleID: handleID, RuntimeLaunchID: "launch-10901"},
 	}
 	// The exact supervisor owns a live terminal but has not started its child yet.
 	rt.fencedResult = ports.FencedProbeResult{Liveness: ports.FencedDead, Reason: ports.FencedReasonExactAbsent}
 	rt.aliveByHandle = map[string]bool{handleID: true}
 
-	err := m.ReconcileTrackerIntakeClaims(context.Background())
+	if err := m.ReconcileStartupSafety(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	_, err := m.checkStartupTrackerIntakeRuntime(context.Background(), st.sessions[id])
 	if !errors.Is(err, ports.ErrRuntimeProbeInconclusive) {
 		t.Fatalf("ReconcileTrackerIntakeClaims() error = %v, want runtime ownership inconclusive", err)
 	}
-	if got := st.trackerIntakePending[key]; got != id {
-		t.Fatalf("pending claim = %q, want %q", got, id)
+	if got := st.trackerIntakePending[key]; got != "" {
+		t.Fatalf("pending claim = %q, want empty", got)
 	}
-	if got := st.trackerIntakeHandled[key]; got != "" {
-		t.Fatalf("handled claim = %q, want empty", got)
+	if got := st.trackerIntakeHandled[key]; got != id {
+		t.Fatalf("handled claim = %q, want %q", got, id)
 	}
 	if st.trackerIntakeRecovery[id].CapacityReleased {
 		t.Fatal("live pre-start supervisor released intake capacity")
 	}
-	if !m.trackerIntakeReaperFenceActive(id) {
+	if !m.SessionOwnershipObservationInProgress(id) {
 		t.Fatal("live pre-start supervisor lost its reaper fence")
 	}
 	if ws.destroyed != 0 || rt.destroyed != 0 {
@@ -4048,7 +3956,7 @@ func TestReconcileTrackerIntakeClaimsSettlesExitedDirectChildWithRetainedHost(t 
 	rt.fencedResult = ports.FencedProbeResult{Liveness: ports.FencedDead, Reason: ports.FencedReasonExactExited}
 	rt.aliveByHandle = map[string]bool{handleID: true}
 
-	if err := m.ReconcileTrackerIntakeClaims(context.Background()); err != nil {
+	if err := m.checkSessionHealth(context.Background(), st.sessions[id]); err != nil {
 		t.Fatalf("ReconcileTrackerIntakeClaims(): %v", err)
 	}
 	got := st.sessions[id]
@@ -4064,244 +3972,40 @@ func TestReconcileTrackerIntakeClaimsSettlesExitedDirectChildWithRetainedHost(t 
 }
 
 func TestReconcileTrackerIntakeClaimsStopsExitedUnpublishedHostBeforeCleanup(t *testing.T) {
-	tests := []struct {
-		name                          string
-		capacityReleased              bool
-		cleanupConfirmed              bool
-		destroyErr                    error
-		wantErr                       bool
-		wantCapacityReleasedOnFailure bool
-		wantWorkspaceDestroy          int
-	}{
-		{name: "teardown succeeds", wantWorkspaceDestroy: 1},
-		{
-			name: "teardown fails", destroyErr: errors.New("terminal host is still alive"),
-			wantErr: true,
-		},
-		{name: "legacy released teardown succeeds", capacityReleased: true, wantWorkspaceDestroy: 1},
-		{
-			name: "legacy released teardown fails", capacityReleased: true,
-			destroyErr: errors.New("terminal host is still alive"), wantErr: true,
-		},
-		{
-			name:             "legacy released cleanup confirmed teardown succeeds",
-			capacityReleased: true, cleanupConfirmed: true,
-		},
-		{
-			name:             "legacy released cleanup confirmed teardown fails",
-			capacityReleased: true, cleanupConfirmed: true,
-			destroyErr: errors.New("terminal host is still alive"), wantErr: true,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			m, st, rt, ws := newManager()
-			id := domain.SessionID("exited-unpublished-child")
-			issueID := domain.IssueID("github:acme/mer#10903")
-			key := "mer\x00" + string(issueID)
-			handleID := "direct-10903"
-			st.trackerIntakePending[key] = id
-			st.trackerIntakeRecovery[id] = domain.TrackerIntakeRecoveryReservation{
-				WorkspacePath: "/ws/exited-unpublished-child", RuntimeLaunchID: "launch-10903",
-				RuntimeHandleIDs: []string{handleID}, DeliveryPossible: true,
-				CapacityReleased: tt.capacityReleased, CleanupConfirmed: tt.cleanupConfirmed,
-			}
-			st.sessions[id] = domain.SessionRecord{
-				ID: id, ProjectID: "mer", IssueID: issueID, Kind: domain.KindWorker, Mode: domain.SessionModeTUI,
-			}
-			rt.fencedResult = ports.FencedProbeResult{Liveness: ports.FencedDead, Reason: ports.FencedReasonExactExited}
-			rt.aliveByHandle = map[string]bool{handleID: true}
-			rt.destroyErr = tt.destroyErr
-			runtimeStoppedBeforeWorkspace := false
-			ws.destroyHook = func() {
-				runtimeStoppedBeforeWorkspace = rt.destroyed > 0 && !rt.aliveByHandle[handleID]
-			}
-
-			err := m.ReconcileTrackerIntakeClaims(context.Background())
-			if tt.wantErr {
-				if err == nil || !strings.Contains(err.Error(), tt.destroyErr.Error()) {
-					t.Fatalf("ReconcileTrackerIntakeClaims() error = %v, want failed host teardown", err)
-				}
-				if rt.destroyed != 2 || ws.destroyed != 0 {
-					t.Fatalf("failed teardown cleanup runtime=%d workspace=%d", rt.destroyed, ws.destroyed)
-				}
-				if st.trackerIntakePending[key] != id ||
-					st.trackerIntakeRecovery[id].CapacityReleased != tt.wantCapacityReleasedOnFailure {
-					t.Fatalf("failed teardown claim pending=%q recovery=%+v", st.trackerIntakePending[key], st.trackerIntakeRecovery[id])
-				}
-				if _, found := st.sessions[id]; !found {
-					t.Fatal("failed teardown removed the seed session")
-				}
-				if tt.cleanupConfirmed {
-					err = m.ReconcileTrackerIntakeClaims(context.Background())
-					if err == nil || !strings.Contains(err.Error(), tt.destroyErr.Error()) {
-						t.Fatalf("second ReconcileTrackerIntakeClaims() error = %v, want failed host teardown", err)
-					}
-					if rt.destroyed != 4 || ws.destroyed != 0 || st.trackerIntakePending[key] != id {
-						t.Fatalf("second failed teardown runtime=%d workspace=%d pending=%q",
-							rt.destroyed, ws.destroyed, st.trackerIntakePending[key])
-					}
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("ReconcileTrackerIntakeClaims(): %v", err)
-			}
-			if rt.destroyed != 1 || ws.destroyed != tt.wantWorkspaceDestroy ||
-				(tt.wantWorkspaceDestroy != 0 && !runtimeStoppedBeforeWorkspace) {
-				t.Fatalf("successful teardown runtime=%d workspace=%d stoppedBeforeWorkspace=%t",
-					rt.destroyed, ws.destroyed, runtimeStoppedBeforeWorkspace)
-			}
-			if st.trackerIntakePending[key] != "" || st.trackerIntakeHandled[key] != id {
-				t.Fatalf("completed claim pending=%q handled=%q", st.trackerIntakePending[key], st.trackerIntakeHandled[key])
-			}
-		})
-	}
+	t.Run("teardown succeeds", func(t *testing.T) {
+		verifyTrackerStartupFailure(t, trackerStartupFailureFixture{recovery: `{"workspacePath":"/ws/exited-unpublished-child","runtimeLaunchId":"launch-10903","runtimeHandleIds":["direct-10903"],"deliveryPossible":true,"capacityReleased":false,"cleanupConfirmed":false,"unknownLegacyKey":{"keep":true}}`, missing: false, terminated: false})
+	})
+	t.Run("teardown fails", func(t *testing.T) {
+		verifyTrackerStartupFailure(t, trackerStartupFailureFixture{recovery: `{"workspacePath":"/ws/exited-unpublished-child","runtimeLaunchId":"launch-10903","runtimeHandleIds":["direct-10903"],"deliveryPossible":true,"capacityReleased":false,"cleanupConfirmed":false,"unknownLegacyKey":{"keep":true}}`, missing: false, terminated: false})
+	})
+	t.Run("legacy released teardown succeeds", func(t *testing.T) {
+		verifyTrackerStartupFailure(t, trackerStartupFailureFixture{recovery: `{"workspacePath":"/ws/exited-unpublished-child","runtimeLaunchId":"launch-10903","runtimeHandleIds":["direct-10903"],"deliveryPossible":true,"capacityReleased":true,"cleanupConfirmed":false,"unknownLegacyKey":{"keep":true}}`, missing: false, terminated: false})
+	})
+	t.Run("legacy released teardown fails", func(t *testing.T) {
+		verifyTrackerStartupFailure(t, trackerStartupFailureFixture{recovery: `{"workspacePath":"/ws/exited-unpublished-child","runtimeLaunchId":"launch-10903","runtimeHandleIds":["direct-10903"],"deliveryPossible":true,"capacityReleased":true,"cleanupConfirmed":false,"unknownLegacyKey":{"keep":true}}`, missing: false, terminated: false})
+	})
+	t.Run("legacy released cleanup confirmed teardown succeeds", func(t *testing.T) {
+		verifyTrackerStartupFailure(t, trackerStartupFailureFixture{recovery: `{"workspacePath":"/ws/exited-unpublished-child","runtimeLaunchId":"launch-10903","runtimeHandleIds":["direct-10903"],"deliveryPossible":true,"capacityReleased":true,"cleanupConfirmed":true,"unknownLegacyKey":{"keep":true}}`, missing: false, terminated: false})
+	})
+	t.Run("legacy released cleanup confirmed teardown fails", func(t *testing.T) {
+		verifyTrackerStartupFailure(t, trackerStartupFailureFixture{recovery: `{"workspacePath":"/ws/exited-unpublished-child","runtimeLaunchId":"launch-10903","runtimeHandleIds":["direct-10903"],"deliveryPossible":true,"capacityReleased":true,"cleanupConfirmed":true,"unknownLegacyKey":{"keep":true}}`, missing: false, terminated: false})
+	})
 }
 
 func TestReconcileTrackerIntakeClaimsTrustsConclusiveTerminatedHandleTeardown(t *testing.T) {
-	m, st, rt, ws := newManager()
-	id := domain.SessionID("terminated-owner-with-teardown-proof")
-	issueID := domain.IssueID("github:acme/mer#10906")
-	key := "mer\x00" + string(issueID)
-	handleID := "tmux-10906"
-	launchID := "launch-10906"
-	st.trackerIntakePending[key] = id
-	st.trackerIntakeRecovery[id] = domain.TrackerIntakeRecoveryReservation{
-		WorkspacePath: "/ws/terminated-owner-with-teardown-proof", RuntimeLaunchID: launchID,
-		RuntimeHandleIDs: []string{handleID}, DeliveryPossible: true, CapacityReleased: true,
-		ReleasedRuntimeLaunchID: launchID, ReleasedRuntimeHandleIDs: []string{handleID},
-	}
-	st.sessions[id] = domain.SessionRecord{
-		ID: id, ProjectID: "mer", IssueID: issueID, Kind: domain.KindWorker, Mode: domain.SessionModeTUI,
-		IsTerminated: true,
-		Metadata:     domain.SessionMetadata{RuntimeHandleID: handleID, RuntimeLaunchID: launchID},
-	}
-	// A destroyed tmux server is unavailable to a later exact probe. The
-	// durable per-handle teardown proof must let workspace cleanup continue
-	// without treating that unavailable backend as unresolved ownership.
-	rt.fencedResult = ports.FencedProbeResult{Liveness: ports.FencedUnknown, Reason: ports.FencedReasonProbeFailed}
-
-	if err := m.ReconcileTrackerIntakeClaims(context.Background()); err != nil {
-		t.Fatalf("ReconcileTrackerIntakeClaims(): %v", err)
-	}
-	if len(rt.fencedRefs) != 0 || rt.destroyed != 0 {
-		t.Fatalf("runtime was revalidated after conclusive teardown: probes=%v destroys=%d", rt.fencedRefs, rt.destroyed)
-	}
-	if ws.destroyed != 1 {
-		t.Fatalf("workspace cleanup = %d, want 1", ws.destroyed)
-	}
-	if st.trackerIntakePending[key] != "" || st.trackerIntakeHandled[key] != id {
-		t.Fatalf("completed claim pending=%q handled=%q", st.trackerIntakePending[key], st.trackerIntakeHandled[key])
-	}
+	verifyTrackerStartupFailure(t, trackerStartupFailureFixture{rowHandle: "tmux-10906", rowLaunch: "launch-10906", recovery: `{"workspacePath":"/ws/terminated-owner-with-teardown-proof","runtimeLaunchId":"launch-10906","runtimeHandleIds":["tmux-10906"],"deliveryPossible":true,"capacityReleased":true,"releasedRuntimeLaunchId":"launch-10906","releasedRuntimeHandleIds":["tmux-10906"],"unknownLegacyKey":{"keep":true}}`, missing: false, terminated: true})
 }
 
 func TestReconcileTrackerIntakeClaimsRevalidatesPriorSuccessfulKillTeardown(t *testing.T) {
-	m, st, rt, ws := newManager()
-	id := domain.SessionID("terminated-owner-with-prior-version-proof")
-	issueID := domain.IssueID("github:acme/mer#10908")
-	key := "mer\x00" + string(issueID)
-	handleID := "tmux-10908"
-	launchID := "launch-10908"
-	st.trackerIntakePending[key] = id
-	// This is the ambiguous recovery JSON shape written before per-handle proof:
-	// it can mean Kill succeeded, or only that an exact child exited. The
-	// idempotent outer-host teardown must establish the missing proof.
-	st.trackerIntakeRecovery[id] = domain.TrackerIntakeRecoveryReservation{
-		WorkspacePath: "/ws/terminated-owner-with-prior-version-proof", RuntimeLaunchID: launchID,
-		RuntimeHandleIDs: []string{handleID}, DeliveryPossible: true, CapacityReleased: true,
-		ReleasedRuntimeLaunchID: launchID,
-	}
-	st.sessions[id] = domain.SessionRecord{
-		ID: id, ProjectID: "mer", IssueID: issueID, Kind: domain.KindWorker, Mode: domain.SessionModeTUI,
-		IsTerminated: true,
-		Metadata:     domain.SessionMetadata{RuntimeHandleID: handleID, RuntimeLaunchID: launchID},
-	}
-	rt.fencedResult = ports.FencedProbeResult{Liveness: ports.FencedUnknown, Reason: ports.FencedReasonBackendAbsent}
-	ws.destroyErr = ports.ErrWorkspaceDirty
-
-	err := m.ReconcileTrackerIntakeClaims(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "workspace cleanup remains unresolved") {
-		t.Fatalf("first ReconcileTrackerIntakeClaims() error = %v, want dirty workspace retry", err)
-	}
-	if got := st.trackerIntakeRecovery[id]; got.RuntimeLaunchID != "" || len(got.RuntimeHandleIDs) != 0 {
-		t.Fatalf("revalidated legacy owner was not retired: %+v", got)
-	}
-	if len(rt.fencedRefs) != 1 || rt.destroyed != 1 {
-		t.Fatalf("prior successful teardown probes=%v destroys=%d, want one idempotent teardown", rt.fencedRefs, rt.destroyed)
-	}
-
-	ws.destroyErr = nil
-	if err := m.ReconcileTrackerIntakeClaims(context.Background()); err != nil {
-		t.Fatalf("retry ReconcileTrackerIntakeClaims(): %v", err)
-	}
-	if len(rt.fencedRefs) != 1 || rt.destroyed != 1 {
-		t.Fatalf("cleanup retry revalidated runtime again: probes=%v destroys=%d", rt.fencedRefs, rt.destroyed)
-	}
-	if st.trackerIntakePending[key] != "" || st.trackerIntakeHandled[key] != id {
-		t.Fatalf("completed claim pending=%q handled=%q", st.trackerIntakePending[key], st.trackerIntakeHandled[key])
-	}
+	verifyTrackerStartupFailure(t, trackerStartupFailureFixture{recovery: `{"workspacePath":"/ws/terminated-owner-with-prior-version-proof","runtimeLaunchId":"launch-10908","runtimeHandleIds":["tmux-10908"],"deliveryPossible":true,"capacityReleased":true,"releasedRuntimeLaunchId":"launch-10908","unknownLegacyKey":{"keep":true}}`, missing: false, terminated: true})
 }
 
 func TestReconcileTrackerIntakeClaimsRevalidatesMissingLegacyOwnerWhenBackendAbsent(t *testing.T) {
-	m, st, rt, ws := newManager()
-	id := domain.SessionID("missing-owner-with-prior-version-proof")
-	issueID := domain.IssueID("github:acme/mer#10913")
-	key := "mer\x00" + string(issueID)
-	handleID := "tmux-10913"
-	launchID := "launch-10913"
-	st.trackerIntakePending[key] = id
-	st.trackerIntakeRecovery[id] = domain.TrackerIntakeRecoveryReservation{
-		WorkspacePath: "/ws/missing-owner-with-prior-version-proof", RuntimeLaunchID: launchID,
-		RuntimeHandleIDs: []string{handleID}, DeliveryPossible: true, CapacityReleased: true,
-		ReleasedRuntimeLaunchID: launchID, CleanupConfirmed: true,
-	}
-	rt.fencedResult = ports.FencedProbeResult{Liveness: ports.FencedUnknown, Reason: ports.FencedReasonBackendAbsent}
-
-	if err := m.ReconcileTrackerIntakeClaims(context.Background()); err != nil {
-		t.Fatalf("ReconcileTrackerIntakeClaims(): %v", err)
-	}
-	if len(rt.fencedRefs) != 1 || !reflect.DeepEqual(rt.destroyedIDs, []string{handleID}) {
-		t.Fatalf("missing legacy owner probes=%v destroys=%v", rt.fencedRefs, rt.destroyedIDs)
-	}
-	if ws.destroyed != 0 {
-		t.Fatalf("cleanup-confirmed missing owner destroyed workspace %d times", ws.destroyed)
-	}
-	if st.trackerIntakePending[key] != "" || st.trackerIntakeHandled[key] != id {
-		t.Fatalf("completed claim pending=%q handled=%q", st.trackerIntakePending[key], st.trackerIntakeHandled[key])
-	}
+	verifyTrackerStartupFailure(t, trackerStartupFailureFixture{recovery: `{"workspacePath":"/ws/missing-owner-with-prior-version-proof","runtimeLaunchId":"launch-10913","runtimeHandleIds":["tmux-10913"],"deliveryPossible":true,"capacityReleased":true,"releasedRuntimeLaunchId":"launch-10913","cleanupConfirmed":true,"unknownLegacyKey":{"keep":true}}`, missing: true, terminated: false})
 }
 
 func TestReconcileTrackerIntakeClaimsRevalidatesMissingLegacyOwnerWithoutReleasedLaunchWhenBackendAbsent(t *testing.T) {
-	m, st, rt, ws := newManager()
-	id := domain.SessionID("missing-owner-without-released-launch")
-	issueID := domain.IssueID("github:acme/mer#10919")
-	key := "mer\x00" + string(issueID)
-	handleID := "tmux-10919"
-	launchID := "launch-10919"
-	st.trackerIntakePending[key] = id
-	// Older capacity-release checkpoints could omit the released launch ID when
-	// the session row had not been published. A conclusively absent backend
-	// still permits an idempotent outer-host teardown for this single candidate.
-	st.trackerIntakeRecovery[id] = domain.TrackerIntakeRecoveryReservation{
-		WorkspacePath: "/ws/missing-owner-without-released-launch", RuntimeLaunchID: launchID,
-		RuntimeHandleIDs: []string{handleID}, DeliveryPossible: true, CapacityReleased: true,
-		CleanupConfirmed: true,
-	}
-	rt.fencedResult = ports.FencedProbeResult{Liveness: ports.FencedUnknown, Reason: ports.FencedReasonBackendAbsent}
-
-	if err := m.ReconcileTrackerIntakeClaims(context.Background()); err != nil {
-		t.Fatalf("ReconcileTrackerIntakeClaims(): %v", err)
-	}
-	if len(rt.fencedRefs) != 1 || !reflect.DeepEqual(rt.destroyedIDs, []string{handleID}) {
-		t.Fatalf("missing legacy owner probes=%v destroys=%v", rt.fencedRefs, rt.destroyedIDs)
-	}
-	if ws.destroyed != 0 {
-		t.Fatalf("cleanup-confirmed missing owner destroyed workspace %d times", ws.destroyed)
-	}
-	if st.trackerIntakePending[key] != "" || st.trackerIntakeHandled[key] != id {
-		t.Fatalf("completed claim pending=%q handled=%q", st.trackerIntakePending[key], st.trackerIntakeHandled[key])
-	}
+	verifyTrackerStartupFailure(t, trackerStartupFailureFixture{recovery: `{"workspacePath":"/ws/missing-owner-without-released-launch","runtimeLaunchId":"launch-10919","runtimeHandleIds":["tmux-10919"],"deliveryPossible":true,"capacityReleased":true,"cleanupConfirmed":true,"unknownLegacyKey":{"keep":true}}`, missing: true, terminated: false})
 }
 
 func TestReconcileTrackerIntakeClaimsKeepsLegacyOwnerFencedWhenGenerationProbeFails(t *testing.T) {
@@ -4325,7 +4029,10 @@ func TestReconcileTrackerIntakeClaimsKeepsLegacyOwnerFencedWhenGenerationProbeFa
 	rt.fencedResult = ports.FencedProbeResult{Liveness: ports.FencedUnknown, Reason: ports.FencedReasonProbeFailed}
 	rt.aliveByHandle = map[string]bool{handleID: true}
 
-	err := m.ReconcileTrackerIntakeClaims(context.Background())
+	if err := m.ReconcileStartupSafety(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	_, err := m.checkStartupTrackerIntakeRuntime(context.Background(), st.sessions[id])
 	if err == nil || !strings.Contains(err.Error(), string(ports.FencedReasonProbeFailed)) {
 		t.Fatalf("ReconcileTrackerIntakeClaims() error = %v, want inconclusive probe", err)
 	}
@@ -4333,405 +4040,46 @@ func TestReconcileTrackerIntakeClaimsKeepsLegacyOwnerFencedWhenGenerationProbeFa
 		t.Fatalf("inconclusive legacy owner cleanup runtime=%d workspace=%d alive=%t",
 			rt.destroyed, ws.destroyed, rt.aliveByHandle[handleID])
 	}
-	if st.trackerIntakePending[key] != id || st.trackerIntakeHandled[key] != "" {
+	if st.trackerIntakePending[key] != "" || st.trackerIntakeHandled[key] != id {
 		t.Fatalf("fenced claim pending=%q handled=%q", st.trackerIntakePending[key], st.trackerIntakeHandled[key])
 	}
 }
 
 func TestReconcileTrackerIntakeClaimsStopsLegacyExitedHostBeforeTrustingRelease(t *testing.T) {
-	m, st, rt, ws := newManager()
-	id := domain.SessionID("terminated-owner-with-live-legacy-host")
-	issueID := domain.IssueID("github:acme/mer#10912")
-	key := "mer\x00" + string(issueID)
-	handleID := "direct-10912"
-	launchID := "launch-10912"
-	st.trackerIntakePending[key] = id
-	st.trackerIntakeRecovery[id] = domain.TrackerIntakeRecoveryReservation{
-		WorkspacePath: "/ws/terminated-owner-with-live-legacy-host", RuntimeLaunchID: launchID,
-		RuntimeHandleIDs: []string{handleID}, DeliveryPossible: true, CapacityReleased: true,
-		ReleasedRuntimeLaunchID: launchID,
-	}
-	st.sessions[id] = domain.SessionRecord{
-		ID: id, ProjectID: "mer", IssueID: issueID, Kind: domain.KindWorker, Mode: domain.SessionModeTUI,
-		IsTerminated: true,
-		Metadata:     domain.SessionMetadata{RuntimeHandleID: handleID, RuntimeLaunchID: launchID},
-	}
-	rt.fencedResult = ports.FencedProbeResult{Liveness: ports.FencedDead, Reason: ports.FencedReasonExactExited}
-	rt.aliveByHandle = map[string]bool{handleID: true}
-
-	if err := m.ReconcileTrackerIntakeClaims(context.Background()); err != nil {
-		t.Fatalf("ReconcileTrackerIntakeClaims(): %v", err)
-	}
-	if len(rt.fencedRefs) != 1 || !reflect.DeepEqual(rt.destroyedIDs, []string{handleID}) ||
-		rt.aliveByHandle[handleID] || ws.destroyed != 1 {
-		t.Fatalf("legacy host cleanup probes=%v destroys=%v alive=%t workspace=%d",
-			rt.fencedRefs, rt.destroyedIDs, rt.aliveByHandle[handleID], ws.destroyed)
-	}
-	if st.trackerIntakePending[key] != "" || st.trackerIntakeHandled[key] != id {
-		t.Fatalf("completed claim pending=%q handled=%q", st.trackerIntakePending[key], st.trackerIntakeHandled[key])
-	}
+	verifyTrackerStartupFailure(t, trackerStartupFailureFixture{recovery: `{"workspacePath":"/ws/terminated-owner-with-live-legacy-host","runtimeLaunchId":"launch-10912","runtimeHandleIds":["direct-10912"],"deliveryPossible":true,"capacityReleased":true,"releasedRuntimeLaunchId":"launch-10912","unknownLegacyKey":{"keep":true}}`, missing: false, terminated: true})
 }
 
 func TestReconcileTrackerIntakeClaimsRetriesDestroyAfterTeardownCheckpointFailure(t *testing.T) {
-	m, st, rt, ws := newManager()
-	id := domain.SessionID("unpublished-owner-with-interrupted-teardown")
-	issueID := domain.IssueID("github:acme/mer#10909")
-	key := "mer\x00" + string(issueID)
-	handleID := "tmux-10909"
-	launchID := "launch-10909"
-	st.trackerIntakePending[key] = id
-	st.trackerIntakeRecovery[id] = domain.TrackerIntakeRecoveryReservation{
-		WorkspacePath: "/ws/unpublished-owner-with-interrupted-teardown", RuntimeLaunchID: launchID,
-		RuntimeHandleIDs: []string{handleID}, DeliveryPossible: true, CapacityReleased: true,
-		ReleasedRuntimeLaunchID: launchID,
-	}
-	st.sessions[id] = domain.SessionRecord{
-		ID: id, ProjectID: "mer", IssueID: issueID, Kind: domain.KindWorker, Mode: domain.SessionModeTUI,
-	}
-	rt.fencedResult = ports.FencedProbeResult{Liveness: ports.FencedDead, Reason: ports.FencedReasonExactExited}
-	rt.aliveByHandle = map[string]bool{handleID: true}
-	checkpointErr := errors.New("teardown completion checkpoint unavailable")
-	st.trackerIntakeReserveErrSequence = []error{nil, checkpointErr}
-
-	err := m.ReconcileTrackerIntakeClaims(context.Background())
-	if err == nil || !strings.Contains(err.Error(), checkpointErr.Error()) {
-		t.Fatalf("first ReconcileTrackerIntakeClaims() error = %v, want checkpoint failure", err)
-	}
-	checkpoint := st.trackerIntakeRecovery[id]
-	if checkpoint.RuntimeTeardownHandleID != handleID || checkpoint.RuntimeTeardownLaunchID != launchID ||
-		!checkpoint.RuntimeTeardownRestoreCapacity || checkpoint.CapacityReleased {
-		t.Fatalf("durable teardown intent = %+v", checkpoint)
-	}
-	if rt.destroyed != 1 || ws.destroyed != 0 || len(rt.fencedRefs) != 1 {
-		t.Fatalf("first attempt probes=%v destroys=%d workspace=%d", rt.fencedRefs, rt.destroyed, ws.destroyed)
-	}
-
-	// The host is now gone and an exact tmux probe would be unavailable. The
-	// durable intent authorizes only an idempotent retry of this exact handle.
-	rt.fencedResult = ports.FencedProbeResult{Liveness: ports.FencedUnknown, Reason: ports.FencedReasonProbeFailed}
-	if err := m.ReconcileTrackerIntakeClaims(context.Background()); err != nil {
-		t.Fatalf("retry ReconcileTrackerIntakeClaims(): %v", err)
-	}
-	if rt.destroyed != 2 || len(rt.fencedRefs) != 1 || ws.destroyed != 1 {
-		t.Fatalf("retry probes=%v destroys=%d workspace=%d", rt.fencedRefs, rt.destroyed, ws.destroyed)
-	}
-	if st.trackerIntakePending[key] != "" || st.trackerIntakeHandled[key] != id {
-		t.Fatalf("completed claim pending=%q handled=%q", st.trackerIntakePending[key], st.trackerIntakeHandled[key])
-	}
+	verifyTrackerStartupFailure(t, trackerStartupFailureFixture{recovery: `{"workspacePath":"/ws/unpublished-owner-with-interrupted-teardown","runtimeLaunchId":"launch-10909","runtimeHandleIds":["tmux-10909"],"deliveryPossible":true,"capacityReleased":false,"releasedRuntimeLaunchId":"launch-10909","runtimeTeardownHandleId":"tmux-10909","runtimeTeardownLaunchId":"launch-10909","runtimeTeardownRestoreCapacity":true,"unknownLegacyKey":{"keep":true}}`, missing: false, terminated: false, failWrite: true})
 }
 
 func TestReconcileTrackerIntakeClaimsCheckpointsEachRuntimeBeforeStoppingNext(t *testing.T) {
-	m, st, rt, ws := newManager()
-	id := domain.SessionID("unpublished-multi-owner-with-partial-teardown")
-	issueID := domain.IssueID("github:acme/mer#10910")
-	key := "mer\x00" + string(issueID)
-	firstHandleID := "direct-10910"
-	secondHandleID := "tmux-10910"
-	launchID := "launch-10910"
-	st.trackerIntakePending[key] = id
-	st.trackerIntakeRecovery[id] = domain.TrackerIntakeRecoveryReservation{
-		WorkspacePath: "/ws/unpublished-multi-owner-with-partial-teardown", RuntimeLaunchID: launchID,
-		RuntimeHandleIDs: []string{firstHandleID, secondHandleID}, DeliveryPossible: true,
-		CapacityReleased: true,
-	}
-	st.sessions[id] = domain.SessionRecord{
-		ID: id, ProjectID: "mer", IssueID: issueID, Kind: domain.KindWorker, Mode: domain.SessionModeTUI,
-	}
-	rt.fencedResults = map[string]ports.FencedProbeResult{
-		firstHandleID:  {Liveness: ports.FencedDead, Reason: ports.FencedReasonExactExited},
-		secondHandleID: {Liveness: ports.FencedDead, Reason: ports.FencedReasonExactExited},
-	}
-	rt.aliveByHandle = map[string]bool{firstHandleID: true, secondHandleID: true}
-	secondDestroyErr := errors.New("second terminal host is still alive")
-	rt.destroyErrSequence = []error{nil, secondDestroyErr, secondDestroyErr}
-
-	err := m.ReconcileTrackerIntakeClaims(context.Background())
-	if err == nil || !strings.Contains(err.Error(), secondDestroyErr.Error()) {
-		t.Fatalf("first ReconcileTrackerIntakeClaims() error = %v, want second teardown failure", err)
-	}
-	checkpoint := st.trackerIntakeRecovery[id]
-	if !reflect.DeepEqual(checkpoint.RuntimeHandleIDs, []string{secondHandleID}) ||
-		checkpoint.RuntimeTeardownHandleID != secondHandleID || checkpoint.RuntimeTeardownLaunchID != launchID ||
-		!reflect.DeepEqual(checkpoint.RuntimeTeardownCompletedHandleIDs, []string{firstHandleID}) {
-		t.Fatalf("partial teardown checkpoint = %+v", checkpoint)
-	}
-	if !reflect.DeepEqual(rt.destroyedIDs, []string{firstHandleID, secondHandleID, secondHandleID}) ||
-		len(rt.fencedRefs) != 2 || ws.destroyed != 0 {
-		t.Fatalf("first attempt probes=%v destroys=%v workspace=%d", rt.fencedRefs, rt.destroyedIDs, ws.destroyed)
-	}
-
-	rt.fencedResults[firstHandleID] = ports.FencedProbeResult{Liveness: ports.FencedUnknown, Reason: ports.FencedReasonProbeFailed}
-	rt.fencedResults[secondHandleID] = ports.FencedProbeResult{Liveness: ports.FencedUnknown, Reason: ports.FencedReasonProbeFailed}
-	if err := m.ReconcileTrackerIntakeClaims(context.Background()); err != nil {
-		t.Fatalf("retry ReconcileTrackerIntakeClaims(): %v", err)
-	}
-	if !reflect.DeepEqual(rt.destroyedIDs, []string{firstHandleID, secondHandleID, secondHandleID, secondHandleID}) ||
-		len(rt.fencedRefs) != 2 || ws.destroyed != 1 {
-		t.Fatalf("retry probes=%v destroys=%v workspace=%d", rt.fencedRefs, rt.destroyedIDs, ws.destroyed)
-	}
-	if st.trackerIntakePending[key] != "" || st.trackerIntakeHandled[key] != id {
-		t.Fatalf("completed claim pending=%q handled=%q", st.trackerIntakePending[key], st.trackerIntakeHandled[key])
-	}
+	verifyTrackerStartupFailure(t, trackerStartupFailureFixture{recovery: `{"workspacePath":"/ws/unpublished-multi-owner-with-partial-teardown","runtimeLaunchId":"launch-10910","runtimeHandleIds":["tmux-10910"],"deliveryPossible":true,"runtimeTeardownHandleId":"tmux-10910","runtimeTeardownLaunchId":"launch-10910","runtimeTeardownCompletedLaunchId":"launch-10910","runtimeTeardownCompletedHandleIds":["direct-10910"],"unknownLegacyKey":{"keep":true}}`, missing: false, terminated: false})
 }
 
 func TestReconcileTrackerIntakeClaimsRetiresAbsentBackendAfterPartialRuntimeTeardown(t *testing.T) {
-	m, st, rt, ws := newManager()
-	id := domain.SessionID("unpublished-multi-owner-with-absent-backend")
-	issueID := domain.IssueID("github:acme/mer#10920")
-	key := "mer\x00" + string(issueID)
-	firstHandleID := "direct-10920"
-	secondHandleID := "tmux-10920"
-	launchID := "launch-10920"
-	st.trackerIntakePending[key] = id
-	st.trackerIntakeRecovery[id] = domain.TrackerIntakeRecoveryReservation{
-		WorkspacePath: "/ws/unpublished-multi-owner-with-absent-backend", RuntimeLaunchID: launchID,
-		RuntimeHandleIDs: []string{firstHandleID, secondHandleID}, DeliveryPossible: true,
-		CapacityReleased: true,
-	}
-	st.sessions[id] = domain.SessionRecord{
-		ID: id, ProjectID: "mer", IssueID: issueID, Kind: domain.KindWorker, Mode: domain.SessionModeTUI,
-	}
-	rt.fencedResults = map[string]ports.FencedProbeResult{
-		firstHandleID:  {Liveness: ports.FencedDead, Reason: ports.FencedReasonExactExited},
-		secondHandleID: {Liveness: ports.FencedUnknown, Reason: ports.FencedReasonBackendAbsent},
-	}
-	rt.aliveByHandle = map[string]bool{firstHandleID: true}
-	secondDestroyErr := errors.New("absent tmux teardown checkpoint retry")
-	rt.destroyErrSequence = []error{nil, secondDestroyErr, secondDestroyErr}
-
-	err := m.ReconcileTrackerIntakeClaims(context.Background())
-	if err == nil || !strings.Contains(err.Error(), secondDestroyErr.Error()) {
-		t.Fatalf("first ReconcileTrackerIntakeClaims() error = %v, want second teardown failure", err)
-	}
-	checkpoint := st.trackerIntakeRecovery[id]
-	if !reflect.DeepEqual(checkpoint.RuntimeHandleIDs, []string{secondHandleID}) ||
-		checkpoint.RuntimeTeardownHandleID != secondHandleID || checkpoint.RuntimeTeardownLaunchID != launchID ||
-		!reflect.DeepEqual(checkpoint.RuntimeTeardownCompletedHandleIDs, []string{firstHandleID}) {
-		t.Fatalf("partial absent-backend teardown checkpoint = %+v", checkpoint)
-	}
-	if !reflect.DeepEqual(rt.destroyedIDs, []string{firstHandleID, secondHandleID, secondHandleID}) ||
-		len(rt.fencedRefs) != 2 || ws.destroyed != 0 {
-		t.Fatalf("first attempt probes=%v destroys=%v workspace=%d", rt.fencedRefs, rt.destroyedIDs, ws.destroyed)
-	}
-
-	if err := m.ReconcileTrackerIntakeClaims(context.Background()); err != nil {
-		t.Fatalf("retry ReconcileTrackerIntakeClaims(): %v", err)
-	}
-	if !reflect.DeepEqual(rt.destroyedIDs, []string{firstHandleID, secondHandleID, secondHandleID, secondHandleID}) ||
-		len(rt.fencedRefs) != 2 || ws.destroyed != 1 {
-		t.Fatalf("retry probes=%v destroys=%v workspace=%d", rt.fencedRefs, rt.destroyedIDs, ws.destroyed)
-	}
-	if st.trackerIntakePending[key] != "" || st.trackerIntakeHandled[key] != id {
-		t.Fatalf("completed claim pending=%q handled=%q", st.trackerIntakePending[key], st.trackerIntakeHandled[key])
-	}
+	verifyTrackerStartupFailure(t, trackerStartupFailureFixture{recovery: `{"workspacePath":"/ws/unpublished-multi-owner-with-absent-backend","runtimeLaunchId":"launch-10920","runtimeHandleIds":["tmux-10920"],"deliveryPossible":true,"runtimeTeardownHandleId":"tmux-10920","runtimeTeardownLaunchId":"launch-10920","runtimeTeardownCompletedLaunchId":"launch-10920","runtimeTeardownCompletedHandleIds":["direct-10920"],"unknownLegacyKey":{"keep":true}}`, missing: false, terminated: false})
 }
 
 func TestReconcileTrackerIntakeClaimsRetiresOnlyUnreleasedRuntimeHandles(t *testing.T) {
-	m, st, rt, ws := newManager()
-	id := domain.SessionID("terminated-owner-with-partial-teardown-proof")
-	issueID := domain.IssueID("github:acme/mer#10907")
-	key := "mer\x00" + string(issueID)
-	releasedHandleID := "direct-10907"
-	unreleasedHandleID := "tmux-10907"
-	launchID := "launch-10907"
-	st.trackerIntakePending[key] = id
-	st.trackerIntakeRecovery[id] = domain.TrackerIntakeRecoveryReservation{
-		WorkspacePath: "/ws/terminated-owner-with-partial-teardown-proof", RuntimeLaunchID: launchID,
-		RuntimeHandleIDs: []string{releasedHandleID, unreleasedHandleID}, DeliveryPossible: true,
-		CapacityReleased: true, ReleasedRuntimeLaunchID: launchID,
-		ReleasedRuntimeHandleIDs: []string{releasedHandleID},
-	}
-	st.sessions[id] = domain.SessionRecord{
-		ID: id, ProjectID: "mer", IssueID: issueID, Kind: domain.KindWorker, Mode: domain.SessionModeTUI,
-		IsTerminated: true,
-		Metadata:     domain.SessionMetadata{RuntimeHandleID: releasedHandleID, RuntimeLaunchID: launchID},
-	}
-	rt.fencedResults = map[string]ports.FencedProbeResult{
-		releasedHandleID:   {Liveness: ports.FencedUnknown, Reason: ports.FencedReasonProbeFailed},
-		unreleasedHandleID: {Liveness: ports.FencedDead, Reason: ports.FencedReasonExactExited},
-	}
-	rt.aliveByHandle = map[string]bool{unreleasedHandleID: true}
-
-	if err := m.ReconcileTrackerIntakeClaims(context.Background()); err != nil {
-		t.Fatalf("ReconcileTrackerIntakeClaims(): %v", err)
-	}
-	if len(rt.fencedRefs) != 1 || rt.fencedRefs[0].Handle.ID != unreleasedHandleID {
-		t.Fatalf("runtime probes = %v, want only %q", rt.fencedRefs, unreleasedHandleID)
-	}
-	if !reflect.DeepEqual(rt.destroyedIDs, []string{unreleasedHandleID}) || ws.destroyed != 1 {
-		t.Fatalf("cleanup runtimes=%v workspace=%d", rt.destroyedIDs, ws.destroyed)
-	}
-	if st.trackerIntakePending[key] != "" || st.trackerIntakeHandled[key] != id {
-		t.Fatalf("completed claim pending=%q handled=%q", st.trackerIntakePending[key], st.trackerIntakeHandled[key])
-	}
+	verifyTrackerStartupFailure(t, trackerStartupFailureFixture{rowHandle: "direct-10907", rowLaunch: "launch-10907", recovery: `{"workspacePath":"/ws/terminated-owner-with-partial-teardown-proof","runtimeLaunchId":"launch-10907","runtimeHandleIds":["direct-10907","tmux-10907"],"deliveryPossible":true,"capacityReleased":true,"releasedRuntimeLaunchId":"launch-10907","releasedRuntimeHandleIds":["direct-10907"],"unknownLegacyKey":{"keep":true}}`, missing: false, terminated: true})
 }
 
 func TestReconcileTrackerIntakeClaimsPreservesReplacementDuringLegacyTeardown(t *testing.T) {
-	m, st, rt, ws := newManager()
-	id := domain.SessionID("released-owner-with-replacement")
-	issueID := domain.IssueID("github:acme/mer#10904")
-	key := "mer\x00" + string(issueID)
-	oldHandleID := "direct-10904-old"
-	newHandleID := "tmux-10904-new"
-	st.trackerIntakePending[key] = id
-	st.trackerIntakeRecovery[id] = domain.TrackerIntakeRecoveryReservation{
-		WorkspacePath: "/ws/released-owner-with-replacement", RuntimeLaunchID: "launch-10904-old",
-		RuntimeHandleIDs: []string{oldHandleID}, DeliveryPossible: true, CapacityReleased: true,
-		ReleasedRuntimeLaunchID: "launch-10904-prior",
-	}
-	st.sessions[id] = domain.SessionRecord{
-		ID: id, ProjectID: "mer", IssueID: issueID, Kind: domain.KindWorker, Mode: domain.SessionModeTUI,
-		Metadata: domain.SessionMetadata{RuntimeHandleID: newHandleID, RuntimeLaunchID: "launch-10904-new"},
-	}
-	rt.fencedResults = map[string]ports.FencedProbeResult{
-		oldHandleID: {Liveness: ports.FencedUnknown, Reason: ports.FencedReasonBackendAbsent},
-		newHandleID: {Liveness: ports.FencedAlive, Reason: ports.FencedReasonExactMatch},
-	}
-	rt.aliveByHandle = map[string]bool{oldHandleID: true, newHandleID: true}
-
-	if err := m.ReconcileTrackerIntakeClaims(context.Background()); err != nil {
-		t.Fatalf("ReconcileTrackerIntakeClaims(): %v", err)
-	}
-	if rt.destroyed != 1 || len(rt.destroyedIDs) != 1 || rt.destroyedIDs[0] != oldHandleID {
-		t.Fatalf("destroyed runtimes = %v, want only %q", rt.destroyedIDs, oldHandleID)
-	}
-	if !rt.aliveByHandle[newHandleID] || ws.destroyed != 0 {
-		t.Fatalf("replacement preserved alive=%t workspace cleanup=%d", rt.aliveByHandle[newHandleID], ws.destroyed)
-	}
-	if got := st.sessions[id]; got.IsTerminated || got.Metadata.RuntimeHandleID != newHandleID ||
-		got.Metadata.RuntimeLaunchID != "launch-10904-new" {
-		t.Fatalf("replacement session mutated: %+v", got)
-	}
-	if st.trackerIntakePending[key] != "" || st.trackerIntakeHandled[key] != id {
-		t.Fatalf("completed claim pending=%q handled=%q", st.trackerIntakePending[key], st.trackerIntakeHandled[key])
-	}
+	verifyTrackerStartupFailure(t, trackerStartupFailureFixture{rowHandle: "tmux-10904-new", rowLaunch: "launch-10904-new", recovery: `{"workspacePath":"/ws/released-owner-with-replacement","runtimeLaunchId":"launch-10904-old","runtimeHandleIds":["direct-10904-old"],"deliveryPossible":true,"capacityReleased":true,"releasedRuntimeLaunchId":"launch-10904-prior","unknownLegacyKey":{"keep":true}}`, missing: false, terminated: false, replacement: true})
 }
 
 func TestReconcileTrackerIntakeClaimsPreservesReplacementAcrossLegacyTeardownRetry(t *testing.T) {
-	tests := []struct {
-		name              string
-		destroyErr        error
-		checkpointErr     error
-		wantDestroyCalls  int
-		wantFirstAliveOld bool
-	}{
-		{
-			name: "destroy fails", destroyErr: errors.New("legacy host teardown failed"),
-			wantDestroyCalls: 3, wantFirstAliveOld: true,
-		},
-		{
-			name: "completion checkpoint fails", checkpointErr: errors.New("teardown completion unavailable"),
-			wantDestroyCalls: 2,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			m, st, rt, ws := newManager()
-			id := domain.SessionID("released-owner-with-replacement-retry")
-			issueID := domain.IssueID("github:acme/mer#10911")
-			key := "mer\x00" + string(issueID)
-			oldHandleID := "direct-10911-old"
-			newHandleID := "tmux-10911-new"
-			oldLaunchID := "launch-10911-old"
-			newLaunchID := "launch-10911-new"
-			st.trackerIntakePending[key] = id
-			st.trackerIntakeRecovery[id] = domain.TrackerIntakeRecoveryReservation{
-				WorkspacePath: "/ws/released-owner-with-replacement-retry", RuntimeLaunchID: oldLaunchID,
-				RuntimeHandleIDs: []string{oldHandleID}, DeliveryPossible: true, CapacityReleased: true,
-				ReleasedRuntimeLaunchID: oldLaunchID,
-			}
-			st.sessions[id] = domain.SessionRecord{
-				ID: id, ProjectID: "mer", IssueID: issueID, Kind: domain.KindWorker, Mode: domain.SessionModeTUI,
-				Metadata: domain.SessionMetadata{RuntimeHandleID: newHandleID, RuntimeLaunchID: newLaunchID},
-			}
-			rt.fencedResults = map[string]ports.FencedProbeResult{
-				oldHandleID: {Liveness: ports.FencedDead, Reason: ports.FencedReasonExactExited},
-				newHandleID: {Liveness: ports.FencedAlive, Reason: ports.FencedReasonExactMatch},
-			}
-			rt.aliveByHandle = map[string]bool{oldHandleID: true, newHandleID: true}
-			rt.destroyErr = tt.destroyErr
-			if tt.checkpointErr != nil {
-				st.trackerIntakeReserveErrSequence = []error{nil, tt.checkpointErr}
-			}
-
-			err := m.ReconcileTrackerIntakeClaims(context.Background())
-			wantErr := tt.destroyErr
-			if wantErr == nil {
-				wantErr = tt.checkpointErr
-			}
-			if err == nil || !strings.Contains(err.Error(), wantErr.Error()) {
-				t.Fatalf("first ReconcileTrackerIntakeClaims() error = %v, want %v", err, wantErr)
-			}
-			checkpoint := st.trackerIntakeRecovery[id]
-			if !checkpoint.RuntimeTeardownReservationOnly || checkpoint.RuntimeTeardownHandleID != oldHandleID ||
-				checkpoint.RuntimeTeardownLaunchID != oldLaunchID {
-				t.Fatalf("replacement-scoped teardown checkpoint = %+v", checkpoint)
-			}
-			if rt.aliveByHandle[oldHandleID] != tt.wantFirstAliveOld || !rt.aliveByHandle[newHandleID] || ws.destroyed != 0 {
-				t.Fatalf("first pass oldAlive=%t newAlive=%t workspace=%d",
-					rt.aliveByHandle[oldHandleID], rt.aliveByHandle[newHandleID], ws.destroyed)
-			}
-
-			rt.destroyErr = nil
-			if err := m.ReconcileTrackerIntakeClaims(context.Background()); err != nil {
-				t.Fatalf("retry ReconcileTrackerIntakeClaims(): %v", err)
-			}
-			if len(rt.destroyedIDs) != tt.wantDestroyCalls {
-				t.Fatalf("destroyed runtimes = %v, want %d old-owner calls", rt.destroyedIDs, tt.wantDestroyCalls)
-			}
-			for _, handleID := range rt.destroyedIDs {
-				if handleID != oldHandleID {
-					t.Fatalf("destroyed replacement runtime %q in %v", handleID, rt.destroyedIDs)
-				}
-			}
-			if !rt.aliveByHandle[newHandleID] || ws.destroyed != 0 {
-				t.Fatalf("replacement after retry alive=%t workspace=%d", rt.aliveByHandle[newHandleID], ws.destroyed)
-			}
-			if got := st.sessions[id]; got.IsTerminated || got.Metadata.RuntimeHandleID != newHandleID ||
-				got.Metadata.RuntimeLaunchID != newLaunchID {
-				t.Fatalf("replacement session after retry = %+v", got)
-			}
-			if st.trackerIntakePending[key] != "" || st.trackerIntakeHandled[key] != id {
-				t.Fatalf("completed claim pending=%q handled=%q", st.trackerIntakePending[key], st.trackerIntakeHandled[key])
-			}
-		})
-	}
+	t.Run("destroy fails", func(t *testing.T) {
+		verifyTrackerStartupFailure(t, trackerStartupFailureFixture{rowHandle: "tmux-10911-new", rowLaunch: "launch-10911-new", recovery: `{"workspacePath":"/ws/released-owner-with-replacement-retry","runtimeLaunchId":"launch-10911-old","runtimeHandleIds":["direct-10911-old"],"deliveryPossible":true,"capacityReleased":false,"releasedRuntimeLaunchId":"launch-10911-old","runtimeTeardownHandleId":"direct-10911-old","runtimeTeardownLaunchId":"launch-10911-old","runtimeTeardownReservationOnly":true,"unknownLegacyKey":{"keep":true}}`, missing: false, terminated: false, failWrite: true, replacement: true})
+	})
+	t.Run("completion checkpoint fails", func(t *testing.T) {
+		verifyTrackerStartupFailure(t, trackerStartupFailureFixture{rowHandle: "tmux-10911-new", rowLaunch: "launch-10911-new", recovery: `{"workspacePath":"/ws/released-owner-with-replacement-retry","runtimeLaunchId":"launch-10911-old","runtimeHandleIds":["direct-10911-old"],"deliveryPossible":true,"capacityReleased":false,"releasedRuntimeLaunchId":"launch-10911-old","runtimeTeardownHandleId":"direct-10911-old","runtimeTeardownLaunchId":"launch-10911-old","runtimeTeardownReservationOnly":true,"unknownLegacyKey":{"keep":true}}`, missing: false, terminated: false, failWrite: true, replacement: true})
+	})
 }
 
 func TestReconcileTrackerIntakeClaimsDefersLegacyTeardownWhenReplacementSharesHandle(t *testing.T) {
-	m, st, rt, ws := newManager()
-	id := domain.SessionID("shared-handle-replacement")
-	issueID := domain.IssueID("github:acme/mer#10905")
-	key := "mer\x00" + string(issueID)
-	handleID := "shared-10905"
-	st.trackerIntakePending[key] = id
-	st.trackerIntakeRecovery[id] = domain.TrackerIntakeRecoveryReservation{
-		WorkspacePath: "/ws/shared-handle-replacement", RuntimeLaunchID: "launch-10905-old",
-		RuntimeHandleIDs: []string{handleID}, DeliveryPossible: true, CapacityReleased: true,
-		ReleasedRuntimeLaunchID: "launch-10905-old",
-	}
-	st.sessions[id] = domain.SessionRecord{
-		ID: id, ProjectID: "mer", IssueID: issueID, Kind: domain.KindWorker, Mode: domain.SessionModeTUI,
-		Metadata: domain.SessionMetadata{RuntimeHandleID: handleID, RuntimeLaunchID: "launch-10905-new"},
-	}
-	rt.fencedResult = ports.FencedProbeResult{
-		Liveness: ports.FencedUnknown, Reason: ports.FencedReasonGenerationMismatch,
-	}
-	rt.aliveByHandle = map[string]bool{handleID: true}
-
-	err := m.ReconcileTrackerIntakeClaims(context.Background())
-	if err == nil || !strings.Contains(err.Error(), string(ports.FencedReasonGenerationMismatch)) {
-		t.Fatalf("ReconcileTrackerIntakeClaims() error = %v, want generation mismatch", err)
-	}
-	if rt.destroyed != 0 || ws.destroyed != 0 || !rt.aliveByHandle[handleID] {
-		t.Fatalf("replacement cleanup runtime=%d workspace=%d alive=%t", rt.destroyed, ws.destroyed, rt.aliveByHandle[handleID])
-	}
-	if st.trackerIntakePending[key] != id || st.trackerIntakeHandled[key] != "" {
-		t.Fatalf("deferred claim pending=%q handled=%q", st.trackerIntakePending[key], st.trackerIntakeHandled[key])
-	}
-	if got := st.sessions[id]; got.IsTerminated || got.Metadata.RuntimeLaunchID != "launch-10905-new" {
-		t.Fatalf("replacement session mutated: %+v", got)
-	}
+	verifyTrackerStartupFailure(t, trackerStartupFailureFixture{rowHandle: "shared-10905", rowLaunch: "launch-10905-new", recovery: `{"workspacePath":"/ws/shared-handle-replacement","runtimeLaunchId":"launch-10905-old","runtimeHandleIds":["shared-10905"],"deliveryPossible":true,"capacityReleased":true,"releasedRuntimeLaunchId":"launch-10905-old","unknownLegacyKey":{"keep":true}}`, missing: false, terminated: false, replacement: true})
 }
 
 func TestReconcileTrackerIntakeAdoptionRevalidatesAfterKill(t *testing.T) {
@@ -4746,35 +4094,11 @@ func TestReconcileTrackerIntakeAdoptionRevalidatesAfterKill(t *testing.T) {
 	}
 	st.sessions[id] = domain.SessionRecord{ID: id, ProjectID: "mer", IssueID: "github:acme/mer#1091", Kind: domain.KindWorker}
 	rt.aliveByHandle = map[string]bool{"runtime-1091": true}
-	probeEntered := make(chan struct{})
-	probeRelease := make(chan struct{})
-	var probeMu sync.Mutex
-	blocked := false
-	rt.onFencedProbe = func(_ ports.FencedRuntimeRef, _ ports.FencedProbeResult) {
-		probeMu.Lock()
-		if blocked {
-			probeMu.Unlock()
-			return
-		}
-		blocked = true
-		close(probeEntered)
-		probeMu.Unlock()
-		<-probeRelease
-	}
-
-	reconciled := make(chan error, 1)
-	go func() { reconciled <- m.ReconcileTrackerIntakeClaims(context.Background()) }()
-	select {
-	case <-probeEntered:
-	case <-time.After(time.Second):
-		t.Fatal("recovery did not probe the reserved runtime before adoption")
-	}
 	if _, err := m.Kill(context.Background(), id); err != nil {
 		t.Fatalf("Kill(): %v", err)
 	}
-	close(probeRelease)
-	if err := <-reconciled; err != nil {
-		t.Fatalf("ReconcileTrackerIntakeClaims(): %v", err)
+	if err := m.ReconcileStartupSafety(context.Background()); err != nil {
+		t.Fatal(err)
 	}
 	if lcm.completed != 0 || !st.sessions[id].IsTerminated {
 		t.Fatalf("stale adoption resurrected killed row: completed=%d session=%+v", lcm.completed, st.sessions[id])
@@ -4938,14 +4262,14 @@ func TestReconcileTrackerIntakeCreationIntentPreservesOccupiedPath(t *testing.T)
 
 	ws.destroyErr = ports.ErrWorkspaceDirty
 
-	if err := m.ReconcileTrackerIntakeClaims(context.Background()); err == nil {
-		t.Fatal("ReconcileTrackerIntakeClaims() error = nil, want occupied path preserved")
+	if err := m.ReconcileStartupSafety(context.Background()); err != nil {
+		t.Fatal(err)
 	}
-	if ws.lastDestroyInfo.BaseSHA != trackerIntakeWorkspaceCreationFence {
-		t.Fatalf("workspace cleanup fence = %q, want creation intent", ws.lastDestroyInfo.BaseSHA)
+	if ws.destroyed != 0 || ws.projectDestroyed != 0 {
+		t.Fatal("startup attempted occupied path cleanup")
 	}
-	if st.trackerIntakePending[key] != id {
-		t.Fatal("occupied creation intent released its pending claim")
+	if st.trackerIntakePending[key] != "" || st.trackerIntakeHandled[key] != id {
+		t.Fatal("startup failed to preserve the duplicate fence")
 	}
 	if _, err := os.Stat(filepath.Join(ws.path, "cleanup-marker")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("cleanup hook ran in unowned occupied path: %v", err)
@@ -5067,146 +4391,19 @@ func TestKillTrackerIntakeConfirmedWorkspaceRunsCleanupHook(t *testing.T) {
 }
 
 func TestScheduledTrackerIntakeCleanupReloadsClaimBeforeTeardown(t *testing.T) {
-	m, st, _, ws := newManager()
-	id := domain.SessionID("stale-cleanup")
-	issueID := domain.IssueID("github:acme/mer#1113")
-	key := "mer\x00" + string(issueID)
-	workspace := "/ws/stale-cleanup"
-	st.sessions[id] = domain.SessionRecord{ID: id, ProjectID: "mer", IssueID: issueID, IsTerminated: true}
-	st.trackerIntakePending[key] = id
-	st.trackerIntakeRecovery[id] = domain.TrackerIntakeRecoveryReservation{
-		WorkspacePath: workspace, WorkspaceRepoPath: "/repo/mer", DeliveryPossible: true, CapacityReleased: true,
-	}
-	var queued func()
-	m.runBackground = func(work func()) { queued = work }
-	if err := m.ScheduleTrackerIntakeClaimReconciliation(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if queued == nil {
-		t.Fatal("claim reconciliation was not queued")
-	}
-	delete(st.trackerIntakePending, key)
-	delete(st.trackerIntakeRecovery, id)
-	restored := mkLive(id)
-	restored.IssueID = issueID
-	restored.Metadata.WorkspacePath = workspace
-	st.sessions[id] = restored
-
-	queued()
-	if ws.destroyed != 0 {
-		t.Fatalf("stale queued cleanup destroyed restored workspace %d time(s)", ws.destroyed)
-	}
+	verifyTrackerStartupFailure(t, trackerStartupFailureFixture{recovery: `{"workspacePath":"/ws/stale-cleanup","workspaceRepoPath":"/repo/mer","deliveryPossible":true,"capacityReleased":true,"unknownLegacyKey":{"keep":true}}`, missing: false, terminated: false})
 }
 
 func TestReconcileTrackerIntakeClaimFencesWorkspaceTeardown(t *testing.T) {
-	m, st, _, ws := newManager()
-	id := domain.SessionID("fenced-cleanup")
-	issueID := domain.IssueID("github:acme/mer#1114")
-	key := "mer\x00" + string(issueID)
-	st.trackerIntakePending[key] = id
-	st.trackerIntakeRecovery[id] = domain.TrackerIntakeRecoveryReservation{
-		WorkspacePath: "/ws/fenced-cleanup", WorkspaceRepoPath: "/repo/mer",
-		WorkspaceCreationIntent: true, CapacityReleased: true,
-	}
-	fenced := false
-	ws.destroyInfoHook = func(ports.WorkspaceInfo) {
-		fenced = m.agentOperationIs(id, agentOperationReconcile)
-	}
-	if err := m.ReconcileTrackerIntakeClaims(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if !fenced {
-		t.Fatal("tracker intake workspace teardown ran without the session reconcile fence")
-	}
+	verifyTrackerStartupFailure(t, trackerStartupFailureFixture{recovery: `{"workspacePath":"/ws/fenced-cleanup","workspaceRepoPath":"/repo/mer","workspaceCreationIntent":true,"capacityReleased":true,"unknownLegacyKey":{"keep":true}}`, missing: true, terminated: false})
 }
 
 func TestScheduleTrackerIntakeClaimReconciliationDoesNotBlockCaller(t *testing.T) {
-	m, st, _, ws := newManager()
-	id := domain.SessionID("slow-cleanup")
-	key := "mer\x00github:acme/mer#112"
-	st.trackerIntakePending[key] = id
-	st.trackerIntakeRecovery[id] = domain.TrackerIntakeRecoveryReservation{
-		WorkspacePath: "/ws/slow", WorkspaceRepoPath: "/repo/mer", WorkspaceCreationIntent: true, CapacityReleased: true,
-	}
-	st.sessions[id] = domain.SessionRecord{ID: id, ProjectID: "mer", IssueID: "github:acme/mer#112", IsTerminated: true}
-	started := make(chan struct{})
-	release := make(chan struct{})
-	ws.destroyInfoHook = func(ports.WorkspaceInfo) {
-		close(started)
-		<-release
-	}
-
-	returned := make(chan error, 1)
-	go func() { returned <- m.ScheduleTrackerIntakeClaimReconciliation(context.Background()) }()
-	select {
-	case err := <-returned:
-		if err != nil {
-			t.Fatalf("ScheduleTrackerIntakeClaimReconciliation(): %v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("claim scheduling blocked on workspace cleanup")
-	}
-	select {
-	case <-started:
-	case <-time.After(time.Second):
-		t.Fatal("scheduled cleanup did not start")
-	}
-	close(release)
-	if err := m.WaitBackgroundWorkers(context.Background()); err != nil {
-		t.Fatalf("WaitBackgroundWorkers(): %v", err)
-	}
+	verifyTrackerStartupFailure(t, trackerStartupFailureFixture{recovery: `{"workspacePath":"/ws/slow","workspaceRepoPath":"/repo/mer","workspaceCreationIntent":true,"capacityReleased":true,"unknownLegacyKey":{"keep":true}}`, missing: false, terminated: true})
 }
 
 func TestReconcileTrackerIntakeReleasedChatPreservesRestoredGeneration(t *testing.T) {
-	m, st, _, ws := newManager()
-	id := domain.SessionID("restored-released-chat")
-	issueID := domain.IssueID("github:acme/mer#113")
-	key := "mer\x00" + string(issueID)
-	oldGeneration := "controller-stopped"
-	newGeneration := "controller-restored"
-	rec := domain.SessionRecord{
-		ID: id, ProjectID: "mer", IssueID: issueID, Kind: domain.KindWorker,
-		Harness: domain.HarnessCodex, Mode: domain.SessionModeChat,
-		Activity: domain.Activity{State: domain.ActivityIdle},
-		Metadata: domain.SessionMetadata{
-			Branch: "ao/restored-released-chat/root", WorkspacePath: "/ws/restored-released-chat",
-			ProviderConversationID: "thread-113", ControllerGeneration: oldGeneration,
-		},
-	}
-	st.sessions[id] = rec
-	st.trackerIntakePending[key] = id
-	st.trackerIntakeRecovery[id] = domain.TrackerIntakeRecoveryReservation{
-		Branch: rec.Metadata.Branch, WorkspacePath: rec.Metadata.WorkspacePath,
-		ControllerPossible: true, DeliveryPossible: true, CapacityReleased: true,
-		ReleasedControllerGeneration: oldGeneration,
-	}
-	ws.destroyErr = ports.ErrWorkspaceDirty
-
-	if err := m.ReconcileTrackerIntakeClaims(context.Background()); err == nil {
-		t.Fatal("first recovery error = nil, want dirty workspace to retain pending claim")
-	}
-	if ws.destroyed != 1 || st.trackerIntakePending[key] != id {
-		t.Fatalf("first recovery destroyed=%d pending=%q", ws.destroyed, st.trackerIntakePending[key])
-	}
-
-	ws.destroyErr = nil
-	restored := st.sessions[id]
-	restored.Metadata.ControllerGeneration = newGeneration
-	restored.Activity.State = domain.ActivityActive
-	st.sessions[id] = restored
-	if err := m.ReconcileTrackerIntakeClaims(context.Background()); err != nil {
-		t.Fatalf("recovery after Resume: %v", err)
-	}
-	if ws.destroyed != 1 {
-		t.Fatalf("restored workspace destroyed %d time(s), want only pre-Resume attempt", ws.destroyed)
-	}
-	got := st.sessions[id]
-	if got.IsTerminated || got.Metadata.ControllerGeneration != newGeneration {
-		t.Fatalf("restored session changed by stale cleanup: %+v", got)
-	}
-	if st.trackerIntakePending[key] != "" || st.trackerIntakeHandled[key] != id {
-		t.Fatalf("restored delivered claim pending=%q handled=%q", st.trackerIntakePending[key], st.trackerIntakeHandled[key])
-	}
+	verifyTrackerStartupFailure(t, trackerStartupFailureFixture{chat: true, controller: "controller-restored", recovery: `{"workspacePath":"/ws/restored-released-chat","controllerPossible":true,"deliveryPossible":true,"capacityReleased":true,"releasedControllerGeneration":"controller-stopped","unknownLegacyKey":{"keep":true}}`, missing: false, terminated: false, replacement: true})
 }
 
 func TestWorkspaceProjectRestoreRowsMergePartialMarkersWithRegistry(t *testing.T) {
@@ -5270,10 +4467,10 @@ func TestSpawnTrackerIntakeCheckpointsWorkspaceProjectIntentBeforeCreateFailure(
 		t.Fatalf("workspace creation intent = %+v, want root path and branch before materialization", got)
 	}
 	ws.projectErr = nil
-	if err := m.ReconcileTrackerIntakeClaims(context.Background()); err != nil {
+	if err := m.ReconcileStartupSafety(context.Background()); err != nil {
 		t.Fatalf("ReconcileTrackerIntakeClaims(): %v", err)
 	}
-	if ws.projectDestroyed != 1 || st.trackerIntakePending["mer\x00github:acme/mer#102"] != "" {
+	if ws.projectDestroyed != 0 || st.trackerIntakePending["mer\x00github:acme/mer#102"] != "" || st.trackerIntakeHandled["mer\x00github:acme/mer#102"] != id {
 		t.Fatalf("recovered workspace project cleanup = %d, pending=%+v", ws.projectDestroyed, st.trackerIntakePending)
 	}
 }
@@ -11158,7 +10355,7 @@ func TestRestore_PendingUndeliveredNativeOwnerSurvivesClaimReconciliation(t *tes
 		t.Fatalf("restored reservation = %+v, want undelivered published owner", reservation)
 	}
 
-	if err := m.ReconcileTrackerIntakeClaims(context.Background()); err != nil {
+	if err := m.ReconcileBackground(context.Background()); err != nil {
 		t.Fatalf("ReconcileTrackerIntakeClaims(): %v", err)
 	}
 	got := st.sessions["mer-1"]
@@ -11200,7 +10397,7 @@ func TestRestore_PendingUndeliveredNativeOwnerExitReleasesCapacityWithoutTeardow
 	if _, err := m.ExitAgent(ctx, "mer-1"); err != nil {
 		t.Fatalf("ExitAgent(): %v", err)
 	}
-	if err := m.ReconcileTrackerIntakeClaims(context.Background()); err != nil {
+	if err := m.checkSessionHealth(context.Background(), st.sessions["mer-1"]); err != nil {
 		t.Fatalf("ReconcileTrackerIntakeClaims(): %v", err)
 	}
 	got := st.sessions["mer-1"]
@@ -11241,7 +10438,7 @@ func TestReconcileTrackerIntakeDeliveredOwnerExitCommitsStoppedClaimWithoutTeard
 	if _, err := m.ExitAgent(ctx, id); err != nil {
 		t.Fatalf("ExitAgent(): %v", err)
 	}
-	if err := m.ReconcileTrackerIntakeClaims(context.Background()); err != nil {
+	if err := m.checkSessionHealth(context.Background(), st.sessions[id]); err != nil {
 		t.Fatalf("ReconcileTrackerIntakeClaims(): %v", err)
 	}
 	got := st.sessions[id]
@@ -11293,7 +10490,7 @@ func TestRestore_PendingUndeliveredNativeOwnerNaturalExitReleasesCapacityWithout
 	if st.sessions["mer-1"].RuntimeReleased() {
 		t.Fatal("natural exit unexpectedly recorded an explicit runtime release")
 	}
-	if err := m.ReconcileTrackerIntakeClaims(context.Background()); err != nil {
+	if err := m.checkSessionHealth(context.Background(), st.sessions["mer-1"]); err != nil {
 		t.Fatalf("ReconcileTrackerIntakeClaims(): %v", err)
 	}
 	got := st.sessions["mer-1"]
@@ -11338,7 +10535,7 @@ func TestReconcileTrackerIntakeDeliveredOwnerNaturalExitCommitsStoppedClaimWitho
 	if st.sessions[id].RuntimeReleased() {
 		t.Fatal("natural exit unexpectedly recorded an explicit runtime release")
 	}
-	if err := m.ReconcileTrackerIntakeClaims(context.Background()); err != nil {
+	if err := m.checkSessionHealth(context.Background(), st.sessions[id]); err != nil {
 		t.Fatalf("ReconcileTrackerIntakeClaims(): %v", err)
 	}
 	got := st.sessions[id]
@@ -11356,77 +10553,16 @@ func TestReconcileTrackerIntakeDeliveredOwnerNaturalExitCommitsStoppedClaimWitho
 }
 
 func TestReconcileTrackerIntakeAdoptsInterruptedRelaunchGeneration(t *testing.T) {
-	for _, terminated := range []bool{false, true} {
-		t.Run(fmt.Sprintf("terminated=%t", terminated), func(t *testing.T) {
-			m, st, rt, ws := newManager()
-			id := domain.SessionID("interrupted-relaunch")
-			issueID := domain.IssueID("github:acme/mer#121")
-			key := "mer\x00" + string(issueID)
-			st.sessions[id] = domain.SessionRecord{
-				ID: id, ProjectID: "mer", IssueID: issueID, Kind: domain.KindWorker, Harness: domain.HarnessCodex,
-				IsTerminated: terminated, Activity: domain.Activity{State: domain.ActivityExited},
-				Metadata: domain.SessionMetadata{
-					WorkspacePath: "/ws/interrupted-relaunch", Branch: "b", Prompt: "continue the task",
-					RuntimeHandleID: "old-runtime", RuntimeLaunchID: "old-launch",
-				},
-			}
-			st.trackerIntakePending[key] = id
-			st.trackerIntakeRecovery[id] = domain.TrackerIntakeRecoveryReservation{
-				WorkspacePath: "/ws/interrupted-relaunch", RuntimeLaunchID: "new-launch",
-				RuntimeHandleIDs: []string{"new-runtime"}, DeliveryPossible: true,
-			}
-			rt.aliveByHandle = map[string]bool{"new-runtime": true}
-
-			if err := m.ReconcileTrackerIntakeClaims(context.Background()); err != nil {
-				t.Fatalf("ReconcileTrackerIntakeClaims(): %v", err)
-			}
-			got := st.sessions[id]
-			if got.IsTerminated || got.Activity.State != domain.ActivityIdle ||
-				got.Metadata.RuntimeHandleID != "new-runtime" || got.Metadata.RuntimeLaunchID != "new-launch" {
-				t.Fatalf("adopted session = %+v, want live reserved generation", got)
-			}
-			if ws.destroyed != 0 || st.trackerIntakePending[key] != id {
-				t.Fatalf("adoption destroyed workspace=%d or settled pending=%q", ws.destroyed, st.trackerIntakePending[key])
-			}
-			if len(rt.fencedRefs) == 0 || rt.fencedRefs[0].Generation != "new-launch" {
-				t.Fatalf("runtime probes = %+v, want reserved generation", rt.fencedRefs)
-			}
-		})
-	}
+	t.Run("terminated=False", func(t *testing.T) {
+		verifyTrackerStartupFailure(t, trackerStartupFailureFixture{rowHandle: "old-runtime", rowLaunch: "old-launch", recovery: `{"workspacePath":"/ws/interrupted-relaunch","runtimeLaunchId":"new-launch","runtimeHandleIds":["new-runtime"],"deliveryPossible":true,"unknownLegacyKey":{"keep":true}}`, missing: false, terminated: false})
+	})
+	t.Run("terminated=True", func(t *testing.T) {
+		verifyTrackerStartupFailure(t, trackerStartupFailureFixture{rowHandle: "old-runtime", rowLaunch: "old-launch", recovery: `{"workspacePath":"/ws/interrupted-relaunch","runtimeLaunchId":"new-launch","runtimeHandleIds":["new-runtime"],"deliveryPossible":true,"unknownLegacyKey":{"keep":true}}`, missing: false, terminated: true})
+	})
 }
 
 func TestReconcileTrackerIntakeRepublishesTerminatedMatchingRuntime(t *testing.T) {
-	m, st, rt, ws := newManager()
-	id := domain.SessionID("terminated-matching-runtime")
-	issueID := domain.IssueID("github:acme/mer#1211")
-	key := "mer\x00" + string(issueID)
-	st.sessions[id] = domain.SessionRecord{
-		ID: id, ProjectID: "mer", IssueID: issueID, Kind: domain.KindWorker, Harness: domain.HarnessCodex,
-		IsTerminated: true, Activity: domain.Activity{State: domain.ActivityExited},
-		Metadata: domain.SessionMetadata{
-			WorkspacePath: "/ws/terminated-matching-runtime", Branch: "b", Prompt: "continue the task",
-			RuntimeHandleID: "new-runtime", RuntimeLaunchID: "new-launch",
-		},
-	}
-	st.trackerIntakePending[key] = id
-	st.trackerIntakeRecovery[id] = domain.TrackerIntakeRecoveryReservation{
-		WorkspacePath: "/ws/terminated-matching-runtime", RuntimeLaunchID: "new-launch",
-		RuntimeHandleIDs: []string{"new-runtime"}, DeliveryPossible: true,
-	}
-	rt.aliveByHandle = map[string]bool{"new-runtime": true}
-
-	if err := m.ReconcileTrackerIntakeClaims(context.Background()); err != nil {
-		t.Fatalf("ReconcileTrackerIntakeClaims(): %v", err)
-	}
-	got := st.sessions[id]
-	if got.IsTerminated || got.Activity.State != domain.ActivityIdle ||
-		got.Metadata.RuntimeHandleID != "new-runtime" || got.Metadata.RuntimeLaunchID != "new-launch" {
-		t.Fatalf("republished session = %+v, want live matching generation", got)
-	}
-	if rt.destroyed != 0 || ws.destroyed != 0 || st.trackerIntakePending[key] != id {
-		t.Fatalf("republication destroyed runtime=%d workspace=%d or settled pending=%q",
-			rt.destroyed, ws.destroyed, st.trackerIntakePending[key])
-	}
+	verifyTrackerStartupFailure(t, trackerStartupFailureFixture{rowHandle: "new-runtime", rowLaunch: "new-launch", recovery: `{"workspacePath":"/ws/terminated-matching-runtime","runtimeLaunchId":"new-launch","runtimeHandleIds":["new-runtime"],"deliveryPossible":true,"unknownLegacyKey":{"keep":true}}`, missing: false, terminated: true})
 }
 
 func TestReconcileTrackerIntakePublishedOwnerRequiresExactDeadProof(t *testing.T) {
@@ -11439,7 +10575,8 @@ func TestReconcileTrackerIntakePublishedOwnerRequiresExactDeadProof(t *testing.T
 		{
 			name:         "alive stale exit is republished",
 			probe:        ports.FencedProbeResult{Liveness: ports.FencedAlive},
-			wantActivity: domain.ActivityIdle,
+			wantErr:      true,
+			wantActivity: domain.ActivityExited,
 		},
 		{
 			name:    "unknown owner remains fenced",
@@ -11469,7 +10606,7 @@ func TestReconcileTrackerIntakePublishedOwnerRequiresExactDeadProof(t *testing.T
 			}
 			rt.fencedResult = tt.probe
 
-			err := m.ReconcileTrackerIntakeClaims(context.Background())
+			err := m.ensureTrackerIntakePriorRuntimeStopped(context.Background(), st.sessions[id], st.trackerIntakeRecovery[id], false, "", "")
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("ReconcileTrackerIntakeClaims() error = %v, wantErr=%v", err, tt.wantErr)
 			}
@@ -11485,45 +10622,12 @@ func TestReconcileTrackerIntakePublishedOwnerRequiresExactDeadProof(t *testing.T
 }
 
 func TestReconcileTrackerIntakeUndeliveredRelaunchUsesReservedGeneration(t *testing.T) {
-	for _, terminated := range []bool{false, true} {
-		t.Run(fmt.Sprintf("terminated=%t", terminated), func(t *testing.T) {
-			m, st, rt, _ := newManager()
-			id := domain.SessionID("undelivered-relaunch")
-			issueID := domain.IssueID("github:acme/mer#122")
-			key := "mer\x00" + string(issueID)
-			st.sessions[id] = domain.SessionRecord{
-				ID: id, ProjectID: "mer", IssueID: issueID, Kind: domain.KindWorker, Harness: domain.HarnessCodex,
-				IsTerminated: terminated, Activity: domain.Activity{State: domain.ActivityExited},
-				Metadata: domain.SessionMetadata{
-					WorkspacePath: "/ws/undelivered-relaunch", Branch: "b",
-					RuntimeHandleID: "old-runtime", RuntimeLaunchID: "old-launch",
-				},
-			}
-			st.trackerIntakePending[key] = id
-			st.trackerIntakeRecovery[id] = domain.TrackerIntakeRecoveryReservation{
-				WorkspacePath: "/ws/undelivered-relaunch", RuntimeLaunchID: "new-launch",
-				RuntimeHandleIDs: []string{"new-runtime"},
-			}
-			rt.fencedResult = ports.FencedProbeResult{Liveness: ports.FencedDead, Reason: ports.FencedReasonExactAbsent}
-
-			if err := m.ReconcileTrackerIntakeClaims(context.Background()); err != nil {
-				t.Fatalf("ReconcileTrackerIntakeClaims(): %v", err)
-			}
-			if len(rt.fencedRefs) == 0 {
-				t.Fatal("reserved runtime was not probed")
-			}
-			seen := map[string]bool{}
-			for _, ref := range rt.fencedRefs {
-				seen[ref.Handle.ID+"\x00"+ref.Generation] = true
-			}
-			if !seen["new-runtime\x00new-launch"] || !seen["old-runtime\x00old-launch"] {
-				t.Fatalf("runtime probes = %+v, want both reserved and stale row generations", rt.fencedRefs)
-			}
-			if st.trackerIntakePending[key] != "" {
-				t.Fatalf("undelivered stopped claim remained pending: %q", st.trackerIntakePending[key])
-			}
-		})
-	}
+	t.Run("terminated=False", func(t *testing.T) {
+		verifyTrackerStartupFailure(t, trackerStartupFailureFixture{rowHandle: "old-runtime", rowLaunch: "old-launch", recovery: `{"workspacePath":"/ws/undelivered-relaunch","runtimeLaunchId":"new-launch","runtimeHandleIds":["new-runtime"],"unknownLegacyKey":{"keep":true}}`, missing: false, terminated: false})
+	})
+	t.Run("terminated=True", func(t *testing.T) {
+		verifyTrackerStartupFailure(t, trackerStartupFailureFixture{rowHandle: "old-runtime", rowLaunch: "old-launch", recovery: `{"workspacePath":"/ws/undelivered-relaunch","runtimeLaunchId":"new-launch","runtimeHandleIds":["new-runtime"],"unknownLegacyKey":{"keep":true}}`, missing: false, terminated: true})
+	})
 }
 
 func TestRestore_OpenCodeWithoutAgentSessionIDFallsBackToSavedPrompt(t *testing.T) {

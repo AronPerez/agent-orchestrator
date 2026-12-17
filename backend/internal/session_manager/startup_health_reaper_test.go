@@ -240,12 +240,19 @@ func TestStartupHealthSettlesMatchingTrackerIntakeTerminalBeforeTheReaper(t *tes
 		t.Fatalf("tracker intake worker after startup = terminated:%v activity:%s released:%q; want stopped and resumable",
 			rec.IsTerminated, rec.Activity.State, rec.Metadata.RuntimeReleasedLaunchID)
 	}
-	reservation, pending, err := st.GetPendingTrackerIntakeRecovery(ctx, created.ID)
-	if err != nil || !pending {
-		t.Fatalf("read pending claim: pending=%v err=%v", pending, err)
+	handled, err := st.ListTrackerIntakeHandled(ctx, "mer")
+	if err != nil || len(handled) != 1 || handled[0].SessionID != created.ID {
+		t.Fatalf("handled failure=%+v err=%v", handled, err)
 	}
-	if !reservation.CapacityReleased || reservation.ReleasedRuntimeLaunchID != created.Metadata.RuntimeLaunchID {
-		t.Fatalf("released reservation = %+v, want exact stopped generation", reservation)
+	if _, pending, err := st.GetPendingTrackerIntakeRecovery(ctx, created.ID); err != nil || pending {
+		t.Fatalf("pending=%t err=%v", pending, err)
+	}
+	if _, failed, err := st.GetFailedTrackerIntakeRecovery(ctx, created.ID); err != nil || !failed {
+		t.Fatalf("failed claim=%t err=%v", failed, err)
+	}
+	next := domain.SessionRecord{ProjectID: "mer", IssueID: "github:acme/mer#next", Kind: domain.KindWorker, Harness: domain.HarnessFake, Activity: domain.Activity{State: domain.ActivityIdle}, CreatedAt: now, UpdatedAt: now}
+	if _, err := st.CreateTrackerIntakeSession(ctx, next, domain.AutomatedSessionLimits{MaxConcurrent: 1, MaxStartsPerPass: 1}); err != nil {
+		t.Fatalf("stopped generation still consumes capacity: %v", err)
 	}
 	if runtime.created != 0 || runtime.destroyed != 0 || workspace.destroyed != 0 {
 		t.Fatalf("startup created=%d or destroyed runtime=%d workspace=%d", runtime.created, runtime.destroyed, workspace.destroyed)
@@ -475,9 +482,11 @@ func TestStartupTrackerIntakeHealthDoesNotRunCleanupForStaleCandidate(t *testing
 		current.Activity = domain.Activity{State: domain.ActivityExited}
 		st.sessions[id] = current
 	}
-	claim := domain.TrackerIntakePendingClaim{ProjectID: "mer", IssueID: issueID, SessionID: id, Recovery: reservation}
+	if err := m.ReconcileStartupSafety(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	done := make(chan error, 1)
-	go func() { done <- m.reconcileStartupTrackerIntakeTerminalClaim(context.Background(), claim) }()
+	go func() { _, err := m.checkStartupTrackerIntakeRuntime(context.Background(), rec); done <- err }()
 	select {
 	case err := <-done:
 		if err != nil {
@@ -487,6 +496,9 @@ func TestStartupTrackerIntakeHealthDoesNotRunCleanupForStaleCandidate(t *testing
 		cancelCleanup()
 		<-done
 		t.Fatal("startup owner health entered unbounded cleanup")
+	}
+	if !st.sessions[id].IsTerminated {
+		t.Fatal("stale ownership check resurrected the row")
 	}
 	if ws.destroyed != 0 {
 		t.Fatalf("startup owner health destroyed %d workspaces", ws.destroyed)
