@@ -318,7 +318,7 @@ func TestCoordinationProjectDetailIsASecretFreeProjection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, token, err := devices.IssueScoped("Agent coordination", "cli", []string{mobilebridge.DeviceScopeAgentCoordination}, time.Now())
+	_, token, _, err := devices.IssueScopedByClient("Agent coordination", "cli", []string{mobilebridge.DeviceScopeAgentCoordination}, "", "", time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -421,7 +421,7 @@ func TestCoordinationSessionResponsesHideSetupOutput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, token, err := devices.IssueScoped("Agent coordination", "cli", []string{mobilebridge.DeviceScopeAgentCoordination}, time.Now())
+	_, token, _, err := devices.IssueScopedByClient("Agent coordination", "cli", []string{mobilebridge.DeviceScopeAgentCoordination}, "", "", time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}

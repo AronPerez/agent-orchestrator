@@ -64,6 +64,7 @@ export interface BrowserRuntimeLinkHandle {
 	sessionState(sessionId: string): BrowserRuntimeSessionState;
 	readonly connected: boolean;
 	reconnect(): void;
+	/** Tears the link down without reporting a state; the caller publishes one. */
 	dispose(): void;
 	sendRows(rows: string[]): Promise<void>;
 }
@@ -81,6 +82,12 @@ type BrowserRuntimeLinkOptions = {
 	rows?: () => string[];
 };
 
+/**
+ * The recovery decision's vocabulary, derived from the broker's stable error code
+ * (backend/internal/browserruntime/broker.go). Only a rejected token is
+ * unrecoverable by retrying; a protocol mismatch resolves once the app and the
+ * daemon are upgraded together, so it keeps its own code.
+ */
 function handshakeRejectionReason(error: BrowserRuntimeCommandError | undefined): string {
 	if (error?.code === "BROWSER_RUNTIME_TOKEN_REJECTED") return "invalid-token";
 	return error?.code ?? "handshake-rejected";
@@ -308,6 +315,8 @@ export function connectBrowserRuntime(
 			return;
 		}
 		if (message.type === "ping") {
+			// Liveness is answered outside the per-session command chains so a
+			// wedged operation can never starve the heartbeat.
 			void send({ type: "pong" }, target, epoch).catch(() => target.destroy());
 			return;
 		}

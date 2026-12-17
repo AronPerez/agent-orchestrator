@@ -593,7 +593,7 @@ func TestCoordinationRevocationRevalidatesCallerAfterWaiting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	target, targetToken, err := devices.IssueScopedBy("Target", "cli", []string{mobilebridge.DeviceScopeAgentCoordination}, mobilebridge.SharedPassword, time.Now())
+	target, targetToken, _, err := devices.IssueScopedByClient("Target", "cli", []string{mobilebridge.DeviceScopeAgentCoordination}, mobilebridge.SharedPassword, "", time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}

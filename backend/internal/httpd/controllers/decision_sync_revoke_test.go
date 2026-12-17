@@ -80,7 +80,7 @@ func newRevokeFixtureOver(t *testing.T, ledger func(*blockingSync) decisionsync.
 	if err != nil {
 		t.Fatal(err)
 	}
-	dev, _, err := devices.IssueScoped("Decision sync from laptop", "darwin", []string{mobilebridge.DeviceScopeDecisionSync}, syncAt)
+	dev, _, _, err := devices.IssueScopedByClient("Decision sync from laptop", "darwin", []string{mobilebridge.DeviceScopeDecisionSync}, "", "", syncAt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +193,7 @@ func TestExchangeRecordsNothingAfterRevocationOnWake(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dev, _, err := devices.IssueScoped("Decision sync from laptop", "darwin", []string{mobilebridge.DeviceScopeDecisionSync}, syncAt)
+	dev, _, _, err := devices.IssueScopedByClient("Decision sync from laptop", "darwin", []string{mobilebridge.DeviceScopeDecisionSync}, "", "", syncAt)
 	if err != nil {
 		t.Fatal(err)
 	}

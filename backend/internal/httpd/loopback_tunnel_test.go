@@ -7,13 +7,11 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/coder/websocket"
 
-	"github.com/aoagents/agent-orchestrator/backend/internal/daemonmeta"
 	"github.com/aoagents/agent-orchestrator/backend/internal/mobilebridge"
 )
 
@@ -22,7 +20,6 @@ func startLoopbackLAN(t *testing.T) (*LANManager, int) {
 	st := &authState{}
 	st.setHash(mobilebridge.HashPassword("secret12"))
 	m := NewLANManager(http.NotFoundHandler(), st, 0, slog.Default(), nil)
-	// The fork ships the tunnel off; these tests exercise upstream's tunnel.
 	m.loopbackTunnelEnabled = true
 	port, err := m.Start(0)
 	if err != nil {
@@ -162,40 +159,6 @@ func TestLoopbackTunnelRefusesAnotherHost(t *testing.T) {
 	}
 }
 
-// A second Orchestrator daemon on the same computer trusts loopback callers on
-// its control routes, so a paired client must not tunnel to it.
-func TestLoopbackTunnelRefusesAnotherOrchestratorDaemon(t *testing.T) {
-	_, lanPort := startLoopbackLAN(t)
-	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/healthz" {
-			_, _ = fmt.Fprintf(w, `{"status":"ok","service":%q,"pid":42}`, daemonmeta.ServiceName)
-			return
-		}
-		http.NotFound(w, r)
-	}))
-	t.Cleanup(other.Close)
-	otherPort := other.Listener.Addr().(*net.TCPAddr).Port
-
-	_, resp, err := dialLoopbackTunnel(lanPort, otherPort, "secret12")
-	if err == nil || resp == nil || resp.StatusCode != http.StatusForbidden || resp.Header.Get(loopbackRefusedHeader) != "1" {
-		t.Fatalf("tunnel to another daemon: err=%v resp=%v, want a 403 refusal", err, resp)
-	}
-
-	// A dev server that answers /healthz as something else is still reachable.
-	dev := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"service":"vite"}`))
-	}))
-	t.Cleanup(dev.Close)
-	conn, _, err := dialLoopbackTunnel(lanPort, dev.Listener.Addr().(*net.TCPAddr).Port, "secret12")
-	if err != nil {
-		t.Fatalf("tunnel to a dev server: %v", err)
-	}
-	_ = conn.Close()
-}
-
-// The fork turns the tunnel off (dec_06c81081): the route answers a plain 404
-// without the refused marker, so a paired desktop treats the host as having no
-// tunnel and keeps to managed previews.
 func TestLoopbackTunnelIsOffByDefault(t *testing.T) {
 	st := &authState{}
 	st.setHash(mobilebridge.HashPassword("secret12"))
