@@ -18,9 +18,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { BUNDLED_TMUX_VERSION } from "./scripts/tmux-version.mjs";
 import { checkMacDmgLayout } from "./scripts/build-mac-dmg.mjs";
-import { prepareBetterSqlite3 } from "./scripts/native-module-cache.mjs";
 import { buildSwiftHelper } from "./scripts/swift-helper-cache.mjs";
 import { assertPackagingNode } from "./scripts/packaging-node-guard.mjs";
+import { SOURCE_ONLY_NATIVE_REBUILD, prepareBetterSqlite3 } from "./scripts/packaging-downloads.fork.mjs";
 
 // Before anything else: a Node newer than 24 makes `electron-forge package`
 // stop silently with no app and exit 0. See scripts/packaging-node-guard.mjs.
@@ -89,6 +89,7 @@ async function prepareNativeDependencies(platform: NodeJS.Platform, arch: string
 		// resulting native runtime, not the install-time download toolchain.
 		rebuild: () =>
 			rebuild({
+				...SOURCE_ONLY_NATIVE_REBUILD,
 				buildPath: process.cwd(),
 				electronVersion: electronPackage.version,
 				platform,
@@ -490,7 +491,7 @@ const config: ForgeConfig = {
 			return makeResults;
 		},
 	},
-	rebuildConfig: {},
+	rebuildConfig: SOURCE_ONLY_NATIVE_REBUILD,
 	makers: [
 		// Windows installer: NSIS via electron-builder (see makers/maker-nsis.ts).
 		// Replaces Squirrel.Windows, which only does per-user installs with no

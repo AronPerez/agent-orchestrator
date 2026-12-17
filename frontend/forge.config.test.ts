@@ -24,6 +24,14 @@ vi.mock("./scripts/native-module-cache.mjs", async (importOriginal) => ({
 	...(await importOriginal<typeof import("./scripts/native-module-cache.mjs")>()),
 	prepareBetterSqlite3,
 }));
+vi.mock("./scripts/packaging-downloads.fork.mjs", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("./scripts/packaging-downloads.fork.mjs")>();
+	return {
+		...actual,
+		prepareBetterSqlite3: (options: Parameters<typeof actual.prepareBetterSqlite3>[0]) =>
+			actual.prepareBetterSqlite3(options, async () => "/fixture/electron-headers"),
+	};
+});
 
 // postMake's dmg/zip branches only need to prove they call the right
 // maker-dmg functions with the right gates; the functions' own behavior
