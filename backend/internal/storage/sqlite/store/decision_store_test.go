@@ -1,10 +1,12 @@
 package store_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"strings"
 	"testing"
@@ -231,6 +233,47 @@ func TestDecisionDeliveryListKeepsEveryPendingStandingEntry(t *testing.T) {
 	}
 	if len(pending) != 1 || pending[0].StandingEntryID != "answer-2" || !pending[0].Redelivery {
 		t.Fatalf("pending after delivery = %+v", pending)
+	}
+}
+
+func TestDecisionDeliveryListSkipsUndecodableEntries(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	at := time.UnixMilli(1_000_000).UTC()
+	appendDecision(t, store, decisionRaised("raised", "h_a", "dec_1", "w-1", "", "", at), at)
+	entry := decisionAnswered("undecodable", "h_b", "dec_1", 2, at.Add(time.Second))
+	entry.OriginSeq = 1
+	entry.Stamp = domain.DecisionStamp{WallMS: entry.WrittenAt.UnixMilli()}
+	entry.Payload = []byte(`{"choice":"option","option":"private answer text"}`)
+	result, err := store.ApplyDecisionEntries(ctx, "h_b", []domain.DecisionEntry{entry}, at.Add(time.Second))
+	if err != nil || result.Applied != 1 {
+		t.Fatalf("apply: %+v err=%v", result, err)
+	}
+	appendDecision(t, store, decisionRaised("other-raised", "h_a", "dec_2", "w-2", "", "", at), at)
+	appendDecision(t, store, decisionAnswered("other-answer", "h_a", "dec_2", 1, at.Add(2*time.Second)), at.Add(2*time.Second))
+
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	pending, err := store.ListDecisionCallsAwaitingDelivery(ctx, "h_a")
+	if err != nil || len(pending) != 1 || pending[0].ID != "dec_2" || pending[0].StandingEntryID != "other-answer" || pending[0].Option != 1 {
+		t.Fatalf("pending=%+v err=%v", pending, err)
+	}
+	var logged map[string]any
+	if err := json.Unmarshal(bytes.TrimSpace(logs.Bytes()), &logged); err != nil {
+		t.Fatalf("decode warning: %v", err)
+	}
+	if logged["level"] != "WARN" || logged["call"] != "dec_1" || logged["entry"] != entry.ID || len(logged) != 5 {
+		t.Fatalf("warning fields=%v", logged)
+	}
+	if strings.Contains(logs.String(), "private answer text") || strings.Contains(logs.String(), string(entry.Payload)) {
+		t.Fatal("warning contains answer payload")
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := store.ListDecisionCallsAwaitingDelivery(canceled, "h_a"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("database query error=%v, want context canceled", err)
 	}
 }
 
