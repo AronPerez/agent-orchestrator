@@ -19,7 +19,7 @@ func (m *LANManager) SetLender(h http.Handler) {
 		}
 		h.ServeHTTP(w, r)
 	})
-	handler := m.guard(m.auth(serve))
+	handler := m.guard(m.auth(credentialScopeMiddleware(serve)))
 	m.mu.Lock()
 	m.lend = handler
 	m.mu.Unlock()
