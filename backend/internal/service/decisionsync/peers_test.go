@@ -450,3 +450,25 @@ func TestUnlinkRevokesCredentialsIssuedToThatMachine(t *testing.T) {
 		}
 	})
 }
+
+func TestUnencryptedPeerURL(t *testing.T) {
+	for _, tc := range []struct {
+		url  string
+		want bool
+	}{
+		{"http://127.0.0.1:3011", false},
+		{"http://localhost:3011", false},
+		{"http://[::1]:3011", false},
+		{"https://example.com", false},
+		{"http://100.101.102.103:3011", false},
+		{"http://mac.tail1234.ts.net:3011", false},
+		{"http://192.168.1.5:3011", true},
+		{"http://mac-mini.local:3011", true},
+		{"http://0.0.0.0:3011", true},
+		{"http://203.0.113.9:3011", true},
+	} {
+		if got := decisionsync.UnencryptedPeerURL(tc.url); got != tc.want {
+			t.Errorf("UnencryptedPeerURL(%q) = %v, want %v", tc.url, got, tc.want)
+		}
+	}
+}

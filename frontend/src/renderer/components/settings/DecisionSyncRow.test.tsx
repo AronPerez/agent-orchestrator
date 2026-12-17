@@ -38,4 +38,15 @@ describe("DecisionSyncRow", () => {
 		expect(await screen.findByRole("alert")).toHaveTextContent("Could not change decision sync for this machine.");
 		setDecisionSync.mockRestore();
 	});
+
+	it("says Not encrypted under a linked machine whose link is plain http, and describes the switch with it", () => {
+		const note = "Not encrypted · use https or a Tailscale address";
+		const unencrypted = { hostId: "h_mini", label: "mac-mini", url: "http://192.0.2.4:3011", direction: "outbound", state: "linked_in_sync", inSync: true, clockAheadMs: 0, unencrypted: true } as const;
+		const { rerender } = render(<DecisionSyncRow host={host} peers={[unencrypted]} onChanged={vi.fn()} />);
+		expect(screen.getByText(note)).toBeInTheDocument();
+		expect(screen.getByRole("switch")).toHaveAccessibleDescription(note);
+		rerender(<DecisionSyncRow host={host} peers={[{ ...unencrypted, unencrypted: false }]} onChanged={vi.fn()} />);
+		expect(screen.queryByText(note)).not.toBeInTheDocument();
+		expect(screen.getByRole("switch")).not.toHaveAttribute("aria-describedby");
+	});
 });

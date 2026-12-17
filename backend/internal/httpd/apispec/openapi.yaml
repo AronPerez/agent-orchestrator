@@ -35412,6 +35412,11 @@ components:
           type:
           - "null"
           - string
+        linkedAt:
+          format: date-time
+          type:
+          - "null"
+          - string
         state:
           enum:
           - linked_in_sync
@@ -35422,6 +35427,8 @@ components:
           - identity_conflict
           - inbound
           type: string
+        unencrypted:
+          type: boolean
         url:
           type: string
       required:

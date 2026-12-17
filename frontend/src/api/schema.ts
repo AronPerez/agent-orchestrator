@@ -12206,8 +12206,11 @@ export interface components {
             lastErrorCode?: string;
             /** Format: date-time */
             lastSuccessAt?: null | string;
+            /** Format: date-time */
+            linkedAt?: null | string;
             /** @enum {string} */
             state: "linked_in_sync" | "linked_behind" | "unreachable" | "revoked" | "incompatible" | "identity_conflict" | "inbound";
+            unencrypted?: boolean;
             url?: string;
         };
         DecisionPeerSyncResult: {

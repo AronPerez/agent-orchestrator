@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
@@ -104,6 +105,26 @@ func NormalizePeerURL(raw string) (string, error) {
 		return "", errors.New("the machine's address must not contain a user name, query or fragment")
 	}
 	return strings.TrimRight(u.Scheme+"://"+u.Host+u.Path, "/"), nil
+}
+
+// Tailscale encrypts its own traffic.
+var (
+	tailscaleIPv4 = netip.MustParsePrefix("100.64.0.0/10")
+	tailscaleIPv6 = netip.MustParsePrefix("fd7a:115c:a1e0::/48")
+)
+
+// UnencryptedPeerURL reports plain http to a host that is neither local nor on Tailscale.
+func UnencryptedPeerURL(base string) bool {
+	u, err := url.Parse(strings.TrimSpace(base))
+	if err != nil || u.Scheme != "http" {
+		return false
+	}
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	if addr, err := netip.ParseAddr(host); err == nil {
+		addr = addr.Unmap()
+		return !addr.IsLoopback() && !tailscaleIPv4.Contains(addr) && !tailscaleIPv6.Contains(addr)
+	}
+	return host != "localhost" && !strings.HasSuffix(host, ".ts.net")
 }
 
 // Identity probes a peer's unauthenticated identity route (ADR 0003). It
