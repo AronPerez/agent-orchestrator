@@ -2,10 +2,11 @@ package access
 
 import (
 	"encoding/json"
-	"errors"
 	"io/fs"
 	"os"
 	"slices"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 )
 
 // IssuedHere reports whether the token file at path holds the hash of secret.
