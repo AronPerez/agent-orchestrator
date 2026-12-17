@@ -42,3 +42,39 @@ func TestAgentAccountLimitsFullUntil(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentAccountLimitsFullUntilAgyCombinedScope(t *testing.T) {
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	reset := now.Add(time.Hour)
+	for _, reading := range []struct {
+		name   string
+		limits AgentAccountLimits
+		resets *time.Time
+	}{
+		{name: "window", limits: AgentAccountLimits{Windows: []AgentAccountLimitWindow{{Scope: "Claude and GPT", UsedPercent: 100, ResetsAt: &reset}}}, resets: &reset},
+		{name: "reached scope", limits: AgentAccountLimits{ReachedScopes: []string{"Claude and GPT"}}},
+	} {
+		t.Run(reading.name, func(t *testing.T) {
+			for _, test := range []struct {
+				name, model string
+				full        bool
+			}{
+				{name: "Claude", model: "claude-sonnet-5-5", full: true},
+				{name: "GPT", model: "gpt-5.4", full: true},
+				{name: "Gemini", model: "gemini-3.1-pro"},
+				{name: "no model"},
+			} {
+				t.Run(test.name, func(t *testing.T) {
+					var wantReset *time.Time
+					if test.full {
+						wantReset = reading.resets
+					}
+					resets, full := reading.limits.FullUntil(AgentAccountProviderAgy, test.model, now)
+					if full != test.full || (resets == nil) != (wantReset == nil) || resets != nil && !resets.Equal(*wantReset) {
+						t.Errorf("FullUntil(%q) = %v, %v; want %v, %v", test.model, resets, full, wantReset, test.full)
+					}
+				})
+			}
+		})
+	}
+}
