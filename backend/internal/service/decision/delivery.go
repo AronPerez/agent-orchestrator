@@ -188,46 +188,48 @@ func (d *Deliverer) RunDue(ctx context.Context) (int, error) {
 }
 
 func (d *Deliverer) deliverCurrent(ctx context.Context, call domain.DecisionCall) (bool, bool) {
-	if !isPlanFirstCall(call) {
-		return d.deliver(ctx, call)
+	if isPlanFirstCall(call) {
+		unlock, err := d.mutationGate.acquire(ctx, decisionMutationKey(call))
+		if err != nil {
+			d.logFailure(call.ID, "lock current plan answer", err)
+			return true, false
+		}
+		defer unlock()
 	}
-	unlock, err := d.mutationGate.acquire(ctx, decisionMutationKey(call))
-	if err != nil {
-		d.logFailure(call.ID, "lock current plan answer", err)
-		return true, false
-	}
-	defer unlock()
 
 	current, found, err := d.store.GetDecisionCall(ctx, call.ID)
 	if err != nil || !found {
 		if err == nil {
 			err = errors.New("current decision call no longer exists")
 		}
-		d.logFailure(call.ID, "load current plan answer", err)
+		d.logFailure(call.ID, "load current answer", err)
 		return true, false
 	}
-	authoritative, found, err := newestPlanFirstCall(ctx, d.store, current.Origin, current.Raised.OwnerSessionID)
-	if err != nil {
-		d.logFailure(call.ID, "load current plan call", err)
-		return true, false
-	}
-	if !found {
-		d.logFailure(call.ID, "load current plan call", errors.New("owner has no plan-first call"))
-		return true, false
-	}
-	if authoritative.ID != current.ID || authoritative.StandingEntryID != current.StandingEntryID {
-		return !d.record(ctx, call, domain.DecisionDeliveredPayload{
-			ForEntry: call.StandingEntryID, Status: domain.DecisionDeliveredSuperseded,
-		}), false
-	}
-	if current.Delivery == domain.DecisionDeliveryPending && !d.holdPlanFirstBeforeDelivery(ctx, current) {
-		return true, false
+	if isPlanFirstCall(call) {
+		authoritative, found, err := newestPlanFirstCall(ctx, d.store, current.Origin, current.Raised.OwnerSessionID)
+		if err != nil {
+			d.logFailure(call.ID, "load current plan call", err)
+			return true, false
+		}
+		if !found {
+			d.logFailure(call.ID, "load current plan call", errors.New("owner has no plan-first call"))
+			return true, false
+		}
+		if authoritative.ID != current.ID || authoritative.StandingEntryID != current.StandingEntryID {
+			return !d.record(ctx, call, domain.DecisionDeliveredPayload{
+				ForEntry: call.StandingEntryID, Status: domain.DecisionDeliveredSuperseded,
+			}), false
+		}
+		if current.Delivery == domain.DecisionDeliveryPending && !d.holdPlanFirstBeforeDelivery(ctx, current) {
+			return true, false
+		}
 	}
 	if current.StandingEntryID != call.StandingEntryID {
 		return !d.record(ctx, call, domain.DecisionDeliveredPayload{
 			ForEntry: call.StandingEntryID, Status: domain.DecisionDeliveredSuperseded,
 		}), false
 	}
+	current.Redelivery = current.Redelivery || call.Redelivery
 	attemptCtx, cancel := context.WithTimeout(ctx, d.attemptTimeout)
 	defer cancel()
 	return d.deliver(attemptCtx, current)

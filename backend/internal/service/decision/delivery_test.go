@@ -128,6 +128,104 @@ func TestDelivererSendsEachAnswerOnce(t *testing.T) {
 	}
 }
 
+func TestDelivererSkipsAnOlderSyncedAnswer(t *testing.T) {
+	ctx := context.Background()
+	fixture := newDecisionService(t)
+	messenger := newFakeDecisionMessenger()
+	deliverer := newTestDeliverer(fixture.store, messenger, "h_a")
+	standing := answeredCall(t, fixture, fixture.w1)
+	if pending, err := deliverer.RunDue(ctx); err != nil || pending != 0 || len(messenger.messages) != 1 {
+		t.Fatalf("first delivery: pending=%d messages=%+v err=%v", pending, messenger.messages, err)
+	}
+
+	raw, err := json.Marshal(domain.DecisionAnsweredPayload{Choice: domain.DecisionChoiceOption, Option: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	earlier := standing.AnsweredAt.Add(-500 * time.Millisecond)
+	result, err := fixture.store.ApplyDecisionEntries(ctx, "h_b", []domain.DecisionEntry{{
+		ID: "dent_older", Origin: "h_b", OriginSeq: 1,
+		Stamp:  domain.DecisionStamp{WallMS: earlier.UnixMilli()},
+		CallID: standing.ID, Kind: domain.DecisionKindAnswered, Payload: raw,
+		WrittenAt: earlier, AuthorKind: domain.DecisionAuthorPerson, AuthorSurface: domain.RequestSurfaceCLI,
+	}}, earlier)
+	if err != nil || result.Applied != 1 {
+		t.Fatalf("apply: %+v err=%v", result, err)
+	}
+	other := answeredCall(t, fixture, fixture.w2)
+	for range 2 {
+		if pending, err := deliverer.RunDue(ctx); err != nil || pending != 0 {
+			t.Fatalf("delivery: pending=%d err=%v", pending, err)
+		}
+	}
+	if len(messenger.messages) != 2 || len(messenger.attempts) != 2 {
+		t.Fatalf("messages=%+v attempts=%v", messenger.messages, messenger.attempts)
+	}
+	for i, want := range []domain.DecisionCall{standing, other} {
+		if got := messenger.messages[i]; got.session != want.Raised.OwnerSessionID || got.entryID != want.StandingEntryID || got.text != DeliveryMessage(want, false) {
+			t.Fatalf("message[%d]=%+v", i, got)
+		}
+	}
+	stored := getDecisionCall(t, fixture, standing.ID)
+	if stored.Option != 1 || stored.StandingEntryID != standing.StandingEntryID || stored.Delivery != domain.DecisionDeliverySent {
+		t.Fatalf("standing call=%+v", stored)
+	}
+	entries, err := fixture.store.ListDecisionEntries(ctx, standing.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	statuses := make(map[string]string)
+	for _, entry := range entries {
+		if entry.Kind != domain.DecisionKindDelivered {
+			continue
+		}
+		var payload domain.DecisionDeliveredPayload
+		if err := json.Unmarshal(entry.Payload, &payload); err != nil {
+			t.Fatal(err)
+		}
+		statuses[payload.ForEntry] = payload.Status
+	}
+	if len(statuses) != 2 || statuses["dent_older"] != domain.DecisionDeliveredSuperseded || statuses[standing.StandingEntryID] != domain.DecisionDeliveredSent {
+		t.Fatalf("delivery statuses=%v", statuses)
+	}
+}
+
+func TestDelivererContinuesAfterAnUndecodableSyncedAnswer(t *testing.T) {
+	ctx := context.Background()
+	fixture := newDecisionService(t)
+	messenger := newFakeDecisionMessenger()
+	deliverer := newTestDeliverer(fixture.store, messenger, "h_a")
+	call := raiseDecision(t, fixture, fixture.w1)
+	later := call.RaisedAt.Add(time.Second)
+	result, err := fixture.store.ApplyDecisionEntries(ctx, "h_b", []domain.DecisionEntry{{
+		ID: "dent_undecodable", Origin: "h_b", OriginSeq: 1,
+		Stamp:  domain.DecisionStamp{WallMS: later.UnixMilli()},
+		CallID: call.ID, Kind: domain.DecisionKindAnswered, Payload: []byte(`{"choice":"option","option":"2"}`),
+		WrittenAt: later, AuthorKind: domain.DecisionAuthorPerson, AuthorSurface: domain.RequestSurfaceCLI,
+	}}, later)
+	if err != nil || result.Applied != 1 {
+		t.Fatalf("apply: %+v err=%v", result, err)
+	}
+	other := answeredCall(t, fixture, fixture.w2)
+	for range 2 {
+		if pending, err := deliverer.RunDue(ctx); err != nil || pending != 0 {
+			t.Fatalf("delivery: pending=%d err=%v", pending, err)
+		}
+	}
+	if len(messenger.messages) != 1 || len(messenger.attempts) != 1 || messenger.attempts[0] != fixture.w2 {
+		t.Fatalf("messages=%+v attempts=%v", messenger.messages, messenger.attempts)
+	}
+	if got := messenger.messages[0]; got.session != fixture.w2 || got.entryID != other.StandingEntryID || got.text != DeliveryMessage(other, false) {
+		t.Fatalf("message=%+v", got)
+	}
+	if stored := getDecisionCall(t, fixture, call.ID); stored.StandingEntryID != "" || stored.State != domain.DecisionStateNeedsYou {
+		t.Fatalf("undecodable answer changed standing call=%+v", stored)
+	}
+	if stored := getDecisionCall(t, fixture, other.ID); stored.StandingEntryID != other.StandingEntryID || stored.Delivery != domain.DecisionDeliverySent {
+		t.Fatalf("unrelated standing call=%+v", stored)
+	}
+}
+
 func TestDelivererDeliversADismissal(t *testing.T) {
 	fixture := newDecisionService(t)
 	call := raiseDecision(t, fixture, fixture.w1)
@@ -251,29 +349,30 @@ func TestDelivererTracksAChangedAnswerAfterTheEarlierDeliveryRecordFailed(t *tes
 		t.Fatal(err)
 	}
 	pending, err = deliverer.RunDue(context.Background())
-	if err != nil || pending != 0 || len(messenger.messages) != 3 {
+	if err != nil || pending != 0 || len(messenger.messages) != 2 {
 		t.Fatalf("changed RunDue() pending=%d messages=%+v err=%v", pending, messenger.messages, err)
 	}
-	second.Redelivery = true
-	if messenger.messages[1].text != DeliveryMessage(first, false) || messenger.messages[2].text != DeliveryMessage(second, false) ||
-		!strings.HasPrefix(messenger.messages[2].text, "Changed decision on your call") {
+	if len(messenger.attempts) != 2 || messenger.messages[0].session != fixture.w1 || messenger.messages[0].entryID != first.StandingEntryID ||
+		messenger.messages[0].text != DeliveryMessage(first, false) ||
+		messenger.messages[1].session != fixture.w1 || messenger.messages[1].entryID != second.StandingEntryID ||
+		messenger.messages[1].text != DeliveryMessage(second, false) {
 		t.Fatalf("messages = %+v", messenger.messages)
 	}
 	entries, err := fixture.store.ListDecisionEntries(context.Background(), first.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	delivered := make(map[string]bool)
+	delivered := make(map[string]string)
 	for _, entry := range entries {
 		if entry.Kind != domain.DecisionKindDelivered {
 			continue
 		}
 		var payload domain.DecisionDeliveredPayload
 		if json.Unmarshal(entry.Payload, &payload) == nil {
-			delivered[payload.ForEntry] = true
+			delivered[payload.ForEntry] = payload.Status
 		}
 	}
-	if !delivered[first.StandingEntryID] || !delivered[second.StandingEntryID] || len(delivered) != 2 {
+	if delivered[first.StandingEntryID] != domain.DecisionDeliveredSuperseded || delivered[second.StandingEntryID] != domain.DecisionDeliveredSent || len(delivered) != 2 {
 		t.Fatalf("delivered entries = %+v", delivered)
 	}
 }

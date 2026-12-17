@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"log/slog"
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
@@ -236,7 +237,8 @@ func (s *Store) ListDecisionCallsAwaitingDelivery(ctx context.Context, origin st
 		}
 		call, ok := domain.ReduceDecisionCall(entries)
 		if !ok || call.StandingEntryID != pending.ID {
-			return nil, errors.Errorf("reduce pending decision delivery %s", pending.ID)
+			slog.Warn("skip decision delivery entry that does not reduce to itself", "call", pending.CallID, "entry", pending.ID)
+			continue
 		}
 		calls = append(calls, call)
 	}
