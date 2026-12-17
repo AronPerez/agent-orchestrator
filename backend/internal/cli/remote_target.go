@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/access"
 	"github.com/aoagents/agent-orchestrator/backend/internal/config"
 )
 
@@ -132,6 +133,19 @@ func resolveRemoteTargetForAccount(flagURL, activeAccount string) (*remoteTarget
 		return nil, err
 	}
 	token := strings.TrimSpace(os.Getenv("AO_TOKEN"))
+	if token != "" {
+		cfg, err := config.Load()
+		if err != nil {
+			return nil, fmt.Errorf("cannot check AO_TOKEN against this computer's agent tokens: %w", err)
+		}
+		issuedHere, err := access.IssuedHere(access.TokensPath(cfg.DataDir), token)
+		if err != nil {
+			return nil, fmt.Errorf("cannot check AO_TOKEN against this computer's agent tokens: %w", err)
+		}
+		if issuedHere {
+			return nil, fmt.Errorf("AO_TOKEN is an agent token of this computer, so it is not sent to %s: unset it, or use a token made on that machine", base)
+		}
+	}
 	accountUserID := ""
 	if token == "" {
 		entry, err := lookupRemoteEntryForAccount(base, activeAccount)
