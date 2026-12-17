@@ -245,6 +245,8 @@ type OverlapNudger interface {
 // session operations to the internal sessionmanager.Manager and owns read-model
 // assembly, including user-facing display status derivation.
 type Service struct {
+	overlapRadarChangeDelay time.Duration
+
 	// Fork compatibility: one batched legacy switch read, late-bound at assembly.
 	forkSwitches func(context.Context) (map[domain.SessionID]*domain.AgentSwitch, error)
 	// preferredAgent picks the agent for a project role that names none.

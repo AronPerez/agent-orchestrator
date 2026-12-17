@@ -525,6 +525,7 @@ func TestRunProjectOverlapNoticeRadarDetectsStagedChangeWithoutReader(t *testing
 	store.sessions["demo-b"] = overlapSession("demo-b", second)
 	nudger := &recordingOverlapNudger{callCh: make(chan overlapNudgeCall, 2)}
 	svc := NewWithDeps(Deps{Store: store, OverlapNudger: nudger})
+	svc.overlapRadarChangeDelay = 10 * time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
@@ -1012,6 +1013,7 @@ func TestRunProjectOverlapNoticeRadarScopesWorkspaceEventsToProject(t *testing.T
 		store.sessions[domain.SessionID(string(projectID)+"-b")] = projectOverlapSession(domain.SessionID(string(projectID)+"-b"), projectID, second)
 	}
 	svc := NewWithDeps(Deps{Store: store, OverlapNudger: nudger})
+	svc.overlapRadarChangeDelay = 10 * time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {

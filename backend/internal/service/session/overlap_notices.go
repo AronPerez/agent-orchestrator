@@ -22,6 +22,7 @@ const (
 	maxProjectOverlapNoticePath           = 240
 	defaultProjectOverlapNoticeRetryDelay = 15 * time.Second
 	defaultProjectOverlapNoticeTimeout    = 30 * time.Second
+	defaultProjectOverlapRadarChangeDelay = 15 * time.Second
 	// defaultProjectOverlapRadarPollInterval paces the full rescan that finds
 	// edits the Git metadata watch cannot see.
 	defaultProjectOverlapRadarPollInterval = 30 * time.Second
@@ -401,6 +402,10 @@ func (s *Service) reconcileProjectOverlapNoticesLockedByProject(ctx context.Cont
 // and a project with many large worktrees exhausted the daemon. Edits that
 // touch neither file are found by a full rescan every poll interval.
 func (s *Service) runProjectOverlapNoticeRadar(ctx context.Context, projectID domain.ProjectID, refresh <-chan struct{}) {
+	changeDelay := s.overlapRadarChangeDelay
+	if changeDelay <= 0 {
+		changeDelay = defaultProjectOverlapRadarChangeDelay
+	}
 	for {
 		paths, pathErr := s.ProjectOverlapWatchPaths(ctx, projectID)
 		if pathErr != nil {
@@ -454,8 +459,8 @@ func (s *Service) runProjectOverlapNoticeRadar(ctx context.Context, projectID do
 		state := s.reconcileProjectOverlapNoticeRadar(ctx, projectID)
 		coverageUncertain := watchFailed || state.coverageUncertain
 
-		var retryTimer, pollTimer, rebuildTimer *time.Timer
-		var retryC, pollC, rebuildC <-chan time.Time
+		var retryTimer, pollTimer, rebuildTimer, changeTimer *time.Timer
+		var retryC, pollC, rebuildC, changeC <-chan time.Time
 		needsRebuild := func() bool { return coverageUncertain || state.coverageUncertain }
 		// The rebuild deadline is independent of the other timers: changes
 		// from the roots that are watched, and polls, must not postpone the
@@ -479,6 +484,7 @@ func (s *Service) runProjectOverlapNoticeRadar(ctx context.Context, projectID do
 			s.stopProjectOverlapNoticeTimer(retryTimer)
 			s.stopProjectOverlapNoticeTimer(pollTimer)
 			s.stopProjectOverlapNoticeTimer(rebuildTimer)
+			s.stopProjectOverlapNoticeTimer(changeTimer)
 		}
 		armRetry()
 		armPoll()
@@ -501,6 +507,11 @@ func (s *Service) runProjectOverlapNoticeRadar(ctx context.Context, projectID do
 					armRebuild()
 					continue
 				}
+				if changeC == nil {
+					changeTimer, changeC = s.resetProjectOverlapNoticeTimerAfter(changeTimer, true, changeDelay)
+				}
+			case <-changeC:
+				changeTimer, changeC = nil, nil
 				state = s.reconcileProjectOverlapNoticeRadar(ctx, projectID)
 				armRetry()
 			case _, ok := <-subscription.Degraded:
@@ -511,6 +522,7 @@ func (s *Service) runProjectOverlapNoticeRadar(ctx context.Context, projectID do
 				coverageUncertain = true
 				armRebuild()
 			case <-pollC:
+				changeTimer, changeC = s.resetProjectOverlapNoticeTimerAfter(changeTimer, false, 0)
 				state = s.reconcileProjectOverlapNoticeRadar(ctx, projectID)
 				armRetry()
 				armPoll()
@@ -522,6 +534,7 @@ func (s *Service) runProjectOverlapNoticeRadar(ctx context.Context, projectID do
 					break waitForProjectChange
 				}
 			case <-retryC:
+				changeTimer, changeC = s.resetProjectOverlapNoticeTimerAfter(changeTimer, false, 0)
 				state = s.reconcileProjectOverlapNoticeRadar(ctx, projectID)
 				armRetry()
 			}
