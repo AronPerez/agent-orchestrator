@@ -1,6 +1,6 @@
 import { AoError } from "../../../../packages/shared/telemetry/ao-error";
 import { markApiError } from "../lib/reported-errors";
-import { type QueryClient, useQueries, useQuery, useQueryClient, type Query, replaceEqualDeep } from "@tanstack/react-query";
+import { type QueryClient, replaceEqualDeep, useQueries, useQuery, useQueryClient, type Query } from "@tanstack/react-query";
 import { useRemoteUnpinStore, withRemoteUnpins } from "../stores/remote-unpin-store";
 import { cleanUpLegacyPreparedCloudSessions } from "../lib/cloud-session-prestart";
 import type { TraySessionEntry } from "../../shared/tray";
@@ -1253,7 +1253,7 @@ export function useRemoteWorkspaces(options: WorkspaceSubscriptionOptions & {
 			// A live receipt can change even when the data array stays identical.
 			notifyOnChangeProps: "all",
 			staleTime: 0,
-			refetchOnMount: "always",
+			refetchOnMount: (query: Query) => hasCurrentRemoteRead(hostId, query.state.data) ? false : "always",
 			// Off (a hidden surface), this reader neither fetches nor polls; others keep the cache fresh.
 			enabled: options.enabled !== false && connected.includes(hostId),
 			retry: 1,
@@ -1269,7 +1269,7 @@ export function useRemoteWorkspaces(options: WorkspaceSubscriptionOptions & {
 			structuralSharing: shareRemoteRead,
 			notifyOnChangeProps: "all",
 			staleTime: 0,
-			refetchOnMount: "always",
+			refetchOnMount: (query: Query) => hasCurrentRemoteRead(hostId, query.state.data) ? false : "always",
 			// Off (a hidden surface), this reader neither fetches nor polls; others keep the cache fresh.
 			enabled: options.enabled !== false && connected.includes(hostId),
 			retry: 1,

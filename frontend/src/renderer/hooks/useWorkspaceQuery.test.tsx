@@ -96,6 +96,48 @@ beforeEach(() => {
 	remoteGetMock.mockReset();
 });
 
+it("reuses current remote lists across three observer mounts", async () => {
+	const hostClients = await import("../lib/host-clients");
+	const { useUiStore } = await import("../stores/ui-store");
+	const { useRemoteWorkspaces } = await import("./useWorkspaceQuery");
+	const connected = ["box-a"];
+	const connection = hostClients.clientForHost("box-a");
+	const clientSpy = vi.spyOn(hostClients, "clientForHost").mockReturnValue(connection);
+	const connectedSpy = vi.spyOn(hostClients, "connectedHosts").mockReturnValue(connected);
+	const remoteHosts = useUiStore.getState().remoteHosts;
+	const queryClient = new QueryClient({ defaultOptions: { queries: { staleTime: 10_000, retry: false } } });
+	const remoteWrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
+	remoteGetMock.mockImplementation(async (url: string) => {
+		if (url === "/api/v1/projects") return { data: { projects: [{ id: "p1", name: "Remote", path: "/remote" }] } };
+		if (url === "/api/v1/sessions") return { data: { sessions: [{ id: "s1", projectId: "p1", harness: "codex", status: "working", prs: [],
+			activity: { state: "active", lastActivityAt: "2026-01-01T00:00:00Z" } }] } };
+		throw new Error(`unexpected GET ${url}`);
+	});
+	useUiStore.setState({ remoteHosts: true });
+	try {
+		for (let mount = 0; mount < 3; mount += 1) {
+			const view = renderHook(() => useRemoteWorkspaces(), { wrapper: remoteWrapper });
+			try {
+				await waitFor(() => {
+					expect(view.result.current.loadedProjectHostIds).toEqual(connected);
+					expect(view.result.current.loadedSessionHostIds).toEqual(connected);
+					expect(view.result.current.data[0]?.sessions[0]?.id).toBe("s1");
+					expect(queryClient.isFetching()).toBe(0);
+				});
+			} finally {
+				view.unmount();
+			}
+		}
+		expect(remoteGetMock).toHaveBeenCalledTimes(2);
+		expect(remoteGetMock.mock.calls.map(([url]) => url)).toEqual(["/api/v1/projects", "/api/v1/sessions"]);
+	} finally {
+		queryClient.clear();
+		useUiStore.setState({ remoteHosts });
+		clientSpy.mockRestore();
+		connectedSpy.mockRestore();
+	}
+});
+
 describe("cloud sessions shared with this person", () => {
 	const sharedProject = {
 		id: "p-shared", orgId: "org-owner", displayName: "shared", repositoryUrl: "https://github.com/acme/shared", defaultBranch: "main",
