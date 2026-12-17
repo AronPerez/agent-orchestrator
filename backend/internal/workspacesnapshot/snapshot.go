@@ -48,6 +48,13 @@ func Capture(ctx context.Context, root string, rows []domain.SessionWorktreeReco
 		if len(status) != 0 {
 			return "", fmt.Errorf("%w: %s", ErrDirty, repo.name)
 		}
+		flagged, err := hasIndexFlaggedChanges(ctx, repo.path)
+		if err != nil {
+			return "", fmt.Errorf("workspace snapshot: read %s index flags: %w", repo.name, err)
+		}
+		if flagged {
+			return "", fmt.Errorf("%w: %s", ErrDirty, repo.name)
+		}
 		_, _ = hash.Write([]byte(repo.name))
 		_, _ = hash.Write([]byte{0})
 		_, _ = hash.Write([]byte(strings.TrimSpace(string(head))))
@@ -56,7 +63,30 @@ func Capture(ctx context.Context, root string, rows []domain.SessionWorktreeReco
 	return "ws1:" + hex.EncodeToString(hash.Sum(nil)), nil
 }
 
+func hasIndexFlaggedChanges(ctx context.Context, repo string) (bool, error) {
+	out, err := gitOutput(ctx, repo, "ls-files", "-v", "-z")
+	if err != nil {
+		return false, err
+	}
+	for _, entry := range strings.Split(string(out), "\x00") {
+		if len(entry) < 3 {
+			continue
+		}
+		switch tag := entry[0]; {
+		case tag >= 'a' && tag <= 'z':
+			return true, nil
+		case tag == 'S':
+			// A sparse checkout flags files it leaves off disk the same way.
+			if _, err := os.Lstat(filepath.Join(repo, entry[2:])); err == nil {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
 func snapshotRepositories(root string, rows []domain.SessionWorktreeRecord) []repository {
+	// Every path must be a worktree top, because gitOutput passes it as --work-tree.
 	root = strings.TrimSpace(root)
 	byName := make(map[string]repository, len(rows)+1)
 	for _, row := range rows {
@@ -81,7 +111,12 @@ func snapshotRepositories(root string, rows []domain.SessionWorktreeRecord) []re
 }
 
 func gitOutput(ctx context.Context, repo string, args ...string) ([]byte, error) {
-	cmd := aoprocess.CommandContext(ctx, "git", append([]string{"-C", repo}, args...)...)
+	repo, err := filepath.Abs(repo)
+	if err != nil {
+		return nil, err
+	}
+	cmdArgs := append([]string{"-C", repo, "--work-tree=" + repo, "-c", "core.fsmonitor=false", "-c", "core.checkStat=default", "-c", "core.trustctime=true"}, args...)
+	cmd := aoprocess.CommandContext(ctx, "git", cmdArgs...)
 	aoprocess.ConfigureTreeCancellation(cmd)
 	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "GIT_PAGER=cat")
 	output, err := cmd.Output()
