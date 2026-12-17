@@ -4,6 +4,8 @@ Operational guidance for coding agents working in this repository. Keep changes 
 
 Follow [CONTRIBUTING.md](CONTRIBUTING.md) before choosing an issue or starting work.
 
+Read [DESIGN.md](DESIGN.md) and [DESIGN.fork.md](DESIGN.fork.md) together for design guidance and history.
+
 ## Repo layout
 
 - `backend/`: Go rewrite of Agent Orchestrator with the Cobra `ao` CLI, loopback HTTP daemon, services, SQLite storage, lifecycle/reaper, runtime/workspace/agent/tracker adapters, terminal mux, and tests.
