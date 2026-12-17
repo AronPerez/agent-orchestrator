@@ -75,6 +75,10 @@ type SpawnConfig struct {
 	// RequireParentSession keeps deferred launches from dropping a deleted
 	// local parent and its inherited permission ceiling.
 	RequireParentSession bool
+	// CapApprovalAtProject keeps the approval mode within the saved setting for the
+	// role (the project's, or the bot's for a bot session), or auto when none is set.
+	// Spawns made with the coordination key set it.
+	CapApprovalAtProject bool
 	// BotID binds the spawn to a local bot. Callers never choose it: the bot
 	// service sets it for a bot's home session, and Spawn derives it from a
 	// bot-owned parent session for everything a bot starts.

@@ -382,6 +382,13 @@ func (m *Manager) botAgentConfig(ctx context.Context, cfg ports.SpawnConfig, cho
 			}
 		}
 	}
+	if cfg.CapApprovalAtProject {
+		capped, err := m.capApproval(ctx, cfg.Harness, cfg.AgentConfig.Permissions, resolved.Permissions, choice.AgentConfig.Permissions)
+		if err != nil {
+			return ports.AgentConfig{}, err
+		}
+		resolved.Permissions = capped
+	}
 	return resolved, nil
 }
 

@@ -512,7 +512,7 @@ func (c *SessionsController) spawn(w http.ResponseWriter, r *http.Request) {
 	}
 	// A standalone worker has no project to start in the background.
 	async := in.Async && in.ProjectID != ""
-	sess, promptBytes, systemPromptBytes, err := c.Svc.Spawn(r.Context(), ports.SpawnConfig{ProjectID: in.ProjectID, IssueID: in.IssueID, ParentHostID: in.ParentHostID, ParentSessionID: in.ParentSessionID, TrackerProvider: in.TrackerProvider, Kind: in.Kind, Harness: in.Harness, Branch: in.Branch, BaseBranch: strings.TrimSpace(in.BaseBranch), RequestedMode: in.Mode, Prompt: in.Prompt, Goal: goal, Timebox: timebox, RequestedOutput: in.RequestedOutput, PlanFirst: in.PlanFirst, DisplayName: displayName, DisplayNameExplicit: in.DisplayNameExplicit && displayName != "", TerminateOnPRMerge: in.TerminateOnPRMerge, Attachments: attachments, AgentConfig: ports.AgentConfig{Model: in.Model, Effort: in.Effort, Permissions: in.ApprovalMode}, EffortOverride: strings.TrimSpace(in.Effort) != "", AgentAccountID: strings.TrimSpace(in.AccountID), ClientRequestID: in.ClientRequestID, ClientRequestHash: requestHash, Async: async, FastMode: in.FastMode, AutoCompactWindow: in.AutoCompactWindow, IsolateSubagent: in.Isolation == "worktree", SenderSessionID: in.SenderSessionID, AwaitSubagent: in.AwaitResult})
+	sess, promptBytes, systemPromptBytes, err := c.Svc.Spawn(r.Context(), ports.SpawnConfig{ProjectID: in.ProjectID, IssueID: in.IssueID, ParentHostID: in.ParentHostID, ParentSessionID: in.ParentSessionID, TrackerProvider: in.TrackerProvider, Kind: in.Kind, Harness: in.Harness, Branch: in.Branch, BaseBranch: strings.TrimSpace(in.BaseBranch), RequestedMode: in.Mode, Prompt: in.Prompt, Goal: goal, Timebox: timebox, RequestedOutput: in.RequestedOutput, PlanFirst: in.PlanFirst, DisplayName: displayName, DisplayNameExplicit: in.DisplayNameExplicit && displayName != "", TerminateOnPRMerge: in.TerminateOnPRMerge, Attachments: attachments, AgentConfig: ports.AgentConfig{Model: in.Model, Effort: in.Effort, Permissions: in.ApprovalMode}, EffortOverride: strings.TrimSpace(in.Effort) != "", AgentAccountID: strings.TrimSpace(in.AccountID), ClientRequestID: in.ClientRequestID, ClientRequestHash: requestHash, Async: async, FastMode: in.FastMode, AutoCompactWindow: in.AutoCompactWindow, IsolateSubagent: in.Isolation == "worktree", SenderSessionID: in.SenderSessionID, AwaitSubagent: in.AwaitResult, CapApprovalAtProject: isAgentCoordinationRequest(r.Context())})
 	if err != nil {
 		writeSpawnError(w, r, err)
 		return
@@ -520,7 +520,10 @@ func (c *SessionsController) spawn(w http.ResponseWriter, r *http.Request) {
 	envelope.WriteJSON(w, http.StatusCreated, SpawnSessionResponse{Session: sessionView(r, c.HostID, sess), PromptBytes: promptBytes, SystemPromptBytes: systemPromptBytes})
 }
 
-const coordinationSpawnFailureMessage = "Remote session could not be started. Check the destination host for details."
+const (
+	coordinationSpawnFailureMessage    = "Remote session could not be started. Check the destination host for details."
+	coordinationSpawnPermissionMessage = "That project does not allow this permission mode for workers started from another machine. Change it in the project's settings on that machine."
+)
 
 func writeSpawnError(w http.ResponseWriter, r *http.Request, err error) {
 	var apiError *apierr.Error
@@ -528,7 +531,11 @@ func writeSpawnError(w http.ResponseWriter, r *http.Request, err error) {
 		// Service errors may carry local paths or setup output. Keep the original in
 		// request diagnostics while returning its stable kind/code across the
 		// coordination credential boundary.
-		envelope.WriteRedactedError(w, r, err, apierr.New(apiError.Kind, apiError.Code, coordinationSpawnFailureMessage, nil))
+		message := coordinationSpawnFailureMessage
+		if apiError.Code == "SPAWN_PERMISSION_EXCEEDS_POLICY" {
+			message = coordinationSpawnPermissionMessage
+		}
+		envelope.WriteRedactedError(w, r, err, apierr.New(apiError.Kind, apiError.Code, message, nil))
 		return
 	}
 	envelope.WriteError(w, r, err)
