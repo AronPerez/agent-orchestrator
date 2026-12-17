@@ -31,6 +31,11 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || format('{0}-{1}', github.event_name, github.ref) }}
+  # Coalesce pending main runs, but let the active run finish for a main signal.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   mac-update-helper:
     # Keep this on Intel to exercise the x64 release target natively while

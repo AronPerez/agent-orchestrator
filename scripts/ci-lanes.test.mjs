@@ -54,10 +54,10 @@ test('a PR into stable runs every lane in full, whatever it changes', () => {
   assert.deepEqual(pickLanes(pr(['backend/a.go'], { base: 'stable', draft: true })).lanes, []);
 });
 
-test('retargeting a PR to a tested base re-runs the gated workflows', () => {
+test('editing a PR starts no gated workflow, and both know the tested bases', () => {
   for (const name of ['go.yml', 'cli-e2e.yml']) {
     const workflow = readFileSync(new URL(`../.github/workflows/${name}`, import.meta.url), 'utf8');
-    assert.match(workflow, /types: \[[^\]]*\bedited\b/, `${name} ignores a retarget`);
+    assert.doesNotMatch(workflow, /types: \[[^\]]*\bedited\b/, `${name} runs on PR edits`);
     const bases = new Set([...workflow.matchAll(/github\.base_ref == '([^']+)'/g)].map(match => match[1]));
     assert.deepEqual([...bases].sort(), ['develop', 'main'], name);
   }
