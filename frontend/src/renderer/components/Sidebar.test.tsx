@@ -703,6 +703,7 @@ describe("Sidebar", () => {
 		});
 
 		await user.click(screen.getByRole("button", { name: "New project" }));
+		await user.click(await screen.findByRole("menuitem", { name: "New project on this computer" }));
 		const chooser = await screen.findByRole("dialog");
 		// Remote machines are connected, so the local tile covers them too.
 		await user.click(within(chooser).getByRole("button", { name: "On your machines" }));
@@ -1215,8 +1216,8 @@ describe("Sidebar", () => {
 			],
 		});
 
-		const archiveAction = screen.getByRole("button", { name: "Archived sessions" }).closest("[data-scratchpad-archive-action]");
-		expect(archiveAction).toHaveClass("opacity-0", "scale-[0.8]");
+		const archiveAction = screen.getByRole("button", { name: "Archived sessions" }).closest("[data-sidebar-nav-box]");
+		expect(archiveAction).toHaveAttribute("data-quiet-row");
 		fireEvent.click(screen.getByRole("button", { name: "Archived sessions" }));
 
 		expect(navigateMock).toHaveBeenCalledWith({ to: "/sessions" });
@@ -1242,7 +1243,8 @@ describe("Sidebar", () => {
 		const before = useUiStore.getState().newTaskRequest?.nonce ?? 0;
 
 		expect(screen.queryByLabelText("Project actions for Scratchpad")).not.toBeInTheDocument();
-		await user.click(screen.getByRole("button", { name: "Open a new agent" }));
+		await user.click(screen.getByRole("button", { name: "Project actions for Scratchpad · This computer" }));
+		await user.click(await screen.findByRole("menuitem", { name: "Open a new agent" }));
 
 		const request = useUiStore.getState().newTaskRequest;
 		expect(request?.projectId).toBe(STANDALONE_WORKSPACE_ID);
@@ -1262,7 +1264,7 @@ describe("Sidebar", () => {
 		// Its only project actions are a new task and hiding the row.
 		await user.click(within(row).getByRole("button", { name: "Project actions for Scratchpad · Host A" }));
 		const items = await screen.findAllByRole("menuitem");
-		expect(items).toHaveLength(2);
+		expect(items).toHaveLength(6);
 		expect(items[0]).toHaveAccessibleName(/^New task\b/);
 		expect(items[1]).toHaveAccessibleName("Hide project");
 		await user.keyboard("{Escape}");
@@ -1294,9 +1296,9 @@ describe("Sidebar", () => {
 		expect(section).toContainElement(screen.getByText("baby"));
 		expect(section).toHaveClass("mb-2", "min-h-0");
 		expect(screen.queryByRole("button", { name: /show (more|fewer) agents/i })).not.toBeInTheDocument();
-		expect(screen.getByTestId("sidebar-projects-scroller")).not.toContainElement(screen.getByText("baby"));
-		// Sessions sits above Projects, so standalone agents are found first.
-		expect(section.compareDocumentPosition(screen.getByRole("button", { name: "Projects" })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		expect(screen.getByTestId("sidebar-projects-scroller")).toContainElement(screen.getByText("baby"));
+
+		expect(screen.getByRole("button", { name: "Projects" }).compareDocumentPosition(section) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 	});
 
 	it("optically centers the Project and Scratchpad header add icons", () => {
@@ -1313,7 +1315,7 @@ describe("Sidebar", () => {
 			],
 		});
 
-		for (const label of ["New project", "Open a new agent"]) {
+		for (const label of ["New project", "Project actions for Scratchpad · This computer"]) {
 			// Shared 24px row-action button (Button icon-xs); the icon is centered, no optical nudge.
 			expect(screen.getByRole("button", { name: label })).toHaveClass("size-control-sm", "justify-center");
 		}
@@ -1537,7 +1539,8 @@ describe("Sidebar", () => {
 		expect(within(section).getByRole("button", { name: "Sessions" })).toBeInTheDocument();
 		expect(within(section).queryByText("Refused start")).toBeNull();
 		expect(document.querySelector('li[data-project-id="agent-refused"]')).toBeNull();
-		await user.click(within(section).getByRole("button", { name: "Open a new agent" }));
+		await user.click(within(section).getByRole("button", { name: "Project actions for Sessions · This computer" }));
+		await user.click(await screen.findByRole("menuitem", { name: "Open a new agent" }));
 		expect(useUiStore.getState().newTaskRequest?.projectId).toBe(STANDALONE_WORKSPACE_ID);
 	});
 
@@ -3277,7 +3280,7 @@ describe("Sidebar", () => {
 		expect(screen.getByLabelText("Open fix login")).toBeInTheDocument();
 	});
 
-	it("shows a project row's buttons on hover or focus and makes room for them only then", async () => {
+	it("shows a project row's buttons on hover or focus and keeps caption space reserved", async () => {
 		const user = userEvent.setup();
 		renderSidebar();
 
@@ -3287,12 +3290,8 @@ describe("Sidebar", () => {
 		const dragRow = projectRow?.closest("[data-project-drag-row]");
 
 		if (!projectRow || !dragRow) throw new Error("Project row button not found");
-		// At rest the name runs to the row's end; the room comes with the buttons.
-		expect(projectRow).not.toHaveClass("pr-sidebar-project-actions");
 		expect(projectRow).toHaveClass(
-			"group-hover/project-row:pr-sidebar-project-actions",
-			"focus-visible-in-project-row:pr-sidebar-project-actions",
-			"group-data-[menu-open]/project-row:pr-sidebar-project-actions",
+			"pr-sidebar-project-actions",
 		);
 		expect(dragRow).toHaveClass("group/project-row");
 		expect(actionCluster).toHaveAttribute("data-project-actions");
@@ -3307,7 +3306,7 @@ describe("Sidebar", () => {
 		expect(dragRow).toHaveAttribute("data-menu-open", "");
 	});
 
-	it("reserves right padding only for the actions a shared project row actually shows", () => {
+	it("reserves caption space on shared project rows with fewer actions", () => {
 		const sharedWithoutOrchestrator: WorkspaceSummary = {
 			...workspace,
 			id: "shared-no-orc",
@@ -3331,15 +3330,15 @@ describe("Sidebar", () => {
 
 		const noActionItem = document.querySelector('li[data-project-id="shared-no-orc"]') as HTMLElement;
 		const noActionRow = within(noActionItem).getByText("Shared Agent").closest('button, [role="button"]');
-		expect(noActionRow).not.toHaveClass("pr-sidebar-project-actions");
+		expect(noActionRow).toHaveClass("pr-sidebar-project-actions");
 		expect(noActionRow).not.toHaveClass("pr-sidebar-project-actions-single");
 		expect(noActionRow).not.toHaveClass("pr-sidebar-project-actions-pinned");
-		expect(noActionRow?.className).not.toContain("pr-sidebar-project-actions");
+		expect(noActionRow?.className).toContain("pr-sidebar-project-actions");
 		expect(noActionItem.querySelector("[data-project-actions]")).toBeNull();
 
 		const oneActionItem = document.querySelector('li[data-project-id="shared-with-orc"]') as HTMLElement;
 		const oneActionRow = within(oneActionItem).getByText("Shared Project").closest('button, [role="button"]');
-		expect(oneActionRow).toHaveClass("group-hover/project-row:pr-sidebar-project-actions-single");
+		expect(oneActionRow).toHaveClass("pr-sidebar-project-actions");
 		expect(oneActionRow).not.toHaveClass("pr-sidebar-project-actions-single");
 		expect(oneActionRow).not.toHaveClass("group-hover/project-row:pr-sidebar-project-actions");
 		const actionCluster = oneActionItem.querySelector("[data-project-actions]") as HTMLElement;
@@ -3497,7 +3496,7 @@ describe("Sidebar", () => {
 		const projects = screen.getByTestId("sidebar-projects-scroller");
 		expect(projects).toHaveClass("min-h-0", "flex-1", "overflow-y-auto");
 		expect(projects.style.maxHeight).toBe("");
-		expect(section.parentElement).toHaveClass("grid", "min-h-0", "auto-rows-[minmax(0,auto)]");
+		expect(projects).toContainElement(section);
 		expect(section.parentElement?.style.getPropertyValue("--sidebar-scratchpad-reserved-height")).toBe("");
 	});
 
@@ -5037,8 +5036,8 @@ describe("Sidebar", () => {
 		renderSidebar({
 			workspaces: [{ ...workspace, id: "web", name: "web", sessions: [] }],
 			remoteHosts: [
-				{ hostId: "m4", label: "M4 Mini", url: "http://m4:3001", status: "connected" },
-				{ hostId: "m6", label: "M6 Mini", url: "http://m6:3001", status: "connected" },
+				{ hostId: "m4", label: "Build box", url: "http://m4:3001", status: "connected" },
+				{ hostId: "m6", label: "Studio box", url: "http://m6:3001", status: "connected" },
 			],
 			remoteWorkspaces: [
 				{ ...workspace, id: "web", name: "web", hostId: "m4", sessions: [] },
@@ -5048,7 +5047,7 @@ describe("Sidebar", () => {
 		const rows = () => Array.from(document.querySelectorAll("li[data-project-id]"), (node) => `${node.getAttribute("data-project-id")}@${node.getAttribute("data-host-id") ?? "local"}`);
 		expect(rows()).toEqual(["web@local", "web@m4", "web@m6"]);
 
-		await user.click(screen.getByRole("button", { name: "Project actions for web · M4 Mini" }));
+		await user.click(screen.getByRole("button", { name: "Project actions for web · Build box" }));
 		await user.click(await screen.findByRole("menuitem", { name: "Hide project" }));
 
 		expect(rows()).toEqual(["web@local", "web@m6"]);
@@ -5091,7 +5090,7 @@ describe("Sidebar", () => {
 		const user = userEvent.setup();
 		renderSidebar({
 			workspaces: [{ ...workspace, id: "alpha", name: "Alpha", sessions: [] }],
-			remoteHosts: [{ hostId: "m4", label: "M4 Mini", url: "http://m4:3001", status: "connected" }],
+			remoteHosts: [{ hostId: "m4", label: "Build box", url: "http://m4:3001", status: "connected" }],
 			remoteWorkspaces: [
 				{ id: STANDALONE_WORKSPACE_ID, name: "Sessions", kind: STANDALONE_PROJECT_KIND, path: "", hostId: "m4", sessions: [] },
 			],
@@ -5099,15 +5098,15 @@ describe("Sidebar", () => {
 		const sessionsRow = () => document.querySelector(`li[data-project-id="${STANDALONE_WORKSPACE_ID}"][data-host-id="m4"]`);
 		expect(sessionsRow()).not.toBeNull();
 
-		await user.click(screen.getByRole("button", { name: "Project actions for Sessions · M4 Mini" }));
+		await user.click(screen.getByRole("button", { name: "Project actions for Sessions · Build box" }));
 		await user.click(await screen.findByRole("menuitem", { name: "Hide project" }));
 		expect(sessionsRow()).toBeNull();
 		expect(useSidebarOrderStore.getState().hiddenProjectKeys).toEqual([`remote:m4:${encodeURIComponent(STANDALONE_WORKSPACE_ID)}`]);
 
-		// The hidden line closes M4 Mini's section, so it names the machine.
-		await user.click(screen.getByRole("button", { name: "Hidden projects on M4 Mini: 1" }));
-		const group = screen.getByRole("list", { name: "Hidden projects on M4 Mini" });
-		await user.click(within(group).getByRole("button", { name: "Show Sessions · M4 Mini" }));
+
+		await user.click(screen.getByRole("button", { name: "Hidden projects: 1" }));
+		const group = screen.getByRole("list", { name: "Hidden projects" });
+		await user.click(within(group).getByRole("button", { name: "Show Sessions · Build box" }));
 		expect(sessionsRow()).not.toBeNull();
 	});
 
@@ -5117,8 +5116,8 @@ describe("Sidebar", () => {
 		renderSidebar({
 			workspaces: [{ ...workspace, id: "alpha", name: "Alpha", sessions: [] }, { ...workspace, id: "web", name: "web", sessions: [] }],
 			remoteHosts: [
-				{ hostId: "m4", label: "M4 Mini", url: "http://m4:3001", status: "connected" },
-				{ hostId: "m6", label: "M6 Mini", url: "http://m6:3001", status: "connected" },
+				{ hostId: "m4", label: "Build box", url: "http://m4:3001", status: "connected" },
+				{ hostId: "m6", label: "Studio box", url: "http://m6:3001", status: "connected" },
 			],
 			remoteWorkspaces: [
 				{ ...workspace, id: "web", name: "web", hostId: "m4", sessions: [] },
@@ -5127,17 +5126,15 @@ describe("Sidebar", () => {
 		});
 		const rows = Array.from(document.querySelectorAll("li[data-project-id]"), (node) => `${node.getAttribute("data-project-id")}@${node.getAttribute("data-host-id") ?? "local"}`);
 		expect(rows).toEqual(["web@local", "web@m4"]);
-		// Each machine's section ends in its own hidden line.
-		expect(screen.getByRole("button", { name: "Hidden projects on This computer: 1" })).toHaveTextContent("1 hidden");
-		expect(screen.getByRole("button", { name: "Hidden projects on M6 Mini: 1" })).toHaveTextContent("1 hidden");
+		expect(screen.getAllByRole("button", { name: "Hidden projects: 2" })).toHaveLength(1);
 	});
 
-	it("lists each machine as a section, this computer first, with no machine badge on its rows", () => {
+	it("lists quiet rows in saved machine order with passive machine captions", () => {
 		renderSidebar({
 			workspaces: [{ ...workspace, id: "alpha", name: "Alpha", sessions: [] }],
 			remoteHosts: [
-				{ hostId: "m4", label: "M4 Mini", url: "http://m4:3001", status: "connected" },
-				{ hostId: "m6", label: "M6 Mini", url: "http://m6:3001", status: "connected" },
+				{ hostId: "m4", label: "Build box", url: "http://m4:3001", status: "connected" },
+				{ hostId: "m6", label: "Studio box", url: "http://m6:3001", status: "connected" },
 			],
 			remoteWorkspaces: [
 				{ ...workspace, id: "web", name: "web", hostId: "m4", sessions: [] },
@@ -5146,85 +5143,57 @@ describe("Sidebar", () => {
 		});
 		const order = Array.from(document.querySelectorAll("[data-machine-header], li[data-project-id]"), (node) =>
 			node.hasAttribute("data-machine-header") ? `# ${node.textContent}` : `${node.getAttribute("data-project-id")}@${node.getAttribute("data-host-id") ?? "local"}`);
-		expect(order).toEqual(["# This computer", "alpha@local", "# M4 Mini", "web@m4", "# M6 Mini", "web@m6"]);
+		expect(order).toEqual(["alpha@local", "web@m4", "web@m6"]);
 		for (const row of document.querySelectorAll("li[data-project-id]")) {
-			expect(row.querySelector("[data-project-drag-row]")?.textContent).not.toMatch(/M[46] Mini/);
+			expect(row.querySelector("[data-machine-caption]")).toHaveClass("text-caption", "text-passive");
 		}
 		// The machine is still in the row's accessible name.
-		expect(screen.getByRole("button", { name: "Project actions for web · M4 Mini" })).toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "Project actions for web · Build box" })).toBeInTheDocument();
 	});
 
-	it("folds a machine's section and remembers it", async () => {
+	it("folds the Projects list and remembers it without machine sections", async () => {
 		const user = userEvent.setup();
 		renderSidebar({
-			workspaces: [{ ...workspace, id: "alpha", name: "Alpha", sessions: [] }],
-			remoteHosts: [{ hostId: "m4", label: "M4 Mini", url: "http://m4:3001", status: "connected" }],
-			remoteWorkspaces: [{ ...workspace, id: "web", name: "web", hostId: "m4", sessions: [] }],
+			remoteHosts: [{ hostId: "box", label: "Build box", url: "http://box.test", status: "connected" }],
+			remoteWorkspaces: [{ ...workspace, hostId: "box", sessions: [] }],
 		});
-		const header = document.querySelector('[data-machine-header][data-host-id="m4"]') as HTMLElement;
-		const toggle = within(header).getByRole("button", { name: "M4 Mini" });
-		expect(toggle).toHaveAttribute("aria-expanded", "true");
-
+		const toggle = screen.getByRole("button", { name: "Projects" });
 		await user.click(toggle);
 		expect(toggle).toHaveAttribute("aria-expanded", "false");
-		expect(document.querySelector('li[data-project-id="web"][data-host-id="m4"]')).toBeNull();
-		expect(document.querySelector('li[data-project-id="alpha"]')).not.toBeNull();
-		expect(JSON.parse(window.localStorage.getItem("ao.sidebar.machines-closed") ?? "null")).toEqual(["m4"]);
-
+		expect(JSON.parse(window.localStorage.getItem("ao.sidebar.sections") ?? "null").projects).toBe(false);
 		await user.click(toggle);
-		expect(document.querySelector('li[data-project-id="web"][data-host-id="m4"]')).not.toBeNull();
-		expect(window.localStorage.getItem("ao.sidebar.machines-closed")).toBeNull();
+		expect(toggle).toHaveAttribute("aria-expanded", "true");
+		expect(document.querySelectorAll("[data-machine-header]")).toHaveLength(0);
 	});
 
-	it("opens a folded machine's section when one of its sessions is opened, and keeps a later fold", async () => {
-		const user = userEvent.setup();
+	it("keeps hidden preferences on load error and excludes unavailable or unauthorized hosts", async () => {
+		useSidebarOrderStore.setState({ hiddenProjectKeys: ["alpha", "remote:offline:web", "remote:denied:web", "remote:removed:web"] });
 		renderSidebar({
-			workspaces: [{ ...workspace, id: "alpha", name: "Alpha", sessions: [{ ...session, id: "alpha-1", workspaceId: "alpha", title: "Alpha task" }] }],
-			remoteHosts: [{ hostId: "m4", label: "M4 Mini", url: "http://m4:3001", status: "connected" }],
-			remoteWorkspaces: [{ ...workspace, id: "web", name: "web", hostId: "m4", sessions: [{ ...session, id: "web-1", workspaceId: "web", title: "Web task" }] }],
+			workspaceError: "Load failed",
+			workspaces: [{ ...workspace, id: "alpha", name: "Alpha", sessions: [] }],
+			remoteHosts: [
+				{ hostId: "offline", label: "Build box", url: "http://build.test", status: "offline" },
+				{ hostId: "denied", label: "Studio box", url: "http://studio.test", status: "offline", failureReason: "unauthorized" },
+			],
+			remoteWorkspaces: ["offline", "denied", "removed"].map((hostId) => ({ ...workspace, id: "web", name: "Web", hostId, sessions: [] })),
 		});
-		const machineToggle = (hostId: string) => within(document.querySelector(`[data-machine-header][data-host-id="${hostId}"]`) as HTMLElement).getByRole("button", { name: "M4 Mini" });
-		const webRow = () => document.querySelector('li[data-project-id="web"][data-host-id="m4"]');
-
-		await user.click(machineToggle("m4"));
-		expect(webRow()).toBeNull();
-
-		// A notification, Fleet or a shortcut opens the session: its machine opens.
-		act(() => {
-			mockParams.hostId = "m4";
-			mockParams.projectId = "web";
-			mockParams.sessionId = "web-1";
-			notifyRouteChange();
-		});
-		await waitFor(() => expect(webRow()).not.toBeNull());
-		expect(JSON.parse(window.localStorage.getItem("ao.sidebar.machines-closed") ?? "[]")).not.toContain("m4");
-
-		// Folding it again while on that session sticks.
-		await user.click(machineToggle("m4"));
-		expect(webRow()).toBeNull();
-
-		// The same for this computer.
-		const localHeader = document.querySelector("[data-machine-header]:not([data-host-id])") as HTMLElement;
-		await user.click(within(localHeader).getByRole("button", { name: "This computer" }));
-		expect(document.querySelector('li[data-project-id="alpha"]')).toBeNull();
-		act(() => {
-			mockParams.hostId = undefined;
-			mockParams.projectId = "alpha";
-			mockParams.sessionId = "alpha-1";
-			notifyRouteChange();
-		});
-		await waitFor(() => expect(document.querySelector('li[data-project-id="alpha"]')).not.toBeNull());
-		expect(webRow()).toBeNull();
+		const user = userEvent.setup();
+		await user.click(screen.getByRole("button", { name: "Hidden projects: 1" }));
+		expect(screen.queryByRole("button", { name: "Show Alpha" })).toBeNull();
+		expect(useSidebarOrderStore.getState().hiddenProjectKeys).toContain("alpha");
+		expect(screen.getByRole("button", { name: "Show Web · Build box" })).toBeInTheDocument();
+		expect(screen.queryByRole("button", { name: "Show Web · Studio box" })).toBeNull();
+		expect(screen.getByRole("button", { name: "Retry Studio box" })).toBeInTheDocument();
 	});
 
-	it("opens a folded machine once a remote session opened before its host's list arrives shows up", async () => {
+	it("reveals a remote session opened before its host list arrives", async () => {
 		window.localStorage.setItem("ao.sidebar.machines-closed", JSON.stringify(["m4"]));
 		mockParams.hostId = "m4";
 		mockParams.projectId = "web";
 		mockParams.sessionId = "web-1";
 		const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 		const noop = vi.fn().mockResolvedValue(undefined);
-		const hosts = [{ hostId: "m4", label: "M4 Mini", url: "http://m4:3001", status: "connected" as const }];
+		const hosts = [{ hostId: "m4", label: "Build box", url: "http://m4:3001", status: "connected" as const }];
 		const web = { ...workspace, id: "web", name: "web", hostId: "m4" };
 		const tree = (remoteWorkspaces: WorkspaceSummary[]) => (
 			<QueryClientProvider client={client}><TooltipProvider><SidebarProvider>
@@ -5234,7 +5203,7 @@ describe("Sidebar", () => {
 		const webRow = () => document.querySelector('li[data-project-id="web"][data-host-id="m4"]');
 		// The route is there before the host's sessions are.
 		const view = render(tree([{ ...web, sessions: [] }]));
-		expect(webRow()).toBeNull();
+		expect(webRow()).not.toBeNull();
 
 		const scroll = vi.spyOn(Element.prototype, "scrollIntoView");
 		try {
@@ -5255,8 +5224,8 @@ describe("Sidebar", () => {
 		const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 		const noop = vi.fn().mockResolvedValue(undefined);
 		const hosts = [
-			{ hostId: "m4", label: "M4 Mini", url: "http://m4:3001", status: "connected" as const },
-			{ hostId: "m6", label: "M6 Mini", url: "http://m6:3001", status: "connected" as const },
+			{ hostId: "m4", label: "Build box", url: "http://m4:3001", status: "connected" as const },
+			{ hostId: "m6", label: "Studio box", url: "http://m6:3001", status: "connected" as const },
 		];
 		const web = (hostId: string, loaded: boolean) => ({ ...workspace, id: "web", name: "web", hostId, sessions: loaded ? [{ ...session, id: "web-1", workspaceId: "web", title: `Web task ${hostId}` }] : [] });
 		const tree = (remoteWorkspaces: WorkspaceSummary[]) => (
@@ -5272,40 +5241,43 @@ describe("Sidebar", () => {
 			notifyRouteChange();
 		});
 		await waitFor(() => expect(row("m6")).not.toBeNull());
-		// M4 loads later: its machine stays folded.
+		// A late load must not steal selection from the other machine.
 		view.rerender(tree([web("m4", true), web("m6", true)]));
 		await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
-		expect(row("m4")).toBeNull();
+		expect(row("m4")?.querySelector("[aria-current=page]")).toBeNull();
 	});
 
-	it("keeps a folded machine folded while it reconnects, showing only its status row", () => {
+	it("keeps cached rows visible with offline captions even with legacy machine folds", () => {
 		window.localStorage.setItem("ao.sidebar.machines-closed", JSON.stringify(["m4"]));
 		renderSidebar({
 			workspaces: [{ ...workspace, id: "alpha", name: "Alpha", sessions: [] }],
-			remoteHosts: [{ hostId: "m4", label: "M4 Mini", url: "http://m4:3001", status: "offline" }],
+			remoteHosts: [{ hostId: "m4", label: "Build box", url: "http://m4:3001", status: "offline" }],
 			remoteWorkspaces: [{ ...workspace, id: "web", name: "web", hostId: "m4", sessions: [] }],
 		});
-		expect(screen.getByRole("button", { name: "Retry M4 Mini" })).toBeInTheDocument();
-		expect(document.querySelector('li[data-project-id="web"][data-host-id="m4"]')).toBeNull();
+		expect(screen.queryByRole("button", { name: "Retry Build box" })).toBeNull();
+		expect(document.querySelector('li[data-project-id="web"][data-host-id="m4"] [data-machine-caption]')).toHaveTextContent("Build boxOffline");
+		expect(document.querySelector('li[data-project-id="web"][data-host-id="m4"] [data-sidebar-nav-row]')).toHaveAttribute("aria-description", "Build box · Offline");
 	});
 
-	it.each(["v1", "v2"] as const)("opens Add Project on a machine from its section's + in %s", async (mode) => {
+	it.each(["v1", "v2"] as const)("opens Add Project on an empty machine from the Projects + menu in %s", async (mode) => {
 		mockOrchestratorMode = mode;
 		const user = userEvent.setup();
 		renderSidebar({
 			workspaces: [{ ...workspace, id: "alpha", name: "Alpha", sessions: [] }],
-			remoteHosts: [{ hostId: "m4", label: "M4 Mini", url: "http://m4:3001", status: "connected" }],
-			remoteWorkspaces: [{ ...workspace, id: "web", name: "web", hostId: "m4", sessions: [] }],
+			remoteHosts: [{ hostId: "m4", label: "Build box", url: "http://m4:3001", status: "connected" }],
+			remoteWorkspaces: [],
 		});
 		const before = useUiStore.getState().createProjectNonce;
 
-		await user.click(screen.getByRole("button", { name: "New project on M4 Mini" }));
+		await user.click(screen.getByRole("button", { name: mode === "v2" ? "New orchestrator" : "New project" }));
+		await user.click(await screen.findByRole("menuitem", { name: "New project on Build box" }));
 		expect(useUiStore.getState().createProjectNonce).toBe(before + 1);
 		expect(useUiStore.getState().createProjectHostId).toBe("m4");
-		expect(await screen.findByRole("combobox", { name: "Machine" })).toHaveTextContent("M4 Mini");
+		expect(await screen.findByRole("combobox", { name: "Machine" })).toHaveTextContent("Build box");
 
 		await user.keyboard("{Escape}");
-		await user.click(await screen.findByRole("button", { name: "New project on this computer" }));
+		await user.click(screen.getByRole("button", { name: mode === "v2" ? "New orchestrator" : "New project" }));
+		await user.click(await screen.findByRole("menuitem", { name: "New project on this computer" }));
 		expect(useUiStore.getState().createProjectHostId).toBeUndefined();
 	});
 
@@ -5393,14 +5365,14 @@ describe("Sidebar", () => {
 		renderSidebar({
 			workspaceError: "daemon unreachable",
 			workspaces: [{ ...workspace, id: "alpha", name: "Alpha", sessions: [] }],
-			remoteHosts: [{ hostId: "m4", label: "M4 Mini", url: "http://m4:3001", status: "connected" }],
+			remoteHosts: [{ hostId: "m4", label: "Build box", url: "http://m4:3001", status: "connected" }],
 			remoteWorkspaces: [{ ...workspace, id: "web", name: "web", hostId: "m4", sessions: [] }],
 		});
 
-		await user.click(screen.getByRole("button", { name: "Hidden projects on M4 Mini: 1" }));
-		const group = screen.getByRole("list", { name: "Hidden projects on M4 Mini" });
+		await user.click(screen.getByRole("button", { name: "Hidden projects: 1" }));
+		const group = screen.getByRole("list", { name: "Hidden projects" });
 		expect(within(group).queryByText("Alpha")).not.toBeInTheDocument();
-		await user.click(within(group).getByRole("button", { name: "Show web · M4 Mini" }));
+		await user.click(within(group).getByRole("button", { name: "Show web · Build box" }));
 		expect(document.querySelector('li[data-project-id="web"][data-host-id="m4"]')).not.toBeNull();
 	});
 
@@ -5813,14 +5785,14 @@ describe("Sidebar active-session reveal", () => {
 		expect(JSON.parse(window.localStorage.getItem("ao.sidebar.sections") ?? "null")).toMatchObject({ scratchpad: false });
 	});
 
-	it("reopens a closed Scratchpad, not Projects, to reveal an active Scratchpad session", async () => {
+	it("reopens Projects and its closed Sessions row to reveal an active standalone session", async () => {
 		window.localStorage.setItem("ao.sidebar.sections", JSON.stringify({ projects: false, scratchpad: false }));
 		const { go } = mount([workspace.id]);
 
 		go(scratch.id, null);
 
 		expect(await screen.findByLabelText("Open scratch note")).toHaveAttribute("aria-current", "page");
-		expect(screen.getByRole("button", { name: "Projects" })).toHaveAttribute("aria-expanded", "false");
+		expect(screen.getByRole("button", { name: "Projects" })).toHaveAttribute("aria-expanded", "true");
 	});
 
 	it("expands the collapsed project and scrolls the active row into view when the session changes", async () => {

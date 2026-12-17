@@ -1,3 +1,4 @@
+import { quietProjectsParent } from "./sidebar-quiet-rows.fork";
 import { useCallback, type RefCallback } from "react";
 
 /**
@@ -85,6 +86,8 @@ function parentRow(row: HTMLElement, rows: HTMLElement[]): HTMLElement | null {
 			?.querySelector<HTMLElement>('[data-sidebar-nav-row="project"], [data-sidebar-nav-row="section"]') ?? null;
 	}
 	if (kind === "bot") return row.closest("[data-bots-section]")?.querySelector<HTMLElement>('[data-sidebar-nav-row="section"]') ?? null;
+	const quietParent = quietProjectsParent(row, rows);
+	if (quietParent) return quietParent;
 	const holders = kind === "show" ? ["toggle"] : kind === "machine" ? ["section"] : kind === "section" ? [] : ["machine", "section"];
 	for (let at = rows.indexOf(row) - 1; at >= 0; at--) {
 		if (holders.includes(rows[at]!.dataset.sidebarNavRow ?? "")) return rows[at]!;
@@ -102,6 +105,7 @@ function firstChild(row: HTMLElement, rows: HTMLElement[]): HTMLElement | null {
 	const next = rows[rows.indexOf(row) + 1];
 	if (!next) return null;
 	const nextKind = next.dataset.sidebarNavRow;
+	if (row.closest("[data-quiet-projects-header]") && next.closest("[data-quiet-projects-list]")) return next;
 	if (kind === "toggle") return nextKind === "show" ? next : null;
 	if (kind === "machine") return nextKind === "machine" || nextKind === "section" ? null : next;
 	if (kind === "section") return nextKind === "section" ? null : next;
