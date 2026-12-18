@@ -36,6 +36,25 @@ func TestClaudeFreshInventoryHasExplicitAuthority(t *testing.T) {
 			if initial != inventory.initial {
 				t.Errorf("%s %s: initial=%t, want %t", method, inventory.json, initial, inventory.initial)
 			}
+			if !inventory.initial {
+				complete := `{"sessionId":"native","mcp_servers":[]}`
+				if method == claudeSDKMessageMethod {
+					complete = `{"sessionId":"native","message":{"type":"system","subtype":"init","mcp_servers":[]}}`
+				}
+				conv.handleNotification(method, []byte(complete))
+				select {
+				case event := <-conv.events:
+					if !event.MCPServersInitial {
+						t.Errorf("partial report consumed initial inventory authority: %+v", event)
+					}
+				default:
+					t.Errorf("missing complete inventory after %s", inventory.json)
+				}
+				conv.handleNotification(method, []byte(complete))
+				if len(conv.events) != 0 {
+					t.Error("complete inventory was re-announced without a change")
+				}
+			}
 		}
 	}
 }
