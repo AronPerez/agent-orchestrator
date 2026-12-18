@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -955,5 +956,141 @@ func TestTicketOwnershipUnpublishedPendingRetainedHostKill(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestTicketOwnershipCleanupRetainsCreationPlan(t *testing.T) {
+	for _, state := range []string{"pending", "failed"} {
+		for _, kind := range []string{"occupied intent", "recovered child", "published", "published dirty"} {
+			t.Run(state+"/"+kind, func(t *testing.T) {
+				published := kind == "published" || kind == "published dirty"
+				ctx := context.Background()
+				dir := t.TempDir()
+				root := filepath.Join(dir, "worktrees", "occupied")
+				child := filepath.Join(root, "services", "api")
+				if err := os.MkdirAll(child, 0o750); err != nil {
+					t.Fatal(err)
+				}
+				sentinel := filepath.Join(root, "unrelated-owner")
+				if err := os.WriteFile(sentinel, []byte("keep"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				st := sqlitetest.MustOpenAt(t, filepath.Join(dir, "data"))
+				project := domain.ProjectRecord{ID: "mer", Path: filepath.Join(dir, "canonical"), Config: testRoleAgents()}
+				project.Config.PreRemove = []string{"printf harmless > cleanup-marker"}
+				if kind == "recovered child" {
+					project.Kind = domain.ProjectKindWorkspace
+					if err := st.UpsertWorkspaceProject(ctx, project, []domain.WorkspaceRepoRecord{{Name: "api", RelativePath: "services/api"}}); err != nil {
+						t.Fatal(err)
+					}
+				} else if err := st.UpsertProject(ctx, project); err != nil {
+					t.Fatal(err)
+				}
+				seed := domain.SessionRecord{ProjectID: "mer", IssueID: "github:acme/mer#cleanup", Kind: domain.KindWorker, Harness: domain.HarnessFake, Mode: domain.SessionModeTUI, Activity: domain.Activity{State: domain.ActivityExited}, IsTerminated: true, CreatedAt: time.Now(), UpdatedAt: time.Now()}
+				if published {
+					seed.Metadata = domain.SessionMetadata{WorkspacePath: root, WorkspaceRepoPath: project.Path, Branch: "ao/cleanup"}
+				}
+				rec, err := st.CreateTrackerIntakeSession(ctx, seed, domain.AutomatedSessionLimits{MaxConcurrent: 1, MaxStartsPerPass: 1})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if kind == "recovered child" {
+					if err = st.UpsertSessionWorktree(ctx, domain.SessionWorktreeRecord{SessionID: rec.ID, RepoName: domain.RootWorkspaceRepoName, WorktreePath: root, Branch: "ao/cleanup", BaseSHA: "root-base", State: "active"}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				owner := domain.TrackerIntakeRecoveryReservation{WorkspacePath: root, WorkspaceRepoPath: project.Path, Branch: "ao/cleanup", WorkspaceCreationIntent: !published, CapacityReleased: true}
+				if err = st.ReserveTrackerIntakeRecovery(ctx, rec.ID, owner); err != nil {
+					t.Fatal(err)
+				}
+				if state == "failed" {
+					if err = st.FailTrackerIntakeSession(ctx, rec.ID, time.Now()); err != nil {
+						t.Fatal(err)
+					}
+				}
+				ws := &fakeWorkspace{}
+				var targets []ports.WorkspaceInfo
+				ws.destroyInfoHook = func(info ports.WorkspaceInfo) {
+					targets = append(targets, info)
+					if kind != "published" {
+						ws.destroyErr = ports.ErrWorkspaceDirty
+					}
+				}
+				m := New(Deps{Store: st, Runtime: &fakeRuntime{}, Workspace: ws, Agents: fakeAgents{}, Lifecycle: lifecycle.New(st, nil), DataDir: dir, BackgroundContext: ctx})
+				if err = m.PrepareTrackerIntake(ctx); err != nil {
+					t.Fatal(err)
+				}
+				for attempt := range 2 {
+					result, e := m.Cleanup(ctx, "mer")
+					if e != nil {
+						t.Fatal(e)
+					}
+					if kind == "published" {
+						if attempt == 0 && len(result.Cleaned) != 1 {
+							t.Fatalf("published cleanup refused: %+v", result)
+						}
+					} else {
+						if len(result.Skipped) != 1 || len(targets) != attempt+1 {
+							t.Errorf("ambiguous cleanup did not preserve retry: %+v targets=%v", result, targets)
+						}
+						if len(targets) > 0 {
+							last := targets[len(targets)-1]
+							path := root
+							if kind == "recovered child" {
+								path = child
+							}
+							if last.Path != path || (!published && last.BaseSHA != trackerIntakeWorkspaceCreationFence) || (published && last.BaseSHA == trackerIntakeWorkspaceCreationFence) {
+								t.Errorf("lost creation-intent fence or inventory: target=%+v wantPath=%s", last, path)
+							}
+						}
+					}
+					_, hookErr := os.Stat(filepath.Join(root, "cleanup-marker"))
+					if (published && hookErr != nil) || (!published && !errors.Is(hookErr, os.ErrNotExist)) {
+						t.Errorf("cleanup hook on unproved workspace: %v", hookErr)
+					}
+					data, e := os.ReadFile(sentinel)
+					if e != nil || string(data) != "keep" {
+						t.Fatal("occupied sentinel changed")
+					}
+				}
+				if kind == "published" && len(targets) != 1 {
+					t.Fatal("published cleanup repeated")
+				}
+				current, found, e := st.GetTrackerIntakeOwnership(ctx, rec.ID)
+				if e != nil || !found || current.Recovery.CleanupConfirmed != (kind == "published") || current.HoldsCapacity() {
+					t.Fatalf("cleanup changed release proof or workspace guard: %+v %v", current, e)
+				}
+			})
+		}
+	}
+}
+
+func TestTicketOwnershipFailedChatStopPreservesCleanupAndCapacity(t *testing.T) {
+	m, st, db, rec, rt, ws := ticketOwnershipFixture(t, "failed", "live", "matching")
+	ctx := context.Background()
+	if _, err := db.ExecContext(ctx, `UPDATE sessions SET session_mode='chat',runtime_handle_id='',runtime_launch_id='',controller_generation='current-controller' WHERE id=?`, rec.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE tracker_intake_handled SET recovery_state=json_set(json_remove(recovery_state,'$.runtimeLaunchId','$.runtimeHandleIds'),'$.controllerPossible',json('true'),'$.controllerGeneration','current-controller') WHERE session_id=?`, rec.ID); err != nil {
+		t.Fatal(err)
+	}
+	launcher := &failingStopChatLauncher{recordingLauncher: &recordingLauncher{}, err: errors.New("controller stop unconfirmed")}
+	m.chat = launcher
+	before, _, err := st.GetSession(ctx, rec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = m.Kill(ctx, rec.ID); err == nil {
+		t.Error("unconfirmed Chat stop permitted cleanup")
+	}
+	after, found, err := st.GetSession(ctx, rec.ID)
+	if err != nil || !found || !reflect.DeepEqual(before, after) || ws.destroyed != 0 || rt.destroyed != 0 || len(launcher.stopped) != 1 {
+		t.Errorf("unconfirmed Chat stop had cleanup effects: rowChanged=%t workspace=%d runtime=%d stops=%v", !reflect.DeepEqual(before, after), ws.destroyed, rt.destroyed, launcher.stopped)
+	}
+	seed := rec
+	seed.IssueID = "github:acme/mer#next"
+	seed.Metadata = domain.SessionMetadata{}
+	if _, err = st.CreateTrackerIntakeSession(ctx, seed, domain.AutomatedSessionLimits{MaxConcurrent: 1, MaxStartsPerPass: 1}); !errors.Is(err, ports.ErrAutomatedSessionCapacity) {
+		t.Fatalf("unconfirmed controller stop freed slot: %v", err)
 	}
 }

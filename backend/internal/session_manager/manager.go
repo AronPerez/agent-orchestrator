@@ -4389,6 +4389,9 @@ func (m *Manager) kill(ctx context.Context, id domain.SessionID, cleanup killCle
 	} else if err := m.stopSessionController(ctx, rec); err != nil {
 		return KillResult{}, errors.Errorf("kill %s: runtime: %w", id, err)
 	}
+	if ownedIntake && !externalOwnerStopped {
+		return KillResult{}, errors.Errorf("kill %s: controller stop unconfirmed: %w", id, ports.ErrChatRecoveryInconclusive)
+	}
 	if externalOwnerStopped && !capacityRecorded {
 		markStopped := m.markTrackerIntakeCapacityReleased
 		if chatOwnerStopped {
@@ -7384,6 +7387,9 @@ func (m *Manager) destroyWorkspaceProjectRows(ctx context.Context, rows []ports.
 			continue
 		}
 		info := workspaceInfoFromRepoInfo(rows[i])
+		if rows[i].BaseSHA == trackerIntakeWorkspaceCreationFence || rows[i].CreationSHA == trackerIntakeWorkspaceCreationFence {
+			info.BaseSHA = trackerIntakeWorkspaceCreationFence
+		}
 		reclaim := ports.WorkspaceReclaimRemoved
 		var err error
 		if reclaimer, ok := m.workspace.(ports.WorkspaceReclaimer); ok {
@@ -8607,8 +8613,25 @@ func (m *Manager) cleanupOneWithPlan(
 	workspaceProject *ports.WorkspaceProjectInfo,
 	runCleanupHooks bool,
 ) (ports.WorkspaceReclaim, cleanupRefusal) {
-	if _, _, err := m.checkTicketOwnership(ctx, rec.ID, ticketCleanup, ws); err != nil {
+	owner, tracked, ownershipErr := m.checkTicketOwnership(ctx, rec.ID, ticketCleanup, ws)
+	if ownershipErr != nil {
 		return ports.WorkspaceReclaimRemoved, refusedTeardownFailed
+	}
+	if tracked {
+		rec = ticketWorkspaceRecord(*owner.Session, owner.Recovery)
+		releaseAgentState := ws.ReleaseAgentState
+		ws = trackerIntakeWorkspaceInfo(rec, owner.Recovery)
+		ws.ReleaseAgentState = releaseAgentState
+		if workspaceProject == nil {
+			rows, isProject, rowErr := m.trackerIntakeWorkspaceRows(ctx, rec)
+			if rowErr != nil {
+				return ports.WorkspaceReclaimRemoved, refusedTeardownFailed
+			}
+			if isProject {
+				workspaceProject = &ports.WorkspaceProjectInfo{Root: ws, Worktrees: rows}
+			}
+		}
+		runCleanupHooks = runCleanupHooks && trackerIntakeCleanupHooksSafe(ws, workspaceProject)
 	}
 	{
 		release := m.acquireWorkspaceGate(rec.ProjectID)

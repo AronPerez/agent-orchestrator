@@ -32,10 +32,11 @@ func (o TrackerIntakeOwnership) Owners() []TrackerIntakeOwner {
 		owners = append(owners, TrackerIntakeOwner{Unknown: true})
 	}
 	rowStopped := identityMatches && r.Failed != "" && NormalizeSessionMode(o.Session.Mode) != SessionModeChat && o.Session.Activity.State == ActivityExited && o.Session.RuntimeReleased()
+	legacyRowRelease := identityMatches && r.CapacityReleased && r.ReleasedRuntimeLaunchID != "" && len(r.ReleasedRuntimeHandleIDs) == 0 && r.RuntimeTeardownHandleID == "" && r.RuntimeTeardownLaunchID == "" && r.RuntimeTeardownCompletedLaunchID == "" && len(r.RuntimeTeardownCompletedHandleIDs) == 0 && !r.RuntimeTeardownReservationOnly && !r.ControllerPossible && r.ControllerGeneration == "" && r.ReleasedControllerGeneration == "" && o.Session.Metadata.ControllerGeneration == "" && strings.TrimSpace(o.Session.Metadata.RuntimeLaunchID) == strings.TrimSpace(r.ReleasedRuntimeLaunchID) && ((r.RuntimeLaunchID == "" && len(r.RuntimeHandleIDs) == 0) || (strings.TrimSpace(r.RuntimeLaunchID) == strings.TrimSpace(r.ReleasedRuntimeLaunchID) && len(r.RuntimeHandleIDs) == 1 && strings.TrimSpace(o.Session.Metadata.RuntimeHandleID) != "" && strings.TrimSpace(r.RuntimeHandleIDs[0]) == strings.TrimSpace(o.Session.Metadata.RuntimeHandleID)))
 	addRuntime := func(handle, launch string, stopped bool) {
 		handle, launch = strings.TrimSpace(handle), strings.TrimSpace(launch)
 		released := stopped || legacyRelease || (launch != "" && launch == strings.TrimSpace(r.RuntimeTeardownCompletedLaunchID) && trackerOwnerHandle(r.RuntimeTeardownCompletedHandleIDs, handle))
-		if r.CapacityReleased && launch != "" && launch == strings.TrimSpace(r.ReleasedRuntimeLaunchID) && (trackerOwnerHandle(r.ReleasedRuntimeHandleIDs, handle) || (identityMatches && r.RuntimeLaunchID == "" && len(r.RuntimeHandleIDs) == 0 && len(r.ReleasedRuntimeHandleIDs) == 0 && r.RuntimeTeardownHandleID == "" && r.RuntimeTeardownLaunchID == "" && r.RuntimeTeardownCompletedLaunchID == "" && len(r.RuntimeTeardownCompletedHandleIDs) == 0 && !r.RuntimeTeardownReservationOnly && !r.ControllerPossible && r.ControllerGeneration == "" && r.ReleasedControllerGeneration == "" && strings.TrimSpace(o.Session.Metadata.RuntimeHandleID) == handle && strings.TrimSpace(o.Session.Metadata.RuntimeLaunchID) == launch)) {
+		if r.CapacityReleased && launch != "" && launch == strings.TrimSpace(r.ReleasedRuntimeLaunchID) && (trackerOwnerHandle(r.ReleasedRuntimeHandleIDs, handle) || (legacyRowRelease && strings.TrimSpace(o.Session.Metadata.RuntimeHandleID) == handle)) {
 			released = true
 		}
 		owner := TrackerIntakeOwner{HandleID: handle, LaunchID: launch, Unknown: handle == "" || launch == "", Released: released}
@@ -86,7 +87,8 @@ func (o TrackerIntakeOwnership) Owners() []TrackerIntakeOwner {
 			owners = append(owners, TrackerIntakeOwner{Unknown: true})
 		}
 	}
-	if len(owners) == 0 && (r.DeliveryPossible || r.RelaunchPublished || r.RuntimeTeardownReservationOnly) && !(identityMatches && r.CapacityReleased && r.ReleasedRuntimeLaunchID == "" && len(r.ReleasedRuntimeHandleIDs) == 0 && r.ReleasedControllerGeneration == "" && r.RuntimeTeardownCompletedLaunchID == "" && len(r.RuntimeTeardownCompletedHandleIDs) == 0 && !r.RelaunchPublished && !r.RuntimeTeardownReservationOnly) {
+	legacyEmptyRelease := identityMatches && r.CapacityReleased && r.ReleasedRuntimeLaunchID == "" && len(r.ReleasedRuntimeHandleIDs) == 0 && r.ReleasedControllerGeneration == "" && r.RuntimeTeardownCompletedLaunchID == "" && len(r.RuntimeTeardownCompletedHandleIDs) == 0 && !r.RelaunchPublished && !r.RuntimeTeardownReservationOnly
+	if len(owners) == 0 && (r.DeliveryPossible || r.RelaunchPublished || r.RuntimeTeardownReservationOnly) && !legacyEmptyRelease {
 		owners = append(owners, TrackerIntakeOwner{Unknown: true})
 	}
 	return owners

@@ -96,27 +96,6 @@ func trackerIntakeBackendAbsentTeardownAllowed(
 	return rowHandleID != "" && rowLaunchID == releasedLaunchID
 }
 
-func trackerIntakeUnreleasedRuntimeHandles(reservation domain.TrackerIntakeRecoveryReservation) []string {
-	handles := uniqueTrackerIntakeHandles(reservation.RuntimeHandleIDs)
-	remaining := make([]string, 0, len(handles))
-	for _, handleID := range handles {
-		if !trackerIntakeRuntimeHandleReleased(reservation, handleID, reservation.RuntimeLaunchID) {
-			remaining = append(remaining, handleID)
-		}
-	}
-	return remaining
-}
-
-func trackerIntakeRuntimeHandleReleased(
-	reservation domain.TrackerIntakeRecoveryReservation,
-	handleID, launchID string,
-) bool {
-	return reservation.CapacityReleased &&
-		strings.TrimSpace(launchID) != "" &&
-		strings.TrimSpace(reservation.ReleasedRuntimeLaunchID) == strings.TrimSpace(launchID) &&
-		trackerIntakeHandleReserved(reservation.ReleasedRuntimeHandleIDs, handleID)
-}
-
 func trackerIntakeRuntimeHandleTeardownRecorded(
 	reservation domain.TrackerIntakeRecoveryReservation,
 	handleID, launchID string,

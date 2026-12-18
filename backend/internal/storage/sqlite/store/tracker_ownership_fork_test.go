@@ -42,7 +42,8 @@ func TestTicketOwnershipAdmissionMatrix(t *testing.T) {
 					if err := st.ReserveTrackerIntakeRecovery(ctx, rec.ID, owner); err != nil {
 						t.Fatal(err)
 					}
-					if row == "missing" {
+					switch row {
+					case "missing":
 						db, err := sql.Open("sqlite", filepath.Join(dir, "ao.db"))
 						if err != nil {
 							t.Fatal(err)
@@ -54,7 +55,7 @@ func TestTicketOwnershipAdmissionMatrix(t *testing.T) {
 						if _, found, err := st.GetSession(ctx, rec.ID); err != nil || found {
 							t.Fatalf("missing fixture: found=%t err=%v", found, err)
 						}
-					} else if row == "terminated" {
+					case "terminated":
 						rec.IsTerminated = true
 						if err := st.UpdateSession(ctx, rec); err != nil {
 							t.Fatal(err)

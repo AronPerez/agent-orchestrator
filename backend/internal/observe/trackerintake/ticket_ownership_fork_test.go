@@ -674,3 +674,68 @@ func TestTicketOwnershipLegacyProofRejectsConflictingEvidence(t *testing.T) {
 		}
 	}
 }
+
+func TestTicketOwnershipLegacyRowReleaseRequiresSoleMatchingHandle(t *testing.T) {
+	for _, state := range []string{"pending", "failed"} {
+		for _, variant := range []string{"matching", "stale", "extra handle", "row replacement", "controller", "missing handle"} {
+			t.Run(state+"/"+variant, func(t *testing.T) {
+				ctx := context.Background()
+				st := sqlitetest.MustOpen(t)
+				limits := domain.AutomatedSessionLimits{MaxConcurrent: 1, MaxStartsPerPass: 1}
+				if err := st.UpsertProject(ctx, domain.ProjectRecord{ID: "demo", RepoOriginURL: "https://github.com/acme/demo.git", Config: domain.ProjectConfig{TrackerIntake: domain.TrackerIntakeConfig{Enabled: true, Assignee: "alice", Limits: limits}}}); err != nil {
+					t.Fatal(err)
+				}
+				seed := domain.SessionRecord{ProjectID: "demo", IssueID: "github:acme/demo#1", Kind: domain.KindWorker, Harness: domain.HarnessFake, Mode: domain.SessionModeTUI, Activity: domain.Activity{State: domain.ActivityExited}, CreatedAt: time.Now(), UpdatedAt: time.Now(), Metadata: domain.SessionMetadata{RuntimeHandleID: "a", RuntimeLaunchID: "A"}}
+				if variant == "row replacement" {
+					seed.Metadata.RuntimeLaunchID = "B"
+				}
+				if variant == "missing handle" {
+					seed.Metadata.RuntimeHandleID = ""
+				}
+				rec, err := st.CreateTrackerIntakeSession(ctx, seed, limits)
+				if err != nil {
+					t.Fatal(err)
+				}
+				owner := domain.TrackerIntakeRecoveryReservation{RuntimeHandleIDs: []string{"a"}, RuntimeLaunchID: "A", CapacityReleased: true, ReleasedRuntimeLaunchID: "A"}
+				switch variant {
+				case "stale":
+					owner.ReleasedRuntimeLaunchID = "older"
+				case "extra handle":
+					owner.RuntimeHandleIDs = append(owner.RuntimeHandleIDs, "unknown")
+				case "row replacement":
+				case "missing handle":
+					owner.RuntimeHandleIDs = []string{""}
+				case "controller":
+					owner.ControllerPossible = true
+					owner.ControllerGeneration = "unproved"
+				}
+				actual, found, e := st.GetSession(ctx, rec.ID)
+				if e != nil || !found || actual.Metadata.RuntimeLaunchID != seed.Metadata.RuntimeLaunchID || actual.Metadata.RuntimeHandleID != seed.Metadata.RuntimeHandleID {
+					t.Fatalf("invalid owner fixture: %+v %t %v", actual, found, e)
+				}
+				if err = st.ReserveTrackerIntakeRecovery(ctx, rec.ID, owner); err != nil {
+					t.Fatal(err)
+				}
+				if state == "failed" {
+					if err = st.FailTrackerIntakeSession(ctx, rec.ID, time.Now()); err != nil {
+						t.Fatal(err)
+					}
+				}
+				tracker := &fakeTracker{issues: []domain.Issue{{ID: domain.TrackerID{Provider: domain.TrackerProviderGitHub, Native: "acme/demo#2"}, State: domain.IssueOpen, Assignees: []string{"alice"}}}}
+				spawner := &fakeSpawner{}
+				if err = New(singleResolver(tracker), st, spawner, Config{Logger: discardLogger()}).Poll(ctx); err != nil {
+					t.Fatal(err)
+				}
+				free := variant == "matching"
+				if (len(spawner.calls) == 1) != free {
+					t.Errorf("watcher free=%t starts=%d", free, len(spawner.calls))
+				}
+				seed.IssueID = "github:acme/demo#2"
+				_, err = st.CreateTrackerIntakeSession(ctx, seed, limits)
+				if (free && err != nil) || (!free && !errors.Is(err, ports.ErrAutomatedSessionCapacity)) {
+					t.Errorf("transaction free=%t: %v", free, err)
+				}
+			})
+		}
+	}
+}
