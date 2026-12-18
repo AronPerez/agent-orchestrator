@@ -11,9 +11,11 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/sessionguard"
 	"github.com/aoagents/agent-orchestrator/backend/internal/workspacewatch"
 )
 
@@ -54,6 +56,174 @@ func waitForOverlapScan(t *testing.T, store *memoryOverlapNoticeStore) {
 	case <-store.listNoticeCh:
 	case <-time.After(5 * time.Second):
 		t.Fatal("radar did not finish its initial scan")
+	}
+}
+
+func TestRunProjectOverlapNoticeRadarCoalescesMetadataBursts(t *testing.T) {
+	store := newMemoryOverlapNoticeStore()
+	store.listNoticeCh = make(chan struct{}, 128)
+	store.projects["demo"] = domain.ProjectRecord{ID: "demo"}
+	store.sessions["demo-a"] = overlapSession("demo-a", newWorkspaceRepo(t))
+	store.sessions["demo-b"] = overlapSession("demo-b", newWorkspaceRepo(t))
+	synctest.Test(t, func(t *testing.T) {
+		svc := NewWithDeps(Deps{Store: store, OverlapNudger: &recordingOverlapNudger{}})
+		svc.overlapRadarPollInterval = time.Hour
+		changes := make(chan struct{})
+		svc.overlapWatch = func(context.Context, ...string) (workspacewatch.Subscription, error) {
+			return workspacewatch.Subscription{Changes: changes}, nil
+		}
+		startOverlapRadar(t, svc)
+		waitForOverlapScan(t, store)
+		synctest.Wait()
+		for burst := 1; burst <= 2; burst++ {
+			before := store.listCalls("demo")
+			started := time.Now()
+			for event := range 50 {
+				if event == 25 {
+					time.Sleep(time.Second)
+				}
+				changes <- struct{}{}
+			}
+			time.Sleep(13 * time.Second)
+			synctest.Wait()
+			if got := store.listCalls("demo") - before; got != 0 {
+				t.Fatalf("burst %d scans before 15s = %d, want 0", burst, got)
+			}
+			time.Sleep(time.Second)
+			synctest.Wait()
+			got := store.listCalls("demo") - before
+			t.Logf("burst %d: 50 delivered events within 1s, scans after %v = %d", burst, time.Since(started), got)
+			if got != 1 {
+				t.Fatalf("burst %d scans at first-event deadline = %d, want 1", burst, got)
+			}
+		}
+	})
+}
+
+func TestRunProjectOverlapNoticeRadarClearsPendingChangeAfterFullScan(t *testing.T) {
+	for _, trigger := range []string{"poll", "retry", "refresh"} {
+		t.Run(trigger, func(t *testing.T) {
+			store := newMemoryOverlapNoticeStore()
+			store.listNoticeCh = make(chan struct{}, 16)
+			store.projects["demo"] = domain.ProjectRecord{ID: "demo"}
+			first, second := newWorkspaceRepo(t), newWorkspaceRepo(t)
+			store.sessions["demo-a"] = overlapSession("demo-a", first)
+			store.sessions["demo-b"] = overlapSession("demo-b", second)
+			nudger := &recordingOverlapNudger{}
+			if trigger == "retry" {
+				writeWorkspaceFile(t, first, "shared.go", "first\n")
+				writeWorkspaceFile(t, second, "shared.go", "second\n")
+				nudger.outcomes = map[domain.SessionID][]sessionguard.Outcome{
+					"demo-a": {sessionguard.SuppressedBusy, sessionguard.Sent},
+				}
+			}
+			synctest.Test(t, func(t *testing.T) {
+				svc := NewWithDeps(Deps{Store: store, OverlapNudger: nudger})
+				svc.overlapRadarPollInterval = time.Hour
+				svc.overlapNoticeRetryDelay = 10 * time.Second
+				if trigger == "poll" {
+					svc.overlapRadarPollInterval = 10 * time.Second
+				}
+				changes := make(chan struct{})
+				svc.overlapWatch = func(context.Context, ...string) (workspacewatch.Subscription, error) {
+					return workspacewatch.Subscription{Changes: changes}, nil
+				}
+				stop := startOverlapRadar(t, svc)
+				waitForOverlapScan(t, store)
+				synctest.Wait()
+				changes <- struct{}{}
+				if trigger == "refresh" {
+					svc.SignalProjectOverlapRadar("demo")
+					synctest.Wait()
+					if got := store.listCalls("demo"); got != 2 {
+						t.Fatalf("scans immediately after refresh = %d, want 2", got)
+					}
+				}
+				time.Sleep(10 * time.Second)
+				synctest.Wait()
+				if got := store.listCalls("demo"); got != 2 {
+					t.Fatalf("scans after %s = %d, want initial + full scan", trigger, got)
+				}
+				time.Sleep(5 * time.Second)
+				synctest.Wait()
+				if got := store.listCalls("demo"); got != 2 {
+					t.Fatalf("scans after old metadata deadline = %d, want 2", got)
+				}
+				t.Logf("%s: 2 scans through old metadata deadline, no redundant scan", trigger)
+				if trigger == "poll" {
+					time.Sleep(5 * time.Second)
+					synctest.Wait()
+					if got := store.listCalls("demo"); got != 3 {
+						t.Fatalf("scans after next poll = %d, want 3", got)
+					}
+				}
+				changes <- struct{}{}
+				stop()
+				time.Sleep(15 * time.Second)
+				synctest.Wait()
+				want := 2
+				if trigger == "poll" {
+					want = 3
+				}
+				if got := store.listCalls("demo"); got != want {
+					t.Fatalf("scans after cancellation = %d, want %d", got, want)
+				}
+			})
+		})
+	}
+}
+
+func TestRunProjectOverlapNoticeRadarKeepsRebuildIndependentOfPendingChanges(t *testing.T) {
+	for _, failure := range []string{"partial", "degraded", "closed"} {
+		t.Run(failure, func(t *testing.T) {
+			store := newMemoryOverlapNoticeStore()
+			store.listNoticeCh = make(chan struct{}, 32)
+			store.projects["demo"] = domain.ProjectRecord{ID: "demo"}
+			store.sessions["demo-a"] = overlapSession("demo-a", newWorkspaceRepo(t))
+			store.sessions["demo-b"] = overlapSession("demo-b", newWorkspaceRepo(t))
+			synctest.Test(t, func(t *testing.T) {
+				svc := NewWithDeps(Deps{Store: store, OverlapNudger: &recordingOverlapNudger{}})
+				svc.overlapRadarPollInterval = 4 * time.Second
+				svc.overlapNoticeRetryDelay = 10 * time.Second
+				changes, degraded := make(chan struct{}), make(chan struct{})
+				var watches atomic.Int32
+				svc.overlapWatch = func(context.Context, ...string) (workspacewatch.Subscription, error) {
+					attempt := watches.Add(1)
+					subscription := workspacewatch.Subscription{Changes: changes, Degraded: degraded}
+					if failure == "partial" && attempt == 1 {
+						subscription.RootErrors = []error{fs.ErrPermission}
+					}
+					return subscription, nil
+				}
+				startOverlapRadar(t, svc)
+				waitForOverlapScan(t, store)
+				synctest.Wait()
+				changes <- struct{}{}
+				if failure == "degraded" {
+					degraded <- struct{}{}
+				}
+				if failure == "closed" {
+					close(changes)
+				}
+				synctest.Wait()
+				for range 9 {
+					time.Sleep(time.Second)
+					if failure != "closed" {
+						changes <- struct{}{}
+					}
+				}
+				synctest.Wait()
+				if watches.Load() != 1 || store.listCalls("demo") != 3 {
+					t.Fatalf("before rebuild: watches = %d, scans = %d, want 1 watch and initial + 2 polls", watches.Load(), store.listCalls("demo"))
+				}
+				time.Sleep(time.Second)
+				synctest.Wait()
+				if watches.Load() != 2 || store.listCalls("demo") != 4 {
+					t.Fatalf("at rebuild: watches = %d, scans = %d, want 2 watches and 4 scans", watches.Load(), store.listCalls("demo"))
+				}
+				t.Logf("%s: 2 polls and 1 rebuild within pending metadata window", failure)
+			})
+		})
 	}
 }
 
@@ -322,6 +492,7 @@ func TestRunProjectOverlapNoticeRadarKeepsWatchedRootsOnPartialFailure(t *testin
 	store.sessions["demo-b"] = overlapSession("demo-b", second)
 	nudger := &recordingOverlapNudger{callCh: make(chan overlapNudgeCall, 2)}
 	svc := NewWithDeps(Deps{Store: store, OverlapNudger: nudger})
+	svc.overlapRadarChangeDelay = 10 * time.Millisecond
 	// Other failures are rebuilt after the retry delay; keep it out of reach so
 	// only the kept watch can deliver.
 	svc.overlapNoticeRetryDelay = time.Minute
@@ -526,6 +697,7 @@ func TestRunProjectOverlapNoticeRadarDescriptorsStayFlatAcrossManyReconciles(t *
 		repos = append(repos, repo)
 	}
 	svc := NewWithDeps(Deps{Store: store, OverlapNudger: &recordingOverlapNudger{}})
+	svc.overlapRadarChangeDelay = 10 * time.Millisecond
 	// Drive every reconcile through the metadata watch instead of the poll, so
 	// each sample is taken while no Git command is running.
 	svc.overlapRadarPollInterval = time.Hour
