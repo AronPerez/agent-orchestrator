@@ -32,6 +32,8 @@ never write it, and the app removes it once the file it names is gone (or delete
 ## Design system
 
 Always read [`DESIGN.md`](DESIGN.md) before making any visual or UI decision.
+
+Read [DESIGN.md](DESIGN.md) and [DESIGN.fork.md](DESIGN.fork.md) together for design guidance and history.
 `DESIGN.md` is the current design standard and review guide. Use the approved,
 repo-local reference files listed in its "Reference implementation map". Do not
 infer a visual rule from another screen just because that screen exists today.
