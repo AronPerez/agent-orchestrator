@@ -201,6 +201,9 @@ func (c TrackerIntakeConfig) Validate() error {
 // tracker item. It survives session termination and deletion so an open issue
 // is not re-spawned forever. IssueID includes the provider and native identity.
 type TrackerIntakeHandledRecord struct {
+	Recovery      TrackerIntakeRecoveryReservation `json:"-"`
+	StoredIssueID IssueID                          `json:"-"`
+
 	ProjectID                    ProjectID
 	IssueID                      IssueID
 	SessionID                    SessionID
@@ -215,6 +218,8 @@ type TrackerIntakeHandledRecord struct {
 // and every opaque runtime identity needed to settle an interrupted launch
 // without starting a second worker for the same tracker item.
 type TrackerIntakeRecoveryReservation struct {
+	Failed string `json:"failed,omitempty"`
+
 	Branch            string `json:"branch,omitempty"`
 	WorkspacePath     string `json:"workspacePath,omitempty"`
 	WorkspaceRepoPath string `json:"workspaceRepoPath,omitempty"`

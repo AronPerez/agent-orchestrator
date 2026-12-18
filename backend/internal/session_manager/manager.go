@@ -408,6 +408,9 @@ type Store interface {
 	SetSessionPRFooter(ctx context.Context, id domain.SessionID, footer bool) error
 	SessionPRFooter(ctx context.Context, id domain.SessionID) (footer, recorded bool, err error)
 	CreateSession(ctx context.Context, rec domain.SessionRecord) (domain.SessionRecord, error)
+	GetTrackerIntakeOwnership(ctx context.Context, id domain.SessionID) (domain.TrackerIntakeOwnership, bool, error)
+	RecordFailedTrackerIntakeRelease(ctx context.Context, owner domain.TrackerIntakeOwnership, proof domain.TrackerIntakeRecoveryReservation) error
+	FailTrackerIntakeSession(ctx context.Context, id domain.SessionID, at time.Time) error
 	CreateTrackerIntakeSession(ctx context.Context, rec domain.SessionRecord, limits domain.AutomatedSessionLimits) (domain.SessionRecord, error)
 	CommitTrackerIntakeSession(ctx context.Context, id domain.SessionID, handledAt time.Time) error
 	CommitStoppedTrackerIntakeSession(ctx context.Context, id domain.SessionID, handledAt time.Time) error
@@ -415,6 +418,7 @@ type Store interface {
 	ReserveTrackerIntakeRecovery(ctx context.Context, id domain.SessionID, reservation domain.TrackerIntakeRecoveryReservation) error
 	GetPendingTrackerIntakeRecovery(ctx context.Context, id domain.SessionID) (domain.TrackerIntakeRecoveryReservation, bool, error)
 	ListPendingTrackerIntakeClaims(ctx context.Context) ([]domain.TrackerIntakePendingClaim, error)
+	ListTrackerIntakeHandled(ctx context.Context, projectID domain.ProjectID) ([]domain.TrackerIntakeHandledRecord, error)
 	ReleaseTrackerIntakeSession(ctx context.Context, id domain.SessionID) error
 	CreateAutomationSession(ctx context.Context, rec domain.SessionRecord) (domain.SessionRecord, bool, error)
 	CreateClientRequestSession(ctx context.Context, rec domain.SessionRecord) (domain.SessionRecord, bool, error)
@@ -477,6 +481,12 @@ type conversationSettingsStore interface {
 // Manager coordinates internal session spawn, restore, kill, and cleanup over
 // the outbound ports. User-facing read-model assembly lives in the service package.
 type Manager struct {
+	startupTrackerIntakeCutoff     time.Time
+	startupTrackerIntakeMu         sync.Mutex
+	startupTrackerIntakeLoaded     bool
+	startupTrackerIntakeListFailed bool
+	startupTrackerIntakeClaims     []domain.TrackerIntakePendingClaim
+
 	runtime runtimeController
 	// staleExit is lifecycle's ClearStaleExit, late-bound during daemon
 	// assembly (#114 effect 4). Nil means delivery refuses on an exited
@@ -562,7 +572,6 @@ type Manager struct {
 	runBackground           func(func())
 	backgroundWorkers       sync.WaitGroup
 	trackerIntakeRecoveryMu sync.Mutex
-	trackerIntakeRecovering map[domain.SessionID]struct{}
 	// trackerIntakeReaperFenced keeps observation-driven runtime death from
 	// terminating a session whose exact intake owner is still unresolved. It is
 	// deliberately separate from agentOperations so explicit Kill/Resume can
@@ -1150,7 +1159,6 @@ func New(d Deps) *Manager {
 		taskPreparations:               make(map[domain.TaskPreparationToken]*taskPreparation),
 		taskNamingSlots:                make(chan struct{}, 4),
 		asyncChatSpawns:                make(map[domain.SessionID]*asyncChatSpawnRun),
-		trackerIntakeRecovering:        make(map[domain.SessionID]struct{}),
 		trackerIntakeReaperFenced:      make(map[domain.SessionID]struct{}),
 		taskPreparationTTL:             defaultTaskPreparationTTL,
 		openTranscriptFile:             os.Open,
@@ -2190,7 +2198,7 @@ func (m *Manager) Spawn(ctx context.Context, cfg ports.SpawnConfig) (result doma
 		rec.Metadata = metadata
 		rec.UpdatedAt = m.clock()
 		if err := m.store.UpdateSession(ctx, rec); err != nil {
-			runtimeDestroyed := m.destroySpawnRuntimeAfterFailure(ctx, handle)
+			runtimeDestroyed := m.destroySpawnRuntimeAfterFailure(ctx, id, handle)
 			workspaceDestroyed := m.rollbackPreparedSpawnWorkspaceAfterFailure(ctx, rec, ws, workspaceProject, runtimeDestroyed)
 			m.markSpawnFailedTerminatedAfterFailure(ctx, id, runtimeDestroyed && workspaceDestroyed)
 			return domain.SessionRecord{}, 0, 0, wrapSpawnStage(id, ErrSpawnCommit, err)
@@ -2203,7 +2211,7 @@ func (m *Manager) Spawn(ctx context.Context, cfg ports.SpawnConfig) (result doma
 			}
 			return domain.SessionRecord{}, 0, 0, wrapSpawnStage(id, ErrSpawnCommit, err)
 		}
-		runtimeDestroyed := m.destroySpawnRuntimeAfterFailure(ctx, handle)
+		runtimeDestroyed := m.destroySpawnRuntimeAfterFailure(ctx, id, handle)
 		if cfg.TrackerIntakeLimits != nil && !runtimeDestroyed {
 			return domain.SessionRecord{}, 0, 0, wrapSpawnStage(id, ErrSpawnCommit, err)
 		}
@@ -2239,7 +2247,7 @@ func (m *Manager) Spawn(ctx context.Context, cfg ports.SpawnConfig) (result doma
 				if recoveryErr != nil || (pending && reservation.DeliveryPossible) {
 					return domain.SessionRecord{}, 0, 0, wrapSpawnStage(id, ErrSpawnDeliverPrompt, err)
 				}
-				runtimeDestroyed := m.destroySpawnRuntimeAfterFailure(ctx, handle)
+				runtimeDestroyed := m.destroySpawnRuntimeAfterFailure(ctx, id, handle)
 				if !runtimeDestroyed {
 					return domain.SessionRecord{}, 0, 0, wrapSpawnStage(id, ErrSpawnDeliverPrompt, err)
 				}
@@ -2257,7 +2265,7 @@ func (m *Manager) Spawn(ctx context.Context, cfg ports.SpawnConfig) (result doma
 				}
 				return domain.SessionRecord{}, 0, 0, wrapSpawnStage(id, ErrSpawnDeliverPrompt, err)
 			}
-			runtimeDestroyed := m.destroySpawnRuntimeAfterFailure(ctx, handle)
+			runtimeDestroyed := m.destroySpawnRuntimeAfterFailure(ctx, id, handle)
 			workspaceDestroyed := m.rollbackPreparedSpawnWorkspaceAfterFailure(ctx, rec, ws, workspaceProject, runtimeDestroyed)
 			m.markSpawnFailedTerminatedAfterFailure(ctx, id, runtimeDestroyed && workspaceDestroyed)
 			return domain.SessionRecord{}, 0, 0, wrapSpawnStage(id, ErrSpawnDeliverPrompt, err)
@@ -3226,6 +3234,9 @@ func spawnGitSingleLine(ctx context.Context, root string, args ...string) (strin
 }
 
 func (m *Manager) destroySpawnWorkspace(ctx context.Context, ws ports.WorkspaceInfo, workspaceProject *ports.WorkspaceProjectInfo) bool {
+	if _, _, err := m.checkTicketOwnership(ctx, ws.SessionID, ticketCleanup, ws); err != nil {
+		return false
+	}
 	if release, ok := ctx.Value(spawnWorkspaceGateKey{}).(func()); ok {
 		release()
 	}
@@ -3248,6 +3259,9 @@ func (m *Manager) destroySpawnWorkspace(ctx context.Context, ws ports.WorkspaceI
 	defer release()
 	if inUse, err := m.isWorkspaceInUse(ctx, ws.ProjectID, ws.Path, ws.SessionID); err != nil || inUse {
 		m.logger.Warn("spawn rollback: workspace ownership changed; preserving workspace", "sessionID", ws.SessionID, "error", err)
+		return false
+	}
+	if _, _, err := m.checkTicketOwnership(ctx, ws.SessionID, ticketCleanup, ws); err != nil {
 		return false
 	}
 	if workspaceProject != nil {
@@ -3275,7 +3289,22 @@ func spawnRollbackContext(ctx context.Context) (context.Context, context.CancelF
 	return context.WithTimeout(context.WithoutCancel(ctx), spawnRollbackBudget)
 }
 
-func (m *Manager) destroySpawnRuntimeAfterFailure(ctx context.Context, handle ports.RuntimeHandle) bool {
+func (m *Manager) destroySpawnRuntimeAfterFailure(ctx context.Context, id domain.SessionID, handle ports.RuntimeHandle) bool {
+	owner, tracked, err := m.checkTicketOwnership(ctx, id, ticketStop)
+	if err != nil {
+		return false
+	}
+	if tracked {
+		current := false
+		for _, candidate := range owner.Owners() {
+			if candidate.HandleID == handle.ID && owner.IsCurrent(candidate) {
+				current = true
+			}
+		}
+		if !current {
+			return false
+		}
+	}
 	cleanupCtx, cancel := spawnRollbackContext(ctx)
 	defer cancel()
 	return m.runtime.Destroy(cleanupCtx, handle) == nil
@@ -3441,7 +3470,7 @@ func (m *Manager) markTrackerIntakeCapacityReleasedForStoppedOwner(
 		return errors.Errorf("load tracker intake recovery before releasing capacity: %w", err)
 	}
 	if !pending {
-		return nil
+		return m.releaseFailedTicketOwner(ctx, id, controllerStopped, stoppedRuntimeHandleID, stoppedRuntimeLaunchID)
 	}
 	reservation, err = m.trackerIntakeCapacityReleaseProof(
 		ctx, id, reservation, controllerStopped, stoppedRuntimeHandleID, stoppedRuntimeLaunchID,
@@ -3466,7 +3495,11 @@ func (m *Manager) trackerIntakeCapacityReleaseProof(
 	if err != nil {
 		return reservation, errors.Errorf("load tracker intake owner before releasing capacity: %w", err)
 	}
-	if reservation.CapacityReleased && (!found || reservation.ReleasesCapacityFor(rec)) {
+	currentOwner := domain.TrackerIntakeOwnership{Pending: true, Recovery: reservation, ProjectID: rec.ProjectID, IssueID: rec.IssueID, SessionID: id}
+	if found {
+		currentOwner.Session = &rec
+	}
+	if reservation.CapacityReleased && !currentOwner.HoldsCapacity() {
 		return reservation, nil
 	}
 	owners := reservation
@@ -3484,7 +3517,9 @@ func (m *Manager) trackerIntakeCapacityReleaseProof(
 	if controllerStopped {
 		reservedGeneration := strings.TrimSpace(owners.ControllerGeneration)
 		rowGeneration := strings.TrimSpace(rec.Metadata.ControllerGeneration)
-		if reservedGeneration != "" && rowGeneration != "" && reservedGeneration != rowGeneration {
+		if reservedGeneration != "" && rowGeneration != "" && reservedGeneration != rowGeneration && reservation.CapacityReleased && reservation.ReleasedControllerGeneration == reservedGeneration {
+			owners.ControllerGeneration = rowGeneration
+		} else if reservedGeneration != "" && rowGeneration != "" && reservedGeneration != rowGeneration {
 			return reservation, errors.Errorf("reserved tracker intake Chat generation %s does not match stopped row generation %s",
 				reservedGeneration, rowGeneration)
 		}
@@ -3514,6 +3549,15 @@ func (m *Manager) trackerIntakeCapacityReleaseProof(
 	if stoppedRuntimeHandleID != "" && stoppedRuntimeLaunchID != "" {
 		proof.ReleasedRuntimeLaunchID = stoppedRuntimeLaunchID
 		proof.ReleasedRuntimeHandleIDs = []string{stoppedRuntimeHandleID}
+	}
+	if proof.ReleasedRuntimeLaunchID != "" {
+		proof.ReleasedRuntimeHandleIDs = uniqueTrackerIntakeHandles(append(proof.ReleasedRuntimeHandleIDs, rec.Metadata.RuntimeHandleID))
+	}
+	if proof.RuntimeLaunchID == proof.ReleasedRuntimeLaunchID {
+		proof.ReleasedRuntimeHandleIDs = uniqueTrackerIntakeHandles(append(proof.ReleasedRuntimeHandleIDs, proof.RuntimeHandleIDs...))
+	} else if proof.RuntimeLaunchID != "" {
+		proof.RuntimeTeardownCompletedLaunchID = proof.RuntimeLaunchID
+		proof.RuntimeTeardownCompletedHandleIDs = proof.RuntimeHandleIDs
 	}
 	return proof, nil
 }
@@ -3596,7 +3640,7 @@ func (m *Manager) preserveUncertainTrackerIntakeRuntime(
 func (m *Manager) rollbackSpawnSeedRowAfterFailure(ctx context.Context, id domain.SessionID) {
 	cleanupCtx, cancel := spawnRollbackContext(ctx)
 	defer cancel()
-	m.rollbackSpawnSeedRow(cleanupCtx, id)
+	m.rollbackSpawnSeedRow(cleanupCtx, id, true)
 }
 
 func (m *Manager) rollbackPreparedSpawnWorkspaceAfterFailure(ctx context.Context, rec domain.SessionRecord, ws ports.WorkspaceInfo, workspaceProject *ports.WorkspaceProjectInfo, runtimeDestroyed bool) bool {
@@ -3661,6 +3705,9 @@ func (m *Manager) settleTrackerIntakeWorkspaceCleanup(ctx context.Context, id do
 		return
 	}
 	if !pending {
+		if err := m.confirmFailedTicketCleanup(ctx, id); err != nil {
+			m.logger.Warn("ticket workspace cleanup confirmation deferred", "sessionID", id, "error", err)
+		}
 		return
 	}
 	if err := m.confirmTrackerIntakeCleanup(ctx, id); err != nil {
@@ -4026,7 +4073,14 @@ func (m *Manager) markSpawnFailedTerminatedWithoutWorkspace(ctx context.Context,
 // don't accumulate terminated rows in session lists. DeleteSession only removes
 // rows still in seed state; if the row has progressed or the delete itself
 // fails, fall back to parking it terminated so a phantom row never looks live.
-func (m *Manager) rollbackSpawnSeedRow(ctx context.Context, id domain.SessionID) {
+func (m *Manager) rollbackSpawnSeedRow(ctx context.Context, id domain.SessionID, emptyWorkspace ...bool) {
+	action := ticketSeed
+	if len(emptyWorkspace) > 0 && emptyWorkspace[0] {
+		action = ticketDiscardSeed
+	}
+	if _, _, err := m.checkTicketOwnership(ctx, id, action); err != nil {
+		return
+	}
 	if deleted, err := m.store.DeleteSession(ctx, id); err == nil && deleted {
 		m.forgetSerializedInput(id)
 		m.cleanupSystemPromptDir(id)
@@ -4048,15 +4102,21 @@ func (m *Manager) rollbackSpawnSeedRow(ctx context.Context, id domain.SessionID)
 //   - killed=true:  the row had spawn output and was torn down + terminated
 //   - both false:   the row was already terminated or absent — benign no-op
 func (m *Manager) rollbackSpawn(ctx context.Context, id domain.SessionID) (deleted, killed bool, err error) {
-	deleted, err = m.store.DeleteSession(ctx, id)
+	owner, tracked, err := m.checkTicketOwnership(ctx, id, ticketStop)
 	if err != nil {
-		return false, false, errors.Errorf("rollback %s: %w", id, err)
+		return false, false, err
 	}
-	if deleted {
-		m.forgetSerializedInput(id)
-		m.cleanupSystemPromptDir(id)
-		m.cleanupAttachments(ctx, id)
-		return true, false, nil
+	if !tracked || owner.CanDiscardSeed() {
+		deleted, err = m.store.DeleteSession(ctx, id)
+		if err != nil {
+			return false, false, errors.Errorf("rollback %s: %w", id, err)
+		}
+		if deleted {
+			m.forgetSerializedInput(id)
+			m.cleanupSystemPromptDir(id)
+			m.cleanupAttachments(ctx, id)
+			return true, false, nil
+		}
 	}
 	killed, err = m.Kill(ctx, id)
 	if err != nil {
@@ -4236,6 +4296,13 @@ func (m *Manager) kill(ctx context.Context, id domain.SessionID, cleanup killCle
 	if !ok {
 		return KillResult{}, nil // already gone: benign race
 	}
+	intakeOwner, trackedIntake, err := m.checkTicketOwnership(ctx, id, ticketStop)
+	if err != nil {
+		return KillResult{}, err
+	}
+	if trackedIntake {
+		rec = *intakeOwner.Session
+	}
 	if err := m.EndSubagents(ctx, id); err != nil {
 		return KillResult{}, errors.Errorf("kill %s: end subagents: %w", id, err)
 	}
@@ -4246,14 +4313,21 @@ func (m *Manager) kill(ctx context.Context, id domain.SessionID, cleanup killCle
 	if err != nil {
 		return KillResult{}, errors.Errorf("kill %s: tracker intake claim: %w", id, err)
 	}
+	failedIntake := trackedIntake && !intakeOwner.Pending && intakeOwner.Recovery.Failed != ""
+	if failedIntake {
+		intakeRecovery = intakeOwner.Recovery
+	}
+	ownedIntake := pendingIntake || failedIntake
 	persistedOwner := rec
 	if pendingIntake {
 		rec = applyTrackerIntakeRecovery(rec, intakeRecovery)
+	} else if failedIntake {
+		rec = ticketWorkspaceRecord(rec, intakeRecovery)
 	}
 	m.stopPreviewBestEffort(ctx, id)
 	m.destroyBrowserBestEffort(ctx, id)
 	ws := workspaceInfo(rec)
-	if pendingIntake {
+	if ownedIntake {
 		ws = trackerIntakeWorkspaceInfo(rec, intakeRecovery)
 	}
 
@@ -4262,7 +4336,7 @@ func (m *Manager) kill(ctx context.Context, id domain.SessionID, cleanup killCle
 	var rows []ports.WorkspaceRepoInfo
 	var isWorkspaceProject bool
 	var rowErr error
-	if pendingIntake {
+	if ownedIntake {
 		rows, isWorkspaceProject, rowErr = m.trackerIntakeWorkspaceRows(ctx, rec)
 	} else {
 		rows, isWorkspaceProject, rowErr = m.workspaceProjectRows(ctx, rec)
@@ -4308,6 +4382,10 @@ func (m *Manager) kill(ctx context.Context, id domain.SessionID, cleanup killCle
 			return KillResult{}, errors.Errorf("kill %s: release tracker intake capacity: %w", id, err)
 		}
 		capacityRecorded = true
+	} else if ownedIntake {
+		if err := m.stopFailedTicketRuntimes(ctx, id); err != nil {
+			return KillResult{}, err
+		}
 	} else if err := m.stopSessionController(ctx, rec); err != nil {
 		return KillResult{}, errors.Errorf("kill %s: runtime: %w", id, err)
 	}
@@ -4723,6 +4801,13 @@ func (m *Manager) RestoreWithSettings(ctx context.Context, id domain.SessionID, 
 	}
 	if !ok {
 		return RestoreResult{}, errors.Errorf("restore %s: %w", id, ErrNotFound)
+	}
+	owner, tracked, err := m.checkTicketOwnership(ctx, rec.ID, ticketRelaunch)
+	if err != nil {
+		return RestoreResult{}, err
+	}
+	if tracked {
+		rec = *owner.Session
 	}
 	if m.isBotSession(rec) {
 		return m.restoreBot(ctx, rec)
@@ -5199,6 +5284,13 @@ func (m *Manager) resumeAgentWithExpectedOwner(ctx context.Context, id domain.Se
 	if !ok {
 		return RestoreResult{}, errors.Errorf("resume agent %s: %w", id, ErrNotFound)
 	}
+	owner, tracked, err := m.checkTicketOwnership(ctx, id, ticketRelaunch)
+	if err != nil {
+		return RestoreResult{}, err
+	}
+	if tracked {
+		rec = *owner.Session
+	}
 	if expected != "" && rec.Harness != expected {
 		return RestoreResult{}, errors.Errorf("resume agent %s: owner changed during recovery: %w", id, ErrResumeInProgress)
 	}
@@ -5396,6 +5488,13 @@ func (m *Manager) resumeAgentRecordWithReservedGeneration(
 	requireNativeHistory bool,
 	reservedGeneration string,
 ) (RestoreResult, error) {
+	owner, tracked, err := m.checkTicketOwnership(ctx, rec.ID, ticketRelaunch)
+	if err != nil {
+		return RestoreResult{}, err
+	}
+	if tracked {
+		rec = *owner.Session
+	}
 	if m.isBotSession(rec) {
 		return m.resumeBotRecord(ctx, operation, rec, forceFresh, requireNativeHistory, reservedGeneration)
 	}
@@ -5844,7 +5943,7 @@ func (m *Manager) relaunchSessionWithPolicyAndGeneration(ctx context.Context, op
 					err = errors.Join(err, preserveErr, m.versionMoveStage(ctx, rec.ID, domain.VersionMoveRetry))
 				}
 			}
-			m.destroySpawnRuntimeAfterFailure(ctx, handle)
+			m.destroySpawnRuntimeAfterFailure(ctx, rec.ID, handle)
 			m.cleanupSystemPromptDir(rec.ID)
 			return RestoreResult{}, relaunchFailed("native identity", errors.Errorf("%s %s: native identity: %w", operation, rec.ID, err))
 		}
@@ -5908,7 +6007,7 @@ func (m *Manager) relaunchSessionWithPolicyAndGeneration(ctx context.Context, op
 		metadata.AgentSessionIDLaunchID = launchID
 	}
 	if err := m.lcm.MarkSpawned(ctx, rec.ID, metadata); err != nil {
-		m.destroySpawnRuntimeAfterFailure(ctx, handle)
+		m.destroySpawnRuntimeAfterFailure(ctx, rec.ID, handle)
 		m.cleanupSystemPromptDir(rec.ID)
 		return RestoreResult{}, relaunchFailed("record launch", errors.Errorf("%s %s: completed: %w", operation, rec.ID, err))
 	}
@@ -5929,7 +6028,7 @@ func (m *Manager) relaunchSessionWithPolicyAndGeneration(ctx context.Context, op
 			beforePrompt = markTrackerIntakeDelivery
 		}
 		if err := m.deliverAfterStartPromptWithFence(ctx, agent, launchCfg, handle, rec.ID, afterStartPrompt, beforePrompt); err != nil {
-			m.destroySpawnRuntimeAfterFailure(ctx, handle)
+			m.destroySpawnRuntimeAfterFailure(ctx, rec.ID, handle)
 			// A provider switch brings the source back itself, so its session
 			// must not be ended here.
 			if !switching {
@@ -5964,7 +6063,7 @@ func (m *Manager) relaunchSessionWithPolicyAndGeneration(ctx context.Context, op
 		adopted.Adopted = true
 		updated.Metadata.ImportSource = &adopted
 		if err := m.store.UpdateSession(ctx, updated); err != nil {
-			m.destroySpawnRuntimeAfterFailure(ctx, handle)
+			m.destroySpawnRuntimeAfterFailure(ctx, rec.ID, handle)
 			return RestoreResult{}, relaunchFailed("adopt import", err)
 		}
 	}
@@ -6393,6 +6492,12 @@ func (m *Manager) reconcileReap(ctx context.Context, snapshot domain.SessionReco
 		return nil
 	}
 
+	if handled, err := m.reapFailedTicketOwners(ctx, rec.ID); handled {
+		if errors.Is(err, ports.ErrRuntimeProbeInconclusive) || errors.Is(err, ports.ErrChatRecoveryInconclusive) {
+			return nil
+		}
+		return err
+	}
 	handle := runtimeHandle(rec.Metadata)
 	if handle.ID == "" {
 		return nil
@@ -6427,6 +6532,12 @@ func (m *Manager) Reconcile(ctx context.Context) error {
 // ReconcileStartupSafety closes interrupted operations or quarantines ambiguous
 // interface targets with a restored input fence before the API accepts input.
 func (m *Manager) ReconcileStartupSafety(ctx context.Context) error {
+	if err := m.PrepareTrackerIntake(ctx); err != nil {
+		if !errors.Is(err, errTrackerIntakeStartupListUnavailable) {
+			return err
+		}
+		m.logger.Warn("tracker intake starts held until startup claims can be read", "error", err)
+	}
 	m.startTransitionMessageDispatcher(ctx)
 	_, err := m.recoverInterruptedInterfaceTransitions(ctx)
 	if err != nil {
@@ -6508,21 +6619,9 @@ func (m *Manager) ReconcileBackground(ctx context.Context) (resultErr error) {
 		}
 	}
 	m.startupProvisioningRetries = nil
-	if err := m.scheduleTrackerIntakeClaimInspection(ctx); err != nil {
-		m.logger.Warn("reconcile: pending tracker intake inspection scheduling deferred", "error", err)
-	}
 	recs, err := m.store.ListAllSessions(ctx)
 	if err != nil {
 		return errors.Errorf("reconcile: list sessions: %w", err)
-	}
-	if m.reconcileStartupTrackerIntakeTerminalClaims(ctx, recs) {
-		// Exact-generation recovery can publish an intentional terminal stop.
-		// Refresh the startup snapshot so the ordinary health pass and boot reaper
-		// see that stopped owner instead of the stale pre-recovery activity.
-		recs, err = m.store.ListAllSessions(ctx)
-		if err != nil {
-			return errors.Errorf("reconcile: refresh sessions after tracker intake recovery: %w", err)
-		}
 	}
 	m.reconcileLivePass(ctx, recs)
 	for _, rec := range recs {
@@ -6538,9 +6637,6 @@ func (m *Manager) ReconcileBackground(ctx context.Context) (resultErr error) {
 		m.logger.Error("reconcile: transition-message delivery deferred for retry", "error", err)
 	}
 	m.wakeTransitionMessageDispatcher()
-	if err := m.ScheduleTrackerIntakeClaimReconciliation(ctx); err != nil {
-		m.logger.Warn("reconcile: pending tracker intake cleanup scheduling deferred", "error", err)
-	}
 	return nil
 }
 
@@ -6556,17 +6652,12 @@ func (m *Manager) reconcileLivePass(ctx context.Context, recs []domain.SessionRe
 		if rec.IsTerminated || rec.IsTaskPreparation || rec.HibernatedAt != nil || rec.ProvisionState.WithDefault() != domain.SessionProvisionReady {
 			continue
 		}
-		reservation, pending, err := m.store.GetPendingTrackerIntakeRecovery(ctx, rec.ID)
+		_, _, err := m.store.GetPendingTrackerIntakeRecovery(ctx, rec.ID)
 		if err != nil {
 			m.fenceStatusRecoveryFromReaper(rec.ID)
 			m.finishStatusRecovery(ctx, rec, err)
 			m.logger.Warn("reconcile: tracker intake claim lookup failed, retrying in live pass", "sessionID", rec.ID, "error", err)
 			captureBackgroundFault(ctx, err, "reconcile", "tracker_intake_claim")
-		} else if pending && !trackerIntakeClaimNeedsStartupHealth(rec, reservation) {
-			// The per-claim job owns terminal and interrupted-Chat recovery. Letting
-			// the generic live pass reserve the same operation fence can starve that
-			// job for the entire startup sweep without doing any useful health work.
-			continue
 		}
 		candidates = append(candidates, rec)
 		ids = append(ids, rec.ID)
@@ -8372,6 +8463,17 @@ func (m *Manager) Cleanup(ctx context.Context, project domain.ProjectID) (Cleanu
 		if !rec.IsTerminated || settled[rec.ID] {
 			continue
 		}
+		owner, tracked, err := m.checkTicketOwnership(ctx, rec.ID, ticketCleanup)
+		if err != nil {
+			result.Skipped = append(result.Skipped, CleanupSkip{SessionID: rec.ID, Code: refusedTeardownFailed.code, Reason: refusedTeardownFailed.reason})
+			continue
+		}
+		if tracked && owner.Recovery.CleanupConfirmed && !owner.HoldsCapacity() {
+			continue
+		}
+		if tracked && owner.Recovery.Failed != "" {
+			rec = ticketWorkspaceRecord(rec, owner.Recovery)
+		}
 		ws := workspaceInfo(rec)
 		if ws.Path == "" {
 			m.cleanupAgentWorkspace(ctx, rec, "")
@@ -8396,6 +8498,9 @@ func (m *Manager) Cleanup(ctx context.Context, project domain.ProjectID) (Cleanu
 			continue
 		}
 		m.cleanupSystemPromptDir(rec.ID)
+		if tracked && owner.Recovery.Failed != "" {
+			m.settleTrackerIntakeWorkspaceCleanup(ctx, rec.ID)
+		}
 		if reclaim == ports.WorkspaceReclaimAlreadyAbsent {
 			result.AlreadyGone = append(result.AlreadyGone, rec.ID)
 			continue
@@ -8425,6 +8530,9 @@ func (m *Manager) cleanupWorkspaceUnderGate(ctx context.Context, rec domain.Sess
 		return ports.WorkspaceReclaimRemoved, refusedTeardownFailed
 	}
 	defer m.endAgentOperation(rec.ID, agentOperationKill)
+	if _, _, err := m.checkTicketOwnership(ctx, rec.ID, ticketCleanup, ws); err != nil {
+		return ports.WorkspaceReclaimRemoved, refusedTeardownFailed
+	}
 	facts, tracked, err := m.store.GetSessionCleanupFacts(ctx, rec.ID)
 	if err != nil {
 		m.logger.Error("read workspace cleanup facts", "sessionID", rec.ID, "error", err)
@@ -8452,7 +8560,7 @@ func (m *Manager) cleanupWorkspaceUnderGate(ctx context.Context, rec domain.Sess
 // isWorkspaceInUse reports whether any non-terminated session in the project
 // references the given workspace path. Must be called under the project's
 // workspace gate; see cleanupWorkspaceUnderGate for the full invariant.
-func (m *Manager) isWorkspaceInUse(ctx context.Context, projectID domain.ProjectID, workspacePath string, except domain.SessionID) (bool, error) {
+func (m *Manager) isWorkspaceInUse(ctx context.Context, projectID domain.ProjectID, workspacePath string, except domain.SessionID, reservationExcept ...domain.SessionID) (bool, error) {
 	if workspacePath == "" {
 		return false, nil
 	}
@@ -8466,7 +8574,10 @@ func (m *Manager) isWorkspaceInUse(ctx context.Context, projectID domain.Project
 			return true, nil
 		}
 	}
-	return false, nil
+	if len(reservationExcept) > 0 {
+		except = reservationExcept[0]
+	}
+	return m.ticketWorkspaceReserved(ctx, projectID, workspacePath, except)
 }
 
 // cleanupOne reclaims one terminated session's workspace, gating shut any
@@ -8496,10 +8607,13 @@ func (m *Manager) cleanupOneWithPlan(
 	workspaceProject *ports.WorkspaceProjectInfo,
 	runCleanupHooks bool,
 ) (ports.WorkspaceReclaim, cleanupRefusal) {
+	if _, _, err := m.checkTicketOwnership(ctx, rec.ID, ticketCleanup, ws); err != nil {
+		return ports.WorkspaceReclaimRemoved, refusedTeardownFailed
+	}
 	{
 		release := m.acquireWorkspaceGate(rec.ProjectID)
 
-		inUse, err := m.isWorkspaceInUse(ctx, rec.ProjectID, ws.Path, "")
+		inUse, err := m.isWorkspaceInUse(ctx, rec.ProjectID, ws.Path, "", rec.ID)
 		release()
 		if err != nil {
 			m.logger.Warn("cleanup: workspace ownership check failed", "sessionID", rec.ID, "projectID", rec.ProjectID, "error", err)
@@ -8531,13 +8645,16 @@ func (m *Manager) cleanupOneWithPlan(
 	defer cancelWorkspace()
 	releaseWorkspaceGate := m.acquireWorkspaceGate(rec.ProjectID)
 	defer releaseWorkspaceGate()
-	if inUse, err := m.isWorkspaceInUse(ctx, rec.ProjectID, ws.Path, ""); err != nil {
+	if inUse, err := m.isWorkspaceInUse(ctx, rec.ProjectID, ws.Path, "", rec.ID); err != nil {
 		m.logger.Warn("cleanup: workspace ownership check failed", "sessionID", rec.ID, "error", err)
 		return ports.WorkspaceReclaimRemoved, refusedTeardownFailed
 	} else if inUse {
 		return ports.WorkspaceReclaimRemoved, refusedInUse
 	}
 
+	if _, _, err := m.checkTicketOwnership(ctx, rec.ID, ticketCleanup, ws); err != nil {
+		return ports.WorkspaceReclaimRemoved, refusedTeardownFailed
+	}
 	// A fork's inherited uncommitted changes are not its own work.
 	m.dropInheritedForkChanges(ctx, rec, ws)
 	var rows []ports.WorkspaceRepoInfo

@@ -697,8 +697,10 @@ func TestReconcileTrackerIntakeClaimsNeverInfersPromptDeliveryFromControllerMeta
 	}
 
 	when := time.Date(2026, 11, 17, 16, 5, 0, 0, time.UTC)
-	if err := store.ReconcileTrackerIntakeClaims(ctx, "demo", when); err != nil {
-		t.Fatalf("ReconcileTrackerIntakeClaims(): %v", err)
+	for _, id := range []domain.SessionID{seedClaim.ID, workspaceClaim.ID, progressedClaim.ID, chatClaim.ID} {
+		if err := store.ReconcileTrackerIntakeSession(ctx, id, when); err != nil {
+			t.Fatalf("ReconcileTrackerIntakeClaims(): %v", err)
+		}
 	}
 	handled, err := store.ListTrackerIntakeHandled(ctx, "demo")
 	if err != nil {

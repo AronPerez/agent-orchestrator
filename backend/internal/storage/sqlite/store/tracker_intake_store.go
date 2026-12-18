@@ -77,11 +77,11 @@ func (s *Store) CreateTrackerIntakeSession(ctx context.Context, rec domain.Sessi
 			}
 		}
 
-		active, err := q.CountLiveIssueLinkedSessions(ctx, optionalProjectID(rec.ProjectID))
+		active, err := trackerIntakeCapacity(ctx, q, rec.ProjectID)
 		if err != nil {
 			return errors.Errorf("count live issue sessions for %s: %w", rec.ProjectID, err)
 		}
-		if active >= int64(limits.MaxConcurrent) {
+		if active >= limits.MaxConcurrent {
 			return errors.Errorf("%w: project %s has %d live issue sessions (limit %d)", ports.ErrAutomatedSessionCapacity, rec.ProjectID, active, limits.MaxConcurrent)
 		}
 
@@ -175,24 +175,6 @@ func (s *Store) ReconcileTrackerIntakeSession(ctx context.Context, id domain.Ses
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	return s.reconcileTrackerIntakeSessionLocked(ctx, s.qw, id, handledAt)
-}
-
-// ReconcileTrackerIntakeClaims settles every pending claim for a project before
-// an observer poll chooses more work. It is the restart recovery path for a
-// daemon that stopped between seed creation and launch completion.
-func (s *Store) ReconcileTrackerIntakeClaims(ctx context.Context, projectID domain.ProjectID, handledAt time.Time) error {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	claims, err := s.qw.ListPendingTrackerIntakeClaims(ctx, string(projectID))
-	if err != nil {
-		return errors.Errorf("list pending tracker intake claims for %s: %w", projectID, err)
-	}
-	for _, claim := range claims {
-		if err := s.reconcileTrackerIntakeSessionLocked(ctx, s.qw, domain.SessionID(claim.SessionID), handledAt); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func (s *Store) reconcileTrackerIntakeSessionLocked(ctx context.Context, q *gen.Queries, id domain.SessionID, handledAt time.Time) error {
@@ -463,6 +445,8 @@ func (s *Store) ListTrackerIntakeHandled(ctx context.Context, projectID domain.P
 			IssueID:                      issueID,
 			SessionID:                    domain.SessionID(row.SessionID),
 			HandledAt:                    row.RecordedAt,
+			Recovery:                     recovery,
+			StoredIssueID:                domain.IssueID(row.IssueID),
 			CapacityReleased:             recovery.CapacityReleased,
 			ReleasedRuntimeLaunchID:      recovery.ReleasedRuntimeLaunchID,
 			ReleasedControllerGeneration: recovery.ReleasedControllerGeneration,

@@ -1120,7 +1120,7 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 		<-subagentsDone
 	}()
 	trackerIntakeStart := make(chan struct{})
-	lcStack.trackerDone = startTrackerIntake(ctx, cfg, store, sessionSvc, tracker, log, trackerIntakeStart)
+	lcStack.trackerDone = startTrackerIntake(ctx, cfg, store, sessionSvc, tracker, log, trackerIntakeStart, trackerIntakeStartupCheck(sessMgr))
 
 	hostCommands := systemexec.New(cfg.DataDir)
 	systemChecks := systemcheck.NewWithCommandRunner(agentSvc, hostCommands, hostCommands)
