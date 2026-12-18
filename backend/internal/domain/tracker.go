@@ -201,7 +201,9 @@ func (c TrackerIntakeConfig) Validate() error {
 // tracker item. It survives session termination and deletion so an open issue
 // is not re-spawned forever. IssueID includes the provider and native identity.
 type TrackerIntakeHandledRecord struct {
-	Failed bool `json:"-"`
+	Failed                       bool   `json:"-"`
+	ReservedRuntimeLaunchID      string `json:"-"`
+	ReservedControllerGeneration string `json:"-"`
 
 	ProjectID                    ProjectID
 	IssueID                      IssueID

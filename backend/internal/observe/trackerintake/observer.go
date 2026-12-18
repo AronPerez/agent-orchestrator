@@ -382,7 +382,7 @@ func intakeSessionState(
 ) (map[domain.IssueID]bool, int) {
 	seen := make(map[domain.IssueID]bool)
 	active := make(map[domain.SessionID]struct{})
-	failed := make(map[domain.SessionID]bool)
+	failed := make(map[domain.SessionID]domain.TrackerIntakeHandledRecord)
 	released := make(map[domain.SessionID]domain.TrackerIntakeRecoveryReservation)
 	for _, claim := range pending {
 		if claim.ProjectID != projectID {
@@ -400,15 +400,20 @@ func intakeSessionState(
 			continue
 		}
 		if claim.Failed {
-			failed[claim.SessionID] = true
+			failed[claim.SessionID] = claim
 		}
 
 		seen[claim.IssueID] = true
 		if claim.CapacityReleased {
-			released[claim.SessionID] = domain.TrackerIntakeRecoveryReservation{
+			recovery := domain.TrackerIntakeRecoveryReservation{
 				CapacityReleased:             true,
 				ReleasedRuntimeLaunchID:      claim.ReleasedRuntimeLaunchID,
 				ReleasedControllerGeneration: claim.ReleasedControllerGeneration,
+				RuntimeLaunchID:              claim.ReservedRuntimeLaunchID,
+				ControllerGeneration:         claim.ReservedControllerGeneration,
+			}
+			if trackerIntakeReservedGenerationReleased(recovery) {
+				released[claim.SessionID] = recovery
 			}
 		}
 	}
@@ -425,7 +430,8 @@ func intakeSessionState(
 			continue
 		}
 		seen[sess.IssueID] = true
-		if failed[sess.ID] && domain.NormalizeSessionMode(sess.Mode) != domain.SessionModeChat && sess.RuntimeReleased() {
+		if claim, ok := failed[sess.ID]; ok && domain.NormalizeSessionMode(sess.Mode) != domain.SessionModeChat && sess.RuntimeReleased() &&
+			(claim.ReservedRuntimeLaunchID == "" || claim.ReservedRuntimeLaunchID == strings.TrimSpace(sess.Metadata.RuntimeReleasedLaunchID)) && claim.ReservedControllerGeneration == "" {
 			continue
 		}
 

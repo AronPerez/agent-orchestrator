@@ -631,3 +631,101 @@ func TestTrackerStartupKeepsLedgerSessionIDsReserved(t *testing.T) {
 		}
 	}
 }
+
+func TestKillFailedTrackerIntakeChecksOwnerBeforeSideEffects(t *testing.T) {
+	for _, kind := range []string{"unpublished terminal", "unpublished workspace", "unpublished Chat", "replacement terminal", "replacement Chat", "unreadable owner", "matching terminal", "matching Chat", "released reservation", "pending owner"} {
+		t.Run(kind, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			dir := t.TempDir()
+			st := sqlitetest.MustOpenAt(t, dir)
+			if err := st.UpsertProject(ctx, domain.ProjectRecord{ID: "mer", Config: testRoleAgents()}); err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now().UTC()
+			seed := domain.SessionRecord{ProjectID: "mer", IssueID: "github:example/repo#kill", Kind: domain.KindWorker, Harness: domain.HarnessFake, Mode: domain.SessionModeTUI, Activity: domain.Activity{State: domain.ActivityIdle}, CreatedAt: now, UpdatedAt: now}
+			owner := domain.TrackerIntakeRecoveryReservation{WorkspacePath: "/ws/reserved", Branch: "reserved", RuntimeLaunchID: "reserved-launch", RuntimeHandleIDs: []string{"reserved-runtime"}, DeliveryPossible: true}
+			blocked := true
+			switch kind {
+			case "unpublished workspace":
+				owner = domain.TrackerIntakeRecoveryReservation{WorkspacePath: "/ws/reserved", WorkspaceCreationIntent: true}
+			case "unpublished Chat", "replacement Chat", "matching Chat":
+				seed.Mode = domain.SessionModeChat
+				owner = domain.TrackerIntakeRecoveryReservation{ControllerPossible: true, ControllerGeneration: "reserved-controller", DeliveryPossible: true}
+				if kind != "unpublished Chat" {
+					seed.Metadata.ControllerGeneration = "old-controller"
+				}
+				if kind == "matching Chat" {
+					seed.Metadata.ControllerGeneration = owner.ControllerGeneration
+					blocked = false
+				}
+			case "replacement terminal":
+				seed.Metadata = domain.SessionMetadata{WorkspacePath: owner.WorkspacePath, Branch: owner.Branch, RuntimeHandleID: "old-runtime", RuntimeLaunchID: "old-launch"}
+			case "matching terminal", "released reservation":
+				seed.Metadata = domain.SessionMetadata{WorkspacePath: owner.WorkspacePath, Branch: owner.Branch, RuntimeHandleID: "reserved-runtime", RuntimeLaunchID: owner.RuntimeLaunchID}
+				blocked = false
+				if kind == "released reservation" {
+					owner.CapacityReleased = true
+					owner.ReleasedRuntimeLaunchID = owner.RuntimeLaunchID
+					owner.ReleasedRuntimeHandleIDs = owner.RuntimeHandleIDs
+					seed.Metadata.RuntimeHandleID, seed.Metadata.RuntimeLaunchID = "new-runtime", "new-launch"
+				}
+			case "pending owner":
+				blocked = false
+			}
+			rec, err := st.CreateTrackerIntakeSession(ctx, seed, domain.AutomatedSessionLimits{MaxConcurrent: 1, MaxStartsPerPass: 1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := st.ReserveTrackerIntakeRecovery(ctx, rec.ID, owner); err != nil {
+				t.Fatal(err)
+			}
+			if kind != "pending owner" {
+				if err := st.FailTrackerIntakeSession(ctx, rec.ID, now); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if kind == "unreadable owner" {
+				db, err := sql.Open("sqlite", filepath.Join(dir, "ao.db"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer db.Close()
+				if _, err := db.ExecContext(ctx, `UPDATE tracker_intake_handled SET recovery_state = '{"failed":"start failed","runtimeHandleIds":42}' WHERE session_id = ?`, rec.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			child, err := st.CreateSession(ctx, domain.SessionRecord{ProjectID: "mer", Kind: domain.KindSubagent, ParentSessionID: rec.ID, Harness: domain.HarnessFake, Mode: domain.SessionModeTUI, Activity: domain.Activity{State: domain.ActivityIdle}, CreatedAt: now, UpdatedAt: now, Metadata: domain.SessionMetadata{RuntimeHandleID: "child-runtime", RuntimeLaunchID: "child-launch"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			before, _, err := st.GetSession(ctx, rec.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rt := &fakeRuntime{fencedResult: ports.FencedProbeResult{Liveness: ports.FencedAlive, Reason: ports.FencedReasonExactMatch}}
+			ws := &fakeWorkspace{}
+			chat := &failingStopChatLauncher{recordingLauncher: &recordingLauncher{}}
+			lcm := lifecycle.New(st, nil)
+			m := New(Deps{Store: st, Runtime: rt, Agents: fakeAgents{}, Workspace: ws, Lifecycle: lcm, BackgroundContext: ctx, DataDir: dir})
+			m.chat = chat
+			lcm.SetSessionOperationGate(m)
+			_, killErr := m.Kill(ctx, rec.ID)
+			after, found, err := st.GetSession(ctx, rec.ID)
+			if err != nil || !found {
+				t.Fatalf("owner read: found=%t err=%v", found, err)
+			}
+			childAfter, found, err := st.GetSession(ctx, child.ID)
+			if err != nil || !found {
+				t.Fatalf("child read: found=%t err=%v", found, err)
+			}
+			if blocked {
+				if killErr == nil || !reflect.DeepEqual(before, after) || childAfter.IsTerminated || rt.destroyed != 0 || ws.destroyed != 0 || ws.projectDestroyed != 0 || len(chat.stopped) != 0 {
+					t.Fatalf("ambiguous Kill had effects: err=%v ownerChanged=%t childTerminated=%t runtimes=%d workspaces=%d controllers=%v", killErr, !reflect.DeepEqual(before, after), childAfter.IsTerminated, rt.destroyed, ws.destroyed, chat.stopped)
+				}
+			} else if killErr != nil || !after.IsTerminated || !childAfter.IsTerminated {
+				t.Fatalf("safe Kill refused: err=%v ownerTerminated=%t childTerminated=%t", killErr, after.IsTerminated, childAfter.IsTerminated)
+			}
+		})
+	}
+}

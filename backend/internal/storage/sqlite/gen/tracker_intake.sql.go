@@ -81,6 +81,8 @@ FROM (
             AND sessions.activity_state = 'exited'
             AND sessions.runtime_launch_id <> ''
             AND sessions.runtime_launch_id = sessions.runtime_released_launch_id
+            AND COALESCE(trim(json_extract(failed_claim.recovery_state, '$.runtimeLaunchId')), '') IN ('', sessions.runtime_released_launch_id)
+            AND COALESCE(trim(json_extract(failed_claim.recovery_state, '$.controllerGeneration')), '') = ''
       )
       AND NOT EXISTS (
           SELECT 1
@@ -89,6 +91,10 @@ FROM (
             AND COALESCE(json_extract(released_claim.recovery_state, '$.capacityReleased'), 0) = 1
             AND sessions.runtime_launch_id = COALESCE(json_extract(released_claim.recovery_state, '$.releasedRuntimeLaunchId'), '')
             AND sessions.controller_generation = COALESCE(json_extract(released_claim.recovery_state, '$.releasedControllerGeneration'), '')
+            AND (released_claim.state <> 'handled' OR (
+                COALESCE(trim(json_extract(released_claim.recovery_state, '$.runtimeLaunchId')), '') IN ('', json_extract(released_claim.recovery_state, '$.releasedRuntimeLaunchId'))
+                AND COALESCE(trim(json_extract(released_claim.recovery_state, '$.controllerGeneration')), '') IN ('', json_extract(released_claim.recovery_state, '$.releasedControllerGeneration'))
+            ))
       )
     UNION
     SELECT session_id

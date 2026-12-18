@@ -283,3 +283,61 @@ func TestFailedTrackerCapacityRequiresMatchingTerminalRelease(t *testing.T) {
 		})
 	}
 }
+
+func TestFailedTrackerCapacityIncludesReservedGeneration(t *testing.T) {
+	for _, release := range []string{"failed", "legacy", "failed legacy"} {
+		for _, reserved := range []string{"", "old-launch", "new-launch", "new-controller"} {
+			t.Run(release+"/"+reserved, func(t *testing.T) {
+				ctx := context.Background()
+				st := sqlitetest.MustOpen(t)
+				if err := st.UpsertProject(ctx, domain.ProjectRecord{ID: "demo", RepoOriginURL: "https://github.com/acme/demo.git", Config: domain.ProjectConfig{TrackerIntake: domain.TrackerIntakeConfig{Enabled: true, Assignee: "alice", Limits: domain.AutomatedSessionLimits{MaxConcurrent: 1, MaxStartsPerPass: 1}}}}); err != nil {
+					t.Fatal(err)
+				}
+				now := time.Now().UTC()
+				seed := domain.SessionRecord{ProjectID: "demo", Kind: domain.KindWorker, Harness: domain.HarnessFake, CreatedAt: now, UpdatedAt: now}
+				limits := domain.AutomatedSessionLimits{MaxConcurrent: 1, MaxStartsPerPass: 1}
+				seed.IssueID = "github:acme/demo#old"
+				seed.Mode = domain.SessionModeTUI
+				seed.Activity.State = domain.ActivityExited
+				seed.Metadata.RuntimeHandleID, seed.Metadata.RuntimeLaunchID = "old-runtime", "old-launch"
+				rec, err := st.CreateTrackerIntakeSession(ctx, seed, limits)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if ok, err := st.SetSessionRuntimeReleased(ctx, rec.ID, "old-launch"); err != nil || !ok {
+					t.Fatalf("release row: %t %v", ok, err)
+				}
+				owner := domain.TrackerIntakeRecoveryReservation{RuntimeLaunchID: reserved}
+				if reserved == "new-controller" {
+					owner.RuntimeLaunchID, owner.ControllerGeneration, owner.ControllerPossible = "", reserved, true
+				} else if reserved != "" {
+					owner.RuntimeHandleIDs = []string{"old-runtime"}
+				}
+				if release != "failed" {
+					owner.CapacityReleased, owner.ReleasedRuntimeLaunchID = true, "old-launch"
+					owner.ReleasedRuntimeHandleIDs = []string{"old-runtime"}
+				}
+				if err := st.ReserveTrackerIntakeRecovery(ctx, rec.ID, owner); err != nil {
+					t.Fatal(err)
+				}
+				if release == "legacy" {
+					err = st.CommitTrackerIntakeSession(ctx, rec.ID, time.Now())
+				} else {
+					err = st.FailTrackerIntakeSession(ctx, rec.ID, time.Now())
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				wantFree := reserved == "" || reserved == "old-launch"
+				tracker := &fakeTracker{issues: []domain.Issue{{ID: domain.TrackerID{Provider: domain.TrackerProviderGitHub, Native: "acme/demo#next"}, State: domain.IssueOpen, Assignees: []string{"alice"}}}}
+				spawner := &fakeSpawner{}
+				if err := New(singleResolver(tracker), st, spawner, Config{Logger: discardLogger()}).Poll(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if (len(spawner.calls) == 1) != wantFree {
+					t.Fatalf("starts=%d, wantFree=%t", len(spawner.calls), wantFree)
+				}
+			})
+		}
+	}
+}

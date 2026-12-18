@@ -877,3 +877,58 @@ func TestFailedTrackerCapacityRequiresMatchingTerminalRelease(t *testing.T) {
 		})
 	}
 }
+
+func TestFailedTrackerCapacityIncludesReservedGeneration(t *testing.T) {
+	for _, release := range []string{"failed", "legacy", "failed legacy"} {
+		for _, reserved := range []string{"", "old-launch", "new-launch", "new-controller"} {
+			t.Run(release+"/"+reserved, func(t *testing.T) {
+				ctx := context.Background()
+				st := newTestStore(t)
+				seedProject(t, st, "demo")
+				seed := sampleRecord("demo")
+				limits := domain.AutomatedSessionLimits{MaxConcurrent: 1, MaxStartsPerPass: 1}
+				seed.IssueID = "github:acme/demo#old"
+				seed.Mode = domain.SessionModeTUI
+				seed.Activity.State = domain.ActivityExited
+				seed.Metadata.RuntimeHandleID, seed.Metadata.RuntimeLaunchID = "old-runtime", "old-launch"
+				rec, err := st.CreateTrackerIntakeSession(ctx, seed, limits)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if ok, err := st.SetSessionRuntimeReleased(ctx, rec.ID, "old-launch"); err != nil || !ok {
+					t.Fatalf("release row: %t %v", ok, err)
+				}
+				owner := domain.TrackerIntakeRecoveryReservation{RuntimeLaunchID: reserved}
+				if reserved == "new-controller" {
+					owner.RuntimeLaunchID, owner.ControllerGeneration, owner.ControllerPossible = "", reserved, true
+				} else if reserved != "" {
+					owner.RuntimeHandleIDs = []string{"old-runtime"}
+				}
+				if release != "failed" {
+					owner.CapacityReleased, owner.ReleasedRuntimeLaunchID = true, "old-launch"
+					owner.ReleasedRuntimeHandleIDs = []string{"old-runtime"}
+				}
+				if err := st.ReserveTrackerIntakeRecovery(ctx, rec.ID, owner); err != nil {
+					t.Fatal(err)
+				}
+				if release == "legacy" {
+					err = st.CommitTrackerIntakeSession(ctx, rec.ID, time.Now())
+				} else {
+					err = st.FailTrackerIntakeSession(ctx, rec.ID, time.Now())
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				wantFree := reserved == "" || reserved == "old-launch"
+				seed.IssueID = "github:acme/demo#next"
+				_, err = st.CreateTrackerIntakeSession(ctx, seed, limits)
+				if wantFree && err != nil {
+					t.Fatalf("matching release refused: %v", err)
+				}
+				if !wantFree && !errors.Is(err, ports.ErrAutomatedSessionCapacity) {
+					t.Fatalf("unreleased reservation admitted: %v", err)
+				}
+			})
+		}
+	}
+}

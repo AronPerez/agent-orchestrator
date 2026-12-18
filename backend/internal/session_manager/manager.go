@@ -4243,6 +4243,9 @@ func (m *Manager) kill(ctx context.Context, id domain.SessionID, cleanup killCle
 	if !ok {
 		return KillResult{}, nil // already gone: benign race
 	}
+	if err := m.checkFailedTrackerIntakeKillOwner(ctx, rec); err != nil {
+		return KillResult{}, errors.Errorf("kill %s: tracker intake owner: %w", id, err)
+	}
 	if err := m.EndSubagents(ctx, id); err != nil {
 		return KillResult{}, errors.Errorf("kill %s: end subagents: %w", id, err)
 	}

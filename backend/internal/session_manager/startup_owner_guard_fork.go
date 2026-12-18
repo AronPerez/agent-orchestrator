@@ -98,3 +98,35 @@ func (m *Manager) fenceFailedTrackerIntakeSeed(ctx context.Context, rec domain.S
 	m.fenceStatusRecoveryFromReaper(rec.ID)
 	return true, errors.Errorf("check session %s: unpublished tracker intake resources remain reserved: %w", rec.ID, ports.ErrRuntimeProbeInconclusive)
 }
+
+func (m *Manager) checkFailedTrackerIntakeKillOwner(ctx context.Context, rec domain.SessionRecord) error {
+	if rec.IssueID == "" {
+		return nil
+	}
+	owner, failed, err := m.store.GetFailedTrackerIntakeRecovery(ctx, rec.ID)
+	if err != nil {
+		m.fenceStatusRecoveryFromReaper(rec.ID)
+		return err
+	}
+	if !failed {
+		return nil
+	}
+	handles := uniqueTrackerIntakeHandles(owner.RuntimeHandleIDs)
+	runtimeReserved := len(handles) != 0 || strings.TrimSpace(owner.RuntimeLaunchID) != "" || trackerIntakeRuntimeTeardownOutstanding(owner)
+	runtimeReleased := owner.CapacityReleased && strings.TrimSpace(owner.RuntimeLaunchID) != "" && len(handles) != 0 && len(trackerIntakeUnreleasedRuntimeHandles(owner)) == 0 && !trackerIntakeRuntimeTeardownOutstanding(owner)
+	runtimePublished := domain.NormalizeSessionMode(rec.Mode) != domain.SessionModeChat && len(handles) == 1 && trackerIntakeRuntimeReservationMatchesSession(rec, owner) && !trackerIntakeRuntimeTeardownOutstanding(owner)
+	controllerReserved := owner.ControllerPossible || strings.TrimSpace(owner.ControllerGeneration) != ""
+	controllerReleased := owner.CapacityReleased && strings.TrimSpace(owner.ControllerGeneration) != "" && strings.TrimSpace(owner.ControllerGeneration) == strings.TrimSpace(owner.ReleasedControllerGeneration)
+	controllerPublished := domain.NormalizeSessionMode(rec.Mode) == domain.SessionModeChat && trackerIntakeChatReservationMatchesSession(rec, owner)
+	workspaceUnpublished := (strings.TrimSpace(owner.WorkspacePath) != "" && strings.TrimSpace(owner.WorkspacePath) != strings.TrimSpace(rec.Metadata.WorkspacePath)) ||
+		(owner.WorkspaceCreationIntent && strings.TrimSpace(rec.Metadata.WorkspacePath) == "") ||
+		(strings.TrimSpace(owner.WorkspaceRepoPath) != "" && strings.TrimSpace(owner.WorkspaceRepoPath) != strings.TrimSpace(rec.Metadata.WorkspaceRepoPath)) ||
+		(strings.TrimSpace(owner.Branch) != "" && strings.TrimSpace(owner.Branch) != strings.TrimSpace(rec.Metadata.Branch))
+	if workspaceUnpublished || (runtimeReserved && !runtimePublished && !runtimeReleased) ||
+		(controllerReserved && !controllerPublished && !controllerReleased) ||
+		(owner.DeliveryPossible && !runtimePublished && !runtimeReleased && !controllerPublished && !controllerReleased) {
+		m.fenceStatusRecoveryFromReaper(rec.ID)
+		return errors.Errorf("failed tracker intake resources remain reserved: %w", ports.ErrRuntimeProbeInconclusive)
+	}
+	return nil
+}
