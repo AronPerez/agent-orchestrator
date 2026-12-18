@@ -54,7 +54,7 @@ func TestClaudeMCPToggleClassifiesOnlyMatchingStructuredMissingServer(t *testing
 
 func TestClaudeMCPTogglePreservesOtherOutcomes(t *testing.T) {
 	for _, err := range []error{nil, context.Canceled, context.DeadlineExceeded, errors.New("Server not found: tracker")} {
-		if got := classifyMCPToggleError(err, "tracker"); got != err {
+		if got := classifyMCPToggleError(err, "tracker"); !errors.Is(got, err) {
 			t.Fatalf("classified unrelated outcome: %v", got)
 		}
 	}
