@@ -723,6 +723,10 @@ type claudeToolServer struct {
 }
 
 func (c *conversation) reportClaudeToolServers(reported []claudeToolServer) {
+	if reported == nil {
+		return
+	}
+	complete := completeClaudeMCPInventory(reported)
 	now := make(map[string]ports.ChatMCPServer, len(reported))
 	order := make([]string, 0, len(reported))
 	for _, server := range reported {
@@ -743,11 +747,22 @@ func (c *conversation) reportClaudeToolServers(reported []claudeToolServer) {
 	}
 	c.mu.Lock()
 	before := c.reportedServers
+	initial := complete && !c.claudeMCPInventoryReported
+	if initial {
+		c.claudeMCPInventoryReported = true
+	}
+	if !complete {
+		for name, server := range before {
+			if _, present := now[name]; !present {
+				now[name] = server
+			}
+		}
+	}
 	c.reportedServers = now
 	c.mu.Unlock()
 	var changed []ports.ChatMCPServer
 	for _, name := range order {
-		if prev, ok := before[name]; !ok || prev != now[name] {
+		if prev, ok := before[name]; initial || !ok || prev != now[name] {
 			changed = append(changed, now[name])
 		}
 	}
@@ -756,8 +771,8 @@ func (c *conversation) reportClaudeToolServers(reported []claudeToolServer) {
 			changed = append(changed, ports.ChatMCPServer{Name: name, Status: "disabled"})
 		}
 	}
-	if len(changed) > 0 {
-		c.emit(ports.ChatEvent{Kind: ports.ChatEventMCPServers, MCPServers: changed})
+	if len(changed) > 0 || initial {
+		c.emit(ports.ChatEvent{Kind: ports.ChatEventMCPServers, MCPServers: changed, MCPServersInitial: initial})
 	}
 }
 

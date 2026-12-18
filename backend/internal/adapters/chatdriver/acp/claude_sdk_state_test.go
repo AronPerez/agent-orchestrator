@@ -10,6 +10,58 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
 
+func TestClaudeFreshInventoryHasExplicitAuthority(t *testing.T) {
+	for _, method := range []string{claudeMCPServersMethod, claudeSDKMessageMethod} {
+		for _, inventory := range []struct {
+			json    string
+			initial bool
+		}{
+			{`[]`, true},
+			{`[{"name":"tracker","status":"connected"}]`, true},
+			{`null`, false},
+			{`[{"name":"tracker","status":"unknown"}]`, false},
+		} {
+			conv := &conversation{log: slog.New(slog.DiscardHandler), sessionID: "native", events: make(chan ports.ChatEvent, 4)}
+			params := `{"sessionId":"native","mcp_servers":` + inventory.json + `}`
+			if method == claudeSDKMessageMethod {
+				params = `{"sessionId":"native","message":{"type":"system","subtype":"init","mcp_servers":` + inventory.json + `}}`
+			}
+			conv.handleNotification(method, []byte(params))
+			initial := false
+			select {
+			case event := <-conv.events:
+				initial = event.MCPServersInitial
+			default:
+			}
+			if initial != inventory.initial {
+				t.Errorf("%s %s: initial=%t, want %t", method, inventory.json, initial, inventory.initial)
+			}
+		}
+	}
+}
+
+func TestClaudeIncompleteInventoryPreservesReportedServers(t *testing.T) {
+	conv := &conversation{log: slog.New(slog.DiscardHandler), sessionID: "native", events: make(chan ports.ChatEvent, 8)}
+	conv.handleNotification(claudeMCPServersMethod, []byte(`{"sessionId":"native","mcp_servers":[{"name":"saved","status":"connected"}]}`))
+	<-conv.events
+	for _, params := range []string{
+		`{"sessionId":"native"}`,
+		`{"sessionId":"native","mcp_servers":null}`,
+		`{"sessionId":"native","mcp_servers":[{"name":"other","status":"unknown"}]}`,
+	} {
+		conv.handleNotification(claudeMCPServersMethod, []byte(params))
+	}
+	if conv.reportedServers["saved"].Status != "ready" {
+		t.Fatalf("incomplete inventory erased state: %+v", conv.reportedServers)
+	}
+	for len(conv.events) > 0 {
+		event := <-conv.events
+		if event.MCPServersInitial || len(event.MCPServers) != 1 || event.MCPServers[0].Name != "other" {
+			t.Fatalf("incomplete inventory retired a known server: %+v", event)
+		}
+	}
+}
+
 // Claude Code's own running/idle report becomes provider.state, so a cycle the
 // agent starts without an ACP prompt still shows as work.
 func TestClaudeSDKSessionStateBecomesProviderState(t *testing.T) {

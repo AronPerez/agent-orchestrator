@@ -28,5 +28,5 @@ func claudeMCPToggle(ctx context.Context, conn *acpsdk.ClientSideConnection, id 
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	_, err := conn.CallExtension(ctx, "_ao/session/mcp_toggle", map[string]any{"sessionId": id, "server": server, "enabled": enabled})
-	return err
+	return classifyMCPToggleError(err, server)
 }

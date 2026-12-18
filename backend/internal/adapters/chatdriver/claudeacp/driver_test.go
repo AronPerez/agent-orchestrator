@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -20,6 +21,57 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/harnessendpoint"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
+
+func TestClaudeMCPToggleClassifiesOnlyMatchingStructuredMissingServer(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		code    int
+		data    any
+		missing bool
+	}{
+		{"matching", -32603, map[string]any{"details": "Server not found: tracker"}, true},
+		{"other server", -32603, map[string]any{"details": "Server not found: other"}, false},
+		{"other code", -32602, map[string]any{"details": "Server not found: tracker"}, false},
+		{"other failure", -32603, map[string]any{"details": "status unavailable"}, false},
+		{"unstructured", -32603, "Server not found: tracker", false},
+		{"no data", -32603, nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, server := net.Pipe()
+			defer client.Close()
+			defer server.Close()
+			reply := &acpsdk.RequestError{Code: tc.code, Message: "Internal error", Data: tc.data}
+			acpsdk.NewAgentSideConnection(mcpToggleAgent{t: t, reply: reply}, server, server)
+			conn := acpsdk.NewClientSideConnection(nil, client, client)
+			err := claudeMCPToggle(context.Background(), conn, "native", "tracker", false)
+			var cause *acpsdk.RequestError
+			if errors.Is(err, ports.ErrChatMCPServerNotFound) != tc.missing || !errors.As(err, &cause) || cause.Code != tc.code || !reflect.DeepEqual(cause.Data, tc.data) {
+				t.Fatalf("toggle error = %v; want missing=%t and original cause", err, tc.missing)
+			}
+		})
+	}
+}
+
+func TestClaudeMCPTogglePreservesOtherOutcomes(t *testing.T) {
+	for _, err := range []error{nil, context.Canceled, context.DeadlineExceeded, errors.New("Server not found: tracker")} {
+		if got := classifyMCPToggleError(err, "tracker"); got != err {
+			t.Fatalf("classified unrelated outcome: %v", got)
+		}
+	}
+}
+
+type mcpToggleAgent struct {
+	acpsdk.Agent
+	t     *testing.T
+	reply error
+}
+
+func (a mcpToggleAgent) HandleExtensionMethod(_ context.Context, method string, raw json.RawMessage) (any, error) {
+	if method != "_ao/session/mcp_toggle" || string(raw) != `{"enabled":false,"server":"tracker","sessionId":"native"}` {
+		a.t.Errorf("unexpected toggle %s %s", method, raw)
+	}
+	return nil, a.reply
+}
 
 func TestClaudeACPLaunchEnvAdvertisesProviderModels(t *testing.T) {
 	t.Setenv("CLAUDE_MODEL_CONFIG", "")
