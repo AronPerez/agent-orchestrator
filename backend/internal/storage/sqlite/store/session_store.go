@@ -182,7 +182,13 @@ func (s *Store) createSessionLocked(ctx context.Context, q *gen.Queries, rec dom
 			return domain.SessionRecord{}, false, errors.Errorf("check session id %s: %w", rec.ID, err)
 		}
 		if !exists {
-			break
+			_, claimErr := q.GetTrackerIntakeClaimBySession(ctx, string(rec.ID))
+			if errors.Is(claimErr, sql.ErrNoRows) {
+				break
+			}
+			if claimErr != nil {
+				return domain.SessionRecord{}, false, errors.Errorf("check tracker intake session id %s: %w", rec.ID, claimErr)
+			}
 		}
 		num++
 	}

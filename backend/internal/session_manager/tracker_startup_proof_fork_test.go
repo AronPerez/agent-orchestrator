@@ -517,3 +517,117 @@ func TestTrackerStartupPreservesUnpublishedResources(t *testing.T) {
 		})
 	}
 }
+
+func TestTrackerStartupKeepsLedgerSessionIDsReserved(t *testing.T) {
+	for _, kind := range []string{"empty", "missing", "pending missing"} {
+		for _, manualFirst := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/manual_first_%t", kind, manualFirst), func(t *testing.T) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				st := sqlitetest.MustOpen(t)
+				if err := st.UpsertProject(ctx, domain.ProjectRecord{ID: "mer", Config: testRoleAgents()}); err != nil {
+					t.Fatal(err)
+				}
+				now := time.Now().UTC()
+				limits := domain.AutomatedSessionLimits{MaxConcurrent: 1, MaxStartsPerPass: 1}
+				seed := domain.SessionRecord{ProjectID: "mer", IssueID: "github:example/repo#old", Kind: domain.KindWorker, Harness: domain.HarnessFake, Mode: domain.SessionModeTUI, Activity: domain.Activity{State: domain.ActivityIdle}, CreatedAt: now, UpdatedAt: now}
+				original, err := st.CreateTrackerIntakeSession(ctx, seed, limits)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if kind != "empty" {
+					if deleted, err := st.DeleteSession(ctx, original.ID); err != nil || !deleted {
+						t.Fatalf("delete seed: %t %v", deleted, err)
+					}
+				}
+				var managerStore Store = st
+				if kind == "pending missing" {
+					managerStore = &failingPendingClaimListStore{Store: st}
+					limits.MaxConcurrent++
+				}
+				lcm := lifecycle.New(st, nil)
+				m := New(Deps{Store: managerStore, Runtime: &fakeRuntime{}, Workspace: &fakeWorkspace{}, Lifecycle: lcm, BackgroundContext: ctx, DataDir: t.TempDir()})
+				m.startupHealthRetryDelays = nil
+				lcm.SetSessionOperationGate(m)
+				if err := m.Reconcile(ctx); err != nil {
+					t.Fatal(err)
+				}
+				wait, cancelWait := context.WithTimeout(ctx, 5*time.Second)
+				defer cancelWait()
+				if err := m.WaitBackgroundWorkers(wait); err != nil {
+					t.Fatal(err)
+				}
+				if _, found, err := st.GetSession(ctx, original.ID); err != nil || found {
+					t.Fatalf("original seed remains: found=%t err=%v", found, err)
+				}
+				if kind == "pending missing" {
+					if err := m.PrepareTrackerIntake(ctx); err == nil {
+						t.Fatal("automatic intake gate opened on failed list read")
+					}
+					if _, pending, err := st.GetPendingTrackerIntakeRecovery(ctx, original.ID); err != nil || !pending {
+						t.Fatalf("pending reservation lost: %t %v", pending, err)
+					}
+				} else if _, failed, err := st.GetFailedTrackerIntakeRecovery(ctx, original.ID); err != nil || !failed {
+					t.Fatalf("handled failure lost: %t %v", failed, err)
+				}
+				seen := map[domain.SessionID]bool{original.ID: true}
+				if manualFirst {
+					manual, err := st.CreateSession(ctx, seed)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if seen[manual.ID] {
+						t.Fatalf("manual start aliases ledger identity %s", manual.ID)
+					}
+					seen[manual.ID] = true
+					limits.MaxConcurrent++
+				}
+				for _, issue := range []domain.IssueID{"github:example/repo#new1", "github:example/repo#new2"} {
+					seed.IssueID = issue
+					next, err := st.CreateTrackerIntakeSession(ctx, seed, limits)
+					if err != nil {
+						t.Fatalf("fresh ticket %s: %v", issue, err)
+					}
+					if seen[next.ID] {
+						t.Fatalf("fresh ticket aliases reserved identity %s", next.ID)
+					}
+					seen[next.ID] = true
+					if err := st.CommitTrackerIntakeSession(ctx, next.ID, now); err != nil {
+						t.Fatal(err)
+					}
+					next.IsTerminated = true
+					if err := st.UpdateSession(ctx, next); err != nil {
+						t.Fatal(err)
+					}
+				}
+				seed.IssueID = original.IssueID
+				_, err = st.CreateTrackerIntakeSession(ctx, seed, limits)
+				want := ports.ErrTrackerIntakeHandled
+				if kind == "pending missing" {
+					want = ports.ErrTrackerIntakeActive
+				}
+				if !errors.Is(err, want) {
+					t.Fatalf("original duplicate guard=%v, want%v", err, want)
+				}
+				if _, found, err := st.GetSession(ctx, original.ID); err != nil || found {
+					t.Fatalf("ledger identity became a new session: %t %v", found, err)
+				}
+				if kind != "pending missing" {
+					handled, err := st.ListTrackerIntakeHandled(ctx, "mer")
+					if err != nil {
+						t.Fatal(err)
+					}
+					matched := false
+					for _, claim := range handled {
+						if claim.IssueID == original.IssueID {
+							matched = claim.SessionID == original.ID
+						}
+					}
+					if !matched {
+						t.Fatal("original handled identity changed")
+					}
+				}
+			})
+		}
+	}
+}
