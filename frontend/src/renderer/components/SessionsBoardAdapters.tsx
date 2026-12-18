@@ -66,12 +66,12 @@ import { SessionPeopleStack } from "./SessionPeople";
 import { SessionOwnerTag } from "./SessionOwnerTag";
 import { Badge } from "./ui/badge";
 import type { ProjectOverlapScanState } from "../hooks/useProjectOverlaps";
-
-export type BoardCollision = { pathCount: number; peerNames: string[] };
 import { MovedHereNote } from "./MovedHereNote";
 import { MovedToCloudNote } from "./MovedToCloudNote";
 import { useSessionContentExpired } from "../stores/content-expired-sessions-store";
 import { EASE_OUT, MOTION_S } from "@/lib/motion";
+
+export type BoardCollision = { pathCount: number; peerNames: string[] };
 
 export function toBoardSessionPresentation(
 	session: WorkspaceSession,

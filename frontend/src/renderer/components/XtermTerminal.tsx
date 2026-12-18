@@ -39,6 +39,7 @@ import { isWebLink, openLinkInSystemBrowser } from "../lib/external-link-policy"
 import { findSessionLinks } from "../lib/session-links";
 import { droppedPathsText } from "../lib/terminal-drop";
 import { terminalUrlRegex } from "../lib/terminal-web-link";
+import { withTerminalScrollGuard } from "../lib/fork-terminal-scroll";
 import {
 	forcesTerminalSelection,
 	isForwardableMouseReport,
@@ -1989,20 +1990,16 @@ export function XtermTerminal(props: XtermTerminalProps) {
 		shell.addEventListener("dragover", dragOverInput);
 		shell.addEventListener("drop", dropInput);
 
-		const showLatestOutput = () => {
-			try {
-				term.scrollToBottom();
-				// Hidden output can leave the offscreen DOM scrollbar stale even
-				// after xterm's logical viewport moves. Synchronize it before either
-				// the first-load cover or retained-cache container is revealed.
-				const viewport = host.querySelector<HTMLElement>(".xterm-viewport");
-				if (!viewport) return;
-				viewport.scrollTop = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
-				scheduleScrollbarUpdate();
-			} catch {
-				// Viewport scrolling must not strand terminal activation behind its reveal cover.
-			}
-		};
+		const showLatestOutput = withTerminalScrollGuard(() => {
+			term.scrollToBottom();
+			// Hidden output can leave the offscreen DOM scrollbar stale even
+			// after xterm's logical viewport moves. Synchronize it before either
+			// the first-load cover or retained-cache container is revealed.
+			const viewport = host.querySelector<HTMLElement>(".xterm-viewport");
+			if (!viewport) return;
+			viewport.scrollTop = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
+			scheduleScrollbarUpdate();
+		});
 
 		let cancelActivationPreparation: (() => void) | null = null;
 		const prepareForActivation = (): Promise<void> => {
