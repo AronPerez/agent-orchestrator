@@ -5,6 +5,7 @@ import { useTelemetrySurface } from "../lib/ui-usage-telemetry";
 import { noteAddProjectClosed } from "./onboarding/FirstTaskFunnel";
 import { useQueryClient } from "@tanstack/react-query";
 import { projectAvatarKey, useProjectAvatars } from "../hooks/useProjectAvatars";
+import { paidPlanBadge, useCloudBilling } from "../hooks/useCloudBilling";
 import { useTranslation } from "react-i18next";
 import { useNavigate, useParams, useRouterState } from "@tanstack/react-router";
 import {
@@ -24,17 +25,16 @@ import {
 	Archive,
 	ArrowRightLeft,
 	CalendarClock,
-	ListChecks,
 	ChevronRight,
 	Copy,
+	LogIn,
 	LogOut,
+	User,
 	Eye,
 	EyeOff,
-	Layers,
 	LayoutGrid,
 	Package,
 	Gauge,
-	FolderTree,
 	MoreVertical,
 	PanelLeft,
 	Pin,
@@ -70,8 +70,6 @@ import {
 import { flushSync } from "react-dom";
 import { artifactCount, groupArtifactsByProject, withKeptArtifacts } from "../lib/artifacts";
 import { useKeptArtifacts } from "../hooks/useKeptArtifacts";
-import { useDecisionBoard } from "../hooks/useDecisionInbox";
-import { formatDecisionCount } from "../lib/decisions-route";
 import { useTitleMarquee } from "../hooks/useTitleMarquee";
 import {
 	newestActiveOrchestrator,
@@ -114,6 +112,9 @@ import { formatTimeCompact, formatTimeTerse } from "../lib/format-time";
 import { useTerminateSession } from "../hooks/useTerminateSession";
 import { useResizable } from "../hooks/useResizable";
 import { useLatestCallback, useStableArray } from "../hooks/useStable";
+import { useCloudLocalAuth } from "../hooks/useCloudLocalAuth";
+import { useLocalSignInDialogStore } from "../stores/local-signin-dialog-store";
+import { useCloudSession } from "../lib/cloud-session";
 import { useShellMaybe } from "../lib/shell-context";
 import { useUpdateStatus } from "../hooks/useUpdateStatus";
 import { useInstalledBuildPrompt } from "../hooks/useInstalledBuildPrompt";
@@ -201,7 +202,8 @@ import { useConnectedHosts } from "../hooks/useHostConnection";
 import { labelForHost } from "../lib/host-clients";
 import { openPR } from "../lib/pr-tabs";
 import { stopOwnPointerDown } from "../lib/row-actions-events";
-import { RemoteHostsSection } from "./RemoteHostsSection";
+import { SidebarForkNav } from "./SidebarForkNav";
+import { SidebarMachineSections } from "./SidebarMachineSections";
 
 // macOS paints framed chrome: the fixed TitlebarNav cluster carries the
 // sidebar toggle + history arrows above this surface. Windows hangs the sidebar
@@ -634,14 +636,6 @@ function useSelection() {
 	const goHome = useCallback(() => void navigate({ to: "/" }), [navigate]);
 	const goAutomations = useCallback(() => void navigate({ to: "/automations" }), [navigate]);
 	const goArtifacts = useCallback(() => void navigate({ to: "/artifacts" }), [navigate]);
-	// The page opens on what waits for the person when anything does, otherwise on the board.
-	// Before the count is known the page decides, once it has loaded.
-	const goDecisions = useCallback((waiting: number | undefined) => void navigate({
-		to: "/decisions",
-		search: waiting === undefined ? { view: "auto" } : waiting > 0 ? { view: "needs" } : {},
-	}), [navigate]);
-	const goFleet = useCallback(() => void navigate({ to: "/fleet" }), [navigate]);
-	const goBacklog = useCallback(() => void navigate({ to: "/backlog" }), [navigate]);
 	const goThreads = useCallback(() => void navigate({ to: "/threads" }), [navigate]);
 	const goUsage = useCallback(() => void navigate({ to: "/usage" }), [navigate]);
 	const goStandaloneBoard = useCallback(() => void navigate({ to: "/sessions" }), [navigate]);
@@ -670,9 +664,6 @@ function useSelection() {
 		isHome: pathname === "/",
 		isAutomations: pathname === "/automations",
 		isArtifacts: pathname === "/artifacts",
-		isDecisions: pathname === "/decisions",
-		isFleet: pathname === "/fleet",
-		isBacklog: pathname === "/backlog",
 		isThreads: pathname === "/threads",
 		isUsage: pathname === "/usage",
 		activeRemoteHostId: params.hostId,
@@ -683,9 +674,6 @@ function useSelection() {
 		goHome,
 		goAutomations,
 		goArtifacts,
-		goDecisions,
-		goFleet,
-		goBacklog,
 		goThreads,
 		goUsage,
 		goStandaloneBoard,
@@ -696,7 +684,7 @@ function useSelection() {
 		goSettings,
 		goProject,
 		goSession,
-	}), [goArtifacts, goAutomations, goDecisions, goFleet, goBacklog, goThreads, goUsage, goConnectMobile, goGlobalSettings, goHome, goProject, goSession, goSettings, goStandaloneBoard, params.hostId, params.projectId, params.sessionId, pathname]);
+	}), [goArtifacts, goAutomations, goThreads, goUsage, goConnectMobile, goGlobalSettings, goHome, goProject, goSession, goSettings, goStandaloneBoard, params.hostId, params.projectId, params.sessionId, pathname]);
 }
 
 // The sidebar's resize line traces the center panel's left border, wherever its inset puts it.
@@ -826,11 +814,6 @@ export const Sidebar = memo(function Sidebar({
 		() => artifactCount(withKeptArtifacts(groupArtifactsByProject(cloudArtifacts ? workspaces : workspaces.filter((workspace) => workspace.kind !== "cloud")), kept, workspaces, "")),
 		[cloudArtifacts, workspaces, kept],
 	);
-	// The page shares this query, so the count is the board's exact Needs-you
-	// number. A failed or still-loading board shows no count rather than zero.
-	const decisionBoard = useDecisionBoard();
-	const decisionsNeedingYou = decisionBoard.isError ? undefined : decisionBoard.data?.needsYouCount;
-	const decisionsBadge = typeof decisionsNeedingYou === "number" ? formatDecisionCount(decisionsNeedingYou) : undefined;
 	const existingProjectPaths = useMemo(
 		() => workspaces
 			.filter((workspace) => workspace.kind !== STANDALONE_PROJECT_KIND)
@@ -1473,47 +1456,18 @@ export const Sidebar = memo(function Sidebar({
 							tooltip={t("automations.title")}
 						/>
 					</SidebarMenuItem>
-					<SidebarMenuItem>
-						<SidebarTopNavRow
-							active={selection.isDecisions}
-							ariaLabel={decisionsBadge ? t("decisions.navNeedsYou", { count: decisionsNeedingYou }) : undefined}
-							icon={<ListChecks aria-hidden="true" />}
-							label={t("decisions.title")}
-							onClick={() => selection.goDecisions(decisionsNeedingYou)}
-							tooltip={isCollapsed ? t("decisions.title") : undefined}
-							trailing={decisionsBadge}
-							trailingTone="needs-you"
-						/>
-					</SidebarMenuItem>
-					<SidebarMenuItem>
-						<SidebarTopNavRow
-							active={selection.isArtifacts}
-							icon={<Package aria-hidden="true" />}
-							label={t("artifacts.title")}
-							onClick={selection.goArtifacts}
-							tooltip={t("artifacts.title")}
-							trailing={artifactTotal > 0 ? String(artifactTotal) : undefined}
-						/>
-					</SidebarMenuItem>
-					<SidebarMenuItem>
-						<SidebarTopNavRow
-							active={selection.isFleet}
-							ariaLabel={t("fleet.title")}
-							icon={<FolderTree aria-hidden="true" />}
-							label={t("fleet.tab")}
-							onClick={selection.goFleet}
-							tooltip={isCollapsed ? t("fleet.tab") : undefined}
-						/>
-					</SidebarMenuItem>
-					<SidebarMenuItem>
-						<SidebarTopNavRow
-							active={selection.isBacklog}
-							icon={<Layers aria-hidden="true" />}
-							label={t("backlog.tab")}
-							onClick={selection.goBacklog}
-							tooltip={isCollapsed ? t("backlog.tab") : undefined}
-						/>
-					</SidebarMenuItem>
+					<SidebarForkNav Row={SidebarTopNavRow}>
+						<SidebarMenuItem>
+							<SidebarTopNavRow
+								active={selection.isArtifacts}
+								icon={<Package aria-hidden="true" />}
+								label={t("artifacts.title")}
+								onClick={selection.goArtifacts}
+								tooltip={t("artifacts.title")}
+								trailing={artifactTotal > 0 ? String(artifactTotal) : undefined}
+							/>
+						</SidebarMenuItem>
+					</SidebarForkNav>
 					{/* The comment threads the person is in, once the control plane has the view. */}
 					{threads.supported ? (
 						<SidebarMenuItem>
@@ -1609,54 +1563,50 @@ export const Sidebar = memo(function Sidebar({
 									wrapperClassName="flex flex-col flex-1"
 								>
 									<SidebarMenu data-quiet-projects-list="" ref={projectMenuRef} className="relative gap-0.5 rounded-lg group-data-[collapsible=icon]:gap-1 group-data-[collapsible=icon]:rounded-none">
-										{!workspaceError && visibleWorkspaces.map((workspace) => (
-											<ProjectItem
-												key={workspace.id}
-												workspace={workspace}
-												avatarUrl={projectAvatars.get(projectAvatarKey(workspace))}
-												expanded={expandedIds.has(workspace.id) || (initialActiveSessionProjectId === workspace.id && !dismissedInitialActiveProjectIds.has(workspace.id))}
-												selection={selection}
-												consumeDragClick={projectDragClickGuard.consumeClick}
-												onToggle={toggleProjectDisclosure}
-												onOrchestratorButtonOpen={noteOrchestratorButtonOpen}
-												onRemoveProject={onRemoveProject}
-												onProjectDragStart={handleProjectDragStart}
-												onProjectDragEnd={handleProjectDragEnd}
-												onProjectDragOver={handleProjectDragOver}
-												onProjectDrop={handleProjectDrop}
-											/>
-										))}
-										{!workspaceError ? (
-											<ScratchpadSection
-												workspace={standaloneWorkspace}
-												selection={selection}
-												isCollapsed={isIconRail}
-												// With projects listed, an empty Sessions section is left out;
-												// New agent is in the Projects "+". A new install keeps it, so
-												// its "+" is there to start a first agent.
-												hideWhenEmpty={hasProjectRows}
-												open={scratchpadOpen}
-												onToggle={() => toggleSection("scratchpad", scratchpadOpen, setScratchpadOpen)}
-											/>
-										) : null}
-										<RemoteHostsSection
-											hosts={remoteHosts}
-											workspaces={listedRemoteWorkspaces}
-											failedHostIds={remoteFailedHostIds}
-											renderProject={renderRemoteProject}
-											onRetry={onRetryRemoteHosts}
-										/>
-										{!isIconRail && hiddenGroupWorkspaces.length > 0 ? (
-											<HiddenProjectsGroup
-												hosts={remoteHosts}
-												workspaces={hiddenGroupWorkspaces}
-												hostLabels={remoteHostLabels}
-												avatars={projectAvatars}
-												onShown={(workspace) => {
-													if (!workspace.hostId) revealProject(workspace.id);
-												}}
-											/>
-										) : null}
+										<SidebarMachineSections
+											HiddenProjectsGroup={HiddenProjectsGroup}
+											remoteHosts={remoteHosts}
+											listedRemoteWorkspaces={listedRemoteWorkspaces}
+											remoteFailedHostIds={remoteFailedHostIds}
+											renderRemoteProject={renderRemoteProject}
+											onRetryRemoteHosts={onRetryRemoteHosts}
+											hiddenGroupWorkspaces={hiddenGroupWorkspaces}
+											remoteHostLabels={remoteHostLabels}
+											projectAvatars={projectAvatars}
+											revealProject={revealProject}
+											isIconRail={isIconRail}
+										>
+											{!workspaceError && visibleWorkspaces.map((workspace) => (
+												<ProjectItem
+													key={workspace.id}
+													workspace={workspace}
+													avatarUrl={projectAvatars.get(projectAvatarKey(workspace))}
+													expanded={expandedIds.has(workspace.id) || (initialActiveSessionProjectId === workspace.id && !dismissedInitialActiveProjectIds.has(workspace.id))}
+													selection={selection}
+													consumeDragClick={projectDragClickGuard.consumeClick}
+													onToggle={toggleProjectDisclosure}
+													onOrchestratorButtonOpen={noteOrchestratorButtonOpen}
+													onRemoveProject={onRemoveProject}
+													onProjectDragStart={handleProjectDragStart}
+													onProjectDragEnd={handleProjectDragEnd}
+													onProjectDragOver={handleProjectDragOver}
+													onProjectDrop={handleProjectDrop}
+												/>
+											))}
+											{!workspaceError ? (
+												<ScratchpadSection
+													workspace={standaloneWorkspace}
+													selection={selection}
+													isCollapsed={isIconRail}
+													// With projects listed, an empty Sessions section is left out;
+													// New agent is in the Projects "+". A new install keeps it, so
+													// its "+" is there to start a first agent.
+													hideWhenEmpty={hasProjectRows}
+													open={scratchpadOpen}
+													onToggle={() => toggleSection("scratchpad", scratchpadOpen, setScratchpadOpen)}
+												/>
+											) : null}
+										</SidebarMachineSections>
 										{isIconRail && <CreateProjectListItem />}
 										<div
 											ref={dropLineRef}
@@ -1679,11 +1629,10 @@ export const Sidebar = memo(function Sidebar({
 			</>
 			)}
 
-			{/* Footer: update rows on top, then one row with the labelled Settings
-			    row on the left and the Mobile menu (Connect mobile, Stay Awake) as
-			    an icon; the collapsed rail shows Mobile and Settings icons. Signing
-			    in lives in Settings › General › Account. No divider. Bottom spacing
-			    stays inside the footer so there is no empty strip beneath it. */}
+			{/* Footer: update rows on top, then one row with the account on the
+			    left and the Mobile menu (Connect mobile, Stay Awake) and Settings
+			    as icons. No divider. Bottom spacing stays inside the footer so
+			    there is no empty strip beneath it. */}
 			<SidebarFooter
 				className="relative mt-auto gap-0 overflow-hidden px-2 !pb-2 !pt-0 transition-[padding] duration-moderate ease-linear group-data-[collapsible=icon]:min-h-20 group-data-[collapsible=icon]:items-center group-data-[collapsible=icon]:overflow-visible group-data-[collapsible=icon]:px-1.5 group-data-[collapsible=icon]:!pb-2 group-data-[collapsible=icon]:!pt-1.5"
 			>
@@ -1728,7 +1677,7 @@ export const Sidebar = memo(function Sidebar({
 							</Pressable>
 						</div>
 					) : (
-						<FooterBottomRow
+						<FooterAccountRow
 							onConnectMobile={() => selection.goConnectMobile()}
 							onOpenSettings={() => selection.goGlobalSettings()}
 							onOpenUsage={selection.goUsage}
@@ -1752,6 +1701,8 @@ export const Sidebar = memo(function Sidebar({
 							status={updateStatus}
 							tabIndex={isCollapsed ? 0 : -1}
 						/>
+						<CloudSignInRailButton tabIndex={isCollapsed ? 0 : -1} />
+						<CloudAccountRailButton tabIndex={isCollapsed ? 0 : -1} />
 						<Tooltip>
 							<TooltipTrigger asChild>
 								<Pressable
@@ -3815,11 +3766,73 @@ function SessionPinMark() {
 	);
 }
 
+// AO account sign-in is shared by Cloud execution and remote hosts.
+function CloudSignInRow({ tabIndex }: { tabIndex: number }) {
+	const { t } = useTranslation();
+	const { configured, status, signIn } = useCloudSession();
+	// Dev + loopback CP: open the local email/password dialog instead of WorkOS.
+	const { available: localAuthAvailable } = useCloudLocalAuth();
+	const openLocalSignIn = useLocalSignInDialogStore((s) => s.openDialog);
+	const onSignIn = () => (localAuthAvailable ? openLocalSignIn() : signIn());
+	if (!configured || status !== "unauthenticated") return null;
+
+	return (
+		<Pressable
+			aria-label={t("shell.signIn")}
+			data-ao-target="cloud-sign-in"
+			className={FOOTER_NAV_BUTTON_CLASS}
+			onClick={onSignIn}
+			tabIndex={tabIndex}
+			type="button"
+		>
+			<NavRowHighlight />
+			<span className="relative z-1 flex min-w-0 flex-1 items-center gap-2 [&_svg]:size-icon-sm [&_svg]:shrink-0">
+				<LogIn aria-hidden="true" />
+				<span className="truncate tracking-tight">{t("shell.signIn")}</span>
+			</span>
+		</Pressable>
+	);
+}
+
+// Icon-rail variant for the collapsed sidebar.
+function CloudSignInRailButton({ tabIndex }: { tabIndex: number }) {
+	const { t } = useTranslation();
+	const { configured, status, signIn } = useCloudSession();
+	// Dev + loopback CP: open the local email/password dialog instead of WorkOS.
+	const { available: localAuthAvailable } = useCloudLocalAuth();
+	const openLocalSignIn = useLocalSignInDialogStore((s) => s.openDialog);
+	const onSignIn = () => (localAuthAvailable ? openLocalSignIn() : signIn());
+	if (!configured || status !== "unauthenticated") return null;
+
+	return (
+		<Tooltip>
+			<TooltipTrigger asChild>
+				<Pressable
+					aria-label={t("shell.signIn")}
+					data-ao-target="cloud-sign-in"
+					className={FOOTER_RAIL_BUTTON_CLASS}
+					onClick={onSignIn}
+					tabIndex={tabIndex}
+					type="button"
+				>
+					<NavRowHighlight />
+					<span className="relative z-1 grid place-items-center [&_svg]:size-icon-md">
+						<LogIn aria-hidden="true" />
+					</span>
+				</Pressable>
+			</TooltipTrigger>
+			<TooltipContent side="right">{t("shell.signIn")}</TooltipContent>
+		</Tooltip>
+	);
+}
+
 /**
- * The footer's bottom row: the labelled Settings row, then Usage and the Mobile
- * menu as icons. Signing in and the account live in Settings › General › Account.
+ * The footer's bottom row: the account on the left, then Usage, the Mobile
+ * menu and Settings as icons. Without AO Cloud the left side is the labelled
+ * Settings row instead, so Settings never shows twice. While the cloud session
+ * is still loading the left side stays empty at full height, so nothing moves.
  */
-function FooterBottomRow({
+function FooterAccountRow({
 	onConnectMobile,
 	onOpenSettings,
 	onOpenUsage,
@@ -3833,24 +3846,34 @@ function FooterBottomRow({
 	usageActive: boolean;
 }) {
 	const { t } = useTranslation();
+	const { configured } = useCloudSession();
 
 	return (
 		<div className={FOOTER_BOTTOM_ROW_CLASS}>
-			<div className="flex min-w-0 flex-1">
-				<Pressable
-					data-telemetry-id="sidebar.settings"
-					aria-label={t("shell.settings")}
-					className={FOOTER_NAV_BUTTON_CLASS}
-					onClick={onOpenSettings}
-					tabIndex={tabIndex}
-					type="button"
-				>
-					<NavRowHighlight />
-					<span className="relative z-[1] flex min-w-0 flex-1 items-center gap-2 [&_svg]:size-icon-sm [&_svg]:shrink-0">
-						<Settings aria-hidden="true" />
-						<span className="truncate tracking-tight">{t("shell.settings")}</span>
-					</span>
-				</Pressable>
+			{/* Held at the Sign in row's 36px, so signing in, loading and the 30px
+			    avatar all keep the row (and the sidebar above it) still. */}
+			<div className="flex h-9 min-w-0 flex-1 items-center">
+				{configured ? (
+					<>
+						<CloudSignInRow tabIndex={tabIndex} />
+						<CloudAccountRow tabIndex={tabIndex} />
+					</>
+				) : (
+					<Pressable
+						data-telemetry-id="sidebar.settings"
+						aria-label={t("shell.settings")}
+						className={FOOTER_NAV_BUTTON_CLASS}
+						onClick={onOpenSettings}
+						tabIndex={tabIndex}
+						type="button"
+					>
+						<NavRowHighlight />
+						<span className="relative z-[1] flex min-w-0 flex-1 items-center gap-2 [&_svg]:size-icon-sm [&_svg]:shrink-0">
+							<Settings aria-hidden="true" />
+							<span className="truncate tracking-tight">{t("shell.settings")}</span>
+						</span>
+					</Pressable>
+				)}
 			</div>
 			<Tooltip>
 				<TooltipTrigger asChild>
@@ -3873,6 +3896,26 @@ function FooterBottomRow({
 				<TooltipContent>{t("usage.title")}</TooltipContent>
 			</Tooltip>
 			<FooterMobileMenu onConnectMobile={onConnectMobile} tabIndex={tabIndex} />
+			{configured ? (
+				<Tooltip>
+					<TooltipTrigger asChild>
+						<Button
+							data-telemetry-id="sidebar.settings"
+							aria-label={t("shell.settings")}
+							onClick={onOpenSettings}
+							tabIndex={tabIndex}
+							className="size-7.5"
+							size="none"
+							variant="ghost"
+						>
+							<span className="relative z-1 grid place-items-center">
+								<Settings aria-hidden="true" />
+							</span>
+						</Button>
+					</TooltipTrigger>
+					<TooltipContent shortcut="open-settings">{t("shell.settings")}</TooltipContent>
+				</Tooltip>
+			) : null}
 		</div>
 	);
 }
@@ -3952,6 +3995,242 @@ function FooterMobileMenu({ onConnectMobile, tabIndex }: { onConnectMobile: () =
 				<DropdownMenuSeparator />
 				<AwakeMenuItem stay={stay} />
 			</DropdownMenuContent>
+		</DropdownMenu>
+	);
+}
+
+/**
+ * The signed-in account's menu; shared by the footer row and the icon rail.
+ * The header carries the full name, email and plan, which the one-line footer
+ * row leaves out so nothing there has to truncate.
+ */
+function CloudAccountMenuContent({ side, onSignOut }: { side: "top" | "right"; onSignOut: () => void }) {
+	const { t } = useTranslation();
+	const { session } = useCloudSession();
+	// The plan badge is self-serve billing only; a contract org has no plan to show.
+	const billing = useCloudBilling();
+	const plan = billing.offering.selfServeBilling ? paidPlanBadge(billing.data) : null;
+	const name = accountName(session?.user);
+	const email = session?.user.email;
+	return (
+		<DropdownMenuContent side={side} align={side === "top" ? "start" : "end"} sideOffset={8} collisionPadding={8} className="w-56">
+			<div className="flex items-center gap-2.5 px-2 py-1.5">
+				<AccountAvatar size="lg" user={session?.user} />
+				<div className="flex min-w-0 flex-1 flex-col leading-tight">
+					<span className="flex min-w-0 items-center gap-1.5 text-sm font-medium text-foreground">
+						<span className="break-words">{name}</span>
+						{plan ? (
+							<span className="shrink-0 rounded-full bg-status-working px-1.5 text-caption font-medium leading-4 text-white">
+								{plan}
+							</span>
+						) : null}
+					</span>
+					{email && email !== name ? (
+						<span className="break-all text-caption text-muted-foreground">{email}</span>
+					) : null}
+				</div>
+			</div>
+			<DropdownMenuSeparator />
+			<DropdownMenuItem onSelect={onSignOut} variant="destructive">
+				<LogOut aria-hidden="true" />
+				{t("shell.signOut")}
+			</DropdownMenuItem>
+		</DropdownMenuContent>
+	);
+}
+
+/**
+ * Sign out of Orchestrator Cloud after a confirmation, as logging out of an
+ * agent asks first. The dialog sits in the account menu's root, not its
+ * content: the content unmounts as soon as the menu closes.
+ */
+function useConfirmedCloudSignOut() {
+	const { t } = useTranslation();
+	const { signOut } = useCloudSession();
+	const [open, setOpen] = useState(false);
+	const [busy, setBusy] = useState(false);
+	const [error, setError] = useState<string | null>(null);
+	const confirm = () => {
+		setBusy(true);
+		setError(null);
+		void signOut()
+			.then(() => setOpen(false), (failure: unknown) => setError(failure instanceof Error ? failure.message : String(failure)))
+			.finally(() => setBusy(false));
+	};
+	const dialog = (
+		<ConfirmDialog
+			open={open}
+			title={t("shell.signOutConfirmTitle")}
+			description={t("shell.signOutConfirmDescription")}
+			confirmLabel={t("shell.signOut")}
+			destructive
+			busy={busy}
+			error={error}
+			onConfirm={confirm}
+			onOpenChange={(next) => {
+				setOpen(next);
+				if (!next) setError(null);
+			}}
+		/>
+	);
+	return { requestSignOut: () => setOpen(true), signOutDialog: dialog };
+}
+
+// CloudAccountRow: the avatar alone for an existing cloud session (the
+// signed-in state), opening the account menu. The name, email and plan live in
+// the menu header, so the footer row never truncates a name.
+// The sign-in entry point is CloudSignInRow.
+function CloudAccountRow({ tabIndex }: { tabIndex: number }) {
+	const { t } = useTranslation();
+	const { configured, session, status } = useCloudSession();
+	const { requestSignOut, signOutDialog } = useConfirmedCloudSignOut();
+	if (!configured || status !== "authenticated") return null;
+	const email = session?.user.email;
+
+	return (
+		<DropdownMenu>
+			<DropdownMenuTrigger asChild>
+				<Button
+					aria-label={t("shell.signedInAs", {
+						email: email ?? "Orchestrator Cloud",
+					})}
+					// Centres the avatar under the nav and project row icons.
+					className="size-7.5 ml-0.75"
+					size="none"
+					tabIndex={tabIndex}
+					variant="ghost"
+				>
+					<AccountAvatar size="sm" user={session?.user} />
+				</Button>
+			</DropdownMenuTrigger>
+			<CloudAccountMenuContent side="top" onSignOut={requestSignOut} />
+			{signOutDialog}
+		</DropdownMenu>
+	);
+}
+
+/** The signed-in person's name, falling back to their email. */
+function accountName(user: { displayName?: string; email?: string } | undefined): string {
+	const display = user?.displayName?.trim();
+	if (display && display !== user?.email) return display;
+	return user?.email ?? "Orchestrator Cloud";
+}
+
+// Every account avatar shows the same picture, so one that loads tells the
+// others to retry a load that failed: the footer's avatar lives as long as the
+// window, and opening the account menu draws the picture again.
+const accountAvatarLoads = new EventTarget();
+
+/**
+ * The profile picture from the sign-in provider, over the person's initials,
+ * which stay while the picture loads and when it cannot. A failed load is
+ * retried when the network comes back or another copy of the picture loads.
+ */
+function AccountAvatar({
+	size = "md",
+	user,
+}: {
+	size?: "md" | "sm" | "lg";
+	user: { displayName?: string; email?: string; avatarUrl?: string } | undefined;
+}) {
+	const url = user?.avatarUrl;
+	const [loadedUrl, setLoadedUrl] = useState<string>();
+	const [failedUrl, setFailedUrl] = useState<string>();
+	useEffect(() => {
+		if (!failedUrl) return;
+		const retry = () => setFailedUrl(undefined);
+		window.addEventListener("online", retry);
+		accountAvatarLoads.addEventListener(failedUrl, retry);
+		return () => {
+			window.removeEventListener("online", retry);
+			accountAvatarLoads.removeEventListener(failedUrl, retry);
+		};
+	}, [failedUrl]);
+	const sizeClass = size === "lg" ? "size-6" : size === "sm" ? "size-5" : "size-icon-sm";
+	const showImage = Boolean(url) && failedUrl !== url;
+	const loaded = showImage && loadedUrl === url;
+	const markLoaded = (loadedSrc: string) => {
+		setLoadedUrl(loadedSrc);
+		accountAvatarLoads.dispatchEvent(new Event(loadedSrc));
+	};
+	const image = showImage && url ? (
+		<img
+			key={url}
+			src={url}
+			alt=""
+			aria-hidden="true"
+			referrerPolicy="no-referrer"
+			className={cn(sizeClass, "shrink-0 rounded-full object-cover", !loaded && "invisible absolute inset-0")}
+			onLoad={() => markLoaded(url)}
+			onError={() => {
+				setLoadedUrl(undefined);
+				setFailedUrl(url);
+			}}
+			// A cached picture can finish before React attaches onLoad.
+			ref={(node) => {
+				if (node?.complete && node.naturalWidth > 0 && loadedUrl !== url) markLoaded(url);
+			}}
+		/>
+	) : null;
+	return (
+		<span className="relative inline-grid shrink-0 place-items-center">
+			{loaded ? null : <AccountInitials sizeClass={sizeClass} size={size} user={user} />}
+			{image}
+		</span>
+	);
+}
+
+function AccountInitials({ size, sizeClass, user }: { size: "md" | "sm" | "lg"; sizeClass: string; user: { displayName?: string; email?: string } | undefined }) {
+	const source = accountName(user);
+	const initials = source.includes("@")
+		? source.charAt(0).toUpperCase()
+		: source.split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part.charAt(0).toUpperCase()).join("");
+	if (!initials) {
+		return size === "lg" ? (
+			<span aria-hidden="true" className="grid size-6 shrink-0 place-items-center rounded-full bg-raised text-settings-label [&_svg]:size-icon-sm">
+				<User />
+			</span>
+		) : <User aria-hidden="true" />;
+	}
+	return (
+		<span aria-hidden="true" className={cn(sizeClass, "grid shrink-0 place-items-center rounded-full bg-raised text-caption font-medium leading-none text-settings-label")}>
+			{initials}
+		</span>
+	);
+}
+
+// Icon-rail variant for collapsed sidebar.
+function CloudAccountRailButton({ tabIndex }: { tabIndex: number }) {
+	const { t } = useTranslation();
+	const { configured, session, status } = useCloudSession();
+	const { requestSignOut, signOutDialog } = useConfirmedCloudSignOut();
+	if (!configured || status !== "authenticated") return null;
+	const label = t("shell.signedInAs", {
+		email: session?.user.email ?? "Orchestrator Cloud",
+	});
+
+	return (
+		<DropdownMenu>
+			<Tooltip>
+				<TooltipTrigger asChild>
+					<DropdownMenuTrigger asChild>
+						<Pressable
+							aria-label={label}
+							className={FOOTER_RAIL_BUTTON_CLASS}
+							tabIndex={tabIndex}
+							type="button"
+						>
+							<NavRowHighlight />
+							<span className="relative z-1 grid place-items-center [&_svg]:size-icon-md">
+								<AccountAvatar user={session?.user} />
+							</span>
+						</Pressable>
+					</DropdownMenuTrigger>
+				</TooltipTrigger>
+				<TooltipContent side="right">{label}</TooltipContent>
+			</Tooltip>
+			<CloudAccountMenuContent side="right" onSignOut={requestSignOut} />
+			{signOutDialog}
 		</DropdownMenu>
 	);
 }
