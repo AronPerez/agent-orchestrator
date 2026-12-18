@@ -1,6 +1,7 @@
 package sessionmanager
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/lifecycle"
+	"github.com/aoagents/agent-orchestrator/backend/internal/observe/trackerintake"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/sqlitetest"
@@ -651,7 +653,7 @@ func TestTicketOwnershipKillChecksBeforeProvisionCancellation(t *testing.T) {
 func TestTicketOwnershipReleasedWorkspaceRemainsReserved(t *testing.T) {
 	m, st, db, rec, _, ws := ticketOwnershipFixture(t, "failed", "terminated", "matching")
 	ctx := context.Background()
-	if _, err := db.ExecContext(ctx, `UPDATE tracker_intake_handled SET recovery_state=json_set(recovery_state,'$.capacityReleased',json('true'),'$.releasedRuntimeLaunchId','row-launch','$.releasedRuntimeHandleIds',json('["row-runtime"]')) WHERE session_id=?`, rec.ID); err != nil {
+	if _, err := db.ExecContext(ctx, `UPDATE tracker_intake_handled SET recovery_state=json_set(recovery_state,'$.capacityReleased',json('true'),'$.releasedRuntimeLaunchId','row-launch','$.releasedRuntimeHandleIds',json('["row-runtime"]'),'$.completedOwners',json('[{"handleId":"row-runtime","launchId":"row-launch"}]')) WHERE session_id=?`, rec.ID); err != nil {
 		t.Fatal(err)
 	}
 	seed := rec
@@ -688,7 +690,7 @@ func TestTicketOwnershipReleasedWorkspaceRemainsReserved(t *testing.T) {
 func TestTicketOwnershipFinishedCleanupReleasesWorkspaceFence(t *testing.T) {
 	m, st, db, rec, _, ws := ticketOwnershipFixture(t, "failed", "terminated", "matching")
 	ctx := context.Background()
-	if _, err := db.ExecContext(ctx, `UPDATE tracker_intake_handled SET recovery_state=json_set(recovery_state,'$.capacityReleased',json('true'),'$.releasedRuntimeLaunchId','row-launch','$.releasedRuntimeHandleIds',json('["row-runtime"]')) WHERE session_id=?`, rec.ID); err != nil {
+	if _, err := db.ExecContext(ctx, `UPDATE tracker_intake_handled SET recovery_state=json_set(recovery_state,'$.capacityReleased',json('true'),'$.releasedRuntimeLaunchId','row-launch','$.releasedRuntimeHandleIds',json('["row-runtime"]'),'$.completedOwners',json('[{"handleId":"row-runtime","launchId":"row-launch"}]')) WHERE session_id=?`, rec.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := m.Cleanup(ctx, "mer"); err != nil {
@@ -834,7 +836,7 @@ func TestTicketOwnershipStoppedReplacementChatClearsOnlyItsGeneration(t *testing
 			if _, err := db.ExecContext(ctx, `UPDATE sessions SET session_mode='chat',runtime_handle_id='',runtime_launch_id='',controller_generation='new-controller' WHERE id=?`, rec.ID); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := db.ExecContext(ctx, `UPDATE tracker_intake_handled SET recovery_state=json_set(json_remove(recovery_state,'$.runtimeLaunchId','$.runtimeHandleIds'),'$.deliveryPossible',json('true'),'$.controllerPossible',json('true'),'$.controllerGeneration','old-controller','$.capacityReleased',json('true'),'$.releasedControllerGeneration','old-controller') WHERE session_id=?`, rec.ID); err != nil {
+			if _, err := db.ExecContext(ctx, `UPDATE tracker_intake_handled SET recovery_state=json_set(json_remove(recovery_state,'$.runtimeLaunchId','$.runtimeHandleIds'),'$.deliveryPossible',json('true'),'$.controllerPossible',json('true'),'$.controllerGeneration','old-controller','$.capacityReleased',json('true'),'$.releasedControllerGeneration','old-controller','$.completedOwners',json('[{"controllerGeneration":"old-controller"}]')) WHERE session_id=?`, rec.ID); err != nil {
 				t.Fatal(err)
 			}
 			launcher := &recordingLauncher{}
@@ -902,8 +904,8 @@ func TestTicketOwnershipReapTargetsOnlyProvedCurrentLeak(t *testing.T) {
 				t.Fatalf("targeted leak cleanup runtimes=%d want%d workspaces=%d", rt.destroyed, want, ws.destroyed)
 			}
 			owner, found, err := st.GetTrackerIntakeOwnership(ctx, rec.ID)
-			if err != nil || !found || !owner.HoldsCapacity() {
-				t.Fatal("capacity freed before fresh stop proof")
+			if err != nil || !found || owner.HoldsCapacity() != (proof == "unknown reservation") {
+				t.Fatal("capacity did not match independently completed teardown")
 			}
 			if proof == "absent reservation" {
 				rt.fencedResults["row-runtime"] = ports.FencedProbeResult{Liveness: ports.FencedDead, Reason: ports.FencedReasonExactAbsent}
@@ -1092,5 +1094,778 @@ func TestTicketOwnershipFailedChatStopPreservesCleanupAndCapacity(t *testing.T) 
 	seed.Metadata = domain.SessionMetadata{}
 	if _, err = st.CreateTrackerIntakeSession(ctx, seed, domain.AutomatedSessionLimits{MaxConcurrent: 1, MaxStartsPerPass: 1}); !errors.Is(err, ports.ErrAutomatedSessionCapacity) {
 		t.Fatalf("unconfirmed controller stop freed slot: %v", err)
+	}
+}
+
+func TestTicketReleaseOrderingQuitFailureKeepsOwners(t *testing.T) {
+	for _, state := range []string{"pending", "failed", "pending then health"} {
+		for _, probe := range []string{"exited child", "inconclusive"} {
+			t.Run(state+"/"+probe, func(t *testing.T) {
+				claim := state
+				if state == "pending then health" {
+					claim = "pending"
+				}
+				m, st, _, rec, rt, ws := ticketOwnershipFixture(t, claim, "live", "matching")
+				ctx := context.Background()
+				rec.Activity.State = domain.ActivityExited
+				if err := st.UpdateSession(ctx, rec); err != nil {
+					t.Fatal(err)
+				}
+				rt.aliveByHandle = map[string]bool{"row-runtime": true}
+				rt.destroyErr = errors.New("terminal host did not stop")
+				rt.fencedResult = ports.FencedProbeResult{Liveness: ports.FencedDead, Reason: ports.FencedReasonExactExited}
+				if probe == "inconclusive" {
+					rt.fencedResult = ports.FencedProbeResult{Liveness: ports.FencedUnknown, Reason: ports.FencedReasonProbeFailed}
+				}
+				if err := m.StopAgentsForQuit(ctx); err == nil {
+					t.Fatal("fixture failed to inject desktop quit stop failure")
+				}
+				current, found, err := st.GetSession(ctx, rec.ID)
+				if err != nil || !found || !current.RuntimeReleased() || !rt.aliveByHandle["row-runtime"] {
+					t.Fatalf("quit did not retain actual stop intent and host: %+v %v", current, err)
+				}
+				quitDestroys := rt.destroyed
+				if state == "pending then health" {
+					_ = m.checkSessionHealth(ctx, current)
+					owner, _, e := st.GetTrackerIntakeOwnership(ctx, rec.ID)
+					if e != nil {
+						t.Fatal(e)
+					}
+					if owner.Recovery.CapacityReleased && probe == "inconclusive" {
+						t.Error("health promoted intent/child exit into completed release")
+					}
+				}
+				for restart := range 2 {
+					next := New(Deps{Store: st, Runtime: rt, Workspace: ws, Agents: fakeAgents{}, Lifecycle: lifecycle.New(st, nil), DataDir: m.dataDir, BackgroundContext: ctx})
+					if err := next.PrepareTrackerIntake(ctx); err != nil {
+						t.Fatal(err)
+					}
+					owner, found, e := st.GetTrackerIntakeOwnership(ctx, rec.ID)
+					if e != nil || !found {
+						t.Fatal(e)
+					}
+					if owner.HoldsCapacity() == (probe == "exited child") {
+						t.Errorf("restart%d treated pre-stop row marker as release", restart)
+					}
+					for _, action := range []ticketOwnershipAction{ticketCleanup, ticketRelaunch} {
+						if _, _, e = next.checkTicketOwnership(ctx, rec.ID, action); e == nil {
+							t.Errorf("restart%d action%d skipped unconfirmed host", restart, action)
+						}
+					}
+					if rt.destroyed != quitDestroys || ws.destroyed != 0 || rt.created != 0 {
+						t.Fatal("restart/proof check changed resources")
+					}
+					m = next
+				}
+				seed := rec
+				seed.Metadata = domain.SessionMetadata{}
+				seed.IsTerminated = false
+				seed.IssueID = "github:acme/mer#next"
+				if _, err = st.CreateTrackerIntakeSession(ctx, seed, domain.AutomatedSessionLimits{MaxConcurrent: 1, MaxStartsPerPass: 1}); (probe == "inconclusive" && !errors.Is(err, ports.ErrAutomatedSessionCapacity)) || (probe == "exited child" && err != nil) {
+					t.Errorf("failed quit freed transactional capacity: %v", err)
+				}
+				_, _, _ = m.RollbackSpawn(ctx, rec.ID)
+				if rt.destroyed != quitDestroys || ws.destroyed != 0 || rt.created != 0 {
+					t.Error("rollback skipped the unconfirmed owner")
+				}
+			})
+		}
+	}
+}
+
+func TestTicketReleaseOrderingDoesNotInferCompletion(t *testing.T) {
+	for _, state := range []string{"pending", "failed"} {
+		for _, kind := range []string{"row intent", "legacy release", "extra handle", "partial completion", "other generation"} {
+			t.Run(state+"/"+kind, func(t *testing.T) {
+				m, st, _, rec, rt, _ := ticketOwnershipFixture(t, "pending", "live", "matching")
+				ctx := context.Background()
+				rec.Activity.State = domain.ActivityExited
+				if err := st.UpdateSession(ctx, rec); err != nil {
+					t.Fatal(err)
+				}
+				owner := trackerIntakeRecoveryForWorkspace(workspaceInfo(rec))
+				owner.RuntimeLaunchID = "row-launch"
+				owner.RuntimeHandleIDs = []string{"row-runtime"}
+				switch kind {
+				case "row intent":
+					if ok, e := st.SetSessionRuntimeReleased(ctx, rec.ID, "row-launch"); e != nil || !ok {
+						t.Fatal(e)
+					}
+				case "legacy release":
+					owner.CapacityReleased = true
+					owner.ReleasedRuntimeLaunchID = "row-launch"
+					owner.ReleasedRuntimeHandleIDs = []string{"row-runtime"}
+				case "extra handle":
+					owner.RuntimeHandleIDs = append(owner.RuntimeHandleIDs, "absent-extra")
+					owner.CapacityReleased = true
+					owner.ReleasedRuntimeLaunchID = "row-launch"
+					owner.ReleasedRuntimeHandleIDs = []string{"row-runtime"}
+				case "partial completion":
+					owner.RuntimeHandleIDs = append(owner.RuntimeHandleIDs, "absent-extra")
+					owner.RuntimeTeardownCompletedLaunchID = "row-launch"
+					owner.RuntimeTeardownCompletedHandleIDs = []string{"row-runtime"}
+				case "other generation":
+					owner.RuntimeLaunchID = "other-launch"
+					owner.RuntimeHandleIDs = []string{"absent-other"}
+					owner.CapacityReleased = true
+					owner.ReleasedRuntimeLaunchID = "row-launch"
+					owner.ReleasedRuntimeHandleIDs = []string{"row-runtime"}
+				}
+				if err := st.ReserveTrackerIntakeRecovery(ctx, rec.ID, owner); err != nil {
+					t.Fatal(err)
+				}
+				if state == "failed" {
+					if err := st.FailTrackerIntakeSession(ctx, rec.ID, time.Now()); err != nil {
+						t.Fatal(err)
+					}
+				}
+				rt.aliveByHandle = map[string]bool{"row-runtime": true}
+				rt.fencedResult = ports.FencedProbeResult{Liveness: ports.FencedDead, Reason: ports.FencedReasonExactExited}
+				rt.fencedResults = map[string]ports.FencedProbeResult{"absent-extra": {Liveness: ports.FencedDead, Reason: ports.FencedReasonExactAbsent}, "absent-other": {Liveness: ports.FencedDead, Reason: ports.FencedReasonExactAbsent}}
+				if err := m.markTrackerIntakeCapacityReleased(ctx, rec.ID); err != nil {
+					t.Errorf("independent agent stop proof refused: %v", err)
+				}
+				after, _, err := st.GetTrackerIntakeOwnership(ctx, rec.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if after.HoldsCapacity() {
+					t.Error("exact stopped agents retained slot")
+				}
+				for _, o := range after.Owners() {
+					if o.HandleID == "row-runtime" && o.Released {
+						t.Error("child exit inferred host teardown")
+					}
+				}
+				var raw map[string]any
+				if err = json.Unmarshal([]byte(after.RecoveryState), &raw); err != nil {
+					t.Fatal(err)
+				}
+				if raw["runtimeTeardownCompletedLaunchId"] == "other-launch" {
+					t.Error("inferred completion of a different reserved generation")
+				}
+			})
+		}
+	}
+}
+
+func TestTicketReleaseOrderingMissingChatAdapterIsNotStopped(t *testing.T) {
+	for _, state := range []string{"pending", "failed"} {
+		t.Run(state, func(t *testing.T) {
+			m, st, db, rec, _, ws := ticketOwnershipFixture(t, state, "live", "matching")
+			ctx := context.Background()
+			if _, err := db.ExecContext(ctx, `UPDATE sessions SET session_mode='chat',runtime_handle_id='',runtime_launch_id='',controller_generation='controller-A' WHERE id=?`, rec.ID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.ExecContext(ctx, `UPDATE tracker_intake_handled SET recovery_state=json_set(json_remove(recovery_state,'$.runtimeLaunchId','$.runtimeHandleIds'),'$.controllerPossible',json('true'),'$.controllerGeneration','controller-A') WHERE session_id=?`, rec.ID); err != nil {
+				t.Fatal(err)
+			}
+			current, _, err := st.GetSession(ctx, rec.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = m.stopSourceController(ctx, current); err == nil {
+				t.Error("missing adapter reported confirmed controller stop")
+			}
+			if err = m.markTrackerIntakeCapacityReleasedAfterControllerStop(ctx, rec.ID); err == nil {
+				t.Error("missing adapter persisted controller stop proof")
+			}
+			o, _, err := st.GetTrackerIntakeOwnership(ctx, rec.ID)
+			if err != nil || !o.HoldsCapacity() || ws.destroyed != 0 {
+				t.Fatalf("missing Chat adapter cleared owner: %+v %v", o, err)
+			}
+		})
+	}
+}
+
+func TestTicketReleaseOrderingExplicitResumeBoundary(t *testing.T) {
+	for _, variant := range []string{"in place", "implicit restore", "no restarter", "unsafe restarter", "unknown", "replacement", "intent", "extra handle", "failed", "occupancy changed"} {
+		t.Run(variant, func(t *testing.T) {
+			ctx := context.Background()
+			st := newFakeStore()
+			id := domain.SessionID("mer-1")
+			issue := domain.IssueID("github:acme/mer#119")
+			rec := domain.SessionRecord{ID: id, ProjectID: "mer", IssueID: issue, Kind: domain.KindWorker, Harness: domain.HarnessCodex, Activity: domain.Activity{State: domain.ActivityExited}, Metadata: domain.SessionMetadata{WorkspacePath: "/ws/mer-1", Branch: "b", Prompt: "continue the task", RuntimeHandleID: "h1", RuntimeLaunchID: "stopped-launch"}}
+			st.sessions[id] = rec
+			st.trackerIntakePending["mer\x00"+string(issue)] = id
+			r := domain.TrackerIntakeRecoveryReservation{WorkspacePath: "/ws/mer-1", RuntimeLaunchID: "stopped-launch", RuntimeHandleIDs: []string{"h1"}, CapacityReleased: true, ReleasedRuntimeLaunchID: "stopped-launch", CleanupConfirmed: true}
+			base := &fakeRuntime{aliveByHandle: map[string]bool{"h1": true}, exitedLaunches: map[string]bool{"stopped-launch": true}}
+			if variant == "unknown" {
+				base.exitedLaunches = nil
+				base.fencedResult = ports.FencedProbeResult{Liveness: ports.FencedUnknown, Reason: ports.FencedReasonProbeFailed}
+			}
+			if variant == "replacement" {
+				r.RuntimeLaunchID = "other"
+			}
+			if variant == "intent" {
+				rec.Metadata.RuntimeReleasedLaunchID = rec.Metadata.RuntimeLaunchID
+				st.sessions[id] = rec
+			}
+			if variant == "extra handle" {
+				r.RuntimeHandleIDs = append(r.RuntimeHandleIDs, "unproved")
+			}
+			if variant == "failed" {
+				delete(st.trackerIntakePending, "mer\x00"+string(issue))
+				st.trackerIntakeHandled["mer\x00"+string(issue)] = id
+				r.Failed = "interrupted"
+			}
+			st.trackerIntakeRecovery[id] = r
+			restart := &fakeRestartRuntime{fakeRuntime: base, restartErr: fakeRuntimeEffectError{err: errors.New("sentinel before effect"), effect: ports.RuntimeEffectNone}}
+			var rt runtimeController = restart
+			if variant == "no restarter" {
+				rt = base
+			}
+			if variant == "unsafe restarter" {
+				rt = &unsafeTicketRestart{fakeRestartRuntime: restart}
+			}
+			if variant == "occupancy changed" {
+				rt = &changingTicketRestart{fakeRestartRuntime: restart, store: st, id: id}
+			}
+			ws := &fakeWorkspace{}
+			m := New(Deps{Runtime: rt, Store: st, Workspace: ws, Agents: singleAgent{agent: &recordingAgent{}}, Messenger: &fakeMessenger{}, Lifecycle: &fakeLCM{store: st}, LookPath: func(string) (string, error) { return "/bin/true", nil }})
+			if variant == "implicit restore" {
+				_, _ = m.RestoreWithMode(ctx, id)
+			} else {
+				_, _ = m.ResumeAgentWithMode(ctx, id)
+			}
+			want := 0
+			if variant == "in place" {
+				want = 1
+			}
+			if restart.restarted != want || base.destroyed != 0 || base.created != 0 {
+				t.Errorf("restart=%d want=%d destroy/create=%d/%d", restart.restarted, want, base.destroyed, base.created)
+			}
+			if variant != "in place" && ws.destroyed != 0 {
+				t.Error("refused operation destroyed workspace")
+			}
+			if variant == "in place" && !reflect.DeepEqual(st.trackerIntakeRecovery[id], r) {
+				t.Error("no-effect restart changed fence")
+			}
+		})
+	}
+}
+
+type unsafeTicketRestart struct{ *fakeRestartRuntime }
+
+func (*unsafeTicketRestart) CanRestartInPlace(ports.RuntimeHandle) bool { return false }
+
+type changingTicketRestart struct {
+	*fakeRestartRuntime
+	store  *fakeStore
+	id     domain.SessionID
+	checks int
+}
+
+func (r *changingTicketRestart) IsAlive(ctx context.Context, h ports.RuntimeHandle) (bool, error) {
+	r.checks++
+	if r.checks >= 2 {
+		rec := r.store.sessions[r.id]
+		rec.Metadata.RuntimeLaunchID = "replacement"
+		r.store.sessions[r.id] = rec
+	}
+	return r.fakeRuntime.IsAlive(ctx, h)
+}
+
+func ticketTestHasStoppedOwner(r domain.TrackerIntakeRecoveryReservation, handle, launch string) bool {
+	data, _ := json.Marshal(r)
+	var value struct {
+		Owners []struct {
+			Handle string `json:"handleId"`
+			Launch string `json:"launchId"`
+		} `json:"completedOwners"`
+	}
+	_ = json.Unmarshal(data, &value)
+	for _, owner := range value.Owners {
+		if owner.Handle == handle && owner.Launch == launch {
+			return true
+		}
+	}
+	return false
+}
+
+func TestTicketReleaseOrderingPartialProofWriteFailureHolds(t *testing.T) {
+	m, st, db, rec, rt, ws := ticketOwnershipFixture(t, "pending", "live", "matching")
+	ctx := context.Background()
+	r, _, err := st.GetPendingTrackerIntakeRecovery(ctx, rec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.RuntimeHandleIDs = append(r.RuntimeHandleIDs, "unresolved")
+	r.CapacityReleased = true
+	r.ReleasedRuntimeLaunchID = "row-launch"
+	if err = st.ReserveTrackerIntakeRecovery(ctx, rec.ID, r); err != nil {
+		t.Fatal(err)
+	}
+	rt.fencedResults = map[string]ports.FencedProbeResult{"row-runtime": {Liveness: ports.FencedDead, Reason: ports.FencedReasonExactAbsent}, "unresolved": {Liveness: ports.FencedUnknown, Reason: ports.FencedReasonProbeFailed}}
+	rt.aliveByHandle = map[string]bool{"unresolved": true}
+	if _, err = db.ExecContext(ctx, `CREATE TRIGGER fail_owner_proof BEFORE UPDATE OF recovery_state ON tracker_intake_handled WHEN json_extract(NEW.recovery_state,'$.completedOwners') IS NOT NULL BEGIN SELECT RAISE(FAIL,'completion write failed'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err = m.PrepareTrackerIntake(ctx); err == nil {
+		t.Fatal("failed completion write opened dispatch")
+	}
+	o, _, err := st.GetTrackerIntakeOwnership(ctx, rec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !o.HoldsCapacity() || ticketTestHasStoppedOwner(o.Recovery, "row-runtime", "row-launch") {
+		t.Fatal("failed write released proof")
+	}
+	if _, err = db.ExecContext(ctx, `DROP TRIGGER fail_owner_proof`); err != nil {
+		t.Fatal(err)
+	}
+	if err = m.PrepareTrackerIntake(ctx); err != nil {
+		t.Fatal(err)
+	}
+	o, _, err = st.GetTrackerIntakeOwnership(ctx, rec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !o.HoldsCapacity() || !ticketTestHasStoppedOwner(o.Recovery, "row-runtime", "row-launch") || ticketTestHasStoppedOwner(o.Recovery, "unresolved", "row-launch") {
+		t.Fatalf("partial proof was lost or widened: %+v", o.Recovery)
+	}
+	for _, action := range []ticketOwnershipAction{ticketCleanup, ticketRelaunch} {
+		if _, _, err = m.checkTicketOwnership(ctx, rec.ID, action); err == nil {
+			t.Errorf("partial proof bypassed action%d", action)
+		}
+	}
+	if _, _, err = m.RollbackSpawn(ctx, rec.ID); err == nil {
+		t.Error("partial proof bypassed rollback")
+	}
+	seed := domain.SessionRecord{ProjectID: "mer", IssueID: "github:acme/mer#2", Kind: domain.KindWorker, Harness: domain.HarnessFake, CreatedAt: time.Now(), UpdatedAt: time.Now()}
+	if _, err = st.CreateTrackerIntakeSession(ctx, seed, domain.AutomatedSessionLimits{MaxConcurrent: 1, MaxStartsPerPass: 1}); !errors.Is(err, ports.ErrAutomatedSessionCapacity) {
+		t.Errorf("partial capacity: %v", err)
+	}
+	rt.fencedResults["unresolved"] = ports.FencedProbeResult{Liveness: ports.FencedDead, Reason: ports.FencedReasonExactExited}
+	rt.aliveByHandle["unresolved"] = false
+	next := New(Deps{Store: st, Runtime: rt, Workspace: ws})
+	if err = next.PrepareTrackerIntake(ctx); err != nil {
+		t.Fatal(err)
+	}
+	o, _, err = st.GetTrackerIntakeOwnership(ctx, rec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.HoldsCapacity() || !ticketTestHasStoppedOwner(o.Recovery, "row-runtime", "row-launch") || !ticketTestHasStoppedOwner(o.Recovery, "unresolved", "row-launch") {
+		t.Fatalf("independent completion failed: %+v", o.Recovery)
+	}
+	if _, err = st.CreateTrackerIntakeSession(ctx, seed, domain.AutomatedSessionLimits{MaxConcurrent: 1, MaxStartsPerPass: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if rt.destroyed != 0 || rt.created != 0 || ws.destroyed != 0 {
+		t.Fatal("fresh proof performed cleanup")
+	}
+}
+
+func TestTicketReleaseOrderingKillDoesNotOmitIntentRow(t *testing.T) {
+	for _, state := range []string{"pending", "failed"} {
+		t.Run(state, func(t *testing.T) {
+			m, st, _, rec, rt, ws := ticketOwnershipFixture(t, state, "live", "replacement")
+			ctx := context.Background()
+			rec.Activity.State = domain.ActivityExited
+			if err := st.UpdateSession(ctx, rec); err != nil {
+				t.Fatal(err)
+			}
+			if ok, err := st.SetSessionRuntimeReleased(ctx, rec.ID, "row-launch"); err != nil || !ok {
+				t.Fatal(err)
+			}
+			rt.fencedResults = map[string]ports.FencedProbeResult{"reserved-runtime": {Liveness: ports.FencedDead, Reason: ports.FencedReasonExactAbsent}, "row-runtime": {Liveness: ports.FencedUnknown, Reason: ports.FencedReasonProbeFailed}}
+			rt.aliveByHandle = map[string]bool{"row-runtime": true}
+			if _, err := m.Kill(ctx, rec.ID); err == nil {
+				t.Error("Kill omitted intent-marked row owner")
+			}
+			after, _, err := st.GetSession(ctx, rec.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if after.IsTerminated || rt.destroyed != 0 || rt.created != 0 || ws.destroyed != 0 {
+				t.Errorf("collateral effects terminated=%t destroy/create/ws=%d/%d/%d", after.IsTerminated, rt.destroyed, rt.created, ws.destroyed)
+			}
+		})
+	}
+}
+
+func TestTicketReleaseOrderingSlotNeverAuthorizesResources(t *testing.T) {
+	for _, state := range []string{"pending", "failed"} {
+		for _, probe := range []string{"dead child", "live child", "unknown"} {
+			for _, hint := range []string{"row intent", "legacy ledger"} {
+				t.Run(state+"/"+probe+"/"+hint, func(t *testing.T) {
+					m, st, db, rec, rt, ws := ticketOwnershipFixture(t, state, "live", "matching")
+					ctx := context.Background()
+					rec.Activity.State = domain.ActivityExited
+					if err := st.UpdateSession(ctx, rec); err != nil {
+						t.Fatal(err)
+					}
+					if hint == "row intent" {
+						if ok, err := st.SetSessionRuntimeReleased(ctx, rec.ID, "row-launch"); err != nil || !ok {
+							t.Fatal(err)
+						}
+					} else {
+						if _, err := db.ExecContext(ctx, `UPDATE tracker_intake_handled SET recovery_state=json_set(recovery_state,'$.capacityReleased',json('true'),'$.releasedRuntimeLaunchId','row-launch','$.releasedRuntimeHandleIds',json('["row-runtime"]')) WHERE session_id=?`, rec.ID); err != nil {
+							t.Fatal(err)
+						}
+					}
+					rt.aliveByHandle = map[string]bool{"row-runtime": true}
+					rt.fencedResult = ports.FencedProbeResult{Liveness: ports.FencedDead, Reason: ports.FencedReasonExactExited}
+					if probe == "live child" {
+						rt.fencedResult = ports.FencedProbeResult{Liveness: ports.FencedAlive, Reason: ports.FencedReasonExactMatch}
+					}
+					if probe == "unknown" {
+						rt.fencedResult = ports.FencedProbeResult{Liveness: ports.FencedUnknown, Reason: ports.FencedReasonProbeFailed}
+					}
+					for restart := 0; restart < 2; restart++ {
+						if restart > 0 {
+							m = New(Deps{Store: st, Runtime: rt, Workspace: ws, Agents: fakeAgents{}, Messenger: &fakeMessenger{}, Lifecycle: lifecycle.New(st, nil)})
+						}
+						if err := m.PrepareTrackerIntake(ctx); err != nil {
+							t.Fatal(err)
+						}
+						o, _, err := st.GetTrackerIntakeOwnership(ctx, rec.ID)
+						if err != nil {
+							t.Fatal(err)
+						}
+						free := probe == "dead child"
+						if o.HoldsCapacity() == free || o.Recovery.CapacityReleased != free {
+							t.Errorf("slot free=%t hold=%t marker=%t", free, o.HoldsCapacity(), o.Recovery.CapacityReleased)
+						}
+						for _, owner := range o.Owners() {
+							if owner.Released {
+								t.Error("agent slot proof became host teardown proof")
+							}
+						}
+						for _, action := range []ticketOwnershipAction{ticketCleanup, ticketRelaunch} {
+							if _, _, err = m.checkTicketOwnership(ctx, rec.ID, action); err == nil {
+								t.Errorf("free slot authorized action%d", action)
+							}
+						}
+					}
+					seed := domain.SessionRecord{ProjectID: "mer", IssueID: "github:acme/mer#2", Kind: domain.KindWorker, Harness: domain.HarnessFake, CreatedAt: time.Now(), UpdatedAt: time.Now()}
+					_, err := st.CreateTrackerIntakeSession(ctx, seed, domain.AutomatedSessionLimits{MaxConcurrent: 1, MaxStartsPerPass: 1})
+					if (probe == "dead child" && err != nil) || (probe != "dead child" && !errors.Is(err, ports.ErrAutomatedSessionCapacity)) {
+						t.Errorf("slot admission: %v", err)
+					}
+					_, _ = m.RestoreWithMode(ctx, rec.ID)
+					if probe != "live child" {
+						_, _, _ = m.RollbackSpawn(ctx, rec.ID)
+					}
+					_, _ = m.Cleanup(ctx, "mer")
+					if rt.created != 0 || rt.destroyed != 0 || ws.destroyed != 0 || ws.createCount != 0 || len(ws.restoreConfigs) != 0 {
+						t.Fatal("slot credit permitted resource side effects")
+					}
+				})
+			}
+		}
+	}
+}
+
+type ticketHealthTracker struct{ ports.Tracker }
+
+func (ticketHealthTracker) List(context.Context, domain.TrackerRepo, domain.ListFilter) ([]domain.Issue, error) {
+	return []domain.Issue{{ID: domain.TrackerID{Provider: domain.TrackerProviderGitHub, Native: "acme/mer#2"}, State: domain.IssueOpen, Assignees: []string{"alice"}}, {ID: domain.TrackerID{Provider: domain.TrackerProviderGitHub, Native: "acme/mer#3"}, State: domain.IssueOpen, Assignees: []string{"alice"}}}, nil
+}
+
+type ticketHealthSpawner func(context.Context, ports.SpawnConfig) (domain.Session, int, int, error)
+
+func (f ticketHealthSpawner) Spawn(ctx context.Context, cfg ports.SpawnConfig) (domain.Session, int, int, error) {
+	return f(ctx, cfg)
+}
+
+func TestTicketReleaseOrderingHealthPromotionRetainsHostFence(t *testing.T) {
+	for _, delivered := range []bool{false, true} {
+		t.Run(fmt.Sprint(delivered), func(t *testing.T) {
+			m, st, _, rec, rt, ws := ticketOwnershipFixture(t, "pending", "live", "matching")
+			ctx := context.Background()
+			r, _, err := st.GetPendingTrackerIntakeRecovery(ctx, rec.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.DeliveryPossible = delivered
+			if err = st.ReserveTrackerIntakeRecovery(ctx, rec.ID, r); err != nil {
+				t.Fatal(err)
+			}
+			rt.aliveByHandle = map[string]bool{"row-runtime": true}
+			rt.exitedLaunches = map[string]bool{"row-launch": true}
+			rt.fencedResult = ports.FencedProbeResult{}
+			if err = m.recordAgentExited(ctx, rec); err != nil {
+				t.Fatal(err)
+			}
+			rec, _, err = st.GetSession(ctx, rec.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = m.checkSessionHealth(ctx, rec); err != nil {
+				t.Fatal(err)
+			}
+			o, _, err := st.GetTrackerIntakeOwnership(ctx, rec.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if o.Pending == delivered || o.HoldsCapacity() || !o.Recovery.CapacityReleased {
+				t.Fatalf("health disposition/slot: %+v", o)
+			}
+			if delivered {
+				handled, e := st.ListTrackerIntakeHandled(ctx, "mer")
+				if e != nil || len(handled) != 1 {
+					t.Fatal(e)
+				}
+				data, _ := json.Marshal(handled[0].Recovery)
+				if !bytes.Contains(data, []byte("stoppedAgents")) {
+					t.Errorf("store projection lost exact stopped owner: %s", data)
+				}
+			}
+			for restart := 0; restart < 2; restart++ {
+				if restart > 0 {
+					m = New(Deps{Store: st, Runtime: rt, Workspace: ws, Agents: fakeAgents{}, Messenger: &fakeMessenger{}, Lifecycle: lifecycle.New(st, nil)})
+					if err = m.PrepareTrackerIntake(ctx); err != nil {
+						t.Fatal(err)
+					}
+				}
+				for _, action := range []ticketOwnershipAction{ticketCleanup, ticketRelaunch} {
+					if _, _, err = m.checkTicketOwnership(ctx, rec.ID, action); err == nil {
+						t.Errorf("handled dead child bypassed host proof on action%d", action)
+					}
+				}
+				_, _ = m.RestoreWithMode(ctx, rec.ID)
+				_, _, _ = m.RollbackSpawn(ctx, rec.ID)
+				_, _ = m.Cleanup(ctx, "mer")
+			}
+			if rt.destroyed != 0 || rt.created != 0 || ws.destroyed != 0 || len(ws.restoreConfigs) != 0 {
+				t.Fatal("health promotion granted resource clearance")
+			}
+			project, _, err := st.GetProject(ctx, "mer")
+			if err != nil {
+				t.Fatal(err)
+			}
+			project.RepoOriginURL = "https://github.com/acme/mer.git"
+			project.Config.TrackerIntake = domain.TrackerIntakeConfig{Enabled: true, Assignee: "alice", Limits: domain.AutomatedSessionLimits{MaxConcurrent: 1, MaxStartsPerPass: 1}}
+			if err = st.UpsertProject(ctx, project); err != nil {
+				t.Fatal(err)
+			}
+			attempts := 0
+			spawn := ticketHealthSpawner(func(ctx context.Context, cfg ports.SpawnConfig) (domain.Session, int, int, error) {
+				attempts++
+				_, e := st.CreateTrackerIntakeSession(ctx, domain.SessionRecord{ProjectID: "mer", IssueID: cfg.IssueID, Kind: domain.KindWorker, Harness: domain.HarnessFake, CreatedAt: time.Now(), UpdatedAt: time.Now()}, *cfg.TrackerIntakeLimits)
+				return domain.Session{}, 0, 0, e
+			})
+			watcher := trackerintake.New(trackerintake.SingleTrackerResolver{Adapter: ticketHealthTracker{}}, st, spawn, trackerintake.Config{Logger: m.logger})
+			for range 2 {
+				if err = watcher.Poll(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if attempts != 1 {
+				t.Errorf("watcher and transaction did not free exactly one slot: %d", attempts)
+			}
+		})
+	}
+}
+
+func TestTicketReleaseOrderingLegacyUnknownRetriesWithoutNewSweep(t *testing.T) {
+	for _, known := range []bool{false, true} {
+		t.Run(fmt.Sprint(known), func(t *testing.T) {
+			m, st, db, rec, rt, ws := ticketOwnershipFixture(t, "pending", "live", "matching")
+			ctx := context.Background()
+			if !known {
+				rec.Metadata = domain.SessionMetadata{}
+				if err := st.UpdateSession(ctx, rec); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r := domain.TrackerIntakeRecoveryReservation{CapacityReleased: true, DeliveryPossible: true}
+			if known {
+				r.RuntimeLaunchID = "row-launch"
+				r.RuntimeHandleIDs = []string{"row-runtime"}
+			}
+			if err := st.ReserveTrackerIntakeRecovery(ctx, rec.ID, r); err != nil {
+				t.Fatal(err)
+			}
+			rt.fencedResult = ports.FencedProbeResult{Liveness: ports.FencedUnknown, Reason: ports.FencedReasonProbeFailed}
+			if err := m.PrepareTrackerIntake(ctx); err != nil {
+				t.Fatal(err)
+			}
+			var first string
+			if err := db.QueryRowContext(ctx, `SELECT recovery_state FROM tracker_intake_handled WHERE session_id=?`, rec.ID).Scan(&first); err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Contains([]byte(first), []byte(`"stopProofPending":true`)) {
+				t.Fatal("stale credit was removed without a retry hint")
+			}
+			if _, err := db.ExecContext(ctx, `UPDATE tracker_intake_handled SET recovery_state=json_remove(recovery_state,'$.stopProofPending') WHERE session_id=?`, rec.ID); err != nil {
+				t.Fatal(err)
+			}
+			ignored, _, err := st.GetTrackerIntakeOwnership(ctx, rec.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !ignored.HoldsCapacity() || ignored.Recovery.CapacityReleased {
+				t.Fatal("reader ignoring retry key lost unknown owner")
+			}
+			if _, _, err = m.checkTicketOwnership(ctx, rec.ID, ticketCleanup); err == nil {
+				t.Fatal("reader ignoring key authorized cleanup")
+			}
+			if _, err = db.ExecContext(ctx, `UPDATE tracker_intake_handled SET recovery_state=? WHERE session_id=?`, first, rec.ID); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				if err = m.PrepareTrackerIntake(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var again string
+			if err = db.QueryRowContext(ctx, `SELECT recovery_state FROM tracker_intake_handled WHERE session_id=?`, rec.ID).Scan(&again); err != nil || again != first {
+				t.Fatalf("inconclusive retries changed JSON: %s %v", again, err)
+			}
+			seed := domain.SessionRecord{ProjectID: "mer", IssueID: "github:acme/mer#new", Kind: domain.KindWorker, Harness: domain.HarnessFake, CreatedAt: time.Now(), UpdatedAt: time.Now()}
+			current, err := st.CreateTrackerIntakeSession(ctx, seed, domain.AutomatedSessionLimits{MaxConcurrent: 2, MaxStartsPerPass: 2})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rt.fencedResult = ports.FencedProbeResult{Liveness: ports.FencedDead, Reason: ports.FencedReasonExactAbsent}
+			if err = m.PrepareTrackerIntake(ctx); err != nil {
+				t.Fatal(err)
+			}
+			o, _, err := st.GetTrackerIntakeOwnership(ctx, rec.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if o.HoldsCapacity() == known || o.Recovery.CapacityReleased != known {
+				t.Errorf("retry known=%t hold=%t capacity=%t", known, o.HoldsCapacity(), o.Recovery.CapacityReleased)
+			}
+			if _, pending, e := st.GetPendingTrackerIntakeRecovery(ctx, current.ID); e != nil || !pending {
+				t.Fatal("proof retry swept a new start")
+			}
+			if known && bytes.Contains([]byte(o.RecoveryState), []byte("stopProofPending")) {
+				t.Fatal("real proof did not clear retry key")
+			}
+			if rt.destroyed != 0 || rt.created != 0 || ws.destroyed != 0 {
+				t.Fatal("retry mutated resources")
+			}
+		})
+	}
+}
+
+type ticketProofSwapStore struct {
+	Store
+	replacement string
+}
+
+func (s *ticketProofSwapStore) RecordTrackerIntakeOwnerProofs(ctx context.Context, o domain.TrackerIntakeOwnership, r domain.TrackerIntakeRecoveryReservation) error {
+	writer, ok := s.Store.(interface {
+		RecordTrackerIntakeOwnerProofs(context.Context, domain.TrackerIntakeOwnership, domain.TrackerIntakeRecoveryReservation) error
+	})
+	if !ok {
+		return errors.New("proof writer unavailable")
+	}
+	if err := writer.RecordTrackerIntakeOwnerProofs(ctx, o, r); err != nil {
+		return err
+	}
+	if s.replacement == "row" {
+		row, found, err := s.Store.GetSession(ctx, o.SessionID)
+		if err != nil || !found {
+			return err
+		}
+		row.Metadata.RuntimeLaunchID = "replacement-launch"
+		row.Metadata.RuntimeHandleID = "replacement-host"
+		return s.Store.UpdateSession(ctx, row)
+	}
+	current, pending, err := s.Store.GetPendingTrackerIntakeRecovery(ctx, o.SessionID)
+	if err != nil || !pending {
+		return err
+	}
+	current.RuntimeLaunchID = "replacement-launch"
+	current.RuntimeHandleIDs = []string{"replacement-host"}
+	return s.Store.ReserveTrackerIntakeRecovery(ctx, o.SessionID, current)
+}
+
+func TestTicketReleaseOrderingProofWriteReloadRejectsOwnerSwap(t *testing.T) {
+	for _, replacement := range []string{"row", "reservation"} {
+		t.Run(replacement, func(t *testing.T) {
+			m, st, _, rec, rt, ws := ticketOwnershipFixture(t, "pending", "live", "matching")
+			ctx := context.Background()
+			rt.fencedResult = ports.FencedProbeResult{Liveness: ports.FencedDead, Reason: ports.FencedReasonExactAbsent}
+			m.store = &ticketProofSwapStore{Store: st, replacement: replacement}
+			if _, _, err := m.checkTicketOwnership(ctx, rec.ID, ticketCleanup); err == nil {
+				t.Error("ownership swap after proof write was accepted without probing replacement")
+			}
+			for _, ref := range rt.fencedRefs {
+				if ref.Generation == "replacement-launch" {
+					t.Error("replacement unexpectedly reverified in stale operation")
+				}
+			}
+			if rt.created != 0 || rt.destroyed != 0 || ws.destroyed != 0 {
+				t.Fatal("ownership swap caused resource side effects")
+			}
+		})
+	}
+}
+
+func TestTicketReleaseOrderingEveryProofWriterClearsRetryAtomically(t *testing.T) {
+	for _, writer := range []string{"runtime teardown", "Chat stop", "slot observation", "resource observation", "failed release"} {
+		t.Run(writer, func(t *testing.T) {
+			m, st, db, rec, rt, _ := ticketOwnershipFixture(t, "failed", "live", "matching")
+			ctx := context.Background()
+			if _, err := db.ExecContext(ctx, `UPDATE tracker_intake_handled SET recovery_state=json_set(recovery_state,'$.stopProofPending',json('true')) WHERE session_id=?`, rec.ID); err != nil {
+				t.Fatal(err)
+			}
+			rt.aliveByHandle = map[string]bool{"row-runtime": true}
+			rt.fencedResult = ports.FencedProbeResult{Liveness: ports.FencedAlive, Reason: ports.FencedReasonExactMatch}
+			var err error
+			switch writer {
+			case "runtime teardown":
+				err = m.stopSourceRuntime(ctx, ports.FencedRuntimeRef{Handle: ports.RuntimeHandle{ID: "row-runtime"}, SessionID: rec.ID, Generation: "row-launch"})
+			case "Chat stop":
+				if _, err = db.ExecContext(ctx, `UPDATE sessions SET session_mode='chat',runtime_handle_id='',runtime_launch_id='',controller_generation='controller-A' WHERE id=?`, rec.ID); err != nil {
+					t.Fatal(err)
+				}
+				if _, err = db.ExecContext(ctx, `UPDATE tracker_intake_handled SET recovery_state=json_set(json_remove(recovery_state,'$.runtimeLaunchId','$.runtimeHandleIds'),'$.controllerPossible',json('true'),'$.controllerGeneration','controller-A') WHERE session_id=?`, rec.ID); err != nil {
+					t.Fatal(err)
+				}
+				m.chat = &recordingLauncher{}
+				rec, _, err = st.GetSession(ctx, rec.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				err = m.stopSourceController(ctx, rec)
+			case "slot observation":
+				rec.Activity.State = domain.ActivityExited
+				if err = st.UpdateSession(ctx, rec); err != nil {
+					t.Fatal(err)
+				}
+				rt.fencedResult = ports.FencedProbeResult{Liveness: ports.FencedDead, Reason: ports.FencedReasonExactExited}
+				err = m.markTrackerIntakeCapacityReleased(ctx, rec.ID)
+			case "resource observation":
+				rt.fencedResult = ports.FencedProbeResult{Liveness: ports.FencedDead, Reason: ports.FencedReasonExactAbsent}
+				rt.aliveByHandle["row-runtime"] = false
+				_, _, err = m.checkTicketOwnership(ctx, rec.ID, ticketCleanup)
+			case "failed release":
+				o, _, e := st.GetTrackerIntakeOwnership(ctx, rec.ID)
+				if e != nil {
+					t.Fatal(e)
+				}
+				r := o.Recovery
+				r.CompletedOwners = []domain.TrackerIntakeStoppedOwner{{HandleID: "row-runtime", LaunchID: "row-launch"}}
+				err = st.RecordFailedTrackerIntakeRelease(ctx, o, r)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			o, _, err := st.GetTrackerIntakeOwnership(ctx, rec.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if o.HoldsCapacity() || !o.Recovery.CapacityReleased || bytes.Contains([]byte(o.RecoveryState), []byte("stopProofPending")) {
+				t.Errorf("proof writer did not atomically release slot and remove retry hint: %s", o.RecoveryState)
+			}
+			if writer == "Chat stop" && o.Recovery.ReleasedControllerGeneration != "controller-A" {
+				t.Error("confirmed stop lost exact controller projection")
+			}
+			if writer == "slot observation" {
+				for _, owner := range o.Owners() {
+					if owner.Released {
+						t.Error("slot writer released retained host")
+					}
+				}
+			}
+		})
 	}
 }

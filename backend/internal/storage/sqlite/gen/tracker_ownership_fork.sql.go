@@ -55,45 +55,67 @@ func (q *Queries) GetTrackerIntakeOwnershipClaim(ctx context.Context, sessionID 
 	return i, err
 }
 
-const recordFailedTrackerIntakeRelease = `-- name: RecordFailedTrackerIntakeRelease :execrows
-UPDATE tracker_intake_handled
-SET recovery_state = json_set(recovery_state,
-    '$.capacityReleased', json('true'),
-    '$.releasedRuntimeLaunchId', ?1,
-    '$.releasedRuntimeHandleIds', json(?2),
-    '$.releasedControllerGeneration', ?3,
-    '$.controllerGeneration', ?4,
-    '$.runtimeTeardownCompletedLaunchId', ?5,
-    '$.runtimeTeardownCompletedHandleIds', json(?6),
-    '$.cleanupConfirmed', json(?7))
-WHERE session_id = ?8
-  AND state = 'handled'
-  AND COALESCE(json_extract(recovery_state, '$.failed'), '') <> ''
-  AND recovery_state = ?9
+const listFailedTrackerIntakeClaims = `-- name: ListFailedTrackerIntakeClaims :many
+SELECT project_id, issue_id, session_id, recorded_at
+FROM tracker_intake_handled
+WHERE state = 'handled' AND COALESCE(json_extract(recovery_state, '$.failed'), '') <> ''
 `
 
-type RecordFailedTrackerIntakeReleaseParams struct {
-	ReleasedLaunch       interface{}
-	ReleasedHandles      interface{}
-	ReleasedController   interface{}
-	ControllerGeneration interface{}
-	CompletedLaunch      interface{}
-	CompletedHandles     interface{}
-	CleanupConfirmed     interface{}
-	SessionID            string
-	ExpectedRecovery     string
+type ListFailedTrackerIntakeClaimsRow struct {
+	ProjectID  string
+	IssueID    string
+	SessionID  string
+	RecordedAt time.Time
 }
 
-func (q *Queries) RecordFailedTrackerIntakeRelease(ctx context.Context, arg RecordFailedTrackerIntakeReleaseParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, recordFailedTrackerIntakeRelease,
-		arg.ReleasedLaunch,
-		arg.ReleasedHandles,
-		arg.ReleasedController,
-		arg.ControllerGeneration,
-		arg.CompletedLaunch,
-		arg.CompletedHandles,
-		arg.CleanupConfirmed,
+func (q *Queries) ListFailedTrackerIntakeClaims(ctx context.Context) ([]ListFailedTrackerIntakeClaimsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listFailedTrackerIntakeClaims)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListFailedTrackerIntakeClaimsRow{}
+	for rows.Next() {
+		var i ListFailedTrackerIntakeClaimsRow
+		if err := rows.Scan(
+			&i.ProjectID,
+			&i.IssueID,
+			&i.SessionID,
+			&i.RecordedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const recordTrackerIntakeOwnerProofs = `-- name: RecordTrackerIntakeOwnerProofs :execrows
+UPDATE tracker_intake_handled
+SET recovery_state = json_patch(recovery_state, ?1)
+WHERE session_id = ?2
+    AND state = ?3
+    AND recovery_state = ?4
+`
+
+type RecordTrackerIntakeOwnerProofsParams struct {
+	ProofPatch       interface{}
+	SessionID        string
+	ExpectedState    string
+	ExpectedRecovery string
+}
+
+func (q *Queries) RecordTrackerIntakeOwnerProofs(ctx context.Context, arg RecordTrackerIntakeOwnerProofsParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, recordTrackerIntakeOwnerProofs,
+		arg.ProofPatch,
 		arg.SessionID,
+		arg.ExpectedState,
 		arg.ExpectedRecovery,
 	)
 	if err != nil {

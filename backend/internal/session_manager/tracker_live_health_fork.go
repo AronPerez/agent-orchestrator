@@ -14,20 +14,14 @@ func (m *Manager) checkPendingTrackerIntakeTerminal(ctx context.Context, rec dom
 		return errors.Errorf("pending tracker intake runtime does not match the published owner: %w", ports.ErrRuntimeProbeInconclusive)
 	}
 	handle := runtimeHandle(rec.Metadata)
-	if !rec.RuntimeReleased() {
-		proof := m.runtime.ProbeFencedRuntime(ctx, ports.FencedRuntimeRef{Handle: handle, SessionID: rec.ID, Generation: rec.Metadata.RuntimeLaunchID, NativeIdentity: rec.Metadata.AgentSessionID})
-		if proof.Liveness == ports.FencedAlive {
-			return nil
-		}
-		if proof.Liveness != ports.FencedDead {
-			return errors.WithStack(ports.ErrRuntimeProbeInconclusive)
-		}
-		alive, err := m.runtime.IsAlive(ctx, handle)
-		if err != nil || alive && proof.Reason != ports.FencedReasonExactExited && rec.Activity.State != domain.ActivityExited {
-			return errors.Errorf("pending tracker intake terminal host remains unresolved: %w", ports.ErrRuntimeProbeInconclusive)
-		}
+	proof := m.runtime.ProbeFencedRuntime(ctx, ports.FencedRuntimeRef{Handle: handle, SessionID: rec.ID, Generation: rec.Metadata.RuntimeLaunchID, NativeIdentity: rec.Metadata.AgentSessionID})
+	if proof.Liveness == ports.FencedAlive && proof.Reason == ports.FencedReasonExactMatch {
+		return nil
 	}
-	if err := m.ensureTrackerIntakePriorRuntimeStopped(ctx, rec, owner, false, handle.ID, rec.Metadata.RuntimeLaunchID); err != nil {
+	if proof.Liveness != ports.FencedDead || (proof.Reason != ports.FencedReasonExactAbsent && proof.Reason != ports.FencedReasonExactExited && proof.Reason != ports.FencedReasonBackendAbsent) {
+		return errors.WithStack(ports.ErrRuntimeProbeInconclusive)
+	}
+	if err := m.markTrackerIntakeCapacityReleased(ctx, rec.ID); err != nil {
 		return err
 	}
 	if err := m.releaseTerminalRuntime(ctx, rec); err != nil {

@@ -159,11 +159,13 @@ func TestTicketOwnershipReleaseAndLedgerID(t *testing.T) {
 					}
 					owner := domain.TrackerIntakeRecoveryReservation{CapacityReleased: true}
 					if kind == "runtime" {
+						owner.CompletedOwners = []domain.TrackerIntakeStoppedOwner{{HandleID: "runtime", LaunchID: "launch"}}
 						owner.RuntimeLaunchID, owner.ReleasedRuntimeLaunchID = "launch", "launch"
 						owner.RuntimeHandleIDs, owner.ReleasedRuntimeHandleIDs = []string{"runtime"}, []string{"runtime"}
 						rec.Metadata.RuntimeLaunchID, rec.Metadata.RuntimeHandleID = "launch", "runtime"
 					}
 					if kind == "controller" {
+						owner.CompletedOwners = []domain.TrackerIntakeStoppedOwner{{Controller: "controller"}}
 						owner.ControllerPossible, owner.ControllerGeneration, owner.ReleasedControllerGeneration = true, "controller", "controller"
 						rec.Mode, rec.Metadata.ControllerGeneration = domain.SessionModeChat, "controller"
 					}
@@ -223,7 +225,7 @@ func TestFailedTrackerCapacityRequiresMatchingTerminalRelease(t *testing.T) {
 		failed, claim, chat, legacy, wantFree bool
 		launch, release, legacyRelease        string
 	}{
-		{name: "failed matching release", failed: true, claim: true, launch: "launch-current", release: "launch-current", wantFree: true},
+		{name: "failed matching release", failed: true, claim: true, launch: "launch-current", release: "launch-current"},
 		{name: "unrelated exited", launch: "launch-current", release: "launch-current"},
 		{name: "failed unproven", failed: true, claim: true, launch: "launch-current"},
 		{name: "failed changed generation", failed: true, claim: true, launch: "launch-new", release: "launch-old"},
@@ -318,7 +320,7 @@ func TestFailedTrackerCapacityIncludesReservedGeneration(t *testing.T) {
 				if ok, err := st.SetSessionRuntimeReleased(ctx, rec.ID, "old-launch"); err != nil || !ok {
 					t.Fatalf("release row: %t %v", ok, err)
 				}
-				owner := domain.TrackerIntakeRecoveryReservation{RuntimeLaunchID: reserved}
+				owner := domain.TrackerIntakeRecoveryReservation{RuntimeLaunchID: reserved, CompletedOwners: []domain.TrackerIntakeStoppedOwner{{HandleID: "old-runtime", LaunchID: "old-launch"}}}
 				if reserved == "new-controller" {
 					owner.RuntimeLaunchID, owner.ControllerGeneration, owner.ControllerPossible = "", reserved, true
 				} else if reserved != "" {

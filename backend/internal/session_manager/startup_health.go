@@ -144,6 +144,9 @@ func (m *Manager) reconnectReservedTrackerIntakeChat(
 			if recordErr := m.recordAgentExited(ctx, rec); recordErr != nil {
 				return recordErr
 			}
+			if proofErr := m.recordTicketStoppedController(ctx, rec); proofErr != nil {
+				return proofErr
+			}
 			if releaseErr := m.markTrackerIntakeCapacityReleasedAfterControllerStop(ctx, rec.ID); releaseErr != nil {
 				return errors.Errorf("check session %s: release stopped published tracker intake chat: %w", rec.ID, releaseErr)
 			}
@@ -182,6 +185,9 @@ func (m *Manager) reconnectPendingTrackerIntakeChat(ctx context.Context, rec dom
 }
 
 func (m *Manager) settleMissingTrackerIntakeChatHost(ctx context.Context, rec domain.SessionRecord) error {
+	if err := m.recordTicketStoppedController(ctx, rec); err != nil {
+		return err
+	}
 	if err := m.recordAgentExited(ctx, rec); err != nil {
 		return err
 	}

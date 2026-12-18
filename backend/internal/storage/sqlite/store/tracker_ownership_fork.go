@@ -4,7 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"strconv"
+	"reflect"
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
@@ -80,22 +80,51 @@ func (s *Store) GetFailedTrackerIntakeRecovery(ctx context.Context, id domain.Se
 
 // RecordFailedTrackerIntakeRelease persists proof only for the unchanged failed claim.
 func (s *Store) RecordFailedTrackerIntakeRelease(ctx context.Context, owner domain.TrackerIntakeOwnership, proof domain.TrackerIntakeRecoveryReservation) error {
+	if owner.Pending || owner.Recovery.Failed == "" {
+		return errors.New("ticket owner is not a failed claim")
+	}
+	return s.RecordTrackerIntakeOwnerProofs(ctx, owner, proof)
+}
+
+// ListFailedTrackerIntakeClaims lists retained starts for one startup snapshot.
+func (s *Store) ListFailedTrackerIntakeClaims(ctx context.Context) ([]domain.TrackerIntakePendingClaim, error) {
+	rows, err := s.qr.ListFailedTrackerIntakeClaims(ctx)
+	if err != nil {
+		return nil, err
+	}
+	claims := make([]domain.TrackerIntakePendingClaim, 0, len(rows))
+	for _, row := range rows {
+		claims = append(claims, domain.TrackerIntakePendingClaim{ProjectID: domain.ProjectID(row.ProjectID), IssueID: domain.IssueID(row.IssueID), SessionID: domain.SessionID(row.SessionID), RecordedAt: row.RecordedAt})
+	}
+	return claims, nil
+}
+
+// RecordTrackerIntakeOwnerProofs checkpoints exact completed owners without replacing unknown facts.
+func (s *Store) RecordTrackerIntakeOwnerProofs(ctx context.Context, owner domain.TrackerIntakeOwnership, proof domain.TrackerIntakeRecoveryReservation) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	handles, err := json.Marshal(proof.ReleasedRuntimeHandleIDs)
+	rec, found, err := s.GetSession(ctx, owner.SessionID)
 	if err != nil {
 		return err
 	}
-	completed, err := json.Marshal(proof.RuntimeTeardownCompletedHandleIDs)
+	if (owner.Session != nil) != found || (found && !reflect.DeepEqual(*owner.Session, rec)) {
+		return errors.New("ticket session changed before completion proof")
+	}
+	state := "handled"
+	if owner.Pending {
+		state = "pending"
+	}
+	patch := owner.OwnerProofPatch(proof)
+	data, err := json.Marshal(patch)
 	if err != nil {
 		return err
 	}
-	rows, err := s.qw.RecordFailedTrackerIntakeRelease(ctx, gen.RecordFailedTrackerIntakeReleaseParams{SessionID: string(owner.SessionID), ExpectedRecovery: owner.RecoveryState, ReleasedLaunch: proof.ReleasedRuntimeLaunchID, ReleasedHandles: string(handles), ReleasedController: proof.ReleasedControllerGeneration, ControllerGeneration: proof.ControllerGeneration, CompletedLaunch: proof.RuntimeTeardownCompletedLaunchID, CompletedHandles: string(completed), CleanupConfirmed: strconv.FormatBool(proof.CleanupConfirmed)})
+	rows, err := s.qw.RecordTrackerIntakeOwnerProofs(ctx, gen.RecordTrackerIntakeOwnerProofsParams{SessionID: string(owner.SessionID), ExpectedState: state, ExpectedRecovery: owner.RecoveryState, ProofPatch: string(data)})
 	if err != nil {
 		return err
 	}
 	if rows != 1 {
-		return errors.New("ticket owner changed before release")
+		return errors.New("ticket owner changed before completion proof")
 	}
 	return nil
 }

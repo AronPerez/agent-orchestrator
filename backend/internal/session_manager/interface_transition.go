@@ -1468,15 +1468,21 @@ func (m *Manager) abortSourceHandoff(transition domain.SessionInterfaceTransitio
 func (m *Manager) stopSourceController(ctx context.Context, rec domain.SessionRecord) error {
 	if domain.NormalizeSessionMode(rec.Mode) == domain.SessionModeChat {
 		if m.chat == nil {
-			return nil
+			return errors.WithStack(ports.ErrChatRecoveryInconclusive)
 		}
-		return m.chat.StopChat(ctx, rec.ID)
+		if err := m.chat.StopChat(ctx, rec.ID); err != nil {
+			return err
+		}
+		return m.recordTicketStoppedController(ctx, rec)
 	}
 	handle := runtimeHandle(rec.Metadata)
 	if handle.ID == "" {
 		return nil
 	}
-	return m.runtime.Destroy(ctx, handle)
+	if err := m.runtime.Destroy(ctx, handle); err != nil {
+		return err
+	}
+	return m.recordTicketStoppedRuntime(ctx, rec.ID, handle.ID, rec.Metadata.RuntimeLaunchID)
 }
 
 // stopSourceControllerConclusive makes one retry because both shipped runtime

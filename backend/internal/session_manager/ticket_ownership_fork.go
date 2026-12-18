@@ -2,6 +2,7 @@ package sessionmanager
 
 import (
 	"context"
+	"encoding/json"
 	"reflect"
 	"strings"
 
@@ -28,7 +29,7 @@ func (m *Manager) checkTicketOwnership(ctx context.Context, id domain.SessionID,
 		m.fenceStatusRecoveryFromReaper(id)
 		return o, found, err
 	}
-	if !found || (!o.Pending && o.Recovery.Failed == "") {
+	if !found || !o.RequiresResourceProof() {
 		return o, false, nil
 	}
 	if action != ticketObserve && o.Session == nil {
@@ -55,8 +56,14 @@ func (m *Manager) checkTicketOwnership(ctx context.Context, id domain.SessionID,
 		m.fenceStatusRecoveryFromReaper(id)
 		return o, true, errors.Errorf("ticket workspace ownership remains unresolved: %w", ports.ErrRuntimeProbeInconclusive)
 	}
+	if action == ticketRelaunch {
+		if handled, err := m.checkTicketInPlaceResume(ctx, o); handled {
+			return o, true, err
+		}
+	}
+	proof := o.Recovery
 	for _, owner := range o.Owners() {
-		if owner.Released && action != ticketObserve {
+		if owner.Released {
 			continue
 		}
 		if owner.Unknown && action == ticketObserve && o.Session != nil && o.Recovery.ControllerPossible && domain.NormalizeSessionMode(o.Session.Mode) == domain.SessionModeChat && o.Session.Metadata.ControllerGeneration != "" && o.Session.Metadata.ProviderConversationID != "" {
@@ -90,6 +97,9 @@ func (m *Manager) checkTicketOwnership(ctx context.Context, id domain.SessionID,
 			if exactDead {
 				alive, err := m.runtime.IsAlive(ctx, ports.RuntimeHandle{ID: owner.HandleID})
 				if err == nil && (!alive || (action == ticketStop && probe.Reason != ports.FencedReasonBackendAbsent && ticketUnpublishedPendingOwner(o, owner))) {
+					if !alive {
+						proof = ticketCompletedOwner(proof, owner)
+					}
 					accepted = true
 					break
 				}
@@ -129,6 +139,19 @@ func (m *Manager) checkTicketOwnership(ctx context.Context, id domain.SessionID,
 			}
 		}
 	}
+	if action != ticketObserve && !reflect.DeepEqual(proof.CompletedOwners, o.Recovery.CompletedOwners) {
+		if err := m.store.RecordTrackerIntakeOwnerProofs(ctx, o, proof); err != nil {
+			return o, true, err
+		}
+		after, stillFound, readErr := m.store.GetTrackerIntakeOwnership(ctx, id)
+		if readErr != nil {
+			return o, true, readErr
+		}
+		if !stillFound || !ticketOwnershipProofMatches(o, proof, after) {
+			return o, true, errors.WithStack(ports.ErrRuntimeProbeInconclusive)
+		}
+		o = after
+	}
 	if action != ticketObserve {
 		current, stillFound, err := m.store.GetTrackerIntakeOwnership(ctx, id)
 		if err != nil {
@@ -149,13 +172,15 @@ func (m *Manager) checkStartupTrackerIntakeRuntime(ctx context.Context, rec doma
 	if !found {
 		return false, nil
 	}
+	fresh := false
 	for _, owner := range o.Owners() {
-		if owner.Released && rec.RuntimeReleased() {
+		if owner.Released {
 			continue
 		}
 		if owner.Controller != "" {
 			return true, nil
 		}
+		fresh = true
 		probe := m.runtime.ProbeFencedRuntime(ctx, ports.FencedRuntimeRef{Handle: ports.RuntimeHandle{ID: owner.HandleID}, SessionID: rec.ID, Generation: owner.LaunchID, NativeIdentity: strings.TrimSpace(rec.Metadata.AgentSessionID)})
 		if probe.Liveness == ports.FencedAlive && probe.Reason == ports.FencedReasonExactMatch {
 			m.fenceStatusRecoveryFromReaper(rec.ID)
@@ -163,6 +188,11 @@ func (m *Manager) checkStartupTrackerIntakeRuntime(ctx context.Context, rec doma
 		}
 		if probe.Liveness != ports.FencedDead || (probe.Reason != ports.FencedReasonExactAbsent && probe.Reason != ports.FencedReasonExactExited && probe.Reason != ports.FencedReasonBackendAbsent) {
 			return true, errors.WithStack(ports.ErrRuntimeProbeInconclusive)
+		}
+	}
+	if fresh {
+		if err := m.markTrackerIntakeCapacityReleased(ctx, rec.ID); err != nil {
+			return true, err
 		}
 	}
 	return false, nil
@@ -186,32 +216,11 @@ func (m *Manager) ticketWorkspaceReserved(ctx context.Context, project domain.Pr
 		}
 	}
 	for _, claim := range handled {
-		if claim.Recovery.Failed != "" && reserved(claim.SessionID, claim.Recovery) {
+		if (claim.Recovery.Failed != "" || len(claim.Recovery.StoppedAgents) > 0) && reserved(claim.SessionID, claim.Recovery) {
 			return true, nil
 		}
 	}
 	return false, nil
-}
-
-func (m *Manager) releaseFailedTicketOwner(ctx context.Context, id domain.SessionID, controllerStopped bool, handle, launch string) error {
-	o, found, err := m.store.GetTrackerIntakeOwnership(ctx, id)
-	if err != nil {
-		return err
-	}
-	if !found || o.Recovery.Failed == "" {
-		return nil
-	}
-	proof, err := m.trackerIntakeCapacityReleaseProof(ctx, id, o.Recovery, controllerStopped, handle, launch)
-	if err != nil {
-		return err
-	}
-	if proof.RuntimeLaunchID == proof.ReleasedRuntimeLaunchID {
-		proof.ReleasedRuntimeHandleIDs = uniqueTrackerIntakeHandles(append(proof.RuntimeHandleIDs, proof.ReleasedRuntimeHandleIDs...))
-	} else if proof.RuntimeLaunchID != "" {
-		proof.RuntimeTeardownCompletedLaunchID = proof.RuntimeLaunchID
-		proof.RuntimeTeardownCompletedHandleIDs = proof.RuntimeHandleIDs
-	}
-	return m.store.RecordFailedTrackerIntakeRelease(ctx, o, proof)
 }
 
 func ticketWorkspaceRecord(rec domain.SessionRecord, owner domain.TrackerIntakeRecoveryReservation) domain.SessionRecord {
@@ -245,6 +254,9 @@ func (m *Manager) stopFailedTicketRuntimes(ctx context.Context, id domain.Sessio
 		if err := m.destroySessionRuntime(ctx, ports.RuntimeHandle{ID: candidate.HandleID}); err != nil {
 			return err
 		}
+		if err := m.recordTicketStoppedRuntime(ctx, id, candidate.HandleID, candidate.LaunchID); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -254,12 +266,12 @@ func (m *Manager) confirmFailedTicketCleanup(ctx context.Context, id domain.Sess
 	if err != nil {
 		return err
 	}
-	if !found || owner.Recovery.Failed == "" || owner.HoldsCapacity() {
+	if !found || !owner.RequiresResourceProof() || owner.HoldsCapacity() {
 		return nil
 	}
 	proof := owner.Recovery
 	proof.CleanupConfirmed = true
-	return m.store.RecordFailedTrackerIntakeRelease(ctx, owner, proof)
+	return m.store.RecordTrackerIntakeOwnerProofs(ctx, owner, proof)
 }
 
 func (m *Manager) reapFailedTicketOwners(ctx context.Context, id domain.SessionID) (bool, error) {
@@ -293,6 +305,9 @@ func (m *Manager) reapFailedTicketOwners(ctx context.Context, id domain.SessionI
 			return true, errors.WithStack(ports.ErrRuntimeProbeInconclusive)
 		}
 		if err := m.destroySessionRuntime(ctx, ports.RuntimeHandle{ID: candidate.HandleID}); err != nil {
+			return true, err
+		}
+		if err := m.recordTicketStoppedRuntime(ctx, id, candidate.HandleID, candidate.LaunchID); err != nil {
 			return true, err
 		}
 	}
@@ -329,4 +344,33 @@ func ticketUnpublishedPendingOwner(o domain.TrackerIntakeOwnership, target domai
 	}
 	owners := o.Owners()
 	return len(owners) == 1 && !target.Unknown && owners[0] == target && o.IsCurrent(target)
+}
+
+func ticketOwnershipProofMatches(before domain.TrackerIntakeOwnership, proof domain.TrackerIntakeRecoveryReservation, after domain.TrackerIntakeOwnership) bool {
+	expected := before.WithOwnerProof(proof)
+	originalRaw, newRaw := map[string]any{}, map[string]any{}
+	if before.RecoveryState != "" && json.Unmarshal([]byte(before.RecoveryState), &originalRaw) != nil {
+		return false
+	}
+	data, err := json.Marshal(before.OwnerProofPatch(proof))
+	if err != nil {
+		return false
+	}
+	var patch map[string]any
+	if json.Unmarshal(data, &patch) != nil {
+		return false
+	}
+	for key, value := range patch {
+		if value == nil {
+			delete(originalRaw, key)
+		} else {
+			originalRaw[key] = value
+		}
+	}
+	if after.RecoveryState != "" && json.Unmarshal([]byte(after.RecoveryState), &newRaw) != nil {
+		return false
+	}
+	expected.RecoveryState = ""
+	after.RecoveryState = ""
+	return reflect.DeepEqual(expected, after) && (before.RecoveryState == "" || reflect.DeepEqual(originalRaw, newRaw))
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	sessionmanager "github.com/aoagents/agent-orchestrator/backend/internal/session_manager"
+	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/sqlitetest"
 )
 
@@ -41,6 +42,7 @@ func TestTicketOwnershipWatcherAdmissionParity(t *testing.T) {
 					}
 					if generation == "released" || generation == "new controller after release" {
 						owner.CapacityReleased, owner.ReleasedRuntimeLaunchID, owner.ReleasedRuntimeHandleIDs = true, "row-launch", []string{"row-runtime"}
+						owner.CompletedOwners = []domain.TrackerIntakeStoppedOwner{{HandleID: "row-runtime", LaunchID: "row-launch"}}
 					}
 					if generation == "new controller after release" {
 						owner.ControllerPossible, owner.ControllerGeneration = true, "new-controller"
@@ -283,8 +285,15 @@ func TestTicketOwnershipNamedReleaseProofs(t *testing.T) {
 						rec.Metadata = domain.SessionMetadata{}
 						owner.CapacityReleased = true
 					}
+					if proof == "recorded runtime" || proof == "completed teardown" {
+						owner.CompletedOwners = []domain.TrackerIntakeStoppedOwner{{HandleID: "a", LaunchID: "A"}}
+					}
+					if proof == "recorded Chat stop" {
+						owner.CompletedOwners = []domain.TrackerIntakeStoppedOwner{{Controller: "chat-A"}}
+					}
 					switch variant {
 					case "missing":
+						owner.CompletedOwners = nil
 						owner.CapacityReleased = false
 						owner.ReleasedRuntimeLaunchID = ""
 						owner.ReleasedRuntimeHandleIDs = nil
@@ -293,6 +302,7 @@ func TestTicketOwnershipNamedReleaseProofs(t *testing.T) {
 						owner.ReleasedControllerGeneration = ""
 						rec.Metadata.RuntimeReleasedLaunchID = ""
 					case "stale":
+						owner.CompletedOwners = nil
 						switch proof {
 						case "recorded runtime":
 							owner.ReleasedRuntimeLaunchID = "older"
@@ -316,6 +326,7 @@ func TestTicketOwnershipNamedReleaseProofs(t *testing.T) {
 						rec.Mode = domain.SessionModeTUI
 						rec.Metadata = domain.SessionMetadata{RuntimeHandleID: "b", RuntimeLaunchID: "B"}
 						if variant == "independently proved replacement" {
+							owner.CompletedOwners = []domain.TrackerIntakeStoppedOwner{{HandleID: "a", LaunchID: "A"}, {HandleID: "b", LaunchID: "B"}, {HandleID: "older", LaunchID: "older"}, {Controller: "chat-A"}}
 							if proof == "exited released row" {
 								rec.Activity.State = domain.ActivityExited
 								rec.Metadata.RuntimeReleasedLaunchID = "B"
@@ -348,7 +359,7 @@ func TestTicketOwnershipNamedReleaseProofs(t *testing.T) {
 							t.Fatal(err)
 						}
 					}
-					free := (variant == "matching" || variant == "independently proved replacement") && (proof != "exited released row" || state == "failed")
+					free := variant == "independently proved replacement" || (variant == "matching" && (proof == "recorded runtime" || proof == "completed teardown" || proof == "recorded Chat stop" || (proof == "legacy stopped" && state == "pending")))
 					tr := &fakeTracker{issues: []domain.Issue{{ID: domain.TrackerID{Provider: domain.TrackerProviderGitHub, Native: "acme/demo#2"}, State: domain.IssueOpen, Assignees: []string{"alice"}}}}
 					sp := &fakeSpawner{}
 					if err = New(singleResolver(tr), st, sp, Config{Logger: discardLogger()}).Poll(ctx); err != nil {
@@ -524,6 +535,7 @@ func TestTicketOwnershipLegacyAliasPreservesReleasedIdentity(t *testing.T) {
 						r.RuntimeLaunchID = "B"
 						r.RuntimeHandleIDs = []string{"host-B"}
 					case "released", "stale", "extra", "chat":
+						r.CompletedOwners = []domain.TrackerIntakeStoppedOwner{{HandleID: "host-A", LaunchID: "A"}}
 						r.CapacityReleased = true
 						r.ReleasedRuntimeLaunchID = "A"
 						r.ReleasedRuntimeHandleIDs = []string{"host-A"}
@@ -649,7 +661,7 @@ func TestTicketOwnershipLegacyProofRejectsConflictingEvidence(t *testing.T) {
 					if err = New(singleResolver(tr), st, srv, Config{Logger: discardLogger()}).Poll(ctx); err != nil {
 						t.Fatal(err)
 					}
-					wantFree := generation == "released"
+					wantFree := generation == "released" && state == "pending"
 					if (len(srv.calls) == 1) != wantFree {
 						t.Errorf("watcher requested %d new starts, want free=%t", len(srv.calls), wantFree)
 					}
@@ -697,6 +709,9 @@ func TestTicketOwnershipLegacyRowReleaseRequiresSoleMatchingHandle(t *testing.T)
 					t.Fatal(err)
 				}
 				owner := domain.TrackerIntakeRecoveryReservation{RuntimeHandleIDs: []string{"a"}, RuntimeLaunchID: "A", CapacityReleased: true, ReleasedRuntimeLaunchID: "A"}
+				if variant == "matching" {
+					owner.CompletedOwners = []domain.TrackerIntakeStoppedOwner{{HandleID: "a", LaunchID: "A"}}
+				}
 				switch variant {
 				case "stale":
 					owner.ReleasedRuntimeLaunchID = "older"
@@ -737,5 +752,228 @@ func TestTicketOwnershipLegacyRowReleaseRequiresSoleMatchingHandle(t *testing.T)
 				}
 			})
 		}
+	}
+}
+
+type upgradeOwnershipRuntime struct {
+	ports.Runtime
+	probes     map[string]int
+	hostChecks map[string]int
+}
+
+func (r *upgradeOwnershipRuntime) ProbeFencedRuntime(_ context.Context, ref ports.FencedRuntimeRef) ports.FencedProbeResult {
+	r.probes[ref.Handle.ID+"/"+ref.Generation]++
+	return ports.FencedProbeResult{Liveness: ports.FencedDead, Reason: ports.FencedReasonExactExited}
+}
+
+func (r *upgradeOwnershipRuntime) IsAlive(_ context.Context, h ports.RuntimeHandle) (bool, error) {
+	r.hostChecks[h.ID]++
+	return h.ID == "retained", nil
+}
+
+func TestTicketReleaseOrderingUpgradePersistsEachOwner(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	st, err := sqlitetest.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	limits := domain.AutomatedSessionLimits{MaxConcurrent: 2, MaxStartsPerPass: 2}
+	if err = st.UpsertProject(ctx, domain.ProjectRecord{ID: "demo", RepoOriginURL: "https://github.com/acme/demo.git", Config: domain.ProjectConfig{TrackerIntake: domain.TrackerIntakeConfig{Enabled: true, Assignee: "alice", Limits: limits}}}); err != nil {
+		t.Fatal(err)
+	}
+	type fixture struct {
+		rec            domain.SessionRecord
+		handle, launch string
+		cleared        bool
+	}
+	var fixtures []fixture
+	for i, variant := range []string{"pending missing", "failed missing", "failed terminated", "pending live", "failed live", "retained", "unknown", "bare launch", "empty"} {
+		now := time.Now().Add(-time.Hour)
+		seed := domain.SessionRecord{ProjectID: "demo", IssueID: domain.IssueID(fmt.Sprintf("github:acme/demo#%d", i+1)), Kind: domain.KindWorker, Harness: domain.HarnessFake, Mode: domain.SessionModeTUI, Activity: domain.Activity{State: domain.ActivityExited}, CreatedAt: now, UpdatedAt: now}
+		rec, e := st.CreateTrackerIntakeSession(ctx, seed, domain.AutomatedSessionLimits{MaxConcurrent: 20, MaxStartsPerPass: 20})
+		if e != nil {
+			t.Fatal(e)
+		}
+		handle, launch := fmt.Sprintf("host%d", i), fmt.Sprintf("launch%d", i)
+		missing := variant == "pending missing" || variant == "failed missing" || variant == "unknown" || variant == "bare launch"
+		if missing {
+			if deleted, e := st.DeleteSession(ctx, rec.ID); e != nil || !deleted {
+				t.Fatalf("delete=%t %v", deleted, e)
+			}
+			if _, found, e := st.GetSession(ctx, rec.ID); e != nil || found {
+				t.Fatalf("missing row found=%t %v", found, e)
+			}
+		} else if variant != "empty" && variant != "bare launch" {
+			if variant == "retained" {
+				handle = "retained"
+			}
+			rec.Metadata = domain.SessionMetadata{RuntimeHandleID: handle, RuntimeLaunchID: launch}
+			rec.IsTerminated = variant == "failed terminated"
+			if e = st.UpdateSession(ctx, rec); e != nil {
+				t.Fatal(e)
+			}
+		}
+		r := domain.TrackerIntakeRecoveryReservation{RuntimeLaunchID: launch, RuntimeHandleIDs: []string{handle}, CapacityReleased: true, ReleasedRuntimeLaunchID: launch}
+		if variant == "unknown" {
+			r = domain.TrackerIntakeRecoveryReservation{DeliveryPossible: true, CapacityReleased: true}
+		}
+		if variant == "bare launch" {
+			r = domain.TrackerIntakeRecoveryReservation{CapacityReleased: true, ReleasedRuntimeLaunchID: launch}
+		}
+		if variant == "empty" {
+			r = domain.TrackerIntakeRecoveryReservation{}
+		}
+		if e = st.ReserveTrackerIntakeRecovery(ctx, rec.ID, r); e != nil {
+			t.Fatal(e)
+		}
+		if variant != "pending missing" && variant != "pending live" {
+			if e = st.FailTrackerIntakeSession(ctx, rec.ID, time.Now()); e != nil {
+				t.Fatal(e)
+			}
+		}
+		fixtures = append(fixtures, fixture{rec: rec, handle: handle, launch: launch, cleared: variant != "unknown" && variant != "bare launch"})
+	}
+	if err = st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var rt *upgradeOwnershipRuntime
+	for restart := 0; restart < 2; restart++ {
+		st, err = sqlite.OpenPreMigrated(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rt = &upgradeOwnershipRuntime{probes: map[string]int{}, hostChecks: map[string]int{}}
+		m := sessionmanager.New(sessionmanager.Deps{Store: st, Runtime: rt})
+		for range 2 {
+			if err = m.PrepareTrackerIntake(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for i, f := range fixtures {
+			o, found, e := st.GetTrackerIntakeOwnership(ctx, f.rec.ID)
+			if e != nil || !found || o.Pending {
+				t.Fatalf("owner%d not retained failed: %+v %v", i, o, e)
+			}
+			if o.HoldsCapacity() == f.cleared {
+				t.Errorf("restart%d owner%d hold=%t want=%t", restart, i, o.HoldsCapacity(), !f.cleared)
+			}
+			if i < 6 && restart == 0 && (rt.probes[f.handle+"/"+f.launch] == 0 || rt.hostChecks[f.handle] == 0) {
+				t.Errorf("owner%d missing independent exact probe + host check: probes=%v hosts=%v", i, rt.probes, rt.hostChecks)
+			}
+			if i == 5 {
+				for _, owner := range o.Owners() {
+					if owner.Released {
+						t.Error("retained host was released with agent slot")
+					}
+				}
+			}
+			if i < 5 {
+				for _, owner := range o.Owners() {
+					if !owner.Released {
+						t.Errorf("restart%d owner%d completion was not durable: %+v", restart, i, owner)
+					}
+				}
+			}
+		}
+		if err = st.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st, err = sqlite.OpenPreMigrated(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	project, _, err := st.GetProject(ctx, "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	project.Config.TrackerIntake.Limits.MaxConcurrent = 3
+	if err = st.UpsertProject(ctx, project); err != nil {
+		t.Fatal(err)
+	}
+	var log bytes.Buffer
+	attempts := 0
+	tracker := &fakeTracker{issues: []domain.Issue{{ID: domain.TrackerID{Provider: domain.TrackerProviderGitHub, Native: "acme/demo#20"}, State: domain.IssueOpen, Assignees: []string{"alice"}}, {ID: domain.TrackerID{Provider: domain.TrackerProviderGitHub, Native: "acme/demo#21"}, State: domain.IssueOpen, Assignees: []string{"alice"}}}}
+	sp := ticketOwnershipSpawner(func(ctx context.Context, cfg ports.SpawnConfig) (domain.Session, int, int, error) {
+		attempts++
+		_, e := st.CreateTrackerIntakeSession(ctx, domain.SessionRecord{ProjectID: "demo", IssueID: cfg.IssueID, Kind: domain.KindWorker, Harness: domain.HarnessFake, CreatedAt: time.Now(), UpdatedAt: time.Now()}, *cfg.TrackerIntakeLimits)
+		return domain.Session{}, 0, 0, e
+	})
+	observer := New(singleResolver(tracker), st, sp, Config{Logger: slog.New(slog.NewJSONHandler(&log, nil))})
+	for range 2 {
+		if err = observer.Poll(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if attempts != 1 {
+		t.Errorf("upgrade must admit exactly spare slot, attempts=%d", attempts)
+	}
+	if _, err = st.CreateTrackerIntakeSession(ctx, domain.SessionRecord{ProjectID: "demo", IssueID: "github:acme/demo#22", CreatedAt: time.Now(), UpdatedAt: time.Now()}, domain.AutomatedSessionLimits{MaxConcurrent: 3, MaxStartsPerPass: 2}); !errors.Is(err, ports.ErrAutomatedSessionCapacity) {
+		t.Errorf("true limit: %v", err)
+	}
+	unknown := fixtures[6].rec
+	foundEvent := false
+	for _, line := range bytes.Split(log.Bytes(), []byte("\n")) {
+		var e map[string]any
+		if json.Unmarshal(line, &e) == nil && e["project"] == "demo" && e["ticket"] == string(unknown.IssueID) && e["sessionID"] == string(unknown.ID) {
+			foundEvent = true
+		}
+	}
+	if !foundEvent {
+		t.Errorf("missing held unknown diagnostic: %s", log.String())
+	}
+}
+
+func TestTicketReleaseOrderingStoppedChildKeepsCapacity(t *testing.T) {
+	for _, variant := range []string{"saved prompt", "bare launch", "unnamed after completed"} {
+		t.Run(variant, func(t *testing.T) {
+			ctx := context.Background()
+			st := sqlitetest.MustOpen(t)
+			limit := domain.AutomatedSessionLimits{MaxConcurrent: 1, MaxStartsPerPass: 1}
+			if err := st.UpsertProject(ctx, domain.ProjectRecord{ID: "demo", RepoOriginURL: "https://github.com/acme/demo.git", Config: domain.ProjectConfig{TrackerIntake: domain.TrackerIntakeConfig{Enabled: true, Assignee: "alice", Limits: limit}}}); err != nil {
+				t.Fatal(err)
+			}
+			seed := domain.SessionRecord{ProjectID: "demo", IssueID: "github:acme/demo#1", Kind: domain.KindWorker, Harness: domain.HarnessFake, CreatedAt: time.Now(), UpdatedAt: time.Now(), Activity: domain.Activity{State: domain.ActivityExited}}
+			if variant == "saved prompt" {
+				seed.Metadata = domain.SessionMetadata{RuntimeHandleID: "h1", RuntimeLaunchID: "stopped-launch", WorkspacePath: "/ws/owner", Prompt: "continue"}
+			}
+			rec, err := st.CreateTrackerIntakeSession(ctx, seed, limit)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := domain.TrackerIntakeRecoveryReservation{CapacityReleased: true, ReleasedRuntimeLaunchID: "stopped-launch", CleanupConfirmed: true}
+			if variant == "saved prompt" {
+				r.RuntimeLaunchID = "stopped-launch"
+				r.RuntimeHandleIDs = []string{"h1"}
+			}
+			if variant == "unnamed after completed" {
+				r.ControllerPossible = true
+				r.ReleasedRuntimeHandleIDs = []string{"old"}
+				r.RuntimeTeardownCompletedLaunchID = "stopped-launch"
+				r.RuntimeTeardownCompletedHandleIDs = []string{"old"}
+			}
+			if err = st.ReserveTrackerIntakeRecovery(ctx, rec.ID, r); err != nil {
+				t.Fatal(err)
+			}
+			if variant != "saved prompt" {
+				if err = st.FailTrackerIntakeSession(ctx, rec.ID, time.Now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			tr := &fakeTracker{issues: []domain.Issue{{ID: domain.TrackerID{Provider: domain.TrackerProviderGitHub, Native: "acme/demo#2"}, State: domain.IssueOpen, Assignees: []string{"alice"}}}}
+			sp := &fakeSpawner{}
+			if err = New(singleResolver(tr), st, sp, Config{Logger: discardLogger()}).Poll(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if len(sp.calls) != 0 {
+				t.Errorf("watcher credited ambiguous stopped owner: %d", len(sp.calls))
+			}
+			seed.IssueID = "github:acme/demo#2"
+			if _, err = st.CreateTrackerIntakeSession(ctx, seed, limit); !errors.Is(err, ports.ErrAutomatedSessionCapacity) {
+				t.Errorf("transaction credited ambiguous stopped owner: %v", err)
+			}
+		})
 	}
 }

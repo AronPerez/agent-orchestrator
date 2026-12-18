@@ -80,3 +80,22 @@ func (f *fakeStore) RecordFailedTrackerIntakeRelease(_ context.Context, owner do
 	f.trackerIntakeRecovery[owner.SessionID] = proof
 	return nil
 }
+
+func (f *fakeStore) ListFailedTrackerIntakeClaims(ctx context.Context) ([]domain.TrackerIntakePendingClaim, error) {
+	f.trackerIntakeMu.RLock()
+	defer f.trackerIntakeMu.RUnlock()
+	var claims []domain.TrackerIntakePendingClaim
+	for key, id := range f.trackerIntakeHandled {
+		project, issue, ok := strings.Cut(key, "\x00")
+		if ok && f.trackerIntakeRecovery[id].Failed != "" {
+			claims = append(claims, domain.TrackerIntakePendingClaim{ProjectID: domain.ProjectID(project), IssueID: domain.IssueID(issue), SessionID: id})
+		}
+	}
+	return claims, nil
+}
+func (f *fakeStore) RecordTrackerIntakeOwnerProofs(_ context.Context, owner domain.TrackerIntakeOwnership, proof domain.TrackerIntakeRecoveryReservation) error {
+	f.trackerIntakeMu.Lock()
+	defer f.trackerIntakeMu.Unlock()
+	f.trackerIntakeRecovery[owner.SessionID] = owner.WithOwnerProof(proof).Recovery
+	return nil
+}

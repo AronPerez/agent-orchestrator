@@ -408,6 +408,8 @@ type Store interface {
 	SetSessionPRFooter(ctx context.Context, id domain.SessionID, footer bool) error
 	SessionPRFooter(ctx context.Context, id domain.SessionID) (footer, recorded bool, err error)
 	CreateSession(ctx context.Context, rec domain.SessionRecord) (domain.SessionRecord, error)
+	ListFailedTrackerIntakeClaims(ctx context.Context) ([]domain.TrackerIntakePendingClaim, error)
+	RecordTrackerIntakeOwnerProofs(ctx context.Context, owner domain.TrackerIntakeOwnership, proof domain.TrackerIntakeRecoveryReservation) error
 	GetTrackerIntakeOwnership(ctx context.Context, id domain.SessionID) (domain.TrackerIntakeOwnership, bool, error)
 	RecordFailedTrackerIntakeRelease(ctx context.Context, owner domain.TrackerIntakeOwnership, proof domain.TrackerIntakeRecoveryReservation) error
 	FailTrackerIntakeSession(ctx context.Context, id domain.SessionID, at time.Time) error
@@ -481,11 +483,12 @@ type conversationSettingsStore interface {
 // Manager coordinates internal session spawn, restore, kill, and cleanup over
 // the outbound ports. User-facing read-model assembly lives in the service package.
 type Manager struct {
-	startupTrackerIntakeCutoff     time.Time
-	startupTrackerIntakeMu         sync.Mutex
-	startupTrackerIntakeLoaded     bool
-	startupTrackerIntakeListFailed bool
-	startupTrackerIntakeClaims     []domain.TrackerIntakePendingClaim
+	startupTrackerIntakeCutoff       time.Time
+	startupTrackerIntakeMu           sync.Mutex
+	startupTrackerIntakeLoaded       bool
+	startupTrackerIntakeListFailed   bool
+	startupTrackerIntakeClaims       []domain.TrackerIntakePendingClaim
+	startupTrackerIntakeProofRetries []domain.TrackerIntakePendingClaim
 
 	runtime runtimeController
 	// staleExit is lifecycle's ClearStaleExit, late-bound during daemon
@@ -3444,11 +3447,22 @@ func (m *Manager) prepareTrackerIntakeChatRelaunch(
 }
 
 func (m *Manager) markTrackerIntakeCapacityReleased(ctx context.Context, id domain.SessionID) error {
-	return m.markTrackerIntakeCapacityReleasedForStoppedOwner(ctx, id, false, "", "")
+	owner, found, err := m.store.GetTrackerIntakeOwnership(ctx, id)
+	if err != nil || !found {
+		return err
+	}
+	if !owner.Pending && owner.Recovery.Failed == "" {
+		return nil
+	}
+	proof, err := m.ticketCapacityProof(ctx, owner)
+	if err != nil {
+		return err
+	}
+	return m.store.RecordTrackerIntakeOwnerProofs(ctx, owner, proof)
 }
 
 func (m *Manager) markTrackerIntakeCapacityReleasedAfterControllerStop(ctx context.Context, id domain.SessionID) error {
-	return m.markTrackerIntakeCapacityReleasedForStoppedOwner(ctx, id, true, "", "")
+	return m.markTrackerIntakeCapacityReleased(ctx, id)
 }
 
 func (m *Manager) markTrackerIntakeCapacityReleasedAfterRuntimeStop(
@@ -3456,110 +3470,32 @@ func (m *Manager) markTrackerIntakeCapacityReleasedAfterRuntimeStop(
 	id domain.SessionID,
 	handleID, launchID string,
 ) error {
-	return m.markTrackerIntakeCapacityReleasedForStoppedOwner(ctx, id, false, handleID, launchID)
-}
-
-func (m *Manager) markTrackerIntakeCapacityReleasedForStoppedOwner(
-	ctx context.Context,
-	id domain.SessionID,
-	controllerStopped bool,
-	stoppedRuntimeHandleID, stoppedRuntimeLaunchID string,
-) error {
-	reservation, pending, err := m.store.GetPendingTrackerIntakeRecovery(ctx, id)
-	if err != nil {
-		return errors.Errorf("load tracker intake recovery before releasing capacity: %w", err)
+	if handleID != "" || launchID != "" {
+		owner, found, err := m.store.GetTrackerIntakeOwnership(ctx, id)
+		if err != nil {
+			return err
+		}
+		if found && !owner.Recovery.HasStoppedAgent(handleID, launchID, "") {
+			return errors.WithStack(ports.ErrRuntimeProbeInconclusive)
+		}
 	}
-	if !pending {
-		return m.releaseFailedTicketOwner(ctx, id, controllerStopped, stoppedRuntimeHandleID, stoppedRuntimeLaunchID)
-	}
-	reservation, err = m.trackerIntakeCapacityReleaseProof(
-		ctx, id, reservation, controllerStopped, stoppedRuntimeHandleID, stoppedRuntimeLaunchID,
-	)
-	if err != nil {
-		return err
-	}
-	if err := m.store.ReserveTrackerIntakeRecovery(ctx, id, reservation); err != nil {
-		return errors.Errorf("release tracker intake capacity for %s: %w", id, err)
-	}
-	return nil
+	return m.markTrackerIntakeCapacityReleased(ctx, id)
 }
 
 func (m *Manager) trackerIntakeCapacityReleaseProof(
 	ctx context.Context,
 	id domain.SessionID,
 	reservation domain.TrackerIntakeRecoveryReservation,
-	controllerStopped bool,
-	stoppedRuntimeHandleID, stoppedRuntimeLaunchID string,
 ) (domain.TrackerIntakeRecoveryReservation, error) {
-	rec, found, err := m.store.GetSession(ctx, id)
+	o, found, err := m.store.GetTrackerIntakeOwnership(ctx, id)
 	if err != nil {
-		return reservation, errors.Errorf("load tracker intake owner before releasing capacity: %w", err)
+		return reservation, err
 	}
-	currentOwner := domain.TrackerIntakeOwnership{Pending: true, Recovery: reservation, ProjectID: rec.ProjectID, IssueID: rec.IssueID, SessionID: id}
-	if found {
-		currentOwner.Session = &rec
-	}
-	if reservation.CapacityReleased && !currentOwner.HoldsCapacity() {
+	if !found {
 		return reservation, nil
 	}
-	owners := reservation
-	if found {
-		// Initial Chat intake reserved the controller before its generation was
-		// known. Once the same row publishes that generation, retain it as the
-		// exact owner that the caller has just stopped.
-		if owners.ControllerPossible && strings.TrimSpace(owners.ControllerGeneration) == "" &&
-			domain.NormalizeSessionMode(rec.Mode) == domain.SessionModeChat {
-			owners.ControllerGeneration = strings.TrimSpace(rec.Metadata.ControllerGeneration)
-		}
-	} else {
-		rec.ID = id
-	}
-	if controllerStopped {
-		reservedGeneration := strings.TrimSpace(owners.ControllerGeneration)
-		rowGeneration := strings.TrimSpace(rec.Metadata.ControllerGeneration)
-		if reservedGeneration != "" && rowGeneration != "" && reservedGeneration != rowGeneration && reservation.CapacityReleased && reservation.ReleasedControllerGeneration == reservedGeneration {
-			owners.ControllerGeneration = rowGeneration
-		} else if reservedGeneration != "" && rowGeneration != "" && reservedGeneration != rowGeneration {
-			return reservation, errors.Errorf("reserved tracker intake Chat generation %s does not match stopped row generation %s",
-				reservedGeneration, rowGeneration)
-		}
-	}
-	// Verify the unreleased owner set before constructing a stopped-generation
-	// proof. Setting ReleasedRuntimeLaunchID first would incorrectly exempt every
-	// fallback handle that shares the published row's generation.
-	if err := m.ensureTrackerIntakePriorRuntimeStopped(
-		ctx, rec, owners, controllerStopped, stoppedRuntimeHandleID, stoppedRuntimeLaunchID,
-	); err != nil {
-		return reservation, errors.Errorf("verify tracker intake owners before releasing capacity: %w", err)
-	}
-	proof := owners
-	proof.CapacityReleased = true
-	proof.ReleasedRuntimeLaunchID = ""
-	proof.ReleasedRuntimeHandleIDs = nil
-	proof.ReleasedControllerGeneration = ""
-	if found {
-		proof.ReleasedRuntimeLaunchID = strings.TrimSpace(rec.Metadata.RuntimeLaunchID)
-		proof.ReleasedControllerGeneration = strings.TrimSpace(rec.Metadata.ControllerGeneration)
-	}
-	if controllerStopped {
-		if reservedGeneration := strings.TrimSpace(proof.ControllerGeneration); reservedGeneration != "" {
-			proof.ReleasedControllerGeneration = reservedGeneration
-		}
-	}
-	if stoppedRuntimeHandleID != "" && stoppedRuntimeLaunchID != "" {
-		proof.ReleasedRuntimeLaunchID = stoppedRuntimeLaunchID
-		proof.ReleasedRuntimeHandleIDs = []string{stoppedRuntimeHandleID}
-	}
-	if proof.ReleasedRuntimeLaunchID != "" {
-		proof.ReleasedRuntimeHandleIDs = uniqueTrackerIntakeHandles(append(proof.ReleasedRuntimeHandleIDs, rec.Metadata.RuntimeHandleID))
-	}
-	if proof.RuntimeLaunchID == proof.ReleasedRuntimeLaunchID {
-		proof.ReleasedRuntimeHandleIDs = uniqueTrackerIntakeHandles(append(proof.ReleasedRuntimeHandleIDs, proof.RuntimeHandleIDs...))
-	} else if proof.RuntimeLaunchID != "" {
-		proof.RuntimeTeardownCompletedLaunchID = proof.RuntimeLaunchID
-		proof.RuntimeTeardownCompletedHandleIDs = proof.RuntimeHandleIDs
-	}
-	return proof, nil
+	o.Recovery = reservation
+	return m.ticketCapacityProof(ctx, o)
 }
 
 func (m *Manager) recordTrackerIntakeStoppedOwners(
@@ -3567,29 +3503,18 @@ func (m *Manager) recordTrackerIntakeStoppedOwners(
 	rec domain.SessionRecord,
 	reservation domain.TrackerIntakeRecoveryReservation,
 ) (domain.TrackerIntakeRecoveryReservation, error) {
-	rowHandleID := strings.TrimSpace(rec.Metadata.RuntimeHandleID)
-	reservation.CapacityReleased = true
-	reservation.ReleasedRuntimeLaunchID = strings.TrimSpace(rec.Metadata.RuntimeLaunchID)
-	reservation.ReleasedRuntimeHandleIDs = uniqueTrackerIntakeHandles([]string{rowHandleID})
-	reservation.ReleasedControllerGeneration = strings.TrimSpace(rec.Metadata.ControllerGeneration)
-	reservation.RuntimeLaunchID = reservation.ReleasedRuntimeLaunchID
-	reservation.RuntimeHandleIDs = nil
-	reservation.RuntimeTeardownHandleID = ""
-	reservation.RuntimeTeardownLaunchID = ""
-	reservation.RuntimeTeardownRestoreCapacity = false
-	reservation.RuntimeTeardownReservationOnly = false
-	reservation.RuntimeTeardownCompletedLaunchID = ""
-	reservation.RuntimeTeardownCompletedHandleIDs = nil
-	if rowHandleID != "" {
-		reservation.RuntimeHandleIDs = []string{rowHandleID}
+	current, pending, err := m.store.GetPendingTrackerIntakeRecovery(ctx, rec.ID)
+	if err != nil || !pending {
+		return reservation, err
 	}
-	if reservation.ControllerPossible {
-		reservation.ControllerGeneration = reservation.ReleasedControllerGeneration
+	proof, err := m.trackerIntakeCapacityReleaseProof(ctx, rec.ID, current)
+	if err != nil {
+		return reservation, err
 	}
-	if err := m.store.ReserveTrackerIntakeRecovery(ctx, rec.ID, reservation); err != nil {
-		return reservation, errors.Errorf("record stopped tracker intake owners for %s: %w", rec.ID, err)
+	if err = m.store.ReserveTrackerIntakeRecovery(ctx, rec.ID, proof); err != nil {
+		return reservation, err
 	}
-	return reservation, nil
+	return proof, nil
 }
 
 func (m *Manager) releaseTrackerIntakeAfterConfirmedCleanup(ctx context.Context, id domain.SessionID) error {
@@ -3612,7 +3537,7 @@ func (m *Manager) confirmTrackerIntakeCleanup(ctx context.Context, id domain.Ses
 		return errors.Errorf("confirm tracker intake cleanup for %s: pending claim is missing", id)
 	}
 	reservation.CleanupConfirmed = true
-	reservation, err = m.trackerIntakeCapacityReleaseProof(cleanupCtx, id, reservation, false, "", "")
+	reservation, err = m.trackerIntakeCapacityReleaseProof(cleanupCtx, id, reservation)
 	if err != nil {
 		return err
 	}
@@ -5064,7 +4989,10 @@ func (m *Manager) stopAgentController(ctx context.Context, rec domain.SessionRec
 		if m.chat == nil {
 			return ErrIncompleteHandle
 		}
-		return m.chat.StopChat(ctx, rec.ID)
+		if err := m.chat.StopChat(ctx, rec.ID); err != nil {
+			return err
+		}
+		return m.recordTicketStoppedController(ctx, rec)
 	}
 	handle := ports.RuntimeHandle{ID: strings.TrimSpace(rec.Metadata.RuntimeHandleID)}
 	if handle.ID == "" || strings.TrimSpace(rec.Metadata.RuntimeLaunchID) == "" {
@@ -5090,7 +5018,7 @@ func (m *Manager) stopSourceRuntime(ctx context.Context, ref ports.FencedRuntime
 	for range 2 {
 		err := m.runtime.Destroy(ctx, ref.Handle)
 		if err == nil {
-			return nil
+			return m.recordTicketStoppedRuntime(ctx, ref.SessionID, ref.Handle.ID, ref.Generation)
 		}
 		errs = append(errs, err)
 		if ctx.Err() != nil {
@@ -5227,6 +5155,7 @@ func (m *Manager) WakeHibernatedChat(ctx context.Context, id domain.SessionID) e
 // identity and never changes the durable terminated flag as an intermediate
 // step.
 func (m *Manager) ResumeAgentWithMode(ctx context.Context, id domain.SessionID) (RestoreResult, error) {
+	ctx = ticketExplicitResume(ctx, id)
 	mover, ok := m.chat.(ChatUsageLimitMover)
 	open := ok && mover.HasChatView(id)
 	result, err := m.resumeAgentWithMode(ctx, id, false, nil)
@@ -5641,7 +5570,9 @@ func (m *Manager) relaunchSessionWithPolicyAndGeneration(ctx context.Context, op
 	if err != nil {
 		return RestoreResult{}, relaunchFailed("tracker intake recovery", errors.Errorf("%s %s: load pending tracker intake claim: %w", operation, rec.ID, err))
 	}
-	if trackerIntakePending {
+	permit, _ := ctx.Value(ticketResumeKey{}).(*ticketResumePermit)
+	inPlacePending := permit != nil && permit.id == rec.ID && permit.source != nil
+	if trackerIntakePending && !inPlacePending {
 		if err := m.ensureTrackerIntakePriorRuntimeStopped(ctx, rec, trackerIntakePriorReservation, false, "", ""); err != nil {
 			return RestoreResult{}, relaunchFailed("tracker intake recovery", errors.Errorf("%s %s: verify prior tracker intake owner: %w", operation, rec.ID, err))
 		}
@@ -5900,7 +5831,13 @@ func (m *Manager) relaunchSessionWithPolicyAndGeneration(ctx context.Context, op
 		}
 		trackerIntakeRuntimeReserved = true
 	}
-	if restartHandle == nil {
+	if inPlacePending {
+		reserved, found, loadErr := m.store.GetPendingTrackerIntakeRecovery(ctx, rec.ID)
+		if loadErr != nil || !found {
+			return RestoreResult{}, errors.WithStack(ports.ErrRuntimeProbeInconclusive)
+		}
+		handle, err = m.restartTicketInPlace(ctx, *permit.source, reserved, runtimeCfg)
+	} else if restartHandle == nil {
 		handle, err = m.runtime.Create(ctx, runtimeCfg)
 	} else {
 		handle, err = m.restartRuntime(ctx, *restartHandle, runtimeCfg)

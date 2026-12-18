@@ -102,7 +102,7 @@ func verifyTrackerStartupFailure(t *testing.T, fixture trackerStartupFailureFixt
 	if _, err := db.ExecContext(ctx, "UPDATE tracker_intake_handled SET recovery_state = ? WHERE session_id = ?", fixture.recovery, rec.ID); err != nil {
 		t.Fatal(err)
 	}
-	rt, ws := &fakeRuntime{}, &fakeWorkspace{}
+	rt, ws := &fakeRuntime{fencedResult: ports.FencedProbeResult{Liveness: ports.FencedUnknown, Reason: ports.FencedReasonProbeFailed}}, &fakeWorkspace{}
 	wrapped := &trackerStartupWriteFailureStore{Store: st, fail: fixture.failWrite}
 	m := New(Deps{Store: wrapped, Runtime: rt, Workspace: ws, Lifecycle: lifecycle.New(st, nil), BackgroundContext: ctx, DataDir: dir})
 	if fixture.failWrite {
@@ -131,6 +131,19 @@ func verifyTrackerStartupFailure(t *testing.T, fixture trackerStartupFailureFixt
 	if err := json.Unmarshal([]byte(raw), &actual); err != nil {
 		t.Fatal(err)
 	}
+	var prior domain.TrackerIntakeRecoveryReservation
+	if err := json.Unmarshal([]byte(fixture.recovery), &prior); err != nil {
+		t.Fatal(err)
+	}
+	facts := domain.TrackerIntakeOwnership{ProjectID: rec.ProjectID, IssueID: rec.IssueID, SessionID: rec.ID, Recovery: prior}
+	facts.Recovery.Failed = "interrupted"
+	if beforeFound {
+		facts.Session = &before
+	}
+	if prior.CapacityReleased && facts.HoldsCapacity() {
+		original["capacityReleased"] = false
+		original["stopProofPending"] = true
+	}
 	reason, _ := actual["failed"].(string)
 	delete(actual, "failed")
 	if state != "handled" || !strings.Contains(reason, "start") || !reflect.DeepEqual(original, actual) {
@@ -153,8 +166,33 @@ func verifyTrackerStartupFailure(t *testing.T, fixture trackerStartupFailureFixt
 	if err != nil || found != beforeFound || !reflect.DeepEqual(before, after) {
 		t.Fatalf("startup changed session owner: before=%+v after=%+v found=%t err=%v", before, after, found, err)
 	}
-	if rt.created != 0 || rt.destroyed != 0 || ws.destroyed != 0 || ws.projectDestroyed != 0 || len(rt.fencedRefs) != 0 {
+	if rt.created != 0 || rt.destroyed != 0 || ws.destroyed != 0 || ws.projectDestroyed != 0 {
 		t.Fatalf("startup touched resources: runtime create=%d destroy=%d probes=%v workspace=%d project=%d", rt.created, rt.destroyed, rt.fencedRefs, ws.destroyed, ws.projectDestroyed)
+	}
+	allowed := map[string]int{}
+	stoppedHint := prior.CapacityReleased || prior.ReleasedRuntimeLaunchID != "" || len(prior.ReleasedRuntimeHandleIDs) > 0 || prior.ReleasedControllerGeneration != "" || prior.RuntimeTeardownCompletedLaunchID != "" || len(prior.RuntimeTeardownCompletedHandleIDs) > 0 || before.RuntimeReleased()
+	if stoppedHint {
+		facts := domain.TrackerIntakeOwnership{ProjectID: rec.ProjectID, IssueID: rec.IssueID, SessionID: rec.ID, Recovery: prior}
+		if beforeFound {
+			facts.Session = &before
+		}
+		for _, owner := range facts.Owners() {
+			if !owner.Unknown && owner.Controller == "" && !owner.Released {
+				allowed[owner.HandleID+"/"+owner.LaunchID] = 3
+			}
+		}
+	}
+	for _, ref := range rt.fencedRefs {
+		key := ref.Handle.ID + "/" + ref.Generation
+		if ref.SessionID != rec.ID || allowed[key] == 0 {
+			t.Fatalf("unexpected startup probe: %+v", ref)
+		}
+		allowed[key]--
+	}
+	for key, remaining := range allowed {
+		if remaining != 0 {
+			t.Errorf("missing eligible read-only probes for %s: %d", key, remaining)
+		}
 	}
 	if _, err := st.CreateTrackerIntakeSession(ctx, seed, limits); !errors.Is(err, ports.ErrTrackerIntakeHandled) {
 		t.Fatalf("automated retry error = %v, want handled guard", err)

@@ -62,55 +62,6 @@ func trackerIntakeRuntimeTeardownOutstanding(reservation domain.TrackerIntakeRec
 		len(uniqueTrackerIntakeHandles(reservation.RuntimeTeardownCompletedHandleIDs)) != 0
 }
 
-func trackerIntakeBackendAbsentTeardownAllowed(
-	rec domain.SessionRecord,
-	reservation domain.TrackerIntakeRecoveryReservation,
-	owner trackerIntakeRuntimeOwner,
-) bool {
-	if domain.NormalizeSessionMode(rec.Mode) == domain.SessionModeChat || !reservation.CapacityReleased {
-		return false
-	}
-	rowHandleID := strings.TrimSpace(rec.Metadata.RuntimeHandleID)
-	rowLaunchID := strings.TrimSpace(rec.Metadata.RuntimeLaunchID)
-	reservedOwner := strings.TrimSpace(reservation.RuntimeLaunchID) == owner.launchID &&
-		trackerIntakeHandleReserved(reservation.RuntimeHandleIDs, owner.handleID)
-	releasedLaunchID := strings.TrimSpace(reservation.ReleasedRuntimeLaunchID)
-	releasedRowOwner := releasedLaunchID != "" && releasedLaunchID == owner.launchID &&
-		rowHandleID == owner.handleID && rowLaunchID == owner.launchID
-	if !reservedOwner && !releasedRowOwner {
-		return false
-	}
-	if releasedLaunchID == "" || releasedLaunchID == owner.launchID {
-		return true
-	}
-	// Older releases could copy the stopped row generation into the capacity
-	// proof after separately probing an interrupted reserved generation. A scoped
-	// replacement keeps that row out of this teardown. Otherwise the row must be
-	// absent or retain the exact released generation so it is fenced separately.
-	if reservation.RuntimeTeardownReservationOnly {
-		return true
-	}
-	if rowHandleID == "" && rowLaunchID == "" {
-		return true
-	}
-	return rowHandleID != "" && rowLaunchID == releasedLaunchID
-}
-
-func trackerIntakeRuntimeHandleTeardownRecorded(
-	reservation domain.TrackerIntakeRecoveryReservation,
-	handleID, launchID string,
-) bool {
-	launchID = strings.TrimSpace(launchID)
-	if launchID == "" {
-		return false
-	}
-	released := strings.TrimSpace(reservation.ReleasedRuntimeLaunchID) == launchID &&
-		trackerIntakeHandleReserved(reservation.ReleasedRuntimeHandleIDs, handleID)
-	completed := strings.TrimSpace(reservation.RuntimeTeardownCompletedLaunchID) == launchID &&
-		trackerIntakeHandleReserved(reservation.RuntimeTeardownCompletedHandleIDs, handleID)
-	return released || completed
-}
-
 func trackerIntakeHasRuntimeEvidence(rec domain.SessionRecord, reservation domain.TrackerIntakeRecoveryReservation) bool {
 	return strings.TrimSpace(rec.Metadata.RuntimeHandleID) != "" ||
 		strings.TrimSpace(rec.Metadata.RuntimeLaunchID) != "" ||
@@ -125,8 +76,8 @@ func (m *Manager) ensureTrackerIntakePriorRuntimeStopped(
 	ctx context.Context,
 	rec domain.SessionRecord,
 	reservation domain.TrackerIntakeRecoveryReservation,
-	controllerStopped bool,
-	stoppedRuntimeHandleID, stoppedRuntimeLaunchID string,
+	_ bool,
+	_, _ string,
 ) error {
 	o := domain.TrackerIntakeOwnership{ProjectID: rec.ProjectID, IssueID: rec.IssueID, SessionID: rec.ID, Recovery: reservation}
 	if rec.ProjectID != "" {
@@ -137,20 +88,12 @@ func (m *Manager) ensureTrackerIntakePriorRuntimeStopped(
 			continue
 		}
 		if owner.Unknown {
-			if controllerStopped && reservation.ControllerPossible && reservation.ControllerGeneration == "" {
-				continue
-			}
 			return errors.Errorf("tracker intake owner is incomplete: %w", ports.ErrRuntimeProbeInconclusive)
 		}
 		if owner.Controller != "" {
-			if controllerStopped && o.IsCurrent(owner) {
-				continue
-			}
 			return errors.Errorf("tracker intake controller remains unresolved: %w", ports.ErrRuntimeProbeInconclusive)
 		}
-		if owner.HandleID == strings.TrimSpace(stoppedRuntimeHandleID) && owner.LaunchID == strings.TrimSpace(stoppedRuntimeLaunchID) {
-			continue
-		}
+
 		probe := m.runtime.ProbeFencedRuntime(ctx, ports.FencedRuntimeRef{Handle: ports.RuntimeHandle{ID: owner.HandleID}, SessionID: rec.ID, Generation: owner.LaunchID, NativeIdentity: strings.TrimSpace(rec.Metadata.AgentSessionID)})
 		if probe.Liveness == ports.FencedAlive {
 			return errors.Errorf("tracker intake owner is alive: %w", ErrAgentNotExited)
@@ -184,18 +127,6 @@ func trackerIntakePendingRuntimeTeardown(
 			errors.Errorf("pending tracker intake runtime teardown has incomplete ownership evidence")
 	}
 	return trackerIntakeRuntimeOwner{handleID: handleID, launchID: launchID}, true, nil
-}
-
-func trackerIntakeRuntimeOwnerStillReserved(
-	rec domain.SessionRecord,
-	reservation domain.TrackerIntakeRecoveryReservation,
-	owner trackerIntakeRuntimeOwner,
-) bool {
-	reserved := strings.TrimSpace(reservation.RuntimeLaunchID) == owner.launchID &&
-		trackerIntakeHandleReserved(reservation.RuntimeHandleIDs, owner.handleID)
-	row := strings.TrimSpace(rec.Metadata.RuntimeHandleID) == owner.handleID &&
-		strings.TrimSpace(rec.Metadata.RuntimeLaunchID) == owner.launchID
-	return reserved || row
 }
 
 func (m *Manager) beginTrackerIntakeRuntimeTeardown(
@@ -246,6 +177,7 @@ func (m *Manager) completeTrackerIntakeRuntimeTeardown(
 	reservation.RuntimeTeardownCompletedHandleIDs = uniqueTrackerIntakeHandles(append(
 		reservation.RuntimeTeardownCompletedHandleIDs, owner.handleID,
 	))
+	reservation = ticketCompletedOwner(reservation, domain.TrackerIntakeOwner{HandleID: owner.handleID, LaunchID: owner.launchID})
 	reservation.CapacityReleased = reservation.RuntimeTeardownRestoreCapacity
 	reservation.RuntimeTeardownHandleID = ""
 	reservation.RuntimeTeardownLaunchID = ""
@@ -265,120 +197,43 @@ func (m *Manager) stopTrackerIntakeRuntimeOwners(
 	rec domain.SessionRecord,
 	reservation domain.TrackerIntakeRecoveryReservation,
 ) error {
-	controllerGeneration := strings.TrimSpace(reservation.ControllerGeneration)
-	controllerReleased := reservation.CapacityReleased && controllerGeneration != "" &&
-		strings.TrimSpace(reservation.ReleasedControllerGeneration) == controllerGeneration
-	if reservation.ControllerPossible && !controllerReleased {
-		return errors.Errorf("pending tracker intake Chat controller remains unresolved")
+	o, found, err := m.checkTicketOwnership(ctx, rec.ID, ticketStop)
+	if err != nil || !found {
+		return err
 	}
 	checkpoint := reservation
-	if pendingOwner, pending, err := trackerIntakePendingRuntimeTeardown(checkpoint); err != nil {
-		return err
-	} else if pending {
-		rowHandleID := strings.TrimSpace(rec.Metadata.RuntimeHandleID)
-		rowLaunchID := strings.TrimSpace(rec.Metadata.RuntimeLaunchID)
-		if !rec.IsTerminated && rowHandleID == pendingOwner.handleID && rowLaunchID != "" && rowLaunchID != pendingOwner.launchID {
-			return errors.Errorf("pending tracker intake teardown handle %s now belongs to generation %s",
-				pendingOwner.handleID, rowLaunchID)
+	for _, candidate := range o.Owners() {
+		if candidate.Released {
+			continue
 		}
-		if !trackerIntakeRuntimeOwnerStillReserved(rec, checkpoint, pendingOwner) {
-			return errors.Errorf("pending tracker intake runtime teardown no longer matches a reserved owner")
+		if candidate.Unknown || candidate.Controller != "" {
+			return errors.WithStack(ports.ErrRuntimeProbeInconclusive)
 		}
-		ref := ports.FencedRuntimeRef{
-			Handle: ports.RuntimeHandle{ID: pendingOwner.handleID}, SessionID: rec.ID,
-			Generation: pendingOwner.launchID, NativeIdentity: strings.TrimSpace(rec.Metadata.AgentSessionID),
-		}
-		if err := m.stopSourceRuntime(ctx, ref); err != nil {
-			return errors.Errorf("resume pending tracker intake runtime teardown %s: %w", pendingOwner.handleID, err)
-		}
-		checkpoint, err = m.completeTrackerIntakeRuntimeTeardown(ctx, rec.ID, checkpoint, pendingOwner)
-		if err != nil {
-			return err
-		}
-	}
-
-	owners := make([]trackerIntakeRuntimeOwner, 0, len(checkpoint.RuntimeHandleIDs)+1)
-	seen := make(map[string]struct{}, len(reservation.RuntimeHandleIDs)+1)
-	add := func(handleID, launchID string) error {
-		handleID = strings.TrimSpace(handleID)
-		launchID = strings.TrimSpace(launchID)
-		if trackerIntakeRuntimeHandleTeardownRecorded(checkpoint, handleID, launchID) {
-			return nil
-		}
-		if handleID == "" || launchID == "" {
-			return errors.Errorf("pending tracker intake runtime has incomplete ownership evidence")
-		}
-		key := handleID + "\x00" + launchID
-		if _, ok := seen[key]; ok {
-			return nil
-		}
-		seen[key] = struct{}{}
-		owners = append(owners, trackerIntakeRuntimeOwner{handleID: handleID, launchID: launchID})
-		return nil
-	}
-
-	reservedLaunchID := strings.TrimSpace(checkpoint.RuntimeLaunchID)
-	reservedHandles := uniqueTrackerIntakeHandles(checkpoint.RuntimeHandleIDs)
-	if len(reservedHandles) == 0 && reservedLaunchID != "" {
-		return errors.Errorf("pending tracker intake runtime has no handle fence")
-	}
-	for _, handleID := range reservedHandles {
-		if err := add(handleID, reservedLaunchID); err != nil {
-			return err
-		}
-	}
-	rowHandleID := strings.TrimSpace(rec.Metadata.RuntimeHandleID)
-	rowLaunchID := strings.TrimSpace(rec.Metadata.RuntimeLaunchID)
-	if (rowHandleID != "" || rowLaunchID != "") && !rec.RuntimeReleased() {
-		if err := add(rowHandleID, rowLaunchID); err != nil {
-			return err
-		}
-	}
-	if len(owners) == 0 {
-		completedTeardown := (strings.TrimSpace(checkpoint.ReleasedRuntimeLaunchID) != "" &&
-			len(uniqueTrackerIntakeHandles(checkpoint.ReleasedRuntimeHandleIDs)) != 0) ||
-			(strings.TrimSpace(checkpoint.RuntimeTeardownCompletedLaunchID) != "" &&
-				len(uniqueTrackerIntakeHandles(checkpoint.RuntimeTeardownCompletedHandleIDs)) != 0)
-		if (checkpoint.DeliveryPossible || reservedLaunchID != "") && !completedTeardown {
-			return errors.Errorf("pending tracker intake native identity has no runtime fence")
-		}
-		return nil
-	}
-	for _, owner := range owners {
-		ref := ports.FencedRuntimeRef{
-			Handle: ports.RuntimeHandle{ID: owner.handleID}, SessionID: rec.ID,
-			Generation: owner.launchID, NativeIdentity: strings.TrimSpace(rec.Metadata.AgentSessionID),
-		}
-		probe := m.runtime.ProbeFencedRuntime(ctx, ref)
-		shouldDestroy := probe.Liveness == ports.FencedDead || probe.Liveness == ports.FencedAlive
-		if probe.Liveness == ports.FencedUnknown && probe.Reason == ports.FencedReasonBackendAbsent &&
-			trackerIntakeBackendAbsentTeardownAllowed(rec, checkpoint, owner) {
-			// The prior release format cannot distinguish a successful Kill from a
-			// dead child whose terminal host survived, and a completed rollback can
-			// lose its release checkpoint. Destroy is idempotent and is the only
-			// operation that can prove this exact outer owner gone; checkpoint its
-			// identity first and fail closed if teardown cannot confirm it.
-			shouldDestroy = true
-		}
-		if shouldDestroy {
-			// FencedDead proves the exact managed child absent, not the terminal
-			// host absent. Destroy is idempotent and must settle that outer owner
-			// before Kill releases capacity or touches the workspace.
-			var err error
-			checkpoint, err = m.beginTrackerIntakeRuntimeTeardown(ctx, rec.ID, checkpoint, owner)
-			if err != nil {
-				return err
-			}
-			if err := m.stopSourceRuntime(ctx, ref); err != nil {
-				return errors.Errorf("stop pending tracker intake runtime %s: %w", owner.handleID, err)
-			}
-			checkpoint, err = m.completeTrackerIntakeRuntimeTeardown(ctx, rec.ID, checkpoint, owner)
-			if err != nil {
+		if m.ticketRuntimeAbsent(ctx, rec.ID, candidate) {
+			checkpoint = ticketCompletedOwner(checkpoint, candidate)
+			if err = m.store.ReserveTrackerIntakeRecovery(ctx, rec.ID, checkpoint); err != nil {
 				return err
 			}
 			continue
 		}
-		return errors.Errorf("pending tracker intake runtime %s remains unresolved: %s", owner.handleID, probe.Reason)
+		if !o.IsCurrent(candidate) {
+			return errors.WithStack(ports.ErrRuntimeProbeInconclusive)
+		}
+		if _, _, err = m.checkTicketOwnership(ctx, rec.ID, ticketStop); err != nil {
+			return err
+		}
+		target := trackerIntakeRuntimeOwner{handleID: candidate.HandleID, launchID: candidate.LaunchID}
+		checkpoint, err = m.beginTrackerIntakeRuntimeTeardown(ctx, rec.ID, checkpoint, target)
+		if err != nil {
+			return err
+		}
+		if err = m.stopSourceRuntime(ctx, ports.FencedRuntimeRef{Handle: ports.RuntimeHandle{ID: target.handleID}, SessionID: rec.ID, Generation: target.launchID}); err != nil {
+			return err
+		}
+		checkpoint, err = m.completeTrackerIntakeRuntimeTeardown(ctx, rec.ID, checkpoint, target)
+		if err != nil {
+			return err
+		}
 	}
 	return nil
 }

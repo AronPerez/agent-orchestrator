@@ -1,6 +1,42 @@
 package domain
 
-import "strings"
+import (
+	"reflect"
+	"strings"
+)
+
+// TrackerIntakeStoppedOwner identifies an exact runtime or controller whose stop was verified.
+type TrackerIntakeStoppedOwner struct {
+	HandleID   string `json:"handleId,omitempty"`
+	LaunchID   string `json:"launchId,omitempty"`
+	Controller string `json:"controllerGeneration,omitempty"`
+}
+
+// HasStoppedOwner checks one exact completed owner.
+func (r TrackerIntakeRecoveryReservation) HasStoppedOwner(handle, launch, controller string) bool {
+	for _, p := range r.CompletedOwners {
+		if controller != "" && p.Controller == controller && p.HandleID == "" && p.LaunchID == "" {
+			return true
+		}
+		if controller == "" && handle != "" && launch != "" && p.Controller == "" && p.HandleID == handle && p.LaunchID == launch {
+			return true
+		}
+	}
+	return false
+}
+
+// HasStoppedAgent checks exact agent stop evidence independently of host ownership.
+func (r TrackerIntakeRecoveryReservation) HasStoppedAgent(handle, launch, controller string) bool {
+	if r.HasStoppedOwner(handle, launch, controller) {
+		return true
+	}
+	for _, p := range r.StoppedAgents {
+		if controller == "" && handle != "" && launch != "" && p.Controller == "" && p.HandleID == handle && p.LaunchID == launch {
+			return true
+		}
+	}
+	return false
+}
 
 // TrackerIntakeOwner identifies one possible runtime or controller.
 type TrackerIntakeOwner struct {
@@ -8,6 +44,7 @@ type TrackerIntakeOwner struct {
 	LaunchID   string
 	Controller string
 	Unknown    bool
+	Stopped    bool
 	Released   bool
 }
 
@@ -22,8 +59,15 @@ type TrackerIntakeOwnership struct {
 	RecoveryState string
 }
 
+// RequiresResourceProof retains stopped-agent claims until their hosts are settled.
+func (o TrackerIntakeOwnership) RequiresResourceProof() bool {
+	return o.Pending || o.Recovery.Failed != "" || len(o.Recovery.StoppedAgents) > 0
+}
+
 // Owners retains each runtime and controller until its exact proof releases it.
-func (o TrackerIntakeOwnership) Owners() []TrackerIntakeOwner {
+func (o TrackerIntakeOwnership) Owners() []TrackerIntakeOwner { return o.trackerOwners(false) }
+
+func (o TrackerIntakeOwnership) trackerOwners(legacy bool) []TrackerIntakeOwner {
 	r := o.Recovery
 	owners := make([]TrackerIntakeOwner, 0, len(r.RuntimeHandleIDs)+3)
 	legacyRelease := r.RuntimeLaunchID != "" && len(r.RuntimeHandleIDs) == 1 && r.RuntimeTeardownHandleID == "" && r.RuntimeTeardownLaunchID == "" && !r.RuntimeTeardownReservationOnly && r.CapacityReleased && r.ReleasedRuntimeLaunchID == "" && len(r.ReleasedRuntimeHandleIDs) == 0 && r.RuntimeTeardownCompletedLaunchID == "" && len(r.RuntimeTeardownCompletedHandleIDs) == 0 && r.ReleasedControllerGeneration == "" && o.Session != nil && o.Session.Metadata.RuntimeHandleID == "" && o.Session.Metadata.RuntimeLaunchID == "" && o.Session.Metadata.ControllerGeneration == "" && !r.ControllerPossible && r.ControllerGeneration == ""
@@ -35,14 +79,15 @@ func (o TrackerIntakeOwnership) Owners() []TrackerIntakeOwner {
 	legacyRowRelease := identityMatches && r.CapacityReleased && r.ReleasedRuntimeLaunchID != "" && len(r.ReleasedRuntimeHandleIDs) == 0 && r.RuntimeTeardownHandleID == "" && r.RuntimeTeardownLaunchID == "" && r.RuntimeTeardownCompletedLaunchID == "" && len(r.RuntimeTeardownCompletedHandleIDs) == 0 && !r.RuntimeTeardownReservationOnly && !r.ControllerPossible && r.ControllerGeneration == "" && r.ReleasedControllerGeneration == "" && o.Session.Metadata.ControllerGeneration == "" && strings.TrimSpace(o.Session.Metadata.RuntimeLaunchID) == strings.TrimSpace(r.ReleasedRuntimeLaunchID) && ((r.RuntimeLaunchID == "" && len(r.RuntimeHandleIDs) == 0) || (strings.TrimSpace(r.RuntimeLaunchID) == strings.TrimSpace(r.ReleasedRuntimeLaunchID) && len(r.RuntimeHandleIDs) == 1 && strings.TrimSpace(o.Session.Metadata.RuntimeHandleID) != "" && strings.TrimSpace(r.RuntimeHandleIDs[0]) == strings.TrimSpace(o.Session.Metadata.RuntimeHandleID)))
 	addRuntime := func(handle, launch string, stopped bool) {
 		handle, launch = strings.TrimSpace(handle), strings.TrimSpace(launch)
-		released := stopped || legacyRelease || (launch != "" && launch == strings.TrimSpace(r.RuntimeTeardownCompletedLaunchID) && trackerOwnerHandle(r.RuntimeTeardownCompletedHandleIDs, handle))
-		if r.CapacityReleased && launch != "" && launch == strings.TrimSpace(r.ReleasedRuntimeLaunchID) && (trackerOwnerHandle(r.ReleasedRuntimeHandleIDs, handle) || (legacyRowRelease && strings.TrimSpace(o.Session.Metadata.RuntimeHandleID) == handle)) {
+		released := r.HasStoppedOwner(handle, launch, "") || (legacy && (stopped || legacyRelease || (launch != "" && launch == strings.TrimSpace(r.RuntimeTeardownCompletedLaunchID) && trackerOwnerHandle(r.RuntimeTeardownCompletedHandleIDs, handle))))
+		if legacy && r.CapacityReleased && launch != "" && launch == strings.TrimSpace(r.ReleasedRuntimeLaunchID) && (trackerOwnerHandle(r.ReleasedRuntimeHandleIDs, handle) || (legacyRowRelease && strings.TrimSpace(o.Session.Metadata.RuntimeHandleID) == handle)) {
 			released = true
 		}
-		owner := TrackerIntakeOwner{HandleID: handle, LaunchID: launch, Unknown: handle == "" || launch == "", Released: released}
+		owner := TrackerIntakeOwner{HandleID: handle, LaunchID: launch, Unknown: handle == "" || launch == "", Stopped: r.HasStoppedAgent(handle, launch, ""), Released: released}
 		for i, prior := range owners {
 			if prior.HandleID == handle && prior.LaunchID == launch && prior.Controller == "" {
 				owners[i].Released = prior.Released || released
+				owners[i].Stopped = prior.Stopped || owner.Stopped
 				return
 			}
 		}
@@ -55,7 +100,7 @@ func (o TrackerIntakeOwnership) Owners() []TrackerIntakeOwner {
 				return
 			}
 		}
-		owners = append(owners, TrackerIntakeOwner{Controller: generation, Unknown: generation == "", Released: r.CapacityReleased && generation != "" && generation == strings.TrimSpace(r.ReleasedControllerGeneration)})
+		owners = append(owners, TrackerIntakeOwner{Controller: generation, Stopped: r.HasStoppedAgent("", "", generation), Unknown: generation == "", Released: r.HasStoppedOwner("", "", generation) || (legacy && r.CapacityReleased && generation != "" && generation == strings.TrimSpace(r.ReleasedControllerGeneration))})
 	}
 	for _, handle := range r.RuntimeHandleIDs {
 		stopped := false
@@ -65,7 +110,11 @@ func (o TrackerIntakeOwnership) Owners() []TrackerIntakeOwner {
 		addRuntime(handle, r.RuntimeLaunchID, stopped)
 	}
 	if len(r.RuntimeHandleIDs) == 0 && strings.TrimSpace(r.RuntimeLaunchID) != "" {
-		addRuntime("", r.RuntimeLaunchID, false)
+		if identityMatches && o.Session.Metadata.RuntimeLaunchID == r.RuntimeLaunchID && o.Session.Metadata.RuntimeHandleID != "" {
+			addRuntime(o.Session.Metadata.RuntimeHandleID, r.RuntimeLaunchID, false)
+		} else {
+			addRuntime("", r.RuntimeLaunchID, false)
+		}
 	}
 	if r.RuntimeTeardownHandleID != "" || r.RuntimeTeardownLaunchID != "" {
 		addRuntime(r.RuntimeTeardownHandleID, r.RuntimeTeardownLaunchID, false)
@@ -87,7 +136,43 @@ func (o TrackerIntakeOwnership) Owners() []TrackerIntakeOwner {
 			owners = append(owners, TrackerIntakeOwner{Unknown: true})
 		}
 	}
-	legacyEmptyRelease := identityMatches && r.CapacityReleased && r.ReleasedRuntimeLaunchID == "" && len(r.ReleasedRuntimeHandleIDs) == 0 && r.ReleasedControllerGeneration == "" && r.RuntimeTeardownCompletedLaunchID == "" && len(r.RuntimeTeardownCompletedHandleIDs) == 0 && !r.RelaunchPublished && !r.RuntimeTeardownReservationOnly
+	for _, h := range r.ReleasedRuntimeHandleIDs {
+		if r.ReleasedRuntimeLaunchID != "" {
+			addRuntime(h, r.ReleasedRuntimeLaunchID, false)
+		}
+	}
+	for _, h := range r.RuntimeTeardownCompletedHandleIDs {
+		if r.RuntimeTeardownCompletedLaunchID != "" {
+			addRuntime(h, r.RuntimeTeardownCompletedLaunchID, false)
+		}
+	}
+	if r.ReleasedControllerGeneration != "" {
+		addController(r.ReleasedControllerGeneration)
+	}
+	for _, proofs := range [][]TrackerIntakeStoppedOwner{r.StoppedAgents, r.CompletedOwners} {
+		for _, proof := range proofs {
+			if proof.Controller != "" {
+				addController(proof.Controller)
+			} else if proof.HandleID != "" && proof.LaunchID != "" {
+				addRuntime(proof.HandleID, proof.LaunchID, false)
+			}
+		}
+	}
+	for _, launch := range []string{r.ReleasedRuntimeLaunchID, r.RuntimeTeardownCompletedLaunchID} {
+		if strings.TrimSpace(launch) == "" {
+			continue
+		}
+		named := false
+		for _, owner := range owners {
+			if owner.Controller == "" && owner.LaunchID == strings.TrimSpace(launch) {
+				named = true
+			}
+		}
+		if !named {
+			addRuntime("", launch, false)
+		}
+	}
+	legacyEmptyRelease := legacy && identityMatches && r.CapacityReleased && r.ReleasedRuntimeLaunchID == "" && len(r.ReleasedRuntimeHandleIDs) == 0 && r.ReleasedControllerGeneration == "" && r.RuntimeTeardownCompletedLaunchID == "" && len(r.RuntimeTeardownCompletedHandleIDs) == 0 && !r.RelaunchPublished && !r.RuntimeTeardownReservationOnly
 	if len(owners) == 0 && (r.DeliveryPossible || r.RelaunchPublished || r.RuntimeTeardownReservationOnly) && !legacyEmptyRelease {
 		owners = append(owners, TrackerIntakeOwner{Unknown: true})
 	}
@@ -96,7 +181,7 @@ func (o TrackerIntakeOwnership) Owners() []TrackerIntakeOwner {
 
 // HoldsCapacity counts unresolved ownership once per session.
 func (o TrackerIntakeOwnership) HoldsCapacity() bool {
-	if !o.Pending && o.Recovery.Failed == "" {
+	if !o.Pending && o.Recovery.Failed == "" && len(o.Recovery.StoppedAgents) == 0 {
 		if o.Session == nil || o.Session.IsTerminated {
 			return false
 		}
@@ -104,9 +189,10 @@ func (o TrackerIntakeOwnership) HoldsCapacity() bool {
 			return true
 		}
 	}
-	owners := o.Owners()
+	legacyAccounting := o.Recovery.Failed == "" && len(o.Recovery.StoppedAgents) == 0 && (!o.Pending || ((o.Session == nil || !o.Session.RuntimeReleased()) && (len(o.Recovery.ReleasedRuntimeHandleIDs) > 0 || (o.Session != nil && o.Session.Metadata.RuntimeHandleID == "" && (o.Recovery.ReleasedRuntimeLaunchID == "" || (o.Session.Activity.State == ActivityActive && o.Session.Metadata.RuntimeLaunchID == o.Recovery.ReleasedRuntimeLaunchID))))))
+	owners := o.trackerOwners(legacyAccounting)
 	for _, owner := range owners {
-		if !owner.Released {
+		if !owner.Released && !owner.Stopped {
 			return true
 		}
 	}
@@ -183,10 +269,8 @@ func (o TrackerIntakeOwnership) IsCurrent(owner TrackerIntakeOwner) bool {
 	if !o.Pending && o.Recovery.Failed != "" {
 		return false
 	}
-	runtimeReleased := (s.Metadata.RuntimeHandleID == "" && s.Metadata.RuntimeLaunchID == "") || s.RuntimeReleased() ||
-		(o.Recovery.CapacityReleased && s.Metadata.RuntimeLaunchID != "" && s.Metadata.RuntimeLaunchID == o.Recovery.ReleasedRuntimeLaunchID &&
-			(len(o.Recovery.ReleasedRuntimeHandleIDs) == 0 || trackerOwnerHandle(o.Recovery.ReleasedRuntimeHandleIDs, s.Metadata.RuntimeHandleID)))
-	controllerReleased := s.Metadata.ControllerGeneration == "" || (o.Recovery.CapacityReleased && s.Metadata.ControllerGeneration == o.Recovery.ReleasedControllerGeneration)
+	runtimeReleased := (s.Metadata.RuntimeHandleID == "" && s.Metadata.RuntimeLaunchID == "") || o.Recovery.HasStoppedOwner(s.Metadata.RuntimeHandleID, s.Metadata.RuntimeLaunchID, "")
+	controllerReleased := s.Metadata.ControllerGeneration == "" || o.Recovery.HasStoppedOwner("", "", s.Metadata.ControllerGeneration)
 	return runtimeReleased && controllerReleased && owner.LaunchID == strings.TrimSpace(o.Recovery.RuntimeLaunchID) && trackerOwnerHandle(o.Recovery.RuntimeHandleIDs, owner.HandleID)
 
 }
@@ -258,4 +342,47 @@ func TrackerIntakeOwnerships(sessions []SessionRecord, pending []TrackerIntakePe
 		owners = append(owners, TrackerIntakeOwnership{ProjectID: project, IssueID: issueID, SessionID: claim.SessionID, Recovery: r, Session: rows[claim.SessionID]})
 	}
 	return owners
+}
+
+// WithOwnerProof derives capacity and retires the retry hint only after conclusive proof.
+func (o TrackerIntakeOwnership) WithOwnerProof(proof TrackerIntakeRecoveryReservation) TrackerIntakeOwnership {
+	o.Recovery = proof
+	o.Recovery.CapacityReleased = !o.HoldsCapacity()
+	if o.Recovery.CapacityReleased && (len(proof.CompletedOwners) > 0 || len(proof.StoppedAgents) > 0) {
+		o.Recovery.StopProofPending = false
+	}
+	return o
+}
+
+// OwnerProofPatch preserves every fact outside the independently verified proof delta.
+func (o TrackerIntakeOwnership) OwnerProofPatch(proof TrackerIntakeRecoveryReservation) map[string]any {
+	next := o.WithOwnerProof(proof)
+	proof = next.Recovery
+	patch := map[string]any{"capacityReleased": proof.CapacityReleased}
+	if proof.StopProofPending != o.Recovery.StopProofPending {
+		if proof.StopProofPending {
+			patch["stopProofPending"] = true
+		} else {
+			patch["stopProofPending"] = nil
+		}
+	}
+	if proof.CleanupConfirmed != o.Recovery.CleanupConfirmed {
+		patch["cleanupConfirmed"] = proof.CleanupConfirmed
+	}
+	if !reflect.DeepEqual(proof.CompletedOwners, o.Recovery.CompletedOwners) {
+		patch["completedOwners"] = proof.CompletedOwners
+	}
+	if !reflect.DeepEqual(proof.StoppedAgents, o.Recovery.StoppedAgents) {
+		patch["stoppedAgents"] = proof.StoppedAgents
+	}
+	if proof.ReleasedRuntimeLaunchID != o.Recovery.ReleasedRuntimeLaunchID {
+		patch["releasedRuntimeLaunchId"] = proof.ReleasedRuntimeLaunchID
+	}
+	if !reflect.DeepEqual(proof.ReleasedRuntimeHandleIDs, o.Recovery.ReleasedRuntimeHandleIDs) {
+		patch["releasedRuntimeHandleIds"] = proof.ReleasedRuntimeHandleIDs
+	}
+	if proof.ReleasedControllerGeneration != o.Recovery.ReleasedControllerGeneration {
+		patch["releasedControllerGeneration"] = proof.ReleasedControllerGeneration
+	}
+	return patch
 }

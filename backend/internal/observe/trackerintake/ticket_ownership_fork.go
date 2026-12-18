@@ -8,7 +8,7 @@ func (o *Observer) logHeldTicketOwners(sessions []domain.SessionRecord, pending 
 	}
 	held := make(map[string]bool)
 	for _, owner := range domain.TrackerIntakeOwnerships(sessions, pending, handled, project) {
-		if (!owner.Pending && owner.Recovery.Failed == "") || !owner.HoldsCapacity() {
+		if !owner.RequiresResourceProof() || !owner.HoldsCapacity() {
 			continue
 		}
 		key := string(project) + "\x00" + string(owner.IssueID) + "\x00" + string(owner.SessionID)
