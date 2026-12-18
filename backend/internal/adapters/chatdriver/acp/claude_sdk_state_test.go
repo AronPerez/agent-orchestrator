@@ -1,14 +1,131 @@
 package acp
 
 import (
+	"context"
 	"io"
 	"log/slog"
+	"sync"
 	"testing"
+	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/persistenthost"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
+	chatsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/chat"
+	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/sqlitetest"
 )
+
+func TestClaudeCompleteInventoryPersistsAfterPartialReport(t *testing.T) {
+	ctx := t.Context()
+	st := sqlitetest.MustOpen(t)
+	session, err := st.CreateSession(ctx, domain.SessionRecord{
+		Kind: domain.KindWorker, Harness: domain.HarnessClaudeCode,
+		Mode: domain.SessionModeChat, CreatedAt: time.Now(), UpdatedAt: time.Now(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessionID := session.ID
+	conv := &conversation{
+		log: slog.New(slog.DiscardHandler), sessionID: "native", reportedSessionID: "native",
+		events: make(chan ports.ChatEvent, 16), capabilities: ports.ChatCapabilities{
+			ports.ChatCapabilityStreaming: true, ports.ChatCapabilityApprovals: true,
+			ports.ChatCapabilityInterrupt: true, ports.ChatCapabilityResume: true,
+		},
+	}
+	stream := &claudeInventoryStream{ChatConversation: conv, events: conv.events}
+	svc := chatsvc.New(chatsvc.Options{
+		Store: st, Sessions: st, Drivers: claudeInventoryDriver{conv: stream}, Log: conv.log,
+		NewID: uuid.NewString,
+		Reader: chatsvc.SnapshotReaderFunc(func(ctx context.Context, id string) (chatsvc.ConversationRows, error) {
+			snapshot, err := st.LoadConversationSnapshot(ctx, id)
+			return chatsvc.ConversationRows{
+				Conversation: snapshot.Conversation, ActiveBranch: snapshot.ActiveBranch,
+				Turns: snapshot.Turns, Messages: snapshot.Messages, Activities: snapshot.Activities,
+			}, err
+		}),
+	})
+	ctrl, err := svc.Start(ctx, chatsvc.StartConfig{
+		SessionID: sessionID, Harness: domain.HarnessClaudeCode, WorkspacePath: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = svc.Stop(context.Background(), sessionID) })
+	report := func(inventory string) {
+		t.Helper()
+		if !conv.handleNotification(claudeMCPServersMethod, []byte(`{"sessionId":"native","mcp_servers":`+inventory+`}`)) {
+			t.Fatal("inventory notification was not handled")
+		}
+	}
+	assertTracker := func(status string) {
+		t.Helper()
+		var servers []domain.ConversationMCPServer
+		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
+			snapshot, err := st.LoadConversationSnapshot(ctx, ctrl.ConversationID())
+			if err != nil {
+				t.Fatal(err)
+			}
+			servers = snapshot.Conversation.MCPServers
+			for _, server := range servers {
+				if server.Name == "tracker" && server.Status == status {
+					return
+				}
+			}
+			time.Sleep(time.Millisecond)
+		}
+		t.Fatalf("persisted servers = %+v, want tracker=%s", servers, status)
+	}
+	report(`[{"name":"tracker","status":"connected"},{"name":"other","status":"unknown"}]`)
+	assertTracker("ready")
+	for range 3 {
+		report(`[{"name":"tracker","status":"failed","error":"connection failed"}]`)
+	}
+	assertTracker("failed")
+	for range 3 {
+		report(`[{"name":"tracker","status":"connected"}]`)
+	}
+	assertTracker("ready")
+	report(`null`)
+	report(`[{"name":"other","status":"unknown"}]`)
+	if err := svc.Stop(ctx, sessionID); err != nil {
+		t.Fatal(err)
+	}
+	assertTracker("ready")
+}
+
+type claudeInventoryStream struct {
+	ports.ChatConversation
+	events chan ports.ChatEvent
+	once   sync.Once
+}
+
+func (c *claudeInventoryStream) Close() error {
+	c.once.Do(func() { close(c.events) })
+	return nil
+}
+
+type claudeInventoryDriver struct {
+	conv ports.ChatConversation
+}
+
+func (d claudeInventoryDriver) Driver(domain.AgentHarness) (ports.ChatDriver, error) {
+	return d, nil
+}
+
+func (d claudeInventoryDriver) SupportsChat(domain.AgentHarness) bool { return true }
+func (d claudeInventoryDriver) Harness() domain.AgentHarness          { return domain.HarnessClaudeCode }
+func (d claudeInventoryDriver) Probe(context.Context) (ports.ChatCapabilities, error) {
+	return d.conv.Capabilities(), nil
+}
+func (d claudeInventoryDriver) Start(context.Context, ports.ChatStartConfig) (ports.ChatConversation, error) {
+	return d.conv, nil
+}
+func (d claudeInventoryDriver) Resume(context.Context, ports.ChatResumeConfig) (ports.ChatConversation, error) {
+	return d.conv, nil
+}
 
 func TestClaudeFreshInventoryHasExplicitAuthority(t *testing.T) {
 	for _, method := range []string{claudeMCPServersMethod, claudeSDKMessageMethod} {

@@ -906,15 +906,15 @@ func TestFreshClaudeInventoryRetiresHydratedServers(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if tc.newer {
-				fresh.emit(ports.ChatEvent{Kind: ports.ChatEventMCPServers, MCPServers: []ports.ChatMCPServer{{Name: "saved", Status: "failed"}, {Name: "live", Status: "ready"}}})
-			}
 			if tc.stale {
 				if err := h.st.ClaimChatControllerGeneration(ctx, testSession, "replacement"); err != nil {
 					t.Fatal(err)
 				}
 			}
 			fresh.emit(ports.ChatEvent{Kind: ports.ChatEventMCPServers, MCPServers: tc.current, MCPServersInitial: tc.initial})
+			if tc.newer {
+				fresh.emit(ports.ChatEvent{Kind: ports.ChatEventMCPServers, MCPServers: []ports.ChatMCPServer{{Name: "saved", Status: "failed"}, {Name: "live", Status: "ready"}}})
+			}
 			if err := svc.Stop(ctx, testSession); err != nil {
 				t.Fatal(err)
 			}
