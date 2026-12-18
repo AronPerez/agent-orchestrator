@@ -79,3 +79,22 @@ func (m *Manager) failedTrackerIntakeReapNeedsFence(ctx context.Context, rec dom
 	}
 	return false
 }
+
+func (m *Manager) fenceFailedTrackerIntakeSeed(ctx context.Context, rec domain.SessionRecord) (bool, error) {
+	if rec.IssueID == "" {
+		return false, nil
+	}
+	owner, failed, err := m.store.GetFailedTrackerIntakeRecovery(ctx, rec.ID)
+	if err != nil {
+		m.fenceStatusRecoveryFromReaper(rec.ID)
+		return true, errors.Errorf("check failed tracker intake seed %s: %w", rec.ID, err)
+	}
+	if !failed {
+		return false, nil
+	}
+	if strings.TrimSpace(owner.WorkspacePath) == "" && !owner.WorkspaceCreationIntent && !trackerIntakeHasRuntimeEvidence(rec, owner) && !owner.ControllerPossible && strings.TrimSpace(owner.ControllerGeneration) == "" {
+		return false, nil
+	}
+	m.fenceStatusRecoveryFromReaper(rec.ID)
+	return true, errors.Errorf("check session %s: unpublished tracker intake resources remain reserved: %w", rec.ID, ports.ErrRuntimeProbeInconclusive)
+}

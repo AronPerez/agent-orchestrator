@@ -9,6 +9,7 @@ import (
 
 var errTrackerIntakeStartupListUnavailable = errors.New("startup tracker intake claim list unavailable")
 
+// PrepareTrackerIntake settles startup claims before intake dispatch.
 func (m *Manager) PrepareTrackerIntake(ctx context.Context) error {
 	return m.failStartupTrackerIntakeClaims(ctx)
 }

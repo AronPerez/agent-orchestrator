@@ -421,3 +421,99 @@ func TestTrackerStartupReapsFailedOwnerWithoutReplacement(t *testing.T) {
 		})
 	}
 }
+
+func TestTrackerStartupPreservesUnpublishedResources(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		mode     domain.SessionMode
+		owner    domain.TrackerIntakeRecoveryReservation
+		preserve bool
+	}{
+		{name: "terminal", mode: domain.SessionModeTUI, preserve: true, owner: domain.TrackerIntakeRecoveryReservation{WorkspacePath: "/ws/unpublished", Branch: "ao/unpublished/root", RuntimeLaunchID: "reserved-launch", RuntimeHandleIDs: []string{"reserved-runtime"}, DeliveryPossible: true}},
+		{name: "chat", mode: domain.SessionModeChat, preserve: true, owner: domain.TrackerIntakeRecoveryReservation{WorkspacePath: "/ws/unpublished", Branch: "ao/unpublished/root", ControllerPossible: true, ControllerGeneration: "reserved-controller", DeliveryPossible: true}},
+		{name: "workspace", mode: domain.SessionModeTUI, preserve: true, owner: domain.TrackerIntakeRecoveryReservation{WorkspacePath: "/ws/unpublished", Branch: "ao/unpublished/root", WorkspaceCreationIntent: true}},
+		{name: "empty seed", mode: domain.SessionModeTUI},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			st := sqlitetest.MustOpen(t)
+			if err := st.UpsertProject(ctx, domain.ProjectRecord{ID: "mer", Config: testRoleAgents()}); err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now().UTC()
+			limits := domain.AutomatedSessionLimits{MaxConcurrent: 1, MaxStartsPerPass: 1}
+			seed := domain.SessionRecord{ProjectID: "mer", IssueID: "github:example/repo#seed", Kind: domain.KindWorker, Harness: domain.HarnessFake, Mode: tt.mode, Activity: domain.Activity{State: domain.ActivityIdle}, CreatedAt: now, UpdatedAt: now}
+			rec, err := st.CreateTrackerIntakeSession(ctx, seed, limits)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := st.ReserveTrackerIntakeRecovery(ctx, rec.ID, tt.owner); err != nil {
+				t.Fatal(err)
+			}
+			before, found, err := st.GetSession(ctx, rec.ID)
+			if err != nil || !found {
+				t.Fatal(err)
+			}
+			prior, pending, err := st.GetPendingTrackerIntakeRecovery(ctx, rec.ID)
+			if err != nil || !pending {
+				t.Fatal(err)
+			}
+			rt := &fakeRuntime{aliveByHandle: map[string]bool{"reserved-runtime": true}}
+			ws := &fakeWorkspace{}
+			chat := &failingStopChatLauncher{recordingLauncher: &recordingLauncher{}, err: errors.New("reserved controller stop is unconfirmed")}
+			for restart := range 2 {
+				lcm := lifecycle.New(st, nil)
+				m := New(Deps{Store: st, Runtime: rt, Workspace: ws, Lifecycle: lcm, BackgroundContext: ctx, DataDir: t.TempDir()})
+				m.chat = chat
+				m.startupHealthRetryDelays = nil
+				lcm.SetSessionOperationGate(m)
+				if err := m.Reconcile(ctx); err != nil {
+					t.Fatal(err)
+				}
+				current, ok, err := st.GetSession(ctx, rec.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tt.preserve {
+					if !ok || !reflect.DeepEqual(before, current) {
+						t.Fatalf("restart%d lost unpublished resource owner: found=%t terminated=%t", restart+1, ok, current.IsTerminated)
+					}
+					if !m.SessionOwnershipObservationInProgress(rec.ID) || m.SessionMutationInProgress(rec.ID) {
+						t.Fatal("unpublished owner needs an observation-only fence")
+					}
+				} else if ok {
+					t.Fatalf("empty seed was not rolled back: %+v", current)
+				}
+				owner, failed, err := st.GetFailedTrackerIntakeRecovery(ctx, rec.ID)
+				if err != nil || !failed || owner.Failed == "" {
+					t.Fatalf("handled failure missing: %+v failed=%t err=%v", owner, failed, err)
+				}
+				owner.Failed = ""
+				want, _ := json.Marshal(prior)
+				got, _ := json.Marshal(owner)
+				if string(want) != string(got) {
+					t.Fatalf("reservation changed: prior=%s current=%s", want, got)
+				}
+				if _, pending, err := st.GetPendingTrackerIntakeRecovery(ctx, rec.ID); err != nil || pending {
+					t.Fatalf("claim not handled: pending=%t err=%v", pending, err)
+				}
+			}
+			if rt.created != 0 || rt.destroyed != 0 || ws.createCount != 0 || ws.destroyed != 0 || ws.projectDestroyed != 0 || len(chat.stopped) != 0 || len(chat.started) != 0 || len(chat.turns) != 0 {
+				t.Fatal("startup replayed, adopted or destroyed reserved resources")
+			}
+			if _, err := st.CreateTrackerIntakeSession(ctx, seed, limits); !errors.Is(err, ports.ErrTrackerIntakeHandled) {
+				t.Fatalf("duplicate guard=%v", err)
+			}
+			if tt.preserve {
+				seed.IssueID = "github:example/repo#next"
+				_, err = st.CreateTrackerIntakeSession(ctx, seed, limits)
+				if !errors.Is(err, ports.ErrAutomatedSessionCapacity) {
+					t.Fatalf("unpublished owner stopped consuming capacity: %v", err)
+				}
+			} else if rows, err := st.ListAllSessions(ctx); err != nil || len(rows) != 0 {
+				t.Fatalf("empty seed rollback left sessions=%d err=%v", len(rows), err)
+			}
+		})
+	}
+}
