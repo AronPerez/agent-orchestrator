@@ -2476,6 +2476,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/dictation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List local dictation models and installation progress */
+        get: operations["getDictation"];
+        put?: never;
+        /** Install, select or delete a local speech model */
+        post: operations["changeDictation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/dictation/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Stream 16 kHz mono float32 audio to local dictation over WebSocket */
+        get: operations["streamDictation"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/endpoints": {
         parameters: {
             query?: never;
@@ -10611,6 +10646,7 @@ export interface components {
             name: string;
             /** @enum {string} */
             permissionMode?: "default" | "accept-edits" | "auto" | "bypass-permissions";
+            unavailableReason?: string;
             value: string;
         };
         ConversationConfigOptionResponse: {
@@ -10718,6 +10754,8 @@ export interface components {
             error?: string;
             failureReason?: string;
             name: string;
+            /** @description Scheme and host of a remote server. */
+            origin?: string;
             status: string;
         };
         ConversationMCPSignInRequest: {
@@ -11184,6 +11222,36 @@ export interface components {
             /** @description A connected phone reached over Wireless debugging rather than a cable. */
             wireless?: boolean;
         };
+        DictationModel: {
+            available: boolean;
+            description?: string;
+            /** Format: int64 */
+            downloadBytes: number;
+            id: string;
+            installed: boolean;
+            languages?: string[];
+            license?: string;
+            name: string;
+            unavailableReason?: string;
+        };
+        DictationRequest: {
+            /** @enum {string} */
+            action: "install" | "select" | "delete" | "cancel";
+            model?: string;
+        };
+        DictationStatus: {
+            error: string;
+            installing: string;
+            models: components["schemas"]["DictationModel"][];
+            preparing: boolean;
+            /** Format: int64 */
+            progressDone: number;
+            /** Format: int64 */
+            progressTotal: number;
+            recording: boolean;
+            selected: string;
+            stage: string;
+        };
         DomainActivity: {
             /** Format: date-time */
             lastActivityAt: string;
@@ -11195,10 +11263,7 @@ export interface components {
             turnId: string;
         };
         DomainDigestConfig: {
-            doneMaxAge?: string;
             enabled?: boolean;
-            maxAge?: string;
-            maxItems?: number;
         };
         DomainRetentionConfig: {
             reportsDays?: number;
@@ -11259,9 +11324,6 @@ export interface components {
             selection: string;
             snapshot?: components["schemas"]["ChatExcerptSnapshot"];
             sourceRole: string;
-        };
-        DomainTellConfig: {
-            maxPerHour?: number;
         };
         EditConversationMessageRequest: {
             clientMessageId?: string;
@@ -11451,6 +11513,8 @@ export interface components {
         };
         HarnessDefault: {
             disabledModels?: string[];
+            /** @enum {string} */
+            permissions?: "default" | "accept-edits" | "auto" | "bypass-permissions";
         };
         HostMoveResponse: {
             move: components["schemas"]["HostMoveStatus"];
@@ -12051,7 +12115,7 @@ export interface components {
             resolvedAt?: null | string;
             sessionId: string;
             /**
-             * @description Seen state. unread means the user has not opened the notification panel since it arrived.
+             * @description Seen state. unread means the user has not seen it yet: opening the notification panel, viewing its session, or AO resolving it reads it.
              * @enum {string}
              */
             status: "unread" | "read";
@@ -12324,7 +12388,6 @@ export interface components {
             sessionPrefix?: string;
             silentWorkers?: string;
             symlinks?: string[];
-            tell?: components["schemas"]["DomainTellConfig"];
             terminateOnPrMerge?: null | boolean;
             trackerIntake?: components["schemas"]["TrackerIntakeConfig"];
             worker?: components["schemas"]["RoleOverride"];
@@ -13136,6 +13199,8 @@ export interface components {
             key: string;
             lastTool?: string;
             name: string;
+            /** @description Scheme and host of a server URL connector. */
+            origin?: string;
             /** @enum {string} */
             status: "unchecked" | "connected" | "needs_signin" | "unavailable";
             /** @enum {string} */
@@ -14510,7 +14575,9 @@ export interface components {
             enabled: null | boolean;
         };
         UpdateHarnessDefaultRequest: {
-            disabledModels: null | string[];
+            disabledModels?: null | string[];
+            /** @enum {null|string} */
+            permissions?: "" | "default" | "accept-edits" | "auto" | "bypass-permissions" | null;
         };
         UpdateMemoryFileRequest: {
             content: string;
@@ -14741,7 +14808,7 @@ export interface components {
         WakeDoneResponse: {
             digestItemId?: string;
             /** @enum {string} */
-            downgradedBy?: "none" | "ping_cap" | "quiet_window" | "paused";
+            downgradedBy?: "none" | "quiet_window" | "paused";
             /** @description The tell waits until the user stops writing. */
             held?: boolean;
             notificationId?: string;
@@ -24535,6 +24602,104 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["APIError"];
                 };
+            };
+        };
+    };
+    getDictation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DictationStatus"];
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    changeDictation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DictationRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DictationStatus"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    streamDictation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Switching Protocols */
+            101: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
