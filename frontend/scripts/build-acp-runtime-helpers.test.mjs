@@ -551,6 +551,68 @@ describe("patchClaudeBackgroundTasks output", () => {
 describe("patchClaudeMcpServers", () => {
 	const marker = "connection.onRequest(GOAL_CONTROL_METHOD, { parse: parseGoalRequest }, (ctx) => agent.goal(ctx.params));";
 
+	it.each(["available", "empty", "read failure", "notification failure", "success without refresh"])("refreshes after a toggle attempt: %s", async (mode) => {
+		const adapterPath = join(temporaryDirectory(), "acp-agent.js");
+		writeFileSync(adapterPath, marker);
+		patchClaudeMcpServers(adapterPath);
+		const handlers = new Map();
+		const connection = { onRequest: (method, parser, handler) => {
+			handlers.set(method, (params) => handler({ params: parser.parse(params) }));
+			return connection;
+		} };
+		const refusal = new Error("Server not found: tracker");
+		const current = [{ name: "other", status: "connected" }];
+		const query = {
+			toggleMcpServer: vi.fn(async () => { if (mode !== "success without refresh") throw refusal; }),
+			mcpServerStatus: vi.fn(async () => {
+				if (["read failure", "success without refresh"].includes(mode)) throw new Error("unavailable");
+				return mode === "empty" ? [] : current;
+			}),
+		};
+		let inventory = [{ name: "saved", status: "connected" }];
+		const notify = vi.fn(async (method, params) => {
+			expect(method).toBe("_ao/session/mcp_servers");
+			expect(params.sessionId).toBe("native");
+			if (mode === "notification failure") throw new Error("closed");
+			inventory = params.mcp_servers;
+		});
+		const agent = { sessions: { native: { query } }, client: { extNotification: notify } };
+		new Function("connection", "agent", "GOAL_CONTROL_METHOD", "parseGoalRequest", "RequestError", readFileSync(adapterPath, "utf8"))(
+			connection, agent, "goal", params => params, { invalidParams: (_, message) => new Error(message) },
+		);
+		const result = handlers.get("_ao/session/mcp_toggle")({ sessionId: "native", server: "tracker", enabled: false });
+		if (mode === "success without refresh") await expect(result).resolves.toEqual({});
+		else await expect(result).rejects.toBe(refusal);
+		expect(query.toggleMcpServer).toHaveBeenCalledTimes(1);
+		expect(query.mcpServerStatus).toHaveBeenCalledTimes(1);
+		expect(notify).toHaveBeenCalledTimes(["read failure", "success without refresh"].includes(mode) ? 0 : 1);
+		expect(inventory).toEqual(mode === "available" ? current : mode === "empty" ? [] : [{ name: "saved", status: "connected" }]);
+	});
+
+	it.each(["closed", "query replaced", "session replaced"])("does not publish a refresh after the live %s", async (mode) => {
+		const adapterPath = join(temporaryDirectory(), "acp-agent.js");
+		writeFileSync(adapterPath, marker);
+		patchClaudeMcpServers(adapterPath);
+		const handlers = new Map();
+		const connection = { onRequest: (method, _, handler) => { handlers.set(method, handler); return connection; } };
+		let finish;
+		const query = { toggleMcpServer: async () => {}, mcpServerStatus: vi.fn(() => new Promise(resolve => { finish = resolve; })) };
+		const session = { query };
+		const notify = vi.fn(async () => {});
+		const agent = { sessions: { native: session }, client: { extNotification: notify } };
+		new Function("connection", "agent", "GOAL_CONTROL_METHOD", "parseGoalRequest", "RequestError", readFileSync(adapterPath, "utf8"))(
+			connection, agent, "goal", params => params, {},
+		);
+		const result = handlers.get("_ao/session/mcp_toggle")({ params: { sessionId: "native", server: "tracker", enabled: false } });
+		await Promise.resolve();
+		if (mode === "closed") session.queryClosed = true;
+		if (mode === "query replaced") session.query = {};
+		if (mode === "session replaced") agent.sessions.native = { query };
+		finish([{ name: "old", status: "connected" }]);
+		await expect(result).resolves.toEqual({});
+		expect(notify).not.toHaveBeenCalled();
+	});
+
 	it("returns Claude's sign-in page and reports the servers once it connects", async () => {
 		vi.useFakeTimers();
 		const adapterPath = join(temporaryDirectory(), "acp-agent.js");

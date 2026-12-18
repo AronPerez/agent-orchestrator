@@ -1633,6 +1633,10 @@ func writeConversationErrorWithCode(w http.ResponseWriter, r *http.Request, err 
 		envelope.WriteAPIError(w, r, http.StatusConflict, "conflict",
 			"CHAT_MCP_TOGGLE_UNSUPPORTED", "this agent cannot turn its own tool servers on or off from here", nil)
 
+	case errors.Is(err, ports.ErrChatMCPServerNotFound):
+		envelope.WriteAPIError(w, r, http.StatusConflict, "conflict",
+			"CHAT_MCP_SERVER_NOT_FOUND", "This tool server is no longer available in the live session. Check the connector list and try again.", nil)
+
 	case errors.Is(err, chatsvc.ErrMCPSignInAddress):
 		envelope.WriteAPIError(w, r, http.StatusBadRequest, "validation",
 			"CHAT_MCP_SIGN_IN_ADDRESS", "Paste the address of the page that opened after you approved the sign-in.", nil)

@@ -4166,6 +4166,9 @@ func (c *Controller) archive(ctx context.Context, event ports.ChatEvent, project
 		"threadState":            event.ThreadState,
 		"mcpServers":             event.MCPServers,
 	}
+	if event.MCPServersInitial {
+		record["mcpServersInitial"] = true
+	}
 	if c.harness == domain.HarnessCodex {
 		// Codex account identity and subscription capacity are daemon-memory
 		// account state. Conversation provider archives must not become a second
@@ -4574,10 +4577,10 @@ func (c *Controller) apply(ctx context.Context, event ports.ChatEvent) error {
 		return c.applyThreadState(ctx, *event.ThreadState, now)
 
 	case ports.ChatEventMCPServers:
-		if len(event.MCPServers) == 0 {
+		if len(event.MCPServers) == 0 && !event.MCPServersInitial {
 			return nil
 		}
-		return c.applyMCPServers(ctx, event.MCPServers)
+		return c.applyMCPServers(ctx, event.MCPServers, event.MCPServersInitial)
 
 	case ports.ChatEventConfigOptions:
 		if err := c.NoteConfigOptionsChanged(ctx, now); err != nil {
@@ -5155,11 +5158,14 @@ func (c *Controller) NoteConfigOptionsChanged(ctx context.Context, now time.Time
 // The provider announces servers one at a time and re-announces all of them on
 // every turn, so this is a merge by name. First-seen order is preserved so the list
 // a client renders does not reshuffle between polls.
-func (c *Controller) applyMCPServers(ctx context.Context, updates []ports.ChatMCPServer) error {
+func (c *Controller) applyMCPServers(ctx context.Context, updates []ports.ChatMCPServer, initial bool) error {
 	c.mcpPersistMu.Lock()
 	defer c.mcpPersistMu.Unlock()
 
 	c.mu.Lock()
+	if initial && c.harness == domain.HarnessClaudeCode {
+		updates = c.initialClaudeMCPServersLocked(updates)
+	}
 	for _, update := range updates {
 		if update.Name == "" {
 			continue

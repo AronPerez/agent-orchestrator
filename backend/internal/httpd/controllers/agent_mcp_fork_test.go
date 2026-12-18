@@ -2,6 +2,8 @@ package controllers_test
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -9,12 +11,56 @@ import (
 	"testing"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/controllers"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/requestscope"
+	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	"github.com/aoagents/agent-orchestrator/backend/internal/service/agentmcp"
 )
+
+func TestChatMCPMissingServerEnvelope(t *testing.T) {
+	for _, lan := range []bool{false, true} {
+		for _, missing := range []bool{false, true} {
+			err := errors.New("synthetic provider detail")
+			wantStatus, wantCode, wantKind := http.StatusInternalServerError, "INTERNAL_ERROR", "internal"
+			if missing {
+				err = fmt.Errorf("%w: %w", ports.ErrChatMCPServerNotFound, err)
+				wantStatus, wantCode, wantKind = http.StatusConflict, "CHAT_MCP_SERVER_NOT_FOUND", "conflict"
+			}
+			r := chi.NewRouter()
+			r.Use(middleware.RequestID)
+			(&controllers.ConversationsController{Svc: &refusedChatMCP{err: err}}).Register(r)
+			req := httptest.NewRequest(http.MethodPost, "/sessions/example/conversation/mcp/enabled", strings.NewReader(`{"server":"tracker","enabled":false}`))
+			req.Header.Set("X-Request-Id", "synthetic-request")
+			if lan {
+				req = req.WithContext(requestscope.WithLAN(req.Context()))
+			}
+			rec := httptest.NewRecorder()
+			r.ServeHTTP(rec, req)
+			var body map[string]any
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+			if rec.Code != wantStatus || body["code"] != wantCode || body["error"] != wantKind || body["requestId"] != "synthetic-request" || len(body) != 4 || strings.Contains(rec.Body.String(), "synthetic provider detail") {
+				t.Fatalf("lan=%t missing=%t: %d %s", lan, missing, rec.Code, rec.Body.String())
+			}
+			if missing && body["message"] != "This tool server is no longer available in the live session. Check the connector list and try again." {
+				t.Fatalf("missing-server guidance = %v", body["message"])
+			}
+		}
+	}
+}
+
+type refusedChatMCP struct {
+	controllers.ConversationService
+	err error
+}
+
+func (f *refusedChatMCP) SetMCPServerEnabled(context.Context, domain.SessionID, string, bool) error {
+	return f.err
+}
 
 type lanAgentMCP struct {
 	controllers.AgentMCPService

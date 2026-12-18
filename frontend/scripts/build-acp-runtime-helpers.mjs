@@ -708,13 +708,21 @@ export function patchClaudeMcpServers(adapterPath) {
             const session = typeof id === "string" && Object.hasOwn(agent.sessions, id) ? agent.sessions[id] : undefined;
             if (!session || session.queryClosed) throw RequestError.invalidParams(undefined, "Live Claude session unavailable.");
             if (typeof server !== "string" || !server || typeof enabled !== "boolean") throw RequestError.invalidParams(undefined, "Name the server and whether to turn it on.");
-            await session.query.toggleMcpServer(server, enabled);
-            let statuses;
-            try { statuses = await session.query.mcpServerStatus(); } catch { return {}; }
-            await agent.client.extNotification("_ao/session/mcp_servers", {
-                sessionId: id,
-                mcp_servers: statuses.map(({ name, status, error }) => ({ name, status, error })),
-            }).catch(() => {});
+            const query = session.query;
+            const live = () => agent.sessions[id] === session && !session.queryClosed && session.query === query;
+            try {
+                await query.toggleMcpServer(server, enabled);
+            } finally {
+                if (live()) {
+                    try {
+                        const statuses = await query.mcpServerStatus();
+                        if (live()) await agent.client.extNotification("_ao/session/mcp_servers", {
+                            sessionId: id,
+                            mcp_servers: statuses.map(({ name, status, error }) => ({ name, status, error })),
+                        });
+                    } catch {}
+                }
+            }
             return {};
         })
         `;

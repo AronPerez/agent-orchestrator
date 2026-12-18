@@ -101,6 +101,8 @@ type nestedMessageState struct {
 }
 
 type conversation struct {
+	claudeMCPInventoryReported bool
+
 	harness              domain.AgentHarness
 	suppressSessionModes bool
 	backgroundObserved   backgroundtasks.Tracker

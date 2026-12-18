@@ -51,6 +51,35 @@ describe("ChatConnectorsMenu", () => {
 		useUiStore.setState({ settingsModal: null });
 	});
 
+	it("shows a missing-server refusal from the owning host and releases the pending switch", async () => {
+		const guidance = "This tool server is no longer available in the live session. Check the connector list and try again.";
+		let answer: (value: unknown) => void = () => undefined;
+		const remote = {
+			GET: vi.fn(async () => ({ data: { connectors: [] } })),
+			POST: vi.fn(() => new Promise(resolve => { answer = resolve; })),
+		};
+		vi.spyOn(hostClients, "clientForSessionHost").mockReturnValue(remote as never);
+		const local = vi.spyOn(apiClient, "POST");
+		const toast = vi.spyOn(useUiStore.getState(), "showGlobalToast");
+		const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+		render(
+			<QueryClientProvider client={client}>
+				<ChatConnectorsMenu sessionId="fixture" hostId="fixture-host" agentName="Claude Code" servers={[{ name: "tracker", status: "ready" }]} ownToggle />
+			</QueryClientProvider>,
+		);
+		const user = userEvent.setup();
+		await user.click(await screen.findByRole("button", { name: "1 connector in this chat" }));
+		const toggle = screen.getByRole("switch", { name: "Use tracker in this project" });
+		await user.click(toggle);
+		expect(toggle).toBeDisabled();
+		answer({ error: { code: "CHAT_MCP_SERVER_NOT_FOUND", message: guidance }, response: { status: 409 } });
+		await vi.waitFor(() => expect(toast).toHaveBeenCalledWith(guidance, undefined, { tone: "error" }));
+		await vi.waitFor(() => expect(toggle).not.toBeDisabled());
+		expect(toggle).toBeChecked();
+		expect(remote.POST).toHaveBeenCalledWith("/api/v1/sessions/{sessionId}/conversation/mcp/enabled", { params: { path: { sessionId: "fixture" } }, body: { server: "tracker", enabled: false } });
+		expect(local).not.toHaveBeenCalled();
+	});
+
 	it("shows nothing for a chat without connectors", async () => {
 		const get = vi.spyOn(apiClient, "GET").mockResolvedValue({ data: { connectors: [] } } as never);
 		const { container } = renderMenu();

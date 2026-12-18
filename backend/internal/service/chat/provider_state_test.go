@@ -5,9 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
@@ -865,6 +869,78 @@ func TestProviderStateLeavesAOTurnsToTurnEvents(t *testing.T) {
 }
 
 /* ---- MCP servers ------------------------------------------------------- */
+
+func TestFreshClaudeInventoryRetiresHydratedServers(t *testing.T) {
+	for _, tc := range []struct {
+		name                                              string
+		current                                           []ports.ChatMCPServer
+		initial, retainSaved, newer, stale, otherProvider bool
+	}{
+		{name: "complete empty", initial: true},
+		{name: "complete current", initial: true, current: []ports.ChatMCPServer{{Name: "current", Status: "ready"}}},
+		{name: "unavailable", retainSaved: true},
+		{name: "partial", retainSaved: true, current: []ports.ChatMCPServer{{Name: "current", Status: "ready"}}},
+		{name: "newer state", initial: true, newer: true, current: []ports.ChatMCPServer{{Name: "saved", Status: "ready"}}},
+		{name: "stale generation", initial: true, stale: true, retainSaved: true},
+		{name: "other provider", initial: true, otherProvider: true, retainSaved: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			harness := domain.HarnessClaudeCode
+			if tc.otherProvider {
+				harness = domain.HarnessCodex
+			}
+			h := newHarnessForHarness(t, harness)
+			h.conv.emit(ports.ChatEvent{Kind: ports.ChatEventMCPServers, MCPServers: []ports.ChatMCPServer{{Name: "saved", Status: "ready"}}})
+			h.awaitSnapshot(t, func(s store.ConversationSnapshot) bool { return len(s.Conversation.MCPServers) == 1 })
+			ctx := context.Background()
+			if err := h.svc.Stop(ctx, testSession); err != nil {
+				t.Fatal(err)
+			}
+			fresh := newFakeConversation()
+			svc := chatsvc.New(chatsvc.Options{
+				Store: h.st, Reader: fullSnapshotReader(h.st), Sessions: h.st,
+				Drivers: fakeRegistry{driver: fakeDriver{conv: fresh}},
+				Log:     slog.New(slog.DiscardHandler), NewID: uuid.NewString,
+			})
+			ctrl, err := svc.Start(ctx, chatsvc.StartConfig{SessionID: testSession, ProjectID: testProject, Harness: harness, WorkspacePath: h.workspace})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.newer {
+				fresh.emit(ports.ChatEvent{Kind: ports.ChatEventMCPServers, MCPServers: []ports.ChatMCPServer{{Name: "saved", Status: "failed"}, {Name: "live", Status: "ready"}}})
+			}
+			if tc.stale {
+				if err := h.st.ClaimChatControllerGeneration(ctx, testSession, "replacement"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			fresh.emit(ports.ChatEvent{Kind: ports.ChatEventMCPServers, MCPServers: tc.current, MCPServersInitial: tc.initial})
+			if err := svc.Stop(ctx, testSession); err != nil {
+				t.Fatal(err)
+			}
+			snapshot, err := h.st.LoadConversationSnapshot(ctx, ctrl.ConversationID())
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, want := map[string]string{}, map[string]string{}
+			for _, server := range snapshot.Conversation.MCPServers {
+				got[server.Name] = server.Status
+			}
+			for _, server := range tc.current {
+				want[server.Name] = server.Status
+			}
+			if tc.retainSaved {
+				want["saved"] = "ready"
+			}
+			if tc.newer {
+				want["saved"], want["live"] = "failed", "ready"
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("fresh inventory = %v, want %v", got, want)
+			}
+		})
+	}
+}
 
 // Servers are announced one at a time and re-announced every turn, so reports
 // merge by name and keep first-seen order. A list that reshuffles between polls is

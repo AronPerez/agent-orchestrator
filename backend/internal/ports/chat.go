@@ -1283,6 +1283,8 @@ func (f *chatProviderFailure) StackTrace() []uintptr { return append([]uintptr(n
 // Assistant message text is portable Markdown. Adapters convert native citation
 // annotations to links before emitting events or returning history.
 type ChatEvent struct {
+	MCPServersInitial bool
+
 	Kind ChatEventKind
 	// NativeUserMessageID is an adapter-proven native user record identity.
 	// Unlike ProviderItemID, it is never synthesized or namespaced by AO.
