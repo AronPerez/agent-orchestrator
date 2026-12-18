@@ -67,7 +67,7 @@ func (m *Manager) upgradeTicketOwnerProofs(ctx context.Context, id domain.Sessio
 	if o.Recovery.StopProofPending || o.Recovery.CapacityReleased && next.HoldsCapacity() {
 		proof.StopProofPending = next.HoldsCapacity()
 	}
-	if reflect.DeepEqual(proof.CompletedOwners, o.Recovery.CompletedOwners) && reflect.DeepEqual(proof.StoppedAgents, o.Recovery.StoppedAgents) && proof.StopProofPending == o.Recovery.StopProofPending && !(o.Recovery.CapacityReleased && o.HoldsCapacity()) {
+	if reflect.DeepEqual(proof.CompletedOwners, o.Recovery.CompletedOwners) && reflect.DeepEqual(proof.StoppedAgents, o.Recovery.StoppedAgents) && proof.StopProofPending == o.Recovery.StopProofPending && (!o.Recovery.CapacityReleased || !o.HoldsCapacity()) {
 		return nil
 	}
 	return m.store.RecordTrackerIntakeOwnerProofs(ctx, o, proof)

@@ -3511,7 +3511,7 @@ func (m *Manager) recordTrackerIntakeStoppedOwners(
 	if err != nil {
 		return reservation, err
 	}
-	if err = m.store.ReserveTrackerIntakeRecovery(ctx, rec.ID, proof); err != nil {
+	if err := m.store.ReserveTrackerIntakeRecovery(ctx, rec.ID, proof); err != nil {
 		return reservation, err
 	}
 	return proof, nil

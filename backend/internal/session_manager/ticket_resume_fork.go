@@ -92,7 +92,7 @@ func (m *Manager) restartTicketInPlace(ctx context.Context, source domain.Tracke
 	if !found || !before.Pending || !reflect.DeepEqual(before.Recovery, reserved) || before.Session == nil || !reflect.DeepEqual(before.Session, source.Session) {
 		return ports.RuntimeHandle{}, errors.WithStack(ports.ErrRuntimeProbeInconclusive)
 	}
-	if err = m.ticketResumeSourceProbe(ctx, source); err != nil {
+	if err := m.ticketResumeSourceProbe(ctx, source); err != nil {
 		return ports.RuntimeHandle{}, err
 	}
 	after, found, err := m.store.GetTrackerIntakeOwnership(ctx, source.SessionID)

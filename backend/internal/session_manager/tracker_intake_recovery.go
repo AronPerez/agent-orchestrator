@@ -211,7 +211,7 @@ func (m *Manager) stopTrackerIntakeRuntimeOwners(
 		}
 		if m.ticketRuntimeAbsent(ctx, rec.ID, candidate) {
 			checkpoint = ticketCompletedOwner(checkpoint, candidate)
-			if err = m.store.ReserveTrackerIntakeRecovery(ctx, rec.ID, checkpoint); err != nil {
+			if err := m.store.ReserveTrackerIntakeRecovery(ctx, rec.ID, checkpoint); err != nil {
 				return err
 			}
 			continue
@@ -227,7 +227,7 @@ func (m *Manager) stopTrackerIntakeRuntimeOwners(
 		if err != nil {
 			return err
 		}
-		if err = m.stopSourceRuntime(ctx, ports.FencedRuntimeRef{Handle: ports.RuntimeHandle{ID: target.handleID}, SessionID: rec.ID, Generation: target.launchID}); err != nil {
+		if err := m.stopSourceRuntime(ctx, ports.FencedRuntimeRef{Handle: ports.RuntimeHandle{ID: target.handleID}, SessionID: rec.ID, Generation: target.launchID}); err != nil {
 			return err
 		}
 		checkpoint, err = m.completeTrackerIntakeRuntimeTeardown(ctx, rec.ID, checkpoint, target)

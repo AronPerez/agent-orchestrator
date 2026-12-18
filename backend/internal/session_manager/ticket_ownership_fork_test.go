@@ -1760,21 +1760,21 @@ func (s *ticketProofSwapStore) RecordTrackerIntakeOwnerProofs(ctx context.Contex
 		return err
 	}
 	if s.replacement == "row" {
-		row, found, err := s.Store.GetSession(ctx, o.SessionID)
+		row, found, err := s.GetSession(ctx, o.SessionID)
 		if err != nil || !found {
 			return err
 		}
 		row.Metadata.RuntimeLaunchID = "replacement-launch"
 		row.Metadata.RuntimeHandleID = "replacement-host"
-		return s.Store.UpdateSession(ctx, row)
+		return s.UpdateSession(ctx, row)
 	}
-	current, pending, err := s.Store.GetPendingTrackerIntakeRecovery(ctx, o.SessionID)
+	current, pending, err := s.GetPendingTrackerIntakeRecovery(ctx, o.SessionID)
 	if err != nil || !pending {
 		return err
 	}
 	current.RuntimeLaunchID = "replacement-launch"
 	current.RuntimeHandleIDs = []string{"replacement-host"}
-	return s.Store.ReserveTrackerIntakeRecovery(ctx, o.SessionID, current)
+	return s.ReserveTrackerIntakeRecovery(ctx, o.SessionID, current)
 }
 
 func TestTicketReleaseOrderingProofWriteReloadRejectsOwnerSwap(t *testing.T) {
