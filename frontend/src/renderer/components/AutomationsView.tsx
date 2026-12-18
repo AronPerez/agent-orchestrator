@@ -5,13 +5,15 @@ import { useNavigate } from "@tanstack/react-router";
 import { ScrollArea } from "radix-ui";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
-import { ArrowDownUp, ArrowUpRight, Bell, BellRing, CalendarClock, CircleAlert, Cloud, Folder, ChevronDown, Clock, GitPullRequest, Laptop, ListChecks, FileText, Filter, History, Pause, Pencil, Play, Plus, Repeat, Trash2, TriangleAlert, StickyNote } from "@/components/app-icons";
+import { ArrowDownUp, ArrowUpRight, Bell, BellRing, CalendarClock, CircleAlert, Cloud, Folder, ChevronDown, Clock, GitPullRequest, Laptop, ListChecks, FileText, Filter, History, Pause, Pencil, Play, Plus, Repeat, Trash2, TriangleAlert, type AppIcon, StickyNote } from "@/components/app-icons";
 import { Badge } from "./ui/badge";
 import { Button, GHOST_PILL_CLASS } from "./ui/button";
 import { CloseButton } from "./ui/close-button";
 import { ResizeHandle } from "./ResizeHandle";
 import { PageTopbar, PageTopbarTitle } from "./PageTopbar";
 import { FilterChip, ToolbarSearch } from "./PageToolbar";
+import { AutomationHostFilter, AutomationHostFilterChip } from "./AutomationHostFilter";
+import { useAutomationHostEntries } from "../hooks/useAutomationHostEntries";
 import {
 	Dialog,
 	DialogContent,
@@ -30,8 +32,9 @@ import {
 } from "./ui/dropdown-menu";
 import { Input } from "./ui/input";
 import { Pressable } from "./ui/pressable";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
 import type { AutomationRequestError } from "../lib/automation-host-error";
-import { AutomationSelect, RepeatFields, ScheduleLimitFields, SchedulePreviewBox, hourLabel, shortWeekday } from "./AutomationScheduleFields";
+import { RepeatFields, ScheduleLimitFields, SchedulePreviewBox, hourLabel, shortWeekday } from "./AutomationScheduleFields";
 import { Switch } from "./ui/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -161,7 +164,7 @@ function localTimezone() {
  * Cloud. A project id is only unique on its own host (it is the folder's name),
  * so `projectKey`, not `projectId`, tells projects apart across hosts.
  */
-type ListedAutomation = {
+export type ListedAutomation = {
 	key: string;
 	displayName: string;
 	enabled: boolean;
@@ -176,9 +179,6 @@ type ListedAutomation = {
 };
 
 const NO_HOSTS: RemoteHost[] = [];
-
-/** The host that owns a row, when it is not this computer (or AO Cloud). */
-const remoteHostOf = (entry: ListedAutomation): HostId | undefined => entry.hostId && !isLocal(entry.hostId) ? entry.hostId : undefined;
 
 function listHosted(item: Automation, hostId: HostId): ListedAutomation {
 	const here = isLocal(hostId);
@@ -319,9 +319,6 @@ export function AutomationsView() {
 		...all.hosts.flatMap((host) => host.automations.map((item) => listHosted(item, host.hostId))),
 		...(cloudItems ?? []).map(listCloud),
 	];
-	// A host whose list may be out of date (not connected, or its latest read failed) is read-only.
-	const staleHosts = new Set(all.hosts.filter((host) => !isLocal(host.hostId) && host.stale).map((host) => host.hostId));
-	const hostLabel = (id: HostId) => isLocal(id) ? t("automations.host.local") : savedHosts.find((host) => host.hostId === id)?.label ?? labelForHost(id) ?? id;
 	// A cloud automation's project that the loaded project list lacks (deleted:
 	// its automation stays, turned off, until someone deletes it) reads as not
 	// found rather than as its id.
@@ -343,30 +340,10 @@ export function AutomationsView() {
 	}, [listedProjectIds, queryClient]);
 	const projectName = (id: string) => id === STANDALONE_WORKSPACE_ID ? t("standalone.workspaceName") : workspaces.find((workspace) => workspace.id === id)?.name
 		?? (cloudProjectsLoaded && cloudProjectIds.has(id) ? t("automations.cloud.projectNotFound") : id);
-	// A host's project is named from that host's projects, never from this computer's.
 	const remoteWorkspaces = shell?.remoteWorkspaces;
-	const entryProjectName = (entry: ListedAutomation) => {
-		const host = entry.local && remoteHostOf(entry);
-		if (!host) return projectName(entry.projectId);
-		return entry.projectId === STANDALONE_WORKSPACE_ID ? t("standalone.workspaceName")
-			: remoteWorkspaces?.find((workspace) => workspace.hostId === host && workspace.id === entry.projectId)?.name ?? entry.projectId;
-	};
-	// The host's name beside a row or its details; nothing for this computer.
-	const entryHostLabel = (entry: ListedAutomation) => {
-		const host = remoteHostOf(entry);
-		return host ? hostLabel(host) : undefined;
-	};
-	// Projects that own at least one automation, so the filter never offers an empty choice. The
-	// same name on several hosts names its host too.
-	const projectEntries = [...new Map(automations.map((item) => [item.projectKey, item])).values()];
-	const projectOptions = projectEntries.map((entry) => {
-		const name = entryProjectName(entry);
-		const shared = projectEntries.some((other) => other !== entry && entryProjectName(other) === name);
-		return { id: entry.projectKey, name: shared && entry.hostId ? `${name} · ${hostLabel(entry.hostId)}` : name };
+	const { staleHosts, hostLabel, entryProjectName, entryHostLabel, projectOptions, hostOptions, formHosts, failureMessage } = useAutomationHostEntries({
+		automations, all, savedHosts, remoteWorkspaces, projectName, t,
 	});
-	const hostOptions = all.hosts.map((host) => ({ id: host.hostId, name: hostLabel(host.hostId) }));
-	// Where a new automation may run besides this computer: a host that is away is listed, not pickable.
-	const formHosts = all.hosts.filter((host) => !isLocal(host.hostId)).map((host) => ({ id: host.hostId, label: hostLabel(host.hostId), available: !host.stale }));
 	const needle = search.trim().toLocaleLowerCase();
 	const visibleAutomations = sortAutomations(
 		automations.filter((item) =>
@@ -391,10 +368,6 @@ export function AutomationsView() {
 	const edit = useUpdateAutomation(editTarget ? editHost : undefined);
 	const runNow = useRunAutomation(selectedHost);
 	const remove = useDeleteAutomation(deleteTarget?.local ? deleteTarget.hostId : undefined);
-	const failureMessage = (error: unknown, host: HostId | undefined, fallback: string) => {
-		const message = error instanceof Error ? error.message : fallback;
-		return host && !isLocal(host) ? t("automations.host.errorOnHost", { host: hostLabel(host), message }) : message;
-	};
 	// Re-render when the day turns, so the rows' Today/Tomorrow labels stay true between refetches.
 	const [dayTick, setDayTick] = useState(0);
 	useEffect(() => {
@@ -479,27 +452,7 @@ export function AutomationsView() {
 									</div>
 									<div className="ms-auto flex shrink-0 items-center gap-0.5">
 										<ToolbarSearch label={t("automations.search")} query={search} onQueryChange={setSearch} />
-										{hostOptions.length > 1 ? (
-											<DropdownMenu>
-												<Tooltip>
-													<TooltipTrigger asChild>
-														<DropdownMenuTrigger asChild>
-															<Button ref={hostFilterRef} type="button" size="icon-sm" variant="quiet" aria-label={hostFilter ? `${t("automations.host.filterLabel")}: ${hostOption?.name ?? hostFilter}` : t("automations.host.filterLabel")} data-active={hostFilter ? "true" : undefined}>
-																<Laptop aria-hidden="true" className="size-icon-sm" />
-															</Button>
-														</DropdownMenuTrigger>
-													</TooltipTrigger>
-													<TooltipContent side="bottom">{t("automations.host.filterLabel")}</TooltipContent>
-												</Tooltip>
-												<DropdownMenuContent align="end" className="max-h-96 min-w-52 overflow-y-auto" data-browser-native-overlay="true">
-													<DropdownMenuLabel>{t("automations.host.filter")}</DropdownMenuLabel>
-													<DropdownMenuRadioGroup value={hostFilter} onValueChange={setHostFilter}>
-														<DropdownMenuRadioItem value="">{t("automations.host.all")}</DropdownMenuRadioItem>
-														{hostOptions.map((option) => <DropdownMenuRadioItem key={option.id} value={option.id}><span className="truncate">{option.name}</span></DropdownMenuRadioItem>)}
-													</DropdownMenuRadioGroup>
-												</DropdownMenuContent>
-											</DropdownMenu>
-										) : null}
+										<AutomationHostFilter t={t} hostOptions={hostOptions} hostFilter={hostFilter} hostOption={hostOption} hostFilterRef={hostFilterRef} setHostFilter={setHostFilter} />
 										{projectOptions.length > 1 ? (
 											<DropdownMenu>
 												<Tooltip>
@@ -543,18 +496,7 @@ export function AutomationsView() {
 								</div>
 								{projectId || hostFilter ? (
 									<div className="mt-2 flex flex-wrap items-center gap-1.5">
-										{hostFilter ? (
-											<FilterChip
-												label={t("automations.host.filter")}
-												value={hostOption?.name ?? hostFilter}
-												removeLabel={t("automations.filter.remove", { filter: `${t("automations.host.filter")}: ${hostOption?.name ?? hostFilter}` })}
-												onRemove={() => {
-													// The chip leaves with the filter; focus goes to the control that set it.
-													flushSync(() => setHostFilter(""));
-													hostFilterRef.current?.focus();
-												}}
-											/>
-										) : null}
+										<AutomationHostFilterChip t={t} hostFilter={hostFilter} hostOption={hostOption} hostFilterRef={hostFilterRef} setHostFilter={setHostFilter} />
 										{projectId ? (
 											<FilterChip
 												label={t("automations.filter.project")}
@@ -1338,7 +1280,7 @@ type AutomationFormDialogProps = {
 	error: string | null;
 	onOpenChange: (open: boolean) => void;
 	onSubmit: (input: AutomationFormSubmit) => Promise<void>;
-	};
+};
 
 type AutomationField = "projectId" | "name" | "prompt" | "time" | "hour" | "minute" | "monthDay" | "endDate" | "runs";
 type AutomationValidationErrors = Partial<Record<AutomationField, string>>;
@@ -1378,7 +1320,7 @@ function AutomationFormDialog({
 	error,
 	onOpenChange,
 	onSubmit,
-	}: AutomationFormDialogProps) {
+}: AutomationFormDialogProps) {
 	const { t, i18n } = useTranslation();
 	const edited = automation ?? cloudAutomation;
 	const editing = Boolean(edited);
@@ -1776,7 +1718,7 @@ function AutomationFormDialog({
 									label={t("automations.field.runsOn")}
 									describedBy={isCloud || remoteHost ? "automation-runs-on-hint" : undefined}
 									value={isCloud ? "cloud" : remoteHost ?? "local"}
-								disabled={busy}
+									disabled={busy}
 									onValueChange={(value) => {
 										const nextHost = value === "cloud" || value === "local" ? LOCAL_HOST : value;
 										setCloudDraft(value === "cloud" ? { accountId: cloudAccountId, orgId: cloudOrgId } : null);
@@ -2157,6 +2099,42 @@ function HookUrl({ url }: { url?: string }) {
 function ProjectMark({ projectId, cloud = false, className }: { projectId?: string; cloud?: boolean; className: string }) {
 	const Icon = projectId === STANDALONE_WORKSPACE_ID ? StickyNote : cloud ? Cloud : Folder;
 	return <Icon aria-hidden="true" className={cn("shrink-0", className)} />;
+}
+
+export function AutomationSelect({
+	label,
+	value,
+	onValueChange,
+	options,
+	icon: Icon,
+	disabled,
+	describedBy,
+}: {
+	icon?: AppIcon;
+	label: string;
+	describedBy?: string;
+	value: string;
+	onValueChange: (value: string) => void;
+	options: Array<{ value: string; label: string; disabled?: boolean }>;
+	disabled?: boolean;
+}) {
+	return (
+		<Select value={value} onValueChange={onValueChange} disabled={disabled}>
+			<SelectTrigger size="sm" className="w-full text-control" aria-label={label} aria-describedby={describedBy}>
+				<span className="flex min-w-0 items-center gap-2">
+					{Icon ? <Icon aria-hidden="true" className="size-icon-sm shrink-0 text-muted-foreground" /> : null}
+					<SelectValue />
+				</span>
+			</SelectTrigger>
+			<SelectContent position="popper" side="bottom" align="start" sideOffset={4} className="max-h-64">
+				{options.map((option) => (
+					<SelectItem key={option.value} value={option.value} disabled={option.disabled}>
+						{option.label}
+					</SelectItem>
+				))}
+			</SelectContent>
+		</Select>
+	);
 }
 
 function Field({ label, id, error, hideLabel, children }: { label: string; id?: string; error?: string; hideLabel?: boolean; children: React.ReactNode }) {
