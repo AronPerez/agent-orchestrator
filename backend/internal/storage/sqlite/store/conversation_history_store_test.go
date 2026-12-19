@@ -17,6 +17,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors/errorstest"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite"
+	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/gen"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/sqlitetest"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 )
@@ -68,6 +69,50 @@ func conversationFixtureIn(t *testing.T, s *sqlite.Store) (*sqlite.Store, domain
 		t.Fatalf("claim controller generation: %v", err)
 	}
 	return s, session.ID, conversation.ID
+}
+
+func TestProviderDeliveryAcceptanceByProviderIDWritesOnce(t *testing.T) {
+	s, session, conversation, dbPath := guardedConversationFixture(t)
+	ctx := context.Background()
+	created, err := s.AppendUserMessage(ctx, conversation, session, "gen-1",
+		domain.ConversationMessage{ID: "delivery-prompt", Text: "hello", Origin: domain.MessageOriginHuman},
+		"delivery-turn", histClock)
+	if err != nil || !created {
+		t.Fatalf("append prompt: created=%v err=%v", created, err)
+	}
+	if err := s.MarkTurnProviderDeliveryAttempted(ctx, "delivery-turn"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.BindTurnToProvider(ctx, "delivery-turn", "provider-delivery-turn", histClock); err != nil {
+		t.Fatal(err)
+	}
+	turn, err := s.TurnByID(ctx, "delivery-turn")
+	if err != nil || turn.ProviderDeliveryState != domain.ProviderDeliveryAttempted {
+		t.Fatalf("initial delivery state = %q, err=%v, want attempted", turn.ProviderDeliveryState, err)
+	}
+	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(dbPath)+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	q := gen.New(db)
+	for attempt, wantRows := range []int64{1, 0} {
+		rows, err := q.MarkConversationTurnProviderDeliveryAcceptedByProviderID(ctx,
+			gen.MarkConversationTurnProviderDeliveryAcceptedByProviderIDParams{
+				ConversationID: conversation, ProviderTurnID: "provider-delivery-turn",
+			})
+		if err != nil || rows != wantRows {
+			t.Fatalf("acceptance %d: rows=%d err=%v, want %d rows", attempt+1, rows, err, wantRows)
+		}
+		turn, err := s.TurnByID(ctx, "delivery-turn")
+		if err != nil || turn.ProviderDeliveryState != domain.ProviderDeliveryAccepted {
+			t.Fatalf("acceptance %d: delivery state = %q, err=%v, want accepted", attempt+1, turn.ProviderDeliveryState, err)
+		}
+		t.Logf("acceptance %d: rows=%d state=%s", attempt+1, rows, turn.ProviderDeliveryState)
+	}
+	if err := s.MarkTurnProviderDeliveryAcceptedByProviderID(ctx, conversation, "provider-delivery-turn"); err != nil {
+		t.Fatalf("repeated store acceptance: %v", err)
+	}
 }
 
 func TestQueuedBatchReservationIsRecoverableAfterReconnect(t *testing.T) {
