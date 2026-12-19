@@ -10,7 +10,7 @@ import type { DecisionCall, DecisionHistoryEntry } from "../lib/decision-inbox";
 import { decisionMaterial, decisionTextParts } from "../lib/decision-references";
 import { decisionSessionChain, decisionSessionTarget, findDecisionSession, type DecisionMachine, type DecisionSessionTarget, type DecisionWorkspaceSource } from "../lib/decision-session-target";
 import { decisionSyncKey, fetchDecisionSyncStatus, originFreshness, type DecisionSyncStatus } from "../lib/decision-sync";
-import { openLinkInSystemBrowser } from "../lib/external-link-policy";
+import { isWebLink, openLinkInSystemBrowser } from "../lib/external-link-policy";
 import { formatTimeCompact } from "../lib/format-time";
 import { getSessionStatusView } from "../lib/session-presentation";
 import { cn } from "../lib/utils";
@@ -36,18 +36,9 @@ export type DecisionCallPanelProps = {
 	onAnswered?: () => void;
 };
 
-function isWebUrl(url: string): boolean {
-	try {
-		const parsed = new URL(url);
-		return parsed.protocol === "https:" || parsed.protocol === "http:";
-	} catch {
-		return false;
-	}
-}
-
 /** A supporting link: web links open in the system browser; anything else stays text. */
 function SafeLink({ url, children }: { url: string; children: ReactNode }) {
-	if (!isWebUrl(url)) return <span className="text-muted-foreground">{children}</span>;
+	if (!isWebLink(url)) return <span className="text-muted-foreground">{children}</span>;
 	return (
 		<a
 			href={url}

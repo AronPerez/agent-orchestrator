@@ -120,7 +120,7 @@ function setupLedger(hostId: string, calls: ReturnType<typeof decisionCall>[]) {
 	const client = {
 		GET: vi.fn().mockImplementation((path: string, request?: { params?: { path?: { id?: string }; query?: { q?: string } } }) => {
 			if (path === "/api/v1/decisions/board") {
-				return Promise.resolve({ data: { calls, needsYouCount: calls.length, servingHostId: "h_local", doneSince: "2026-11-11T10:00:00Z" } });
+				return Promise.resolve({ data: { calls, needsYouCount: calls.length, servingHostId: "h_local", doneSince: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString() } });
 			}
 			if (path === "/api/v1/decisions/{id}") {
 				const found = calls.find((call) => call.id === request?.params?.path?.id);

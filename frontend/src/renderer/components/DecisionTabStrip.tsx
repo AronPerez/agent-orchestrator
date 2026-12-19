@@ -1,4 +1,4 @@
-import { useEffect, useRef, type KeyboardEvent } from "react";
+import { useEffect, useId, useRef, type KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { ListChecks } from "@/components/app-icons";
 import { useDecisionDetail } from "../hooks/useDecisionInbox";
@@ -36,6 +36,7 @@ const tabClass = "inline-flex h-6.5 min-w-0 items-center gap-1.5 rounded-md px-2
 export function DecisionTabStrip({ ids, activeId, needsYou, onSelectNeedsYou, onSelect, onClose, fallback }: DecisionTabStripProps) {
 	const { t } = useTranslation();
 	const stripRef = useRef<HTMLDivElement>(null);
+	const closePrefix = useId();
 	const boardActive = activeId === undefined && !needsYou.active;
 	const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
 		const tabs = [...(stripRef.current?.querySelectorAll<HTMLElement>("[role='tab']") ?? [])];
@@ -69,7 +70,7 @@ export function DecisionTabStrip({ ids, activeId, needsYou, onSelectNeedsYou, on
 		}
 		onClose(id);
 	};
-	return (
+	return <>
 		<div
 			ref={stripRef}
 			role="tablist"
@@ -105,14 +106,20 @@ export function DecisionTabStrip({ ids, activeId, needsYou, onSelectNeedsYou, on
 			{/* Only the decisions scroll; a focused tab scrolls itself into sight. */}
 			<div role="presentation" data-slot="decision-tab-scroll" className="scrollbar-none flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto">
 				{ids.map((id) => (
-					<DecisionTab key={id} id={id} active={id === activeId} onSelect={onSelect} onClose={close} fallback={fallback(id)} />
+					<DecisionTab key={id} closeId={`${closePrefix}-${encodeURIComponent(id)}`} id={id} active={id === activeId} onSelect={onSelect} onClose={close} fallback={fallback(id)} />
 				))}
 			</div>
 		</div>
-	);
+		{/* Own the close controls outside the tablist without moving their scroll anchors. */}
+		{ids.length > 0 ? <div role="group" aria-owns={ids.map((id) => `${closePrefix}-${encodeURIComponent(id)}`).join(" ")} className="sr-only" /> : null}
+	</>;
 }
 
-function DecisionTab({ id, active, onSelect, onClose, fallback }: { id: string; active: boolean; onSelect: (id: string) => void; onClose: (id: string) => void; fallback?: Pick<DecisionCall, "title" | "state"> }) {
+function DecisionTab({ closeId, id, active, onSelect, onClose, fallback }: {
+	closeId: string;
+
+	id: string; active: boolean; onSelect: (id: string) => void; onClose: (id: string) => void; fallback?: Pick<DecisionCall, "title" | "state">;
+}) {
 	const { t } = useTranslation();
 	// The same record the decision's own view reads, so this costs no extra request.
 	const detail = useDecisionDetail(id);
@@ -141,6 +148,7 @@ function DecisionTab({ id, active, onSelect, onClose, fallback }: { id: string; 
 			</Pressable>
 			{/* Over the end of the title, like a session tab's close: always there for the tab in view, on hover or focus otherwise. */}
 			<CloseButton
+				id={closeId}
 				aria-label={t("decisions.tabs.close", { title })}
 				size="icon-xs"
 				tabIndex={active ? 0 : -1}
