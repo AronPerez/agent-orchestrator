@@ -13,6 +13,9 @@ import (
 func startTrackerIntake(ctx context.Context, cfg config.Config, store *sqlite.Store, sessions trackerintake.Spawner, tracker ports.Tracker, logger *slog.Logger, startGate <-chan struct{}, beforePoll ...func(context.Context) error) <-chan struct{} {
 	if !cfg.TrackerIntake {
 		logGatedOffIntake(ctx, store, logger)
+		if len(beforePoll) > 0 {
+			return startTrackerIntakeStartupRetry(ctx, startGate, beforePoll[0], logger)
+		}
 		return nil
 	}
 	// SingleTrackerResolver with an empty Provider matches any provider,

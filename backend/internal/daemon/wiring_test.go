@@ -8,9 +8,12 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters"
@@ -713,6 +716,266 @@ func TestStartTrackerIntake_GatedOffRetriesPendingClaimRecovery(t *testing.T) {
 	default:
 	}
 
+}
+
+type trackerIntakeStartupReadStore struct {
+	sessionmanager.Store
+	failRead string
+	attempts atomic.Int32
+}
+
+func (s *trackerIntakeStartupReadStore) ListPendingTrackerIntakeClaims(ctx context.Context) ([]domain.TrackerIntakePendingClaim, error) {
+	if s.failRead == "pending" && s.attempts.Add(1) == 1 {
+		return nil, errors.New("temporary pending ledger read failure")
+	}
+	return s.Store.ListPendingTrackerIntakeClaims(ctx)
+}
+
+func (s *trackerIntakeStartupReadStore) ListFailedTrackerIntakeClaims(ctx context.Context) ([]domain.TrackerIntakePendingClaim, error) {
+	if s.failRead == "failed" && s.attempts.Add(1) == 1 {
+		return nil, errors.New("temporary failed ledger read failure")
+	}
+	return s.Store.ListFailedTrackerIntakeClaims(ctx)
+}
+
+type trackerIntakeStartupActivity struct{ ports.Tracker }
+
+func (trackerIntakeStartupActivity) Spawn(context.Context, ports.SpawnConfig) (domain.Session, int, int, error) {
+	panic("startup retry dispatched a ticket")
+}
+
+func (trackerIntakeStartupActivity) List(context.Context, domain.TrackerRepo, domain.ListFilter) ([]domain.Issue, error) {
+	panic("startup retry polled a provider")
+}
+
+func (trackerIntakeStartupActivity) ScheduleTrackerIntakeClaimReconciliation(context.Context) error {
+	panic("startup retry scheduled claim recovery")
+}
+
+func TestStartTrackerIntake_StartupReadRetryRetainsCutoff(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		for _, failRead := range []string{"pending", "failed"} {
+			t.Run(fmt.Sprintf("enabled=%t/%s", enabled, failRead), func(t *testing.T) {
+				ctx, cancel := context.WithCancel(context.Background())
+				t.Cleanup(cancel)
+				dir := t.TempDir()
+				store := sqlitetest.MustOpenAt(t, dir)
+				if err := store.UpsertProject(ctx, domain.ProjectRecord{ID: "retry", Config: domain.ProjectConfig{TrackerIntake: domain.TrackerIntakeConfig{Enabled: !enabled, Assignee: "synthetic"}}}); err != nil {
+					t.Fatal(err)
+				}
+				cutoff := time.Now().UTC()
+				createClaim := func(issue domain.IssueID, at time.Time) domain.SessionRecord {
+					t.Helper()
+					rec, err := store.CreateTrackerIntakeSession(ctx, domain.SessionRecord{
+						ProjectID: "retry", IssueID: issue, Kind: domain.KindWorker, Harness: domain.HarnessFake,
+						Activity: domain.Activity{State: domain.ActivityIdle}, ProvisionState: domain.SessionProvisionReady,
+						CreatedAt: at, UpdatedAt: at,
+					}, domain.AutomatedSessionLimits{MaxConcurrent: 10})
+					if err != nil {
+						t.Fatal(err)
+					}
+					return rec
+				}
+				old := createClaim("old", cutoff.Add(-time.Minute))
+				boundary := createClaim("boundary", cutoff)
+				wrapped := &trackerIntakeStartupReadStore{Store: store, failRead: failRead}
+				clock := cutoff
+				logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+				manager := sessionmanager.New(sessionmanager.Deps{Store: wrapped, Clock: func() time.Time { return clock }, BackgroundContext: ctx, DataDir: dir, Logger: logger})
+				if err := manager.ReconcileStartupSafety(ctx); err != nil {
+					t.Fatalf("startup must tolerate ledger read failure: %v", err)
+				}
+				if wrapped.attempts.Load() != 1 {
+					t.Fatal("initial startup did not attempt the failing ledger read")
+				}
+				owner, found, err := store.GetTrackerIntakeOwnership(ctx, old.ID)
+				if err != nil || !found || !owner.Pending {
+					t.Fatalf("failed read changed original claim: %+v, found=%t, err=%v", owner, found, err)
+				}
+				late := createClaim("late", cutoff.Add(time.Minute))
+				before := make(map[domain.SessionID]domain.SessionRecord)
+				for _, rec := range []domain.SessionRecord{old, boundary, late} {
+					snapshot, found, err := store.GetSession(ctx, rec.ID)
+					if err != nil || !found {
+						t.Fatalf("read session %s before retry: found=%t, err=%v", rec.IssueID, found, err)
+					}
+					before[rec.ID] = snapshot
+				}
+				clock = cutoff.Add(2 * time.Minute)
+				gate := make(chan struct{})
+				checked := make(chan error, 2)
+				check := trackerIntakeStartupCheck(manager)
+				done := startTrackerIntake(ctx, config.Config{TrackerIntake: enabled}, store, trackerIntakeStartupActivity{}, trackerIntakeStartupActivity{}, logger, gate, func(ctx context.Context) error {
+					err := check(ctx)
+					checked <- err
+					return err
+				})
+				if done == nil {
+					t.Fatal("startup read retry has no lifecycle completion channel")
+				}
+				t.Cleanup(func() {
+					cancel()
+					select {
+					case <-done:
+					case <-time.After(time.Second):
+						t.Error("startup intake did not stop")
+					}
+				})
+				select {
+				case <-checked:
+					t.Fatal("startup read retried before reconciliation")
+				case <-time.After(20 * time.Millisecond):
+				}
+				close(gate)
+				select {
+				case err := <-checked:
+					if err != nil {
+						t.Fatal(err)
+					}
+				case <-time.After(2 * time.Second):
+					t.Fatal("startup read was not retried after reconciliation")
+				}
+				for _, rec := range []domain.SessionRecord{old, boundary, late} {
+					owner, found, err := store.GetTrackerIntakeOwnership(ctx, rec.ID)
+					if err != nil || !found || owner.Pending != (rec.ID == late.ID) || (rec.ID != late.ID && owner.Recovery.Failed == "") {
+						t.Fatalf("claim %s after retry: %+v, found=%t, err=%v", rec.IssueID, owner, found, err)
+					}
+					after, found, err := store.GetSession(ctx, rec.ID)
+					if err != nil || !found || !reflect.DeepEqual(after, before[rec.ID]) {
+						t.Fatalf("startup retry changed session %s: found=%t, err=%v", rec.IssueID, found, err)
+					}
+				}
+				if wrapped.attempts.Load() != 2 {
+					t.Fatalf("ledger read attempts = %d, want initial failure then success", wrapped.attempts.Load())
+				}
+				if !enabled {
+					select {
+					case <-done:
+					case <-time.After(time.Second):
+						t.Fatal("disabled startup retry did not stop after success")
+					}
+				} else {
+					select {
+					case <-done:
+						t.Fatal("enabled intake stopped after its startup check")
+					default:
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestStartTrackerIntake_DisabledStartupRetryBacksOff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		calls := make(chan time.Time, 1)
+		attempts := 0
+		delays := []time.Duration{0, time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 30 * time.Second, 30 * time.Second}
+		done := startTrackerIntakeStartupRetry(ctx, nil, func(context.Context) error {
+			calls <- time.Now()
+			attempts++
+			if attempts < len(delays) {
+				return errors.New("ledger still unavailable")
+			}
+			return nil
+		}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		previous := time.Now()
+		for i, delay := range delays {
+			time.Sleep(delay)
+			synctest.Wait()
+			select {
+			case at := <-calls:
+				if at.Sub(previous) != delay {
+					t.Fatalf("attempt %d waited %s, want %s", i+1, at.Sub(previous), delay)
+				}
+				previous = at
+			default:
+				t.Fatalf("attempt %d did not run", i+1)
+			}
+		}
+		select {
+		case <-done:
+		default:
+			t.Fatal("startup retry did not finish on success")
+		}
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		if attempts != len(delays) {
+			t.Fatalf("startup attempts = %d, want %d", attempts, len(delays))
+		}
+	})
+}
+
+func TestStartTrackerIntake_DisabledStartupRetryCancellation(t *testing.T) {
+	for _, phase := range []string{"gate", "before callback", "backoff", "callback"} {
+		t.Run(phase, func(t *testing.T) {
+			store := sqlitetest.MustOpen(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			gate := make(chan struct{})
+			if phase != "gate" {
+				close(gate)
+			}
+			if phase == "before callback" {
+				cancel()
+			}
+			calls := make(chan struct{}, 2)
+			done := startTrackerIntake(ctx, config.Config{}, store, trackerIntakeStartupActivity{}, trackerIntakeStartupActivity{}, slog.New(slog.NewTextHandler(io.Discard, nil)), gate, func(ctx context.Context) error {
+				calls <- struct{}{}
+				if phase == "callback" {
+					<-ctx.Done()
+				}
+				return errors.New("ledger unavailable")
+			})
+			if done == nil {
+				t.Fatal("disabled startup retry did not start")
+			}
+			if phase == "backoff" || phase == "callback" {
+				select {
+				case <-calls:
+				case <-time.After(time.Second):
+					t.Fatal("startup callback did not start")
+				}
+			}
+			cancel()
+			select {
+			case <-done:
+			case <-time.After(time.Second):
+				t.Fatal("startup retry did not stop on cancellation")
+			}
+			select {
+			case <-calls:
+				t.Fatal("startup callback ran after cancellation")
+			default:
+			}
+		})
+	}
+}
+
+func TestStartTrackerIntake_DisabledStartupSuccessAndNilHook(t *testing.T) {
+	store := sqlitetest.MustOpen(t)
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	if done := startTrackerIntake(context.Background(), config.Config{}, store, nil, nil, logger, nil, nil); done != nil {
+		t.Fatal("nil startup hook changed disabled completion contract")
+	}
+	var attempts atomic.Int32
+	done := startTrackerIntake(context.Background(), config.Config{}, store, trackerIntakeStartupActivity{}, trackerIntakeStartupActivity{}, logger, nil, func(context.Context) error {
+		attempts.Add(1)
+		return nil
+	})
+	if done == nil {
+		t.Fatal("startup check did not start")
+	}
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("successful startup check did not finish")
+	}
+	if attempts.Load() != 1 {
+		t.Fatalf("startup attempts = %d, want 1", attempts.Load())
+	}
 }
 
 func TestGhTokenSourcePrefersAOGitHubToken(t *testing.T) {
