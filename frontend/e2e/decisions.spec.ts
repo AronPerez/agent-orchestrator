@@ -649,3 +649,81 @@ test("decisions: cancelling the discard prompt returns focus to that tab, and th
 	await expect(strip.getByRole("tab")).toHaveText([/^Needs you/, "Board"]);
 	await expect(result).toBeFocused();
 });
+
+
+test("decisions: keeps one draft through resize and returns to the right row", async ({ page }) => {
+	const ledger = new Ledger([
+		call("D01", "Choose a delivery window", { ownerSessionId: "session-example-0123456789", ownerSessionName: "Delivery worker", raisedAt: iso(5 * hour) }),
+		call("D02", "Choose a retry interval", { ownerSessionId: "session-example-9876543210", ownerSessionName: "Queue worker", raisedAt: iso(2 * hour) }),
+	]);
+	await page.setViewportSize({ width: 1440, height: 900 });
+	let posts = 0;
+	page.on("request", (request) => { if (request.method() === "POST" && request.url().includes("/api/v1/decisions")) posts++; });
+	await openDecisions(page, ledger, "/#/decisions?view=needs");
+	await page.getByRole("button", { name: "Open Choose a delivery window" }).click();
+	const panel = page.getByRole("complementary", { name: "Decision" });
+	await expect(panel.getByRole("heading", { name: "Choose a delivery window" })).toBeVisible();
+	await panel.getByRole("button", { name: "Add a note" }).click();
+	await page.getByLabel("Note for the session").fill("Check returns");
+	await page.setViewportSize({ width: 620, height: 900 });
+	const list = page.getByRole("list", { name: "Calls that need you" });
+	await expect(list).toBeHidden();
+	await expect(page.getByText("session-example-0123456789", { exact: true }).filter({ visible: true })).toBeVisible();
+	await expect(page.getByLabel("Note for the session")).toHaveValue("Check returns");
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await expect(list).toBeVisible();
+	await expect(page.getByLabel("Note for the session")).toHaveValue("Check returns");
+	await list.getByRole("button", { name: "Open Choose a retry interval" }).click();
+	await list.getByRole("button", { name: "Open Choose a delivery window" }).click();
+	await expect(page.getByLabel("Note for the session")).toHaveValue("Check returns");
+	await expect(page.getByRole("form", { name: "Your decision" })).toHaveCount(1);
+	await panel.getByRole("button", { name: "Close decision" }).click();
+	await expect(list.getByRole("button", { name: "Open Choose a delivery window" })).toBeFocused();
+	await list.getByRole("button", { name: "Open Choose a retry interval" }).click();
+	await panel.getByRole("button", { name: "Close decision" }).click();
+	await expect(list.getByRole("button", { name: "Open Choose a retry interval" })).toBeFocused();
+	await page.getByRole("button", { name: "Close Choose a delivery window" }).click();
+	await page.getByRole("dialog", { name: "Close this decision?" }).getByRole("button", { name: "Close and discard" }).click();
+
+	const container = page.locator("[data-decision-needs-container]");
+	const inset = await page.evaluate(() => window.innerWidth - document.querySelector("[data-decision-needs-container]")!.getBoundingClientRect().width);
+	await list.getByRole("button", { name: "Open Choose a delivery window" }).click();
+	await page.setViewportSize({ width: Math.round(760 + inset), height: 900 });
+	await expect.poll(() => container.evaluate((el) => el.getBoundingClientRect().width)).toBe(760);
+	await expect(list).toBeHidden();
+	await page.setViewportSize({ width: Math.round(761 + inset), height: 900 });
+	await expect.poll(() => container.evaluate((el) => el.getBoundingClientRect().width)).toBe(761);
+	await expect(list).toBeVisible();
+	await panel.getByRole("button", { name: "Close decision" }).click();
+	await page.setViewportSize({ width: 620, height: 900 });
+	const firstRow = list.getByRole("button", { name: "Open Choose a delivery window" });
+	await firstRow.focus();
+	await page.keyboard.press("Enter");
+	await expect(list).toBeHidden();
+	await expect.poll(() => panel.evaluate((el) => el.contains(document.activeElement))).toBe(true);
+	for (let index = 0; index < 8; index++) {
+		await page.keyboard.press("Tab");
+		await expect.poll(() => page.evaluate(() => document.querySelector("[data-decision-needs-container] > main")?.contains(document.activeElement))).toBe(false);
+	}
+	expect(posts).toBe(0);
+});
+
+
+test("decisions: wraps long titles and session IDs at narrow and wide widths", async ({ page }) => {
+	const title = "ShippingWindowExample".repeat(7);
+	const id = "session-cobalt-2490".repeat(7);
+	const ledger = new Ledger([call("D-long", title, { ownerSessionId: id })]);
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await openDecisions(page, ledger, "/#/decisions?view=needs");
+	const button = page.getByRole("button", { name: `Open ${title}` });
+	await button.focus();
+	await page.keyboard.press("Enter");
+	const panel = page.getByRole("complementary", { name: "Decision" });
+	await expect(panel.getByRole("heading", { name: title })).toBeVisible();
+	for (const width of [1440, 1024, 1000, 760, 620, 360, 320]) {
+		await page.setViewportSize({ width, height: 900 });
+		await expect.poll(() => panel.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+		await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+		await expect(page.getByText(id, { exact: true }).filter({ visible: true })).toBeVisible();
+	}
+});
