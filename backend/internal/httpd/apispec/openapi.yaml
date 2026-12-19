@@ -35670,6 +35670,8 @@ components:
           type: string
         protocol:
           type: integer
+        waitAfter:
+          $ref: '#/components/schemas/DecisionSyncWaitState'
         waitSeconds:
           description: Hold the request up to this many seconds (at most 25) until
             there is something to send.
@@ -35709,6 +35711,8 @@ components:
         serverTime:
           format: date-time
           type: string
+        waitState:
+          $ref: '#/components/schemas/DecisionSyncWaitState'
       required:
       - protocol
       - hostId
@@ -35959,6 +35963,36 @@ components:
       - deviceId
       - token
       - scope
+      type: object
+    DecisionSyncWaitCheckpoint:
+      properties:
+        base:
+          format: int64
+          type: integer
+        id:
+          type: string
+        seq:
+          format: int64
+          type: integer
+      required:
+      - base
+      - seq
+      - id
+      type: object
+    DecisionSyncWaitState:
+      properties:
+        after:
+          additionalProperties:
+            $ref: '#/components/schemas/DecisionSyncWaitCheckpoint'
+          type: object
+        epoch:
+          type: string
+        revision:
+          format: int64
+          type: integer
+      required:
+      - epoch
+      - revision
       type: object
     DegradedProject:
       properties:

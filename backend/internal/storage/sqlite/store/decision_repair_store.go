@@ -124,7 +124,7 @@ func (s *Store) ArchiveDecisionFork(ctx context.Context, repairID string, now ti
 	defer s.writeMu.Unlock()
 	complete := false
 	err := s.inTx(ctx, "archive decision fork", func(q *gen.Queries) error {
-		callIDs, done, err := domain.FinishDecisionRepair(&sqlDecisionApplyView{ctx: ctx, q: q}, repairID, now)
+		callIDs, done, err := domain.FinishDecisionRepair(&sqlDecisionApplyView{waitStore: s, ctx: ctx, q: q}, repairID, now)
 		if err != nil {
 			return err
 		}
@@ -218,6 +218,7 @@ func (v *sqlDecisionApplyView) ArchiveForked(repairID string, ids []string, now 
 			return nil, errors.Errorf("remove archived decision entry %s: %w", id, err)
 		}
 		if n == 1 {
+			v.decisionWaitMutated()
 			moved = append(moved, decisionEntryFromGen(row))
 		}
 	}
@@ -237,6 +238,9 @@ func (v *sqlDecisionApplyView) OriginIDsFrom(origin string, from int64) ([]domai
 }
 
 func (v *sqlDecisionApplyView) ClearConflicts(origin string) error {
-	_, err := v.q.DeleteDecisionSyncConflictsForOrigin(v.ctx, origin)
+	n, err := v.q.DeleteDecisionSyncConflictsForOrigin(v.ctx, origin)
+	if err == nil && n > 0 {
+		v.decisionWaitMutated()
+	}
 	return err
 }

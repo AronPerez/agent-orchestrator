@@ -105,7 +105,7 @@ func (s *Store) ApplyDecisionEntries(ctx context.Context, peerHostID string, ent
 		if err != nil {
 			return err
 		}
-		res, callIDs, err := domain.ApplyDecisionSyncBatch(&sqlDecisionApplyView{ctx: ctx, q: q}, peerHostID, entries, highest, stopped, now)
+		res, callIDs, err := domain.ApplyDecisionSyncBatch(&sqlDecisionApplyView{waitStore: s, ctx: ctx, q: q}, peerHostID, entries, highest, stopped, now)
 		if err != nil {
 			return err
 		}
@@ -138,7 +138,7 @@ func (s *Store) CheckDecisionHeads(ctx context.Context, peerHostID string, heads
 	var out []domain.DecisionSyncConflict
 	err := s.inTx(ctx, "check decision heads", func(q *gen.Queries) error {
 		var err error
-		out, err = domain.CheckDecisionSyncHeads(&sqlDecisionApplyView{ctx: ctx, q: q}, peerHostID, heads, now)
+		out, err = domain.CheckDecisionSyncHeads(&sqlDecisionApplyView{waitStore: s, ctx: ctx, q: q}, peerHostID, heads, now)
 		return err
 	})
 	if err != nil {
@@ -191,6 +191,8 @@ func decisionApplyState(ctx context.Context, q *gen.Queries) (domain.DecisionVec
 }
 
 type sqlDecisionApplyView struct {
+	waitStore *Store
+
 	ctx context.Context
 	q   *gen.Queries
 }
@@ -227,6 +229,9 @@ func (v *sqlDecisionApplyView) RecordConflict(c domain.DecisionSyncConflict) (bo
 		Origin: c.Origin, OriginSeq: c.OriginSeq, LocalEntryID: c.LocalEntryID,
 		RemoteEntryID: c.RemoteEntryID, PeerHostID: c.PeerHostID, DetectedAt: c.DetectedAt.UTC(),
 	})
+	if err == nil && n == 1 {
+		v.decisionWaitMutated()
+	}
 	return n == 1, err
 }
 

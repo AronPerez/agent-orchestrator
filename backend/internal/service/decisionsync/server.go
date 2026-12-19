@@ -128,7 +128,10 @@ func (s *Server) recordInbound(ctx context.Context, peerHostID, label string, pr
 // Pause refuses every exchange, push and id list from now on. An identity
 // repair stages itself this way: until the restart that finishes it, no peer
 // may receive this machine's old identity again.
-func (s *Server) Pause() { s.paused.Store(true) }
+func (s *Server) Pause() {
+	s.paused.Store(true)
+	s.disableDecisionWait()
+}
 
 func (s *Server) checkPeer(peerHostID, bodyHostID string) error {
 	if s.paused.Load() {
@@ -170,6 +173,15 @@ func (s *Server) OriginIDs(ctx context.Context, peerHostID string, req OriginIDs
 func (s *Server) Exchange(ctx context.Context, peerHostID string, req ExchangeRequest) (ExchangeResponse, error) {
 	if err := s.checkPeer(peerHostID, req.HostID); err != nil {
 		return ExchangeResponse{}, err
+	}
+	if req.Protocol == domain.DecisionWaitProtocol {
+		available, err := decisionWaitAvailable(ctx, s.deps.Ledger)
+		if err != nil {
+			return ExchangeResponse{}, err
+		}
+		if available {
+			return s.exchangeWaitV2(ctx, peerHostID, req)
+		}
 	}
 	s.recordInbound(ctx, peerHostID, req.MachineLabel, req.Protocol)
 	wait := min(max(req.WaitSeconds, 0), MaxWaitSeconds)

@@ -133,7 +133,8 @@ func (c *DecisionSyncController) exchange(w http.ResponseWriter, r *http.Request
 		return
 	}
 	resp, err := c.Svc.Exchange(ctx, peer, decisionsync.ExchangeRequest{
-		Protocol: req.Protocol, HostID: req.HostID, MachineLabel: req.MachineLabel,
+		WaitAfter: waitStateFromDTO(req.WaitAfter),
+		Protocol:  req.Protocol, HostID: req.HostID, MachineLabel: req.MachineLabel,
 		Have: req.Have, Heads: headsFromDTO(req.Heads), WaitSeconds: req.WaitSeconds,
 	})
 	if err != nil {
@@ -144,8 +145,15 @@ func (c *DecisionSyncController) exchange(w http.ResponseWriter, r *http.Request
 	if !c.stillValid(w, r) {
 		return
 	}
+	if resp.Protocol == domain.DecisionWaitProtocol {
+		if err := c.validateDecisionWaitResponse(ctx, resp.WaitState); err != nil {
+			writeDecisionSyncError(w, r, err)
+			return
+		}
+	}
 	writeSyncJSON(w, DecisionSyncExchangeResponse{
-		Protocol: resp.Protocol, HostID: resp.HostID, MachineLabel: resp.MachineLabel,
+		WaitState: waitStateToDTO(resp.WaitState),
+		Protocol:  resp.Protocol, HostID: resp.HostID, MachineLabel: resp.MachineLabel,
 		Entries: entriesToDTO(resp.Entries), More: resp.More, Have: vectorToDTO(resp.Have),
 		Heads: headsToDTO(resp.Heads), ServerTime: resp.ServerTime.UTC(),
 	})
@@ -243,6 +251,9 @@ func writeSyncJSON(w http.ResponseWriter, v any) {
 }
 
 func writeDecisionSyncError(w http.ResponseWriter, r *http.Request, err error) {
+	if writeDecisionWaitError(w, r, err) {
+		return
+	}
 	switch {
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		envelope.WriteAPIError(w, r, http.StatusServiceUnavailable, "unavailable", "DECISION_SYNC_INTERRUPTED",

@@ -61,6 +61,8 @@ type OriginIDsResponse struct {
 
 // ExchangeRequest asks a peer for the entries the initiator lacks.
 type ExchangeRequest struct {
+	WaitAfter *domain.DecisionWaitState `json:"waitAfter,omitempty"`
+
 	Protocol     int
 	HostID       string
 	MachineLabel string
@@ -77,6 +79,8 @@ type ExchangeRequest struct {
 // ExchangeResponse is one page of entries the initiator lacks plus the peer's
 // own position.
 type ExchangeResponse struct {
+	WaitState *domain.DecisionWaitState `json:"waitState,omitempty"`
+
 	Protocol     int
 	HostID       string
 	MachineLabel string

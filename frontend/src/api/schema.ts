@@ -12311,6 +12311,7 @@ export interface components {
             hostId: string;
             machineLabel?: string;
             protocol: number;
+            waitAfter?: components["schemas"]["DecisionSyncWaitState"];
             /** @description Hold the request up to this many seconds (at most 25) until there is something to send. */
             waitSeconds?: number;
         };
@@ -12328,6 +12329,7 @@ export interface components {
             protocol: number;
             /** Format: date-time */
             serverTime: string;
+            waitState?: components["schemas"]["DecisionSyncWaitState"];
         };
         DecisionSyncGap: {
             /** Format: int64 */
@@ -12426,6 +12428,21 @@ export interface components {
             /** @enum {string} */
             scope: "decision-sync";
             token: string;
+        };
+        DecisionSyncWaitCheckpoint: {
+            /** Format: int64 */
+            base: number;
+            id: string;
+            /** Format: int64 */
+            seq: number;
+        };
+        DecisionSyncWaitState: {
+            after?: {
+                [key: string]: components["schemas"]["DecisionSyncWaitCheckpoint"];
+            };
+            epoch: string;
+            /** Format: int64 */
+            revision: number;
         };
         DegradedProject: {
             id: string;
