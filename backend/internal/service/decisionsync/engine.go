@@ -196,9 +196,9 @@ func (e *Engine) push(ctx context.Context, peerID string, remote Remote, last Ex
 type WaitResult struct {
 	Pulled int
 	// More is true when the peer has more than one page for this machine, or
-	// a page left a gap: a full Sync should follow.
+	// a page left a gap or applied nothing: a full Sync should follow.
 	More bool
-	// Empty is true when the wait ended with nothing to send.
+	// Empty is true when the wait applied nothing new.
 	Empty bool
 }
 
@@ -233,5 +233,8 @@ func (e *Engine) Wait(ctx context.Context, expectedPeer string, remote Remote, w
 	if result.Applied > 0 && e.deps.OnApplied != nil {
 		e.deps.OnApplied(expectedPeer, result)
 	}
-	return WaitResult{Pulled: result.Applied, More: resp.More || len(result.Gaps) > 0}, nil
+	return WaitResult{
+		Pulled: result.Applied, More: resp.More || len(result.Gaps) > 0 || result.Applied == 0,
+		Empty: result.Applied == 0,
+	}, nil
 }
