@@ -11,9 +11,10 @@ import (
 	"testing"
 	"time"
 
+	modernsqlite "modernc.org/sqlite"
+
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/gen"
-	modernsqlite "modernc.org/sqlite"
 )
 
 var waitCommitDriverSequence atomic.Uint64
@@ -38,7 +39,15 @@ type waitCommitConnection struct {
 }
 
 func (c waitCommitConnection) Begin() (driver.Tx, error) {
-	tx, err := c.Conn.Begin()
+	return c.BeginTx(context.Background(), driver.TxOptions{})
+}
+
+func (c waitCommitConnection) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	conn, ok := c.Conn.(driver.ConnBeginTx)
+	if !ok {
+		return nil, errors.New("synthetic driver lacks context transactions")
+	}
+	tx, err := conn.BeginTx(ctx, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -53,7 +62,7 @@ type waitCommitTransaction struct {
 func (tx waitCommitTransaction) Commit() error {
 	mode := tx.state.mode.Load()
 	if mode == 2 {
-		if err := tx.Tx.Rollback(); err != nil {
+		if err := tx.Rollback(); err != nil {
 			return err
 		}
 		return errWaitCommitOutcome

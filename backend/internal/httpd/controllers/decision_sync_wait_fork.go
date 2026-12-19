@@ -50,7 +50,8 @@ func waitStateToDTO(state *domain.DecisionWaitState) *DecisionSyncWaitState {
 }
 
 func writeDecisionWaitError(w http.ResponseWriter, r *http.Request, err error) bool {
-	status, code, message := 0, "", ""
+	var status int
+	var code, message string
 	switch {
 	case errors.Is(err, decisionsync.ErrWaitHistoryReset):
 		status, code, message = http.StatusConflict, "DECISION_SYNC_WAIT_RESET", "The waiting history changed; retry from actual stored history."

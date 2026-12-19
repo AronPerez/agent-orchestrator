@@ -235,11 +235,12 @@ func (w *peerWorker) waitLoop(ctx context.Context) {
 		case <-w.healthy:
 		}
 		if w.waitCapability() == domain.DecisionWaitProtocol {
-			if w.waitSuccess() <= afterSuccess {
+			generation := w.waitSuccess()
+			if generation <= afterSuccess {
 				continue
 			}
+			afterSuccess = generation
 			w.waitVerifiedLoop(ctx)
-			afterSuccess = w.waitSuccess()
 			continue
 		}
 		for ctx.Err() == nil {

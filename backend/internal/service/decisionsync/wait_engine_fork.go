@@ -16,7 +16,10 @@ type verifiedWaitResult struct {
 }
 
 func (e *Engine) waitVerified(ctx context.Context, peer string, remote Remote, after *domain.DecisionWaitState) (verifiedWaitResult, error) {
-	store := e.deps.Ledger.(decisionWaitLedger)
+	store, ok := e.deps.Ledger.(decisionWaitLedger)
+	if !ok {
+		return verifiedWaitResult{}, ErrWaitUnavailable
+	}
 	heads, err := e.deps.Ledger.DecisionHeads(ctx)
 	if err != nil {
 		return verifiedWaitResult{}, err

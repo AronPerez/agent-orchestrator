@@ -63,7 +63,7 @@ func TestDecisionWaitLegacyCapabilitySurvivesTransportRecreation(t *testing.T) {
 				decoder.DisallowUnknownFields()
 				if err := decoder.Decode(&req); err != nil {
 					t.Errorf("strict old decoder: %v", err)
-					w.WriteHeader(400)
+					w.WriteHeader(http.StatusBadRequest)
 					return
 				}
 				mu.Lock()

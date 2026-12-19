@@ -193,24 +193,27 @@ func (s *Store) DecisionWaitKnown(ctx context.Context, entries []domain.Decision
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	known := make([]bool, len(entries))
-	for i, entry := range entries {
+	check := func(entry domain.DecisionEntry) (bool, error) {
 		rows, err := tx.QueryContext(ctx, `SELECT id,origin,origin_seq,stamp_wall,stamp_counter,call_id,kind,payload,written_at,author_kind,author_surface,author_session FROM decision_entries WHERE id=?
 UNION ALL
 SELECT id,origin,origin_seq,stamp_wall,stamp_counter,call_id,kind,payload,written_at,author_kind,author_surface,author_session FROM decision_entries_forked WHERE id=? LIMIT 2`, entry.ID, entry.ID)
 		if err != nil {
-			return nil, err
+			return false, err
 		}
+		defer func() { _ = rows.Close() }()
+		found := false
 		for rows.Next() {
 			var row gen.DecisionEntry
 			if err := rows.Scan(&row.ID, &row.Origin, &row.OriginSeq, &row.StampWall, &row.StampCounter, &row.CallID, &row.Kind, &row.Payload, &row.WrittenAt, &row.AuthorKind, &row.AuthorSurface, &row.AuthorSession); err != nil {
-				_ = rows.Close()
-				return nil, err
+				return false, err
 			}
-			known[i] = known[i] || domain.SameDecisionEntry(entry, decisionEntryFromGen(row))
+			found = found || domain.SameDecisionEntry(entry, decisionEntryFromGen(row))
 		}
-		err = rows.Err()
-		_ = rows.Close()
+		return found, rows.Err()
+	}
+	known := make([]bool, len(entries))
+	for i, entry := range entries {
+		known[i], err = check(entry)
 		if err != nil {
 			return nil, err
 		}

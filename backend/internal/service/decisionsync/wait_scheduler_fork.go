@@ -95,7 +95,10 @@ func (w *peerWorker) waitVerifiedLoop(ctx context.Context) {
 		if !ok || !sameDecisionWaitLink(w.waitState.peer, peer) {
 			return
 		}
-		store := w.s.deps.Engine.deps.Ledger.(decisionWaitLedger)
+		store, ok := w.s.deps.Engine.deps.Ledger.(decisionWaitLedger)
+		if !ok {
+			return
+		}
 		readCtx, cancel := context.WithTimeout(ctx, waitValidationBudget)
 		version, err := store.DecisionWaitVersion(readCtx)
 		cancel()

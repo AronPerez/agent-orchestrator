@@ -84,7 +84,10 @@ func (s *Server) exchangeWaitV2(ctx context.Context, peer string, req ExchangeRe
 	if err := validateWaitState(req.WaitAfter); err != nil {
 		return ExchangeResponse{}, err
 	}
-	store := s.deps.Ledger.(decisionWaitLedger)
+	store, ok := s.deps.Ledger.(decisionWaitLedger)
+	if !ok {
+		return ExchangeResponse{}, ErrWaitUnavailable
+	}
 	s.recordInbound(ctx, peer, req.MachineLabel, req.Protocol)
 	wait := min(max(req.WaitSeconds, 0), MaxWaitSeconds)
 	var timeout <-chan time.Time
