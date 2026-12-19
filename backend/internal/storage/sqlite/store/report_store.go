@@ -43,19 +43,8 @@ func (s *Store) CreateReportWithContractOutcomeOnce(ctx context.Context, rec dom
 	var row gen.Report
 	inserted := false
 	err := s.inTx(ctx, "create report once", func(q *gen.Queries) error {
-		verification := reportVerificationToGen(rec.Verification)
 		var err error
-		row, err = q.CreateReportIfAbsent(ctx, gen.CreateReportIfAbsentParams{
-			ID: rec.ID, SessionID: string(rec.SessionID), ProjectID: string(rec.ProjectID),
-			State: string(rec.State), Note: rec.Note, Message: rec.Message,
-			CreatedAt: rec.CreatedAt, AvailableAt: rec.AvailableAt,
-			SettlementDeadline: nullTime(rec.SettlementDeadline), RepeatCount: rec.RepeatCount,
-			VerificationState: verification.state, VerificationEvidence: verification.evidence,
-			VerificationStartedAt: verification.startedAt, VerificationCompletedAt: verification.completedAt,
-			VerificationWorkspaceRevision: verification.workspaceRevision, VerificationInteractionAt: verification.interactionAt,
-			TargetSessionID: string(rec.TargetSessionID),
-			DeliveryState:   string(rec.DeliveryState),
-		})
+		row, err = q.CreateReportIfAbsent(ctx, gen.CreateReportIfAbsentParams(reportCreateParams(rec)))
 		if errors.Is(err, sql.ErrNoRows) {
 			row, err = q.GetReport(ctx, rec.ID)
 			return err
@@ -64,20 +53,7 @@ func (s *Store) CreateReportWithContractOutcomeOnce(ctx context.Context, rec dom
 			return err
 		}
 		inserted = true
-		for i, output := range rec.Outputs {
-			if err := q.CreateReportOutput(ctx, gen.CreateReportOutputParams{
-				ReportID: rec.ID, Position: int64(i), Kind: string(output.Kind),
-				Reference: output.Reference, Label: output.Label,
-			}); err != nil {
-				return err
-			}
-		}
-		if outcome != domain.SessionContractOutcomeNone {
-			_, err = q.SetSessionContractOutcomeIfUnset(ctx, gen.SetSessionContractOutcomeIfUnsetParams{
-				ContractOutcome: string(outcome), UpdatedAt: rec.CreatedAt, ID: rec.SessionID,
-			})
-		}
-		return err
+		return createReportOutputsAndOutcome(ctx, q, rec, outcome)
 	})
 	if err != nil {
 		return domain.ReportRecord{}, false, errors.Errorf("create report once %s: %w", rec.ID, err)
@@ -106,38 +82,12 @@ func (s *Store) createReport(ctx context.Context, rec domain.ReportRecord, outco
 	defer s.writeMu.Unlock()
 	var row gen.Report
 	err := s.inTx(ctx, "create report", func(q *gen.Queries) error {
-		verification := reportVerificationToGen(rec.Verification)
 		var err error
-		row, err = q.CreateReport(ctx, gen.CreateReportParams{
-			ID: rec.ID, SessionID: string(rec.SessionID), ProjectID: string(rec.ProjectID),
-			State: string(rec.State), Note: rec.Note, Message: rec.Message,
-			CreatedAt: rec.CreatedAt, AvailableAt: rec.AvailableAt,
-			SettlementDeadline: nullTime(rec.SettlementDeadline), RepeatCount: rec.RepeatCount,
-			VerificationState: verification.state, VerificationEvidence: verification.evidence,
-			VerificationStartedAt: verification.startedAt, VerificationCompletedAt: verification.completedAt,
-			VerificationWorkspaceRevision: verification.workspaceRevision, VerificationInteractionAt: verification.interactionAt,
-			TargetSessionID: string(rec.TargetSessionID),
-			DeliveryState:   string(rec.DeliveryState),
-		})
+		row, err = q.CreateReport(ctx, reportCreateParams(rec))
 		if err != nil {
 			return err
 		}
-		for i, output := range rec.Outputs {
-			if err := q.CreateReportOutput(ctx, gen.CreateReportOutputParams{
-				ReportID: rec.ID, Position: int64(i), Kind: string(output.Kind),
-				Reference: output.Reference, Label: output.Label,
-			}); err != nil {
-				return err
-			}
-		}
-		if outcome != domain.SessionContractOutcomeNone {
-			if _, err := q.SetSessionContractOutcomeIfUnset(ctx, gen.SetSessionContractOutcomeIfUnsetParams{
-				ContractOutcome: string(outcome), UpdatedAt: rec.CreatedAt, ID: rec.SessionID,
-			}); err != nil {
-				return err
-			}
-		}
-		return nil
+		return createReportOutputsAndOutcome(ctx, q, rec, outcome)
 	})
 	if err != nil {
 		return domain.ReportRecord{}, errors.Errorf("create report %s: %w", rec.ID, err)
