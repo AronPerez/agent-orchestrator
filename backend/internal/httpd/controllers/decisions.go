@@ -323,7 +323,7 @@ func (c *DecisionsController) answer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	call, err := c.Svc.Answer(r.Context(), decisionActor(r), chi.URLParam(r, "id"), decisionsvc.AnswerInput{
-		Choice: req.Choice, Option: req.Option, Note: req.Note,
+		Choice: req.Choice, Option: req.Option, Note: req.Note, OnlyWhileNeedsYou: req.OnlyWhileNeedsYou,
 		// A header, not a body field: daemons that predate it ignore an unknown
 		// header but would reject an unknown body field.
 		IdempotencyKey: strings.TrimSpace(r.Header.Get("Idempotency-Key")),

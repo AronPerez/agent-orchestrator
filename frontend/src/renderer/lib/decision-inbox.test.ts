@@ -79,6 +79,15 @@ describe("decision inbox API", () => {
 			body: { choice: "option", option: 2, note: "Add a rollback step." },
 		});
 	});
+
+	it("sends the precondition only for a reviewed first answer", async () => {
+		postMock.mockResolvedValue({ data: call("dec_1", "2026-11-18T10:00:00Z") });
+		await answerDecisionInboxCall({ sourceHostId: "local", callId: "dec_1", option: 2, onlyWhileNeedsYou: true });
+		expect(postMock).toHaveBeenCalledWith("/api/v1/decisions/{id}/answer", {
+			params: { path: { id: "dec_1" } },
+			body: { choice: "option", option: 2, onlyWhileNeedsYou: true },
+		});
+	});
 });
 
 describe("mergeDecisionInboxSources", () => {

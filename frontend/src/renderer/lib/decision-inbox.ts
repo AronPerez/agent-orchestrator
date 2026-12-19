@@ -56,6 +56,7 @@ export type DecisionInboxAnswer = {
 	choice?: "option" | "other";
 	option?: number;
 	note?: string;
+	onlyWhileNeedsYou?: true;
 	/** Sent as Idempotency-Key; reused when retrying an answer whose result was not seen. */
 	idempotencyKey?: string;
 };
@@ -123,6 +124,7 @@ function answerBody(input: DecisionInboxAnswer) {
 		choice,
 		...(choice === "option" ? { option: input.option } : {}),
 		...(note ? { note } : {}),
+		...(input.onlyWhileNeedsYou ? { onlyWhileNeedsYou: true } : {}),
 	};
 }
 

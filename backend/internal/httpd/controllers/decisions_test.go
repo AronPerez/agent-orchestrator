@@ -617,6 +617,32 @@ func TestDecisionsAPI_LookupByIDs(t *testing.T) {
 	}
 }
 
+func TestDecisionsAPI_ReviewedAnswerRequiresWaiting(t *testing.T) {
+	svc := &fakeDecisionService{}
+	srv := newDecisionServer(t, svc)
+	_, status := decisionRequest(t, srv, http.MethodPost, "/api/v1/decisions/dec_1/answer", `{"choice":"option","option":2,"onlyWhileNeedsYou":true}`, "")
+	if status != http.StatusOK {
+		t.Fatalf("reviewed answer status = %d", status)
+	}
+	if !svc.answer.OnlyWhileNeedsYou {
+		t.Fatal("reviewed answer did not carry the waiting precondition")
+	}
+	_, status = decisionRequest(t, srv, http.MethodPost, "/api/v1/decisions/dec_1/answer", `{"choice":"option","option":2}`, "")
+	if status != http.StatusOK || svc.answer.OnlyWhileNeedsYou {
+		t.Fatalf("ordinary answer status=%d input=%+v", status, svc.answer)
+	}
+	for _, body := range []string{
+		`{"choice":"option","option":2,"onlyWhileNeedsYou":"true"}`,
+		`{"choice":"option","option":2,"unexpected":true}`,
+	} {
+		svc.action = ""
+		_, status = decisionRequest(t, srv, http.MethodPost, "/api/v1/decisions/dec_1/answer", body, "")
+		if status != http.StatusBadRequest || svc.action != "" {
+			t.Fatalf("invalid answer status=%d action=%q", status, svc.action)
+		}
+	}
+}
+
 func TestDecisionsAPI_AnswerPassesTheIdempotencyKeyHeader(t *testing.T) {
 	svc := &fakeDecisionService{}
 	srv := newDecisionServer(t, svc)
