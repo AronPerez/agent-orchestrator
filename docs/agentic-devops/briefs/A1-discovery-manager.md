@@ -18,14 +18,25 @@ thresholds. This is Gate 1 of two human gates; Gate 2 is QA certification at Sta
 ASSUMPTIONS: read access to skyvern-cloud, PostHog, Datadog (us5.datadoghq.com), Linear team
 "Skyvern AI". Every idea is a hypothesis to validate with data.
 
+From the root of your own agent-orchestrator checkout, set the briefs directory in each shell
+before using the spawn examples:
+
+```bash
+AO_BRIEFS_DIR="$PWD/docs/agentic-devops/briefs"
+```
+
+The double-quoted prompts expand `${AO_BRIEFS_DIR}` before spawning, so their absolute paths
+still resolve from skyvern-cloud worktrees. Run the examples in that same shell; you can
+change back to a skyvern-cloud worktree after setting the variable.
+
 DECOMPOSITION (spawn one worker each with a pointer prompt to the B3 brief; see
 pointer-prompts.md in the same directory). Record the session id each spawn prints:
   ao spawn --name sky4201-repo --project skyvern-cloud --issue SKY-4201 \
-    --prompt "You are a Tier-3 worker for SKY-4201 in skyvern-cloud. Open /Users/amongstar/dev/agent-orchestrator/docs/agentic-devops/briefs/B3-discovery-worker.md and follow it exactly. Parameters: ROLE=repo-analyst."
+    --prompt "You are a Tier-3 worker for SKY-4201 in skyvern-cloud. Open ${AO_BRIEFS_DIR}/B3-discovery-worker.md and follow it exactly. Parameters: ROLE=repo-analyst."
   ao spawn --name sky4202-tlm --project skyvern-cloud --issue SKY-4202 \
-    --prompt "You are a Tier-3 worker for SKY-4202 in skyvern-cloud. Open /Users/amongstar/dev/agent-orchestrator/docs/agentic-devops/briefs/B3-discovery-worker.md and follow it exactly. Parameters: ROLE=telemetry-miner."
+    --prompt "You are a Tier-3 worker for SKY-4202 in skyvern-cloud. Open ${AO_BRIEFS_DIR}/B3-discovery-worker.md and follow it exactly. Parameters: ROLE=telemetry-miner."
   ao spawn --name sky4203-ux --project skyvern-cloud --issue SKY-4203 \
-    --prompt "You are a Tier-3 worker for SKY-4203 in skyvern-cloud. Open /Users/amongstar/dev/agent-orchestrator/docs/agentic-devops/briefs/B3-discovery-worker.md and follow it exactly. Parameters: ROLE=ux-scout."
+    --prompt "You are a Tier-3 worker for SKY-4203 in skyvern-cloud. Open ${AO_BRIEFS_DIR}/B3-discovery-worker.md and follow it exactly. Parameters: ROLE=ux-scout."
 
 MONITORING: poll `ao session ls --json`; `ao session restore <id>` on crash; answer worker
 questions yourself via `ao send --session <id> --message`. Do not synthesize until all three

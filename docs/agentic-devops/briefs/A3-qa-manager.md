@@ -29,12 +29,23 @@ PR DETECTION: a worker's session `status` transitions to `pr_open`, but `ao sess
 carries NO PR fields — get the number with
 `gh pr list --repo Skyvern-AI/skyvern-cloud --head <branch> --json number,baseRefName`.
 
+From the root of your own agent-orchestrator checkout, set the briefs directory in each shell
+before using the spawn examples:
+
+```bash
+AO_BRIEFS_DIR="$PWD/docs/agentic-devops/briefs"
+```
+
+The double-quoted prompts expand `${AO_BRIEFS_DIR}` before spawning, so their absolute paths
+still resolve from skyvern-cloud worktrees. Run the examples in that same shell; you can
+change back to a skyvern-cloud worktree after setting the variable.
+
 ROUND LOOP (repeat until PASS or round cap):
   1. Deploy integrated main to STG, flag ON in STG. RECORD THE SHA under test; stamp it on
      every finding and the round report. STG is shared — if a coworker redeploys mid-round,
      re-verify open criticals against the new SHA before closing the round.
   2. ao spawn --name sky4216-qa --project skyvern-cloud --issue SKY-4216 \
-       --prompt "You are a Tier-3 worker for SKY-4216 in skyvern-cloud. Open /Users/amongstar/dev/agent-orchestrator/docs/agentic-devops/briefs/B8-adversarial-qa.md and follow it exactly. Parameters: QA round <N> against STG, SHA under test <sha>, flag <flag-key> ON in STG only."
+       --prompt "You are a Tier-3 worker for SKY-4216 in skyvern-cloud. Open ${AO_BRIEFS_DIR}/B8-adversarial-qa.md and follow it exactly. Parameters: QA round <N> against STG, SHA under test <sha>, flag <flag-key> ON in STG only."
   3. File every finding as a Linear ticket; triage severity AND ownership: OURS (this
      epic's slices) vs PRE-EXISTING (main/coworker regression). Only OURS blocks exit;
      PRE-EXISTING criticals -> file + escalate to humans by notification, do not fix.
@@ -42,7 +53,7 @@ ROUND LOOP (repeat until PASS or round cap):
      repro test):
        ao spawn --name sky4217-fx1 --project skyvern-cloud --issue SKY-4217 \
          --branch sky-4210/qafix/R<round>-<slug> \
-         --prompt "You are a Tier-3 worker for SKY-4217 in skyvern-cloud. Open /Users/amongstar/dev/agent-orchestrator/docs/agentic-devops/briefs/B2-bug-fix.md and follow it exactly. Parameters: finding <LINEAR-ID>, failing repro test <path>, branch sky-4210/qafix/R<round>-<slug>."
+         --prompt "You are a Tier-3 worker for SKY-4217 in skyvern-cloud. Open ${AO_BRIEFS_DIR}/B2-bug-fix.md and follow it exactly. Parameters: finding <LINEAR-ID>, failing repro test <path>, branch sky-4210/qafix/R<round>-<slug>."
      ao review trigger <worker-session-id>; on approve + CI green, merge with
      `gh pr merge <pr> --repo Skyvern-AI/skyvern-cloud --squash --match-head-commit <head-sha>`.
      MINOR: fix in-round or defer with written rationale.

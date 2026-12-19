@@ -23,9 +23,20 @@ tag; flags in PostHog (OFF in PROD since Stage 2, invariant 7); deployments comm
 correlated. Migrations in our slices are expand-only, so a coworker's deploy running them
 early is safe.
 
+From the root of your own agent-orchestrator checkout, set the briefs directory in each shell
+before using the spawn examples:
+
+```bash
+AO_BRIEFS_DIR="$PWD/docs/agentic-devops/briefs"
+```
+
+The double-quoted prompts expand `${AO_BRIEFS_DIR}` before spawning, so their absolute paths
+still resolve from skyvern-cloud worktrees. Run the examples in that same shell; you can
+change back to a skyvern-cloud worktree after setting the variable.
+
 DECOMPOSITION:
   ao spawn --name sky4221-dv --project skyvern-cloud --issue SKY-4221 \
-    --prompt "You are a Tier-3 worker for SKY-4221 in skyvern-cloud. Open /Users/amongstar/dev/agent-orchestrator/docs/agentic-devops/briefs/B4-deploy-verification.md and follow it exactly. Parameters: QA-certified SHA <sha>, flag <flag-key> OFF in PROD."
+    --prompt "You are a Tier-3 worker for SKY-4221 in skyvern-cloud. Open ${AO_BRIEFS_DIR}/B4-deploy-verification.md and follow it exactly. Parameters: QA-certified SHA <sha>, flag <flag-key> OFF in PROD."
 
 STAGE GATE — first determine mode:
   ENSURE: does PROD's deployed SHA contain the QA-certified commit?

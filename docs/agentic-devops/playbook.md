@@ -37,7 +37,19 @@ Companion: `agentic-devops-design-report.md` (design rationale, failure modes). 
 | Managers overview | `ao orchestrator ls [--json]` |
 | Desktop app / health | `ao start` · `ao status` · `ao doctor` |
 
-Briefs live in the agent-orchestrator fork, read via the absolute path `/Users/amongstar/dev/agent-orchestrator/docs/agentic-devops/briefs/` — sessions run in skyvern-cloud worktrees, so relative paths will not resolve.
+Briefs live in the agent-orchestrator fork while sessions run in skyvern-cloud worktrees,
+so pointers need absolute paths.
+
+From the root of your own agent-orchestrator checkout, set the briefs directory in each shell
+before using the spawn examples:
+
+```bash
+AO_BRIEFS_DIR="$PWD/docs/agentic-devops/briefs"
+```
+
+The double-quoted prompts expand `${AO_BRIEFS_DIR}` before spawning, so their absolute paths
+still resolve from skyvern-cloud worktrees. Run the examples in that same shell; you can
+change back to a skyvern-cloud worktree after setting the variable.
 
 `ao pr merge` is broken in AO build f7637f78c — the CLI omits the prUrl/expectedHeadSha the daemon requires (no flag exists), and the daemon's CI rollup false-fails clean PRs (PR_PRECONDITIONS_UNMET). Bugs filed in agent-orchestrator; restore `ao pr merge` when fixed. The pinned `--match-head-commit` preserves the merge-gate discipline; squash is the only merge method skyvern-cloud allows.
 
@@ -66,15 +78,15 @@ ao send --session sky4200-mgr --message "APPROVED: autonomy granted for SKY-4210
 ```bash
 # Tier 1:
 ao spawn --name sky4200-mgr --project skyvern-cloud --issue SKY-4200 \
-  --prompt "You are the Discovery Epic Manager for epic SKY-4200 in skyvern-cloud — a worker-kind AO session acting as Epic Manager. Open /Users/amongstar/dev/agent-orchestrator/docs/agentic-devops/briefs/A1-discovery-manager.md and follow it exactly; it defines your role, workers, monitoring, gate, and reporting. You coordinate; you never write product code."
+  --prompt "You are the Discovery Epic Manager for epic SKY-4200 in skyvern-cloud — a worker-kind AO session acting as Epic Manager. Open ${AO_BRIEFS_DIR}/A1-discovery-manager.md and follow it exactly; it defines your role, workers, monitoring, gate, and reporting. You coordinate; you never write product code."
 
 # Tier 2 (inside the manager) — record the id each spawn prints; review commands reject display names:
 ao spawn --name sky4201-repo --project skyvern-cloud --issue SKY-4201 \
-  --prompt "You are a Tier-3 worker for SKY-4201 in skyvern-cloud. Open /Users/amongstar/dev/agent-orchestrator/docs/agentic-devops/briefs/B3-discovery-worker.md and follow it exactly. Parameters: ROLE=repo-analyst."
+  --prompt "You are a Tier-3 worker for SKY-4201 in skyvern-cloud. Open ${AO_BRIEFS_DIR}/B3-discovery-worker.md and follow it exactly. Parameters: ROLE=repo-analyst."
 ao spawn --name sky4202-tlm --project skyvern-cloud --issue SKY-4202 \
-  --prompt "You are a Tier-3 worker for SKY-4202 in skyvern-cloud. Open /Users/amongstar/dev/agent-orchestrator/docs/agentic-devops/briefs/B3-discovery-worker.md and follow it exactly. Parameters: ROLE=telemetry-miner."
+  --prompt "You are a Tier-3 worker for SKY-4202 in skyvern-cloud. Open ${AO_BRIEFS_DIR}/B3-discovery-worker.md and follow it exactly. Parameters: ROLE=telemetry-miner."
 ao spawn --name sky4203-ux --project skyvern-cloud --issue SKY-4203 \
-  --prompt "You are a Tier-3 worker for SKY-4203 in skyvern-cloud. Open /Users/amongstar/dev/agent-orchestrator/docs/agentic-devops/briefs/B3-discovery-worker.md and follow it exactly. Parameters: ROLE=ux-scout."
+  --prompt "You are a Tier-3 worker for SKY-4203 in skyvern-cloud. Open ${AO_BRIEFS_DIR}/B3-discovery-worker.md and follow it exactly. Parameters: ROLE=ux-scout."
 ao session ls --json          # poll; ao session restore <id> on crash
 ```
 
@@ -91,15 +103,15 @@ ao session ls --json          # poll; ao session restore <id> on crash
 
 ```bash
 ao spawn --name sky4210-mgr --project skyvern-cloud --issue SKY-4210 \
-  --prompt "You are the Build Epic Manager for epic SKY-4210 in skyvern-cloud — a worker-kind AO session acting as Epic Manager. Open /Users/amongstar/dev/agent-orchestrator/docs/agentic-devops/briefs/A2-build-manager.md and follow it exactly; it defines your decomposition, monitoring, exit gates, merge authority, and reporting. You coordinate and merge; you never write product code."
+  --prompt "You are the Build Epic Manager for epic SKY-4210 in skyvern-cloud — a worker-kind AO session acting as Epic Manager. Open ${AO_BRIEFS_DIR}/A2-build-manager.md and follow it exactly; it defines your decomposition, monitoring, exit gates, merge authority, and reporting. You coordinate and merge; you never write product code."
 
 # Manager — each spawn prints `spawned session <id> …`; keep <FE_ID>/<BE_ID>, ids are not display names:
 ao spawn --name sky4211-fe --project skyvern-cloud --issue SKY-4211 \
   --branch sky-4210/frontend/1-run-form-validation \
-  --prompt "You are a Tier-3 worker for SKY-4211 in skyvern-cloud. Open /Users/amongstar/dev/agent-orchestrator/docs/agentic-devops/briefs/B1-new-feature.md and follow it exactly. Parameters: slice 1 run-form-validation, branch sky-4210/frontend/1-run-form-validation."
+  --prompt "You are a Tier-3 worker for SKY-4211 in skyvern-cloud. Open ${AO_BRIEFS_DIR}/B1-new-feature.md and follow it exactly. Parameters: slice 1 run-form-validation, branch sky-4210/frontend/1-run-form-validation."
 ao spawn --name sky4212-be --project skyvern-cloud --issue SKY-4212 \
   --branch sky-4210/backend/2-run-payload-fix \
-  --prompt "You are a Tier-3 worker for SKY-4212 in skyvern-cloud. Open /Users/amongstar/dev/agent-orchestrator/docs/agentic-devops/briefs/B2-bug-fix.md and follow it exactly. Parameters: slice 2 run-payload-fix, branch sky-4210/backend/2-run-payload-fix, repro test <path>."
+  --prompt "You are a Tier-3 worker for SKY-4212 in skyvern-cloud. Open ${AO_BRIEFS_DIR}/B2-bug-fix.md and follow it exactly. Parameters: slice 2 run-payload-fix, branch sky-4210/backend/2-run-payload-fix, repro test <path>."
 
 ao session ls --json         # status -> pr_open, but this JSON carries NO PR fields
 gh pr list --repo Skyvern-AI/skyvern-cloud \
@@ -112,7 +124,7 @@ gh pr merge 14802 --repo Skyvern-AI/skyvern-cloud --squash --match-head-commit <
 # dependent slice only now:
 ao spawn --name sky4213-doc --project skyvern-cloud --issue SKY-4213 \
   --branch sky-4210/frontend/3-copy-tweaks \
-  --prompt "You are a Tier-3 worker for SKY-4213 in skyvern-cloud. Open /Users/amongstar/dev/agent-orchestrator/docs/agentic-devops/briefs/B7-config-docs.md and follow it exactly. Parameters: slice 3 copy-tweaks, branch sky-4210/frontend/3-copy-tweaks."
+  --prompt "You are a Tier-3 worker for SKY-4213 in skyvern-cloud. Open ${AO_BRIEFS_DIR}/B7-config-docs.md and follow it exactly. Parameters: slice 3 copy-tweaks, branch sky-4210/frontend/3-copy-tweaks."
 # kill each merged/finished worker FIRST — cleanup reclaims only TERMINATED sessions:
 ao session kill <FE_ID>
 ao session cleanup -y
@@ -141,17 +153,17 @@ ao session cleanup -y
 
 ```bash
 ao spawn --name sky4215-mgr --project skyvern-cloud --issue SKY-4215 \
-  --prompt "You are the QA Epic Manager for epic SKY-4215 in skyvern-cloud — a worker-kind AO session acting as Epic Manager. Open /Users/amongstar/dev/agent-orchestrator/docs/agentic-devops/briefs/A3-qa-manager.md and follow it exactly; it defines the QA round loop, Linear filing, fix-train merges, reports, and both exit gates. You coordinate and merge qafix PRs; you never write product code."
+  --prompt "You are the QA Epic Manager for epic SKY-4215 in skyvern-cloud — a worker-kind AO session acting as Epic Manager. Open ${AO_BRIEFS_DIR}/A3-qa-manager.md and follow it exactly; it defines the QA round loop, Linear filing, fix-train merges, reports, and both exit gates. You coordinate and merge qafix PRs; you never write product code."
 # Manager, per round:
 ao spawn --name sky4216-qa --project skyvern-cloud --issue SKY-4216 \
-  --prompt "You are a Tier-3 worker for SKY-4216 in skyvern-cloud. Open /Users/amongstar/dev/agent-orchestrator/docs/agentic-devops/briefs/B8-adversarial-qa.md and follow it exactly. Parameters: QA round <N> against STG, SHA under test <sha>, flag <flag-key> ON in STG only."
+  --prompt "You are a Tier-3 worker for SKY-4216 in skyvern-cloud. Open ${AO_BRIEFS_DIR}/B8-adversarial-qa.md and follow it exactly. Parameters: QA round <N> against STG, SHA under test <sha>, flag <flag-key> ON in STG only."
 ao session ls --json         # status -> pr_open, but this JSON carries NO PR fields
 gh pr list --repo Skyvern-AI/skyvern-cloud --head sky-4210/qafix/R1-payload-overflow \
   --json number,baseRefName                                       # <- the PR number
 # per CRITICAL/MAJOR finding:
 ao spawn --name sky4217-fx1 --project skyvern-cloud --issue SKY-4217 \
   --branch sky-4210/qafix/R1-payload-overflow \
-  --prompt "You are a Tier-3 worker for SKY-4217 in skyvern-cloud. Open /Users/amongstar/dev/agent-orchestrator/docs/agentic-devops/briefs/B2-bug-fix.md and follow it exactly. Parameters: finding <LINEAR-ID> payload overflow, failing repro test <path>, branch sky-4210/qafix/R1-payload-overflow."
+  --prompt "You are a Tier-3 worker for SKY-4217 in skyvern-cloud. Open ${AO_BRIEFS_DIR}/B2-bug-fix.md and follow it exactly. Parameters: finding <LINEAR-ID> payload overflow, failing repro test <path>, branch sky-4210/qafix/R1-payload-overflow."
 ao review trigger <FX1_ID>   # session id from the spawn output, not the display name
 gh pr merge <pr> --repo Skyvern-AI/skyvern-cloud --squash --match-head-commit <head-sha>
 # redeploy STG, respawn B.8, repeat until PASS or round cap
@@ -171,10 +183,10 @@ gh pr merge <pr> --repo Skyvern-AI/skyvern-cloud --squash --match-head-commit <h
 
 ```bash
 ao spawn --name sky4220-mgr --project skyvern-cloud --issue SKY-4220 \
-  --prompt "You are the Deploy Epic Manager for epic SKY-4220 in skyvern-cloud — a worker-kind AO session acting as Epic Manager. Open /Users/amongstar/dev/agent-orchestrator/docs/agentic-devops/briefs/A4-deploy-manager.md and follow it exactly; it defines ensure-vs-deploy modes, gates, and response rules. You coordinate; you never write product code."
+  --prompt "You are the Deploy Epic Manager for epic SKY-4220 in skyvern-cloud — a worker-kind AO session acting as Epic Manager. Open ${AO_BRIEFS_DIR}/A4-deploy-manager.md and follow it exactly; it defines ensure-vs-deploy modes, gates, and response rules. You coordinate; you never write product code."
 # Manager:
 ao spawn --name sky4221-dv --project skyvern-cloud --issue SKY-4221 \
-  --prompt "You are a Tier-3 worker for SKY-4221 in skyvern-cloud. Open /Users/amongstar/dev/agent-orchestrator/docs/agentic-devops/briefs/B4-deploy-verification.md and follow it exactly. Parameters: QA-certified SHA <sha>, flag <flag-key> OFF in PROD."
+  --prompt "You are a Tier-3 worker for SKY-4221 in skyvern-cloud. Open ${AO_BRIEFS_DIR}/B4-deploy-verification.md and follow it exactly. Parameters: QA-certified SHA <sha>, flag <flag-key> OFF in PROD."
 ao session ls --json
 ```
 
@@ -188,10 +200,10 @@ ao session ls --json
 
 ```bash
 ao spawn --name sky4230-mgr --project skyvern-cloud --issue SKY-4230 \
-  --prompt "You are the Release Epic Manager for epic SKY-4230 in skyvern-cloud — a worker-kind AO session acting as Epic Manager. Open /Users/amongstar/dev/agent-orchestrator/docs/agentic-devops/briefs/A5-release-manager.md and follow it exactly; it defines flag-flip criteria, stabilization, measurement, and the Learn roll-up. You coordinate; you never write product code."
+  --prompt "You are the Release Epic Manager for epic SKY-4230 in skyvern-cloud — a worker-kind AO session acting as Epic Manager. Open ${AO_BRIEFS_DIR}/A5-release-manager.md and follow it exactly; it defines flag-flip criteria, stabilization, measurement, and the Learn roll-up. You coordinate; you never write product code."
 # Manager:
 ao spawn --name sky4231-rm --project skyvern-cloud --issue SKY-4231 \
-  --prompt "You are a Tier-3 worker for SKY-4231 in skyvern-cloud. Open /Users/amongstar/dev/agent-orchestrator/docs/agentic-devops/briefs/B5-release-measurement.md and follow it exactly. Parameters: flag <flag-key>, PostHog experiment <id>, primary metric <leading-indicator>."
+  --prompt "You are a Tier-3 worker for SKY-4231 in skyvern-cloud. Open ${AO_BRIEFS_DIR}/B5-release-measurement.md and follow it exactly. Parameters: flag <flag-key>, PostHog experiment <id>, primary metric <leading-indicator>."
 ao session ls --json
 ```
 
