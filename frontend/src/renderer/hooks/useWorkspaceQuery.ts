@@ -1253,7 +1253,7 @@ export function useRemoteWorkspaces(options: WorkspaceSubscriptionOptions & {
 			// A live receipt can change even when the data array stays identical.
 			notifyOnChangeProps: "all",
 			staleTime: 0,
-			refetchOnMount: (query: Query) => hasCurrentRemoteRead(hostId, query.state.data) ? false : "always",
+			refetchOnMount: (query: Query) => !query.state.isInvalidated && hasCurrentRemoteRead(hostId, query.state.data) ? false : "always",
 			// Off (a hidden surface), this reader neither fetches nor polls; others keep the cache fresh.
 			enabled: options.enabled !== false && connected.includes(hostId),
 			retry: 1,
@@ -1269,7 +1269,7 @@ export function useRemoteWorkspaces(options: WorkspaceSubscriptionOptions & {
 			structuralSharing: shareRemoteRead,
 			notifyOnChangeProps: "all",
 			staleTime: 0,
-			refetchOnMount: (query: Query) => hasCurrentRemoteRead(hostId, query.state.data) ? false : "always",
+			refetchOnMount: (query: Query) => !query.state.isInvalidated && hasCurrentRemoteRead(hostId, query.state.data) ? false : "always",
 			// Off (a hidden surface), this reader neither fetches nor polls; others keep the cache fresh.
 			enabled: options.enabled !== false && connected.includes(hostId),
 			retry: 1,
