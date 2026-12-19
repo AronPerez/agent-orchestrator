@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { useMinuteClock } from "@aoagents/product-ui";
@@ -11,7 +11,7 @@ import { apiErrorRequestId } from "../lib/api-client";
 import { decisionArchiveEntries, type DecisionArchiveScope } from "../lib/decision-archive";
 import { buildDecisionBoard, DECISION_LANES } from "../lib/decision-board";
 import { decisionRowFoldKey } from "../lib/decision-folds";
-import { nextWaitingCall } from "../lib/decision-queue";
+import { nextWaitingCall, waitingCalls } from "../lib/decision-queue";
 import { closeDecisionTab, DECISION_TABS_MAX, holdDecisionTab, keepDecisionTab, readDecisionTabs, writeDecisionTabs } from "../lib/decision-tabs";
 import { decisionScopeTree, readDecisionListHidden, resolveDecisionScope, scopeDecisionBoard, writeDecisionListHidden, type DecisionScope } from "../lib/decision-scope";
 import { cn } from "../lib/utils";
@@ -156,6 +156,46 @@ export function DecisionsView({ view, callId, query, project, stream, tab }: Dec
 	const words = query?.trim() ?? "";
 	// The Needs you list shows in the board's place; a kept tab or a search takes its place in turn.
 	const needsShown = view === "needs" && !activeTab && !words;
+	const needsContainer = useRef<HTMLDivElement>(null);
+	const needsList = useRef<HTMLElement>(null);
+	const [needsCompact, setNeedsCompact] = useState(false);
+	const selectedIndex = useRef(0);
+	const returnToNeeds = useRef<string | undefined>(undefined);
+	const focusNeedsPanel = useRef(false);
+	const waiting = useMemo(() => waitingCalls(board.data?.calls ?? []), [board.data]);
+	const selectedCall = board.data?.calls.find((call) => call.id === callId);
+	const index = waiting.findIndex((call) => call.id === callId);
+	if (index >= 0) selectedIndex.current = index;
+	useLayoutEffect(() => {
+		const element = needsContainer.current;
+		if (!element || typeof ResizeObserver === "undefined") return;
+		const observer = new ResizeObserver(([entry]) => {
+			if (!entry) return;
+			const compact = entry.contentRect.width <= 760;
+			if (compact && needsList.current?.contains(document.activeElement)) focusNeedsPanel.current = true;
+			setNeedsCompact(compact);
+		});
+		observer.observe(element);
+		return () => observer.disconnect();
+	}, [needsShown]);
+	useLayoutEffect(() => {
+		if (!needsShown || callId || !returnToNeeds.current) return;
+		const own = CSS.escape(returnToNeeds.current);
+		const rows = needsList.current?.querySelectorAll<HTMLElement>("[data-decision-needs-you] button");
+		const target = needsList.current?.querySelector<HTMLElement>(`[data-decision-needs-you="${own}"] button`)
+			?? rows?.[Math.min(selectedIndex.current, rows.length - 1)]
+			?? needsList.current?.querySelector<HTMLElement>("[data-decision-needs-board]")
+			?? needsList.current?.querySelector<HTMLElement>("[role=alert] button");
+		returnToNeeds.current = undefined;
+		target?.focus();
+	}, [board.data, callId, needsShown]);
+	useLayoutEffect(() => {
+		if (!needsShown || !needsCompact || !callId) return;
+		if (focusNeedsPanel.current || document.activeElement === document.body) {
+			focusNeedsPanel.current = false;
+			requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-decision-panel-host="${CSS.escape(callId)}"] button`)?.focus());
+		}
+	}, [callId, needsCompact, needsShown]);
 	// Searching, or opening a result, keeps the Needs you view, so clearing the search returns to the list.
 	const viewSearch = useMemo(() => (view === "needs" ? { view } : {}), [view]);
 	// Opened before the count was known (`view=auto`): once the board has loaded, open on what
@@ -238,13 +278,14 @@ export function DecisionsView({ view, callId, query, project, stream, tab }: Dec
 		// A call opened from the Needs you list closes back to the list.
 		void navigate({ to: "/decisions", search: { ...viewSearch, ...(words ? { q: words } : {}), ...scopeSearch } });
 		// Return focus to where the call was opened from, when it is still there.
-		if (closing) {
+		if (closing && view === "needs" && !words) returnToNeeds.current = closing;
+		else if (closing) {
 			requestAnimationFrame(() => {
 				const own = CSS.escape(closing);
 				document.querySelector<HTMLElement>(`[data-decision-card="${own}"], [data-decision-result="${own}"], [data-decision-needs-you="${own}"] button`)?.focus();
 			});
 		}
-	}, [callId, navigate, scopeSearch, viewSearch, words]);
+	}, [callId, navigate, scopeSearch, view, viewSearch, words]);
 	// Closing a call that holds text which was not sent asks first, as closing its tab would. A
 	// kept call keeps its text in its tab, so it closes from beside the board without asking.
 	const [closingCall, setClosingCall] = useState<string | undefined>(undefined);
@@ -258,7 +299,10 @@ export function DecisionsView({ view, callId, query, project, stream, tab }: Dec
 		const keepCall = callId !== undefined && !keptIds.has(callId) && draftsNow.current.has(callId);
 		void navigate({ to: "/decisions", search: { view: "needs", ...(keepCall ? { call: callId } : {}), ...scopeSearch } });
 	}, [callId, keptIds, navigate, scopeSearch]);
-	const openFromNeedsYou = useCallback((id: string) => void navigate({ to: "/decisions", search: { view: "needs", call: id, ...scopeSearch } }), [navigate, scopeSearch]);
+	const openFromNeedsYou = useCallback((id: string) => {
+		focusNeedsPanel.current = needsCompact;
+		void navigate({ to: "/decisions", search: { view: "needs", call: id, ...scopeSearch } });
+	}, [navigate, needsCompact, scopeSearch]);
 	const showBoard = useCallback(() => void navigate({ to: "/decisions", search: { ...scopeSearch } }), [navigate, scopeSearch]);
 
 	const selectTab = useCallback((id: string | undefined) => {
@@ -376,7 +420,7 @@ export function DecisionsView({ view, callId, query, project, stream, tab }: Dec
 					// The last list stays; say that it could not be refreshed.
 					<LoadError error={board.error} fallback={t("decisionInbox.loadFailed")} onRetry={() => void board.refetch()} className={REFRESH_ERROR_CLASS} />
 				) : null}
-				<DecisionNeedsYouList calls={board.data.calls} onOpen={openFromNeedsYou} onShowBoard={showBoard} />
+				<DecisionNeedsYouList calls={board.data.calls} selectedId={needsShown ? callId : undefined} onOpen={openFromNeedsYou} onShowBoard={showBoard} />
 			</>
 		);
 	}
@@ -423,9 +467,18 @@ export function DecisionsView({ view, callId, query, project, stream, tab }: Dec
 			/>
 			{/* A decision's tab fills the page. The board stays mounted underneath, so it comes back as it was left. */}
 			{activeTab ? <DecisionPanelSlot host={hosts.get(activeTab)} className="min-h-0 min-w-0 flex-1" /> : null}
-			{/* The Needs you list, or the call opened from it filling the page, in the board's place. */}
-			{needsShown && callId ? <DecisionPanelSlot host={hosts.get(callId)} className="min-h-0 min-w-0 flex-1" /> : null}
-			{needsShown && !callId ? <main className="min-h-0 flex-1 overflow-auto overscroll-contain">{needsYouBody}</main> : null}
+			{needsShown ? (
+				<div ref={needsContainer} data-decision-needs-container className="flex min-h-0 min-w-0 flex-1">
+					<main ref={needsList} hidden={needsCompact && Boolean(callId)} className={cn("min-h-0 min-w-0 overflow-auto overscroll-contain", callId && !needsCompact ? "w-2/5 border-r border-border" : "flex-1")}>{needsYouBody}</main>
+					{callId ? (
+						<div className="flex min-h-0 min-w-0 flex-1 flex-col">
+							{needsCompact && selectedCall?.ownerSessionId ? <p className="break-all px-4 py-1 text-caption text-muted-foreground">{selectedCall.ownerSessionId}</p> : null}
+							{needsCompact && board.isError ? <LoadError error={board.error} fallback={t("decisionInbox.loadFailed")} onRetry={() => void board.refetch()} className={REFRESH_ERROR_CLASS} /> : null}
+							<DecisionPanelSlot host={hosts.get(callId)} className="min-h-0 min-w-0 flex-1 break-words" />
+						</div>
+					) : null}
+				</div>
+			) : null}
 			<div hidden={Boolean(activeTab) || needsShown} className="flex min-h-0 min-w-0 flex-1">
 				<ResizablePanelGroup className="min-h-0 flex-1">
 					<ResizablePanel id="decisions-board" minSize="30%">

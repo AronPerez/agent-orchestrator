@@ -15,11 +15,13 @@ import { Button } from "./ui/button";
  */
 export function DecisionNeedsYouList({
 	calls,
+	selectedId,
 	onOpen,
 	onShowBoard,
 }: {
 	/** The board's calls; the list keeps the waiting ones. */
 	calls: readonly DecisionCall[];
+	selectedId?: string;
 	onOpen: (callId: string) => void;
 	onShowBoard: () => void;
 }) {
@@ -39,7 +41,7 @@ export function DecisionNeedsYouList({
 			<div className="flex flex-col items-center gap-2 px-6 py-16 text-center">
 				<h2 className="text-heading-sm font-medium text-foreground">{t("decisions.nothingNeedsYou")}</h2>
 				{working > 0 ? <p className="text-sm text-muted-foreground">{t("decisions.needsYou.working", { count: working })}</p> : null}
-				<Button size="sm" variant="secondary" className="mt-2" onClick={onShowBoard}>{t("decisions.needsYou.toBoard")}</Button>
+				<Button size="sm" variant="secondary" className="mt-2" data-decision-needs-board onClick={onShowBoard}>{t("decisions.needsYou.toBoard")}</Button>
 			</div>
 		);
 	}
@@ -60,7 +62,7 @@ export function DecisionNeedsYouList({
 				return (
 					<li key={call.id} data-decision-needs-you={call.id} className="flex items-center gap-4 py-3">
 						<div className="flex min-w-0 flex-1 flex-col gap-0.5">
-							<p className="text-md font-medium leading-snug text-foreground">{call.title}</p>
+							<p className="break-all text-sm font-medium leading-snug text-foreground">{call.title}</p>
 							<p className="flex flex-wrap items-baseline gap-x-1.5 break-all text-sm text-muted-foreground">
 								{details.map((detail, index) => (
 									<Fragment key={index}>
@@ -70,7 +72,7 @@ export function DecisionNeedsYouList({
 								))}
 							</p>
 							{recommended ? (
-								<p className="text-sm text-muted-foreground">
+								<p className="break-all text-sm text-muted-foreground">
 									<Trans
 										i18nKey="decisions.needsYou.recommended"
 										values={{ option: recommended.label }}
@@ -82,7 +84,7 @@ export function DecisionNeedsYouList({
 						</div>
 						{/* Every row has an Open: its name says which call, and its description where and who it came from, to tell same-titled calls apart. */}
 						<span id={detailsId} hidden>{details.join(", ")}</span>
-						<Button size="sm" variant="primary" aria-label={t("decisions.needsYou.openCall", { title: call.title })} aria-describedby={detailsId} onClick={() => onOpen(call.id)}>
+						<Button size="sm" variant="primary" aria-label={t("decisions.needsYou.openCall", { title: call.title })} aria-describedby={detailsId} aria-current={selectedId === call.id ? "true" : undefined} onClick={() => onOpen(call.id)}>
 							{t("decisions.needsYou.open")}
 						</Button>
 					</li>

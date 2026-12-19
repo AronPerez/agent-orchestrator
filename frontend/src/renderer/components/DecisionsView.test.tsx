@@ -3,7 +3,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { DecisionCall } from "../lib/decision-inbox";
+import { decisionKeys, type DecisionCall } from "../lib/decision-inbox";
 
 const { getMock, postMock, navigateMock } = vi.hoisted(() => ({ getMock: vi.fn(), postMock: vi.fn(), navigateMock: vi.fn() }));
 vi.mock("../lib/host-clients", () => ({ clientForSessionHost: () => ({ GET: getMock, POST: postMock }) }));
@@ -379,7 +379,7 @@ describe("DecisionsView", () => {
 			expect(screen.queryByRole("button", { name: "Collapse all" })).not.toBeInTheDocument();
 		});
 
-		it("opens a call to fill the page, and closes it back to the list", async () => {
+		it("keeps the queue mounted and one selected editor", async () => {
 			answer(board([oldest, middle]), { dec_1: oldest, dec_2: middle });
 			const view = renderView(<DecisionsView view="needs" />);
 			await userEvent.click(within(await list()).getByRole("button", { name: "Open Question dec_1" }));
@@ -387,10 +387,80 @@ describe("DecisionsView", () => {
 			view.rerender(<QueryClientProvider client={clientOf(view)}><TooltipProvider><DecisionsView view="needs" callId="dec_1" /></TooltipProvider></QueryClientProvider>);
 			const page = await screen.findByRole("complementary", { name: "Decision" });
 			expect(await within(page).findByRole("heading", { level: 2, name: "Question dec_1" })).toBeInTheDocument();
-			// It fills the page: the options sit side by side under the page layout, not in the narrow panel.
-			expect(screen.queryByRole("list", { name: "Calls that need you" })).not.toBeInTheDocument();
+			expect(within(await list()).getByRole("button", { current: true })).toHaveAccessibleName("Open Question dec_1");
+			expect(await screen.findAllByRole("form", { name: "Your decision" })).toHaveLength(1);
+			expect(postMock).not.toHaveBeenCalled();
 			await userEvent.click(within(page).getByRole("button", { name: "Close decision" }));
 			expect(navigateMock).toHaveBeenLastCalledWith({ to: "/decisions", search: { view: "needs" } });
+		});
+
+		it("loads only opened details", async () => {
+			const calls = Array.from({ length: 120 }, (_, index) => call({ id: `D${index + 1}`, links: [] }));
+			const last = calls[119]!;
+			answer(board(calls), { [last.id]: last });
+			const view = renderView(<DecisionsView view="needs" />);
+			expect(within(await list()).getAllByRole("listitem")).toHaveLength(120);
+			expect(getMock.mock.calls.filter(([path]) => path === "/api/v1/decisions/{id}")).toHaveLength(0);
+			view.rerender(<QueryClientProvider client={clientOf(view)}><TooltipProvider><DecisionsView view="needs" callId={last.id} /></TooltipProvider></QueryClientProvider>);
+			await screen.findByRole("heading", { name: "Question D120" });
+			const details = getMock.mock.calls.filter(([path]) => path === "/api/v1/decisions/{id}");
+			expect(details).toHaveLength(1);
+			expect(details[0]?.[1]?.params?.path?.id).toBe("D120");
+		});
+
+		it("returns to the next row or the empty board action after the selected row disappears", async () => {
+			let resize!: ResizeObserverCallback;
+			vi.stubGlobal("ResizeObserver", class {
+				constructor(private callback: ResizeObserverCallback) {}
+				observe(target: Element) { if (target.hasAttribute("data-decision-needs-container")) resize = this.callback; }
+				disconnect() {} unobserve() {}
+			});
+			try {
+				answer(board([oldest, middle]), { dec_1: oldest, dec_2: middle });
+				const view = renderView(<DecisionsView view="needs" callId="dec_1" />);
+				await screen.findByRole("heading", { name: "Question dec_1" });
+				act(() => resize([{ contentRect: { width: 620 } } as ResizeObserverEntry], {} as ResizeObserver));
+				act(() => clientOf(view).setQueryData(decisionKeys.board(), board([middle]).data));
+				answer({ error: { code: "BOARD_FAILED", message: "Refresh failed" }, response: { status: 500 } });
+				await act(() => clientOf(view).invalidateQueries({ queryKey: decisionKeys.board() }));
+				expect(await screen.findByRole("alert")).toHaveTextContent("Refresh failed");
+				await userEvent.click(screen.getByRole("button", { name: "Close decision" }));
+				view.rerender(<QueryClientProvider client={clientOf(view)}><TooltipProvider><DecisionsView view="needs" /></TooltipProvider></QueryClientProvider>);
+				expect(within(await list()).getByRole("button", { name: "Open Question dec_2" })).toHaveFocus();
+				answer(board([middle]), { dec_2: middle });
+				view.rerender(<QueryClientProvider client={clientOf(view)}><TooltipProvider><DecisionsView view="needs" callId="dec_2" /></TooltipProvider></QueryClientProvider>);
+				await screen.findByRole("heading", { name: "Question dec_2" });
+				act(() => clientOf(view).setQueryData(decisionKeys.board(), board([]).data));
+				await userEvent.click(screen.getByRole("button", { name: "Close decision" }));
+				view.rerender(<QueryClientProvider client={clientOf(view)}><TooltipProvider><DecisionsView view="needs" /></TooltipProvider></QueryClientProvider>);
+				expect(screen.getByRole("button", { name: "Go to the board" })).toHaveFocus();
+			} finally { vi.unstubAllGlobals(); }
+		});
+
+		it("keeps retry and close available when the compact list and detail both fail", async () => {
+			let resize!: ResizeObserverCallback;
+			vi.stubGlobal("ResizeObserver", class {
+				constructor(private callback: ResizeObserverCallback) {}
+				observe(target: Element) { if (target.hasAttribute("data-decision-needs-container")) resize = this.callback; }
+				disconnect() {} unobserve() {}
+			});
+			try {
+				getMock.mockImplementation((path: string) => Promise.resolve(path === "/api/v1/decisions/board"
+					? { error: { code: "BOARD_FAILED", message: "List failed" }, response: { status: 500 } }
+					: { error: { code: "DETAIL_FAILED", message: "Detail failed" }, response: { status: 500 } }));
+				const view = renderView(<DecisionsView view="needs" callId="dec_1" />);
+				act(() => resize([{ contentRect: { width: 620 } } as ResizeObserverEntry], {} as ResizeObserver));
+				await waitFor(() => expect(screen.getAllByRole("alert")).toHaveLength(2), { timeout: 4_000 });
+				const alerts = screen.getAllByRole("alert");
+				expect(alerts[0]).toHaveTextContent("List failed");
+				expect(within(alerts[0]!).getByRole("button", { name: "Retry" })).toBeEnabled();
+				expect(alerts[1]).toHaveTextContent("Detail failed");
+				await userEvent.click(screen.getByRole("button", { name: "Close decision" }));
+				view.rerender(<QueryClientProvider client={clientOf(view)}><TooltipProvider><DecisionsView view="needs" /></TooltipProvider></QueryClientProvider>);
+				answer(board([middle]));
+				await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+				expect(within(await list()).getByRole("button", { name: "Open Question dec_2" })).toBeInTheDocument();
+			} finally { vi.unstubAllGlobals(); }
 		});
 
 		it("moves on to the next waiting call in any project, and back to the list after the last", async () => {
