@@ -3,7 +3,7 @@ import { CLOUD_STANDALONE_WORKSPACE_ID, STANDALONE_WORKSPACE_ID } from "../types
 import { parseRefKey } from "./hosts";
 import { EMPTY_GROUP_ORDER, type GroupOrder } from "./sidebar-order";
 
-export type CloudOrderOrigin = { key: string; context: string };
+export type CloudOrderOrigin = { key: string; context: string; proof: "unknown" | "pending" | "owned" | "conflict" };
 
 export type ProjectGroupSnapshot = {
 	local?: readonly string[];
@@ -18,6 +18,7 @@ const successfulCloudRemovals = new WeakMap<GroupOrder, { origin: CloudOrderOrig
 export function rememberGroupOrderOrigin(key: string, current: GroupOrder | undefined, next: GroupOrder, candidate: CloudOrderOrigin | null | undefined): void {
 	if (next === EMPTY_GROUP_ORDER || !key.startsWith("cloud:")) return;
 	const previous = current ? cloudOrderOrigins.get(current) ?? null : null;
+	if (previous?.proof === "pending" && candidate?.proof === "owned" && previous.key === key && candidate.key === key && previous.context === candidate.context) previous.proof = "owned";
 	const origin = candidate?.key === key
 		? current ? previous?.key === key && previous.context === candidate.context ? previous : null : candidate
 		: candidate === undefined && current === next ? previous : null;
@@ -28,12 +29,14 @@ export function rememberGroupOrderOrigin(key: string, current: GroupOrder | unde
 
 export function captureCloudOrderRemoval(key: string, order: GroupOrder | undefined, candidate: CloudOrderOrigin | null | undefined, orgId: string | undefined): { order: WeakRef<GroupOrder>; origin: CloudOrderOrigin } | undefined {
 	const origin = order && cloudOrderOrigins.get(order);
-	if (!order || order === EMPTY_GROUP_ORDER || !origin || !candidate || origin.key !== key || candidate.key !== key || origin.context !== candidate.context) return undefined;
+	if (!order || order === EMPTY_GROUP_ORDER || !origin || !candidate || candidate.proof === "conflict" || origin.key !== key || candidate.key !== key || origin.context !== candidate.context) return undefined;
 	try {
 		if (!key.startsWith("cloud:") || parseRefKey(key.slice("cloud:".length)).host !== orgId) return undefined;
 	} catch {
 		return undefined;
 	}
+	if (origin.proof === "pending" && candidate.proof === "owned") origin.proof = "owned";
+	if (origin.proof !== "owned") return undefined;
 	return { order: new WeakRef(order), origin };
 }
 
@@ -52,14 +55,12 @@ export function reconcileProjectGroupOrders(groupOrders: Record<string, GroupOrd
 			if (groupOrders[key] !== EMPTY_GROUP_ORDER && snapshot.protectedCloudKeys?.includes(key)) cloudOrderOrigins.set(groupOrders[key]!, null);
 			const origin = cloudOrderOrigins.get(groupOrders[key]!);
 			const cloud = snapshot.cloud;
-			if (!cloud || !origin || origin.key !== key || origin.context !== cloud.context || cloud.keys.includes(key)) continue;
+			if (!cloud || !origin || origin.proof !== "owned" || origin.key !== key || origin.context !== cloud.context || cloud.keys.includes(key)) continue;
 			try {
 				const ref = parseRefKey(key.slice("cloud:".length));
 				if (ref.host !== cloud.orgId) continue;
-				if (isOptimisticallyRemovedProject(ref.id, undefined, true)) {
-					const removal = successfulCloudRemovals.get(groupOrders[key]!);
-					if (removal?.origin !== origin || cloud.startedAt <= removal.afterRead) continue;
-				}
+				const removal = successfulCloudRemovals.get(groupOrders[key]!);
+				if (removal?.origin !== origin || cloud.startedAt <= removal.afterRead) continue;
 			} catch {
 				continue;
 			}
