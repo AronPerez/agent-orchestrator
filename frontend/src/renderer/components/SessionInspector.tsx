@@ -49,14 +49,11 @@ import {
 	AlertTriangle,
 	Archive,
 	ArrowUpRight,
-	CircleHelp,
 	CircleStop,
 	GitPullRequest,
 	GitMerge,
 	Info,
 	Loader2,
-	ShieldCheck,
-	TriangleAlert,
 	MoreVertical,
 } from "@/components/app-icons";
 import { InfoRow, InfoRowLabelButton, InfoRowLink } from "./InspectorInfoRow";
@@ -124,6 +121,7 @@ import {
 } from "../types/workspace";
 import { getAgentActivityView, getSessionTimelinePillView } from "../lib/session-presentation";
 import {
+	sessionVerificationDisplay,
 	sessionVerificationPresentation,
 	type SessionVerificationPresentation,
 	type SessionVerificationReason,
@@ -1266,17 +1264,6 @@ const SummaryView = memo(function SummaryView({
 	);
 });
 
-function verificationStateLabel(t: TFunction, state: SessionVerificationPresentation["state"]): string {
-	switch (state) {
-		case "verified":
-			return t("verification.verified");
-		case "tampering_suspected":
-			return t("verification.tamperingSuspected");
-		default:
-			return t("verification.unverified");
-	}
-}
-
 function verificationReasonLabel(t: TFunction, reason: SessionVerificationReason): string {
 	switch (reason.kind) {
 		case "test_files_deleted":
@@ -1298,14 +1285,13 @@ function SessionVerificationSection({
 	onOpenEvidence?: (path: string) => void;
 }) {
 	const { t } = useTranslation();
-	const Icon = presentation.state === "verified" ? ShieldCheck : presentation.state === "tampering_suspected" ? TriangleAlert : CircleHelp;
-	const tone = presentation.state === "verified" ? "text-success" : presentation.state === "tampering_suspected" ? "text-status-in-review" : "text-passive";
+	const { label, Icon, tone } = sessionVerificationDisplay(t, presentation.state);
 	return (
 		<Section surface={false} title={t("verification.title")}>
 			<div className="flex flex-col gap-2" data-session-verification={presentation.state}>
 				<div className="flex items-center gap-2 text-sm font-medium">
 					<Icon aria-hidden="true" className={cn("size-icon-sm shrink-0", tone)} />
-					<span>{verificationStateLabel(t, presentation.state)}</span>
+					<span>{label}</span>
 				</div>
 				{presentation.reasons.length > 0 ? (
 					<ul className="list-disc space-y-1 pl-5 text-xs text-muted-foreground">

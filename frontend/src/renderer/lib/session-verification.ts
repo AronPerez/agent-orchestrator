@@ -1,3 +1,5 @@
+import type { TFunction } from "i18next";
+import { CircleHelp, ShieldCheck, TriangleAlert } from "@/components/app-icons";
 import type { WorkspaceSession } from "../types/workspace";
 
 export type SessionVerificationReason =
@@ -11,6 +13,17 @@ export type SessionVerificationPresentation = {
 	evidence?: string;
 	reasons: SessionVerificationReason[];
 };
+
+export function sessionVerificationDisplay(t: TFunction, state: SessionVerificationPresentation["state"]) {
+	switch (state) {
+		case "verified":
+			return { label: t("verification.verified"), Icon: ShieldCheck, tone: "text-success" };
+		case "tampering_suspected":
+			return { label: t("verification.tamperingSuspected"), Icon: TriangleAlert, tone: "text-status-in-review" };
+		default:
+			return { label: t("verification.unverified"), Icon: CircleHelp, tone: "text-passive" };
+	}
+}
 
 /** Derives the advisory verification marker from durable report and PR facts. */
 export function sessionVerificationPresentation(session: WorkspaceSession): SessionVerificationPresentation | undefined {
