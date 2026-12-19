@@ -825,7 +825,8 @@ WHERE id = ?;
 -- name: MarkConversationTurnProviderDeliveryAcceptedByProviderID :execrows
 UPDATE conversation_turns
 SET provider_delivery_state = 'accepted'
-WHERE conversation_id = ? AND provider_turn_id = ? AND provider_turn_id <> '';
+WHERE conversation_id = ? AND provider_turn_id = ? AND provider_turn_id <> ''
+  AND provider_delivery_state <> 'accepted';
 
 -- name: SettleConversationTurn :exec
 UPDATE conversation_turns
