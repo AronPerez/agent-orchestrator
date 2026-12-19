@@ -83,9 +83,10 @@ describe("a fork build offers no Cloud sign-in", () => {
 	it("has no Account section or Sign in in Settings › General", async () => {
 		const getSession = vi.spyOn(aoBridge.cloud, "getSession").mockResolvedValue(null);
 		render(<GeneralSettingsSection />, { wrapper });
-		await waitFor(() => expect(getSession).toHaveBeenCalled());
+		await waitFor(() => expect(screen.getByRole("heading", { name: "Appearance" })).toBeInTheDocument());
 		await Promise.resolve();
 
+		expect(getSession).not.toHaveBeenCalled();
 		expect(screen.queryByRole("heading", { name: "Account" })).toBeNull();
 		expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
 		expect(isCloudSignInConfigured()).toBe(false);
