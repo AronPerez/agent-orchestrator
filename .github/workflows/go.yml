@@ -2,7 +2,7 @@ name: Go
 
 on:
   push:
-    branches: [main]
+    branches: [main, develop]
   pull_request:
     # PRs target develop from the start; retargeted PRs need a push or close/reopen.
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
@@ -28,7 +28,7 @@ env:
 concurrency:
   group: go-${{ github.event.pull_request.number || format('{0}-{1}', github.event_name, github.ref) }}
   # Coalesce pending main runs, but let the active run finish for a main signal.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/develop') }}
 
 jobs:
   backend-core:
