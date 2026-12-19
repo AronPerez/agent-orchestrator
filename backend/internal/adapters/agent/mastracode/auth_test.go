@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
@@ -298,4 +300,112 @@ func TestNativeAuthUsesCanonicalDataDirAfterDaemonChdir(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAuthProbeOutputCopy(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		size     int
+		overflow bool
+	}{
+		{"short", 32, false},
+		{"exact limit", 4096, false},
+		{"overflow", 4097, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payload := strings.Repeat("x", tc.size)
+			var output authProbeOutput
+			n, err := io.Copy(&output, struct{ io.Reader }{strings.NewReader(payload)})
+			if err != nil || n != int64(tc.size) {
+				t.Fatalf("copy = %d, %v; want %d, nil", n, err, tc.size)
+			}
+			if output.Len() != min(tc.size, 4096) || output.overflow != tc.overflow {
+				t.Fatalf("retained = %d, overflow = %t; want %d, %t", output.Len(), output.overflow, min(tc.size, 4096), tc.overflow)
+			}
+			if output.String() != payload[:min(tc.size, 4096)] {
+				t.Fatal("retained output differs from input prefix")
+			}
+		})
+	}
+}
+
+func TestAuthProbeOutputCopyReadError(t *testing.T) {
+	wantErr := errors.New("synthetic read failure")
+	reader := io.MultiReader(strings.NewReader(strings.Repeat("x", 4097)), iotest.ErrReader(wantErr))
+	var output authProbeOutput
+	n, err := io.Copy(&output, struct{ io.Reader }{reader})
+	if n != 4097 || !errors.Is(err, wantErr) {
+		t.Fatalf("copy = %d, %v; want 4097, %v", n, err, wantErr)
+	}
+	if output.Len() != 4096 || !output.overflow {
+		t.Fatalf("retained = %d, overflow = %t; want 4096, true", output.Len(), output.overflow)
+	}
+}
+
+func TestNativeAuthProbeOutput(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX test-child executable fixture")
+	}
+	bin := t.TempDir()
+	for name, body := range map[string]string{
+		"mastracode": "#!/bin/sh\nexit 0\n",
+		"node":       "#!/bin/sh\nexec \"$MASTRA_AUTH_PROBE_TEST_EXECUTABLE\" -test.run=^TestAuthProbeOutputChild$\n",
+	} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin)
+	t.Setenv("MASTRA_AUTH_PROBE_TEST_EXECUTABLE", os.Args[0])
+	t.Setenv("AO_DATA_DIR", t.TempDir())
+	t.Setenv("MASTRA_APP_DATA_DIR", filepath.Join(t.TempDir(), "profile"))
+	binary, err := New().ResolveBinary(t.Context())
+	if err != nil || binary != filepath.Join(bin, "mastracode") {
+		t.Fatalf("fixture binary = %q, %v; want private mastracode", binary, err)
+	}
+	node, err := exec.LookPath("node")
+	if err != nil || node != filepath.Join(bin, "node") {
+		t.Fatalf("fixture node = %q, %v; want private wrapper", node, err)
+	}
+	accepted := `{"status":"authorized","code":"provider_accepted","provider":"synthetic","httpStatus":200}`
+	rejected := `{"status":"unauthorized","code":"provider_rejected","provider":"synthetic","httpStatus":401}`
+	exact := accepted + strings.Repeat(" ", 4096-len(accepted))
+	for _, tc := range []struct {
+		name, payload, exitCode, code string
+		status                        ports.AgentAuthStatus
+	}{
+		{"short accepted", accepted, "0", "provider_accepted", ports.AgentAuthStatusAuthorized},
+		{"short rejected", rejected, "0", "provider_rejected", ports.AgentAuthStatusUnauthorized},
+		{"exact limit", exact, "0", "provider_accepted", ports.AgentAuthStatusAuthorized},
+		{"oversized valid JSON", exact + " ", "0", "check_inconclusive", ports.AgentAuthStatusUnknown},
+		{"oversized invalid JSON with valid prefix", exact + "x", "0", "check_inconclusive", ports.AgentAuthStatusUnknown},
+		{"oversized invalid JSON", strings.Repeat("x", 4097), "0", "check_inconclusive", ports.AgentAuthStatusUnknown},
+		{"process failure", accepted, "1", "check_inconclusive", ports.AgentAuthStatusUnknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("MASTRA_AUTH_PROBE_TEST_OUTPUT", tc.payload)
+			t.Setenv("MASTRA_AUTH_PROBE_TEST_EXIT", tc.exitCode)
+			status, identity, steps, err := New().AuthStatusWithDiagnostics(t.Context())
+			if err != nil || status != tc.status || len(steps) != 1 || steps[0].Code != tc.code {
+				t.Fatalf("probe = %s, %#v, %v; want %s, %s, nil", status, steps, err, tc.status, tc.code)
+			}
+			if tc.code == "check_inconclusive" && identity.Provider != "" {
+				t.Fatalf("inconclusive provider = %q; want empty", identity.Provider)
+			}
+		})
+	}
+}
+
+func TestAuthProbeOutputChild(t *testing.T) {
+	payload, ok := os.LookupEnv("MASTRA_AUTH_PROBE_TEST_OUTPUT")
+	if !ok {
+		return
+	}
+	if _, err := io.WriteString(os.Stdout, payload); err != nil {
+		os.Exit(2)
+	}
+	if os.Getenv("MASTRA_AUTH_PROBE_TEST_EXIT") == "1" {
+		os.Exit(1)
+	}
+	os.Exit(0)
 }
