@@ -147,3 +147,68 @@ func ticketLegacyStopHint(o domain.TrackerIntakeOwnership) bool {
 	r := o.Recovery
 	return r.StopProofPending || r.CapacityReleased || r.ReleasedRuntimeLaunchID != "" || len(r.ReleasedRuntimeHandleIDs) > 0 || r.ReleasedControllerGeneration != "" || r.RuntimeTeardownCompletedLaunchID != "" || len(r.RuntimeTeardownCompletedHandleIDs) > 0 || (o.Session != nil && o.Session.RuntimeReleased())
 }
+
+// SessionAgentExited records capacity proof for an interrupted ticket's stopped agents.
+func (m *Manager) SessionAgentExited(ctx context.Context, rec domain.SessionRecord) error {
+	if rec.IssueID == "" || m.SessionMutationInProgress(rec.ID) {
+		return nil
+	}
+	if err := m.beginAgentOperation(ctx, rec.ID, agentOperationReconcile); err != nil {
+		if errors.Is(err, errAgentOperationInProgress) {
+			return nil
+		}
+		return err
+	}
+	defer m.endAgentOperation(rec.ID, agentOperationReconcile)
+	o, found, err := m.store.GetTrackerIntakeOwnership(ctx, rec.ID)
+	if err != nil || !found {
+		return err
+	}
+	if (!o.Pending && o.Recovery.Failed == "") || o.Session == nil || o.Session.IsTerminated ||
+		o.Session.ProjectID != rec.ProjectID || o.Session.IssueID != rec.IssueID || o.Session.Harness != rec.Harness ||
+		o.Session.Mode != rec.Mode || o.Session.Metadata.RuntimeHandleID != rec.Metadata.RuntimeHandleID ||
+		o.Session.Metadata.RuntimeLaunchID != rec.Metadata.RuntimeLaunchID || o.Session.Metadata.ControllerGeneration != rec.Metadata.ControllerGeneration ||
+		o.Session.Activity.State != domain.ActivityExited {
+		return nil
+	}
+	proof, err := m.ticketExitCapacityProof(ctx, o)
+	if errors.Is(err, ports.ErrRuntimeProbeInconclusive) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if reflect.DeepEqual(o.Recovery, o.WithOwnerProof(proof).Recovery) {
+		return nil
+	}
+	if err := m.store.RecordTrackerIntakeOwnerProofs(ctx, o, proof); err != nil {
+		return err
+	}
+	current, found, err := m.store.GetTrackerIntakeOwnership(ctx, rec.ID)
+	if err != nil {
+		return err
+	}
+	if !found || !ticketOwnershipProofMatches(o, proof, current) || current.HoldsCapacity() {
+		return errors.WithStack(ports.ErrRuntimeProbeInconclusive)
+	}
+	return nil
+}
+
+func (m *Manager) ticketExitCapacityProof(ctx context.Context, o domain.TrackerIntakeOwnership) (domain.TrackerIntakeRecoveryReservation, error) {
+	proof := o.Recovery
+	for _, owner := range o.Owners() {
+		if owner.Released || owner.Stopped {
+			continue
+		}
+		dead, absent := m.ticketRuntimeProof(ctx, domain.TrackerIntakeOwnership{SessionID: o.SessionID}, owner)
+		if !dead {
+			return proof, errors.WithStack(ports.ErrRuntimeProbeInconclusive)
+		}
+		if absent {
+			proof = ticketCompletedOwner(proof, owner)
+		} else {
+			proof = ticketStoppedAgent(proof, owner)
+		}
+	}
+	return proof, nil
+}
