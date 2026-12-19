@@ -5,13 +5,12 @@ export function desktopBuildIdentity(): string {
 	return `${version}:${appBuildIdentity()}:${process.env.AO_DESKTOP_BUILD_ID ?? "web"}`;
 }
 
-/** Same VCS stamp as daemonmeta.BuildIdentity(), shared by main and renderer. */
+/** Source identity shared by the app and scripted daemon builds. */
 export function appBuildIdentity(): string {
 	try {
 		const revision = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
 		if (!revision) return "";
-		let modified = false;
-		try { modified = execFileSync("git", ["status", "--porcelain"], { encoding: "utf8" }).trim() !== ""; } catch { /* Unknown dirtiness retains the revision. */ }
+		const modified = execFileSync("git", ["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=untracked"], { encoding: "utf8" }).trim() !== "";
 		return modified ? `${revision}-dirty` : revision;
 	} catch { return ""; }
 }

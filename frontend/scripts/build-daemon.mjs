@@ -95,8 +95,8 @@ const gitOutput = (args) => {
 	return r.status === 0 ? r.stdout.trim() : "";
 };
 const head = gitOutput(["rev-parse", "HEAD"]);
-const dirty = head && spawnSync("git", ["diff", "--quiet", "HEAD"], { cwd: repoRoot }).status !== 0;
-const buildStamp = head ? `${head}${dirty ? "-dirty" : ""}` : "";
+const worktreeStatus = spawnSync("git", ["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=untracked"], { cwd: repoRoot, encoding: "utf8" });
+const buildStamp = head && worktreeStatus.status === 0 ? `${head}${worktreeStatus.stdout.trim() ? "-dirty" : ""}` : "";
 ldflags.push(`-X ${stampPkg}.buildStamp=${buildStamp}`);
 
 const result = spawnSync("go", ["build", "-trimpath", "-ldflags", ldflags.join(" "), "-o", buildOutPath, "./cmd/ao"], {
