@@ -14,9 +14,20 @@ ASSUMPTIONS: PostHog experiment backed by the feature flag; variants include con
 metric + decision criteria PRE-REGISTERED before launch; SLOs + error budget defined.
 Release = toggle ON (progressively). Kill switch = toggle OFF.
 
+From the root of your own agent-orchestrator checkout, set the briefs directory in each shell
+before using the spawn examples:
+
+```bash
+AO_BRIEFS_DIR="$PWD/docs/agentic-devops/briefs"
+```
+
+The double-quoted prompts expand `${AO_BRIEFS_DIR}` before spawning, so their absolute paths
+still resolve from skyvern-cloud worktrees. Run the examples in that same shell; you can
+change back to a skyvern-cloud worktree after setting the variable.
+
 DECOMPOSITION:
   ao spawn --name sky4231-rm --project skyvern-cloud --issue SKY-4231 \
-    --prompt "You are a Tier-3 worker for SKY-4231 in skyvern-cloud. Open /Users/amongstar/dev/agent-orchestrator/docs/agentic-devops/briefs/B5-release-measurement.md and follow it exactly. Parameters: flag <flag-key>, PostHog experiment <id>, primary metric <leading-indicator>."
+    --prompt "You are a Tier-3 worker for SKY-4231 in skyvern-cloud. Open ${AO_BRIEFS_DIR}/B5-release-measurement.md and follow it exactly. Parameters: flag <flag-key>, PostHog experiment <id>, primary metric <leading-indicator>."
 
 GATE & TRIGGERS:
   Flip criteria: Stage-4 gates green; error budget intact; experiment configured
