@@ -1,4 +1,4 @@
-import { useId } from "react";
+import { Fragment, useId } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import type { DecisionCall } from "../lib/decision-inbox";
 import { waitingCalls } from "../lib/decision-queue";
@@ -26,6 +26,13 @@ export function DecisionNeedsYouList({
 	const { t } = useTranslation();
 	const listId = useId();
 	const waiting = waitingCalls(calls);
+	const hostsBySource = new Map<string, Set<string>>();
+	for (const call of waiting) {
+		const key = JSON.stringify([call.machineLabel || call.hostId, call.ownerSessionId]);
+		const hosts = hostsBySource.get(key) ?? new Set<string>();
+		if (call.hostId) hosts.add(call.hostId);
+		hostsBySource.set(key, hosts);
+	}
 	if (waiting.length === 0) {
 		const working = calls.filter((call) => call.state === "in_progress").length;
 		return (
@@ -42,18 +49,25 @@ export function DecisionNeedsYouList({
 				const recommended = call.options.find((option) => option.recommended);
 				const detailsId = `${listId}-${call.id}`;
 				const project = call.projectName || call.projectId;
-				const asker = shortSessionName(call.ownerSessionName || call.ownerSessionId);
+				const asker = call.ownerSessionName && call.ownerSessionName !== call.ownerSessionId
+					? shortSessionName(call.ownerSessionName)
+					: call.ownerSessionId;
 				const raised = t("decisions.raisedAt", { time: formatTimeCompact(call.raisedAt) });
+				const machine = call.machineLabel || call.hostId;
+				const collision = (hostsBySource.get(JSON.stringify([machine, call.ownerSessionId]))?.size ?? 0) > 1;
+				const details = [project, asker, raised, machine, collision && call.hostId !== machine ? call.hostId : "", asker !== call.ownerSessionId ? call.ownerSessionId : ""].filter(Boolean);
+				const raisedIndex = [project, asker].filter(Boolean).length;
 				return (
 					<li key={call.id} data-decision-needs-you={call.id} className="flex items-center gap-4 py-3">
 						<div className="flex min-w-0 flex-1 flex-col gap-0.5">
 							<p className="text-md font-medium leading-snug text-foreground">{call.title}</p>
-							<p className="flex flex-wrap items-baseline gap-x-1.5 text-sm text-muted-foreground">
-								<span>{project}</span>
-								<span aria-hidden="true">·</span>
-								<span>{asker}</span>
-								<span aria-hidden="true">·</span>
-								<time dateTime={call.raisedAt}>{raised}</time>
+							<p className="flex flex-wrap items-baseline gap-x-1.5 break-all text-sm text-muted-foreground">
+								{details.map((detail, index) => (
+									<Fragment key={index}>
+										{index > 0 ? <span aria-hidden="true">·</span> : null}
+										{index === raisedIndex ? <time dateTime={call.raisedAt}>{detail}</time> : <span>{detail}</span>}
+									</Fragment>
+								))}
 							</p>
 							{recommended ? (
 								<p className="text-sm text-muted-foreground">
@@ -67,7 +81,7 @@ export function DecisionNeedsYouList({
 							) : null}
 						</div>
 						{/* Every row has an Open: its name says which call, and its description where and who it came from, to tell same-titled calls apart. */}
-						<span id={detailsId} hidden>{[project, asker, raised].join(", ")}</span>
+						<span id={detailsId} hidden>{details.join(", ")}</span>
 						<Button size="sm" variant="primary" aria-label={t("decisions.needsYou.openCall", { title: call.title })} aria-describedby={detailsId} onClick={() => onOpen(call.id)}>
 							{t("decisions.needsYou.open")}
 						</Button>
