@@ -165,7 +165,7 @@ type ticketExitRetry struct {
 // SessionAgentExited records capacity proof for an interrupted ticket's stopped agents.
 func (m *Manager) SessionAgentExited(ctx context.Context, rec domain.SessionRecord) error {
 	if rec.IssueID == "" || m.backgroundContext.Err() != nil {
-		return nil
+		return nil //nolint:nilerr // Lifecycle cancellation ends observation without failing the exit report.
 	}
 	m.ticketExitRetryMu.Lock()
 	if prior := m.ticketExitRetries[rec.ID]; prior != nil {
@@ -277,7 +277,7 @@ func (m *Manager) ticketExitCapacityProof(ctx context.Context, o domain.TrackerI
 		probe, absent := m.ticketRuntimeEvidence(ctx, o.SessionID, owner)
 		reportedOwner := o.Session != nil && o.IsCurrent(owner) && owner.HandleID == o.Session.Metadata.RuntimeHandleID && owner.LaunchID == o.Session.Metadata.RuntimeLaunchID
 		if probe.Liveness != ports.FencedDead || (probe.Reason != ports.FencedReasonExactAbsent && probe.Reason != ports.FencedReasonExactExited && probe.Reason != ports.FencedReasonBackendAbsent) ||
-			(!absent && probe.Reason != ports.FencedReasonExactExited && !(probe.Reason == ports.FencedReasonExactAbsent && reportedOwner)) {
+			(!absent && probe.Reason != ports.FencedReasonExactExited && (probe.Reason != ports.FencedReasonExactAbsent || !reportedOwner)) {
 			return proof, errors.WithStack(ports.ErrRuntimeProbeInconclusive)
 		}
 		if absent {
