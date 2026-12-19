@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { EMPTY_GROUP_ORDER, type GroupOrder, type HiddenProjectsSnapshot, type HideableProject, hiddenProjectKey, reconcileHiddenProjectKeys } from "../lib/sidebar-order";
-import { reconcileProjectGroupOrders } from "../lib/sidebar-order.fork";
+import { type CloudOrderOrigin, type ProjectGroupSnapshot, reconcileProjectGroupOrders, rememberGroupOrderOrigin } from "../lib/sidebar-order.fork";
 
 export { hiddenProjectKey };
 
@@ -59,10 +59,11 @@ type SidebarOrderState = {
 	setProjectHidden: (project: HideableProject, hidden: boolean) => void;
 	/** Applies `reconcileHiddenProjectKeys` to the saved hidden list. */
 	pruneHiddenProjects: (snapshot: HiddenProjectsSnapshot) => void;
+	pruneGroupOrders: (snapshot: ProjectGroupSnapshot) => void;
 	reconcileProjectOrder: (projectIds: readonly string[]) => void;
 	setSessionOrder: (projectKey: string, order: readonly string[]) => void;
 	clearSessionOrder: (projectKey: string) => void;
-	setGroupOrder: (projectKey: string, order: GroupOrder) => void;
+	setGroupOrder: (projectKey: string, order: GroupOrder, origin?: CloudOrderOrigin | null) => void;
 };
 
 /**
@@ -129,14 +130,16 @@ export const useSidebarOrderStore = create<SidebarOrderState>((set, get) => ({
 		set({ hiddenProjectKeys: next });
 	},
 	pruneHiddenProjects: (snapshot) => {
-		const { hiddenProjectKeys, groupOrders } = get();
+		const { hiddenProjectKeys } = get();
 		const next = reconcileHiddenProjectKeys(hiddenProjectKeys, snapshot);
-		const nextGroupOrders = reconcileProjectGroupOrders(groupOrders, snapshot);
-		const hiddenChanged = next.length !== hiddenProjectKeys.length || next.some((key, index) => key !== hiddenProjectKeys[index]);
-		if (!hiddenChanged && nextGroupOrders === groupOrders) return;
-		if (hiddenChanged) saveHiddenProjectKeys(next);
-		set({ hiddenProjectKeys: hiddenChanged ? next : hiddenProjectKeys, groupOrders: nextGroupOrders });
+		if (next.length === hiddenProjectKeys.length && next.every((key, index) => key === hiddenProjectKeys[index])) return;
+		saveHiddenProjectKeys(next);
+		set({ hiddenProjectKeys: next });
 	},
+	pruneGroupOrders: (snapshot) => set((state) => {
+		const groupOrders = reconcileProjectGroupOrders(state.groupOrders, snapshot);
+		return groupOrders === state.groupOrders ? state : { groupOrders };
+	}),
 	reconcileProjectOrder: (projectIds) => {
 		const { projectOrder, pendingCreatedProjectIds, setProjectOrder } = get();
 		const knownIds = new Set(projectOrder);
@@ -165,9 +168,10 @@ export const useSidebarOrderStore = create<SidebarOrderState>((set, get) => ({
 			const { [projectKey]: _removed, ...rest } = state.sessionOrders;
 			return { sessionOrders: rest };
 		}),
-	setGroupOrder: (projectKey, order) =>
+	setGroupOrder: (projectKey, order, origin) =>
 		set((state) => {
 			const current = groupOrderFor(state.groupOrders, projectKey);
+			rememberGroupOrderOrigin(projectKey, Object.hasOwn(state.groupOrders, projectKey) ? current : undefined, order, origin);
 			if (current === order) return state;
 			return { groupOrders: { ...state.groupOrders, [projectKey]: order } };
 		}),

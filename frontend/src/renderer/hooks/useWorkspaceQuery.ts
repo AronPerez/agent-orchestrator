@@ -24,6 +24,7 @@ import { captureRendererEvent } from "../lib/telemetry";
 import { aoBridge } from "../lib/bridge";
 import { withQueryFields } from "../lib/query-result";
 import { refetchWhenOlderThan } from "../lib/refetch-when-older-than";
+import { beginProjectRead, cloudProjectReadKeys, ordinaryCloudProjectReadKeys, rememberCloudWorkspaceOrigins, remoteProjectGroupConfirmations, shareProjectRead, stampProjectRead, transferProjectRead, useProjectGroupConfirmation, withProjectReadSharing } from "../lib/workspace-project-receipts.fork";
 import { clientForHost, connectedHosts } from "../lib/host-clients";
 import { useConnectedHosts } from "./useHostConnection";
 import { requestRemoteHostCheck } from "./useRemoteHosts";
@@ -418,6 +419,7 @@ function fullProjectSummaries(
 }
 
 async function fetchWorkspaces(): Promise<WorkspaceSummary[]> {
+	const projectRead = beginProjectRead();
 	// A rename confirmed while this read is out shows over what it returns.
 	const readStartedAt = renameReadStarted();
 	if (usesPreviewWorkspaceData) {
@@ -476,7 +478,9 @@ async function fetchWorkspaces(): Promise<WorkspaceSummary[]> {
 		standalone.sessions.length > 0 ? placeStandaloneWorkspaceLast([...projects, standalone]) : projects,
 	);
 	// Pending optimistic kills must survive CDC/refetch while the daemon kill is in flight.
-	return applyOptimisticSessionTitles(applyOptimisticSessionKills(workspaces) ?? workspaces, readStartedAt);
+	return stampProjectRead(applyOptimisticSessionTitles(applyOptimisticSessionKills(workspaces) ?? workspaces, readStartedAt), {
+		kind: "local", ids: projects.map((project) => project.id), ...projectRead, complete: true,
+	});
 }
 
 // Disk snapshots carry no connection receipt. Keep live receipts in memory even
@@ -490,7 +494,7 @@ function shareRemoteRead(previous: unknown, next: unknown): unknown {
 		if (connection) remoteReadConnections.set(shared, connection);
 		else remoteReadConnections.delete(shared);
 	}
-	return shared;
+	return transferProjectRead(next, shared);
 }
 
 function hasCurrentRemoteRead(hostId: string, data: unknown): boolean {
@@ -498,6 +502,7 @@ function hasCurrentRemoteRead(hostId: string, data: unknown): boolean {
 }
 
 async function fetchRemoteProjects(hostId: string) {
+	const projectRead = beginProjectRead();
 	const connection = clientForHost(hostId);
 	const { data, error, response } = await connection.GET("/api/v1/projects").catch((cause: unknown) => {
 		recheckRemoteHost(hostId);
@@ -509,7 +514,7 @@ async function fetchRemoteProjects(hostId: string) {
 	}
 	const projects = fullProjectSummaries(data);
 	remoteReadConnections.set(projects, connection);
-	return projects;
+	return stampProjectRead(projects, { kind: "remote", ids: projects.map((project) => project.id), ...projectRead, complete: true, scope: hostId, connection });
 }
 
 async function fetchRemoteSessions(hostId: string) {
@@ -710,7 +715,7 @@ function keepStableWorkspaces(oldData: unknown, newData: unknown): unknown {
 export const workspaceQueryOptions = {
 	queryKey: workspaceQueryKey,
 	queryFn: fetchWorkspaces,
-	structuralSharing: keepStableWorkspaces,
+	structuralSharing: withProjectReadSharing(keepStableWorkspaces),
 	// Retrying before the daemon is up only parks the query in a 1s backoff.
 	// Fetches started meanwhile (the ready-time invalidation, the shell's startup
 	// fetch) join that backoff instead of running, which held the first
@@ -977,11 +982,12 @@ export function refetchCloudProjectsForUnknownSessions(
 }
 
 export function useCloudProjectsQuery(options: WorkspaceSubscriptionOptions = {}) {
-	const { client, ready, baseUrl } = useCloudCp(options.enabled !== false);
+	const { client, ready, baseUrl, userId } = useCloudCp(options.enabled !== false);
 	const { org } = useCloudOrg(options.enabled !== false);
 	const orgId = org?.id;
 	return useQuery({
 		queryKey: [...cloudProjectsQueryKey, baseUrl, orgId ?? ""],
+		structuralSharing: shareProjectRead,
 		enabled: options.enabled !== false && ready && orgId !== undefined,
 		subscribed: options.subscribed,
 		retry: 1,
@@ -989,6 +995,7 @@ export function useCloudProjectsQuery(options: WorkspaceSubscriptionOptions = {}
 		// one made elsewhere meanwhile, as the cloud org and offering do.
 		refetchOnWindowFocus: true,
 		queryFn: async (): Promise<CloudCpProject[]> => {
+			const projectRead = beginProjectRead();
 			if (orgId === undefined) return [];
 			// First page only (control-plane max page size); pagination UI is a
 			// later phase alongside cloud sessions. Every standalone agent is a
@@ -1000,10 +1007,15 @@ export function useCloudProjectsQuery(options: WorkspaceSubscriptionOptions = {}
 				client.listProjects(orgId, { limit: 100, standaloneAgents: "only" }),
 			]);
 			const listed = new Set(projects.items.map((project) => project.id));
+			const rawProjects = [...projects.items, ...agents.items];
 			// The control plane archives a removed project after answering, so it
 			// can still list one the user just removed.
-			return [...projects.items, ...agents.items.filter((project) => !listed.has(project.id))]
-				.filter((project) => !isOptimisticallyRemovedProject(project.id, undefined, true));
+			return stampProjectRead([...projects.items, ...agents.items.filter((project) => !listed.has(project.id))]
+				.filter((project) => !isOptimisticallyRemovedProject(project.id, undefined, true)), {
+				kind: "cloud", ids: cloudProjectReadKeys(rawProjects), ordinaryIds: ordinaryCloudProjectReadKeys(rawProjects), ...projectRead,
+				complete: projects.page?.hasMore === false && agents.page?.hasMore === false && rawProjects.every((project) => project.orgId === orgId && typeof project.id === "string" && project.id.length > 0),
+				scope: JSON.stringify([baseUrl, userId, orgId]),
+			});
 		},
 	});
 }
@@ -1196,11 +1208,13 @@ export function useSharedCloudWorkspacesQuery(options: WorkspaceSubscriptionOpti
 	const queryClient = useQueryClient();
 	return useQuery({
 		queryKey: [...sharedCloudWorkspacesQueryKey, baseUrl],
+		structuralSharing: shareProjectRead,
 		enabled: options.enabled !== false && ready,
 		subscribed: options.subscribed,
 		retry: 1,
 		refetchInterval: 15_000,
 		queryFn: async (): Promise<WorkspaceSummary[]> => {
+			const projectRead = beginProjectRead();
 			const { shared } = await client.listSharedProjects();
 			const byProject = new Map<string, CloudCpSharedProject[]>();
 			for (const item of shared) {
@@ -1227,7 +1241,10 @@ export function useSharedCloudWorkspacesQuery(options: WorkspaceSubscriptionOpti
 				};
 			}));
 			rememberSharedSessions(baseUrl, userId, workspaces.flatMap((workspace) => workspace.sessions.map((session) => session.id)));
-			return workspaces;
+			return stampProjectRead(workspaces, {
+				kind: "shared", ids: cloudProjectReadKeys(shared.map((item) => item.project)), ...projectRead,
+				complete: shared.every((item) => typeof item.project.orgId === "string" && typeof item.project.id === "string"), scope: JSON.stringify([baseUrl, userId]),
+			});
 		},
 	});
 }
@@ -1330,8 +1347,10 @@ export function useRemoteWorkspaces(options: WorkspaceSubscriptionOptions & {
 	const failedHostIds = useStableArray(live((index) => Boolean(projects[index]?.isError || sessions[index]?.isError)));
 	// Connected hosts whose first read is still on its way.
 	const pendingHostIds = useStableArray(live((index) => Boolean(projects[index]?.isLoading || sessions[index]?.isLoading)));
+	const groupOrderConfirmations = useMemo(() => remoteProjectGroupConfirmations(hostIds, connected, remoteProjectsQueryKey), [hostIds, connected]);
 	return {
 		data,
+		groupOrderConfirmations,
 		loadedProjectHostIds,
 		loadedSessionHostIds,
 		failedHostIds,
@@ -1485,14 +1504,19 @@ export function useWorkspaceQuery(options: WorkspaceSubscriptionOptions = {}) {
 	const cloud = useCloudProjectsQuery(cloudOptions);
 	const cloudSessions = useCloudSessionsQuery(cloudOptions);
 	const sharedWorkspaces = useSharedCloudWorkspacesQuery(cloudOptions);
-	const { org, ready, isLoading: orgLoading } = useCloudOrg();
+	const { org, ready, isLoading: orgLoading, error: orgError } = useCloudOrg();
 	const orgId = org?.id;
 	const localData = local.data;
 	const cloudData = cloud.data;
 	const cloudSessionData = cloudSessions.data;
 	const sharedData = sharedWorkspaces.data;
 	const queryClient = useQueryClient();
-	const { baseUrl: cloudBaseUrl, loading: cloudLoading } = useCloudCp();
+	const { baseUrl: cloudBaseUrl, loading: cloudLoading, userId: cloudUserId } = useCloudCp();
+	const groupOrderConfirmation = useProjectGroupConfirmation(queryClient, {
+		enabled: includeCloud && options.enabled !== false,
+		ready: ready && !orgLoading && !orgError && !cloudLoading,
+		orgId, scope: JSON.stringify([cloudBaseUrl, cloudUserId, orgId]), sharedScope: JSON.stringify([cloudBaseUrl, cloudUserId]),
+	}, { local: workspaceQueryKey, own: [...cloudProjectsQueryKey, cloudBaseUrl, orgId ?? ""], shared: [...sharedCloudWorkspacesQueryKey, cloudBaseUrl], org: ["cloud-org", cloudBaseUrl, cloudUserId] });
 	// The merged list drops pending removals too (a shared project is not in the
 	// own-project list); the version rebuilds it when one starts or ends.
 	const removalVersion = useSyncExternalStore(subscribeOptimisticProjectRemovals, optimisticProjectRemovalsVersion);
@@ -1555,13 +1579,14 @@ export function useWorkspaceQuery(options: WorkspaceSubscriptionOptions = {}) {
 	// renameVersion is read outside React by applyOptimisticSessionTitles.
 	// eslint-disable-next-line react-hooks/exhaustive-deps
 	const data = useMemo(() => applyOptimisticSessionTitles(merged), [merged, renameVersion]);
+	rememberCloudWorkspaceOrigins(data, groupOrderConfirmation);
 	// Local status remains authoritative for rendering. Hostless deep links
 	// also need every enabled Cloud source's initial result before a miss is
 	// trustworthy; background refreshes with existing data do not hold them.
 	const cloudLoadSettled = !includeCloud || options.enabled === false || (!cloudLoading && (!ready ||
 		(!orgLoading && (orgId === undefined || ((cloud.isSuccess || cloud.isError) && (cloudSessions.isSuccess || cloudSessions.isError))) &&
 			(sharedWorkspaces.isSuccess || sharedWorkspaces.isError))));
-	return withQueryFields(local, { data, cloudLoadSettled });
+	return withQueryFields(local, { data, cloudLoadSettled, groupOrderConfirmation });
 }
 
 /**

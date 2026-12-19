@@ -6,7 +6,10 @@ import { apiErrorException } from "../lib/api-error-exception";
 import type { CloudCpClient, CloudCpProject } from "../lib/cloud-cp";
 import { clientForHost } from "../lib/host-clients";
 import { LOCAL_HOST, refKey } from "../lib/hosts";
+import { hiddenProjectKey } from "../lib/sidebar-order";
+import { captureCloudOrderRemoval, confirmCloudOrderRemoval } from "../lib/sidebar-order.fork";
 import { addRendererExceptionStep, captureRendererEvent, captureRendererException } from "../lib/telemetry";
+import { cloudWorkspaceOrderOrigin, projectReadBoundary } from "../lib/workspace-project-receipts.fork";
 import { useSidebarOrderStore } from "../stores/sidebar-order-store";
 import { useUiStore } from "../stores/ui-store";
 import { CLOUD_PROJECT_KIND, type WorkspaceSummary } from "../types/workspace";
@@ -204,6 +207,7 @@ export function useRemoveProject({ findWorkspace, isViewing, cloud }: {
 		const snapshotIndex = previous?.findIndex((item) => item.id === projectId) ?? -1;
 		const snapshot = snapshotIndex >= 0 ? previous?.[snapshotIndex] : undefined;
 		const cloudSnapshots = isCloud ? queryClient.getQueriesData<CloudCpProject[]>({ queryKey: cloudProjectsQueryKey }) : [];
+		const cloudOrderRemoval = isCloud ? captureCloudOrderRemoval(hiddenProjectKey(workspace), useSidebarOrderStore.getState().groupOrders[hiddenProjectKey(workspace)], cloudWorkspaceOrderOrigin(workspace), orgId) : undefined;
 		trackOptimisticProjectRemoval(projectId, hostId, isCloud);
 		queryClient.setQueryData<WorkspaceSummary[]>(target.cacheKey, (current) => current && applyOptimisticProjectRemovals(current));
 		// Pickers and settings read the cloud project list directly.
@@ -252,6 +256,7 @@ export function useRemoveProject({ findWorkspace, isViewing, cloud }: {
 			return;
 		}
 
+		confirmCloudOrderRemoval(cloudOrderRemoval, projectReadBoundary());
 		if (!hostId) void captureRendererEvent("ao.projects.removed", { project_id: projectId });
 		// The control plane turned the deleted project's cloud automations off
 		// as it accepted the deletion: read them again now, not at the list's
