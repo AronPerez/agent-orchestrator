@@ -195,7 +195,7 @@ func (a *Agy) readUsage(ctx context.Context, home string) ports.AgentAccountProb
 		return ports.AgentAccountProbe{IdentityErr: errors.New("agy did not return structured usage limits")}
 	}
 	email, plan := readAgyAuthMetadata(logPath)
-	limits := resp.Command.Data.limits(agyNow().UTC())
+	limits := resp.accountLimits(agyNow().UTC())
 	return ports.AgentAccountProbe{
 		Identity: domain.AgentAccountIdentityCheck{SignedIn: true, LoggedIn: true, Email: email, Plan: plan},
 		Limits:   &limits,
@@ -408,6 +408,8 @@ func cleanAgyEmail(raw string) string {
 }
 
 type agyPrintResponse struct {
+	Response string `json:"response"`
+
 	Status  string `json:"status"`
 	Error   string `json:"error"`
 	Command *struct {
