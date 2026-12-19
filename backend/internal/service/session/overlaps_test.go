@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -336,19 +338,19 @@ func TestProjectOverlapWatchPathsSkipsScratchAndUnavailableSessions(t *testing.T
 }
 
 func TestReconcileProjectOverlapNoticesSendsEachSideOnceAndRearmsAfterClear(t *testing.T) {
-	store := newMemoryOverlapNoticeStore()
-	store.projects["demo"] = domain.ProjectRecord{ID: "demo"}
-	store.sessions["demo-a"] = domain.SessionRecord{ID: "demo-a", ProjectID: "demo", DisplayName: "Alpha"}
-	store.sessions["demo-b"] = domain.SessionRecord{ID: "demo-b", ProjectID: "demo", DisplayName: "Beta"}
+	store := newWorkspaceOverlapNoticeStore(t, "README.md", "frontend/App.tsx")
+
+	recA := store.sessions["demo-a"]
+	recA.DisplayName = "Alpha"
+	store.sessions["demo-a"] = recA
+	recB := store.sessions["demo-b"]
+	recB.DisplayName = "Beta"
+	store.sessions["demo-b"] = recB
 	nudger := &recordingOverlapNudger{}
 	now := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
 	svc := NewWithDeps(Deps{Store: store, OverlapNudger: nudger, Clock: func() time.Time { return now }})
 
-	overlap := ProjectOverlapResult{
-		ProjectID: "demo",
-		Overlaps:  []ProjectOverlap{{SessionA: "demo-a", SessionB: "demo-b", Paths: []string{"README.md", "frontend/App.tsx"}}},
-	}
-	if err := svc.reconcileProjectOverlapNotices(context.Background(), overlap); err != nil {
+	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo"); err != nil {
 		t.Fatalf("first reconcile: %v", err)
 	}
 	if len(nudger.calls) != 2 {
@@ -367,21 +369,23 @@ func TestReconcileProjectOverlapNoticesSendsEachSideOnceAndRearmsAfterClear(t *t
 
 	// A changed path set is still the same active pair, so it must not create
 	// edit-by-edit noise while the collision remains present.
-	overlap.Overlaps[0].Paths = []string{"backend/main.go"}
-	if err := svc.reconcileProjectOverlapNotices(context.Background(), overlap); err != nil {
+	setWorkspaceOverlapNoticePaths(t, store, "backend/main.go")
+	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo"); err != nil {
 		t.Fatalf("repeat reconcile: %v", err)
 	}
 	if len(nudger.calls) != 2 {
 		t.Fatalf("repeat nudge calls = %d, want 2", len(nudger.calls))
 	}
 
-	if err := svc.reconcileProjectOverlapNotices(context.Background(), ProjectOverlapResult{ProjectID: "demo"}); err != nil {
+	setWorkspaceOverlapNoticePaths(t, store)
+	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo"); err != nil {
 		t.Fatalf("clear reconcile: %v", err)
 	}
 	if len(store.notices) != 0 {
 		t.Fatalf("notices after clear = %+v, want none", store.notices)
 	}
-	if err := svc.reconcileProjectOverlapNotices(context.Background(), overlap); err != nil {
+	setWorkspaceOverlapNoticePaths(t, store, "backend/main.go")
+	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo"); err != nil {
 		t.Fatalf("rearmed reconcile: %v", err)
 	}
 	if len(nudger.calls) != 4 {
@@ -397,27 +401,61 @@ func TestReconcileProjectOverlapNoticesKeepsDedupeAcrossIncompleteRead(t *testin
 	}
 	for name, incomplete := range tests {
 		t.Run(name, func(t *testing.T) {
-			store := newMemoryOverlapNoticeStore()
-			store.projects["demo"] = domain.ProjectRecord{ID: "demo"}
-			store.sessions["demo-a"] = domain.SessionRecord{ID: "demo-a", ProjectID: "demo"}
-			store.sessions["demo-b"] = domain.SessionRecord{ID: "demo-b", ProjectID: "demo"}
+			store := newWorkspaceOverlapNoticeStore(t, "shared.go")
+
 			nudger := &recordingOverlapNudger{}
 			svc := NewWithDeps(Deps{Store: store, OverlapNudger: nudger})
-			overlap := ProjectOverlapResult{
-				ProjectID: "demo",
-				Overlaps:  []ProjectOverlap{{SessionA: "demo-a", SessionB: "demo-b", Paths: []string{"shared.go"}}},
-			}
 
-			if err := svc.reconcileProjectOverlapNotices(context.Background(), overlap); err != nil {
+			if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo"); err != nil {
 				t.Fatalf("initial reconcile: %v", err)
 			}
-			if err := svc.reconcileProjectOverlapNotices(context.Background(), incomplete); err != nil {
+			original := store.sessions["demo-b"]
+			root := original.Metadata.WorkspacePath
+			if err := os.Remove(filepath.Join(root, "shared.go")); err != nil {
+				t.Fatal(err)
+			}
+			switch name {
+			case "unavailable":
+				record := original
+				record.Metadata.WorkspacePath = filepath.Join(t.TempDir(), "missing")
+				store.sessions["demo-b"] = record
+			case "unresolved base":
+				record := original
+				record.Metadata.DiffBaseSHA = ""
+				record.Metadata.DiffBaseRef = "missing-base"
+				store.sessions["demo-b"] = record
+				project := store.projects["demo"]
+				project.Config.DefaultBranch = "missing-default"
+				store.projects["demo"] = project
+			case "truncated":
+				blob := strings.TrimSpace(runGit(t, root, "hash-object", "-w", "--stdin"))
+				var entries strings.Builder
+				for i := range maxWorkspaceFiles + 1 {
+					fmt.Fprintf(&entries, "100644 %s\toverflow-%04d.go\n", blob, i)
+				}
+				cmd := exec.Command("git", "-C", root, "update-index", "--index-info")
+				cmd.Stdin = strings.NewReader(entries.String())
+				if out, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("stage overflow fixture: %v\n%s", err, out)
+				}
+			}
+			fresh, err := svc.ProjectOverlaps(context.Background(), "demo")
+			if err != nil || len(fresh.Overlaps) != 0 ||
+				!slices.Equal(fresh.UnavailableSessionIDs, incomplete.UnavailableSessionIDs) ||
+				!slices.Equal(fresh.TruncatedSessionIDs, incomplete.TruncatedSessionIDs) ||
+				!slices.Equal(fresh.UnresolvedBaseSessionIDs, incomplete.UnresolvedBaseSessionIDs) {
+				t.Fatalf("fresh incomplete read = %+v, %v; want %+v without an overlap", fresh, err, incomplete)
+			}
+			if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo"); err != nil {
 				t.Fatalf("incomplete reconcile: %v", err)
 			}
 			if len(store.notices) != 2 {
 				t.Fatalf("notices after incomplete read = %+v, want dedupe rows preserved", store.notices)
 			}
-			if err := svc.reconcileProjectOverlapNotices(context.Background(), overlap); err != nil {
+			store.sessions["demo-b"] = original
+			runGit(t, root, "read-tree", "HEAD")
+			writeWorkspaceFile(t, root, "shared.go", "recovered\n")
+			if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo"); err != nil {
 				t.Fatalf("recovered reconcile: %v", err)
 			}
 			if len(nudger.calls) != 2 {
@@ -428,25 +466,22 @@ func TestReconcileProjectOverlapNoticesKeepsDedupeAcrossIncompleteRead(t *testin
 }
 
 func TestReconcileProjectOverlapNoticesRetriesOnlySuppressedRecipient(t *testing.T) {
-	store := newMemoryOverlapNoticeStore()
-	store.projects["demo"] = domain.ProjectRecord{ID: "demo"}
-	store.sessions["demo-a"] = domain.SessionRecord{ID: "demo-a", ProjectID: "demo"}
-	store.sessions["demo-b"] = domain.SessionRecord{ID: "demo-b", ProjectID: "demo"}
+	store := newWorkspaceOverlapNoticeStore(t, "a.go")
+
 	nudger := &recordingOverlapNudger{outcomes: map[domain.SessionID][]sessionguard.Outcome{
 		"demo-a": {sessionguard.SuppressedBusy, sessionguard.Sent},
 		"demo-b": {sessionguard.Sent},
 	}}
 	svc := NewWithDeps(Deps{Store: store, OverlapNudger: nudger})
-	result := ProjectOverlapResult{ProjectID: "demo", Overlaps: []ProjectOverlap{{SessionA: "demo-a", SessionB: "demo-b", Paths: []string{"a.go"}}}}
 
-	if err := svc.reconcileProjectOverlapNotices(context.Background(), result); err != nil {
+	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo"); err != nil {
 		t.Fatalf("first reconcile: %v", err)
 	}
 	if len(store.notices) != 1 || !store.hasNotice("demo-b", "demo-a") {
 		t.Fatalf("notices = %+v, want only delivered demo-b -> demo-a", store.notices)
 	}
-	changed := ProjectOverlapResult{ProjectID: "demo", Overlaps: []ProjectOverlap{{SessionA: "demo-a", SessionB: "demo-b", Paths: []string{"b.go"}}}}
-	if err := svc.reconcileProjectOverlapNotices(context.Background(), changed); err != nil {
+	setWorkspaceOverlapNoticePaths(t, store, "b.go")
+	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo"); err != nil {
 		t.Fatalf("retry reconcile: %v", err)
 	}
 	if len(nudger.calls) != 3 || nudger.calls[2].sessionID != "demo-a" {
@@ -464,18 +499,15 @@ func TestReconcileProjectOverlapNoticesRetriesOnlySuppressedRecipient(t *testing
 }
 
 func TestReconcileProjectOverlapNoticesContinuesAfterOneRecipientErrors(t *testing.T) {
-	store := newMemoryOverlapNoticeStore()
-	store.projects["demo"] = domain.ProjectRecord{ID: "demo"}
-	store.sessions["demo-a"] = domain.SessionRecord{ID: "demo-a", ProjectID: "demo"}
-	store.sessions["demo-b"] = domain.SessionRecord{ID: "demo-b", ProjectID: "demo"}
+	store := newWorkspaceOverlapNoticeStore(t, "shared.go")
+
 	nudger := &recordingOverlapNudger{
 		outcomes: map[domain.SessionID][]sessionguard.Outcome{"demo-a": {sessionguard.SuppressedUnknown}, "demo-b": {sessionguard.Sent}},
 		errors:   map[domain.SessionID][]error{"demo-a": {errors.New("guard read failed")}},
 	}
 	svc := NewWithDeps(Deps{Store: store, OverlapNudger: nudger})
-	result := ProjectOverlapResult{ProjectID: "demo", Overlaps: []ProjectOverlap{{SessionA: "demo-a", SessionB: "demo-b", Paths: []string{"shared.go"}}}}
 
-	if err := svc.reconcileProjectOverlapNotices(context.Background(), result); err == nil || !strings.Contains(err.Error(), "guard read failed") {
+	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo"); err == nil || !strings.Contains(err.Error(), "guard read failed") {
 		t.Fatalf("reconcile error = %v, want guard failure", err)
 	}
 	if len(nudger.calls) != 2 || !store.hasNotice("demo-b", "demo-a") {
@@ -498,17 +530,30 @@ func TestReconcileActiveProjectOverlapNoticesDetectsAndRetriesWithoutReader(t *t
 	}}
 	svc := NewWithDeps(Deps{Store: store, OverlapNudger: nudger})
 
-	if err := svc.ReconcileActiveProjectOverlapNotices(context.Background()); err != nil {
+	topology, err := svc.projectOverlapRadarTopology(context.Background())
+	if err != nil || topology["demo"].eligible < 2 {
+		t.Fatalf("radar topology = %+v, %v; want an eligible project", topology, err)
+	}
+
+	state, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo")
+	if err != nil {
 		t.Fatalf("first headless reconcile: %v", err)
 	}
 	if len(nudger.calls) != 2 || len(store.notices) != 1 {
 		t.Fatalf("first sweep calls=%+v notices=%+v, want one suppressed direction", nudger.calls, store.notices)
 	}
-	if err := svc.ReconcileActiveProjectOverlapNotices(context.Background()); err != nil {
+	if !state.retry || !store.hasNotice("demo-b", "demo-a") || store.hasNotice("demo-a", "demo-b") {
+		t.Fatalf("initial retry=%t notices=%+v; want suppressed demo-a and delivered demo-b", state.retry, store.notices)
+	}
+	state, err = svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo")
+	if err != nil {
 		t.Fatalf("retry headless reconcile: %v", err)
 	}
 	if len(nudger.calls) != 3 || len(store.notices) != 2 {
 		t.Fatalf("retry sweep calls=%+v notices=%+v, want suppressed direction retried without another read or edit", nudger.calls, store.notices)
+	}
+	if state.retry || !store.hasNotice("demo-a", "demo-b") || !store.hasNotice("demo-b", "demo-a") {
+		t.Fatalf("recovered retry=%t notices=%+v; want both delivered directions", state.retry, store.notices)
 	}
 }
 
@@ -1109,7 +1154,8 @@ func TestReconcileCurrentProjectOverlapNoticesSerializesConcurrentReads(t *testi
 	for range 2 {
 		go func() {
 			<-start
-			errs <- svc.ReconcileCurrentProjectOverlapNotices(context.Background(), "demo")
+			_, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo")
+			errs <- err
 		}()
 	}
 	close(start)
@@ -1121,13 +1167,14 @@ func TestReconcileCurrentProjectOverlapNoticesSerializesConcurrentReads(t *testi
 	if len(nudger.calls) != 2 || len(store.notices) != 2 {
 		t.Fatalf("concurrent reads calls=%+v notices=%+v, want one current delivery per direction", nudger.calls, store.notices)
 	}
+	if !store.hasNotice("demo-a", "demo-b") || !store.hasNotice("demo-b", "demo-a") {
+		t.Fatalf("concurrent notices=%+v, want both directed receipts", store.notices)
+	}
 }
 
 func TestReconcileProjectOverlapNoticesDoesNotRecordSentWithError(t *testing.T) {
-	store := newMemoryOverlapNoticeStore()
-	store.projects["demo"] = domain.ProjectRecord{ID: "demo"}
-	store.sessions["demo-a"] = domain.SessionRecord{ID: "demo-a", ProjectID: "demo"}
-	store.sessions["demo-b"] = domain.SessionRecord{ID: "demo-b", ProjectID: "demo"}
+	store := newWorkspaceOverlapNoticeStore(t, "shared.go")
+
 	nudger := &recordingOverlapNudger{
 		outcomes: map[domain.SessionID][]sessionguard.Outcome{"demo-a": {sessionguard.Sent, sessionguard.Sent}},
 		errors: map[domain.SessionID][]error{"demo-a": {
@@ -1135,15 +1182,14 @@ func TestReconcileProjectOverlapNoticesDoesNotRecordSentWithError(t *testing.T) 
 		}},
 	}
 	svc := NewWithDeps(Deps{Store: store, OverlapNudger: nudger})
-	result := ProjectOverlapResult{ProjectID: "demo", Overlaps: []ProjectOverlap{{SessionA: "demo-a", SessionB: "demo-b", Paths: []string{"shared.go"}}}}
 
-	if err := svc.reconcileProjectOverlapNotices(context.Background(), result); err == nil {
+	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo"); err == nil {
 		t.Fatal("first reconcile unexpectedly ignored send error")
 	}
 	if store.hasNotice("demo-a", "demo-b") {
 		t.Fatal("sent-with-error response was recorded as delivered")
 	}
-	if err := svc.reconcileProjectOverlapNotices(context.Background(), result); err != nil {
+	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo"); err != nil {
 		t.Fatalf("retry reconcile: %v", err)
 	}
 	if !store.hasNotice("demo-a", "demo-b") || len(nudger.calls) != 3 {
@@ -1158,10 +1204,8 @@ func TestReconcileProjectOverlapNoticesDoesNotRecordSentWithError(t *testing.T) 
 }
 
 func TestReconcileProjectOverlapNoticesRetriesSemanticPreflightWithFreshAttempt(t *testing.T) {
-	store := newMemoryOverlapNoticeStore()
-	store.projects["demo"] = domain.ProjectRecord{ID: "demo"}
-	store.sessions["demo-a"] = domain.SessionRecord{ID: "demo-a", ProjectID: "demo"}
-	store.sessions["demo-b"] = domain.SessionRecord{ID: "demo-b", ProjectID: "demo"}
+	store := newWorkspaceOverlapNoticeStore(t, "shared.go")
+
 	nudger := &recordingOverlapNudger{
 		outcomes: map[domain.SessionID][]sessionguard.Outcome{"demo-a": {sessionguard.Sent, sessionguard.Sent}},
 		errors: map[domain.SessionID][]error{"demo-a": {
@@ -1169,12 +1213,11 @@ func TestReconcileProjectOverlapNoticesRetriesSemanticPreflightWithFreshAttempt(
 		}},
 	}
 	svc := NewWithDeps(Deps{Store: store, OverlapNudger: nudger})
-	result := ProjectOverlapResult{ProjectID: "demo", Overlaps: []ProjectOverlap{{SessionA: "demo-a", SessionB: "demo-b", Paths: []string{"shared.go"}}}}
 
-	if err := svc.reconcileProjectOverlapNotices(context.Background(), result); !errors.Is(err, sessionmanager.ErrSemanticDeliveryNotAttempted) {
+	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo"); !errors.Is(err, sessionmanager.ErrSemanticDeliveryNotAttempted) {
 		t.Fatalf("preflight reconcile error = %v, want delivery-not-attempted", err)
 	}
-	if err := svc.reconcileProjectOverlapNotices(context.Background(), result); err != nil {
+	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo"); err != nil {
 		t.Fatalf("supported retry reconcile: %v", err)
 	}
 	if len(nudger.calls) != 3 || nudger.calls[2].sessionID != "demo-a" || nudger.calls[2].confirmOnly {
@@ -1186,24 +1229,24 @@ func TestReconcileProjectOverlapNoticesRetriesSemanticPreflightWithFreshAttempt(
 }
 
 func TestReconcileProjectOverlapNoticesConfirmsOriginalAmbiguousPayload(t *testing.T) {
-	store := newMemoryOverlapNoticeStore()
-	store.projects["demo"] = domain.ProjectRecord{ID: "demo"}
-	store.sessions["demo-a"] = domain.SessionRecord{ID: "demo-a", ProjectID: "demo"}
-	store.sessions["demo-b"] = domain.SessionRecord{ID: "demo-b", ProjectID: "demo", DisplayName: "Original peer"}
+	store := newWorkspaceOverlapNoticeStore(t, "shared.go")
+
+	recB := store.sessions["demo-b"]
+	recB.DisplayName = "Original peer"
+	store.sessions["demo-b"] = recB
 	nudger := &recordingOverlapNudger{
 		errors: map[domain.SessionID][]error{"demo-a": {errors.New("delivery unconfirmed"), nil}},
 	}
 	svc := NewWithDeps(Deps{Store: store, OverlapNudger: nudger})
-	first := ProjectOverlapResult{ProjectID: "demo", Overlaps: []ProjectOverlap{{SessionA: "demo-a", SessionB: "demo-b", Paths: []string{"shared.go"}}}}
 
-	if err := svc.reconcileProjectOverlapNotices(context.Background(), first); err == nil {
+	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo"); err == nil {
 		t.Fatal("first reconcile unexpectedly ignored the ambiguous delivery")
 	}
 	rec := store.sessions["demo-b"]
 	rec.DisplayName = "Renamed peer"
 	store.sessions["demo-b"] = rec
-	changed := ProjectOverlapResult{ProjectID: "demo", Overlaps: []ProjectOverlap{{SessionA: "demo-a", SessionB: "demo-b", Paths: []string{"renamed.go"}}}}
-	if err := svc.reconcileProjectOverlapNotices(context.Background(), changed); err != nil {
+	setWorkspaceOverlapNoticePaths(t, store, "renamed.go")
+	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo"); err != nil {
 		t.Fatalf("confirm changed overlap: %v", err)
 	}
 	if len(nudger.calls) != 3 || !nudger.calls[2].confirmOnly {
@@ -1225,25 +1268,22 @@ func TestReconcileProjectOverlapNoticesKeepsAmbiguousAttemptAcrossInconclusiveCo
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			store := newMemoryOverlapNoticeStore()
-			store.projects["demo"] = domain.ProjectRecord{ID: "demo"}
-			store.sessions["demo-a"] = domain.SessionRecord{ID: "demo-a", ProjectID: "demo"}
-			store.sessions["demo-b"] = domain.SessionRecord{ID: "demo-b", ProjectID: "demo"}
+			store := newWorkspaceOverlapNoticeStore(t, "shared.go")
+
 			nudger := &recordingOverlapNudger{
 				outcomes: map[domain.SessionID][]sessionguard.Outcome{"demo-a": {sessionguard.Sent, tc.confirmOutcome, sessionguard.Sent}},
 				errors:   map[domain.SessionID][]error{"demo-a": {errors.New("delivery unconfirmed"), tc.confirmErr, nil}},
 			}
 			svc := NewWithDeps(Deps{Store: store, OverlapNudger: nudger})
-			first := ProjectOverlapResult{ProjectID: "demo", Overlaps: []ProjectOverlap{{SessionA: "demo-a", SessionB: "demo-b", Paths: []string{"shared.go"}}}}
-			changed := ProjectOverlapResult{ProjectID: "demo", Overlaps: []ProjectOverlap{{SessionA: "demo-a", SessionB: "demo-b", Paths: []string{"renamed.go"}}}}
 
-			if err := svc.reconcileProjectOverlapNotices(context.Background(), first); err == nil {
+			if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo"); err == nil {
 				t.Fatal("first reconcile unexpectedly ignored the ambiguous delivery")
 			}
-			if err := svc.reconcileProjectOverlapNotices(context.Background(), changed); (err != nil) != (tc.confirmErr != nil) {
+			setWorkspaceOverlapNoticePaths(t, store, "renamed.go")
+			if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo"); (err != nil) != (tc.confirmErr != nil) {
 				t.Fatalf("inconclusive confirmation error = %v, want error=%t", err, tc.confirmErr != nil)
 			}
-			if err := svc.reconcileProjectOverlapNotices(context.Background(), changed); err != nil {
+			if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo"); err != nil {
 				t.Fatalf("recovered confirmation: %v", err)
 			}
 			if len(nudger.calls) != 4 {
@@ -1262,26 +1302,23 @@ func TestReconcileProjectOverlapNoticesKeepsAmbiguousAttemptAcrossInconclusiveCo
 }
 
 func TestReconcileProjectOverlapNoticesRetriesAfterAmbiguousChatAttemptIsRejected(t *testing.T) {
-	store := newMemoryOverlapNoticeStore()
-	store.projects["demo"] = domain.ProjectRecord{ID: "demo"}
-	store.sessions["demo-a"] = domain.SessionRecord{ID: "demo-a", ProjectID: "demo"}
-	store.sessions["demo-b"] = domain.SessionRecord{ID: "demo-b", ProjectID: "demo"}
+	store := newWorkspaceOverlapNoticeStore(t, "shared.go")
+
 	nudger := &recordingOverlapNudger{
 		errors: map[domain.SessionID][]error{"demo-a": {
 			errors.New("delivery unconfirmed"), sessionmanager.ErrSemanticDeliveryRejected, nil,
 		}},
 	}
 	svc := NewWithDeps(Deps{Store: store, OverlapNudger: nudger})
-	first := ProjectOverlapResult{ProjectID: "demo", Overlaps: []ProjectOverlap{{SessionA: "demo-a", SessionB: "demo-b", Paths: []string{"shared.go"}}}}
-	changed := ProjectOverlapResult{ProjectID: "demo", Overlaps: []ProjectOverlap{{SessionA: "demo-a", SessionB: "demo-b", Paths: []string{"renamed.go"}}}}
 
-	if err := svc.reconcileProjectOverlapNotices(context.Background(), first); err == nil {
+	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo"); err == nil {
 		t.Fatal("first reconcile unexpectedly ignored the ambiguous delivery")
 	}
-	if err := svc.reconcileProjectOverlapNotices(context.Background(), changed); !errors.Is(err, sessionmanager.ErrSemanticDeliveryRejected) {
+	setWorkspaceOverlapNoticePaths(t, store, "renamed.go")
+	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo"); !errors.Is(err, sessionmanager.ErrSemanticDeliveryRejected) {
 		t.Fatalf("confirmation error = %v, want semantic rejection", err)
 	}
-	if err := svc.reconcileProjectOverlapNotices(context.Background(), changed); err != nil {
+	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo"); err != nil {
 		t.Fatalf("fresh retry after rejection: %v", err)
 	}
 	if len(nudger.calls) != 4 {
@@ -1299,28 +1336,27 @@ func TestReconcileProjectOverlapNoticesRetriesAfterAmbiguousChatAttemptIsRejecte
 }
 
 func TestReconcileProjectOverlapNoticesRetiresUnconfirmedAttemptAfterCleanScan(t *testing.T) {
-	store := newMemoryOverlapNoticeStore()
-	store.projects["demo"] = domain.ProjectRecord{ID: "demo"}
-	store.sessions["demo-a"] = domain.SessionRecord{ID: "demo-a", ProjectID: "demo"}
-	store.sessions["demo-b"] = domain.SessionRecord{ID: "demo-b", ProjectID: "demo"}
+	store := newWorkspaceOverlapNoticeStore(t, "shared.go")
+
 	nudger := &recordingOverlapNudger{
 		outcomes: map[domain.SessionID][]sessionguard.Outcome{"demo-a": {sessionguard.Sent, sessionguard.Sent}},
 		errors:   map[domain.SessionID][]error{"demo-a": {errors.New("delivery unconfirmed"), nil}},
 	}
 	svc := NewWithDeps(Deps{Store: store, OverlapNudger: nudger})
-	collision := ProjectOverlapResult{ProjectID: "demo", Overlaps: []ProjectOverlap{{SessionA: "demo-a", SessionB: "demo-b", Paths: []string{"shared.go"}}}}
 
-	if err := svc.reconcileProjectOverlapNotices(context.Background(), collision); err == nil {
+	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo"); err == nil {
 		t.Fatal("first reconcile unexpectedly ignored the unconfirmed write")
 	}
 	firstAttempt := nudger.calls[0].deliveryID
 	if firstAttempt == "" {
 		t.Fatal("first reconcile did not allocate a delivery id")
 	}
-	if err := svc.reconcileProjectOverlapNotices(context.Background(), ProjectOverlapResult{ProjectID: "demo"}); err != nil {
+	setWorkspaceOverlapNoticePaths(t, store)
+	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo"); err != nil {
 		t.Fatalf("clean reconcile: %v", err)
 	}
-	if err := svc.reconcileProjectOverlapNotices(context.Background(), collision); err != nil {
+	setWorkspaceOverlapNoticePaths(t, store, "shared.go")
+	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo"); err != nil {
 		t.Fatalf("new collision reconcile: %v", err)
 	}
 	if got := nudger.calls[2].deliveryID; got == firstAttempt {
@@ -1332,22 +1368,19 @@ func TestReconcileProjectOverlapNoticesRetiresUnconfirmedAttemptAfterCleanScan(t
 }
 
 func TestReconcileProjectOverlapNoticesDedupesSuccessfulSendWhilePersistenceRetries(t *testing.T) {
-	store := newMemoryOverlapNoticeStore()
-	store.projects["demo"] = domain.ProjectRecord{ID: "demo"}
-	store.sessions["demo-a"] = domain.SessionRecord{ID: "demo-a", ProjectID: "demo"}
-	store.sessions["demo-b"] = domain.SessionRecord{ID: "demo-b", ProjectID: "demo"}
+	store := newWorkspaceOverlapNoticeStore(t, "shared.go")
+
 	store.upsertErrors = []error{errors.New("disk full")}
 	nudger := &recordingOverlapNudger{}
 	svc := NewWithDeps(Deps{Store: store, OverlapNudger: nudger})
-	result := ProjectOverlapResult{ProjectID: "demo", Overlaps: []ProjectOverlap{{SessionA: "demo-a", SessionB: "demo-b", Paths: []string{"shared.go"}}}}
 
-	if err := svc.reconcileProjectOverlapNotices(context.Background(), result); err == nil {
+	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo"); err == nil {
 		t.Fatal("first reconcile unexpectedly ignored persistence error")
 	}
 	if len(nudger.calls) != 2 {
 		t.Fatalf("first nudge calls = %d, want 2", len(nudger.calls))
 	}
-	if err := svc.reconcileProjectOverlapNotices(context.Background(), result); err != nil {
+	if _, err := svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo"); err != nil {
 		t.Fatalf("persistence retry: %v", err)
 	}
 	if len(nudger.calls) != 2 || len(store.notices) != 2 || store.upsertCalls != 3 {
@@ -1555,5 +1588,33 @@ func projectOverlapSession(id domain.SessionID, projectID domain.ProjectID, work
 		Kind:      domain.KindWorker,
 		Metadata:  domain.SessionMetadata{WorkspacePath: workspace},
 		Activity:  domain.Activity{State: domain.ActivityActive},
+	}
+}
+
+func newWorkspaceOverlapNoticeStore(t *testing.T, paths ...string) *memoryOverlapNoticeStore {
+	t.Helper()
+	store := newMemoryOverlapNoticeStore()
+	store.projects["demo"] = domain.ProjectRecord{ID: "demo"}
+	for _, id := range []domain.SessionID{"demo-a", "demo-b"} {
+		root := newWorkspaceRepo(t)
+		record := overlapSession(id, root)
+		record.Metadata.DiffBaseSHA = strings.TrimSpace(runGit(t, root, "rev-parse", "HEAD"))
+		store.sessions[id] = record
+		for _, path := range paths {
+			writeWorkspaceFile(t, root, path, "changed\n")
+		}
+	}
+	return store
+}
+
+func setWorkspaceOverlapNoticePaths(t *testing.T, store *memoryOverlapNoticeStore, paths ...string) {
+	t.Helper()
+	for _, id := range []domain.SessionID{"demo-a", "demo-b"} {
+		root := store.sessions[id].Metadata.WorkspacePath
+		runGit(t, root, "reset", "--hard", "HEAD")
+		runGit(t, root, "clean", "-fd")
+		for _, path := range paths {
+			writeWorkspaceFile(t, root, path, "changed\n")
+		}
 	}
 }
