@@ -35,44 +35,39 @@ func (m *Manager) checkSessionHealth(ctx context.Context, rec domain.SessionReco
 		}
 		rec = current
 	}
-	intakeRecovery, pendingIntake, err := m.store.GetPendingTrackerIntakeRecovery(ctx, rec.ID)
+	owner, pending, err := m.store.GetPendingTrackerIntakeRecovery(ctx, rec.ID)
 	if err != nil {
 		return errors.Errorf("check session %s: tracker intake claim: %w", rec.ID, err)
 	}
-	if pendingIntake {
-		current, found, err := m.store.GetSession(ctx, rec.ID)
-		if err != nil {
-			return errors.Errorf("check session %s: reload tracker intake owner: %w", rec.ID, err)
+	if pending {
+		m.startupTrackerIntakeMu.Lock()
+		listFailed := m.startupTrackerIntakeListFailed
+		m.startupTrackerIntakeMu.Unlock()
+		if listFailed {
+			m.fenceStatusRecoveryFromReaper(rec.ID)
+			return ports.ErrRuntimeProbeInconclusive
 		}
-		if !found || current.IsTerminated {
-			return nil
-		}
-		rec = current
 		if domain.NormalizeSessionMode(rec.Mode) == domain.SessionModeChat {
-			if intakeRecovery.DeliveryPossible && !intakeRecovery.CapacityReleased {
+			if owner.DeliveryPossible && !owner.CapacityReleased {
 				return m.reconnectPendingTrackerIntakeChat(ctx, rec, project)
 			}
-			if !intakeRecovery.DeliveryPossible && !intakeRecovery.CapacityReleased &&
-				trackerIntakeChatReservationMatchesSession(rec, intakeRecovery) {
-				return m.reconnectReservedTrackerIntakeChat(ctx, rec, project, intakeRecovery)
+			if !owner.DeliveryPossible && !owner.CapacityReleased && trackerIntakeChatReservationMatchesSession(rec, owner) {
+				return m.reconnectReservedTrackerIntakeChat(ctx, rec, project, owner)
 			}
-			if !intakeRecovery.DeliveryPossible {
-				// The per-claim background job owns interrupted launch teardown.
-				// Cleanup hooks intentionally have no default timeout, so running
-				// them in the startup live pass could hold every daemon gate shut.
-				return nil
-			}
+			return nil
 		}
-		// Pending terminal claims are reconciled independently from this live
-		// pass so a possibly-delivered runtime is never stopped as ordinary
-		// startup cleanup. A delivered Chat is handled above by reconnecting to
-		// its existing conversation without replaying the initial turn.
-		return nil
+		return m.checkPendingTrackerIntakeTerminal(ctx, rec, owner)
+	}
+	if _, _, err := m.checkTicketOwnership(ctx, rec.ID, ticketObserve); err != nil {
+		return err
 	}
 	// Preserve cleanup of interrupted spawns that never committed a workspace.
 	// Their client request IDs must remain retryable after a daemon crash.
 	if rec.Metadata.WorkspacePath == "" ||
 		(rec.Metadata.Branch == "" && projectKindForSession(project, rec.ProjectID) != domain.ProjectKindScratch) {
+		if _, err := m.reapFailedTicketOwners(ctx, rec.ID); err != nil {
+			m.fenceStatusRecoveryFromReaper(rec.ID)
+		}
 		m.rollbackSpawnSeedRow(ctx, rec.ID)
 		return nil
 	}
@@ -100,6 +95,9 @@ func (m *Manager) checkSessionHealth(ctx context.Context, rec domain.SessionReco
 // for project and bot sessions alike: a live one is kept as it is, a gone one
 // is recorded stopped and resumable.
 func (m *Manager) checkTerminalHealth(ctx context.Context, rec domain.SessionRecord) error {
+	if checked, err := m.checkStartupTrackerIntakeRuntime(ctx, rec); checked || err != nil {
+		return err
+	}
 	handle := runtimeHandle(rec.Metadata)
 	if handle.ID == "" {
 		return m.recordTerminalStoppedAtStartup(ctx, rec)
@@ -146,6 +144,9 @@ func (m *Manager) reconnectReservedTrackerIntakeChat(
 			if recordErr := m.recordAgentExited(ctx, rec); recordErr != nil {
 				return recordErr
 			}
+			if proofErr := m.recordTicketStoppedController(ctx, rec); proofErr != nil {
+				return proofErr
+			}
 			if releaseErr := m.markTrackerIntakeCapacityReleasedAfterControllerStop(ctx, rec.ID); releaseErr != nil {
 				return errors.Errorf("check session %s: release stopped published tracker intake chat: %w", rec.ID, releaseErr)
 			}
@@ -184,6 +185,9 @@ func (m *Manager) reconnectPendingTrackerIntakeChat(ctx context.Context, rec dom
 }
 
 func (m *Manager) settleMissingTrackerIntakeChatHost(ctx context.Context, rec domain.SessionRecord) error {
+	if err := m.recordTicketStoppedController(ctx, rec); err != nil {
+		return err
+	}
 	if err := m.recordAgentExited(ctx, rec); err != nil {
 		return err
 	}

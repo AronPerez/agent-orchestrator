@@ -700,50 +700,19 @@ func TestStartTrackerIntake_GatedOffRetriesPendingClaimRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-
-	results := make(chan error, 2)
-	results <- errors.New("temporary ownership probe failure")
-	results <- nil
-	calls := make(chan error, 2)
-	sessions := &trackerIntakeRecoverySessionsStub{results: results, calls: calls}
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	ctx, cancel := context.WithCancel(context.Background())
+	calls := make(chan error, 1)
+	sessions := &trackerIntakeRecoverySessionsStub{calls: calls}
 	gate := make(chan struct{})
-	done := startTrackerIntakeWithRecoveryTick(ctx, config.Config{}, store, sessions, nil, logger, gate, 5*time.Millisecond)
-	if done == nil {
-		t.Fatal("startTrackerIntake returned nil while gated-off recovery was available")
-	}
-
-	select {
-	case <-calls:
-		t.Fatal("pending-claim recovery ran before the startup gate opened")
-	case <-time.After(20 * time.Millisecond):
+	if done := startTrackerIntake(context.Background(), config.Config{}, store, sessions, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), gate); done != nil {
+		t.Fatal("disabled intake started a recovery loop")
 	}
 	close(gate)
-
 	select {
-	case firstErr := <-calls:
-		if firstErr == nil {
-			t.Fatal("initial pending-claim recovery unexpectedly succeeded")
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("initial pending-claim recovery did not run")
-	}
-	select {
-	case retryErr := <-calls:
-		if retryErr != nil {
-			t.Fatalf("pending-claim recovery retry error = %v, want nil", retryErr)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("pending-claim recovery was not retried while intake admission was off")
+	case <-calls:
+		t.Fatal("disabled intake scheduled recovery")
+	default:
 	}
 
-	cancel()
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("gated-off recovery did not stop after context cancellation")
-	}
 }
 
 func TestGhTokenSourcePrefersAOGitHubToken(t *testing.T) {

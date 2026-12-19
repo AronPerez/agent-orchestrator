@@ -61,39 +61,6 @@ func (q *Queries) CommitTrackerIntakeSession(ctx context.Context, arg CommitTrac
 	return result.RowsAffected()
 }
 
-const countLiveIssueLinkedSessions = `-- name: CountLiveIssueLinkedSessions :one
-SELECT COUNT(*)
-FROM (
-    SELECT id AS session_id
-    FROM sessions
-    WHERE sessions.project_id = ?1
-      AND issue_id IS NOT NULL
-      AND trim(issue_id) <> ''
-      AND is_terminated = FALSE
-      AND NOT EXISTS (
-          SELECT 1
-          FROM tracker_intake_handled AS released_claim
-          WHERE released_claim.session_id = sessions.id
-            AND COALESCE(json_extract(released_claim.recovery_state, '$.capacityReleased'), 0) = 1
-            AND sessions.runtime_launch_id = COALESCE(json_extract(released_claim.recovery_state, '$.releasedRuntimeLaunchId'), '')
-            AND sessions.controller_generation = COALESCE(json_extract(released_claim.recovery_state, '$.releasedControllerGeneration'), '')
-      )
-    UNION
-    SELECT session_id
-    FROM tracker_intake_handled
-    WHERE tracker_intake_handled.project_id = ?1
-      AND state = 'pending'
-      AND COALESCE(json_extract(recovery_state, '$.capacityReleased'), 0) = 0
-)
-`
-
-func (q *Queries) CountLiveIssueLinkedSessions(ctx context.Context, projectID *domain.ProjectID) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countLiveIssueLinkedSessions, projectID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
 const deletePendingTrackerIntakeClaim = `-- name: DeletePendingTrackerIntakeClaim :execrows
 DELETE FROM tracker_intake_handled
 WHERE session_id = ? AND state = 'pending'
@@ -315,34 +282,27 @@ func (q *Queries) ListPendingTrackerIntakeClaims(ctx context.Context, projectID 
 }
 
 const listTrackerIntakeClaims = `-- name: ListTrackerIntakeClaims :many
-SELECT project_id, issue_id, session_id, state, recorded_at
+SELECT project_id, issue_id, session_id, state, recovery_state, recorded_at
 FROM tracker_intake_handled
 WHERE project_id = ?
 ORDER BY recorded_at, issue_id
 `
 
-type ListTrackerIntakeClaimsRow struct {
-	ProjectID  string
-	IssueID    string
-	SessionID  string
-	State      string
-	RecordedAt time.Time
-}
-
-func (q *Queries) ListTrackerIntakeClaims(ctx context.Context, projectID string) ([]ListTrackerIntakeClaimsRow, error) {
+func (q *Queries) ListTrackerIntakeClaims(ctx context.Context, projectID string) ([]TrackerIntakeHandled, error) {
 	rows, err := q.db.QueryContext(ctx, listTrackerIntakeClaims, projectID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []ListTrackerIntakeClaimsRow{}
+	items := []TrackerIntakeHandled{}
 	for rows.Next() {
-		var i ListTrackerIntakeClaimsRow
+		var i TrackerIntakeHandled
 		if err := rows.Scan(
 			&i.ProjectID,
 			&i.IssueID,
 			&i.SessionID,
 			&i.State,
+			&i.RecoveryState,
 			&i.RecordedAt,
 		); err != nil {
 			return nil, err

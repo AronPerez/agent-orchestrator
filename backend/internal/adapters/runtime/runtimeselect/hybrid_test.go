@@ -443,3 +443,28 @@ func TestErrorOriginStack(t *testing.T) {
 	}
 	errorstest.RequireOriginStack(t, err, "adapters/runtime/runtimeselect")
 }
+
+func TestTicketResumeInPlaceVetoPreservesHost(t *testing.T) {
+	legacy := &restartableFakeBackend{}
+	direct := &fakeBackend{}
+	runtime := newHybridRuntime(legacy, direct, nil, "Linux")
+	policy, ok := any(runtime).(interface {
+		CanRestartInPlace(ports.RuntimeHandle) bool
+	})
+	if !ok {
+		t.Fatal("hybrid runtime lacks in-place-only restart policy")
+	}
+	if policy.CanRestartInPlace(ports.RuntimeHandle{ID: directHandlePrefix + "session-1"}) {
+		t.Fatal("direct host replacement was allowed as in-place restart")
+	}
+	handle := ports.RuntimeHandle{ID: "session-1"}
+	if !policy.CanRestartInPlace(handle) {
+		t.Fatal("legacy in-place restart refused")
+	}
+	if _, err := runtime.Restart(context.Background(), handle, ports.RuntimeConfig{SessionID: "session-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(legacy.calls, []string{"restart"}) || len(direct.calls) != 0 {
+		t.Fatalf("unexpected host effects legacy=%v direct=%v", legacy.calls, direct.calls)
+	}
+}

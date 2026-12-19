@@ -594,11 +594,20 @@ func (m *Manager) stopChatAfterSpawnFailure(ctx context.Context, id domain.Sessi
 // error is the one worth surfacing.
 func (m *Manager) stopChatBestEffort(ctx context.Context, id domain.SessionID) bool {
 	if m.chat == nil {
-		return true
+		return false
+	}
+	rec, found, err := m.store.GetSession(ctx, id)
+	if err != nil {
+		return false
 	}
 	if err := m.chat.StopChat(ctx, id); err != nil {
 		m.logger.Warn("spawn rollback: close chat controller", "sessionID", id, "error", err)
 		return false
+	}
+	if found {
+		if err := m.recordTicketStoppedController(ctx, rec); err != nil {
+			return false
+		}
 	}
 	return true
 }

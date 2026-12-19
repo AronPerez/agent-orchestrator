@@ -700,6 +700,9 @@ func waitForWorkers(ctx context.Context, workers *sync.WaitGroup) error {
 }
 
 func (m *Manager) cancelAsyncChatSpawn(ctx context.Context, id domain.SessionID) error {
+	if _, _, err := m.checkTicketOwnership(ctx, id, ticketStop); err != nil {
+		return err
+	}
 	m.asyncChatSpawnsMu.Lock()
 	run := m.asyncChatSpawns[id]
 	m.asyncChatSpawnsMu.Unlock()

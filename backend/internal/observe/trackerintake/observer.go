@@ -43,7 +43,6 @@ const (
 type Store interface {
 	ListProjects(ctx context.Context) ([]domain.ProjectRecord, error)
 	ListAllSessions(ctx context.Context) ([]domain.SessionRecord, error)
-	ReconcileTrackerIntakeClaims(ctx context.Context, projectID domain.ProjectID, handledAt time.Time) error
 	ListTrackerIntakeHandled(ctx context.Context, projectID domain.ProjectID) ([]domain.TrackerIntakeHandledRecord, error)
 	ListPendingTrackerIntakeClaims(ctx context.Context) ([]domain.TrackerIntakePendingClaim, error)
 	ListBacklogIssueIDs(ctx context.Context, projectID domain.ProjectID) ([]domain.IssueID, error)
@@ -54,8 +53,8 @@ type Spawner interface {
 	Spawn(ctx context.Context, cfg ports.SpawnConfig) (domain.Session, int, int, error)
 }
 
-type claimReconciler interface {
-	ScheduleTrackerIntakeClaimReconciliation(context.Context) error
+type startupPreparer interface {
+	PrepareTrackerIntake(context.Context) error
 }
 
 // TrackerResolver picks the tracker adapter for a project's configured
@@ -86,6 +85,8 @@ func (s SingleTrackerResolver) Resolve(provider domain.TrackerProvider) (ports.T
 
 // Config holds optional observer knobs. Zero values use production defaults.
 type Config struct {
+	BeforePoll func(context.Context) error
+
 	Tick           time.Duration
 	FailureBackoff time.Duration
 	Clock          func() time.Time
@@ -97,6 +98,9 @@ type Config struct {
 
 // Observer polls configured projects and starts sessions for eligible issues.
 type Observer struct {
+	beforePoll func(context.Context) error
+	heldOwners map[string]domain.ProjectID
+
 	resolver          TrackerResolver
 	store             Store
 	spawner           Spawner
@@ -111,7 +115,7 @@ type Observer struct {
 
 // New constructs an Observer with safe defaults.
 func New(resolver TrackerResolver, store Store, spawner Spawner, cfg Config) *Observer {
-	o := &Observer{resolver: resolver, store: store, spawner: spawner, tick: cfg.Tick, failureBackoff: cfg.FailureBackoff, clock: cfg.Clock, logger: cfg.Logger, startGate: cfg.StartGate, backoffUntil: map[string]time.Time{}, issueBackoffUntil: map[string]time.Time{}}
+	o := &Observer{beforePoll: cfg.BeforePoll, resolver: resolver, store: store, spawner: spawner, tick: cfg.Tick, failureBackoff: cfg.FailureBackoff, clock: cfg.Clock, logger: cfg.Logger, startGate: cfg.StartGate, backoffUntil: map[string]time.Time{}, issueBackoffUntil: map[string]time.Time{}}
 	if o.tick <= 0 {
 		o.tick = DefaultTickInterval
 	}
@@ -157,12 +161,13 @@ func (o *Observer) Poll(ctx context.Context) error {
 	if o.resolver == nil || o.store == nil || o.spawner == nil {
 		return nil
 	}
-	if reconciler, ok := o.spawner.(claimReconciler); ok {
-		if err := reconciler.ScheduleTrackerIntakeClaimReconciliation(ctx); err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			o.logger.Error("tracker intake: reconcile external claims failed", "err", err)
+	if o.beforePoll != nil {
+		if err := o.beforePoll(ctx); err != nil {
+			return err
+		}
+	} else if preparer, ok := o.spawner.(startupPreparer); ok {
+		if err := preparer.PrepareTrackerIntake(ctx); err != nil {
+			return err
 		}
 	}
 	now := o.clock().UTC()
@@ -212,10 +217,6 @@ func (o *Observer) pollProject(ctx context.Context, project domain.ProjectRecord
 		return true
 	}
 	projectID := domain.ProjectID(project.ID)
-	if err := o.store.ReconcileTrackerIntakeClaims(ctx, projectID, now); err != nil {
-		o.logger.Error("tracker intake: reconcile pending claims failed", "project", project.ID, "err", err)
-		return true
-	}
 	pending, err := o.store.ListPendingTrackerIntakeClaims(ctx)
 	if err != nil {
 		o.logger.Error("tracker intake: list pending claims failed", "project", project.ID, "err", err)
@@ -226,19 +227,18 @@ func (o *Observer) pollProject(ctx context.Context, project domain.ProjectRecord
 		o.logger.Error("tracker intake: list handled items failed", "project", project.ID, "err", err)
 		return true
 	}
-	for i := range handled {
-		issueID := handled[i].IssueID
-		if canonical, ok := trackerref.Resolve(issueID, project); ok {
-			issueID = canonical
-		}
-		handled[i].IssueID = issueID
-	}
 	queued, err := o.store.ListBacklogIssueIDs(ctx, projectID)
 	if err != nil {
 		o.logger.Error("tracker intake: list backlog issues failed", "project", project.ID, "err", err)
 		return true
 	}
 	seen, active := intakeSessionState(sessions, pending, handled, projectID)
+	for issueID := range seen {
+		if canonical, ok := trackerref.Resolve(issueID, project); ok {
+			seen[canonical] = true
+		}
+	}
+	o.logHeldTicketOwners(sessions, pending, handled, projectID)
 	if lister, ok := o.store.(movedSessionLister); ok {
 		moved, err := lister.ListMovedSessionIDs(ctx)
 		if err != nil {
@@ -387,52 +387,7 @@ func intakeSessionState(
 	handled []domain.TrackerIntakeHandledRecord,
 	projectID domain.ProjectID,
 ) (map[domain.IssueID]bool, int) {
-	seen := make(map[domain.IssueID]bool)
-	active := make(map[domain.SessionID]struct{})
-	released := make(map[domain.SessionID]domain.TrackerIntakeRecoveryReservation)
-	for _, claim := range pending {
-		if claim.ProjectID != projectID {
-			continue
-		}
-		seen[claim.IssueID] = true
-		if claim.Recovery.CapacityReleased {
-			released[claim.SessionID] = claim.Recovery
-			continue
-		}
-		active[claim.SessionID] = struct{}{}
-	}
-	for _, claim := range handled {
-		if claim.ProjectID != projectID {
-			continue
-		}
-		seen[claim.IssueID] = true
-		if claim.CapacityReleased {
-			released[claim.SessionID] = domain.TrackerIntakeRecoveryReservation{
-				CapacityReleased:             true,
-				ReleasedRuntimeLaunchID:      claim.ReleasedRuntimeLaunchID,
-				ReleasedControllerGeneration: claim.ReleasedControllerGeneration,
-			}
-		}
-	}
-	for _, sess := range sessions {
-		if sess.ProjectID != projectID || sess.IssueID == "" {
-			continue
-		}
-		if sess.IsTerminated {
-			// A moved session still owns its issue; it runs in AO Cloud and
-			// uses no local capacity.
-			if sess.MovedTo != nil {
-				seen[sess.IssueID] = true
-			}
-			continue
-		}
-		seen[sess.IssueID] = true
-		if release, ok := released[sess.ID]; ok && release.ReleasesCapacityFor(sess) {
-			continue
-		}
-		active[sess.ID] = struct{}{}
-	}
-	return seen, len(active)
+	return domain.TrackerIntakeCapacity(sessions, pending, handled, projectID)
 }
 
 // CanonicalIssueID stores tracker issue ids in sessions.issue_id with the

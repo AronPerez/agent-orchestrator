@@ -224,7 +224,7 @@ func (m *Manager) SwitchTUIProvider(ctx context.Context, id domain.SessionID, re
 	if err := m.confirmTUISwitchTargetAlive(ctx, started.Session); err != nil {
 		// The target's terminal outlives it to keep its last output; it must go
 		// before the source can have the session's terminal back.
-		m.destroySpawnRuntimeAfterFailure(ctx, runtimeHandle(started.Session.Metadata))
+		m.destroySpawnRuntimeAfterFailure(ctx, started.Session.ID, runtimeHandle(started.Session.Metadata))
 		return restoreSource(err, "target provider did not stay running")
 	}
 	adopt := request
