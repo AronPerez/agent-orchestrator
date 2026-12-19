@@ -90,9 +90,10 @@ type DecisionPredictionPayload struct {
 
 // AnswerDecisionRequest records an offered option or a person-authored alternative.
 type AnswerDecisionRequest struct {
-	Choice string `json:"choice" enum:"option,other"`
-	Option int    `json:"option,omitempty"`
-	Note   string `json:"note,omitempty" maxLength:"1000"`
+	Choice            string `json:"choice" enum:"option,other"`
+	Option            int    `json:"option,omitempty"`
+	Note              string `json:"note,omitempty" maxLength:"1000"`
+	OnlyWhileNeedsYou bool   `json:"onlyWhileNeedsYou,omitempty"`
 }
 
 // DismissDecisionRequest records why the person declined to choose.

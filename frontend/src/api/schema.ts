@@ -9303,6 +9303,7 @@ export interface components {
             /** @enum {string} */
             choice: "option" | "other";
             note?: string;
+            onlyWhileNeedsYou?: boolean;
             option?: number;
         };
         AppMemoryResponse: {

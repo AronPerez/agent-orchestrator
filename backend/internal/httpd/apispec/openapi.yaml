@@ -28231,6 +28231,8 @@ components:
         note:
           maxLength: 1000
           type: string
+        onlyWhileNeedsYou:
+          type: boolean
         option:
           type: integer
       required:
