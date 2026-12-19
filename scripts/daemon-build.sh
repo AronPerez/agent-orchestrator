@@ -174,7 +174,7 @@ fi
 build_stamp=""
 if git_rev="$(git -C "${repo_root}" rev-parse HEAD 2>/dev/null)"; then
   build_stamp="${git_rev}"
-  if ! git -C "${repo_root}" diff --quiet HEAD 2>/dev/null; then
+  if ! git_status="$(git -C "${repo_root}" status --porcelain 2>/dev/null)" || [[ -n "${git_status}" ]]; then
     build_stamp="${build_stamp}-dirty"
   fi
 fi

@@ -95,7 +95,8 @@ const gitOutput = (args) => {
 	return r.status === 0 ? r.stdout.trim() : "";
 };
 const head = gitOutput(["rev-parse", "HEAD"]);
-const dirty = head && spawnSync("git", ["diff", "--quiet", "HEAD"], { cwd: repoRoot }).status !== 0;
+const worktreeStatus = spawnSync("git", ["status", "--porcelain"], { cwd: repoRoot, encoding: "utf8" });
+const dirty = head && (worktreeStatus.status !== 0 || worktreeStatus.stdout.trim() !== "");
 const buildStamp = head ? `${head}${dirty ? "-dirty" : ""}` : "";
 ldflags.push(`-X ${stampPkg}.buildStamp=${buildStamp}`);
 
