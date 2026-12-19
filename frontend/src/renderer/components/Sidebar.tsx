@@ -172,6 +172,7 @@ import { Input } from "./ui/input";
 import { useUiStore } from "../stores/ui-store";
 import { useLeaveShareSupported } from "../lib/leave-share";
 import { groupOrderFor, hiddenProjectKey, useSidebarOrderStore } from "../stores/sidebar-order-store";
+import { cloudWorkspaceOrderOrigin } from "../lib/workspace-project-receipts.fork";
 import { useSessionImportStore } from "../stores/session-import-store";
 import { isSessionUnread, sessionReadKey, useSessionReadStore, useSessionUnread } from "../stores/session-read-store";
 import { useOrchestratorReplyState } from "../stores/orchestrator-reply-store";
@@ -464,15 +465,15 @@ const SECTION_SCROLLER_CLASS =
 
 /** A group's saved drag order. When a listed session gains or loses its pin,
  *  it leaves the saved part it was in, so a repin sorts by pin time again. */
-function useGroupOrder(groupKey: string, visibleSessions: readonly WorkspaceSession[]) {
+function useGroupOrder(groupKey: string, visibleSessions: readonly WorkspaceSession[], workspace?: WorkspaceSummary) {
 	// Kept in the store, not the row: hiding a project (or Show less) unmounts
 	// its row, and showing it again must keep the order the user dragged.
 	const order = useSidebarOrderStore((state) => groupOrderFor(state.groupOrders, groupKey));
-	const setOrder = useCallback((next: GroupOrder) => useSidebarOrderStore.getState().setGroupOrder(groupKey, next), [groupKey]);
+	const setOrder = useCallback((next: GroupOrder) => useSidebarOrderStore.getState().setGroupOrder(groupKey, next, cloudWorkspaceOrderOrigin(workspace)), [groupKey, workspace]);
 	useEffect(() => {
 		const { groupOrders, setGroupOrder } = useSidebarOrderStore.getState();
-		setGroupOrder(groupKey, pruneGroupOrder(groupOrderFor(groupOrders, groupKey), visibleSessions));
-	}, [groupKey, visibleSessions]);
+		setGroupOrder(groupKey, pruneGroupOrder(groupOrderFor(groupOrders, groupKey), visibleSessions), cloudWorkspaceOrderOrigin(workspace));
+	}, [groupKey, visibleSessions, workspace]);
 	return [order, setOrder] as const;
 }
 
@@ -1957,7 +1958,7 @@ const ProjectItem = memo(function ProjectItem({
 			: projectHasUnread
 				? ("unread" as const)
 				: null;
-	const { sessions, setSessionOrder, sessionLimit } = useSidebarGroup(visibleSessions, SIDEBAR_PROJECT_SESSION_LIMIT, "project", useGroupOrder(projectKey, visibleSessions));
+	const { sessions, setSessionOrder, sessionLimit } = useSidebarGroup(visibleSessions, SIDEBAR_PROJECT_SESSION_LIMIT, "project", useGroupOrder(hiddenProjectKey(workspace), visibleSessions, workspace));
 	// Publish the order shown here so keyboard navigation follows it.
 	useEffect(() => {
 		const sessionIds = sessions.map((session) => session.id);

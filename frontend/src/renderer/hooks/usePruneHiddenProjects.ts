@@ -1,6 +1,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { useSidebarOrderStore } from "../stores/sidebar-order-store";
 import type { WorkspaceSummary } from "../types/workspace";
+import { observeProjectGroupPruning, type ProjectGroupConfirmation, type RemoteProjectGroupConfirmations } from "../lib/workspace-project-receipts.fork";
 import { hasOptimisticProjectRemovals, optimisticProjectRemovalsVersion, subscribeOptimisticProjectRemovals } from "./optimistic-project-removals";
 
 /**
@@ -15,10 +16,14 @@ export function usePruneHiddenProjects({
 	projects,
 	remoteWorkspaces,
 	remoteLoadedHostIds,
+	groupOrderConfirmation,
+	remoteGroupOrderConfirmations,
 }: {
 	projects: readonly WorkspaceSummary[] | undefined;
 	remoteWorkspaces: readonly WorkspaceSummary[];
 	remoteLoadedHostIds: readonly string[];
+	groupOrderConfirmation?: ProjectGroupConfirmation;
+	remoteGroupOrderConfirmations?: RemoteProjectGroupConfirmations;
 }) {
 	const removalVersion = useSyncExternalStore(subscribeOptimisticProjectRemovals, optimisticProjectRemovalsVersion);
 	useEffect(() => {
@@ -29,4 +34,5 @@ export function usePruneHiddenProjects({
 		]));
 		useSidebarOrderStore.getState().pruneHiddenProjects({ projects, remote });
 	}, [projects, remoteLoadedHostIds, remoteWorkspaces, removalVersion]);
+	useEffect(() => observeProjectGroupPruning(groupOrderConfirmation, remoteGroupOrderConfirmations, (snapshot) => useSidebarOrderStore.getState().pruneGroupOrders(snapshot)), [groupOrderConfirmation, remoteGroupOrderConfirmations, removalVersion]);
 }

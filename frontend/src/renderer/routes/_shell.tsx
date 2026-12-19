@@ -467,12 +467,14 @@ function ShellLayout() {
 			void forgetRemoteHost(queryClient, hostId);
 		}
 	}, [queryClient, refusedRemoteHostKey]);
-	const { data: remoteWorkspaces, failedHostIds: remoteFailedHostIds, loadedProjectHostIds: remoteLoadedProjectHostIds, loadedSessionHostIds: remoteLoadedSessionHostIds } = useRemoteWorkspaces({ cachedHostIds: remoteHostIds });
+	const { data: remoteWorkspaces, failedHostIds: remoteFailedHostIds, loadedProjectHostIds: remoteLoadedProjectHostIds, loadedSessionHostIds: remoteLoadedSessionHostIds, groupOrderConfirmations: remoteGroupOrderConfirmations } = useRemoteWorkspaces({ cachedHostIds: remoteHostIds });
 	useAutoSpawnPauseNotice([...(workspaceQuery.data ?? EMPTY_PAUSE_PROJECTS), ...(remoteWorkspaces ?? EMPTY_PAUSE_PROJECTS)]);
 	usePruneHiddenProjects({
 		projects: workspaceQuery.isSuccess && workspaceQuery.cloudLoadSettled ? workspaceQuery.data : undefined,
 		remoteWorkspaces,
 		remoteLoadedHostIds: remoteLoadedProjectHostIds,
+		groupOrderConfirmation: workspaceQuery.groupOrderConfirmation,
+		remoteGroupOrderConfirmations,
 	});
 	// Global shortcut listeners need the latest workspace list, but recreating
 	// those subscriptions for every streamed activity update is avoidable.
