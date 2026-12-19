@@ -44,6 +44,40 @@ describe("DecisionNeedsYouList", () => {
 		expect(second).toHaveAccessibleDescription(/^Cloud, worker 2, Raised /);
 	});
 
+	it("identifies the source of matching questions", async () => {
+		const onOpen = vi.fn();
+		const same = { title: "Select a route", ownerSessionName: "Birch", projectName: "Garden" };
+		const calls = [
+			call({ ...same, id: "D01", ownerSessionId: "B14", machineLabel: "Harbor" }),
+			call({ ...same, id: "D02", ownerSessionId: "B37", hostId: "h_b", machineLabel: "Loft" }),
+			call({ id: "D03", state: "in_progress", ownerSessionName: "Cedar" }),
+		];
+		render(<DecisionNeedsYouList calls={calls} onOpen={onOpen} onShowBoard={vi.fn()} />);
+		const buttons = screen.getAllByRole("button", { name: "Open Select a route" });
+		expect(buttons).toHaveLength(2);
+		expect(buttons[0]).toHaveAccessibleDescription(/Garden, Birch, Raised .*Harbor.*B14/);
+		expect(buttons[1]).toHaveAccessibleDescription(/Loft.*B37/);
+		await userEvent.click(buttons[1]!);
+		expect(onOpen).toHaveBeenCalledExactlyOnceWith("D02");
+	});
+
+	it("keeps same-named hosts distinct and preserves fallback IDs", () => {
+		const exactId = "B14: long identifier";
+		render(<DecisionNeedsYouList calls={[
+			call({ id: "D01", ownerSessionId: "B14", ownerSessionName: "Birch", machineLabel: "Harbor" }),
+			call({ id: "D02", ownerSessionId: "B14", ownerSessionName: "Birch", machineLabel: "Harbor", hostId: "h_b" }),
+			call({ id: "D03", ownerSessionId: exactId, ownerSessionName: "", machineLabel: "", projectName: "", projectId: "" }),
+			call({ id: "D04", ownerSessionId: exactId, ownerSessionName: exactId, machineLabel: "Loft" }),
+		]} onOpen={vi.fn()} onShowBoard={vi.fn()} />);
+		const rows = screen.getAllByRole("listitem");
+		expect(rows[0]).toHaveTextContent(/Harbor\s*·\s*h_a\s*·\s*B14/);
+		expect(rows[1]).toHaveTextContent(/Harbor\s*·\s*h_b\s*·\s*B14/);
+		expect(rows[2]).toHaveTextContent(exactId);
+		expect(rows[2]).toHaveTextContent("h_a");
+		expect(screen.getByRole("button", { name: "Open Question D03" })).toHaveAccessibleDescription(new RegExp(`^${exactId}, Raised .*h_a$`));
+		expect(screen.getByRole("button", { name: "Open Question D04" })).toHaveAccessibleDescription(new RegExp(`^Shop, ${exactId}, Raised .*Loft$`));
+	});
+
 	it("opens the call its button names", async () => {
 		const onOpen = vi.fn();
 		render(<DecisionNeedsYouList calls={[call({ id: "dec_1" }), call({ id: "dec_2", raisedAt: "2026-11-18T10:00:00Z" })]} onOpen={onOpen} onShowBoard={vi.fn()} />);
