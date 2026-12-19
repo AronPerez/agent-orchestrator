@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -207,6 +208,9 @@ func TestAssessPullRequestTamperingIgnoresRepoRelativeDiffSetting(t *testing.T) 
 func TestAssessPullRequestTamperingReadsQuotedTestFileNames(t *testing.T) {
 	for _, name := range []string{"pkg/café_test.go", `pkg/quote"and\backslash_test.go`} {
 		t.Run(name, func(t *testing.T) {
+			if runtime.GOOS == "windows" && strings.ContainsRune(name, '"') {
+				t.Skip("Windows filenames cannot contain a double quote")
+			}
 			files := skipAndRemoveGoTest()
 			for _, commit := range files {
 				commit[name] = commit["pkg/widget_test.go"]
@@ -239,13 +243,24 @@ func TestAssessPullRequestTamperingReadsRenamedTestFileChanges(t *testing.T) {
 }
 
 func TestAssessPullRequestTamperingReadsEveryPathspecChunk(t *testing.T) {
-	name := func(i int) string { return fmt.Sprintf("pkg/%s%04d_test.go", strings.Repeat("w", 200), i) }
+	prefix := strings.Repeat("w", 200)
+	if runtime.GOOS == "windows" {
+		prefix = strings.Repeat("w", 40)
+	}
+	name := func(i int) string { return fmt.Sprintf("pkg/%s%04d_test.go", prefix, i) }
 	count := tamperPathspecLimit/len(name(0)) + 1
 	files := [2]map[string]string{{}, {}}
+	paths := make([]string, 0, count)
 	for i := range count {
 		files[0][name(i)] = "package pkg\n\nfunc TestRemove(t *testing.T) {\n}\n"
 		files[1][name(i)] = "package pkg\n"
+		paths = append(paths, name(i))
 	}
+	chunks := testPathspecChunks(paths, nil)
+	if len(chunks) < 2 {
+		t.Fatalf("pathspec chunks = %d, want more than one for %d paths", len(chunks), count)
+	}
+	t.Logf("assessing %d paths across %d pathspec chunks", count, len(chunks))
 	repo, base, head := commitTamperRange(t, files)
 	assessment, err := AssessPullRequestTampering(context.Background(), repo, base, head, time.Unix(2, 0).UTC())
 	if err != nil {

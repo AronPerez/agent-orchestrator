@@ -20,7 +20,6 @@ const (
 	tamperAnalysisTimeout = 10 * time.Second
 	tamperNamesLimit      = 1 << 20
 	tamperPatchLimit      = 16 << 20
-	tamperPathspecLimit   = 128 << 10
 )
 
 var (
