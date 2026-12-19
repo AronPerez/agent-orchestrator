@@ -1241,7 +1241,7 @@ retryProjection:
 			reactivateSessionUsage(ctx, id, rec.Metadata.RuntimeLaunchID, usageReactivator)
 		}
 		m.emitNotification(ctx, intent)
-		return nil
+		return m.completeTicketAgentExit(ctx, rec, s)
 	}
 	next := rec
 	next.Activity = act
@@ -1330,7 +1330,7 @@ retryProjection:
 			m.scheduleDeferredMerge(ctx, id)
 		}
 	}
-	return nil
+	return m.completeTicketAgentExit(ctx, next, s)
 }
 
 func (m *Manager) scheduleDeferredMerge(ctx context.Context, id domain.SessionID) {
