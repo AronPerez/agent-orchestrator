@@ -2,6 +2,7 @@ package agentaccount
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"math"
 	"os"
@@ -486,6 +487,97 @@ func TestParseAgyAuthPlan(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := parseAgyAuthPlan([]byte(tc.log)); got != tc.want {
 				t.Fatalf("parseAgyAuthPlan = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAgyAccountExplicitZeroQuota(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell stub")
+	}
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	reset := time.Date(2099, 1, 2, 3, 4, 5, 0, time.UTC)
+	const sharedZero = "Claude and GPT models\tFive Hour Limit Remaining\t0%\t2099-01-03T00:00:00Z"
+	for _, tc := range []struct {
+		name, response, fraction, extraBucket string
+		gemini, known                         bool
+		used                                  float64
+	}{
+		{name: "shared zero holds Claude and GPT", response: sharedZero, known: true, used: 100},
+		{name: "Gemini zero holds only Gemini", gemini: true, response: "Gemini Models\tFive Hour Limit Remaining\t0%\t2099-01-03T00:00:00Z", known: true, used: 100},
+		{name: "explicit fraction wins over zero text", fraction: `"remaining_fraction":0.25,`, response: sharedZero, known: true, used: 75},
+		{name: "explicit zero wins over available text", fraction: `"remaining_fraction":0,`, response: "Claude and GPT models\tFive Hour Limit Remaining\t100%\tunknown", known: true, used: 100},
+		{name: "missing text stays incomplete"},
+		{name: "another group cannot supply zero", response: "Gemini Models\tFive Hour Limit Remaining\t0%\tunknown"},
+		{name: "shared zero cannot fill Gemini", gemini: true, response: sharedZero},
+		{name: "another bucket cannot supply zero", response: "Claude and GPT models\tWeekly Limit Remaining\t0%\tunknown"},
+		{name: "unknown percent stays incomplete", response: "Claude and GPT models\tFive Hour Limit Remaining\tunknown\tunknown"},
+		{name: "nonzero text stays incomplete", response: "Claude and GPT models\tFive Hour Limit Remaining\t25%\tunknown"},
+		{name: "conflicting rows stay incomplete", response: sharedZero + "\nClaude and GPT models\tFive Hour Limit Remaining\t50%\tunknown"},
+		{name: "duplicate rows stay incomplete", response: sharedZero + "\n" + sharedZero},
+		{name: "ambiguous structured bucket stays incomplete", response: sharedZero, extraBucket: `,{"id":"3p-weekly","name":"Five Hour Limit Remaining","window":"weekly","reset_time":"2099-01-04T00:00:00Z"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			group, id, scope := "Claude and GPT models", "3p-5h", "Claude and GPT"
+			otherGroup, otherID := "Gemini Models", "gemini-5h"
+			if tc.gemini {
+				group, id, scope = "Gemini Models", "gemini-5h", "Gemini"
+				otherGroup, otherID = "Claude and GPT models", "3p-5h"
+			}
+			response, err := json.Marshal(tc.response)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw := `{"status":"SUCCESS","response":` + string(response) + `,"command":{"name":"usage","data":{"groups":[
+				{"name":"` + group + `","buckets":[{"id":"` + id + `","name":"Five Hour Limit Remaining","window":"5h",` + tc.fraction + `"reset_time":"2099-01-02T03:04:05Z"}` + tc.extraBucket + `]},
+				{"name":"` + otherGroup + `","buckets":[{"id":"` + otherID + `","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":1}]}
+			]}}}`
+			bin := filepath.Join(t.TempDir(), "agy")
+			if err := os.WriteFile(bin, []byte("#!/bin/sh\nprintf '%s\\n' '"+raw+"'\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			a := &Agy{
+				Binary:  func(context.Context) (string, error) { return bin, nil },
+				Version: func(context.Context, string) (string, error) { return "1.5.24", nil },
+			}
+			probe := a.ReadAccount(context.Background(), "")
+			if probe.IdentityErr != nil || probe.LimitsErr != nil || !probe.Identity.SignedIn || probe.Limits == nil {
+				t.Fatalf("probe = %+v, want signed-in limits", probe)
+			}
+			limits := *probe.Limits
+			if limits.Incomplete == tc.known {
+				t.Errorf("Incomplete = %v, want %v", limits.Incomplete, !tc.known)
+			}
+			wantWindows := 1
+			if tc.known {
+				wantWindows++
+			}
+			if len(limits.Windows) != wantWindows {
+				t.Errorf("Windows = %+v, want %d windows", limits.Windows, wantWindows)
+			}
+			for _, window := range limits.Windows {
+				if window.ID == id {
+					if !tc.known || window.UsedPercent != tc.used || window.Scope != scope || window.DurationMinutes != 300 || window.ResetsAt == nil || !window.ResetsAt.Equal(reset) {
+						t.Errorf("target window = %+v, want known=%v used=%v scope=%q reset=%v", window, tc.known, tc.used, scope, reset)
+					}
+				} else if window.ID != otherID || window.UsedPercent != 0 {
+					t.Errorf("unrelated window changed: %+v", window)
+				}
+			}
+			for _, model := range []string{"claude-sonnet-5-5", "gpt-5.4", "gemini-3.1-pro"} {
+				wantFull := tc.known && tc.used == 100 && (strings.HasPrefix(model, "gemini-") == tc.gemini)
+				resets, full := limits.FullUntil(domain.AgentAccountProviderAgy, model, now)
+				if full != wantFull || (resets != nil) != wantFull || resets != nil && !resets.Equal(reset) {
+					t.Errorf("FullUntil(%q) = %v, %v; want full=%v, structured reset when full", model, resets, full, wantFull)
+				}
+				resume := limits.AutoResumeResetFor(domain.AgentAccountProviderAgy, model, now)
+				if (resume != nil) != wantFull || resume != nil && !resume.Equal(reset) {
+					t.Errorf("AutoResumeResetFor(%q) = %v; want structured reset when full=%v", model, resume, wantFull)
+				}
+				if resets, full := limits.FullUntil(domain.AgentAccountProviderAgy, model, reset); resets != nil || full {
+					t.Errorf("FullUntil(%q) at reset = %v, %v; want no hold", model, resets, full)
+				}
 			}
 		})
 	}
