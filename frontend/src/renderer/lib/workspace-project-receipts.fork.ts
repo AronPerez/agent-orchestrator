@@ -27,7 +27,7 @@ export type ProjectGroupConfirmation = {
 export type RemoteProjectGroupConfirmations = ReadonlyMap<string, readonly unknown[]>;
 
 const projectReads = new WeakMap<object, ProjectRead>();
-const cloudWorkspaceOrigins = new WeakMap<WorkspaceSummary, { confirmation: ProjectGroupConfirmation; key: string } | null>();
+const cloudWorkspaceOrigins = new WeakMap<WorkspaceSummary, { confirmation: ProjectGroupConfirmation; origin: CloudOrderOrigin } | null>();
 let projectReadSequence = 0;
 
 export function beginProjectRead(): { generation: number; startedAt: number } {
@@ -109,11 +109,11 @@ export function observeProjectGroupPruning(confirmation: ProjectGroupConfirmatio
 	return () => { disposed = true; unsubscribe(); };
 }
 
-function currentCloudContext(confirmation: ProjectGroupConfirmation): NonNullable<ProjectGroupConfirmation["cloud"]> | undefined {
+function currentCloudContext(confirmation: ProjectGroupConfirmation, settled = true): NonNullable<ProjectGroupConfirmation["cloud"]> | undefined {
 	const cloud = confirmation.cloud;
 	const scope = cloud?.current.current;
 	const org = cloud ? confirmation.client.getQueryState<{ id: string }>(cloud.org) : undefined;
-	return cloud && scope?.enabled && scope.ready && scope.orgId === cloud.orgId && scope.scope === cloud.scope && org?.status === "success" && org.fetchStatus === "idle" && !org.isInvalidated && org.data?.id === cloud.orgId ? cloud : undefined;
+	return cloud && scope?.enabled && scope.ready && scope.orgId === cloud.orgId && scope.scope === cloud.scope && org?.status === "success" && (!settled || (org.fetchStatus === "idle" && !org.isInvalidated)) && org.data?.id === cloud.orgId ? cloud : undefined;
 }
 
 export function ordinaryCloudProjectReadKeys(projects: readonly { id: string; orgId: string; standaloneAgent?: boolean; privateOrchestrator?: boolean }[]): string[] {
@@ -122,14 +122,23 @@ export function ordinaryCloudProjectReadKeys(projects: readonly { id: string; or
 }
 
 export function rememberCloudWorkspaceOrigins(workspaces: readonly WorkspaceSummary[] | undefined, confirmation: ProjectGroupConfirmation): void {
-	const cloud = currentCloudContext(confirmation);
+	const cloud = currentCloudContext(confirmation, false);
 	const own = cloud && currentProjectRead(confirmation.client, cloud.own, "cloud", cloud.scope);
 	const shared = cloud && currentProjectRead(confirmation.client, cloud.shared, "shared", cloud.sharedScope);
 	for (const workspace of workspaces ?? []) {
 		if (workspace.kind !== CLOUD_PROJECT_KIND) continue;
 		const key = hiddenProjectKey(workspace);
-		if (workspace.shared || workspace.standaloneAgent || (own?.ids.includes(key) && !own.ordinaryIds?.includes(key)) || shared?.ids.includes(key)) cloudWorkspaceOrigins.set(workspace, null);
-		else if (own?.ordinaryIds?.includes(key) && shared) cloudWorkspaceOrigins.set(workspace, { confirmation, key });
+		const evidence = cloudWorkspaceOrigins.get(workspace);
+		if (workspace.shared || workspace.standaloneAgent || (own?.ids.includes(key) && !own.ordinaryIds?.includes(key)) || shared?.ids.includes(key) || (evidence && (evidence.origin.proof === "conflict" || evidence.origin.key !== key || (cloud && evidence.origin.context !== cloud.scope)))) {
+			if (evidence) evidence.origin.proof = "conflict";
+			cloudWorkspaceOrigins.set(workspace, null);
+		} else if (cloud && evidence !== null) {
+			const origin: CloudOrderOrigin = !evidence || (evidence.origin.proof === "unknown" && own?.ordinaryIds?.includes(key))
+				? { key, context: cloud.scope, proof: own?.ordinaryIds?.includes(key) ? "pending" : "unknown" }
+				: evidence.origin;
+			if (own?.ordinaryIds?.includes(key) && shared) origin.proof = "owned";
+			cloudWorkspaceOrigins.set(workspace, { confirmation, origin });
+		}
 	}
 }
 
@@ -139,12 +148,24 @@ export function cloudWorkspaceOrderOrigin(workspace: WorkspaceSummary | undefine
 	if (workspace.shared || workspace.standaloneAgent) return null;
 	const evidence = cloudWorkspaceOrigins.get(workspace);
 	if (!evidence) return evidence;
-	const cloud = currentCloudContext(evidence.confirmation);
+	let { origin } = evidence;
+	if (evidence.confirmation.cloud?.current.current.scope !== origin.context) origin.proof = "conflict";
+	if (origin.proof === "conflict") return null;
+	const cloud = currentCloudContext(evidence.confirmation, false);
 	const own = cloud && currentProjectRead(evidence.confirmation.client, cloud.own, "cloud", cloud.scope);
 	const shared = cloud && currentProjectRead(evidence.confirmation.client, cloud.shared, "shared", cloud.sharedScope);
-	if (own?.ids.includes(evidence.key) && !own.ordinaryIds?.includes(evidence.key)) return null;
-	if (shared?.ids.includes(evidence.key)) return null;
-	return cloud && own?.ordinaryIds?.includes(evidence.key) && shared ? { key: evidence.key, context: cloud.scope } : undefined;
+	if ((own?.ids.includes(origin.key) && !own.ordinaryIds?.includes(origin.key)) || shared?.ids.includes(origin.key)) {
+		origin.proof = "conflict";
+		return null;
+	}
+	if (own?.ordinaryIds?.includes(origin.key)) {
+		if (origin.proof === "unknown") {
+			origin = { key: origin.key, context: origin.context, proof: "pending" };
+			cloudWorkspaceOrigins.set(workspace, { confirmation: evidence.confirmation, origin });
+		}
+		if (shared) origin.proof = "owned";
+	}
+	return cloud ? origin : undefined;
 }
 
 export function confirmedProjectGroupSnapshot(confirmation: ProjectGroupConfirmation, remotes: RemoteProjectGroupConfirmations = new Map()): ProjectGroupSnapshot {
