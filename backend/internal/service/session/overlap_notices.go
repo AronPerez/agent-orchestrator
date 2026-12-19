@@ -88,61 +88,6 @@ type projectOverlapRadarSignal struct {
 	force     bool
 }
 
-// ReconcileActiveProjectOverlapNotices detects and retries notices without an
-// overlap reader, once for every active project.
-func (s *Service) ReconcileActiveProjectOverlapNotices(ctx context.Context) error {
-	if _, ok := s.store.(projectOverlapNoticeStore); !ok || s.overlapNudger == nil {
-		return nil
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	projectIDs, err := s.activeProjectOverlapIDs(ctx)
-	if err != nil {
-		return err
-	}
-	var (
-		group           sync.WaitGroup
-		limit           = make(chan struct{}, 4)
-		reconcileMu     sync.Mutex
-		reconcileErrors []error
-	)
-	for _, projectID := range projectIDs {
-		group.Add(1)
-		go func(projectID domain.ProjectID) {
-			defer group.Done()
-			select {
-			case limit <- struct{}{}:
-			case <-ctx.Done():
-				return
-			}
-			defer func() { <-limit }()
-			if err := s.ReconcileCurrentProjectOverlapNotices(ctx, projectID); err != nil {
-				reconcileMu.Lock()
-				reconcileErrors = append(reconcileErrors, errors.Errorf("reconcile collision notices for %s: %w", projectID, err))
-				reconcileMu.Unlock()
-			}
-		}(projectID)
-	}
-	group.Wait()
-	return errors.Join(reconcileErrors...)
-}
-
-func (s *Service) activeProjectOverlapIDs(ctx context.Context) ([]domain.ProjectID, error) {
-	topology, err := s.projectOverlapRadarTopology(ctx)
-	if err != nil {
-		return nil, err
-	}
-	projectIDs := make([]domain.ProjectID, 0, len(topology))
-	for projectID, current := range topology {
-		if current.eligible >= 2 {
-			projectIDs = append(projectIDs, projectID)
-		}
-	}
-	sort.Slice(projectIDs, func(i, j int) bool { return projectIDs[i] < projectIDs[j] })
-	return projectIDs, nil
-}
-
 func (s *Service) projectOverlapRadarTopology(ctx context.Context) (map[domain.ProjectID]projectOverlapRadarTopology, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -665,13 +610,6 @@ func (s *Service) logProjectOverlapNoticeError(ctx context.Context, message stri
 	s.logger.WarnContext(ctx, message, "projectID", projectID, "error", err)
 }
 
-// ReconcileCurrentProjectOverlapNotices serializes the authoritative overlap
-// read with delivery reconciliation, making completion order irrelevant.
-func (s *Service) ReconcileCurrentProjectOverlapNotices(ctx context.Context, projectID domain.ProjectID) error {
-	_, err := s.reconcileCurrentProjectOverlapNotices(ctx, projectID)
-	return err
-}
-
 func (s *Service) reconcileCurrentProjectOverlapNotices(ctx context.Context, projectID domain.ProjectID) (projectOverlapNoticeReconcileState, error) {
 	store, ok := s.store.(projectOverlapNoticeStore)
 	if !ok || s.overlapNudger == nil || projectID == "" {
@@ -689,23 +627,6 @@ func (s *Service) reconcileCurrentProjectOverlapNotices(ctx context.Context, pro
 	state, err := s.reconcileProjectOverlapNoticesLocked(ctx, store, result)
 	state.coverageUncertain = len(result.UnavailableSessionIDs) > 0
 	return state, err
-}
-
-// reconcileProjectOverlapNotices is the snapshot-level unit-test boundary.
-// Production callers use ReconcileCurrentProjectOverlapNotices so the fresh
-// read and delivery reconciliation stay under the same per-project lock.
-func (s *Service) reconcileProjectOverlapNotices(ctx context.Context, result ProjectOverlapResult) error {
-	store, ok := s.store.(projectOverlapNoticeStore)
-	if !ok || s.overlapNudger == nil || result.ProjectID == "" {
-		return nil
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	unlock := s.lockProjectOverlapNotices(result.ProjectID)
-	defer unlock()
-	_, err := s.reconcileProjectOverlapNoticesLocked(ctx, store, result)
-	return err
 }
 
 func (s *Service) reconcileProjectOverlapNoticesLocked(ctx context.Context, store projectOverlapNoticeStore, result ProjectOverlapResult) (projectOverlapNoticeReconcileState, error) {

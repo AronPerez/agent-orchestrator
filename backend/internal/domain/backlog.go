@@ -45,15 +45,6 @@ func (s BacklogTaskStatus) Valid() bool {
 	return false
 }
 
-// Terminal reports whether the status is final.
-func (s BacklogTaskStatus) Terminal() bool {
-	switch s {
-	case BacklogFinished, BacklogFailed, BacklogRemoved, BacklogExpired:
-		return true
-	}
-	return false
-}
-
 // BacklogHoldReason is why a project's next task is not being started.
 type BacklogHoldReason string
 
