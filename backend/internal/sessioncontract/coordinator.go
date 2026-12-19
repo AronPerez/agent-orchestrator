@@ -404,6 +404,9 @@ func (c *Coordinator) Sweep(ctx context.Context) error {
 		return err
 	}
 	for _, rec := range sessions {
+		if rec.Goal == "" || rec.TimeboxDeadlineAt == nil {
+			continue
+		}
 		if !c.beginEvaluation(rec.ID) {
 			continue
 		}
