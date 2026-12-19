@@ -29,6 +29,11 @@ vi.mock("../lib/api-client", () => ({
 
 vi.mock("../lib/telemetry", () => ({ captureRendererEvent: captureRendererEventMock }));
 vi.mock("../lib/host-clients", () => ({ clientForHost: () => ({ GET: remoteGetMock }), connectedHosts: () => [], subscribeConnectedHosts: () => () => undefined }));
+vi.mock("react", (importOriginal) => importOriginal<typeof import("react")>());
+vi.mock("@tanstack/react-query", (importOriginal) => importOriginal<typeof import("@tanstack/react-query")>());
+vi.mock("../i18n", (importOriginal) => importOriginal<typeof import("../i18n")>());
+vi.mock("../lib/cloud-cp", (importOriginal) => importOriginal<typeof import("../lib/cloud-cp")>());
+vi.mock("../lib/shared-session-memory", (importOriginal) => importOriginal<typeof import("../lib/shared-session-memory")>());
 
 vi.mock("./useCloudCp", () => ({
 	useCloudCp: () => ({
@@ -54,7 +59,7 @@ vi.mock("./useCloudOrg", () => ({
 }));
 
 import { CloudCpError, type CloudCpSession } from "../lib/cloud-cp";
-import { SHARED_ARTIFACT_RETRY_MS, UNKNOWN_CLOUD_PROJECT_REFETCH_DEBOUNCE_MS, cloudProjectsQueryKey, cloudSessionsQueryKey, refetchCloudProjectsForUnknownSessions, refreshCloudSessionLifecycle, seedCreatedFreestyleSession, toCloudWorkspace, sharedCloudWorkspacesQueryKey, useCloudSessionQuery, useSharedCloudWorkspacesQuery, useWorkspacePolling, useWorkspaceQuery, useWorkspaceScope, useWorkspaceSession, useWorkspaceTraySessions, workspaceQueryKey, workspaceQueryKeyForHost } from "./useWorkspaceQuery";
+let { SHARED_ARTIFACT_RETRY_MS, UNKNOWN_CLOUD_PROJECT_REFETCH_DEBOUNCE_MS, cloudProjectsQueryKey, cloudSessionsQueryKey, refetchCloudProjectsForUnknownSessions, refreshCloudSessionLifecycle, seedCreatedFreestyleSession, toCloudWorkspace, sharedCloudWorkspacesQueryKey, useCloudSessionQuery, useSharedCloudWorkspacesQuery, useWorkspacePolling, useWorkspaceQuery, useWorkspaceScope, useWorkspaceSession, useWorkspaceTraySessions, workspaceQueryKey, workspaceQueryKeyForHost } = await import("./useWorkspaceQuery");
 import { forgetSharedSessions, sessionWasSharedWithYou } from "../lib/shared-session-memory";
 
 it("preserves the existing local and remote workspace cache keys", () => {
@@ -79,7 +84,7 @@ function respondWith(payload: {
 	});
 }
 
-beforeEach(() => {
+beforeEach(async () => {
 	captureRendererEventMock.mockClear();
 	getMock.mockReset();
 	hasTrustedApiBaseUrlMock.mockReset().mockReturnValue(true);
@@ -94,6 +99,8 @@ beforeEach(() => {
 	listSharedProjectSessionsMock.mockReset();
 	listSharedProjectsMock.mockReset().mockResolvedValue({ shared: [] });
 	remoteGetMock.mockReset();
+	vi.resetModules();
+	({ SHARED_ARTIFACT_RETRY_MS, UNKNOWN_CLOUD_PROJECT_REFETCH_DEBOUNCE_MS, cloudProjectsQueryKey, cloudSessionsQueryKey, refetchCloudProjectsForUnknownSessions, refreshCloudSessionLifecycle, seedCreatedFreestyleSession, toCloudWorkspace, sharedCloudWorkspacesQueryKey, useCloudSessionQuery, useSharedCloudWorkspacesQuery, useWorkspacePolling, useWorkspaceQuery, useWorkspaceScope, useWorkspaceSession, useWorkspaceTraySessions, workspaceQueryKey, workspaceQueryKeyForHost } = await import("./useWorkspaceQuery"));
 });
 
 it("reuses current remote lists across three observer mounts", async () => {
