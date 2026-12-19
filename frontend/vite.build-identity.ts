@@ -11,7 +11,7 @@ export function appBuildIdentity(): string {
 		const revision = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
 		if (!revision) return "";
 		let modified = false;
-		try { modified = execFileSync("git", ["status", "--porcelain"], { encoding: "utf8" }).trim() !== ""; } catch { /* Unknown dirtiness retains the revision. */ }
+		try { modified = execFileSync("git", ["diff", "--name-only", "HEAD"], { encoding: "utf8" }).trim() !== ""; } catch { /* Unknown dirtiness retains the revision. */ }
 		return modified ? `${revision}-dirty` : revision;
 	} catch { return ""; }
 }
