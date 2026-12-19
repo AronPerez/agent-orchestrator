@@ -21,6 +21,209 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/sqlitetest"
 )
 
+func TestTicketHandledChatStopGuardsTeardown(t *testing.T) {
+	for _, entry := range []string{"Kill", "RequestKill", "RequestKill background", "RollbackSpawn", "CommitTransfer", "keepWorkspace"} {
+		t.Run(entry, func(t *testing.T) {
+			m, st, _, rec, rt, ws := ticketOwnershipFixture(t, "pending", "live", "matching")
+			ctx := context.Background()
+			workspace := filepath.Join(m.dataDir, "worktrees", "delivered")
+			if err := os.MkdirAll(workspace, 0700); err != nil {
+				t.Fatal(err)
+			}
+			sentinel := filepath.Join(workspace, "sentinel")
+			if err := os.WriteFile(sentinel, []byte("keep"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			rec.Metadata.WorkspacePath = workspace
+			if err := st.UpdateSession(ctx, rec); err != nil {
+				t.Fatal(err)
+			}
+			recovery := trackerIntakeRecoveryForWorkspace(workspaceInfo(rec))
+			recovery.RuntimeLaunchID, recovery.RuntimeHandleIDs = "row-launch", []string{"row-runtime"}
+			recovery.DeliveryPossible = true
+			if err := st.ReserveTrackerIntakeRecovery(ctx, rec.ID, recovery); err != nil {
+				t.Fatal(err)
+			}
+			lcm := lifecycle.New(st, nil)
+			if err := lcm.ApplyActivitySignal(ctx, rec.ID, ports.ActivitySignal{Valid: true, State: domain.ActivityIdle,
+				AgentSessionID: "delivered-native", LaunchID: "row-launch", LatestUserPrompt: "initial task", LatestAssistantUpdate: "delivered"}); err != nil {
+				t.Fatal(err)
+			}
+			rt.fencedResult = ports.FencedProbeResult{}
+			rt.aliveByHandle = map[string]bool{"row-runtime": true}
+			rt.exitedLaunches = map[string]bool{"row-launch": true}
+			if err := m.recordAgentExited(ctx, rec); err != nil {
+				t.Fatal(err)
+			}
+			rec, _, err := st.GetSession(ctx, rec.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := m.checkSessionHealth(ctx, rec); err != nil {
+				t.Fatal(err)
+			}
+			handled, found, err := st.GetTrackerIntakeOwnership(ctx, rec.ID)
+			if err != nil || !found || handled.Pending || handled.Recovery.Failed != "" || !handled.Recovery.DeliveryPossible ||
+				len(handled.Recovery.StoppedAgents) != 1 || !handled.RequiresResourceProof() || !rt.aliveByHandle["row-runtime"] {
+				t.Fatalf("delivered terminal did not become handled with a retained host: %+v found=%t err=%v", handled, found, err)
+			}
+			chat := &recordingLauncher{providerConversationID: "delivered-native"}
+			chat.afterReady = func() { chat.live = true }
+			m.chat = chat
+			m.agents = singleAgent{agent: transitionAgent{}}
+			m.lcm = lcm
+			transition, err := m.StartInterfaceTransition(ctx, rec.ID, domain.SessionModeChat,
+				domain.SessionInterfaceTransitionInterrupt, domain.SessionInterfaceTransitionHistoryStrict)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m.transitionMu.Lock()
+			run := m.transitions[rec.ID]
+			m.transitionMu.Unlock()
+			if run != nil {
+				select {
+				case <-run.done:
+				case <-time.After(5 * time.Second):
+					t.Fatal("terminal to Chat transition did not finish")
+				}
+			}
+			settled, found, err := st.GetSessionInterfaceTransition(ctx, transition.ID)
+			if err != nil || !found || settled.Phase != domain.SessionInterfaceTransitionCompleted ||
+				len(chat.started) != 1 || chat.started[0].ProviderConversationID != "delivered-native" ||
+				chat.started[0].HistoryMode != ports.ChatHistoryRequired || rt.aliveByHandle["row-runtime"] {
+				t.Fatalf("real terminal to Chat switch failed: %+v found=%t err=%v", settled, found, err)
+			}
+			project, _, err := st.GetProject(ctx, string(rec.ProjectID))
+			if err != nil {
+				t.Fatal(err)
+			}
+			marker := filepath.Join(workspace, "cleanup-ran")
+			if entry == "RequestKill background" {
+				project.Config.PreRemove = []string{"touch cleanup-ran"}
+				if err := st.UpsertProject(ctx, project); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var jobs []func()
+			m.runBackground = func(job func()) { jobs = append(jobs, job) }
+			ws.destroyInfoHook = func(info ports.WorkspaceInfo) {
+				if info.Path != workspace {
+					t.Fatalf("teardown targeted a different workspace: %+v", info)
+				}
+				if ws.destroyErr == nil {
+					if err := os.RemoveAll(info.Path); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			transferID := "delivered-transfer"
+			dest := domain.SessionTransferDestination{HostID: "destination", ProjectID: "destination-project", SessionID: "destination-session"}
+			if entry == "CommitTransfer" {
+				if err := transferable(*handled.Session, project); err != nil {
+					t.Fatal(err)
+				}
+				if err := st.RecordPendingTransfer(ctx, rec.ID, domain.SessionMovedTo{
+					TransferID: transferID, HostID: dest.HostID, ProjectID: dest.ProjectID,
+				}, time.Now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before, found, err := st.GetSession(ctx, rec.ID)
+			if err != nil || !found || before.IsTerminated || before.Mode != domain.SessionModeChat ||
+				before.Metadata.ControllerGeneration == "" || !chat.HasLiveChatController(rec.ID) {
+				t.Fatalf("Chat controller not live before stop: %+v found=%t err=%v", before, found, err)
+			}
+			ownership, found, err := st.GetTrackerIntakeOwnership(ctx, rec.ID)
+			if err != nil || !found || ownership.Pending || ownership.Recovery.Failed != "" || len(ownership.Recovery.StoppedAgents) != 1 {
+				t.Fatalf("switch lost handled ownership: %+v found=%t err=%v", ownership, found, err)
+			}
+			chat.stopErr = errors.New("controller stop unconfirmed")
+			switch entry {
+			case "Kill":
+				_, err = m.Kill(ctx, rec.ID)
+			case "RequestKill", "RequestKill background":
+				var result KillResult
+				result, err = m.RequestKill(ctx, rec.ID)
+				if result.Freed || result.CleanupPending {
+					t.Errorf("failed stop accepted cleanup: %+v", result)
+				}
+			case "RollbackSpawn":
+				_, _, err = m.RollbackSpawn(ctx, rec.ID)
+			case "CommitTransfer":
+				_, err = m.CommitTransfer(ctx, rec.ID, transferID, dest)
+			case "keepWorkspace":
+				_, err = m.kill(ctx, rec.ID, keepWorkspace)
+			}
+			if !errors.Is(err, ports.ErrChatRecoveryInconclusive) {
+				t.Errorf("unconfirmed Chat stop did not refuse teardown: %v", err)
+			}
+			after, found, err := st.GetSession(ctx, rec.ID)
+			if err != nil || !found || !reflect.DeepEqual(before, after) {
+				t.Errorf("failed stop changed the live row: terminated=%t revision=%d/%d found=%t err=%v", after.IsTerminated, before.Revision, after.Revision, found, err)
+			}
+			afterOwner, found, err := st.GetTrackerIntakeOwnership(ctx, rec.ID)
+			if err != nil || !found || !reflect.DeepEqual(ownership, afterOwner) {
+				t.Errorf("failed stop changed ownership evidence: %+v found=%t err=%v", afterOwner, found, err)
+			}
+			if len(chat.stopped) != 1 || !chat.HasLiveChatController(rec.ID) || ws.destroyed != 0 || ws.stashCalls != 0 || len(jobs) != 0 {
+				t.Errorf("failed stop had teardown effects: stops=%v live=%t destroy=%d stash=%d background=%d", chat.stopped, chat.live, ws.destroyed, ws.stashCalls, len(jobs))
+			}
+			if data, err := os.ReadFile(sentinel); err != nil || string(data) != "keep" {
+				t.Errorf("failed stop removed live workspace: data=%q err=%v", data, err)
+			}
+			if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("failed stop ran cleanup commands: %v", err)
+			}
+			if entry == "CommitTransfer" {
+				if _, err := os.Stat(filepath.Join(m.dataDir, "transfers", transferID, "cleanup.json")); err != nil {
+					t.Errorf("failed stop finished transfer archive cleanup: %v", err)
+				}
+			}
+			if t.Failed() {
+				return
+			}
+			if result, err := m.Cleanup(ctx, rec.ProjectID); err != nil || len(result.Cleaned)+len(result.AlreadyGone)+len(result.Skipped) != 0 {
+				t.Fatalf("cleanup revisited the live row: %+v err=%v", result, err)
+			}
+			if err := m.ReconcileWorkspaceCleanup(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := m.DeleteSession(ctx, rec.ID, true); !errors.Is(err, ErrSessionNotTerminated) {
+				t.Fatalf("cleanup-first delete accepted a live row: %v", err)
+			}
+			if _, refusal := m.cleanupWorkspaceUnderGate(ctx, after, workspaceInfo(after)); !refusal.refused() {
+				t.Fatal("requested cleanup accepted a live Chat controller")
+			}
+			preserved, found, err := st.GetTrackerIntakeOwnership(ctx, rec.ID)
+			if err != nil || !found || !reflect.DeepEqual(ownership, preserved) || ws.destroyed != 0 || len(jobs) != 0 {
+				t.Fatalf("cleanup routes changed live ownership: %+v found=%t destroy=%d background=%d err=%v", preserved, found, ws.destroyed, len(jobs), err)
+			}
+			if data, err := os.ReadFile(sentinel); err != nil || string(data) != "keep" {
+				t.Fatalf("cleanup routes removed live workspace: data=%q err=%v", data, err)
+			}
+			chat.stopErr, chat.live = nil, false
+			if entry == "CommitTransfer" {
+				if _, err := m.CommitTransfer(ctx, rec.ID, transferID, dest); err != nil {
+					t.Fatal(err)
+				}
+			} else if freed, err := m.Kill(ctx, rec.ID); err != nil || !freed {
+				t.Fatalf("confirmed stop did not permit cleanup: freed=%t err=%v", freed, err)
+			}
+			ended, found, err := st.GetSession(ctx, rec.ID)
+			if err != nil || !found || !ended.IsTerminated || len(chat.stopped) != 2 || ws.destroyed != 1 || ws.stashCalls != 0 {
+				t.Fatalf("confirmed cleanup failed: terminated=%t stops=%v destroy=%d stash=%d err=%v", ended.IsTerminated, chat.stopped, ws.destroyed, ws.stashCalls, err)
+			}
+			if _, err := os.Stat(workspace); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("confirmed cleanup left the workspace: %v", err)
+			}
+			finalOwner, found, err := st.GetTrackerIntakeOwnership(ctx, rec.ID)
+			if err != nil || !found || finalOwner.Pending || finalOwner.Recovery.Failed != "" || !reflect.DeepEqual(ownership.Recovery, finalOwner.Recovery) {
+				t.Fatalf("cleanup changed handled claim semantics: %+v found=%t err=%v", finalOwner, found, err)
+			}
+		})
+	}
+}
+
 func TestTicketOwnershipActionsBeforeSideEffects(t *testing.T) {
 	for _, state := range []string{"pending", "failed"} {
 		for _, row := range []string{"missing", "terminated", "live"} {

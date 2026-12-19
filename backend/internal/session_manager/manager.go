@@ -4314,7 +4314,7 @@ func (m *Manager) kill(ctx context.Context, id domain.SessionID, cleanup killCle
 	} else if err := m.stopSessionController(ctx, rec); err != nil {
 		return KillResult{}, errors.Errorf("kill %s: runtime: %w", id, err)
 	}
-	if ownedIntake && !externalOwnerStopped {
+	if trackedIntake && !externalOwnerStopped {
 		return KillResult{}, errors.Errorf("kill %s: controller stop unconfirmed: %w", id, ports.ErrChatRecoveryInconclusive)
 	}
 	if externalOwnerStopped && !capacityRecorded {
