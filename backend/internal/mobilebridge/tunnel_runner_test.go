@@ -555,6 +555,13 @@ func TestTunnelRunnerDropsAFixedAddressAOCloudWithdrew(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- r.runOnce(ctx) }()
+	for deadline := time.Now().Add(10 * time.Second); r.Runtime.UnsettledHostname() != "h-test.example.dev"; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			cancel()
+			<-done
+			t.Fatalf("fixed connector never registered: %+v", r.Runtime.Snapshot())
+		}
+	}
 	// Still handed out: the connector keeps running.
 	time.Sleep(150 * time.Millisecond)
 	select {
