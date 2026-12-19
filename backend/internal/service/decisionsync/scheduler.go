@@ -244,10 +244,20 @@ func (w *peerWorker) waitLoop(ctx context.Context) {
 				}
 			}
 			if res.Empty && w.s.deps.Now().Sub(started) < quickEmptyWait {
+				var recovered <-chan struct{}
+				if res.More {
+					recovered = w.healthy
+				}
 				select {
 				case <-ctx.Done():
 					return
 				case <-w.s.deps.After(idleInterval):
+				case <-recovered:
+					select {
+					case <-ctx.Done():
+						return
+					case <-w.s.deps.After(pokeDelay):
+					}
 				}
 			}
 		}
