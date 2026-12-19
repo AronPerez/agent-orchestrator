@@ -24,6 +24,8 @@ import (
 // CDC is captured by DB triggers (migration 0001), NOT by this layer: the store
 // never writes change_log, it only reads it for the CDC poller.
 type Store struct {
+	decisionWait *decisionWaitState
+
 	stopTimestampRepair   func()
 	writeDB               *sql.DB
 	readDB                *sql.DB
@@ -218,11 +220,12 @@ func (s *Store) conversationReader(ctx context.Context) *gen.Queries {
 // NewStore wraps an opened writer + reader *sql.DB (see Open) as a Store.
 func NewStore(writeDB, readDB *sql.DB) *Store {
 	return &Store{
-		writeDB: writeDB,
-		readDB:  readDB,
-		qw:      gen.New(utcTimes{writeDB}),
-		qr:      gen.New(utcTimes{readDB}),
-		writeMu: newContextMutex(),
+		decisionWait: newDecisionWaitState(),
+		writeDB:      writeDB,
+		readDB:       readDB,
+		qw:           gen.New(utcTimes{writeDB}),
+		qr:           gen.New(utcTimes{readDB}),
+		writeMu:      newContextMutex(),
 	}
 }
 
@@ -247,6 +250,7 @@ func (s *Store) StartTimestampRepair(repair func(context.Context) error) {
 
 // Close closes every pool.
 func (s *Store) Close() error {
+	s.SetDecisionWaitAvailable(false)
 	if s.stopTimestampRepair != nil {
 		s.stopTimestampRepair()
 	}
@@ -289,8 +293,16 @@ func (s *Store) inTxDB(ctx context.Context, what string, fn func(*gen.Queries, g
 		return errors.Errorf("begin %s: %w", what, err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := fn(s.txQueries(tx), utcTimes{tx}); err != nil {
+	q := s.txQueries(tx)
+	s.beginDecisionWaitTransaction(q)
+	defer s.endDecisionWaitTransaction(q, false)
+	if err := fn(q, utcTimes{tx}); err != nil {
 		return errors.Errorf("%s: %w", what, err)
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		s.resetDecisionWaitAfterCommitError(q)
+		return err
+	}
+	s.endDecisionWaitTransaction(q, true)
+	return nil
 }

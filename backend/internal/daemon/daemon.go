@@ -336,6 +336,7 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 	if err != nil {
 		return err
 	}
+	store.SetDecisionWaitAvailable(dataDirLock != nil)
 	defer func() { _ = store.Close() }()
 	if _, err := store.RequeueClaimedReports(context.Background()); err != nil {
 		return errors.Errorf("recover report delivery claims: %w", err)

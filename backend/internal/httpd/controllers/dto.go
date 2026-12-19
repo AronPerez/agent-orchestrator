@@ -4484,6 +4484,8 @@ type DecisionSyncHead struct {
 
 // DecisionSyncExchangeRequest asks the peer for entries the sender lacks.
 type DecisionSyncExchangeRequest struct {
+	WaitAfter *DecisionSyncWaitState `json:"waitAfter,omitempty"`
+
 	Protocol     int                         `json:"protocol"`
 	HostID       string                      `json:"hostId" description:"The sender's host id; must match the credential's peer."`
 	MachineLabel string                      `json:"machineLabel,omitempty"`
@@ -4494,6 +4496,8 @@ type DecisionSyncExchangeRequest struct {
 
 // DecisionSyncExchangeResponse is one page of entries the sender lacks.
 type DecisionSyncExchangeResponse struct {
+	WaitState *DecisionSyncWaitState `json:"waitState,omitempty"`
+
 	Protocol     int                         `json:"protocol"`
 	HostID       string                      `json:"hostId"`
 	MachineLabel string                      `json:"machineLabel"`

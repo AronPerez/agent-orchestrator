@@ -81,6 +81,8 @@ type WireHead struct {
 
 // WireExchangeRequest is DecisionSyncExchangeRequest on the wire.
 type WireExchangeRequest struct {
+	WaitAfter *WireWaitState `json:"waitAfter,omitempty"`
+
 	Protocol     int                 `json:"protocol"`
 	HostID       string              `json:"hostId"`
 	MachineLabel string              `json:"machineLabel,omitempty"`
@@ -91,6 +93,8 @@ type WireExchangeRequest struct {
 
 // WireExchangeResponse is DecisionSyncExchangeResponse on the wire.
 type WireExchangeResponse struct {
+	WaitState *WireWaitState `json:"waitState,omitempty"`
+
 	Protocol     int                 `json:"protocol"`
 	HostID       string              `json:"hostId"`
 	MachineLabel string              `json:"machineLabel"`

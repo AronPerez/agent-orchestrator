@@ -241,17 +241,29 @@ func (r *httpRemote) Exchange(ctx context.Context, req ExchangeRequest) (Exchang
 		have = map[string]int64{}
 	}
 	var out WireExchangeResponse
+	var after *WireWaitState
+	if req.Protocol == domain.DecisionWaitProtocol {
+		after = waitStateToWire(req.WaitAfter)
+	}
 	if err := r.client.post(ctx, timeout, r.peer.URL+"/api/v1/decision-sync/exchange", r.peer.HostID, r.peer.Token, WireExchangeRequest{
 		Protocol: req.Protocol, HostID: req.HostID, MachineLabel: req.MachineLabel,
 		Have: have, Heads: headsToWire(req.Heads), WaitSeconds: req.WaitSeconds,
+		WaitAfter: after,
 	}, &out); err != nil {
-		return ExchangeResponse{}, err
+		return ExchangeResponse{}, decisionWaitRemoteError(err)
 	}
-	return ExchangeResponse{
-		Protocol: out.Protocol, HostID: out.HostID, MachineLabel: out.MachineLabel,
+	resp := ExchangeResponse{
+		WaitState: waitStateFromWire(out.WaitState),
+		Protocol:  out.Protocol, HostID: out.HostID, MachineLabel: out.MachineLabel,
 		Entries: FromWireEntries(out.Entries), More: out.More, Have: out.Have,
 		Heads: headsFromWire(out.Heads), ServerTime: out.ServerTime,
-	}, nil
+	}
+	if req.Protocol == domain.DecisionWaitProtocol {
+		if err := validateExchangeResponse(req.Protocol, r.peer.HostID, resp); err != nil {
+			return ExchangeResponse{}, err
+		}
+	}
+	return resp, nil
 }
 
 // OriginIDs implements Remote.

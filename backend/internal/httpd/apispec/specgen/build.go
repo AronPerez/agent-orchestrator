@@ -205,6 +205,8 @@ var schemaNames = map[string]string{ //nolint:gosec // Public OpenAPI type names
 	"ControllersDecisionSyncHead":                          "DecisionSyncHead",
 	"ControllersDecisionSyncExchangeRequest":               "DecisionSyncExchangeRequest",
 	"ControllersDecisionSyncExchangeResponse":              "DecisionSyncExchangeResponse",
+	"ControllersDecisionSyncWaitState":                     "DecisionSyncWaitState",
+	"ControllersDecisionSyncWaitCheckpoint":                "DecisionSyncWaitCheckpoint",
 	"ControllersDecisionSyncPushRequest":                   "DecisionSyncPushRequest",
 	"ControllersDecisionSyncOriginIDsRequest":              "DecisionSyncOriginIDsRequest",
 	"ControllersDecisionSyncOriginIDsResponse":             "DecisionSyncOriginIDsResponse",

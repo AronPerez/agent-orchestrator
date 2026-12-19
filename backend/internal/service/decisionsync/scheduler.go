@@ -126,12 +126,16 @@ func (s *Scheduler) Refresh() {
 	linked := map[string]bool{}
 	for _, peer := range s.deps.Links.Linked() {
 		linked[peer.HostID] = true
-		if _, running := s.workers[peer.HostID]; running {
-			continue
+		if existing, running := s.workers[peer.HostID]; running {
+			if sameDecisionWaitLink(existing.waitState.peer, peer) {
+				continue
+			}
+			existing.cancel()
 		}
 		ctx, cancel := context.WithCancel(s.ctx)
 		w := &peerWorker{
-			s: s, hostID: peer.HostID, cancel: cancel,
+			waitState: &peerWaitState{peer: peer},
+			s:         s, hostID: peer.HostID, cancel: cancel,
 			poke: make(chan struct{}, 1), now: make(chan syncRequest), healthy: make(chan struct{}, 1),
 		}
 		s.workers[peer.HostID] = w
@@ -205,6 +209,8 @@ type syncRequest struct {
 }
 
 type peerWorker struct {
+	waitState *peerWaitState
+
 	s        *Scheduler
 	hostID   string
 	cancel   context.CancelFunc
@@ -221,11 +227,21 @@ type peerWorker struct {
 // the peer cannot reach this machine. Any failure ends the loop until the
 // next successful sync; the timer and backoff cover the gap.
 func (w *peerWorker) waitLoop(ctx context.Context) {
+	var afterSuccess uint64
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-w.healthy:
+		}
+		if w.waitCapability() == domain.DecisionWaitProtocol {
+			generation := w.waitSuccess()
+			if generation <= afterSuccess {
+				continue
+			}
+			afterSuccess = generation
+			w.waitVerifiedLoop(ctx)
+			continue
 		}
 		for ctx.Err() == nil {
 			peer, ok := w.s.deps.Links.Get(w.hostID)
@@ -299,7 +315,7 @@ func (w *peerWorker) sync(ctx context.Context) SyncResult {
 	}
 	syncCtx, cancel := context.WithTimeout(ctx, syncTimeout)
 	defer cancel()
-	out, err := w.s.deps.Engine.Sync(syncCtx, w.hostID, w.s.deps.Remote(peer))
+	out, err := w.s.deps.Engine.Sync(syncCtx, w.hostID, w.waitRemote(w.s.deps.Remote(peer)))
 	result.Outcome, result.Label = out, peer.Label
 	if result.Label == "" {
 		result.Label = out.PeerLabel
@@ -316,6 +332,7 @@ func (w *peerWorker) sync(ctx context.Context) SyncResult {
 		w.s.deps.Log.Info("decision sync failed", "peer", w.hostID, "code", result.ErrorCode, "failures", w.failures)
 	} else {
 		w.failures = 0
+		w.noteWaitSuccess()
 		select {
 		case w.healthy <- struct{}{}:
 		default:
