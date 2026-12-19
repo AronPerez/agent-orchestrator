@@ -73,20 +73,36 @@ func CurrentBuild() Build {
 // genuinely mismatched build is still rejected.
 func BuildIdentity() string { return CurrentBuild().Identity }
 
-// vcsBuildIdentity reads Go's VCS stamp: the revision, suffixed "-dirty" when
-// the working tree had uncommitted changes.
+// vcsBuildIdentity accepts only a clean revision proven by Go build metadata.
 func vcsBuildIdentity() string {
 	info, ok := debug.ReadBuildInfo()
-	if !ok {
+	if !ok || info == nil {
 		return ""
 	}
 	var revision, modified string
+	var revisionSeen, modifiedSeen bool
 	for _, s := range info.Settings {
 		switch s.Key {
 		case "vcs.revision":
+			if revisionSeen {
+				return ""
+			}
+			revisionSeen = true
 			revision = s.Value
 		case "vcs.modified":
+			if modifiedSeen {
+				return ""
+			}
+			modifiedSeen = true
 			modified = s.Value
+		}
+	}
+	if modified != "false" || len(revision) != 40 && len(revision) != 64 {
+		return ""
+	}
+	for _, char := range revision {
+		if !(char >= '0' && char <= '9' || char >= 'a' && char <= 'f') {
+			return ""
 		}
 	}
 	return formatBuildIdentity(revision, modified)

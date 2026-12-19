@@ -172,9 +172,11 @@ fi
 # the build succeeds, the daemon ships, and /healthz reports source "unknown"
 # forever. That is how the app-bundled daemon came to have no build identity.
 build_stamp=""
-if git_rev="$(git -C "${repo_root}" rev-parse HEAD 2>/dev/null)"; then
+if git_rev="$(git -C "${repo_root}" rev-parse HEAD 2>/dev/null)" &&
+  [[ -n "${git_rev}" ]] &&
+  git_status="$(git -C "${repo_root}" status --porcelain --untracked-files=no --ignore-submodules=untracked 2>/dev/null)"; then
   build_stamp="${git_rev}"
-  if ! git -C "${repo_root}" diff --quiet HEAD 2>/dev/null; then
+  if [[ -n "${git_status}" ]]; then
     build_stamp="${build_stamp}-dirty"
   fi
 fi

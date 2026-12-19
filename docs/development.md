@@ -101,6 +101,34 @@ Co-authored-by: Contributor Name <contributor@example.com>"
 
 ### Build
 
+For a supported local daemon build and installation with a trustworthy source
+identity, run the stamping script from the repository root:
+
+```bash
+./scripts/daemon-build.sh
+```
+
+This is an installer, not a build-only command. When frontend tooling is
+present, it builds the embedded web UI and may run `npm ci` to refresh stale
+frontend or product UI dependencies. It then builds the daemon and installs or
+links `ao` on your PATH. Its build-time stamp detects tracked index and
+working-tree changes while ignoring untracked files.
+The desktop daemon build script uses the same identity policy.
+A `-dirty` suffix distinguishes tracked modifications from clean state; it does
+not distinguish two different dirty trees.
+
+Plain `go build` remains useful for compilation checks, but its embedded VCS
+metadata combines tracked and untracked changes into one modified flag. An
+unstamped build reports a known revision only when that flag is exactly false
+and its revision is usable. Modified, missing, or malformed VCS metadata produces
+an unknown identity: `ao doctor` warns, including for actual tracked changes.
+Warnings alone do not fail `ao doctor`; other failing checks still do.
+Desktop attachment retains its strict executable or AppImage path fallback;
+matching paths establish the install location, not matching source identities.
+Use the stamping script when you need trustworthy local build comparisons.
+
+For a compilation check only:
+
 ```bash
 cd backend
 go build ./...
