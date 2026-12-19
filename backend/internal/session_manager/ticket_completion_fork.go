@@ -4,6 +4,7 @@ import (
 	"context"
 	"reflect"
 	"strings"
+	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
@@ -25,17 +26,24 @@ func ticketStoppedAgent(r domain.TrackerIntakeRecoveryReservation, owner domain.
 }
 
 func (m *Manager) ticketRuntimeProof(ctx context.Context, o domain.TrackerIntakeOwnership, owner domain.TrackerIntakeOwner) (bool, bool) {
-	if m.runtime == nil || owner.Unknown || owner.Controller != "" {
-		return false, false
-	}
-	probe := m.runtime.ProbeFencedRuntime(ctx, ports.FencedRuntimeRef{Handle: ports.RuntimeHandle{ID: owner.HandleID}, SessionID: o.SessionID, Generation: owner.LaunchID})
+	probe, absent := m.ticketRuntimeEvidence(ctx, o.SessionID, owner)
 	if probe.Liveness != ports.FencedDead || (probe.Reason != ports.FencedReasonExactAbsent && probe.Reason != ports.FencedReasonExactExited && probe.Reason != ports.FencedReasonBackendAbsent) {
 		return false, false
 	}
-	alive, err := m.runtime.IsAlive(ctx, ports.RuntimeHandle{ID: owner.HandleID})
-	absent := err == nil && !alive
 	publishedExit := o.Session != nil && o.IsCurrent(owner) && o.Session.Metadata.RuntimeHandleID == owner.HandleID && o.Session.Metadata.RuntimeLaunchID == owner.LaunchID && o.Session.Activity.State == domain.ActivityExited
 	return absent || probe.Reason == ports.FencedReasonExactExited || publishedExit, absent
+}
+
+func (m *Manager) ticketRuntimeEvidence(ctx context.Context, id domain.SessionID, owner domain.TrackerIntakeOwner) (ports.FencedProbeResult, bool) {
+	if m.runtime == nil || owner.Unknown || owner.Controller != "" {
+		return ports.FencedProbeResult{}, false
+	}
+	probe := m.runtime.ProbeFencedRuntime(ctx, ports.FencedRuntimeRef{Handle: ports.RuntimeHandle{ID: owner.HandleID}, SessionID: id, Generation: owner.LaunchID})
+	if probe.Liveness != ports.FencedDead || (probe.Reason != ports.FencedReasonExactAbsent && probe.Reason != ports.FencedReasonExactExited && probe.Reason != ports.FencedReasonBackendAbsent) {
+		return probe, false
+	}
+	alive, err := m.runtime.IsAlive(ctx, ports.RuntimeHandle{ID: owner.HandleID})
+	return probe, err == nil && !alive
 }
 
 func (m *Manager) ticketRuntimeAbsent(ctx context.Context, id domain.SessionID, owner domain.TrackerIntakeOwner) bool {
@@ -148,50 +156,116 @@ func ticketLegacyStopHint(o domain.TrackerIntakeOwnership) bool {
 	return r.StopProofPending || r.CapacityReleased || r.ReleasedRuntimeLaunchID != "" || len(r.ReleasedRuntimeHandleIDs) > 0 || r.ReleasedControllerGeneration != "" || r.RuntimeTeardownCompletedLaunchID != "" || len(r.RuntimeTeardownCompletedHandleIDs) > 0 || (o.Session != nil && o.Session.RuntimeReleased())
 }
 
+type ticketExitRetry struct {
+	owner  domain.SessionRecord
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
 // SessionAgentExited records capacity proof for an interrupted ticket's stopped agents.
 func (m *Manager) SessionAgentExited(ctx context.Context, rec domain.SessionRecord) error {
-	if rec.IssueID == "" || m.SessionMutationInProgress(rec.ID) {
+	if rec.IssueID == "" || m.backgroundContext.Err() != nil {
 		return nil
+	}
+	m.ticketExitRetryMu.Lock()
+	if prior := m.ticketExitRetries[rec.ID]; prior != nil {
+		if prior.owner.Metadata.RuntimeHandleID == rec.Metadata.RuntimeHandleID && prior.owner.Metadata.RuntimeLaunchID == rec.Metadata.RuntimeLaunchID {
+			m.ticketExitRetryMu.Unlock()
+			return nil
+		}
+		prior.cancel()
+	}
+	workerCtx, cancel := context.WithCancel(m.backgroundContext)
+	run := &ticketExitRetry{owner: rec, cancel: cancel, done: make(chan struct{})}
+	if m.ticketExitRetries == nil {
+		m.ticketExitRetries = make(map[domain.SessionID]*ticketExitRetry)
+	}
+	m.ticketExitRetries[rec.ID] = run
+	m.ticketExitRetryMu.Unlock()
+	attemptCtx, cancelAttempt := context.WithCancel(ctx)
+	stopCancellation := context.AfterFunc(workerCtx, cancelAttempt)
+	retry, err := m.observeTicketAgentExit(attemptCtx, rec)
+	stopCancellation()
+	cancelAttempt()
+	if !retry || workerCtx.Err() != nil {
+		m.finishTicketExitRetry(rec.ID, run)
+		return err
+	}
+	go m.retryTicketAgentExit(workerCtx, rec, run)
+	return err
+}
+
+func (m *Manager) finishTicketExitRetry(id domain.SessionID, run *ticketExitRetry) {
+	run.cancel()
+	m.ticketExitRetryMu.Lock()
+	if m.ticketExitRetries[id] == run {
+		delete(m.ticketExitRetries, id)
+	}
+	m.ticketExitRetryMu.Unlock()
+	close(run.done)
+}
+
+func (m *Manager) retryTicketAgentExit(ctx context.Context, rec domain.SessionRecord, run *ticketExitRetry) {
+	defer m.finishTicketExitRetry(rec.ID, run)
+	for _, delay := range []time.Duration{100 * time.Millisecond, 250 * time.Millisecond, 500 * time.Millisecond, time.Second, 2 * time.Second, 4 * time.Second} {
+		if err := sleepContext(ctx, delay); err != nil {
+			return
+		}
+		attemptCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		retry, _ := m.observeTicketAgentExit(attemptCtx, rec)
+		cancel()
+		if !retry {
+			return
+		}
+	}
+}
+
+func (m *Manager) observeTicketAgentExit(ctx context.Context, rec domain.SessionRecord) (bool, error) {
+	if m.SessionMutationInProgress(rec.ID) {
+		return true, nil
 	}
 	if err := m.beginAgentOperation(ctx, rec.ID, agentOperationReconcile); err != nil {
 		if errors.Is(err, errAgentOperationInProgress) {
-			return nil
+			return true, nil
 		}
-		return err
+		return true, err
 	}
 	defer m.endAgentOperation(rec.ID, agentOperationReconcile)
 	o, found, err := m.store.GetTrackerIntakeOwnership(ctx, rec.ID)
-	if err != nil || !found {
-		return err
+	if err != nil {
+		return true, err
+	}
+	if !found {
+		return false, nil
 	}
 	if (!o.Pending && o.Recovery.Failed == "") || o.Session == nil || o.Session.IsTerminated ||
 		o.Session.ProjectID != rec.ProjectID || o.Session.IssueID != rec.IssueID || o.Session.Harness != rec.Harness ||
 		o.Session.Mode != rec.Mode || o.Session.Metadata.RuntimeHandleID != rec.Metadata.RuntimeHandleID ||
 		o.Session.Metadata.RuntimeLaunchID != rec.Metadata.RuntimeLaunchID || o.Session.Metadata.ControllerGeneration != rec.Metadata.ControllerGeneration ||
 		o.Session.Activity.State != domain.ActivityExited {
-		return nil
+		return false, nil
 	}
 	proof, err := m.ticketExitCapacityProof(ctx, o)
 	if errors.Is(err, ports.ErrRuntimeProbeInconclusive) {
-		return nil
+		return true, nil
 	}
 	if err != nil {
-		return err
+		return true, err
 	}
 	if reflect.DeepEqual(o.Recovery, o.WithOwnerProof(proof).Recovery) {
-		return nil
+		return false, nil
 	}
 	if err := m.store.RecordTrackerIntakeOwnerProofs(ctx, o, proof); err != nil {
-		return err
+		return true, err
 	}
 	current, found, err := m.store.GetTrackerIntakeOwnership(ctx, rec.ID)
 	if err != nil {
-		return err
+		return true, err
 	}
 	if !found || !ticketOwnershipProofMatches(o, proof, current) || current.HoldsCapacity() {
-		return errors.WithStack(ports.ErrRuntimeProbeInconclusive)
+		return false, errors.WithStack(ports.ErrRuntimeProbeInconclusive)
 	}
-	return nil
+	return false, nil
 }
 
 func (m *Manager) ticketExitCapacityProof(ctx context.Context, o domain.TrackerIntakeOwnership) (domain.TrackerIntakeRecoveryReservation, error) {
@@ -200,8 +274,10 @@ func (m *Manager) ticketExitCapacityProof(ctx context.Context, o domain.TrackerI
 		if owner.Released || owner.Stopped {
 			continue
 		}
-		dead, absent := m.ticketRuntimeProof(ctx, domain.TrackerIntakeOwnership{SessionID: o.SessionID}, owner)
-		if !dead {
+		probe, absent := m.ticketRuntimeEvidence(ctx, o.SessionID, owner)
+		reportedOwner := o.Session != nil && o.IsCurrent(owner) && owner.HandleID == o.Session.Metadata.RuntimeHandleID && owner.LaunchID == o.Session.Metadata.RuntimeLaunchID
+		if probe.Liveness != ports.FencedDead || (probe.Reason != ports.FencedReasonExactAbsent && probe.Reason != ports.FencedReasonExactExited && probe.Reason != ports.FencedReasonBackendAbsent) ||
+			(!absent && probe.Reason != ports.FencedReasonExactExited && !(probe.Reason == ports.FencedReasonExactAbsent && reportedOwner)) {
 			return proof, errors.WithStack(ports.ErrRuntimeProbeInconclusive)
 		}
 		if absent {

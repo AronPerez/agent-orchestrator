@@ -483,6 +483,9 @@ type conversationSettingsStore interface {
 // Manager coordinates internal session spawn, restore, kill, and cleanup over
 // the outbound ports. User-facing read-model assembly lives in the service package.
 type Manager struct {
+	ticketExitRetryMu sync.Mutex
+	ticketExitRetries map[domain.SessionID]*ticketExitRetry
+
 	startupTrackerIntakeCutoff       time.Time
 	startupTrackerIntakeMu           sync.Mutex
 	startupTrackerIntakeLoaded       bool

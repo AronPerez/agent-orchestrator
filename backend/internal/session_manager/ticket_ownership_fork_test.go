@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sync"
 	"testing"
 	"time"
 
@@ -2218,7 +2219,7 @@ func TestTicketInterruptedLaunchExitAdmitsWaitingTicket(t *testing.T) {
 
 func TestTicketInterruptedExitRequiresEveryExactOwner(t *testing.T) {
 	for _, state := range []string{"pending", "failed"} {
-		for _, condition := range []string{"all exited", "all absent", "live candidate", "launching candidate", "launching current owner", "unknown candidate", "replacement candidate", "missing launch", "partial teardown", "unproved controller", "stale event", "missing event identity", "untrusted row flag", "released row flag", "mutation", "successful launch", "unrelated session"} {
+		for _, condition := range []string{"all exited", "all absent", "live candidate", "launching candidate", "launching current state signal", "completed row reserved launching", "unknown candidate", "replacement candidate", "missing launch", "partial teardown", "unproved controller", "stale event", "missing event identity", "untrusted row flag", "released row flag", "mutation", "successful launch", "unrelated session"} {
 			t.Run(state+"/"+condition, func(t *testing.T) {
 				ctx := context.Background()
 				m, st, db, rec, rt, ws := ticketOwnershipFixture(t, "pending", "live", "matching")
@@ -2240,8 +2241,14 @@ func TestTicketInterruptedExitRequiresEveryExactOwner(t *testing.T) {
 					rt.fencedResults["candidate-runtime"] = ports.FencedProbeResult{Liveness: ports.FencedAlive, Reason: ports.FencedReasonExactMatch}
 				case "launching candidate":
 					rt.fencedResults["candidate-runtime"] = ports.FencedProbeResult{Liveness: ports.FencedDead, Reason: ports.FencedReasonExactAbsent}
-				case "launching current owner":
+				case "launching current state signal":
+					signal.Event = "liveness-probe"
 					rt.fencedResults["row-runtime"] = ports.FencedProbeResult{Liveness: ports.FencedDead, Reason: ports.FencedReasonExactAbsent}
+				case "completed row reserved launching":
+					r.CompletedOwners = []domain.TrackerIntakeStoppedOwner{{HandleID: "row-runtime", LaunchID: "row-launch"}}
+					r.RuntimeLaunchID, r.RuntimeHandleIDs = "reserved-launch", []string{"candidate-runtime"}
+					rt.aliveByHandle["row-runtime"] = false
+					rt.fencedResults["candidate-runtime"] = ports.FencedProbeResult{Liveness: ports.FencedDead, Reason: ports.FencedReasonExactAbsent}
 				case "unknown candidate":
 					rt.fencedResults["candidate-runtime"] = ports.FencedProbeResult{Liveness: ports.FencedUnknown, Reason: ports.FencedReasonProbeFailed}
 				case "replacement candidate":
@@ -2322,6 +2329,12 @@ func TestTicketInterruptedExitRequiresEveryExactOwner(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
+				if condition == "launching current state signal" {
+					current, found, err := st.GetSession(ctx, rec.ID)
+					if err != nil || !found || current.Activity.State != domain.ActivityExited {
+						t.Fatalf("launching-state control never accepted its non-child-exit signal: %+v found=%t err=%v", current, found, err)
+					}
+				}
 				for range 2 {
 					if err := watcher.Poll(ctx); err != nil {
 						t.Fatal(err)
@@ -2353,6 +2366,9 @@ func TestTicketInterruptedExitRequiresEveryExactOwner(t *testing.T) {
 				if condition == "all absent" && (len(proof.CompletedOwners) != 2 || len(proof.StoppedAgents) != 0) {
 					t.Fatalf("independent host absence lost completed-resource proof: %+v", proof)
 				}
+				if condition == "completed row reserved launching" && (len(proof.CompletedOwners) != 1 || !proof.HasStoppedOwner("row-runtime", "row-launch", "") || len(proof.StoppedAgents) != 0) {
+					t.Fatalf("old row exit changed the launching replacement's proof: %+v", proof)
+				}
 				if released {
 					reserved, err := m.ticketWorkspaceReserved(ctx, "mer", rec.Metadata.WorkspacePath, "another-session")
 					if err != nil || !reserved || (state == "failed") != (proof.Failed != "") {
@@ -2366,6 +2382,9 @@ func TestTicketInterruptedExitRequiresEveryExactOwner(t *testing.T) {
 				if rt.created != 0 || rt.destroyed != 0 || ws.destroyed != 0 {
 					t.Fatal("stop observation mutated runtime or workspace")
 				}
+				if (condition == "successful launch" || condition == "unrelated session") && len(rt.fencedRefs) != 0 {
+					t.Fatal("ordinary exit performed ticket recovery probes")
+				}
 			})
 		}
 	}
@@ -2373,11 +2392,15 @@ func TestTicketInterruptedExitRequiresEveryExactOwner(t *testing.T) {
 
 type ticketExitWriteFailureStore struct {
 	Store
+	mu   sync.Mutex
 	fail bool
 }
 
 func (s *ticketExitWriteFailureStore) RecordTrackerIntakeOwnerProofs(ctx context.Context, owner domain.TrackerIntakeOwnership, proof domain.TrackerIntakeRecoveryReservation) error {
-	if s.fail {
+	s.mu.Lock()
+	fail := s.fail
+	s.mu.Unlock()
+	if fail {
 		return errors.New("stop proof write unavailable")
 	}
 	return s.Store.RecordTrackerIntakeOwnerProofs(ctx, owner, proof)
@@ -2393,10 +2416,10 @@ func TestTicketInterruptedExitRetriesAcceptedSameState(t *testing.T) {
 				lcm.SetSessionOperationGate(m)
 				wrapped := &ticketExitWriteFailureStore{Store: st, fail: obstacle == "failed ledger write"}
 				m.store = wrapped
-				rt.aliveByHandle = map[string]bool{"row-runtime": true}
-				rt.fencedResult = ports.FencedProbeResult{Liveness: ports.FencedDead, Reason: ports.FencedReasonExactExited}
+				observedRuntime := &ticketReporterRuntime{fakeRuntime: rt, hostAlive: true, proof: ports.FencedProbeResult{Liveness: ports.FencedDead, Reason: ports.FencedReasonExactExited}}
+				m.runtime = observedRuntime
 				if obstacle == "unknown probe" {
-					rt.fencedResult = ports.FencedProbeResult{Liveness: ports.FencedUnknown, Reason: ports.FencedReasonProbeFailed}
+					observedRuntime.proof = ports.FencedProbeResult{Liveness: ports.FencedUnknown, Reason: ports.FencedReasonProbeFailed}
 				}
 				if obstacle == "active operation" {
 					if err := m.beginAgentOperation(ctx, rec.ID, agentOperationResume); err != nil {
@@ -2405,7 +2428,7 @@ func TestTicketInterruptedExitRetriesAcceptedSameState(t *testing.T) {
 				}
 				signal := ports.ActivitySignal{Valid: true, State: domain.ActivityExited, Event: "process-exited", LaunchID: "row-launch"}
 				err := lcm.ApplyActivitySignal(ctx, rec.ID, signal)
-				if (err != nil) != wrapped.fail {
+				if (err != nil) != (obstacle == "failed ledger write") {
 					t.Fatalf("first exit event: %v", err)
 				}
 				before, found, err := st.GetTrackerIntakeOwnership(ctx, rec.ID)
@@ -2417,15 +2440,23 @@ func TestTicketInterruptedExitRetriesAcceptedSameState(t *testing.T) {
 				if _, err := st.CreateTrackerIntakeSession(ctx, seed, limits); !errors.Is(err, ports.ErrAutomatedSessionCapacity) {
 					t.Fatalf("inconclusive exit admitted waiting ticket: %v", err)
 				}
+				wrapped.mu.Lock()
 				wrapped.fail = false
-				rt.fencedResult = ports.FencedProbeResult{Liveness: ports.FencedDead, Reason: ports.FencedReasonExactExited}
+				wrapped.mu.Unlock()
+				observedRuntime.mu.Lock()
+				observedRuntime.proof = ports.FencedProbeResult{Liveness: ports.FencedDead, Reason: ports.FencedReasonExactExited}
+				observedRuntime.mu.Unlock()
 				if obstacle == "active operation" {
 					m.endAgentOperation(rec.ID, agentOperationResume)
 				}
-				if err := lcm.ApplyActivitySignal(ctx, rec.ID, signal); err != nil {
-					t.Fatal(err)
+				var after domain.TrackerIntakeOwnership
+				for deadline := time.Now().Add(2 * time.Second); ; {
+					after, _, err = st.GetTrackerIntakeOwnership(ctx, rec.ID)
+					if err != nil || !after.HoldsCapacity() || time.Now().After(deadline) {
+						break
+					}
+					time.Sleep(10 * time.Millisecond)
 				}
-				after, _, err := st.GetTrackerIntakeOwnership(ctx, rec.ID)
 				if err != nil || after.HoldsCapacity() || !after.Recovery.CapacityReleased || before.Pending != after.Pending || before.Recovery.Failed != after.Recovery.Failed || len(after.Recovery.StoppedAgents) != 1 || len(after.Recovery.CompletedOwners) != 0 {
 					t.Fatalf("same-state retry lost capacity or disposition: %+v err=%v", after, err)
 				}
@@ -2518,5 +2549,207 @@ func TestTicketInterruptedExitIsReentrantDuringExplicitStop(t *testing.T) {
 	o, found, err := st.GetTrackerIntakeOwnership(ctx, rec.ID)
 	if err != nil || !found || !o.Pending || o.HoldsCapacity() || !o.Recovery.HasStoppedOwner("row-runtime", "row-launch", "") || len(o.Recovery.StoppedAgents) != 0 || rt.destroyed != 1 || ws.destroyed != 0 {
 		t.Fatalf("explicit resource stop changed event or cleanup semantics: %+v found=%t destroys=%d/%d err=%v", o, found, rt.destroyed, ws.destroyed, err)
+	}
+}
+
+type ticketReporterRuntime struct {
+	*fakeRuntime
+	mu             sync.Mutex
+	proof          ports.FencedProbeResult
+	hostAlive      bool
+	reportReturned <-chan struct{}
+	probes         []ports.FencedRuntimeRef
+}
+
+func (r *ticketReporterRuntime) ProbeFencedRuntime(_ context.Context, ref ports.FencedRuntimeRef) ports.FencedProbeResult {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.probes = append(r.probes, ref)
+	if r.reportReturned != nil {
+		select {
+		case <-r.reportReturned:
+			return ports.FencedProbeResult{Liveness: ports.FencedDead, Reason: ports.FencedReasonExactExited}
+		default:
+			return ports.FencedProbeResult{Liveness: ports.FencedAlive, Reason: ports.FencedReasonExactMatch}
+		}
+	}
+	return r.proof
+}
+
+func (r *ticketReporterRuntime) IsAlive(context.Context, ports.RuntimeHandle) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.hostAlive, nil
+}
+
+func TestTicketInterruptedSingleReporterExitFreesCapacity(t *testing.T) {
+	for _, runtime := range []string{"tmux child absent", "pty supervisor awaiting response"} {
+		t.Run(runtime, func(t *testing.T) {
+			ctx := context.Background()
+			m, st, _, rec, base, _ := ticketOwnershipFixture(t, "pending", "live", "matching")
+			lcm := lifecycle.New(st, nil)
+			lcm.SetSessionOperationGate(m)
+			rt := &ticketReporterRuntime{fakeRuntime: base, hostAlive: true, proof: ports.FencedProbeResult{Liveness: ports.FencedDead, Reason: ports.FencedReasonExactAbsent}}
+			returned := make(chan struct{})
+			if runtime == "pty supervisor awaiting response" {
+				rt.reportReturned = returned
+			}
+			m.runtime = rt
+			if err := lcm.ApplyActivitySignal(ctx, rec.ID, ports.ActivitySignal{Valid: true, State: domain.ActivityExited, Event: "process-exited", LaunchID: "row-launch"}); err != nil {
+				t.Fatal(err)
+			}
+			if runtime == "pty supervisor awaiting response" {
+				o, found, err := st.GetTrackerIntakeOwnership(ctx, rec.ID)
+				if err != nil || !found || !o.HoldsCapacity() {
+					t.Fatalf("report returned before supervisor exit with invalid ownership: %+v found=%t err=%v", o, found, err)
+				}
+			} else {
+				o, found, err := st.GetTrackerIntakeOwnership(ctx, rec.ID)
+				if err != nil || !found || o.HoldsCapacity() {
+					t.Fatalf("tmux exit did not capture exact child proof before reporter returned: %+v found=%t err=%v", o, found, err)
+				}
+				rt.mu.Lock()
+				rt.proof = ports.FencedProbeResult{Liveness: ports.FencedUnknown, Reason: ports.FencedReasonIdentityMissing}
+				rt.mu.Unlock()
+			}
+			close(returned)
+			var owner domain.TrackerIntakeOwnership
+			for deadline := time.Now().Add(2 * time.Second); ; {
+				var err error
+				owner, _, err = st.GetTrackerIntakeOwnership(ctx, rec.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !owner.HoldsCapacity() {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("one reporter event did not release stopped agent capacity: %+v", owner)
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			if !owner.Pending || !owner.Recovery.HasStoppedAgent("row-runtime", "row-launch", "") || len(owner.Recovery.CompletedOwners) != 0 || owner.Recovery.CleanupConfirmed {
+				t.Fatalf("single report changed resource or claim ownership: %+v", owner)
+			}
+			reserved, err := m.ticketWorkspaceReserved(ctx, "mer", rec.Metadata.WorkspacePath, "another-session")
+			if err != nil || !reserved {
+				t.Fatalf("single report lost workspace reservation: %t %v", reserved, err)
+			}
+			seed := domain.SessionRecord{ProjectID: "mer", IssueID: "github:acme/mer#2", Kind: domain.KindWorker, Harness: domain.HarnessFake, CreatedAt: time.Now(), UpdatedAt: time.Now()}
+			if _, err := st.CreateTrackerIntakeSession(ctx, seed, domain.AutomatedSessionLimits{MaxConcurrent: 1, MaxStartsPerPass: 1}); err != nil {
+				t.Fatalf("single report did not admit waiting ticket: %v", err)
+			}
+		})
+	}
+}
+
+func TestTicketInterruptedExitRetryStopsAtLifecycleBoundary(t *testing.T) {
+	for _, boundary := range []string{"shutdown", "replacement"} {
+		t.Run(boundary, func(t *testing.T) {
+			ctx := context.Background()
+			m, st, _, rec, base, _ := ticketOwnershipFixture(t, "pending", "live", "matching")
+			lifecycleCtx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			m.backgroundContext = lifecycleCtx
+			lcm := lifecycle.New(st, nil)
+			lcm.SetSessionOperationGate(m)
+			rt := &ticketReporterRuntime{fakeRuntime: base, hostAlive: true, proof: ports.FencedProbeResult{Liveness: ports.FencedAlive, Reason: ports.FencedReasonExactMatch}}
+			m.runtime = rt
+			signal := ports.ActivitySignal{Valid: true, State: domain.ActivityExited, Event: "process-exited", LaunchID: "row-launch"}
+			if err := lcm.ApplyActivitySignal(ctx, rec.ID, signal); err != nil {
+				t.Fatal(err)
+			}
+			m.ticketExitRetryMu.Lock()
+			run := m.ticketExitRetries[rec.ID]
+			m.ticketExitRetryMu.Unlock()
+			if run == nil || m.SessionMutationInProgress(rec.ID) {
+				t.Fatal("retry missing or operation held across retry wait")
+			}
+			if boundary == "replacement" {
+				current, _, err := st.GetSession(ctx, rec.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				current.Metadata.RuntimeHandleID, current.Metadata.RuntimeLaunchID = "replacement-host", "replacement-launch"
+				if err := st.UpdateSession(ctx, current); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				cancel()
+			}
+			rt.mu.Lock()
+			rt.proof = ports.FencedProbeResult{Liveness: ports.FencedDead, Reason: ports.FencedReasonExactExited}
+			rt.mu.Unlock()
+			select {
+			case <-run.done:
+			case <-time.After(2 * time.Second):
+				t.Fatal("retry did not stop at lifecycle boundary")
+			}
+			m.ticketExitRetryMu.Lock()
+			remaining := len(m.ticketExitRetries)
+			m.ticketExitRetryMu.Unlock()
+			owner, found, err := st.GetTrackerIntakeOwnership(ctx, rec.ID)
+			if err != nil || !found || !owner.Pending || !owner.HoldsCapacity() || len(owner.Recovery.StoppedAgents) != 0 || remaining != 0 {
+				t.Fatalf("stale retry changed ownership or leaked: %+v found=%t remaining=%d err=%v", owner, found, remaining, err)
+			}
+			rt.mu.Lock()
+			probes := append([]ports.FencedRuntimeRef(nil), rt.probes...)
+			rt.mu.Unlock()
+			if len(probes) != 1 || probes[0].Generation != "row-launch" {
+				t.Fatalf("retry probed after shutdown or replacement: %+v", probes)
+			}
+			seed := domain.SessionRecord{ProjectID: "mer", IssueID: "github:acme/mer#2", Kind: domain.KindWorker, Harness: domain.HarnessFake, CreatedAt: time.Now(), UpdatedAt: time.Now()}
+			if _, err := st.CreateTrackerIntakeSession(ctx, seed, domain.AutomatedSessionLimits{MaxConcurrent: 1, MaxStartsPerPass: 1}); !errors.Is(err, ports.ErrAutomatedSessionCapacity) {
+				t.Fatalf("stale retry admitted waiting ticket: %v", err)
+			}
+		})
+	}
+}
+
+func TestTicketInterruptedExitRetryCoalescesAndIsBounded(t *testing.T) {
+	ctx := context.Background()
+	m, st, _, rec, base, _ := ticketOwnershipFixture(t, "pending", "live", "matching")
+	lifecycleCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	m.backgroundContext = lifecycleCtx
+	lcm := lifecycle.New(st, nil)
+	lcm.SetSessionOperationGate(m)
+	rt := &ticketReporterRuntime{fakeRuntime: base, hostAlive: true, proof: ports.FencedProbeResult{Liveness: ports.FencedAlive, Reason: ports.FencedReasonExactMatch}}
+	m.runtime = rt
+	signal := ports.ActivitySignal{Valid: true, State: domain.ActivityExited, Event: "process-exited", LaunchID: "row-launch"}
+	if err := lcm.ApplyActivitySignal(ctx, rec.ID, signal); err != nil {
+		t.Fatal(err)
+	}
+	m.ticketExitRetryMu.Lock()
+	run := m.ticketExitRetries[rec.ID]
+	m.ticketExitRetryMu.Unlock()
+	if run == nil {
+		t.Fatal("live reporter did not schedule a recheck")
+	}
+	for range 20 {
+		if err := lcm.ApplyActivitySignal(ctx, rec.ID, signal); err != nil {
+			t.Fatal(err)
+		}
+	}
+	select {
+	case <-run.done:
+	case <-time.After(12 * time.Second):
+		t.Fatal("live reporter retry was not bounded")
+	}
+	rt.mu.Lock()
+	probes := append([]ports.FencedRuntimeRef(nil), rt.probes...)
+	rt.mu.Unlock()
+	if len(probes) != 7 {
+		t.Fatalf("duplicates changed bounded immediate plus six rechecks: %+v", probes)
+	}
+	m.ticketExitRetryMu.Lock()
+	remaining := len(m.ticketExitRetries)
+	m.ticketExitRetryMu.Unlock()
+	if remaining != 0 {
+		t.Fatal("bounded retries retained an in-flight owner")
+	}
+	owner, found, err := st.GetTrackerIntakeOwnership(ctx, rec.ID)
+	if err != nil || !found || !owner.HoldsCapacity() || len(owner.Recovery.StoppedAgents) != 0 || owner.Recovery.CapacityReleased {
+		t.Fatalf("bounded live retry changed ownership: %+v found=%t err=%v", owner, found, err)
 	}
 }
