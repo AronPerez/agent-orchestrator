@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { EMPTY_GROUP_ORDER, type GroupOrder, type HiddenProjectsSnapshot, type HideableProject, hiddenProjectKey, reconcileHiddenProjectKeys } from "../lib/sidebar-order";
+import { reconcileProjectGroupOrders } from "../lib/sidebar-order.fork";
 
 export { hiddenProjectKey };
 
@@ -128,11 +129,13 @@ export const useSidebarOrderStore = create<SidebarOrderState>((set, get) => ({
 		set({ hiddenProjectKeys: next });
 	},
 	pruneHiddenProjects: (snapshot) => {
-		const { hiddenProjectKeys } = get();
+		const { hiddenProjectKeys, groupOrders } = get();
 		const next = reconcileHiddenProjectKeys(hiddenProjectKeys, snapshot);
-		if (next.length === hiddenProjectKeys.length && next.every((key, index) => key === hiddenProjectKeys[index])) return;
-		saveHiddenProjectKeys(next);
-		set({ hiddenProjectKeys: next });
+		const nextGroupOrders = reconcileProjectGroupOrders(groupOrders, snapshot);
+		const hiddenChanged = next.length !== hiddenProjectKeys.length || next.some((key, index) => key !== hiddenProjectKeys[index]);
+		if (!hiddenChanged && nextGroupOrders === groupOrders) return;
+		if (hiddenChanged) saveHiddenProjectKeys(next);
+		set({ hiddenProjectKeys: hiddenChanged ? next : hiddenProjectKeys, groupOrders: nextGroupOrders });
 	},
 	reconcileProjectOrder: (projectIds) => {
 		const { projectOrder, pendingCreatedProjectIds, setProjectOrder } = get();
