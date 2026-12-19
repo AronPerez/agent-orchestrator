@@ -11,7 +11,6 @@ import { useUiStore, type ChatFollowUpMode, type ChatSendKeyMode } from "../../s
 import { captureRendererEvent } from "../../lib/telemetry";
 import { useTelemetryPolicyStore } from "../../stores/telemetry-policy-store";
 import { useAnalyticsOptOutStore } from "../../stores/analytics-opt-out-store";
-import { AccountSettingsSection } from "./AccountSettingsSection";
 import { CliLinkSettings } from "./CliLinkSettingsRow";
 import { CliShadowSettingsRow } from "./CliShadowSettingsRow";
 import { openChromeAgentsSettings } from "./BrowserChromeSection";
@@ -468,7 +467,6 @@ export function GeneralSettingsSection({
 
 	return (
 		<>
-			<AccountSettingsSection />
 			{/* Appearance */}
 			<SettingsSection title={t("settings.appearance")} titleHidden={titleHidden} grouped>
 				<SettingsRow label={t("settings.theme")}>
