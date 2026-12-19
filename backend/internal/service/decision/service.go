@@ -474,7 +474,7 @@ func (s *Service) Get(ctx context.Context, callID string) (Detail, error) {
 	if err != nil {
 		return Detail{}, err
 	}
-	calls, err := s.withStreams(ctx, []domain.DecisionCall{call})
+	calls, err := s.withOwnStreams(ctx, []domain.DecisionCall{call})
 	if err != nil {
 		return Detail{}, err
 	}
@@ -731,7 +731,7 @@ func (s *Service) List(ctx context.Context, actor Actor, scope Scope) ([]domain.
 	if err != nil {
 		return nil, err
 	}
-	return s.withStreams(ctx, calls)
+	return s.withOwnStreams(ctx, calls)
 }
 
 // Board returns every active call plus non-retired Done calls from the last
@@ -776,7 +776,7 @@ func (s *Service) Search(ctx context.Context, actor Actor, query string, limit i
 	if err != nil {
 		return nil, err
 	}
-	calls, err = s.withStreams(ctx, calls)
+	calls, err = s.withOwnStreams(ctx, calls)
 	if err != nil {
 		return nil, err
 	}
@@ -794,20 +794,9 @@ func (s *Service) Search(ctx context.Context, actor Actor, query string, limit i
 	return calls, nil
 }
 
-func (s *Service) withStreams(ctx context.Context, calls []domain.DecisionCall) ([]domain.DecisionCall, error) {
-	streams, err := s.store.ListDecisionStreams(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return domain.AssignDecisionStreams(calls, streams), nil
-}
-
-// withOwnStreams is withStreams for a bounded list: it looks up only the
-// streams these calls can belong to (their recorded stream, or the owner for a
-// manager's early call), never the whole history.
 func (s *Service) withOwnStreams(ctx context.Context, calls []domain.DecisionCall) ([]domain.DecisionCall, error) {
 	if len(calls) == 0 {
-		return calls, nil
+		return nil, nil
 	}
 	seen := make(map[domain.SessionID]bool, len(calls))
 	sessions := make([]domain.SessionID, 0, len(calls))
@@ -821,9 +810,14 @@ func (s *Service) withOwnStreams(ctx context.Context, calls []domain.DecisionCal
 			sessions = append(sessions, session)
 		}
 	}
-	streams, err := s.store.ListDecisionStreamsFor(ctx, sessions)
-	if err != nil {
-		return nil, err
+	const batchSize = 500
+	var streams []domain.DecisionStream
+	for start := 0; start < len(sessions); start += batchSize {
+		batch, err := s.store.ListDecisionStreamsFor(ctx, sessions[start:min(start+batchSize, len(sessions))])
+		if err != nil {
+			return nil, err
+		}
+		streams = append(streams, batch...)
 	}
 	return domain.AssignDecisionStreams(calls, streams), nil
 }
