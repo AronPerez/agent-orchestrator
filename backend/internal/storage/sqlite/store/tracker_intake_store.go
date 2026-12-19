@@ -371,20 +371,7 @@ func normalizeTrackerIntakeRecovery(reservation domain.TrackerIntakeRecoveryRese
 }
 
 func normalizeTrackerIntakeRuntimeHandles(values []string) []string {
-	seen := make(map[string]struct{}, len(values))
-	handles := make([]string, 0, len(values))
-	for _, handle := range values {
-		handle = strings.TrimSpace(handle)
-		if handle == "" {
-			continue
-		}
-		if _, ok := seen[handle]; ok {
-			continue
-		}
-		seen[handle] = struct{}{}
-		handles = append(handles, handle)
-	}
-	return handles
+	return domain.NormalizeTrackerIntakeRuntimeHandles(values)
 }
 
 // ReleaseTrackerIntakeSession removes id's pending claim after lifecycle code
