@@ -5,12 +5,15 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
 
@@ -518,5 +521,133 @@ func TestNativeSessionFingerprintIgnoresCopiedIdentity(t *testing.T) {
 	}
 	if source, copied := env.fingerprint(t, ocSourceID), env.fingerprint(t, target); source != copied || !strings.HasPrefix(source, "opencode-v2:2:") {
 		t.Fatalf("fingerprints %q and %q", source, copied)
+	}
+}
+
+func TestOpenCodeOutputFixture(t *testing.T) {
+	mode := os.Getenv("OPENCODE_OUTPUT_FIXTURE")
+	if mode == "" {
+		return
+	}
+	switch mode {
+	case "empty":
+	case "exact":
+		_, _ = fmt.Fprint(os.Stdout, "0123456789abcdef")
+	case "overflow", "overflow-failure":
+		_, _ = fmt.Fprint(os.Stdout, "0123456789abcdefg")
+	case "stderr", "stderr-failure":
+		_, _ = fmt.Fprint(os.Stderr, "export failed: synthetic diagnostic\n"+strings.Repeat("x", 64<<10))
+	default:
+		t.Fatalf("unknown output fixture %q", mode)
+	}
+	if mode == "stderr-failure" || mode == "overflow-failure" {
+		os.Exit(7)
+	}
+	os.Exit(0)
+}
+
+func TestBoundedBufferCommandOutputLimit(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"empty", "exact", "overflow"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, exe, "-test.run=^TestOpenCodeOutputFixture$")
+			cmd.Env = []string{"OPENCODE_OUTPUT_FIXTURE=" + mode}
+			output := &boundedBuffer{limit: 16}
+			cmd.Stdout = output
+			err := cmd.Run()
+			if mode == "overflow" {
+				if err == nil || !strings.Contains(err.Error(), "output exceeds the supported size") {
+					t.Fatalf("oversized command output: bytes=%d err=%v", output.Len(), err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			want := "0123456789abcdef"
+			if mode == "empty" {
+				want = ""
+			}
+			if output.String() != want {
+				t.Fatalf("command output=%q, want %q", output.String(), want)
+			}
+		})
+	}
+}
+
+func TestBoundedBufferCopyReadError(t *testing.T) {
+	r, w := io.Pipe()
+	defer func() { _ = r.Close() }()
+	wantErr := errors.New("synthetic read failure")
+	go func() {
+		_, _ = io.WriteString(w, "abc")
+		_ = w.CloseWithError(wantErr)
+	}()
+	output := &boundedBuffer{limit: 4}
+	n, err := io.Copy(output, r)
+	if n != 3 || !errors.Is(err, wantErr) || output.String() != "abc" {
+		t.Fatalf("copy n=%d err=%v output=%q", n, err, output.String())
+	}
+}
+
+func TestBoundedBufferCommandFailureKeepsOutputLimit(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, exe, "-test.run=^TestOpenCodeOutputFixture$")
+	cmd.Env = []string{"OPENCODE_OUTPUT_FIXTURE=overflow-failure"}
+	output := &boundedBuffer{limit: 16}
+	cmd.Stdout = output
+	err = output.commandError(cmd.Run())
+	if err == nil || !strings.Contains(err.Error(), "output exceeds the supported size") || output.String() != "0123456789abcdef" {
+		t.Fatalf("oversized failing command: output=%q err=%v", output.String(), err)
+	}
+}
+
+func TestBoundedBufferCommandStderrLimit(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, exe, "-test.run=^TestOpenCodeOutputFixture$")
+	cmd.Env = []string{"OPENCODE_OUTPUT_FIXTURE=stderr"}
+	output := &boundedBuffer{limit: 16, discardOverflow: true}
+	cmd.Stderr = output
+	if err := cmd.Run(); err != nil {
+		t.Fatal(err)
+	}
+	if output.String() != "export failed: s" {
+		t.Fatalf("stderr prefix=%q", output.String())
+	}
+}
+
+func TestRunOpenCodeRetainsBoundedStderrDiagnostics(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"stderr", "stderr-failure"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			out, err := runOpenCode(ctx, exe, t.TempDir(), []string{"OPENCODE_OUTPUT_FIXTURE=" + mode}, "-test.run=^TestOpenCodeOutputFixture$")
+			if mode == "stderr" {
+				if err != nil || len(out) != 0 {
+					t.Fatalf("successful command with verbose stderr: out=%q err=%v", out, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "exit status 7") || !strings.Contains(err.Error(), "export failed: synthetic diagnostic") || strings.Contains(err.Error(), "output exceeds the supported size") {
+				t.Fatalf("lost command failure diagnostic: %v", err)
+			}
+		})
 	}
 }

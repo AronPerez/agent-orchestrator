@@ -345,13 +345,21 @@ func (p *Plugin) openCodeCommandEnv(ctx context.Context, overrides map[string]st
 
 // boundedBuffer fails a write past its limit instead of growing without bound.
 type boundedBuffer struct {
+	outputErr       error
+	discardOverflow bool
+
 	bytes.Buffer
 	limit int
 }
 
 func (b *boundedBuffer) Write(p []byte) (int, error) {
-	if b.Len()+len(p) > b.limit {
-		return 0, errors.New("output exceeds the supported size")
+	if len(p) > b.limit-b.Len() {
+		n, _ := b.Buffer.Write(p[:b.limit-b.Len()])
+		if b.discardOverflow {
+			return len(p), nil
+		}
+		b.outputErr = errors.New("output exceeds the supported size")
+		return n, b.outputErr
 	}
 	return b.Buffer.Write(p)
 }
@@ -361,12 +369,13 @@ func runOpenCode(ctx context.Context, binary, dir string, env []string, args ...
 	cmd.Dir = dir
 	cmd.Env = env
 	stdout := &boundedBuffer{limit: maxOpenCodeExportBytes}
-	stderr := &boundedBuffer{limit: 64 << 10}
+	stderr := &boundedBuffer{limit: 64 << 10, discardOverflow: true}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	if err := cmd.Run(); err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
 		}
+		err = stdout.commandError(err)
 		// stderr can name local paths but not credentials; keep it short.
 		msg := strings.TrimSpace(stderr.String())
 		if len(msg) > 400 {
