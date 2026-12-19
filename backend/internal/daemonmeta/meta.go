@@ -101,7 +101,7 @@ func vcsBuildIdentity() string {
 		return ""
 	}
 	for _, char := range revision {
-		if !(char >= '0' && char <= '9' || char >= 'a' && char <= 'f') {
+		if (char < '0' || char > '9') && (char < 'a' || char > 'f') {
 			return ""
 		}
 	}
