@@ -13,7 +13,7 @@ import {
 	type BoardUsagePresentation,
 	type ProductUITranslator,
 } from "@aoagents/product-ui";
-import { AlertTriangle, Archive, Check, CircleHelp, Copy, File, GitBranch, LoaderCircle, RotateCcw, Share2, ShieldCheck, Trash2, TriangleAlert } from "@/components/app-icons";
+import { AlertTriangle, Archive, Check, Copy, File, GitBranch, LoaderCircle, RotateCcw, Share2, Trash2 } from "@/components/app-icons";
 import type { MessageKey } from "../i18n";
 import { apiClient, apiErrorMessage } from "../lib/api-client";
 import { aoBridge } from "../lib/bridge";
@@ -61,7 +61,7 @@ import { Checkbox } from "./ui/checkbox";
 import { HoverCard, HoverCardTrigger } from "./ui/hover-card";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 import { someoneElseWorking, type SessionPerson } from "../lib/session-people";
-import { sessionVerificationPresentation, type SessionVerificationPresentation } from "../lib/session-verification";
+import { sessionVerificationDisplay, sessionVerificationPresentation, type SessionVerificationPresentation } from "../lib/session-verification";
 import { SessionPeopleStack } from "./SessionPeople";
 import { SessionOwnerTag } from "./SessionOwnerTag";
 import { Badge } from "./ui/badge";
@@ -677,17 +677,6 @@ export const BOARD_ARTIFACT_LIMIT = 2;
 export const BOARD_ARTIFACT_EXPANDED_LIMIT = 10;
 const BOARD_ARTIFACT_HOVER_DELAY = 300;
 
-function verificationLabel(t: TFunction, state: SessionVerificationPresentation["state"]): string {
-	switch (state) {
-		case "verified":
-			return t("verification.verified");
-		case "tampering_suspected":
-			return t("verification.tamperingSuspected");
-		default:
-			return t("verification.unverified");
-	}
-}
-
 function BoardVerificationMarker({
 	presentation,
 	onOpenEvidence,
@@ -696,9 +685,7 @@ function BoardVerificationMarker({
 	onOpenEvidence?: (path: string) => void;
 }) {
 	const { t } = useTranslation();
-	const label = verificationLabel(t, presentation.state);
-	const Icon = presentation.state === "verified" ? ShieldCheck : presentation.state === "tampering_suspected" ? TriangleAlert : CircleHelp;
-	const tone = presentation.state === "verified" ? "text-success" : presentation.state === "tampering_suspected" ? "text-status-in-review" : "text-passive";
+	const { label, Icon, tone } = sessionVerificationDisplay(t, presentation.state);
 	const content = (
 		<>
 			<Icon aria-hidden="true" className={cn("size-icon-xs shrink-0", tone)} />
