@@ -116,7 +116,7 @@ function seedConfirmedCall(queryClient: ReturnType<typeof useQueryClient>, confi
 			calls: current.calls.flatMap((call) => (call.id !== confirmed.id ? [call] : stays ? [confirmed] : [])),
 			needsYouCount: current.needsYouCount - needsYou(before) + (stays ? needsYou(confirmed) : 0),
 		};
-	});
+	}, { updatedAt: queryClient.getQueryState(decisionKeys.board())?.dataUpdatedAt });
 }
 
 export function useDecisionInbox(enabled: boolean) {
@@ -233,7 +233,7 @@ export function useDecisionBoard() {
 		retry: 1,
 		// No event fires when a Done card ages out of the seven-day window, so
 		// refetch at the next such moment.
-		refetchInterval: (query) => nextDoneExpiryDelay(query.state.data),
+		refetchInterval: (query) => nextDoneExpiryDelay(query.state.data, Date.now(), query.state.dataUpdatedAt),
 	});
 }
 
@@ -241,11 +241,13 @@ const DONE_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_TIMER_MS = 24 * 60 * 60 * 1000;
 
 /** Milliseconds until the oldest board Done card passes the window, or false. */
-export function nextDoneExpiryDelay(board: DecisionBoard | undefined, now = Date.now()): number | false {
+export function nextDoneExpiryDelay(board: DecisionBoard | undefined, now = Date.now(), receivedAt = now): number | false {
+	const doneSince = Date.parse(board?.doneSince ?? "");
+	const windowOffset = Number.isFinite(doneSince) ? receivedAt - doneSince : DONE_WINDOW_MS;
 	let soonest = Number.POSITIVE_INFINITY;
 	for (const call of board?.calls ?? []) {
 		if (call.state !== "done" || call.retired || !call.outcomeAt) continue;
-		const expires = Date.parse(call.outcomeAt) + DONE_WINDOW_MS;
+		const expires = Date.parse(call.outcomeAt) + windowOffset;
 		if (Number.isFinite(expires)) soonest = Math.min(soonest, expires);
 	}
 	if (!Number.isFinite(soonest)) return false;

@@ -5,6 +5,7 @@ import { useDecisionAction, useDecisionAnswer, useDecisionAnswerHold } from "../
 import { detailView } from "../lib/decision-answer-guard";
 import { apiErrorRequestId } from "../lib/api-client";
 import { decisionOptionRequiresNote, type DecisionCall } from "../lib/decision-inbox";
+import { isWebLink } from "../lib/external-link-policy";
 import { formatTimeCompact } from "../lib/format-time";
 import { LOCAL_HOST } from "../lib/hosts";
 import { cn } from "../lib/utils";
@@ -20,15 +21,6 @@ const OUTCOME_MAX = 300;
 const OTHER = "other";
 /** How long a fresh receipt is shown before the next waiting call takes its place. */
 export const DECISION_RECEIPT_MS = 1000;
-
-function isWebUrl(url: string): boolean {
-	try {
-		const parsed = new URL(url);
-		return parsed.protocol === "https:" || parsed.protocol === "http:";
-	} catch {
-		return false;
-	}
-}
 
 /**
  * True when the panel offers an answer form for this call. A decision made
@@ -450,7 +442,7 @@ function OutcomeForm({ forEntry, busy, onRecord }: { forEntry?: string; busy: bo
 		const next: { text?: string; link?: string } = {};
 		const trimmed = text.trim();
 		if (!trimmed || /[\r\n]/.test(trimmed)) next.text = t("decisions.outcomeRequired");
-		if (link.trim() && !isWebUrl(link.trim())) next.link = t("decisions.linkInvalid");
+		if (link.trim() && !isWebLink(link.trim())) next.link = t("decisions.linkInvalid");
 		setErrors(next);
 		if (next.text || next.link) return;
 		onRecord(trimmed, link.trim());

@@ -11,8 +11,6 @@ export type DecisionPeer = components["schemas"]["DecisionPeer"];
 
 /** A peer counts as fresh when it last synced within this window. */
 export const DECISION_SYNC_FRESH_MS = 2 * 60_000;
-/** A peer's clock this far ahead of ours is worth telling the person. */
-export const DECISION_SYNC_CLOCK_AHEAD_MS = 5 * 60_000;
 
 export const decisionSyncKey = () => [...decisionKeys.host(LOCAL_HOST), "sync"] as const;
 
@@ -56,7 +54,7 @@ export function footerParts(status: DecisionSyncStatus, now: Date): FooterPart[]
 				problems.push({ kind: "problem", machine, reason: "unreachable", detail: peer.lastSuccessAt ?? undefined });
 				continue;
 		}
-		if (peer.clockAheadMs > DECISION_SYNC_CLOCK_AHEAD_MS) {
+		if (peer.clockAheadMs > 0) {
 			problems.push({ kind: "problem", machine, reason: "clock_ahead", detail: String(peer.clockAheadMs) });
 		}
 		const fresh = syncedRecently(peer.lastSuccessAt, now);
