@@ -156,6 +156,7 @@ export function DecisionsView({ view, state, callId, query, project, stream, tab
 	// The tab the discard prompt was raised for, and whether it closed, for where focus goes afterwards.
 	const prompted = useRef<{ id: string; discarded: boolean } | undefined>(undefined);
 	const searchField = useRef<HTMLInputElement>(null);
+	const viewRoot = useRef<HTMLDivElement>(null);
 	const sync = useQuery({ queryKey: decisionSyncKey(), queryFn: ({ signal }) => fetchDecisionSyncStatus(signal) });
 	const words = query?.trim() ?? "";
 	const navigationKey = JSON.stringify([view, state, callId, words, project, stream, activeTab]);
@@ -167,7 +168,8 @@ export function DecisionsView({ view, state, callId, query, project, stream, tab
 	const rowsPane = useRef<HTMLElement>(null);
 	const [compact, setCompact] = useState(false);
 	const selectedIndex = useRef(0);
-	const returnToRows = useRef<string | undefined>(undefined);
+	const returnToRows = useRef<{ id: string; location: string; cancelled: boolean; deferred: boolean } | undefined>(undefined);
+	const returnLocation = JSON.stringify([view, state, words, project, stream, activeTab]);
 	const focusPanel = useRef(false);
 	const focusNextHeading = useRef<string | undefined>(undefined);
 	const waiting = useMemo(() => waitingCalls(board.data?.calls ?? []), [board.data]);
@@ -204,21 +206,35 @@ export function DecisionsView({ view, state, callId, query, project, stream, tab
 			?? searchField.current)?.focus();
 	}, [listMode, words]);
 	useLayoutEffect(() => {
-		if (callId || !returnToRows.current) return;
-		if (!needsShown) {
-			focusDecision(returnToRows.current);
+		const pending = returnToRows.current;
+		if (!pending) return undefined;
+		if (callId || pending.location !== returnLocation || pending.cancelled) {
 			returnToRows.current = undefined;
-			return;
+			return undefined;
 		}
-		const own = CSS.escape(returnToRows.current);
+		if (!words && !board.data && !board.isError) {
+			pending.deferred = true;
+			const cancel = () => { pending.cancelled = true; };
+			document.addEventListener("focusin", cancel);
+			return () => document.removeEventListener("focusin", cancel);
+		}
+		returnToRows.current = undefined;
+		if (!needsShown) {
+			const retry = !board.data && board.isError ? document.querySelector<HTMLElement>("[role=alert] button") : null;
+			if (retry) retry.focus();
+			else if (pending.deferred && !words && board.data?.calls.length === 0 && !board.isError) viewRoot.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus();
+			else focusDecision(pending.id);
+			return undefined;
+		}
+		const own = CSS.escape(pending.id);
 		const rows = rowsPane.current?.querySelectorAll<HTMLElement>("[data-decision-needs-you] button");
 		const target = rowsPane.current?.querySelector<HTMLElement>(`[data-decision-needs-you="${own}"] button`)
 			?? rows?.[Math.min(selectedIndex.current, rows.length - 1)]
 			?? rowsPane.current?.querySelector<HTMLElement>("[data-decision-needs-board]")
 			?? rowsPane.current?.querySelector<HTMLElement>("[role=alert] button");
-		returnToRows.current = undefined;
 		target?.focus();
-	}, [board.data, callId, focusDecision, needsShown]);
+		return undefined;
+	}, [board.data, board.isError, callId, focusDecision, needsShown, returnLocation, words]);
 	useLayoutEffect(() => {
 		if (!splitShown || !compact || !callId || focusNextHeading.current === callId) return;
 		if (!focusPanel.current && document.activeElement !== document.body && !rowsPane.current?.contains(document.activeElement)) return;
@@ -310,9 +326,9 @@ export function DecisionsView({ view, state, callId, query, project, stream, tab
 	const closeCallNow = useCallback(() => {
 		const closing = callId;
 		letGo.current = closing;
-		returnToRows.current = closing;
+		returnToRows.current = closing ? { id: closing, location: returnLocation, cancelled: false, deferred: false } : undefined;
 		void navigate({ to: "/decisions", search: { ...viewSearch, ...(words ? { q: words } : {}), ...scopeSearch } });
-	}, [callId, navigate, scopeSearch, viewSearch, words]);
+	}, [callId, navigate, returnLocation, scopeSearch, viewSearch, words]);
 	// Closing a call that holds text which was not sent asks first, as closing its tab would. A
 	// kept call keeps its text in its tab, so it closes from beside the board without asking.
 	const [closingCall, setClosingCall] = useState<string | undefined>(undefined);
@@ -502,6 +518,7 @@ export function DecisionsView({ view, state, callId, query, project, stream, tab
 
 	return (
 		<div
+			ref={viewRoot}
 			className="flex min-h-0 min-w-0 flex-1 flex-col bg-background"
 			onKeyDown={(event) => {
 				// Escape closes the open call from anywhere on the page, a focused card included.
