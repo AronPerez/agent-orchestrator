@@ -1,9 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, type KeyboardEvent, type ReactNode } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
-import { ShieldAlert, TriangleAlert } from "@/components/app-icons";
+import { ArrowLeft, ShieldAlert, TriangleAlert } from "@/components/app-icons";
 import { useDecisionDetail } from "../hooks/useDecisionInbox";
 import { useDecisionMachine } from "../hooks/useDecisionSessionTarget";
 import { apiErrorRequestId } from "../lib/api-client";
@@ -31,12 +31,15 @@ export type DecisionCallPanelProps = {
 	callId: string;
 	/** Closes the panel. Left out where something else closes it, as its tab does for a decision filling the page. */
 	onClose?: () => void;
+	backToList?: boolean;
+	position?: { index: number; count: number };
 	/** Controls drawn before the close button, such as Keep open. */
 	headerActions?: ReactNode;
 	/** "page" lays out a decision that fills the page: a readable column, with what it rests on beside it when there is room. */
 	layout?: "panel" | "page";
 	/** Called a moment after this call's first answer is confirmed, once its receipt has been shown. */
 	onAnswered?: () => void;
+	navigationKey?: string;
 	showProjectLink?: boolean;
 	reviewFirstAnswer?: boolean;
 	autoFocusHeading?: boolean;
@@ -76,7 +79,7 @@ function useExactTime() {
  * belongs, what was asked, and everything that has happened to it. Read-only
  * here; the actions arrive with the actionable panel.
  */
-export function DecisionCallPanel({ callId, onClose, headerActions, layout = "panel", onAnswered, showProjectLink = false, reviewFirstAnswer = false, autoFocusHeading = false, onHeadingFocused }: DecisionCallPanelProps) {
+export function DecisionCallPanel({ callId, onClose, backToList, position, headerActions, layout = "panel", onAnswered, navigationKey, showProjectLink = false, reviewFirstAnswer = false, autoFocusHeading = false, onHeadingFocused }: DecisionCallPanelProps) {
 	const { t } = useTranslation();
 	const detail = useDecisionDetail(callId);
 	const onKeyDown = (event: KeyboardEvent) => {
@@ -90,7 +93,7 @@ export function DecisionCallPanel({ callId, onClose, headerActions, layout = "pa
 		body = (
 			<>
 				{detail.isError ? <RefreshError error={detail.error} onRetry={() => void detail.refetch()} /> : null}
-				<DecisionCallDetail call={detail.data.call} history={detail.data.history} layout={layout} onRecheck={() => void detail.refetch()} onAnswered={onAnswered} showProjectLink={showProjectLink} reviewFirstAnswer={reviewFirstAnswer} autoFocusHeading={autoFocusHeading} onHeadingFocused={onHeadingFocused} />
+				<DecisionCallDetail call={detail.data.call} history={detail.data.history} layout={layout} position={position} onRecheck={() => void detail.refetch()} onAnswered={onAnswered} navigationKey={navigationKey} showProjectLink={showProjectLink} reviewFirstAnswer={reviewFirstAnswer} autoFocusHeading={autoFocusHeading} onHeadingFocused={onHeadingFocused} />
 			</>
 		);
 	} else if (detail.data === null) {
@@ -124,11 +127,17 @@ export function DecisionCallPanel({ callId, onClose, headerActions, layout = "pa
 			{/* A kept tab is closed from its tab, so filling the page it needs no header; a call opened from the Needs you list closes here. */}
 			{layout === "page" && !onClose ? null : (
 				<div className="flex h-9 shrink-0 items-center justify-end gap-2 border-b border-border px-2">
+					{backToList && onClose ? (
+						<Button size="sm" variant="quiet" className="mr-auto" onClick={onClose}>
+							<ArrowLeft aria-hidden="true" className="size-icon-sm" />
+							{t("decisions.list.back")}
+						</Button>
+					) : null}
 					{detail.isFetching && detail.data ? (
 						<span role="status" className="mr-auto pl-2 text-caption text-passive">{t("decisions.updating")}</span>
 					) : null}
 					{headerActions}
-					{onClose ? <CloseButton aria-label={t("decisions.close")} size="icon-sm" onClick={onClose} /> : null}
+					{onClose && !backToList ? <CloseButton aria-label={t("decisions.close")} size="icon-sm" onClick={onClose} /> : null}
 				</div>
 			)}
 			<div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
@@ -173,7 +182,12 @@ function machineNamer(call: DecisionCall, sync: DecisionSyncStatus | undefined):
 	};
 }
 
-type DetailProps = { call: DecisionCall; history: DecisionHistoryEntry[]; layout: "panel" | "page"; onRecheck: () => void; onAnswered?: () => void; showProjectLink?: boolean; reviewFirstAnswer?: boolean; autoFocusHeading?: boolean; onHeadingFocused?: () => void };
+type DetailProps = Pick<DecisionCallPanelProps, "position" | "onAnswered" | "navigationKey" | "showProjectLink" | "reviewFirstAnswer" | "autoFocusHeading" | "onHeadingFocused"> & {
+	call: DecisionCall;
+	history: DecisionHistoryEntry[];
+	layout: "panel" | "page";
+	onRecheck: () => void;
+};
 
 /**
  * The call itself. Beside the board it is one column: the question and its
@@ -182,9 +196,8 @@ type DetailProps = { call: DecisionCall; history: DecisionHistoryEntry[]; layout
  * becomes a timeline. Both are the same elements in the same order, so moving
  * between them never rebuilds the answer form and loses what was typed.
  */
-function DecisionCallDetail({ call, history, layout, onRecheck, onAnswered, showProjectLink = false, reviewFirstAnswer = false, autoFocusHeading = false, onHeadingFocused }: DetailProps) {
+function DecisionCallDetail({ call, history, layout, position, onRecheck, onAnswered, navigationKey, showProjectLink = false, reviewFirstAnswer = false, autoFocusHeading = false, onHeadingFocused }: DetailProps) {
 	const { t } = useTranslation();
-	const [reviewing, setReviewing] = useState(false);
 	const headingRef = useRef<HTMLHeadingElement>(null);
 	useEffect(() => {
 		if (!autoFocusHeading) return;
@@ -219,6 +232,7 @@ function DecisionCallDetail({ call, history, layout, onRecheck, onAnswered, show
 	const recommended = call.options.find((option) => option.recommended);
 	// The recommendation leads only while the question is open; once answered, the pick does.
 	const awaitsAnswer = call.state === "needs_you" || call.state === "dismissed";
+	const reviewsChoice = reviewFirstAnswer && call.state === "needs_you" && !call.standingEntryId;
 	const details = call.context ? <DecisionText parts={contextParts} machine={machine} className="text-sm leading-relaxed text-foreground" /> : null;
 	const page = layout === "page";
 	const wide = page && (hasDecisionMaterial(material) || later.length > 0);
@@ -240,7 +254,15 @@ function DecisionCallDetail({ call, history, layout, onRecheck, onAnswered, show
 								</>
 							) : null}
 						</p>
-						<h2 ref={headingRef} tabIndex={-1} className="mt-1 text-subtitle font-semibold leading-snug text-foreground">{call.title}</h2>
+						<div className="mt-1 flex items-baseline justify-between gap-3">
+							<h2 ref={headingRef} tabIndex={-1} className="min-w-0 break-words text-subtitle font-semibold leading-snug text-foreground">{call.title}</h2>
+							{position ? (
+								<span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+									<span aria-hidden="true">{position.index}/{position.count}</span>
+									<span className="sr-only">{t("decisions.overlay.position", position)}</span>
+								</span>
+							) : null}
+						</div>
 						{remoteMachine ? (
 							<p className="text-caption text-muted-foreground" data-decision-origin-line="">{t("decisions.panel.onMachine", { machine: remoteMachine })}</p>
 						) : null}
@@ -265,7 +287,7 @@ function DecisionCallDetail({ call, history, layout, onRecheck, onAnswered, show
 					{/* A decision made for the person reads as a record: what was done, then how to undo it. */}
 					{call.decided ? details : null}
 					{call.decided ? <DecidedDetails call={call} exactTime={exactTime} /> : null}
-					{recommended && awaitsAnswer && !reviewing ? (
+					{recommended && awaitsAnswer && !reviewsChoice ? (
 						<p data-decision-recommended="" className="text-sm leading-snug">
 							<span className="block text-caption text-muted-foreground">{t("decisionInbox.recommended")}</span>
 							<span className="font-medium text-foreground">{recommended.label}</span>
@@ -287,7 +309,7 @@ function DecisionCallDetail({ call, history, layout, onRecheck, onAnswered, show
 							{call.outcomeLink ? <SafeLink url={call.outcomeLink}>{call.outcomeLink}</SafeLink> : null}
 						</section>
 					) : null}
-					<DecisionCallActions call={call} onRecheck={onRecheck} onAnswered={onAnswered} reviewFirstAnswer={reviewFirstAnswer} recipientEnded={recipient.kind === "missing" || (recipient.kind === "open" && recipient.terminated)} onReviewChange={setReviewing} />
+					<DecisionCallActions call={call} onRecheck={onRecheck} onAnswered={onAnswered} navigationKey={navigationKey} reviewFirstAnswer={reviewFirstAnswer} recipientEnded={recipient.kind === "missing" || (recipient.kind === "open" && recipient.terminated)} />
 					{/* A question leads with what to pick; what it rests on follows. */}
 					{call.decided || !details ? null : (
 						<section aria-label={t("decisions.details")} className="flex flex-col gap-1">

@@ -1,5 +1,5 @@
 import { Fragment, useId } from "react";
-import { Trans, useTranslation } from "react-i18next";
+import { useTranslation } from "react-i18next";
 import type { DecisionCall } from "../lib/decision-inbox";
 import { waitingCalls } from "../lib/decision-queue";
 import { formatTimeCompact } from "../lib/format-time";
@@ -48,7 +48,6 @@ export function DecisionNeedsYouList({
 	return (
 		<ul aria-label={t("decisions.needsYou.listLabel")} className="mx-auto w-full max-w-3xl divide-y divide-border px-(--space-4_5) py-2">
 			{waiting.map((call) => {
-				const recommended = call.options.find((option) => option.recommended);
 				const detailsId = `${listId}-${call.id}`;
 				const project = call.projectName || call.projectId;
 				const asker = call.ownerSessionName && call.ownerSessionName !== call.ownerSessionId
@@ -71,16 +70,6 @@ export function DecisionNeedsYouList({
 									</Fragment>
 								))}
 							</p>
-							{recommended ? (
-								<p className="break-all text-sm text-muted-foreground">
-									<Trans
-										i18nKey="decisions.needsYou.recommended"
-										values={{ option: recommended.label }}
-										components={{ option: <span className="font-medium text-foreground" /> }}
-									/>
-									{call.recommendWhy ? ` · ${call.recommendWhy}` : null}
-								</p>
-							) : null}
 						</div>
 						{/* Every row has an Open: its name says which call, and its description where and who it came from, to tell same-titled calls apart. */}
 						<span id={detailsId} hidden>{details.join(", ")}</span>

@@ -68,9 +68,12 @@ describe("formatDecisionCount", () => {
 });
 
 describe("the Needs you view", () => {
-	it("keeps view=needs or view=auto and nothing else for view", () => {
+	it("keeps known views and accepts a valid state only for the List", () => {
 		expect(validateDecisionsSearch({ view: "needs" })).toEqual({ view: "needs" });
 		expect(validateDecisionsSearch({ view: "auto" })).toEqual({ view: "auto" });
+		expect(validateDecisionsSearch({ view: "list", state: "done" })).toEqual({ view: "list", state: "done" });
+		expect(validateDecisionsSearch({ view: "list", state: "unknown" })).toEqual({ view: "list" });
+		expect(validateDecisionsSearch({ view: "needs", state: "done" })).toEqual({ view: "needs" });
 		expect(validateDecisionsSearch({ view: "needs", call: "dec_1" })).toEqual({ view: "needs", call: "dec_1" });
 		expect(validateDecisionsSearch({ view: "board" })).toEqual({});
 		expect(validateDecisionsSearch({ view: "NEEDS" })).toEqual({});

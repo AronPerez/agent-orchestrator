@@ -335,6 +335,7 @@ describe("DecisionCallPanel", () => {
 			await userEvent.click(await screen.findByRole("button", { name: "Choose: OAuth client credentials" }));
 			expect(postMock).not.toHaveBeenCalled();
 			expect(screen.getByRole("heading", { name: "Review your answer" })).toHaveFocus();
+			expect(screen.getByRole("button", { name: "Send to worker 5512" })).not.toHaveAttribute("aria-describedby");
 			await userEvent.click(screen.getByRole("button", { name: "Send to worker 5512" }));
 			await vi.waitFor(() => expect(postMock).toHaveBeenCalledTimes(1));
 			expect(postMock.mock.calls[0]![1].body).toEqual({ choice: "option", option: 1, onlyWhileNeedsYou: true });
@@ -447,7 +448,7 @@ describe("DecisionCallPanel", () => {
 			serve(needsYou);
 			renderPanel("dec_1", undefined, undefined, undefined, { reviewFirstAnswer: true });
 			await userEvent.click(await screen.findByRole("button", { name: "Choose: OAuth client credentials" }));
-			expect(screen.getByText("The requesting session is unavailable. Your answer may be sent to the project orchestrator.")).toBeInTheDocument();
+			expect(screen.getByRole("button", { name: "Send answer" })).toHaveAccessibleDescription("The requesting session is unavailable. Your answer may be sent to the project orchestrator.");
 			await userEvent.click(screen.getByRole("button", { name: "Send answer" }));
 			await vi.waitFor(() => expect(postMock).toHaveBeenCalledTimes(1));
 			expect(postMock.mock.calls[0]![1].body).toEqual({ choice: "option", option: 1, onlyWhileNeedsYou: true });
@@ -459,7 +460,7 @@ describe("DecisionCallPanel", () => {
 			renderPanel("dec_1", undefined, undefined, undefined, { reviewFirstAnswer: true });
 			await userEvent.click(await screen.findByRole("button", { name: "Choose: OAuth client credentials" }));
 			expect(screen.getByText("This session is no longer available.")).toBeInTheDocument();
-			expect(screen.getByText("The requesting session is unavailable. Your answer may be sent to the project orchestrator.")).toBeInTheDocument();
+			expect(screen.getByRole("button", { name: "Send answer" })).toHaveAccessibleDescription("The requesting session is unavailable. Your answer may be sent to the project orchestrator.");
 			expect(screen.getByRole("button", { name: "Send answer" })).toBeInTheDocument();
 		});
 
