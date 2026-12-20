@@ -111,6 +111,7 @@ export function DecisionsView({ view, callId, query, project, stream, tab }: Dec
 	// Which open decisions hold text that has not been sent. It is a ref: it changes the moment a
 	// form reports, so a key pressed right after typing, or the next render, sees it.
 	const draftsNow = useRef<ReadonlySet<string>>(new Set());
+	const [hasDrafts, setHasDrafts] = useState(false);
 	const markDraft = useCallback((id: string, dirty: boolean) => {
 		const current = draftsNow.current;
 		if (current.has(id) === dirty) return;
@@ -118,6 +119,7 @@ export function DecisionsView({ view, callId, query, project, stream, tab }: Dec
 		if (dirty) next.add(id);
 		else next.delete(id);
 		draftsNow.current = next;
+		setHasDrafts(next.size > 0);
 	}, []);
 	// A call another one replaces while it holds unsent text (a decision link from elsewhere, the bell's
 	// Open on Decisions page, another card on the board) stays open as a tab, even past the usual number,
@@ -163,7 +165,6 @@ export function DecisionsView({ view, callId, query, project, stream, tab }: Dec
 	const returnToNeeds = useRef<string | undefined>(undefined);
 	const focusNeedsPanel = useRef(false);
 	const waiting = useMemo(() => waitingCalls(board.data?.calls ?? []), [board.data]);
-	const selectedCall = board.data?.calls.find((call) => call.id === callId);
 	const index = waiting.findIndex((call) => call.id === callId);
 	if (index >= 0) selectedIndex.current = index;
 	useLayoutEffect(() => {
@@ -472,7 +473,6 @@ export function DecisionsView({ view, callId, query, project, stream, tab }: Dec
 					<main ref={needsList} hidden={needsCompact && Boolean(callId)} className={cn("min-h-0 min-w-0 overflow-auto overscroll-contain", callId && !needsCompact ? "w-2/5 border-r border-border" : "flex-1")}>{needsYouBody}</main>
 					{callId ? (
 						<div className="flex min-h-0 min-w-0 flex-1 flex-col">
-							{needsCompact && selectedCall?.ownerSessionId ? <p className="break-all px-4 py-1 text-caption text-muted-foreground">{selectedCall.ownerSessionId}</p> : null}
 							{needsCompact && board.isError ? <LoadError error={board.error} fallback={t("decisionInbox.loadFailed")} onRetry={() => void board.refetch()} className={REFRESH_ERROR_CLASS} /> : null}
 							<DecisionPanelSlot host={hosts.get(callId)} className="min-h-0 min-w-0 flex-1 break-words" />
 						</div>
@@ -531,6 +531,7 @@ export function DecisionsView({ view, callId, query, project, stream, tab }: Dec
 						<DecisionCallPanel
 							callId={id}
 							layout={inTab || fromNeedsYou ? "page" : "panel"}
+							showProjectLink={fromNeedsYou && !hasDrafts}
 							onClose={inTab ? undefined : closeCall}
 							// A decision kept open as a tab was pinned on purpose: it stays on its receipt.
 							onAnswered={inTab ? undefined : () => moveOnFrom(id)}

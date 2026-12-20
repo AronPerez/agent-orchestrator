@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
 import { useMemo, type KeyboardEvent, type ReactNode } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
@@ -7,14 +8,16 @@ import { useDecisionDetail } from "../hooks/useDecisionInbox";
 import { useDecisionMachine } from "../hooks/useDecisionSessionTarget";
 import { apiErrorRequestId } from "../lib/api-client";
 import type { DecisionCall, DecisionHistoryEntry } from "../lib/decision-inbox";
+import { useDecisionLeave } from "../lib/decision-leave";
 import { decisionMaterial, decisionTextParts } from "../lib/decision-references";
 import { decisionSessionChain, decisionSessionTarget, findDecisionSession, type DecisionMachine, type DecisionSessionTarget, type DecisionWorkspaceSource } from "../lib/decision-session-target";
 import { decisionSyncKey, fetchDecisionSyncStatus, originFreshness, type DecisionSyncStatus } from "../lib/decision-sync";
 import { isWebLink, openLinkInSystemBrowser } from "../lib/external-link-policy";
 import { formatTimeCompact } from "../lib/format-time";
+import { projectNavigateTarget } from "../lib/navigate-to-session";
 import { getSessionStatusView } from "../lib/session-presentation";
 import { cn } from "../lib/utils";
-import { toSessionStatus } from "../types/workspace";
+import { CLOUD_STANDALONE_WORKSPACE_ID, STANDALONE_WORKSPACE_ID, toSessionStatus } from "../types/workspace";
 import { DecisionCallActions, decisionAcceptsAnswer } from "./DecisionCallActions";
 import { DecisionOptionGrid } from "./DecisionOptionGrid";
 import { decisionMachineHost, DecisionSessionChip, DecisionText, shortSessionName } from "./DecisionReference";
@@ -34,6 +37,7 @@ export type DecisionCallPanelProps = {
 	layout?: "panel" | "page";
 	/** Called a moment after this call's first answer is confirmed, once its receipt has been shown. */
 	onAnswered?: () => void;
+	showProjectLink?: boolean;
 };
 
 /** A supporting link: web links open in the system browser; anything else stays text. */
@@ -69,7 +73,7 @@ function useExactTime() {
  * belongs, what was asked, and everything that has happened to it. Read-only
  * here; the actions arrive with the actionable panel.
  */
-export function DecisionCallPanel({ callId, onClose, headerActions, layout = "panel", onAnswered }: DecisionCallPanelProps) {
+export function DecisionCallPanel({ callId, onClose, headerActions, layout = "panel", onAnswered, showProjectLink = false }: DecisionCallPanelProps) {
 	const { t } = useTranslation();
 	const detail = useDecisionDetail(callId);
 	const onKeyDown = (event: KeyboardEvent) => {
@@ -83,7 +87,7 @@ export function DecisionCallPanel({ callId, onClose, headerActions, layout = "pa
 		body = (
 			<>
 				{detail.isError ? <RefreshError error={detail.error} onRetry={() => void detail.refetch()} /> : null}
-				<DecisionCallDetail call={detail.data.call} history={detail.data.history} layout={layout} onRecheck={() => void detail.refetch()} onAnswered={onAnswered} />
+				<DecisionCallDetail call={detail.data.call} history={detail.data.history} layout={layout} onRecheck={() => void detail.refetch()} onAnswered={onAnswered} showProjectLink={showProjectLink} />
 			</>
 		);
 	} else if (detail.data === null) {
@@ -166,7 +170,7 @@ function machineNamer(call: DecisionCall, sync: DecisionSyncStatus | undefined):
 	};
 }
 
-type DetailProps = { call: DecisionCall; history: DecisionHistoryEntry[]; layout: "panel" | "page"; onRecheck: () => void; onAnswered?: () => void };
+type DetailProps = { call: DecisionCall; history: DecisionHistoryEntry[]; layout: "panel" | "page"; onRecheck: () => void; onAnswered?: () => void; showProjectLink?: boolean };
 
 /**
  * The call itself. Beside the board it is one column: the question and its
@@ -175,7 +179,7 @@ type DetailProps = { call: DecisionCall; history: DecisionHistoryEntry[]; layout
  * becomes a timeline. Both are the same elements in the same order, so moving
  * between them never rebuilds the answer form and loses what was typed.
  */
-function DecisionCallDetail({ call, history, layout, onRecheck, onAnswered }: DetailProps) {
+function DecisionCallDetail({ call, history, layout, onRecheck, onAnswered, showProjectLink = false }: DetailProps) {
 	const { t } = useTranslation();
 	const exactTime = useExactTime();
 	const sync = useQuery({ queryKey: decisionSyncKey(), queryFn: ({ signal }) => fetchDecisionSyncStatus(signal) });
@@ -239,7 +243,7 @@ function DecisionCallDetail({ call, history, layout, onRecheck, onAnswered }: De
 							</span>
 							{call.retired ? <span className="text-muted-foreground">{t("decisions.history.retired")}</span> : null}
 						</div>
-						<RaisedBy call={call} machine={machine} machineName={machineName} />
+						<RaisedBy call={call} machine={machine} machineName={machineName} showProjectLink={showProjectLink} />
 						{call.changedAfterClose ? (
 							<p className="mt-1 flex items-center gap-1.5 text-caption text-status-in-review">
 								<TriangleAlert aria-hidden="true" className="size-icon-sm shrink-0" />
@@ -326,21 +330,29 @@ function ownerStatusText(target: DecisionSessionTarget, status: string | undefin
  * Who raised the call, as a link to that session with its state in a word,
  * and the managers above it. It replaces a separate Open session button.
  */
-function RaisedBy({ call, machine, machineName }: { call: DecisionCall; machine: DecisionMachine; machineName: (hostId: string) => string }) {
+function RaisedBy({ call, machine, machineName, showProjectLink = false }: { call: DecisionCall; machine: DecisionMachine; machineName: (hostId: string) => string; showProjectLink?: boolean }) {
 	const { t } = useTranslation();
+	const navigate = useNavigate();
+	const leave = useDecisionLeave();
 	const target = decisionSessionTarget(machine, call.ownerSessionId);
 	const owner = findDecisionSession(machine, call.ownerSessionId)?.session;
 	const chain = decisionSessionChain(machine, call.ownerSessionId);
 	const status = ownerStatusText(target, owner?.status, t);
+	const name = shortSessionName(call.ownerSessionName || call.ownerSessionId);
+	const hostName = machineName(call.hostId);
+	const canOpenProject = showProjectLink && target.kind === "open" && Boolean(call.projectId) && target.projectId === call.projectId && target.projectId !== STANDALONE_WORKSPACE_ID && target.projectId !== CLOUD_STANDALONE_WORKSPACE_ID;
 	return (
 		<>
 			<p data-decision-raised-by="" className="mt-1 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-caption text-muted-foreground">
 				<span>{t("decisions.raisedBy")}</span>
-				<DecisionSessionChip machine={machine} sessionId={call.ownerSessionId}>{shortSessionName(call.ownerSessionName || call.ownerSessionId)}</DecisionSessionChip>
+				<DecisionSessionChip machine={machine} sessionId={call.ownerSessionId}>{name}</DecisionSessionChip>
 				{status ? <span>{status}</span> : null}
 				<span aria-hidden="true">·</span>
-				<span>{machineName(call.hostId)}</span>
+				<span>{hostName}</span>
+				{name !== call.ownerSessionId ? <span className="break-all">{call.ownerSessionId}</span> : null}
+				{call.hostId && hostName !== call.hostId ? <span className="break-all">{call.hostId}</span> : null}
 			</p>
+			{canOpenProject && target.kind === "open" ? <div><Button size="xs" variant="quiet" onClick={() => leave(() => { void navigate(projectNavigateTarget(target.projectId, target.host)); })}>{t("shell.openProjectDashboard", { name: call.projectName || target.projectId })}</Button></div> : null}
 			{chain.length > 0 ? (
 				<p className="flex min-w-0 flex-wrap items-center gap-x-1 gap-y-1 text-caption text-muted-foreground">
 					<span>{t("decisions.under")}</span>

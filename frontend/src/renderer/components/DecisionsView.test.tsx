@@ -5,10 +5,10 @@ import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { decisionKeys, type DecisionCall } from "../lib/decision-inbox";
 
-const { getMock, postMock, navigateMock } = vi.hoisted(() => ({ getMock: vi.fn(), postMock: vi.fn(), navigateMock: vi.fn() }));
+const { getMock, postMock, navigateMock, sessionMachine } = vi.hoisted(() => ({ getMock: vi.fn(), postMock: vi.fn(), navigateMock: vi.fn(), sessionMachine: { current: { kind: "checking" } as import("../lib/decision-session-target").DecisionMachine } }));
 vi.mock("../lib/host-clients", () => ({ clientForSessionHost: () => ({ GET: getMock, POST: postMock }) }));
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => navigateMock }));
-vi.mock("../hooks/useDecisionSessionTarget", () => ({ useDecisionMachine: () => ({ kind: "checking" }) }));
+vi.mock("../hooks/useDecisionSessionTarget", () => ({ useDecisionMachine: () => sessionMachine.current }));
 vi.mock("./PageTopbar", () => ({
 	PageTopbar: ({ lead, actions }: { lead?: ReactNode; actions?: ReactNode }) => <header>{lead}{actions}</header>,
 	PageTopbarTitle: ({ children }: { children: ReactNode }) => <h1>{children}</h1>,
@@ -75,6 +75,7 @@ beforeEach(() => {
 	getMock.mockReset();
 	postMock.mockReset();
 	navigateMock.mockReset();
+	sessionMachine.current = { kind: "checking" };
 	window.localStorage.clear();
 });
 
@@ -361,6 +362,28 @@ describe("DecisionsView", () => {
 		const settle = (ms: number) => act(async () => { await new Promise((done) => setTimeout(done, ms)); });
 		const list = () => screen.findByRole("list", { name: "Calls that need you" });
 		const strip = () => screen.getByRole("tablist", { name: "Board and open decisions" });
+
+		it("does not leave a draft behind", async () => {
+			const first = call({ id: "dec_1", options, ownerSessionId: "p-1" });
+			const second = call({ id: "dec_2", options, ownerSessionId: "p-2" });
+			sessionMachine.current = { kind: "ready", host: "local", workspaces: [{ id: "shop", sessions: [{ id: "p-1" }, { id: "p-2" }] }] };
+			answer(board([first, second]), { dec_1: first, dec_2: second });
+			const view = renderView(<DecisionsView view="needs" callId="dec_1" />);
+			expect(await screen.findByRole("button", { name: "Open Shop board" })).toBeInTheDocument();
+			const note = await openNote();
+			act(() => note.focus());
+			await userEvent.keyboard("Check later");
+			expect(note).toHaveValue("Check later");
+			expect(screen.queryByRole("button", { name: "Open Shop board" })).toBeNull();
+			view.rerender(<QueryClientProvider client={clientOf(view)}><TooltipProvider><DecisionsView view="needs" callId="dec_2" /></TooltipProvider></QueryClientProvider>);
+			await screen.findByRole("heading", { name: "Question dec_2" });
+			expect(screen.queryByRole("button", { name: "Open Shop board" })).toBeNull();
+			view.rerender(<QueryClientProvider client={clientOf(view)}><TooltipProvider><DecisionsView view="needs" callId="dec_2" tab="dec_1" /></TooltipProvider></QueryClientProvider>);
+			await userEvent.clear(await screen.findByRole("textbox", { name: "Note for the session" }));
+			view.rerender(<QueryClientProvider client={clientOf(view)}><TooltipProvider><DecisionsView view="needs" callId="dec_2" /></TooltipProvider></QueryClientProvider>);
+			expect(await screen.findByRole("button", { name: "Open Shop board" })).toBeInTheDocument();
+			expect(postMock).not.toHaveBeenCalled();
+		});
 
 		it("lists every waiting call across projects, longest-waiting first, with who asked and the recommendation", async () => {
 			answer(board([newest, working("dec_9"), middle, oldest]));
