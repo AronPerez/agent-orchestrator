@@ -501,6 +501,18 @@ describe("DecisionsView", () => {
 			await waitFor(() => expect(document.querySelector(selector)).toHaveFocus());
 		});
 
+		it.each([{ mode: undefined, tab: "Board" }, { mode: "list" as const, tab: "List" }])("focuses the $tab tab when the delayed collection is empty", async ({ mode, tab }) => {
+			let resolve!: (value: unknown) => void;
+			const pending = new Promise((done) => { resolve = done; });
+			getMock.mockImplementation((path: string) => path === "/api/v1/decisions/board" ? pending : Promise.resolve({ data: { call: oldest, history: [] }, response: { status: 200 } }));
+			const view = renderView(<DecisionsView view={mode} callId="dec_1" />);
+			await screen.findByRole("heading", { name: "Question dec_1" });
+			await userEvent.click(screen.getByRole("button", { name: "Close decision" }));
+			view.rerender(<QueryClientProvider client={clientOf(view)}><TooltipProvider><DecisionsView view={mode} /></TooltipProvider></QueryClientProvider>);
+			await act(async () => { resolve(board([])); });
+			await waitFor(() => expect(screen.getByRole("tab", { name: tab })).toHaveFocus());
+		});
+
 		it.each(["next", "empty", "failure", "focus", "navigation"])("handles delayed list %s", async (result) => {
 			let resolve!: (value: unknown) => void;
 			const pending = new Promise((done) => { resolve = done; });

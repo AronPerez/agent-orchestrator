@@ -156,6 +156,7 @@ export function DecisionsView({ view, state, callId, query, project, stream, tab
 	// The tab the discard prompt was raised for, and whether it closed, for where focus goes afterwards.
 	const prompted = useRef<{ id: string; discarded: boolean } | undefined>(undefined);
 	const searchField = useRef<HTMLInputElement>(null);
+	const viewRoot = useRef<HTMLDivElement>(null);
 	const sync = useQuery({ queryKey: decisionSyncKey(), queryFn: ({ signal }) => fetchDecisionSyncStatus(signal) });
 	const words = query?.trim() ?? "";
 	const navigationKey = JSON.stringify([view, state, callId, words, project, stream, activeTab]);
@@ -167,7 +168,7 @@ export function DecisionsView({ view, state, callId, query, project, stream, tab
 	const rowsPane = useRef<HTMLElement>(null);
 	const [compact, setCompact] = useState(false);
 	const selectedIndex = useRef(0);
-	const returnToRows = useRef<{ id: string; location: string; cancelled: boolean } | undefined>(undefined);
+	const returnToRows = useRef<{ id: string; location: string; cancelled: boolean; deferred: boolean } | undefined>(undefined);
 	const returnLocation = JSON.stringify([view, state, words, project, stream, activeTab]);
 	const focusPanel = useRef(false);
 	const focusNextHeading = useRef<string | undefined>(undefined);
@@ -212,6 +213,7 @@ export function DecisionsView({ view, state, callId, query, project, stream, tab
 			return undefined;
 		}
 		if (!words && !board.data && !board.isError) {
+			pending.deferred = true;
 			const cancel = () => { pending.cancelled = true; };
 			document.addEventListener("focusin", cancel);
 			return () => document.removeEventListener("focusin", cancel);
@@ -220,6 +222,7 @@ export function DecisionsView({ view, state, callId, query, project, stream, tab
 		if (!needsShown) {
 			const retry = !board.data && board.isError ? document.querySelector<HTMLElement>("[role=alert] button") : null;
 			if (retry) retry.focus();
+			else if (pending.deferred && !words && board.data?.calls.length === 0 && !board.isError) viewRoot.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus();
 			else focusDecision(pending.id);
 			return undefined;
 		}
@@ -323,7 +326,7 @@ export function DecisionsView({ view, state, callId, query, project, stream, tab
 	const closeCallNow = useCallback(() => {
 		const closing = callId;
 		letGo.current = closing;
-		returnToRows.current = closing ? { id: closing, location: returnLocation, cancelled: false } : undefined;
+		returnToRows.current = closing ? { id: closing, location: returnLocation, cancelled: false, deferred: false } : undefined;
 		void navigate({ to: "/decisions", search: { ...viewSearch, ...(words ? { q: words } : {}), ...scopeSearch } });
 	}, [callId, navigate, returnLocation, scopeSearch, viewSearch, words]);
 	// Closing a call that holds text which was not sent asks first, as closing its tab would. A
@@ -515,6 +518,7 @@ export function DecisionsView({ view, state, callId, query, project, stream, tab
 
 	return (
 		<div
+			ref={viewRoot}
 			className="flex min-h-0 min-w-0 flex-1 flex-col bg-background"
 			onKeyDown={(event) => {
 				// Escape closes the open call from anywhere on the page, a focused card included.
