@@ -661,7 +661,7 @@ function BoardVerificationMarker({
 		return (
 			<Button
 				aria-label={t("verification.viewEvidence")}
-				className="h-auto min-w-0 self-start gap-1.5 px-0 py-0 text-caption font-normal hover:underline"
+				className="h-auto min-w-0 self-start text-caption hover:underline"
 				data-session-verification={presentation.state}
 				onClick={(event) => {
 					event.stopPropagation();
