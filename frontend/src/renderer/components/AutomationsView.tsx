@@ -6,7 +6,6 @@ import { ScrollArea } from "radix-ui";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { ArrowDownUp, ArrowUpRight, Bell, BellRing, CalendarClock, CircleAlert, Cloud, Folder, ChevronDown, Clock, GitPullRequest, Laptop, ListChecks, FileText, Filter, History, Pause, Pencil, Play, Plus, Repeat, Trash2, TriangleAlert, type AppIcon, StickyNote } from "@/components/app-icons";
-import { Badge } from "./ui/badge";
 import { Button, GHOST_PILL_CLASS } from "./ui/button";
 import { CompactBadge } from "./ui/compact-content";
 import { CompactSelectTrigger } from "./ui/compact-fields";
@@ -36,7 +35,7 @@ import {
 } from "./ui/dropdown-menu";
 import { Input } from "./ui/input";
 import { Pressable } from "./ui/pressable";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
+import { Select, SelectContent, SelectItem, SelectValue } from "./ui/select";
 import type { AutomationRequestError } from "../lib/automation-host-error";
 import { RepeatFields, ScheduleLimitFields, SchedulePreviewBox, hourLabel, shortWeekday } from "./AutomationScheduleFields";
 import { Switch } from "./ui/switch";
