@@ -4,6 +4,7 @@ import { A2UI_CHAT_CATALOG_ID, readA2uiRef } from "../../../lib/a2ui";
 import type { A2uiRef } from "../../../types/conversation";
 import A2uiSurfaceRow, { processA2uiSurface } from "./A2uiSurfaceRow";
 import { A2UI_CATALOG_ID } from "./catalog-views";
+import { EntityOpenContext } from "./entity-open";
 
 const surfaceId = "open-prs";
 function surface(components: unknown[], extra: unknown[] = []): A2uiRef {
@@ -110,21 +111,36 @@ describe("A2UI chat surface", () => {
 
 	it("applies weights to the flex items a Row sizes", async () => {
 		const { container } = render(
+			<EntityOpenContext.Provider value={(kind) => kind === "file" ? () => {} : undefined}>
 			<A2uiSurfaceRow
 				activityId="act-1"
 				surface={surface([
-					{ id: "root", component: "Row", children: ["a", "b"] },
+					{ id: "root", component: "Row", children: ["a", "b", "c", "d", "e"] },
 					{ id: "a", component: "Text", text: "Narrow", weight: 1 },
 					{ id: "b", component: "Status", state: "idle", label: "Wide", weight: 2 },
+					{ id: "c", component: "Text", text: "Unweighted" },
+					{ id: "d", component: "EntityLink", kind: "file", ref: "clickable", weight: 1 },
+					{ id: "e", component: "EntityLink", kind: "branch", ref: "plain", weight: 2 },
 				])}
-			/>,
+			/>
+			</EntityOpenContext.Provider>,
 		);
 		const narrow = await screen.findByText("Narrow");
 		const wide = container.querySelector('[data-a2ui-status="idle"]') as HTMLElement;
 		expect(narrow.style.getPropertyValue("--a2ui-flex")).toBe("1 1 0%");
 		expect(wide.style.getPropertyValue("--a2ui-flex")).toBe("2 1 0%");
-		expect(narrow.classList.contains("a2ui-weighted")).toBe(true);
-		expect(wide.classList.contains("a2ui-weighted")).toBe(true);
+		expect(narrow).toHaveAttribute("data-a2ui-weighted", "");
+		expect(wide).toHaveAttribute("data-a2ui-weighted", "");
+		const unweighted = screen.getByText("Unweighted");
+		expect(unweighted).not.toHaveAttribute("data-a2ui-weighted");
+		expect(unweighted.style.getPropertyValue("--a2ui-flex")).toBe("");
+		const clickable = screen.getByRole("button", { name: "clickable" });
+		const plain = container.querySelector('[data-a2ui-entity="branch"]') as HTMLElement;
+		expect(plain.tagName).toBe("SPAN");
+		expect(clickable).toHaveAttribute("data-a2ui-weighted", "");
+		expect(plain).toHaveAttribute("data-a2ui-weighted", "");
+		expect(clickable.style.getPropertyValue("--a2ui-flex")).toBe("1 1 0%");
+		expect(plain.style.getPropertyValue("--a2ui-flex")).toBe("2 1 0%");
 	});
 
 	it("wraps bare and labelled references, naming the reference on hover", async () => {

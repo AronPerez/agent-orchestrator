@@ -11032,4 +11032,4 @@ html[data-new-desktop-ui][data-window-translucent="true"]:not([data-theme="light
 	}
 }
 
-.a2ui-weighted { flex: var(--a2ui-flex); }
+[data-a2ui-weighted] { flex: var(--a2ui-flex); }
