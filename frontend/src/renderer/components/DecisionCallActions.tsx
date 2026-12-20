@@ -393,10 +393,11 @@ function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDism
 				<p className="text-sm font-medium">{selected?.label ?? t("decisions.somethingElse")}</p>
 				{selected?.consequence ? <p className="text-sm text-muted-foreground">{selected.consequence}</p> : null}
 				{call.recommendWhy && recommended ? <div className="flex flex-col gap-1 text-sm"><p className="flex items-center gap-1"><SquareTerminal aria-hidden="true" className="size-icon-sm" />{selected?.recommended ? t("decisions.reviewRecommendsThis", { session: recipient }) : t("decisions.reviewRecommends", { session: recipient, option: recommended.label })}</p><p className="text-muted-foreground">{call.recommendWhy}</p></div> : null}
+				{recipientEnded ? <p className="text-sm text-muted-foreground">{t("decisions.reviewUnavailableWarning")}</p> : null}
 				{required || noteOpen || note ? <div className="flex flex-col gap-1.5"><Label htmlFor={`${id}-review-note`}>{t("decisions.noteLabel")}</Label><Textarea ref={noteField} id={`${id}-review-note`} value={note} maxLength={1000} disabled={busy} required={required} aria-describedby={required ? `${id}-review-guidance` : undefined} onChange={(event) => { setNote(event.target.value); onReviewDraftChange?.(event.target.value.trim() ? event.target.value : undefined); }} />{required ? <p id={`${id}-review-guidance`} className="text-caption text-muted-foreground">{t(reviewedChoice === OTHER ? "decisions.noteRequired" : "decisions.changesRequired")}</p> : null}</div> : null}
 				<div className="flex flex-wrap items-center gap-2">
 					{required || noteOpen || note ? null : <Button type="button" variant="quiet" size="sm" disabled={busy} onClick={askForNote}>{t("decisions.addNote")}</Button>}
-					<Button type="button" variant="primary" size="sm" className="ml-auto" disabled={blockedAll || (required && !note.trim())} aria-label={recipientEnded ? undefined : t("decisions.reviewSendTo", { session: recipient })} onClick={() => send(reviewedChoice)}>{t(recipientEnded ? "decisions.reviewSave" : "decisions.reviewSend")}</Button>
+					<Button type="button" variant="primary" size="sm" className="ml-auto" disabled={blockedAll || (required && !note.trim())} aria-label={recipientEnded ? undefined : t("decisions.reviewSendTo", { session: recipient })} onClick={() => send(reviewedChoice)}>{t(recipientEnded ? "decisions.reviewSendAnswer" : "decisions.reviewSend")}</Button>
 				</div>
 			</section>
 		);

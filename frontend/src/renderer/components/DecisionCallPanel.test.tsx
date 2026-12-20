@@ -442,23 +442,25 @@ describe("DecisionCallPanel", () => {
 			expect(postMock.mock.calls[0]![1].body).toEqual({ choice: "option", option: 2, onlyWhileNeedsYou: true });
 		});
 
-		it("offers Save answer for a verified ended requester", async () => {
+		it("offers Send answer for a verified ended requester", async () => {
 			sessionMachine.current = { kind: "ready", host: "h_a", workspaces: [{ id: "cloud", sessions: [{ id: "w-5512", isTerminated: true }] }] };
 			serve(needsYou);
 			renderPanel("dec_1", undefined, undefined, undefined, { reviewFirstAnswer: true });
 			await userEvent.click(await screen.findByRole("button", { name: "Choose: OAuth client credentials" }));
-			await userEvent.click(screen.getByRole("button", { name: "Save answer" }));
+			expect(screen.getByText("The requesting session is unavailable. Your answer may be sent to the project orchestrator.")).toBeInTheDocument();
+			await userEvent.click(screen.getByRole("button", { name: "Send answer" }));
 			await vi.waitFor(() => expect(postMock).toHaveBeenCalledTimes(1));
 			expect(postMock.mock.calls[0]![1].body).toEqual({ choice: "option", option: 1, onlyWhileNeedsYou: true });
 		});
 
-		it("offers Save answer when the requester is no longer available", async () => {
+		it("offers Send answer when the requester is no longer available", async () => {
 			sessionMachine.current = { kind: "ready", host: "h_a", workspaces: [{ id: "cloud", sessions: [] }] };
 			serve(needsYou);
 			renderPanel("dec_1", undefined, undefined, undefined, { reviewFirstAnswer: true });
 			await userEvent.click(await screen.findByRole("button", { name: "Choose: OAuth client credentials" }));
 			expect(screen.getByText("This session is no longer available.")).toBeInTheDocument();
-			expect(screen.getByRole("button", { name: "Save answer" })).toBeInTheDocument();
+			expect(screen.getByText("The requesting session is unavailable. Your answer may be sent to the project orchestrator.")).toBeInTheDocument();
+			expect(screen.getByRole("button", { name: "Send answer" })).toBeInTheDocument();
 		});
 
 		it("offers Send for a verified live requester", async () => {
