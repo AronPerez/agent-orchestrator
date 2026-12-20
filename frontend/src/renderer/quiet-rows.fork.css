@@ -24,7 +24,7 @@
 }
 
 [data-quiet-controls],
-[data-hidden-project-id] [data-sidebar-nav-row="show"] {
+[data-hidden-project-id] [data-telemetry-id="sidebar.hidden_project_show"] {
 	position: absolute;
 	inset-block: 0;
 	right: var(--space-1);

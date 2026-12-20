@@ -19,6 +19,7 @@ import { useCallback, type RefCallback } from "react";
  */
 const ROW = "[data-sidebar-nav-row]";
 const BOX = "[data-sidebar-nav-box]";
+let treeSequence = 0;
 const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 function isShown(element: HTMLElement, root: HTMLElement): boolean {
@@ -125,6 +126,50 @@ export function useSidebarTreeKeyboard(): RefCallback<HTMLElement> {
 		let lastRow: HTMLElement | null = null;
 		let tabbing = false;
 
+		const tree = root.querySelector<HTMLElement>("[data-sidebar-accessibility-tree]");
+		const groups = root.querySelector<HTMLElement>("[data-sidebar-accessibility-groups]");
+		const prefix = `sidebar-accessibility-${++treeSequence}`;
+		let nextId = 0;
+		const assigned = new Set<HTMLElement>();
+		const managed = new Set<HTMLElement>();
+		const observer = new MutationObserver(() => syncTree());
+		const observe = () => observer.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["aria-expanded", "aria-hidden", "hidden", "inert", "disabled"] });
+		const syncTree = () => {
+			if (!tree || !groups) return;
+			observer.disconnect();
+			for (const node of managed) {
+				node.removeAttribute("aria-owns");
+				if (!root.contains(node)) { managed.delete(node); assigned.delete(node); }
+			}
+			const rows = shownRows(root);
+			const nodes = rows.filter((row) => row.getAttribute("role") === "treeitem");
+			const children = new Map<HTMLElement, HTMLElement[]>();
+			const roots: HTMLElement[] = [];
+			for (const node of nodes) {
+				if (!node.id) { node.id = `${prefix}-item-${++nextId}`; assigned.add(node); }
+				managed.add(node);
+				const parent = parentRow(node, rows);
+				if (parent && nodes.includes(parent)) {
+					const siblings = children.get(parent) ?? [];
+					siblings.push(node);
+					children.set(parent, siblings);
+				} else roots.push(node);
+			}
+			groups.replaceChildren();
+			for (const [parent, items] of children) {
+				const group = doc.createElement("div");
+				group.id = `${parent.id}-group`;
+				group.setAttribute("role", "group");
+				group.setAttribute("aria-owns", items.map((item) => item.id).join(" "));
+				groups.append(group);
+				parent.setAttribute("aria-owns", group.id);
+			}
+			if (roots.length) tree.setAttribute("aria-owns", roots.map((node) => node.id).join(" "));
+			else tree.removeAttribute("aria-owns");
+			observe();
+		};
+		syncTree();
+
 		const focusRow = (row: HTMLElement | undefined | null) => {
 			if (!row) return;
 			lastRow = row;
@@ -163,7 +208,7 @@ export function useSidebarTreeKeyboard(): RefCallback<HTMLElement> {
 			const rows = rowsIn(root);
 			const index = rows.indexOf(row);
 			if (index < 0) return;
-			const expanded = toggleOf(row).getAttribute("aria-expanded") ?? row.getAttribute("aria-expanded");
+			const expanded = toggleOf(row).getAttribute("aria-expanded") ?? toggleOf(row).dataset.disclosureExpanded ?? row.getAttribute("aria-expanded") ?? row.dataset.disclosureExpanded;
 			switch (event.key) {
 				case "ArrowDown":
 					event.preventDefault();
@@ -233,6 +278,11 @@ export function useSidebarTreeKeyboard(): RefCallback<HTMLElement> {
 		root.addEventListener("focusin", onFocusIn);
 		doc.addEventListener("keydown", onDocKeyDown, true);
 		return () => {
+			observer.disconnect();
+			groups?.replaceChildren();
+			tree?.removeAttribute("aria-owns");
+			for (const node of managed) node.removeAttribute("aria-owns");
+			for (const node of assigned) node.removeAttribute("id");
 			root.removeEventListener("keydown", onKeyDown);
 			root.removeEventListener("focusin", onFocusIn);
 			doc.removeEventListener("keydown", onDocKeyDown, true);

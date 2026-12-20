@@ -25,7 +25,7 @@ function caretIsInTheVisibleTerminal(page: Page) {
 }
 
 async function openSession(page: Page, title: string) {
-	await page.getByRole("button", { name: `Open ${title}`, exact: true }).click();
+	await page.getByRole("treeitem", { name: `Open ${title}`, exact: true }).click();
 	await expect(visibleTerminal(page)).toHaveCount(1);
 }
 

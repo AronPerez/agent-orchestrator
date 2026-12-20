@@ -127,14 +127,14 @@ describe("Sidebar hierarchy", () => {
 		const projects = screen.getByRole("treeitem", { name: "Projects" });
 		const project = screen.getByRole("treeitem", { name: /Project One/ });
 		const task = screen.getByRole("treeitem", { name: "Open fix login" });
-		expect(tree).toContainElement(projects);
+		expect(tree.getAttribute("aria-owns")?.split(" ")).toContain(projects.id);
 		expect(projects).toHaveAttribute("aria-level", "1");
-		expect(document.getElementById(projects.getAttribute("aria-owns")!)).toContainElement(project);
+		expect(document.getElementById(projects.getAttribute("aria-owns")!)?.getAttribute("aria-owns")?.split(" ")).toContain(project.id);
 		expect(project).toHaveAttribute("aria-expanded", "true");
 		expect(project).toHaveAttribute("aria-level", "2");
 		const group = document.getElementById(project.getAttribute("aria-owns")!);
 		expect(group).toHaveAttribute("role", "group");
-		expect(group).toContainElement(task);
+		expect(group?.getAttribute("aria-owns")?.split(" ")).toContain(task.id);
 		expect(task).toHaveAttribute("aria-level", "3");
 		expect(task).not.toHaveAttribute("aria-expanded");
 		expect(project.closest("[data-sidebar-nav-box]")!.querySelectorAll("[data-project-actions] button").length).toBeGreaterThan(0);
@@ -148,6 +148,33 @@ describe("Sidebar hierarchy", () => {
 	it("does not expose an empty project as expandable", () => {
 		renderSidebar([{ ...workspace, sessions: [] }]);
 		expect(screen.getByRole("treeitem", { name: /Project One/ })).not.toHaveAttribute("aria-expanded");
+		expect(document.querySelector("[data-project-folder]")).not.toHaveAttribute("aria-expanded");
+	});
+
+	it("does not expose empty sections as expanded", () => {
+		renderSidebar([]);
+		expect(screen.getByRole("treeitem", { name: "Projects" })).not.toHaveAttribute("aria-expanded");
+		expect(screen.getByRole("treeitem", { name: "Sessions" })).not.toHaveAttribute("aria-expanded");
+	});
+
+	it("keeps a hidden project node separate from its Show button", async () => {
+		const user = userEvent.setup();
+		useSidebarOrderStore.setState({ hiddenProjectKeys: ["hidden"] });
+		renderSidebar([workspace, { ...workspace, id: "hidden", name: "Hidden project" }]);
+		const toggle = screen.getByRole("treeitem", { name: "Hidden projects: 1" });
+		await user.click(toggle);
+		const hidden = screen.getByRole("treeitem", { name: "Hidden project" });
+		const show = screen.getByRole("button", { name: "Show Hidden project" });
+		expect(document.getElementById(toggle.getAttribute("aria-owns")!)?.getAttribute("aria-owns")?.split(" ")).toContain(hidden.id);
+		expect(hidden).not.toHaveAttribute("aria-expanded");
+		hidden.focus();
+		await user.tab();
+		expect(show).toHaveFocus();
+		await user.tab({ shift: true });
+		expect(hidden).toHaveFocus();
+		await user.keyboard("{ArrowLeft}");
+		expect(toggle).toHaveFocus();
+		useSidebarOrderStore.setState({ hiddenProjectKeys: [] });
 	});
 
 	it("exposes remote projects and standalone sessions while excluding hidden projects", async () => {
@@ -162,12 +189,12 @@ describe("Sidebar hierarchy", () => {
 		expect(remoteRow).toHaveAttribute("aria-expanded", "true");
 		const remoteTask = screen.getByRole("treeitem", { name: /Open remote task/ });
 		expect(remoteTask).toHaveAttribute("aria-level", "3");
-		expect(document.getElementById(remoteRow.getAttribute("aria-owns")!)).toContainElement(remoteTask);
+		expect(document.getElementById(remoteRow.getAttribute("aria-owns")!)?.getAttribute("aria-owns")?.split(" ")).toContain(remoteTask.id);
 		const scratchpad = screen.getByRole("treeitem", { name: "Scratchpad" });
 		const task = screen.getByRole("treeitem", { name: "Open standalone task" });
 		expect(scratchpad).toHaveAttribute("aria-level", "2");
 		expect(task).toHaveAttribute("aria-level", "3");
-		expect(document.getElementById(scratchpad.getAttribute("aria-owns")!)).toContainElement(task);
+		expect(document.getElementById(scratchpad.getAttribute("aria-owns")!)?.getAttribute("aria-owns")?.split(" ")).toContain(task.id);
 		expect(screen.queryByRole("treeitem", { name: "Hidden project" })).toBeNull();
 		remoteRow.focus();
 		await user.keyboard("{ArrowLeft}");

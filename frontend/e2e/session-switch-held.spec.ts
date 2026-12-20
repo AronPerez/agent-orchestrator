@@ -226,7 +226,7 @@ test("renderer: streaming replies keep updating through rapid session switches @
 			const clicked = Date.now();
 			const firstRequest = harness.requests.length;
 			const timeline = await recordSwitch(page);
-			await page.getByRole("button", { name: `Open ${session.title}`, exact: true }).click();
+			await page.getByRole("treeitem", { name: `Open ${session.title}`, exact: true }).click();
 			await expectShowing(page, session);
 			const frames = await timeline();
 			// A streaming session on screen must not stall the switch: every
@@ -269,7 +269,7 @@ for (const platform of PLATFORMS) {
 		await throttle(page, 6);
 
 		// ⌘/Ctrl+1–9 opens the nth session in sidebar order; aim at one that is not this one.
-		const order = await page.getByRole("button", { name: /^Open Held / }).evaluateAll((buttons) => buttons.map((button) => button.getAttribute("aria-label")));
+		const order = await page.getByRole("treeitem", { name: /^Open Held / }).evaluateAll((buttons) => buttons.map((button) => button.getAttribute("aria-label")));
 		const target = order.findIndex((label) => label !== `Open ${sessions[0].title}`);
 		expect(target).toBeGreaterThanOrEqual(0);
 		await page.keyboard.press(`${platform.jump}+${target + 1}`);
@@ -279,7 +279,7 @@ for (const platform of PLATFORMS) {
 		await expect(page.locator("#session-workspace")).not.toHaveAttribute("inert");
 		await throttle(page, 1);
 
-		await page.getByRole("button", { name: `Open ${sessions[0].title}`, exact: true }).click();
+		await page.getByRole("treeitem", { name: `Open ${sessions[0].title}`, exact: true }).click();
 		await expectShowing(page, sessions[0]);
 		await expect(composer).toHaveText("kept");
 		expect(harness.drafts.filter((draft) => draft.sessionId === sessions[0].id && draft.text.includes("zz"))).toEqual([]);
@@ -292,7 +292,7 @@ test("renderer: a quick trip through the board never shows the earlier session a
 	const stop = await recordShown(page);
 
 	await page.goto("/#/projects/fake-proj");
-	await page.getByRole("button", { name: `Open ${sessions[2].title}`, exact: true }).click();
+	await page.getByRole("treeitem", { name: `Open ${sessions[2].title}`, exact: true }).click();
 	await expectShowing(page, sessions[2]);
 
 	const shown = await stop();

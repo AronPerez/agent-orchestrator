@@ -1,6 +1,6 @@
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { MoreVertical, Plus, Settings, Trash2 } from "@/components/app-icons";
-import { type ReactNode, useId, useState } from "react";
+import { type ReactNode, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useStartBotCreation } from "../../hooks/useBotCreation";
 import { type Bot, useBots } from "../../hooks/useBots";
@@ -23,7 +23,7 @@ import { DeleteBotDialog } from "./DeleteBotDialog";
 
 /** What the sidebar's own section header takes, so this section's header matches the others. */
 export type BotsSectionHeaderProps = {
-	groupId?: string;
+	hasChildren?: boolean;
 	label: string;
 	open: boolean;
 	onToggle: () => void;
@@ -114,13 +114,13 @@ function BotsRail({ renderBot }: { renderBot: (props: { bot: Bot; active: boolea
 function BotsSection({ renderHeader }: { renderHeader: (props: BotsSectionHeaderProps) => ReactNode }) {
 	const { t } = useTranslation();
 	const [open, setOpen] = useState(readOpen);
-	const groupId = useId();
 	const bots = useBots();
 	const { start } = useStartBotCreation();
 	const activeBotId = useRouterState({
 		select: (state) => /^\/bots\/([^/]+)$/.exec(state.location.pathname)?.[1],
 	});
 	const list = bots.data ?? [];
+	const deleting = useBotPendingStore((state) => state.deleting);
 	// No bots, no section: New bot is in the Projects "+" and the command palette.
 	if (list.length === 0) return null;
 
@@ -134,7 +134,7 @@ function BotsSection({ renderHeader }: { renderHeader: (props: BotsSectionHeader
 			<div className="shrink-0">
 				{renderHeader({
 					label: t("bots.sidebar.title"),
-					groupId: open ? groupId : undefined,
+					hasChildren: list.some((bot) => !deleting[bot.id]),
 					open,
 					onToggle: () => {
 						setOpen(!open);
@@ -163,7 +163,7 @@ function BotsSection({ renderHeader }: { renderHeader: (props: BotsSectionHeader
 				})}
 			</div>
 			{open && list.length > 0 ? (
-				<ul id={groupId} role="group" className="flex flex-col gap-0.5 py-0.5" data-testid="sidebar-bots-list">
+				<ul className="flex flex-col gap-0.5 py-0.5" data-testid="sidebar-bots-list">
 					{list.map((bot) => (
 						<BotRow key={bot.id} bot={bot} active={bot.id === activeBotId} />
 					))}

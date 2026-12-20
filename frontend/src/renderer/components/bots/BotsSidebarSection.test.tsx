@@ -76,7 +76,7 @@ describe("BotsSidebarSection", () => {
 		renderSection();
 		expect(screen.queryByText("Started a worker for the login bug.")).not.toBeInTheDocument();
 		expect(screen.queryByText("You: Update the README")).not.toBeInTheDocument();
-		await userEvent.click(screen.getByRole("button", { name: "Open Docs bot" }));
+		await userEvent.click(screen.getByRole("treeitem", { name: "Open Docs bot" }));
 		expect(navigate).toHaveBeenCalledWith({ to: "/bots/$botId", params: { botId: "b2" } });
 	});
 
@@ -84,8 +84,8 @@ describe("BotsSidebarSection", () => {
 		state.bots = [bot({}), bot({ id: "b2", name: "Docs bot" })];
 		state.pathname = "/bots/b2";
 		renderSection();
-		expect(screen.getByRole("button", { name: "Open Docs bot" })).toHaveAttribute("aria-current", "page");
-		expect(screen.getByRole("button", { name: "Open Bot 1" })).not.toHaveAttribute("aria-current");
+		expect(screen.getByRole("treeitem", { name: "Open Docs bot" })).toHaveAttribute("aria-current", "page");
+		expect(screen.getByRole("treeitem", { name: "Open Bot 1" })).not.toHaveAttribute("aria-current");
 	});
 
 	it("renders nothing while there are no bots: New bot is in the Projects + and the palette", () => {
@@ -106,16 +106,16 @@ describe("BotsSidebarSection", () => {
 		useBotPendingStore.setState({ deleting: { b1: true } });
 		renderSection();
 		expect(screen.getByLabelText("Bot 1: Deleting…")).toHaveAttribute("aria-busy", "true");
-		expect(screen.queryByRole("button", { name: "Open Bot 1" })).not.toBeInTheDocument();
+		expect(screen.queryByRole("treeitem", { name: "Open Bot 1" })).not.toBeInTheDocument();
 		expect(screen.queryByRole("button", { name: "Bot actions for Bot 1" })).not.toBeInTheDocument();
-		expect(screen.getByRole("button", { name: "Open Docs bot" })).toBeInTheDocument();
+		expect(screen.getByRole("treeitem", { name: "Open Docs bot" })).toBeInTheDocument();
 	});
 
 	it("collapses and remembers it", async () => {
 		state.bots = [bot({})];
 		renderSection();
 		await userEvent.click(screen.getByRole("button", { name: "Bots" }));
-		expect(screen.queryByRole("button", { name: "Open Bot 1" })).not.toBeInTheDocument();
+		expect(screen.queryByRole("treeitem", { name: "Open Bot 1" })).not.toBeInTheDocument();
 		expect(window.localStorage.getItem("ao.sidebar.bots-open")).toBe("false");
 	});
 
@@ -130,7 +130,7 @@ describe("BotsSidebarSection", () => {
 	it("deletes a bot from its row's right-click menu", async () => {
 		state.bots = [bot({})];
 		renderSection();
-		fireEvent.contextMenu(screen.getByRole("button", { name: "Open Bot 1" }));
+		fireEvent.contextMenu(screen.getByRole("treeitem", { name: "Open Bot 1" }));
 		await userEvent.click(await screen.findByRole("menuitem", { name: "Delete bot" }));
 		expect(screen.getByRole("dialog")).toHaveTextContent("Delete Bot 1?");
 	});

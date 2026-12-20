@@ -32,7 +32,7 @@ export function QuietMachineCaption({ label, host }: { label?: string; host?: Re
 		const row = caption?.closest<HTMLElement>("[data-quiet-row]");
 		const machineName = caption?.querySelector<HTMLElement>("[data-quiet-machine-name]");
 		if (!caption || !row || !machineName) return;
-		const controls = row.querySelector<HTMLElement>('[data-project-actions], [data-quiet-controls], [data-sidebar-nav-row="show"]');
+		const controls = row.querySelector<HTMLElement>('[data-project-actions], [data-quiet-controls], [data-telemetry-id="sidebar.hidden_project_show"]');
 		const statusText = caption.querySelector<HTMLElement>("[data-quiet-status-label]");
 		const statusIcon = caption.querySelector<HTMLElement>("[data-quiet-status-icon]");
 		const measure = () => {

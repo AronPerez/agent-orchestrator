@@ -117,8 +117,6 @@ export function RemoteHostsSection({ hosts, workspaces, failedHostIds = [], rend
 						aria-label={offline || failed ? t("remote.retryHost", { label: host.label }) : undefined}
 						aria-busy={connecting || undefined}
 						data-sidebar-nav-row="recovery"
-						role="treeitem"
-						aria-level={2}
 						className="peer/menu-button h-9 gap-2 rounded-lg px-2.5 text-sm text-muted-foreground hover:bg-interactive-hover group-hover/menu-item:pr-8 group-focus-within/menu-item:pr-8 [&_svg]:size-icon-sm"
 						disabled={connecting}
 						onClick={() => host.status === "connected" && !failed ? useUiStore.getState().requestCreateProjectOn(host.hostId) : void retry(host)}

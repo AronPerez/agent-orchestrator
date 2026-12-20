@@ -540,10 +540,10 @@ function SidebarSectionScroller({
 // height animation, so a section gaining its first row never pushes the rows
 // below it down over several frames. The single 1fr row bounds the content to
 // the section's height so its scroller scrolls.
-function SectionBody({ open, children, className, groupId }: { open: boolean; children: ReactNode; className?: string; groupId?: string }) {
+function SectionBody({ open, children, className }: { open: boolean; children: ReactNode; className?: string }) {
 	if (!open) return null;
 	return (
-		<div className={cn("grid grid-rows-[1fr]", className)} id={groupId} role={groupId ? "group" : undefined}>
+		<div className={cn("grid grid-rows-[1fr]", className)}>
 			<div className="flex min-h-0 flex-col overflow-hidden">{children}</div>
 		</div>
 	);
@@ -790,7 +790,6 @@ export const Sidebar = memo(function Sidebar({
 	const isIconRail = isCollapsed && collapsible === "icon";
 	// One Tab stop for the project and session tree; arrow keys between rows.
 	const sectionsRef = useSidebarTreeKeyboard();
-	const projectsGroupId = useId();
 	useTelemetrySurface("sidebar", !isCollapsed || isIconRail);
 	const [expandedChromeVisible, setExpandedChromeVisible] = useState(!isCollapsed);
 	// One IPC subscription for both footer variants of the restart-to-update prompt.
@@ -1488,13 +1487,13 @@ export const Sidebar = memo(function Sidebar({
 
 			<SidebarContent
 				ref={sectionsRef}
-				role="tree"
-				aria-label={t("common.sidebar")}
 				aria-hidden={(isCollapsed && collapsible === "rail") || undefined}
 				inert={isCollapsed && collapsible === "rail"}
 				data-sidebar-sections=""
 				className="scrollbar-none gap-0 px-2 group-data-[collapsible=icon]:items-center group-data-[collapsible=icon]:px-1.5"
 			>
+				<div data-sidebar-accessibility-tree="" role="tree" aria-label={t("common.sidebar")} />
+				<div data-sidebar-accessibility-groups="" />
 				<SidebarGroup className="min-h-0 flex-1 p-0">
 					{/* Tree (project-sidebar__tree) */}
 					<SidebarGroupContent
@@ -1520,7 +1519,7 @@ export const Sidebar = memo(function Sidebar({
 							className="sidebar-expanded-chrome flex shrink-0 pb-0.5 group-data-[collapsible=icon]:hidden">
 							<SectionDisclosure
 								label={orchestratorMode === "v2" ? t("shell.orchestrators") : t("shell.projects")}
-								groupId={projectContentOpen ? projectsGroupId : undefined}
+								hasChildren={(!workspaceError && visibleWorkspaces.length > 0) || listedRemoteWorkspaces.some((workspace) => remoteHosts.some((host) => host.hostId === workspace.hostId && host.failureReason !== "unauthorized")) || hiddenGroupWorkspaces.length > 0 || (!workspaceError && standaloneWorkspace.sessions.some((session) => scratchpadListsSession(session) || scratchpadArchivesSession(session)))}
 								open={projectsOpen}
 								onToggle={() => toggleSection("projects", projectsOpen, setProjectsOpen)}
 								trailing={
@@ -1544,7 +1543,7 @@ export const Sidebar = memo(function Sidebar({
 							</div>
 						) : null}
 						{hasProjectRows ? (
-							<SectionBody groupId={projectsGroupId} open={projectContentOpen} className="min-h-0 flex-initial group-data-[collapsible=icon]:flex-none">
+							<SectionBody open={projectContentOpen} className="min-h-0 flex-initial group-data-[collapsible=icon]:flex-none">
 								<SidebarSectionScroller
 									className={`${SECTION_SCROLLER_CLASS} min-h-0 flex-1`}
 									testId="sidebar-projects-scroller"
@@ -1608,7 +1607,7 @@ export const Sidebar = memo(function Sidebar({
 								</SidebarSectionScroller>
 
 								{!isIconRail && hiddenProjectCount > 0 ? (
-									<ShowMoreRow level={2} expanded={showAllProjects} label={showMoreProjectsLabel} onClick={toggleShowAllProjects} />
+									<ShowMoreRow expanded={showAllProjects} label={showMoreProjectsLabel} onClick={toggleShowAllProjects} />
 								) : null}
 							</SectionBody>
 						) : null}
@@ -1878,7 +1877,6 @@ const ProjectItem = memo(function ProjectItem({
 	const activeProjectMatches = selection.activeProjectId === workspace.id;
 	const projectHeaderRef = useRef<HTMLDivElement>(null);
 	const projectSessionsRef = useRef<HTMLDivElement>(null);
-	const projectSessionsGroupId = useId();
 	const dashboardActive = activeProjectMatches && !selection.activeSessionId;
 	const orchestratorSessionActive =
 		activeProjectMatches &&
@@ -2399,7 +2397,6 @@ const ProjectItem = memo(function ProjectItem({
 									data-sidebar-nav-row="project"
 									role="treeitem"
 									aria-level={2}
-									aria-owns={expanded && sessions.length > 0 ? projectSessionsGroupId : undefined}
 									aria-description={machineDescription}
 									aria-label={isStandalone
 										? hostLabel ? t("shell.toggleProject", { name: nameWithHost }) : undefined
@@ -2505,7 +2502,8 @@ const ProjectItem = memo(function ProjectItem({
 									aria-label={t("shell.toggleProject", {
 										name: nameWithHost,
 									})}
-									aria-expanded={expanded}
+									aria-expanded={sessions.length > 0 ? expanded : undefined}
+									data-disclosure-expanded={expanded}
 									className="absolute inset-y-0 left-0 z-10 w-9 bg-transparent group-data-[collapsible=icon]:hidden"
 									data-project-folder=""
 									tabIndex={-1}
@@ -2680,8 +2678,6 @@ const ProjectItem = memo(function ProjectItem({
 					{expanded && sessions.length > 0 && (
 						<div
 							ref={projectSessionsRef}
-							id={projectSessionsGroupId}
-							role="group"
 							className="sidebar-tree sidebar-expanded-chrome overflow-hidden"
 							data-tree-more={hiddenSessionCount > 0 ? "" : undefined}
 						>
@@ -2709,7 +2705,6 @@ const ProjectItem = memo(function ProjectItem({
 									<ShowMoreRow
 										// oxlint-disable-next-line shadcn/no-restyle -- Pressable is unstyled (ui/pressable is in ignoreImports), but @shadcn/lint's className forwarding still treats it as a styled primitive
 										className={cn("px-2", TREE_ROW_HIT_CLASS)}
-										level={3}
 										expanded={showAllSessions}
 										label={
 											showAllSessions
@@ -2895,7 +2890,6 @@ function ScratchpadSection({
 }) {
 	const { t } = useTranslation();
 	const [menuOpen, setMenuOpen] = useState(false);
-	const groupId = useId();
 	const requestNewTask = useUiStore((state) => state.requestNewTask);
 	const visibleSessions = useMemo(
 		() => sortedWorkerSessions(workspace.sessions).filter(scratchpadListsSession),
@@ -2965,7 +2959,7 @@ function ScratchpadSection({
 						<SectionDisclosure
 							label={workspace.name}
 							level={level}
-							groupId={open && (listedSessions.length > 0 || showArchivedRow) ? groupId : undefined}
+							hasChildren={sessions.length > 0 || showArchivedRow}
 							open={open}
 							onToggle={onToggle}
 							className="group/scratchpad"
@@ -2986,7 +2980,7 @@ function ScratchpadSection({
 					</ContextMenuItem>
 				</ContextMenuContent>
 			</ContextMenu>
-			<SectionBody groupId={groupId} open={open && (listedSessions.length > 0 || showArchivedRow)} className="min-h-0 flex-1">
+			<SectionBody open={open && (listedSessions.length > 0 || showArchivedRow)} className="min-h-0 flex-1">
 				<SidebarSectionScroller
 					className={`${SECTION_SCROLLER_CLASS} min-h-0 flex-1`}
 					testId="sidebar-scratchpad-scroller"
@@ -3009,7 +3003,6 @@ function ScratchpadSection({
 				</SidebarSectionScroller>
 				{!isCollapsed && hiddenSessionCount > 0 ? (
 					<ShowMoreRow
-						level={level + 1}
 						expanded={showAll}
 						label={showAll ? t("shell.showLessAgents") : t("shell.showMoreAgents", { count: hiddenSessionCount })}
 						onClick={toggleShowAll}
@@ -4334,8 +4327,7 @@ export function HiddenProjectsGroup({
 			<SidebarMenuItem role="presentation" className="sidebar-expanded-chrome">
 				<Pressable
 					ref={toggleRef}
-					aria-controls={groupId}
-					aria-owns={open ? groupId : undefined}
+					aria-controls={open ? groupId : undefined}
 					role="treeitem"
 					aria-level={2}
 					aria-expanded={open}
@@ -4359,7 +4351,7 @@ export function HiddenProjectsGroup({
 			</SidebarMenuItem>
 			{open ? (
 				<li role="presentation" className="sidebar-expanded-chrome list-none" data-sidebar="menu-item">
-					<ul role="group" aria-label={t("shell.hiddenProjects")} className="flex flex-col gap-0.5" id={groupId}>
+					<ul aria-label={t("shell.hiddenProjects")} className="flex flex-col gap-0.5" id={groupId}>
 						{workspaces.map((workspace) => {
 							const key = hiddenProjectKey(workspace);
 							const hostLabel = workspace.hostId ? hostLabels.get(workspace.hostId) ?? workspace.hostId : undefined;
@@ -4380,15 +4372,23 @@ export function HiddenProjectsGroup({
 									<span aria-hidden="true" className="inline-flex size-icon-sm shrink-0 translate-y-px items-center justify-center text-passive">
 										<ProjectIcon avatarUrl={avatars.get(projectAvatarKey(workspace))} expanded={false} name={workspace.name} seed={workspace.path || workspace.id} />
 									</span>
-									<span className="min-w-0 flex-1 translate-y-px truncate" data-hidden-project-label="">{workspace.name}</span>
+									<Pressable
+										className="min-w-0 flex-1 translate-y-px truncate"
+										data-hidden-project-label=""
+										data-sidebar-nav-row="show"
+										role="treeitem"
+										aria-label={nameWithHost}
+										aria-description={machineDescription}
+										aria-level={3}
+										tabIndex={-1}
+										onClick={() => show(workspace)}
+										type="button"
+									>{workspace.name}</Pressable>
 									<QuietMachineCaption label={workspace.kind === CLOUD_PROJECT_KIND ? t("shell.cloudProjectBadge") : hostLabel} host={host} />
 									<Button
 										size="xs"
 										variant="quiet"
 										aria-label={t("shell.showHiddenProject", { name: nameWithHost })}
-										data-sidebar-nav-row="show"
-										role="treeitem"
-										aria-level={3}
 										aria-description={machineDescription}
 										data-project-hover-action=""
 										data-telemetry-id="sidebar.hidden_project_show"
@@ -4411,13 +4411,11 @@ export function HiddenProjectsGroup({
 /** Releases a section's initial cap. Sits below its section's scroller so the
  *  cap can never hide the control that lifts it. */
 function ShowMoreRow({
-	level,
 	label,
 	expanded,
 	onClick,
 	className,
 }: {
-	level: number;
 	label: string;
 	expanded: boolean;
 	onClick: () => void;
@@ -4429,8 +4427,6 @@ function ShowMoreRow({
 	return (
 		<Pressable
 			aria-label={label}
-			role="treeitem"
-			aria-level={level}
 			data-sidebar-nav-row="more"
 			className={cn(
 				SECTION_ROW_CLASS,
@@ -4448,7 +4444,7 @@ function ShowMoreRow({
 }
 
 function SectionDisclosure({
-	groupId,
+	hasChildren = true,
 	level = 1,
 	quietMenuOpen,
 	quietCaption,
@@ -4461,7 +4457,7 @@ function SectionDisclosure({
 	collapsible = true,
 	navKind = "section",
 }: {
-	groupId?: string;
+	hasChildren?: boolean;
 	level?: number;
 	quietCaption?: ReactNode;
 	quietMenuOpen?: boolean;
@@ -4527,10 +4523,10 @@ function SectionDisclosure({
 			>
 				<NavRowHighlight />
 				<Pressable
-					aria-expanded={open}
+					aria-expanded={hasChildren ? open : undefined}
+					data-disclosure-expanded={open}
 					role="treeitem"
 					aria-level={level}
-					aria-owns={groupId}
 					aria-label={label}
 					aria-description={quietCaption ? machineDescription : undefined}
 					data-quiet-label={quietCaption ? "" : undefined}
@@ -4549,10 +4545,10 @@ function SectionDisclosure({
 
 	return (
 		<Pressable
-			aria-expanded={open}
+			aria-expanded={hasChildren ? open : undefined}
+			data-disclosure-expanded={open}
 			role="treeitem"
 			aria-level={level}
-			aria-owns={groupId}
 			aria-label={label}
 			data-sidebar-nav-box=""
 			data-sidebar-nav-row={navKind}

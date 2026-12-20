@@ -81,7 +81,7 @@ for (const platform of PLATFORMS) {
 		await terminalHarness(page, platform);
 		await expect.poll(() => caretIsInTheVisibleTerminal(page)).toBe(true);
 
-		await page.getByRole("button", { name: `Open ${sessionB.title}`, exact: true }).click();
+		await page.getByRole("treeitem", { name: `Open ${sessionB.title}`, exact: true }).click();
 		await expect(visibleTerminal(page)).toHaveCount(1);
 		await expect.poll(() => caretIsInTheVisibleTerminal(page)).toBe(true);
 		await page.keyboard.type("bbb");
@@ -122,7 +122,7 @@ test("renderer: a focused terminal keeps plain Ctrl+K off macOS @T0", async ({ p
 	await expect(page.getByRole("dialog", { name: "Command palette" })).toHaveCount(0);
 
 	// The palette is still reachable once focus is out of the terminal.
-	await page.getByRole("button", { name: `Open ${sessionB.title}`, exact: true }).focus();
+	await page.getByRole("treeitem", { name: `Open ${sessionB.title}`, exact: true }).focus();
 	await page.keyboard.press("Control+k");
 	await expect(page.getByRole("dialog", { name: "Command palette" })).toHaveCount(1);
 });

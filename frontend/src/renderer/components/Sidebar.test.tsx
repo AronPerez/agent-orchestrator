@@ -1780,17 +1780,17 @@ describe("Sidebar", () => {
 		expect(scroller.style.maxHeight).toBe("");
 		expect(document.querySelector<HTMLElement>("[data-scratchpad-section]")!.style.maxHeight).toBe("");
 
-		await user.click(screen.getByRole("treeitem", { name: "Show 8 more agents" }));
+		await user.click(screen.getByRole("button", { name: "Show 8 more agents" }));
 
 		expect(screen.getByText("Agent 6")).toBeInTheDocument();
 		expect(screen.getByText("Agent 13")).toBeInTheDocument();
 		expect(scroller.style.maxHeight).toBe("");
-		expect(screen.getByRole("treeitem", { name: "Show fewer agents" })).toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "Show fewer agents" })).toBeInTheDocument();
 
-		await user.click(screen.getByRole("treeitem", { name: "Show fewer agents" }));
+		await user.click(screen.getByRole("button", { name: "Show fewer agents" }));
 
 		expect(screen.queryByText("Agent 6")).not.toBeInTheDocument();
-		expect(screen.getByRole("treeitem", { name: "Show 8 more agents" })).toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "Show 8 more agents" })).toBeInTheDocument();
 	});
 
 	it("fades the scroll edges of project and Scratchpad sections as they scroll", () => {
@@ -3573,18 +3573,18 @@ describe("Sidebar", () => {
 
 		expect(screen.getByText("Project 10")).toBeInTheDocument();
 		expect(screen.queryByText("Project 11")).not.toBeInTheDocument();
-		expect(screen.getByRole("treeitem", { name: "Show 4 more projects" })).toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "Show 4 more projects" })).toBeInTheDocument();
 
-		await user.click(screen.getByRole("treeitem", { name: "Show 4 more projects" }));
+		await user.click(screen.getByRole("button", { name: "Show 4 more projects" }));
 
 		expect(screen.getByText("Project 11")).toBeInTheDocument();
 		expect(screen.getByText("Project 14")).toBeInTheDocument();
-		expect(screen.getByRole("treeitem", { name: "Show fewer projects" })).toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "Show fewer projects" })).toBeInTheDocument();
 
-		await user.click(screen.getByRole("treeitem", { name: "Show fewer projects" }));
+		await user.click(screen.getByRole("button", { name: "Show fewer projects" }));
 
 		expect(screen.queryByText("Project 11")).not.toBeInTheDocument();
-		expect(screen.getByRole("treeitem", { name: "Show 4 more projects" })).toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "Show 4 more projects" })).toBeInTheDocument();
 	});
 
 	it("keeps the active project row at the top of the scroller", () => {
@@ -3622,31 +3622,31 @@ describe("Sidebar", () => {
 		const list = screen.getByTestId("session-list-proj-1");
 		expect(within(list).getByText("Agent 6")).toBeInTheDocument();
 		expect(screen.queryByText("Agent 7")).not.toBeInTheDocument();
-		expect(screen.getByRole("treeitem", { name: "Show 3 more agents" })).toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "Show 3 more agents" })).toBeInTheDocument();
 		// Show more is the tree's last leaf, so the rail's elbow ends on it.
 		expect(list.closest(".sidebar-tree")).toHaveAttribute("data-tree-more", "");
-		expect(screen.getByRole("treeitem", { name: "Show 3 more agents" }).closest(".sidebar-tree-item")).toHaveAttribute("data-tree-more", "");
+		expect(screen.getByRole("button", { name: "Show 3 more agents" }).closest(".sidebar-tree-item")).toHaveAttribute("data-tree-more", "");
 
-		await user.click(screen.getByRole("treeitem", { name: "Show 3 more agents" }));
+		await user.click(screen.getByRole("button", { name: "Show 3 more agents" }));
 
 		expect(screen.getByText("Agent 7")).toBeInTheDocument();
 		expect(screen.getByText("Agent 9")).toBeInTheDocument();
 
-		await user.click(screen.getByRole("treeitem", { name: "Show fewer agents" }));
+		await user.click(screen.getByRole("button", { name: "Show fewer agents" }));
 
 		expect(screen.queryByText("Agent 7")).not.toBeInTheDocument();
-		expect(screen.getByRole("treeitem", { name: "Show 3 more agents" })).toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "Show 3 more agents" })).toBeInTheDocument();
 
 		// The toggle relabels in place, with no outgoing copy left behind: the
 		// keyboard keeps its focus on the same button in both directions.
-		const toggle = screen.getByRole("treeitem", { name: "Show 3 more agents" });
+		const toggle = screen.getByRole("button", { name: "Show 3 more agents" });
 		toggle.focus();
 		await user.keyboard("{Enter}");
-		expect(screen.getByRole("treeitem", { name: "Show fewer agents" })).toBe(toggle);
+		expect(screen.getByRole("button", { name: "Show fewer agents" })).toBe(toggle);
 		expect(toggle).toHaveFocus();
 		expect(screen.getByText("Agent 7")).toBeInTheDocument();
 		await user.keyboard("{Enter}");
-		expect(screen.getByRole("treeitem", { name: "Show 3 more agents" })).toBe(toggle);
+		expect(screen.getByRole("button", { name: "Show 3 more agents" })).toBe(toggle);
 		expect(toggle).toHaveFocus();
 		expect(screen.queryByText("Agent 7")).not.toBeInTheDocument();
 	});
@@ -3669,7 +3669,7 @@ describe("Sidebar", () => {
 		});
 
 		expect(screen.getByText("Agent 8")).toBeInTheDocument();
-		expect(screen.getByRole("treeitem", { name: "Show fewer agents" })).toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "Show fewer agents" })).toBeInTheDocument();
 	});
 
 	it("keeps Scratchpad mounted, bounded and un-clipped by a long Projects list", () => {
@@ -3726,7 +3726,7 @@ describe("Sidebar", () => {
 		expect(scroller).toHaveClass("min-h-0", "flex-1");
 
 		// Show more stays directly beneath the project list and reveals the remainder.
-		const showMore = screen.getByRole("treeitem", { name: "Show 4 more projects" });
+		const showMore = screen.getByRole("button", { name: "Show 4 more projects" });
 		expect(showMore.parentElement).toBe(scroller.parentElement?.parentElement);
 		await user.click(showMore);
 		expect(scroller.style.maxHeight).toBe("");
@@ -3765,7 +3765,7 @@ describe("Sidebar", () => {
 		// The sidebar slides away (offcanvas); it has no icon rail, so its lists
 		// must not lift their caps just because it is collapsed.
 		expect(screen.queryByText("Project 11")).not.toBeInTheDocument();
-		expect(screen.getByRole("treeitem", { hidden: true, name: /more projects/ })).toBeInTheDocument();
+		expect(screen.getByRole("button", { hidden: true, name: /more projects/ })).toBeInTheDocument();
 	});
 
 	it("does not reopen a closed Projects section when the sidebar is toggled off and on", async () => {
@@ -5282,13 +5282,13 @@ describe("Sidebar", () => {
 		const toggle = screen.getByRole("treeitem", { name: "Hidden projects: 1" });
 		expect(toggle).toHaveTextContent("1 hidden");
 		expect(toggle).toHaveAttribute("aria-expanded", "false");
-		expect(screen.queryByRole("treeitem", { name: "Show Bravo" })).not.toBeInTheDocument();
+		expect(screen.queryByRole("button", { name: "Show Bravo" })).not.toBeInTheDocument();
 
 		await user.click(toggle);
 		expect(toggle).toHaveAttribute("aria-expanded", "true");
-		const group = screen.getByRole("group", { name: "Hidden projects" });
+		const group = screen.getByRole("list", { name: "Hidden projects" });
 		expect(toggle).toHaveAttribute("aria-controls", group.id);
-		await user.click(within(group).getByRole("treeitem", { name: "Show Bravo" }));
+		await user.click(within(group).getByRole("button", { name: "Show Bravo" }));
 
 		expect(labels()).toEqual(["Alpha", "Bravo"]);
 		expect(screen.queryByRole("treeitem", { name: /Hidden projects/ })).not.toBeInTheDocument();
@@ -5316,8 +5316,8 @@ describe("Sidebar", () => {
 
 
 		await user.click(screen.getByRole("treeitem", { name: "Hidden projects: 1" }));
-		const group = screen.getByRole("group", { name: "Hidden projects" });
-		await user.click(within(group).getByRole("treeitem", { name: "Show Sessions · Build box" }));
+		const group = screen.getByRole("list", { name: "Hidden projects" });
+		await user.click(within(group).getByRole("button", { name: "Show Sessions · Build box" }));
 		expect(sessionsRow()).not.toBeNull();
 	});
 
@@ -5390,11 +5390,11 @@ describe("Sidebar", () => {
 		});
 		const user = userEvent.setup();
 		await user.click(screen.getByRole("treeitem", { name: "Hidden projects: 1" }));
-		expect(screen.queryByRole("treeitem", { name: "Show Alpha" })).toBeNull();
+		expect(screen.queryByRole("button", { name: "Show Alpha" })).toBeNull();
 		expect(useSidebarOrderStore.getState().hiddenProjectKeys).toContain("alpha");
-		expect(screen.getByRole("treeitem", { name: "Show Web · Build box" })).toBeInTheDocument();
-		expect(screen.queryByRole("treeitem", { name: "Show Web · Studio box" })).toBeNull();
-		expect(screen.getByRole("treeitem", { name: "Retry Studio box" })).toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "Show Web · Build box" })).toBeInTheDocument();
+		expect(screen.queryByRole("button", { name: "Show Web · Studio box" })).toBeNull();
+		expect(screen.getByRole("button", { name: "Retry Studio box" })).toBeInTheDocument();
 	});
 
 	it("reveals a remote session opened before its host list arrives", async () => {
@@ -5516,7 +5516,7 @@ describe("Sidebar", () => {
 		expect(labels()).toEqual(["Alpha"]);
 		// Showing the Cloud project again leaves the local project's hide alone.
 		await user.click(screen.getByRole("treeitem", { name: "Hidden projects: 1" }));
-		await user.click(screen.getByRole("treeitem", { name: "Show web cloud" }));
+		await user.click(screen.getByRole("button", { name: "Show web cloud" }));
 		expect(labels()).toEqual(["Alpha", "web cloud"]);
 		expect(useSidebarOrderStore.getState().hiddenProjectKeys).toEqual(["web"]);
 	});
@@ -5544,7 +5544,7 @@ describe("Sidebar", () => {
 		expect(useSidebarOrderStore.getState().projectOrder).toEqual(["charlie", "bravo", "alpha"]);
 
 		await user.click(screen.getByRole("treeitem", { name: "Hidden projects: 1" }));
-		await user.click(screen.getByRole("treeitem", { name: "Show Bravo" }));
+		await user.click(screen.getByRole("button", { name: "Show Bravo" }));
 		expect(labels()).toEqual(["Charlie", "Bravo", "Alpha"]);
 	});
 
@@ -5567,7 +5567,7 @@ describe("Sidebar", () => {
 		await openOrganize();
 		await user.click(await screen.findByRole("menuitem", { name: "Hide project" }));
 		await user.click(screen.getByRole("treeitem", { name: "Hidden projects: 1" }));
-		await user.click(screen.getByRole("treeitem", { name: "Show Project One" }));
+		await user.click(screen.getByRole("button", { name: "Show Project One" }));
 
 		expect(order()).toEqual(["Open Second", "Open First"]);
 		expect(useSidebarOrderStore.getState().sessionOrders["proj-1"]).toEqual(["second", "first"]);
@@ -5584,9 +5584,9 @@ describe("Sidebar", () => {
 		});
 
 		await user.click(screen.getByRole("treeitem", { name: "Hidden projects: 1" }));
-		const group = screen.getByRole("group", { name: "Hidden projects" });
+		const group = screen.getByRole("list", { name: "Hidden projects" });
 		expect(within(group).queryByText("Alpha")).not.toBeInTheDocument();
-		await user.click(within(group).getByRole("treeitem", { name: "Show web · Build box" }));
+		await user.click(within(group).getByRole("button", { name: "Show web · Build box" }));
 		expect(document.querySelector('li[data-project-id="web"][data-host-id="m4"]')).not.toBeNull();
 	});
 
@@ -5596,10 +5596,10 @@ describe("Sidebar", () => {
 		useSidebarOrderStore.setState({ hiddenProjectKeys: ["p11"] });
 		renderSidebar({ workspaces: projects });
 		expect(document.querySelector('li[data-project-id="p11"]')).toBeNull();
-		expect(screen.getByRole("treeitem", { name: /Show 1 more/ })).toBeInTheDocument();
+		expect(screen.getByRole("button", { name: /Show 1 more/ })).toBeInTheDocument();
 
 		await user.click(screen.getByRole("treeitem", { name: "Hidden projects: 1" }));
-		await user.click(screen.getByRole("treeitem", { name: "Show P11" }));
+		await user.click(screen.getByRole("button", { name: "Show P11" }));
 
 		await waitFor(() => expect(document.activeElement?.closest("li[data-project-id]")).toHaveAttribute("data-project-id", "p11"));
 	});
@@ -6461,15 +6461,15 @@ describe("Sidebar pins in their home group", () => {
 		const view = mount(groups([], []), ["alpha"]);
 
 		expect(titlesIn("session-list-alpha")).toEqual(["pin 7", "pin 6", "pin 5", "pin 4", "pin 3", "pin 2", "pin 1", "pin 0"]);
-		expect(screen.getByRole("treeitem", { name: "Show 3 more agents" })).toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "Show 3 more agents" })).toBeInTheDocument();
 		expect(titlesIn(`session-list-${STANDALONE_WORKSPACE_ID}`)).toEqual(["loose pin 5", "loose pin 4", "loose pin 3", "loose pin 2", "loose pin 1", "loose pin 0"]);
-		expect(screen.getByRole("treeitem", { name: "Show 1 more agents" })).toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "Show 1 more agents" })).toBeInTheDocument();
 
 		view.rerender(groups([worker("new", "new", 50)], [worker("note", "note", 51)]));
 		expect(titlesIn("session-list-alpha").slice(7)).toEqual(["pin 0", "new"]);
 		expect(titlesIn(`session-list-${STANDALONE_WORKSPACE_ID}`).slice(5)).toEqual(["loose pin 0", "note"]);
-		expect(screen.getByRole("treeitem", { name: "Show 3 more agents" })).toBeInTheDocument();
-		expect(screen.getByRole("treeitem", { name: "Show 1 more agents" })).toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "Show 3 more agents" })).toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "Show 1 more agents" })).toBeInTheDocument();
 	});
 
 	it("keeps a project that holds a pin listed past the project cutoff", () => {
@@ -6479,7 +6479,7 @@ describe("Sidebar pins in their home group", () => {
 
 		expect(screen.getByRole("treeitem", { name: "Open task 10" })).toBeInTheDocument();
 		expect(screen.queryByRole("treeitem", { name: "Open task 11" })).not.toBeInTheDocument();
-		expect(screen.getByRole("treeitem", { name: "Show 1 more projects" })).toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "Show 1 more projects" })).toBeInTheDocument();
 	});
 
 	it("shows nothing under a collapsed project, pins included, and expands it to reveal an opened pin", async () => {
