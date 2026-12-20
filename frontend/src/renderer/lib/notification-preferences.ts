@@ -64,6 +64,13 @@ export function notificationKind(type: string): NotificationKindId {
  */
 const OWN_SWITCH_TYPES: ReadonlySet<string> = new Set([MENTIONED, ASIDE_REPLY, "orchestrator_message"]);
 
+// Fork-specific: decision_needed and session_stalled bypass preference mutes and startup loading.
+const FORK_ALWAYS_ALERT_TYPES: ReadonlySet<string> = new Set(["decision_needed", "session_stalled"]);
+
+export function isForkAlwaysAlertType(type: string): boolean {
+	return FORK_ALWAYS_ALERT_TYPES.has(type);
+}
+
 const SHOWN_IN_SESSION_TYPES: ReadonlySet<string> = new Set(["needs_input", "turn_finished", "orchestrator_message"]);
 
 /** Whether the session itself shows what this type announces, so one on screen needs no alert. */
@@ -89,6 +96,7 @@ export function isNotificationAllowed(
 	type: string,
 	source: NotificationSource,
 ): boolean {
+	if (isForkAlwaysAlertType(type)) return true;
 	if (!isSourceAllowed(preferences, source)) return false;
 	if (OWN_SWITCH_TYPES.has(type)) return true;
 	return !preferences.filters.mutedKinds.includes(notificationKind(type));

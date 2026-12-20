@@ -1335,6 +1335,13 @@ func (m *Manager) Spawn(ctx context.Context, cfg ports.SpawnConfig) (result doma
 					return domain.SessionRecord{}, 0, 0, errors.Errorf("spawn: %w", err)
 				}
 			}
+			if v2Cross && h == domain.HarnessUnreal {
+				if project.Config.Worker.Harness != domain.HarnessUnreal && projPerm != ports.PermissionModeBypassPermissions {
+					return domain.SessionRecord{}, 0, 0, errors.Errorf("spawn: %w: %s runs only with permissions bypassed, which the user has not allowed here",
+						ErrSpawnPermissionExceedsPolicy, h)
+				}
+				v2Cross = false
+			}
 			if cfg.AgentConfig.Permissions, err = m.clampToParent(ctx, cfg, h, project.Config, m.defaultPermissions(ctx, h, cfg.Kind, project.Config), v2Cross && projPerm == ""); err != nil {
 				return domain.SessionRecord{}, 0, 0, errors.Errorf("spawn: %w", err)
 			}

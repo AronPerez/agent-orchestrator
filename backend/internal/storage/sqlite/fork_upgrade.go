@@ -14,6 +14,7 @@ const (
 	forkStalledVersion                 int64 = 20261117183702303
 	forkDecisionNotificationVersion    int64 = 20261118232626352
 	upstreamBrowserNotificationVersion int64 = 20261123180000000
+	retireBrowserNotificationVersion   int64 = 20261216132855659
 )
 
 func prepareForkUpstreamUpgrade(ctx context.Context, db *sql.DB) error {
@@ -80,7 +81,12 @@ func prepareForkUpstreamUpgrade(ctx context.Context, db *sql.DB) error {
 	if err != nil {
 		return err
 	}
-	repairNotifications := browserApplied && (!stalledApplied || !decisionApplied || !strings.Contains(notificationSchema, "'browser_approval'"))
+	retireBrowserApplied, err := applied(retireBrowserNotificationVersion)
+	if err != nil {
+		return err
+	}
+	missingBrowserApproval := !retireBrowserApplied && !strings.Contains(notificationSchema, "'browser_approval'")
+	repairNotifications := browserApplied && (!stalledApplied || !decisionApplied || missingBrowserApproval)
 	if !repairLineage && !repairNotifications {
 		return tx.Commit()
 	}
@@ -102,7 +108,11 @@ func prepareForkUpstreamUpgrade(ctx context.Context, db *sql.DB) error {
 		if !strings.Contains(notificationSchema, "'review_changes_requested'") {
 			return errors.New("unsupported notifications type constraint; refusing upgrade")
 		}
-		for _, kind := range []string{"session_stalled", "decision_needed", "browser_approval"} {
+		kinds := []string{"session_stalled", "decision_needed"}
+		if !retireBrowserApplied {
+			kinds = append(kinds, "browser_approval")
+		}
+		for _, kind := range kinds {
 			if !strings.Contains(notificationSchema, "'"+kind+"'") {
 				notificationSchema = strings.Replace(notificationSchema, "'review_changes_requested'", "'review_changes_requested', '"+kind+"'", 1)
 			}

@@ -111,56 +111,46 @@ func upstreamFirstFixture(t *testing.T, forkLineage, stalled bool) (string, *sql
 }
 
 func TestForkUpgradeUpstreamFirst(t *testing.T) {
-	for _, approval := range []bool{false, true} {
-		t.Run(fmt.Sprintf("approval=%v", approval), func(t *testing.T) {
-			dir, db := upstreamFirstFixture(t, false, false)
-			if approval {
-				forkMustExec(t, db, `INSERT INTO notifications(id,session_id,project_id,type,title,body,source_key,created_at) VALUES('approval','parent','upstream','browser_approval','Approve','preserve body','browser_approval:synthetic',CURRENT_TIMESTAMP)`)
+	dir, db := upstreamFirstFixture(t, false, false)
+	forkMustExec(t, db, `CREATE INDEX upstream_custom_session_index ON sessions(display_name);`)
+	_ = db.Close()
+	for range 2 {
+		store, err := Open(dir)
+		if err != nil {
+			t.Fatalf("open upstream-first: %v", err)
+		}
+		for _, tc := range []struct{ id, parent string }{{"parent", ""}, {"child", "parent"}} {
+			got, found, err := store.GetSession(context.Background(), domain.SessionID(tc.id))
+			if err != nil || !found || string(got.ParentSessionID) != tc.parent {
+				t.Fatalf("read session %s: parent=%q found=%v err=%v", tc.id, got.ParentSessionID, found, err)
 			}
-			forkMustExec(t, db, `CREATE INDEX upstream_custom_session_index ON sessions(display_name);`)
-			_ = db.Close()
-			for range 2 {
-				store, err := Open(dir)
-				if err != nil {
-					t.Fatalf("open upstream-first: %v", err)
-				}
-				for _, tc := range []struct{ id, parent string }{{"parent", ""}, {"child", "parent"}} {
-					got, found, err := store.GetSession(context.Background(), domain.SessionID(tc.id))
-					if err != nil || !found || string(got.ParentSessionID) != tc.parent {
-						t.Fatalf("read session %s: parent=%q found=%v err=%v", tc.id, got.ParentSessionID, found, err)
-					}
-				}
-				for _, parent := range []domain.SessionID{"", "parent", "remote-parent"} {
-					created, err := store.CreateSession(context.Background(), domain.SessionRecord{ProjectID: "upstream", Kind: "worker", Harness: "codex", Mode: "chat", ParentSessionID: parent})
-					if err != nil {
-						t.Fatalf("create session with parent %q: %v", parent, err)
-					}
-					got, found, err := store.GetSession(context.Background(), created.ID)
-					if err != nil || !found || got.ParentSessionID != parent {
-						t.Fatalf("read created session with parent %q: parent=%q found=%v err=%v", parent, got.ParentSessionID, found, err)
-					}
-				}
-				_ = store.Close()
-			}
-			db, err := sql.Open("ao-sqlite", databaseURI(dir)+pragmas)
+		}
+		for _, parent := range []domain.SessionID{"", "parent", "remote-parent"} {
+			created, err := store.CreateSession(context.Background(), domain.SessionRecord{ProjectID: "upstream", Kind: "worker", Harness: "codex", Mode: "chat", ParentSessionID: parent})
 			if err != nil {
-				t.Fatal(err)
+				t.Fatalf("create session with parent %q: %v", parent, err)
 			}
-			defer func() { _ = db.Close() }()
-			assertForkUpgradeSchema(t, db)
-			if approval {
-				var body, source string
-				if err := db.QueryRow(`SELECT body,source_key FROM notifications WHERE id='approval'`).Scan(&body, &source); err != nil || body != "preserve body" || source != "browser_approval:synthetic" {
-					t.Fatalf("approval changed: %q %q %v", body, source, err)
-				}
+			got, found, err := store.GetSession(context.Background(), created.ID)
+			if err != nil || !found || got.ParentSessionID != parent {
+				t.Fatalf("read created session with parent %q: parent=%q found=%v err=%v", parent, got.ParentSessionID, found, err)
 			}
-			for _, index := range []string{"idx_messages_sender_created", "idx_sessions_parent", "idx_sessions_remote_parent", "idx_sessions_live_subagents", "upstream_custom_session_index", "idx_notifications_decision_call", "idx_notifications_open_dedupe", "idx_notifications_source_dedupe"} {
-				var count int
-				if err := db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='index' AND name=?`, index).Scan(&count); err != nil || count != 1 {
-					t.Fatalf("index %s: %d %v", index, count, err)
-				}
-			}
-		})
+		}
+		_ = store.Close()
+	}
+	db, err := sql.Open("ao-sqlite", databaseURI(dir)+pragmas)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if _, err := db.Exec(`INSERT INTO notifications(id,session_id,type,title,created_at) VALUES('retired-approval','parent','browser_approval','no',CURRENT_TIMESTAMP)`); err == nil {
+		t.Fatal("retired browser_approval kind was re-admitted after upstream-first reopen")
+	}
+	assertForkUpgradeSchema(t, db)
+	for _, index := range []string{"idx_messages_sender_created", "idx_sessions_parent", "idx_sessions_remote_parent", "idx_sessions_live_subagents", "upstream_custom_session_index", "idx_notifications_decision_call", "idx_notifications_open_dedupe", "idx_notifications_source_dedupe"} {
+		var count int
+		if err := db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='index' AND name=?`, index).Scan(&count); err != nil || count != 1 {
+			t.Fatalf("index %s: %d %v", index, count, err)
+		}
 	}
 }
 
@@ -224,39 +214,27 @@ func assertForkUpgradeSchema(t *testing.T, db *sql.DB) {
 
 func TestForkUpgradeNotificationRebuilds(t *testing.T) {
 	for _, stalled := range []bool{false, true} {
-		for _, approval := range []bool{false, true} {
-			t.Run(fmt.Sprintf("stalled=%v/approval=%v", stalled, approval), func(t *testing.T) {
-				dir, db := upstreamFirstFixture(t, true, stalled)
-				if approval {
-					forkMustExec(t, db, `INSERT INTO notifications(id,session_id,type,title,source_key,created_at) VALUES('approval','parent','browser_approval','Approve','browser_approval:synthetic',CURRENT_TIMESTAMP)`)
-				}
-				_ = db.Close()
-				store, err := Open(dir)
-				if err != nil {
-					t.Fatalf("open with pending notification rebuilds: %v", err)
-				}
-				_ = store.Close()
-				db, err = sql.Open("ao-sqlite", databaseURI(dir)+pragmas)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer func() { _ = db.Close() }()
-				assertForkUpgradeSchema(t, db)
-				if approval {
-					var count int
-					if err := db.QueryRow(`SELECT count(*) FROM notifications WHERE id='approval' AND type='browser_approval'`).Scan(&count); err != nil || count != 1 {
-						t.Fatalf("approval lost: %d %v", count, err)
-					}
-				}
-			})
-		}
+		t.Run(fmt.Sprintf("stalled=%v", stalled), func(t *testing.T) {
+			dir, db := upstreamFirstFixture(t, true, stalled)
+			_ = db.Close()
+			store, err := Open(dir)
+			if err != nil {
+				t.Fatalf("open with pending notification rebuilds: %v", err)
+			}
+			_ = store.Close()
+			db, err = sql.Open("ao-sqlite", databaseURI(dir)+pragmas)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = db.Close() }()
+			assertForkUpgradeSchema(t, db)
+		})
 	}
-
 }
 
 func TestForkUpgradeAtomicFailureAndRetry(t *testing.T) {
 	dir, db := upstreamFirstFixture(t, false, false)
-	forkMustExec(t, db, `INSERT INTO notifications(id,session_id,type,title,body,source_key,created_at) VALUES('approval','parent','browser_approval','Approve','keep','approval-key',CURRENT_TIMESTAMP);
+	forkMustExec(t, db, `INSERT INTO notifications(id,session_id,type,title,body,source_key,created_at) VALUES('approval','parent','needs_input','Needs input','keep','approval-key',CURRENT_TIMESTAMP);
  CREATE TRIGGER reject_fork_upgrade BEFORE INSERT ON goose_db_version WHEN NEW.version_id=20261118232626352 BEGIN SELECT RAISE(ABORT,'injected upgrade failure'); END;`)
 	var before string
 	if err := db.QueryRow(`SELECT group_concat(sql,';') FROM (SELECT sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY name)`).Scan(&before); err != nil {
@@ -346,6 +324,9 @@ func TestForkUpgradeMissingLowerReceipts(t *testing.T) {
 	if err := db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE name IN('fork_custom_notification_index','idx_messages_sender_created')`).Scan(&count); err != nil || count != 2 {
 		t.Fatalf("indexes lost: %d %v", count, err)
 	}
+	if _, err := db.Exec(`INSERT INTO notifications(id,session_id,type,title,created_at) VALUES('retired-approval','parent','browser_approval','no',CURRENT_TIMESTAMP)`); err == nil {
+		t.Fatal("retired browser_approval kind was re-admitted after reopening with missing lower receipts")
+	}
 	assertForkUpgradeSchema(t, db)
 }
 
@@ -363,6 +344,9 @@ func TestForkUpgradeFreshSchema(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = db.Close() }()
+	if _, err := db.Exec(`INSERT INTO notifications(id,session_id,type,title,created_at) VALUES('retired-approval',NULL,'browser_approval','no',CURRENT_TIMESTAMP)`); err == nil {
+		t.Fatal("retired browser_approval kind was re-admitted after two fresh Opens")
+	}
 	forkMustExec(t, db, `INSERT INTO sessions(id,num,activity_last_at,created_at,updated_at) VALUES('parent',1,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`)
 	assertForkUpgradeSchema(t, db)
 }

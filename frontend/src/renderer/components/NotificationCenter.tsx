@@ -69,6 +69,7 @@ import { registerNotificationBell, useNotificationBellRing } from "../lib/notifi
 import { useNotificationPreferencesStore } from "../stores/notification-preferences-store";
 import {
 	allowsEveryNotification,
+	isForkAlwaysAlertType,
 	isShownInSession,
 	isNotificationAllowed,
 	remoteNotificationSource,
@@ -392,6 +393,7 @@ export function NotificationRuntime() {
 	const preferencesRef = useRef({ preferences, loaded: preferencesLoaded });
 	preferencesRef.current = { preferences, loaded: preferencesLoaded };
 	const shouldAlert = useCallback((type: string, source: NotificationSource) => {
+		if (isForkAlwaysAlertType(type)) return true; // fork-specific: never drop while preferences load
 		const { preferences: current, loaded } = preferencesRef.current;
 		return loaded && isNotificationAllowed(current, type, source);
 	}, []);
@@ -428,6 +430,11 @@ export function NotificationRuntime() {
 	// bell and the OS notification still open the PR); one with no session
 	// opens what the bell would.
 	const openFromToast = (notification: NotificationDTO, hostId?: HostId) => {
+		const callId = decisionCallIdOf(notification);
+		if (callId) {
+			useDecisionOverlayStore.getState().open(callId, null);
+			return;
+		}
 		if (notification.target.sessionId || notification.sessionId) openSession(notification, hostId);
 		else openPrimary(notification, hostId);
 	};

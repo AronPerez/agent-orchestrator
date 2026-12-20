@@ -518,8 +518,10 @@ export function FleetTreeList({
 		}
 	}, [setWorkerPinned, updateLookedUpAncestor]);
 	const updateWorkerRead = useCallback(async (session: DashboardSession, read: boolean) => {
+		const hostId = sessionHostId(session);
+		if (isCloudHost(hostId) || (read && !session.replyAt)) return;
 		try {
-			await setWorkerRead(session.id, read, sessionHostId(session));
+			await setWorkerRead(session.id, read, session.replyAt, hostId);
 			updateLookedUpAncestor(session, { unread: !read });
 			haptics.success();
 		} catch (cause) {

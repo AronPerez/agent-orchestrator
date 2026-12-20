@@ -68,15 +68,12 @@ func (c *conversation) RequestPermission(
 		return acpsdk.RequestPermissionResponse{Outcome: acpsdk.NewRequestPermissionOutcomeCancelled()}, nil
 	}
 	c.mu.Lock()
-	policy, mode, noFileEdits, writableDir := c.permissionFor, c.permissionMode, c.noFileEdits, c.writableDir
+	policy, mode, planning, noFileEdits, writableDir := c.permissionFor, c.permissionMode, c.planning, c.noFileEdits, c.writableDir
 	params.ToolCall = mergePermissionToolCall(c.tools[string(params.ToolCall.ToolCallId)], params.ToolCall)
 	c.mu.Unlock()
 	if isQwenUserQuestion(params.ToolCall) {
 		return c.handleQwenUserQuestion(ctx, params)
 	}
-	c.mu.Lock()
-	policy, mode, planning := c.permissionFor, c.permissionMode, c.planning
-	c.mu.Unlock()
 	// While a turn plans, the user answers every request: an auto policy
 	// would otherwise approve the agent's own plan-review or leave-plan gate
 	// (agy's exit_plan_mode, an artifact feedback request) and let it edit

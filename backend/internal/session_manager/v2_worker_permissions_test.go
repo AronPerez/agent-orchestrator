@@ -196,4 +196,17 @@ func TestSpawn_V2UnrealWorkerNeedsTheUsersChoice(t *testing.T) {
 			}
 		})
 	}
+	t.Run("cross-project user-configured worker", func(t *testing.T) {
+		m, st, _ := v2SpawnManager(t, domain.OrchestratorModeV2)
+		st.projects["other"] = domain.ProjectRecord{
+			ID: "other", Path: "/ws/other",
+			Config: domain.ProjectConfig{Worker: domain.RoleOverride{Harness: domain.HarnessUnreal}},
+		}
+		_, _, _, err := m.Spawn(ctx, ports.SpawnConfig{
+			ProjectID: "other", Kind: domain.KindWorker, ParentSessionID: "mer-0", Harness: domain.HarnessUnreal,
+		})
+		if errors.Is(err, ErrSpawnPermissionExceedsPolicy) {
+			t.Fatalf("cross-project configured Unreal worker refused by ceiling: %v", err)
+		}
+	})
 }

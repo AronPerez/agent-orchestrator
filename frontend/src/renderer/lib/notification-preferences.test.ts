@@ -121,4 +121,17 @@ describe("notification preferences", () => {
 		expect(withRevampKinds(muted, false)).toBe(muted);
 		expect(isNotificationAllowed(withRevampKinds(muted, true), "turn_finished", "local")).toBe(false);
 	});
+
+	it("keeps fork decision_needed and session_stalled allowed when other or source is muted", () => {
+		const muted: NotificationPreferences = {
+			enabled: false,
+			filters: { mutedKinds: ["other"], mutedSources: ["local", "remote:host-a"] },
+		};
+		expect(isNotificationAllowed(muted, "decision_needed", "local")).toBe(true);
+		expect(isNotificationAllowed(muted, "decision_needed", "remote:host-a")).toBe(true);
+		expect(isNotificationAllowed(muted, "session_stalled", "local")).toBe(true);
+		expect(isNotificationAllowed(muted, "session_stalled", "remote:host-a")).toBe(true);
+		expect(isNotificationAllowed(muted, "needs_input", "local")).toBe(false);
+		expect(isNotificationAllowed(muted, "brand_new_type", "local")).toBe(false);
+	});
 });

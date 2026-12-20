@@ -11,6 +11,7 @@ import {
 	type NotificationListStatus,
 } from "../lib/notifications";
 import { useUiStore } from "../stores/ui-store";
+import { useDecisionOverlayStore } from "../stores/decision-overlay-store";
 import { useNotificationPreferencesStore } from "../stores/notification-preferences-store";
 import { NotificationCenter, NotificationRuntime } from "./NotificationCenter";
 import { clearMentionFocus, peekMentionFocus } from "../lib/cloud-mention-open";
@@ -1564,6 +1565,63 @@ describe("NotificationCenter with notification preferences", () => {
 		act(() => mute({ mutedSources: ["local"] }));
 		expect(shouldAlert(needsInput)).toBe(false);
 		expect(connectMock).toHaveBeenCalledTimes(1);
+	});
+
+	it("always alerts local decision_needed and session_stalled while loading or muted", () => {
+		useNotificationPreferencesStore.setState({
+			loaded: false,
+			enabled: true,
+			filters: { mutedKinds: ["other"], mutedSources: ["local"] },
+		});
+		const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+		render(
+			<QueryClientProvider client={queryClient}>
+				<NotificationRuntime />
+			</QueryClientProvider>,
+		);
+		const shouldAlert = connectMock.mock.calls[0][2] as (notification: NotificationDTO) => boolean;
+		const base = allNotifications[1];
+
+		expect(shouldAlert({ ...base, id: "n-dec", type: "decision_needed" })).toBe(true);
+		expect(shouldAlert({ ...base, id: "n-stalled", type: "session_stalled" })).toBe(true);
+		expect(shouldAlert(base)).toBe(false);
+
+		act(() => useNotificationPreferencesStore.setState({ loaded: true }));
+		expect(shouldAlert({ ...base, id: "n-dec", type: "decision_needed" })).toBe(true);
+		expect(shouldAlert({ ...base, id: "n-stalled", type: "session_stalled" })).toBe(true);
+		expect(shouldAlert(base)).toBe(false);
+	});
+
+	it("opens the decision overlay when a decision_needed popup is pressed", () => {
+		const prevDeveloperMode = useUiStore.getState().developerMode;
+		useUiStore.setState({ developerMode: true, notificationsRevamp: true });
+		const openSpy = vi.fn();
+		const prevOpen = useDecisionOverlayStore.getState().open;
+		useDecisionOverlayStore.setState({ open: openSpy });
+		try {
+			const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+			render(
+				<QueryClientProvider client={queryClient}>
+					<NotificationRuntime />
+				</QueryClientProvider>,
+			);
+			const onArrived = connectMock.mock.calls[0][3] as (notification: NotificationDTO, watched: boolean) => void;
+			const decision: NotificationDTO = {
+				...allNotifications[1],
+				id: "ntf-dec",
+				sessionId: "",
+				type: "decision_needed",
+				target: { kind: "decision", sessionId: "", callId: "dec_toast_open", originHostId: "host-a" },
+			};
+			act(() => onArrived(decision, false));
+			const toast = useUiStore.getState().globalToasts.at(-1);
+			expect(toast?.onOpen).toBeDefined();
+			act(() => toast!.onOpen!());
+			expect(openSpy).toHaveBeenCalledWith("dec_toast_open", null);
+		} finally {
+			useDecisionOverlayStore.setState({ open: prevOpen });
+			useUiStore.setState({ developerMode: prevDeveloperMode, notificationsRevamp: false });
+		}
 	});
 });
 

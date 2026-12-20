@@ -469,3 +469,33 @@ it("keeps alerting when a paginated remote host sends an unparsable timestamp", 
 	await waitFor(() => expect(shown).toHaveBeenCalledWith(expect.objectContaining({ id: "remote-notification:host-a:also-malformed" })));
 	expect(shown).toHaveBeenCalledTimes(1);
 });
+
+it("still alerts remote decision_needed and session_stalled while preferences load or mute other and source", async () => {
+	const shown = vi.spyOn(aoBridge.notifications, "show").mockResolvedValue(undefined);
+	useNotificationPreferencesStore.setState({
+		loaded: false,
+		enabled: true,
+		filters: { mutedKinds: ["other"], mutedSources: ["remote:host-a"] },
+	});
+	remoteA = [{ ...hostA, id: "initial" }];
+	remoteB = [];
+	const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+	const runtime = () => <QueryClientProvider client={queryClient}><NotificationRuntime /></QueryClientProvider>;
+	const view = render(runtime());
+
+	const decisionRow: NotificationDTO = {
+		...hostA,
+		id: "rem-dec",
+		type: "decision_needed",
+		target: { kind: "decision", sessionId: "", callId: "dec_rem_1", originHostId: "host-a" },
+	};
+	const stalledRow: NotificationDTO = { ...hostA, id: "rem-stalled", type: "session_stalled" };
+	const upstreamRow: NotificationDTO = { ...hostA, id: "rem-input", type: "needs_input" };
+	remoteA = [decisionRow, stalledRow, upstreamRow, ...remoteA];
+	view.rerender(runtime());
+
+	await waitFor(() => expect(shown).toHaveBeenCalledTimes(2));
+	expect(shown).toHaveBeenCalledWith(expect.objectContaining({ id: "decision:dec_rem_1", type: "decision_needed" }));
+	expect(shown).toHaveBeenCalledWith(expect.objectContaining({ id: "remote-notification:host-a:rem-stalled", type: "session_stalled" }));
+	expect(shown).not.toHaveBeenCalledWith(expect.objectContaining({ id: "remote-notification:host-a:rem-input" }));
+});
