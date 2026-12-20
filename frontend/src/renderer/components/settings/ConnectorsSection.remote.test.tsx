@@ -95,7 +95,7 @@ describe("a host's connectors", () => {
 		renderSection("box-a");
 		expect(await screen.findByText("Linear on box A")).toBeInTheDocument();
 		expect(screen.queryByText("Linear on this computer")).not.toBeInTheDocument();
-		expect(local.mock.calls.filter(([path]) => path !== "/api/v1/link-preview")).toEqual([]);
+		expect(local.mock.calls.map((call) => (call as unknown[])[0]).filter((path) => path !== "/api/v1/link-preview")).toEqual([]);
 		expect(screen.getByRole("button", { name: "Host" })).toHaveTextContent("BOX-A");
 		expect(screen.getByText(/every new session on BOX-A gets/)).toBeInTheDocument();
 		await userEvent.setup().click(within(row("linear")).getByRole("button", { name: "Actions for Linear on box A" }));
@@ -124,7 +124,7 @@ describe("a host's connectors", () => {
 		await userEvent.setup().click(await screen.findByRole("switch", { name: "Give Linear on box A to new sessions" }));
 		await waitFor(() => expect(writes("box-a")).toEqual(["PATCH /api/v1/connectors/c1"]));
 		expect(calls.find((call) => call.method === "PATCH")?.body).toEqual({ enabled: false });
-		expect(local.mock.calls.filter(([path]) => path !== "/api/v1/link-preview")).toEqual([]);
+		expect(local).not.toHaveBeenCalled();
 	});
 
 	it("asks before it removes a connector from a host, naming the host, and removes it there", async () => {
@@ -140,7 +140,7 @@ describe("a host's connectors", () => {
 		expect(writes("box-a")).toEqual([]);
 		await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Remove" }));
 		await waitFor(() => expect(writes("box-a")).toEqual(["DELETE /api/v1/connectors/c1"]));
-		expect(local.mock.calls.filter(([path]) => path !== "/api/v1/link-preview")).toEqual([]);
+		expect(local).not.toHaveBeenCalled();
 	});
 
 	it("asks before it signs a host's connector out, naming the host", async () => {
@@ -284,7 +284,7 @@ describe("adding, editing and signing in on a host", () => {
 		expect(await screen.findByRole("heading", { name: "Sign in to notion" })).toBeInTheDocument();
 		expect(screen.getByText("Sessions on BOX-A will use the account you sign in with in your browser.")).toBeInTheDocument();
 		await waitFor(() => expect(writes("box-a")).toContain("POST /api/v1/connectors/n1/connect"));
-		expect(local.mock.calls.filter(([path]) => path !== "/api/v1/link-preview")).toEqual([]);
+		expect(local).not.toHaveBeenCalled();
 	});
 
 	it("offers the catalog on a host and leaves out what the host already has", async () => {
