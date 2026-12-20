@@ -39,8 +39,8 @@ const text = (value: unknown) => (value == null ? "" : String(value));
 const optionalText = (value: unknown) => (value == null ? undefined : String(value));
 // The SDK's component hosts use display: contents, so each view's own root is
 // the flex item a Row or Column sizes: it applies the component's weight.
-const flex = (weight: unknown): CSSProperties | undefined =>
-	typeof weight === "number" && weight > 0 ? { flex: `${weight} 1 0%` } : undefined;
+const flex = (weight: unknown): string | undefined =>
+	typeof weight === "number" && weight > 0 ? `${weight} 1 0%` : undefined;
 const GAP = { tight: "gap-1", normal: "gap-2", group: "gap-4" } as const;
 const gap = (value: unknown) => GAP[(value as keyof typeof GAP) ?? "normal"] ?? GAP.normal;
 const ALIGN: Record<string, string> = { start: "items-start", center: "items-center", end: "items-end", baseline: "items-baseline" };
@@ -71,7 +71,7 @@ const STATUS: Record<string, { glyph: ReactNode; tone: string }> = {
 export function A2uiStatus({ state, label, style }: { state: string; label: string; style?: CSSProperties }) {
 	const status = STATUS[state] ?? STATUS.idle;
 	return (
-		<span className="inline-flex min-w-0 items-center gap-1.5 text-sm text-foreground" data-a2ui-status={state} style={style}>
+		<span className="inline-flex min-w-0 items-center gap-1.5 text-sm text-foreground" data-a2ui-status={state} data-a2ui-weighted={(style as Record<string, unknown> | undefined)?.["--a2ui-flex"] ? "" : undefined} style={style}>
 			<span aria-hidden="true" className={cn("inline-flex size-4 shrink-0 items-center justify-center", status.tone)}>
 				{status.glyph}
 			</span>
@@ -102,6 +102,7 @@ export function A2uiEntity({ kind, refId, label, style }: { kind: string; refId:
 	const shown = label || refId;
 	const props = {
 		className: "inline-flex min-w-0 max-w-full items-start text-sm text-foreground",
+		"data-a2ui-weighted": (style as Record<string, unknown> | undefined)?.["--a2ui-flex"] ? "" : undefined,
 		"data-a2ui-entity": kind,
 		style,
 		title: label && label !== refId ? refId : undefined,
@@ -153,7 +154,7 @@ const views: Record<string, View> = {
 	Text: ({ props }) => (
 		<span
 			className={cn("min-w-0 whitespace-pre-line break-words", TEXT_VARIANT[text(props.variant) || "body"] ?? TEXT_VARIANT.body)}
-			style={flex(props.weight)}
+			data-a2ui-weighted={flex(props.weight) ? "" : undefined} style={flex(props.weight) ? { "--a2ui-flex": flex(props.weight) } as CSSProperties : undefined}
 		>
 			{text(props.text)}
 		</span>
@@ -161,7 +162,7 @@ const views: Record<string, View> = {
 	Column: ({ props, buildChild }) =>
 		props.divided ? (
 			// A shared list: one filled surface with hairlines between rows (DESIGN.md shared-list rule).
-			<div className="flex min-w-0 flex-col divide-y divide-border rounded-md bg-secondary/40" style={flex(props.weight)}>
+			<div className="flex min-w-0 flex-col divide-y divide-border rounded-md bg-secondary/40" data-a2ui-weighted={flex(props.weight) ? "" : undefined} style={flex(props.weight) ? { "--a2ui-flex": flex(props.weight) } as CSSProperties : undefined}>
 				{children(props, buildChild).map((child, i) => (
 					<div key={i} className="flex min-w-0 items-center px-3 py-2.5">
 						{child}
@@ -169,7 +170,7 @@ const views: Record<string, View> = {
 				))}
 			</div>
 		) : (
-			<div className={cn("flex min-w-0 flex-col", gap(props.gap))} style={flex(props.weight)}>
+			<div className={cn("flex min-w-0 flex-col", gap(props.gap))} data-a2ui-weighted={flex(props.weight) ? "" : undefined} style={flex(props.weight) ? { "--a2ui-flex": flex(props.weight) } as CSSProperties : undefined}>
 				{children(props, buildChild)}
 			</div>
 		),
@@ -182,7 +183,7 @@ const views: Record<string, View> = {
 				JUSTIFY[text(props.justify) || "start"],
 				props.wrap ? "flex-wrap" : undefined,
 			)}
-			style={flex(props.weight)}
+			data-a2ui-weighted={flex(props.weight) ? "" : undefined} style={flex(props.weight) ? { "--a2ui-flex": flex(props.weight) } as CSSProperties : undefined}
 		>
 			{children(props, buildChild)}
 		</div>
@@ -195,7 +196,7 @@ const views: Record<string, View> = {
 		// still too wide scrolls inside the table's own container.
 		return (
 			// Row hairlines take the border token (the table primitive leaves them currentColor).
-			<div className="min-w-0 [&_tbody_tr]:border-border [&_thead_tr]:border-border-strong" data-a2ui-table="" style={flex(props.weight)}>
+			<div className="min-w-0 [&_tbody_tr]:border-border [&_thead_tr]:border-border-strong" data-a2ui-table="" data-a2ui-weighted={flex(props.weight) ? "" : undefined} style={flex(props.weight) ? { "--a2ui-flex": flex(props.weight) } as CSSProperties : undefined}>
 				{props.caption ? <div className="mb-1 text-sm font-medium text-foreground">{text(props.caption)}</div> : null}
 				<Table className="w-auto min-w-full">
 					<TableHeader>
@@ -233,9 +234,9 @@ const views: Record<string, View> = {
 			</div>
 		);
 	},
-	Status: ({ props }) => <A2uiStatus state={text(props.state)} label={text(props.label)} style={flex(props.weight)} />,
+	Status: ({ props }) => <A2uiStatus state={text(props.state)} label={text(props.label)} style={flex(props.weight) ? { "--a2ui-flex": flex(props.weight) } as CSSProperties : undefined} />,
 	EntityLink: ({ props }) => (
-		<A2uiEntity kind={text(props.kind)} refId={text(props.ref)} label={optionalText(props.label)} style={flex(props.weight)} />
+		<A2uiEntity kind={text(props.kind)} refId={text(props.ref)} label={optionalText(props.label)} style={flex(props.weight) ? { "--a2ui-flex": flex(props.weight) } as CSSProperties : undefined} />
 	),
 };
 
