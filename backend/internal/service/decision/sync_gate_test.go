@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -297,7 +298,7 @@ func TestSyncedApplyPreservesResultWhenRestoreFails(t *testing.T) {
 			}
 			service := New(Deps{Store: store, HostID: "h_a"})
 			result, err := service.ApplySyncedEntries(ctx, "h_b", []domain.DecisionEntry{syncedAnswer(call.ID, 3)}, time.Now())
-			if failApply && err != applyErr {
+			if failApply && !errors.Is(err, applyErr) {
 				t.Fatalf("error = %v, want sync error", err)
 			}
 			if !failApply && (err != nil || result.Duplicates != 1) {
