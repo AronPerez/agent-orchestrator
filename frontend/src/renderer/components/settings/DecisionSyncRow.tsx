@@ -1,5 +1,5 @@
 import { AoError } from "../../../../../packages/shared/telemetry/ao-error";
-import { RefreshCw } from "lucide-react";
+import { RefreshCw } from "@/components/app-icons";
 import { useCallback, useEffect, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { aoBridge } from "../../lib/bridge";
