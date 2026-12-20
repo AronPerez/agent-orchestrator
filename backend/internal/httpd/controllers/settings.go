@@ -65,7 +65,6 @@ func (c *SettingsController) Register(r chi.Router) { //nolint:dupl // route tab
 	r.Patch("/settings/a2ui-chat", c.setA2UIChat)
 	c.registerSharedSkills(r)
 	r.Patch("/settings/canvas", c.setCanvas)
-	r.Patch("/settings/bots-experience", c.setBotsExperience)
 	r.Patch("/settings/notifications-revamp", c.setNotificationsRevamp)
 	r.Patch("/settings/orchestrator-notifications", c.setOrchestratorNotifications)
 	r.Patch("/settings/orchestrator-mode", c.setOrchestratorMode)
@@ -228,24 +227,6 @@ func (c *SettingsController) setCanvas(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	envelope.WriteJSON(w, http.StatusOK, c.response(snapshot))
-}
-
-// BotsExperienceSettings switches the Bots Experience setting. It is separate
-// from SettingsService so services that predate bots need not implement it.
-type BotsExperienceSettings interface {
-	SetBotsExperience(ctx context.Context, enabled bool) (settingssvc.Snapshot, error)
-}
-
-// setBotsExperience switches whether the app shows the bot UI. Nothing in the
-// daemon is gated on it: the bot routes and the CLI work either way.
-func (c *SettingsController) setBotsExperience(w http.ResponseWriter, r *http.Request) {
-	svc, ok := c.Svc.(BotsExperienceSettings)
-	if c.Svc == nil || !ok {
-		apispec.NotImplemented(w, r, "PATCH", "/api/v1/settings/bots-experience")
-		return
-	}
-	c.patchOptionalSwitch(w, r, "/api/v1/settings/bots-experience", "BOTS_EXPERIENCE_INVALID",
-		settingssvc.ErrBotsExperienceUnsupported, svc.SetBotsExperience)
 }
 
 // patchOptionalSwitch saves an `{"enabled": bool}` switch whose service setter
@@ -590,7 +571,6 @@ func (c *SettingsController) response(snapshot settingssvc.Snapshot) SettingsRes
 		SkillSharing:           snapshot.SkillSharing,
 		A2UIChat:               snapshot.A2UIChat,
 		Canvas:                 snapshot.Canvas,
-		BotsExperience:         snapshot.BotsExperience,
 		NotificationsRevamp:    snapshot.NotificationsRevamp,
 		OrchestratorMode:       snapshot.OrchestratorMode.WithDefault(),
 		OrchestratorNotifications: OrchestratorNotificationSettings{

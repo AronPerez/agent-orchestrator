@@ -6,7 +6,6 @@ import { useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useTranslation } from "react-i18next";
 import {
-	Bot,
 	CheckCircle2,
 	CircleDashed,
 	ChevronRight,
@@ -167,7 +166,6 @@ export function CreateProjectFlow({
 	onCreateProject,
 	onInitializeProject,
 	onCreateStandaloneAgent,
-	onCreateBot,
 	firstRunClone = false,
 	onFirstRunDismiss,
 	onFirstRunProgress,
@@ -201,8 +199,6 @@ export function CreateProjectFlow({
 	onCreateProject: (input: CreateProjectInput) => Promise<void>;
 	onInitializeProject: (path: string) => Promise<void>;
 	onCreateStandaloneAgent?: () => void;
-	/** Offers New bot beside the standalone agent (the sidebar's +, while Bots is on). */
-	onCreateBot?: () => void;
 	firstRunClone?: boolean;
 	onFirstRunDismiss?: (action: Exclude<FirstRunPromptAction, "clone">) => void;
 	onFirstRunProgress?: () => void;
@@ -864,7 +860,7 @@ export function CreateProjectFlow({
 							<CloudSignInPanel disabled={isBusy} onBack={() => setOffering("local")} onSignIn={cloudSignIn} />
 						)
 					) : (
-						<ImportSourcePicker cloudEnabled={cloudEnabled} cloudGateLoading={cloudGateLoading} localChosen={localChosen} onLocalChosenChange={setLocalChosen} disabled={isBusy || !connected} onCloudSelect={() => setOffering("cloud")} onSelect={(source: ProjectSource) => void selectSource(source)} onCreateStandaloneAgent={onCreateStandaloneAgent} onCreateBot={onCreateBot} hostId={hostId} hostLabel={hostLabel} remoteHosts={remoteHosts} onSelectHost={onSelectHost} />
+						<ImportSourcePicker cloudEnabled={cloudEnabled} cloudGateLoading={cloudGateLoading} localChosen={localChosen} onLocalChosenChange={setLocalChosen} disabled={isBusy || !connected} onCloudSelect={() => setOffering("cloud")} onSelect={(source: ProjectSource) => void selectSource(source)} onCreateStandaloneAgent={onCreateStandaloneAgent} hostId={hostId} hostLabel={hostLabel} remoteHosts={remoteHosts} onSelectHost={onSelectHost} />
 					)}
 					{error && !folderPickerOpen && selectedPath === null && (
 						<p className="text-caption leading-body text-error" role="status">
@@ -893,7 +889,7 @@ export function CreateProjectFlow({
 						onCloudSelect={() => setOffering("cloud")}
 						onCloudBack={() => setOffering("local")}
 						onSignIn={cloudSignIn}
-						onCreateStandaloneAgent={onCreateStandaloneAgent} onCreateBot={onCreateBot}
+						onCreateStandaloneAgent={onCreateStandaloneAgent}
 						open={modePickerOpen && !settingsOpen}
 						onOpenChange={(open) => {
 							// Escape or an outside click while a cloud create runs: the
@@ -1313,7 +1309,6 @@ function CreateProjectSourceDialog({
 	onSignIn,
 	onOpenChange,
 	onCreateStandaloneAgent,
-	onCreateBot,
 	onSelect,
 	onSelectHost,
 	open,
@@ -1338,8 +1333,6 @@ function CreateProjectSourceDialog({
 	onCloudBack: () => void;
 	onOpenChange: (open: boolean) => void;
 	onCreateStandaloneAgent?: () => void;
-	/** Offers New bot beside the standalone agent (the sidebar's +, while Bots is on). */
-	onCreateBot?: () => void;
 	onSelect: (source: ProjectSource) => void;
 	onSelectHost?: (hostId?: string) => void;
 	open: boolean;
@@ -1361,7 +1354,7 @@ function CreateProjectSourceDialog({
 							<CloudSignInPanel dialog disabled={disabled} onBack={onCloudBack} closeDisabled={closeDisabled} onClose={() => onOpenChange(false)} onSignIn={onSignIn} />
 						)
 					) : (
-						<ImportSourcePicker cloudEnabled={cloudEnabled} cloudGateLoading={cloudGateLoading} localChosen={localChosen} onLocalChosenChange={onLocalChosenChange} closeDisabled={closeDisabled} disabled={disabled} hostId={hostId} hostLabel={hostLabel} remoteHosts={remoteHosts} onSelectHost={onSelectHost} onCloudSelect={onCloudSelect} onClose={() => onOpenChange(false)} onSelect={onSelect} onCreateStandaloneAgent={onCreateStandaloneAgent} onCreateBot={onCreateBot} dialog />
+						<ImportSourcePicker cloudEnabled={cloudEnabled} cloudGateLoading={cloudGateLoading} localChosen={localChosen} onLocalChosenChange={onLocalChosenChange} closeDisabled={closeDisabled} disabled={disabled} hostId={hostId} hostLabel={hostLabel} remoteHosts={remoteHosts} onSelectHost={onSelectHost} onCloudSelect={onCloudSelect} onClose={() => onOpenChange(false)} onSelect={onSelect} onCreateStandaloneAgent={onCreateStandaloneAgent} dialog />
 					)}
 				</div>
 			</DialogContent>
@@ -1850,7 +1843,6 @@ function ImportSourcePicker({
 	onCloudSelect,
 	onClose,
 	onCreateStandaloneAgent,
-	onCreateBot,
 	onLocalChosenChange,
 	onSelect,
 	onSelectHost,
@@ -1868,8 +1860,6 @@ function ImportSourcePicker({
 	onCloudSelect?: () => void;
 	onClose?: () => void;
 	onCreateStandaloneAgent?: () => void;
-	/** Offers New bot beside the standalone agent (the sidebar's +, while Bots is on). */
-	onCreateBot?: () => void;
 	onSelect: (source: ProjectSource) => void;
 	onSelectHost?: (hostId?: string) => void;
 }) {
@@ -1934,10 +1924,6 @@ function ImportSourcePicker({
 	const createStandaloneAgent = () => {
 		onClose?.();
 		onCreateStandaloneAgent?.();
-	};
-	const createBot = () => {
-		onClose?.();
-		onCreateBot?.();
 	};
 	// Both steps use the same tile so they read as one family. A badge (the
 	// Cloud tile's price) sits after the label and is read with it.
@@ -2040,9 +2026,6 @@ function ImportSourcePicker({
 						{localSources.map(({ source, icon, label, description }) => tile(source, icon, label, description, () => onSelect(source)))}
 						{onCreateStandaloneAgent
 							? tile("standalone", <MessageSquarePlus className="size-icon-display" aria-hidden="true" />, t("home.newStandaloneAgent"), t("createProject.standaloneDesc"), createStandaloneAgent)
-							: null}
-						{onCreateBot
-							? tile("bot", <Bot className="size-icon-display" aria-hidden="true" />, t("bots.palette.new"), t("createProject.botDesc"), createBot)
 							: null}
 					</div>
 				</motion.div>

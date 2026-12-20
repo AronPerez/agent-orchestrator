@@ -519,9 +519,6 @@ type Manager struct {
 	forkWorkspaces sync.Map
 	// transferLocks serializes work on one session's move; see lockTransfer.
 	transferLocks sync.Map
-	// botHomeSyncs serializes refreshes of one bot home session's repo
-	// copies: domain.SessionID -> *sync.Mutex.
-	botHomeSyncs sync.Map
 	// agentReadiness is late-bound by SetAgentReadiness.
 	agentReadiness      ports.AgentReadinessProvider
 	backgroundTaskUsage BackgroundTaskUsage
@@ -1250,11 +1247,6 @@ func (m *Manager) Spawn(ctx context.Context, cfg ports.SpawnConfig) (result doma
 	}()
 	if cfg.Kind == domain.KindSubagent {
 		return m.spawnSubagent(ctx, cfg)
-	}
-	if isBot, err := m.isBotSpawn(ctx, &cfg); err != nil {
-		return domain.SessionRecord{}, 0, 0, errors.Errorf("spawn: %w", err)
-	} else if isBot {
-		return m.spawnBot(ctx, cfg)
 	}
 	if err := validateSpawnContract(cfg); err != nil {
 		return domain.SessionRecord{}, 0, 0, errors.Errorf("spawn: %w", err)
@@ -4335,9 +4327,6 @@ func (m *Manager) kill(ctx context.Context, id domain.SessionID, cleanup killCle
 	if err := m.EndSubagents(ctx, id); err != nil {
 		return KillResult{}, errors.Errorf("kill %s: end subagents: %w", id, err)
 	}
-	if m.isBotSession(rec) {
-		return m.killBot(ctx, rec)
-	}
 	intakeRecovery, pendingIntake, err := m.store.GetPendingTrackerIntakeRecovery(ctx, id)
 	if err != nil {
 		return KillResult{}, errors.Errorf("kill %s: tracker intake claim: %w", id, err)
@@ -4846,9 +4835,6 @@ func (m *Manager) RestoreWithSettings(ctx context.Context, id domain.SessionID, 
 	}
 	if tracked {
 		rec = *owner.Session
-	}
-	if m.isBotSession(rec) {
-		return m.restoreBot(ctx, rec)
 	}
 	if rec.MovedTo != nil {
 		return RestoreResult{}, errors.Errorf("restore %s: %w", id, ErrSessionMoved)
@@ -5397,9 +5383,6 @@ func (m *Manager) resumeAgentWithExpectedOwner(ctx context.Context, id domain.Se
 	if rec.ProvisionState.IsProvisioning() {
 		return RestoreResult{}, errors.Errorf("resume agent %s: %w", id, ErrResumeInProgress)
 	}
-	if rec.ProvisionState == domain.SessionProvisionFailed && m.isBotSession(rec) {
-		return m.retryFailedBotStart(ctx, rec)
-	}
 	if rec.ProvisionState == domain.SessionProvisionFailed {
 		result, handedOff, err := m.retryFailedChatSpawn(ctx, rec, releaseHarness)
 		if handedOff {
@@ -5550,9 +5533,6 @@ func (m *Manager) resumeAgentRecordWithReservedGeneration(
 	if tracked {
 		rec = *owner.Session
 	}
-	if m.isBotSession(rec) {
-		return m.resumeBotRecord(ctx, operation, rec, forceFresh, requireNativeHistory, reservedGeneration)
-	}
 	if rec.BorrowsWorkspace() {
 		return m.resumeSubagent(ctx, operation, rec, requireNativeHistory, false, reservedGeneration)
 	}
@@ -5671,19 +5651,6 @@ func (m *Manager) relaunchSessionWithPolicyAndGeneration(ctx context.Context, op
 		} else if strings.TrimSpace(rec.Metadata.ProviderConversationID) == "" {
 			return RestoreResult{}, errors.Errorf("%s %s: %w", operation, rec.ID, ErrIncompleteHandle)
 		}
-		if m.isBotSession(rec) {
-			// A bot worker back in Chat from Terminal UI (or a bot session
-			// restored by a shared path) starts on the bot path's own Chat.
-			src, err := m.sessionSource(ctx, rec)
-			if err != nil {
-				return RestoreResult{}, relaunchFailed("workspace", errors.Errorf("%s %s: %w", operation, rec.ID, err))
-			}
-			return m.resumeBot(ctx, operation, rec, src, botResume{
-				requireNativeHistory: requireNativeHistory,
-				generation:           reservedGeneration,
-				historyPolicy:        historyPolicy,
-			})
-		}
 		return m.resumeChatController(
 			ctx, operation, rec, project, ws, requireNativeHistory, false, reservedGeneration, historyPolicy,
 		)
@@ -5701,10 +5668,7 @@ func (m *Manager) relaunchSessionWithPolicyAndGeneration(ctx context.Context, op
 		}
 	}
 
-	launch, err := m.launchSourceFor(ctx, rec, project)
-	if err != nil {
-		return RestoreResult{}, relaunchFailed("launch source", errors.Errorf("%s %s: %w", operation, rec.ID, err))
-	}
+	launch := launchSource{env: project.Config.Env}
 	preparedImportEnv := rec.Metadata.ImportSource != nil && rec.NeedsImportResume()
 	if preparedImportEnv && forceFresh {
 		return RestoreResult{}, ErrNotResumable
@@ -5721,7 +5685,6 @@ func (m *Manager) relaunchSessionWithPolicyAndGeneration(ctx context.Context, op
 		}
 		var prepareErr error
 		rec, env, prepareErr = m.prepareWorkerLaunchEnv(ctx, rec, launch.env)
-		launch.tag(env)
 		if prepareErr != nil {
 			return RestoreResult{}, relaunchFailed("browser capability", errors.Errorf("%s %s: browser capability: %w", operation, rec.ID, prepareErr))
 		}
@@ -5763,7 +5726,6 @@ func (m *Manager) relaunchSessionWithPolicyAndGeneration(ctx context.Context, op
 	agentConfig.Launch.HandoffNote = ""
 	if !preparedImportEnv {
 		rec, env, err = m.prepareWorkerLaunchEnv(ctx, rec, launch.env)
-		launch.tag(env)
 		if err != nil {
 			return RestoreResult{}, relaunchFailed("browser capability", errors.Errorf("%s %s: browser capability: %w", operation, rec.ID, err))
 		}
@@ -5791,9 +5753,7 @@ func (m *Manager) relaunchSessionWithPolicyAndGeneration(ctx context.Context, op
 			return RestoreResult{}, errors.Errorf("%s %s: %w", operation, rec.ID, ports.ErrAgentAuthRequired)
 		}
 	}
-	if err := m.trackLaunchFiles(launch, func() error {
-		return m.prepareWorkspace(ctx, agent, rec.ID, launchPath, systemPrompt, systemPromptFile, agentConfig, env, restoredWorkspaceContext(rec, forceFresh))
-	}); err != nil {
+	if err := m.prepareWorkspace(ctx, agent, rec.ID, launchPath, systemPrompt, systemPromptFile, agentConfig, env, restoredWorkspaceContext(rec, forceFresh)); err != nil {
 		return RestoreResult{}, relaunchFailed("agent hooks", errors.Errorf("%s %s: %w", operation, rec.ID, err))
 	}
 	if requireNativeHistory && !forceFresh {
@@ -5911,9 +5871,7 @@ func (m *Manager) relaunchSessionWithPolicyAndGeneration(ctx context.Context, op
 		m.cleanupSystemPromptDir(rec.ID)
 		return RestoreResult{}, relaunchFailed("supervisor", errors.Errorf("%s %s: supervisor: %w", operation, rec.ID, err))
 	}
-	if err := m.trackLaunchFiles(launch, func() error {
-		return m.prepareRuntimeLaunch(ctx, agent, rec.ID, launchPath, systemPrompt, systemPromptFile, agentConfig, env, restoredWorkspaceContext(rec, mode != RestoreModeNative))
-	}); err != nil {
+	if err := m.prepareRuntimeLaunch(ctx, agent, rec.ID, launchPath, systemPrompt, systemPromptFile, agentConfig, env, restoredWorkspaceContext(rec, mode != RestoreModeNative)); err != nil {
 		m.cleanupSystemPromptDir(rec.ID)
 		return RestoreResult{}, relaunchFailed("runtime preparation", errors.Errorf("%s %s: runtime preparation: %w", operation, rec.ID, err))
 	}
@@ -6217,11 +6175,6 @@ func (m *Manager) SaveAndTeardownAll(ctx context.Context) error {
 		if rec.Metadata.WorkspacePath == "" || rec.Metadata.Branch == "" {
 			continue
 		}
-		if m.isBotSession(rec) {
-			// A bot session keeps its folder across a shutdown and reconnects
-			// at startup like any chat.
-			continue
-		}
 		if err := m.saveAndTeardownOne(ctx, rec); err != nil {
 			m.logger.Error("save-teardown-all: session failed, skipping", "sessionID", rec.ID, "error", err)
 		}
@@ -6317,9 +6270,6 @@ func (m *Manager) saveAndTeardownOne(ctx context.Context, rec domain.SessionReco
 func (m *Manager) reconcileLive(ctx context.Context, rec domain.SessionRecord) error {
 	if rec.NeedsImportResume() || rec.HibernatedAt != nil {
 		return nil
-	}
-	if m.isBotSession(rec) {
-		return m.reconcileBot(ctx, rec)
 	}
 	if rec.BorrowsWorkspace() {
 		if rec.ProvisionState.WithDefault() != domain.SessionProvisionReady {
@@ -8706,9 +8656,6 @@ func (m *Manager) isWorkspaceInUse(ctx context.Context, projectID domain.Project
 // call) — most commonly because a scoped shell terminal could not be
 // confirmed closed, so reclaiming would pull the ground out from under it.
 func (m *Manager) cleanupOne(ctx context.Context, rec domain.SessionRecord, ws ports.WorkspaceInfo) (ports.WorkspaceReclaim, cleanupRefusal) {
-	if m.isBotSession(rec) {
-		return m.cleanupBotSession(ctx, rec, ws.ReleaseAgentState)
-	}
 	return m.cleanupOneWithPlan(ctx, rec, ws, nil, true)
 }
 
@@ -8879,10 +8826,10 @@ func normalizeWorkspacePath(p string) string {
 // ---- helpers ----
 
 // resolveTerminateOnPRMerge resolves whether a newly created session should auto-terminate
-// when its PR merges. Orchestrator and bot home sessions always resolve to false;
+// when its PR merges. Orchestrator sessions always resolve to false;
 // worker sessions resolve in order: explicit per-session > project default > global default > true.
 func resolveTerminateOnPRMerge(cfg ports.SpawnConfig, projectConfig domain.ProjectConfig, defaultPolicy *bool) bool {
-	if cfg.Kind == domain.KindOrchestrator || cfg.Kind == domain.KindBot {
+	if cfg.Kind == domain.KindOrchestrator {
 		return false
 	}
 	if cfg.TerminateOnPRMerge != nil {
@@ -8988,11 +8935,6 @@ func boolOrDefault(value *bool, fallback bool) bool {
 		return fallback
 	}
 	return *value
-}
-
-// boolOrTrue reads an optional on-by-default setting: unset means on.
-func boolOrTrue(value *bool) bool {
-	return value == nil || *value
 }
 
 func seedRecord(cfg ports.SpawnConfig, projectConfig domain.ProjectConfig, now time.Time) domain.SessionRecord {
@@ -9260,15 +9202,10 @@ func (m *Manager) buildSystemPrompt(ctx context.Context, kind domain.SessionKind
 		}
 		return m.subagentSystemPrompt(ctx, project, projectID, sessionID, !rec.BorrowsWorkspace())
 	}
-	// The first-run chat's agent answers questions and may add a first
-	// project; it gets the onboarding guide instead of the worker role and none
-	// of the artifact or computer-use guidance.
-	onboarding := kind == domain.KindWorker && projectID == "" && requestedOutput == domain.RequestedOutputOnboarding
 	cfg := systemPromptConfig{
 		Role:       promptRoleForKind(kind),
 		Standalone: projectID == "",
 		Chat:       chat,
-		Onboarding: onboarding,
 		Project:    promptProjectContext(projectID, project),
 	}
 
@@ -9356,7 +9293,7 @@ func (m *Manager) buildSystemPrompt(ctx context.Context, kind domain.SessionKind
 	if skills := m.skillIndexPrompt(ctx, sessionID, chat); skills != "" && !v2Orchestrator {
 		cfg.AdditionalSections = append(cfg.AdditionalSections, skills)
 	}
-	if chat && !onboarding && m.computerUseEnabled(ctx) {
+	if chat && m.computerUseEnabled(ctx) {
 		cfg.AdditionalSections = append(cfg.AdditionalSections, computerUsePrompt(skillassets.Dir(m.dataDir), m.computerUseRemoteLabel(ctx, sessionID)))
 	} else if chat {
 		m.dropComputerUseTarget(sessionID)
@@ -9367,7 +9304,7 @@ func (m *Manager) buildSystemPrompt(ctx context.Context, kind domain.SessionKind
 	if projectID != "" && !v2Orchestrator && m.sessionPRFooter(ctx, project, sessionID) {
 		cfg.AdditionalSections = append(cfg.AdditionalSections, prAttributionPrompt())
 	}
-	if artifactPrompt := strings.TrimSpace(m.artifactPrompt(sessionID, chat)); artifactPrompt != "" && !onboarding {
+	if artifactPrompt := strings.TrimSpace(m.artifactPrompt(sessionID, chat)); artifactPrompt != "" {
 		cfg.AdditionalSections = append(cfg.AdditionalSections, artifactPrompt)
 	}
 	if kind == domain.KindWorker && requestedOutput == domain.RequestedOutputArtifact {

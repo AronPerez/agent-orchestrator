@@ -43,6 +43,20 @@ var forkOnlyUpgradeMigrations = map[string]bool{
 
 func upstreamFirstFixture(t *testing.T, forkLineage, stalled bool) (string, *sql.DB) {
 	t.Helper()
+	dir, db := upstreamFirstFixtureBefore(t, forkLineage, stalled, "")
+	forkMustExec(t, db, `INSERT INTO projects(id,path,registered_at) VALUES('upstream','/synthetic',CURRENT_TIMESTAMP);
+ INSERT INTO sessions(id,project_id,num,activity_last_at,created_at,updated_at) VALUES
+ ('parent','upstream',1,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP),
+ ('child','upstream',2,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP);
+ UPDATE sessions SET parent_session_id='parent' WHERE id='child';`)
+	return dir, db
+}
+
+// upstreamFirstFixtureBefore builds the upstream-only schema from the
+// migrations whose file names sort before stop (an empty stop takes them all)
+// and holds no rows of its own.
+func upstreamFirstFixtureBefore(t *testing.T, forkLineage, stalled bool, stop string) (string, *sql.DB) {
+	t.Helper()
 	files := fstest.MapFS{}
 	entries, err := fs.ReadDir(migrationsFS, "migrations")
 	if err != nil {
@@ -53,7 +67,7 @@ func upstreamFirstFixture(t *testing.T, forkLineage, stalled bool) (string, *sql
 		if forkLineage && entry.Name() == "20261103045339017_session_parent_lineage.sql" || stalled && entry.Name() == "20261117183702303_allow_session_stalled_notifications.sql" {
 			excluded = false
 		}
-		if excluded {
+		if excluded || stop != "" && entry.Name() >= stop {
 			continue
 		}
 		name := "migrations/" + entry.Name()
@@ -102,11 +116,6 @@ func upstreamFirstFixture(t *testing.T, forkLineage, stalled bool) (string, *sql
 	if err != nil {
 		t.Fatalf("synthetic upstream pre-V2 schema: %v", err)
 	}
-	forkMustExec(t, db, `INSERT INTO projects(id,path,registered_at) VALUES('upstream','/synthetic',CURRENT_TIMESTAMP);
- INSERT INTO sessions(id,project_id,num,activity_last_at,created_at,updated_at) VALUES
- ('parent','upstream',1,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP),
- ('child','upstream',2,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP);
- UPDATE sessions SET parent_session_id='parent' WHERE id='child';`)
 	return dir, db
 }
 
@@ -423,11 +432,9 @@ func TestForkUpgradeRefusesNonnullableDecisionSessions(t *testing.T) {
 	}
 }
 
-func TestForkUpgradeBotParentClearing(t *testing.T) {
+func TestForkUpgradeDeletedParentKeepsLineage(t *testing.T) {
 	dir, db := upstreamFirstFixture(t, false, false)
-	forkMustExec(t, db, `INSERT INTO bots(id,name,color,created_at,updated_at) VALUES('bot','Synthetic bot','blue',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP);
- INSERT INTO sessions(id,project_id,num,bot_id,parent_session_id,activity_last_at,created_at,updated_at) VALUES('bot-child','upstream',3,'bot','parent',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP);
- UPDATE sessions SET is_terminated=1 WHERE id='parent';`)
+	forkMustExec(t, db, `UPDATE sessions SET is_terminated=1 WHERE id='parent';`)
 	_ = db.Close()
 	store, err := Open(dir)
 	if err != nil {
@@ -443,10 +450,8 @@ func TestForkUpgradeBotParentClearing(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = store.Close() }()
-	for _, tc := range []struct{ id, parent string }{{"bot-child", ""}, {"child", "parent"}} {
-		got, found, err := store.GetSession(context.Background(), domain.SessionID(tc.id))
-		if err != nil || !found || string(got.ParentSessionID) != tc.parent {
-			t.Fatalf("bot-only parent clearing for %s: parent=%q found=%v err=%v", tc.id, got.ParentSessionID, found, err)
-		}
+	got, found, err := store.GetSession(context.Background(), "child")
+	if err != nil || !found || string(got.ParentSessionID) != "parent" {
+		t.Fatalf("lineage after the parent was deleted: parent=%q found=%v err=%v", got.ParentSessionID, found, err)
 	}
 }

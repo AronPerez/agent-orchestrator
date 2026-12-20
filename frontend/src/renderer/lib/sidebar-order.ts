@@ -1,4 +1,3 @@
-import { isBotSession } from "./bots";
 import {
 	attentionZone,
 	CLOUD_PROJECT_KIND,
@@ -205,7 +204,7 @@ function listedSessions(
 	workspace: WorkspaceSummary,
 	sessionOrders: SidebarOrderInput["sessionOrders"],
 ): WorkspaceSession[] {
-	const visible = sortedWorkerSessions(workspace.sessions).filter((session) => session.isTerminated !== true && !isBotSession(session));
+	const visible = sortedWorkerSessions(workspace.sessions).filter((session) => session.isTerminated !== true);
 	// The published order is what the group shows now, so splitting it by each
 	// session's current pin reproduces that list exactly.
 	// Own keys only: a project id can be an Object property name such as "constructor".

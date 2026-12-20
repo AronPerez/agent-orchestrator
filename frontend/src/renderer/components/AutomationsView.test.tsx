@@ -2517,6 +2517,8 @@ describe("AutomationsView on other hosts", () => {
 	it("sends a toggle, Run now and the run history to the host that owns the row, and names the host when one fails", async () => {
 		const user = userEvent.setup();
 		twoHosts();
+		// An empty run history is hidden, so the host's title needs one run.
+		mocks.runs = [{ id: "r1", automationId: "b1", status: "completed", scheduledFor: "2026-12-04T15:00:00Z", attemptCount: 1 }];
 		mocks.update.mockRejectedValueOnce(new Error("Failed to update automation"));
 		renderView();
 		await openDetails(user, "Box review");
