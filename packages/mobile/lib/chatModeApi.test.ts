@@ -99,6 +99,22 @@ describe("mobile Chat API boundaries", () => {
 		expect(result.sessions[0]).toMatchObject({ isPinned: true, pinnedAt: "2026-08-09T10:00:00Z", lastActivityAt: "2026-08-08T10:00:00Z" });
 	});
 
+	it("carries a worker's order and read state from the daemon to the board", async () => {
+		vi.mocked(fetch)
+			.mockResolvedValueOnce(response({ archived: { total: 0, byProject: {} }, sessions: [{
+				id: "w-1", projectId: "p-1", mode: "chat",
+				lastInteractionAt: "2026-12-15T10:00:00Z", lastUserMessageAt: "2026-12-15T09:59:00Z",
+				replyAt: "2026-12-15T10:02:00Z", readAt: "2026-12-15T10:01:00Z", unread: true,
+			}] }))
+			.mockResolvedValueOnce(response({ sessions: [] }))
+			.mockResolvedValueOnce(response({ projects: [] }));
+		const [worker] = (await getSessions(cfg)).sessions;
+		expect(worker).toMatchObject({
+			lastInteractionAt: "2026-12-15T10:00:00Z", lastUserMessageAt: "2026-12-15T09:59:00Z",
+			replyAt: "2026-12-15T10:02:00Z", readAt: "2026-12-15T10:01:00Z", unread: true,
+		});
+	});
+
 	it("preserves the daemon parent address used by the fleet hierarchy", async () => {
 		vi.mocked(fetch)
 			.mockResolvedValueOnce(response({ sessions: [{ id: "child", projectId: "p-1", mode: "chat", parentHostId: "mac", parentSessionId: "manager" }], archived: { total: 0, byProject: {} } }))

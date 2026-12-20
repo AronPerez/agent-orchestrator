@@ -19,6 +19,7 @@ func reportCreateParams(rec domain.ReportRecord) gen.CreateReportParams {
 		VerificationWorkspaceRevision: verification.workspaceRevision, VerificationInteractionAt: verification.interactionAt,
 		TargetSessionID: string(rec.TargetSessionID),
 		DeliveryState:   string(rec.DeliveryState),
+		FollowUpID:      rec.FollowUpID,
 	}
 }
 

@@ -139,6 +139,7 @@ function RestartToUpdateDialogBody() {
 		installStartedStatus.current = status;
 		setConfirmedBuild({ version, releaseNotes });
 		setPending(true);
+		setTargetChanged(false);
 		setFailureDetail(null);
 		try {
 			if (installed) {
@@ -267,18 +268,17 @@ function RestartToUpdateDialogBody() {
 						{t(installed.restartWhenIdle ? "update.restart.cancelScheduled" : "update.restart.whenIdle")}
 					</Button>}
 					<Button
+						loading={pending} loadingLabel={t("update.restart.preparing")}
 						type="button"
 						variant="primary"
 						onClick={hasFailed && !installed ? retry : () => void confirm()}
-						disabled={pending || (installed ? !installed.idle || !!installed.restartBlocked : !hasFailed && !version)}
+						disabled={installed ? !installed.idle || !!installed.restartBlocked : !hasFailed && !version}
 					>
-						{pending
-							? t("update.restart.preparing")
-							: installed
-								? t("update.restart.now")
-								: hasFailed
-									? t("update.restart.retry")
-									: t("update.restart.confirm")}
+						{installed
+							? t("update.restart.now")
+							: hasFailed
+								? t("update.restart.retry")
+								: t("update.restart.confirm")}
 					</Button>
 				</div>
 			</DialogContent>

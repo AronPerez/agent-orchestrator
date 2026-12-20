@@ -29,7 +29,7 @@ func withinEnvLimit(cfg acpdriver.LaunchConfig, content string) (string, error) 
 	if err != nil || reference == "" {
 		return content, err
 	}
-	return opencode.PrepareACPConfigContent(cfg.Env["OPENCODE_CONFIG_CONTENT"], reference, cfg.Permissions)
+	return opencode.PrepareACPConfigContent(cfg.Env["OPENCODE_CONFIG_CONTENT"], reference, cfg.Permissions, cfg.NoFileEdits)
 }
 
 // promptReference writes the standing instructions under the owning session's

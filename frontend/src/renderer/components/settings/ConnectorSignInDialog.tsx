@@ -28,13 +28,16 @@ function openPage(url: string) {
 	void Promise.resolve().then(() => aoBridge.app.openExternal(url)).catch(() => undefined);
 }
 
-export function ConnectorSignInDialog({ connector, hostId, hostName, own, agentId, onClose }: {
+export function ConnectorSignInDialog({ connector, hostId, hostName, own, agentId, blocked, portalContainer, onClose }: {
 	connector: Pick<Connector, "id" | "name" | "signedIn">;
 	hostId?: string;
 	/** What the host is called, for a sign-in that is for another machine: the page opens here, the account is then used there. */
 	hostName?: string;
 	own?: { sessionId: string; ready: boolean; refused?: string };
 	agentId?: string;
+	/** The chat is changing controllers, so nothing may be started or finished yet. */
+	blocked?: boolean;
+	portalContainer?: HTMLElement | null;
 	onClose: (signedIn: boolean) => void;
 }) {
 	const { t } = useTranslation();
@@ -118,7 +121,7 @@ export function ConnectorSignInDialog({ connector, hostId, hostName, own, agentI
 
 	return (
 		<Dialog open onOpenChange={(open) => { if (!open) close(); }}>
-			<DialogContent showCloseButton={false} className={cn(settingsDialogContentClass, "w-[min(480px,calc(100vw-24px))]")} data-connector-sign-in aria-describedby={undefined}>
+			<DialogContent portalContainer={portalContainer} showCloseButton={false} className={cn(settingsDialogContentClass, "w-[min(480px,calc(100vw-24px))]")} data-connector-sign-in aria-describedby={undefined}>
 				<DialogClose asChild>
 					<CloseButton floating aria-label={t("confirm.close")} />
 				</DialogClose>
@@ -142,7 +145,7 @@ export function ConnectorSignInDialog({ connector, hostId, hostName, own, agentI
 					) : refused ? (
 						<>
 							<p role="alert" className="text-caption leading-4 text-error">{refused}</p>
-							<Button type="button" variant="secondary" size="sm" className="self-start" onClick={() => { finish.reset(); startSignIn(); }}>
+							<Button type="button" variant="secondary" size="sm" className="self-start" disabled={blocked} onClick={() => { finish.reset(); startSignIn(); }}>
 								{t("settings.connectors.signInDialog.again")}
 							</Button>
 						</>
@@ -170,7 +173,7 @@ export function ConnectorSignInDialog({ connector, hostId, hostName, own, agentI
 								className="flex flex-col gap-1.5"
 								onSubmit={(event) => {
 									event.preventDefault();
-									if (address.trim()) finish.mutate();
+									if (address.trim() && !blocked) finish.mutate();
 								}}
 							>
 								<Label htmlFor="connector-callback-address" className="text-control font-medium text-settings-label">
@@ -184,7 +187,7 @@ export function ConnectorSignInDialog({ connector, hostId, hostName, own, agentI
 										placeholder={start.data?.callbackUrl}
 										onChange={(event) => setAddress(event.target.value)}
 									/>
-									<Button type="submit" variant="secondary" disabled={!address.trim() || finish.isPending}>
+									<Button type="submit" variant="secondary" disabled={blocked || !address.trim() || finish.isPending}>
 										{t("settings.connectors.signInDialog.finish")}
 									</Button>
 								</div>

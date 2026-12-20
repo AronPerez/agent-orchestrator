@@ -130,8 +130,8 @@ export function notificationVisual(t: Theme, type: string): NotificationVisual {
 			return { icon: "message-square-dot", color: t.amber, label: "Review changes requested" };
 		case "decision_needed":
 			return { icon: "bell", color: t.amber, label: "Decision needed" };
-		case "browser_approval":
-			return { icon: "bell", color: t.amber, label: "Approval needed" };
+		case "turn_finished":
+			return { icon: "bell", color: t.green, label: "Replied" };
 		// Orchestrator Cloud's types, which share this list.
 		case "agent_failed":
 			return { icon: "bell", color: t.red, label: "Agent failed" };
@@ -158,7 +158,7 @@ export function notificationVisual(t: Theme, type: string): NotificationVisual {
  * opening it from the tray agree — the rule lives here rather than being written
  * twice.
  */
-export function notificationTarget(n: { type: string; sessionId?: string; hostId?: string; prUrl?: string; decisionCallId?: string; approvalId?: string }, knownHosts: string | ReadonlySet<string> | undefined): string {
+export function notificationTarget(n: { type: string; sessionId?: string; hostId?: string; prUrl?: string; decisionCallId?: string }, knownHosts: string | ReadonlySet<string> | undefined): string {
 	const known = Boolean(n.hostId) && (typeof knownHosts === "string" ? n.hostId === knownHosts : Boolean(knownHosts?.has(n.hostId!)));
 	if (n.type === "decision_needed") {
 		// Until the phone can open a call, a decision lands on its row in the
@@ -177,12 +177,7 @@ export function notificationTarget(n: { type: string; sessionId?: string; hostId
 	if ((n.type === "review_completed" || n.type === "review_changes_requested") && sessionId && n.prUrl) {
 		return `/review/${encodeURIComponent(sessionId)}?prUrl=${encodeURIComponent(n.prUrl)}&hostId=${hostId}`;
 	}
-	if (n.type === "browser_approval" && sessionId) {
-		// The session's browser, with the approval's card over it.
-		const approval = n.approvalId ? `&approval=${encodeURIComponent(n.approvalId)}` : "";
-		return `/preview/${encodeURIComponent(sessionId)}?hostId=${hostId}${approval}`;
-	}
-	return n.type === "needs_input" && sessionId ? `/session/${encodeURIComponent(sessionId)}?hostId=${hostId}` : `/prs?hostId=${hostId}`;
+	return (n.type === "needs_input" || n.type === "turn_finished") && sessionId ? `/session/${encodeURIComponent(sessionId)}?hostId=${hostId}` : `/prs?hostId=${hostId}`;
 }
 
 /** Which kind of page a notificationTarget destination opens. */

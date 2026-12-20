@@ -63,12 +63,16 @@ func upstreamFirstFixture(t *testing.T, forkLineage, stalled bool) (string, *sql
 		}
 		text := string(data)
 		switch entry.Name() {
-		case "20261123180000000_browser_approval_notifications.sql":
+		case "20261123180000000_browser_approval_notifications.sql",
+			"20261215102110633_orchestrator_wake_outcomes.sql",
+			"20261216132855659_retire_browser_approval_notifications.sql",
+			"20261219163000000_turn_finished_notifications.sql":
 			text = strings.ReplaceAll(text, "'needs_input', 'session_stalled',", "'needs_input',")
 			text = strings.ReplaceAll(text, "'decision_needed', 'browser_approval'", "'browser_approval'")
 			text = strings.ReplaceAll(text, "session_id TEXT REFERENCES", "session_id TEXT NOT NULL REFERENCES")
 			text = strings.ReplaceAll(text, ",\n    decision_call_id TEXT NOT NULL DEFAULT '',\n    decision_origin_host_id TEXT NOT NULL DEFAULT ''", "")
 			text = strings.ReplaceAll(text, ",\n    decision_call_id, decision_origin_host_id", "")
+			text = strings.ReplaceAll(text, ",\n       decision_call_id, decision_origin_host_id", "")
 			text = strings.ReplaceAll(text, "CREATE UNIQUE INDEX idx_notifications_decision_call\n    ON notifications(decision_call_id) WHERE decision_call_id <> '';", "")
 		case "20261130152106924_bots.sql":
 			if forkLineage {
@@ -161,7 +165,7 @@ func TestForkUpgradeUpstreamFirst(t *testing.T) {
 
 func assertForkUpgradeSchema(t *testing.T, db *sql.DB) {
 	t.Helper()
-	for i, kind := range []domain.NotificationType{domain.NotificationNeedsInput, domain.NotificationSessionStalled, domain.NotificationReadyToMerge, domain.NotificationPRMerged, domain.NotificationPRClosedUnmerged, domain.NotificationReviewCompleted, domain.NotificationReviewChangesRequested, domain.NotificationDecisionNeeded, domain.NotificationBrowserApproval} {
+	for i, kind := range []domain.NotificationType{domain.NotificationNeedsInput, domain.NotificationSessionStalled, domain.NotificationReadyToMerge, domain.NotificationPRMerged, domain.NotificationPRClosedUnmerged, domain.NotificationReviewCompleted, domain.NotificationReviewChangesRequested, domain.NotificationDecisionNeeded, domain.NotificationType("browser_approval")} {
 		id := fmt.Sprintf("invariant-%d", i)
 		forkMustExec(t, db, `INSERT INTO notifications(id,session_id,type,title,source_key,created_at) VALUES(?,'parent',?,'invariant',?,CURRENT_TIMESTAMP)`, id, string(kind), id)
 	}
