@@ -2392,8 +2392,215 @@ func TestTicketInterruptedExitRequiresEveryExactOwner(t *testing.T) {
 
 type ticketExitWriteFailureStore struct {
 	Store
-	mu   sync.Mutex
-	fail bool
+	mu       sync.Mutex
+	fail     bool
+	readFail bool
+	reads    int
+}
+
+func (s *ticketExitWriteFailureStore) GetTrackerIntakeOwnership(ctx context.Context, id domain.SessionID) (domain.TrackerIntakeOwnership, bool, error) {
+	s.mu.Lock()
+	s.reads++
+	fail := s.readFail
+	s.mu.Unlock()
+	if fail {
+		return domain.TrackerIntakeOwnership{}, false, errors.New("ownership read unavailable")
+	}
+	return s.Store.GetTrackerIntakeOwnership(ctx, id)
+}
+
+func TestTicketExitRetainsProofAcrossWriteFailure(t *testing.T) {
+	ctx := context.Background()
+	m, st, _, rec, base, _ := ticketOwnershipFixture(t, "pending", "live", "matching")
+	store := &ticketExitWriteFailureStore{Store: st, fail: true}
+	m.store = store
+	rt := &ticketReporterRuntime{fakeRuntime: base, hostAlive: true, proof: ports.FencedProbeResult{Liveness: ports.FencedDead, Reason: ports.FencedReasonExactAbsent}}
+	m.runtime = rt
+	lcm := lifecycle.New(st, nil)
+	lcm.SetSessionOperationGate(m)
+	if err := lcm.ApplyActivitySignal(ctx, rec.ID, ports.ActivitySignal{Valid: true, State: domain.ActivityExited, Event: "process-exited", LaunchID: "row-launch"}); err == nil {
+		t.Fatal("expected failed proof write")
+	}
+	rt.mu.Lock()
+	rt.proof = ports.FencedProbeResult{Liveness: ports.FencedUnknown, Reason: ports.FencedReasonIdentityMissing}
+	rt.mu.Unlock()
+	store.mu.Lock()
+	store.fail = false
+	store.mu.Unlock()
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		o, found, err := st.GetTrackerIntakeOwnership(ctx, rec.ID)
+		if err != nil || !found {
+			t.Fatalf("ownership: found=%t err=%v", found, err)
+		}
+		if !o.HoldsCapacity() && o.Recovery.HasStoppedAgent("row-runtime", "row-launch", "") {
+			return
+		}
+	}
+	t.Fatal("exact stop evidence was lost after the write failed")
+}
+
+func TestTicketExitRetriesPastExtendedStoreOutage(t *testing.T) {
+	ctx := context.Background()
+	m, st, _, rec, base, _ := ticketOwnershipFixture(t, "pending", "live", "matching")
+	store := &ticketExitWriteFailureStore{Store: st, readFail: true}
+	m.store = store
+	m.runtime = &ticketReporterRuntime{fakeRuntime: base, hostAlive: true, proof: ports.FencedProbeResult{Liveness: ports.FencedDead, Reason: ports.FencedReasonExactExited}}
+	lcm := lifecycle.New(st, nil)
+	lcm.SetSessionOperationGate(m)
+	if err := lcm.ApplyActivitySignal(ctx, rec.ID, ports.ActivitySignal{Valid: true, State: domain.ActivityExited, Event: "process-exited", LaunchID: "row-launch"}); err == nil {
+		t.Fatal("expected failed ownership read")
+	}
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		store.mu.Lock()
+		reads := store.reads
+		if reads >= 7 {
+			store.readFail = false
+		}
+		store.mu.Unlock()
+		if reads >= 7 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("six delayed checks did not finish")
+		}
+	}
+	for deadline := time.Now().Add(6 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		o, found, err := st.GetTrackerIntakeOwnership(ctx, rec.ID)
+		if err != nil || !found {
+			t.Fatalf("ownership: found=%t err=%v", found, err)
+		}
+		if !o.HoldsCapacity() {
+			return
+		}
+	}
+	t.Fatal("capacity remained held after store recovered beyond six retries")
+}
+
+func TestTicketExitRetainsEachOwnerUntilAllStop(t *testing.T) {
+	ctx := context.Background()
+	m, st, _, rec, base, ws := ticketOwnershipFixture(t, "pending", "live", "matching")
+	r, _, err := st.GetPendingTrackerIntakeRecovery(ctx, rec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.RuntimeHandleIDs = []string{"row-runtime", "candidate-runtime"}
+	if err := st.ReserveTrackerIntakeRecovery(ctx, rec.ID, r); err != nil {
+		t.Fatal(err)
+	}
+	rt := &ticketReporterRuntime{fakeRuntime: base, hostAlive: true, proofs: map[string]ports.FencedProbeResult{
+		"row-runtime":       {Liveness: ports.FencedDead, Reason: ports.FencedReasonExactAbsent},
+		"candidate-runtime": {Liveness: ports.FencedUnknown, Reason: ports.FencedReasonProbeFailed},
+	}}
+	m.runtime = rt
+	lcm := lifecycle.New(st, nil)
+	lcm.SetSessionOperationGate(m)
+	project, _, err := st.GetProject(ctx, "mer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	limits := domain.AutomatedSessionLimits{MaxConcurrent: 1, MaxStartsPerPass: 1}
+	project.RepoOriginURL = "https://github.com/acme/mer.git"
+	project.Config.TrackerIntake = domain.TrackerIntakeConfig{Enabled: true, Assignee: "alice", Limits: limits}
+	if err := st.UpsertProject(ctx, project); err != nil {
+		t.Fatal(err)
+	}
+	attempts := 0
+	spawn := ticketHealthSpawner(func(ctx context.Context, cfg ports.SpawnConfig) (domain.Session, int, int, error) {
+		attempts++
+		next, err := st.CreateTrackerIntakeSession(ctx, domain.SessionRecord{ProjectID: "mer", IssueID: cfg.IssueID, Kind: domain.KindWorker, Harness: domain.HarnessFake, CreatedAt: time.Now(), UpdatedAt: time.Now()}, limits)
+		return domain.Session{SessionRecord: next}, 0, 0, err
+	})
+	watcher := trackerintake.New(trackerintake.SingleTrackerResolver{Adapter: ticketInterruptedTracker{}}, st, spawn, trackerintake.Config{Logger: m.logger})
+	signal := ports.ActivitySignal{Valid: true, State: domain.ActivityExited, Event: "process-exited", LaunchID: "row-launch"}
+	if err := lcm.ApplyActivitySignal(ctx, rec.ID, signal); err != nil {
+		t.Fatal(err)
+	}
+	if err := watcher.Poll(ctx); err != nil || attempts != 0 {
+		t.Fatalf("unresolved owner admitted: %d %v", attempts, err)
+	}
+	seed := domain.SessionRecord{ProjectID: "mer", IssueID: "github:acme/mer#2", Kind: domain.KindWorker, Harness: domain.HarnessFake, CreatedAt: time.Now(), UpdatedAt: time.Now()}
+	if _, err := st.CreateTrackerIntakeSession(ctx, seed, limits); !errors.Is(err, ports.ErrAutomatedSessionCapacity) {
+		t.Fatalf("transaction admitted unresolved owner: %v", err)
+	}
+	rt.mu.Lock()
+	rt.proofs["row-runtime"] = ports.FencedProbeResult{Liveness: ports.FencedUnknown, Reason: ports.FencedReasonIdentityMissing}
+	rt.proofs["candidate-runtime"] = ports.FencedProbeResult{Liveness: ports.FencedDead, Reason: ports.FencedReasonExactExited}
+	rt.mu.Unlock()
+	for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		o, _, err := st.GetTrackerIntakeOwnership(ctx, rec.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !o.HoldsCapacity() {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("partial observation was lost: %+v", o)
+		}
+	}
+	for range 3 {
+		if err := watcher.Poll(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if attempts != 1 || base.destroyed != 0 || ws.destroyed != 0 {
+		t.Fatalf("waiting task or resources: attempts=%d runtime=%d workspace=%d", attempts, base.destroyed, ws.destroyed)
+	}
+	reserved, err := m.ticketWorkspaceReserved(ctx, "mer", rec.Metadata.WorkspacePath, "other")
+	if err != nil || !reserved {
+		t.Fatalf("workspace reservation lost: %t %v", reserved, err)
+	}
+	if err := lcm.ApplyActivitySignal(ctx, rec.ID, signal); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTicketExitUnobservedOrReplacedOwnerKeepsCapacity(t *testing.T) {
+	for _, scenario := range []string{"busy first observation", "reservation replacement"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx := context.Background()
+			m, st, _, rec, base, _ := ticketOwnershipFixture(t, "pending", "live", "matching")
+			store := &ticketExitWriteFailureStore{Store: st, fail: scenario == "reservation replacement"}
+			m.store = store
+			rt := &ticketReporterRuntime{fakeRuntime: base, hostAlive: true, proof: ports.FencedProbeResult{Liveness: ports.FencedDead, Reason: ports.FencedReasonExactAbsent}}
+			m.runtime = rt
+			lcm := lifecycle.New(st, nil)
+			lcm.SetSessionOperationGate(m)
+			if scenario == "busy first observation" {
+				if err := m.beginAgentOperation(ctx, rec.ID, agentOperationResume); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := lcm.ApplyActivitySignal(ctx, rec.ID, ports.ActivitySignal{Valid: true, State: domain.ActivityExited, Event: "process-exited", LaunchID: "row-launch"})
+			if (err != nil) != (scenario == "reservation replacement") {
+				t.Fatalf("exit: %v", err)
+			}
+			rt.mu.Lock()
+			rt.proof = ports.FencedProbeResult{Liveness: ports.FencedUnknown, Reason: ports.FencedReasonIdentityMissing}
+			rt.mu.Unlock()
+			if scenario == "busy first observation" {
+				m.endAgentOperation(rec.ID, agentOperationResume)
+			} else {
+				r, _, err := st.GetPendingTrackerIntakeRecovery(ctx, rec.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				r.RuntimeHandleIDs = []string{"replacement-host"}
+				r.RuntimeLaunchID = "replacement-launch"
+				if err := st.ReserveTrackerIntakeRecovery(ctx, rec.ID, r); err != nil {
+					t.Fatal(err)
+				}
+				store.mu.Lock()
+				store.fail = false
+				store.mu.Unlock()
+			}
+			time.Sleep(500 * time.Millisecond)
+			o, found, err := st.GetTrackerIntakeOwnership(ctx, rec.ID)
+			if err != nil || !found || !o.HoldsCapacity() || len(o.Recovery.StoppedAgents) != 0 || len(o.Recovery.CompletedOwners) != 0 {
+				t.Fatalf("unproved owner released: %+v found=%t err=%v", o, found, err)
+			}
+		})
+	}
 }
 
 func (s *ticketExitWriteFailureStore) RecordTrackerIntakeOwnerProofs(ctx context.Context, owner domain.TrackerIntakeOwnership, proof domain.TrackerIntakeRecoveryReservation) error {
@@ -2556,6 +2763,7 @@ type ticketReporterRuntime struct {
 	*fakeRuntime
 	mu             sync.Mutex
 	proof          ports.FencedProbeResult
+	proofs         map[string]ports.FencedProbeResult
 	hostAlive      bool
 	reportReturned <-chan struct{}
 	probes         []ports.FencedRuntimeRef
@@ -2565,6 +2773,9 @@ func (r *ticketReporterRuntime) ProbeFencedRuntime(_ context.Context, ref ports.
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.probes = append(r.probes, ref)
+	if p, ok := r.proofs[ref.Handle.ID]; ok {
+		return p
+	}
 	if r.reportReturned != nil {
 		select {
 		case <-r.reportReturned:
