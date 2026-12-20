@@ -417,8 +417,7 @@ function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDism
 					disabled={blockedAll}
 					pending={busy && sent !== undefined && sent !== OTHER ? Number(sent) : undefined}
 					recommendWhy={call.recommendWhy}
-					// While the call waits, the Recommended line above the options shows the reason; when the answer is being changed, nothing else does.
-					recommendWhyShown={call.state !== "needs_you" && call.state !== "dismissed"}
+					recommendWhyShown={reviewFirstAnswer || (call.state !== "needs_you" && call.state !== "dismissed")}
 				/>
 			) : null}
 			{hint ? <p id={hintId} className="text-caption text-muted-foreground">{hint}</p> : null}
