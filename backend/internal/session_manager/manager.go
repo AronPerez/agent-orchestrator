@@ -487,6 +487,8 @@ type conversationSettingsStore interface {
 type Manager struct {
 	ticketExitRetryMu sync.Mutex
 	ticketExitRetries map[domain.SessionID]*ticketExitRetry
+	ticketExitWake    chan struct{}
+	ticketExitQueue   map[*ticketExitRetry]struct{}
 
 	startupTrackerIntakeCutoff       time.Time
 	startupTrackerIntakeMu           sync.Mutex

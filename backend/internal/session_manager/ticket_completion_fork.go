@@ -157,9 +157,16 @@ func ticketLegacyStopHint(o domain.TrackerIntakeOwnership) bool {
 }
 
 type ticketExitRetry struct {
-	owner  domain.SessionRecord
-	cancel context.CancelFunc
-	done   chan struct{}
+	owner       domain.SessionRecord
+	ctx         context.Context
+	cancel      context.CancelFunc
+	done        chan struct{}
+	next        time.Time
+	attempts    int
+	retain      bool
+	recovery    domain.TrackerIntakeRecoveryReservation
+	hasRecovery bool
+	proof       domain.TrackerIntakeRecoveryReservation
 }
 
 // SessionAgentExited records capacity proof for an interrupted ticket's stopped agents.
@@ -169,14 +176,20 @@ func (m *Manager) SessionAgentExited(ctx context.Context, rec domain.SessionReco
 	}
 	m.ticketExitRetryMu.Lock()
 	if prior := m.ticketExitRetries[rec.ID]; prior != nil {
-		if prior.owner.Metadata.RuntimeHandleID == rec.Metadata.RuntimeHandleID && prior.owner.Metadata.RuntimeLaunchID == rec.Metadata.RuntimeLaunchID {
+		if prior.owner.Metadata.RuntimeHandleID == rec.Metadata.RuntimeHandleID && prior.owner.Metadata.RuntimeLaunchID == rec.Metadata.RuntimeLaunchID && prior.owner.Metadata.ControllerGeneration == rec.Metadata.ControllerGeneration {
 			m.ticketExitRetryMu.Unlock()
 			return nil
 		}
 		prior.cancel()
+		if m.ticketExitWake != nil {
+			select {
+			case m.ticketExitWake <- struct{}{}:
+			default:
+			}
+		}
 	}
 	workerCtx, cancel := context.WithCancel(m.backgroundContext)
-	run := &ticketExitRetry{owner: rec, cancel: cancel, done: make(chan struct{})}
+	run := &ticketExitRetry{owner: rec, ctx: workerCtx, cancel: cancel, done: make(chan struct{})}
 	if m.ticketExitRetries == nil {
 		m.ticketExitRetries = make(map[domain.SessionID]*ticketExitRetry)
 	}
@@ -184,14 +197,14 @@ func (m *Manager) SessionAgentExited(ctx context.Context, rec domain.SessionReco
 	m.ticketExitRetryMu.Unlock()
 	attemptCtx, cancelAttempt := context.WithCancel(ctx)
 	stopCancellation := context.AfterFunc(workerCtx, cancelAttempt)
-	retry, err := m.observeTicketAgentExit(attemptCtx, rec)
+	retry, err := m.observeTicketAgentExit(attemptCtx, rec, run)
 	stopCancellation()
 	cancelAttempt()
 	if !retry || workerCtx.Err() != nil {
 		m.finishTicketExitRetry(rec.ID, run)
 		return err
 	}
-	go m.retryTicketAgentExit(workerCtx, rec, run)
+	m.scheduleTicketExitRetry(run)
 	return err
 }
 
@@ -201,30 +214,96 @@ func (m *Manager) finishTicketExitRetry(id domain.SessionID, run *ticketExitRetr
 	if m.ticketExitRetries[id] == run {
 		delete(m.ticketExitRetries, id)
 	}
+	delete(m.ticketExitQueue, run)
 	m.ticketExitRetryMu.Unlock()
 	close(run.done)
 }
 
-func (m *Manager) retryTicketAgentExit(ctx context.Context, rec domain.SessionRecord, run *ticketExitRetry) {
-	defer m.finishTicketExitRetry(rec.ID, run)
-	for _, delay := range []time.Duration{100 * time.Millisecond, 250 * time.Millisecond, 500 * time.Millisecond, time.Second, 2 * time.Second, 4 * time.Second} {
-		if err := sleepContext(ctx, delay); err != nil {
+func (m *Manager) scheduleTicketExitRetry(run *ticketExitRetry) {
+	m.ticketExitRetryMu.Lock()
+	run.next = time.Now().Add(100 * time.Millisecond)
+	if m.ticketExitQueue == nil {
+		m.ticketExitQueue = make(map[*ticketExitRetry]struct{})
+	}
+	m.ticketExitQueue[run] = struct{}{}
+	if m.ticketExitWake == nil {
+		m.ticketExitWake = make(chan struct{}, 1)
+		go m.runTicketExitRetries(m.ticketExitWake)
+	}
+	select {
+	case m.ticketExitWake <- struct{}{}:
+	default:
+	}
+	m.ticketExitRetryMu.Unlock()
+}
+
+func (m *Manager) runTicketExitRetries(wake chan struct{}) {
+	delays := []time.Duration{250 * time.Millisecond, 500 * time.Millisecond, time.Second, 2 * time.Second, 4 * time.Second}
+	for {
+		m.ticketExitRetryMu.Lock()
+		var run *ticketExitRetry
+		for candidate := range m.ticketExitQueue {
+			if !candidate.next.IsZero() && (run == nil || candidate.next.Before(run.next)) {
+				run = candidate
+			}
+		}
+		if run == nil {
+			m.ticketExitWake = nil
+			m.ticketExitRetryMu.Unlock()
 			return
 		}
-		attemptCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		retry, _ := m.observeTicketAgentExit(attemptCtx, rec)
+		delay := time.Until(run.next)
+		m.ticketExitRetryMu.Unlock()
+		if delay > 0 {
+			timer := time.NewTimer(delay)
+			select {
+			case <-timer.C:
+			case <-wake:
+			case <-m.backgroundContext.Done():
+			}
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+		}
+		if run.ctx.Err() != nil {
+			m.finishTicketExitRetry(run.owner.ID, run)
+			continue
+		}
+		if time.Now().Before(run.next) {
+			continue
+		}
+		attemptCtx, cancel := context.WithTimeout(run.ctx, 2*time.Second)
+		retry, _ := m.observeTicketAgentExit(attemptCtx, run.owner, run)
 		cancel()
-		if !retry {
-			return
+		if !retry || run.ctx.Err() != nil {
+			m.finishTicketExitRetry(run.owner.ID, run)
+			continue
 		}
+		run.attempts++
+		if run.attempts >= 6 && !run.retain {
+			m.finishTicketExitRetry(run.owner.ID, run)
+			continue
+		}
+		i := run.attempts - 1
+		if i >= len(delays) {
+			i = len(delays) - 1
+		}
+		m.ticketExitRetryMu.Lock()
+		run.next = time.Now().Add(delays[i])
+		m.ticketExitRetryMu.Unlock()
 	}
 }
 
-func (m *Manager) observeTicketAgentExit(ctx context.Context, rec domain.SessionRecord) (bool, error) {
+func (m *Manager) observeTicketAgentExit(ctx context.Context, rec domain.SessionRecord, run *ticketExitRetry) (bool, error) {
 	if m.SessionMutationInProgress(rec.ID) {
+		run.retain = true
 		return true, nil
 	}
 	if err := m.beginAgentOperation(ctx, rec.ID, agentOperationReconcile); err != nil {
+		run.retain = true
 		if errors.Is(err, errAgentOperationInProgress) {
 			return true, nil
 		}
@@ -233,6 +312,7 @@ func (m *Manager) observeTicketAgentExit(ctx context.Context, rec domain.Session
 	defer m.endAgentOperation(rec.ID, agentOperationReconcile)
 	o, found, err := m.store.GetTrackerIntakeOwnership(ctx, rec.ID)
 	if err != nil {
+		run.retain = true
 		return true, err
 	}
 	if !found {
@@ -245,31 +325,68 @@ func (m *Manager) observeTicketAgentExit(ctx context.Context, rec domain.Session
 		o.Session.Activity.State != domain.ActivityExited {
 		return false, nil
 	}
-	proof, err := m.ticketExitCapacityProof(ctx, o)
+	reservation := o.Recovery
+	reservation.CompletedOwners = nil
+	reservation.StoppedAgents = nil
+	reservation.CapacityReleased = false
+	reservation.StopProofPending = false
+	if !run.hasRecovery || !reflect.DeepEqual(run.recovery, reservation) {
+		run.proof = domain.TrackerIntakeRecoveryReservation{}
+		run.recovery = reservation
+		run.hasRecovery = true
+	}
+	observed := o
+	owners := o.Owners()
+	for _, owner := range run.proof.CompletedOwners {
+		for _, current := range owners {
+			if !current.Unknown && current.HandleID == owner.HandleID && current.LaunchID == owner.LaunchID && current.Controller == owner.Controller {
+				observed.Recovery = ticketCompletedOwner(observed.Recovery, current)
+				break
+			}
+		}
+	}
+	for _, owner := range run.proof.StoppedAgents {
+		for _, current := range owners {
+			if !current.Unknown && current.HandleID == owner.HandleID && current.LaunchID == owner.LaunchID && current.Controller == owner.Controller {
+				observed.Recovery = ticketStoppedAgent(observed.Recovery, current)
+				break
+			}
+		}
+	}
+	proof, err := m.ticketExitCapacityProof(ctx, observed)
+	run.proof.CompletedOwners = proof.CompletedOwners
+	run.proof.StoppedAgents = proof.StoppedAgents
+	if len(proof.CompletedOwners) > len(o.Recovery.CompletedOwners) || len(proof.StoppedAgents) > len(o.Recovery.StoppedAgents) {
+		run.retain = true
+	}
 	if errors.Is(err, ports.ErrRuntimeProbeInconclusive) {
 		return true, nil
 	}
 	if err != nil {
+		run.retain = true
 		return true, err
 	}
 	if reflect.DeepEqual(o.Recovery, o.WithOwnerProof(proof).Recovery) {
 		return false, nil
 	}
 	if err := m.store.RecordTrackerIntakeOwnerProofs(ctx, o, proof); err != nil {
+		run.retain = true
 		return true, err
 	}
 	current, found, err := m.store.GetTrackerIntakeOwnership(ctx, rec.ID)
 	if err != nil {
+		run.retain = true
 		return true, err
 	}
 	if !found || !ticketOwnershipProofMatches(o, proof, current) || current.HoldsCapacity() {
-		return false, errors.WithStack(ports.ErrRuntimeProbeInconclusive)
+		return true, errors.WithStack(ports.ErrRuntimeProbeInconclusive)
 	}
 	return false, nil
 }
 
 func (m *Manager) ticketExitCapacityProof(ctx context.Context, o domain.TrackerIntakeOwnership) (domain.TrackerIntakeRecoveryReservation, error) {
 	proof := o.Recovery
+	inconclusive := false
 	for _, owner := range o.Owners() {
 		if owner.Released || owner.Stopped {
 			continue
@@ -278,13 +395,17 @@ func (m *Manager) ticketExitCapacityProof(ctx context.Context, o domain.TrackerI
 		reportedOwner := o.Session != nil && o.IsCurrent(owner) && owner.HandleID == o.Session.Metadata.RuntimeHandleID && owner.LaunchID == o.Session.Metadata.RuntimeLaunchID
 		if probe.Liveness != ports.FencedDead || (probe.Reason != ports.FencedReasonExactAbsent && probe.Reason != ports.FencedReasonExactExited && probe.Reason != ports.FencedReasonBackendAbsent) ||
 			(!absent && probe.Reason != ports.FencedReasonExactExited && (probe.Reason != ports.FencedReasonExactAbsent || !reportedOwner)) {
-			return proof, errors.WithStack(ports.ErrRuntimeProbeInconclusive)
+			inconclusive = true
+			continue
 		}
 		if absent {
 			proof = ticketCompletedOwner(proof, owner)
 		} else {
 			proof = ticketStoppedAgent(proof, owner)
 		}
+	}
+	if inconclusive {
+		return proof, errors.WithStack(ports.ErrRuntimeProbeInconclusive)
 	}
 	return proof, nil
 }
