@@ -4,6 +4,7 @@ import { act, cleanup, render, renderHook, screen, within } from "@testing-libra
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { DecisionCall, DecisionHistoryEntry } from "../lib/decision-inbox";
+import { resolveDecisionMachine } from "../lib/decision-session-target";
 
 const { getMock, postMock, openExternalMock } = vi.hoisted(() => ({ getMock: vi.fn(), postMock: vi.fn(), openExternalMock: vi.fn() }));
 vi.mock("../lib/host-clients", () => ({ clientForSessionHost: () => ({ GET: getMock, POST: postMock }) }));
@@ -17,7 +18,7 @@ vi.mock("../hooks/useDecisionSessionTarget", () => ({ useDecisionMachine: () => 
 
 import { useDecisionBoard } from "../hooks/useDecisionInbox";
 import { DECISION_RECEIPT_MS } from "./DecisionCallActions";
-import { DecisionCallPanel } from "./DecisionCallPanel";
+import { DecisionCallPanel, type DecisionCallPanelProps } from "./DecisionCallPanel";
 
 const call: DecisionCall = {
 	id: "dec_1",
@@ -75,8 +76,8 @@ const history: DecisionHistoryEntry[] = [
 	entry({ id: "e12", kind: "asked", authorSurface: "desktop", writtenAt: at(12) }),
 ];
 
-function renderPanel(callId = "dec_1", onClose = vi.fn(), client = new QueryClient({ defaultOptions: { queries: { retry: false } } }), onAnswered?: () => void) {
-	const view = render(<QueryClientProvider client={client}><DecisionCallPanel callId={callId} onClose={onClose} onAnswered={onAnswered} /></QueryClientProvider>);
+function renderPanel(callId = "dec_1", onClose = vi.fn(), client = new QueryClient({ defaultOptions: { queries: { retry: false } } }), onAnswered?: () => void, options: Pick<DecisionCallPanelProps, "showProjectLink"> = {}) {
+	const view = render(<QueryClientProvider client={client}><DecisionCallPanel callId={callId} onClose={onClose} onAnswered={onAnswered} {...options} /></QueryClientProvider>);
 	return { ...view, onClose, client };
 }
 
@@ -409,7 +410,7 @@ describe("DecisionCallPanel", () => {
 			expect(within(items[0]!).getByText("Chosen")).toBeInTheDocument();
 			expect(items[1]).not.toHaveAttribute("data-dimmed");
 			await userEvent.click(screen.getByRole("button", { name: "Choose: Per-tenant API keys" }));
-			expect(postMock).toHaveBeenCalledWith("/api/v1/decisions/{id}/answer", expect.objectContaining({ body: { choice: "option", option: 2 } }));
+			await vi.waitFor(() => expect(postMock).toHaveBeenCalledWith("/api/v1/decisions/{id}/answer", expect.objectContaining({ body: { choice: "option", option: 2 } })));
 		});
 
 		it("backs out of a change without sending anything", async () => {
@@ -863,6 +864,99 @@ describe("DecisionCallPanel", () => {
 		const ready = (sessions: Array<{ id: string; title?: string; status?: string; isTerminated?: boolean; parentSessionId?: string; kind?: string }>, host = "local") => {
 			sessionMachine.current = { kind: "ready", host, workspaces: [{ id: "shop", sessions }] };
 		};
+
+		const waiting: DecisionCall = { ...call, state: "needs_you", stateLabel: "Needs you", choice: undefined, option: undefined, chosenLabel: undefined, delivery: undefined, deliveredToName: undefined, changedAfterClose: false };
+		const serveWaiting = (overrides: Partial<DecisionCall>) => {
+			const next = { ...waiting, ...overrides };
+			serve(next, [entry({ id: "raised", kind: "raised", authorKind: "session", authorSession: next.ownerSessionId, hostId: next.hostId })]);
+		};
+
+		it("opens only the verified project on the owner's machine", async () => {
+			ready([{ id: "P-41", title: "Birch" }], "h_laptop");
+			serveWaiting({ hostId: "h_laptop", projectId: "shop", projectName: "Shop", ownerSessionId: "P-41", ownerSessionName: "Birch" });
+			renderPanel("dec_1", undefined, undefined, undefined, { showProjectLink: true });
+			await userEvent.click(await screen.findByRole("button", { name: "Open Shop board" }));
+			expect(navigateMock).toHaveBeenCalledWith({ to: "/host/$hostId/project/$projectId", params: { hostId: "h_laptop", projectId: "shop" } });
+			expect(postMock).not.toHaveBeenCalled();
+		});
+
+		it("uses the question's machine when both machines list the same session ID", async () => {
+			sessionMachine.current = resolveDecisionMachine({
+				call: { hostId: "h_remote", machineLabel: "Studio" }, servingHostId: "h_local", connectedHosts: ["h_remote"],
+				local: { status: "ready", workspaces: [{ id: "other", sessions: [{ id: "P-41" }] }] },
+				remote: { status: "ready", workspaces: [{ id: "shop", sessions: [{ id: "P-41" }] }] },
+			});
+			serveWaiting({ hostId: "h_remote", machineLabel: "Studio", projectId: "shop", projectName: "Shop", ownerSessionId: "P-41", ownerSessionName: "Birch" });
+			const view = renderPanel("dec_1", undefined, undefined, undefined, { showProjectLink: true });
+			await screen.findByRole("button", { name: "Open Shop board" });
+			const raised = view.container.querySelector<HTMLElement>("[data-decision-raised-by]");
+			expect(raised).toHaveTextContent("P-41");
+			expect(raised).toHaveTextContent("h_remote");
+			expect(within(raised!).getByRole("link", { name: "Birch" })).toBeInTheDocument();
+			await userEvent.click(screen.getByRole("button", { name: "Open Shop board" }));
+			expect(navigateMock).toHaveBeenCalledWith({ to: "/host/$hostId/project/$projectId", params: { hostId: "h_remote", projectId: "shop" } });
+		});
+
+		it("opens a verified local project", async () => {
+			ready([{ id: "P-41" }]);
+			serveWaiting({ projectId: "shop", projectName: "Shop", ownerSessionId: "P-41" });
+			renderPanel("dec_1", undefined, undefined, undefined, { showProjectLink: true });
+			await userEvent.click(await screen.findByRole("button", { name: "Open Shop board" }));
+			expect(navigateMock).toHaveBeenCalledWith({ to: "/projects/$projectId", params: { projectId: "shop" } });
+		});
+
+		it("opens only the board for an ended owner without restarting it", async () => {
+			ready([{ id: "P-41", isTerminated: true }]);
+			serveWaiting({ projectId: "shop", projectName: "Shop", ownerSessionId: "P-41", ownerSessionName: "Birch" });
+			renderPanel("dec_1", undefined, undefined, undefined, { showProjectLink: true });
+			await userEvent.click(await screen.findByRole("button", { name: "Open Shop board" }));
+			expect(navigateMock).toHaveBeenCalledExactlyOnceWith({ to: "/projects/$projectId", params: { projectId: "shop" } });
+			expect(postMock).not.toHaveBeenCalled();
+		});
+
+		it("does not substitute a same-ID local session for an offline owner", async () => {
+			sessionMachine.current = resolveDecisionMachine({
+				call: { hostId: "h_remote", machineLabel: "Studio" }, servingHostId: "h_local", connectedHosts: [],
+				local: { status: "ready", workspaces: [{ id: "shop", sessions: [{ id: "P-41" }] }] },
+				remote: { status: "loading", workspaces: [] },
+			});
+			serveWaiting({ hostId: "h_remote", projectId: "shop", projectName: "Shop", ownerSessionId: "P-41" });
+			renderPanel("dec_1", undefined, undefined, undefined, { showProjectLink: true });
+			await screen.findByRole("heading", { level: 2, name: call.title });
+			expect(screen.queryByRole("button", { name: "Open Shop board" })).toBeNull();
+			expect(navigateMock).not.toHaveBeenCalled();
+		});
+
+		it.each([
+			["offline", { kind: "offline", machine: "Studio" }],
+			["checking", { kind: "checking" }],
+			["error", { kind: "error" }],
+			["missing", { kind: "ready", host: "local", workspaces: [{ id: "shop", sessions: [] }] }],
+			["mismatched", { kind: "ready", host: "local", workspaces: [{ id: "other", sessions: [{ id: "P-41" }] }] }],
+		])("does not offer a project action for an %s owner", async (_label, machine) => {
+			sessionMachine.current = machine as import("../lib/decision-session-target").DecisionMachine;
+			serveWaiting({ projectId: "shop", projectName: "Shop", ownerSessionId: "P-41" });
+			renderPanel("dec_1", undefined, undefined, undefined, { showProjectLink: true });
+			await screen.findByRole("heading", { level: 2, name: call.title });
+			expect(screen.queryByRole("button", { name: "Open Shop board" })).toBeNull();
+			expect(navigateMock).not.toHaveBeenCalled();
+		});
+
+		it.each(["", "__standalone__", "__cloud_standalone__"])("does not open a non-project target %s", async (projectId) => {
+			sessionMachine.current = { kind: "ready", host: "local", workspaces: [{ id: projectId, sessions: [{ id: "P-41" }] }] };
+			serveWaiting({ projectId, projectName: "Shop", ownerSessionId: "P-41" });
+			renderPanel("dec_1", undefined, undefined, undefined, { showProjectLink: true });
+			await screen.findByRole("heading", { level: 2, name: call.title });
+			expect(screen.queryByRole("button", { name: "Open Shop board" })).toBeNull();
+		});
+
+		it("does not offer a project action by default", async () => {
+			ready([{ id: "P-41" }]);
+			serveWaiting({ projectId: "shop", projectName: "Shop", ownerSessionId: "P-41" });
+			renderPanel();
+			await screen.findByRole("heading", { level: 2, name: call.title });
+			expect(screen.queryByRole("button", { name: "Open Shop board" })).toBeNull();
+		});
 
 		it("opens exactly the owning session on its machine, and says what it is doing", async () => {
 			ready([{ id: "w-5512", title: "worker 5512", status: "working" }], "h_laptop");

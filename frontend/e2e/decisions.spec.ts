@@ -724,6 +724,8 @@ test("decisions: wraps long titles and session IDs at narrow and wide widths", a
 		await page.setViewportSize({ width, height: 900 });
 		await expect.poll(() => panel.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
 		await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
-		await expect(page.getByText(id, { exact: true }).filter({ visible: true })).toBeVisible();
+		await expect(panel.getByText(id, { exact: true }).filter({ visible: true })).toHaveCount(1);
+		const queue = page.getByRole("list", { name: "Calls that need you" });
+		await expect(queue.getByText(id, { exact: true }).filter({ visible: true })).toHaveCount(await queue.isVisible() ? 1 : 0);
 	}
 });
