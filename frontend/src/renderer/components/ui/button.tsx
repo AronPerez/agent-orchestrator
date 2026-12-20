@@ -31,9 +31,10 @@ export const GHOST_PILL_CLASS = [
 
 // The default 16px icon size has zero specificity (`:where`) so a caller's
 // `[&_svg]:size-*` always wins over it.
-const BUTTON_BASE = "group/button inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-(--radius-control) border bg-clip-padding text-sm font-normal transition-[background-color,border-color,color,box-shadow,opacity] duration-moderate ease-out outline-none select-none motion-reduce:transition-none";
+const BUTTON_SHARED = "disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [:where(&_svg:not([class*='size-']))]:size-4";
+const BUTTON_BASE = `group/button inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-(--radius-control) border bg-clip-padding text-sm font-normal transition-[background-color,border-color,color,box-shadow,opacity] duration-moderate ease-out outline-none select-none motion-reduce:transition-none ${BUTTON_SHARED}`;
 const buttonVariants = cva(
-	"disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [:where(&_svg:not([class*='size-']))]:size-4",
+	"",
 	{
 		variants: {
 			variant: {
@@ -59,7 +60,7 @@ const buttonVariants = cva(
 				"destructive-ghost": `${BUTTON_BASE} border-0 text-muted-foreground hover:text-destructive focus-visible:text-destructive active:text-destructive ${GHOST_PILL_CLASS} before:bg-destructive/12 active:before:bg-destructive/20 aria-pressed:before:bg-destructive/20 data-[state=open]:before:bg-destructive/20 data-[active=true]:before:bg-destructive/20`,
 				/** Inline text action. Inherits color and font size; ignores size. */
 				link: `${BUTTON_BASE} h-auto border-transparent rounded-sm p-0 text-[length:inherit] text-inherit underline underline-offset-2 hover:text-foreground`,
-				"link-quiet": "text-left hover:underline focus-visible:underline",
+				"link-quiet": `${BUTTON_SHARED} text-left hover:underline focus-visible:underline`,
 			},
 			size: {
 				/** 24px */
