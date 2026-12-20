@@ -49,9 +49,9 @@ export function DecisionSyncFooter({ now }: { now: number }) {
 							{" · "}
 							<Button
 								type="button"
-								variant="quiet"
+								variant="quiet-caption"
 								size="xs"
-								className="h-auto px-0 align-baseline text-caption"
+								className="align-baseline"
 								onClick={() => openSettings("remoteHosts")}
 							>
 								{t("decisions.sync.linkMachines")}

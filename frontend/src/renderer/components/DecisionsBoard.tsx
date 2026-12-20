@@ -371,7 +371,9 @@ function DecisionCard({ card, selected, kept, tabStop, onSelect, onKeep, now }: 
 		  No fade-out: a tooltip that is still fading hears the "another tooltip opened" signal, its own
 		  included, so arrowing away from a card and straight back would close the details it just reopened.
 		*/}
-		<TooltipContent side="bottom" align="start" hideArrow className="max-w-xs data-[state=closed]:animate-none!" passEscape>
+		<TooltipContent side="bottom" align="start" hideArrow
+			// oxlint-disable-next-line shadcn/no-restyle -- Immediate tooltip dismissal prevents a closing card from dismissing its replacement when arrow navigation returns to it.
+			className="max-w-xs data-[state=closed]:animate-none!" passEscape>
 			<div className="flex flex-col gap-0.5">
 				<span className="font-medium">{card.title}</span>
 				{secondary ? <span className="text-muted-foreground">{secondary}</span> : null}

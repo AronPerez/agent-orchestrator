@@ -140,6 +140,7 @@ export function DecisionArchiveModal({ open, onOpenChange, entries, scope, onOpe
 			description={t("decisions.archive.search")}
 			// The sessions archive's size, so cards sit at least three to a row.
 			// `!` because tailwind-merge does not know the palette's sizes.
+			// oxlint-disable-next-line shadcn/no-arbitrary-values -- The archive palette starts at 6vh and caps at 1200px with 4rem window clearance so the three-card layout fits.
 			className="top-[6vh]! w-[min(1200px,calc(100vw-4rem))]!"
 			contentProps={onCloseAutoFocus ? { onCloseAutoFocus } : undefined}
 		>
@@ -174,6 +175,7 @@ export function DecisionArchiveModal({ open, onOpenChange, entries, scope, onOpe
 					<CloseButton aria-label={t("command.close")} className="-my-1 -mr-1.5" onClick={() => onOpenChange(false)} size="icon-sm" />
 				</CommandBar>
 				<div
+					// oxlint-disable-next-line shadcn/no-arbitrary-values -- The archive scroll region needs both height and maximum height at 88vh minus 6rem to reserve room for search and status.
 					className="h-[calc(88vh-6rem)] max-h-[calc(88vh-6rem)] scrollbar-none scroll-py-1.5 overflow-y-auto overflow-x-hidden overscroll-contain px-3 pt-1 pb-3 outline-none"
 					data-slot="command-list"
 					ref={scrollerRef}
@@ -194,12 +196,13 @@ export function DecisionArchiveModal({ open, onOpenChange, entries, scope, onOpe
 						<span>{t("decisions.doneWindow")}</span>
 					</div>
 					{results.length === 0 ? (
-						<div className="px-[var(--size-command-pad-x)] py-8 text-center text-control text-muted-foreground" role="status">
+						<div className="px-(--size-command-pad-x) py-8 text-center text-control text-muted-foreground" role="status">
 							{t("decisions.archive.noMatches")}
 						</div>
 					) : null}
 					<div
 						aria-label={t("decisions.archive.title")}
+						// oxlint-disable-next-line shadcn/no-arbitrary-values -- The archive grid fits at least three tracks by capping its 17rem minimum at one third of the room after two gaps.
 						className="grid grid-cols-[repeat(auto-fill,minmax(min(17rem,calc((100%-1rem)/3)),1fr))] gap-2"
 						id={gridId}
 						onPointerMove={onPointerMove}

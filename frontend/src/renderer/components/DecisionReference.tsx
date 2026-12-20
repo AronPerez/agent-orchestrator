@@ -11,6 +11,7 @@ import { useDecisionLinkNavigation } from "../lib/use-decision-link-navigation";
 import { useSessionLinkNavigation } from "../lib/use-session-link-navigation";
 import { cn } from "../lib/utils";
 import { AppLink } from "./AppLink";
+import { COMPOSER_CHIP_LINK_CLASS } from "./chat/ComposerChip";
 import { PullRequestChipContent, PullRequestHoverCard } from "./chat/PullRequestLink";
 import { DecisionLinkPreviewCard } from "./DecisionLinkPreviewCard";
 import { DecisionStateDot } from "./DecisionStateLabel";
@@ -18,7 +19,7 @@ import { BrowserIcon } from "./icons";
 import { ArtifactLinkPreviewCard, SessionLinkPreviewCard } from "./SessionLinkPreviewCard";
 
 /** The chat's pull request chip, in two sizes: body text and caption lines. */
-const CHIP = "inline-flex max-w-full min-w-0 items-center gap-1 rounded-sm bg-interactive-active font-medium whitespace-nowrap text-foreground tabular-nums no-underline transition-colors hover:bg-[color-mix(in_oklch,var(--color-text-primary)_11%,transparent)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring";
+const CHIP = "inline-flex max-w-full min-w-0 items-center gap-1 rounded-sm bg-interactive-active font-medium whitespace-nowrap text-foreground tabular-nums";
 const CHIP_SIZE = {
 	md: "h-5 px-1.5 align-[-0.3em] text-control leading-5",
 	sm: "h-[18px] px-1 align-[-0.25em] text-caption leading-[18px]",
@@ -26,7 +27,7 @@ const CHIP_SIZE = {
 export type DecisionChipSize = keyof typeof CHIP_SIZE;
 
 export function decisionChipClass(size: DecisionChipSize = "md", className?: string) {
-	return cn(CHIP, CHIP_SIZE[size], className);
+	return cn(CHIP, COMPOSER_CHIP_LINK_CLASS, CHIP_SIZE[size], className);
 }
 
 const WEB_LINK = "break-words text-markdown-link underline decoration-markdown-link/45 underline-offset-2 hover:text-markdown-link-hover";
