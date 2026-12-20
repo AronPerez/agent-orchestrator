@@ -157,16 +157,17 @@ func ticketLegacyStopHint(o domain.TrackerIntakeOwnership) bool {
 }
 
 type ticketExitRetry struct {
-	owner       domain.SessionRecord
-	ctx         context.Context
-	cancel      context.CancelFunc
-	done        chan struct{}
-	next        time.Time
-	attempts    int
-	retain      bool
-	recovery    domain.TrackerIntakeRecoveryReservation
-	hasRecovery bool
-	proof       domain.TrackerIntakeRecoveryReservation
+	owner         domain.SessionRecord
+	ctx           context.Context
+	cancel        context.CancelFunc
+	done          chan struct{}
+	next          time.Time
+	attempts      int
+	retain        bool
+	reportedError bool
+	recovery      domain.TrackerIntakeRecoveryReservation
+	hasRecovery   bool
+	proof         domain.TrackerIntakeRecoveryReservation
 }
 
 // SessionAgentExited records capacity proof for an interrupted ticket's stopped agents.
@@ -276,8 +277,12 @@ func (m *Manager) runTicketExitRetries(wake chan struct{}) {
 			continue
 		}
 		attemptCtx, cancel := context.WithTimeout(run.ctx, 2*time.Second)
-		retry, _ := m.observeTicketAgentExit(attemptCtx, run.owner, run)
+		retry, err := m.observeTicketAgentExit(attemptCtx, run.owner, run)
 		cancel()
+		if err != nil && !run.reportedError && run.ctx.Err() == nil {
+			m.logger.Warn("ticket exit observation failed", "error", err)
+			run.reportedError = true
+		}
 		if !retry || run.ctx.Err() != nil {
 			m.finishTicketExitRetry(run.owner.ID, run)
 			continue
