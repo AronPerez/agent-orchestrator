@@ -104,7 +104,7 @@ func (q *Quota) ReadLimits(ctx context.Context) domain.ProviderLimits {
 	// entry does not prove a signed-out agy (it can keep its sign-in in a file,
 	// or take it from a Google Cloud host), and the check cannot open a
 	// browser, so agy answers for itself.
-	status, err := localAuthStatus(ctx)
+	status, err := localAuthStatus(ctx, binary)
 	if err != nil {
 		return quotaState(domain.ProviderLimitsUnavailable, err.Error())
 	}

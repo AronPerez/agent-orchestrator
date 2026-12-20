@@ -470,7 +470,7 @@ func (s *Service) prepareSideStart(ctx context.Context, draft domain.SideConvers
 	if err != nil {
 		return domain.SideConversation{}, err
 	}
-	cfg, driver, err := s.branchLaunchConfig(source)
+	cfg, driver, err := s.branchLaunchConfig(ctx, source)
 	if err != nil {
 		return domain.SideConversation{}, err
 	}
@@ -558,7 +558,7 @@ func (s *Service) prepareSideStart(ctx context.Context, draft domain.SideConvers
 			cfg.MCPServers[i].Env["AO_SIDE_CONVERSATION_ID"] = idNew
 		}
 	}
-	frozenConfig, err := json.Marshal(frozenSideConfig{DataDir: cfg.DataDir, WorkspacePath: cfg.WorkspacePath, Env: cfg.Env, Permissions: cfg.Permissions, ReadOnly: cfg.ReadOnly, SystemPrompt: sideIdentityPrompt(cfg.SystemPrompt), AdditionalDirectories: cfg.AdditionalDirectories, MCPServers: cfg.MCPServers})
+	frozenConfig, err := json.Marshal(frozenSideConfig{DataDir: cfg.DataDir, WorkspacePath: cfg.WorkspacePath, Env: cfg.Env, Permissions: cfg.Permissions, ReadOnly: cfg.ReadOnly, NoFileEdits: cfg.NoFileEdits, SystemPrompt: sideIdentityPrompt(cfg.SystemPrompt), AdditionalDirectories: cfg.AdditionalDirectories, MCPServers: cfg.MCPServers})
 	if err != nil {
 		return domain.SideConversation{}, err
 	}
@@ -800,7 +800,7 @@ func (m *sideManager) open(side domain.SideConversation, cfg StartConfig, driver
 			forkConfig := ports.ChatStartConfig{
 				SessionID: domain.SessionID(side.ProviderHostID), SkillSessionID: side.SessionID, DataDir: cfg.DataDir,
 				WorkspacePath: cfg.WorkspacePath, Env: cfg.Env, Model: side.Model, Effort: side.Effort,
-				Permissions: cfg.Permissions, ReadOnly: cfg.ReadOnly, SystemPrompt: sideIdentityPrompt(cfg.SystemPrompt),
+				Permissions: cfg.Permissions, ReadOnly: cfg.ReadOnly, NoFileEdits: cfg.NoFileEdits, SystemPrompt: sideIdentityPrompt(cfg.SystemPrompt),
 				ProviderScopeID: side.ID, ProviderIDsScoped: true, RecordFork: recordFork,
 				AdditionalDirectories: cfg.AdditionalDirectories, MCPServers: cfg.MCPServers,
 			}
@@ -844,7 +844,7 @@ func (m *sideManager) open(side domain.SideConversation, cfg StartConfig, driver
 			SessionID: domain.SessionID(side.ProviderHostID), SkillSessionID: side.SessionID, ProviderConversationID: providerID,
 			DataDir: cfg.DataDir, WorkspacePath: cfg.WorkspacePath, Env: cfg.Env,
 			Model: side.Model, Effort: side.Effort, Permissions: cfg.Permissions,
-			ReadOnly: cfg.ReadOnly, SystemPrompt: sideIdentityPrompt(cfg.SystemPrompt),
+			ReadOnly: cfg.ReadOnly, NoFileEdits: cfg.NoFileEdits, SystemPrompt: sideIdentityPrompt(cfg.SystemPrompt),
 			AdditionalDirectories: cfg.AdditionalDirectories, MCPServers: cfg.MCPServers,
 			ProviderScopeID: side.ID, ProviderIDsScoped: true,
 		})
@@ -852,7 +852,7 @@ func (m *sideManager) open(side domain.SideConversation, cfg StartConfig, driver
 		conv, err = driver.Start(ctx, ports.ChatStartConfig{
 			SessionID: domain.SessionID(side.ProviderHostID), SkillSessionID: side.SessionID, DataDir: cfg.DataDir,
 			WorkspacePath: cfg.WorkspacePath, Env: cfg.Env, Model: side.Model, Effort: side.Effort,
-			Permissions: cfg.Permissions, ReadOnly: cfg.ReadOnly,
+			Permissions: cfg.Permissions, ReadOnly: cfg.ReadOnly, NoFileEdits: cfg.NoFileEdits,
 			SystemPrompt: sideIdentityPrompt(cfg.SystemPrompt), ProviderScopeID: side.ID, ProviderIDsScoped: true,
 			AdditionalDirectories: cfg.AdditionalDirectories, MCPServers: cfg.MCPServers,
 		})
@@ -1004,7 +1004,7 @@ func (m *sideManager) restore(ctx context.Context, side domain.SideConversation)
 		SessionID: domain.SessionID(side.ProviderHostID), SkillSessionID: side.SessionID, ProviderConversationID: side.ProviderForkID,
 		DataDir: cfg.DataDir, WorkspacePath: cfg.WorkspacePath, Env: cfg.Env,
 		Model: side.Model, Effort: side.Effort, Permissions: cfg.Permissions,
-		ReadOnly: cfg.ReadOnly, SystemPrompt: sideIdentityPrompt(cfg.SystemPrompt),
+		ReadOnly: cfg.ReadOnly, NoFileEdits: cfg.NoFileEdits, SystemPrompt: sideIdentityPrompt(cfg.SystemPrompt),
 		AdditionalDirectories: cfg.AdditionalDirectories, MCPServers: cfg.MCPServers,
 		ProviderScopeID: side.ID, ProviderIDsScoped: true,
 	})
@@ -1764,6 +1764,9 @@ func (s *Service) SendSideQuestion(ctx context.Context, session domain.SessionID
 	if (strings.TrimSpace(text) == "" && len(msg.Content) == 0 && len(msg.Excerpts) == 0) || len(text) > 128*1024 || strings.TrimSpace(msg.ClientMessageID) == "" {
 		return domain.SideTurn{}, ErrSideQuestionInvalid
 	}
+	if err := s.store.RecordSessionEngaged(ctx, session, s.now()); err != nil {
+		return domain.SideTurn{}, err
+	}
 	if strings.TrimSpace(text) == "" && len(msg.Excerpts) > 0 {
 		text = fmt.Sprintf("Use the attached %d chat excerpt(s) as context", len(msg.Excerpts))
 	} else if strings.TrimSpace(text) == "" {
@@ -2325,6 +2328,7 @@ type frozenSideConfig struct {
 	Env                   map[string]string
 	Permissions           domain.PermissionMode
 	ReadOnly              bool
+	NoFileEdits           bool `json:",omitempty"`
 	SystemPrompt          string
 	AdditionalDirectories []string
 	MCPServers            []ports.ChatMCPServerConfig
@@ -2336,7 +2340,7 @@ func (s *Service) sideLaunchConfig(side domain.SideConversation) (StartConfig, p
 		return StartConfig{}, nil, errors.Errorf("read frozen side configuration: %w", err)
 	}
 	driver, err := s.drivers.Driver(side.Harness)
-	return StartConfig{Harness: side.Harness, DataDir: frozen.DataDir, WorkspacePath: frozen.WorkspacePath, Env: frozen.Env, Permissions: frozen.Permissions, ReadOnly: frozen.ReadOnly, SystemPrompt: sideIdentityPrompt(frozen.SystemPrompt), AdditionalDirectories: frozen.AdditionalDirectories, MCPServers: frozen.MCPServers}, driver, err
+	return StartConfig{Harness: side.Harness, DataDir: frozen.DataDir, WorkspacePath: frozen.WorkspacePath, Env: frozen.Env, Permissions: frozen.Permissions, ReadOnly: frozen.ReadOnly, NoFileEdits: frozen.NoFileEdits, SystemPrompt: sideIdentityPrompt(frozen.SystemPrompt), AdditionalDirectories: frozen.AdditionalDirectories, MCPServers: frozen.MCPServers}, driver, err
 }
 
 // RenameSideChat updates a user-owned title without changing its context.

@@ -1,6 +1,6 @@
 import { apiErrorException } from "../lib/api-error-exception";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { Check, ChevronDown, ChevronRight, CircleAlert, CircleCheck, FileCode2, Loader2, MoreHorizontal, Reply } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, CircleAlert, CircleCheck, FileCode2, MoreHorizontal, Reply } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { SessionPRSummary } from "../hooks/useSessionScmSummary";
@@ -238,8 +238,8 @@ export function PRCommentCard({ author, at, body, bot, children, foot, label, lo
 				// The buttons' own inset is pulled back, so their words line up with the text above.
 				<div className="-mx-2 flex min-w-0 flex-wrap items-center gap-x-1 gap-y-1">
 					{foot.map((action) => (
-						<Button disabled={action.disabled || action.busy} key={action.label} onClick={action.onClick} size="xs" variant="quiet">
-							{action.busy ? <Loader2 aria-hidden="true" className="size-icon-xs animate-spin" /> : action.icon}
+						<Button loading={action.busy} disabled={action.disabled} key={action.label} onClick={action.onClick} size="xs" variant="quiet">
+							{action.icon}
 							{action.label}
 						</Button>
 					))}
@@ -324,9 +324,11 @@ function useAttachmentConsent(location: string) {
 	return { confirm, dialog };
 }
 
-export function PRComments({ detailsFailed, hostId, onViewInDiff, pr, session }: {
+export function PRComments({ detailsFailed, detailsUnsupported, hostId, onViewInDiff, pr, session }: {
 	/** The reads of a PR's missing details failed (see usePRDetailsLoad). */
 	detailsFailed?: boolean;
+	/** No details are read for this PR (an AO Cloud control plane without pull-request-actions). */
+	detailsUnsupported?: boolean;
 	hostId?: string;
 	/** Opens a review thread's file in the diff at its line. */
 	onViewInDiff?: (target: { line?: number; path: string; threadId?: string }) => void;
@@ -334,7 +336,7 @@ export function PRComments({ detailsFailed, hostId, onViewInDiff, pr, session }:
 	session: WorkspaceSession;
 }) {
 	const { t } = useTranslation();
-	const detailsStatus = prDetailsStatus(pr, { cloud: Boolean(session.cloud), failed: detailsFailed });
+	const detailsStatus = prDetailsStatus(pr, { failed: detailsFailed, unsupported: detailsUnsupported });
 	// Only the PR view's review draws threads on their lines; without it View in diff opens the file at the line.
 	const prView = usePRViewEnabled();
 	const [replying, setReplying] = useState<string | null>(null);
@@ -371,7 +373,7 @@ export function PRComments({ detailsFailed, hostId, onViewInDiff, pr, session }:
 	const addToChat = useAddTextToChat(session.id, hostId);
 	// Who AO posts as. Reply is for other people's comments, as on GitHub; until
 	// the login is known, every comment offers it.
-	const login = useQuery({
+	const localLogin = useQuery({
 		queryKey: ["github-status", hostId ?? ""],
 		queryFn: async () => {
 			const { data, error } = await clientForSessionHost(hostId).GET("/api/v1/github/status");
@@ -379,8 +381,10 @@ export function PRComments({ detailsFailed, hostId, onViewInDiff, pr, session }:
 			return data;
 		},
 		staleTime: 5 * 60_000,
-		enabled: canWrite,
+		enabled: canWrite && !session.cloud,
 	}).data?.login;
+	// The local GitHub account is not the person's on AO Cloud, even from a cached read.
+	const login = session.cloud ? undefined : localLogin;
 	const viewer = login?.toLowerCase();
 	const mine = (author: string) => viewer !== undefined && author.replace(/^@/, "").toLowerCase() === viewer;
 	const post = useMutation({
@@ -402,7 +406,7 @@ export function PRComments({ detailsFailed, hostId, onViewInDiff, pr, session }:
 			if (error || !data) throw apiErrorException(error, t("pr.comments.postFailed"));
 			return data;
 		},
-		enabled: canWrite,
+		enabled: canWrite && !session.cloud,
 		staleTime: 10 * 60_000,
 	});
 	const repository = access.data?.location || pr.repo || "";
@@ -411,7 +415,7 @@ export function PRComments({ detailsFailed, hostId, onViewInDiff, pr, session }:
 			? t("pr.comments.attach.noWriteAccess", { repo: repository })
 			: t("pr.comments.attach.unsupported")
 		: undefined;
-	const attachments = canWrite ? { blockedReason: attachBlocked } : undefined;
+	const attachments = canWrite && !session.cloud ? { blockedReason: attachBlocked } : undefined;
 	const consent = useAttachmentConsent(repository);
 	// Files are stored in the repository: asked once per repository, before the first.
 	const postWithFiles = async (input: { body: string; threadId?: string; files: File[]; from?: string }) => {
@@ -419,7 +423,7 @@ export function PRComments({ detailsFailed, hostId, onViewInDiff, pr, session }:
 		return post.mutateAsync(input);
 	};
 	const resolve = useMutation({
-		mutationFn: (thread: Thread) => resolveThread(thread.comments[0]?.url ?? ""),
+		mutationFn: (thread: Thread) => resolveThread(thread.comments[0]?.url ?? "", thread.id),
 		onSuccess: async (_data, thread) => {
 			setResolvedHere((previous) => new Set(previous).add(thread.id));
 			await refresh();

@@ -149,3 +149,106 @@ VALUES ('notice-1', 'standalone-1', NULL, 'https://github.com/acme/app/pull/42',
 	assertDecisionSchema()
 	assertExisting()
 }
+
+func TestMigrationNotificationsRebuildsPreserveForkData(t *testing.T) {
+	const beforeUpstreamV2Notifications int64 = 20261214200100000
+	const latestNotificationRebuild int64 = 20261219200000000
+	const timestamp = "2026-12-16T08:00:00Z"
+
+	db := openMigratedDatabaseCopy(t, beforeUpstreamV2Notifications)
+	if _, err := db.Exec(`
+INSERT INTO sessions (id, num, kind, activity_last_at, created_at, updated_at)
+VALUES ('sess-1', 1, 'worker', ?, ?, ?);
+INSERT INTO notifications (
+    id, session_id, project_id, pr_url, type, title, body, status, created_at, source_key
+) VALUES
+    ('n-input', 'sess-1', NULL, '', 'needs_input', 'Input', 'Body', 'unread', ?, ''),
+    ('n-stalled', 'sess-1', NULL, '', 'session_stalled', 'Stalled', 'Body', 'read', ?, 'stall:1'),
+    ('n-ready', 'sess-1', NULL, 'https://github.com/acme/app/pull/1', 'ready_to_merge', 'Ready', 'Body', 'unread', ?, ''),
+    ('n-merged', 'sess-1', NULL, 'https://github.com/acme/app/pull/2', 'pr_merged', 'Merged', 'Body', 'read', ?, ''),
+    ('n-closed', 'sess-1', NULL, 'https://github.com/acme/app/pull/3', 'pr_closed_unmerged', 'Closed', 'Body', 'read', ?, ''),
+    ('n-revok', 'sess-1', NULL, 'https://github.com/acme/app/pull/4', 'review_completed', 'Review ok', 'Body', 'read', ?, ''),
+    ('n-revchg', 'sess-1', NULL, 'https://github.com/acme/app/pull/5', 'review_changes_requested', 'Changes', 'Body', 'unread', ?, ''),
+    ('n-apr', 'sess-1', NULL, '', 'browser_approval', 'Approval', 'Body', 'unread', ?, 'browser_approval:apr_1');
+INSERT INTO notifications (
+    id, session_id, project_id, pr_url, type, title, body, status, created_at, source_key,
+    decision_call_id, decision_origin_host_id
+) VALUES (
+    'n-dec', NULL, NULL, '', 'decision_needed', 'Decision needed', 'Ship it?', 'unread', ?,
+    'decision:dec_1', 'dec_1', 'h_origin'
+);`, timestamp, timestamp, timestamp, timestamp, timestamp, timestamp, timestamp, timestamp, timestamp, timestamp, timestamp, timestamp); err != nil {
+		t.Fatalf("seed fork notifications: %v", err)
+	}
+
+	upTo(t, db, latestNotificationRebuild)
+
+	assertSchemaAndRows := func(expectRows bool) {
+		t.Helper()
+		var nullableSession, callCol, originCol, callIdx int
+		if err := db.QueryRow(`SELECT count(*) FROM pragma_table_info('notifications') WHERE name = 'session_id' AND "notnull" = 0`).Scan(&nullableSession); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.QueryRow(`SELECT count(*) FROM pragma_table_info('notifications') WHERE name = 'decision_call_id' AND "notnull" = 1`).Scan(&callCol); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.QueryRow(`SELECT count(*) FROM pragma_table_info('notifications') WHERE name = 'decision_origin_host_id' AND "notnull" = 1`).Scan(&originCol); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_notifications_decision_call'`).Scan(&callIdx); err != nil {
+			t.Fatal(err)
+		}
+		if nullableSession != 1 || callCol != 1 || originCol != 1 || callIdx != 1 {
+			t.Fatalf("schema lost fork shape: nullable_session=%d call_col=%d origin_col=%d call_idx=%d",
+				nullableSession, callCol, originCol, callIdx)
+		}
+		if expectRows {
+			var gotCount int
+			if err := db.QueryRow(`SELECT count(*) FROM notifications`).Scan(&gotCount); err != nil {
+				t.Fatal(err)
+			}
+			if gotCount != 8 {
+				t.Fatalf("row count after rebuilds = %d, want 8 (browser_approval retired)", gotCount)
+			}
+			var retired int
+			if err := db.QueryRow(`SELECT count(*) FROM notifications WHERE type = 'browser_approval'`).Scan(&retired); err != nil || retired != 0 {
+				t.Fatalf("browser_approval rows survived: count=%d err=%v", retired, err)
+			}
+			var sessionID any
+			var typ, callID, originHost string
+			if err := db.QueryRow(`
+SELECT session_id, type, decision_call_id, decision_origin_host_id
+FROM notifications WHERE id = 'n-dec'`).Scan(&sessionID, &typ, &callID, &originHost); err != nil {
+				t.Fatalf("decision row missing: %v", err)
+			}
+			if sessionID != nil || typ != "decision_needed" || callID != "dec_1" || originHost != "h_origin" {
+				t.Fatalf("decision row mutated: session=%#v type=%q call=%q origin=%q", sessionID, typ, callID, originHost)
+			}
+			var stalled int
+			if err := db.QueryRow(`SELECT count(*) FROM notifications WHERE id = 'n-stalled' AND type = 'session_stalled'`).Scan(&stalled); err != nil || stalled != 1 {
+				t.Fatalf("session_stalled row missing: count=%d err=%v", stalled, err)
+			}
+		}
+		for _, kind := range []string{"session_stalled", "decision_needed", "orchestrator_message", "turn_finished"} {
+			id := "check-" + kind
+			if _, err := db.Exec(`
+INSERT INTO notifications (id, session_id, type, title, status, created_at, source_key)
+VALUES (?, NULL, ?, 't', 'read', ?, ?)`, id, kind, timestamp, "chk:"+kind); err != nil {
+				t.Fatalf("CHECK rejected kind %q: %v", kind, err)
+			}
+		}
+		if _, err := db.Exec(`
+INSERT INTO notifications (id, session_id, type, title, status, created_at, source_key)
+VALUES ('check-browser_approval', NULL, 'browser_approval', 't', 'read', ?, 'chk:browser_approval')`, timestamp); err == nil {
+			t.Fatal("CHECK still accepted retired kind browser_approval")
+		}
+	}
+
+	assertSchemaAndRows(true)
+
+	freshDB := openMigratedDatabaseCopy(t, latestNotificationRebuild)
+	_ = freshDB
+	t.Run("fresh", func(t *testing.T) {
+		db = openMigratedDatabaseCopy(t, latestNotificationRebuild)
+		assertSchemaAndRows(false)
+	})
+}

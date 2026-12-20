@@ -124,7 +124,9 @@ export type AgentBrowserJSONResult = Record<string, unknown>;
 export type AgentBrowserBridge = Pick<
 	AgentBrowserCDPBridge,
 	"start" | "close" | "reconcileTargets" | "beginCommand" | "endCommand"
->;
+> & {
+	hasClient?: () => boolean;
+};
 
 export type NativeProcessRunner = (
 	binaryPath: string,
@@ -355,6 +357,10 @@ export class AgentBrowserRuntime {
 	 */
 	reconcileTargets(sessionId: string): void {
 		this.sessions.get(sessionId)?.bridge.reconcileTargets();
+	}
+
+	hasActiveClient(sessionId: string): boolean {
+		return this.sessions.get(sessionId)?.bridge.hasClient?.() === true;
 	}
 
 	async screenshot(

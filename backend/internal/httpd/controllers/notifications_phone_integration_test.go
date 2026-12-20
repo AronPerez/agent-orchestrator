@@ -35,7 +35,7 @@ func TestNotificationsAPI_PhoneViewOfDecisionCallsEndToEnd(t *testing.T) {
 	}
 	sess, err := store.CreateSession(ctx, domain.SessionRecord{
 		ProjectID: "shop", Kind: domain.KindWorker, Harness: domain.HarnessClaudeCode,
-		Activity: domain.Activity{State: domain.ActivityIdle, LastActivityAt: now}, CreatedAt: now, UpdatedAt: now,
+		Activity: domain.Activity{State: domain.ActivityWaitingInput, LastActivityAt: now}, CreatedAt: now, UpdatedAt: now,
 	})
 	if err != nil {
 		t.Fatalf("create session: %v", err)

@@ -242,7 +242,7 @@ export function RemoteHostsSettings({ titleHidden }: { titleHidden?: boolean }) 
 				{formError ? <p className="px-3 text-xs text-error" role="alert">{formError}</p> : null}
 				<div className="flex justify-end gap-2 px-3 pt-1">
 					{editing ? <Button disabled={busy} onClick={resetForm} size="sm" type="button" variant="outline">{t("confirm.cancel")}</Button> : null}
-					<Button disabled={busy || !label.trim() || !url.trim() || (!editing?.hostId && !password)} size="sm" type="submit">{busy ? t("remote.saving") : editing ? t("remote.saveHost") : t("remote.addHost")}</Button>
+					<Button loading={busy} loadingLabel={t("remote.saving")} disabled={!label.trim() || !url.trim() || (!editing?.hostId && !password)} size="sm" type="submit">{editing ? t("remote.saveHost") : t("remote.addHost")}</Button>
 				</div>
 			</form>
 		</SettingsSection>

@@ -10,7 +10,6 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/aoagents/agent-orchestrator/backend/internal/approvalnotify"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/mobilebridge"
 	"github.com/aoagents/agent-orchestrator/backend/internal/notifytelemetry"
@@ -397,12 +396,6 @@ func messageFor(rec domain.NotificationRecord, token, hostID, hostName string) M
 			"notificationId": rec.ID,
 		},
 	}
-	if rec.Type == domain.NotificationBrowserApproval {
-		if id := approvalnotify.ApprovalID(rec.SourceKey); id != "" {
-			msg.Data["approvalId"] = id
-			msg.CategoryID = browserApprovalCategory
-		}
-	}
 	return msg
 }
 
@@ -474,7 +467,3 @@ func decisionMessageFor(rec domain.NotificationRecord, token, hostID string, own
 		Data:       data,
 	}
 }
-
-// browserApprovalCategory is the phone's notification category for an
-// approval: Deny acts from the notification, Allow opens the app.
-const browserApprovalCategory = "browser_approval"

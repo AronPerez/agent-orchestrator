@@ -1689,3 +1689,26 @@ func TestIssueDecisionSyncTokenReissueDisconnectsPrevious(t *testing.T) {
 		t.Fatalf("previous sync token was not disconnected: %v", lan.disconnected)
 	}
 }
+
+// Status names the account holding the token, so a desktop signed in to
+// another account that still lists the machine can tell its listing is stale.
+func TestStatusNamesTheAccountHoldingTheToken(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mobile.json")
+	bridge := &BridgeService{LAN: &fakeLAN{running: true}, ConfigPath: path, HostID: "h_test"}
+	for _, tc := range []struct {
+		name  string
+		state mobilebridge.State
+		want  string
+	}{
+		{"held", mobilebridge.State{Enabled: true, Password: "secret12", AccountTokenHash: "hash-a", AccountTokenOwner: "user-b"}, "user-b"},
+		{"issued without an account", mobilebridge.State{Enabled: true, Password: "secret12", AccountTokenHash: "hash-a"}, ""},
+		{"no token", mobilebridge.State{Enabled: true, Password: "secret12", AccountTokenOwner: "user-b"}, ""},
+	} {
+		if err := mobilebridge.Save(path, tc.state); err != nil {
+			t.Fatal(err)
+		}
+		if got := bridge.Status().AccountOwner; got != tc.want {
+			t.Errorf("%s: accountOwner = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}

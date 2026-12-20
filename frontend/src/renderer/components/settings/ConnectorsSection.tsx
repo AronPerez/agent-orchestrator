@@ -23,6 +23,7 @@ import { LOCAL_HOST } from "../../lib/hosts";
 import { useShellMaybe } from "../../lib/shell-context";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { HostStatusNotice } from "../HostStatusNotice";
+import { EmptyState } from "../EmptyState";
 import { Button } from "../ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "../ui/dropdown-menu";
 import { Switch } from "../ui/switch";
@@ -190,7 +191,11 @@ export function ConnectorsSection({ titleHidden, hostId }: { titleHidden?: boole
 				) : query.error && query.data === undefined && remote === undefined ? (
 					<div className="settings-row-bar text-caption text-error" role="alert">{query.error.message}</div>
 				) : unreadable ? null : connectors.length === 0 ? (
-					<div className="settings-row-bar text-caption text-settings-muted">{t(all.length === 0 ? "settings.connectors.empty" : "settings.connectors.noMatch")}</div>
+					all.length === 0 ? (
+						<EmptyState className="px-6 py-8" scene="connectors" size="panel" title={t("settings.connectors.empty")} />
+					) : (
+						<div className="settings-row-bar text-caption text-settings-muted">{t("settings.connectors.noMatch")}</div>
+					)
 				) : (
 					<div role="list" className="divide-y divide-border">
 						{connectors.map((connector) => {

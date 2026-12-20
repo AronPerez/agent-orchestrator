@@ -9,11 +9,12 @@ import { inspectorMaxWidthCss } from "../../lib/inspector-width";
 import { noDragStyle, PageTopbar, PageTopbarTrailingAction } from "../PageTopbar";
 import { INSPECTOR_SPRING_EASING, INSPECTOR_SPRING_MS, SessionInspectorRail, inspectorSizing } from "../SessionInspectorRail";
 import { Button } from "../ui/button";
+import { TimelineStartTime } from "../chat/chatTimeStamps";
 import { BotChatReader } from "./BotChatReader";
 import { useBotInspector } from "./BotInspector";
 import { BotMascot } from "./BotMascot";
 import { BotPanel } from "./BotPanel";
-import { BotSetup, BotSetupGreeting, BotSetupReady, BotSetupRecords } from "./BotSetup";
+import { BotSetup, BotSetupGreeting, BotSetupReady, BotSetupRecords, BotSetupStack } from "./BotSetup";
 import type { BotView } from "./bot-ops";
 
 // The bot panel uses a session panel's rail, but keeps a width of its own.
@@ -111,27 +112,36 @@ export function BotChatSurface({ bot, hostId, headerBadge, noHome, panelOpen, on
 						) : (setupActive && !setupRecord) || setupUnknown ? (
 							<BotNotice>{t(bot.orchestrator ? "orchestratorView.loading" : "bots.loading")}</BotNotice>
 						) : home ? (
-							<BotChatReader
-								style={chatStyle}
-								bot={bot}
-								hostId={hostId}
-								home={home}
-								hideStartup={hideStartup}
-								setupActive={setupActive}
-								{...(inspector.enabled ? inspector.chat : {})}
-								// The setup is asked in the chat itself, at the top of the thread, as soon
-								// as the chat opens; afterwards its answers stay there.
-								timelineStart={setupActive && setupRecord ? (
-									<BotSetup bot={bot} record={setupRecord} onRecord={setSetupRecord} />
-								) : setupRecord?.done ? (
-									<div className="flex flex-col gap-3.5">
-										<BotSetupGreeting bot={bot} />
-										<BotSetupRecords bot={bot} record={setupRecord} />
-										{/* Ready once setup is done, even with Add later: a bot with no repo still takes work. */}
-										<BotSetupReady bot={bot} />
-									</div>
-								) : undefined}
-							/>
+							// Every setup stack opens on the greeting, stamped with when the bot was made.
+							<TimelineStartTime.Provider value={bot.createdAt || undefined}>
+								<BotChatReader
+									style={chatStyle}
+									bot={bot}
+									hostId={hostId}
+									home={home}
+									hideStartup={hideStartup}
+									setupActive={setupActive}
+									{...(inspector.enabled ? inspector.chat : {})}
+									// The setup is asked in the chat itself, at the top of the thread, as soon
+									// as the chat opens; afterwards its answers stay there.
+									timelineStart={setupActive && setupRecord ? (
+										<BotSetup bot={bot} record={setupRecord} onRecord={setSetupRecord} />
+									) : setupRecord?.done && setupRecord.page ? (
+										// Asked in the onboarding's pop-up: the chat opens on a plain hello, no record of the answer.
+										<BotSetupStack>
+											<BotSetupGreeting bot={bot} plain />
+											<BotSetupReady bot={bot} />
+										</BotSetupStack>
+									) : setupRecord?.done ? (
+										<BotSetupStack>
+											<BotSetupGreeting bot={bot} />
+											<BotSetupRecords bot={bot} record={setupRecord} />
+											{/* Ready once setup is done, even with Add later: a bot with no repo still takes work. */}
+											<BotSetupReady bot={bot} />
+										</BotSetupStack>
+									) : undefined}
+								/>
+							</TimelineStartTime.Provider>
 						) : homeMissing && setupActive && setupRecord ? (
 							// Without its chat the setup still shows on its own, so a new bot can
 							// always pick its repos or choose Add later instead of loading forever.
