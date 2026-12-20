@@ -104,8 +104,9 @@ export function WorkingContent({ label, className = "size-icon-sm" }: { label: R
 }
 
 export interface ButtonProps
-	extends React.ButtonHTMLAttributes<HTMLButtonElement>, VariantProps<typeof buttonVariants> {
+	extends React.ButtonHTMLAttributes<HTMLButtonElement>, Omit<VariantProps<typeof buttonVariants>, "variant"> {
 	asChild?: boolean;
+	variant?: VariantProps<typeof buttonVariants>["variant"] | "link-quiet";
 	loading?: boolean;
 	loadingLabel?: string;
 }
@@ -123,7 +124,9 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
 		);
 		const working = useDelayedLoading(loading === true, loadingLabel !== undefined || typeof children !== "string");
 		const resolvedSize = variant === "link" ? "none" : size;
-		const classes = buttonVariants({ variant, size: resolvedSize, shape, className });
+		const classes = variant === "link-quiet"
+			? cn("text-left hover:underline focus-visible:underline", className)
+			: buttonVariants({ variant, size: resolvedSize, shape, className });
 		if (asChild) return <Slot className={cn(classes)} ref={ref} {...props}>{children}</Slot>;
 		const standardLoading = working && (resolvedSize ?? "default") === "default";
 		let content = loading === undefined ? children : <HeldContent hold={loading && !working}>{children}</HeldContent>;

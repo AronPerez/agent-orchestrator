@@ -197,7 +197,7 @@ function ShortCard({ entry, disabled, pendingOption, onAnswer, onOpen }: {
 	return (
 		<>
 			<h3 className="mt-1 text-control font-medium leading-snug text-foreground">
-				<button type="button" className="text-left hover:underline focus-visible:underline" onClick={() => onOpen(entry)}>{call.title}</button>
+				<Button type="button" variant="link-quiet" onClick={() => onOpen(entry)}>{call.title}</Button>
 			</h3>
 			{recommended ? (
 				<p id={recommendationId} className="mt-1 line-clamp-2 text-caption leading-relaxed text-muted-foreground">
