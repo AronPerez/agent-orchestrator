@@ -123,7 +123,6 @@ import { useUpdateStatus } from "../hooks/useUpdateStatus";
 import { useInstalledBuildPrompt } from "../hooks/useInstalledBuildPrompt";
 import { MAX_SESSION_DISPLAY_NAME_LEN, useSessionRename } from "../hooks/useSessionRename";
 import { setSessionPreviewDragSuppressed, useSessionPreviewHover } from "../hooks/useSessionPreviewHover";
-import { effectiveShortcutBindings, shortcutBindingKeys } from "../../shared/shortcuts";
 import {
 	ContextMenu,
 	ContextMenuContent,
@@ -183,7 +182,6 @@ import { isSessionUnread, sessionReadKey, useSessionReadStore, useSessionUnread 
 import { useOrchestratorReplyState } from "../stores/orchestrator-reply-store";
 import { applyOrder, type GroupOrder, isPinnedWorker, mergeListedOrder, pinnedFirst, pruneGroupOrder, splitGroupOrder } from "../lib/sidebar-order";
 import { isUrgentMarker, useSidebarGroup } from "../hooks/useSidebarGroup";
-import { useKeybindingsStore } from "../stores/keybindings-store";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { SessionArchiveDialog, type SessionArchiveChoice } from "./SessionArchiveDialog";
 import { CreateProjectFlow, type CloneProjectInput, type CreateProjectInput } from "./CreateProjectFlow";
@@ -802,7 +800,6 @@ export const Sidebar = memo(function Sidebar({
 	// rendered outside the shell (unit tests) — the mirror simply doesn't render.
 	const daemonStatus = useShellMaybe()?.daemonStatus ?? null;
 	const settingsPage = useSettingsPage();
-	const setCommandPaletteOpen = useUiStore((s) => s.setCommandPaletteOpen);
 	// Cloud projects count only while the control plane keeps artifacts, as on the Artifacts page.
 	const cloudArtifacts = useCloudOffering().artifacts;
 	// Kept artifacts are listed there too.
@@ -1438,35 +1435,23 @@ export const Sidebar = memo(function Sidebar({
 			<>
 			{/* Keep Search + section chrome fixed above the scrollable sidebar content. */}
 			<div data-sidebar-topnav="" className="flex shrink-0 flex-col gap-0 px-2 group-data-[collapsible=icon]:items-center group-data-[collapsible=icon]:px-1.5">
-				<SidebarGroup className="p-0 pb-1 group-data-[collapsible=icon]:pb-1">
-					<SidebarGroupContent>
-						<SidebarMenu className="gap-1 group-data-[collapsible=icon]:gap-1">
-							<SidebarSearchButton onOpen={() => setCommandPaletteOpen(true)} />
-						</SidebarMenu>
-					</SidebarGroupContent>
-				</SidebarGroup>
 				<SidebarMenu className="mb-4 gap-1 group-data-[collapsible=icon]:gap-1">
-					<SidebarMenuItem>
-						<SidebarTopNavRow
-							active={selection.isAutomations}
-							icon={<CalendarClock aria-hidden="true" />}
-							label={t("automations.title")}
-							onClick={selection.goAutomations}
-							tooltip={t("automations.title")}
-						/>
-					</SidebarMenuItem>
-					<SidebarForkNav Row={SidebarTopNavRow}>
-						<SidebarMenuItem>
-							<SidebarTopNavRow
-								active={selection.isArtifacts}
-								icon={<Package aria-hidden="true" />}
-								label={t("artifacts.title")}
-								onClick={selection.goArtifacts}
-								tooltip={t("artifacts.title")}
-								trailing={artifactTotal > 0 ? String(artifactTotal) : undefined}
-							/>
-						</SidebarMenuItem>
-					</SidebarForkNav>
+					<SidebarForkNav
+						Row={SidebarTopNavRow}
+						automations={{
+							active: selection.isAutomations,
+							icon: <CalendarClock aria-hidden="true" />,
+							label: t("automations.title"),
+							onClick: selection.goAutomations,
+						}}
+						artifacts={{
+							active: selection.isArtifacts,
+							icon: <Package aria-hidden="true" />,
+							label: t("artifacts.title"),
+							onClick: selection.goArtifacts,
+							trailing: artifactTotal > 0 ? String(artifactTotal) : undefined,
+						}}
+					/>
 					{/* The comment threads the person is in, once the control plane has the view. */}
 					{threads.supported ? (
 						<SidebarMenuItem>
@@ -4539,6 +4524,7 @@ function SectionDisclosure({
  * (NavRowHighlight pill, foreground text, instant) cannot drift apart. */
 function SidebarTopNavRow({
 	active = false,
+	expanded,
 	ariaLabel,
 	disabled,
 	icon,
@@ -4550,13 +4536,14 @@ function SidebarTopNavRow({
 	trailingTone,
 }: {
 	active?: boolean;
+	expanded?: boolean;
 	ariaLabel?: string;
 	disabled?: boolean;
 	icon: ReactNode;
 	label: string;
 	onClick: () => void;
 	tooltip?: string;
-	trailing?: string;
+	trailing?: ReactNode;
 	/** Says what the trailing number counts, for assistive tech. */
 	trailingLabel?: string;
 	/** "needs-you": a count asking for the person's attention, in its semantic colour.
@@ -4574,7 +4561,8 @@ function SidebarTopNavRow({
 				"transition-none",
 				"group-data-[collapsible=icon]:size-control-board! group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:rounded-lg group-data-[collapsible=icon]:p-0!",
 			)}
-			aria-current={active ? "page" : undefined}
+			aria-current={active && expanded === undefined ? "page" : undefined}
+			aria-expanded={expanded}
 			disabled={disabled}
 			isActive={active}
 			onClick={onClick}
@@ -4733,33 +4721,6 @@ function SettingsSearchResultRow({ id, onSelect, result, selected }: { id: strin
 			<span className="relative z-[1] min-w-0 flex-1 truncate text-left">{result.title}</span>
 			{result.focus ? <span className="relative z-[1] ml-auto max-w-[45%] shrink-0 truncate font-sans text-caption text-passive">{result.pageLabel}</span> : null}
 		</SidebarMenuButton>
-	);
-}
-
-function SidebarSearchButton({ onOpen }: { onOpen: () => void }) {
-	const { t } = useTranslation();
-	const overrides = useKeybindingsStore((store) => store.overrides);
-	const paletteBinding = effectiveShortcutBindings("command-palette", isMac, overrides)[0];
-	const commandPaletteShortcutLabel = paletteBinding
-		? shortcutBindingKeys(paletteBinding, isMac).join(isMac ? " " : "+")
-		: "Unassigned";
-	return (
-		<SidebarMenuItem className="group-data-[collapsible=icon]:mb-0">
-			<SidebarTopNavRow
-				icon={<Search aria-hidden="true" />}
-				label={t("shell.search")}
-				onClick={() => {
-					// Open on the microtask after this click rather than inside it: mounting
-					// the palette dialog while this button's tooltip layer is still tearing
-					// down from the same pointer sequence dismissed it immediately. The
-					// "defers opening" test pins the deferral so it is not dropped as noise.
-					queueMicrotask(onOpen);
-				}}
-				tooltip={t("shell.search")}
-				trailing={commandPaletteShortcutLabel}
-				trailingTone="shortcut"
-			/>
-		</SidebarMenuItem>
 	);
 }
 
