@@ -540,8 +540,8 @@ describe("FleetTreeList", () => {
 	it("passes replyAt before hostId to setWorkerRead and skips read without replyAt", async () => {
 		fixtures.app.setWorkerRead.mockClear();
 		const replyAt = "2026-12-19T12:00:00Z";
-		const target = worker("Target", { replyAt, hostId: "box" });
-		const noReply = worker("NoReply", { replyAt: undefined, hostId: "box" });
+		const target = worker("Target", { replyAt });
+		const noReply = worker("NoReply", { replyAt: undefined });
 		const view = render([target, noReply]);
 		const rows = view.root.findAllByType("WorkerListRow" as never);
 		const targetRow = rows.find((row) => row.props.session.id === target.id)!;
