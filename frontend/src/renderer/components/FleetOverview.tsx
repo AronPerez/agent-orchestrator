@@ -885,7 +885,7 @@ export function FleetOverview({
 					{selectedSession ? (
 						<aside
 							aria-label={t("fleet.detailsPanel")}
-							className="flex w-[340px] shrink-0 flex-col overflow-y-auto border-l border-border bg-background @max-[720px]:absolute @max-[720px]:inset-0 @max-[720px]:w-auto @max-[720px]:border-l-0"
+							className="flex w-detail-panel shrink-0 flex-col overflow-y-auto border-l border-border bg-background @max-[720px]:absolute @max-[720px]:inset-0 @max-[720px]:w-auto @max-[720px]:border-l-0"
 						>
 							<div className="flex h-9 shrink-0 items-center justify-between pl-4 pr-1.5">
 								<span className="text-xs text-muted-foreground">{t("fleet.detailsPanel")}</span>

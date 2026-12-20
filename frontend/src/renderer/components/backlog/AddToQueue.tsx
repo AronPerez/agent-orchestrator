@@ -11,10 +11,11 @@ import { cn } from "../../lib/utils";
 import { useUiStore } from "../../stores/ui-store";
 import { Button } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from "../ui/dialog";
+import { Dialog, DialogContent } from "../ui/dialog";
+import { CompactDialogHeading } from "../ui/compact-content";
+import { MutedLabel } from "../ui/compact-fields";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "../ui/dropdown-menu";
 import { Input } from "../ui/input";
-import { Label } from "../ui/label";
 import { Skeleton } from "../ui/skeleton";
 import { Textarea } from "../ui/textarea";
 import { PRIORITY_KEYS, PriorityMark } from "./BacklogParts";
@@ -101,7 +102,7 @@ function WriteTask({ backlog, onDone }: Pick<AddToQueueProps, "backlog" | "onDon
 	return (
 		<div className="flex min-h-0 flex-1 flex-col gap-3">
 			<div className="flex flex-col gap-1.5">
-				<Label htmlFor={fieldId} className="text-xs text-muted-foreground">{t("backlog.taskLabel")}</Label>
+				<MutedLabel size="xs" htmlFor={fieldId}>{t("backlog.taskLabel")}</MutedLabel>
 				<Textarea
 					id={fieldId}
 					rows={6}
@@ -352,11 +353,10 @@ export function AddToQueueDialog({ open, onOpenChange, where, ...props }: Omit<A
 	};
 	return (
 		<Dialog open={open} onOpenChange={close}>
-			<DialogContent showCloseButton={false} className="flex h-136 max-h-[calc(100vh-4rem)] w-full max-w-xl flex-col gap-3">
-				<div className="flex flex-col gap-1">
-					<DialogTitle className="text-subtitle">{t("backlog.dialogTitle")}</DialogTitle>
-					<DialogDescription className="text-xs">{where}</DialogDescription>
-				</div>
+			<DialogContent showCloseButton={false}
+				// oxlint-disable-next-line shadcn/no-arbitrary-values, shadcn/no-restyle -- The ticket picker caps its fixed-height list 4rem inside the window and keeps a 12px heading-to-list gap.
+				className="flex h-136 max-h-[calc(100vh-4rem)] w-full max-w-xl flex-col gap-3">
+				<CompactDialogHeading title={t("backlog.dialogTitle")} description={where} />
 				<AddToQueue {...props} onDone={() => close(false)} dismissals={dismissals} />
 			</DialogContent>
 		</Dialog>
