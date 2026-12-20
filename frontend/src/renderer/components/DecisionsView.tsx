@@ -694,7 +694,7 @@ function DecisionsBoardSkeleton({ label }: { label: string }) {
 						<div className="hidden border-b border-border px-3 py-2 @3xl:block"><Skeleton className="h-3 w-16" /></div>
 						{SKELETON_LANES.map((lane) => (
 							<div key={lane} className="min-h-10 border-b border-l border-border p-1.5">
-								{row === 0 ? <Skeleton className="h-6 w-full rounded-md" /> : null}
+								{row === 0 ? <Skeleton className="h-6 w-full" /> : null}
 							</div>
 						))}
 					</div>
