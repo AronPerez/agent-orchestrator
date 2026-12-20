@@ -224,6 +224,7 @@ export function FleetTreeList({
 		kill,
 		renameWorker,
 		setWorkerPinned,
+		setWorkerRead,
 		restore,
 		resumeAgent,
 	} = useApp();
@@ -516,6 +517,16 @@ export function FleetTreeList({
 			Alert.alert("Couldn't update pin", userFacingError(cause, "Please try again."));
 		}
 	}, [setWorkerPinned, updateLookedUpAncestor]);
+	const updateWorkerRead = useCallback(async (session: DashboardSession, read: boolean) => {
+		try {
+			await setWorkerRead(session.id, read, sessionHostId(session));
+			updateLookedUpAncestor(session, { unread: !read });
+			haptics.success();
+		} catch (cause) {
+			haptics.error();
+			Alert.alert(read ? "Couldn't mark as read" : "Couldn't mark as unread", userFacingError(cause, "Please try again."));
+		}
+	}, [setWorkerRead, updateLookedUpAncestor]);
 	const runWorkerRecovery = useCallback(async (session: DashboardSession, kind: "resume" | "restore") => {
 		try {
 			await (kind === "resume"
@@ -727,6 +738,7 @@ export function FleetTreeList({
 					onRestore={() => void runWorkerRecovery(source, "restore")}
 					onResume={() => void runWorkerRecovery(source, "resume")}
 					onSetPinned={(pinned) => updateWorkerPin(source, pinned)}
+					onSetRead={(read) => updateWorkerRead(source, read)}
 					onSwipeClose={closeExclusiveSwipe}
 					onSwipeOpen={openExclusiveSwipe}
 					onTreeToggle={expandable ? () => toggle(item.key) : undefined}

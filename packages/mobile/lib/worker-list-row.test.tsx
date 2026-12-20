@@ -268,6 +268,7 @@ describe("WorkerListRow", () => {
 					onRenameCancel={vi.fn()}
 					onRename={vi.fn(async () => {})}
 					onSetPinned={vi.fn(async () => {})}
+					onSetRead={vi.fn(async () => {})}
 					onDelete={vi.fn()}
 					onResume={vi.fn()}
 					onRestore={vi.fn()}
