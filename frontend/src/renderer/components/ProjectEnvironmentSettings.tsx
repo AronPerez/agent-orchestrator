@@ -64,7 +64,7 @@ export function ProjectEnvironmentSettings({ projectId, hostId, onSaveState, asO
 	}, [hostConnected, onSaveState, query.isError, query.error]);
 	const offline = <p role="alert" className="text-pretty text-sm text-error">{t("remote.hostOffline")}</p>;
 	if (!hostConnected && !query.data) return offline;
-	if (query.isLoading) return <div className="project-settings-form" aria-busy="true" aria-label={t(asOrchestrator ? "settings.orchestrator.loading" : "settings.project.loading")}><section><div className="settings-grouped-rows flex w-full flex-col"><div className="settings-row-bar" /></div></section></div>;
+	if (query.isLoading) return <div aria-busy="true" aria-label={t(asOrchestrator ? "settings.orchestrator.loading" : "settings.project.loading")}><section><div className="settings-grouped-rows flex w-full flex-col"><div className="settings-row-bar" /></div></section></div>;
 	if (!query.data) return <div className="flex flex-col items-start gap-3 px-(--settings-row-inset)"><p role="alert" className="text-sm text-error">{query.error instanceof Error ? query.error.message : t(asOrchestrator ? "settings.orchestrator.loadFailed" : "settings.project.loadFailed")}</p><Button type="button" variant="quiet" size="sm" onClick={() => void query.refetch()}>{t("settings.project.retry")}</Button></div>;
 	const save = async (env: Record<string, string>) => {
 		if (!hostConnected || query.isError) throw new AoError("REMOTE_HOST_OFFLINE", t("remote.hostOffline"));
