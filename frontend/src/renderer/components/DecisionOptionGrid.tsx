@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Check, LoaderCircle } from "@/components/app-icons";
 import type { DecisionCall } from "../lib/decision-inbox";
 import { cn } from "../lib/utils";
+import { DecisionOptionHeading } from "./DecisionOptionHeading";
 import { Button } from "./ui/button";
 
 type DecisionOption = DecisionCall["options"][number];
@@ -74,13 +75,14 @@ export function DecisionOptionGrid({
 						data-dimmed={dimmed || undefined}
 						className={cn("flex min-w-0 flex-col gap-1 bg-card px-3 py-2.5", (chosen === undefined ? option.recommended && standsOut === "recommended" : isChosen) && "bg-interactive-hover")}
 					>
-						<span className={cn("break-words text-sm font-medium leading-snug text-foreground", dimmed && "text-muted-foreground")}>{option.label}</span>
-						{option.recommended ? (
-							<span id={recommendWhyShown ? reasonId : undefined} className="break-words text-caption text-muted-foreground">
-								{recommendWhy && recommendWhyShown ? t("decisions.recommendedWithReason", { reason: recommendWhy }) : t("decisionInbox.recommended")}
-							</span>
-						) : null}
-						{reasonId && !recommendWhyShown ? <span id={reasonId} hidden>{t("decisions.recommendedWithReason", { reason: recommendWhy })}</span> : null}
+						<DecisionOptionHeading
+							label={option.label}
+							dimmed={dimmed}
+							recommended={option.recommended}
+							recommendWhy={recommendWhy}
+							recommendWhyShown={recommendWhyShown}
+							reasonId={reasonId}
+						/>
 						{option.consequence ? <span id={consequenceId} className="flex-1 break-words text-caption leading-relaxed text-muted-foreground">{option.consequence}</span> : null}
 						{isChosen ? (
 							<span className="mt-1 flex items-center gap-1 text-caption font-medium text-foreground">

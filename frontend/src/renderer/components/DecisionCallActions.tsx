@@ -12,6 +12,7 @@ import { LOCAL_HOST } from "../lib/hosts";
 import { cn } from "../lib/utils";
 import { useDecisionDraft } from "./DecisionDraftScope";
 import { DecisionOptionGrid } from "./DecisionOptionGrid";
+import { DecisionOptionHeading } from "./DecisionOptionHeading";
 import { shortSessionName } from "./DecisionReference";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -390,7 +391,7 @@ function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDism
 					<Button type="button" variant="quiet" size="sm" aria-label={t("decisions.reviewBack")} onClick={() => { restoreChoice.current = reviewedChoice; setReview(undefined); }}><ArrowLeft aria-hidden="true" className="size-icon-sm" /></Button>
 					<h3 ref={reviewHeading} tabIndex={-1} className="text-subtitle font-semibold">{t("decisions.reviewTitle")}</h3>
 				</div>
-				<p className="text-sm font-medium">{selected?.label ?? t("decisions.somethingElse")}</p>
+				<DecisionOptionHeading label={selected?.label ?? t("decisions.somethingElse")} recommended={selected?.recommended} bylineShown={Boolean(call.recommendWhy)} />
 				{selected?.consequence ? <p className="text-sm text-muted-foreground">{selected.consequence}</p> : null}
 				{call.recommendWhy && recommended ? <div className="flex flex-col gap-1 text-sm"><p className="flex items-center gap-1"><SquareTerminal aria-hidden="true" className="size-icon-sm" />{selected?.recommended ? t("decisions.reviewRecommendsThis", { session: recipient }) : t("decisions.reviewRecommends", { session: recipient, option: recommended.label })}</p><p className="text-muted-foreground">{call.recommendWhy}</p></div> : null}
 				{recipientEnded ? <p className="text-sm text-muted-foreground">{t("decisions.reviewUnavailableWarning")}</p> : null}
