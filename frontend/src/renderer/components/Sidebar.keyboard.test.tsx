@@ -5,7 +5,9 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Sidebar } from "./Sidebar";
-import type { WorkspaceSession, WorkspaceSummary } from "../types/workspace";
+import { STANDALONE_PROJECT_KIND, STANDALONE_WORKSPACE_ID, type WorkspaceSession, type WorkspaceSummary } from "../types/workspace";
+import type { RemoteHost } from "../hooks/useRemoteHosts";
+import { useSidebarOrderStore } from "../stores/sidebar-order-store";
 
 // Real DndContext (Sidebar.test.tsx mocks it): proves session rows are wired to
 // dnd-kit's KeyboardSensor with Space only, leaving Enter and F2 to the row.
@@ -67,7 +69,7 @@ beforeEach(() => {
 	window.localStorage.setItem("ao.sidebar.expanded-projects", JSON.stringify([workspace.id]));
 });
 
-function renderSidebar() {
+function renderSidebar(workspaces: WorkspaceSummary[] = [workspace], remoteHosts: RemoteHost[] = [], remoteWorkspaces: WorkspaceSummary[] = []) {
 	const noop = () => vi.fn().mockResolvedValue(undefined);
 	const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 	render(
@@ -75,7 +77,9 @@ function renderSidebar() {
 			<TooltipProvider>
 				<SidebarProvider>
 					<Sidebar
-						workspaces={[workspace]}
+						workspaces={workspaces}
+						remoteHosts={remoteHosts}
+						remoteWorkspaces={remoteWorkspaces}
 						onCloneProject={noop()}
 						onCreateProject={noop()}
 						onInitializeProject={noop()}
@@ -112,6 +116,64 @@ describe("Sidebar session rows with the real DndContext", () => {
 		expect(screen.getAllByRole("status").every((el) => !/picked up|cancelled|moved/i.test(el.textContent ?? ""))).toBe(true);
 		await user.keyboard("{F2}");
 		expect(screen.getByLabelText("Rename fix login")).toHaveFocus();
+	});
+});
+
+describe("Sidebar hierarchy", () => {
+	it("exposes project groups and removes collapsed sessions", async () => {
+		const user = userEvent.setup();
+		renderSidebar();
+		const tree = screen.getByRole("tree", { name: "Sidebar" });
+		const projects = screen.getByRole("treeitem", { name: "Projects" });
+		const project = screen.getByRole("treeitem", { name: /Project One/ });
+		const task = screen.getByRole("treeitem", { name: "Open fix login" });
+		expect(tree).toContainElement(projects);
+		expect(projects).toHaveAttribute("aria-level", "1");
+		expect(document.getElementById(projects.getAttribute("aria-owns")!)).toContainElement(project);
+		expect(project).toHaveAttribute("aria-expanded", "true");
+		expect(project).toHaveAttribute("aria-level", "2");
+		const group = document.getElementById(project.getAttribute("aria-owns")!);
+		expect(group).toHaveAttribute("role", "group");
+		expect(group).toContainElement(task);
+		expect(task).toHaveAttribute("aria-level", "3");
+		expect(task).not.toHaveAttribute("aria-expanded");
+		expect(project.closest("[data-sidebar-nav-box]")!.querySelectorAll("[data-project-actions] button").length).toBeGreaterThan(0);
+		project.focus();
+		await user.keyboard("{ArrowLeft}");
+		expect(project).toHaveAttribute("aria-expanded", "false");
+		expect(project).not.toHaveAttribute("aria-owns");
+		expect(screen.queryByRole("treeitem", { name: "Open fix login" })).toBeNull();
+	});
+
+	it("does not expose an empty project as expandable", () => {
+		renderSidebar([{ ...workspace, sessions: [] }]);
+		expect(screen.getByRole("treeitem", { name: /Project One/ })).not.toHaveAttribute("aria-expanded");
+	});
+
+	it("exposes remote projects and standalone sessions while excluding hidden projects", async () => {
+		const user = userEvent.setup();
+		useSidebarOrderStore.setState({ hiddenProjectKeys: ["hidden"] });
+		const standalone: WorkspaceSummary = { id: STANDALONE_WORKSPACE_ID, name: "Scratchpad", kind: STANDALONE_PROJECT_KIND, path: "", sessions: [{ ...session("adhoc", "standalone task"), workspaceId: STANDALONE_WORKSPACE_ID }] };
+		const remote = { ...workspace, id: "remote", name: "Remote project", hostId: "host", sessions: [{ ...session("remote-task", "remote task"), workspaceId: "remote", hostId: "host" }] };
+		window.localStorage.setItem("ao.sidebar.expanded-projects", JSON.stringify([workspace.id, "remote"]));
+		renderSidebar([workspace, standalone, { ...workspace, id: "hidden", name: "Hidden project" }], [{ hostId: "host", label: "Remote host", url: "http://example.test", status: "connected" }], [remote]);
+		const remoteRow = screen.getByRole("treeitem", { name: /Remote project/ });
+		expect(remoteRow).toHaveAttribute("aria-level", "2");
+		expect(remoteRow).toHaveAttribute("aria-expanded", "true");
+		const remoteTask = screen.getByRole("treeitem", { name: /Open remote task/ });
+		expect(remoteTask).toHaveAttribute("aria-level", "3");
+		expect(document.getElementById(remoteRow.getAttribute("aria-owns")!)).toContainElement(remoteTask);
+		const scratchpad = screen.getByRole("treeitem", { name: "Scratchpad" });
+		const task = screen.getByRole("treeitem", { name: "Open standalone task" });
+		expect(scratchpad).toHaveAttribute("aria-level", "2");
+		expect(task).toHaveAttribute("aria-level", "3");
+		expect(document.getElementById(scratchpad.getAttribute("aria-owns")!)).toContainElement(task);
+		expect(screen.queryByRole("treeitem", { name: "Hidden project" })).toBeNull();
+		remoteRow.focus();
+		await user.keyboard("{ArrowLeft}");
+		expect(remoteRow).toHaveAttribute("aria-expanded", "false");
+		expect(screen.queryByRole("treeitem", { name: /Open remote task/ })).toBeNull();
+		useSidebarOrderStore.setState({ hiddenProjectKeys: [] });
 	});
 });
 

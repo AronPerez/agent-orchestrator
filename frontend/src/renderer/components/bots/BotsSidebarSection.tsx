@@ -1,6 +1,6 @@
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { MoreVertical, Plus, Settings, Trash2 } from "@/components/app-icons";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useStartBotCreation } from "../../hooks/useBotCreation";
 import { type Bot, useBots } from "../../hooks/useBots";
@@ -23,6 +23,7 @@ import { DeleteBotDialog } from "./DeleteBotDialog";
 
 /** What the sidebar's own section header takes, so this section's header matches the others. */
 export type BotsSectionHeaderProps = {
+	groupId?: string;
 	label: string;
 	open: boolean;
 	onToggle: () => void;
@@ -113,6 +114,7 @@ function BotsRail({ renderBot }: { renderBot: (props: { bot: Bot; active: boolea
 function BotsSection({ renderHeader }: { renderHeader: (props: BotsSectionHeaderProps) => ReactNode }) {
 	const { t } = useTranslation();
 	const [open, setOpen] = useState(readOpen);
+	const groupId = useId();
 	const bots = useBots();
 	const { start } = useStartBotCreation();
 	const activeBotId = useRouterState({
@@ -132,6 +134,7 @@ function BotsSection({ renderHeader }: { renderHeader: (props: BotsSectionHeader
 			<div className="shrink-0">
 				{renderHeader({
 					label: t("bots.sidebar.title"),
+					groupId: open ? groupId : undefined,
 					open,
 					onToggle: () => {
 						setOpen(!open);
@@ -160,7 +163,7 @@ function BotsSection({ renderHeader }: { renderHeader: (props: BotsSectionHeader
 				})}
 			</div>
 			{open && list.length > 0 ? (
-				<ul className="flex flex-col gap-0.5 py-0.5" data-testid="sidebar-bots-list">
+				<ul id={groupId} role="group" className="flex flex-col gap-0.5 py-0.5" data-testid="sidebar-bots-list">
 					{list.map((bot) => (
 						<BotRow key={bot.id} bot={bot} active={bot.id === activeBotId} />
 					))}
@@ -214,7 +217,7 @@ function LiveBotRow({ bot, active }: { bot: Bot; active: boolean }) {
 	];
 
 	return (
-		<li>
+		<li role="presentation">
 			<ContextMenu>
 				<ContextMenuTrigger asChild>
 					<div
@@ -230,6 +233,8 @@ function LiveBotRow({ bot, active }: { bot: Bot; active: boolean }) {
 							aria-current={active ? "page" : undefined}
 							aria-label={t("bots.sidebar.open", { name: bot.name })}
 							data-sidebar-nav-row="bot"
+							role="treeitem"
+							aria-level={2}
 							data-telemetry-id="sidebar.bot_row"
 							className="relative z-[1] flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg px-2.5 text-left outline-hidden focus-visible:ring-2 focus-visible:ring-sidebar-ring group-hover/bot-row:pr-9 group-focus-within/bot-row:pr-9"
 							onClick={() => void navigate({ to: "/bots/$botId", params: { botId: bot.id } })}
