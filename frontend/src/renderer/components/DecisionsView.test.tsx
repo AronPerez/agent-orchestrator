@@ -461,6 +461,65 @@ describe("DecisionsView", () => {
 			expect(details[0]?.[1]?.params?.path?.id).toBe("D120");
 		});
 
+		it("returns focus after a direct decision closes before the list loads", async () => {
+			let resize!: ResizeObserverCallback;
+			vi.stubGlobal("ResizeObserver", class {
+				constructor(private callback: ResizeObserverCallback) {}
+				observe(target: Element) { if (target.hasAttribute("data-decision-needs-container")) resize = this.callback; }
+				disconnect() {} unobserve() {}
+			});
+			try {
+				let resolve!: (value: unknown) => void;
+				const pending = new Promise((done) => { resolve = done; });
+				getMock.mockImplementation((path: string) => path === "/api/v1/decisions/board" ? pending : Promise.resolve({ data: { call: oldest, history: [] }, response: { status: 200 } }));
+				const view = renderView(<DecisionsView view="needs" callId="dec_1" />);
+				await screen.findByRole("heading", { name: "Question dec_1" });
+				act(() => resize([{ contentRect: { width: 620 } } as ResizeObserverEntry], {} as ResizeObserver));
+				await userEvent.click(screen.getByRole("button", { name: "Close decision" }));
+				view.rerender(<QueryClientProvider client={clientOf(view)}><TooltipProvider><DecisionsView view="needs" /></TooltipProvider></QueryClientProvider>);
+				await act(async () => { resolve(board([oldest, middle])); });
+				await waitFor(() => expect(screen.getByRole("button", { name: "Open Question dec_1" })).toHaveFocus());
+				const tab = screen.getByRole("tab", { name: "Board" });
+				act(() => { tab.focus(); clientOf(view).setQueryData(decisionKeys.board(), board([oldest]).data); });
+				expect(tab).toHaveFocus();
+			} finally { vi.unstubAllGlobals(); }
+		});
+
+		it.each([
+			{ mode: "needs" as const, selector: '[data-decision-needs-you="dec_1"] button' },
+			{ mode: "list" as const, selector: '[data-decision-row="dec_1"]' },
+			{ mode: undefined, selector: '[data-decision-card="dec_1"]' },
+		])("restores the source in $mode after delayed loading", async ({ mode, selector }) => {
+			let resolve!: (value: unknown) => void;
+			const pending = new Promise((done) => { resolve = done; });
+			getMock.mockImplementation((path: string) => path === "/api/v1/decisions/board" ? pending : Promise.resolve({ data: { call: oldest, history: [] }, response: { status: 200 } }));
+			const view = renderView(<DecisionsView view={mode} callId="dec_1" />);
+			await screen.findByRole("heading", { name: "Question dec_1" });
+			await userEvent.click(screen.getByRole("button", { name: "Close decision" }));
+			view.rerender(<QueryClientProvider client={clientOf(view)}><TooltipProvider><DecisionsView view={mode} /></TooltipProvider></QueryClientProvider>);
+			await act(async () => { resolve(board([oldest, middle])); });
+			await waitFor(() => expect(document.querySelector(selector)).toHaveFocus());
+		});
+
+		it.each(["next", "empty", "failure", "focus", "navigation"])("handles delayed list %s", async (result) => {
+			let resolve!: (value: unknown) => void;
+			const pending = new Promise((done) => { resolve = done; });
+			getMock.mockImplementation((path: string) => path === "/api/v1/decisions/board" ? pending : Promise.resolve({ data: { call: oldest, history: [] }, response: { status: 200 } }));
+			const view = renderView(<DecisionsView view="needs" callId="dec_1" />);
+			await screen.findByRole("heading", { name: "Question dec_1" });
+			await userEvent.click(screen.getByRole("button", { name: "Close decision" }));
+			view.rerender(<QueryClientProvider client={clientOf(view)}><TooltipProvider><DecisionsView view="needs" /></TooltipProvider></QueryClientProvider>);
+			const tab = screen.getByRole("tab", { name: "Board" });
+			if (result === "focus") act(() => tab.focus());
+			if (result === "navigation") view.rerender(<QueryClientProvider client={clientOf(view)}><TooltipProvider><DecisionsView view="list" /></TooltipProvider></QueryClientProvider>);
+			await act(async () => { resolve(result === "failure" ? { error: { code: "BOARD_FAILED", message: "List failed" }, response: { status: 500 } } : board(result === "empty" ? [] : result === "next" ? [middle] : [oldest])); });
+			if (result === "next") await waitFor(() => expect(screen.getByRole("button", { name: "Open Question dec_2" })).toHaveFocus());
+			if (result === "empty") await waitFor(() => expect(screen.getByRole("button", { name: "Go to the board" })).toHaveFocus());
+			if (result === "failure") await waitFor(() => expect(screen.getByRole("button", { name: "Retry" })).toHaveFocus(), { timeout: 4_000 });
+			if (result === "focus") { await screen.findByRole("button", { name: "Open Question dec_1" }); expect(tab).toHaveFocus(); }
+			if (result === "navigation") { await waitFor(() => expect(document.querySelector('[data-decision-row="dec_1"]')).toBeInTheDocument()); expect(document.querySelector('[data-decision-row="dec_1"]')).not.toHaveFocus(); }
+		});
+
 		it("returns to the next row or the empty board action after the selected row disappears", async () => {
 			let resize!: ResizeObserverCallback;
 			vi.stubGlobal("ResizeObserver", class {
