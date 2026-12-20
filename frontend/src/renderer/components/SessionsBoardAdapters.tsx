@@ -661,6 +661,7 @@ function BoardVerificationMarker({
 		return (
 			<Button
 				aria-label={t("verification.viewEvidence")}
+				// oxlint-disable-next-line shadcn/no-restyle -- The board evidence marker alone adds a hover underline to distinguish its clickable proof from the identical read-only status.
 				className="h-auto min-w-0 self-start text-caption hover:underline"
 				data-session-verification={presentation.state}
 				onClick={(event) => {
