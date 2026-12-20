@@ -43,7 +43,7 @@ export function DecisionOptionHeading({
 									<WandSparkles aria-hidden="true" className="size-icon-sm" />
 								</span>
 							</TooltipTrigger>
-							<TooltipContent>{marker}</TooltipContent>
+							<TooltipContent passEscape>{marker}</TooltipContent>
 						</Tooltip>
 					</span>
 				) : null}
