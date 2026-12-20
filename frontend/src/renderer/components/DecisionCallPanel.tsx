@@ -327,7 +327,7 @@ function DecisionCallDetail({ call, history, layout, position, onRecheck, onAnsw
 						{history.map((item) => (
 							<li
 								key={item.id}
-								className={cn("text-caption", page && "relative before:absolute before:top-1.5 before:-left-[20.5px] before:size-[7px] before:rounded-full before:border before:border-muted-foreground before:bg-background")}
+								className={cn("text-caption", page && "relative before:absolute before:top-1.5 before:-left-[20.5px] before:size-1.75 before:rounded-full before:border before:border-muted-foreground before:bg-background")}
 							>
 								<p data-slot="history-what" className="text-sm text-foreground"><HistoryWhat item={item} call={call} machine={machine} /></p>
 								{item.note ? <p className="whitespace-pre-wrap break-words text-muted-foreground">{item.note}</p> : null}
