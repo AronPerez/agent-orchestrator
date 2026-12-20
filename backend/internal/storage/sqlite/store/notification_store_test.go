@@ -1002,6 +1002,12 @@ func TestNotificationStore_ReconcileResolvesStaleDecisionNotifications(t *testin
 	got := map[string]bool{}
 	for _, rec := range resolved {
 		got[rec.ID] = true
+		if rec.Status != domain.NotificationRead {
+			t.Errorf("resolved %s status=%s, want read", rec.ID, rec.Status)
+		}
+	}
+	if count, err := s.CountUnreadNotifications(ctx, ""); err != nil || count != 1 {
+		t.Errorf("unread after reconciliation=%d err=%v, want 1", count, err)
 	}
 	for _, id := range []string{"ntf_dec_answer", "ntf_dec_dismiss", "ntf_dec_withdraw", "ntf_dec_outcome", "ntf_dec_missing"} {
 		if !got[id] {
@@ -1047,6 +1053,9 @@ func TestNotificationStore_ReconcileResolvesStaleDecisionNotifications(t *testin
 	if len(again) != 0 {
 		t.Fatalf("second reconcile re-resolved %+v", again)
 	}
+	if count, err := s.CountUnreadNotifications(ctx, ""); err != nil || count != 1 {
+		t.Fatalf("unread after repeat reconciliation=%d err=%v, want 1", count, err)
+	}
 }
 
 func TestNotificationStore_ResolveDecisionNotificationsByCall(t *testing.T) {
@@ -1062,9 +1071,27 @@ func TestNotificationStore_ResolveDecisionNotificationsByCall(t *testing.T) {
 	if err != nil || len(rows) != 1 || rows[0].ID != "ntf_dec_1" || !rows[0].Resolved() {
 		t.Fatalf("rows=%+v err=%v", rows, err)
 	}
+	if rows[0].Status != domain.NotificationRead {
+		t.Errorf("resolved status=%s, want read", rows[0].Status)
+	}
+	if count, err := s.CountUnreadNotifications(ctx, ""); err != nil || count != 1 {
+		t.Errorf("unread after resolve=%d err=%v, want 1", count, err)
+	}
+	history, err := s.ListNotifications(ctx, domain.NotificationListAll, time.Time{}, "", 10, "")
+	if err != nil || len(history) != 2 {
+		t.Fatalf("history=%+v err=%v", history, err)
+	}
+	for _, row := range history {
+		if row.ID == "ntf_dec_1" && row.Status != domain.NotificationRead {
+			t.Errorf("history status=%s, want read", row.Status)
+		}
+	}
 	again, err := s.ResolveDecisionNotifications(ctx, "dec_1", domain.NotificationDecisionNeeded, now)
 	if err != nil || len(again) != 0 {
 		t.Fatalf("second resolve rows=%+v err=%v", again, err)
+	}
+	if count, err := s.CountUnreadNotifications(ctx, ""); err != nil || count != 1 {
+		t.Fatalf("unread after repeat resolve=%d err=%v, want 1", count, err)
 	}
 }
 

@@ -166,7 +166,7 @@ WHERE pr_url = sqlc.arg(pr_url)
 
 -- name: ResolveDecisionNotificationsByCall :many
 UPDATE notifications
-SET resolved_at = sqlc.arg(resolved_at)
+SET resolved_at = sqlc.arg(resolved_at), status = 'read'
 WHERE decision_call_id = sqlc.arg(decision_call_id)
   AND type = sqlc.arg(type)
   AND resolved_at IS NULL
@@ -211,7 +211,7 @@ WHERE n.type = 'needs_input' AND n.resolved_at IS NULL
 -- reading acknowledges, it does not resolve.
 -- name: ResolveStaleDecisionNotifications :many
 UPDATE notifications
-SET resolved_at = sqlc.arg(resolved_at)
+SET resolved_at = sqlc.arg(resolved_at), status = 'read'
 WHERE type = 'decision_needed'
   AND resolved_at IS NULL
   AND dismissed_at IS NULL

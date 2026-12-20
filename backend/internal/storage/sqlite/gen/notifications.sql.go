@@ -771,7 +771,7 @@ func (q *Queries) MarkNotificationRead(ctx context.Context, id string) (Notifica
 
 const resolveDecisionNotificationsByCall = `-- name: ResolveDecisionNotificationsByCall :many
 UPDATE notifications
-SET resolved_at = ?1
+SET resolved_at = ?1, status = 'read'
 WHERE decision_call_id = ?2
   AND type = ?3
   AND resolved_at IS NULL
@@ -935,7 +935,7 @@ func (q *Queries) ResolveSessionNotificationsByType(ctx context.Context, arg Res
 
 const resolveStaleDecisionNotifications = `-- name: ResolveStaleDecisionNotifications :many
 UPDATE notifications
-SET resolved_at = ?1
+SET resolved_at = ?1, status = 'read'
 WHERE type = 'decision_needed'
   AND resolved_at IS NULL
   AND dismissed_at IS NULL
