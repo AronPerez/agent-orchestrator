@@ -292,12 +292,15 @@ The base unit is 4px. Use the token scale, with 4/6/8/10/12/14/16/18px as the no
 - Between distinct regions, use 20–32px.
 - Avoid gaps that only exist to make cards feel separate; let containment and dividers do the work.
 
+- `grid-cols-label-control`: Repeated form rows share a 4.5rem label track and a remaining-width control track that may shrink to zero.
+
 ### The shell gap
 
 The shell has one gap, the window inset (`--size-center-panel-inset-mac`, 8px in Interface v2). Every gap to the window's frame equals it: a panel to the window edge, the top bar's controls to the panels below them, and the space above the top bar's controls. The one exception is between the session panel and the inspector panel (`--split-panel-gap`), which is half the inset: the two are halves of one surface, and a full inset between them reads as two windows. Where two gaps cross, they must read as one grid: a top-bar control that ends above a panel's edge ends on that edge, so the horizontal gap between the two top-bar groups is the same gap that separates the panels under them. Do not introduce any other fraction of the inset as a structural gap; inside a panel, use the spacing scale above.
 
 ### Fixed dimensions
 
+- `w-detail-panel`: A fixed detail column measures 340 CSS pixels. Narrow layouts can override its width.
 - Compact icon control: 20–24px.
 - Standard compact control: 28–32px.
 - Board action: 30–36px.
@@ -344,6 +347,9 @@ The shell has one gap, the window inset (`--size-center-panel-inset-mac`, 8px in
 - Filled buttons adapt daisyUI's inset highlight (12%) and bottom shade (8%) over an edge 13% darker than the fill, with a barely-there 1% outer shadow and no glow. Pressing deepens the background without moving the button. Toggle/open states keep that pressed surface. Buttons, rows, and other controls never scale or shift on press.
 - **Cursors (hard, checked by CI):** desktop controls—buttons, rows, tabs, switches, checkboxes, selects, menus, disclosures, cards, and disabled controls—keep the standard arrow cursor (`cursor: default` from `styles.css`), never `cursor-pointer` or `cursor-not-allowed`. Only real hyperlinks (`a[href]`) show the pointing hand by default (also handled in `styles.css`). Users who prefer hand cursors on controls can opt in via Settings → General → Appearance → **Pointer cursor** (`html[data-pointer-cursor="true"]` in `styles.css`), so components still never hardcode `cursor-pointer`. Functional cursors (`cursor-text`, `cursor-grab`/`cursor-grabbing`, `cursor-col-resize`/`cursor-row-resize`, `cursor-crosshair`) stay where the interaction calls for them.
 
+- `quiet-caption`: Inline quiet actions use caption text and natural height. The xs form has no side pad and keeps its tight gap. The none form keeps the standard icon gap.
+- `link-reference`: A reference that can open uses body size and foreground at every nesting depth. It keeps the underlined link behaviour and automatic link sizing.
+
 ### Tooltips and iconography
 
 - Import icons from `@/components/app-icons` (the set is specified in `ICONS.md`). Do not import an icon package directly in new code. Icons are functional marks, never decoration or a substitute for a missing information hierarchy.
@@ -382,6 +388,14 @@ The shell has one gap, the window inset (`--size-center-panel-inset-mac`, 8px in
 - A menu, popover or hover card opens on its final contents. Read whatever it shows (open targets, counts, lists, previews) before it opens: when the pointer rests on its trigger or row, or at once on a press or focus. Never open on a placeholder row that later swaps, grows or reorders; a layout shift inside an open overlay is a bug.
 - Dialogs interrupt for a real decision; do not use them for ordinary navigation or success confirmation.
 - Dialogs retain the route context beneath them and restore focus to the trigger on close.
+
+- `MutedLabel`: Secondary field labels use xs or caption with muted foreground and keep the normal label semantics.
+- `TabularInput`, `CompactSelectTrigger`: Use tabular digits for aligned numeric entry. The compact selector retains the small trigger with control-size text.
+- `PreviewHoverCardContent`: Compact previews keep the same inset across all states. Only an actionable preview changes fill on hover.
+- `CompactDialogHeading`: A dense picker pairs a subtitle with an xs description in a one-step vertical gap. Keep the shared title and description elements.
+- `PanelSkeleton`: Use large corners for panel placeholders. Preserve the default radius on inner rows.
+- `StaticTableRow`, `CompactTableHead`, `CompactTableCell`: Read-only rows have no hover fill. Compact headings use muted captions. Compact cells have reduced vertical padding and numeric cells use tabular figures.
+- `CompactBadge`: A compact badge uses the small fixed height, caption type and narrow horizontal inset. The existing badge variant determines its colours.
 
 ### Modal composition
 

@@ -52,6 +52,7 @@ const buttonVariants = cva(
 				ghost: `${BUTTON_BASE} border-0 text-foreground ${GHOST_PILL_CLASS}`,
 				/** Ghost that rests muted and brightens on hover — toolbar and row actions. */
 				quiet: `${BUTTON_BASE} border-0 text-muted-foreground hover:text-foreground focus-visible:text-foreground active:text-foreground ${GHOST_PILL_CLASS}`,
+				"quiet-caption": `${BUTTON_BASE} border-0 text-muted-foreground hover:text-foreground focus-visible:text-foreground active:text-foreground ${GHOST_PILL_CLASS}`,
 				/** A control drawn on a photo or video: a 75% fill of the theme's opaque secondary colour (`--solid-secondary` is the real colour in translucent windows, where `--secondary` is a faint tint), full strength on hover and keyboard focus, a further 10% toward the text colour while pressed, no border and no hover pill. */
 				media: `${BUTTON_BASE} border-0 text-foreground [background-color:color-mix(in_oklch,var(--solid-secondary,var(--secondary))_75%,transparent)] hover:[background-color:var(--solid-secondary,var(--secondary))] focus-visible:[background-color:var(--solid-secondary,var(--secondary))] active:[background-color:color-mix(in_oklch,var(--foreground)_10%,var(--solid-secondary,var(--secondary)))]`,
 				/** Danger fill for irreversible actions. */
@@ -60,6 +61,7 @@ const buttonVariants = cva(
 				"destructive-ghost": `${BUTTON_BASE} border-0 text-muted-foreground hover:text-destructive focus-visible:text-destructive active:text-destructive ${GHOST_PILL_CLASS} before:bg-destructive/12 active:before:bg-destructive/20 aria-pressed:before:bg-destructive/20 data-[state=open]:before:bg-destructive/20 data-[active=true]:before:bg-destructive/20`,
 				/** Inline text action. Inherits color and font size; ignores size. */
 				link: `${BUTTON_BASE} h-auto border-transparent rounded-sm p-0 text-[length:inherit] text-inherit underline underline-offset-2 hover:text-foreground`,
+				"link-reference": `${BUTTON_BASE} h-auto border-transparent rounded-sm p-0 text-[length:inherit] text-inherit underline underline-offset-2 hover:text-foreground text-sm text-foreground`,
 				"link-quiet": `${BUTTON_SHARED} text-left hover:underline focus-visible:underline`,
 			},
 			size: {
@@ -81,6 +83,10 @@ const buttonVariants = cva(
 				pill: "rounded-full",
 			},
 		},
+		compoundVariants: [
+			{ variant: "quiet-caption", size: "xs", className: "h-auto px-0 text-caption" },
+			{ variant: "quiet-caption", size: "none", className: "h-auto text-caption" },
+		],
 		defaultVariants: {
 			variant: "primary",
 			size: "default",
@@ -125,7 +131,7 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
 			[ref],
 		);
 		const working = useDelayedLoading(loading === true, loadingLabel !== undefined || typeof children !== "string");
-		const resolvedSize = variant === "link" || variant === "link-quiet" ? "none" : size;
+		const resolvedSize = variant === "link" || variant === "link-reference" || variant === "link-quiet" ? "none" : size;
 		const classes = buttonVariants({ variant, size: resolvedSize, shape, className });
 		if (asChild) return <Slot className={cn(classes)} ref={ref} {...props}>{children}</Slot>;
 		const standardLoading = working && (resolvedSize ?? "default") === "default";
