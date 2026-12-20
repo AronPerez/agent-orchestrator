@@ -3,13 +3,8 @@
 -- FORK NOTE: upstream wrote this rebuild against a table without the fork's
 -- session_stalled and decision_needed types, nullable session_id, or decision
 -- columns (20261117183702303, 20261118232626352). It keeps that shape and its
--- idx_notifications_decision_call index.
---
--- browser_approval switch (pending product decision on upstream #11025):
--- To delete browser_approval rows, uncomment the DELETE below and drop
--- 'browser_approval' from the CHECK list here and in
--- 20261219163000000_turn_finished_notifications.sql.
--- DELETE FROM notifications WHERE type = 'browser_approval';
+-- idx_notifications_decision_call index, and retires browser_approval.
+DELETE FROM notifications WHERE type = 'browser_approval';
 
 CREATE TABLE notifications_next (
     id TEXT PRIMARY KEY,
@@ -19,7 +14,7 @@ CREATE TABLE notifications_next (
     type TEXT NOT NULL CHECK (type IN (
         'needs_input', 'session_stalled', 'ready_to_merge', 'pr_merged',
         'pr_closed_unmerged', 'review_completed', 'review_changes_requested',
-        'decision_needed', 'browser_approval', 'orchestrator_message'
+        'decision_needed', 'orchestrator_message'
     )),
     title TEXT NOT NULL,
     body TEXT NOT NULL DEFAULT '',

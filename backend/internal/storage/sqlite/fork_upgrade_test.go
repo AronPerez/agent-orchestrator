@@ -69,6 +69,7 @@ func upstreamFirstFixture(t *testing.T, forkLineage, stalled bool) (string, *sql
 			"20261219163000000_turn_finished_notifications.sql":
 			text = strings.ReplaceAll(text, "'needs_input', 'session_stalled',", "'needs_input',")
 			text = strings.ReplaceAll(text, "'decision_needed', 'browser_approval'", "'browser_approval'")
+			text = strings.ReplaceAll(text, "'decision_needed', 'orchestrator_message'", "'orchestrator_message'")
 			text = strings.ReplaceAll(text, "session_id TEXT REFERENCES", "session_id TEXT NOT NULL REFERENCES")
 			text = strings.ReplaceAll(text, ",\n    decision_call_id TEXT NOT NULL DEFAULT '',\n    decision_origin_host_id TEXT NOT NULL DEFAULT ''", "")
 			text = strings.ReplaceAll(text, ",\n    decision_call_id, decision_origin_host_id", "")
@@ -165,7 +166,7 @@ func TestForkUpgradeUpstreamFirst(t *testing.T) {
 
 func assertForkUpgradeSchema(t *testing.T, db *sql.DB) {
 	t.Helper()
-	for i, kind := range []domain.NotificationType{domain.NotificationNeedsInput, domain.NotificationSessionStalled, domain.NotificationReadyToMerge, domain.NotificationPRMerged, domain.NotificationPRClosedUnmerged, domain.NotificationReviewCompleted, domain.NotificationReviewChangesRequested, domain.NotificationDecisionNeeded, domain.NotificationType("browser_approval")} {
+	for i, kind := range []domain.NotificationType{domain.NotificationNeedsInput, domain.NotificationSessionStalled, domain.NotificationReadyToMerge, domain.NotificationPRMerged, domain.NotificationPRClosedUnmerged, domain.NotificationReviewCompleted, domain.NotificationReviewChangesRequested, domain.NotificationDecisionNeeded} {
 		id := fmt.Sprintf("invariant-%d", i)
 		forkMustExec(t, db, `INSERT INTO notifications(id,session_id,type,title,source_key,created_at) VALUES(?,'parent',?,'invariant',?,CURRENT_TIMESTAMP)`, id, string(kind), id)
 	}
@@ -311,7 +312,6 @@ func TestForkUpgradeMissingLowerReceipts(t *testing.T) {
  INSERT INTO sessions(id,project_id,num,activity_last_at,created_at,updated_at) VALUES('parent','upstream',1,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP);
  INSERT INTO notifications(id,type,title,body,source_key,decision_call_id,decision_origin_host_id,created_at) VALUES('decision','decision_needed','Keep','keep decision','decision-source','original-call','original-host',CURRENT_TIMESTAMP);
  INSERT INTO notifications(id,session_id,type,title,body,created_at) VALUES('stalled','parent','session_stalled','Stalled','keep stalled',CURRENT_TIMESTAMP);
- INSERT INTO notifications(id,session_id,type,title,source_key,created_at) VALUES('approval','parent','browser_approval','Approve','approval-source',CURRENT_TIMESTAMP);
  CREATE INDEX fork_custom_notification_index ON notifications(title);
  DROP INDEX idx_messages_sender_created;
  DELETE FROM goose_db_version WHERE version_id IN(20261103045339017,20261117183702303,20261118232626352);`)
@@ -337,7 +337,7 @@ func TestForkUpgradeMissingLowerReceipts(t *testing.T) {
 		t.Fatalf("decision metadata changed: %q %q %q %q %v", body, call, host, source, err)
 	}
 	var count int
-	if err := db.QueryRow(`SELECT count(*) FROM notifications WHERE id IN('decision','stalled','approval')`).Scan(&count); err != nil || count != 3 {
+	if err := db.QueryRow(`SELECT count(*) FROM notifications WHERE id IN('decision','stalled')`).Scan(&count); err != nil || count != 2 {
 		t.Fatalf("notification data lost: %d %v", count, err)
 	}
 	if err := db.QueryRow(`SELECT count(*) FROM goose_db_version`).Scan(&count); err != nil || count != latest+3 {

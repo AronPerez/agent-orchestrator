@@ -206,8 +206,12 @@ INSERT INTO notifications (
 			if err := db.QueryRow(`SELECT count(*) FROM notifications`).Scan(&gotCount); err != nil {
 				t.Fatal(err)
 			}
-			if gotCount != 9 {
-				t.Fatalf("row count after rebuilds = %d, want 9", gotCount)
+			if gotCount != 8 {
+				t.Fatalf("row count after rebuilds = %d, want 8 (browser_approval retired)", gotCount)
+			}
+			var retired int
+			if err := db.QueryRow(`SELECT count(*) FROM notifications WHERE type = 'browser_approval'`).Scan(&retired); err != nil || retired != 0 {
+				t.Fatalf("browser_approval rows survived: count=%d err=%v", retired, err)
 			}
 			var sessionID any
 			var typ, callID, originHost string
@@ -224,13 +228,18 @@ FROM notifications WHERE id = 'n-dec'`).Scan(&sessionID, &typ, &callID, &originH
 				t.Fatalf("session_stalled row missing: count=%d err=%v", stalled, err)
 			}
 		}
-		for _, kind := range []string{"session_stalled", "decision_needed", "browser_approval", "orchestrator_message", "turn_finished"} {
+		for _, kind := range []string{"session_stalled", "decision_needed", "orchestrator_message", "turn_finished"} {
 			id := "check-" + kind
 			if _, err := db.Exec(`
 INSERT INTO notifications (id, session_id, type, title, status, created_at, source_key)
 VALUES (?, NULL, ?, 't', 'read', ?, ?)`, id, kind, timestamp, "chk:"+kind); err != nil {
 				t.Fatalf("CHECK rejected kind %q: %v", kind, err)
 			}
+		}
+		if _, err := db.Exec(`
+INSERT INTO notifications (id, session_id, type, title, status, created_at, source_key)
+VALUES ('check-browser_approval', NULL, 'browser_approval', 't', 'read', ?, 'chk:browser_approval')`, timestamp); err == nil {
+			t.Fatal("CHECK still accepted retired kind browser_approval")
 		}
 	}
 

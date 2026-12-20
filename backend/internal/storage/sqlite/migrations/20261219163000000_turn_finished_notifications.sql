@@ -4,7 +4,6 @@
 -- session_stalled and decision_needed types, nullable session_id, or decision
 -- columns (20261117183702303, 20261118232626352). It keeps that shape and its
 -- idx_notifications_decision_call index and adds turn_finished.
--- browser_approval stays until the upstream #11025 decision is answered.
 CREATE TABLE notifications_next (
     id TEXT PRIMARY KEY,
     session_id TEXT REFERENCES sessions(id) ON DELETE CASCADE,
@@ -13,7 +12,7 @@ CREATE TABLE notifications_next (
     type TEXT NOT NULL CHECK (type IN (
         'needs_input', 'session_stalled', 'ready_to_merge', 'pr_merged',
         'pr_closed_unmerged', 'review_completed', 'review_changes_requested',
-        'decision_needed', 'browser_approval', 'orchestrator_message',
+        'decision_needed', 'orchestrator_message',
         'turn_finished'
     )),
     title TEXT NOT NULL,
@@ -72,7 +71,7 @@ CREATE TABLE notifications_previous (
     type TEXT NOT NULL CHECK (type IN (
         'needs_input', 'session_stalled', 'ready_to_merge', 'pr_merged',
         'pr_closed_unmerged', 'review_completed', 'review_changes_requested',
-        'decision_needed', 'browser_approval', 'orchestrator_message'
+        'decision_needed', 'orchestrator_message'
     )),
     title TEXT NOT NULL,
     body TEXT NOT NULL DEFAULT '',
