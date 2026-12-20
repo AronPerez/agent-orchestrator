@@ -135,13 +135,7 @@ func New(d Deps) *Service {
 		d.NewID = func(prefix string) string { return prefix + uuid.NewString() }
 	}
 	if d.MachineLabel == nil {
-		d.MachineLabel = func() string {
-			label, err := os.Hostname()
-			if err != nil || strings.TrimSpace(label) == "" {
-				return d.HostID
-			}
-			return label
-		}
+		d.MachineLabel = MachineLabel(d.HostID)
 	}
 	if d.MutationGate == nil {
 		d.MutationGate = &MutationGate{}
@@ -151,6 +145,17 @@ func New(d Deps) *Service {
 		now: d.Now, newID: d.NewID, onAppended: d.OnAppended,
 		mutationGate: d.MutationGate,
 		fallback:     make(map[fallbackOutcomeGrant]struct{}),
+	}
+}
+
+// MachineLabel returns the hostname, falling back to the host ID when unavailable.
+func MachineLabel(hostID string) func() string {
+	return func() string {
+		label, err := os.Hostname()
+		if err != nil || strings.TrimSpace(label) == "" {
+			return hostID
+		}
+		return label
 	}
 }
 

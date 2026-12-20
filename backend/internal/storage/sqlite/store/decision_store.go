@@ -141,6 +141,8 @@ func reprojectDecisionCall(ctx context.Context, q *gen.Queries, callID string) (
 // for a read model written by a version that did not understand all of them.
 // It reports false, and writes nothing, when the entries hold no call.
 func (s *Store) ReprojectDecisionCall(ctx context.Context, callID string) (domain.DecisionCall, bool, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	var call domain.DecisionCall
 	var ok bool
 	err := s.inTx(ctx, "reproject decision call", func(q *gen.Queries) error {

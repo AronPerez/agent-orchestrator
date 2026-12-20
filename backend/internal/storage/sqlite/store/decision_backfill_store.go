@@ -27,10 +27,12 @@ func (s *Store) BackfillDecisionRecommendWhy(ctx context.Context) (int, error) {
 	changed := 0
 	var errs []error
 	for _, id := range ids {
+		s.writeMu.Lock()
 		err := s.inTx(ctx, "backfill decision recommendation reason", func(q *gen.Queries) error {
 			_, _, err := reprojectDecisionCall(ctx, q, id)
 			return err
 		})
+		s.writeMu.Unlock()
 		if err != nil {
 			errs = append(errs, errors.Errorf("reproject decision call %s: %w", id, err))
 			continue

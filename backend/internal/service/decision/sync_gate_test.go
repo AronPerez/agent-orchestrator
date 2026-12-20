@@ -1,9 +1,12 @@
 package decision
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -223,5 +226,86 @@ func TestSyncedAnswerWaitsForTheCallGate(t *testing.T) {
 	}
 	if got := getDecisionCall(t, fixture, call.ID); got.State != domain.DecisionStateInProgress || got.Option != 2 {
 		t.Fatalf("call after sync = %+v, want the synced answer", got)
+	}
+}
+
+type failingRestoreStore struct {
+	Store
+	attempted map[domain.SessionID]bool
+}
+
+func (s *failingRestoreStore) SetSessionPlanFirstState(_ context.Context, id domain.SessionID, _ domain.PlanFirstState) (bool, error) {
+	s.attempted[id] = true
+	if id == "failed" {
+		return false, fmt.Errorf("private decision content")
+	}
+	return true, nil
+}
+
+func TestRestorePlanGatesLogsFailureAndContinues(t *testing.T) {
+	var output bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&output, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	store := &failingRestoreStore{attempted: map[domain.SessionID]bool{}}
+	service := New(Deps{Store: store})
+	holds := map[domain.SessionID]*planHold{
+		"failed": {owner: "failed", previous: domain.PlanFirstPending, held: true},
+		"other":  {owner: "other", previous: domain.PlanFirstPending, held: true},
+	}
+	service.restorePlanGates(context.Background(), holds)
+	if !store.attempted["failed"] || !store.attempted["other"] {
+		t.Fatalf("restore attempts = %v, want both owners", store.attempted)
+	}
+	if !strings.Contains(output.String(), "restore") || strings.Contains(output.String(), "private decision content") {
+		t.Fatalf("restore diagnostic missing or contains private content: %q", output.String())
+	}
+}
+
+type failedSyncRestoreStore struct {
+	Store
+	applyResult domain.DecisionApplyResult
+	applyErr    error
+	sets        int
+}
+
+func (s *failedSyncRestoreStore) SetSessionPlanFirstState(ctx context.Context, id domain.SessionID, state domain.PlanFirstState) (bool, error) {
+	s.sets++
+	if s.sets == 2 {
+		return false, fmt.Errorf("restore failed")
+	}
+	return s.Store.SetSessionPlanFirstState(ctx, id, state)
+}
+
+func (s *failedSyncRestoreStore) ApplyDecisionEntries(context.Context, string, []domain.DecisionEntry, time.Time) (domain.DecisionApplyResult, error) {
+	return s.applyResult, s.applyErr
+}
+
+func TestSyncedApplyPreservesResultWhenRestoreFails(t *testing.T) {
+	for _, failApply := range []bool{false, true} {
+		t.Run(fmt.Sprintf("apply_error_%v", failApply), func(t *testing.T) {
+			fixture := newDecisionService(t)
+			ctx := context.Background()
+			if _, err := fixture.store.SetSessionPlanFirstState(ctx, fixture.loose, domain.PlanFirstPending); err != nil {
+				t.Fatal(err)
+			}
+			call := raisePlanFirstCall(t, fixture, fixture.loose)
+			applyErr := fmt.Errorf("sync failed")
+			store := &failedSyncRestoreStore{Store: fixture.store, applyResult: domain.DecisionApplyResult{Duplicates: 1}}
+			if failApply {
+				store.applyErr = applyErr
+			}
+			service := New(Deps{Store: store, HostID: "h_a"})
+			result, err := service.ApplySyncedEntries(ctx, "h_b", []domain.DecisionEntry{syncedAnswer(call.ID, 3)}, time.Now())
+			if failApply && err != applyErr {
+				t.Fatalf("error = %v, want sync error", err)
+			}
+			if !failApply && (err != nil || result.Duplicates != 1) {
+				t.Fatalf("result = %+v, error = %v", result, err)
+			}
+			if store.sets != 2 {
+				t.Fatalf("state writes = %d, want close and restore", store.sets)
+			}
+		})
 	}
 }
