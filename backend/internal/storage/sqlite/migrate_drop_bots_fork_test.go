@@ -1,12 +1,18 @@
 package sqlite
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/pressly/goose/v3"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/gen"
 )
 
 const (
@@ -20,6 +26,9 @@ var forkChangedTables = []string{
 	"app_settings", "automation_runs", "automations", "change_log", "conversation_turns",
 	"conversations", "notifications", "pr", "reports", "session_artifacts", "sessions",
 }
+
+// The Decision Ledger's own tables. The retirement must not write them.
+var forkLedgerTables = []string{"decision_calls", "decision_entries", "decision_sync_peers", "decision_sync_conflicts"}
 
 var forkDropBotsDroppedColumns = map[string][]string{
 	"sessions":     {"bot_id", "bot_repo_id"},
@@ -139,23 +148,31 @@ func forkSeedBotsAndDecisions(t *testing.T, db *sql.DB) {
 	forkMustExec(t, db, `INSERT INTO reports (id, session_id, project_id, state, note, created_at, available_at, verification_state)
 		VALUES ('report-bot', 'bw-1', '', 'checkpoint', 'Half way', ?, ?, 'passed')`, at, at)
 	forkMustExec(t, db, `INSERT INTO session_artifacts (id, session_id, path, created_at, role) VALUES ('artifact-bot', 'bw-1', 'plan.md', ?, 'plan_approval')`, at)
-	forkMustExec(t, db, `INSERT INTO pr (url, session_id, number, updated_at) VALUES ('https://github.com/acme/api/pull/7', 'bw-1', 7, ?)`, at)
+	forkMustExec(t, db, `INSERT INTO pr (url, session_id, number, updated_at, tamper_assessment_json)
+		VALUES ('https://github.com/acme/api/pull/7', 'bw-1', 7, ?, '{"verdict":"clean","checkedFiles":3}')`, at)
 	forkMustExec(t, db, `INSERT INTO automations (id, project_id, display_name, prompt, kind, rrule_text, timezone, next_run_at, runs_left, created_at, updated_at)
 		VALUES ('auto-1', 'web', 'Nightly', 'Check the build', 'worker', 'FREQ=DAILY', 'UTC', ?, 3, ?, ?)`, at, at, at)
 	forkMustExec(t, db, `INSERT INTO automation_runs (id, automation_id, scheduled_for, session_id, status, created_at, updated_at)
 		VALUES ('run-1', 'auto-1', ?, 'bw-1', 'skipped', ?, ?)`, at, at, at)
-	// Fork decision events of both kinds, written after the bot events above.
+	// The fork's Decision Ledger, written after the bot events above: entries,
+	// two calls that still wait for the human (state needs_you), a sync peer and
+	// a sync conflict. Their own triggers write the decision events of both kinds.
+	forkMustExec(t, db, `INSERT INTO decision_entries (id, origin, origin_seq, stamp_wall, stamp_counter, call_id, kind, payload, written_at, author_kind, author_surface, author_session)
+		VALUES ('entry-1', 'h_local', 1, 1, 1, 'dec_bot', 'raise', '{"title":"Ship the fix?"}', ?, 'agent', 'cli', 'bw-1'),
+		       ('entry-2', 'h_local', 2, 2, 1, 'dec_web', 'raise', '{"title":"Which base?"}', ?, 'agent', 'cli', 'web-1'),
+		       ('entry-3', 'h_peer', 1, 3, 1, 'dec_web', 'note', '{"text":"See the plan"}', ?, 'human', 'desktop', '')`, at, at, at)
 	forkMustExec(t, db, `INSERT INTO decision_calls (call_id, origin, project_id, owner_session_id, state, raised_at, last_wall, last_counter, body)
-		VALUES ('dec_bot', 'h_local', '', 'bw-1', 'open', ?, 1, 1, '{}'), ('dec_web', 'h_local', 'web', 'web-1', 'open', ?, 2, 1, '{}')`, at, at)
-	forkMustExec(t, db, `INSERT INTO change_log (project_id, session_id, event_type, payload, created_at)
-		VALUES (NULL, NULL, 'decision_updated', '{"callId":"dec_web","origin":"h_local"}', ?),
-		       (NULL, NULL, 'decision_sync_updated', '{"hostId":"h_peer"}', ?),
-		       (NULL, NULL, 'decision_sync_updated', '{"origin":"h_peer"}', ?)`, at, at, at)
-	// Decision notifications, one of them for the bot's worker, and one ordinary
-	// unread notification of that worker.
+		VALUES ('dec_bot', 'h_local', '', 'bw-1', 'needs_you', ?, 1, 1, '{"title":"Ship the fix?"}'), ('dec_web', 'h_local', 'web', 'web-1', 'needs_you', ?, 2, 1, '{"title":"Which base?"}')`, at, at)
+	forkMustExec(t, db, `UPDATE decision_calls SET last_wall = 3, search_text = 'Which base? See the plan' WHERE call_id = 'dec_web'`)
+	forkMustExec(t, db, `INSERT INTO decision_sync_peers (host_id, label, direction, created_at, in_sync, peer_vector) VALUES ('h_peer', 'Peer', 'outbound', ?, 1, '{"h_peer":1}')`, at)
+	forkMustExec(t, db, `INSERT INTO decision_sync_conflicts (origin, origin_seq, local_entry_id, remote_entry_id, peer_host_id, detected_at) VALUES ('h_peer', 9, 'entry-x', 'entry-y', 'h_peer', ?)`, at)
+	// Decision notifications. Two are unread and their calls still wait: one is
+	// linked to the bot's worker, one has no session, which is how the daemon
+	// writes them. The read one names a call that no longer exists. Then one
+	// ordinary unread notification of the bot's worker.
 	forkMustExec(t, db, `INSERT INTO notifications (id, session_id, project_id, type, title, body, status, created_at, source_key, decision_call_id, decision_origin_host_id)
 		VALUES ('n-dec-bot', 'bw-1', NULL, 'decision_needed', 'Decide', 'Body', 'unread', ?, 'decision:dec_bot', 'dec_bot', 'h_local'),
-		       ('n-dec-web', 'web-1', 'web', 'decision_needed', 'Decide', 'Body', 'unread', ?, 'decision:dec_web', 'dec_web', 'h_local'),
+		       ('n-dec-web', NULL, NULL, 'decision_needed', 'Decide', 'Body', 'unread', ?, 'decision:dec_web', 'dec_web', 'h_local'),
 		       ('n-dec-read', NULL, NULL, 'decision_needed', 'Decide', 'Body', 'read', ?, 'decision:dec_old', 'dec_old', 'h_peer'),
 		       ('n-stalled', 'web-1', 'web', 'session_stalled', 'Stalled', 'Body', 'unread', ?, 'stalled:web-1', '', ''),
 		       ('n-bot-turn', 'bw-1', NULL, 'turn_finished', 'Done', 'Reply', 'unread', ?, 'turn:bw-1', '', '')`, at, at, at, at, at)
@@ -167,7 +184,73 @@ func forkSeedBotsAndDecisions(t *testing.T, db *sql.DB) {
 func TestForkDropBotsKeepsForkData(t *testing.T) {
 	db := openMigratedDatabaseCopy(t, forkBeforeDropBots)
 	forkSeedBotsAndDecisions(t, db)
+	if order := forkChangeLogWords(t, db); !slices.Equal(order, []string{"review_run_updated", "bot_created", "bot_updated", "bot_deleted", "decision_updated", "decision_sync_updated"}) {
+		t.Fatalf("a fork database lists the words as %v", order)
+	}
+	assertForkDropBotsKeepsForkData(t, db)
+}
 
+// forkChangeLogWords returns, in the order change_log lists them, the words
+// the bot and decision migrations put after review_run_updated.
+func forkChangeLogWords(t *testing.T, db *sql.DB) []string {
+	t.Helper()
+	var text string
+	if err := db.QueryRow(`SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'change_log'`).Scan(&text); err != nil {
+		t.Fatal(err)
+	}
+	words := []string{"review_run_updated", "bot_created", "bot_updated", "bot_deleted", "decision_updated", "decision_sync_updated"}
+	words = slices.DeleteFunc(words, func(word string) bool { return !strings.Contains(text, "'"+word+"'") })
+	slices.SortFunc(words, func(a, b string) int { return strings.Index(text, "'"+a+"'") - strings.Index(text, "'"+b+"'") })
+	return words
+}
+
+// forkAdoptedUpstreamBotsDatabase is an upstream database that already had
+// bots when it adopted the fork, stopped before the retirement: the decision
+// migrations arrive late (goose's allow-missing path, as migrate() runs it)
+// and insert their words in front of the bot words.
+func forkAdoptedUpstreamBotsDatabase(t *testing.T) *sql.DB {
+	t.Helper()
+	_, db := upstreamFirstFixtureBefore(t, false, false, "20261219210000000_drop_bots.sql")
+	if order := forkChangeLogWords(t, db); !slices.Equal(order, []string{"review_run_updated", "bot_created", "bot_updated", "bot_deleted"}) {
+		t.Fatalf("the upstream database lists the words as %v", order)
+	}
+	if err := prepareForkUpstreamUpgrade(context.Background(), db); err != nil {
+		t.Fatalf("prepare fork adoption: %v", err)
+	}
+	gooseMu.Lock()
+	goose.SetBaseFS(migrationsFS)
+	goose.SetLogger(goose.NopLogger())
+	err := goose.SetDialect("sqlite3")
+	if err == nil {
+		err = goose.UpTo(db, "migrations", forkBeforeDropBots, goose.WithAllowMissing())
+	}
+	gooseMu.Unlock()
+	if err != nil {
+		t.Fatalf("adopt the fork before the bot retirement: %v", err)
+	}
+	if order := forkChangeLogWords(t, db); !slices.Equal(order, []string{"review_run_updated", "decision_updated", "decision_sync_updated", "bot_created", "bot_updated", "bot_deleted"}) {
+		t.Fatalf("the adopted database lists the words as %v", order)
+	}
+	return db
+}
+
+// The same retirement on an upstream database that had bots first and adopted
+// the fork afterwards, where the bot words stand after the decision words.
+func TestForkDropBotsAfterAdoptingUpstreamBots(t *testing.T) {
+	db := forkAdoptedUpstreamBotsDatabase(t)
+	forkSeedBotsAndDecisions(t, db)
+	assertForkDropBotsKeepsForkData(t, db)
+}
+
+// Going back and dropping again works on the adopted order too.
+func TestForkDropBotsDownAndUpAgainAfterAdoptingUpstreamBots(t *testing.T) {
+	db := forkAdoptedUpstreamBotsDatabase(t)
+	forkSeedBotsAndDecisions(t, db)
+	assertForkDropBotsDownAndUpAgain(t, db)
+}
+
+func assertForkDropBotsKeepsForkData(t *testing.T, db *sql.DB) {
+	t.Helper()
 	counts := []struct{ name, before, after string }{
 		{"bots", `SELECT COUNT(*) FROM bots`, `SELECT COUNT(*) FROM sqlite_schema WHERE name = 'bots'`},
 		{"bot_repos", `SELECT COUNT(*) FROM bot_repos`, `SELECT COUNT(*) FROM sqlite_schema WHERE name = 'bot_repos'`},
@@ -215,6 +298,13 @@ func TestForkDropBotsKeepsForkData(t *testing.T) {
 		}
 		beforeRows[table] = forkRows(t, db, table, keptColumns[table])
 	}
+	beforeLedger := map[string]map[string]map[string]string{}
+	for _, table := range forkLedgerTables {
+		beforeLedger[table] = forkRows(t, db, table, forkColumns(t, db, table))
+		if len(beforeLedger[table]) == 0 {
+			t.Fatalf("%s is empty before the drop", table)
+		}
+	}
 	beforeObjects := forkSchemaObjects(t, db)
 	maxSeqBefore := forkCount(t, db, `SELECT MAX(seq) FROM change_log`)
 
@@ -230,6 +320,16 @@ func TestForkDropBotsKeepsForkData(t *testing.T) {
 		if got := [2]int{beforeCounts[c.name], after}; got != want[c.name] {
 			t.Errorf("%s: before, after = %v, want %v", c.name, got, want[c.name])
 		}
+	}
+
+	// The Decision Ledger's own tables are row for row what they were.
+	for _, table := range forkLedgerTables {
+		if after := forkRows(t, db, table, forkColumns(t, db, table)); !reflect.DeepEqual(after, beforeLedger[table]) {
+			t.Errorf("%s rows changed:\nbefore %v\nafter  %v", table, beforeLedger[table], after)
+		}
+	}
+	if n := forkCount(t, db, `SELECT COUNT(*) FROM pr WHERE tamper_assessment_json = '{"verdict":"clean","checkedFiles":3}'`); n != 1 {
+		t.Errorf("the pull request lost its tamper assessment")
 	}
 
 	// No fork-changed table lost a column other than the bot ones.
@@ -363,6 +463,30 @@ func TestForkDropBotsKeepsForkData(t *testing.T) {
 	if n := forkCount(t, db, `SELECT COUNT(*) FROM pragma_foreign_key_check`); n != 0 {
 		t.Fatalf("foreign key violations after drop = %d", n)
 	}
+
+	// The daemon's stale-notification pass after the drop: both waiting calls
+	// keep their unread, open notification, the session-linked one of the
+	// archived bot worker included. It resolves only the one whose call is gone.
+	queries := gen.New(db)
+	resolved, err := queries.ResolveStaleDecisionNotifications(context.Background(), sql.NullTime{Time: time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC), Valid: true})
+	if err != nil {
+		t.Fatalf("resolve stale decision notifications: %v", err)
+	}
+	if _, err := queries.DeleteStaleDismissedDecisionNotifications(context.Background()); err != nil {
+		t.Fatalf("delete stale dismissed decision notifications: %v", err)
+	}
+	if len(resolved) != 1 || resolved[0].ID != "n-dec-read" {
+		t.Errorf("reconciliation resolved %d notifications, want only n-dec-read: %+v", len(resolved), resolved)
+	}
+	if n := forkCount(t, db, `SELECT COUNT(*) FROM notifications WHERE id IN ('n-dec-bot', 'n-dec-web') AND type = 'decision_needed' AND status = 'unread' AND resolved_at IS NULL AND dismissed_at IS NULL`); n != 2 {
+		t.Errorf("waiting decision notifications still unread after reconciliation = %d, want 2", n)
+	}
+	if n := forkCount(t, db, `SELECT COUNT(*) FROM notifications WHERE id = 'n-dec-bot' AND session_id = 'bw-1'`); n != 1 {
+		t.Errorf("the bot worker's decision notification lost its session link")
+	}
+	if n := forkCount(t, db, `SELECT COUNT(*) FROM decision_calls WHERE call_id IN ('dec_bot', 'dec_web') AND state = 'needs_you'`); n != 2 {
+		t.Errorf("calls still waiting after the drop = %d, want 2", n)
+	}
 }
 
 // Going back puts the bot words beside the fork's decision words, and the drop
@@ -370,12 +494,23 @@ func TestForkDropBotsKeepsForkData(t *testing.T) {
 func TestForkDropBotsDownAndUpAgain(t *testing.T) {
 	db := openMigratedDatabaseCopy(t, forkBeforeDropBots)
 	forkSeedBotsAndDecisions(t, db)
+	assertForkDropBotsDownAndUpAgain(t, db)
+}
+
+func assertForkDropBotsDownAndUpAgain(t *testing.T, db *sql.DB) {
+	t.Helper()
 	upTo(t, db, forkDropBots)
+	if order := forkChangeLogWords(t, db); !slices.Equal(order, []string{"review_run_updated", "decision_updated", "decision_sync_updated"}) {
+		t.Fatalf("after the drop the words are %v", order)
+	}
 	downTo(t, db, forkBeforeDropBots)
 
 	var changeLogSQL string
 	if err := db.QueryRow(`SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'change_log'`).Scan(&changeLogSQL); err != nil {
 		t.Fatal(err)
+	}
+	if order := forkChangeLogWords(t, db); !slices.Equal(order, []string{"review_run_updated", "bot_created", "bot_updated", "bot_deleted", "decision_updated", "decision_sync_updated"}) {
+		t.Errorf("after going back the words are %v", order)
 	}
 	for _, word := range []string{"'bot_created'", "'bot_updated'", "'bot_deleted'", "'decision_updated'", "'decision_sync_updated'"} {
 		if strings.Count(changeLogSQL, word) != 1 {

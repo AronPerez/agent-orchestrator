@@ -8937,11 +8937,6 @@ func boolOrDefault(value *bool, fallback bool) bool {
 	return *value
 }
 
-// boolOrTrue reads an optional on-by-default setting: unset means on.
-func boolOrTrue(value *bool) bool {
-	return value == nil || *value
-}
-
 func seedRecord(cfg ports.SpawnConfig, projectConfig domain.ProjectConfig, now time.Time) domain.SessionRecord {
 	return seedRecordWithDefault(cfg, projectConfig, nil, now)
 }

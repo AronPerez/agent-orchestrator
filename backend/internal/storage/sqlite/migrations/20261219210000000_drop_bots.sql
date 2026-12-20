@@ -67,19 +67,25 @@ SET sql = replace(
 WHERE type = 'table' AND name = 'sessions';
 
 -- FORK NOTE: upstream matched the bot words together with the closing
--- parenthesis of the list. The fork's decision migrations (20261118232824790,
--- 20261119220659132) keep decision_updated and decision_sync_updated after
--- them, so that match found nothing and the guard below refused to migrate.
--- Remove exactly what 20261130152106684 inserted after review_run_updated and
--- leave every other word of the list, the fork's included, as it is.
+-- parenthesis of the list. The fork's list never ends that way: its decision
+-- migrations (20261118232824790, 20261119220659132) add decision_updated and
+-- decision_sync_updated, so that match found nothing and the guard below
+-- refused to migrate. The bot words sit in one of two places:
+--   a fork database:            review_run_updated, BOTS, decision_updated, ...
+--   an upstream database that had bots and then adopted the fork:
+--                               review_run_updated, decision_updated,
+--                               decision_sync_updated, BOTS
+-- In both, and in a list without decision words, the three bot words follow a
+-- comma. Remove them with that comma, whatever word stands before them, and
+-- leave every other word of the list as it is.
 UPDATE sqlite_schema
 SET sql = replace(
     sql,
-    '''review_run_updated'',
+    ',
             ''bot_created'',
             ''bot_updated'',
             ''bot_deleted''',
-    '''review_run_updated'''
+    ''
 )
 WHERE type = 'table' AND name = 'change_log';
 
@@ -124,7 +130,9 @@ SET sql = replace(
 WHERE type = 'table' AND name = 'sessions';
 
 -- FORK NOTE: as in 20261130152106684, insert after review_run_updated and only
--- once, because the fork's list does not end there.
+-- once, because the fork's list does not end there. The Up step leaves the same
+-- list whichever place the bot words had, so this is where they return in both
+-- cases; the Up step then removes them from here again.
 UPDATE sqlite_schema
 SET sql = replace(
     sql,
