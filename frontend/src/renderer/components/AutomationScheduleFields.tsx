@@ -3,11 +3,12 @@ import type { SchedulePreview } from "../hooks/useAutomations";
 import { REPEAT_INTERVALS, WEEKDAY_CODES, dateInZone, type ScheduleEnd, type ScheduleFields, type WeekdayCode } from "../lib/automation-schedule";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
+import { TabularInput } from "./ui/compact-fields";
 import { AutomationSelect } from "./AutomationsView";
 export { AutomationSelect } from "./AutomationsView";
 
 const CAPTION = "text-xs font-medium text-muted-foreground";
-const ROW = "grid grid-cols-[4.5rem_minmax(0,1fr)] items-center gap-2";
+const ROW = "grid grid-cols-label-control items-center gap-2";
 const ROW_LABEL = "text-xs text-muted-foreground";
 
 /** A clock hour as the person reads it; 24 reads as midnight. */
@@ -101,7 +102,7 @@ export function ScheduleLimitFields({ schedule, timezone, errors, onChange }: {
 						options={[{ value: "never", label: t("automations.limits.never") }, { value: "date", label: t("automations.limits.onDate") }, { value: "runs", label: t("automations.limits.afterRuns") }]}
 					/>
 					{schedule.endMode === "date" ? <Input id="automation-end-date" type="date" aria-label={t("automations.limits.endDate")} aria-invalid={Boolean(errors.endDate) || undefined} value={schedule.endDate} onChange={(event) => onChange({ endDate: event.target.value })} /> : null}
-					{schedule.endMode === "runs" ? <Input id="automation-runs" inputMode="numeric" autoComplete="off" aria-label={t("automations.limits.runs")} aria-invalid={Boolean(errors.runs) || undefined} className="tabular-nums" value={schedule.runs} onChange={(event) => onChange({ runs: event.target.value.replace(/\D/g, "").slice(0, 5) })} /> : null}
+					{schedule.endMode === "runs" ? <TabularInput id="automation-runs" inputMode="numeric" autoComplete="off" aria-label={t("automations.limits.runs")} aria-invalid={Boolean(errors.runs) || undefined} value={schedule.runs} onChange={(event) => onChange({ runs: event.target.value.replace(/\D/g, "").slice(0, 5) })} /> : null}
 				</div>
 			</div>
 			{errors.endDate || errors.runs ? <p className="text-xs text-destructive">{errors.endDate ?? errors.runs}</p> : null}

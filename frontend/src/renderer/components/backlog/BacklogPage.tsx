@@ -15,7 +15,7 @@ import { useUiStore } from "../../stores/ui-store";
 import { PageTopbar, PageTopbarTitle } from "../PageTopbar";
 import { Button } from "../ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "../ui/dropdown-menu";
-import { Skeleton } from "../ui/skeleton";
+import { PanelSkeleton } from "../ui/compact-content";
 import { AddToQueueDialog, linearTeamKey, ticketPrompt } from "./AddToQueue";
 import { unfoldQueuedLane } from "./QueuedLane";
 import { BacklogTaskMenu, HoldMark, HoldNotice, LimitStepper, PRIORITY_KEYS, PriorityMark, SlotMeter, backlogHoursLeft, backlogTaskTicket, backlogTaskTitle } from "./BacklogParts";
@@ -110,7 +110,7 @@ function ProjectQueue({ entry }: { entry: QueueProject }) {
 				// An older daemon has no backlog at all.
 				<p className={NOTE}>{t("backlog.unsupported", { host: entry.hostLabel })}</p>
 			) : !data ? (
-				<Skeleton className="h-9 w-full rounded-lg" aria-busy="true" />
+				<PanelSkeleton className="h-9 w-full" aria-busy="true" />
 			) : queued.length === 0 ? (
 				// More tasks than one read returns: an empty list proves nothing.
 				<p className={NOTE}>{t(data.truncated ? "backlog.truncated" : "backlog.empty")}</p>
@@ -224,7 +224,7 @@ function ProjectInbox({ entry }: { entry: QueueProject }) {
 					<Button variant="secondary" size="xs" onClick={() => useUiStore.getState().openProjectSettings(projectId, hostId)}>{t("backlog.projectSettings")}</Button>
 				</div>
 			) : loading ? (
-				<Skeleton className="h-11 w-full rounded-lg" aria-busy="true" />
+				<PanelSkeleton className="h-11 w-full" aria-busy="true" />
 			) : (
 				<>
 					{errors.map((source, index) => <p key={index} role="alert" className="px-1 text-xs text-destructive">{source.error?.message}</p>)}
@@ -306,7 +306,7 @@ export function BacklogPage() {
 					{view === "queues" ? <MemoryHolds projects={projects} /> : null}
 					{failed ? <p role="alert" className="text-xs text-destructive">{t("backlog.loadFailed")}</p> : null}
 					{loading ? (
-						<Skeleton className="h-9 w-full rounded-lg" aria-busy="true" />
+						<PanelSkeleton className="h-9 w-full" aria-busy="true" />
 					) : projects.length === 0 ? (
 						<p className="py-10 text-center text-xs text-muted-foreground">{t("backlog.noQueueProjects")}</p>
 					) : (
