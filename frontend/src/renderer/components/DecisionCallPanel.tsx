@@ -287,7 +287,7 @@ function DecisionCallDetail({ call, history, layout, onRecheck, onAnswered, show
 							{call.outcomeLink ? <SafeLink url={call.outcomeLink}>{call.outcomeLink}</SafeLink> : null}
 						</section>
 					) : null}
-					<DecisionCallActions call={call} onRecheck={onRecheck} onAnswered={onAnswered} reviewFirstAnswer={reviewFirstAnswer} recipientEnded={recipient.kind === "open" && recipient.terminated} onReviewChange={setReviewing} />
+					<DecisionCallActions call={call} onRecheck={onRecheck} onAnswered={onAnswered} reviewFirstAnswer={reviewFirstAnswer} recipientEnded={recipient.kind === "missing" || (recipient.kind === "open" && recipient.terminated)} onReviewChange={setReviewing} />
 					{/* A question leads with what to pick; what it rests on follows. */}
 					{call.decided || !details ? null : (
 						<section aria-label={t("decisions.details")} className="flex flex-col gap-1">

@@ -452,6 +452,15 @@ describe("DecisionCallPanel", () => {
 			expect(postMock.mock.calls[0]![1].body).toEqual({ choice: "option", option: 1, onlyWhileNeedsYou: true });
 		});
 
+		it("offers Save answer when the requester is no longer available", async () => {
+			sessionMachine.current = { kind: "ready", host: "h_a", workspaces: [{ id: "cloud", sessions: [] }] };
+			serve(needsYou);
+			renderPanel("dec_1", undefined, undefined, undefined, { reviewFirstAnswer: true });
+			await userEvent.click(await screen.findByRole("button", { name: "Choose: OAuth client credentials" }));
+			expect(screen.getByText("This session is no longer available.")).toBeInTheDocument();
+			expect(screen.getByRole("button", { name: "Save answer" })).toBeInTheDocument();
+		});
+
 		it("offers Send for a verified live requester", async () => {
 			sessionMachine.current = { kind: "ready", host: "h_a", workspaces: [{ id: "cloud", sessions: [{ id: "w-5512", isTerminated: false }] }] };
 			serve(needsYou);
