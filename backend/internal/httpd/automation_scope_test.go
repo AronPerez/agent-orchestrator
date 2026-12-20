@@ -18,9 +18,9 @@ import (
 
 type automationRoute struct{ method, path string }
 
-// automationRoutes is every route AutomationsController.Register mounts, with
+// automationScopeRoutes is every route AutomationsController.Register mounts, with
 // ids filled in. TestAutomationRouteTableMatchesTheController keeps it complete.
-var automationRoutes = []automationRoute{
+var automationScopeRoutes = []automationRoute{
 	{http.MethodGet, "/api/v1/automations"},
 	{http.MethodPost, "/api/v1/automations"},
 	{http.MethodPost, "/api/v1/automations/schedule-preview"},
@@ -63,7 +63,7 @@ func TestFullCredentialsReachEveryAutomationRouteOverTheLAN(t *testing.T) {
 	h := newAutomationHost(t)
 	_, deviceToken := h.pair("secret12", "Desktop")
 	for name, bearer := range map[string]string{"connection password": "secret12", "full device token": deviceToken} {
-		for _, route := range automationRoutes {
+		for _, route := range automationScopeRoutes {
 			if status, body := h.remote(route.method, route.path, bearer, map[string]string{}); !reachedAutomationHandler(status, body) {
 				t.Errorf("%s: %s %s did not reach the handler: status=%d body=%v", name, route.method, route.path, status, body)
 			}
@@ -80,7 +80,7 @@ func TestScopedTokensCannotReachAnyAutomationRoute(t *testing.T) {
 		if bearer == "" {
 			t.Fatalf("%s: no token was issued", name)
 		}
-		for _, route := range automationRoutes {
+		for _, route := range automationScopeRoutes {
 			if status, body := h.remote(route.method, route.path, bearer, map[string]string{}); status != http.StatusForbidden || body["code"] != "CREDENTIAL_SCOPE_DENIED" {
 				t.Errorf("%s token: %s %s: status=%d body=%v, want 403 CREDENTIAL_SCOPE_DENIED", name, route.method, route.path, status, body)
 			}
@@ -89,14 +89,14 @@ func TestScopedTokensCannotReachAnyAutomationRoute(t *testing.T) {
 }
 
 func TestAutomationRoutesAreNotLANControlBlocked(t *testing.T) {
-	for _, route := range automationRoutes {
+	for _, route := range automationScopeRoutes {
 		if isLANControlBlockedPath(route.path) || isLANControlBlockedRequest(route.method, route.path) {
 			t.Errorf("%s %s is blocked on the LAN listener; the desktop could not manage a remote host's automations", route.method, route.path)
 		}
 	}
 }
 
-// A new automation route must be decided on purpose: add it to automationRoutes
+// A new automation route must be decided on purpose: add it to automationScopeRoutes
 // so the two tests above cover it.
 func TestAutomationRouteTableMatchesTheController(t *testing.T) {
 	registered := map[string]bool{}
@@ -108,17 +108,17 @@ func TestAutomationRouteTableMatchesTheController(t *testing.T) {
 	}
 	// chi names the id segment {automationId}; the table holds a concrete id.
 	listed := map[string]bool{}
-	for _, route := range automationRoutes {
+	for _, route := range automationScopeRoutes {
 		listed[route.method+" "+strings.Replace(route.path, "automation-1", "{automationId}", 1)] = true
 	}
 	for key := range registered {
 		if !listed[key] {
-			t.Errorf("route %s is registered by AutomationsController but missing from automationRoutes", key)
+			t.Errorf("route %s is registered by AutomationsController but missing from automationScopeRoutes", key)
 		}
 	}
 	for key := range listed {
 		if !registered[key] {
-			t.Errorf("automationRoutes lists %s, which AutomationsController no longer registers", key)
+			t.Errorf("automationScopeRoutes lists %s, which AutomationsController no longer registers", key)
 		}
 	}
 }

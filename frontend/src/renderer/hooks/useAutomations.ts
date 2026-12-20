@@ -110,7 +110,10 @@ function automationsQueryOptions(hostId: AutomationHost, connected = true) {
 	return {
 		queryKey: automationsQueryKeyForHost(hostId),
 		queryFn: () => fetchAutomations(hostId),
-		refetchInterval: 15_000,
+		refetchInterval: (query: { state: { data?: Automation[] } }) =>
+			query.state.data?.some(
+				(a) => a.activeRun !== undefined || a.latestRun?.status === "pending" || a.latestRun?.status === "spawning" || a.latestRun?.status === "running",
+			) ? 15_000 : 60_000,
 		// A host's last list is kept for the whole session (it is small, and dropped with the host
 		// by forgetRemoteHost), so reopening the page while the host is away still shows it.
 		...(remote ? { retry: 1, enabled: connected, gcTime: Number.POSITIVE_INFINITY } : {}),
@@ -380,6 +383,7 @@ export function useAutomationRuns(id: string | null, hostId?: HostId) {
 			return data?.runs ?? [];
 		},
 		enabled: Boolean(id),
-		refetchInterval: 15_000,
+		refetchInterval: (query) =>
+			query.state.data?.some((r) => r.status === "pending" || r.status === "spawning" || r.status === "running") ? 15_000 : 60_000,
 	});
 }

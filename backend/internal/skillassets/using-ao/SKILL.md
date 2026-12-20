@@ -28,7 +28,9 @@ trigger: "Using the `ao` CLI, setting up Orchestrator for a user, importing exis
 | `orchestrator` | List orchestrator sessions | Viewing which sessions are orchestrators | [commands/orchestrator.md](commands/orchestrator.md) |
 | `review` | Start, list, cancel, or submit Orchestrator's native reviewer for a worker's PR (default: this session) | Reviewing implementation PRs owned by workers. For someone else's PR, use a worker that claims it with automatic fixing off | [commands/review.md](commands/review.md) |
 | `send` | Send a message to a running agent session | Messaging a live agent; use `--steer` to correct it mid-turn | [commands/send.md](commands/send.md) |
-| `report` | Persist a meaningful worker report | Checkpoints, blockers, decisions, outputs, and completion | [commands/report.md](commands/report.md) |
+| `report` | Persist a meaningful worker report | Completion, blockers, waits and outputs (V2: done, blocked, waiting; V1 also checkpoints) | [commands/report.md](commands/report.md) |
+| `follow-up` | Be woken later or when a worker reports (V2 orchestrators) | Checking back on a worker or a PR at a set time | [commands/follow-up.md](commands/follow-up.md) |
+| `routine` | Add, list or remove scheduled orchestrator wakes (V2) | Only when the user asks for a recurring check, such as a morning brief | [commands/routine.md](commands/routine.md) |
 | `decision` | Ask the human to choose between options, and look up what they decided before | A choice only the human can make; checking earlier decisions before asking | [commands/decision.md](commands/decision.md) |
 | `artifact` | Register files in the artifact directory as deliverables | Making a finished file appear as one of the session's artifacts | [commands/artifact.md](commands/artifact.md) |
 | `preview` | Start a session-owned app or open an exact URL/file | Running and showing the worker's relevant app, Markdown, HTML, PDF, or image | [commands/preview.md](commands/preview.md) |

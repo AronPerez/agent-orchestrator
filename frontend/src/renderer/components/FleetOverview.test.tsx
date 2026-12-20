@@ -98,6 +98,7 @@ function mappedSessionWithFailingPR(): WorkspaceSession {
 		kind: "worker",
 		lastEventAt: "2026-11-17T12:00:00Z",
 		mode: "chat",
+		unread: false,
 		needsResume: false,
 		outputType: "pr",
 		prs: [{

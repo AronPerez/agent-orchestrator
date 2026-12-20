@@ -464,6 +464,8 @@ func newRootCommand(deps Deps) (*cobra.Command, *commandContext) {
 	root.AddCommand(newTaskCommand(ctx))
 	root.AddCommand(newReportCommand(ctx))
 	root.AddCommand(newDecisionCommand(ctx))
+	root.AddCommand(newFollowUpCommand(ctx))
+	root.AddCommand(newRoutineCommand(ctx))
 	root.AddCommand(newArtifactCommand(ctx))
 	root.AddCommand(newPreviewCommand(ctx))
 	root.AddCommand(newAppCommand(ctx))

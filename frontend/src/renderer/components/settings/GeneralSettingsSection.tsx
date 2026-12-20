@@ -1,11 +1,10 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { previewDocumentThemeStyle, type ThemePreference, type ThemeStyle } from "../../lib/theme";
 import { THEMES, getThemeDefinition } from "../../lib/theme-palettes";
 import type { AppLocale } from "../../i18n";
 import { useLocaleStore } from "../../stores/locale-store";
-import { useSoundNotificationsStore } from "../../stores/sound-notifications-store";
 import { useWindowTranslucencyRestartRequired } from "../../lib/window-translucency";
 import { useUiStore, type ChatFollowUpMode, type ChatSendKeyMode } from "../../stores/ui-store";
 import { captureRendererEvent } from "../../lib/telemetry";
@@ -19,6 +18,8 @@ import { ArrowRight } from "@/components/app-icons";
 import { useTerminalShellStore } from "../../stores/terminal-shell-store";
 import { checkTerminalShellPath, useTerminalShells } from "../../hooks/useTerminalShells";
 import { DataRetentionSection } from "./DataRetentionSection";
+import { CloudSkillsPage } from "./CloudSkillsPage";
+import { CloudSkillsPageContext } from "./CloudSkillsSettings";
 import { DefaultCloudSandboxSection } from "./DefaultCloudSandboxRow";
 import { SettingsOptionMenu, type SettingsOption } from "./SettingsOptionMenu";
 import { SettingsInlineInput, SettingsRow } from "./SettingsRow";
@@ -391,6 +392,8 @@ export function GeneralSettingsSection({
 	titleHidden?: boolean;
 }) {
 	const { t } = useTranslation();
+	const [skillsPage, setSkillsPage] = useState<"closed" | "open" | "returning">("closed");
+	const skillsPageContext = useMemo(() => ({ open: () => setSkillsPage("open"), returning: skillsPage === "returning" }), [skillsPage]);
 	const themePreference = useUiStore((state) => state.themePreference);
 	const setThemePreference = useUiStore((state) => state.setThemePreference);
 	const themeStyle = useUiStore((state) => state.themeStyle);
@@ -400,10 +403,6 @@ export function GeneralSettingsSection({
 	const setLocale = useLocaleStore((state) => state.setLocale);
 	const localeSaving = useLocaleStore((state) => state.saving);
 	const localeSaveError = useLocaleStore((state) => state.saveError);
-	const soundNotificationsEnabled = useSoundNotificationsStore((state) => state.enabled);
-	const setSoundNotificationsEnabled = useSoundNotificationsStore((state) => state.setEnabled);
-	const soundNotificationsSaving = useSoundNotificationsStore((state) => state.saving);
-	const soundNotificationsSaveError = useSoundNotificationsStore((state) => state.saveError);
 	const remoteHosts = useUiStore((state) => state.remoteHosts);
 	const setRemoteHosts = useUiStore((state) => state.setRemoteHosts);
 	const developerMode = useUiStore((state) => state.developerMode);
@@ -465,8 +464,10 @@ export function GeneralSettingsSection({
 		{ value: "tr", label: t("settings.language.tr") },
 	] satisfies SettingsOption<AppLocale>[];
 
+	if (skillsPage === "open") return <CloudSkillsPage onBack={() => setSkillsPage("returning")} />;
+
 	return (
-		<>
+		<CloudSkillsPageContext.Provider value={skillsPageContext}>
 			{/* Appearance */}
 			<SettingsSection title={t("settings.appearance")} titleHidden={titleHidden} grouped>
 				<SettingsRow label={t("settings.theme")}>
@@ -582,19 +583,6 @@ export function GeneralSettingsSection({
 						onChange={setTerminalClickMode}
 					/>
 				</SettingsRow>
-				<SettingsRow
-					label={t("settings.soundNotifications")}
-					description={soundNotificationsSaveError ? <span role="alert" className="text-error">{t("settings.soundNotifications.saveFailed")}</span> : undefined}
-				>
-					<Switch
-						aria-label={t("settings.soundNotifications")}
-						checked={soundNotificationsEnabled}
-						disabled={soundNotificationsSaving}
-						onCheckedChange={(next) => {
-							void setSoundNotificationsEnabled(next);
-						}}
-					/>
-				</SettingsRow>
 			</SettingsSection>
 
 			<DefaultCloudSandboxSection />
@@ -619,12 +607,14 @@ export function GeneralSettingsSection({
 					<Switch aria-label={t("remote.enable")} checked={remoteHosts} onCheckedChange={setRemoteHosts} />
 				</SettingsRow>
 				{developerMode && <DiagnosticsRow />}
+				{developerMode && <DictationToggleRow />}
 				<CliLinkSettings />
 				<CliShadowSettingsRow />
 				{developerMode && <SplitPanesRow />}
 				{developerMode && <CanvasRow />}
 				{developerMode && <PRViewRow />}
 				{developerMode && <ModularSidebarRow />}
+				{developerMode && <NotificationsRevampRow />}
 				{developerMode && <ProjectInstructionsRow />}
 				{developerMode && <ChromeAgentsRow />}
 				{developerMode && <CommitAttributionRow />}
@@ -635,7 +625,7 @@ export function GeneralSettingsSection({
 				{IS_DEV && developerMode && <SimulateNewMachineRow />}
 				{IS_DEV && developerMode && <ReplayOnboardingRow />}
 			</SettingsSection>
-		</>
+		</CloudSkillsPageContext.Provider>
 	);
 }
 
@@ -720,6 +710,17 @@ function DiagnosticsRow() {
 	return (
 		<SettingsRow label={t("settings.diagnostics")} description={t("settings.diagnosticsToggleHint")}>
 			<Switch aria-label={t("settings.diagnostics")} checked={diagnostics} onCheckedChange={setDiagnostics} />
+		</SettingsRow>
+	);
+}
+
+function DictationToggleRow() {
+	const { t } = useTranslation();
+	const dictation = useUiStore((state) => state.dictation);
+	const setDictation = useUiStore((state) => state.setDictation);
+	return (
+		<SettingsRow label={t("settings.dictation")} description={t("settings.dictationToggleHint")}>
+			<Switch aria-label={t("settings.dictation")} checked={dictation} onCheckedChange={setDictation} />
 		</SettingsRow>
 	);
 }
@@ -849,6 +850,19 @@ function ModularSidebarRow() {
 		</SettingsRow>
 	);
 }
+
+/** Developer Mode-only switch for the reworked notifications (lib/notifications-revamp). Off by default. */
+function NotificationsRevampRow() {
+	const { t } = useTranslation();
+	const notificationsRevamp = useUiStore((state) => state.notificationsRevamp);
+	const setNotificationsRevamp = useUiStore((state) => state.setNotificationsRevamp);
+	return (
+		<SettingsRow label={t("settings.notificationsRevamp")} description={t("settings.notificationsRevampHint")}>
+			<Switch aria-label={t("settings.notificationsRevamp")} checked={notificationsRevamp} onCheckedChange={setNotificationsRevamp} />
+		</SettingsRow>
+	);
+}
+
 
 /** Developer Mode-only switch for the local Project Settings → Instructions page (worker and orchestrator rules). Off by default. */
 function ProjectInstructionsRow() {

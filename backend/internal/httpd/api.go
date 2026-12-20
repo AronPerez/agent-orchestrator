@@ -13,19 +13,20 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/access"
-	"github.com/aoagents/agent-orchestrator/backend/internal/approval"
 	"github.com/aoagents/agent-orchestrator/backend/internal/artifactsnapshot"
 	"github.com/aoagents/agent-orchestrator/backend/internal/attachmentstore"
 	"github.com/aoagents/agent-orchestrator/backend/internal/canvas"
 	"github.com/aoagents/agent-orchestrator/backend/internal/cdc"
 	"github.com/aoagents/agent-orchestrator/backend/internal/clienttz"
 	"github.com/aoagents/agent-orchestrator/backend/internal/config"
+	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/apispec"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/controllers"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/envelope"
 	"github.com/aoagents/agent-orchestrator/backend/internal/mobilebridge"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	"github.com/aoagents/agent-orchestrator/backend/internal/presence"
+	"github.com/aoagents/agent-orchestrator/backend/internal/service/dictation"
 	prsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/pr"
 	projectsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/project"
 	reviewsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/review"
@@ -36,6 +37,10 @@ import (
 type APIDeps struct {
 	// Fork compatibility: dormant legacy report cleanup for desktop consent.
 	ForkPurgeAgentSwitchReports func(context.Context) error
+	// OrchestratorMode is the app's orchestrator mode; in V2 worker sessions cannot run orchestrator-only commands. Nil means V1.
+	OrchestratorMode func(context.Context) domain.OrchestratorMode
+	// LoadOrchestratorMode is OrchestratorMode with its read error, for checks that must fail closed. Nil falls back to OrchestratorMode.
+	LoadOrchestratorMode func(context.Context) (domain.OrchestratorMode, error)
 	// SessionForks serves the experimental fork routes. Nil refuses them.
 	SessionForks controllers.SessionForkService
 	UsageFlush   func(context.Context)
@@ -74,8 +79,10 @@ type APIDeps struct {
 	SessionMemory      controllers.SessionMemoryService
 	SessionSteps       controllers.SessionStepsReader
 	LatestMessages     controllers.SessionLatestMessageReader // chat rows' latest transcript line; optional
+	SessionReads       controllers.SessionReadStateStore      // reply and read positions; optional
 	PRs                prsvc.ActionManager
 	Reviews            reviewsvc.Manager
+	AutoReview         controllers.AutoReviewInspector
 	Notifications      controllers.NotificationService
 	Reports            controllers.ReportService
 	Decisions          controllers.DecisionService
@@ -83,6 +90,8 @@ type APIDeps struct {
 	DecisionSync       controllers.DecisionSyncService
 	DecisionPeers      controllers.DecisionPeerService
 	DecisionIdentity   controllers.DecisionIdentityService
+	FollowUps          controllers.FollowUpService
+	Routines           controllers.RoutineStatusService
 	NotificationStream controllers.NotificationStream
 	Push               controllers.PushRegistry
 	// Attention records whether the person is at a desktop app; nil answers 501.
@@ -125,8 +134,6 @@ type APIDeps struct {
 	BrowserRuntime browserRuntimeBroker
 	Browser        controllers.BrowserService
 	BrowserChrome  controllers.BrowserChromeService
-	// Approvals is the gate that holds consequential agent actions for the user.
-	Approvals controllers.ApprovalService
 	// Panes relays split-pane requests from agents to the desktop window.
 	Panes controllers.PaneService
 	// CloudSuggestions relays cloud suggestions between agents and the desktop app.
@@ -148,6 +155,7 @@ type APIDeps struct {
 	Endpoints  controllers.EndpointSource
 	HostUpdate controllers.HostUpdater
 	Installer  controllers.Installer
+	Dictation  *dictation.Service
 	// ComputerUse is the Cua Driver integration behind Settings and the computer-use tools.
 	ComputerUse controllers.ComputerUse
 	AgentAuth   controllers.AgentAuthService
@@ -244,6 +252,8 @@ type API struct {
 	decisionSync  *controllers.DecisionSyncController
 	decisionPeers *controllers.DecisionPeersController
 	decisionID    *controllers.DecisionIdentityController
+	followUps     *controllers.FollowUpsController
+	routines      *controllers.RoutinesController
 	push          *controllers.PushController
 	webhook       *controllers.WebhookController
 	attention     *controllers.AttentionController
@@ -269,8 +279,8 @@ type API struct {
 	hostUpdate    *controllers.HostUpdateController
 	telemetryID   *controllers.TelemetryIdentityController
 	systemInstall *controllers.SystemInstallController
+	dictation     *controllers.DictationController
 	computerUse   *controllers.ComputerUseController
-	approvals     *controllers.ApprovalsController
 	agentAuth     *controllers.AgentAuthController
 	agentMCP      *controllers.AgentMCPController
 	linkPreview   *controllers.LinkPreviewController
@@ -326,6 +336,7 @@ func newAPIWithLogger(cfg config.Config, deps APIDeps, log *slog.Logger) *API {
 			AgentBrowserToken:        cfg.AgentBrowserToken,
 			HostID:                   deps.HostID,
 			LatestMessages:           deps.LatestMessages,
+			ReadStates:               deps.SessionReads,
 		},
 		automations:   &controllers.AutomationsController{Svc: deps.Automations, Webhook: deps.Webhook},
 		backlog:       &controllers.BacklogController{Svc: deps.Backlog},
@@ -333,13 +344,15 @@ func newAPIWithLogger(cfg config.Config, deps APIDeps, log *slog.Logger) *API {
 		desktop:       &controllers.DesktopWorkspaceController{Svc: deps.DesktopWorkspaces},
 		usage:         &controllers.UsageController{Svc: deps.UsageSummary, Log: loggerOrDefault(log), Memory: deps.SessionMemory, Steps: deps.SessionSteps, Pressure: memoryPressure(deps.SessionMemory), Report: deps.UsageReport, LimitHistory: deps.UsageLimitHistory, LimitHistorySetting: deps.UsageLimitSetting, Prices: deps.UsagePrices, ProviderLimits: deps.UsageProviderLimits},
 		prs:           &controllers.PRsController{Svc: deps.PRs},
-		reviews:       &controllers.ReviewsController{Svc: deps.Reviews},
+		reviews:       &controllers.ReviewsController{Svc: deps.Reviews, AutoReview: deps.AutoReview},
 		notifications: &controllers.NotificationsController{Svc: deps.Notifications, Stream: deps.NotificationStream},
 		reports:       &controllers.ReportsController{Svc: deps.Reports},
 		decisions:     &controllers.DecisionsController{Svc: deps.Decisions},
 		decisionSync:  &controllers.DecisionSyncController{Svc: deps.DecisionSync, Devices: syncDeviceRegistry(deps.AccessDevices)},
 		decisionPeers: &controllers.DecisionPeersController{Svc: deps.DecisionPeers},
 		decisionID:    &controllers.DecisionIdentityController{Svc: deps.DecisionIdentity},
+		followUps:     &controllers.FollowUpsController{Svc: deps.FollowUps},
+		routines:      &controllers.RoutinesController{Svc: deps.Routines, Pauser: routinePauser(deps.Projects)},
 		push:          &controllers.PushController{Registry: deps.Push, Devices: deps.AccessDevices, Access: requestDeviceRevoker(deps.DeviceAccess)},
 		webhook:       &controllers.WebhookController{Svc: deps.Webhook, Owners: sessionOwners(deps.Sessions)},
 		attention:     &controllers.AttentionController{Tracker: deps.Attention},
@@ -366,8 +379,8 @@ func newAPIWithLogger(cfg config.Config, deps APIDeps, log *slog.Logger) *API {
 		hostUpdate:    &controllers.HostUpdateController{Updater: deps.HostUpdate},
 		telemetryID:   &controllers.TelemetryIdentityController{Source: deps.TelemetryIdentity, LifetimeSessions: deps.LifetimeSessions, LifetimeWork: deps.LifetimeWork, DaemonVersion: deps.DaemonVersion},
 		systemInstall: &controllers.SystemInstallController{Installer: deps.Installer},
+		dictation:     &controllers.DictationController{Svc: deps.Dictation},
 		computerUse:   &controllers.ComputerUseController{Svc: deps.ComputerUse, DeviceName: accessDeviceName(deps.AccessDevices)},
-		approvals:     &controllers.ApprovalsController{Svc: deps.Approvals},
 		agentAuth:     &controllers.AgentAuthController{Svc: deps.AgentAuth},
 		agentMCP:      &controllers.AgentMCPController{Svc: deps.AgentMCP},
 		linkPreview:   &controllers.LinkPreviewController{Svc: deps.LinkPreview},
@@ -380,9 +393,8 @@ func newAPIWithLogger(cfg config.Config, deps APIDeps, log *slog.Logger) *API {
 
 const attachmentUploadHeader = "X-AO-Attachment-Upload"
 
-// browserCommandBudget covers a command's own run plus the time it may wait
-// for the user to approve it.
-const browserCommandBudget = approval.BrowserCommandBudget
+// Covers Chrome mode's 120s first-use session consent prompt plus command execution.
+const browserCommandBudget = 3 * time.Minute
 
 // moveCaptureRoute reports a move route that reads a session's whole worktree
 // or fetches origin, either of which can outlast the default request budget.
@@ -497,8 +509,6 @@ func (a *API) Register(root chi.Router) {
 					// A stack merge waits up to two minutes for the provider to land
 					// it (stackMergeWait in the GitHub adapter), after the layers'
 					// own readiness reads.
-					// A consequential browser action waits for the user's approval
-					// (browsersvc.DefaultApprovalTimeout) before it runs.
 					if pattern := chi.RouteContext(req.Context()).RoutePattern(); pattern == "/api/v1/browser/commands" || pattern == "/api/v1/browser/remote-commands" {
 						browserCommand.ServeHTTP(w, req)
 						return
@@ -551,6 +561,7 @@ func (a *API) Register(root chi.Router) {
 						pattern == "/api/v1/sessions/{sessionId}/preview/files/*" ||
 						pattern == "/api/v1/sessions/{sessionId}/preview/artifacts/*" ||
 						pattern == "/api/v1/sessions/{sessionId}/artifact-files/*" ||
+						pattern == "/api/v1/sessions/{sessionId}/media/{mediaId}" ||
 						pattern == "/api/v1/sessions/{sessionId}/device/hub/*" ||
 						pattern == "/api/v1/sessions/{sessionId}/device/open" {
 						next.ServeHTTP(w, req)
@@ -580,6 +591,8 @@ func (a *API) Register(root chi.Router) {
 			a.decisionSync.Register(r)
 			a.decisionPeers.Register(r)
 			a.decisionID.Register(r)
+			a.followUps.Register(r)
+			a.routines.Register(r)
 			a.push.Register(r)
 			a.webhook.Register(r)
 			a.attention.Register(r)
@@ -606,7 +619,7 @@ func (a *API) Register(root chi.Router) {
 			a.telemetryID.Register(r)
 			a.systemInstall.Register(r)
 			a.computerUse.Register(r)
-			a.approvals.Register(r)
+			a.dictation.Register(r)
 			a.agentAuth.Register(r)
 			a.agentMCP.Register(r)
 			a.linkPreview.Register(r)
@@ -617,8 +630,8 @@ func (a *API) Register(root chi.Router) {
 			// Sibling REST controllers plug in here.
 		})
 		// Long-lived streams intentionally bypass the REST timeout middleware.
+		a.dictation.RegisterStreams(r)
 		a.notifications.RegisterStream(r)
-		a.approvals.RegisterStream(r)
 		a.codexAccounts.RegisterStreams(r)
 		a.sessions.RegisterStreams(r)
 		a.events.Register(r)
@@ -662,6 +675,7 @@ func attachmentUploadRoute(req *http.Request) bool {
 		"/api/v1/sessions/{sessionId}/send",
 		"/api/v1/sessions/{sessionId}/conversation/messages",
 		"/api/v1/sessions/{sessionId}/provider-switch",
+		"/api/v1/sessions/{sessionId}/conversation/fresh-session",
 		"/api/v1/sessions/{sessionId}/conversation/steer",
 		"/api/v1/sessions/{sessionId}/conversation/steer-or-send",
 		"/api/v1/sessions/{sessionId}/conversation/turns/{turnId}/queue/edit",
@@ -796,4 +810,11 @@ func artifactSnapshots(dataDir string) *artifactsnapshot.Store {
 func sessionOwners(sessions controllers.SessionService) controllers.SessionOwners {
 	owners, _ := sessions.(controllers.SessionOwners)
 	return owners
+}
+
+func routinePauser(projects any) controllers.RoutinePauser {
+	if p, ok := projects.(controllers.RoutinePauser); ok {
+		return p
+	}
+	return nil
 }

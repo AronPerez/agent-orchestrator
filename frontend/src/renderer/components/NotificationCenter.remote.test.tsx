@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { aoBridge } from "../lib/bridge";
 import type { NotificationDTO, NotificationListStatus, NotificationsPage } from "../lib/notifications";
+import { useNotificationPreferencesStore } from "../stores/notification-preferences-store";
 import { NotificationCenter, NotificationRuntime } from "./NotificationCenter";
 import { TooltipProvider } from "./ui/tooltip";
 
@@ -117,6 +118,7 @@ beforeEach(() => {
 	remoteWorkspaceFailed = false;
 	remoteTerminatedA = false;
 	remoteErrorB = false;
+	useNotificationPreferencesStore.setState({ enabled: true, filters: { mutedKinds: [], mutedSources: [] }, loaded: true });
 	mocks.markLocal.mockResolvedValue(1);
 	mocks.decisionInbox.mockReturnValue({
 		entries: [], isLoading: false, loadFailed: false, pending: undefined, answerError: undefined,
@@ -262,6 +264,20 @@ it("loads and acknowledges older notifications from the correct host", async () 
 	expect(screen.queryByRole("button", { name: "Load earlier from Host A" })).not.toBeInTheDocument();
 	await userEvent.click(screen.getByRole("button", { name: "Clear notification: Host A: Older A ping" }));
 	await waitFor(() => expect(screen.queryByText("Older A ping")).not.toBeInTheDocument());
+});
+
+it("still offers older notifications from a host when every loaded row is hidden", async () => {
+	nextCursorA = "older-a";
+	useNotificationPreferencesStore.setState({ filters: { mutedKinds: ["needs_input"], mutedSources: [] } });
+	render(
+		<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+			<TooltipProvider><NotificationCenter /></TooltipProvider>
+		</QueryClientProvider>,
+	);
+	await userEvent.click(screen.getByRole("button", { name: "Notifications" }));
+
+	expect(await screen.findByRole("button", { name: "Load earlier from Host A" })).toBeInTheDocument();
+	expect(screen.queryByText("No notifications yet")).not.toBeInTheDocument();
 });
 
 it("drops older pages when polling moves the first-page cursor", async () => {
@@ -452,4 +468,34 @@ it("keeps alerting when a paginated remote host sends an unparsable timestamp", 
 	view.rerender(runtime());
 	await waitFor(() => expect(shown).toHaveBeenCalledWith(expect.objectContaining({ id: "remote-notification:host-a:also-malformed" })));
 	expect(shown).toHaveBeenCalledTimes(1);
+});
+
+it("still alerts remote decision_needed and session_stalled while preferences load or mute other and source", async () => {
+	const shown = vi.spyOn(aoBridge.notifications, "show").mockResolvedValue(undefined);
+	useNotificationPreferencesStore.setState({
+		loaded: false,
+		enabled: true,
+		filters: { mutedKinds: ["other"], mutedSources: ["remote:host-a"] },
+	});
+	remoteA = [{ ...hostA, id: "initial" }];
+	remoteB = [];
+	const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+	const runtime = () => <QueryClientProvider client={queryClient}><NotificationRuntime /></QueryClientProvider>;
+	const view = render(runtime());
+
+	const decisionRow: NotificationDTO = {
+		...hostA,
+		id: "rem-dec",
+		type: "decision_needed",
+		target: { kind: "decision", sessionId: "", callId: "dec_rem_1", originHostId: "host-a" },
+	};
+	const stalledRow: NotificationDTO = { ...hostA, id: "rem-stalled", type: "session_stalled" };
+	const upstreamRow: NotificationDTO = { ...hostA, id: "rem-input", type: "needs_input" };
+	remoteA = [decisionRow, stalledRow, upstreamRow, ...remoteA];
+	view.rerender(runtime());
+
+	await waitFor(() => expect(shown).toHaveBeenCalledTimes(2));
+	expect(shown).toHaveBeenCalledWith(expect.objectContaining({ id: "decision:dec_rem_1", type: "decision_needed" }));
+	expect(shown).toHaveBeenCalledWith(expect.objectContaining({ id: "remote-notification:host-a:rem-stalled", type: "session_stalled" }));
+	expect(shown).not.toHaveBeenCalledWith(expect.objectContaining({ id: "remote-notification:host-a:rem-input" }));
 });

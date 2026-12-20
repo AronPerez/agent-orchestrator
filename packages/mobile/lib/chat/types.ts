@@ -340,6 +340,7 @@ export type ConversationSnapshot = {
 };
 
 export type ChatModel = {
+	unavailableReason?: string;
 	id: string;
 	displayName: string;
 	description?: string;

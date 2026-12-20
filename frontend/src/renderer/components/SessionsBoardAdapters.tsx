@@ -13,7 +13,7 @@ import {
 	type BoardUsagePresentation,
 	type ProductUITranslator,
 } from "@aoagents/product-ui";
-import { AlertTriangle, Archive, Check, Copy, File, GitBranch, LoaderCircle, RotateCcw, Share2, Trash2 } from "@/components/app-icons";
+import { AlertTriangle, Archive, Check, Copy, File, GitBranch, RotateCcw, Share2, Trash2 } from "@/components/app-icons";
 import type { MessageKey } from "../i18n";
 import { apiClient, apiErrorMessage } from "../lib/api-client";
 import { aoBridge } from "../lib/bridge";
@@ -226,33 +226,18 @@ export function SessionPreviewCardAdapter({
 
 
 export function ArchivedSessionCardAdapter({
-	compact = false,
-	hidePullRequestProgress = false,
 	hideTerminatedStatus = false,
 	isRestoreDisabled,
-	onDelete,
-	onOpen,
 	isRestoring,
 	restoreAction,
 	restoreError,
-	selected,
 	session,
 }: {
-	/** The archive grid's dense card: branch, PRs and time on one line. */
-	compact?: boolean;
-	/** Drops the "1 of 1 PR merged" line; the PR links already say it. */
-	hidePullRequestProgress?: boolean;
 	hideTerminatedStatus?: boolean;
 	isRestoreDisabled: boolean;
-	/** Asks the host to confirm the delete, for a card inside a list that owns its keys. */
-	onDelete?: () => void;
-	/** Opens the session on click, making this a live board card (hover, menu). */
-	onOpen?: () => void;
 	isRestoring: boolean;
 	restoreAction: (event: MouseEvent<HTMLButtonElement>) => void;
 	restoreError?: string;
-	/** The list's selection, which then replaces the card's own hover fill. */
-	selected?: boolean;
 	session: WorkspaceSession;
 }) {
 	const { t } = useTranslation();
@@ -261,13 +246,6 @@ export function ArchivedSessionCardAdapter({
 	const contentExpired = useSessionContentExpired(session.cloud ? session.id : undefined);
 	return (
 		<DesktopSessionCard
-			compact={compact}
-			// A grid of many archived cards shows the PRs each session recorded
-			// (and any summary already cached) instead of fetching and polling
-			// one SCM summary per card.
-			live={!compact}
-			selected={selected}
-			hidePullRequestProgress={hidePullRequestProgress}
 			hideTerminatedStatus={hideTerminatedStatus}
 			action={
 				<div className="flex items-center">
@@ -281,7 +259,7 @@ export function ArchivedSessionCardAdapter({
 						/>
 					)}
 					{/* The control plane owns a cloud session's record; this daemon cannot delete it. */}
-					{session.cloud ? null : <ArchiveDeleteButton isDisabled={isRestoreDisabled || isRestoring} onRequest={onDelete} session={session} />}
+					{session.cloud ? null : <ArchiveDeleteButton isDisabled={isRestoreDisabled || isRestoring} session={session} />}
 				</div>
 			}
 			branchAction={
@@ -302,8 +280,7 @@ export function ArchivedSessionCardAdapter({
 					<ArchiveRestoreError message={contentExpired ? t("restoreUnavailable.contentExpired") : restoreError} />
 				)
 			}
-			interactive={Boolean(onOpen)}
-			onOpen={onOpen}
+			interactive={false}
 			session={session}
 		/>
 	);
@@ -316,9 +293,7 @@ function DesktopSessionCard({
 	participants,
 	action,
 	branchAction,
-	compact = false,
 	footer,
-	hidePullRequestProgress = false,
 	hideTerminatedStatus = false,
 	holdsSlot = false,
 	interactive = true,
@@ -331,7 +306,6 @@ function DesktopSessionCard({
 	onOpenPR,
 	onShare,
 	onTerminate,
-	selected,
 	session,
 	still = false,
 }: {
@@ -339,9 +313,7 @@ function DesktopSessionCard({
 	branchAction?: ReactNode;
 	collision?: BoardCollision;
 	collisionScanState?: ProjectOverlapScanState;
-	compact?: boolean;
 	footer?: ReactNode;
-	hidePullRequestProgress?: boolean;
 	hideTerminatedStatus?: boolean;
 	holdsSlot?: boolean;
 	interactive?: boolean;
@@ -356,7 +328,6 @@ function DesktopSessionCard({
 	onOpenPR?: (url: string, section?: PRTabSection) => void;
 	onShare?: () => void;
 	onTerminate?: (choice: SessionArchiveChoice) => void;
-	selected?: boolean;
 	session: WorkspaceSession;
 	participants?: readonly SessionPerson[];
 	me?: string;
@@ -418,16 +389,12 @@ function DesktopSessionCard({
 									// Always open the confirm; the modal owns its own dismissal.
 									setConfirmOpen(true);
 								}}
-								disabled={termination.isPending}
+								loading={termination.isPending}
 								size="icon-sm"
 								type="button"
 								variant="quiet"
 							>
-								{termination.isPending ? (
-									<LoaderCircle className="size-icon-sm animate-spin" aria-hidden="true" />
-								) : (
-									<Archive className="size-icon-sm" aria-hidden="true" />
-								)}
+								<Archive className="size-icon-sm" aria-hidden="true" />
 							</Button>
 						</span>
 					</TooltipTrigger>
@@ -516,7 +483,6 @@ function DesktopSessionCard({
 			branchAction={branchAction}
 			branchLabel={sessionBranchPresentation(session).naming ? <BranchNamingLabel /> : undefined}
 			branchIcon={<GitBranch aria-hidden="true" className="size-icon-xs shrink-0" />}
-			compact={compact}
 			error={termination.error ?? undefined}
 			externalLink={openPRFor ? SessionCardLink : ProductExternalLink}
 			footer={
@@ -529,7 +495,7 @@ function DesktopSessionCard({
 				formatTime: formatTimeCompact,
 				intakeIssue: (id) => t("shell.intakeIssue", { id }),
 				issue: (id) => t("shell.issueLink", { id }),
-				pr: hidePullRequestProgress ? { ...pullRequestLabels(t), progress: undefined } : pullRequestLabels(t),
+				pr: pullRequestLabels(t),
 				timeLeft: formatContractTimeLeft,
 				updatedAt: (timestamp: string) =>
 					t("shell.lastMessageAt", { time: formatTimeCompact(timestamp) }),
@@ -572,7 +538,6 @@ function DesktopSessionCard({
 					? hideTerminatedCardStatus(toBoardSessionPresentation(session, issue))
 					: withSharedWorkStatus(toBoardSessionPresentation(session, issue), participants, me, t)
 			}
-			selected={selected}
 			still={still}
 			translate={translate}
 		/>
@@ -614,7 +579,7 @@ function DesktopSessionCard({
 }
 
 /** A card has no title to edit in place, so the board renames through a small dialog. */
-function SessionRenameDialog({
+export function SessionRenameDialog({
 	onOpenChange,
 	open,
 	session,
@@ -956,12 +921,9 @@ function toResourcePresentation(
  */
 function ArchiveDeleteButton({
 	isDisabled,
-	onRequest,
 	session,
 }: {
 	isDisabled: boolean;
-	/** When set, the host shows the confirm instead of this button. */
-	onRequest?: () => void;
 	session: WorkspaceSession;
 }) {
 	const { t } = useTranslation();
@@ -979,8 +941,7 @@ function ArchiveDeleteButton({
 							disabled={isDisabled}
 							onClick={(event) => {
 								event.stopPropagation();
-								if (onRequest) onRequest();
-								else setOpen(true);
+								setOpen(true);
 							}}
 							type="button"
 						>
@@ -990,7 +951,7 @@ function ArchiveDeleteButton({
 				</TooltipTrigger>
 				<TooltipContent side="top">{t("shell.deleteSession")}</TooltipContent>
 			</Tooltip>
-			{onRequest ? null : <DeleteArchivedSessionDialog onOpenChange={setOpen} open={open} session={session} />}
+			<DeleteArchivedSessionDialog onOpenChange={setOpen} open={open} session={session} />
 		</>
 	);
 }
@@ -1067,7 +1028,8 @@ export function DeleteArchivedSessionDialog({
 		<ConfirmDialog
 			busy={deleting}
 			confirmAriaLabel={t("deleteSession.confirmAria")}
-			confirmLabel={deleting ? t("deleteSession.deleting") : t("deleteSession.confirm")}
+			busyLabel={t("deleteSession.deleting")}
+			confirmLabel={t("deleteSession.confirm")}
 			description={body}
 			destructive
 			error={error}
@@ -1123,11 +1085,12 @@ function ArchiveRestoreButton({
 						className="size-control-board-sm"
 						size="none"
 						variant="quiet"
+						loading={isRestoring}
 						disabled={isDisabled}
 						onClick={onClick}
 						type="button"
 					>
-						<RotateCcw className={cn("size-icon-sm", isRestoring && "animate-spin")} aria-hidden="true" />
+						<RotateCcw className="size-icon-sm" aria-hidden="true" />
 					</Button>
 				</span>
 			</TooltipTrigger>

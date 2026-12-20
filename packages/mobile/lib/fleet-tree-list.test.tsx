@@ -17,6 +17,7 @@ const fixtures = vi.hoisted(() => ({
 	},
 	app: {
 		kill: vi.fn(async () => {}), renameWorker: vi.fn(async () => {}), setWorkerPinned: vi.fn(async () => {}),
+		setWorkerRead: vi.fn(async () => {}),
 		restore: vi.fn(async () => {}), resumeAgent: vi.fn(async () => {}), configForHost: vi.fn(),
 		connection: "open", currentHostId: "box", hostStates: [], projects: [], allProjects: [],
 	},
@@ -534,5 +535,26 @@ describe("FleetTreeList", () => {
 		expect(Object.keys(saved)).toHaveLength(2_000);
 		expect(saved["old-0"]).toBeUndefined();
 		expect(Object.values(saved)).toContain(false);
+	});
+
+	it("passes replyAt before hostId to setWorkerRead and skips read without replyAt", async () => {
+		fixtures.app.setWorkerRead.mockClear();
+		const replyAt = "2026-12-19T12:00:00Z";
+		const target = worker("Target", { replyAt });
+		const noReply = worker("NoReply", { replyAt: undefined });
+		const view = render([target, noReply]);
+		const rows = view.root.findAllByType("WorkerListRow" as never);
+		const targetRow = rows.find((row) => row.props.session.id === target.id)!;
+		const noReplyRow = rows.find((row) => row.props.session.id === noReply.id)!;
+
+		await act(async () => { await targetRow.props.onSetRead(true); });
+		expect(fixtures.app.setWorkerRead).toHaveBeenCalledWith(target.id, true, replyAt, "box");
+
+		await act(async () => { await targetRow.props.onSetRead(false); });
+		expect(fixtures.app.setWorkerRead).toHaveBeenCalledWith(target.id, false, replyAt, "box");
+
+		fixtures.app.setWorkerRead.mockClear();
+		await act(async () => { await noReplyRow.props.onSetRead(true); });
+		expect(fixtures.app.setWorkerRead).not.toHaveBeenCalled();
 	});
 });

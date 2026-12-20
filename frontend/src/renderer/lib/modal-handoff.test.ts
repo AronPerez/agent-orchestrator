@@ -21,7 +21,6 @@ const beginModalHandoff = () => {
 	running.push(end);
 	return end;
 };
-
 afterEach(() => {
 	for (const end of running.splice(0)) end();
 	vi.useRealTimers();

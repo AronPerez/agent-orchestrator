@@ -95,7 +95,7 @@ describe("a host's connectors", () => {
 		renderSection("box-a");
 		expect(await screen.findByText("Linear on box A")).toBeInTheDocument();
 		expect(screen.queryByText("Linear on this computer")).not.toBeInTheDocument();
-		expect(local).not.toHaveBeenCalled();
+		expect(local.mock.calls.map((call) => (call as unknown[])[0]).filter((path) => path !== "/api/v1/link-preview")).toEqual([]);
 		expect(screen.getByRole("button", { name: "Host" })).toHaveTextContent("BOX-A");
 		expect(screen.getByText(/every new session on BOX-A gets/)).toBeInTheDocument();
 		await userEvent.setup().click(within(row("linear")).getByRole("button", { name: "Actions for Linear on box A" }));

@@ -394,7 +394,7 @@ describe("idle evidence", () => {
 			reportDaemonFailure: vi.fn(), disposeBrowserRuntimeLink: vi.fn(), disposeBrowserStreamLink: vi.fn(),
 			sideStateTimer: undefined, telemetryIdentity: { invalidate: vi.fn(), flush: vi.fn() },
 			getShellWebContents: () => undefined, browserViewHost: undefined, daemonProcess: undefined, appRunId: "launch",
-			sideLaunchRecovery: { setAttachment: vi.fn(() => false), status: "unavailable" }, sideCloseController: { setAttachment: vi.fn() }, clearInterval,
+			sideLaunchRecovery: { setAttachment: vi.fn(() => false), status: "unavailable" }, sideCloseController: { setAttachment: vi.fn() }, clearSideStateBackstop: vi.fn(), clearInterval,
 		};
 		runInNewContext(transpile(main.slice(start, main.indexOf("\nconst MAX_DAEMON_OUTPUT", start)), { target: ScriptTarget.ES2022 }), context);
 		const setStatus = (context as typeof context & { setDaemonStatus(status: unknown): void }).setDaemonStatus;
