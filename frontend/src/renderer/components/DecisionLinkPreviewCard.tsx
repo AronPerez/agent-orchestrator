@@ -2,12 +2,11 @@ import { useTranslation } from "react-i18next";
 import { useDecisionDetail } from "../hooks/useDecisionInbox";
 import { parseDecisionLink } from "../lib/decision-links";
 import type { DecisionCall } from "../lib/decision-inbox";
-import { cn } from "../lib/utils";
-import { HoverCardContent } from "./ui/hover-card";
+import { PreviewHoverCardContent } from "./ui/preview-card";
 import { Skeleton } from "./ui/skeleton";
 import { DecisionStateDot, decisionStateLabel } from "./DecisionStateLabel";
 
-const CARD_CLASS = "w-64 max-h-48 overflow-y-auto p-2";
+const CARD_CLASS = "w-64 max-h-48 overflow-y-auto";
 
 /** Project and work stream, as the call recorded them. */
 export function decisionPlace(call: DecisionCall): string {
@@ -31,10 +30,10 @@ export function DecisionLinkPreviewCard({ href, onOpen }: { href: string; onOpen
 	const call = detail.data?.call;
 	if (target && call) {
 		return (
-			<HoverCardContent
+			<PreviewHoverCardContent
 				collisionPadding={8}
 				sideOffset={6}
-				className={cn(CARD_CLASS, onOpen && "transition-colors hover:bg-accent")}
+				className={CARD_CLASS}
 				onClick={onOpen}
 			>
 				<div className="space-y-1" role="status" aria-label={`${call.title}, ${decisionStateLabel(call.state, t)}`}>
@@ -46,29 +45,29 @@ export function DecisionLinkPreviewCard({ href, onOpen }: { href: string; onOpen
 						<span className="min-w-0 truncate text-muted-foreground">{decisionOwner(call)}</span>
 					</div>
 				</div>
-			</HoverCardContent>
+			</PreviewHoverCardContent>
 		);
 	}
 	if (target && detail.isLoading) {
 		return (
-			<HoverCardContent collisionPadding={8} sideOffset={6} className={CARD_CLASS}>
+			<PreviewHoverCardContent collisionPadding={8} sideOffset={6} className={CARD_CLASS}>
 				<div role="status" aria-label={t("decisions.loadingDecision")} className="space-y-1.5">
 					<Skeleton className="h-3 w-40" />
 					<Skeleton className="h-2.5 w-28" />
 				</div>
-			</HoverCardContent>
+			</PreviewHoverCardContent>
 		);
 	}
 	if (target && detail.isError) {
 		return (
-			<HoverCardContent collisionPadding={8} sideOffset={6} className={CARD_CLASS}>
+			<PreviewHoverCardContent collisionPadding={8} sideOffset={6} className={CARD_CLASS}>
 				<p role="alert" className="text-xs font-medium text-foreground">{t("decisions.loadFailedOne")}</p>
-			</HoverCardContent>
+			</PreviewHoverCardContent>
 		);
 	}
 	return (
-		<HoverCardContent collisionPadding={8} sideOffset={6} className={CARD_CLASS}>
+		<PreviewHoverCardContent collisionPadding={8} sideOffset={6} className={CARD_CLASS}>
 			<p role="status" className="text-xs font-medium text-foreground">{t("decisions.linkUnavailable")}</p>
-		</HoverCardContent>
+		</PreviewHoverCardContent>
 	);
 }

@@ -6,7 +6,7 @@ import { decisionOptionRequiresNote, type DecisionInboxAnswer, type DecisionInbo
 import { cn } from "../lib/utils";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
-import { Label } from "./ui/label";
+import { MutedLabel } from "./ui/compact-fields";
 
 type DecisionInboxProps = {
 	entries: DecisionInboxEntry[];
@@ -117,7 +117,7 @@ export function DecisionInbox({
 													if (trimmedNote) onAnswer(entry, optionNumber, trimmedNote);
 												}}
 											>
-												<Label className="mb-1.5 text-caption text-muted-foreground" htmlFor={noteId}>{t("workbench.changes")}</Label>
+												<MutedLabel size="caption" className="mb-1.5" htmlFor={noteId}>{t("workbench.changes")}</MutedLabel>
 												<Input
 													autoComplete="off"
 													disabled={disabled}
