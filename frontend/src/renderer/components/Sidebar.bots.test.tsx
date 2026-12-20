@@ -113,7 +113,7 @@ describe("Sidebar with bot sessions", () => {
 		state.botsExperience = true;
 		renderSidebar();
 		const bots = document.querySelector("[data-bots-section]")!;
-		expect(bots).toContainElement(screen.getByRole("button", { name: "Open Login bot" }));
+		expect(bots).toContainElement(screen.getByRole("treeitem", { name: "Open Login bot" }));
 	});
 
 	it("shows no Bots section while Bots Experience is off", () => {

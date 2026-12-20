@@ -23,6 +23,7 @@ import { DeleteBotDialog } from "./DeleteBotDialog";
 
 /** What the sidebar's own section header takes, so this section's header matches the others. */
 export type BotsSectionHeaderProps = {
+	hasChildren?: boolean;
 	label: string;
 	open: boolean;
 	onToggle: () => void;
@@ -119,6 +120,7 @@ function BotsSection({ renderHeader }: { renderHeader: (props: BotsSectionHeader
 		select: (state) => /^\/bots\/([^/]+)$/.exec(state.location.pathname)?.[1],
 	});
 	const list = bots.data ?? [];
+	const deleting = useBotPendingStore((state) => state.deleting);
 	// No bots, no section: New bot is in the Projects "+" and the command palette.
 	if (list.length === 0) return null;
 
@@ -132,6 +134,7 @@ function BotsSection({ renderHeader }: { renderHeader: (props: BotsSectionHeader
 			<div className="shrink-0">
 				{renderHeader({
 					label: t("bots.sidebar.title"),
+					hasChildren: list.some((bot) => !deleting[bot.id]),
 					open,
 					onToggle: () => {
 						setOpen(!open);
@@ -214,7 +217,7 @@ function LiveBotRow({ bot, active }: { bot: Bot; active: boolean }) {
 	];
 
 	return (
-		<li>
+		<li role="presentation">
 			<ContextMenu>
 				<ContextMenuTrigger asChild>
 					<div
@@ -230,6 +233,8 @@ function LiveBotRow({ bot, active }: { bot: Bot; active: boolean }) {
 							aria-current={active ? "page" : undefined}
 							aria-label={t("bots.sidebar.open", { name: bot.name })}
 							data-sidebar-nav-row="bot"
+							role="treeitem"
+							aria-level={2}
 							data-telemetry-id="sidebar.bot_row"
 							className="relative z-[1] flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg px-2.5 text-left outline-hidden focus-visible:ring-2 focus-visible:ring-sidebar-ring group-hover/bot-row:pr-9 group-focus-within/bot-row:pr-9"
 							onClick={() => void navigate({ to: "/bots/$botId", params: { botId: bot.id } })}

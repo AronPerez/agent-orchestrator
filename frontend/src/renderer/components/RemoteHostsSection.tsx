@@ -112,7 +112,7 @@ export function RemoteHostsSection({ hosts, workspaces, failedHostIds = [], rend
 			const reason = offline ? offlineReason(host, t) : failed ? t("remoteHosts.loadFailed") : undefined;
 			const showReason = offline && retried.has(host.hostId);
 			return <Fragment key={host.url}>
-				{projects.length === 0 ? <SidebarMenuItem data-host-id={host.hostId} data-sidebar-nav-box="">
+				{projects.length === 0 ? <SidebarMenuItem role="presentation" data-host-id={host.hostId} data-sidebar-nav-box="">
 					<SidebarMenuButton
 						aria-label={offline || failed ? t("remote.retryHost", { label: host.label }) : undefined}
 						aria-busy={connecting || undefined}

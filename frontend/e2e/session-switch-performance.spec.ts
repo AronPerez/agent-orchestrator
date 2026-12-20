@@ -15,7 +15,7 @@ test("production first opens and session revisits", async ({ page, browser }, te
 	await installSessionSwitchFixture(page);
 	await page.goto("/#/projects/fake-proj");
 	await page.getByRole("button", { name: "Show 4 more agents", exact: true }).click();
-	await page.getByRole("button", { name: "Open Bench 0", exact: true }).waitFor();
+	await page.getByRole("treeitem", { name: "Open Bench 0", exact: true }).waitFor();
 	await page.mouse.move(0, 0);
 	// Let the existing idle chunk preload run before the first session open.
 	await page.waitForTimeout(2500);

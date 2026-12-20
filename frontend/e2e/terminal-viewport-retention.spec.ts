@@ -217,7 +217,7 @@ async function waitForAttached(page: Page, label: string): Promise<void> {
 }
 
 async function openSession(page: Page, title: string): Promise<void> {
-	await page.getByRole("button", { name: `Open ${title}`, exact: true }).click();
+	await page.getByRole("treeitem", { name: `Open ${title}`, exact: true }).click();
 	await expect(activeTerminal(page)).toBeVisible();
 	await expect(
 		page

@@ -1377,9 +1377,9 @@ describe("Sidebar", () => {
 
 		expect(navigateMock).toHaveBeenCalledWith({ to: "/sessions" });
 		// The archive button doesn't toggle the section; its wrapper's padding does.
-		expect(screen.getByRole("button", { name: "Scratchpad" })).toHaveAttribute("aria-expanded", "true");
+		expect(screen.getByRole("treeitem", { name: "Scratchpad" })).toHaveAttribute("aria-expanded", "true");
 		fireEvent.click(archiveAction as HTMLElement);
-		expect(screen.getByRole("button", { name: "Scratchpad" })).toHaveAttribute("aria-expanded", "false");
+		expect(screen.getByRole("treeitem", { name: "Scratchpad" })).toHaveAttribute("aria-expanded", "false");
 	});
 
 	it("opens a new ad hoc agent directly from the ad hoc row action", async () => {
@@ -1447,7 +1447,7 @@ describe("Sidebar", () => {
 		});
 
 		// Section header, not a project row.
-		expect(screen.getByRole("button", { name: "Scratchpad" })).toBeInTheDocument();
+		expect(screen.getByRole("treeitem", { name: "Scratchpad" })).toBeInTheDocument();
 		expect(document.querySelector(`li[data-project-id="${STANDALONE_WORKSPACE_ID}"]`)).toBeNull();
 		const section = document.querySelector("[data-scratchpad-section]")!;
 		expect(section).toContainElement(screen.getByText("baby"));
@@ -1455,7 +1455,7 @@ describe("Sidebar", () => {
 		expect(screen.queryByRole("button", { name: /show (more|fewer) agents/i })).not.toBeInTheDocument();
 		expect(screen.getByTestId("sidebar-projects-scroller")).toContainElement(screen.getByText("baby"));
 
-		expect(screen.getByRole("button", { name: "Projects" }).compareDocumentPosition(section) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		expect(screen.getByRole("treeitem", { name: "Projects" }).compareDocumentPosition(section) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 	});
 
 	it("optically centers the Project and Scratchpad header add icons", () => {
@@ -1642,7 +1642,7 @@ describe("Sidebar", () => {
 		const section = document.querySelector("[data-scratchpad-section]") as HTMLElement;
 		expect(section).not.toBeNull();
 		expect(within(section).queryByText("Fix the flake")).toBeNull();
-		await user.click(within(section).getByRole("button", { name: "Archived sessions, 1" }));
+		await user.click(within(section).getByRole("treeitem", { name: "Archived sessions, 1" }));
 		expect(navigateMock).toHaveBeenCalledWith({ to: "/sessions" });
 		cleanup();
 
@@ -1694,7 +1694,7 @@ describe("Sidebar", () => {
 		});
 
 		const section = document.querySelector("[data-scratchpad-section]") as HTMLElement;
-		expect(within(section).getByRole("button", { name: "Sessions" })).toBeInTheDocument();
+		expect(within(section).getByRole("treeitem", { name: "Sessions" })).toBeInTheDocument();
 		expect(within(section).queryByText("Refused start")).toBeNull();
 		expect(document.querySelector('li[data-project-id="agent-refused"]')).toBeNull();
 		await user.click(within(section).getByRole("button", { name: "Project actions for Sessions · This computer" }));
@@ -1718,10 +1718,10 @@ describe("Sidebar", () => {
 			],
 		});
 
-		await user.click(screen.getByRole("button", { name: "Scratchpad" }));
+		await user.click(screen.getByRole("treeitem", { name: "Scratchpad" }));
 		expect(screen.queryByText("baby")).not.toBeInTheDocument();
 
-		await user.click(screen.getByRole("button", { name: "Scratchpad" }));
+		await user.click(screen.getByRole("treeitem", { name: "Scratchpad" }));
 		expect(screen.getByText("baby")).toBeInTheDocument();
 	});
 
@@ -1739,7 +1739,7 @@ describe("Sidebar", () => {
 			},
 		];
 		renderSidebar({ workspaces });
-		await user.click(screen.getByRole("button", { name: "Scratchpad" }));
+		await user.click(screen.getByRole("treeitem", { name: "Scratchpad" }));
 		const saved = window.localStorage.getItem("ao.sidebar.sections");
 		expect(JSON.parse(saved ?? "null")).toMatchObject({ scratchpad: false });
 		cleanup();
@@ -2255,7 +2255,7 @@ describe("Sidebar", () => {
 	it("offers to move the owner's Cloud session to this computer, and not a guest's", async () => {
 		const own: WorkspaceSummary = { ...workspace, kind: "cloud", cloudOrgId: "org-mine", sessions: [{ ...session, cloud: { orgId: "org-mine", createdByUserId: "user-me" } }] };
 		renderSidebar({ workspaces: [own], expandedProjectIds: ["proj-1"] });
-		fireEvent.contextMenu(screen.getByRole("button", { name: "Open fix login" }));
+		fireEvent.contextMenu(screen.getByRole("treeitem", { name: "Open fix login" }));
 		const user = userEvent.setup();
 		expect(await screen.findByRole("menuitem", { name: "Move to this computer…" })).toBeInTheDocument();
 		expect(screen.queryByRole("menuitem", { name: "Move to" })).toBeNull();
@@ -2270,7 +2270,7 @@ describe("Sidebar", () => {
 		// A teammate's session in the same organization is theirs to move.
 		const teammates: WorkspaceSummary = { ...own, sessions: [{ ...session, cloud: { orgId: "org-mine", createdByUserId: "user-other" } }] };
 		renderSidebar({ workspaces: [teammates], expandedProjectIds: ["proj-1"] });
-		fireEvent.contextMenu(screen.getByRole("button", { name: "Open fix login" }));
+		fireEvent.contextMenu(screen.getByRole("treeitem", { name: "Open fix login" }));
 		expect((await screen.findAllByRole("menuitem")).length).toBeGreaterThan(0);
 		expect(screen.queryByRole("menuitem", { name: "Move to" })).toBeNull();
 		cleanup();
@@ -2278,7 +2278,7 @@ describe("Sidebar", () => {
 		cloudMove.features = [];
 		try {
 			renderSidebar({ workspaces: [own], expandedProjectIds: ["proj-1"] });
-			fireEvent.contextMenu(screen.getByRole("button", { name: "Open fix login" }));
+			fireEvent.contextMenu(screen.getByRole("treeitem", { name: "Open fix login" }));
 			expect((await screen.findAllByRole("menuitem")).length).toBeGreaterThan(0);
 			expect(screen.queryByRole("menuitem", { name: "Move to" })).toBeNull();
 		} finally {
@@ -2287,7 +2287,7 @@ describe("Sidebar", () => {
 		cleanup();
 		const shared: WorkspaceSummary = { ...workspace, kind: "cloud", cloudOrgId: "org-elsewhere", shared: {}, sessions: [{ ...session, cloud: { orgId: "org-elsewhere", shared: true } }] };
 		renderSidebar({ workspaces: [shared], expandedProjectIds: ["proj-1"] });
-		fireEvent.contextMenu(screen.getByRole("button", { name: "Open fix login" }));
+		fireEvent.contextMenu(screen.getByRole("treeitem", { name: "Open fix login" }));
 		expect(screen.queryByRole("menuitem", { name: "Move to" })).toBeNull();
 	});
 
@@ -2360,7 +2360,7 @@ describe("Sidebar", () => {
 			shared: { sessions: { [session.id]: { byName: "Alice" } } }, sessions: [own],
 		};
 		renderSidebar({ workspaces: [shared], expandedProjectIds: ["proj-1"] });
-		fireEvent.contextMenu(screen.getByRole("button", { name: "Open fix login" }));
+		fireEvent.contextMenu(screen.getByRole("treeitem", { name: "Open fix login" }));
 		await userEvent.click(await screen.findByRole("menuitem", { name: "Leave session" }));
 		expect(useUiStore.getState().leaveShareTarget).toEqual({
 			kind: "session", orgId: "org-elsewhere", projectId: "proj-1", sessionId: session.id, name: "fix login",
@@ -2371,7 +2371,7 @@ describe("Sidebar", () => {
 			sessions: [{ ...session, cloud: { orgId: "org-elsewhere", shared: true } }],
 		};
 		renderSidebar({ workspaces: [viaProject], expandedProjectIds: ["proj-1"] });
-		fireEvent.contextMenu(screen.getByRole("button", { name: "Open fix login" }));
+		fireEvent.contextMenu(screen.getByRole("treeitem", { name: "Open fix login" }));
 		expect(screen.queryByRole("menuitem", { name: "Leave session" })).toBeNull();
 	});
 
@@ -3293,9 +3293,9 @@ describe("Sidebar", () => {
 				],
 			}],
 		});
-		const rows = within(screen.getByTestId("session-list-proj-1")).getAllByRole("button", { name: /^Open / });
+		const rows = within(screen.getByTestId("session-list-proj-1")).getAllByRole("treeitem", { name: /^Open / });
 		expect(rows.map((row) => row.getAttribute("aria-label"))).toEqual(["Open fix login · Bottom of a PR stack", "Open settings page · Stacked on #7"]);
-		expect(screen.getByRole("button", { name: "Open settings page · Stacked on #7" })).toBeInTheDocument();
+		expect(screen.getByRole("treeitem", { name: "Open settings page · Stacked on #7" })).toBeInTheDocument();
 		expect(screen.getAllByTestId("sidebar-stack-elbow")).toHaveLength(1);
 	});
 
@@ -3304,7 +3304,7 @@ describe("Sidebar", () => {
 		const workspaceWithSession = { ...workspace, sessions: [session] };
 		renderSidebar({ workspaces: [workspaceWithSession] });
 
-		await user.dblClick(screen.getByRole("button", { name: "Open fix login" }));
+		await user.dblClick(screen.getByRole("treeitem", { name: "Open fix login" }));
 		expect(navigateMock).toHaveBeenCalledTimes(1);
 		const input = screen.getByLabelText("Rename fix login");
 		await user.clear(input);
@@ -3317,7 +3317,7 @@ describe("Sidebar", () => {
 	it("still opens a session after an unpaired single click", async () => {
 		renderSidebar({ workspaces: [{ ...workspace, sessions: [session] }] });
 
-		fireEvent.click(screen.getByRole("button", { name: "Open fix login" }), { detail: 1 });
+		fireEvent.click(screen.getByRole("treeitem", { name: "Open fix login" }), { detail: 1 });
 		expect(navigateMock).toHaveBeenCalledWith({
 			to: "/projects/$projectId/sessions/$sessionId",
 			params: { projectId: "proj-1", sessionId: "proj-1-1" },
@@ -3328,7 +3328,7 @@ describe("Sidebar", () => {
 		const user = userEvent.setup();
 		renderSidebar({ workspaces: [{ ...workspace, sessions: [session] }] });
 
-		fireEvent.contextMenu(screen.getByRole("button", { name: "Open fix login" }));
+		fireEvent.contextMenu(screen.getByRole("treeitem", { name: "Open fix login" }));
 		const renameItem = await screen.findByRole("menuitem", { name: "Rename fix login" });
 		const menu = renameItem.closest('[role="menu"]');
 		if (!menu) throw new Error("Session context menu not found");
@@ -3358,7 +3358,7 @@ describe("Sidebar", () => {
 		const user = userEvent.setup();
 		renderSidebar({ workspaces: [{ ...workspace, sessions: [session] }] });
 
-		fireEvent.contextMenu(screen.getByRole("button", { name: "Open fix login" }));
+		fireEvent.contextMenu(screen.getByRole("treeitem", { name: "Open fix login" }));
 		const menu = (await screen.findByRole("menuitem", { name: "Rename fix login" })).closest('[role="menu"]') as HTMLElement;
 		await waitFor(() => expect(menu).toContainElement(document.activeElement as HTMLElement));
 		await user.keyboard("r");
@@ -3372,7 +3372,7 @@ describe("Sidebar", () => {
 		const open = vi.spyOn(aoBridge.editorHandoff, "open");
 		renderSidebar({ workspaces: [{ ...workspace, sessions: [session] }] });
 
-		fireEvent.contextMenu(screen.getByRole("button", { name: "Open fix login" }));
+		fireEvent.contextMenu(screen.getByRole("treeitem", { name: "Open fix login" }));
 		await user.click(await screen.findByRole("menuitem", { name: "Open in" }));
 		const finder = await screen.findByRole("menuitem", { name: "Finder" });
 		const submenu = finder.closest('[role="menu"]');
@@ -3394,7 +3394,7 @@ describe("Sidebar", () => {
 		const user = userEvent.setup();
 		renderSidebar({ workspaces: [{ ...workspace, sessions: [session] }] });
 
-		fireEvent.contextMenu(screen.getByRole("button", { name: "Open fix login" }));
+		fireEvent.contextMenu(screen.getByRole("treeitem", { name: "Open fix login" }));
 		await user.click(await screen.findByRole("menuitem", { name: "Archive session" }));
 
 		expect(await screen.findByRole("dialog")).toBeInTheDocument();
@@ -3405,7 +3405,7 @@ describe("Sidebar", () => {
 	it("does not open the project menu when the session menu is right-clicked", async () => {
 		renderSidebar({ workspaces: [{ ...workspace, sessions: [session] }] });
 
-		fireEvent.contextMenu(screen.getByRole("button", { name: "Open fix login" }));
+		fireEvent.contextMenu(screen.getByRole("treeitem", { name: "Open fix login" }));
 		const renameItem = await screen.findByRole("menuitem", { name: "Rename fix login" });
 		fireEvent.contextMenu(renameItem);
 
@@ -3694,7 +3694,7 @@ describe("Sidebar", () => {
 
 		const section = document.querySelector<HTMLElement>("[data-scratchpad-section]")!;
 		expect(section).toBeInTheDocument();
-		expect(screen.getByRole("button", { name: "Scratchpad" })).toBeVisible();
+		expect(screen.getByRole("treeitem", { name: "Scratchpad" })).toBeVisible();
 		expect(section).toContainElement(screen.getByText("adhoc one"));
 		// Both sections sit in auto-sized grid rows: each takes its content height,
 		// spare space goes to whichever needs it, and a tie splits the column evenly.
@@ -3737,20 +3737,20 @@ describe("Sidebar", () => {
 		const user = userEvent.setup();
 		renderSidebar();
 
-		await user.click(screen.getByRole("button", { name: "Projects" }));
-		expect(screen.getByRole("button", { name: "Projects" })).toHaveAttribute("aria-expanded", "false");
+		await user.click(screen.getByRole("treeitem", { name: "Projects" }));
+		expect(screen.getByRole("treeitem", { name: "Projects" })).toHaveAttribute("aria-expanded", "false");
 		expect(screen.queryByTestId("sidebar-projects-scroller")).not.toBeInTheDocument();
 		expect(screen.queryByText("Project One")).not.toBeInTheDocument();
 
-		await user.click(screen.getByRole("button", { name: "Projects" }));
-		expect(screen.getByRole("button", { name: "Projects" })).toHaveAttribute("aria-expanded", "true");
+		await user.click(screen.getByRole("treeitem", { name: "Projects" }));
+		expect(screen.getByRole("treeitem", { name: "Projects" })).toHaveAttribute("aria-expanded", "true");
 		expect(screen.getByText("Project One")).toBeInTheDocument();
 		expect(screen.getByTestId("sidebar-projects-scroller")).toBeInTheDocument();
 		expect(screen.queryByRole("button", { name: /Show (more|fewer) projects/ })).not.toBeInTheDocument();
 
 		// The row's own padding beside the trailing + toggles it as well.
-		await user.click(screen.getByRole("button", { name: "Projects" }).parentElement as HTMLElement);
-		expect(screen.getByRole("button", { name: "Projects" })).toHaveAttribute("aria-expanded", "false");
+		await user.click(screen.getByRole("treeitem", { name: "Projects" }).parentElement as HTMLElement);
+		expect(screen.getByRole("treeitem", { name: "Projects" })).toHaveAttribute("aria-expanded", "false");
 	});
 
 	it("keeps the project list capped behind Show more while the sidebar is toggled off", () => {
@@ -3772,8 +3772,8 @@ describe("Sidebar", () => {
 		const user = userEvent.setup();
 		renderSidebar();
 
-		await user.click(screen.getByRole("button", { name: "Projects" }));
-		expect(screen.getByRole("button", { name: "Projects" })).toHaveAttribute("aria-expanded", "false");
+		await user.click(screen.getByRole("treeitem", { name: "Projects" }));
+		expect(screen.getByRole("treeitem", { name: "Projects" })).toHaveAttribute("aria-expanded", "false");
 		await waitFor(() => expect(screen.queryByText(workspace.name)).not.toBeInTheDocument());
 
 		await user.click(screen.getByRole("button", { name: "Collapse sidebar" }));
@@ -3781,7 +3781,7 @@ describe("Sidebar", () => {
 		expect(screen.queryByText(workspace.name)).not.toBeInTheDocument();
 		await user.click(screen.getAllByRole("button", { hidden: true, name: "Expand sidebar" })[0]);
 
-		expect(screen.getByRole("button", { name: "Projects" })).toHaveAttribute("aria-expanded", "false");
+		expect(screen.getByRole("treeitem", { name: "Projects" })).toHaveAttribute("aria-expanded", "false");
 		expect(screen.queryByText(workspace.name)).not.toBeInTheDocument();
 	});
 
@@ -4903,10 +4903,10 @@ describe("Sidebar", () => {
 			],
 		});
 		// Each copy is listed once, at the top of its own host's project.
-		const local = within(screen.getByTestId("session-list-proj-1")).getByRole("button", { name: "Open shared task" });
-		const hostA = within(screen.getByTestId(`session-list-${sessionUiKey("proj-1", "box-a")}`)).getByRole("button", { name: "Open shared task" });
-		const hostB = within(screen.getByTestId(`session-list-${sessionUiKey("proj-1", "box-b")}`)).getByRole("button", { name: "Open shared task" });
-		expect(screen.getAllByRole("button", { name: "Open shared task" })).toHaveLength(3);
+		const local = within(screen.getByTestId("session-list-proj-1")).getByRole("treeitem", { name: "Open shared task" });
+		const hostA = within(screen.getByTestId(`session-list-${sessionUiKey("proj-1", "box-a")}`)).getByRole("treeitem", { name: "Open shared task" });
+		const hostB = within(screen.getByTestId(`session-list-${sessionUiKey("proj-1", "box-b")}`)).getByRole("treeitem", { name: "Open shared task" });
+		expect(screen.getAllByRole("treeitem", { name: "Open shared task" })).toHaveLength(3);
 		expect(screen.queryByTestId("pinned-session-list")).not.toBeInTheDocument();
 		expect(local).not.toHaveAttribute("aria-current");
 		expect(hostA).not.toHaveAttribute("aria-current");
@@ -5272,14 +5272,14 @@ describe("Sidebar", () => {
 			],
 		});
 		const labels = () => Array.from(document.querySelectorAll("[data-project-label]"), (node) => node.textContent);
-		expect(screen.queryByRole("button", { name: /Hidden projects/ })).not.toBeInTheDocument();
+		expect(screen.queryByRole("treeitem", { name: /Hidden projects/ })).not.toBeInTheDocument();
 
 		fireEvent.contextMenu(document.querySelector('[data-project-id="bravo"] [data-project-label]')!);
 		await openOrganize();
 		await user.click(await screen.findByRole("menuitem", { name: "Hide project" }));
 		expect(labels()).toEqual(["Alpha"]);
 
-		const toggle = screen.getByRole("button", { name: "Hidden projects: 1" });
+		const toggle = screen.getByRole("treeitem", { name: "Hidden projects: 1" });
 		expect(toggle).toHaveTextContent("1 hidden");
 		expect(toggle).toHaveAttribute("aria-expanded", "false");
 		expect(screen.queryByRole("button", { name: "Show Bravo" })).not.toBeInTheDocument();
@@ -5291,7 +5291,7 @@ describe("Sidebar", () => {
 		await user.click(within(group).getByRole("button", { name: "Show Bravo" }));
 
 		expect(labels()).toEqual(["Alpha", "Bravo"]);
-		expect(screen.queryByRole("button", { name: /Hidden projects/ })).not.toBeInTheDocument();
+		expect(screen.queryByRole("treeitem", { name: /Hidden projects/ })).not.toBeInTheDocument();
 		expect(window.localStorage.getItem("ao.sidebar.hidden-projects")).toBeNull();
 		await waitFor(() => expect(document.activeElement?.closest("li[data-project-id]")).toHaveAttribute("data-project-id", "bravo"));
 	});
@@ -5315,7 +5315,7 @@ describe("Sidebar", () => {
 		expect(useSidebarOrderStore.getState().hiddenProjectKeys).toEqual([`remote:m4:${encodeURIComponent(STANDALONE_WORKSPACE_ID)}`]);
 
 
-		await user.click(screen.getByRole("button", { name: "Hidden projects: 1" }));
+		await user.click(screen.getByRole("treeitem", { name: "Hidden projects: 1" }));
 		const group = screen.getByRole("list", { name: "Hidden projects" });
 		await user.click(within(group).getByRole("button", { name: "Show Sessions · Build box" }));
 		expect(sessionsRow()).not.toBeNull();
@@ -5337,7 +5337,7 @@ describe("Sidebar", () => {
 		});
 		const rows = Array.from(document.querySelectorAll("li[data-project-id]"), (node) => `${node.getAttribute("data-project-id")}@${node.getAttribute("data-host-id") ?? "local"}`);
 		expect(rows).toEqual(["web@local", "web@m4"]);
-		expect(screen.getAllByRole("button", { name: "Hidden projects: 2" })).toHaveLength(1);
+		expect(screen.getAllByRole("treeitem", { name: "Hidden projects: 2" })).toHaveLength(1);
 	});
 
 	it("lists quiet rows in saved machine order with passive machine captions", () => {
@@ -5368,7 +5368,7 @@ describe("Sidebar", () => {
 			remoteHosts: [{ hostId: "box", label: "Build box", url: "http://box.test", status: "connected" }],
 			remoteWorkspaces: [{ ...workspace, hostId: "box", sessions: [] }],
 		});
-		const toggle = screen.getByRole("button", { name: "Projects" });
+		const toggle = screen.getByRole("treeitem", { name: "Projects" });
 		await user.click(toggle);
 		expect(toggle).toHaveAttribute("aria-expanded", "false");
 		expect(JSON.parse(window.localStorage.getItem("ao.sidebar.sections") ?? "null").projects).toBe(false);
@@ -5389,7 +5389,7 @@ describe("Sidebar", () => {
 			remoteWorkspaces: ["offline", "denied", "removed"].map((hostId) => ({ ...workspace, id: "web", name: "Web", hostId, sessions: [] })),
 		});
 		const user = userEvent.setup();
-		await user.click(screen.getByRole("button", { name: "Hidden projects: 1" }));
+		await user.click(screen.getByRole("treeitem", { name: "Hidden projects: 1" }));
 		expect(screen.queryByRole("button", { name: "Show Alpha" })).toBeNull();
 		expect(useSidebarOrderStore.getState().hiddenProjectKeys).toContain("alpha");
 		expect(screen.getByRole("button", { name: "Show Web · Build box" })).toBeInTheDocument();
@@ -5515,7 +5515,7 @@ describe("Sidebar", () => {
 		await user.click(await screen.findByRole("menuitem", { name: "Hide project" }));
 		expect(labels()).toEqual(["Alpha"]);
 		// Showing the Cloud project again leaves the local project's hide alone.
-		await user.click(screen.getByRole("button", { name: "Hidden projects: 1" }));
+		await user.click(screen.getByRole("treeitem", { name: "Hidden projects: 1" }));
 		await user.click(screen.getByRole("button", { name: "Show web cloud" }));
 		expect(labels()).toEqual(["Alpha", "web cloud"]);
 		expect(useSidebarOrderStore.getState().hiddenProjectKeys).toEqual(["web"]);
@@ -5543,7 +5543,7 @@ describe("Sidebar", () => {
 		expect(labels()).toEqual(["Charlie", "Alpha"]);
 		expect(useSidebarOrderStore.getState().projectOrder).toEqual(["charlie", "bravo", "alpha"]);
 
-		await user.click(screen.getByRole("button", { name: "Hidden projects: 1" }));
+		await user.click(screen.getByRole("treeitem", { name: "Hidden projects: 1" }));
 		await user.click(screen.getByRole("button", { name: "Show Bravo" }));
 		expect(labels()).toEqual(["Charlie", "Bravo", "Alpha"]);
 	});
@@ -5566,7 +5566,7 @@ describe("Sidebar", () => {
 		fireEvent.contextMenu(document.querySelector('[data-project-id="proj-1"] [data-project-label]')!);
 		await openOrganize();
 		await user.click(await screen.findByRole("menuitem", { name: "Hide project" }));
-		await user.click(screen.getByRole("button", { name: "Hidden projects: 1" }));
+		await user.click(screen.getByRole("treeitem", { name: "Hidden projects: 1" }));
 		await user.click(screen.getByRole("button", { name: "Show Project One" }));
 
 		expect(order()).toEqual(["Open Second", "Open First"]);
@@ -5583,7 +5583,7 @@ describe("Sidebar", () => {
 			remoteWorkspaces: [{ ...workspace, id: "web", name: "web", hostId: "m4", sessions: [] }],
 		});
 
-		await user.click(screen.getByRole("button", { name: "Hidden projects: 1" }));
+		await user.click(screen.getByRole("treeitem", { name: "Hidden projects: 1" }));
 		const group = screen.getByRole("list", { name: "Hidden projects" });
 		expect(within(group).queryByText("Alpha")).not.toBeInTheDocument();
 		await user.click(within(group).getByRole("button", { name: "Show web · Build box" }));
@@ -5598,7 +5598,7 @@ describe("Sidebar", () => {
 		expect(document.querySelector('li[data-project-id="p11"]')).toBeNull();
 		expect(screen.getByRole("button", { name: /Show 1 more/ })).toBeInTheDocument();
 
-		await user.click(screen.getByRole("button", { name: "Hidden projects: 1" }));
+		await user.click(screen.getByRole("treeitem", { name: "Hidden projects: 1" }));
 		await user.click(screen.getByRole("button", { name: "Show P11" }));
 
 		await waitFor(() => expect(document.activeElement?.closest("li[data-project-id]")).toHaveAttribute("data-project-id", "p11"));
@@ -5609,7 +5609,7 @@ describe("Sidebar", () => {
 			workspaces: [{ ...workspace, id: "constructor", name: "constructor", sessions: [{ ...session, id: "c-1", workspaceId: "constructor", title: "Ship it" }] }],
 		});
 		expect(document.querySelector('li[data-project-id="constructor"]')).not.toBeNull();
-		expect(screen.getByRole("button", { name: /Open Ship it/ })).toBeInTheDocument();
+		expect(screen.getByRole("treeitem", { name: /Open Ship it/ })).toBeInTheDocument();
 	});
 
 	it("offers Hide project on a local row right after Pin to top", async () => {
@@ -5658,7 +5658,7 @@ describe("Sidebar", () => {
 		// The ad hoc group is its own section, never a row in the project list.
 		expect(labels()).toEqual(["Alpha", "Bravo"]);
 		expect(document.querySelector(`li[data-project-id="${STANDALONE_WORKSPACE_ID}"]`)).toBeNull();
-		expect(screen.getByRole("button", { name: "Scratchpad" })).toBeInTheDocument();
+		expect(screen.getByRole("treeitem", { name: "Scratchpad" })).toBeInTheDocument();
 
 		const bravoRow = document.querySelector('[data-project-drag-row][data-project-id="bravo"]')!;
 		const alphaTarget = document.querySelector('li[data-project-drop-target][data-project-id="alpha"]')!;
@@ -5988,14 +5988,14 @@ describe("Sidebar active-session reveal", () => {
 	it("keeps a closed Scratchpad closed when a project's orchestrator opens", async () => {
 		window.localStorage.setItem("ao.sidebar.sections", JSON.stringify({ scratchpad: false }));
 		const { go } = mount([workspace.id]);
-		expect(screen.getByRole("button", { name: "Scratchpad" })).toHaveAttribute("aria-expanded", "false");
+		expect(screen.getByRole("treeitem", { name: "Scratchpad" })).toHaveAttribute("aria-expanded", "false");
 
 		go(orchestrator.id);
 		await act(async () => {
 			await new Promise((resolve) => setTimeout(resolve, 50));
 		});
 
-		expect(screen.getByRole("button", { name: "Scratchpad" })).toHaveAttribute("aria-expanded", "false");
+		expect(screen.getByRole("treeitem", { name: "Scratchpad" })).toHaveAttribute("aria-expanded", "false");
 		expect(screen.queryByText("scratch note")).not.toBeInTheDocument();
 		expect(JSON.parse(window.localStorage.getItem("ao.sidebar.sections") ?? "null")).toMatchObject({ scratchpad: false });
 	});
@@ -6007,7 +6007,7 @@ describe("Sidebar active-session reveal", () => {
 		go(scratch.id, null);
 
 		expect(await screen.findByLabelText("Open scratch note")).toHaveAttribute("aria-current", "page");
-		expect(screen.getByRole("button", { name: "Projects" })).toHaveAttribute("aria-expanded", "true");
+		expect(screen.getByRole("treeitem", { name: "Projects" })).toHaveAttribute("aria-expanded", "true");
 	});
 
 	it("expands the collapsed project and scrolls the active row into view when the session changes", async () => {
@@ -6027,12 +6027,12 @@ describe("Sidebar active-session reveal", () => {
 	it("reopens a closed Projects section to reveal the active session", async () => {
 		const user = userEvent.setup();
 		const { go } = mount([workspace.id]);
-		await user.click(screen.getByRole("button", { name: "Projects" }));
-		expect(screen.getByRole("button", { name: "Projects" })).toHaveAttribute("aria-expanded", "false");
+		await user.click(screen.getByRole("treeitem", { name: "Projects" }));
+		expect(screen.getByRole("treeitem", { name: "Projects" })).toHaveAttribute("aria-expanded", "false");
 
 		go(session.id);
 
-		await waitFor(() => expect(screen.getByRole("button", { name: "Projects" })).toHaveAttribute("aria-expanded", "true"));
+		await waitFor(() => expect(screen.getByRole("treeitem", { name: "Projects" })).toHaveAttribute("aria-expanded", "true"));
 		expect(await screen.findByLabelText("Open fix login")).toHaveAttribute("aria-current", "page");
 	});
 
@@ -6177,7 +6177,7 @@ describe("Memoized Sidebar with unchanged props", () => {
 		const pinnedRow = () => {
 			const list = screen.queryByTestId(`session-list-${sessionUiKey("remote-project", "box-a")}`);
 			const row = list?.querySelector<HTMLElement>("[data-session-row]");
-			if (!row || !within(row).queryByRole("button", { name: "Open remote task" })) return null;
+			if (!row || !within(row).queryByRole("treeitem", { name: "Open remote task" })) return null;
 			return within(row).queryByRole("button", { name: "Unpin session" });
 		};
 
@@ -6237,7 +6237,7 @@ it("does not recover an unavailable session merely on hover", async () => {
 				...session, mode: "chat", statusReadiness: "unavailable",
 			}] }] });
 			trustedApi.current = true;
-			fireEvent.mouseEnter(screen.getByRole("button", { name: "Open fix login" }));
+			fireEvent.mouseEnter(screen.getByRole("treeitem", { name: "Open fix login" }));
 			await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
 			expect(postMock).not.toHaveBeenCalledWith("/api/v1/sessions/{sessionId}/resume-agent", expect.anything());
 		} finally {
@@ -6327,7 +6327,7 @@ describe("Sidebar pins in their home group", () => {
 		expect(titlesIn("session-list-alpha")).toEqual(["alpha new pin", "alpha old pin", "alpha recent", "alpha older"]);
 		expect(titlesIn("session-list-bravo")).toEqual(["bravo pin", "bravo recent"]);
 		for (const title of ["pinned note", "alpha new pin", "alpha old pin", "bravo pin"]) {
-			expect(screen.getAllByRole("button", { name: `Open ${title}` })).toHaveLength(1);
+			expect(screen.getAllByRole("treeitem", { name: `Open ${title}` })).toHaveLength(1);
 		}
 	});
 
@@ -6439,7 +6439,7 @@ describe("Sidebar pins in their home group", () => {
 		const view = mount([], [], { hosts, workspaces: [remoteProject()] });
 		fireEvent.click(screen.getByLabelText("Toggle Remote Project · Host A sessions"));
 		expect(screen.getByLabelText("Toggle Remote Project · Host A sessions")).toHaveAttribute("aria-expanded", "false");
-		expect(screen.queryByRole("button", { name: /^Open remote pin/ })).not.toBeInTheDocument();
+		expect(screen.queryByRole("treeitem", { name: /^Open remote pin/ })).not.toBeInTheDocument();
 
 		mockParams.hostId = "box-a";
 		mockParams.projectId = "rproj";
@@ -6477,8 +6477,8 @@ describe("Sidebar pins in their home group", () => {
 		projects[10] = project("proj-10", "Project 10", [worker("s-10", "task 10", 10, 1)]);
 		mount(projects, projects.map(({ id }) => id));
 
-		expect(screen.getByRole("button", { name: "Open task 10" })).toBeInTheDocument();
-		expect(screen.queryByRole("button", { name: "Open task 11" })).not.toBeInTheDocument();
+		expect(screen.getByRole("treeitem", { name: "Open task 10" })).toBeInTheDocument();
+		expect(screen.queryByRole("treeitem", { name: "Open task 11" })).not.toBeInTheDocument();
 		expect(screen.getByRole("button", { name: "Show 1 more projects" })).toBeInTheDocument();
 	});
 
@@ -6487,7 +6487,7 @@ describe("Sidebar pins in their home group", () => {
 		const view = mount(projects, []);
 		expect(screen.getByLabelText("Toggle Project One sessions")).toHaveAttribute("aria-expanded", "false");
 		expect(screen.queryByTestId("session-list-proj-1")).not.toBeInTheDocument();
-		expect(screen.queryByRole("button", { name: "Open pinned task" })).not.toBeInTheDocument();
+		expect(screen.queryByRole("treeitem", { name: "Open pinned task" })).not.toBeInTheDocument();
 
 		// Reaching the pin another way (keyboard, Cmd+K) reveals it like any session.
 		mockParams.projectId = "proj-1";
@@ -6523,7 +6523,7 @@ describe("Sidebar pins in their home group", () => {
 
 	it("marks a pinned row with a resting pin in place of its time, in the hover bar's unpin slot", () => {
 		mount([project("proj-1", "Project One", [worker("proj-1-1", "plain task", 9), worker("proj-1-2", "pinned task", 1, 1)])], ["proj-1"]);
-		const rowOf = (title: string) => screen.getByRole("button", { name: `Open ${title}` }).closest<HTMLElement>("[data-session-row]")!;
+		const rowOf = (title: string) => screen.getByRole("treeitem", { name: `Open ${title}` }).closest<HTMLElement>("[data-session-row]")!;
 		const pinnedRow = rowOf("pinned task");
 		const plainRow = rowOf("plain task");
 
@@ -6543,6 +6543,6 @@ describe("Sidebar pins in their home group", () => {
 		window.localStorage.setItem("ao.sidebar.sections", JSON.stringify({ scratchpad: false }));
 		mount([scratchpad([worker("adhoc-1", "loose note", 9), worker("adhoc-2", "pinned note", 1, 1)])], []);
 		expect(screen.queryByTestId(`session-list-${STANDALONE_WORKSPACE_ID}`)).not.toBeInTheDocument();
-		expect(screen.queryByRole("button", { name: "Open pinned note" })).not.toBeInTheDocument();
+		expect(screen.queryByRole("treeitem", { name: "Open pinned note" })).not.toBeInTheDocument();
 	});
 });

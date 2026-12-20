@@ -1492,6 +1492,8 @@ export const Sidebar = memo(function Sidebar({
 				data-sidebar-sections=""
 				className="scrollbar-none gap-0 px-2 group-data-[collapsible=icon]:items-center group-data-[collapsible=icon]:px-1.5"
 			>
+				<div data-sidebar-accessibility-tree="" role="tree" aria-label={t("common.sidebar")} />
+				<div data-sidebar-accessibility-groups="" />
 				<SidebarGroup className="min-h-0 flex-1 p-0">
 					{/* Tree (project-sidebar__tree) */}
 					<SidebarGroupContent
@@ -1517,6 +1519,7 @@ export const Sidebar = memo(function Sidebar({
 							className="sidebar-expanded-chrome flex shrink-0 pb-0.5 group-data-[collapsible=icon]:hidden">
 							<SectionDisclosure
 								label={orchestratorMode === "v2" ? t("shell.orchestrators") : t("shell.projects")}
+								hasChildren={(!workspaceError && visibleWorkspaces.length > 0) || listedRemoteWorkspaces.some((workspace) => remoteHosts.some((host) => host.hostId === workspace.hostId && host.failureReason !== "unauthorized")) || hiddenGroupWorkspaces.length > 0 || (!workspaceError && standaloneWorkspace.sessions.some((session) => scratchpadListsSession(session) || scratchpadArchivesSession(session)))}
 								open={projectsOpen}
 								onToggle={() => toggleSection("projects", projectsOpen, setProjectsOpen)}
 								trailing={
@@ -1546,7 +1549,7 @@ export const Sidebar = memo(function Sidebar({
 									testId="sidebar-projects-scroller"
 									wrapperClassName="flex flex-col flex-1"
 								>
-									<SidebarMenu data-quiet-projects-list="" ref={projectMenuRef} className="relative gap-0.5 rounded-lg group-data-[collapsible=icon]:gap-1 group-data-[collapsible=icon]:rounded-none">
+									<SidebarMenu role="presentation" data-quiet-projects-list="" ref={projectMenuRef} className="relative gap-0.5 rounded-lg group-data-[collapsible=icon]:gap-1 group-data-[collapsible=icon]:rounded-none">
 										<SidebarMachineSections
 											HiddenProjectsGroup={HiddenProjectsGroup}
 											remoteHosts={remoteHosts}
@@ -1580,6 +1583,7 @@ export const Sidebar = memo(function Sidebar({
 											{!workspaceError ? (
 												<ScratchpadSection
 													workspace={standaloneWorkspace}
+													level={2}
 													selection={selection}
 													isCollapsed={isIconRail}
 													// With projects listed, an empty Sessions section is left out;
@@ -2357,6 +2361,7 @@ const ProjectItem = memo(function ProjectItem({
 		<ContextMenu>
 			<ContextMenuTrigger asChild>
 				<li
+					role="presentation"
 					className="group/menu-item relative group-data-[collapsible=icon]:mb-0"
 					data-project-drop-target=""
 					data-project-id={workspace.id}
@@ -2390,6 +2395,8 @@ const ProjectItem = memo(function ProjectItem({
 								<SidebarMenuButton
 									data-telemetry-id="sidebar.project_row"
 									data-sidebar-nav-row="project"
+									role="treeitem"
+									aria-level={2}
 									aria-description={machineDescription}
 									aria-label={isStandalone
 										? hostLabel ? t("shell.toggleProject", { name: nameWithHost }) : undefined
@@ -2403,7 +2410,7 @@ const ProjectItem = memo(function ProjectItem({
 											)
 											: hostLabel ? t("shell.openProjectDashboard", { name: nameWithHost }) : undefined}
 									aria-current={(clickOpensOrchestrator ? orchestratorActive : dashboardActive) ? "page" : undefined}
-									aria-expanded={expanded}
+									aria-expanded={sessions.length > 0 ? expanded : undefined}
 									isActive={projectActive}
 									tooltip={nameWithHost}
 									onClick={onProjectClick}
@@ -2495,7 +2502,8 @@ const ProjectItem = memo(function ProjectItem({
 									aria-label={t("shell.toggleProject", {
 										name: nameWithHost,
 									})}
-									aria-expanded={expanded}
+									aria-expanded={sessions.length > 0 ? expanded : undefined}
+									data-disclosure-expanded={expanded}
 									className="absolute inset-y-0 left-0 z-10 w-9 bg-transparent group-data-[collapsible=icon]:hidden"
 									data-project-folder=""
 									tabIndex={-1}
@@ -2865,6 +2873,7 @@ function scratchpadSummary(name: string): Pick<WorkspaceSummary, "id" | "name" |
  *  of a project row appended to the project list. */
 function ScratchpadSection({
 	workspace,
+	level = 1,
 	selection,
 	isCollapsed,
 	hideWhenEmpty = false,
@@ -2872,6 +2881,7 @@ function ScratchpadSection({
 	onToggle,
 }: {
 	workspace: WorkspaceSummary;
+	level?: number;
 	selection: Selection;
 	isCollapsed: boolean;
 	hideWhenEmpty?: boolean;
@@ -2948,6 +2958,8 @@ function ScratchpadSection({
 					<div className="shrink-0">
 						<SectionDisclosure
 							label={workspace.name}
+							level={level}
+							hasChildren={sessions.length > 0 || showArchivedRow}
 							open={open}
 							onToggle={onToggle}
 							className="group/scratchpad"
@@ -2975,6 +2987,7 @@ function ScratchpadSection({
 					wrapperClassName="flex flex-col flex-1"
 				>
 					<SessionReorderList
+						level={level + 1}
 						dndId={sessionDndId(STANDALONE_WORKSPACE_ID)}
 						testId={`session-list-${STANDALONE_WORKSPACE_ID}`}
 						className="mx-0 ml-0 translate-x-0 gap-0.5 border-l-0 px-0 py-0.5"
@@ -3003,6 +3016,8 @@ function ScratchpadSection({
 						className={cn(SECTION_ROW_CLASS, NAV_ROW_HIGHLIGHT_HOST_CLASS, "mb-1 shrink-0 rounded-lg text-left text-muted-foreground")}
 						data-scratchpad-archived-row=""
 						data-sidebar-nav-row="more"
+						role="treeitem"
+						aria-level={level + 1}
 						onClick={selection.goStandaloneBoard}
 					>
 						<Archive aria-hidden="true" className="size-icon-sm shrink-0" />
@@ -3020,6 +3035,7 @@ function ScratchpadSection({
 // transform style without re-rendering the memoized `SessionRow` (Radix
 // ContextMenu / HoverCard / hooks).
 const SortableSessionRow = memo(function SortableSessionRow({
+	level,
 	session,
 	active,
 	consumeDragClick,
@@ -3032,6 +3048,7 @@ const SortableSessionRow = memo(function SortableSessionRow({
 	onKilled,
 	onOpen,
 }: {
+	level: number;
 	session: WorkspaceSession;
 	active: boolean;
 	consumeDragClick: (id: string) => boolean;
@@ -3071,12 +3088,14 @@ const SortableSessionRow = memo(function SortableSessionRow({
 	);
 	return (
 		<SidebarMenuSubItem
+			role="presentation"
 			className={cn(tree ? "sidebar-tree-item" : indented && "pl-0.5", isDragging && "z-chrome cursor-grabbing opacity-60")}
 			data-dragging={isDragging ? "true" : undefined}
 			ref={setNodeRef}
 			style={sortableRowStyle({ transform, transition, isDragging, dropTransitionDisabled })}
 		>
 			<SessionRow
+				level={level}
 				session={session}
 				active={active}
 				cloud={cloud}
@@ -3128,6 +3147,7 @@ const SortableSessionRow = memo(function SortableSessionRow({
  *  section. It owns the drag context; the committed order stays with the caller
  *  so each list keeps its own persistence and slicing rules. */
 function SessionReorderList({
+	level = 3,
 	dndId,
 	testId,
 	className,
@@ -3142,6 +3162,7 @@ function SessionReorderList({
 	onKilled,
 	onOpen,
 }: {
+	level?: number;
 	dndId: string;
 	testId: string;
 	className: string;
@@ -3223,9 +3244,10 @@ function SessionReorderList({
 			sensors={sensors}
 		>
 			<SortableContext items={sessionIds} strategy={verticalListSortingStrategy}>
-				<SidebarMenuSub ref={listRef} className={className} data-testid={testId}>
+				<SidebarMenuSub role="presentation" ref={listRef} className={className} data-testid={testId}>
 					{sessions.map((session) => (
 						<SortableSessionRow
+							level={level}
 							key={session.id}
 							session={session}
 							active={activeSessionId === session.id}
@@ -3257,6 +3279,7 @@ type SessionDragHandle = {
 // on the name or F2 flips the label into an inline input (Enter/blur saves,
 // Escape cancels) that persists through the daemon rename endpoint.
 const SessionRow = memo(function SessionRow({
+	level = 3,
 	session,
 	active,
 	hostLabel,
@@ -3270,6 +3293,7 @@ const SessionRow = memo(function SessionRow({
 	dragHandle,
 	stack,
 }: {
+	level?: number;
 	session: WorkspaceSession;
 	active: boolean;
 	hostLabel?: string;
@@ -3486,6 +3510,8 @@ const SessionRow = memo(function SessionRow({
 					aria-keyshortcuts="F2"
 					data-telemetry-id="sidebar.session_row"
 					data-sidebar-nav-row="session"
+					role="treeitem"
+					aria-level={level}
 					aria-label={t("shell.openSession", { title: [session.title, stackLabel, hostLabel, cloud ? t("shell.cloudProjectBadge") : undefined].filter(Boolean).join(" · ") })}
 					className={cn(
 						"flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-lg py-0 text-left text-sm outline-hidden focus-visible:ring-2 focus-visible:ring-sidebar-ring",
@@ -4298,10 +4324,12 @@ export function HiddenProjectsGroup({
 	};
 	return (
 		<>
-			<SidebarMenuItem className="sidebar-expanded-chrome">
+			<SidebarMenuItem role="presentation" className="sidebar-expanded-chrome">
 				<Pressable
 					ref={toggleRef}
-					aria-controls={groupId}
+					aria-controls={open ? groupId : undefined}
+					role="treeitem"
+					aria-level={2}
 					aria-expanded={open}
 					aria-label={t("shell.hiddenProjectsAria", { count: workspaces.length })}
 					className={cn(SECTION_ROW_CLASS, NAV_ROW_HIGHLIGHT_HOST_CLASS, "rounded-lg text-left text-muted-foreground")}
@@ -4322,7 +4350,7 @@ export function HiddenProjectsGroup({
 				</Pressable>
 			</SidebarMenuItem>
 			{open ? (
-				<li className="sidebar-expanded-chrome list-none" data-sidebar="menu-item">
+				<li role="presentation" className="sidebar-expanded-chrome list-none" data-sidebar="menu-item">
 					<ul aria-label={t("shell.hiddenProjects")} className="flex flex-col gap-0.5" id={groupId}>
 						{workspaces.map((workspace) => {
 							const key = hiddenProjectKey(workspace);
@@ -4333,6 +4361,7 @@ export function HiddenProjectsGroup({
 							return (
 								<li
 									key={key}
+									role="presentation"
 									className={cn(SIDEBAR_ROW_CLASS, "relative flex min-w-0 items-center rounded-lg pl-2.5 pr-1 text-sm font-medium text-muted-foreground")}
 									data-hidden-project-id={workspace.id}
 									data-quiet-row=""
@@ -4343,13 +4372,23 @@ export function HiddenProjectsGroup({
 									<span aria-hidden="true" className="inline-flex size-icon-sm shrink-0 translate-y-px items-center justify-center text-passive">
 										<ProjectIcon avatarUrl={avatars.get(projectAvatarKey(workspace))} expanded={false} name={workspace.name} seed={workspace.path || workspace.id} />
 									</span>
-									<span className="min-w-0 flex-1 translate-y-px truncate" data-hidden-project-label="">{workspace.name}</span>
+									<Pressable
+										className="min-w-0 flex-1 translate-y-px truncate"
+										data-hidden-project-label=""
+										data-sidebar-nav-row="show"
+										role="treeitem"
+										aria-label={nameWithHost}
+										aria-description={machineDescription}
+										aria-level={3}
+										tabIndex={-1}
+										onClick={() => show(workspace)}
+										type="button"
+									>{workspace.name}</Pressable>
 									<QuietMachineCaption label={workspace.kind === CLOUD_PROJECT_KIND ? t("shell.cloudProjectBadge") : hostLabel} host={host} />
 									<Button
 										size="xs"
 										variant="quiet"
 										aria-label={t("shell.showHiddenProject", { name: nameWithHost })}
-										data-sidebar-nav-row="show"
 										aria-description={machineDescription}
 										data-project-hover-action=""
 										data-telemetry-id="sidebar.hidden_project_show"
@@ -4405,6 +4444,8 @@ function ShowMoreRow({
 }
 
 function SectionDisclosure({
+	hasChildren = true,
+	level = 1,
 	quietMenuOpen,
 	quietCaption,
 	icon,
@@ -4416,6 +4457,8 @@ function SectionDisclosure({
 	collapsible = true,
 	navKind = "section",
 }: {
+	hasChildren?: boolean;
+	level?: number;
 	quietCaption?: ReactNode;
 	quietMenuOpen?: boolean;
 
@@ -4480,7 +4523,10 @@ function SectionDisclosure({
 			>
 				<NavRowHighlight />
 				<Pressable
-					aria-expanded={open}
+					aria-expanded={hasChildren ? open : undefined}
+					data-disclosure-expanded={open}
+					role="treeitem"
+					aria-level={level}
 					aria-label={label}
 					aria-description={quietCaption ? machineDescription : undefined}
 					data-quiet-label={quietCaption ? "" : undefined}
@@ -4499,7 +4545,10 @@ function SectionDisclosure({
 
 	return (
 		<Pressable
-			aria-expanded={open}
+			aria-expanded={hasChildren ? open : undefined}
+			data-disclosure-expanded={open}
+			role="treeitem"
+			aria-level={level}
 			aria-label={label}
 			data-sidebar-nav-box=""
 			data-sidebar-nav-row={navKind}

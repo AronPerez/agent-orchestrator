@@ -30,6 +30,7 @@ declare global {
 }
 
 const sessionList = (page: Page) => page.locator('[data-testid="session-list-fake-proj"]');
+const sessionTitle = (page: Page, name: string) => sessionList(page).getByText(name, { exact: true }).and(page.locator(':not([aria-hidden="true"] *)'));
 
 const cacheState = (page: Page) =>
 	page.evaluate(() => {
@@ -235,6 +236,41 @@ const fetchesSince = (before: WorkspaceFetchLog, after: WorkspaceFetchLog) =>
 		Object.entries(after.fetches).map(([source, count]) => [source, count - before.fetches[source as FetchTrigger]]),
 	) as Record<FetchTrigger, number>;
 
+test("sidebar accessibility tree exposes project sessions", async ({ page }) => {
+	await openLargeExpandedWorkspace(page);
+	const projects = page.getByRole("treeitem", { name: "Projects" });
+	await expect.poll(() => projects.ariaSnapshot()).toContain('treeitem "fake-proj"');
+	const project = page.getByRole("treeitem", { name: "fake-proj" });
+	await expect(project).toHaveAttribute("aria-level", "2");
+	await expect(project).toHaveAttribute("aria-expanded", "true");
+	const snapshot = await project.ariaSnapshot();
+	expect(snapshot).toContain("group:");
+	expect(snapshot).toContain('treeitem "Open Seed worker 491"');
+	expect(snapshot).not.toContain("Show 485 more agents");
+	await expect(page.getByRole("button", { name: "Show 485 more agents" })).toBeVisible();
+	await project.focus();
+	await expect(project).toBeFocused();
+	const cdp = await page.context().newCDPSession(page);
+	const ax = await cdp.send("Accessibility.getFullAXTree");
+	const nodes = new Map(ax.nodes.map((node) => [node.nodeId, node]));
+	const descendants = (id: string): typeof ax.nodes => {
+		const node = nodes.get(id);
+		return node ? [node, ...(node.childIds ?? []).flatMap(descendants)] : [];
+	};
+	const section = ax.nodes.find((node) => node.role?.value === "treeitem" && node.name?.value === "Projects");
+	const projectNode = ax.nodes.find((node) => node.role?.value === "treeitem" && node.name?.value === "fake-proj");
+	const projectGroup = section && descendants(section.nodeId).find((node) => node.role?.value === "group" && projectNode && descendants(node.nodeId).includes(projectNode));
+	const sessionGroup = projectNode && descendants(projectNode.nodeId).find((node) => node.role?.value === "group" && descendants(node.nodeId).some((child) => child.role?.value === "treeitem" && child.name?.value === "Open Seed worker 491"));
+	expect(projectGroup).toBeDefined();
+	expect(sessionGroup).toBeDefined();
+	const treeNode = ax.nodes.find((node) => node.role?.value === "tree" && node.name?.value === "Sidebar");
+	expect(treeNode && descendants(treeNode.nodeId).some((node) => node.role?.value === "button" && node.name?.value === "Show 485 more agents")).toBe(false);
+	await cdp.detach();
+	await page.keyboard.press("ArrowLeft");
+	await expect(project).toHaveAttribute("aria-expanded", "false");
+	await expect(page.getByRole("treeitem", { name: "Open Seed worker 491" })).toHaveCount(0);
+});
+
 test("diagnostic: large workspace snapshot, refetch race, and SSE replay keep the worker row in sync @SIDEBAR_DIAG", async ({ page }) => {
 	test.setTimeout(240_000);
 	page.on("pageerror", (error) => console.log("SIDEBAR_DIAGNOSTIC pageerror", error.message));
@@ -246,9 +282,12 @@ test("diagnostic: large workspace snapshot, refetch race, and SSE replay keep th
 	// A project lists its 6 most recent agents until Show more lifts the cap.
 	const sessionRows = sessionList(page).locator("[data-session-row]");
 	await expect(sessionRows).toHaveCount(6);
+	const projectTree = await page.getByRole("treeitem", { name: "fake-proj" }).ariaSnapshot();
+	expect(projectTree).toContain("group:");
+	expect(projectTree).toContain('treeitem "Open Seed worker 491"');
 	await page.getByRole("button", { name: "Show 485 more agents" }).click();
 	await expect(sessionRows).toHaveCount(491);
-	await expect(sessionList(page).getByText("Index 443 target worker", { exact: true })).toBeVisible();
+	await expect(sessionTitle(page, "Index 443 target worker")).toBeVisible();
 	// Return to the default cap: the phases below time cache refreshes, which a
 	// dev-build rerender of 491 rows would otherwise dominate. New workers sort first.
 	await page.getByRole("button", { name: "Show fewer agents" }).click();
@@ -262,7 +301,7 @@ test("diagnostic: large workspace snapshot, refetch race, and SSE replay keep th
 		void window.__qc!.invalidateQueries({ queryKey: ["workspaces"] });
 	});
 	await expect.poll(async () => (await cacheState(page)).sessionIds.includes("race-worker"), { timeout: 10_000 }).toBe(true);
-	await expect(sessionList(page).getByText("Race worker", { exact: true })).toBeVisible();
+	await expect(sessionTitle(page, "Race worker")).toBeVisible();
 	const raceCache = await cacheState(page);
 	const raceCapture = {
 		cacheSessionCount: raceCache.sessionCount,
@@ -295,7 +334,7 @@ test("diagnostic: large workspace snapshot, refetch race, and SSE replay keep th
 		.toBe(true);
 	const replayWhenCached = await replayProgress(page);
 	const logWhenCached = await workspaceFetchLog(page);
-	await expect(sessionList(page).getByText("Replay worker", { exact: true })).toBeVisible();
+	await expect(sessionTitle(page, "Replay worker")).toBeVisible();
 	// Draining the rest takes minutes in the dev build. End it as a failed reconnect
 	// does: the app's replacement stream opens at `?after=latest`, so the rest of the
 	// gap, the worker's own event included, is never delivered.
@@ -338,7 +377,7 @@ test("diagnostic: large workspace snapshot, refetch race, and SSE replay keep th
 	expect(beforePoll.workerIndex).toBe(-1);
 	expect(beforePoll.row.mounted).toBe(false);
 	await expect.poll(async () => (await cacheState(page)).sessionIds.includes("poll-worker"), { timeout: 30_000 }).toBe(true);
-	await expect(sessionList(page).getByText("Poll worker", { exact: true })).toBeVisible();
+	await expect(sessionTitle(page, "Poll worker")).toBeVisible();
 	const pollCacheAfter = await cacheState(page);
 	const logAfterPoll = await workspaceFetchLog(page);
 	const afterPoll = {
@@ -442,7 +481,7 @@ test("diagnostic: exhausted snapshot retries do not stop the 15-second workspace
 		row: await sidebarRowState(page, "Failed poll worker"),
 	};
 	console.log("SIDEBAR_DIAGNOSTIC poll-recovery", JSON.stringify(recoveryCapture));
-	await expect(sessionList(page).getByText("Failed poll worker", { exact: true })).toBeVisible();
+	await expect(sessionTitle(page, "Failed poll worker")).toBeVisible();
 	expect(recoveryCapture.firstFetchedBy).toBe("interval");
 });
 
@@ -527,7 +566,7 @@ test("diagnostic: a missed hidden SSE event waits for the next 15-second poll af
 		row: await sidebarRowState(page, "Hidden missed worker"),
 	};
 	console.log("SIDEBAR_DIAGNOSTIC hidden-missed-event-recovery", JSON.stringify(recoveryCapture));
-	await expect(sessionList(page).getByText("Hidden missed worker", { exact: true })).toBeVisible();
+	await expect(sessionTitle(page, "Hidden missed worker")).toBeVisible();
 	// Nothing but the poll fetched the workspace list after visibility returned.
 	expect(recoveryCapture.fetchesSinceRestore).toEqual({ invalidate: 0, refetch: 0, fetchQuery: 0, focus: 0, interval: 1, retry: 0, other: 0 });
 	expect(recoveryCapture.firstFetchedBy).toBe("interval");
@@ -569,7 +608,7 @@ test("diagnostic: the app's replacement EventSource catches up a missed event on
 		row: await sidebarRowState(page, "Reopen catch-up worker"),
 	};
 	console.log("SIDEBAR_DIAGNOSTIC hidden-event-reopen-catchup", JSON.stringify(capture));
-	await expect(sessionList(page).getByText("Reopen catch-up worker", { exact: true })).toBeVisible();
+	await expect(sessionTitle(page, "Reopen catch-up worker")).toBeVisible();
 	expect(capture.streams).toHaveLength(streamsBeforeClose.length + 1);
 	expect(capture.streams.at(-1)?.url).toContain("/api/v1/events?after=latest");
 	expect(capture.fetchesSinceClose.refetch).toBe(1);

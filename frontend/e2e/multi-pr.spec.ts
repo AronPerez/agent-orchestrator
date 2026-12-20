@@ -8,7 +8,7 @@ import { openInspector } from "./support/open-inspector";
 
 test("the inspector rail stacks every PR a session owns, actionable-first", async ({ page }) => {
 	await page.goto("/");
-	await page.getByRole("button", { name: "Open auth stack" }).click();
+	await page.getByRole("treeitem", { name: "Open auth stack" }).click();
 	await expect(page).toHaveURL(/sessions\/stacked-auth/);
 
 	const inspector = await openInspector(page);
