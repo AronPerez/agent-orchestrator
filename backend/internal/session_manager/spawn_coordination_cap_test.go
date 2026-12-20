@@ -139,21 +139,19 @@ func TestSubagentWithProjectCapKeepsApprovalModeWithinProjectSetting(t *testing.
 	}
 }
 
-func TestBotWorkerWithProjectCapRefusesModeAboveBotSetting(t *testing.T) {
+func TestProjectlessWorkerWithProjectCapRefusesModeAboveAuto(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		capped bool
 	}{
-		{"capped, no bot setting, bypass asked", true},
-		{"uncapped, no bot setting, bypass asked", false},
+		{"capped, no project, bypass asked", true},
+		{"uncapped, no project, bypass asked", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newBotFixture(t)
-			home := f.spawnHome(t)
-			homeStarts := len(f.chat.started)
+			m, rt := newManagerWithProjectApproval("", "", "")
 
-			_, _, _, err := f.m.Spawn(ctx, ports.SpawnConfig{
-				Kind: domain.KindWorker, ParentSessionID: home.ID, Prompt: "Fix the login crash",
+			_, _, _, err := m.Spawn(ctx, ports.SpawnConfig{
+				Kind: domain.KindWorker, Harness: domain.HarnessClaudeCode, Prompt: "Fix the login crash",
 				AgentConfig:          ports.AgentConfig{Permissions: domain.PermissionModeBypassPermissions},
 				CapApprovalAtProject: tc.capped,
 			})
@@ -162,18 +160,15 @@ func TestBotWorkerWithProjectCapRefusesModeAboveBotSetting(t *testing.T) {
 				if !errors.Is(err, ErrSpawnPermissionExceedsPolicy) {
 					t.Fatalf("spawn error = %v, want %v", err, ErrSpawnPermissionExceedsPolicy)
 				}
-				if len(f.chat.started) != homeStarts {
-					t.Fatalf("chat starts = %d, want only the home's %d", len(f.chat.started), homeStarts)
+				if rt.created != 0 {
+					t.Fatalf("sessions started = %d, want 0", rt.created)
 				}
 				return
 			}
 			if err != nil {
 				t.Fatalf("spawn: %v", err)
 			}
-			if len(f.chat.started) != homeStarts+1 {
-				t.Fatalf("chat starts = %d, want %d", len(f.chat.started), homeStarts+1)
-			}
-			if got := f.chat.started[len(f.chat.started)-1].Permissions; got != domain.PermissionModeBypassPermissions {
+			if got := rt.lastCfg.Env[EnvPermissionMode]; got != string(domain.PermissionModeBypassPermissions) {
 				t.Fatalf("worker mode = %q, want %q", got, domain.PermissionModeBypassPermissions)
 			}
 		})

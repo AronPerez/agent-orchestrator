@@ -793,6 +793,9 @@ describe("sanitizeRendererCapture", () => {
 });
 
 describe("Electron main error sampling and budget", () => {
+	// Only builds other than nightly and stable keep the install sample.
+	const SAMPLED_BUILD = "1.0.1-edge.1";
+	beforeEach(() => vi.stubEnv("AO_ELECTRON_SENTRY_DSN", "https://electron.example/2"));
 	type BeforeSend = (event: ErrorEvent) => ErrorEvent | null;
 	const beforeSendOf = (call = -1) => sdk.init.mock.calls.at(call)?.[0].beforeSend as BeforeSend;
 	const mainError = (fn: string): ErrorEvent => ({ type: undefined, exception: { values: [{ type: "TypeError", stacktrace: { frames: [{ function: fn === "main" ? "startDaemon" : "initMainSentry", lineno: 1 }] } }] } });
@@ -803,12 +806,12 @@ describe("Electron main error sampling and budget", () => {
 		expect(installInErrorSample("ins_sampled_5")).toBe(true);
 		expect(installInErrorSample("ins_unsampled_0")).toBe(false);
 		expect(installInErrorSample("")).toBe(false);
-		await initMainSentry("1.0.0", dataDir, "/tmp/ao-electron-test");
+		await initMainSentry(SAMPLED_BUILD, dataDir, "/tmp/ao-electron-test");
 		expect(beforeSendOf()(mainError("main"))?.tags).toMatchObject({ sample_rate: "0.1" });
 		installId.value = "ins_unsampled_0";
 		const unsampledDir = mkdtempSync(path.join(os.tmpdir(), "ao-sentry-main-"));
 		try {
-			await initMainSentry("1.0.0", unsampledDir, "/tmp/ao-electron-test");
+			await initMainSentry(SAMPLED_BUILD, unsampledDir, "/tmp/ao-electron-test");
 			const beforeSend = beforeSendOf();
 			expect(beforeSend(mainError("main"))).toBeNull();
 			const uncaught: ErrorEvent = { type: undefined, level: "fatal", exception: { values: [{ type: "Error", mechanism: { type: "generic", handled: false } }] } };
@@ -823,7 +826,7 @@ describe("Electron main error sampling and budget", () => {
 		installId.value = "ins_unsampled_0";
 		const unsampledDir = mkdtempSync(path.join(os.tmpdir(), "ao-sentry-main-"));
 		try {
-			const transport = await initMainSentry("1.0.0", unsampledDir, "/tmp/ao-electron-test");
+			const transport = await initMainSentry(SAMPLED_BUILD, unsampledDir, "/tmp/ao-electron-test");
 			const beforeSend = beforeSendOf();
 			const failure = { consentGeneration: "generation-1", kind: "message", message: "safe", tags: { category: "onboarding", code: "agent_install:install_failed", target: "codex" } } as const;
 			for (let sent = 0; sent < 3; sent++) {
@@ -845,7 +848,7 @@ describe("Electron main error sampling and budget", () => {
 		installId.value = "ins_unsampled_0";
 		const unsampledDir = mkdtempSync(path.join(os.tmpdir(), "ao-sentry-main-"));
 		try {
-			await initMainSentry("1.0.0", unsampledDir, "/tmp/ao-electron-test");
+			await initMainSentry(SAMPLED_BUILD, unsampledDir, "/tmp/ao-electron-test");
 			const beforeSend = beforeSendOf();
 			for (const plan of ["free", "none", "unknown", "Pro Plan"]) {
 				setMainSentryPlan(plan);

@@ -31,7 +31,6 @@ import { IS_DEV } from "../../lib/is-dev";
 import { freshMachineSimActive, setFreshMachineSim } from "../../lib/fresh-machine-sim";
 import { agentReadinessQueryKey } from "../../hooks/useAgentReadinessQuery";
 import { githubAuthRequirementQueryOptions, systemRequirementsQueryKey } from "../../hooks/useSystemRequirementsGate";
-import { BotsExperienceRow } from "./BotsExperienceRow";
 import { DecisionRecommendationRow } from "./DecisionRecommendationRow";
 import { OrchestratorModeRow } from "./OrchestratorModeRow";
 import { useSettings, useUpdateArchiveOnMerge, useUpdateA2UIChat, useUpdateCanvas, useUpdateCommitAttribution, useUpdateSessionInterface, useUpdateSessionRetention, useUpdateSkillSharing, useUpdateVersionRefresh } from "../../hooks/useSettings";
@@ -622,7 +621,6 @@ export function GeneralSettingsSection({
 				{developerMode && <CommitAttributionRow />}
 				{developerMode && <A2UIChatRow />}
 				{developerMode && <OrchestratorModeRow />}
-				{developerMode && <BotsExperienceRow />}
 				{/* Dev builds only: IS_DEV folds to false in production, stripping the row. */}
 				{IS_DEV && developerMode && <SimulateNewMachineRow />}
 				{IS_DEV && developerMode && <ReplayOnboardingRow />}

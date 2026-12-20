@@ -1,25 +1,38 @@
 ---
-title: Connect Mobile
-description: Pair your phone with AO and connect from home or through a secure remote connection.
+title: Connect mobile
+description: Pair your phone with Orchestrator and connect from home or through a secure remote connection.
 ---
 
-Use **Connect Mobile** to pair the native phone app with your desktop.
+Use **Connect mobile** to pair the native phone app with your desktop.
+
+<Diagram label="The phone reaches the computer's Orchestrator over the home network or, away from home, through a tunnel" caption="Both routes end at an authenticated listener separate from the desktop's own local API.">
+	<DiagramColumn title="Phone">
+		<DiagramNode icon="smartphone" title="Orchestrator Mobile" detail="Paired with a code or QR" />
+	</DiagramColumn>
+	<DiagramColumn title="Route">
+		<DiagramNode icon="globe" title="Same network" detail="LAN or Tailscale address" />
+		<DiagramNode icon="globe" title="Away from home" detail="cloudflared tunnel" />
+	</DiagramColumn>
+	<DiagramColumn title="Your computer">
+		<DiagramNode icon="server" title="Orchestrator" detail="Mobile listener, port 3011 by default" primary />
+	</DiagramColumn>
+</Diagram>
 
 ## Pair on the same network
 
 1. Install [Orchestrator Mobile from the App Store](https://apps.apple.com/app/ao-mobile/id6792552173) or [Google Play](https://play.google.com/store/apps/details?id=aoagents.dev). Open the desktop app and go to **Settings → Mobile**.
-2. Put both devices on the same trusted network. In Connect Mobile, choose **Generate** to turn on the separate mobile connection. The app shows an address, a pairing code, and a QR when a reachable endpoint is ready; a blurred or preparing QR cannot pair a phone. The QR and the code pair one device and expire after 10 minutes; the app replaces them as they are used or expire.
-3. In the mobile app, tap **Pair Desktop** during onboarding. Newer mobile builds call this button **Pair a machine**. From an unpaired screen, tap **Scan pairing code**. The app opens the scanner. Scan the desktop QR. The phone gets its own access, which you can remove later without affecting other devices.
+2. Put both devices on the same trusted network. In Connect mobile, choose **Generate** to turn on the separate mobile connection. The app shows an address, a pairing code, and a QR when a reachable endpoint is ready; a blurred or preparing QR cannot pair a phone. The QR and the code pair one device and expire after 10 minutes; the app replaces them as they are used or expire.
+3. In the mobile app, tap **Connect** during onboarding, or **Scan pairing code** on an unpaired screen. The **Pair a machine** screen opens the scanner. Scan the desktop QR. The phone gets its own access, which you can remove later without affecting other devices.
 4. If scanning fails or camera access is unavailable, tap **Enter details manually** on the pairing screen and enter the address, port, and pairing code shown on the desktop. A phone app from before pairing codes needs the password instead: choose **Show password** on the desktop. The listener normally starts at port `3011` but can choose another free port. Use the displayed address, not `127.0.0.1`, which means the phone itself when entered there. A failed scan offers **Try again**.
 5. Open the paired computer in the mobile app, choose a project and worker, then open its Chat or Terminal UI. An approval request needs your response in the session. Pull request and review screens show repository and reviewer state. If a control is absent, check the session interface and harness capability rather than assuming the phone created a second session.
 
 Turning mobile access off closes the authenticated listener. **Revoke all devices** removes every paired device and changes the password, so each device pairs again. If the phone reports an incompatible pairing or identity contract, update both apps; current desktop pairing does not generate a legacy v1 fallback.
 
-Where available, Orchestrator can manage a remote-access connector using `cloudflared`. If Connect Mobile says remote access is unavailable, use its **Install cloudflared** control and wait for the connector status to become ready. A LAN code can be ready first; scan the refreshed QR after the remote endpoint appears. Test once with the phone off the home Wi-Fi. A successful home-network connection alone does not prove away-from-home access. The managed connector's address can change when it restarts, so use a refreshed offer if the old endpoint stops working.
+Where available, Orchestrator can manage a remote-access connector using `cloudflared`. If Connect mobile says remote access is unavailable, use its **Install cloudflared** control and wait for the connector status to become ready. A LAN code can be ready first; scan the refreshed QR after the remote endpoint appears. Test once with the phone off the home Wi-Fi. A successful home-network connection alone does not prove away-from-home access. The managed connector's address can change when it restarts, so use a refreshed offer if the old endpoint stops working.
 
 ## Use this desktop from another machine
 
-This fork's desktop app has no AO account sign-in, so you pair computers by hand, with an address and a one-time code.
+This fork's desktop app has no Orchestrator account sign-in, so you pair computers by hand, with an address and a one-time code.
 
 1. On the computer you want to reach, open **Settings → Mobile** and choose **Generate**. This turns on the authenticated remote listener, and a `cloudflared` tunnel where it is available.
 2. In a terminal on that computer, show the address and a pairing code:
@@ -38,7 +51,7 @@ Enable **Connect to remote hosts** in **Settings → General → Advanced** or *
 
 If `ao` is missing from your Mac's PATH or points to an old install, use the current desktop app's bundled CLI instead: `"/Applications/Agent Orchestrator.app/Contents/Resources/daemon/ao" remote pair`. Adjust the app path if you installed or named it differently. Releases before `ao remote` name these commands `ao remote-host pair`, `enable` and `status`.
 
-On macOS, **Quit / Cmd+Q** closes the desktop window and removes AO from the Dock while its tray, daemon, and enabled remote access keep running. Use the tray's **Quit AO Completely** to stop the app-owned server. The host must stay awake and reachable; closing the window does not enable remote access by itself.
+On macOS, **Quit / Cmd+Q** closes the desktop window and removes Orchestrator from the Dock while its tray, daemon, and enabled remote access keep running. Use the tray's **Quit Orchestrator Completely** to stop the app-owned server. The host must stay awake and reachable; closing the window does not enable remote access by itself.
 
 ## Connect a VM or other headless machine
 
@@ -54,7 +67,7 @@ It installs AO as a service that keeps running after you log out, then offers a 
 
 For another code, or once the first expires, run `ao remote pair` on the VM (`~/.local/bin/ao remote pair` if `ao` is not on its `PATH`). The tunnel's address changes when the VM restarts: `ao remote` shows the new one, and you add the host again.
 
-Signing in at the link instead adds the VM to an AO account, which the phone app and upstream's desktop app can use; `ao hosts` and `--host` then work on the VM, and `ao logout` removes the sign-in. See [Self-hosted remote hosts](https://github.com/AronPerez/agent-orchestrator/blob/develop/docs/self-hosted-remote.md) for other install options, agent setup over SSH, and troubleshooting.
+Signing in at the link instead adds the VM to an Orchestrator account, which the phone app and upstream's desktop app can use; `ao hosts` and `--host` then work on the VM, and `ao logout` removes the sign-in. See [Self-hosted remote hosts](https://github.com/AronPerez/agent-orchestrator/blob/develop/docs/self-hosted-remote.md) for other install options, agent setup over SSH, and troubleshooting.
 
 ## Tailscale
 
@@ -69,16 +82,16 @@ Do not point `tailscale serve`, a public proxy, or port forwarding at the unauth
 ## Security model
 
 - The primary API stays on `127.0.0.1`, with no network-facing bind or added authentication. Its host cannot be changed; do not expose it with `HOST=0.0.0.0`, a public reverse proxy, or port forwarding.
-- Connect Mobile's separate listener is disabled by default, binds to the LAN only while enabled, requires a bearer credential, and exposes app API routes without daemon-control routes. Direct HTTP transport is for trusted networks; a managed connector endpoint marked `secure: true` can wrap this authenticated path for remote access. Raw `100.x` Tailscale entries are advertised as plaintext; the Tailscale HTTPS address is marked `secure: true`.
-- Exactly `GET /api/v1/identity` is unauthenticated. It returns an opaque host identity and mobile contract version, which QR pairing checks before presenting a credential. The current link includes the host identity and available endpoints, and carries the credential in its fragment. It does not expose sessions. New manual connections can continue after ordinary identity-check errors, so enter only a host you trust.
+- Connect mobile's separate listener is disabled by default, binds to the LAN only while enabled, requires a bearer credential, and exposes app API routes without daemon-control routes. Direct HTTP transport is for trusted networks; a managed connector endpoint marked `secure: true` can wrap this authenticated path for remote access. Raw `100.x` Tailscale entries are advertised as plaintext; the Tailscale HTTPS address is marked `secure: true`.
+- Exactly two routes skip the credential check. `GET /api/v1/identity` returns an opaque host identity and mobile contract version, which QR pairing checks before presenting a credential. `POST /hooks/<key>` starts a **When called** automation and is checked by that automation's own random key and optional signature; see [Run when called](/configuration/lifecycle-automation#run-when-called). The current link includes the host identity and available endpoints, and carries the credential in its fragment. It does not expose sessions. New manual connections can continue after ordinary identity-check errors, so enter only a host you trust.
 - Other mobile REST and terminal connections require a credential: the device's own token, issued when it pairs with a one-time code; the linked account's token, which every device signed in to that account shares; or the connection password, until `ao remote devices revoke --all` or **Revoke all devices** rotates it. Repeated failed authentication is locked out per source.
 - **Connected devices** lists each paired device. Removing one revokes its token and closes its connections. Devices signed in to the linked account show as one row, because they share one token. A device paired before pairing codes holds the password until it next connects with a current app, and can pair again with it until the password is rotated.
-- Shutdown, telemetry, mobile-control, and browser-control routes remain loopback-only.
+- Shutdown, telemetry, mobile-control, browser-control, desktop computer-use, and agent-token management routes remain loopback-only. Your other computers reach computer use only through the authenticated remote computer-use routes, which refuse every call until that computer is turned on in **Settings → Computer use agents → Other computers**.
 - A desktop connected to a host with the connection password, the account token or its own device token can create, change, run and delete that host's automations from the Automations page. An automation is a stored prompt that the host starts as an agent session on a schedule, with that host's agent sign-ins and files, so this is the same authority as starting a session there, made to repeat. The narrower tokens that agents and peer machines use (agent coordination, decision sync) cannot reach any automation route, so an agent on one machine cannot schedule work on another.
 - A computer paired with a full credential (its own device token, the account token, or the connection password) can manage this machine's connectors that reach a server by address: add, edit, turn on or off, test, sign in or out, and remove. It cannot add or turn on a connector that runs a command, aim one at a server on this machine, or import from agent configuration files; set those up on this machine. The sign-in return page and the agent relay stay loopback-only, so a sign-in for this machine is finished by pasting the address the browser ends on. A sign-in whose page would carry a key from the server's address (the server names its own address in the page) is refused from another machine; start it on this machine. This machine never sends back a stored token, header value, or environment value. To a caller on another machine, a command's arguments and any part of a server address that looks like a key also read `***`. To a computer it reaches over plain `http://`, the desktop app sends nothing that could be a key: no typed header or key value, and only a standard server address (no user name, query, or fragment, and a path made of words such as `/mcp`, `/sse`, or `/v1`). Automatic sign-in and the catalog servers still work there; set anything else up on that computer. Each change from another machine is written to the daemon log with the credential kind and device, never an address or a value. Agent-coordination and decision-sync tokens cannot reach connectors.
 - Mobile settings live at `AO_DATA_DIR/mobile/config.json` (normally `~/.ao/data/mobile/config.json`). The file stores the rotating password so the desktop can redisplay it and is written with mode `0600`; authentication comparisons use an in-memory hash. It is not a persisted password-hash-only store.
 
-A pairing QR, link or code works once and expires after 10 minutes; the connection password does not expire, so keep it hidden. Turn push notifications on or off on the phone itself. If a phone is lost, remove it under **Connected devices**. If the connection password was exposed, choose **Revoke all devices**, or run `ao remote devices revoke --all` on that computer, and pair trusted devices again. Made while the desktop is signed in to AO, a new password also gives the computer a new tunnel at the same address; the address can take about a minute to answer again. Once the account lists the computer with its own key, which a link from this version adds when both the computer and AO Cloud support it, a device that holds only the computer's old credentials cannot serve its address or move it, because AO Cloud also needs a signature from that key. A computer linked by an older version has no key yet: make the new password while signed in, or sign in and remove the computer from the account too. A lost device that is still signed in to your AO account can still change that account's computers. Keep direct plaintext traffic off untrusted networks. The historical LAN-only design describes the listener itself; current managed secure endpoints do not change the primary listener boundary.
+A pairing QR, link or code works once and expires after 10 minutes; the connection password does not expire, so keep it hidden. Turn push notifications on or off on the phone itself. If a phone is lost, remove it under **Connected devices**. If the connection password was exposed, choose **Revoke all devices**, or run `ao remote devices revoke --all` on that computer, and pair trusted devices again. Made while the desktop is signed in to Orchestrator, a new password also gives the computer a new tunnel at the same address; the address can take about a minute to answer again. Once the account lists the computer with its own key, which a link from this version adds when both the computer and Orchestrator Cloud support it, a device that holds only the computer's old credentials cannot serve its address or move it, because Orchestrator Cloud also needs a signature from that key. A computer linked by an older version has no key yet: make the new password while signed in, or sign in and remove the computer from the account too. A lost device that is still signed in to your Orchestrator account can still change that account's computers. Keep direct plaintext traffic off untrusted networks. The historical LAN-only design describes the listener itself; current managed secure endpoints do not change the primary listener boundary.
 
 ## What mobile supports
 
@@ -86,23 +99,23 @@ The Expo/React Native app is a native control surface over the same daemon resou
 
 Mobile supports structured Chat, Terminal UI, session creation, the same capability-gated Chat/TUI handoff, approvals and structured input, model and agent controls, compaction and rollback when the session advertises those capabilities, voice dictation, attachments, a workspace shell, and generated previews.
 
-Mobile also exposes pull request, workspace review, and reviewer-run views. Push notifications need mobile permission, a paired device, and a running daemon with network access to its push service. Pairing alone does not guarantee push delivery. Supported macOS hosts can enable keep-awake in Connect Mobile; the host must remain awake and reachable for interactive access.
+Mobile also exposes pull request, workspace review, and reviewer-run views. Push notifications need mobile permission, a paired device, and a running daemon with network access to its push service. Pairing alone does not guarantee push delivery. Supported macOS hosts can enable keep-awake in Connect mobile; the host must remain awake and reachable for interactive access.
 
 ## If the phone cannot connect
 
 | Symptom | Check |
 | --- | --- |
-| QR stays in preparation | Wait for an advertised endpoint. If there is no LAN address, reconnect the desktop to a network and reopen Connect Mobile. |
+| QR stays in preparation | Wait for an advertised endpoint. If there is no LAN address, reconnect the desktop to a network and reopen Connect mobile. |
 | Works on Wi-Fi but not elsewhere | Confirm a managed HTTPS endpoint is ready, rescan the refreshed QR, and test off Wi-Fi. A plain LAN or raw Tailscale address is not an iOS remote endpoint. |
 | Wrong computer or contract-version error | Check the computer name shown by the phone and update both apps. QR pairing checks the offered host identity before sending the password. |
 | Access rejected | The device was removed, every device was revoked, or the pairing code was already used or expired. Scan a new QR or enter a new pairing code. Repeated wrong attempts can trigger a temporary lockout. |
-| Connection drops after sleep or full app exit | Wake the desktop and reopen Orchestrator. On supported Macs, enable keep-awake if appropriate; ordinary Quit/Cmd+Q leaves the server running, but **Quit AO Completely** stops it. Reopen the session after the network returns. |
+| Connection drops after sleep or full app exit | Wake the desktop and reopen Orchestrator. On supported Macs, enable keep-awake if appropriate; ordinary Quit/Cmd+Q leaves the server running, but **Quit Orchestrator Completely** stops it. Reopen the session after the network returns. |
 | No push alerts | Allow notifications on the phone, check that it is still listed under Connected devices, and confirm the daemon can reach its push service. Open the app directly for interactive work. |
 
 <details>
 <summary>Verification scope</summary>
 
-This walkthrough was checked against the desktop pairing UI, daemon mobile bridge, and the mobile app source at the v0.13.3 desktop baseline on 3 October 2026. Tailscale secure pairing, a physical iPhone or Android device, an authenticated production account, and a remote connector were not exercised. The final test for your network is a real phone pairing and an off-Wi-Fi reconnect; do not share a QR screenshot to troubleshoot it.
+This walkthrough was checked against the desktop pairing UI, daemon mobile bridge, and the mobile app source at the v0.13.3 desktop baseline on 3 October 2026. Its CLI commands, defaults, paths, and listener boundaries were rechecked against the source after v0.16.1 in December 2026. Tailscale secure pairing, a physical iPhone or Android device, an authenticated production account, and a remote connector were not exercised. The final test for your network is a real phone pairing and an off-Wi-Fi reconnect; do not share a QR screenshot to troubleshoot it.
 
 </details>
 

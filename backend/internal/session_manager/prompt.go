@@ -49,10 +49,7 @@ type systemPromptConfig struct {
 	Role       sessionPromptRole
 	Standalone bool
 	// Chat says the agent has the ao tools, which only a chat session gets.
-	Chat bool
-	// Onboarding replaces the standalone worker role with the first-run
-	// chat's guide (onboarding_prompt.go). Only meaningful with Standalone.
-	Onboarding            bool
+	Chat                  bool
 	Project               promptProject
 	OrchestratorSessionID string
 	ParentSessionID       string
@@ -169,10 +166,6 @@ func buildSystemPromptText(cfg systemPromptConfig) string {
 			sections = append(sections, objectivePrompt(objective, cfg.ObjectiveFile))
 		}
 	case sessionPromptRoleWorker:
-		if cfg.Standalone && cfg.Onboarding {
-			sections = append(sections, onboardingSystemPrompt())
-			break
-		}
 		if cfg.Standalone {
 			sections = append(sections, standaloneWorkerSystemPrompt(), subagentsPrompt(cfg.Chat), workerContainerLabelPrompt())
 			break

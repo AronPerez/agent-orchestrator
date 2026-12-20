@@ -138,26 +138,21 @@ func TestTimestampRepairTriggerInventory(t *testing.T) {
 	// 2026-12-01: the upstream sync combines the decision triggers above with
 	// upstream's sessions_cdc_update, telemetry_lifetime_work_sessions_* and
 	// chat_attachment_leases_commit_*; the fork redefines none of them.
-	// 2026-12-05: the sync with main adds upstream's bots_cdc_update,
-	// bots_cdc_delete and bot_repos_cdc_*. bots_cdc_update watches no timestamp
-	// column (it was recreated without objective when that column was dropped),
-	// and bots_cdc_delete fires only on DELETE, which repair never does.
-	// bot_repos_cdc_* fire on any bot_repos write, but bot rows only ever hold
-	// canonical timestamps (they postdate the legacy encodings), so repair has
-	// nothing to rewrite there; a stray event would only be a harmless
-	// invalidation. The fork redefines none of them.
 	// 2026-12-09: the sync with main redefines sessions_cdc_update (preserved
 	// updated_at) and usage_bindings_cdc_update, which now fires only on state
 	// or last_error_code changes that repair never writes, and adds the standard
 	// timestamp guards of usage_browser_tool_counts. All are upstream's; the
 	// fork redefines none of them.
+	// 2026-12-20: the sync with main drops upstream's bots_cdc_* and
+	// bot_repos_cdc_* triggers with the bot tables (20261219210000000). The
+	// fork redefines no trigger there.
 	// pr_checks_cdc_update also compares url, which repair never writes.
 	// conversation_turn_settings_cdc_update fires only on updates OF the turn
 	// settings columns and config_options_revision, none of which repair writes.
 	// session_reads_cdc_* fire on inserts and on reply_at/read_at changes. Its
 	// rows only ever hold canonical timestamps (the table postdates the legacy
 	// encodings), and repair removes any emitted CDC rows transactionally.
-	const reviewed = "79992609bd11615eea6ef03b35b01b2e72dcd1d68147446cc64268378b7d9363"
+	const reviewed = "4228f4b09cb0441364ba850eb7f13666e6ec0994ad8e8e321a6ab7c475a415c0"
 	if got := fmt.Sprintf("%x", hash.Sum(nil)); got != reviewed {
 		t.Fatalf("timestamp trigger inventory changed; review preservation logic before updating fingerprint: %s", got)
 	}
