@@ -410,7 +410,7 @@ describe("DecisionCallPanel", () => {
 			expect(within(items[0]!).getByText("Chosen")).toBeInTheDocument();
 			expect(items[1]).not.toHaveAttribute("data-dimmed");
 			await userEvent.click(screen.getByRole("button", { name: "Choose: Per-tenant API keys" }));
-			expect(postMock).toHaveBeenCalledWith("/api/v1/decisions/{id}/answer", expect.objectContaining({ body: { choice: "option", option: 2 } }));
+			await vi.waitFor(() => expect(postMock).toHaveBeenCalledWith("/api/v1/decisions/{id}/answer", expect.objectContaining({ body: { choice: "option", option: 2 } })));
 		});
 
 		it("backs out of a change without sending anything", async () => {
