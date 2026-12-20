@@ -241,7 +241,8 @@ function DecisionCallDetail({ call, history, layout, position, onRecheck, onAnsw
 			<div className={cn(
 				"mx-auto grid w-full grid-cols-1 items-start gap-4 px-4 py-3",
 				page && "max-w-3xl",
-				wide && "@4xl/decision:max-w-[68rem] @4xl/decision:grid-cols-[minmax(0,1fr)_18rem] @4xl/decision:grid-rows-[auto_1fr] @4xl/decision:gap-x-8",
+				// oxlint-disable-next-line shadcn/no-arbitrary-values -- The wide reader keeps an 18rem material rail beside the question and history with an automatic first row and a flexible second row.
+				wide && "@4xl/decision:max-w-272 @4xl/decision:grid-cols-[minmax(0,1fr)_18rem] @4xl/decision:grid-rows-[auto_1fr] @4xl/decision:gap-x-8",
 			)}>
 				<div className={cn("flex min-w-0 flex-col gap-4", wide && "@4xl/decision:col-start-1 @4xl/decision:row-start-1")}>
 					<header className="flex flex-col gap-1">
@@ -327,6 +328,7 @@ function DecisionCallDetail({ call, history, layout, position, onRecheck, onAnsw
 						{history.map((item) => (
 							<li
 								key={item.id}
+								// oxlint-disable-next-line shadcn/no-arbitrary-values -- The history dot uses a fixed 20.5px offset to sit over the one-pixel timeline rail at the original inset.
 								className={cn("text-caption", page && "relative before:absolute before:top-1.5 before:-left-[20.5px] before:size-1.75 before:rounded-full before:border before:border-muted-foreground before:bg-background")}
 							>
 								<p data-slot="history-what" className="text-sm text-foreground"><HistoryWhat item={item} call={call} machine={machine} /></p>

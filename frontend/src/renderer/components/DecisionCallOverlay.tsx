@@ -110,7 +110,8 @@ export function DecisionCallOverlay({
 				<DialogContent
 					showCloseButton={false}
 					aria-describedby={undefined}
-					className="h-[min(52rem,calc(100vh-4rem))] max-w-[61rem] gap-0 overflow-hidden p-0 sm:w-[calc(100vw-4rem)]"
+					// oxlint-disable-next-line shadcn/no-arbitrary-values, shadcn/no-restyle -- The decision reader has its own flush toolbar and scrolling body inside a 52rem height cap with 4rem window clearance.
+					className="h-[min(52rem,calc(100vh-4rem))] max-w-244 gap-0 overflow-hidden p-0 sm:w-[calc(100vw-4rem)]"
 					onCloseAutoFocus={(event) => {
 						event.preventDefault();
 						const bell = returnFocus?.isConnected ? returnFocus : document.querySelector<HTMLElement>("[data-telemetry-id='topbar.notifications']");

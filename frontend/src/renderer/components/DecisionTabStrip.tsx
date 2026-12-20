@@ -143,7 +143,7 @@ function DecisionTab({ closeId, id, active, onSelect, onClose, fallback }: {
 		if (active) tabRef.current?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
 	}, [active]);
 	return (
-		<span className="group/tab relative inline-flex min-w-28 flex-[0_1_14rem] items-center">
+		<span className="group/tab relative inline-flex min-w-28 grow-0 shrink basis-56 items-center">
 			<Pressable
 				ref={tabRef}
 				role="tab"
@@ -165,7 +165,11 @@ function DecisionTab({ closeId, id, active, onSelect, onClose, fallback }: {
 				size="icon-xs"
 				tabIndex={active ? 0 : -1}
 				onClick={() => onClose(id)}
-				className={cn("absolute right-1 top-1/2 -translate-y-1/2", !active && "opacity-0 focus-visible:opacity-100 group-hover/tab:opacity-100")}
+				className={cn(
+					"absolute right-1 top-1/2 -translate-y-1/2",
+					// oxlint-disable-next-line shadcn/no-restyle -- Only an inactive kept tab hides its close control at rest and reveals it on tab hover or keyboard focus.
+					!active && "opacity-0 focus-visible:opacity-100 group-hover/tab:opacity-100",
+				)}
 			/>
 		</span>
 	);
