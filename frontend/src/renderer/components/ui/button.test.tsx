@@ -1,7 +1,20 @@
 import { act, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LOADING_DELAY_MS, setLoadingDelayForTest } from "../../lib/loading-delay";
-import { Button } from "./button";
+import { Button, buttonVariants } from "./button";
+
+it("keeps quiet links in the shared recipe with disabled styling and wrapping", () => {
+	const recipe = buttonVariants({ variant: "link-quiet", size: "none", shape: "pill" });
+	expect(recipe).toContain("hover:underline");
+	expect(recipe).toContain("focus-visible:underline");
+	expect(recipe).toContain("disabled:opacity-50");
+	expect(recipe).toContain("rounded-full");
+	const { getByRole } = render(<Button variant="link-quiet" disabled>Sample title</Button>);
+	const button = getByRole("button", { name: "Sample title" });
+	expect(button).toBeDisabled();
+	expect(button).toHaveClass("disabled:opacity-50", "disabled:pointer-events-none");
+	expect(button).not.toHaveClass("whitespace-nowrap");
+});
 
 describe("Button loading delay", () => {
 	beforeEach(() => {
