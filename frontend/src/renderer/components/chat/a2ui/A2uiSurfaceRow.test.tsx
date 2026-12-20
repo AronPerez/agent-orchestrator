@@ -119,8 +119,12 @@ describe("A2UI chat surface", () => {
 				])}
 			/>,
 		);
-		expect((await screen.findByText("Narrow")).style.flex).toBe("1 1 0%");
-		expect((container.querySelector('[data-a2ui-status="idle"]') as HTMLElement).style.flex).toBe("2 1 0%");
+		const narrow = await screen.findByText("Narrow");
+		const wide = container.querySelector('[data-a2ui-status="idle"]') as HTMLElement;
+		expect(narrow.style.getPropertyValue("--a2ui-flex")).toBe("1 1 0%");
+		expect(wide.style.getPropertyValue("--a2ui-flex")).toBe("2 1 0%");
+		expect(narrow.classList.contains("a2ui-weighted")).toBe(true);
+		expect(wide.classList.contains("a2ui-weighted")).toBe(true);
 	});
 
 	it("wraps bare and labelled references, naming the reference on hover", async () => {

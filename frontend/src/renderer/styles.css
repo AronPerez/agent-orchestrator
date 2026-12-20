@@ -11031,3 +11031,5 @@ html[data-new-desktop-ui][data-window-translucent="true"]:not([data-theme="light
 		transition: none;
 	}
 }
+
+.a2ui-weighted { flex: var(--a2ui-flex); }
