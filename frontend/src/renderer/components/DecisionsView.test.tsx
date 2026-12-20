@@ -385,6 +385,36 @@ describe("DecisionsView", () => {
 			expect(postMock).not.toHaveBeenCalled();
 		});
 
+		it("keeps a replacement note typed in a held tab if another window answers", async () => {
+			const first = call({ id: "dec_1", options });
+			const second = call({ id: "dec_2", options });
+			sessionMachine.current = { kind: "ready", host: "local", workspaces: [{ id: "shop", sessions: [{ id: "w-1" }] }] };
+			answer(board([first, second]), { dec_1: first, dec_2: second });
+			const view = renderView(<DecisionsView view="needs" callId="dec_1" />);
+			await screen.findByRole("button", { name: "Open Shop board" });
+			const initialNote = await openNote();
+			act(() => initialNote.focus());
+			await userEvent.keyboard("Original");
+			expect(screen.queryByRole("button", { name: "Open Shop board" })).toBeNull();
+			view.rerender(<QueryClientProvider client={clientOf(view)}><TooltipProvider><DecisionsView view="needs" callId="dec_2" /></TooltipProvider></QueryClientProvider>);
+			await screen.findByRole("heading", { name: "Question dec_2" });
+			view.rerender(<QueryClientProvider client={clientOf(view)}><TooltipProvider><DecisionsView view="needs" callId="dec_2" tab="dec_1" /></TooltipProvider></QueryClientProvider>);
+			const note = await screen.findByRole("textbox", { name: "Note for the session" });
+			await userEvent.clear(note);
+			expect(note).toBeInTheDocument();
+			const replacementNote = await screen.findByRole("textbox", { name: "Note for the session" });
+			act(() => replacementNote.focus());
+			await userEvent.keyboard("Replacement draft");
+			expect(screen.getByRole("textbox", { name: "Note for the session" })).toHaveValue("Replacement draft");
+			view.rerender(<QueryClientProvider client={clientOf(view)}><TooltipProvider><DecisionsView view="needs" callId="dec_1" /></TooltipProvider></QueryClientProvider>);
+			const otherAnswer = answered(first);
+			answer(board([otherAnswer, second]), { dec_1: otherAnswer, dec_2: second });
+			await act(async () => { await clientOf(view).invalidateQueries(); });
+			await userEvent.click(await screen.findByRole("button", { name: "Change answer" }));
+			expect(screen.getByRole("textbox", { name: "Note for the session" })).toHaveValue("Replacement draft");
+			expect(postMock).not.toHaveBeenCalled();
+		});
+
 		it("lists every waiting call across projects, longest-waiting first, with who asked and the recommendation", async () => {
 			answer(board([newest, working("dec_9"), middle, oldest]));
 			renderView(<DecisionsView view="needs" />);

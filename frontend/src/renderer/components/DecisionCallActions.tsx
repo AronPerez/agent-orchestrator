@@ -66,6 +66,8 @@ export function DecisionCallActions({
 	const action = useDecisionAction();
 	const [outcomeOpen, setOutcomeOpen] = useState(false);
 	const [reviewDraft, setReviewDraft] = useState<string>();
+	const tracksWaitingDraft = useRef(reviewFirstAnswer);
+	if (reviewFirstAnswer) tracksWaitingDraft.current = true;
 	useDecisionDraft(Boolean(reviewDraft?.trim()));
 	// The move happens a moment later, so it must use what the owner knows then, not at the click.
 	const latestOnAnswered = useRef(onAnswered);
@@ -115,6 +117,7 @@ export function DecisionCallActions({
 					onReviewChange={onReviewChange}
 					recipientEnded={recipientEnded}
 					reviewDraft={reviewDraft}
+					trackWaitingDraft={tracksWaitingDraft.current}
 					onReviewDraftChange={setReviewDraft}
 					busy={busy}
 					unconfirmed={unconfirmed}
@@ -208,6 +211,7 @@ function ActionError({ error }: { error: unknown }) {
 type AnswerFormProps = {
 	call: DecisionCall;
 	reviewDraft?: string;
+	trackWaitingDraft?: boolean;
 	onReviewDraftChange?: (note: string | undefined) => void;
 	reviewFirstAnswer?: boolean;
 	recipientEnded?: boolean;
@@ -299,7 +303,7 @@ function StandingAnswer({ call, busy, extraActions, onChange }: Pick<AnswerFormP
 	);
 }
 
-function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDismiss, onKeep, reviewFirstAnswer, recipientEnded, onReviewChange, reviewDraft, onReviewDraftChange }: AnswerFormProps & {
+function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDismiss, onKeep, reviewFirstAnswer, recipientEnded, onReviewChange, reviewDraft, trackWaitingDraft, onReviewDraftChange }: AnswerFormProps & {
 	/** Present when the call already has an answer: backs out of changing it. */
 	onKeep?: () => void;
 }) {
@@ -441,7 +445,7 @@ function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDism
 						aria-describedby={noteMissing ? noteErrorId : undefined}
 						onChange={(event) => {
 							setNote(event.target.value);
-							if (reviewFirstAnswer || (call.state === "needs_you" && reviewDraft !== undefined)) onReviewDraftChange?.(event.target.value.trim() ? event.target.value : undefined);
+							if (trackWaitingDraft && call.state === "needs_you") onReviewDraftChange?.(event.target.value.trim() ? event.target.value : undefined);
 							if (event.target.value.trim()) setNoteMissing(undefined);
 						}}
 					/>
