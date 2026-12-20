@@ -30,11 +30,11 @@ describe("DecisionNeedsYouList", () => {
 		expect(row).not.toHaveTextContent("Recommended");
 	});
 
-	it("gives the reason for the recommendation on the row when the call has one", () => {
+	it("leaves the recommendation and reason to the open decision", () => {
 		const options = [{ label: "Ship", consequence: "Release today.", recommended: true }, { label: "Wait", consequence: "Release next week." }];
 		render(<DecisionNeedsYouList calls={[call({ id: "dec_1", options, recommendWhy: "The soak found nothing." })]} onOpen={vi.fn()} onShowBoard={vi.fn()} />);
 		const row = within(screen.getByRole("list", { name: "Calls that need you" })).getByRole("listitem");
-		expect(row).toHaveTextContent("Recommended: Ship · The soak found nothing.");
+		expect(row).not.toHaveTextContent(/Recommended|The soak found nothing/);
 	});
 
 	it("describes each Open with where the call came from, so calls with the same title can be told apart", () => {

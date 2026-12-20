@@ -335,6 +335,7 @@ describe("DecisionCallPanel", () => {
 			await userEvent.click(await screen.findByRole("button", { name: "Choose: OAuth client credentials" }));
 			expect(postMock).not.toHaveBeenCalled();
 			expect(screen.getByRole("heading", { name: "Review your answer" })).toHaveFocus();
+			expect(screen.getByRole("button", { name: "Send to worker 5512" })).not.toHaveAttribute("aria-describedby");
 			await userEvent.click(screen.getByRole("button", { name: "Send to worker 5512" }));
 			await vi.waitFor(() => expect(postMock).toHaveBeenCalledTimes(1));
 			expect(postMock.mock.calls[0]![1].body).toEqual({ choice: "option", option: 1, onlyWhileNeedsYou: true });
@@ -373,15 +374,18 @@ describe("DecisionCallPanel", () => {
 			expect(postMock).not.toHaveBeenCalled();
 		});
 
-		it("shows the recommendation reason once in review and restores focus with the note", async () => {
+		it("shows the reason during comparison and review, then restores it with focus and the note", async () => {
 			serve({ ...needsYou, recommendWhy: "It is easier to maintain." });
 			renderPanel("dec_1", undefined, undefined, undefined, { reviewFirstAnswer: true });
-			await userEvent.click(await screen.findByRole("button", { name: "Choose: Per-tenant API keys" }));
-			expect(screen.getAllByText("It is easier to maintain.")).toHaveLength(1);
+			const recommendation = "Recommended: It is easier to maintain.";
+			expect(await screen.findByText(recommendation)).toBeVisible();
+			await userEvent.click(screen.getByRole("button", { name: "Choose: Per-tenant API keys" }));
+			expect(screen.getByText("It is easier to maintain.")).toBeVisible();
 			expect(screen.getByText("worker 5512 recommends “OAuth client credentials”")).toBeVisible();
 			await userEvent.click(screen.getByRole("button", { name: "Add a note" }));
 			await userEvent.type(screen.getByLabelText("Note for the session"), "Please check");
 			await userEvent.click(screen.getByRole("button", { name: "Back to choices" }));
+			expect(screen.getByText(recommendation)).toBeVisible();
 			expect(screen.getByRole("button", { name: "Choose: Per-tenant API keys" })).toHaveFocus();
 			expect(screen.getByLabelText("Note for the session")).toHaveValue("Please check");
 			expect(postMock).not.toHaveBeenCalled();
@@ -447,7 +451,7 @@ describe("DecisionCallPanel", () => {
 			serve(needsYou);
 			renderPanel("dec_1", undefined, undefined, undefined, { reviewFirstAnswer: true });
 			await userEvent.click(await screen.findByRole("button", { name: "Choose: OAuth client credentials" }));
-			expect(screen.getByText("The requesting session is unavailable. Your answer may be sent to the project orchestrator.")).toBeInTheDocument();
+			expect(screen.getByRole("button", { name: "Send answer" })).toHaveAccessibleDescription("The requesting session is unavailable. Your answer may be sent to the project orchestrator.");
 			await userEvent.click(screen.getByRole("button", { name: "Send answer" }));
 			await vi.waitFor(() => expect(postMock).toHaveBeenCalledTimes(1));
 			expect(postMock.mock.calls[0]![1].body).toEqual({ choice: "option", option: 1, onlyWhileNeedsYou: true });
@@ -459,7 +463,7 @@ describe("DecisionCallPanel", () => {
 			renderPanel("dec_1", undefined, undefined, undefined, { reviewFirstAnswer: true });
 			await userEvent.click(await screen.findByRole("button", { name: "Choose: OAuth client credentials" }));
 			expect(screen.getByText("This session is no longer available.")).toBeInTheDocument();
-			expect(screen.getByText("The requesting session is unavailable. Your answer may be sent to the project orchestrator.")).toBeInTheDocument();
+			expect(screen.getByRole("button", { name: "Send answer" })).toHaveAccessibleDescription("The requesting session is unavailable. Your answer may be sent to the project orchestrator.");
 			expect(screen.getByRole("button", { name: "Send answer" })).toBeInTheDocument();
 		});
 

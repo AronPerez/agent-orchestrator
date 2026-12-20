@@ -113,7 +113,7 @@ const time = (iso: string) => {
 };
 
 /** Needs you waits longest first; the other lanes show the newest first. */
-function compareCards(lane: DecisionLane) {
+export function compareCards(lane: DecisionLane) {
 	return (a: DecisionCardModel, b: DecisionCardModel) => {
 		const primary = lane === "needs_you" ? time(a.sortAt) - time(b.sortAt) : time(b.sortAt) - time(a.sortAt);
 		if (primary !== 0) return primary;

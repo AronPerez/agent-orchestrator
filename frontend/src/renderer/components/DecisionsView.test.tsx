@@ -361,7 +361,7 @@ describe("DecisionsView", () => {
 		const answered = (item: DecisionCall): DecisionCall => ({ ...item, state: "in_progress", stateLabel: "In progress", choice: "option", option: 1, chosenLabel: "Ship", delivery: "pending", answeredAt: "2026-11-18T12:00:00Z", standingEntryId: `${item.id}-answer` });
 		const settle = (ms: number) => act(async () => { await new Promise((done) => setTimeout(done, ms)); });
 		const list = () => screen.findByRole("list", { name: "Calls that need you" });
-		const strip = () => screen.getByRole("tablist", { name: "Board and open decisions" });
+		const strip = () => screen.getByRole("tablist", { name: "Decision tabs" });
 
 		it("does not leave a draft behind", async () => {
 			const first = call({ id: "dec_1", options, ownerSessionId: "p-1" });
@@ -415,14 +415,14 @@ describe("DecisionsView", () => {
 			expect(postMock).not.toHaveBeenCalled();
 		});
 
-		it("lists every waiting call across projects, longest-waiting first, with who asked and the recommendation", async () => {
+		it("lists every waiting call across projects, longest-waiting first, with who asked but no recommendation", async () => {
 			answer(board([newest, working("dec_9"), middle, oldest]));
 			renderView(<DecisionsView view="needs" />);
 			const rows = within(await list()).getAllByRole("listitem");
 			expect(rows.map((row) => row.getAttribute("data-decision-needs-you"))).toEqual(["dec_1", "dec_2", "dec_3"]);
 			expect(rows[0]).toHaveTextContent("Question dec_1");
 			expect(rows[0]).toHaveTextContent("Shop·checkout-epic-mgr·Raised");
-			expect(rows[0]).toHaveTextContent("Recommended: Ship");
+			expect(rows[0]).not.toHaveTextContent("Recommended: Ship");
 			expect(rows[1]).toHaveTextContent("Cloud");
 			expect(within(rows[0]!).getByRole("button", { name: "Open Question dec_1" })).toBeInTheDocument();
 			expect(within(strip()).getByRole("tab", { name: "Needs you 3" })).toHaveAttribute("aria-selected", "true");
@@ -702,18 +702,18 @@ describe("DecisionsView", () => {
 		const view = (props: Parameters<typeof DecisionsView>[0] = {}) => <QueryClientProvider client={client}><TooltipProvider><DecisionsView {...props} /></TooltipProvider></QueryClientProvider>;
 		let client: QueryClient;
 		beforeEach(() => { client = new QueryClient({ defaultOptions: { queries: { retry: false } } }); });
-		const strip = () => screen.getByRole("tablist", { name: "Board and open decisions" });
+		const strip = () => screen.getByRole("tablist", { name: "Decision tabs" });
 		const tabNames = () => within(strip()).getAllByRole("tab").map((tab) => tab.textContent);
 		const boardGroup = () => screen.getByRole("group", { name: "Decisions board", hidden: true });
 		const kept = () => JSON.parse(window.localStorage.getItem(DECISION_TABS_STORAGE_KEY) ?? "[]");
 
-		it("starts with the Needs you and Board tabs, and adds a decision kept open from the panel beside the board", async () => {
+		it("starts with the Needs you, Board and List tabs, and adds a decision kept open from the panel beside the board", async () => {
 			answer(board([one, two]), details);
 			render(view({ callId: "dec_1" }));
 			const panel = await screen.findByRole("complementary", { name: "Decision" });
-			await waitFor(() => expect(tabNames()).toEqual(["Needs you 2", "Board"]));
+			await waitFor(() => expect(tabNames()).toEqual(["Needs you 2", "Board", "List"]));
 			await userEvent.click(await within(panel).findByRole("button", { name: "Keep open" }));
-			expect(tabNames()).toEqual(["Needs you 2", "Board", "Question dec_1"]);
+			expect(tabNames()).toEqual(["Needs you 2", "Board", "List", "Question dec_1"]);
 			expect(within(strip()).getByRole("tab", { name: "Board" })).toHaveAttribute("aria-selected", "true");
 			expect(kept()).toEqual(["dec_1"]);
 			// Keeping is not leaving: the same panel stays beside the board, now marked.
@@ -731,7 +731,7 @@ describe("DecisionsView", () => {
 			await userEvent.keyboard("not sent yet");
 			// A decision link from elsewhere, or the bell's Open on Decisions page, opens another call.
 			rerender(view({ callId: "dec_2" }));
-			await waitFor(() => expect(tabNames()).toEqual(["Needs you 2", "Board", "Question dec_1"]));
+			await waitFor(() => expect(tabNames()).toEqual(["Needs you 2", "Board", "List", "Question dec_1"]));
 			expect(kept()).toEqual(["dec_1"]);
 			rerender(view({ callId: "dec_2", tab: "dec_1" }));
 			expect(await screen.findByRole("textbox", { name: "Note for the session" })).toHaveValue("not sent yet");
@@ -757,7 +757,7 @@ describe("DecisionsView", () => {
 			await screen.findByRole("complementary", { name: "Decision" });
 			rerender(view({ callId: "dec_2" }));
 			await screen.findByRole("heading", { level: 2, name: "Question dec_2" });
-			expect(tabNames()).toEqual(["Needs you 2", "Board"]);
+			expect(tabNames()).toEqual(["Needs you 2", "Board", "List"]);
 
 			const note = await openNote();
 			act(() => note.focus());
@@ -766,7 +766,7 @@ describe("DecisionsView", () => {
 			await userEvent.click(within(await screen.findByRole("dialog", { name: "Close this decision?" })).getByRole("button", { name: "Close and discard" }));
 			rerender(view({}));
 			await waitFor(() => expect(screen.queryByRole("complementary", { name: "Decision" })).not.toBeInTheDocument());
-			expect(tabNames()).toEqual(["Needs you 2", "Board"]);
+			expect(tabNames()).toEqual(["Needs you 2", "Board", "List"]);
 			expect(kept()).toEqual([]);
 		});
 
@@ -783,7 +783,7 @@ describe("DecisionsView", () => {
 			// The tab is gone first; the page's address follows a moment later.
 			rerender(view({}));
 			await waitFor(() => expect(screen.queryByRole("complementary", { name: "Decision" })).not.toBeInTheDocument());
-			expect(tabNames()).toEqual(["Needs you 2", "Board"]);
+			expect(tabNames()).toEqual(["Needs you 2", "Board", "List"]);
 			expect(kept()).toEqual([]);
 		});
 
@@ -796,7 +796,7 @@ describe("DecisionsView", () => {
 			// A link or the bell opens another call; the kept tab is still there.
 			render(view({ callId: "dec_1" }));
 			await screen.findByRole("button", { name: /^Question dec_1/ });
-			expect(tabNames()).toEqual(["Needs you 2", "Board", "Question dec_2"]);
+			expect(tabNames()).toEqual(["Needs you 2", "Board", "List", "Question dec_2"]);
 		});
 
 		it("fills the page with a kept decision when its tab is the one in the URL", async () => {
@@ -818,7 +818,7 @@ describe("DecisionsView", () => {
 			answer(board([one, two]), details);
 			render(view({ tab: "dec_2" }));
 			expect(await screen.findByRole("button", { name: /^Question dec_2/ })).toBeVisible();
-			expect(tabNames()).toEqual(["Needs you 2", "Board"]);
+			expect(tabNames()).toEqual(["Needs you 2", "Board", "List"]);
 			expect(within(strip()).getByRole("tab", { name: "Board" })).toHaveAttribute("aria-selected", "true");
 		});
 
@@ -846,7 +846,7 @@ describe("DecisionsView", () => {
 			act(() => within(strip()).getByRole("tab", { name: "Question dec_2" }).focus());
 			await userEvent.keyboard("{Delete}");
 			expect(kept()).toEqual([]);
-			expect(tabNames()).toEqual(["Needs you 2", "Board"]);
+			expect(tabNames()).toEqual(["Needs you 2", "Board", "List"]);
 			// It was not the one showing, so the page does not move.
 			expect(navigateMock).not.toHaveBeenCalled();
 		});
@@ -858,6 +858,8 @@ describe("DecisionsView", () => {
 			await screen.findByRole("button", { name: /^Question dec_1/ });
 			const tab = (name: string) => within(strip()).getByRole("tab", { name });
 			act(() => tab("Board").focus());
+			await userEvent.keyboard("{ArrowRight}");
+			expect(tab("List")).toHaveFocus();
 			await userEvent.keyboard("{ArrowRight}{ArrowRight}");
 			expect(tab("Question dec_2")).toHaveFocus();
 			await userEvent.keyboard("{Home}");
@@ -947,7 +949,7 @@ describe("DecisionsView", () => {
 				answer(board(many), Object.fromEntries(many.map((item) => [item.id, item])));
 				render(view({ tab: "dec_12" }));
 				const last = await within(strip()).findByRole("tab", { name: "Question dec_12" });
-				expect(within(strip()).getAllByRole("tab")).toHaveLength(14);
+				expect(within(strip()).getAllByRole("tab")).toHaveLength(15);
 				expect(last.closest("[data-slot='decision-tab-scroll']")).toHaveClass("overflow-x-auto");
 				// The board's tab stays put outside the scrolling part.
 				expect(within(strip()).getByRole("tab", { name: "Board" }).closest("[data-slot='decision-tab-scroll']")).toBeNull();

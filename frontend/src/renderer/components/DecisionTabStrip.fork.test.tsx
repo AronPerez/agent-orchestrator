@@ -15,7 +15,7 @@ afterEach(() => {
 function Tabs({ onSelect = vi.fn(), onClose = vi.fn() } = {}) {
 	const [ids, setIds] = useState(["alpha", "beta"]);
 	const [activeId, setActiveId] = useState<string | undefined>("alpha");
-	return <DecisionTabStrip ids={ids} activeId={activeId} needsYou={{ count: 1, active: false }} onSelectNeedsYou={vi.fn()} fallback={(id) => ({ title: id, state: "needs_you" })} onSelect={(id) => {
+	return <DecisionTabStrip ids={ids} activeId={activeId} needsYou={{ count: 1, active: false }} onSelectNeedsYou={vi.fn()} list={{ active: false, onSelect: vi.fn() }} fallback={(id) => ({ title: id, state: "needs_you" })} onSelect={(id) => {
 		setActiveId(id);
 		onSelect(id);
 	}} onClose={(id) => {
@@ -43,8 +43,8 @@ function expectCloseOwnership(strip: HTMLElement, owner: HTMLElement, closes: HT
 describe("DecisionTabStrip accessibility", () => {
 	it("keeps actual tab descendants and links close IDs to an exposed sibling group", () => {
 		render(<Tabs />);
-		const strip = screen.getByRole("tablist", { name: "Board and open decisions" });
-		expect(within(strip).getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Needs you 1", "Board", "alpha", "beta"]);
+		const strip = screen.getByRole("tablist", { name: "Decision tabs" });
+		expect(within(strip).getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Needs you 1", "Board", "List", "alpha", "beta"]);
 		expect(strip).not.toHaveAttribute("aria-owns");
 		const owner = screen.getByRole("group");
 		const closes = [screen.getByRole("button", { name: "Close alpha" }), screen.getByRole("button", { name: "Close beta" })];
@@ -56,7 +56,7 @@ describe("DecisionTabStrip accessibility", () => {
 	});
 
 	it("keeps close IDs stable and unique across strips after reordering", () => {
-		const strip = (ids: string[]) => <DecisionTabStrip ids={ids} activeId="alpha space" needsYou={{ count: 0, active: false }} onSelectNeedsYou={vi.fn()} onSelect={vi.fn()} onClose={vi.fn()} fallback={(id) => ({ title: id, state: "needs_you" })} />;
+		const strip = (ids: string[]) => <DecisionTabStrip ids={ids} activeId="alpha space" needsYou={{ count: 0, active: false }} onSelectNeedsYou={vi.fn()} list={{ active: false, onSelect: vi.fn() }} onSelect={vi.fn()} onClose={vi.fn()} fallback={(id) => ({ title: id, state: "needs_you" })} />;
 		const { rerender } = render(<>{strip(["alpha space", "beta"])}{strip(["alpha space", "beta"])}</>);
 		const before = screen.getAllByRole("button").map((button) => button.id);
 		expect(new Set(before).size).toBe(4);
@@ -74,7 +74,7 @@ describe("DecisionTabStrip accessibility", () => {
 		const onSelect = vi.fn();
 		const onClose = vi.fn();
 		render(<Tabs onSelect={onSelect} onClose={onClose} />);
-		const board = screen.getByRole("tab", { name: "Board" });
+		const list = screen.getByRole("tab", { name: "List" });
 		const alpha = screen.getByRole("tab", { name: "alpha" });
 		const beta = screen.getByRole("tab", { name: "beta" });
 		alpha.focus();
@@ -101,8 +101,8 @@ describe("DecisionTabStrip accessibility", () => {
 		expectCloseOwnership(strip, owner, [screen.getByRole("button", { name: "Close alpha" })]);
 		await user.keyboard("{Delete}");
 		expect(onClose).toHaveBeenLastCalledWith("alpha");
-		expect(board).toHaveFocus();
-		expect(screen.getAllByRole("tab")).toHaveLength(2);
+		expect(list).toHaveFocus();
+		expect(screen.getAllByRole("tab")).toHaveLength(3);
 		expect(screen.getAllByRole("tab", { selected: true })).toHaveLength(1);
 		expect(owner).not.toBeInTheDocument();
 		expect(screen.queryByRole("group")).not.toBeInTheDocument();
@@ -125,7 +125,7 @@ describe("DecisionTabStrip accessibility", () => {
 			expect(onSelect).not.toHaveBeenCalled();
 			alpha.focus();
 			await user.keyboard("{Backspace}");
-			expect(screen.getByRole("tab", { name: "Board" })).toHaveFocus();
+			expect(screen.getByRole("tab", { name: "List" })).toHaveFocus();
 		} finally {
 			cleanup();
 			if (descriptor) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", descriptor);

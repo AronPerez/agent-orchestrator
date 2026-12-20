@@ -44,9 +44,9 @@ export function DecisionCallActions({
 	extraActions,
 	onRecheck,
 	onAnswered,
+	navigationKey,
 	reviewFirstAnswer = false,
 	recipientEnded = false,
-	onReviewChange,
 }: {
 	call: DecisionCall;
 	extraActions?: ReactNode;
@@ -57,9 +57,9 @@ export function DecisionCallActions({
 	 * Never called for a changed answer, or after the person starts changing it.
 	 */
 	onAnswered?: () => void;
+	navigationKey?: string;
 	reviewFirstAnswer?: boolean;
 	recipientEnded?: boolean;
-	onReviewChange?: (reviewing: boolean) => void;
 }) {
 	const { t } = useTranslation();
 	const answer = useDecisionAnswer();
@@ -79,12 +79,7 @@ export function DecisionCallActions({
 		awaitingFirst.current = false;
 		clearTimeout(moveOn.current);
 	}, []);
-	useEffect(() => stayHere, [stayHere]);
-	const wasReviewSurface = useRef(reviewFirstAnswer);
-	useEffect(() => {
-		if (wasReviewSurface.current && !reviewFirstAnswer) stayHere();
-		wasReviewSurface.current = reviewFirstAnswer;
-	}, [reviewFirstAnswer, stayHere]);
+	useLayoutEffect(() => stayHere, [navigationKey, reviewFirstAnswer, stayHere]);
 	// The latest answer from this view was confirmed; what is still pending is only the
 	// refresh of the other lists, which must not lock the receipt's own actions.
 	const [answerConfirmed, setAnswerConfirmed] = useState(false);
@@ -114,7 +109,6 @@ export function DecisionCallActions({
 					key={`${call.state}:${call.standingEntryId ?? ""}`}
 					call={call}
 					reviewFirstAnswer={reviewFirstAnswer && call.state === "needs_you" && !call.standingEntryId}
-					onReviewChange={onReviewChange}
 					recipientEnded={recipientEnded}
 					reviewDraft={reviewDraft}
 					trackWaitingDraft={tracksWaitingDraft.current}
@@ -215,7 +209,6 @@ type AnswerFormProps = {
 	onReviewDraftChange?: (note: string | undefined) => void;
 	reviewFirstAnswer?: boolean;
 	recipientEnded?: boolean;
-	onReviewChange?: (reviewing: boolean) => void;
 	busy: boolean;
 	/** An earlier answer may have been recorded; nothing is sent until it is checked. */
 	unconfirmed: boolean;
@@ -303,7 +296,7 @@ function StandingAnswer({ call, busy, extraActions, onChange }: Pick<AnswerFormP
 	);
 }
 
-function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDismiss, onKeep, reviewFirstAnswer, recipientEnded, onReviewChange, reviewDraft, trackWaitingDraft, onReviewDraftChange }: AnswerFormProps & {
+function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDismiss, onKeep, reviewFirstAnswer, recipientEnded, reviewDraft, trackWaitingDraft, onReviewDraftChange }: AnswerFormProps & {
 	/** Present when the call already has an answer: backs out of changing it. */
 	onKeep?: () => void;
 }) {
@@ -323,10 +316,6 @@ function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDism
 	}, [reviewFirstAnswer, reviewedChoice]);
 	const formRef = useRef<HTMLFormElement>(null);
 	const restoreChoice = useRef<string | undefined>(undefined);
-	useLayoutEffect(() => {
-		onReviewChange?.(Boolean(reviewFirstAnswer && reviewedChoice !== undefined));
-		return () => onReviewChange?.(false);
-	}, [onReviewChange, reviewFirstAnswer, reviewedChoice]);
 	useEffect(() => {
 		if (reviewedChoice !== undefined || !restoreChoice.current) return;
 		const choice = restoreChoice.current;
@@ -384,6 +373,7 @@ function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDism
 		const recommended = call.options.find((option) => option.recommended);
 		const required = reviewedChoice === OTHER || decisionOptionRequiresNote(call, Number(reviewedChoice));
 		const recipient = shortSessionName(call.ownerSessionName || call.ownerSessionId);
+		const warningId = recipientEnded ? `${id}-delivery-warning` : undefined;
 		return (
 			<section className="flex flex-col gap-3">
 				<div className="flex items-center gap-2">
@@ -393,11 +383,11 @@ function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDism
 				<p className="text-sm font-medium">{selected?.label ?? t("decisions.somethingElse")}</p>
 				{selected?.consequence ? <p className="text-sm text-muted-foreground">{selected.consequence}</p> : null}
 				{call.recommendWhy && recommended ? <div className="flex flex-col gap-1 text-sm"><p className="flex items-center gap-1"><SquareTerminal aria-hidden="true" className="size-icon-sm" />{selected?.recommended ? t("decisions.reviewRecommendsThis", { session: recipient }) : t("decisions.reviewRecommends", { session: recipient, option: recommended.label })}</p><p className="text-muted-foreground">{call.recommendWhy}</p></div> : null}
-				{recipientEnded ? <p className="text-sm text-muted-foreground">{t("decisions.reviewUnavailableWarning")}</p> : null}
+				{recipientEnded ? <p id={warningId} className="text-sm text-muted-foreground">{t("decisions.reviewUnavailableWarning")}</p> : null}
 				{required || noteOpen || note ? <div className="flex flex-col gap-1.5"><Label htmlFor={`${id}-review-note`}>{t("decisions.noteLabel")}</Label><Textarea ref={noteField} id={`${id}-review-note`} value={note} maxLength={1000} disabled={busy} required={required} aria-describedby={required ? `${id}-review-guidance` : undefined} onChange={(event) => { setNote(event.target.value); onReviewDraftChange?.(event.target.value.trim() ? event.target.value : undefined); }} />{required ? <p id={`${id}-review-guidance`} className="text-caption text-muted-foreground">{t(reviewedChoice === OTHER ? "decisions.noteRequired" : "decisions.changesRequired")}</p> : null}</div> : null}
 				<div className="flex flex-wrap items-center gap-2">
 					{required || noteOpen || note ? null : <Button type="button" variant="quiet" size="sm" disabled={busy} onClick={askForNote}>{t("decisions.addNote")}</Button>}
-					<Button type="button" variant="primary" size="sm" className="ml-auto" disabled={blockedAll || (required && !note.trim())} aria-label={recipientEnded ? undefined : t("decisions.reviewSendTo", { session: recipient })} onClick={() => send(reviewedChoice)}>{t(recipientEnded ? "decisions.reviewSendAnswer" : "decisions.reviewSend")}</Button>
+					<Button type="button" variant="primary" size="sm" className="ml-auto" disabled={blockedAll || (required && !note.trim())} aria-describedby={warningId} aria-label={recipientEnded ? undefined : t("decisions.reviewSendTo", { session: recipient })} onClick={() => send(reviewedChoice)}>{t(recipientEnded ? "decisions.reviewSendAnswer" : "decisions.reviewSend")}</Button>
 				</div>
 			</section>
 		);
@@ -427,8 +417,7 @@ function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDism
 					disabled={blockedAll}
 					pending={busy && sent !== undefined && sent !== OTHER ? Number(sent) : undefined}
 					recommendWhy={call.recommendWhy}
-					// While the call waits, the Recommended line above the options shows the reason; when the answer is being changed, nothing else does.
-					recommendWhyShown={call.state !== "needs_you" && call.state !== "dismissed"}
+					recommendWhyShown={reviewFirstAnswer || (call.state !== "needs_you" && call.state !== "dismissed")}
 				/>
 			) : null}
 			{hint ? <p id={hintId} className="text-caption text-muted-foreground">{hint}</p> : null}
