@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { ArrowLeft, SquareTerminal } from "@/components/app-icons";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { useDecisionAction, useDecisionAnswer, useDecisionAnswerHold } from "../hooks/useDecisionInbox";
@@ -43,6 +44,9 @@ export function DecisionCallActions({
 	extraActions,
 	onRecheck,
 	onAnswered,
+	reviewFirstAnswer = false,
+	recipientEnded = false,
+	onReviewChange,
 }: {
 	call: DecisionCall;
 	extraActions?: ReactNode;
@@ -53,11 +57,16 @@ export function DecisionCallActions({
 	 * Never called for a changed answer, or after the person starts changing it.
 	 */
 	onAnswered?: () => void;
+	reviewFirstAnswer?: boolean;
+	recipientEnded?: boolean;
+	onReviewChange?: (reviewing: boolean) => void;
 }) {
 	const { t } = useTranslation();
 	const answer = useDecisionAnswer();
 	const action = useDecisionAction();
 	const [outcomeOpen, setOutcomeOpen] = useState(false);
+	const [reviewDraft, setReviewDraft] = useState<string>();
+	useDecisionDraft(Boolean(reviewDraft?.trim()));
 	// The move happens a moment later, so it must use what the owner knows then, not at the click.
 	const latestOnAnswered = useRef(onAnswered);
 	latestOnAnswered.current = onAnswered;
@@ -69,6 +78,11 @@ export function DecisionCallActions({
 		clearTimeout(moveOn.current);
 	}, []);
 	useEffect(() => stayHere, [stayHere]);
+	const wasReviewSurface = useRef(reviewFirstAnswer);
+	useEffect(() => {
+		if (wasReviewSurface.current && !reviewFirstAnswer) stayHere();
+		wasReviewSurface.current = reviewFirstAnswer;
+	}, [reviewFirstAnswer, stayHere]);
 	// The latest answer from this view was confirmed; what is still pending is only the
 	// refresh of the other lists, which must not lock the receipt's own actions.
 	const [answerConfirmed, setAnswerConfirmed] = useState(false);
@@ -97,6 +111,11 @@ export function DecisionCallActions({
 					// A changed standing answer or state starts the form over from the new facts.
 					key={`${call.state}:${call.standingEntryId ?? ""}`}
 					call={call}
+					reviewFirstAnswer={reviewFirstAnswer && call.state === "needs_you" && !call.standingEntryId}
+					onReviewChange={onReviewChange}
+					recipientEnded={recipientEnded}
+					reviewDraft={reviewDraft}
+					onReviewDraftChange={setReviewDraft}
 					busy={busy}
 					unconfirmed={unconfirmed}
 					extraActions={extraActions}
@@ -114,9 +133,11 @@ export function DecisionCallActions({
 							choice: choice === OTHER ? "other" : "option",
 							option: choice === OTHER ? undefined : Number(choice),
 							note,
+							...(reviewFirstAnswer && call.state === "needs_you" && !call.standingEntryId ? { onlyWhileNeedsYou: true as const } : {}),
 							// Only this attempt's confirmation starts the receipt's clock. A refresh that
 							// shows the call answered while the request is still out does not.
 							onConfirmed: () => {
+								setReviewDraft(undefined);
 								setAnswerConfirmed(true);
 								if (!awaitingFirst.current) return;
 								awaitingFirst.current = false;
@@ -126,7 +147,7 @@ export function DecisionCallActions({
 					}}
 					onDismiss={(note) => {
 						reset();
-						action.mutate({ kind: "dismiss", callId: call.id, note });
+						action.mutate({ kind: "dismiss", callId: call.id, note }, { onSuccess: () => setReviewDraft(undefined) });
 					}}
 				/>
 			) : call.state === "decided" ? (
@@ -186,6 +207,11 @@ function ActionError({ error }: { error: unknown }) {
 
 type AnswerFormProps = {
 	call: DecisionCall;
+	reviewDraft?: string;
+	onReviewDraftChange?: (note: string | undefined) => void;
+	reviewFirstAnswer?: boolean;
+	recipientEnded?: boolean;
+	onReviewChange?: (reviewing: boolean) => void;
 	busy: boolean;
 	/** An earlier answer may have been recorded; nothing is sent until it is checked. */
 	unconfirmed: boolean;
@@ -273,17 +299,42 @@ function StandingAnswer({ call, busy, extraActions, onChange }: Pick<AnswerFormP
 	);
 }
 
-function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDismiss, onKeep }: AnswerFormProps & {
+function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDismiss, onKeep, reviewFirstAnswer, recipientEnded, onReviewChange, reviewDraft, onReviewDraftChange }: AnswerFormProps & {
 	/** Present when the call already has an answer: backs out of changing it. */
 	onKeep?: () => void;
 }) {
 	const { t } = useTranslation();
 	const id = useId();
 	const standing = standingAnswer(call);
-	const [note, setNote] = useState(standing?.note ?? "");
+	const [note, setNote] = useState(reviewDraft ?? standing?.note ?? "");
+	const [review, setReview] = useState<{ choice: string; facts: string }>();
+	const facts = JSON.stringify([call.id, call.state, call.standingEntryId, call.ownerSessionId, call.hostId, call.options, call.recommendWhy, recipientEnded]);
+	const reviewedChoice = review?.facts === facts ? review.choice : undefined;
+	useEffect(() => {
+		if (review && review.facts !== facts) setReview(undefined);
+	}, [review, facts]);
+	const reviewHeading = useRef<HTMLHeadingElement>(null);
+	useEffect(() => {
+		if (reviewFirstAnswer && reviewedChoice !== undefined) reviewHeading.current?.focus();
+	}, [reviewFirstAnswer, reviewedChoice]);
+	const formRef = useRef<HTMLFormElement>(null);
+	const restoreChoice = useRef<string | undefined>(undefined);
+	useLayoutEffect(() => {
+		onReviewChange?.(Boolean(reviewFirstAnswer && reviewedChoice !== undefined));
+		return () => onReviewChange?.(false);
+	}, [onReviewChange, reviewFirstAnswer, reviewedChoice]);
+	useEffect(() => {
+		if (reviewedChoice !== undefined || !restoreChoice.current) return;
+		const choice = restoreChoice.current;
+		restoreChoice.current = undefined;
+		const target = choice === OTHER
+			? Array.from(formRef.current?.querySelectorAll("button") ?? []).find((button) => button.textContent === t("decisions.somethingElse"))
+			: formRef.current?.querySelectorAll<HTMLButtonElement>("ul > li > button")[Number(choice) - 1];
+		target?.focus();
+	}, [reviewedChoice, call.options, t]);
 	// "Something else" is an answer of its own: it needs the note and has its own Send.
 	const [otherOpen, setOtherOpen] = useState(standing?.choice === OTHER);
-	const [noteOpen, setNoteOpen] = useState(Boolean(standing?.note));
+	const [noteOpen, setNoteOpen] = useState(Boolean(reviewDraft || standing?.note));
 	const [noteMissing, setNoteMissing] = useState<"other" | "changes" | undefined>(undefined);
 	const [sent, setSent] = useState<string | undefined>(undefined);
 	const [dismissing, setDismissing] = useState(false);
@@ -307,6 +358,10 @@ function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDism
 	};
 	const send = (choice: string) => {
 		if (blockedAll || repeatsStanding(choice)) return;
+		if (reviewFirstAnswer && reviewedChoice === undefined) {
+			setReview({ choice, facts });
+			return;
+		}
 		if (!note.trim() && (choice === OTHER || decisionOptionRequiresNote(call, Number(choice)))) {
 			setNoteMissing(choice === OTHER ? "other" : "changes");
 			askForNote();
@@ -320,8 +375,32 @@ function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDism
 	const hint = standing ? t("decisions.changeHint") : call.state === "dismissed" ? t("decisions.reopenHint") : undefined;
 	const standingOption = standing && standing.choice !== OTHER ? Number(standing.choice) : undefined;
 
+	if (reviewFirstAnswer && reviewedChoice !== undefined) {
+		const selected = reviewedChoice === OTHER ? undefined : call.options[Number(reviewedChoice) - 1];
+		const recommended = call.options.find((option) => option.recommended);
+		const required = reviewedChoice === OTHER || decisionOptionRequiresNote(call, Number(reviewedChoice));
+		const recipient = shortSessionName(call.ownerSessionName || call.ownerSessionId);
+		return (
+			<section className="flex flex-col gap-3">
+				<div className="flex items-center gap-2">
+					<Button type="button" variant="quiet" size="sm" aria-label={t("decisions.reviewBack")} onClick={() => { restoreChoice.current = reviewedChoice; setReview(undefined); }}><ArrowLeft aria-hidden="true" className="size-icon-sm" /></Button>
+					<h3 ref={reviewHeading} tabIndex={-1} className="text-subtitle font-semibold">{t("decisions.reviewTitle")}</h3>
+				</div>
+				<p className="text-sm font-medium">{selected?.label ?? t("decisions.somethingElse")}</p>
+				{selected?.consequence ? <p className="text-sm text-muted-foreground">{selected.consequence}</p> : null}
+				{call.recommendWhy && recommended ? <div className="flex flex-col gap-1 text-sm"><p className="flex items-center gap-1"><SquareTerminal aria-hidden="true" className="size-icon-sm" />{selected?.recommended ? t("decisions.reviewRecommendsThis", { session: recipient }) : t("decisions.reviewRecommends", { session: recipient, option: recommended.label })}</p><p className="text-muted-foreground">{call.recommendWhy}</p></div> : null}
+				{required || noteOpen || note ? <div className="flex flex-col gap-1.5"><Label htmlFor={`${id}-review-note`}>{t("decisions.noteLabel")}</Label><Textarea ref={noteField} id={`${id}-review-note`} value={note} maxLength={1000} disabled={busy} required={required} aria-describedby={required ? `${id}-review-guidance` : undefined} onChange={(event) => { setNote(event.target.value); onReviewDraftChange?.(event.target.value.trim() ? event.target.value : undefined); }} />{required ? <p id={`${id}-review-guidance`} className="text-caption text-muted-foreground">{t(reviewedChoice === OTHER ? "decisions.noteRequired" : "decisions.changesRequired")}</p> : null}</div> : null}
+				<div className="flex flex-wrap items-center gap-2">
+					{required || noteOpen || note ? null : <Button type="button" variant="quiet" size="sm" disabled={busy} onClick={askForNote}>{t("decisions.addNote")}</Button>}
+					<Button type="button" variant="primary" size="sm" className="ml-auto" disabled={blockedAll || (required && !note.trim())} aria-label={recipientEnded ? undefined : t("decisions.reviewSendTo", { session: recipient })} onClick={() => send(reviewedChoice)}>{t(recipientEnded ? "decisions.reviewSave" : "decisions.reviewSend")}</Button>
+				</div>
+			</section>
+		);
+	}
+
 	return (
 		<form
+			ref={formRef}
 			noValidate
 			aria-label={t("decisions.answerLegend")}
 			aria-describedby={hint ? hintId : undefined}
@@ -362,6 +441,7 @@ function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDism
 						aria-describedby={noteMissing ? noteErrorId : undefined}
 						onChange={(event) => {
 							setNote(event.target.value);
+							if (reviewFirstAnswer || (call.state === "needs_you" && reviewDraft !== undefined)) onReviewDraftChange?.(event.target.value.trim() ? event.target.value : undefined);
 							if (event.target.value.trim()) setNoteMissing(undefined);
 						}}
 					/>
@@ -379,8 +459,12 @@ function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDism
 					</Button>
 				) : (
 					<Button type="button" variant="quiet" size="sm" disabled={busy} onClick={() => {
-						setOtherOpen(true);
-						setNoteAsked((count) => count + 1);
+						if (reviewFirstAnswer) {
+							setReview({ choice: OTHER, facts });
+						} else {
+							setOtherOpen(true);
+							setNoteAsked((count) => count + 1);
+						}
 					}}>
 						{t("decisions.somethingElse")}
 					</Button>

@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { useMemo, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { ShieldAlert, TriangleAlert } from "@/components/app-icons";
@@ -38,6 +38,9 @@ export type DecisionCallPanelProps = {
 	/** Called a moment after this call's first answer is confirmed, once its receipt has been shown. */
 	onAnswered?: () => void;
 	showProjectLink?: boolean;
+	reviewFirstAnswer?: boolean;
+	autoFocusHeading?: boolean;
+	onHeadingFocused?: () => void;
 };
 
 /** A supporting link: web links open in the system browser; anything else stays text. */
@@ -73,7 +76,7 @@ function useExactTime() {
  * belongs, what was asked, and everything that has happened to it. Read-only
  * here; the actions arrive with the actionable panel.
  */
-export function DecisionCallPanel({ callId, onClose, headerActions, layout = "panel", onAnswered, showProjectLink = false }: DecisionCallPanelProps) {
+export function DecisionCallPanel({ callId, onClose, headerActions, layout = "panel", onAnswered, showProjectLink = false, reviewFirstAnswer = false, autoFocusHeading = false, onHeadingFocused }: DecisionCallPanelProps) {
 	const { t } = useTranslation();
 	const detail = useDecisionDetail(callId);
 	const onKeyDown = (event: KeyboardEvent) => {
@@ -87,7 +90,7 @@ export function DecisionCallPanel({ callId, onClose, headerActions, layout = "pa
 		body = (
 			<>
 				{detail.isError ? <RefreshError error={detail.error} onRetry={() => void detail.refetch()} /> : null}
-				<DecisionCallDetail call={detail.data.call} history={detail.data.history} layout={layout} onRecheck={() => void detail.refetch()} onAnswered={onAnswered} showProjectLink={showProjectLink} />
+				<DecisionCallDetail call={detail.data.call} history={detail.data.history} layout={layout} onRecheck={() => void detail.refetch()} onAnswered={onAnswered} showProjectLink={showProjectLink} reviewFirstAnswer={reviewFirstAnswer} autoFocusHeading={autoFocusHeading} onHeadingFocused={onHeadingFocused} />
 			</>
 		);
 	} else if (detail.data === null) {
@@ -170,7 +173,7 @@ function machineNamer(call: DecisionCall, sync: DecisionSyncStatus | undefined):
 	};
 }
 
-type DetailProps = { call: DecisionCall; history: DecisionHistoryEntry[]; layout: "panel" | "page"; onRecheck: () => void; onAnswered?: () => void; showProjectLink?: boolean };
+type DetailProps = { call: DecisionCall; history: DecisionHistoryEntry[]; layout: "panel" | "page"; onRecheck: () => void; onAnswered?: () => void; showProjectLink?: boolean; reviewFirstAnswer?: boolean; autoFocusHeading?: boolean; onHeadingFocused?: () => void };
 
 /**
  * The call itself. Beside the board it is one column: the question and its
@@ -179,8 +182,15 @@ type DetailProps = { call: DecisionCall; history: DecisionHistoryEntry[]; layout
  * becomes a timeline. Both are the same elements in the same order, so moving
  * between them never rebuilds the answer form and loses what was typed.
  */
-function DecisionCallDetail({ call, history, layout, onRecheck, onAnswered, showProjectLink = false }: DetailProps) {
+function DecisionCallDetail({ call, history, layout, onRecheck, onAnswered, showProjectLink = false, reviewFirstAnswer = false, autoFocusHeading = false, onHeadingFocused }: DetailProps) {
 	const { t } = useTranslation();
+	const [reviewing, setReviewing] = useState(false);
+	const headingRef = useRef<HTMLHeadingElement>(null);
+	useEffect(() => {
+		if (!autoFocusHeading) return;
+		headingRef.current?.focus();
+		onHeadingFocused?.();
+	}, [autoFocusHeading, onHeadingFocused]);
 	const exactTime = useExactTime();
 	const sync = useQuery({ queryKey: decisionSyncKey(), queryFn: ({ signal }) => fetchDecisionSyncStatus(signal) });
 	const syncStatus = Array.isArray(sync.data?.peers) ? sync.data : undefined;
@@ -190,6 +200,7 @@ function DecisionCallDetail({ call, history, layout, onRecheck, onAnswered, show
 		: undefined;
 	const machineName = machineNamer(call, syncStatus);
 	const machine = useDecisionMachine(call);
+	const recipient = decisionSessionTarget(machine, call.ownerSessionId);
 	const workspaces = machine.kind === "ready" ? machine.workspaces : NO_WORKSPACES;
 	const textContext = useMemo(() => ({
 		workspaces,
@@ -229,7 +240,7 @@ function DecisionCallDetail({ call, history, layout, onRecheck, onAnswered, show
 								</>
 							) : null}
 						</p>
-						<h2 className="mt-1 text-subtitle font-semibold leading-snug text-foreground">{call.title}</h2>
+						<h2 ref={headingRef} tabIndex={-1} className="mt-1 text-subtitle font-semibold leading-snug text-foreground">{call.title}</h2>
 						{remoteMachine ? (
 							<p className="text-caption text-muted-foreground" data-decision-origin-line="">{t("decisions.panel.onMachine", { machine: remoteMachine })}</p>
 						) : null}
@@ -254,7 +265,7 @@ function DecisionCallDetail({ call, history, layout, onRecheck, onAnswered, show
 					{/* A decision made for the person reads as a record: what was done, then how to undo it. */}
 					{call.decided ? details : null}
 					{call.decided ? <DecidedDetails call={call} exactTime={exactTime} /> : null}
-					{recommended && awaitsAnswer ? (
+					{recommended && awaitsAnswer && !reviewing ? (
 						<p data-decision-recommended="" className="text-sm leading-snug">
 							<span className="block text-caption text-muted-foreground">{t("decisionInbox.recommended")}</span>
 							<span className="font-medium text-foreground">{recommended.label}</span>
@@ -276,7 +287,7 @@ function DecisionCallDetail({ call, history, layout, onRecheck, onAnswered, show
 							{call.outcomeLink ? <SafeLink url={call.outcomeLink}>{call.outcomeLink}</SafeLink> : null}
 						</section>
 					) : null}
-					<DecisionCallActions call={call} onRecheck={onRecheck} onAnswered={onAnswered} />
+					<DecisionCallActions call={call} onRecheck={onRecheck} onAnswered={onAnswered} reviewFirstAnswer={reviewFirstAnswer} recipientEnded={recipient.kind === "open" && recipient.terminated} onReviewChange={setReviewing} />
 					{/* A question leads with what to pick; what it rests on follows. */}
 					{call.decided || !details ? null : (
 						<section aria-label={t("decisions.details")} className="flex flex-col gap-1">

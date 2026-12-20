@@ -144,6 +144,9 @@ test("decisions: the sidebar count opens what needs you, an answer moves on to t
 	const panel = page.getByRole("complementary", { name: "Decision" });
 	await expect(panel.getByRole("heading", { level: 2 })).toHaveText("Which auth scheme for the proxy?");
 	await panel.getByRole("button", { name: "Choose: Wait" }).click();
+	await expect(panel.getByRole("heading", { name: "Review your answer" })).toBeVisible();
+	await expect.poll(() => ledger.calls.get("dec_auth")?.state).toBe("needs_you");
+	await panel.getByRole("button", { name: "Send to worker dec_auth" }).click();
 	await expect(page.getByRole("button", { name: "Decisions, needs you: 1" })).toBeVisible();
 	await expect(page).toHaveURL(/call=dec_node/);
 	await expect(panel.getByRole("heading", { level: 2 })).toHaveText("Drop Node 18?");

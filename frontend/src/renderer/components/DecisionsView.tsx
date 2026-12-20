@@ -164,6 +164,7 @@ export function DecisionsView({ view, callId, query, project, stream, tab }: Dec
 	const selectedIndex = useRef(0);
 	const returnToNeeds = useRef<string | undefined>(undefined);
 	const focusNeedsPanel = useRef(false);
+	const focusNextHeading = useRef<string | undefined>(undefined);
 	const waiting = useMemo(() => waitingCalls(board.data?.calls ?? []), [board.data]);
 	const index = waiting.findIndex((call) => call.id === callId);
 	if (index >= 0) selectedIndex.current = index;
@@ -191,7 +192,7 @@ export function DecisionsView({ view, callId, query, project, stream, tab }: Dec
 		target?.focus();
 	}, [board.data, callId, needsShown]);
 	useLayoutEffect(() => {
-		if (!needsShown || !needsCompact || !callId) return;
+		if (!needsShown || !needsCompact || !callId || focusNextHeading.current === callId) return;
 		if (focusNeedsPanel.current || document.activeElement === document.body) {
 			focusNeedsPanel.current = false;
 			requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-decision-panel-host="${CSS.escape(callId)}"] button`)?.focus());
@@ -230,6 +231,7 @@ export function DecisionsView({ view, callId, query, project, stream, tab }: Dec
 	}, [callId, navigate, scopeSearch, viewSearch]);
 
 	const selectCall = useCallback((id: string) => {
+		focusNextHeading.current = undefined;
 		void navigate({ to: "/decisions", search: { ...viewSearch, call: id, ...(words ? { q: words } : {}), ...scopeSearch } });
 	}, [navigate, scopeSearch, viewSearch, words]);
 	// A decision chosen in the archive opens beside the board. The archive can be widened past
@@ -267,6 +269,8 @@ export function DecisionsView({ view, callId, query, project, stream, tab }: Dec
 			// From the Needs you list: every project's waiting calls, as the list shows them.
 			// After the last one the list comes back, saying nothing needs the person.
 			const next = nextWaitingCall(board.data?.calls ?? [], answeredId);
+			focusNextHeading.current = next?.id;
+			focusNeedsPanel.current = false;
 			void navigate({ to: "/decisions", search: { view: "needs", ...(next ? { call: next.id } : {}), ...scopeSearch } });
 			return;
 		}
@@ -301,6 +305,7 @@ export function DecisionsView({ view, callId, query, project, stream, tab }: Dec
 		void navigate({ to: "/decisions", search: { view: "needs", ...(keepCall ? { call: callId } : {}), ...scopeSearch } });
 	}, [callId, keptIds, navigate, scopeSearch]);
 	const openFromNeedsYou = useCallback((id: string) => {
+		focusNextHeading.current = undefined;
 		focusNeedsPanel.current = needsCompact;
 		void navigate({ to: "/decisions", search: { view: "needs", call: id, ...scopeSearch } });
 	}, [navigate, needsCompact, scopeSearch]);
@@ -532,6 +537,9 @@ export function DecisionsView({ view, callId, query, project, stream, tab }: Dec
 							callId={id}
 							layout={inTab || fromNeedsYou ? "page" : "panel"}
 							showProjectLink={fromNeedsYou && !hasDrafts}
+							reviewFirstAnswer={fromNeedsYou && !inTab}
+							autoFocusHeading={fromNeedsYou && focusNextHeading.current === id}
+							onHeadingFocused={() => { focusNextHeading.current = undefined; }}
 							onClose={inTab ? undefined : closeCall}
 							// A decision kept open as a tab was pinned on purpose: it stays on its receipt.
 							onAnswered={inTab ? undefined : () => moveOnFrom(id)}

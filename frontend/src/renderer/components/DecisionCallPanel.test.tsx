@@ -76,7 +76,7 @@ const history: DecisionHistoryEntry[] = [
 	entry({ id: "e12", kind: "asked", authorSurface: "desktop", writtenAt: at(12) }),
 ];
 
-function renderPanel(callId = "dec_1", onClose = vi.fn(), client = new QueryClient({ defaultOptions: { queries: { retry: false } } }), onAnswered?: () => void, options: Pick<DecisionCallPanelProps, "showProjectLink"> = {}) {
+function renderPanel(callId = "dec_1", onClose = vi.fn(), client = new QueryClient({ defaultOptions: { queries: { retry: false } } }), onAnswered?: () => void, options: Pick<DecisionCallPanelProps, "showProjectLink" | "reviewFirstAnswer"> = {}) {
 	const view = render(<QueryClientProvider client={client}><DecisionCallPanel callId={callId} onClose={onClose} onAnswered={onAnswered} {...options} /></QueryClientProvider>);
 	return { ...view, onClose, client };
 }
@@ -328,6 +328,223 @@ describe("DecisionCallPanel", () => {
 		const needsYou: DecisionCall = { ...call, state: "needs_you", stateLabel: "Needs you", choice: undefined, option: undefined, chosenLabel: undefined, delivery: undefined, changedAfterClose: false, standingEntryId: undefined };
 		const inProgress: DecisionCall = { ...call, changedAfterClose: false, standingEntryId: "dent_answer" };
 		const done: DecisionCall = { ...call, state: "done", stateLabel: "Done", outcome: "Shipped", changedAfterClose: false };
+
+		it("reviews without writing and confirms one first answer", async () => {
+			serve(needsYou);
+			renderPanel("dec_1", undefined, undefined, undefined, { reviewFirstAnswer: true });
+			await userEvent.click(await screen.findByRole("button", { name: "Choose: OAuth client credentials" }));
+			expect(postMock).not.toHaveBeenCalled();
+			expect(screen.getByRole("heading", { name: "Review your answer" })).toHaveFocus();
+			await userEvent.click(screen.getByRole("button", { name: "Send to worker 5512" }));
+			await vi.waitFor(() => expect(postMock).toHaveBeenCalledTimes(1));
+			expect(postMock.mock.calls[0]![1].body).toEqual({ choice: "option", option: 1, onlyWhileNeedsYou: true });
+		});
+
+		it("reviews a custom answer with a required note before sending", async () => {
+			serve(needsYou);
+			renderPanel("dec_1", undefined, undefined, undefined, { reviewFirstAnswer: true });
+			await userEvent.click(await screen.findByRole("button", { name: "Something else" }));
+			expect(screen.getByRole("heading", { name: "Review your answer" })).toBeVisible();
+			const send = screen.getByRole("button", { name: "Send to worker 5512" });
+			expect(send).toBeDisabled();
+			expect(screen.getByLabelText("Note for the session")).toBeRequired();
+			expect(screen.getByLabelText("Note for the session")).toHaveAccessibleDescription("Say what to do instead.");
+			await userEvent.type(screen.getByLabelText("Note for the session"), "Use another route");
+			await userEvent.click(screen.getByRole("button", { name: "Back to choices" }));
+			expect(screen.getByRole("button", { name: "Something else" })).toHaveFocus();
+			await userEvent.click(screen.getByRole("button", { name: "Something else" }));
+			expect(screen.getByLabelText("Note for the session")).toHaveValue("Use another route");
+			await userEvent.click(screen.getByRole("button", { name: "Send to worker 5512" }));
+			await vi.waitFor(() => expect(postMock).toHaveBeenCalledTimes(1));
+			expect(postMock.mock.calls[0]![1].body).toEqual({ choice: "other", note: "Use another route", onlyWhileNeedsYou: true });
+		});
+
+		it("retires a review if an option changes before sending", async () => {
+			serve(needsYou);
+			const { client } = renderPanel("dec_1", undefined, undefined, undefined, { reviewFirstAnswer: true });
+			await userEvent.click(await screen.findByRole("button", { name: "Choose: OAuth client credentials" }));
+			serve({ ...needsYou, options: [{ ...needsYou.options[0]!, consequence: "Changed consequence" }, needsYou.options[1]!] });
+			await act(async () => { await client.invalidateQueries(); });
+			await vi.waitFor(() => expect(screen.queryByRole("button", { name: "Send to worker 5512" })).not.toBeInTheDocument());
+			serve(needsYou);
+			await act(async () => { await client.invalidateQueries(); });
+			await screen.findByText("One app registration per tenant.");
+			expect(screen.queryByRole("button", { name: "Send to worker 5512" })).not.toBeInTheDocument();
+			expect(postMock).not.toHaveBeenCalled();
+		});
+
+		it("shows the recommendation reason once in review and restores focus with the note", async () => {
+			serve({ ...needsYou, recommendWhy: "It is easier to maintain." });
+			renderPanel("dec_1", undefined, undefined, undefined, { reviewFirstAnswer: true });
+			await userEvent.click(await screen.findByRole("button", { name: "Choose: Per-tenant API keys" }));
+			expect(screen.getAllByText("It is easier to maintain.")).toHaveLength(1);
+			expect(screen.getByText("worker 5512 recommends “OAuth client credentials”")).toBeVisible();
+			await userEvent.click(screen.getByRole("button", { name: "Add a note" }));
+			await userEvent.type(screen.getByLabelText("Note for the session"), "Please check");
+			await userEvent.click(screen.getByRole("button", { name: "Back to choices" }));
+			expect(screen.getByRole("button", { name: "Choose: Per-tenant API keys" })).toHaveFocus();
+			expect(screen.getByLabelText("Note for the session")).toHaveValue("Please check");
+			expect(postMock).not.toHaveBeenCalled();
+		});
+
+		it("cancels the receipt move when leaving and returning to a reviewed question", async () => {
+			serve(needsYou);
+			const onAnswered = vi.fn();
+			const view = renderPanel("dec_1", undefined, undefined, onAnswered, { reviewFirstAnswer: true });
+			postMock.mockResolvedValue({ data: inProgress });
+			await userEvent.click(await screen.findByRole("button", { name: "Choose: OAuth client credentials" }));
+			getMock.mockReturnValue(new Promise(() => {}));
+			await userEvent.click(screen.getByRole("button", { name: "Send to worker 5512" }));
+			await screen.findByRole("button", { name: "Change answer" });
+			view.rerender(<QueryClientProvider client={view.client}><DecisionCallPanel callId="dec_1" onAnswered={onAnswered} reviewFirstAnswer={false} /></QueryClientProvider>);
+			view.rerender(<QueryClientProvider client={view.client}><DecisionCallPanel callId="dec_1" onAnswered={onAnswered} reviewFirstAnswer /></QueryClientProvider>);
+			await new Promise((resolve) => setTimeout(resolve, DECISION_RECEIPT_MS + 150));
+			expect(onAnswered).not.toHaveBeenCalled();
+		});
+
+		it("rechecks an unconfirmed reviewed answer without resending", async () => {
+			serve(needsYou);
+			renderPanel("dec_1", undefined, undefined, undefined, { reviewFirstAnswer: true });
+			await userEvent.click(await screen.findByRole("button", { name: "Choose: Per-tenant API keys" }));
+			postMock.mockRejectedValue(new Error("connection reset"));
+			getMock.mockRejectedValue(new Error("offline"));
+			await userEvent.click(screen.getByRole("button", { name: "Send to worker 5512" }));
+			await screen.findByText("Your answer may have been recorded. Check again before sending it.");
+			expect(screen.getByRole("button", { name: "Send to worker 5512" })).toBeDisabled();
+			await userEvent.click(screen.getByRole("button", { name: "Check again" }));
+			expect(postMock).toHaveBeenCalledTimes(1);
+			serve(needsYou);
+			await userEvent.click(screen.getByRole("button", { name: "Check again" }));
+			await vi.waitFor(() => expect(screen.getByRole("button", { name: "Send to worker 5512" })).toBeEnabled());
+			expect(postMock).toHaveBeenCalledTimes(1);
+		});
+
+		it("retires a review when another window has answered", async () => {
+			serve(needsYou);
+			const { client } = renderPanel("dec_1", undefined, undefined, undefined, { reviewFirstAnswer: true });
+			await userEvent.click(await screen.findByRole("button", { name: "Choose: Per-tenant API keys" }));
+			serve(inProgress);
+			await act(async () => { await client.invalidateQueries(); });
+			await screen.findByRole("button", { name: "Change answer" });
+			expect(screen.queryByRole("button", { name: "Send to worker 5512" })).not.toBeInTheDocument();
+			expect(postMock).not.toHaveBeenCalled();
+		});
+
+		it("does not retry a refused reviewed answer as an unguarded change", async () => {
+			serve(needsYou);
+			renderPanel("dec_1", undefined, undefined, undefined, { reviewFirstAnswer: true });
+			await userEvent.click(await screen.findByRole("button", { name: "Choose: Per-tenant API keys" }));
+			postMock.mockResolvedValue({ error: { code: "CONFLICT", message: "Already answered" }, response: { status: 409 } });
+			serve(inProgress);
+			await userEvent.click(screen.getByRole("button", { name: "Send to worker 5512" }));
+			await screen.findByRole("button", { name: "Change answer" });
+			expect(postMock).toHaveBeenCalledTimes(1);
+			expect(postMock.mock.calls[0]![1].body).toEqual({ choice: "option", option: 2, onlyWhileNeedsYou: true });
+		});
+
+		it("offers Save answer for a verified ended requester", async () => {
+			sessionMachine.current = { kind: "ready", host: "h_a", workspaces: [{ id: "cloud", sessions: [{ id: "w-5512", isTerminated: true }] }] };
+			serve(needsYou);
+			renderPanel("dec_1", undefined, undefined, undefined, { reviewFirstAnswer: true });
+			await userEvent.click(await screen.findByRole("button", { name: "Choose: OAuth client credentials" }));
+			await userEvent.click(screen.getByRole("button", { name: "Save answer" }));
+			await vi.waitFor(() => expect(postMock).toHaveBeenCalledTimes(1));
+			expect(postMock.mock.calls[0]![1].body).toEqual({ choice: "option", option: 1, onlyWhileNeedsYou: true });
+		});
+
+		it("offers Send for a verified live requester", async () => {
+			sessionMachine.current = { kind: "ready", host: "h_a", workspaces: [{ id: "cloud", sessions: [{ id: "w-5512", isTerminated: false }] }] };
+			serve(needsYou);
+			renderPanel("dec_1", undefined, undefined, undefined, { reviewFirstAnswer: true });
+			await userEvent.click(await screen.findByRole("button", { name: "Choose: OAuth client credentials" }));
+			expect(screen.getByRole("button", { name: "Send to worker 5512" })).toHaveTextContent("Send");
+		});
+
+		it("does not send twice on rapid activation or Enter", async () => {
+			serve(needsYou);
+			renderPanel("dec_1", undefined, undefined, undefined, { reviewFirstAnswer: true });
+			await userEvent.click(await screen.findByRole("button", { name: "Choose: OAuth client credentials" }));
+			postMock.mockReturnValue(new Promise(() => {}));
+			const send = screen.getByRole("button", { name: "Send to worker 5512" });
+			await userEvent.dblClick(send);
+			await userEvent.keyboard("{Enter}");
+			await vi.waitFor(() => expect(postMock).toHaveBeenCalledTimes(1));
+		});
+
+		it("returns focus to the selected duplicate option and keeps its note", async () => {
+			serve({ ...needsYou, options: [{ label: "Proceed", consequence: "First route", recommended: true }, { label: "Proceed", consequence: "Second route" }] });
+			renderPanel("dec_1", undefined, undefined, undefined, { reviewFirstAnswer: true });
+			await userEvent.click((await screen.findAllByRole("button", { name: "Choose: Proceed" }))[1]!);
+			await userEvent.click(screen.getByRole("button", { name: "Add a note" }));
+			expect(screen.getByLabelText("Note for the session")).toHaveFocus();
+			await userEvent.type(screen.getByLabelText("Note for the session"), "Check second route");
+			await userEvent.click(screen.getByRole("button", { name: "Back to choices" }));
+			expect(screen.getAllByRole("button", { name: "Choose: Proceed" })[1]).toHaveFocus();
+			expect(screen.getByLabelText("Note for the session")).toHaveValue("Check second route");
+			expect(postMock).not.toHaveBeenCalled();
+		});
+
+		it("keeps an unsent note when another window answers during review", async () => {
+			serve(needsYou);
+			const { client } = renderPanel("dec_1", undefined, undefined, undefined, { reviewFirstAnswer: true });
+			await userEvent.click(await screen.findByRole("button", { name: "Choose: Per-tenant API keys" }));
+			await userEvent.click(screen.getByRole("button", { name: "Add a note" }));
+			await userEvent.type(screen.getByLabelText("Note for the session"), "Keep this draft");
+			serve(inProgress);
+			await act(async () => { await client.invalidateQueries(); });
+			await userEvent.click(await screen.findByRole("button", { name: "Change answer" }));
+			expect(screen.getByLabelText("Note for the session")).toHaveValue("Keep this draft");
+			expect(postMock).not.toHaveBeenCalled();
+		});
+
+		it("requires and explains a plan-change note during review", async () => {
+			serve({ ...needsYou, reference: "plan-first", options: [{ label: "Approve", consequence: "Start as planned.", recommended: true }, { label: "Approve with changes", consequence: "Start after changes." }] });
+			renderPanel("dec_1", undefined, undefined, undefined, { reviewFirstAnswer: true });
+			await userEvent.click(await screen.findByRole("button", { name: "Choose: Approve with changes" }));
+			const note = screen.getByLabelText("Note for the session");
+			expect(note).toBeRequired();
+			expect(note).toHaveAccessibleDescription("Describe the changes you want.");
+			const send = screen.getByRole("button", { name: "Send to worker 5512" });
+			await userEvent.type(note, "   ");
+			expect(send).toBeDisabled();
+			await userEvent.type(note, "Split the migration first  ");
+			await userEvent.click(send);
+			await vi.waitFor(() => expect(postMock).toHaveBeenCalledTimes(1));
+			expect(postMock.mock.calls[0]![1].body).toEqual({ choice: "option", option: 2, note: "Split the migration first", onlyWhileNeedsYou: true });
+		});
+
+		it("uses the standing note when a cleared review draft is overtaken", async () => {
+			serve(needsYou);
+			const { client } = renderPanel("dec_1", undefined, undefined, undefined, { reviewFirstAnswer: true });
+			await userEvent.click(await screen.findByRole("button", { name: "Choose: Per-tenant API keys" }));
+			await userEvent.click(screen.getByRole("button", { name: "Add a note" }));
+			const note = screen.getByLabelText("Note for the session");
+			await userEvent.type(note, "discard me");
+			await userEvent.clear(note);
+			await userEvent.type(note, "   ");
+			serve({ ...inProgress, note: "Saved elsewhere" });
+			await act(async () => { await client.invalidateQueries(); });
+			await userEvent.click(await screen.findByRole("button", { name: "Change answer" }));
+			expect(screen.getByLabelText("Note for the session")).toHaveValue("Saved elsewhere");
+			expect(postMock).not.toHaveBeenCalled();
+		});
+
+		it("discards canceled changes while keeping a stale review draft", async () => {
+			serve(needsYou);
+			const { client } = renderPanel("dec_1", undefined, undefined, undefined, { reviewFirstAnswer: true });
+			await userEvent.click(await screen.findByRole("button", { name: "Choose: Per-tenant API keys" }));
+			await userEvent.click(screen.getByRole("button", { name: "Add a note" }));
+			await userEvent.type(screen.getByLabelText("Note for the session"), "Original draft");
+			serve(inProgress);
+			await act(async () => { await client.invalidateQueries(); });
+			await userEvent.click(await screen.findByRole("button", { name: "Change answer" }));
+			await userEvent.clear(screen.getByLabelText("Note for the session"));
+			await userEvent.type(screen.getByLabelText("Note for the session"), "Canceled edit");
+			await userEvent.click(screen.getByRole("button", { name: "Keep this answer" }));
+			await userEvent.click(screen.getByRole("button", { name: "Change answer" }));
+			expect(screen.getByLabelText("Note for the session")).toHaveValue("Original draft");
+			expect(postMock).not.toHaveBeenCalled();
+		});
 
 		it("answers with one click on an option, through the shared answer request", async () => {
 			serve(needsYou);
