@@ -10705,7 +10705,26 @@ html[data-window-inactive="true"] .multi-step-loader__shimmer {
 	--fleet-canvas-line-strong: color-mix(in srgb, var(--color-text-primary) 78%, var(--color-bg-primary));
 	--fleet-canvas-edge: color-mix(in srgb, var(--color-text-primary) 9%, var(--color-bg-secondary));
 	background-image: radial-gradient(circle, color-mix(in srgb, var(--color-text-muted) 22%, transparent) 1px, transparent 1.5px);
+	background-position: var(--fleet-pan-x) var(--fleet-pan-y);
+	background-size: var(--fleet-dot-spacing) var(--fleet-dot-spacing);
 	touch-action: none;
+}
+
+.fleet-canvas-tree {
+	transform: translate(var(--fleet-pan-x), var(--fleet-pan-y)) scale(var(--fleet-zoom));
+	width: var(--fleet-width);
+	height: var(--fleet-height);
+}
+
+.fleet-canvas-connectors,
+.fleet-canvas-tray {
+	left: var(--fleet-left);
+	top: var(--fleet-top);
+}
+
+.fleet-canvas-tray {
+	width: var(--fleet-width);
+	height: var(--fleet-height);
 }
 
 .fleet-canvas-card {
