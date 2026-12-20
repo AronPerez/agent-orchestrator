@@ -72,7 +72,7 @@ function ProjectQueue({ entry }: { entry: QueueProject }) {
 					<Button
 						variant="link"
 						size="xs"
-						className="h-auto gap-1.5 px-0 text-muted-foreground underline underline-offset-4"
+						className="h-auto text-muted-foreground underline-offset-4"
 						title={t("backlog.openBoard")}
 						onClick={() => {
 							unfoldQueuedLane(refKey({ host: entry.hostId ?? LOCAL_HOST, id: projectId }));

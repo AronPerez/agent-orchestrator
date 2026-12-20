@@ -175,7 +175,7 @@ export function HoldNotice({ hold, hostId, everyQueue, className }: { hold: Back
 					<Button
 						variant="link"
 						size="xs"
-						className="ml-1 h-auto px-0 align-baseline"
+						className="ml-1 h-auto align-baseline"
 						onClick={() => (account ? useUiStore.getState().openGlobalSettings("harness", { focusAgentId: hold.harness, hostId }) : setMemoryOpen(true))}
 					>
 						{t(account ? "backlog.heldAccounts" : "backlog.heldMemoryLink")}

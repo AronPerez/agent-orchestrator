@@ -251,7 +251,7 @@ function TicketList({ source, backlog, projectId, hostId, runningIssues, onDone,
 					</div>
 				) : !query.data ? (
 					<div className="flex flex-col gap-2" aria-busy="true">
-						{[0, 1, 2, 3].map((row) => <Skeleton key={row} className="h-11 w-full rounded-md" />)}
+						{[0, 1, 2, 3].map((row) => <Skeleton key={row} className="h-11 w-full" />)}
 					</div>
 				) : query.data.tickets.length === 0 ? (
 					<p className="py-8 text-center text-xs text-muted-foreground">{t("backlog.noTickets")}</p>
@@ -352,10 +352,10 @@ export function AddToQueueDialog({ open, onOpenChange, where, ...props }: Omit<A
 	};
 	return (
 		<Dialog open={open} onOpenChange={close}>
-			<DialogContent showCloseButton={false} className="flex h-[34rem] max-h-[calc(100vh-4rem)] w-full max-w-xl flex-col gap-3">
+			<DialogContent showCloseButton={false} className="flex h-136 max-h-[calc(100vh-4rem)] w-full max-w-xl flex-col gap-3">
 				<div className="flex flex-col gap-1">
-					<DialogTitle className="text-subtitle font-semibold">{t("backlog.dialogTitle")}</DialogTitle>
-					<DialogDescription className="text-xs text-muted-foreground">{where}</DialogDescription>
+					<DialogTitle className="text-subtitle">{t("backlog.dialogTitle")}</DialogTitle>
+					<DialogDescription className="text-xs">{where}</DialogDescription>
 				</div>
 				<AddToQueue {...props} onDone={() => close(false)} dismissals={dismissals} />
 			</DialogContent>
