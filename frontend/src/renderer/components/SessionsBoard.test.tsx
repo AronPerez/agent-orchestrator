@@ -349,13 +349,13 @@ describe("SessionsBoard", () => {
 
 		await screen.findByText("Couldn't load the queue.");
 		const lane = screen.getByTestId("board-queued-lane");
-		expect(screen.queryByText("No worker sessions yet")).not.toBeInTheDocument();
+		expect(screen.queryByText("No tasks yet")).not.toBeInTheDocument();
 		// The lanes have no Orchestrator button of their own, so the board says it is missing.
 		expect(screen.getByText(/No orchestrator is running/)).toBeInTheDocument();
 
 		serveBacklog([]);
 		await userEvent.click(within(lane).getByRole("button", { name: "Retry" }));
-		expect(await screen.findByText("No worker sessions yet")).toBeInTheDocument();
+		expect(await screen.findByText("No tasks yet")).toBeInTheDocument();
 		expect(screen.queryByTestId("board-queued-lane")).not.toBeInTheDocument();
 	});
 

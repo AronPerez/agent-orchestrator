@@ -69,12 +69,12 @@ describe("ChatConnectorsMenu", () => {
 		);
 		const user = userEvent.setup();
 		await user.click(await screen.findByRole("button", { name: "1 connector in this chat" }));
-		const toggle = screen.getByRole("switch", { name: "Use tracker in this project" });
+		const toggle = screen.getByRole("menuitemcheckbox", { name: "Use Tracker in this project" });
 		await user.click(toggle);
-		expect(toggle).toBeDisabled();
+		expect(toggle).toHaveAttribute("aria-disabled", "true");
 		answer({ error: { code: "CHAT_MCP_SERVER_NOT_FOUND", message: guidance }, response: { status: 409 } });
 		await vi.waitFor(() => expect(toast).toHaveBeenCalledWith(guidance, undefined, { tone: "error" }));
-		await vi.waitFor(() => expect(toggle).not.toBeDisabled());
+		await vi.waitFor(() => expect(toggle).not.toHaveAttribute("aria-disabled", "true"));
 		expect(toggle).toBeChecked();
 		expect(remote.POST).toHaveBeenCalledWith("/api/v1/sessions/{sessionId}/conversation/mcp/enabled", { params: { path: { sessionId: "fixture" } }, body: { server: "tracker", enabled: false } });
 		expect(local).not.toHaveBeenCalled();
