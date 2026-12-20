@@ -3,6 +3,7 @@ package decision
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"slices"
 	"time"
 
@@ -103,8 +104,6 @@ func (s *Service) ApplySyncedEntries(ctx context.Context, peerHostID string, ent
 	return result, nil
 }
 
-// planHolds finds, per plan-first owner on this machine, the state the newest
-// new answer or dismissal in the page implies.
 // syncedCallKeys returns the mutation key of every call the entries touch: the
 // key a local mutation of that call holds (decisionMutationKey). A call this
 // machine does not hold yet cannot be mutated here, so its key is only nominal.
@@ -129,6 +128,8 @@ func (s *Service) syncedCallKeys(ctx context.Context, entries []domain.DecisionE
 	return keys, nil
 }
 
+// planHolds finds, per plan-first owner on this machine, the state the newest
+// new answer or dismissal in the page implies.
 func (s *Service) planHolds(ctx context.Context, entries []domain.DecisionEntry) (map[domain.SessionID]*planHold, error) {
 	ordered := slices.Clone(entries)
 	slices.SortFunc(ordered, domain.CompareDecisionEntries)
@@ -193,7 +194,10 @@ func (s *Service) closePlanGate(ctx context.Context, hold *planHold) error {
 func (s *Service) restorePlanGates(ctx context.Context, holds map[domain.SessionID]*planHold) {
 	for _, hold := range holds {
 		if hold.held {
-			_, _ = s.store.SetSessionPlanFirstState(context.WithoutCancel(ctx), hold.owner, hold.previous)
+			restored, err := s.store.SetSessionPlanFirstState(context.WithoutCancel(ctx), hold.owner, hold.previous)
+			if err != nil || !restored {
+				slog.WarnContext(ctx, "could not restore plan approval state", "session", hold.owner)
+			}
 			hold.held = false
 		}
 	}

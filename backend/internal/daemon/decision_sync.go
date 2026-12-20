@@ -3,8 +3,6 @@ package daemon
 import (
 	"context"
 	"log/slog"
-	"os"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -86,7 +84,7 @@ func startDecisionSync(ctx context.Context, dataDir string, store *sqlite.Store,
 	// Received pages, pulled or pushed, go through the decision service so a
 	// synced answer passes the same plan-first gate as a local one.
 	ledger := gatedSyncLedger{Store: store, decisions: decisions}
-	label := decisionMachineLabel(hostID)
+	label := decisionsvc.MachineLabel(hostID)
 	onApplied := func(peerHostID string, _ domain.DecisionApplyResult) {
 		for _, wake := range wakes {
 			wake()
@@ -161,16 +159,4 @@ func (gatedSyncLedger) GuardsApply() {}
 
 func (l gatedSyncLedger) ApplyDecisionEntries(ctx context.Context, peerHostID string, entries []domain.DecisionEntry, now time.Time) (domain.DecisionApplyResult, error) {
 	return l.decisions.ApplySyncedEntries(ctx, peerHostID, entries, now)
-}
-
-// decisionMachineLabel names this machine the way the decision service does:
-// its hostname, or its host id when that is unavailable.
-func decisionMachineLabel(hostID string) func() string {
-	return func() string {
-		label, err := os.Hostname()
-		if err != nil || strings.TrimSpace(label) == "" {
-			return hostID
-		}
-		return label
-	}
 }
