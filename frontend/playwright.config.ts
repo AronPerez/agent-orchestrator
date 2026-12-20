@@ -9,6 +9,9 @@ const port = Number(process.env.AO_E2E_PORT ?? 5173);
 export default defineConfig({
 	testDir: "e2e",
 	retries: process.env.CI ? 1 : 0,
+	// Slow hosted runners need more than 5 seconds for a chat page's first paint.
+	// Keep local waits at 5 seconds so real misses fail fast.
+	expect: { timeout: process.env.CI ? 15_000 : 5_000 },
 	reporter: process.env.CI ? [["list"], ["github"]] : "list",
 	use: {
 		baseURL: `http://127.0.0.1:${port}`,

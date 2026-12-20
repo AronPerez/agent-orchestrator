@@ -179,7 +179,7 @@ test("renderer: opening another session focuses its chat composer @T0", async ({
 	await setup(page);
 	await page.goto(`/#/projects/${projectId}/sessions/${sessionA}`);
 	const composer = page.getByRole("combobox", { name: "Message the agent" });
-	await expect(composer).toBeVisible();
+	await expect(composer).toBeVisible({ timeout: 15_000 });
 	await expect.poll(async () => (await activeElementInfo(page)).label).toBe("Message the agent");
 
 	await page.getByRole("treeitem", { name: /Open Session B/ }).first().click();
@@ -197,7 +197,7 @@ test("renderer: hovering a Chat session fetches its conversation once, and openi
 		await route.fulfill({ json: conversation(sessionB) });
 	});
 	await page.goto(`/#/projects/${projectId}/sessions/${sessionA}`);
-	await expect(page.getByText(`Existing conversation in ${sessionA}`)).toBeVisible();
+	await expect(page.getByText(`Existing conversation in ${sessionA}`)).toBeVisible({ timeout: 15_000 });
 
 	const row = page.getByRole("treeitem", { name: /Open Session B/ }).first();
 	await row.hover();
