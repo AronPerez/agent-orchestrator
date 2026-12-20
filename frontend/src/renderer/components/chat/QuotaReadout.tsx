@@ -7,6 +7,7 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AlertTriangle, Clock } from "@/components/app-icons";
+import { Button } from "../ui/button";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "../ui/tooltip";
 import { type ProviderLimits, useProviderLimits } from "../../hooks/useProviderLimits";
 import type { HostId } from "../../lib/hosts";
@@ -129,9 +130,9 @@ export function QuotaSign({ quota }: { quota: QuotaWindow }) {
 	return (
 		<TooltipProvider><Tooltip>
 			<TooltipTrigger asChild>
-				<button type="button" data-quota-sign="" data-severity={severity} aria-label={`${label}. ${detail}`}>
-					<Icon aria-hidden="true" />
-				</button>
+				<Button type="button" variant="ghost" size="icon-xs" data-quota-sign="" data-severity={severity} aria-label={`${label}. ${detail}`}>
+					<Icon aria-hidden="true" className="size-icon-lg" />
+				</Button>
 			</TooltipTrigger>
 			<TooltipContent hideArrow sideOffset={6}
 				className="whitespace-nowrap rounded-(--radius-settings-panel) border border-(--color-border-overlay) bg-settings-menu px-3 py-2 text-foreground">
