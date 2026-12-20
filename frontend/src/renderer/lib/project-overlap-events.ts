@@ -6,11 +6,13 @@ import { computeSseRetryDelayMs } from "./sse-backoff";
 
 const EVENTSOURCE_CLOSED = 2;
 export const PROJECT_OVERLAP_REFRESH_MS = 15_000;
+const VERIFIED_REFRESH_MS = 60_000;
 
 type ProjectOverlapStream = { refs: number; dispose: () => void };
 type ProjectOverlapRefreshState = { dirty: boolean };
 
 const streams = new Map<string, ProjectOverlapStream>();
+const safetyGroups = new Map<string, { states: Set<{ verified: boolean }>; update: () => void; dispose: () => void }>();
 const refreshes = new WeakMap<QueryClient, Map<string, ProjectOverlapRefreshState>>();
 
 export const projectOverlapsQueryKey = (projectId: string, hostId?: string) =>
@@ -76,12 +78,44 @@ function openProjectOverlapStream(projectId: string, queryClient: QueryClient, h
 	let sourceBaseUrl: string | undefined;
 	let failures = 0;
 	let generation = 0;
-
 	const refresh = () => {
 		if (!disposed) refreshProjectOverlaps(queryClient, projectId, hostId);
 	};
-	const safetyRefresh = setInterval(refresh, PROJECT_OVERLAP_REFRESH_MS);
+	const safetyKey = JSON.stringify([hostId ?? "", projectId]);
+	let group = safetyGroups.get(safetyKey);
+	if (!group) {
+		const states = new Set<{ verified: boolean }>();
+		let timer: ReturnType<typeof setInterval> | undefined;
+		const update = () => {
+			if (timer) clearInterval(timer);
+			timer = undefined;
+			const verified = [...states].every((state) => state.verified);
+			if (!verified || document.visibilityState === "visible") {
+				timer = setInterval(() => refreshProjectOverlaps(queryClient, projectId, hostId), verified ? VERIFIED_REFRESH_MS : PROJECT_OVERLAP_REFRESH_MS);
+			}
+		};
+		const onVisibilityChange = () => {
+			if (document.visibilityState === "visible") refreshProjectOverlaps(queryClient, projectId, hostId);
+			if ([...states].every((state) => state.verified)) update();
+		};
+		document.addEventListener("visibilitychange", onVisibilityChange);
+		group = { states, update, dispose: () => {
+			document.removeEventListener("visibilitychange", onVisibilityChange);
+			if (timer) clearInterval(timer);
+		} };
+		safetyGroups.set(safetyKey, group);
+	}
+	const safetyGroup = group;
+	const state = { verified: false };
+	safetyGroup.states.add(state);
+	safetyGroup.update();
+	const setVerified = (value: boolean) => {
+		if (state.verified === value) return;
+		state.verified = value;
+		safetyGroup.update();
+	};
 	const closeConnection = () => {
+		setVerified(false);
 		generation += 1;
 		if (retry) clearTimeout(retry);
 		retry = undefined;
@@ -118,10 +152,14 @@ function openProjectOverlapStream(projectId: string, queryClient: QueryClient, h
 				["overlaps_changed"],
 				refresh,
 				() => {
+					if (disposed || generation !== currentGeneration) return;
+					setVerified(true);
 					failures = 0;
 					refresh();
 				},
 				() => {
+					if (disposed || generation !== currentGeneration) return;
+					setVerified(false);
 					failedSynchronously = stopRemote === undefined;
 					stopRemote = undefined;
 					refresh();
@@ -137,12 +175,15 @@ function openProjectOverlapStream(projectId: string, queryClient: QueryClient, h
 			source = next;
 			next.addEventListener("ready", () => {
 				if (disposed || source !== next) return;
+				setVerified(true);
 				failures = 0;
 				refresh();
 			});
 			next.addEventListener("overlaps_changed", refresh);
 			next.onerror = () => {
-				if (disposed || source !== next || next.readyState !== EVENTSOURCE_CLOSED) return;
+				if (disposed || source !== next) return;
+				setVerified(false);
+				if (next.readyState !== EVENTSOURCE_CLOSED) return;
 				next.close();
 				source = undefined;
 				scheduleRetry(connect, currentGeneration);
@@ -158,7 +199,13 @@ function openProjectOverlapStream(projectId: string, queryClient: QueryClient, h
 	return () => {
 		disposed = true;
 		stopConnectionChanges();
-		clearInterval(safetyRefresh);
 		closeConnection();
+		safetyGroup.states.delete(state);
+		if (safetyGroup.states.size === 0) {
+			safetyGroup.dispose();
+			safetyGroups.delete(safetyKey);
+		} else {
+			safetyGroup.update();
+		}
 	};
 }

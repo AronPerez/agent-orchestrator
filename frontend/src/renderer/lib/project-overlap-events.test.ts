@@ -1,3 +1,4 @@
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const {
@@ -33,7 +34,7 @@ vi.mock("./host-clients", () => ({
 vi.mock("./remote-sse-probe", () => ({ probeRemoteSse: probeRemoteSseMock }));
 vi.mock("./sse-backoff", () => ({ computeSseRetryDelayMs: () => 5_000 }));
 
-import { PROJECT_OVERLAP_REFRESH_MS, subscribeProjectOverlapChanges } from "./project-overlap-events";
+import { subscribeProjectOverlapChanges } from "./project-overlap-events";
 
 class EventSourceStub {
 	static instances: EventSourceStub[] = [];
@@ -92,6 +93,7 @@ beforeEach(() => {
 
 afterEach(() => {
 	for (const release of subscriptions.splice(0)) release();
+	vi.restoreAllMocks();
 	vi.useRealTimers();
 });
 
@@ -118,6 +120,29 @@ describe("subscribeProjectOverlapChanges", () => {
 		expect(EventSourceStub.instances[0].closed).toBe(true);
 	});
 
+	it("delivers a conflict event to both observers of the shared query", async () => {
+		const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+		let conflicts: string[] = [];
+		const options = { queryKey: ["project-overlaps", "", "demo"], queryFn: async () => [...conflicts] };
+		const board = new QueryObserver(client, options);
+		const inspector = new QueryObserver(client, options);
+		const stopBoard = board.subscribe(() => undefined);
+		const stopInspector = inspector.subscribe(() => undefined);
+		await vi.advanceTimersByTimeAsync(0);
+		const first = subscribe("demo", "one,two", client);
+		const second = subscribe("demo", "one,two", client);
+		conflicts = ["shared-file.ts"];
+		EventSourceStub.instances[0].dispatch("overlaps_changed");
+		await vi.advanceTimersByTimeAsync(0);
+		expect(board.getCurrentResult().data).toEqual(["shared-file.ts"]);
+		expect(inspector.getCurrentResult().data).toEqual(["shared-file.ts"]);
+		first();
+		second();
+		stopBoard();
+		stopInspector();
+		client.clear();
+	});
+
 	it("opens a fresh watcher when the active-session fingerprint changes", () => {
 		const { client } = fakeQueryClient();
 		const first = subscribe("demo", "one,two", client);
@@ -127,6 +152,28 @@ describe("subscribeProjectOverlapChanges", () => {
 		second();
 	});
 
+	it("shares a safety timer across fingerprints for the same project", async () => {
+		const { client, invalidateQueries } = fakeQueryClient();
+		const first = subscribe("demo", "one,two", client);
+		const second = subscribe("demo", "one,three", client);
+		EventSourceStub.instances[0].dispatch("ready");
+		await vi.advanceTimersByTimeAsync(0);
+		invalidateQueries.mockClear();
+		await vi.advanceTimersByTimeAsync(15_000);
+		expect(invalidateQueries).toHaveBeenCalledTimes(1);
+		EventSourceStub.instances[1].dispatch("ready");
+		await vi.advanceTimersByTimeAsync(0);
+		invalidateQueries.mockClear();
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(invalidateQueries).toHaveBeenCalledTimes(1);
+		first();
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(invalidateQueries).toHaveBeenCalledTimes(2);
+		second();
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(invalidateQueries).toHaveBeenCalledTimes(2);
+	});
+
 	it("periodically refreshes a verified local stream and stops on disposal", async () => {
 		const { client, invalidateQueries } = fakeQueryClient();
 		const release = subscribe("demo", "one,two", client);
@@ -134,13 +181,74 @@ describe("subscribeProjectOverlapChanges", () => {
 		await vi.advanceTimersByTimeAsync(0);
 		const readyCount = invalidateQueries.mock.calls.length;
 
-		await vi.advanceTimersByTimeAsync(PROJECT_OVERLAP_REFRESH_MS * 2);
+		await vi.advanceTimersByTimeAsync(60_000 * 2);
 		expect(invalidateQueries.mock.calls.length).toBeGreaterThan(readyCount);
 
 		release();
 		const disposedCount = invalidateQueries.mock.calls.length;
-		await vi.advanceTimersByTimeAsync(PROJECT_OVERLAP_REFRESH_MS * 2);
+		await vi.advanceTimersByTimeAsync(60_000 * 2);
 		expect(invalidateQueries).toHaveBeenCalledTimes(disposedCount);
+	});
+
+	it("uses fallback until ready, pauses healthy polling when hidden, and catches up on return", async () => {
+		let visibility: DocumentVisibilityState = "visible";
+		vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
+		const { client, invalidateQueries } = fakeQueryClient();
+		const first = subscribe("demo", "one,two", client);
+		const second = subscribe("demo", "one,two", client);
+		const source = EventSourceStub.instances[0];
+		await vi.advanceTimersByTimeAsync(15_000);
+		expect(invalidateQueries).toHaveBeenCalledTimes(1);
+		source.dispatch("ready");
+		await vi.advanceTimersByTimeAsync(0);
+		expect(invalidateQueries).toHaveBeenCalledTimes(2);
+		await vi.advanceTimersByTimeAsync(59_999);
+		expect(invalidateQueries).toHaveBeenCalledTimes(2);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(invalidateQueries).toHaveBeenCalledTimes(3);
+		visibility = "hidden";
+		document.dispatchEvent(new Event("visibilitychange"));
+		await vi.advanceTimersByTimeAsync(120_000);
+		expect(invalidateQueries).toHaveBeenCalledTimes(3);
+		source.dispatch("overlaps_changed");
+		await vi.advanceTimersByTimeAsync(0);
+		expect(invalidateQueries).toHaveBeenCalledTimes(4);
+		visibility = "visible";
+		document.dispatchEvent(new Event("visibilitychange"));
+		await vi.advanceTimersByTimeAsync(0);
+		expect(invalidateQueries).toHaveBeenCalledTimes(5);
+		source.onerror?.();
+		await vi.advanceTimersByTimeAsync(15_000);
+		expect(invalidateQueries).toHaveBeenCalledTimes(6);
+		source.dispatch("ready");
+		await vi.advanceTimersByTimeAsync(0);
+		first();
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(invalidateQueries).toHaveBeenCalledTimes(8);
+		second();
+		visibility = "hidden";
+		document.dispatchEvent(new Event("visibilitychange"));
+		visibility = "visible";
+		document.dispatchEvent(new Event("visibilitychange"));
+		await vi.advanceTimersByTimeAsync(120_000);
+		expect(invalidateQueries).toHaveBeenCalledTimes(8);
+		vi.restoreAllMocks();
+	});
+
+	it("falls back and reconnects when a local source closes", async () => {
+		const { client, invalidateQueries } = fakeQueryClient();
+		subscribe("demo", "one,two", client);
+		const source = EventSourceStub.instances[0];
+		source.dispatch("ready");
+		await vi.advanceTimersByTimeAsync(0);
+		source.readyState = 2;
+		source.onerror?.();
+		await vi.advanceTimersByTimeAsync(15_000);
+		expect(invalidateQueries).toHaveBeenCalledTimes(2);
+		expect(EventSourceStub.instances).toHaveLength(2);
+		EventSourceStub.instances[1].dispatch("ready");
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(invalidateQueries).toHaveBeenCalledTimes(4);
 	});
 
 	it("uses the authenticated remote stream transport", async () => {
@@ -174,20 +282,52 @@ describe("subscribeProjectOverlapChanges", () => {
 		callbacks[0].fail();
 		await vi.advanceTimersByTimeAsync(0);
 		expect(invalidateQueries).toHaveBeenCalledTimes(1);
-		await vi.advanceTimersByTimeAsync(PROJECT_OVERLAP_REFRESH_MS);
+		await vi.advanceTimersByTimeAsync(15_000);
 		expect(invalidateQueries.mock.calls.length).toBeGreaterThan(1);
 
 		callbacks.at(-1)!.verify();
 		await vi.advanceTimersByTimeAsync(0);
 		const verifiedCount = invalidateQueries.mock.calls.length;
-		await vi.advanceTimersByTimeAsync(PROJECT_OVERLAP_REFRESH_MS * 2);
+		await vi.advanceTimersByTimeAsync(60_000 * 2);
 		expect(invalidateQueries.mock.calls.length).toBeGreaterThan(verifiedCount);
 
 		const release = subscriptions.at(-1)!;
 		release();
 		const disposedCount = invalidateQueries.mock.calls.length;
-		await vi.advanceTimersByTimeAsync(PROJECT_OVERLAP_REFRESH_MS * 2);
+		await vi.advanceTimersByTimeAsync(60_000 * 2);
 		expect(invalidateQueries).toHaveBeenCalledTimes(disposedCount);
+	});
+
+	it("switches remote polling between fallback and verified cadence across reconnects", async () => {
+		let visibility: DocumentVisibilityState = "hidden";
+		vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
+		baseUrlForHostMock.mockReturnValue("https://box.example");
+		const callbacks: Array<{ fail: () => void; verify: () => void }> = [];
+		probeRemoteSseMock.mockImplementation((_url, _names, _onEvent, onVerified, onFailure) => {
+			callbacks.push({ fail: onFailure, verify: onVerified });
+			return stopRemoteMock;
+		});
+		const { client, invalidateQueries } = fakeQueryClient();
+		const release = subscribe("demo", "one,two", client, "box-a");
+		await vi.advanceTimersByTimeAsync(15_000);
+		expect(invalidateQueries).toHaveBeenCalledTimes(1);
+		callbacks[0].verify();
+		await vi.advanceTimersByTimeAsync(120_000);
+		expect(invalidateQueries).toHaveBeenCalledTimes(2);
+		visibility = "visible";
+		document.dispatchEvent(new Event("visibilitychange"));
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(invalidateQueries).toHaveBeenCalledTimes(4);
+		callbacks[0].fail();
+		await vi.advanceTimersByTimeAsync(15_000);
+		expect(invalidateQueries).toHaveBeenCalledTimes(6);
+		callbacks.at(-1)!.verify();
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(invalidateQueries).toHaveBeenCalledTimes(8);
+		release();
+		await vi.advanceTimersByTimeAsync(120_000);
+		expect(invalidateQueries).toHaveBeenCalledTimes(8);
+		vi.restoreAllMocks();
 	});
 
 	it("queues one follow-up refresh when an overlap event arrives during the initial fetch", async () => {
