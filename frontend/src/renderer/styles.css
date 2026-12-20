@@ -468,6 +468,14 @@ html[data-modal-handoff] .dialog-overlay,
 	animation: toast-exit var(--duration-moderate) var(--ease-out) forwards;
 }
 
+@utility grid-cols-label-control {
+	grid-template-columns: 4.5rem minmax(0, 1fr);
+}
+
+@utility w-detail-panel {
+	width: 340px;
+}
+
 @utility w-daemon-failure-toast {
 	width: min(var(--size-daemon-failure-toast), calc(100vw - var(--space-6)));
 }

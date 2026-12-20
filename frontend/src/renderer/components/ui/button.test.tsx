@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { act, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LOADING_DELAY_MS, setLoadingDelayForTest } from "../../lib/loading-delay";
@@ -49,4 +50,23 @@ describe("Button loading delay", () => {
 		expect(container.querySelector(".session-spinner")).not.toBeInTheDocument();
 		expect(container.querySelector("button")).toHaveTextContent(/^Save$/);
 	});
+});
+
+it("adds caption actions and reference links without changing the existing recipes", () => {
+	for (const size of ["xs", "none"] as const) {
+		const suffix = size === "xs" ? "h-auto px-0 text-caption" : "h-auto text-caption";
+		expect(buttonVariants({ variant: "quiet-caption", size })).toBe(`${buttonVariants({ variant: "quiet", size })} ${suffix}`);
+	}
+	expect(buttonVariants({ variant: "link-reference", size: "none" })).toBe(buttonVariants({ variant: "link", size: "none" }).replace("hover:text-foreground", "hover:text-foreground text-sm text-foreground"));
+	const { getByRole } = render(<Button variant="link-reference" size="sm">Reference</Button>);
+	expect(getByRole("button")).toHaveClass("text-sm", "text-foreground", "underline");
+	expect(getByRole("button")).not.toHaveClass("h-control-md");
+});
+
+it("preserves the existing button recipes across sizes and shapes", () => {
+	const variants = ["primary", "accent", "secondary", "outline", "ghost", "quiet", "media", "destructive", "destructive-ghost", "link", "link-quiet"] as const;
+	const sizes = ["xs", "sm", "default", "icon-xs", "icon-sm", "icon", "none"] as const;
+	const shapes = ["default", "pill"] as const;
+	const recipes = variants.flatMap(variant => sizes.flatMap(size => shapes.map(shape => buttonVariants({ variant, size, shape }))));
+	expect(createHash("sha256").update(JSON.stringify(recipes)).digest("hex")).toBe("efd18661449c74fb408eb46d783af7667084f1344249371ed3777d8f7a68cf2a");
 });
