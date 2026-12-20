@@ -135,7 +135,7 @@ export function QuotaSign({ quota }: { quota: QuotaWindow }) {
 				</Button>
 			</TooltipTrigger>
 			<TooltipContent hideArrow sideOffset={6}
-				className="whitespace-nowrap rounded-(--radius-settings-panel) border border-(--color-border-overlay) bg-settings-menu px-3 py-2 text-foreground">
+				className="whitespace-nowrap rounded-(--radius-settings-panel) border border-(--color-border-overlay) bg-settings-menu py-2 text-foreground">
 				<span data-severity={severity}><Icon aria-hidden="true" />{label}</span>
 				<span>{detail}</span>
 			</TooltipContent>
