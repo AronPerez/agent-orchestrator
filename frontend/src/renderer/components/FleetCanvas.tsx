@@ -1,6 +1,6 @@
 import { select } from "d3-selection";
 import { zoom, zoomIdentity, zoomTransform, type ZoomBehavior } from "d3-zoom";
-import { Fragment, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type Ref } from "react";
+import { Fragment, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type Ref } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronDown, ChevronRight, Maximize2, Minus, Plus } from "@/components/app-icons";
 import { layoutFleetCanvas, type FleetCanvasBox, type FleetCanvasConnector } from "../lib/fleet-canvas-layout";
@@ -372,15 +372,17 @@ export function FleetCanvas({
 			ref={surfaceRef}
 			role="tree"
 			style={{
-				backgroundPosition: `${transform.x}px ${transform.y}px`,
-				backgroundSize: `${GROUND_DOT_SPACING * transform.k}px ${GROUND_DOT_SPACING * transform.k}px`,
-			}}
+				"--fleet-pan-x": `${transform.x}px`,
+				"--fleet-pan-y": `${transform.y}px`,
+				"--fleet-zoom": transform.k,
+				"--fleet-dot-spacing": `${GROUND_DOT_SPACING * transform.k}px`,
+			} as CSSProperties}
 		>
 			<div
-				className="absolute left-0 top-0 origin-top-left"
-				style={{ transform: `translate(${transform.x}px, ${transform.y}px) scale(${transform.k})`, width: layout.width, height: layout.height }}
+				className="fleet-canvas-tree absolute left-0 top-0 origin-top-left"
+				style={{ "--fleet-width": `${layout.width}px`, "--fleet-height": `${layout.height}px` } as CSSProperties}
 			>
-				<svg aria-hidden="true" className="pointer-events-none absolute overflow-visible" height={layout.height} style={{ left: shift.x, top: shift.y }} width={layout.width}>
+				<svg aria-hidden="true" className="fleet-canvas-connectors pointer-events-none absolute overflow-visible" height={layout.height} style={{ "--fleet-left": `${shift.x}px`, "--fleet-top": `${shift.y}px` } as CSSProperties} width={layout.width}>
 					{lines(false)}
 					{lines(true)}
 				</svg>
@@ -389,7 +391,7 @@ export function FleetCanvas({
 						aria-hidden="true"
 						className="fleet-canvas-tray absolute rounded-lg border border-border"
 						key={tray.stackKey}
-						style={{ left: tray.x + shift.x, top: tray.y + shift.y, width: tray.width, height: tray.height }}
+						style={{ "--fleet-left": `${tray.x + shift.x}px`, "--fleet-top": `${tray.y + shift.y}px`, "--fleet-width": `${tray.width}px`, "--fleet-height": `${tray.height}px` } as CSSProperties}
 					/>
 				))}
 				{layout.boxes.map((box) => {

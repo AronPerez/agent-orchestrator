@@ -131,7 +131,8 @@ function fold(row: HTMLElement): HTMLElement {
 
 /** Where a card sits in the canvas's room: its place in the drawing with the pan and zoom applied. */
 function drawnAt(card: HTMLElement) {
-	const [x, y, k] = card.parentElement!.style.transform.match(/-?[\d.]+/g)!.map(Number);
+	const surface = card.closest<HTMLElement>(".fleet-canvas")!;
+	const [x, y, k] = ["--fleet-pan-x", "--fleet-pan-y", "--fleet-zoom"].map((name) => parseFloat(surface.style.getPropertyValue(name)));
 	const top = parseFloat(card.style.top);
 	return { left: x + k * parseFloat(card.style.left), top: y + k * top, bottom: y + k * (top + parseFloat(card.style.height)) };
 }
@@ -1107,8 +1108,8 @@ describe("FleetOverview", () => {
 			const [, , tipX, tipY] = line.lastElementChild!.getAttribute("d")!.match(/-?[\d.]+/g)!.map(Number);
 			const drawing = line.parentElement as unknown as SVGSVGElement;
 			return [
-				parseFloat(drawing.style.left || "0") + tipX - parseFloat(card.style.left),
-				parseFloat(drawing.style.top || "0") + tipY - parseFloat(card.style.top),
+				parseFloat(drawing.style.getPropertyValue("--fleet-left")) + tipX - parseFloat(card.style.left),
+				parseFloat(drawing.style.getPropertyValue("--fleet-top")) + tipY - parseFloat(card.style.top),
 			];
 		};
 		fireEvent.focus(card);
