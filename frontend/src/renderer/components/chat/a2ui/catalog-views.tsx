@@ -101,7 +101,7 @@ export function A2uiEntity({ kind, refId, label, style }: { kind: string; refId:
 	const open = useContext(EntityOpenContext)(kind, refId);
 	const shown = label || refId;
 	const props = {
-		className: "inline-flex min-w-0 max-w-full items-start gap-1.5 text-sm text-foreground",
+		className: "inline-flex min-w-0 max-w-full items-start text-sm text-foreground",
 		"data-a2ui-entity": kind,
 		style,
 		title: label && label !== refId ? refId : undefined,
@@ -122,7 +122,7 @@ export function A2uiEntity({ kind, refId, label, style }: { kind: string; refId:
 			</span>
 		</>
 	);
-	if (!open) return <span {...props}>{content}</span>;
+	if (!open) return <span {...props} className={cn(props.className, "gap-1.5")}>{content}</span>;
 	return (
 		<Button type="button" variant="link" {...props} className={cn(props.className, "shrink justify-start whitespace-normal text-left")} onClick={open}>
 			{content}
@@ -203,7 +203,7 @@ const views: Record<string, View> = {
 							{columns.map((column) => (
 								<TableHead
 									key={column.key}
-									className={cn("h-8 text-caption font-medium text-muted-foreground", column.kind === "number" && "text-right")}
+									className={cn("h-8 text-caption text-muted-foreground", column.kind === "number" && "text-right")}
 								>
 									{text(column.label)}
 								</TableHead>
@@ -217,7 +217,7 @@ const views: Record<string, View> = {
 									<TableCell
 										key={column.key}
 										className={cn(
-											"py-1.5 text-sm",
+											"py-1.5",
 											(column.kind ?? "text") === "text" && "min-w-32 max-w-80 whitespace-normal break-words",
 											column.kind === "number" && "text-right tabular-nums",
 											column.kind === "entity" && "max-w-72",
