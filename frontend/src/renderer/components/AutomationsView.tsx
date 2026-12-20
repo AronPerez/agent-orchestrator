@@ -8,6 +8,8 @@ import type { TFunction } from "i18next";
 import { ArrowDownUp, ArrowUpRight, Bell, BellRing, CalendarClock, CircleAlert, Cloud, Folder, ChevronDown, Clock, GitPullRequest, Laptop, ListChecks, FileText, Filter, History, Pause, Pencil, Play, Plus, Repeat, Trash2, TriangleAlert, type AppIcon, StickyNote } from "@/components/app-icons";
 import { Badge } from "./ui/badge";
 import { Button, GHOST_PILL_CLASS } from "./ui/button";
+import { CompactBadge } from "./ui/compact-content";
+import { CompactSelectTrigger } from "./ui/compact-fields";
 import { CloseButton } from "./ui/close-button";
 import { ResizeHandle } from "./ResizeHandle";
 import { EmptyState } from "./EmptyState";
@@ -673,7 +675,7 @@ function StatusDot({ state }: { state: "failed" | "ran" | "waiting" }) {
 
 /** The host a row belongs to, named beside its title as the sidebar names a project's host. */
 function HostBadge({ label }: { label: string }) {
-	return <Badge variant="outline" className="h-4 min-w-0 max-w-1/2 shrink justify-start px-1.5 text-caption"><span className="truncate">{label}</span></Badge>;
+	return <CompactBadge variant="outline" className="min-w-0 max-w-1/2 shrink justify-start"><span className="truncate">{label}</span></CompactBadge>;
 }
 
 function AutomationRow({ rowKey, item, projectName, hostLabel, unavailable = false, selected, onSelect }: { rowKey: string; item: Automation; projectName: string; hostLabel?: string; unavailable?: boolean; selected: boolean; onSelect: () => void }) {
@@ -2130,12 +2132,12 @@ export function AutomationSelect({
 }) {
 	return (
 		<Select value={value} onValueChange={onValueChange} disabled={disabled}>
-			<SelectTrigger size="sm" className="w-full text-control" aria-label={label} aria-describedby={describedBy}>
+			<CompactSelectTrigger className="w-full" aria-label={label} aria-describedby={describedBy}>
 				<span className="flex min-w-0 items-center gap-2">
 					{Icon ? <Icon aria-hidden="true" className="size-icon-sm shrink-0 text-muted-foreground" /> : null}
 					<SelectValue />
 				</span>
-			</SelectTrigger>
+			</CompactSelectTrigger>
 			<SelectContent position="popper" side="bottom" align="start" sideOffset={4} className="max-h-64">
 				{options.map((option) => (
 					<SelectItem key={option.value} value={option.value} disabled={option.disabled}>
