@@ -252,3 +252,75 @@ VALUES ('check-browser_approval', NULL, 'browser_approval', 't', 'read', ?, 'chk
 		assertSchemaAndRows(false)
 	})
 }
+
+func TestMigrationNotificationRebuildsDownAndUp(t *testing.T) {
+	const before int64 = 20261214200100000
+	const latest int64 = 20261219200000000
+	const stamp = "2026-12-16T08:00:00Z"
+	for _, fresh := range []bool{false, true} {
+		t.Run(map[bool]string{false: "upgraded", true: "fresh"}[fresh], func(t *testing.T) {
+			version := before
+			if fresh {
+				version = latest
+			}
+			db := openMigratedDatabaseCopy(t, version)
+			if _, err := db.Exec(`INSERT INTO sessions (id, num, kind, activity_last_at, created_at, updated_at) VALUES ('s', 1, 'worker', ?, ?, ?);
+INSERT INTO notifications (id, session_id, type, title, status, created_at, source_key, decision_call_id, decision_origin_host_id) VALUES
+('decision', NULL, 'decision_needed', 'Decision', 'unread', ?, 'decision:1', 'call-1', 'host-1'),
+('stalled', 's', 'session_stalled', 'Stalled', 'read', ?, 'stalled:1', '', ''),
+('empty-1', NULL, 'decision_needed', 'Empty', 'read', ?, 'empty:1', '', ''),
+('empty-2', NULL, 'decision_needed', 'Empty', 'read', ?, 'empty:2', '', '')`, stamp, stamp, stamp, stamp, stamp, stamp, stamp); err != nil {
+				t.Fatal(err)
+			}
+			if !fresh {
+				upTo(t, db, latest)
+			}
+			check := func() {
+				t.Helper()
+				var session any
+				var typ, call, origin string
+				if err := db.QueryRow(`SELECT session_id, type, decision_call_id, decision_origin_host_id FROM notifications WHERE id='decision'`).Scan(&session, &typ, &call, &origin); err != nil {
+					t.Fatal(err)
+				}
+				if session != nil || typ != "decision_needed" || call != "call-1" || origin != "host-1" {
+					t.Fatalf("decision: %v %s %s %s", session, typ, call, origin)
+				}
+				var count int
+				if err := db.QueryRow(`SELECT count(*) FROM notifications WHERE (id='stalled' AND type='session_stalled' AND session_id='s') OR (id IN ('empty-1','empty-2') AND decision_call_id='')`).Scan(&count); err != nil || count != 3 {
+					t.Fatalf("survivors=%d err=%v", count, err)
+				}
+				if _, err := db.Exec(`INSERT INTO notifications (id, type, title, status, created_at, source_key, decision_call_id) VALUES ('duplicate', 'decision_needed', 'Duplicate', 'read', ?, 'distinct', 'call-1')`, stamp); err == nil {
+					t.Fatal("duplicate call accepted")
+				}
+			}
+			check()
+			if _, err := db.Exec(`INSERT INTO notifications (id, type, title, status, created_at, source_key) VALUES ('turn', 'turn_finished', 'Turn', 'read', ?, 'turn:1'), ('message', 'orchestrator_message', 'Message', 'read', ?, 'message:1')`, stamp, stamp); err != nil {
+				t.Fatal(err)
+			}
+			downTo(t, db, 20261219043000000)
+			check()
+			var count int
+			if err := db.QueryRow(`SELECT count(*) FROM notifications WHERE id='turn'`).Scan(&count); err != nil || count != 0 {
+				t.Fatalf("turn survived: %d %v", count, err)
+			}
+			downTo(t, db, 20261216080113093)
+			check()
+			if _, err := db.Exec(`INSERT INTO notifications (id, type, title, status, created_at, source_key) VALUES ('browser', 'browser_approval', 'Browser', 'read', ?, 'browser:1')`, stamp); err != nil {
+				t.Fatal(err)
+			}
+			downTo(t, db, before)
+			check()
+			if err := db.QueryRow(`SELECT count(*) FROM notifications WHERE id='message'`).Scan(&count); err != nil || count != 0 {
+				t.Fatalf("message survived: %d %v", count, err)
+			}
+			if err := db.QueryRow(`SELECT count(*) FROM notifications WHERE id='browser'`).Scan(&count); err != nil || count != 1 {
+				t.Fatalf("browser missing: %d %v", count, err)
+			}
+			upTo(t, db, latest)
+			check()
+			if err := db.QueryRow(`SELECT count(*) FROM notifications WHERE id='browser'`).Scan(&count); err != nil || count != 0 {
+				t.Fatalf("browser survived upgrade: %d %v", count, err)
+			}
+		})
+	}
+}
