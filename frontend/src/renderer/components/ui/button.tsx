@@ -31,33 +31,36 @@ export const GHOST_PILL_CLASS = [
 
 // The default 16px icon size has zero specificity (`:where`) so a caller's
 // `[&_svg]:size-*` always wins over it.
+const BUTTON_SHARED = "disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [:where(&_svg:not([class*='size-']))]:size-4";
+const BUTTON_BASE = `group/button inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-(--radius-control) border bg-clip-padding text-sm font-normal transition-[background-color,border-color,color,box-shadow,opacity] duration-moderate ease-out outline-none select-none motion-reduce:transition-none ${BUTTON_SHARED}`;
 const buttonVariants = cva(
-	"group/button inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-(--radius-control) border bg-clip-padding text-sm font-normal transition-[background-color,border-color,color,box-shadow,opacity] duration-moderate ease-out outline-none select-none motion-reduce:transition-none disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [:where(&_svg:not([class*='size-']))]:size-4",
+	"",
 	{
 		variants: {
 			variant: {
 				/** The one main action in a region. Accent fill. */
-				primary: "button-raised button-classic button-classic-contrast button-emphasis [--button-color:var(--primary)] text-primary-foreground",
+				primary: `${BUTTON_BASE} button-raised button-classic button-classic-contrast button-emphasis [--button-color:var(--primary)] text-primary-foreground`,
 				/** Brand-blue fill for a decision the turn is waiting on (approve, open link). */
-				accent: "button-raised button-classic button-emphasis [--button-color:var(--color-brand-logo)] text-logo-accent-foreground",
+				accent: `${BUTTON_BASE} button-raised button-classic button-emphasis [--button-color:var(--color-brand-logo)] text-logo-accent-foreground`,
 				/** Quiet filled surface for secondary actions. */
 				secondary:
-					"button-raised [--button-color:var(--secondary)] text-secondary-foreground",
+					`${BUTTON_BASE} button-raised [--button-color:var(--secondary)] text-secondary-foreground`,
 				/** Contrast fallback only — prefer secondary. */
 				outline:
-					"border-border bg-background text-foreground hover:bg-muted aria-expanded:bg-muted aria-expanded:text-foreground dark:bg-transparent dark:hover:bg-input/30 active:bg-interactive-active dark:active:bg-interactive-active",
+					`${BUTTON_BASE} border-border bg-background text-foreground hover:bg-muted aria-expanded:bg-muted aria-expanded:text-foreground dark:bg-transparent dark:hover:bg-input/30 active:bg-interactive-active dark:active:bg-interactive-active`,
 				/** Transparent, foreground text, growing hover pill. */
-				ghost: `border-0 text-foreground ${GHOST_PILL_CLASS}`,
+				ghost: `${BUTTON_BASE} border-0 text-foreground ${GHOST_PILL_CLASS}`,
 				/** Ghost that rests muted and brightens on hover — toolbar and row actions. */
-				quiet: `border-0 text-muted-foreground hover:text-foreground focus-visible:text-foreground active:text-foreground ${GHOST_PILL_CLASS}`,
+				quiet: `${BUTTON_BASE} border-0 text-muted-foreground hover:text-foreground focus-visible:text-foreground active:text-foreground ${GHOST_PILL_CLASS}`,
 				/** A control drawn on a photo or video: a 75% fill of the theme's opaque secondary colour (`--solid-secondary` is the real colour in translucent windows, where `--secondary` is a faint tint), full strength on hover and keyboard focus, a further 10% toward the text colour while pressed, no border and no hover pill. */
-				media: "border-0 text-foreground [background-color:color-mix(in_oklch,var(--solid-secondary,var(--secondary))_75%,transparent)] hover:[background-color:var(--solid-secondary,var(--secondary))] focus-visible:[background-color:var(--solid-secondary,var(--secondary))] active:[background-color:color-mix(in_oklch,var(--foreground)_10%,var(--solid-secondary,var(--secondary)))]",
+				media: `${BUTTON_BASE} border-0 text-foreground [background-color:color-mix(in_oklch,var(--solid-secondary,var(--secondary))_75%,transparent)] hover:[background-color:var(--solid-secondary,var(--secondary))] focus-visible:[background-color:var(--solid-secondary,var(--secondary))] active:[background-color:color-mix(in_oklch,var(--foreground)_10%,var(--solid-secondary,var(--secondary)))]`,
 				/** Danger fill for irreversible actions. */
-				destructive: "button-raised button-classic button-emphasis [--button-color:var(--color-danger-strong)] text-white",
+				destructive: `${BUTTON_BASE} button-raised button-classic button-emphasis [--button-color:var(--color-danger-strong)] text-white`,
 				/** Quiet action with a red-tinted hover pill — remove, delete, kill. */
-				"destructive-ghost": `border-0 text-muted-foreground hover:text-destructive focus-visible:text-destructive active:text-destructive ${GHOST_PILL_CLASS} before:bg-destructive/12 active:before:bg-destructive/20 aria-pressed:before:bg-destructive/20 data-[state=open]:before:bg-destructive/20 data-[active=true]:before:bg-destructive/20`,
+				"destructive-ghost": `${BUTTON_BASE} border-0 text-muted-foreground hover:text-destructive focus-visible:text-destructive active:text-destructive ${GHOST_PILL_CLASS} before:bg-destructive/12 active:before:bg-destructive/20 aria-pressed:before:bg-destructive/20 data-[state=open]:before:bg-destructive/20 data-[active=true]:before:bg-destructive/20`,
 				/** Inline text action. Inherits color and font size; ignores size. */
-				link: "h-auto border-transparent rounded-sm p-0 text-[length:inherit] text-inherit underline underline-offset-2 hover:text-foreground",
+				link: `${BUTTON_BASE} h-auto border-transparent rounded-sm p-0 text-[length:inherit] text-inherit underline underline-offset-2 hover:text-foreground`,
+				"link-quiet": `${BUTTON_SHARED} text-left hover:underline focus-visible:underline`,
 			},
 			size: {
 				/** 24px */
@@ -122,7 +125,7 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
 			[ref],
 		);
 		const working = useDelayedLoading(loading === true, loadingLabel !== undefined || typeof children !== "string");
-		const resolvedSize = variant === "link" ? "none" : size;
+		const resolvedSize = variant === "link" || variant === "link-quiet" ? "none" : size;
 		const classes = buttonVariants({ variant, size: resolvedSize, shape, className });
 		if (asChild) return <Slot className={cn(classes)} ref={ref} {...props}>{children}</Slot>;
 		const standardLoading = working && (resolvedSize ?? "default") === "default";

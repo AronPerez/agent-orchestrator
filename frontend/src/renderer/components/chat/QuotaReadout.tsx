@@ -7,6 +7,7 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AlertTriangle, Clock } from "@/components/app-icons";
+import { Button } from "../ui/button";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "../ui/tooltip";
 import { type ProviderLimits, useProviderLimits } from "../../hooks/useProviderLimits";
 import type { HostId } from "../../lib/hosts";
@@ -129,14 +130,14 @@ export function QuotaSign({ quota }: { quota: QuotaWindow }) {
 	return (
 		<TooltipProvider><Tooltip>
 			<TooltipTrigger asChild>
-				<button type="button" data-quota-sign="" data-severity={severity} aria-label={`${label}. ${detail}`} className="quota-sign">
-					<Icon aria-hidden="true" />
-				</button>
+				<Button type="button" variant="ghost" size="icon-xs" data-quota-sign="" data-severity={severity} aria-label={`${label}. ${detail}`}>
+					<Icon aria-hidden="true" className="size-icon-lg" />
+				</Button>
 			</TooltipTrigger>
 			<TooltipContent hideArrow sideOffset={6}
-				className="quota-tip whitespace-nowrap rounded-(--radius-settings-panel) border border-(--color-border-overlay) bg-settings-menu px-3 py-2 text-foreground">
-				<span className="quota-tip-title" data-severity={severity}><Icon aria-hidden="true" />{label}</span>
-				<span className="quota-tip-meta">{detail}</span>
+				className="whitespace-nowrap rounded-(--radius-settings-panel) border border-(--color-border-overlay) bg-settings-menu px-3 py-2 text-foreground">
+				<span data-severity={severity}><Icon aria-hidden="true" />{label}</span>
+				<span>{detail}</span>
 			</TooltipContent>
 		</Tooltip></TooltipProvider>
 	);

@@ -131,7 +131,7 @@ export function A2uiEntity({ kind, refId, label, style }: { kind: string; refId:
 }
 
 const TEXT_VARIANT: Record<string, string> = {
-	body: "text-md text-foreground",
+	body: "text-foreground",
 	secondary: "text-sm text-muted-foreground",
 	caption: "text-caption text-muted-foreground",
 	heading: "text-subtitle font-semibold text-foreground",
