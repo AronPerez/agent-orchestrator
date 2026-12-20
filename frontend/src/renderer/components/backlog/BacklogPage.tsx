@@ -72,6 +72,7 @@ function ProjectQueue({ entry }: { entry: QueueProject }) {
 					<Button
 						variant="link"
 						size="xs"
+						// oxlint-disable-next-line shadcn/no-restyle -- The slot meter and count form one secondary link with a muted resting value and a 4px underline offset below the meter.
 						className="h-auto text-muted-foreground underline-offset-4"
 						title={t("backlog.openBoard")}
 						onClick={() => {

@@ -323,6 +323,7 @@ export function FleetCanvas({
 					{card.expanded === undefined ? null : (
 						<Button
 							aria-label={card.foldLabel}
+							// oxlint-disable-next-line shadcn/no-restyle -- This selector hides the fold chevron only on idle zoomed-out tiles and restores it on card hover or focus within.
 							className="fleet-canvas-fold"
 							onClick={(event) => {
 								event.stopPropagation();

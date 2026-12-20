@@ -200,7 +200,9 @@ export function QueuedLane({ backlog, projectId, hostId, runningIssues, scopeKey
 				) : (
 					<span className="text-xs tabular-nums">{count}</span>
 				)}
-				<span className="text-xs font-medium [writing-mode:vertical-rl]">{t("backlog.queued")}</span>
+				<span
+					// oxlint-disable-next-line shadcn/no-arbitrary-values -- The collapsed lane reads its localized label vertically down the narrow rail without rotating the whole control.
+					className="text-xs font-medium [writing-mode:vertical-rl]">{t("backlog.queued")}</span>
 				{/* Work started from the queue fills slots while nothing waits. */}
 				{slots?.used ? (
 					<span className="flex flex-col items-center gap-1 text-caption tabular-nums" title={slotsLabel}>

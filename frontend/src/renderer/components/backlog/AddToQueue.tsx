@@ -352,7 +352,9 @@ export function AddToQueueDialog({ open, onOpenChange, where, ...props }: Omit<A
 	};
 	return (
 		<Dialog open={open} onOpenChange={close}>
-			<DialogContent showCloseButton={false} className="flex h-136 max-h-[calc(100vh-4rem)] w-full max-w-xl flex-col gap-3">
+			<DialogContent showCloseButton={false}
+				// oxlint-disable-next-line shadcn/no-arbitrary-values, shadcn/no-restyle -- The ticket picker caps its fixed-height list 4rem inside the window and keeps a 12px heading-to-list gap.
+				className="flex h-136 max-h-[calc(100vh-4rem)] w-full max-w-xl flex-col gap-3">
 				<div className="flex flex-col gap-1">
 					<DialogTitle className="text-subtitle">{t("backlog.dialogTitle")}</DialogTitle>
 					<DialogDescription className="text-xs">{where}</DialogDescription>

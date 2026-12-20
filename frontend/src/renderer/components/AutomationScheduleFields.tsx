@@ -55,7 +55,9 @@ export function RepeatFields({ schedule, onChange }: { schedule: ScheduleFields;
 				<span className={ROW_LABEL}>{t("automations.repeat.on")}</span>
 				<div role="group" aria-label={t("automations.repeat.on")} className="flex min-w-0 gap-1">
 					{WEEKDAY_CODES.map((day) => (
-						<Button key={day} type="button" size="sm" variant="quiet" aria-pressed={schedule.days.includes(day)} aria-label={t(`automations.weekday.${day}`)} className="min-w-0 flex-1 px-0" onClick={() => toggle(day)}>
+						<Button key={day} type="button" size="sm" variant="quiet" aria-pressed={schedule.days.includes(day)} aria-label={t(`automations.weekday.${day}`)}
+							// oxlint-disable-next-line shadcn/no-restyle -- Seven equal weekday toggles share one narrow row and need zero side padding to fit localized short day names.
+							className="min-w-0 flex-1 px-0" onClick={() => toggle(day)}>
 							{shortWeekday(day, locale)}
 						</Button>
 					))}
