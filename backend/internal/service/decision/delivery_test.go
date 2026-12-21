@@ -284,6 +284,79 @@ func TestDelivererRecordsThatNoSessionCanTakeIt(t *testing.T) {
 	}
 }
 
+// An owner that has stopped but is not terminated can come back, so with nobody
+// else to take the answer it stays pending instead of being recorded as lost.
+func TestDelivererKeepsTheAnswerWhileItsOnlyRecipientIsStopped(t *testing.T) {
+	for name, owner := range map[string]func(decisionServiceFixture) domain.SessionID{
+		"the project orchestrator":    func(f decisionServiceFixture) domain.SessionID { return f.orch },
+		"a session without a project": func(f decisionServiceFixture) domain.SessionID { return f.loose },
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture := newDecisionService(t)
+			id := owner(fixture)
+			call := answeredCall(t, fixture, id)
+			messenger := newFakeDecisionMessenger()
+			deliverer := newTestDeliverer(fixture.store, messenger, "h_a")
+			for range 2 {
+				messenger.errs[id] = fmt.Errorf("%w: agent exited", ErrSessionEnded)
+				pending, err := deliverer.RunDue(context.Background())
+				if err != nil || pending != 1 || len(messenger.messages) != 0 {
+					t.Fatalf("stopped RunDue() pending=%d messages=%+v err=%v", pending, messenger.messages, err)
+				}
+				if got := getDecisionCall(t, fixture, call.ID).Delivery; got != domain.DecisionDeliveryPending {
+					t.Fatalf("delivery while stopped = %q, want pending", got)
+				}
+			}
+
+			pending, err := deliverer.RunDue(context.Background())
+			if err != nil || pending != 0 || len(messenger.messages) != 1 || messenger.messages[0].session != id {
+				t.Fatalf("restarted RunDue() pending=%d messages=%+v err=%v", pending, messenger.messages, err)
+			}
+			stored := getDecisionCall(t, fixture, call.ID)
+			if stored.Delivery != domain.DecisionDeliverySent || stored.DeliveredTo != id || stored.DeliveredFallback {
+				t.Fatalf("stored call = %+v", stored)
+			}
+		})
+	}
+}
+
+func TestDelivererKeepsTheAnswerWhileOwnerAndOrchestratorAreStopped(t *testing.T) {
+	fixture := newDecisionService(t)
+	call := answeredCall(t, fixture, fixture.w1)
+	messenger := newFakeDecisionMessenger()
+	messenger.errs[fixture.w1] = fmt.Errorf("%w: agent exited", ErrSessionEnded)
+	messenger.errs[fixture.orch] = fmt.Errorf("%w: agent exited", ErrSessionEnded)
+	deliverer := newTestDeliverer(fixture.store, messenger, "h_a")
+
+	pending, err := deliverer.RunDue(context.Background())
+	if err != nil || pending != 1 || len(messenger.messages) != 0 || getDecisionCall(t, fixture, call.ID).Delivery != domain.DecisionDeliveryPending {
+		t.Fatalf("stopped RunDue() pending=%d messages=%+v err=%v", pending, messenger.messages, err)
+	}
+	pending, err = deliverer.RunDue(context.Background())
+	if err != nil || pending != 0 || len(messenger.messages) != 1 || messenger.messages[0].session != fixture.w1 {
+		t.Fatalf("restarted RunDue() pending=%d messages=%+v err=%v", pending, messenger.messages, err)
+	}
+}
+
+func TestDelivererStopsRetryingOnceTheStoppedOwnerIsTerminated(t *testing.T) {
+	fixture := newDecisionService(t)
+	call := answeredCall(t, fixture, fixture.orch)
+	messenger := newFakeDecisionMessenger()
+	messenger.errs[fixture.orch] = fmt.Errorf("%w: agent exited", ErrSessionEnded)
+	deliverer := newTestDeliverer(fixture.store, messenger, "h_a")
+	if pending, err := deliverer.RunDue(context.Background()); err != nil || pending != 1 {
+		t.Fatalf("stopped RunDue() pending=%d err=%v", pending, err)
+	}
+	terminateDecisionSession(t, fixture, fixture.orch)
+	pending, err := deliverer.RunDue(context.Background())
+	if err != nil || pending != 0 || len(messenger.messages) != 0 {
+		t.Fatalf("terminated RunDue() pending=%d messages=%+v err=%v", pending, messenger.messages, err)
+	}
+	if got := getDecisionCall(t, fixture, call.ID).Delivery; got != domain.DecisionDeliveryNoSession {
+		t.Fatalf("delivery after termination = %q, want no_session", got)
+	}
+}
+
 func TestDelivererRetriesAfterAPassingFailure(t *testing.T) {
 	fixture := newDecisionService(t)
 	call := answeredCall(t, fixture, fixture.w1)

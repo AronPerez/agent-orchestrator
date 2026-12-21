@@ -683,11 +683,22 @@ func (m *Manager) DeliverDecisionAnswer(ctx context.Context, id domain.SessionID
 	if m.chat == nil {
 		return errors.Errorf("send %s: %w: chat mode is not available in this build", id, ports.ErrChatUnsupported)
 	}
-	if rec.Activity.State == domain.ActivityExited && !m.chat.HasLiveChatController(id) {
-		if m.agentOperationIs(id, agentOperationResume) {
+	if rec.Activity.State == domain.ActivityExited {
+		// Read before the controller check: an operation that finishes in between
+		// has already brought its controller up.
+		resuming, changing := m.agentOperationIs(id, agentOperationResume), m.SessionMutationInProgress(id)
+		switch {
+		case m.chat.HasLiveChatController(id):
+			// The exited reading is stale; the controller can take the answer.
+		case resuming:
 			return errors.Errorf("send %s: %w", id, ErrResumeInProgress)
+		case changing:
+			// A switch stops the source before it starts the target, so this
+			// session is between controllers, not ended. The caller retries.
+			return errors.Errorf("send %s: %w", id, ErrOperationInProgress)
+		default:
+			return errors.Errorf("send %s: %w", id, ErrAgentExited)
 		}
-		return errors.Errorf("send %s: %w", id, ErrAgentExited)
 	}
 	sender, ok := m.chat.(decisionChatSender)
 	if !ok {
