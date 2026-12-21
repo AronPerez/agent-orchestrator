@@ -1317,8 +1317,12 @@ describe("NewChatPage goal and time limit", () => {
 		expect(readChatSessionDraft(other).composer.text).toBe("Add a filter");
 		expect(drafts()).toEqual({ local: contract, studio: contract });
 
+		// The texts join there; its own goal stays, and this computer keeps both of its own.
+		writeChatComposerText(other, "Fix the sorting");
 		act(() => useNewTaskGoalStore.getState().setDraft("studio", { goal: "Already waiting" }));
 		switchHost();
+		expect(readChatSessionDraft(other).composer.text).toBe("Fix the sorting\n\nAdd a filter");
+		expect(readChatSessionDraft(draftScope).composer.text).toBe("Add a filter");
 		expect(drafts()).toEqual({ local: contract, studio: { goal: "Already waiting" } });
 		useUiStore.setState({ developerMode: false });
 	});
