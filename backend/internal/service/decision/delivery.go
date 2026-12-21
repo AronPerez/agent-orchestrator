@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -72,6 +74,9 @@ type Deliverer struct {
 	mutationGate   *MutationGate
 	wake           chan struct{}
 	mu             sync.Mutex
+	// waitLogged holds the pending answers already logged as waiting for a
+	// stopped session. Guarded by mu.
+	waitLogged map[string]bool
 }
 
 // NewDeliverer constructs an idle decision answer deliverer.
@@ -98,6 +103,7 @@ func NewDeliverer(d DelivererDeps) *Deliverer {
 		store: d.Store, messenger: d.Messenger, hostID: d.HostID,
 		now: d.Now, newID: d.NewID, retryDelay: d.RetryDelay, attemptTimeout: d.AttemptTimeout, log: d.Log,
 		fallback: d.FallbackAuthorizer, mutationGate: d.MutationGate, wake: make(chan struct{}, 1),
+		waitLogged: make(map[string]bool),
 	}
 }
 
@@ -164,6 +170,7 @@ func (d *Deliverer) RunDue(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	d.forgetSettled(calls)
 	pending := 0
 	blocked := make(map[string]bool)
 	sentAnswers := make(map[string]bool)
@@ -286,6 +293,7 @@ func (d *Deliverer) deliver(ctx context.Context, call domain.DecisionCall) (bool
 			// instead of delivering it elsewhere (or recording no_session), so
 			// the worker receives the approval after it resumes.
 			if owner.PlanFirstState.Enabled() && isPlanFirstCall(call) {
+				d.logWaiting(call)
 				return true, false
 			}
 			ended = true
@@ -398,6 +406,7 @@ func (d *Deliverer) deliverFallback(ctx context.Context, call domain.DecisionCal
 // owner that cannot come back.
 func (d *Deliverer) noRecipient(ctx context.Context, call domain.DecisionCall, ownerCanReturn bool) bool {
 	if ownerCanReturn {
+		d.logWaiting(call)
 		return true
 	}
 	return !d.record(ctx, call, domain.DecisionDeliveredPayload{
@@ -422,6 +431,23 @@ func (d *Deliverer) record(ctx context.Context, call domain.DecisionCall, payloa
 		return false
 	}
 	return true
+}
+
+// logWaiting says once for each answer that it stays pending until its stopped
+// session is resumed or ended; every retry would repeat it.
+func (d *Deliverer) logWaiting(call domain.DecisionCall) {
+	if d.waitLogged[call.StandingEntryID] {
+		return
+	}
+	d.waitLogged[call.StandingEntryID] = true
+	d.log.Warn("decision answer waits for its stopped session", "call", call.ID, "session", call.Raised.OwnerSessionID)
+}
+
+// forgetSettled drops what is remembered about answers that are no longer pending.
+func (d *Deliverer) forgetSettled(pending []domain.DecisionCall) {
+	maps.DeleteFunc(d.waitLogged, func(entry string, _ bool) bool {
+		return !slices.ContainsFunc(pending, func(call domain.DecisionCall) bool { return call.StandingEntryID == entry })
+	})
 }
 
 func (d *Deliverer) logFailure(callID, operation string, err error) {

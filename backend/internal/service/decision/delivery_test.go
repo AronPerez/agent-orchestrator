@@ -1,6 +1,7 @@
 package decision
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -335,6 +336,70 @@ func TestDelivererKeepsTheAnswerWhileOwnerAndOrchestratorAreStopped(t *testing.T
 	pending, err = deliverer.RunDue(context.Background())
 	if err != nil || pending != 0 || len(messenger.messages) != 1 || messenger.messages[0].session != fixture.w1 {
 		t.Fatalf("restarted RunDue() pending=%d messages=%+v err=%v", pending, messenger.messages, err)
+	}
+}
+
+// Nobody can take the answer until its owner is resumed, so the daemon log says
+// so once for each answer instead of on every retry.
+func TestDelivererLogsOncePerAnswerThatWaitsForAStoppedOwner(t *testing.T) {
+	const waiting = "decision answer waits for its stopped session"
+	fixture := newDecisionService(t)
+	call := answeredCall(t, fixture, fixture.orch)
+	messenger := newFakeDecisionMessenger()
+	var logs bytes.Buffer
+	deliverer := newTestDeliverer(fixture.store, messenger, "h_a")
+	deliverer.log = slog.New(slog.NewTextHandler(&logs, nil))
+	retry := func(passes int) {
+		t.Helper()
+		for range passes {
+			messenger.errs[fixture.orch] = fmt.Errorf("%w: agent exited", ErrSessionEnded)
+			if pending, err := deliverer.RunDue(context.Background()); err != nil || pending != 1 {
+				t.Fatalf("stopped RunDue() pending=%d err=%v", pending, err)
+			}
+		}
+	}
+
+	retry(3)
+	if got := strings.Count(logs.String(), waiting); got != 1 || !strings.Contains(logs.String(), "call="+call.ID) || !strings.Contains(logs.String(), "session="+string(fixture.orch)) {
+		t.Fatalf("log lines after three passes = %d, want 1 naming the call and session:\n%s", got, logs.String())
+	}
+
+	if _, err := fixture.service.Answer(context.Background(), Actor{Surface: domain.RequestSurfaceCLI}, call.ID, AnswerInput{
+		Choice: domain.DecisionChoiceOption, Option: 2,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	retry(2)
+	if got := strings.Count(logs.String(), waiting); got != 2 {
+		t.Fatalf("log lines after the answer changed = %d, want one more:\n%s", got, logs.String())
+	}
+
+	if pending, err := deliverer.RunDue(context.Background()); err != nil || pending != 0 || len(messenger.messages) != 1 {
+		t.Fatalf("resumed RunDue() pending=%d messages=%+v err=%v", pending, messenger.messages, err)
+	}
+	if _, err := deliverer.RunDue(context.Background()); err != nil || len(deliverer.waitLogged) != 0 {
+		t.Fatalf("still remembers %v after delivery, err=%v", deliverer.waitLogged, err)
+	}
+}
+
+func TestDelivererLogsAPlanApprovalThatWaitsForItsStoppedWorker(t *testing.T) {
+	fixture := newDecisionService(t)
+	if updated, err := fixture.store.SetSessionPlanFirstState(context.Background(), fixture.w1, domain.PlanFirstPending); err != nil || !updated {
+		t.Fatalf("set plan-first state: updated=%v err=%v", updated, err)
+	}
+	call := answeredPlanFirstCall(t, fixture, fixture.w1, 1, "")
+	messenger := newFakeDecisionMessenger()
+	var logs bytes.Buffer
+	deliverer := newTestDeliverer(fixture.store, messenger, "h_a")
+	deliverer.log = slog.New(slog.NewTextHandler(&logs, nil))
+	for range 2 {
+		messenger.errs[fixture.w1] = fmt.Errorf("%w: agent exited", ErrSessionEnded)
+		if pending, err := deliverer.RunDue(context.Background()); err != nil || pending != 1 {
+			t.Fatalf("stopped RunDue() pending=%d err=%v", pending, err)
+		}
+	}
+	if got := strings.Count(logs.String(), "decision answer waits for its stopped session"); got != 1 || !strings.Contains(logs.String(), "call="+call.ID) {
+		t.Fatalf("log lines = %d, want 1:\n%s", got, logs.String())
 	}
 }
 
