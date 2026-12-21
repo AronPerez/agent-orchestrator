@@ -207,9 +207,15 @@ function DecisionContext({ text, parts, machine, open, onOpenChange }: { text: s
 			element.classList.toggle("line-clamp-3", !open);
 		};
 		measure();
-		const observer = new ResizeObserver(measure);
-		observer.observe(element);
-		return () => observer.disconnect();
+		const resized = new ResizeObserver(measure);
+		resized.observe(element);
+		// A linked title that loads late can add a line without changing the size of the cut box.
+		const rewritten = new MutationObserver(measure);
+		rewritten.observe(element, { childList: true, characterData: true, subtree: true });
+		return () => {
+			resized.disconnect();
+			rewritten.disconnect();
+		};
 	}, [text, long, open]);
 	return (
 		<div className="flex flex-col items-start gap-1">

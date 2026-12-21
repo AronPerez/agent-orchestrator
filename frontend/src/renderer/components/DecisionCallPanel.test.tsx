@@ -1542,6 +1542,35 @@ describe("DecisionCallPanel", () => {
 			expect(screen.queryByRole("button", { name: "Details" })).not.toBeInTheDocument();
 		});
 
+		it("offers Details once a linked decision's title arrives and pushes a fitting context past its cut", async () => {
+			const title = "Move the weekly summary to the first working day of the month";
+			// The clamped box keeps its size; only the text inside it grows.
+			const height = vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) {
+				return this.textContent?.includes(title) ? 96 : 0;
+			});
+			onTestFinished(() => height.mockRestore());
+			const asked = { ...waiting, context: "The board stays either way.\n\nThis follows ao://decisions/dec_7 and only changes the link." };
+			let arrive!: () => void;
+			const arrived = new Promise<void>((resolve) => { arrive = resolve; });
+			getMock.mockImplementation(async (_path: string, options?: { params?: { path?: { id?: string } } }) => {
+				if (options?.params?.path?.id !== "dec_7") return { data: { call: asked, history }, response: { status: 200 } };
+				await arrived;
+				return { data: { call: { ...call, id: "dec_7", link: "ao://decisions/dec_7", title }, history: [] }, response: { status: 200 } };
+			});
+			review();
+			await screen.findByText(/The board stays either way\./);
+			expect(screen.queryByRole("button", { name: "Details" })).not.toBeInTheDocument();
+
+			await act(async () => arrive());
+			const more = await screen.findByRole("button", { name: "Details" });
+			const text = document.getElementById(more.getAttribute("aria-controls")!)!;
+			expect(text).toHaveTextContent(title);
+			expect(text).toHaveClass("line-clamp-3");
+			await userEvent.click(more);
+			expect(more).toHaveAttribute("aria-expanded", "true");
+			expect(text).not.toHaveClass("line-clamp-3");
+		});
+
 		it("names the session and machine in the review only while the details above it are folded", async () => {
 			serveWithSync(waiting, []);
 			review();
