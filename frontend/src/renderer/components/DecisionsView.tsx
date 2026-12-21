@@ -197,9 +197,7 @@ export function DecisionsView({ view, state, callId, query, project, stream, tab
 		if (!element || typeof ResizeObserver === "undefined") return;
 		const observer = new ResizeObserver(([entry]) => {
 			if (!entry?.contentRect.width) return;
-			const compact = entry.contentRect.width <= 760;
-			if (compact && rowsPane.current?.contains(document.activeElement)) focusPanel.current = true;
-			setCompact(compact);
+			setCompact(entry.contentRect.width <= 760);
 		});
 		observer.observe(element);
 		return () => observer.disconnect();
@@ -591,7 +589,8 @@ export function DecisionsView({ view, state, callId, query, project, stream, tab
 					)}
 					{callId && !activeTab ? (
 						<div className="flex min-h-0 min-w-0 flex-1 flex-col">
-							{compact && collectionQuery.isError ? <LoadError error={collectionQuery.error} fallback={t("decisionInbox.loadFailed")} onRetry={() => void collectionQuery.refetch()} className={REFRESH_ERROR_CLASS} /> : null}
+							{/* While the list shows, it says this itself. */}
+							{(compact || (needsShown && needsListHidden)) && collectionQuery.isError ? <LoadError error={collectionQuery.error} fallback={t("decisionInbox.loadFailed")} onRetry={() => void collectionQuery.refetch()} className={REFRESH_ERROR_CLASS} /> : null}
 							<DecisionPanelSlot host={hosts.get(callId)} className="min-h-0 min-w-0 flex-1 break-words" />
 						</div>
 					) : null}
