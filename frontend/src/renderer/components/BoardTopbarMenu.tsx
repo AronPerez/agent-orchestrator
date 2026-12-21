@@ -15,10 +15,6 @@ import { DropdownMenuItem, DropdownMenuSeparator, DropdownMenuShortcut } from ".
 import { useShortcutKeys } from "./ui/tooltip";
 
 const OPEN_SEARCH_LAYOUTS = {
-	besideTitle: {
-		bar: "[&>div:first-child]:flex-initial [&>.workspace-topbar-actions]:flex-1! [&>.workspace-topbar-actions]:justify-end",
-		field: "contents",
-	},
 	overTitle: {
 		bar: "[&>div:first-child]:sr-only [&>.workspace-topbar-actions]:flex-1!",
 		field: "contents [&>label]:w-full",
@@ -28,7 +24,7 @@ const OPEN_SEARCH_LAYOUTS = {
 		field: "absolute inset-x-0 top-full px-3 py-1.5 [&>label]:w-full",
 	},
 };
-const openSearchLayout = OPEN_SEARCH_LAYOUTS.besideTitle;
+const openSearchLayout = OPEN_SEARCH_LAYOUTS.ownRow;
 const showsReplyOnMenuButton = false;
 const guestLeavesFromMenu = true;
 
