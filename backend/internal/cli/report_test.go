@@ -76,6 +76,7 @@ func TestReportModesAndBoundaries(t *testing.T) {
 		{name: "stuck", args: []string{"report", "--stuck", "--note", "x"}, want: reportAPIRequest{SessionID: "worker-1", State: "stuck", Note: "x"}},
 		{name: "blocked", args: []string{"report", "--blocked", "--note", "x"}, want: reportAPIRequest{SessionID: "worker-1", State: "blocked", Note: "x"}},
 		{name: "waiting for a duration", args: []string{"report", "--waiting", "--for", "20m", "--note", "CI"}, want: reportAPIRequest{SessionID: "worker-1", State: "waiting", Note: "CI", WaitingFor: "20m"}},
+		{name: "waiting on a session", args: []string{"report", "--waiting", "--on", "worker-2", "--for", "20m", "--note", "result"}, want: reportAPIRequest{SessionID: "worker-1", State: "waiting", Note: "result", WaitingFor: "20m", WaitingOnSessionID: "worker-2"}},
 		{name: "done closing a follow-up", args: []string{"report", "--done", "--follow-up", "fu-1", "--note", "x"}, want: reportAPIRequest{SessionID: "worker-1", State: "done", Note: "x", FollowUpID: "fu-1"}},
 		{name: "done without output", args: []string{"report", "--done", "--note", strings.Repeat("x", 1000)}, want: reportAPIRequest{SessionID: "worker-1", State: "done", Note: strings.Repeat("x", 1000)}},
 	}
@@ -97,6 +98,37 @@ func TestReportModesAndBoundaries(t *testing.T) {
 				t.Fatalf("request=%+v want=%+v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestReportSendsTheAwaitedSessionOnlyWithOn(t *testing.T) {
+	t.Setenv("AO_SESSION_ID", "worker-1")
+	for want, args := range map[string][]string{
+		`{"sessionId":"worker-1","state":"waiting","note":"CI"}`:                                 {"report", "--waiting", "--note", "CI"},
+		`{"waitingOnSessionId":"worker-2","sessionId":"worker-1","state":"waiting","note":"CI"}`: {"report", "--waiting", "--on", "worker-2", "--note", "CI"},
+	} {
+		var body string
+		deps := reportCLIServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/v1/reports" {
+				raw, _ := io.ReadAll(r.Body)
+				body = strings.TrimSpace(string(raw))
+			}
+			w.WriteHeader(http.StatusCreated)
+			_, _ = io.WriteString(w, `{"id":"rpt_1"}`)
+		}))
+		if _, _, err := executeCLI(t, deps, args...); err != nil {
+			t.Fatal(err)
+		}
+		if body != want {
+			t.Errorf("%v sent %s, want %s", args, body, want)
+		}
+	}
+}
+
+func TestReportOnNeedsWaiting(t *testing.T) {
+	t.Setenv("AO_SESSION_ID", "worker-1")
+	if _, _, err := executeCLI(t, Deps{}, "report", "--done", "--on", "worker-2", "--note", "x"); err == nil || !strings.Contains(err.Error(), "--on goes only with --waiting") {
+		t.Fatalf("err = %v", err)
 	}
 }
 

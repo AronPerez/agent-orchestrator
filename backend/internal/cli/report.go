@@ -17,6 +17,8 @@ import (
 )
 
 type reportOptions struct {
+	waitingOn string
+
 	note                                string
 	noteSet                             bool
 	artifacts, prsCreated, prsReviewed  []string
@@ -33,6 +35,8 @@ type reportAPIOutput struct {
 }
 
 type reportAPIRequest struct {
+	WaitingOnSessionID string `json:"waitingOnSessionId,omitempty"`
+
 	SessionID  string            `json:"sessionId"`
 	State      string            `json:"state,omitempty"`
 	Note       string            `json:"note,omitempty"`
@@ -71,6 +75,7 @@ func newReportCommand(ctx *commandContext) *cobra.Command {
 	f.BoolVar(&o.done, "done", false, "Report that work is done; wakes the orchestrator")
 	f.BoolVar(&o.waiting, "waiting", false, "Report that you are waiting on something, such as CI, so your quiet spell is expected; does not wake the orchestrator")
 	f.StringVar(&o.waitingFor, "for", "", "With --waiting (Orchestrator V2): how long the wait should take, such as 30m; you are flagged if still quiet after it")
+	f.StringVar(&o.waitingOn, "on", "", "With --waiting: id of the session you are waiting for, in this project on this computer")
 	f.StringVar(&o.followUp, "follow-up", "", "Close the follow-up the orchestrator set about you, by its id, or confirm its condition")
 	cmd.AddCommand(newReportShowCommand(ctx))
 	ctx.bindJSON(cmd, &o.json)
@@ -190,6 +195,9 @@ func (c *commandContext) report(ctx context.Context, stdout io.Writer, args []st
 	if strings.TrimSpace(o.followUp) != "" && selected == "" {
 		return usageError{errors.New("usage: --follow-up requires a state flag and --note, such as --done --note \"CI passed\"")}
 	}
+	if strings.TrimSpace(o.waitingOn) != "" && selected != domain.ReportWaiting {
+		return usageError{errors.New("usage: --on goes only with --waiting")}
+	}
 	if strings.TrimSpace(o.waitingFor) != "" {
 		if selected != domain.ReportWaiting {
 			return usageError{errors.New("usage: --for goes only with --waiting")}
@@ -233,7 +241,7 @@ func (c *commandContext) report(ctx context.Context, stdout io.Writer, args []st
 		apiOutputs[i] = reportAPIOutput{Kind: string(output.Kind), Reference: output.Reference}
 	}
 	var response reportAPIResponse
-	request := reportAPIRequest{SessionID: sessionID, State: string(selected), Note: o.note, Message: message, Outputs: apiOutputs, FollowUpID: strings.TrimSpace(o.followUp), WaitingFor: strings.TrimSpace(o.waitingFor)}
+	request := reportAPIRequest{SessionID: sessionID, State: string(selected), Note: o.note, Message: message, Outputs: apiOutputs, FollowUpID: strings.TrimSpace(o.followUp), WaitingFor: strings.TrimSpace(o.waitingFor), WaitingOnSessionID: strings.TrimSpace(o.waitingOn)}
 	post := c.postJSON
 	if selected == domain.ReportDone {
 		post = c.postVerificationJSON
