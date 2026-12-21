@@ -11,7 +11,7 @@ export function BoardTopbarTitle({ label, hostLabel = "" }: { label: string; hos
 	return (
 		<Tooltip open={hinted && isTruncated} onOpenChange={setHinted}>
 			<TooltipTrigger asChild>
-				<PageTopbarTitle data-testid="board-topbar-label" tabIndex={isTruncated ? 0 : undefined}>
+				<PageTopbarTitle className="outline-offset-2" data-testid="board-topbar-label" tabIndex={isTruncated ? 0 : undefined}>
 					{/* oxlint-disable-next-line shadcn/no-arbitrary-values -- The bar drags the macOS window and hover never reaches a drag area; Tailwind has no utility for the drag region. */}
 					<span className={cn("flex", isTruncated && "[-webkit-app-region:no-drag]")}>
 						<span className="shrink-0">{label}</span>
