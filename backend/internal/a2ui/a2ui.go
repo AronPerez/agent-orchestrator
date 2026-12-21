@@ -121,9 +121,10 @@ var (
 type component = map[string]any
 
 type validator struct {
-	problems []string
-	warnings []string
-	surface  string
+	problems        []string
+	warnings        []string
+	finalDefinition bool
+	surface         string
 	// texts are the literal strings a reader sees, for the design lint.
 	texts []textAt
 }
@@ -139,7 +140,11 @@ func (v *validator) fail(format string, args ...any) {
 }
 
 func (v *validator) warn(format string, args ...any) {
-	v.warnings = append(v.warnings, fmt.Sprintf(format, args...))
+	if len(v.warnings) < maxProblems {
+		v.warnings = append(v.warnings, fmt.Sprintf(format, args...))
+	} else if len(v.warnings) == maxProblems {
+		v.warnings = append(v.warnings, "more warnings not listed; address these first")
+	}
 }
 
 // Validate checks raw, a JSON array of A2UI v1.0 messages (or one message
@@ -191,10 +196,13 @@ func Validate(raw []byte) (Surface, error) {
 			created = true
 			v.createSurface(where, body)
 		case "updateComponents":
-			v.sameSurface(where, body)
+			v.sameSurface(where, body, created)
 			v.allowKeys(where, body, "surfaceId", "components")
+			if _, ok := body["components"]; !ok {
+				v.fail("%s: components must be a non-empty array", where)
+			}
 		case "updateDataModel":
-			v.sameSurface(where, body)
+			v.sameSurface(where, body, created)
 			v.allowKeys(where, body, "surfaceId", "path", "value")
 			v.dataModelUpdate(where, body)
 		case "deleteSurface":
@@ -217,9 +225,11 @@ func Validate(raw []byte) (Surface, error) {
 		v.fail("the surface has no components; send them in createSurface or updateComponents")
 	}
 
-	renamed := renameIDs(lists)
-	comps := v.components(lists)
-	v.tree(comps)
+	renamed, lastBatch := v.renameIDs(lists)
+	if lastBatch == nil {
+		return Surface{}, &InvalidError{Problems: v.problems}
+	}
+	comps := v.components(lists, lastBatch)
 	if len(v.problems) > 0 {
 		return Surface{}, &InvalidError{Problems: v.problems}
 	}
@@ -297,10 +307,11 @@ func (v *validator) createSurface(where string, body map[string]any) {
 		case "dataModel":
 			if _, ok := value.(map[string]any); !ok {
 				v.fail("%s: dataModel must be an object", where)
+			} else {
+				v.value(where+" dataModel", value, 0)
 			}
-			v.value(where+" dataModel", value, 0)
 		case "sendDataModel":
-			if value == true {
+			if value != false {
 				v.fail("%s: sendDataModel is not available; this pilot is read-only and sends nothing back to the agent", where)
 			}
 		case "metadata":
@@ -312,16 +323,23 @@ func (v *validator) createSurface(where string, body map[string]any) {
 	// A component resolves through its surface's catalog; v1.0 has no fallback
 	// when the agent leaves the catalog out, so the stored surface names it.
 	body["catalogId"] = CatalogID
-	id, _ := body["surfaceId"].(string)
-	if !surfaceID.MatchString(id) {
-		v.fail("%s: surfaceId must be 1-128 letters, digits, '_', '.', ':' or '-'", where)
-	}
-	v.surface = id
+	v.surface = v.surfaceID(where, body)
 }
 
-func (v *validator) sameSurface(where string, body map[string]any) {
+func (v *validator) surfaceID(where string, body map[string]any) string {
 	id, _ := body["surfaceId"].(string)
-	if id != v.surface {
+	if !surfaceID.MatchString(id) {
+		v.fail("%s: surfaceId must be 1-128 ASCII characters, starting with a letter or digit and followed by letters, digits, '_', '.', ':' or '-'", where)
+		return ""
+	}
+	return id
+}
+
+func (v *validator) sameSurface(where string, body map[string]any, created bool) {
+	id := v.surfaceID(where, body)
+	if !created {
+		v.fail("%s: update before createSurface", where)
+	} else if id != "" && v.surface != "" && id != v.surface {
 		v.fail("%s: surfaceId %q does not match createSurface (%q)", where, id, v.surface)
 	}
 }
@@ -329,8 +347,8 @@ func (v *validator) sameSurface(where string, body map[string]any) {
 func (v *validator) dataModelUpdate(where string, body map[string]any) {
 	if path, ok := body["path"]; ok {
 		p, isString := path.(string)
-		if !isString || (p != "" && !strings.HasPrefix(p, "/")) {
-			v.fail("%s: path must be a JSON pointer starting with /", where)
+		if !isString || (p != "" && !validPointer(p)) {
+			v.fail("%s: path must be a valid JSON pointer starting with /, using ~0 or ~1 escapes and no forbidden segments", where)
 		}
 	}
 	value, ok := body["value"]
@@ -379,35 +397,65 @@ func (v *validator) plain(where, s string) {
 // "1st") into one ("pr_status", "_1st"), the rule the A2UI SDK validators
 // apply, and rewrites the child lists that name it. A new id never takes one
 // already in use.
-func renameIDs(lists [][]any) map[string]string {
+func (v *validator) renameIDs(lists [][]any) (map[string]string, map[string]int) {
 	taken := map[string]bool{}
 	var odd []string
-	for _, list := range lists {
-		for _, item := range list {
+	lastBatch := map[string]int{}
+	for batch, list := range lists {
+		for i, item := range list {
 			c, _ := item.(component)
 			id, _ := c["id"].(string)
 			if id == "" {
 				continue
 			}
+			if utf8.RuneCountInString(id) > maxIDRunes {
+				v.fail("component %d: id must be a string of 1-%d characters", i+1, maxIDRunes)
+				return nil, nil
+			}
+			for _, r := range id {
+				if r == utf8.RuneError || unicode.IsControl(r) {
+					v.fail("component %d: id contains a control character or invalid UTF-8", i+1)
+					return nil, nil
+				}
+			}
+			previous, seen := lastBatch[id]
+			if seen && previous == batch {
+				v.fail("component %q: duplicate id in the same batch", id)
+			}
+			lastBatch[id] = batch
+			if len(lastBatch) > maxComponents {
+				v.fail("the surface has more than %d components; the limit is %d", maxComponents, maxComponents)
+				return nil, nil
+			}
+			for _, child := range childIDs(c) {
+				taken[child] = true
+			}
 			if identifier.MatchString(id) {
 				taken[id] = true
-			} else if !slices.Contains(odd, id) {
+			} else if !seen {
 				odd = append(odd, id)
 			}
 		}
 	}
 	renamed := map[string]string{}
+	nextSuffix := map[string]int{}
 	for _, id := range odd {
 		base := identifierFor(id)
 		next := base
-		for n := 2; taken[next]; n++ {
-			next = base + "_" + strconv.Itoa(n)
+		n := max(2, nextSuffix[base])
+		for taken[next] {
+			suffix := "_" + strconv.Itoa(n)
+			n++
+			next = base[:min(len(base), maxIDRunes-len(suffix))] + suffix
 		}
+		nextSuffix[base] = n
 		taken[next] = true
 		renamed[id] = next
+		lastBatch[next] = lastBatch[id]
+		delete(lastBatch, id)
 	}
 	if len(renamed) == 0 {
-		return renamed
+		return renamed, lastBatch
 	}
 	for _, list := range lists {
 		for _, item := range list {
@@ -427,7 +475,7 @@ func renameIDs(lists [][]any) map[string]string {
 			}
 		}
 	}
-	return renamed
+	return renamed, lastBatch
 }
 
 func identifierFor(id string) string {
@@ -443,17 +491,15 @@ func identifierFor(id string) string {
 	if s == "" || (s[0] >= '0' && s[0] <= '9') {
 		s = "_" + s
 	}
-	if runes := []rune(s); len(runes) > maxIDRunes {
-		s = string(runes[:maxIDRunes])
-	}
-	return s
+	return s[:min(len(s), maxIDRunes)]
 }
 
 // components checks each component and returns the surface's components by
 // id; a later definition of an id replaces an earlier one, as in A2UI.
-func (v *validator) components(lists [][]any) map[string]component {
+func (v *validator) components(lists [][]any, lastBatch map[string]int) map[string]component {
 	comps := map[string]component{}
-	for _, list := range lists {
+	validTree := true
+	for batch, list := range lists {
 		for i, item := range list {
 			c, ok := item.(component)
 			if !ok {
@@ -461,16 +507,19 @@ func (v *validator) components(lists [][]any) map[string]component {
 				continue
 			}
 			id, _ := c["id"].(string)
-			if id == "" || utf8.RuneCountInString(id) > maxIDRunes {
+			if id == "" {
 				v.fail("component %d: id must be a string of 1-%d characters", i+1, maxIDRunes)
 				continue
 			}
+			v.finalDefinition = lastBatch[id] == batch
 			v.component(id, c)
 			comps[id] = c
 		}
-	}
-	if len(comps) > maxComponents {
-		v.fail("the surface has %d components; the limit is %d", len(comps), maxComponents)
+		if validTree {
+			before := len(v.problems)
+			v.tree(comps)
+			validTree = len(v.problems) == before && before < maxProblems
+		}
 	}
 	return comps
 }
@@ -602,7 +651,9 @@ func (v *validator) text(where string, value any) {
 		return
 	}
 	v.plain(where, s)
-	v.texts = append(v.texts, textAt{where, s})
+	if v.finalDefinition {
+		v.texts = append(v.texts, textAt{where, s})
+	}
 }
 
 // dynamicString is a literal string or a binding to the data model. Function
@@ -621,8 +672,8 @@ func (v *validator) dynamicString(where string, value any) {
 			v.fail(`%s: must be a string or {"@path": "/a/b"}`, where)
 			return
 		}
-		if !strings.HasPrefix(path, "/") {
-			v.fail("%s: @path must be a JSON pointer starting with /", where)
+		if !validPointer(path) {
+			v.fail("%s: @path must be a valid JSON pointer starting with /, using ~0 or ~1 escapes and no forbidden segments", where)
 		}
 	default:
 		v.fail("%s: must be a string", where)
@@ -635,7 +686,27 @@ func isBinding(value any) bool {
 		return false
 	}
 	path, ok := obj["@path"].(string)
-	return ok && strings.HasPrefix(path, "/")
+	return ok && validPointer(path)
+}
+
+func validPointer(path string) bool {
+	if !strings.HasPrefix(path, "/") {
+		return false
+	}
+	for segment := range strings.SplitSeq(path[1:], "/") {
+		for i := 0; i < len(segment); i++ {
+			if segment[i] == '~' {
+				if i+1 == len(segment) || (segment[i+1] != '0' && segment[i+1] != '1') {
+					return false
+				}
+				i++
+			}
+		}
+		if segment == "__proto__" || segment == "constructor" || segment == "prototype" {
+			return false
+		}
+	}
+	return true
 }
 
 func (v *validator) children(where string, value any) {
@@ -696,7 +767,8 @@ func (v *validator) table(where string, c component) {
 			v.fail(`%s: "key" is required`, at)
 			continue
 		}
-		if _, dup := kinds[key]; dup {
+		_, dup := kinds[key]
+		if dup {
 			v.fail("%s: key %q is used twice", at, key)
 		}
 		if _, ok := obj["label"]; !ok {
@@ -709,7 +781,9 @@ func (v *validator) table(where string, c component) {
 			v.enum(columnKinds)(at+" kind", k)
 			kind, _ = k.(string)
 		}
-		kinds[key] = kind
+		if !dup {
+			kinds[key] = kind
+		}
 	}
 	rows, ok := c["rows"].([]any)
 	if !ok {
@@ -729,7 +803,8 @@ func (v *validator) table(where string, c component) {
 			v.fail("%s: must be an object keyed by column key", at)
 			continue
 		}
-		for key, cell := range obj {
+		for _, key := range slices.Sorted(maps.Keys(obj)) {
+			cell := obj[key]
 			kind, known := kinds[key]
 			if !known {
 				v.fail("%s: has %q, which no column has", at, key)
@@ -763,7 +838,7 @@ func (v *validator) cell(where, kind string, cell any) {
 			return
 		}
 		v.text(where+" label", obj["label"])
-		if obj["state"] == "ready" {
+		if v.finalDefinition && obj["state"] == "ready" {
 			v.readyLabel(where, obj["label"])
 		}
 	case "entity":
@@ -855,7 +930,9 @@ func (v *validator) tree(comps map[string]component) {
 				v.fail(`component %q lists "root" as a child; root is the top of the tree`, id)
 			case comps[child] == nil:
 				v.fail("component %q lists child %q, which is not defined", id, child)
-			case parent[child] != "" && parent[child] != id:
+			case parent[child] == id:
+				v.fail("component %q lists child %q more than once", id, child)
+			case parent[child] != "":
 				v.fail("component %q has more than one parent (%q and %q); each component appears once", child, parent[child], id)
 			default:
 				parent[child] = id
@@ -869,9 +946,8 @@ func (v *validator) tree(comps map[string]component) {
 			return
 		}
 		seen[id] = true
-		if depth > maxTreeDepth {
+		if depth == maxTreeDepth+1 {
 			v.fail("component %q is nested deeper than %d levels", id, maxTreeDepth)
-			return
 		}
 		for _, child := range childIDs(comps[id]) {
 			if child != "root" {
@@ -909,6 +985,12 @@ func sortedIDs(comps map[string]component) []string {
 // lint adds design warnings: what DESIGN.md asks of compact operational UI.
 // They never block publishing.
 func (v *validator) lint(comps map[string]component) {
+	slices.SortFunc(v.texts, func(a, b textAt) int {
+		if n := strings.Compare(a.where, b.where); n != 0 {
+			return n
+		}
+		return strings.Compare(a.text, b.text)
+	})
 	headings := 0
 	for _, id := range sortedIDs(comps) {
 		c := comps[id]
@@ -966,13 +1048,19 @@ func allCaps(s string) bool {
 	words := strings.FieldsFunc(s, func(r rune) bool { return !unicode.IsLetter(r) })
 	letters := 0
 	for _, w := range words {
-		if len(w) <= 2 || slices.Contains(capsAllowed, w) {
+		upper := 0
+		for _, r := range w {
+			if unicode.IsLower(r) {
+				return false
+			}
+			if unicode.IsUpper(r) {
+				upper++
+			}
+		}
+		if upper <= 2 || slices.Contains(capsAllowed, w) {
 			continue
 		}
-		if strings.ToUpper(w) != w {
-			return false
-		}
-		letters += len(w)
+		letters += upper
 	}
 	return letters > 4
 }
