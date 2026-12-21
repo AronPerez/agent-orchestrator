@@ -1,8 +1,9 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
+import type { ReactElement } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { beginChatComposerMutation, cancelChatComposerMutation, prepareChatComposerDelivery, readChatSessionDraft, writeChatComposerText } from "../lib/chat-drafts";
+import { beginChatComposerMutation, cancelChatComposerMutation, newChatDraftScope, prepareChatComposerDelivery, readChatSessionDraft, writeChatComposerText } from "../lib/chat-drafts";
 import { takeComposerHandoff, watchComposerHandoff } from "../lib/chat-context-bus";
 import { REPORT_PROBLEM_PROMPT } from "../lib/report-problem";
 import type { ApprovalMode, ChatModel } from "../types/conversation";
@@ -10,6 +11,7 @@ import { rememberChatSettingsTemplate } from "../lib/chat-settings-template";
 import type { AgentSwitchProps, PickerSource } from "./chat/AgentSwitchPicker";
 import type { ChatWorkspaceProps } from "./chat/ChatWorkspace";
 import { NewChatPage } from "./NewChatPage";
+import { NEW_TASK_GOAL_KEY, useNewTaskGoalStore } from "../stores/new-task-goal-store";
 import { useUiStore } from "../stores/ui-store";
 import { rememberStandaloneAgent } from "../lib/cloud-standalone-agents";
 import { CLOUD_STANDALONE_WORKSPACE_ID, STANDALONE_WORKSPACE_ID } from "../types/workspace";
@@ -64,7 +66,7 @@ vi.mock("./settings/MobileDevicesSection", () => ({ mobileDevicesQueryKey: ["mob
 vi.mock("./chat/ChatWorkspace", () => ({
 	ChatWorkspace: (props: ChatWorkspaceProps) => {
 		h.workspace = props;
-		return <>{props.draftNotice}</>;
+		return <>{props.composerFields}{props.draftNotice}</>;
 	},
 }));
 vi.mock("./TaskComposer", () => ({
@@ -156,6 +158,7 @@ beforeEach(() => {
 	h.offering = { ready: false, loaded: false, org: undefined, features: [], maxAttachmentBytes: undefined };
 	h.workspaces = [{ id: "proj-1", name: "Project", kind: "project", sessions: [] }];
 	h.preparedSessionId = "";
+	useNewTaskGoalStore.setState({ drafts: {} });
 	window.localStorage.clear();
 });
 
@@ -1084,5 +1087,250 @@ describe("New Chat model menu", () => {
 		render(<QueryClientProvider client={page}>{h.workspace?.draftSettings}</QueryClientProvider>);
 		act(() => modelPicker.agentSwitch?.onPendingChange({ harness, model, shownEffort }));
 		expect(h.switchAgent).toHaveBeenLastCalledWith(harness, { model, effort: expectedEffort });
+	});
+});
+
+describe("NewChatPage goal and time limit", () => {
+	const GOAL = "Ship the size filter";
+	const NEEDS_LIMIT = "Add a time limit, or clear the goal.";
+	const contract = { goal: GOAL, timeboxSeconds: 7200 };
+	const goalField = () => screen.getByRole("textbox", { name: "Goal" });
+	const limitField = () => screen.getByRole("combobox", { name: "Time limit" });
+	const drafts = () => useNewTaskGoalStore.getState().drafts;
+	const replayOf = (call = 0) => (h.launch.mock.calls[call]?.[1] as { replay: Record<string, unknown> }).replay;
+	const lostAnswer = () => new TypeError("Failed to fetch");
+	const refusal = () => Object.assign(new Error("goal and timeboxSeconds are not supported"), { name: "TaskCreateError", code: "INVALID_WORKER_CONTRACT" });
+	const send = async () => {
+		await act(async () => { await Promise.resolve(h.workspace?.onSend?.("Add a filter", undefined, "cid-1")).catch(() => undefined); });
+	};
+	const deliver = () => prepareChatComposerDelivery(draftScope, { kind: "send", clientMessageId: "cid-1", requestText: "Add a filter", composerText: "Add a filter", attachments: [] });
+
+	async function fill(user: ReturnType<typeof userEvent.setup>, limit?: string) {
+		await user.click(screen.getByRole("button", { name: "Goal" }));
+		await user.type(goalField(), GOAL);
+		if (!limit) return;
+		limitField().focus();
+		await user.keyboard("{Enter}");
+		await user.click(screen.getByRole("option", { name: limit }));
+	}
+
+	it("sends both with the seconds picked, and starts the next page with neither", async () => {
+		const user = userEvent.setup();
+		h.launch.mockResolvedValue("sess-1");
+		const page = renderPage();
+		expect(screen.queryByRole("textbox", { name: "Goal" })).toBeNull();
+		await fill(user, "2 hours");
+		await send();
+		expect(replayOf()).toEqual({ ...h.replay, ...contract });
+		expect(drafts()).toEqual({});
+		act(() => page.remount());
+		expect(screen.getByRole("button", { name: "Goal" })).toHaveAttribute("aria-expanded", "false");
+	});
+
+	it("asks for exactly today's request when the section was never opened, or was cleared again", async () => {
+		const user = userEvent.setup();
+		h.launch.mockResolvedValue("sess-1");
+		renderPage();
+		await send();
+		expect(Object.keys(replayOf())).toEqual(Object.keys(h.replay));
+		cleanup();
+
+		renderPage();
+		await fill(user, "1 hour");
+		await user.clear(goalField());
+		expect(h.workspace?.composerFieldsBlocked).toBeUndefined();
+		await send();
+		expect(Object.keys(replayOf(1))).toEqual(Object.keys(h.replay));
+	});
+
+	it("keeps Send and the fallback start off while the goal has no time limit", async () => {
+		const user = userEvent.setup();
+		h.fallbackAction = "tui";
+		writeChatComposerText(draftScope, "Add a filter");
+		renderPage();
+		await fill(user);
+		expect(h.workspace?.composerFieldsBlocked).toBe(NEEDS_LIMIT);
+		expect(screen.getByRole("button", { name: "Create as Terminal UI" })).toBeDisabled();
+		await user.clear(goalField());
+		expect(h.workspace?.composerFieldsBlocked).toBeUndefined();
+		expect(screen.getByRole("button", { name: "Create as Terminal UI" })).toBeEnabled();
+	});
+
+	it("repeats the saved goal and time limit when the answer was lost, even after a reload", async () => {
+		useNewTaskGoalStore.getState().setDraft("local", contract);
+		deliver();
+		h.launch.mockRejectedValueOnce(lostAnswer()).mockResolvedValueOnce("sess-1");
+		const page = renderPage();
+		await send();
+		expect(goalField()).toHaveValue(GOAL);
+		expect(goalField()).toBeDisabled();
+		expect(limitField()).toHaveTextContent("2 hours");
+
+		// What the store holds meanwhile neither changes the retry nor holds it back.
+		act(() => useNewTaskGoalStore.getState().setDraft("local", { goal: "Something else" }));
+		act(() => page.remount());
+		expect(goalField()).toHaveValue(GOAL);
+		expect(h.workspace?.composerFieldsBlocked).toBeUndefined();
+		await send();
+		expect(replayOf(1)).toMatchObject(contract);
+		expect(h.launch.mock.calls[1]?.[1]).toMatchObject({ clientRequestId: "cid-1" });
+		expect(drafts()).toEqual({});
+	});
+
+	it("retries a send saved before goals existed as it was", async () => {
+		deliver();
+		window.localStorage.setItem("ao.newTask.pendingLaunch.v1", JSON.stringify({ local: { clientMessageId: "cid-1", projectId: "proj-1", replay: h.replay, settings: {} } }));
+		h.launch.mockResolvedValue("sess-1");
+		renderPage();
+		expect(screen.getByRole("button", { name: "Goal" })).toBeDisabled();
+		await send();
+		expect(replayOf()).not.toHaveProperty("goal");
+		expect(replayOf()).not.toHaveProperty("timeboxSeconds");
+	});
+
+	it("brings both back, open, with a refused brief", async () => {
+		const user = userEvent.setup();
+		let refuse!: (error: unknown) => void;
+		h.launch.mockReturnValue(new Promise<string>((_, fail) => { refuse = fail; }));
+		renderPage();
+		await fill(user, "4 hours");
+		let sent!: Promise<unknown>;
+		act(() => { sent = Promise.resolve(h.workspace?.onSend?.("Add a filter", undefined, "cid-1")).catch(() => undefined); });
+		await waitFor(() => expect(h.launch).toHaveBeenCalled());
+		// The box takes a follow-up meanwhile, which has no goal of its own.
+		expect(screen.queryByRole("textbox", { name: "Goal" })).toBeNull();
+		expect(screen.queryByRole("button", { name: "Goal" })).toBeNull();
+		await act(async () => { refuse(refusal()); await sent; });
+		expect(goalField()).toHaveValue(GOAL);
+		expect(goalField()).toBeEnabled();
+		expect(limitField()).toHaveTextContent("4 hours");
+	});
+
+	it("gives a failed background start's goal back with its brief, and never over another one", async () => {
+		useUiStore.setState({ newChatBackgroundStarts: [], globalToasts: [], globalToast: null });
+		useNewTaskGoalStore.getState().setDraft("local", contract);
+		let refuse!: (error: unknown) => void;
+		h.launch.mockReturnValue(new Promise<string>((_, fail) => { refuse = fail; }));
+		const page = renderPage();
+		let sent!: Promise<unknown>;
+		act(() => { sent = Promise.resolve(h.workspace?.onSend?.("Add a filter", undefined, "cid-1")); });
+		await waitFor(() => expect(h.launch).toHaveBeenCalled());
+		act(() => { useUiStore.setState((state) => ({ newChatResetNonce: state.newChatResetNonce + 1 })); });
+		await act(async () => { await sent; });
+		act(() => page.remount());
+		expect(screen.getByRole("button", { name: "Goal" })).toBeInTheDocument();
+
+		act(() => useNewTaskGoalStore.getState().setDraft("local", { goal: "The next task's goal" }));
+		await act(async () => {
+			refuse(refusal());
+			await new Promise((done) => setTimeout(done, 0));
+		});
+		act(() => useUiStore.getState().globalToast?.action?.run());
+		expect(useUiStore.getState().globalToast?.body).toBe("Send or clear the message box, then restore this one.");
+		expect(drafts()).toEqual({ local: { goal: "The next task's goal" } });
+
+		act(() => useNewTaskGoalStore.getState().setDraft("local", undefined));
+		act(() => useUiStore.getState().globalToast?.action?.run());
+		expect(readChatSessionDraft(draftScope).composer.text).toBe("Add a filter");
+		expect(goalField()).toHaveValue(GOAL);
+		expect(limitField()).toHaveTextContent("2 hours");
+	});
+
+	it("leaves the next page's goal alone when a background start succeeds", async () => {
+		useUiStore.setState({ newChatBackgroundStarts: [] });
+		useNewTaskGoalStore.getState().setDraft("local", contract);
+		let resolve!: (sessionId: string) => void;
+		h.launch.mockReturnValue(new Promise<string>((done) => { resolve = done; }));
+		renderPage();
+		let sent!: Promise<unknown>;
+		act(() => { sent = Promise.resolve(h.workspace?.onSend?.("Add a filter", undefined, "cid-1")); });
+		await waitFor(() => expect(h.launch).toHaveBeenCalled());
+		act(() => { useUiStore.setState((state) => ({ newChatResetNonce: state.newChatResetNonce + 1 })); });
+		await act(async () => { await sent; });
+		act(() => useNewTaskGoalStore.getState().setDraft("local", { goal: "The next task's goal" }));
+		await act(async () => {
+			resolve("sess-1");
+			await new Promise((done) => setTimeout(done, 0));
+		});
+		expect(drafts()).toEqual({ local: { goal: "The next task's goal" } });
+	});
+
+	it("never sends a goal hidden by a switch to Cloud or to no project", async () => {
+		useNewTaskGoalStore.getState().setDraft("local", { goal: GOAL });
+		h.launch.mockRejectedValue(refusal());
+		const page = renderPage();
+		expect(h.workspace?.composerFieldsBlocked).toBe(NEEDS_LIMIT);
+		const hidden = async (call: number) => {
+			expect(h.workspace?.composerFields).toBeUndefined();
+			expect(h.workspace?.composerFieldsBlocked).toBeUndefined();
+			await send();
+			expect(replayOf(call)).not.toHaveProperty("goal");
+			expect(replayOf(call)).not.toHaveProperty("timeboxSeconds");
+		};
+		useNewTaskGoalStore.getState().setDraft("local", contract);
+		act(() => page.showProject(STANDALONE_WORKSPACE_ID));
+		await hidden(0);
+		act(() => page.showProject(CLOUD_STANDALONE_WORKSPACE_ID));
+		await hidden(1);
+		h.isCloudProject = true;
+		act(() => page.showProject("cloud-1"));
+		await hidden(2);
+		h.isCloudProject = false;
+		act(() => page.showProject("proj-1"));
+		expect(goalField()).toHaveValue(GOAL);
+	});
+
+	it("is not offered on a problem report", () => {
+		useNewTaskGoalStore.getState().setDraft("local", { goal: GOAL });
+		render(<QueryClientProvider client={new QueryClient()}><NewChatPage projectId="proj-1" report /></QueryClientProvider>);
+		expect(h.workspace?.composerFields).toBeUndefined();
+		expect(h.workspace?.composerFieldsBlocked).toBeUndefined();
+	});
+
+	it("keeps unsent values for each computer, open again on return", async () => {
+		const user = userEvent.setup();
+		const page = renderPage();
+		await fill(user, "30 minutes");
+		expect(JSON.parse(window.localStorage.getItem(NEW_TASK_GOAL_KEY) ?? "{}")).toEqual({ local: { goal: GOAL, timeboxSeconds: 1800 } });
+		act(() => page.remount());
+		expect(goalField()).toHaveValue(GOAL);
+		expect(limitField()).toHaveTextContent("30 minutes");
+		// Clearing the text leaves the field open to type in.
+		await user.clear(goalField());
+		expect(goalField()).toHaveValue("");
+	});
+
+	it("moves to another computer only with its brief, and never over a goal waiting there", () => {
+		const other = newChatDraftScope("studio");
+		useUiStore.setState({ developerMode: true });
+		useNewTaskGoalStore.getState().setDraft("local", contract);
+		renderPage();
+		const switchHost = () => {
+			const tray = h.workspace?.composerTray as ReactElement<{ children: ReactElement<{ onChange: (host?: string, project?: string) => void }>[] }>;
+			act(() => tray.props.children[1]!.props.onChange("studio", "proj-2"));
+		};
+		switchHost();
+		expect(drafts()).toEqual({ local: contract });
+
+		writeChatComposerText(draftScope, "Add a filter");
+		switchHost();
+		expect(readChatSessionDraft(other).composer.text).toBe("Add a filter");
+		expect(drafts()).toEqual({ local: contract, studio: contract });
+
+		act(() => useNewTaskGoalStore.getState().setDraft("studio", { goal: "Already waiting" }));
+		switchHost();
+		expect(drafts()).toEqual({ local: contract, studio: { goal: "Already waiting" } });
+		useUiStore.setState({ developerMode: false });
+	});
+
+	it("goes with the fallback start, and is gone once that started", async () => {
+		h.fallbackAction = "tui";
+		h.launchFallback.mockResolvedValue("sess-1");
+		useNewTaskGoalStore.getState().setDraft("local", contract);
+		writeChatComposerText(draftScope, "Add a filter");
+		renderPage();
+		await act(async () => fireEvent.click(screen.getByRole("button", { name: "Create as Terminal UI" })));
+		expect(h.launchFallback).toHaveBeenCalledWith("Add a filter", expect.any(String), [], contract);
+		expect(drafts()).toEqual({});
 	});
 });

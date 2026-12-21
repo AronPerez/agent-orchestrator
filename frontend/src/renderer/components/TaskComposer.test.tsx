@@ -4931,6 +4931,71 @@ describe("useTaskLaunch on the new chat page", () => {
 		await waitFor(() => expect(task.turnSettings.model).toBe("gpt-5.4-mini"));
 	});
 
+	describe("a worker's goal and time limit", () => {
+		const contract = { goal: "Ship the size filter", timeboxSeconds: 7200 };
+		const bodies = (path: string) => h.post.mock.calls.filter(([called]) => called === path).map(([, init]) => (init as { body: Record<string, unknown> }).body);
+
+		async function launcher(projectId: string, delegate: () => unknown = () => ({ data: { workerId: "proj-1-7" } })) {
+			h.agentCatalog = { agents: [agentReadiness("claude-code", "Claude Code")] };
+			h.get.mockResolvedValue({ data: { status: "ok", project: { id: "proj-1", config: { worker: { agent: "claude-code" } } } } });
+			h.delete.mockResolvedValue({});
+			h.post.mockImplementation(async (path: string) => {
+				if (path === "/api/v1/projects/{id}/tasks/prepare") return { data: { taskPreparation: "proj-1-7" } };
+				if (path === "/api/v1/orchestrators/delegate") return delegate();
+				if (path === "/api/v1/sessions") return { data: { session: { id: "solo-1" } } };
+				return { data: {} };
+			});
+			const task = { current: undefined as unknown as ReturnType<typeof useTaskLaunch> };
+			function Launcher() {
+				task.current = useTaskLaunch({ projectId });
+				return null;
+			}
+			render(<Wrap><Launcher /></Wrap>);
+			await waitFor(() => expect(task.current.canSubmit).toBe(true));
+			return task;
+		}
+
+		it("goes with a send that uses the prepared worktree, and with its replay", async () => {
+			const task = await launcher("proj-1");
+			await waitFor(() => expect(task.current.preparedSessionId).toBe("proj-1-7"));
+			const replay = { ...task.current.launchSnapshot(), ...contract };
+			await act(async () => { await task.current.launch("Add a filter", { clientRequestId: "req-1", replay }); });
+			await act(async () => { await task.current.launch("Add a filter", { clientRequestId: "req-1", replay }); });
+			const [first, again] = bodies("/api/v1/orchestrators/delegate");
+			expect(first).toMatchObject({ ...contract, taskPreparation: "proj-1-7", clientRequestId: "req-1" });
+			expect(again).toMatchObject({ ...contract, clientRequestId: "req-1" });
+		});
+
+		it("goes with the fallback start after a refusal", async () => {
+			let refused = false;
+			const task = await launcher("proj-1", () => {
+				if (refused) return { data: { workerId: "proj-1-7" } };
+				refused = true;
+				return { error: { code: "CHAT_DRIVER_UNAVAILABLE", message: "Chat is unavailable" } };
+			});
+			const replay = { ...task.current.launchSnapshot(), ...contract };
+			await act(async () => { await task.current.launch("Add a filter", { replay }).catch(() => undefined); });
+			expect(task.current.fallbackAction).toBe("tui");
+			await act(async () => { await task.current.launchFallback("Add a filter", "req-2", undefined, contract); });
+			expect(bodies("/api/v1/orchestrators/delegate")[1]).toMatchObject({ ...contract, mode: "tui", clientRequestId: "req-2" });
+		});
+
+		it("is left out of the request when there is none, and of a standalone task always", async () => {
+			const task = await launcher("proj-1");
+			await act(async () => { await task.current.launch("Add a filter", { replay: task.current.launchSnapshot() }); });
+			const [body] = bodies("/api/v1/orchestrators/delegate");
+			expect(body).not.toHaveProperty("goal");
+			expect(body).not.toHaveProperty("timeboxSeconds");
+			cleanup();
+
+			const solo = await launcher("__standalone__");
+			await act(async () => { await solo.current.launch("Add a filter", { replay: { ...solo.current.launchSnapshot(), ...contract } }); });
+			const [soloBody] = bodies("/api/v1/sessions");
+			expect(soloBody).not.toHaveProperty("goal");
+			expect(soloBody).not.toHaveProperty("timeboxSeconds");
+		});
+	});
+
 	it("says at once that Scratchpad has no ready agent", async () => {
 		h.agentCatalog = { agents: [agentReadiness("goose", "Goose", { authentication: "unauthorized" })] };
 		render(<Wrap><LoadError /></Wrap>);

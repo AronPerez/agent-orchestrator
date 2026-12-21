@@ -71,6 +71,7 @@ import {
 } from "../hooks/useAgentModelsQuery";
 import { useModelCatalogAuthRecovery } from "../hooks/useModelCatalogAuthRecovery";
 import { sessionNameFromBrief } from "../lib/report-problem";
+import type { WorkerGoal } from "../stores/new-task-goal-store";
 import { useUiStore } from "../stores/ui-store";
 import { CloudAgentLoginNotice, ModelCatalogNotice } from "./ModelCatalogNotice";
 import { CLOUD_STANDALONE_WORKSPACE_ID, STANDALONE_WORKSPACE_ID, toAgentProvider } from "../types/workspace";
@@ -113,6 +114,9 @@ type CreateTaskInput = {
 	/** A local Chat task's starting Fast mode and auto-compaction. */
 	fastMode?: boolean;
 	autoCompactWindow?: TurnSettings["autoCompactWindow"];
+	/** A local project worker's goal and time limit; the daemon takes both or neither. */
+	goal?: string;
+	timeboxSeconds?: number;
 };
 
 const CHAT_PREFLIGHT_CODES = new Set([
@@ -229,6 +233,8 @@ export type TaskLaunchOptions = {
 	replay?: LaunchReplay;
 	/** Files to upload with the task, in place of the ones this hook holds. */
 	attachments?: FileAttachmentPayload[];
+	/** The goal and time limit of a launch without a replay, which carries its own. */
+	workerGoal?: WorkerGoal;
 };
 
 /** The agent, model and permission parts of a create request, saved so a retry can repeat them exactly. */
@@ -243,6 +249,9 @@ export type LaunchReplay = {
 	autoCompactWindow?: TurnSettings["autoCompactWindow"];
 	/** The Cloud endpoint the send ran on; absent when it ran on none. */
 	modelConnectionId?: string;
+	/** Absent when the task has no goal, and in a send saved before goals existed. */
+	goal?: string;
+	timeboxSeconds?: number;
 };
 
 /**
@@ -490,6 +499,7 @@ export function useTaskLaunch({ projectId, hostId }: {
 						...(input.taskPreparation ? { taskPreparation: input.taskPreparation } : {}),
 						...(input.fastMode ? { fastMode: true } : {}),
 						...(input.autoCompactWindow ? { autoCompactWindow: input.autoCompactWindow } : {}),
+						...(input.goal && input.timeboxSeconds ? { goal: input.goal, timeboxSeconds: input.timeboxSeconds } : {}),
 					},
 				});
 				if (error) {
@@ -1374,7 +1384,7 @@ export function useTaskLaunch({ projectId, hostId }: {
 	};
 
 	// Rejects with the create error after recording it (and any fallback) here.
-	const launch = async (brief: string, { interfaceMode, approvalMode: requestedApproval, clientRequestId, replay, attachments: files }: TaskLaunchOptions = {}): Promise<string> => {
+	const launch = async (brief: string, { interfaceMode, approvalMode: requestedApproval, clientRequestId, replay, attachments: files, workerGoal }: TaskLaunchOptions = {}): Promise<string> => {
 		if (!projectId || !canSubmit || isSubmitting) {
 			throw new Error(remoteLoadError ?? (cloudAgentSignedOut ? t("newTask.cloudAgentSignedOut", { agent: selectedAgentLabel }) : t("newTask.unableToStart")));
 		}
@@ -1415,6 +1425,8 @@ export function useTaskLaunch({ projectId, hostId }: {
 					accountId: replay.accountId,
 					fastMode: replay.fastMode,
 					autoCompactWindow: replay.autoCompactWindow,
+					goal: replay.goal,
+					timeboxSeconds: replay.timeboxSeconds,
 				} : {
 					agent: selectedAgent ? (selectedAgent as CreateTaskInput["agent"]) : undefined,
 					model: requestedModel,
@@ -1427,6 +1439,7 @@ export function useTaskLaunch({ projectId, hostId }: {
 					accountId,
 					fastMode: requestedFast,
 					autoCompactWindow: requestedAutoCompact,
+					...workerGoal,
 				}),
 				attachments: attachmentPayloads.length > 0 ? attachmentPayloads : undefined,
 				taskPreparation: submittedPreparation || undefined,
@@ -1552,10 +1565,10 @@ export function useTaskLaunch({ projectId, hostId }: {
 	};
 	// The interface a plain submit asks for; a TUI-only agent cannot open Chat.
 	const submitMode: TaskLaunchOptions["interfaceMode"] = isChatOnlyAgent(selectedAgent) ? "chat" : requiresTuiFallback ? "tui" : undefined;
-	const launchFallback = (brief: string, clientRequestId?: string, files?: FileAttachmentPayload[]) =>
+	const launchFallback = (brief: string, clientRequestId?: string, files?: FileAttachmentPayload[], workerGoal?: WorkerGoal) =>
 		fallbackAction === "bypass-permissions"
-			? launch(brief, { interfaceMode: isChatOnlyAgent(selectedAgent) ? "chat" : undefined, approvalMode: "bypass-permissions", clientRequestId, attachments: files })
-			: launch(brief, { interfaceMode: "tui", clientRequestId, attachments: files });
+			? launch(brief, { interfaceMode: isChatOnlyAgent(selectedAgent) ? "chat" : undefined, approvalMode: "bypass-permissions", clientRequestId, attachments: files, workerGoal })
+			: launch(brief, { interfaceMode: "tui", clientRequestId, attachments: files, workerGoal });
 
 	const changeAgent = (value: string) => {
 		setError(undefined);
