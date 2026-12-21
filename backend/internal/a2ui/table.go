@@ -7,7 +7,7 @@ import (
 	"slices"
 )
 
-func (v *validator) table(where string, c component) {
+func (v *componentValidator) table(where string, c component) {
 	cols, ok := c["columns"].([]any)
 	if !ok || len(cols) == 0 || len(cols) > maxTableColumns {
 		if _, present := c["columns"]; present {
@@ -77,7 +77,7 @@ func (v *validator) table(where string, c component) {
 	}
 }
 
-func (v *validator) cell(where, kind string, cell any) {
+func (v *componentValidator) cell(where, kind string, cell any) {
 	if cell == nil {
 		return
 	}
@@ -100,8 +100,8 @@ func (v *validator) cell(where, kind string, cell any) {
 			return
 		}
 		v.text(where+" label", obj["label"])
-		if v.finalDefinition && obj["state"] == "ready" {
-			v.readyLabel(where, obj["label"])
+		if label, ok := obj["label"].(string); ok && v.input != nil && obj["state"] == "ready" {
+			v.input.readyCells = append(v.input.readyCells, textAt{where, label})
 		}
 	case "entity":
 		obj, ok := cell.(map[string]any)

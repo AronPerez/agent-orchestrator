@@ -81,30 +81,22 @@ type Surface struct {
 type component = map[string]any
 
 type validator struct {
-	problems        []string
-	warnings        []string
-	finalDefinition bool
-	surface         string
-	// texts are the literal strings a reader sees, for the design lint.
-	texts []textAt
+	problems []string
+	surface  string
 }
-
-type textAt struct{ where, text string }
 
 func (v *validator) fail(format string, args ...any) {
-	if len(v.problems) < maxProblems {
-		v.problems = append(v.problems, fmt.Sprintf(format, args...))
-	} else if len(v.problems) == maxProblems {
-		v.problems = append(v.problems, "more problems not listed; fix these first")
-	}
+	v.problems = appendDiagnostic(v.problems, "more problems not listed; fix these first", format, args...)
 }
 
-func (v *validator) warn(format string, args ...any) {
-	if len(v.warnings) < maxProblems {
-		v.warnings = append(v.warnings, fmt.Sprintf(format, args...))
-	} else if len(v.warnings) == maxProblems {
-		v.warnings = append(v.warnings, "more warnings not listed; address these first")
+func appendDiagnostic(list []string, notice, format string, args ...any) []string {
+	if len(list) < maxProblems {
+		return append(list, fmt.Sprintf(format, args...))
 	}
+	if len(list) == maxProblems {
+		return append(list, notice)
+	}
+	return list
 }
 
 // Validate checks raw, a JSON array of A2UI v1.0 messages (or one message
@@ -120,16 +112,16 @@ func Validate(raw []byte) (Surface, error) {
 	if lastBatch == nil {
 		return Surface{}, &InvalidError{Problems: v.problems}
 	}
-	comps := v.validateBatches(lists, lastBatch)
+	comps, input := v.validateBatches(lists, lastBatch)
 	if len(v.problems) > 0 {
 		return Surface{}, &InvalidError{Problems: v.problems}
 	}
-	v.lint(comps)
-	return v.buildSurface(messages, renamed, comps)
+	warnings := input.lint(comps)
+	return v.buildSurface(messages, renamed, comps, warnings)
 }
 
-func (v *validator) buildSurface(messages []any, renamed map[string]string, comps map[string]component) (Surface, error) {
-	out := Surface{SurfaceID: v.surface, Renamed: renamed, Warnings: v.warnings}
+func (v *validator) buildSurface(messages []any, renamed map[string]string, comps map[string]component, warnings []string) (Surface, error) {
+	out := Surface{SurfaceID: v.surface, Renamed: renamed, Warnings: warnings}
 	for _, m := range messages {
 		encoded, err := json.Marshal(m)
 		if err != nil {

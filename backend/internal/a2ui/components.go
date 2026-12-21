@@ -26,43 +26,48 @@ var (
 	interactiveComponents = []string{"Button", "ChoiceList", "ChoicePicker", "CheckBox", "TextField", "Slider", "DateTimeInput", "MultipleChoice"}
 )
 
+type componentValidator struct {
+	*validator
+	input *lintInput
+}
+
 type componentProperty struct {
 	name     string
-	check    func(*validator, string, any)
+	check    func(*componentValidator, string, any)
 	allowed  []string
 	required bool
 }
 
 var componentSpecs = map[string][]componentProperty{
 	"Text": {
-		{name: "text", check: (*validator).dynamicString, required: true},
+		{name: "text", check: (*componentValidator).dynamicString, required: true},
 		{name: "variant", allowed: textVariants},
 	},
 	"Column": {
-		{name: "children", check: (*validator).children, required: true},
+		{name: "children", check: (*componentValidator).children, required: true},
 		{name: "gap", allowed: gaps},
-		{name: "divided", check: (*validator).boolean},
+		{name: "divided", check: (*componentValidator).boolean},
 	},
 	"Row": {
-		{name: "children", check: (*validator).children, required: true},
+		{name: "children", check: (*componentValidator).children, required: true},
 		{name: "gap", allowed: gaps},
 		{name: "align", allowed: aligns},
 		{name: "justify", allowed: justifies},
-		{name: "wrap", check: (*validator).boolean},
+		{name: "wrap", check: (*componentValidator).boolean},
 	},
 	"Table": {
-		{name: "caption", check: (*validator).text},
+		{name: "caption", check: (*componentValidator).text},
 		{name: "columns", required: true},
 		{name: "rows", required: true},
 	},
 	"Status": {
 		{name: "state", allowed: statusStates, required: true},
-		{name: "label", check: (*validator).dynamicString, required: true},
+		{name: "label", check: (*componentValidator).dynamicString, required: true},
 	},
 	"EntityLink": {
 		{name: "kind", allowed: entityKinds, required: true},
 		{name: "ref", required: true},
-		{name: "label", check: (*validator).text},
+		{name: "label", check: (*componentValidator).text},
 	},
 }
 
@@ -74,7 +79,7 @@ var (
 	branchRef   = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._/-]{0,254}$`)
 )
 
-func (v *validator) component(id string, c component) {
+func (v *componentValidator) component(id string, c component) {
 	name, _ := c["component"].(string)
 	where := fmt.Sprintf("component %q (%s)", id, name)
 	if _, ok := c["action"]; ok {
@@ -106,21 +111,13 @@ func (v *validator) component(id string, c component) {
 		case "@metadata", "metadata":
 			v.fail("%s: %q is not available", where, key)
 		default:
-			known := false
-			for _, prop := range props {
-				if prop.name != key {
-					continue
-				}
-				known = true
-				if prop.check != nil {
-					prop.check(v, at, value)
-				} else if prop.allowed != nil {
-					v.enum(at, value, prop.allowed)
-				}
-				break
-			}
-			if !known {
+			i := slices.IndexFunc(props, func(p componentProperty) bool { return p.name == key })
+			if i < 0 {
 				v.fail("%s: unknown property %q", where, key)
+			} else if prop := props[i]; prop.check != nil {
+				prop.check(v, at, value)
+			} else if prop.allowed != nil {
+				v.enum(at, value, prop.allowed)
 			}
 		}
 	}
@@ -129,7 +126,7 @@ func (v *validator) component(id string, c component) {
 			v.fail("%s: %q is required", where, prop.name)
 		}
 	}
-	v.normaliseEnvelope(where, c)
+	v.normalizeEnvelope(where, c)
 	switch name {
 	case "Table":
 		v.table(where, c)
@@ -141,11 +138,11 @@ func (v *validator) component(id string, c component) {
 	}
 }
 
-// normaliseEnvelope writes a component's protocol fields under their v1.0
+// normalizeEnvelope writes a component's protocol fields under their v1.0
 // names. The SDKs still read the bare names during the transition, but v1.0
 // spells them @accessibility and @catalogId. A component's catalog is always
 // the surface's, so its own catalog id is dropped.
-func (v *validator) normaliseEnvelope(where string, c component) {
+func (v *validator) normalizeEnvelope(where string, c component) {
 	if bare, ok := c["accessibility"]; ok {
 		if _, both := c["@accessibility"]; both {
 			v.fail("%s: give accessibility once, as @accessibility", where)
@@ -163,13 +160,13 @@ func (v *validator) enum(where string, value any, allowed []string) {
 	}
 }
 
-func (v *validator) boolean(where string, value any) {
+func (v *componentValidator) boolean(where string, value any) {
 	if _, ok := value.(bool); !ok {
 		v.fail("%s: must be true or false", where)
 	}
 }
 
-func (v *validator) children(where string, value any) {
+func (v *componentValidator) children(where string, value any) {
 	list, ok := value.([]any)
 	if !ok {
 		v.fail("%s: list children by id, as an array of component ids; data-bound child templates are not supported", where)
@@ -182,7 +179,43 @@ func (v *validator) children(where string, value any) {
 	}
 }
 
-func (v *validator) accessibility(where string, value any) {
+func (v *componentValidator) text(where string, value any) {
+	s, ok := value.(string)
+	if !ok {
+		v.fail("%s: must be a string", where)
+		return
+	}
+	v.plain(where, s)
+	if v.input != nil {
+		v.input.texts = append(v.input.texts, textAt{where, s})
+	}
+}
+
+// dynamicString is a literal string or a binding to the data model. Function
+// calls are not available.
+func (v *componentValidator) dynamicString(where string, value any) {
+	switch val := value.(type) {
+	case string:
+		v.text(where, val)
+	case map[string]any:
+		if _, ok := val["@call"]; ok {
+			v.fail("%s: functions are not available in Orchestrator's chat catalog; write the value as text", where)
+			return
+		}
+		path, ok := val["@path"].(string)
+		if !ok || len(val) != 1 {
+			v.fail(`%s: must be a string or {"@path": "/a/b"}`, where)
+			return
+		}
+		if !validPointer(path) {
+			v.fail("%s: @path must be a valid JSON pointer starting with /, using ~0 or ~1 escapes and no forbidden segments", where)
+		}
+	default:
+		v.fail("%s: must be a string", where)
+	}
+}
+
+func (v *componentValidator) accessibility(where string, value any) {
 	obj, ok := value.(map[string]any)
 	if !ok {
 		v.fail("%s: must be an object", where)

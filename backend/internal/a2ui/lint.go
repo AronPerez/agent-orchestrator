@@ -15,16 +15,30 @@ var (
 	passedLabel  = regexp.MustCompile(`(?i)\bpass(ed|ing|es)?\b|\bgreen\b|\bsucceed(ed)?\b`)
 )
 
-func (v *validator) readyLabel(where string, label any) {
-	if s, ok := label.(string); ok && passedLabel.MatchString(s) {
-		v.warn(`%s: "ready" means ready to merge; use the "passed" state for checks that passed`, where)
-	}
+type textAt struct{ where, text string }
+
+type lintInput struct {
+	texts      []textAt
+	readyCells []textAt
 }
 
-// lint adds design warnings: what DESIGN.md asks of compact operational UI.
-// They never block publishing.
-func (v *validator) lint(comps map[string]component) {
-	slices.SortFunc(v.texts, func(a, b textAt) int {
+func (in lintInput) lint(comps map[string]component) []string {
+	var warnings []string
+	warn := func(format string, args ...any) {
+		warnings = appendDiagnostic(warnings, "more warnings not listed; address these first", format, args...)
+	}
+	readyLabel := func(where string, label any) {
+		if s, ok := label.(string); ok && passedLabel.MatchString(s) {
+			warn(`%s: "ready" means ready to merge; use the "passed" state for checks that passed`, where)
+		}
+	}
+	for _, cell := range in.readyCells {
+		readyLabel(cell.where, cell.text)
+		if len(warnings) > maxProblems {
+			return warnings
+		}
+	}
+	slices.SortFunc(in.texts, func(a, b textAt) int {
 		if n := strings.Compare(a.where, b.where); n != 0 {
 			return n
 		}
@@ -40,7 +54,7 @@ func (v *validator) lint(comps map[string]component) {
 			}
 		case "Status":
 			if c["state"] == "ready" {
-				v.readyLabel(fmt.Sprintf("component %q (Status)", id), c["label"])
+				readyLabel(fmt.Sprintf("component %q (Status)", id), c["label"])
 			}
 		case "Row":
 			n := 0
@@ -50,35 +64,39 @@ func (v *validator) lint(comps map[string]component) {
 				}
 			}
 			if n > 1 {
-				v.warn("Row %q has %d Status glyphs; show one status per item", id, n)
+				warn("Row %q has %d Status glyphs; show one status per item", id, n)
 			}
 		case "Column":
 			if c["divided"] == true {
 				for _, child := range childIDs(c) {
 					if inner := comps[child]; inner["component"] == "Column" && inner["divided"] == true {
-						v.warn("divided Column %q is nested in divided Column %q; use one shared list", child, id)
+						warn("divided Column %q is nested in divided Column %q; use one shared list", child, id)
 					}
 				}
 			}
 		}
 	}
 	if headings > 1 {
-		v.warn("%d headings; use at most one per surface", headings)
+		warn("%d headings; use at most one per surface", headings)
 	}
-	for _, t := range v.texts {
+	for _, t := range in.texts {
+		if len(warnings) > maxProblems {
+			break
+		}
 		if urlText.MatchString(t.text) {
-			v.warn("%s: a URL is shown as plain text, not a link; name Orchestrator objects with EntityLink", t.where)
+			warn("%s: a URL is shown as plain text, not a link; name Orchestrator objects with EntityLink", t.where)
 		}
 		if markdownText.MatchString(t.text) {
-			v.warn("%s: Markdown is shown as plain text; write plain sentences", t.where)
+			warn("%s: Markdown is shown as plain text; write plain sentences", t.where)
 		}
 		if emojiText.MatchString(t.text) {
-			v.warn("%s: no emoji", t.where)
+			warn("%s: no emoji", t.where)
 		}
 		if allCaps(t.text) {
-			v.warn("%s: use sentence case, not ALL CAPS", t.where)
+			warn("%s: use sentence case, not ALL CAPS", t.where)
 		}
 	}
+	return warnings
 }
 
 var capsAllowed = []string{"PR", "PRS", "CI", "ID", "API", "UI", "URL", "JSON", "CLI", "SHA", "OK", "MCP", "ACP", "A2UI", "AO", "QA", "E2E", "SSE", "MD", "HTTP", "CSS", "HTML", "SQL"}

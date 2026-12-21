@@ -235,42 +235,6 @@ func (v *validator) plain(where, s string) {
 	}
 }
 
-func (v *validator) text(where string, value any) {
-	s, ok := value.(string)
-	if !ok {
-		v.fail("%s: must be a string", where)
-		return
-	}
-	v.plain(where, s)
-	if v.finalDefinition {
-		v.texts = append(v.texts, textAt{where, s})
-	}
-}
-
-// dynamicString is a literal string or a binding to the data model. Function
-// calls are not available.
-func (v *validator) dynamicString(where string, value any) {
-	switch val := value.(type) {
-	case string:
-		v.text(where, val)
-	case map[string]any:
-		if _, ok := val["@call"]; ok {
-			v.fail("%s: functions are not available in Orchestrator's chat catalog; write the value as text", where)
-			return
-		}
-		path, ok := val["@path"].(string)
-		if !ok || len(val) != 1 {
-			v.fail(`%s: must be a string or {"@path": "/a/b"}`, where)
-			return
-		}
-		if !validPointer(path) {
-			v.fail("%s: @path must be a valid JSON pointer starting with /, using ~0 or ~1 escapes and no forbidden segments", where)
-		}
-	default:
-		v.fail("%s: must be a string", where)
-	}
-}
-
 func isBinding(value any) bool {
 	obj, ok := value.(map[string]any)
 	if !ok || len(obj) != 1 {

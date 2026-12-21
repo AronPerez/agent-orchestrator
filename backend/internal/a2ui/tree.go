@@ -9,8 +9,11 @@ import (
 
 // validateBatches checks each component and returns the surface's components by
 // id; a later definition of an id replaces an earlier one, as in A2UI.
-func (v *validator) validateBatches(lists [][]any, lastBatch map[string]int) map[string]component {
+func (v *validator) validateBatches(lists [][]any, lastBatch map[string]int) (map[string]component, lintInput) {
 	comps := map[string]component{}
+	var input lintInput
+	final := componentValidator{validator: v, input: &input}
+	replaced := componentValidator{validator: v}
 	validTree := true
 	for batch, list := range lists {
 		for i, item := range list {
@@ -24,8 +27,11 @@ func (v *validator) validateBatches(lists [][]any, lastBatch map[string]int) map
 				v.fail("component %d: id must be a string of 1-%d characters", i+1, maxIDRunes)
 				continue
 			}
-			v.finalDefinition = lastBatch[id] == batch
-			v.component(id, c)
+			if lastBatch[id] == batch {
+				final.component(id, c)
+			} else {
+				replaced.component(id, c)
+			}
 			comps[id] = c
 		}
 		if validTree {
@@ -34,7 +40,7 @@ func (v *validator) validateBatches(lists [][]any, lastBatch map[string]int) map
 			validTree = len(v.problems) == before && before < maxProblems
 		}
 	}
-	return comps
+	return comps, input
 }
 
 // tree checks that the components form one tree from root.
