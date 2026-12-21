@@ -15,11 +15,9 @@
 package a2ui
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"slices"
 	"strings"
 
@@ -112,91 +110,25 @@ func (v *validator) warn(format string, args ...any) {
 // Validate checks raw, a JSON array of A2UI v1.0 messages (or one message
 // object) for one surface, and returns the surface to publish.
 func Validate(raw []byte) (Surface, error) {
-	if len(raw) > MaxPayloadBytes {
-		return Surface{}, &InvalidError{Problems: []string{fmt.Sprintf("the surface is %d bytes; the limit is %d", len(raw), MaxPayloadBytes)}}
+	messages, err := decodeMessages(raw)
+	if err != nil {
+		return Surface{}, err
 	}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	var doc any
-	if err := decoder.Decode(&doc); err != nil {
-		return Surface{}, &InvalidError{Problems: []string{"the messages are not valid JSON: " + err.Error()}}
-	}
-	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
-		return Surface{}, &InvalidError{Problems: []string{"the messages are not valid JSON: unexpected data after the first value"}}
-	}
-	var messages []any
-	switch d := doc.(type) {
-	case []any:
-		messages = d
-	case map[string]any:
-		messages = []any{d}
-	default:
-		return Surface{}, &InvalidError{Problems: []string{"send a JSON array of A2UI messages"}}
-	}
-	if len(messages) == 0 {
-		return Surface{}, &InvalidError{Problems: []string{"there are no messages; send createSurface, then updateComponents"}}
-	}
-
 	v := &validator{}
-	var lists [][]any // every components list, in order
-	created := false
-	for i, m := range messages {
-		kind, body := v.envelope(i, m)
-		if body == nil {
-			continue
-		}
-		where := fmt.Sprintf("message %d (%s)", i+1, kind)
-		switch kind {
-		case "createSurface":
-			if created {
-				v.fail("%s: publish one surface per call; this call already created %q", where, v.surface)
-				continue
-			}
-			if i != 0 {
-				v.fail("%s: createSurface must be the first message", where)
-			}
-			created = true
-			v.createSurface(where, body)
-		case "updateComponents":
-			v.sameSurface(where, body, created)
-			v.allowKeys(where, body, "surfaceId", "components")
-			if _, ok := body["components"]; !ok {
-				v.fail("%s: components must be a non-empty array", where)
-			}
-		case "updateDataModel":
-			v.sameSurface(where, body, created)
-			v.allowKeys(where, body, "surfaceId", "path", "value")
-			v.dataModelUpdate(where, body)
-		case "deleteSurface":
-			v.fail("%s: deleteSurface is not available; a published surface stays in the thread, so publish a new one instead", where)
-			continue
-		}
-		if list, ok := body["components"]; ok {
-			items, ok := list.([]any)
-			if !ok || len(items) == 0 {
-				v.fail("%s: components must be a non-empty array", where)
-				continue
-			}
-			lists = append(lists, items)
-		}
-	}
-	if !created {
-		v.fail("there is no createSurface message; start with one")
-	}
-	if len(lists) == 0 && created {
-		v.fail("the surface has no components; send them in createSurface or updateComponents")
-	}
-
-	renamed, lastBatch := v.renameIDs(lists)
+	lists := v.validateMessages(messages)
+	renamed, lastBatch := v.normalizeIDs(lists)
 	if lastBatch == nil {
 		return Surface{}, &InvalidError{Problems: v.problems}
 	}
-	comps := v.components(lists, lastBatch)
+	comps := v.validateBatches(lists, lastBatch)
 	if len(v.problems) > 0 {
 		return Surface{}, &InvalidError{Problems: v.problems}
 	}
 	v.lint(comps)
+	return v.buildSurface(messages, renamed, comps)
+}
 
+func (v *validator) buildSurface(messages []any, renamed map[string]string, comps map[string]component) (Surface, error) {
 	out := Surface{SurfaceID: v.surface, Renamed: renamed, Warnings: v.warnings}
 	for _, m := range messages {
 		encoded, err := json.Marshal(m)

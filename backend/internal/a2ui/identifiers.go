@@ -10,11 +10,11 @@ import (
 
 var identifier = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-// renameIDs turns every component id that is not an identifier ("pr-status",
+// normalizeIDs turns every component id that is not an identifier ("pr-status",
 // "1st") into one ("pr_status", "_1st"), the rule the A2UI SDK validators
 // apply, and rewrites the child lists that name it. A new id never takes one
 // already in use.
-func (v *validator) renameIDs(lists [][]any) (map[string]string, map[string]int) {
+func (v *validator) normalizeIDs(lists [][]any) (map[string]string, map[string]int) {
 	taken := map[string]bool{}
 	var odd []string
 	lastBatch := map[string]int{}

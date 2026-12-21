@@ -7,9 +7,9 @@ import (
 	"strings"
 )
 
-// components checks each component and returns the surface's components by
+// validateBatches checks each component and returns the surface's components by
 // id; a later definition of an id replaces an earlier one, as in A2UI.
-func (v *validator) components(lists [][]any, lastBatch map[string]int) map[string]component {
+func (v *validator) validateBatches(lists [][]any, lastBatch map[string]int) map[string]component {
 	comps := map[string]component{}
 	validTree := true
 	for batch, list := range lists {
