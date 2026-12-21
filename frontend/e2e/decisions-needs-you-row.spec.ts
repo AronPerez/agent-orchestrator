@@ -52,6 +52,39 @@ test("decisions: opening the last of 120 keeps its row in view, and closing rest
 	await expect.poll(() => place(page)).toBe(before);
 });
 
+// The last row says little here: with the list scrolled to its end, the browser's own scroll correction has nowhere to go.
+for (const [count, row] of [[20, 10], [40, 20], [120, 60]] as const) {
+	test(`decisions: closing a request opened from the middle of ${count} puts the list back exactly @P0`, async ({ page }) => {
+		await openQueue(page, waitingCalls(Array.from({ length: count }, (_, index) => `Question Q${index + 1}`)));
+		await openButton(page, row).evaluate((button) => button.scrollIntoView({ block: "center" }));
+		const before = await place(page);
+		expect(before).toBeGreaterThan(0);
+		await openButton(page, row).click();
+		await isOpen(page, row);
+		await expect(openButton(page, row)).toBeInViewport({ ratio: 1 });
+		await panel(page).getByRole("button", { name: "Close decision" }).click();
+		await expect(openButton(page, row)).toBeFocused();
+		await expect.poll(() => place(page)).toBe(before);
+	});
+}
+
+for (const open of [false, true]) {
+	test(`decisions: a row that grows above does not push the list down, with ${open ? "a" : "no"} request open`, async ({ page }) => {
+		await openQueue(page, many());
+		if (open) {
+			await openButton(page, 60).click();
+			await isOpen(page, 60);
+		}
+		await openButton(page, 60).evaluate((button) => button.scrollIntoView({ block: "center" }));
+		const top = () => openButton(page, 60).evaluate((button) => Math.round(button.getBoundingClientRect().top));
+		const before = await top();
+		const height = await queue(page).evaluate((list) => list.scrollHeight);
+		await queue(page).getByRole("listitem").nth(2).evaluate((item) => { item.style.paddingTop = "150px"; });
+		expect(await queue(page).evaluate((list) => list.scrollHeight)).toBeGreaterThan(height + 100);
+		await expect.poll(top).toBe(before);
+	});
+}
+
 test("decisions: a row already in view stays where it is when it opens", async ({ page }) => {
 	await openQueue(page, many());
 	await openButton(page, 3).click();
