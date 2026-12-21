@@ -223,7 +223,7 @@ describe("FleetSessionDetails", () => {
 				id: "report",
 				verification: {
 					state: "passed",
-					evidence: "All tests passed",
+					evidence: "verification/report.txt",
 					startedAt: "2026-11-03T09:00:00Z",
 					completedAt: "2026-11-03T09:05:00Z",
 					workspaceRevision: revision,

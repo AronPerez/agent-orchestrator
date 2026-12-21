@@ -9,10 +9,6 @@ import { cn } from "../lib/utils";
 import { AppLink } from "./AppLink";
 import { Button } from "./ui/button";
 
-/**
- * What the session is for and how long it has left. A goal over three lines is
- * cut, and its button is there only while lines are really hidden at this width.
- */
 function FleetSessionGoal({ goal, deadline }: { goal: string; deadline?: string }) {
 	const { t } = useTranslation();
 	const now = useMinuteClock(Boolean(deadline));
@@ -24,7 +20,7 @@ function FleetSessionGoal({ goal, deadline }: { goal: string; deadline?: string 
 		const element = text.current;
 		if (!element) return;
 		const measure = () => {
-			// Measured as if closed, so an open goal also notices when it would fit.
+			// Measured as if closed, so an open goal notices when it fits.
 			element.classList.add("line-clamp-3");
 			setCut(element.scrollHeight > element.clientHeight + 1);
 			element.classList.toggle("line-clamp-3", !open);
@@ -57,7 +53,6 @@ function FleetSessionGoal({ goal, deadline }: { goal: string; deadline?: string 
 	);
 }
 
-/** The advisory marker only: its reasons and evidence are read in the session. */
 function FleetSessionVerification({ session }: { session: WorkspaceSession }) {
 	const { t } = useTranslation();
 	const presentation = sessionVerificationPresentation(session);
@@ -74,12 +69,7 @@ function FleetSessionVerification({ session }: { session: WorkspaceSession }) {
 	);
 }
 
-/**
- * One fleet session's state, goal, verification and work, unfolded under its
- * row in the fleet tree. Its reports and messages are not listed here: they
- * made the block longer than the window. A worker's reports are drawn in its
- * orchestrator's chat; whether a report was delivered is not shown on the desktop.
- */
+/** Leaves out reports and messages: they made it taller than the window. */
 export function FleetSessionDetails({
 	session,
 	roleLabel,

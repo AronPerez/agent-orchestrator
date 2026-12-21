@@ -183,7 +183,7 @@ export const mockWorkspaces: WorkspaceSummary[] = [
 					id: "demo-ready-report",
 					verification: {
 						state: "passed",
-						evidence: "Both images open at full size.",
+						evidence: "verification/demo-ready-report.txt",
 						startedAt: minutesAgo(8),
 						completedAt: minutesAgo(6),
 						workspaceRevision: "demo-readme-assets",
