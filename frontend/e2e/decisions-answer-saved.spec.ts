@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { DECISION_NEEDS_LIST_HIDDEN_STORAGE_KEY, DECISION_NEEDS_LIST_WIDTH_STORAGE_KEY } from "../src/renderer/lib/decision-needs-list";
 import { askedBy, changeCall, openAnswering } from "./support/decisions-answering";
 import { panel, queue } from "./support/decisions-queue";
 
@@ -152,13 +153,16 @@ function answersSent(page: Page) {
 	return sent;
 }
 
-/** Two presses at the pointer, close enough together that the browser counts them as one double click. */
+/** One press at the pointer. `clickCount` is what a browser counts: 2 for the second half of a double click. */
+async function press(page: Page, clickCount: 1 | 2) {
+	await page.mouse.down({ clickCount });
+	await page.mouse.up({ clickCount });
+}
+
 async function doubleClickHere(page: Page, gap: number) {
-	for (const clickCount of [1, 2]) {
-		if (clickCount === 2) await page.waitForTimeout(gap);
-		await page.mouse.down({ clickCount });
-		await page.mouse.up({ clickCount });
-	}
+	await press(page, 1);
+	await page.waitForTimeout(gap);
+	await press(page, 2);
 }
 
 /** Leaves the second question's review open, then answers the first one, kept open: its card shows Continue. */
@@ -200,6 +204,39 @@ for (const width of [390, 900, 1440]) for (const edge of ["middle", "top"] as co
 		await secondIsUnanswered();
 		await sendButton.click();
 		await expect(card(page)).toBeVisible();
+		expect(sent).toEqual(["Q1", "Q2"]);
+	});
+}
+
+// The list beside the request moves the card and its buttons about, and hidden it must not take the focus.
+for (const [list, key, value, listWidth] of [
+	["hidden", DECISION_NEEDS_LIST_HIDDEN_STORAGE_KEY, "1", 48],
+	["at its narrowest", DECISION_NEEDS_LIST_WIDTH_STORAGE_KEY, "280", 280],
+	["at its widest", DECISION_NEEDS_LIST_WIDTH_STORAGE_KEY, "4000", undefined],
+] as const) {
+	test(`decisions: with the list ${list}, Continue goes to the next question and then to the empty list @P0`, async ({ page }) => {
+		await page.addInitScript(([name, saved]) => localStorage.setItem(name!, saved!), [key, value]);
+		const { sent, goOn, sendButton, secondIsUnanswered } = await answerBeforeAnOpenReview(page, 1440);
+		const split = page.locator("[data-decision-needs-container]");
+		const expectList = async () => {
+			const [pane, whole] = [await split.locator("> main").boundingBox(), await split.boundingBox()];
+			expect(Math.abs(pane!.width - (listWidth ?? whole!.width * 0.55))).toBeLessThanOrEqual(1);
+		};
+		await expectList();
+		await expect(goOn).toBeInViewport({ ratio: 1 });
+		const box = (await goOn.boundingBox())!;
+		await page.waitForTimeout(800);
+		await page.mouse.move(box.x + box.width / 2, box.y + 5);
+		await press(page, 1);
+		await expect(panel(page).getByRole("heading", { level: 2, name: "Which delivery window?" })).toBeFocused();
+		await press(page, 2);
+		await page.waitForTimeout(400);
+		await secondIsUnanswered();
+		await expectList();
+
+		await sendButton.click();
+		await goOn.click();
+		await expect(page.getByRole("heading", { level: 2, name: "Nothing needs you" })).toBeFocused();
 		expect(sent).toEqual(["Q1", "Q2"]);
 	});
 }
