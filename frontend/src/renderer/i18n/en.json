@@ -2092,6 +2092,7 @@
 	"decisions.receipt.recordOutcome": "Record the outcome yourself",
 	"decisions.saved.title": "Answer saved",
 	"decisions.saved.deliveryPending": "Delivery to {{session}} on {{machine}} is pending.",
+	"decisions.saved.continue": "Continue",
 	"decisions.needsYou.listLabel": "Calls that need you",
 	"decisions.needsYou.open": "Open",
 	"decisions.needsYou.openCall": "Open {{title}}",

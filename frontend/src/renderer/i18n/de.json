@@ -2104,6 +2104,7 @@
 	"decisions.receipt.recordOutcome": "Ergebnis selbst erfassen",
 	"decisions.saved.title": "Antwort gespeichert",
 	"decisions.saved.deliveryPending": "Die Zustellung an {{session}} auf {{machine}} steht noch aus.",
+	"decisions.saved.continue": "Weiter",
 	"decisions.needsYou.listLabel": "Entscheidungen, die auf dich warten",
 	"decisions.needsYou.open": "Öffnen",
 	"decisions.needsYou.openCall": "{{title}} öffnen",

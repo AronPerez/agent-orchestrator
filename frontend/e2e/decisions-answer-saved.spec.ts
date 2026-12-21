@@ -79,6 +79,41 @@ test("decisions: the saved card follows its answer until the outcome is recorded
 	await expect(panel(page).getByText("1/1", { exact: true })).toBeVisible();
 });
 
+for (const width of [1440, 390]) {
+	test(`decisions: a question kept open waits for Continue, then the next one opens at ${width}px @P0`, async ({ page }) => {
+		await openAnswering(page, askedBy(["Which empty state?", "Which delivery window?"]), { width });
+		const goOn = panel(page).getByRole("button", { name: "Continue", exact: true });
+		const answerKeptOpen = async () => {
+			await panel(page).getByRole("button", { name: "Keep open" }).click();
+			await expect(goOn).toHaveCount(0);
+			await panel(page).getByRole("button", { name: "Review Show suggestions" }).click();
+			await panel(page).getByRole("button", { name: "Send to Atlas" }).click();
+			await expect(card(page)).toBeVisible();
+		};
+		await answerKeptOpen();
+		// Longer than an answer that was not kept open stays on its card.
+		await page.waitForTimeout(1500);
+		await expect(panel(page).getByRole("heading", { level: 2 })).toHaveText("Which empty state?");
+		await expect(goOn).toBeInViewport({ ratio: 1 });
+		expect(await below(card(page), goOn)).toBe(true);
+		const [cardBox, button] = [await card(page).boundingBox(), await goOn.boundingBox()];
+		expect(Math.abs(cardBox!.x + cardBox!.width - (button!.x + button!.width))).toBeLessThanOrEqual(1);
+
+		await page.keyboard.press("Tab");
+		await page.keyboard.press("Tab");
+		await expect(goOn).toBeFocused();
+		await page.keyboard.press("Enter");
+		const next = panel(page).getByRole("heading", { level: 2, name: "Which delivery window?" });
+		await expect(next).toBeFocused();
+		await expect(panel(page).getByText("2/2", { exact: true })).toBeVisible();
+		await expect(goOn).toHaveCount(0);
+
+		await answerKeptOpen();
+		await goOn.click();
+		await expect(page.getByRole("heading", { level: 2, name: "Nothing needs you" })).toBeFocused();
+	});
+}
+
 test("decisions: a long answer and note wrap inside the saved card on a narrow window @P0", async ({ page }) => {
 	const [call] = askedBy(["Which empty state?"]);
 	const label = "KeepTheEmptyStateForEveryShopAndLanguage".repeat(3);

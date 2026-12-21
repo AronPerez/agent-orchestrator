@@ -36,6 +36,8 @@ export type DecisionCallPanelProps = {
 	layout?: "panel" | "page";
 	/** Called a moment after this call's first answer is confirmed, once its receipt has been shown. */
 	onAnswered?: () => void;
+	/** Opens the next waiting call from a saved answer that stays on screen; its card offers Continue. */
+	onContinue?: () => void;
 	navigationKey?: string;
 	showProjectLink?: boolean;
 	reviewFirstAnswer?: boolean;
@@ -76,7 +78,7 @@ function useExactTime() {
  * belongs, what was asked, and everything that has happened to it. Read-only
  * here; the actions arrive with the actionable panel.
  */
-export function DecisionCallPanel({ callId, onClose, backToList, position, headerActions, layout = "panel", onAnswered, navigationKey, showProjectLink = false, reviewFirstAnswer = false, autoFocusHeading = false, onHeadingFocused }: DecisionCallPanelProps) {
+export function DecisionCallPanel({ callId, onClose, backToList, position, headerActions, layout = "panel", onAnswered, onContinue, navigationKey, showProjectLink = false, reviewFirstAnswer = false, autoFocusHeading = false, onHeadingFocused }: DecisionCallPanelProps) {
 	const { t } = useTranslation();
 	const detail = useDecisionDetail(callId);
 	const onKeyDown = (event: KeyboardEvent) => {
@@ -90,7 +92,7 @@ export function DecisionCallPanel({ callId, onClose, backToList, position, heade
 		body = (
 			<>
 				{detail.isError ? <RefreshError error={detail.error} onRetry={() => void detail.refetch()} /> : null}
-				<DecisionCallDetail call={detail.data.call} history={detail.data.history} layout={layout} position={position} onRecheck={() => void detail.refetch()} onAnswered={onAnswered} navigationKey={navigationKey} showProjectLink={showProjectLink} reviewFirstAnswer={reviewFirstAnswer} autoFocusHeading={autoFocusHeading} onHeadingFocused={onHeadingFocused} />
+				<DecisionCallDetail call={detail.data.call} history={detail.data.history} layout={layout} position={position} onRecheck={() => void detail.refetch()} onAnswered={onAnswered} onContinue={onContinue} navigationKey={navigationKey} showProjectLink={showProjectLink} reviewFirstAnswer={reviewFirstAnswer} autoFocusHeading={autoFocusHeading} onHeadingFocused={onHeadingFocused} />
 			</>
 		);
 	} else if (detail.data === null) {
@@ -233,7 +235,7 @@ function DecisionContext({ text, parts, machine, open, onOpenChange }: { text: s
 	);
 }
 
-type DetailProps = Pick<DecisionCallPanelProps, "position" | "onAnswered" | "navigationKey" | "showProjectLink" | "reviewFirstAnswer" | "autoFocusHeading" | "onHeadingFocused"> & {
+type DetailProps = Pick<DecisionCallPanelProps, "position" | "onAnswered" | "onContinue" | "navigationKey" | "showProjectLink" | "reviewFirstAnswer" | "autoFocusHeading" | "onHeadingFocused"> & {
 	call: DecisionCall;
 	history: DecisionHistoryEntry[];
 	layout: "panel" | "page";
@@ -247,7 +249,7 @@ type DetailProps = Pick<DecisionCallPanelProps, "position" | "onAnswered" | "nav
  * narrow. Both layouts are the same elements in the same order, so moving
  * between them never rebuilds the answer form and loses what was typed.
  */
-function DecisionCallDetail({ call, history, layout, position, onRecheck, onAnswered, navigationKey, showProjectLink = false, reviewFirstAnswer = false, autoFocusHeading = false, onHeadingFocused }: DetailProps) {
+function DecisionCallDetail({ call, history, layout, position, onRecheck, onAnswered, onContinue, navigationKey, showProjectLink = false, reviewFirstAnswer = false, autoFocusHeading = false, onHeadingFocused }: DetailProps) {
 	const { t, i18n } = useTranslation();
 	const headingRef = useRef<HTMLHeadingElement>(null);
 	useEffect(() => {
@@ -377,7 +379,7 @@ function DecisionCallDetail({ call, history, layout, position, onRecheck, onAnsw
 							{call.outcomeLink ? <SafeLink url={call.outcomeLink}>{call.outcomeLink}</SafeLink> : null}
 						</section>
 					) : null}
-					<DecisionCallActions call={call} onRecheck={onRecheck} onAnswered={onAnswered} navigationKey={navigationKey} reviewFirstAnswer={reviewFirstAnswer} intro={contextWithChoices ? context : null} machineLabel={machineName(call.hostId)} detailsOpen={detailsOpen} recipientEnded={recipientEnded} savedDelivery={savedDelivery} />
+					<DecisionCallActions call={call} onRecheck={onRecheck} onAnswered={onAnswered} onContinue={onContinue} navigationKey={navigationKey} reviewFirstAnswer={reviewFirstAnswer} intro={contextWithChoices ? context : null} machineLabel={machineName(call.hostId)} detailsOpen={detailsOpen} recipientEnded={recipientEnded} savedDelivery={savedDelivery} />
 				</div>
 				<section className="flex min-w-0 flex-col gap-2 border-t border-border pt-2 decision-wide:col-start-1 decision-wide:row-start-3">
 					<h3>

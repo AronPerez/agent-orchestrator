@@ -344,3 +344,87 @@ describe("the progress counter after an answer is saved", () => {
 		expect(counter()).toBeUndefined();
 	});
 });
+
+describe("Continue on a question kept open", () => {
+	const second: DecisionCall = { ...waiting, id: "dec_2", title: "Which delivery window?", raisedAt: "2026-11-18T10:00:00Z" };
+	const third: DecisionCall = { ...waiting, id: "dec_3", title: "Which label?", raisedAt: "2026-11-18T11:00:00Z" };
+	const goOn = () => screen.queryByRole("button", { name: "Continue" });
+	const open = (id?: string) => <DecisionsView view="needs" callId={id} />;
+	/** Opens the first question from Needs you, keeps it open and answers it. */
+	async function keepAndSend(others: DecisionCall[]) {
+		serve([waiting, ...others]);
+		const view = renderWith(open("dec_1"));
+		await userEvent.click(await screen.findByRole("button", { name: "Keep open" }));
+		await send("Show suggestions", saved, others);
+		await card();
+		return view;
+	}
+
+	it("shows below the card once the answer is saved, and nothing moves by itself", async () => {
+		serve([waiting, second]);
+		renderWith(open("dec_1"));
+		await userEvent.click(await screen.findByRole("button", { name: "Keep open" }));
+		expect(goOn()).not.toBeInTheDocument();
+		await userEvent.click(await screen.findByRole("button", { name: "Review Show suggestions" }));
+		expect(goOn()).not.toBeInTheDocument();
+		postMock.mockResolvedValue({ data: saved });
+		serve([saved, second]);
+		await userEvent.click(screen.getByRole("button", { name: /^Send/ }));
+		const shown = await card();
+		expect(shown).not.toContainElement(goOn());
+		expect(shown.compareDocumentPosition(goOn()!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		navigateMock.mockClear();
+		await settle(DECISION_RECEIPT_MS + 150);
+		expect(navigateMock).not.toHaveBeenCalled();
+	});
+
+	it("is not there for a question that was not kept open", async () => {
+		serve([waiting, second]);
+		renderWith(open("dec_1"));
+		await screen.findByText("1/2");
+		await send("Show suggestions", saved, [second]);
+		await card();
+		expect(goOn()).not.toBeInTheDocument();
+	});
+
+	it("opens the question that has waited longest, with its number and focus on its title", async () => {
+		const view = await keepAndSend([third, second]);
+		navigateMock.mockClear();
+		// From the card's title, Tab reaches Change answer and then Continue. Without layout the board's
+		// resize handle takes the focus of every click, so it starts there by hand; the browser test covers Send.
+		act(() => screen.getByRole("heading", { name: "Answer saved" }).focus());
+		await userEvent.tab();
+		expect(screen.getByRole("button", { name: "Change answer" })).toHaveFocus();
+		await userEvent.tab();
+		expect(goOn()).toHaveFocus();
+		await userEvent.keyboard("{Enter}");
+		expect(navigateMock).toHaveBeenCalledTimes(1);
+		expect(navigateMock).toHaveBeenCalledWith({ to: "/decisions", search: { view: "needs", call: "dec_2" } });
+		view.show(open("dec_2"));
+		expect(await screen.findByRole("heading", { level: 2, name: second.title })).toHaveFocus();
+		expect(screen.getByText("2/3")).toBeInTheDocument();
+		expect(goOn()).not.toBeInTheDocument();
+	});
+
+	it("says nothing needs the person when no question is left, with focus there", async () => {
+		const view = await keepAndSend([]);
+		navigateMock.mockClear();
+		await userEvent.click(goOn()!);
+		expect(navigateMock).toHaveBeenCalledWith({ to: "/decisions", search: { view: "needs" } });
+		view.show(open());
+		expect(await screen.findByRole("heading", { level: 2, name: "Nothing needs you" })).toHaveFocus();
+	});
+
+	it("goes while the answer is being changed, and when the question is no longer kept", async () => {
+		await keepAndSend([second]);
+		await userEvent.click(screen.getByRole("button", { name: "Change answer" }));
+		expect(goOn()).not.toBeInTheDocument();
+		await userEvent.click(screen.getByRole("button", { name: "Keep this answer" }));
+		expect(goOn()).toBeInTheDocument();
+		navigateMock.mockClear();
+		await userEvent.click(screen.getByRole("button", { name: `Close ${waiting.title}` }));
+		expect(goOn()).not.toBeInTheDocument();
+		await card();
+		expect(navigateMock).not.toHaveBeenCalled();
+	});
+});

@@ -319,24 +319,39 @@ export function DecisionsView({ view, state, callId, query, project, stream, tab
 		() => scopedModel.bands.flatMap((band) => band.rows.flatMap((row) => row.lanes.needs_you.map((card) => card.call))),
 		[scopedModel],
 	);
+	// From the Needs you list: every project's waiting calls, as the list shows them.
+	// After the last one the list comes back, saying nothing needs the person.
+	const openNextFrom = useCallback((answeredId: string) => {
+		const next = remaining.find((call) => call.id !== answeredId);
+		if (next) setAnsweredInRun((previous) => new Set(previous).add(answeredId));
+		focusNextHeading.current = next?.id;
+		focusPanel.current = false;
+		void navigate({ to: "/decisions", search: { view: "needs", ...(next ? { call: next.id } : {}), ...scopeSearch } });
+		return next;
+	}, [navigate, remaining, scopeSearch]);
 	const moveOnFrom = useCallback((answeredId: string) => {
 		const stillShowing = callId === answeredId && activeTab === undefined && words === "";
 		const heldHere = keptIds.has(answeredId) || draftsNow.current.has(answeredId);
 		if (!stillShowing || heldHere) return;
 		if (view === "needs") {
-			// From the Needs you list: every project's waiting calls, as the list shows them.
-			// After the last one the list comes back, saying nothing needs the person.
-			const next = remaining.find((call) => call.id !== answeredId);
-			if (next) setAnsweredInRun((previous) => new Set(previous).add(answeredId));
-			focusNextHeading.current = next?.id;
-			focusPanel.current = false;
-			void navigate({ to: "/decisions", search: { view: "needs", ...(next ? { call: next.id } : {}), ...scopeSearch } });
+			openNextFrom(answeredId);
 			return;
 		}
 		if (listMode && state && state !== "needs_you") return;
 		const next = nextWaitingCall(waitingOnBoard, answeredId);
 		if (next) selectCall(next.id);
-	}, [activeTab, callId, keptIds, navigate, remaining, scopeSearch, selectCall, view, waitingOnBoard, words, listMode, state]);
+	}, [activeTab, callId, keptIds, openNextFrom, selectCall, view, waitingOnBoard, words, listMode, state]);
+	// A question kept open stays on its saved answer until the person continues from it. The
+	// button goes with the call, so with nothing left to open, focus moves to the page saying so.
+	const focusNothingLeft = useRef(false);
+	const continueFrom = useCallback((answeredId: string) => {
+		focusNothingLeft.current = !openNextFrom(answeredId);
+	}, [openNextFrom]);
+	useLayoutEffect(() => {
+		if (!focusNothingLeft.current || (needsShown && callId)) return;
+		focusNothingLeft.current = false;
+		rowsPane.current?.querySelector<HTMLElement>("[data-decision-nothing-waiting]")?.focus();
+	}, [callId, needsShown]);
 	const closeCallNow = useCallback(() => {
 		const closing = callId;
 		letGo.current = closing;
@@ -628,6 +643,7 @@ export function DecisionsView({ view, state, callId, query, project, stream, tab
 							navigationKey={navigationKey}
 							// A decision kept open as a tab was pinned on purpose: it stays on its receipt.
 							onAnswered={inTab ? undefined : () => moveOnFrom(id)}
+							onContinue={fromNeedsYou && keptIds.has(id) ? () => continueFrom(id) : undefined}
 							headerActions={keptIds.has(id)
 								? <span className="px-1.5 text-caption text-passive">{t("decisions.tabs.kept")}</span>
 								: kept.length >= DECISION_TABS_MAX

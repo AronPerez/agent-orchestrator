@@ -2145,6 +2145,7 @@
 	"decisions.receipt.recordOutcome": "Enregistrer le résultat vous-même",
 	"decisions.saved.title": "Réponse enregistrée",
 	"decisions.saved.deliveryPending": "La transmission à {{session}} sur {{machine}} est en attente.",
+	"decisions.saved.continue": "Continuer",
 	"decisions.needsYou.listLabel": "Décisions qui vous attendent",
 	"decisions.needsYou.open": "Ouvrir",
 	"decisions.needsYou.openCall": "Ouvrir {{title}}",

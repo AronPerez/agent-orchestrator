@@ -2104,6 +2104,7 @@
 	"decisions.receipt.recordOutcome": "自分で結果を記録",
 	"decisions.saved.title": "回答を保存しました",
 	"decisions.saved.deliveryPending": "{{machine}} の {{session}} への配信を待っています。",
+	"decisions.saved.continue": "続ける",
 	"decisions.needsYou.listLabel": "対応が必要な意思決定",
 	"decisions.needsYou.open": "開く",
 	"decisions.needsYou.openCall": "{{title}} を開く",

@@ -2145,6 +2145,7 @@
 	"decisions.receipt.recordOutcome": "Registrar o resultado você mesmo",
 	"decisions.saved.title": "Resposta salva",
 	"decisions.saved.deliveryPending": "A entrega para {{session}} em {{machine}} está pendente.",
+	"decisions.saved.continue": "Continuar",
 	"decisions.needsYou.listLabel": "Decisões que precisam de você",
 	"decisions.needsYou.open": "Abrir",
 	"decisions.needsYou.openCall": "Abrir {{title}}",

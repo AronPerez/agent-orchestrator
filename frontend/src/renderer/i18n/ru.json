@@ -2092,6 +2092,7 @@
 	"decisions.receipt.recordOutcome": "Записать результат самому",
 	"decisions.saved.title": "Ответ сохранён",
 	"decisions.saved.deliveryPending": "Доставка ожидается: {{session}} на {{machine}}.",
+	"decisions.saved.continue": "Продолжить",
 	"decisions.needsYou.listLabel": "Решения, ожидающие вас",
 	"decisions.needsYou.open": "Открыть",
 	"decisions.needsYou.openCall": "Открыть {{title}}",

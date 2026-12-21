@@ -2104,6 +2104,7 @@
 	"decisions.receipt.recordOutcome": "결과 직접 기록",
 	"decisions.saved.title": "답변이 저장됨",
 	"decisions.saved.deliveryPending": "{{machine}}의 {{session}}에 전달 대기 중입니다.",
+	"decisions.saved.continue": "계속",
 	"decisions.needsYou.listLabel": "응답이 필요한 결정",
 	"decisions.needsYou.open": "열기",
 	"decisions.needsYou.openCall": "{{title}} 열기",

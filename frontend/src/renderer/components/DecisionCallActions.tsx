@@ -47,6 +47,7 @@ export function DecisionCallActions({
 	extraActions,
 	onRecheck,
 	onAnswered,
+	onContinue,
 	navigationKey,
 	reviewFirstAnswer = false,
 	recipientEnded = false,
@@ -64,6 +65,8 @@ export function DecisionCallActions({
 	 * Never called for a changed answer, or after the person starts changing it.
 	 */
 	onAnswered?: () => void;
+	/** Opens the next waiting call. Given, the saved answer's card offers it. */
+	onContinue?: () => void;
 	navigationKey?: string;
 	reviewFirstAnswer?: boolean;
 	recipientEnded?: boolean;
@@ -137,6 +140,7 @@ export function DecisionCallActions({
 					unconfirmed={unconfirmed}
 					extraActions={extraActions}
 					onChange={stayHere}
+					onContinue={onContinue}
 					onAnswer={(choice, note) => {
 						reset();
 						stayHere();
@@ -243,6 +247,7 @@ type AnswerFormProps = {
 	onDismiss: (note: string) => void;
 	/** The person asked to change a standing answer. */
 	onChange?: () => void;
+	onContinue?: () => void;
 };
 
 /** Names a standing answer that is none of the offered options. */
@@ -272,6 +277,7 @@ function AnswerForm(props: AnswerFormProps) {
 				extraActions={props.extraActions}
 				savedDelivery={props.savedDelivery}
 				justSaved={props.justSaved}
+				onContinue={props.onContinue}
 				onChange={() => {
 					props.onChange?.();
 					setChanging(true);
@@ -283,7 +289,7 @@ function AnswerForm(props: AnswerFormProps) {
 	return <AnswerChoices {...props} onKeep={answered ? () => setChanging(false) : undefined} />;
 }
 
-function StandingAnswer({ call, busy, extraActions, savedDelivery, justSaved, onChange }: Pick<AnswerFormProps, "call" | "busy" | "extraActions" | "savedDelivery" | "justSaved"> & { onChange: () => void }) {
+function StandingAnswer({ call, busy, extraActions, savedDelivery, justSaved, onChange, onContinue }: Pick<AnswerFormProps, "call" | "busy" | "extraActions" | "savedDelivery" | "justSaved" | "onContinue"> & { onChange: () => void }) {
 	const { t } = useTranslation();
 	return (
 		<section aria-label={t("decisions.answerLegend")} className="flex flex-col gap-3">
@@ -293,6 +299,9 @@ function StandingAnswer({ call, busy, extraActions, savedDelivery, justSaved, on
 					{t("decisions.changeAnswer")}
 				</Button>
 				{extraActions}
+				{savedDelivery !== undefined && onContinue ? (
+					<Button type="button" variant="secondary" size="sm" className="ml-auto" onClick={onContinue}>{t("decisions.saved.continue")}</Button>
+				) : null}
 			</div>
 		</section>
 	);
