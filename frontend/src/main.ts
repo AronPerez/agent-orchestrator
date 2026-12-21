@@ -5693,9 +5693,11 @@ async function handleCloudDeepLinkAndFocus(url: string): Promise<void> {
 	// shell, which re-reads it as its in-app ao:// form and resolves it against
 	// its workspace lists with the same session-links path as ao:// links
 	// (navigate, toast when the session is gone). The canonical form lowercases
-	// the scheme and strips query/hash/trailing slashes the ao:// parser would
-	// reject. Queue it while the renderer is still mounting (cold start) —
-	// flushed on renderer ready, same handshake as pendingFolderPath below.
+	// the scheme, keeps the machine id (?host=) so the shell opens the session on
+	// that machine only, and strips any other query, the hash and trailing
+	// slashes the ao:// parser would reject. Queue it while the renderer is still
+	// mounting (cold start) — flushed on renderer ready, same handshake as
+	// pendingFolderPath below.
 	const normalized = normalizeSessionDeepLink(url);
 	if (normalized) {
 		const contents = getShellWebContents()?.isDestroyed() ? null : getShellWebContents();
