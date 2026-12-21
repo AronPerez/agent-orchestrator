@@ -1,7 +1,6 @@
 import { expect, type Page } from "@playwright/test";
 import type { components } from "../../src/api/schema";
 import { installFakeAgent, type FakeAgentController } from "./fake-bridge";
-import { waitingCalls } from "./decisions-queue";
 
 // The Needs you call view over a small ledger that takes answers, for what the
 // page shows once one is saved. Its clock is the test's, so the moment before
@@ -12,6 +11,9 @@ type Call = components["schemas"]["DecisionCallResponse"];
 const HOST = "h_e2e";
 const NOW = new Date("2026-12-20T16:42:00.000Z");
 const API = "http://127.0.0.1:8080/api/v1";
+const PROJECT = { id: "night-dome", name: "night-dome" };
+const SESSION = { id: "K62", name: "Quill" };
+const MACHINE = "Workbench";
 
 export type AnsweringOptions = {
 	theme?: "dark" | "light";
@@ -29,8 +31,8 @@ export async function openAnswering(page: Page, calls: Call[], options: Answerin
 	await page.emulateMedia({ reducedMotion: "reduce", colorScheme: theme });
 	await page.clock.install({ time: NOW });
 	await installFakeAgent(page, {
-		projectId: "storefront", projectName: "storefront-catalogue",
-		workers: [{ id: "A14", title: "Atlas", isTerminated: options.stopped ?? false }],
+		projectId: PROJECT.id, projectName: PROJECT.name,
+		workers: [{ id: SESSION.id, title: SESSION.name, isTerminated: options.stopped ?? false }],
 	});
 	await page.addInitScript((value) => {
 		localStorage.setItem("ao.theme", value);
@@ -38,7 +40,7 @@ export async function openAnswering(page: Page, calls: Call[], options: Answerin
 	}, theme);
 	const others = calls.filter((call) => call.hostId !== HOST).map((call) => ({ hostId: call.hostId, machineLabel: call.machineLabel, lastHeardAt: options.heardAt ?? NOW.toISOString() }));
 	await page.route(`${API}/decision-peers`, (route) => route.fulfill({ json: { peers: [] } }));
-	await page.route(`${API}/decision-sync/status`, (route) => route.fulfill({ json: { hostId: HOST, machineLabel: "Studio", peers: [], origins: others, conflicts: [] } }));
+	await page.route(`${API}/decision-sync/status`, (route) => route.fulfill({ json: { hostId: HOST, machineLabel: MACHINE, peers: [], origins: others, conflicts: [] } }));
 	await page.route(`${API}/decisions**`, async (route) => {
 		const [id, action] = new URL(route.request().url()).pathname.split("/decisions/")[1]?.split("/") ?? [];
 		const waiting = calls.filter((call) => call.state === "needs_you");
@@ -66,8 +68,18 @@ export async function openAnswering(page: Page, calls: Call[], options: Answerin
 	await expect(page.getByRole("complementary", { name: "Decision" }).getByRole("heading", { level: 2 })).toHaveText(calls[0]!.title);
 }
 
-/** Waiting calls the one live session asked, on the computer in use. */
-export const askedBy = (titles: string[]) => waitingCalls(titles).map((call) => ({ ...call, ownerSessionId: "A14", machineLabel: "Studio" }));
+/** Waiting calls the one live session asked, on the computer in use, the longest-waiting first. */
+export const askedBy = (titles: string[]): Call[] => titles.map((title, index) => ({
+	id: `Q${index + 1}`, link: `ao://decisions/Q${index + 1}`, state: "needs_you", stateLabel: "Needs you", title,
+	context: "The dome can close by itself once it knows how long to wait.",
+	options: [
+		{ label: "At the first alert", consequence: "Some clear nights end early.", recommended: true },
+		{ label: "After ten minutes", consequence: "A second sensor comes first." },
+	],
+	links: [], projectId: PROJECT.id, projectName: PROJECT.name, hostId: HOST, machineLabel: MACHINE,
+	ownerSessionId: SESSION.id, ownerSessionName: SESSION.name,
+	raisedAt: new Date(NOW.getTime() - (400 - index) * 60_000).toISOString(), retired: false,
+}));
 
 /** Another surface or the daemon changed a call; the page learns from the event alone. */
 export async function changeCall(page: Page, call: Call, change: Partial<Call>) {

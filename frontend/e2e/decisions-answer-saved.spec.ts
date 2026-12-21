@@ -32,9 +32,9 @@ async function letCardPass(page: Page) {
 }
 
 test("decisions: a saved answer is one card beside its counter, and the next question follows @P0", async ({ page }) => {
-	await openAnswering(page, askedBy(["Which empty state?", "Which delivery window?"]));
-	await send(page, "Review Show suggestions");
-	await expect(card(page)).toHaveText(/^Answer saved\s*Show suggestions\s*Delivery to Atlas on Studio is pending\.$/);
+	await openAnswering(page, askedBy(["When should the dome close for rain?", "When should the dome close for wind?"]));
+	await send(page, "Review After ten minutes");
+	await expect(card(page)).toHaveText(/^Answer saved\s*After ten minutes\s*Delivery to Quill on Workbench is pending\.$/);
 	await expect(card(page).getByRole("heading", { name: "Answer saved" })).toBeFocused();
 	await expect(choices(page)).toHaveCount(0);
 	const counter = panel(page).getByText("1/2", { exact: true });
@@ -45,36 +45,36 @@ test("decisions: a saved answer is one card beside its counter, and the next que
 	}
 
 	await letCardPass(page);
-	await expect(panel(page).getByRole("heading", { level: 2 })).toHaveText("Which delivery window?");
+	await expect(panel(page).getByRole("heading", { level: 2 })).toHaveText("When should the dome close for wind?");
 	await expect(card(page)).toHaveCount(0);
 	await expect(panel(page).getByText("2/2", { exact: true })).toBeVisible();
-	await send(page, "Something else", "Any day but Friday");
-	await expect(card(page)).toHaveText(/^Answer saved\s*Any day but Friday\s*Delivery to Atlas on Studio is pending\.$/);
+	await send(page, "Something else", "Only after midnight");
+	await expect(card(page)).toHaveText(/^Answer saved\s*Only after midnight\s*Delivery to Quill on Workbench is pending\.$/);
 	await expect(panel(page).getByText("2/2", { exact: true })).toBeVisible();
 	await letCardPass(page);
 	await expect(page.getByRole("heading", { level: 2, name: "Nothing needs you" })).toBeVisible();
 });
 
 test("decisions: the saved card follows its answer until the outcome is recorded @P0", async ({ page }) => {
-	const calls = askedBy(["Which empty state?"]);
+	const calls = askedBy(["When should the dome close for rain?"]);
 	await openAnswering(page, calls);
 	await panel(page).getByRole("button", { name: "Keep open" }).click();
-	await panel(page).getByRole("button", { name: "Review Show suggestions" }).click();
-	await panel(page).getByRole("button", { name: "Send to Atlas" }).click();
-	await expect(card(page)).toContainText("Delivery to Atlas on Studio is pending.");
-	await changeCall(page, calls[0]!, { delivery: "sent", deliveredToName: "Atlas" });
-	await expect(card(page)).toHaveText(/^Answer saved\s*Show suggestions\s*Sent to Atlas$/);
+	await panel(page).getByRole("button", { name: "Review After ten minutes" }).click();
+	await panel(page).getByRole("button", { name: "Send to Quill" }).click();
+	await expect(card(page)).toContainText("Delivery to Quill on Workbench is pending.");
+	await changeCall(page, calls[0]!, { delivery: "sent", deliveredToName: "Quill" });
+	await expect(card(page)).toHaveText(/^Answer saved\s*After ten minutes\s*Sent to Quill$/);
 
 	await panel(page).getByRole("button", { name: "Change answer" }).click();
 	await expect(card(page)).toHaveCount(0);
-	await panel(page).getByRole("button", { name: "Choose: Keep the empty state" }).click();
-	await expect(card(page)).toHaveText(/^Answer saved\s*Keep the empty state\s*Delivery to Atlas on Studio is pending\.$/);
+	await panel(page).getByRole("button", { name: "Choose: At the first alert" }).click();
+	await expect(card(page)).toHaveText(/^Answer saved\s*At the first alert\s*Delivery to Quill on Workbench is pending\.$/);
 
 	await panel(page).getByRole("button", { name: "Record the outcome yourself" }).click();
-	await panel(page).getByRole("textbox", { name: "What happened" }).fill("The filter shipped");
+	await panel(page).getByRole("textbox", { name: "What happened" }).fill("The dome closed on time");
 	await panel(page).getByRole("button", { name: "Record outcome" }).click();
 	const outcome = panel(page).getByRole("region", { name: "Outcome" });
-	await expect(outcome).toContainText("The filter shipped");
+	await expect(outcome).toContainText("The dome closed on time");
 	expect(await below(card(page), outcome)).toBe(true);
 	await expect(choices(page)).toHaveCount(0);
 	await expect(panel(page).getByText("1/1", { exact: true })).toBeVisible();
@@ -82,19 +82,19 @@ test("decisions: the saved card follows its answer until the outcome is recorded
 
 for (const width of [1440, 390]) {
 	test(`decisions: a question kept open waits for Continue, then the next one opens at ${width}px @P0`, async ({ page }) => {
-		await openAnswering(page, askedBy(["Which empty state?", "Which delivery window?"]), { width });
+		await openAnswering(page, askedBy(["When should the dome close for rain?", "When should the dome close for wind?"]), { width });
 		const goOn = panel(page).getByRole("button", { name: "Continue", exact: true });
 		const answerKeptOpen = async () => {
 			await panel(page).getByRole("button", { name: "Keep open" }).click();
 			await expect(goOn).toHaveCount(0);
-			await panel(page).getByRole("button", { name: "Review Show suggestions" }).click();
-			await panel(page).getByRole("button", { name: "Send to Atlas" }).click();
+			await panel(page).getByRole("button", { name: "Review After ten minutes" }).click();
+			await panel(page).getByRole("button", { name: "Send to Quill" }).click();
 			await expect(card(page)).toBeVisible();
 		};
 		await answerKeptOpen();
 		// Longer than an answer that was not kept open stays on its card.
 		await page.waitForTimeout(1500);
-		await expect(panel(page).getByRole("heading", { level: 2 })).toHaveText("Which empty state?");
+		await expect(panel(page).getByRole("heading", { level: 2 })).toHaveText("When should the dome close for rain?");
 		await expect(goOn).toBeInViewport({ ratio: 1 });
 		expect(await below(card(page), goOn)).toBe(true);
 		const [cardBox, button] = [await card(page).boundingBox(), await goOn.boundingBox()];
@@ -104,7 +104,7 @@ for (const width of [1440, 390]) {
 		await page.keyboard.press("Tab");
 		await expect(goOn).toBeFocused();
 		await page.keyboard.press("Enter");
-		const next = panel(page).getByRole("heading", { level: 2, name: "Which delivery window?" });
+		const next = panel(page).getByRole("heading", { level: 2, name: "When should the dome close for wind?" });
 		await expect(next).toBeFocused();
 		await expect(panel(page).getByText("2/2", { exact: true })).toBeVisible();
 		await expect(goOn).toHaveCount(0);
@@ -118,12 +118,12 @@ for (const width of [1440, 390]) {
 // In a narrow window Continue appears where Send was, so the second half of a double click lands on it.
 for (const width of [390, 1440]) for (const [delay, then] of [[0, "click"], [150, "keyboard"], [300, "click"]] as const) {
 	test(`decisions: a double click on Send leaves the saved card up, ${delay} ms after Continue shows at ${width}px @P0`, async ({ page }) => {
-		await openAnswering(page, askedBy(["Which empty state?", "Which delivery window?"]), { width });
+		await openAnswering(page, askedBy(["When should the dome close for rain?", "When should the dome close for wind?"]), { width });
 		let answers = 0;
 		page.on("request", (request) => { if (request.url().endsWith("/answer")) answers += 1; });
 		await panel(page).getByRole("button", { name: "Keep open" }).click();
-		await panel(page).getByRole("button", { name: "Review Show suggestions" }).click();
-		await panel(page).getByRole("button", { name: "Send to Atlas" }).hover();
+		await panel(page).getByRole("button", { name: "Review After ten minutes" }).click();
+		await panel(page).getByRole("button", { name: "Send to Quill" }).hover();
 		const goOn = panel(page).getByRole("button", { name: "Continue", exact: true });
 		await page.mouse.down({ clickCount: 1 });
 		await page.mouse.up({ clickCount: 1 });
@@ -132,13 +132,13 @@ for (const width of [390, 1440]) for (const [delay, then] of [[0, "click"], [150
 		await page.mouse.down({ clickCount: 2 });
 		await page.mouse.up({ clickCount: 2 });
 		await page.waitForTimeout(300);
-		await expect(panel(page).getByRole("heading", { level: 2 })).toHaveText("Which empty state?");
+		await expect(panel(page).getByRole("heading", { level: 2 })).toHaveText("When should the dome close for rain?");
 		await expect(card(page)).toBeVisible();
 		expect(answers).toBe(1);
 
 		if (then === "click") await goOn.click();
 		else await goOn.press("Enter");
-		await expect(panel(page).getByRole("heading", { level: 2, name: "Which delivery window?" })).toBeFocused();
+		await expect(panel(page).getByRole("heading", { level: 2, name: "When should the dome close for wind?" })).toBeFocused();
 		expect(answers).toBe(1);
 	});
 }
@@ -167,28 +167,28 @@ async function doubleClickHere(page: Page, gap: number) {
 
 /** Leaves the second question's review open, then answers the first one, kept open: its card shows Continue. */
 async function answerBeforeAnOpenReview(page: Page, width: number) {
-	const calls = askedBy(["Which empty state?", "Which delivery window?"]);
+	const calls = askedBy(["When should the dome close for rain?", "When should the dome close for wind?"]);
 	await openAnswering(page, calls, { width });
 	const sent = answersSent(page);
 	const button = (name: string) => panel(page).getByRole("button", { name, exact: true });
 	await button("Close decision").click();
-	await page.getByRole("button", { name: "Open Which delivery window?", exact: true }).click();
+	await page.getByRole("button", { name: "Open When should the dome close for wind?", exact: true }).click();
 	await button("Keep open").click();
-	await button("Review Show suggestions").click();
-	await expect(button("Send to Atlas")).toBeVisible();
+	await button("Review After ten minutes").click();
+	await expect(button("Send to Quill")).toBeVisible();
 	await button("Close decision").click();
-	await page.getByRole("button", { name: "Open Which empty state?", exact: true }).click();
+	await page.getByRole("button", { name: "Open When should the dome close for rain?", exact: true }).click();
 	await button("Keep open").click();
-	await button("Review Show suggestions").click();
-	await button("Send to Atlas").click();
+	await button("Review After ten minutes").click();
+	await button("Send to Quill").click();
 	await expect(button("Continue")).toBeVisible();
 	const secondIsUnanswered = async () => {
-		await expect(panel(page).getByRole("heading", { level: 2 })).toHaveText("Which delivery window?");
-		await expect(button("Send to Atlas")).toBeVisible();
+		await expect(panel(page).getByRole("heading", { level: 2 })).toHaveText("When should the dome close for wind?");
+		await expect(button("Send to Quill")).toBeVisible();
 		expect(sent).toEqual(["Q1"]);
 		expect(calls[1]!.state).toBe("needs_you");
 	};
-	return { sent, goOn: button("Continue"), sendButton: button("Send to Atlas"), secondIsUnanswered };
+	return { sent, goOn: button("Continue"), sendButton: button("Send to Quill"), secondIsUnanswered };
 }
 
 // A review left open puts its Send where Continue was, so the second half of a double click lands on it.
@@ -228,7 +228,7 @@ for (const [list, key, value, listWidth] of [
 		await page.waitForTimeout(800);
 		await page.mouse.move(box.x + box.width / 2, box.y + 5);
 		await press(page, 1);
-		await expect(panel(page).getByRole("heading", { level: 2, name: "Which delivery window?" })).toBeFocused();
+		await expect(panel(page).getByRole("heading", { level: 2, name: "When should the dome close for wind?" })).toBeFocused();
 		await press(page, 2);
 		await page.waitForTimeout(400);
 		await secondIsUnanswered();
@@ -255,11 +255,11 @@ for (const key of ["Enter", "Space"]) {
 
 for (const how of ["a click", "Enter", "Space", "a double click"]) {
 	test(`decisions: ${how} on Send sends the answer once @P0`, async ({ page }) => {
-		await openAnswering(page, askedBy(["Which empty state?", "Which delivery window?"]));
+		await openAnswering(page, askedBy(["When should the dome close for rain?", "When should the dome close for wind?"]));
 		const sent = answersSent(page);
 		await panel(page).getByRole("button", { name: "Keep open" }).click();
-		await panel(page).getByRole("button", { name: "Review Show suggestions" }).click();
-		const sendButton = panel(page).getByRole("button", { name: "Send to Atlas" });
+		await panel(page).getByRole("button", { name: "Review After ten minutes" }).click();
+		const sendButton = panel(page).getByRole("button", { name: "Send to Quill" });
 		if (how === "a click") await sendButton.click();
 		else if (how === "a double click") {
 			await sendButton.hover();
@@ -274,11 +274,11 @@ for (const how of ["a click", "Enter", "Space", "a double click"]) {
 }
 
 test("decisions: Continue stays in place and works when the outcome arrives first @P0", async ({ page }) => {
-	const calls = askedBy(["Which empty state?", "Which delivery window?"]);
+	const calls = askedBy(["When should the dome close for rain?", "When should the dome close for wind?"]);
 	await openAnswering(page, calls);
 	await panel(page).getByRole("button", { name: "Keep open" }).click();
-	await panel(page).getByRole("button", { name: "Review Show suggestions" }).click();
-	await panel(page).getByRole("button", { name: "Send to Atlas" }).click();
+	await panel(page).getByRole("button", { name: "Review After ten minutes" }).click();
+	await panel(page).getByRole("button", { name: "Send to Quill" }).click();
 	const goOn = panel(page).getByRole("button", { name: "Continue", exact: true });
 	await goOn.focus();
 	const fromCard = async () => {
@@ -286,32 +286,32 @@ test("decisions: Continue stays in place and works when the outcome arrives firs
 		return { x: button!.x - cardBox!.x, y: button!.y - cardBox!.y - cardBox!.height };
 	};
 	const before = await fromCard();
-	await changeCall(page, calls[0]!, { state: "done", stateLabel: "Done", outcome: "The filter shipped", outcomeAt: "2026-12-20T16:45:00.000Z" });
+	await changeCall(page, calls[0]!, { state: "done", stateLabel: "Done", outcome: "The dome closed on time", outcomeAt: "2026-12-20T16:45:00.000Z" });
 	const outcome = panel(page).getByRole("region", { name: "Outcome" });
-	await expect(outcome).toContainText("The filter shipped");
+	await expect(outcome).toContainText("The dome closed on time");
 	expect(await fromCard()).toEqual(before);
 	expect(await below(goOn, outcome)).toBe(true);
 	await expect(goOn).toBeFocused();
 	await page.keyboard.press("Enter");
-	await expect(panel(page).getByRole("heading", { level: 2, name: "Which delivery window?" })).toBeFocused();
+	await expect(panel(page).getByRole("heading", { level: 2, name: "When should the dome close for wind?" })).toBeFocused();
 });
 
 test("decisions: a long answer and note wrap inside the saved card on a narrow window @P0", async ({ page }) => {
-	const [call] = askedBy(["Which empty state?"]);
-	const label = "KeepTheEmptyStateForEveryShopAndLanguage".repeat(3);
-	await openAnswering(page, [{ ...call!, options: [{ label, consequence: "The filter ships today." }, call!.options[1]!] }], { width: 390 });
+	const [call] = askedBy(["When should the dome close for rain?"]);
+	const label = "AtTheFirstAlertOnEveryDomeAndInAnySeason".repeat(3);
+	await openAnswering(page, [{ ...call!, options: [{ label, consequence: "Some clear nights end early." }, call!.options[1]!] }], { width: 390 });
 	await panel(page).getByRole("button", { name: `Review ${label}` }).click();
 	await panel(page).getByRole("button", { name: "Add a note (optional)" }).click();
 	await panel(page).getByRole("textbox").fill("NoSpacesInThisNote".repeat(8));
-	await panel(page).getByRole("button", { name: "Send to Atlas" }).click();
+	await panel(page).getByRole("button", { name: "Send to Quill" }).click();
 	await expect(card(page)).toBeVisible();
 	expect(await card(page).evaluate((element) => [...element.querySelectorAll("*")].every((child) => child.scrollWidth <= element.clientWidth))).toBe(true);
 	await expect(panel(page).getByText("1/1", { exact: true })).toBeInViewport({ ratio: 1 });
 });
 
 test("decisions: beside the board an answered request keeps its options and receipt @P0", async ({ page }) => {
-	await openAnswering(page, askedBy(["Which empty state?", "Which delivery window?"]));
-	await send(page, "Review Show suggestions");
+	await openAnswering(page, askedBy(["When should the dome close for rain?", "When should the dome close for wind?"]));
+	await send(page, "Review After ten minutes");
 	await page.clock.resume();
 	await expect(queue(page)).toBeVisible();
 	await page.goto("/#/decisions?call=Q1");
