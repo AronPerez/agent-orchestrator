@@ -11,9 +11,7 @@
 }
 :focus-visible {
 	outline: 2px solid var(--focus-ring-color) !important;
-}
-/* The ring utilities would draw a second one. A name being edited in place keeps its own. */
-:focus-visible:where(:not([data-field="inline"])) {
+	/* The ring utilities would draw a second one. */
 	--tw-ring-shadow: 0 0 #0000 !important;
 	--tw-ring-offset-shadow: 0 0 #0000 !important;
 }
@@ -25,18 +23,23 @@
 		outline-offset: -2px;
 	}
 
-	/* Outside the edge: a filled control hides a ring drawn on its own face, and a link or a bare field has no padding. */
-	:where(.group\/button, .button-raised, [role="switch"], [role="checkbox"], [role="radio"], input, textarea[class*="bg-transparent"], a:not([class*="flex"], [class*="grid"], [class*="block"])):focus-visible {
+	/* Outside the edge: a filled control hides a ring drawn on its own face, and a link has no padding. */
+	:where(.group\/button, .button-raised, [role="switch"], [role="checkbox"], [role="radio"], input, a:not([class*="flex"], [class*="grid"], [class*="block"])):focus-visible {
 		outline-offset: 2px;
 	}
 
-	/* Inside again: the sidebar's rows and icon actions, segments in a track, and controls that ask for it. */
-	:where(.sidebar-focusless *, .settings-segment-item, [class*="focus-visible:ring-inset"]):focus-visible {
+	/* Inside again: the sidebar's rows and icon actions, segments in a track, a chat command's copy button that slides out of a clipping box, and controls that ask for it. */
+	:where(.sidebar-focusless *, .settings-segment-item, .w-0.overflow-hidden > *, [class*="focus-visible:ring-inset"]):focus-visible {
 		outline-offset: -2px;
 	}
 
 	/* Outside again: a heading's disclosure with no side padding, and a tab's 16px action. Inside, the ring covers them. */
 	:where(h3 > button.justify-between:not([class*="px-"]), [data-terminal-tab-action] button):focus-visible {
+		outline-offset: 2px;
+	}
+
+	/* Outside too: chat rows whose text or icon starts at their edge. */
+	:where(.activity-summary-button, .activity-row-toggle:not([class*="px-"]), .cursor-chat-surface summary, [data-turn-worked] .group\/row > button):focus-visible {
 		outline-offset: 2px;
 	}
 
@@ -54,7 +57,8 @@
 	:where(.absolute.inset-0, .group\/nav-row > *, .group\/row > *):focus-visible {
 		border-radius: inherit;
 	}
-	:where([data-terminal-tab-action] button):focus-visible {
+	/* These have none, and nothing around them has one. */
+	:where([data-terminal-tab-action] button, .activity-summary-button, .activity-row-toggle, .cursor-chat-surface summary, a:not([class*="flex"], [class*="grid"], [class*="block"])):focus-visible {
 		border-radius: var(--radius-sm);
 	}
 }
@@ -68,25 +72,12 @@
 }
 
 /*
- * No ring: each of these already shows where focus is.
+ * No ring: each of these has a focus look of its own.
  */
 
-/* Text fields whose edge turns to the ring colour. :focus-visible also matches a click in a field, so any other field shows its ring then too. */
-:is(input, textarea):is([data-slot="input"], [data-slot="textarea"], [data-field], .settings-field-control, .settings-inline-input, .settings-inline-edit-input, .inspector-field-input, .menu-search-input, [class*="focus-visible:border-ring"]):not([data-field="none"], [type="checkbox"], [type="radio"]):focus-visible,
-/* Text fields inside a box whose edge does. */
-:is([data-field]:not([data-field="none"]), [class*="focus-within:border-ring"], [class*="focus-within:ring-"]) :is(input, textarea):not([type="checkbox"], [type="radio"]):focus-visible,
-/* Search fields that move a highlighted row in the list under them: that row is the focus. */
-:is(input[role="combobox"], [data-slot="command-input"]):focus-visible,
-/* The chat composer and other rich text: the caret is the focus. */
-[contenteditable]:not([contenteditable="false"]):focus-visible,
-/* The browser's address bar: its edge changes and its text moves to the left. */
-.browser-panel__url-input:focus-visible,
-/* The terminal's hidden input: the cursor fills in. */
-.xterm-helper-textarea:focus-visible {
+/* Text fields: they keep their own look. A click in one counts as keyboard focus, so a ring would show on a click. */
+:is(input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"], [type="button"], [type="submit"], [type="reset"]), textarea, [contenteditable]:not([contenteditable="false"])):focus-visible {
 	outline: none !important;
-}
-/* Some of those also drew a faint shadow ring around their edge. */
-:is([data-slot="input"], [data-slot="textarea"], .inspector-field-input, .browser-panel__url-input):focus-visible {
 	box-shadow: none !important;
 }
 
@@ -124,8 +115,8 @@
 .toast-card[data-openable] [data-toast-open]:focus-visible,
 /* An artifact row's name: the row draws it. */
 [class*="focus-visible:after:ring-2"]:focus-visible,
-/* A choice, or the Other field, in a chat question: the row draws it. */
-[class*="has-[:focus-visible]:ring-2"] input:focus-visible {
+/* A choice in a chat question: its input is invisible and the row draws it. */
+label[class*="has-[:focus-visible]:ring-2"] input:focus-visible {
 	outline: none !important;
 }
 
@@ -134,6 +125,12 @@
 [data-terminal-tab-frame][data-focus-visible-within]::before,
 .toast-card[data-openable][data-focus-visible-within] {
 	outline-color: var(--focus-ring-color) !important;
+}
+/* The folds around chat rows clip at the rows' own edge: they leave the ring its 4px. */
+.cursor-chat-surface :is([class="overflow-hidden"], .overflow-hidden:has(> .activity-row-toggle))[data-focus-visible-within] {
+	display: flow-root;
+	overflow: clip;
+	overflow-clip-margin: 4px;
 }
 /* The tab strip clips what is drawn outside a tab. */
 [data-terminal-tab-frame][data-focus-visible-within]::before {
@@ -144,7 +141,7 @@
 	outline-offset: -2px;
 	--tw-ring-shadow: 0 0 #0000 !important;
 }
-/* Rows in a chat question already draw a working ring, as a shadow: only its colour was too faint. */
-[class*="has-[:focus-visible]:ring-2"][data-focus-visible-within] {
+/* A choice in a chat question already draws a working ring, as a shadow: only its colour was too faint. */
+label[class*="has-[:focus-visible]:ring-2"][data-focus-visible-within] {
 	--tw-ring-color: var(--focus-ring-color) !important;
 }

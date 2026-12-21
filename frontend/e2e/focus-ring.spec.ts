@@ -21,6 +21,23 @@ const ring = (target: Locator, pseudo?: "::before") =>
 const style = (target: Locator, property: "boxShadow" | "borderTopColor" | "backgroundColor") =>
 	target.evaluate((element, name) => getComputedStyle(element)[name], property);
 
+/** How many pixels of the ring the containers around the element cut off. */
+const clipped = (target: Locator) =>
+	target.evaluate((element) => {
+		const { outlineOffset, outlineWidth } = getComputedStyle(element);
+		const reach = parseFloat(outlineOffset) + parseFloat(outlineWidth);
+		const box = element.getBoundingClientRect();
+		let most = 0;
+		for (let parent = element.parentElement; parent; parent = parent.parentElement) {
+			const { overflowX, overflowClipMargin } = getComputedStyle(parent);
+			if (overflowX === "visible") continue;
+			const edge = parent.getBoundingClientRect();
+			const room = overflowX === "clip" ? parseFloat(overflowClipMargin) || 0 : 0;
+			most = Math.max(most, edge.left - box.left + reach - room, box.right + reach - edge.right - room);
+		}
+		return Math.round(most);
+	});
+
 /** Presses a key until the target has focus, as a person using the keyboard would. */
 async function pressTo(page: Page, target: Locator, key = "Tab", limit = 120) {
 	await expect(target).toBeVisible();
@@ -88,21 +105,19 @@ test("focus ring: a text field changes its edge and draws nothing else @P0", asy
 	expect(await style(field, "boxShadow")).toBe("none");
 });
 
-test("focus ring: a text field that does not change shows it @P0", async ({ page }) => {
-	await openCall(page);
-	// Stand-ins for the find bars, comment boxes and searches that sit bare in a row or a box.
-	await page.evaluate(() => {
-		document.body.insertAdjacentHTML("beforeend", `<div style="position:fixed;inset:auto 0 0;z-index:9999">
-			<input aria-label="Bare" class="bg-transparent outline-none">
-			<div class="focus-within:border-ring"><input aria-label="In a box that changes" class="bg-transparent outline-none"></div>
-		</div>`);
-	});
-	const bare = page.getByRole("textbox", { name: "Bare" });
-	await bare.focus();
-	expect(await ring(bare)).toEqual({ drawn: true, offset: 2 });
-	const boxed = page.getByRole("textbox", { name: "In a box that changes" });
-	await boxed.focus();
-	expect(await ring(boxed)).toEqual(NO_RING);
+test("focus ring: a text field with no focus look of its own shows none, by keyboard or click @P0", async ({ page }) => {
+	await openTree(page);
+	const row = page.getByRole("treeitem", { name: "Open Atlas", exact: true });
+	await pressTo(page, row, "ArrowDown", 4);
+	await page.keyboard.press("F2");
+	const field = page.locator("[data-session-inline-editor]");
+	await expect(field).toBeFocused();
+	expect(await field.evaluate((element) => element.matches(":focus-visible"))).toBe(true);
+	expect(await ring(field)).toEqual(NO_RING);
+	await field.click();
+	await expect(field).toBeFocused();
+	expect(await ring(field)).toEqual(NO_RING);
+	expect(await style(field, "boxShadow")).toBe("none");
 });
 
 test("focus ring: arrow keys carry it through a list, once per row @P0", async ({ page }) => {
@@ -187,6 +202,8 @@ test("focus ring: a board card's ring follows the card's corner @P0", async ({ p
 const chatId = "focus-ring-chat";
 const now = "2026-12-20T16:40:00Z";
 
+const step = { kind: "activity", turnId: "turn-1", revision: 0, status: "completed", createdAt: now };
+
 async function openChat(page: Page) {
 	await installFakeAgent(page, { workers: [{ id: chatId, title: "Empty state", mode: "chat" }] });
 	await page.route(`**/api/v1/sessions/${chatId}/**`, (route) => {
@@ -195,13 +212,18 @@ async function openChat(page: Page) {
 			return route.fulfill({
 				json: {
 					conversationId: `conversation-${chatId}`, sessionId: chatId, harness: "codex", mode: "chat", controller: "ready",
-					latestSequence: 2, oldestSequence: 1, hasMoreBefore: false,
+					latestSequence: 5, oldestSequence: 1, hasMoreBefore: false,
 					turns: [{ id: "turn-1", state: "completed", requestedAt: now, startedAt: now, completedAt: now }],
 					messages: [
 						{ kind: "message", id: "m1", turnId: "turn-1", sequence: 1, revision: 0, role: "user", origin: "human", text: "Build the empty state.", streaming: false, createdAt: now },
-						{ kind: "message", id: "m2", turnId: "turn-1", sequence: 2, revision: 0, role: "assistant", origin: "agent", text: "Done. See [the guide](https://example.com/guide).", streaming: false, createdAt: now },
+						{ kind: "message", id: "m2", turnId: "turn-1", sequence: 5, revision: 0, role: "assistant", origin: "agent", text: "Done. See [the guide](https://example.com/guide).", streaming: false, createdAt: now },
 					],
-					activities: [], settings: {},
+					activities: [
+						{ ...step, id: "a1", sequence: 2, activityKind: "command", summary: "npm test", detail: { command: "npm test", output: "12 passed", exitCode: 0 } },
+						{ ...step, id: "a2", sequence: 3, activityKind: "mcp_tool", summary: "docs.search", providerItemId: "p2", detail: { server: "docs", tool: "search", result: "3 pages" } },
+						{ ...step, id: "a3", sequence: 4, activityKind: "command", summary: "ls src", detail: { command: "ls src", output: "list.tsx", exitCode: 0, parentProviderItemId: "p2" } },
+					],
+					settings: {},
 				},
 			});
 		}
@@ -223,19 +245,50 @@ test("focus ring: chat controls show it and the composer does not @P0", async ({
 	expect(await ring(composer)).toEqual(NO_RING);
 
 	const link = chat.getByRole("link", { name: "the guide" });
-	await pressTo(page, link, "Shift+Tab");
-	expect(await ring(link)).toMatchObject({ drawn: true });
+	// A chat that has just opened takes focus back to the composer once.
+	await expect(async () => {
+		await pressTo(page, link, "Shift+Tab");
+		expect(await ring(link)).toEqual({ drawn: true, offset: 2 });
+	}).toPass();
+	expect(await link.evaluate((element) => getComputedStyle(element).borderTopLeftRadius)).not.toBe("0px");
+
+	// These rows' text starts at their edge, so the ring goes outside it.
+	const worked = chat.locator("[data-turn-worked]").getByRole("button").first();
+	await pressTo(page, worked, "Shift+Tab");
+	expect(await ring(worked)).toEqual({ drawn: true, offset: 2 });
+	await page.keyboard.press("Enter");
+	const rows = chat.locator(".activity-summary-button, .activity-row-toggle");
+	await pressTo(page, rows.first());
+	await page.keyboard.press("Enter");
+	const subagent = chat.getByRole("button", { name: "Subagent 1 step" });
+	await expect(subagent).toBeVisible();
+	for (const row of [rows.nth(1), subagent]) {
+		await pressTo(page, row);
+		expect(await ring(row)).toEqual({ drawn: true, offset: 2 });
+		await expect.poll(() => clipped(row)).toBe(0);
+	}
 
 	const button = chat.locator(".cursor-chat-composer").getByRole("button", { name: "Add", exact: true });
 	await pressTo(page, button);
 	expect(await ring(button)).toMatchObject({ drawn: true });
-
-	// The tab strip clips what is drawn outside a tab, so its pill draws the ring inside.
-	const tab = page.locator("[data-terminal-tab-frame] > button").first();
-	await pressTo(page, tab);
-	expect(await ring(tab)).toEqual(NO_RING);
-	expect(await ring(tab.locator(".."), "::before")).toEqual({ drawn: true, offset: -2 });
 });
+
+// Tabs are pills on macOS only: there the pill draws the ring, elsewhere the tab does.
+for (const [system, platform] of [["macOS", "MacIntel"], ["Linux", "Linux x86_64"]] as const) {
+	test(`focus ring: a session tab shows one, inside its edge, on ${system} @P0`, async ({ page }) => {
+		await page.addInitScript((name) => {
+			for (const [key, value] of Object.entries({ platform: name, userAgent: name, userAgentData: { platform: name } })) {
+				Object.defineProperty(navigator, key, { configurable: true, value });
+			}
+		}, platform);
+		await openChat(page);
+		const tab = page.locator("[data-terminal-tab-frame] > button").first();
+		await pressTo(page, tab);
+		const drawn = [await ring(tab), await ring(tab.locator(".."), "::before")];
+		const inside = { drawn: true, offset: -2 };
+		expect(drawn).toEqual(system === "macOS" ? [NO_RING, inside] : [inside, NO_RING]);
+	});
+}
 
 for (const theme of ["dark", "light"] as const) {
 	test(`focus ring: it stands out at least 3:1 in ${theme} @P0`, async ({ page }) => {
