@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { installFakeAgent } from "./support/fake-bridge";
 
 const systems = [
@@ -148,6 +148,50 @@ for (const system of systems) {
 			await fleet.click();
 			await expect(fleet).toHaveAttribute("aria-pressed", "true");
 			await expect(searchField(page)).toHaveCount(0);
+		});
+
+		test("a narrow board's title shortens only the machine's name and gives it in full in a tooltip @P0", async ({ page }) => {
+			await page.route("**/box/api/v1/**", (route) => {
+				const { pathname } = new URL(route.request().url());
+				if (pathname.endsWith("/projects")) return route.fulfill({ json: { projects: [{ id: "storefront", name: "storefront", path: "/repos/storefront", kind: "single_repo" }] } });
+				if (pathname.endsWith("/sessions")) return route.fulfill({ json: { sessions: [] } });
+				return route.fulfill({ status: 404, json: {} });
+			});
+			await openBoard(page, 390);
+			await page.addInitScript(() => {
+				localStorage.setItem("ao.remoteHosts", "true");
+				const base = `${location.origin}/box`;
+				const machine = { hostId: "build-server", label: "Build server Frankfurt 02", url: base, base };
+				const { ao } = window as unknown as { ao: { remotes: Record<string, unknown> } };
+				Object.assign(ao.remotes, { list: async () => [machine], connect: async () => machine });
+			});
+			await page.goto("/#/host/build-server/project/storefront");
+			await page.reload();
+			const title = page.getByTestId("board-topbar-label");
+			const machine = title.getByText("Build server Frankfurt 02");
+			const tooltip = page.getByRole("tooltip");
+			const isCut = (text: Locator) => text.evaluate((node) => node.scrollWidth > node.clientWidth);
+			await expect(machine).toBeVisible({ timeout: 20_000 });
+
+			expect(await title.evaluate((node) => {
+				const word = document.createRange();
+				word.selectNodeContents(document.createTreeWalker(node, NodeFilter.SHOW_TEXT).nextNode()!);
+				return { text: word.toString(), whole: word.getBoundingClientRect().right <= node.getBoundingClientRect().right };
+			})).toEqual({ text: "Board", whole: true });
+			await title.hover();
+			await expect(tooltip).toHaveText("Board · Build server Frankfurt 02");
+			expect(await isCut(machine)).toBe(true);
+			// Hover never reaches a part of the macOS window's drag area.
+			if (system.name === "macOS") await expect(title).toHaveCSS("-webkit-app-region", "no-drag");
+			await menuButton(page).hover();
+			await expect(tooltip).toHaveCount(0);
+			await title.focus();
+			await expect(tooltip).toHaveText("Board · Build server Frankfurt 02");
+
+			await page.setViewportSize({ width: 767, height: 900 });
+			await expect.poll(() => isCut(machine)).toBe(false);
+			await expect(tooltip).toHaveCount(0);
+			await expect(title).not.toHaveAttribute("tabindex");
 		});
 
 		test("another page's title is clear of the window buttons in a narrow window @P0", async ({ page }) => {
