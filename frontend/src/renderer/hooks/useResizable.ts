@@ -2,6 +2,9 @@ import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
 
 type ResizableConstraint = number | (() => number);
 
+/** How far one arrow key moves the edge. */
+const KEYBOARD_STEP_PX = 24;
+
 interface UseResizableOptions {
 	/** CSS custom property to drive, e.g. "--ao-sidebar-w". */
 	cssVar: string;
@@ -12,7 +15,8 @@ interface UseResizableOptions {
 	getCssTargets?: () => ReadonlyArray<HTMLElement | null>;
 	/** localStorage key to persist the width. */
 	storageKey: string;
-	defaultWidth: number;
+	/** Leave out to let the stylesheet's own fallback set the width until the person resizes. */
+	defaultWidth?: number;
 	min: ResizableConstraint;
 	max: ResizableConstraint;
 	/**
@@ -67,9 +71,9 @@ export function useResizable({
 	reclampOnWindowResize = false,
 	expandDragThreshold = 8,
 }: UseResizableOptions) {
-	const widthRef = useRef(defaultWidth);
+	const widthRef = useRef<number | undefined>(defaultWidth);
 	// The width the user asked for, before the live clamp.
-	const preferredWidthRef = useRef(defaultWidth);
+	const preferredWidthRef = useRef<number | undefined>(defaultWidth);
 	const frameRef = useRef<number | null>(null);
 	const pendingWidthRef = useRef<number | null>(null);
 	const appliedTargetsRef = useRef(new Set<HTMLElement>());
@@ -78,6 +82,7 @@ export function useResizable({
 	const reclampAfterDragRef = useRef(false);
 	const minValue = useCallback(() => (typeof min === "function" ? min() : min), [min]);
 	const maxValue = useCallback(() => (typeof max === "function" ? max() : max), [max]);
+	const clamp = useCallback((width: number) => Math.min(maxValue(), Math.max(minValue(), width)), [maxValue, minValue]);
 	const cssTargets = useCallback(
 		() =>
 			getCssTargets
@@ -88,7 +93,7 @@ export function useResizable({
 
 	const apply = useCallback(
 		(next: number) => {
-			const clamped = Math.min(maxValue(), Math.max(minValue(), next));
+			const clamped = clamp(next);
 			widthRef.current = clamped;
 			const targets = cssTargets();
 			for (const target of targets) {
@@ -98,8 +103,30 @@ export function useResizable({
 				appliedTargetsRef.current.add(target);
 			}
 		},
-		[cssTargets, cssVar, maxValue, minValue],
+		[clamp, cssTargets, cssVar],
 	);
+
+	const clear = useCallback(() => {
+		widthRef.current = undefined;
+		for (const target of appliedTargetsRef.current) target.style.removeProperty(cssVar);
+		appliedTargetsRef.current.clear();
+	}, [cssVar]);
+
+	// The painted box when it disagrees with the var: CSS max-width can hold width
+	// below it, and an unset width is only ever painted.
+	const currentWidth = useCallback(() => {
+		const painted = cssTargets()
+			.map((target) => target.getBoundingClientRect().width)
+			.find((width) => width > 0);
+		const known = widthRef.current;
+		const width = painted !== undefined && (known === undefined || Math.abs(painted - known) > 0.5) ? painted : known;
+		return clamp(width ?? minValue());
+	}, [clamp, cssTargets, minValue]);
+
+	const save = useCallback(() => {
+		preferredWidthRef.current = widthRef.current;
+		window.localStorage.setItem(storageKey, String(widthRef.current));
+	}, [storageKey]);
 
 	const applyOnFrame = useCallback(
 		(next: number) => {
@@ -130,15 +157,15 @@ export function useResizable({
 	useLayoutEffect(() => {
 		const saved = Number(window.localStorage.getItem(storageKey));
 		const restored = Number.isFinite(saved) && saved > 0 ? saved : defaultWidth;
-		preferredWidthRef.current = restoreMin === undefined ? restored : Math.max(restoreMin, restored);
-		apply(preferredWidthRef.current);
+		preferredWidthRef.current = restored === undefined || restoreMin === undefined ? restored : Math.max(restoreMin, restored);
+		if (preferredWidthRef.current === undefined) clear();
+		else apply(preferredWidthRef.current);
 		return () => {
 			activeDragCleanupRef.current?.();
 			if (frameRef.current !== null) window.cancelAnimationFrame(frameRef.current);
-			for (const target of appliedTargetsRef.current) target.style.removeProperty(cssVar);
-			appliedTargetsRef.current.clear();
+			clear();
 		};
-	}, [apply, cssVar, defaultWidth, restoreMin, storageKey]);
+	}, [apply, clear, defaultWidth, restoreMin, storageKey]);
 
 	// Grow the width back toward the preferred one, and up to a `min` that rose
 	// (a measured floor), within `max`. Grow only, as on a window resize.
@@ -149,6 +176,7 @@ export function useResizable({
 			return;
 		}
 		reclampAfterDragRef.current = false;
+		if (preferredWidthRef.current === undefined || widthRef.current === undefined) return;
 		const desired = Math.max(minValue(), preferredWidthRef.current);
 		if (desired <= widthRef.current + 0.5) return;
 		const next = Math.min(maxValue(), desired);
@@ -180,13 +208,7 @@ export function useResizable({
 			const captureTarget = event.currentTarget;
 			captureTarget.setPointerCapture?.(pointerId);
 			const startX = event.clientX;
-			// Seed from the painted box when CSS max-width holds width below the var.
-			const visualWidth = cssTargets()
-				.map((target) => target.getBoundingClientRect().width)
-				.find((width) => width > 0);
-			const seedWidth =
-				visualWidth !== undefined && Math.abs(visualWidth - widthRef.current) > 0.5 ? visualWidth : widthRef.current;
-			const startWidth = Math.min(maxValue(), Math.max(minValue(), seedWidth));
+			const startWidth = currentWidth();
 			const sign = edge === "right" ? 1 : -1;
 			// Nothing is written or persisted until the width actually changes: a
 			// press, or a drag in a window too narrow to resize, must not pin the
@@ -202,10 +224,7 @@ export function useResizable({
 				flushPending();
 				document.body.classList.remove("is-resizing-x");
 				if (captureTarget.hasPointerCapture?.(pointerId)) captureTarget.releasePointerCapture(pointerId);
-				if (changed) {
-					preferredWidthRef.current = widthRef.current;
-					window.localStorage.setItem(storageKey, String(widthRef.current));
-				}
+				if (changed) save();
 				if (activeDragCleanupRef.current === finish) activeDragCleanupRef.current = null;
 				if (reclampAfterDragRef.current && !activeDragCleanupRef.current) reclamp();
 			};
@@ -216,7 +235,7 @@ export function useResizable({
 			// Collapse stays on explicit controls — `apply` clamps at `min`.
 			const onMove = (e: PointerEvent) => {
 				if (e.pointerId !== pointerId) return;
-				const next = Math.min(maxValue(), Math.max(minValue(), startWidth + sign * (e.clientX - startX)));
+				const next = clamp(startWidth + sign * (e.clientX - startX));
 				if (!changed && Math.abs(next - startWidth) < 0.5) return;
 				changed = true;
 				applyOnFrame(next);
@@ -227,7 +246,7 @@ export function useResizable({
 			window.addEventListener("blur", finish);
 			activeDragCleanupRef.current = finish;
 		},
-		[apply, applyOnFrame, cssTargets, edge, flushPending, maxValue, minValue, reclamp, storageKey],
+		[applyOnFrame, clamp, currentWidth, edge, flushPending, reclamp, save],
 	);
 
 	const onCollapsedPointerDown = useCallback(
@@ -249,10 +268,7 @@ export function useResizable({
 				flushPending();
 				document.body.classList.remove("is-resizing-x");
 				if (captureTarget.hasPointerCapture?.(pointerId)) captureTarget.releasePointerCapture(pointerId);
-				if (expanded) {
-					preferredWidthRef.current = widthRef.current;
-					window.localStorage.setItem(storageKey, String(widthRef.current));
-				}
+				if (expanded) save();
 				if (activeDragCleanupRef.current === finish) activeDragCleanupRef.current = null;
 				if (reclampAfterDragRef.current && !activeDragCleanupRef.current) reclamp();
 			};
@@ -275,15 +291,37 @@ export function useResizable({
 			window.addEventListener("blur", finish);
 			activeDragCleanupRef.current = finish;
 		},
-		[applyOnFrame, edge, expandDragThreshold, flushPending, minValue, onExpand, reclamp, storageKey],
+		[applyOnFrame, edge, expandDragThreshold, flushPending, minValue, onExpand, reclamp, save],
+	);
+
+	/** Arrow keys move a focused handle, within the same limits as a drag. */
+	const onKeyDown = useCallback(
+		(event: React.KeyboardEvent<HTMLElement>) => {
+			if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+			event.preventDefault();
+			const grows = (event.key === "ArrowRight") === (edge === "right");
+			const width = currentWidth();
+			const next = clamp(width + (grows ? KEYBOARD_STEP_PX : -KEYBOARD_STEP_PX));
+			// Against a limit nothing moves: as with a drag, that must not pin a width
+			// the window is only too narrow for right now.
+			if (Math.abs(next - width) < 0.5) return;
+			apply(next);
+			save();
+		},
+		[apply, clamp, currentWidth, edge, save],
 	);
 
 	/** Double-click the handle to reset to the default width. */
 	const onDoubleClick = useCallback(() => {
 		preferredWidthRef.current = defaultWidth;
+		if (defaultWidth === undefined) {
+			clear();
+			window.localStorage.removeItem(storageKey);
+			return;
+		}
 		apply(defaultWidth);
 		window.localStorage.setItem(storageKey, String(defaultWidth));
-	}, [apply, defaultWidth, storageKey]);
+	}, [apply, clear, defaultWidth, storageKey]);
 
-	return { onPointerDown, onCollapsedPointerDown, onDoubleClick, reclamp };
+	return { onKeyDown, onPointerDown, onCollapsedPointerDown, onDoubleClick, reclamp };
 }

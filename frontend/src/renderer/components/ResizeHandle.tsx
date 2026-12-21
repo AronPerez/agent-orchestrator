@@ -9,6 +9,8 @@
  *   nearest to it, so insets, paddings and the hit strip's own offset can never pull the
  *   line off the edge. It is wider than the hairline so it reads over it, and straddles
  *   it evenly. Without an edge it falls back to the strip's center.
+ * - A handle the keyboard can move (role="separator", tabIndex) shows the same line, in the
+ *   focus color, while it has keyboard focus.
  * - useResizable is the ONLY width integrator; this strip just forwards pointer events.
  */
 import { useRef } from "react";
@@ -59,33 +61,39 @@ export function resizeLineSpan(handle: Pick<DOMRect, "top" | "bottom">, edge: Pi
 	};
 }
 
-export function ResizeHandle({ className, side, edge, span: panelSpan, lineCenter, onPointerEnter, ...props }: ResizeHandleProps) {
+export function ResizeHandle({ className, side, edge, span: panelSpan, lineCenter, onPointerEnter, onFocus, ...props }: ResizeHandleProps) {
 	const lineRef = useRef<HTMLSpanElement>(null);
+	// Measured as the line appears, so it follows the edge wherever layout put it.
+	const placeLine = (element: HTMLElement) => {
+		const target = edge?.();
+		const line = lineRef.current;
+		if (!target || !line) return;
+		const handle = element.getBoundingClientRect();
+		const panel = target.getBoundingClientRect();
+		const span = resizeLineSpan(handle, panelSpan?.() ?? panel);
+		const center = lineCenter?.();
+		line.style.left = `${center == null ? resizeLineLeft(handle, panel) : center - RESIZE_LINE_WIDTH_PX / 2 - handle.left}px`;
+		line.style.top = `${span.top}px`;
+		line.style.bottom = `${span.bottom}px`;
+	};
 	return (
 		<div
 			data-side={side}
 			data-slot="resize-handle"
 			data-testid="resize-handle"
 			className={cn(
-				"group/resize absolute inset-y-0 z-[5] w-[length:var(--size-resize-handle)] cursor-col-resize touch-none",
+				"group/resize absolute inset-y-0 z-[5] w-[length:var(--size-resize-handle)] cursor-col-resize touch-none focus-visible:outline-none",
 				side === "right" && "right-[calc(-1*var(--size-resize-handle-offset))]",
 				side === "left" && "left-[calc(-1*var(--size-resize-handle-offset))]",
 				className,
 			)}
 			onPointerEnter={(event) => {
-				// Measured as the line appears, so it follows the edge wherever layout put it.
-				const target = edge?.();
-				const line = lineRef.current;
-				if (target && line) {
-					const handle = event.currentTarget.getBoundingClientRect();
-					const panel = target.getBoundingClientRect();
-					const span = resizeLineSpan(handle, panelSpan?.() ?? panel);
-					const center = lineCenter?.();
-					line.style.left = `${center == null ? resizeLineLeft(handle, panel) : center - RESIZE_LINE_WIDTH_PX / 2 - handle.left}px`;
-					line.style.top = `${span.top}px`;
-					line.style.bottom = `${span.bottom}px`;
-				}
+				placeLine(event.currentTarget);
 				onPointerEnter?.(event);
+			}}
+			onFocus={(event) => {
+				placeLine(event.currentTarget);
+				onFocus?.(event);
 			}}
 			{...props}
 		>
@@ -94,7 +102,7 @@ export function ResizeHandle({ className, side, edge, span: panelSpan, lineCente
 				aria-hidden="true"
 				data-resize-line=""
 				// oxlint-disable-next-line ao/no-hover-motion, ao/no-decorative-gradient -- the grip's hover line (DESIGN.md §3): it grows in and fades out at both ends; it is an indicator, not a control that moves
-				className="pointer-events-none absolute inset-y-5 left-[calc(50%-1px)] w-0.5 [--resize-line:color-mix(in_oklab,var(--color-foreground)_28%,transparent)] bg-[linear-gradient(to_bottom,transparent,var(--resize-line),transparent)] origin-center scale-y-90 opacity-0 transition-[opacity,scale] duration-fast ease-out group-hover/resize:scale-y-100 group-hover/resize:opacity-100 motion-reduce:transition-none"
+				className="pointer-events-none absolute inset-y-5 left-[calc(50%-1px)] w-0.5 [--resize-line:color-mix(in_oklab,var(--color-foreground)_28%,transparent)] bg-[linear-gradient(to_bottom,transparent,var(--resize-line),transparent)] origin-center scale-y-90 opacity-0 transition-[opacity,scale] duration-fast ease-out group-hover/resize:scale-y-100 group-hover/resize:opacity-100 group-focus-visible/resize:scale-y-100 group-focus-visible/resize:opacity-100 group-focus-visible/resize:bg-ring group-focus-visible/resize:bg-none motion-reduce:transition-none"
 			/>
 		</div>
 	);

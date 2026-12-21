@@ -268,6 +268,22 @@ describe("useResizable", () => {
 			expect(window.localStorage.getItem("test-resizable-w")).toBe("100");
 		});
 
+		it("keeps the preferred width when a key pushes against a limit that is only narrow for now", async () => {
+			window.localStorage.setItem("test-resizable-w", "400");
+			cap = 900;
+			const { result } = renderHook(() =>
+				useResizable({ cssVar: "--test-resizable-w", storageKey: "test-resizable-w", min: 100, max, edge: "right", reclampOnWindowResize: true }),
+			);
+			// The window narrows: CSS max-width holds the paint, a fraction of a pixel off the limit.
+			resizeWindow(300);
+			vi.spyOn(document.documentElement, "getBoundingClientRect").mockReturnValue({ width: 299.98 } as DOMRect);
+			act(() => result.current.onKeyDown(key("ArrowRight")));
+			expect(window.localStorage.getItem("test-resizable-w")).toBe("400");
+			vi.restoreAllMocks();
+			resizeWindow(900);
+			await waitFor(() => expect(widthVar()).toBe("400px"));
+		});
+
 		it("leaves every other key alone", () => {
 			const { result } = setup();
 			const up = key("ArrowUp");

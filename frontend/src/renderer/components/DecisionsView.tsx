@@ -4,7 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { useMinuteClock } from "@aoagents/product-ui";
-import { ChevronsDownUp, ChevronsUpDown, FolderTree, ListChecks } from "@/components/app-icons";
+import { ChevronsDownUp, ChevronsUpDown, FolderTree, ListChecks, PanelLeft } from "@/components/app-icons";
 import { useDecisionFolds } from "../hooks/useDecisionFolds";
 import { useDecisionBoard, useDecisionSearch } from "../hooks/useDecisionInbox";
 import { apiErrorRequestId } from "../lib/api-client";
@@ -12,6 +12,7 @@ import { decisionArchiveEntries, type DecisionArchiveScope } from "../lib/decisi
 import { buildDecisionBoard, DECISION_LANES } from "../lib/decision-board";
 import type { DecisionsSearch } from "../lib/decisions-route";
 import { decisionRowFoldKey } from "../lib/decision-folds";
+import { readDecisionNeedsListHidden, writeDecisionNeedsListHidden } from "../lib/decision-needs-list";
 import { nextWaitingCall, waitingCalls } from "../lib/decision-queue";
 import { closeDecisionTab, DECISION_TABS_MAX, holdDecisionTab, keepDecisionTab, readDecisionTabs, writeDecisionTabs } from "../lib/decision-tabs";
 import { decisionScopeTree, readDecisionListHidden, resolveDecisionScope, scopeDecisionBoard, writeDecisionListHidden, type DecisionScope } from "../lib/decision-scope";
@@ -20,6 +21,7 @@ import { DecisionArchiveModal } from "./DecisionArchiveModal";
 import { DecisionCallPanel } from "./DecisionCallPanel";
 import { DecisionList } from "./DecisionList";
 import { DecisionNeedsYouList } from "./DecisionNeedsYouList";
+import { DecisionNeedsYouPane } from "./DecisionNeedsYouPane";
 import { DecisionDraftScope, DiscardDraftDialog } from "./DecisionDraftScope";
 import { DecisionPanelSlot, useDecisionPanelHosts } from "./DecisionPanelHosts";
 import { DecisionTabStrip } from "./DecisionTabStrip";
@@ -167,6 +169,12 @@ export function DecisionsView({ view, state, callId, query, project, stream, tab
 	const splitContainer = useRef<HTMLDivElement>(null);
 	const rowsPane = useRef<HTMLElement>(null);
 	const [compact, setCompact] = useState(false);
+	// The Needs you list folded to a strip beside an open request, remembered on this computer.
+	const [needsListHidden, setNeedsListHidden] = useState(readDecisionNeedsListHidden);
+	const toggleNeedsList = () => {
+		writeDecisionNeedsListHidden(!needsListHidden);
+		setNeedsListHidden(!needsListHidden);
+	};
 	const selectedIndex = useRef(0);
 	const returnToRows = useRef<{ id: string; location: string; cancelled: boolean; deferred: boolean } | undefined>(undefined);
 	const returnLocation = JSON.stringify([view, state, words, project, stream, activeTab]);
@@ -236,11 +244,14 @@ export function DecisionsView({ view, state, callId, query, project, stream, tab
 		return undefined;
 	}, [board.data, board.isError, callId, focusDecision, needsShown, returnLocation, words]);
 	useLayoutEffect(() => {
-		if (!splitShown || !compact || !callId || focusNextHeading.current === callId) return;
+		// The list gives way to the request: to all of it in a narrow pane, to a strip where the
+		// person hid it. Only opening a request from the list moves focus past that strip.
+		const listAway = compact || (needsShown && needsListHidden && focusPanel.current);
+		if (!splitShown || !listAway || !callId || focusNextHeading.current === callId) return;
 		if (!focusPanel.current && document.activeElement !== document.body && !rowsPane.current?.contains(document.activeElement)) return;
 		focusPanel.current = false;
 		document.querySelector<HTMLElement>(`[data-decision-panel-host="${CSS.escape(callId)}"] button`)?.focus();
-	}, [callId, compact, splitShown]);
+	}, [callId, compact, needsListHidden, needsShown, splitShown]);
 	// Searching, or opening a result, keeps the Needs you view, so clearing the search returns to the list.
 	const listSearch = useMemo(() => ({ view: "list" as const, ...(state ? { state } : {}) }), [state]);
 	const viewSearch = useMemo(() => (view === "needs" ? { view } : listMode ? listSearch : {}), [listMode, listSearch, view]);
@@ -345,9 +356,9 @@ export function DecisionsView({ view, state, callId, query, project, stream, tab
 	const openFromNeedsYou = useCallback((id: string) => {
 		setAnsweredInRun(undefined);
 		focusNextHeading.current = undefined;
-		focusPanel.current = compact;
+		focusPanel.current = compact || needsListHidden;
 		void navigate({ to: "/decisions", search: { view: "needs", call: id, ...scopeSearch } });
-	}, [navigate, compact, scopeSearch]);
+	}, [navigate, compact, needsListHidden, scopeSearch]);
 	const showBoard = useCallback(() => void navigate({ to: "/decisions", search: { ...scopeSearch } }), [navigate, scopeSearch]);
 
 	const showList = () => void navigate({
@@ -480,7 +491,6 @@ export function DecisionsView({ view, state, callId, query, project, stream, tab
 	else needsYouBody = <p role="status" aria-label={t("decisions.loading")} className="px-(--space-4_5) py-4 text-sm text-muted-foreground">{t("decisions.loading")}</p>;
 
 	const collectionQuery = words ? search : board;
-	const RowsPane = needsShown ? "main" : "section";
 	const collection = (
 		<div className="@container/decisions flex h-full min-w-0">
 			{/* Beside the board while there is room for both; a narrow pane keeps the board. */}
@@ -560,13 +570,25 @@ export function DecisionsView({ view, state, callId, query, project, stream, tab
 			{activeTab ? <DecisionPanelSlot host={hosts.get(activeTab)} className="min-h-0 min-w-0 flex-1" /> : null}
 			{needsShown || listMode ? (
 				<div ref={splitContainer} data-decision-needs-container={needsShown ? "" : undefined} hidden={Boolean(activeTab)} className="flex min-h-0 min-w-0 flex-1">
-					<RowsPane
-						ref={rowsPane}
-						hidden={compact && Boolean(callId)}
-						className={cn("min-h-0 min-w-0", needsShown && "overflow-auto overscroll-contain", callId && !compact ? "w-2/5 border-r border-border" : "flex-1")}
-					>
-						{needsShown ? needsYouBody : collection}
-					</RowsPane>
+					{needsShown ? (
+						<DecisionNeedsYouPane
+							paneRef={rowsPane}
+							hidden={compact && Boolean(callId)}
+							beside={Boolean(callId) && !compact}
+							collapsed={needsListHidden}
+							toggle={<TopbarIconButton label={t(needsListHidden ? "decisions.needsYou.showList" : "decisions.needsYou.hideList")} onClick={toggleNeedsList}><PanelLeft aria-hidden="true" className="size-icon-sm" /></TopbarIconButton>}
+						>
+							{needsYouBody}
+						</DecisionNeedsYouPane>
+					) : (
+						<section
+							ref={rowsPane}
+							hidden={compact && Boolean(callId)}
+							className={cn("min-h-0 min-w-0", callId && !compact ? "w-2/5 border-r border-border" : "flex-1")}
+						>
+							{collection}
+						</section>
+					)}
 					{callId && !activeTab ? (
 						<div className="flex min-h-0 min-w-0 flex-1 flex-col">
 							{compact && collectionQuery.isError ? <LoadError error={collectionQuery.error} fallback={t("decisionInbox.loadFailed")} onRetry={() => void collectionQuery.refetch()} className={REFRESH_ERROR_CLASS} /> : null}
