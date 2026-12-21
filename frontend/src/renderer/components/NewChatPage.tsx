@@ -43,10 +43,12 @@ import { LaunchSettingsBar, rememberLaunchSettings, rememberOpeningStart, type L
 import { hasProviderPermissionMode, partitionConfigOptions, TRIGGER_CLASS, TurnSettingsBar, withUltracode } from "./chat/TurnSettingsBar";
 import { SettingsOptionMenu } from "./settings/SettingsOptionMenu";
 import { fetchDevices, isPhone, mobileDevicesQueryKey } from "./settings/MobileDevicesSection";
+import { goalNeedsTimeLimit, useNewTaskGoalStore, workerGoal, type NewTaskGoalDraft } from "../stores/new-task-goal-store";
 import { useUiStore } from "../stores/ui-store";
 import { BareTopbarDragStrip } from "./BareTopbarDragStrip";
 import { CloudMark } from "./CloudMark";
 import { ProjectIcon } from "./ProjectIcon";
+import { NewTaskGoalFields } from "./NewTaskGoalFields";
 import { SessionTabsTopbar } from "./PageTopbar";
 import { useTaskLaunch, type LaunchReplay } from "./TaskComposer";
 import { agentAccountChoiceOption, agentAccountUsable, oneRowPerLogin, useAgentAccounts } from "../hooks/useAgentAccounts";
@@ -111,6 +113,19 @@ export function NewChatPage({ projectId, hostId, report }: { projectId: string; 
 	const developerMode = useUiStore((state) => state.developerMode);
 	const draftRevision = useUiStore((state) => state.newChatDraftRevision);
 	const draftScope = useMemo(() => newChatDraftScope(hostId), [hostId]);
+	const goalDraft = useNewTaskGoalStore((state) => state.drafts[hostKey]);
+	const setGoalDraft = useNewTaskGoalStore((state) => state.setDraft);
+	const [goalOpen, setGoalOpen] = useState(false);
+	if (goalDraft && !goalOpen) setGoalOpen(true);
+	// Only a project on a computer stores a worker's goal: not Cloud, no project, or a problem report.
+	const storesGoal = (isCloudProject: boolean, project: string) =>
+		!report && !isCloudProject && project !== STANDALONE_WORKSPACE_ID && project !== CLOUD_STANDALONE_WORKSPACE_ID;
+	const takesGoal = storesGoal(task.isCloudProject, projectId);
+	const goalIncomplete = takesGoal && goalNeedsTimeLimit(goalDraft);
+	const clearGoal = () => {
+		setGoalDraft(hostKey, undefined);
+		setGoalOpen(false);
+	};
 	// Drafts are kept per computer, so the typed brief follows the switch and
 	// joins any brief already waiting there. Staged attachments live on the
 	// computer that staged them and stay behind.
@@ -127,6 +142,9 @@ export function NewChatPage({ projectId, hostId, report }: { projectId: string; 
 			showGlobalToast(t("chat.draft.saveFailed"), undefined, "error");
 			return;
 		}
+		// The goal goes where its brief goes, and never over one already waiting there.
+		const nextHostKey = nextHost ?? "local";
+		if (text && goalDraft && !useNewTaskGoalStore.getState().drafts[nextHostKey]) setGoalDraft(nextHostKey, goalDraft);
 		if (attachments.length > 0) showGlobalToast(t("newTask.attachmentsStay", { count: attachments.length }));
 		void navigate({ to: "/new", search: { project: nextProject, host: nextHost }, replace: true });
 	};
@@ -443,6 +461,7 @@ export function NewChatPage({ projectId, hostId, report }: { projectId: string; 
 		if (live.detached || live.retry) return;
 		live.detached = true;
 		live.followUp = composerRef.current?.takeDraft();
+		clearGoal();
 		useUiStore.setState((state) => ({ newChatBackgroundStarts: [...state.newChatBackgroundStarts, { id: live.id, hostKey, name: live.name }] }));
 		live.release();
 		// Once the composer has settled the released send, a fresh page takes over.
@@ -477,7 +496,11 @@ export function NewChatPage({ projectId, hostId, report }: { projectId: string; 
 			}
 			const launch = taskRef.current;
 			const settings = saved?.settings ?? barRef.current;
-			const replay = saved?.replay ?? launch.launchSnapshot();
+			live.goalDraft = useNewTaskGoalStore.getState().drafts[hostKey];
+			const replay = saved?.replay ?? {
+				...launch.launchSnapshot(),
+				...(storesGoal(launch.isCloudProject, target.projectId) ? workerGoal(live.goalDraft) : undefined),
+			};
 			setLaunched(settings);
 			writePendingLaunch(hostKey, { clientMessageId, projectId: target.projectId, replay, settings });
 			// Ultracode is the one saved with the send, so a retry asks for it as the first try did.
@@ -487,6 +510,8 @@ export function NewChatPage({ projectId, hostId, report }: { projectId: string; 
 			const sessionId = await launching;
 			opening.showInSession(sessionId);
 			resolveLaunch(clientMessageId);
+			// A background start gave its goal up when it let go; what is there now is the next task's.
+			if (!live.detached) clearGoal();
 			await openSession(sessionId, brief, settings, replay.mode ?? launch.effectiveInterface, target, live);
 		} catch (error) {
 			if (live.detached) {
@@ -530,7 +555,7 @@ export function NewChatPage({ projectId, hostId, report }: { projectId: string; 
 	const sendFallback = async () => {
 		const text = readChatSessionDraft(draftScope).composer.text.trim();
 		// A second click before the page re-renders must not start it twice.
-		if (!text || fallbackInFlight.current || attachmentsPreparing) return;
+		if (!text || fallbackInFlight.current || attachmentsPreparing || goalIncomplete) return;
 		fallbackInFlight.current = true;
 		const target = { ...targetRef.current };
 		fallbackRequest.current ??= crypto.randomUUID();
@@ -538,6 +563,7 @@ export function NewChatPage({ projectId, hostId, report }: { projectId: string; 
 		const opening = openingAttachments(text, heldAttachments);
 		const brief = { clientMessageId, text: opening.text, createdAt: new Date().toISOString() };
 		const fallback = task.fallbackAction;
+		const goal = takesGoal ? workerGoal(goalDraft) : undefined;
 		// The bar shows what the fallback actually sends.
 		const settings = fallback === "bypass-permissions"
 			? barFor({ ...task.turnSettings, approvalMode: "bypass-permissions" })
@@ -547,12 +573,13 @@ export function NewChatPage({ projectId, hostId, report }: { projectId: string; 
 		setEcho(brief);
 		setLaunched(settings);
 		try {
-			const sessionId = await task.launchFallback(settings.ultracode ? withUltracode(text) : text, clientMessageId, heldAttachments);
+			const sessionId = await task.launchFallback(settings.ultracode ? withUltracode(text) : text, clientMessageId, heldAttachments, ...(goal ? [goal] : []));
 			opening.showInSession(sessionId);
 			fallbackRequest.current = undefined;
 			writeChatComposerText(draftScope, "");
 			writeChatAttachments(draftScope, []);
 			purgeFileAttachments(chatDraftScopeKey(draftScope));
+			clearGoal();
 			await openSession(sessionId, brief, settings, fallback === "tui" ? "tui" : task.effectiveInterface, target);
 		} catch (error) {
 			if (!sendIsUncertain(error)) fallbackRequest.current = undefined;
@@ -582,6 +609,10 @@ export function NewChatPage({ projectId, hostId, report }: { projectId: string; 
 	const backgroundStartCount = useUiStore((state) => state.newChatBackgroundStarts.filter((start) => start.hostKey === hostKey).length);
 	const frozen = pending || Boolean(pendingLaunch);
 	const frozenSettings = launched ?? pendingLaunch?.settings;
+	// A send whose answer was lost repeats what it was saved with, so that is what shows.
+	const savedGoal: NewTaskGoalDraft | undefined = pendingLaunch?.replay.goal
+		? { goal: pendingLaunch.replay.goal, timeboxSeconds: pendingLaunch.replay.timeboxSeconds }
+		: undefined;
 	// A saved send took a report page to its project; once settled, the report goes back.
 	useEffect(() => {
 		if (!report || frozen || projectId === STANDALONE_WORKSPACE_ID) return;
@@ -620,7 +651,7 @@ export function NewChatPage({ projectId, hostId, report }: { projectId: string; 
 		<p role="status" className="px-1 text-xs text-foreground">{task.status}</p>
 	) : task.fallbackAction ? (
 		<div className="flex items-center justify-end">
-			<Button size="sm" variant="secondary" disabled={attachmentsPreparing} onClick={() => void sendFallback()}>{task.fallbackLabel}</Button>
+			<Button size="sm" variant="secondary" disabled={attachmentsPreparing || goalIncomplete} onClick={() => void sendFallback()}>{task.fallbackLabel}</Button>
 		</div>
 	) : pendingLaunch && refusedRetry ? (
 		<p role="alert" className="px-1 text-xs text-destructive">{refusedRetry}</p>
@@ -703,6 +734,16 @@ export function NewChatPage({ projectId, hostId, report }: { projectId: string; 
 					</>
 				}
 				onSend={send}
+				composerFields={takesGoal && !pending ? (
+					<NewTaskGoalFields
+						open={frozen ? Boolean(savedGoal) : goalOpen}
+						onOpen={() => setGoalOpen(true)}
+						draft={frozen ? savedGoal : goalDraft}
+						onChange={(draft) => setGoalDraft(hostKey, draft)}
+						disabled={frozen}
+					/>
+				) : undefined}
+				composerFieldsBlocked={goalIncomplete && !frozen ? t("newTask.goalNeedsTimeLimit") : undefined}
 				busy={pending}
 				// The Cloud session started for this task is still coming up.
 				// The session's own composer controls from the start: the same bar, held
@@ -834,6 +875,7 @@ type LiveSend = {
 	resetRequested: boolean;
 	detached: boolean;
 	followUp?: ComposerHandoff;
+	goalDraft?: NewTaskGoalDraft;
 	release: () => void;
 };
 
@@ -851,12 +893,14 @@ function reportBackgroundStartFailure(t: TFunction, live: LiveSend, hostId: stri
 	const reason = uncertain ? t("newTask.backgroundStartUncertain") : apiErrorMessage(error, t("newTask.unableToStart"));
 	const restore = () => {
 		const { composer } = readChatSessionDraft(scope);
+		const goalTaken = Boolean(live.goalDraft && useNewTaskGoalStore.getState().drafts[hostId ?? "local"]);
 		const open = openNewChatComposers.get(hostId ?? "local")?.current;
 		// The action closes its toast, so a box that is not free yet brings it back with the reason.
-		if (composer.text.trim() || composer.attachments.length > 0 || open?.isEmpty() === false || open?.hasPendingAttachments?.() || composer.delivery || getChatComposerMutation(scope).pending || !writeChatComposerText(scope, text).ok) {
+		if (composer.text.trim() || composer.attachments.length > 0 || open?.isEmpty() === false || open?.hasPendingAttachments?.() || composer.delivery || getChatComposerMutation(scope).pending || goalTaken || !writeChatComposerText(scope, text).ok) {
 			reportBackgroundStartFailure(t, live, hostId, text, error, true);
 			return;
 		}
+		if (live.goalDraft) useNewTaskGoalStore.getState().setDraft(hostId ?? "local", live.goalDraft);
 		useUiStore.setState((state) => ({ newChatDraftRevision: state.newChatDraftRevision + 1 }));
 		useUiStore.getState().requestNewTask(live.projectId, hostId, { report: live.report });
 	};

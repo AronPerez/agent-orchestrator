@@ -380,6 +380,7 @@ export const ChatComposer = memo(function ChatComposer({
 	holdAttachments,
 	onHeldAttachmentsChange,
 	attachmentsRefusal,
+	fields,
 	settings,
 	addMenuItems,
 	artifactPicker,
@@ -523,6 +524,8 @@ export const ChatComposer = memo(function ChatComposer({
 	 * this reason, and nothing is sent until they are removed.
 	 */
 	attachmentsRefusal?: string;
+	/** Drawn inside the box between the text and the toolbar, e.g. a new task's goal. */
+	fields?: ReactNode;
 	/** A contextual prompt shown before an otherwise empty conversation begins. */
 	emptyPlaceholder?: string;
 	/** A proposed next message, kept out of the draft until accepted with Tab. */
@@ -3805,6 +3808,7 @@ export const ChatComposer = memo(function ChatComposer({
 					</p>
 				) : null}
 
+				{fields}
 				<div className="flex h-7 items-center gap-1">
 					<div role="group" aria-label="Message tools" className="flex min-w-0 flex-1 items-center gap-1">
 						{canAttach ? (

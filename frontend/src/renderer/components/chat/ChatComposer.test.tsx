@@ -3733,6 +3733,38 @@ describe("attachments", () => {
 
 /* ---- disabled and busy states ------------------------------------------- */
 
+describe("fields between the text and the toolbar", () => {
+	const order = (form: HTMLElement, ...elements: HTMLElement[]) => {
+		const children = [...form.children];
+		return elements.map((element) => children.findIndex((child) => child.contains(element)));
+	};
+
+	it("draws them inside the box, after the text and before the toolbar", () => {
+		renderComposer({ fields: <p>Extra fields</p> });
+		const form = screen.getByText("Extra fields").closest("form")!;
+		const [text, fields, tools] = order(form, screen.getByRole("combobox", { name: "Message the agent" }), screen.getByText("Extra fields"), screen.getByRole("group", { name: "Message tools" }));
+		expect(text).toBeLessThan(fields!);
+		expect(tools).toBe(fields! + 1);
+	});
+
+	it("draws exactly the same box without them", () => {
+		const withoutIds = (html: string) => html.replace(/_r_[0-9a-z]+_/g, "id");
+		const { container, unmount } = render(<ChatComposer onSend={vi.fn()} fields={<p>Extra fields</p>} />);
+		screen.getByText("Extra fields").remove();
+		const emptied = withoutIds(container.innerHTML);
+		unmount();
+		expect(withoutIds(render(<ChatComposer onSend={vi.fn()} />).container.innerHTML)).toBe(emptied);
+	});
+
+	it("sends nothing while a reason holds the send back", async () => {
+		const onSend = vi.fn();
+		renderComposer({ onSend, fields: <p>Extra fields</p>, sendBlockedReason: "Add a time limit, or clear the goal." });
+		await typeAndPressInLexicalEditor(screen.getByRole("combobox", { name: "Message the agent" }), "Add a filter", "Enter");
+		expect(onSend).not.toHaveBeenCalled();
+		expect(screen.getByRole("button", { name: /send/i })).toBeDisabled();
+	});
+});
+
 describe("unavailable states", () => {
 	it("keeps approval actions available below an attached notice and queue", async () => {
 		const approve = vi.fn();
