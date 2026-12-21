@@ -3807,6 +3807,20 @@ describe("Sidebar", () => {
 		).toBe(`${SIDEBAR_MIN_WIDTH}px`);
 	});
 
+	it("keeps the resize grip out of the tab order and still under the arrow keys", () => {
+		renderSidebar();
+		const resizeHandle = screen.getByTestId("resize-handle");
+		const gap = document.querySelector<HTMLElement>('[data-slot="sidebar-gap"]')!;
+		const width = gap.style.getPropertyValue("--ao-sidebar-w");
+		resizeHandle.focus();
+		expect(resizeHandle).not.toHaveFocus();
+		expect(resizeHandle).not.toHaveAttribute("tabindex");
+		expect(resizeHandle.innerHTML).not.toMatch(/focus/);
+		for (const key of ["ArrowLeft", "ArrowRight"]) fireEvent.keyDown(resizeHandle, { key });
+		expect(gap.style.getPropertyValue("--ao-sidebar-w")).toBe(width);
+		expect(window.localStorage.getItem("ao-sidebar-w")).toBeNull();
+	});
+
 	it("persists the latest clamped width on pointer-up before the queued frame", () => {
 		renderSidebar();
 		const resizeHandle = screen.getByTestId("resize-handle");
