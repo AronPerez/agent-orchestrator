@@ -124,6 +124,57 @@ func TestDecisionWaitHistoryInvalidationAndRestart(t *testing.T) {
 	})
 }
 
+type interruptedReadLedger struct {
+	*sqlite.Store
+	db        *sql.DB
+	interrupt func()
+}
+
+func (l interruptedReadLedger) DecisionWaitPage(ctx context.Context, _ string, _ domain.DecisionVector, _ domain.DecisionHeads, _ *domain.DecisionWaitState, _, _ int, _ time.Time) (domain.DecisionWaitSnapshot, error) {
+	tx, err := l.db.BeginTx(ctx, nil)
+	if err != nil {
+		return domain.DecisionWaitSnapshot{}, err
+	}
+	l.interrupt()
+	<-ctx.Done()
+	for err = tx.Commit(); !errors.Is(err, sql.ErrTxDone); err = tx.Commit() {
+		time.Sleep(time.Millisecond)
+	}
+	return domain.DecisionWaitSnapshot{}, err
+}
+
+func TestDecisionWaitInterruptedReadReportsOnlyTheCallersCancel(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		callerCancels bool
+		want          error
+	}{
+		{"caller_cancels", true, context.Canceled},
+		{"read_budget_expires", false, sql.ErrTxDone},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "read.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			ledger := interruptedReadLedger{Store: sqlitetest.MustOpen(t), db: db, interrupt: func() {
+				if tc.callerCancels {
+					cancel()
+				}
+			}}
+			ledger.SetDecisionWaitAvailable(true)
+			server := decisionsync.NewServer(decisionsync.ServerDeps{Ledger: ledger, HostID: "h_peer"})
+			_, err = server.Exchange(ctx, "h_y", decisionsync.ExchangeRequest{Protocol: 2, HostID: "h_y", WaitSeconds: 25})
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("interrupted read err=%v want=%v", err, tc.want)
+			}
+		})
+	}
+}
+
 func TestDecisionWaitPagingAndCanonicalTimes(t *testing.T) {
 	ctx := context.Background()
 	local, peer := newArchivedWaitStores(t, 22)
