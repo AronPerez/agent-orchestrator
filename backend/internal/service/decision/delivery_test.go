@@ -339,8 +339,6 @@ func TestDelivererKeepsTheAnswerWhileOwnerAndOrchestratorAreStopped(t *testing.T
 	}
 }
 
-// Nobody can take the answer until its owner is resumed, so the daemon log says
-// so once for each answer instead of on every retry.
 func TestDelivererLogsOncePerAnswerThatWaitsForAStoppedOwner(t *testing.T) {
 	const waiting = "decision answer waits for its stopped session"
 	fixture := newDecisionService(t)
@@ -377,8 +375,8 @@ func TestDelivererLogsOncePerAnswerThatWaitsForAStoppedOwner(t *testing.T) {
 	if pending, err := deliverer.RunDue(context.Background()); err != nil || pending != 0 || len(messenger.messages) != 1 {
 		t.Fatalf("resumed RunDue() pending=%d messages=%+v err=%v", pending, messenger.messages, err)
 	}
-	if _, err := deliverer.RunDue(context.Background()); err != nil || len(deliverer.waitLogged) != 0 {
-		t.Fatalf("still remembers %v after delivery, err=%v", deliverer.waitLogged, err)
+	if _, err := deliverer.RunDue(context.Background()); err != nil || len(deliverer.waits) != 0 {
+		t.Fatalf("still remembers %v after delivery, err=%v", deliverer.waits, err)
 	}
 }
 
@@ -420,6 +418,204 @@ func TestDelivererStopsRetryingOnceTheStoppedOwnerIsTerminated(t *testing.T) {
 	if got := getDecisionCall(t, fixture, call.ID).Delivery; got != domain.DecisionDeliveryNoSession {
 		t.Fatalf("delivery after termination = %q, want no_session", got)
 	}
+}
+
+const operationLimitLog = "decision answer no longer waits for a session operation"
+
+type operationDelivery struct {
+	t         *testing.T
+	fixture   decisionServiceFixture
+	messenger *fakeDecisionMessenger
+	deliverer *Deliverer
+	clock     time.Time
+	logs      bytes.Buffer
+}
+
+func newOperationDelivery(t *testing.T) *operationDelivery {
+	d := &operationDelivery{t: t, fixture: newDecisionService(t), messenger: newFakeDecisionMessenger()}
+	// A day after the answers: neither an answer's age nor another machine's clock may count.
+	d.clock = time.UnixMilli(5_000_000).UTC().Add(24 * time.Hour)
+	d.restart()
+	return d
+}
+
+func (d *operationDelivery) restart() {
+	d.deliverer = newTestDeliverer(d.fixture.store, d.messenger, "h_a")
+	d.deliverer.now = func() time.Time { return d.clock }
+	d.deliverer.log = slog.New(slog.NewTextHandler(&d.logs, nil))
+}
+
+func (d *operationDelivery) pass(wait time.Duration, owner domain.SessionID, ownerErr error, wantPending int) {
+	d.t.Helper()
+	d.clock = d.clock.Add(wait)
+	delete(d.messenger.errs, owner)
+	if ownerErr != nil {
+		d.messenger.errs[owner] = fmt.Errorf("send failed: %w", ownerErr)
+	}
+	pending, err := d.deliverer.RunDue(context.Background())
+	if err != nil || pending != wantPending {
+		d.t.Fatalf("RunDue() pending=%d err=%v, want pending=%d; messages=%+v", pending, err, wantPending, d.messenger.messages)
+	}
+}
+
+func (d *operationDelivery) wantSentTo(sessions ...domain.SessionID) {
+	d.t.Helper()
+	got := make([]domain.SessionID, 0, len(d.messenger.messages))
+	for _, message := range d.messenger.messages {
+		got = append(got, message.session)
+	}
+	if fmt.Sprint(got) != fmt.Sprint(sessions) {
+		d.t.Fatalf("answer sent to %v, want %v", got, sessions)
+	}
+}
+
+func (d *operationDelivery) wantLimitLogs(want int) {
+	d.t.Helper()
+	if got := strings.Count(d.logs.String(), operationLimitLog); got != want {
+		d.t.Fatalf("limit log lines = %d, want %d:\n%s", got, want, d.logs.String())
+	}
+}
+
+func TestDelivererFallsBackOnceWhenAnOperationOutlastsTheLimit(t *testing.T) {
+	d := newOperationDelivery(t)
+	w1, orch := d.fixture.w1, d.fixture.orch
+	call := answeredCall(t, d.fixture, w1)
+
+	d.pass(0, w1, ErrSessionBusy, 1)
+	d.pass(operationLimit-time.Second, w1, ErrSessionBusy, 1)
+	d.wantSentTo()
+	d.wantLimitLogs(0)
+
+	d.pass(time.Second, w1, ErrSessionBusy, 0)
+	d.wantSentTo(orch)
+	d.wantLimitLogs(1)
+	if stored := getDecisionCall(t, d.fixture, call.ID); stored.Delivery != domain.DecisionDeliverySent || stored.DeliveredTo != orch || !stored.DeliveredFallback {
+		t.Fatalf("stored fallback = %+v", stored)
+	}
+
+	d.pass(time.Minute, w1, nil, 0)
+	d.restart()
+	d.pass(time.Minute, w1, nil, 0)
+	d.wantSentTo(orch)
+	d.wantLimitLogs(1)
+}
+
+func TestDelivererSendsToTheOwnerWhenTheOperationEndsJustBeforeTheLimit(t *testing.T) {
+	d := newOperationDelivery(t)
+	w1 := d.fixture.w1
+	call := answeredCall(t, d.fixture, w1)
+	d.pass(0, w1, ErrSessionBusy, 1)
+	d.pass(operationLimit-time.Second, w1, nil, 0)
+	d.pass(time.Minute, w1, nil, 0)
+	d.wantSentTo(w1)
+	d.wantLimitLogs(0)
+	if stored := getDecisionCall(t, d.fixture, call.ID); stored.DeliveredTo != w1 || stored.DeliveredFallback {
+		t.Fatalf("stored call = %+v", stored)
+	}
+}
+
+func TestDelivererPrefersAnOwnerWhoseOperationEndedAfterTheLimit(t *testing.T) {
+	d := newOperationDelivery(t)
+	w1 := d.fixture.w1
+	answeredCall(t, d.fixture, w1)
+	d.pass(0, w1, ErrSessionBusy, 1)
+	d.messenger.errs[d.fixture.orch] = errors.New("composer busy")
+	d.pass(operationLimit, w1, ErrSessionBusy, 1)
+	d.wantLimitLogs(1)
+	d.pass(time.Minute, w1, nil, 0)
+	d.wantSentTo(w1)
+}
+
+func TestDelivererCountsEachOperationFromItsOwnFirstRefusal(t *testing.T) {
+	d := newOperationDelivery(t)
+	w1, orch := d.fixture.w1, d.fixture.orch
+	answeredCall(t, d.fixture, w1)
+	d.pass(0, w1, ErrSessionBusy, 1)
+	d.pass(operationLimit-time.Second, w1, errors.New("composer busy"), 1)
+	d.pass(time.Second, w1, ErrSessionBusy, 1)
+	d.pass(operationLimit-time.Second, w1, ErrSessionBusy, 1)
+	d.wantSentTo()
+	d.wantLimitLogs(0)
+	d.pass(time.Second, w1, ErrSessionBusy, 0)
+	d.wantSentTo(orch)
+	d.wantLimitLogs(1)
+}
+
+func TestDelivererCountsAnOperationAgainAfterADaemonRestart(t *testing.T) {
+	d := newOperationDelivery(t)
+	w1, orch := d.fixture.w1, d.fixture.orch
+	answeredCall(t, d.fixture, w1)
+	d.pass(0, w1, ErrSessionBusy, 1)
+	d.pass(operationLimit-time.Second, w1, ErrSessionBusy, 1)
+
+	d.restart()
+	d.pass(time.Hour, w1, ErrSessionBusy, 1)
+	d.pass(operationLimit-time.Second, w1, ErrSessionBusy, 1)
+	d.wantSentTo()
+	d.pass(time.Second, w1, ErrSessionBusy, 0)
+	d.wantSentTo(orch)
+	d.wantLimitLogs(1)
+}
+
+func TestDelivererCountsAChangedAnswerFromItsOwnFirstRefusal(t *testing.T) {
+	d := newOperationDelivery(t)
+	w1, orch := d.fixture.w1, d.fixture.orch
+	call := answeredCall(t, d.fixture, w1)
+	d.pass(0, w1, ErrSessionBusy, 1)
+	d.pass(operationLimit-time.Second, w1, ErrSessionBusy, 1)
+	changed, err := d.fixture.service.Answer(context.Background(), Actor{Surface: domain.RequestSurfaceCLI}, call.ID, AnswerInput{
+		Choice: domain.DecisionChoiceOption, Option: 2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	d.pass(time.Second, w1, ErrSessionBusy, 1)
+	d.wantSentTo()
+	d.pass(operationLimit, w1, ErrSessionBusy, 0)
+	d.wantSentTo(orch)
+	if got := d.messenger.messages[0].entryID; got != changed.StandingEntryID {
+		t.Fatalf("sent entry %q, want the changed answer %q", got, changed.StandingEntryID)
+	}
+}
+
+func TestDelivererKeepsAnAnswerPastTheLimitWhenNobodyElseCanTakeIt(t *testing.T) {
+	d := newOperationDelivery(t)
+	loose := d.fixture.loose
+	call := answeredCall(t, d.fixture, loose)
+	d.pass(0, loose, ErrSessionBusy, 1)
+	d.logs.Reset()
+	for range 3 {
+		d.pass(operationLimit, loose, ErrSessionBusy, 1)
+	}
+	d.wantLimitLogs(1)
+	if got := strings.Count(d.logs.String(), "\n"); got != 1 {
+		t.Fatalf("log lines past the limit = %d, want 1:\n%s", got, d.logs.String())
+	}
+	if got := getDecisionCall(t, d.fixture, call.ID).Delivery; got != domain.DecisionDeliveryPending {
+		t.Fatalf("delivery past the limit = %q, want pending", got)
+	}
+	d.pass(time.Minute, loose, nil, 0)
+	d.wantSentTo(loose)
+}
+
+func TestDelivererNeverSendsAPlanApprovalElsewhereWhenAnOperationIsStuck(t *testing.T) {
+	d := newOperationDelivery(t)
+	w1 := d.fixture.w1
+	if updated, err := d.fixture.store.SetSessionPlanFirstState(context.Background(), w1, domain.PlanFirstPending); err != nil || !updated {
+		t.Fatalf("set plan-first state: updated=%v err=%v", updated, err)
+	}
+	call := answeredPlanFirstCall(t, d.fixture, w1, 1, "")
+	d.pass(0, w1, ErrSessionBusy, 1)
+	d.pass(operationLimit, w1, ErrSessionBusy, 1)
+	d.pass(operationLimit, w1, ErrSessionBusy, 1)
+	d.wantSentTo()
+	d.wantLimitLogs(1)
+	if got := getDecisionCall(t, d.fixture, call.ID).Delivery; got != domain.DecisionDeliveryPending {
+		t.Fatalf("delivery past the limit = %q, want pending", got)
+	}
+	d.pass(time.Minute, w1, nil, 0)
+	d.wantSentTo(w1)
 }
 
 func TestDelivererRetriesAfterAPassingFailure(t *testing.T) {

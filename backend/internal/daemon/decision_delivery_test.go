@@ -47,18 +47,18 @@ func TestDecisionMessengerSendsAsThePersonAndNamesEndedSessions(t *testing.T) {
 
 	busy := errors.New("composer busy")
 	sender.err = busy
-	if err := messenger.DeliverAsPerson(context.Background(), "w-1", "hello", "dent-1", at); !errors.Is(err, busy) || errors.Is(err, decisionsvc.ErrSessionEnded) {
+	if err := messenger.DeliverAsPerson(context.Background(), "w-1", "hello", "dent-1", at); !errors.Is(err, busy) || errors.Is(err, decisionsvc.ErrSessionBusy) || errors.Is(err, decisionsvc.ErrSessionEnded) {
 		t.Fatalf("DeliverAsPerson(other) = %v", err)
 	}
 
 	sender.err = fmt.Errorf("send failed: %w", sessionmanager.ErrResumeInProgress)
-	if err := messenger.DeliverAsPerson(context.Background(), "w-1", "hello", "dent-1", at); !errors.Is(err, sessionmanager.ErrResumeInProgress) || errors.Is(err, decisionsvc.ErrSessionEnded) {
-		t.Fatalf("DeliverAsPerson(resuming) = %v, want transient ErrResumeInProgress", err)
+	if err := messenger.DeliverAsPerson(context.Background(), "w-1", "hello", "dent-1", at); !errors.Is(err, sessionmanager.ErrResumeInProgress) || !errors.Is(err, decisionsvc.ErrSessionBusy) || errors.Is(err, decisionsvc.ErrSessionEnded) {
+		t.Errorf("DeliverAsPerson(resuming) = %v, want ErrSessionBusy wrapping ErrResumeInProgress", err)
 	}
 
 	sender.err = fmt.Errorf("send failed: %w", sessionmanager.ErrOperationInProgress)
-	if err := messenger.DeliverAsPerson(context.Background(), "w-1", "hello", "dent-1", at); !errors.Is(err, sessionmanager.ErrOperationInProgress) || errors.Is(err, decisionsvc.ErrSessionEnded) {
-		t.Fatalf("DeliverAsPerson(changing) = %v, want transient ErrOperationInProgress", err)
+	if err := messenger.DeliverAsPerson(context.Background(), "w-1", "hello", "dent-1", at); !errors.Is(err, sessionmanager.ErrOperationInProgress) || !errors.Is(err, decisionsvc.ErrSessionBusy) || errors.Is(err, decisionsvc.ErrSessionEnded) {
+		t.Errorf("DeliverAsPerson(changing) = %v, want ErrSessionBusy wrapping ErrOperationInProgress", err)
 	}
 
 	sender.err = fmt.Errorf("send failed: %w", sessionmanager.ErrDeliveryUnconfirmed)
