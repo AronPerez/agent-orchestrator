@@ -21,22 +21,27 @@ for everything else. Ask questions in your reply text: a surface cannot act.
 surface:
 
 1. `{"version":"1.0","createSurface":{"surfaceId":"open-prs"}}` first.
-   `surfaceId`: letters, digits, `_`, `.`, `:` or `-`. `catalogId` may be left
-   out.
+   Start `surfaceId` with an ASCII letter or digit and use up to 128 characters.
+   Later characters may also be `_`, `.`, `:` or `-`. You may omit `catalogId`.
 2. `{"version":"1.0","updateComponents":{"surfaceId":"open-prs","components":[...]}}`:
    a **flat** list. One component has the id `root`; parents name their children
    by id in `children`. Each component appears once in the tree.
+   Use each id once per update. A later update may replace a component.
+   Each update must leave a complete tree, including all referenced children.
 3. Optional `{"version":"1.0","updateDataModel":{"surfaceId":"open-prs","path":"/","value":{...}}}`
    for values that `Text.text` or a `Status.label` bind with `{"@path":"/a/b"}`.
    Literal strings are simpler; use them.
 
-Component ids use letters, digits and `_` only (`pr_table`, not `pr-table`).
-Orchestrator renames other ids and tells you, but write them right.
+Component ids use ASCII letters, digits and `_` only. Start with a letter or
+`_` and keep them to 64 characters. Orchestrator reports renames such as
+`pr-table` to `pr_table`.
 
 ## Components
 
 Every component has `id` and `component`, and may have `weight` (flex weight in
-a Row or Column) and `@accessibility` (`label`, `description`) for screen readers.
+a Row or Column) and `@accessibility` (`label`, `description`) for screen
+readers. Protocol `@accessibility` also accepts `live` (`off`, `polite`,
+`assertive`) and `hidden` (a boolean or binding).
 
 | Component | Properties |
 |---|---|
@@ -49,7 +54,8 @@ a Row or Column) and `@accessibility` (`label`, `description`) for screen reader
 
 A `status` cell is `{"state":"passed","label":"Checks passed"}`. An `entity`
 cell is `{"kind":"pullRequest","ref":"acme/app#331","label":"#331 Fix cache lock"}`.
-Any cell may instead be plain text; use `""` for an empty cell.
+Any cell may instead be plain text. Use `""` for an empty cell. Send large
+identifiers as strings to prevent rounding during JSON processing.
 
 ### Status states
 

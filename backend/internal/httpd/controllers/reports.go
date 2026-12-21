@@ -65,6 +65,8 @@ func (c *ReportsController) list(w http.ResponseWriter, r *http.Request) {
 			outputs[j] = ReportOutputResponse{Kind: string(output.Kind), Reference: output.Reference, Label: output.Label}
 		}
 		response.Reports[i] = ReportResponse{
+			WaitingOnSessionID: string(record.WaitingOnSessionID),
+
 			ID: record.ID, SessionID: string(record.SessionID), ProjectID: string(record.ProjectID),
 			State: string(record.State), Note: record.Note, Message: record.Message,
 			Outputs: outputs, CreatedAt: record.CreatedAt, RepeatCount: record.RepeatCount,
@@ -101,6 +103,8 @@ func (c *ReportsController) create(w http.ResponseWriter, r *http.Request) {
 		waitingFor = d
 	}
 	rec, err := c.Svc.Create(r.Context(), reportsvc.CreateInput{
+		WaitingOnSessionID: domain.SessionID(req.WaitingOnSessionID),
+
 		SessionID: domain.SessionID(req.SessionID), State: domain.ReportState(req.State),
 		Note: req.Note, Message: req.Message, Outputs: outputs, FollowUpID: req.FollowUpID, WaitingFor: waitingFor,
 	})

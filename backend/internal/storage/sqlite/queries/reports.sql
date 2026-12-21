@@ -3,9 +3,10 @@ INSERT INTO reports (
     id, session_id, project_id, state, note, message, created_at, available_at,
     settlement_deadline, repeat_count, verification_state, verification_evidence,
     verification_started_at, verification_completed_at, verification_workspace_revision,
-    verification_interaction_at, target_session_id, delivery_state, follow_up_id
+    verification_interaction_at, target_session_id, delivery_state, follow_up_id,
+    waiting_on_session_id
 )
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 RETURNING *;
 
 -- name: CreateReportIfAbsent :one
@@ -13,9 +14,10 @@ INSERT INTO reports (
     id, session_id, project_id, state, note, message, created_at, available_at,
     settlement_deadline, repeat_count, verification_state, verification_evidence,
     verification_started_at, verification_completed_at, verification_workspace_revision,
-    verification_interaction_at, target_session_id, delivery_state, follow_up_id
+    verification_interaction_at, target_session_id, delivery_state, follow_up_id,
+    waiting_on_session_id
 )
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO NOTHING
 RETURNING *;
 
@@ -71,6 +73,29 @@ WHERE r.state = 'done'
             OR (newer.created_at = r.created_at AND newer.id > r.id)
         )
   );
+
+-- name: ListWaitsBySessions :many
+-- One session can return several rows, all the same wait; the first began it.
+WITH wanted_session AS (
+    SELECT CAST(j.value AS TEXT) AS session_id
+    FROM json_each(?) AS j
+)
+SELECT r.session_id, r.id, r.waiting_on_session_id, r.note, r.created_at
+FROM reports r
+JOIN wanted_session ON wanted_session.session_id = r.session_id
+WHERE r.state = 'waiting' AND r.waiting_on_session_id <> ''
+  AND NOT EXISTS (
+      SELECT 1
+      FROM reports later
+      WHERE later.session_id = r.session_id
+        AND later.state <> 'silent' AND substr(later.id, 1, 13) <> 'rpt_contract_'
+        AND (later.waiting_on_session_id <> r.waiting_on_session_id OR later.note <> r.note)
+        AND (
+            later.created_at > r.created_at
+            OR (later.created_at = r.created_at AND later.id > r.id)
+        )
+  )
+ORDER BY r.created_at, r.id;
 
 -- name: ListReportedPRURLs :many
 SELECT o.reference FROM report_outputs o

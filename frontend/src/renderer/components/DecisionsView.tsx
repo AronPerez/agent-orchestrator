@@ -21,6 +21,7 @@ import { DecisionNeedsYouPane } from "./DecisionNeedsYouPane";
 import { DecisionDraftScope, DiscardDraftDialog } from "./DecisionDraftScope";
 import { DecisionPanelSlot, useDecisionPanelHosts } from "./DecisionPanelHosts";
 import { DecisionTabStrip } from "./DecisionTabStrip";
+import { decisionAnswerStands } from "./DecisionSavedCard";
 import { DecisionScopeList } from "./DecisionScopeList";
 import { DecisionSearchResults } from "./DecisionSearchResults";
 import { DecisionSyncFooter } from "./DecisionSyncFooter";
@@ -160,15 +161,26 @@ export function DecisionsView({ view, state, callId, query, project, stream, tab
 	const waiting = useMemo(() => waitingCalls(board.data?.calls ?? []), [board.data]);
 	const index = waiting.findIndex((call) => call.id === callId);
 	const [answeredInRun, setAnsweredInRun] = useState<ReadonlySet<string>>();
+	const queuedId = useRef<string | undefined>(undefined);
 	useEffect(() => {
-		if (!needsShown || !callId) setAnsweredInRun(undefined);
+		if (needsShown && callId) return;
+		setAnsweredInRun(undefined);
+		queuedId.current = undefined;
 	}, [needsShown, callId]);
 	const completed = answeredInRun?.size ?? 0;
 	const remaining = useMemo(() => answeredInRun ? waiting.filter((call) => !answeredInRun.has(call.id)) : waiting, [answeredInRun, waiting]);
-	const position = needsShown && callId && index >= 0 && !answeredInRun?.has(callId)
-		? { index: completed + 1, count: completed + remaining.length }
+	if (index >= 0) {
+		selectedIndex.current = index;
+		queuedId.current = callId;
+	}
+	const answeredTurn = callId && answeredInRun ? [...answeredInRun].indexOf(callId) : -1;
+	const answeredHere = queuedId.current === callId && Boolean(board.data?.calls.some((call) => call.id === callId && decisionAnswerStands(call)));
+	const position = needsShown && callId && (index >= 0 || answeredTurn >= 0 || answeredHere)
+		? {
+			index: (answeredTurn >= 0 ? answeredTurn : completed) + 1,
+			count: new Set([...(answeredInRun ?? []), callId, ...waiting.map((call) => call.id)]).size,
+		}
 		: undefined;
-	if (index >= 0) selectedIndex.current = index;
 	useLayoutEffect(() => {
 		const element = splitContainer.current;
 		if (!element || typeof ResizeObserver === "undefined") return;
@@ -274,24 +286,35 @@ export function DecisionsView({ view, state, callId, query, project, stream, tab
 		() => scopedModel.bands.flatMap((band) => band.rows.flatMap((row) => row.lanes.needs_you.map((card) => card.call))),
 		[scopedModel],
 	);
+	const openNextFrom = useCallback((answeredId: string) => {
+		const next = remaining.find((call) => call.id !== answeredId);
+		if (next) setAnsweredInRun((previous) => new Set(previous).add(answeredId));
+		focusNextHeading.current = next?.id;
+		focusPanel.current = false;
+		void navigate({ to: "/decisions", search: { view: "needs", ...(next ? { call: next.id } : {}), ...scopeSearch } });
+		return next;
+	}, [navigate, remaining, scopeSearch]);
 	const moveOnFrom = useCallback((answeredId: string) => {
 		const stillShowing = callId === answeredId && activeTab === undefined && words === "";
 		const heldHere = keptIds.has(answeredId) || draftsNow.current.has(answeredId);
 		if (!stillShowing || heldHere) return;
 		if (view === "needs") {
-			// From the Needs you list: every project's waiting calls, as the list shows them.
-			// After the last one the list comes back, saying nothing needs the person.
-			const next = remaining.find((call) => call.id !== answeredId);
-			if (next) setAnsweredInRun((previous) => new Set(previous).add(answeredId));
-			focusNextHeading.current = next?.id;
-			focusPanel.current = false;
-			void navigate({ to: "/decisions", search: { view: "needs", ...(next ? { call: next.id } : {}), ...scopeSearch } });
+			openNextFrom(answeredId);
 			return;
 		}
 		if (listMode && state && state !== "needs_you") return;
 		const next = nextWaitingCall(waitingOnBoard, answeredId);
 		if (next) selectCall(next.id);
-	}, [activeTab, callId, keptIds, navigate, remaining, scopeSearch, selectCall, view, waitingOnBoard, words, listMode, state]);
+	}, [activeTab, callId, keptIds, openNextFrom, selectCall, view, waitingOnBoard, words, listMode, state]);
+	const focusNothingLeft = useRef(false);
+	const continueFrom = useCallback((answeredId: string) => {
+		focusNothingLeft.current = !openNextFrom(answeredId);
+	}, [openNextFrom]);
+	useLayoutEffect(() => {
+		if (!focusNothingLeft.current || (needsShown && callId)) return;
+		focusNothingLeft.current = false;
+		rowsPane.current?.querySelector<HTMLElement>("[data-decision-nothing-waiting]")?.focus();
+	}, [callId, needsShown]);
 	const closeCallNow = useCallback(() => {
 		const closing = callId;
 		letGo.current = closing;
@@ -543,6 +566,7 @@ export function DecisionsView({ view, state, callId, query, project, stream, tab
 							navigationKey={navigationKey}
 							// A decision kept open as a tab was pinned on purpose: it stays on its receipt.
 							onAnswered={inTab ? undefined : () => moveOnFrom(id)}
+							onContinue={fromNeedsYou && keptIds.has(id) ? () => continueFrom(id) : undefined}
 							headerActions={keptIds.has(id)
 								? <span className="px-1.5 text-caption text-passive">{t("decisions.tabs.kept")}</span>
 								: kept.length >= DECISION_TABS_MAX

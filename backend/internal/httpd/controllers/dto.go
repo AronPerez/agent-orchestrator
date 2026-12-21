@@ -312,6 +312,8 @@ type DecisionDetailResponse struct {
 // loopback API, it is not cryptographic proof of worker authorship. Reports do
 // not mutate or derive authoritative session status.
 type CreateReportRequest struct {
+	WaitingOnSessionID string `json:"waitingOnSessionId,omitempty" description:"With waiting: id of the session you are waiting for, in this project on this computer."`
+
 	SessionID  string                `json:"sessionId"`
 	State      string                `json:"state,omitempty" enum:"checkpoint,needs_input,stuck,done,waiting,blocked"`
 	Note       string                `json:"note,omitempty" maxLength:"4000" description:"At most 1000 characters, or 4000 for a routine worker's done report."`
@@ -358,6 +360,8 @@ type ReportOutputResponse struct {
 
 // ReportResponse is one persisted worker claim, independent of delivery state.
 type ReportResponse struct {
+	WaitingOnSessionID string `json:"waitingOnSessionId,omitempty"`
+
 	ID           string                      `json:"id"`
 	SessionID    string                      `json:"sessionId"`
 	ProjectID    string                      `json:"projectId"`
