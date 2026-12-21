@@ -16,7 +16,7 @@ import { DecisionCallActions, decisionAcceptsAnswer } from "./DecisionCallAction
 import { DecisionOptionGrid } from "./DecisionOptionGrid";
 import { decisionMachineHost, DecisionSessionChip, DecisionText, shortSessionName } from "./DecisionReference";
 import { DecisionRequestDetails } from "./DecisionRequestDetails";
-import { decisionAnswerStands, DecisionSavedCard, savedDeliveryText } from "./DecisionSavedCard";
+import { decisionAnswerStands, DecisionContinueButton, DecisionSavedCard, savedDeliveryText } from "./DecisionSavedCard";
 import { DecisionSupportingMaterial, useLaterDecisions } from "./DecisionSupportingMaterial";
 import { DecisionStateDot, decisionStateLabel } from "./DecisionStateLabel";
 import { Button } from "./ui/button";
@@ -296,6 +296,10 @@ function DecisionCallDetail({ call, history, layout, position, onRecheck, onAnsw
 		? savedDeliveryText(call, { sync: syncStatus, machine: machineName(call.hostId), recipientAlive: decisionSessionAlive(machine, call.ownerSessionId), locale: i18n.language }, t)
 		: undefined;
 	const showsSaved = savedDelivery !== undefined;
+	const continueHadFocus = useRef(false);
+	// Only a button drawn in the same update takes the focus over, not one drawn when the call is opened again.
+	useLayoutEffect(() => { continueHadFocus.current = false; });
+	const onward = onContinue ? { open: onContinue, hadFocus: continueHadFocus } : undefined;
 	// Both take the context off the page: the review shows it above the choices, and so does changing a saved answer.
 	const contextWithChoices = reviewsChoice || showsSaved;
 	const context = call.context ? <DecisionContext key={call.id} text={call.context} parts={contextParts} machine={machine} open={openContext === call.id} onOpenChange={(open) => setOpenContext(open ? call.id : undefined)} /> : null;
@@ -364,7 +368,12 @@ function DecisionCallDetail({ call, history, layout, position, onRecheck, onAnsw
 						</p>
 					) : null}
 					{/* Below the card, Change answer and the outcome come from the call's actions; a finished call has none left. */}
-					{showsSaved && call.state === "done" ? <DecisionSavedCard call={call} delivery={savedDelivery} /> : null}
+					{showsSaved && call.state === "done" ? (
+						<div className="flex flex-col gap-3">
+							<DecisionSavedCard call={call} delivery={savedDelivery} />
+							{onward ? <div className="flex"><DecisionContinueButton onward={onward} /></div> : null}
+						</div>
+					) : null}
 					{showsSaved || decisionAcceptsAnswer(call) || call.options.length === 0 ? null : (
 						<DecisionOptionGrid options={call.options} chosen={call.choice === "option" ? call.option ?? undefined : undefined} recommendWhy={call.recommendWhy} />
 					)}
@@ -379,7 +388,7 @@ function DecisionCallDetail({ call, history, layout, position, onRecheck, onAnsw
 							{call.outcomeLink ? <SafeLink url={call.outcomeLink}>{call.outcomeLink}</SafeLink> : null}
 						</section>
 					) : null}
-					<DecisionCallActions call={call} onRecheck={onRecheck} onAnswered={onAnswered} onContinue={onContinue} navigationKey={navigationKey} reviewFirstAnswer={reviewFirstAnswer} intro={contextWithChoices ? context : null} machineLabel={machineName(call.hostId)} detailsOpen={detailsOpen} recipientEnded={recipientEnded} savedDelivery={savedDelivery} />
+					<DecisionCallActions call={call} onRecheck={onRecheck} onAnswered={onAnswered} onward={onward} navigationKey={navigationKey} reviewFirstAnswer={reviewFirstAnswer} intro={contextWithChoices ? context : null} machineLabel={machineName(call.hostId)} detailsOpen={detailsOpen} recipientEnded={recipientEnded} savedDelivery={savedDelivery} />
 				</div>
 				<section className="flex min-w-0 flex-col gap-2 border-t border-border pt-2 decision-wide:col-start-1 decision-wide:row-start-3">
 					<h3>

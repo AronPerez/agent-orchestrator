@@ -13,7 +13,7 @@ import { useDecisionDraft } from "./DecisionDraftScope";
 import { DecisionOptionGrid } from "./DecisionOptionGrid";
 import { DecisionOptionHeading } from "./DecisionOptionHeading";
 import { shortSessionName } from "./DecisionReference";
-import { answerDeliveryText, DecisionSavedCard } from "./DecisionSavedCard";
+import { answerDeliveryText, DecisionContinueButton, DecisionSavedCard, type DecisionContinue } from "./DecisionSavedCard";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
@@ -47,7 +47,7 @@ export function DecisionCallActions({
 	extraActions,
 	onRecheck,
 	onAnswered,
-	onContinue,
+	onward,
 	navigationKey,
 	reviewFirstAnswer = false,
 	recipientEnded = false,
@@ -65,8 +65,8 @@ export function DecisionCallActions({
 	 * Never called for a changed answer, or after the person starts changing it.
 	 */
 	onAnswered?: () => void;
-	/** Opens the next waiting call. Given, the saved answer's card offers it. */
-	onContinue?: () => void;
+	/** The way on from an answer that stays on screen. Given, the row below its card offers Continue. */
+	onward?: DecisionContinue;
 	navigationKey?: string;
 	reviewFirstAnswer?: boolean;
 	recipientEnded?: boolean;
@@ -140,7 +140,7 @@ export function DecisionCallActions({
 					unconfirmed={unconfirmed}
 					extraActions={extraActions}
 					onChange={stayHere}
-					onContinue={onContinue}
+					onward={onward}
 					onAnswer={(choice, note) => {
 						reset();
 						stayHere();
@@ -247,7 +247,7 @@ type AnswerFormProps = {
 	onDismiss: (note: string) => void;
 	/** The person asked to change a standing answer. */
 	onChange?: () => void;
-	onContinue?: () => void;
+	onward?: DecisionContinue;
 };
 
 /** Names a standing answer that is none of the offered options. */
@@ -277,7 +277,7 @@ function AnswerForm(props: AnswerFormProps) {
 				extraActions={props.extraActions}
 				savedDelivery={props.savedDelivery}
 				justSaved={props.justSaved}
-				onContinue={props.onContinue}
+				onward={props.onward}
 				onChange={() => {
 					props.onChange?.();
 					setChanging(true);
@@ -289,7 +289,7 @@ function AnswerForm(props: AnswerFormProps) {
 	return <AnswerChoices {...props} onKeep={answered ? () => setChanging(false) : undefined} />;
 }
 
-function StandingAnswer({ call, busy, extraActions, savedDelivery, justSaved, onChange, onContinue }: Pick<AnswerFormProps, "call" | "busy" | "extraActions" | "savedDelivery" | "justSaved" | "onContinue"> & { onChange: () => void }) {
+function StandingAnswer({ call, busy, extraActions, savedDelivery, justSaved, onChange, onward }: Pick<AnswerFormProps, "call" | "busy" | "extraActions" | "savedDelivery" | "justSaved" | "onward"> & { onChange: () => void }) {
 	const { t } = useTranslation();
 	return (
 		<section aria-label={t("decisions.answerLegend")} className="flex flex-col gap-3">
@@ -299,9 +299,7 @@ function StandingAnswer({ call, busy, extraActions, savedDelivery, justSaved, on
 					{t("decisions.changeAnswer")}
 				</Button>
 				{extraActions}
-				{savedDelivery !== undefined && onContinue ? (
-					<Button type="button" variant="secondary" size="sm" className="ml-auto" onClick={onContinue}>{t("decisions.saved.continue")}</Button>
-				) : null}
+				{savedDelivery !== undefined && onward ? <DecisionContinueButton onward={onward} /> : null}
 			</div>
 		</section>
 	);

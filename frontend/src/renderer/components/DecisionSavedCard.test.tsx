@@ -415,6 +415,41 @@ describe("Continue on a question kept open", () => {
 		expect(await screen.findByRole("heading", { level: 2, name: "Nothing needs you" })).toHaveFocus();
 	});
 
+	it("stays, focus included, and still works when the outcome arrives while the card shows", async () => {
+		const view = await keepAndSend([second]);
+		act(() => goOn()!.focus());
+		const done: DecisionCall = { ...saved, state: "done", stateLabel: "Done", outcome: "Suggestions shipped", outcomeAt: "2026-11-18T11:00:00Z" };
+		serve([done, second]);
+		await view.refresh();
+		const outcome = await screen.findByRole("region", { name: "Outcome" });
+		expect((await card()).compareDocumentPosition(goOn()!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		expect(goOn()!.compareDocumentPosition(outcome) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		expect(goOn()).toHaveFocus();
+		navigateMock.mockClear();
+		await userEvent.keyboard("{Enter}");
+		expect(navigateMock).toHaveBeenCalledWith({ to: "/decisions", search: { view: "needs", call: "dec_2" } });
+		view.show(open("dec_2"));
+		expect(await screen.findByRole("heading", { level: 2, name: second.title })).toHaveFocus();
+	});
+
+	it("does not take the focus when the question is kept open again", async () => {
+		await keepAndSend([second]);
+		act(() => goOn()!.focus());
+		// Closed without moving the focus, as a keyboard shortcut would.
+		act(() => screen.getByRole("button", { name: `Close ${waiting.title}` }).click());
+		expect(goOn()).not.toBeInTheDocument();
+		await userEvent.click(screen.getByRole("button", { name: "Keep open" }));
+		expect(goOn()).toBeInTheDocument();
+		expect(goOn()).not.toHaveFocus();
+	});
+
+	it("is not there with an outcome when the question was not kept open", async () => {
+		serve([{ ...saved, state: "done", stateLabel: "Done", outcome: "Suggestions shipped", outcomeAt: "2026-11-18T11:00:00Z" }, second]);
+		renderWith(open("dec_1"));
+		await card();
+		expect(goOn()).not.toBeInTheDocument();
+	});
+
 	it("goes while the answer is being changed, and when the question is no longer kept", async () => {
 		await keepAndSend([second]);
 		await userEvent.click(screen.getByRole("button", { name: "Change answer" }));

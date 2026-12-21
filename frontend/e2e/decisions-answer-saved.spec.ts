@@ -114,6 +114,29 @@ for (const width of [1440, 390]) {
 	});
 }
 
+test("decisions: Continue stays in place and works when the outcome arrives first @P0", async ({ page }) => {
+	const calls = askedBy(["Which empty state?", "Which delivery window?"]);
+	await openAnswering(page, calls);
+	await panel(page).getByRole("button", { name: "Keep open" }).click();
+	await panel(page).getByRole("button", { name: "Review Show suggestions" }).click();
+	await panel(page).getByRole("button", { name: "Send to Atlas" }).click();
+	const goOn = panel(page).getByRole("button", { name: "Continue", exact: true });
+	await goOn.focus();
+	const fromCard = async () => {
+		const [cardBox, button] = [await card(page).boundingBox(), await goOn.boundingBox()];
+		return { x: button!.x - cardBox!.x, y: button!.y - cardBox!.y - cardBox!.height };
+	};
+	const before = await fromCard();
+	await changeCall(page, calls[0]!, { state: "done", stateLabel: "Done", outcome: "The filter shipped", outcomeAt: "2026-12-20T16:45:00.000Z" });
+	const outcome = panel(page).getByRole("region", { name: "Outcome" });
+	await expect(outcome).toContainText("The filter shipped");
+	expect(await fromCard()).toEqual(before);
+	expect(await below(goOn, outcome)).toBe(true);
+	await expect(goOn).toBeFocused();
+	await page.keyboard.press("Enter");
+	await expect(panel(page).getByRole("heading", { level: 2, name: "Which delivery window?" })).toBeFocused();
+});
+
 test("decisions: a long answer and note wrap inside the saved card on a narrow window @P0", async ({ page }) => {
 	const [call] = askedBy(["Which empty state?"]);
 	const label = "KeepTheEmptyStateForEveryShopAndLanguage".repeat(3);

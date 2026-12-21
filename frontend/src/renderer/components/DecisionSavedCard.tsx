@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, type RefObject } from "react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { Check } from "@/components/app-icons";
@@ -6,6 +6,7 @@ import { pendingRemoteStatusText } from "../lib/decision-card-text";
 import type { DecisionCall } from "../lib/decision-inbox";
 import type { DecisionSyncStatus } from "../lib/decision-sync";
 import { shortSessionName } from "./DecisionReference";
+import { Button } from "./ui/button";
 import { Separator } from "./ui/separator";
 
 /** Where a standing answer went, in the words the board's cards use. */
@@ -71,4 +72,23 @@ export function DecisionSavedCard({ call, delivery, takeFocus = false }: {
 			<p data-decision-receipt="" className="break-words text-xs text-muted-foreground">{delivery}</p>
 		</section>
 	);
+}
+
+export type DecisionContinue = {
+	/** Opens the next waiting call. */
+	open: () => void;
+	/** True while a Continue that had the focus is being replaced: the card is drawn elsewhere once the outcome is recorded. */
+	hadFocus: RefObject<boolean>;
+};
+
+/** At the right end of the row below a saved answer's card: goes on from a question that was kept open. */
+export function DecisionContinueButton({ onward: { open, hadFocus } }: { onward: DecisionContinue }) {
+	const { t } = useTranslation();
+	const button = useRef<HTMLButtonElement>(null);
+	useLayoutEffect(() => {
+		const own = button.current;
+		if (hadFocus.current) own?.focus();
+		return () => { hadFocus.current = own !== null && document.activeElement === own; };
+	}, [hadFocus]);
+	return <Button ref={button} type="button" variant="secondary" size="sm" className="ml-auto" onClick={open}>{t("decisions.saved.continue")}</Button>;
 }
