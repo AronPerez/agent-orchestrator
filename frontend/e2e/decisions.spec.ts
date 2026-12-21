@@ -162,6 +162,9 @@ test("decisions: the sidebar count opens what needs you, an answer moves on to t
 	// The list shows where the answered call went.
 	await strip.getByRole("tab", { name: "List" }).click();
 	await expect(page.getByRole("list", { name: "List" }).getByRole("listitem")).toHaveCount(4);
+	await expect(page.locator('[data-decision-row="dec_node"]')).toContainText("Needs you");
+	await expect(page.locator('[data-decision-row="dec_auth"]')).toContainText("In progress");
+	await expect(page.locator('[data-decision-row="dec_done"]')).toContainText("Done");
 
 	// Another surface delivers the answer; the page learns from the event alone.
 	Object.assign(ledger.calls.get("dec_auth")!, { delivery: "sent", deliveredToName: "worker dec_auth" });
@@ -396,6 +399,19 @@ test("decisions: a call another machine owns says where it waits, and the footer
 	Object.assign(remote, { delivery: "sent", deliveredToName: "worker far" });
 	await emitDecision(page, "dec_far");
 	await expect(card).toContainText("Sent to worker far");
+});
+
+test("decisions: the list shows every recent done decision and opens one", async ({ page }) => {
+	const ledger = new Ledger(Array.from({ length: 5 }, (_, index) => call(`done_${index}`, `Finished ${index}`, {
+		state: "done", stateLabel: "Done", chosenLabel: "Ship it", outcome: `Outcome ${index}`, outcomeAt: iso((index + 1) * hour),
+	})));
+	await openDecisions(page, ledger);
+	const filter = page.getByRole("combobox", { name: "Decision states" });
+	await filter.click();
+	await page.getByRole("option", { name: "Done", exact: true }).click();
+	await expect(page.locator("[data-decision-row]")).toHaveCount(5);
+	await page.locator('[data-decision-row="done_4"]').click();
+	await expect(page.getByRole("complementary", { name: "Decision" }).getByRole("heading", { name: "Finished 4" })).toBeVisible();
 });
 
 test("decisions: the project and stream list narrows the decisions, survives a reload, and hides", async ({ page }) => {
