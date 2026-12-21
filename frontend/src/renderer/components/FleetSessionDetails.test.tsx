@@ -1,4 +1,5 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { appI18n } from "../i18n";
 import { FleetSessionDetails } from "./FleetSessionDetails";
@@ -103,5 +104,158 @@ describe("FleetSessionDetails", () => {
 		expect(screen.queryByRole("list")).not.toBeInTheDocument();
 		expect(get).not.toHaveBeenCalled();
 		expect(resolveHost).not.toHaveBeenCalled();
+	});
+
+	describe("goal", () => {
+		const now = new Date("2026-11-03T10:00:00Z");
+		const goal = "Add a catalogue filter and keep the existing sort order.";
+		const heading = () => screen.queryByRole("heading", { level: 3, name: "Goal" });
+
+		beforeEach(() => {
+			vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+			vi.setSystemTime(now);
+		});
+		afterEach(() => {
+			vi.useRealTimers();
+			vi.restoreAllMocks();
+			vi.unstubAllGlobals();
+		});
+
+		it("shows the goal between the parent and the work, with a time left that keeps counting", () => {
+			renderDetails({ ...worker, goal, timeboxDeadlineAt: "2026-11-03T10:45:00Z" }, "Release coordination");
+			expect(screen.getAllByRole("heading", { level: 3 }).map((item) => item.textContent)).toEqual(["Goal", "Work"]);
+			expect(screen.getByText(goal)).toBeInTheDocument();
+			expect(screen.getByText("45m left")).toBeInTheDocument();
+			act(() => vi.advanceTimersByTime(5 * 60_000));
+			expect(screen.getByText("40m left")).toBeInTheDocument();
+		});
+
+		it("says when the time has run out", () => {
+			renderDetails({ ...worker, goal, timeboxDeadlineAt: "2026-11-03T09:59:00Z" });
+			expect(screen.getByText("Timebox elapsed")).toBeInTheDocument();
+		});
+
+		it.each(["met", "blocked", "limit_hit"] as const)("shows an ended contract (%s) without a time, and runs no clock", (contractOutcome) => {
+			const interval = vi.spyOn(window, "setInterval");
+			renderDetails({ ...worker, goal, timeboxDeadlineAt: "2026-11-03T12:00:00Z", contractOutcome });
+			expect(heading()).toBeInTheDocument();
+			expect(screen.getByText(goal)).toBeInTheDocument();
+			expect(screen.queryByText(/left$|Timebox elapsed/)).not.toBeInTheDocument();
+			expect(interval).not.toHaveBeenCalled();
+		});
+
+		it("shows no goal and no verification when the session has neither", () => {
+			renderDetails({ ...worker, goal: "  ", timeboxDeadlineAt: "2026-11-03T12:00:00Z" });
+			expect(screen.getAllByRole("heading", { level: 3 }).map((item) => item.textContent)).toEqual(["Work"]);
+			expect(screen.queryByText(/left$/)).not.toBeInTheDocument();
+		});
+
+		/** jsdom has no layout: a goal of `lines` lines, cut to three while it is clamped. */
+		function layOut(initialLines: number) {
+			let lines = initialLines;
+			const observers = new Set<ResizeObserverCallback>();
+			vi.stubGlobal("ResizeObserver", class {
+				constructor(private callback: ResizeObserverCallback) {}
+				observe() { observers.add(this.callback); }
+				unobserve() {}
+				disconnect() { observers.delete(this.callback); }
+			});
+			vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(() => lines * 16);
+			vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(function (this: Element) {
+				return (this.classList.contains("line-clamp-3") ? Math.min(lines, 3) : lines) * 16;
+			});
+			return (next: number) => act(() => {
+				lines = next;
+				observers.forEach((callback) => callback([], {} as ResizeObserver));
+			});
+		}
+
+		it("opens and closes a cut goal from the keyboard", async () => {
+			layOut(5);
+			renderDetails({ ...worker, goal, timeboxDeadlineAt: "2026-11-03T12:00:00Z" });
+			const text = screen.getByText(goal);
+			const more = screen.getByRole("button", { name: "Show more" });
+			expect(text).toHaveClass("line-clamp-3");
+			expect(text).not.toHaveAttribute("title");
+			expect(more).toHaveAttribute("aria-expanded", "false");
+			expect(more).toHaveAttribute("aria-controls", text.id);
+			// Goal, then its button, then the time left.
+			expect(text.compareDocumentPosition(more) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+			expect(more.compareDocumentPosition(screen.getByText("2h left")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+			more.focus();
+			await userEvent.keyboard("{Enter}");
+			const less = screen.getByRole("button", { name: "Show less" });
+			expect(less).toHaveAttribute("aria-expanded", "true");
+			expect(less).toHaveFocus();
+			expect(text).not.toHaveClass("line-clamp-3");
+
+			await userEvent.keyboard(" ");
+			expect(screen.getByRole("button", { name: "Show more" })).toHaveAttribute("aria-expanded", "false");
+			expect(text).toHaveClass("line-clamp-3");
+		});
+
+		it("has no button when the goal fits", () => {
+			layOut(3);
+			renderDetails({ ...worker, goal });
+			expect(screen.getByText(goal)).toBeInTheDocument();
+			expect(screen.queryByRole("button", { name: /Show (more|less)/ })).not.toBeInTheDocument();
+		});
+
+		it("keeps the button of an open goal through a resize, until the goal fits", () => {
+			const resizeTo = layOut(5);
+			renderDetails({ ...worker, goal });
+			fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+			resizeTo(4);
+			expect(screen.getByRole("button", { name: "Show less" })).toHaveAttribute("aria-expanded", "true");
+			expect(screen.getByText(goal)).not.toHaveClass("line-clamp-3");
+			resizeTo(2);
+			expect(screen.queryByRole("button", { name: /Show (more|less)/ })).not.toBeInTheDocument();
+		});
+	});
+
+	describe("verification", () => {
+		const revision = "clean-revision";
+		const passed: WorkspaceSession = {
+			...worker,
+			branchState: { commits: 1, unpushed: 0, behind: 0, workspaceRevision: revision },
+			latestDoneReport: {
+				id: "report",
+				verification: {
+					state: "passed",
+					evidence: "verification/report.txt",
+					startedAt: "2026-11-03T09:00:00Z",
+					completedAt: "2026-11-03T09:05:00Z",
+					workspaceRevision: revision,
+					interactionAt: "2026-11-03T09:05:00Z",
+				},
+			},
+		};
+		const tampered: WorkspaceSession["prs"] = [{
+			url: "https://example.test/pr/45", number: 45, state: "open", ci: "passing", review: "none", mergeability: "clean", reviewComments: false, updatedAt: worker.updatedAt,
+			tamper: { headSha: "head", assessedAt: worker.updatedAt, testFilesDeleted: 2 },
+		}];
+
+		it.each([
+			["Verified", passed],
+			["Unverified", { ...passed, latestDoneReport: { id: "report" } }],
+			["Unverified", { ...passed, latestDoneReport: { ...passed.latestDoneReport!, superseded: true } }],
+			["Tampering suspected", { ...passed, prs: tampered }],
+			// Pull request facts alone are enough: no done report here.
+			["Tampering suspected", { ...worker, prs: tampered }],
+		] satisfies [string, WorkspaceSession][])("says %s in words beside a hidden icon, before the work", (label, session) => {
+			renderDetails(session);
+			expect(screen.getAllByRole("heading", { level: 3 }).map((item) => item.textContent)).toEqual(["Verification", "Work"]);
+			const marker = screen.getByText(label);
+			expect(marker.parentElement!.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
+			// The reasons and the evidence stay in the session.
+			expect(screen.queryByRole("list")).not.toBeInTheDocument();
+			expect(screen.getAllByRole("button")).toHaveLength(1);
+		});
+
+		it("comes after the goal", () => {
+			renderDetails({ ...passed, goal: "Add a catalogue filter." });
+			expect(screen.getAllByRole("heading", { level: 3 }).map((item) => item.textContent)).toEqual(["Goal", "Verification", "Work"]);
+		});
 	});
 });
