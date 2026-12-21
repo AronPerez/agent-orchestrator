@@ -3,6 +3,9 @@ package sessionmanager
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -110,5 +113,29 @@ func TestDeliverDecisionAnswerToAnExitedSessionDependsOnTheOperationInProgress(t
 				t.Fatalf("an exited session was sent the answer: %+v %v", launcher.idleMessages, launcher.relayed)
 			}
 		})
+	}
+}
+
+// The prompt and the guide state the limit in words, next to the hand-over
+// message they describe. If the limit changes, those words must change with it.
+func TestAgentsAreToldBothReasonsAnAnswerGoesToTheOrchestrator(t *testing.T) {
+	guide, err := os.ReadFile("../skillassets/using-ao/commands/decision.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	minutes := fmt.Sprintf("%.0f minutes", BackgroundStartLimit.Minutes())
+	for name, tt := range map[string]struct{ text, want string }{
+		"prompt": {
+			buildSystemPromptText(systemPromptConfig{Role: sessionPromptRoleOrchestrator}),
+			"- If the session that raised a call has ended, or has been busy for " + minutes + ", its answer goes to the project's orchestrator and begins \"Decision on a call raised by\". Carry it out or hand it to a worker, then record the outcome. If the message says the session has been busy, it may still be running: check it before you start a replacement.\n",
+		},
+		"guide": {
+			strings.Join(strings.Fields(string(guide)), " "),
+			"- `\"Decision on a call raised by\"` sends the project orchestrator the answer for a session that has ended or has been busy for " + minutes + ". A busy session may still be running: check it before you start a replacement.",
+		},
+	} {
+		if !strings.Contains(tt.text, tt.want) {
+			t.Errorf("%s is missing %q", name, tt.want)
+		}
 	}
 }

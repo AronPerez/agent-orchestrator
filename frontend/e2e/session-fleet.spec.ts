@@ -50,6 +50,69 @@ test("project fleet shows hierarchy and a session's work @T0", async ({ page }, 
 	await expect(page).toHaveURL(/sessions\/demo-needs-input/);
 });
 
+test("a session's goal, time left and verification show in its Fleet details @T0", async ({ page }) => {
+	await page.clock.setFixedTime(new Date("2026-11-20T15:00:00Z"));
+	await page.setViewportSize({ width: 1280, height: 900 });
+	await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "dark" });
+	await installFakeBridge(page);
+	await page.goto("/#/projects/ao-demo");
+	await page.getByRole("button", { name: "Fleet", exact: true }).click();
+	const panel = page.getByRole("complementary", { name: "Session details" });
+	const details = panel.getByRole("group", { name: "Selected session" });
+	const headings = details.getByRole("heading", { level: 3 });
+	const noSidewaysScroll = () => expect.poll(() => panel.evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0);
+
+	// A goal that fits has no button.
+	await page.getByRole("treeitem", { name: /^Merge README screenshot asset update, Worker/ }).click();
+	await expect(headings).toHaveText(["Goal", "Verification", "Work"]);
+	await expect(details.getByText("Replace the README screenshots with the current app.")).toBeVisible();
+	await expect(details.getByText("2h left", { exact: true })).toBeVisible();
+	await expect(details.getByText("Verified", { exact: true })).toBeVisible();
+	await expect(details.getByRole("button", { name: /^Show (more|less)$/ })).toHaveCount(0);
+	await noSidewaysScroll();
+
+	// A longer one is really cut to three lines, and opens and closes from the keyboard.
+	const longGoal = page.getByRole("treeitem", { name: /^Wait for CI on project settings copy, Worker/ });
+	await longGoal.click();
+	const goal = details.getByText(/^Rewrite the project settings copy/);
+	const lines = () => goal.evaluate((element) => Math.round(element.clientHeight / parseFloat(getComputedStyle(element).lineHeight)));
+	await expect(details.getByText("45m left", { exact: true })).toBeVisible();
+	await expect(details.getByText("Unverified", { exact: true })).toBeVisible();
+	expect(await lines()).toBe(3);
+	expect(await goal.evaluate((element) => element.scrollHeight > element.clientHeight + 1)).toBe(true);
+	await details.getByRole("button", { name: "Show more" }).focus();
+	await page.keyboard.press("Enter");
+	const showLess = details.getByRole("button", { name: "Show less" });
+	await expect(showLess).toBeFocused();
+	await expect(showLess).toHaveAttribute("aria-expanded", "true");
+	expect(await lines()).toBeGreaterThan(3);
+	await noSidewaysScroll();
+	await page.keyboard.press("Enter");
+	await expect(details.getByRole("button", { name: "Show more" })).toHaveAttribute("aria-expanded", "false");
+	expect(await lines()).toBe(3);
+
+	// Opened, then another session picked and this one again: closed.
+	await page.keyboard.press("Enter");
+	await expect(showLess).toBeVisible();
+	await page.getByRole("treeitem", { name: /^Merge README screenshot asset update, Worker/ }).click();
+	await longGoal.click();
+	await expect(details.getByRole("button", { name: "Show more" })).toBeVisible();
+
+	// A session with neither shows only its work, as before.
+	await page.getByRole("treeitem", { name: /^Build screenshot-ready dashboard data, Manager/ }).click();
+	await expect(headings).toHaveText(["Work"]);
+
+	// In a narrow window the panel covers the canvas: still no sideways scroll, even for one long word.
+	await longGoal.click();
+	await page.setViewportSize({ width: 640, height: 900 });
+	await expect(goal).toBeVisible();
+	await noSidewaysScroll();
+	const longWord = "unbroken".repeat(60);
+	await goal.evaluate((element, word) => { element.textContent = word; }, longWord);
+	await noSidewaysScroll();
+	expect(await details.getByText(longWord).evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0);
+});
+
 test("a stack keeps its state dot when Fleet is zoomed out to tiles @T0", async ({ page }) => {
 	await page.setViewportSize({ width: 1280, height: 900 });
 	await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "dark" });

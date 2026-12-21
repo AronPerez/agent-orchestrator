@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { components } from "../../api/schema";
 import type { RemoteHost } from "../hooks/useRemoteHosts";
 import { toWorkspaceSession } from "../hooks/useWorkspaceQuery";
@@ -8,25 +8,27 @@ import { LOCAL_HOST } from "../lib/hosts";
 import type { WorkspaceSession, WorkspaceSummary } from "../types/workspace";
 import { FleetOverview } from "./FleetOverview";
 
+const realDetails = vi.hoisted(() => ({ shown: false }));
 // The details block is covered in FleetSessionDetails.test.tsx; here only what
-// the tree hands it matters.
-vi.mock("./FleetSessionDetails", () => ({
-	FleetSessionDetails: (props: {
+// the tree hands it matters, unless a test asks for the real one.
+vi.mock("./FleetSessionDetails", async (importOriginal) => {
+	const { FleetSessionDetails: RealDetails } = await importOriginal<typeof import("./FleetSessionDetails")>();
+	return { FleetSessionDetails: (props: {
 		session: WorkspaceSession;
 		parentName?: string;
 		roleLabel: string;
 		statusLabel: string;
 		onOpen: () => void;
 		onClose: () => void;
-	}) => (
+	}) => realDetails.shown ? <RealDetails {...props} /> : (
 		<div role="group" aria-label={`Details for ${props.session.title}`}>
 			<p>{`${props.roleLabel} · ${props.statusLabel}`}</p>
 			<p>{props.parentName ? `Spawned by ${props.parentName}` : "No recorded parent"}</p>
 			<button type="button" onClick={props.onOpen}>Open session</button>
 			<button type="button" onClick={props.onClose}>Close details</button>
 		</div>
-	),
-}));
+	) };
+});
 
 function session(
 	id: string,
@@ -995,6 +997,48 @@ describe("FleetOverview", () => {
 		await userEvent.click(within(panel()!).getAllByRole("button", { name: "Close details" })[0]!);
 		expect(panel()).not.toBeInTheDocument();
 		expect(screen.getByRole("treeitem", { name: /^Coordinator/ })).toHaveFocus();
+	});
+
+	describe("a long goal opened in the details panel", () => {
+		beforeEach(() => {
+			realDetails.shown = true;
+			// jsdom has no layout: every clamped goal is cut.
+			vi.spyOn(Element.prototype, "scrollHeight", "get").mockReturnValue(80);
+			vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(48);
+		});
+		afterEach(() => {
+			realDetails.shown = false;
+			vi.restoreAllMocks();
+		});
+
+		async function openGoalThenPick(first: HTMLElement, second: HTMLElement) {
+			await userEvent.click(first);
+			await userEvent.click(screen.getByRole("button", { name: "Show more" }));
+			expect(screen.getByRole("button", { name: "Show less" })).toBeInTheDocument();
+			await userEvent.click(second);
+			expect(second).toHaveAttribute("aria-selected", "true");
+			expect(screen.getByRole("button", { name: "Show more" })).toHaveAttribute("aria-expanded", "false");
+		}
+
+		it("is closed again after picking another session", async () => {
+			const goal = "The same long goal on both sessions.";
+			render(<FleetOverview localWorkspaces={[workspace("project", "Project", [session("one", "First", "working", { goal }), session("two", "Second", "working", { goal })])]} onOpen={vi.fn()} />);
+			await openGoalThenPick(screen.getByRole("treeitem", { name: /^First/ }), screen.getByRole("treeitem", { name: /^Second/ }));
+		});
+
+		it("is closed again after picking the same session id on another machine", async () => {
+			const goal = "The same long goal on both machines.";
+			render(
+				<FleetOverview
+					localWorkspaces={[workspace("project", "Alpha", [session("same", "Fix cache", "working", { goal })])]}
+					onOpen={vi.fn()}
+					remoteHosts={[host("build-box", "Build box", "connected")]}
+					remoteWorkspaces={[workspace("project", "Alpha", [session("same", "Fix cache", "working", { goal, hostId: "build-box" })], { hostId: "build-box" })]}
+				/>,
+			);
+			const [local, remote] = screen.getAllByRole("treeitem", { name: /^Fix cache/ });
+			await openGoalThenPick(local!, remote!);
+		});
 	});
 
 	describe("stacks", () => {

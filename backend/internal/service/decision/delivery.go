@@ -84,6 +84,8 @@ type Deliverer struct {
 }
 
 type answerWait struct {
+	// busySince is the first of an unbroken run of busy refusals. Operations that
+	// follow each other between two passes count as one wait.
 	busySince     time.Time
 	limitLogged   bool
 	stoppedLogged bool
@@ -286,9 +288,12 @@ func (d *Deliverer) deliver(ctx context.Context, call domain.DecisionCall) (bool
 		return true, false
 	}
 	ownerCanReturn := found && !owner.IsTerminated
-	ended := !ownerCanReturn
-	if !ended {
-		err = d.messenger.DeliverAsPerson(ctx, owner.ID, DeliveryMessage(call, false), call.StandingEntryID, d.now().UTC())
+	ended, handover := !ownerCanReturn, OwnerEnded
+	if ended {
+		// If the owner comes back, only a new full limit makes it busy.
+		delete(d.waits, call.StandingEntryID)
+	} else {
+		err = d.messenger.DeliverAsPerson(ctx, owner.ID, DeliveryMessage(call, NoHandover), call.StandingEntryID, d.now().UTC())
 		outlasted := d.operationOutlasted(call, err)
 		switch {
 		case err == nil:
@@ -308,6 +313,9 @@ func (d *Deliverer) deliver(ctx context.Context, call domain.DecisionCall) (bool
 				return true, false
 			}
 			ended = true
+			if outlasted {
+				handover = OwnerBusy
+			}
 		default:
 			d.logFailure(call.ID, "send to owner", err)
 			return true, false
@@ -316,7 +324,7 @@ func (d *Deliverer) deliver(ctx context.Context, call domain.DecisionCall) (bool
 	if !ended {
 		return true, false
 	}
-	return d.deliverFallback(ctx, call, ownerCanReturn)
+	return d.deliverFallback(ctx, call, ownerCanReturn, handover)
 }
 
 func (d *Deliverer) applyPlanFirstAnswer(ctx context.Context, owner domain.SessionRecord, call domain.DecisionCall) bool {
@@ -354,7 +362,7 @@ func isPlanFirstCall(call domain.DecisionCall) bool {
 // deliverFallback sends the answer to the project's orchestrator instead.
 // ownerCanReturn says the owner has stopped but is not terminated, so it may
 // take the answer itself later.
-func (d *Deliverer) deliverFallback(ctx context.Context, call domain.DecisionCall, ownerCanReturn bool) (bool, bool) {
+func (d *Deliverer) deliverFallback(ctx context.Context, call domain.DecisionCall, ownerCanReturn bool, handover Handover) (bool, bool) {
 	var orchestrator domain.SessionRecord
 	found := false
 	if call.Raised.ProjectID != "" {
@@ -385,7 +393,15 @@ func (d *Deliverer) deliverFallback(ctx context.Context, call domain.DecisionCal
 			revoke()
 		}
 	}
-	err := d.messenger.DeliverAsPerson(ctx, orchestrator.ID, DeliveryMessage(call, true), call.StandingEntryID, d.now().UTC())
+	send := func(handover Handover) error {
+		return d.messenger.DeliverAsPerson(ctx, orchestrator.ID, DeliveryMessage(call, handover), call.StandingEntryID, d.now().UTC())
+	}
+	err := send(handover)
+	if errors.Is(err, domain.ErrClientMessageConflict) {
+		// An earlier unconfirmed attempt gave the other reason. The orchestrator's
+		// chat finds that message only by the same words.
+		err = send(handover.otherReason())
+	}
 	switch {
 	case err == nil:
 		recorded := d.record(ctx, call, domain.DecisionDeliveredPayload{

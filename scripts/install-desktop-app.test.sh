@@ -17,6 +17,18 @@ print_repo() {
 expect() {
 	[[ "$1" == "$2" ]] || { printf 'expected %q, got %q\n' "$2" "$1" >&2; exit 1; }
 }
+make_built_app() {
+	case "$(uname -m)" in arm64) arch=arm64 ;; *) arch=x64 ;; esac
+	repo="$tmp/repo"
+	mkdir -p "$repo/scripts"
+	cp "$script" "$repo/scripts/"
+	app="$repo/frontend/out/Agent Orchestrator-darwin-$arch/Agent Orchestrator.app"
+	mkdir -p "$app/Contents/MacOS"
+	printf 'plist\n' > "$app/Contents/Info.plist"
+	printf 'binary\n' > "$app/Contents/MacOS/agent-orchestrator"
+	printf '%s\n' '#!/bin/sh' 'exit 0' > "$tmp/bin/codesign"
+	chmod +x "$tmp/bin/codesign"
+}
 
 case "${1:-}" in
 	env)
@@ -56,20 +68,12 @@ case "${1:-}" in
 		# The install clones the bundle (cp -c) and falls back to a plain copy,
 		# after removing any partial clone, when cloning fails.
 		if [[ "$(uname -s)" != Darwin ]]; then printf 'PASS %s (skipped: needs macOS)\n' "$1"; exit 0; fi
-		case "$(uname -m)" in arm64) arch=arm64 ;; *) arch=x64 ;; esac
-		repo="$tmp/repo"
-		mkdir -p "$repo/scripts"
-		cp "$script" "$repo/scripts/"
-		app="$repo/frontend/out/Agent Orchestrator-darwin-$arch/Agent Orchestrator.app"
-		mkdir -p "$app/Contents/MacOS"
-		printf 'plist\n' > "$app/Contents/Info.plist"
-		printf 'binary\n' > "$app/Contents/MacOS/agent-orchestrator"
-		printf '%s\n' '#!/bin/sh' 'exit 0' > "$tmp/bin/codesign"
+		make_built_app
 		# cp: log every call; with TEST_CLONE_FAILS, leave a partial clone and fail.
 		printf '%s\n' '#!/bin/sh' 'printf "%s\n" "$*" >> "$TEST_CP_LOG"' \
 			'if [ -n "$TEST_CLONE_FAILS" ] && [ "$1" = "-cR" ]; then mkdir -p "$3/Agent Orchestrator.app/Contents"; : > "$3/Agent Orchestrator.app/Contents/partial"; exit 1; fi' \
 			'exec /bin/cp "$@"' > "$tmp/bin/cp"
-		chmod +x "$tmp/bin/codesign" "$tmp/bin/cp"
+		chmod +x "$tmp/bin/cp"
 		install_app() {
 			rm -rf "$tmp/dest" "$tmp/cp.log"; mkdir -p "$tmp/dest"
 			env PATH="$tmp/bin:$PATH" TEST_REMOTE_URL="https://github.com/AronPerez/agent-orchestrator.git" TEST_CP_LOG="$tmp/cp.log" "$@" \
@@ -84,6 +88,34 @@ case "${1:-}" in
 		expect "$(sed -n 2p "$tmp/cp.log")" "-R $app $tmp/dest/"
 		[[ ! -e "$installed/Contents/partial" ]] || { printf '%s\n' 'the partial clone was not removed before the fallback copy' >&2; exit 1; }
 		;;
-	*) printf 'Usage: %s {env|https|ssh|unknown|build|copy}\n' "$0" >&2; exit 2 ;;
+	daemon)
+		# An app-only install must still upgrade ~/.ao/host when the app launches
+		# its daemon from there, or the old daemon cannot open a migrated database.
+		if [[ "$(uname -s)" != Darwin ]]; then printf 'PASS %s (skipped: needs macOS)\n' "$1"; exit 0; fi
+		make_built_app
+		printf '%s\n' '#!/bin/sh' 'printf "%s\n" "$*" > "$TEST_SETUP_ARGS"' > "$repo/scripts/setup-self-hosted.sh"
+		printf '%s\n' '#!/bin/sh' '[ "$*" = "getenv AO_DAEMON_COMMAND" ] && printf "%s\n" "$TEST_DAEMON_COMMAND"' 'exit 0' > "$tmp/bin/launchctl"
+		chmod +x "$repo/scripts/setup-self-hosted.sh" "$tmp/bin/launchctl"
+		setup_args() {
+			local command="$1" login_item="$2"; shift 2
+			rm -rf "$tmp/dest" "${tmp:?}/home" "$tmp/setup-args"; mkdir -p "$tmp/dest" "$tmp/home/Library/LaunchAgents"
+			[[ -z "$login_item" ]] || printf '%s\n' "$login_item" > "$tmp/home/Library/LaunchAgents/dev.agent-orchestrator.env.plist"
+			env -u AO_HOST_INSTALL_DIR HOME="$tmp/home" PATH="$tmp/bin:$PATH" TEST_REMOTE_URL="https://github.com/AronPerez/agent-orchestrator.git" \
+				TEST_DAEMON_COMMAND="$command" TEST_SETUP_ARGS="$tmp/setup-args" \
+				/bin/bash "$repo/scripts/install-desktop-app.sh" --skip-build --no-launch --dest "$tmp/dest" "$@" > "$tmp/out" 2>&1 \
+				|| { cat "$tmp/out" >&2; exit 1; }
+			cat "$tmp/setup-args" 2>/dev/null || true
+		}
+		installed="$tmp/dest/Agent Orchestrator.app"
+		host_command="exec '$tmp/home/.ao/host/current/resources/daemon/ao' daemon"
+		login_item="launchctl setenv AO_DAEMON_COMMAND \"exec '\$HOME/.ao/host/current/resources/daemon/ao' daemon\""
+		expect "$(setup_args "$host_command" '' --upgrade-daemon)" "--app $installed --upgrade"
+		expect "$(setup_args '' "$login_item" --upgrade-daemon)" "--app $installed --upgrade"
+		expect "$(setup_args '' '' --upgrade-daemon)" ""
+		expect "$(setup_args 'exec /opt/custom/ao daemon' '' --upgrade-daemon)" ""
+		expect "$(setup_args "$host_command" '' --no-daemon)" ""
+		expect "$(setup_args "$host_command" '')" "--app $installed"
+		;;
+	*) printf 'Usage: %s {env|https|ssh|unknown|build|copy|daemon}\n' "$0" >&2; exit 2 ;;
 esac
 printf 'PASS %s\n' "$1"
