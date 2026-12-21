@@ -50,7 +50,7 @@ export function DecisionOptionHeading({
 				<span className="min-w-0 break-words">{label}</span>
 			</span>
 			{recommended && !bylineShown && caption ? (
-				<span id={captionDescribesChoice ? reasonId : undefined} className="break-words text-caption text-muted-foreground">
+				<span id={captionDescribesChoice ? reasonId : undefined} className="break-words text-xs text-muted-foreground">
 					{caption}
 				</span>
 			) : null}

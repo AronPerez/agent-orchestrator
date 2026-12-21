@@ -32,7 +32,7 @@ function Group({ label, children }: { label: string; children: ReactNode }) {
 	const id = useId();
 	return (
 		<section aria-labelledby={id} className="flex min-w-0 flex-col gap-2">
-			<h3 id={id} className="text-caption font-medium text-muted-foreground">{label}</h3>
+			<h4 id={id} className="text-caption font-medium text-muted-foreground">{label}</h4>
 			<div className={LIST}>{children}</div>
 		</section>
 	);
@@ -103,7 +103,7 @@ function ArtifactRow({ href, name, host }: { href: string; name: string; host: H
 	return (
 		<div className="min-w-0">
 			<Pressable className={ROW} aria-expanded={open} aria-controls={open ? previewId : undefined} disabled={!artifact} onClick={() => setOpen((value) => !value)}>
-				<Icon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
+				<Icon aria-hidden="true" className="mt-0.5 size-icon-sm shrink-0 text-muted-foreground" />
 				<span className="flex min-w-0 flex-1 flex-col gap-0.5">
 					<span className="truncate text-sm font-medium text-foreground">{name}</span>
 					<span className="truncate text-caption text-muted-foreground">
@@ -130,7 +130,7 @@ function UnavailableArtifactRow({ name }: { name: string }) {
 	const Icon = artifactIcon(name);
 	return (
 		<div className="flex min-w-0 items-start gap-2 px-3 py-2">
-			<Icon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
+			<Icon aria-hidden="true" className="mt-0.5 size-icon-sm shrink-0 text-muted-foreground" />
 			<span className="flex min-w-0 flex-1 flex-col gap-0.5">
 				<span className="truncate text-sm font-medium text-foreground">{name}</span>
 				<span className="truncate text-caption text-muted-foreground">{t("artifactLink.unavailable")}</span>
@@ -187,7 +187,7 @@ function LinkRow({ link }: { link: DecisionLink }) {
 }
 
 /** True when the call has anything to show here before later calls load. */
-export function hasDecisionMaterial(material: DecisionMaterial): boolean {
+function hasDecisionMaterial(material: DecisionMaterial): boolean {
 	return material.decisions.length + material.artifacts.length + material.pullRequests.length + material.links.length > 0;
 }
 
@@ -198,9 +198,11 @@ export function hasDecisionMaterial(material: DecisionMaterial): boolean {
  */
 export function DecisionSupportingMaterial({ material, later, host }: { material: DecisionMaterial; later: DecisionCall[]; host: HostId | undefined }) {
 	const { t } = useTranslation();
+	const id = useId();
 	if (!hasDecisionMaterial(material) && later.length === 0) return null;
 	return (
-		<div role="region" aria-label={t("decisions.material.label")} className="flex min-w-0 flex-col gap-4">
+		<section aria-labelledby={id} className="flex min-w-0 flex-col gap-3 border-t border-border pt-4">
+			<h3 id={id} className="text-control font-semibold text-foreground">{t("decisions.material.label")}</h3>
 			{material.decisions.length > 0 ? (
 				<Group label={t("decisions.material.earlier")}>
 					{material.decisions.map((id) => <EarlierDecisionRow key={id} callId={id} />)}
@@ -229,6 +231,6 @@ export function DecisionSupportingMaterial({ material, later, host }: { material
 					{material.links.map((link) => <LinkRow key={`${link.label}:${link.url}`} link={link} />)}
 				</Group>
 			) : null}
-		</div>
+		</section>
 	);
 }

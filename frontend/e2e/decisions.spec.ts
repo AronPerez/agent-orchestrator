@@ -145,7 +145,7 @@ test("decisions: the sidebar count opens what needs you, an answer moves on to t
 	const panel = page.getByRole("complementary", { name: "Decision" });
 	await expect(panel.getByRole("heading", { level: 2 })).toHaveText("Which auth scheme for the proxy?");
 	await expect(panel.getByText("1/2", { exact: true })).toBeVisible();
-	await panel.getByRole("button", { name: "Choose: Wait" }).click();
+	await panel.getByRole("button", { name: "Review Wait" }).click();
 	await expect(panel.getByRole("heading", { name: "Review your answer" })).toBeVisible();
 	await expect.poll(() => ledger.calls.get("dec_auth")?.state).toBe("needs_you");
 	await expect(panel.getByText("The requesting session is unavailable. Your answer may be sent to the project orchestrator.")).toBeVisible();
@@ -172,6 +172,7 @@ test("decisions: the sidebar count opens what needs you, an answer moves on to t
 	await expect(panel.getByRole("heading", { level: 2 })).toHaveText("Which auth scheme for the proxy?");
 	await expect(panel.getByRole("button", { name: "Change answer" })).toBeVisible();
 	await expect(panel.locator("[data-decision-receipt]")).toContainText("Sent to worker dec_auth");
+	await panel.getByRole("button", { name: "History" }).click();
 	await expect(panel.getByRole("list", { name: "History" }).getByText("Answered: Wait")).toBeVisible();
 	await expect(panel.getByRole("list", { name: "History" }).getByText("Sent to worker dec_auth")).toBeVisible();
 });
@@ -206,7 +207,7 @@ test("decisions: Needs you counts consecutive answers from any starting row", as
 	const panel = page.getByRole("complementary", { name: "Decision" });
 	await expect(panel.getByText("1/3", { exact: true })).toBeVisible();
 	for (const [title, progress] of [["First question", "2/3"], ["Second question", "3/3"]]) {
-		await panel.getByRole("button", { name: "Choose: Wait" }).click();
+		await panel.getByRole("button", { name: "Review Wait" }).click();
 		await panel.getByRole("button", { name: "Send answer" }).click();
 		await expect(panel.getByRole("heading", { level: 2 })).toHaveText(title);
 		await expect(panel.getByText(progress, { exact: true })).toBeVisible();
@@ -381,6 +382,7 @@ test("decisions: a decision made for the person has its own lane and can be over
 	await panel.getByRole("textbox", { name: "What to do instead" }).fill("Keep both open.");
 	await panel.getByRole("button", { name: "Overrule" }).click();
 	await expect(states.getByRole("listitem")).toHaveText([/Needs you\s*0/, /Decided for you\s*1/, /In progress\s*1/, /Done\s*0/]);
+	await panel.getByRole("button", { name: "History" }).click();
 	await expect(panel.getByRole("list", { name: "History" }).getByText(/Overruled/)).toBeVisible();
 	await expect(panel.getByRole("button", { name: "Record outcome" })).toBeVisible();
 	await expect(panel.getByRole("button", { name: "Send decision" })).toHaveCount(0);
@@ -747,20 +749,22 @@ test("decisions: keeps one draft through resize and returns to the right row", a
 	await page.getByRole("button", { name: "Open Choose a delivery window" }).click();
 	const panel = page.getByRole("complementary", { name: "Decision" });
 	await expect(panel.getByRole("heading", { name: "Choose a delivery window" })).toBeVisible();
-	await panel.getByRole("button", { name: "Add a note" }).click();
-	await page.getByLabel("Note for the session").fill("Check returns");
+	await panel.getByRole("button", { name: "Review Ship it, recommended" }).click();
+	await panel.getByRole("button", { name: "Add a note (optional)" }).click();
+	await page.getByLabel("Note for the session (optional)").fill("Check returns");
 	await page.setViewportSize({ width: 620, height: 900 });
 	const list = page.getByRole("list", { name: "Calls that need you" });
 	await expect(list).toBeHidden();
+	await panel.getByRole("button", { name: / session · / }).click();
 	await expect(page.getByText("session-example-0123456789", { exact: true }).filter({ visible: true })).toBeVisible();
-	await expect(page.getByLabel("Note for the session")).toHaveValue("Check returns");
+	await expect(page.getByLabel("Note for the session (optional)")).toHaveValue("Check returns");
 	await page.setViewportSize({ width: 1440, height: 900 });
 	await expect(list).toBeVisible();
-	await expect(page.getByLabel("Note for the session")).toHaveValue("Check returns");
+	await expect(page.getByLabel("Note for the session (optional)")).toHaveValue("Check returns");
 	await list.getByRole("button", { name: "Open Choose a retry interval" }).click();
 	await list.getByRole("button", { name: "Open Choose a delivery window" }).click();
-	await expect(page.getByLabel("Note for the session")).toHaveValue("Check returns");
-	await expect(page.getByRole("form", { name: "Your decision" })).toHaveCount(1);
+	await expect(page.getByLabel("Note for the session (optional)")).toHaveValue("Check returns");
+	await expect(page.getByRole("region", { name: "Review your answer" })).toHaveCount(1);
 	await panel.getByRole("button", { name: "Close decision" }).click();
 	await expect(list.getByRole("button", { name: "Open Choose a delivery window" })).toBeFocused();
 	await list.getByRole("button", { name: "Open Choose a retry interval" }).click();
@@ -804,12 +808,65 @@ test("decisions: wraps long titles and session IDs at narrow and wide widths", a
 	await page.keyboard.press("Enter");
 	const panel = page.getByRole("complementary", { name: "Decision" });
 	await expect(panel.getByRole("heading", { name: title })).toBeVisible();
+	// A narrow view keeps the details, and with them the id, behind one line, which stays open once opened.
+	await page.setViewportSize({ width: 620, height: 900 });
+	await panel.getByRole("button", { name: / session · / }).click();
 	for (const width of [1440, 1024, 1000, 760, 620, 360, 320]) {
 		await page.setViewportSize({ width, height: 900 });
 		await expect.poll(() => panel.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
 		await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 		await expect(panel.getByText(id, { exact: true }).filter({ visible: true })).toHaveCount(1);
 		const queue = page.getByRole("list", { name: "Calls that need you" });
-		await expect(queue.getByText(id, { exact: true }).filter({ visible: true })).toHaveCount(await queue.isVisible() ? 1 : 0);
+		// Read together: the queue comes and goes as the resize settles.
+		await expect.poll(async () => await queue.getByText(id, { exact: true }).filter({ visible: true }).count() === (await queue.isVisible() ? 1 : 0)).toBe(true);
 	}
+});
+
+test("decisions: the request's details sit beside the question when wide and behind one line when narrow", async ({ page }) => {
+	const ledger = new Ledger([
+		call("D-link", "Should the board link stay visible?", { links: [{ label: "Comparison", url: "https://example.com/comparison" }], recommendWhy: "You can find the board later." }),
+		call("D-plain", "Which delivery window?", { raisedAt: iso(hour) }),
+	]);
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await openDecisions(page, ledger, "/#/decisions?view=needs&call=D-link");
+	const panel = page.getByRole("complementary", { name: "Decision" });
+	const details = panel.getByRole("region", { name: "Request details" });
+	const options = panel.getByRole("list", { name: "Options" });
+	const toggle = panel.getByRole("button", { name: / session · / });
+	await expect(details).toBeVisible();
+	await expect(toggle).toBeHidden();
+	const beside = async () => {
+		const [left, right] = await Promise.all([options.boundingBox(), details.boundingBox()]);
+		return right!.x >= left!.x + left!.width && right!.y < left!.y + left!.height;
+	};
+	await expect.poll(beside).toBe(true);
+	await expect(panel.getByRole("link", { name: /Comparison/ })).toBeVisible();
+	await expect(panel.getByText("You can find the board later.")).toBeHidden();
+
+	// The question's own column comes first by keyboard.
+	await panel.getByRole("heading", { level: 2 }).focus();
+	await page.keyboard.press("Tab");
+	await expect(panel.getByRole("button", { name: "Review Ship it, recommended" })).toBeFocused();
+
+	await page.keyboard.press("Enter");
+	const review = panel.getByRole("region", { name: "Review your answer" });
+	await expect(review.getByText("You can find the board later.")).toBeVisible();
+	await expect(options).toHaveCount(0);
+	await expect(details).toBeVisible();
+	await review.getByRole("button", { name: "Back to choices" }).click();
+	await expect(panel.getByRole("button", { name: "Review Ship it, recommended" })).toBeFocused();
+
+	await page.setViewportSize({ width: 620, height: 900 });
+	await expect(details).toBeHidden();
+	await expect(toggle).toHaveAttribute("aria-expanded", "false");
+	await toggle.click();
+	await expect(details).toBeVisible();
+	await expect(panel.getByRole("link", { name: /Comparison/ })).toBeVisible();
+
+	// A call with nothing attached keeps the same column.
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await page.getByRole("button", { name: "Open Which delivery window?" }).click();
+	await expect(details).toBeVisible();
+	await expect(panel.getByRole("region", { name: "Supporting material" })).toHaveCount(0);
+	await expect.poll(beside).toBe(true);
 });

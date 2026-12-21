@@ -1,5 +1,5 @@
 import type { MouseEvent, ReactNode } from "react";
-import { FileText, MessageSquare } from "@/components/app-icons";
+import { FileText, MessageSquare, SquareTerminal } from "@/components/app-icons";
 import { useDecisionDetail } from "../hooks/useDecisionInbox";
 import { useDecisionLeave } from "../lib/decision-leave";
 import type { DecisionTextPart } from "../lib/decision-references";
@@ -30,6 +30,7 @@ export function decisionChipClass(size: DecisionChipSize = "md", className?: str
 	return cn(CHIP, COMPOSER_CHIP_LINK_CLASS, CHIP_SIZE[size], className);
 }
 
+const PLAIN_SESSION = "inline-flex max-w-full min-w-0 items-start gap-1.5 text-foreground";
 const WEB_LINK = "break-words text-markdown-link underline decoration-markdown-link/45 underline-offset-2 hover:text-markdown-link-hover";
 
 /** A page opens in a browser; anything else is a file. */
@@ -137,17 +138,18 @@ export function decisionMachineHost(machine: DecisionMachine): HostId | undefine
  * A session on the call's machine, by name. It opens the session when that
  * machine lists it, with its card on hover; otherwise it is plain text.
  */
-export function DecisionSessionChip({ machine, sessionId, children, size = "sm", icon = false }: { machine: DecisionMachine; sessionId: string; children?: ReactNode; size?: DecisionChipSize; icon?: boolean }) {
+export function DecisionSessionChip({ machine, sessionId, children, size = "sm", icon = false, plain = false }: { machine: DecisionMachine; sessionId: string; children?: ReactNode; size?: DecisionChipSize; icon?: boolean; /** The session icon and name with no chip behind them, for a row that already labels it. */ plain?: boolean }) {
 	const navigateToSession = useNavigateToSession();
 	const leave = useDecisionLeave();
 	const target = decisionSessionTarget(machine, sessionId);
 	const label = children ?? sessionId;
+	if (plain && target.kind !== "open") return <span className={PLAIN_SESSION}><SquareTerminal aria-hidden="true" className="mt-0.5 size-icon-sm shrink-0 text-muted-foreground" /><span className="min-w-0 break-words">{label}</span></span>;
 	if (target.kind !== "open") return <span className={size === "md" ? undefined : "font-medium text-foreground"}>{label}</span>;
 	const href = `ao://sessions/${encodeURIComponent(target.projectId)}/${encodeURIComponent(target.sessionId)}`;
 	return (
 		<AppLink
 			href={href}
-			className={decisionChipClass(size, "max-w-72")}
+			className={plain ? cn(PLAIN_SESSION, "rounded-xs no-underline hover:underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring") : decisionChipClass(size, "max-w-72")}
 			hoverPreview={() => <SessionLinkPreviewCard href={href} sourceHostId={target.host} />}
 			onClick={(event) => {
 				event.preventDefault();
@@ -155,8 +157,8 @@ export function DecisionSessionChip({ machine, sessionId, children, size = "sm",
 				leave(() => navigateToSession(target.projectId, target.sessionId, target.host));
 			}}
 		>
-			{icon ? <MessageSquare aria-hidden="true" className="size-icon-xs shrink-0 text-muted-foreground" /> : null}
-			<span className="truncate">{label}</span>
+			{plain ? <SquareTerminal aria-hidden="true" className="mt-0.5 size-icon-sm shrink-0 text-muted-foreground" /> : icon ? <MessageSquare aria-hidden="true" className="size-icon-xs shrink-0 text-muted-foreground" /> : null}
+			<span className={plain ? "min-w-0 break-words" : "truncate"}>{label}</span>
 		</AppLink>
 	);
 }

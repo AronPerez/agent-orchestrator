@@ -1,30 +1,26 @@
 import { useQuery } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
-import { useEffect, useMemo, useRef, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Trans, useTranslation } from "react-i18next";
-import type { TFunction } from "i18next";
-import { ArrowLeft, ShieldAlert, TriangleAlert } from "@/components/app-icons";
+import { ArrowLeft, ChevronDown, ShieldAlert, TriangleAlert } from "@/components/app-icons";
 import { useDecisionDetail } from "../hooks/useDecisionInbox";
 import { useDecisionMachine } from "../hooks/useDecisionSessionTarget";
 import { apiErrorRequestId } from "../lib/api-client";
 import type { DecisionCall, DecisionHistoryEntry } from "../lib/decision-inbox";
-import { useDecisionLeave } from "../lib/decision-leave";
-import { decisionMaterial, decisionTextParts } from "../lib/decision-references";
-import { decisionSessionChain, decisionSessionTarget, findDecisionSession, type DecisionMachine, type DecisionSessionTarget, type DecisionWorkspaceSource } from "../lib/decision-session-target";
+import { decisionMaterial, decisionTextParts, type DecisionTextPart } from "../lib/decision-references";
+import { decisionSessionTarget, type DecisionMachine, type DecisionWorkspaceSource } from "../lib/decision-session-target";
 import { decisionSyncKey, fetchDecisionSyncStatus, originFreshness, type DecisionSyncStatus } from "../lib/decision-sync";
 import { isWebLink, openLinkInSystemBrowser } from "../lib/external-link-policy";
 import { formatTimeCompact } from "../lib/format-time";
-import { projectNavigateTarget } from "../lib/navigate-to-session";
-import { getSessionStatusView } from "../lib/session-presentation";
 import { cn } from "../lib/utils";
-import { CLOUD_STANDALONE_WORKSPACE_ID, STANDALONE_WORKSPACE_ID, toSessionStatus } from "../types/workspace";
 import { DecisionCallActions, decisionAcceptsAnswer } from "./DecisionCallActions";
 import { DecisionOptionGrid } from "./DecisionOptionGrid";
 import { decisionMachineHost, DecisionSessionChip, DecisionText, shortSessionName } from "./DecisionReference";
-import { DecisionSupportingMaterial, hasDecisionMaterial, useLaterDecisions } from "./DecisionSupportingMaterial";
+import { DecisionRequestDetails } from "./DecisionRequestDetails";
+import { DecisionSupportingMaterial, useLaterDecisions } from "./DecisionSupportingMaterial";
 import { DecisionStateDot, decisionStateLabel } from "./DecisionStateLabel";
 import { Button } from "./ui/button";
 import { CloseButton } from "./ui/close-button";
+import { Pressable } from "./ui/pressable";
 import { Skeleton } from "./ui/skeleton";
 
 export type DecisionCallPanelProps = {
@@ -169,8 +165,6 @@ function RefreshError({ error, onRetry }: { error: unknown; onRetry: () => void 
 	);
 }
 
-/** States in which an answer or overrule still has to reach the owning machine. */
-const DECISION_OPEN_STATES = new Set<string>(["needs_you", "in_progress", "decided"]);
 const NO_WORKSPACES: DecisionWorkspaceSource["workspaces"] = [];
 
 /** A machine's name as this computer knows it; the id only when nothing names it. */
@@ -182,6 +176,40 @@ function machineNamer(call: DecisionCall, sync: DecisionSyncStatus | undefined):
 	};
 }
 
+/** True when another machine this computer knows carries the same name as the call's. */
+function machineNameCollides(call: DecisionCall, sync: DecisionSyncStatus | undefined, machineName: (hostId: string) => string): boolean {
+	const name = machineName(call.hostId);
+	if (!sync || !call.hostId || name === call.hostId) return false;
+	return [sync.hostId, ...sync.peers.map((peer) => peer.hostId), ...sync.origins.map((origin) => origin.hostId)]
+		.some((hostId) => hostId !== call.hostId && machineName(hostId) === name);
+}
+
+/** The states in which an answer can still have to travel. */
+const DECISION_OPEN_STATES = new Set<string>(["needs_you", "in_progress", "decided"]);
+
+/** A context longer than this, or written in paragraphs, starts cut to its first lines so the choices stay in view. */
+const LONG_CONTEXT = 280;
+
+function DecisionContext({ text, parts, machine }: { text: string; parts: readonly DecisionTextPart[]; machine: DecisionMachine }) {
+	const { t } = useTranslation();
+	const id = useId();
+	const [open, setOpen] = useState(false);
+	const long = text.length > LONG_CONTEXT || text.trim().includes("\n\n");
+	return (
+		<div className="flex flex-col items-start gap-1">
+			<div id={id} className={cn("w-full min-w-0", long && !open && "line-clamp-3")}>
+				<DecisionText parts={parts} machine={machine} className="text-sm leading-relaxed text-foreground" />
+			</div>
+			{long ? (
+				<Button type="button" size="sm" variant="quiet" aria-expanded={open} aria-controls={id} onClick={() => setOpen((value) => !value)}>
+					{t("decisions.details")}
+					<ChevronDown aria-hidden="true" className={cn("size-icon-sm transition-transform duration-(--duration-fast) motion-reduce:transition-none", open && "rotate-180")} />
+				</Button>
+			) : null}
+		</div>
+	);
+}
+
 type DetailProps = Pick<DecisionCallPanelProps, "position" | "onAnswered" | "navigationKey" | "showProjectLink" | "reviewFirstAnswer" | "autoFocusHeading" | "onHeadingFocused"> & {
 	call: DecisionCall;
 	history: DecisionHistoryEntry[];
@@ -190,10 +218,10 @@ type DetailProps = Pick<DecisionCallPanelProps, "position" | "onAnswered" | "nav
 };
 
 /**
- * The call itself. Beside the board it is one column: the question and its
- * answer, then what it rests on, then its history. Filling the page, what it
- * rests on moves to a column of its own when there is room, and the history
- * becomes a timeline. Both are the same elements in the same order, so moving
+ * The call itself: the question, its context and its answer, then a closed
+ * history. Where it came from and what it rests on sit in a column beside it
+ * when the view is wide, and behind one line under the question when it is
+ * narrow. Both layouts are the same elements in the same order, so moving
  * between them never rebuilds the answer form and loses what was typed.
  */
 function DecisionCallDetail({ call, history, layout, position, onRecheck, onAnswered, navigationKey, showProjectLink = false, reviewFirstAnswer = false, autoFocusHeading = false, onHeadingFocused }: DetailProps) {
@@ -204,14 +232,15 @@ function DecisionCallDetail({ call, history, layout, position, onRecheck, onAnsw
 		headingRef.current?.focus();
 		onHeadingFocused?.();
 	}, [autoFocusHeading, onHeadingFocused]);
+	const historyId = useId();
+	const [historyOpen, setHistoryOpen] = useState(false);
 	const exactTime = useExactTime();
 	const sync = useQuery({ queryKey: decisionSyncKey(), queryFn: ({ signal }) => fetchDecisionSyncStatus(signal) });
 	const syncStatus = Array.isArray(sync.data?.peers) ? sync.data : undefined;
-	const servingHostId = syncStatus?.hostId;
-	const remoteMachine = servingHostId && call.hostId && call.hostId !== servingHostId && DECISION_OPEN_STATES.has(call.state)
+	const machineName = machineNamer(call, syncStatus);
+	const syncMachine = syncStatus?.hostId && call.hostId && call.hostId !== syncStatus.hostId && DECISION_OPEN_STATES.has(call.state)
 		? originFreshness(call.hostId, syncStatus, new Date()).machine
 		: undefined;
-	const machineName = machineNamer(call, syncStatus);
 	const machine = useDecisionMachine(call);
 	const recipient = decisionSessionTarget(machine, call.ownerSessionId);
 	const workspaces = machine.kind === "ready" ? machine.workspaces : NO_WORKSPACES;
@@ -233,60 +262,59 @@ function DecisionCallDetail({ call, history, layout, position, onRecheck, onAnsw
 	// The recommendation leads only while the question is open; once answered, the pick does.
 	const awaitsAnswer = call.state === "needs_you" || call.state === "dismissed";
 	const reviewsChoice = reviewFirstAnswer && call.state === "needs_you" && !call.standingEntryId;
-	const details = call.context ? <DecisionText parts={contextParts} machine={machine} className="text-sm leading-relaxed text-foreground" /> : null;
+	const context = call.context ? <DecisionContext key={call.id} text={call.context} parts={contextParts} machine={machine} /> : null;
 	const page = layout === "page";
-	const wide = page && (hasDecisionMaterial(material) || later.length > 0);
+	const stateShown = !position || call.state !== "needs_you";
 	return (
 		<div className="@container/decision">
 			<div className={cn(
-				"mx-auto grid w-full grid-cols-1 items-start gap-4 px-4 py-3",
-				page && "max-w-3xl",
-				// oxlint-disable-next-line shadcn/no-arbitrary-values -- The wide reader keeps an 18rem material rail beside the question and history with an automatic first row and a flexible second row.
-				wide && "@4xl/decision:max-w-272 @4xl/decision:grid-cols-[minmax(0,1fr)_18rem] @4xl/decision:grid-rows-[auto_1fr] @4xl/decision:gap-x-8",
+				"mx-auto grid w-full grid-cols-1 gap-x-6 gap-y-4 px-4 py-4",
+				// oxlint-disable-next-line shadcn/no-arbitrary-values -- The question takes the room left beside a fluid details column and the history the height left under the answer; Tab follows the question's column first, which Tailwind has no utility for.
+				"decision-wide:grid-cols-[minmax(0,1fr)_clamp(13.75rem,28%,16.75rem)] decision-wide:grid-rows-[auto_auto_1fr] decision-wide:[reading-flow:grid-columns]",
+				page && "max-w-3xl decision-wide:max-w-272",
 			)}>
-				<div className={cn("flex min-w-0 flex-col gap-4", wide && "@4xl/decision:col-start-1 @4xl/decision:row-start-1")}>
-					<header className="flex flex-col gap-1">
-						<p className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-caption text-muted-foreground">
-							<span className="truncate">{call.projectName || call.projectId}</span>
-							{call.streamSessionId ? (
-								<>
-									<span aria-hidden="true">·</span>
-									<DecisionSessionChip machine={machine} sessionId={call.streamSessionId}>{shortSessionName(call.streamName || call.streamSessionId)}</DecisionSessionChip>
-								</>
-							) : null}
-						</p>
-						<div className="mt-1 flex items-baseline justify-between gap-3">
-							<h2 ref={headingRef} tabIndex={-1} className="min-w-0 break-words text-subtitle font-semibold leading-snug text-foreground">{call.title}</h2>
-							{position ? (
-								<span className="shrink-0 text-xs text-muted-foreground tabular-nums">
-									<span aria-hidden="true">{position.index}/{position.count}</span>
-									<span className="sr-only">{t("decisions.overlay.position", position)}</span>
+				<header className="flex min-w-0 flex-col gap-1.5 decision-wide:col-start-1 decision-wide:row-start-1">
+					<div className="flex items-baseline justify-between gap-3">
+						<h2 ref={headingRef} tabIndex={-1} className="min-w-0 break-words text-heading-sm font-semibold leading-snug text-foreground decision-wide:text-heading">{call.title}</h2>
+						{position ? (
+							<span className="shrink-0 text-control text-muted-foreground tabular-nums">
+								<span aria-hidden="true">{position.index}/{position.count}</span>
+								<span className="sr-only">{t("decisions.overlay.position", position)}</span>
+							</span>
+						) : null}
+					</div>
+					{stateShown || call.retired ? (
+						<div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+							{stateShown ? (
+								<span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+									<DecisionStateDot state={call.state} />
+									{decisionStateLabel(call.state, t)}
 								</span>
 							) : null}
-						</div>
-						{remoteMachine ? (
-							<p className="text-caption text-muted-foreground" data-decision-origin-line="">{t("decisions.panel.onMachine", { machine: remoteMachine })}</p>
-						) : null}
-						<div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-caption">
-							<span className="inline-flex items-center gap-1.5 font-medium text-foreground">
-								<DecisionStateDot state={call.state} />
-								{decisionStateLabel(call.state, t)}
-							</span>
-							<span className="text-muted-foreground" title={exactTime(call.raisedAt)}>
-								{t("decisions.raisedAt", { time: formatTimeCompact(call.raisedAt) })}
-							</span>
 							{call.retired ? <span className="text-muted-foreground">{t("decisions.history.retired")}</span> : null}
 						</div>
-						<RaisedBy call={call} machine={machine} machineName={machineName} showProjectLink={showProjectLink} />
-						{call.changedAfterClose ? (
-							<p className="mt-1 flex items-center gap-1.5 text-caption text-status-in-review">
-								<TriangleAlert aria-hidden="true" className="size-icon-sm shrink-0" />
-								{t("decisions.changedAfterClose")}
-							</p>
-						) : null}
-					</header>
-					{/* A decision made for the person reads as a record: what was done, then how to undo it. */}
-					{call.decided ? details : null}
+					) : null}
+					{call.changedAfterClose ? (
+						<p className="flex items-center gap-1.5 text-xs text-status-in-review">
+							<TriangleAlert aria-hidden="true" className="size-icon-sm shrink-0" />
+							{t("decisions.changedAfterClose")}
+						</p>
+					) : null}
+				</header>
+				<DecisionRequestDetails
+					call={call}
+					machine={machine}
+					machineLabel={machineName(call.hostId)}
+					machineIdShown={machineNameCollides(call, syncStatus, machineName)}
+					syncMachine={syncMachine}
+					raisedAtExact={exactTime(call.raisedAt)}
+					showProjectLink={showProjectLink}
+					className="decision-wide:col-start-2 decision-wide:row-span-3 decision-wide:row-start-1"
+				>
+					<DecisionSupportingMaterial material={material} later={later} host={decisionMachineHost(machine)} />
+				</DecisionRequestDetails>
+				<div className="@container/decision-answer flex min-w-0 flex-col gap-4 decision-wide:col-start-1 decision-wide:row-start-2">
+					{reviewsChoice ? null : context}
 					{call.decided ? <DecidedDetails call={call} exactTime={exactTime} /> : null}
 					{recommended && awaitsAnswer && !reviewsChoice ? (
 						<p data-decision-recommended="" className="text-sm leading-snug">
@@ -310,98 +338,43 @@ function DecisionCallDetail({ call, history, layout, position, onRecheck, onAnsw
 							{call.outcomeLink ? <SafeLink url={call.outcomeLink}>{call.outcomeLink}</SafeLink> : null}
 						</section>
 					) : null}
-					<DecisionCallActions call={call} onRecheck={onRecheck} onAnswered={onAnswered} navigationKey={navigationKey} reviewFirstAnswer={reviewFirstAnswer} recipientEnded={recipient.kind === "missing" || (recipient.kind === "open" && recipient.terminated)} />
-					{/* A question leads with what to pick; what it rests on follows. */}
-					{call.decided || !details ? null : (
-						<section aria-label={t("decisions.details")} className="flex flex-col gap-1">
-							<h3 className="text-caption font-medium text-muted-foreground">{t("decisions.details")}</h3>
-							{details}
-						</section>
-					)}
+					<DecisionCallActions call={call} onRecheck={onRecheck} onAnswered={onAnswered} navigationKey={navigationKey} reviewFirstAnswer={reviewFirstAnswer} intro={reviewsChoice ? context : null} machineLabel={machineName(call.hostId)} recipientEnded={recipient.kind === "missing" || (recipient.kind === "open" && recipient.terminated)} />
 				</div>
-				<div className={cn("min-w-0 empty:hidden", wide && "@4xl/decision:col-start-2 @4xl/decision:row-span-2 @4xl/decision:row-start-1")}>
-					<DecisionSupportingMaterial material={material} later={later} host={decisionMachineHost(machine)} />
-				</div>
-				<section className={cn("flex min-w-0 flex-col gap-2", wide && "@4xl/decision:col-start-1 @4xl/decision:row-start-2")}>
-					<h3 className="text-caption font-medium text-muted-foreground">{t("decisions.history")}</h3>
-					<ol aria-label={t("decisions.history")} data-history-style={page ? "timeline" : "list"} className={cn("flex flex-col", page ? "ml-1 gap-3 border-l border-border-strong pl-4" : "gap-2.5")}>
-						{history.map((item) => (
-							<li
-								key={item.id}
-								// oxlint-disable-next-line shadcn/no-arbitrary-values -- The history dot uses a fixed 20.5px offset to sit over the one-pixel timeline rail at the original inset.
-								className={cn("text-caption", page && "relative before:absolute before:top-1.5 before:-left-[20.5px] before:size-1.75 before:rounded-full before:border before:border-muted-foreground before:bg-background")}
-							>
-								<p data-slot="history-what" className="text-sm text-foreground"><HistoryWhat item={item} call={call} machine={machine} /></p>
-								{item.note ? <p className="whitespace-pre-wrap break-words text-muted-foreground">{item.note}</p> : null}
-								{item.kind === "outcome" && item.link ? <SafeLink url={item.link}>{item.link}</SafeLink> : null}
-								<p className="flex flex-wrap items-center gap-x-1 gap-y-0.5 text-muted-foreground">
-									<HistoryWho item={item} call={call} machine={machine} machineName={machineName} />
-									<span aria-hidden="true">·</span>
-									<time dateTime={item.writtenAt}>{exactTime(item.writtenAt)}</time>
-								</p>
-							</li>
-						))}
-					</ol>
+				<section className="flex min-w-0 flex-col gap-2 border-t border-border pt-2 decision-wide:col-start-1 decision-wide:row-start-3">
+					<h3>
+						<Pressable
+							className="flex h-control-form w-full items-center justify-between gap-2 rounded-sm text-left text-control font-medium text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+							aria-expanded={historyOpen}
+							aria-controls={historyOpen ? historyId : undefined}
+							onClick={() => setHistoryOpen((value) => !value)}
+						>
+							{t("decisions.history")}
+							<ChevronDown aria-hidden="true" className={cn("size-icon-sm shrink-0 text-muted-foreground transition-transform duration-(--duration-fast) motion-reduce:transition-none", historyOpen && "rotate-180")} />
+						</Pressable>
+					</h3>
+					{historyOpen ? (
+						<ol id={historyId} aria-label={t("decisions.history")} data-history-style={page ? "timeline" : "list"} className={cn("flex flex-col", page ? "ml-1 gap-3 border-l border-border-strong pl-4" : "gap-2.5")}>
+							{history.map((item) => (
+								<li
+									key={item.id}
+									// oxlint-disable-next-line shadcn/no-arbitrary-values -- The history dot uses a fixed 20.5px offset to sit over the one-pixel timeline rail at the original inset.
+									className={cn("text-caption", page && "relative before:absolute before:top-1.5 before:-left-[20.5px] before:size-1.75 before:rounded-full before:border before:border-muted-foreground before:bg-background")}
+								>
+									<p data-slot="history-what" className="text-sm text-foreground"><HistoryWhat item={item} call={call} machine={machine} /></p>
+									{item.note ? <p className="whitespace-pre-wrap break-words text-muted-foreground">{item.note}</p> : null}
+									{item.kind === "outcome" && item.link ? <SafeLink url={item.link}>{item.link}</SafeLink> : null}
+									<p className="flex flex-wrap items-center gap-x-1 gap-y-0.5 text-muted-foreground">
+										<HistoryWho item={item} call={call} machine={machine} machineName={machineName} />
+										<span aria-hidden="true">·</span>
+										<time dateTime={item.writtenAt}>{exactTime(item.writtenAt)}</time>
+									</p>
+								</li>
+							))}
+						</ol>
+					) : null}
 				</section>
 			</div>
 		</div>
-	);
-}
-
-/** The raising session's state in a word, or why it cannot be opened; nothing while that is still being checked. */
-function ownerStatusText(target: DecisionSessionTarget, status: string | undefined, t: TFunction): string | undefined {
-	switch (target.kind) {
-		case "open":
-			if (target.terminated) return t("decisions.sessionEnded");
-			return status ? getSessionStatusView(toSessionStatus(status), t).label : undefined;
-		case "offline": return t("decisions.sessionOffline", { machine: target.machine });
-		case "missing": return t("decisions.sessionMissing");
-		case "error": return t("decisions.sessionCheckFailed");
-		case "checking": return undefined;
-	}
-}
-
-/**
- * Who raised the call, as a link to that session with its state in a word,
- * and the managers above it. It replaces a separate Open session button.
- */
-function RaisedBy({ call, machine, machineName, showProjectLink = false }: { call: DecisionCall; machine: DecisionMachine; machineName: (hostId: string) => string; showProjectLink?: boolean }) {
-	const { t } = useTranslation();
-	const navigate = useNavigate();
-	const leave = useDecisionLeave();
-	const target = decisionSessionTarget(machine, call.ownerSessionId);
-	const owner = findDecisionSession(machine, call.ownerSessionId)?.session;
-	const chain = decisionSessionChain(machine, call.ownerSessionId);
-	const status = ownerStatusText(target, owner?.status, t);
-	const name = shortSessionName(call.ownerSessionName || call.ownerSessionId);
-	const hostName = machineName(call.hostId);
-	const canOpenProject = showProjectLink && target.kind === "open" && Boolean(call.projectId) && target.projectId === call.projectId && target.projectId !== STANDALONE_WORKSPACE_ID && target.projectId !== CLOUD_STANDALONE_WORKSPACE_ID;
-	return (
-		<>
-			<p data-decision-raised-by="" className="mt-1 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-caption text-muted-foreground">
-				<span>{t("decisions.raisedBy")}</span>
-				<DecisionSessionChip machine={machine} sessionId={call.ownerSessionId}>{name}</DecisionSessionChip>
-				{status ? <span>{status}</span> : null}
-				<span aria-hidden="true">·</span>
-				<span>{hostName}</span>
-				{name !== call.ownerSessionId ? <span className="break-all">{call.ownerSessionId}</span> : null}
-				{call.hostId && hostName !== call.hostId ? <span className="break-all">{call.hostId}</span> : null}
-			</p>
-			{canOpenProject && target.kind === "open" ? <div><Button size="xs" variant="quiet" onClick={() => leave(() => { void navigate(projectNavigateTarget(target.projectId, target.host)); })}>{t("shell.openProjectDashboard", { name: call.projectName || target.projectId })}</Button></div> : null}
-			{chain.length > 0 ? (
-				<p className="flex min-w-0 flex-wrap items-center gap-x-1 gap-y-1 text-caption text-muted-foreground">
-					<span>{t("decisions.under")}</span>
-					{chain.map((session, index) => (
-						<span key={session.id} className="inline-flex min-w-0 items-center gap-1">
-							{index > 0 ? <span aria-hidden="true" className="text-passive">›</span> : null}
-							<DecisionSessionChip machine={machine} sessionId={session.id}>
-								{session.kind === "orchestrator" ? t("shell.orchestrator") : shortSessionName(session.title || session.id)}
-							</DecisionSessionChip>
-						</span>
-					))}
-				</p>
-			) : null}
-		</>
 	);
 }
 

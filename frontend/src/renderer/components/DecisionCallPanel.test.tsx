@@ -19,6 +19,8 @@ vi.mock("../hooks/useDecisionSessionTarget", () => ({ useDecisionMachine: () => 
 import { useDecisionBoard } from "../hooks/useDecisionInbox";
 import { DECISION_RECEIPT_MS } from "./DecisionCallActions";
 import { DecisionCallPanel, type DecisionCallPanelProps } from "./DecisionCallPanel";
+import { appI18n } from "../i18n";
+import { TooltipProvider } from "./ui/tooltip";
 
 const call: DecisionCall = {
 	id: "dec_1",
@@ -77,7 +79,7 @@ const history: DecisionHistoryEntry[] = [
 ];
 
 function renderPanel(callId = "dec_1", onClose = vi.fn(), client = new QueryClient({ defaultOptions: { queries: { retry: false } } }), onAnswered?: () => void, options: Pick<DecisionCallPanelProps, "showProjectLink" | "reviewFirstAnswer"> = {}) {
-	const view = render(<QueryClientProvider client={client}><DecisionCallPanel callId={callId} onClose={onClose} onAnswered={onAnswered} {...options} /></QueryClientProvider>);
+	const view = render(<QueryClientProvider client={client}><TooltipProvider><DecisionCallPanel callId={callId} onClose={onClose} onAnswered={onAnswered} {...options} /></TooltipProvider></QueryClientProvider>);
 	return { ...view, onClose, client };
 }
 
@@ -93,16 +95,26 @@ function serve(next: DecisionCall, entries: DecisionHistoryEntry[] = history) {
 	getMock.mockResolvedValue({ data: { call: next, history: entries }, response: { status: 200 } });
 }
 
+/** History starts closed; its entries are drawn once it is opened. */
+async function openHistory(): Promise<HTMLElement> {
+	await userEvent.click(await screen.findByRole("button", { name: "History" }));
+	return screen.getByRole("list", { name: "History" });
+}
+
+/** The sentence naming the session, whose name is drawn apart from the words around it. */
+const sentence = (text: string) => (_: string, element: Element | null) => element?.tagName === "P" && element.textContent === text;
+
 describe("DecisionCallPanel", () => {
-	it("shows the origin line only for open remote calls", async () => {
+	it("says under an open remote call's machine when answers reach it", async () => {
 		const syncStatus = { hostId: "h_me", machineLabel: "laptop", peers: [], conflicts: [], origins: [{ hostId: "h_a", machineLabel: "mac-mini", lastHeardAt: "2026-11-18T09:00:00Z" }] };
 		const respond = (next: DecisionCall) => getMock.mockImplementation((path: string) => Promise.resolve(path === "/api/v1/decision-sync/status"
 			? { data: syncStatus, response: { status: 200 } }
 			: { data: { call: next, history }, response: { status: 200 } }));
 		respond(call);
 		renderPanel();
-		const line = await screen.findByText("On mac-mini. Answers reach it when it syncs.");
-		expect(line).toBeInTheDocument();
+		const details = await screen.findByRole("region", { name: "Request details" });
+		const line = await within(details).findByText("On mac-mini. Answers reach it when it syncs.");
+		expect(within(details).getByText("Machine").nextElementSibling).toContainElement(line);
 	});
 
 	it("shows no origin line for this computer's call or a closed remote call", async () => {
@@ -115,14 +127,13 @@ describe("DecisionCallPanel", () => {
 		expect(view.container.querySelector("[data-decision-origin-line]")).toBeNull();
 	});
 
-	it("names the project and work stream before the call, and who raised it on which machine", async () => {
+	it("names the project, work stream, session and machine in the request's details", async () => {
 		const view = renderPanel();
-		const title = await screen.findByRole("heading", { level: 2, name: call.title });
-		const place = screen.getByText("skyvern-cloud");
-		expect(place.closest("p")).toHaveTextContent("skyvern-cloud·Power BI and Nango");
-		expect(place.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-		const raisedBy = view.container.querySelector("[data-decision-raised-by]");
-		expect(raisedBy).toHaveTextContent("Raised byworker 5512·mac-mini");
+		await screen.findByRole("heading", { level: 2, name: call.title });
+		const raisedBy = view.container.querySelector<HTMLElement>("[data-decision-raised-by]")!;
+		expect(within(raisedBy).getByText("Project").nextElementSibling).toHaveTextContent("skyvern-cloudPower BI and Nango");
+		expect(within(raisedBy).getByText("Session").nextElementSibling).toHaveTextContent("worker 5512w-5512");
+		expect(within(raisedBy).getByText("Machine").nextElementSibling).toHaveTextContent("mac-mini");
 		expect(screen.queryByText("Checking session…")).not.toBeInTheDocument();
 		expect(screen.getByText("In progress")).toBeInTheDocument();
 		expect(screen.getByText("Changed after it closed")).toBeInTheDocument();
@@ -141,17 +152,16 @@ describe("DecisionCallPanel", () => {
 		expect(within(answer).getByRole("button", { name: "Change answer" })).toBeInTheDocument();
 	});
 
-	it("leads with the recommended option and puts the details after the options", async () => {
+	it("puts the context first, then the recommended option, then the options", async () => {
 		serve({ ...call, state: "needs_you", stateLabel: "Needs you", choice: undefined, option: undefined, chosenLabel: undefined, delivery: undefined, changedAfterClose: false });
 		const view = renderPanel();
 		await screen.findByRole("heading", { level: 2, name: call.title });
 		const recommended = view.container.querySelector("[data-decision-recommended]")!;
 		expect(recommended).toHaveTextContent("RecommendedOAuth client credentials");
 		const options = screen.getByRole("list", { name: "Options" });
-		const details = screen.getByRole("region", { name: "Details" });
-		expect(within(details).getByText(call.context)).toBeInTheDocument();
+		const context = screen.getByText(call.context);
+		expect(context.compareDocumentPosition(recommended) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 		expect(recommended.compareDocumentPosition(options) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-		expect(options.compareDocumentPosition(details) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 	});
 
 	it("gives the reason for the recommendation when the call carries one, and nothing in its place when it does not", async () => {
@@ -239,7 +249,7 @@ describe("DecisionCallPanel", () => {
 		const line = within(outcome).getByText(closedText);
 		expect(line).toHaveClass("text-muted-foreground");
 		expect(line).not.toHaveClass("font-medium");
-		const historyList = screen.getByRole("list", { name: "History" });
+		const historyList = await openHistory();
 		expect(within(historyList).getByText(closedText)).toBeInTheDocument();
 		expect(within(historyList).queryByText(`Outcome: ${closedText}`)).not.toBeInTheDocument();
 	});
@@ -254,7 +264,7 @@ describe("DecisionCallPanel", () => {
 
 	it("tells the whole history: who did what, from where, and when", async () => {
 		renderPanel();
-		const list = await screen.findByRole("list", { name: "History" });
+		const list = await openHistory();
 		const lines = within(list).getAllByRole("listitem");
 		expect(lines.map((line) => line.querySelector("[data-slot='history-what']")?.textContent)).toEqual([
 			"Raised",
@@ -332,7 +342,7 @@ describe("DecisionCallPanel", () => {
 		it("reviews without writing and confirms one first answer", async () => {
 			serve(needsYou);
 			renderPanel("dec_1", undefined, undefined, undefined, { reviewFirstAnswer: true });
-			await userEvent.click(await screen.findByRole("button", { name: "Choose: OAuth client credentials" }));
+			await userEvent.click(await screen.findByRole("button", { name: "Review OAuth client credentials, recommended" }));
 			expect(postMock).not.toHaveBeenCalled();
 			expect(screen.getByRole("heading", { name: "Review your answer" })).toHaveFocus();
 			expect(screen.getByRole("button", { name: "Send to worker 5512" })).not.toHaveAttribute("aria-describedby");
@@ -348,13 +358,12 @@ describe("DecisionCallPanel", () => {
 			expect(screen.getByRole("heading", { name: "Review your answer" })).toBeVisible();
 			const send = screen.getByRole("button", { name: "Send to worker 5512" });
 			expect(send).toBeDisabled();
-			expect(screen.getByLabelText("Note for the session")).toBeRequired();
-			expect(screen.getByLabelText("Note for the session")).toHaveAccessibleDescription("Say what to do instead.");
-			await userEvent.type(screen.getByLabelText("Note for the session"), "Use another route");
+			expect(screen.getByLabelText("What should the session do instead? (required)")).toBeRequired();
+			await userEvent.type(screen.getByLabelText("What should the session do instead? (required)"), "Use another route");
 			await userEvent.click(screen.getByRole("button", { name: "Back to choices" }));
 			expect(screen.getByRole("button", { name: "Something else" })).toHaveFocus();
 			await userEvent.click(screen.getByRole("button", { name: "Something else" }));
-			expect(screen.getByLabelText("Note for the session")).toHaveValue("Use another route");
+			expect(screen.getByLabelText("What should the session do instead? (required)")).toHaveValue("Use another route");
 			await userEvent.click(screen.getByRole("button", { name: "Send to worker 5512" }));
 			await vi.waitFor(() => expect(postMock).toHaveBeenCalledTimes(1));
 			expect(postMock.mock.calls[0]![1].body).toEqual({ choice: "other", note: "Use another route", onlyWhileNeedsYou: true });
@@ -363,7 +372,7 @@ describe("DecisionCallPanel", () => {
 		it("retires a review if an option changes before sending", async () => {
 			serve(needsYou);
 			const { client } = renderPanel("dec_1", undefined, undefined, undefined, { reviewFirstAnswer: true });
-			await userEvent.click(await screen.findByRole("button", { name: "Choose: OAuth client credentials" }));
+			await userEvent.click(await screen.findByRole("button", { name: "Review OAuth client credentials, recommended" }));
 			serve({ ...needsYou, options: [{ ...needsYou.options[0]!, consequence: "Changed consequence" }, needsYou.options[1]!] });
 			await act(async () => { await client.invalidateQueries(); });
 			await vi.waitFor(() => expect(screen.queryByRole("button", { name: "Send to worker 5512" })).not.toBeInTheDocument());
@@ -374,20 +383,19 @@ describe("DecisionCallPanel", () => {
 			expect(postMock).not.toHaveBeenCalled();
 		});
 
-		it("shows the reason during comparison and review, then restores it with focus and the note", async () => {
+		it("keeps the reason for the review, and restores focus and the note on return", async () => {
 			serve({ ...needsYou, recommendWhy: "It is easier to maintain." });
 			renderPanel("dec_1", undefined, undefined, undefined, { reviewFirstAnswer: true });
-			const recommendation = "Recommended: It is easier to maintain.";
-			expect(await screen.findByText(recommendation)).toBeVisible();
-			await userEvent.click(screen.getByRole("button", { name: "Choose: Per-tenant API keys" }));
+			await userEvent.click(await screen.findByRole("button", { name: "Review Per-tenant API keys" }));
 			expect(screen.getByText("It is easier to maintain.")).toBeVisible();
-			expect(screen.getByText("worker 5512 recommends “OAuth client credentials”")).toBeVisible();
-			await userEvent.click(screen.getByRole("button", { name: "Add a note" }));
-			await userEvent.type(screen.getByLabelText("Note for the session"), "Please check");
+			expect(screen.getByText(sentence("worker 5512 recommends “OAuth client credentials”"))).toBeVisible();
+			await userEvent.click(screen.getByRole("button", { name: "Add a note (optional)" }));
+			await userEvent.type(screen.getByLabelText("Note for the session (optional)"), "Please check");
 			await userEvent.click(screen.getByRole("button", { name: "Back to choices" }));
-			expect(screen.getByText(recommendation)).toBeVisible();
-			expect(screen.getByRole("button", { name: "Choose: Per-tenant API keys" })).toHaveFocus();
-			expect(screen.getByLabelText("Note for the session")).toHaveValue("Please check");
+			expect(screen.queryByText("It is easier to maintain.")).not.toBeInTheDocument();
+			expect(screen.getByRole("button", { name: "Review Per-tenant API keys" })).toHaveFocus();
+			await userEvent.keyboard("{Enter}");
+			expect(screen.getByLabelText("Note for the session (optional)")).toHaveValue("Please check");
 			expect(postMock).not.toHaveBeenCalled();
 		});
 
@@ -396,12 +404,12 @@ describe("DecisionCallPanel", () => {
 			const onAnswered = vi.fn();
 			const view = renderPanel("dec_1", undefined, undefined, onAnswered, { reviewFirstAnswer: true });
 			postMock.mockResolvedValue({ data: inProgress });
-			await userEvent.click(await screen.findByRole("button", { name: "Choose: OAuth client credentials" }));
+			await userEvent.click(await screen.findByRole("button", { name: "Review OAuth client credentials, recommended" }));
 			getMock.mockReturnValue(new Promise(() => {}));
 			await userEvent.click(screen.getByRole("button", { name: "Send to worker 5512" }));
 			await screen.findByRole("button", { name: "Change answer" });
-			view.rerender(<QueryClientProvider client={view.client}><DecisionCallPanel callId="dec_1" onAnswered={onAnswered} reviewFirstAnswer={false} /></QueryClientProvider>);
-			view.rerender(<QueryClientProvider client={view.client}><DecisionCallPanel callId="dec_1" onAnswered={onAnswered} reviewFirstAnswer /></QueryClientProvider>);
+			view.rerender(<QueryClientProvider client={view.client}><TooltipProvider><DecisionCallPanel callId="dec_1" onAnswered={onAnswered} reviewFirstAnswer={false} /></TooltipProvider></QueryClientProvider>);
+			view.rerender(<QueryClientProvider client={view.client}><TooltipProvider><DecisionCallPanel callId="dec_1" onAnswered={onAnswered} reviewFirstAnswer /></TooltipProvider></QueryClientProvider>);
 			await new Promise((resolve) => setTimeout(resolve, DECISION_RECEIPT_MS + 150));
 			expect(onAnswered).not.toHaveBeenCalled();
 		});
@@ -409,7 +417,7 @@ describe("DecisionCallPanel", () => {
 		it("rechecks an unconfirmed reviewed answer without resending", async () => {
 			serve(needsYou);
 			renderPanel("dec_1", undefined, undefined, undefined, { reviewFirstAnswer: true });
-			await userEvent.click(await screen.findByRole("button", { name: "Choose: Per-tenant API keys" }));
+			await userEvent.click(await screen.findByRole("button", { name: "Review Per-tenant API keys" }));
 			postMock.mockRejectedValue(new Error("connection reset"));
 			getMock.mockRejectedValue(new Error("offline"));
 			await userEvent.click(screen.getByRole("button", { name: "Send to worker 5512" }));
@@ -426,7 +434,7 @@ describe("DecisionCallPanel", () => {
 		it("retires a review when another window has answered", async () => {
 			serve(needsYou);
 			const { client } = renderPanel("dec_1", undefined, undefined, undefined, { reviewFirstAnswer: true });
-			await userEvent.click(await screen.findByRole("button", { name: "Choose: Per-tenant API keys" }));
+			await userEvent.click(await screen.findByRole("button", { name: "Review Per-tenant API keys" }));
 			serve(inProgress);
 			await act(async () => { await client.invalidateQueries(); });
 			await screen.findByRole("button", { name: "Change answer" });
@@ -437,7 +445,7 @@ describe("DecisionCallPanel", () => {
 		it("does not retry a refused reviewed answer as an unguarded change", async () => {
 			serve(needsYou);
 			renderPanel("dec_1", undefined, undefined, undefined, { reviewFirstAnswer: true });
-			await userEvent.click(await screen.findByRole("button", { name: "Choose: Per-tenant API keys" }));
+			await userEvent.click(await screen.findByRole("button", { name: "Review Per-tenant API keys" }));
 			postMock.mockResolvedValue({ error: { code: "CONFLICT", message: "Already answered" }, response: { status: 409 } });
 			serve(inProgress);
 			await userEvent.click(screen.getByRole("button", { name: "Send to worker 5512" }));
@@ -450,7 +458,7 @@ describe("DecisionCallPanel", () => {
 			sessionMachine.current = { kind: "ready", host: "h_a", workspaces: [{ id: "cloud", sessions: [{ id: "w-5512", isTerminated: true }] }] };
 			serve(needsYou);
 			renderPanel("dec_1", undefined, undefined, undefined, { reviewFirstAnswer: true });
-			await userEvent.click(await screen.findByRole("button", { name: "Choose: OAuth client credentials" }));
+			await userEvent.click(await screen.findByRole("button", { name: "Review OAuth client credentials, recommended" }));
 			expect(screen.getByRole("button", { name: "Send answer" })).toHaveAccessibleDescription("The requesting session is unavailable. Your answer may be sent to the project orchestrator.");
 			await userEvent.click(screen.getByRole("button", { name: "Send answer" }));
 			await vi.waitFor(() => expect(postMock).toHaveBeenCalledTimes(1));
@@ -461,7 +469,7 @@ describe("DecisionCallPanel", () => {
 			sessionMachine.current = { kind: "ready", host: "h_a", workspaces: [{ id: "cloud", sessions: [] }] };
 			serve(needsYou);
 			renderPanel("dec_1", undefined, undefined, undefined, { reviewFirstAnswer: true });
-			await userEvent.click(await screen.findByRole("button", { name: "Choose: OAuth client credentials" }));
+			await userEvent.click(await screen.findByRole("button", { name: "Review OAuth client credentials, recommended" }));
 			expect(screen.getByText("This session is no longer available.")).toBeInTheDocument();
 			expect(screen.getByRole("button", { name: "Send answer" })).toHaveAccessibleDescription("The requesting session is unavailable. Your answer may be sent to the project orchestrator.");
 			expect(screen.getByRole("button", { name: "Send answer" })).toBeInTheDocument();
@@ -471,14 +479,14 @@ describe("DecisionCallPanel", () => {
 			sessionMachine.current = { kind: "ready", host: "h_a", workspaces: [{ id: "cloud", sessions: [{ id: "w-5512", isTerminated: false }] }] };
 			serve(needsYou);
 			renderPanel("dec_1", undefined, undefined, undefined, { reviewFirstAnswer: true });
-			await userEvent.click(await screen.findByRole("button", { name: "Choose: OAuth client credentials" }));
+			await userEvent.click(await screen.findByRole("button", { name: "Review OAuth client credentials, recommended" }));
 			expect(screen.getByRole("button", { name: "Send to worker 5512" })).toHaveTextContent("Send");
 		});
 
 		it("does not send twice on rapid activation or Enter", async () => {
 			serve(needsYou);
 			renderPanel("dec_1", undefined, undefined, undefined, { reviewFirstAnswer: true });
-			await userEvent.click(await screen.findByRole("button", { name: "Choose: OAuth client credentials" }));
+			await userEvent.click(await screen.findByRole("button", { name: "Review OAuth client credentials, recommended" }));
 			postMock.mockReturnValue(new Promise(() => {}));
 			const send = screen.getByRole("button", { name: "Send to worker 5512" });
 			await userEvent.dblClick(send);
@@ -489,22 +497,24 @@ describe("DecisionCallPanel", () => {
 		it("returns focus to the selected duplicate option and keeps its note", async () => {
 			serve({ ...needsYou, options: [{ label: "Proceed", consequence: "First route", recommended: true }, { label: "Proceed", consequence: "Second route" }] });
 			renderPanel("dec_1", undefined, undefined, undefined, { reviewFirstAnswer: true });
-			await userEvent.click((await screen.findAllByRole("button", { name: "Choose: Proceed" }))[1]!);
-			await userEvent.click(screen.getByRole("button", { name: "Add a note" }));
-			expect(screen.getByLabelText("Note for the session")).toHaveFocus();
-			await userEvent.type(screen.getByLabelText("Note for the session"), "Check second route");
+			await userEvent.click((await screen.findByRole("button", { name: "Review Proceed" })));
+			await userEvent.click(screen.getByRole("button", { name: "Add a note (optional)" }));
+			expect(screen.getByLabelText("Note for the session (optional)")).toHaveFocus();
+			await userEvent.type(screen.getByLabelText("Note for the session (optional)"), "Check second route");
 			await userEvent.click(screen.getByRole("button", { name: "Back to choices" }));
-			expect(screen.getAllByRole("button", { name: "Choose: Proceed" })[1]).toHaveFocus();
-			expect(screen.getByLabelText("Note for the session")).toHaveValue("Check second route");
+			expect(screen.getByRole("button", { name: "Review Proceed" })).toHaveFocus();
+			expect(screen.getByRole("button", { name: "Review Proceed" })).toHaveAccessibleDescription("Second route");
+			await userEvent.keyboard("{Enter}");
+			expect(screen.getByLabelText("Note for the session (optional)")).toHaveValue("Check second route");
 			expect(postMock).not.toHaveBeenCalled();
 		});
 
 		it("keeps an unsent note when another window answers during review", async () => {
 			serve(needsYou);
 			const { client } = renderPanel("dec_1", undefined, undefined, undefined, { reviewFirstAnswer: true });
-			await userEvent.click(await screen.findByRole("button", { name: "Choose: Per-tenant API keys" }));
-			await userEvent.click(screen.getByRole("button", { name: "Add a note" }));
-			await userEvent.type(screen.getByLabelText("Note for the session"), "Keep this draft");
+			await userEvent.click(await screen.findByRole("button", { name: "Review Per-tenant API keys" }));
+			await userEvent.click(screen.getByRole("button", { name: "Add a note (optional)" }));
+			await userEvent.type(screen.getByLabelText("Note for the session (optional)"), "Keep this draft");
 			serve(inProgress);
 			await act(async () => { await client.invalidateQueries(); });
 			await userEvent.click(await screen.findByRole("button", { name: "Change answer" }));
@@ -515,10 +525,11 @@ describe("DecisionCallPanel", () => {
 		it("requires and explains a plan-change note during review", async () => {
 			serve({ ...needsYou, reference: "plan-first", options: [{ label: "Approve", consequence: "Start as planned.", recommended: true }, { label: "Approve with changes", consequence: "Start after changes." }] });
 			renderPanel("dec_1", undefined, undefined, undefined, { reviewFirstAnswer: true });
-			await userEvent.click(await screen.findByRole("button", { name: "Choose: Approve with changes" }));
+			await userEvent.click(await screen.findByRole("button", { name: "Review Approve with changes" }));
 			const note = screen.getByLabelText("Note for the session");
 			expect(note).toBeRequired();
 			expect(note).toHaveAccessibleDescription("Describe the changes you want.");
+			expect(note).toHaveFocus();
 			const send = screen.getByRole("button", { name: "Send to worker 5512" });
 			await userEvent.type(note, "   ");
 			expect(send).toBeDisabled();
@@ -531,9 +542,9 @@ describe("DecisionCallPanel", () => {
 		it("uses the standing note when a cleared review draft is overtaken", async () => {
 			serve(needsYou);
 			const { client } = renderPanel("dec_1", undefined, undefined, undefined, { reviewFirstAnswer: true });
-			await userEvent.click(await screen.findByRole("button", { name: "Choose: Per-tenant API keys" }));
-			await userEvent.click(screen.getByRole("button", { name: "Add a note" }));
-			const note = screen.getByLabelText("Note for the session");
+			await userEvent.click(await screen.findByRole("button", { name: "Review Per-tenant API keys" }));
+			await userEvent.click(screen.getByRole("button", { name: "Add a note (optional)" }));
+			const note = screen.getByLabelText("Note for the session (optional)");
 			await userEvent.type(note, "discard me");
 			await userEvent.clear(note);
 			await userEvent.type(note, "   ");
@@ -547,9 +558,9 @@ describe("DecisionCallPanel", () => {
 		it("discards canceled changes while keeping a stale review draft", async () => {
 			serve(needsYou);
 			const { client } = renderPanel("dec_1", undefined, undefined, undefined, { reviewFirstAnswer: true });
-			await userEvent.click(await screen.findByRole("button", { name: "Choose: Per-tenant API keys" }));
-			await userEvent.click(screen.getByRole("button", { name: "Add a note" }));
-			await userEvent.type(screen.getByLabelText("Note for the session"), "Original draft");
+			await userEvent.click(await screen.findByRole("button", { name: "Review Per-tenant API keys" }));
+			await userEvent.click(screen.getByRole("button", { name: "Add a note (optional)" }));
+			await userEvent.type(screen.getByLabelText("Note for the session (optional)"), "Original draft");
 			serve(inProgress);
 			await act(async () => { await client.invalidateQueries(); });
 			await userEvent.click(await screen.findByRole("button", { name: "Change answer" }));
@@ -1123,7 +1134,7 @@ describe("DecisionCallPanel", () => {
 			await screen.findByRole("button", { name: "Open Shop board" });
 			const raised = view.container.querySelector<HTMLElement>("[data-decision-raised-by]");
 			expect(raised).toHaveTextContent("P-41");
-			expect(raised).toHaveTextContent("h_remote");
+			expect(raised).toHaveTextContent("Studio");
 			expect(within(raised!).getByRole("link", { name: "Birch" })).toBeInTheDocument();
 			await userEvent.click(screen.getByRole("button", { name: "Open Shop board" }));
 			expect(navigateMock).toHaveBeenCalledWith({ to: "/host/$hostId/project/$projectId", params: { hostId: "h_remote", projectId: "shop" } });
@@ -1190,12 +1201,12 @@ describe("DecisionCallPanel", () => {
 			expect(screen.queryByRole("button", { name: "Open Shop board" })).toBeNull();
 		});
 
-		it("opens exactly the owning session on its machine, and says what it is doing", async () => {
+		it("opens exactly the owning session on its machine", async () => {
 			ready([{ id: "w-5512", title: "worker 5512", status: "working" }], "h_laptop");
 			const view = renderPanel();
 			await screen.findByRole("heading", { level: 2, name: call.title });
 			const owner = await within(view.container.querySelector<HTMLElement>("[data-decision-raised-by]")!).findByRole("link", { name: "worker 5512" });
-			expect(owner.closest("[data-decision-raised-by]")).toHaveTextContent("Working");
+			expect(owner.closest("[data-decision-raised-by]")).not.toHaveTextContent("Ended");
 			await userEvent.click(owner);
 			expect(navigateMock).toHaveBeenCalledWith({
 				to: "/host/$hostId/project/$projectId/session/$sessionId",
@@ -1222,10 +1233,10 @@ describe("DecisionCallPanel", () => {
 				{ id: "w-5512", title: "worker 5512", parentSessionId: "nango", status: "idle" },
 			]);
 			renderPanel();
-			const under = (await screen.findByText("Under")).closest("p")!;
+			const under = (await screen.findByText("Under")).nextElementSibling as HTMLElement;
 			expect(within(under).getAllByRole("link").map((link) => link.textContent)).toEqual(["Orchestrator", "Power BI and Nango"]);
-			// The stream in the heading is the same session, so it opens too.
-			expect(screen.getAllByRole("link", { name: "Power BI and Nango" })).toHaveLength(2);
+			// The stream is the same session, so it is not named a second time beside the project.
+			expect(screen.getAllByRole("link", { name: "Power BI and Nango" })).toHaveLength(1);
 		});
 
 		it.each([
@@ -1254,6 +1265,7 @@ describe("DecisionCallPanel", () => {
 			ready([{ id: "w-5512", title: "worker 5512" }]);
 			serve(call, [entry({ id: "d1", kind: "delivered", authorKind: "system", status: "sent", sessionId: "w-5512", sessionName: "worker 5512: does the work", writtenAt: at(5) })]);
 			renderPanel();
+			await openHistory();
 			const what = await screen.findByText((_, element) => element?.getAttribute("data-slot") === "history-what" && element.textContent === "Sent to worker 5512");
 			await userEvent.click(within(what).getByRole("link", { name: "worker 5512" }));
 			expect(navigateMock).toHaveBeenCalledWith({ to: "/projects/$projectId/sessions/$sessionId", params: { projectId: "shop", sessionId: "w-5512" } });
@@ -1334,10 +1346,10 @@ describe("DecisionCallPanel", () => {
 			sessionMachine.current = { kind: "checking" };
 			route({ ...call, context: `Approve ${plan} before I start.` });
 			const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-			const view = render(<QueryClientProvider client={client}><DecisionCallPanel callId="dec_1" /></QueryClientProvider>);
+			const view = render(<QueryClientProvider client={client}><TooltipProvider><DecisionCallPanel callId="dec_1" /></TooltipProvider></QueryClientProvider>);
 			await screen.findByText((_, element) => element?.tagName === "P" && element.textContent === `Approve ${plan} before I start.`);
 			sessionMachine.current = { kind: "ready", host: "h_laptop", workspaces: [{ id: "shop", sessions: [{ id: "w-5512", artifactFiles: [{ path: "plan.md" }] }] }] };
-			view.rerender(<QueryClientProvider client={client}><DecisionCallPanel callId="dec_1" /></QueryClientProvider>);
+			view.rerender(<QueryClientProvider client={client}><TooltipProvider><DecisionCallPanel callId="dec_1" /></TooltipProvider></QueryClientProvider>);
 			expect(await screen.findByRole("link", { name: "plan.md" })).toHaveAttribute("href", plan);
 		});
 
@@ -1353,11 +1365,177 @@ describe("DecisionCallPanel", () => {
 
 		it("draws the history as a timeline when the call fills the page", async () => {
 			const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-			const view = render(<QueryClientProvider client={client}><DecisionCallPanel callId="dec_1" layout="page" /></QueryClientProvider>);
-			const list = await screen.findByRole("list", { name: "History" });
+			const view = render(<QueryClientProvider client={client}><TooltipProvider><DecisionCallPanel callId="dec_1" layout="page" /></TooltipProvider></QueryClientProvider>);
+			const list = await openHistory();
 			expect(list).toHaveAttribute("data-history-style", "timeline");
-			view.rerender(<QueryClientProvider client={client}><DecisionCallPanel callId="dec_1" layout="panel" /></QueryClientProvider>);
+			view.rerender(<QueryClientProvider client={client}><TooltipProvider><DecisionCallPanel callId="dec_1" layout="panel" /></TooltipProvider></QueryClientProvider>);
 			expect(screen.getByRole("list", { name: "History" })).toHaveAttribute("data-history-style", "list");
+		});
+	});
+
+	describe("request details and review", () => {
+		const reason = "Rotating one secret per tenant is cheaper than keys.";
+		const waiting: DecisionCall = { ...call, state: "needs_you", stateLabel: "Needs you", choice: undefined, option: undefined, chosenLabel: undefined, delivery: undefined, changedAfterClose: false, links: [], recommendWhy: reason };
+		const review = () => renderPanel("dec_1", undefined, undefined, undefined, { reviewFirstAnswer: true });
+		const visible = (text: string) => screen.queryAllByText(text, { exact: false }).filter((element) => !element.closest("[hidden]"));
+		const serveWithSync = (next: DecisionCall, peers: Array<{ hostId: string; label: string }>) => {
+			getMock.mockImplementation((path: string) => Promise.resolve(path === "/api/v1/decision-sync/status"
+				? { data: { hostId: "h_me", machineLabel: "laptop", peers, conflicts: [], origins: [{ hostId: "h_a", machineLabel: "mac-mini" }] }, response: { status: 200 } }
+				: path === "/api/v1/decisions/{id}" ? { data: { call: next, history }, response: { status: 200 } } : { data: { calls: [] }, response: { status: 200 } }));
+		};
+
+		it("shows the request's details for a call with nothing attached, behind one line when narrow", async () => {
+			serveWithSync(waiting, []);
+			review();
+			const details = await screen.findByRole("region", { name: "Request details" });
+			const facts = Object.fromEntries(within(details).getAllByRole("term").map((term) => [term.textContent, term.nextElementSibling?.textContent]));
+			expect(facts).toMatchObject({ Project: expect.stringContaining("skyvern-cloud"), Session: expect.stringContaining("worker 5512"), Machine: "mac-mini", Raised: expect.stringMatching(/ago$/) });
+			expect(screen.queryByRole("region", { name: "Supporting material" })).not.toBeInTheDocument();
+			const toggle = screen.getByRole("button", { name: "worker 5512 session · skyvern-cloud on mac-mini" });
+			expect(toggle).toHaveAttribute("aria-expanded", "false");
+			await userEvent.click(toggle);
+			expect(toggle).toHaveAttribute("aria-expanded", "true");
+			expect(document.getElementById(toggle.getAttribute("aria-controls")!)).toContainElement(details);
+		});
+
+		it("keeps an attached file beneath the details, behind the same line", async () => {
+			sessionMachine.current = { kind: "offline", machine: "mac-mini" };
+			serveWithSync({ ...waiting, context: "Read ao://sessions/shop/w-5512/artifacts/plan.md first." }, []);
+			review();
+			const toggle = await screen.findByRole("button", { name: "worker 5512 session · skyvern-cloud on mac-mini" });
+			const panel = document.getElementById(toggle.getAttribute("aria-controls")!)!;
+			const details = within(panel).getByRole("region", { name: "Request details" });
+			const material = within(panel).getByRole("region", { name: "Supporting material" });
+			expect(details.compareDocumentPosition(material) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+			expect(material).toHaveTextContent("plan.md");
+		});
+
+		it("says on the narrow line when the requesting session has ended", async () => {
+			sessionMachine.current = { kind: "ready", host: "h_a", workspaces: [{ id: "cloud", sessions: [{ id: "w-5512", isTerminated: true }] }] };
+			serveWithSync(waiting, []);
+			review();
+			expect(await screen.findByRole("button", { name: "worker 5512 session ended · skyvern-cloud on mac-mini" })).toBeInTheDocument();
+		});
+
+		it("shows an option's own words in the review, even when they look like markup", async () => {
+			serve({ ...waiting, options: [{ label: "Use <T> generics", consequence: "One typed helper.", recommended: true }, { label: "Copy it", consequence: "Two helpers." }] });
+			review();
+			await userEvent.click(await screen.findByRole("button", { name: "Review Copy it" }));
+			expect(screen.getByRole("region", { name: "Review your answer" })).toHaveTextContent("worker 5512 recommends “Use <T> generics”");
+		});
+
+		it("marks the session's name wherever a language puts it, even when an option contains that name", async () => {
+			const key = "decisions.reviewRecommends";
+			const original = appI18n.getResource("en", "translation", key) as string;
+			appI18n.addResource("en", "translation", key, "“{{option}}” is the pick of {{session}} here");
+			try {
+				serve({ ...waiting, options: [{ label: "Ask worker 5512 first", consequence: "Slower.", recommended: true }, { label: "Copy it", consequence: "Two helpers." }] });
+				review();
+				await userEvent.click(await screen.findByRole("button", { name: "Review Copy it" }));
+				const card = screen.getByRole("region", { name: "Review your answer" });
+				const name = within(card).getByText("worker 5512", { selector: "p > span" });
+				expect(name.parentElement).toHaveTextContent("“Ask worker 5512 first” is the pick of worker 5512 here");
+				expect(name.previousSibling).toHaveTextContent("“Ask worker 5512 first” is the pick of");
+			} finally {
+				appI18n.addResource("en", "translation", key, original);
+			}
+		});
+
+		it("shows a machine's id only when another machine has the same name", async () => {
+			serveWithSync(waiting, [{ hostId: "h_other", label: "studio" }]);
+			const view = review();
+			await screen.findByText("mac-mini");
+			expect(screen.queryByText("h_a")).not.toBeInTheDocument();
+			view.unmount();
+			serveWithSync(waiting, [{ hostId: "h_other", label: "mac-mini" }]);
+			review();
+			expect(await screen.findByText("h_a")).toBeInTheDocument();
+		});
+
+		it("keeps the heading to the question, with no source, machine or sync lines in it", async () => {
+			serveWithSync(waiting, []);
+			review();
+			const header = (await screen.findByRole("heading", { level: 2, name: call.title })).closest("header")!;
+			for (const text of ["skyvern-cloud", "worker 5512", "mac-mini", "w-5512"]) expect(header).not.toHaveTextContent(text);
+			expect(header).not.toHaveTextContent("Answers reach it when it syncs");
+		});
+
+		it("puts the context above the choices and a long one behind Details", async () => {
+			const long = `${"The connector calls Nango for each tenant. ".repeat(12)}Last line.`;
+			serve({ ...waiting, context: long });
+			review();
+			const text = await screen.findByText(/Last line\.$/);
+			const options = screen.getByRole("list", { name: "Options" });
+			expect(text.compareDocumentPosition(options) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+			const more = screen.getByRole("button", { name: "Details" });
+			expect(more).toHaveAttribute("aria-expanded", "false");
+			await userEvent.click(more);
+			expect(more).toHaveAttribute("aria-expanded", "true");
+		});
+
+		it("offers Review choice with the reason only as its description", async () => {
+			serve(waiting);
+			review();
+			const recommended = await screen.findByRole("button", { name: "Review OAuth client credentials, recommended" });
+			expect(recommended).toHaveTextContent(/^Review choice$/);
+			expect(recommended).toHaveAccessibleDescription(`One app registration per tenant. Recommended: ${reason}`);
+			expect(screen.getByRole("button", { name: "Review Per-tenant API keys" })).toHaveAccessibleDescription("Customers rotate keys by hand.");
+			expect(screen.getByText("Recommended")).toBeInTheDocument();
+			expect(visible(reason)).toHaveLength(0);
+			expect(screen.queryByRole("button", { name: "Add a note" })).not.toBeInTheDocument();
+		});
+
+		it("replaces the context and choices with one review card, and Back restores them", async () => {
+			serve(waiting);
+			review();
+			await userEvent.click(await screen.findByRole("button", { name: "Review OAuth client credentials, recommended" }));
+			const card = screen.getByRole("region", { name: "Review your answer" });
+			expect(within(card).getByRole("heading", { name: "Review your answer" })).toHaveFocus();
+			expect(card).toHaveTextContent("OAuth client credentials");
+			expect(card).toHaveTextContent("One app registration per tenant.");
+			expect(card).toHaveTextContent("worker 5512 recommends this");
+			expect(within(card).getByText(reason)).toBeInTheDocument();
+			expect(within(card).queryByRole("textbox")).not.toBeInTheDocument();
+			expect(within(card).getByRole("button", { name: "Send to worker 5512" })).toBeEnabled();
+			expect(screen.queryByText(call.context)).not.toBeInTheDocument();
+			expect(screen.queryByRole("list", { name: "Options" })).not.toBeInTheDocument();
+			await userEvent.click(within(card).getByRole("button", { name: "Back to choices" }));
+			expect(screen.getByText(call.context)).toBeInTheDocument();
+			expect(screen.getByRole("button", { name: "Review OAuth client credentials, recommended" })).toHaveFocus();
+			expect(postMock).not.toHaveBeenCalled();
+		});
+
+		it("opens an optional note, and hides it again only while it is empty", async () => {
+			serve(waiting);
+			review();
+			await userEvent.click(await screen.findByRole("button", { name: "Review Per-tenant API keys" }));
+			await userEvent.click(screen.getByRole("button", { name: "Add a note (optional)" }));
+			expect(screen.getByLabelText("Note for the session (optional)")).toHaveFocus();
+			await userEvent.click(screen.getByRole("button", { name: "Hide note" }));
+			expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+			expect(screen.getByRole("button", { name: "Add a note (optional)" })).toHaveFocus();
+			await userEvent.click(screen.getByRole("button", { name: "Add a note (optional)" }));
+			await userEvent.type(screen.getByLabelText("Note for the session (optional)"), "Check returns");
+			expect(screen.queryByRole("button", { name: "Hide note" })).not.toBeInTheDocument();
+		});
+
+		it("starts with History closed and opens it on request", async () => {
+			serve(waiting);
+			review();
+			const trigger = await screen.findByRole("button", { name: "History" });
+			expect(trigger).toHaveAttribute("aria-expanded", "false");
+			expect(screen.queryByRole("list", { name: "History" })).not.toBeInTheDocument();
+			await userEvent.click(trigger);
+			expect(within(screen.getByRole("list", { name: "History" })).getByText("Raised")).toBeInTheDocument();
+		});
+
+		it("keeps Choose and one-click answers where there is no review step", async () => {
+			serve(waiting);
+			renderPanel();
+			expect(await screen.findByRole("button", { name: "Choose: OAuth client credentials" })).toHaveTextContent(/^Choose$/);
+			expect(screen.getByRole("button", { name: "Add a note" })).toBeInTheDocument();
+			await userEvent.click(screen.getByRole("button", { name: "Choose: Per-tenant API keys" }));
+			expect(postMock).toHaveBeenCalledTimes(1);
 		});
 	});
 
@@ -1464,7 +1642,7 @@ describe("DecisionCallPanel", () => {
 		it("tells its history", async () => {
 			serve(decidedCall, decidedHistory);
 			renderPanel();
-			const list = await screen.findByRole("list", { name: "History" });
+			const list = await openHistory();
 			expect([...list.querySelectorAll("[data-slot='history-what']")].map((node) => node.textContent)).toEqual([
 				"Decided for you: Closed the duplicate pull request #12",
 				"Carried out",
