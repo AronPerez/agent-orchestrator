@@ -3,9 +3,11 @@ package a2ui
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -202,6 +204,34 @@ func TestRenameAvoidsCollisions(t *testing.T) {
 	if got.Renamed["a-b"] != "a_b_2" || got.Renamed["9x"] != "_9x" {
 		t.Fatalf("Renamed = %v", got.Renamed)
 	}
+	t.Run("bounded collisions and references", func(t *testing.T) {
+		prefix := strings.Repeat("a", 62)
+		ids := []string{prefix + "-b", prefix + ".b", "9" + strings.Repeat("x", 63)}
+		for i := 2; i <= 9; i++ {
+			ids = append(ids, prefix+"_"+strconv.Itoa(i))
+		}
+		comps := []component{{"id": "root", "component": "Column", "children": ids}}
+		for _, id := range ids {
+			comps = append(comps, component{"id": id, "component": "Text", "text": "ok"})
+		}
+		data, _ := json.Marshal(comps)
+		got, err := Validate(surface(t, string(data)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Renamed[ids[0]] != prefix+"_b" || got.Renamed[ids[1]] != prefix[:61]+"_10" || len(got.Renamed[ids[2]]) != 64 {
+			t.Fatalf("renames = %v", got.Renamed)
+		}
+		encoded, _ := json.Marshal(got.Messages)
+		again, err := Validate(encoded)
+		if err != nil || len(again.Renamed) != 0 || !slices.Equal(got.Warnings, again.Warnings) {
+			t.Fatalf("revalidation: %v, %+v", err, again)
+		}
+	})
+	t.Run("undefined child stays undefined", func(t *testing.T) {
+		_, err := Validate(surface(t, `[ {"id":"root","component":"Column","children":["a_b"]}, {"id":"a-b","component":"Text","text":"x"} ]`))
+		wantProblem(t, err, "not defined")
+	})
 }
 
 // v1.0 resolves components through the surface's catalog, with no fallback,
@@ -309,18 +339,19 @@ func TestValidEntityRefs(t *testing.T) {
 
 func TestStructure(t *testing.T) {
 	cases := map[string]struct{ components, want string }{
-		"no root":       {`[{"id":"a","component":"Text","text":"x"}]`, `no component has the id "root"`},
-		"dangling":      {`[{"id":"root","component":"Column","children":["a"]}]`, `"a", which is not defined`},
-		"two parents":   {`[{"id":"root","component":"Column","children":["a","b"]},{"id":"a","component":"Row","children":["c"]},{"id":"b","component":"Row","children":["c"]},{"id":"c","component":"Text","text":"x"}]`, "more than one parent"},
-		"unreachable":   {`[{"id":"root","component":"Text","text":"x"},{"id":"lost","component":"Text","text":"y"}]`, "not reachable"},
-		"cycle":         {`[{"id":"root","component":"Column","children":["a"]},{"id":"a","component":"Column","children":["root"]}]`, "root"},
-		"unknown":       {`[{"id":"root","component":"Fancy"}]`, "Fancy"},
-		"bad enum":      {`[{"id":"root","component":"Status","state":"great","label":"x"}]`, "state"},
-		"missing":       {`[{"id":"root","component":"Status","state":"idle"}]`, `"label" is required`},
-		"bad path":      {`[{"id":"root","component":"Text","text":{"@path":"name"}}]`, "JSON pointer"},
-		"cell kind":     {`[{"id":"root","component":"Table","columns":[{"key":"s","label":"State","kind":"status"}],"rows":[{"s":42}]}]`, "status"},
-		"row key":       {`[{"id":"root","component":"Table","columns":[{"key":"a","label":"A"}],"rows":[{"a":"1","b":"2"}]}]`, `"b"`},
-		"control chars": {`[{"id":"root","component":"Text","text":"a\u0007b"}]`, "control"},
+		"duplicate child": {`[{"id":"root","component":"Column","children":["a","a"]},{"id":"a","component":"Text","text":"x"}]`, "more than once"},
+		"no root":         {`[{"id":"a","component":"Text","text":"x"}]`, `no component has the id "root"`},
+		"dangling":        {`[{"id":"root","component":"Column","children":["a"]}]`, `"a", which is not defined`},
+		"two parents":     {`[{"id":"root","component":"Column","children":["a","b"]},{"id":"a","component":"Row","children":["c"]},{"id":"b","component":"Row","children":["c"]},{"id":"c","component":"Text","text":"x"}]`, "more than one parent"},
+		"unreachable":     {`[{"id":"root","component":"Text","text":"x"},{"id":"lost","component":"Text","text":"y"}]`, "not reachable"},
+		"cycle":           {`[{"id":"root","component":"Column","children":["a"]},{"id":"a","component":"Column","children":["root"]}]`, "root"},
+		"unknown":         {`[{"id":"root","component":"Fancy"}]`, "Fancy"},
+		"bad enum":        {`[{"id":"root","component":"Status","state":"great","label":"x"}]`, "state"},
+		"missing":         {`[{"id":"root","component":"Status","state":"idle"}]`, `"label" is required`},
+		"bad path":        {`[{"id":"root","component":"Text","text":{"@path":"name"}}]`, "JSON pointer"},
+		"cell kind":       {`[{"id":"root","component":"Table","columns":[{"key":"s","label":"State","kind":"status"}],"rows":[{"s":42}]}]`, "status"},
+		"row key":         {`[{"id":"root","component":"Table","columns":[{"key":"a","label":"A"}],"rows":[{"a":"1","b":"2"}]}]`, `"b"`},
+		"control chars":   {`[{"id":"root","component":"Text","text":"a\u0007b"}]`, "control"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -328,6 +359,18 @@ func TestStructure(t *testing.T) {
 			wantProblem(t, err, tc.want)
 		})
 	}
+	t.Run("depth and reachability", func(t *testing.T) {
+		nodes := []string{`{"id":"root","component":"Column","children":["n1"]}`}
+		for i := 1; i <= maxTreeDepth; i++ {
+			nodes = append(nodes, fmt.Sprintf(`{"id":"n%d","component":"Column","children":["n%d"]}`, i, i+1))
+		}
+		nodes = append(nodes, fmt.Sprintf(`{"id":"n%d","component":"Text","text":"x"}`, maxTreeDepth+1))
+		_, err := Validate(surface(t, `[`+strings.Join(nodes, ",")+`]`))
+		wantProblem(t, err, "nested deeper")
+		if strings.Contains(err.Error(), "not reachable") {
+			t.Fatal(err)
+		}
+	})
 }
 
 func TestMessages(t *testing.T) {
@@ -351,6 +394,35 @@ func TestMessages(t *testing.T) {
 			wantProblem(t, err, tc.want)
 		})
 	}
+	t.Run("batches", func(t *testing.T) {
+		create := `{"version":"1.0","createSurface":{"surfaceId":"s1"}}`
+		inline := `{"version":"1.0","createSurface":{"surfaceId":"s1","components":[{"id":"root","component":"Text","text":"x"}]}}`
+		root := `{"version":"1.0","updateComponents":{"surfaceId":"s1","components":[{"id":"root","component":"Text","text":"x"}]}}`
+		parent := `{"version":"1.0","updateComponents":{"surfaceId":"s1","components":[{"id":"root","component":"Column","children":["a"]}]}}`
+		child := `{"version":"1.0","updateComponents":{"surfaceId":"s1","components":[{"id":"a","component":"Text","text":"x"}]}}`
+		cases := map[string]struct{ raw, want string }{
+			"missing components after inline": {`[` + inline + `,{"version":"1.0","updateComponents":{"surfaceId":"s1"}}]`, "components"},
+			"duplicate ids":                   {`[` + create + `,{"version":"1.0","updateComponents":{"surfaceId":"s1","components":[{"id":"root","component":"Text","text":"x"},{"id":"root","component":"Text","text":"y"}]}}]`, "duplicate"},
+			"late child":                      {`[` + create + `,` + parent + `,` + child + `]`, "not defined"},
+			"inline late child":               {`[{"version":"1.0","createSurface":{"surfaceId":"s1","components":[{"id":"root","component":"Column","children":["a"]}]}},` + child + `]`, "not defined"},
+			"empty create":                    {`[` + create + `,` + root + `]`, ""},
+			"replace across batches":          {`[` + create + `,` + root + `,{"version":"1.0","updateComponents":{"surfaceId":"s1","components":[{"id":"root","component":"Column","children":["a"]},{"id":"a","component":"Text","text":"x"}]}}]`, ""},
+			"missing surface":                 {`[` + inline + `,{"version":"1.0","updateDataModel":{"value":{}}}]`, "surfaceId must"},
+			"update before create":            {`[{"version":"1.0","updateDataModel":{"surfaceId":"s1","value":{}}},` + inline + `]`, "before createSurface"},
+			"invalid sendDataModel":           {`[{"version":"1.0","createSurface":{"surfaceId":"s1","sendDataModel":"false"}},` + root + `]`, "sendDataModel"},
+			"false sendDataModel":             {`[{"version":"1.0","createSurface":{"surfaceId":"s1","sendDataModel":false}},` + root + `]`, ""},
+		}
+		for name, tc := range cases {
+			t.Run(name, func(t *testing.T) {
+				_, err := Validate([]byte(tc.raw))
+				if tc.want != "" {
+					wantProblem(t, err, tc.want)
+				} else if err != nil {
+					t.Fatal(err)
+				}
+			})
+		}
+	})
 }
 
 func TestSingleMessageObjectAndInlineComponents(t *testing.T) {
@@ -372,11 +444,45 @@ func TestDataModelUpdate(t *testing.T) {
 	_, err = Validate(surface(t, `[{"id":"root","component":"Text","text":"x"}]`,
 		`{"version":"1.0","updateDataModel":{"surfaceId":"s1","path":"/a"}}`))
 	wantProblem(t, err, `"value" is required`)
+	t.Run("pointers", func(t *testing.T) {
+		for _, path := range []string{"", "/", "/a~1b/~0", "/a/~2", "/a/~", "/__proto__/x", "/a/constructor", "/prototype"} {
+			valid := path == "/" || path == "/a~1b/~0"
+			quoted := strconv.Quote(path)
+			update := `{"version":"1.0","updateDataModel":{"surfaceId":"s1","path":` + quoted + `,"value":{}}}`
+			_, err := Validate(surface(t, `[{"id":"root","component":"Text","text":"x"}]`, update))
+			if (err == nil) != (valid || path == "") {
+				t.Errorf("update path %q: %v", path, err)
+			}
+			for _, attrs := range []string{`"text":{"@path":` + quoted + `}`, `"text":"x","@accessibility":{"hidden":{"@path":` + quoted + `}}`} {
+				_, err := Validate(surface(t, `[{"id":"root","component":"Text",`+attrs+`}]`))
+				if (err == nil) != valid {
+					t.Errorf("binding %s: %v", attrs, err)
+				}
+			}
+		}
+	})
 }
 
 func TestLimits(t *testing.T) {
+	children := make([]string, 0, maxComponents)
+	nodes := make([]component, 0, maxComponents)
+	for i := 1; i < maxComponents; i++ {
+		id := fmt.Sprintf("n-%d", i)
+		children = append(children, id)
+		nodes = append(nodes, component{"id": id, "component": "Text", "text": "x"})
+	}
+	nodes = append(nodes, component{"id": "root", "component": "Column", "children": children})
+	batch, err := json.Marshal(nodes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Validate(surface(t, string(batch))); err != nil {
+		t.Fatal(err)
+	}
+	_, err = Validate(surface(t, string(batch), `{"version":"1.0","updateComponents":{"surfaceId":"s1","components":[{"id":"extra","component":"Text","text":"x"}]}}`))
+	wantProblem(t, err, "limit is 300")
 	big := `[{"id":"root","component":"Text","text":"` + strings.Repeat("a", MaxPayloadBytes) + `"}]`
-	_, err := Validate(surface(t, big))
+	_, err = Validate(surface(t, big))
 	wantProblem(t, err, "bytes")
 
 	rows := make([]string, maxTableRows+1)
@@ -385,6 +491,22 @@ func TestLimits(t *testing.T) {
 	}
 	_, err = Validate(surface(t, `[{"id":"root","component":"Table","columns":[{"key":"a","label":"A"}],"rows":[`+strings.Join(rows, ",")+`]}]`))
 	wantProblem(t, err, "rows")
+	for _, id := range []string{strings.Repeat("a", 65), strings.Repeat("-", 65), "a\u0001b"} {
+		data, _ := json.Marshal([]any{map[string]any{"id": "root", "component": "Column", "children": []string{id}}, map[string]any{"id": id, "component": "Text", "text": "x"}})
+		_, err := Validate(surface(t, string(data)))
+		wantProblem(t, err, "component 2: id")
+	}
+	updates := make([]string, 400)
+	for i := range updates {
+		updates[i] = `{"version":"1.0","updateComponents":{"surfaceId":"s1","components":[{"id":"root","component":"Text","text":"ok"}]}}`
+	}
+	if _, err := Validate(surface(t, `[{"id":"root","component":"Text","text":"first"}]`, updates...)); err != nil {
+		t.Fatalf("repeated definitions across updates: %v", err)
+	}
+	_, err = Validate(surface(t, `[{"id":"root","component":"Column","children":["a-b"]},{"id":"a-b","component":"Text","text":"one"}]`, `{"version":"1.0","updateComponents":{"surfaceId":"s1","components":[{"id":"a-b","component":"Text","text":"two"}]}}`))
+	if err != nil {
+		t.Fatalf("cross-update reuse: %v", err)
+	}
 }
 
 func TestManyProblemsReportedTogether(t *testing.T) {
@@ -420,6 +542,59 @@ func TestLintWarnings(t *testing.T) {
 			t.Errorf("no warning mentions %q:\n%s", want, joined)
 		}
 	}
+	t.Run("final definitions and stable warnings", func(t *testing.T) {
+		raw := surface(t, `[{"id":"root","component":"Column","children":["a","b","c"]},{"id":"a","component":"Text","text":"**old**"},{"id":"b","component":"Table","columns":[{"key":"s","label":"State","kind":"status"}],"rows":[{"s":{"state":"ready","label":"Checks passed"}}]},{"id":"c","component":"Status","state":"ready","label":"CI passing"}]`, `{"version":"1.0","updateComponents":{"surfaceId":"s1","components":[{"id":"a","component":"Text","text":"ordinary"},{"id":"b","component":"Table","columns":[{"key":"s","label":"State","kind":"status"}],"rows":[{"s":{"state":"ready","label":"Ready to merge"}}]}]}}`)
+		first, err := Validate(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(first.Warnings) != 1 || !strings.Contains(first.Warnings[0], "Status") {
+			t.Fatalf("warnings = %v", first.Warnings)
+		}
+		raw = surface(t, `[{"id":"root","component":"Table","columns":[{"key":"z","label":"State","kind":"status"},{"key":"a","label":"Other","kind":"status"}],"rows":[{"z":{"state":"ready","label":"Checks passed"},"a":{"state":"ready","label":"CI passing"}}]}]`)
+		table, err := Validate(raw)
+		if err != nil || len(table.Warnings) != 2 || !strings.Contains(table.Warnings[0], "rows[0].a") {
+			t.Fatalf("table warnings = %v, %v", table.Warnings, err)
+		}
+		encoded, _ := json.Marshal(table.Messages)
+		for range 10 {
+			again, err := Validate(encoded)
+			if err != nil || !slices.Equal(table.Warnings, again.Warnings) {
+				t.Fatalf("revalidated table warnings = %v, %v", again.Warnings, err)
+			}
+		}
+	})
+	t.Run("caps", func(t *testing.T) {
+		for _, tc := range []struct {
+			text string
+			want bool
+		}{{"已通过", false}, {"ÉÉÉ", false}, {"READY hello", false}, {"READY", true}, {"CI API", false}} {
+			if got := allCaps(tc.text); got != tc.want {
+				t.Errorf("allCaps(%q) = %v", tc.text, got)
+			}
+		}
+	})
+	t.Run("warning cap", func(t *testing.T) {
+		rows := make([]any, 100)
+		for i := range rows {
+			rows[i] = map[string]any{"s": "**bold** https://x.test"}
+		}
+		data, _ := json.Marshal([]any{map[string]any{"id": "root", "component": "Table", "columns": []any{map[string]any{"key": "s", "label": "State"}}, "rows": rows}})
+		got, err := Validate(surface(t, string(data)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got.Warnings) != maxProblems+1 || !strings.Contains(got.Warnings[maxProblems], "not listed") {
+			t.Fatalf("got %d warnings", len(got.Warnings))
+		}
+	})
+	t.Run("duplicate column retains first kind", func(t *testing.T) {
+		_, err := Validate(surface(t, `[{"id":"root","component":"Table","columns":[{"key":"s","label":"State","kind":"status"},{"key":"s","label":"Other","kind":"text"}],"rows":[{"s":{"state":"passed","label":"Passed"}}]}]`))
+		ps := problems(t, err)
+		if len(ps) != 1 || !strings.Contains(ps[0], "used twice") {
+			t.Fatalf("problems = %v", ps)
+		}
+	})
 }
 
 // The stored messages are standard A2UI v1.0 and the same bytes every time.
