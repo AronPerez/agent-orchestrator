@@ -52,6 +52,7 @@ export function DecisionCallActions({
 	recipientEnded = false,
 	intro,
 	machineLabel,
+	detailsOpen = false,
 }: {
 	call: DecisionCall;
 	extraActions?: ReactNode;
@@ -69,6 +70,8 @@ export function DecisionCallActions({
 	intro?: ReactNode;
 	/** The requesting session's machine, named on the review where the details beside it are folded away. */
 	machineLabel?: string;
+	/** The request's details are unfolded above, so the review does not name the session and machine again. */
+	detailsOpen?: boolean;
 }) {
 	const { t } = useTranslation();
 	const answer = useDecisionAnswer();
@@ -121,6 +124,7 @@ export function DecisionCallActions({
 					recipientEnded={recipientEnded}
 					intro={intro}
 					machineLabel={machineLabel}
+					detailsOpen={detailsOpen}
 					reviewDraft={reviewDraft}
 					trackWaitingDraft={tracksWaitingDraft.current}
 					onReviewDraftChange={setReviewDraft}
@@ -222,6 +226,7 @@ type AnswerFormProps = {
 	recipientEnded?: boolean;
 	intro?: ReactNode;
 	machineLabel?: string;
+	detailsOpen?: boolean;
 	busy: boolean;
 	/** An earlier answer may have been recorded; nothing is sent until it is checked. */
 	unconfirmed: boolean;
@@ -318,7 +323,7 @@ function NamedSession({ session, sentence }: { session: string; sentence: (name:
 	return <>{before}<span className="font-medium text-foreground">{session}</span>{after}</>;
 }
 
-function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDismiss, onKeep, reviewFirstAnswer, recipientEnded, intro, machineLabel, reviewDraft, trackWaitingDraft, onReviewDraftChange }: AnswerFormProps & {
+function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDismiss, onKeep, reviewFirstAnswer, recipientEnded, intro, machineLabel, detailsOpen, reviewDraft, trackWaitingDraft, onReviewDraftChange }: AnswerFormProps & {
 	/** Present when the call already has an answer: backs out of changing it. */
 	onKeep?: () => void;
 }) {
@@ -406,7 +411,8 @@ function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDism
 		const recipient = shortSessionName(call.ownerSessionName || call.ownerSessionId);
 		const warningId = recipientEnded ? `${id}-delivery-warning` : undefined;
 		const noteLabel = reviewedChoice === OTHER ? t("decisions.reviewOtherLabel") : t(required ? "decisions.noteLabel" : "decisions.reviewNoteLabel");
-		const noteDrawn = required || noteOpen;
+		// Text already written is sent with the answer, so it is always in sight here.
+		const noteDrawn = required || noteOpen || Boolean(note);
 		const changesNeeded = required && reviewedChoice !== OTHER;
 		const guidanceId = `${id}-review-guidance`;
 		return (
@@ -424,10 +430,12 @@ function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDism
 				</div>
 				<Separator />
 				<div className="flex flex-col gap-1">
-					<p className="flex flex-wrap gap-x-3 pb-1 text-xs text-muted-foreground decision-wide:hidden">
-						<span>{t("decisions.detailSession")} <span className="font-medium text-foreground">{recipient}</span></span>
-						{machineLabel ? <span>{t("decisions.detailMachine")} <span className="font-medium text-foreground">{machineLabel}</span></span> : null}
-					</p>
+					{detailsOpen ? null : (
+						<p className="flex flex-wrap gap-x-3 pb-1 text-xs text-muted-foreground decision-wide:hidden">
+							<span>{t("decisions.detailSession")} <span className="font-medium text-foreground">{recipient}</span></span>
+							{machineLabel ? <span>{t("decisions.detailMachine")} <span className="font-medium text-foreground">{machineLabel}</span></span> : null}
+						</p>
+					)}
 					<DecisionOptionHeading label={selected?.label ?? t("decisions.somethingElse")} recommended={selected?.recommended} bylineShown={Boolean(call.recommendWhy)} />
 					{selected?.consequence ? <p className="break-words text-control text-muted-foreground">{selected.consequence}</p> : null}
 				</div>
@@ -467,8 +475,8 @@ function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDism
 							aria-describedby={changesNeeded ? guidanceId : undefined}
 							onChange={(event) => {
 								setNote(event.target.value);
-								// Text typed for one choice stays in sight if another is reviewed instead.
-								if (event.target.value) setNoteOpen(true);
+								// Emptying an optional note keeps its field; only Hide note puts it away.
+								if (!required) setNoteOpen(true);
 								onReviewDraftChange?.(event.target.value.trim() ? event.target.value : undefined);
 							}}
 						/>
@@ -545,7 +553,7 @@ function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDism
 				</div>
 			) : null}
 			<div className="flex flex-wrap items-center gap-2">
-				{otherOpen ? (
+				{otherOpen && !reviewFirstAnswer ? (
 					<Button type="submit" variant="primary" size="sm" disabled={blockedAll || repeatsStanding(OTHER)} aria-busy={(busy && sent === OTHER) || undefined}>
 						{t("decisions.send")}
 					</Button>

@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import { ArrowLeft, ChevronDown, ShieldAlert, TriangleAlert } from "@/components/app-icons";
 import { useDecisionDetail } from "../hooks/useDecisionInbox";
@@ -190,18 +190,34 @@ const DECISION_OPEN_STATES = new Set<string>(["needs_you", "in_progress", "decid
 /** A context longer than this, or written in paragraphs, starts cut to its first lines so the choices stay in view. */
 const LONG_CONTEXT = 280;
 
-function DecisionContext({ text, parts, machine }: { text: string; parts: readonly DecisionTextPart[]; machine: DecisionMachine }) {
+/** The context, cut to three lines when long. Details appears only while lines are really hidden at this width. */
+function DecisionContext({ text, parts, machine, open, onOpenChange }: { text: string; parts: readonly DecisionTextPart[]; machine: DecisionMachine; open: boolean; onOpenChange: (open: boolean) => void }) {
 	const { t } = useTranslation();
 	const id = useId();
-	const [open, setOpen] = useState(false);
+	const body = useRef<HTMLDivElement>(null);
+	const [cut, setCut] = useState(false);
 	const long = text.length > LONG_CONTEXT || text.trim().includes("\n\n");
+	useLayoutEffect(() => {
+		const element = body.current;
+		if (!element || !long) return;
+		const measure = () => {
+			// Measured as if closed, so an open context also notices when it would fit.
+			element.classList.add("line-clamp-3");
+			setCut(element.scrollHeight > element.clientHeight + 1);
+			element.classList.toggle("line-clamp-3", !open);
+		};
+		measure();
+		const observer = new ResizeObserver(measure);
+		observer.observe(element);
+		return () => observer.disconnect();
+	}, [text, long, open]);
 	return (
 		<div className="flex flex-col items-start gap-1">
-			<div id={id} className={cn("w-full min-w-0", long && !open && "line-clamp-3")}>
+			<div ref={body} id={id} className={cn("w-full min-w-0", long && !open && "line-clamp-3")}>
 				<DecisionText parts={parts} machine={machine} className="text-sm leading-relaxed text-foreground" />
 			</div>
-			{long ? (
-				<Button type="button" size="sm" variant="quiet" aria-expanded={open} aria-controls={id} onClick={() => setOpen((value) => !value)}>
+			{long && cut ? (
+				<Button type="button" size="sm" variant="quiet" aria-expanded={open} aria-controls={id} onClick={() => onOpenChange(!open)}>
 					{t("decisions.details")}
 					<ChevronDown aria-hidden="true" className={cn("size-icon-sm transition-transform duration-(--duration-fast) motion-reduce:transition-none", open && "rotate-180")} />
 				</Button>
@@ -234,6 +250,9 @@ function DecisionCallDetail({ call, history, layout, position, onRecheck, onAnsw
 	}, [autoFocusHeading, onHeadingFocused]);
 	const historyId = useId();
 	const [historyOpen, setHistoryOpen] = useState(false);
+	const [detailsOpen, setDetailsOpen] = useState(false);
+	// Held here because the review takes the context off the page and Back brings it back.
+	const [openContext, setOpenContext] = useState<string>();
 	const exactTime = useExactTime();
 	const sync = useQuery({ queryKey: decisionSyncKey(), queryFn: ({ signal }) => fetchDecisionSyncStatus(signal) });
 	const syncStatus = Array.isArray(sync.data?.peers) ? sync.data : undefined;
@@ -262,7 +281,7 @@ function DecisionCallDetail({ call, history, layout, position, onRecheck, onAnsw
 	// The recommendation leads only while the question is open; once answered, the pick does.
 	const awaitsAnswer = call.state === "needs_you" || call.state === "dismissed";
 	const reviewsChoice = reviewFirstAnswer && call.state === "needs_you" && !call.standingEntryId;
-	const context = call.context ? <DecisionContext key={call.id} text={call.context} parts={contextParts} machine={machine} /> : null;
+	const context = call.context ? <DecisionContext key={call.id} text={call.context} parts={contextParts} machine={machine} open={openContext === call.id} onOpenChange={(open) => setOpenContext(open ? call.id : undefined)} /> : null;
 	const page = layout === "page";
 	const stateShown = !position || call.state !== "needs_you";
 	return (
@@ -309,9 +328,11 @@ function DecisionCallDetail({ call, history, layout, position, onRecheck, onAnsw
 					syncMachine={syncMachine}
 					raisedAtExact={exactTime(call.raisedAt)}
 					showProjectLink={showProjectLink}
+					open={detailsOpen}
+					onOpenChange={setDetailsOpen}
 					className="decision-wide:col-start-2 decision-wide:row-span-3 decision-wide:row-start-1"
 				>
-					<DecisionSupportingMaterial material={material} later={later} host={decisionMachineHost(machine)} />
+					<DecisionSupportingMaterial material={material} later={later} host={decisionMachineHost(machine)} ownerSessionId={call.ownerSessionId} />
 				</DecisionRequestDetails>
 				<div className="@container/decision-answer flex min-w-0 flex-col gap-4 decision-wide:col-start-1 decision-wide:row-start-2">
 					{reviewsChoice ? null : context}
@@ -338,12 +359,12 @@ function DecisionCallDetail({ call, history, layout, position, onRecheck, onAnsw
 							{call.outcomeLink ? <SafeLink url={call.outcomeLink}>{call.outcomeLink}</SafeLink> : null}
 						</section>
 					) : null}
-					<DecisionCallActions call={call} onRecheck={onRecheck} onAnswered={onAnswered} navigationKey={navigationKey} reviewFirstAnswer={reviewFirstAnswer} intro={reviewsChoice ? context : null} machineLabel={machineName(call.hostId)} recipientEnded={recipient.kind === "missing" || (recipient.kind === "open" && recipient.terminated)} />
+					<DecisionCallActions call={call} onRecheck={onRecheck} onAnswered={onAnswered} navigationKey={navigationKey} reviewFirstAnswer={reviewFirstAnswer} intro={reviewsChoice ? context : null} machineLabel={machineName(call.hostId)} detailsOpen={detailsOpen} recipientEnded={recipient.kind === "missing" || (recipient.kind === "open" && recipient.terminated)} />
 				</div>
 				<section className="flex min-w-0 flex-col gap-2 border-t border-border pt-2 decision-wide:col-start-1 decision-wide:row-start-3">
 					<h3>
 						<Pressable
-							className="flex h-control-form w-full items-center justify-between gap-2 rounded-sm text-left text-control font-medium text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+							className="flex h-control-form w-full items-center justify-between gap-2 rounded-(--radius-control) text-left text-control font-medium text-foreground focus-visible:outline-2 focus-visible:outline-ring"
 							aria-expanded={historyOpen}
 							aria-controls={historyOpen ? historyId : undefined}
 							onClick={() => setHistoryOpen((value) => !value)}

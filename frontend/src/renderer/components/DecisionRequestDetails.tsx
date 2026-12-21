@@ -1,6 +1,6 @@
 import { useNavigate } from "@tanstack/react-router";
 import type { TFunction } from "i18next";
-import { useId, useState, type ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronDown } from "@/components/app-icons";
 import type { DecisionCall } from "../lib/decision-inbox";
@@ -39,7 +39,7 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
  * view is wide; behind one line above the context when it is narrow. Both are
  * the same elements, so resizing keeps an opened file open.
  */
-export function DecisionRequestDetails({ call, machine, machineLabel, machineIdShown, syncMachine, raisedAtExact, showProjectLink, className, children }: {
+export function DecisionRequestDetails({ call, machine, machineLabel, machineIdShown, syncMachine, raisedAtExact, showProjectLink, open, onOpenChange, className, children }: {
 	call: DecisionCall;
 	machine: DecisionMachine;
 	machineLabel: string;
@@ -49,6 +49,9 @@ export function DecisionRequestDetails({ call, machine, machineLabel, machineIdS
 	syncMachine?: string;
 	raisedAtExact: string;
 	showProjectLink: boolean;
+	/** Whether the narrow line is unfolded; a wide view always shows the details. */
+	open: boolean;
+	onOpenChange: (open: boolean) => void;
 	className?: string;
 	/** The call's supporting material. */
 	children?: ReactNode;
@@ -57,7 +60,6 @@ export function DecisionRequestDetails({ call, machine, machineLabel, machineIdS
 	const navigate = useNavigate();
 	const leave = useDecisionLeave();
 	const id = useId();
-	const [open, setOpen] = useState(false);
 	const target = decisionSessionTarget(machine, call.ownerSessionId);
 	const problem = ownerProblem(target, t);
 	const chain = decisionSessionChain(machine, call.ownerSessionId);
@@ -82,7 +84,7 @@ export function DecisionRequestDetails({ call, machine, machineLabel, machineIdS
 				aria-expanded={open}
 				aria-controls={`${id}-panel`}
 				className="flex min-h-control-sm max-w-full min-w-0 items-center gap-1 rounded-(--radius-control) text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring decision-wide:hidden"
-				onClick={() => setOpen((value) => !value)}
+				onClick={() => onOpenChange(!open)}
 			>
 				<span className="min-w-0 break-words">{summary}</span>
 				<ChevronDown aria-hidden="true" className={cn("size-icon-xs shrink-0 transition-transform duration-(--duration-fast) motion-reduce:transition-none", open && "rotate-180")} />

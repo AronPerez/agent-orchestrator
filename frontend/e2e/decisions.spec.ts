@@ -870,3 +870,38 @@ test("decisions: the request's details sit beside the question when wide and beh
 	await expect(panel.getByRole("region", { name: "Supporting material" })).toHaveCount(0);
 	await expect.poll(beside).toBe(true);
 });
+
+test("decisions: options stack in the board's side panel and sit side by side in Needs you", async ({ page }) => {
+	const two = [{ label: "Ship it", consequence: "Release today.", recommended: true }, { label: "Wait", consequence: "Release next week." }];
+	const ledger = new Ledger([
+		call("D-two", "Choose one of two?", { options: two }),
+		call("D-four", "Choose one of four?", { raisedAt: iso(hour), options: [...two, { label: "Split it", consequence: "Release half." }, { label: "Drop it", consequence: "Release nothing." }] }),
+	]);
+	await page.setViewportSize({ width: 1440, height: 900 });
+	const columns = () => page.getByRole("complementary", { name: "Decision" }).getByRole("list", { name: "Options" }).getByRole("listitem").evaluateAll((items) => new Set(items.map((item) => Math.round(item.getBoundingClientRect().x))).size);
+	await openDecisions(page, ledger, "/#/decisions?call=D-two");
+	await expect.poll(columns).toBe(1);
+	for (const [path, expected] of [["/#/decisions?call=D-four", 1], ["/#/decisions?view=needs&call=D-two", 2], ["/#/decisions?view=needs&call=D-four", 2]] as const) {
+		await page.goto(path);
+		await expect.poll(columns).toBe(expected);
+	}
+});
+
+test("decisions: Details appears only while the context is cut, and stays open through a review", async ({ page }) => {
+	const context = "The first part of the context fits on one line.\n\nThe second part also fits on one line when there is room.";
+	const ledger = new Ledger([call("D-short", "Choose a delivery window?", { context })]);
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await openDecisions(page, ledger, "/#/decisions?view=needs&call=D-short");
+	const panel = page.getByRole("complementary", { name: "Decision" });
+	const details = panel.getByRole("button", { name: "Details", exact: true });
+	await expect(panel.getByText("The second part also fits")).toBeVisible();
+	await expect(details).toHaveCount(0);
+	await page.setViewportSize({ width: 360, height: 900 });
+	await expect(details).toHaveAttribute("aria-expanded", "false");
+	await details.click();
+	await panel.getByRole("button", { name: "Review Wait" }).click();
+	await panel.getByRole("button", { name: "Back to choices" }).click();
+	await expect(details).toHaveAttribute("aria-expanded", "true");
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await expect(details).toHaveCount(0);
+});

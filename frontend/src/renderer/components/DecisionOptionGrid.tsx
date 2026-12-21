@@ -10,11 +10,12 @@ type DecisionOption = DecisionCall["options"][number];
 
 // Columns follow the width of the answer's own column, not the window's: beside
 // the board it is narrow and the options stack; with room they sit side by
-// side. Four fall to two by two before they stack.
+// side, as they do whenever the request's details have their own column. Four
+// fall to two by two before they stack.
 const COLUMNS: Record<number, string> = {
-	2: "@sm/decision-answer:grid-cols-2",
+	2: "@md/decision-answer:grid-cols-2 decision-wide:grid-cols-2",
 	3: "@md/decision-answer:grid-cols-3",
-	4: "@sm/decision-answer:grid-cols-2 @2xl/decision-answer:grid-cols-4",
+	4: "@md/decision-answer:grid-cols-2 decision-wide:grid-cols-2 @2xl/decision-answer:grid-cols-4 decision-wide:@2xl/decision-answer:grid-cols-4",
 };
 
 /**

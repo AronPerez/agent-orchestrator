@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, renderHook, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import type { DecisionCall, DecisionHistoryEntry } from "../lib/decision-inbox";
 import { resolveDecisionMachine } from "../lib/decision-session-target";
 
@@ -507,6 +507,51 @@ describe("DecisionCallPanel", () => {
 			await userEvent.keyboard("{Enter}");
 			expect(screen.getByLabelText("Note for the session (optional)")).toHaveValue("Check second route");
 			expect(postMock).not.toHaveBeenCalled();
+		});
+
+		it("shows a note written on the board in the review that sends it", async () => {
+			serve(needsYou);
+			const view = renderPanel("dec_1", undefined, undefined, undefined, { reviewFirstAnswer: false });
+			await userEvent.click(await screen.findByRole("button", { name: "Something else" }));
+			await userEvent.type(screen.getByLabelText("Note for the session"), "Check the tenant list");
+			view.rerender(<QueryClientProvider client={view.client}><TooltipProvider><DecisionCallPanel callId="dec_1" reviewFirstAnswer /></TooltipProvider></QueryClientProvider>);
+			await userEvent.click(screen.getByRole("button", { name: "Review Per-tenant API keys" }));
+			const note = screen.getByLabelText("Note for the session (optional)");
+			expect(note).toHaveValue("Check the tenant list");
+			expect(screen.queryByRole("button", { name: "Hide note" })).not.toBeInTheDocument();
+			// Emptying it keeps the field, so it can be rewritten.
+			await userEvent.clear(note);
+			await userEvent.type(note, "Only the first tenant");
+			expect(screen.getByLabelText("Note for the session (optional)")).toHaveValue("Only the first tenant");
+			await userEvent.click(screen.getByRole("button", { name: "Send to worker 5512" }));
+			await vi.waitFor(() => expect(postMock).toHaveBeenCalledTimes(1));
+			expect(postMock.mock.calls[0]![1].body).toEqual({ choice: "option", option: 2, note: "Only the first tenant", onlyWhileNeedsYou: true });
+		});
+
+		it("offers Something else, not a Send without its note, once a board draft reaches the choices", async () => {
+			serve(needsYou);
+			const view = renderPanel("dec_1", undefined, undefined, undefined, { reviewFirstAnswer: false });
+			await userEvent.click(await screen.findByRole("button", { name: "Something else" }));
+			await userEvent.type(screen.getByLabelText("Note for the session"), "Use a proxy");
+			view.rerender(<QueryClientProvider client={view.client}><TooltipProvider><DecisionCallPanel callId="dec_1" reviewFirstAnswer /></TooltipProvider></QueryClientProvider>);
+			await userEvent.click(screen.getByRole("button", { name: "Something else" }));
+			expect(screen.getByLabelText("What should the session do instead? (required)")).toHaveValue("Use a proxy");
+			expect(postMock).not.toHaveBeenCalled();
+		});
+
+		it.each([["Something else", "What should the session do instead? (required)"], ["Review OAuth client credentials, recommended", "Note for the session (optional)"]])("shows a note written while reviewing %s when another option is reviewed instead", async (first, label) => {
+			serve(needsYou);
+			renderPanel("dec_1", undefined, undefined, undefined, { reviewFirstAnswer: true });
+			await userEvent.click(await screen.findByRole("button", { name: first }));
+			if (label.includes("optional")) await userEvent.click(screen.getByRole("button", { name: "Add a note (optional)" }));
+			await userEvent.type(screen.getByLabelText(label), "Keep this in view");
+			await userEvent.click(screen.getByRole("button", { name: "Back to choices" }));
+			await userEvent.click(screen.getByRole("button", { name: "Review Per-tenant API keys" }));
+			expect(screen.getByLabelText("Note for the session (optional)")).toHaveValue("Keep this in view");
+			expect(screen.queryByRole("button", { name: "Hide note" })).not.toBeInTheDocument();
+			await userEvent.click(screen.getByRole("button", { name: "Send to worker 5512" }));
+			await vi.waitFor(() => expect(postMock).toHaveBeenCalledTimes(1));
+			expect(postMock.mock.calls[0]![1].body).toEqual({ choice: "option", option: 2, note: "Keep this in view", onlyWhileNeedsYou: true });
 		});
 
 		it("keeps an unsent note when another window answers during review", async () => {
@@ -1353,6 +1398,17 @@ describe("DecisionCallPanel", () => {
 			expect(await screen.findByRole("link", { name: "plan.md" })).toHaveAttribute("href", plan);
 		});
 
+		it("names a file's session only when it is not the one that asked", async () => {
+			sessionMachine.current = { kind: "ready", host: "local", workspaces: [{ id: "shop", sessions: [
+				{ id: "w-5512", title: "worker 5512", artifactFiles: [{ path: "plan.md" }] },
+				{ id: "shop-7", title: "reviewer", artifactFiles: [{ path: "notes.md" }] },
+			] }] };
+			route({ ...call, context: "Read ao://sessions/shop/w-5512/artifacts/plan.md and ao://sessions/shop/shop-7/artifacts/notes.md first." });
+			renderPanel();
+			const files = await screen.findByRole("region", { name: "Files" });
+			expect(within(files).getAllByRole("button").map((row) => row.textContent)).toEqual(["plan.mdArtifact unavailable", "notes.mdshop-7 · Artifact unavailable"]);
+		});
+
 		it("shows nothing for a call that names nothing", async () => {
 			route({ ...call, links: [] });
 			getMock.mockImplementation((path: string) => Promise.resolve(path === "/api/v1/decisions/{id}"
@@ -1461,6 +1517,8 @@ describe("DecisionCallPanel", () => {
 		});
 
 		it("puts the context above the choices and a long one behind Details", async () => {
+			const cut = vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(120);
+			onTestFinished(() => cut.mockRestore());
 			const long = `${"The connector calls Nango for each tenant. ".repeat(12)}Last line.`;
 			serve({ ...waiting, context: long });
 			review();
@@ -1471,6 +1529,30 @@ describe("DecisionCallPanel", () => {
 			expect(more).toHaveAttribute("aria-expanded", "false");
 			await userEvent.click(more);
 			expect(more).toHaveAttribute("aria-expanded", "true");
+			// Reviewing an answer and coming back leaves it open.
+			await userEvent.click(screen.getByRole("button", { name: "Review Per-tenant API keys" }));
+			await userEvent.click(screen.getByRole("button", { name: "Back to choices" }));
+			expect(screen.getByRole("button", { name: "Details" })).toHaveAttribute("aria-expanded", "true");
+		});
+
+		it("offers no Details for a context that is not cut", async () => {
+			serve({ ...waiting, context: "One line.\n\nAnother line." });
+			review();
+			await screen.findByText(/Another line\.$/);
+			expect(screen.queryByRole("button", { name: "Details" })).not.toBeInTheDocument();
+		});
+
+		it("names the session and machine in the review only while the details above it are folded", async () => {
+			serveWithSync(waiting, []);
+			review();
+			const line = await screen.findByRole("button", { name: "worker 5512 session · skyvern-cloud on mac-mini" });
+			await userEvent.click(screen.getByRole("button", { name: "Review Per-tenant API keys" }));
+			const card = screen.getByRole("region", { name: "Review your answer" });
+			expect(card).toHaveTextContent("Session worker 5512");
+			await userEvent.click(line);
+			expect(card).not.toHaveTextContent("Session worker 5512");
+			await userEvent.click(line);
+			expect(card).toHaveTextContent("Session worker 5512");
 		});
 
 		it("offers Review choice with the reason only as its description", async () => {
