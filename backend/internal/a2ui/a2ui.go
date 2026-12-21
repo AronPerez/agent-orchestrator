@@ -121,7 +121,11 @@ func Validate(raw []byte) (Surface, error) {
 }
 
 func (v *validator) buildSurface(messages []any, renamed map[string]string, comps map[string]component, warnings []string) (Surface, error) {
-	out := Surface{SurfaceID: v.surface, Renamed: renamed, Warnings: warnings}
+	out := Surface{
+		SurfaceID: v.surface, Renamed: renamed, Warnings: warnings,
+		Messages:   make([]json.RawMessage, 0, len(messages)),
+		Components: make([]string, 0, len(comps)),
+	}
 	for _, m := range messages {
 		encoded, err := json.Marshal(m)
 		if err != nil {
@@ -135,8 +139,5 @@ func (v *validator) buildSurface(messages []any, renamed map[string]string, comp
 	}
 	slices.Sort(out.Components)
 	out.Components = slices.Compact(out.Components)
-	if len(out.Renamed) == 0 {
-		out.Renamed = nil
-	}
 	return out, nil
 }

@@ -10,12 +10,13 @@ import (
 // validateBatches checks each component and returns the surface's components by
 // id; a later definition of an id replaces an earlier one, as in A2UI.
 func (v *validator) validateBatches(lists [][]any, lastBatch map[string]int) (map[string]component, lintInput) {
-	comps := map[string]component{}
+	comps := make(map[string]component, len(lastBatch))
 	var input lintInput
 	final := componentValidator{validator: v, input: &input}
 	replaced := componentValidator{validator: v}
 	validTree := true
 	for batch, list := range lists {
+		treeChanged := false
 		for i, item := range list {
 			c, ok := item.(component)
 			if !ok {
@@ -32,9 +33,12 @@ func (v *validator) validateBatches(lists [][]any, lastBatch map[string]int) (ma
 			} else {
 				replaced.component(id, c)
 			}
+			if prev := comps[id]; prev == nil || prev["children"] != nil || c["children"] != nil {
+				treeChanged = true
+			}
 			comps[id] = c
 		}
-		if validTree {
+		if validTree && treeChanged {
 			before := len(v.problems)
 			v.tree(comps)
 			validTree = len(v.problems) == before && before < maxProblems
@@ -52,7 +56,7 @@ func (v *validator) tree(comps map[string]component) {
 		v.fail(`no component has the id "root"; the tree starts there`)
 		return
 	}
-	parent := map[string]string{}
+	parent := make(map[string]string, len(comps))
 	ids := sortedIDs(comps)
 	for _, id := range ids {
 		for _, child := range childIDs(comps[id]) {
@@ -70,7 +74,7 @@ func (v *validator) tree(comps map[string]component) {
 			}
 		}
 	}
-	seen := map[string]bool{}
+	seen := make(map[string]bool, len(comps))
 	var walk func(id string, depth int)
 	walk = func(id string, depth int) {
 		if seen[id] || comps[id] == nil {

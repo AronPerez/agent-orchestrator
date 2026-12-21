@@ -54,7 +54,10 @@ func (v *validator) normalizeIDs(lists [][]any) (map[string]string, map[string]i
 			}
 		}
 	}
-	renamed := map[string]string{}
+	if len(odd) == 0 {
+		return nil, lastBatch
+	}
+	renamed := make(map[string]string, len(odd))
 	nextSuffix := map[string]int{}
 	for _, id := range odd {
 		base := identifierFor(id)
@@ -70,9 +73,6 @@ func (v *validator) normalizeIDs(lists [][]any) (map[string]string, map[string]i
 		renamed[id] = next
 		lastBatch[next] = lastBatch[id]
 		delete(lastBatch, id)
-	}
-	if len(renamed) == 0 {
-		return renamed, lastBatch
 	}
 	for _, list := range lists {
 		for _, item := range list {

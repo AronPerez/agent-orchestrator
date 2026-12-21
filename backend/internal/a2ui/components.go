@@ -95,9 +95,11 @@ func (v *componentValidator) component(id string, c component) {
 		return
 	}
 	for key, value := range c {
+		if key == "id" || key == "component" || key == "action" {
+			continue
+		}
 		at := where + " " + key
 		switch key {
-		case "id", "component", "action":
 		case "weight":
 			if _, ok := value.(json.Number); !ok {
 				v.fail("%s: must be a number", at)
