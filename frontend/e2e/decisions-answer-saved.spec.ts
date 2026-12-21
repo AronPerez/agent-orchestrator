@@ -142,6 +142,100 @@ for (const width of [390, 1440]) for (const [delay, then] of [[0, "click"], [150
 	});
 }
 
+/** The calls each answer request was for, in the order they went out. */
+function answersSent(page: Page) {
+	const sent: string[] = [];
+	page.on("request", (request) => {
+		const id = /\/decisions\/([^/]+)\/answer$/.exec(new URL(request.url()).pathname)?.[1];
+		if (id) sent.push(id);
+	});
+	return sent;
+}
+
+/** Two presses at the pointer, close enough together that the browser counts them as one double click. */
+async function doubleClickHere(page: Page, gap: number) {
+	for (const clickCount of [1, 2]) {
+		if (clickCount === 2) await page.waitForTimeout(gap);
+		await page.mouse.down({ clickCount });
+		await page.mouse.up({ clickCount });
+	}
+}
+
+/** Leaves the second question's review open, then answers the first one, kept open: its card shows Continue. */
+async function answerBeforeAnOpenReview(page: Page, width: number) {
+	const calls = askedBy(["Which empty state?", "Which delivery window?"]);
+	await openAnswering(page, calls, { width });
+	const sent = answersSent(page);
+	const button = (name: string) => panel(page).getByRole("button", { name, exact: true });
+	await button("Close decision").click();
+	await page.getByRole("button", { name: "Open Which delivery window?", exact: true }).click();
+	await button("Keep open").click();
+	await button("Review Show suggestions").click();
+	await expect(button("Send to Atlas")).toBeVisible();
+	await button("Close decision").click();
+	await page.getByRole("button", { name: "Open Which empty state?", exact: true }).click();
+	await button("Keep open").click();
+	await button("Review Show suggestions").click();
+	await button("Send to Atlas").click();
+	await expect(button("Continue")).toBeVisible();
+	const secondIsUnanswered = async () => {
+		await expect(panel(page).getByRole("heading", { level: 2 })).toHaveText("Which delivery window?");
+		await expect(button("Send to Atlas")).toBeVisible();
+		expect(sent).toEqual(["Q1"]);
+		expect(calls[1]!.state).toBe("needs_you");
+	};
+	return { sent, goOn: button("Continue"), sendButton: button("Send to Atlas"), secondIsUnanswered };
+}
+
+// A review left open puts its Send where Continue was, so the second half of a double click lands on it.
+for (const width of [390, 900, 1440]) for (const edge of ["middle", "top"] as const) {
+	test(`decisions: a double click on the ${edge} of Continue does not answer the next question at ${width}px @P0`, async ({ page }) => {
+		const { sent, goOn, sendButton, secondIsUnanswered } = await answerBeforeAnOpenReview(page, width);
+		const box = (await goOn.boundingBox())!;
+		// Past the time in which a press here would still count as part of the click on Send.
+		await page.waitForTimeout(800);
+		await page.mouse.move(box.x + box.width / 2, box.y + (edge === "top" ? 5 : box.height / 2));
+		await doubleClickHere(page, 140);
+		await page.waitForTimeout(400);
+		await secondIsUnanswered();
+		await sendButton.click();
+		await expect(card(page)).toBeVisible();
+		expect(sent).toEqual(["Q1", "Q2"]);
+	});
+}
+
+for (const key of ["Enter", "Space"]) {
+	test(`decisions: ${key} presses Continue, then Send in the review that was left open @P0`, async ({ page }) => {
+		const { sent, goOn, sendButton, secondIsUnanswered } = await answerBeforeAnOpenReview(page, 390);
+		await goOn.press(key);
+		await page.waitForTimeout(400);
+		await secondIsUnanswered();
+		await sendButton.press(key);
+		await expect(card(page)).toBeVisible();
+		expect(sent).toEqual(["Q1", "Q2"]);
+	});
+}
+
+for (const how of ["a click", "Enter", "Space", "a double click"]) {
+	test(`decisions: ${how} on Send sends the answer once @P0`, async ({ page }) => {
+		await openAnswering(page, askedBy(["Which empty state?", "Which delivery window?"]));
+		const sent = answersSent(page);
+		await panel(page).getByRole("button", { name: "Keep open" }).click();
+		await panel(page).getByRole("button", { name: "Review Show suggestions" }).click();
+		const sendButton = panel(page).getByRole("button", { name: "Send to Atlas" });
+		if (how === "a click") await sendButton.click();
+		else if (how === "a double click") {
+			await sendButton.hover();
+			// A press right after the click on Review would count as part of it.
+			await page.waitForTimeout(800);
+			await doubleClickHere(page, 60);
+		} else await sendButton.press(how);
+		await expect(card(page)).toBeVisible();
+		await page.waitForTimeout(300);
+		expect(sent).toEqual(["Q1"]);
+	});
+}
+
 test("decisions: Continue stays in place and works when the outcome arrives first @P0", async ({ page }) => {
 	const calls = askedBy(["Which empty state?", "Which delivery window?"]);
 	await openAnswering(page, calls);

@@ -6,6 +6,7 @@ import { detailView } from "../lib/decision-answer-guard";
 import { apiErrorRequestId } from "../lib/api-client";
 import { decisionOptionRequiresNote, type DecisionCall } from "../lib/decision-inbox";
 import { isWebLink } from "../lib/external-link-policy";
+import { onFirstClick } from "../lib/first-click";
 import { formatTimeCompact } from "../lib/format-time";
 import { LOCAL_HOST } from "../lib/hosts";
 import { cn } from "../lib/utils";
@@ -509,7 +510,7 @@ function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDism
 							<span>{t("decisions.addNote")} <span className="text-xs text-muted-foreground">{t("decisions.reviewOptional")}</span></span>
 						</Button>
 					)}
-					<Button type="button" variant="primary" size="sm" className="ml-auto" disabled={blockedAll || (required && !note.trim())} aria-describedby={warningId} aria-label={recipientEnded ? undefined : t("decisions.reviewSendTo", { session: recipient })} onClick={() => send(reviewedChoice)}>
+					<Button type="button" variant="primary" size="sm" className="ml-auto" disabled={blockedAll || (required && !note.trim())} aria-describedby={warningId} aria-label={recipientEnded ? undefined : t("decisions.reviewSendTo", { session: recipient })} onClick={onFirstClick(() => send(reviewedChoice))}>
 						{t(recipientEnded ? "decisions.reviewSendAnswer" : "decisions.reviewSend")}
 					</Button>
 				</div>
@@ -573,7 +574,7 @@ function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDism
 			) : null}
 			<div className="flex flex-wrap items-center gap-2">
 				{otherOpen && !reviewFirstAnswer ? (
-					<Button type="submit" variant="primary" size="sm" disabled={blockedAll || repeatsStanding(OTHER)} aria-busy={(busy && sent === OTHER) || undefined}>
+					<Button type="submit" variant="primary" size="sm" disabled={blockedAll || repeatsStanding(OTHER)} aria-busy={(busy && sent === OTHER) || undefined} onClick={onFirstClick()}>
 						{t("decisions.send")}
 					</Button>
 				) : (
@@ -610,7 +611,7 @@ function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDism
 					<Label htmlFor={`${id}-dismiss-note`}>{t("decisions.dismissNoteLabel")}</Label>
 					<Textarea id={`${id}-dismiss-note`} value={dismissNote} maxLength={1000} disabled={busy} className="min-h-12" onChange={(event) => setDismissNote(event.target.value)} />
 					<div className="flex items-center gap-2">
-						<Button type="button" variant="secondary" size="sm" disabled={busy} onClick={() => onDismiss(dismissNote)}>
+						<Button type="button" variant="secondary" size="sm" disabled={busy} onClick={onFirstClick(() => onDismiss(dismissNote))}>
 							{t("decisions.dismissConfirm")}
 						</Button>
 						<Button type="button" variant="quiet" size="sm" disabled={busy} onClick={() => setDismissing(false)}>
@@ -693,7 +694,7 @@ function OutcomeForm({ forEntry, busy, onRecord }: { forEntry?: string; busy: bo
 			</fieldset>
 			{answerChanged ? <p role="status" className="text-caption text-status-in-review">{t("decisions.outcomeAnswerChanged")}</p> : null}
 			<div>
-				<Button type="submit" variant="secondary" size="sm" disabled={busy} aria-busy={busy || undefined}>
+				<Button type="submit" variant="secondary" size="sm" disabled={busy} aria-busy={busy || undefined} onClick={onFirstClick()}>
 					{t("decisions.recordOutcome")}
 				</Button>
 			</div>
@@ -736,7 +737,7 @@ function OverruleForm({ busy, extraActions, onOverrule }: { busy: boolean; extra
 				{missing ? <p id={`${id}-error`} className="text-caption text-destructive">{t("decisions.noteRequired")}</p> : null}
 			</div>
 			<div className="flex flex-wrap items-center gap-2">
-				<Button type="submit" variant="primary" size="sm" disabled={busy} aria-busy={busy || undefined}>
+				<Button type="submit" variant="primary" size="sm" disabled={busy} aria-busy={busy || undefined} onClick={onFirstClick()}>
 					{t("decisions.overrule")}
 				</Button>
 				{extraActions}
@@ -749,7 +750,7 @@ function RetireAction({ call, busy, onRetire }: { call: DecisionCall; busy: bool
 	const { t } = useTranslation();
 	return (
 		<div className={cn("flex items-center gap-2")}>
-			<Button type="button" variant="secondary" size="sm" disabled={busy} aria-busy={busy || undefined} onClick={() => onRetire(!call.retired)}>
+			<Button type="button" variant="secondary" size="sm" disabled={busy} aria-busy={busy || undefined} onClick={onFirstClick(() => onRetire(!call.retired))}>
 				{call.retired ? t("decisions.unretire") : t("decisions.retire")}
 			</Button>
 		</div>

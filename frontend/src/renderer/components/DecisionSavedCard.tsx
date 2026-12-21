@@ -5,6 +5,7 @@ import { Check } from "@/components/app-icons";
 import { pendingRemoteStatusText } from "../lib/decision-card-text";
 import type { DecisionCall } from "../lib/decision-inbox";
 import type { DecisionSyncStatus } from "../lib/decision-sync";
+import { onFirstClick } from "../lib/first-click";
 import { shortSessionName } from "./DecisionReference";
 import { Button } from "./ui/button";
 import { Separator } from "./ui/separator";
@@ -91,10 +92,7 @@ export function DecisionContinueButton({ onward: { open, hadFocus } }: { onward:
 		return () => { hadFocus.current = own !== null && document.activeElement === own; };
 	}, [hadFocus]);
 	return (
-		<Button ref={button} type="button" variant="secondary" size="sm" className="ml-auto" onClick={(event) => {
-			// In a narrow window this appears where Send was: the second click of a double click there is not meant for it.
-			if (event.detail < 2) open();
-		}}>
+		<Button ref={button} type="button" variant="secondary" size="sm" className="ml-auto" onClick={onFirstClick(open)}>
 			{t("decisions.saved.continue")}
 		</Button>
 	);
