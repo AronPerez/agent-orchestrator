@@ -112,6 +112,32 @@ for (const system of systems) {
 			await expect(searchField(page)).toBeFocused();
 		});
 
+		test("a narrow board's open search covers no other control and moves nothing sideways @P0", async ({ page }) => {
+			await openBoard(page, 767);
+			for (const width of [767, 620, 390]) {
+				await page.setViewportSize({ width, height: 900 });
+				await menuButton(page).click();
+				await page.getByRole("menuitem", { name: "Search through board" }).click();
+				await expect(searchField(page)).toBeFocused();
+				await expect.poll(() => titleState(page, '[data-testid="board-topbar-label"]'), { message: `${width}px` }).toEqual(whole);
+				expect(await searchField(page).evaluate((field) => {
+					const box = field.getBoundingClientRect();
+					const controls = [...document.querySelectorAll('[data-slot="titlebar-nav"] button, [data-testid="panel-topbar-controls"] button, [data-telemetry-zone="board.topbar"] button')]
+						.map((control) => control.getBoundingClientRect())
+						.filter((control) => control.width > 0);
+					let scrolled = 0;
+					for (let parent = field.parentElement; parent; parent = parent.parentElement) scrolled += parent.scrollLeft;
+					return {
+						covers: controls.some((control) => control.left < box.right && control.right > box.left && control.top < box.bottom && control.bottom > box.top),
+						insideWindow: box.left >= 0 && box.right <= innerWidth,
+						scrolled,
+					};
+				}), `${width}px`).toEqual({ covers: false, insideWindow: true, scrolled: 0 });
+				await page.keyboard.press("Escape");
+				await expect(searchField(page)).toHaveCount(0);
+			}
+		});
+
 		test("a narrow board never shows the wide bar while it opens @P0", async ({ page }) => {
 			await open(page, "/#/automations", 390);
 			await expect(page.getByRole("heading", { level: 1, name: "Automations", exact: true })).toBeVisible({ timeout: 20_000 });

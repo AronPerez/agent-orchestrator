@@ -172,6 +172,7 @@ vi.mock("../lib/platform", async (importOriginal) => {
 });
 
 import { isMacPlatform } from "../lib/platform";
+import { useOrchestratorReplyStore } from "../stores/orchestrator-reply-store";
 import { useUiStore } from "../stores/ui-store";
 import { LOCAL_HOST, refKey } from "../lib/hosts";
 import { sessionScmSummaryQueryKey } from "../hooks/useSessionScmSummary";
@@ -2867,7 +2868,9 @@ describe("SessionsBoard in a narrow window", () => {
 		await userEvent.click(screen.getByRole("button", { name: "More actions" }));
 		return screen.findByRole("menu");
 	};
-	const rowNames = (menu: HTMLElement) => within(menu).getAllByRole("menuitem").map((row) => row.getAttribute("aria-label") ?? row.textContent);
+	const keyHint = (row: HTMLElement) => row.querySelector('[data-slot="menu-shortcut"]')?.textContent ?? "";
+	const rowNames = (menu: HTMLElement) => within(menu).getAllByRole("menuitem").map((row) => row.getAttribute("aria-label") ?? row.textContent!.replace(keyHint(row), ""));
+	const replyDot = (scope: HTMLElement) => scope.querySelector("[data-orchestrator-reply]")?.getAttribute("data-orchestrator-reply") ?? null;
 
 	beforeEach(() => {
 		vi.stubGlobal("innerWidth", 390);
@@ -2877,6 +2880,7 @@ describe("SessionsBoard in a narrow window", () => {
 		vi.unstubAllGlobals();
 		useUiStore.getState().setProjectRestarting("p1", false);
 		useUiStore.getState().setOrchestratorStartupError("p1", null);
+		useOrchestratorReplyStore.setState({ replyAt: {}, seenAt: {}, handledAt: {} });
 	});
 
 	it("moves search, Orchestrator and New task into More actions, where each still works", async () => {
@@ -2899,6 +2903,40 @@ describe("SessionsBoard in a narrow window", () => {
 		await waitFor(() => expect(screen.getByRole("searchbox", { name: "Search through board" })).toHaveFocus());
 		await userEvent.keyboard("theme");
 		await waitFor(() => expect(screen.getAllByTestId("board-session-card")).toHaveLength(1));
+	});
+
+	it("lists its rows as words with their keys, search after a line", async () => {
+		showProject([orchestratorSession(), worker()]);
+		renderBoard("p1");
+		const menu = await openMenu();
+		const rows = within(menu).getAllByRole("menuitem");
+
+		expect(rows.map(keyHint)).toEqual(isMacPlatform() ? ["", "⌘N", "⌘F"] : ["", "Ctrl+Shift+N", "Ctrl+F"]);
+		expect(menu.querySelector("svg")).toBeNull();
+		expect(within(menu).getByRole("separator").nextElementSibling).toBe(rows[2]);
+	});
+
+	it("shows the orchestrator's state after its row's words", async () => {
+		showProject([orchestratorSession(), worker()]);
+		renderBoard("p1");
+		expect(replyDot(await openMenu())).toBeNull();
+		cleanup();
+
+		useOrchestratorReplyStore.setState({ replyAt: { ":p1": 2 }, seenAt: { ":p1": 1 } });
+		renderBoard("p1");
+		let row = within(await openMenu()).getByRole("menuitem", { name: "Open orchestrator · Idle · New reply" });
+		expect(replyDot(row)).toBe("unread");
+		cleanup();
+
+		showProject([{ ...orchestratorSession(), status: "working", activity: { state: "active", lastActivityAt: "2026-01-01T00:00:00Z" } }, worker()]);
+		renderBoard("p1");
+		row = within(await openMenu()).getByRole("menuitem", { name: /^Open orchestrator/ });
+		expect(replyDot(row)).toBe("working");
+		cleanup();
+
+		showProject([worker()]);
+		renderBoard("p1");
+		expect(replyDot(within(await openMenu()).getByRole("menuitem", { name: "Spawn orchestrator agent" }))).toBeNull();
 	});
 
 	it("draws the narrow bar from the first frame", () => {
