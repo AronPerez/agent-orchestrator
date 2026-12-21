@@ -244,4 +244,114 @@ describe("useResizable", () => {
 		);
 		expect(widthVar()).toBe("400px");
 	});
+
+	describe("from the keyboard", () => {
+		const setup = (options: { defaultWidth?: number } = { defaultWidth: 200 }) => renderHook(() =>
+			useResizable({ cssVar: "--test-resizable-w", storageKey: "test-resizable-w", min: 100, max: 260, edge: "right", ...options }),
+		);
+		const key = (name: string) => {
+			const event = { key: name, preventDefault: vi.fn() };
+			return event as typeof event & React.KeyboardEvent<HTMLElement>;
+		};
+
+		it("moves the edge with the arrow keys, stops at both limits and saves", () => {
+			const { result } = setup();
+			const right = key("ArrowRight");
+			act(() => result.current.onKeyDown(right));
+			expect(right.preventDefault).toHaveBeenCalled();
+			expect(Number.parseFloat(widthVar())).toBeGreaterThan(200);
+			expect(window.localStorage.getItem("test-resizable-w")).toBe(String(Number.parseFloat(widthVar())));
+			for (let step = 0; step < 10; step++) act(() => result.current.onKeyDown(key("ArrowRight")));
+			expect(widthVar()).toBe("260px");
+			for (let step = 0; step < 20; step++) act(() => result.current.onKeyDown(key("ArrowLeft")));
+			expect(widthVar()).toBe("100px");
+			expect(window.localStorage.getItem("test-resizable-w")).toBe("100");
+		});
+
+		it("keeps the preferred width when a key pushes against a limit that is only narrow for now", async () => {
+			window.localStorage.setItem("test-resizable-w", "400");
+			cap = 900;
+			const { result } = renderHook(() =>
+				useResizable({ cssVar: "--test-resizable-w", storageKey: "test-resizable-w", min: 100, max, edge: "right", reclampOnWindowResize: true }),
+			);
+			// The window narrows: CSS max-width holds the paint, a fraction of a pixel off the limit.
+			resizeWindow(300);
+			vi.spyOn(document.documentElement, "getBoundingClientRect").mockReturnValue({ width: 299.98 } as DOMRect);
+			act(() => result.current.onKeyDown(key("ArrowRight")));
+			expect(window.localStorage.getItem("test-resizable-w")).toBe("400");
+			vi.restoreAllMocks();
+			resizeWindow(900);
+			await waitFor(() => expect(widthVar()).toBe("400px"));
+		});
+
+		it("leaves every other key alone", () => {
+			const { result } = setup();
+			const up = key("ArrowUp");
+			act(() => result.current.onKeyDown(up));
+			expect(up.preventDefault).not.toHaveBeenCalled();
+			expect(widthVar()).toBe("200px");
+			expect(window.localStorage.getItem("test-resizable-w")).toBeNull();
+		});
+	});
+
+	it("still resizes, and finishes the drag, when this computer cannot save the width", () => {
+		const { result } = renderHook(() =>
+			useResizable({ cssVar: "--test-resizable-w", storageKey: "test-resizable-w", defaultWidth: 200, min: 100, max: 400, edge: "right", bestEffortStorage: true }),
+		);
+		const full = vi.spyOn(window.localStorage, "setItem").mockImplementation(() => { throw new Error("full"); });
+		const thrown: unknown[] = [];
+		const onError = (event: ErrorEvent) => { event.preventDefault(); thrown.push(event.error); };
+		window.addEventListener("error", onError);
+		try {
+			press(result, 100);
+			pointer("pointermove", 150);
+			pointer("pointerup", 150);
+			expect(full).toHaveBeenCalledWith("test-resizable-w", "250");
+			expect(widthVar()).toBe("250px");
+			// The drag is over: a later move leaves the width alone.
+			pointer("pointermove", 300);
+			expect(widthVar()).toBe("250px");
+			expect(thrown).toEqual([]);
+		} finally {
+			window.removeEventListener("error", onError);
+			full.mockRestore();
+		}
+	});
+
+	it("lets a failed save surface unless the caller asked for best effort", () => {
+		const { result } = renderHook(() =>
+			useResizable({ cssVar: "--test-resizable-w", storageKey: "test-resizable-w", defaultWidth: 200, min: 100, max: 400, edge: "right" }),
+		);
+		const full = vi.spyOn(window.localStorage, "setItem").mockImplementation(() => { throw new Error("full"); });
+		const thrown: unknown[] = [];
+		const onError = (event: ErrorEvent) => { event.preventDefault(); thrown.push(event.error); };
+		window.addEventListener("error", onError);
+		try {
+			press(result, 100);
+			pointer("pointermove", 150);
+			pointer("pointerup", 150);
+			expect(full).toHaveBeenCalledWith("test-resizable-w", "250");
+			expect(thrown).toEqual([new Error("full")]);
+		} finally {
+			window.removeEventListener("error", onError);
+			full.mockRestore();
+		}
+	});
+
+	it("leaves an unset width to the stylesheet until it is resized, and again after a reset", () => {
+		const { result } = renderHook(() =>
+			useResizable({ cssVar: "--test-resizable-w", storageKey: "test-resizable-w", min: 100, max: 400, edge: "right" }),
+		);
+		expect(widthVar()).toBe("");
+		vi.spyOn(document.documentElement, "getBoundingClientRect").mockReturnValue({ width: 180 } as DOMRect);
+		press(result, 100);
+		pointer("pointermove", 150);
+		pointer("pointerup", 150);
+		expect(widthVar()).toBe("230px");
+		expect(window.localStorage.getItem("test-resizable-w")).toBe("230");
+		act(() => result.current.onDoubleClick());
+		expect(widthVar()).toBe("");
+		expect(window.localStorage.getItem("test-resizable-w")).toBeNull();
+		vi.restoreAllMocks();
+	});
 });

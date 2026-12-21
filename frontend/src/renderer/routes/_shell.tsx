@@ -68,6 +68,7 @@ import { agentModelsQueryOptions } from "../hooks/useAgentModelsQuery";
 import { useDaemonStatus } from "../hooks/useDaemonStatus";
 import { useOpenShellTerminal } from "../hooks/useShellTerminals";
 import { useDocumentFlag } from "../hooks/useElementFlag";
+import { useIsMobile } from "../hooks/use-mobile";
 import { useWindowFullScreen } from "../hooks/useWindowFullScreen";
 import { useCloudProjectsQuery, useCloudSessionsQuery, useRemoteWorkspaces, useSharedCloudWorkspacesQuery, useWorkspacePolling, useWorkspaceQuery, useWorkspaceScope, workspaceQueryKey, toWorkspaceSession, workspaceQueryOptions } from "../hooks/useWorkspaceQuery";
 import { useCloudCp } from "../hooks/useCloudCp";
@@ -106,7 +107,9 @@ import { useFollowSystemTheme } from "../hooks/useFollowSystemTheme";
 import { LAST_PROJECT_KEY, lastProjectId } from "../lib/last-project";
 import { CLOUD_PROJECT_KIND, CLOUD_STANDALONE_WORKSPACE_ID, newestActiveOrchestrator, isScratchpadWorkspace, sessionIsActive, STANDALONE_WORKSPACE_ID, toProjectKind, type WorkspaceSession, type WorkspaceSummary } from "../types/workspace";
 import type { components } from "../../api/schema";
-import { parseArtifactLink, parseSessionLink, resolveSessionLink } from "../lib/session-links";
+import { resolveSessionLink } from "../lib/session-links";
+import { parseExternalSessionLink, sessionLinkHostState, sessionLinkReady, sessionLinkWorkspaces } from "../lib/session-link-host";
+import { useLocalHostId } from "../hooks/useLocalHostId";
 import { useAgentInventoryTelemetry, useSetupCheckedTelemetry } from "../hooks/useAgentInventoryTelemetry";
 import { useSessionSwitchSnap } from "../hooks/useSessionSwitchSnap";
 import { useHeldSession } from "../hooks/useHeldSession";
@@ -1620,6 +1623,10 @@ const replacementErrorCount = Object.keys(orchestratorReplacementErrors).length;
 		&& (!remoteHostsListed || remoteHostIds.every((hostId) => remoteHosts.some((host) => host.hostId === hostId && host.status === "offline")
 			|| (remoteLoadedProjectHostIds.includes(hostId) && remoteLoadedSessionHostIds.includes(hostId))
 			|| remoteFailedHostIds.includes(hostId)));
+	const localHostId = useLocalHostId(daemonIsReady);
+	const sessionLinkHosts = useMemo(() => ({ localHostId, hosts: remoteHosts, settled: remoteHostsSettled, loadedProjectHostIds: remoteLoadedProjectHostIds, loadedSessionHostIds: remoteLoadedSessionHostIds, failedHostIds: remoteFailedHostIds }),
+		[localHostId, remoteHosts, remoteHostsSettled, remoteLoadedProjectHostIds, remoteLoadedSessionHostIds, remoteFailedHostIds]);
+	const localSessionLinksReady = workspaceQuery.isSuccess && workspaceStartupState === "ready";
 	const sessionDeepLinksReady = workspaceQuery.isSuccess && workspaceStartupState === "ready"
 		&& workspaceQuery.cloudLoadSettled && remoteWorkspaceLoadSettled;
 	const [pendingSessionDeepLink, setPendingSessionDeepLink] = useState<{ url: string; deadline: number; awaitingCloud?: boolean } | null>(null);
@@ -1630,15 +1637,21 @@ const replacementErrorCount = Object.keys(orchestratorReplacementErrors).length;
 		(rawUrl: string, deadline = Date.now() + SESSION_DEEP_LINK_LOAD_TIMEOUT_MS) => {
 			const request = ++sessionDeepLinkRequestRef.current;
 			setPendingSessionDeepLink(null);
-			// Main hands over ao-app://sessions/… (ao:// links arrive in that form too).
-			const link = rawUrl.replace(/^ao(?:-app)?:\/\//i, "ao://");
-			const artifact = parseArtifactLink(link);
-			const target = parseSessionLink(link) ?? artifact;
+			if (!sessionLinkReady(rawUrl, sessionDeepLinksReady, localSessionLinksReady, sessionLinkHosts)) {
+				setPendingSessionDeepLink({ url: rawUrl, deadline });
+				return;
+			}
+			const parsed = parseExternalSessionLink(rawUrl);
+			if (!parsed) {
+				useUiStore.getState().showGlobalToast(t("deepLink.sessionNotFound"));
+				return;
+			}
+			const { link, artifact, target, hostId } = parsed;
 			const workspaces = workspacesRef.current;
 			const remoteWorkspaces = remoteWorkspacesRef.current;
 			// A hostless link cannot exclude an unavailable host using old inventory.
-			const unverifiedHost = target !== undefined && (remoteFailedHostIds.length > 0
-				|| remoteHosts.some((host) => host.status === "offline"));
+			const unverifiedHost = sessionLinkHostState(hostId, sessionLinkHosts) === "unavailable" || (hostId === undefined && (remoteFailedHostIds.length > 0
+				|| remoteHosts.some((host) => host.status === "offline")));
 			if (unverifiedHost) {
 				useUiStore.getState().showGlobalToast(t("deepLink.sessionHostUnavailable"));
 				return;
@@ -1646,7 +1659,7 @@ const replacementErrorCount = Object.keys(orchestratorReplacementErrors).length;
 			// Resolve the session and its owning workspace from the same list:
 			// a local and a remote project can share an id, and the workspace
 			// supplies the hostId for the route and artifact requests.
-			const matches = target ? [...workspaces, ...remoteWorkspaces].filter((entry) =>
+			const matches = target ? sessionLinkWorkspaces(hostId, localHostId, workspaces, remoteWorkspaces).filter((entry) =>
 				entry.id === target.projectId && entry.sessions.some((session) => session.id === target.sessionId)) : [];
 			if (new Set(matches.map((entry) => entry.hostId)).size > 1) {
 				// Session ids are <project>-<n> per daemon, so a paired machine
@@ -1666,6 +1679,7 @@ const replacementErrorCount = Object.keys(orchestratorReplacementErrors).length;
 			};
 			if (!resolved || !workspace) {
 				const showMiss = (unavailable: boolean) => useUiStore.getState().showGlobalToast(t(unavailable ? "deepLink.sessionHostUnavailable" : "deepLink.sessionNotFound"));
+				if (hostId !== undefined) return showMiss(false);
 				if (target && cloudLookupPending) {
 					setPendingSessionDeepLink({ url: rawUrl, deadline, awaitingCloud: true });
 					return;
@@ -1684,18 +1698,13 @@ const replacementErrorCount = Object.keys(orchestratorReplacementErrors).length;
 			}
 			open(resolved.projectId, resolved.sessionId, workspace.hostId);
 		},
-		[cloudClient, cloudLookupPending, cloudOrg, cloudReady, navigate, remoteFailedHostIds, remoteHosts, t],
+		[cloudClient, cloudLookupPending, cloudOrg, cloudReady, navigate, remoteFailedHostIds, remoteHosts, localHostId, localSessionLinksReady, sessionDeepLinksReady, sessionLinkHosts, t],
 	);
 	useEffect(() => {
 		return aoBridge.app.onOpenSessionDeepLink((rawUrl) => {
-			if (!sessionDeepLinksReady) {
-				sessionDeepLinkRequestRef.current += 1;
-				setPendingSessionDeepLink({ url: rawUrl, deadline: Date.now() + SESSION_DEEP_LINK_LOAD_TIMEOUT_MS });
-				return;
-			}
 			handleSessionDeepLink(rawUrl);
 		});
-	}, [handleSessionDeepLink, sessionDeepLinksReady]);
+	}, [handleSessionDeepLink]);
 	useEffect(() => {
 		if (!pendingSessionDeepLink) return;
 		const remaining = pendingSessionDeepLink.deadline - Date.now();
@@ -1707,14 +1716,14 @@ const replacementErrorCount = Object.keys(orchestratorReplacementErrors).length;
 			expire();
 			return;
 		}
-		if (sessionDeepLinksReady && !(pendingSessionDeepLink.awaitingCloud && cloudLookupPending)) {
+		if (sessionLinkReady(pendingSessionDeepLink.url, sessionDeepLinksReady, localSessionLinksReady, sessionLinkHosts) && !(pendingSessionDeepLink.awaitingCloud && cloudLookupPending)) {
 			handleSessionDeepLink(pendingSessionDeepLink.url, pendingSessionDeepLink.deadline);
 			return;
 		}
 		// Keep the arrival deadline across partial loads and background updates.
 		const timer = setTimeout(expire, remaining);
 		return () => clearTimeout(timer);
-	}, [cloudLookupPending, handleSessionDeepLink, pendingSessionDeepLink, sessionDeepLinksReady, t]);
+	}, [cloudLookupPending, handleSessionDeepLink, pendingSessionDeepLink, sessionDeepLinksReady, localSessionLinksReady, sessionLinkHosts, t]);
 
 	useEffect(() => {
 		const disposePrevious = onDedicatedShortcut("previous-session", (handler) => aoBridge.app.onPreviousSessionShortcut(handler), () => navigateSession(-1));
@@ -1884,6 +1893,7 @@ const replacementErrorCount = Object.keys(orchestratorReplacementErrors).length;
 					isStartupLoading={isStartupLoading}
 					isFullScreen={isFullScreen}
 					trafficLightBand={trafficLightBand}
+					hasTopbar={pageHasTopbar({ isHomeRoute, isNewChatRoute, startingOrchestrator: openingOrchestrator })}
 					trafficLightDragActive={trafficLightDragActive}
 					sidebarDragStripRef={sidebarDragStripRef}
 					onOpenChange={handleSidebarOpenChange}
@@ -1992,6 +2002,7 @@ function ShellSidebarFrame({
 	isStartupLoading,
 	isFullScreen,
 	trafficLightBand,
+	hasTopbar,
 	trafficLightDragActive,
 	sidebarDragStripRef,
 	onOpenChange,
@@ -2003,6 +2014,7 @@ function ShellSidebarFrame({
 	isStartupLoading: boolean;
 	isFullScreen: boolean;
 	trafficLightBand: boolean;
+	hasTopbar: boolean;
 	trafficLightDragActive: boolean;
 	sidebarDragStripRef: React.RefObject<HTMLDivElement | null>;
 	onOpenChange: (open: boolean) => void;
@@ -2013,6 +2025,11 @@ function ShellSidebarFrame({
 }) {
 	const isSidebarOpen = useUiStore(sidebarIsVisible);
 	const sidebarHasLayout = useUiStore(sidebarOccupiesLayout);
+	// A narrow window shows the open sidebar as a drawer, so the page's title is
+	// where the sidebar was: the strip must not cover it. A page with no top bar
+	// has no title, and keeps the strip between its content and the buttons.
+	const isNarrow = useIsMobile();
+	const stripOverSidebar = sidebarHasLayout && !(isNarrow && hasTopbar);
 	const [sidebarWidthPx, setSidebarWidthPx] = useState<number | null>(null);
 	useEffect(() => {
 		if (!isMac || !sidebarHasLayout || isStartupLoading) return;
@@ -2056,12 +2073,12 @@ function ShellSidebarFrame({
 					data-slot="titlebar-drag-region"
 					className={cn(
 						"fixed top-0 left-0 z-chrome",
-						sidebarHasLayout ? "w-(--ao-sidebar-w,var(--size-sidebar-default))" : "w-titlebar-content-offset",
-						isFullScreen ? "pointer-events-none h-0" : sidebarHasLayout ? "h-traffic-light-clearance" : "h-mac-panel-header-bottom",
+						stripOverSidebar ? "w-(--ao-sidebar-w,var(--size-sidebar-default))" : "w-titlebar-content-offset",
+						isFullScreen ? "pointer-events-none h-0" : stripOverSidebar ? "h-traffic-light-clearance" : "h-mac-panel-header-bottom",
 					)}
 					ref={sidebarDragStripRef}
 					style={{
-						...(sidebarHasLayout && sidebarWidthPx ? { width: sidebarWidthPx } : null),
+						...(stripOverSidebar && sidebarWidthPx ? { width: sidebarWidthPx } : null),
 						...(trafficLightDragActive ? ({ WebkitAppRegion: "drag" } as CSSProperties) : null),
 					}}
 				>
@@ -2069,7 +2086,7 @@ function ShellSidebarFrame({
 						className="pointer-events-none absolute inset-y-0 left-0 w-(--ao-sidebar-w,var(--size-sidebar-default)) bg-sidebar"
 						style={{
 							...(sidebarWidthPx ? { width: sidebarWidthPx } : null),
-							transform: sidebarHasLayout ? "translate3d(0%, 0, 0)" : "translate3d(-100%, 0, 0)",
+							transform: stripOverSidebar ? "translate3d(0%, 0, 0)" : "translate3d(-100%, 0, 0)",
 						}}
 					/>
 				</div>

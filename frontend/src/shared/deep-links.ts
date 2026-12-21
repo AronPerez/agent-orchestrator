@@ -1,3 +1,5 @@
+import { sessionLinkHostQualifier } from "./session-link-host";
+
 // ao-app:// session deep links: ao-app://sessions/{projectId}/{sessionId},
 // optionally followed by /artifacts/{path}. External tools (e.g. the ao-bridge
 // dashboard) render these so a click opens the desktop app directly on that
@@ -28,13 +30,16 @@ export function isSessionDeepLink(raw: string): boolean {
 }
 
 // Canonical form handed to the shell: lowercase scheme (WHATWG parsing gives
-// this for free), and no query, hash, or trailing slash — the in-app ao://
+// this for free), with only the host query, no hash or trailing slash — the in-app ao://
 // parser rejects all three, while this predicate accepts them. Null for
 // anything isSessionDeepLink rejects.
 export function normalizeSessionDeepLink(raw: string): string | null {
 	if (!isSessionDeepLink(raw)) return null;
 	const url = new URL(raw);
+	const qualifier = sessionLinkHostQualifier(raw);
+	if (!qualifier) return null;
 	url.search = "";
+	if (qualifier.hostId) url.searchParams.set("host", qualifier.hostId);
 	url.hash = "";
 	url.pathname = url.pathname.replace(/\/+$/, "") || "/";
 	return url.toString();

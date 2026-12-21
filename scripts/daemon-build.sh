@@ -163,6 +163,11 @@ else
   printf '  Run (cd %s && npm install) and rebuild if you want the browser UI.\n' "${frontend_dir}" >&2
 fi
 
+source_paths=()
+while IFS= read -r source_path; do
+  source_paths+=("${source_path%$'\r'}")
+done < "${script_dir}/build-identity-paths.txt"
+
 # Link-time build stamp. Go's own VCS stamping is silently absent when the build
 # runs inside a linked git worktree — even with -buildvcs=true, which exits 0 and
 # stamps nothing — and every AO agent session builds from one. `git rev-parse`
@@ -174,9 +179,10 @@ fi
 build_stamp=""
 if git_rev="$(git -C "${repo_root}" rev-parse HEAD 2>/dev/null)" &&
   [[ -n "${git_rev}" ]] &&
-  git_status="$(git -C "${repo_root}" status --porcelain --untracked-files=no --ignore-submodules=untracked 2>/dev/null)"; then
+  git_status="$(git -C "${repo_root}" status --porcelain --untracked-files=no --ignore-submodules=untracked 2>/dev/null)" &&
+  new_sources="$(git -C "${repo_root}" status --porcelain --untracked-files=normal --ignore-submodules=untracked -- "${source_paths[@]}" 2>/dev/null)"; then
   build_stamp="${git_rev}"
-  if [[ -n "${git_status}" ]]; then
+  if [[ -n "${git_status}${new_sources}" ]]; then
     build_stamp="${build_stamp}-dirty"
   fi
 fi

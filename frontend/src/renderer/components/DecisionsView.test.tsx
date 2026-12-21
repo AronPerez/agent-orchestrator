@@ -454,6 +454,83 @@ describe("DecisionsView", () => {
 			expect(navigateMock).toHaveBeenLastCalledWith({ to: "/decisions", search: { view: "needs" } });
 		});
 
+		describe("hiding the list beside a request", () => {
+			const hide = () => screen.queryByRole("button", { name: "Hide decision list" });
+			const show = () => screen.queryByRole("button", { name: "Show decision list" });
+			const divider = () => screen.queryByRole("separator", { name: "Resize decision list" });
+			const opened = async (props: { callId?: string } = { callId: "dec_1" }) => {
+				answer(board([oldest, middle]), { dec_1: oldest, dec_2: middle });
+				const view = renderView(<DecisionsView view="needs" {...props} />);
+				if (props.callId) await screen.findByRole("heading", { level: 2, name: "Question dec_1" });
+				return view;
+			};
+
+			it("hides and shows it with one button that keeps focus", async () => {
+				await opened();
+				expect(await list()).toBeVisible();
+				expect(divider()).toHaveAttribute("tabindex", "0");
+				act(() => hide()!.focus());
+				await userEvent.keyboard("{Enter}");
+				expect(show()).toHaveFocus();
+				expect(hide()).toBeNull();
+				expect(divider()).toBeNull();
+				expect(screen.getByRole("list", { name: "Calls that need you", hidden: true })).not.toBeVisible();
+				await userEvent.keyboard("{Enter}");
+				expect(hide()).toHaveFocus();
+				expect(await list()).toBeVisible();
+				expect(divider()).toBeInTheDocument();
+			});
+
+			it("is remembered on this computer until it is shown again", async () => {
+				const first = await opened();
+				await userEvent.click(hide()!);
+				first.unmount();
+				const second = await opened();
+				expect(show()).toBeInTheDocument();
+				await userEvent.click(show()!);
+				second.unmount();
+				await opened();
+				expect(hide()).toBeInTheDocument();
+			});
+
+			it("shows the whole list, with nothing to hide or drag, while no request is open", async () => {
+				const first = await opened();
+				await userEvent.click(hide()!);
+				first.unmount();
+				await opened({});
+				expect(await list()).toBeVisible();
+				expect(hide()).toBeNull();
+				expect(show()).toBeNull();
+				expect(divider()).toBeNull();
+			});
+
+			it("opens with the list shown when this computer cannot read what was saved", async () => {
+				const read = window.localStorage.getItem.bind(window.localStorage);
+				const refused = vi.fn();
+				const get = vi.spyOn(window.localStorage, "getItem").mockImplementation((key) => {
+					if (key !== "ao.decisions.needs-list-hidden.v1") return read(key);
+					refused();
+					throw new Error("blocked");
+				});
+				try {
+					await opened();
+					expect(refused).toHaveBeenCalled();
+					expect(hide()).toBeInTheDocument();
+					expect(await list()).toBeVisible();
+				} finally { get.mockRestore(); }
+			});
+
+			it("still hides when this computer cannot save it", async () => {
+				await opened();
+				const save = vi.spyOn(window.localStorage, "setItem").mockImplementation(() => { throw new Error("full"); });
+				try {
+					await userEvent.click(hide()!);
+					expect(save).toHaveBeenCalled();
+					expect(show()).toBeInTheDocument();
+				} finally { save.mockRestore(); }
+			});
+		});
+
 		it("loads only opened details", async () => {
 			const calls = Array.from({ length: 120 }, (_, index) => call({ id: `D${index + 1}`, links: [] }));
 			const last = calls[119]!;

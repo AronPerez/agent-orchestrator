@@ -1,0 +1,12 @@
+backend/cmd
+backend/internal
+backend/pkg
+:(glob)frontend/*
+frontend/acp-runtime
+frontend/assets
+frontend/makers
+frontend/native
+frontend/scripts
+frontend/src
+packages/product-ui/src
+packages/shared
