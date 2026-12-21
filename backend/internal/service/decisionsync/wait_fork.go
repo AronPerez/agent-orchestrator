@@ -109,6 +109,9 @@ func (s *Server) exchangeWaitV2(ctx context.Context, peer string, req ExchangeRe
 		})
 		cancel()
 		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ExchangeResponse{}, ctxErr
+			}
 			return ExchangeResponse{}, err
 		}
 		if !page.Available {

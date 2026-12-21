@@ -209,7 +209,7 @@ coordination. Its opening tells you what happened:
 - `"Decision on your call"` starts the first answer.
 - `"Changed decision on your call"` starts a replacement answer.
 - `"I dismissed your call"` means no answer is coming.
-- `"Decision on a call raised by"` sends an ended session's answer to the project orchestrator.
+- `"Decision on a call raised by"` sends the project orchestrator the answer for a session that has ended or has been busy for 10 minutes. A busy session may still be running: check it before you start a replacement.
 
 When an answer or dismissal arrives and you have a project orchestrator, first
 report the resolved call so it can resume any other session that reused it:

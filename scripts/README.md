@@ -82,7 +82,10 @@ It runs `go work use ./backend`, `go work sync` and `go work vendor` at the repo
 root, then `nvm use` and `npm ci` in `frontend/`. It builds the current checkout
 without pulling changes.
 
-The wrapper calls `install-desktop-app.sh --no-daemon` by default. With
+The wrapper calls `install-desktop-app.sh --upgrade-daemon` by default. If the
+app launches its daemon from `~/.ao/host`, this upgrades that daemon from the same
+build and keeps its access and pairing settings; an old daemon there could not
+open a database that a newer one migrated. Other Macs get only the app. With
 `--remote`, the desktop installer also runs `setup-self-hosted.sh --app` once
 using the newly installed app. This updates the service and CLI from the same
 build and enables LAN access. No separate setup command is needed.
