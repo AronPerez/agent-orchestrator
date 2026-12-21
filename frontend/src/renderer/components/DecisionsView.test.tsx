@@ -93,6 +93,15 @@ async function openReviewNote(): Promise<HTMLElement> {
 }
 
 describe("DecisionsView", () => {
+	it("opens the list by default and keeps the board unavailable", async () => {
+		answer(board([call({ id: "dec_1" })]));
+		renderView(<DecisionsView />);
+		expect(await screen.findByRole("list", { name: "List" })).toBeVisible();
+		expect(screen.getByRole("tab", { name: "List" })).toHaveAttribute("aria-selected", "true");
+		expect(screen.queryByRole("tab", { name: "Board" })).not.toBeInTheDocument();
+		expect(screen.queryByRole("button", { name: "Collapse all" })).not.toBeInTheDocument();
+	});
+
 	it("titles the page and says whose ledger it shows", async () => {
 		answer(board([call({ id: "dec_1" })]));
 		renderView(<DecisionsView />);
@@ -106,7 +115,7 @@ describe("DecisionsView", () => {
 		renderView(<DecisionsView />);
 		expect(screen.getByRole("status", { name: "Loading decisions" })).toBeInTheDocument();
 		resolve(board([call({ id: "dec_1" })]));
-		expect(await screen.findByRole("button", { name: /^Question dec_1/ })).toBeInTheDocument();
+		expect(await screen.findByRole("button", { name: /Question dec_1/ })).toBeInTheDocument();
 	});
 
 	it("explains an unreachable daemon with its request id and retries in place", async () => {
@@ -117,7 +126,7 @@ describe("DecisionsView", () => {
 		expect(alert).toHaveTextContent("Request req-42");
 		answer(board([call({ id: "dec_1" })]));
 		await userEvent.click(within(alert).getByRole("button", { name: "Retry" }));
-		expect(await screen.findByRole("button", { name: /^Question dec_1/ })).toBeInTheDocument();
+		expect(await screen.findByRole("button", { name: /Question dec_1/ })).toBeInTheDocument();
 	});
 
 	it("tells an empty ledger how calls arrive, with no fake create action", async () => {
@@ -131,22 +140,8 @@ describe("DecisionsView", () => {
 	it("says quietly when nothing needs the person while other lanes still show", async () => {
 		answer(board([call({ id: "dec_prog", state: "in_progress", chosenLabel: "Ship", delivery: "pending", answeredAt: "2026-11-18T10:00:00Z" })]));
 		renderView(<DecisionsView />);
-		expect(await screen.findByRole("status", { name: "Nothing needs you" })).toBeInTheDocument();
-		expect(screen.getByRole("button", { name: /^Question dec_prog/ })).toBeInTheDocument();
-	});
-
-	it("folds and opens every project and stream from the top bar", async () => {
-		answer(board([call({ id: "dec_1" }), call({ id: "dec_2", projectId: "cloud", projectName: "skyvern-cloud", streamSessionId: "nango", streamName: "Nango" })]));
-		renderView(<DecisionsView />);
-		expect(await screen.findByRole("button", { name: /^Question dec_1/ })).toBeInTheDocument();
-		await userEvent.click(screen.getByRole("button", { name: "Collapse all" }));
-		expect(screen.queryByRole("button", { name: /^Question dec_/ })).not.toBeInTheDocument();
-		const onBoard = within(screen.getByRole("group", { name: "Decisions board" }));
-		expect(onBoard.getByRole("button", { name: /Shop/ })).toHaveAttribute("aria-expanded", "false");
-		expect(onBoard.getByRole("button", { name: /skyvern-cloud/ })).toHaveAttribute("aria-expanded", "false");
-		await userEvent.click(screen.getByRole("button", { name: "Expand all" }));
-		expect(screen.getByRole("button", { name: /^Question dec_1/ })).toBeInTheDocument();
-		expect(screen.getByRole("button", { name: /^Question dec_2/ })).toBeInTheDocument();
+		expect(await screen.findByRole("list", { name: "List" })).toBeVisible();
+		expect(screen.getByRole("button", { name: /Question dec_prog/ })).toBeInTheDocument();
 	});
 
 	it("offers no fold controls while searching or before any decision exists", async () => {
@@ -164,32 +159,29 @@ describe("DecisionsView", () => {
 			call({ id: "dec_nango", ...cloud, streamSessionId: "nango", streamName: "Nango" }),
 			call({ id: "dec_done", ...cloud, streamSessionId: "nango", streamName: "Nango", state: "done", outcome: "Shipped", outcomeAt: "2026-11-18T11:00:00Z" }),
 		]);
-		const states = () => within(screen.getByRole("list", { name: "Decision states" })).getAllByRole("listitem").map((cell) => cell.textContent);
 
 		it("sits beside the board and narrows it to the project in the URL, counts included", async () => {
 			answer(ledger());
 			renderView(<DecisionsView project="cloud" />);
-			expect(await screen.findByRole("button", { name: /^Question dec_wide/ })).toBeInTheDocument();
+			expect(await screen.findByRole("button", { name: /Question dec_wide/ })).toBeInTheDocument();
 			expect(screen.getByRole("treeitem", { name: /^skyvern-cloud/ })).toHaveAttribute("aria-selected", "true");
-			expect(screen.queryByRole("button", { name: /^Question dec_shop/ })).not.toBeInTheDocument();
-			expect(states()).toEqual(["Needs you2", "In progress0", "Done1Last 7 days"]);
-			// The list names the project, so the board leaves its header out.
-			expect(within(screen.getByRole("group", { name: "Decisions board" })).queryByRole("button", { name: /skyvern-cloud/ })).not.toBeInTheDocument();
+			expect(screen.queryByRole("button", { name: /Question dec_shop/ })).not.toBeInTheDocument();
+			expect(within(screen.getByRole("list", { name: "List" })).getAllByRole("listitem")).toHaveLength(3);
 		});
 
 		it("narrows to one stream", async () => {
 			answer(ledger());
 			renderView(<DecisionsView project="cloud" stream="h_a:nango" />);
-			expect(await screen.findByRole("button", { name: /^Question dec_nango/ })).toBeInTheDocument();
-			expect(screen.queryByRole("button", { name: /^Question dec_wide/ })).not.toBeInTheDocument();
+			expect(await screen.findByRole("button", { name: /Question dec_nango/ })).toBeInTheDocument();
+			expect(screen.queryByRole("button", { name: /Question dec_wide/ })).not.toBeInTheDocument();
 			expect(screen.getByRole("treeitem", { name: /^Nango/ })).toHaveAttribute("aria-selected", "true");
-			expect(states()).toEqual(["Needs you1", "In progress0", "Done1Last 7 days"]);
+			expect(within(screen.getByRole("list", { name: "List" })).getAllByRole("listitem")).toHaveLength(2);
 		});
 
 		it("shows every project for a scope that is no longer on the board", async () => {
 			answer(ledger());
 			renderView(<DecisionsView project="gone" />);
-			expect(await screen.findByRole("button", { name: /^Question dec_shop/ })).toBeInTheDocument();
+			expect(await screen.findByRole("button", { name: /Question dec_shop/ })).toBeInTheDocument();
 			expect(screen.getByRole("treeitem", { name: /^All projects/ })).toHaveAttribute("aria-selected", "true");
 		});
 
@@ -198,13 +190,13 @@ describe("DecisionsView", () => {
 			// The Nango row was folded on an earlier visit.
 			window.localStorage.setItem(DECISION_FOLD_STORAGE_KEY, JSON.stringify({ [decisionRowFoldKey("cloud", "h_a:nango")]: true }));
 			const view = renderView(<DecisionsView callId="dec_shop" />);
-			await screen.findByRole("button", { name: /^Question dec_shop/ });
+			await screen.findByRole("button", { name: /Question dec_shop/ });
 			await userEvent.click(screen.getByRole("treeitem", { name: /^skyvern-cloud/ }));
 			expect(navigateMock).toHaveBeenLastCalledWith({ to: "/decisions", search: { call: "dec_shop", project: "cloud" } });
 			await userEvent.click(screen.getByRole("treeitem", { name: /^Nango/ }));
 			expect(navigateMock).toHaveBeenLastCalledWith({ to: "/decisions", search: { call: "dec_shop", project: "cloud", stream: "h_a:nango" } });
 			view.rerender(<QueryClientProvider client={clientOf(view)}><TooltipProvider><DecisionsView callId="dec_shop" project="cloud" stream="h_a:nango" /></TooltipProvider></QueryClientProvider>);
-			expect(await screen.findByRole("button", { name: /^Question dec_nango/ })).toBeInTheDocument();
+			expect(await screen.findByRole("button", { name: /Question dec_nango/ })).toBeInTheDocument();
 			await userEvent.click(screen.getByRole("treeitem", { name: /^All projects/ }));
 			expect(navigateMock).toHaveBeenLastCalledWith({ to: "/decisions", search: { call: "dec_shop" } });
 		});
@@ -212,7 +204,7 @@ describe("DecisionsView", () => {
 		it("keeps the scope when a card is opened or closed", async () => {
 			answer(ledger(), { dec_wide: call({ id: "dec_wide", ...cloud }) });
 			const view = renderView(<DecisionsView project="cloud" />);
-			await userEvent.click(await screen.findByRole("button", { name: /^Question dec_wide/ }));
+			await userEvent.click(await screen.findByRole("button", { name: /Question dec_wide/ }));
 			expect(navigateMock).toHaveBeenLastCalledWith({ to: "/decisions", search: { call: "dec_wide", project: "cloud" } });
 			view.rerender(<QueryClientProvider client={clientOf(view)}><TooltipProvider><DecisionsView callId="dec_wide" project="cloud" /></TooltipProvider></QueryClientProvider>);
 			await userEvent.click(await screen.findByRole("button", { name: "Close decision" }));
@@ -227,7 +219,7 @@ describe("DecisionsView", () => {
 			expect(screen.queryByRole("tree", { name: "Projects and streams" })).not.toBeInTheDocument();
 			first.unmount();
 			renderView(<DecisionsView />);
-			await screen.findByRole("button", { name: /^Question dec_shop/ });
+			await screen.findByRole("button", { name: /Question dec_shop/ });
 			expect(screen.queryByRole("tree", { name: "Projects and streams" })).not.toBeInTheDocument();
 			await userEvent.click(screen.getByRole("button", { name: "Show project list" }));
 			expect(screen.getByRole("tree", { name: "Projects and streams" })).toBeInTheDocument();
@@ -252,7 +244,7 @@ describe("DecisionsView", () => {
 			const view = renderView(<DecisionsView project="cloud" />);
 			expect(await screen.findByRole("button", { name: "Showing skyvern-cloud. Show all projects" })).toHaveTextContent("skyvern-cloud");
 			view.rerender(<QueryClientProvider client={clientOf(view)}><TooltipProvider><DecisionsView /></TooltipProvider></QueryClientProvider>);
-			await screen.findByRole("button", { name: /^Question dec_shop/ });
+			await screen.findByRole("button", { name: /Question dec_shop/ });
 			expect(screen.queryByRole("button", { name: /Show all projects$/ })).not.toBeInTheDocument();
 		});
 
@@ -433,9 +425,9 @@ describe("DecisionsView", () => {
 			expect(rows[1]).toHaveTextContent("Cloud");
 			expect(within(rows[0]!).getByRole("button", { name: "Open Question dec_1" })).toBeInTheDocument();
 			expect(within(strip()).getByRole("tab", { name: "Needs you 3" })).toHaveAttribute("aria-selected", "true");
-			expect(within(strip()).getByRole("tab", { name: "Board" })).toHaveAttribute("aria-selected", "false");
+			expect(within(strip()).getByRole("tab", { name: "List" })).toHaveAttribute("aria-selected", "false");
 			// The board and its controls are out of the way.
-			expect(screen.getByRole("group", { name: "Decisions board", hidden: true })).not.toBeVisible();
+			expect(screen.queryByRole("group", { name: "Decisions board", hidden: true })).not.toBeInTheDocument();
 			expect(screen.queryByRole("button", { name: "Collapse all" })).not.toBeInTheDocument();
 		});
 
@@ -563,7 +555,7 @@ describe("DecisionsView", () => {
 				view.rerender(<QueryClientProvider client={clientOf(view)}><TooltipProvider><DecisionsView view="needs" /></TooltipProvider></QueryClientProvider>);
 				await act(async () => { resolve(board([oldest, middle])); });
 				await waitFor(() => expect(screen.getByRole("button", { name: "Open Question dec_1" })).toHaveFocus());
-				const tab = screen.getByRole("tab", { name: "Board" });
+				const tab = screen.getByRole("tab", { name: "List" });
 				act(() => { tab.focus(); clientOf(view).setQueryData(decisionKeys.board(), board([oldest]).data); });
 				expect(tab).toHaveFocus();
 			} finally { vi.unstubAllGlobals(); }
@@ -572,7 +564,7 @@ describe("DecisionsView", () => {
 		it.each([
 			{ mode: "needs" as const, selector: '[data-decision-needs-you="dec_1"] button' },
 			{ mode: "list" as const, selector: '[data-decision-row="dec_1"]' },
-			{ mode: undefined, selector: '[data-decision-card="dec_1"]' },
+			{ mode: undefined, selector: '[data-decision-row="dec_1"]' },
 		])("restores the source in $mode after delayed loading", async ({ mode, selector }) => {
 			let resolve!: (value: unknown) => void;
 			const pending = new Promise((done) => { resolve = done; });
@@ -585,7 +577,7 @@ describe("DecisionsView", () => {
 			await waitFor(() => expect(document.querySelector(selector)).toHaveFocus());
 		});
 
-		it.each([{ mode: undefined, tab: "Board" }, { mode: "list" as const, tab: "List" }])("focuses the $tab tab when the delayed collection is empty", async ({ mode, tab }) => {
+		it.each([{ mode: undefined, tab: "List" }, { mode: "list" as const, tab: "List" }])("focuses the $tab tab when the delayed collection is empty", async ({ mode, tab }) => {
 			let resolve!: (value: unknown) => void;
 			const pending = new Promise((done) => { resolve = done; });
 			getMock.mockImplementation((path: string) => path === "/api/v1/decisions/board" ? pending : Promise.resolve({ data: { call: oldest, history: [] }, response: { status: 200 } }));
@@ -605,12 +597,12 @@ describe("DecisionsView", () => {
 			await screen.findByRole("heading", { name: "Question dec_1" });
 			await userEvent.click(screen.getByRole("button", { name: "Close decision" }));
 			view.rerender(<QueryClientProvider client={clientOf(view)}><TooltipProvider><DecisionsView view="needs" /></TooltipProvider></QueryClientProvider>);
-			const tab = screen.getByRole("tab", { name: "Board" });
+			const tab = screen.getByRole("tab", { name: "List" });
 			if (result === "focus") act(() => tab.focus());
 			if (result === "navigation") view.rerender(<QueryClientProvider client={clientOf(view)}><TooltipProvider><DecisionsView view="list" /></TooltipProvider></QueryClientProvider>);
 			await act(async () => { resolve(result === "failure" ? { error: { code: "BOARD_FAILED", message: "List failed" }, response: { status: 500 } } : board(result === "empty" ? [] : result === "next" ? [middle] : [oldest])); });
 			if (result === "next") await waitFor(() => expect(screen.getByRole("button", { name: "Open Question dec_2" })).toHaveFocus());
-			if (result === "empty") await waitFor(() => expect(screen.getByRole("button", { name: "Go to the board" })).toHaveFocus());
+			if (result === "empty") await waitFor(() => expect(screen.getByRole("button", { name: "List" })).toHaveFocus());
 			if (result === "failure") await waitFor(() => expect(screen.getByRole("button", { name: "Retry" })).toHaveFocus(), { timeout: 4_000 });
 			if (result === "focus") { await screen.findByRole("button", { name: "Open Question dec_1" }); expect(tab).toHaveFocus(); }
 			if (result === "navigation") { await waitFor(() => expect(document.querySelector('[data-decision-row="dec_1"]')).toBeInTheDocument()); expect(document.querySelector('[data-decision-row="dec_1"]')).not.toHaveFocus(); }
@@ -641,7 +633,7 @@ describe("DecisionsView", () => {
 				act(() => clientOf(view).setQueryData(decisionKeys.board(), board([]).data));
 				await userEvent.click(screen.getByRole("button", { name: "Close decision" }));
 				view.rerender(<QueryClientProvider client={clientOf(view)}><TooltipProvider><DecisionsView view="needs" /></TooltipProvider></QueryClientProvider>);
-				expect(screen.getByRole("button", { name: "Go to the board" })).toHaveFocus();
+				expect(screen.getByRole("button", { name: "List" })).toHaveFocus();
 			} finally { vi.unstubAllGlobals(); }
 		});
 
@@ -704,20 +696,20 @@ describe("DecisionsView", () => {
 			expect(await screen.findByRole("heading", { level: 2, name: "Nothing needs you" })).toBeInTheDocument();
 			expect(screen.getByText("2 answered calls are in progress.")).toBeInTheDocument();
 			expect(within(strip()).getByRole("tab", { name: "Needs you" })).toHaveAttribute("aria-selected", "true");
-			await userEvent.click(screen.getByRole("button", { name: "Go to the board" }));
-			expect(navigateMock).toHaveBeenLastCalledWith({ to: "/decisions", search: { project: "shop" } });
+			await userEvent.click(screen.getByRole("button", { name: "List" }));
+			expect(navigateMock).toHaveBeenLastCalledWith({ to: "/decisions", search: { view: "list", project: "shop" } });
 		});
 
 		it("switches between the list and the board from their tabs", async () => {
 			answer(board([oldest]), { dec_1: oldest });
 			const view = renderView(<DecisionsView callId="dec_1" />);
-			await screen.findByRole("button", { name: /^Question dec_1/ });
+			await screen.findByRole("button", { name: /Question dec_1/ });
 			await userEvent.click(within(strip()).getByRole("tab", { name: "Needs you 1" }));
 			expect(navigateMock).toHaveBeenLastCalledWith({ to: "/decisions", search: { view: "needs" } });
 			view.rerender(<QueryClientProvider client={clientOf(view)}><TooltipProvider><DecisionsView view="needs" /></TooltipProvider></QueryClientProvider>);
 			await list();
-			await userEvent.click(within(strip()).getByRole("tab", { name: "Board" }));
-			expect(navigateMock).toHaveBeenLastCalledWith({ to: "/decisions", search: {} });
+			await userEvent.click(within(strip()).getByRole("tab", { name: "List" }));
+			expect(navigateMock).toHaveBeenLastCalledWith({ to: "/decisions", search: { view: "list" } });
 		});
 
 		it("keeps a call holding unsent text when switching to the list, so the text is not lost", async () => {
@@ -734,7 +726,7 @@ describe("DecisionsView", () => {
 		it("carries the board's narrowing to the list and back, and into a call opened from it", async () => {
 			answer(board([oldest, middle]), { dec_1: oldest, dec_2: middle });
 			const view = renderView(<DecisionsView project="shop" />);
-			await screen.findByRole("button", { name: /^Question dec_1/ });
+			await screen.findByRole("button", { name: /Question dec_1/ });
 			await userEvent.click(within(strip()).getByRole("tab", { name: "Needs you 2" }));
 			expect(navigateMock).toHaveBeenLastCalledWith({ to: "/decisions", search: { view: "needs", project: "shop" } });
 			view.rerender(<QueryClientProvider client={clientOf(view)}><TooltipProvider><DecisionsView view="needs" project="shop" /></TooltipProvider></QueryClientProvider>);
@@ -742,8 +734,8 @@ describe("DecisionsView", () => {
 			expect(within(await list()).getAllByRole("listitem")).toHaveLength(2);
 			await userEvent.click(screen.getByRole("button", { name: "Open Question dec_2" }));
 			expect(navigateMock).toHaveBeenLastCalledWith({ to: "/decisions", search: { view: "needs", call: "dec_2", project: "shop" } });
-			await userEvent.click(within(strip()).getByRole("tab", { name: "Board" }));
-			expect(navigateMock).toHaveBeenLastCalledWith({ to: "/decisions", search: { project: "shop" } });
+			await userEvent.click(within(strip()).getByRole("tab", { name: "List" }));
+			expect(navigateMock).toHaveBeenLastCalledWith({ to: "/decisions", search: { view: "list", project: "shop" } });
 		});
 
 		it("keeps the list through a search, so clearing it comes back to the list", async () => {
@@ -859,22 +851,22 @@ describe("DecisionsView", () => {
 		beforeEach(() => { client = new QueryClient({ defaultOptions: { queries: { retry: false } } }); });
 		const strip = () => screen.getByRole("tablist", { name: "Decision tabs" });
 		const tabNames = () => within(strip()).getAllByRole("tab").map((tab) => tab.textContent);
-		const boardGroup = () => screen.getByRole("group", { name: "Decisions board", hidden: true });
+		const boardGroup = () => screen.getByRole("list", { name: "List", hidden: true });
 		const kept = () => JSON.parse(window.localStorage.getItem(DECISION_TABS_STORAGE_KEY) ?? "[]");
 
 		it("starts with the Needs you, Board and List tabs, and adds a decision kept open from the panel beside the board", async () => {
 			answer(board([one, two]), details);
 			render(view({ callId: "dec_1" }));
 			const panel = await screen.findByRole("complementary", { name: "Decision" });
-			await waitFor(() => expect(tabNames()).toEqual(["Needs you 2", "Board", "List"]));
+			await waitFor(() => expect(tabNames()).toEqual(["Needs you 2", "List"]));
 			await userEvent.click(await within(panel).findByRole("button", { name: "Keep open" }));
-			expect(tabNames()).toEqual(["Needs you 2", "Board", "List", "Question dec_1"]);
-			expect(within(strip()).getByRole("tab", { name: "Board" })).toHaveAttribute("aria-selected", "true");
+			expect(tabNames()).toEqual(["Needs you 2", "List", "Question dec_1"]);
+			expect(within(strip()).getByRole("tab", { name: "List" })).toHaveAttribute("aria-selected", "true");
 			expect(kept()).toEqual(["dec_1"]);
 			// Keeping is not leaving: the same panel stays beside the board, now marked.
 			expect(within(panel).getByText("Kept open")).toBeInTheDocument();
 			expect(within(panel).queryByRole("button", { name: "Keep open" })).not.toBeInTheDocument();
-			expect(screen.getByRole("button", { name: /^Question dec_1/ })).toHaveAttribute("data-kept", "true");
+			expect(document.querySelector('[data-decision-row="dec_1"]')).toHaveAttribute("aria-current", "true");
 			expect(navigateMock).not.toHaveBeenCalled();
 		});
 
@@ -886,7 +878,7 @@ describe("DecisionsView", () => {
 			await userEvent.keyboard("not sent yet");
 			// A decision link from elsewhere, or the bell's Open on Decisions page, opens another call.
 			rerender(view({ callId: "dec_2" }));
-			await waitFor(() => expect(tabNames()).toEqual(["Needs you 2", "Board", "List", "Question dec_1"]));
+			await waitFor(() => expect(tabNames()).toEqual(["Needs you 2", "List", "Question dec_1"]));
 			expect(kept()).toEqual(["dec_1"]);
 			rerender(view({ callId: "dec_2", tab: "dec_1" }));
 			expect(await screen.findByRole("textbox", { name: "Note for the session" })).toHaveValue("not sent yet");
@@ -912,7 +904,7 @@ describe("DecisionsView", () => {
 			await screen.findByRole("complementary", { name: "Decision" });
 			rerender(view({ callId: "dec_2" }));
 			await screen.findByRole("heading", { level: 2, name: "Question dec_2" });
-			expect(tabNames()).toEqual(["Needs you 2", "Board", "List"]);
+			expect(tabNames()).toEqual(["Needs you 2", "List"]);
 
 			const note = await openNote();
 			act(() => note.focus());
@@ -921,7 +913,7 @@ describe("DecisionsView", () => {
 			await userEvent.click(within(await screen.findByRole("dialog", { name: "Close this decision?" })).getByRole("button", { name: "Close and discard" }));
 			rerender(view({}));
 			await waitFor(() => expect(screen.queryByRole("complementary", { name: "Decision" })).not.toBeInTheDocument());
-			expect(tabNames()).toEqual(["Needs you 2", "Board", "List"]);
+			expect(tabNames()).toEqual(["Needs you 2", "List"]);
 			expect(kept()).toEqual([]);
 		});
 
@@ -938,20 +930,8 @@ describe("DecisionsView", () => {
 			// The tab is gone first; the page's address follows a moment later.
 			rerender(view({}));
 			await waitFor(() => expect(screen.queryByRole("complementary", { name: "Decision" })).not.toBeInTheDocument());
-			expect(tabNames()).toEqual(["Needs you 2", "Board", "List"]);
+			expect(tabNames()).toEqual(["Needs you 2", "List"]);
 			expect(kept()).toEqual([]);
-		});
-
-		it("keeps a card on double-click, and keeps tabs across visits and links", async () => {
-			answer(board([one, two]), details);
-			const first = render(view());
-			await userEvent.dblClick(await screen.findByRole("button", { name: /^Question dec_2/ }));
-			expect(kept()).toEqual(["dec_2"]);
-			first.unmount();
-			// A link or the bell opens another call; the kept tab is still there.
-			render(view({ callId: "dec_1" }));
-			await screen.findByRole("button", { name: /^Question dec_1/ });
-			expect(tabNames()).toEqual(["Needs you 2", "Board", "List", "Question dec_2"]);
 		});
 
 		it("fills the page with a kept decision when its tab is the one in the URL", async () => {
@@ -961,7 +941,7 @@ describe("DecisionsView", () => {
 			const page = await screen.findByRole("complementary", { name: "Decision" });
 			expect(await within(page).findByRole("heading", { level: 2, name: "Question dec_2" })).toBeInTheDocument();
 			expect(within(strip()).getByRole("tab", { name: "Question dec_2" })).toHaveAttribute("aria-selected", "true");
-			expect(within(strip()).getByRole("tab", { name: "Board" })).toHaveAttribute("aria-selected", "false");
+			expect(within(strip()).getByRole("tab", { name: "List" })).toHaveAttribute("aria-selected", "false");
 			expect(boardGroup()).not.toBeVisible();
 			// Its tab closes it; the page has no panel close, and no board controls.
 			expect(within(page).queryByRole("button", { name: "Close decision" })).not.toBeInTheDocument();
@@ -972,21 +952,21 @@ describe("DecisionsView", () => {
 		it("shows the board for a tab in the URL that is not kept", async () => {
 			answer(board([one, two]), details);
 			render(view({ tab: "dec_2" }));
-			expect(await screen.findByRole("button", { name: /^Question dec_2/ })).toBeVisible();
-			expect(tabNames()).toEqual(["Needs you 2", "Board", "List"]);
-			expect(within(strip()).getByRole("tab", { name: "Board" })).toHaveAttribute("aria-selected", "true");
+			expect(await screen.findByRole("button", { name: /Question dec_2/ })).toBeVisible();
+			expect(tabNames()).toEqual(["Needs you 2", "List"]);
+			expect(within(strip()).getByRole("tab", { name: "List" })).toHaveAttribute("aria-selected", "true");
 		});
 
 		it("writes the chosen tab to the URL and the board's tab clears it, keeping the rest", async () => {
 			window.localStorage.setItem(DECISION_TABS_STORAGE_KEY, JSON.stringify(["dec_1"]));
 			answer(board([one, two]), details);
 			const mounted = render(view({ callId: "dec_2", project: "shop" }));
-			await screen.findByRole("button", { name: /^Question dec_2/ });
+			await screen.findByRole("button", { name: /Question dec_2/ });
 			await userEvent.click(within(strip()).getByRole("tab", { name: "Question dec_1" }));
 			expect(navigateMock).toHaveBeenLastCalledWith({ to: "/decisions", search: { call: "dec_2", project: "shop", tab: "dec_1" } });
 			mounted.rerender(view({ callId: "dec_2", project: "shop", tab: "dec_1" }));
-			await userEvent.click(within(strip()).getByRole("tab", { name: "Board" }));
-			expect(navigateMock).toHaveBeenLastCalledWith({ to: "/decisions", search: { call: "dec_2", project: "shop" } });
+			await userEvent.click(within(strip()).getByRole("tab", { name: "List" }));
+			expect(navigateMock).toHaveBeenLastCalledWith({ to: "/decisions", search: { view: "list", call: "dec_2", project: "shop" } });
 		});
 
 		it("closes a tab from its button or with Delete, returning to the board when it was showing", async () => {
@@ -1001,7 +981,7 @@ describe("DecisionsView", () => {
 			act(() => within(strip()).getByRole("tab", { name: "Question dec_2" }).focus());
 			await userEvent.keyboard("{Delete}");
 			expect(kept()).toEqual([]);
-			expect(tabNames()).toEqual(["Needs you 2", "Board", "List"]);
+			expect(tabNames()).toEqual(["Needs you 2", "List"]);
 			// It was not the one showing, so the page does not move.
 			expect(navigateMock).not.toHaveBeenCalled();
 		});
@@ -1010,9 +990,9 @@ describe("DecisionsView", () => {
 			window.localStorage.setItem(DECISION_TABS_STORAGE_KEY, JSON.stringify(["dec_1", "dec_2"]));
 			answer(board([one, two]), details);
 			render(view());
-			await screen.findByRole("button", { name: /^Question dec_1/ });
+			await screen.findByRole("button", { name: /Question dec_1/ });
 			const tab = (name: string) => within(strip()).getByRole("tab", { name });
-			act(() => tab("Board").focus());
+			act(() => tab("Needs you 2").focus());
 			await userEvent.keyboard("{ArrowRight}");
 			expect(tab("List")).toHaveFocus();
 			await userEvent.keyboard("{ArrowRight}{ArrowRight}");
@@ -1020,7 +1000,7 @@ describe("DecisionsView", () => {
 			await userEvent.keyboard("{Home}");
 			expect(tab("Needs you 2")).toHaveFocus();
 			await userEvent.keyboard("{ArrowRight}");
-			expect(tab("Board")).toHaveFocus();
+			expect(tab("List")).toHaveFocus();
 			await userEvent.keyboard("{End}{ArrowLeft}");
 			expect(tab("Question dec_1")).toHaveFocus();
 			expect(navigateMock).not.toHaveBeenCalled();
@@ -1104,10 +1084,10 @@ describe("DecisionsView", () => {
 				answer(board(many), Object.fromEntries(many.map((item) => [item.id, item])));
 				render(view({ tab: "dec_12" }));
 				const last = await within(strip()).findByRole("tab", { name: "Question dec_12" });
-				expect(within(strip()).getAllByRole("tab")).toHaveLength(15);
+				expect(within(strip()).getAllByRole("tab")).toHaveLength(14);
 				expect(last.closest("[data-slot='decision-tab-scroll']")).toHaveClass("overflow-x-auto");
 				// The board's tab stays put outside the scrolling part.
-				expect(within(strip()).getByRole("tab", { name: "Board" }).closest("[data-slot='decision-tab-scroll']")).toBeNull();
+				expect(within(strip()).getByRole("tab", { name: "List" }).closest("[data-slot='decision-tab-scroll']")).toBeNull();
 				await waitFor(() => expect(scrollIntoView.mock.contexts).toContain(last));
 			} finally {
 				Element.prototype.scrollIntoView = original;
@@ -1118,17 +1098,13 @@ describe("DecisionsView", () => {
 			window.localStorage.setItem(DECISION_TABS_STORAGE_KEY, JSON.stringify(["dec_2"]));
 			answer(board([one, two]), details);
 			render(view());
-			const card = await screen.findByRole("button", { name: /^Question dec_2/ });
+			await screen.findByRole("list", { name: "List" });
+			const card = document.querySelector('[data-decision-row="dec_2"]');
 			act(() => within(strip()).getByRole("tab", { name: "Question dec_2" }).focus());
 			await userEvent.keyboard("{Delete}");
 			expect(within(strip()).queryByRole("tab", { name: "Question dec_2" })).not.toBeInTheDocument();
 			await waitFor(() => expect(card).toHaveFocus());
 
-			await userEvent.dblClick(card);
-			act(() => screen.getByRole("button", { name: "Close Question dec_2" }).focus());
-			await userEvent.keyboard("{Enter}");
-			expect(within(strip()).queryByRole("tab", { name: "Question dec_2" })).not.toBeInTheDocument();
-			await waitFor(() => expect(card).toHaveFocus());
 		});
 
 		it("returns focus to the tab when closing it is cancelled, from its button or the keyboard", async () => {
@@ -1154,7 +1130,7 @@ describe("DecisionsView", () => {
 			window.localStorage.setItem(DECISION_TABS_STORAGE_KEY, JSON.stringify(["dec_1", "dec_2"]));
 			answer(board([one, two]), details);
 			render(view());
-			await screen.findByRole("button", { name: /^Question dec_1/ });
+			await screen.findByRole("button", { name: /Question dec_1/ });
 			act(() => screen.getByRole("button", { name: "Close Question dec_2" }).focus());
 			await userEvent.keyboard("{Enter}");
 			expect(kept()).toEqual(["dec_1"]);
@@ -1171,83 +1147,12 @@ describe("DecisionsView", () => {
 		});
 	});
 
-	describe("done archive", () => {
-		const nango = { projectId: "cloud", projectName: "skyvern-cloud", streamSessionId: "nango", streamName: "Nango" };
-		const finished = (id: string, minute: number, extra: Partial<DecisionCall> = {}) => call({
-			id, state: "done", stateLabel: "Done", chosenLabel: "Ship", outcome: `Shipped ${id}`, outcomeAt: `2026-11-18T11:0${minute}:00Z`, ...extra,
-		});
-		const ledger = () => board([
-			call({ id: "dec_open", ...nango }),
-			...[1, 2, 3, 4, 5].map((minute) => finished(`fin_${minute}`, minute, nango)),
-			finished("shop_done", 9),
-		]);
-
-		it("opens from a stream's Done cell, narrowed to that stream, and widens to every stream", async () => {
-			answer(ledger());
-			renderView(<DecisionsView />);
-			await userEvent.click(await screen.findByRole("button", { name: "2 more" }));
-			const dialog = await screen.findByRole("dialog", { name: "Done decisions" });
-			const cards = () => within(within(dialog).getByRole("grid", { name: "Done decisions" })).getAllByRole("gridcell");
-			expect(cards()).toHaveLength(5);
-			expect(within(dialog).getByRole("combobox", { name: "Search done decisions" })).toHaveFocus();
-			await userEvent.click(within(dialog).getByRole("button", { name: "Showing skyvern-cloud: Nango. Show every done decision" }));
-			expect(cards()).toHaveLength(6);
-		});
-
-		it("opens the chosen decision beside the board and closes", async () => {
-			answer(ledger());
-			renderView(<DecisionsView project="cloud" />);
-			await userEvent.click(await screen.findByRole("button", { name: "2 more" }));
-			const dialog = await screen.findByRole("dialog", { name: "Done decisions" });
-			await userEvent.click(within(dialog).getByRole("button", { name: /^Question fin_1/ }));
-			expect(navigateMock).toHaveBeenLastCalledWith({ to: "/decisions", search: { call: "fin_1", project: "cloud" } });
-			await waitFor(() => expect(screen.queryByRole("dialog", { name: "Done decisions" })).not.toBeInTheDocument());
-		});
-
-		it("widens the board when the chosen decision lies outside what it is narrowed to", async () => {
-			answer(ledger());
-			renderView(<DecisionsView project="cloud" stream="h_a:nango" />);
-			await userEvent.click(await screen.findByRole("button", { name: "2 more" }));
-			const dialog = await screen.findByRole("dialog", { name: "Done decisions" });
-			await userEvent.click(within(dialog).getByRole("button", { name: /Show every done decision$/ }));
-			await userEvent.click(within(dialog).getByRole("button", { name: /^Question shop_done/ }));
-			// The board would not hold that card while narrowed to the Nango stream, so it shows every project.
-			expect(navigateMock).toHaveBeenLastCalledWith({ to: "/decisions", search: { call: "shop_done" } });
-		});
-
-		it("returns focus to the button that opened it when it closes", async () => {
-			answer(ledger());
-			renderView(<DecisionsView />);
-			const opener = await screen.findByRole("button", { name: "2 more" });
-			act(() => opener.focus());
-			await userEvent.keyboard("{Enter}");
-			expect(await screen.findByRole("combobox", { name: "Search done decisions" })).toHaveFocus();
-			await userEvent.keyboard("{Escape}");
-			await waitFor(() => expect(screen.queryByRole("dialog", { name: "Done decisions" })).not.toBeInTheDocument());
-			await waitFor(() => expect(opener).toHaveFocus());
-		});
-
-		it("starts each opening from its own stream and an empty search", async () => {
-			answer(ledger());
-			renderView(<DecisionsView />);
-			await userEvent.click(await screen.findByRole("button", { name: "2 more" }));
-			const field = () => screen.getByRole("combobox", { name: "Search done decisions" });
-			await userEvent.type(field(), "fin_2");
-			expect(within(screen.getByRole("grid", { name: "Done decisions" })).getAllByRole("gridcell")).toHaveLength(1);
-			await userEvent.keyboard("{Escape}");
-			await waitFor(() => expect(screen.queryByRole("dialog", { name: "Done decisions" })).not.toBeInTheDocument());
-			await userEvent.click(screen.getByRole("button", { name: "2 more" }));
-			expect(field()).toHaveValue("");
-			expect(within(screen.getByRole("grid", { name: "Done decisions" })).getAllByRole("gridcell")).toHaveLength(5);
-		});
-	});
-
 	it("opens a card as the selected call in the URL and marks the selected one", async () => {
 		answer(board([call({ id: "dec_1" }), call({ id: "dec_2", raisedAt: "2026-11-18T10:00:00Z" })]));
 		renderView(<DecisionsView callId="dec_2" />);
-		const selected = await screen.findByRole("button", { name: /^Question dec_2/ });
+		const selected = await screen.findByRole("button", { name: /Question dec_2/ });
 		expect(selected).toHaveAttribute("aria-current", "true");
-		await userEvent.click(screen.getByRole("button", { name: /^Question dec_1/ }));
+		await userEvent.click(screen.getByRole("button", { name: /Question dec_1/ }));
 		expect(navigateMock).toHaveBeenCalledWith({ to: "/decisions", search: { call: "dec_1" } });
 	});
 
@@ -1262,14 +1167,13 @@ describe("DecisionsView", () => {
 		await waitFor(() => expect(boardFetches()).toBe(1));
 	});
 
-	it("opens the selected call beside the board in a resizable panel", async () => {
+	it("opens the selected call beside the list", async () => {
 		const selected = call({ id: "dec_1" });
 		answer(board([selected]), { dec_1: selected });
 		renderView(<DecisionsView callId="dec_1" />);
 		const panel = await screen.findByRole("complementary", { name: "Decision" });
 		expect(await within(panel).findByRole("heading", { level: 2, name: "Question dec_1" })).toBeInTheDocument();
-		expect(screen.getByRole("separator")).toBeInTheDocument();
-		expect(screen.getByRole("button", { name: /^Question dec_1/ })).toHaveAttribute("aria-current", "true");
+		expect(document.querySelector('[data-decision-row="dec_1"]')).toHaveAttribute("aria-current", "true");
 	});
 
 	it("opens a call that is no longer on the board by its id", async () => {
@@ -1290,7 +1194,7 @@ describe("DecisionsView", () => {
 	it("shows no panel without a selected call", async () => {
 		answer(board([call({ id: "dec_1" })]));
 		renderView(<DecisionsView />);
-		await screen.findByRole("button", { name: /^Question dec_1/ });
+		await screen.findByRole("button", { name: /Question dec_1/ });
 		expect(screen.queryByRole("complementary", { name: "Decision" })).not.toBeInTheDocument();
 		expect(screen.queryByRole("separator")).not.toBeInTheDocument();
 	});
@@ -1389,7 +1293,7 @@ describe("DecisionsView", () => {
 		it("does not search for blank words", async () => {
 			answerSearch({});
 			renderView(<DecisionsView />);
-			await screen.findByRole("button", { name: /^Question dec_board/ });
+			await screen.findByRole("button", { name: /Question dec_board/ });
 			expect(searches()).toEqual([]);
 		});
 
@@ -1439,7 +1343,7 @@ describe("DecisionsView", () => {
 			const selected = call({ id: "dec_1" });
 			answer(board([selected]), { dec_1: selected });
 			renderView(<DecisionsView callId="dec_1" />);
-			const card = await screen.findByRole("button", { name: /^Question dec_1/ });
+			const card = await screen.findByRole("button", { name: /Question dec_1/ });
 			card.focus();
 			await userEvent.keyboard("{Escape}");
 			expect(navigateMock).toHaveBeenCalledWith({ to: "/decisions", search: {} });
@@ -1449,11 +1353,9 @@ describe("DecisionsView", () => {
 			const selected = call({ id: "dec_1" });
 			answer(board([selected]), { dec_1: selected });
 			renderView(<DecisionsView callId="dec_1" />);
-			const card = await screen.findByRole("button", { name: /^Question dec_1/ });
+			await screen.findByRole("list", { name: "List" });
 			await userEvent.click(screen.getByRole("button", { name: "Search all decisions" }));
 			expect(screen.getByRole("searchbox", { name: "Search all decisions" })).toHaveFocus();
-			await userEvent.hover(card);
-			expect(await screen.findByRole("tooltip")).toHaveTextContent("Question dec_1");
 			navigateMock.mockClear();
 
 			await userEvent.keyboard("{Escape}");
@@ -1467,11 +1369,9 @@ describe("DecisionsView", () => {
 			const selected = call({ id: "dec_1" });
 			answer(board([selected, call({ id: "dec_2" })]), { dec_1: selected });
 			renderView(<DecisionsView callId="dec_1" />);
-			const other = await screen.findByRole("button", { name: /^Question dec_2/ });
+			await screen.findByRole("list", { name: "List" });
 			const close = await screen.findByRole("button", { name: "Close decision" });
 			act(() => close.focus());
-			await userEvent.hover(other);
-			expect(await screen.findByRole("tooltip")).toHaveTextContent("Question dec_2");
 			navigateMock.mockClear();
 
 			await userEvent.keyboard("{Escape}");
@@ -1482,7 +1382,7 @@ describe("DecisionsView", () => {
 		it("announces the Needs-you count in one polite live region", async () => {
 			answer(board([call({ id: "dec_1" }), call({ id: "dec_2" })]));
 			const { container } = renderView(<DecisionsView />);
-			await screen.findByRole("button", { name: /^Question dec_1/ });
+			await screen.findByRole("button", { name: /Question dec_1/ });
 			const regions = container.querySelectorAll("[aria-live]");
 			expect(regions).toHaveLength(1);
 			expect(regions[0]).toHaveAttribute("aria-live", "polite");
@@ -1492,22 +1392,22 @@ describe("DecisionsView", () => {
 		it("keeps the last board and reports a failed refresh with a retry", async () => {
 			answer(board([call({ id: "dec_1" })]));
 			const view = renderView(<DecisionsView />);
-			await screen.findByRole("button", { name: /^Question dec_1/ });
+			await screen.findByRole("button", { name: /Question dec_1/ });
 			answer({ error: { code: "DECISION_BOARD_FAILED", message: "Unable to load decisions" } });
 			await act(() => clientOf(view).invalidateQueries());
 			const alert = await screen.findByRole("alert", undefined, { timeout: 4_000 });
 			expect(alert).toHaveTextContent("Unable to load decisions");
 			expect(within(alert).getByRole("button", { name: "Retry" })).toBeInTheDocument();
-			expect(screen.getByRole("button", { name: /^Question dec_1/ })).toBeInTheDocument();
+			expect(screen.getByRole("button", { name: /Question dec_1/ })).toBeInTheDocument();
 		}, 10_000);
 	});
 
 	it("shows standing decisions instead of an empty ledger", async () => {
 		answer(board([call({ id: "dec_decided", state: "decided", stateLabel: "Decided for you", decided: { undo: "Undo it", carriedOut: true } })]));
 		renderView(<DecisionsView />);
-		expect(await screen.findByRole("button", { name: /^Question dec_decided/ })).toBeInTheDocument();
+		expect(await screen.findByRole("button", { name: /Question dec_decided/ })).toBeInTheDocument();
 		expect(screen.queryByRole("heading", { name: "No decisions yet" })).not.toBeInTheDocument();
-		expect(screen.getByRole("status", { name: "Nothing needs you" })).toBeInTheDocument();
+		expect(screen.getByRole("list", { name: "List" })).toBeVisible();
 	});
 
 	it("reports a failed refresh of an empty board instead of calling it empty", async () => {

@@ -4,6 +4,8 @@ Read this companion alongside [DESIGN.md](DESIGN.md). Overrides of shared rules 
 
 ## Current fork guidance
 
+The Decisions page uses the List and Needs you views; the board and its Done archive are retired. The list keeps project, stream and state filters, decision details and kept tabs. Search includes older decisions.
+
 ### Reference implementation map
 
 | Surface | Primary reference files |

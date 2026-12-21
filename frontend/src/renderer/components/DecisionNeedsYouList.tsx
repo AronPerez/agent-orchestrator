@@ -59,13 +59,13 @@ export function DecisionNeedsYouList({
 	calls,
 	selectedId,
 	onOpen,
-	onShowBoard,
+	onShowList,
 }: {
-	/** The board's calls; the list keeps the waiting ones. */
+	/** Calls from the shared collection. */
 	calls: readonly DecisionCall[];
 	selectedId?: string;
 	onOpen: (callId: string) => void;
-	onShowBoard: () => void;
+	onShowList: () => void;
 }) {
 	const { t } = useTranslation();
 	const listId = useId();
@@ -84,7 +84,7 @@ export function DecisionNeedsYouList({
 			<div className="flex flex-col items-center gap-2 px-6 py-16 text-center">
 				<h2 className="text-heading-sm font-medium text-foreground">{t("decisions.nothingNeedsYou")}</h2>
 				{working > 0 ? <p className="text-sm text-muted-foreground">{t("decisions.needsYou.working", { count: working })}</p> : null}
-				<Button size="sm" variant="secondary" className="mt-2" data-decision-needs-board onClick={onShowBoard}>{t("decisions.needsYou.toBoard")}</Button>
+				<Button size="sm" variant="secondary" className="mt-2" data-decision-needs-list onClick={onShowList}>{t("decisions.tabs.list")}</Button>
 			</div>
 		);
 	}
@@ -104,7 +104,7 @@ export function DecisionNeedsYouList({
 				const open = selectedId === call.id;
 				return (
 					<li key={call.id} data-decision-needs-you={call.id} className="py-1">
-						{/* The open call's row is outlined as its card is on the board, inside the dividers. */}
+						{/* The open call's row is outlined inside the dividers. */}
 						<div className={cn("-mx-3 flex items-center gap-4 rounded-md px-3 py-2", open && "bg-interactive-active outline outline-border-strong -outline-offset-1")}>
 							<div className="flex min-w-0 flex-1 flex-col gap-0.5">
 								<p className="break-all text-sm font-medium leading-snug text-foreground">{call.title}</p>
