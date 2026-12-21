@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { ArrowLeft, Plus, SquareTerminal, TriangleAlert } from "@/components/app-icons";
-import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { useDecisionAction, useDecisionAnswer, useDecisionAnswerHold } from "../hooks/useDecisionInbox";
 import { detailView } from "../lib/decision-answer-guard";
 import { apiErrorRequestId } from "../lib/api-client";
 import { decisionOptionRequiresNote, type DecisionCall } from "../lib/decision-inbox";
 import { isWebLink } from "../lib/external-link-policy";
+import { onFirstClick } from "../lib/first-click";
 import { formatTimeCompact } from "../lib/format-time";
 import { LOCAL_HOST } from "../lib/hosts";
 import { cn } from "../lib/utils";
@@ -14,6 +14,7 @@ import { useDecisionDraft } from "./DecisionDraftScope";
 import { DecisionOptionGrid } from "./DecisionOptionGrid";
 import { DecisionOptionHeading } from "./DecisionOptionHeading";
 import { shortSessionName } from "./DecisionReference";
+import { answerDeliveryText, DecisionContinueButton, DecisionSavedCard, type DecisionContinue } from "./DecisionSavedCard";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
@@ -47,12 +48,14 @@ export function DecisionCallActions({
 	extraActions,
 	onRecheck,
 	onAnswered,
+	onward,
 	navigationKey,
 	reviewFirstAnswer = false,
 	recipientEnded = false,
 	intro,
 	machineLabel,
 	detailsOpen = false,
+	savedDelivery,
 }: {
 	call: DecisionCall;
 	extraActions?: ReactNode;
@@ -63,6 +66,7 @@ export function DecisionCallActions({
 	 * Never called for a changed answer, or after the person starts changing it.
 	 */
 	onAnswered?: () => void;
+	onward?: DecisionContinue;
 	navigationKey?: string;
 	reviewFirstAnswer?: boolean;
 	recipientEnded?: boolean;
@@ -72,6 +76,7 @@ export function DecisionCallActions({
 	machineLabel?: string;
 	/** The request's details are unfolded above, so the review does not name the session and machine again. */
 	detailsOpen?: boolean;
+	savedDelivery?: string;
 }) {
 	const { t } = useTranslation();
 	const answer = useDecisionAnswer();
@@ -125,6 +130,8 @@ export function DecisionCallActions({
 					intro={intro}
 					machineLabel={machineLabel}
 					detailsOpen={detailsOpen}
+					savedDelivery={savedDelivery}
+					justSaved={answerConfirmed}
 					reviewDraft={reviewDraft}
 					trackWaitingDraft={tracksWaitingDraft.current}
 					onReviewDraftChange={setReviewDraft}
@@ -132,6 +139,7 @@ export function DecisionCallActions({
 					unconfirmed={unconfirmed}
 					extraActions={extraActions}
 					onChange={stayHere}
+					onward={onward}
 					onAnswer={(choice, note) => {
 						reset();
 						stayHere();
@@ -227,6 +235,8 @@ type AnswerFormProps = {
 	intro?: ReactNode;
 	machineLabel?: string;
 	detailsOpen?: boolean;
+	savedDelivery?: string;
+	justSaved?: boolean;
 	busy: boolean;
 	/** An earlier answer may have been recorded; nothing is sent until it is checked. */
 	unconfirmed: boolean;
@@ -235,20 +245,13 @@ type AnswerFormProps = {
 	onDismiss: (note: string) => void;
 	/** The person asked to change a standing answer. */
 	onChange?: () => void;
+	onward?: DecisionContinue;
 };
 
 /** Names a standing answer that is none of the offered options. */
 function ChosenSomethingElse() {
 	const { t } = useTranslation();
 	return <p className="text-sm font-medium text-foreground">{t("decisions.chosenValue", { choice: t("decisions.somethingElse") })}</p>;
-}
-
-/** Where a standing answer went, in the words the board's cards use. */
-function deliveryText(call: DecisionCall, t: TFunction): string {
-	if (call.delivery === "no_session") return t("decisions.noSession");
-	if (call.delivery !== "sent") return t("decisions.notDelivered");
-	const session = shortSessionName(call.deliveredToName || call.deliveredTo || "");
-	return t(call.deliveredFallback ? "decisions.sentToFallback" : "decisions.sentTo", { session });
 }
 
 /** The answer a call already has, as the form's own choice value and note. */
@@ -270,6 +273,9 @@ function AnswerForm(props: AnswerFormProps) {
 				call={props.call}
 				busy={props.busy}
 				extraActions={props.extraActions}
+				savedDelivery={props.savedDelivery}
+				justSaved={props.justSaved}
+				onward={props.onward}
 				onChange={() => {
 					props.onChange?.();
 					setChanging(true);
@@ -281,17 +287,33 @@ function AnswerForm(props: AnswerFormProps) {
 	return <AnswerChoices {...props} onKeep={answered ? () => setChanging(false) : undefined} />;
 }
 
-function StandingAnswer({ call, busy, extraActions, onChange }: Pick<AnswerFormProps, "call" | "busy" | "extraActions"> & { onChange: () => void }) {
+function StandingAnswer({ call, busy, extraActions, savedDelivery, justSaved, onChange, onward }: Pick<AnswerFormProps, "call" | "busy" | "extraActions" | "savedDelivery" | "justSaved" | "onward"> & { onChange: () => void }) {
 	const { t } = useTranslation();
 	return (
 		<section aria-label={t("decisions.answerLegend")} className="flex flex-col gap-3">
+			{savedDelivery === undefined ? <AnswerAmongOptions call={call} /> : <DecisionSavedCard call={call} delivery={savedDelivery} takeFocus={justSaved} />}
+			<div className="flex flex-wrap items-center gap-2">
+				<Button type="button" variant="secondary" size="sm" disabled={busy} onClick={onChange}>
+					{t("decisions.changeAnswer")}
+				</Button>
+				{extraActions}
+				{savedDelivery !== undefined && onward ? <DecisionContinueButton onward={onward} /> : null}
+			</div>
+		</section>
+	);
+}
+
+function AnswerAmongOptions({ call }: { call: DecisionCall }) {
+	const { t } = useTranslation();
+	return (
+		<>
 			{call.options.length > 0 ? <DecisionOptionGrid options={call.options} chosen={call.choice === "option" ? call.option ?? undefined : undefined} recommendWhy={call.recommendWhy} /> : null}
 			{call.choice === "other" ? <ChosenSomethingElse /> : null}
 			{call.note ? <p className="whitespace-pre-wrap break-words border-l-2 border-border pl-3 text-sm text-muted-foreground">{call.note}</p> : null}
 			{/* The receipt: what was sent, to whom and when, and what is still to come. */}
 			<div className="flex flex-col gap-0.5 text-sm">
 				<p data-decision-receipt="" className="flex flex-wrap items-baseline gap-x-1.5 font-medium text-foreground">
-					<span>{deliveryText(call, t)}</span>
+					<span>{answerDeliveryText(call, t)}</span>
 					{call.answeredAt ? (
 						<>
 							<span aria-hidden="true" className="text-muted-foreground">·</span>
@@ -304,13 +326,7 @@ function StandingAnswer({ call, busy, extraActions, onChange }: Pick<AnswerFormP
 				</p>
 				<p className="text-caption text-muted-foreground">{t("decisions.receipt.outcomePending")}</p>
 			</div>
-			<div className="flex flex-wrap items-center gap-2">
-				<Button type="button" variant="secondary" size="sm" disabled={busy} onClick={onChange}>
-					{t("decisions.changeAnswer")}
-				</Button>
-				{extraActions}
-			</div>
-		</section>
+		</>
 	);
 }
 
@@ -490,7 +506,7 @@ function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDism
 							<span>{t("decisions.addNote")} <span className="text-xs text-muted-foreground">{t("decisions.reviewOptional")}</span></span>
 						</Button>
 					)}
-					<Button type="button" variant="primary" size="sm" className="ml-auto" disabled={blockedAll || (required && !note.trim())} aria-describedby={warningId} aria-label={recipientEnded ? undefined : t("decisions.reviewSendTo", { session: recipient })} onClick={() => send(reviewedChoice)}>
+					<Button type="button" variant="primary" size="sm" className="ml-auto" disabled={blockedAll || (required && !note.trim())} aria-describedby={warningId} aria-label={recipientEnded ? undefined : t("decisions.reviewSendTo", { session: recipient })} onClick={onFirstClick(() => send(reviewedChoice))}>
 						{t(recipientEnded ? "decisions.reviewSendAnswer" : "decisions.reviewSend")}
 					</Button>
 				</div>
@@ -554,7 +570,7 @@ function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDism
 			) : null}
 			<div className="flex flex-wrap items-center gap-2">
 				{otherOpen && !reviewFirstAnswer ? (
-					<Button type="submit" variant="primary" size="sm" disabled={blockedAll || repeatsStanding(OTHER)} aria-busy={(busy && sent === OTHER) || undefined}>
+					<Button type="submit" variant="primary" size="sm" disabled={blockedAll || repeatsStanding(OTHER)} aria-busy={(busy && sent === OTHER) || undefined} onClick={onFirstClick()}>
 						{t("decisions.send")}
 					</Button>
 				) : (
@@ -591,7 +607,7 @@ function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDism
 					<Label htmlFor={`${id}-dismiss-note`}>{t("decisions.dismissNoteLabel")}</Label>
 					<Textarea id={`${id}-dismiss-note`} value={dismissNote} maxLength={1000} disabled={busy} className="min-h-12" onChange={(event) => setDismissNote(event.target.value)} />
 					<div className="flex items-center gap-2">
-						<Button type="button" variant="secondary" size="sm" disabled={busy} onClick={() => onDismiss(dismissNote)}>
+						<Button type="button" variant="secondary" size="sm" disabled={busy} onClick={onFirstClick(() => onDismiss(dismissNote))}>
 							{t("decisions.dismissConfirm")}
 						</Button>
 						<Button type="button" variant="quiet" size="sm" disabled={busy} onClick={() => setDismissing(false)}>
@@ -674,7 +690,7 @@ function OutcomeForm({ forEntry, busy, onRecord }: { forEntry?: string; busy: bo
 			</fieldset>
 			{answerChanged ? <p role="status" className="text-caption text-status-in-review">{t("decisions.outcomeAnswerChanged")}</p> : null}
 			<div>
-				<Button type="submit" variant="secondary" size="sm" disabled={busy} aria-busy={busy || undefined}>
+				<Button type="submit" variant="secondary" size="sm" disabled={busy} aria-busy={busy || undefined} onClick={onFirstClick()}>
 					{t("decisions.recordOutcome")}
 				</Button>
 			</div>
@@ -717,7 +733,7 @@ function OverruleForm({ busy, extraActions, onOverrule }: { busy: boolean; extra
 				{missing ? <p id={`${id}-error`} className="text-caption text-destructive">{t("decisions.noteRequired")}</p> : null}
 			</div>
 			<div className="flex flex-wrap items-center gap-2">
-				<Button type="submit" variant="primary" size="sm" disabled={busy} aria-busy={busy || undefined}>
+				<Button type="submit" variant="primary" size="sm" disabled={busy} aria-busy={busy || undefined} onClick={onFirstClick()}>
 					{t("decisions.overrule")}
 				</Button>
 				{extraActions}
@@ -730,7 +746,7 @@ function RetireAction({ call, busy, onRetire }: { call: DecisionCall; busy: bool
 	const { t } = useTranslation();
 	return (
 		<div className={cn("flex items-center gap-2")}>
-			<Button type="button" variant="secondary" size="sm" disabled={busy} aria-busy={busy || undefined} onClick={() => onRetire(!call.retired)}>
+			<Button type="button" variant="secondary" size="sm" disabled={busy} aria-busy={busy || undefined} onClick={onFirstClick(() => onRetire(!call.retired))}>
 				{call.retired ? t("decisions.unretire") : t("decisions.retire")}
 			</Button>
 		</div>

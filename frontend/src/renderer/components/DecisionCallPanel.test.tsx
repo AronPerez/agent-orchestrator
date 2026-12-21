@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, renderHook, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import type { DecisionCall, DecisionHistoryEntry } from "../lib/decision-inbox";
@@ -967,6 +967,36 @@ describe("DecisionCallPanel", () => {
 			await userEvent.type(screen.getByLabelText("Why (optional)"), "Not needed");
 			await userEvent.click(screen.getByRole("button", { name: "Dismiss call" }));
 			expect(postMock).toHaveBeenCalledWith("/api/v1/decisions/{id}/dismiss", { params: { path: { id: "dec_1" } }, body: { note: "Not needed" } });
+		});
+
+		describe("a double click that began on another control", () => {
+			const press = (name: string) => screen.getByRole("button", { name });
+			const type = (label: string, text: string) => userEvent.type(screen.getByLabelText(label), text);
+			const decided: DecisionCall = { ...needsYou, state: "decided", stateLabel: "Decided for you", options: [], decided: { undo: "Reopen it.", carriedOut: false } };
+			it.each<[string, DecisionCall, string, () => Promise<void>, boolean?]>([
+				["send a reviewed answer", needsYou, "Send to worker 5512", () => userEvent.click(press("Review Per-tenant API keys")), true],
+				["choose an option", needsYou, "Choose: Per-tenant API keys", async () => {}],
+				["send Something else", needsYou, "Send decision", async () => { await userEvent.click(press("Something else")); await type("Note for the session", "Use the vault"); }],
+				["dismiss", needsYou, "Dismiss call", () => userEvent.click(press("Dismiss"))],
+				["record an outcome", inProgress, "Record outcome", async () => { await userEvent.click(press("Record the outcome yourself")); await type("What happened", "Shipped"); }],
+				["overrule", decided, "Overrule", () => type("What to do instead", "Use the vault")],
+				["mark a call as no longer applying", done, "Mark no longer applies", async () => {}],
+			])("does not %s, which the keyboard still does", async (_what, shown, name, prepare, reviewFirstAnswer) => {
+				serve(shown);
+				renderPanel("dec_1", undefined, undefined, undefined, { reviewFirstAnswer });
+				await screen.findByRole("heading", { level: 2, name: shown.title });
+				await prepare();
+				const save = press(name);
+				for (const detail of [2, 3]) fireEvent.click(save, { detail });
+				// An answer's request goes out a moment after its click; its button is held at once.
+				expect(save).toBeEnabled();
+				await act(async () => { await new Promise((done) => setTimeout(done, 50)); });
+				expect(postMock).not.toHaveBeenCalled();
+				postMock.mockReturnValue(new Promise(() => {}));
+				save.focus();
+				await userEvent.keyboard("{Enter}");
+				await vi.waitFor(() => expect(postMock).toHaveBeenCalledTimes(1));
+			});
 		});
 
 		it("marks a finished call as no longer applying, and back", async () => {
