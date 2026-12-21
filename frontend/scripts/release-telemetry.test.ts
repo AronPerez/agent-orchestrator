@@ -15,9 +15,11 @@ function fixture() {
 	mkdirSync(join(root, "bin"));
 	writeFileSync(join(root, "frontend/package.json"), JSON.stringify({ version: "1.2.3-rc.1" }));
 	writeFileSync(join(root, "backend/go.mod"), "module example.com/test\ngo 1.27.4\n");
-	for (const file of ["build-daemon.mjs", "go-version.mjs", "verify-release-telemetry.mjs"]) {
+	for (const file of ["build-daemon.mjs", "build-identity.mjs", "go-version.mjs", "verify-release-telemetry.mjs"]) {
 		copyFileSync(resolve("scripts", file), join(root, "frontend/scripts", file));
 	}
+	mkdirSync(join(root, "scripts"));
+	copyFileSync(resolve("../scripts/build-identity-paths.txt"), join(root, "scripts/build-identity-paths.txt"));
 	const go = join(root, "bin/go");
 	writeFileSync(go, `#!${process.execPath}
 const fs = require("node:fs"), path = require("node:path");

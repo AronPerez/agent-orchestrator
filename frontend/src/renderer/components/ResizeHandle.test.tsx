@@ -85,6 +85,33 @@ describe("ResizeHandle hover line", () => {
 	});
 });
 
+describe("ResizeHandle and the keyboard", () => {
+	const panel = document.createElement("div");
+	panel.getBoundingClientRect = () => rect(243, 1069);
+
+	it("is for the pointer alone unless asked: no tab stop, no role, no focus line", () => {
+		render(<ResizeHandle edge={() => panel} side="right" />);
+		const handle = screen.getByTestId("resize-handle");
+		const line = handle.querySelector<HTMLElement>("[data-resize-line]")!;
+		expect(handle).not.toHaveAttribute("tabindex");
+		expect(handle).not.toHaveAttribute("role");
+		expect(handle.className).not.toMatch(/focus/);
+		expect(line.className).not.toMatch(/focus/);
+		fireEvent.focus(handle);
+		expect(line).not.toHaveAttribute("style");
+	});
+
+	it("becomes a focusable divider with a focus line when asked", () => {
+		render(<ResizeHandle edge={() => panel} side="right" keyboard aria-label="Resize list" />);
+		const handle = screen.getByRole("separator", { name: "Resize list" });
+		const line = handle.querySelector<HTMLElement>("[data-resize-line]")!;
+		expect(handle).toHaveAttribute("tabindex", "0");
+		expect(handle).toHaveAttribute("aria-orientation", "vertical");
+		fireEvent.focus(handle);
+		expect(line.style.left).not.toBe("");
+	});
+});
+
 /**
  * Without an edge the line falls back to the strip's center, which is where it
  * drifted off the border before. Every resize handle in the app names the

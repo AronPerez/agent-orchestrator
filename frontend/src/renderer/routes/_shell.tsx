@@ -68,6 +68,7 @@ import { agentModelsQueryOptions } from "../hooks/useAgentModelsQuery";
 import { useDaemonStatus } from "../hooks/useDaemonStatus";
 import { useOpenShellTerminal } from "../hooks/useShellTerminals";
 import { useDocumentFlag } from "../hooks/useElementFlag";
+import { useIsMobile } from "../hooks/use-mobile";
 import { useWindowFullScreen } from "../hooks/useWindowFullScreen";
 import { useCloudProjectsQuery, useCloudSessionsQuery, useRemoteWorkspaces, useSharedCloudWorkspacesQuery, useWorkspacePolling, useWorkspaceQuery, useWorkspaceScope, workspaceQueryKey, toWorkspaceSession, workspaceQueryOptions } from "../hooks/useWorkspaceQuery";
 import { useCloudCp } from "../hooks/useCloudCp";
@@ -1892,6 +1893,7 @@ const replacementErrorCount = Object.keys(orchestratorReplacementErrors).length;
 					isStartupLoading={isStartupLoading}
 					isFullScreen={isFullScreen}
 					trafficLightBand={trafficLightBand}
+					hasTopbar={pageHasTopbar({ isHomeRoute, isNewChatRoute, startingOrchestrator: openingOrchestrator })}
 					trafficLightDragActive={trafficLightDragActive}
 					sidebarDragStripRef={sidebarDragStripRef}
 					onOpenChange={handleSidebarOpenChange}
@@ -2000,6 +2002,7 @@ function ShellSidebarFrame({
 	isStartupLoading,
 	isFullScreen,
 	trafficLightBand,
+	hasTopbar,
 	trafficLightDragActive,
 	sidebarDragStripRef,
 	onOpenChange,
@@ -2011,6 +2014,7 @@ function ShellSidebarFrame({
 	isStartupLoading: boolean;
 	isFullScreen: boolean;
 	trafficLightBand: boolean;
+	hasTopbar: boolean;
 	trafficLightDragActive: boolean;
 	sidebarDragStripRef: React.RefObject<HTMLDivElement | null>;
 	onOpenChange: (open: boolean) => void;
@@ -2021,6 +2025,11 @@ function ShellSidebarFrame({
 }) {
 	const isSidebarOpen = useUiStore(sidebarIsVisible);
 	const sidebarHasLayout = useUiStore(sidebarOccupiesLayout);
+	// A narrow window shows the open sidebar as a drawer, so the page's title is
+	// where the sidebar was: the strip must not cover it. A page with no top bar
+	// has no title, and keeps the strip between its content and the buttons.
+	const isNarrow = useIsMobile();
+	const stripOverSidebar = sidebarHasLayout && !(isNarrow && hasTopbar);
 	const [sidebarWidthPx, setSidebarWidthPx] = useState<number | null>(null);
 	useEffect(() => {
 		if (!isMac || !sidebarHasLayout || isStartupLoading) return;
@@ -2064,12 +2073,12 @@ function ShellSidebarFrame({
 					data-slot="titlebar-drag-region"
 					className={cn(
 						"fixed top-0 left-0 z-chrome",
-						sidebarHasLayout ? "w-(--ao-sidebar-w,var(--size-sidebar-default))" : "w-titlebar-content-offset",
-						isFullScreen ? "pointer-events-none h-0" : sidebarHasLayout ? "h-traffic-light-clearance" : "h-mac-panel-header-bottom",
+						stripOverSidebar ? "w-(--ao-sidebar-w,var(--size-sidebar-default))" : "w-titlebar-content-offset",
+						isFullScreen ? "pointer-events-none h-0" : stripOverSidebar ? "h-traffic-light-clearance" : "h-mac-panel-header-bottom",
 					)}
 					ref={sidebarDragStripRef}
 					style={{
-						...(sidebarHasLayout && sidebarWidthPx ? { width: sidebarWidthPx } : null),
+						...(stripOverSidebar && sidebarWidthPx ? { width: sidebarWidthPx } : null),
 						...(trafficLightDragActive ? ({ WebkitAppRegion: "drag" } as CSSProperties) : null),
 					}}
 				>
@@ -2077,7 +2086,7 @@ function ShellSidebarFrame({
 						className="pointer-events-none absolute inset-y-0 left-0 w-(--ao-sidebar-w,var(--size-sidebar-default)) bg-sidebar"
 						style={{
 							...(sidebarWidthPx ? { width: sidebarWidthPx } : null),
-							transform: sidebarHasLayout ? "translate3d(0%, 0, 0)" : "translate3d(-100%, 0, 0)",
+							transform: stripOverSidebar ? "translate3d(0%, 0, 0)" : "translate3d(-100%, 0, 0)",
 						}}
 					/>
 				</div>

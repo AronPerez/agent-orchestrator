@@ -111,11 +111,11 @@ identity, run the stamping script from the repository root:
 This is an installer, not a build-only command. When frontend tooling is
 present, it builds the embedded web UI and may run `npm ci` to refresh stale
 frontend or product UI dependencies. It then builds the daemon and installs or
-links `ao` on your PATH. Its build-time stamp detects tracked index and
-working-tree changes while ignoring untracked files.
-The desktop daemon build script uses the same identity policy.
-A `-dirty` suffix distinguishes tracked modifications from clean state; it does
-not distinguish two different dirty trees.
+links `ao` on your PATH. Its build-time stamp ends in `-dirty` when a tracked
+file changed, or when a source path in `scripts/build-identity-paths.txt` holds
+a new file that git does not ignore, including a scratch file left there.
+The desktop app and its daemon build use the same list and rule. Two different
+dirty trees still get the same stamp.
 
 Plain `go build` remains useful for compilation checks, but its embedded VCS
 metadata combines tracked and untracked changes into one modified flag. An
