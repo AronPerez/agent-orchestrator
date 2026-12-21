@@ -33,6 +33,8 @@ class Ledger {
 	calls = new Map<string, Call>();
 	history = new Map<string, Entry[]>();
 	failBoard = false;
+	/** Reads of these calls wait for the promise before they are answered. */
+	held = new Map<string, Promise<void>>();
 	constructor(calls: Call[]) {
 		for (const item of calls) {
 			this.calls.set(item.id, item);
@@ -101,6 +103,7 @@ async function openDecisions(page: Page, ledger: Ledger, path = "/#/decisions", 
 			return;
 		}
 		if (method === "GET") {
+			await ledger.held.get(id);
 			await route.fulfill({ json: { call: item, history: ledger.history.get(id) } });
 			return;
 		}
@@ -904,4 +907,30 @@ test("decisions: Details appears only while the context is cut, and stays open t
 	await expect(details).toHaveAttribute("aria-expanded", "true");
 	await page.setViewportSize({ width: 1440, height: 900 });
 	await expect(details).toHaveCount(0);
+});
+
+test("decisions: Details appears when a linked decision's title loads late and cuts the context", async ({ page }) => {
+	const done = { state: "done", stateLabel: "Done", outcomeAt: iso(hour) } as const;
+	const ledger = new Ledger([
+		call("D-late", "Choose a delivery window?", { context: "The board stays either way.\n\nAfter ao://decisions/dec_early and ao://decisions/dec_late the link goes." }),
+		call("dec_early", "Pick a day", done),
+		call("dec_late", "Move the weekly summary to the first working day of the month", done),
+	]);
+	let release!: () => void;
+	ledger.held.set("dec_late", new Promise<void>((resolve) => { release = resolve; }));
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await openDecisions(page, ledger, "/#/decisions?view=needs&call=D-late");
+	const panel = page.getByRole("complementary", { name: "Decision" });
+	const context = panel.getByRole("paragraph").filter({ hasText: "The board stays either way." });
+	const details = panel.getByRole("button", { name: "Details", exact: true });
+	// One title is already in place, so the late one adds a line without making the cut box taller.
+	await expect(context).toContainText("Pick a day");
+	await expect(context).toContainText("dec_late");
+	await expect(details).toHaveCount(0);
+	release();
+	await expect(context).toContainText("Move the weekly summary");
+	await expect(details).toHaveAttribute("aria-expanded", "false");
+	await details.click();
+	await expect(details).toHaveAttribute("aria-expanded", "true");
+	expect(await context.evaluate((element) => element.parentElement!.scrollHeight - element.parentElement!.clientHeight)).toBeLessThanOrEqual(1);
 });
