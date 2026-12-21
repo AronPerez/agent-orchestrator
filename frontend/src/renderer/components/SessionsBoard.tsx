@@ -1,3 +1,4 @@
+import { BoardTopbarMenu, useNarrowBoardSearch } from "./BoardTopbarMenu";
 import { FleetOverview } from "./FleetOverview";
 import { AddToQueueDialog } from "./backlog/AddToQueue";
 import { QueuedLane, queuedLaneLeftOpen, unfoldQueuedLane } from "./backlog/QueuedLane";
@@ -257,6 +258,7 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 	const deferredQuery = useDeferredValue(searchQuery);
 	const deferredSearchQuery = searchQuery === "" ? "" : deferredQuery;
 	const searchInputRef = useRef<HTMLInputElement>(null);
+	const { narrow, menuButtonRef, searchShown, openSearch, searchEvents } = useNarrowBoardSearch(searchQuery, searchInputRef);
 	const searching = boardSearchTokens(deferredSearchQuery).length > 0;
 	// Fork: a search also matches the card's project name and the status text it
 	// renders, which the find bar this replaced matched (#201, 1e9f2733).
@@ -268,14 +270,13 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 	const searchMissed = searching && boardSessions.length > 0 && visibleBoardSessions.length === 0;
 	const clearSearch = () => {
 		setSearchQuery("");
-		// The button that cleared it goes away with the empty state.
-		requestAnimationFrame(() => searchInputRef.current?.focus());
+		openSearch();
 	};
 	// Cmd/Ctrl+F is find-in-chat's chord, claimed by whichever surface is in
 	// front. The board takes it while its field is on screen, unless a dialog,
 	// terminal, editor or another field has focus, or a chat on screen owns it.
 	const canFocusSearch = useCallback(() => {
-		const input = searchInputRef.current;
+		const input = searchInputRef.current ?? menuButtonRef.current;
 		if (!input || input.getClientRects().length === 0 || isSettingsPageOpen() || useUiStore.getState().archiveModal) return false;
 		const focused = document.activeElement;
 		if (focused === input) return true;
@@ -284,11 +285,8 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 			if (boardRef.current?.contains(focused)) return true;
 		}
 		return !Array.from(document.querySelectorAll("[data-chat-find-surface]")).some((surface) => surface.getClientRects().length > 0);
-	}, []);
-	useAppShortcut("find-in-chat", () => {
-		searchInputRef.current?.focus();
-		searchInputRef.current?.select();
-	}, true, canFocusSearch);
+	}, [menuButtonRef]);
+	useAppShortcut("find-in-chat", openSearch, true, canFocusSearch);
 	const boardLabels = sessionsBoardLabels(t);
 	const presentation = useBoardPresentation({
 		projectId,
@@ -422,13 +420,18 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 		});
 	};
 
-	const search = <ToolbarSearch persistent inputRef={searchInputRef} label={t("board.search")} query={searchQuery} onQueryChange={setSearchQuery} shortcut="find-in-chat" />;
+	const search = searchShown ? (
+		<div className="contents" {...searchEvents}>
+			<ToolbarSearch persistent inputRef={searchInputRef} label={t("board.search")} query={searchQuery} onQueryChange={setSearchQuery} shortcut="find-in-chat" />
+		</div>
+	) : null;
+	const menuActions = projectId && !guest && (!hostId || connected) ? projectActions : undefined;
 	const actions = projectId && (!hostId || connected) ? (
 		<>
 			<ProjectTerminationFeedback projectId={projectId} hostId={hostId} />
 			{memoryLight}
 			{search}
-			{guest ? leaveButton : <ProjectBoardActions actions={projectActions} placement="header" quiet={showProjectEmpty} cloud={workspace?.kind === CLOUD_PROJECT_KIND} />}
+			{guest ? leaveButton : <ProjectBoardActions actions={projectActions} placement="header" quiet={showProjectEmpty} cloud={workspace?.kind === CLOUD_PROJECT_KIND} feedbackOnly={narrow} />}
 		</>
 	) : hostOffline ? (
 		<>
@@ -464,7 +467,7 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 						{hostLabel ? <span className="truncate text-muted-foreground">· {hostLabel}</span> : null}
 					</PageTopbarTitle>
 				)}
-				actions={showWelcome ? undefined : actions}
+				actions={showWelcome ? undefined : <>{actions}{narrow ? <BoardTopbarMenu actions={menuActions} buttonRef={menuButtonRef} onSearch={openSearch} /> : null}</>}
 			/>
 			{connected && remoteProjectQuery.isError ? <p role="alert" className="px-4 py-3 text-sm text-destructive">{t("shell.couldNotLoadProjects")}</p> : null}
 			{hostId && remoteProjectQuery.isSuccess && !workspace ? <p role="alert" className="px-4 py-3 text-sm text-destructive">{t("session.notFound")}</p> : null}

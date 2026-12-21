@@ -10,11 +10,12 @@ import { OrchestratorReplyIcon, orchestratorReplyLabel } from "./OrchestratorRep
 import { captureTopbarAction } from "../lib/topbar-telemetry";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 
-export function ProjectBoardActions({ actions, placement, quiet = false, cloud = false, style }: {
+export function ProjectBoardActions({ actions, placement, quiet = false, cloud = false, feedbackOnly = false, style }: {
 	actions: ProjectOrchestratorAction;
 	placement: "header" | "empty";
 	quiet?: boolean;
 	cloud?: boolean;
+	feedbackOnly?: boolean;
 	style?: CSSProperties;
 }) {
 	const { t } = useTranslation();
@@ -90,5 +91,6 @@ export function ProjectBoardActions({ actions, placement, quiet = false, cloud =
 			{canCreateAsTui ? <Button type="button" size="sm" disabled={busy} onClick={() => openOrchestrator("tui")} style={style} variant="primary">{t("newTask.createAsTui")}</Button> : null}
 		</div>
 	) : null;
+	if (feedbackOnly) return feedback;
 	return header ? <>{feedback}{orchestratorButton}{newTaskButton}</> : <>{orchestratorButton}{newTaskButton}{feedback}</>;
 }
