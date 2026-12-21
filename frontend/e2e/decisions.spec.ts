@@ -752,7 +752,7 @@ test("decisions: the request's details sit beside the question when wide and beh
 	await expect.poll(beside).toBe(true);
 });
 
-test("decisions: options stack in the board's side panel and sit side by side in Needs you @P0", async ({ page }) => {
+test("decisions: options follow List width and sit side by side in Needs you @P0", async ({ page }) => {
 	const two = [{ label: "Ship it", consequence: "Release today.", recommended: true }, { label: "Wait", consequence: "Release next week." }];
 	const ledger = new Ledger([
 		call("D-two", "Choose one of two?", { options: two }),
@@ -760,11 +760,16 @@ test("decisions: options stack in the board's side panel and sit side by side in
 	]);
 	await page.setViewportSize({ width: 1440, height: 900 });
 	const columns = () => page.getByRole("complementary", { name: "Decision" }).getByRole("list", { name: "Options" }).getByRole("listitem").evaluateAll((items) => new Set(items.map((item) => Math.round(item.getBoundingClientRect().x))).size);
-	await openDecisions(page, ledger, "/#/decisions?call=D-two");
-	await expect.poll(columns).toBe(1);
-	for (const [path, expected] of [["/#/decisions?call=D-four", 1], ["/#/decisions?view=needs&call=D-two", 2], ["/#/decisions?view=needs&call=D-four", 2]] as const) {
+	await openDecisions(page, ledger, "/#/decisions?view=list&call=D-two");
+	await expect.poll(columns).toBe(2);
+	for (const path of ["/#/decisions?view=list&call=D-four", "/#/decisions?view=needs&call=D-two", "/#/decisions?view=needs&call=D-four"]) {
 		await page.goto(path);
-		await expect.poll(columns).toBe(expected);
+		await expect.poll(columns).toBe(2);
+	}
+	await page.setViewportSize({ width: 360, height: 900 });
+	for (const path of ["/#/decisions?view=list&call=D-two", "/#/decisions?view=list&call=D-four"]) {
+		await page.goto(path);
+		await expect.poll(columns).toBe(1);
 	}
 });
 
