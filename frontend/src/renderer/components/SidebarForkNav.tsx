@@ -221,9 +221,9 @@ export function SidebarForkNav({ Row, automations, artifacts }: {
 		setMoreOpen(false);
 		return true;
 	};
-	const { order, hidden } = collapsed ? defaults : preferences;
+	const { order, hidden } = preferences;
 	const visible = order.filter((id) => !hidden.includes(id));
-	const overflow = order.filter((id) => hidden.includes(id));
+	const overflow = collapsed ? [] : order.filter((id) => hidden.includes(id));
 	const showPending = !moreOpen && hidden.includes("decisions") && badge;
 	const more = t("shell.shortcuts.more");
 	const editor = !collapsed && <ShortcutEditor items={items} preferences={preferences} onChange={update} />;
