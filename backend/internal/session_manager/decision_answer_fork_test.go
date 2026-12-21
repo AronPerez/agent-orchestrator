@@ -102,7 +102,7 @@ func TestDeliverDecisionAnswerToAnExitedSessionDependsOnTheOperationInProgress(t
 				}
 			}
 			err := manager.DeliverDecisionAnswer(context.Background(), rec.ID, "Approved", "dent-1", time.Now())
-			if !errors.Is(err, want) || (want != ErrAgentExited && errors.Is(err, ErrAgentExited)) {
+			if !errors.Is(err, want) || errors.Is(err, ErrAgentExited) != errors.Is(want, ErrAgentExited) {
 				t.Fatalf("DeliverDecisionAnswer() = %v, want %v", err, want)
 			}
 			if len(launcher.idleMessages) != 0 || len(launcher.relayed) != 0 {
