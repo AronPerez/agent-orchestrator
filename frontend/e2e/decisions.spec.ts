@@ -199,7 +199,7 @@ for (const destination of ["List", "Board"]) {
 	});
 }
 
-test("decisions: Needs you counts consecutive answers from any starting row", async ({ page }) => {
+test("decisions: Needs you counts consecutive answers from any starting row @P0", async ({ page }) => {
 	const ledger = new Ledger([
 		call("dec_a", "First question", { raisedAt: iso(3 * hour) }),
 		call("dec_b", "Second question", { raisedAt: iso(2 * hour) }),
@@ -740,7 +740,7 @@ test("decisions: cancelling the discard prompt returns focus to that tab, and th
 });
 
 
-test("decisions: keeps one draft through resize and returns to the right row", async ({ page }) => {
+test("decisions: keeps one draft through resize and returns to the right row @P0", async ({ page }) => {
 	const ledger = new Ledger([
 		call("D01", "Choose a delivery window", { ownerSessionId: "session-example-0123456789", ownerSessionName: "Delivery worker", raisedAt: iso(5 * hour) }),
 		call("D02", "Choose a retry interval", { ownerSessionId: "session-example-9876543210", ownerSessionName: "Queue worker", raisedAt: iso(2 * hour) }),
@@ -800,7 +800,7 @@ test("decisions: keeps one draft through resize and returns to the right row", a
 });
 
 
-test("decisions: wraps long titles and session IDs at narrow and wide widths", async ({ page }) => {
+test("decisions: wraps long titles and session IDs at narrow and wide widths @P0", async ({ page }) => {
 	const title = "ShippingWindowExample".repeat(7);
 	const id = "session-cobalt-2490".repeat(7);
 	const ledger = new Ledger([call("D-long", title, { ownerSessionId: id })]);
@@ -825,7 +825,7 @@ test("decisions: wraps long titles and session IDs at narrow and wide widths", a
 	}
 });
 
-test("decisions: the request's details sit beside the question when wide and behind one line when narrow", async ({ page }) => {
+test("decisions: the request's details sit beside the question when wide and behind one line when narrow @P0", async ({ page }) => {
 	const ledger = new Ledger([
 		call("D-link", "Should the board link stay visible?", { links: [{ label: "Comparison", url: "https://example.com/comparison" }], recommendWhy: "You can find the board later." }),
 		call("D-plain", "Which delivery window?", { raisedAt: iso(hour) }),
@@ -874,7 +874,7 @@ test("decisions: the request's details sit beside the question when wide and beh
 	await expect.poll(beside).toBe(true);
 });
 
-test("decisions: options stack in the board's side panel and sit side by side in Needs you", async ({ page }) => {
+test("decisions: options stack in the board's side panel and sit side by side in Needs you @P0", async ({ page }) => {
 	const two = [{ label: "Ship it", consequence: "Release today.", recommended: true }, { label: "Wait", consequence: "Release next week." }];
 	const ledger = new Ledger([
 		call("D-two", "Choose one of two?", { options: two }),
@@ -890,7 +890,7 @@ test("decisions: options stack in the board's side panel and sit side by side in
 	}
 });
 
-test("decisions: Details appears only while the context is cut, and stays open through a review", async ({ page }) => {
+test("decisions: Details appears only while the context is cut, and stays open through a review @P0", async ({ page }) => {
 	const context = "The first part of the context fits on one line.\n\nThe second part also fits on one line when there is room.";
 	const ledger = new Ledger([call("D-short", "Choose a delivery window?", { context })]);
 	await page.setViewportSize({ width: 1440, height: 900 });
@@ -909,7 +909,7 @@ test("decisions: Details appears only while the context is cut, and stays open t
 	await expect(details).toHaveCount(0);
 });
 
-test("decisions: Details appears when a linked decision's title loads late and cuts the context", async ({ page }) => {
+test("decisions: Details appears when a linked decision's title loads late and cuts the context @P0", async ({ page }) => {
 	const done = { state: "done", stateLabel: "Done", outcomeAt: iso(hour) } as const;
 	const ledger = new Ledger([
 		call("D-late", "Choose a delivery window?", { context: "The board stays either way.\n\nAfter ao://decisions/dec_early and ao://decisions/dec_late the link goes." }),
