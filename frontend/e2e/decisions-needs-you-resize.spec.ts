@@ -1,0 +1,236 @@
+import { expect, test, type Page } from "@playwright/test";
+import { openQueue, panel, queue, waitingCalls } from "./support/decisions-queue";
+
+// The Needs you list beside an open request: dragged between two limits, folded
+// to a strip, and both remembered on this computer.
+
+const MIN = 280;
+const STRIP = 48;
+const OPEN_Q2 = "/#/decisions?view=needs&call=Q2";
+const few = () => waitingCalls([1, 2, 3, 4].map((n) => `Question Q${n}`));
+
+const split = (page: Page) => page.locator("[data-decision-needs-container]");
+const divider = (page: Page) => page.getByRole("separator", { name: "Resize decision list" });
+const hide = (page: Page) => page.getByRole("button", { name: "Hide decision list" });
+const show = (page: Page) => page.getByRole("button", { name: "Show decision list" });
+const openButton = (page: Page, n: number) => queue(page).getByRole("button", { name: `Open Question Q${n}`, exact: true });
+const isOpen = (page: Page, n: number) => expect(panel(page).getByRole("heading", { level: 2 })).toHaveText(`Question Q${n}`);
+const widthOf = (page: Page, selector: string) => page.locator(selector).evaluate((element) => element.getBoundingClientRect().width);
+const paneWidth = (page: Page) => widthOf(page, "[data-decision-needs-container] > main");
+const splitWidth = (page: Page) => widthOf(page, "[data-decision-needs-container]");
+const expectPane = (page: Page, width: number) => expect.poll(async () => Math.abs(await paneWidth(page) - width), { message: `the list pane should be ${width} px wide` }).toBeLessThanOrEqual(1);
+
+async function drag(page: Page, by: number) {
+	const box = (await divider(page).boundingBox())!;
+	const x = box.x + box.width / 2;
+	await page.mouse.move(x, 500);
+	await page.mouse.down();
+	await page.mouse.move(x + by / 2, 500);
+	await page.mouse.move(x + by, 500);
+	await page.mouse.up();
+}
+
+test("decisions: the Needs you list drags between 280 px and 55% and is remembered @P0", async ({ page }) => {
+	await openQueue(page, few(), { path: OPEN_Q2 });
+	await isOpen(page, 2);
+	const whole = await splitWidth(page);
+	await expectPane(page, whole * 0.4);
+
+	await drag(page, -60);
+	const dragged = whole * 0.4 - 60;
+	await expectPane(page, dragged);
+	await page.reload();
+	await isOpen(page, 2);
+	await expectPane(page, dragged);
+
+	await drag(page, -900);
+	await expectPane(page, MIN);
+	await drag(page, 1_000);
+	await expectPane(page, whole * 0.55);
+	await page.reload();
+	await isOpen(page, 2);
+	await expectPane(page, whole * 0.55);
+	// The request keeps the rest of the page.
+	expect(Math.abs(await panel(page).evaluate((element) => element.getBoundingClientRect().width) - whole * 0.45)).toBeLessThanOrEqual(1);
+});
+
+test("decisions: arrow keys on the divider move it within the same limits @P0", async ({ page }) => {
+	await openQueue(page, few(), { path: OPEN_Q2 });
+	await isOpen(page, 2);
+	const whole = await splitWidth(page);
+	await hide(page).focus();
+	for (let tabs = 0; tabs < 12 && !(await divider(page).evaluate((element) => element === document.activeElement)); tabs++) await page.keyboard.press("Tab");
+	await expect(divider(page)).toBeFocused();
+	// Keyboard focus shows on the divider.
+	await expect.poll(() => divider(page).locator("[data-resize-line]").evaluate((line) => getComputedStyle(line).opacity)).toBe("1");
+
+	const start = await paneWidth(page);
+	await page.keyboard.press("ArrowLeft");
+	await expect.poll(() => paneWidth(page)).toBeLessThan(start);
+	const narrower = await paneWidth(page);
+	await expect(divider(page)).toHaveAttribute("aria-valuenow", String(Math.round(narrower)));
+	await page.reload();
+	await isOpen(page, 2);
+	await expectPane(page, narrower);
+
+	await divider(page).focus();
+	await page.keyboard.press("ArrowRight");
+	await expectPane(page, start);
+	for (let step = 0; step < 40; step++) await page.keyboard.press("ArrowLeft");
+	await expectPane(page, MIN);
+	await expect(divider(page)).toHaveAttribute("aria-valuemin", String(MIN));
+	await expect(divider(page)).toHaveAttribute("aria-valuenow", String(MIN));
+	for (let step = 0; step < 60; step++) await page.keyboard.press("ArrowRight");
+	await expectPane(page, whole * 0.55);
+	await expect(divider(page)).toHaveAttribute("aria-valuemax", String(Math.round(whole * 0.55)));
+	await expect(divider(page)).toBeFocused();
+});
+
+test("decisions: a hidden Needs you list is a strip, stays hidden, and comes back at the dragged width @P0", async ({ page }) => {
+	await openQueue(page, few(), { path: OPEN_Q2 });
+	await isOpen(page, 2);
+	await drag(page, -100);
+	const dragged = await paneWidth(page);
+
+	await hide(page).focus();
+	await page.keyboard.press("Enter");
+	await expectPane(page, STRIP);
+	await expect(show(page)).toBeFocused();
+	await expect(queue(page)).toBeHidden();
+	await expect(divider(page)).toHaveCount(0);
+	// The strip holds the show button and nothing else to press.
+	await expect(split(page).locator("> main").getByRole("button")).toHaveCount(1);
+	await isOpen(page, 2);
+
+	await page.reload();
+	await isOpen(page, 2);
+	await expectPane(page, STRIP);
+	await expect(queue(page)).toBeHidden();
+
+	await show(page).focus();
+	await page.keyboard.press("Enter");
+	await expectPane(page, dragged);
+	await expect(hide(page)).toBeFocused();
+	await expect(queue(page)).toBeVisible();
+	await page.reload();
+	await isOpen(page, 2);
+	await expectPane(page, dragged);
+});
+
+test("decisions: a hidden list still opens in full without a request, and hands focus to the request it opens", async ({ page }) => {
+	await openQueue(page, few(), { path: OPEN_Q2 });
+	await isOpen(page, 2);
+	await hide(page).click();
+	await panel(page).getByRole("button", { name: "Close decision" }).click();
+	// With nothing beside it, the list is the page.
+	await expect(openButton(page, 2)).toBeFocused();
+	await expectPane(page, await splitWidth(page));
+	await expect(hide(page)).toHaveCount(0);
+	await expect(show(page)).toHaveCount(0);
+	await expect(divider(page)).toHaveCount(0);
+
+	await openButton(page, 3).focus();
+	await page.keyboard.press("Enter");
+	await isOpen(page, 3);
+	await expectPane(page, STRIP);
+	await expect.poll(() => panel(page).evaluate((element) => element.contains(document.activeElement))).toBe(true);
+	await panel(page).getByRole("button", { name: "Close decision" }).click();
+	await expect(openButton(page, 3)).toBeFocused();
+});
+
+test("decisions: a narrow window hides the list for an open request, whatever was dragged or hidden", async ({ page }) => {
+	await openQueue(page, few(), { path: OPEN_Q2 });
+	await isOpen(page, 2);
+	await drag(page, 1_000);
+	const wide = await paneWidth(page);
+	for (const hidden of [false, true]) {
+		if (hidden) await hide(page).click();
+		await page.setViewportSize({ width: 620, height: 900 });
+		await expect(queue(page)).toBeHidden();
+		await expect(split(page).locator("> main")).toBeHidden();
+		await expect(hide(page)).toHaveCount(0);
+		await expect(show(page)).toHaveCount(0);
+		await expect(divider(page)).toHaveCount(0);
+		await expect.poll(async () => await panel(page).evaluate((element) => element.getBoundingClientRect().width) === await splitWidth(page)).toBe(true);
+		await panel(page).getByRole("button", { name: "Close decision" }).click();
+		await expect(queue(page)).toBeVisible();
+		await expectPane(page, await splitWidth(page));
+		await openButton(page, 2).click();
+		await isOpen(page, 2);
+		await page.setViewportSize({ width: 1440, height: 900 });
+		await expectPane(page, hidden ? STRIP : wide);
+	}
+});
+
+test("decisions: a narrower window holds the list to 55%, and widening gives the dragged width back", async ({ page }) => {
+	await openQueue(page, few(), { path: OPEN_Q2 });
+	await isOpen(page, 2);
+	await drag(page, 1_000);
+	const wide = await paneWidth(page);
+	await page.setViewportSize({ width: 1100, height: 900 });
+	await expect.poll(async () => Math.abs(await paneWidth(page) - await splitWidth(page) * 0.55)).toBeLessThanOrEqual(1);
+	// Loaded narrow, the saved width still comes back when there is room.
+	await page.reload();
+	await isOpen(page, 2);
+	await expect.poll(async () => Math.abs(await paneWidth(page) - await splitWidth(page) * 0.55)).toBeLessThanOrEqual(1);
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await expectPane(page, wide);
+});
+
+test("decisions: a list nobody dragged stays at 40% of any window, and a double-click goes back to that", async ({ page }) => {
+	await openQueue(page, few(), { path: OPEN_Q2 });
+	await isOpen(page, 2);
+	for (const width of [1728, 1100, 1440]) {
+		await page.setViewportSize({ width, height: 900 });
+		await expect.poll(async () => Math.abs(await paneWidth(page) - await splitWidth(page) * 0.4)).toBeLessThanOrEqual(1);
+	}
+	await drag(page, -100);
+	await divider(page).dblclick();
+	await expectPane(page, await splitWidth(page) * 0.4);
+	await page.reload();
+	await isOpen(page, 2);
+	await expectPane(page, await splitWidth(page) * 0.4);
+});
+
+test("decisions: the hide button stays put while a long list scrolls, and showing the list finds the open row", async ({ page }) => {
+	await openQueue(page, waitingCalls(Array.from({ length: 120 }, (_, index) => `Question Q${index + 1}`)));
+	await openButton(page, 120).scrollIntoViewIfNeeded();
+	const before = await queue(page).evaluate((list) => list.parentElement!.scrollTop);
+	await openButton(page, 120).click();
+	await isOpen(page, 120);
+	await expect(openButton(page, 120)).toBeInViewport({ ratio: 1 });
+	await expect(hide(page)).toBeInViewport({ ratio: 1 });
+	await drag(page, -900);
+	await expect(openButton(page, 120)).toBeInViewport({ ratio: 1 });
+	await hide(page).click();
+	await expect(queue(page)).toBeHidden();
+	await show(page).click();
+	await expect(openButton(page, 120)).toBeInViewport({ ratio: 1 });
+	await hide(page).click();
+	await panel(page).getByRole("button", { name: "Close decision" }).click();
+	await expect(openButton(page, 120)).toBeFocused();
+	await expect.poll(() => queue(page).evaluate((list) => list.parentElement!.scrollTop)).toBe(before);
+});
+
+test("decisions: the List tab and the Board keep their own layout", async ({ page }) => {
+	await openQueue(page, few(), { path: OPEN_Q2 });
+	await isOpen(page, 2);
+	await drag(page, -900);
+	await hide(page).click();
+	await page.getByRole("tab", { name: "List", exact: true }).click();
+	const list = page.locator("[data-decision-row]").first();
+	await expect(list).toBeVisible();
+	await list.click();
+	await expect(panel(page)).toBeVisible();
+	for (const name of ["Hide decision list", "Show decision list"]) await expect(page.getByRole("button", { name })).toHaveCount(0);
+	await expect(divider(page)).toHaveCount(0);
+	const listShare = await list.evaluate((row) => {
+		const pane = row.closest("section")!;
+		return pane.getBoundingClientRect().width / pane.parentElement!.getBoundingClientRect().width;
+	});
+	expect(listShare).toBeCloseTo(0.4, 2);
+	await page.getByRole("tab", { name: "Board", exact: true }).click();
+	await expect(page.getByRole("group", { name: "Decisions board" })).toBeVisible();
+	for (const name of ["Hide decision list", "Show decision list"]) await expect(page.getByRole("button", { name })).toHaveCount(0);
+	await expect(divider(page)).toHaveCount(0);
+});

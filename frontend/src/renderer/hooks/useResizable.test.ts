@@ -244,4 +244,54 @@ describe("useResizable", () => {
 		);
 		expect(widthVar()).toBe("400px");
 	});
+
+	describe("from the keyboard", () => {
+		const setup = (options: { defaultWidth?: number } = { defaultWidth: 200 }) => renderHook(() =>
+			useResizable({ cssVar: "--test-resizable-w", storageKey: "test-resizable-w", min: 100, max: 260, edge: "right", ...options }),
+		);
+		const key = (name: string) => {
+			const event = { key: name, preventDefault: vi.fn() };
+			return event as typeof event & React.KeyboardEvent<HTMLElement>;
+		};
+
+		it("moves the edge with the arrow keys, stops at both limits and saves", () => {
+			const { result } = setup();
+			const right = key("ArrowRight");
+			act(() => result.current.onKeyDown(right));
+			expect(right.preventDefault).toHaveBeenCalled();
+			expect(Number.parseFloat(widthVar())).toBeGreaterThan(200);
+			expect(window.localStorage.getItem("test-resizable-w")).toBe(String(Number.parseFloat(widthVar())));
+			for (let step = 0; step < 10; step++) act(() => result.current.onKeyDown(key("ArrowRight")));
+			expect(widthVar()).toBe("260px");
+			for (let step = 0; step < 20; step++) act(() => result.current.onKeyDown(key("ArrowLeft")));
+			expect(widthVar()).toBe("100px");
+			expect(window.localStorage.getItem("test-resizable-w")).toBe("100");
+		});
+
+		it("leaves every other key alone", () => {
+			const { result } = setup();
+			const up = key("ArrowUp");
+			act(() => result.current.onKeyDown(up));
+			expect(up.preventDefault).not.toHaveBeenCalled();
+			expect(widthVar()).toBe("200px");
+			expect(window.localStorage.getItem("test-resizable-w")).toBeNull();
+		});
+	});
+
+	it("leaves an unset width to the stylesheet until it is resized, and again after a reset", () => {
+		const { result } = renderHook(() =>
+			useResizable({ cssVar: "--test-resizable-w", storageKey: "test-resizable-w", min: 100, max: 400, edge: "right" }),
+		);
+		expect(widthVar()).toBe("");
+		vi.spyOn(document.documentElement, "getBoundingClientRect").mockReturnValue({ width: 180 } as DOMRect);
+		press(result, 100);
+		pointer("pointermove", 150);
+		pointer("pointerup", 150);
+		expect(widthVar()).toBe("230px");
+		expect(window.localStorage.getItem("test-resizable-w")).toBe("230");
+		act(() => result.current.onDoubleClick());
+		expect(widthVar()).toBe("");
+		expect(window.localStorage.getItem("test-resizable-w")).toBeNull();
+		vi.restoreAllMocks();
+	});
 });
