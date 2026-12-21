@@ -7,6 +7,7 @@
 @import "./components/artifact-document.css";
 @import "./components/ui/button.css";
 @import "./components/ui/switch.css";
+@import "./focus-ring.css";
 @source "../../../packages/product-ui/src";
 
 @custom-variant dark (&:is(.dark *, :root:not([data-theme="light"]) *));
@@ -3561,13 +3562,11 @@ body.is-resizing-x .session-split[data-workspace-resizing="true"] [data-slot="in
 	}
 }
 
-/* Keep keyboard focus visible without adding a ring to the sidebar chrome.
+/* Keyboard focus fill for the sidebar chrome, under the ring from focus-ring.css.
    Opt out elements that own their own fill (icon actions, brand, folder toggle,
    NavRowHighlight hosts) so each new control does not need another !important. */
 .sidebar-focusless :focus-visible:not(.sidebar-icon-action):not(.group\/button):not([data-sidebar-brand]):not([data-project-folder]) {
 	background-color: var(--color-interactive-hover) !important;
-	outline: none !important;
-	box-shadow: none !important;
 }
 
 /* Growing NavRowHighlight owns the fill — don't paint a second focus slab on
@@ -3587,10 +3586,8 @@ body.is-resizing-x .session-split[data-workspace-resizing="true"] [data-slot="in
 	background-color: transparent !important;
 }
 
-/* Brand → home is opted out of the wash above; still needs a keyboard cue.
-   Beats the global `:focus-visible { outline: none !important }` via specificity. */
+/* Brand → home is opted out of the wash above; focus-ring.css draws its ring. */
 .sidebar-focusless [data-sidebar-brand]:focus-visible {
-	outline: 2px solid color-mix(in oklab, var(--color-ring) 55%, transparent) !important;
 	outline-offset: 2px !important;
 	background-color: transparent !important;
 	box-shadow: none !important;
@@ -3769,18 +3766,14 @@ body.is-resizing-x .session-split[data-workspace-resizing="true"] [data-slot="in
 	pointer-events: none;
 }
 
-/* No blue focus rings anywhere — hover/active carry interaction feedback.
+/* No focus ring on a click — hover/active carry interaction feedback. Keyboard focus is in focus-ring.css.
    !important beats Tailwind focus / focus-visible ring and outline utilities. */
-:focus,
-:focus-visible {
+:focus:not(:focus-visible) {
 	outline: none !important;
 	outline-offset: 0 !important;
 	--tw-ring-shadow: 0 0 #0000 !important;
 	--tw-ring-offset-shadow: 0 0 #0000 !important;
 	--tw-ring-color: transparent !important;
-}
-:focus-visible {
-	box-shadow: none !important;
 }
 .pr-tab-scroll:focus-visible {
 	outline: 2px solid var(--color-ring) !important;
@@ -3827,14 +3820,9 @@ body.is-resizing-x .session-split[data-workspace-resizing="true"] [data-slot="in
 	background: var(--color-bg-primary);
 }
 
-/* Chat: no accent focus rings. Hover/active already cue interactivity; the blue
- * outline on activity rows and shared Button chrome reads as noise in the timeline. */
+/* Chat: no focus rings on a click. Hover/active already cue interactivity. */
 .cursor-chat-surface :focus {
 	outline: none;
-}
-.cursor-chat-surface :focus-visible {
-	outline: none !important;
-	box-shadow: none !important;
 }
 .cursor-chat-surface .group\/button:focus-visible {
 	/* Undo focus-visible:border-ring from the shared Button primitive. */
