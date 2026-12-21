@@ -178,7 +178,7 @@ export const mockWorkspaces: WorkspaceSummary[] = [
 				activity: { state: "idle", lastActivityAt: minutesAgo(5) },
 				goal: "Replace the README screenshots with the current app.",
 				timeboxDeadlineAt: minutesFromNow(120),
-				branchState: { branch: "demo/readme-assets", commits: 1, unpushed: 0, behind: 0, workspaceRevision: "demo-readme-assets" },
+				branchState: { branch: "demo/readme-assets", remoteBranch: "origin/demo/readme-assets", commits: 1, unpushed: 0, behind: 0, workspaceRevision: "demo-readme-assets" },
 				latestDoneReport: {
 					id: "demo-ready-report",
 					verification: {
