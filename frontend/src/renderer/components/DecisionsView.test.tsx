@@ -504,6 +504,22 @@ describe("DecisionsView", () => {
 				expect(divider()).toBeNull();
 			});
 
+			it("opens with the list shown when this computer cannot read what was saved", async () => {
+				const read = window.localStorage.getItem.bind(window.localStorage);
+				const refused = vi.fn();
+				const get = vi.spyOn(window.localStorage, "getItem").mockImplementation((key) => {
+					if (key !== "ao.decisions.needs-list-hidden.v1") return read(key);
+					refused();
+					throw new Error("blocked");
+				});
+				try {
+					await opened();
+					expect(refused).toHaveBeenCalled();
+					expect(hide()).toBeInTheDocument();
+					expect(await list()).toBeVisible();
+				} finally { get.mockRestore(); }
+			});
+
 			it("still hides when this computer cannot save it", async () => {
 				await opened();
 				const save = vi.spyOn(window.localStorage, "setItem").mockImplementation(() => { throw new Error("full"); });

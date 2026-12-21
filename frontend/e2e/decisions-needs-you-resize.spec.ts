@@ -124,6 +124,38 @@ test("decisions: a hidden Needs you list is a strip, stays hidden, and comes bac
 	await expectPane(page, dragged);
 });
 
+test("decisions: hiding the list after opening a request from it leaves focus on the button", async ({ page }) => {
+	await openQueue(page, few());
+	await openButton(page, 2).click();
+	await isOpen(page, 2);
+	await hide(page).focus();
+	await page.keyboard.press("Enter");
+	await expectPane(page, STRIP);
+	await expect(show(page)).toBeFocused();
+});
+
+test("decisions: the divider works, without an error, when this computer cannot save the width", async ({ page }) => {
+	const errors: string[] = [];
+	page.on("pageerror", (error) => errors.push(error.message));
+	await page.addInitScript(() => {
+		const { setItem, removeItem } = Storage.prototype;
+		const refuse = (key: string) => { if (key.startsWith("ao.decisions.needs-list")) throw new DOMException("full", "QuotaExceededError"); };
+		Storage.prototype.setItem = function (key, value) { refuse(key); setItem.call(this, key, value); };
+		Storage.prototype.removeItem = function (key) { refuse(key); removeItem.call(this, key); };
+	});
+	await openQueue(page, few(), { path: OPEN_Q2 });
+	await isOpen(page, 2);
+	const start = await splitWidth(page) * 0.4;
+	await drag(page, -100);
+	await expectPane(page, start - 100);
+	await divider(page).focus();
+	await page.keyboard.press("ArrowLeft");
+	await expectPane(page, start - 124);
+	await divider(page).dblclick();
+	await expectPane(page, start);
+	expect(errors).toEqual([]);
+});
+
 test("decisions: with no request open the list fills the page, even one that was hidden", async ({ page }) => {
 	await openQueue(page, few(), { path: OPEN_Q2 });
 	await isOpen(page, 2);
