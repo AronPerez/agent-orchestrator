@@ -8,7 +8,7 @@ import (
 )
 
 func TestDeliveryMessageForAnAnswer(t *testing.T) {
-	got := DeliveryMessage(messageCall(), false)
+	got := DeliveryMessage(messageCall(), NoHandover)
 	want := "Decision on your call \"Which auth scheme should the proxy use?\"\n" +
 		"ao://decisions/dec_1\n\n" +
 		"I chose: OAuth client credentials\n" +
@@ -25,7 +25,7 @@ func TestDeliveryMessageVariants(t *testing.T) {
 	tests := []struct {
 		name     string
 		call     domain.DecisionCall
-		fallback bool
+		handover Handover
 		contains []string
 		excludes []string
 	}{
@@ -46,7 +46,7 @@ func TestDeliveryMessageVariants(t *testing.T) {
 			contains: []string{"Changed decision on your call \"Which auth scheme should the proxy use?\"\nao://decisions/dec_1\nThis replaces my earlier answer.\n\n"},
 		},
 		{
-			name: "fallback", call: messageCall(), fallback: true,
+			name: "fallback", call: messageCall(), handover: OwnerEnded,
 			contains: []string{
 				"Decision on a call raised by \"Proxy worker\", which has ended: \"Which auth scheme should the proxy use?\"",
 				"Carry this out, or hand it to a worker.",
@@ -55,7 +55,7 @@ func TestDeliveryMessageVariants(t *testing.T) {
 			excludes: []string{"your call"},
 		},
 		{
-			name: "fallback redelivery", call: func() domain.DecisionCall { c := messageCall(); c.Redelivery = true; return c }(), fallback: true,
+			name: "fallback redelivery", call: func() domain.DecisionCall { c := messageCall(); c.Redelivery = true; return c }(), handover: OwnerEnded,
 			contains: []string{"Decision on a call raised by", "This replaces my earlier answer."}, excludes: []string{"Changed decision"},
 		},
 		{
@@ -74,7 +74,7 @@ func TestDeliveryMessageVariants(t *testing.T) {
 				c := messageCall()
 				c.State, c.StandingKind, c.Choice, c.Option, c.Note = domain.DecisionStateDismissed, domain.DecisionKindDismissed, "", 0, "Not enough to go on."
 				return c
-			}(), fallback: true,
+			}(), handover: OwnerEnded,
 			contains: []string{"I dismissed a call raised by \"Proxy worker\", which has ended:", "Nothing needs to be carried out."},
 			excludes: []string{"Do not wait"},
 		},
@@ -90,7 +90,7 @@ func TestDeliveryMessageVariants(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := DeliveryMessage(tt.call, tt.fallback)
+			got := DeliveryMessage(tt.call, tt.handover)
 			for _, want := range tt.contains {
 				if !strings.Contains(got, want) {
 					t.Errorf("message missing %q:\n%s", want, got)
@@ -130,7 +130,7 @@ func overruledMessageCall() domain.DecisionCall {
 }
 
 func TestDeliveryMessageForAnOverrule(t *testing.T) {
-	got := DeliveryMessage(overruledMessageCall(), false)
+	got := DeliveryMessage(overruledMessageCall(), NoHandover)
 	want := "I overruled the decision you made for me: \"Closed the duplicate pull request #12\"\n" +
 		"ao://decisions/dec_9\n\n" +
 		"Undo it: Reopen #12; its branch is kept.\n" +
@@ -141,7 +141,7 @@ func TestDeliveryMessageForAnOverrule(t *testing.T) {
 	if got != want {
 		t.Fatalf("DeliveryMessage() =\n%q\nwant\n%q", got, want)
 	}
-	fallback := DeliveryMessage(overruledMessageCall(), true)
+	fallback := DeliveryMessage(overruledMessageCall(), OwnerEnded)
 	for _, part := range []string{"I overruled a decision made for me by \"PR worker\", which has ended: \"Closed the duplicate pull request #12\"", "Undo it, or hand it to a worker."} {
 		if !strings.Contains(fallback, part) {
 			t.Errorf("fallback missing %q:\n%s", part, fallback)
@@ -152,11 +152,11 @@ func TestDeliveryMessageForAnOverrule(t *testing.T) {
 func TestDeliveryMessageForAnOverruleOfAnUnconfirmedDecision(t *testing.T) {
 	call := overruledMessageCall()
 	call.Decided.CarriedOut = false
-	got := DeliveryMessage(call, false)
+	got := DeliveryMessage(call, NoHandover)
 	if !strings.Contains(got, "It was never confirmed as carried out. Check whether it happened before you undo anything.") {
 		t.Fatalf("message = %s", got)
 	}
-	if strings.Contains(DeliveryMessage(overruledMessageCall(), false), "never confirmed") {
+	if strings.Contains(DeliveryMessage(overruledMessageCall(), NoHandover), "never confirmed") {
 		t.Fatal("a confirmed decision needs no warning")
 	}
 }

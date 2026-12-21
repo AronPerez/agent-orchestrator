@@ -96,7 +96,7 @@ func TestDelivererSendsEachAnswerOnce(t *testing.T) {
 	if err != nil || pending != 0 || len(messenger.messages) != 1 {
 		t.Fatalf("RunDue() pending=%d messages=%d err=%v", pending, len(messenger.messages), err)
 	}
-	if got := messenger.messages[0]; got.session != fixture.w1 || got.text != DeliveryMessage(call, false) {
+	if got := messenger.messages[0]; got.session != fixture.w1 || got.text != DeliveryMessage(call, NoHandover) {
 		t.Fatalf("message = %+v", got)
 	}
 	stored := getDecisionCall(t, fixture, call.ID)
@@ -124,7 +124,7 @@ func TestDelivererSendsEachAnswerOnce(t *testing.T) {
 	if pending, err = deliverer.RunDue(context.Background()); err != nil || pending != 0 || len(messenger.messages) != 2 {
 		t.Fatalf("changed RunDue() pending=%d messages=%d err=%v", pending, len(messenger.messages), err)
 	}
-	if !strings.HasPrefix(messenger.messages[1].text, "Changed decision on your call") || messenger.messages[1].text != DeliveryMessage(changed, false) {
+	if !strings.HasPrefix(messenger.messages[1].text, "Changed decision on your call") || messenger.messages[1].text != DeliveryMessage(changed, NoHandover) {
 		t.Fatalf("changed message = %q", messenger.messages[1].text)
 	}
 }
@@ -163,7 +163,7 @@ func TestDelivererSkipsAnOlderSyncedAnswer(t *testing.T) {
 		t.Fatalf("messages=%+v attempts=%v", messenger.messages, messenger.attempts)
 	}
 	for i, want := range []domain.DecisionCall{standing, other} {
-		if got := messenger.messages[i]; got.session != want.Raised.OwnerSessionID || got.entryID != want.StandingEntryID || got.text != DeliveryMessage(want, false) {
+		if got := messenger.messages[i]; got.session != want.Raised.OwnerSessionID || got.entryID != want.StandingEntryID || got.text != DeliveryMessage(want, NoHandover) {
 			t.Fatalf("message[%d]=%+v", i, got)
 		}
 	}
@@ -216,7 +216,7 @@ func TestDelivererContinuesAfterAnUndecodableSyncedAnswer(t *testing.T) {
 	if len(messenger.messages) != 1 || len(messenger.attempts) != 1 || messenger.attempts[0] != fixture.w2 {
 		t.Fatalf("messages=%+v attempts=%v", messenger.messages, messenger.attempts)
 	}
-	if got := messenger.messages[0]; got.session != fixture.w2 || got.entryID != other.StandingEntryID || got.text != DeliveryMessage(other, false) {
+	if got := messenger.messages[0]; got.session != fixture.w2 || got.entryID != other.StandingEntryID || got.text != DeliveryMessage(other, NoHandover) {
 		t.Fatalf("message=%+v", got)
 	}
 	if stored := getDecisionCall(t, fixture, call.ID); stored.StandingEntryID != "" || stored.State != domain.DecisionStateNeedsYou {
@@ -236,7 +236,7 @@ func TestDelivererDeliversADismissal(t *testing.T) {
 	}
 	messenger := newFakeDecisionMessenger()
 	pending, err := newTestDeliverer(fixture.store, messenger, "h_a").RunDue(context.Background())
-	if err != nil || pending != 0 || len(messenger.messages) != 1 || !strings.HasPrefix(messenger.messages[0].text, "I dismissed your call") || messenger.messages[0].text != DeliveryMessage(dismissed, false) {
+	if err != nil || pending != 0 || len(messenger.messages) != 1 || !strings.HasPrefix(messenger.messages[0].text, "I dismissed your call") || messenger.messages[0].text != DeliveryMessage(dismissed, NoHandover) {
 		t.Fatalf("pending=%d messages=%+v err=%v", pending, messenger.messages, err)
 	}
 }
@@ -687,9 +687,9 @@ func TestDelivererTracksAChangedAnswerAfterTheEarlierDeliveryRecordFailed(t *tes
 		t.Fatalf("changed RunDue() pending=%d messages=%+v err=%v", pending, messenger.messages, err)
 	}
 	if len(messenger.attempts) != 2 || messenger.messages[0].session != fixture.w1 || messenger.messages[0].entryID != first.StandingEntryID ||
-		messenger.messages[0].text != DeliveryMessage(first, false) ||
+		messenger.messages[0].text != DeliveryMessage(first, NoHandover) ||
 		messenger.messages[1].session != fixture.w1 || messenger.messages[1].entryID != second.StandingEntryID ||
-		messenger.messages[1].text != DeliveryMessage(second, false) {
+		messenger.messages[1].text != DeliveryMessage(second, NoHandover) {
 		t.Fatalf("messages = %+v", messenger.messages)
 	}
 	entries, err := fixture.store.ListDecisionEntries(context.Background(), first.ID)
@@ -1410,7 +1410,7 @@ func TestDelivererSendsAnOverruleToTheOwningSession(t *testing.T) {
 		t.Fatalf("pending=%d messages=%+v err=%v", pending, messenger.messages, err)
 	}
 	sent := messenger.messages[0]
-	if sent.session != fixture.w1 || sent.text != DeliveryMessage(overruled, false) || !strings.HasPrefix(sent.text, "I overruled the decision you made for me") {
+	if sent.session != fixture.w1 || sent.text != DeliveryMessage(overruled, NoHandover) || !strings.HasPrefix(sent.text, "I overruled the decision you made for me") {
 		t.Fatalf("sent = %+v", sent)
 	}
 	stored := getDecisionCall(t, fixture, overruled.ID)
