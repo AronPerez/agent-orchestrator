@@ -992,7 +992,6 @@ describe("DecisionCallPanel", () => {
 				expect(save).toBeEnabled();
 				await act(async () => { await new Promise((done) => setTimeout(done, 50)); });
 				expect(postMock).not.toHaveBeenCalled();
-				// A click made with the keyboard carries no count.
 				postMock.mockReturnValue(new Promise(() => {}));
 				save.focus();
 				await userEvent.keyboard("{Enter}");

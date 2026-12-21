@@ -184,7 +184,6 @@ export function DecisionsView({ view, state, callId, query, project, stream, tab
 	const waiting = useMemo(() => waitingCalls(board.data?.calls ?? []), [board.data]);
 	const index = waiting.findIndex((call) => call.id === callId);
 	const [answeredInRun, setAnsweredInRun] = useState<ReadonlySet<string>>();
-	// A call answered here leaves the queue at once but keeps its number while its saved answer shows.
 	const queuedId = useRef<string | undefined>(undefined);
 	useEffect(() => {
 		if (needsShown && callId) return;
@@ -202,7 +201,6 @@ export function DecisionsView({ view, state, callId, query, project, stream, tab
 	const position = needsShown && callId && (index >= 0 || answeredTurn >= 0 || answeredHere)
 		? {
 			index: (answeredTurn >= 0 ? answeredTurn : completed) + 1,
-			// Everything answered in this run, the open call, and everything still waiting, each counted once.
 			count: new Set([...(answeredInRun ?? []), callId, ...waiting.map((call) => call.id)]).size,
 		}
 		: undefined;
@@ -330,8 +328,6 @@ export function DecisionsView({ view, state, callId, query, project, stream, tab
 		() => scopedModel.bands.flatMap((band) => band.rows.flatMap((row) => row.lanes.needs_you.map((card) => card.call))),
 		[scopedModel],
 	);
-	// From the Needs you list: every project's waiting calls, as the list shows them.
-	// After the last one the list comes back, saying nothing needs the person.
 	const openNextFrom = useCallback((answeredId: string) => {
 		const next = remaining.find((call) => call.id !== answeredId);
 		if (next) setAnsweredInRun((previous) => new Set(previous).add(answeredId));
@@ -352,8 +348,6 @@ export function DecisionsView({ view, state, callId, query, project, stream, tab
 		const next = nextWaitingCall(waitingOnBoard, answeredId);
 		if (next) selectCall(next.id);
 	}, [activeTab, callId, keptIds, openNextFrom, selectCall, view, waitingOnBoard, words, listMode, state]);
-	// A question kept open stays on its saved answer until the person continues from it. The
-	// button goes with the call, so with nothing left to open, focus moves to the page saying so.
 	const focusNothingLeft = useRef(false);
 	const continueFrom = useCallback((answeredId: string) => {
 		focusNothingLeft.current = !openNextFrom(answeredId);

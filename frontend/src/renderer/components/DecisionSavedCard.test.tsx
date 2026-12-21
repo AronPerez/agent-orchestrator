@@ -27,9 +27,6 @@ import { DECISION_RECEIPT_MS } from "./DecisionCallActions";
 import { DecisionCallPanel } from "./DecisionCallPanel";
 import { DecisionsView } from "./DecisionsView";
 
-// The one card the Needs you call view shows once an answer is saved: what was
-// answered and where the answer is now.
-
 const waiting: DecisionCall = {
 	id: "dec_1",
 	link: "ao://decisions/dec_1",
@@ -53,9 +50,8 @@ const waiting: DecisionCall = {
 };
 const saved: DecisionCall = { ...waiting, state: "in_progress", stateLabel: "In progress", choice: "option", option: 2, chosenLabel: "After ten minutes", delivery: "pending", answeredAt: "2026-11-18T10:00:00Z", standingEntryId: "dent_1" };
 const PENDING = "Delivery to Quill on Workbench is pending.";
-const requester = (isTerminated: boolean, status = "idle"): DecisionMachine => ({ kind: "ready", host: "local", workspaces: [{ id: "night-dome", sessions: [{ id: "w-1", isTerminated, status }] }] });
+const requester = (isTerminated: boolean, status = "idle", activity?: { state: string }): DecisionMachine => ({ kind: "ready", host: "local", workspaces: [{ id: "night-dome", sessions: [{ id: "w-1", isTerminated, status, activity }] }] });
 
-/** The daemon's reads: the board, one call by id, and the sync status of the computer in use. */
 function serve(calls: DecisionCall[], sync: Partial<DecisionSyncStatus> = {}) {
 	getMock.mockImplementation((path: string, request?: { params?: { path?: { id?: string } } }) => {
 		if (path === "/api/v1/decision-sync/status") return Promise.resolve({ data: { hostId: "h_a", machineLabel: "Workbench", peers: [], origins: [], conflicts: [], ...sync }, response: { status: 200 } });
@@ -74,14 +70,12 @@ function renderWith(node: ReactNode) {
 	return { show: (next: ReactNode) => view.rerender(wrap(next)), refresh: () => act(async () => { await client.invalidateQueries(); }) };
 }
 
-/** The call as the Needs you call view draws it. */
 const callView = (onAnswered?: () => void) => renderWith(<DecisionCallPanel callId="dec_1" layout="page" reviewFirstAnswer onAnswered={onAnswered} />);
 const card = () => screen.findByRole("region", { name: "Answer saved" });
 const noCard = () => expect(screen.queryByText("Answer saved")).not.toBeInTheDocument();
 const options = () => screen.queryByRole("list", { name: "Options" });
 const settle = (ms: number) => act(async () => { await new Promise((done) => setTimeout(done, ms)); });
 
-/** Answers the waiting call through its review; the daemon then holds `next`. */
 async function send(choice: string, next: DecisionCall, others: DecisionCall[] = []) {
 	await userEvent.click(await screen.findByRole("button", { name: `Review ${choice}` }));
 	postMock.mockResolvedValue({ data: next });
@@ -107,7 +101,6 @@ describe("the Answer saved card", () => {
 		expect(within(shown).getByText(PENDING)).toBeInTheDocument();
 		expect(options()).not.toBeInTheDocument();
 		expect(screen.queryByText("At the first alert")).not.toBeInTheDocument();
-		// The question it answered stays; what helped to answer it and its state give way to the card.
 		expect(screen.getByRole("heading", { level: 2, name: waiting.title })).toBeInTheDocument();
 		expect(screen.queryByText(waiting.context)).not.toBeInTheDocument();
 		expect(screen.queryByText("In progress")).not.toBeInTheDocument();
@@ -118,6 +111,7 @@ describe("the Answer saved card", () => {
 		["not delivered while the requester has stopped", {}, requester(true), "Not delivered yet"],
 		["not delivered while the requester is gone", {}, { kind: "ready", host: "local", workspaces: [{ id: "night-dome", sessions: [] }] }, "Not delivered yet"],
 		["not delivered while the requester's agent has exited", {}, requester(false, "exited"), "Not delivered yet"],
+		["not delivered while the requester's activity has exited despite a working status", {}, requester(false, "working", { state: "exited" }), "Not delivered yet"],
 		["not delivered while the session list loads", {}, { kind: "checking" }, "Not delivered yet"],
 		["not delivered while the session list cannot be read", {}, { kind: "error" }, "Not delivered yet"],
 		["not delivered while the requester's machine is out of reach", {}, { kind: "offline", machine: "Workbench" }, "Not delivered yet"],
@@ -225,7 +219,6 @@ describe("the Answer saved card", () => {
 		expect(shown).not.toContainElement(change);
 		expect(shown.compareDocumentPosition(change) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 		await userEvent.click(change);
-		// Changing it is answering again: the choices and what helps to weigh them are back.
 		noCard();
 		expect(options()).toBeInTheDocument();
 		expect(screen.getByText(waiting.context)).toBeInTheDocument();
@@ -306,7 +299,6 @@ describe("the progress counter after an answer is saved", () => {
 		navigateMock.mockClear();
 		await settle(DECISION_RECEIPT_MS + 150);
 		expect(navigateMock).toHaveBeenCalledWith({ to: "/decisions", search: { view: "needs", call: "dec_2" } });
-		// Until the page has followed, the answered question keeps its own number.
 		expect(counter()).toBe("1/2");
 
 		view.show(<DecisionsView view="needs" callId="dec_2" />);
@@ -350,7 +342,6 @@ describe("Continue on a question kept open", () => {
 	const third: DecisionCall = { ...waiting, id: "dec_3", title: "When should the dome close for snow?", raisedAt: "2026-11-18T11:00:00Z" };
 	const goOn = () => screen.queryByRole("button", { name: "Continue" });
 	const open = (id?: string) => <DecisionsView view="needs" callId={id} />;
-	/** Opens the first question from Needs you, keeps it open and answers it. */
 	async function keepAndSend(others: DecisionCall[]) {
 		serve([waiting, ...others]);
 		const view = renderWith(open("dec_1"));

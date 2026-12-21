@@ -36,7 +36,6 @@ export type DecisionCallPanelProps = {
 	layout?: "panel" | "page";
 	/** Called a moment after this call's first answer is confirmed, once its receipt has been shown. */
 	onAnswered?: () => void;
-	/** Opens the next waiting call from a saved answer that stays on screen; its card offers Continue. */
 	onContinue?: () => void;
 	navigationKey?: string;
 	showProjectLink?: boolean;
@@ -291,20 +290,16 @@ function DecisionCallDetail({ call, history, layout, position, onRecheck, onAnsw
 	const awaitsAnswer = call.state === "needs_you" || call.state === "dismissed";
 	const reviewsChoice = reviewFirstAnswer && call.state === "needs_you" && !call.standingEntryId;
 	const recipientEnded = recipient.kind === "missing" || (recipient.kind === "open" && recipient.terminated);
-	// In the view that reviews before sending, an answered call is one card: what was answered and where the answer is now.
 	const savedDelivery = reviewFirstAnswer && decisionAnswerStands(call)
 		? savedDeliveryText(call, { sync: syncStatus, machine: machineName(call.hostId), recipientAlive: decisionSessionAlive(machine, call.ownerSessionId), locale: i18n.language }, t)
 		: undefined;
 	const showsSaved = savedDelivery !== undefined;
 	const continueHadFocus = useRef(false);
-	// Only a button drawn in the same update takes the focus over, not one drawn when the call is opened again.
 	useLayoutEffect(() => { continueHadFocus.current = false; });
 	const onward = onContinue ? { open: onContinue, hadFocus: continueHadFocus } : undefined;
-	// Both take the context off the page: the review shows it above the choices, and so does changing a saved answer.
 	const contextWithChoices = reviewsChoice || showsSaved;
 	const context = call.context ? <DecisionContext key={call.id} text={call.context} parts={contextParts} machine={machine} open={openContext === call.id} onOpenChange={(open) => setOpenContext(open ? call.id : undefined)} /> : null;
 	const page = layout === "page";
-	// The counter stands for a waiting call's state, and the saved card for an answered one's.
 	const stateShown = showsSaved ? call.state === "done" : !position || call.state !== "needs_you";
 	return (
 		<div className="@container/decision">
@@ -367,7 +362,6 @@ function DecisionCallDetail({ call, history, layout, position, onRecheck, onAnsw
 							{call.recommendWhy ? <span className="mt-0.5 block text-muted-foreground">{call.recommendWhy}</span> : null}
 						</p>
 					) : null}
-					{/* Below the card, Change answer and the outcome come from the call's actions; a finished call has none left. */}
 					{showsSaved && call.state === "done" ? (
 						<div className="flex flex-col gap-3">
 							<DecisionSavedCard call={call} delivery={savedDelivery} />

@@ -5,6 +5,7 @@ export type DecisionSourceSession = {
 	id: string;
 	isTerminated?: boolean;
 	status?: string;
+	activity?: { state: string };
 	title?: string;
 	kind?: string;
 	parentSessionId?: string;
@@ -90,10 +91,10 @@ export function decisionSessionTarget(machine: DecisionMachine, sessionId: strin
 	};
 }
 
-/** True only when the session is known to be able to take a message: found, not terminated, and its agent has not exited. */
 export function decisionSessionAlive(machine: DecisionMachine, sessionId: string): boolean {
 	const target = decisionSessionTarget(machine, sessionId);
-	return target.kind === "open" && !target.terminated && findDecisionSession(machine, sessionId)?.session.status !== "exited";
+	const session = findDecisionSession(machine, sessionId)?.session;
+	return target.kind === "open" && !target.terminated && session?.status !== "exited" && session?.activity?.state !== "exited";
 }
 
 /**

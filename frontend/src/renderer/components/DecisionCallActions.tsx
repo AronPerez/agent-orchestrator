@@ -66,7 +66,6 @@ export function DecisionCallActions({
 	 * Never called for a changed answer, or after the person starts changing it.
 	 */
 	onAnswered?: () => void;
-	/** The way on from an answer that stays on screen. Given, the row below its card offers Continue. */
 	onward?: DecisionContinue;
 	navigationKey?: string;
 	reviewFirstAnswer?: boolean;
@@ -77,7 +76,6 @@ export function DecisionCallActions({
 	machineLabel?: string;
 	/** The request's details are unfolded above, so the review does not name the session and machine again. */
 	detailsOpen?: boolean;
-	/** Where a standing answer is now. Given, the answer shows as one card with this line instead of among its options. */
 	savedDelivery?: string;
 }) {
 	const { t } = useTranslation();
@@ -238,7 +236,6 @@ type AnswerFormProps = {
 	machineLabel?: string;
 	detailsOpen?: boolean;
 	savedDelivery?: string;
-	/** The standing answer was sent from this view and confirmed. */
 	justSaved?: boolean;
 	busy: boolean;
 	/** An earlier answer may have been recorded; nothing is sent until it is checked. */
@@ -306,7 +303,6 @@ function StandingAnswer({ call, busy, extraActions, savedDelivery, justSaved, on
 	);
 }
 
-/** The standing answer marked among everything that was offered, with its receipt. */
 function AnswerAmongOptions({ call }: { call: DecisionCall }) {
 	const { t } = useTranslation();
 	return (
