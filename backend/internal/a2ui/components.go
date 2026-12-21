@@ -3,6 +3,7 @@ package a2ui
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -10,7 +11,7 @@ import (
 
 // The catalog's components and the states and kinds they accept.
 var (
-	catalogComponents = []string{"Column", "EntityLink", "Row", "Status", "Table", "Text"}
+	catalogComponents = slices.Sorted(maps.Keys(componentSpecs))
 	statusStates      = []string{"working", "needsYou", "validating", "inReview", "ready", "passed", "merged", "failed", "idle"}
 	entityKinds       = []string{"session", "pullRequest", "artifact", "decision", "file", "branch"}
 	columnKinds       = []string{"text", "code", "number", "status", "entity"}
@@ -24,6 +25,46 @@ var (
 	// has none of them.
 	interactiveComponents = []string{"Button", "ChoiceList", "ChoicePicker", "CheckBox", "TextField", "Slider", "DateTimeInput", "MultipleChoice"}
 )
+
+type componentProperty struct {
+	name     string
+	check    func(*validator, string, any)
+	allowed  []string
+	required bool
+}
+
+var componentSpecs = map[string][]componentProperty{
+	"Text": {
+		{name: "text", check: (*validator).dynamicString, required: true},
+		{name: "variant", allowed: textVariants},
+	},
+	"Column": {
+		{name: "children", check: (*validator).children, required: true},
+		{name: "gap", allowed: gaps},
+		{name: "divided", check: (*validator).boolean},
+	},
+	"Row": {
+		{name: "children", check: (*validator).children, required: true},
+		{name: "gap", allowed: gaps},
+		{name: "align", allowed: aligns},
+		{name: "justify", allowed: justifies},
+		{name: "wrap", check: (*validator).boolean},
+	},
+	"Table": {
+		{name: "caption", check: (*validator).text},
+		{name: "columns", required: true},
+		{name: "rows", required: true},
+	},
+	"Status": {
+		{name: "state", allowed: statusStates, required: true},
+		{name: "label", check: (*validator).dynamicString, required: true},
+	},
+	"EntityLink": {
+		{name: "kind", allowed: entityKinds, required: true},
+		{name: "ref", required: true},
+		{name: "label", check: (*validator).text},
+	},
+}
 
 var (
 	// Typed references the host resolves. None may be a URL.
@@ -39,47 +80,14 @@ func (v *validator) component(id string, c component) {
 	if _, ok := c["action"]; ok {
 		v.fail("%s: actions are not available; this pilot is read-only, so nothing on a surface can act. Ask in your reply text instead", where)
 	}
+	props, known := componentSpecs[name]
 	switch {
 	case slices.Contains(interactiveComponents, name):
 		v.fail("component %q is a %s: this pilot is read-only, so the chat catalog has no buttons or inputs. Ask the question in your reply text and let the person answer there", id, name)
 		return
-	case !slices.Contains(catalogComponents, name):
+	case !known:
 		v.fail("component %q: %q is not in Orchestrator's chat catalog; use one of %s", id, name, strings.Join(catalogComponents, ", "))
 		return
-	}
-	props := map[string]func(string, any){}
-	required := []string{}
-	switch name {
-	case "Text":
-		props["text"] = v.dynamicString
-		props["variant"] = v.enum(textVariants)
-		required = append(required, "text")
-	case "Column":
-		props["children"] = v.children
-		props["gap"] = v.enum(gaps)
-		props["divided"] = v.boolean
-		required = append(required, "children")
-	case "Row":
-		props["children"] = v.children
-		props["gap"] = v.enum(gaps)
-		props["align"] = v.enum(aligns)
-		props["justify"] = v.enum(justifies)
-		props["wrap"] = v.boolean
-		required = append(required, "children")
-	case "Table":
-		props["caption"] = v.text
-		props["columns"] = func(string, any) {} // checked with rows below
-		props["rows"] = func(string, any) {}
-		required = append(required, "columns", "rows")
-	case "Status":
-		props["state"] = v.enum(statusStates)
-		props["label"] = v.dynamicString
-		required = append(required, "state", "label")
-	case "EntityLink":
-		props["kind"] = v.enum(entityKinds)
-		props["ref"] = func(string, any) {} // checked with kind below
-		props["label"] = v.text
-		required = append(required, "kind", "ref")
 	}
 	for key, value := range c {
 		at := where + " " + key
@@ -98,17 +106,27 @@ func (v *validator) component(id string, c component) {
 		case "@metadata", "metadata":
 			v.fail("%s: %q is not available", where, key)
 		default:
-			check, ok := props[key]
-			if !ok {
-				v.fail("%s: unknown property %q", where, key)
-				continue
+			known := false
+			for _, prop := range props {
+				if prop.name != key {
+					continue
+				}
+				known = true
+				if prop.check != nil {
+					prop.check(v, at, value)
+				} else if prop.allowed != nil {
+					v.enum(at, value, prop.allowed)
+				}
+				break
 			}
-			check(at, value)
+			if !known {
+				v.fail("%s: unknown property %q", where, key)
+			}
 		}
 	}
-	for _, key := range required {
-		if _, ok := c[key]; !ok {
-			v.fail("%s: %q is required", where, key)
+	for _, prop := range props {
+		if _, ok := c[prop.name]; prop.required && !ok {
+			v.fail("%s: %q is required", where, prop.name)
 		}
 	}
 	v.normaliseEnvelope(where, c)
@@ -139,11 +157,9 @@ func (v *validator) normaliseEnvelope(where string, c component) {
 	delete(c, "@catalogId")
 }
 
-func (v *validator) enum(allowed []string) func(string, any) {
-	return func(where string, value any) {
-		if s, ok := value.(string); !ok || !slices.Contains(allowed, s) {
-			v.fail("%s: must be one of %s", where, strings.Join(allowed, ", "))
-		}
+func (v *validator) enum(where string, value any, allowed []string) {
+	if s, ok := value.(string); !ok || !slices.Contains(allowed, s) {
+		v.fail("%s: must be one of %s", where, strings.Join(allowed, ", "))
 	}
 }
 
@@ -177,7 +193,7 @@ func (v *validator) accessibility(where string, value any) {
 		case "label", "description":
 			v.dynamicString(where+"."+key, item)
 		case "live":
-			v.enum(liveModes)(where+"."+key, item)
+			v.enum(where+"."+key, item, liveModes)
 		case "hidden":
 			// A dynamic boolean: true, false or a data binding, never a string.
 			if _, isBool := item.(bool); !isBool && !isBinding(item) {

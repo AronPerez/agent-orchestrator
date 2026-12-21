@@ -40,7 +40,7 @@ func (v *validator) table(where string, c component) {
 		}
 		kind := "text"
 		if k, ok := obj["kind"]; ok {
-			v.enum(columnKinds)(at+" kind", k)
+			v.enum(at+" kind", k, columnKinds)
 			kind, _ = k.(string)
 		}
 		if !dup {
@@ -94,7 +94,7 @@ func (v *validator) cell(where, kind string, cell any) {
 			return
 		}
 		v.allowKeys(where, obj, "state", "label")
-		v.enum(statusStates)(where+" state", obj["state"])
+		v.enum(where+" state", obj["state"], statusStates)
 		if _, ok := obj["label"]; !ok {
 			v.fail(`%s: "label" is required`, where)
 			return
@@ -110,7 +110,7 @@ func (v *validator) cell(where, kind string, cell any) {
 			return
 		}
 		v.allowKeys(where, obj, "kind", "ref", "label")
-		v.enum(entityKinds)(where+" kind", obj["kind"])
+		v.enum(where+" kind", obj["kind"], entityKinds)
 		kind, _ := obj["kind"].(string)
 		v.entityRef(where+" ref", kind, obj["ref"])
 		if label, ok := obj["label"]; ok {
