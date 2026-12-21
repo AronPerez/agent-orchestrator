@@ -112,6 +112,28 @@ for (const system of systems) {
 			await expect(searchField(page)).toBeFocused();
 		});
 
+		test("a narrow board never shows the wide bar while it opens @P0", async ({ page }) => {
+			await open(page, "/#/automations", 390);
+			await expect(page.getByRole("heading", { level: 1, name: "Automations", exact: true })).toBeVisible({ timeout: 20_000 });
+			const frames = await page.evaluateHandle(() => {
+				const seen = new Set<string>();
+				const look = () => {
+					const board = document.querySelector('[data-telemetry-zone="board.topbar"]');
+					if (board) {
+						const title = board.querySelector('[data-testid="board-topbar-label"]')!.getBoundingClientRect();
+						const nav = document.querySelector('[data-slot="titlebar-nav"]')!.getBoundingClientRect();
+						seen.add(`${board.querySelectorAll("button, input").length} control, title ${title.left < nav.right ? "under" : "clear of"} the window buttons`);
+					}
+					requestAnimationFrame(look);
+				};
+				requestAnimationFrame(look);
+				return seen;
+			});
+			await page.evaluate(() => { location.hash = "#/projects/storefront"; });
+			await expect(cards(page)).toHaveCount(2, { timeout: 20_000 });
+			expect(await frames.evaluate((seen) => [...seen])).toEqual(["1 control, title clear of the window buttons"]);
+		});
+
 		test("another page's title is clear of the window buttons in a narrow window @P0", async ({ page }) => {
 			await open(page, "/#/automations", 620);
 			await expect(page.getByRole("heading", { level: 1, name: "Automations", exact: true })).toBeVisible({ timeout: 20_000 });

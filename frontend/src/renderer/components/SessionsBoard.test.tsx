@@ -4,6 +4,7 @@ import { appI18n } from "../i18n";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { Profiler } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	type WorkspaceSession,
@@ -2898,6 +2899,21 @@ describe("SessionsBoard in a narrow window", () => {
 		await waitFor(() => expect(screen.getByRole("searchbox", { name: "Search through board" })).toHaveFocus());
 		await userEvent.keyboard("theme");
 		await waitFor(() => expect(screen.getAllByTestId("board-session-card")).toHaveLength(1));
+	});
+
+	it("draws the narrow bar from the first frame", () => {
+		showProject([worker()]);
+		const searchFieldDrawn: boolean[] = [];
+		render(
+			<Profiler id="board" onRender={() => searchFieldDrawn.push(screen.queryByRole("searchbox") !== null)}>
+				<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+					<TooltipProvider><SessionsBoard projectId="p1" /></TooltipProvider>
+				</QueryClientProvider>
+			</Profiler>,
+		);
+
+		expect(searchFieldDrawn).not.toHaveLength(0);
+		expect(searchFieldDrawn).not.toContain(true);
 	});
 
 	it("keeps the search field while it holds text and closes it once it is empty and left", async () => {
