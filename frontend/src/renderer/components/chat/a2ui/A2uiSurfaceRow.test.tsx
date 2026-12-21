@@ -185,6 +185,26 @@ describe("A2UI chat surface", () => {
 		expect(screen.getByText("A descriptive pull request title that is longer than its column").className).toContain("whitespace-normal");
 	});
 
+	it("keeps protocol accessibility on the rendered component", async () => {
+		const { container } = render(<A2uiSurfaceRow activityId="act-1" surface={surface([
+			{ id: "root", component: "Text", text: "Visible text", "@accessibility": { label: "Accessible name", live: "polite", hidden: true } },
+		])} />);
+		await screen.findByText("Visible text");
+		const host = container.querySelector("a2ui-react-text");
+		expect(host).toHaveAttribute("aria-label", "Accessible name");
+		expect(host).toHaveAttribute("aria-live", "polite");
+		expect(host).toHaveAttribute("aria-hidden", "true");
+		expect(host).toHaveAttribute("inert");
+	});
+
+	it("renders null and empty table cells blank", async () => {
+		const { container } = render(<A2uiSurfaceRow activityId="act-1" surface={surface([
+			{ id: "root", component: "Table", columns: [{ key: "a", label: "A" }, { key: "b", label: "B" }], rows: [{ a: null, b: "" }] },
+		])} />);
+		await screen.findByRole("columnheader", { name: "A" });
+		expect([...container.querySelectorAll("tbody td")].map((cell) => cell.textContent)).toEqual(["", ""]);
+	});
+
 	it("uses the catalog id the daemon stores", () => {
 		expect(A2UI_CATALOG_ID).toBe(A2UI_CHAT_CATALOG_ID);
 	});
