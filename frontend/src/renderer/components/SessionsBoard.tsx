@@ -258,7 +258,7 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 	const deferredQuery = useDeferredValue(searchQuery);
 	const deferredSearchQuery = searchQuery === "" ? "" : deferredQuery;
 	const searchInputRef = useRef<HTMLInputElement>(null);
-	const { narrow, menuButtonRef, searchShown, openSearch, searchEvents } = useNarrowBoardSearch(searchQuery, searchInputRef);
+	const { narrow, menuButtonRef, searchShown, searchLayout, openSearch, searchEvents } = useNarrowBoardSearch(searchQuery, searchInputRef);
 	const searching = boardSearchTokens(deferredSearchQuery).length > 0;
 	// Fork: a search also matches the card's project name and the status text it
 	// renders, which the find bar this replaced matched (#201, 1e9f2733).
@@ -421,7 +421,7 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 	};
 
 	const search = searchShown ? (
-		<div className="contents" {...searchEvents}>
+		<div className={searchLayout.field} {...searchEvents}>
 			<ToolbarSearch persistent inputRef={searchInputRef} label={t("board.search")} query={searchQuery} onQueryChange={setSearchQuery} shortcut="find-in-chat" />
 		</div>
 	) : null;
@@ -458,6 +458,7 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 	return (
 		<div className="relative flex h-full min-h-0 flex-col bg-background text-foreground" data-testid="board" data-telemetry-surface="board" ref={boardRef} data-host-id={hostId} data-project-id={projectId}>
 			<PageTopbar
+				className={searchLayout.bar}
 				data-telemetry-zone="board.topbar"
 				lead={showWelcome ? undefined : (
 					<PageTopbarTitle

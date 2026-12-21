@@ -10,14 +10,33 @@ import { orchestratorReplyLabel } from "./OrchestratorReplyIcon";
 import { PageTopbarMenu } from "./PageTopbarMenu";
 import { DropdownMenuItem } from "./ui/dropdown-menu";
 
+const OPEN_SEARCH_LAYOUTS = {
+	besideTitle: {
+		bar: "[&>div:first-child]:flex-initial [&>.workspace-topbar-actions]:flex-1! [&>.workspace-topbar-actions]:justify-end",
+		field: "contents",
+	},
+	overTitle: {
+		bar: "[&>div:first-child]:sr-only [&>.workspace-topbar-actions]:flex-1!",
+		field: "contents [&>label]:w-full",
+	},
+	ownRow: {
+		bar: "mb-11",
+		field: "absolute inset-x-0 top-full border-b border-border bg-background px-3 py-2 [&>label]:w-full",
+	},
+};
+const openSearchLayout = OPEN_SEARCH_LAYOUTS.besideTitle;
+const showsReplyOnMenuButton = false;
+
 export function useNarrowBoardSearch(query: string, inputRef: RefObject<HTMLInputElement | null>) {
 	const narrow = useIsMobile();
 	const menuButtonRef = useRef<HTMLButtonElement>(null);
 	const [open, setOpen] = useState(false);
+	const searchShown = !narrow || open || query !== "";
 	return {
 		narrow,
 		menuButtonRef,
-		searchShown: !narrow || open || query !== "",
+		searchShown,
+		searchLayout: narrow && searchShown ? openSearchLayout : { bar: undefined, field: "contents" },
 		openSearch: () => {
 			flushSync(() => setOpen(true));
 			inputRef.current?.focus();
@@ -47,6 +66,7 @@ export function BoardTopbarMenu({ actions, buttonRef, onSearch }: {
 	return (
 		<PageTopbarMenu
 			buttonRef={buttonRef}
+			reply={showsReplyOnMenuButton ? reply : null}
 			onCloseAutoFocus={(event) => {
 				if (!searchChosen.current) return;
 				searchChosen.current = false;
