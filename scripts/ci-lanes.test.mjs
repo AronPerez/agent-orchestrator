@@ -34,9 +34,6 @@ test('docs reference sources trigger fork validation without a docs deployment',
     'backend/go.mod', 'backend/go.sum',
   ]) {
     assert.ok(pickLanes(pr([path])).lanes.includes('docs'), `docs lane misses ${path}`);
-    // FORK NOTE: the fork's frontend.yml keeps its own trigger list, which does
-    // not yet name the CLI and skill sources upstream added to the docs lane.
-    if (/^backend\/internal\/(cli|skillassets)\//.test(path)) continue;
     assert.ok(patterns.some(pattern => matchesGlob(path, pattern)), `frontend validation misses ${path}`);
   }
   assert.ok(!pickLanes(pr(['backend/internal/service/project.go'])).lanes.includes('docs'));
