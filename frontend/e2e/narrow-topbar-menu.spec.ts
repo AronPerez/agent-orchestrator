@@ -39,13 +39,13 @@ for (const system of systems) {
 			}, system.hint);
 			await installFakeAgent(page, {
 				platform: system.platform,
-				projectId: "storefront",
+				projectId: "paper-lantern",
 				workers: [{ id: "filter-chips", title: "Filter chips" }, { id: "checkout-copy", title: "Checkout copy" }],
 			});
 			await page.goto(path);
 		};
 		const openBoard = async (page: Page, width: number) => {
-			await open(page, "/#/projects/storefront", width);
+			await open(page, "/#/projects/paper-lantern", width);
 			await expect(cards(page)).toHaveCount(2, { timeout: 20_000 });
 		};
 
@@ -81,12 +81,12 @@ for (const system of systems) {
 
 			await menuButton(page).click();
 			await page.getByRole("menuitem", { name: /^Open orchestrator/ }).click();
-			await expect(page).toHaveURL(/sessions\/storefront-orchestrator/);
+			await expect(page).toHaveURL(/sessions\/paper-lantern-orchestrator/);
 
-			await page.goto("/#/projects/storefront");
+			await page.goto("/#/projects/paper-lantern");
 			await menuButton(page).click();
 			await page.getByRole("menuitem", { name: "New task" }).click();
-			await expect(page).toHaveURL(/#\/new\?project=storefront/);
+			await expect(page).toHaveURL(/#\/new\?project=paper-lantern/);
 		});
 
 		test("a narrow board's menu and search work from the keyboard @P0", async ({ page }) => {
@@ -153,7 +153,7 @@ for (const system of systems) {
 		test("a narrow board's title shortens only the machine's name and gives it in full in a tooltip @P0", async ({ page }) => {
 			await page.route("**/box/api/v1/**", (route) => {
 				const { pathname } = new URL(route.request().url());
-				if (pathname.endsWith("/projects")) return route.fulfill({ json: { projects: [{ id: "storefront", name: "storefront", path: "/repos/storefront", kind: "single_repo" }] } });
+				if (pathname.endsWith("/projects")) return route.fulfill({ json: { projects: [{ id: "paper-lantern", name: "paper-lantern", path: "/repos/paper-lantern", kind: "single_repo" }] } });
 				if (pathname.endsWith("/sessions")) return route.fulfill({ json: { sessions: [] } });
 				return route.fulfill({ status: 404, json: {} });
 			});
@@ -165,7 +165,7 @@ for (const system of systems) {
 				const { ao } = window as unknown as { ao: { remotes: Record<string, unknown> } };
 				Object.assign(ao.remotes, { list: async () => [machine], connect: async () => machine });
 			});
-			await page.goto("/#/host/build-server/project/storefront");
+			await page.goto("/#/host/build-server/project/paper-lantern");
 			await page.reload();
 			const title = page.getByTestId("board-topbar-label");
 			const machine = title.getByText("Build server Frankfurt 02");
