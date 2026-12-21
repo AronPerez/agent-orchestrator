@@ -32647,7 +32647,7 @@ components:
             on this computer.
           type: string
         waitingOn:
-          $ref: '#/components/schemas/DomainSessionWaitingOn'
+          $ref: '#/components/schemas/SessionWaitingOn'
         workspaceCleanup:
           enum:
           - pending
@@ -35928,23 +35928,6 @@ components:
       required:
       - size
       - sha256
-      type: object
-    DomainSessionWaitingOn:
-      properties:
-        note:
-          type: string
-        reportId:
-          type: string
-        sessionId:
-          type: string
-        since:
-          format: date-time
-          type: string
-      required:
-      - sessionId
-      - reportId
-      - note
-      - since
       type: object
     DomainSideReference:
       properties:
@@ -41262,7 +41245,7 @@ components:
           format: date-time
           type: string
         waitingOn:
-          $ref: '#/components/schemas/DomainSessionWaitingOn'
+          $ref: '#/components/schemas/SessionWaitingOn'
         workspaceCleanup:
           enum:
           - pending
@@ -42689,6 +42672,23 @@ components:
       required:
       - sessionId
       - reason
+      type: object
+    SessionWaitingOn:
+      properties:
+        note:
+          type: string
+        reportId:
+          type: string
+        sessionId:
+          type: string
+        since:
+          format: date-time
+          type: string
+      required:
+      - sessionId
+      - reportId
+      - note
+      - since
       type: object
     SetActivityRequest:
       properties:

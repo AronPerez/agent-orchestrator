@@ -11160,7 +11160,7 @@ export interface components {
             updatedAt: string;
             /** @description Link that opens this session in the Orchestrator desktop app on this computer. */
             url?: string;
-            waitingOn?: components["schemas"]["DomainSessionWaitingOn"];
+            waitingOn?: components["schemas"]["SessionWaitingOn"];
             /** @enum {string} */
             workspaceCleanup?: "pending" | "removed" | "preserved_dirty" | "failed" | "not_applicable";
             workspaceCleanupReportOnly?: boolean;
@@ -12442,13 +12442,6 @@ export interface components {
             sha256: string;
             /** Format: int64 */
             size: number;
-        };
-        DomainSessionWaitingOn: {
-            note: string;
-            reportId: string;
-            sessionId: string;
-            /** Format: date-time */
-            since: string;
         };
         DomainSideReference: {
             comment?: string;
@@ -14522,7 +14515,7 @@ export interface components {
             timeboxDeadlineAt?: null | string;
             /** Format: date-time */
             updatedAt: string;
-            waitingOn?: components["schemas"]["DomainSessionWaitingOn"];
+            waitingOn?: components["schemas"]["SessionWaitingOn"];
             /** @enum {string} */
             workspaceCleanup?: "pending" | "removed" | "preserved_dirty" | "failed" | "not_applicable";
             workspaceCleanupReportOnly?: boolean;
@@ -15068,6 +15061,13 @@ export interface components {
             /** @enum {string} */
             reason: "working" | "command" | "approval" | "starting" | "reviewer" | "resume";
             sessionId: string;
+        };
+        SessionWaitingOn: {
+            note: string;
+            reportId: string;
+            sessionId: string;
+            /** Format: date-time */
+            since: string;
         };
         SetActivityRequest: {
             /** @description Working directory of the agent process that fired the hook. Used to reject signals from nested agents that inherited AO_SESSION_ID. */
