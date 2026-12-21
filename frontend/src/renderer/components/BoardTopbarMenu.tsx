@@ -1,14 +1,18 @@
 import { useRef, useState, type KeyboardEvent, type Ref, type RefObject } from "react";
 import { flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
+import type { AppShortcutId } from "../../shared/shortcuts";
 import { useIsMobile } from "../hooks/use-mobile";
 import type { ProjectOrchestratorAction } from "../hooks/useProjectOrchestratorAction";
+import { isMacPlatform } from "../lib/platform";
 import { getAgentActivityView } from "../lib/session-presentation";
 import { captureTopbarAction } from "../lib/topbar-telemetry";
+import { cn } from "../lib/utils";
 import { useOrchestratorReplyState, type OrchestratorReplyState } from "../stores/orchestrator-reply-store";
 import { orchestratorReplyLabel } from "./OrchestratorReplyIcon";
 import { PageTopbarMenu } from "./PageTopbarMenu";
-import { DropdownMenuItem } from "./ui/dropdown-menu";
+import { DropdownMenuItem, DropdownMenuSeparator, DropdownMenuShortcut } from "./ui/dropdown-menu";
+import { useShortcutKeys } from "./ui/tooltip";
 
 const OPEN_SEARCH_LAYOUTS = {
 	besideTitle: {
@@ -21,11 +25,12 @@ const OPEN_SEARCH_LAYOUTS = {
 	},
 	ownRow: {
 		bar: "mb-11",
-		field: "absolute inset-x-0 top-full border-b border-border bg-background px-3 py-2 [&>label]:w-full",
+		field: "absolute inset-x-0 top-full px-3 py-1.5 [&>label]:w-full",
 	},
 };
-const openSearchLayout = OPEN_SEARCH_LAYOUTS.besideTitle;
+const openSearchLayout = OPEN_SEARCH_LAYOUTS.ownRow;
 const showsReplyOnMenuButton = false;
+const guestLeavesFromMenu = false;
 
 export function useNarrowBoardSearch(query: string, inputRef: RefObject<HTMLInputElement | null>) {
 	const narrow = useIsMobile();
@@ -35,6 +40,7 @@ export function useNarrowBoardSearch(query: string, inputRef: RefObject<HTMLInpu
 	return {
 		narrow,
 		menuButtonRef,
+		leavesFromMenu: narrow && guestLeavesFromMenu,
 		searchShown,
 		searchLayout: narrow && searchShown ? openSearchLayout : { bar: undefined, field: "contents" },
 		openSearch: () => {
@@ -53,9 +59,10 @@ export function useNarrowBoardSearch(query: string, inputRef: RefObject<HTMLInpu
 }
 
 /** `actions` is absent where the board offers neither Orchestrator nor New task. */
-export function BoardTopbarMenu({ actions, buttonRef, onSearch }: {
+export function BoardTopbarMenu({ actions, buttonRef, onLeave, onSearch }: {
 	actions?: ProjectOrchestratorAction;
 	buttonRef: Ref<HTMLButtonElement>;
+	onLeave?: () => void;
 	onSearch: () => void;
 }) {
 	const { t } = useTranslation();
@@ -66,7 +73,7 @@ export function BoardTopbarMenu({ actions, buttonRef, onSearch }: {
 	return (
 		<PageTopbarMenu
 			buttonRef={buttonRef}
-			reply={showsReplyOnMenuButton ? reply : null}
+			reply={showsReplyOnMenuButton && reply === "unread" ? reply : null}
 			onCloseAutoFocus={(event) => {
 				if (!searchChosen.current) return;
 				searchChosen.current = false;
@@ -75,7 +82,8 @@ export function BoardTopbarMenu({ actions, buttonRef, onSearch }: {
 			}}
 		>
 			{actions ? <ProjectRows actions={actions} reply={reply} /> : null}
-			<DropdownMenuItem onSelect={() => { searchChosen.current = true; }}>{t("board.search")}</DropdownMenuItem>
+			<DropdownMenuItem onSelect={() => { searchChosen.current = true; }}>{t("board.search")}<ShortcutHint id="find-in-chat" /></DropdownMenuItem>
+			{onLeave ? <><DropdownMenuSeparator /><DropdownMenuItem onSelect={onLeave}>{t("share.leaveProject")}</DropdownMenuItem></> : null}
 		</PageTopbarMenu>
 	);
 }
@@ -102,6 +110,7 @@ function ProjectRows({ actions, reply }: { actions: ProjectOrchestratorAction; r
 				}}
 			>
 				{label}
+				{reply ? <span aria-hidden="true" className={cn("size-1.5 shrink-0 rounded-full", reply === "unread" ? "bg-primary" : "animate-status-pulse bg-muted-foreground motion-reduce:animate-none")} data-orchestrator-reply={reply} /> : null}
 			</DropdownMenuItem>
 			<DropdownMenuItem
 				data-telemetry-id="topbar.new_task"
@@ -112,7 +121,14 @@ function ProjectRows({ actions, reply }: { actions: ProjectOrchestratorAction; r
 				}}
 			>
 				{t("shell.newTask")}
+				<ShortcutHint id="new-session" />
 			</DropdownMenuItem>
+			<DropdownMenuSeparator />
 		</>
 	);
+}
+
+function ShortcutHint({ id }: { id: AppShortcutId }) {
+	const keys = useShortcutKeys(id);
+	return keys ? <DropdownMenuShortcut aria-hidden="true" className="pl-4">{keys.join(isMacPlatform() ? "" : "+")}</DropdownMenuShortcut> : null;
 }

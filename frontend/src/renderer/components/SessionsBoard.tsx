@@ -191,14 +191,15 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 	// as from its sidebar row.
 	const leaveSupported = useLeaveShareSupported();
 	const leaveOrgId = !hostId && workspace?.shared?.wholeProject && leaveSupported ? workspace.cloudOrgId : undefined;
-	const leaveButton = leaveOrgId && workspace ? (
+	const leaveProject = leaveOrgId && workspace ? () => useUiStore.getState().openLeaveShare({
+		kind: "project", orgId: leaveOrgId, projectId: workspace.id, name: workspace.name,
+	}) : undefined;
+	const leaveButton = leaveProject ? (
 		<Button
 			type="button"
 			size="sm"
 			variant="quiet"
-			onClick={() => useUiStore.getState().openLeaveShare({
-				kind: "project", orgId: leaveOrgId, projectId: workspace.id, name: workspace.name,
-			})}
+			onClick={leaveProject}
 		>
 			<LogOut className="size-icon-sm" aria-hidden="true" />
 			<span data-compact-label="">{t("share.leaveProject")}</span>
@@ -258,7 +259,7 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 	const deferredQuery = useDeferredValue(searchQuery);
 	const deferredSearchQuery = searchQuery === "" ? "" : deferredQuery;
 	const searchInputRef = useRef<HTMLInputElement>(null);
-	const { narrow, menuButtonRef, searchShown, searchLayout, openSearch, searchEvents } = useNarrowBoardSearch(searchQuery, searchInputRef);
+	const { narrow, menuButtonRef, leavesFromMenu, searchShown, searchLayout, openSearch, searchEvents } = useNarrowBoardSearch(searchQuery, searchInputRef);
 	const searching = boardSearchTokens(deferredSearchQuery).length > 0;
 	// Fork: a search also matches the card's project name and the status text it
 	// renders, which the find bar this replaced matched (#201, 1e9f2733).
@@ -431,7 +432,7 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 			<ProjectTerminationFeedback projectId={projectId} hostId={hostId} />
 			{memoryLight}
 			{search}
-			{guest ? leaveButton : <ProjectBoardActions actions={projectActions} placement="header" quiet={showProjectEmpty} cloud={workspace?.kind === CLOUD_PROJECT_KIND} feedbackOnly={narrow} />}
+			{guest ? !leavesFromMenu && leaveButton : <ProjectBoardActions actions={projectActions} placement="header" quiet={showProjectEmpty} cloud={workspace?.kind === CLOUD_PROJECT_KIND} feedbackOnly={narrow} />}
 		</>
 	) : hostOffline ? (
 		<>
@@ -468,7 +469,7 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 						{hostLabel ? <span className="truncate text-muted-foreground">· {hostLabel}</span> : null}
 					</PageTopbarTitle>
 				)}
-				actions={showWelcome ? undefined : <>{actions}{narrow ? <BoardTopbarMenu actions={menuActions} buttonRef={menuButtonRef} onSearch={openSearch} /> : null}</>}
+				actions={showWelcome ? undefined : <>{actions}{narrow ? <BoardTopbarMenu actions={menuActions} buttonRef={menuButtonRef} onLeave={guest && leavesFromMenu ? leaveProject : undefined} onSearch={openSearch} /> : null}</>}
 			/>
 			{connected && remoteProjectQuery.isError ? <p role="alert" className="px-4 py-3 text-sm text-destructive">{t("shell.couldNotLoadProjects")}</p> : null}
 			{hostId && remoteProjectQuery.isSuccess && !workspace ? <p role="alert" className="px-4 py-3 text-sm text-destructive">{t("session.notFound")}</p> : null}
