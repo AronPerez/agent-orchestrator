@@ -25,6 +25,8 @@
 # Options:
 #   --skip-build     Use the existing build in frontend/out (don't run `npm run package`).
 #   --no-daemon      Don't install the daemon into ~/.ao/host (app-only update).
+#   --upgrade-daemon Upgrade ~/.ao/host only if the app launches its daemon from
+#                    there, keeping its access and pairing settings.
 #   --no-launch      Install but don't open the app.
 #   --dest DIR       Install directory (default: /Applications).
 #   --print-release-repo  Print the GitHub owner/repo the build would bake into
@@ -46,6 +48,7 @@ set -euo pipefail
 # --- options ---------------------------------------------------------------
 skip_build=0
 reload_daemon=1
+upgrade_daemon=0
 launch=1
 print_release_repo=0
 dest="/Applications"
@@ -54,10 +57,11 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --skip-build) skip_build=1 ;;
     --no-daemon)  reload_daemon=0 ;;
+    --upgrade-daemon) upgrade_daemon=1 ;;
     --no-launch)  launch=0 ;;
     --dest)       dest="${2:?--dest needs a directory}"; shift ;;
     --print-release-repo) print_release_repo=1 ;;
-    -h|--help)    sed -n '3,43p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help)    sed -n '3,45p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option: $1 (try --help)" >&2; exit 2 ;;
   esac
   shift
@@ -104,6 +108,13 @@ case "$(uname -m)" in
 esac
 
 log() { printf '\033[1;36m==>\033[0m %s\n' "$*"; }
+
+app_uses_host_daemon() {
+  local host_daemon="${AO_HOST_INSTALL_DIR:-$HOME/.ao/host}/current/resources/daemon/ao"
+  [[ "$(launchctl getenv AO_DAEMON_COMMAND 2>/dev/null || true)" == *"$host_daemon"* ]] ||
+    grep -qF '/.ao/host/current/resources/daemon/ao' "$HOME/Library/LaunchAgents/dev.agent-orchestrator.env.plist" 2>/dev/null
+}
+if [ "$upgrade_daemon" -eq 1 ] && ! app_uses_host_daemon; then reload_daemon=0; fi
 
 # --- 1. build --------------------------------------------------------------
 if [ "$skip_build" -eq 0 ]; then
@@ -207,7 +218,9 @@ xattr -dr com.apple.quarantine "$app_dest" 2>/dev/null || true
 # --- 8. install the daemon into ~/.ao/host --------------------------------
 if [ "$reload_daemon" -eq 1 ]; then
   log "Installing the bundled daemon into ~/.ao/host (setup-self-hosted.sh --app)…"
-  "${script_dir}/setup-self-hosted.sh" --app "$app_dest"
+  set -- --app "$app_dest"
+  if [ "$upgrade_daemon" -eq 1 ]; then set -- "$@" --upgrade; fi
+  "${script_dir}/setup-self-hosted.sh" "$@"
 fi
 
 # --- 9. launch -------------------------------------------------------------
