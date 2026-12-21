@@ -67,7 +67,7 @@ function FleetSessionVerification({ session }: { session: WorkspaceSession }) {
 		<div className="space-y-2">
 			<h3 className="text-sm font-medium">{t("verification.title")}</h3>
 			<p className="flex items-center gap-2 text-xs">
-				<Icon aria-hidden="true" className={cn("size-icon-xs shrink-0", tone)} />
+				<Icon aria-hidden="true" className={cn("size-icon-sm shrink-0", tone)} />
 				<span>{label}</span>
 			</p>
 		</div>
