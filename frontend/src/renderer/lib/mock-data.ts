@@ -7,6 +7,7 @@ import type { ShellTerminal } from "../hooks/useShellTerminals";
 const now = new Date().toISOString();
 const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60 * 1000).toISOString();
 const hoursAgo = (hours: number) => new Date(Date.now() - hours * 60 * 60 * 1000).toISOString();
+const minutesFromNow = (minutes: number) => minutesAgo(-minutes);
 const previewAuthorAvatarUrl = `data:image/svg+xml,${encodeURIComponent(
 	'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40"><rect width="40" height="40" rx="20" fill="#24292f"/><circle cx="20" cy="16" r="7" fill="#fff"/><path d="M8 36c1-8 6-12 12-12s11 4 12 12" fill="#fff"/></svg>',
 )}`;
@@ -155,6 +156,9 @@ export const mockWorkspaces: WorkspaceSummary[] = [
 				createdAt: hoursAgo(4),
 				updatedAt: minutesAgo(31),
 				activity: { state: "idle", lastActivityAt: minutesAgo(31) },
+				goal: "Rewrite the project settings copy so every field says what it changes and when. Keep the existing field order and keyboard shortcuts. List any wording that still needs a decision, and check each language file for text that no longer fits its row.",
+				timeboxDeadlineAt: minutesFromNow(45),
+				latestDoneReport: { id: "demo-in-review-report", superseded: true },
 				prs: [demoPr(322, "open", "pending", "none", "unknown")],
 			},
 			{
@@ -172,6 +176,20 @@ export const mockWorkspaces: WorkspaceSummary[] = [
 				createdAt: hoursAgo(9),
 				updatedAt: minutesAgo(5),
 				activity: { state: "idle", lastActivityAt: minutesAgo(5) },
+				goal: "Replace the README screenshots with the current app.",
+				timeboxDeadlineAt: minutesFromNow(120),
+				branchState: { branch: "demo/readme-assets", commits: 1, unpushed: 0, behind: 0, workspaceRevision: "demo-readme-assets" },
+				latestDoneReport: {
+					id: "demo-ready-report",
+					verification: {
+						state: "passed",
+						evidence: "Both images open at full size.",
+						startedAt: minutesAgo(8),
+						completedAt: minutesAgo(6),
+						workspaceRevision: "demo-readme-assets",
+						interactionAt: minutesAgo(6),
+					},
+				},
 				changedFiles: [
 					{ path: "docs/assets/readme/dashboard.png", additions: 1, deletions: 0 },
 					{ path: "docs/assets/readme/session-terminal.png", additions: 1, deletions: 0 },
