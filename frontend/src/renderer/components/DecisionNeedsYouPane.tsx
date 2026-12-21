@@ -64,7 +64,12 @@ export function DecisionNeedsYouPane({
 			)}
 		>
 			{beside ? <div className={cn("flex h-9 shrink-0 items-center border-b border-border px-2", strip ? "justify-center" : "justify-end")}>{toggle}</div> : null}
-			<div hidden={strip} className="min-h-0 flex-1 overflow-auto overscroll-contain">{children}</div>
+			{/*
+			 * w-full looks the same as none. It is there because the browser corrects a scroller's place when its
+			 * rows rewrap, except when the scroller's own width changed, and the pane's does not count. That
+			 * correction would move the list before it notes the place to return to when the request closes.
+			 */}
+			<div hidden={strip} className={cn("min-h-0 flex-1 overflow-auto overscroll-contain", beside && "w-full")}>{children}</div>
 			{beside && !strip ? <Divider paneRef={paneRef} maxWidth={maxWidth} onDoubleClick={onDoubleClick} onKeyDown={onKeyDown} onPointerDown={onPointerDown} /> : null}
 		</main>
 	);

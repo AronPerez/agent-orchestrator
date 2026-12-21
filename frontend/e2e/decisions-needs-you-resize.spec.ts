@@ -234,6 +234,41 @@ test("decisions: the hide button stays put while a long list scrolls, and showin
 	await expect.poll(() => queue(page).evaluate((list) => list.parentElement!.scrollTop)).toBe(before);
 });
 
+for (const [what, change] of [
+	["dragging the divider", async (page: Page) => { await drag(page, -900); await drag(page, 1_000); }],
+	["hiding and showing the list", async (page: Page) => { await hide(page).click(); await expect(queue(page)).toBeHidden(); await show(page).click(); }],
+	["hiding the list", async (page: Page) => { await hide(page).click(); await expect(queue(page)).toBeHidden(); }],
+] as const) {
+	test(`decisions: after ${what}, closing a request from the middle of the list puts it back exactly`, async ({ page }) => {
+		await openQueue(page, waitingCalls(Array.from({ length: 40 }, (_, index) => `Question Q${index + 1}`)));
+		await openButton(page, 20).evaluate((button) => button.scrollIntoView({ block: "center" }));
+		const before = await queue(page).evaluate((list) => list.parentElement!.scrollTop);
+		expect(before).toBeGreaterThan(0);
+		await openButton(page, 20).click();
+		await isOpen(page, 20);
+		await change(page);
+		await panel(page).getByRole("button", { name: "Close decision" }).click();
+		await expect(openButton(page, 20)).toBeFocused();
+		await expect.poll(() => queue(page).evaluate((list) => list.parentElement!.scrollTop)).toBe(before);
+	});
+}
+
+test("decisions: with the list already hidden, closing a request from the middle of it puts it back exactly", async ({ page }) => {
+	await openQueue(page, waitingCalls(Array.from({ length: 40 }, (_, index) => `Question Q${index + 1}`)));
+	await openButton(page, 1).click();
+	await hide(page).click();
+	await panel(page).getByRole("button", { name: "Close decision" }).click();
+	await openButton(page, 20).evaluate((button) => button.scrollIntoView({ block: "center" }));
+	const before = await queue(page).evaluate((list) => list.parentElement!.scrollTop);
+	expect(before).toBeGreaterThan(0);
+	await openButton(page, 20).click();
+	await isOpen(page, 20);
+	await expect(queue(page)).toBeHidden();
+	await panel(page).getByRole("button", { name: "Close decision" }).click();
+	await expect(openButton(page, 20)).toBeFocused();
+	await expect.poll(() => queue(page).evaluate((list) => list.parentElement!.scrollTop)).toBe(before);
+});
+
 test("decisions: only the list's divider takes the keyboard; the sidebar's grip stays out of the tab order", async ({ page }) => {
 	await openQueue(page, few(), { path: OPEN_Q2 });
 	await isOpen(page, 2);
