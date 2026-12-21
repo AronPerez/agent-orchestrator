@@ -342,13 +342,16 @@ func TestMessages(t *testing.T) {
 		root := `{"version":"1.0","updateComponents":{"surfaceId":"s1","components":[{"id":"root","component":"Text","text":"x"}]}}`
 		parent := `{"version":"1.0","updateComponents":{"surfaceId":"s1","components":[{"id":"root","component":"Column","children":["a"]}]}}`
 		child := `{"version":"1.0","updateComponents":{"surfaceId":"s1","components":[{"id":"a","component":"Text","text":"x"}]}}`
+		pair := `{"version":"1.0","updateComponents":{"surfaceId":"s1","components":[{"id":"root","component":"Column","children":["a"]},{"id":"a","component":"Text","text":"x"}]}}`
 		cases := map[string]struct{ raw, want string }{
 			"missing components after inline": {`[` + inline + `,{"version":"1.0","updateComponents":{"surfaceId":"s1"}}]`, "components"},
 			"duplicate ids":                   {`[` + create + `,{"version":"1.0","updateComponents":{"surfaceId":"s1","components":[{"id":"root","component":"Text","text":"x"},{"id":"root","component":"Text","text":"y"}]}}]`, "duplicate"},
 			"late child":                      {`[` + create + `,` + parent + `,` + child + `]`, "not defined"},
 			"inline late child":               {`[{"version":"1.0","createSurface":{"surfaceId":"s1","components":[{"id":"root","component":"Column","children":["a"]}]}},` + child + `]`, "not defined"},
 			"empty create":                    {`[` + create + `,` + root + `]`, ""},
-			"replace across batches":          {`[` + create + `,` + root + `,{"version":"1.0","updateComponents":{"surfaceId":"s1","components":[{"id":"root","component":"Column","children":["a"]},{"id":"a","component":"Text","text":"x"}]}}]`, ""},
+			"replace across batches":          {`[` + create + `,` + root + `,` + pair + `]`, ""},
+			"replace parent with leaf":        {`[` + create + `,` + pair + `,` + root + `]`, "not reachable"},
+			"add disconnected leaf":           {`[` + create + `,` + root + `,` + child + `]`, "not reachable"},
 			"missing surface":                 {`[` + inline + `,{"version":"1.0","updateDataModel":{"value":{}}}]`, "surfaceId must"},
 			"update before create":            {`[{"version":"1.0","updateDataModel":{"surfaceId":"s1","value":{}}},` + inline + `]`, "before createSurface"},
 			"invalid sendDataModel":           {`[{"version":"1.0","createSurface":{"surfaceId":"s1","sendDataModel":"false"}},` + root + `]`, "sendDataModel"},
