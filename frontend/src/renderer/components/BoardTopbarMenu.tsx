@@ -28,9 +28,9 @@ const OPEN_SEARCH_LAYOUTS = {
 		field: "absolute inset-x-0 top-full px-3 py-1.5 [&>label]:w-full",
 	},
 };
-const openSearchLayout = OPEN_SEARCH_LAYOUTS.ownRow;
+const openSearchLayout = OPEN_SEARCH_LAYOUTS.besideTitle;
 const showsReplyOnMenuButton = false;
-const guestLeavesFromMenu = false;
+const guestLeavesFromMenu = true;
 
 export function useNarrowBoardSearch(query: string, inputRef: RefObject<HTMLInputElement | null>) {
 	const narrow = useIsMobile();
