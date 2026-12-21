@@ -25,6 +25,9 @@
 @custom-variant focus-visible-in-scratchpad (:where(.group\/scratchpad)[data-focus-visible-within] &);
 @custom-variant focus-visible-in-project-row (:where(.group\/project-row)[data-focus-visible-within] &);
 
+/* A decision view wide enough to set the request's details beside the question. The one place this width is set. */
+@custom-variant decision-wide (@container decision (min-width: 42rem));
+
 @custom-media --layout-narrow (width <= 680px); /* --breakpoint-layout-narrow */
 
 /*

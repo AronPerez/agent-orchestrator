@@ -85,6 +85,13 @@ async function openNote(): Promise<HTMLElement> {
 	return screen.getByRole("textbox", { name: "Note for the session" });
 }
 
+/** In Needs you the note belongs to the review of a choice. */
+async function openReviewNote(): Promise<HTMLElement> {
+	await userEvent.click(await screen.findByRole("button", { name: "Review Ship, recommended" }));
+	await userEvent.click(screen.getByRole("button", { name: "Add a note (optional)" }));
+	return screen.getByRole("textbox", { name: "Note for the session (optional)" });
+}
+
 describe("DecisionsView", () => {
 	it("titles the page and says whose ledger it shows", async () => {
 		answer(board([call({ id: "dec_1" })]));
@@ -370,7 +377,7 @@ describe("DecisionsView", () => {
 			answer(board([first, second]), { dec_1: first, dec_2: second });
 			const view = renderView(<DecisionsView view="needs" callId="dec_1" />);
 			expect(await screen.findByRole("button", { name: "Open Shop board" })).toBeInTheDocument();
-			const note = await openNote();
+			const note = await openReviewNote();
 			act(() => note.focus());
 			await userEvent.keyboard("Check later");
 			expect(note).toHaveValue("Check later");
@@ -392,7 +399,7 @@ describe("DecisionsView", () => {
 			answer(board([first, second]), { dec_1: first, dec_2: second });
 			const view = renderView(<DecisionsView view="needs" callId="dec_1" />);
 			await screen.findByRole("button", { name: "Open Shop board" });
-			const initialNote = await openNote();
+			const initialNote = await openReviewNote();
 			act(() => initialNote.focus());
 			await userEvent.keyboard("Original");
 			expect(screen.queryByRole("button", { name: "Open Shop board" })).toBeNull();
@@ -591,7 +598,7 @@ describe("DecisionsView", () => {
 			answer(board([oldest, middle]), { dec_1: oldest, dec_2: middle });
 			const view = renderView(<DecisionsView view="needs" callId="dec_1" />);
 			postMock.mockResolvedValue({ data: answered(oldest) });
-			const pick = await screen.findByRole("button", { name: "Choose: Ship" });
+			const pick = await screen.findByRole("button", { name: "Review Ship, recommended" });
 			answer(board([answered(oldest), middle]), { dec_1: answered(oldest), dec_2: middle });
 			await userEvent.click(pick);
 			expect(postMock).not.toHaveBeenCalled();
@@ -603,7 +610,7 @@ describe("DecisionsView", () => {
 
 			view.rerender(<QueryClientProvider client={clientOf(view)}><TooltipProvider><DecisionsView view="needs" callId="dec_2" /></TooltipProvider></QueryClientProvider>);
 			postMock.mockResolvedValue({ data: answered(middle) });
-			const last = await screen.findByRole("button", { name: "Choose: Ship" });
+			const last = await screen.findByRole("button", { name: "Review Ship, recommended" });
 			expect(screen.getByRole("heading", { name: middle.title })).toHaveFocus();
 			answer(board([answered(oldest), answered(middle)]), { dec_1: answered(oldest), dec_2: answered(middle) });
 			await userEvent.click(last);
@@ -703,7 +710,7 @@ describe("DecisionsView", () => {
 			answer(board([oldest]), { dec_1: oldest });
 			renderView(<DecisionsView view="needs" callId="dec_1" />);
 			const page = await screen.findByRole("complementary", { name: "Decision" });
-			const note = await openNote();
+			const note = await openReviewNote();
 			act(() => note.focus());
 			await userEvent.keyboard("not sent yet");
 			navigateMock.mockClear();
@@ -712,9 +719,9 @@ describe("DecisionsView", () => {
 			const confirm = await screen.findByRole("dialog", { name: "Close this decision?" });
 			await userEvent.click(within(confirm).getByRole("button", { name: "Cancel" }));
 			expect(navigateMock).not.toHaveBeenCalled();
-			expect(screen.getByRole("textbox", { name: "Note for the session" })).toHaveValue("not sent yet");
+			expect(screen.getByRole("textbox", { name: "Note for the session (optional)" })).toHaveValue("not sent yet");
 
-			act(() => screen.getByRole("textbox", { name: "Note for the session" }).focus());
+			act(() => screen.getByRole("textbox", { name: "Note for the session (optional)" }).focus());
 			await userEvent.keyboard("{Escape}");
 			await userEvent.click(within(await screen.findByRole("dialog", { name: "Close this decision?" })).getByRole("button", { name: "Close and discard" }));
 			expect(navigateMock).toHaveBeenCalledWith({ to: "/decisions", search: { view: "needs" } });

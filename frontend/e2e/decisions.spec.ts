@@ -33,6 +33,8 @@ class Ledger {
 	calls = new Map<string, Call>();
 	history = new Map<string, Entry[]>();
 	failBoard = false;
+	/** Reads of these calls wait for the promise before they are answered. */
+	held = new Map<string, Promise<void>>();
 	constructor(calls: Call[]) {
 		for (const item of calls) {
 			this.calls.set(item.id, item);
@@ -101,6 +103,7 @@ async function openDecisions(page: Page, ledger: Ledger, path = "/#/decisions", 
 			return;
 		}
 		if (method === "GET") {
+			await ledger.held.get(id);
 			await route.fulfill({ json: { call: item, history: ledger.history.get(id) } });
 			return;
 		}
@@ -145,7 +148,7 @@ test("decisions: the sidebar count opens what needs you, an answer moves on to t
 	const panel = page.getByRole("complementary", { name: "Decision" });
 	await expect(panel.getByRole("heading", { level: 2 })).toHaveText("Which auth scheme for the proxy?");
 	await expect(panel.getByText("1/2", { exact: true })).toBeVisible();
-	await panel.getByRole("button", { name: "Choose: Wait" }).click();
+	await panel.getByRole("button", { name: "Review Wait" }).click();
 	await expect(panel.getByRole("heading", { name: "Review your answer" })).toBeVisible();
 	await expect.poll(() => ledger.calls.get("dec_auth")?.state).toBe("needs_you");
 	await expect(panel.getByText("The requesting session is unavailable. Your answer may be sent to the project orchestrator.")).toBeVisible();
@@ -172,6 +175,7 @@ test("decisions: the sidebar count opens what needs you, an answer moves on to t
 	await expect(panel.getByRole("heading", { level: 2 })).toHaveText("Which auth scheme for the proxy?");
 	await expect(panel.getByRole("button", { name: "Change answer" })).toBeVisible();
 	await expect(panel.locator("[data-decision-receipt]")).toContainText("Sent to worker dec_auth");
+	await panel.getByRole("button", { name: "History" }).click();
 	await expect(panel.getByRole("list", { name: "History" }).getByText("Answered: Wait")).toBeVisible();
 	await expect(panel.getByRole("list", { name: "History" }).getByText("Sent to worker dec_auth")).toBeVisible();
 });
@@ -206,7 +210,7 @@ test("decisions: Needs you counts consecutive answers from any starting row", as
 	const panel = page.getByRole("complementary", { name: "Decision" });
 	await expect(panel.getByText("1/3", { exact: true })).toBeVisible();
 	for (const [title, progress] of [["First question", "2/3"], ["Second question", "3/3"]]) {
-		await panel.getByRole("button", { name: "Choose: Wait" }).click();
+		await panel.getByRole("button", { name: "Review Wait" }).click();
 		await panel.getByRole("button", { name: "Send answer" }).click();
 		await expect(panel.getByRole("heading", { level: 2 })).toHaveText(title);
 		await expect(panel.getByText(progress, { exact: true })).toBeVisible();
@@ -381,6 +385,7 @@ test("decisions: a decision made for the person has its own lane and can be over
 	await panel.getByRole("textbox", { name: "What to do instead" }).fill("Keep both open.");
 	await panel.getByRole("button", { name: "Overrule" }).click();
 	await expect(states.getByRole("listitem")).toHaveText([/Needs you\s*0/, /Decided for you\s*1/, /In progress\s*1/, /Done\s*0/]);
+	await panel.getByRole("button", { name: "History" }).click();
 	await expect(panel.getByRole("list", { name: "History" }).getByText(/Overruled/)).toBeVisible();
 	await expect(panel.getByRole("button", { name: "Record outcome" })).toBeVisible();
 	await expect(panel.getByRole("button", { name: "Send decision" })).toHaveCount(0);
@@ -747,20 +752,22 @@ test("decisions: keeps one draft through resize and returns to the right row", a
 	await page.getByRole("button", { name: "Open Choose a delivery window" }).click();
 	const panel = page.getByRole("complementary", { name: "Decision" });
 	await expect(panel.getByRole("heading", { name: "Choose a delivery window" })).toBeVisible();
-	await panel.getByRole("button", { name: "Add a note" }).click();
-	await page.getByLabel("Note for the session").fill("Check returns");
+	await panel.getByRole("button", { name: "Review Ship it, recommended" }).click();
+	await panel.getByRole("button", { name: "Add a note (optional)" }).click();
+	await page.getByLabel("Note for the session (optional)").fill("Check returns");
 	await page.setViewportSize({ width: 620, height: 900 });
 	const list = page.getByRole("list", { name: "Calls that need you" });
 	await expect(list).toBeHidden();
+	await panel.getByRole("button", { name: / session · / }).click();
 	await expect(page.getByText("session-example-0123456789", { exact: true }).filter({ visible: true })).toBeVisible();
-	await expect(page.getByLabel("Note for the session")).toHaveValue("Check returns");
+	await expect(page.getByLabel("Note for the session (optional)")).toHaveValue("Check returns");
 	await page.setViewportSize({ width: 1440, height: 900 });
 	await expect(list).toBeVisible();
-	await expect(page.getByLabel("Note for the session")).toHaveValue("Check returns");
+	await expect(page.getByLabel("Note for the session (optional)")).toHaveValue("Check returns");
 	await list.getByRole("button", { name: "Open Choose a retry interval" }).click();
 	await list.getByRole("button", { name: "Open Choose a delivery window" }).click();
-	await expect(page.getByLabel("Note for the session")).toHaveValue("Check returns");
-	await expect(page.getByRole("form", { name: "Your decision" })).toHaveCount(1);
+	await expect(page.getByLabel("Note for the session (optional)")).toHaveValue("Check returns");
+	await expect(page.getByRole("region", { name: "Review your answer" })).toHaveCount(1);
 	await panel.getByRole("button", { name: "Close decision" }).click();
 	await expect(list.getByRole("button", { name: "Open Choose a delivery window" })).toBeFocused();
 	await list.getByRole("button", { name: "Open Choose a retry interval" }).click();
@@ -804,12 +811,126 @@ test("decisions: wraps long titles and session IDs at narrow and wide widths", a
 	await page.keyboard.press("Enter");
 	const panel = page.getByRole("complementary", { name: "Decision" });
 	await expect(panel.getByRole("heading", { name: title })).toBeVisible();
+	// A narrow view keeps the details, and with them the id, behind one line, which stays open once opened.
+	await page.setViewportSize({ width: 620, height: 900 });
+	await panel.getByRole("button", { name: / session · / }).click();
 	for (const width of [1440, 1024, 1000, 760, 620, 360, 320]) {
 		await page.setViewportSize({ width, height: 900 });
 		await expect.poll(() => panel.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
 		await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 		await expect(panel.getByText(id, { exact: true }).filter({ visible: true })).toHaveCount(1);
 		const queue = page.getByRole("list", { name: "Calls that need you" });
-		await expect(queue.getByText(id, { exact: true }).filter({ visible: true })).toHaveCount(await queue.isVisible() ? 1 : 0);
+		// Read together: the queue comes and goes as the resize settles.
+		await expect.poll(async () => await queue.getByText(id, { exact: true }).filter({ visible: true }).count() === (await queue.isVisible() ? 1 : 0)).toBe(true);
 	}
+});
+
+test("decisions: the request's details sit beside the question when wide and behind one line when narrow", async ({ page }) => {
+	const ledger = new Ledger([
+		call("D-link", "Should the board link stay visible?", { links: [{ label: "Comparison", url: "https://example.com/comparison" }], recommendWhy: "You can find the board later." }),
+		call("D-plain", "Which delivery window?", { raisedAt: iso(hour) }),
+	]);
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await openDecisions(page, ledger, "/#/decisions?view=needs&call=D-link");
+	const panel = page.getByRole("complementary", { name: "Decision" });
+	const details = panel.getByRole("region", { name: "Request details" });
+	const options = panel.getByRole("list", { name: "Options" });
+	const toggle = panel.getByRole("button", { name: / session · / });
+	await expect(details).toBeVisible();
+	await expect(toggle).toBeHidden();
+	const beside = async () => {
+		const [left, right] = await Promise.all([options.boundingBox(), details.boundingBox()]);
+		return right!.x >= left!.x + left!.width && right!.y < left!.y + left!.height;
+	};
+	await expect.poll(beside).toBe(true);
+	await expect(panel.getByRole("link", { name: /Comparison/ })).toBeVisible();
+	await expect(panel.getByText("You can find the board later.")).toBeHidden();
+
+	// The question's own column comes first by keyboard.
+	await panel.getByRole("heading", { level: 2 }).focus();
+	await page.keyboard.press("Tab");
+	await expect(panel.getByRole("button", { name: "Review Ship it, recommended" })).toBeFocused();
+
+	await page.keyboard.press("Enter");
+	const review = panel.getByRole("region", { name: "Review your answer" });
+	await expect(review.getByText("You can find the board later.")).toBeVisible();
+	await expect(options).toHaveCount(0);
+	await expect(details).toBeVisible();
+	await review.getByRole("button", { name: "Back to choices" }).click();
+	await expect(panel.getByRole("button", { name: "Review Ship it, recommended" })).toBeFocused();
+
+	await page.setViewportSize({ width: 620, height: 900 });
+	await expect(details).toBeHidden();
+	await expect(toggle).toHaveAttribute("aria-expanded", "false");
+	await toggle.click();
+	await expect(details).toBeVisible();
+	await expect(panel.getByRole("link", { name: /Comparison/ })).toBeVisible();
+
+	// A call with nothing attached keeps the same column.
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await page.getByRole("button", { name: "Open Which delivery window?" }).click();
+	await expect(details).toBeVisible();
+	await expect(panel.getByRole("region", { name: "Supporting material" })).toHaveCount(0);
+	await expect.poll(beside).toBe(true);
+});
+
+test("decisions: options stack in the board's side panel and sit side by side in Needs you", async ({ page }) => {
+	const two = [{ label: "Ship it", consequence: "Release today.", recommended: true }, { label: "Wait", consequence: "Release next week." }];
+	const ledger = new Ledger([
+		call("D-two", "Choose one of two?", { options: two }),
+		call("D-four", "Choose one of four?", { raisedAt: iso(hour), options: [...two, { label: "Split it", consequence: "Release half." }, { label: "Drop it", consequence: "Release nothing." }] }),
+	]);
+	await page.setViewportSize({ width: 1440, height: 900 });
+	const columns = () => page.getByRole("complementary", { name: "Decision" }).getByRole("list", { name: "Options" }).getByRole("listitem").evaluateAll((items) => new Set(items.map((item) => Math.round(item.getBoundingClientRect().x))).size);
+	await openDecisions(page, ledger, "/#/decisions?call=D-two");
+	await expect.poll(columns).toBe(1);
+	for (const [path, expected] of [["/#/decisions?call=D-four", 1], ["/#/decisions?view=needs&call=D-two", 2], ["/#/decisions?view=needs&call=D-four", 2]] as const) {
+		await page.goto(path);
+		await expect.poll(columns).toBe(expected);
+	}
+});
+
+test("decisions: Details appears only while the context is cut, and stays open through a review", async ({ page }) => {
+	const context = "The first part of the context fits on one line.\n\nThe second part also fits on one line when there is room.";
+	const ledger = new Ledger([call("D-short", "Choose a delivery window?", { context })]);
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await openDecisions(page, ledger, "/#/decisions?view=needs&call=D-short");
+	const panel = page.getByRole("complementary", { name: "Decision" });
+	const details = panel.getByRole("button", { name: "Details", exact: true });
+	await expect(panel.getByText("The second part also fits")).toBeVisible();
+	await expect(details).toHaveCount(0);
+	await page.setViewportSize({ width: 360, height: 900 });
+	await expect(details).toHaveAttribute("aria-expanded", "false");
+	await details.click();
+	await panel.getByRole("button", { name: "Review Wait" }).click();
+	await panel.getByRole("button", { name: "Back to choices" }).click();
+	await expect(details).toHaveAttribute("aria-expanded", "true");
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await expect(details).toHaveCount(0);
+});
+
+test("decisions: Details appears when a linked decision's title loads late and cuts the context", async ({ page }) => {
+	const done = { state: "done", stateLabel: "Done", outcomeAt: iso(hour) } as const;
+	const ledger = new Ledger([
+		call("D-late", "Choose a delivery window?", { context: "The board stays either way.\n\nAfter ao://decisions/dec_early and ao://decisions/dec_late the link goes." }),
+		call("dec_early", "Pick a day", done),
+		call("dec_late", "Move the weekly summary to the first working day of the month", done),
+	]);
+	let release!: () => void;
+	ledger.held.set("dec_late", new Promise<void>((resolve) => { release = resolve; }));
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await openDecisions(page, ledger, "/#/decisions?view=needs&call=D-late");
+	const panel = page.getByRole("complementary", { name: "Decision" });
+	const context = panel.getByRole("paragraph").filter({ hasText: "The board stays either way." });
+	const details = panel.getByRole("button", { name: "Details", exact: true });
+	// One title is already in place, so the late one adds a line without making the cut box taller.
+	await expect(context).toContainText("Pick a day");
+	await expect(context).toContainText("dec_late");
+	await expect(details).toHaveCount(0);
+	release();
+	await expect(context).toContainText("Move the weekly summary");
+	await expect(details).toHaveAttribute("aria-expanded", "false");
+	await details.click();
+	await expect(details).toHaveAttribute("aria-expanded", "true");
+	expect(await context.evaluate((element) => element.parentElement!.scrollHeight - element.parentElement!.clientHeight)).toBeLessThanOrEqual(1);
 });

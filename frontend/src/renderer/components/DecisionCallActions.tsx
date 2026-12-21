@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { ArrowLeft, SquareTerminal } from "@/components/app-icons";
+import { ArrowLeft, Plus, SquareTerminal, TriangleAlert } from "@/components/app-icons";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { useDecisionAction, useDecisionAnswer, useDecisionAnswerHold } from "../hooks/useDecisionInbox";
@@ -17,7 +17,9 @@ import { shortSessionName } from "./DecisionReference";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
+import { Separator } from "./ui/separator";
 import { Textarea } from "./ui/textarea";
+import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 
 const OUTCOME_MAX = 300;
 const OTHER = "other";
@@ -48,6 +50,9 @@ export function DecisionCallActions({
 	navigationKey,
 	reviewFirstAnswer = false,
 	recipientEnded = false,
+	intro,
+	machineLabel,
+	detailsOpen = false,
 }: {
 	call: DecisionCall;
 	extraActions?: ReactNode;
@@ -61,6 +66,12 @@ export function DecisionCallActions({
 	navigationKey?: string;
 	reviewFirstAnswer?: boolean;
 	recipientEnded?: boolean;
+	/** Shown above the choices and replaced with them by the review. */
+	intro?: ReactNode;
+	/** The requesting session's machine, named on the review where the details beside it are folded away. */
+	machineLabel?: string;
+	/** The request's details are unfolded above, so the review does not name the session and machine again. */
+	detailsOpen?: boolean;
 }) {
 	const { t } = useTranslation();
 	const answer = useDecisionAnswer();
@@ -111,6 +122,9 @@ export function DecisionCallActions({
 					call={call}
 					reviewFirstAnswer={reviewFirstAnswer && call.state === "needs_you" && !call.standingEntryId}
 					recipientEnded={recipientEnded}
+					intro={intro}
+					machineLabel={machineLabel}
+					detailsOpen={detailsOpen}
 					reviewDraft={reviewDraft}
 					trackWaitingDraft={tracksWaitingDraft.current}
 					onReviewDraftChange={setReviewDraft}
@@ -210,6 +224,9 @@ type AnswerFormProps = {
 	onReviewDraftChange?: (note: string | undefined) => void;
 	reviewFirstAnswer?: boolean;
 	recipientEnded?: boolean;
+	intro?: ReactNode;
+	machineLabel?: string;
+	detailsOpen?: boolean;
 	busy: boolean;
 	/** An earlier answer may have been recorded; nothing is sent until it is checked. */
 	unconfirmed: boolean;
@@ -297,7 +314,16 @@ function StandingAnswer({ call, busy, extraActions, onChange }: Pick<AnswerFormP
 	);
 }
 
-function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDismiss, onKeep, reviewFirstAnswer, recipientEnded, reviewDraft, trackWaitingDraft, onReviewDraftChange }: AnswerFormProps & {
+/** Stands in for the session's name until the sentence is split there; no name or option can contain it. */
+const NAME_MARK = "\uE000";
+
+/** A translated sentence with the session's name standing out, wherever the language puts it. Nothing in a name or an option is read as markup. */
+function NamedSession({ session, sentence }: { session: string; sentence: (name: string) => string }) {
+	const [before, after] = sentence(NAME_MARK).split(NAME_MARK);
+	return <>{before}<span className="font-medium text-foreground">{session}</span>{after}</>;
+}
+
+function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDismiss, onKeep, reviewFirstAnswer, recipientEnded, intro, machineLabel, detailsOpen, reviewDraft, trackWaitingDraft, onReviewDraftChange }: AnswerFormProps & {
 	/** Present when the call already has an answer: backs out of changing it. */
 	onKeep?: () => void;
 }) {
@@ -313,7 +339,10 @@ function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDism
 	}, [review, facts]);
 	const reviewHeading = useRef<HTMLHeadingElement>(null);
 	useEffect(() => {
-		if (reviewFirstAnswer && reviewedChoice !== undefined) reviewHeading.current?.focus();
+		if (!reviewFirstAnswer || reviewedChoice === undefined) return;
+		// An answer that needs words starts at the note; any other starts at the review's title.
+		if (noteField.current?.required) noteField.current.focus();
+		else reviewHeading.current?.focus();
 	}, [reviewFirstAnswer, reviewedChoice]);
 	const formRef = useRef<HTMLFormElement>(null);
 	const restoreChoice = useRef<string | undefined>(undefined);
@@ -339,10 +368,16 @@ function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDism
 	useEffect(() => {
 		if (noteAsked > 0) noteField.current?.focus();
 	}, [noteAsked]);
+	const addNoteButton = useRef<HTMLButtonElement>(null);
+	const [noteHidden, setNoteHidden] = useState(0);
+	useEffect(() => {
+		if (noteHidden > 0) addNoteButton.current?.focus();
+	}, [noteHidden]);
 	const noteUnchanged = note.trim() === (standing?.note ?? "").trim();
 	// Typed text that has not been sent; a pick alone is quick to make again.
 	useDecisionDraft(!noteUnchanged || dismissNote.trim() !== "");
-	const noteShown = noteOpen || otherOpen;
+	// With a review step the note belongs to the review, where it is read back before it is sent.
+	const noteShown = !reviewFirstAnswer && (noteOpen || otherOpen);
 	const blockedAll = busy || unconfirmed;
 	// Sending the standing answer again would only append and deliver a copy.
 	const repeatsStanding = (choice: string) => standing?.choice === choice && noteUnchanged;
@@ -375,26 +410,95 @@ function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDism
 		const required = reviewedChoice === OTHER || decisionOptionRequiresNote(call, Number(reviewedChoice));
 		const recipient = shortSessionName(call.ownerSessionName || call.ownerSessionId);
 		const warningId = recipientEnded ? `${id}-delivery-warning` : undefined;
+		const noteLabel = reviewedChoice === OTHER ? t("decisions.reviewOtherLabel") : t(required ? "decisions.noteLabel" : "decisions.reviewNoteLabel");
+		// Text already written is sent with the answer, so it is always in sight here.
+		const noteDrawn = required || noteOpen || Boolean(note);
+		const changesNeeded = required && reviewedChoice !== OTHER;
+		const guidanceId = `${id}-review-guidance`;
 		return (
-			<section className="flex flex-col gap-3">
+			<section aria-labelledby={`${id}-review`} className="flex flex-col gap-3 rounded-lg bg-card p-4">
 				<div className="flex items-center gap-2">
-					<Button type="button" variant="quiet" size="sm" aria-label={t("decisions.reviewBack")} onClick={() => { restoreChoice.current = reviewedChoice; setReview(undefined); }}><ArrowLeft aria-hidden="true" className="size-icon-sm" /></Button>
-					<h3 ref={reviewHeading} tabIndex={-1} className="text-subtitle font-semibold">{t("decisions.reviewTitle")}</h3>
+					<Tooltip>
+						<TooltipTrigger asChild>
+							<Button type="button" variant="ghost" size="icon-sm" aria-label={t("decisions.reviewBack")} onClick={() => { restoreChoice.current = reviewedChoice; setReview(undefined); }}>
+								<ArrowLeft aria-hidden="true" className="size-icon-md" />
+							</Button>
+						</TooltipTrigger>
+						<TooltipContent>{t("decisions.reviewBack")}</TooltipContent>
+					</Tooltip>
+					<h3 ref={reviewHeading} id={`${id}-review`} tabIndex={-1} className="text-subtitle font-semibold text-foreground">{t("decisions.reviewTitle")}</h3>
 				</div>
-				<DecisionOptionHeading label={selected?.label ?? t("decisions.somethingElse")} recommended={selected?.recommended} bylineShown={Boolean(call.recommendWhy)} />
-				{selected?.consequence ? <p className="text-sm text-muted-foreground">{selected.consequence}</p> : null}
-				{call.recommendWhy && recommended ? <div className="flex flex-col gap-1 text-sm"><p className="flex items-center gap-1"><SquareTerminal aria-hidden="true" className="size-icon-sm" />{selected?.recommended ? t("decisions.reviewRecommendsThis", { session: recipient }) : t("decisions.reviewRecommends", { session: recipient, option: recommended.label })}</p><p className="text-muted-foreground">{call.recommendWhy}</p></div> : null}
-				{recipientEnded ? <p id={warningId} className="text-sm text-muted-foreground">{t("decisions.reviewUnavailableWarning")}</p> : null}
-				{required || noteOpen || note ? <div className="flex flex-col gap-1.5"><Label htmlFor={`${id}-review-note`}>{t("decisions.noteLabel")}</Label><Textarea ref={noteField} id={`${id}-review-note`} value={note} maxLength={1000} disabled={busy} required={required} aria-describedby={required ? `${id}-review-guidance` : undefined} onChange={(event) => { setNote(event.target.value); onReviewDraftChange?.(event.target.value.trim() ? event.target.value : undefined); }} />{required ? <p id={`${id}-review-guidance`} className="text-caption text-muted-foreground">{t(reviewedChoice === OTHER ? "decisions.noteRequired" : "decisions.changesRequired")}</p> : null}</div> : null}
+				<Separator />
+				<div className="flex flex-col gap-1">
+					{detailsOpen ? null : (
+						<p className="flex flex-wrap gap-x-3 pb-1 text-xs text-muted-foreground decision-wide:hidden">
+							<span>{t("decisions.detailSession")} <span className="font-medium text-foreground">{recipient}</span></span>
+							{machineLabel ? <span>{t("decisions.detailMachine")} <span className="font-medium text-foreground">{machineLabel}</span></span> : null}
+						</p>
+					)}
+					<DecisionOptionHeading label={selected?.label ?? t("decisions.somethingElse")} recommended={selected?.recommended} bylineShown={Boolean(call.recommendWhy)} />
+					{selected?.consequence ? <p className="break-words text-control text-muted-foreground">{selected.consequence}</p> : null}
+				</div>
+				{call.recommendWhy && recommended ? (
+					<>
+						<Separator />
+						<div className="flex items-start gap-2 text-control">
+							<SquareTerminal aria-hidden="true" className="mt-0.5 size-icon-sm shrink-0 text-muted-foreground" />
+							<div className="flex min-w-0 flex-col gap-1 break-words">
+								<p className="text-muted-foreground"><NamedSession session={recipient} sentence={(session) => selected?.recommended ? t("decisions.reviewRecommendsThis", { session }) : t("decisions.reviewRecommends", { session, option: recommended.label })} /></p>
+								<p className="text-foreground">{call.recommendWhy}</p>
+							</div>
+						</div>
+					</>
+				) : null}
+				{recipientEnded ? (
+					<p className="flex items-start gap-2 text-control text-muted-foreground">
+						<TriangleAlert aria-hidden="true" className="mt-0.5 size-icon-sm shrink-0 text-status-in-review" />
+						<span id={warningId}>{t("decisions.reviewUnavailableWarning")}</span>
+					</p>
+				) : null}
+				{noteDrawn ? (
+					<div className="flex flex-col gap-1.5">
+						<div className="flex min-h-control-sm items-center justify-between gap-2">
+							<Label htmlFor={`${id}-review-note`}>{noteLabel}</Label>
+							{required || note ? null : (
+								<Button type="button" variant="quiet" size="xs" disabled={busy} onClick={() => { setNoteOpen(false); setNoteHidden((count) => count + 1); }}>{t("decisions.reviewHideNote")}</Button>
+							)}
+						</div>
+						<Textarea
+							ref={noteField}
+							id={`${id}-review-note`}
+							value={note}
+							maxLength={1000}
+							disabled={busy}
+							required={required}
+							aria-describedby={changesNeeded ? guidanceId : undefined}
+							onChange={(event) => {
+								setNote(event.target.value);
+								// Emptying an optional note keeps its field; only Hide note puts it away.
+								if (!required) setNoteOpen(true);
+								onReviewDraftChange?.(event.target.value.trim() ? event.target.value : undefined);
+							}}
+						/>
+						{changesNeeded ? <p id={guidanceId} className="text-xs text-muted-foreground">{t("decisions.changesRequired")}</p> : null}
+					</div>
+				) : null}
 				<div className="flex flex-wrap items-center gap-2">
-					{required || noteOpen || note ? null : <Button type="button" variant="quiet" size="sm" disabled={busy} onClick={askForNote}>{t("decisions.addNote")}</Button>}
-					<Button type="button" variant="primary" size="sm" className="ml-auto" disabled={blockedAll || (required && !note.trim())} aria-describedby={warningId} aria-label={recipientEnded ? undefined : t("decisions.reviewSendTo", { session: recipient })} onClick={() => send(reviewedChoice)}>{t(recipientEnded ? "decisions.reviewSendAnswer" : "decisions.reviewSend")}</Button>
+					{noteDrawn ? null : (
+						<Button ref={addNoteButton} type="button" variant="ghost" size="sm" disabled={busy} onClick={askForNote}>
+							<Plus aria-hidden="true" className="size-icon-sm" />
+							<span>{t("decisions.addNote")} <span className="text-xs text-muted-foreground">{t("decisions.reviewOptional")}</span></span>
+						</Button>
+					)}
+					<Button type="button" variant="primary" size="sm" className="ml-auto" disabled={blockedAll || (required && !note.trim())} aria-describedby={warningId} aria-label={recipientEnded ? undefined : t("decisions.reviewSendTo", { session: recipient })} onClick={() => send(reviewedChoice)}>
+						{t(recipientEnded ? "decisions.reviewSendAnswer" : "decisions.reviewSend")}
+					</Button>
 				</div>
 			</section>
 		);
 	}
 
-	return (
+	const form = (
 		<form
 			ref={formRef}
 			noValidate
@@ -418,7 +522,8 @@ function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDism
 					disabled={blockedAll}
 					pending={busy && sent !== undefined && sent !== OTHER ? Number(sent) : undefined}
 					recommendWhy={call.recommendWhy}
-					recommendWhyShown={reviewFirstAnswer || (call.state !== "needs_you" && call.state !== "dismissed")}
+					recommendWhyShown={call.state !== "needs_you" && call.state !== "dismissed"}
+					review={reviewFirstAnswer}
 				/>
 			) : null}
 			{hint ? <p id={hintId} className="text-caption text-muted-foreground">{hint}</p> : null}
@@ -448,7 +553,7 @@ function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDism
 				</div>
 			) : null}
 			<div className="flex flex-wrap items-center gap-2">
-				{otherOpen ? (
+				{otherOpen && !reviewFirstAnswer ? (
 					<Button type="submit" variant="primary" size="sm" disabled={blockedAll || repeatsStanding(OTHER)} aria-busy={(busy && sent === OTHER) || undefined}>
 						{t("decisions.send")}
 					</Button>
@@ -464,7 +569,7 @@ function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDism
 						{t("decisions.somethingElse")}
 					</Button>
 				)}
-				{noteShown ? null : (
+				{noteShown || reviewFirstAnswer ? null : (
 					<Button type="button" variant="quiet" size="sm" disabled={busy} onClick={askForNote}>
 						{t("decisions.addNote")}
 					</Button>
@@ -496,6 +601,12 @@ function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDism
 				</div>
 			) : null}
 		</form>
+	);
+	return (
+		<>
+			{intro}
+			{form}
+		</>
 	);
 }
 
