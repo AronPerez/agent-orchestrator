@@ -73,6 +73,64 @@ func usesInteractive(t *testing.T, raw []byte) bool {
 	return false
 }
 
+func TestChatCatalogContract(t *testing.T) {
+	type schema struct {
+		Enum       []string          `json:"enum"`
+		Properties map[string]schema `json:"properties"`
+		Items      *schema           `json:"items"`
+	}
+	var catalog struct {
+		CatalogID  string            `json:"catalogId"`
+		Components map[string]schema `json:"components"`
+		Defs       map[string]schema `json:"$defs"`
+	}
+	raw, err := os.ReadFile("../../../frontend/src/renderer/components/chat/a2ui/catalog.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &catalog); err != nil {
+		t.Fatal(err)
+	}
+	if catalog.CatalogID != CatalogID {
+		t.Errorf("catalog ID = %q, want %q", catalog.CatalogID, CatalogID)
+	}
+	var names []string
+	for name := range catalog.Components {
+		names = append(names, name)
+	}
+	check := func(name string, got, want []string) {
+		t.Helper()
+		got = slices.Sorted(slices.Values(got))
+		want = slices.Sorted(slices.Values(want))
+		if !slices.Equal(got, want) {
+			t.Errorf("%s = %v, want %v", name, got, want)
+		}
+	}
+	check("components", names, catalogComponents)
+	for _, c := range []struct {
+		name      string
+		got, want []string
+	}{
+		{"Text.variant", catalog.Components["Text"].Properties["variant"].Enum, textVariants},
+		{"Column.gap", catalog.Components["Column"].Properties["gap"].Enum, gaps},
+		{"Row.gap", catalog.Components["Row"].Properties["gap"].Enum, gaps},
+		{"Row.align", catalog.Components["Row"].Properties["align"].Enum, aligns},
+		{"Row.justify", catalog.Components["Row"].Properties["justify"].Enum, justifies},
+		{"Status.state", catalog.Components["Status"].Properties["state"].Enum, statusStates},
+		{"StatusCell.state", catalog.Defs["StatusCell"].Properties["state"].Enum, statusStates},
+		{"EntityLink.kind", catalog.Components["EntityLink"].Properties["kind"].Enum, entityKinds},
+		{"EntityRef.kind", catalog.Defs["EntityRef"].Properties["kind"].Enum, entityKinds},
+		{"AccessibilityAttributes.live", catalog.Defs["AccessibilityAttributes"].Properties["live"].Enum, liveModes},
+	} {
+		check(c.name, c.got, c.want)
+	}
+	columns := catalog.Components["Table"].Properties["columns"].Items
+	if columns == nil {
+		t.Fatal("Table.columns.items missing")
+	}
+	check("Table.columns.kind", columns.Properties["kind"].Enum, columnKinds)
+}
+
 // The 20 replies Claude Code and Codex wrote in the spike: the display-only
 // ones publish, and the ones with buttons or choices are refused with the
 // read-only rule, not a schema error.
