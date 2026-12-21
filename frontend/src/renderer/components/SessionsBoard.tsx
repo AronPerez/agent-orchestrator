@@ -1,4 +1,5 @@
 import { BoardTopbarMenu, useNarrowBoardSearch } from "./BoardTopbarMenu";
+import { BoardTopbarTitle } from "./BoardTopbarTitle";
 import { FleetOverview } from "./FleetOverview";
 import { AddToQueueDialog } from "./backlog/AddToQueue";
 import { QueuedLane, queuedLaneLeftOpen, unfoldQueuedLane } from "./backlog/QueuedLane";
@@ -51,7 +52,7 @@ import { useTeamsEnabled } from "../hooks/useTeamsEnabled";
 import { ShareSessionDialog } from "./ShareSessionDialog";
 import { BoardWelcome, ProjectBoardEmpty } from "./BoardEmptyStates";
 import { ProjectImportOffer } from "./ProjectImportOffer";
-import { PageTopbar, PageTopbarTitle } from "./PageTopbar";
+import { PageTopbar } from "./PageTopbar";
 import { ToolbarSearch } from "./PageToolbar";
 import { restartProjectOrchestrator } from "../lib/restart-orchestrator";
 import { usesPreviewWorkspaceData } from "../lib/preview-mode";
@@ -461,14 +462,7 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 			<PageTopbar
 				className={searchLayout.bar}
 				data-telemetry-zone="board.topbar"
-				lead={showWelcome ? undefined : (
-					<PageTopbarTitle
-						data-testid="board-topbar-label"
-					>
-						{boardLabel}
-						{hostLabel ? <span className="truncate text-muted-foreground">· {hostLabel}</span> : null}
-					</PageTopbarTitle>
-				)}
+				lead={showWelcome ? undefined : <BoardTopbarTitle label={boardLabel} hostLabel={hostLabel} />}
 				actions={showWelcome ? undefined : <>{actions}{narrow ? <BoardTopbarMenu actions={menuActions} buttonRef={menuButtonRef} onLeave={guest && leavesFromMenu ? leaveProject : undefined} onSearch={openSearch} /> : null}</>}
 			/>
 			{connected && remoteProjectQuery.isError ? <p role="alert" className="px-4 py-3 text-sm text-destructive">{t("shell.couldNotLoadProjects")}</p> : null}

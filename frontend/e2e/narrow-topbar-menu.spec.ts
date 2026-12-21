@@ -182,8 +182,8 @@ for (const system of systems) {
 			await expect(tooltip).toHaveText("Board · Build server Frankfurt 02");
 			expect(await isCut(machine)).toBe(true);
 			// Hover never reaches a part of the macOS window's drag area.
-			if (system.name === "macOS") await expect(title).toHaveCSS("-webkit-app-region", "no-drag");
-			await menuButton(page).hover();
+			await expect(machine.locator("..")).toHaveCSS("-webkit-app-region", "no-drag");
+			await page.mouse.move(195, 700);
 			await expect(tooltip).toHaveCount(0);
 			await title.focus();
 			await expect(tooltip).toHaveText("Board · Build server Frankfurt 02");
