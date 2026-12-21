@@ -2995,12 +2995,18 @@ describe("SessionsBoard in a narrow window", () => {
 		expect(within(menu).getByRole("menuitem", { name: "New task" })).toHaveAttribute("aria-disabled", "true");
 	});
 
-	it("offers only search in the menu to a guest, whose Leave project stays in the bar", async () => {
+	it("offers a guest search and, after a line, Leave project in the menu", async () => {
+		useUiStore.setState({ leaveShareTarget: null });
 		showProject([worker()], { kind: "cloud", cloudOrgId: "org-elsewhere", shared: { byName: "Asha", wholeProject: { byName: "Asha" }, sessions: {} } } as Partial<WorkspaceSummary>);
 		renderBoard("p1");
 
-		expect(screen.getByRole("button", { name: "Leave project" })).toBeInTheDocument();
-		expect(rowNames(await openMenu())).toEqual(["Search through board"]);
+		expect(screen.queryByRole("button", { name: "Leave project" })).not.toBeInTheDocument();
+		const menu = await openMenu();
+		expect(rowNames(menu)).toEqual(["Search through board", "Leave project"]);
+		const leave = within(menu).getByRole("menuitem", { name: "Leave project" });
+		expect(within(menu).getByRole("separator").nextElementSibling).toBe(leave);
+		await userEvent.click(leave);
+		expect(useUiStore.getState().leaveShareTarget).toMatchObject({ kind: "project", orgId: "org-elsewhere", projectId: "p1" });
 	});
 
 	it("keeps search in reach on the board of every project", async () => {
