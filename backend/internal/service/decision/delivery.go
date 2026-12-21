@@ -268,7 +268,8 @@ func (d *Deliverer) deliver(ctx context.Context, call domain.DecisionCall) (bool
 		d.logFailure(call.ID, "load owner", err)
 		return true, false
 	}
-	ended := !found || owner.IsTerminated
+	ownerCanReturn := found && !owner.IsTerminated
+	ended := !ownerCanReturn
 	if !ended {
 		err = d.messenger.DeliverAsPerson(ctx, owner.ID, DeliveryMessage(call, false), call.StandingEntryID, d.now().UTC())
 		switch {
@@ -296,7 +297,7 @@ func (d *Deliverer) deliver(ctx context.Context, call domain.DecisionCall) (bool
 	if !ended {
 		return true, false
 	}
-	return d.deliverFallback(ctx, call)
+	return d.deliverFallback(ctx, call, ownerCanReturn)
 }
 
 func (d *Deliverer) applyPlanFirstAnswer(ctx context.Context, owner domain.SessionRecord, call domain.DecisionCall) bool {
@@ -331,7 +332,10 @@ func isPlanFirstCall(call domain.DecisionCall) bool {
 		call.Raised.Options[2].Label == "Do not proceed"
 }
 
-func (d *Deliverer) deliverFallback(ctx context.Context, call domain.DecisionCall) (bool, bool) {
+// deliverFallback sends the answer to the project's orchestrator instead.
+// ownerCanReturn says the owner has stopped but is not terminated, so it may
+// take the answer itself later.
+func (d *Deliverer) deliverFallback(ctx context.Context, call domain.DecisionCall, ownerCanReturn bool) (bool, bool) {
 	var orchestrator domain.SessionRecord
 	found := false
 	if call.Raised.ProjectID != "" {
@@ -346,9 +350,7 @@ func (d *Deliverer) deliverFallback(ctx context.Context, call domain.DecisionCal
 		}
 	}
 	if !found {
-		return !d.record(ctx, call, domain.DecisionDeliveredPayload{
-			ForEntry: call.StandingEntryID, Status: domain.DecisionDeliveredNoSession,
-		}), false
+		return d.noRecipient(ctx, call, ownerCanReturn), false
 	}
 	newGrant := false
 	if d.fallback != nil {
@@ -383,14 +385,24 @@ func (d *Deliverer) deliverFallback(ctx context.Context, call domain.DecisionCal
 		return true, false
 	case errors.Is(err, ErrSessionEnded):
 		revokeAttempt()
-		return !d.record(ctx, call, domain.DecisionDeliveredPayload{
-			ForEntry: call.StandingEntryID, Status: domain.DecisionDeliveredNoSession,
-		}), false
+		return d.noRecipient(ctx, call, ownerCanReturn), false
 	default:
 		revokeAttempt()
 		d.logFailure(call.ID, "send to fallback orchestrator", err)
 		return true, false
 	}
+}
+
+// noRecipient reports whether an answer nobody can take now needs another
+// attempt. Recording no_session ends delivery for good, so it is only for an
+// owner that cannot come back.
+func (d *Deliverer) noRecipient(ctx context.Context, call domain.DecisionCall, ownerCanReturn bool) bool {
+	if ownerCanReturn {
+		return true
+	}
+	return !d.record(ctx, call, domain.DecisionDeliveredPayload{
+		ForEntry: call.StandingEntryID, Status: domain.DecisionDeliveredNoSession,
+	})
 }
 
 func (d *Deliverer) record(ctx context.Context, call domain.DecisionCall, payload domain.DecisionDeliveredPayload) bool {
