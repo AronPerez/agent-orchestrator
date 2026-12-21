@@ -38,7 +38,7 @@ export function NewTaskGoalFields({ open, onOpen, draft, onChange, disabled }: {
 	};
 	return (
 		// The composer's box moves focus to its editor on a press; these fields keep it.
-		<div className="mx-1 flex flex-col gap-2 border-t border-border py-2" onMouseDown={(event) => event.stopPropagation()}>
+		<div className="mx-2 flex flex-col gap-2 border-t border-border py-2" onMouseDown={(event) => event.stopPropagation()}>
 			{open ? (
 				<>
 					<div className="flex items-end gap-3">
