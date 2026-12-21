@@ -245,11 +245,8 @@ test("focus ring: chat controls show it and the composer does not @P0", async ({
 	expect(await ring(composer)).toEqual(NO_RING);
 
 	const link = chat.getByRole("link", { name: "the guide" });
-	// A chat that has just opened takes focus back to the composer once.
-	await expect(async () => {
-		await pressTo(page, link, "Shift+Tab");
-		expect(await ring(link)).toEqual({ drawn: true, offset: 2 });
-	}).toPass();
+	await pressTo(page, link, "Shift+Tab");
+	expect(await ring(link)).toEqual({ drawn: true, offset: 2 });
 	expect(await link.evaluate((element) => getComputedStyle(element).borderTopLeftRadius)).not.toBe("0px");
 
 	// These rows' text starts at their edge, so the ring goes outside it.
@@ -271,6 +268,30 @@ test("focus ring: chat controls show it and the composer does not @P0", async ({
 	const button = chat.locator(".cursor-chat-composer").getByRole("button", { name: "Add", exact: true });
 	await pressTo(page, button);
 	expect(await ring(button)).toMatchObject({ drawn: true });
+});
+
+test("focus ring: the Needs you divider lights its own line for the keyboard and draws no ring @P0", async ({ page }) => {
+	await openCall(page);
+	const divider = page.getByRole("separator", { name: "Resize decision list" });
+	const line = divider.locator("[data-resize-line]");
+	const opacity = () => line.evaluate((element) => getComputedStyle(element).opacity);
+	const noRing = async () => {
+		expect(await ring(divider)).toEqual(NO_RING);
+		expect(await style(divider, "boxShadow")).toBe("none");
+	};
+
+	await pressTo(page, divider);
+	await expect.poll(opacity).toBe("1");
+	expect(await line.evaluate((element) => getComputedStyle(element).backgroundImage)).toBe("none");
+	expect(await style(line, "backgroundColor")).not.toBe("rgba(0, 0, 0, 0)");
+	await noRing();
+
+	// Off the divider again, or its hover line stays lit.
+	await page.mouse.click(5, 895);
+	await divider.click();
+	await page.mouse.move(5, 895);
+	await expect.poll(opacity).toBe("0");
+	await noRing();
 });
 
 // Tabs are pills on macOS only: there the pill draws the ring, elsewhere the tab does.
