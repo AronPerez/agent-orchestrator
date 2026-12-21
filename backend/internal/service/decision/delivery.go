@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -13,15 +15,21 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
+	sessionmanager "github.com/aoagents/agent-orchestrator/backend/internal/session_manager"
 )
 
 // ErrSessionEnded marks a session that can no longer take a message.
 var ErrSessionEnded = errors.New("decision: session can no longer take a message")
 
+// ErrSessionBusy marks a session that cannot take a message during its current operation.
+var ErrSessionBusy = errors.New("decision: a session operation is in progress")
+
+const operationLimit = sessionmanager.BackgroundStartLimit
+
 // Messenger delivers a decision as the person's own turn.
 type Messenger interface {
 	// DeliverAsPerson returns an error wrapping ErrSessionEnded when the session
-	// can no longer take a message.
+	// can no longer take a message, and ErrSessionBusy while an operation holds it.
 	DeliverAsPerson(context.Context, domain.SessionID, string, string, time.Time) error
 }
 
@@ -72,6 +80,13 @@ type Deliverer struct {
 	mutationGate   *MutationGate
 	wake           chan struct{}
 	mu             sync.Mutex
+	waits          map[string]*answerWait
+}
+
+type answerWait struct {
+	busySince     time.Time
+	limitLogged   bool
+	stoppedLogged bool
 }
 
 // NewDeliverer constructs an idle decision answer deliverer.
@@ -98,6 +113,7 @@ func NewDeliverer(d DelivererDeps) *Deliverer {
 		store: d.Store, messenger: d.Messenger, hostID: d.HostID,
 		now: d.Now, newID: d.NewID, retryDelay: d.RetryDelay, attemptTimeout: d.AttemptTimeout, log: d.Log,
 		fallback: d.FallbackAuthorizer, mutationGate: d.MutationGate, wake: make(chan struct{}, 1),
+		waits: make(map[string]*answerWait),
 	}
 }
 
@@ -164,6 +180,7 @@ func (d *Deliverer) RunDue(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	d.forgetSettled(calls)
 	pending := 0
 	blocked := make(map[string]bool)
 	sentAnswers := make(map[string]bool)
@@ -272,6 +289,7 @@ func (d *Deliverer) deliver(ctx context.Context, call domain.DecisionCall) (bool
 	ended := !ownerCanReturn
 	if !ended {
 		err = d.messenger.DeliverAsPerson(ctx, owner.ID, DeliveryMessage(call, false), call.StandingEntryID, d.now().UTC())
+		outlasted := d.operationOutlasted(call, err)
 		switch {
 		case err == nil:
 			if !d.applyPlanFirstAnswer(ctx, owner, call) {
@@ -281,11 +299,12 @@ func (d *Deliverer) deliver(ctx context.Context, call domain.DecisionCall) (bool
 				ForEntry: call.StandingEntryID, Status: domain.DecisionDeliveredSent,
 				SessionID: owner.ID, SessionName: sessionName(owner),
 			}), true
-		case errors.Is(err, ErrSessionEnded):
+		case errors.Is(err, ErrSessionEnded), outlasted:
 			// A stopped plan-first worker is resumable. Keep the answer pending
 			// instead of delivering it elsewhere (or recording no_session), so
 			// the worker receives the approval after it resumes.
 			if owner.PlanFirstState.Enabled() && isPlanFirstCall(call) {
+				d.logWaiting(call)
 				return true, false
 			}
 			ended = true
@@ -398,6 +417,7 @@ func (d *Deliverer) deliverFallback(ctx context.Context, call domain.DecisionCal
 // owner that cannot come back.
 func (d *Deliverer) noRecipient(ctx context.Context, call domain.DecisionCall, ownerCanReturn bool) bool {
 	if ownerCanReturn {
+		d.logWaiting(call)
 		return true
 	}
 	return !d.record(ctx, call, domain.DecisionDeliveredPayload{
@@ -422,6 +442,51 @@ func (d *Deliverer) record(ctx context.Context, call domain.DecisionCall, payloa
 		return false
 	}
 	return true
+}
+
+func (d *Deliverer) operationOutlasted(call domain.DecisionCall, err error) bool {
+	wait := d.waitFor(call)
+	if !errors.Is(err, ErrSessionBusy) {
+		wait.busySince, wait.limitLogged = time.Time{}, false
+		return false
+	}
+	now := d.now()
+	if wait.busySince.IsZero() {
+		wait.busySince = now
+	}
+	if now.Sub(wait.busySince) < operationLimit {
+		return false
+	}
+	if !wait.limitLogged {
+		wait.limitLogged = true
+		d.log.Warn("decision answer no longer waits for a session operation",
+			"call", call.ID, "session", call.Raised.OwnerSessionID, "limit", operationLimit, "err", err)
+	}
+	return true
+}
+
+func (d *Deliverer) logWaiting(call domain.DecisionCall) {
+	wait := d.waitFor(call)
+	if wait.stoppedLogged || wait.limitLogged {
+		return
+	}
+	wait.stoppedLogged = true
+	d.log.Warn("decision answer waits for its stopped session", "call", call.ID, "session", call.Raised.OwnerSessionID)
+}
+
+func (d *Deliverer) waitFor(call domain.DecisionCall) *answerWait {
+	wait, ok := d.waits[call.StandingEntryID]
+	if !ok {
+		wait = &answerWait{}
+		d.waits[call.StandingEntryID] = wait
+	}
+	return wait
+}
+
+func (d *Deliverer) forgetSettled(pending []domain.DecisionCall) {
+	maps.DeleteFunc(d.waits, func(entry string, _ *answerWait) bool {
+		return !slices.ContainsFunc(pending, func(call domain.DecisionCall) bool { return call.StandingEntryID == entry })
+	})
 }
 
 func (d *Deliverer) logFailure(callID, operation string, err error) {

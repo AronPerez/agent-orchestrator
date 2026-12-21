@@ -75,6 +75,9 @@ func (m decisionMessenger) DeliverAsPerson(ctx context.Context, id domain.Sessio
 	if errors.Is(err, sessionmanager.ErrNotFound) || errors.Is(err, sessionmanager.ErrTerminated) || errors.Is(err, sessionmanager.ErrAgentExited) {
 		return errors.Errorf("%w: %w", decisionsvc.ErrSessionEnded, err)
 	}
+	if errors.Is(err, sessionmanager.ErrOperationInProgress) || errors.Is(err, sessionmanager.ErrResumeInProgress) {
+		return errors.Errorf("%w: %w", decisionsvc.ErrSessionBusy, err)
+	}
 	return err
 }
 

@@ -2,6 +2,7 @@ import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync }
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
+import { sourceIdentity } from "./build-identity.mjs";
 import { meetsMinimumVersion, parseGoVersion, parseMinimumGoVersion } from "./go-version.mjs";
 
 const scriptsDir = dirname(fileURLToPath(import.meta.url));
@@ -90,14 +91,7 @@ if (workOSClientID) {
 // the build succeeds, the app ships, and /healthz reports source "unknown"
 // forever — which is precisely the bug this replaced.
 const stampPkg = "github.com/aoagents/agent-orchestrator/backend/internal/daemonmeta";
-const gitOutput = (args) => {
-	const r = spawnSync("git", args, { cwd: repoRoot, encoding: "utf8" });
-	return r.status === 0 ? r.stdout.trim() : "";
-};
-const head = gitOutput(["rev-parse", "HEAD"]);
-const worktreeStatus = spawnSync("git", ["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=untracked"], { cwd: repoRoot, encoding: "utf8" });
-const buildStamp = head && worktreeStatus.status === 0 ? `${head}${worktreeStatus.stdout.trim() ? "-dirty" : ""}` : "";
-ldflags.push(`-X ${stampPkg}.buildStamp=${buildStamp}`);
+ldflags.push(`-X ${stampPkg}.buildStamp=${sourceIdentity()}`);
 
 const result = spawnSync("go", ["build", "-trimpath", "-ldflags", ldflags.join(" "), "-o", buildOutPath, "./cmd/ao"], {
 	cwd: backendRoot,
