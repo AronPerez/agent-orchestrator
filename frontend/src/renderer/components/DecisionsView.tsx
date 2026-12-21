@@ -468,7 +468,7 @@ export function DecisionsView({ view, state, callId, query, project, stream, tab
 				{hasList ? (
 					<main hidden={Boolean(words)} className="flex min-h-0 flex-1 flex-col">
 						{board.isError ? <LoadError error={board.error} fallback={t("decisionInbox.loadFailed")} onRetry={() => void board.refetch()} className={REFRESH_ERROR_CLASS} /> : null}
-						<DecisionList model={scopedModel} filter={state} selectedId={callId} onSelect={selectCall} onFilter={filterList} now={now} sync={Array.isArray(sync.data?.peers) ? sync.data : undefined} />
+						<DecisionList keptIds={keptIds} onKeep={keepOpen} model={scopedModel} filter={state} selectedId={callId} onSelect={selectCall} onFilter={filterList} now={now} sync={Array.isArray(sync.data?.peers) ? sync.data : undefined} />
 					</main>
 				) : null}
 				{body ? <main className="min-h-0 flex-1 overflow-auto overscroll-contain">{body}</main> : null}

@@ -934,6 +934,20 @@ describe("DecisionsView", () => {
 			expect(kept()).toEqual([]);
 		});
 
+		it("keeps list decisions with Shift+Enter and double-click", async () => {
+			answer(board([one, two]), details);
+			render(view());
+			await screen.findByRole("list", { name: "List" });
+			const first = document.querySelector<HTMLElement>('[data-decision-row="dec_1"]')!;
+			const second = document.querySelector<HTMLElement>('[data-decision-row="dec_2"]')!;
+			first.focus();
+			await userEvent.keyboard("{Shift>}{Enter}{/Shift}");
+			await userEvent.dblClick(second);
+			expect(kept()).toEqual(["dec_1", "dec_2"]);
+			expect(first).toHaveAttribute("data-kept", "true");
+			expect(second).toHaveAttribute("data-kept", "true");
+		});
+
 		it("fills the page with a kept decision when its tab is the one in the URL", async () => {
 			window.localStorage.setItem(DECISION_TABS_STORAGE_KEY, JSON.stringify(["dec_1", "dec_2"]));
 			answer(board([one, two]), details);
