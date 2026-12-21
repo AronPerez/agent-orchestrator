@@ -16,6 +16,7 @@ import { DecisionCallActions, decisionAcceptsAnswer } from "./DecisionCallAction
 import { DecisionOptionGrid } from "./DecisionOptionGrid";
 import { decisionMachineHost, DecisionSessionChip, DecisionText, shortSessionName } from "./DecisionReference";
 import { DecisionRequestDetails } from "./DecisionRequestDetails";
+import { decisionAnswerStands, DecisionSavedCard, savedDeliveryText } from "./DecisionSavedCard";
 import { DecisionSupportingMaterial, useLaterDecisions } from "./DecisionSupportingMaterial";
 import { DecisionStateDot, decisionStateLabel } from "./DecisionStateLabel";
 import { Button } from "./ui/button";
@@ -247,7 +248,7 @@ type DetailProps = Pick<DecisionCallPanelProps, "position" | "onAnswered" | "nav
  * between them never rebuilds the answer form and loses what was typed.
  */
 function DecisionCallDetail({ call, history, layout, position, onRecheck, onAnswered, navigationKey, showProjectLink = false, reviewFirstAnswer = false, autoFocusHeading = false, onHeadingFocused }: DetailProps) {
-	const { t } = useTranslation();
+	const { t, i18n } = useTranslation();
 	const headingRef = useRef<HTMLHeadingElement>(null);
 	useEffect(() => {
 		if (!autoFocusHeading) return;
@@ -287,9 +288,18 @@ function DecisionCallDetail({ call, history, layout, position, onRecheck, onAnsw
 	// The recommendation leads only while the question is open; once answered, the pick does.
 	const awaitsAnswer = call.state === "needs_you" || call.state === "dismissed";
 	const reviewsChoice = reviewFirstAnswer && call.state === "needs_you" && !call.standingEntryId;
+	const recipientEnded = recipient.kind === "missing" || (recipient.kind === "open" && recipient.terminated);
+	// In the view that reviews before sending, an answered call is one card: what was answered and where the answer is now.
+	const savedDelivery = reviewFirstAnswer && decisionAnswerStands(call)
+		? savedDeliveryText(call, { sync: syncStatus, machine: machineName(call.hostId), recipientEnded, locale: i18n.language }, t)
+		: undefined;
+	const showsSaved = savedDelivery !== undefined;
+	// Both take the context off the page: the review shows it above the choices, and so does changing a saved answer.
+	const contextWithChoices = reviewsChoice || showsSaved;
 	const context = call.context ? <DecisionContext key={call.id} text={call.context} parts={contextParts} machine={machine} open={openContext === call.id} onOpenChange={(open) => setOpenContext(open ? call.id : undefined)} /> : null;
 	const page = layout === "page";
-	const stateShown = !position || call.state !== "needs_you";
+	// The counter stands for a waiting call's state, and the saved card for an answered one's.
+	const stateShown = showsSaved ? call.state === "done" : !position || call.state !== "needs_you";
 	return (
 		<div className="@container/decision">
 			<div className={cn(
@@ -341,7 +351,7 @@ function DecisionCallDetail({ call, history, layout, position, onRecheck, onAnsw
 					<DecisionSupportingMaterial material={material} later={later} host={decisionMachineHost(machine)} ownerSessionId={call.ownerSessionId} />
 				</DecisionRequestDetails>
 				<div className="@container/decision-answer flex min-w-0 flex-col gap-4 decision-wide:col-start-1 decision-wide:row-start-2">
-					{reviewsChoice ? null : context}
+					{contextWithChoices ? null : context}
 					{call.decided ? <DecidedDetails call={call} exactTime={exactTime} /> : null}
 					{recommended && awaitsAnswer && !reviewsChoice ? (
 						<p data-decision-recommended="" className="text-sm leading-snug">
@@ -351,10 +361,12 @@ function DecisionCallDetail({ call, history, layout, position, onRecheck, onAnsw
 							{call.recommendWhy ? <span className="mt-0.5 block text-muted-foreground">{call.recommendWhy}</span> : null}
 						</p>
 					) : null}
-					{decisionAcceptsAnswer(call) || call.options.length === 0 ? null : (
+					{/* Below the card, Change answer and the outcome come from the call's actions; a finished call has none left. */}
+					{showsSaved && call.state === "done" ? <DecisionSavedCard call={call} delivery={savedDelivery} /> : null}
+					{showsSaved || decisionAcceptsAnswer(call) || call.options.length === 0 ? null : (
 						<DecisionOptionGrid options={call.options} chosen={call.choice === "option" ? call.option ?? undefined : undefined} recommendWhy={call.recommendWhy} />
 					)}
-					{call.note && !decisionAcceptsAnswer(call) ? <p className="whitespace-pre-wrap break-words border-l-2 border-border pl-3 text-sm text-muted-foreground">{call.note}</p> : null}
+					{call.note && !showsSaved && !decisionAcceptsAnswer(call) ? <p className="whitespace-pre-wrap break-words border-l-2 border-border pl-3 text-sm text-muted-foreground">{call.note}</p> : null}
 					{call.outcome ? (
 						<section aria-label={t("decisions.outcome")} className="flex flex-col gap-1 text-sm">
 							{call.decided ? null : <h3 className="text-caption font-medium text-muted-foreground">{t("decisions.outcome")}</h3>}
@@ -365,7 +377,7 @@ function DecisionCallDetail({ call, history, layout, position, onRecheck, onAnsw
 							{call.outcomeLink ? <SafeLink url={call.outcomeLink}>{call.outcomeLink}</SafeLink> : null}
 						</section>
 					) : null}
-					<DecisionCallActions call={call} onRecheck={onRecheck} onAnswered={onAnswered} navigationKey={navigationKey} reviewFirstAnswer={reviewFirstAnswer} intro={reviewsChoice ? context : null} machineLabel={machineName(call.hostId)} detailsOpen={detailsOpen} recipientEnded={recipient.kind === "missing" || (recipient.kind === "open" && recipient.terminated)} />
+					<DecisionCallActions call={call} onRecheck={onRecheck} onAnswered={onAnswered} navigationKey={navigationKey} reviewFirstAnswer={reviewFirstAnswer} intro={contextWithChoices ? context : null} machineLabel={machineName(call.hostId)} detailsOpen={detailsOpen} recipientEnded={recipientEnded} savedDelivery={savedDelivery} />
 				</div>
 				<section className="flex min-w-0 flex-col gap-2 border-t border-border pt-2 decision-wide:col-start-1 decision-wide:row-start-3">
 					<h3>

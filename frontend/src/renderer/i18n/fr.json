@@ -2143,6 +2143,8 @@
 	"decisions.receipt.answeredAt": "Répondue {{time}}",
 	"decisions.receipt.outcomePending": "Le résultat s'affichera ici une fois enregistré.",
 	"decisions.receipt.recordOutcome": "Enregistrer le résultat vous-même",
+	"decisions.saved.title": "Réponse enregistrée",
+	"decisions.saved.deliveryPending": "La transmission à {{session}} sur {{machine}} est en attente.",
 	"decisions.needsYou.listLabel": "Décisions qui vous attendent",
 	"decisions.needsYou.open": "Ouvrir",
 	"decisions.needsYou.openCall": "Ouvrir {{title}}",

@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { ArrowLeft, Plus, SquareTerminal, TriangleAlert } from "@/components/app-icons";
-import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { useDecisionAction, useDecisionAnswer, useDecisionAnswerHold } from "../hooks/useDecisionInbox";
 import { detailView } from "../lib/decision-answer-guard";
@@ -14,6 +13,7 @@ import { useDecisionDraft } from "./DecisionDraftScope";
 import { DecisionOptionGrid } from "./DecisionOptionGrid";
 import { DecisionOptionHeading } from "./DecisionOptionHeading";
 import { shortSessionName } from "./DecisionReference";
+import { answerDeliveryText, DecisionSavedCard } from "./DecisionSavedCard";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
@@ -53,6 +53,7 @@ export function DecisionCallActions({
 	intro,
 	machineLabel,
 	detailsOpen = false,
+	savedDelivery,
 }: {
 	call: DecisionCall;
 	extraActions?: ReactNode;
@@ -72,6 +73,8 @@ export function DecisionCallActions({
 	machineLabel?: string;
 	/** The request's details are unfolded above, so the review does not name the session and machine again. */
 	detailsOpen?: boolean;
+	/** Where a standing answer is now. Given, the answer shows as one card with this line instead of among its options. */
+	savedDelivery?: string;
 }) {
 	const { t } = useTranslation();
 	const answer = useDecisionAnswer();
@@ -125,6 +128,8 @@ export function DecisionCallActions({
 					intro={intro}
 					machineLabel={machineLabel}
 					detailsOpen={detailsOpen}
+					savedDelivery={savedDelivery}
+					justSaved={answerConfirmed}
 					reviewDraft={reviewDraft}
 					trackWaitingDraft={tracksWaitingDraft.current}
 					onReviewDraftChange={setReviewDraft}
@@ -227,6 +232,9 @@ type AnswerFormProps = {
 	intro?: ReactNode;
 	machineLabel?: string;
 	detailsOpen?: boolean;
+	savedDelivery?: string;
+	/** The standing answer was sent from this view and confirmed. */
+	justSaved?: boolean;
 	busy: boolean;
 	/** An earlier answer may have been recorded; nothing is sent until it is checked. */
 	unconfirmed: boolean;
@@ -241,14 +249,6 @@ type AnswerFormProps = {
 function ChosenSomethingElse() {
 	const { t } = useTranslation();
 	return <p className="text-sm font-medium text-foreground">{t("decisions.chosenValue", { choice: t("decisions.somethingElse") })}</p>;
-}
-
-/** Where a standing answer went, in the words the board's cards use. */
-function deliveryText(call: DecisionCall, t: TFunction): string {
-	if (call.delivery === "no_session") return t("decisions.noSession");
-	if (call.delivery !== "sent") return t("decisions.notDelivered");
-	const session = shortSessionName(call.deliveredToName || call.deliveredTo || "");
-	return t(call.deliveredFallback ? "decisions.sentToFallback" : "decisions.sentTo", { session });
 }
 
 /** The answer a call already has, as the form's own choice value and note. */
@@ -270,6 +270,8 @@ function AnswerForm(props: AnswerFormProps) {
 				call={props.call}
 				busy={props.busy}
 				extraActions={props.extraActions}
+				savedDelivery={props.savedDelivery}
+				justSaved={props.justSaved}
 				onChange={() => {
 					props.onChange?.();
 					setChanging(true);
@@ -281,17 +283,33 @@ function AnswerForm(props: AnswerFormProps) {
 	return <AnswerChoices {...props} onKeep={answered ? () => setChanging(false) : undefined} />;
 }
 
-function StandingAnswer({ call, busy, extraActions, onChange }: Pick<AnswerFormProps, "call" | "busy" | "extraActions"> & { onChange: () => void }) {
+function StandingAnswer({ call, busy, extraActions, savedDelivery, justSaved, onChange }: Pick<AnswerFormProps, "call" | "busy" | "extraActions" | "savedDelivery" | "justSaved"> & { onChange: () => void }) {
 	const { t } = useTranslation();
 	return (
 		<section aria-label={t("decisions.answerLegend")} className="flex flex-col gap-3">
+			{savedDelivery === undefined ? <AnswerAmongOptions call={call} /> : <DecisionSavedCard call={call} delivery={savedDelivery} takeFocus={justSaved} />}
+			<div className="flex flex-wrap items-center gap-2">
+				<Button type="button" variant="secondary" size="sm" disabled={busy} onClick={onChange}>
+					{t("decisions.changeAnswer")}
+				</Button>
+				{extraActions}
+			</div>
+		</section>
+	);
+}
+
+/** The standing answer marked among everything that was offered, with its receipt. */
+function AnswerAmongOptions({ call }: { call: DecisionCall }) {
+	const { t } = useTranslation();
+	return (
+		<>
 			{call.options.length > 0 ? <DecisionOptionGrid options={call.options} chosen={call.choice === "option" ? call.option ?? undefined : undefined} recommendWhy={call.recommendWhy} /> : null}
 			{call.choice === "other" ? <ChosenSomethingElse /> : null}
 			{call.note ? <p className="whitespace-pre-wrap break-words border-l-2 border-border pl-3 text-sm text-muted-foreground">{call.note}</p> : null}
 			{/* The receipt: what was sent, to whom and when, and what is still to come. */}
 			<div className="flex flex-col gap-0.5 text-sm">
 				<p data-decision-receipt="" className="flex flex-wrap items-baseline gap-x-1.5 font-medium text-foreground">
-					<span>{deliveryText(call, t)}</span>
+					<span>{answerDeliveryText(call, t)}</span>
 					{call.answeredAt ? (
 						<>
 							<span aria-hidden="true" className="text-muted-foreground">·</span>
@@ -304,13 +322,7 @@ function StandingAnswer({ call, busy, extraActions, onChange }: Pick<AnswerFormP
 				</p>
 				<p className="text-caption text-muted-foreground">{t("decisions.receipt.outcomePending")}</p>
 			</div>
-			<div className="flex flex-wrap items-center gap-2">
-				<Button type="button" variant="secondary" size="sm" disabled={busy} onClick={onChange}>
-					{t("decisions.changeAnswer")}
-				</Button>
-				{extraActions}
-			</div>
-		</section>
+		</>
 	);
 }
 

@@ -2051,6 +2051,8 @@
 	"decisions.receipt.answeredAt": "{{time}} yanıtlandı",
 	"decisions.receipt.outcomePending": "Sonuç kaydedildiğinde burada görünecek.",
 	"decisions.receipt.recordOutcome": "Sonucu kendiniz kaydedin",
+	"decisions.saved.title": "Yanıt kaydedildi",
+	"decisions.saved.deliveryPending": "{{machine}} üzerindeki {{session}} oturumuna iletim bekleniyor.",
 	"decisions.needsYou.listLabel": "Sizi bekleyen kararlar",
 	"decisions.needsYou.open": "Aç",
 	"decisions.needsYou.openCall": "{{title}} kararını aç",

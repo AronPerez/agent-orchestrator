@@ -23,6 +23,7 @@ import { DecisionNeedsYouList } from "./DecisionNeedsYouList";
 import { DecisionDraftScope, DiscardDraftDialog } from "./DecisionDraftScope";
 import { DecisionPanelSlot, useDecisionPanelHosts } from "./DecisionPanelHosts";
 import { DecisionTabStrip } from "./DecisionTabStrip";
+import { decisionAnswerStands } from "./DecisionSavedCard";
 import { DecisionScopeList } from "./DecisionScopeList";
 import { DecisionSearchResults } from "./DecisionSearchResults";
 import { DecisionSyncFooter } from "./DecisionSyncFooter";
@@ -175,15 +176,28 @@ export function DecisionsView({ view, state, callId, query, project, stream, tab
 	const waiting = useMemo(() => waitingCalls(board.data?.calls ?? []), [board.data]);
 	const index = waiting.findIndex((call) => call.id === callId);
 	const [answeredInRun, setAnsweredInRun] = useState<ReadonlySet<string>>();
+	// A call answered here leaves the queue at once but keeps its number while its saved answer shows.
+	const queuedId = useRef<string | undefined>(undefined);
 	useEffect(() => {
-		if (!needsShown || !callId) setAnsweredInRun(undefined);
+		if (needsShown && callId) return;
+		setAnsweredInRun(undefined);
+		queuedId.current = undefined;
 	}, [needsShown, callId]);
 	const completed = answeredInRun?.size ?? 0;
 	const remaining = useMemo(() => answeredInRun ? waiting.filter((call) => !answeredInRun.has(call.id)) : waiting, [answeredInRun, waiting]);
-	const position = needsShown && callId && index >= 0 && !answeredInRun?.has(callId)
-		? { index: completed + 1, count: completed + remaining.length }
+	if (index >= 0) {
+		selectedIndex.current = index;
+		queuedId.current = callId;
+	}
+	const answeredTurn = callId && answeredInRun ? [...answeredInRun].indexOf(callId) : -1;
+	const answeredHere = queuedId.current === callId && Boolean(board.data?.calls.some((call) => call.id === callId && decisionAnswerStands(call)));
+	const position = needsShown && callId && (index >= 0 || answeredTurn >= 0 || answeredHere)
+		? {
+			index: (answeredTurn >= 0 ? answeredTurn : completed) + 1,
+			// Everything answered in this run, the open call, and everything still waiting, each counted once.
+			count: new Set([...(answeredInRun ?? []), callId, ...waiting.map((call) => call.id)]).size,
+		}
 		: undefined;
-	if (index >= 0) selectedIndex.current = index;
 	useLayoutEffect(() => {
 		const element = splitContainer.current;
 		if (!element || typeof ResizeObserver === "undefined") return;

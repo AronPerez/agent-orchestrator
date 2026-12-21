@@ -1,0 +1,104 @@
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import { askedBy, changeCall, openAnswering } from "./support/decisions-answering";
+import { panel, queue } from "./support/decisions-queue";
+
+// What the Needs you call view shows once an answer is saved: one card in place
+// of the choices, with the progress counter still in sight.
+
+const card = (page: Page) => panel(page).getByRole("region", { name: "Answer saved" });
+const choices = (page: Page) => panel(page).getByRole("list", { name: "Options" });
+const below = async (upper: Locator, lower: Locator) => {
+	const [top, bottom] = [await upper.boundingBox(), await lower.boundingBox()];
+	return bottom!.y >= top!.y + top!.height;
+};
+
+/** Sends an answer and stops the clock inside the moment its card shows. */
+async function send(page: Page, choice: string, note?: string) {
+	await panel(page).getByRole("button", { name: choice, exact: true }).click();
+	if (note) await panel(page).getByRole("textbox").fill(note);
+	await page.clock.pauseAt(await page.evaluate(() => Date.now() + 5_000));
+	await panel(page).getByRole("button", { name: /^Send/ }).click();
+	await expect(async () => {
+		await page.clock.runFor(20);
+		await expect(card(page)).toBeVisible({ timeout: 250 });
+	}).toPass();
+}
+
+/** Lets the card's moment pass, then the page's own time run again. */
+async function letCardPass(page: Page) {
+	await page.clock.runFor(1100);
+	await page.clock.resume();
+}
+
+test("decisions: a saved answer is one card beside its counter, and the next question follows @P0", async ({ page }) => {
+	await openAnswering(page, askedBy(["Which empty state?", "Which delivery window?"]));
+	await send(page, "Review Show suggestions");
+	await expect(card(page)).toHaveText(/^Answer saved\s*Show suggestions\s*Delivery to Atlas on Studio is pending\.$/);
+	await expect(card(page).getByRole("heading", { name: "Answer saved" })).toBeFocused();
+	await expect(choices(page)).toHaveCount(0);
+	const counter = panel(page).getByText("1/2", { exact: true });
+	await expect(counter).toBeInViewport({ ratio: 1 });
+	expect(await below(counter, card(page))).toBe(true);
+	for (const name of ["Change answer", "Record the outcome yourself"]) {
+		expect(await below(card(page), panel(page).getByRole("button", { name }))).toBe(true);
+	}
+
+	await letCardPass(page);
+	await expect(panel(page).getByRole("heading", { level: 2 })).toHaveText("Which delivery window?");
+	await expect(card(page)).toHaveCount(0);
+	await expect(panel(page).getByText("2/2", { exact: true })).toBeVisible();
+	await send(page, "Something else", "Any day but Friday");
+	await expect(card(page)).toHaveText(/^Answer saved\s*Any day but Friday\s*Delivery to Atlas on Studio is pending\.$/);
+	await expect(panel(page).getByText("2/2", { exact: true })).toBeVisible();
+	await letCardPass(page);
+	await expect(page.getByRole("heading", { level: 2, name: "Nothing needs you" })).toBeVisible();
+});
+
+test("decisions: the saved card follows its answer until the outcome is recorded @P0", async ({ page }) => {
+	const calls = askedBy(["Which empty state?"]);
+	await openAnswering(page, calls);
+	await panel(page).getByRole("button", { name: "Keep open" }).click();
+	await panel(page).getByRole("button", { name: "Review Show suggestions" }).click();
+	await panel(page).getByRole("button", { name: "Send to Atlas" }).click();
+	await expect(card(page)).toContainText("Delivery to Atlas on Studio is pending.");
+	await changeCall(page, calls[0]!, { delivery: "sent", deliveredToName: "Atlas" });
+	await expect(card(page)).toHaveText(/^Answer saved\s*Show suggestions\s*Sent to Atlas$/);
+
+	await panel(page).getByRole("button", { name: "Change answer" }).click();
+	await expect(card(page)).toHaveCount(0);
+	await panel(page).getByRole("button", { name: "Choose: Keep the empty state" }).click();
+	await expect(card(page)).toHaveText(/^Answer saved\s*Keep the empty state\s*Delivery to Atlas on Studio is pending\.$/);
+
+	await panel(page).getByRole("button", { name: "Record the outcome yourself" }).click();
+	await panel(page).getByRole("textbox", { name: "What happened" }).fill("The filter shipped");
+	await panel(page).getByRole("button", { name: "Record outcome" }).click();
+	const outcome = panel(page).getByRole("region", { name: "Outcome" });
+	await expect(outcome).toContainText("The filter shipped");
+	expect(await below(card(page), outcome)).toBe(true);
+	await expect(choices(page)).toHaveCount(0);
+	await expect(panel(page).getByText("1/1", { exact: true })).toBeVisible();
+});
+
+test("decisions: a long answer and note wrap inside the saved card on a narrow window @P0", async ({ page }) => {
+	const [call] = askedBy(["Which empty state?"]);
+	const label = "KeepTheEmptyStateForEveryShopAndLanguage".repeat(3);
+	await openAnswering(page, [{ ...call!, options: [{ label, consequence: "The filter ships today." }, call!.options[1]!] }], { width: 390 });
+	await panel(page).getByRole("button", { name: `Review ${label}` }).click();
+	await panel(page).getByRole("button", { name: "Add a note (optional)" }).click();
+	await panel(page).getByRole("textbox").fill("NoSpacesInThisNote".repeat(8));
+	await panel(page).getByRole("button", { name: "Send to Atlas" }).click();
+	await expect(card(page)).toBeVisible();
+	expect(await card(page).evaluate((element) => [...element.querySelectorAll("*")].every((child) => child.scrollWidth <= element.clientWidth))).toBe(true);
+	await expect(panel(page).getByText("1/1", { exact: true })).toBeInViewport({ ratio: 1 });
+});
+
+test("decisions: beside the board an answered request keeps its options and receipt @P0", async ({ page }) => {
+	await openAnswering(page, askedBy(["Which empty state?", "Which delivery window?"]));
+	await send(page, "Review Show suggestions");
+	await page.clock.resume();
+	await expect(queue(page)).toBeVisible();
+	await page.goto("/#/decisions?call=Q1");
+	await expect(choices(page).getByText("Chosen", { exact: true })).toBeVisible();
+	await expect(panel(page).getByText("Not delivered yet")).toBeVisible();
+	await expect(card(page)).toHaveCount(0);
+});
