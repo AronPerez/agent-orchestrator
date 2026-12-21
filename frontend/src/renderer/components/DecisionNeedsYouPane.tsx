@@ -5,9 +5,13 @@ import { DECISION_NEEDS_LIST_WIDTH_STORAGE_KEY } from "../lib/decision-needs-lis
 import { cn } from "../lib/utils";
 import { ResizeHandle } from "./ResizeHandle";
 
-/** The list's limits beside a request. The pane's min-w-70 and max-w-11/20 say the same. */
+/** The list's limits beside a request. */
 const MIN_WIDTH_PX = 280;
 const MAX_SHARE = 0.55;
+/** 40% until someone drags it, inside the same limits (280px and 55%). */
+const LIST_WIDTH_CLASS = "w-(--decision-needs-list-w,40%) min-w-70 max-w-11/20";
+/** The folded list: 48px, just its button. */
+const STRIP_WIDTH_CLASS = "w-12";
 
 /**
  * The Needs you list's side of the page. Alone it fills the page; beside a
@@ -55,7 +59,7 @@ export function DecisionNeedsYouPane({
 			className={cn(
 				"relative flex min-h-0 flex-col",
 				beside ? "shrink-0 border-r border-border" : "min-w-0 flex-1",
-				beside && (strip ? "w-12" : "w-(--decision-needs-list-w,40%) min-w-70 max-w-11/20"),
+				beside && (strip ? STRIP_WIDTH_CLASS : LIST_WIDTH_CLASS),
 			)}
 		>
 			{beside ? <div className={cn("flex h-9 shrink-0 items-center border-b border-border px-2", strip ? "justify-center" : "justify-end")}>{toggle}</div> : null}

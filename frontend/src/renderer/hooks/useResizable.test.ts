@@ -294,6 +294,30 @@ describe("useResizable", () => {
 		});
 	});
 
+	it("still resizes, and finishes the drag, when this computer cannot save the width", () => {
+		const { result } = renderHook(() =>
+			useResizable({ cssVar: "--test-resizable-w", storageKey: "test-resizable-w", defaultWidth: 200, min: 100, max: 400, edge: "right" }),
+		);
+		const full = vi.spyOn(window.localStorage, "setItem").mockImplementation(() => { throw new Error("full"); });
+		const thrown: unknown[] = [];
+		const onError = (event: ErrorEvent) => { event.preventDefault(); thrown.push(event.error); };
+		window.addEventListener("error", onError);
+		try {
+			press(result, 100);
+			pointer("pointermove", 150);
+			pointer("pointerup", 150);
+			expect(full).toHaveBeenCalledWith("test-resizable-w", "250");
+			expect(widthVar()).toBe("250px");
+			// The drag is over: a later move leaves the width alone.
+			pointer("pointermove", 300);
+			expect(widthVar()).toBe("250px");
+			expect(thrown).toEqual([]);
+		} finally {
+			window.removeEventListener("error", onError);
+			full.mockRestore();
+		}
+	});
+
 	it("leaves an unset width to the stylesheet until it is resized, and again after a reset", () => {
 		const { result } = renderHook(() =>
 			useResizable({ cssVar: "--test-resizable-w", storageKey: "test-resizable-w", min: 100, max: 400, edge: "right" }),

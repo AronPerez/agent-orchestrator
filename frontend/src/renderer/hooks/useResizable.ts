@@ -5,6 +5,25 @@ type ResizableConstraint = number | (() => number);
 /** How far one arrow key moves the edge. */
 const KEYBOARD_STEP_PX = 24;
 
+/** The saved width, or undefined when there is none or this computer keeps none. */
+function readWidth(storageKey: string): number | undefined {
+	try {
+		const saved = Number(window.localStorage.getItem(storageKey));
+		return Number.isFinite(saved) && saved > 0 ? saved : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+function writeWidth(storageKey: string, width: number | undefined): void {
+	try {
+		if (width === undefined) window.localStorage.removeItem(storageKey);
+		else window.localStorage.setItem(storageKey, String(width));
+	} catch {
+		// The width still holds for this visit.
+	}
+}
+
 interface UseResizableOptions {
 	/** CSS custom property to drive, e.g. "--ao-sidebar-w". */
 	cssVar: string;
@@ -125,7 +144,7 @@ export function useResizable({
 
 	const save = useCallback(() => {
 		preferredWidthRef.current = widthRef.current;
-		window.localStorage.setItem(storageKey, String(widthRef.current));
+		writeWidth(storageKey, widthRef.current);
 	}, [storageKey]);
 
 	const applyOnFrame = useCallback(
@@ -155,8 +174,7 @@ export function useResizable({
 	// Restore persisted width before first paint so the sidebar does not appear
 	// at the default width on reload and then jump/animate to the stored width.
 	useLayoutEffect(() => {
-		const saved = Number(window.localStorage.getItem(storageKey));
-		const restored = Number.isFinite(saved) && saved > 0 ? saved : defaultWidth;
+		const restored = readWidth(storageKey) ?? defaultWidth;
 		preferredWidthRef.current = restored === undefined || restoreMin === undefined ? restored : Math.max(restoreMin, restored);
 		if (preferredWidthRef.current === undefined) clear();
 		else apply(preferredWidthRef.current);
@@ -314,13 +332,9 @@ export function useResizable({
 	/** Double-click the handle to reset to the default width. */
 	const onDoubleClick = useCallback(() => {
 		preferredWidthRef.current = defaultWidth;
-		if (defaultWidth === undefined) {
-			clear();
-			window.localStorage.removeItem(storageKey);
-			return;
-		}
-		apply(defaultWidth);
-		window.localStorage.setItem(storageKey, String(defaultWidth));
+		if (defaultWidth === undefined) clear();
+		else apply(defaultWidth);
+		writeWidth(storageKey, defaultWidth);
 	}, [apply, clear, defaultWidth, storageKey]);
 
 	return { onKeyDown, onPointerDown, onCollapsedPointerDown, onDoubleClick, reclamp };

@@ -91,6 +91,13 @@ test("decisions: a hidden Needs you list is a strip, stays hidden, and comes bac
 	await isOpen(page, 2);
 	await drag(page, -100);
 	const dragged = await paneWidth(page);
+	expect(Math.abs(dragged - (await splitWidth(page) * 0.4 - 100))).toBeLessThanOrEqual(1);
+
+	// In the same visit, and again after a reload below.
+	await hide(page).click();
+	await expectPane(page, STRIP);
+	await show(page).click();
+	await expectPane(page, dragged);
 
 	await hide(page).focus();
 	await page.keyboard.press("Enter");
@@ -184,6 +191,8 @@ test("decisions: a list nobody dragged stays at 40% of any window, and a double-
 		await page.setViewportSize({ width, height: 900 });
 		await expect.poll(async () => Math.abs(await paneWidth(page) - await splitWidth(page) * 0.4)).toBeLessThanOrEqual(1);
 	}
+	// Only a person's own resize is saved: not the first layout, nor a new window size.
+	expect(await page.evaluate(() => Object.keys(localStorage).filter((key) => key.includes("needs-list")))).toEqual([]);
 	await drag(page, -100);
 	await divider(page).dblclick();
 	await expectPane(page, await splitWidth(page) * 0.4);
@@ -201,6 +210,8 @@ test("decisions: the hide button stays put while a long list scrolls, and showin
 	await expect(openButton(page, 120)).toBeInViewport({ ratio: 1 });
 	await expect(hide(page)).toBeInViewport({ ratio: 1 });
 	await drag(page, -900);
+	await expect(openButton(page, 120)).toBeInViewport({ ratio: 1 });
+	await drag(page, 1_000);
 	await expect(openButton(page, 120)).toBeInViewport({ ratio: 1 });
 	await hide(page).click();
 	await expect(queue(page)).toBeHidden();

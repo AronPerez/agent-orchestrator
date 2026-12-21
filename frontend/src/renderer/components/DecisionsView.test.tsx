@@ -506,9 +506,10 @@ describe("DecisionsView", () => {
 
 			it("still hides when this computer cannot save it", async () => {
 				await opened();
-				const save = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("full"); });
+				const save = vi.spyOn(window.localStorage, "setItem").mockImplementation(() => { throw new Error("full"); });
 				try {
 					await userEvent.click(hide()!);
+					expect(save).toHaveBeenCalled();
 					expect(show()).toBeInTheDocument();
 				} finally { save.mockRestore(); }
 			});
