@@ -10,6 +10,7 @@ import {
 	cacheAgentReadiness,
 	ensureAgentReadiness,
 } from "./useAgentReadinessQuery";
+import { localHostIdentityQueryKey } from "./useLocalHostId";
 import { systemRequirementsQueryKey } from "./useSystemRequirementsGate";
 
 const STATUS_REFRESH_MS = 2_000;
@@ -32,6 +33,7 @@ export function useDaemonStatus(queryClient: QueryClient = defaultQueryClient) {
 		let stopTransport: () => void = () => undefined;
 		let refreshTimer: ReturnType<typeof setTimeout> | undefined;
 		let statusVersion = 0;
+		let lastReady: DaemonStatus | undefined;
 
 		const clearRefresh = () => {
 			if (refreshTimer) {
@@ -91,6 +93,13 @@ export function useDaemonStatus(queryClient: QueryClient = defaultQueryClient) {
 			} else {
 				applyDaemonStatus(nextStatus);
 				scheduleRefresh();
+			}
+			if (nextStatus.state === "ready") {
+				// After REST points at the new daemon, so mounted readers ask it. The
+				// same daemon coming back keeps its machine id.
+				const replaced = lastReady && (lastReady.pid !== nextStatus.pid || lastReady.port !== nextStatus.port);
+				lastReady = nextStatus;
+				if (replaced) void queryClient.resetQueries({ queryKey: localHostIdentityQueryKey, exact: true });
 			}
 			// The 10s poll returns a fresh object every time. Keep the previous one
 			// when nothing changed so the shell context (and every useShell()

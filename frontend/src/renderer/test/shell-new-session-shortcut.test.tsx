@@ -1999,6 +1999,62 @@ describe("shell session deep links", () => {
 		expect(useUiStore.getState().workspaceFileOpenRequest).toMatchObject({ sessionId: "sess-1", path: "report.md", hostId: "box-b", source: "artifact" });
 	});
 
+	it("refuses a qualified link when only another connected machine has the session", async () => {
+		vi.mocked(useLocalHostId).mockReturnValue("h_local");
+		shellMocks.state.remoteHostsState = { hosts: [{ hostId: "box-a", status: "connected" }, { hostId: "box-b", status: "connected" }], listed: true, settled: true, refresh: async () => undefined };
+		shellMocks.state.remoteLoadedProjectHostIds = ["box-a", "box-b"];
+		shellMocks.state.remoteLoadedSessionHostIds = ["box-a", "box-b"];
+		shellMocks.state.remoteWorkspaces = [
+			{ id: "proj-remote", hostId: "box-a", sessions: [] },
+			{ id: "proj-remote", hostId: "box-b", sessions: [{ id: "sess-remote", status: "working" }] },
+		] as unknown as WorkspaceSummary[];
+		await renderShellWithReadyDaemon();
+		emitSessionDeepLink("ao-app://sessions/proj-remote/sess-remote?host=box-a");
+		expect(shellMocks.navigate).not.toHaveBeenCalled();
+		expect(useUiStore.getState().globalToast?.title).toContain("Session not found");
+	});
+
+	it.each(["h_local", "box-b"])("holds a qualified link until the machine list settles, then opens it: %s", async (hostId) => {
+		vi.mocked(useLocalHostId).mockReturnValue("h_local");
+		shellMocks.state.remoteHostsState = { hosts: [], listed: false, settled: false, refresh: async () => undefined };
+		const view = await renderShellWithReadyDaemon();
+		emitSessionDeepLink(`ao-app://sessions/proj-1/sess-1?host=${hostId}`);
+		expect(shellMocks.navigate).not.toHaveBeenCalled();
+		expect(useUiStore.getState().globalToast).toBeNull();
+
+		shellMocks.state.remoteHostsState = { hosts: [{ hostId: "box-b", status: "connected" }], listed: true, settled: true, refresh: async () => undefined };
+		shellMocks.state.remoteLoadedProjectHostIds = ["box-b"];
+		shellMocks.state.remoteLoadedSessionHostIds = ["box-b"];
+		shellMocks.state.remoteWorkspaces = [{ id: "proj-1", hostId: "box-b", sessions: [{ id: "sess-1", status: "working" }] }] as unknown as WorkspaceSummary[];
+		await act(async () => view.rerender(<Suspense fallback={null}><ShellRoute /></Suspense>));
+		expect(shellMocks.navigate).toHaveBeenCalledTimes(1);
+		expect(shellMocks.navigate).toHaveBeenCalledWith(hostId === "h_local" ? {
+			to: "/projects/$projectId/sessions/$sessionId", params: { projectId: "proj-1", sessionId: "sess-1" },
+		} : {
+			to: "/host/$hostId/project/$projectId/session/$sessionId", params: { hostId, projectId: "proj-1", sessionId: "sess-1" },
+		});
+		expect(useUiStore.getState().globalToast).toBeNull();
+	});
+
+	it("holds a qualified local link until this computer's own sessions load, then opens it", async () => {
+		vi.mocked(useLocalHostId).mockReturnValue("h_local");
+		// A cached empty page is already green; only the startup fetch confirms it.
+		setWorkspaces([]);
+		let confirmStartup!: () => void;
+		shellMocks.queryClient.fetchQuery.mockImplementation(() => new Promise<void>((resolve) => { confirmStartup = resolve; }));
+		await renderShellWithReadyDaemon();
+		emitSessionDeepLink("ao-app://sessions/proj-1/sess-1?host=h_local");
+		expect(shellMocks.navigate).not.toHaveBeenCalled();
+		expect(useUiStore.getState().globalToast).toBeNull();
+
+		setWorkspaces(workspaces);
+		await act(async () => confirmStartup());
+		expect(shellMocks.navigate).toHaveBeenCalledWith({
+			to: "/projects/$projectId/sessions/$sessionId", params: { projectId: "proj-1", sessionId: "sess-1" },
+		});
+		expect(useUiStore.getState().globalToast).toBeNull();
+	});
+
 	it("never substitutes a cached Cloud session for a qualified local miss", async () => {
 		vi.mocked(useLocalHostId).mockReturnValue("h_local");
 		setWorkspaces([{ id: "proj-1", kind: "cloud", cloudOrgId: "org-1", sessions: [{ id: "sess-1" }] }] as unknown as WorkspaceSummary[]);
