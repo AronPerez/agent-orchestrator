@@ -86,9 +86,9 @@ type Deliverer struct {
 type answerWait struct {
 	// busySince is the first of an unbroken run of busy refusals. Operations that
 	// follow each other between two passes count as one wait.
-	busySince     time.Time
-	limitLogged   bool
-	stoppedLogged bool
+	busySince   time.Time
+	limitLogged bool
+	heldLogged  bool
 }
 
 // NewDeliverer constructs an idle decision answer deliverer.
@@ -294,7 +294,8 @@ func (d *Deliverer) deliver(ctx context.Context, call domain.DecisionCall) (bool
 		delete(d.waits, call.StandingEntryID)
 	} else {
 		err = d.messenger.DeliverAsPerson(ctx, owner.ID, DeliveryMessage(call, NoHandover), call.StandingEntryID, d.now().UTC())
-		outlasted := d.operationOutlasted(call, err)
+		dismissed := call.StandingKind == domain.DecisionKindDismissed
+		outlasted := !dismissed && d.operationOutlasted(call, err)
 		switch {
 		case err == nil:
 			if !d.applyPlanFirstAnswer(ctx, owner, call) {
@@ -304,6 +305,12 @@ func (d *Deliverer) deliver(ctx context.Context, call domain.DecisionCall) (bool
 				ForEntry: call.StandingEntryID, Status: domain.DecisionDeliveredSent,
 				SessionID: owner.ID, SessionName: sessionName(owner),
 			}), true
+		case dismissed && (errors.Is(err, ErrSessionEnded) || errors.Is(err, ErrSessionBusy)):
+			// Nothing has to be carried out after a dismissal, so only the owner
+			// needs it. It waits without a limit until the owner can take it or
+			// is terminated.
+			d.logHeldDismissal(call, err)
+			return true, false
 		case errors.Is(err, ErrSessionEnded), outlasted:
 			// A stopped plan-first worker is resumable. Keep the answer pending
 			// instead of delivering it elsewhere (or recording no_session), so
@@ -483,11 +490,24 @@ func (d *Deliverer) operationOutlasted(call domain.DecisionCall, err error) bool
 
 func (d *Deliverer) logWaiting(call domain.DecisionCall) {
 	wait := d.waitFor(call)
-	if wait.stoppedLogged || wait.limitLogged {
+	if wait.heldLogged || wait.limitLogged {
 		return
 	}
-	wait.stoppedLogged = true
+	wait.heldLogged = true
 	d.log.Warn("decision answer waits for its stopped session", "call", call.ID, "session", call.Raised.OwnerSessionID)
+}
+
+// logHeldDismissal logs once per entry, whether its owner is busy, stopped or
+// moves between the two.
+func (d *Deliverer) logHeldDismissal(call domain.DecisionCall, err error) {
+	if !errors.Is(err, ErrSessionBusy) {
+		d.logWaiting(call)
+		return
+	}
+	if wait := d.waitFor(call); !wait.heldLogged {
+		wait.heldLogged = true
+		d.logFailure(call.ID, "send to owner", err)
+	}
 }
 
 func (d *Deliverer) waitFor(call domain.DecisionCall) *answerWait {
