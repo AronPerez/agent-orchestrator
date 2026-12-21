@@ -56,6 +56,11 @@ func TestDecisionMessengerSendsAsThePersonAndNamesEndedSessions(t *testing.T) {
 		t.Fatalf("DeliverAsPerson(resuming) = %v, want transient ErrResumeInProgress", err)
 	}
 
+	sender.err = fmt.Errorf("send failed: %w", sessionmanager.ErrOperationInProgress)
+	if err := messenger.DeliverAsPerson(context.Background(), "w-1", "hello", "dent-1", at); !errors.Is(err, sessionmanager.ErrOperationInProgress) || errors.Is(err, decisionsvc.ErrSessionEnded) {
+		t.Fatalf("DeliverAsPerson(changing) = %v, want transient ErrOperationInProgress", err)
+	}
+
 	sender.err = fmt.Errorf("send failed: %w", sessionmanager.ErrDeliveryUnconfirmed)
 	if err := messenger.DeliverAsPerson(context.Background(), "w-1", "hello", "dent-1", at); !errors.Is(err, ports.ErrDeliveryUnconfirmed) || errors.Is(err, decisionsvc.ErrSessionEnded) {
 		t.Fatalf("DeliverAsPerson(unconfirmed) = %v, want ambiguous ErrDeliveryUnconfirmed", err)

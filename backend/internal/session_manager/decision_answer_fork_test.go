@@ -87,6 +87,7 @@ func TestDeliverDecisionAnswerToAnExitedSessionDependsOnTheOperationInProgress(t
 		agentOperationReconcile:         ErrOperationInProgress,
 		agentOperationRestore:           ErrOperationInProgress,
 		agentOperationHibernate:         ErrOperationInProgress,
+		agentOperationKill:              ErrOperationInProgress,
 	} {
 		t.Run("operation="+string(operation), func(t *testing.T) {
 			launcher := &recordingLauncher{}
