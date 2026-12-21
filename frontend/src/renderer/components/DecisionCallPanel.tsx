@@ -7,7 +7,7 @@ import { useDecisionMachine } from "../hooks/useDecisionSessionTarget";
 import { apiErrorRequestId } from "../lib/api-client";
 import type { DecisionCall, DecisionHistoryEntry } from "../lib/decision-inbox";
 import { decisionMaterial, decisionTextParts, type DecisionTextPart } from "../lib/decision-references";
-import { decisionSessionTarget, type DecisionMachine, type DecisionWorkspaceSource } from "../lib/decision-session-target";
+import { decisionSessionAlive, decisionSessionTarget, type DecisionMachine, type DecisionWorkspaceSource } from "../lib/decision-session-target";
 import { decisionSyncKey, fetchDecisionSyncStatus, originFreshness, type DecisionSyncStatus } from "../lib/decision-sync";
 import { isWebLink, openLinkInSystemBrowser } from "../lib/external-link-policy";
 import { formatTimeCompact } from "../lib/format-time";
@@ -291,7 +291,7 @@ function DecisionCallDetail({ call, history, layout, position, onRecheck, onAnsw
 	const recipientEnded = recipient.kind === "missing" || (recipient.kind === "open" && recipient.terminated);
 	// In the view that reviews before sending, an answered call is one card: what was answered and where the answer is now.
 	const savedDelivery = reviewFirstAnswer && decisionAnswerStands(call)
-		? savedDeliveryText(call, { sync: syncStatus, machine: machineName(call.hostId), recipientEnded, locale: i18n.language }, t)
+		? savedDeliveryText(call, { sync: syncStatus, machine: machineName(call.hostId), recipientAlive: decisionSessionAlive(machine, call.ownerSessionId), locale: i18n.language }, t)
 		: undefined;
 	const showsSaved = savedDelivery !== undefined;
 	// Both take the context off the page: the review shows it above the choices, and so does changing a saved answer.

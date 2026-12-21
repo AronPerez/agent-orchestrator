@@ -53,7 +53,7 @@ const waiting: DecisionCall = {
 };
 const saved: DecisionCall = { ...waiting, state: "in_progress", stateLabel: "In progress", choice: "option", option: 2, chosenLabel: "Show suggestions", delivery: "pending", answeredAt: "2026-11-18T10:00:00Z", standingEntryId: "dent_1" };
 const PENDING = "Delivery to Catalogue on Studio is pending.";
-const requester = (isTerminated: boolean): DecisionMachine => ({ kind: "ready", host: "local", workspaces: [{ id: "shop", sessions: [{ id: "w-1", isTerminated }] }] });
+const requester = (isTerminated: boolean, status = "idle"): DecisionMachine => ({ kind: "ready", host: "local", workspaces: [{ id: "shop", sessions: [{ id: "w-1", isTerminated, status }] }] });
 
 /** The daemon's reads: the board, one call by id, and the sync status of the computer in use. */
 function serve(calls: DecisionCall[], sync: Partial<DecisionSyncStatus> = {}) {
@@ -117,6 +117,10 @@ describe("the Answer saved card", () => {
 		["on its way to the requester", {}, requester(false), PENDING],
 		["not delivered while the requester has stopped", {}, requester(true), "Not delivered yet"],
 		["not delivered while the requester is gone", {}, { kind: "ready", host: "local", workspaces: [{ id: "shop", sessions: [] }] }, "Not delivered yet"],
+		["not delivered while the requester's agent has exited", {}, requester(false, "exited"), "Not delivered yet"],
+		["not delivered while the session list loads", {}, { kind: "checking" }, "Not delivered yet"],
+		["not delivered while the session list cannot be read", {}, { kind: "error" }, "Not delivered yet"],
+		["not delivered while the requester's machine is out of reach", {}, { kind: "offline", machine: "Studio" }, "Not delivered yet"],
 		["delivered to the requester", { delivery: "sent", deliveredToName: "Catalogue" }, requester(false), "Sent to Catalogue"],
 		["delivered to the project's orchestrator instead", { delivery: "sent", deliveredToName: "Shop orchestrator", deliveredFallback: true }, requester(true), "Sent to Shop orchestrator instead"],
 		["left with no session to take it", { delivery: "no_session" }, requester(true), "No session to carry this out"],
@@ -191,6 +195,20 @@ describe("the Answer saved card", () => {
 		callView();
 		await send("Show suggestions", saved);
 		expect(within(await card()).getByRole("heading", { name: "Answer saved" })).toHaveFocus();
+	});
+
+	it("leaves focus where the person has already moved it", async () => {
+		serve([waiting]);
+		renderWith(<><input aria-label="Elsewhere" /><DecisionCallPanel callId="dec_1" layout="page" reviewFirstAnswer /></>);
+		await userEvent.click(await screen.findByRole("button", { name: "Review Show suggestions" }));
+		let answered = (_result: { data: DecisionCall }) => {};
+		postMock.mockReturnValue(new Promise((resolve) => { answered = resolve; }));
+		await userEvent.click(screen.getByRole("button", { name: "Send to Catalogue" }));
+		await userEvent.click(screen.getByRole("textbox", { name: "Elsewhere" }));
+		serve([saved]);
+		await act(async () => answered({ data: saved }));
+		await card();
+		expect(screen.getByRole("textbox", { name: "Elsewhere" })).toHaveFocus();
 	});
 
 	it("does not take focus when an answered call is opened", async () => {

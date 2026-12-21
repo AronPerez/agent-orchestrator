@@ -90,6 +90,12 @@ export function decisionSessionTarget(machine: DecisionMachine, sessionId: strin
 	};
 }
 
+/** True only when the session is known to be able to take a message: found, not terminated, and its agent has not exited. */
+export function decisionSessionAlive(machine: DecisionMachine, sessionId: string): boolean {
+	const target = decisionSessionTarget(machine, sessionId);
+	return target.kind === "open" && !target.terminated && findDecisionSession(machine, sessionId)?.session.status !== "exited";
+}
+
 /**
  * The sessions that spawned this one, from the top down, on the same machine.
  * A parent on another installation, or one this machine no longer lists, ends

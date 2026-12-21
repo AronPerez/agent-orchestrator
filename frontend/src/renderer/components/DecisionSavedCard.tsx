@@ -24,13 +24,13 @@ export function decisionAnswerStands(call: DecisionCall): boolean {
 /** Where a saved answer is now. On its way, it says who it is going to and on which machine. */
 export function savedDeliveryText(
 	call: DecisionCall,
-	{ sync, machine, recipientEnded, locale }: { sync: DecisionSyncStatus | undefined; machine: string; recipientEnded: boolean; locale: string },
+	{ sync, machine, recipientAlive, locale }: { sync: DecisionSyncStatus | undefined; machine: string; recipientAlive: boolean; locale: string },
 	t: TFunction,
 ): string {
 	const settled = call.delivery === "sent" || call.delivery === "no_session";
 	if (!settled && sync?.hostId && call.hostId && call.hostId !== sync.hostId) return pendingRemoteStatusText(call.hostId, sync, Date.now(), locale, t);
-	// With the requester gone the answer may go to someone else, so no line names who will get it.
-	if (settled || recipientEnded) return answerDeliveryText(call, t);
+	// Unless the requester is known to be alive the answer may go to someone else, so no line names who will get it.
+	if (settled || !recipientAlive) return answerDeliveryText(call, t);
 	return t("decisions.saved.deliveryPending", { session: shortSessionName(call.ownerSessionName || call.ownerSessionId), machine });
 }
 
