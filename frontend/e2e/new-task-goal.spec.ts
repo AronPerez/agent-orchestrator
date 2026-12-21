@@ -36,6 +36,8 @@ test("a new task sends the goal and time limit picked under it @T0", async ({ pa
 	expect(requests).toHaveLength(1);
 	expect(requests[0]).toMatchObject({ brief: "Add a size filter", goal: "Ship the size filter", timeboxSeconds: 7200 });
 
+	// The address changes before the session's page is drawn; leave only once it is.
+	await expect(page.getByText("Next message you send will be queued")).toBeVisible();
 	await page.goto("/#/new?project=storefront");
 	await expect(goalButton).toBeVisible();
 	await expect(goal).toBeHidden();
