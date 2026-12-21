@@ -24,11 +24,11 @@ import { Pressable } from "./ui/pressable";
 
 /** The most later calls one search reads; the daemon caps any search at 100. */
 const LATER_SEARCH_LIMIT = 20;
-const ROW = "-mx-1.5 flex min-w-0 items-start gap-1.5 self-stretch rounded-sm px-1.5 py-1 text-left transition-colors hover:bg-interactive-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring";
+const ROW = "-mx-1.5 flex min-w-0 items-start gap-1.5 self-stretch rounded-(--radius-control) px-1.5 py-1 text-left transition-colors hover:bg-interactive-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring";
 const STATIC_ROW = "flex min-w-0 items-start gap-1.5 py-1";
 /** A name that opens nothing. */
 const PLAIN_NAME = "min-w-0 break-words text-control text-foreground";
-const NAME = "min-w-0 break-words text-control text-foreground underline decoration-muted-foreground underline-offset-4";
+const NAME = "min-w-0 break-words text-control font-medium text-foreground underline decoration-muted-foreground underline-offset-4";
 
 /** Earlier and later calls say which they are; files, pull requests and links show it by their icon, so only a screen reader is told. */
 function Group({ label, labelShown = false, children }: { label: string; labelShown?: boolean; children: ReactNode }) {
