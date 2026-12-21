@@ -51,6 +51,7 @@ export function DecisionNeedsYouPane({
 		max: maxWidth,
 		edge: "right",
 		reclampOnWindowResize: true,
+		bestEffortStorage: true,
 	});
 	return (
 		<main
@@ -93,10 +94,8 @@ function Divider({ paneRef, maxWidth, ...handlers }: {
 		<ResizeHandle
 			edge={() => paneRef.current}
 			side="right"
-			role="separator"
-			tabIndex={0}
+			keyboard
 			aria-label={t("decisions.needsYou.resizeList")}
-			aria-orientation="vertical"
 			aria-valuemin={MIN_WIDTH_PX}
 			aria-valuemax={width.max}
 			aria-valuenow={width.now}

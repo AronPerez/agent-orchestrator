@@ -9,8 +9,8 @@
  *   nearest to it, so insets, paddings and the hit strip's own offset can never pull the
  *   line off the edge. It is wider than the hairline so it reads over it, and straddles
  *   it evenly. Without an edge it falls back to the strip's center.
- * - A handle the keyboard can move (role="separator", tabIndex) shows the same line, in the
- *   focus color, while it has keyboard focus.
+ * - For the pointer alone unless a caller sets `keyboard`: then it is a focusable divider and
+ *   shows the same line, solid in the focus color, while it has keyboard focus.
  * - useResizable is the ONLY width integrator; this strip just forwards pointer events.
  */
 import { useRef } from "react";
@@ -28,6 +28,8 @@ type ResizeHandleProps = React.HTMLAttributes<HTMLDivElement> & {
 	 * border; return null to fall back to it.
 	 */
 	lineCenter?: () => number | null;
+	/** Make the strip a divider the keyboard can reach; the caller also passes a name and `onKeyDown`. */
+	keyboard?: boolean;
 };
 
 /** A panel's border is a 1px hairline. */
@@ -61,7 +63,7 @@ export function resizeLineSpan(handle: Pick<DOMRect, "top" | "bottom">, edge: Pi
 	};
 }
 
-export function ResizeHandle({ className, side, edge, span: panelSpan, lineCenter, onPointerEnter, onFocus, ...props }: ResizeHandleProps) {
+export function ResizeHandle({ className, side, edge, span: panelSpan, lineCenter, keyboard = false, onPointerEnter, onFocus, ...props }: ResizeHandleProps) {
 	const lineRef = useRef<HTMLSpanElement>(null);
 	// Measured as the line appears, so it follows the edge wherever layout put it.
 	const placeLine = (element: HTMLElement) => {
@@ -78,11 +80,13 @@ export function ResizeHandle({ className, side, edge, span: panelSpan, lineCente
 	};
 	return (
 		<div
+			{...(keyboard ? { role: "separator", "aria-orientation": "vertical" as const, tabIndex: 0 } : {})}
 			data-side={side}
 			data-slot="resize-handle"
 			data-testid="resize-handle"
 			className={cn(
-				"group/resize absolute inset-y-0 z-[5] w-[length:var(--size-resize-handle)] cursor-col-resize touch-none focus-visible:outline-none",
+				"group/resize absolute inset-y-0 z-[5] w-[length:var(--size-resize-handle)] cursor-col-resize touch-none",
+				keyboard && "focus-visible:outline-none",
 				side === "right" && "right-[calc(-1*var(--size-resize-handle-offset))]",
 				side === "left" && "left-[calc(-1*var(--size-resize-handle-offset))]",
 				className,
@@ -92,7 +96,7 @@ export function ResizeHandle({ className, side, edge, span: panelSpan, lineCente
 				onPointerEnter?.(event);
 			}}
 			onFocus={(event) => {
-				placeLine(event.currentTarget);
+				if (keyboard) placeLine(event.currentTarget);
 				onFocus?.(event);
 			}}
 			{...props}
@@ -101,8 +105,11 @@ export function ResizeHandle({ className, side, edge, span: panelSpan, lineCente
 				ref={lineRef}
 				aria-hidden="true"
 				data-resize-line=""
-				// oxlint-disable-next-line ao/no-hover-motion, ao/no-decorative-gradient -- the grip's hover line (DESIGN.md §3): it grows in and fades out at both ends; it is an indicator, not a control that moves
-				className="pointer-events-none absolute inset-y-5 left-[calc(50%-1px)] w-0.5 [--resize-line:color-mix(in_oklab,var(--color-foreground)_28%,transparent)] bg-[linear-gradient(to_bottom,transparent,var(--resize-line),transparent)] origin-center scale-y-90 opacity-0 transition-[opacity,scale] duration-fast ease-out group-hover/resize:scale-y-100 group-hover/resize:opacity-100 group-focus-visible/resize:scale-y-100 group-focus-visible/resize:opacity-100 group-focus-visible/resize:bg-ring group-focus-visible/resize:bg-none motion-reduce:transition-none"
+				className={cn(
+					// oxlint-disable-next-line ao/no-hover-motion, ao/no-decorative-gradient -- the grip's hover line (DESIGN.md §3): it grows in and fades out at both ends; it is an indicator, not a control that moves
+					"pointer-events-none absolute inset-y-5 left-[calc(50%-1px)] w-0.5 [--resize-line:color-mix(in_oklab,var(--color-foreground)_28%,transparent)] bg-[linear-gradient(to_bottom,transparent,var(--resize-line),transparent)] origin-center scale-y-90 opacity-0 transition-[opacity,scale] duration-fast ease-out group-hover/resize:scale-y-100 group-hover/resize:opacity-100 motion-reduce:transition-none",
+					keyboard && "group-focus-visible/resize:scale-y-100 group-focus-visible/resize:opacity-100 group-focus-visible/resize:bg-ring group-focus-visible/resize:bg-none",
+				)}
 			/>
 		</div>
 	);

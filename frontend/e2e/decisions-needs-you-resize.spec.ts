@@ -124,7 +124,7 @@ test("decisions: a hidden Needs you list is a strip, stays hidden, and comes bac
 	await expectPane(page, dragged);
 });
 
-test("decisions: a hidden list still opens in full without a request, and hands focus to the request it opens", async ({ page }) => {
+test("decisions: with no request open the list fills the page, even one that was hidden", async ({ page }) => {
 	await openQueue(page, few(), { path: OPEN_Q2 });
 	await isOpen(page, 2);
 	await hide(page).click();
@@ -135,7 +135,13 @@ test("decisions: a hidden list still opens in full without a request, and hands 
 	await expect(hide(page)).toHaveCount(0);
 	await expect(show(page)).toHaveCount(0);
 	await expect(divider(page)).toHaveCount(0);
+});
 
+test("decisions: opening a request with the list hidden moves focus into the request", async ({ page }) => {
+	await openQueue(page, few(), { path: OPEN_Q2 });
+	await isOpen(page, 2);
+	await hide(page).click();
+	await panel(page).getByRole("button", { name: "Close decision" }).click();
 	await openButton(page, 3).focus();
 	await page.keyboard.press("Enter");
 	await isOpen(page, 3);
@@ -184,7 +190,7 @@ test("decisions: a narrower window holds the list to 55%, and widening gives the
 	await expectPane(page, wide);
 });
 
-test("decisions: a list nobody dragged stays at 40% of any window, and a double-click goes back to that", async ({ page }) => {
+test("decisions: a list nobody dragged stays at 40% of any window", async ({ page }) => {
 	await openQueue(page, few(), { path: OPEN_Q2 });
 	await isOpen(page, 2);
 	for (const width of [1728, 1100, 1440]) {
@@ -193,6 +199,11 @@ test("decisions: a list nobody dragged stays at 40% of any window, and a double-
 	}
 	// Only a person's own resize is saved: not the first layout, nor a new window size.
 	expect(await page.evaluate(() => Object.keys(localStorage).filter((key) => key.includes("needs-list")))).toEqual([]);
+});
+
+test("decisions: a double-click on the divider goes back to 40%", async ({ page }) => {
+	await openQueue(page, few(), { path: OPEN_Q2 });
+	await isOpen(page, 2);
 	await drag(page, -100);
 	await divider(page).dblclick();
 	await expectPane(page, await splitWidth(page) * 0.4);
@@ -221,6 +232,26 @@ test("decisions: the hide button stays put while a long list scrolls, and showin
 	await panel(page).getByRole("button", { name: "Close decision" }).click();
 	await expect(openButton(page, 120)).toBeFocused();
 	await expect.poll(() => queue(page).evaluate((list) => list.parentElement!.scrollTop)).toBe(before);
+});
+
+test("decisions: only the list's divider takes the keyboard; the sidebar's grip stays out of the tab order", async ({ page }) => {
+	await openQueue(page, few(), { path: OPEN_Q2 });
+	await isOpen(page, 2);
+	const grip = page.getByTestId("resize-handle").and(page.locator(":not([role=separator])"));
+	await expect(grip).toHaveCount(1);
+	const sidebar = page.locator('[data-slot="sidebar-gap"]');
+	const width = await sidebar.evaluate((element) => element.getBoundingClientRect().width);
+	let dividers = 0;
+	for (let tabs = 0; tabs < 60; tabs++) {
+		await page.keyboard.press("Tab");
+		expect(await grip.evaluate((element) => element === document.activeElement)).toBe(false);
+		if (await divider(page).evaluate((element) => element === document.activeElement)) dividers++;
+	}
+	expect(dividers).toBeGreaterThan(0);
+	await grip.evaluate((element: HTMLElement) => element.focus());
+	await page.keyboard.press("ArrowRight");
+	expect(await sidebar.evaluate((element) => element.getBoundingClientRect().width)).toBe(width);
+	expect(await grip.locator("[data-resize-line]").evaluate((line) => getComputedStyle(line).opacity)).toBe("0");
 });
 
 test("decisions: the List tab and the Board keep their own layout", async ({ page }) => {

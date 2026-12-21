@@ -5,22 +5,13 @@ type ResizableConstraint = number | (() => number);
 /** How far one arrow key moves the edge. */
 const KEYBOARD_STEP_PX = 24;
 
-/** The saved width, or undefined when there is none or this computer keeps none. */
-function readWidth(storageKey: string): number | undefined {
+/** Runs a storage call. Best effort, a failure is let go: the width still holds for this visit. */
+function withStorage<T>(bestEffort: boolean, call: () => T): T | undefined {
+	if (!bestEffort) return call();
 	try {
-		const saved = Number(window.localStorage.getItem(storageKey));
-		return Number.isFinite(saved) && saved > 0 ? saved : undefined;
+		return call();
 	} catch {
 		return undefined;
-	}
-}
-
-function writeWidth(storageKey: string, width: number | undefined): void {
-	try {
-		if (width === undefined) window.localStorage.removeItem(storageKey);
-		else window.localStorage.setItem(storageKey, String(width));
-	} catch {
-		// The width still holds for this visit.
 	}
 }
 
@@ -56,6 +47,8 @@ interface UseResizableOptions {
 	 * resizes count: a sibling panel's spring must not resize this one per frame.
 	 */
 	reclampOnWindowResize?: boolean;
+	/** Resize as usual when this computer cannot read or save the width, instead of throwing. */
+	bestEffortStorage?: boolean;
 	/** Pointer movement needed before a collapsed rail drag expands. */
 	expandDragThreshold?: number;
 }
@@ -88,6 +81,7 @@ export function useResizable({
 	onExpand,
 	restoreMin,
 	reclampOnWindowResize = false,
+	bestEffortStorage = false,
 	expandDragThreshold = 8,
 }: UseResizableOptions) {
 	const widthRef = useRef<number | undefined>(defaultWidth);
@@ -144,8 +138,8 @@ export function useResizable({
 
 	const save = useCallback(() => {
 		preferredWidthRef.current = widthRef.current;
-		writeWidth(storageKey, widthRef.current);
-	}, [storageKey]);
+		withStorage(bestEffortStorage, () => window.localStorage.setItem(storageKey, String(widthRef.current)));
+	}, [bestEffortStorage, storageKey]);
 
 	const applyOnFrame = useCallback(
 		(next: number) => {
@@ -174,7 +168,8 @@ export function useResizable({
 	// Restore persisted width before first paint so the sidebar does not appear
 	// at the default width on reload and then jump/animate to the stored width.
 	useLayoutEffect(() => {
-		const restored = readWidth(storageKey) ?? defaultWidth;
+		const saved = Number(withStorage(bestEffortStorage, () => window.localStorage.getItem(storageKey)));
+		const restored = Number.isFinite(saved) && saved > 0 ? saved : defaultWidth;
 		preferredWidthRef.current = restored === undefined || restoreMin === undefined ? restored : Math.max(restoreMin, restored);
 		if (preferredWidthRef.current === undefined) clear();
 		else apply(preferredWidthRef.current);
@@ -183,7 +178,7 @@ export function useResizable({
 			if (frameRef.current !== null) window.cancelAnimationFrame(frameRef.current);
 			clear();
 		};
-	}, [apply, clear, defaultWidth, restoreMin, storageKey]);
+	}, [apply, bestEffortStorage, clear, defaultWidth, restoreMin, storageKey]);
 
 	// Grow the width back toward the preferred one, and up to a `min` that rose
 	// (a measured floor), within `max`. Grow only, as on a window resize.
@@ -334,8 +329,11 @@ export function useResizable({
 		preferredWidthRef.current = defaultWidth;
 		if (defaultWidth === undefined) clear();
 		else apply(defaultWidth);
-		writeWidth(storageKey, defaultWidth);
-	}, [apply, clear, defaultWidth, storageKey]);
+		withStorage(bestEffortStorage, () => {
+			if (defaultWidth === undefined) window.localStorage.removeItem(storageKey);
+			else window.localStorage.setItem(storageKey, String(defaultWidth));
+		});
+	}, [apply, bestEffortStorage, clear, defaultWidth, storageKey]);
 
 	return { onKeyDown, onPointerDown, onCollapsedPointerDown, onDoubleClick, reclamp };
 }

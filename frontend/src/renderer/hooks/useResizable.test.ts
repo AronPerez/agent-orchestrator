@@ -296,7 +296,7 @@ describe("useResizable", () => {
 
 	it("still resizes, and finishes the drag, when this computer cannot save the width", () => {
 		const { result } = renderHook(() =>
-			useResizable({ cssVar: "--test-resizable-w", storageKey: "test-resizable-w", defaultWidth: 200, min: 100, max: 400, edge: "right" }),
+			useResizable({ cssVar: "--test-resizable-w", storageKey: "test-resizable-w", defaultWidth: 200, min: 100, max: 400, edge: "right", bestEffortStorage: true }),
 		);
 		const full = vi.spyOn(window.localStorage, "setItem").mockImplementation(() => { throw new Error("full"); });
 		const thrown: unknown[] = [];
