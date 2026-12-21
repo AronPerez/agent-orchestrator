@@ -69,6 +69,31 @@ test("a refused task comes back with its goal and time limit @T0", async ({ page
 	]);
 });
 
+test("a start that got no answer is retried with the same goal, time limit and request @T0", async ({ page }) => {
+	const { requests, workerId, task, goalButton, goal, limit, sendButton } = await openNewTask(page, { loseFirstAnswer: true });
+	await task.click();
+	await page.keyboard.type("Add a size filter");
+	await goalButton.click();
+	await page.keyboard.type("Ship the size filter");
+	await limit.click();
+	await page.getByRole("option", { name: "1 hour" }).click();
+	await sendButton.click();
+
+	// It may have started, so the pair can be read but no longer changed.
+	const retry = page.getByRole("button", { name: "Retry message safely", exact: true });
+	await expect(retry).toBeEnabled();
+	await expect(goal).toBeDisabled();
+	await expect(goal).toHaveValue("Ship the size filter");
+	await expect(limit).toBeDisabled();
+	await expect(limit).toHaveText("1 hour");
+
+	await retry.click();
+	await expect(page).toHaveURL(new RegExp(`sessions/${workerId}`));
+	expect(requests).toHaveLength(2);
+	expect(requests[1]).toEqual(requests[0]);
+	expect(requests[1]).toMatchObject({ goal: "Ship the size filter", timeboxSeconds: 3600 });
+});
+
 test("the goal and time limit fit a 640 px window without sideways scroll @T0", async ({ page }) => {
 	await page.setViewportSize({ width: 640, height: 720 });
 	const { goalButton, goal, limit } = await openNewTask(page);
