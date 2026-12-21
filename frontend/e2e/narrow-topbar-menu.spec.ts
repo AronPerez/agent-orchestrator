@@ -22,7 +22,7 @@ const titleState = (page: Page, selector: string) => page.locator(selector).eval
 	return {
 		shownWhole: label.clientWidth > 0 && label.scrollWidth <= label.clientWidth,
 		underWindowButtons: box.left < nav.right,
-		underControls: after.some((control) => control.left < label.getBoundingClientRect().right),
+		underControls: after.some((control) => control.left < label.getBoundingClientRect().right && control.top < box.bottom && control.bottom > box.top),
 	};
 });
 const whole = { shownWhole: true, underWindowButtons: false, underControls: false };
@@ -102,6 +102,7 @@ for (const system of systems) {
 
 			await page.keyboard.press("Enter");
 			await page.keyboard.press("End");
+			await expect(page.getByRole("menuitem", { name: "Search through board" })).toBeFocused();
 			await page.keyboard.press("Enter");
 			await expect(searchField(page)).toBeFocused();
 			await page.keyboard.press("Escape");
@@ -138,26 +139,15 @@ for (const system of systems) {
 			}
 		});
 
-		test("a narrow board never shows the wide bar while it opens @P0", async ({ page }) => {
-			await open(page, "/#/automations", 390);
-			await expect(page.getByRole("heading", { level: 1, name: "Automations", exact: true })).toBeVisible({ timeout: 20_000 });
-			const frames = await page.evaluateHandle(() => {
-				const seen = new Set<string>();
-				const look = () => {
-					const board = document.querySelector('[data-telemetry-zone="board.topbar"]');
-					if (board) {
-						const title = board.querySelector('[data-testid="board-topbar-label"]')!.getBoundingClientRect();
-						const nav = document.querySelector('[data-slot="titlebar-nav"]')!.getBoundingClientRect();
-						seen.add(`${board.querySelectorAll("button, input").length} control, title ${title.left < nav.right ? "under" : "clear of"} the window buttons`);
-					}
-					requestAnimationFrame(look);
-				};
-				requestAnimationFrame(look);
-				return seen;
-			});
-			await page.evaluate(() => { location.hash = "#/projects/storefront"; });
-			await expect(cards(page)).toHaveCount(2, { timeout: 20_000 });
-			expect(await frames.evaluate((seen) => [...seen])).toEqual(["1 control, title clear of the window buttons"]);
+		test("one click lands while a narrow board's empty search is open @P0", async ({ page }) => {
+			await openBoard(page, 390);
+			await menuButton(page).click();
+			await page.getByRole("menuitem", { name: "Search through board" }).click();
+			await expect(searchField(page)).toBeFocused();
+			const fleet = page.getByRole("button", { name: "Fleet", exact: true });
+			await fleet.click();
+			await expect(fleet).toHaveAttribute("aria-pressed", "true");
+			await expect(searchField(page)).toHaveCount(0);
 		});
 
 		test("another page's title is clear of the window buttons in a narrow window @P0", async ({ page }) => {

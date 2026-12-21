@@ -1,4 +1,4 @@
-import { useRef, useState, type KeyboardEvent, type Ref, type RefObject } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type Ref, type RefObject } from "react";
 import { flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
 import type { AppShortcutId } from "../../shared/shortcuts";
@@ -10,8 +10,9 @@ import { captureTopbarAction } from "../lib/topbar-telemetry";
 import { cn } from "../lib/utils";
 import { useOrchestratorReplyState, type OrchestratorReplyState } from "../stores/orchestrator-reply-store";
 import { orchestratorReplyLabel } from "./OrchestratorReplyIcon";
+import { dropdownMenuKit } from "./menu-model";
 import { PageTopbarMenu } from "./PageTopbarMenu";
-import { DropdownMenuItem, DropdownMenuSeparator, DropdownMenuShortcut } from "./ui/dropdown-menu";
+import { DropdownMenuItem, DropdownMenuSeparator } from "./ui/dropdown-menu";
 import { useShortcutKeys } from "./ui/tooltip";
 
 const OPEN_SEARCH_LAYOUTS = {
@@ -32,6 +33,28 @@ export function useNarrowBoardSearch(query: string, inputRef: RefObject<HTMLInpu
 	const narrow = useIsMobile();
 	const menuButtonRef = useRef<HTMLButtonElement>(null);
 	const [open, setOpen] = useState(false);
+	const pressing = useRef(false);
+	// Closing the field moves the board, so a press outside it closes it only
+	// once the click has landed.
+	useEffect(() => {
+		if (!narrow || !open) return;
+		const press = () => { pressing.current = true; };
+		const release = () => {
+			pressing.current = false;
+			setTimeout(() => {
+				if (document.activeElement !== inputRef.current) setOpen(false);
+			});
+		};
+		const listeners = new AbortController();
+		const options = { capture: true, signal: listeners.signal };
+		window.addEventListener("pointerdown", press, options);
+		window.addEventListener("pointerup", release, options);
+		window.addEventListener("pointercancel", release, options);
+		return () => {
+			pressing.current = false;
+			listeners.abort();
+		};
+	}, [inputRef, narrow, open]);
 	const searchShown = !narrow || open || query !== "";
 	return {
 		narrow,
@@ -46,7 +69,9 @@ export function useNarrowBoardSearch(query: string, inputRef: RefObject<HTMLInpu
 		},
 		searchEvents: {
 			onFocus: () => setOpen(true),
-			onBlur: () => setOpen(false),
+			onBlur: () => {
+				if (!pressing.current) setOpen(false);
+			},
 			onKeyDown: (event: KeyboardEvent) => {
 				if (narrow && query === "" && event.key === "Escape") menuButtonRef.current?.focus();
 			},
@@ -126,5 +151,5 @@ function ProjectRows({ actions, reply }: { actions: ProjectOrchestratorAction; r
 
 function ShortcutHint({ id }: { id: AppShortcutId }) {
 	const keys = useShortcutKeys(id);
-	return keys ? <DropdownMenuShortcut aria-hidden="true" className="pl-4">{keys.join(isMacPlatform() ? "" : "+")}</DropdownMenuShortcut> : null;
+	return keys ? <dropdownMenuKit.Shortcut aria-hidden="true">{keys.join(isMacPlatform() ? "" : "+")}</dropdownMenuKit.Shortcut> : null;
 }
