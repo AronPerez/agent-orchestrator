@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -430,6 +430,15 @@ describe("Continue on a question kept open", () => {
 		expect(navigateMock).toHaveBeenCalledWith({ to: "/decisions", search: { view: "needs", call: "dec_2" } });
 		view.show(open("dec_2"));
 		expect(await screen.findByRole("heading", { level: 2, name: second.title })).toHaveFocus();
+	});
+
+	it("ignores the second click of a double click that began on Send", async () => {
+		await keepAndSend([second]);
+		navigateMock.mockClear();
+		fireEvent.click(goOn()!, { detail: 2 });
+		expect(navigateMock).not.toHaveBeenCalled();
+		fireEvent.click(goOn()!, { detail: 1 });
+		expect(navigateMock).toHaveBeenCalledWith({ to: "/decisions", search: { view: "needs", call: "dec_2" } });
 	});
 
 	it("does not take the focus when the question is kept open again", async () => {

@@ -90,5 +90,12 @@ export function DecisionContinueButton({ onward: { open, hadFocus } }: { onward:
 		if (hadFocus.current) own?.focus();
 		return () => { hadFocus.current = own !== null && document.activeElement === own; };
 	}, [hadFocus]);
-	return <Button ref={button} type="button" variant="secondary" size="sm" className="ml-auto" onClick={open}>{t("decisions.saved.continue")}</Button>;
+	return (
+		<Button ref={button} type="button" variant="secondary" size="sm" className="ml-auto" onClick={(event) => {
+			// In a narrow window this appears where Send was: the second click of a double click there is not meant for it.
+			if (event.detail < 2) open();
+		}}>
+			{t("decisions.saved.continue")}
+		</Button>
+	);
 }

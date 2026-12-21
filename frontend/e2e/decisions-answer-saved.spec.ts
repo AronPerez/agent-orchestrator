@@ -114,6 +114,34 @@ for (const width of [1440, 390]) {
 	});
 }
 
+// In a narrow window Continue appears where Send was, so the second half of a double click lands on it.
+for (const width of [390, 1440]) for (const [delay, then] of [[0, "click"], [150, "keyboard"], [300, "click"]] as const) {
+	test(`decisions: a double click on Send leaves the saved card up, ${delay} ms after Continue shows at ${width}px @P0`, async ({ page }) => {
+		await openAnswering(page, askedBy(["Which empty state?", "Which delivery window?"]), { width });
+		let answers = 0;
+		page.on("request", (request) => { if (request.url().endsWith("/answer")) answers += 1; });
+		await panel(page).getByRole("button", { name: "Keep open" }).click();
+		await panel(page).getByRole("button", { name: "Review Show suggestions" }).click();
+		await panel(page).getByRole("button", { name: "Send to Atlas" }).hover();
+		const goOn = panel(page).getByRole("button", { name: "Continue", exact: true });
+		await page.mouse.down({ clickCount: 1 });
+		await page.mouse.up({ clickCount: 1 });
+		await expect(goOn).toBeVisible();
+		await page.waitForTimeout(delay);
+		await page.mouse.down({ clickCount: 2 });
+		await page.mouse.up({ clickCount: 2 });
+		await page.waitForTimeout(300);
+		await expect(panel(page).getByRole("heading", { level: 2 })).toHaveText("Which empty state?");
+		await expect(card(page)).toBeVisible();
+		expect(answers).toBe(1);
+
+		if (then === "click") await goOn.click();
+		else await goOn.press("Enter");
+		await expect(panel(page).getByRole("heading", { level: 2, name: "Which delivery window?" })).toBeFocused();
+		expect(answers).toBe(1);
+	});
+}
+
 test("decisions: Continue stays in place and works when the outcome arrives first @P0", async ({ page }) => {
 	const calls = askedBy(["Which empty state?", "Which delivery window?"]);
 	await openAnswering(page, calls);
