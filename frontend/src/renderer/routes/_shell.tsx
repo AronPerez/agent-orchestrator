@@ -106,7 +106,9 @@ import { useFollowSystemTheme } from "../hooks/useFollowSystemTheme";
 import { LAST_PROJECT_KEY, lastProjectId } from "../lib/last-project";
 import { CLOUD_PROJECT_KIND, CLOUD_STANDALONE_WORKSPACE_ID, newestActiveOrchestrator, isScratchpadWorkspace, sessionIsActive, STANDALONE_WORKSPACE_ID, toProjectKind, type WorkspaceSession, type WorkspaceSummary } from "../types/workspace";
 import type { components } from "../../api/schema";
-import { parseArtifactLink, parseSessionLink, resolveSessionLink } from "../lib/session-links";
+import { resolveSessionLink } from "../lib/session-links";
+import { parseExternalSessionLink, sessionLinkHostState, sessionLinkReady, sessionLinkWorkspaces } from "../lib/session-link-host";
+import { useLocalHostId } from "../hooks/useLocalHostId";
 import { useAgentInventoryTelemetry, useSetupCheckedTelemetry } from "../hooks/useAgentInventoryTelemetry";
 import { useSessionSwitchSnap } from "../hooks/useSessionSwitchSnap";
 import { useHeldSession } from "../hooks/useHeldSession";
@@ -1620,6 +1622,10 @@ const replacementErrorCount = Object.keys(orchestratorReplacementErrors).length;
 		&& (!remoteHostsListed || remoteHostIds.every((hostId) => remoteHosts.some((host) => host.hostId === hostId && host.status === "offline")
 			|| (remoteLoadedProjectHostIds.includes(hostId) && remoteLoadedSessionHostIds.includes(hostId))
 			|| remoteFailedHostIds.includes(hostId)));
+	const localHostId = useLocalHostId(daemonIsReady);
+	const sessionLinkHosts = useMemo(() => ({ localHostId, hosts: remoteHosts, settled: remoteHostsSettled, loadedProjectHostIds: remoteLoadedProjectHostIds, loadedSessionHostIds: remoteLoadedSessionHostIds, failedHostIds: remoteFailedHostIds }),
+		[localHostId, remoteHosts, remoteHostsSettled, remoteLoadedProjectHostIds, remoteLoadedSessionHostIds, remoteFailedHostIds]);
+	const localSessionLinksReady = workspaceQuery.isSuccess && workspaceStartupState === "ready";
 	const sessionDeepLinksReady = workspaceQuery.isSuccess && workspaceStartupState === "ready"
 		&& workspaceQuery.cloudLoadSettled && remoteWorkspaceLoadSettled;
 	const [pendingSessionDeepLink, setPendingSessionDeepLink] = useState<{ url: string; deadline: number; awaitingCloud?: boolean } | null>(null);
@@ -1630,15 +1636,21 @@ const replacementErrorCount = Object.keys(orchestratorReplacementErrors).length;
 		(rawUrl: string, deadline = Date.now() + SESSION_DEEP_LINK_LOAD_TIMEOUT_MS) => {
 			const request = ++sessionDeepLinkRequestRef.current;
 			setPendingSessionDeepLink(null);
-			// Main hands over ao-app://sessions/… (ao:// links arrive in that form too).
-			const link = rawUrl.replace(/^ao(?:-app)?:\/\//i, "ao://");
-			const artifact = parseArtifactLink(link);
-			const target = parseSessionLink(link) ?? artifact;
+			if (!sessionLinkReady(rawUrl, sessionDeepLinksReady, localSessionLinksReady, sessionLinkHosts)) {
+				setPendingSessionDeepLink({ url: rawUrl, deadline });
+				return;
+			}
+			const parsed = parseExternalSessionLink(rawUrl);
+			if (!parsed) {
+				useUiStore.getState().showGlobalToast(t("deepLink.sessionNotFound"));
+				return;
+			}
+			const { link, artifact, target, hostId } = parsed;
 			const workspaces = workspacesRef.current;
 			const remoteWorkspaces = remoteWorkspacesRef.current;
 			// A hostless link cannot exclude an unavailable host using old inventory.
-			const unverifiedHost = target !== undefined && (remoteFailedHostIds.length > 0
-				|| remoteHosts.some((host) => host.status === "offline"));
+			const unverifiedHost = sessionLinkHostState(hostId, sessionLinkHosts) === "unavailable" || (hostId === undefined && (remoteFailedHostIds.length > 0
+				|| remoteHosts.some((host) => host.status === "offline")));
 			if (unverifiedHost) {
 				useUiStore.getState().showGlobalToast(t("deepLink.sessionHostUnavailable"));
 				return;
@@ -1646,7 +1658,7 @@ const replacementErrorCount = Object.keys(orchestratorReplacementErrors).length;
 			// Resolve the session and its owning workspace from the same list:
 			// a local and a remote project can share an id, and the workspace
 			// supplies the hostId for the route and artifact requests.
-			const matches = target ? [...workspaces, ...remoteWorkspaces].filter((entry) =>
+			const matches = target ? sessionLinkWorkspaces(hostId, localHostId, workspaces, remoteWorkspaces).filter((entry) =>
 				entry.id === target.projectId && entry.sessions.some((session) => session.id === target.sessionId)) : [];
 			if (new Set(matches.map((entry) => entry.hostId)).size > 1) {
 				// Session ids are <project>-<n> per daemon, so a paired machine
@@ -1666,6 +1678,7 @@ const replacementErrorCount = Object.keys(orchestratorReplacementErrors).length;
 			};
 			if (!resolved || !workspace) {
 				const showMiss = (unavailable: boolean) => useUiStore.getState().showGlobalToast(t(unavailable ? "deepLink.sessionHostUnavailable" : "deepLink.sessionNotFound"));
+				if (hostId !== undefined) return showMiss(false);
 				if (target && cloudLookupPending) {
 					setPendingSessionDeepLink({ url: rawUrl, deadline, awaitingCloud: true });
 					return;
@@ -1684,18 +1697,13 @@ const replacementErrorCount = Object.keys(orchestratorReplacementErrors).length;
 			}
 			open(resolved.projectId, resolved.sessionId, workspace.hostId);
 		},
-		[cloudClient, cloudLookupPending, cloudOrg, cloudReady, navigate, remoteFailedHostIds, remoteHosts, t],
+		[cloudClient, cloudLookupPending, cloudOrg, cloudReady, navigate, remoteFailedHostIds, remoteHosts, localHostId, localSessionLinksReady, sessionDeepLinksReady, sessionLinkHosts, t],
 	);
 	useEffect(() => {
 		return aoBridge.app.onOpenSessionDeepLink((rawUrl) => {
-			if (!sessionDeepLinksReady) {
-				sessionDeepLinkRequestRef.current += 1;
-				setPendingSessionDeepLink({ url: rawUrl, deadline: Date.now() + SESSION_DEEP_LINK_LOAD_TIMEOUT_MS });
-				return;
-			}
 			handleSessionDeepLink(rawUrl);
 		});
-	}, [handleSessionDeepLink, sessionDeepLinksReady]);
+	}, [handleSessionDeepLink]);
 	useEffect(() => {
 		if (!pendingSessionDeepLink) return;
 		const remaining = pendingSessionDeepLink.deadline - Date.now();
@@ -1707,14 +1715,14 @@ const replacementErrorCount = Object.keys(orchestratorReplacementErrors).length;
 			expire();
 			return;
 		}
-		if (sessionDeepLinksReady && !(pendingSessionDeepLink.awaitingCloud && cloudLookupPending)) {
+		if (sessionLinkReady(pendingSessionDeepLink.url, sessionDeepLinksReady, localSessionLinksReady, sessionLinkHosts) && !(pendingSessionDeepLink.awaitingCloud && cloudLookupPending)) {
 			handleSessionDeepLink(pendingSessionDeepLink.url, pendingSessionDeepLink.deadline);
 			return;
 		}
 		// Keep the arrival deadline across partial loads and background updates.
 		const timer = setTimeout(expire, remaining);
 		return () => clearTimeout(timer);
-	}, [cloudLookupPending, handleSessionDeepLink, pendingSessionDeepLink, sessionDeepLinksReady, t]);
+	}, [cloudLookupPending, handleSessionDeepLink, pendingSessionDeepLink, sessionDeepLinksReady, localSessionLinksReady, sessionLinkHosts, t]);
 
 	useEffect(() => {
 		const disposePrevious = onDedicatedShortcut("previous-session", (handler) => aoBridge.app.onPreviousSessionShortcut(handler), () => navigateSession(-1));

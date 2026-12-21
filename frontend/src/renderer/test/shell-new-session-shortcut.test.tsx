@@ -2,12 +2,16 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { CancelledError, type QueryClient } from "@tanstack/react-query";
 import { Suspense, useLayoutEffect, useSyncExternalStore, type ComponentType, type PropsWithChildren } from "react";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { normalizeSessionDeepLink } from "../../shared/deep-links";
+import { useLocalHostId } from "../hooks/useLocalHostId";
 import type { AppShortcutEvent, KeybindingOverrides } from "../../shared/shortcuts";
 import { TooltipProvider } from "../components/ui/tooltip";
 import { useSidebarOrderStore } from "../stores/sidebar-order-store";
 import { CloudCpError } from "../lib/cloud-cp/errors";
 import { useUiStore } from "../stores/ui-store";
 import { STANDALONE_WORKSPACE_ID, type WorkspaceSummary } from "../types/workspace";
+
+vi.mock("../hooks/useLocalHostId", () => ({ useLocalHostId: vi.fn(() => undefined) }));
 
 const shellMocks = vi.hoisted(() => {
 	const state = {
@@ -1935,6 +1939,131 @@ describe("shell session deep links", () => {
 		shellMocks.state.remoteLoadedSessionHostIds = [];
 		shellMocks.state.accountStatus = "authenticated";
 		shellMocks.state.remoteHostsState = { hosts: [], listed: false, settled: true, refresh: async () => undefined };
+	});
+
+	it.each(["h_local", "box-b"])("opens the normalized daemon link only on its named machine despite shared ids: %s", async (hostId) => {
+		vi.mocked(useLocalHostId).mockReturnValue("h_local");
+		shellMocks.state.remoteHostsState = { hosts: [{ hostId: "box-b", status: "connected" }, { hostId: "box-off", status: "offline" }], listed: true, settled: true, refresh: async () => undefined };
+		shellMocks.state.remoteLoadedProjectHostIds = ["box-b"];
+		shellMocks.state.remoteLoadedSessionHostIds = ["box-b"];
+		shellMocks.state.remoteWorkspaces = [{ id: "proj-1", hostId: "box-b", sessions: [{ id: "sess-1", status: "working" }] }] as unknown as WorkspaceSummary[];
+		await renderShellWithReadyDaemon();
+		const normalized = normalizeSessionDeepLink(`ao-app://sessions/proj-1/sess-1?host=${hostId}`);
+		expect(normalized).toBe(`ao-app://sessions/proj-1/sess-1?host=${hostId}`);
+		emitSessionDeepLink(normalized!);
+		expect(shellMocks.navigate).toHaveBeenCalledWith(hostId === "h_local" ? {
+			to: "/projects/$projectId/sessions/$sessionId", params: { projectId: "proj-1", sessionId: "sess-1" },
+		} : {
+			to: "/host/$hostId/project/$projectId/session/$sessionId", params: { hostId, projectId: "proj-1", sessionId: "sess-1" },
+		});
+	});
+
+	it.each(["offline", "failed", "unknown", "missing", "duplicate", "local-duplicate", "malformed", "ao-query"])("never falls through to a different machine or Cloud for a qualified %s target", async (failure) => {
+		vi.mocked(useLocalHostId).mockReturnValue("h_local");
+		const getSession = vi.fn(async () => ({ session: { id: "sess-1", projectId: "proj-1" } }));
+		shellMocks.state.cloudClient = { getSession };
+		shellMocks.state.cloudReady = true;
+		shellMocks.state.cloudOrg = { org: { id: "org-1" }, isLoading: false };
+		shellMocks.state.remoteHostsState = { hosts: [{ hostId: "box-b", status: failure === "offline" ? "offline" : "connected" }], listed: true, settled: true, refresh: async () => undefined };
+		if (failure === "duplicate") shellMocks.state.remoteHostsState.hosts.push({ hostId: "box-b", status: "connected" });
+		if (failure === "local-duplicate") shellMocks.state.remoteHostsState.hosts.push({ hostId: "h_local", status: "connected" });
+		shellMocks.state.remoteLoadedProjectHostIds = ["box-b"];
+		shellMocks.state.remoteLoadedSessionHostIds = ["box-b"];
+		shellMocks.state.remoteFailedHostIds = failure === "failed" ? ["box-b"] : [];
+		shellMocks.state.remoteWorkspaces = [{ id: "proj-1", hostId: "box-b", sessions: failure === "missing" ? [] : [{ id: "sess-1", status: "working" }] }] as unknown as WorkspaceSummary[];
+		await renderShellWithReadyDaemon();
+		const hostId = failure === "unknown" ? "unknown" : failure === "local-duplicate" ? "h_local" : "box-b";
+		emitSessionDeepLink(`${failure === "ao-query" ? "ao" : "ao-app"}://sessions/proj-1/sess-1?host=${failure === "malformed" ? "%2F" : hostId}`);
+		expect(shellMocks.navigate).not.toHaveBeenCalled();
+		expect(getSession).not.toHaveBeenCalled();
+		expect(useUiStore.getState().globalToast).not.toBeNull();
+	});
+
+	it("waits for local identity and current target reads while ignoring another connecting host", async () => {
+		vi.mocked(useLocalHostId).mockReturnValue(undefined);
+		shellMocks.state.remoteHostsState = { hosts: [{ hostId: "box-b", status: "connected" }, { hostId: "box-wait", status: "connecting" }], listed: true, settled: true, refresh: async () => undefined };
+		shellMocks.state.remoteWorkspaces = [{ id: "proj-1", hostId: "box-b", sessions: [{ id: "sess-1", status: "working" }] }] as unknown as WorkspaceSummary[];
+		const view = await renderShellWithReadyDaemon();
+		emitSessionDeepLink("ao-app://sessions/proj-1/sess-1/artifacts/report.md?host=box-b");
+		expect(shellMocks.navigate).not.toHaveBeenCalled();
+		expect(useUiStore.getState().globalToast).toBeNull();
+		vi.mocked(useLocalHostId).mockReturnValue("h_local");
+		shellMocks.state.remoteLoadedProjectHostIds = ["box-b"];
+		await act(async () => view.rerender(<Suspense fallback={null}><ShellRoute /></Suspense>));
+		expect(shellMocks.navigate).not.toHaveBeenCalled();
+		shellMocks.state.remoteLoadedSessionHostIds = ["box-b"];
+		await act(async () => view.rerender(<Suspense fallback={null}><ShellRoute /></Suspense>));
+		expect(shellMocks.navigate).toHaveBeenCalledWith({
+			to: "/host/$hostId/project/$projectId/session/$sessionId", params: { hostId: "box-b", projectId: "proj-1", sessionId: "sess-1" },
+		});
+		expect(useUiStore.getState().workspaceFileOpenRequest).toMatchObject({ sessionId: "sess-1", path: "report.md", hostId: "box-b", source: "artifact" });
+	});
+
+	it("never substitutes a cached Cloud session for a qualified local miss", async () => {
+		vi.mocked(useLocalHostId).mockReturnValue("h_local");
+		setWorkspaces([{ id: "proj-1", kind: "cloud", cloudOrgId: "org-1", sessions: [{ id: "sess-1" }] }] as unknown as WorkspaceSummary[]);
+		const getSession = vi.fn();
+		shellMocks.state.cloudClient = { getSession };
+		shellMocks.state.cloudReady = true;
+		shellMocks.state.cloudOrg = { org: { id: "org-1" }, isLoading: false };
+		await renderShellWithReadyDaemon();
+		emitSessionDeepLink("ao-app://sessions/proj-1/sess-1?host=h_local");
+		expect(shellMocks.navigate).not.toHaveBeenCalled();
+		expect(getSession).not.toHaveBeenCalled();
+		expect(useUiStore.getState().globalToast?.title).toContain("Session not found");
+	});
+
+	it("expires a qualified link without trusting stale rows, then ignores late target reads", async () => {
+		vi.mocked(useLocalHostId).mockReturnValue("h_local");
+		shellMocks.state.remoteHostsState = { hosts: [{ hostId: "box-b", status: "connected" }], listed: true, settled: true, refresh: async () => undefined };
+		shellMocks.state.remoteWorkspaces = [{ id: "proj-1", hostId: "box-b", sessions: [{ id: "sess-1" }] }] as unknown as WorkspaceSummary[];
+		const view = await renderShellWithReadyDaemon();
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+		try {
+			emitSessionDeepLink("ao-app://sessions/proj-1/sess-1?host=box-b");
+			expect(shellMocks.navigate).not.toHaveBeenCalled();
+			expect(useUiStore.getState().globalToast).toBeNull();
+			await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+			expect(useUiStore.getState().globalToast?.title).toContain("Could not open the link");
+			shellMocks.state.remoteLoadedProjectHostIds = ["box-b"];
+			shellMocks.state.remoteLoadedSessionHostIds = ["box-b"];
+			await act(async () => view.rerender(<Suspense fallback={null}><ShellRoute /></Suspense>));
+			expect(shellMocks.navigate).not.toHaveBeenCalled();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("cancels an earlier Cloud lookup when a qualified link waits for identity", async () => {
+		vi.mocked(useLocalHostId).mockReturnValue(undefined);
+		let answer!: (value: unknown) => void;
+		shellMocks.state.cloudClient = { getSession: vi.fn(() => new Promise((resolve) => { answer = resolve; })) };
+		shellMocks.state.cloudReady = true;
+		shellMocks.state.cloudOrg = { org: { id: "org-1" }, isLoading: false };
+		await renderShellWithReadyDaemon();
+		emitSessionDeepLink("ao-app://sessions/proj-cloud/sess-cloud");
+		emitSessionDeepLink("ao-app://sessions/proj-1/sess-1?host=h_local");
+		await act(async () => answer({ session: { id: "sess-cloud", projectId: "proj-cloud" } }));
+		expect(shellMocks.navigate).not.toHaveBeenCalled();
+		expect(useUiStore.getState().globalToast).toBeNull();
+	});
+
+	it("loads identity only after daemon readiness and opens the queued qualified link", async () => {
+		vi.mocked(useLocalHostId).mockClear().mockImplementation((enabled) => enabled ? "h_local" : undefined);
+		shellMocks.state.daemonStatus = { state: "starting" };
+		const view = await renderShell();
+		expect(useLocalHostId).toHaveBeenCalledWith(false);
+		emitSessionDeepLink("ao-app://sessions/proj-1/sess-1?host=h_local");
+		expect(shellMocks.navigate).not.toHaveBeenCalled();
+		expect(useUiStore.getState().globalToast).toBeNull();
+		useReadyDaemon();
+		await act(async () => view.rerender(<Suspense fallback={null}><ShellRoute /></Suspense>));
+		expect(useLocalHostId).toHaveBeenLastCalledWith(true);
+		expect(shellMocks.navigate).toHaveBeenCalledWith({
+			to: "/projects/$projectId/sessions/$sessionId", params: { projectId: "proj-1", sessionId: "sess-1" },
+		});
+		expect(useUiStore.getState().globalToast).toBeNull();
+		vi.mocked(useLocalHostId).mockReset().mockReturnValue(undefined);
 	});
 
 	it("navigates to a live session named by an ao-app link", async () => {

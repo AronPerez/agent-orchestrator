@@ -76,6 +76,16 @@ describe("normalizeSessionDeepLink", () => {
 		);
 	});
 
+	it("preserves only a valid host qualifier through session and artifact normalization", () => {
+		for (const suffix of ["", "/artifacts/report%20one.md"]) {
+			expect(normalizeSessionDeepLink(`AO-APP://sessions/p/s${suffix}/?src=cli&host=h%5Fone#frag`)).toBe(`ao-app://sessions/p/s${suffix}?host=h_one`);
+		}
+	});
+
+	it.each(["host=", "host=a&host=b", "host=a&%68ost=a", "host=%20", "host=%2F", "host=%ZZ", "host=%00", "host=h_\nlocal", "ho\nst=box-b", "host=box-a&ho\tst=box-b", "?host=box-b", "host=https%3A%2F%2Fexample.com"])("rejects an invalid host qualifier instead of dropping it: %s", (query) => {
+		expect(normalizeSessionDeepLink(`ao-app://sessions/p/s?${query}`)).toBeNull();
+	});
+
 	it("returns null for non-links", () => {
 		expect(normalizeSessionDeepLink("ao-app://billing")).toBeNull();
 		expect(normalizeSessionDeepLink("not a url")).toBeNull();

@@ -1361,31 +1361,37 @@ func TestSessionsAPI_URLOpensTheSessionOnThisMachine(t *testing.T) {
 	solo := svc.sessions["ao-1"]
 	solo.ID, solo.ProjectID = "solo 1", ""
 	svc.sessions[solo.ID] = solo
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	srv := httptest.NewServer(httpd.NewRouterWithControl(config.Config{}, log, nil, httpd.APIDeps{Sessions: svc, HostID: "h_1"}, httpd.ControlDeps{}))
-	t.Cleanup(srv.Close)
+	for _, hostID := range []string{"", "h_1", "h &+/?"} {
+		log := slog.New(slog.NewTextHandler(io.Discard, nil))
+		srv := httptest.NewServer(httpd.NewRouterWithControl(config.Config{}, log, nil, httpd.APIDeps{Sessions: svc, HostID: hostID}, httpd.ControlDeps{}))
+		t.Cleanup(srv.Close)
 
-	for _, tc := range []struct{ method, path, body, want string }{
-		// The fork links to its own app, so opening a link sends nothing to
-		// upstream's website (ao://decisions/dec_2360c6a3-89ee-414b-9e76-475c8b17c2b0).
-		{"GET", "/api/v1/sessions/ao-1", "", "ao-app://sessions/ao/ao-1"},
-		{"GET", "/api/v1/sessions/solo%201", "", "ao-app://sessions/__standalone__/solo%201"},
-		{"POST", "/api/v1/sessions/ao-1/send", `{"message":"go"}`, "ao-app://sessions/ao/ao-1"},
-	} {
-		body, status, _ := doRequest(t, srv, tc.method, tc.path, tc.body)
-		var got struct {
-			URL     string `json:"url"`
-			Session struct {
-				URL string `json:"url"`
-			} `json:"session"`
-		}
-		mustJSON(t, body, &got)
-		link := got.Session.URL
-		if tc.method == "POST" {
-			link = got.URL
-		}
-		if status != http.StatusOK || link != tc.want {
-			t.Fatalf("%s %s = %d url %q, want %q; body=%s", tc.method, tc.path, status, link, tc.want, body)
+		for _, tc := range []struct{ method, path, body, want string }{
+			// The fork links to its own app, so opening a link sends nothing to
+			// upstream's website (ao://decisions/dec_2360c6a3-89ee-414b-9e76-475c8b17c2b0).
+			{"GET", "/api/v1/sessions/ao-1", "", "ao-app://sessions/ao/ao-1"},
+			{"GET", "/api/v1/sessions/solo%201", "", "ao-app://sessions/__standalone__/solo%201"},
+			{"POST", "/api/v1/sessions/ao-1/send", `{"message":"go"}`, "ao-app://sessions/ao/ao-1"},
+		} {
+			body, status, _ := doRequest(t, srv, tc.method, tc.path, tc.body)
+			var got struct {
+				URL     string `json:"url"`
+				Session struct {
+					URL string `json:"url"`
+				} `json:"session"`
+			}
+			mustJSON(t, body, &got)
+			link := got.Session.URL
+			if tc.method == "POST" {
+				link = got.URL
+			}
+			want := tc.want
+			if hostID != "" {
+				want += "?host=" + url.QueryEscape(hostID)
+			}
+			if status != http.StatusOK || link != want {
+				t.Fatalf("%s %s = %d url %q, want %q; body=%s", tc.method, tc.path, status, link, want, body)
+			}
 		}
 	}
 }
