@@ -267,3 +267,37 @@ func TestReportShowPrintsOnlyTheRequestedBatch(t *testing.T) {
 		t.Fatalf("missing batch err = %v", err)
 	}
 }
+
+func TestReportShowKeepsTheAwaitedSession(t *testing.T) {
+	for _, on := range []string{"", "worker-2"} {
+		t.Run(on, func(t *testing.T) {
+			deps := reportCLIServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v1/projects/demo":
+					_, _ = io.WriteString(w, `{"project":{"id":"demo","kind":"single_repo"}}`)
+				case "/api/v1/reports":
+					waitingOn := ""
+					if on != "" {
+						waitingOn = `,"waitingOnSessionId":"` + on + `"`
+					}
+					_, _ = io.WriteString(w, `{"reports":[{"sessionId":"worker-1","state":"waiting","note":"result","deliveryBatchId":"batch"`+waitingOn+`}]}`)
+				default:
+					w.WriteHeader(http.StatusAccepted)
+				}
+			}))
+			t.Setenv("AO_PROJECT_ID", "demo")
+			t.Setenv("AO_SESSION_ID", "")
+			out, _, err := executeCLI(t, deps, "report", "show", "batch")
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := "Reports in batch:\n\n[waiting] worker-1\nresult"
+			if on != "" {
+				want += "\nwaitingOnSessionId: " + on
+			}
+			if out != want+"\n" {
+				t.Fatalf("output = %q, want %q", out, want+"\n")
+			}
+		})
+	}
+}

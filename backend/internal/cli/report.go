@@ -84,6 +84,8 @@ func newReportCommand(ctx *commandContext) *cobra.Command {
 
 type reportListAPIResponse struct {
 	Reports []struct {
+		WaitingOnSessionID string `json:"waitingOnSessionId,omitempty"`
+
 		SessionID       string                         `json:"sessionId"`
 		State           string                         `json:"state"`
 		Note            string                         `json:"note"`
@@ -139,6 +141,9 @@ func writeReportBatch(w io.Writer, response reportListAPIResponse, batchID strin
 		}
 		if text := report.Note + report.Message; text != "" {
 			_, _ = fmt.Fprintf(w, "\n%s", text)
+		}
+		if report.WaitingOnSessionID != "" {
+			_, _ = fmt.Fprintf(w, "\nwaitingOnSessionId: %s", report.WaitingOnSessionID)
 		}
 		if verification := report.Verification; verification != nil {
 			_, _ = fmt.Fprintf(w, "\nverification: %s (evidence: %s)", verification.State, verification.Evidence)
