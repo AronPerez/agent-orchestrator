@@ -165,7 +165,7 @@ export function steps({ platform = process.platform, arch = process.arch } = {})
 				const workspace = work && work !== "off" ? [work, `${work}.sum`] : [];
 				const appVersion = JSON.parse(readFileSync(path.join(frontend, "package.json"), "utf8")).version;
 				return {
-					files: [...files, ...workspace, frontendFile("scripts/build-daemon.mjs"), frontendFile("scripts/go-version.mjs")],
+					files: [...files, ...workspace, frontendFile("scripts/build-daemon.mjs"), frontendFile("scripts/build-identity.mjs"), "scripts/build-identity-paths.txt", frontendFile("scripts/go-version.mjs")],
 					extra: { go, appVersion, workOSClientID: sha(process.env.VITE_WORKOS_CLIENT_ID?.trim() ?? "") },
 				};
 			},

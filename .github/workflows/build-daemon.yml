@@ -11,6 +11,8 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "frontend/scripts/build-daemon.mjs"
+      - "frontend/scripts/build-identity.mjs"
+      - "scripts/build-identity-paths.txt"
       - "frontend/scripts/go-version.mjs"
       - "frontend/package.json"
       - "backend/cmd/**"
