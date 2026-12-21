@@ -1,0 +1,124 @@
+import { expect, test, type Page } from "@playwright/test";
+import { installFakeAgent } from "./support/fake-bridge";
+
+const systems = [
+	{ name: "macOS", platform: "MacIntel", hint: "macOS", find: "Meta+f", userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36" },
+	{ name: "Linux", platform: "Linux x86_64", hint: "Linux", find: "Control+f", userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36" },
+] as const;
+
+const bar = (page: Page) => page.locator('[data-telemetry-zone="board.topbar"]');
+const menuButton = (page: Page) => bar(page).getByRole("button", { name: "More actions", exact: true });
+const searchField = (page: Page) => bar(page).getByRole("searchbox", { name: "Search through board" });
+const cards = (page: Page) => page.getByTestId("board-session-card");
+
+/** Whether all of a page title's text shows, clear of the window buttons before it and the page's controls after it. */
+const titleState = (page: Page, selector: string) => page.locator(selector).evaluate((title) => {
+	const label = title.querySelector("span")!;
+	const box = title.getBoundingClientRect();
+	const nav = document.querySelector('[data-slot="titlebar-nav"]')!.getBoundingClientRect();
+	const after = [...title.closest("header")!.querySelectorAll("button, input"), ...document.querySelectorAll('[data-testid="panel-topbar-controls"] button')]
+		.map((control) => control.getBoundingClientRect())
+		.filter((control) => control.width > 0);
+	return {
+		shownWhole: label.clientWidth > 0 && label.scrollWidth <= label.clientWidth,
+		underWindowButtons: box.left < nav.right,
+		underControls: after.some((control) => control.left < label.getBoundingClientRect().right),
+	};
+});
+const whole = { shownWhole: true, underWindowButtons: false, underControls: false };
+
+for (const system of systems) {
+	test.describe(system.name, () => {
+		test.use({ userAgent: system.userAgent });
+
+		const open = async (page: Page, path: string, width: number) => {
+			await page.setViewportSize({ width, height: 900 });
+			await page.emulateMedia({ reducedMotion: "reduce" });
+			await page.addInitScript((hint) => {
+				Object.defineProperty(navigator, "userAgentData", { get: () => ({ platform: hint }), configurable: true });
+			}, system.hint);
+			await installFakeAgent(page, {
+				platform: system.platform,
+				projectId: "storefront",
+				workers: [{ id: "filter-chips", title: "Filter chips" }, { id: "checkout-copy", title: "Checkout copy" }],
+			});
+			await page.goto(path);
+		};
+		const openBoard = async (page: Page, width: number) => {
+			await open(page, "/#/projects/storefront", width);
+			await expect(cards(page)).toHaveCount(2, { timeout: 20_000 });
+		};
+
+		test("a narrow board keeps its title and puts its buttons in one menu @P0", async ({ page }) => {
+			await openBoard(page, 1440);
+			for (const width of [1440, 768]) {
+				await page.setViewportSize({ width, height: 900 });
+				await expect(searchField(page), `${width}px`).toBeVisible();
+				await expect(bar(page).getByRole("button", { name: "New task", exact: true })).toBeVisible();
+				await expect(bar(page).getByRole("button", { name: /^Orchestrator/ })).toBeVisible();
+				await expect(menuButton(page)).toHaveCount(0);
+			}
+			for (const width of [767, 620, 390]) {
+				await page.setViewportSize({ width, height: 900 });
+				await expect(menuButton(page), `${width}px`).toBeVisible();
+				await expect(bar(page).getByRole("button")).toHaveCount(1);
+				await expect(searchField(page)).toHaveCount(0);
+				await expect.poll(() => titleState(page, '[data-testid="board-topbar-label"]'), { message: `${width}px` }).toEqual(whole);
+			}
+		});
+
+		test("each row of a narrow board's menu does what its button does @P0", async ({ page }) => {
+			await openBoard(page, 390);
+			await menuButton(page).click();
+			await page.getByRole("menuitem", { name: "Search through board" }).click();
+			await expect(searchField(page)).toBeFocused();
+			await page.keyboard.type("checkout");
+			await expect(cards(page)).toHaveCount(1);
+			await searchField(page).blur();
+			await expect(searchField(page)).toHaveValue("checkout");
+			await searchField(page).fill("");
+			await expect(cards(page)).toHaveCount(2);
+
+			await menuButton(page).click();
+			await page.getByRole("menuitem", { name: /^Open orchestrator/ }).click();
+			await expect(page).toHaveURL(/sessions\/storefront-orchestrator/);
+
+			await page.goto("/#/projects/storefront");
+			await menuButton(page).click();
+			await page.getByRole("menuitem", { name: "New task" }).click();
+			await expect(page).toHaveURL(/#\/new\?project=storefront/);
+		});
+
+		test("a narrow board's menu and search work from the keyboard @P0", async ({ page }) => {
+			await openBoard(page, 390);
+			await menuButton(page).focus();
+			await page.keyboard.press("Enter");
+			await expect(page.getByRole("menuitem", { name: /^Open orchestrator/ })).toBeFocused();
+			await page.keyboard.press("ArrowDown");
+			await expect(page.getByRole("menuitem", { name: "New task" })).toBeFocused();
+			await page.keyboard.press("Escape");
+			await expect(page.getByRole("menu")).toHaveCount(0);
+			await expect(menuButton(page)).toBeFocused();
+
+			await page.keyboard.press("Enter");
+			await page.keyboard.press("End");
+			await page.keyboard.press("Enter");
+			await expect(searchField(page)).toBeFocused();
+			await page.keyboard.press("Escape");
+			await expect(searchField(page)).toHaveCount(0);
+			await expect(menuButton(page)).toBeFocused();
+
+			await page.keyboard.press(system.find);
+			await expect(searchField(page)).toBeFocused();
+		});
+
+		test("another page's title is clear of the window buttons in a narrow window @P0", async ({ page }) => {
+			await open(page, "/#/automations", 620);
+			await expect(page.getByRole("heading", { level: 1, name: "Automations", exact: true })).toBeVisible({ timeout: 20_000 });
+			for (const width of [620, 390]) {
+				await page.setViewportSize({ width, height: 900 });
+				await expect.poll(() => titleState(page, "header h1"), { message: `${width}px` }).toEqual(whole);
+			}
+		});
+	});
+}

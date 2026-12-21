@@ -4,7 +4,7 @@ import { appI18n } from "../i18n";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	type WorkspaceSession,
 	type WorkspaceSummary,
@@ -2854,6 +2854,106 @@ describe("SessionsBoard search", () => {
 		await waitFor(() => expect(screen.getAllByTestId("board-session-card")).toHaveLength(1));
 		expect(screen.getByText("Other work")).toBeInTheDocument();
 		expect(searchField()).toHaveValue("");
+	});
+});
+
+describe("SessionsBoard in a narrow window", () => {
+	const worker = () => boardSession({ id: "ao-12", title: "Fix login redirect", status: "working" });
+	const orchestratorSession = () => boardSession({ id: "orch-1", title: "Orchestrator", status: "idle", kind: "orchestrator", activity: { state: "idle", lastActivityAt: "2026-01-01T00:00:00Z" } });
+	const showProject = (sessions: WorkspaceSession[], overrides: Partial<WorkspaceSummary> = {}) =>
+		workspaceQueryMock.mockReturnValue({ data: [{ ...workspaceWithSessions(sessions), ...overrides }], isSuccess: true, isError: false });
+	const openMenu = async () => {
+		await userEvent.click(screen.getByRole("button", { name: "More actions" }));
+		return screen.findByRole("menu");
+	};
+	const rowNames = (menu: HTMLElement) => within(menu).getAllByRole("menuitem").map((row) => row.getAttribute("aria-label") ?? row.textContent);
+
+	beforeEach(() => {
+		vi.stubGlobal("innerWidth", 390);
+		useUiStore.setState({ newTaskRequest: null });
+	});
+	afterEach(() => {
+		vi.unstubAllGlobals();
+		useUiStore.getState().setProjectRestarting("p1", false);
+		useUiStore.getState().setOrchestratorStartupError("p1", null);
+	});
+
+	it("moves search, Orchestrator and New task into More actions, where each still works", async () => {
+		showProject([orchestratorSession(), worker(), boardSession({ id: "ao-13", title: "Theme picker", status: "idle" })]);
+		renderBoard("p1");
+		expect(screen.queryByRole("searchbox")).not.toBeInTheDocument();
+		expect(screen.queryByRole("button", { name: "New task" })).not.toBeInTheDocument();
+		expect(screen.queryByRole("button", { name: /^Orchestrator/ })).not.toBeInTheDocument();
+
+		expect(rowNames(await openMenu())).toEqual(["Open orchestrator · Idle", "New task", "Search through board"]);
+		await userEvent.click(screen.getByRole("menuitem", { name: "New task" }));
+		expect(useUiStore.getState().newTaskRequest).toMatchObject({ projectId: "p1" });
+
+		await openMenu();
+		await userEvent.click(screen.getByRole("menuitem", { name: /^Open orchestrator/ }));
+		expect(navigateMock).toHaveBeenCalledWith(expect.objectContaining({ params: expect.objectContaining({ sessionId: "orch-1" }) }));
+
+		await openMenu();
+		await userEvent.click(screen.getByRole("menuitem", { name: "Search through board" }));
+		await waitFor(() => expect(screen.getByRole("searchbox", { name: "Search through board" })).toHaveFocus());
+		await userEvent.keyboard("theme");
+		await waitFor(() => expect(screen.getAllByTestId("board-session-card")).toHaveLength(1));
+	});
+
+	it("keeps the search field while it holds text and closes it once it is empty and left", async () => {
+		showProject([worker()]);
+		renderBoard("p1");
+		await openMenu();
+		await userEvent.click(screen.getByRole("menuitem", { name: "Search through board" }));
+		const field = await screen.findByRole("searchbox");
+		await waitFor(() => expect(field).toHaveFocus());
+
+		await userEvent.keyboard("nothing-like-this");
+		await userEvent.tab();
+		expect(screen.getByRole("searchbox")).toHaveValue("nothing-like-this");
+		await userEvent.click(await screen.findByRole("button", { name: "Clear search" }));
+		await waitFor(() => expect(screen.getByRole("searchbox")).toHaveFocus());
+
+		await userEvent.keyboard("{Escape}");
+		expect(screen.queryByRole("searchbox")).not.toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "More actions" })).toHaveFocus();
+	});
+
+	it("opens the search field on Cmd/Ctrl+F", async () => {
+		showProject([worker()]);
+		renderBoard("p1");
+		const mac = isMacPlatform();
+		Object.defineProperty(screen.getByRole("button", { name: "More actions" }), "getClientRects", { configurable: true, value: () => [{ top: 0, bottom: 30 }] });
+
+		fireEvent.keyDown(window, { key: "f", code: "KeyF", metaKey: mac, ctrlKey: !mac });
+		await waitFor(() => expect(screen.getByRole("searchbox", { name: "Search through board" })).toHaveFocus());
+	});
+
+	it("keeps an orchestrator start error in the bar and holds both actions while the project restarts", async () => {
+		showProject([worker()]);
+		useUiStore.getState().setOrchestratorStartupError("p1", "Codex is not installed.");
+		useUiStore.getState().setProjectRestarting("p1", true);
+		renderBoard("p1");
+
+		expect(screen.getByRole("alert")).toHaveTextContent("Codex is not installed.");
+		const menu = await openMenu();
+		expect(within(menu).getByRole("menuitem", { name: "Restarting..." })).toHaveAttribute("aria-disabled", "true");
+		expect(within(menu).getByRole("menuitem", { name: "New task" })).toHaveAttribute("aria-disabled", "true");
+	});
+
+	it("offers only search in the menu to a guest, whose Leave project stays in the bar", async () => {
+		showProject([worker()], { kind: "cloud", cloudOrgId: "org-elsewhere", shared: { byName: "Asha", wholeProject: { byName: "Asha" }, sessions: {} } } as Partial<WorkspaceSummary>);
+		renderBoard("p1");
+
+		expect(screen.getByRole("button", { name: "Leave project" })).toBeInTheDocument();
+		expect(rowNames(await openMenu())).toEqual(["Search through board"]);
+	});
+
+	it("keeps search in reach on the board of every project", async () => {
+		showProject([worker()]);
+		renderBoard();
+
+		expect(rowNames(await openMenu())).toEqual(["Search through board"]);
 	});
 });
 
