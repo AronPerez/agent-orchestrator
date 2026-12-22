@@ -84,17 +84,25 @@ func (f *moveFixture) serve(w http.ResponseWriter, r *http.Request) {
 		f.received, _ = io.ReadAll(r.Body)
 		w.WriteHeader(http.StatusNoContent)
 	case r.URL.Path == "/api/v1/projects/web-b" && r.Method == http.MethodGet:
-		_, _ = fmt.Fprintf(w, `{"status":"ok","project":{"name":"Web","config":{"trackerIntake":%s}}}`, cmpOr(f.there, `{"enabled":false}`))
+		_, _ = fmt.Fprintf(w, `{"status":"ok","project":{"name":"Web","configRevision":"r2","config":{"trackerIntake":%s}}}`, cmpOr(f.there, `{"enabled":false}`))
 	case r.URL.Path == "/api/v1/projects/web-b" && r.Method == http.MethodPut:
 		var in struct {
-			Config struct {
+			BaseRevision string `json:"baseRevision"`
+			Config       struct {
 				TrackerIntake json.RawMessage `json:"trackerIntake"`
 			} `json:"config"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&in)
+		if in.BaseRevision != "r2" {
+			f.t.Errorf("baseRevision = %q, want r2", in.BaseRevision)
+		}
 		f.intakeLog = append(f.intakeLog, "there "+string(in.Config.TrackerIntake))
-		if f.putThere != "refused" {
+		if f.putThere != "refused" && f.putThere != "conflict" {
 			f.there = string(in.Config.TrackerIntake)
+		}
+		if f.putThere == "conflict" {
+			w.WriteHeader(http.StatusConflict)
+			return
 		}
 		if f.putThere != "" {
 			w.WriteHeader(http.StatusBadGateway)

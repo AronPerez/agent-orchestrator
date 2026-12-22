@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -205,29 +206,32 @@ func boolRank(b bool) int {
 func intakeThere(ctx context.Context, intakes ProjectIntake, here domain.ProjectID, in ProjectMoveRequest, intake domain.TrackerIntakeConfig) bool {
 	there := hostMover{in: HostMoveRequest{Destination: in.Destination}, client: hostcall.NewClient(http.DefaultClient, 0)}
 	path := "/api/v1/projects/" + string(in.ProjectID)
-	read := func() (string, map[string]json.RawMessage, error) {
+	read := func() (string, string, map[string]json.RawMessage, error) {
 		var out struct {
-			Project struct {
-				Name   string                     `json:"name"`
-				Config map[string]json.RawMessage `json:"config"`
+			Project *struct {
+				Name           string                     `json:"name"`
+				ConfigRevision string                     `json:"configRevision"`
+				Config         map[string]json.RawMessage `json:"config"`
 			} `json:"project"`
 		}
-		err := there.call(ctx, http.MethodGet, path, nil, &out, time.Minute)
-		return out.Project.Name, out.Project.Config, err
-	}
-	name, cfg, err := read()
-	if err == nil {
-		if cfg == nil {
-			cfg = map[string]json.RawMessage{}
+		if err := there.call(ctx, http.MethodGet, path, nil, &out, time.Minute); err != nil {
+			return "", "", nil, err
 		}
+		if out.Project == nil || out.Project.Config == nil || out.Project.Name == "" {
+			return "", "", nil, errors.New("destination project settings unavailable")
+		}
+		return out.Project.Name, out.Project.ConfigRevision, out.Project.Config, nil
+	}
+	name, revision, cfg, err := read()
+	if err == nil {
 		raw, _ := json.Marshal(intake)
 		cfg["trackerIntake"] = raw
-		if err = there.call(ctx, http.MethodPut, path, map[string]any{"displayName": name, "config": cfg}, nil, time.Minute); err == nil {
+		if err = there.call(ctx, http.MethodPut, path, map[string]any{"displayName": name, "config": cfg, "baseRevision": revision}, nil, time.Minute); err == nil {
 			return true
 		}
 	}
 	// A write whose answer was lost may have landed: turn intake on here only when it is known to be off there.
-	if _, cfg, readErr := read(); readErr == nil {
+	if _, _, cfg, readErr := read(); readErr == nil {
 		var there domain.TrackerIntakeConfig
 		raw, present := cfg["trackerIntake"]
 		if present && json.Unmarshal(raw, &there) != nil {

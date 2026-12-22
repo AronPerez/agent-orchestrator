@@ -1598,11 +1598,11 @@ func (m *Service) SetTrackerIntake(ctx context.Context, id domain.ProjectID, int
 	if err != nil {
 		return err
 	}
-	var cfg domain.ProjectConfig
-	if got.Project.Config != nil {
-		cfg = *got.Project.Config
+	if got.Project == nil || got.Project.Config == nil {
+		return apierr.Internal("PROJECT_LOAD_FAILED", "Failed to load project settings")
 	}
+	cfg := *got.Project.Config
 	cfg.TrackerIntake = intake
-	_, err = m.UpdateSettings(ctx, id, UpdateSettingsInput{DisplayName: got.Project.Name, Config: cfg})
+	_, err = m.UpdateSettings(ctx, id, UpdateSettingsInput{DisplayName: got.Project.Name, Config: cfg, BaseRevision: got.Project.ConfigRevision})
 	return err
 }

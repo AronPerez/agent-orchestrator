@@ -3233,3 +3233,39 @@ func TestManager_UpdateSettingsRefusesARoutineIDAnotherProjectUses(t *testing.T)
 		t.Fatalf("the owner re-saving its routine: %v", err)
 	}
 }
+
+type competingSettingsStore struct {
+	project.Store
+}
+
+func (s competingSettingsStore) UpdateProjectSettingsAt(ctx context.Context, id, name, revision string, cfg domain.ProjectConfig) (domain.ProjectRecord, bool, error) {
+	current, _, err := s.Store.GetProject(ctx, id)
+	if err != nil {
+		return domain.ProjectRecord{}, false, err
+	}
+	current.Config.Autonomy = domain.AutonomyConfig{Mode: "on", Reserved: []domain.DecisionKindID{"credentials", "other"}}
+	if _, err := s.Store.ReplaceProjectConfigAt(ctx, id, current.ConfigRevision, current.Config); err != nil {
+		return domain.ProjectRecord{}, false, err
+	}
+	return s.Store.UpdateProjectSettingsAt(ctx, id, name, revision, cfg)
+}
+
+func TestSetTrackerIntakeRejectsCompetingSettings(t *testing.T) {
+	ctx := context.Background()
+	store, err := sqlitetest.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	m := project.New(store)
+	if _, err := m.Add(ctx, project.AddInput{Path: gitRepo(t), ProjectID: ptr("ao")}); err != nil {
+		t.Fatal(err)
+	}
+	m = project.New(competingSettingsStore{store})
+	err = m.SetTrackerIntake(ctx, "ao", domain.TrackerIntakeConfig{Enabled: true, Repo: "acme/web", Assignee: "*", Label: "ao"})
+	wantCode(t, err, "PROJECT_CONFIG_CHANGED")
+	got, err := m.Get(ctx, "ao")
+	if err != nil || got.Project == nil || got.Project.Config == nil || !slices.Equal(got.Project.Config.Autonomy.Reserved, []domain.DecisionKindID{"credentials", "other"}) || got.Project.Config.TrackerIntake.Enabled {
+		t.Fatalf("project after conflict: %+v, %v", got.Project, err)
+	}
+}

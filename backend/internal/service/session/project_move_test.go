@@ -64,14 +64,14 @@ func TestProjectMoveMovesNothingWhenIntakeCannotBeTurnedOffHere(t *testing.T) {
 }
 
 func TestProjectMoveRunsIntakeHereAgainOnlyWhenItIsKnownToBeOffThere(t *testing.T) {
-	for _, put := range []string{"refused", "lost"} {
+	for _, put := range []string{"refused", "lost", "conflict"} {
 		t.Run(put, func(t *testing.T) {
 			f := newMoveFixture(t)
 			f.live, f.intake, f.putThere = liveProject(), domain.TrackerIntakeConfig{Enabled: true}, put
 			st := f.moveProject()
 
 			// A lost answer to a write that landed leaves intake on there only.
-			if st.State != "done" || (st.Intake == "moved") != (put == "lost") || f.intake.Enabled != (put == "refused") || f.intake.MoveHostID != "" {
+			if st.State != "done" || (st.Intake == "moved") != (put == "lost") || f.intake.Enabled != (put != "lost") || f.intake.MoveHostID != "" {
 				t.Fatalf("status = %+v, intake here enabled=%v", st, f.intake.Enabled)
 			}
 		})
