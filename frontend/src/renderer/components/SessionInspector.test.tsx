@@ -49,6 +49,8 @@ import { STANDALONE_WORKSPACE_ID } from "../types/workspace";
 import { noPRDetails } from "../lib/pr-display";
 import { projectOverlapsQueryKey } from "../lib/project-overlap-events";
 import { decisionKeys } from "../lib/decision-inbox";
+import { BotPanel } from "./bots/BotPanel";
+import { BotOpsProvider, type BotOps, type BotView } from "./bots/bot-ops";
 
 const { cloudCpMock, getMock, sessionHostMock, navigateMock, patchMock, projectOverlapSubscribeMock, putMock, postMock, sessionHostClientMock } = vi.hoisted(
   () => ({
@@ -715,16 +717,72 @@ describe("SessionInspector tabs", () => {
 			expect(sectionTitles()).toEqual(["Needs you", "Forks", "Goal", "Branch"]);
 		});
 
-		it("keeps the Orchestrator V2 page's details above its question", async () => {
+		it("does not append a second question after the orchestrator lead", async () => {
 			respondWithBoard([question]);
 			const home = session([], { kind: "orchestrator" });
 			renderWithQuery(
-				<SessionInspector orchestrator session={home} summaryTab={{ label: "Fern", icon: <span />, lead: <div data-testid="bot-details" /> }} />,
+				<SessionInspector orchestrator session={home} summaryTab={{ label: "Coordinator", icon: <span />, lead: <div data-testid="bot-details" /> }} />,
+				[{ id: "ws-1", name: "my-app", path: "/repo", sessions: [home] }],
+				(client) => client.setQueryData(decisionKeys.board(), { calls: [question], needsYouCount: 1, servingHostId: "h_here", doneSince: "2026-06-08T00:00:00Z" }),
+			);
+			await act(async () => {});
+			expect(screen.getByTestId("bot-details")).toBeInTheDocument();
+			expect(screen.queryByText(question.title)).not.toBeInTheDocument();
+			expect(screen.queryByRole("button", { name: "Needs you" })).not.toBeInTheDocument();
+		});
+
+		const bot: BotView = { id: "project", name: "Coordinator", color: "blue", repos: [] };
+		const ops: BotOps = {
+			saveRepos: async () => undefined, savingRepos: false, reposError: null,
+			update: () => undefined, updating: false, updateError: null,
+			recentRepos: [], sessions: { data: [], isLoading: false, failed: false },
+			routines: { data: [{ id: "routine", name: "Check progress", schedule: "0 9 * * *", scheduleText: "Daily", instruction: "Check progress", runAs: "worker", onlyIfChanged: false, catchUp: "next", missedCount: 0, paused: false }], failed: false },
+		};
+		const renderBotSummary = () => {
+			const home = session([], { kind: "orchestrator" });
+			return renderWithQuery(
+				<BotOpsProvider ops={ops}><SessionInspector orchestrator session={home} summaryTab={{ label: bot.name, icon: <span />, lead: <BotPanel bot={bot} home={home} /> }} /></BotOpsProvider>,
 				[{ id: "ws-1", name: "my-app", path: "/repo", sessions: [home] }],
 			);
+		};
+
+		it("shows the orchestrator question once between the name and routines", async () => {
+			respondWithBoard([question]);
+			renderBotSummary();
 			const text = await screen.findByText(question.title);
-			expect(screen.getByTestId("bot-details").compareDocumentPosition(text) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-			expect(sectionTitles()[0]).toBe("Needs you");
+			const name = screen.getByRole("textbox", { name: "Name" });
+			const routines = screen.getByRole("region", { name: "Routines" });
+			expect(screen.getAllByText(question.title)).toHaveLength(1);
+			expect(name.compareDocumentPosition(text) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+			expect(text.compareDocumentPosition(routines) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+			expect(screen.getByRole("button", { name: "Open decision" })).toHaveClass("text-primary-foreground");
+		});
+
+		it("shows multiple orchestrator questions in waiting order with secondary buttons", async () => {
+			const newer = { ...question, id: "dec_2", title: "Which milestone comes next?", raisedAt: "2026-06-15T01:00:00Z" };
+			respondWithBoard([newer, question]);
+			renderBotSummary();
+			const region = await screen.findByRole("region", { name: "Needs you" });
+			expect(within(region).getAllByRole("listitem").map((row) => within(row).getByText(/\?$/).textContent)).toEqual([question.title, newer.title]);
+			for (const button of within(region).getAllByRole("button", { name: "Open decision" })) expect(button).toHaveClass("text-secondary-foreground");
+		});
+
+		it("leaves out the orchestrator question section without a question, while loading and after failure", async () => {
+			let settle!: (value: unknown) => void;
+			const pending = new Promise((resolve) => { settle = resolve; });
+			const respond = commonGetsResponder();
+			getMock.mockImplementation((path: string) => path === "/api/v1/decisions/board" ? pending : respond(path));
+			const view = renderBotSummary();
+			expect(screen.queryByRole("region", { name: "Needs you" })).not.toBeInTheDocument();
+			settle({ data: { calls: [question], needsYouCount: 1, servingHostId: "h_here", doneSince: "2026-06-08T00:00:00Z" } });
+			expect(await screen.findByRole("region", { name: "Needs you" })).toBeInTheDocument();
+			getMock.mockImplementation((path: string) => path === "/api/v1/decisions/board" ? Promise.resolve({ error: { message: "unavailable" } }) : respond(path));
+			await act(async () => { await view.queryClient.refetchQueries({ queryKey: decisionKeys.board() }); });
+			await waitFor(() => expect(view.queryClient.getQueryState(decisionKeys.board())?.status).toBe("error"));
+			expect(screen.queryByRole("region", { name: "Needs you" })).not.toBeInTheDocument();
+			act(() => view.queryClient.setQueryData(decisionKeys.board(), { calls: [], needsYouCount: 0, servingHostId: "h_here", doneSince: "2026-06-08T00:00:00Z" }));
+			await waitFor(() => expect(view.queryClient.getQueryState(decisionKeys.board())?.status).toBe("success"));
+			expect(screen.queryByRole("region", { name: "Needs you" })).not.toBeInTheDocument();
 		});
 
 		it("adds nothing to the summary without a question", async () => {
