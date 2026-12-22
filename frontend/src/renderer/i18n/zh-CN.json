@@ -2116,6 +2116,7 @@
 	"decisions.history": "历史记录",
 	"decisions.updating": "正在更新",
 	"decisions.history.raised": "已发起",
+	"decisions.history.raisedBy": "由 {{session}} 发起",
 	"decisions.history.answered": "已回答：{{choice}}",
 	"decisions.history.dismissed": "已驳回",
 	"decisions.history.outcome": "结果：{{text}}",

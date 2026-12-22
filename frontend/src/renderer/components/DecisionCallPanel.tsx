@@ -520,7 +520,9 @@ function DecidedDetails({ call, exactTime }: { call: DecisionCall; exactTime: (i
 function HistoryWhat({ item, call, machine }: { item: DecisionHistoryEntry; call: DecisionCall; machine: DecisionMachine }): ReactNode {
 	const { t } = useTranslation();
 	switch (item.kind) {
-		case "raised": return t("decisions.history.raised");
+		case "raised": return item.authorKind === "session" && item.authorSession
+			? t("decisions.history.raisedBy", { session: shortSessionName(item.hostId === call.hostId && item.authorSession === call.ownerSessionId ? call.ownerSessionName || item.authorSession : item.authorSession) })
+			: t("decisions.history.raised");
 		case "answered": {
 			const choice = item.choice === "other"
 				? t("decisions.somethingElse")
@@ -562,6 +564,7 @@ function HistoryWho({ item, call, machine, machineName }: { item: DecisionHistor
 		return <span>{[t("decisions.author.person"), surface, where].filter(Boolean).join(" · ")}</span>;
 	}
 	if (item.authorKind === "session" && item.authorSession) {
+		if (item.kind === "raised") return <span>{[item.authorSession, where].filter(Boolean).join(" · ")}</span>;
 		const name = item.authorSession === call.ownerSessionId ? call.ownerSessionName || call.ownerSessionId : item.authorSession;
 		return (
 			<>

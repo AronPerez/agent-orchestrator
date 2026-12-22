@@ -2134,6 +2134,7 @@
 	"decisions.history": "履歴",
 	"decisions.updating": "更新中",
 	"decisions.history.raised": "提起",
+	"decisions.history.raisedBy": "{{session}} が提起",
 	"decisions.history.answered": "回答: {{choice}}",
 	"decisions.history.dismissed": "却下",
 	"decisions.history.outcome": "結果: {{text}}",

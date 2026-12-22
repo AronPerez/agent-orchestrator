@@ -2134,6 +2134,7 @@
 	"decisions.history": "기록",
 	"decisions.updating": "업데이트 중",
 	"decisions.history.raised": "요청됨",
+	"decisions.history.raisedBy": "{{session}}이(가) 요청함",
 	"decisions.history.answered": "응답: {{choice}}",
 	"decisions.history.dismissed": "기각됨",
 	"decisions.history.outcome": "결과: {{text}}",

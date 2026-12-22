@@ -268,7 +268,7 @@ describe("DecisionCallPanel", () => {
 		const list = await openHistory();
 		const lines = within(list).getAllByRole("listitem");
 		expect(lines.map((line) => line.querySelector("[data-slot='history-what']")?.textContent)).toEqual([
-			"Raised",
+			`Raised by ${call.ownerSessionName}`,
 			"Answered: Per-tenant API keys",
 			"Answered: Something else",
 			"Dismissed",
@@ -1850,7 +1850,7 @@ describe("DecisionCallPanel", () => {
 			expect(trigger).toHaveAttribute("aria-expanded", "false");
 			expect(screen.queryByRole("list", { name: "History" })).not.toBeInTheDocument();
 			await userEvent.click(trigger);
-			expect(within(screen.getByRole("list", { name: "History" })).getByText("Raised")).toBeInTheDocument();
+			expect(within(screen.getByRole("list", { name: "History" })).getByText(`Raised by ${call.ownerSessionName}`)).toBeInTheDocument();
 		});
 
 		it("keeps Choose and one-click answers where there is no review step", async () => {
