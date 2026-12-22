@@ -810,11 +810,12 @@ var catalog = []catalogTool{
 			"or waiting (idle on purpose, such as for CI), each with a note; checkpoints and free-form messages are refused there. " +
 			"Elsewhere checkpoint, needs_input, stuck and done also work.",
 		props: map[string]any{
-			"state":      enumProp("What kind of report this is.", "done", "blocked", "waiting", "checkpoint", "needs_input", "stuck"),
-			"note":       stringProp("What happened, in one or two sentences."),
-			"message":    stringProp("A free-form message for the orchestrator. Not taken under Orchestrator V2."),
-			"waitingFor": stringProp("With waiting under Orchestrator V2: how long the wait should take, such as 30m (1m to 24h)."),
-			"followUpId": stringProp("Id of the orchestrator's follow-up this report answers; the report closes it."),
+			"state":              enumProp("What kind of report this is.", "done", "blocked", "waiting", "checkpoint", "needs_input", "stuck"),
+			"note":               stringProp("What happened, in one or two sentences."),
+			"message":            stringProp("A free-form message for the orchestrator. Not taken under Orchestrator V2."),
+			"waitingFor":         stringProp("With waiting under Orchestrator V2: how long the wait should take, such as 30m (1m to 24h)."),
+			"followUpId":         stringProp("Id of the orchestrator's follow-up this report answers; the report closes it."),
+			"waitingOnSessionId": stringProp("With waiting: id of the session you are waiting for, in this project on this computer."),
 		},
 		required: []string{"state"},
 		call:     callReport,

@@ -49,7 +49,7 @@ import { setEventsConnectionState } from "../lib/events-connection";
 import { useDaemonStatus } from "./useDaemonStatus";
 
 function fakeQueryClient(): QueryClient {
-	return { invalidateQueries: vi.fn(), removeQueries: vi.fn(), setQueryData: vi.fn() } as unknown as QueryClient;
+	return { invalidateQueries: vi.fn(), removeQueries: vi.fn(), resetQueries: vi.fn(), setQueryData: vi.fn() } as unknown as QueryClient;
 }
 
 beforeEach(() => {
@@ -150,6 +150,26 @@ describe("useDaemonStatus", () => {
 			queryKey: ["system-requirements"],
 		});
 		expect(queryClient.removeQueries).toHaveBeenCalledTimes(6);
+	});
+
+	it("resets this computer's machine id only when a different daemon is ready, once REST points at it", async () => {
+		getStatusMock.mockResolvedValue({ state: "ready", port: 4555, pid: 101 });
+		const queryClient = fakeQueryClient();
+		const { result } = renderHook(() => useDaemonStatus(queryClient));
+		await waitFor(() => expect(result.current).toEqual({ state: "ready", port: 4555, pid: 101 }));
+		const pushStatus = onStatusMock.mock.calls[0][0] as (status: DaemonStatus) => void;
+
+		act(() => pushStatus({ state: "stopped" }));
+		act(() => pushStatus({ state: "ready", port: 4555, pid: 101 }));
+		expect(queryClient.resetQueries).not.toHaveBeenCalled();
+
+		act(() => pushStatus({ state: "stopped" }));
+		act(() => pushStatus({ state: "ready", port: 4556, pid: 102 }));
+		expect(queryClient.resetQueries).toHaveBeenCalledTimes(1);
+		expect(queryClient.resetQueries).toHaveBeenCalledWith({ queryKey: ["local-host-identity"], exact: true });
+		expect(setApiBaseUrlMock).toHaveBeenLastCalledWith("http://127.0.0.1:4556");
+		expect(vi.mocked(queryClient.resetQueries).mock.invocationCallOrder[0])
+			.toBeGreaterThan(setApiBaseUrlMock.mock.invocationCallOrder.at(-1)!);
 	});
 
 	it("ensures display readiness when the window regains focus", async () => {

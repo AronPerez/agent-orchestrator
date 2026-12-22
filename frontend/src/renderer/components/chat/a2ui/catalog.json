@@ -193,6 +193,9 @@
 									"type": "number"
 								},
 								{
+									"type": "null"
+								},
+								{
 									"$ref": "#/$defs/StatusCell"
 								},
 								{
@@ -321,6 +324,17 @@
 				},
 				"description": {
 					"$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+				},
+				"live": {
+					"type": "string",
+					"enum": [
+						"off",
+						"polite",
+						"assertive"
+					]
+				},
+				"hidden": {
+					"$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicBoolean"
 				}
 			},
 			"additionalProperties": false

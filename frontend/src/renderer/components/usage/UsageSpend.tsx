@@ -1,5 +1,5 @@
 import { Info } from "lucide-react";
-import { useMemo, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { agentLabel } from "../../lib/agent-options";
 import { agentTone } from "../../lib/agent-tone";
@@ -19,6 +19,7 @@ import {
 	type UsageReport,
 	type UsageUnit,
 } from "../../lib/usage-report";
+import { groupUsageByTeam, type TeamSession, type UsageTeamMember } from "../../lib/usage-teams";
 import { cn } from "../../lib/utils";
 import { AgentAvatar } from "../AgentAvatar";
 import { SettingsOptionMenu } from "../settings/SettingsOptionMenu";
@@ -44,17 +45,23 @@ const SPEED_LABELS = {
 } as const satisfies Record<SpeedGroup, string>;
 const SESSION_ROWS = 50;
 const BREAKDOWN_ROWS = 10;
+const NO_SESSIONS: readonly TeamSession[] = [];
 
 export function UsageSpend({
 	report,
 	unit,
 	onUnitChange,
 	projectNames,
+	teamSessions = NO_SESSIONS,
+	projectId,
 }: {
 	report: UsageReport;
 	unit: UsageUnit;
 	onUnitChange: (unit: UsageUnit) => void;
 	projectNames: ReadonlyMap<string, string>;
+	/** This computer's sessions; without them the Session breakdown has no teams. */
+	teamSessions?: readonly TeamSession[];
+	projectId?: string;
 }) {
 	const { t, i18n } = useTranslation();
 	const locale = i18n.language;
@@ -182,7 +189,7 @@ export function UsageSpend({
 				/>
 			</section>
 
-			<UsageBreakdown report={report} unit={unit} projectNames={projectNames} total={total} />
+			<UsageBreakdown report={report} unit={unit} projectNames={projectNames} total={total} teamSessions={teamSessions} projectId={projectId} />
 		</div>
 	);
 }
@@ -242,7 +249,7 @@ function PartsBar({
 	);
 }
 
-function UsageBreakdown({ report, unit, projectNames, total }: { report: UsageReport; unit: UsageUnit; projectNames: ReadonlyMap<string, string>; total: number }) {
+function UsageBreakdown({ report, unit, projectNames, total, teamSessions, projectId }: { report: UsageReport; unit: UsageUnit; projectNames: ReadonlyMap<string, string>; total: number; teamSessions: readonly TeamSession[]; projectId?: string }) {
 	const { t, i18n } = useTranslation();
 	const locale = i18n.language;
 	const [breakdown, setBreakdownState] = useState<Breakdown>("model");
@@ -271,11 +278,36 @@ function UsageBreakdown({ report, unit, projectNames, total }: { report: UsageRe
 	const models = breakdown === "model" ? usageByModel(report.rows, unit) : [];
 	const periods = breakdown === "day" ? usageByPeriod(report) : [];
 	const projects = breakdown === "project" ? usageByProject(report.sessions, unit) : [];
-	const sessions = breakdown === "session"
-		? [...report.sessions].sort((a, b) => (unit === "cost" ? b.costNanos - a.costNanos : b.tokens - a.tokens)).slice(0, SESSION_ROWS)
-		: [];
+	const sessions = useMemo(
+		() => (breakdown === "session" ? groupUsageByTeam(report, teamSessions, unit, projectId).slice(0, SESSION_ROWS) : []),
+		[breakdown, report, teamSessions, unit, projectId],
+	);
 	const rowCount = models.length + periods.length + projects.length + sessions.length;
 	const limit = <T,>(items: T[]) => (showAll ? items : items.slice(0, BREAKDOWN_ROWS));
+	const sessionRow = ({ usage, ...session }: UsageTeamMember, { rank, showProject }: { rank?: number; showProject: boolean }) => (
+		<tr key={session.sessionId} className="border-t border-border/60">
+			<td className="py-2.5 text-xs text-muted-foreground">{rank}</td>
+			<td className={cn("min-w-0 py-1.5", rank === undefined && "ps-5")}>
+				<Pressable
+					type="button"
+					className="flex w-full min-w-0 items-center gap-2 rounded-md px-1 py-1 text-start hover:bg-foreground/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+					onClick={() => navigateToSession(session.projectId, session.sessionId)}
+				>
+					<AgentAvatar provider={session.harness} decorative className="size-4 shrink-0" />
+					<span className="flex min-w-0 flex-col">
+						<span className="flex min-w-0 items-baseline gap-2">
+							<span className="truncate text-foreground">{session.title}</span>
+							{usage ? null : <span className="shrink-0 text-xs text-muted-foreground">{t("usage.notReported")}</span>}
+						</span>
+						{showProject ? <span className="truncate text-xs text-muted-foreground">{projectName(session.projectId)}</span> : null}
+					</span>
+				</Pressable>
+			</td>
+			<td className="py-2.5 text-end text-foreground">{usage ? costCell(usage.costNanos, usage.pricedEvents) : "—"}</td>
+			<td className="py-2.5 ps-6 text-end text-muted-foreground">{usage ? share(usage.costNanos, usage.tokens, usage.pricedEvents, session.harness) : "—"}</td>
+			<td className="py-2.5 text-end text-foreground">{usage ? formatTokens(usage.tokens, locale) : "—"}</td>
+		</tr>
+	);
 
 	return (
 		<section aria-labelledby="usage-breakdown" className="flex flex-col gap-3">
@@ -362,27 +394,27 @@ function UsageBreakdown({ report, unit, projectNames, total }: { report: UsageRe
 							<td className="py-2.5 text-end text-foreground">{formatTokens(project.tokens, locale)}</td>
 						</tr>
 					))}
-					{limit(sessions).map((session, index) => (
-						<tr key={session.sessionId} className="border-t border-border/60">
-							<td className="py-2.5 text-xs text-muted-foreground">{index + 1}</td>
-							<td className="min-w-0 py-1.5">
-								<Pressable
-									type="button"
-									className="flex w-full min-w-0 items-center gap-2 rounded-md px-1 py-1 text-start hover:bg-foreground/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-									onClick={() => navigateToSession(session.projectId, session.sessionId)}
-								>
-									<AgentAvatar provider={session.harness} decorative className="size-4 shrink-0" />
-									<span className="flex min-w-0 flex-col">
-										<span className="truncate text-foreground">{session.title}</span>
-										<span className="truncate text-xs text-muted-foreground">{projectName(session.projectId)}</span>
-									</span>
-								</Pressable>
-							</td>
-							<td className="py-2.5 text-end text-foreground">{costCell(session.costNanos, session.pricedEvents)}</td>
-							<td className="py-2.5 ps-6 text-muted-foreground">{share(session.costNanos, session.tokens, session.pricedEvents, session.harness)}</td>
-							<td className="py-2.5 text-end text-foreground">{formatTokens(session.tokens, locale)}</td>
-						</tr>
-					))}
+					{limit(sessions).map((row, index) => {
+						if (row.type === "session") return sessionRow({ ...row.session, usage: row.session }, { rank: index + 1, showProject: true });
+						const { team } = row;
+						return (
+							<Fragment key={`team:${team.orchestratorId}`}>
+								<tr className="border-t border-border/60 bg-muted/50">
+									<td className="py-3 text-xs text-muted-foreground">{index + 1}</td>
+									<td className="min-w-0 px-1 py-3">
+										<span className="block truncate font-medium text-foreground">{`${team.title} · ${projectName(team.projectId)}`}</span>
+										<span className="block truncate text-xs text-muted-foreground">{t("usage.team.reported", { reported: team.reported.toLocaleString(locale), total: team.members.length.toLocaleString(locale) })}</span>
+									</td>
+									<td className="py-3 text-end font-medium text-foreground">{costCell(team.costNanos, team.pricedEvents)}</td>
+									<td className="py-3 ps-6 text-end text-muted-foreground">
+										{team.complete ? share(team.costNanos, team.tokens, team.pricedEvents) : <span className="text-xs">{t("usage.team.partial")}</span>}
+									</td>
+									<td className="py-3 text-end font-medium text-foreground">{formatTokens(team.tokens, locale)}</td>
+								</tr>
+								{team.members.map((member) => sessionRow(member, { showProject: member.projectId !== team.projectId }))}
+							</Fragment>
+						);
+					})}
 				</tbody>
 			</table>
 			{rowCount > BREAKDOWN_ROWS ? (

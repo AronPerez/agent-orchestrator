@@ -10,6 +10,7 @@ on:
       - "backend/**"
       - "pricing/**"
       - "frontend/src/api/schema.ts"
+      - "frontend/src/renderer/components/chat/a2ui/catalog.json"
       - "package.json"
       - ".github/workflows/go.yml"
 
