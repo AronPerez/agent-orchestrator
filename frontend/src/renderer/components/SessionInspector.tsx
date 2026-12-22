@@ -59,6 +59,7 @@ import {
 	VolumeOn,
 } from "@/components/app-icons";
 import { InfoRow, InfoRowLabelButton, InfoRowLink } from "./InspectorInfoRow";
+import { SessionGoal } from "./SessionGoal";
 import { InspectorPolicyRow } from "./InspectorPolicyRow";
 import type { components } from "../../api/schema";
 import { usePRDetailsLoad } from "../hooks/usePRDetailsLoad";
@@ -1641,7 +1642,10 @@ export function SessionContractSummary({
 	return (
 		<Section surface={false} title={t("inspector.goal")}>
 			<div className="flex flex-col gap-1.5">
-				<InfoRow icon={CheckWaves} label={goal} title={goal} />
+				<div className="flex min-h-8 min-w-0 items-start gap-2 py-1.5 text-sm text-foreground">
+					<CheckWaves aria-hidden="true" className="mt-0.5 size-icon-sm shrink-0 text-muted-foreground" />
+					<SessionGoal goal={goal} />
+				</div>
 				{session.timeboxDeadlineAt && !session.contractOutcome ? (
 					<InfoRow icon={Clock3} label={formatContractTimeLeft(session.timeboxDeadlineAt, now)} />
 				) : null}

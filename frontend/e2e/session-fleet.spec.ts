@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { installFakeAgent, installFakeBridge } from "./support/fake-bridge";
+import { installSessionGoals } from "./support/session-goals";
 
 // Renderer evidence with synthetic data, not proof of live fleet relationships.
 test("project fleet shows hierarchy and a session's work @T0", async ({ page }, testInfo) => {
@@ -138,4 +139,22 @@ test("a stack keeps its state dot when Fleet is zoomed out to tiles @T0", async 
 	const icon = tree.getByRole("treeitem", { name: /^This computer/ }).locator("svg").first();
 	const [dotBox, iconBox] = [await dot.boundingBox(), await icon.boundingBox()];
 	expect(dotBox!.width).toBeGreaterThanOrEqual(iconBox!.width);
+});
+
+test("Fleet goals preserve list lines, including blank and Windows lines @T0", async ({ page }) => {
+	await installSessionGoals(page);
+	await page.goto("/#/projects/fake-proj");
+	await page.getByRole("button", { name: "Fleet", exact: true }).click();
+	await page.getByRole("button", { name: "Stacks" }).click();
+	await page.getByRole("treeitem", { name: /^List goal, Worker/ }).click();
+	const details = page.getByRole("group", { name: "Selected session" });
+	const goal = details.getByText("One Two Three Four Five Six", { exact: true });
+	const lineCount = () => goal.evaluate((element) => Math.round(element.clientHeight / parseFloat(getComputedStyle(element).lineHeight)));
+	expect(await lineCount()).toBe(3);
+	await details.getByRole("button", { name: "Show more" }).click();
+	expect(await lineCount()).toBe(7);
+	await page.getByRole("treeitem", { name: /^Short lines, Worker/ }).click();
+	await expect(details.getByRole("button", { name: "Show more" })).toBeVisible();
+	await page.getByRole("treeitem", { name: /^List goal, Worker/ }).click();
+	await expect(details.getByRole("button", { name: "Show more" })).toBeVisible();
 });
