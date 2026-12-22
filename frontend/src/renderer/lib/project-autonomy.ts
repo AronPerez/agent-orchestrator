@@ -1,7 +1,6 @@
 import type { components } from "../../api/schema";
 
 export type AutonomyConfig = components["schemas"]["AutonomyConfig"];
-export const DecisionKindOther = "other";
 
 export type AutonomyMode = "off" | "observe" | "on";
 
@@ -15,26 +14,24 @@ export type AutonomyDraft = {
 };
 
 export function initialAutonomyDraft(config: AutonomyConfig | undefined): AutonomyDraft {
-	const reserved = config?.reserved ?? [];
+	const reserved = config?.reservedExplicit ? config.reserved : config?.reserved?.length ? [...new Set([...config.reserved, "other"])] : undefined;
 	return {
 		autonomyMode: config?.mode === "observe" || config?.mode === "on" ? config.mode : "off",
-		reservedKinds: reserved.length > 0 ? [...reserved] : undefined,
+		reservedKinds: reserved ? [...reserved] : undefined,
 	};
 }
 
 /** The kinds the person keeps, in vocabulary order. */
 export function effectiveReserved(reserved: string[] | undefined, kinds: DecisionKindOption[]): Set<string> {
 	const chosen = new Set(reserved === undefined ? kinds.filter((kind) => kind.reservedByDefault).map((kind) => kind.id) : reserved);
-	chosen.add(DecisionKindOther);
 	return new Set(kinds.filter((kind) => chosen.has(kind.id)).map((kind) => kind.id));
 }
 
 export function toggleReserved(reserved: string[] | undefined, kinds: DecisionKindOption[], id: string, on: boolean): string[] {
 	const next = effectiveReserved(reserved, kinds);
 	if (on) next.add(id);
-	else if (id !== DecisionKindOther) next.delete(id);
+	else next.delete(id);
 	const ordered = kinds.filter((kind) => next.has(kind.id)).map((kind) => kind.id);
-	if (!ordered.includes(DecisionKindOther)) ordered.push(DecisionKindOther);
 	return ordered;
 }
 
@@ -48,7 +45,7 @@ export function isDefaultReserved(reserved: string[] | undefined, kinds: Decisio
 export function buildAutonomyConfig(mode: AutonomyMode, reserved: string[] | undefined): AutonomyConfig | undefined {
 	const config: AutonomyConfig = {
 		...(mode === "off" ? {} : { mode }),
-		...(reserved === undefined ? {} : { reserved: (reserved.length ? reserved : [DecisionKindOther]) as AutonomyConfig["reserved"] }),
+		...(reserved === undefined ? {} : { reserved: reserved as AutonomyConfig["reserved"], reservedExplicit: true }),
 	};
 	return Object.keys(config).length > 0 ? config : undefined;
 }

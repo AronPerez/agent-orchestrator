@@ -28547,6 +28547,8 @@ components:
           items:
             type: string
           type: array
+        reservedExplicit:
+          type: boolean
       type: object
     AwakeApplication:
       properties:

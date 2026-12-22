@@ -9492,6 +9492,7 @@ export interface components {
             /** @enum {string} */
             mode?: "off" | "observe" | "on";
             reserved?: string[];
+            reservedExplicit?: boolean;
         };
         AwakeApplication: {
             id: string;

@@ -138,8 +138,9 @@ type workerContractConfig struct {
 }
 
 type autonomyConfig struct {
-	Mode     string   `json:"mode,omitempty"`
-	Reserved []string `json:"reserved,omitempty"`
+	Mode             string   `json:"mode,omitempty"`
+	Reserved         []string `json:"reserved,omitzero"`
+	ReservedExplicit bool     `json:"reservedExplicit,omitempty"`
 }
 
 type attributionConfig struct {

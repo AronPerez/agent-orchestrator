@@ -159,7 +159,7 @@ func TestRaiseFromASessionWithNoProjectIgnoresPolicy(t *testing.T) {
 
 func TestKindsReportsTheProjectPolicy(t *testing.T) {
 	fixture := newDecisionService(t)
-	setShopAutonomy(t, fixture, domain.AutonomyConfig{Mode: domain.AutonomyObserve, Reserved: []domain.DecisionKindID{"design"}})
+	setShopAutonomy(t, fixture, domain.AutonomyConfig{Mode: domain.AutonomyObserve, Reserved: []domain.DecisionKindID{"design"}, ReservedExplicit: true})
 	policy, err := fixture.service.Kinds(context.Background(), Actor{Session: fixture.w1}, "")
 	if err != nil {
 		t.Fatal(err)
@@ -168,7 +168,7 @@ func TestKindsReportsTheProjectPolicy(t *testing.T) {
 		t.Fatalf("policy = %+v", policy)
 	}
 	for _, kind := range policy.Kinds {
-		if want := kind.ID == "design" || kind.ID == domain.DecisionKindOther; kind.Reserved != want {
+		if want := kind.ID == "design"; kind.Reserved != want {
 			t.Fatalf("kind %q reserved = %v, want %v", kind.ID, kind.Reserved, want)
 		}
 		info, _ := domain.LookupDecisionKind(string(kind.ID))

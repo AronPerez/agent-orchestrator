@@ -149,7 +149,7 @@ if the human has since overruled or closed it, in which case do not act.
 Without a key nothing is matched, so a retry would create a second record.
 
 `--undo` is required: write it so the human could follow it without you.
-`--verify` is optional. `other` is always reserved. If the project left
+`--verify` is optional. `other` is reserved by default. If the project left
 mode `on`, or reserved the kind, after you started, the record is still kept
 so the human can see it, and the command says so. If you have not acted yet, do
 not: close the record with `ao decision outcome <id> --text "Not carried out:
