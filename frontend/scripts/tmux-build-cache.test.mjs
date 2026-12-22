@@ -125,7 +125,7 @@ describe("cached builds", () => {
 		const read = (built) => [readFileSync(join(built, "tmux"), "utf8"), readFileSync(join(built, "licenses", "tmux.txt"), "utf8")];
 		const first = await ensureCachedBuild({ root, key: "k", meta: {}, build: fakeBuild, use: read, workRoot: dir });
 		expect(first).toEqual(["binary", "ISC"]);
-		const stored = join(root, CACHE_NAME, "k", "output");
+		const stored = join(root, ".ao-cache-v2", CACHE_NAME, "k", "output");
 		expect(readFileSync(join(stored, "tmux"), "utf8")).toBe("binary");
 		const second = await ensureCachedBuild({ root, key: "k", meta: {}, build: fakeBuild, use: (built) => built, workRoot: dir });
 		expect(second).toBe(stored);
@@ -136,7 +136,7 @@ describe("cached builds", () => {
 
 	it("replaces a cached entry that lost its binary instead of failing every checkout", async () => {
 		const root = join(dir, "cache");
-		const final = join(root, CACHE_NAME, "k");
+		const final = join(root, ".ao-cache-v2", CACHE_NAME, "k");
 		mkdirSync(join(final, "output", "licenses"), { recursive: true });
 		writeFileSync(join(final, "meta.json"), "{}");
 		const isComplete = (built) => existsSync(join(built, "tmux"));
@@ -153,12 +153,12 @@ describe("cached builds", () => {
 		expect(read).toBe("binary");
 		expect(fakeBuild).toHaveBeenCalledTimes(1);
 		expect(readFileSync(join(final, "output", "tmux"), "utf8")).toBe("binary");
-		expect(readdirSync(join(root, CACHE_NAME)).filter((name) => name.startsWith(".tmp-stale-k-"))).toHaveLength(1);
+		expect(readdirSync(join(root, ".ao-cache-v2", CACHE_NAME)).filter((name) => name.startsWith(".tmp-stale-k-"))).toHaveLength(1);
 	});
 
 	it("builds with the fresh output when a read-only cache holds a damaged entry", async () => {
 		const root = join(dir, "cache");
-		const entries = join(root, CACHE_NAME);
+		const entries = join(root, ".ao-cache-v2", CACHE_NAME);
 		mkdirSync(join(entries, "k", "output", "licenses"), { recursive: true });
 		writeFileSync(join(entries, "k", "meta.json"), "{}");
 		chmodSync(entries, 0o555);
@@ -192,7 +192,7 @@ describe("cached builds", () => {
 			build: fakeBuild,
 			use: (built) => {
 				// Another checkout prunes the entry this build just stored.
-				rmSync(join(root, CACHE_NAME, "k"), { recursive: true, force: true });
+				rmSync(join(root, ".ao-cache-v2", CACHE_NAME, "k"), { recursive: true, force: true });
 				return readFileSync(join(built, "tmux"), "utf8");
 			},
 			workRoot: dir,
@@ -236,7 +236,7 @@ describe("cached builds", () => {
 			log: (line) => lines.push(line),
 		});
 		expect(read).toBe("binary");
-		expect(existsSync(join(root, CACHE_NAME, "k"))).toBe(false);
+		expect(existsSync(join(root, ".ao-cache-v2", CACHE_NAME, "k"))).toBe(false);
 		expect(lines).toEqual(["bundled tmux: inputs changed during the build; not caching it."]);
 	});
 
@@ -277,7 +277,7 @@ describe("cached builds", () => {
 	])("publishes one complete entry when builders race from %s", async (_name, damaged) => {
 		const root = join(dir, "cache");
 		const key = "racing-key";
-		const final = join(root, CACHE_NAME, key);
+		const final = join(root, ".ao-cache-v2", CACHE_NAME, key);
 		// Large enough that a half-written copy would show, generated in each
 		// builder: Linux caps a single argument at 128 KB, so it cannot ride in -e.
 		const payload = "x".repeat(256 * 1024);
@@ -347,7 +347,7 @@ describe("cached builds", () => {
 		}
 		expect(violations).toEqual([]);
 		expect(readFileSync(join(final, "output", "tmux"), "utf8")).toBe(payload);
-		expect(readdirSync(join(root, CACHE_NAME)).filter((name) => !name.startsWith(".tmp-stale-"))).toEqual([key]);
+		expect(readdirSync(join(root, ".ao-cache-v2", CACHE_NAME)).filter((name) => !name.startsWith(".tmp-stale-"))).toEqual([key]);
 	}, 30_000);
 });
 

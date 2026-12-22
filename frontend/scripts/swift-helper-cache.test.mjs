@@ -36,7 +36,7 @@ const build = vi.fn(() => {
 const prepare = (overrides = {}) =>
 	buildSwiftHelper({ name: "wake-helper", arch: "arm64", build, root, cacheRoot, env: {}, run: swift(), log: () => undefined, ...overrides });
 const entries = () => {
-	const dir = join(cacheRoot, "package-wake-helper");
+	const dir = join(cacheRoot, ".ao-cache-v2", "package-wake-helper");
 	return existsSync(dir) ? readdirSync(dir).filter((name) => !name.startsWith(".")) : [];
 };
 
@@ -87,7 +87,7 @@ describe("Swift helper cache", () => {
 	it("rebuilds when the cached output is missing a required file", () => {
 		prepare();
 		const [entry] = entries();
-		rmSync(join(cacheRoot, "package-wake-helper", entry, "output", "ao-wake"));
+		rmSync(join(cacheRoot, ".ao-cache-v2", "package-wake-helper", entry, "output", "ao-wake"));
 		expect(prepare()).toBe("built");
 		expect(readFileSync(join(root, "wake-helper", "ao-wake"), "utf8")).toBe("binary-2");
 	});
@@ -120,7 +120,7 @@ describe("Swift helper cache", () => {
 	it("restores from a read-only cache on every package run, not just the first", () => {
 		prepare();
 		const [entry] = entries();
-		const entryDir = join(cacheRoot, "package-wake-helper", entry);
+		const entryDir = join(cacheRoot, ".ao-cache-v2", "package-wake-helper", entry);
 		const setMode = (dir, mode) => {
 			chmodSync(dir, mode);
 			for (const name of readdirSync(dir)) {
@@ -176,7 +176,7 @@ describe("Swift helper cache", () => {
 				...overrides,
 			});
 		const cachedOutput = () => {
-			const dir = join(cacheRoot, "package-dictation-helper");
+			const dir = join(cacheRoot, ".ao-cache-v2", "package-dictation-helper");
 			const [entry] = readdirSync(dir).filter((name) => !name.startsWith("."));
 			return join(dir, entry, "output", "Orchestrator.app", "Contents");
 		};
