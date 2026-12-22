@@ -35,6 +35,7 @@ const h = vi.hoisted(() => ({
 	remoteLoadErrorAction: undefined as { label: string; onClick: () => void } | undefined,
 	canSubmit: true,
 	readinessPending: false,
+	projectLoading: false,
 	replay: { agent: "codex", model: "gpt-6", effort: "high", approvalMode: undefined as string | undefined, mode: undefined as string | undefined },
 	workspace: undefined as ChatWorkspaceProps | undefined,
 	harness: "codex",
@@ -89,6 +90,7 @@ vi.mock("./TaskComposer", () => ({
 		isCloudProject: h.isCloudProject,
 		canSubmit: h.canSubmit,
 		readinessPending: h.readinessPending,
+		projectLoading: h.projectLoading,
 		catalogProjectId: "proj-1",
 		launchSnapshot: (terminal = false) => ({ ...h.replay, ...(terminal ? { branch: null, mode: "tui" } : {}) }),
 		effectiveInterface: "chat",
@@ -180,8 +182,9 @@ function renderPage() {
 	const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 	let mount = 0;
 	const page = (projectId: string) => <QueryClientProvider client={queryClient}><NewChatPage key={mount} projectId={projectId} /></QueryClientProvider>;
-	const { rerender } = render(page("proj-1"));
+	const { rerender, unmount } = render(page("proj-1"));
 	return Object.assign(queryClient, {
+		unmount,
 		showProject: (projectId: string) => rerender(page(projectId)),
 		refresh: () => rerender(page("proj-1")),
 		remount: () => { mount += 1; rerender(page("proj-1")); },
@@ -190,6 +193,7 @@ function renderPage() {
 
 beforeEach(() => {
 	h.readinessPending = false;
+	h.projectLoading = false;
 	window.localStorage.removeItem("ao.newTask.pendingLaunch.v1");
 	h.navigate.mockReset();
 	h.launch.mockReset();
@@ -224,6 +228,150 @@ beforeEach(() => {
 });
 
 describe("NewChatPage", () => {
+	it("waits for a project to load before sending the brief, goal and time limit once", async () => {
+		h.canSubmit = false;
+		h.readinessPending = true;
+		h.projectLoading = true;
+		h.launch.mockResolvedValue("sess-1");
+		useNewTaskGoalStore.getState().setDraft("local", { goal: "Finish the report", timeboxSeconds: 7200 });
+		const page = renderPage();
+		expect(h.workspace!.canSendDraft!()).toBe(true);
+		let sent!: Promise<unknown>;
+		act(() => { sent = Promise.resolve(h.workspace!.onSend!("Review the report", undefined, "cid-loading")); void sent.catch(() => undefined); });
+		expect(h.launch).not.toHaveBeenCalled();
+		expect(useNewTaskGoalStore.getState().drafts.local).toEqual({ goal: "Finish the report", timeboxSeconds: 7200 });
+		expect(h.workspace!.localEchos).toEqual([expect.objectContaining({ text: "Review the report" })]);
+		expect(screen.getByRole("textbox", { name: "Goal" })).toHaveValue("Finish the report");
+		expect(screen.getByRole("textbox", { name: "Goal" })).toBeDisabled();
+		expect(screen.getByRole("combobox", { name: "Time limit" })).toHaveTextContent("2 hours");
+		expect(screen.getByRole("combobox", { name: "Time limit" })).toBeDisabled();
+		expect(h.workspace!.canSendDraft!()).toBe(false);
+		h.canSubmit = true;
+		h.readinessPending = false;
+		h.projectLoading = false;
+		act(() => page.refresh());
+		await act(async () => { await sent; });
+		expect(h.launch).toHaveBeenCalledOnce();
+		expect(h.launch).toHaveBeenCalledWith("Review the report", expect.objectContaining({
+			clientRequestId: "cid-loading",
+			replay: expect.objectContaining({ goal: "Finish the report", timeboxSeconds: 7200 }),
+		}));
+	});
+
+	it("does not admit a second send while the project is loading", async () => {
+		h.canSubmit = false;
+		h.readinessPending = true;
+		h.projectLoading = true;
+		h.launch.mockResolvedValue("sess-1");
+		const page = renderPage();
+		let sent!: Promise<unknown>;
+		act(() => { sent = Promise.resolve(h.workspace!.onSend!("Review the report", undefined, "cid-once")); void sent.catch(() => undefined); });
+		const secondAllowed = h.workspace!.canSendDraft!();
+		if (secondAllowed) void Promise.resolve(h.workspace!.onSend!("Review the report", undefined, "cid-again")).catch(() => undefined);
+		expect(secondAllowed).toBe(false);
+		h.canSubmit = true;
+		h.projectLoading = false;
+		act(() => page.refresh());
+		await act(async () => { await sent; });
+		expect(h.launch).toHaveBeenCalledOnce();
+	});
+
+	it("returns a project load failure to the waiting send", async () => {
+		h.canSubmit = false;
+		h.readinessPending = true;
+		h.projectLoading = true;
+		writeChatComposerText(draftScope, "Review the report");
+		useNewTaskGoalStore.getState().setDraft("local", { goal: "Finish the report", timeboxSeconds: 7200 });
+		const page = renderPage();
+		let sent!: Promise<unknown>;
+		act(() => { sent = Promise.resolve(h.workspace!.onSend!("Review the report", undefined, "cid-error")).catch((error: unknown) => error); });
+		h.remoteLoadError = "Project lookup failed";
+		h.readinessPending = false;
+		h.projectLoading = false;
+		act(() => page.refresh());
+		let result: unknown;
+		await act(async () => { result = await sent; });
+		expect(result).toMatchObject({ message: "Project lookup failed" });
+		expect(h.launch).not.toHaveBeenCalled();
+		expect(readChatSessionDraft(draftScope).composer.text).toBe("Review the report");
+		expect(screen.getByRole("textbox", { name: "Goal" })).toHaveValue("Finish the report");
+		expect(screen.getByRole("textbox", { name: "Goal" })).toBeEnabled();
+		expect(screen.getByRole("combobox", { name: "Time limit" })).toHaveTextContent("2 hours");
+		expect(screen.getByRole("combobox", { name: "Time limit" })).toBeEnabled();
+	});
+
+	it("returns the existing timeout when the project does not load in ten seconds", async () => {
+		vi.useFakeTimers();
+		try {
+			h.canSubmit = false;
+			h.readinessPending = true;
+			h.projectLoading = true;
+			writeChatComposerText(draftScope, "Review the report");
+			useNewTaskGoalStore.getState().setDraft("local", { goal: "Finish the report", timeboxSeconds: 7200 });
+			renderPage();
+			let settled = false;
+			let result: unknown;
+			act(() => {
+				void Promise.resolve(h.workspace!.onSend!("Review the report", undefined, "cid-timeout"))
+					.catch((error: unknown) => { result = error; }).finally(() => { settled = true; });
+			});
+			await act(async () => { await vi.advanceTimersByTimeAsync(9_900); });
+			expect(settled).toBe(false);
+			await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+			expect(settled).toBe(true);
+			expect(result).toMatchObject({ message: "Unable to start task" });
+			expect(h.launch).not.toHaveBeenCalled();
+			expect(readChatSessionDraft(draftScope).composer.text).toBe("Review the report");
+			expect(screen.getByRole("textbox", { name: "Goal" })).toHaveValue("Finish the report");
+			expect(screen.getByRole("textbox", { name: "Goal" })).toBeEnabled();
+			expect(screen.getByRole("combobox", { name: "Time limit" })).toHaveTextContent("2 hours");
+			expect(screen.getByRole("combobox", { name: "Time limit" })).toBeEnabled();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it.each(["failure", "timeout"])("restores an optimistically sent brief after a project load %s", async (reason) => {
+		vi.useFakeTimers();
+		try {
+			h.canSubmit = false;
+			h.readinessPending = true;
+			h.projectLoading = true;
+			writeChatComposerText(draftScope, "Review the report");
+			useNewTaskGoalStore.getState().setDraft("local", { goal: "Finish the report", timeboxSeconds: 7200 });
+			const page = renderPage();
+			const composer = installTerminalComposer();
+			let sent!: Promise<void>;
+			act(() => { sent = composer.submit(); });
+			expect(readChatSessionDraft(draftScope).composer.text).toBe("");
+			if (reason === "failure") {
+				h.remoteLoadError = "Project lookup failed";
+				h.projectLoading = false;
+				act(() => page.refresh());
+			}
+			await act(async () => { await vi.advanceTimersByTimeAsync(reason === "failure" ? 100 : 10_000); await sent; });
+			expect(readChatSessionDraft(draftScope).composer.text).toBe("Review the report");
+			expect(useNewTaskGoalStore.getState().drafts.local).toEqual({ goal: "Finish the report", timeboxSeconds: 7200 });
+			expect(h.launch).not.toHaveBeenCalled();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it.each(["leave", "change project"])("starts nothing if the user chooses to %s while the project loads", async (change) => {
+		h.canSubmit = false;
+		h.readinessPending = true;
+		h.projectLoading = true;
+		const page = renderPage();
+		let sent!: Promise<unknown>;
+		act(() => { sent = Promise.resolve(h.workspace!.onSend!("Review the report", undefined, "cid-left")).catch((error: unknown) => error); });
+		h.canSubmit = true;
+		h.projectLoading = false;
+		act(() => { if (change === "leave") page.unmount(); else page.showProject("proj-2"); });
+		await act(async () => { await sent; });
+		expect(h.launch).not.toHaveBeenCalled();
+	});
+
 	it("uses a commands hint for Cloud tasks and leaves the local skills hint unchanged", () => {
 		h.isCloudProject = true;
 		const page = renderPage();

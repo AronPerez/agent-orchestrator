@@ -4882,6 +4882,78 @@ it("creates a Coder project's session only on send too, through the same create"
 });
 
 describe("useTaskLaunch on the new chat page", () => {
+	it("keeps project readiness pending while a ready agent has loaded", async () => {
+		h.agentCatalog = { agents: [agentReadiness("codex", "Codex")] };
+		h.post.mockResolvedValue({ data: {} });
+		let resolveProject!: (value: unknown) => void;
+		h.get.mockImplementation(async (path: string) => {
+			if (path === "/api/v1/projects/{id}") return new Promise((resolve) => { resolveProject = resolve; });
+			return { data: { status: "ok" } };
+		});
+		let task!: ReturnType<typeof useTaskLaunch>;
+		function Launcher() {
+			task = useTaskLaunch({ projectId: "proj-1" });
+			return null;
+		}
+		render(<Wrap><Launcher /></Wrap>);
+		await waitFor(() => expect(h.get).toHaveBeenCalledWith("/api/v1/projects/{id}", expect.anything()));
+		expect(task.remoteLoadError).toBeUndefined();
+		expect(task.readinessPending).toBe(true);
+		await waitFor(() => expect(task.projectLoading).toBe(true));
+		expect(task.canSubmit).toBe(false);
+		await act(async () => resolveProject({ data: { status: "ok", project: { id: "proj-1", config: {} } } }));
+		await waitFor(() => expect(task.canSubmit).toBe(true));
+		expect(task.agent.value).toBe("codex");
+	});
+
+	it("does not admit project loading while the agent list is still loading", async () => {
+		h.agentCatalog = undefined;
+		h.get.mockImplementation(async (path: string) => {
+			if (path === "/api/v1/projects/{id}") return new Promise(() => undefined);
+			return { data: {} };
+		});
+		let task!: ReturnType<typeof useTaskLaunch>;
+		function Launcher() {
+			task = useTaskLaunch({ projectId: "proj-1" });
+			return null;
+		}
+		render(<Wrap><Launcher /></Wrap>);
+		await waitFor(() => expect(h.get).toHaveBeenCalledWith("/api/v1/projects/{id}", expect.anything()));
+		expect(task.projectLoading).toBe(false);
+	});
+
+	it("does not admit project loading while settings are still loading", async () => {
+		h.agentCatalog = { agents: [agentReadiness("codex", "Codex")] };
+		h.get.mockImplementation(async (path: string) => {
+			if (path === "/api/v1/projects/{id}" || path === "/api/v1/settings") return new Promise(() => undefined);
+			return { data: {} };
+		});
+		let task!: ReturnType<typeof useTaskLaunch>;
+		function Launcher() {
+			task = useTaskLaunch({ projectId: "proj-1" });
+			return null;
+		}
+		render(<Wrap><Launcher /></Wrap>);
+		await waitFor(() => expect(h.get).toHaveBeenCalledWith("/api/v1/settings", expect.anything()));
+		expect(task.projectLoading).toBe(false);
+	});
+
+	it("reports a project load failure when a ready agent has loaded", async () => {
+		h.agentCatalog = { agents: [agentReadiness("codex", "Codex")] };
+		h.get.mockImplementation(async (path: string) => {
+			if (path === "/api/v1/projects/{id}") throw new Error("Project lookup failed");
+			return { data: {} };
+		});
+		let task!: ReturnType<typeof useTaskLaunch>;
+		function Launcher() {
+			task = useTaskLaunch({ projectId: "proj-1" });
+			return null;
+		}
+		render(<Wrap><Launcher /></Wrap>);
+		await waitFor(() => expect(task.remoteLoadError).toBe("Project lookup failed"));
+		expect(task.canSubmit).toBe(false);
+	});
+
 	function LoadError() {
 		const task = useTaskLaunch({ projectId: "__standalone__" });
 		return <p>{task.remoteLoadError ?? "ready"}</p>;
