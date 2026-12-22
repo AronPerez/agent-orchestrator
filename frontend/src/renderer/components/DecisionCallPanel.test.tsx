@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import type { DecisionCall, DecisionHistoryEntry } from "../lib/decision-inbox";
 import { resolveDecisionMachine } from "../lib/decision-session-target";
+import * as sessionNavigation from "../lib/use-session-link-navigation";
 
 const { getMock, postMock, openExternalMock } = vi.hoisted(() => ({ getMock: vi.fn(), postMock: vi.fn(), openExternalMock: vi.fn() }));
 vi.mock("../lib/host-clients", () => ({ clientForSessionHost: () => ({ GET: getMock, POST: postMock }) }));
@@ -1479,6 +1480,30 @@ describe("DecisionCallPanel", () => {
 			expect(screen.getByRole("button", { name: "Review Accept result" })).toBeDisabled();
 			expect(screen.getByRole("button", { name: "Review Request changes" })).toBeEnabled();
 			expect(screen.getByRole("button", { name: "Review Accept result" })).toHaveAccessibleDescription(/Current.*def5678/);
+		});
+
+		it("keeps a short recorded head intact and names each repository", async () => {
+			serve({ ...waiting, result: { sessionId: "w-5512", sessionName: "Builder", reportId: "report-1", workspaceRevision: "revision-1", repositories: [{ name: "__root__", commit: "head-test-1" }, { name: "client", commit: "head-test-2" }], freshness: "current" } });
+			review();
+			expect(await screen.findByText("Main repository head-test-1")).toBeInTheDocument();
+			expect(screen.getByText("client head-test-2")).toBeInTheDocument();
+		});
+
+		it("opens verification evidence only from the result session on its own computer", async () => {
+			const open = vi.fn(() => true);
+			const navigation = vi.spyOn(sessionNavigation, "useSessionLinkNavigation").mockReturnValue(open);
+			onTestFinished(() => navigation.mockRestore());
+			const result: NonNullable<DecisionCall["result"]> = { sessionId: "child-1", sessionName: "Builder", reportId: "report-1", workspaceRevision: "revision-1", freshness: "current", verificationState: "passed", evidence: "verification/report.txt" };
+			sessionMachine.current = { kind: "ready", host: "local", workspaces: [{ id: "cloud", sessions: [{ id: "w-5512" }, { id: "child-1" }] }] };
+			serve({ ...waiting, result });
+			const view = review();
+			await userEvent.click(await screen.findByRole("button", { name: "View evidence" }));
+			expect(open).toHaveBeenCalledWith("ao://sessions/cloud/child-1/artifacts/verification/report.txt");
+			view.unmount();
+			sessionMachine.current = { kind: "offline", machine: "other" };
+			review();
+			expect(await screen.findByRole("button", { name: "View evidence" })).toBeDisabled();
+			expect(screen.getByText("Artifact unavailable")).toBeInTheDocument();
 		});
 
 		it("reopens a returned question without treating its earlier answer as current", async () => {
