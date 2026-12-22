@@ -1099,7 +1099,7 @@ describe("decision alert grouping", () => {
 		expect(show).toHaveBeenCalledTimes(1);
 	});
 
-	it("suppresses a possibly duplicate return after the initial lookup fails", async () => {
+	it("suppresses a possibly duplicate return from another computer after the initial lookup fails", async () => {
 		const show = vi.fn();
 		const failure = async () => { throw new Error("offline"); };
 		const returned = (standingEntryId: string) => async () => ({ state: "needs_you" as const, delivery: "outdated" as const, standingEntryId });
@@ -1109,6 +1109,36 @@ describe("decision alert grouping", () => {
 		expect(show).toHaveBeenCalledTimes(1);
 		await announceDecisionToast("dec_lookup_failure", returned("answer-2"), show, { hostId: "local", id: "return-2" });
 		expect(show).toHaveBeenCalledTimes(2);
+	});
+
+	it("announces a distinct return from the first computer after its lookup fails", async () => {
+		const show = vi.fn();
+		const failure = async () => { throw new Error("offline"); };
+		const lookup = async () => ({ state: "needs_you" as const, delivery: "outdated" as const, standingEntryId: "answer-1" });
+		await announceDecisionToast("dec_failed_first_new_return", failure, show, { hostId: "local", id: "original" });
+		await announceDecisionToast("dec_failed_first_new_return", lookup, show, { hostId: "local", id: "return-1" });
+		expect(show).toHaveBeenCalledTimes(2);
+		await announceDecisionToast("dec_failed_first_new_return", lookup, show, { hostId: "remote", id: "return-1" });
+		await announceDecisionToast("dec_failed_first_new_return", lookup, show, { hostId: "local", id: "return-1" });
+		expect(show).toHaveBeenCalledTimes(2);
+	});
+
+	it("waits for the first computer after a failed lookup and announces successive returns once", async () => {
+		const show = vi.fn();
+		const failure = async () => { throw new Error("offline"); };
+		let standingEntryId = "answer-1";
+		const lookup = async () => ({ state: "needs_you" as const, delivery: "outdated" as const, standingEntryId });
+		await announceDecisionToast("dec_failed_cross_host", failure, show, { hostId: "local", id: "original" });
+		await announceDecisionToast("dec_failed_cross_host", lookup, show, { hostId: "remote", id: "remote-1" });
+		await announceDecisionToast("dec_failed_cross_host", lookup, show, { hostId: "remote", id: "remote-1" });
+		expect(show).toHaveBeenCalledTimes(1);
+		await announceDecisionToast("dec_failed_cross_host", lookup, show, { hostId: "local", id: "local-1" });
+		await announceDecisionToast("dec_failed_cross_host", lookup, show, { hostId: "local", id: "local-1" });
+		expect(show).toHaveBeenCalledTimes(2);
+		standingEntryId = "answer-2";
+		await announceDecisionToast("dec_failed_cross_host", lookup, show, { hostId: "local", id: "local-2" });
+		await announceDecisionToast("dec_failed_cross_host", lookup, show, { hostId: "remote", id: "remote-2" });
+		expect(show).toHaveBeenCalledTimes(3);
 	});
 
 	it.each([false, true])("announces a return found by the delayed first lookup (other computer first: %s)", async (otherComputer) => {

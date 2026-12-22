@@ -160,13 +160,14 @@ export function announceDecisionToast(callId: string, lookup: () => Promise<Pick
 			const call = await lookup();
 			const entry = call.state === "needs_you" && call.delivery === "outdated" ? call.standingEntryId : undefined;
 			if (!entry || current.returned.has(entry)) return;
-			if (first || current.uncertain) {
+			if (first || (current.uncertain && event.hostId !== current.first.hostId)) {
 				current.covered = entry;
 				current.uncertain = false;
 				return;
 			}
 			if (entry === current.covered && (event.hostId !== current.first.hostId || event.id === current.first.id)) return;
 			current.returned.add(entry);
+			current.uncertain = false;
 			show();
 		} catch {
 			if (first) current.uncertain = true;
