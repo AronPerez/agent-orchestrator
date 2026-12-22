@@ -10210,7 +10210,7 @@ html[data-new-desktop-ui]:not([data-theme="light"]) .switch-inset:active:not(:di
 
 /* Fields share one recipe: the input fill, a 3% edge (the theme's settings
  * input edge), the control corner and 13px text, and focus brings the edge up
- * to a soft ring. Only the height and a leading icon tell the shapes apart:
+ * to the focus color. Only the height and a leading icon tell the shapes apart:
  * field 32px, compact 28px (in menus and rows), search (compact with an icon;
  * a top bar's takes the bar's control height), dropdown (a 32px field with
  * a chevron at every size, so it lines up with the inputs beside it), text
@@ -10222,7 +10222,7 @@ html[data-new-desktop-ui]:not([data-theme="light"]) .switch-inset:active:not(:di
 html[data-new-desktop-ui] {
 	--field-fill: var(--color-bg-settings-input);
 	--field-edge: var(--color-border-settings-input);
-	--field-edge-focus: color-mix(in oklab, var(--ring) 55%, transparent);
+	--field-edge-focus: var(--ring);
 	/* A caller that pins its own corner (`rounded-[var(--field-radius,…)]!`) follows this. */
 	--field-radius: var(--radius-control);
 }
@@ -10277,6 +10277,11 @@ html[data-new-desktop-ui] .button-raised:not(.button-classic)[data-slot="select-
  * the field's focus ring instead of the accent. */
 html[data-new-desktop-ui] [data-field="inline"] {
 	--tw-ring-color: var(--field-edge-focus);
+}
+
+html[data-new-desktop-ui] .automation-name-input:focus {
+	outline: 1px solid var(--field-edge-focus) !important;
+	outline-offset: -1px;
 }
 
 /* A wrapper field (search with an icon, a form around an input) owns the box;
