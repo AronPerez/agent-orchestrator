@@ -358,7 +358,7 @@ func (f *Filter) holdStuckRepeat(ctx context.Context, self domain.ReportRecord, 
 }
 
 func sameReportText(a, b domain.ReportRecord) bool {
-	return a.Note == b.Note && a.Message == b.Message
+	return a.Note == b.Note && a.Message == b.Message && a.WaitingOnSessionID == b.WaitingOnSessionID
 }
 
 // disarmHeldStuck stops a worker's held stuck repeat from waking at the cooldown's end once the worker reports again.

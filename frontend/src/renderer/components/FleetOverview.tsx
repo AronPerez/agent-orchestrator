@@ -892,6 +892,7 @@ export function FleetOverview({
 								<CloseButton aria-label={t("fleet.closeDetails")} onClick={closeDetails} size="icon-sm" />
 							</div>
 							<FleetSessionDetails
+								key={selectedSession.key}
 								className="mx-2 mb-2"
 								onClose={closeDetails}
 								onOpen={() => openSession(selectedSession.node)}

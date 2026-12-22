@@ -26,7 +26,7 @@ function boundedText(value: unknown, max: number): string | undefined {
 /**
  * The router hands search params over already decoded (numbers and booleans
  * parsed). Keep only bounded strings; anything else is dropped rather than
- * reported, since a stale or hand-edited link must still open the board.
+ * reported, since a stale or hand-edited link must still open the list.
  */
 export function validateDecisionsSearch(search: Record<string, unknown>): DecisionsSearch {
 	const result: DecisionsSearch = {};
@@ -42,7 +42,7 @@ export function validateDecisionsSearch(search: Record<string, unknown>): Decisi
 	if (tab && isDecisionCallId(tab)) result.tab = tab;
 	const q = boundedText(search.q, DECISIONS_QUERY_MAX);
 	if (q) result.q = q;
-	// The scope is only ever compared with keys on the board, never sent to the
+	// The scope is only ever compared with keys in the collection, never sent to the
 	// daemon, so any bounded text is safe. A stream means nothing without its project.
 	const project = boundedText(search.project, DECISIONS_SCOPE_MAX);
 	if (project) {

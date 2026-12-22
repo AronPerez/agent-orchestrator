@@ -23,9 +23,9 @@ const expectPane = (page: Page, width: number) => expect.poll(async () => Math.a
 
 /** Follows a decision link, as one in a chat or a notification does. */
 const followLink = (page: Page, n: number) => page.evaluate((id) => { location.hash = `#/decisions?view=needs&call=${id}`; }, `Q${n}`);
-/** Leaves Needs you for the board and comes back, in the same visit. */
+/** Leaves Needs you for the list and comes back, in the same visit. */
 async function leaveAndReturn(page: Page) {
-	await page.getByRole("tab", { name: "Board", exact: true }).click();
+	await page.getByRole("tab", { name: "List", exact: true }).click();
 	await expect(divider(page)).toHaveCount(0);
 	await page.getByRole("tab", { name: /^Needs you/ }).click();
 	await expect(queue(page)).toBeVisible();
@@ -334,7 +334,7 @@ test("decisions: only the list's divider takes the keyboard; the sidebar's grip 
 	expect(await grip.locator("[data-resize-line]").evaluate((line) => getComputedStyle(line).opacity)).toBe("0");
 });
 
-test("decisions: the List tab and the Board keep their own layout", async ({ page }) => {
+test("decisions: the List keeps its layout after leaving Needs you", async ({ page }) => {
 	await openQueue(page, few(), { path: OPEN_Q2 });
 	await isOpen(page, 2);
 	await drag(page, -900);
@@ -351,10 +351,7 @@ test("decisions: the List tab and the Board keep their own layout", async ({ pag
 		return pane.getBoundingClientRect().width / pane.parentElement!.getBoundingClientRect().width;
 	});
 	expect(listShare).toBeCloseTo(0.4, 2);
-	await page.getByRole("tab", { name: "Board", exact: true }).click();
-	await expect(page.getByRole("group", { name: "Decisions board" })).toBeVisible();
-	for (const name of ["Hide decision list", "Show decision list"]) await expect(page.getByRole("button", { name })).toHaveCount(0);
-	await expect(divider(page)).toHaveCount(0);
+	await expect(page.getByRole("tab", { name: "Board", exact: true })).toHaveCount(0);
 });
 
 test("decisions: the width comes back when the sidebar closes, without a window resize @P0", async ({ page }) => {

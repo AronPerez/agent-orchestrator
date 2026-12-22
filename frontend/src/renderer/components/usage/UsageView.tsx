@@ -94,9 +94,11 @@ export function UsageView({ initialScope, initialView = "limits" }: { initialSco
 		() => new Map(projects.map((project) => [project.id, project.id === STANDALONE_WORKSPACE_ID ? t("standalone.workspaceName") : project.name])),
 		[projects, t],
 	);
+	const localSessions = useMemo(() => projects.flatMap((project) => project.sessions), [projects]);
 	const filterProjects = useMemo(() => projects.filter((project) => project.id !== STANDALONE_WORKSPACE_ID), [projects]);
 	const localSpend = !isCloud && view === "spend";
-	const report = useUsageReport(days, offset, projectFilter === ALL_PROJECTS ? undefined : projectFilter, localSpend);
+	const filteredProjectId = projectFilter === ALL_PROJECTS ? undefined : projectFilter;
+	const report = useUsageReport(days, offset, filteredProjectId, localSpend);
 	const accounts = useAgentAccounts(!isCloud && view === "limits");
 	const accountActions = useAgentAccountActions();
 	const signInLimits = useProviderLimits(!isCloud && view === "limits");
@@ -302,7 +304,7 @@ export function UsageView({ initialScope, initialView = "limits" }: { initialSco
 								<>
 									{staleError(report.error)}
 									<div className={cn("transition-opacity", report.isPlaceholderData && "opacity-60")}>
-										<UsageSpend report={report.data} unit={unit} onUnitChange={setUnit} projectNames={projectNames} />
+										<UsageSpend report={report.data} unit={unit} onUnitChange={setUnit} projectNames={projectNames} teamSessions={localSessions} projectId={report.isPlaceholderData ? undefined : filteredProjectId} />
 									</div>
 								</>
 							) : report.isLoading ? (

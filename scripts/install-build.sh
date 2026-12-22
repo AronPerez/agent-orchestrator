@@ -14,6 +14,8 @@ Usage: scripts/install-build.sh [--remote] [--no-launch]
 Refresh Go and frontend dependencies, then build and install AO on this Mac.
   --remote     Also install the bundled daemon as a service and enable LAN access.
   --no-launch  Leave the desktop app closed after installation.
+
+If the app already launches its daemon from ~/.ao/host, that daemon is upgraded too.
 EOF
       exit 0 ;;
     *) echo "Unknown option: $arg (try --help)" >&2; exit 2 ;;
@@ -51,6 +53,6 @@ run_step npm ci
 cd ..
 
 set --
-if [[ "$remote" == 0 ]]; then set -- --no-daemon; fi
+if [[ "$remote" == 0 ]]; then set -- --upgrade-daemon; fi
 if [[ "$launch" == 0 ]]; then set -- "$@" --no-launch; fi
 exec ./scripts/install-desktop-app.sh "$@"

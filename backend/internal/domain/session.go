@@ -884,6 +884,9 @@ func (r SessionRecord) ControllerOwner() SessionControllerOwner {
 // plus derived display facts. None of Status, SCMStatus, or KanbanColumn is
 // persisted.
 type Session struct {
+	// WaitingOn is the session this one reported it waits for, until its own next report or its end.
+	WaitingOn *SessionWaitingOn `json:"waitingOn,omitempty"`
+
 	NeedsResume bool `json:"needsResume"`
 	SessionRecord
 	// ContractStalled is the current read-time interpretation of a durable

@@ -35,6 +35,8 @@ const maxDisplayNameLen = 100
 
 // Store is the read-only persistence surface needed to assemble controller-facing session read models.
 type Store interface {
+	ListSessionWaits(ctx context.Context, ids []domain.SessionID) (map[domain.SessionID]domain.SessionWaitingOn, error)
+
 	GetSessionCleanupFacts(ctx context.Context, id domain.SessionID) (domain.SessionCleanupRecord, bool, error)
 	ListSessionCleanupFactsForSessions(ctx context.Context, ids []domain.SessionID) (map[domain.SessionID]domain.SessionCleanupRecord, error)
 	GetSession(ctx context.Context, id domain.SessionID) (domain.SessionRecord, bool, error)
@@ -2216,6 +2218,10 @@ func (s *Service) sessionsFromRecords(ctx context.Context, filtered []domain.Ses
 	if err != nil {
 		return nil, errors.Errorf("list latest done reports: %w", err)
 	}
+	waits, err := s.store.ListSessionWaits(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
 	var cleanupBySession map[domain.SessionID]domain.SessionCleanupRecord
 	if len(archived) > 0 {
 		if cleanupBySession, err = s.store.ListSessionCleanupFactsForSessions(ctx, archived); err != nil {
@@ -2242,6 +2248,7 @@ func (s *Service) sessionsFromRecords(ctx context.Context, filtered []domain.Ses
 		if err != nil {
 			return nil, err
 		}
+		sess.WaitingOn = currentWait(rec, waits)
 		sess.ActiveAgentSwitch = switches[rec.ID]
 		sess.TerminalTitle = presentedTerminalTitle(rec, titles[rec.ID])
 		if hasDoneReport {
@@ -2918,6 +2925,10 @@ func (s *Service) toSession(ctx context.Context, rec domain.SessionRecord) (doma
 	if err != nil {
 		return domain.Session{}, errors.Errorf("list latest done report %s: %w", rec.ID, err)
 	}
+	waits, err := s.store.ListSessionWaits(ctx, []domain.SessionID{rec.ID})
+	if err != nil {
+		return domain.Session{}, err
+	}
 	latest, hasDoneReport := doneReports[rec.ID]
 	hasCurrentDoneReport := hasDoneReport && !latest.Superseded
 	sess, err := s.toSessionWithFacts(ctx, rec, prs, runs, turnOutcomes[rec.ID].Interrupted, artifacts[rec.ID], cleanup, hasCurrentDoneReport)
@@ -2927,10 +2938,20 @@ func (s *Service) toSession(ctx context.Context, rec domain.SessionRecord) (doma
 	if hasDoneReport {
 		sess.LatestDoneReport = &latest
 	}
+	sess.WaitingOn = currentWait(rec, waits)
 	sess.LastTurnFailure = chatTurnFailure(rec, turnOutcomes[rec.ID])
 	sess.TerminalTitle = presentedTerminalTitle(rec, s.storedTerminalTitles(ctx, []domain.SessionID{rec.ID})[rec.ID])
 	sess.LastTurnError = lastTurnError(sess.LastTurnFailure)
 	return sess, nil
+}
+
+// currentWait is the session rec waits for; a session that has ended waits for none.
+func currentWait(rec domain.SessionRecord, waits map[domain.SessionID]domain.SessionWaitingOn) *domain.SessionWaitingOn {
+	wait, found := waits[rec.ID]
+	if !found || rec.IsTerminated {
+		return nil
+	}
+	return &wait
 }
 
 // chatTurnFailure is the latest turn's failure for a Chat session. A Chat turn
