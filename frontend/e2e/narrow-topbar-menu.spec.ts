@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { installFakeAgent } from "./support/fake-bridge";
+import { installFakeTerminalMux } from "./support/fake-terminal-mux";
 
 const systems = [
 	{ name: "macOS", platform: "MacIntel", hint: "macOS", find: "Meta+f", userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36" },
@@ -48,6 +49,57 @@ for (const system of systems) {
 			await open(page, "/#/projects/paper-lantern", width);
 			await expect(cards(page)).toHaveCount(2, { timeout: 20_000 });
 		};
+
+		for (const surface of ["worker chat", "orchestrator chat", "terminal"] as const) {
+			test(`a narrow ${surface} keeps its session tab and project menu reachable @P0`, async ({ page }) => {
+				const projectId = "paper-lantern";
+				const title = "Lantern navigation across a long session title";
+				const workerId = "lantern-session";
+				const sessionId = surface === "orchestrator chat" ? `${projectId}-orchestrator` : workerId;
+				await page.setViewportSize({ width: 390, height: 900 });
+				await page.emulateMedia({ reducedMotion: "reduce" });
+				await installFakeAgent(page, { platform: system.platform, projectId, projectName: projectId, workers: [{ id: workerId, title, mode: surface === "terminal" ? "tui" : "chat" }] });
+				await installFakeTerminalMux(page, { [`${workerId}/terminal_0`]: "Lantern terminal ready" });
+				await page.addInitScript((hint) => {
+					Object.defineProperty(navigator, "userAgentData", { get: () => ({ platform: hint }), configurable: true });
+					const agent = window.__aoFakeAgent!;
+					const snapshot = agent.snapshot;
+					agent.snapshot = () => snapshot().map((item) => {
+						const workspace = item as { sessions: Array<Record<string, unknown>> };
+						return { ...workspace, sessions: workspace.sessions.map((session) => session.kind === "orchestrator" ? { ...session, mode: "chat" } : session) };
+					});
+				}, system.hint);
+				await page.route("**/api/v1/sessions/*/conversation{,?*}", (route) => route.fulfill({ json: { conversationId: "lantern-navigation", sessionId, harness: "codex", mode: "chat", controller: "ready", latestSequence: 0, oldestSequence: 0, hasMoreBefore: false, turns: [], messages: [], activities: [], settings: {} } }));
+				await page.route("**/api/v1/sessions/*/conversation/models", (route) => route.fulfill({ json: { models: [], selected: {} } }));
+				await page.route("**/api/v1/sessions/*/conversation/skills", (route) => route.fulfill({ json: { skills: [] } }));
+				await page.goto(`/#/projects/${projectId}/sessions/${sessionId}`);
+				const tab = page.getByTestId("session-topbar-host").locator("[data-session-tab]");
+				await expect(tab).toBeVisible();
+				await expect.poll(() => tab.evaluate((element) => {
+					const strip = element.closest("[data-tab-scroll-region]")!.getBoundingClientRect();
+					const select = element.querySelector("[data-terminal-tab-select]")!;
+					const avatar = select.firstElementChild!.getBoundingClientRect();
+					const label = select.lastElementChild!.getBoundingClientRect();
+					const menu = element.querySelector('[aria-label="Session actions"]')!.getBoundingClientRect();
+					return {
+						avatar: avatar.width > 0 && avatar.left >= strip.left && avatar.right <= strip.right,
+						title: Math.min(label.right, strip.right) - Math.max(label.left, strip.left) > 8,
+						menu: menu.width > 0 && menu.left >= strip.left && menu.right <= strip.right && menu.right <= innerWidth,
+					};
+				})).toEqual({ avatar: true, title: true, menu: true });
+				await expect(tab.locator("[data-terminal-tab-select] img").first()).toBeVisible();
+				const menu = tab.getByRole("button", { name: "Session actions", exact: true });
+				await expect(menu).toBeVisible();
+				await menu.click();
+				await expect(page.getByRole("menu")).toBeVisible();
+				if (surface === "orchestrator chat") {
+					await expect(page.getByRole("menuitem", { name: "Board", exact: true })).toBeVisible();
+					await expect(page.getByRole("menuitem", { name: "New task", exact: true })).toBeVisible();
+				} else {
+					await expect(page.getByRole("menuitem", { name: /^Open orchestrator/ })).toBeVisible();
+				}
+			});
+		}
 
 		test("a narrow board keeps its title and puts its buttons in one menu @P0", async ({ page }) => {
 			await openBoard(page, 1440);

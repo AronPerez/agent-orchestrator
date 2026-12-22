@@ -1220,7 +1220,12 @@ html[data-theme="light"] .browser-popout-overlay--mac-windowed .workspace-topbar
 		padding-left: calc(var(--size-titlebar-content-offset-linux) - var(--size-center-panel-inline-inset) - 2 * (var(--size-control-md) + var(--space-1)));
 	}
 
+	.session-topbar-surface [data-tab-dock-strip="center"] {
+		flex: 1;
+	}
+
 	.session-tab-scroll-region {
+		width: 100%;
 		container-type: inline-size;
 	}
 
