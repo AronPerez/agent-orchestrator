@@ -33,6 +33,7 @@ test("stopped goal time disappears and returns when restored @T0", async ({ page
 	await page.screenshot({ path: testInfo.outputPath("inspector-stopped-dark.png") });
 	await page.evaluate(() => { window.location.hash = "#/projects/fake-proj"; });
 	await page.getByRole("button", { name: "Fleet", exact: true }).click();
+	await page.getByRole("button", { name: "Show archived", exact: true }).click();
 	await page.getByRole("treeitem", { name: /^Finish work, Worker/ }).click();
 	const details = page.getByRole("group", { name: "Selected session" });
 	await expect(details.getByText("Complete the work")).toBeVisible();
