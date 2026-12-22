@@ -207,7 +207,7 @@ func (c *DecisionsController) kinds(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	response := DecisionKindsResponse{
-		ProjectID: string(policy.ProjectID), Mode: string(policy.Mode),
+		ProjectID: string(policy.ProjectID), Mode: string(policy.Mode), SupportsExplicitReserved: true,
 		Kinds: make([]DecisionKindResponse, len(policy.Kinds)),
 	}
 	for i, kind := range policy.Kinds {

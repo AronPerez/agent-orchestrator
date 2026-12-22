@@ -20,7 +20,7 @@ export function useDecisionKindsQuery(projectId: string, hostId?: string, enable
 		enabled,
 		retry: false,
 		staleTime: Infinity,
-		queryFn: async (): Promise<DecisionKindOption[]> => {
+		queryFn: async (): Promise<{ kinds: DecisionKindOption[]; supportsExplicitReserved: boolean }> => {
 			const { data, error } = await (hostId ? clientForHost(hostId) : apiClient).GET("/api/v1/decisions/kinds", {
 				params: { query: { project: projectId } },
 			});
@@ -28,7 +28,7 @@ export function useDecisionKindsQuery(projectId: string, hostId?: string, enable
 			const kinds = decisionKindsFromResponse(data?.kinds);
 			// Failing the query hides the settings section, as for an older daemon.
 			if (!kinds) throw new AoError("DECISION_KINDS_INVALID", "decision kinds without default reservations");
-			return kinds;
+			return { kinds, supportsExplicitReserved: data?.supportsExplicitReserved === true };
 		},
 	});
 }

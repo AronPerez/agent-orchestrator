@@ -24,8 +24,9 @@ describe("project autonomy", () => {
 	it("round trips the minimum explicit selection", () => {
 		expect(toggleReserved(["credentials", "other"], kinds, "credentials", false)).toEqual(["other"]);
 		expect(toggleReserved(["other"], kinds, "other", false)).toEqual([]);
-		expect(buildAutonomyConfig("on", [])).toEqual({ mode: "on", reserved: [], reservedExplicit: true });
-		expect(buildAutonomyConfig("on", undefined)).toEqual({ mode: "on" });
+		expect(buildAutonomyConfig("on", [], true)).toEqual({ mode: "on", reserved: [], reservedExplicit: true });
+		expect(buildAutonomyConfig("on", undefined, true)).toEqual({ mode: "on" });
+		expect(buildAutonomyConfig("on", ["design"], false)).toEqual({ mode: "on", reserved: ["design", "other"] });
 		expect(initialAutonomyDraft({ mode: "on", reserved: [], reservedExplicit: true }).reservedKinds).toEqual([]);
 	});
 
@@ -36,10 +37,10 @@ describe("project autonomy", () => {
 	});
 
 	it("saves nothing for a project that stays off with the defaults", () => {
-		expect(buildAutonomyConfig("off", undefined)).toBeUndefined();
-		expect(buildAutonomyConfig("observe", undefined)).toEqual({ mode: "observe" });
-		expect(buildAutonomyConfig("off", ["design"])).toEqual({ reserved: ["design"], reservedExplicit: true });
-		expect(buildAutonomyConfig("observe", ["design"])).toEqual({ mode: "observe", reserved: ["design"], reservedExplicit: true });
+		expect(buildAutonomyConfig("off", undefined, true)).toBeUndefined();
+		expect(buildAutonomyConfig("observe", undefined, true)).toEqual({ mode: "observe" });
+		expect(buildAutonomyConfig("off", ["design"], true)).toEqual({ reserved: ["design"], reservedExplicit: true });
+		expect(buildAutonomyConfig("observe", ["design"], true)).toEqual({ mode: "observe", reserved: ["design"], reservedExplicit: true });
 	});
 
 	it("starts the draft from the stored config", () => {
@@ -48,7 +49,7 @@ describe("project autonomy", () => {
 		expect(initialAutonomyDraft({ reserved: ["design"] })).toEqual({ autonomyMode: "off", reservedKinds: ["design", "other"] });
 		// Mode on is set from the command line; the form must not downgrade it.
 		expect(initialAutonomyDraft({ mode: "on" })).toEqual({ autonomyMode: "on", reservedKinds: undefined });
-		expect(buildAutonomyConfig("on", undefined)).toEqual({ mode: "on" });
+		expect(buildAutonomyConfig("on", undefined, true)).toEqual({ mode: "on" });
 	});
 });
 

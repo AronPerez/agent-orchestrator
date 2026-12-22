@@ -42,10 +42,12 @@ export function isDefaultReserved(reserved: string[] | undefined, kinds: Decisio
 }
 
 /** The config block to save. A project that stays off with the defaults saves none. */
-export function buildAutonomyConfig(mode: AutonomyMode, reserved: string[] | undefined): AutonomyConfig | undefined {
+export function buildAutonomyConfig(mode: AutonomyMode, reserved: string[] | undefined, supportsExplicitReserved: boolean): AutonomyConfig | undefined {
 	const config: AutonomyConfig = {
 		...(mode === "off" ? {} : { mode }),
-		...(reserved === undefined ? {} : { reserved: reserved as AutonomyConfig["reserved"], reservedExplicit: true }),
+		...(reserved === undefined ? {} : supportsExplicitReserved
+			? { reserved: reserved as AutonomyConfig["reserved"], reservedExplicit: true }
+			: { reserved: [...new Set([...reserved, "other"])] as AutonomyConfig["reserved"] }),
 	};
 	return Object.keys(config).length > 0 ? config : undefined;
 }

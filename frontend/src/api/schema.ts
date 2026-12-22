@@ -11731,6 +11731,7 @@ export interface components {
             /** @enum {string} */
             mode: "off" | "observe" | "on";
             projectId?: string;
+            supportsExplicitReserved?: boolean;
         };
         DecisionLinkPayload: {
             label: string;

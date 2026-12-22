@@ -11,9 +11,10 @@ import { SettingsRow } from "./SettingsRow";
  * person keeps. Kind labels are translated by id; a kind this renderer does
  * not know yet falls back to the daemon's own label.
  */
-export function ProjectAutonomyControls({ draft, kinds, onChange }: {
+export function ProjectAutonomyControls({ draft, kinds, supportsExplicitReserved, onChange }: {
 	draft: AutonomyDraft;
 	kinds: DecisionKindOption[];
+	supportsExplicitReserved?: boolean;
 	onChange: (next: AutonomyDraft) => void;
 }) {
 	const { t } = useTranslation();
@@ -43,6 +44,7 @@ export function ProjectAutonomyControls({ draft, kinds, onChange }: {
 						aria-label={label}
 						id={`project-reserved-${kind.id}`}
 						checked={reserved.has(kind.id)}
+						disabled={kind.id === "other" && !supportsExplicitReserved}
 						onCheckedChange={(on) => onChange({ ...draft, reservedKinds: toggleReserved(draft.reservedKinds, kinds, kind.id, on) })}
 					/>
 				</SettingsRow>;

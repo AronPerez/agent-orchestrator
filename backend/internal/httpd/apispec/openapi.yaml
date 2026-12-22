@@ -34193,6 +34193,8 @@ components:
           type: string
         projectId:
           type: string
+        supportsExplicitReserved:
+          type: boolean
       required:
       - mode
       - kinds
