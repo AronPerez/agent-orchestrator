@@ -479,6 +479,10 @@ func (d *Deliverer) deliverFallback(ctx context.Context, call domain.DecisionCal
 	if errors.Is(err, domain.ErrClientMessageConflict) {
 		// An earlier unconfirmed attempt gave the other reason. The orchestrator's
 		// chat finds that message only by the same words.
+		if eligible, retry := d.answerDelivery(ctx, call, gateHeld); !eligible {
+			revokeAttempt()
+			return retry, false
+		}
 		err = send(handover.otherReason())
 	}
 	switch {
