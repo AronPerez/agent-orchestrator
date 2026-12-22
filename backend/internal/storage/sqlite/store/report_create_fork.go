@@ -20,6 +20,8 @@ func reportCreateParams(rec domain.ReportRecord) gen.CreateReportParams {
 		TargetSessionID: string(rec.TargetSessionID),
 		DeliveryState:   string(rec.DeliveryState),
 		FollowUpID:      rec.FollowUpID,
+
+		WaitingOnSessionID: string(rec.WaitingOnSessionID),
 	}
 }
 

@@ -32646,6 +32646,8 @@ components:
           description: Link that opens this session in the Orchestrator desktop app
             on this computer.
           type: string
+        waitingOn:
+          $ref: '#/components/schemas/SessionWaitingOn'
         workspaceCleanup:
           enum:
           - pending
@@ -34194,6 +34196,10 @@ components:
           description: 'With state waiting in Orchestrator V2: how long the wait is
             expected to last, as a Go duration from 1m to 24h. Orchestrator flags
             the worker when it is still quiet after that.'
+          type: string
+        waitingOnSessionId:
+          description: 'With waiting: id of the session you are waiting for, in this
+            project on this computer.'
           type: string
       required:
       - sessionId
@@ -40117,6 +40123,8 @@ components:
           type: string
         verification:
           $ref: '#/components/schemas/ReportVerificationResponse'
+        waitingOnSessionId:
+          type: string
       required:
       - id
       - sessionId
@@ -41236,6 +41244,8 @@ components:
         updatedAt:
           format: date-time
           type: string
+        waitingOn:
+          $ref: '#/components/schemas/SessionWaitingOn'
         workspaceCleanup:
           enum:
           - pending
@@ -42662,6 +42672,23 @@ components:
       required:
       - sessionId
       - reason
+      type: object
+    SessionWaitingOn:
+      properties:
+        note:
+          type: string
+        reportId:
+          type: string
+        sessionId:
+          type: string
+        since:
+          format: date-time
+          type: string
+      required:
+      - sessionId
+      - reportId
+      - note
+      - since
       type: object
     SetActivityRequest:
       properties:
