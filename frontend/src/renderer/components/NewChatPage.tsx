@@ -473,6 +473,12 @@ export function NewChatPage({ projectId, hostId, report }: { projectId: string; 
 			if (!mounted.current) return;
 			const here = targetRef.current;
 			if (here.projectId === target.projectId && here.hostId === target.hostId) {
+				if (live?.terminal && live.resetRequested) {
+					const loaded = loadChatSessionDraft(draftScope);
+					if (!loaded.ok || loaded.draft.composer.delivery?.clientMessageId === live.id) return;
+					useUiStore.setState((state) => ({ newChatPageKey: state.newChatPageKey + 1 }));
+					return;
+				}
 				// What was typed meanwhile, sent or not, waits in the session's composer.
 				const followUp = sessionChat ? composerRef.current?.takeDraft() : undefined;
 				if (followUp) handOffComposerDraft(sessionUiKey(sessionId, target.hostId), followUp);
@@ -541,7 +547,7 @@ export function NewChatPage({ projectId, hostId, report }: { projectId: string; 
 		if (live.detached || live.retry || live.terminal) return;
 		live.detached = true;
 		live.followUp = composerRef.current?.takeDraft();
-		clearGoal();
+		if (live.goalDraft) clearGoal();
 		useUiStore.setState((state) => ({ newChatBackgroundStarts: [...state.newChatBackgroundStarts, { id: live.id, hostKey, name: live.name }] }));
 		live.release();
 		// Once the composer has settled the released send, a fresh page takes over.
@@ -597,6 +603,7 @@ export function NewChatPage({ projectId, hostId, report }: { projectId: string; 
 				...launch.launchSnapshot(),
 				...(storesGoal(launch.isCloudProject, target.projectId) ? workerGoal(live.goalDraft) : undefined),
 			};
+			if (!replay.goal) live.goalDraft = undefined;
 			setLaunched(settings);
 			const attempt: PendingLaunch = saved ?? { clientMessageId, projectId: target.projectId, replay, settings, ...(live.terminal ? { terminal: 1, opening: brief } : {}) };
 			if (live.terminal) live.attempt = attempt;
@@ -641,7 +648,7 @@ export function NewChatPage({ projectId, hostId, report }: { projectId: string; 
 			opening.showInSession(sessionId);
 			if (!live.terminal) resolveLaunch(clientMessageId);
 			// A background start gave its goal up when it let go; what is there now is the next task's.
-			if (!live.detached) clearGoal();
+			if (!live.detached && replay.goal) clearGoal();
 			await openSession(sessionId, brief, settings, replay.mode ?? launch.effectiveInterface, target, live);
 		} catch (error) {
 			if (live.detached) {
@@ -725,7 +732,7 @@ export function NewChatPage({ projectId, hostId, report }: { projectId: string; 
 			writeChatComposerText(draftScope, "");
 			writeChatAttachments(draftScope, []);
 			purgeFileAttachments(chatDraftScopeKey(draftScope));
-			clearGoal();
+			if (goal) clearGoal();
 			await openSession(sessionId, brief, settings, fallback === "tui" ? "tui" : task.effectiveInterface, target);
 		} catch (error) {
 			if (!sendIsUncertain(error)) fallbackRequest.current = undefined;
@@ -745,11 +752,17 @@ export function NewChatPage({ projectId, hostId, report }: { projectId: string; 
 		if (seenResetNonce.current === resetNonce) return;
 		seenResetNonce.current = resetNonce;
 		const live = liveSend.current;
-		if (!live) return;
+		if (!live) {
+			if (echo && !fallbackStarting) {
+				const loaded = loadChatSessionDraft(draftScope);
+				if (loaded.ok && !loaded.draft.composer.delivery) useUiStore.setState((state) => ({ newChatPageKey: state.newChatPageKey + 1 }));
+			}
+			return;
+		}
 		// Until its launch has begun the send still needs this page; it lets go once it has.
 		live.resetRequested = true;
 		if (live.inFlight) detach(live);
-	}, [resetNonce]);
+	}, [draftScope, echo, fallbackStarting, resetNonce]);
 	const backgroundStart = useUiStore((state) => state.newChatBackgroundStarts.findLast((start) => start.hostKey === hostKey));
 	const errorToastShown = useUiStore((state) => state.globalToasts.some((toast) => toast.tone === "error"));
 	const backgroundStartCount = useUiStore((state) => state.newChatBackgroundStarts.filter((start) => start.hostKey === hostKey).length);

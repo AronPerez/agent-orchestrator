@@ -788,6 +788,32 @@ describe("NewChatPage", () => {
 		expect(h.workspace?.busy).toBe(false);
 	});
 
+	it("opens a fresh task when the session page is still loading", async () => {
+		let finishNavigation!: () => void;
+		h.navigate.mockReturnValue(new Promise<void>((resolve) => { finishNavigation = resolve; }));
+		h.launch.mockResolvedValue("sess-1");
+		const other = newChatDraftScope("studio");
+		writeChatComposerText(other, "A remote draft");
+		useNewTaskGoalStore.getState().setDraft("studio", { goal: "A remote goal" });
+		const page = renderPage();
+		const composer = installTerminalComposer();
+		writeChatComposerText(draftScope, "Fix the build");
+		await act(async () => { await composer.submit(); });
+		await waitFor(() => expect(h.navigate).toHaveBeenCalledWith(expect.objectContaining({ params: { projectId: "proj-1", sessionId: "sess-1" } })));
+		expect(readChatSessionDraft(draftScope).composer.delivery).toBeUndefined();
+		expect(h.workspace?.localEchos).toEqual([expect.objectContaining({ text: "Fix the build" })]);
+		const pageKey = useUiStore.getState().newChatPageKey;
+		act(() => useUiStore.setState((state) => ({ newChatResetNonce: state.newChatResetNonce + 1 })));
+		await waitFor(() => expect(useUiStore.getState().newChatPageKey).toBe(pageKey + 1));
+		act(() => page.remount());
+		expect(h.workspace?.localEchos).toBeUndefined();
+		expect(h.workspace?.busy).toBe(false);
+		expect(readChatSessionDraft(draftScope).composer.text).toBe("");
+		expect(readChatSessionDraft(other).composer.text).toBe("A remote draft");
+		expect(useNewTaskGoalStore.getState().drafts.studio).toEqual({ goal: "A remote goal" });
+		finishNavigation();
+	});
+
 	it("lets a starting send finish in the background on a New Task request, under a fresh page", async () => {
 		useUiStore.setState({ newChatBackgroundStarts: [] });
 		let resolve!: (sessionId: string) => void;
@@ -980,6 +1006,57 @@ describe("NewChatPage", () => {
 		expect(composer.submit).toHaveBeenCalledTimes(1);
 		expect(h.launch).toHaveBeenCalledTimes(1);
 		expect(h.launchFallback).not.toHaveBeenCalled();
+	});
+
+	it("opens a fresh task after a Terminal fallback succeeds while its session refresh is held", async () => {
+		h.fallbackAction = "tui";
+		h.launch.mockResolvedValue("sess-1");
+		writeChatComposerText(draftScope, "Fix the build");
+		const page = renderPage();
+		const composer = installTerminalComposer();
+		let releaseRefresh!: () => void;
+		const refresh = vi.spyOn(page, "invalidateQueries").mockReturnValueOnce(new Promise<void>((resolve) => { releaseRefresh = resolve; }));
+		const pageKey = useUiStore.getState().newChatPageKey;
+		act(() => fireEvent.click(screen.getByRole("button", { name: "Create as Terminal UI" })));
+		await waitFor(() => expect(refresh).toHaveBeenCalled());
+		act(() => useUiStore.setState((state) => ({ newChatResetNonce: state.newChatResetNonce + 1 })));
+		expect(useUiStore.getState().newChatPageKey).toBe(pageKey);
+		expect(h.launch).toHaveBeenCalledOnce();
+		await act(async () => { releaseRefresh(); await composer.submit.mock.results[0]!.value; });
+		expect(composer.settled).toHaveBeenCalledOnce();
+		await waitFor(() => expect(useUiStore.getState().newChatPageKey).toBe(pageKey + 1));
+		act(() => page.remount());
+		expect(readChatSessionDraft(draftScope).composer.delivery).toBeUndefined();
+		expect(readChatSessionDraft(draftScope).composer.text).toBe("");
+		expect(h.workspace?.localEchos).toBeUndefined();
+		expect(h.navigate).not.toHaveBeenCalledWith(expect.objectContaining({ params: expect.objectContaining({ sessionId: "sess-1" }) }));
+	});
+
+	it("keeps a Terminal delivery when its acceptance has not been saved", async () => {
+		h.fallbackAction = "tui";
+		h.launch.mockResolvedValue("sess-1");
+		writeChatComposerText(draftScope, "Fix the build");
+		const page = renderPage();
+		let releaseRefresh!: () => void;
+		const refresh = vi.spyOn(page, "invalidateQueries").mockReturnValueOnce(new Promise<void>((resolve) => { releaseRefresh = resolve; }));
+		h.workspace!.composerRef!.current = {
+			focus: vi.fn(), isEmpty: () => false, setDraft: vi.fn(), takeDraft: () => undefined,
+			submit: async () => {
+				prepareChatComposerDelivery(draftScope, { kind: "send", clientMessageId: "cid-terminal", requestText: "Fix the build", composerText: "Fix the build", attachments: [] });
+				await h.workspace!.onSend!("Fix the build", undefined, "cid-terminal");
+			},
+		};
+		const pageKey = useUiStore.getState().newChatPageKey;
+		act(() => fireEvent.click(screen.getByRole("button", { name: "Create as Terminal UI" })));
+		await waitFor(() => expect(refresh).toHaveBeenCalled());
+		act(() => useUiStore.setState((state) => ({ newChatResetNonce: state.newChatResetNonce + 1 })));
+		await act(async () => { releaseRefresh(); await new Promise((resolve) => setTimeout(resolve, 20)); });
+		expect(useUiStore.getState().newChatPageKey).toBe(pageKey);
+		expect(readChatSessionDraft(draftScope).composer.delivery?.clientMessageId).toBe("cid-terminal");
+		expect(h.navigate).not.toHaveBeenCalledWith(expect.objectContaining({ params: expect.objectContaining({ sessionId: "sess-1" }) }));
+		act(() => useUiStore.setState((state) => ({ newChatResetNonce: state.newChatResetNonce + 1 })));
+		expect(useUiStore.getState().newChatPageKey).toBe(pageKey);
+		expect(readChatSessionDraft(draftScope).composer.delivery?.clientMessageId).toBe("cid-terminal");
 	});
 
 	it.each(["tui", "bypass-permissions"])("passes the current held files to the %s fallback and waits for preparation", async (fallback) => {
@@ -1433,12 +1510,69 @@ describe("NewChatPage goal and time limit", () => {
 		await waitFor(() => expect(h.launch).toHaveBeenCalled());
 		act(() => { useUiStore.setState((state) => ({ newChatResetNonce: state.newChatResetNonce + 1 })); });
 		await act(async () => { await sent; });
+		expect(drafts()).toEqual({});
 		act(() => useNewTaskGoalStore.getState().setDraft("local", { goal: "The next task's goal" }));
 		await act(async () => {
 			resolve("sess-1");
 			await new Promise((done) => setTimeout(done, 0));
 		});
 		expect(drafts()).toEqual({ local: { goal: "The next task's goal" } });
+	});
+
+	it.each([
+		{ name: "Scratchpad", project: STANDALONE_WORKSPACE_ID, cloud: false },
+		{ name: "Cloud", project: "cloud-1", cloud: true },
+	])("keeps an unsent goal after a successful $name task", async ({ project, cloud }) => {
+		useNewTaskGoalStore.getState().setDraft("local", contract);
+		h.launch.mockResolvedValue("sess-1");
+		const page = renderPage();
+		h.isCloudProject = cloud;
+		act(() => page.showProject(project));
+		await send();
+		expect(replayOf()).not.toHaveProperty("goal");
+		expect(drafts()).toEqual({ local: contract });
+		h.isCloudProject = false;
+		act(() => page.remount());
+		expect(goalField()).toHaveValue(GOAL);
+		expect(limitField()).toHaveTextContent("2 hours");
+	});
+
+	it.each([
+		{ name: "Scratchpad", project: STANDALONE_WORKSPACE_ID, cloud: false },
+		{ name: "Cloud", project: "cloud-1", cloud: true },
+	])("keeps an unsent goal after a $name fallback", async ({ project, cloud }) => {
+		useNewTaskGoalStore.getState().setDraft("local", contract);
+		h.fallbackAction = "bypass-permissions";
+		h.launchFallback.mockResolvedValue("sess-1");
+		writeChatComposerText(draftScope, "Add a filter");
+		const page = renderPage();
+		h.isCloudProject = cloud;
+		act(() => page.showProject(project));
+		await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Create as Terminal UI" })); });
+		expect(h.launchFallback).toHaveBeenCalledOnce();
+		expect(h.launchFallback.mock.calls[0]).toHaveLength(3);
+		expect(drafts()).toEqual({ local: contract });
+	});
+
+	it.each([
+		{ name: "Scratchpad", project: STANDALONE_WORKSPACE_ID, cloud: false },
+		{ name: "Cloud", project: "cloud-1", cloud: true },
+	])("keeps an unsent goal when a $name task starts in the background", async ({ project, cloud }) => {
+		useNewTaskGoalStore.getState().setDraft("local", contract);
+		let resolve!: (sessionId: string) => void;
+		h.launch.mockReturnValue(new Promise<string>((done) => { resolve = done; }));
+		const page = renderPage();
+		h.isCloudProject = cloud;
+		act(() => page.showProject(project));
+		let sent!: Promise<unknown>;
+		act(() => { sent = Promise.resolve(h.workspace?.onSend?.("Add a filter", undefined, "cid-1")); });
+		await waitFor(() => expect(h.launch).toHaveBeenCalled());
+		expect(replayOf()).not.toHaveProperty("goal");
+		act(() => useUiStore.setState((state) => ({ newChatResetNonce: state.newChatResetNonce + 1 })));
+		await act(async () => { await sent; });
+		expect(drafts()).toEqual({ local: contract });
+		await act(async () => { resolve("sess-1"); });
+		expect(drafts()).toEqual({ local: contract });
 	});
 
 	it("never sends a goal hidden by a switch to Cloud or to no project", async () => {
