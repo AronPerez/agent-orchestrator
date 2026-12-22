@@ -1,4 +1,5 @@
-import { act, render } from "@testing-library/react";
+import { act, fireEvent, render } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LOADING_DELAY_MS, setLoadingDelayForTest } from "../../lib/loading-delay";
 import { Button, buttonVariants } from "./button";
@@ -14,6 +15,31 @@ it("keeps quiet links in the shared recipe with disabled styling and wrapping", 
 	expect(button).toBeDisabled();
 	expect(button).toHaveClass("disabled:opacity-50", "disabled:pointer-events-none");
 	expect(button).not.toHaveClass("whitespace-nowrap");
+});
+
+it("keeps an opt-in disabled button focusable without activating or submitting", async () => {
+	const user = userEvent.setup();
+	const click = vi.fn();
+	const capture = vi.fn();
+	const submit = vi.fn((event: React.FormEvent<HTMLFormElement>) => event.preventDefault());
+	const form = (disabled: boolean) => <form onSubmit={submit}><Button type="submit" disabled={disabled} focusableWhenDisabled onClick={click} onClickCapture={capture}>Send</Button></form>;
+	const { getByRole, rerender } = render(form(true));
+	const button = getByRole("button", { name: "Send" });
+	await user.tab();
+	expect(button).toHaveFocus();
+	expect(button).toHaveAttribute("aria-disabled", "true");
+	expect(button).toBeEnabled();
+	await user.keyboard("{Enter}[Space]");
+	fireEvent.click(button);
+	expect(click).not.toHaveBeenCalled();
+	expect(capture).not.toHaveBeenCalled();
+	expect(submit).not.toHaveBeenCalled();
+	rerender(form(false));
+	expect(button).toHaveFocus();
+	await user.keyboard("{Enter}");
+	expect(click).toHaveBeenCalledOnce();
+	expect(capture).toHaveBeenCalledOnce();
+	expect(submit).toHaveBeenCalledOnce();
 });
 
 describe("Button loading delay", () => {

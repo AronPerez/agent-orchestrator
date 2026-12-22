@@ -300,7 +300,10 @@ it("shows the offline host in place of an empty board when nothing was saved", (
 	delete mocks.workspaces["box-a"];
 	renderBoard("box-a");
 	expect(screen.getByRole("heading", { name: "Azure box" })).toBeVisible();
-	expect(screen.getByRole("button", { name: "Connecting" })).toBeDisabled();
+	const connecting = screen.getByRole("button", { name: "Connecting" });
+	expect(connecting).toHaveAttribute("aria-disabled", "true");
+	fireEvent.click(connecting);
+	expect(mocks.retryRemoteHosts).not.toHaveBeenCalled();
 });
 
 it("sends a refused device to the host settings instead of retrying", () => {

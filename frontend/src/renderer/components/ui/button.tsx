@@ -119,10 +119,11 @@ export interface ButtonProps
 	asChild?: boolean;
 	loading?: boolean;
 	loadingLabel?: string;
+	focusableWhenDisabled?: boolean;
 }
 
 export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
-	({ asChild = false, className, shape, size, variant, loading, loadingLabel, children, ...props }, ref) => {
+	({ asChild = false, className, shape, size, variant, loading, loadingLabel, focusableWhenDisabled, children, ...props }, ref) => {
 		const button = React.useRef<HTMLButtonElement>(null);
 		const buttonRef = React.useCallback(
 			(node: HTMLButtonElement | null) => {
@@ -137,6 +138,7 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
 		const classes = buttonVariants({ variant, size: resolvedSize, shape, className });
 		if (asChild) return <Slot className={cn(classes)} ref={ref} {...props}>{children}</Slot>;
 		const standardLoading = working && (resolvedSize ?? "default") === "default";
+		const focusableDisabled = focusableWhenDisabled && props.disabled && !loading;
 		let content = loading === undefined ? children : <HeldContent hold={loading && !working}>{children}</HeldContent>;
 		if (working) {
 			const spinnerAndLabel = <WorkingContent label={loadingLabel ?? children} className={standardLoading ? "size-icon-md" : "size-icon-sm"} />;
@@ -148,10 +150,12 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
 		}
 		return (
 			<button
-				className={cn(classes, loading && "disabled:opacity-100", working && "button-loading", standardLoading && "gap-2")}
+				className={cn(classes, focusableDisabled && "pointer-events-none opacity-50", loading && "disabled:opacity-100", working && "button-loading", standardLoading && "gap-2")}
 				ref={loading === undefined ? ref : buttonRef}
 				{...props}
-				disabled={loading || props.disabled}
+				onClickCapture={focusableDisabled ? (event) => { event.preventDefault(); event.stopPropagation(); } : props.onClickCapture}
+				disabled={loading || (props.disabled && !focusableDisabled)}
+				aria-disabled={focusableDisabled || props["aria-disabled"]}
 				aria-busy={loading || props["aria-busy"]}
 			>
 				{content}

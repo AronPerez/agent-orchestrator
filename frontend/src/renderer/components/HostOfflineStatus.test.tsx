@@ -5,11 +5,12 @@ import { HostOfflineStatus } from "./HostOfflineStatus";
 import { RETRY_FEEDBACK_MS } from "../lib/remote-host-offline";
 import { ShellProvider, type ShellContextValue } from "../lib/shell-context";
 import { TooltipProvider } from "./ui/tooltip";
+import { useUiStore } from "../stores/ui-store";
 import type { RemoteHost } from "../hooks/useRemoteHosts";
 
-const dead: RemoteHost = { hostId: "h_dead", label: "Old Mac", url: "https://dead.example.test", status: "offline", unreachable: true };
+const dead: RemoteHost = { hostId: "h_dead", label: "Spare workstation", url: "https://dead.example.test", status: "offline", unreachable: true };
 
-function renderStatus(host: RemoteHost, retryRemoteHosts: () => Promise<void> | void) {
+function renderStatus(host: RemoteHost, retryRemoteHosts?: () => Promise<void> | void) {
 	const shell = { retryRemoteHosts } as unknown as ShellContextValue;
 	const ui = (next: RemoteHost) => <ShellProvider value={shell}><TooltipProvider><HostOfflineStatus host={next} label={next.label} /></TooltipProvider></ShellProvider>;
 	const view = render(ui(host));
@@ -23,19 +24,57 @@ it("shows Connecting… for a Retry that fails at once, then says why", async ()
 	const retry = vi.fn(async () => undefined);
 	renderStatus(dead, retry);
 	expect(screen.queryByTestId("host-offline-reason")).toBeNull();
-	await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Retry Old Mac" })); });
+	const button = screen.getByRole("button", { name: "Retry Spare workstation" });
+	button.focus();
+	await act(async () => { fireEvent.click(button); });
 	expect(retry).toHaveBeenCalledOnce();
-	expect(screen.getByRole("button", { name: /Connecting/ })).toBeDisabled();
+	expect(screen.getByRole("button", { name: /Connecting/ })).toBe(button);
+	expect(button).toHaveFocus();
+	expect(button).toHaveAttribute("aria-busy", "true");
+	expect(button).toHaveAttribute("aria-disabled", "true");
+	fireEvent.click(button);
+	expect(retry).toHaveBeenCalledOnce();
 	await act(async () => { await vi.advanceTimersByTimeAsync(RETRY_FEEDBACK_MS); });
+	expect(screen.getByRole("button", { name: "Retry Spare workstation" })).toBe(button);
+	expect(button).toHaveFocus();
+	expect(button).toBeEnabled();
 	expect(screen.getByTestId("host-offline-reason")).toHaveTextContent("It isn't answering at its address.");
+	await act(async () => { fireEvent.click(button); });
+	expect(retry).toHaveBeenCalledTimes(2);
+});
+
+it("keeps focus and blocks activation when the host starts connecting", () => {
+	const retry = vi.fn();
+	const { rerenderHost } = renderStatus(dead, retry);
+	const button = screen.getByRole("button", { name: "Retry Spare workstation" });
+	button.focus();
+	rerenderHost({ ...dead, status: "connecting" });
+	expect(screen.getByRole("button", { name: /Connecting/ })).toBe(button);
+	expect(button).toHaveFocus();
+	expect(button).toHaveAttribute("aria-disabled", "true");
+	fireEvent.click(button);
+	expect(retry).not.toHaveBeenCalled();
+});
+
+it("keeps Retry unavailable when no callback exists", () => {
+	renderStatus(dead);
+	expect(screen.getByRole("button", { name: "Retry Spare workstation" })).toBeDisabled();
+});
+
+it("offers the host settings action when pairing is unauthorized", () => {
+	const open = vi.spyOn(useUiStore.getState(), "openGlobalSettings").mockImplementation(() => {});
+	renderStatus({ ...dead, failureReason: "unauthorized" });
+	fireEvent.click(screen.getByRole("button", { name: "Edit Spare workstation" }));
+	expect(open).toHaveBeenCalledWith("remoteHosts", { preserveProject: true });
+	open.mockRestore();
 });
 
 it("recovers when the retry itself throws, and drops the reason once the host connects", async () => {
 	vi.useFakeTimers();
 	const { rerenderHost } = renderStatus(dead, vi.fn(() => { throw new Error("boom"); }));
-	await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Retry Old Mac" })); });
+	await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Retry Spare workstation" })); });
 	await act(async () => { await vi.advanceTimersByTimeAsync(RETRY_FEEDBACK_MS); });
-	expect(screen.getByRole("button", { name: "Retry Old Mac" })).toBeEnabled();
+	expect(screen.getByRole("button", { name: "Retry Spare workstation" })).toBeEnabled();
 	expect(screen.getByTestId("host-offline-reason")).toBeVisible();
 	rerenderHost({ ...dead, status: "connected", unreachable: undefined });
 	rerenderHost(dead);
