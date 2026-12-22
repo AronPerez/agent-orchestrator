@@ -52,6 +52,7 @@ export function DecisionCallActions({
 	navigationKey,
 	reviewFirstAnswer = false,
 	recipientEnded = false,
+	recipientUnverified = false,
 	intro,
 	machineLabel,
 	detailsOpen = false,
@@ -71,6 +72,7 @@ export function DecisionCallActions({
 	navigationKey?: string;
 	reviewFirstAnswer?: boolean;
 	recipientEnded?: boolean;
+	recipientUnverified?: boolean;
 	/** Shown above the choices and replaced with them by the review. */
 	intro?: ReactNode;
 	/** The requesting session's machine, named on the review where the details beside it are folded away. */
@@ -133,6 +135,7 @@ export function DecisionCallActions({
 					reviewFirstAnswer={reviewFirstAnswer && call.state === "needs_you" && (!call.standingEntryId || call.delivery === "outdated")}
 					resultCurrentId={resultCurrentId}
 					recipientEnded={recipientEnded}
+					recipientUnverified={recipientUnverified}
 					intro={intro}
 					machineLabel={machineLabel}
 					detailsOpen={detailsOpen}
@@ -241,6 +244,7 @@ type AnswerFormProps = {
 	onReviewDraftChange?: (note: string | undefined) => void;
 	reviewFirstAnswer?: boolean;
 	recipientEnded?: boolean;
+	recipientUnverified?: boolean;
 	intro?: ReactNode;
 	machineLabel?: string;
 	detailsOpen?: boolean;
@@ -348,7 +352,7 @@ function NamedSession({ session, sentence }: { session: string; sentence: (name:
 	return <>{before}<span className="font-medium text-foreground">{session}</span>{after}</>;
 }
 
-function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDismiss, onKeep, reviewFirstAnswer, recipientEnded, intro, machineLabel, detailsOpen, reviewDraft, trackWaitingDraft, onReviewDraftChange, resultCurrentId }: AnswerFormProps & {
+function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDismiss, onKeep, reviewFirstAnswer, recipientEnded, recipientUnverified, intro, machineLabel, detailsOpen, reviewDraft, trackWaitingDraft, onReviewDraftChange, resultCurrentId }: AnswerFormProps & {
 	/** Present when the call already has an answer: backs out of changing it. */
 	onKeep?: () => void;
 }) {
@@ -515,8 +519,8 @@ function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDism
 							<span>{t("decisions.addNote")} <span className="text-xs text-muted-foreground">{t("decisions.reviewOptional")}</span></span>
 						</Button>
 					)}
-					<Button type="button" variant="primary" size="sm" className="ml-auto" disabled={blockedAll || (required && !note.trim())} aria-describedby={warningId} aria-label={recipientEnded ? undefined : t("decisions.reviewSendTo", { session: recipient })} onClick={onFirstClick(() => send(reviewedChoice))}>
-						{t(recipientEnded ? "decisions.reviewSendAnswer" : "decisions.reviewSend")}
+					<Button type="button" variant="primary" size="sm" className="ml-auto" disabled={blockedAll || (required && !note.trim())} aria-describedby={warningId} aria-label={recipientEnded || recipientUnverified ? undefined : t("decisions.reviewSendTo", { session: recipient })} onClick={onFirstClick(() => send(reviewedChoice))}>
+						{t(recipientEnded || recipientUnverified ? "decisions.reviewSendAnswer" : "decisions.reviewSend")}
 					</Button>
 				</div>
 			</section>

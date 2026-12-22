@@ -346,8 +346,8 @@ describe("DecisionCallPanel", () => {
 			await userEvent.click(await screen.findByRole("button", { name: "Review OAuth client credentials, recommended" }));
 			expect(postMock).not.toHaveBeenCalled();
 			expect(screen.getByRole("heading", { name: "Review your answer" })).toHaveFocus();
-			expect(screen.getByRole("button", { name: "Send to worker 5512" })).not.toHaveAttribute("aria-describedby");
-			await userEvent.click(screen.getByRole("button", { name: "Send to worker 5512" }));
+			expect(screen.getByRole("button", { name: "Send answer" })).not.toHaveAttribute("aria-describedby");
+			await userEvent.click(screen.getByRole("button", { name: "Send answer" }));
 			await vi.waitFor(() => expect(postMock).toHaveBeenCalledTimes(1));
 			expect(postMock.mock.calls[0]![1].body).toEqual({ choice: "option", option: 1, onlyWhileNeedsYou: true });
 		});
@@ -369,7 +369,7 @@ describe("DecisionCallPanel", () => {
 				.mockResolvedValue({ error: { code: "DECISION_NOT_NEEDS_YOU", message: "Already answered" }, response: { status: 409 } });
 			renderPanel(waiting.id, undefined, undefined, undefined, { reviewFirstAnswer: true });
 			await userEvent.click(await screen.findByRole("button", { name: "Review Each morning, recommended" }));
-			const send = screen.getByRole("button", { name: "Send to Sable" });
+			const send = screen.getByRole("button", { name: "Send answer" });
 			const disabled: boolean[] = [];
 			const observer = new MutationObserver((records) => {
 				records.forEach((_record, index) => {
@@ -393,7 +393,7 @@ describe("DecisionCallPanel", () => {
 			renderPanel("dec_1", undefined, undefined, undefined, { reviewFirstAnswer: true });
 			await userEvent.click(await screen.findByRole("button", { name: "Something else" }));
 			expect(screen.getByRole("heading", { name: "Review your answer" })).toBeVisible();
-			const send = screen.getByRole("button", { name: "Send to worker 5512" });
+			const send = screen.getByRole("button", { name: "Send answer" });
 			expect(send).toBeDisabled();
 			expect(screen.getByLabelText("What should the session do instead? (required)")).toBeRequired();
 			await userEvent.type(screen.getByLabelText("What should the session do instead? (required)"), "Use another route");
@@ -401,7 +401,7 @@ describe("DecisionCallPanel", () => {
 			expect(screen.getByRole("button", { name: "Something else" })).toHaveFocus();
 			await userEvent.click(screen.getByRole("button", { name: "Something else" }));
 			expect(screen.getByLabelText("What should the session do instead? (required)")).toHaveValue("Use another route");
-			await userEvent.click(screen.getByRole("button", { name: "Send to worker 5512" }));
+			await userEvent.click(screen.getByRole("button", { name: "Send answer" }));
 			await vi.waitFor(() => expect(postMock).toHaveBeenCalledTimes(1));
 			expect(postMock.mock.calls[0]![1].body).toEqual({ choice: "other", note: "Use another route", onlyWhileNeedsYou: true });
 		});
@@ -412,11 +412,11 @@ describe("DecisionCallPanel", () => {
 			await userEvent.click(await screen.findByRole("button", { name: "Review OAuth client credentials, recommended" }));
 			serve({ ...needsYou, options: [{ ...needsYou.options[0]!, consequence: "Changed consequence" }, needsYou.options[1]!] });
 			await act(async () => { await client.invalidateQueries(); });
-			await vi.waitFor(() => expect(screen.queryByRole("button", { name: "Send to worker 5512" })).not.toBeInTheDocument());
+			await vi.waitFor(() => expect(screen.queryByRole("button", { name: "Send answer" })).not.toBeInTheDocument());
 			serve(needsYou);
 			await act(async () => { await client.invalidateQueries(); });
 			await screen.findByText("One app registration per tenant.");
-			expect(screen.queryByRole("button", { name: "Send to worker 5512" })).not.toBeInTheDocument();
+			expect(screen.queryByRole("button", { name: "Send answer" })).not.toBeInTheDocument();
 			expect(postMock).not.toHaveBeenCalled();
 		});
 
@@ -443,7 +443,7 @@ describe("DecisionCallPanel", () => {
 			postMock.mockResolvedValue({ data: inProgress });
 			await userEvent.click(await screen.findByRole("button", { name: "Review OAuth client credentials, recommended" }));
 			getMock.mockReturnValue(new Promise(() => {}));
-			await userEvent.click(screen.getByRole("button", { name: "Send to worker 5512" }));
+			await userEvent.click(screen.getByRole("button", { name: "Send answer" }));
 			await screen.findByRole("button", { name: "Change answer" });
 			view.rerender(<QueryClientProvider client={view.client}><TooltipProvider><DecisionCallPanel callId="dec_1" onAnswered={onAnswered} reviewFirstAnswer={false} /></TooltipProvider></QueryClientProvider>);
 			view.rerender(<QueryClientProvider client={view.client}><TooltipProvider><DecisionCallPanel callId="dec_1" onAnswered={onAnswered} reviewFirstAnswer /></TooltipProvider></QueryClientProvider>);
@@ -457,14 +457,14 @@ describe("DecisionCallPanel", () => {
 			await userEvent.click(await screen.findByRole("button", { name: "Review Per-tenant API keys" }));
 			postMock.mockRejectedValue(new Error("connection reset"));
 			getMock.mockRejectedValue(new Error("offline"));
-			await userEvent.click(screen.getByRole("button", { name: "Send to worker 5512" }));
+			await userEvent.click(screen.getByRole("button", { name: "Send answer" }));
 			await screen.findByText("Your answer may have been recorded. Check again before sending it.");
-			expect(screen.getByRole("button", { name: "Send to worker 5512" })).toBeDisabled();
+			expect(screen.getByRole("button", { name: "Send answer" })).toBeDisabled();
 			await userEvent.click(screen.getByRole("button", { name: "Check again" }));
 			expect(postMock).toHaveBeenCalledTimes(1);
 			serve(needsYou);
 			await userEvent.click(screen.getByRole("button", { name: "Check again" }));
-			await vi.waitFor(() => expect(screen.getByRole("button", { name: "Send to worker 5512" })).toBeEnabled());
+			await vi.waitFor(() => expect(screen.getByRole("button", { name: "Send answer" })).toBeEnabled());
 			expect(postMock).toHaveBeenCalledTimes(1);
 		});
 
@@ -475,7 +475,7 @@ describe("DecisionCallPanel", () => {
 			serve(inProgress);
 			await act(async () => { await client.invalidateQueries(); });
 			await screen.findByRole("button", { name: "Change answer" });
-			expect(screen.queryByRole("button", { name: "Send to worker 5512" })).not.toBeInTheDocument();
+			expect(screen.queryByRole("button", { name: "Send answer" })).not.toBeInTheDocument();
 			expect(postMock).not.toHaveBeenCalled();
 		});
 
@@ -485,7 +485,7 @@ describe("DecisionCallPanel", () => {
 			await userEvent.click(await screen.findByRole("button", { name: "Review Per-tenant API keys" }));
 			postMock.mockResolvedValue({ error: { code: "CONFLICT", message: "Already answered" }, response: { status: 409 } });
 			serve(inProgress);
-			await userEvent.click(screen.getByRole("button", { name: "Send to worker 5512" }));
+			await userEvent.click(screen.getByRole("button", { name: "Send answer" }));
 			await screen.findByRole("button", { name: "Change answer" });
 			expect(postMock).toHaveBeenCalledTimes(1);
 			expect(postMock.mock.calls[0]![1].body).toEqual({ choice: "option", option: 2, onlyWhileNeedsYou: true });
@@ -525,7 +525,7 @@ describe("DecisionCallPanel", () => {
 			renderPanel("dec_1", undefined, undefined, undefined, { reviewFirstAnswer: true });
 			await userEvent.click(await screen.findByRole("button", { name: "Review OAuth client credentials, recommended" }));
 			postMock.mockReturnValue(new Promise(() => {}));
-			const send = screen.getByRole("button", { name: "Send to worker 5512" });
+			const send = screen.getByRole("button", { name: "Send answer" });
 			await userEvent.dblClick(send);
 			await userEvent.keyboard("{Enter}");
 			await vi.waitFor(() => expect(postMock).toHaveBeenCalledTimes(1));
@@ -560,7 +560,7 @@ describe("DecisionCallPanel", () => {
 			await userEvent.clear(note);
 			await userEvent.type(note, "Only the first tenant");
 			expect(screen.getByLabelText("Note for the session (optional)")).toHaveValue("Only the first tenant");
-			await userEvent.click(screen.getByRole("button", { name: "Send to worker 5512" }));
+			await userEvent.click(screen.getByRole("button", { name: "Send answer" }));
 			await vi.waitFor(() => expect(postMock).toHaveBeenCalledTimes(1));
 			expect(postMock.mock.calls[0]![1].body).toEqual({ choice: "option", option: 2, note: "Only the first tenant", onlyWhileNeedsYou: true });
 		});
@@ -586,7 +586,7 @@ describe("DecisionCallPanel", () => {
 			await userEvent.click(screen.getByRole("button", { name: "Review Per-tenant API keys" }));
 			expect(screen.getByLabelText("Note for the session (optional)")).toHaveValue("Keep this in view");
 			expect(screen.queryByRole("button", { name: "Hide note" })).not.toBeInTheDocument();
-			await userEvent.click(screen.getByRole("button", { name: "Send to worker 5512" }));
+			await userEvent.click(screen.getByRole("button", { name: "Send answer" }));
 			await vi.waitFor(() => expect(postMock).toHaveBeenCalledTimes(1));
 			expect(postMock.mock.calls[0]![1].body).toEqual({ choice: "option", option: 2, note: "Keep this in view", onlyWhileNeedsYou: true });
 		});
@@ -612,7 +612,7 @@ describe("DecisionCallPanel", () => {
 			expect(note).toBeRequired();
 			expect(note).toHaveAccessibleDescription("Describe the changes you want.");
 			expect(note).toHaveFocus();
-			const send = screen.getByRole("button", { name: "Send to worker 5512" });
+			const send = screen.getByRole("button", { name: "Send answer" });
 			await userEvent.type(note, "   ");
 			expect(send).toBeDisabled();
 			await userEvent.type(note, "Split the migration first  ");
@@ -1011,7 +1011,7 @@ describe("DecisionCallPanel", () => {
 			const type = (label: string, text: string) => userEvent.type(screen.getByLabelText(label), text);
 			const decided: DecisionCall = { ...needsYou, state: "decided", stateLabel: "Decided for you", options: [], decided: { undo: "Reopen it.", carriedOut: false } };
 			it.each<[string, DecisionCall, string, () => Promise<void>, boolean?]>([
-				["send a reviewed answer", needsYou, "Send to worker 5512", () => userEvent.click(press("Review Per-tenant API keys")), true],
+				["send a reviewed answer", needsYou, "Send answer", () => userEvent.click(press("Review Per-tenant API keys")), true],
 				["choose an option", needsYou, "Choose: Per-tenant API keys", async () => {}],
 				["send Something else", needsYou, "Send decision", async () => { await userEvent.click(press("Something else")); await type("Note for the session", "Use the vault"); }],
 				["dismiss", needsYou, "Dismiss call", () => userEvent.click(press("Dismiss"))],
@@ -1575,7 +1575,7 @@ describe("DecisionCallPanel", () => {
 			await userEvent.type(screen.getByLabelText("Note for the session (optional)"), "Please check again");
 			postMock.mockResolvedValue({ error: { code: "DECISION_RESULT_OUTDATED", message: "The result changed after you accepted it." }, response: { status: 409 } });
 			serve({ ...asked, result: { ...result, freshness: "outdated", currentRepositories: [{ name: "__root__", commit: "def5678" }] } });
-			await userEvent.click(screen.getByRole("button", { name: "Send to worker 5512" }));
+			await userEvent.click(screen.getByRole("button", { name: "Send answer" }));
 			expect(await screen.findByRole("alert")).toHaveTextContent("Save failed");
 			expect(await screen.findByRole("button", { name: "Review Accept result" })).toBeDisabled();
 			await userEvent.click(screen.getByRole("button", { name: "Review Request changes" }));
@@ -1820,7 +1820,7 @@ describe("DecisionCallPanel", () => {
 			expect(card).toHaveTextContent("worker 5512 recommends this");
 			expect(within(card).getByText(reason)).toBeInTheDocument();
 			expect(within(card).queryByRole("textbox")).not.toBeInTheDocument();
-			expect(within(card).getByRole("button", { name: "Send to worker 5512" })).toBeEnabled();
+			expect(within(card).getByRole("button", { name: "Send answer" })).toBeEnabled();
 			expect(screen.queryByText(call.context)).not.toBeInTheDocument();
 			expect(screen.queryByRole("list", { name: "Options" })).not.toBeInTheDocument();
 			await userEvent.click(within(card).getByRole("button", { name: "Back to choices" }));
