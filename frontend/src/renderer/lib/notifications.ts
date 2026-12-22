@@ -8,7 +8,7 @@ import { LOCAL_HOST } from "./hosts";
 import { isShownInSession } from "./notification-preferences";
 import { captureRendererEvent } from "./telemetry";
 import { clientForSessionHost } from "./host-clients";
-import { decisionKeys, type DecisionCall, type DecisionDetail } from "./decision-inbox";
+import type { DecisionCall } from "./decision-inbox";
 
 export type NotificationDTO = components["schemas"]["NotificationResponse"];
 export type NotificationsPage = components["schemas"]["ListNotificationsResponse"];
@@ -165,18 +165,10 @@ export function announceDecisionToast(callId: string, lookup: () => Promise<Pick
 	return current.chain;
 }
 
-export async function lookupDecisionToast(queryClient: QueryClient, hostId: string, callId: string): Promise<Pick<DecisionCall, "state" | "delivery" | "standingEntryId">> {
-	const detail = await queryClient.fetchQuery<DecisionDetail>({
-		queryKey: [...decisionKeys.host(hostId), "detail", callId],
-		retry: false,
-		staleTime: 0,
-		queryFn: async () => {
-			const { data, error } = await clientForSessionHost(hostId).GET("/api/v1/decisions/{id}", { params: { path: { id: callId } } });
-			if (error || !data) throw apiErrorException(error, "Could not load decision");
-			return data;
-		},
-	});
-	return detail.call;
+export async function lookupDecisionToast(hostId: string, callId: string): Promise<Pick<DecisionCall, "state" | "delivery" | "standingEntryId">> {
+	const { data, error } = await clientForSessionHost(hostId).GET("/api/v1/decisions/{id}", { params: { path: { id: callId } } });
+	if (error || !data) throw apiErrorException(error, "Could not load decision");
+	return data.call;
 }
 
 /** The OS toast id for a decision call. */
@@ -734,7 +726,7 @@ export function createNotificationsTransport(
 					}, () => undefined);
 					onArrived?.(event.notification, event.watched);
 					};
-					if (callId) void announceDecisionToast(callId, () => lookupDecisionToast(queryClient, LOCAL_HOST, callId), show);
+					if (callId) void announceDecisionToast(callId, () => lookupDecisionToast(LOCAL_HOST, callId), show);
 					else show();
 				}
 			};

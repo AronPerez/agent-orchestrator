@@ -2,6 +2,7 @@ import { InfiniteQueryObserver, QueryClient } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { computeSseRetryDelayMs } from "./sse-backoff";
 import type { NotificationDTO, NotificationsCache, NotificationsPage } from "./notifications";
+import { decisionKeys } from "./decision-inbox";
 
 const {
 	apiDeleteMock,
@@ -57,6 +58,7 @@ import {
 	groupNotifications,
 	isNotificationsCacheFromClear,
 	keepLatestNotificationsPage,
+	lookupDecisionToast,
 	markAllCachedNotificationsRead,
 	mergeUnreadNotification,
 	NOTIFICATION_PAGE_SIZE,
@@ -1106,6 +1108,28 @@ describe("decision alert grouping", () => {
 		expect(show).toHaveBeenCalledTimes(1);
 		await announceDecisionToast("dec_lookup_failure", returned("answer-2"), show);
 		expect(show).toHaveBeenCalledTimes(2);
+	});
+
+	it("keeps a toast lookup independent of the guarded detail query", async () => {
+		const client = queryClient();
+		const key = decisionKeys.detail("dec_guarded");
+		const cached = { call: { id: "dec_guarded", state: "needs_you" } };
+		const refreshed = { call: { id: "dec_guarded", state: "in_progress" } };
+		const toast = { call: { id: "dec_guarded", state: "needs_you", delivery: "outdated", standingEntryId: "answer-1" } };
+		const meta = { decisionAnswerView: "detail:dec_guarded" };
+		client.setQueryData(key, cached);
+		let finish!: (value: typeof refreshed) => void;
+		const guarded = client.fetchQuery({ queryKey: key, meta, queryFn: () => new Promise<typeof refreshed>((resolve) => { finish = resolve; }) });
+		apiGetMock.mockResolvedValue({ data: toast });
+		const lookup = lookupDecisionToast("local", "dec_guarded");
+		await Promise.resolve();
+		await Promise.resolve();
+		const before = { data: client.getQueryData(key), meta: client.getQueryCache().find({ queryKey: key })?.meta, fetchStatus: client.getQueryState(key)?.fetchStatus, requests: apiGetMock.mock.calls.length };
+		finish(refreshed);
+		const [result] = await Promise.all([lookup, guarded]);
+		expect(before).toEqual({ data: cached, meta, fetchStatus: "fetching", requests: 1 });
+		expect(result).toEqual(toast.call);
+		expect(client.getQueryData(key)).toEqual(refreshed);
 	});
 
 	it("counts an open decision alert as unresolved in the caches", () => {
