@@ -36,6 +36,8 @@ if (versionResult.status !== 0 || !actualGoVersion || !meetsMinimumVersion(actua
 	process.exit(1);
 }
 
+const buildStamp = sourceIdentity();
+
 if (isWindowsDev) {
 	mkdirSync(windowsDevOutDir, { recursive: true });
 } else if (process.platform === "win32") {
@@ -91,7 +93,7 @@ if (workOSClientID) {
 // the build succeeds, the app ships, and /healthz reports source "unknown"
 // forever — which is precisely the bug this replaced.
 const stampPkg = "github.com/aoagents/agent-orchestrator/backend/internal/daemonmeta";
-ldflags.push(`-X ${stampPkg}.buildStamp=${sourceIdentity()}`);
+ldflags.push(`-X ${stampPkg}.buildStamp=${buildStamp}`);
 
 const result = spawnSync("go", ["build", "-trimpath", "-ldflags", ldflags.join(" "), "-o", buildOutPath, "./cmd/ao"], {
 	cwd: backendRoot,

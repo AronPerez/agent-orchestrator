@@ -138,9 +138,13 @@ describe.skipIf(process.platform === "win32")("source identity of a checkout", {
 		const node = spawnSync(process.execPath, ["--input-type=module", "-e", `import { sourceIdentity } from ${JSON.stringify(module)}; console.log(sourceIdentity());`], { cwd: root, env, encoding: "utf8" });
 		const shell = spawnSync("bash", [join(root, "scripts/daemon-build.sh")], { cwd: root, env, encoding: "utf8" });
 		if (["empty", "missing", "invalid"].includes(variant)) {
+			put(root, "frontend/daemon/ao", "previous daemon");
+			const daemon = spawnSync(process.execPath, [join(root, "frontend/scripts/build-daemon.mjs")], { cwd: root, env, encoding: "utf8" });
 			expect(node.status).not.toBe(0);
 			expect(shell.status).not.toBe(0);
+			expect(daemon.status).not.toBe(0);
 			expect(existsSync(env.BUILD_LOG)).toBe(false);
+			expect(readFileSync(join(root, "frontend/daemon/ao"), "utf8")).toBe("previous daemon");
 			expect(node.stderr).not.toBe("");
 			expect(shell.stderr).not.toBe("");
 		} else {
