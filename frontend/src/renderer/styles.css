@@ -7355,6 +7355,8 @@ html[data-shell-linux] body > .files-popout-overlay {
 	min-width: 0;
 	flex: 1;
 	height: 28px;
+	margin-inline-start: -3px;
+	padding-inline-start: 3px;
 	border: 0;
 	outline: 0;
 	background: transparent;
