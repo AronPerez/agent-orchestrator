@@ -1,0 +1,166 @@
+/*
+ * Keyboard focus: one ring on every control. A mouse click shows none
+ * (styles.css, ":focus:not(:focus-visible)"). See DESIGN.fork.md, "Keyboard focus".
+ *
+ * The colour is the ring token with 30% of the text colour. Lowest contrast on the
+ * canvas, sidebar, card and popover, at rest, hovered and pressed: 3.95 dark, 4.62
+ * light, 3.18 in the named palettes. The ring token alone falls to 2.64 and 2.62.
+ */
+:root {
+	--focus-ring-color: color-mix(in oklab, var(--ring) 70%, var(--foreground));
+}
+:focus-visible {
+	outline: 2px solid var(--focus-ring-color) !important;
+	/* The ring utilities would draw a second one. */
+	--tw-ring-shadow: 0 0 #0000 !important;
+	--tw-ring-offset-shadow: 0 0 #0000 !important;
+}
+
+/* Where the ring sits. In the base layer, so a component's own outline-offset class wins. */
+@layer base {
+	/* Inside the edge: rows, cards and tabs sit in scrolling or clipping parents. */
+	:focus-visible {
+		outline-offset: -2px;
+	}
+
+	/* Outside the edge: a filled control hides a ring drawn on its own face, and a link has no padding. */
+	:where(.group\/button, .button-raised, [role="switch"], [role="checkbox"], [role="radio"], input, a:not([class*="flex"], [class*="grid"], [class*="block"])):focus-visible {
+		outline-offset: 2px;
+	}
+
+	/* Inside again: the sidebar's rows and icon actions, segments in a track, a chat command's copy button that slides out of a clipping box, and controls that ask for it. */
+	:where(.sidebar-focusless *, .settings-segment-item, .w-0.overflow-hidden > *, [class*="focus-visible:ring-inset"]):focus-visible {
+		outline-offset: -2px;
+	}
+
+	/* Outside again: a heading's disclosure with no side padding, and a tab's 16px action. Inside, the ring covers them. */
+	:where(h3 > button.justify-between:not([class*="px-"]), [data-terminal-tab-action] button):focus-visible {
+		outline-offset: 2px;
+	}
+
+	/* Outside too: chat rows whose text or icon starts at their edge. */
+	:where(.activity-summary-button, .activity-row-toggle:not([class*="px-"]), .cursor-chat-surface summary, [data-turn-worked] .group\/row > button):focus-visible {
+		outline-offset: 2px;
+	}
+
+	/* The sidebar clips one pixel off its first row. */
+	:where([data-sidebar-topnav] li:first-child > button):focus-visible {
+		outline-offset: -3px;
+	}
+
+	/* A resize handle is one pixel wide. */
+	[data-slot="resizable-handle"]:focus-visible {
+		outline-offset: 0;
+	}
+
+	/* A control that fills a rounded card or row has no corner of its own: it takes the parent's. */
+	:where(.absolute.inset-0, .group\/nav-row > *, .group\/row > *):focus-visible {
+		border-radius: inherit;
+	}
+	/* These have none, and nothing around them has one. */
+	:where([data-terminal-tab-action] button, .activity-summary-button, .activity-row-toggle, .cursor-chat-surface summary, a:not([class*="flex"], [class*="grid"], [class*="block"])):focus-visible {
+		border-radius: var(--radius-sm);
+	}
+}
+
+/* These drew a ring of their own as a shadow or an edge; the outline replaces it. */
+.settings-segment-item:focus-visible {
+	box-shadow: none !important;
+}
+[data-slot="select-trigger"]:focus-visible {
+	border-color: var(--field-edge) !important;
+}
+
+/*
+ * No ring: each of these has a focus look of its own.
+ */
+
+/* Text fields: they keep their own look. A click in one counts as keyboard focus, so a ring would show on a click. */
+:is(input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"], [type="button"], [type="submit"], [type="reset"]), textarea, [contenteditable]:not([contenteditable="false"])):focus-visible {
+	outline: none !important;
+	box-shadow: none !important;
+}
+
+/* The sidebar's section divider: it lights its own line. */
+.sidebar-section-divider:focus-visible,
+/* The inspector's resize handle: it lights its own line. */
+.session-inspector__resize-handle:focus-visible,
+/* The divider between split panes: it lights its own line. */
+.pane-split-divider:focus-visible,
+/* The Needs you list's divider: it lights its own line. */
+[data-slot="resize-handle"][role="separator"]:focus-visible,
+/* Menu rows: the filled highlight is the focus. */
+:is([role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]):focus-visible,
+/* Select options and command palette rows: the filled highlight is the focus. */
+[role="option"]:is([data-highlighted], [aria-selected="true"]):focus-visible,
+/* A page in a frame shows its own focus. */
+:is(iframe, webview):focus-visible {
+	outline: none !important;
+}
+
+/* Containers the app moves focus to (headings, dialogs, panels, scroll areas): nothing to press. */
+[tabindex="-1"]:where(:not(button, a[href], input, select, textarea, summary, [role="button"], [role="link"], [role="tab"], [role="treeitem"], [role="option"], [role="row"], [role="gridcell"], [role^="menuitem"], [role="combobox"], [role="slider"], [role="separator"], [role="switch"], [role="checkbox"], [role="radio"])):focus-visible {
+	outline: none !important;
+}
+
+/*
+ * No ring of its own: something around the control draws it.
+ */
+
+/* A wrapper with a has-focus-visible outline. */
+[class*="has-focus-visible:outline-2"] :focus-visible,
+/* A terminal or browser tab: the pill draws it. */
+:is(.center-panel-shell--tab-pills, .browser-popout-overlay--tab-pills) [data-terminal-tab-frame] > button:focus-visible,
+/* A toast's title: the card draws it. */
+.toast-card[data-openable] [data-toast-open]:focus-visible,
+/* An artifact row's name: the row draws it. */
+[class*="focus-visible:after:ring-2"]:focus-visible,
+/* A choice in a chat question: its input is invisible and the row draws it. */
+label[class*="has-[:focus-visible]:ring-2"] input:focus-visible {
+	outline: none !important;
+}
+
+/* The same colour on those wrappers. */
+[class*="has-focus-visible:outline-2"][data-focus-visible-within],
+[data-terminal-tab-frame][data-focus-visible-within]::before,
+.toast-card[data-openable][data-focus-visible-within] {
+	outline-color: var(--focus-ring-color) !important;
+}
+/* The folds around chat rows clip at the rows' own edge: they leave the ring its 4px. */
+.cursor-chat-surface [class="overflow-hidden"][data-focus-visible-within],
+.cursor-chat-surface .overflow-hidden[data-focus-visible-within]:has(> .activity-row-toggle) {
+	display: flow-root;
+	overflow: clip;
+	overflow-clip-margin: 4px;
+}
+/* The tab strip clips what is drawn outside a tab. */
+[data-terminal-tab-frame][data-focus-visible-within]::before {
+	outline-offset: -2px !important;
+}
+[class*="focus-visible:after:ring-2"]:focus-visible::after {
+	outline: 2px solid var(--focus-ring-color) !important;
+	outline-offset: -2px;
+	--tw-ring-shadow: 0 0 #0000 !important;
+}
+/* A choice in a chat question already draws a working ring, as a shadow: only its colour was too faint. */
+label[class*="has-[:focus-visible]:ring-2"][data-focus-visible-within] {
+	--tw-ring-color: var(--focus-ring-color) !important;
+}
+
+/*
+ * No ring after a click when code hands focus back, whatever the browser thinks
+ * (lib/focus-visible-within.ts). The next key press brings it back.
+ */
+:root [data-focus-by-pointer]:focus-visible,
+:root [data-focus-by-pointer]:focus-visible::after {
+	outline: none !important;
+}
+/* The wrappers from above: without the mark, their focus came from a click. */
+[class*="has-focus-visible:outline-2"]:not([data-focus-visible-within]),
+[data-terminal-tab-frame]:not([data-focus-visible-within])::before,
+.toast-card[data-openable]:not([data-focus-visible-within]) {
+	outline: none !important;
+}
+label[class*="has-[:focus-visible]:ring-2"]:not([data-focus-visible-within]) {
+	--tw-ring-shadow: 0 0 #0000 !important;
+}

@@ -142,7 +142,7 @@ export function SubagentTeam({
 				data-thread-parent={open ? "" : undefined}
 				// One line: the count, the states beside it, then the chevron right after them,
 				// the way "Worked for" carries its own.
-				// The chat draws no focus rings (styles.css), so keyboard focus is the rows' fill.
+				// Keyboard focus is the rows' fill, with the ring from focus-ring.css around it.
 				className="activity-summary-button group/run flex w-full min-w-0 select-none items-center gap-2 py-0.5 text-left outline-none focus-visible:rounded-md focus-visible:bg-interactive-hover [--thread-drop:12px] [--thread-x:9px]"
 			>
 				{/* Overlapping marks, each cut back short of the one over it, so two agents read

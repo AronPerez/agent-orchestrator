@@ -1,5 +1,5 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useResizable } from "./useResizable";
 
 describe("useResizable", () => {
@@ -249,8 +249,8 @@ describe("useResizable", () => {
 		const setup = (options: { defaultWidth?: number } = { defaultWidth: 200 }) => renderHook(() =>
 			useResizable({ cssVar: "--test-resizable-w", storageKey: "test-resizable-w", min: 100, max: 260, edge: "right", ...options }),
 		);
-		const key = (name: string) => {
-			const event = { key: name, preventDefault: vi.fn() };
+		const key = (name: string, modifiers: Partial<Pick<KeyboardEvent, "altKey" | "ctrlKey" | "metaKey" | "shiftKey">> = {}) => {
+			const event = { key: name, preventDefault: vi.fn(), ...modifiers };
 			return event as typeof event & React.KeyboardEvent<HTMLElement>;
 		};
 
@@ -282,6 +282,28 @@ describe("useResizable", () => {
 			vi.restoreAllMocks();
 			resizeWindow(900);
 			await waitFor(() => expect(widthVar()).toBe("400px"));
+		});
+
+		it.each([
+			["Alt", { altKey: true }],
+			["Control", { ctrlKey: true }],
+			["Command", { metaKey: true }],
+			["Command and Alt", { metaKey: true, altKey: true }],
+		])("leaves an arrow key with %s to the browser and the app", (_name, modifiers) => {
+			const { result } = setup();
+			for (const name of ["ArrowLeft", "ArrowRight"]) {
+				const chord = key(name, modifiers);
+				act(() => result.current.onKeyDown(chord));
+				expect(chord.preventDefault).not.toHaveBeenCalled();
+			}
+			expect(widthVar()).toBe("200px");
+			expect(window.localStorage.getItem("test-resizable-w")).toBeNull();
+		});
+
+		it("still moves the edge while Shift is held", () => {
+			const { result } = setup();
+			act(() => result.current.onKeyDown(key("ArrowRight", { shiftKey: true })));
+			expect(widthVar()).toBe("224px");
 		});
 
 		it("leaves every other key alone", () => {
@@ -316,6 +338,55 @@ describe("useResizable", () => {
 			window.removeEventListener("error", onError);
 			full.mockRestore();
 		}
+	});
+
+	describe("when this computer cannot keep the width", () => {
+		const open = (storageKey: string) => renderHook(() =>
+			useResizable({ cssVar: "--test-resizable-w", storageKey, defaultWidth: 200, min: 100, max: 400, edge: "right", bestEffortStorage: true }),
+		);
+		const dragBy = (result: { current: ReturnType<typeof useResizable> }, by: number) => {
+			press(result, 100);
+			pointer("pointermove", 100 + by);
+			pointer("pointerup", 100 + by);
+		};
+		const refuse = (method: "getItem" | "setItem") => vi.spyOn(window.localStorage, method).mockImplementation(() => { throw new Error("refused"); });
+		afterEach(() => { vi.restoreAllMocks(); });
+
+		it.each(["setItem", "getItem"] as const)("brings a dragged width back later in the visit when %s fails", (method) => {
+			const storageKey = `test-visit-${method}`;
+			refuse(method);
+			const first = open(storageKey);
+			dragBy(first.result, 50);
+			first.unmount();
+			expect(widthVar()).toBe("");
+			open(storageKey);
+			expect(widthVar()).toBe("250px");
+		});
+
+		it("brings a reset back too, not the older saved width", () => {
+			window.localStorage.setItem("test-visit-reset", "300");
+			const first = open("test-visit-reset");
+			expect(widthVar()).toBe("300px");
+			refuse("setItem");
+			act(() => first.result.current.onDoubleClick());
+			first.unmount();
+			open("test-visit-reset");
+			expect(widthVar()).toBe("200px");
+		});
+
+		it("follows the saved width again once a save works", () => {
+			const full = refuse("setItem");
+			const first = open("test-visit-recovers");
+			dragBy(first.result, 50);
+			full.mockRestore();
+			dragBy(first.result, 30);
+			expect(window.localStorage.getItem("test-visit-recovers")).toBe("280");
+			first.unmount();
+			// Saved since then by another window.
+			window.localStorage.setItem("test-visit-recovers", "320");
+			open("test-visit-recovers");
+			expect(widthVar()).toBe("320px");
+		});
 	});
 
 	it("lets a failed save surface unless the caller asked for best effort", () => {

@@ -43,7 +43,7 @@ export function DecisionNeedsYouPane({
 		return split ? Math.max(MIN_WIDTH_PX, split * MAX_SHARE) : Number.POSITIVE_INFINITY;
 	}, [paneRef]);
 	const getCssTargets = useCallback(() => [paneRef.current], [paneRef]);
-	const { onDoubleClick, onKeyDown, onPointerDown } = useResizable({
+	const { onDoubleClick, onKeyDown, onPointerDown, reclamp } = useResizable({
 		cssVar: "--decision-needs-list-w",
 		getCssTargets,
 		storageKey: DECISION_NEEDS_LIST_WIDTH_STORAGE_KEY,
@@ -70,15 +70,17 @@ export function DecisionNeedsYouPane({
 			 * correction would move the list before it notes the place to return to when the request closes.
 			 */}
 			<div hidden={strip} className={cn("min-h-0 flex-1 overflow-auto overscroll-contain", beside && "w-full")}>{children}</div>
-			{beside && !strip ? <Divider paneRef={paneRef} maxWidth={maxWidth} onDoubleClick={onDoubleClick} onKeyDown={onKeyDown} onPointerDown={onPointerDown} /> : null}
+			{beside && !strip ? <Divider paneRef={paneRef} maxWidth={maxWidth} onRoomChange={reclamp} onDoubleClick={onDoubleClick} onKeyDown={onKeyDown} onPointerDown={onPointerDown} /> : null}
 		</main>
 	);
 }
 
 /** The pane's right edge, for the pointer and the arrow keys. It says the width as it is drawn. */
-function Divider({ paneRef, maxWidth, ...handlers }: {
+function Divider({ paneRef, maxWidth, onRoomChange, ...handlers }: {
 	paneRef: RefObject<HTMLElement | null>;
 	maxWidth: () => number;
+	/** The page or the list changed size, as when the sidebar closes. */
+	onRoomChange: () => void;
 } & Pick<ReturnType<typeof useResizable>, "onDoubleClick" | "onKeyDown" | "onPointerDown">) {
 	const { t } = useTranslation();
 	const [width, setWidth] = useState({ now: MIN_WIDTH_PX, max: MIN_WIDTH_PX });
@@ -87,6 +89,7 @@ function Divider({ paneRef, maxWidth, ...handlers }: {
 		const pane = paneRef.current;
 		if (!pane?.parentElement || typeof ResizeObserver === "undefined") return undefined;
 		const observer = new ResizeObserver(() => {
+			onRoomChange();
 			const now = Math.round(pane.getBoundingClientRect().width);
 			const max = Math.round(maxWidth());
 			if (now > 0 && Number.isFinite(max)) setWidth((last) => (last.now === now && last.max === max ? last : { now, max }));
@@ -94,9 +97,11 @@ function Divider({ paneRef, maxWidth, ...handlers }: {
 		observer.observe(pane);
 		observer.observe(pane.parentElement);
 		return () => observer.disconnect();
-	}, [maxWidth, paneRef]);
+	}, [maxWidth, onRoomChange, paneRef]);
 	return (
 		<ResizeHandle
+			// From the border outwards: the list keeps every pixel of its scrollbar.
+			className="-right-(--size-resize-handle)"
 			edge={() => paneRef.current}
 			side="right"
 			keyboard

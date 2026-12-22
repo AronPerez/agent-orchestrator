@@ -9,10 +9,23 @@
  * ancestor of that element. The `:has()` form made Chromium re-check every
  * sidebar row and group on each DOM change anywhere in the app, about half the
  * style recalc of every streamed chat line. This runs only when focus moves.
+ *
+ * One case differs. Once Tab was pressed, Chromium can count focus that code
+ * hands back after a click (a menu or the palette closing) as keyboard focus.
+ * Until the next key press such an element gets `data-focus-by-pointer` and its
+ * ancestors no mark, so focus-ring.css draws no ring. Text fields are left out:
+ * a click in one always counts as keyboard focus.
  */
 
 export const FOCUS_VISIBLE_WITHIN = "data-focus-visible-within";
+export const FOCUS_BY_POINTER = "data-focus-by-pointer";
 
+/** The same fields as "Text fields" in focus-ring.css. */
+const TEXT_FIELD = 'input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"], [type="button"], [type="submit"], [type="reset"]), textarea, [contenteditable]:not([contenteditable="false"])';
+
+/** The person's last input was a press, not a key. */
+let pointerLast = false;
+let focusedByPointer: Element | null = null;
 let focused: Element | null = null;
 let marked: Element[] = [];
 let watch: ReturnType<typeof setTimeout> | undefined;
@@ -42,9 +55,19 @@ function clear(): void {
 	}
 }
 
+function markFocusedByPointer(element: Element | null): void {
+	if (element === focusedByPointer) return;
+	focusedByPointer?.removeAttribute(FOCUS_BY_POINTER);
+	element?.setAttribute(FOCUS_BY_POINTER, "");
+	focusedByPointer = element;
+}
+
 /** Brings the attributes in line with where keyboard focus is now. */
 export function syncFocusVisibleWithin(doc: Document = document): void {
-	const next = keyboardFocused(doc);
+	const visible = keyboardFocused(doc);
+	const byPointer = pointerLast && visible !== null && !visible.matches(TEXT_FIELD);
+	markFocusedByPointer(byPointer ? visible : null);
+	const next = byPointer ? null : visible;
 	// Same element under the same parent: nothing to change.
 	if (next && next === focused && next.parentElement === marked[0]) return;
 	clear();
@@ -79,9 +102,17 @@ export function installFocusVisibleWithin(doc: Document = document): void {
 	doc.addEventListener("focusin", sync, true);
 	// Focus leaving to nothing fires only focusout, and activeElement settles after it.
 	doc.addEventListener("focusout", syncAsync, true);
+	// On the window: a shortcut can stop a key before it reaches the document.
+	const input = doc.defaultView ?? doc;
 	// A key press can turn a mouse-focused control focus-visible without moving focus.
-	doc.addEventListener("keydown", sync, true);
-	doc.addEventListener("pointerdown", syncAsync, true);
+	input.addEventListener("keydown", () => {
+		pointerLast = false;
+		sync();
+	}, true);
+	input.addEventListener("pointerdown", () => {
+		pointerLast = true;
+		syncAsync();
+	}, true);
 	doc.addEventListener("visibilitychange", sync);
 	doc.defaultView?.addEventListener("blur", sync);
 	sync();
@@ -90,5 +121,7 @@ export function installFocusVisibleWithin(doc: Document = document): void {
 /** Test-only: forget the installed listeners' state. */
 export function resetFocusVisibleWithinForTests(): void {
 	clear();
+	markFocusedByPointer(null);
+	pointerLast = false;
 	installed = false;
 }

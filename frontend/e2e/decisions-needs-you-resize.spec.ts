@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { openQueue, panel, queue, waitingCalls } from "./support/decisions-queue";
+import type { FakeAgentController } from "./support/fake-bridge";
 
 // The Needs you list beside an open request: dragged between two limits, folded
 // to a strip, and both remembered on this computer.
@@ -19,6 +20,18 @@ const widthOf = (page: Page, selector: string) => page.locator(selector).evaluat
 const paneWidth = (page: Page) => widthOf(page, "[data-decision-needs-container] > main");
 const splitWidth = (page: Page) => widthOf(page, "[data-decision-needs-container]");
 const expectPane = (page: Page, width: number) => expect.poll(async () => Math.abs(await paneWidth(page) - width), { message: `the list pane should be ${width} px wide` }).toBeLessThanOrEqual(1);
+
+/** Follows a decision link, as one in a chat or a notification does. */
+const followLink = (page: Page, n: number) => page.evaluate((id) => { location.hash = `#/decisions?view=needs&call=${id}`; }, `Q${n}`);
+/** Leaves Needs you for the list and comes back, in the same visit. */
+async function leaveAndReturn(page: Page) {
+	await page.getByRole("tab", { name: "List", exact: true }).click();
+	await expect(divider(page)).toHaveCount(0);
+	await page.getByRole("tab", { name: /^Needs you/ }).click();
+	await expect(queue(page)).toBeVisible();
+	await openButton(page, 2).click();
+	await isOpen(page, 2);
+}
 
 async function drag(page: Page, by: number) {
 	const box = (await divider(page).boundingBox())!;
@@ -169,7 +182,7 @@ test("decisions: with no request open the list fills the page, even one that was
 	await expect(divider(page)).toHaveCount(0);
 });
 
-test("decisions: opening a request with the list hidden moves focus into the request", async ({ page }) => {
+test("decisions: opening a request with the list hidden moves focus into the request @P0", async ({ page }) => {
 	await openQueue(page, few(), { path: OPEN_Q2 });
 	await isOpen(page, 2);
 	await hide(page).click();
@@ -183,7 +196,7 @@ test("decisions: opening a request with the list hidden moves focus into the req
 	await expect(openButton(page, 3)).toBeFocused();
 });
 
-test("decisions: a narrow window hides the list for an open request, whatever was dragged or hidden", async ({ page }) => {
+test("decisions: a narrow window hides the list for an open request, whatever was dragged or hidden @P0", async ({ page }) => {
 	await openQueue(page, few(), { path: OPEN_Q2 });
 	await isOpen(page, 2);
 	await drag(page, 1_000);
@@ -207,7 +220,7 @@ test("decisions: a narrow window hides the list for an open request, whatever wa
 	}
 });
 
-test("decisions: a narrower window holds the list to 55%, and widening gives the dragged width back", async ({ page }) => {
+test("decisions: a narrower window holds the list to 55%, and widening gives the dragged width back @P0", async ({ page }) => {
 	await openQueue(page, few(), { path: OPEN_Q2 });
 	await isOpen(page, 2);
 	await drag(page, 1_000);
@@ -339,4 +352,117 @@ test("decisions: the List keeps its layout after leaving Needs you", async ({ pa
 	});
 	expect(listShare).toBeCloseTo(0.4, 2);
 	await expect(page.getByRole("tab", { name: "Board", exact: true })).toHaveCount(0);
+});
+
+test("decisions: the width comes back when the sidebar closes, without a window resize @P0", async ({ page }) => {
+	await openQueue(page, few(), { path: OPEN_Q2 });
+	await isOpen(page, 2);
+	await drag(page, 1_000);
+	const wide = await paneWidth(page);
+	await page.setViewportSize({ width: 1100, height: 900 });
+	// Loaded with too little room, the list opens narrower than it was dragged.
+	await page.reload();
+	await isOpen(page, 2);
+	const cramped = await splitWidth(page);
+	await expectPane(page, cramped * 0.55);
+	for (const hidden of [false, true]) {
+		// The same when the list is away while the room appears.
+		if (hidden) await hide(page).click();
+		await page.keyboard.press("ControlOrMeta+b");
+		await expect.poll(() => splitWidth(page)).toBeGreaterThan(cramped + 100);
+		if (hidden) await show(page).click();
+		await expectPane(page, Math.min(wide, await splitWidth(page) * 0.55));
+		await page.keyboard.press("ControlOrMeta+b");
+		await expect.poll(() => splitWidth(page)).toBe(cramped);
+		await page.reload();
+		await isOpen(page, 2);
+		await expectPane(page, cramped * 0.55);
+	}
+});
+
+test("decisions: hiding the list keeps focus on the button after the window was narrow for a while @P0", async ({ page }) => {
+	await openQueue(page, few());
+	await openButton(page, 1).focus();
+	await page.setViewportSize({ width: 620, height: 900 });
+	await expect.poll(() => splitWidth(page)).toBeLessThan(620);
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await expect.poll(() => splitWidth(page)).toBeGreaterThan(760);
+	await followLink(page, 2);
+	await isOpen(page, 2);
+	await hide(page).focus();
+	await page.keyboard.press("Enter");
+	await expectPane(page, STRIP);
+	await expect(show(page)).toBeFocused();
+});
+
+test("decisions: a dragged width this computer cannot save lasts until the app is closed @P0", async ({ page }) => {
+	await page.addInitScript(() => {
+		const { setItem, removeItem } = Storage.prototype;
+		const refuse = (key: string) => { if (key.startsWith("ao.decisions.needs-list")) throw new DOMException("full", "QuotaExceededError"); };
+		Storage.prototype.setItem = function (key, value) { refuse(key); setItem.call(this, key, value); };
+		Storage.prototype.removeItem = function (key) { refuse(key); removeItem.call(this, key); };
+	});
+	await openQueue(page, few(), { path: OPEN_Q2 });
+	await isOpen(page, 2);
+	const start = await splitWidth(page) * 0.4;
+	await drag(page, -100);
+	await leaveAndReturn(page);
+	await expectPane(page, start - 100);
+	// So does putting it back to 40%.
+	await divider(page).dblclick();
+	await leaveAndReturn(page);
+	await expectPane(page, start);
+});
+
+test("decisions: the divider works, without an error, when this computer cannot read the saved width @P0", async ({ page }) => {
+	const errors: string[] = [];
+	page.on("pageerror", (error) => errors.push(error.message));
+	await page.addInitScript(() => {
+		localStorage.setItem("ao.decisions.needs-list-width.v1", "300");
+		const { getItem } = Storage.prototype;
+		Storage.prototype.getItem = function (key) {
+			if (key.startsWith("ao.decisions.needs-list")) throw new DOMException("denied", "SecurityError");
+			return getItem.call(this, key);
+		};
+	});
+	await openQueue(page, few(), { path: OPEN_Q2 });
+	await isOpen(page, 2);
+	const start = await splitWidth(page) * 0.4;
+	await expectPane(page, start);
+	await drag(page, -100);
+	await expectPane(page, start - 100);
+	await leaveAndReturn(page);
+	await expectPane(page, start - 100);
+	await hide(page).click();
+	await expectPane(page, STRIP);
+	await show(page).click();
+	await expectPane(page, start - 100);
+	expect(errors).toEqual([]);
+});
+
+test("decisions: with the list hidden, a failed refresh says so above the request and can be retried @P0", async ({ page }) => {
+	await openQueue(page, few(), { path: OPEN_Q2 });
+	await isOpen(page, 2);
+	await hide(page).click();
+	await expectPane(page, STRIP);
+	const failing = (url: URL) => url.pathname.endsWith("/decisions/board");
+	await page.route(failing, (route) => route.fulfill({ status: 500, json: { error: "internal", code: "DECISION_BOARD_FAILED", message: "Unable to load decisions", requestId: "req-42" } }));
+	await page.evaluate(() => (window as unknown as { __aoFakeAgent: FakeAgentController }).__aoFakeAgent.emitCdc("decision_updated", { callId: "Q2" }));
+	const error = split(page).getByRole("alert");
+	await expect(error).toBeVisible();
+	await expect(error).toContainText("Unable to load decisions");
+	const [message, request] = [(await error.boundingBox())!, (await panel(page).boundingBox())!];
+	expect(message.y + message.height).toBeLessThanOrEqual(request.y);
+	await isOpen(page, 2);
+
+	// Shown, the list says it itself: once, not twice.
+	await show(page).click();
+	await expect(error).toHaveCount(1);
+	await expect(split(page).locator("> main").getByRole("alert")).toBeVisible();
+	await hide(page).click();
+	await expect(error).toHaveCount(1);
+
+	await page.unroute(failing);
+	await error.getByRole("button", { name: "Retry" }).click();
+	await expect(error).toHaveCount(0);
 });
