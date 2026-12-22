@@ -1207,11 +1207,12 @@ func TestNotificationStore_ReturnedDecisionReplacesPreviousRow(t *testing.T) {
 				t.Fatalf("initial: %v %v", ok, err)
 			}
 			appendDecision(t, s, decisionAnswered("answer1", "h_a", "dec_return", 1, at.Add(time.Second)), at.Add(time.Second))
-			if previous == "resolved" {
+			switch previous {
+			case "resolved":
 				if _, err := s.ResolveDecisionNotifications(ctx, "dec_return", domain.NotificationDecisionNeeded, at); err != nil {
 					t.Fatal(err)
 				}
-			} else if previous == "dismissed" {
+			case "dismissed":
 				if _, ok, err := s.DeleteNotification(ctx, original.ID); err != nil || !ok {
 					t.Fatalf("dismiss: %v %v", ok, err)
 				}
