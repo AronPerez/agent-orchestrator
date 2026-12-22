@@ -2,6 +2,7 @@ import { useId } from "react";
 import { useTranslation } from "react-i18next";
 import { Check, LoaderCircle } from "@/components/app-icons";
 import type { DecisionCall } from "../lib/decision-inbox";
+import { onFirstClick } from "../lib/first-click";
 import { cn } from "../lib/utils";
 import { DecisionOptionHeading } from "./DecisionOptionHeading";
 import { Button } from "./ui/button";
@@ -105,7 +106,7 @@ export function DecisionOptionGrid({
 								aria-label={t(review ? (option.recommended ? "decisions.reviewOptionRecommended" : "decisions.reviewOption") : "decisions.chooseOption", { option: option.label })}
 								// Two options may share a label; what each leads to tells them apart.
 								aria-describedby={[consequenceId, reasonId].filter(Boolean).join(" ") || undefined}
-								onClick={() => onChoose(position)}
+								onClick={onFirstClick(() => onChoose(position))}
 							>
 								{sending ? <LoaderCircle aria-hidden="true" className="size-icon-sm animate-spin motion-reduce:animate-none" /> : null}
 								{t(review ? "decisions.reviewChoice" : "decisions.choose")}

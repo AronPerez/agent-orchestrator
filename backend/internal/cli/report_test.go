@@ -76,6 +76,7 @@ func TestReportModesAndBoundaries(t *testing.T) {
 		{name: "stuck", args: []string{"report", "--stuck", "--note", "x"}, want: reportAPIRequest{SessionID: "worker-1", State: "stuck", Note: "x"}},
 		{name: "blocked", args: []string{"report", "--blocked", "--note", "x"}, want: reportAPIRequest{SessionID: "worker-1", State: "blocked", Note: "x"}},
 		{name: "waiting for a duration", args: []string{"report", "--waiting", "--for", "20m", "--note", "CI"}, want: reportAPIRequest{SessionID: "worker-1", State: "waiting", Note: "CI", WaitingFor: "20m"}},
+		{name: "waiting on a session", args: []string{"report", "--waiting", "--on", "worker-2", "--for", "20m", "--note", "result"}, want: reportAPIRequest{SessionID: "worker-1", State: "waiting", Note: "result", WaitingFor: "20m", WaitingOnSessionID: "worker-2"}},
 		{name: "done closing a follow-up", args: []string{"report", "--done", "--follow-up", "fu-1", "--note", "x"}, want: reportAPIRequest{SessionID: "worker-1", State: "done", Note: "x", FollowUpID: "fu-1"}},
 		{name: "done without output", args: []string{"report", "--done", "--note", strings.Repeat("x", 1000)}, want: reportAPIRequest{SessionID: "worker-1", State: "done", Note: strings.Repeat("x", 1000)}},
 	}
@@ -97,6 +98,37 @@ func TestReportModesAndBoundaries(t *testing.T) {
 				t.Fatalf("request=%+v want=%+v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestReportSendsTheAwaitedSessionOnlyWithOn(t *testing.T) {
+	t.Setenv("AO_SESSION_ID", "worker-1")
+	for want, args := range map[string][]string{
+		`{"sessionId":"worker-1","state":"waiting","note":"CI"}`:                                 {"report", "--waiting", "--note", "CI"},
+		`{"waitingOnSessionId":"worker-2","sessionId":"worker-1","state":"waiting","note":"CI"}`: {"report", "--waiting", "--on", "worker-2", "--note", "CI"},
+	} {
+		var body string
+		deps := reportCLIServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/v1/reports" {
+				raw, _ := io.ReadAll(r.Body)
+				body = strings.TrimSpace(string(raw))
+			}
+			w.WriteHeader(http.StatusCreated)
+			_, _ = io.WriteString(w, `{"id":"rpt_1"}`)
+		}))
+		if _, _, err := executeCLI(t, deps, args...); err != nil {
+			t.Fatal(err)
+		}
+		if body != want {
+			t.Errorf("%v sent %s, want %s", args, body, want)
+		}
+	}
+}
+
+func TestReportOnNeedsWaiting(t *testing.T) {
+	t.Setenv("AO_SESSION_ID", "worker-1")
+	if _, _, err := executeCLI(t, Deps{}, "report", "--done", "--on", "worker-2", "--note", "x"); err == nil || !strings.Contains(err.Error(), "--on goes only with --waiting") {
+		t.Fatalf("err = %v", err)
 	}
 }
 
@@ -233,5 +265,39 @@ func TestReportShowPrintsOnlyTheRequestedBatch(t *testing.T) {
 	}
 	if _, _, err := executeCLI(t, Deps{ProcessAlive: func(int) bool { return true }}, "report", "show", "report-batch:missing"); err == nil || !strings.Contains(err.Error(), "no reports in batch") {
 		t.Fatalf("missing batch err = %v", err)
+	}
+}
+
+func TestReportShowKeepsTheAwaitedSession(t *testing.T) {
+	for _, on := range []string{"", "worker-2"} {
+		t.Run(on, func(t *testing.T) {
+			deps := reportCLIServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v1/projects/demo":
+					_, _ = io.WriteString(w, `{"project":{"id":"demo","kind":"single_repo"}}`)
+				case "/api/v1/reports":
+					waitingOn := ""
+					if on != "" {
+						waitingOn = `,"waitingOnSessionId":"` + on + `"`
+					}
+					_, _ = io.WriteString(w, `{"reports":[{"sessionId":"worker-1","state":"waiting","note":"result","deliveryBatchId":"batch"`+waitingOn+`}]}`)
+				default:
+					w.WriteHeader(http.StatusAccepted)
+				}
+			}))
+			t.Setenv("AO_PROJECT_ID", "demo")
+			t.Setenv("AO_SESSION_ID", "")
+			out, _, err := executeCLI(t, deps, "report", "show", "batch")
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := "Reports in batch:\n\n[waiting] worker-1\nresult"
+			if on != "" {
+				want += "\nwaitingOnSessionId: " + on
+			}
+			if out != want+"\n" {
+				t.Fatalf("output = %q, want %q", out, want+"\n")
+			}
+		})
 	}
 }

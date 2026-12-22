@@ -5,6 +5,7 @@ export type DecisionSourceSession = {
 	id: string;
 	isTerminated?: boolean;
 	status?: string;
+	activity?: { state: string };
 	title?: string;
 	kind?: string;
 	parentSessionId?: string;
@@ -88,6 +89,12 @@ export function decisionSessionTarget(machine: DecisionMachine, sessionId: strin
 		sessionId: found.session.id,
 		terminated: found.session.isTerminated === true || found.session.status === "terminated",
 	};
+}
+
+export function decisionSessionAlive(machine: DecisionMachine, sessionId: string): boolean {
+	const target = decisionSessionTarget(machine, sessionId);
+	const session = findDecisionSession(machine, sessionId)?.session;
+	return target.kind === "open" && !target.terminated && session?.status !== "exited" && session?.activity?.state !== "exited";
 }
 
 /**

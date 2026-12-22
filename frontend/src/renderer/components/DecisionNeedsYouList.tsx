@@ -82,7 +82,7 @@ export function DecisionNeedsYouList({
 		const working = calls.filter((call) => call.state === "in_progress").length;
 		return (
 			<div className="flex flex-col items-center gap-2 px-6 py-16 text-center">
-				<h2 className="text-heading-sm font-medium text-foreground">{t("decisions.nothingNeedsYou")}</h2>
+				<h2 tabIndex={-1} data-decision-nothing-waiting className="text-heading-sm font-medium text-foreground">{t("decisions.nothingNeedsYou")}</h2>
 				{working > 0 ? <p className="text-sm text-muted-foreground">{t("decisions.needsYou.working", { count: working })}</p> : null}
 				<Button size="sm" variant="secondary" className="mt-2" data-decision-needs-board onClick={onShowBoard}>{t("decisions.needsYou.toBoard")}</Button>
 			</div>

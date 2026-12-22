@@ -911,6 +911,7 @@ type Report struct {
 	FilterReason                  sql.NullString
 	FollowUpID                    string
 	WakeKey                       sql.NullString
+	WaitingOnSessionID            string
 }
 
 type ReportOutput struct {

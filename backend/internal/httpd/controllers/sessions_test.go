@@ -6294,6 +6294,22 @@ func TestSessionsAPI_InteractionRecencyKeepsHumanTimestampSeparate(t *testing.T)
 	}
 }
 
+func TestSessionsAPI_ExposesTheWait(t *testing.T) {
+	svc := newFakeSessionService()
+	srv := newSessionTestServer(t, svc)
+	body, _, _ := doRequest(t, srv, http.MethodGet, "/api/v1/sessions/ao-1", "")
+	if strings.Contains(string(body), "waitingOn") {
+		t.Fatalf("a session that waits for nothing shows a wait: %s", body)
+	}
+	session := svc.sessions["ao-1"]
+	session.WaitingOn = &domain.SessionWaitingOn{SessionID: "ao-2", ReportID: "rpt_1", Note: "needs the result", Since: time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)}
+	svc.sessions["ao-1"] = session
+	body, status, _ := doRequest(t, srv, http.MethodGet, "/api/v1/sessions/ao-1", "")
+	if want := `"waitingOn":{"sessionId":"ao-2","reportId":"rpt_1","note":"needs the result","since":"2026-12-20T12:00:00Z"}`; status != http.StatusOK || !strings.Contains(string(body), want) {
+		t.Fatalf("status = %d, body = %s, want %s", status, body, want)
+	}
+}
+
 func TestSessionsAPI_ExposesLatestDoneVerificationAndPRTamperFact(t *testing.T) {
 	svc := newFakeSessionService()
 	at := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)

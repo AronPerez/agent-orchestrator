@@ -11160,6 +11160,7 @@ export interface components {
             updatedAt: string;
             /** @description Link that opens this session in the Orchestrator desktop app on this computer. */
             url?: string;
+            waitingOn?: components["schemas"]["SessionWaitingOn"];
             /** @enum {string} */
             workspaceCleanup?: "pending" | "removed" | "preserved_dirty" | "failed" | "not_applicable";
             workspaceCleanupReportOnly?: boolean;
@@ -11759,6 +11760,8 @@ export interface components {
             state?: "checkpoint" | "needs_input" | "stuck" | "done" | "waiting" | "blocked";
             /** @description With state waiting in Orchestrator V2: how long the wait is expected to last, as a Go duration from 1m to 24h. Orchestrator flags the worker when it is still quiet after that. */
             waitingFor?: string;
+            /** @description With waiting: id of the session you are waiting for, in this project on this computer. */
+            waitingOnSessionId?: string;
         };
         CreateReportResponse: {
             id: string;
@@ -14104,6 +14107,7 @@ export interface components {
             sessionId: string;
             state?: string;
             verification?: components["schemas"]["ReportVerificationResponse"];
+            waitingOnSessionId?: string;
         };
         ReportVerificationResponse: {
             /** Format: date-time */
@@ -14511,6 +14515,7 @@ export interface components {
             timeboxDeadlineAt?: null | string;
             /** Format: date-time */
             updatedAt: string;
+            waitingOn?: components["schemas"]["SessionWaitingOn"];
             /** @enum {string} */
             workspaceCleanup?: "pending" | "removed" | "preserved_dirty" | "failed" | "not_applicable";
             workspaceCleanupReportOnly?: boolean;
@@ -15056,6 +15061,13 @@ export interface components {
             /** @enum {string} */
             reason: "working" | "command" | "approval" | "starting" | "reviewer" | "resume";
             sessionId: string;
+        };
+        SessionWaitingOn: {
+            note: string;
+            reportId: string;
+            sessionId: string;
+            /** Format: date-time */
+            since: string;
         };
         SetActivityRequest: {
             /** @description Working directory of the agent process that fired the hook. Used to reject signals from nested agents that inherited AO_SESSION_ID. */

@@ -297,6 +297,14 @@ type SessionDoneReport struct {
 	Superseded bool
 }
 
+// SessionWaitingOn is the session another one waits for, read from its own newest reports. It is never stored.
+type SessionWaitingOn struct {
+	SessionID SessionID `json:"sessionId"`
+	ReportID  string    `json:"reportId"`
+	Note      string    `json:"note"`
+	Since     time.Time `json:"since"`
+}
+
 // Validate checks the persisted verification fields. OutputTail is ephemeral
 // response data and is intentionally not part of the durable invariant.
 func (v ReportVerification) Validate() error {
@@ -309,6 +317,9 @@ func (v ReportVerification) Validate() error {
 // ReportRecord is the durable report and outbox persistence shape. State and
 // outputs are independent, and neither changes authoritative session state.
 type ReportRecord struct {
+	// WaitingOnSessionID is the session a waiting report names with --on.
+	WaitingOnSessionID SessionID
+
 	ID        string
 	SessionID SessionID
 	ProjectID ProjectID
@@ -414,6 +425,9 @@ func (r ReportRecord) Validate() error {
 			return ErrInvalidReport
 		}
 	} else if !r.SettlementDeadline.IsZero() && r.State != ReportWaiting {
+		return ErrInvalidReport
+	}
+	if r.WaitingOnSessionID != "" && r.State != ReportWaiting {
 		return ErrInvalidReport
 	}
 	switch r.DeliveryState {
