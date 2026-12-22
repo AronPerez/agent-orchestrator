@@ -94,13 +94,14 @@ func (s *fakeStore) GetProject(_ context.Context, id string) (domain.ProjectReco
 	return p, ok, nil
 }
 
-func (s *fakeStore) UpsertProject(_ context.Context, row domain.ProjectRecord) error {
+func (s *fakeStore) FillProjectOrigin(_ context.Context, id domain.ProjectID, path, origin string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.projects == nil {
-		s.projects = map[string]domain.ProjectRecord{}
+	p, ok := s.projects[string(id)]
+	if ok && p.Path == path && p.RepoOriginURL == "" && p.ArchivedAt.IsZero() {
+		p.RepoOriginURL = origin
+		s.projects[string(id)] = p
 	}
-	s.projects[row.ID] = row
 	return nil
 }
 

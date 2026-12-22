@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const { getMock, putMock } = vi.hoisted(() => ({ getMock: vi.fn(), putMock: vi.fn() }));
-vi.mock("../lib/api-client", () => ({ apiClient: { GET: getMock, PUT: putMock } }));
+vi.mock("../lib/api-client", () => ({ apiClient: { GET: getMock, PUT: putMock }, apiErrorCode: (error: { code?: string }) => error?.code }));
 vi.mock("../lib/host-clients", () => ({ clientForHost: () => ({ GET: getMock, PUT: putMock }) }));
 
 import { useUiStore } from "../stores/ui-store";
@@ -36,13 +36,14 @@ describe("useResetStaleProjectTuning", () => {
 	});
 
 	it("resets unsupported worker effort once, keeping the model and remaining config", async () => {
+		getMock.mockResolvedValue({ data: { status: "ok", project: { id: "mer", name: "Mer", configRevision: "r2", config } } });
 		const props = { projectId: "mer", agent: "claude-code", agentLabel: "Claude Code", projectAgent: "claude-code", config, catalog };
 		const { rerender } = renderHook((p) => useResetStaleProjectTuning(p), { wrapper, initialProps: props });
 		await confirmReset();
 		await waitFor(() => expect(putMock).toHaveBeenCalledTimes(1));
 		expect(putMock).toHaveBeenCalledWith("/api/v1/projects/{id}", {
 			params: { path: { id: "mer" } },
-			body: { displayName: "Mer", config: { env: { KEEP: "1" }, worker: { agent: "claude-code", agentConfig: { model: "claude-sonnet-5-5" } } } },
+			body: { displayName: "Mer", baseRevision: "r2", config: { env: { KEEP: "1" }, worker: { agent: "claude-code", agentConfig: { model: "claude-sonnet-5-5" } } } },
 		});
 		await waitFor(() => expect(useUiStore.getState().globalToasts).toHaveLength(1));
 		expect(useUiStore.getState().globalToasts[0].title).toBe("Project model settings reset");

@@ -24,7 +24,7 @@ import { ReviewCommentsSection, type ReviewCommentActions } from "./review/Revie
 import { ArtifactTileThumbnail } from "./ArtifactSnapshotThumbnail";
 import type { ArtifactRow } from "../lib/artifacts";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useTranslation } from "react-i18next";
+import { Trans, useTranslation } from "react-i18next";
 import { useNavigate } from "@tanstack/react-router";
 import { createPortal } from "react-dom";
 import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
@@ -1923,7 +1923,10 @@ function SessionControls({ session, hostId, policies, scratchpad, stopTurn }: { 
 	const workspaceKey = workspaceQueryKeyForHost(hostId);
 	const [confirmOpen, setConfirmOpen] = useState(false);
 	const [stoppedTurn, setStoppedTurn] = useState<string>();
+	const [confirmStopTurn, setConfirmStopTurn] = useState<string>();
 	const turnKey = JSON.stringify([hostId, session.id, session.activity?.state, session.activity?.lastActivityAt, session.lastUserMessageAt, session.lastInteractionAt]);
+	const confirmTurnKey = JSON.stringify([hostId, session.id, session.activity?.state, session.lastUserMessageAt, session.lastInteractionAt]);
+	useEffect(() => { setConfirmStopTurn(undefined); }, [confirmTurnKey]);
 	const terminate = useTerminateSession();
 	const { client: cloudClient } = useCloudCp();
 	// The Settings switch reaches only this computer's daemon, so a session on a
@@ -2029,14 +2032,26 @@ function SessionControls({ session, hostId, policies, scratchpad, stopTurn }: { 
 			</span>
 		</div>
 	);
+	const stopSessionName = session.title && session.title !== session.id ? `${session.title} · ${session.id}` : session.id;
 	const interruptAction = stopTurn ? (
 		<div className="py-1">
 			<div className="flex items-center justify-between gap-3">
 				<span className="text-xs font-medium text-settings-label">{t("inspector.currentTurn")}</span>
-				<Button loading={interrupt.isPending} loadingLabel={t("inspector.stoppingTurn")} disabled={stoppedTurn === turnKey} onClick={() => interrupt.mutate(turnKey)} size="sm" type="button" variant="outline">
-					{stoppedTurn === turnKey ? t("inspector.stopRequested") : t("inspector.stopTurn")}
+				<Button loading={interrupt.isPending} loadingLabel={t("inspector.stoppingTurn")} disabled={stoppedTurn === turnKey} onClick={() => setConfirmStopTurn(confirmTurnKey)} size="sm" type="button" variant="outline">
+					{stoppedTurn === turnKey ? t("inspector.stopRequested") : t("inspector.stopTurnOpen")}
 				</Button>
 			</div>
+			<p className="mt-1 wrap-anywhere text-xs text-foreground">{session.branch ? <Trans t={t} i18nKey="inspector.stopTargetBranch" components={{ session: <span>{stopSessionName}</span>, branch: <span className="font-mono">{session.branch}</span> }} /> : t("inspector.stopTarget", { session: stopSessionName })}</p>
+			<ConfirmDialog
+				open={confirmStopTurn === confirmTurnKey}
+				scrollableHeader
+				title={t("inspector.stopConfirmTitle", { session: stopSessionName })}
+				description={<>{session.goal?.trim() || session.branch ? <p>{session.goal?.trim() ? <span className="inline-block max-w-full align-top"><span className="line-clamp-3 wrap-anywhere">{session.goal}</span></span> : null}{session.goal?.trim() && session.branch ? " " : null}{session.branch ? <span>{session.goal?.trim() ? "·\u00a0" : null}<span className="wrap-anywhere font-mono">{session.branch}</span></span> : null}</p> : null}<p>{t("inspector.stopConfirmDescription")}</p></>}
+				confirmLabel={t("inspector.stopTurn")}
+				initialFocus="cancel"
+				onOpenChange={(open) => { if (!open) setConfirmStopTurn(undefined); }}
+				onConfirm={() => { if (confirmStopTurn !== confirmTurnKey || !stopTurn) return; setConfirmStopTurn(undefined); interrupt.mutate(turnKey); }}
+			/>
 			{interrupt.error ? <p className="mt-1 text-caption text-error" role="alert">{interrupt.error.message}</p> : null}
 		</div>
 	) : null;

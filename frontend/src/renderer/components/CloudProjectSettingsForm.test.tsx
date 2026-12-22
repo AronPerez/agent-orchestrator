@@ -23,7 +23,7 @@ vi.mock("../hooks/useWorkspaceQuery", () => ({
 }));
 vi.mock("../hooks/useCoderTemplates", () => ({ useCoderTemplates: () => ({ templates: mocks.templates, isLoading: false, isError: false }) }));
 vi.mock("../hooks/useOrgCoderConfig", () => ({ useOrgCoderConfig: () => ({ data: mocks.orgCoderConfig, isLoading: false }) }));
-vi.mock("../lib/api-client", () => ({ apiClient: { GET: mocks.localGet }, apiErrorMessage: (error: { message: string }) => error.message }));
+vi.mock("../lib/api-client", async (importOriginal) => ({ ...await importOriginal<typeof import("../lib/api-client")>(), apiClient: { GET: mocks.localGet }, apiErrorMessage: (error: { message: string }) => error.message }));
 
 let project: CloudCpProject;
 

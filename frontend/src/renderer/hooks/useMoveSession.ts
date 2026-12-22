@@ -300,7 +300,7 @@ async function setIntake(at: ProjectRef, intake: Intake): Promise<void> {
 	const { client, project } = await readProject(at);
 	const { error } = await client.PUT("/api/v1/projects/{id}", {
 		params: { path: { id: project.id } },
-		body: { displayName: project.name, config: { ...project.config, trackerIntake: intake } },
+		body: { displayName: project.name, config: { ...project.config, trackerIntake: intake }, ...(project.configRevision ? { baseRevision: project.configRevision } : {}) },
 	});
 	if (error) throw error;
 }

@@ -984,7 +984,10 @@ func (m *Service) UpdateSettings(ctx context.Context, id domain.ProjectID, in Up
 	if err := m.refuseAgentAccessChange(ctx, string(id), in.Config); err != nil {
 		return Project{}, err
 	}
-	updated, err := m.store.UpdateProjectSettings(ctx, string(id), inDisplayName, in.Config)
+	saved, updated, err := m.store.UpdateProjectSettingsAt(ctx, string(id), inDisplayName, in.BaseRevision, in.Config)
+	if errors.Is(err, domain.ErrProjectConfigChanged) {
+		return Project{}, apierr.Conflict("PROJECT_CONFIG_CHANGED", "The config changed since it was read; read it again and retry", nil)
+	}
 	if err != nil {
 		return Project{}, configWriteError(err, "PROJECT_SETTINGS_UPDATE_FAILED", "Failed to update project settings")
 	}
@@ -992,15 +995,7 @@ func (m *Service) UpdateSettings(ctx context.Context, id domain.ProjectID, in Up
 		return Project{}, apierr.NotFound("PROJECT_NOT_FOUND", "Unknown project")
 	}
 	previousConfig := row.Config
-	// Storage retains the current Chat-owned orchestrator selection, which may
-	// have advanced since this request was prepared. Return the stored config.
-	row, ok, err = m.store.GetProject(ctx, string(id))
-	if err != nil {
-		return Project{}, apierr.Internal("PROJECT_LOAD_FAILED", "Failed to load project")
-	}
-	if !ok || !row.ArchivedAt.IsZero() {
-		return Project{}, apierr.NotFound("PROJECT_NOT_FOUND", "Unknown project")
-	}
+	row = saved
 	m.notifyCollisionRadarConfigChange(id, previousConfig, row.Config)
 	m.refreshProjectFiles(ctx, row)
 	return m.projectFromRow(ctx, row), nil
@@ -1603,11 +1598,11 @@ func (m *Service) SetTrackerIntake(ctx context.Context, id domain.ProjectID, int
 	if err != nil {
 		return err
 	}
-	var cfg domain.ProjectConfig
-	if got.Project.Config != nil {
-		cfg = *got.Project.Config
+	if got.Project == nil || got.Project.Config == nil {
+		return apierr.Internal("PROJECT_LOAD_FAILED", "Failed to load project settings")
 	}
+	cfg := *got.Project.Config
 	cfg.TrackerIntake = intake
-	_, err = m.UpdateSettings(ctx, id, UpdateSettingsInput{DisplayName: got.Project.Name, Config: cfg})
+	_, err = m.UpdateSettings(ctx, id, UpdateSettingsInput{DisplayName: got.Project.Name, Config: cfg, BaseRevision: got.Project.ConfigRevision})
 	return err
 }

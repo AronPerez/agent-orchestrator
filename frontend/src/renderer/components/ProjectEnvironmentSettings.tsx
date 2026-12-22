@@ -1,5 +1,5 @@
 import { AoError } from "../../../../packages/shared/telemetry/ao-error";
-import { apiErrorException } from "../lib/api-error-exception";
+import { apiErrorException, projectSettingsError } from "../lib/api-error-exception";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Eye, EyeOff, FileCode2, Plus, Trash2 } from "@/components/app-icons";
 import { useEffect, useRef, useState } from "react";
@@ -75,9 +75,9 @@ export function ProjectEnvironmentSettings({ projectId, hostId, onSaveState, asO
 		const project = current.data.project as Project;
 		const { error: updateError } = await (hostId ? clientForHost(hostId) : apiClient).PUT("/api/v1/projects/{id}", {
 			params: { path: { id: projectId } },
-			body: { displayName: project.name, config: { ...project.config, env } },
+			body: { displayName: project.name, config: { ...project.config, env }, ...(project.configRevision ? { baseRevision: project.configRevision } : {}) },
 		});
-		if (updateError) throw apiErrorException(updateError);
+		if (updateError) throw projectSettingsError(updateError);
 	};
 	return <>{!hostConnected ? offline : query.isError ? <p role="alert">{apiErrorMessage(query.error)}</p> : null}<fieldset className="min-w-0" hidden={!hostConnected} disabled={!hostConnected || query.isError}><VariablesEditor key={refKey({ host: hostId ?? LOCAL_HOST, id: projectId })} hostConnected={hostConnected && !query.isError} initial={query.data.config?.env} description={t("settings.project.environmentDescription")} persist={save} onSaveState={onSaveState} onSaved={() => {
 		void queryClient.invalidateQueries({ queryKey: projectQueryKey(projectId, hostId) });

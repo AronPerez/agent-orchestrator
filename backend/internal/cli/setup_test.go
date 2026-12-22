@@ -370,6 +370,86 @@ func TestSetupRepoWithoutRemoteGetsDefaultBranch(t *testing.T) {
 	}
 }
 
+func TestSetupConfigWritesRejectConcurrentChanges(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		remote bool
+		args   []string
+	}{
+		{"agents", true, []string{"--agent", "codex", "--yes"}},
+		{"branch", false, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := newSetupDaemon(t)
+			repo := gitRepo(t, tc.remote)
+			branch := "auto"
+			if tc.remote {
+				branch = "main"
+			}
+			saved := projectConfig{DefaultBranch: branch, Worker: roleOverride{Agent: "claude-code"}, Orchestrator: roleOverride{Agent: "claude-code"}, Autonomy: autonomyConfig{Mode: "on"}}
+			d.set("GET /api/v1/projects", 200, `{"projects":[{"id":"calc"}]}`)
+			d.setFunc("GET /api/v1/projects/calc", func() (int, string) {
+				b, _ := json.Marshal(map[string]any{"status": "ok", "project": map[string]any{"id": "calc", "path": repo, "defaultBranch": branch, "config": saved, "configRevision": "r1"}})
+				return 200, string(b)
+			})
+			var puts []setConfigRequest
+			d.setFunc("PUT /api/v1/projects/calc/config", func() (int, string) {
+				var in setConfigRequest
+				_ = json.Unmarshal([]byte(d.bodies["PUT /api/v1/projects/calc/config"]), &in)
+				puts = append(puts, in)
+				saved.Autonomy.Reserved = []string{"credentials", "other"}
+				saved.Worker.Agent = "gemini"
+				if in.BaseRevision != "" && in.BaseRevision != "r2" {
+					return 409, `{"code":"PROJECT_CONFIG_CHANGED","message":"changed"}`
+				}
+				saved = in.Config
+				return 200, `{"project":{"id":"calc"}}`
+			})
+			args := append([]string{"setup", "--path", repo}, tc.args...)
+			args = append(args, "--json")
+			out, _, err := executeCLI(t, fakeClockDeps(), args...)
+			if ExitCode(err) != setupExitFailed {
+				t.Fatalf("exit=%v output=%s", err, out)
+			}
+			if len(puts) != 1 || puts[0].BaseRevision != "r1" || !slices.Equal(saved.Autonomy.Reserved, []string{"credentials", "other"}) || saved.Worker.Agent != "gemini" {
+				t.Fatalf("puts=%+v saved=%+v", puts, saved)
+			}
+		})
+	}
+}
+
+func TestSetupBranchWriteUsesFreshRevisionAfterAgentWrite(t *testing.T) {
+	d := newSetupDaemon(t)
+	repo := gitRepo(t, false)
+	saved := projectConfig{DefaultBranch: "auto", Worker: roleOverride{Agent: "claude-code"}, Orchestrator: roleOverride{Agent: "claude-code"}, Autonomy: autonomyConfig{Mode: "on", Reserved: []string{"credentials", "other"}}}
+	revision := "r1"
+	var puts []setConfigRequest
+	d.set("GET /api/v1/projects", 200, `{"projects":[{"id":"calc"}]}`)
+	d.setFunc("GET /api/v1/projects/calc", func() (int, string) {
+		b, _ := json.Marshal(map[string]any{"status": "ok", "project": map[string]any{"id": "calc", "path": repo, "defaultBranch": saved.DefaultBranch, "config": saved, "configRevision": revision}})
+		return 200, string(b)
+	})
+	d.setFunc("PUT /api/v1/projects/calc/config", func() (int, string) {
+		var in setConfigRequest
+		_ = json.Unmarshal([]byte(d.bodies["PUT /api/v1/projects/calc/config"]), &in)
+		puts = append(puts, in)
+		if in.BaseRevision != revision {
+			return 409, `{"code":"PROJECT_CONFIG_CHANGED","message":"changed"}`
+		}
+		saved = in.Config
+		revision = "r2"
+		b, _ := json.Marshal(map[string]any{"project": map[string]any{"id": "calc", "config": saved, "configRevision": revision}})
+		return 200, string(b)
+	})
+	out, _, err := executeCLI(t, fakeClockDeps(), "setup", "--path", repo, "--agent", "codex", "--yes", "--json")
+	if err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if len(puts) != 2 || puts[0].BaseRevision != "r1" || puts[1].BaseRevision != "r2" || saved.DefaultBranch != "main" || saved.Worker.Agent != "codex" || saved.Orchestrator.Agent != "codex" || !slices.Equal(saved.Autonomy.Reserved, []string{"credentials", "other"}) {
+		t.Fatalf("puts=%+v saved=%+v", puts, saved)
+	}
+}
+
 func TestSetupFirstRegistrationCarriesDefaultBranch(t *testing.T) {
 	d := newSetupDaemon(t)
 	repo := gitRepo(t, false)

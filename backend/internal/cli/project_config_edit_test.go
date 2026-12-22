@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -65,6 +66,85 @@ func TestConfigEditRetriesOnAFreshReadWhenAnotherEditWon(t *testing.T) {
 	routines, _ := stored["routines"].([]any)
 	if stored["paused"] != true || len(routines) != 1 {
 		t.Fatalf("stored config = %+v, want the pause kept and the routine added", stored)
+	}
+}
+
+func TestConfigEditFieldFlagsPreserveConcurrentSave(t *testing.T) {
+	for _, noun := range []string{"project", "orchestrator"} {
+		t.Run(noun, func(t *testing.T) {
+			cfg := setConfigEnv(t)
+			stored := projectConfig{Autonomy: autonomyConfig{Mode: "on"}}
+			revision := "r1"
+			var puts []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method {
+				case http.MethodGet:
+					_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok", "project": map[string]any{"id": "demo", "config": stored, "configRevision": revision}})
+					if revision == "r1" {
+						stored.Autonomy.Reserved = []string{"credentials", "other"}
+						revision = "r2"
+					}
+				case http.MethodPut:
+					var body setConfigRequest
+					_ = json.NewDecoder(r.Body).Decode(&body)
+					puts = append(puts, body.BaseRevision)
+					if body.BaseRevision != "" && body.BaseRevision != revision {
+						w.WriteHeader(http.StatusConflict)
+						_, _ = w.Write([]byte(`{"code":"PROJECT_CONFIG_CHANGED","message":"changed"}`))
+						return
+					}
+					stored = body.Config
+					_ = json.NewEncoder(w).Encode(map[string]any{"project": map[string]any{"id": "demo", "config": stored}})
+				}
+			}))
+			t.Cleanup(srv.Close)
+			writeRunFileFor(t, cfg, srv)
+			if _, stderr, err := executeCLI(t, Deps{ProcessAlive: func(int) bool { return true }}, noun, "set-config", "demo", "--agent-rules", "new"); err != nil {
+				t.Fatalf("%v: %s", err, stderr)
+			}
+			if strings.Join(puts, ",") != "r1,r2" || stored.AgentRules != "new" || !slices.Equal(stored.Autonomy.Reserved, []string{"credentials", "other"}) {
+				t.Fatalf("puts=%v saved=%+v", puts, stored)
+			}
+		})
+	}
+}
+
+func TestConfigEditRetryLimits(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		code   string
+		want   int
+	}{
+		{"conflict", 409, "PROJECT_CONFIG_CHANGED", configEditAttempts},
+		{"other error", 500, "INTERNAL_ERROR", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := setConfigEnv(t)
+			var puts []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet {
+					_, _ = w.Write([]byte(`{"status":"ok","project":{"id":"demo","config":{},"configRevision":"r1"}}`))
+					return
+				}
+				if r.Method != http.MethodPut {
+					return
+				}
+				var body setConfigRequest
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				puts = append(puts, body.BaseRevision)
+				w.WriteHeader(tc.status)
+				_ = json.NewEncoder(w).Encode(map[string]string{"code": tc.code, "message": "failed"})
+			}))
+			t.Cleanup(srv.Close)
+			writeRunFileFor(t, cfg, srv)
+			if _, _, err := executeCLI(t, Deps{ProcessAlive: func(int) bool { return true }}, "project", "set-config", "demo", "--agent-rules", "new"); err == nil {
+				t.Fatal("expected failure")
+			}
+			if len(puts) != tc.want {
+				t.Fatalf("puts=%v, want %d", puts, tc.want)
+			}
+		})
 	}
 }
 

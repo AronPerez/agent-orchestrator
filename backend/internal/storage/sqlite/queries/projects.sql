@@ -27,6 +27,10 @@ ON CONFLICT (id) DO UPDATE SET
         THEN MAX(projects.root_managed, excluded.root_managed)
         ELSE excluded.root_managed END;
 
+-- name: FillProjectOrigin :exec
+UPDATE projects SET repo_origin_url = sqlc.arg(origin)
+WHERE id = sqlc.arg(id) AND path = sqlc.arg(path) AND repo_origin_url = '' AND archived_at IS NULL;
+
 -- name: GetProject :one
 SELECT id, path, repo_origin_url, display_name, registered_at, archived_at, config, kind, root_managed, orchestrator_id, identity_revision
 FROM projects WHERE id = ?;

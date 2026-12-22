@@ -1,7 +1,7 @@
 import { apiErrorException } from "../lib/api-error-exception";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { useEffect } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ProjectSettingsSection as SettingsSection } from "@aoagents/product-ui";
 import type { components } from "../../api/schema";
 import { useAgentReadinessQuery, useEnsureAgentReadiness } from "../hooks/useAgentReadinessQuery";
@@ -11,7 +11,7 @@ import { useRemoteProjectQuery, workspaceQueryKeyForHost, workspaceQueryOptions 
 import { useOtherIntakeHosts } from "../hooks/useOtherIntakeHosts";
 import { useSettings } from "../hooks/useSettings";
 import { projectQueryKey, useProjectSettingsQuery } from "../hooks/useProjectSettingsQuery";
-import { apiClient } from "../lib/api-client";
+import { apiClient, apiErrorCode } from "../lib/api-client";
 import { clientForHost } from "../lib/host-clients";
 import { LOCAL_HOST, refKey } from "../lib/hosts";
 import { isLaunchableAgent } from "../lib/agent-select-options";
@@ -58,6 +58,7 @@ export type ProjectSettingsSaveState = {
 	/** The draft is dirty but cannot be saved as it stands (e.g. an invalid name). */
 	unsaveable?: boolean;
 	retry?: () => void;
+	reload?: () => void;
 };
 
 type ProjectSettingsFormProps = {
@@ -87,6 +88,12 @@ function LocalProjectSettingsAdapter({
 	const { t } = useTranslation();
 	const queryClient = useQueryClient();
 	const { query, hostConnected } = useProjectSettingsQuery(projectId, hostId);
+	const [reloadVersion, setReloadVersion] = useState(0);
+	const reload = useCallback(() => {
+		void query.refetch().then((result) => {
+			if (!result.isError && result.data) setReloadVersion((version) => version + 1);
+		});
+	}, [query.refetch]);
 	useEffect(() => {
 		if (!hostConnected) onSaveState?.({ phase: "idle" });
 	}, [hostConnected, onSaveState]);
@@ -101,8 +108,9 @@ function LocalProjectSettingsAdapter({
 			) : query.data ? (
 				<div hidden={!hostConnected}>
 				<SettingsBody
-					key={refKey({ host: hostId ?? LOCAL_HOST, id: projectId })}
-					project={query.data}
+					key={`${refKey({ host: hostId ?? LOCAL_HOST, id: projectId })}:${reloadVersion}`}
+					project={queryClient.getQueryData<Project>(projectQueryKey(projectId, hostId)) ?? query.data}
+					onReload={reload}
 					onSaved={() =>
 						queryClient.invalidateQueries({ queryKey: workspaceQueryKeyForHost(hostId) }).catch(() => {
 							// Saving succeeds even if the cache refresh fails.
@@ -121,12 +129,13 @@ function LocalProjectSettingsAdapter({
 	);
 }
 
-function SettingsBody({ project, projectId, hostId, hostConnected, onSaved, section = "general", onSaveState, asOrchestrator }: {
+function SettingsBody({ project, projectId, hostId, hostConnected, onSaved, onReload, section = "general", onSaveState, asOrchestrator }: {
 	project: Project;
 	projectId: string;
 	hostId?: string;
 	hostConnected: boolean;
 	onSaved: () => Promise<void>;
+	onReload: () => void;
 	section?: ProjectSettingsSection;
 	onSaveState?: (state: ProjectSettingsSaveState) => void;
 	asOrchestrator: boolean;
@@ -135,6 +144,7 @@ function SettingsBody({ project, projectId, hostId, hostConnected, onSaved, sect
 	const queryClient = useQueryClient();
 	const workspaceQuery = useQuery({ ...workspaceQueryOptions, enabled: !hostId });
 	const remoteProjectQuery = useRemoteProjectQuery(hostId ?? "", projectId);
+	const savedProject = useRef(project);
 	const config = project.config ?? {};
 	const isScratchProject = project.kind === "scratch";
 	const workerContractsSupported = projectSupportsWorkerContracts(hostId, config);
@@ -192,6 +202,8 @@ function SettingsBody({ project, projectId, hostId, hostConnected, onSaved, sect
 	const agentsQuery = useAgentReadinessQuery(true, hostId);
 	useEnsureAgentReadiness({ hostId });
 	const persist = async (values: ProjectSettingsDraft, baseline: ProjectSettingsDraft) => {
+		const snapshot = savedProject.current;
+		const config = snapshot.config ?? {};
 		void captureRendererEvent("ao.renderer.settings_save_requested", {
 			project_id: projectId,
 		});
@@ -299,16 +311,49 @@ function SettingsBody({ project, projectId, hostId, hostConnected, onSaved, sect
 			next.orchestrator = { ...next.orchestrator, agentConfig: { ...next.orchestrator?.agentConfig, model } };
 		}
 		const client = hostId ? clientForHost(hostId) : apiClient;
+		const renamedIdentity = asOrchestrator && displayName !== baseline.displayName.trim();
 		// First, so a name another orchestrator has stops the save before anything else changes.
-		if (asOrchestrator && displayName !== baseline.displayName.trim()) {
+		if (renamedIdentity) {
 			const renamed = await client.PATCH("/api/v1/projects/{id}/identity", { params: { path: { id: projectId } }, body: { name: displayName } });
 			if (renamed.error) throw apiErrorException(renamed.error);
 		}
+		if (snapshot.configRevision && (renamedIdentity || (activeOrchestrator?.mode === "chat" && selectionChanged))) {
+			const current = await client.GET("/api/v1/projects/{id}", { params: { path: { id: projectId } } });
+			if (current.error) throw apiErrorException(current.error);
+			if (current.data?.status !== "ok" || !current.data.project) throw new Error(t("settings.project.degraded"));
+			const latest = current.data.project as Project;
+			if (!latest.configRevision) throw apiErrorException({ code: "PROJECT_CONFIG_CHANGED", message: "conflict" });
+			const before = structuredClone(snapshot.config ?? {});
+			const after = structuredClone(latest.config ?? {});
+			if (renamedIdentity) {
+				if (after.identity?.name !== displayName) throw apiErrorException({ code: "PROJECT_CONFIG_CHANGED", message: "conflict" });
+				if (before.identity) delete before.identity.name;
+				if (after.identity) delete after.identity.name;
+				if (!snapshot.config?.identity && after.identity && !Object.keys(after.identity).length) delete after.identity;
+			}
+			if (activeOrchestrator?.mode === "chat" && selectionChanged) {
+				const agentChanged = values.orchestratorAgent !== baseline.orchestratorAgent;
+				if (after.orchestrator?.agent !== values.orchestratorAgent || (after.orchestrator?.agentConfig?.model ?? "") !== (next.orchestrator?.agentConfig?.model ?? "")) throw apiErrorException({ code: "PROJECT_CONFIG_CHANGED", message: "conflict" });
+				if (agentChanged) {
+					if (Object.keys(after.orchestrator?.agentConfig ?? {}).some((key) => key !== "model")) throw apiErrorException({ code: "PROJECT_CONFIG_CHANGED", message: "conflict" });
+					if (before.orchestrator) { delete before.orchestrator.agent; delete before.orchestrator.agentConfig; }
+					if (after.orchestrator) { delete after.orchestrator.agent; delete after.orchestrator.agentConfig; }
+				} else {
+					if (before.orchestrator?.agentConfig) delete before.orchestrator.agentConfig.model;
+					if (after.orchestrator?.agentConfig) delete after.orchestrator.agentConfig.model;
+					if (!snapshot.config?.orchestrator?.agentConfig && after.orchestrator?.agentConfig && !Object.keys(after.orchestrator.agentConfig).length) delete after.orchestrator.agentConfig;
+				}
+			}
+			const canonical = (value: unknown) => JSON.stringify(value, (_key, item: unknown) => item && typeof item === "object" && !Array.isArray(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item);
+			if (canonical(before) !== canonical(after)) throw apiErrorException({ code: "PROJECT_CONFIG_CHANGED", message: "conflict" });
+			savedProject.current = latest;
+		}
 		const { data, error } = await client.PUT("/api/v1/projects/{id}", {
 			params: { path: { id: projectId } },
-			body: { displayName: asOrchestrator ? project.name : displayName, config: next },
+			body: { displayName: asOrchestrator ? snapshot.name : displayName, config: next, ...(savedProject.current.configRevision ? { baseRevision: savedProject.current.configRevision } : {}) },
 		});
 		if (error) throw apiErrorException(error);
+		if (data?.project?.config) savedProject.current = data.project;
 		const stored = data?.project?.config?.orchestrator;
 		return { values: { ...values, orchestratorAgent: stored?.agent ?? values.orchestratorAgent, orchestratorModel: stored?.agentConfig?.model ?? next.orchestrator?.agentConfig?.model ?? "" } };
 	};
@@ -319,6 +364,7 @@ function SettingsBody({ project, projectId, hostId, hostConnected, onSaved, sect
 			return result;
 		} catch (error) {
 			void captureRendererEvent("ao.renderer.settings_save_failed", { project_id: projectId });
+			if (error instanceof Error && apiErrorCode(error.cause) === "PROJECT_CONFIG_CHANGED") error.message = t("settings.project.configChanged");
 			throw error;
 		} finally {
 			void queryClient.invalidateQueries({ queryKey: projectQueryKey(projectId, hostId) });
@@ -335,7 +381,7 @@ function SettingsBody({ project, projectId, hostId, hostConnected, onSaved, sect
 		details={[{ label: t(asOrchestrator ? "settings.orchestrator.path" : "settings.project.path"), value: project.path, href: hostId ? undefined : `file://${encodeURI(project.path)}` }, { label: t("settings.project.repo"), value: project.repo || "—", href: project.repo ? repositoryHref(project.repo) : undefined }]}
 		workspaceRepos={project.kind === "workspace" ? project.workspaceRepos ?? [] : undefined} repository={project.repo}
 		modelScope={() => projectId} defaultReviewer={(draft) => WORKER_DEFAULT_REVIEWERS[draft.workerAgent] ?? "claude-code"}
-		reviewerWarning={reviewerTrustWarning} intakeWarning={otherIntake.length ? t("settings.project.intakeElsewhere", { computers: otherIntake.join(", ") }) : undefined} save={save} saveUnchanged onSaveState={onSaveState}
+		reviewerWarning={reviewerTrustWarning} intakeWarning={otherIntake.length ? t("settings.project.intakeElsewhere", { computers: otherIntake.join(", ") }) : undefined} save={save} saveUnchanged onSaveState={onSaveState} onReload={onReload}
 		modelHostId={hostId}
 		decisionKinds={decisionKinds}
 		repositories={asOrchestrator && workspace ? <OrchestratorReposSettings workspace={workspace} name={project.identity?.name ?? project.name} color={project.identity?.color} target={hostId ? { hostId } : {}} /> : undefined}

@@ -64,14 +64,14 @@ func TestProjectMoveMovesNothingWhenIntakeCannotBeTurnedOffHere(t *testing.T) {
 }
 
 func TestProjectMoveRunsIntakeHereAgainOnlyWhenItIsKnownToBeOffThere(t *testing.T) {
-	for _, put := range []string{"refused", "lost"} {
+	for _, put := range []string{"refused", "lost", "conflict"} {
 		t.Run(put, func(t *testing.T) {
 			f := newMoveFixture(t)
 			f.live, f.intake, f.putThere = liveProject(), domain.TrackerIntakeConfig{Enabled: true}, put
 			st := f.moveProject()
 
 			// A lost answer to a write that landed leaves intake on there only.
-			if st.State != "done" || (st.Intake == "moved") != (put == "lost") || f.intake.Enabled != (put == "refused") || f.intake.MoveHostID != "" {
+			if st.State != "done" || (st.Intake == "moved") != (put == "lost") || f.intake.Enabled != (put != "lost") || f.intake.MoveHostID != "" {
 				t.Fatalf("status = %+v, intake here enabled=%v", st, f.intake.Enabled)
 			}
 		})
@@ -88,5 +88,36 @@ func TestProjectMoveRecoversIntakeAfterRestart(t *testing.T) {
 	st := f.moveProject()
 	if st.Intake != "moved" || f.intake.Enabled || f.intake.MoveHostID != "" || !strings.Contains(f.there, `"label":"ready"`) || strings.Contains(f.there, "moveHostId") {
 		t.Fatalf("status = %+v, source %+v, destination %s", st, f.intake, f.there)
+	}
+}
+
+func TestProjectMoveDestinationWithoutConfigOrRevision(t *testing.T) {
+	for _, tc := range []struct {
+		name, put                string
+		noConfig, legacyRevision bool
+	}{
+		{name: "new project", noConfig: true},
+		{name: "new project lost response", noConfig: true, put: "lost"},
+		{name: "legacy daemon", legacyRevision: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newMoveFixture(t)
+			f.intake = domain.TrackerIntakeConfig{Enabled: true}
+			f.noConfig, f.legacyRevision, f.putThere = tc.noConfig, tc.legacyRevision, tc.put
+			st := f.moveProject()
+			if st.Intake != "moved" || f.intake.Enabled || !strings.Contains(f.there, `"enabled":true`) {
+				t.Fatalf("status=%+v source=%+v destination=%s", st, f.intake, f.there)
+			}
+		})
+	}
+}
+
+func TestProjectMoveRejectsDegradedDestination(t *testing.T) {
+	f := newMoveFixture(t)
+	f.intake = domain.TrackerIntakeConfig{Enabled: true}
+	f.degradedProject = true
+	st := f.moveProject()
+	if st.Intake != "failed" || f.intake.Enabled || f.there != "" {
+		t.Fatalf("status=%+v source=%+v destination=%s", st, f.intake, f.there)
 	}
 }

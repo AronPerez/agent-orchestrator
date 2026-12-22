@@ -1,5 +1,5 @@
 import { AoError } from "../../../../packages/shared/telemetry/ao-error";
-import { apiErrorException } from "../lib/api-error-exception";
+import { apiErrorException, projectSettingsError } from "../lib/api-error-exception";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, Copy, Plus, Trash2 } from "@/components/app-icons";
 import { Fragment, useEffect, useState } from "react";
@@ -63,9 +63,9 @@ export function ProjectScriptsSettings({ projectId, hostId, onSaveState, asOrche
 		const latest = current.data.project as Project;
 		const { error } = await (hostId ? clientForHost(hostId) : apiClient).PUT("/api/v1/projects/{id}", {
 			params: { path: { id: project.id } },
-			body: { displayName: latest.name, config: { ...latest.config, ...scripts } },
+			body: { displayName: latest.name, config: { ...latest.config, ...scripts }, ...(latest.configRevision ? { baseRevision: latest.configRevision } : {}) },
 		});
-		if (error) throw apiErrorException(error);
+		if (error) throw projectSettingsError(error);
 	};
 	return <>{!hostConnected ? offline : query.isError ? <p role="alert">{apiErrorMessage(query.error)}</p> : null}<fieldset className="min-w-0" hidden={!hostConnected} disabled={!hostConnected || query.isError}><ScriptsEditor key={refKey({ host: hostId ?? LOCAL_HOST, id: projectId })} hostConnected={hostConnected && !query.isError} hostId={hostId} projectId={project.id} scratch={scratch} postCreate={localSteps(project.config?.postCreate)} preRemove={localSteps(project.config?.preRemove)}
 		save={save} onSaveState={onSaveState} onSaved={() => {

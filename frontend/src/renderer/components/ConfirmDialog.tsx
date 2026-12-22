@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "@/lib/utils";
 import { useRestoreFocusOnClose } from "../hooks/useRestoreFocusOnClose";
@@ -17,6 +17,7 @@ import {
 } from "./ui/dialog";
 
 type ConfirmDialogProps = {
+	scrollableHeader?: boolean;
 	open: boolean;
 	title: string;
 	description: React.ReactNode;
@@ -47,6 +48,7 @@ type ConfirmDialogProps = {
 
 export function ConfirmDialog({
 	open,
+	scrollableHeader,
 	title,
 	description,
 	confirmLabel,
@@ -66,6 +68,17 @@ export function ConfirmDialog({
 }: ConfirmDialogProps) {
 	const { t } = useTranslation();
 	const restoreFocusOnClose = useRestoreFocusOnClose(open);
+	const [header, setHeader] = useState<HTMLDivElement | null>(null);
+	const [headerOverflows, setHeaderOverflows] = useState(false);
+	useLayoutEffect(() => {
+		if (!open || !scrollableHeader || !header) return;
+		const measure = () => setHeaderOverflows(header.scrollHeight > header.clientHeight + 1);
+		measure();
+		const observer = new ResizeObserver(measure);
+		observer.observe(header);
+		for (const child of header.children) observer.observe(child);
+		return () => observer.disconnect();
+	}, [open, scrollableHeader, title, description, header]);
 	const cancelRef = useRef<HTMLButtonElement>(null);
 	const confirmRef = useRef<HTMLButtonElement>(null);
 
@@ -101,8 +114,8 @@ export function ConfirmDialog({
 				overlay={<DialogOverlay onClick={(event) => event.stopPropagation()} onContextMenu={(event) => event.stopPropagation()} />}
 			>
 
-				<div data-slot="dialog-header" data-dialog-header="" className={cn(settingsDialogHeaderClass, "border-b-0 p-5")}>
-					<DialogTitle className="settings-dialog-title text-base">{title}</DialogTitle>
+				<div ref={setHeader} data-slot="dialog-header" data-dialog-header="" tabIndex={scrollableHeader && headerOverflows ? 0 : undefined} className={cn(settingsDialogHeaderClass, "border-b-0 p-5", scrollableHeader && "min-h-0 shrink overflow-y-auto settings-thin-scrollbar focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring")}>
+					<DialogTitle className={cn("settings-dialog-title text-base", scrollableHeader && "wrap-anywhere")}>{title}</DialogTitle>
 					<DialogDescription asChild>
 						<div className="text-control leading-5 text-settings-muted">{description}</div>
 					</DialogDescription>

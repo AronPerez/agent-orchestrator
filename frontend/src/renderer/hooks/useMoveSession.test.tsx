@@ -55,17 +55,19 @@ type Live = { id: string; displayName: string; kind?: string };
  * intake writes as "<id> on|off". put "refused" fails a write; "lost" saves it
  * and then fails, as when the answer is lost.
  */
-function host(id: string, enabled: boolean, log: string[], options: { put?: "refused" | "lost"; sessions?: Live[] } = {}) {
-	const state = { enabled, moveHostId: undefined as string | undefined, moveProjectId: undefined as string | undefined, sessions: options.sessions ?? [] };
+function host(id: string, enabled: boolean, log: string[], options: { put?: "refused" | "lost" | "conflict"; sessions?: Live[] } = {}) {
+	const state = { enabled, moveHostId: undefined as string | undefined, moveProjectId: undefined as string | undefined, sessions: options.sessions ?? [], reserved: options.put === "conflict" ? [] as string[] : ["credentials", "other"] };
 	const client = {
 		GET: async (path: string) => path === "/api/v1/sessions"
 			? { data: { sessions: state.sessions.map((session) => ({ ...session, status: "working", harness: "claude-code", createdAt: "2026-11-30T00:00:00Z", updatedAt: "2026-11-30T00:00:00Z" })) } }
-			: { data: { status: "ok", project: { id, name: "Web", config: { trackerIntake: { enabled: state.enabled, label: "ao", moveHostId: state.moveHostId, moveProjectId: state.moveProjectId } } } } },
-		PUT: async (_path: string, init: { body: { displayName: string; config: { trackerIntake: { enabled: boolean } } } }) => {
+			: { data: { status: "ok", project: { id, name: "Web", configRevision: "r2", config: { autonomy: { mode: "on", reserved: state.reserved }, trackerIntake: { enabled: state.enabled, label: "ao", moveHostId: state.moveHostId, moveProjectId: state.moveProjectId } } } } },
+		PUT: async (_path: string, init: { body: { displayName: string; baseRevision?: string; config: { trackerIntake: { enabled: boolean } } } }) => {
+			expect(init.body.baseRevision).toBe("r2");
 			const on = init.body.config.trackerIntake.enabled;
 			log.push(`${id} ${on ? "on" : "off"} ${init.body.displayName}`);
-			if (options.put !== "refused") Object.assign(state, init.body.config.trackerIntake);
-			return options.put ? { error: { code: "HOST_UNREACHABLE", message: "no answer" } } : {};
+			if (options.put === "conflict") state.reserved = ["credentials", "other"];
+			if (options.put !== "refused" && options.put !== "conflict") Object.assign(state, init.body.config.trackerIntake);
+			return options.put ? { error: { code: options.put === "conflict" ? "PROJECT_CONFIG_CHANGED" : "HOST_UNREACHABLE", message: "no answer" } } : {};
 		},
 	};
 	return { client, state };
@@ -152,6 +154,18 @@ it("runs intake here again only when the destination is known to have it off", a
 		expect(source.state.enabled).toBe(put === "refused");
 		expect(showGlobalToast).toHaveBeenLastCalledWith("Moved Web to MacBook B", put === "refused" ? "Issue intake was not moved. Check it in project settings here and on MacBook B." : "Issue intake now runs on MacBook B.", put === "refused" ? "error" : "success");
 	}
+});
+
+it("preserves the destination reservation after a conflicting intake write", async () => {
+	const log: string[] = [];
+	const source = host("web", true, log, { sessions: live() });
+	const destination = host("web-b", false, log, { put: "conflict" });
+	clients.local = source.client;
+	clients["host-b"] = destination.client;
+	await moveAll(source, log).run(web, target);
+	expect(destination.state.reserved).toEqual(["credentials", "other"]);
+	expect(log.filter((entry) => entry === "web-b on Web")).toHaveLength(1);
+	expect(destination.state.enabled && source.state.enabled).toBe(false);
 });
 
 it("reports a source computer that goes offline as the session that did not move", async () => {

@@ -37,13 +37,16 @@ type moveFixture struct {
 	server   *httptest.Server
 
 	// A project: its live sessions, issue intake here and there, and a log of intake writes.
-	live      []domain.Session
-	failOn    domain.SessionID
-	intake    domain.TrackerIntakeConfig
-	there     string // the destination project's trackerIntake JSON
-	putThere  string // "", "refused", or "lost"
-	intakeLog []string
-	intakeErr error
+	live            []domain.Session
+	failOn          domain.SessionID
+	intake          domain.TrackerIntakeConfig
+	there           string // the destination project's trackerIntake JSON
+	putThere        string // "", "refused", or "lost"
+	intakeLog       []string
+	intakeErr       error
+	noConfig        bool
+	legacyRevision  bool
+	degradedProject bool
 	// joins starts once the orchestrator has moved, as an intake poll that read the setting before the pause would.
 	joins *domain.Session
 }
@@ -84,17 +87,44 @@ func (f *moveFixture) serve(w http.ResponseWriter, r *http.Request) {
 		f.received, _ = io.ReadAll(r.Body)
 		w.WriteHeader(http.StatusNoContent)
 	case r.URL.Path == "/api/v1/projects/web-b" && r.Method == http.MethodGet:
-		_, _ = fmt.Fprintf(w, `{"status":"ok","project":{"name":"Web","config":{"trackerIntake":%s}}}`, cmpOr(f.there, `{"enabled":false}`))
+		project := map[string]any{"name": "Web"}
+		if !f.legacyRevision {
+			project["configRevision"] = "r2"
+		}
+		if !f.noConfig || f.there != "" {
+			project["config"] = map[string]any{"autonomy": map[string]any{"mode": "on", "reserved": []string{"credentials", "other"}}, "trackerIntake": json.RawMessage(cmpOr(f.there, `{"enabled":false}`))}
+		}
+		status := "ok"
+		if f.degradedProject {
+			status = "degraded"
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"status": status, "project": project})
 	case r.URL.Path == "/api/v1/projects/web-b" && r.Method == http.MethodPut:
 		var in struct {
-			Config struct {
-				TrackerIntake json.RawMessage `json:"trackerIntake"`
+			BaseRevision *string `json:"baseRevision"`
+			Config       struct {
+				TrackerIntake json.RawMessage       `json:"trackerIntake"`
+				Autonomy      domain.AutonomyConfig `json:"autonomy"`
 			} `json:"config"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&in)
+		if !f.noConfig && !slices.Equal(in.Config.Autonomy.Reserved, []domain.DecisionKindID{"credentials", "other"}) {
+			f.t.Errorf("destination autonomy changed: %+v", in.Config.Autonomy)
+		}
+		if f.legacyRevision && in.BaseRevision != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if !f.legacyRevision && (in.BaseRevision == nil || *in.BaseRevision != "r2") {
+			f.t.Errorf("baseRevision = %v, want r2", in.BaseRevision)
+		}
 		f.intakeLog = append(f.intakeLog, "there "+string(in.Config.TrackerIntake))
-		if f.putThere != "refused" {
+		if f.putThere != "refused" && f.putThere != "conflict" {
 			f.there = string(in.Config.TrackerIntake)
+		}
+		if f.putThere == "conflict" {
+			w.WriteHeader(http.StatusConflict)
+			return
 		}
 		if f.putThere != "" {
 			w.WriteHeader(http.StatusBadGateway)
