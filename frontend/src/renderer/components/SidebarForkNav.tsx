@@ -190,7 +190,12 @@ export function SidebarForkNav({ Row, automations, artifacts }: {
 		decisions: {
 			active: pathname === "/decisions",
 			ariaLabel: badge ? t("decisions.navNeedsYou", { count: waiting }) : undefined,
-			icon: <ListChecks aria-hidden="true" />,
+			icon: collapsed && badge ? (
+				<span className="relative inline-flex">
+					<ListChecks aria-hidden="true" />
+					<span aria-hidden="true" className="absolute -right-1 -top-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-status-needs-you px-0.5 font-sans text-glyph font-semibold leading-none text-on-foreground">{badge}</span>
+				</span>
+			) : <ListChecks aria-hidden="true" />,
 			label: t("decisions.title"),
 			onClick: () => void navigate({ to: "/decisions", search: waiting === undefined ? { view: "auto" } : waiting > 0 ? { view: "needs" } : {} }),
 			trailing: badge,
