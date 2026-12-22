@@ -16,7 +16,7 @@ export function SessionWaitingOn({ hostId = LOCAL_HOST, session }: { hostId?: Ho
 	const target = sessions.find((candidate) => candidate.id === wait.sessionId);
 	return (
 		<InspectorSection surface={false} title={t("inspector.waitingFor", { session: target?.title ?? wait.sessionId })}>
-			{target?.isTerminated === true && <p className="text-sm text-foreground">{t("threads.sessionEnded")}</p>}
+			{target?.isTerminated === true && <p className="mb-2 text-sm text-foreground">{t("threads.sessionEnded")}</p>}
 			<p className="text-xs text-muted-foreground wrap-anywhere">{wait.note}</p>
 		</InspectorSection>
 	);
