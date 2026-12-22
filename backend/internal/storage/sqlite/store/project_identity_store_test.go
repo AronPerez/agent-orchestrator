@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -259,5 +260,24 @@ func TestReplaceProjectConfigAtRefusesAStaleRevision(t *testing.T) {
 	}
 	if _, err := s.ReplaceProjectConfigAt(ctx, "web", fresh.ConfigRevision, domain.ProjectConfig{Paused: true, AgentRules: "fresh"}); err != nil {
 		t.Fatalf("write at the current revision: %v", err)
+	}
+}
+
+func TestUpdateProjectSettingsAtProtectsAutonomy(t *testing.T) {
+	ctx := context.Background()
+	s := newTestStore(t)
+	seedProject(t, s, "web")
+	old, _, _ := s.GetProject(ctx, "web")
+	cfg := domain.ProjectConfig{Autonomy: domain.AutonomyConfig{Mode: "on", Reserved: []domain.DecisionKindID{"credentials", "other"}}}
+	accepted, ok, err := s.UpdateProjectSettingsAt(ctx, "web", "Web", old.ConfigRevision, cfg)
+	if err != nil || !ok {
+		t.Fatalf("current write: %v, %v", ok, err)
+	}
+	if _, _, err := s.UpdateProjectSettingsAt(ctx, "web", "Stale", old.ConfigRevision, domain.ProjectConfig{}); !errors.Is(err, domain.ErrProjectConfigChanged) {
+		t.Fatalf("stale write: %v", err)
+	}
+	fresh, _, _ := s.GetProject(ctx, "web")
+	if accepted.ConfigRevision != fresh.ConfigRevision || fresh.DisplayName != "Web" || !slices.Equal(fresh.Config.Autonomy.Reserved, cfg.Autonomy.Reserved) {
+		t.Fatalf("accepted=%+v fresh=%+v", accepted, fresh)
 	}
 }

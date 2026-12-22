@@ -108,8 +108,9 @@ type InitializeRepositoryResult struct {
 // are Chat-owned: storage retains the committed selection over this snapshot.
 // Use the session provider-switch/settings APIs to change those fields.
 type UpdateSettingsInput struct {
-	DisplayName string               `json:"displayName" minLength:"1" maxLength:"100"`
-	Config      domain.ProjectConfig `json:"config"`
+	BaseRevision string               `json:"baseRevision,omitempty"`
+	DisplayName  string               `json:"displayName" minLength:"1" maxLength:"100"`
+	Config       domain.ProjectConfig `json:"config"`
 }
 
 // SetConfigInput is the body shape for PUT /api/v1/projects/{id}/config. Config

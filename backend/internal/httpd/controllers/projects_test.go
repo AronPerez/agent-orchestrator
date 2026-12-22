@@ -19,6 +19,7 @@ import (
 	"os/exec"
 
 	"path/filepath"
+	"slices"
 
 	"strings"
 
@@ -219,6 +220,48 @@ func TestProjectsAPI_UpdateSettings(t *testing.T) {
 	if updated.Project.ID != "legacy-project" || updated.Project.Name != "Friendly project" || updated.Project.DefaultBranch != "develop" {
 		t.Fatalf("update response = %#v", updated.Project)
 	}
+
+	var snapshot struct {
+		Project projectsvc.Project `json:"project"`
+	}
+	body, status, _ = doRequest(t, srv, "GET", "/api/v1/projects/legacy-project", "")
+	if status != http.StatusOK {
+		t.Fatalf("GET = %d: %s", status, body)
+	}
+	mustJSON(t, body, &snapshot)
+	revisionA := snapshot.Project.ConfigRevision
+	payload := func(name, revision, config string) string {
+		return `{"displayName":` + quote(name) + `,"baseRevision":` + quote(revision) + `,"config":` + config + `}`
+	}
+	pair := `{"autonomy":{"mode":"on","reserved":["credentials","other"]}}`
+	body, status, _ = doRequest(t, srv, "PUT", "/api/v1/projects/legacy-project", payload("Current", revisionA, pair))
+	if status != http.StatusOK {
+		t.Fatalf("current PUT = %d: %s", status, body)
+	}
+	mustJSON(t, body, &snapshot)
+	before := snapshot.Project
+	body, status, _ = doRequest(t, srv, "PUT", "/api/v1/projects/legacy-project", payload("Stale", revisionA, `{"autonomy":{"mode":"on"}}`))
+	assertErrorCode(t, body, status, http.StatusConflict, "PROJECT_CONFIG_CHANGED")
+	body, status, _ = doRequest(t, srv, "GET", "/api/v1/projects/legacy-project", "")
+	if status != http.StatusOK {
+		t.Fatalf("final GET = %d: %s", status, body)
+	}
+	mustJSON(t, body, &snapshot)
+	if snapshot.Project.Config == nil || snapshot.Project.Name != before.Name || snapshot.Project.ConfigRevision != before.ConfigRevision || !slices.Equal(snapshot.Project.Config.Autonomy.Reserved, []domain.DecisionKindID{"credentials", "other"}) {
+		t.Fatalf("stale write changed project: %+v", snapshot.Project)
+	}
+	body, status, _ = doRequest(t, srv, "PUT", "/api/v1/projects/legacy-project", payload("Next", before.ConfigRevision, `{"autonomy":{"mode":"on","reserved":["credentials","other"]},"agentRules":"next"}`))
+	if status != http.StatusOK {
+		t.Fatalf("next PUT = %d: %s", status, body)
+	}
+	mustJSON(t, body, &snapshot)
+	revisionNext := snapshot.Project.ConfigRevision
+	body, status, _ = doRequest(t, srv, "PUT", "/api/v1/projects/legacy-project", payload("Again", revisionNext, pair))
+	if status != http.StatusOK {
+		t.Fatalf("consecutive PUT = %d: %s", status, body)
+	}
+	body, status, _ = doRequest(t, srv, "PUT", "/api/v1/projects/legacy-project", payload("Outdated", revisionNext, pair))
+	assertErrorCode(t, body, status, http.StatusConflict, "PROJECT_CONFIG_CHANGED")
 
 	body, status, _ = doRequest(t, srv, "PUT", "/api/v1/projects/legacy-project", `{"displayName":"  ","config":{}}`)
 	assertErrorCode(t, body, status, http.StatusBadRequest, "DISPLAY_NAME_REQUIRED")

@@ -259,8 +259,14 @@ func (s *Store) ListArchivedProjects(ctx context.Context) ([]domain.ProjectRecor
 // config for an active project. It returns ok=false when the project is missing
 // or archived.
 func (s *Store) UpdateProjectSettings(ctx context.Context, id, displayName string, config domain.ProjectConfig) (bool, error) {
+	_, updated, err := s.UpdateProjectSettingsAt(ctx, id, displayName, "", config)
+	return updated, err
+}
+
+func (s *Store) UpdateProjectSettingsAt(ctx context.Context, id, displayName, baseRevision string, config domain.ProjectConfig) (domain.ProjectRecord, bool, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
+	var result domain.ProjectRecord
 	var updated bool
 	err := s.inTx(ctx, "update project settings", func(q *gen.Queries) error {
 		stored, err := q.GetProject(ctx, domain.ProjectID(id))
@@ -269,6 +275,12 @@ func (s *Store) UpdateProjectSettings(ctx context.Context, id, displayName strin
 		}
 		if err != nil {
 			return err
+		}
+		if stored.ArchivedAt.Valid {
+			return nil
+		}
+		if baseRevision != "" && projectConfigRevision(stored.Config) != baseRevision {
+			return domain.ErrProjectConfigChanged
 		}
 		if err := preserveChatOrchestratorSelection(ctx, q, domain.ProjectID(id), &config); err != nil {
 			return err
@@ -282,18 +294,24 @@ func (s *Store) UpdateProjectSettings(ctx context.Context, id, displayName strin
 		if err != nil {
 			return err
 		}
-		rows, err := q.UpdateProjectSettings(ctx, gen.UpdateProjectSettingsParams{
-			ID: domain.ProjectID(id), DisplayName: displayName, Config: encodedConfig,
-		})
+		rows, err := q.UpdateProjectSettings(ctx, gen.UpdateProjectSettingsParams{ID: domain.ProjectID(id), DisplayName: displayName, Config: encodedConfig})
 		updated = rows > 0
-		// An orchestrator with no name of its own shows the project's.
-		if err != nil || !updated || stored.DisplayName == displayName || (config.Identity != nil && config.Identity.Name != "") {
+		if err != nil || !updated {
 			return err
 		}
-		_, err = q.BumpProjectIdentityRevision(ctx, domain.ProjectID(id))
-		return err
+		if stored.DisplayName != displayName && (config.Identity == nil || config.Identity.Name == "") {
+			if _, err := q.BumpProjectIdentityRevision(ctx, domain.ProjectID(id)); err != nil {
+				return err
+			}
+		}
+		stored, err = q.GetProject(ctx, domain.ProjectID(id))
+		if err != nil {
+			return err
+		}
+		result = projectRowFromGen(stored)
+		return nil
 	})
-	return updated, err
+	return result, updated, err
 }
 
 // FillProjectRoleAgents gives agent to the project's worker and orchestrator
