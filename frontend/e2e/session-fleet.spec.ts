@@ -2,6 +2,26 @@ import { expect, test } from "@playwright/test";
 import { installFakeAgent, installFakeBridge } from "./support/fake-bridge";
 import { installSessionGoals } from "./support/session-goals";
 
+test("resizing a focused goal keeps Escape in Fleet details @T0", async ({ page }) => {
+	await page.setViewportSize({ width: 1280, height: 900 });
+	await installFakeBridge(page);
+	await page.goto("/#/projects/ao-demo");
+	await page.getByRole("button", { name: "Fleet", exact: true }).click();
+	const card = page.getByRole("treeitem", { name: /^Wait for CI on project settings copy, Worker/ });
+	await card.click();
+	const details = page.getByRole("group", { name: "Selected session" });
+	const goal = details.getByText(/^Rewrite the project settings copy/);
+	await details.getByRole("button", { name: "Show more" }).focus();
+	await page.keyboard.press("Enter");
+	await expect(details.getByRole("button", { name: "Show less" })).toBeFocused();
+	await page.setViewportSize({ width: 900, height: 900 });
+	await expect(details.getByRole("button", { name: "Show less" })).toHaveCount(0);
+	await expect(goal).toBeFocused();
+	await page.keyboard.press("Escape");
+	await expect(details).toHaveCount(0);
+	await expect(card).toBeFocused();
+});
+
 // Renderer evidence with synthetic data, not proof of live fleet relationships.
 test("project fleet shows hierarchy and a session's work @T0", async ({ page }, testInfo) => {
 	await page.setViewportSize({ width: 1280, height: 900 });

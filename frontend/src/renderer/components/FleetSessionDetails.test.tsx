@@ -223,6 +223,27 @@ describe("FleetSessionDetails", () => {
 			resizeTo(2);
 			expect(screen.queryByRole("button", { name: /Show (more|less)/ })).not.toBeInTheDocument();
 		});
+
+		it("keeps focus in the details when a focused toggle disappears", () => {
+			const resizeTo = layOut(5);
+			const { close } = renderDetails({ ...worker, goal });
+			fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+			screen.getByRole("button", { name: "Show less" }).focus();
+			resizeTo(2);
+			expect(screen.getByText(goal)).toHaveFocus();
+			fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+			expect(close).toHaveBeenCalledTimes(1);
+		});
+
+		it("does not move focus when an unfocused toggle disappears", () => {
+			const resizeTo = layOut(5);
+			renderDetails({ ...worker, goal });
+			fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+			const open = screen.getByRole("button", { name: "Open session" });
+			open.focus();
+			resizeTo(2);
+			expect(open).toHaveFocus();
+		});
 	});
 
 	describe("verification", () => {

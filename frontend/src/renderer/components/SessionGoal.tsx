@@ -7,6 +7,7 @@ export function SessionGoal({ goal, className }: { goal: string; className?: str
 	const { t } = useTranslation();
 	const id = useId();
 	const text = useRef<HTMLParagraphElement>(null);
+	const toggle = useRef<HTMLButtonElement>(null);
 	const [open, setOpen] = useState(false);
 	const [cut, setCut] = useState(false);
 	useLayoutEffect(() => {
@@ -14,7 +15,9 @@ export function SessionGoal({ goal, className }: { goal: string; className?: str
 		if (!element) return;
 		const measure = () => {
 			element.classList.add("line-clamp-3");
-			setCut(element.scrollHeight > element.clientHeight + 1);
+			const isCut = element.scrollHeight > element.clientHeight + 1;
+			if (!isCut && toggle.current === document.activeElement) element.focus({ preventScroll: true });
+			setCut(isCut);
 			element.classList.toggle("line-clamp-3", !open);
 		};
 		measure();
@@ -24,9 +27,10 @@ export function SessionGoal({ goal, className }: { goal: string; className?: str
 	}, [goal, open]);
 	return (
 		<div className="flex min-w-0 flex-1 flex-col space-y-2">
-			<p ref={text} id={id} className={cn("break-words whitespace-pre-line", className, !open && "line-clamp-3")}>{goal}</p>
+			<p ref={text} id={id} tabIndex={-1} className={cn("break-words whitespace-pre-line", className, !open && "line-clamp-3")}>{goal}</p>
 			{cut ? (
 				<Button
+					ref={toggle}
 					type="button"
 					variant="quiet"
 					size="xs"
