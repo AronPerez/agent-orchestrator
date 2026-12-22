@@ -107,12 +107,12 @@ export function DecisionNeedsYouList({
 						{/* The open call's row is outlined inside the dividers. */}
 						<div className={cn("-mx-3 flex items-center gap-4 rounded-md px-3 py-2", open && "bg-interactive-active outline outline-border-strong -outline-offset-1")}>
 							<div className="flex min-w-0 flex-1 flex-col gap-0.5">
-								<p className="break-all text-sm font-medium leading-snug text-foreground">{call.title}</p>
-								<p className="flex flex-wrap items-baseline gap-x-1.5 break-all text-sm text-muted-foreground">
+								<p className="break-words text-sm font-medium leading-snug text-foreground">{call.title}</p>
+								<p className="flex flex-wrap items-baseline gap-x-1.5 break-words text-sm text-muted-foreground">
 									{details.map((detail, index) => (
 										<Fragment key={index}>
 											{index > 0 ? <span aria-hidden="true">·</span> : null}
-											{index === raisedIndex ? <time dateTime={call.raisedAt}>{detail}</time> : <span>{detail}</span>}
+											{index === raisedIndex ? <time className="max-w-full" dateTime={call.raisedAt}>{detail}</time> : <span className="max-w-full">{detail}</span>}
 										</Fragment>
 									))}
 								</p>
