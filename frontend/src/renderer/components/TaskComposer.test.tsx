@@ -156,7 +156,7 @@ vi.mock("../lib/cloud-attachments", async (importOriginal) => ({
 	uploadCloudAttachment: h.cloudUpload,
 }));
 
-import { resetKeptTaskPreparationsForTests, TaskComposer, useTaskLaunch } from "./TaskComposer";
+import { resetKeptTaskPreparationsForTests, TaskComposer, useTaskLaunch, type DelegateTaskBody } from "./TaskComposer";
 import { CloudCpError } from "../lib/cloud-cp";
 import { agentReadiness } from "../test/agent-readiness-fixtures";
 import { AGENT_OPTIONS, agentLabel } from "../lib/agent-options";
@@ -4929,6 +4929,123 @@ describe("useTaskLaunch on the new chat page", () => {
 		expect(task.chatModels).toContainEqual(pinned);
 		act(() => task.chooseTurnSettings({ ...task.turnSettings, model: "gpt-5.4-mini" }));
 		await waitFor(() => expect(task.turnSettings.model).toBe("gpt-5.4-mini"));
+	});
+
+	describe("a worker's goal and time limit", () => {
+		const contract = { goal: "Ship the size filter", timeboxSeconds: 7200 };
+		const bodies = (path: string) => h.post.mock.calls.filter(([called]) => called === path).map(([, init]) => (init as { body: Record<string, unknown> }).body);
+
+		async function launcher(projectId: string, delegate: () => unknown = () => ({ data: { workerId: "proj-1-7" } })) {
+			h.agentCatalog = { agents: [agentReadiness("claude-code", "Claude Code")] };
+			h.get.mockResolvedValue({ data: { status: "ok", project: { id: "proj-1", config: { worker: { agent: "claude-code" } } } } });
+			h.delete.mockResolvedValue({});
+			h.post.mockImplementation(async (path: string) => {
+				if (path === "/api/v1/projects/{id}/tasks/prepare") return { data: { taskPreparation: "proj-1-7" } };
+				if (path === "/api/v1/orchestrators/delegate") return delegate();
+				if (path === "/api/v1/sessions") return { data: { session: { id: "solo-1" } } };
+				return { data: {} };
+			});
+			const task = { current: undefined as unknown as ReturnType<typeof useTaskLaunch> };
+			function Launcher() {
+				task.current = useTaskLaunch({ projectId });
+				return null;
+			}
+			render(<Wrap><Launcher /></Wrap>);
+			await waitFor(() => expect(task.current.canSubmit).toBe(true));
+			return task;
+		}
+
+		it("goes with a send that uses the prepared worktree, and with its replay", async () => {
+			const task = await launcher("proj-1");
+			await waitFor(() => expect(task.current.preparedSessionId).toBe("proj-1-7"));
+			const replay = { ...task.current.launchSnapshot(), ...contract };
+			await act(async () => { await task.current.launch("Add a filter", { clientRequestId: "req-1", replay }); });
+			await act(async () => { await task.current.launch("Add a filter", { clientRequestId: "req-1", replay }); });
+			const [first, again] = bodies("/api/v1/orchestrators/delegate");
+			expect(first).toMatchObject({ ...contract, taskPreparation: "proj-1-7", clientRequestId: "req-1" });
+			expect(again).toMatchObject({ ...contract, clientRequestId: "req-1" });
+		});
+
+		it("goes with the fallback start after a refusal", async () => {
+			let refused = false;
+			const task = await launcher("proj-1", () => {
+				if (refused) return { data: { workerId: "proj-1-7" } };
+				refused = true;
+				return { error: { code: "CHAT_DRIVER_UNAVAILABLE", message: "Chat is unavailable" } };
+			});
+			const replay = { ...task.current.launchSnapshot(), ...contract };
+			await act(async () => { await task.current.launch("Add a filter", { replay }).catch(() => undefined); });
+			expect(task.current.fallbackAction).toBe("tui");
+			await act(async () => { await task.current.launchFallback("Add a filter", "req-2", undefined, contract); });
+			expect(bodies("/api/v1/orchestrators/delegate")[1]).toMatchObject({ ...contract, mode: "tui", clientRequestId: "req-2" });
+		});
+
+		it("repeats one admitted Terminal body on the automatic model retry", async () => {
+			let attempts = 0;
+			const task = await launcher("proj-1", () => ++attempts === 1
+				? { error: { code: "MODEL_CAPABILITIES_UNAVAILABLE", message: "Models are unavailable" } }
+				: { data: { workerId: "proj-1-7" } });
+			const replay = JSON.parse(JSON.stringify({ ...task.current.launchSnapshot(true), ...contract }));
+			const admitted = vi.fn<(body: DelegateTaskBody) => Promise<void>>().mockResolvedValue(undefined);
+			expect(task.current.launchSnapshot()).not.toHaveProperty("branch");
+			expect(replay.branch).toBeNull();
+			await act(async () => {
+				await task.current.launch("Add a size filter", {
+					clientRequestId: "terminal-b", replay, beforeTerminalRequest: admitted,
+					attachments: [{ mimeType: "text/plain", data: btoa("original file") }],
+				});
+			});
+			const [first, second] = bodies("/api/v1/orchestrators/delegate");
+			expect(bodies("/api/v1/orchestrators/delegate")).toHaveLength(2);
+			expect(first).toMatchObject({ ...contract, clientRequestId: "terminal-b", mode: "tui", attachments: [{ mimeType: "text/plain", data: btoa("original file") }] });
+			expect(first).not.toHaveProperty("branch");
+			expect(second).toEqual(first);
+			expect(second).toBe(first);
+			expect(admitted.mock.calls.map(([body]) => body)).toEqual([first, first]);
+		});
+
+		it("does not dispatch a Terminal body whose admission fails", async () => {
+			const task = await launcher("proj-1");
+			const rejected = new Error("storage unavailable");
+			await act(async () => {
+				await expect(task.current.launch("Add a size filter", {
+					clientRequestId: "terminal-b", replay: task.current.launchSnapshot(true),
+					beforeTerminalRequest: async () => { throw rejected; },
+				})).rejects.toThrow("storage unavailable");
+			});
+			expect(bodies("/api/v1/orchestrators/delegate")).toEqual([]);
+		});
+
+		it.each([false, true])("preserves daemon 500 status only for the opted-in Terminal path (%s)", async (terminal) => {
+			const task = await launcher("proj-1", () => ({
+				error: { code: "INTERNAL_ERROR", message: "Service unavailable" }, response: new Response(null, { status: 500 }),
+			}));
+			const admitted = vi.fn<(body: DelegateTaskBody) => Promise<void>>().mockResolvedValue(undefined);
+			await act(async () => {
+				await expect(task.current.launch("Add a size filter", {
+					clientRequestId: "terminal-b", replay: task.current.launchSnapshot(true),
+					...(terminal ? { beforeTerminalRequest: admitted } : {}),
+				})).rejects.toMatchObject({ code: "INTERNAL_ERROR", status: terminal ? 500 : undefined });
+			});
+			expect(bodies("/api/v1/orchestrators/delegate")).toHaveLength(1);
+			if (terminal) expect(admitted).toHaveBeenCalledOnce();
+			else expect(admitted).not.toHaveBeenCalled();
+		});
+
+		it("is left out of the request when there is none, and of a standalone task always", async () => {
+			const task = await launcher("proj-1");
+			await act(async () => { await task.current.launch("Add a filter", { replay: task.current.launchSnapshot() }); });
+			const [body] = bodies("/api/v1/orchestrators/delegate");
+			expect(body).not.toHaveProperty("goal");
+			expect(body).not.toHaveProperty("timeboxSeconds");
+			cleanup();
+
+			const solo = await launcher("__standalone__");
+			await act(async () => { await solo.current.launch("Add a filter", { replay: { ...solo.current.launchSnapshot(), ...contract } }); });
+			const [soloBody] = bodies("/api/v1/sessions");
+			expect(soloBody).not.toHaveProperty("goal");
+			expect(soloBody).not.toHaveProperty("timeboxSeconds");
+		});
 	});
 
 	it("says at once that Scratchpad has no ready agent", async () => {

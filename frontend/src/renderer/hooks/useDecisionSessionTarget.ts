@@ -14,7 +14,7 @@ import { useRemoteHostWorkspacesQuery, useWorkspaceQuery } from "./useWorkspaceQ
 export function useDecisionMachine(call: Pick<DecisionCall, "hostId" | "machineLabel">): DecisionMachine {
 	const servingHostId = useDecisionBoard().data?.servingHostId;
 	const connectedHosts = useConnectedHosts();
-	const localQuery = useWorkspaceQuery({ includeCloud: false });
+	const localQuery = useWorkspaceQuery({ includeCloud: false, enabled: servingHostId !== undefined && call.hostId === servingHostId });
 	const local: DecisionWorkspaceSource = {
 		status: localQuery.isSuccess ? "ready" : localQuery.isError ? "error" : "loading",
 		workspaces: localQuery.data ?? [],
