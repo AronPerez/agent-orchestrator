@@ -540,3 +540,48 @@ func TestResultRaiseRejectsCallerOptions(t *testing.T) {
 		})
 	}
 }
+
+type resultParentHostStore struct {
+	*resultTestStore
+	child domain.SessionID
+	host  string
+}
+
+func (s *resultParentHostStore) GetSession(ctx context.Context, id domain.SessionID) (domain.SessionRecord, bool, error) {
+	rec, found, err := s.Store.GetSession(ctx, id)
+	if id == s.child {
+		rec.ParentHostID = s.host
+	}
+	return rec, found, err
+}
+
+func TestResultRaiseChecksParentHost(t *testing.T) {
+	for _, tc := range []struct {
+		name, host string
+		self       bool
+		wantCode   string
+	}{
+		{"remote parent", "h_other", false, "DECISION_RESULT_INVALID"},
+		{"local parent", "", false, ""},
+		{"explicit local parent", "h_a", false, ""},
+		{"own report", "h_other", true, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newDecisionService(t)
+			base := &resultTestStore{Store: f.store, report: domain.ReportRecord{ID: "rpt_test", SessionID: f.w1, State: domain.ReportDone}, latest: domain.SessionDoneReport{ID: "rpt_test"}}
+			f.service.store = &resultParentHostStore{resultTestStore: base, child: f.w1, host: tc.host}
+			f.service.workspaceSnapshot = func(context.Context, string, []domain.SessionWorktreeRecord) (string, error) { return "v1", nil }
+			input := validRaiseInput()
+			input.ResultReportID = "rpt_test"
+			input.Options = nil
+			caller := f.epic
+			if tc.self {
+				caller = f.w1
+			}
+			_, err := f.service.Raise(context.Background(), Actor{Session: caller}, input)
+			if apiCode(err) != tc.wantCode || (tc.wantCode != "" && len(*f.appended) != 0) {
+				t.Fatalf("error=%v appended=%d, want code %q", err, len(*f.appended), tc.wantCode)
+			}
+		})
+	}
+}

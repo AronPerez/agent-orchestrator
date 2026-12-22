@@ -38712,7 +38712,6 @@ components:
           - pending
           - sent
           - no_session
-          - outdated
           type: string
         deliveryFallback:
           description: The message went to the project's orchestrator because this

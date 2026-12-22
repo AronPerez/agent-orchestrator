@@ -466,3 +466,33 @@ func TestOutdatedReturnTimeUsesEarliestStandingDelivery(t *testing.T) {
 		}
 	}
 }
+
+func TestOutdatedDeliveryFollowsReissuedStandingAnswer(t *testing.T) {
+	raised := decisionEntry(t, "raised", 1, DecisionKindRaised, validDecisionRaise())
+	answer := decisionEntry(t, "answer-copy", 2, DecisionKindAnswered, DecisionAnsweredPayload{Choice: DecisionChoiceOption, Option: 1, Note: "earlier"})
+	var err error
+	answer.Payload, err = ReissueDecisionPayload(answer.Payload, "answer-original")
+	if err != nil {
+		t.Fatal(err)
+	}
+	delivery := decisionEntry(t, "outdated", 3, DecisionKindDelivered, DecisionDeliveredPayload{ForEntry: "answer-original", Status: DecisionDeliveredOutdated})
+	for _, entries := range [][]DecisionEntry{{raised, answer, delivery}, {delivery, answer, raised}} {
+		call, ok := ReduceDecisionCall(entries)
+		if !ok || call.State != DecisionStateNeedsYou || call.StandingEntryID != "answer-copy" || call.Delivery != DecisionDeliveryOutdated || call.Note != "earlier" {
+			t.Fatalf("call=%+v ok=%t", call, ok)
+		}
+	}
+}
+
+func TestNewerOverruleSupersedesOutdatedAnswer(t *testing.T) {
+	decided := decisionEntry(t, "decided", 1, DecisionKindDecided, validDecided())
+	answer := decisionEntry(t, "answer", 2, DecisionKindAnswered, DecisionAnsweredPayload{Choice: DecisionChoiceOption, Option: 1})
+	outdated := decisionEntry(t, "outdated", 3, DecisionKindDelivered, DecisionDeliveredPayload{ForEntry: "answer", Status: DecisionDeliveredOutdated})
+	overrule := decisionEntry(t, "overrule", 4, DecisionKindOverruled, DecisionOverruledPayload{Note: "Use another approach."})
+	for _, entries := range [][]DecisionEntry{{decided, answer, outdated, overrule}, {overrule, outdated, answer, decided}} {
+		call, ok := ReduceDecisionCall(entries)
+		if !ok || call.State != DecisionStateInProgress || call.StandingEntryID != "overrule" || call.StandingKind != DecisionKindOverruled || call.Delivery != DecisionDeliveryPending || call.ResultOutdatedAt != nil || call.ResultOutdatedReason != "" {
+			t.Fatalf("call=%+v ok=%t", call, ok)
+		}
+	}
+}

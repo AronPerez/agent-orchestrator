@@ -13519,7 +13519,7 @@ export interface components {
              * @description Where its message stands once it fired.
              * @enum {string}
              */
-            delivery?: "pending" | "sent" | "no_session" | "outdated";
+            delivery?: "pending" | "sent" | "no_session";
             /** @description The message went to the project's orchestrator because this session had ended. */
             deliveryFallback?: boolean;
             /** Format: date-time */

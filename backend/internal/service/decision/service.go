@@ -1148,7 +1148,7 @@ func (s *Service) resultForReport(ctx context.Context, caller domain.SessionReco
 	if err != nil {
 		return nil, err
 	}
-	if !found || (session.ID != caller.ID && session.ParentSessionID != caller.ID) {
+	if !found || (session.ID != caller.ID && (session.ParentSessionID != caller.ID || (session.ParentHostID != "" && session.ParentHostID != s.hostID))) {
 		return nil, apierr.Invalid("DECISION_RESULT_INVALID", "Result report is unavailable.", nil)
 	}
 	latest, err := s.store.ListLatestDoneReportsForSessions(ctx, []domain.SessionID{session.ID})

@@ -7263,7 +7263,7 @@ type PRWatchResponse struct {
 	ExpiresAt        time.Time        `json:"expiresAt"`
 	FiredAt          *time.Time       `json:"firedAt,omitempty"`
 	Outcome          string           `json:"outcome,omitempty" enum:"merged,closed,untracked,expired" description:"Why the watch fired; empty while it waits."`
-	Delivery         string           `json:"delivery,omitempty" enum:"pending,sent,no_session,outdated" description:"Where its message stands once it fired."`
+	Delivery         string           `json:"delivery,omitempty" enum:"pending,sent,no_session" description:"Where its message stands once it fired."`
 	DeliveredTo      domain.SessionID `json:"deliveredTo,omitempty"`
 	DeliveredAt      *time.Time       `json:"deliveredAt,omitempty"`
 	DeliveryFallback bool             `json:"deliveryFallback,omitempty" description:"The message went to the project's orchestrator because this session had ended."`
