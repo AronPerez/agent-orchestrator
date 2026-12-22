@@ -1,7 +1,8 @@
 // @vitest-environment node
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { once } from "node:events";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, test } from "vitest";
@@ -11,6 +12,7 @@ import {
 	cloneStrategies,
 	cloneTree,
 	entriesToPrune,
+	entryDir,
 	hashFiles,
 	importClosure,
 	lookupEntry,
@@ -18,12 +20,12 @@ import {
 	overrideDir,
 	planDeps,
 	planStep,
+	pruneEntries,
 	relativeImports,
 	stableStringify,
 	stampIsCurrent,
 	quarantineEntry,
 	storeEntry,
-	takeOverStaleLock,
 	withEntryLock,
 	summarizeDrift,
 } from "./dev-cache.mjs";
@@ -167,7 +169,7 @@ describe("cache entries", () => {
 		const output = lookupEntry(cache, "node_modules", "k1");
 		assert.equal(readFileSync(path.join(output, "react", "index.js"), "utf8"), "react");
 		assert.equal(existsSync(path.join(output, ".vite")), false);
-		assert.equal(readFileSync(path.join(cache, "node_modules", "k1", "package-lock.json"), "utf8"), "{}");
+		assert.equal(readFileSync(path.join(entryDir(cache, "node_modules", "k1"), "package-lock.json"), "utf8"), "{}");
 		// A second store of the same key keeps the first entry untouched.
 		writeFileSync(path.join(src, "react", "index.js"), "changed");
 		storeEntry(cache, "node_modules", "k1", src, {}, { clone: copy });
@@ -180,92 +182,93 @@ describe("cache entries", () => {
 		mkdirSync(src);
 		writeFileSync(path.join(src, "f"), "mine");
 		const cache = path.join(root, "cache");
-		const final = path.join(cache, "daemon", "k");
+		const final = entryDir(cache, "daemon", "k");
 		mkdirSync(path.join(final, "output"), { recursive: true });
 		writeFileSync(path.join(final, "output", "f"), "half-written");
 		const copy = (from, to) => cpSync(from, to, { recursive: true });
 		assert.equal(storeEntry(cache, "daemon", "k", src, {}, { clone: copy }), final);
 		assert.equal(readFileSync(path.join(final, "output", "f"), "utf8"), "mine");
-		const aside = readdirSync(path.join(cache, "daemon")).filter((name) => name.startsWith(".tmp-stale-k-"));
+		const aside = readdirSync(path.dirname(entryDir(cache, "daemon", "k"))).filter((name) => name.startsWith(".tmp-stale-k-"));
 		assert.equal(aside.length, 1);
-		assert.equal(readFileSync(path.join(cache, "daemon", aside[0], "output", "f"), "utf8"), "half-written");
+		assert.equal(readFileSync(path.join(path.dirname(entryDir(cache, "daemon", "k")), aside[0], "output", "f"), "utf8"), "half-written");
 	});
 
-	test("takes over a lock its owner abandoned, and times out on a live one", () => {
-		const root = tempDir();
-		const cache = path.join(root, "cache");
-		const lock = path.join(cache, "daemon", ".tmp-lock-k");
-		mkdirSync(lock, { recursive: true });
-		const old = new Date(Date.now() - 10 * 60 * 1000);
-		utimesSync(lock, old, old);
-		assert.equal(withEntryLock(cache, "daemon", "k", () => "ran"), "ran");
-		assert.equal(existsSync(lock), false);
-
-		mkdirSync(lock);
-		assert.throws(() => withEntryLock(cache, "daemon", "k", () => "ran", { waitMs: 50 }), /timed out waiting for the build cache lock/);
-		assert.equal(existsSync(lock), true);
+	test("excludes a second process and releases the lock after a crash", async () => {
+		const cache = path.join(tempDir(), "cache");
+		const moduleUrl = new URL("./dev-cache.mjs", import.meta.url).href;
+		const script = `
+			import { withEntryLock } from ${JSON.stringify(moduleUrl)};
+			withEntryLock(${JSON.stringify(cache)}, "daemon", "k", () => {
+				process.stdout.write("held\\n");
+				Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30000);
+			});
+		`;
+		const child = spawn(process.execPath, ["--input-type=module", "-e", script], { stdio: ["ignore", "pipe", "pipe"] });
+		try {
+			const [ready] = await once(child.stdout, "data");
+			assert.equal(String(ready), "held\n");
+			assert.throws(() => withEntryLock(cache, "daemon", "k", () => {}, { waitMs: 50 }), /locked|busy/i);
+		} finally {
+			child.kill("SIGKILL");
+			await once(child, "exit");
+		}
+		assert.equal(withEntryLock(cache, "daemon", "k", () => "recovered"), "recovered");
 	});
 
-	test("releases only its own lock, never one that replaced it after a takeover", () => {
+	test("fails closed when the lock database cannot be opened", () => {
+		const cache = tempDir();
+		mkdirSync(path.join(cache, ".ao-cache-v2", ".lock.sqlite"), { recursive: true });
+		let called = false;
+		assert.throws(() => withEntryLock(cache, "daemon", "k", () => { called = true; }));
+		assert.equal(called, false);
+	});
+
+	test("leaves legacy entries and locks untouched", () => {
 		const root = tempDir();
-		const cache = path.join(root, "cache");
-		const lock = path.join(cache, "daemon", ".tmp-lock-k");
-		withEntryLock(cache, "daemon", "k", () => {
-			// Another builder decided this lock was stale and took the path over.
-			rmSync(lock, { recursive: true, force: true });
-			mkdirSync(lock);
-			writeFileSync(path.join(lock, "owner"), "someone-else");
+		const old = path.join(root, "daemon", "k");
+		mkdirSync(path.join(old, "output"), { recursive: true });
+		writeFileSync(path.join(old, "meta.json"), "old");
+		writeFileSync(path.join(old, "output", "f"), "old");
+		const src = path.join(root, "src");
+		mkdirSync(src);
+		writeFileSync(path.join(src, "f"), "new");
+		assert.equal(lookupEntry(root, "daemon", "k"), null);
+		storeEntry(root, "daemon", "k", src, {}, { clone: (a, b) => cpSync(a, b, { recursive: true }) });
+		pruneEntries(root, "daemon", 0);
+		assert.equal(readFileSync(path.join(old, "output", "f"), "utf8"), "old");
+	});
+
+	test("legacy takeover cannot expose a new lock or touch the new cache", () => {
+		const root = tempDir();
+		const old = path.join(root, "daemon", ".tmp-lock-k");
+		mkdirSync(old, { recursive: true });
+		writeFileSync(path.join(old, "owner"), "legacy");
+		withEntryLock(root, "daemon", "k", () => {
+			renameSync(old, `${old}-stale`);
+			assert.throws(() => withEntryLock(root, "daemon", "k", () => {}, { waitMs: 50 }), /locked|busy/i);
 		});
-		assert.equal(readFileSync(path.join(lock, "owner"), "utf8"), "someone-else");
+		assert.equal(readFileSync(path.join(`${old}-stale`, "owner"), "utf8"), "legacy");
+		assert.equal(existsSync(old), false);
+		assert.equal(withEntryLock(root, "daemon", "k", () => "available"), "available");
 	});
 
-	test("takes over only the stale lock it saw, and puts back a replacement it moved", () => {
-		const root = tempDir();
-		const lock = path.join(root, ".tmp-lock-k");
-		mkdirSync(lock);
-		writeFileSync(path.join(lock, "owner"), "dead-owner");
-		const stale = { ino: statSync(lock).ino, owner: "dead-owner" };
-		rmSync(lock, { recursive: true });
-		// Between the waiter's check and its takeover, a new owner took the path.
-		// Linux may hand the new directory the freed inode number, so only the
-		// owner token tells them apart.
-		mkdirSync(lock);
-		writeFileSync(path.join(lock, "owner"), "new-owner");
-		takeOverStaleLock(lock, stale);
-		assert.equal(readFileSync(path.join(lock, "owner"), "utf8"), "new-owner");
-
-		// A replacement that reuses the inode but carries another token stays.
-		takeOverStaleLock(lock, { ino: statSync(lock).ino, owner: "dead-owner" });
-		assert.equal(readFileSync(path.join(lock, "owner"), "utf8"), "new-owner");
-
-		// The stale lock itself is moved out of the way.
-		takeOverStaleLock(lock, { ino: statSync(lock).ino, owner: "new-owner" });
-		assert.equal(existsSync(lock), false);
-	});
-
-	test("never lets two builders hold the lock when they race to take over a stale one", async () => {
+	test("never allows concurrent builders into the protected section", async () => {
 		const root = tempDir();
 		const cache = path.join(root, "cache");
-		const lock = path.join(cache, "daemon", ".tmp-lock-k");
-		mkdirSync(lock, { recursive: true });
-		const old = new Date(Date.now() - 10 * 60 * 1000);
-		utimesSync(lock, old, old);
 		const inside = path.join(root, "inside");
 		const violations = path.join(root, "violations");
-		mkdirSync(inside);
 		const barrier = path.join(root, "go");
 		const moduleUrl = new URL("./dev-cache.mjs", import.meta.url).href;
 		const script = `
-			import { appendFileSync, existsSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-			import { join } from "node:path";
+			import { appendFileSync, existsSync, rmSync, writeFileSync } from "node:fs";
 			const { withEntryLock } = await import(${JSON.stringify(moduleUrl)});
 			while (!existsSync(${JSON.stringify(barrier)})) await new Promise((r) => setTimeout(r, 1));
 			withEntryLock(${JSON.stringify(cache)}, "daemon", "k", () => {
-				const mine = join(${JSON.stringify(inside)}, String(process.pid));
-				if (readdirSync(${JSON.stringify(inside)}).length > 0) appendFileSync(${JSON.stringify(violations)}, "overlap\\n");
-				writeFileSync(mine, "");
+				let mine = false;
+				try { writeFileSync(${JSON.stringify(inside)}, "", { flag: "wx" }); mine = true; }
+				catch (error) { if (error.code !== "EEXIST") throw error; appendFileSync(${JSON.stringify(violations)}, "overlap\\n"); }
 				Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30);
-				rmSync(mine);
+				if (mine) rmSync(${JSON.stringify(inside)});
 			});
 		`;
 		const children = Array.from({ length: 5 }, () => spawn(process.execPath, ["--input-type=module", "-e", script], { stdio: ["ignore", "ignore", "pipe"] }));
@@ -277,20 +280,19 @@ describe("cache entries", () => {
 		writeFileSync(barrier, "");
 		for (const result of await Promise.all(exits)) assert.deepEqual(result, { code: 0, stderr: "" });
 		assert.equal(existsSync(violations), false);
-		assert.equal(existsSync(lock), false);
 	}, 30_000);
 
 	test("quarantines an entry only while it is still bad", () => {
 		const root = tempDir();
 		const cache = path.join(root, "cache");
-		const final = path.join(cache, "daemon", "k");
+		const final = entryDir(cache, "daemon", "k");
 		mkdirSync(path.join(final, "output"), { recursive: true });
 		writeFileSync(path.join(final, "meta.json"), "{}");
 		assert.equal(quarantineEntry(cache, "daemon", "k", () => false), false);
 		assert.equal(existsSync(final), true);
 		assert.equal(quarantineEntry(cache, "daemon", "k", () => true), true);
 		assert.equal(existsSync(final), false);
-		assert.equal(readdirSync(path.join(cache, "daemon")).filter((name) => name.startsWith(".tmp-stale-k-")).length, 1);
+		assert.equal(readdirSync(path.dirname(entryDir(cache, "daemon", "k"))).filter((name) => name.startsWith(".tmp-stale-k-")).length, 1);
 	});
 
 	test("never replaces an entry another checkout completed during the store", () => {
@@ -299,7 +301,7 @@ describe("cache entries", () => {
 		mkdirSync(src);
 		writeFileSync(path.join(src, "f"), "mine");
 		const cache = path.join(root, "cache");
-		const final = path.join(cache, "daemon", "k");
+		const final = entryDir(cache, "daemon", "k");
 		const racingClone = (from, to) => {
 			cpSync(from, to, { recursive: true });
 			// The other checkout's rename lands while this clone runs.
@@ -309,7 +311,7 @@ describe("cache entries", () => {
 		};
 		assert.equal(storeEntry(cache, "daemon", "k", src, {}, { clone: racingClone }), final);
 		assert.equal(readFileSync(path.join(final, "output", "f"), "utf8"), "theirs");
-		assert.deepEqual(readdirSync(path.join(cache, "daemon")), ["k"]);
+		assert.deepEqual(readdirSync(path.dirname(entryDir(cache, "daemon", "k"))), ["k"]);
 	});
 
 	test("prunes all but the newest entries and only stale temporaries", () => {

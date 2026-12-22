@@ -72,10 +72,10 @@ function prepare(overrides = {}) {
 }
 
 const cacheEntries = () => {
-	const dir = join(cacheRoot, CACHE_NAME);
+	const dir = join(cacheRoot, ".ao-cache-v2", CACHE_NAME);
 	return existsSync(dir) ? readdirSync(dir).filter((name) => !name.startsWith(".")) : [];
 };
-const cachedBinary = (entry) => readFileSync(join(cacheRoot, CACHE_NAME, entry, "output", "better_sqlite3.node"), "utf8");
+const cachedBinary = (entry) => readFileSync(join(cacheRoot, ".ao-cache-v2", CACHE_NAME, entry, "output", "better_sqlite3.node"), "utf8");
 
 describe("better-sqlite3 build cache", () => {
 	beforeEach(() => {
@@ -119,6 +119,19 @@ describe("better-sqlite3 build cache", () => {
 		expect(rebuild).toHaveBeenCalledTimes(2);
 		const [entry] = cacheEntries();
 		expect(cachedBinary(entry)).toBe("build-2");
+	});
+
+	it("keeps a cache entry replaced while the restored binary was checked", async () => {
+		await prepare();
+		const [entry] = cacheEntries();
+		const binaryPath = join(cacheRoot, ".ao-cache-v2", CACHE_NAME, entry, "output", "better_sqlite3.node");
+		const run = fakeElectron({ loads: (binary) => {
+			if (binary !== "build-1") return true;
+			writeFileSync(binaryPath, "replacement");
+			return false;
+		} });
+		await expect(prepare({ run })).resolves.toBe("rebuilt");
+		expect(cachedBinary(entry)).toBe("replacement");
 	});
 
 	it("does not cache a fresh build that fails to load", async () => {
@@ -219,7 +232,7 @@ describe("better-sqlite3 build cache", () => {
 		const [entry] = cacheEntries();
 		// The entry passes the existence check but its copy fails, as when another
 		// checkout discards or replaces it between the lookup and the copy.
-		const binary = join(cacheRoot, CACHE_NAME, entry, "output", "better_sqlite3.node");
+		const binary = join(cacheRoot, ".ao-cache-v2", CACHE_NAME, entry, "output", "better_sqlite3.node");
 		rmSync(binary);
 		mkdirSync(binary);
 		const lines = [];
@@ -266,7 +279,7 @@ describe("better-sqlite3 build cache", () => {
 	it("keeps hitting a read-only cache on every package run, not just the first", async () => {
 		await prepare();
 		const [entry] = cacheEntries();
-		const output = join(cacheRoot, CACHE_NAME, entry, "output");
+		const output = join(cacheRoot, ".ao-cache-v2", CACHE_NAME, entry, "output");
 		for (const name of ["better_sqlite3.node", ".forge-meta"]) chmodSync(join(output, name), 0o444);
 		rmSync(join(moduleDir, "build"), { recursive: true });
 		try {

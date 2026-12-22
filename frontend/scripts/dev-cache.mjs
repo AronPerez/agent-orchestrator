@@ -3,13 +3,14 @@
 // a checkout with copy-on-write clones. Node built-ins only: dev-warm runs
 // before node_modules exists.
 import { spawnSync } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import {
 	constants,
 	cpSync,
 	existsSync,
 	lstatSync,
 	mkdirSync,
+	mkdtempSync,
 	readdirSync,
 	readFileSync,
 	readlinkSync,
@@ -21,10 +22,12 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
 // Bump to invalidate every cached output when the cache layout or keying changes.
 export const CACHE_SCHEMA = 1;
 export const KEEP_ENTRIES = 3;
+const CACHE_DIR = ".ao-cache-v2";
 
 export function buildCacheRoot(env = process.env) {
 	return overrideDir(env.AO_BUILD_CACHE_DIR) ?? path.join(homedir(), ".ao", "build-cache", "outputs");
@@ -246,11 +249,11 @@ export function absoluteSymlinks(dir) {
 }
 
 // --- Cache entries -----------------------------------------------------------
-// <root>/<name>/<key>/{output/, meta.json}. Entries are written once through a
+// <root>/.ao-cache-v2/<name>/<key>/{output/, meta.json}. Entries are written once through a
 // temporary directory and an atomic rename, then only read.
 
 export function entryDir(root, name, key) {
-	return path.join(root, name, key);
+	return path.join(root, CACHE_DIR, name, key);
 }
 
 // An entry is usable only with both its metadata and its output.
@@ -275,14 +278,17 @@ export function lookupEntry(root, name, key) {
 export function storeEntry(root, name, key, sourceDir, meta, { clone = cloneTree, omit = [], files = {} } = {}) {
 	const final = entryDir(root, name, key);
 	if (entryIsComplete(final)) return final;
-	const temp = path.join(root, name, `.tmp-${key}-${process.pid}-${Date.now()}`);
+	let temp;
 	try {
-		mkdirSync(temp, { recursive: true });
-		clone(sourceDir, path.join(temp, "output"));
-		for (const rel of omit) rmSync(path.join(temp, "output", rel), { recursive: true, force: true });
-		for (const [fileName, source] of Object.entries(files)) cpSync(source, path.join(temp, fileName));
-		writeFileSync(path.join(temp, "meta.json"), `${JSON.stringify({ name, key, createdAt: new Date().toISOString(), ...meta }, null, 2)}\n`);
 		withEntryLock(root, name, key, () => {
+			if (entryIsComplete(final)) return;
+			mkdirSync(path.dirname(final), { recursive: true });
+			temp = mkdtempSync(path.join(path.dirname(final), `.tmp-${key}-${process.pid}-`));
+			clone(sourceDir, path.join(temp, "output"));
+			for (const rel of omit) rmSync(path.join(temp, "output", rel), { recursive: true, force: true });
+			for (const [fileName, source] of Object.entries(files)) cpSync(source, path.join(temp, fileName));
+			writeFileSync(path.join(temp, "meta.json"), `${JSON.stringify({ name, key, createdAt: new Date().toISOString(), ...meta }, null, 2)}\n`);
+
 			if (entryIsComplete(final)) {
 				// Another checkout finished the same key while this one cloned: keep
 				// theirs, readers may already be cloning from it.
@@ -295,7 +301,7 @@ export function storeEntry(root, name, key, sourceDir, meta, { clone = cloneTree
 			renameSync(temp, final);
 		});
 	} catch (error) {
-		rmSync(temp, { recursive: true, force: true });
+		if (temp) rmSync(temp, { recursive: true, force: true });
 		// Another checkout stored the same key first: theirs is equivalent.
 		if (entryIsComplete(final)) return final;
 		throw error;
@@ -303,102 +309,28 @@ export function storeEntry(root, name, key, sourceDir, meta, { clone = cloneTree
 	return final;
 }
 
-// Publishing and quarantining an entry happen under a per-key lock, so the
+// Publishing and quarantining an entry happen under a cache lock, so the
 // completeness check and the rename that follows it see the same entry: no
 // checkout can move or replace an entry another just published. Readers never
 // take the lock. Entries are never deleted here: a bad one is renamed aside (a
 // .tmp- name that pruning removes after an hour), since a reader in another
 // checkout may still be cloning from it.
 const LOCK_WAIT_MS = 30_000;
-const LOCK_STALE_MS = 60_000;
-
-// The lock is a directory holding an owner token. Taking over a stale lock and
-// releasing a lock are both ownership-safe: a waiter only ever removes the
-// exact abandoned lock it saw, and an owner only removes a lock that still
-// holds its own token.
-export function withEntryLock(root, name, key, fn, { waitMs = LOCK_WAIT_MS, staleMs = LOCK_STALE_MS } = {}) {
-	const lock = path.join(root, name, `.tmp-lock-${key}`);
-	const token = `${process.pid}-${randomUUID()}`;
+// Keep this database outside pruned directories: removing it can split the lock.
+export function withEntryLock(root, _name, _key, fn, { waitMs = LOCK_WAIT_MS } = {}) {
+	const lock = path.join(root, CACHE_DIR, ".lock.sqlite");
 	mkdirSync(path.dirname(lock), { recursive: true });
-	const deadline = Date.now() + waitMs;
-	for (;;) {
-		try {
-			mkdirSync(lock);
-			writeFileSync(path.join(lock, "owner"), token);
-			break;
-		} catch (error) {
-			if (error?.code !== "EEXIST") throw error;
-		}
-		let held;
-		try {
-			held = statSync(lock);
-		} catch {
-			continue; // Released between the two calls: try again.
-		}
-		// Held far longer than any publish takes: its owner died. Take it over.
-		if (Date.now() - held.mtimeMs > staleMs) {
-			takeOverStaleLock(lock, { ino: held.ino, owner: readOwner(lock) });
-			continue;
-		}
-		if (Date.now() > deadline) throw new Error(`timed out waiting for the build cache lock ${lock}`);
-		Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
-	}
+	const db = new DatabaseSync(lock, { timeout: waitMs });
 	try {
+		db.exec("BEGIN EXCLUSIVE");
 		return fn();
 	} finally {
-		releaseLock(lock, token);
+		db.close();
 	}
-}
-
-// Rename the stale lock to a name only this waiter uses: of several waiters
-// that saw the same stale lock, exactly one rename succeeds. If what moved is
-// not that lock (it was released and a new owner took the path in between),
-// put it straight back. The lock is identified by its inode and its owner
-// token together: Linux reuses a freed inode number at once, so a replacement
-// can carry the stale lock's inode, but never its token.
-export function takeOverStaleLock(lock, stale) {
-	const aside = `${lock}-stale-${process.pid}-${randomUUID()}`;
-	try {
-		renameSync(lock, aside);
-	} catch {
-		return; // Another waiter moved it first, or it was released.
-	}
-	let moved;
-	try {
-		moved = statSync(aside).ino;
-	} catch {
-		return;
-	}
-	if (moved === stale.ino && readOwner(aside) === stale.owner) {
-		rmSync(aside, { recursive: true, force: true });
-		return;
-	}
-	try {
-		renameSync(aside, lock);
-	} catch {
-		// The path was taken again meanwhile. Pruning removes this .tmp- name
-		// after an hour.
-	}
-}
-
-// A lock's owner token, or null if it has none (its owner died between
-// creating the lock and writing the token).
-function readOwner(lock) {
-	try {
-		return readFileSync(path.join(lock, "owner"), "utf8");
-	} catch {
-		return null;
-	}
-}
-
-// Remove the lock only while it still carries this owner's token: if it was
-// taken over as stale, the new owner's lock stays.
-function releaseLock(lock, token) {
-	if (readOwner(lock) === token) rmSync(lock, { recursive: true, force: true });
 }
 
 function asidePath(root, name, key) {
-	return path.join(root, name, `.tmp-stale-${key}-${process.pid}-${Date.now()}`);
+	return path.join(root, CACHE_DIR, name, `.tmp-stale-${key}-${process.pid}-${Date.now()}`);
 }
 
 // Move an entry the caller found unusable (say its output lost a file) out of
@@ -423,18 +355,20 @@ export function entriesToPrune(entries, keep = KEEP_ENTRIES, now = Date.now()) {
 }
 
 export function pruneEntries(root, name, keep = KEEP_ENTRIES) {
-	const dir = path.join(root, name);
-	let entries;
-	try {
-		entries = readdirSync(dir, { withFileTypes: true })
-			.filter((entry) => entry.isDirectory())
-			.map((entry) => ({ name: entry.name, mtimeMs: statSync(path.join(dir, entry.name)).mtimeMs }));
-	} catch {
-		return [];
-	}
-	const removed = entriesToPrune(entries, keep);
-	for (const entryName of removed) rmSync(path.join(dir, entryName), { recursive: true, force: true });
-	return removed;
+	return withEntryLock(root, name, "", () => {
+		const dir = path.dirname(entryDir(root, name, "placeholder"));
+		let entries;
+		try {
+			entries = readdirSync(dir, { withFileTypes: true })
+				.filter((entry) => entry.isDirectory())
+				.map((entry) => ({ name: entry.name, mtimeMs: statSync(path.join(dir, entry.name)).mtimeMs }));
+		} catch {
+			return [];
+		}
+		const removed = entriesToPrune(entries, keep);
+		for (const entryName of removed) rmSync(path.join(dir, entryName), { recursive: true, force: true });
+		return removed;
+	});
 }
 
 // --- Stamps --------------------------------------------------------------------

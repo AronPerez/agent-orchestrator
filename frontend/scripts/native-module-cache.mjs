@@ -11,7 +11,7 @@ import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
-import { buildCacheRoot, entryDir, lookupEntry, pruneEntries, storeEntry } from "./dev-cache.mjs";
+import { buildCacheRoot, entryDir, lookupEntry, pruneEntries, storeEntry, withEntryLock } from "./dev-cache.mjs";
 
 export const CACHE_NAME = "better-sqlite3";
 
@@ -177,9 +177,14 @@ function storeBuild(cacheRoot, key, releaseDir, meta, log) {
 	}
 }
 
-function discardEntry(cacheRoot, key, log) {
+function discardEntry(cacheRoot, key, releaseDir, log) {
 	try {
-		rmSync(entryDir(cacheRoot, CACHE_NAME, key), { recursive: true, force: true });
+		withEntryLock(cacheRoot, CACHE_NAME, key, () => {
+			const cached = join(entryDir(cacheRoot, CACHE_NAME, key), "output");
+			if (CACHED_FILES.every((file) => readFileSync(join(cached, file)).equals(readFileSync(join(releaseDir, file))))) {
+				rmSync(entryDir(cacheRoot, CACHE_NAME, key), { recursive: true, force: true });
+			}
+		});
 	} catch (error) {
 		log(`better-sqlite3: warning: could not remove the bad cache entry (${error.message}).`);
 	}
@@ -240,7 +245,7 @@ export async function prepareBetterSqlite3({
 		}
 		if (restored) {
 			log(`better-sqlite3: the cached build did not load under Electron ${electronVersion}; discarding it.`);
-			discardEntry(cacheRoot, key, log);
+			discardEntry(cacheRoot, key, releaseDir, log);
 		}
 	}
 
