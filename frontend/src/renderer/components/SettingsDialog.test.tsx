@@ -63,6 +63,9 @@ vi.mock("./ProjectSettingsForm", () => ({
 			>
 				Trigger failed save
 			</button>
+			<button type="button" onClick={() => onSaveState?.({ phase: "failed", error: "Conflict", reload: () => onSaveState?.({ phase: "idle" }) })}>
+				Trigger conflict
+			</button>
 			<button type="button" onClick={() => onSaveState?.({ phase: "saved" })}>
 				Complete save
 			</button>
@@ -362,6 +365,17 @@ describe("SettingsDialog", () => {
 
 		await userEvent.click(await screen.findByRole("button", { name: "Trigger failed save" }));
 		expect(await screen.findByRole("alert")).toHaveTextContent("Display name must be 100 characters or fewer");
+	});
+
+	it("offers Reload for a conflict and Retry for other save failures", async () => {
+		useUiStore.getState().openProjectSettings("proj-1");
+		renderSettingsDialog();
+		await userEvent.click(await screen.findByRole("button", { name: "Trigger failed save" }));
+		expect(screen.getByRole("button", { name: "Retry" })).toBeVisible();
+		await userEvent.click(screen.getByRole("button", { name: "Trigger conflict" }));
+		expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+		await userEvent.click(screen.getByRole("button", { name: "Reload" }));
+		expect(screen.queryByText("Conflict")).not.toBeInTheDocument();
 	});
 
 	it("in Orchestrator V2 titles every project's settings as an orchestrator's and adds a Pull requests page", async () => {

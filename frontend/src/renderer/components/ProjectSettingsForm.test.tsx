@@ -113,6 +113,7 @@ function TestProjectSettings({
 		<>
 			<ProjectSettingsForm projectId={projectId} section={section} onSaveState={setSaveState} asOrchestrator={asOrchestrator} />
 			{saveState.error && <span>{saveState.error}</span>}
+			{saveState.reload && <button type="button" onClick={saveState.reload}>Reload</button>}
 			{saveState.phase === "saved" && <span>{"Saved"}</span>}
 			{saveState.replacementError && <span>{`Orchestrator restart failed: ${saveState.replacementError}`}</span>}
 		</>
@@ -1464,6 +1465,34 @@ describe("ProjectSettingsForm", () => {
 		expect((await screen.findAllByText(/settings changed elsewhere/i))[0]).toBeVisible();
 		await new Promise((resolve) => setTimeout(resolve, 900));
 		expect(putMock).toHaveBeenCalledTimes(1);
+	});
+
+	it("reloads a conflicted draft only after the user asks and uses the new revision", async () => {
+		const project = { id: "proj-1", name: "Project One", kind: "single_repo", path: "/repo/project-one", repo: "", configRevision: "A", config: { worker: { agent: "codex" }, orchestrator: { agent: "claude-code" }, defaultBranch: "main", autonomy: { mode: "on" } } };
+		const fresh = { ...project, configRevision: "B", config: { ...project.config, defaultBranch: "fresh", autonomy: { mode: "on", reserved: ["credentials", "other"] } } };
+		mockProject(project);
+		putMock.mockResolvedValue({ error: { code: "PROJECT_CONFIG_CHANGED", message: "conflict" } });
+		renderSettings("proj-1", undefined, "general");
+		const input = await beginEdit("Default branch");
+		await userEvent.clear(input);
+		await userEvent.type(input, "draft{Enter}");
+		await screen.findAllByText(/settings changed elsewhere/i);
+		const previousGet = getMock.getMockImplementation()!;
+		getMock.mockImplementation(async (path: string, ...args: unknown[]) => path === "/api/v1/projects/{id}" ? { error: { code: "OFFLINE", message: "offline" } } : previousGet(path, ...args));
+		expect(screen.getByText("draft")).toBeVisible();
+		await userEvent.click(screen.getByRole("button", { name: "Reload" }));
+		await waitFor(() => expect(getMock).toHaveBeenCalledWith("/api/v1/projects/{id}", expect.anything()));
+		expect(screen.getByText("draft")).toBeVisible();
+		mockProject(fresh);
+		await userEvent.click(screen.getByRole("button", { name: "Reload" }));
+		await screen.findByText("fresh");
+		expect(screen.queryByText("draft")).not.toBeInTheDocument();
+		putMock.mockResolvedValue({ data: { project: fresh } });
+		const prefix = await beginEdit("Session prefix");
+		await userEvent.type(prefix, "next{Enter}");
+		await waitFor(() => expect(putMock).toHaveBeenCalledTimes(2));
+		expect(putMock.mock.calls[1][1].body.baseRevision).toBe("B");
+		expect(putMock.mock.calls[1][1].body.config.autonomy.reserved).toEqual(["credentials", "other"]);
 	});
 
 	it("does not retry a request rejected by an older daemon without its revision", async () => {

@@ -1,7 +1,7 @@
 import { apiErrorException } from "../lib/api-error-exception";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ProjectSettingsSection as SettingsSection } from "@aoagents/product-ui";
 import type { components } from "../../api/schema";
 import { useAgentReadinessQuery, useEnsureAgentReadiness } from "../hooks/useAgentReadinessQuery";
@@ -58,6 +58,7 @@ export type ProjectSettingsSaveState = {
 	/** The draft is dirty but cannot be saved as it stands (e.g. an invalid name). */
 	unsaveable?: boolean;
 	retry?: () => void;
+	reload?: () => void;
 };
 
 type ProjectSettingsFormProps = {
@@ -87,6 +88,12 @@ function LocalProjectSettingsAdapter({
 	const { t } = useTranslation();
 	const queryClient = useQueryClient();
 	const { query, hostConnected } = useProjectSettingsQuery(projectId, hostId);
+	const [reloadVersion, setReloadVersion] = useState(0);
+	const reload = useCallback(() => {
+		void query.refetch().then((result) => {
+			if (!result.isError && result.data) setReloadVersion((version) => version + 1);
+		});
+	}, [query.refetch]);
 	useEffect(() => {
 		if (!hostConnected) onSaveState?.({ phase: "idle" });
 	}, [hostConnected, onSaveState]);
@@ -101,8 +108,9 @@ function LocalProjectSettingsAdapter({
 			) : query.data ? (
 				<div hidden={!hostConnected}>
 				<SettingsBody
-					key={refKey({ host: hostId ?? LOCAL_HOST, id: projectId })}
-					project={query.data}
+					key={`${refKey({ host: hostId ?? LOCAL_HOST, id: projectId })}:${reloadVersion}`}
+					project={queryClient.getQueryData<Project>(projectQueryKey(projectId, hostId)) ?? query.data}
+					onReload={reload}
 					onSaved={() =>
 						queryClient.invalidateQueries({ queryKey: workspaceQueryKeyForHost(hostId) }).catch(() => {
 							// Saving succeeds even if the cache refresh fails.
@@ -121,12 +129,13 @@ function LocalProjectSettingsAdapter({
 	);
 }
 
-function SettingsBody({ project, projectId, hostId, hostConnected, onSaved, section = "general", onSaveState, asOrchestrator }: {
+function SettingsBody({ project, projectId, hostId, hostConnected, onSaved, onReload, section = "general", onSaveState, asOrchestrator }: {
 	project: Project;
 	projectId: string;
 	hostId?: string;
 	hostConnected: boolean;
 	onSaved: () => Promise<void>;
+	onReload: () => void;
 	section?: ProjectSettingsSection;
 	onSaveState?: (state: ProjectSettingsSaveState) => void;
 	asOrchestrator: boolean;
@@ -372,7 +381,7 @@ function SettingsBody({ project, projectId, hostId, hostConnected, onSaved, sect
 		details={[{ label: t(asOrchestrator ? "settings.orchestrator.path" : "settings.project.path"), value: project.path, href: hostId ? undefined : `file://${encodeURI(project.path)}` }, { label: t("settings.project.repo"), value: project.repo || "—", href: project.repo ? repositoryHref(project.repo) : undefined }]}
 		workspaceRepos={project.kind === "workspace" ? project.workspaceRepos ?? [] : undefined} repository={project.repo}
 		modelScope={() => projectId} defaultReviewer={(draft) => WORKER_DEFAULT_REVIEWERS[draft.workerAgent] ?? "claude-code"}
-		reviewerWarning={reviewerTrustWarning} intakeWarning={otherIntake.length ? t("settings.project.intakeElsewhere", { computers: otherIntake.join(", ") }) : undefined} save={save} saveUnchanged onSaveState={onSaveState}
+		reviewerWarning={reviewerTrustWarning} intakeWarning={otherIntake.length ? t("settings.project.intakeElsewhere", { computers: otherIntake.join(", ") }) : undefined} save={save} saveUnchanged onSaveState={onSaveState} onReload={onReload}
 		modelHostId={hostId}
 		decisionKinds={decisionKinds}
 		repositories={asOrchestrator && workspace ? <OrchestratorReposSettings workspace={workspace} name={project.identity?.name ?? project.name} color={project.identity?.color} target={hostId ? { hostId } : {}} /> : undefined}

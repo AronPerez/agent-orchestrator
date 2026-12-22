@@ -112,7 +112,7 @@ const roleFields: Record<ProjectSettingsRole, RoleFields> = {
 
 // Both persistence adapters render this page. Drafts, validation, autosave and
 // common controls live here so a UI change applies to local and Cloud projects.
-export function ProjectSettingsEditor({ initialValues, section, capabilities, details, workspaceRepos, repository, renderAgent, defaultReviewer = () => "", modelScope, modelHostId, defaultPermissions, cloudOrgId, reviewerWarning, autoReviewDescription, intakeDescription, save, onSaveState, saveUnchanged = false, disabled = false, generalExtra, repositories, intakeWarning, decisionKinds, refreshOrchestratorDefaults = false }: {
+export function ProjectSettingsEditor({ onReload, initialValues, section, capabilities, details, workspaceRepos, repository, renderAgent, defaultReviewer = () => "", modelScope, modelHostId, defaultPermissions, cloudOrgId, reviewerWarning, autoReviewDescription, intakeDescription, save, onSaveState, saveUnchanged = false, disabled = false, generalExtra, repositories, intakeWarning, decisionKinds, refreshOrchestratorDefaults = false }: {
 	initialValues: ProjectSettingsDraft;
 	section: SettingsSection;
 	capabilities: Capabilities;
@@ -137,6 +137,7 @@ export function ProjectSettingsEditor({ initialValues, section, capabilities, de
 	/** The saved baseline stays authoritative while project queries catch up. */
 	save: (values: ProjectSettingsDraft, baseline: ProjectSettingsDraft) => Promise<{ values?: ProjectSettingsDraft; replacementError?: string | null }>;
 	onSaveState?: (state: ProjectSettingsSaveState) => void;
+	onReload?: () => void;
 	saveUnchanged?: boolean;
 	/** Follow Chat choices without overwriting an edited orchestrator selection. */
 	refreshOrchestratorDefaults?: boolean;
@@ -276,8 +277,8 @@ export function ProjectSettingsEditor({ initialValues, section, capabilities, de
 		return () => window.clearTimeout(timeout);
 	}, [mutation.isPending]);
 	useEffect(() => {
-		onSaveState?.({ phase: error ? "failed" : mutation.isPending ? showSaving ? "saving" : "pending" : dirty && !intakeIncomplete ? "pending" : didSave ? "saved" : "idle", dirty: dirty && !intakeIncomplete, requestPending: mutation.isPending, error, replacementError });
-	}, [dirty, didSave, error, intakeIncomplete, mutation.isPending, onSaveState, replacementError, showSaving]);
+		onSaveState?.({ phase: error ? "failed" : mutation.isPending ? showSaving ? "saving" : "pending" : dirty && !intakeIncomplete ? "pending" : didSave ? "saved" : "idle", dirty: dirty && !intakeIncomplete, requestPending: mutation.isPending, error, replacementError, reload: conflicted ? onReload : undefined });
+	}, [conflicted, dirty, didSave, error, intakeIncomplete, mutation.isPending, onReload, onSaveState, replacementError, showSaving]);
 	useEffect(() => {
 		if (!didSave) return;
 		const timeout = window.setTimeout(() => setDidSave(false), 1800);
@@ -389,6 +390,7 @@ export function ProjectSettingsEditor({ initialValues, section, capabilities, de
 			</>}
 		</fieldset>
 		{error && !onSaveState && <p role="alert" className="px-(--settings-row-inset) text-xs text-error">{error}</p>}
+		{conflicted && onReload && !onSaveState && <Button type="button" variant="link" onClick={onReload}>{t("files.reload")}</Button>}
 		{!onSaveState && <div className="flex justify-end"><Button type="submit" loading={mutation.isPending} loadingLabel={t("settings.project.saving")} disabled={!dirty}>{t("files.saveFile")}</Button></div>}
 	</ProjectSettingsFormView>;
 }
