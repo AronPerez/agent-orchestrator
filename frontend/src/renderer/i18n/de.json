@@ -1420,6 +1420,8 @@
 	"editor.copyPath": "Pfad kopieren",
 	"inspector.activity": "Aktivität",
 	"inspector.goal": "Ziel",
+	"decisions.sessionsAffected_one": "{{count}} Sitzung betroffen",
+	"decisions.sessionsAffected_other": "{{count}} Sitzungen betroffen",
 	"inspector.openDecision": "Entscheidung öffnen",
 	"inspector.waitingFor": "Wartet auf {{session}}",
 	"inspector.agent": "Agent",

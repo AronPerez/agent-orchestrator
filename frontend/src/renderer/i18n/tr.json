@@ -1377,6 +1377,8 @@
 	"editor.copyPath": "Yolu kopyalayın",
 	"inspector.activity": "Etkinlik",
 	"inspector.goal": "Hedef",
+	"decisions.sessionsAffected_one": "{{count}} oturum etkilendi",
+	"decisions.sessionsAffected_other": "{{count}} oturum etkilendi",
 	"inspector.openDecision": "Kararı aç",
 	"inspector.waitingFor": "{{session}} bekleniyor",
 	"inspector.agent": "Aracı",

@@ -1416,6 +1416,8 @@
 	"editor.copyPath": "Copy path",
 	"inspector.activity": "Activity",
 	"inspector.goal": "Goal",
+	"decisions.sessionsAffected_one": "{{count}} session affected",
+	"decisions.sessionsAffected_other": "{{count}} sessions affected",
 	"inspector.openDecision": "Open decision",
 	"inspector.waitingFor": "Waiting for {{session}}",
 	"inspector.agent": "Agent",
