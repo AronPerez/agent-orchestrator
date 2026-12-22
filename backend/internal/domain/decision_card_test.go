@@ -179,3 +179,52 @@ func TestResultDecisionCardHasNoEmptyDescriptionOrRecommendation(t *testing.T) {
 		t.Fatalf("detail=%s", raw)
 	}
 }
+
+func TestDecisionCardReviewedHead(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		result *DecisionResult
+		line   string
+	}{
+		{"passed", &DecisionResult{WorkspaceRevision: "rev", Repositories: []WorkspaceRepositoryCommit{{Name: "__root__", Commit: "3f9c2ab123456789"}}, VerificationState: ReportVerificationPassed}, "Reviewed head: 3f9c2ab · Verified"},
+		{"no check", &DecisionResult{WorkspaceRevision: "rev", Repositories: []WorkspaceRepositoryCommit{{Name: "__root__", Commit: "3f9c2ab123456789"}}}, "Reviewed head: 3f9c2ab"},
+		{"multiple", &DecisionResult{WorkspaceRevision: "rev", Repositories: []WorkspaceRepositoryCommit{{Name: "__root__", Commit: "3f9c2ab123456789"}, {Name: "library", Commit: "9a1b2c3123456789"}}, VerificationState: ReportVerificationPassed}, "Reviewed head: Main repository 3f9c2ab, library 9a1b2c3 · Verified"},
+		{"unknown", &DecisionResult{WorkspaceRevision: "rev"}, "Reviewed head: Unknown"},
+		{"no result", nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			call := cardTestCall()
+			call.Raised.Result = tc.result
+			raw, err := DecisionCardDetail(call)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var detail struct {
+				WorkspaceRevision string `json:"workspaceRevision"`
+				Schema            struct {
+					Properties map[string]struct {
+						Description string `json:"description"`
+					} `json:"properties"`
+				} `json:"schema"`
+			}
+			if err := json.Unmarshal(raw, &detail); err != nil {
+				t.Fatal(err)
+			}
+			q, _ := DecisionCardFields(call.ID)
+			want := call.Raised.Title + "\n\n" + call.Raised.Context
+			if tc.line != "" {
+				want += "\n\n" + tc.line
+			}
+			want += "\n\nRecommended because: " + call.Raised.RecommendWhy
+			if got := detail.Schema.Properties[q].Description; got != want {
+				t.Fatalf("description = %q, want %q", got, want)
+			}
+			if tc.result != nil && detail.WorkspaceRevision != tc.result.WorkspaceRevision {
+				t.Fatalf("revision = %q", detail.WorkspaceRevision)
+			}
+			if tc.result == nil && strings.Contains(string(raw), "workspaceRevision") {
+				t.Fatalf("unexpected revision: %s", raw)
+			}
+		})
+	}
+}
