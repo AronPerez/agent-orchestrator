@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, type KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
-import { List, ListChecks } from "@/components/app-icons";
+import { List } from "@/components/app-icons";
 import { useDecisionDetail } from "../hooks/useDecisionInbox";
 import { formatDecisionCount } from "../lib/decisions-route";
 import type { DecisionCall } from "../lib/decision-inbox";
@@ -18,27 +18,19 @@ export type DecisionTabStripProps = {
 	needsYou: { count: number; active: boolean };
 	onSelectNeedsYou: () => void;
 	list: { active: boolean; onSelect: () => void };
-	/** Undefined selects the board. */
+	/** Select a kept decision. */
 	onSelect: (id: string | undefined) => void;
 	onClose: (id: string) => void;
-	/** What the board knows of a call, shown until its own record loads. */
+	/** What the collection knows of a call, shown until its own record loads. */
 	fallback: (id: string) => Pick<DecisionCall, "title" | "state"> | undefined;
 };
 
 const tabClass = "inline-flex h-6.5 min-w-0 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground hover:bg-interactive-hover hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring data-[active=true]:bg-interactive-active data-[active=true]:text-foreground";
 
-/**
- * The Decisions page's tabs: what needs the person first, then Board and List, then
- * one tab per decision kept open. Choosing a decision's tab fills the page with it; the board's tab
- * brings the board back. Arrow keys move along the strip, Enter chooses, and
- * Delete closes the decision in focus. The board's tab stays put while the
- * decisions' tabs scroll sideways once there are more than fit.
- */
 export function DecisionTabStrip({ ids, activeId, needsYou, list, onSelectNeedsYou, onSelect, onClose, fallback }: DecisionTabStripProps) {
 	const { t } = useTranslation();
 	const stripRef = useRef<HTMLDivElement>(null);
 	const closePrefix = useId();
-	const boardActive = activeId === undefined && !needsYou.active && !list.active;
 	const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
 		const tabs = [...(stripRef.current?.querySelectorAll<HTMLElement>("[role='tab']") ?? [])];
 		const index = tabs.indexOf(event.target as HTMLElement);
@@ -61,8 +53,7 @@ export function DecisionTabStrip({ ids, activeId, needsYou, list, onSelectNeedsY
 	};
 	const close = (id: string) => {
 		// When focus is on the tab that closes, or its button, it moves to the tab
-		// before it rather than falling off the page. The page takes it to the
-		// board when the strip goes with its last tab.
+		// before it rather than falling off the page.
 		const strip = stripRef.current;
 		if (strip?.contains(document.activeElement)) {
 			const tabs = [...strip.querySelectorAll<HTMLElement>("[role='tab']")];
@@ -91,17 +82,6 @@ export function DecisionTabStrip({ ids, activeId, needsYou, list, onSelectNeedsY
 				<DecisionStateDot state="needs_you" />
 				{t("decisions.state.needsYou")}
 				{needsYou.count > 0 ? <>{" "}<span className="tabular-nums text-status-needs-you">{formatDecisionCount(needsYou.count)}</span></> : null}
-			</Pressable>
-			<Pressable
-				role="tab"
-				aria-selected={boardActive}
-				data-active={boardActive}
-				tabIndex={boardActive ? 0 : -1}
-				onClick={() => onSelect(undefined)}
-				className={cn(tabClass, "shrink-0")}
-			>
-				<ListChecks aria-hidden="true" className="size-icon-sm" />
-				{t("decisions.tabs.board")}
 			</Pressable>
 			<Pressable
 				role="tab"

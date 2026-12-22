@@ -26,9 +26,11 @@ type DecisionListProps = {
 	sync?: DecisionSyncStatus;
 	onFilter: (lane?: DecisionLane) => void;
 	onSelect: (id: string) => void;
+	onKeep: (id: string) => void;
+	keptIds: ReadonlySet<string>;
 };
 
-export function DecisionList({ model, selectedId, filter, now, sync, onFilter, onSelect }: DecisionListProps) {
+export function DecisionList({ model, selectedId, filter, now, sync, onFilter, onSelect, onKeep, keptIds }: DecisionListProps) {
 	const { t } = useTranslation();
 	const allStatesLabel = t("decisions.list.allStates");
 	const hint = useId();
@@ -101,7 +103,7 @@ export function DecisionList({ model, selectedId, filter, now, sync, onFilter, o
 				</div>
 			) : (
 				<>
-					<p id={hint} className="sr-only">{t("decisions.keyboardHint")}</p>
+					<p id={hint} className="sr-only">{t("decisions.keyboardHint")} {t("decisions.tabs.keepHint")}</p>
 					<ul
 						ref={list}
 						aria-label={t("decisions.tabs.list")}
@@ -118,6 +120,8 @@ export function DecisionList({ model, selectedId, filter, now, sync, onFilter, o
 									now={now}
 									sync={sync}
 									selected={selectedId === card.id}
+									kept={keptIds.has(card.id)}
+									onKeep={onKeep}
 									tabStop={card.id === tabStop}
 									onFocus={setFocused}
 									onSelect={onSelect}
@@ -131,12 +135,14 @@ export function DecisionList({ model, selectedId, filter, now, sync, onFilter, o
 	);
 }
 
-function DecisionRow({ card, showHostId, now, sync, selected, tabStop, onFocus, onSelect }: {
+function DecisionRow({ card, showHostId, now, sync, selected, kept, tabStop, onFocus, onSelect, onKeep }: {
 	card: DecisionCardModel;
 	showHostId: boolean;
 	now: number;
 	sync?: DecisionSyncStatus;
 	selected: boolean;
+	kept: boolean;
+	onKeep: (id: string) => void;
 	tabStop: boolean;
 	onFocus: (id: string) => void;
 	onSelect: (id: string) => void;
@@ -159,13 +165,22 @@ function DecisionRow({ card, showHostId, now, sync, selected, tabStop, onFocus, 
 	return (
 		<Pressable
 			data-decision-row={card.id}
+			data-kept={kept || undefined}
 			aria-current={selected || undefined}
 			tabIndex={tabStop ? 0 : -1}
 			onFocus={() => onFocus(card.id)}
 			onClick={() => onSelect(card.id)}
+			onDoubleClick={() => onKeep(card.id)}
+			onKeyDown={(event) => {
+				if (event.key === "Enter" && event.shiftKey) {
+					event.preventDefault();
+					onKeep(card.id);
+				}
+			}}
 			className={cn(
 				"flex w-full min-w-0 flex-col gap-1 px-3 py-2.5 hover:bg-interactive-hover",
 				selected && "bg-interactive-active hover:bg-interactive-active",
+				kept && "outline outline-border-strong -outline-offset-1",
 			)}
 		>
 			<span className="flex w-full flex-wrap items-center justify-between gap-x-2 text-caption text-muted-foreground">
