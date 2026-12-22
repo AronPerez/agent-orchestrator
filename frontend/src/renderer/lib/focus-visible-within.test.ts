@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { FOCUS_VISIBLE_WITHIN, resetFocusVisibleWithinForTests, syncFocusVisibleWithin } from "./focus-visible-within";
+import { FOCUS_BY_POINTER, FOCUS_VISIBLE_WITHIN, installFocusVisibleWithin, resetFocusVisibleWithinForTests, syncFocusVisibleWithin } from "./focus-visible-within";
+
+const press = () => document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+const key = () => document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Shift", bubbles: true }));
 
 function build() {
 	document.body.innerHTML = `<div id="row"><div id="actions"><button id="action">x</button></div></div><button id="other">y</button>`;
@@ -57,6 +60,59 @@ describe("focus-visible-within", () => {
 		other.blur();
 		syncFocusVisibleWithin();
 		expect(document.querySelectorAll(`[${FOCUS_VISIBLE_WITHIN}]`)).toHaveLength(0);
+	});
+
+	it("counts focus handed back after a press as the pointer's until the next key", () => {
+		const { row, action, other } = build();
+		focusVisible(true);
+		installFocusVisibleWithin();
+		press();
+		action.focus();
+		expect(action.hasAttribute(FOCUS_BY_POINTER)).toBe(true);
+		expect(row.hasAttribute(FOCUS_VISIBLE_WITHIN)).toBe(false);
+
+		other.focus();
+		expect(action.hasAttribute(FOCUS_BY_POINTER)).toBe(false);
+		expect(other.hasAttribute(FOCUS_BY_POINTER)).toBe(true);
+
+		action.focus();
+		key();
+		expect(action.hasAttribute(FOCUS_BY_POINTER)).toBe(false);
+		expect(row.hasAttribute(FOCUS_VISIBLE_WITHIN)).toBe(true);
+	});
+
+	it("sees the key press when a shortcut stops it before the document", () => {
+		const { action } = build();
+		focusVisible(true);
+		installFocusVisibleWithin();
+		const stop = (event: Event) => event.stopPropagation();
+		window.addEventListener("keydown", stop, true);
+		try {
+			press();
+			action.focus();
+			expect(action.hasAttribute(FOCUS_BY_POINTER)).toBe(true);
+			key();
+			expect(action.hasAttribute(FOCUS_BY_POINTER)).toBe(false);
+		} finally {
+			window.removeEventListener("keydown", stop, true);
+		}
+	});
+
+	it("keeps a pressed text field's ancestors marked", () => {
+		document.body.innerHTML = `<div id="row"><input id="field" /><textarea id="area"></textarea><input id="check" type="checkbox" /></div>`;
+		focusVisible(true);
+		installFocusVisibleWithin();
+		const row = document.getElementById("row")!;
+		for (const id of ["field", "area"]) {
+			press();
+			document.getElementById(id)!.focus();
+			expect(row.hasAttribute(FOCUS_VISIBLE_WITHIN)).toBe(true);
+			expect(document.querySelectorAll(`[${FOCUS_BY_POINTER}]`)).toHaveLength(0);
+		}
+		press();
+		document.getElementById("check")!.focus();
+		expect(row.hasAttribute(FOCUS_VISIBLE_WITHIN)).toBe(false);
+		expect(document.getElementById("check")!.hasAttribute(FOCUS_BY_POINTER)).toBe(true);
 	});
 
 	it("lets go of the old ancestors when the focused element is removed", () => {
