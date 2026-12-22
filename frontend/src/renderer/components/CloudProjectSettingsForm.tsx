@@ -499,7 +499,7 @@ function CloudAgentPicker({ role, draft, value, disabled, onChange }: ProjectAge
 		// reviewer can follow the worker agent's default.
 		options={role === "reviewer" ? [{ value: "", label: t("settings.cloudProject.sessionAgent") }, ...agents] : agents}
 		triggerClassName="w-fit" menuClassName="settings-agent-menu-surface" menuItemClassName="settings-agent-menu-item"
-		renderMenuItem={(option, selected) => <AgentSelectMenuItem agentId={option.value || undefined} label={option.label} selected={selected} />}
+		renderMenuItem={(option, selected) => <AgentSelectMenuItem agentId={option.value || undefined} label={option.label} selected={selected} showCheck={false} />}
 		onChange={onChange} />;
 }
 

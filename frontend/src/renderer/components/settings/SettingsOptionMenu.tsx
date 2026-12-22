@@ -1,4 +1,5 @@
 import { Fragment, type ReactNode, type Ref, useEffect, useRef, useState } from "react";
+import { Check } from "@/components/app-icons";
 import { useEdgeFade } from "../../hooks/useEdgeFade";
 import { useTranslation } from "react-i18next";
 import { cn } from "../../lib/utils";
@@ -164,7 +165,6 @@ export function SettingsOptionMenu<T extends string>({
 								}
 								className={cn(
 									SETTINGS_MENU_ITEM,
-									option.value === value && "bg-interactive-active text-foreground",
 									menuItemClassName,
 								)}
 							>
@@ -176,6 +176,9 @@ export function SettingsOptionMenu<T extends string>({
 										{option.label}
 									</>
 								)}
+								<span className="ml-auto flex size-icon-md shrink-0 items-center justify-center">
+									{option.value === value && <Check aria-hidden="true" className="size-icon-sm text-logo-accent!" />}
+								</span>
 							</DropdownMenuItem>
 							</Fragment>
 						))}

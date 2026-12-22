@@ -13,6 +13,7 @@ export function AgentSelectMenuItem({
 	agentId,
 	label,
 	selected,
+	showCheck = true,
 	status,
 	statusTone,
 	disabled = false,
@@ -20,6 +21,7 @@ export function AgentSelectMenuItem({
 	agentId?: string;
 	label: string;
 	selected: boolean;
+	showCheck?: boolean;
 	status?: string;
 	statusTone?: AgentStatusTone;
 	disabled?: boolean;
@@ -35,7 +37,7 @@ export function AgentSelectMenuItem({
 			{status ? (
 				<span className={cn("shrink-0 text-caption", STATUS_TONE_CLASS[statusTone ?? "muted"])}>{status}</span>
 			) : null}
-			{selected ? <Check className="size-icon-xs shrink-0 text-settings-label" aria-hidden="true" /> : null}
+			{selected && showCheck ? <Check className="size-icon-xs shrink-0 text-settings-label" aria-hidden="true" /> : null}
 		</span>
 	);
 }
