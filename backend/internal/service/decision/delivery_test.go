@@ -14,6 +14,9 @@ import (
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
+	"github.com/aoagents/agent-orchestrator/backend/internal/service/decisionsync"
+	"github.com/aoagents/agent-orchestrator/backend/internal/service/decisionsync/ledgertest"
+	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/sqlitetest"
 	"github.com/aoagents/agent-orchestrator/backend/internal/workspacesnapshot"
 )
 
@@ -1483,6 +1486,100 @@ func TestResultDeliveryFreshness(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+type olderResultDeliveryStore struct{ DeliveryStore }
+
+func (s olderResultDeliveryStore) GetDecisionCall(ctx context.Context, id string) (domain.DecisionCall, bool, error) {
+	call, found, err := s.DeliveryStore.GetDecisionCall(ctx, id)
+	call.Raised.Result = nil
+	return call, found, err
+}
+
+func (s olderResultDeliveryStore) ListDecisionCallsAwaitingDelivery(ctx context.Context, origin string) ([]domain.DecisionCall, error) {
+	calls, err := s.DeliveryStore.ListDecisionCallsAwaitingDelivery(ctx, origin)
+	for i := range calls {
+		calls[i].Raised.Result = nil
+	}
+	return calls, err
+}
+
+func TestCopiedOlderInstallationDeliversResultAfterIdentityConflict(t *testing.T) {
+	ctx := context.Background()
+	newer, older := newDecisionService(t), newDecisionService(t)
+	if newer.epic != older.epic {
+		t.Fatal("copied installations must have the same session IDs")
+	}
+	newer.service.store = &resultTestStore{Store: newer.store, report: domain.ReportRecord{ID: "rpt_test", SessionID: newer.w1, State: domain.ReportDone}, latest: domain.SessionDoneReport{ID: "rpt_test"}}
+	newer.service.workspaceSnapshot = func(context.Context, string, []domain.SessionWorktreeRecord) (string, error) { return "v1", nil }
+	input := validRaiseInput()
+	input.ResultReportID, input.Options = "rpt_test", nil
+	call, err := newer.service.Raise(ctx, Actor{Session: newer.epic}, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer := sqlitetest.MustOpen(t)
+	for _, store := range []interface {
+		ApplyDecisionEntries(context.Context, string, []domain.DecisionEntry, time.Time) (domain.DecisionApplyResult, error)
+	}{older.store, peer} {
+		if result, err := store.ApplyDecisionEntries(ctx, "h_a", *newer.appended, *newer.now); err != nil || result.Applied != 1 {
+			t.Fatalf("copy raised call: %+v, %v", result, err)
+		}
+	}
+	for _, fork := range []struct {
+		store DeliveryStore
+		id    string
+	}{{newer.store, "dent_new_fork"}, {older.store, "dent_old_fork"}} {
+		_, _, err := fork.store.AppendDecisionEntry(ctx, domain.DecisionEntry{ID: fork.id, Origin: "h_a", CallID: call.ID, Kind: "future", Payload: []byte(`{}`), AuthorKind: domain.DecisionAuthorSystem, WrittenAt: *newer.now}, *newer.now)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	newEntries, err := newer.store.ListDecisionEntries(ctx, call.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result, err := peer.ApplyDecisionEntries(ctx, "h_a", newEntries, *newer.now); err != nil || result.Applied != 1 {
+		t.Fatalf("peer receives new fork: %+v, %v", result, err)
+	}
+	raw, err := json.Marshal(domain.DecisionAnsweredPayload{Choice: domain.DecisionChoiceOption, Option: 1, SeenResultRevision: "v1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer, _, err := peer.AppendDecisionEntry(ctx, domain.DecisionEntry{ID: "dent_answer", Origin: "h_b", CallID: call.ID, Kind: domain.DecisionKindAnswered, Payload: raw, AuthorKind: domain.DecisionAuthorPerson, WrittenAt: newer.now.Add(time.Second)}, newer.now.Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := decisionsync.NewServer(decisionsync.ServerDeps{Ledger: peer, HostID: "h_b"})
+	engine := decisionsync.NewEngine(decisionsync.EngineDeps{Ledger: older.store, HostID: "h_a"})
+	if _, err := engine.Sync(ctx, "h_b", &ledgertest.DirectRemote{Server: server, CallerID: "h_a"}); err != nil {
+		t.Fatal(err)
+	}
+	conflicts, err := older.store.ListDecisionSyncConflicts(ctx)
+	if err != nil || len(conflicts) != 1 || conflicts[0].Origin != "h_a" {
+		t.Fatalf("older installation conflicts = %+v, %v", conflicts, err)
+	}
+	m := newFakeDecisionMessenger()
+	d := newTestDeliverer(olderResultDeliveryStore{older.store}, m, "h_a")
+	d.workspaceSnapshot = func(context.Context, string, []domain.SessionWorktreeRecord) (string, error) {
+		t.Fatal("older app should not check the result version")
+		return "", nil
+	}
+	if pending, err := d.RunDue(ctx); err != nil || pending != 0 || len(m.messages) != 1 || m.messages[0].entryID != answer.ID || m.messages[0].session != older.epic {
+		t.Fatalf("older delivery: pending=%d messages=%+v err=%v", pending, m.messages, err)
+	}
+	if result, err := newer.store.ApplyDecisionEntries(ctx, "h_b", []domain.DecisionEntry{answer}, newer.now.Add(time.Second)); err != nil || result.Applied != 1 {
+		t.Fatalf("newer receives answer: %+v, %v", result, err)
+	}
+	checked := newFakeDecisionMessenger()
+	newDeliverer := newTestDeliverer(newer.store, checked, "h_a")
+	newDeliverer.workspaceSnapshot = func(context.Context, string, []domain.SessionWorktreeRecord) (string, error) { return "v2", nil }
+	if pending, err := newDeliverer.RunDue(ctx); err != nil || pending != 0 || len(checked.messages) != 0 {
+		t.Fatalf("newer delivery: pending=%d messages=%+v err=%v", pending, checked.messages, err)
+	}
+	if got := getDecisionCall(t, newer, call.ID); got.Delivery != domain.DecisionDeliveryState("outdated") {
+		t.Fatalf("newer delivery state = %s, want outdated", got.Delivery)
 	}
 }
 
