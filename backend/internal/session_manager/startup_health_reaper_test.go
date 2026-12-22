@@ -26,9 +26,27 @@ func (s *failingPendingClaimListStore) ListPendingTrackerIntakeClaims(context.Co
 }
 
 type failPendingRecoveryStore struct {
+	retryStarted chan struct{}
+	retryAllowed chan struct{}
+
 	*sqlite.Store
 	failures int32
 	calls    atomic.Int32
+}
+
+func (s *failPendingRecoveryStore) GetSession(ctx context.Context, id domain.SessionID) (domain.SessionRecord, bool, error) {
+	if s.calls.Load() >= s.failures {
+		select {
+		case s.retryStarted <- struct{}{}:
+		default:
+		}
+		select {
+		case <-s.retryAllowed:
+		case <-ctx.Done():
+			return domain.SessionRecord{}, false, ctx.Err()
+		}
+	}
+	return s.Store.GetSession(ctx, id)
 }
 
 func (s *failPendingRecoveryStore) GetPendingTrackerIntakeRecovery(
@@ -108,7 +126,7 @@ func TestStartupHealthKeepsDeadTerminalOrchestratorThroughTheReaper(t *testing.T
 }
 
 func TestStartupHealthRetriesClaimLookupBeyondLivePassBeforeTheBootReaper(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	base, err := sqlite.Open(t.TempDir())
 	if err != nil {
 		t.Fatalf("open store: %v", err)
@@ -136,7 +154,10 @@ func TestStartupHealthRetriesClaimLookupBeyondLivePassBeforeTheBootReaper(t *tes
 		t.Fatalf("seed session: %v", err)
 	}
 
-	store := &failPendingRecoveryStore{Store: base, failures: 2}
+	store := &failPendingRecoveryStore{
+		Store: base, failures: 2,
+		retryStarted: make(chan struct{}, 1), retryAllowed: make(chan struct{}),
+	}
 	runtime := &fakeRuntime{} // the terminal died while AO was down
 	lcm := lifecycle.New(base, nil)
 	m := New(Deps{
@@ -150,6 +171,11 @@ func TestStartupHealthRetriesClaimLookupBeyondLivePassBeforeTheBootReaper(t *tes
 	if err := m.Reconcile(ctx); err != nil {
 		t.Fatalf("reconcile: %v", err)
 	}
+	select {
+	case <-store.retryStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("delayed retry did not reach the session read")
+	}
 	if got := store.calls.Load(); got != 2 {
 		t.Fatalf("pending claim lookups before delayed retry = %d, want both live-pass reads to fail", got)
 	}
@@ -162,6 +188,7 @@ func TestStartupHealthRetriesClaimLookupBeyondLivePassBeforeTheBootReaper(t *tes
 	if rec, ok, err := base.GetSession(ctx, "mer-1"); err != nil || !ok || rec.IsTerminated {
 		t.Fatalf("session before delayed retry: ok=%v terminated=%v err=%v", ok, rec.IsTerminated, err)
 	}
+	close(store.retryAllowed)
 	waitFor(t, "the delayed claim lookup retry", func() bool { return store.calls.Load() >= 3 })
 	waitFor(t, "the successful retry to clear the reaper fence", func() bool {
 		return !m.SessionObservationInProgress("mer-1")
