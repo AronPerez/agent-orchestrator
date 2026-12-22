@@ -352,6 +352,42 @@ describe("DecisionCallPanel", () => {
 			expect(postMock.mock.calls[0]![1].body).toEqual({ choice: "option", option: 1, onlyWhileNeedsYou: true });
 		});
 
+		it("keeps a confirmed answer blocked until its saved call appears", async () => {
+			const waiting: DecisionCall = {
+				id: "sample-pressure", link: "ao://decisions/sample-pressure", state: "needs_you", stateLabel: "Needs you",
+				title: "When should the gauge be checked?", context: "Choose a schedule.",
+				options: [{ label: "Each morning", consequence: "Check daily.", recommended: true }], links: [],
+				projectId: "gauge-lab", projectName: "Gauge lab", hostId: "host-gauge", machineLabel: "Desk",
+				ownerSessionId: "worker-gauge", ownerSessionName: "Sable", raisedAt: "2026-12-20T12:00:00Z", retired: false,
+			};
+			const saved: DecisionCall = { ...waiting, state: "in_progress", stateLabel: "In progress", choice: "option", option: 1, chosenLabel: "Each morning", delivery: "pending", standingEntryId: "answer-pressure" };
+			const serveSample = (next: DecisionCall) => getMock.mockImplementation((path: string) => Promise.resolve(path === "/api/v1/decisions"
+				? { data: { calls: [] }, response: { status: 200 } }
+				: { data: { call: next, history: [] }, response: { status: 200 } }));
+			serveSample(waiting);
+			postMock.mockImplementationOnce(() => { serveSample(saved); return Promise.resolve({ data: saved }); })
+				.mockResolvedValue({ error: { code: "DECISION_NOT_NEEDS_YOU", message: "Already answered" }, response: { status: 409 } });
+			renderPanel(waiting.id, undefined, undefined, undefined, { reviewFirstAnswer: true });
+			await userEvent.click(await screen.findByRole("button", { name: "Review Each morning, recommended" }));
+			const send = screen.getByRole("button", { name: "Send to Sable" });
+			const disabled: boolean[] = [];
+			const observer = new MutationObserver((records) => {
+				records.forEach((_record, index) => {
+					const next = records.slice(index + 1).find((item) => item.attributeName === "disabled");
+					disabled.push(next ? next.oldValue !== null : send.hasAttribute("disabled"));
+				});
+			});
+			observer.observe(send, { attributes: true, attributeFilter: ["disabled"], attributeOldValue: true });
+			send.focus();
+			await userEvent.keyboard("{Enter}{Enter}");
+			await screen.findByRole("button", { name: "Change answer" });
+			observer.disconnect();
+			expect(disabled).toContain(true);
+			expect(disabled.slice(disabled.indexOf(true) + 1)).not.toContain(false);
+			expect(postMock).toHaveBeenCalledTimes(1);
+			expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+		});
+
 		it("reviews a custom answer with a required note before sending", async () => {
 			serve(needsYou);
 			renderPanel("dec_1", undefined, undefined, undefined, { reviewFirstAnswer: true });

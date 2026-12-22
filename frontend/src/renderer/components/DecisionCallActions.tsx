@@ -102,7 +102,10 @@ export function DecisionCallActions({
 	// The latest answer from this view was confirmed; what is still pending is only the
 	// refresh of the other lists, which must not lock the receipt's own actions.
 	const [answerConfirmed, setAnswerConfirmed] = useState(false);
+	const [answerFrom, setAnswerFrom] = useState<Pick<DecisionCall, "id" | "state" | "standingEntryId">>();
+	useEffect(() => { setAnswerFrom(undefined); }, [call.id, call.state, call.standingEntryId]);
 	const busy = (answer.isPending && !answerConfirmed) || action.isPending;
+	const waitingForSavedCall = answerConfirmed && answerFrom?.id === call.id && answerFrom.state === call.state && answerFrom.standingEntryId === call.standingEntryId;
 	// The daemon may commit an answer whose response is lost. The hold is shared
 	// with the bell and outlives this panel: until a read started after the
 	// failure succeeds, sending again could deliver the answer twice.
@@ -138,7 +141,7 @@ export function DecisionCallActions({
 					reviewDraft={reviewDraft}
 					trackWaitingDraft={tracksWaitingDraft.current}
 					onReviewDraftChange={setReviewDraft}
-					busy={busy}
+					busy={busy || waitingForSavedCall}
 					unconfirmed={unconfirmed}
 					extraActions={extraActions}
 					onChange={stayHere}
@@ -148,6 +151,7 @@ export function DecisionCallActions({
 						stayHere();
 						// Only a first answer moves on; a changed one was opened on purpose.
 						awaitingFirst.current = call.state === "needs_you" && onAnswered !== undefined;
+						setAnswerFrom({ id: call.id, state: call.state, standingEntryId: call.standingEntryId });
 						setAnswerConfirmed(false);
 						answer.mutate({
 							view,
