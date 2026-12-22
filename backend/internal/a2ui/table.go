@@ -100,9 +100,6 @@ func (v *componentValidator) cell(where, kind string, cell any) {
 			return
 		}
 		v.text(where+" label", obj["label"])
-		if label, ok := obj["label"].(string); ok && v.input != nil && obj["state"] == "ready" {
-			v.input.readyCells = append(v.input.readyCells, textAt{where, label})
-		}
 	case "entity":
 		obj, ok := cell.(map[string]any)
 		if !ok {

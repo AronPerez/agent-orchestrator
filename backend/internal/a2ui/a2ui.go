@@ -108,15 +108,22 @@ func Validate(raw []byte) (Surface, error) {
 	}
 	v := &validator{}
 	lists := v.validateMessages(messages)
-	renamed, lastBatch := v.normalizeIDs(lists)
-	if lastBatch == nil {
+	renamed, ok := v.normalizeIDs(lists)
+	if !ok {
 		return Surface{}, &InvalidError{Problems: v.problems}
 	}
-	comps, input := v.validateBatches(lists, lastBatch)
+	comps := v.validateBatches(lists)
 	if len(v.problems) > 0 {
 		return Surface{}, &InvalidError{Problems: v.problems}
 	}
-	warnings := input.lint(comps)
+	warnings := lint(comps, resolvedComponents(comps, lists))
+	for _, list := range lists {
+		for _, item := range list {
+			if c, ok := item.(component); ok {
+				normalizeEnvelope(c)
+			}
+		}
+	}
 	return v.buildSurface(messages, renamed, comps, warnings)
 }
 

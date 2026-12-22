@@ -2,6 +2,7 @@ package a2ui
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -20,6 +21,56 @@ type textAt struct{ where, text string }
 type lintInput struct {
 	texts      []textAt
 	readyCells []textAt
+}
+
+func lint(comps map[string]component, final []component) []string {
+	var in lintInput
+	add := func(where string, value any) {
+		if s, ok := value.(string); ok {
+			in.texts = append(in.texts, textAt{where, s})
+		}
+	}
+	for _, c := range final {
+		id, _ := c["id"].(string)
+		name, _ := c["component"].(string)
+		where := fmt.Sprintf("component %q (%s)", id, name)
+		for _, key := range []string{"accessibility", "@accessibility"} {
+			if a, ok := c[key].(map[string]any); ok {
+				for _, field := range []string{"label", "description"} {
+					add(where+" "+key+"."+field, a[field])
+				}
+			}
+		}
+		switch name {
+		case "Text":
+			add(where+" text", c["text"])
+		case "Status", "EntityLink":
+			add(where+" label", c["label"])
+		case "Table":
+			add(where+" caption", c["caption"])
+			cols, _ := c["columns"].([]any)
+			for i, col := range cols {
+				obj, _ := col.(map[string]any)
+				add(fmt.Sprintf("%s columns[%d] label", where, i), obj["label"])
+			}
+			rows, _ := c["rows"].([]any)
+			for i, row := range rows {
+				obj, _ := row.(map[string]any)
+				for _, key := range slices.Sorted(maps.Keys(obj)) {
+					at := fmt.Sprintf("%s rows[%d].%s", where, i, key)
+					cell := obj[key]
+					add(at, cell)
+					if value, ok := cell.(map[string]any); ok {
+						add(at+" label", value["label"])
+						if label, ok := value["label"].(string); ok && value["state"] == "ready" {
+							in.readyCells = append(in.readyCells, textAt{at, label})
+						}
+					}
+				}
+			}
+		}
+	}
+	return in.lint(comps)
 }
 
 func (in lintInput) lint(comps map[string]component) []string {

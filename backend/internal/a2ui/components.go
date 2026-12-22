@@ -28,7 +28,6 @@ var (
 
 type componentValidator struct {
 	*validator
-	input *lintInput
 }
 
 type componentProperty struct {
@@ -128,7 +127,11 @@ func (v *componentValidator) component(id string, c component) {
 			v.fail("%s: %q is required", where, prop.name)
 		}
 	}
-	v.normalizeEnvelope(where, c)
+	if _, bare := c["accessibility"]; bare {
+		if _, both := c["@accessibility"]; both {
+			v.fail("%s: give accessibility once, as @accessibility", where)
+		}
+	}
 	switch name {
 	case "Table":
 		v.table(where, c)
@@ -144,11 +147,8 @@ func (v *componentValidator) component(id string, c component) {
 // names. The SDKs still read the bare names during the transition, but v1.0
 // spells them @accessibility and @catalogId. A component's catalog is always
 // the surface's, so its own catalog id is dropped.
-func (v *validator) normalizeEnvelope(where string, c component) {
+func normalizeEnvelope(c component) {
 	if bare, ok := c["accessibility"]; ok {
-		if _, both := c["@accessibility"]; both {
-			v.fail("%s: give accessibility once, as @accessibility", where)
-		}
 		c["@accessibility"] = bare
 		delete(c, "accessibility")
 	}
@@ -188,9 +188,6 @@ func (v *componentValidator) text(where string, value any) {
 		return
 	}
 	v.plain(where, s)
-	if v.input != nil {
-		v.input.texts = append(v.input.texts, textAt{where, s})
-	}
 }
 
 // dynamicString is a literal string or a binding to the data model. Function

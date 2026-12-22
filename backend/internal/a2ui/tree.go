@@ -9,13 +9,11 @@ import (
 
 // validateBatches checks each component and returns the surface's components by
 // id; a later definition of an id replaces an earlier one, as in A2UI.
-func (v *validator) validateBatches(lists [][]any, lastBatch map[string]int) (map[string]component, lintInput) {
-	comps := make(map[string]component, len(lastBatch))
-	var input lintInput
-	final := componentValidator{validator: v, input: &input}
-	replaced := componentValidator{validator: v}
+func (v *validator) validateBatches(lists [][]any) map[string]component {
+	comps := make(map[string]component)
+	check := componentValidator{validator: v}
 	validTree := true
-	for batch, list := range lists {
+	for _, list := range lists {
 		treeChanged := false
 		for i, item := range list {
 			c, ok := item.(component)
@@ -28,11 +26,7 @@ func (v *validator) validateBatches(lists [][]any, lastBatch map[string]int) (ma
 				v.fail("component %d: id must be a string of 1-%d characters", i+1, maxIDRunes)
 				continue
 			}
-			if lastBatch[id] == batch {
-				final.component(id, c)
-			} else {
-				replaced.component(id, c)
-			}
+			check.component(id, c)
 			if prev := comps[id]; prev == nil || prev["children"] != nil || c["children"] != nil {
 				treeChanged = true
 			}
@@ -44,7 +38,24 @@ func (v *validator) validateBatches(lists [][]any, lastBatch map[string]int) (ma
 			validTree = len(v.problems) == before && before < maxProblems
 		}
 	}
-	return comps, input
+	return comps
+}
+
+func resolvedComponents(comps map[string]component, lists [][]any) []component {
+	var final []component
+	seen := map[string]bool{}
+	for i := len(lists) - 1; i >= 0; i-- {
+		for j := len(lists[i]) - 1; j >= 0; j-- {
+			c, _ := lists[i][j].(component)
+			id, _ := c["id"].(string)
+			if !seen[id] && comps[id] != nil {
+				seen[id] = true
+				final = append(final, c)
+			}
+		}
+	}
+	slices.Reverse(final)
+	return final
 }
 
 // tree checks that the components form one tree from root.

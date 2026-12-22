@@ -567,6 +567,15 @@ func TestLintWarnings(t *testing.T) {
 			}
 		}
 	})
+	t.Run("final occurrence order and aliases", func(t *testing.T) {
+		raw := surface(t, `[{"id":"root","component":"Column","children":["a","b"]},{"id":"a","component":"Table","columns":[{"key":"s","label":"State","kind":"status"}],"rows":[{"s":{"state":"ready","label":"old passed"}}]},{"id":"b","component":"Table","columns":[{"key":"s","label":"State","kind":"status"}],"rows":[{"s":{"state":"ready","label":"B passed"}}]}]`, `{"version":"1.0","updateComponents":{"surfaceId":"s1","components":[{"id":"a","component":"Table","accessibility":{"label":"**new**"},"columns":[{"key":"s","label":"State","kind":"status"}],"rows":[{"s":{"state":"ready","label":"A passed"}}]}]}}`)
+		got, err := Validate(raw)
+		if err != nil || len(got.Warnings) != 3 || !strings.Contains(got.Warnings[0], `"b"`) || !strings.Contains(got.Warnings[1], `"a"`) || !strings.Contains(got.Warnings[2], "accessibility.label") {
+			t.Fatalf("warnings = %v, %v", got.Warnings, err)
+		}
+		_, err = Validate(surface(t, `[{"id":"root","component":"Text","text":3}]`, `{"version":"1.0","updateComponents":{"surfaceId":"s1","components":[{"id":"root","component":"Text","text":"valid"}]}}`))
+		wantProblem(t, err, "must be a string")
+	})
 	t.Run("caps", func(t *testing.T) {
 		for _, tc := range []struct {
 			text string

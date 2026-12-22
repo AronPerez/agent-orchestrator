@@ -14,7 +14,7 @@ var identifier = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 // "1st") into one ("pr_status", "_1st"), the rule the A2UI SDK validators
 // apply, and rewrites the child lists that name it. A new id never takes one
 // already in use.
-func (v *validator) normalizeIDs(lists [][]any) (map[string]string, map[string]int) {
+func (v *validator) normalizeIDs(lists [][]any) (map[string]string, bool) {
 	taken := map[string]bool{}
 	var odd []string
 	lastBatch := map[string]int{}
@@ -27,12 +27,12 @@ func (v *validator) normalizeIDs(lists [][]any) (map[string]string, map[string]i
 			}
 			if utf8.RuneCountInString(id) > maxIDRunes {
 				v.fail("component %d: id must be a string of 1-%d characters", i+1, maxIDRunes)
-				return nil, nil
+				return nil, false
 			}
 			for _, r := range id {
 				if r == utf8.RuneError || unicode.IsControl(r) {
 					v.fail("component %d: id contains a control character or invalid UTF-8", i+1)
-					return nil, nil
+					return nil, false
 				}
 			}
 			previous, seen := lastBatch[id]
@@ -42,7 +42,7 @@ func (v *validator) normalizeIDs(lists [][]any) (map[string]string, map[string]i
 			lastBatch[id] = batch
 			if len(lastBatch) > maxComponents {
 				v.fail("the surface has more than %d components; the limit is %d", maxComponents, maxComponents)
-				return nil, nil
+				return nil, false
 			}
 			for _, child := range childIDs(c) {
 				taken[child] = true
@@ -55,7 +55,7 @@ func (v *validator) normalizeIDs(lists [][]any) (map[string]string, map[string]i
 		}
 	}
 	if len(odd) == 0 {
-		return nil, lastBatch
+		return nil, true
 	}
 	renamed := make(map[string]string, len(odd))
 	nextSuffix := map[string]int{}
@@ -71,8 +71,6 @@ func (v *validator) normalizeIDs(lists [][]any) (map[string]string, map[string]i
 		nextSuffix[base] = n
 		taken[next] = true
 		renamed[id] = next
-		lastBatch[next] = lastBatch[id]
-		delete(lastBatch, id)
 	}
 	for _, list := range lists {
 		for _, item := range list {
@@ -92,7 +90,7 @@ func (v *validator) normalizeIDs(lists [][]any) (map[string]string, map[string]i
 			}
 		}
 	}
-	return renamed, lastBatch
+	return renamed, true
 }
 
 func identifierFor(id string) string {
