@@ -317,6 +317,7 @@ function restoredDeliveryNotice(delivery: ChatComposerDelivery | undefined, park
 /** A retained server-owned attachment; image bytes stay in durable storage. */
 export type StoredComposerAttachment = ChatDraftRetainedAttachment & { dataUrl?: string };
 export type ChatComposerHandle = {
+	submit?(): Promise<void>;
 	hasUnsavedText?(): boolean;
 	focus(): void;
 	isEmpty(): boolean;
@@ -375,11 +376,13 @@ export const ChatComposer = memo(function ChatComposer({
 	disabledPlaceholder,
 	typingLocked = false,
 	sendBlockedReason,
+	canSendDraft,
 	starting,
 	restoring = false,
 	holdAttachments,
 	onHeldAttachmentsChange,
 	attachmentsRefusal,
+	fields,
 	settings,
 	addMenuItems,
 	artifactPicker,
@@ -508,6 +511,7 @@ export const ChatComposer = memo(function ChatComposer({
 	 */
 	typingLocked?: boolean;
 	sendBlockedReason?: string;
+	canSendDraft?: () => boolean;
 	starting?: boolean;
 	restoring?: boolean;
 	/**
@@ -523,6 +527,8 @@ export const ChatComposer = memo(function ChatComposer({
 	 * this reason, and nothing is sent until they are removed.
 	 */
 	attachmentsRefusal?: string;
+	/** Drawn inside the box between the text and the toolbar, e.g. a new task's goal. */
+	fields?: ReactNode;
 	/** A contextual prompt shown before an otherwise empty conversation begins. */
 	emptyPlaceholder?: string;
 	/** A proposed next message, kept out of the draft until accepted with Tab. */
@@ -2203,6 +2209,7 @@ export const ChatComposer = memo(function ChatComposer({
 	useImperativeHandle(
 		focusRef,
 		() => ({
+			submit: () => submitRef.current(),
 			focus: focusEditor,
 			hasUnsavedText: () => Boolean(unsavedText.current),
 			isEmpty: () => !hasDraft,
@@ -2372,7 +2379,7 @@ export const ChatComposer = memo(function ChatComposer({
 
 	function submit(event?: FormEvent, forceSteer?: boolean, input?: SendInput): Promise<void> {
 		event?.preventDefault();
-		if (sendBlockedReason) return Promise.resolve();
+			if (sendBlockedReason || !durableDelivery && canSendDraft?.() === false) return Promise.resolve();
 		// Only a person's Enter or click on a new message is counted: never a held
 		// draft sent later, a repeat Enter on the message already sending, /model, /compact
 		// or saving an edit to a queued message, which sends nothing new.
@@ -2798,7 +2805,10 @@ export const ChatComposer = memo(function ChatComposer({
 				}
 			}
 		}
-		const prepared = prepareChatComposerDelivery(draftScope, {
+			if (canSendDraft && !recoveringDelivery) {
+				if (!await restoreNativePayloads() || !canSendDraft()) return;
+			}
+			const prepared = prepareChatComposerDelivery(draftScope, {
 			resetContext: sendResetContext,
 			kind: recoveringDelivery?.kind ?? (shouldSteer ? "steer" : "send"),
 			optimistic: !shouldSteer,
@@ -2866,7 +2876,7 @@ export const ChatComposer = memo(function ChatComposer({
 		let mutationFinished = false;
 		setSubmitting(true);
 		try {
-			if (!await restoreNativePayloads()) return;
+				if ((!canSendDraft || recoveringDelivery) && !await restoreNativePayloads()) return;
 			if (!isChatComposerMutationCurrent(draftScope, mutationToken)) return;
 			if (delivery.kind === "steer") {
 				if (!onSteer) throw new Error("Steering is unavailable");
@@ -3805,6 +3815,7 @@ export const ChatComposer = memo(function ChatComposer({
 					</p>
 				) : null}
 
+				{fields}
 				<div className="flex h-7 items-center gap-1">
 					<div role="group" aria-label="Message tools" className="flex min-w-0 flex-1 items-center gap-1">
 						{canAttach ? (

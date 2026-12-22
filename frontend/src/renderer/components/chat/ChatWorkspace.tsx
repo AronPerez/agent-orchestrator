@@ -874,6 +874,10 @@ export interface ChatWorkspaceProps {
 	onHeldAttachmentsChange?: ComponentProps<typeof ChatComposer>["onHeldAttachmentsChange"];
 	/** Why this chat takes no files, for a draft that brought some (ChatComposer). */
 	attachmentsRefusal?: string;
+	/** Drawn in the chat box above its toolbar, with why it holds Send back, if it does. */
+	composerFields?: ReactNode;
+	composerFieldsBlocked?: string;
+	canSendDraft?: () => boolean;
 }
 
 type ChatWorkspaceActivation =
@@ -1150,6 +1154,9 @@ function ChatWorkspaceContent({
 	holdAttachments,
 	onHeldAttachmentsChange,
 	attachmentsRefusal,
+	composerFields,
+	composerFieldsBlocked,
+	canSendDraft,
 	draftScope,
 	draftPersistenceAvailable,
 	onRetryDraftPersistence,
@@ -3099,7 +3106,8 @@ function ChatWorkspaceContent({
 										starting={orchestratorStarting || arrivingInChat || cloudStarting || composerStarting || restoring}
 										restoring={restoring}
 										disabled={composerDisabled}
-										sendBlockedReason={sendBlockedReason}
+										sendBlockedReason={composerFieldsBlocked ?? sendBlockedReason}
+										canSendDraft={canSendDraft}
 										// Signed out: nothing typed could be sent until the login takes. The box
 										// keeps its look; the agent and model can still be changed.
 										typingLocked={chatLogin.locked}
@@ -3149,6 +3157,7 @@ function ChatWorkspaceContent({
 										holdAttachments={newWorkDisabled ? undefined : holdAttachments}
 										onHeldAttachmentsChange={onHeldAttachmentsChange}
 										attachmentsRefusal={attachmentsRefusal}
+										fields={composerFields}
 										nativeImages={queueEdit?.clientMessageId ? queueEdit.nativeImages ?? nativeImages : nativeImages}
 										autoFocus={!reviewerActive}
 										autoFocusKey={draftScope.sessionId}

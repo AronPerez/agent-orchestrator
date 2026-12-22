@@ -6506,6 +6506,31 @@ describe("ChatWorkspace timeline", () => {
 		).not.toBeNull();
 	});
 
+	it("draws a new chat's own fields in the box, and holds Send back only while they say why", async () => {
+		const user = userEvent.setup();
+		const send = vi.fn().mockResolvedValue(undefined);
+		const view = (blocked?: string) => (
+			<ChatWorkspace
+				snapshot={{ ...chatFixtureEmpty, sessionId: "own-fields" }}
+				onSend={send}
+				composerFields={<input aria-label="Own field" />}
+				composerFieldsBlocked={blocked}
+			/>
+		);
+		const { rerender } = render(view("Fill in the other field."));
+		const field = screen.getByRole("combobox", { name: "Message the agent" });
+		expect(screen.getByLabelText("Own field").closest("[data-chat-composer-box]")).toBe(field.closest("[data-chat-composer-box]"));
+		// The reason belongs to the fields, so the empty box still says what to type.
+		expect(field).toHaveAccessibleDescription("Ask anything, / for skills, @ for context");
+
+		await typeInLexicalEditor(field, "Add a size filter");
+		expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
+		rerender(view());
+		await user.click(screen.getByRole("button", { name: "Send message" }));
+		await waitFor(() => expect(send).toHaveBeenCalledOnce());
+		expect(send.mock.calls[0]?.[0]).toBe("Add a size filter");
+	});
+
 	it("shows the Cloud commands hint instead of promising unavailable skills", () => {
 		render(<ChatWorkspace snapshot={chatFixtureEmpty} skills={[]} emptyComposerPlaceholder="Ask anything, / for commands, @ for context" />);
 		expect(screen.getByLabelText("Message the agent")).toHaveAttribute(

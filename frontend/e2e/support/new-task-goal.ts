@@ -1,0 +1,127 @@
+import { expect, type Page } from "@playwright/test";
+import { agentReadiness } from "../../src/renderer/test/agent-readiness-fixtures";
+import { installFakeAgent } from "./fake-bridge";
+
+const workerId = "goal-worker";
+const at = "2026-08-26T06:00:00Z";
+
+/** A New task page for one local project, with its chat session once a task starts. */
+export async function openNewTask(page: Page, { projectId = "storefront", refusal, loseFirstAnswer, terminalRecovery, ordinaryReadiness }: {
+	projectId?: string;
+	/** The first start gets no answer at all, so nobody knows whether it went through. */
+	loseFirstAnswer?: boolean;
+	/** What the first start is refused with; later ones go through. */
+	refusal?: { code: string; message: string };
+	terminalRecovery?: { failure: "lost" | "server"; baseURL: string };
+	ordinaryReadiness?: { baseURL: string };
+} = {}) {
+	const blocked: string[] = [];
+	const pageErrors: string[] = [];
+	if (terminalRecovery || ordinaryReadiness) {
+		expect(await page.context().storageState()).toEqual({ cookies: [], origins: [] });
+		await page.context().route("**/*", async (route) => {
+			const url = new URL(route.request().url());
+			if (url.origin === new URL((terminalRecovery ?? ordinaryReadiness)!.baseURL).origin && ["GET", "HEAD"].includes(route.request().method())) return route.continue();
+			blocked.push(`${route.request().method()} ${url.origin}${url.pathname}`);
+			return route.abort("blockedbyclient");
+		});
+		await page.routeWebSocket(/.*/, (socket) => socket.close());
+		page.on("pageerror", (error) => pageErrors.push(error.message));
+	}
+	await page.emulateMedia({ reducedMotion: "reduce" });
+	await installFakeAgent(page, { projectId, projectName: projectId, workers: [] });
+	const requests: Record<string, unknown>[] = [];
+	const rawRequests: string[] = [];
+	const uploads: { bytes: number; uploadId: string }[] = [];
+	let preparations = 0;
+	let preparationReads = 0;
+	let releasePreparation = () => {};
+	const preparation = new Promise<void>((resolve) => { releasePreparation = resolve; });
+	let releasePermissions = () => {};
+	const permissions = new Promise<void>((resolve) => { releasePermissions = resolve; });
+	let permissionsReleased = false;
+	let permissionReads = 0;
+	let projectLoaded = false;
+	await page.route("http://127.0.0.1:8080/api/v1/**", async (route) => {
+		const pathname = new URL(route.request().url()).pathname;
+		if (terminalRecovery && pathname === `/api/v1/projects/${projectId}/tasks/prepare`) {
+			const token = `goal-prepared-${++preparations}`;
+			await preparation;
+			return route.fulfill({ json: { taskPreparation: token } });
+		}
+		if (terminalRecovery && /^\/api\/v1\/sessions\/goal-prepared-\d+\/workspace\/paths$/.test(pathname)) {
+			preparationReads++;
+			return route.fulfill({ json: { paths: [], truncated: false } });
+		}
+		if (terminalRecovery && pathname === "/api/v1/attachment-uploads") {
+			const uploadId = `goal-upload-${uploads.length + 1}`;
+			uploads.push({ bytes: route.request().postDataBuffer()?.length ?? 0, uploadId });
+			return route.fulfill({ json: { uploadId } });
+		}
+		if (pathname === "/api/v1/settings") return route.fulfill({ json: { defaultSessionMode: "chat", chatHarnesses: ["codex"] } });
+		if (pathname === "/api/v1/agents/chat/permission-modes") {
+			permissionReads++;
+			if (ordinaryReadiness && !permissionsReleased) await permissions;
+			return route.fulfill({ json: { agents: [{ agent: "codex", modes: ["default", "accept-edits", "auto", "bypass-permissions"] }] } });
+		}
+		if (pathname.startsWith("/api/v1/agents/readiness")) return route.fulfill({ json: { agents: [agentReadiness("codex", "Codex")] } });
+		if ((terminalRecovery || ordinaryReadiness) && /^\/api\/v1\/agents\/codex\/models(?:\/refresh)?$/.test(pathname)) {
+			return route.fulfill({ json: { agent: "codex", selectionMode: "catalog", models: [{ id: "default", label: "Default", isDefault: true }], allowCustom: false } });
+		}
+		if (pathname === `/api/v1/projects/${projectId}`) {
+			projectLoaded = true;
+			return route.fulfill({ json: { status: "ok", project: { id: projectId, agent: "codex", config: { worker: { agent: "codex" } } } } });
+		}
+		if (pathname === "/api/v1/orchestrators/delegate") {
+			requests.push(route.request().postDataJSON() as Record<string, unknown>);
+			rawRequests.push(route.request().postData()!);
+			if (terminalRecovery) {
+				if (requests.length === 1) return route.fulfill({ status: 400, json: { code: "CHAT_DRIVER_UNAVAILABLE", message: "Chat is unavailable in this proof" } });
+				if (requests.length === 2) return terminalRecovery.failure === "lost" ? route.abort("connectionreset") : route.fulfill({ status: 500, json: { code: "INTERNAL_ERROR", message: "The launch outcome is unknown" } });
+				if (requests.length === 3) return route.fulfill({ status: 400, json: { code: "INVALID_WORKER_CONTRACT", message: "The retry was refused; the original outcome is unknown" } });
+				if (requests.length === 4) return route.fulfill({ status: 400, json: { code: "MODEL_CAPABILITIES_UNAVAILABLE", message: "Refresh the model catalog" } });
+				return route.abort("connectionreset");
+			}
+			if (ordinaryReadiness) return route.abort("connectionreset");
+			if (loseFirstAnswer && requests.length === 1) return route.abort("connectionreset");
+			if (refusal && requests.length === 1) return route.fulfill({ status: 400, json: { error: "validation", ...refusal } });
+			await page.evaluate((id) => (window as unknown as { __aoFakeAgent: { createWorker: (worker: unknown) => void } }).__aoFakeAgent
+				.createWorker({ id, provider: "codex", title: "Add a size filter", mode: "chat" }), workerId);
+			return route.fulfill({ json: { workerId } });
+		}
+		if (pathname === `/api/v1/sessions/${workerId}/conversation`) {
+			return route.fulfill({ json: {
+				conversationId: "goal-conversation", sessionId: workerId, harness: "codex", mode: "chat", controller: "ready",
+				latestSequence: 1, oldestSequence: 1, hasMoreBefore: false,
+				turns: [{ id: "t1", state: "running", requestedAt: at, startedAt: at }],
+				messages: [{ kind: "message", id: "m1", turnId: "t1", sequence: 1, revision: 0, role: "user", origin: "human", text: "Add a size filter", streaming: false, createdAt: at }],
+				activities: [], settings: {},
+			} });
+		}
+		return route.fulfill({ json: { status: "ok" } });
+	});
+	await page.goto(`/#/new?project=${projectId}`);
+	const task = page.getByRole("combobox", { name: "Message the agent" });
+	await expect(task).toBeVisible();
+	return {
+		get permissionReads() { return permissionReads; },
+		get projectLoaded() { return projectLoaded; },
+		releasePermissions: () => { permissionsReleased = true; releasePermissions(); },
+		requests,
+		rawRequests,
+		uploads,
+		blocked,
+		pageErrors,
+		releasePreparation: async () => {
+			await expect.poll(() => preparations).toBeGreaterThan(0);
+			releasePreparation();
+			await expect.poll(() => preparationReads).toBeGreaterThan(0);
+		},
+		workerId,
+		task,
+		goalButton: page.getByRole("button", { name: "Goal", exact: true }),
+		goal: page.getByRole("textbox", { name: "Goal" }),
+		limit: page.getByRole("combobox", { name: "Time limit" }),
+		sendButton: page.getByRole("button", { name: "Send message", exact: true }),
+	};
+}

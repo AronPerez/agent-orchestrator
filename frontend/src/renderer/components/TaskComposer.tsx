@@ -71,6 +71,7 @@ import {
 } from "../hooks/useAgentModelsQuery";
 import { useModelCatalogAuthRecovery } from "../hooks/useModelCatalogAuthRecovery";
 import { sessionNameFromBrief } from "../lib/report-problem";
+import type { WorkerGoal } from "../stores/new-task-goal-store";
 import { useUiStore } from "../stores/ui-store";
 import { CloudAgentLoginNotice, ModelCatalogNotice } from "./ModelCatalogNotice";
 import { CLOUD_STANDALONE_WORKSPACE_ID, STANDALONE_WORKSPACE_ID, toAgentProvider } from "../types/workspace";
@@ -91,11 +92,14 @@ import {
 
 type Project = components["schemas"]["Project"];
 type DelegateAgent = components["schemas"]["DelegateTaskRequest"]["agent"];
+export type DelegateTaskBody = components["schemas"]["DelegateTaskRequest"];
 type AgentModelOption = components["schemas"]["AgentModelInfo"];
 
 const NO_MODELS: AgentModelOption[] = [];
 
 type CreateTaskInput = {
+	terminalRequest?: DelegateTaskBody;
+	beforeTerminalRequest?: (body: DelegateTaskBody) => Promise<void>;
 	clientRequestId?: string;
 	projectId: string;
 	brief: string;
@@ -113,6 +117,9 @@ type CreateTaskInput = {
 	/** A local Chat task's starting Fast mode and auto-compaction. */
 	fastMode?: boolean;
 	autoCompactWindow?: TurnSettings["autoCompactWindow"];
+	/** A local project worker's goal and time limit; the daemon takes both or neither. */
+	goal?: string;
+	timeboxSeconds?: number;
 };
 
 const CHAT_PREFLIGHT_CODES = new Set([
@@ -195,7 +202,7 @@ class TaskCreateError extends Error {
 		message: string,
 		readonly code?: string,
 		readonly details?: components["schemas"]["APIError"]["details"],
-		/** The control plane's HTTP status for a Cloud create: a 5xx says nothing about whether it went through. */
+		/** A 5xx does not confirm whether creation went through. */
 		readonly status?: number,
 	) {
 		super(message);
@@ -221,6 +228,8 @@ export type TaskComposerProps = {
 };
 
 export type TaskLaunchOptions = {
+	terminalRequest?: DelegateTaskBody;
+	beforeTerminalRequest?: (body: DelegateTaskBody) => Promise<void>;
 	interfaceMode?: "chat" | "tui";
 	approvalMode?: ApprovalMode;
 	/** Idempotency key; a retry with the same key cannot create a second session. */
@@ -229,10 +238,13 @@ export type TaskLaunchOptions = {
 	replay?: LaunchReplay;
 	/** Files to upload with the task, in place of the ones this hook holds. */
 	attachments?: FileAttachmentPayload[];
+	/** The goal and time limit of a launch without a replay, which carries its own. */
+	workerGoal?: WorkerGoal;
 };
 
 /** The agent, model and permission parts of a create request, saved so a retry can repeat them exactly. */
 export type LaunchReplay = {
+	branch?: string | null;
 	agent?: string;
 	model?: string;
 	effort?: string;
@@ -243,6 +255,9 @@ export type LaunchReplay = {
 	autoCompactWindow?: TurnSettings["autoCompactWindow"];
 	/** The Cloud endpoint the send ran on; absent when it ran on none. */
 	modelConnectionId?: string;
+	/** Absent when the task has no goal, and in a send saved before goals existed. */
+	goal?: string;
+	timeboxSeconds?: number;
 };
 
 /**
@@ -472,31 +487,38 @@ export function useTaskLaunch({ projectId, hostId }: {
 		async (input: CreateTaskInput): Promise<string> => {
 			try {
 				// A file too large to inline is streamed from disk to the daemon first.
-				const wireAttachments = input.attachments?.length ? await toWireAttachments(input.attachments, hostId) : undefined;
-				const { data, error } = await (hostId ? clientForHost(hostId) : apiClient).POST("/api/v1/orchestrators/delegate", {
-					headers: input.attachments?.length ? { "X-AO-Attachment-Upload": "1" } : undefined,
-					body: {
-						clientRequestId: input.clientRequestId,
-						projectId: input.projectId,
-						brief: input.brief,
-						...(input.branch ? { branch: input.branch } : {}),
-						agent: input.agent,
-						...(input.model ? { model: input.model } : {}),
-						...(input.effort !== undefined ? { effort: input.effort } : {}),
-						...(input.mode ? { mode: input.mode } : {}),
-						...(input.approvalMode ? { approvalMode: input.approvalMode } : {}),
-						...(input.accountId ? { accountId: input.accountId } : {}),
-						...(wireAttachments ? { attachments: wireAttachments } : {}),
-						...(input.taskPreparation ? { taskPreparation: input.taskPreparation } : {}),
-						...(input.fastMode ? { fastMode: true } : {}),
-						...(input.autoCompactWindow ? { autoCompactWindow: input.autoCompactWindow } : {}),
-					},
+				const wireAttachments = !input.terminalRequest && input.attachments?.length ? await toWireAttachments(input.attachments, hostId) : undefined;
+				const body: DelegateTaskBody = input.terminalRequest ?? {
+					clientRequestId: input.clientRequestId,
+					projectId: input.projectId,
+					brief: input.brief,
+					...(input.branch ? { branch: input.branch } : {}),
+					agent: input.agent,
+					...(input.model ? { model: input.model } : {}),
+					...(input.effort !== undefined ? { effort: input.effort } : {}),
+					...(input.mode ? { mode: input.mode } : {}),
+					...(input.approvalMode ? { approvalMode: input.approvalMode } : {}),
+					...(input.accountId ? { accountId: input.accountId } : {}),
+					...(wireAttachments ? { attachments: wireAttachments } : {}),
+					...(input.taskPreparation ? { taskPreparation: input.taskPreparation } : {}),
+					...(input.fastMode ? { fastMode: true } : {}),
+					...(input.autoCompactWindow ? { autoCompactWindow: input.autoCompactWindow } : {}),
+					...(input.goal && input.timeboxSeconds ? { goal: input.goal, timeboxSeconds: input.timeboxSeconds } : {}),
+				};
+				if (input.beforeTerminalRequest) {
+					input.terminalRequest = body;
+					await input.beforeTerminalRequest(body);
+				}
+				const { data, error, response } = await (hostId ? clientForHost(hostId) : apiClient).POST("/api/v1/orchestrators/delegate", {
+					headers: body.attachments?.length ? { "X-AO-Attachment-Upload": "1" } : undefined,
+					body,
 				});
 				if (error) {
 					throw new TaskCreateError(
 						apiErrorMessage(error, t("newTask.unableToStart")),
 						apiErrorCode(error),
 						error.details,
+						input.terminalRequest || input.beforeTerminalRequest ? response?.status : undefined,
 					);
 				}
 				if (!data?.workerId) throw new Error(t("newTask.noSession"));
@@ -1374,7 +1396,7 @@ export function useTaskLaunch({ projectId, hostId }: {
 	};
 
 	// Rejects with the create error after recording it (and any fallback) here.
-	const launch = async (brief: string, { interfaceMode, approvalMode: requestedApproval, clientRequestId, replay, attachments: files }: TaskLaunchOptions = {}): Promise<string> => {
+	const launch = async (brief: string, { interfaceMode, approvalMode: requestedApproval, clientRequestId, replay, attachments: files, workerGoal, terminalRequest, beforeTerminalRequest }: TaskLaunchOptions = {}): Promise<string> => {
 		if (!projectId || !canSubmit || isSubmitting) {
 			throw new Error(remoteLoadError ?? (cloudAgentSignedOut ? t("newTask.cloudAgentSignedOut", { agent: selectedAgentLabel }) : t("newTask.unableToStart")));
 		}
@@ -1398,14 +1420,14 @@ export function useTaskLaunch({ projectId, hostId }: {
 					.then((readiness) => cacheAgentReadiness(queryClient, readiness, hostId))
 					.catch(() => {});
 			}
-			const attachmentPayloads = files ?? await toSettledPayload();
+			const attachmentPayloads = terminalRequest ? [] : files ?? await toSettledPayload();
 			// One that resolved while the checks above ran is claimed too.
-			submittedPreparation = heldPreparation || taskPreparationRef.current;
+			submittedPreparation = terminalRequest?.taskPreparation ?? (heldPreparation || taskPreparationRef.current);
 			launchingPreparationRef.current = submittedPreparation;
 			const request: CreateTaskInput = {
 				projectId,
 				brief,
-				...(branchOverride && !isCloudProject && !isStandalone ? { branch: branchOverride } : {}),
+				...(!isCloudProject && !isStandalone ? { branch: replay && "branch" in replay ? replay.branch ?? undefined : branchOverride || undefined } : {}),
 				...(replay ? {
 					agent: replay.agent as CreateTaskInput["agent"],
 					model: replay.model,
@@ -1415,6 +1437,8 @@ export function useTaskLaunch({ projectId, hostId }: {
 					accountId: replay.accountId,
 					fastMode: replay.fastMode,
 					autoCompactWindow: replay.autoCompactWindow,
+					goal: replay.goal,
+					timeboxSeconds: replay.timeboxSeconds,
 				} : {
 					agent: selectedAgent ? (selectedAgent as CreateTaskInput["agent"]) : undefined,
 					model: requestedModel,
@@ -1427,6 +1451,7 @@ export function useTaskLaunch({ projectId, hostId }: {
 					accountId,
 					fastMode: requestedFast,
 					autoCompactWindow: requestedAutoCompact,
+					...workerGoal,
 				}),
 				attachments: attachmentPayloads.length > 0 ? attachmentPayloads : undefined,
 				taskPreparation: submittedPreparation || undefined,
@@ -1441,7 +1466,7 @@ export function useTaskLaunch({ projectId, hostId }: {
 			if (requestRef.current?.payload !== payload) {
 				requestRef.current = { payload, id: globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}` };
 			}
-			const createRequest = { ...request, clientRequestId: clientRequestId ?? requestRef.current.id };
+			const createRequest = { ...request, clientRequestId: clientRequestId ?? requestRef.current.id, terminalRequest, beforeTerminalRequest };
 			let sessionId: string;
 			try {
 				sessionId = await createTask(createRequest);
@@ -1552,10 +1577,10 @@ export function useTaskLaunch({ projectId, hostId }: {
 	};
 	// The interface a plain submit asks for; a TUI-only agent cannot open Chat.
 	const submitMode: TaskLaunchOptions["interfaceMode"] = isChatOnlyAgent(selectedAgent) ? "chat" : requiresTuiFallback ? "tui" : undefined;
-	const launchFallback = (brief: string, clientRequestId?: string, files?: FileAttachmentPayload[]) =>
+	const launchFallback = (brief: string, clientRequestId?: string, files?: FileAttachmentPayload[], workerGoal?: WorkerGoal) =>
 		fallbackAction === "bypass-permissions"
-			? launch(brief, { interfaceMode: isChatOnlyAgent(selectedAgent) ? "chat" : undefined, approvalMode: "bypass-permissions", clientRequestId, attachments: files })
-			: launch(brief, { interfaceMode: "tui", clientRequestId, attachments: files });
+			? launch(brief, { interfaceMode: isChatOnlyAgent(selectedAgent) ? "chat" : undefined, approvalMode: "bypass-permissions", clientRequestId, attachments: files, workerGoal })
+			: launch(brief, { interfaceMode: "tui", clientRequestId, attachments: files, workerGoal });
 
 	const changeAgent = (value: string) => {
 		setError(undefined);
@@ -1702,12 +1727,13 @@ export function useTaskLaunch({ projectId, hostId }: {
 		launch,
 		launchFallback,
 		// What a plain send would request right now, to save alongside a send.
-		launchSnapshot: (): LaunchReplay => ({
+		launchSnapshot: (terminal = false): LaunchReplay => ({
+			...(terminal ? { branch: branchOverride || null } : {}),
 			agent: selectedAgent || undefined,
 			model: requestedModel,
 			effort: requestedEffort,
 			approvalMode: launchApproval,
-			mode: submitMode,
+			mode: terminal ? "tui" : submitMode,
 			accountId,
 			fastMode: requestedFast,
 			autoCompactWindow: requestedAutoCompact,
@@ -1727,6 +1753,7 @@ export function useTaskLaunch({ projectId, hostId }: {
 		isCloudProject,
 		isCoderCloudProject,
 		canSubmit,
+		readinessPending: !remoteLoadError && (settings === undefined || cloudCatalogLoading || endpointDiscoveryPending || usesChatPermissions && permissionDiscovery.isPending || !isCloudProject && !isStandalone && projectQuery.isPending || !isCloudProject && agentsQuery.isPending),
 		isSubmitting,
 		isDirty: modelTouched || effortTouched || attachments.length > 0,
 		error,

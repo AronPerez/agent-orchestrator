@@ -1,8 +1,13 @@
+import { AoError } from "../../../../packages/shared/telemetry/ao-error";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
+import type { ReactElement } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { beginChatComposerMutation, cancelChatComposerMutation, prepareChatComposerDelivery, readChatSessionDraft, writeChatComposerText } from "../lib/chat-drafts";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beginChatComposerMutation, cancelChatComposerMutation, clearAcceptedChatComposer, clearRejectedChatComposerDelivery, markChatComposerDeliveryAccepted, newChatDraftScope, prepareChatComposerDelivery, readChatSessionDraft, writeChatComposerText } from "../lib/chat-drafts";
+import type { FileAttachmentPayload } from "../hooks/useFileAttachments";
+import type { ChatComposerHandle } from "./chat/ChatComposer";
+import type { DelegateTaskBody, TaskLaunchOptions } from "./TaskComposer";
 import { takeComposerHandoff, watchComposerHandoff } from "../lib/chat-context-bus";
 import { REPORT_PROBLEM_PROMPT } from "../lib/report-problem";
 import type { ApprovalMode, ChatModel } from "../types/conversation";
@@ -10,8 +15,10 @@ import { rememberChatSettingsTemplate } from "../lib/chat-settings-template";
 import type { AgentSwitchProps, PickerSource } from "./chat/AgentSwitchPicker";
 import type { ChatWorkspaceProps } from "./chat/ChatWorkspace";
 import { NewChatPage } from "./NewChatPage";
+import { NEW_TASK_GOAL_KEY, useNewTaskGoalStore } from "../stores/new-task-goal-store";
 import { useUiStore } from "../stores/ui-store";
 import { rememberStandaloneAgent } from "../lib/cloud-standalone-agents";
+import * as launchRequests from "../lib/new-task-launch-requests";
 import { CLOUD_STANDALONE_WORKSPACE_ID, STANDALONE_WORKSPACE_ID } from "../types/workspace";
 
 const h = vi.hoisted(() => ({
@@ -28,6 +35,7 @@ const h = vi.hoisted(() => ({
 	remoteLoadError: undefined as string | undefined,
 	remoteLoadErrorAction: undefined as { label: string; onClick: () => void } | undefined,
 	canSubmit: true,
+	readinessPending: false,
 	replay: { agent: "codex", model: "gpt-6", effort: "high", approvalMode: undefined as string | undefined, mode: undefined as string | undefined },
 	workspace: undefined as ChatWorkspaceProps | undefined,
 	harness: "codex",
@@ -64,7 +72,7 @@ vi.mock("./settings/MobileDevicesSection", () => ({ mobileDevicesQueryKey: ["mob
 vi.mock("./chat/ChatWorkspace", () => ({
 	ChatWorkspace: (props: ChatWorkspaceProps) => {
 		h.workspace = props;
-		return <>{props.draftNotice}</>;
+		return <>{props.composerFields}{props.draftNotice}</>;
 	},
 }));
 vi.mock("./TaskComposer", () => ({
@@ -81,8 +89,9 @@ vi.mock("./TaskComposer", () => ({
 		submitMode: undefined,
 		isCloudProject: h.isCloudProject,
 		canSubmit: h.canSubmit,
+		readinessPending: h.readinessPending,
 		catalogProjectId: "proj-1",
-		launchSnapshot: () => ({ ...h.replay }),
+		launchSnapshot: (terminal = false) => ({ ...h.replay, ...(terminal ? { branch: null, mode: "tui" } : {}) }),
 		effectiveInterface: "chat",
 		refreshModels: async () => undefined,
 		notePreparationUsed: () => undefined,
@@ -113,6 +122,60 @@ vi.mock("../hooks/useWorkspaceQuery", () => ({
 }));
 
 const draftScope = { sessionId: "new-chat:local", incarnation: "new-chat:local" };
+let resetTerminalComposer: (() => void) | undefined;
+
+function installTerminalComposer(files: () => FileAttachmentPayload[] = () => []) {
+	const ref = h.workspace!.composerRef!;
+	const previous = ref.current;
+	let activeMutation: ReturnType<typeof beginChatComposerMutation>;
+	const settled = vi.fn();
+	const submit = vi.fn(async () => {
+		const mutation = beginChatComposerMutation(draftScope);
+		expect(mutation).toBeDefined();
+		if (!mutation) return;
+		activeMutation = mutation;
+		try {
+			const composer = readChatSessionDraft(draftScope).composer;
+			const prepared = prepareChatComposerDelivery(draftScope, {
+				kind: "send", optimistic: true, clientMessageId: composer.delivery?.clientMessageId ?? crypto.randomUUID(),
+				requestText: composer.delivery?.requestText ?? composer.text.trim(), composerText: composer.text, attachments: [],
+			});
+			expect(prepared.ok).toBe(true);
+			if (!prepared.ok) return;
+			const delivery = prepared.mutation;
+			try {
+				await h.workspace!.onSend!(delivery.requestText, files(), delivery.clientMessageId);
+			} catch (error) {
+				if (!prepared.recovered && (error as { code?: string } | null)?.code === "TASK_CREATE_FAILED") clearRejectedChatComposerDelivery(draftScope, delivery.clientMessageId, delivery.revision);
+				return;
+			}
+			const accepted = markChatComposerDeliveryAccepted(draftScope, delivery.clientMessageId, delivery.revision);
+			expect(accepted.ok).toBe(true);
+			if (!accepted.ok) return;
+			const cleared = clearAcceptedChatComposer(draftScope, delivery.revision);
+			expect(cleared.ok && cleared.cleared).toBe(true);
+			settled();
+		} finally {
+			cancelChatComposerMutation(draftScope, mutation);
+			activeMutation = undefined;
+		}
+	});
+	const handle: ChatComposerHandle = {
+		submit, focus: vi.fn(), isEmpty: () => !readChatSessionDraft(draftScope).composer.text,
+		setDraft: (text) => { writeChatComposerText(draftScope, text); }, takeDraft: () => undefined,
+	};
+	ref.current = handle;
+	resetTerminalComposer = () => {
+		if (activeMutation) cancelChatComposerMutation(draftScope, activeMutation);
+		if (ref.current === handle) ref.current = previous;
+	};
+	return { submit, settled };
+}
+
+afterEach(() => {
+	resetTerminalComposer?.();
+	resetTerminalComposer = undefined;
+});
 
 function renderPage() {
 	const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -127,6 +190,7 @@ function renderPage() {
 }
 
 beforeEach(() => {
+	h.readinessPending = false;
 	window.localStorage.removeItem("ao.newTask.pendingLaunch.v1");
 	h.navigate.mockReset();
 	h.launch.mockReset();
@@ -156,6 +220,7 @@ beforeEach(() => {
 	h.offering = { ready: false, loaded: false, org: undefined, features: [], maxAttachmentBytes: undefined };
 	h.workspaces = [{ id: "proj-1", name: "Project", kind: "project", sessions: [] }];
 	h.preparedSessionId = "";
+	useNewTaskGoalStore.setState({ drafts: {} });
 	window.localStorage.clear();
 });
 
@@ -557,6 +622,81 @@ describe("NewChatPage", () => {
 		expect(openSettings).toHaveBeenCalledOnce();
 	});
 
+	it("blocks fresh sends during loading and rechecks the original page after preparation", () => {
+		h.canSubmit = false;
+		h.readinessPending = true;
+		const page = renderPage();
+		expect(h.workspace?.composerFieldsBlocked).toBe("Loading…");
+		const admitted = h.workspace!.canSendDraft!;
+		expect(admitted()).toBe(false);
+		h.canSubmit = true;
+		h.readinessPending = false;
+		page.refresh();
+		expect(h.workspace?.composerFieldsBlocked).toBeUndefined();
+		expect(admitted()).toBe(true);
+		expect(h.launch).not.toHaveBeenCalled();
+		page.showProject("proj-2");
+		expect(admitted()).toBe(false);
+	});
+
+	it.each(["throw", "ignore"])("does not launch an initial send when its final retry details cannot be saved: %s", async (failure) => {
+		renderPage();
+		prepareChatComposerDelivery(draftScope, { composerText: "Add a size filter", requestText: "Add a size filter", attachments: [], kind: "send", optimistic: true, clientMessageId: "save-failed" });
+		const prototype = window.localStorage;
+		const original = prototype.setItem;
+		const write = vi.spyOn(prototype, "setItem").mockImplementation(function (this: Storage, key, value) {
+			if (key === "ao.newTask.pendingLaunch.v1") {
+				if (failure === "throw") throw new DOMException("Storage refused", "QuotaExceededError");
+				return;
+			}
+			original.call(this, key, value);
+		});
+		try {
+			await act(async () => {
+				await expect(h.workspace!.onSend!("Add a size filter", undefined, "save-failed")).rejects.toMatchObject({ code: "TASK_CREATE_FAILED" });
+			});
+			expect(h.launch).not.toHaveBeenCalled();
+			expect(readChatSessionDraft(draftScope).composer.delivery?.requestText).toBe("Add a size filter");
+		} finally { write.mockRestore(); }
+	});
+
+	it.each(["{", "[]", "null"])("refuses a malformed pending map without overwriting it: %s", async (raw) => {
+		window.localStorage.setItem("ao.newTask.pendingLaunch.v1", raw);
+		renderPage();
+		await act(async () => {
+			await expect(h.workspace!.onSend!("Add a size filter", undefined, "bad-map")).rejects.toMatchObject({ code: "TASK_CREATE_FAILED" });
+		});
+		expect(h.launch).not.toHaveBeenCalled();
+		expect(window.localStorage.getItem("ao.newTask.pendingLaunch.v1")).toBe(raw);
+	});
+
+	it("preserves another host's pending entry when saving an initial send", async () => {
+		const remote = { clientMessageId: "remote-id", projectId: "remote-project", replay: h.replay, settings: {} };
+		window.localStorage.setItem("ao.newTask.pendingLaunch.v1", JSON.stringify({ remote }));
+		h.launch.mockRejectedValue(new TypeError("Failed to fetch"));
+		renderPage();
+		await act(async () => { await Promise.resolve(h.workspace!.onSend!("Add a size filter", undefined, "local-id")).catch(() => undefined); });
+		expect(h.launch).toHaveBeenCalledOnce();
+		expect(JSON.parse(window.localStorage.getItem("ao.newTask.pendingLaunch.v1")!).remote).toEqual(JSON.parse(JSON.stringify(remote)));
+	});
+
+	it("refuses an unreadable pending map without deleting another host's entry", async () => {
+		const raw = JSON.stringify({ remote: { clientMessageId: "remote-id", projectId: "remote-project", replay: h.replay, settings: {} } });
+		window.localStorage.setItem("ao.newTask.pendingLaunch.v1", raw);
+		renderPage();
+		const prototype = window.localStorage;
+		const original = prototype.getItem;
+		const read = vi.spyOn(prototype, "getItem").mockImplementation(function (this: Storage, key) {
+			if (key === "ao.newTask.pendingLaunch.v1") throw new DOMException("Storage unreadable", "SecurityError");
+			return original.call(this, key);
+		});
+		try {
+			await act(async () => { await expect(h.workspace!.onSend!("Add a size filter", undefined, "local-id")).rejects.toMatchObject({ code: "TASK_CREATE_FAILED" }); });
+			expect(h.launch).not.toHaveBeenCalled();
+		} finally { read.mockRestore(); }
+		expect(window.localStorage.getItem("ao.newTask.pendingLaunch.v1")).toBe(raw);
+	});
+
 	it("keeps the Harness settings action after a send is refused for having no agent", async () => {
 		const openSettings = vi.fn();
 		h.canSubmit = false;
@@ -599,10 +739,10 @@ describe("NewChatPage", () => {
 		{ status: 429, code: undefined },
 	])("leaves a $status ($code) answer to a create uncertain, so the composer retries it with the same request id", async ({ status, code }) => {
 		h.isCloudProject = true;
-		// The composer holds the send while it is in flight, as it does in the app.
-		prepareChatComposerDelivery(draftScope, { kind: "send", clientMessageId: "cid-1", requestText: "Fix the build", composerText: "Fix the build", attachments: [] });
 		h.launch.mockRejectedValue(createError("The control plane could not finish the request.", status, code));
 		renderPage();
+		// The composer holds the send while it is in flight, as it does in the app.
+		prepareChatComposerDelivery(draftScope, { kind: "send", clientMessageId: "cid-1", requestText: "Fix the build", composerText: "Fix the build", attachments: [] });
 		let outcome: unknown;
 		await act(async () => {
 			outcome = await Promise.resolve(h.workspace?.onSend?.("Fix the build", undefined, "cid-1")).catch((error: unknown) => error);
@@ -727,21 +867,26 @@ describe("NewChatPage", () => {
 		expect(useUiStore.getState().globalToast).toBeNull();
 	});
 
-	it("lets go of a send asked to before its launch began, once it begins", async () => {
+	it("requires a new explicit ready send before allowing a background start", async () => {
 		useUiStore.setState({ newChatBackgroundStarts: [] });
 		h.canSubmit = false;
 		h.launch.mockReturnValue(new Promise<string>(() => undefined));
 		const page = renderPage();
 		let sent!: Promise<unknown>;
-		act(() => { sent = Promise.resolve(h.workspace?.onSend?.("Fix the build", undefined, "cid-1")); });
+		act(() => { sent = Promise.resolve(h.workspace?.onSend?.("Fix the build", undefined, "cid-1")).catch((error: unknown) => error); });
 		act(() => { useUiStore.setState((state) => ({ newChatResetNonce: state.newChatResetNonce + 1 })); });
 		expect(useUiStore.getState().newChatBackgroundStarts).toEqual([]);
 
 		h.canSubmit = true;
 		act(() => page.refresh());
 		await act(async () => { await sent; });
+		expect(h.launch).not.toHaveBeenCalled();
+		expect(useUiStore.getState().newChatBackgroundStarts).toEqual([]);
+		act(() => { sent = Promise.resolve(h.workspace?.onSend?.("Fix the build", undefined, "cid-2")); });
+		act(() => { useUiStore.setState((state) => ({ newChatResetNonce: state.newChatResetNonce + 1 })); });
+		await act(async () => { await sent; });
 		expect(h.launch).toHaveBeenCalledOnce();
-		expect(useUiStore.getState().newChatBackgroundStarts).toEqual([{ id: "cid-1", hostKey: "local", name: "Fix the build" }]);
+		expect(useUiStore.getState().newChatBackgroundStarts).toEqual([{ id: "cid-2", hostKey: "local", name: "Fix the build" }]);
 	});
 
 	it("says a background start failed and restores its brief from the toast once the box is free", async () => {
@@ -823,37 +968,76 @@ describe("NewChatPage", () => {
 
 	it("starts the fallback once when its button is clicked twice", async () => {
 		h.fallbackAction = "tui";
-		h.launchFallback.mockReturnValue(new Promise<string>(() => undefined));
+		h.launch.mockReturnValue(new Promise<string>(() => undefined));
 		writeChatComposerText(draftScope, "Fix the build");
 		renderPage();
+		const composer = installTerminalComposer();
 		const button = screen.getByRole("button", { name: "Create as Terminal UI" });
-		act(() => {
+		await act(async () => {
 			fireEvent.click(button);
 			fireEvent.click(button);
 		});
-		expect(h.launchFallback).toHaveBeenCalledTimes(1);
+		expect(composer.submit).toHaveBeenCalledTimes(1);
+		expect(h.launch).toHaveBeenCalledTimes(1);
+		expect(h.launchFallback).not.toHaveBeenCalled();
 	});
 
 	it.each(["tui", "bypass-permissions"])("passes the current held files to the %s fallback and waits for preparation", async (fallback) => {
 		h.fallbackAction = fallback;
 		h.launchFallback.mockResolvedValue("fallback-session");
+		if (fallback === "tui") h.launch.mockResolvedValue("fallback-session");
 		writeChatComposerText(draftScope, "Read the attached file");
 		renderPage();
 		const files = [{ mimeType: "text/plain", data: btoa("hello"), name: "notes.txt" }];
 		const removedFile = { mimeType: "image/png", data: "iVBORw==", name: "removed.png" };
+		let held = [...files, removedFile];
+		const composer = fallback === "tui" ? installTerminalComposer(() => held) : undefined;
 		act(() => h.workspace?.onHeldAttachmentsChange?.([...files, removedFile], true));
 		const button = screen.getByRole("button", { name: "Create as Terminal UI" });
 		expect(button).toBeDisabled();
+		if (composer) expect(composer.submit).not.toHaveBeenCalled();
 
+		held = files;
 		act(() => h.workspace?.onHeldAttachmentsChange?.(files, false));
 		await act(async () => fireEvent.click(button));
-		expect(h.launchFallback).toHaveBeenCalledWith("Read the attached file", expect.any(String), files);
+		if (fallback === "tui") {
+			expect(h.launch).toHaveBeenCalledWith("Read the attached file", expect.objectContaining({ attachments: files, replay: expect.objectContaining({ mode: "tui" }), clientRequestId: expect.any(String) }));
+			expect(h.launch.mock.calls[0][1].attachments).not.toContainEqual(removedFile);
+			expect(h.launchFallback).not.toHaveBeenCalled();
+		} else {
+			expect(h.launchFallback).toHaveBeenCalledWith("Read the attached file", expect.any(String), files);
+			expect(h.launch).not.toHaveBeenCalled();
+		}
+	});
+
+	it.each(["missing", "denied"])("keeps an unknown delivery locked when its missing index has a %s receipt", async (failure) => {
+		const lookup = vi.spyOn(launchRequests, "readTerminalLaunchRequest");
+		if (failure === "missing") lookup.mockResolvedValue(undefined);
+		else lookup.mockRejectedValue(new DOMException("denied", "SecurityError"));
+		try {
+			prepareChatComposerDelivery(draftScope, { kind: "send", clientMessageId: "unknown-terminal", requestText: "Add a size filter", composerText: "Add a size filter", attachments: [] });
+			renderPage();
+			await screen.findByText("Draft couldn’t be saved. Keep this chat open or copy it before leaving.");
+			let outcome: unknown;
+			await act(async () => {
+				outcome = await Promise.resolve(h.workspace?.onSend?.("Changed draft", undefined, "unknown-terminal")).catch((error: unknown) => error);
+			});
+			expect(outcome).toBeInstanceOf(Error);
+			expect(outcome).toMatchObject({ name: "Error", code: "NEW_TASK_RECOVERY_UNAVAILABLE", message: "Draft couldn’t be saved. Keep this chat open or copy it before leaving." });
+			expect(h.launch).not.toHaveBeenCalled();
+			expect(h.launchFallback).not.toHaveBeenCalled();
+			expect(readChatSessionDraft(draftScope).composer.delivery).toMatchObject({ clientMessageId: "unknown-terminal", requestText: "Add a size filter" });
+			const tray = h.workspace?.composerTray as ReactElement<{ children: ReactElement<{ disabled?: boolean }>[] }>;
+			expect(tray.props.children[0]!.props.disabled).toBe(true);
+		} finally {
+			lookup.mockRestore();
+		}
 	});
 
 	it("keeps a refused retry on its project and shows why", async () => {
-		prepareChatComposerDelivery(draftScope, { kind: "send", clientMessageId: "cid-1", requestText: "Fix the build", composerText: "Fix the build", attachments: [] });
 		h.launch.mockRejectedValueOnce(new TypeError("Failed to fetch"));
 		renderPage();
+		prepareChatComposerDelivery(draftScope, { kind: "send", clientMessageId: "cid-1", requestText: "Fix the build", composerText: "Fix the build", attachments: [] });
 		await act(async () => {
 			await Promise.resolve(h.workspace?.onSend?.("Fix the build", undefined, "cid-1")).catch(() => undefined);
 		});
@@ -870,9 +1054,12 @@ describe("NewChatPage", () => {
 });
 
 describe("New chat opened from Report a problem", () => {
-	const saveSend = (projectId: string) => window.localStorage.setItem("ao.newTask.pendingLaunch.v1", JSON.stringify({
-		local: { clientMessageId: "cid-1", projectId, replay: {}, settings: {} },
-	}));
+	const saveSend = (projectId: string) => {
+		prepareChatComposerDelivery(draftScope, { kind: "send", clientMessageId: "cid-1", requestText: "Fix the build", composerText: "Fix the build", attachments: [] });
+		window.localStorage.setItem("ao.newTask.pendingLaunch.v1", JSON.stringify({
+			local: { clientMessageId: "cid-1", projectId, replay: {}, settings: {} },
+		}));
+	};
 	const renderReport = (projectId: string, report: boolean) => {
 		const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 		const page = (id: string) => <QueryClientProvider client={queryClient}><NewChatPage projectId={id} report={report} /></QueryClientProvider>;
@@ -883,8 +1070,6 @@ describe("New chat opened from Report a problem", () => {
 		render(<QueryClientProvider client={queryClient}>{h.workspace?.composerTray}</QueryClientProvider>);
 		return screen.getByRole("button", { name: /^Project: / });
 	};
-	beforeEach(() => prepareChatComposerDelivery(draftScope, { kind: "send", clientMessageId: "cid-1", requestText: "Fix the build", composerText: "Fix the build", attachments: [] }));
-
 	it.each([
 		{ report: true, heading: "What went wrong?" },
 		{ report: false, heading: undefined },
@@ -914,6 +1099,10 @@ describe("New chat opened from Report a problem", () => {
 		saveSend("proj-1");
 		const { refresh } = renderReport("proj-1", true);
 		expect(h.navigate).not.toHaveBeenCalled();
+		const delivery = readChatSessionDraft(draftScope).composer.delivery!;
+		expect(markChatComposerDeliveryAccepted(draftScope, delivery.clientMessageId, delivery.revision).ok).toBe(true);
+		const cleared = clearAcceptedChatComposer(draftScope, delivery.revision);
+		expect(cleared.ok && cleared.cleared).toBe(true);
 		window.localStorage.removeItem("ao.newTask.pendingLaunch.v1");
 		refresh();
 		expect(h.navigate).toHaveBeenCalledWith({ to: "/new", search: { host: undefined, report: true }, replace: true });
@@ -1084,5 +1273,334 @@ describe("New Chat model menu", () => {
 		render(<QueryClientProvider client={page}>{h.workspace?.draftSettings}</QueryClientProvider>);
 		act(() => modelPicker.agentSwitch?.onPendingChange({ harness, model, shownEffort }));
 		expect(h.switchAgent).toHaveBeenLastCalledWith(harness, { model, effort: expectedEffort });
+	});
+});
+
+describe("NewChatPage goal and time limit", () => {
+	const GOAL = "Ship the size filter";
+	const NEEDS_LIMIT = "Add a time limit, or clear the goal.";
+	const contract = { goal: GOAL, timeboxSeconds: 7200 };
+	const goalField = () => screen.getByRole("textbox", { name: "Goal" });
+	const limitField = () => screen.getByRole("combobox", { name: "Time limit" });
+	const drafts = () => useNewTaskGoalStore.getState().drafts;
+	const replayOf = (call = 0) => (h.launch.mock.calls[call]?.[1] as { replay: Record<string, unknown> }).replay;
+	const lostAnswer = () => new TypeError("Failed to fetch");
+	const refusal = () => Object.assign(new Error("goal and timeboxSeconds are not supported"), { name: "TaskCreateError", code: "INVALID_WORKER_CONTRACT" });
+	const send = async () => {
+		await act(async () => { await Promise.resolve(h.workspace?.onSend?.("Add a filter", undefined, "cid-1")).catch(() => undefined); });
+	};
+	const deliver = () => prepareChatComposerDelivery(draftScope, { kind: "send", clientMessageId: "cid-1", requestText: "Add a filter", composerText: "Add a filter", attachments: [] });
+
+	async function fill(user: ReturnType<typeof userEvent.setup>, limit?: string) {
+		await user.click(screen.getByRole("button", { name: "Goal" }));
+		await user.type(goalField(), GOAL);
+		if (!limit) return;
+		limitField().focus();
+		await user.keyboard("{Enter}");
+		await user.click(screen.getByRole("option", { name: limit }));
+	}
+
+	it("sends both with the seconds picked, and starts the next page with neither", async () => {
+		const user = userEvent.setup();
+		h.launch.mockResolvedValue("sess-1");
+		const page = renderPage();
+		expect(screen.queryByRole("textbox", { name: "Goal" })).toBeNull();
+		await fill(user, "2 hours");
+		await send();
+		expect(replayOf()).toEqual({ ...h.replay, ...contract });
+		expect(drafts()).toEqual({});
+		act(() => page.remount());
+		expect(screen.getByRole("button", { name: "Goal" })).toHaveAttribute("aria-expanded", "false");
+	});
+
+	it("asks for exactly today's request when the section was never opened, or was cleared again", async () => {
+		const user = userEvent.setup();
+		h.launch.mockResolvedValue("sess-1");
+		renderPage();
+		await send();
+		expect(Object.keys(replayOf())).toEqual(Object.keys(h.replay));
+		cleanup();
+
+		renderPage();
+		await fill(user, "1 hour");
+		await user.clear(goalField());
+		expect(h.workspace?.composerFieldsBlocked).toBeUndefined();
+		await send();
+		expect(Object.keys(replayOf(1))).toEqual(Object.keys(h.replay));
+	});
+
+	it("keeps Send and the fallback start off while the goal has no time limit", async () => {
+		const user = userEvent.setup();
+		h.fallbackAction = "tui";
+		writeChatComposerText(draftScope, "Add a filter");
+		renderPage();
+		await fill(user);
+		expect(h.workspace?.composerFieldsBlocked).toBe(NEEDS_LIMIT);
+		expect(screen.getByRole("button", { name: "Create as Terminal UI" })).toBeDisabled();
+		await user.clear(goalField());
+		expect(h.workspace?.composerFieldsBlocked).toBeUndefined();
+		expect(screen.getByRole("button", { name: "Create as Terminal UI" })).toBeEnabled();
+	});
+
+	it("repeats the saved goal and time limit when the answer was lost, even after a reload", async () => {
+		useNewTaskGoalStore.getState().setDraft("local", contract);
+		h.launch.mockRejectedValueOnce(lostAnswer()).mockResolvedValueOnce("sess-1");
+		const page = renderPage();
+		deliver();
+		await send();
+		expect(goalField()).toHaveValue(GOAL);
+		expect(goalField()).toBeDisabled();
+		expect(limitField()).toHaveTextContent("2 hours");
+
+		// What the store holds meanwhile neither changes the retry nor holds it back.
+		act(() => useNewTaskGoalStore.getState().setDraft("local", { goal: "Something else" }));
+		act(() => page.remount());
+		expect(goalField()).toHaveValue(GOAL);
+		expect(h.workspace?.composerFieldsBlocked).toBeUndefined();
+		await send();
+		expect(replayOf(1)).toMatchObject(contract);
+		expect(h.launch.mock.calls[1]?.[1]).toMatchObject({ clientRequestId: "cid-1" });
+		expect(drafts()).toEqual({});
+	});
+
+	it("retries a send saved before goals existed as it was", async () => {
+		deliver();
+		window.localStorage.setItem("ao.newTask.pendingLaunch.v1", JSON.stringify({ local: { clientMessageId: "cid-1", projectId: "proj-1", replay: h.replay, settings: {} } }));
+		h.launch.mockResolvedValue("sess-1");
+		renderPage();
+		expect(screen.getByRole("button", { name: "Goal" })).toBeDisabled();
+		await send();
+		expect(replayOf()).not.toHaveProperty("goal");
+		expect(replayOf()).not.toHaveProperty("timeboxSeconds");
+	});
+
+	it("brings both back, open, with a refused brief", async () => {
+		const user = userEvent.setup();
+		let refuse!: (error: unknown) => void;
+		h.launch.mockReturnValue(new Promise<string>((_, fail) => { refuse = fail; }));
+		renderPage();
+		await fill(user, "4 hours");
+		let sent!: Promise<unknown>;
+		act(() => { sent = Promise.resolve(h.workspace?.onSend?.("Add a filter", undefined, "cid-1")).catch(() => undefined); });
+		await waitFor(() => expect(h.launch).toHaveBeenCalled());
+		// The box takes a follow-up meanwhile, which has no goal of its own.
+		expect(screen.queryByRole("textbox", { name: "Goal" })).toBeNull();
+		expect(screen.queryByRole("button", { name: "Goal" })).toBeNull();
+		await act(async () => { refuse(refusal()); await sent; });
+		expect(goalField()).toHaveValue(GOAL);
+		expect(goalField()).toBeEnabled();
+		expect(limitField()).toHaveTextContent("4 hours");
+	});
+
+	it("gives a failed background start's goal back with its brief, and never over another one", async () => {
+		useUiStore.setState({ newChatBackgroundStarts: [], globalToasts: [], globalToast: null });
+		useNewTaskGoalStore.getState().setDraft("local", contract);
+		let refuse!: (error: unknown) => void;
+		h.launch.mockReturnValue(new Promise<string>((_, fail) => { refuse = fail; }));
+		const page = renderPage();
+		let sent!: Promise<unknown>;
+		act(() => { sent = Promise.resolve(h.workspace?.onSend?.("Add a filter", undefined, "cid-1")); });
+		await waitFor(() => expect(h.launch).toHaveBeenCalled());
+		act(() => { useUiStore.setState((state) => ({ newChatResetNonce: state.newChatResetNonce + 1 })); });
+		await act(async () => { await sent; });
+		act(() => page.remount());
+		expect(screen.getByRole("button", { name: "Goal" })).toBeInTheDocument();
+
+		act(() => useNewTaskGoalStore.getState().setDraft("local", { goal: "The next task's goal" }));
+		await act(async () => {
+			refuse(refusal());
+			await new Promise((done) => setTimeout(done, 0));
+		});
+		act(() => useUiStore.getState().globalToast?.action?.run());
+		expect(useUiStore.getState().globalToast?.body).toBe("Send or clear the message box, then restore this one.");
+		expect(drafts()).toEqual({ local: { goal: "The next task's goal" } });
+
+		act(() => useNewTaskGoalStore.getState().setDraft("local", undefined));
+		act(() => useUiStore.getState().globalToast?.action?.run());
+		expect(readChatSessionDraft(draftScope).composer.text).toBe("Add a filter");
+		expect(goalField()).toHaveValue(GOAL);
+		expect(limitField()).toHaveTextContent("2 hours");
+	});
+
+	it("leaves the next page's goal alone when a background start succeeds", async () => {
+		useUiStore.setState({ newChatBackgroundStarts: [] });
+		useNewTaskGoalStore.getState().setDraft("local", contract);
+		let resolve!: (sessionId: string) => void;
+		h.launch.mockReturnValue(new Promise<string>((done) => { resolve = done; }));
+		renderPage();
+		let sent!: Promise<unknown>;
+		act(() => { sent = Promise.resolve(h.workspace?.onSend?.("Add a filter", undefined, "cid-1")); });
+		await waitFor(() => expect(h.launch).toHaveBeenCalled());
+		act(() => { useUiStore.setState((state) => ({ newChatResetNonce: state.newChatResetNonce + 1 })); });
+		await act(async () => { await sent; });
+		act(() => useNewTaskGoalStore.getState().setDraft("local", { goal: "The next task's goal" }));
+		await act(async () => {
+			resolve("sess-1");
+			await new Promise((done) => setTimeout(done, 0));
+		});
+		expect(drafts()).toEqual({ local: { goal: "The next task's goal" } });
+	});
+
+	it("never sends a goal hidden by a switch to Cloud or to no project", async () => {
+		useNewTaskGoalStore.getState().setDraft("local", { goal: GOAL });
+		h.launch.mockRejectedValue(refusal());
+		const page = renderPage();
+		expect(h.workspace?.composerFieldsBlocked).toBe(NEEDS_LIMIT);
+		const hidden = async (call: number) => {
+			expect(h.workspace?.composerFields).toBeUndefined();
+			expect(h.workspace?.composerFieldsBlocked).toBeUndefined();
+			await send();
+			expect(replayOf(call)).not.toHaveProperty("goal");
+			expect(replayOf(call)).not.toHaveProperty("timeboxSeconds");
+		};
+		useNewTaskGoalStore.getState().setDraft("local", contract);
+		act(() => page.showProject(STANDALONE_WORKSPACE_ID));
+		await hidden(0);
+		act(() => page.showProject(CLOUD_STANDALONE_WORKSPACE_ID));
+		await hidden(1);
+		h.isCloudProject = true;
+		act(() => page.showProject("cloud-1"));
+		await hidden(2);
+		h.isCloudProject = false;
+		act(() => page.showProject("proj-1"));
+		expect(goalField()).toHaveValue(GOAL);
+	});
+
+	it("is not offered on a problem report", () => {
+		useNewTaskGoalStore.getState().setDraft("local", { goal: GOAL });
+		render(<QueryClientProvider client={new QueryClient()}><NewChatPage projectId="proj-1" report /></QueryClientProvider>);
+		expect(h.workspace?.composerFields).toBeUndefined();
+		expect(h.workspace?.composerFieldsBlocked).toBeUndefined();
+	});
+
+	it("keeps unsent values for each computer, open again on return", async () => {
+		const user = userEvent.setup();
+		const page = renderPage();
+		await fill(user, "30 minutes");
+		expect(JSON.parse(window.localStorage.getItem(NEW_TASK_GOAL_KEY) ?? "{}")).toEqual({ local: { goal: GOAL, timeboxSeconds: 1800 } });
+		act(() => page.remount());
+		expect(goalField()).toHaveValue(GOAL);
+		expect(limitField()).toHaveTextContent("30 minutes");
+		// Clearing the text leaves the field open to type in.
+		await user.clear(goalField());
+		expect(goalField()).toHaveValue("");
+	});
+
+	it("moves to another computer only with its brief, and never over a goal waiting there", () => {
+		const other = newChatDraftScope("studio");
+		useUiStore.setState({ developerMode: true });
+		useNewTaskGoalStore.getState().setDraft("local", contract);
+		renderPage();
+		const switchHost = () => {
+			const tray = h.workspace?.composerTray as ReactElement<{ children: ReactElement<{ onChange: (host?: string, project?: string) => void }>[] }>;
+			act(() => tray.props.children[1]!.props.onChange("studio", "proj-2"));
+		};
+		switchHost();
+		expect(drafts()).toEqual({ local: contract });
+
+		writeChatComposerText(draftScope, "Add a filter");
+		switchHost();
+		expect(readChatSessionDraft(other).composer.text).toBe("Add a filter");
+		expect(drafts()).toEqual({ local: contract, studio: contract });
+
+		// The texts join there; its own goal stays, and this computer keeps both of its own.
+		writeChatComposerText(other, "Fix the sorting");
+		act(() => useNewTaskGoalStore.getState().setDraft("studio", { goal: "Already waiting" }));
+		switchHost();
+		expect(readChatSessionDraft(other).composer.text).toBe("Fix the sorting\n\nAdd a filter");
+		expect(readChatSessionDraft(draftScope).composer.text).toBe("Add a filter");
+		expect(drafts()).toEqual({ local: contract, studio: { goal: "Already waiting" } });
+		useUiStore.setState({ developerMode: false });
+	});
+
+	it("goes with the fallback start, and is gone once that started", async () => {
+		h.fallbackAction = "tui";
+		let finish!: (sessionId: string) => void;
+		h.launch.mockReturnValue(new Promise<string>((resolve) => { finish = resolve; }));
+		useNewTaskGoalStore.getState().setDraft("local", contract);
+		writeChatComposerText(draftScope, "Add a filter");
+		renderPage();
+		const composer = installTerminalComposer();
+		await act(async () => fireEvent.click(screen.getByRole("button", { name: "Create as Terminal UI" })));
+		expect(h.launch).toHaveBeenCalledWith("Add a filter", expect.objectContaining({ attachments: [], clientRequestId: expect.any(String), replay: expect.objectContaining({ ...contract, mode: "tui", branch: null }) }));
+		expect(drafts()).toEqual({ local: contract });
+		expect(composer.settled).not.toHaveBeenCalled();
+		await act(async () => finish("sess-1"));
+		await waitFor(() => expect(composer.settled).toHaveBeenCalledOnce());
+		expect(drafts()).toEqual({});
+		expect(readChatSessionDraft(draftScope).composer.delivery).toBeUndefined();
+		expect(h.launchFallback).not.toHaveBeenCalled();
+	});
+
+	it("keeps an admitted initial Terminal 500 locked to B and its full body on Retry", async () => {
+		let journal: launchRequests.TerminalLaunchRequest | undefined;
+		const write = vi.spyOn(launchRequests, "writeTerminalLaunchRequest").mockImplementation(async (request) => {
+			journal = JSON.parse(JSON.stringify(request));
+		});
+		const read = vi.spyOn(launchRequests, "readTerminalLaunchRequest").mockImplementation(async (host, owner, id) =>
+			journal?.hostKey === host && journal.owner.sessionId === owner.sessionId && journal.owner.incarnation === owner.incarnation && journal.clientMessageId === id ? journal : undefined);
+		const prune = vi.spyOn(launchRequests, "pruneTerminalLaunchRequests").mockResolvedValue(undefined);
+		try {
+			const files = [{ mimeType: "text/plain", data: btoa("original attachment") }];
+			const requests: DelegateTaskBody[] = [];
+			h.fallbackAction = "tui";
+			h.launch.mockImplementation(async (brief: string, options: TaskLaunchOptions) => {
+				const body: DelegateTaskBody = options.terminalRequest ?? {
+					clientRequestId: options.clientRequestId, projectId: "proj-1", brief, mode: "tui",
+					agent: "codex", model: "gpt-6", effort: "high", ...contract, attachments: files, taskPreparation: "original-preparation",
+				};
+				await options.beforeTerminalRequest?.(body);
+				requests.push(JSON.parse(JSON.stringify(body)));
+				throw Object.assign(new Error("Service unavailable"), { name: "TaskCreateError", code: "INTERNAL_ERROR", status: 500 });
+			});
+			useNewTaskGoalStore.getState().setDraft("local", contract);
+			writeChatComposerText(draftScope, "Add a size filter");
+			const page = renderPage();
+			const composer = installTerminalComposer(() => files);
+			await act(async () => {
+				fireEvent.click(screen.getByRole("button", { name: "Create as Terminal UI" }));
+				await composer.submit.mock.results[0]!.value;
+			});
+			expect(requests).toHaveLength(1);
+			const id = requests[0]!.clientRequestId;
+			expect(id).toEqual(expect.any(String));
+			expect(journal?.body).toEqual(requests[0]);
+			expect(readChatSessionDraft(draftScope).composer.delivery).toMatchObject({ clientMessageId: id, state: "dispatching" });
+			expect(goalField()).toBeDisabled();
+			expect(limitField()).toBeDisabled();
+			expect(drafts()).toEqual({ local: contract });
+			await act(async () => { await composer.submit(); });
+			expect(requests).toHaveLength(2);
+			expect(requests[1]!.clientRequestId).toBe(id);
+			expect(requests[1]).toEqual(requests[0]);
+			expect(journal?.body).toEqual(requests[0]);
+			expect(readChatSessionDraft(draftScope).composer.delivery?.clientMessageId).toBe(id);
+			expect(composer.settled).not.toHaveBeenCalled();
+			expect(h.launchFallback).not.toHaveBeenCalled();
+
+			const index = window.localStorage.getItem("ao.newTask.pendingLaunch.v1");
+			expect(JSON.parse(index!).local).toMatchObject({ clientMessageId: id, terminal: 1 });
+			const delivery = readChatSessionDraft(draftScope).composer.delivery;
+			h.fallbackAction = undefined;
+			h.status = undefined;
+			page.refresh();
+			expect(screen.queryByRole("alert")).toBeNull();
+			const reads = read.mock.calls.length;
+			read.mockRejectedValueOnce(new AoError("TERMINAL_REQUEST_SAVED_INVALID", "Invalid saved Terminal request"));
+			await act(async () => { await composer.submit(); });
+			expect(read).toHaveBeenCalledTimes(reads + 1);
+			expect(window.localStorage.getItem("ao.newTask.pendingLaunch.v1")).toBe(index);
+			expect(readChatSessionDraft(draftScope).composer.delivery).toEqual(delivery);
+			expect(journal?.body).toEqual(requests[0]);
+			expect(requests).toHaveLength(2);
+			expect(h.launch).toHaveBeenCalledTimes(2);
+			expect(goalField()).toBeDisabled();
+			expect(limitField()).toBeDisabled();
+			expect(screen.queryByRole("alert")).toBeNull();
+		} finally {
+			write.mockRestore();
+			read.mockRestore();
+			prune.mockRestore();
+		}
 	});
 });
