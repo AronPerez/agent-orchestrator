@@ -16,10 +16,14 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/apierr"
+	"github.com/aoagents/agent-orchestrator/backend/internal/workspacesnapshot"
 )
 
 // Store is the persistence boundary used by the decision service.
 type Store interface {
+	GetReport(context.Context, string) (domain.ReportRecord, bool, error)
+	ListLatestDoneReportsForSessions(context.Context, []domain.SessionID) (map[domain.SessionID]domain.SessionDoneReport, error)
+	ListSessionWorktrees(context.Context, domain.SessionID) ([]domain.SessionWorktreeRecord, error)
 	GetSession(context.Context, domain.SessionID) (domain.SessionRecord, bool, error)
 	ListSessions(context.Context, domain.ProjectID) ([]domain.SessionRecord, error)
 	GetProject(context.Context, string) (domain.ProjectRecord, bool, error)
@@ -50,6 +54,9 @@ type Deps struct {
 
 // Service applies actor, validation and work-stream rules to ledger operations.
 type Service struct {
+	workspaceSnapshot        func(context.Context, string, []domain.SessionWorktreeRecord) (string, error)
+	workspaceSnapshotDetails func(context.Context, string, []domain.SessionWorktreeRecord) (string, []domain.WorkspaceRepositoryCommit, error)
+
 	store        Store
 	hostID       string
 	machineLabel func() string
@@ -141,7 +148,8 @@ func New(d Deps) *Service {
 		d.MutationGate = &MutationGate{}
 	}
 	return &Service{
-		store: d.Store, hostID: d.HostID, machineLabel: d.MachineLabel,
+		workspaceSnapshotDetails: workspacesnapshot.CaptureWithRepositories,
+		store:                    d.Store, hostID: d.HostID, machineLabel: d.MachineLabel,
 		now: d.Now, newID: d.NewID, onAppended: d.OnAppended,
 		mutationGate: d.MutationGate,
 		fallback:     make(map[fallbackOutcomeGrant]struct{}),
@@ -167,6 +175,8 @@ type Actor struct {
 
 // RaiseInput contains the session-authored parts of a new decision call.
 type RaiseInput struct {
+	ResultReportID string
+
 	Title     string
 	Context   string
 	Options   []domain.DecisionOption
@@ -186,6 +196,8 @@ type RaiseInput struct {
 
 // AnswerInput identifies an offered option or a person-authored alternative.
 type AnswerInput struct {
+	SeenResultRevision string
+
 	Choice string
 	Option int
 	Note   string
@@ -255,6 +267,12 @@ func (s *Service) Raise(ctx context.Context, actor Actor, input RaiseInput) (dom
 	autonomy := origin.autonomy
 
 	input = normalizeRaiseInput(input)
+	if input.ResultReportID != "" {
+		if len(input.Options) != 0 || input.RecommendWhy != "" {
+			return domain.DecisionCall{}, invalidDecision(&domain.DecisionRuleError{Rule: "result_options_invalid", Message: "A result question sets its own choices. Leave out the options."})
+		}
+		input.Options = []domain.DecisionOption{{Label: "Accept result", Consequence: "Accepting this result won't merge it."}, {Label: "Request changes"}}
+	}
 	payload := domain.DecisionRaisedPayload{
 		Title: input.Title, Context: input.Context, Options: input.Options, Links: input.Links,
 		Reference: input.Reference, ProjectID: session.ProjectID, ProjectName: origin.projectName,
@@ -263,14 +281,30 @@ func (s *Service) Raise(ctx context.Context, actor Actor, input RaiseInput) (dom
 		Urgency: input.Urgency, Kind: domain.DecisionKindID(input.Kind), Prediction: input.Prediction,
 		RecommendWhy: input.RecommendWhy,
 	}
+	if input.ResultReportID != "" {
+		result, err := s.resultForReport(ctx, session, input.ResultReportID)
+		if err != nil {
+			return domain.DecisionCall{}, err
+		}
+		payload.Result = result
+	}
 	if payload.Urgency == "" {
 		payload.Urgency = domain.DecisionUrgencyCanWait
+	}
+	payload.AutonomyMode = autonomy.EffectiveMode()
+	payload.Reserved = payload.Kind != "" && autonomy.IsReserved(payload.Kind)
+	if payload.Result != nil && len(payload.Result.Repositories) > 0 {
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			return domain.DecisionCall{}, err
+		}
+		if len(raw) > domain.MaxDecisionSyncPayloadBytes {
+			payload.Result.Repositories = nil
+		}
 	}
 	if err := domain.ValidateDecisionRaise(payload); err != nil {
 		return domain.DecisionCall{}, invalidDecision(err)
 	}
-	payload.AutonomyMode = autonomy.EffectiveMode()
-	payload.Reserved = payload.Kind != "" && autonomy.IsReserved(payload.Kind)
 	if err := checkRaisePolicy(payload); err != nil {
 		return domain.DecisionCall{}, err
 	}
@@ -320,6 +354,7 @@ func (s *Service) Raise(ctx context.Context, actor Actor, input RaiseInput) (dom
 				s.onAppended(appended)
 			}
 		}
+		s.setResultsFreshness(ctx, calls[:1])
 		return calls[0], nil
 	}
 	stored, call, err := s.store.AppendDecisionEntry(ctx, entry, now)
@@ -329,7 +364,9 @@ func (s *Service) Raise(ctx context.Context, actor Actor, input RaiseInput) (dom
 	if s.onAppended != nil {
 		s.onAppended(stored)
 	}
-	return call, nil
+	result := []domain.DecisionCall{call}
+	s.setResultsFreshness(ctx, result)
+	return result[0], nil
 }
 
 // actingSession returns the calling session for an operation only a session
@@ -505,7 +542,9 @@ func (s *Service) Answer(ctx context.Context, actor Actor, callID string, input 
 		if err != nil {
 			return domain.DecisionCall{}, err
 		}
-		return call, nil
+		result := []domain.DecisionCall{call}
+		s.setResultsFreshness(ctx, result)
+		return result[0], nil
 	}
 	if call.Decided != nil {
 		return domain.DecisionCall{}, apierr.Conflict("DECISION_NOT_A_QUESTION", "This is a decision made for you, not a question. Overrule it instead.", nil)
@@ -519,12 +558,22 @@ func (s *Service) Answer(ctx context.Context, actor Actor, callID string, input 
 	if call.State != domain.DecisionStateNeedsYou && call.State != domain.DecisionStateInProgress && call.State != domain.DecisionStateDismissed {
 		return domain.DecisionCall{}, wrongState(call, `This call is closed. Its state is "%s".`)
 	}
-	payload := domain.DecisionAnsweredPayload{Choice: input.Choice, Option: input.Option, Note: strings.TrimSpace(input.Note)}
+	payload := domain.DecisionAnsweredPayload{Choice: input.Choice, Option: input.Option, Note: strings.TrimSpace(input.Note), SeenResultRevision: input.SeenResultRevision}
 	if input.IdempotencyKey != "" {
 		payload.IdempotencyKeyDigest = domain.DecisionIdempotencyKeyDigest(input.IdempotencyKey)
 	}
 	if err := domain.ValidateDecisionAnswer(len(call.Raised.Options), payload); err != nil {
 		return domain.DecisionCall{}, invalidDecision(err)
+	}
+	if call.Raised.Result != nil && call.Origin == s.hostID && payload.Choice == domain.DecisionChoiceOption && payload.Option == 1 && payload.SeenResultRevision != "" {
+		current, captureErr := s.resultRevision(ctx, call.Raised.Result.SessionID)
+		outdated, err := resultRevisionOutdated(payload.SeenResultRevision, call.Raised.Result.WorkspaceRevision, current, captureErr)
+		if err != nil {
+			return domain.DecisionCall{}, err
+		}
+		if outdated {
+			return domain.DecisionCall{}, apierr.Conflict("DECISION_RESULT_OUTDATED", "The result changed after you accepted it.", nil)
+		}
 	}
 	if err := s.holdPlanFirstGate(ctx, call, planFirstStateBeforeDelivery(payload)); err != nil {
 		return domain.DecisionCall{}, err
@@ -824,7 +873,9 @@ func (s *Service) withOwnStreams(ctx context.Context, calls []domain.DecisionCal
 		}
 		streams = append(streams, batch...)
 	}
-	return domain.AssignDecisionStreams(calls, streams), nil
+	calls = domain.AssignDecisionStreams(calls, streams)
+	s.setResultsFreshness(ctx, calls)
+	return calls, nil
 }
 
 func (s *Service) actorProject(ctx context.Context, actor Actor) (domain.ProjectID, bool, error) {
@@ -938,7 +989,9 @@ func (s *Service) write(ctx context.Context, entry domain.DecisionEntry, payload
 	if s.onAppended != nil {
 		s.onAppended(stored)
 	}
-	return call, nil
+	result := []domain.DecisionCall{call}
+	s.setResultsFreshness(ctx, result)
+	return result[0], nil
 }
 
 func (s *Service) owns(call domain.DecisionCall, session domain.SessionID) bool {
@@ -1059,4 +1112,135 @@ func invalidDecision(err error) error {
 		return apierr.Invalid("DECISION_INVALID", rule.Message, map[string]any{"rule": rule.Rule})
 	}
 	return err
+}
+
+func resultRevisionOutdated(seen, stored, current string, captureErr error) (bool, error) {
+	if seen == "" || errors.Is(captureErr, workspacesnapshot.ErrDirty) {
+		return true, nil
+	}
+	if captureErr != nil {
+		return false, captureErr
+	}
+	return seen != stored || current != stored || current == "", nil
+}
+
+func (s *Service) resultRevision(ctx context.Context, id domain.SessionID) (string, error) {
+	revision, _, err := s.resultSnapshot(ctx, id)
+	return revision, err
+}
+
+func (s *Service) resultSnapshot(ctx context.Context, id domain.SessionID) (string, []domain.WorkspaceRepositoryCommit, error) {
+	if s.workspaceSnapshot != nil {
+		revision, err := captureResultRevision(ctx, s.store, s.workspaceSnapshot, id)
+		return revision, nil, err
+	}
+	var repositories []domain.WorkspaceRepositoryCommit
+	revision, err := captureResultRevision(ctx, s.store, func(ctx context.Context, root string, rows []domain.SessionWorktreeRecord) (string, error) {
+		var err error
+		var revision string
+		revision, repositories, err = s.workspaceSnapshotDetails(ctx, root, rows)
+		return revision, err
+	}, id)
+	return revision, repositories, err
+}
+
+func captureResultRevision(ctx context.Context, store interface {
+	GetSession(context.Context, domain.SessionID) (domain.SessionRecord, bool, error)
+	ListSessionWorktrees(context.Context, domain.SessionID) ([]domain.SessionWorktreeRecord, error)
+}, capture func(context.Context, string, []domain.SessionWorktreeRecord) (string, error), id domain.SessionID) (string, error) {
+	session, found, err := store.GetSession(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	if !found {
+		return "", errors.New("result session unavailable")
+	}
+	rows, err := store.ListSessionWorktrees(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	return capture(ctx, session.Metadata.WorkspacePath, rows)
+}
+
+func (s *Service) resultForReport(ctx context.Context, caller domain.SessionRecord, id string) (*domain.DecisionResult, error) {
+	report, found, err := s.store.GetReport(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if !found || report.State != domain.ReportDone {
+		return nil, apierr.Invalid("DECISION_RESULT_INVALID", "Result report is unavailable.", nil)
+	}
+	session, found, err := s.store.GetSession(ctx, report.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	if !found || (session.ID != caller.ID && (session.ParentSessionID != caller.ID || (session.ParentHostID != "" && session.ParentHostID != s.hostID))) {
+		return nil, apierr.Invalid("DECISION_RESULT_INVALID", "Result report is unavailable.", nil)
+	}
+	latest, err := s.store.ListLatestDoneReportsForSessions(ctx, []domain.SessionID{session.ID})
+	if err != nil {
+		return nil, err
+	}
+	if result, ok := latest[session.ID]; !ok || result.ID != report.ID || result.Superseded {
+		return nil, apierr.Invalid("DECISION_RESULT_INVALID", "Result report is unavailable.", nil)
+	}
+	revision, repositories, err := s.resultSnapshot(ctx, session.ID)
+	if errors.Is(err, workspacesnapshot.ErrDirty) {
+		return nil, apierr.Invalid("DECISION_RESULT_INVALID", "Run the checks again and report done, then raise the question.", nil)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if revision == "" {
+		return nil, errors.New("result revision unavailable")
+	}
+	if report.Verification != nil && (report.Verification.WorkspaceRevision == "" || report.Verification.WorkspaceRevision != revision) {
+		return nil, apierr.Invalid("DECISION_RESULT_INVALID", "Run the checks again and report done, then raise the question.", nil)
+	}
+	result := &domain.DecisionResult{SessionID: session.ID, SessionName: sessionName(session), ReportID: report.ID, WorkspaceRevision: revision, Repositories: repositories}
+	if report.Verification != nil {
+		result.Evidence = report.Verification.Evidence
+		result.VerificationState = report.Verification.State
+	}
+	return result, nil
+}
+
+func (s *Service) setResultsFreshness(ctx context.Context, calls []domain.DecisionCall) {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	type revisionResult struct {
+		revision     string
+		repositories []domain.WorkspaceRepositoryCommit
+		err          error
+	}
+	seen := make(map[domain.SessionID]revisionResult)
+	for i := range calls {
+		call := &calls[i]
+		if call.Raised.Result == nil {
+			continue
+		}
+		call.ResultFreshness = "unknown"
+		call.ResultCurrentRepositories = nil
+		if call.Origin != s.hostID || (call.State != domain.DecisionStateNeedsYou && call.State != domain.DecisionStateInProgress && call.State != domain.DecisionStateDismissed) || ctx.Err() != nil {
+			continue
+		}
+		id := call.Raised.Result.SessionID
+		result, ok := seen[id]
+		if !ok {
+			result.revision, result.repositories, result.err = s.resultSnapshot(ctx, id)
+			seen[id] = result
+		}
+		if errors.Is(result.err, workspacesnapshot.ErrDirty) {
+			call.ResultFreshness = "outdated"
+			continue
+		}
+		if result.err == nil && result.revision != "" {
+			call.ResultCurrentRepositories = result.repositories
+			if result.revision == call.Raised.Result.WorkspaceRevision {
+				call.ResultFreshness = "current"
+			} else {
+				call.ResultFreshness = "outdated"
+			}
+		}
+	}
 }

@@ -131,7 +131,11 @@ func (p *NotificationProjector) Reconcile(ctx context.Context) error {
 	for _, call := range calls {
 		intent := decisionNotificationIntent(call)
 		// The writer creates a call's row once; this only matters that time.
-		intent.InitiallyRead = p.hostID != "" && call.Origin != p.hostID && now.Sub(call.RaisedAt) > CatchUpAge
+		at := call.RaisedAt
+		if call.Delivery == domain.DecisionDeliveryOutdated && call.ResultOutdatedAt != nil {
+			at = *call.ResultOutdatedAt
+		}
+		intent.InitiallyRead = p.hostID != "" && call.Origin != p.hostID && now.Sub(at) > CatchUpAge
 		err := p.writer.Notify(ctx, intent)
 		if errors.Is(err, domain.ErrInvalidNotificationRecord) {
 			// A record that cannot be announced (no title, no origin) will not
@@ -152,10 +156,14 @@ func (p *NotificationProjector) Reconcile(ctx context.Context) error {
 // decisionNotificationIntent carries only the call's identity and recorded
 // labels. Context, options, and notes are deliberately left out.
 func decisionNotificationIntent(call domain.DecisionCall) ports.NotificationIntent {
+	sourceKey := notify.DecisionSourceKey(call.ID)
+	if call.Delivery == domain.DecisionDeliveryOutdated && call.StandingEntryID != "" {
+		sourceKey += ":" + call.StandingEntryID
+	}
 	return ports.NotificationIntent{
 		Type:                 domain.NotificationDecisionNeeded,
 		ProjectID:            call.Raised.ProjectID,
-		SourceKey:            notify.DecisionSourceKey(call.ID),
+		SourceKey:            sourceKey,
 		DecisionCallID:       call.ID,
 		DecisionOriginHostID: call.Origin,
 		DecisionProjectName:  call.Raised.ProjectName,

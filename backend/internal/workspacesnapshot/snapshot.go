@@ -29,38 +29,52 @@ type repository struct {
 // every repository in a session workspace. It fails closed when any repository
 // cannot be read or is dirty.
 func Capture(ctx context.Context, root string, rows []domain.SessionWorktreeRecord) (string, error) {
+	revision, _, err := CaptureWithRepositories(ctx, root, rows)
+	return revision, err
+}
+
+// CaptureWithRepositories also returns the commits used to make the identity.
+func CaptureWithRepositories(ctx context.Context, root string, rows []domain.SessionWorktreeRecord) (string, []domain.WorkspaceRepositoryCommit, error) {
 	repositories := snapshotRepositories(root, rows)
 	if len(repositories) == 0 {
-		return "", errors.New("workspace snapshot: repository path is required")
+		return "", nil, errors.New("workspace snapshot: repository path is required")
 	}
 
+	var commits []domain.WorkspaceRepositoryCommit
+	if len(repositories) <= 50 {
+		commits = make([]domain.WorkspaceRepositoryCommit, 0, len(repositories))
+	}
 	hash := sha256.New()
 	_, _ = hash.Write([]byte("ao-workspace-snapshot-v1\x00"))
 	for _, repo := range repositories {
 		head, err := gitOutput(ctx, repo.path, "rev-parse", "--verify", "HEAD")
 		if err != nil {
-			return "", fmt.Errorf("workspace snapshot: read %s HEAD: %w", repo.name, err)
+			return "", nil, fmt.Errorf("workspace snapshot: read %s HEAD: %w", repo.name, err)
 		}
 		status, err := gitOutput(ctx, repo.path, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none")
 		if err != nil {
-			return "", fmt.Errorf("workspace snapshot: read %s status: %w", repo.name, err)
+			return "", nil, fmt.Errorf("workspace snapshot: read %s status: %w", repo.name, err)
 		}
 		if len(status) != 0 {
-			return "", fmt.Errorf("%w: %s", ErrDirty, repo.name)
+			return "", nil, fmt.Errorf("%w: %s", ErrDirty, repo.name)
 		}
 		flagged, err := hasIndexFlaggedChanges(ctx, repo.path)
 		if err != nil {
-			return "", fmt.Errorf("workspace snapshot: read %s index flags: %w", repo.name, err)
+			return "", nil, fmt.Errorf("workspace snapshot: read %s index flags: %w", repo.name, err)
 		}
 		if flagged {
-			return "", fmt.Errorf("%w: %s", ErrDirty, repo.name)
+			return "", nil, fmt.Errorf("%w: %s", ErrDirty, repo.name)
 		}
 		_, _ = hash.Write([]byte(repo.name))
 		_, _ = hash.Write([]byte{0})
-		_, _ = hash.Write([]byte(strings.TrimSpace(string(head))))
+		commit := strings.TrimSpace(string(head))
+		_, _ = hash.Write([]byte(commit))
 		_, _ = hash.Write([]byte{0})
+		if commits != nil {
+			commits = append(commits, domain.WorkspaceRepositoryCommit{Name: repo.name, Commit: commit})
+		}
 	}
-	return "ws1:" + hex.EncodeToString(hash.Sum(nil)), nil
+	return "ws1:" + hex.EncodeToString(hash.Sum(nil)), commits, nil
 }
 
 func hasIndexFlaggedChanges(ctx context.Context, repo string) (bool, error) {

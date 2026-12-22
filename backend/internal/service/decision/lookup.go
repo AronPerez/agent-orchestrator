@@ -34,5 +34,6 @@ func (s *Service) Lookup(ctx context.Context, ids []string) ([]domain.DecisionCa
 			calls = append(calls, call)
 		}
 	}
+	s.setResultsFreshness(ctx, calls)
 	return calls, nil
 }

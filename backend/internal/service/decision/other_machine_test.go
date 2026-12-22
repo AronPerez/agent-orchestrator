@@ -140,3 +140,42 @@ func TestDecisionLookupByIDs(t *testing.T) {
 	_, err = fixture.service.Lookup(context.Background(), ids)
 	assertAPICode(t, err, "DECISION_IDS_TOO_MANY")
 }
+
+func TestLookupResultFreshnessIsBoundedAndShared(t *testing.T) {
+	ctx := context.Background()
+	f := newDecisionService(t)
+	f.service.store = &resultTestStore{Store: f.store, report: domain.ReportRecord{ID: "rpt_test", SessionID: f.w1, State: domain.ReportDone}, latest: domain.SessionDoneReport{ID: "rpt_test"}}
+	calls := 0
+	f.service.workspaceSnapshot = func(context.Context, string, []domain.SessionWorktreeRecord) (string, error) {
+		calls++
+		return "v1", nil
+	}
+	var ids []string
+	for range 3 {
+		input := validRaiseInput()
+		input.ResultReportID = "rpt_test"
+		input.Options = nil
+		call, err := f.service.Raise(ctx, Actor{Session: f.epic}, input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, call.ID)
+	}
+	if _, err := f.service.Withdraw(ctx, Actor{Session: f.epic}, ids[2]); err != nil {
+		t.Fatal(err)
+	}
+	calls = 0
+	got, err := f.service.Lookup(ctx, ids)
+	if err != nil || calls != 1 || len(got) != 3 || got[0].ResultFreshness != "current" || got[1].ResultFreshness != "current" || got[2].ResultFreshness != "unknown" {
+		t.Fatalf("lookup=%+v captures=%d err=%v", got, calls, err)
+	}
+	f.service.workspaceSnapshot = func(ctx context.Context, _ string, _ []domain.SessionWorktreeRecord) (string, error) {
+		<-ctx.Done()
+		return "", ctx.Err()
+	}
+	start := time.Now()
+	got, err = f.service.Lookup(ctx, ids)
+	if err != nil || time.Since(start) > 3*time.Second || got[0].ResultFreshness != "unknown" || got[1].ResultFreshness != "unknown" {
+		t.Fatalf("slow lookup=%+v err=%v", got, err)
+	}
+}

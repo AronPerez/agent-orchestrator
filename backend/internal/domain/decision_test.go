@@ -225,3 +225,25 @@ func assertDecisionRule(t *testing.T, err error, want string) {
 		t.Fatalf("rule = %q, want %q (error: %v)", rule.Rule, want, err)
 	}
 }
+
+func TestResultQuestionUsesOnlyFixedChoices(t *testing.T) {
+	p := validDecisionRaise()
+	p.Result = &DecisionResult{SessionID: "worker", SessionName: "Worker", ReportID: "rpt_test", WorkspaceRevision: "v1"}
+	p.Options = []DecisionOption{{Label: "Accept result", Consequence: "Accepting this result won't merge it."}, {Label: "Request changes"}}
+	if err := ValidateDecisionRaise(p); err != nil {
+		t.Fatalf("result question: %v", err)
+	}
+	for _, mutate := range []func(*DecisionRaisedPayload){
+		func(p *DecisionRaisedPayload) { p.Options[0].Label = "Different" },
+		func(p *DecisionRaisedPayload) { p.Options[0].Recommended = true },
+		func(p *DecisionRaisedPayload) { p.Options[1].Consequence = "different" },
+		func(p *DecisionRaisedPayload) { p.Result = nil },
+	} {
+		candidate := p
+		candidate.Options = append([]DecisionOption(nil), p.Options...)
+		mutate(&candidate)
+		if err := ValidateDecisionRaise(candidate); err == nil {
+			t.Fatalf("invalid result accepted: %+v", candidate)
+		}
+	}
+}

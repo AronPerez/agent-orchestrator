@@ -113,7 +113,11 @@ func (f *fakeDecisionService) Get(_ context.Context, id string) (decisionsvc.Det
 	if f.err != nil {
 		return decisionsvc.Detail{}, f.err
 	}
-	return decisionsvc.Detail{Call: sampleDecisionCall(), Entries: []domain.DecisionEntry{{
+	call := sampleDecisionCall()
+	if f.call != nil {
+		call = *f.call
+	}
+	return decisionsvc.Detail{Call: call, Entries: []domain.DecisionEntry{{
 		ID: "dent_1", Origin: "h_a", CallID: "dec_1", Kind: domain.DecisionKindRaised,
 		Payload: json.RawMessage(raiseDecisionBody), WrittenAt: time.Date(2026, 11, 16, 15, 0, 0, 0, time.UTC),
 		AuthorKind: domain.DecisionAuthorSession, AuthorSession: "w-1",
@@ -756,5 +760,87 @@ func TestDecisionsAPI_SessionEndedCloseCarriesItsReason(t *testing.T) {
 	// Only the reason this version knows is passed on; another reads as a plain outcome.
 	if reasons["dent_closed"] != "session_ended" || reasons["dent_future"] != "" || reasons["dent_real"] != "" {
 		t.Fatalf("history reasons = %v", reasons)
+	}
+}
+
+func TestDecisionsAPI_ResultFields(t *testing.T) {
+	call := sampleDecisionCall()
+	call.Raised.Result = &domain.DecisionResult{SessionID: "worker", SessionName: "Worker", ReportID: "rpt_test", WorkspaceRevision: "v1"}
+	call.ResultFreshness = "current"
+	svc := &fakeDecisionService{call: &call}
+	srv := newDecisionServer(t, svc)
+	body, status := decisionRequest(t, srv, http.MethodPost, "/api/v1/decisions", `{"title":"Review?","context":"Done","options":[],"resultReportId":"rpt_test"}`, "w-1")
+	if status != http.StatusCreated || svc.raise.ResultReportID != "rpt_test" || !strings.Contains(string(body), `"freshness":"current"`) {
+		t.Fatalf("raise status=%d body=%s input=%+v", status, body, svc.raise)
+	}
+	_, status = decisionRequest(t, srv, http.MethodPost, "/api/v1/decisions/dec_1/answer", `{"choice":"option","option":1,"seenResultRevision":"v1"}`, "")
+	if status != http.StatusOK || svc.answer.SeenResultRevision != "v1" {
+		t.Fatalf("answer status=%d input=%+v", status, svc.answer)
+	}
+}
+
+func TestDecisionsAPI_ResultOutdatedReason(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason, want string
+		state              domain.DecisionCallState
+		delivery           domain.DecisionDeliveryState
+		result             bool
+	}{
+		{"changed", "changed", `"resultOutdatedReason":"changed"`, domain.DecisionStateNeedsYou, domain.DecisionDeliveryOutdated, true},
+		{"not seen", "not_seen", `"resultOutdatedReason":"not_seen"`, domain.DecisionStateNeedsYou, domain.DecisionDeliveryOutdated, true},
+		{"unknown", "", "", domain.DecisionStateNeedsYou, domain.DecisionDeliveryOutdated, true},
+		{"future reason", "other", "", domain.DecisionStateNeedsYou, domain.DecisionDeliveryOutdated, true},
+		{"answered again", "changed", "", domain.DecisionStateInProgress, domain.DecisionDeliveryPending, true},
+		{"older question", "", "", domain.DecisionStateNeedsYou, domain.DecisionDeliveryPending, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			call := sampleDecisionCall()
+			call.State, call.Delivery, call.ResultOutdatedReason = tc.state, tc.delivery, tc.reason
+			if tc.result {
+				call.Raised.Result = &domain.DecisionResult{WorkspaceRevision: "v1"}
+			}
+			srv := newDecisionServer(t, &fakeDecisionService{call: &call})
+			body, status := decisionRequest(t, srv, http.MethodGet, "/api/v1/decisions/dec_1", "", "")
+			if status != http.StatusOK || (tc.want != "" && !strings.Contains(string(body), tc.want)) || (tc.want == "" && strings.Contains(string(body), `"resultOutdatedReason"`)) {
+				t.Fatalf("status=%d body=%s, want %q", status, body, tc.want)
+			}
+		})
+	}
+}
+
+func TestDecisionsAPI_ResultRepositoryCommits(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		stored, current []domain.WorkspaceRepositoryCommit
+	}{
+		{"both", []domain.WorkspaceRepositoryCommit{{Name: "app", Commit: "abc"}}, []domain.WorkspaceRepositoryCommit{{Name: "app", Commit: "def"}}},
+		{"stored only", []domain.WorkspaceRepositoryCommit{{Name: "app", Commit: "abc"}}, nil},
+		{"older result", nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			call := sampleDecisionCall()
+			call.Raised.Result = &domain.DecisionResult{WorkspaceRevision: "v1", Repositories: tc.stored}
+			call.ResultCurrentRepositories = tc.current
+			srv := newDecisionServer(t, &fakeDecisionService{call: &call})
+			body, status := decisionRequest(t, srv, http.MethodGet, "/api/v1/decisions/dec_1", "", "")
+			var response struct {
+				Call struct {
+					Result map[string]json.RawMessage `json:"result"`
+				} `json:"call"`
+			}
+			if status != http.StatusOK || json.Unmarshal(body, &response) != nil {
+				t.Fatalf("status=%d body=%s", status, body)
+			}
+			for _, field := range []struct {
+				name     string
+				expected []domain.WorkspaceRepositoryCommit
+			}{{"repositories", tc.stored}, {"currentRepositories", tc.current}} {
+				var got []domain.WorkspaceRepositoryCommit
+				raw, present := response.Call.Result[field.name]
+				if present != (len(field.expected) > 0) || (present && (json.Unmarshal(raw, &got) != nil || !reflect.DeepEqual(got, field.expected))) {
+					t.Fatalf("%s=%s, want %+v", field.name, raw, field.expected)
+				}
+			}
+		})
 	}
 }

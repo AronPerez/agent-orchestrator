@@ -99,3 +99,19 @@ func TestValidateDecisionSyncEntryAcceptsSecretShapedPayload(t *testing.T) {
 		t.Fatalf("received entries are never checked for business rules: %v", err)
 	}
 }
+
+func TestResultRevisionRefusesSecrets(t *testing.T) {
+	p := validDecisionRaise()
+	p.Result = &DecisionResult{SessionName: secret()}
+	p.Options = []DecisionOption{{Label: "Accept result", Consequence: "Accepting this result won't merge it."}, {Label: "Request changes"}}
+	assertSecretRule(t, ValidateDecisionRaise(p))
+	assertSecretRule(t, ValidateDecisionAnswer(2, DecisionAnsweredPayload{Choice: DecisionChoiceOption, Option: 1, SeenResultRevision: secret()}))
+}
+
+func TestResultPayloadCannotExceedSyncLimit(t *testing.T) {
+	p := validDecisionRaise()
+	p.Result = &DecisionResult{SessionName: strings.Repeat("x", MaxDecisionSyncPayloadBytes)}
+	if err := ValidateDecisionRaise(p); err == nil {
+		t.Fatal("oversized result accepted")
+	}
+}

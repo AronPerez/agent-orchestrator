@@ -449,3 +449,19 @@ func TestBuild_RunAutomationDeclaresAccessRefusal(t *testing.T) {
 		}
 	}
 }
+
+func TestBuild_DecisionDeliveryDoesNotChangePRWatchDelivery(t *testing.T) {
+	var doc struct {
+		Components struct {
+			Schemas map[string]openAPISchemaNode `yaml:"schemas"`
+		} `yaml:"components"`
+	}
+	if err := yaml.Unmarshal(buildSpecOnce(t), &doc); err != nil {
+		t.Fatal(err)
+	}
+	watch := doc.Components.Schemas["PRWatchResponse"].Properties["delivery"].Enum
+	decision := doc.Components.Schemas["DecisionCallResponse"].Properties["delivery"].Enum
+	if !slices.Equal(watch, []string{"pending", "sent", "no_session"}) || !slices.Equal(decision, []string{"pending", "sent", "no_session", "outdated"}) {
+		t.Fatalf("watch=%v decision=%v", watch, decision)
+	}
+}

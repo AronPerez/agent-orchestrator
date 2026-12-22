@@ -6,6 +6,7 @@ Ask the human to choose between options, and look up what they have already deci
 
 ```text
 ao decision raise --title <question> --context <what-the-human-needs-to-know> --option "<label> :: <what it leads to>" --option "<label> :: <what it leads to>" --recommend <n> --recommend-why "<one line>" [--link "<label>=<url>"]... [--ref <id>] [--urgency blocking|can-wait] [--kind <id>] [--would-decide <n> --why <reason> --undo <how-to-undo>]
+ao decision raise --title <question> --context <what-the-human-needs-to-know> --result <report-id>
 ao decision raise --file <path>
 ao decision raise --file -
 ao decision search <words...>
@@ -80,6 +81,22 @@ records an issue or plan reference.
 Use it only then; the default is `can-wait`. Orchestrator may reach the human
 sooner, for example on their phone, for a blocking call, so a can-wait question
 marked blocking interrupts them for nothing.
+
+## Accepting a result
+
+Use `--result <report-id>` for your own completed report or one from a session
+you started. The report must still be its session’s latest report and its
+workspace version must be readable. The call offers **Accept result** and
+**Request changes**. Accepting this result won’t merge it and is not a GitHub
+approval. Passing tests do not mean the result has been accepted.
+
+The person must see the result version before accepting it. An answer sent
+without a seen version is recorded and returned to **Needs you** by the owning
+computer. If the result has changed, the person must review it again. A linked
+computer cannot determine the owning workspace’s current version. If you change
+the work after raising a result question, withdraw the question with
+`ao decision withdraw <id>` and raise a new one for the current version; an
+acceptance of the old version will not count.
 
 ## Decision kinds and observe mode
 

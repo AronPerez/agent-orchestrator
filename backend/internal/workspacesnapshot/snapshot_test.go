@@ -2,7 +2,10 @@ package workspacesnapshot
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +15,40 @@ import (
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 )
+
+func TestCaptureIncludesRepositoryCommitsWithoutChangingFingerprint(t *testing.T) {
+	repo := snapshotRepo(t)
+	head := strings.TrimSpace(snapshotGit(t, repo, "rev-parse", "HEAD"))
+	for _, count := range []int{50, 51} {
+		t.Run(fmt.Sprint(count), func(t *testing.T) {
+			rows := make([]domain.SessionWorktreeRecord, count)
+			hash := sha256.New()
+			_, _ = hash.Write([]byte("ao-workspace-snapshot-v1\x00"))
+			for i := range rows {
+				name := fmt.Sprintf("repo-%02d", i)
+				rows[i] = domain.SessionWorktreeRecord{RepoName: name, WorktreePath: repo}
+				_, _ = hash.Write([]byte(name + "\x00" + head + "\x00"))
+			}
+			revision, repositories, err := CaptureWithRepositories(context.Background(), "", rows)
+			if err != nil || revision != "ws1:"+hex.EncodeToString(hash.Sum(nil)) {
+				t.Fatalf("revision=%q err=%v", revision, err)
+			}
+			if count == 51 && len(repositories) != 0 {
+				t.Fatalf("51 repositories returned %d commits", len(repositories))
+			}
+			if count == 50 {
+				if len(repositories) != count {
+					t.Fatalf("got %d commits, want %d", len(repositories), count)
+				}
+				for i, entry := range repositories {
+					if entry.Name != rows[i].RepoName || entry.Commit != head {
+						t.Fatalf("repository[%d]=%+v", i, entry)
+					}
+				}
+			}
+		})
+	}
+}
 
 func TestCaptureRequiresEveryRepositoryToBeClean(t *testing.T) {
 	repo := snapshotRepo(t)

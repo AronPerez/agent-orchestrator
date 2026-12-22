@@ -67,6 +67,8 @@ type DecisionLinkPayload struct {
 
 // RaiseDecisionRequest is the session-to-daemon decision call contract.
 type RaiseDecisionRequest struct {
+	ResultReportID string `json:"resultReportId,omitempty"`
+
 	Title     string                  `json:"title" maxLength:"120"`
 	Context   string                  `json:"context" maxLength:"1000"`
 	Options   []DecisionOptionPayload `json:"options"`
@@ -91,6 +93,8 @@ type DecisionPredictionPayload struct {
 
 // AnswerDecisionRequest records an offered option or a person-authored alternative.
 type AnswerDecisionRequest struct {
+	SeenResultRevision string `json:"seenResultRevision,omitempty"`
+
 	Choice            string `json:"choice" enum:"option,other"`
 	Option            int    `json:"option,omitempty"`
 	Note              string `json:"note,omitempty" maxLength:"1000"`
@@ -114,8 +118,25 @@ type RetireDecisionRequest struct {
 	Retired bool `json:"retired"`
 }
 
+// DecisionResultResponse describes the completed work presented for a decision.
+type DecisionResultResponse struct {
+	Repositories        []domain.WorkspaceRepositoryCommit `json:"repositories,omitempty"`
+	CurrentRepositories []domain.WorkspaceRepositoryCommit `json:"currentRepositories,omitempty"`
+
+	SessionID         string `json:"sessionId"`
+	SessionName       string `json:"sessionName"`
+	ReportID          string `json:"reportId"`
+	WorkspaceRevision string `json:"workspaceRevision"`
+	Evidence          string `json:"evidence,omitempty"`
+	VerificationState string `json:"verificationState,omitempty"`
+	Freshness         string `json:"freshness" enum:"current,outdated,unknown"`
+}
+
 // DecisionCallResponse is the current projection of one decision call.
 type DecisionCallResponse struct {
+	Result               *DecisionResultResponse `json:"result,omitempty"`
+	ResultOutdatedReason string                  `json:"resultOutdatedReason,omitempty" enum:"changed,not_seen"`
+
 	ID                string                  `json:"id"`
 	Link              string                  `json:"link"`
 	State             string                  `json:"state" enum:"needs_you,in_progress,done,dismissed,withdrawn,decided"`
@@ -148,7 +169,7 @@ type DecisionCallResponse struct {
 	OutcomeAt         *time.Time              `json:"outcomeAt,omitempty"`
 	OutcomeReason     string                  `json:"outcomeReason,omitempty" enum:"session_ended" description:"Set when the outcome is the system's close after the session the answer went to ended without recording one. Outcome then holds plain-English text for clients that do not know the reason."`
 	Retired           bool                    `json:"retired"`
-	Delivery          string                  `json:"delivery,omitempty" enum:"pending,sent,no_session"`
+	Delivery          string                  `json:"delivery,omitempty" enum:"pending,sent,no_session,outdated"`
 	DeliveredTo       string                  `json:"deliveredTo,omitempty"`
 	DeliveredToName   string                  `json:"deliveredToName,omitempty"`
 	DeliveredFallback bool                    `json:"deliveredFallback,omitempty"`

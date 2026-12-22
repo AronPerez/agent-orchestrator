@@ -51,10 +51,16 @@ const (
 	DecisionDeliveryPending   DecisionDeliveryState = "pending"
 	DecisionDeliverySent      DecisionDeliveryState = "sent"
 	DecisionDeliveryNoSession DecisionDeliveryState = "no_session"
+	DecisionDeliveryOutdated  DecisionDeliveryState = "outdated"
 )
 
 // DecisionCall is the read model reduced from a call's immutable entries.
 type DecisionCall struct {
+	ResultFreshness           string                      `json:"-"`
+	ResultCurrentRepositories []WorkspaceRepositoryCommit `json:"-"`
+	ResultOutdatedReason      string                      `json:"_resultOutdatedReason,omitempty"`
+	ResultOutdatedAt          *time.Time                  `json:"_resultOutdatedAt,omitempty"`
+
 	ID              string                `json:"id"`
 	Origin          string                `json:"origin"`
 	Raised          DecisionRaisedPayload `json:"raised"`
@@ -324,6 +330,7 @@ func ReduceDecisionCall(entries []DecisionEntry) (DecisionCall, bool) {
 	call.Delivery = DecisionDeliveryPending
 	var lastSent *reducedDelivery
 	hasNoSession := false
+	var earliestOutdated *reducedDelivery
 	for i := range deliveries {
 		delivery := &deliveries[i]
 		if delivery.payload.ForEntry != standing.ID {
@@ -334,6 +341,10 @@ func ReduceDecisionCall(entries []DecisionEntry) (DecisionCall, bool) {
 			lastSent = delivery
 		case DecisionDeliveredNoSession:
 			hasNoSession = true
+		case DecisionDeliveredOutdated:
+			if earliestOutdated == nil || delivery.entry.WrittenAt.Before(earliestOutdated.entry.WrittenAt) {
+				earliestOutdated = delivery
+			}
 		}
 	}
 	if lastSent != nil {
@@ -341,6 +352,23 @@ func ReduceDecisionCall(entries []DecisionEntry) (DecisionCall, bool) {
 		call.DeliveredTo = lastSent.payload.SessionID
 		call.DeliveredToName = lastSent.payload.SessionName
 		call.DeliveredFallback = lastSent.payload.Fallback
+	} else if earliestOutdated != nil {
+		call.Delivery = DecisionDeliveryOutdated
+		if !hasOutcome && !withdrawn {
+			call.State = DecisionStateNeedsYou
+			at := earliestOutdated.entry.WrittenAt
+			call.ResultOutdatedAt = &at
+		}
+		if call.State == DecisionStateNeedsYou && standingKind == DecisionKindAnswered {
+			var payload DecisionAnsweredPayload
+			if json.Unmarshal(standing.Payload, &payload) == nil {
+				if payload.SeenResultRevision == "" {
+					call.ResultOutdatedReason = "not_seen"
+				} else {
+					call.ResultOutdatedReason = "changed"
+				}
+			}
+		}
 	} else if hasNoSession {
 		call.Delivery = DecisionDeliveryNoSession
 	}

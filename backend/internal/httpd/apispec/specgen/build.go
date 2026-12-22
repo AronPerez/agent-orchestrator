@@ -860,6 +860,8 @@ var schemaNames = map[string]string{ //nolint:gosec // Public OpenAPI type names
 	"ControllersDecisionOutcomeRequest":           "DecisionOutcomeRequest",
 	"ControllersRetireDecisionRequest":            "RetireDecisionRequest",
 	"ControllersDecisionCallResponse":             "DecisionCallResponse",
+	"ControllersDecisionResultResponse":           "DecisionResultResponse",
+	"DomainWorkspaceRepositoryCommit":             "WorkspaceRepositoryCommit",
 	"ControllersListDecisionsQuery":               "ListDecisionsQuery",
 	"ControllersListDecisionsResponse":            "ListDecisionsResponse",
 	"ControllersDecisionBoardResponse":            "DecisionBoardResponse",
