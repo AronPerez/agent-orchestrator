@@ -1,3 +1,4 @@
+import { apiErrorCode } from "../lib/api-client";
 import { useMutation } from "@tanstack/react-query";
 import { MAX_PROJECT_DISPLAY_NAME_LEN, ProjectSettingsFormView, ProjectSettingsInputRow, ProjectSettingsRow, ProjectSettingsSection, ProjectSettingsValueRow } from "@aoagents/product-ui";
 import { Pencil } from "@/components/app-icons";
@@ -171,6 +172,7 @@ export function ProjectSettingsEditor({ initialValues, section, capabilities, de
 	}, [initialValues.orchestratorAgent, initialValues.orchestratorModel, refreshOrchestratorDefaults]);
 	const failedKey = useRef<{ draft: string; validity?: string; section?: SettingsSection; field?: ValidationField } | undefined>(undefined);
 	const [error, setError] = useState<string>();
+	const [conflicted, setConflicted] = useState(false);
 	const [replacementError, setReplacementError] = useState<string>();
 	const [didSave, setDidSave] = useState(false);
 	const [showSaving, setShowSaving] = useState(false);
@@ -198,6 +200,7 @@ export function ProjectSettingsEditor({ initialValues, section, capabilities, de
 		},
 		onError: (cause, values) => {
 			failedKey.current = { draft: JSON.stringify(values) };
+			if (cause instanceof Error && apiErrorCode(cause.cause) === "PROJECT_CONFIG_CHANGED") setConflicted(true);
 			setError(cause instanceof Error ? cause.message : t("settings.project.saveFailed"));
 		},
 	});
@@ -245,7 +248,7 @@ export function ProjectSettingsEditor({ initialValues, section, capabilities, de
 		return undefined;
 	};
 	const submit = () => {
-		if (disabled || mutation.isPending || intakeIncomplete || (!dirty && !saveUnchanged)) return;
+		if (disabled || conflicted || mutation.isPending || intakeIncomplete || (!dirty && !saveUnchanged)) return;
 		const problem = validate();
 		setError(problem?.message);
 		if (problem) {
@@ -257,16 +260,16 @@ export function ProjectSettingsEditor({ initialValues, section, capabilities, de
 		mutation.mutate(draft);
 	};
 	useEffect(() => {
-		if (error && !failedDraft) {
+		if (error && !failedDraft && !conflicted) {
 			failedKey.current = undefined;
 			setError(undefined);
 		}
-	}, [draft, error, failedDraft, validity, section]);
+	}, [draft, error, failedDraft, validity, section, conflicted]);
 	useEffect(() => {
-		if (disabled || !dirty || mutation.isPending || failedDraft) return;
+		if (disabled || conflicted || !dirty || mutation.isPending || failedDraft) return;
 		const timeout = window.setTimeout(submit, 650);
 		return () => window.clearTimeout(timeout);
-	}, [disabled, draft, dirty, mutation.isPending, validity, failedDraft, section]);
+	}, [disabled, conflicted, draft, dirty, mutation.isPending, validity, failedDraft, section]);
 	useEffect(() => {
 		if (!mutation.isPending) { setShowSaving(false); return; }
 		const timeout = window.setTimeout(() => setShowSaving(true), 200);

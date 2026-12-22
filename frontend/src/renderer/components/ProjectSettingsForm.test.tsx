@@ -500,6 +500,27 @@ describe("ProjectSettingsForm", () => {
 		});
 	});
 
+	it.each([false, true])("checks for concurrent autonomy changes after an identity rename (changed: %s)", async (changed) => {
+		const initial = { id: "shop", name: "shop-web", kind: "single_repo", path: "/repo/shop", repo: "", configRevision: "A", identity: { name: "Release Bot" }, config: { worker: { agent: "codex" }, orchestrator: { agent: "claude-code" }, identity: { name: "Release Bot" } } };
+		mockProject(initial);
+		patchMock.mockImplementation(async () => {
+			mockProject({ ...initial, configRevision: "B", config: { ...initial.config, identity: { name: "Ops Bot" }, ...(changed ? { autonomy: { mode: "on", reserved: ["credentials", "other"] } } : {}) } });
+			return { data: { project: {} } };
+		});
+		renderSettings("shop", undefined, "general", true);
+		const name = await beginEdit("Name");
+		await userEvent.clear(name);
+		await userEvent.type(name, "Ops Bot");
+		submitSettings();
+		if (changed) {
+			expect((await screen.findAllByText(/settings changed elsewhere/i))[0]).toBeVisible();
+			expect(putMock).not.toHaveBeenCalled();
+		} else {
+			await waitFor(() => expect(putMock).toHaveBeenCalledTimes(1));
+			expect(putMock.mock.calls[0][1].body.baseRevision).toBe("B");
+		}
+	});
+
 	it("in Orchestrator V2 turns on the summary for when you are back, off by default", async () => {
 		mockProject({
 			id: "shop", name: "shop-web", kind: "single_repo", path: "/repo/shop", repo: "", defaultBranch: "main",
@@ -1428,6 +1449,49 @@ describe("ProjectSettingsForm", () => {
 		await waitFor(() => expect(putMock).toHaveBeenCalledTimes(1));
 		const request = putMock.mock.calls[0]?.[1];
 		expect(request?.body.config.autoReview).toBe(false);
+	});
+
+	it("keeps a stale draft bound to its original revision after a query refresh", async () => {
+		const project = { id: "proj-1", name: "Project One", kind: "single_repo", path: "/repo/project-one", repo: "", configRevision: "A", config: { worker: { agent: "codex" }, orchestrator: { agent: "claude-code" }, autonomy: { mode: "on" } } };
+		mockProject(project);
+		putMock.mockResolvedValue({ error: { code: "PROJECT_CONFIG_CHANGED", message: "conflict" } });
+		const client = renderSettings("proj-1", undefined, "general");
+		const input = await beginEdit("Default branch");
+		act(() => client.setQueryData(["project", "proj-1"], { ...project, configRevision: "B", config: { ...project.config, autonomy: { mode: "on", reserved: ["credentials", "other"] } } }));
+		await userEvent.type(input, "develop{Enter}");
+		await waitFor(() => expect(putMock).toHaveBeenCalledTimes(1));
+		expect(putMock.mock.calls[0][1].body.baseRevision).toBe("A");
+		expect((await screen.findAllByText(/settings changed elsewhere/i))[0]).toBeVisible();
+		await new Promise((resolve) => setTimeout(resolve, 900));
+		expect(putMock).toHaveBeenCalledTimes(1);
+	});
+
+	it("does not retry a request rejected by an older daemon without its revision", async () => {
+		mockProject({ id: "proj-1", name: "Project One", kind: "single_repo", path: "/repo/project-one", repo: "", configRevision: "A", config: { worker: { agent: "codex" }, orchestrator: { agent: "claude-code" } } });
+		putMock.mockResolvedValue({ error: { code: "INVALID_REQUEST", message: "unknown field baseRevision" } });
+		renderSettings("proj-1", undefined, "general");
+		const input = await beginEdit("Default branch");
+		await userEvent.type(input, "develop{Enter}");
+		await waitFor(() => expect(putMock).toHaveBeenCalledTimes(1));
+		expect(putMock.mock.calls[0][1].body.baseRevision).toBe("A");
+		await new Promise((resolve) => setTimeout(resolve, 900));
+		expect(putMock).toHaveBeenCalledTimes(1);
+	});
+
+	it("uses the accepted revision on the next save", async () => {
+		const project = { id: "proj-1", name: "Project One", kind: "single_repo", path: "/repo/project-one", repo: "", configRevision: "A", config: { worker: { agent: "codex" }, orchestrator: { agent: "claude-code" } } };
+		mockProject(project);
+		putMock.mockImplementation(async (_path, request) => ({ data: { project: { ...project, configRevision: "B", config: request.body.config } } }));
+		renderSettings("proj-1", undefined, "general");
+		const input = await beginEdit("Default branch");
+		await userEvent.type(input, "develop{Enter}");
+		await waitFor(() => expect(putMock).toHaveBeenCalledTimes(1));
+		await screen.findByText("Saved");
+		const prefix = await beginEdit("Session prefix");
+		await userEvent.type(prefix, "new{Enter}");
+		await waitFor(() => expect(putMock).toHaveBeenCalledTimes(2));
+		expect(putMock.mock.calls[0][1].body.baseRevision).toBe("A");
+		expect(putMock.mock.calls[1][1].body.baseRevision).toBe("B");
 	});
 
 	it("turns on observe mode and saves the reserved decision kinds", async () => {
@@ -3067,6 +3131,26 @@ describe("ProjectSettingsForm", () => {
 		expect(applySelectionMock).not.toHaveBeenCalled();
 		expect(postMock).not.toHaveBeenCalled();
 		expect(navigateMock).not.toHaveBeenCalled();
+	});
+
+	it.each([false, true])("checks for concurrent autonomy changes after a chat model switch (changed: %s)", async (changed) => {
+		const initial = { ...projectForSync(), configRevision: "A" };
+		mockProject(initial);
+		applySelectionMock.mockImplementation(async () => {
+			mockProject({ ...initial, configRevision: "B", config: { ...initial.config, orchestrator: { agent: "claude-code", agentConfig: { model: "picked-model" } }, ...(changed ? { autonomy: { mode: "on", reserved: ["credentials", "other"] } } : {}) } });
+			return "picked-model";
+		});
+		renderSettings("proj-1", runningWorkspace(), "agents");
+		await screen.findByRole("button", { name: "Orchestrator agent" });
+		await chooseCustomModel("Orchestrator model", "picked-model");
+		submitSettings();
+		if (changed) {
+			expect((await screen.findAllByText(/settings changed elsewhere/i))[0]).toBeVisible();
+			expect(putMock).not.toHaveBeenCalled();
+		} else {
+			await waitFor(() => expect(putMock).toHaveBeenCalledTimes(1));
+			expect(putMock.mock.calls[0][1].body.baseRevision).toBe("B");
+		}
 	});
 
 	it("waits for the existing orchestrator handoff before saving project settings", async () => {
