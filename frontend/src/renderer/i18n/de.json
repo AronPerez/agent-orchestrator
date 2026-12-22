@@ -1417,6 +1417,7 @@
 	"editor.copyPath": "Pfad kopieren",
 	"inspector.activity": "Aktivität",
 	"inspector.goal": "Ziel",
+	"inspector.openDecision": "Entscheidung öffnen",
 	"inspector.agent": "Agent",
 	"inspector.aria": "Sitzungs-Inspektor",
 	"inspector.artifact": "Artefakt",

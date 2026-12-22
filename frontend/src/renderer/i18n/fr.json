@@ -1444,6 +1444,7 @@
 	"editor.copyPath": "Copier le chemin",
 	"inspector.activity": "Activité",
 	"inspector.goal": "Objectif",
+	"inspector.openDecision": "Ouvrir la décision",
 	"inspector.agent": "Agent",
 	"inspector.aria": "Inspecteur de session",
 	"inspector.artifact": "Artefact",
