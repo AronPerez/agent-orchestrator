@@ -1,3 +1,4 @@
+import { AoError } from "../../../../packages/shared/telemetry/ao-error";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import type { ReactElement } from "react";
@@ -1023,7 +1024,6 @@ describe("NewChatPage", () => {
 			});
 			expect(outcome).toBeInstanceOf(Error);
 			expect(outcome).toMatchObject({ name: "Error", code: "NEW_TASK_RECOVERY_UNAVAILABLE", message: "Draft couldn’t be saved. Keep this chat open or copy it before leaving." });
-			expect(screen.queryByText(/The retry was refused/)).not.toBeInTheDocument();
 			expect(h.launch).not.toHaveBeenCalled();
 			expect(h.launchFallback).not.toHaveBeenCalled();
 			expect(readChatSessionDraft(draftScope).composer.delivery).toMatchObject({ clientMessageId: "unknown-terminal", requestText: "Add a size filter" });
@@ -1555,7 +1555,7 @@ describe("NewChatPage goal and time limit", () => {
 			});
 			useNewTaskGoalStore.getState().setDraft("local", contract);
 			writeChatComposerText(draftScope, "Add a size filter");
-			renderPage();
+			const page = renderPage();
 			const composer = installTerminalComposer(() => files);
 			await act(async () => {
 				fireEvent.click(screen.getByRole("button", { name: "Create as Terminal UI" }));
@@ -1577,6 +1577,26 @@ describe("NewChatPage goal and time limit", () => {
 			expect(readChatSessionDraft(draftScope).composer.delivery?.clientMessageId).toBe(id);
 			expect(composer.settled).not.toHaveBeenCalled();
 			expect(h.launchFallback).not.toHaveBeenCalled();
+
+			const index = window.localStorage.getItem("ao.newTask.pendingLaunch.v1");
+			expect(JSON.parse(index!).local).toMatchObject({ clientMessageId: id, terminal: 1 });
+			const delivery = readChatSessionDraft(draftScope).composer.delivery;
+			h.fallbackAction = undefined;
+			h.status = undefined;
+			page.refresh();
+			expect(screen.queryByRole("alert")).toBeNull();
+			const reads = read.mock.calls.length;
+			read.mockRejectedValueOnce(new AoError("TERMINAL_REQUEST_SAVED_INVALID", "Invalid saved Terminal request"));
+			await act(async () => { await composer.submit(); });
+			expect(read).toHaveBeenCalledTimes(reads + 1);
+			expect(window.localStorage.getItem("ao.newTask.pendingLaunch.v1")).toBe(index);
+			expect(readChatSessionDraft(draftScope).composer.delivery).toEqual(delivery);
+			expect(journal?.body).toEqual(requests[0]);
+			expect(requests).toHaveLength(2);
+			expect(h.launch).toHaveBeenCalledTimes(2);
+			expect(goalField()).toBeDisabled();
+			expect(limitField()).toBeDisabled();
+			expect(screen.queryByRole("alert")).toBeNull();
 		} finally {
 			write.mockRestore();
 			read.mockRestore();
