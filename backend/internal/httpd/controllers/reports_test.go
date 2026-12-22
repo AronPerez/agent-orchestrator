@@ -59,6 +59,24 @@ func TestReportsAPI_CreateAndEnvelope(t *testing.T) {
 	}
 }
 
+func TestReportsAPI_WaitingOnSession(t *testing.T) {
+	svc := &fakeReportService{reports: []domain.ReportRecord{
+		{ID: "rpt_1", SessionID: "ao-7", ProjectID: "ao", State: domain.ReportWaiting, Note: "x", WaitingOnSessionID: "ao-8"},
+		{ID: "rpt_2", SessionID: "ao-7", ProjectID: "ao", State: domain.ReportWaiting, Note: "x"},
+	}}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	srv := httptest.NewServer(httpd.NewRouterWithControl(config.Config{}, log, nil, httpd.APIDeps{Reports: svc}, httpd.ControlDeps{}))
+	defer srv.Close()
+	body, status, _ := doRequest(t, srv, "POST", "/api/v1/reports", `{"sessionId":"ao-7","state":"waiting","note":"x","waitingOnSessionId":"ao-8"}`)
+	if status != http.StatusCreated || svc.input.WaitingOnSessionID != "ao-8" {
+		t.Fatalf("status = %d, body = %s, input = %+v", status, body, svc.input)
+	}
+	body, status, _ = doRequest(t, srv, "GET", "/api/v1/reports?projectId=ao", "")
+	if status != http.StatusOK || strings.Count(string(body), "waitingOnSessionId") != 1 || !strings.Contains(string(body), `"waitingOnSessionId":"ao-8"`) {
+		t.Fatalf("status = %d, body = %s", status, body)
+	}
+}
+
 func TestReportsAPI_InvalidJSON(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	srv := httptest.NewServer(httpd.NewRouterWithControl(config.Config{}, log, nil, httpd.APIDeps{Reports: &fakeReportService{}}, httpd.ControlDeps{}))

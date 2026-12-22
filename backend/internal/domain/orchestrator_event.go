@@ -123,8 +123,9 @@ func reportDedupeKey(rec ReportRecord) string {
 		Note    string
 		Message string
 		Outputs []ReportOutput
-		Watch   string `json:",omitempty"`
-	}{rec.SessionID, rec.State, rec.Note, rec.Message, rec.Outputs, rec.FollowUpID})
+		Watch   string    `json:",omitempty"`
+		Waits   SessionID `json:",omitempty"`
+	}{rec.SessionID, rec.State, rec.Note, rec.Message, rec.Outputs, rec.FollowUpID, rec.WaitingOnSessionID})
 	sum := sha256.Sum256(data)
 	return string(OrchestratorEventSourceWorkerReport) + ":" + hex.EncodeToString(sum[:])
 }

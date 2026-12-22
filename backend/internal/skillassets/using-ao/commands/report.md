@@ -11,7 +11,7 @@ ao report --checkpoint --note <text> [--follow-up <id>] [output flags]
 ao report --needs-input --note <text> [output flags]
 ao report --stuck --note <text> [output flags]
 ao report --done --note <text> [--follow-up <id>] [output flags]
-ao report --waiting --note <text>
+ao report --waiting [--on <session-id>] --note <text>
 ```
 
 Under Orchestrator V2 a worker of an orchestrator has three reports:
@@ -19,7 +19,7 @@ Under Orchestrator V2 a worker of an orchestrator has three reports:
 ```text
 ao report --done --note <text> [--follow-up <id>] [output flags]
 ao report --blocked --note <text> [--follow-up <id>] [output flags]
-ao report --waiting [--for <duration>] --note <text>
+ao report --waiting [--on <session-id>] [--for <duration>] --note <text>
 ```
 
 There free-form text and `--checkpoint` are refused, and `--needs-input` and
@@ -98,6 +98,11 @@ same `silentWorkers` setting (none when it is `off`):
 ```bash
 ao report --waiting --for 20m --note "CI running on PR #42"
 ```
+
+If you are waiting for another session's result, name it with `--on`. It must
+be running, in the same project and on the same computer. The wait ends with
+your next report. If that session ends first, the wait stays until you report
+again.
 
 When the orchestrator sets a follow-up about you, it sends you its id. Once
 that work is finished or the condition is true, report it with that id on a

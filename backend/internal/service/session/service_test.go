@@ -96,6 +96,8 @@ type fakeStore struct {
 	listPRFactsCalls    int
 	listReviewRunsCalls int
 	listDoneReportCalls atomic.Int64 // move tests list from two goroutines
+	listWaitCalls       atomic.Int64
+	waits               map[domain.SessionID]domain.SessionWaitingOn
 	getProjectCalls     atomic.Int64
 	num                 int
 	conversations       map[domain.SessionID]domain.ConversationRecord
@@ -235,6 +237,20 @@ func TestListBatchesKanbanReads(t *testing.T) {
 	}
 	if !foundDone {
 		t.Fatalf("latest done report missing from list: %+v", list)
+	}
+}
+
+func TestSessionListReadsWaitsInOneCall(t *testing.T) {
+	st := newFakeStore()
+	st.sessions["mer-1"] = domain.SessionRecord{ID: "mer-1", ProjectID: "mer"}
+	st.sessions["mer-2"] = domain.SessionRecord{ID: "mer-2", ProjectID: "mer"}
+	st.waits = map[domain.SessionID]domain.SessionWaitingOn{"mer-1": {SessionID: "mer-2", ReportID: "rpt_1"}}
+	list, err := (&Service{store: st}).List(context.Background(), ListFilter{ProjectID: "mer"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls := st.listWaitCalls.Load(); len(list) != 2 || calls != 1 {
+		t.Fatalf("sessions = %d, wait reads = %d; want 2 sessions from 1 read", len(list), calls)
 	}
 }
 
@@ -796,6 +812,17 @@ func (f *fakeStore) ListPRFactsForSessions(_ context.Context, ids []domain.Sessi
 			continue
 		}
 		out[id] = []domain.PRFacts{}
+	}
+	return out, nil
+}
+
+func (f *fakeStore) ListSessionWaits(_ context.Context, ids []domain.SessionID) (map[domain.SessionID]domain.SessionWaitingOn, error) {
+	f.listWaitCalls.Add(1)
+	out := make(map[domain.SessionID]domain.SessionWaitingOn)
+	for _, id := range ids {
+		if wait, ok := f.waits[id]; ok {
+			out[id] = wait
+		}
 	}
 	return out, nil
 }
