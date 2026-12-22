@@ -3,7 +3,7 @@ import { ArrowLeft, Plus, SquareTerminal, TriangleAlert } from "@/components/app
 import { useTranslation } from "react-i18next";
 import { useDecisionAction, useDecisionAnswer, useDecisionAnswerHold } from "../hooks/useDecisionInbox";
 import { detailView } from "../lib/decision-answer-guard";
-import { apiErrorRequestId } from "../lib/api-client";
+import { apiErrorCode, apiErrorRequestId } from "../lib/api-client";
 import { decisionOptionRequiresNote, type DecisionCall } from "../lib/decision-inbox";
 import { isWebLink } from "../lib/external-link-policy";
 import { onFirstClick } from "../lib/first-click";
@@ -56,6 +56,7 @@ export function DecisionCallActions({
 	machineLabel,
 	detailsOpen = false,
 	savedDelivery,
+	resultCurrentId,
 }: {
 	call: DecisionCall;
 	extraActions?: ReactNode;
@@ -77,6 +78,7 @@ export function DecisionCallActions({
 	/** The request's details are unfolded above, so the review does not name the session and machine again. */
 	detailsOpen?: boolean;
 	savedDelivery?: string;
+	resultCurrentId?: string;
 }) {
 	const { t } = useTranslation();
 	const answer = useDecisionAnswer();
@@ -125,7 +127,8 @@ export function DecisionCallActions({
 					// A changed standing answer or state starts the form over from the new facts.
 					key={`${call.state}:${call.standingEntryId ?? ""}`}
 					call={call}
-					reviewFirstAnswer={reviewFirstAnswer && call.state === "needs_you" && !call.standingEntryId}
+					reviewFirstAnswer={reviewFirstAnswer && call.state === "needs_you" && (!call.standingEntryId || call.delivery === "outdated")}
+					resultCurrentId={resultCurrentId}
 					recipientEnded={recipientEnded}
 					intro={intro}
 					machineLabel={machineLabel}
@@ -153,7 +156,8 @@ export function DecisionCallActions({
 							choice: choice === OTHER ? "other" : "option",
 							option: choice === OTHER ? undefined : Number(choice),
 							note,
-							...(reviewFirstAnswer && call.state === "needs_you" && !call.standingEntryId ? { onlyWhileNeedsYou: true as const } : {}),
+							...(call.result ? { seenResultRevision: call.result.workspaceRevision } : {}),
+							...(reviewFirstAnswer && call.state === "needs_you" && (!call.standingEntryId || call.delivery === "outdated") ? { onlyWhileNeedsYou: true as const } : {}),
 							// Only this attempt's confirmation starts the receipt's clock. A refresh that
 							// shows the call answered while the request is still out does not.
 							onConfirmed: () => {
@@ -219,7 +223,7 @@ function ActionError({ error }: { error: unknown }) {
 	const requestId = apiErrorRequestId(error instanceof Error ? error.cause : undefined);
 	return (
 		<p role="alert" className="flex flex-wrap gap-x-2 text-sm text-destructive">
-			<span>{error instanceof Error ? error.message : t("decisions.loadFailedOne")}</span>
+			<span>{error instanceof Error && apiErrorCode(error.cause) === "DECISION_RESULT_OUTDATED" ? t("settings.project.saveFailed") : error instanceof Error ? error.message : t("decisions.loadFailedOne")}</span>
 			{requestId ? <span className="font-mono text-caption text-muted-foreground">{t("decisions.requestId", { id: requestId })}</span> : null}
 		</p>
 	);
@@ -227,6 +231,7 @@ function ActionError({ error }: { error: unknown }) {
 
 type AnswerFormProps = {
 	call: DecisionCall;
+	resultCurrentId?: string;
 	reviewDraft?: string;
 	trackWaitingDraft?: boolean;
 	onReviewDraftChange?: (note: string | undefined) => void;
@@ -339,7 +344,7 @@ function NamedSession({ session, sentence }: { session: string; sentence: (name:
 	return <>{before}<span className="font-medium text-foreground">{session}</span>{after}</>;
 }
 
-function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDismiss, onKeep, reviewFirstAnswer, recipientEnded, intro, machineLabel, detailsOpen, reviewDraft, trackWaitingDraft, onReviewDraftChange }: AnswerFormProps & {
+function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDismiss, onKeep, reviewFirstAnswer, recipientEnded, intro, machineLabel, detailsOpen, reviewDraft, trackWaitingDraft, onReviewDraftChange, resultCurrentId }: AnswerFormProps & {
 	/** Present when the call already has an answer: backs out of changing it. */
 	onKeep?: () => void;
 }) {
@@ -348,7 +353,7 @@ function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDism
 	const standing = standingAnswer(call);
 	const [note, setNote] = useState(reviewDraft ?? standing?.note ?? "");
 	const [review, setReview] = useState<{ choice: string; facts: string }>();
-	const facts = JSON.stringify([call.id, call.state, call.standingEntryId, call.ownerSessionId, call.hostId, call.options, call.recommendWhy, recipientEnded]);
+	const facts = JSON.stringify([call.id, call.state, call.standingEntryId, call.ownerSessionId, call.hostId, call.options, call.recommendWhy, recipientEnded, call.result]);
 	const reviewedChoice = review?.facts === facts ? review.choice : undefined;
 	useEffect(() => {
 		if (review && review.facts !== facts) setReview(undefined);
@@ -534,7 +539,8 @@ function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDism
 					// A standing "Something else" is no option's: none of them poses as the current answer.
 					standsOut={standing?.choice === OTHER ? "none" : "recommended"}
 					onChoose={(option) => send(String(option))}
-					blocked={standingOption !== undefined && noteUnchanged ? new Set([standingOption]) : undefined}
+					blocked={new Set([...(standingOption !== undefined && noteUnchanged ? [standingOption] : []), ...(call.result?.freshness === "outdated" ? [1] : [])])}
+					blockedDescriptionId={call.result?.freshness === "outdated" ? resultCurrentId : undefined}
 					disabled={blockedAll}
 					pending={busy && sent !== undefined && sent !== OTHER ? Number(sent) : undefined}
 					recommendWhy={call.recommendWhy}

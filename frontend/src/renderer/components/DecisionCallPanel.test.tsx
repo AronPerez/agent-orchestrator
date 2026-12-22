@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import type { DecisionCall, DecisionHistoryEntry } from "../lib/decision-inbox";
 import { resolveDecisionMachine } from "../lib/decision-session-target";
+import * as sessionNavigation from "../lib/use-session-link-navigation";
 
 const { getMock, postMock, openExternalMock } = vi.hoisted(() => ({ getMock: vi.fn(), postMock: vi.fn(), openExternalMock: vi.fn() }));
 vi.mock("../lib/host-clients", () => ({ clientForSessionHost: () => ({ GET: getMock, POST: postMock }) }));
@@ -1469,6 +1470,82 @@ describe("DecisionCallPanel", () => {
 				? { data: { hostId: "h_me", machineLabel: "laptop", peers, conflicts: [], origins: [{ hostId: "h_a", machineLabel: "mac-mini" }] }, response: { status: 200 } }
 				: path === "/api/v1/decisions/{id}" ? { data: { call: next, history }, response: { status: 200 } } : { data: { calls: [] }, response: { status: 200 } }));
 		};
+
+		it("shows the reviewed and current heads and prevents accepting an outdated result", async () => {
+			serve({ ...waiting, options: [{ label: "Accept result", consequence: "Accepting this result won’t merge it." }, { label: "Request changes", consequence: "" }], result: { sessionId: "w-5512", sessionName: "Builder", reportId: "report-1", workspaceRevision: "revision-1", repositories: [{ name: "__root__", commit: "abc1234" }], currentRepositories: [{ name: "__root__", commit: "def5678" }], freshness: "outdated" } });
+			review();
+			expect(await screen.findByText("Reviewed head")).toBeInTheDocument();
+			expect(screen.getByText("abc1234")).toBeInTheDocument();
+			expect(screen.getByText("def5678")).toBeInTheDocument();
+			expect(screen.getByRole("button", { name: "Review Accept result" })).toBeDisabled();
+			expect(screen.getByRole("button", { name: "Review Request changes" })).toBeEnabled();
+			expect(screen.getByRole("button", { name: "Review Accept result" })).toHaveAccessibleDescription(/Current.*def5678/);
+		});
+
+		it("keeps a short recorded head intact and names each repository", async () => {
+			serve({ ...waiting, result: { sessionId: "w-5512", sessionName: "Builder", reportId: "report-1", workspaceRevision: "revision-1", repositories: [{ name: "__root__", commit: "head-test-1" }, { name: "client", commit: "head-test-2" }], freshness: "current" } });
+			review();
+			expect((await screen.findByText("Main repository")).parentElement).toHaveTextContent("Main repository head-test-1");
+			expect(screen.getByText("client").parentElement).toHaveTextContent("client head-test-2");
+			expect(screen.getByText("head-test-1").tagName).toBe("CODE");
+			expect(screen.getByText("Main repository").tagName).not.toBe("CODE");
+		});
+
+		it("renders unknown in ordinary text and current commits as code", async () => {
+			serve({ ...waiting, result: { sessionId: "w-5512", sessionName: "Builder", reportId: "report-1", workspaceRevision: "revision-1", currentRepositories: [{ name: "__root__", commit: "def5678" }], freshness: "outdated" } });
+			review();
+			expect((await screen.findByText("Unknown")).tagName).not.toBe("CODE");
+			expect(screen.getByText("def5678").tagName).toBe("CODE");
+		});
+
+		it("opens verification evidence only from the result session on its own computer", async () => {
+			const open = vi.fn(() => true);
+			const navigation = vi.spyOn(sessionNavigation, "useSessionLinkNavigation").mockReturnValue(open);
+			onTestFinished(() => navigation.mockRestore());
+			const result: NonNullable<DecisionCall["result"]> = { sessionId: "child-1", sessionName: "Builder", reportId: "report-1", workspaceRevision: "revision-1", freshness: "current", verificationState: "passed", evidence: "verification/report.txt" };
+			sessionMachine.current = { kind: "ready", host: "local", workspaces: [{ id: "cloud", sessions: [{ id: "w-5512" }, { id: "child-1" }] }] };
+			serve({ ...waiting, result });
+			const view = review();
+			await userEvent.click(await screen.findByRole("button", { name: "View evidence" }));
+			expect(open).toHaveBeenCalledWith("ao://sessions/cloud/child-1/artifacts/verification/report.txt");
+			view.unmount();
+			sessionMachine.current = { kind: "offline", machine: "other" };
+			review();
+			expect(await screen.findByRole("button", { name: "View evidence" })).toBeDisabled();
+			expect(screen.getByText("Artifact unavailable")).toBeInTheDocument();
+		});
+
+		it("reopens a returned question without treating its earlier answer as current", async () => {
+			const returned: DecisionCall = { ...waiting, standingEntryId: "answer-1", delivery: "outdated", resultOutdatedReason: "not_seen", choice: "option", option: 1, chosenLabel: "Accept result", options: [{ label: "Accept result", consequence: "Accepting this result won't merge it." }, { label: "Request changes", consequence: "" }], result: { sessionId: "w-5512", sessionName: "Builder", reportId: "report-1", workspaceRevision: "revision-1", repositories: [{ name: "__root__", commit: "abc1234" }], freshness: "current" } };
+			const sessions = [{ id: "w-5512" }, { id: "w-2", waitingOn: { sessionId: "w-5512", reportId: "r1", since: "2026-01-01" } }];
+			sessionMachine.current = { kind: "ready", host: "h_a", workspaces: [{ id: "cloud", sessions }] };
+			serve(returned);
+			review();
+			expect(await screen.findByText("You accepted this on a computer that could not show the result.")).toBeInTheDocument();
+			expect(screen.getByText("Answered: Accept result")).toBeInTheDocument();
+			expect(screen.queryByText(/sessions affected/)).not.toBeInTheDocument();
+			await userEvent.click(screen.getByRole("button", { name: "Review Accept result" }));
+			await userEvent.click(screen.getByRole("button", { name: "Send to worker 5512" }));
+			await vi.waitFor(() => expect(postMock).toHaveBeenCalledWith("/api/v1/decisions/{id}/answer", expect.objectContaining({ body: { choice: "option", option: 1, onlyWhileNeedsYou: true, seenResultRevision: "revision-1" } })));
+		});
+
+		it("refreshes a refused result and preserves the unsent note", async () => {
+			const result: NonNullable<DecisionCall["result"]> = { sessionId: "w-5512", sessionName: "Builder", reportId: "report-1", workspaceRevision: "revision-1", repositories: [{ name: "__root__", commit: "abc1234" }], freshness: "current" };
+			const asked: DecisionCall = { ...waiting, options: [{ label: "Accept result", consequence: "Accepting this result won't merge it." }, { label: "Request changes", consequence: "" }], result };
+			serve(asked);
+			review();
+			await userEvent.click(await screen.findByRole("button", { name: "Review Accept result" }));
+			await userEvent.click(screen.getByRole("button", { name: "Add a note (optional)" }));
+			await userEvent.type(screen.getByLabelText("Note for the session (optional)"), "Please check again");
+			postMock.mockResolvedValue({ error: { code: "DECISION_RESULT_OUTDATED", message: "The result changed after you accepted it." }, response: { status: 409 } });
+			serve({ ...asked, result: { ...result, freshness: "outdated", currentRepositories: [{ name: "__root__", commit: "def5678" }] } });
+			await userEvent.click(screen.getByRole("button", { name: "Send to worker 5512" }));
+			expect(await screen.findByRole("alert")).toHaveTextContent("Save failed");
+			expect(await screen.findByRole("button", { name: "Review Accept result" })).toBeDisabled();
+			await userEvent.click(screen.getByRole("button", { name: "Review Request changes" }));
+			expect(screen.getByLabelText("Note for the session (optional)")).toHaveValue("Please check again");
+			expect(screen.queryByText("Answered: Accept result")).not.toBeInTheDocument();
+		});
 
 		it("shows affected sessions under the context and in request details until an answer is saved", async () => {
 			const sessions = [

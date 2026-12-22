@@ -2,6 +2,7 @@ import { InfiniteQueryObserver, QueryClient } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { computeSseRetryDelayMs } from "./sse-backoff";
 import type { NotificationDTO, NotificationsCache, NotificationsPage } from "./notifications";
+import { decisionKeys } from "./decision-inbox";
 
 const {
 	apiDeleteMock,
@@ -46,6 +47,7 @@ import {
 	applyResolvedNotification,
 	clearAllNotifications,
 	claimDecisionToast,
+	announceDecisionToast,
 	createNotificationsTransport,
 	decisionAlertStateByCall,
 	decisionUnreadDuplicates,
@@ -56,6 +58,7 @@ import {
 	groupNotifications,
 	isNotificationsCacheFromClear,
 	keepLatestNotificationsPage,
+	lookupDecisionToast,
 	markAllCachedNotificationsRead,
 	mergeUnreadNotification,
 	NOTIFICATION_PAGE_SIZE,
@@ -1069,6 +1072,111 @@ describe("decision alert grouping", () => {
 		expect(claimDecisionToast("dec_claim")).toBe(true);
 		expect(claimDecisionToast("dec_claim")).toBe(false);
 		expect(claimDecisionToast("dec_other")).toBe(true);
+	});
+
+	it("announces each returned answer once across concurrent computers and replays", async () => {
+		const show = vi.fn();
+		let standingEntryId = "";
+		const lookup = vi.fn(async () => standingEntryId ? { state: "needs_you" as const, delivery: "outdated" as const, standingEntryId } : { state: "needs_you" as const });
+		const first = announceDecisionToast("dec_returns", lookup, show, { hostId: "local", id: "original" });
+		expect(show).toHaveBeenCalledTimes(1);
+		await first;
+		standingEntryId = "answer-1";
+		await Promise.all([announceDecisionToast("dec_returns", lookup, show, { hostId: "local", id: "return-1" }), announceDecisionToast("dec_returns", lookup, show, { hostId: "remote", id: "return-1" })]);
+		expect(show).toHaveBeenCalledTimes(2);
+		await announceDecisionToast("dec_returns", lookup, show, { hostId: "local", id: "return-1" });
+		expect(show).toHaveBeenCalledTimes(2);
+		standingEntryId = "answer-2";
+		await announceDecisionToast("dec_returns", lookup, show, { hostId: "local", id: "return-2" });
+		expect(show).toHaveBeenCalledTimes(3);
+	});
+
+	it("does not repeat a returned question first seen after startup", async () => {
+		const show = vi.fn();
+		const lookup = async () => ({ state: "needs_you" as const, delivery: "outdated" as const, standingEntryId: "answer-1" });
+		await Promise.all([announceDecisionToast("dec_start_return", lookup, show, { hostId: "local", id: "return-1" }), announceDecisionToast("dec_start_return", lookup, show, { hostId: "remote", id: "return-1" })]);
+		await announceDecisionToast("dec_start_return", lookup, show, { hostId: "local", id: "return-1" });
+		expect(show).toHaveBeenCalledTimes(1);
+	});
+
+	it("announces returns from another computer after the initial lookup fails", async () => {
+		const show = vi.fn();
+		const failure = async () => { throw new Error("offline"); };
+		const returned = (standingEntryId: string) => async () => ({ state: "needs_you" as const, delivery: "outdated" as const, standingEntryId });
+		await announceDecisionToast("dec_lookup_failure", failure, show, { hostId: "local", id: "first" });
+		await announceDecisionToast("dec_lookup_failure", failure, show, { hostId: "remote", id: "first" });
+		await announceDecisionToast("dec_lookup_failure", returned("answer-1"), show, { hostId: "remote", id: "return-1" });
+		expect(show).toHaveBeenCalledTimes(2);
+		await announceDecisionToast("dec_lookup_failure", returned("answer-2"), show, { hostId: "local", id: "return-2" });
+		expect(show).toHaveBeenCalledTimes(3);
+	});
+
+	it("announces a distinct return from the first computer after its lookup fails", async () => {
+		const show = vi.fn();
+		const failure = async () => { throw new Error("offline"); };
+		const lookup = async () => ({ state: "needs_you" as const, delivery: "outdated" as const, standingEntryId: "answer-1" });
+		await announceDecisionToast("dec_failed_first_new_return", failure, show, { hostId: "local", id: "original" });
+		await announceDecisionToast("dec_failed_first_new_return", lookup, show, { hostId: "local", id: "return-1" });
+		expect(show).toHaveBeenCalledTimes(2);
+		await announceDecisionToast("dec_failed_first_new_return", lookup, show, { hostId: "remote", id: "return-1" });
+		await announceDecisionToast("dec_failed_first_new_return", lookup, show, { hostId: "local", id: "return-1" });
+		expect(show).toHaveBeenCalledTimes(2);
+	});
+
+	it("announces successive returns once across computers after a failed lookup", async () => {
+		const show = vi.fn();
+		const failure = async () => { throw new Error("offline"); };
+		let standingEntryId = "answer-1";
+		const lookup = async () => ({ state: "needs_you" as const, delivery: "outdated" as const, standingEntryId });
+		await announceDecisionToast("dec_failed_cross_host", failure, show, { hostId: "local", id: "original" });
+		await announceDecisionToast("dec_failed_cross_host", lookup, show, { hostId: "remote", id: "remote-1" });
+		await announceDecisionToast("dec_failed_cross_host", lookup, show, { hostId: "remote", id: "remote-1" });
+		expect(show).toHaveBeenCalledTimes(2);
+		await announceDecisionToast("dec_failed_cross_host", lookup, show, { hostId: "local", id: "local-1" });
+		await announceDecisionToast("dec_failed_cross_host", lookup, show, { hostId: "local", id: "local-1" });
+		expect(show).toHaveBeenCalledTimes(2);
+		standingEntryId = "answer-2";
+		await announceDecisionToast("dec_failed_cross_host", lookup, show, { hostId: "local", id: "local-2" });
+		await announceDecisionToast("dec_failed_cross_host", lookup, show, { hostId: "remote", id: "remote-2" });
+		expect(show).toHaveBeenCalledTimes(3);
+	});
+
+	it.each([false, true])("announces a return found by the delayed first lookup (other computer first: %s)", async (otherComputer) => {
+		const show = vi.fn();
+		const call = { state: "needs_you" as const, delivery: "outdated" as const, standingEntryId: "answer-1" };
+		let finish!: (value: typeof call) => void;
+		const first = announceDecisionToast(`dec_delayed_${otherComputer}`, () => new Promise<typeof call>((resolve) => { finish = resolve; }), show, { hostId: "local", id: "original" });
+		expect(show).toHaveBeenCalledTimes(1);
+		await Promise.resolve();
+		const other = otherComputer ? announceDecisionToast(`dec_delayed_${otherComputer}`, async () => call, show, { hostId: "remote", id: "return-remote" }) : undefined;
+		const returned = announceDecisionToast(`dec_delayed_${otherComputer}`, async () => call, show, { hostId: "local", id: "return-local" });
+		finish(call);
+		await Promise.all([first, other, returned]);
+		expect(show).toHaveBeenCalledTimes(2);
+		await announceDecisionToast(`dec_delayed_${otherComputer}`, async () => call, show, { hostId: "local", id: "return-local" });
+		expect(show).toHaveBeenCalledTimes(2);
+	});
+
+	it("keeps a toast lookup independent of the guarded detail query", async () => {
+		const client = queryClient();
+		const key = decisionKeys.detail("dec_guarded");
+		const cached = { call: { id: "dec_guarded", state: "needs_you" } };
+		const refreshed = { call: { id: "dec_guarded", state: "in_progress" } };
+		const toast = { call: { id: "dec_guarded", state: "needs_you", delivery: "outdated", standingEntryId: "answer-1" } };
+		const meta = { decisionAnswerView: "detail:dec_guarded" };
+		client.setQueryData(key, cached);
+		let finish!: (value: typeof refreshed) => void;
+		const guarded = client.fetchQuery({ queryKey: key, meta, queryFn: () => new Promise<typeof refreshed>((resolve) => { finish = resolve; }) });
+		apiGetMock.mockResolvedValue({ data: toast });
+		const lookup = lookupDecisionToast("local", "dec_guarded");
+		await Promise.resolve();
+		await Promise.resolve();
+		const before = { data: client.getQueryData(key), meta: client.getQueryCache().find({ queryKey: key })?.meta, fetchStatus: client.getQueryState(key)?.fetchStatus, requests: apiGetMock.mock.calls.length };
+		finish(refreshed);
+		const [result] = await Promise.all([lookup, guarded]);
+		expect(before).toEqual({ data: cached, meta, fetchStatus: "fetching", requests: 1 });
+		expect(result).toEqual(toast.call);
+		expect(client.getQueryData(key)).toEqual(refreshed);
 	});
 
 	it("counts an open decision alert as unresolved in the caches", () => {
