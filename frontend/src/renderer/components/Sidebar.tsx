@@ -1026,6 +1026,7 @@ export const Sidebar = memo(function Sidebar({
 		onPointerDown: onResizePointerDown,
 		onCollapsedPointerDown: onCollapsedResizePointerDown,
 		onDoubleClick: onResizeDoubleClick,
+		reclamp: reclampSidebar,
 	} = useResizable({
 		cssVar: "--ao-sidebar-w",
 		getCssTargets: getResizeTargets,
@@ -1038,6 +1039,9 @@ export const Sidebar = memo(function Sidebar({
 		reclampOnWindowResize: true,
 		onExpand: () => setOpen(true),
 	});
+	useLayoutEffect(() => {
+		if (!isMobile) reclampSidebar();
+	}, [isMobile, reclampSidebar]);
 
 	const projectOrder = useSidebarOrderStore((state) => state.projectOrder);
 	const pendingCreatedProjectIds = useSidebarOrderStore((state) => state.pendingCreatedProjectIds);

@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { openQueue, waitingCalls } from "./support/decisions-queue";
+import { installFakeAgent } from "./support/fake-bridge";
 
 // macOS draws a strip over the sidebar's end of the title bar. A narrow window
 // turns the open sidebar into a closed drawer, so the page title sits where the
@@ -44,6 +45,10 @@ for (const [name, path] of [["Decisions", "/#/decisions?view=needs"], ["Automati
 	test(`the ${name} title is whole in a narrow window @P0`, async ({ page }) => {
 		await openQueue(page, waitingCalls(["Should the board link stay visible?"]), { path });
 		await expect(page.getByRole("heading", { level: 1, name, exact: true })).toBeVisible({ timeout: 20_000 });
+		await expect.poll(async () => {
+			const [drag, sidebar] = await Promise.all([strip(page).boundingBox(), page.locator('[data-slot="sidebar-container"]').boundingBox()]);
+			return Boolean(drag && sidebar && drag.width === sidebar.width);
+		}).toBe(true);
 		const wide = await strip(page).boundingBox();
 
 		// 768 px is the narrowest window that still lays the sidebar out.
@@ -54,9 +59,47 @@ for (const [name, path] of [["Decisions", "/#/decisions?view=needs"], ["Automati
 
 		// Back in a wide window the strip covers the sidebar's end again.
 		await page.setViewportSize({ width: 1440, height: 900 });
-		await expect.poll(() => strip(page).boundingBox()).toEqual(wide);
+		await expect.poll(async () => {
+			const [drag, sidebar] = await Promise.all([strip(page).boundingBox(), page.locator('[data-slot="sidebar-container"]').boundingBox()]);
+			return { drag, sidebarWidth: sidebar?.width };
+		}).toEqual({ drag: wide, sidebarWidth: wide?.width });
 	});
 }
+
+for (const [name, path] of [["Home", "/#/"], ["new chat", "/#/new"]] as const) {
+	test(`Settings over ${name} keeps its title clear in a narrow window @P0`, async ({ page }) => {
+		await page.setViewportSize({ width: 1440, height: 900 });
+		await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "dark" });
+		await page.addInitScript(() => {
+			localStorage.setItem("ao.windowTranslucency", "false");
+		});
+		await installFakeAgent(page, { projectId: "sample-project", projectName: "Sample project", workers: [] });
+		await page.goto(path);
+		await page.locator('[data-telemetry-id="sidebar.settings"]:visible').first().click();
+		await expect(page.getByTestId("settings-page")).toBeVisible();
+		await page.setViewportSize({ width: 620, height: 900 });
+		await expect(page.locator("html")).not.toHaveAttribute("data-window-translucent");
+		await expect.poll(() => titleState(page, "General"), { timeout: 3000 }).toEqual({ covers: [], underButtons: false, shownWhole: true });
+		await expect.poll(async () => {
+			const [drag, title] = await Promise.all([strip(page).boundingBox(), page.getByRole("heading", { name: "General", exact: true }).boundingBox()]);
+			return drag!.x + drag!.width <= title!.x;
+		}, { timeout: 3000 }).toBe(true);
+	});
+}
+
+test("Settings keeps the drag strip clear when the window is translucent @P0", async ({ page }) => {
+	await page.addInitScript(() => localStorage.setItem("ao.windowTranslucency", "true"));
+	await installFakeAgent(page, { projectId: "sample-project", projectName: "Sample project", workers: [] });
+	await page.goto("/#/");
+	await page.locator('[data-telemetry-id="sidebar.settings"]:visible').first().click();
+	await expect(page.getByTestId("settings-page")).toBeVisible();
+	await page.setViewportSize({ width: 620, height: 900 });
+	await expect(page.locator("html")).toHaveAttribute("data-window-translucent", "true");
+	await expect.poll(async () => {
+		const [drag, title] = await Promise.all([strip(page).boundingBox(), page.getByRole("heading", { name: "General", exact: true }).boundingBox()]);
+		return drag!.x + drag!.width <= title!.x;
+	}).toBe(true);
+});
 
 // These pages have no title bar: their own content runs up behind the window
 // buttons, and the strip keeps the two apart in a short window.
@@ -64,6 +107,10 @@ for (const [name, path, content] of [["Home", "/#/", "Session"], ["an unsent new
 	test(`${name} keeps the strip in a narrow window @P0`, async ({ page }) => {
 		await openQueue(page, [], { path });
 		await expect(page.getByRole("main").getByText(content, { exact: true }).first()).toBeVisible({ timeout: 20_000 });
+		await expect.poll(async () => {
+			const [drag, sidebar] = await Promise.all([strip(page).boundingBox(), page.locator('[data-slot="sidebar-container"]').boundingBox()]);
+			return Boolean(drag && sidebar && drag.width === sidebar.width);
+		}).toBe(true);
 		const wide = await strip(page).boundingBox();
 		expect(wide!.width).toBeGreaterThan(200);
 		for (const width of [767, 390]) {
@@ -73,3 +120,21 @@ for (const [name, path, content] of [["Home", "/#/", "Session"], ["an unsent new
 		}
 	});
 }
+
+test("a saved sidebar width returns with the strip after narrowing @P0", async ({ page }) => {
+	await page.addInitScript(() => {
+		if (!sessionStorage.getItem("width-seeded")) {
+			localStorage.setItem("ao-sidebar-w", "320");
+			sessionStorage.setItem("width-seeded", "true");
+		}
+	});
+	await openQueue(page, [], { path: "/#/automations" });
+	await expect.poll(async () => (await page.locator('[data-slot="sidebar-container"]').boundingBox())?.width).toBe(320);
+	await page.setViewportSize({ width: 620, height: 900 });
+	await expect(page.locator('[data-slot="sidebar-container"]')).toHaveCount(0);
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await expect.poll(async () => {
+		const [drag, sidebar] = await Promise.all([strip(page).boundingBox(), page.locator('[data-slot="sidebar-container"]').boundingBox()]);
+		return { drag: drag?.width, sidebar: sidebar?.width };
+	}).toEqual({ drag: 320, sidebar: 320 });
+});

@@ -222,10 +222,17 @@ export function useResizable({
 		reclampAfterDragRef.current = false;
 		if (preferredWidthRef.current === undefined || widthRef.current === undefined) return;
 		const desired = Math.max(minValue(), preferredWidthRef.current);
-		if (desired <= widthRef.current + 0.5) return;
+		if (desired <= widthRef.current + 0.5) {
+			for (const target of cssTargets()) {
+				if (appliedTargetsRef.current.has(target)) continue;
+				target.style.setProperty(cssVar, `${widthRef.current}px`);
+				appliedTargetsRef.current.add(target);
+			}
+			return;
+		}
 		const next = Math.min(maxValue(), desired);
 		if (next > widthRef.current + 0.5) apply(next);
-	}, [apply, maxValue, minValue]);
+	}, [apply, cssTargets, cssVar, maxValue, minValue]);
 
 	useEffect(() => {
 		if (!reclampOnWindowResize) return;
