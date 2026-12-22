@@ -281,3 +281,32 @@ func TestUpdateProjectSettingsAtProtectsAutonomy(t *testing.T) {
 		t.Fatalf("accepted=%+v fresh=%+v", accepted, fresh)
 	}
 }
+
+func TestFillProjectOriginPreservesSettings(t *testing.T) {
+	ctx := context.Background()
+	s := newTestStore(t)
+	seedProject(t, s, "web")
+	old, _, _ := s.GetProject(ctx, "web")
+	old.RepoOriginURL = ""
+	if err := s.UpsertProject(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	cfg := domain.ProjectConfig{Autonomy: domain.AutonomyConfig{Mode: "on", Reserved: []domain.DecisionKindID{"credentials", "other"}}}
+	if _, err := s.ReplaceProjectConfigAt(ctx, "web", old.ConfigRevision, cfg); err != nil {
+		t.Fatal(err)
+	}
+	before, _, _ := s.GetProject(ctx, "web")
+	if err := s.FillProjectOrigin(ctx, "web", old.Path+"-moved", "wrong"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.FillProjectOrigin(ctx, "web", old.Path, "https://github.com/example/repo.git"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.FillProjectOrigin(ctx, "web", old.Path, "wrong"); err != nil {
+		t.Fatal(err)
+	}
+	after, _, _ := s.GetProject(ctx, "web")
+	if after.ConfigRevision != before.ConfigRevision || after.RepoOriginURL != "https://github.com/example/repo.git" || !slices.Equal(after.Config.Autonomy.Reserved, cfg.Autonomy.Reserved) {
+		t.Fatalf("origin fill changed project: %+v", after)
+	}
+}

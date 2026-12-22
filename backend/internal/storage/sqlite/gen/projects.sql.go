@@ -53,6 +53,22 @@ func (q *Queries) CountProjectsIncludingArchived(ctx context.Context) (int64, er
 	return count, err
 }
 
+const fillProjectOrigin = `-- name: FillProjectOrigin :exec
+UPDATE projects SET repo_origin_url = ?1
+WHERE id = ?2 AND path = ?3 AND repo_origin_url = '' AND archived_at IS NULL
+`
+
+type FillProjectOriginParams struct {
+	Origin string
+	ID     domain.ProjectID
+	Path   string
+}
+
+func (q *Queries) FillProjectOrigin(ctx context.Context, arg FillProjectOriginParams) error {
+	_, err := q.db.ExecContext(ctx, fillProjectOrigin, arg.Origin, arg.ID, arg.Path)
+	return err
+}
+
 const findProjectByPath = `-- name: FindProjectByPath :one
 SELECT id, path, repo_origin_url, display_name, registered_at, archived_at, config, kind, root_managed, orchestrator_id, identity_revision
 FROM projects WHERE path = ? AND archived_at IS NULL

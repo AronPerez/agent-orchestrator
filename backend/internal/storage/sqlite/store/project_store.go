@@ -203,6 +203,12 @@ func importProject(ctx context.Context, q *gen.Queries, r domain.ProjectRecord, 
 	})
 }
 
+func (s *Store) FillProjectOrigin(ctx context.Context, id domain.ProjectID, path, origin string) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	return s.qw.FillProjectOrigin(ctx, gen.FillProjectOriginParams{ID: id, Path: path, Origin: origin})
+}
+
 // GetProject returns a project by id, active or archived.
 func (s *Store) GetProject(ctx context.Context, id string) (domain.ProjectRecord, bool, error) {
 	p, err := s.qr.GetProject(ctx, domain.ProjectID(id))
