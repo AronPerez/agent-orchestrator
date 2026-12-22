@@ -171,7 +171,7 @@ type DecisionPageRef struct {
 	Size        int64  `json:"size"`
 }
 
-// DecisionRaisedPayload is the complete question recorded by a raised entry.
+// DecisionResult identifies the completed work presented for a decision.
 type DecisionResult struct {
 	SessionID         SessionID               `json:"sessionId"`
 	SessionName       string                  `json:"sessionName"`
@@ -181,6 +181,7 @@ type DecisionResult struct {
 	VerificationState ReportVerificationState `json:"verificationState,omitempty"`
 }
 
+// DecisionRaisedPayload is the complete question recorded by a raised entry.
 type DecisionRaisedPayload struct {
 	Result *DecisionResult `json:"result,omitempty"`
 
@@ -384,7 +385,7 @@ func ValidateDecisionRaise(p DecisionRaisedPayload) error {
 			return decisionRule("option_label_too_long", fmt.Sprintf("Option %d's label is %d characters; the limit is 60.", position, n))
 		}
 		consequence := strings.TrimSpace(option.Consequence)
-		if consequence == "" && !(p.Result != nil && i == 1) {
+		if consequence == "" && (p.Result == nil || i != 1) {
 			return decisionRule("option_consequence_required", fmt.Sprintf("Option %d does not say what it leads to.", position))
 		}
 		if n := utf8.RuneCountInString(consequence); n > MaxDecisionConsequence {

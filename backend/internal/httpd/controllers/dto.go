@@ -118,7 +118,7 @@ type RetireDecisionRequest struct {
 	Retired bool `json:"retired"`
 }
 
-// DecisionCallResponse is the current projection of one decision call.
+// DecisionResultResponse describes the completed work presented for a decision.
 type DecisionResultResponse struct {
 	SessionID         string `json:"sessionId"`
 	SessionName       string `json:"sessionName"`
@@ -129,6 +129,7 @@ type DecisionResultResponse struct {
 	Freshness         string `json:"freshness" enum:"current,outdated,unknown"`
 }
 
+// DecisionCallResponse is the current projection of one decision call.
 type DecisionCallResponse struct {
 	Result *DecisionResultResponse `json:"result,omitempty"`
 

@@ -239,11 +239,11 @@ func TestResultQuestionUsesOnlyFixedChoices(t *testing.T) {
 		func(p *DecisionRaisedPayload) { p.Options[1].Consequence = "different" },
 		func(p *DecisionRaisedPayload) { p.Result = nil },
 	} {
-		copy := p
-		copy.Options = append([]DecisionOption(nil), p.Options...)
-		mutate(&copy)
-		if err := ValidateDecisionRaise(copy); err == nil {
-			t.Fatalf("invalid result accepted: %+v", copy)
+		candidate := p
+		candidate.Options = append([]DecisionOption(nil), p.Options...)
+		mutate(&candidate)
+		if err := ValidateDecisionRaise(candidate); err == nil {
+			t.Fatalf("invalid result accepted: %+v", candidate)
 		}
 	}
 }
