@@ -1510,12 +1510,69 @@ describe("NewChatPage goal and time limit", () => {
 		await waitFor(() => expect(h.launch).toHaveBeenCalled());
 		act(() => { useUiStore.setState((state) => ({ newChatResetNonce: state.newChatResetNonce + 1 })); });
 		await act(async () => { await sent; });
+		expect(drafts()).toEqual({});
 		act(() => useNewTaskGoalStore.getState().setDraft("local", { goal: "The next task's goal" }));
 		await act(async () => {
 			resolve("sess-1");
 			await new Promise((done) => setTimeout(done, 0));
 		});
 		expect(drafts()).toEqual({ local: { goal: "The next task's goal" } });
+	});
+
+	it.each([
+		{ name: "Scratchpad", project: STANDALONE_WORKSPACE_ID, cloud: false },
+		{ name: "Cloud", project: "cloud-1", cloud: true },
+	])("keeps an unsent goal after a successful $name task", async ({ project, cloud }) => {
+		useNewTaskGoalStore.getState().setDraft("local", contract);
+		h.launch.mockResolvedValue("sess-1");
+		const page = renderPage();
+		h.isCloudProject = cloud;
+		act(() => page.showProject(project));
+		await send();
+		expect(replayOf()).not.toHaveProperty("goal");
+		expect(drafts()).toEqual({ local: contract });
+		h.isCloudProject = false;
+		act(() => page.remount());
+		expect(goalField()).toHaveValue(GOAL);
+		expect(limitField()).toHaveTextContent("2 hours");
+	});
+
+	it.each([
+		{ name: "Scratchpad", project: STANDALONE_WORKSPACE_ID, cloud: false },
+		{ name: "Cloud", project: "cloud-1", cloud: true },
+	])("keeps an unsent goal after a $name fallback", async ({ project, cloud }) => {
+		useNewTaskGoalStore.getState().setDraft("local", contract);
+		h.fallbackAction = "bypass-permissions";
+		h.launchFallback.mockResolvedValue("sess-1");
+		writeChatComposerText(draftScope, "Add a filter");
+		const page = renderPage();
+		h.isCloudProject = cloud;
+		act(() => page.showProject(project));
+		await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Create as Terminal UI" })); });
+		expect(h.launchFallback).toHaveBeenCalledOnce();
+		expect(h.launchFallback.mock.calls[0]).toHaveLength(3);
+		expect(drafts()).toEqual({ local: contract });
+	});
+
+	it.each([
+		{ name: "Scratchpad", project: STANDALONE_WORKSPACE_ID, cloud: false },
+		{ name: "Cloud", project: "cloud-1", cloud: true },
+	])("keeps an unsent goal when a $name task starts in the background", async ({ project, cloud }) => {
+		useNewTaskGoalStore.getState().setDraft("local", contract);
+		let resolve!: (sessionId: string) => void;
+		h.launch.mockReturnValue(new Promise<string>((done) => { resolve = done; }));
+		const page = renderPage();
+		h.isCloudProject = cloud;
+		act(() => page.showProject(project));
+		let sent!: Promise<unknown>;
+		act(() => { sent = Promise.resolve(h.workspace?.onSend?.("Add a filter", undefined, "cid-1")); });
+		await waitFor(() => expect(h.launch).toHaveBeenCalled());
+		expect(replayOf()).not.toHaveProperty("goal");
+		act(() => useUiStore.setState((state) => ({ newChatResetNonce: state.newChatResetNonce + 1 })));
+		await act(async () => { await sent; });
+		expect(drafts()).toEqual({ local: contract });
+		await act(async () => { resolve("sess-1"); });
+		expect(drafts()).toEqual({ local: contract });
 	});
 
 	it("never sends a goal hidden by a switch to Cloud or to no project", async () => {

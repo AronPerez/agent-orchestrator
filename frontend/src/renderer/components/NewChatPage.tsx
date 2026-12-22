@@ -547,7 +547,7 @@ export function NewChatPage({ projectId, hostId, report }: { projectId: string; 
 		if (live.detached || live.retry || live.terminal) return;
 		live.detached = true;
 		live.followUp = composerRef.current?.takeDraft();
-		clearGoal();
+		if (live.goalDraft) clearGoal();
 		useUiStore.setState((state) => ({ newChatBackgroundStarts: [...state.newChatBackgroundStarts, { id: live.id, hostKey, name: live.name }] }));
 		live.release();
 		// Once the composer has settled the released send, a fresh page takes over.
@@ -603,6 +603,7 @@ export function NewChatPage({ projectId, hostId, report }: { projectId: string; 
 				...launch.launchSnapshot(),
 				...(storesGoal(launch.isCloudProject, target.projectId) ? workerGoal(live.goalDraft) : undefined),
 			};
+			if (!replay.goal) live.goalDraft = undefined;
 			setLaunched(settings);
 			const attempt: PendingLaunch = saved ?? { clientMessageId, projectId: target.projectId, replay, settings, ...(live.terminal ? { terminal: 1, opening: brief } : {}) };
 			if (live.terminal) live.attempt = attempt;
@@ -647,7 +648,7 @@ export function NewChatPage({ projectId, hostId, report }: { projectId: string; 
 			opening.showInSession(sessionId);
 			if (!live.terminal) resolveLaunch(clientMessageId);
 			// A background start gave its goal up when it let go; what is there now is the next task's.
-			if (!live.detached) clearGoal();
+			if (!live.detached && replay.goal) clearGoal();
 			await openSession(sessionId, brief, settings, replay.mode ?? launch.effectiveInterface, target, live);
 		} catch (error) {
 			if (live.detached) {
@@ -731,7 +732,7 @@ export function NewChatPage({ projectId, hostId, report }: { projectId: string; 
 			writeChatComposerText(draftScope, "");
 			writeChatAttachments(draftScope, []);
 			purgeFileAttachments(chatDraftScopeKey(draftScope));
-			clearGoal();
+			if (goal) clearGoal();
 			await openSession(sessionId, brief, settings, fallback === "tui" ? "tui" : task.effectiveInterface, target);
 		} catch (error) {
 			if (!sendIsUncertain(error)) fallbackRequest.current = undefined;
