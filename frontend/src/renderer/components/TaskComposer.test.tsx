@@ -52,7 +52,7 @@ vi.mock("../hooks/useChatPermissionModes", async (importOriginal) => {
 		...actual,
 		useChatPermissionModesQuery: (host: string | undefined, harness: string | undefined) => h.realPermissionDiscovery
 			? actual.useChatPermissionModesQuery(host, harness)
-			: { data: harness ? { modes: new Map([[harness, harness === "kimi" ? ["default"] : ["default", "accept-edits", "auto", "bypass-permissions"]]]), unavailable: new Map() } : undefined, isPending: false },
+			: { data: harness ? { modes: new Map([[harness, harness === "kimi" ? ["default"] : ["default", "accept-edits", "auto", "bypass-permissions"]]]), unavailable: new Map() } : undefined, isPending: !harness },
 	};
 });
 
@@ -4882,6 +4882,29 @@ it("creates a Coder project's session only on send too, through the same create"
 });
 
 describe("useTaskLaunch on the new chat page", () => {
+	it("refuses a project with no ready agent after the project finishes loading", async () => {
+		h.realPermissionDiscovery = true;
+		h.agentCatalog = { agents: [agentReadiness("codex", "Codex", { authentication: "unauthorized" })] };
+		let resolveProject!: (value: unknown) => void;
+		h.get.mockImplementation(async (path: string) => {
+			if (path === "/api/v1/settings") return { data: { defaultSessionMode: "chat", chatHarnesses: ["codex"] } };
+			if (path === "/api/v1/projects/{id}") return new Promise((resolve) => { resolveProject = resolve; });
+			return { data: { status: "ok" } };
+		});
+		let task!: ReturnType<typeof useTaskLaunch>;
+		function Launcher() {
+			task = useTaskLaunch({ projectId: "proj-1" });
+			return null;
+		}
+		render(<Wrap><Launcher /></Wrap>);
+		await waitFor(() => expect(task.projectLoading).toBe(true));
+		await act(async () => resolveProject({ data: { status: "ok", project: { id: "proj-1", config: {} } } }));
+		await waitFor(() => expect(task.remoteLoadError).toBe("No agent is ready. Set one up in Settings."));
+		expect(task.canSubmit).toBe(false);
+		await expect(task.launch("Review the report")).rejects.toThrow("No agent is ready. Set one up in Settings.");
+		expect(h.post).not.toHaveBeenCalledWith("/api/v1/orchestrators/delegate", expect.anything());
+	});
+
 	it("waits for Chat permissions only after the project selects an agent", async () => {
 		h.realPermissionDiscovery = true;
 		h.agentCatalog = { agents: [agentReadiness("codex", "Codex")] };
