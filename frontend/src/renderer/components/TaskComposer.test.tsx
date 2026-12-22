@@ -4885,6 +4885,7 @@ describe("useTaskLaunch on the new chat page", () => {
 	it("refuses a project with no ready agent after the project finishes loading", async () => {
 		h.realPermissionDiscovery = true;
 		h.agentCatalog = { agents: [agentReadiness("codex", "Codex", { authentication: "unauthorized" })] };
+		h.post.mockResolvedValue({ data: {} });
 		let resolveProject!: (value: unknown) => void;
 		h.get.mockImplementation(async (path: string) => {
 			if (path === "/api/v1/settings") return { data: { defaultSessionMode: "chat", chatHarnesses: ["codex"] } };
@@ -4900,6 +4901,7 @@ describe("useTaskLaunch on the new chat page", () => {
 		await waitFor(() => expect(task.projectLoading).toBe(true));
 		await act(async () => resolveProject({ data: { status: "ok", project: { id: "proj-1", config: {} } } }));
 		await waitFor(() => expect(task.remoteLoadError).toBe("No agent is ready. Set one up in Settings."));
+		await waitFor(() => expect(h.post).toHaveBeenCalledWith("/api/v1/projects/{id}/tasks/prepare", expect.anything()));
 		expect(task.canSubmit).toBe(false);
 		await expect(task.launch("Review the report")).rejects.toThrow("No agent is ready. Set one up in Settings.");
 		expect(h.post).not.toHaveBeenCalledWith("/api/v1/orchestrators/delegate", expect.anything());
