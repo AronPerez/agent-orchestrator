@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { spawnSync } from "node:child_process";
-import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -62,7 +62,7 @@ if (args[0] === "build") { require("node:fs").appendFileSync(process.env.BUILD_L
 	chmodSync(join(dir, "bin/go"), 0o755);
 	git(root, "init", "-q");
 	git(root, "add", ".");
-	git(root, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "made-up");
+	git(root, "-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "-qm", "made-up");
 	return { root, head: git(root, "rev-parse", "HEAD") };
 }
 
@@ -104,11 +104,56 @@ describe.skipIf(process.platform === "win32")("source identity of a checkout", {
 		"backend/cmd/new tool/main.go",
 		"frontend/src/renderer/new view.tsx",
 		"frontend/vite.new.ts",
+		"frontend/public/new.svg",
 		"packages/shared/new/new.ts",
 	])("counts the new source file %s in the app and both daemon builds", (file) => {
 		const { root, head } = throwawayCheckout();
 		put(root, file);
 		expect(stamps(root)).toEqual(everywhere(`${head}-dirty`));
+	});
+
+	it("ignores a linked dependency directory", () => {
+		const { root, head } = throwawayCheckout();
+		mkdirSync(join(root, "..", "dependencies"));
+		symlinkSync(join(root, "..", "dependencies"), join(root, "frontend/node_modules"), "dir");
+		expect(stamps(root)).toEqual(everywhere(head));
+	});
+
+	it.each(["blank", "no-final-newline", "empty", "missing", "invalid"])("handles the %s source list in both readers", (variant) => {
+		const { root, head } = throwawayCheckout();
+		const list = join(root, "scripts/build-identity-paths.txt");
+		git(root, "update-index", "--assume-unchanged", "scripts/build-identity-paths.txt");
+		if (variant === "missing") rmSync(list);
+		else if (variant === "empty") writeFileSync(list, "\n\n");
+		else if (variant === "invalid") writeFileSync(list, ":(bad)example\n");
+		else if (variant === "blank") {
+			writeFileSync(list, "backend/internal\n\n");
+			put(root, "notes.md");
+		} else {
+			writeFileSync(list, "backend/internal\nfrontend/public");
+			put(root, "frontend/public/new.svg");
+		}
+		const env = buildEnv(root);
+		const module = pathToFileURL(join(root, "frontend/scripts/build-identity.mjs")).href;
+		const node = spawnSync(process.execPath, ["--input-type=module", "-e", `import { sourceIdentity } from ${JSON.stringify(module)}; console.log(sourceIdentity());`], { cwd: root, env, encoding: "utf8" });
+		const shell = spawnSync("bash", [join(root, "scripts/daemon-build.sh")], { cwd: root, env, encoding: "utf8" });
+		if (["empty", "missing", "invalid"].includes(variant)) {
+			put(root, "frontend/daemon/ao", "previous daemon");
+			const daemon = spawnSync(process.execPath, [join(root, "frontend/scripts/build-daemon.mjs")], { cwd: root, env, encoding: "utf8" });
+			expect(node.status).not.toBe(0);
+			expect(shell.status).not.toBe(0);
+			expect(daemon.status).not.toBe(0);
+			expect(existsSync(env.BUILD_LOG)).toBe(false);
+			expect(readFileSync(join(root, "frontend/daemon/ao"), "utf8")).toBe("previous daemon");
+			expect(node.stderr).not.toBe("");
+			expect(shell.stderr).not.toBe("");
+		} else {
+			const expected = variant === "blank" ? head : `${head}-dirty`;
+			expect(node.status, node.stderr).toBe(0);
+			expect(node.stdout.trim()).toBe(expected);
+			expect(shell.status).toBe(9);
+			expect(readFileSync(env.BUILD_LOG, "utf8")).toContain(`.buildStamp=${expected}`);
+		}
 	});
 
 	it("ignores new files outside the source folders and files git ignores", () => {
@@ -123,6 +168,12 @@ describe.skipIf(process.platform === "win32")("source identity of a checkout", {
 		expect(stamps(root)).toEqual(everywhere(head));
 		put(root, "docs/guide.md", "edited\n");
 		expect(stamps(root)).toEqual(everywhere(`${head}-dirty`));
+		git(root, "add", "docs/guide.md");
+		expect(stamps(root)).toEqual(everywhere(`${head}-dirty`));
+		git(root, "-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "-qm", "second fixture");
+		const nextHead = git(root, "rev-parse", "HEAD");
+		expect(nextHead).not.toBe(head);
+		expect(stamps(root)).toEqual(everywhere(nextHead));
 	});
 
 	it("gives the same answer in a linked worktree and from any starting folder", () => {

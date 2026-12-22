@@ -6,6 +6,7 @@ frontend/acp-runtime
 frontend/assets
 frontend/makers
 frontend/native
+frontend/public
 frontend/scripts
 frontend/src
 packages/product-ui/src
