@@ -4,25 +4,34 @@ import { buildAutonomyConfig, decisionKindsFromResponse, effectiveReserved, init
 const kinds: DecisionKindOption[] = [
 	{ id: "production", label: "Production changes and deploys", reservedByDefault: true },
 	{ id: "design", label: "Design and product behaviour", reservedByDefault: true },
+	{ id: "credentials", label: "Credentials", reservedByDefault: true },
 	{ id: "pr_hygiene", label: "Pull request hygiene", reservedByDefault: false },
 	{ id: "other", label: "Anything else", reservedByDefault: true },
 ];
 
 describe("project autonomy", () => {
 	it("reads the defaults when the project has no list", () => {
-		expect([...effectiveReserved(undefined, kinds)]).toEqual(["production", "design", "other"]);
-		expect([...effectiveReserved(["pr_hygiene"], kinds)]).toEqual(["pr_hygiene"]);
+		expect([...effectiveReserved(undefined, kinds)]).toEqual(["production", "design", "credentials", "other"]);
+		expect([...effectiveReserved(["pr_hygiene"], kinds)]).toEqual(["pr_hygiene", "other"]);
 	});
 
 	it("toggles a kind into an explicit list in vocabulary order", () => {
-		expect(toggleReserved(undefined, kinds, "pr_hygiene", true)).toEqual(["production", "design", "pr_hygiene", "other"]);
-		expect(toggleReserved(undefined, kinds, "design", false)).toEqual(["production", "other"]);
-		expect(toggleReserved(["pr_hygiene"], kinds, "production", true)).toEqual(["production", "pr_hygiene"]);
+		expect(toggleReserved(undefined, kinds, "pr_hygiene", true)).toEqual(["production", "design", "credentials", "pr_hygiene", "other"]);
+		expect(toggleReserved(undefined, kinds, "design", false)).toEqual(["production", "credentials", "other"]);
+		expect(toggleReserved(["pr_hygiene"], kinds, "production", true)).toEqual(["production", "pr_hygiene", "other"]);
+	});
+
+	it("round trips the minimum explicit selection", () => {
+		expect(toggleReserved(["credentials", "other"], kinds, "credentials", false)).toEqual(["other"]);
+		expect(toggleReserved(["other"], kinds, "other", false)).toEqual(["other"]);
+		expect(buildAutonomyConfig("on", [])).toEqual({ mode: "on", reserved: ["other"] });
+		expect(buildAutonomyConfig("on", undefined)).toEqual({ mode: "on" });
+		expect(initialAutonomyDraft({ mode: "on", reserved: [] }).reservedKinds).toBeUndefined();
 	});
 
 	it("knows when the list matches the defaults", () => {
 		expect(isDefaultReserved(undefined, kinds)).toBe(true);
-		expect(isDefaultReserved(["other", "production", "design"], kinds)).toBe(true);
+		expect(isDefaultReserved(["other", "production", "design", "credentials"], kinds)).toBe(true);
 		expect(isDefaultReserved(["production"], kinds)).toBe(false);
 	});
 

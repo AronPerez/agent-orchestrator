@@ -1471,6 +1471,22 @@ describe("ProjectSettingsForm", () => {
 		expect(putMock.mock.calls[0]?.[1]?.body.config.autonomy).toEqual({ mode: "observe", reserved: ["production", "pr_hygiene", "other"] });
 	});
 
+	it("keeps Other checked and disabled for an older explicit list", async () => {
+		mockProject({ id: "proj-1", name: "Project One", kind: "single_repo", path: "/repo/project-one", repo: "", defaultBranch: "main", config: { autonomy: { mode: "on", reserved: ["production"] } } });
+		const projectGet = getMock.getMockImplementation()!;
+		getMock.mockImplementation(async (path: string, init?: unknown) => {
+			if (path === "/api/v1/decisions/kinds") return { data: { projectId: "proj-1", mode: "on", kinds: [
+				{ id: "production", label: "Production changes and deploys", reservedByDefault: true },
+				{ id: "other", label: "Anything else", reservedByDefault: true },
+			] }, error: undefined };
+			return projectGet(path, init);
+		});
+		renderSettings("proj-1", undefined, "general");
+		const other = await screen.findByRole("switch", { name: "Anything else" });
+		expect(other).toBeChecked();
+		expect(other).toBeDisabled();
+	});
+
 	it("turns on mode on from the settings page", async () => {
 		mockProject({
 			id: "proj-1",
