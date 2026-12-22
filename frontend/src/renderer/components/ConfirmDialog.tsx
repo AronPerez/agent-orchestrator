@@ -17,6 +17,7 @@ import {
 } from "./ui/dialog";
 
 type ConfirmDialogProps = {
+	scrollableHeader?: boolean;
 	open: boolean;
 	title: string;
 	description: React.ReactNode;
@@ -47,6 +48,7 @@ type ConfirmDialogProps = {
 
 export function ConfirmDialog({
 	open,
+	scrollableHeader,
 	title,
 	description,
 	confirmLabel,
@@ -101,8 +103,8 @@ export function ConfirmDialog({
 				overlay={<DialogOverlay onClick={(event) => event.stopPropagation()} onContextMenu={(event) => event.stopPropagation()} />}
 			>
 
-				<div data-slot="dialog-header" data-dialog-header="" className={cn(settingsDialogHeaderClass, "border-b-0 p-5")}>
-					<DialogTitle className="settings-dialog-title text-base">{title}</DialogTitle>
+				<div data-slot="dialog-header" data-dialog-header="" className={cn(settingsDialogHeaderClass, "border-b-0 p-5", scrollableHeader && "min-h-0 shrink overflow-y-auto settings-thin-scrollbar")}>
+					<DialogTitle className={cn("settings-dialog-title text-base", scrollableHeader && "wrap-anywhere")}>{title}</DialogTitle>
 					<DialogDescription asChild>
 						<div className="text-control leading-5 text-settings-muted">{description}</div>
 					</DialogDescription>

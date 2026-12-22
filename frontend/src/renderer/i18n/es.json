@@ -1607,7 +1607,7 @@
 	"inspector.currentTurn": "Turno actual",
 	"inspector.stopTurn": "Detener turno",
 	"inspector.stopTurnOpen": "Detener turno…",
-	"inspector.stopTargetBranch": "Solo {{session}} en {{branch}}.",
+	"inspector.stopTargetBranch": "Solo {{session}} en <branch>{{branch}}</branch>.",
 	"inspector.stopTarget": "Solo {{session}}.",
 	"inspector.stopConfirmTitle": "¿Detener el turno actual de {{session}}?",
 	"inspector.stopConfirmDescription": "Los archivos y la conversación se conservan. No se ha confirmado la detención de los procesos descendientes.",

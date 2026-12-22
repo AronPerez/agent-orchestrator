@@ -83,3 +83,17 @@ test("uses the same centered settings-dialog layout as nearby app dialogs", () =
 	expect(dialog).toHaveClass("left-[50%]", "top-[50%]", "z-overlay", "bg-popover", "p-0");
 	expect(screen.getByRole("button", { name: "Confirm kill" }).querySelector("svg")).toBeNull();
 });
+
+test("keeps the default header classes and opts into a scrollable header", () => {
+	const props = { open: true, title: "Long title", description: "Details", confirmLabel: "Confirm", onConfirm: vi.fn(), onOpenChange: vi.fn() };
+	const { rerender } = render(<ConfirmDialog {...props} />);
+	const title = screen.getByRole("heading", { name: "Long title" });
+	const header = title.parentElement;
+	expect(header).toHaveClass("shrink-0");
+	expect(header).not.toHaveClass("overflow-y-auto");
+	expect(title).not.toHaveClass("wrap-anywhere");
+	rerender(<ConfirmDialog {...props} scrollableHeader />);
+	expect(header).toHaveClass("min-h-0", "overflow-y-auto", "settings-thin-scrollbar");
+	expect(header).not.toHaveClass("shrink-0");
+	expect(title).toHaveClass("wrap-anywhere");
+});

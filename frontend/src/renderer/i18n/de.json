@@ -1577,7 +1577,7 @@
 	"inspector.currentTurn": "Aktueller Durchgang",
 	"inspector.stopTurn": "Durchgang stoppen",
 	"inspector.stopTurnOpen": "Durchgang stoppen…",
-	"inspector.stopTargetBranch": "Nur {{session}} auf {{branch}}.",
+	"inspector.stopTargetBranch": "Nur {{session}} auf <branch>{{branch}}</branch>.",
 	"inspector.stopTarget": "Nur {{session}}.",
 	"inspector.stopConfirmTitle": "Aktuellen Durchgang für {{session}} stoppen?",
 	"inspector.stopConfirmDescription": "Dateien und Unterhaltung bleiben erhalten. Das Stoppen untergeordneter Prozesse ist unbestätigt.",

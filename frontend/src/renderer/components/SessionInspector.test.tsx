@@ -3274,15 +3274,26 @@ describe("SessionInspector PR section", () => {
 
   it("names the turn target and asks before stopping it", async () => {
     renderWithQuery(<SessionInspector session={session([], { mode: "tui", goal: "Finish the task", activity: { state: "active", lastActivityAt: "2026-06-15T10:00:00Z" } })} />);
-    expect(await screen.findByText("Only do the thing on feat/ns.")).toBeInTheDocument();
+    const target = await screen.findByText((_, element) => element?.tagName === "P" && element.textContent === "Only do the thing · sess-1 on feat/ns.");
+    expect(target).toHaveClass("text-foreground");
+    expect(within(target).getByText("feat/ns")).toHaveClass("font-mono");
     await userEvent.click(screen.getByRole("button", { name: "Stop turn…" }));
-    const dialog = screen.getByRole("dialog", { name: "Stop the current turn for do the thing?" });
+    const dialog = screen.getByRole("dialog", { name: "Stop the current turn for do the thing · sess-1?" });
     expect(within(dialog).getByText("Finish the task")).toBeInTheDocument();
     expect(within(dialog).getByText("feat/ns")).toBeInTheDocument();
+    expect(within(dialog).getByText("Finish the task").closest("p")).toHaveTextContent("Finish the task · feat/ns");
+    expect(within(dialog).getByText("feat/ns")).toHaveClass("font-mono");
     expect(within(dialog).getByText("Files and conversation stay. Descendant shutdown is unconfirmed.")).toBeInTheDocument();
     expect(postCallsFor("/api/v1/sessions/{sessionId}/stop-turn")).toHaveLength(0);
     await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     expect(postCallsFor("/api/v1/sessions/{sessionId}/stop-turn")).toHaveLength(0);
+  });
+
+  it("uses the ID alone when the session has no title", async () => {
+    renderWithQuery(<SessionInspector session={session([], { mode: "tui", title: "", activity: { state: "active", lastActivityAt: "2026-06-15T10:00:00Z" } })} />);
+    expect(await screen.findByText((_, element) => element?.tagName === "P" && element.textContent === "Only sess-1 on feat/ns.")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Stop turn…" }));
+    expect(screen.getByRole("dialog", { name: "Stop the current turn for sess-1?" })).toBeInTheDocument();
   });
 
   it("does not stop a new turn from an earlier confirmation", async () => {
@@ -3313,9 +3324,19 @@ describe("SessionInspector PR section", () => {
 
   it("omits a missing branch and goal", async () => {
     renderWithQuery(<SessionInspector session={session([], { mode: "tui", branch: undefined, goal: undefined, activity: { state: "active", lastActivityAt: "2026-06-15T10:00:00Z" } })} />);
-    expect(await screen.findByText("Only do the thing.")).toBeInTheDocument();
+    expect(await screen.findByText("Only do the thing · sess-1.")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Stop turn…" }));
-    expect(screen.getByRole("dialog", { name: "Stop the current turn for do the thing?" })).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "Stop the current turn for do the thing · sess-1?" })).toBeInTheDocument();
+  });
+
+  it.each([
+    { goal: "Finish the task", branch: undefined, expected: "Finish the task" },
+    { goal: undefined, branch: "feat/ns", expected: "feat/ns" },
+  ])("omits the separator when a dialog detail is absent", async ({ goal, branch, expected }) => {
+    renderWithQuery(<SessionInspector session={session([], { mode: "tui", goal, branch, activity: { state: "active", lastActivityAt: "2026-06-15T10:00:00Z" } })} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Stop turn…" }));
+    const detail = within(screen.getByRole("dialog")).getByText(expected);
+    expect(detail.closest("p")?.textContent).toBe(expected);
   });
 
   it("stops an active TUI turn without archiving its session", async () => {

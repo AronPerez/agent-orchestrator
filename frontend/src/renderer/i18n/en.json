@@ -1575,7 +1575,7 @@
 	"inspector.currentTurn": "Current turn",
 	"inspector.stopTurn": "Stop turn",
 	"inspector.stopTurnOpen": "Stop turn…",
-	"inspector.stopTargetBranch": "Only {{session}} on {{branch}}.",
+	"inspector.stopTargetBranch": "Only {{session}} on <branch>{{branch}}</branch>.",
 	"inspector.stopTarget": "Only {{session}}.",
 	"inspector.stopConfirmTitle": "Stop the current turn for {{session}}?",
 	"inspector.stopConfirmDescription": "Files and conversation stay. Descendant shutdown is unconfirmed.",

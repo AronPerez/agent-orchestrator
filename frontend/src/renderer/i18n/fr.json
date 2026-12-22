@@ -1607,7 +1607,7 @@
 	"inspector.currentTurn": "Tour en cours",
 	"inspector.stopTurn": "Arrêter le tour",
 	"inspector.stopTurnOpen": "Arrêter le tour…",
-	"inspector.stopTargetBranch": "Uniquement {{session}} sur {{branch}}.",
+	"inspector.stopTargetBranch": "Uniquement {{session}} sur <branch>{{branch}}</branch>.",
 	"inspector.stopTarget": "Uniquement {{session}}.",
 	"inspector.stopConfirmTitle": "Arrêter le tour en cours de {{session}} ?",
 	"inspector.stopConfirmDescription": "Les fichiers et la conversation restent. L’arrêt des processus descendants n’est pas confirmé.",

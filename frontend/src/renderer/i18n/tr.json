@@ -1536,7 +1536,7 @@
 	"inspector.currentTurn": "Geçerli tur",
 	"inspector.stopTurn": "Turu durdurun",
 	"inspector.stopTurnOpen": "Turu durdur…",
-	"inspector.stopTargetBranch": "Yalnızca {{branch}} üzerindeki {{session}}.",
+	"inspector.stopTargetBranch": "Yalnızca <branch>{{branch}}</branch> üzerindeki {{session}}.",
 	"inspector.stopTarget": "Yalnızca {{session}}.",
 	"inspector.stopConfirmTitle": "{{session}} için geçerli tur durdurulsun mu?",
 	"inspector.stopConfirmDescription": "Dosyalar ve konuşma kalır. Alt süreçlerin durdurulduğu doğrulanmadı.",

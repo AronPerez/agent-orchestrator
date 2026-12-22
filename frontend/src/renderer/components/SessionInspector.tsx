@@ -24,7 +24,7 @@ import { ReviewCommentsSection, type ReviewCommentActions } from "./review/Revie
 import { ArtifactTileThumbnail } from "./ArtifactSnapshotThumbnail";
 import type { ArtifactRow } from "../lib/artifacts";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useTranslation } from "react-i18next";
+import { Trans, useTranslation } from "react-i18next";
 import { useNavigate } from "@tanstack/react-router";
 import { createPortal } from "react-dom";
 import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
@@ -2032,6 +2032,7 @@ function SessionControls({ session, hostId, policies, scratchpad, stopTurn }: { 
 			</span>
 		</div>
 	);
+	const stopSessionName = session.title && session.title !== session.id ? `${session.title} · ${session.id}` : session.id;
 	const interruptAction = stopTurn ? (
 		<div className="py-1">
 			<div className="flex items-center justify-between gap-3">
@@ -2040,11 +2041,12 @@ function SessionControls({ session, hostId, policies, scratchpad, stopTurn }: { 
 					{stoppedTurn === turnKey ? t("inspector.stopRequested") : t("inspector.stopTurnOpen")}
 				</Button>
 			</div>
-			<p className="mt-1 text-caption text-passive">{session.branch ? t("inspector.stopTargetBranch", { session: session.title || session.id, branch: session.branch }) : t("inspector.stopTarget", { session: session.title || session.id })}</p>
+			<p className="mt-1 break-all text-caption text-foreground">{session.branch ? <Trans t={t} i18nKey="inspector.stopTargetBranch" values={{ session: stopSessionName, branch: session.branch }} components={{ branch: <span className="font-mono" /> }} /> : t("inspector.stopTarget", { session: stopSessionName })}</p>
 			<ConfirmDialog
 				open={confirmStopTurn === confirmTurnKey}
-				title={t("inspector.stopConfirmTitle", { session: session.title || session.id })}
-				description={<>{session.goal?.trim() ? <p>{session.goal}</p> : null}{session.branch ? <p>{session.branch}</p> : null}<p>{t("inspector.stopConfirmDescription")}</p></>}
+				scrollableHeader
+				title={t("inspector.stopConfirmTitle", { session: stopSessionName })}
+				description={<>{session.goal?.trim() || session.branch ? <p>{session.goal?.trim() ? <span className="inline-block max-w-full align-top"><span className="line-clamp-3 break-all">{session.goal}</span></span> : null}{session.goal?.trim() && session.branch ? " · " : null}{session.branch ? <span className="break-all font-mono">{session.branch}</span> : null}</p> : null}<p>{t("inspector.stopConfirmDescription")}</p></>}
 				confirmLabel={t("inspector.stopTurn")}
 				initialFocus="cancel"
 				onOpenChange={(open) => { if (!open) setConfirmStopTurn(undefined); }}
