@@ -788,6 +788,27 @@ describe("NewChatPage", () => {
 		expect(h.workspace?.busy).toBe(false);
 	});
 
+	it("opens a fresh task when the session page is still loading", async () => {
+		let finishNavigation!: () => void;
+		h.navigate.mockReturnValue(new Promise<void>((resolve) => { finishNavigation = resolve; }));
+		h.launch.mockResolvedValue("sess-1");
+		const page = renderPage();
+		const composer = installTerminalComposer();
+		writeChatComposerText(draftScope, "Fix the build");
+		await act(async () => { await composer.submit(); });
+		await waitFor(() => expect(h.navigate).toHaveBeenCalledWith(expect.objectContaining({ params: { projectId: "proj-1", sessionId: "sess-1" } })));
+		expect(readChatSessionDraft(draftScope).composer.delivery).toBeUndefined();
+		expect(h.workspace?.localEchos).toEqual([expect.objectContaining({ text: "Fix the build" })]);
+		const pageKey = useUiStore.getState().newChatPageKey;
+		act(() => useUiStore.setState((state) => ({ newChatResetNonce: state.newChatResetNonce + 1 })));
+		await waitFor(() => expect(useUiStore.getState().newChatPageKey).toBe(pageKey + 1));
+		act(() => page.remount());
+		expect(h.workspace?.localEchos).toBeUndefined();
+		expect(h.workspace?.busy).toBe(false);
+		expect(readChatSessionDraft(draftScope).composer.text).toBe("");
+		finishNavigation();
+	});
+
 	it("lets a starting send finish in the background on a New Task request, under a fresh page", async () => {
 		useUiStore.setState({ newChatBackgroundStarts: [] });
 		let resolve!: (sessionId: string) => void;

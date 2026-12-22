@@ -73,6 +73,39 @@ test("renderer: the first send from the new chat page never blanks the composer 
 	expect(await page.evaluate(() => (window as unknown as { __handoff: { blank: boolean } }).__handoff.blank)).toBe(false);
 });
 
+test("renderer: New task opens a fresh composer while the session page loads @T0", async ({ page }) => {
+	let release!: () => void;
+	const held = new Promise<void>((resolve) => { release = resolve; });
+	let requested = false;
+	await page.route("**/src/renderer/components/SessionView.tsx*", async (route) => {
+		requested = true;
+		await held;
+		await route.continue();
+	});
+	try {
+		await setup(page);
+		await page.goto(`/#/new?project=${projectId}`);
+		const prompt = page.getByRole("combobox", { name: "Message the agent" });
+		await expect(prompt).toBeVisible();
+		await prompt.click();
+		await page.keyboard.type("Hand this over");
+		await page.keyboard.press("Enter");
+		await expect(page).toHaveURL(/sessions\/handoff-w1/);
+		await expect.poll(() => requested).toBe(true);
+		await page.getByRole("button", { name: new RegExp(`Project actions for ${projectId}`) }).first().click({ button: "right", force: true });
+		await page.getByRole("menuitem", { name: /New task/ }).click();
+		await expect(page).toHaveURL(/\/new\?/);
+		await expect(prompt).toBeVisible();
+		await expect(prompt).toBeEmpty();
+		await expect(page.getByRole("button", { name: "Goal", exact: true })).toBeVisible();
+		await prompt.click();
+		await page.keyboard.type("A second task");
+		await expect(page.getByRole("button", { name: "Send message", exact: true })).toBeEnabled();
+	} finally {
+		release();
+	}
+});
+
 // The composer's shortcuts work on the new chat page as on the session's chat.
 test("renderer: Cmd/Ctrl+Shift+M opens the model menu on the new chat page and in the chat @T0", async ({ page }) => {
 	await setup(page, { existingSession: true });
