@@ -1,0 +1,59 @@
+import { InspectorSection } from "@aoagents/product-ui";
+import { useNavigate } from "@tanstack/react-router";
+import { useId } from "react";
+import { useTranslation } from "react-i18next";
+import { useDecisionBoard } from "../hooks/useDecisionInbox";
+import { useDecisionMachine } from "../hooks/useDecisionSessionTarget";
+import type { DecisionCall } from "../lib/decision-inbox";
+import { waitingCalls } from "../lib/decision-queue";
+import { findDecisionSession } from "../lib/decision-session-target";
+import { LOCAL_HOST, type HostId } from "../lib/hosts";
+import type { WorkspaceSession } from "../types/workspace";
+import { Button } from "./ui/button";
+
+function useSessionCalls(session: WorkspaceSession, host: HostId): DecisionCall[] {
+	const board = useDecisionBoard();
+	if (session.cloud || board.isError || !board.data) return [];
+	const { calls = [], servingHostId } = board.data;
+	const computerId = host === LOCAL_HOST ? servingHostId : host;
+	return waitingCalls(calls).filter((call) => call.hostId === computerId && call.ownerSessionId === session.id);
+}
+
+function OpenQuestion({ call, only }: { call: DecisionCall; only: boolean }) {
+	const { t } = useTranslation();
+	const navigate = useNavigate();
+	const titleId = useId();
+	return (
+		<li className="flex min-w-0 flex-col items-start gap-2">
+			<p className="w-full text-sm text-foreground wrap-anywhere" id={titleId}>{call.title}</p>
+			<Button
+				aria-describedby={titleId}
+				onClick={() => void navigate({ to: "/decisions", search: { view: "needs", call: call.id } })}
+				size="sm"
+				type="button"
+				variant={only ? "primary" : "secondary"}
+			>
+				{t("inspector.openDecision")}
+			</Button>
+		</li>
+	);
+}
+
+function NeedsYouSection({ calls, host, sessionId }: { calls: [DecisionCall, ...DecisionCall[]]; host: HostId; sessionId: string }) {
+	const { t } = useTranslation();
+	const machine = useDecisionMachine(calls[0]);
+	if (machine.kind !== "ready" || machine.host !== host || !findDecisionSession(machine, sessionId)) return null;
+	return (
+		<InspectorSection surface={false} title={t("decisions.state.needsYou")}>
+			<ul className="flex flex-col gap-3">
+				{calls.map((call) => <OpenQuestion call={call} key={call.id} only={calls.length === 1} />)}
+			</ul>
+		</InspectorSection>
+	);
+}
+
+export function SessionOpenQuestions({ hostId = LOCAL_HOST, session }: { hostId?: HostId; session: WorkspaceSession }) {
+	const [first, ...rest] = useSessionCalls(session, hostId);
+	// The machine lookup reads workspace lists, so it waits for a question.
+	return first ? <NeedsYouSection calls={[first, ...rest]} host={hostId} sessionId={session.id} /> : null;
+}

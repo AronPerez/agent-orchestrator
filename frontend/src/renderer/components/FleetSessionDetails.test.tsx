@@ -108,7 +108,7 @@ describe("FleetSessionDetails", () => {
 
 	describe("goal", () => {
 		const now = new Date("2026-11-03T10:00:00Z");
-		const goal = "Add a catalogue filter and keep the existing sort order.";
+		const goal = "Update an archive list and keep the existing sort order.";
 		const heading = () => screen.queryByRole("heading", { level: 3, name: "Goal" });
 
 		beforeEach(() => {
@@ -195,6 +195,17 @@ describe("FleetSessionDetails", () => {
 			expect(text).toHaveClass("line-clamp-3");
 		});
 
+		it("preserves list lines and blank lines when opened", () => {
+			layOut(7);
+			const list = "One\r\nTwo\r\nThree\r\n\r\nFour\r\nFive\r\nSix";
+			renderDetails({ ...worker, goal: list });
+			const text = screen.getByText((_, element) => element?.textContent === list && element.tagName === "P");
+			expect(text).toHaveClass("whitespace-pre-line", "line-clamp-3");
+			fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+			expect(text).not.toHaveClass("line-clamp-3");
+			expect(text.textContent).toBe(list);
+		});
+
 		it("has no button when the goal fits", () => {
 			layOut(3);
 			renderDetails({ ...worker, goal });
@@ -211,6 +222,27 @@ describe("FleetSessionDetails", () => {
 			expect(screen.getByText(goal)).not.toHaveClass("line-clamp-3");
 			resizeTo(2);
 			expect(screen.queryByRole("button", { name: /Show (more|less)/ })).not.toBeInTheDocument();
+		});
+
+		it("keeps focus in the details when a focused toggle disappears", () => {
+			const resizeTo = layOut(5);
+			const { close } = renderDetails({ ...worker, goal });
+			fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+			screen.getByRole("button", { name: "Show less" }).focus();
+			resizeTo(2);
+			expect(screen.getByText(goal)).toHaveFocus();
+			fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+			expect(close).toHaveBeenCalledTimes(1);
+		});
+
+		it("does not move focus when an unfocused toggle disappears", () => {
+			const resizeTo = layOut(5);
+			renderDetails({ ...worker, goal });
+			fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+			const open = screen.getByRole("button", { name: "Open session" });
+			open.focus();
+			resizeTo(2);
+			expect(open).toHaveFocus();
 		});
 	});
 
@@ -254,7 +286,7 @@ describe("FleetSessionDetails", () => {
 		});
 
 		it("comes after the goal", () => {
-			renderDetails({ ...passed, goal: "Add a catalogue filter." });
+			renderDetails({ ...passed, goal: "Update an archive list." });
 			expect(screen.getAllByRole("heading", { level: 3 }).map((item) => item.textContent)).toEqual(["Goal", "Verification", "Work"]);
 		});
 	});
