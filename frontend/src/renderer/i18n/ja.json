@@ -1420,6 +1420,7 @@
 	"editor.copyPath": "パスをコピー",
 	"inspector.activity": "アクティビティ",
 	"inspector.goal": "目標",
+	"decisions.sessionsAffected_one": "影響を受けるセッション: {{count}}",
 	"decisions.sessionsAffected_other": "影響を受けるセッション: {{count}}",
 	"inspector.openDecision": "意思決定を開く",
 	"inspector.waitingFor": "{{session}} を待機中",
