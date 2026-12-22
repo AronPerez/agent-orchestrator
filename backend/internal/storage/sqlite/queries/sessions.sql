@@ -24,7 +24,7 @@ INSERT INTO sessions (
     created_at, updated_at, is_pinned, pinned_at, auto_inject_review, auto_inject_ci,
     provision_state, provision_error, is_task_preparation, automation_run_id, automation_launch_completed,
     client_request_id, client_request_hash, parent_session_id, parent_host_id, import_source, display_name_explicit, role_agent,
-    workspace_layout
+    workspace_layout, started_by_user
 ) VALUES (
     ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
     ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
@@ -33,7 +33,7 @@ INSERT INTO sessions (
     ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
     ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
     ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-    ?, ?, ?
+    ?, ?, ?, ?
 );
 
 -- name: GetClientRequestSession :one
@@ -322,7 +322,7 @@ SELECT id, project_id, num, issue_id, kind, harness,
     hibernated_at, stale_binary_since, stale_binary_version, stale_binary_launch, stale_binary_switch_failed_at,
     client_request_id, client_request_hash, client_request_committed,
     runtime_released_launch_id, import_source, parent_session_id, parent_host_id, role_agent, moved_to, move_conversation_placed, move_started,
-    owner_id, owner_name, workspace_layout, identity_revision_told, engaged_at
+    owner_id, owner_name, workspace_layout, identity_revision_told, engaged_at, started_by_user
 FROM sessions WHERE id = ?;
 
 -- name: GetSessionByAutomationRunID :one
@@ -346,7 +346,7 @@ SELECT id, project_id, num, issue_id, kind, harness,
     hibernated_at, stale_binary_since, stale_binary_version, stale_binary_launch, stale_binary_switch_failed_at,
     client_request_id, client_request_hash, client_request_committed,
     runtime_released_launch_id, import_source, parent_session_id, parent_host_id, role_agent, moved_to, move_conversation_placed, move_started,
-    owner_id, owner_name, workspace_layout, identity_revision_told, engaged_at
+    owner_id, owner_name, workspace_layout, identity_revision_told, engaged_at, started_by_user
 FROM sessions WHERE automation_run_id = ?;
 
 -- name: ListSessionsByProject :many
@@ -370,7 +370,7 @@ SELECT id, project_id, num, issue_id, kind, harness,
     hibernated_at, stale_binary_since, stale_binary_version, stale_binary_launch, stale_binary_switch_failed_at,
     client_request_id, client_request_hash, client_request_committed,
     runtime_released_launch_id, import_source, parent_session_id, parent_host_id, role_agent, moved_to, move_conversation_placed, move_started,
-    owner_id, owner_name, workspace_layout, identity_revision_told, engaged_at
+    owner_id, owner_name, workspace_layout, identity_revision_told, engaged_at, started_by_user
 FROM sessions WHERE project_id IS ? ORDER BY num;
 
 -- name: ListAllSessions :many
@@ -394,7 +394,7 @@ SELECT id, project_id, num, issue_id, kind, harness,
     hibernated_at, stale_binary_since, stale_binary_version, stale_binary_launch, stale_binary_switch_failed_at,
     client_request_id, client_request_hash, client_request_committed,
     runtime_released_launch_id, import_source, parent_session_id, parent_host_id, role_agent, moved_to, move_conversation_placed, move_started,
-    owner_id, owner_name, workspace_layout, identity_revision_told, engaged_at
+    owner_id, owner_name, workspace_layout, identity_revision_told, engaged_at, started_by_user
 FROM sessions ORDER BY project_id, num;
 -- name: ListPreviewSessions :many
 -- Live workers with only the columns the preview poller reads.
@@ -479,6 +479,10 @@ UPDATE sessions SET
     goal = sqlc.arg(goal),
     timebox_deadline_at = sqlc.narg(timebox_deadline_at),
     contract_outcome = sqlc.arg(contract_outcome),
+    artifact_dir = sqlc.arg(artifact_dir),
+    session_output_type = sqlc.arg(session_output_type),
+    prompt = sqlc.arg(prompt),
+    branch_naming = sqlc.arg(branch_naming),
     created_at = sqlc.arg(created_at),
     updated_at = sqlc.arg(updated_at),
     auto_inject_review = sqlc.arg(auto_inject_review),
@@ -489,6 +493,7 @@ UPDATE sessions SET
     provision_error = '',
     client_request_id = sqlc.arg(client_request_id),
     client_request_hash = sqlc.arg(client_request_hash),
+    started_by_user = sqlc.arg(started_by_user),
     is_task_preparation = 0
 WHERE id = sqlc.arg(id) AND is_task_preparation = 1;
 

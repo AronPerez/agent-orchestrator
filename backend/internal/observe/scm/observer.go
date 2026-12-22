@@ -194,7 +194,8 @@ func defaultRateLimitCooldown(now time.Time) time.Duration {
 // Config holds optional observer knobs. Zero values use production defaults.
 type Config struct {
 	// Tick is the fast PR/CI polling interval. Zero uses DefaultTickInterval.
-	Tick time.Duration
+	Tick       time.Duration
+	StartDelay time.Duration
 	// ReviewInterval is the slower review-thread refresh interval.
 	ReviewInterval time.Duration
 	// Clock supplies timestamps for observations and tests. Nil uses time.Now.
@@ -210,6 +211,8 @@ type Config struct {
 	// BranchStates refreshes sessions' local commit and push facts on this
 	// tick. Nil skips it.
 	BranchStates BranchStateReconciler
+	// AfterPoll is called after every poll of the loop and must not block. Nil skips it.
+	AfterPoll func()
 	// Telemetry receives aggregated poll and provider request durations and
 	// rate-limit cooldowns. Nil reports nothing.
 	Telemetry ports.EventSink
@@ -283,7 +286,8 @@ type Observer struct {
 	// lifecycle is notified after successful persistence of meaningful changes.
 	lifecycle Lifecycle
 	// tick is the active PR/CI polling cadence.
-	tick time.Duration
+	tick       time.Duration
+	startDelay time.Duration
 	// reviewInterval is the minimum duration between review-thread fetches per PR.
 	reviewInterval time.Duration
 	// unresolvedThreadRecheck is the longest an open PR with a stored unresolved
@@ -319,6 +323,10 @@ type Observer struct {
 	// observations are applied on one goroutine per session, so tamper
 	// assessments for different sessions run concurrently.
 	tamperMu sync.Mutex
+	// viewers is the login each provider key's credentials act as, from the
+	// poll's identity pass; guarded by viewersMu.
+	viewersMu sync.Mutex
+	viewers   map[string]string
 	// forcedReviews holds PR URLs whose metadata and review threads the next
 	// poll fetches regardless of guards and review cadence. Each request is
 	// consumed by exactly one poll, whatever its outcome.
@@ -345,6 +353,7 @@ type Observer struct {
 	// telemetry.go). Nil reports nothing.
 	telemetry ports.EventSink
 	stats     scmStats
+	afterPoll func()
 }
 
 // New constructs an Observer with default cadence/cache settings for zero
@@ -355,6 +364,7 @@ func New(provider Provider, store Store, lifecycle Lifecycle, cfg Config) *Obser
 		store:                    store,
 		lifecycle:                lifecycle,
 		tick:                     cfg.Tick,
+		startDelay:               cfg.StartDelay,
 		reviewInterval:           cfg.ReviewInterval,
 		clock:                    cfg.Clock,
 		logger:                   cfg.Logger,
@@ -363,6 +373,7 @@ func New(provider Provider, store Store, lifecycle Lifecycle, cfg Config) *Obser
 		rateLimitUntil:           map[string]time.Time{},
 		branchStates:             cfg.BranchStates,
 		telemetry:                cfg.Telemetry,
+		afterPoll:                cfg.AfterPoll,
 		lifecycleTimeout:         DefaultLifecycleTimeout,
 		forcedReviews:            map[string]bool{},
 		pendingLifecycle:         map[string]bool{},
@@ -413,9 +424,13 @@ func (o *Observer) Start(ctx context.Context) <-chan struct{} {
 				o.logger.Error("scm observer: initial credential check failed", "err", err)
 			}
 		})
-		return o.Poll(ctx)
+		err := o.Poll(ctx)
+		if o.afterPoll != nil {
+			o.afterPoll()
+		}
+		return err
 	}
-	pollDone := observe.StartTriggeredPollLoop(ctx, o.tick, o.trigger, poll, o.logger, "scm observer")
+	pollDone := observe.StartStaggeredTriggeredPollLoop(ctx, o.tick, o.startDelay, o.trigger, poll, o.logger, "scm observer")
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -927,6 +942,7 @@ func (o *Observer) applyObservation(parentCtx, writeCtx, lifecycleCtx context.Co
 
 	// Nil out transient per-observation failure metadata before persistence.
 	obs.Error = nil
+	obs.Viewer = o.viewerLogin(obs.Provider, obs.Host)
 	local, err := o.latestLocalPR(writeCtx, subj)
 	if err != nil {
 		o.logger.Warn("scm observer: reload local PR before apply failed", "session", subj.session.ID, "pr", subj.known.URL, "err", err)
@@ -947,11 +963,22 @@ func (o *Observer) applyObservation(parentCtx, writeCtx, lifecycleCtx context.Co
 	tamper, tamperBackfilled := o.tamperAssessment(writeCtx, tamperSession, finalPR, local, now)
 	finalPR.Tamper = tamper
 	if !prepared.Changed.Metadata && !prepared.Changed.CI && !prepared.Changed.Review {
+		open := !prepared.PR.Merged && !prepared.PR.Closed
+		relay := open && o.hasPendingLifecycle(local)
 		// Details still owed (a failed read or write) keep the refresh
 		// incomplete, so the repository cursor waits and they are retried.
 		if finalPR.Details != nil || tamperBackfilled {
 			if err := o.store.WriteSCMObservation(writeCtx, finalPR, nil, nil, nil, nil, ports.ReviewWritePreserve); err != nil {
 				o.logger.Warn("scm observer: PR details or tamper write failed", "session", subj.session.ID, "pr", finalPR.URL, "err", err)
+				return dispatchIncomplete
+			}
+			relay = relay || open
+		}
+		if relay && o.lifecycle != nil {
+			if err := o.lifecycle.ApplySCMObservation(lifecycleCtx, subj.session.ID, prepared); err != nil {
+				prURL := firstNonEmpty(local.URL, prepared.PR.URL)
+				o.markPendingLifecycle(prURL)
+				o.logger.Warn("scm observer: lifecycle after PR details failed", "session", subj.session.ID, "pr", prURL, "err", err)
 				return dispatchIncomplete
 			}
 		}
@@ -1006,6 +1033,25 @@ func (o *Observer) applyObservation(parentCtx, writeCtx, lifecycleCtx context.Co
 	}
 	o.clearPendingLifecycle(finalPR.URL, local.URL, local.HTMLURL, prepared.PR.URL, prepared.PR.HTMLURL)
 	return dispatchApplied
+}
+
+// rememberViewer records the login provider key ik's credentials act as.
+func (o *Observer) rememberViewer(ik, login string) {
+	o.viewersMu.Lock()
+	defer o.viewersMu.Unlock()
+	if o.viewers == nil {
+		o.viewers = map[string]string{}
+	}
+	o.viewers[ik] = login
+}
+
+// viewerLogin is the login the SCM credentials act as for provider and host,
+// as the last identity pass resolved it, so the lifecycle can tell the
+// agent's own comments apart; empty if unknown.
+func (o *Observer) viewerLogin(provider, host string) string {
+	o.viewersMu.Lock()
+	defer o.viewersMu.Unlock()
+	return o.viewers[identityKey(provider, host)]
 }
 
 // takeForcedReviews returns and clears the pending forced refreshes.
@@ -2003,6 +2049,9 @@ func (o *Observer) resolveIdentities(ctx context.Context, sessionRepos []session
 			continue
 		}
 		id.Login = strings.TrimSpace(id.Login)
+		if id.Login != "" {
+			o.rememberViewer(ik, id.Login)
+		}
 		if !id.Human || id.Login == "" {
 			continue
 		}
@@ -3126,6 +3175,11 @@ func (o *Observer) inRateLimitCooldown(now time.Time, providerKey string) bool {
 	}
 	delete(o.rateLimitUntil, providerKey)
 	return false
+}
+
+// RateLimited reports whether polling of a provider is held back by its rate limit now.
+func (o *Observer) RateLimited(providerKey string) bool {
+	return o.inRateLimitCooldown(o.clock().UTC(), providerKey)
 }
 
 func (o *Observer) setRateLimitCooldown(now time.Time, providerKey string, d time.Duration) {

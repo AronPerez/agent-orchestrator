@@ -195,6 +195,7 @@ var lanControlBlockedPrefixes = []string{
 	"/api/v1/decision-identity",
 	"/oauth/mcp",
 	"/mcp/s",
+	"/mcp/side",
 	"/api/v1/connectors/import",
 }
 

@@ -112,7 +112,7 @@ const roleFields: Record<ProjectSettingsRole, RoleFields> = {
 
 // Both persistence adapters render this page. Drafts, validation, autosave and
 // common controls live here so a UI change applies to local and Cloud projects.
-export function ProjectSettingsEditor({ onReload, initialValues, section, capabilities, details, workspaceRepos, repository, renderAgent, defaultReviewer = () => "", modelScope, modelHostId, defaultPermissions, cloudOrgId, reviewerWarning, autoReviewDescription, intakeDescription, save, onSaveState, saveUnchanged = false, disabled = false, generalExtra, repositories, intakeWarning, decisionKinds, refreshOrchestratorDefaults = false }: {
+export function ProjectSettingsEditor({ onReload, initialValues, section, capabilities, details, workspaceRepos, repository, renderAgent, defaultReviewer = () => "", modelScope, modelHostId, defaultPermissions, cloudOrgId, reviewerWarning, autoReviewDescription, intakeDescription, save, onSaveState, saveUnchanged = false, disabled = false, generalExtra, orchestratorExtra, repositories, intakeWarning, decisionKinds, refreshOrchestratorDefaults = false }: {
 	initialValues: ProjectSettingsDraft;
 	section: SettingsSection;
 	capabilities: Capabilities;
@@ -145,6 +145,8 @@ export function ProjectSettingsEditor({ onReload, initialValues, section, capabi
 	generalExtra?: ReactNode;
 	/** The daemon's decision kinds. Present only when it supports autonomy levels. */
 	decisionKinds?: DecisionKindOption[];
+	/** The same for Orchestrator V2's General page. */
+	orchestratorExtra?: ReactNode;
 	/** Orchestrator V2: the orchestrator's repositories, shown on General under its name. */
 	repositories?: ReactNode;
 	/** Pauses autosave and submit, e.g. while the owning host is offline. */
@@ -191,6 +193,9 @@ export function ProjectSettingsEditor({ onReload, initialValues, section, capabi
 			failedKey.current = undefined;
 			setDraft((current) => {
 				if (JSON.stringify(current) === JSON.stringify(values)) return normalized;
+				if (!newerRefresh && normalized.orchestratorAgent !== values.orchestratorAgent && current.orchestratorAgent === values.orchestratorAgent && current.orchestratorModel === values.orchestratorModel) {
+					return { ...current, orchestratorAgent: normalized.orchestratorAgent, orchestratorModel: normalized.orchestratorModel, orchestratorMode: normalized.orchestratorMode, orchestratorEffort: normalized.orchestratorEffort, orchestratorPermissions: normalized.orchestratorPermissions };
+				}
 				if (newerRefresh && current.orchestratorAgent === values.orchestratorAgent && current.orchestratorModel === values.orchestratorModel) {
 					return { ...current, orchestratorAgent: latest.agent, orchestratorModel: latest.model };
 				}
@@ -310,6 +315,7 @@ export function ProjectSettingsEditor({ onReload, initialValues, section, capabi
 				<ProjectSettingsSection title={t("settings.orchestrator.chat")} grouped>
 					{settingRow("summary", ["digestEnabled"], <OrchestratorSummaryToggle checked={draft.digestEnabled ?? false} onCheckedChange={(digestEnabled) => patch({ digestEnabled })} />)}
 				</ProjectSettingsSection>
+				{orchestratorExtra}
 			</> : section === "pullRequests" ? <>
 				{capabilities.workflow ? pullRequests : <p className="px-(--settings-row-inset) text-sm text-settings-muted">{t("settings.orchestrator.pullRequestsNoRepo")}</p>}
 			</> : section === "general" ? <>
