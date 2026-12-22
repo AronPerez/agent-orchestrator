@@ -1470,6 +1470,76 @@ describe("DecisionCallPanel", () => {
 				: path === "/api/v1/decisions/{id}" ? { data: { call: next, history }, response: { status: 200 } } : { data: { calls: [] }, response: { status: 200 } }));
 		};
 
+		it("shows affected sessions under the context and in request details until an answer is saved", async () => {
+			const sessions = [
+				{ id: "w-5512", title: "Fix <b>login</b> & more", waitingOn: { sessionId: "w-2", reportId: "r1", note: "Owner note must not appear", since: "2026-01-01" } },
+				{ id: "w-2", title: "Builder", waitingOn: { sessionId: "w-5512", reportId: "r2", note: "Waiting for the result", since: "2026-01-01" } },
+			];
+			sessionMachine.current = { kind: "ready", host: "h_a", workspaces: [{ id: "cloud", sessions }] };
+			serve(waiting);
+			const view = review();
+			const count = await screen.findByText("2 sessions affected");
+			const context = screen.getByText(waiting.context);
+			const choices = screen.getByRole("list", { name: "Options" });
+			expect(context.compareDocumentPosition(count) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+			expect(count.compareDocumentPosition(choices) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+			const details = view.container.querySelector("[data-decision-raised-by]")!.closest("section")!.parentElement!;
+			expect(within(details).getByText("Fix <b>login</b> & more · w-5512")).toBeInTheDocument();
+			expect(within(details).getByText("Builder · w-2")).toBeInTheDocument();
+			expect(within(details).getByText("Waiting for the result")).toBeInTheDocument();
+			expect(within(details).queryByText("Owner note must not appear")).not.toBeInTheDocument();
+			expect(within(details).queryByText("Fix ", { exact: false })?.querySelector("b")).toBeNull();
+			await userEvent.click(screen.getByRole("button", { name: "Review Per-tenant API keys" }));
+			serve({ ...call, changedAfterClose: false, standingEntryId: "dent_answer" });
+			await userEvent.click(screen.getByRole("button", { name: "Send to worker 5512" }));
+			await vi.waitFor(() => expect(screen.queryByText("Builder · w-2")).not.toBeInTheDocument());
+			expect(screen.queryByText("2 sessions affected")).not.toBeInTheDocument();
+		});
+
+		it("shows an id only once when the title is absent or equals the id", async () => {
+			const sessions = [
+				{ id: "w-5512" },
+				{ id: "w-2", title: "w-2", waitingOn: { sessionId: "w-5512", reportId: "r", note: "Waiting", since: "2026-01-01" } },
+			];
+			sessionMachine.current = { kind: "ready", host: "h_a", workspaces: [{ id: "cloud", sessions }] };
+			serve(waiting);
+			const view = review();
+			await screen.findByText("2 sessions affected");
+			const details = view.container.querySelector("[data-decision-raised-by]")!.closest("section")!.parentElement!;
+			expect(within(details).getAllByText("w-5512").length).toBeGreaterThan(0);
+			expect(within(details).getByText("w-2")).toBeInTheDocument();
+			expect(details).not.toHaveTextContent("w-5512 · w-5512");
+			expect(details).not.toHaveTextContent("w-2 · w-2");
+		});
+
+		it("shows one live waiter and its note when the requester has ended", async () => {
+			const sessions = [
+				{ id: "w-5512", isTerminated: true, title: "Requester" },
+				{ id: "w-2", title: "Builder", waitingOn: { sessionId: "w-5512", reportId: "r", note: "Waiting for the result", since: "2026-01-01" } },
+			];
+			sessionMachine.current = { kind: "ready", host: "h_a", workspaces: [{ id: "cloud", sessions }] };
+			serve(waiting);
+			const view = review();
+			expect(await screen.findByText("1 session affected")).toBeInTheDocument();
+			const details = view.container.querySelector("[data-decision-raised-by]")!.closest("section")!.parentElement!;
+			expect(within(details).getByText("Builder · w-2")).toBeInTheDocument();
+			expect(within(details).getByText("Waiting for the result")).toBeInTheDocument();
+			expect(within(details).queryByText("Requester · w-5512")).not.toBeInTheDocument();
+		});
+
+		it("omits affected sessions when the owner is alone or the machine is unavailable", async () => {
+			sessionMachine.current = { kind: "ready", host: "h_a", workspaces: [{ id: "cloud", sessions: [{ id: "w-5512" }] }] };
+			serve(waiting);
+			const view = review();
+			await screen.findByText(waiting.context);
+			expect(screen.queryByText(/sessions affected/)).not.toBeInTheDocument();
+			view.unmount();
+			sessionMachine.current = { kind: "offline", machine: "remote" };
+			review();
+			await screen.findByText(waiting.context);
+			expect(screen.queryByText(/sessions affected/)).not.toBeInTheDocument();
+		});
+
 		it("shows the request's details for a call with nothing attached, behind one line when narrow", async () => {
 			serveWithSync(waiting, []);
 			review();

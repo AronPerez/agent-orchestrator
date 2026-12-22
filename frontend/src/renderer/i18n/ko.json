@@ -1420,6 +1420,8 @@
 	"editor.copyPath": "경로 복사",
 	"inspector.activity": "활동",
 	"inspector.goal": "목표",
+	"decisions.sessionsAffected_one": "영향받는 세션 {{count}}개",
+	"decisions.sessionsAffected_other": "영향받는 세션 {{count}}개",
 	"inspector.openDecision": "결정 열기",
 	"inspector.waitingFor": "{{session}} 기다리는 중",
 	"inspector.agent": "에이전트",

@@ -1420,6 +1420,8 @@
 	"editor.copyPath": "复制路径",
 	"inspector.activity": "活动",
 	"inspector.goal": "目标",
+	"decisions.sessionsAffected_one": "{{count}} 个会话受影响",
+	"decisions.sessionsAffected_other": "{{count}} 个会话受影响",
 	"inspector.openDecision": "打开决策",
 	"inspector.waitingFor": "等待 {{session}}",
 	"inspector.agent": "代理",

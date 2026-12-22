@@ -80,6 +80,23 @@ describe("SessionOpenQuestions", () => {
 		expect(navigateMock).toHaveBeenCalledWith({ to: "/decisions", search: { view: "needs", call: "dec_new" } });
 	});
 
+	it("shows the affected count beside the decision only when another active session waits", () => {
+		load(call("dec_1", "First?"));
+		const { rerender } = render(<SessionOpenQuestions session={session("w-1")} />);
+		expect(screen.queryByText(/sessions affected/)).not.toBeInTheDocument();
+		local.current = workspaces(session("w-1"), session("w-2", { waitingOn: { sessionId: "w-1", reportId: "r", note: "Waiting", since: "2026-01-01" } }));
+		rerender(<SessionOpenQuestions session={session("w-1")} />);
+		expect(screen.getByText("2 sessions affected")).toBeInTheDocument();
+	});
+
+	it("counts a live waiter even when the requester has ended", () => {
+		load(call("dec_1", "First?"));
+		const owner = session("w-1", { isTerminated: true });
+		local.current = workspaces(owner, session("w-2", { waitingOn: { sessionId: "w-1", reportId: "r", note: "Waiting", since: "2026-01-01" } }));
+		render(<SessionOpenQuestions session={owner} />);
+		expect(screen.getByText("1 session affected")).toBeInTheDocument();
+	});
+
 	it("reaches each button with the keyboard", async () => {
 		load(call("dec_1", "First?"));
 		render(<SessionOpenQuestions session={session("w-1")} />);

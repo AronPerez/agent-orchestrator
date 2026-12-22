@@ -6,6 +6,7 @@ import { useDecisionDetail } from "../hooks/useDecisionInbox";
 import { useDecisionMachine } from "../hooks/useDecisionSessionTarget";
 import { apiErrorRequestId } from "../lib/api-client";
 import type { DecisionCall, DecisionHistoryEntry } from "../lib/decision-inbox";
+import { affectedDecisionSessions } from "../lib/decision-affected-sessions";
 import { decisionMaterial, decisionTextParts, type DecisionTextPart } from "../lib/decision-references";
 import { decisionSessionAlive, decisionSessionTarget, type DecisionMachine, type DecisionWorkspaceSource } from "../lib/decision-session-target";
 import { decisionSyncKey, fetchDecisionSyncStatus, originFreshness, type DecisionSyncStatus } from "../lib/decision-sync";
@@ -271,6 +272,8 @@ function DecisionCallDetail({ call, history, layout, position, onRecheck, onAnsw
 	const machine = useDecisionMachine(call);
 	const recipient = decisionSessionTarget(machine, call.ownerSessionId);
 	const workspaces = machine.kind === "ready" ? machine.workspaces : NO_WORKSPACES;
+	const machineHost = machine.kind === "ready" ? machine.host : undefined;
+	const affectedSessions = useMemo(() => machineHost ? affectedDecisionSessions({ kind: "ready", host: machineHost, workspaces }, call.ownerSessionId) : undefined, [machineHost, workspaces, call.ownerSessionId]);
 	const textContext = useMemo(() => ({
 		workspaces,
 		projectId: call.projectId,
@@ -298,7 +301,14 @@ function DecisionCallDetail({ call, history, layout, position, onRecheck, onAnsw
 	useLayoutEffect(() => { continueHadFocus.current = false; });
 	const onward = onContinue ? { open: onContinue, hadFocus: continueHadFocus } : undefined;
 	const contextWithChoices = reviewsChoice || showsSaved;
-	const context = call.context ? <DecisionContext key={call.id} text={call.context} parts={contextParts} machine={machine} open={openContext === call.id} onOpenChange={(open) => setOpenContext(open ? call.id : undefined)} /> : null;
+	const affected = call.state === "needs_you" && !call.standingEntryId ? affectedSessions : undefined;
+	const impacted = affected?.some((session) => session.id !== call.ownerSessionId) ? affected : undefined;
+	const context = call.context || impacted ? (
+		<div className="relative">
+			{call.context ? <DecisionContext key={call.id} text={call.context} parts={contextParts} machine={machine} open={openContext === call.id} onOpenChange={(open) => setOpenContext(open ? call.id : undefined)} /> : null}
+			{impacted ? <p className={cn("text-xs whitespace-nowrap text-muted-foreground", call.context && "absolute top-full")}>{t("decisions.sessionsAffected", { count: impacted.length })}</p> : null}
+		</div>
+	) : null;
 	const page = layout === "page";
 	const stateShown = showsSaved ? call.state === "done" : !position || call.state !== "needs_you";
 	return (
@@ -350,6 +360,16 @@ function DecisionCallDetail({ call, history, layout, position, onRecheck, onAnsw
 					className="decision-wide:col-start-2 decision-wide:row-span-3 decision-wide:row-start-1"
 				>
 					<DecisionSupportingMaterial material={material} later={later} host={decisionMachineHost(machine)} ownerSessionId={call.ownerSessionId} />
+					{impacted ? (
+						<ul className="flex min-w-0 flex-col gap-2 border-t border-border pt-3 text-control">
+							{impacted.map((session) => (
+								<li key={session.id} className="min-w-0 wrap-anywhere">
+									<p>{session.title && session.title !== session.id ? `${session.title} · ${session.id}` : session.id}</p>
+									{session.id !== call.ownerSessionId && session.waitingOn?.note ? <p className="text-xs text-muted-foreground">{session.waitingOn.note}</p> : null}
+								</li>
+							))}
+						</ul>
+					) : null}
 				</DecisionRequestDetails>
 				<div className="@container/decision-answer flex min-w-0 flex-col gap-4 decision-wide:col-start-1 decision-wide:row-start-2">
 					{contextWithChoices ? null : context}
