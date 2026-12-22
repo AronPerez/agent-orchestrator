@@ -6,7 +6,7 @@ import { terminateSessionMutationKey } from "../hooks/useTerminateSession";
 import { ProjectScriptsSettings } from "./ProjectScriptsSettings";
 
 const { getMock, putMock, postMock } = vi.hoisted(() => ({ getMock: vi.fn(), putMock: vi.fn(), postMock: vi.fn() }));
-vi.mock("../lib/api-client", () => ({ apiClient: { GET: getMock, PUT: putMock, POST: postMock }, apiErrorMessage: () => "request failed" }));
+vi.mock("../lib/api-client", () => ({ apiClient: { GET: getMock, PUT: putMock, POST: postMock }, apiErrorCode: (error: { code?: string }) => error?.code, apiErrorMessage: () => "request failed" }));
 
 const config = {
 	postCreate: ["echo first", "echo second"],
@@ -34,10 +34,10 @@ it("retains drafts across tabs and saves both ordered lists with the latest unre
 	fireEvent.change(screen.getByLabelText("Step 2"), { target: { value: "rm -rf .tmp" } });
 	await userEvent.click(screen.getByRole("tab", { name: "Setup" }));
 	expect(screen.getByLabelText("Step 2")).toHaveValue("echo updated");
-	getMock.mockResolvedValue({ data: { status: "ok", project: { id: "p", name: "Renamed", kind: "single_repo", config: { ...config, env: { TOKEN: "latest-value" } } } } });
+	getMock.mockResolvedValue({ data: { status: "ok", project: { id: "p", name: "Renamed", kind: "single_repo", configRevision: "r2", config: { ...config, env: { TOKEN: "latest-value" } } } } });
 	fireEvent.submit(document.getElementById("project-settings-form")!);
 	await waitFor(() => expect(putMock).toHaveBeenCalledOnce());
-	expect(putMock.mock.calls[0][1].body).toEqual({ displayName: "Renamed", config: {
+	expect(putMock.mock.calls[0][1].body).toEqual({ displayName: "Renamed", baseRevision: "r2", config: {
 		...config, env: { TOKEN: "latest-value" }, postCreate: ["echo first", "echo updated"], preRemove: ["docker compose down", "rm -rf .tmp"],
 	} });
 	await waitFor(() => expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled());

@@ -31,7 +31,7 @@ function serve(tasks: BacklogTask[], slots = { used: 1, limit: 3 }) {
 			? { data: { provider: "github", repo: "acme/demo", tickets: [] } }
 			: path === "/api/v1/backlog"
 			? { data: { tasks, projects: [{ projectId: "demo", slots }] }, response: { status: 200 } }
-			: { data: { status: "ok", project: { id: "demo", name: "Demo", config: { defaultBranch: "develop", concurrency: { maxStartsPerPass: 1 } } } } },
+			: { data: { status: "ok", project: { id: "demo", name: "Demo", configRevision: "r2", config: { defaultBranch: "develop", concurrency: { maxStartsPerPass: 1 } } } } },
 	);
 }
 
@@ -104,7 +104,7 @@ describe("QueuedLane", () => {
 		await waitFor(() =>
 			expect(PUT).toHaveBeenCalledWith("/api/v1/projects/{id}", {
 				params: { path: { id: "demo" } },
-				body: { displayName: "Demo", config: { defaultBranch: "develop", concurrency: { maxStartsPerPass: 1, maxConcurrent: 4 } } },
+				body: { displayName: "Demo", baseRevision: "r2", config: { defaultBranch: "develop", concurrency: { maxStartsPerPass: 1, maxConcurrent: 4 } } },
 			}),
 		);
 	});

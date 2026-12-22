@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "../../api/schema";
 import { AoError } from "../../../../packages/shared/telemetry/ao-error";
-import { apiErrorException } from "../lib/api-error-exception";
+import { apiErrorException, projectSettingsError } from "../lib/api-error-exception";
 import { clientForSessionHost } from "../lib/host-clients";
 import { projectQueryKey } from "./useProjectSettingsQuery";
 
@@ -136,10 +136,11 @@ export function useBacklog(projectId: string, { hostId, enabled }: { hostId?: st
 				params: { path },
 				body: {
 					displayName: project.name,
+					...(project.configRevision ? { baseRevision: project.configRevision } : {}),
 					config: { ...project.config, concurrency: { ...project.config?.concurrency, maxConcurrent } },
 				},
 			});
-			if (error) throw apiErrorException(error);
+			if (error) throw projectSettingsError(error);
 		},
 		onSettled: () => Promise.all([refresh(), queryClient.invalidateQueries({ queryKey: projectQueryKey(projectId, hostId) })]),
 	});
