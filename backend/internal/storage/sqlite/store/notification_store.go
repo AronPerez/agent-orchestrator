@@ -23,15 +23,16 @@ func (s *Store) CreateNotification(ctx context.Context, rec domain.NotificationR
 	if err := rec.Validate(); err != nil {
 		return domain.NotificationRecord{}, false, err
 	}
+	if rec.Type.TargetsDecision() {
+		row, _, created, err := s.CreateDecisionNotificationWithReplacement(ctx, rec)
+		return row, created, err
+	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	if existing, ok, err := s.getNotificationByDedupe(ctx, rec); err != nil {
 		return domain.NotificationRecord{}, false, err
 	} else if ok {
 		return existing, false, nil
-	}
-	if rec.Type.TargetsDecision() {
-		return s.createDecisionNotification(ctx, rec)
 	}
 	row, err := s.qw.CreateNotification(ctx, gen.CreateNotificationParams{
 		ID:                   rec.ID,
@@ -60,36 +61,68 @@ func (s *Store) CreateNotification(ctx context.Context, rec domain.NotificationR
 	return notificationFromGen(row), true, nil
 }
 
-// createDecisionNotification inserts a call's alert unless the call is already
-// known to have left Needs you; the check is part of the insert statement.
-// Callers hold writeMu and have already looked up the source key.
-func (s *Store) createDecisionNotification(ctx context.Context, rec domain.NotificationRecord) (domain.NotificationRecord, bool, error) {
-	row, err := s.qw.CreateDecisionNotification(ctx, gen.CreateDecisionNotificationParams{
-		ID:                   rec.ID,
-		Type:                 rec.Type,
-		Title:                rec.Title,
-		Body:                 rec.Body,
-		Status:               rec.Status,
-		CreatedAt:            rec.CreatedAt,
-		SourceKey:            rec.SourceKey,
-		DecisionCallID:       rec.DecisionCallID,
-		DecisionOriginHostID: rec.DecisionOriginHostID,
-	})
-	if errors.Is(err, sql.ErrNoRows) {
-		// The call left Needs you after it was scanned: there is nothing to announce.
-		return domain.NotificationRecord{}, false, nil
+// CreateDecisionNotificationWithReplacement returns a replaced row for event publication.
+func (s *Store) CreateDecisionNotificationWithReplacement(ctx context.Context, rec domain.NotificationRecord) (domain.NotificationRecord, *domain.NotificationRecord, bool, error) {
+	if err := rec.Validate(); err != nil {
+		return domain.NotificationRecord{}, nil, false, err
 	}
-	if err != nil {
-		if isSQLiteUnique(err) {
-			if existing, ok, lookupErr := s.getNotificationByDedupe(ctx, rec); lookupErr != nil {
-				return domain.NotificationRecord{}, false, lookupErr
-			} else if ok {
-				return existing, false, nil
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	var created domain.NotificationRecord
+	var removed *domain.NotificationRecord
+	var inserted bool
+	err := s.inTx(ctx, "create decision notification", func(q *gen.Queries) error {
+		existing, err := q.GetNotificationBySourceKey(ctx, rec.SourceKey)
+		if err == nil {
+			created = notificationFromGen(existing)
+			return nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		ledger, err := q.GetDecisionCall(ctx, rec.DecisionCallID)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if err == nil {
+			call, err := decisionCallFromGen(ledger)
+			if err != nil {
+				return err
+			}
+			key := "decision:" + call.ID
+			if call.Delivery == domain.DecisionDeliveryOutdated && call.StandingEntryID != "" {
+				key += ":" + call.StandingEntryID
+			}
+			if call.State != domain.DecisionStateNeedsYou || rec.SourceKey != key {
+				return nil
+			}
+			old, err := q.DeleteDecisionNotificationForReplacement(ctx, rec.DecisionCallID)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			if err == nil {
+				oldRec := notificationFromGen(old)
+				removed = &oldRec
 			}
 		}
-		return domain.NotificationRecord{}, false, errors.Errorf("create decision notification %s: %w", rec.ID, err)
+		row, err := q.CreateDecisionNotification(ctx, gen.CreateDecisionNotificationParams{
+			ID: rec.ID, Type: rec.Type, Title: rec.Title, Body: rec.Body, Status: rec.Status,
+			CreatedAt: rec.CreatedAt, SourceKey: rec.SourceKey, DecisionCallID: rec.DecisionCallID,
+			DecisionOriginHostID: rec.DecisionOriginHostID,
+		})
+		if errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if err != nil {
+			return err
+		}
+		created, inserted = notificationFromGen(row), true
+		return nil
+	})
+	if err != nil {
+		return domain.NotificationRecord{}, nil, false, err
 	}
-	return notificationFromGen(row), true, nil
+	return created, removed, inserted, nil
 }
 
 func (s *Store) getNotificationByDedupe(ctx context.Context, rec domain.NotificationRecord) (domain.NotificationRecord, bool, error) {
