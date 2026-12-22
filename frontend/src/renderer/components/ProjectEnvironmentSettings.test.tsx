@@ -7,7 +7,7 @@ import { ProjectEnvironmentSettings } from "./ProjectEnvironmentSettings";
 import { CloudProjectEnvironmentSettings } from "./ProjectEnvironmentSettings";
 
 const { getMock, putMock, cloudGet, cloudPut } = vi.hoisted(() => ({ getMock: vi.fn(), putMock: vi.fn(), cloudGet: vi.fn(), cloudPut: vi.fn() }));
-vi.mock("../lib/api-client", () => ({ apiClient: { GET: getMock, PUT: putMock }, apiErrorMessage: () => "request failed" }));
+vi.mock("../lib/api-client", () => ({ apiClient: { GET: getMock, PUT: putMock }, apiErrorCode: (error: { code?: string }) => error?.code, apiErrorMessage: () => "request failed" }));
 vi.mock("../hooks/useCloudCp", () => ({ useCloudCp: () => ({ client: { getProjectEnvironment: cloudGet, putProjectEnvironment: cloudPut }, ready: true, baseUrl: "https://cloud.test" }) }));
 
 beforeEach(() => {
@@ -25,9 +25,24 @@ it("saves validated variables without dropping other project settings", async ()
 	await userEvent.click(screen.getByRole("button", { name: "Add variable" }));
 	await userEvent.type(screen.getByLabelText("Name 2"), "SECOND");
 	await userEvent.type(screen.getByLabelText("Value 2"), "another");
+	getMock.mockResolvedValue({ data: { status: "ok", project: { id: "p", name: "Example", configRevision: "r2", config: { env: { EXISTING: "old" }, autoReview: true } } } });
 	fireEvent.submit(document.getElementById("project-settings-form")!);
 	await waitFor(() => expect(putMock).toHaveBeenCalledOnce());
-	expect(putMock.mock.calls[0][1].body).toEqual({ displayName: "Example", config: { env: { EXISTING: "new", SECOND: "another" }, autoReview: true } });
+	expect(putMock.mock.calls[0][1].body).toEqual({ displayName: "Example", baseRevision: "r2", config: { env: { EXISTING: "new", SECOND: "another" }, autoReview: true } });
+});
+
+it("keeps the draft and reports a conflicting settings write", async () => {
+	putMock.mockResolvedValue({ error: { code: "PROJECT_CONFIG_CHANGED", message: "conflict" } });
+	const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+	render(<QueryClientProvider client={client}><ProjectEnvironmentSettings projectId="p" /></QueryClientProvider>);
+	const value = await screen.findByLabelText("Value 1");
+	await userEvent.clear(value);
+	await userEvent.type(value, "draft");
+	fireEvent.submit(document.getElementById("project-settings-form")!);
+	expect(await screen.findByRole("alert")).toHaveTextContent("Settings changed elsewhere. Reload settings before saving again.");
+	expect(value).toHaveValue("draft");
+	await new Promise((resolve) => setTimeout(resolve, 900));
+	expect(putMock).toHaveBeenCalledTimes(1);
 });
 
 it("imports pasted .env entries into the draft, replacing matching names without saving early", async () => {

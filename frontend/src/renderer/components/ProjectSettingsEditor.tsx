@@ -1,3 +1,4 @@
+import { apiErrorCode } from "../lib/api-client";
 import { useMutation } from "@tanstack/react-query";
 import { MAX_PROJECT_DISPLAY_NAME_LEN, ProjectSettingsFormView, ProjectSettingsInputRow, ProjectSettingsRow, ProjectSettingsSection, ProjectSettingsValueRow } from "@aoagents/product-ui";
 import { Pencil } from "@/components/app-icons";
@@ -111,7 +112,7 @@ const roleFields: Record<ProjectSettingsRole, RoleFields> = {
 
 // Both persistence adapters render this page. Drafts, validation, autosave and
 // common controls live here so a UI change applies to local and Cloud projects.
-export function ProjectSettingsEditor({ initialValues, section, capabilities, details, workspaceRepos, repository, renderAgent, defaultReviewer = () => "", modelScope, modelHostId, defaultPermissions, cloudOrgId, reviewerWarning, autoReviewDescription, intakeDescription, save, onSaveState, saveUnchanged = false, disabled = false, generalExtra, repositories, intakeWarning, decisionKinds, refreshOrchestratorDefaults = false }: {
+export function ProjectSettingsEditor({ onReload, initialValues, section, capabilities, details, workspaceRepos, repository, renderAgent, defaultReviewer = () => "", modelScope, modelHostId, defaultPermissions, cloudOrgId, reviewerWarning, autoReviewDescription, intakeDescription, save, onSaveState, saveUnchanged = false, disabled = false, generalExtra, repositories, intakeWarning, decisionKinds, refreshOrchestratorDefaults = false }: {
 	initialValues: ProjectSettingsDraft;
 	section: SettingsSection;
 	capabilities: Capabilities;
@@ -136,6 +137,7 @@ export function ProjectSettingsEditor({ initialValues, section, capabilities, de
 	/** The saved baseline stays authoritative while project queries catch up. */
 	save: (values: ProjectSettingsDraft, baseline: ProjectSettingsDraft) => Promise<{ values?: ProjectSettingsDraft; replacementError?: string | null }>;
 	onSaveState?: (state: ProjectSettingsSaveState) => void;
+	onReload?: () => void;
 	saveUnchanged?: boolean;
 	/** Follow Chat choices without overwriting an edited orchestrator selection. */
 	refreshOrchestratorDefaults?: boolean;
@@ -171,6 +173,7 @@ export function ProjectSettingsEditor({ initialValues, section, capabilities, de
 	}, [initialValues.orchestratorAgent, initialValues.orchestratorModel, refreshOrchestratorDefaults]);
 	const failedKey = useRef<{ draft: string; validity?: string; section?: SettingsSection; field?: ValidationField } | undefined>(undefined);
 	const [error, setError] = useState<string>();
+	const [conflicted, setConflicted] = useState(false);
 	const [replacementError, setReplacementError] = useState<string>();
 	const [didSave, setDidSave] = useState(false);
 	const [showSaving, setShowSaving] = useState(false);
@@ -198,6 +201,7 @@ export function ProjectSettingsEditor({ initialValues, section, capabilities, de
 		},
 		onError: (cause, values) => {
 			failedKey.current = { draft: JSON.stringify(values) };
+			if (cause instanceof Error && apiErrorCode(cause.cause) === "PROJECT_CONFIG_CHANGED") setConflicted(true);
 			setError(cause instanceof Error ? cause.message : t("settings.project.saveFailed"));
 		},
 	});
@@ -245,7 +249,7 @@ export function ProjectSettingsEditor({ initialValues, section, capabilities, de
 		return undefined;
 	};
 	const submit = () => {
-		if (disabled || mutation.isPending || intakeIncomplete || (!dirty && !saveUnchanged)) return;
+		if (disabled || conflicted || mutation.isPending || intakeIncomplete || (!dirty && !saveUnchanged)) return;
 		const problem = validate();
 		setError(problem?.message);
 		if (problem) {
@@ -257,24 +261,24 @@ export function ProjectSettingsEditor({ initialValues, section, capabilities, de
 		mutation.mutate(draft);
 	};
 	useEffect(() => {
-		if (error && !failedDraft) {
+		if (error && !failedDraft && !conflicted) {
 			failedKey.current = undefined;
 			setError(undefined);
 		}
-	}, [draft, error, failedDraft, validity, section]);
+	}, [draft, error, failedDraft, validity, section, conflicted]);
 	useEffect(() => {
-		if (disabled || !dirty || mutation.isPending || failedDraft) return;
+		if (disabled || conflicted || !dirty || mutation.isPending || failedDraft) return;
 		const timeout = window.setTimeout(submit, 650);
 		return () => window.clearTimeout(timeout);
-	}, [disabled, draft, dirty, mutation.isPending, validity, failedDraft, section]);
+	}, [disabled, conflicted, draft, dirty, mutation.isPending, validity, failedDraft, section]);
 	useEffect(() => {
 		if (!mutation.isPending) { setShowSaving(false); return; }
 		const timeout = window.setTimeout(() => setShowSaving(true), 200);
 		return () => window.clearTimeout(timeout);
 	}, [mutation.isPending]);
 	useEffect(() => {
-		onSaveState?.({ phase: error ? "failed" : mutation.isPending ? showSaving ? "saving" : "pending" : dirty && !intakeIncomplete ? "pending" : didSave ? "saved" : "idle", dirty: dirty && !intakeIncomplete, requestPending: mutation.isPending, error, replacementError });
-	}, [dirty, didSave, error, intakeIncomplete, mutation.isPending, onSaveState, replacementError, showSaving]);
+		onSaveState?.({ phase: error ? "failed" : mutation.isPending ? showSaving ? "saving" : "pending" : dirty && !intakeIncomplete ? "pending" : didSave ? "saved" : "idle", dirty: dirty && !intakeIncomplete, requestPending: mutation.isPending, error, replacementError, reload: conflicted ? onReload : undefined });
+	}, [conflicted, dirty, didSave, error, intakeIncomplete, mutation.isPending, onReload, onSaveState, replacementError, showSaving]);
 	useEffect(() => {
 		if (!didSave) return;
 		const timeout = window.setTimeout(() => setDidSave(false), 1800);
@@ -386,6 +390,7 @@ export function ProjectSettingsEditor({ initialValues, section, capabilities, de
 			</>}
 		</fieldset>
 		{error && !onSaveState && <p role="alert" className="px-(--settings-row-inset) text-xs text-error">{error}</p>}
+		{conflicted && onReload && !onSaveState && <Button type="button" variant="link" onClick={onReload}>{t("files.reload")}</Button>}
 		{!onSaveState && <div className="flex justify-end"><Button type="submit" loading={mutation.isPending} loadingLabel={t("settings.project.saving")} disabled={!dirty}>{t("files.saveFile")}</Button></div>}
 	</ProjectSettingsFormView>;
 }

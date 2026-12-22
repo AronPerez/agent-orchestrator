@@ -36,7 +36,7 @@ vi.mock("../lib/host-clients", () => {
 });
 vi.mock("../lib/api-client", () => ({
 	apiClient: { GET: mocks.localGet, POST: mocks.localPost, PUT: mocks.localPut },
-	apiErrorCode: () => undefined,
+	apiErrorCode: (error: { code?: string } | undefined) => error?.code,
 	apiErrorDetails: () => undefined,
 	apiErrorMessage: (error: { message?: string }) => error.message ?? "Request failed",
 	apiErrorRequestId: () => undefined,
@@ -195,4 +195,27 @@ it("hides the temporary-browser setting for a project on another host", async ()
 	renderForm("box-a");
 	expect(await screen.findByText("Alpha")).toBeVisible();
 	expect(screen.queryByRole("button", { name: "Sessions start in" })).toBeNull();
+});
+
+it("keeps a rejected remote draft and never retries without its revision", async () => {
+	connect("box-b");
+	const originalGet = mocks.get.getMockImplementation()!;
+	mocks.get.mockImplementation(async (hostId: string, path: string, options?: unknown) => {
+		if (path === "/api/v1/projects/{id}") return { data: { status: "ok", project: { ...projects.get(hostId), configRevision: "A" } } };
+		return originalGet(hostId, path, options);
+	});
+	mocks.put.mockResolvedValue({ error: { code: "PROJECT_CONFIG_CHANGED", message: "conflict" } });
+	const onSaveState = vi.fn<(state: ProjectSettingsSaveState) => void>();
+	renderForm("box-b", "general", onSaveState);
+	await userEvent.click(await screen.findByRole("button", { name: "Edit Project name" }));
+	const name = screen.getByRole("textbox", { name: "Project name" });
+	await userEvent.clear(name);
+	await userEvent.type(name, "Draft Beta");
+	fireEvent.submit(document.getElementById("project-settings-form")!);
+	await waitFor(() => expect(onSaveState.mock.lastCall?.[0].error).toMatch(/settings changed elsewhere/i));
+	expect(mocks.put.mock.calls[0][2].body.baseRevision).toBe("A");
+	expect(name).toHaveValue("Draft Beta");
+	await new Promise((resolve) => setTimeout(resolve, 900));
+	expect(mocks.put).toHaveBeenCalledTimes(1);
+	expect(mocks.localPut).not.toHaveBeenCalled();
 });

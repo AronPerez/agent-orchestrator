@@ -1443,7 +1443,7 @@ func (c *commandContext) setupProjectStep(ctx context.Context, opts setupOptions
 				res.Project = setupProjectFrom(project, reused)
 				return step
 			}
-			cfg, err := c.currentProjectConfig(ctx, project.ID)
+			cfg, revision, err := c.currentProjectConfigAt(ctx, project.ID)
 			if err != nil {
 				step.Status, step.Detail = setupFailed, "could not read the project config: "+err.Error()
 				step.Fix = fmt.Sprintf("ao project set-config %s --default-branch %s", setupShellQuote(project.ID), setupShellQuote(branch))
@@ -1456,7 +1456,7 @@ func (c *commandContext) setupProjectStep(ctx context.Context, opts setupOptions
 			} else {
 				cfg.DefaultBranch = branch
 				var updated projectResult
-				if err := c.putJSON(ctx, "projects/"+url.PathEscape(project.ID)+"/config", setConfigRequest{Config: cfg}, &updated); err != nil {
+				if err := c.putJSON(ctx, "projects/"+url.PathEscape(project.ID)+"/config", setConfigRequest{Config: cfg, BaseRevision: revision}, &updated); err != nil {
 					step.Status, step.Detail = setupFailed, "could not set the default branch: "+err.Error()
 					step.Fix = fmt.Sprintf("ao project set-config %s --default-branch %s", setupShellQuote(project.ID), setupShellQuote(branch))
 					return step
@@ -1508,13 +1508,14 @@ func (c *commandContext) setupReconcileAgents(ctx context.Context, opts setupOpt
 		// No config in the lookup: read it now, so the saved-agent rules below
 		// (fill empty roles, replace only with --yes) apply to what is really
 		// saved. A degraded project cannot be read, and is not overwritten.
-		cfg, err := c.currentProjectConfig(ctx, project.ID)
+		cfg, revision, err := c.currentProjectConfigAt(ctx, project.ID)
 		if err != nil {
 			step := setupStep{Step: setupStepProject, Status: setupFailed, Detail: "could not read the project config: " + err.Error()}
 			return &step, ""
 		}
 		saved = cfg
 		project.Config = &cfg
+		project.ConfigRevision = revision
 	}
 	if !res.agentSaveable {
 		// The chosen agents cannot be saved (not installed, not supported):
@@ -1598,14 +1599,15 @@ func (c *commandContext) setupReconcileAgents(ctx context.Context, opts setupOpt
 		return nil, "would " + summary
 	}
 	var updated projectResult
-	if err := c.putJSON(ctx, "projects/"+url.PathEscape(project.ID)+"/config", setConfigRequest{Config: want}, &updated); err != nil {
+	if err := c.putJSON(ctx, "projects/"+url.PathEscape(project.ID)+"/config", setConfigRequest{Config: want, BaseRevision: project.ConfigRevision}, &updated); err != nil {
 		// Report the roles the project really has, not the unsaved draft.
 		res.Agent.Worker = firstNonEmpty(saved.Worker.Agent, res.Agent.Worker)
 		res.Agent.Orchestrator = firstNonEmpty(saved.Orchestrator.Agent, res.Agent.Orchestrator)
 		step := setupStep{Step: setupStepProject, Status: setupFailed, Detail: "could not save the project's agents: " + err.Error()}
 		return &step, ""
 	}
-	project.Config = &want
+	project.Config = updated.Project.Config
+	project.ConfigRevision = updated.Project.ConfigRevision
 	return nil, summary
 }
 

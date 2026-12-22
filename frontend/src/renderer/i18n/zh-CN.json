@@ -2822,6 +2822,7 @@
 	"settings.project.showVariable": "Show value",
 	"settings.project.hideVariable": "Hide value",
 	"settings.project.removeVariable": "Remove {{name}} variable",
+	"settings.project.configChanged": "设置已在其他位置更改。请重新加载设置后再保存。",
 	"settings.project.saveFailed": "保存失败",
 	"settings.project.saved": "已保存。",
 	"settings.project.saving": "正在保存…",

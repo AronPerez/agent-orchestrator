@@ -2901,6 +2901,7 @@
 	"settings.project.showVariable": "Show value",
 	"settings.project.hideVariable": "Hide value",
 	"settings.project.removeVariable": "Remove {{name}} variable",
+	"settings.project.configChanged": "Les paramètres ont été modifiés ailleurs. Rechargez-les avant d’enregistrer.",
 	"settings.project.saveFailed": "Échec de l'enregistrement",
 	"settings.project.saved": "Enregistré.",
 	"settings.project.saving": "Enregistrement…",

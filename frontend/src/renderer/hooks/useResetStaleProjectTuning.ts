@@ -2,7 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import type { components } from "../../api/schema";
-import { apiClient } from "../lib/api-client";
+import { apiClient, apiErrorCode } from "../lib/api-client";
 import { clientForHost } from "../lib/host-clients";
 import { staleSavedTuning } from "../lib/stale-agent-tuning";
 import { useUiStore } from "../stores/ui-store";
@@ -75,7 +75,7 @@ export function useResetStaleProjectTuning(args: {
 			if (!stillCurrent()) return;
 			const { error } = await client.PUT("/api/v1/projects/{id}", {
 				params: { path: { id: projectId } },
-				body: { displayName: project.name, config: next },
+				body: { displayName: project.name, config: next, ...(project.configRevision ? { baseRevision: project.configRevision } : {}) },
 			});
 			if (error) throw error;
 			void queryClient.invalidateQueries({ queryKey: hostId ? ["project", hostId, projectId] : ["project", projectId] });
@@ -88,11 +88,12 @@ export function useResetStaleProjectTuning(args: {
 		const runReset = () => {
 			if (confirmed) return;
 			confirmed = true;
-			void reset().catch(() => {
+			void reset().catch((error: unknown) => {
+				const conflict = apiErrorCode(error) === "PROJECT_CONFIG_CHANGED";
 				confirmed = false;
 				useUiStore.getState().showGlobalToast(
-					t("newTask.staleTuningReset.failed", { defaultValue: "Could not reset saved model settings" }), undefined,
-					{ tone: "error", durationMs: 0, dismissible: true, action: { label: t("common.retry", { defaultValue: "Retry" }), run: runReset } },
+					t("newTask.staleTuningReset.failed", { defaultValue: "Could not reset saved model settings" }), conflict ? t("settings.project.configChanged") : undefined,
+					{ tone: "error", durationMs: 0, dismissible: true, ...(conflict ? {} : { action: { label: t("common.retry", { defaultValue: "Retry" }), run: runReset } }) },
 				);
 			});
 		};

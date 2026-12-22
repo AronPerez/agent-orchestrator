@@ -715,9 +715,10 @@ export function SettingsSaveStatus({ layer: layerProp }: { layer?: SettingsLayer
 				<div className="space-y-2 text-error">
 					<p className="flex items-start gap-2" role="alert"><TriangleAlert className="size-icon-md shrink-0" aria-hidden="true" />{projectSaveState.error ?? projectSaveState.replacementError ?? t("settings.project.saveFailed")}</p>
 					<Button className="text-settings-label" variant="link" onClick={() => {
-						if (projectSaveState.retry) projectSaveState.retry();
+						if (projectSaveState.reload) projectSaveState.reload();
+						else if (projectSaveState.retry) projectSaveState.retry();
 						else (document.getElementById("project-settings-form") as HTMLFormElement | null)?.requestSubmit();
-					}} type="button">{t("createProject.retry")}</Button>
+					}} type="button">{t(projectSaveState.reload ? "files.reload" : "createProject.retry")}</Button>
 				</div>
 			) : (
 				<p className="flex items-center gap-2 text-settings-muted">
