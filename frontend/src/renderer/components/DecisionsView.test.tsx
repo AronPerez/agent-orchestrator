@@ -1110,7 +1110,7 @@ describe("DecisionsView", () => {
 			answer(board([one, two]), details);
 			render(view());
 			await screen.findByRole("list", { name: "List" });
-			const card = await screen.findByRole("button", { name: /Question dec_2/ });
+			const card = within(screen.getByRole("list", { name: "List" })).getByRole("button", { name: /Question dec_2/ });
 			act(() => within(strip()).getByRole("tab", { name: "Question dec_2" }).focus());
 			await userEvent.keyboard("{Delete}");
 			expect(within(strip()).queryByRole("tab", { name: "Question dec_2" })).not.toBeInTheDocument();
