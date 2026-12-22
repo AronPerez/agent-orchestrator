@@ -208,6 +208,7 @@ func intakeThere(ctx context.Context, intakes ProjectIntake, here domain.Project
 	path := "/api/v1/projects/" + string(in.ProjectID)
 	read := func() (string, string, map[string]json.RawMessage, error) {
 		var out struct {
+			Status  string `json:"status"`
 			Project *struct {
 				Name           string                     `json:"name"`
 				ConfigRevision string                     `json:"configRevision"`
@@ -217,8 +218,11 @@ func intakeThere(ctx context.Context, intakes ProjectIntake, here domain.Project
 		if err := there.call(ctx, http.MethodGet, path, nil, &out, time.Minute); err != nil {
 			return "", "", nil, err
 		}
-		if out.Project == nil || out.Project.Config == nil || out.Project.Name == "" {
+		if out.Status != "ok" || out.Project == nil || out.Project.Name == "" {
 			return "", "", nil, errors.New("destination project settings unavailable")
+		}
+		if out.Project.Config == nil {
+			out.Project.Config = map[string]json.RawMessage{}
 		}
 		return out.Project.Name, out.Project.ConfigRevision, out.Project.Config, nil
 	}
@@ -226,7 +230,11 @@ func intakeThere(ctx context.Context, intakes ProjectIntake, here domain.Project
 	if err == nil {
 		raw, _ := json.Marshal(intake)
 		cfg["trackerIntake"] = raw
-		if err = there.call(ctx, http.MethodPut, path, map[string]any{"displayName": name, "config": cfg, "baseRevision": revision}, nil, time.Minute); err == nil {
+		body := map[string]any{"displayName": name, "config": cfg}
+		if revision != "" {
+			body["baseRevision"] = revision
+		}
+		if err = there.call(ctx, http.MethodPut, path, body, nil, time.Minute); err == nil {
 			return true
 		}
 	}

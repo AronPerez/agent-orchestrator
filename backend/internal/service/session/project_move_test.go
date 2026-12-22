@@ -90,3 +90,34 @@ func TestProjectMoveRecoversIntakeAfterRestart(t *testing.T) {
 		t.Fatalf("status = %+v, source %+v, destination %s", st, f.intake, f.there)
 	}
 }
+
+func TestProjectMoveDestinationWithoutConfigOrRevision(t *testing.T) {
+	for _, tc := range []struct {
+		name, put                string
+		noConfig, legacyRevision bool
+	}{
+		{name: "new project", noConfig: true},
+		{name: "new project lost response", noConfig: true, put: "lost"},
+		{name: "legacy daemon", legacyRevision: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newMoveFixture(t)
+			f.intake = domain.TrackerIntakeConfig{Enabled: true}
+			f.noConfig, f.legacyRevision, f.putThere = tc.noConfig, tc.legacyRevision, tc.put
+			st := f.moveProject()
+			if st.Intake != "moved" || f.intake.Enabled || !strings.Contains(f.there, `"enabled":true`) {
+				t.Fatalf("status=%+v source=%+v destination=%s", st, f.intake, f.there)
+			}
+		})
+	}
+}
+
+func TestProjectMoveRejectsDegradedDestination(t *testing.T) {
+	f := newMoveFixture(t)
+	f.intake = domain.TrackerIntakeConfig{Enabled: true}
+	f.degradedProject = true
+	st := f.moveProject()
+	if st.Intake != "failed" || f.intake.Enabled || f.there != "" {
+		t.Fatalf("status=%+v source=%+v destination=%s", st, f.intake, f.there)
+	}
+}
