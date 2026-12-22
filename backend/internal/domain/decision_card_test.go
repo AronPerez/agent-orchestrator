@@ -153,3 +153,29 @@ func TestDecisionCardAnswerMapsTheForm(t *testing.T) {
 		}
 	}
 }
+
+func TestResultDecisionCardHasNoEmptyDescriptionOrRecommendation(t *testing.T) {
+	call := cardTestCall()
+	call.Raised.Result = &DecisionResult{SessionID: "worker", SessionName: "Worker", ReportID: "rpt_test", WorkspaceRevision: "v1"}
+	call.Raised.RecommendWhy = ""
+	call.Raised.Options = []DecisionOption{{Label: "Accept result", Consequence: "Accepting this result won't merge it."}, {Label: "Request changes"}}
+	raw, err := DecisionCardDetail(call)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var detail struct {
+		Schema struct {
+			Properties map[string]struct {
+				OneOf []map[string]any `json:"oneOf"`
+			} `json:"properties"`
+		} `json:"schema"`
+	}
+	if err := json.Unmarshal(raw, &detail); err != nil {
+		t.Fatal(err)
+	}
+	field, _ := DecisionCardFields(call.ID)
+	options := detail.Schema.Properties[field].OneOf
+	if len(options) != 2 || options[0]["title"] != "Accept result" || options[1]["title"] != "Request changes" || options[1]["description"] != nil || strings.Contains(string(raw), "recommended") {
+		t.Fatalf("detail=%s", raw)
+	}
+}

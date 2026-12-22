@@ -145,3 +145,40 @@ func TestAnswerReachesOwnerWithinSeconds(t *testing.T) {
 	}
 	t.Fatal("the answer did not reach the owning machine within 2 seconds of fake time")
 }
+
+func TestSyncedResultQuestionAndUnseenAcceptance(t *testing.T) {
+	ctx := context.Background()
+	f := newDecisionService(t)
+	f.service.store = &resultTestStore{Store: f.store, report: domain.ReportRecord{ID: "rpt_test", SessionID: f.w1, State: domain.ReportDone}, latest: domain.SessionDoneReport{ID: "rpt_test"}}
+	f.service.workspaceSnapshot = func(context.Context, string, []domain.SessionWorktreeRecord) (string, error) { return "v1", nil }
+	input := validRaiseInput()
+	input.ResultReportID = "rpt_test"
+	input.Options = nil
+	call, err := f.service.Raise(ctx, Actor{Session: f.epic}, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := linkToFixture(t, f)
+	b.sync(t)
+	detail, err := b.service.Get(ctx, call.ID)
+	if err != nil || detail.Call.ResultFreshness != "unknown" || detail.Call.Raised.Result == nil || detail.Call.Raised.Options[1].Consequence != "" || detail.Call.Raised.Options[0].Recommended {
+		t.Fatalf("remote call=%+v err=%v", detail.Call, err)
+	}
+	if _, err := b.service.Answer(ctx, Actor{Surface: domain.RequestSurfaceDesktop}, call.ID, AnswerInput{Choice: domain.DecisionChoiceOption, Option: 1}); err != nil {
+		t.Fatal(err)
+	}
+	remoteMessenger := newFakeDecisionMessenger()
+	if pending, err := newTestDeliverer(b.store, remoteMessenger, "h_b").RunDue(ctx); err != nil || pending != 0 || len(remoteMessenger.attempts) != 0 {
+		t.Fatalf("remote pending=%d attempts=%v err=%v", pending, remoteMessenger.attempts, err)
+	}
+	b.sync(t)
+	ownerMessenger := newFakeDecisionMessenger()
+	if pending, err := newTestDeliverer(f.store, ownerMessenger, "h_a").RunDue(ctx); err != nil || pending != 0 || len(ownerMessenger.attempts) != 0 {
+		t.Fatalf("owner pending=%d attempts=%v err=%v", pending, ownerMessenger.attempts, err)
+	}
+	b.sync(t)
+	detail, err = b.service.Get(ctx, call.ID)
+	if err != nil || detail.Call.State != domain.DecisionStateNeedsYou || detail.Call.Delivery != domain.DecisionDeliveryOutdated || detail.Call.Choice != domain.DecisionChoiceOption {
+		t.Fatalf("returned call=%+v err=%v", detail.Call, err)
+	}
+}

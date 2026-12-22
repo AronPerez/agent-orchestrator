@@ -172,7 +172,18 @@ type DecisionPageRef struct {
 }
 
 // DecisionRaisedPayload is the complete question recorded by a raised entry.
+type DecisionResult struct {
+	SessionID         SessionID               `json:"sessionId"`
+	SessionName       string                  `json:"sessionName"`
+	ReportID          string                  `json:"reportId"`
+	WorkspaceRevision string                  `json:"workspaceRevision"`
+	Evidence          string                  `json:"evidence,omitempty"`
+	VerificationState ReportVerificationState `json:"verificationState,omitempty"`
+}
+
 type DecisionRaisedPayload struct {
+	Result *DecisionResult `json:"result,omitempty"`
+
 	Title            string           `json:"title"`
 	Context          string           `json:"context"`
 	Options          []DecisionOption `json:"options"`
@@ -221,6 +232,8 @@ const (
 
 // DecisionAnsweredPayload records the person's current answer to a call.
 type DecisionAnsweredPayload struct {
+	SeenResultRevision string `json:"seenResultRevision,omitempty"`
+
 	Choice string `json:"choice"`
 	Option int    `json:"option,omitempty"`
 	Note   string `json:"note,omitempty"`
@@ -271,6 +284,7 @@ type DecisionDismissedPayload struct {
 const (
 	DecisionDeliveredSent      = "sent"
 	DecisionDeliveredNoSession = "no_session"
+	DecisionDeliveredOutdated  = "outdated"
 	// DecisionDeliveredSuperseded closes an undelivered historical answer after
 	// a newer standing answer replaces it. It is ledger history, not a public
 	// delivery state for the current answer.
@@ -328,6 +342,12 @@ func (e *DecisionRuleError) Error() string { return e.Message }
 
 // ValidateDecisionRaise applies the user-facing rules for a new call.
 func ValidateDecisionRaise(p DecisionRaisedPayload) error {
+	if p.Result != nil {
+		raw, err := json.Marshal(p)
+		if err != nil || len(raw) > MaxDecisionSyncPayloadBytes {
+			return decisionRule("result_too_large", "Result is too large to sync.")
+		}
+	}
 	title := strings.TrimSpace(p.Title)
 	if title == "" {
 		return decisionRule("title_required", "A call needs a title: the question itself, in one line.")
@@ -349,6 +369,9 @@ func ValidateDecisionRaise(p DecisionRaisedPayload) error {
 	if len(p.Options) < MinDecisionOptions || len(p.Options) > MaxDecisionOptions {
 		return decisionRule("options_count", fmt.Sprintf("A call needs two to four options; this one has %d.", len(p.Options)))
 	}
+	if p.Result != nil && (len(p.Options) != 2 || p.Options[0] != (DecisionOption{Label: "Accept result", Consequence: "Accepting this result won't merge it."}) || p.Options[1] != (DecisionOption{Label: "Request changes"}) || p.RecommendWhy != "") {
+		return decisionRule("result_options_invalid", "A result question sets its own choices. Leave out the options.")
+	}
 
 	recommended := 0
 	for i, option := range p.Options {
@@ -361,7 +384,7 @@ func ValidateDecisionRaise(p DecisionRaisedPayload) error {
 			return decisionRule("option_label_too_long", fmt.Sprintf("Option %d's label is %d characters; the limit is 60.", position, n))
 		}
 		consequence := strings.TrimSpace(option.Consequence)
-		if consequence == "" {
+		if consequence == "" && !(p.Result != nil && i == 1) {
 			return decisionRule("option_consequence_required", fmt.Sprintf("Option %d does not say what it leads to.", position))
 		}
 		if n := utf8.RuneCountInString(consequence); n > MaxDecisionConsequence {
@@ -371,7 +394,7 @@ func ValidateDecisionRaise(p DecisionRaisedPayload) error {
 			recommended++
 		}
 	}
-	if recommended != 1 {
+	if p.Result == nil && recommended != 1 {
 		return decisionRule("recommended_count", fmt.Sprintf("Mark exactly one option as recommended; this call marks %d.", recommended))
 	}
 	why := strings.TrimSpace(p.RecommendWhy)
@@ -458,6 +481,12 @@ func ValidateDecisionAnswer(optionCount int, p DecisionAnsweredPayload) error {
 	}
 	if p.Choice == DecisionChoiceOther && strings.TrimSpace(p.Note) == "" {
 		return decisionRule("note_required", "\"Something else\" needs a note that says what to do.")
+	}
+	if len(p.SeenResultRevision) > MaxDecisionIdempotencyKey {
+		return decisionRule("result_revision_invalid", "Result revision is too long.")
+	}
+	if err := rejectDecisionSecrets(p.SeenResultRevision); err != nil {
+		return err
 	}
 	return ValidateDecisionNote(p.Note)
 }

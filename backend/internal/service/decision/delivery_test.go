@@ -14,6 +14,7 @@ import (
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
+	"github.com/aoagents/agent-orchestrator/backend/internal/workspacesnapshot"
 )
 
 type deliveredMessage struct {
@@ -1430,5 +1431,87 @@ func TestDelivererFallsBackForAnOverruleWhenTheOwnerEnded(t *testing.T) {
 	if len(messenger.messages) != 1 || messenger.messages[0].session != fixture.orch ||
 		!strings.HasPrefix(messenger.messages[0].text, "I overruled a decision made for me by") {
 		t.Fatalf("messages = %+v", messenger.messages)
+	}
+}
+
+func TestResultDeliveryFreshness(t *testing.T) {
+	for _, tc := range []struct {
+		name, seen, current                     string
+		captureErr                              error
+		wantDelivery                            domain.DecisionDeliveryState
+		wantPending, wantMessages, wantCaptures int
+	}{
+		{"matching", "v1", "v1", nil, domain.DecisionDeliverySent, 0, 1, 1},
+		{"different seen", "v2", "v1", nil, domain.DecisionDeliveryState("outdated"), 0, 0, 1},
+		{"changed", "v1", "v2", nil, domain.DecisionDeliveryState("outdated"), 0, 0, 1},
+		{"unseen", "", "", errors.New("unreadable"), domain.DecisionDeliveryState("outdated"), 0, 0, 0},
+		{"dirty", "v1", "", workspacesnapshot.ErrDirty, domain.DecisionDeliveryState("outdated"), 0, 0, 1},
+		{"unreadable", "v1", "", errors.New("unreadable"), domain.DecisionDeliveryPending, 1, 0, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			f := newDecisionService(t)
+			f.service.store = &resultTestStore{Store: f.store, report: domain.ReportRecord{ID: "rpt_test", SessionID: f.w1, State: domain.ReportDone}, latest: domain.SessionDoneReport{ID: "rpt_test"}}
+			f.service.workspaceSnapshot = func(context.Context, string, []domain.SessionWorktreeRecord) (string, error) { return "v1", nil }
+			input := validRaiseInput()
+			input.ResultReportID = "rpt_test"
+			input.Options = nil
+			call, err := f.service.Raise(ctx, Actor{Session: f.epic}, input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			call, err = f.service.append(ctx, Actor{Surface: domain.RequestSurfaceDesktop}, call.ID, domain.DecisionKindAnswered, domain.DecisionAnsweredPayload{Choice: domain.DecisionChoiceOption, Option: 1, SeenResultRevision: tc.seen})
+			if err != nil {
+				t.Fatal(err)
+			}
+			m := newFakeDecisionMessenger()
+			d := newTestDeliverer(f.store, m, "h_a")
+			captures := 0
+			d.workspaceSnapshot = func(context.Context, string, []domain.SessionWorktreeRecord) (string, error) {
+				captures++
+				return tc.current, tc.captureErr
+			}
+			pending, err := d.RunDue(ctx)
+			got := getDecisionCall(t, f, call.ID)
+			if err != nil || pending != tc.wantPending || got.Delivery != tc.wantDelivery || len(m.messages) != tc.wantMessages || len(m.attempts) != tc.wantMessages || captures != tc.wantCaptures {
+				t.Fatalf("pending=%d delivery=%s messages=%d attempts=%d captures=%d err=%v", pending, got.Delivery, len(m.messages), len(m.attempts), captures, err)
+			}
+			if got.Delivery == domain.DecisionDeliveryState("outdated") {
+				pending, err = d.RunDue(ctx)
+				if err != nil || pending != 0 || len(m.attempts) != 0 {
+					t.Fatalf("retry pending=%d attempts=%d err=%v", pending, len(m.attempts), err)
+				}
+			}
+		})
+	}
+}
+
+func TestRequestChangesAfterOutdatedAcceptance(t *testing.T) {
+	ctx := context.Background()
+	f := newDecisionService(t)
+	f.service.store = &resultTestStore{Store: f.store, report: domain.ReportRecord{ID: "rpt_test", SessionID: f.w1, State: domain.ReportDone}, latest: domain.SessionDoneReport{ID: "rpt_test"}}
+	f.service.workspaceSnapshot = func(context.Context, string, []domain.SessionWorktreeRecord) (string, error) { return "v1", nil }
+	input := validRaiseInput()
+	input.ResultReportID = "rpt_test"
+	input.Options = nil
+	call, err := f.service.Raise(ctx, Actor{Session: f.epic}, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call, err = f.service.Answer(ctx, Actor{Surface: domain.RequestSurfaceDesktop}, call.ID, AnswerInput{Choice: domain.DecisionChoiceOption, Option: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := newFakeDecisionMessenger()
+	d := newTestDeliverer(f.store, m, "h_a")
+	if pending, err := d.RunDue(ctx); err != nil || pending != 0 {
+		t.Fatalf("outdate pending=%d err=%v", pending, err)
+	}
+	call, err = f.service.Answer(ctx, Actor{Surface: domain.RequestSurfaceDesktop}, call.ID, AnswerInput{Choice: domain.DecisionChoiceOption, Option: 2, Note: "Please revise the result."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pending, err := d.RunDue(ctx); err != nil || pending != 0 || len(m.messages) != 1 || m.messages[0].entryID != call.StandingEntryID {
+		t.Fatalf("changes pending=%d messages=%+v err=%v", pending, m.messages, err)
 	}
 }

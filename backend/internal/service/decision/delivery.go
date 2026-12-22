@@ -16,6 +16,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	sessionmanager "github.com/aoagents/agent-orchestrator/backend/internal/session_manager"
+	"github.com/aoagents/agent-orchestrator/backend/internal/workspacesnapshot"
 )
 
 // ErrSessionEnded marks a session that can no longer take a message.
@@ -42,6 +43,8 @@ type FallbackOutcomeAuthorizer interface {
 
 // DeliveryStore is the durable decision-delivery boundary.
 type DeliveryStore interface {
+	ListDecisionEntries(context.Context, string) ([]domain.DecisionEntry, error)
+	ListSessionWorktrees(context.Context, domain.SessionID) ([]domain.SessionWorktreeRecord, error)
 	GetSession(context.Context, domain.SessionID) (domain.SessionRecord, bool, error)
 	ListSessions(context.Context, domain.ProjectID) ([]domain.SessionRecord, error)
 	SetSessionPlanFirstState(context.Context, domain.SessionID, domain.PlanFirstState) (bool, error)
@@ -68,6 +71,8 @@ type DelivererDeps struct {
 
 // Deliverer sends pending standing answers and records their delivery state.
 type Deliverer struct {
+	workspaceSnapshot func(context.Context, string, []domain.SessionWorktreeRecord) (string, error)
+
 	store          DeliveryStore
 	messenger      Messenger
 	hostID         string
@@ -112,7 +117,8 @@ func NewDeliverer(d DelivererDeps) *Deliverer {
 		d.MutationGate = &MutationGate{}
 	}
 	return &Deliverer{
-		store: d.Store, messenger: d.Messenger, hostID: d.HostID,
+		workspaceSnapshot: workspacesnapshot.Capture,
+		store:             d.Store, messenger: d.Messenger, hostID: d.HostID,
 		now: d.Now, newID: d.NewID, retryDelay: d.RetryDelay, attemptTimeout: d.AttemptTimeout, log: d.Log,
 		fallback: d.FallbackAuthorizer, mutationGate: d.MutationGate, wake: make(chan struct{}, 1),
 		waits: make(map[string]*answerWait),
@@ -207,7 +213,7 @@ func (d *Deliverer) RunDue(ctx context.Context) (int, error) {
 }
 
 func (d *Deliverer) deliverCurrent(ctx context.Context, call domain.DecisionCall) (bool, bool) {
-	if isPlanFirstCall(call) {
+	if isPlanFirstCall(call) || call.Raised.Result != nil {
 		unlock, err := d.mutationGate.acquire(ctx, decisionMutationKey(call))
 		if err != nil {
 			d.logFailure(call.ID, "lock current plan answer", err)
@@ -248,9 +254,43 @@ func (d *Deliverer) deliverCurrent(ctx context.Context, call domain.DecisionCall
 			ForEntry: call.StandingEntryID, Status: domain.DecisionDeliveredSuperseded,
 		}), false
 	}
+	if current.Origin != d.hostID || (current.StandingEntryID == call.StandingEntryID && current.Delivery != domain.DecisionDeliveryPending) {
+		return false, false
+	}
 	current.Redelivery = current.Redelivery || call.Redelivery
 	attemptCtx, cancel := context.WithTimeout(ctx, d.attemptTimeout)
 	defer cancel()
+	if current.Raised.Result != nil && current.StandingKind == domain.DecisionKindAnswered && current.Choice == domain.DecisionChoiceOption && current.Option == 1 {
+		entries, err := d.store.ListDecisionEntries(attemptCtx, current.ID)
+		if err != nil {
+			d.logFailure(current.ID, "load standing answer", err)
+			return true, false
+		}
+		var answer domain.DecisionAnsweredPayload
+		found := false
+		for _, entry := range entries {
+			if entry.ID == current.StandingEntryID {
+				found = json.Unmarshal(entry.Payload, &answer) == nil
+				break
+			}
+		}
+		if !found {
+			d.logFailure(current.ID, "load standing answer", errors.New("answer unavailable"))
+			return true, false
+		}
+		var revision string
+		if answer.SeenResultRevision != "" {
+			revision, err = captureResultRevision(attemptCtx, d.store, d.workspaceSnapshot, current.Raised.Result.SessionID)
+		}
+		outdated, err := resultRevisionOutdated(answer.SeenResultRevision, current.Raised.Result.WorkspaceRevision, revision, err)
+		if err != nil {
+			d.logFailure(current.ID, "read result revision", err)
+			return true, false
+		}
+		if outdated {
+			return !d.record(attemptCtx, current, domain.DecisionDeliveredPayload{ForEntry: current.StandingEntryID, Status: domain.DecisionDeliveredOutdated}), false
+		}
+	}
 	return d.deliver(attemptCtx, current)
 }
 

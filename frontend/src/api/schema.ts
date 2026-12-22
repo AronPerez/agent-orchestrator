@@ -9186,6 +9186,7 @@ export interface components {
             note?: string;
             onlyWhileNeedsYou?: boolean;
             option?: number;
+            seenResultRevision?: string;
         };
         AppMemoryResponse: {
             /** @description False when there was no earlier sample to measure against: cpuPercent is unknown, not zero. */
@@ -11814,7 +11815,7 @@ export interface components {
             deliveredTo?: string;
             deliveredToName?: string;
             /** @enum {string} */
-            delivery?: "pending" | "sent" | "no_session";
+            delivery?: "pending" | "sent" | "no_session" | "outdated";
             hostId: string;
             id: string;
             kind?: string;
@@ -11847,6 +11848,7 @@ export interface components {
             reference?: string;
             /** @description The project reserved this kind for the person when the call was raised. */
             reserved?: boolean;
+            result?: components["schemas"]["DecisionResultResponse"];
             retired: boolean;
             standingEntryId?: string;
             /** @enum {string} */
@@ -12024,6 +12026,16 @@ export interface components {
             state: string;
             /** Format: date-time */
             updatedAt: string;
+        };
+        DecisionResultResponse: {
+            evidence?: string;
+            /** @enum {string} */
+            freshness: "current" | "outdated" | "unknown";
+            reportId: string;
+            sessionId: string;
+            sessionName: string;
+            verificationState?: string;
+            workspaceRevision: string;
         };
         DecisionSecretWarning: {
             callId: string;
@@ -13507,7 +13519,7 @@ export interface components {
              * @description Where its message stands once it fired.
              * @enum {string}
              */
-            delivery?: "pending" | "sent" | "no_session";
+            delivery?: "pending" | "sent" | "no_session" | "outdated";
             /** @description The message went to the project's orchestrator because this session had ended. */
             deliveryFallback?: boolean;
             /** Format: date-time */
@@ -13893,6 +13905,7 @@ export interface components {
             prediction?: components["schemas"]["DecisionPredictionPayload"];
             recommendWhy?: string;
             reference?: string;
+            resultReportId?: string;
             title: string;
             /**
              * @description How soon the person is needed. Blocking means all of the session's remaining work depends on the answer. Defaults to can_wait.

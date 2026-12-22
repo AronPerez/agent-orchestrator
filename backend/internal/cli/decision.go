@@ -26,6 +26,8 @@ type decisionLinkAPI struct {
 }
 
 type decisionRaiseAPIRequest struct {
+	ResultReportID string `json:"resultReportId,omitempty"`
+
 	Title     string              `json:"title"`
 	Context   string              `json:"context"`
 	Options   []decisionOptionAPI `json:"options"`
@@ -99,6 +101,8 @@ type decisionDecidedAPI struct {
 }
 
 type decisionCallAPI struct {
+	Result *json.RawMessage `json:"result,omitempty"`
+
 	ID                string              `json:"id"`
 	Link              string              `json:"link"`
 	State             string              `json:"state"`
@@ -198,6 +202,7 @@ type decisionRetireAPIRequest struct {
 
 type decisionRaiseOptions struct {
 	title, context, file, reference string
+	result                          string
 	urgency, kind, why, undo        string
 	recommendWhy                    string
 	options, links                  []string
@@ -255,6 +260,7 @@ func newDecisionRaiseCommand(ctx *commandContext) *cobra.Command {
 		},
 	}
 	f := cmd.Flags()
+	f.StringVar(&opts.result, "result", "", "Report containing the result")
 	f.StringVar(&opts.title, "title", "", "Question to decide")
 	f.StringVar(&opts.context, "context", "", "What the person needs to know")
 	f.StringArrayVar(&opts.options, "option", nil, `Choice as "<label> :: <what it leads to>" (repeatable)`)
@@ -274,7 +280,7 @@ func newDecisionRaiseCommand(ctx *commandContext) *cobra.Command {
 
 func decisionRaiseRequest(cmd *cobra.Command, opts decisionRaiseOptions) (decisionRaiseAPIRequest, error) {
 	if cmd.Flags().Changed("file") {
-		for _, name := range []string{"title", "context", "option", "recommend", "recommend-why", "link", "ref", "urgency", "kind", "would-decide", "why", "undo"} {
+		for _, name := range []string{"result", "title", "context", "option", "recommend", "recommend-why", "link", "ref", "urgency", "kind", "would-decide", "why", "undo"} {
 			if cmd.Flags().Changed(name) {
 				return decisionRaiseAPIRequest{}, usageError{errors.New("usage: --file cannot be combined with the other call flags")}
 			}
@@ -306,6 +312,14 @@ func decisionRaiseRequest(cmd *cobra.Command, opts decisionRaiseOptions) (decisi
 		return request, nil
 	}
 
+	if cmd.Flags().Changed("result") {
+		if strings.TrimSpace(opts.result) == "" {
+			return decisionRaiseAPIRequest{}, usageError{errors.New("usage: --result needs a report id")}
+		}
+		if cmd.Flags().Changed("option") || cmd.Flags().Changed("recommend") || cmd.Flags().Changed("recommend-why") {
+			return decisionRaiseAPIRequest{}, usageError{errors.New("usage: --result sets its own choices; omit --option, --recommend and --recommend-why")}
+		}
+	}
 	options := make([]decisionOptionAPI, len(opts.options))
 	for i, raw := range opts.options {
 		label, consequence, ok := strings.Cut(raw, "::")
@@ -314,10 +328,12 @@ func decisionRaiseRequest(cmd *cobra.Command, opts decisionRaiseOptions) (decisi
 		}
 		options[i] = decisionOptionAPI{Label: strings.TrimSpace(label), Consequence: strings.TrimSpace(consequence)}
 	}
-	if opts.recommend < 1 || opts.recommend > len(options) {
-		return decisionRaiseAPIRequest{}, usageError{errors.New("usage: --recommend takes the position of one of the options")}
+	if !cmd.Flags().Changed("result") {
+		if opts.recommend < 1 || opts.recommend > len(options) {
+			return decisionRaiseAPIRequest{}, usageError{errors.New("usage: --recommend takes the position of one of the options")}
+		}
+		options[opts.recommend-1].Recommended = true
 	}
-	options[opts.recommend-1].Recommended = true
 
 	links, err := parseDecisionLinks(opts.links)
 	if err != nil {
@@ -333,7 +349,7 @@ func decisionRaiseRequest(cmd *cobra.Command, opts decisionRaiseOptions) (decisi
 		return decisionRaiseAPIRequest{}, usageError{errors.New("usage: --urgency is blocking or can-wait")}
 	}
 	request := decisionRaiseAPIRequest{
-		Title: opts.title, Context: opts.context, Options: options, Links: links, Reference: opts.reference,
+		Title: opts.title, Context: opts.context, Options: options, Links: links, Reference: opts.reference, ResultReportID: strings.TrimSpace(opts.result),
 		Urgency: urgency, Kind: strings.TrimSpace(opts.kind), RecommendWhy: opts.recommendWhy,
 	}
 	if cmd.Flags().Changed("would-decide") {
@@ -965,6 +981,9 @@ func writeDecisionCall(w io.Writer, call decisionCallAPI, outcomeOwed bool, mach
 	}
 	if call.Choice != "" {
 		answer := "Chose: " + call.ChosenLabel
+		if call.State == "needs_you" && call.Delivery == "outdated" {
+			answer = "Earlier choice (not in effect): " + call.ChosenLabel
+		}
 		if call.Note != "" {
 			answer += " · Note: " + call.Note
 		}
@@ -1016,7 +1035,11 @@ func writeDecisionDetail(w io.Writer, detail decisionDetailAPIResponse, machines
 		if option.Recommended {
 			recommended = " (recommended)"
 		}
-		if _, err := fmt.Fprintf(w, "  %d. %s%s — %s\n", i+1, option.Label, recommended, option.Consequence); err != nil {
+		consequence := ""
+		if option.Consequence != "" {
+			consequence = " — " + option.Consequence
+		}
+		if _, err := fmt.Fprintf(w, "  %d. %s%s%s\n", i+1, option.Label, recommended, consequence); err != nil {
 			return err
 		}
 		if option.Recommended && call.RecommendWhy != "" {
@@ -1033,6 +1056,14 @@ func writeDecisionDetail(w io.Writer, detail decisionDetailAPIResponse, machines
 			return err
 		}
 	}
+	optionLine := fmt.Sprintf("Option: %d", call.Option)
+	if call.Result != nil && call.Option == 0 {
+		optionLine = ""
+	}
+	choiceLabel := "Choice: "
+	if call.State == "needs_you" && call.Delivery == "outdated" {
+		choiceLabel = "Earlier choice (not in effect): "
+	}
 	lines := []string{
 		"Reference: " + call.Reference,
 		"Project: " + joinNamedID(call.ProjectName, call.ProjectID),
@@ -1041,8 +1072,8 @@ func writeDecisionDetail(w io.Writer, detail decisionDetailAPIResponse, machines
 		"Machine: " + call.MachineLabel,
 		"Owner: " + joinNamedID(call.OwnerSessionName, call.OwnerSessionID),
 		"Raised: " + formatDecisionTime(&call.RaisedAt),
-		"Choice: " + call.Choice,
-		fmt.Sprintf("Option: %d", call.Option),
+		choiceLabel + call.Choice,
+		optionLine,
 		"Chosen label: " + call.ChosenLabel,
 		"Note: " + call.Note,
 		"Answered: " + formatDecisionTime(call.AnsweredAt),
@@ -1075,6 +1106,9 @@ func writeDecisionDetail(w io.Writer, detail decisionDetailAPIResponse, machines
 		}
 	}
 	for _, line := range lines {
+		if line == "" {
+			continue
+		}
 		if _, err := fmt.Fprintln(w, line); err != nil {
 			return err
 		}

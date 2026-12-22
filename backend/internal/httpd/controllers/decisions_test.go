@@ -758,3 +758,19 @@ func TestDecisionsAPI_SessionEndedCloseCarriesItsReason(t *testing.T) {
 		t.Fatalf("history reasons = %v", reasons)
 	}
 }
+
+func TestDecisionsAPI_ResultFields(t *testing.T) {
+	call := sampleDecisionCall()
+	call.Raised.Result = &domain.DecisionResult{SessionID: "worker", SessionName: "Worker", ReportID: "rpt_test", WorkspaceRevision: "v1"}
+	call.ResultFreshness = "current"
+	svc := &fakeDecisionService{call: &call}
+	srv := newDecisionServer(t, svc)
+	body, status := decisionRequest(t, srv, http.MethodPost, "/api/v1/decisions", `{"title":"Review?","context":"Done","options":[],"resultReportId":"rpt_test"}`, "w-1")
+	if status != http.StatusCreated || svc.raise.ResultReportID != "rpt_test" || !strings.Contains(string(body), `"freshness":"current"`) {
+		t.Fatalf("raise status=%d body=%s input=%+v", status, body, svc.raise)
+	}
+	_, status = decisionRequest(t, srv, http.MethodPost, "/api/v1/decisions/dec_1/answer", `{"choice":"option","option":1,"seenResultRevision":"v1"}`, "")
+	if status != http.StatusOK || svc.answer.SeenResultRevision != "v1" {
+		t.Fatalf("answer status=%d input=%+v", status, svc.answer)
+	}
+}

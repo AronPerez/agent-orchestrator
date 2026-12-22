@@ -27825,6 +27825,8 @@ components:
           type: boolean
         option:
           type: integer
+        seenResultRevision:
+          type: string
       required:
       - choice
       type: object
@@ -34320,6 +34322,7 @@ components:
           - pending
           - sent
           - no_session
+          - outdated
           type: string
         hostId:
           type: string
@@ -34388,6 +34391,8 @@ components:
           description: The project reserved this kind for the person when the call
             was raised.
           type: boolean
+        result:
+          $ref: '#/components/schemas/DecisionResultResponse'
         retired:
           type: boolean
         standingEntryId:
@@ -34843,6 +34848,33 @@ components:
       - entries
       - stagedAt
       - updatedAt
+      type: object
+    DecisionResultResponse:
+      properties:
+        evidence:
+          type: string
+        freshness:
+          enum:
+          - current
+          - outdated
+          - unknown
+          type: string
+        reportId:
+          type: string
+        sessionId:
+          type: string
+        sessionName:
+          type: string
+        verificationState:
+          type: string
+        workspaceRevision:
+          type: string
+      required:
+      - sessionId
+      - sessionName
+      - reportId
+      - workspaceRevision
+      - freshness
       type: object
     DecisionSecretWarning:
       properties:
@@ -38680,6 +38712,7 @@ components:
           - pending
           - sent
           - no_session
+          - outdated
           type: string
         deliveryFallback:
           description: The message went to the project's orchestrator because this
@@ -39628,6 +39661,8 @@ components:
           type: string
         reference:
           maxLength: 64
+          type: string
+        resultReportId:
           type: string
         title:
           maxLength: 120

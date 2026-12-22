@@ -55,6 +55,9 @@ func validateRaiseSecrets(p DecisionRaisedPayload) error {
 	for _, l := range p.Links {
 		fields = append(fields, l.Label, l.URL)
 	}
+	if p.Result != nil {
+		fields = append(fields, string(p.Result.SessionID), p.Result.SessionName, p.Result.ReportID, p.Result.WorkspaceRevision, p.Result.Evidence, string(p.Result.VerificationState))
+	}
 	if p.Prediction != nil {
 		fields = append(fields, p.Prediction.Why, p.Prediction.Undo)
 	}

@@ -878,3 +878,62 @@ func TestDecisionListStillOwesTheOutcomeOfACallClosedBecauseItsSessionEnded(t *t
 		t.Errorf("a call with a real outcome still asks for one:\n%s", out)
 	}
 }
+
+func TestDecisionRaiseResultLetsServiceSetChoices(t *testing.T) {
+	t.Setenv("AO_SESSION_ID", "w-1")
+	var got decisionRaiseAPIRequest
+	deps := decisionCLIServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/decisions" {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Error(err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_, _ = io.WriteString(w, `{"id":"dec_1","link":"ao://decisions/dec_1"}`)
+	}))
+	_, _, err := executeCLI(t, deps, "decision", "raise", "--title", "Review the result?", "--context", "A worker finished.", "--result", "rpt_test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ResultReportID != "rpt_test" || len(got.Options) != 0 {
+		t.Fatalf("request=%+v", got)
+	}
+}
+
+func TestDecisionReturnedAnswerIsEarlier(t *testing.T) {
+	call := decisionCallAPI{ID: "dec_1", State: "needs_you", StateLabel: "Needs you", Choice: "option", ChosenLabel: "Accept result", Delivery: "outdated"}
+	var out strings.Builder
+	if err := writeDecisionCall(&out, call, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "Earlier choice (not in effect): Accept result") || strings.Contains(out.String(), "  Chose:") {
+		t.Fatalf("output=%q", out.String())
+	}
+}
+
+func TestDecisionResultShowOmitsEmptyConsequence(t *testing.T) {
+	var call decisionCallAPI
+	if err := json.Unmarshal([]byte(`{"id":"dec_1","state":"needs_you","stateLabel":"Needs you","result":{},"options":[{"label":"Accept result","consequence":"Accepting this result won't merge it."},{"label":"Request changes","consequence":""}]}`), &call); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	if err := writeDecisionDetail(&out, decisionDetailAPIResponse{Call: call}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), "Request changes —") || strings.Contains(out.String(), "Option: 0") || !strings.Contains(out.String(), "2. Request changes\n") {
+		t.Fatalf("output=%q", out.String())
+	}
+}
+
+func TestDecisionRaiseResultRejectsChoiceFlags(t *testing.T) {
+	for _, flag := range [][]string{{"--option", "X :: Y"}, {"--recommend", "1"}, {"--recommend-why", "why"}} {
+		args := append([]string{"decision", "raise", "--title", "Review?", "--context", "Done", "--result", "rpt_test"}, flag...)
+		_, _, err := executeCLI(t, Deps{}, args...)
+		if err == nil || ExitCode(err) != 2 || !strings.Contains(err.Error(), "--result") {
+			t.Fatalf("%v: error=%v", flag, err)
+		}
+	}
+}

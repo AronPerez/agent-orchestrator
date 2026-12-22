@@ -89,7 +89,7 @@ func (c *DecisionsController) raise(w http.ResponseWriter, r *http.Request) {
 		links[i] = domain.DecisionLink{Label: link.Label, URL: link.URL}
 	}
 	input := decisionsvc.RaiseInput{
-		Title: req.Title, Context: req.Context, Options: options, Links: links, Reference: req.Reference,
+		Title: req.Title, Context: req.Context, Options: options, Links: links, Reference: req.Reference, ResultReportID: req.ResultReportID,
 		Urgency: req.Urgency, Kind: req.Kind, RecommendWhy: req.RecommendWhy,
 	}
 	if req.Prediction != nil {
@@ -323,7 +323,7 @@ func (c *DecisionsController) answer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	call, err := c.Svc.Answer(r.Context(), decisionActor(r), chi.URLParam(r, "id"), decisionsvc.AnswerInput{
-		Choice: req.Choice, Option: req.Option, Note: req.Note, OnlyWhileNeedsYou: req.OnlyWhileNeedsYou,
+		Choice: req.Choice, Option: req.Option, Note: req.Note, OnlyWhileNeedsYou: req.OnlyWhileNeedsYou, SeenResultRevision: req.SeenResultRevision,
 		// A header, not a body field: daemons that predate it ignore an unknown
 		// header but would reject an unknown body field.
 		IdempotencyKey: strings.TrimSpace(r.Header.Get("Idempotency-Key")),
@@ -448,6 +448,13 @@ func decisionCallResponse(call domain.DecisionCall) DecisionCallResponse {
 		ChangedAfterClose: call.ChangedAfterClose,
 		Urgency:           call.Raised.EffectiveUrgency(), Kind: string(call.Raised.Kind),
 		Reserved: call.Raised.Reserved, AutonomyMode: string(call.Raised.AutonomyMode),
+	}
+	if result := call.Raised.Result; result != nil {
+		freshness := call.ResultFreshness
+		if freshness == "" {
+			freshness = "unknown"
+		}
+		response.Result = &DecisionResultResponse{SessionID: string(result.SessionID), SessionName: result.SessionName, ReportID: result.ReportID, WorkspaceRevision: result.WorkspaceRevision, Evidence: result.Evidence, VerificationState: string(result.VerificationState), Freshness: freshness}
 	}
 	if kind, ok := domain.LookupDecisionKind(string(call.Raised.Kind)); ok {
 		response.KindLabel = kind.Label

@@ -12,6 +12,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/apierr"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/sqlitetest"
+	"github.com/aoagents/agent-orchestrator/backend/internal/workspacesnapshot"
 )
 
 type decisionServiceFixture struct {
@@ -376,4 +377,166 @@ func callIDs(calls []domain.DecisionCall) string {
 		result += call.ID
 	}
 	return result
+}
+
+func TestResultRevisionComparison(t *testing.T) {
+	for _, tc := range []struct {
+		name, seen, stored, current string
+		captureErr                  error
+		outdated, failed            bool
+	}{
+		{"matching", "v1", "v1", "v1", nil, false, false},
+		{"different seen", "v2", "v1", "v1", nil, true, false},
+		{"changed workspace", "v1", "v1", "v2", nil, true, false},
+		{"missing seen", "", "v1", "", errors.New("unreadable"), true, false},
+		{"unreadable", "v1", "v1", "", errors.New("unreadable"), false, true},
+		{"dirty", "v1", "v1", "", fmt.Errorf("wrapped: %w", workspacesnapshot.ErrDirty), true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := resultRevisionOutdated(tc.seen, tc.stored, tc.current, tc.captureErr)
+			if got != tc.outdated || (err != nil) != tc.failed {
+				t.Fatalf("outdated=%t err=%v", got, err)
+			}
+		})
+	}
+}
+
+type resultTestStore struct {
+	Store
+	report domain.ReportRecord
+	latest domain.SessionDoneReport
+}
+
+func (s *resultTestStore) GetReport(_ context.Context, id string) (domain.ReportRecord, bool, error) {
+	return s.report, s.report.ID == id, nil
+}
+
+func (s *resultTestStore) ListLatestDoneReportsForSessions(_ context.Context, ids []domain.SessionID) (map[domain.SessionID]domain.SessionDoneReport, error) {
+	return map[domain.SessionID]domain.SessionDoneReport{ids[0]: s.latest}, nil
+}
+
+func TestResultRaiseAndAnswer(t *testing.T) {
+	ctx := context.Background()
+	f := newDecisionService(t)
+	f.service.store = &resultTestStore{Store: f.store, report: domain.ReportRecord{ID: "rpt_test", SessionID: f.w1, State: domain.ReportDone}, latest: domain.SessionDoneReport{ID: "rpt_test"}}
+	current := "revision-one"
+	f.service.workspaceSnapshot = func(context.Context, string, []domain.SessionWorktreeRecord) (string, error) { return current, nil }
+	input := validRaiseInput()
+	input.ResultReportID = "rpt_test"
+	input.Options = nil
+	call, err := f.service.Raise(ctx, Actor{Session: f.epic}, input)
+	if err != nil || call.Raised.Result == nil || call.Raised.Result.WorkspaceRevision != current || call.Raised.Result.SessionID != f.w1 {
+		t.Fatalf("raise: %+v err=%v", call.Raised.Result, err)
+	}
+	answer := AnswerInput{Choice: domain.DecisionChoiceOption, Option: 1, SeenResultRevision: current, IdempotencyKey: "same-request"}
+	answered, err := f.service.Answer(ctx, Actor{Surface: domain.RequestSurfaceDesktop}, call.ID, answer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current = "revision-two"
+	replayed, err := f.service.Answer(ctx, Actor{Surface: domain.RequestSurfaceDesktop}, call.ID, answer)
+	if err != nil || replayed.StandingEntryID != answered.StandingEntryID {
+		t.Fatalf("replay=%+v err=%v", replayed, err)
+	}
+	answer.IdempotencyKey = "different-request"
+	if _, err = f.service.Answer(ctx, Actor{Surface: domain.RequestSurfaceDesktop}, call.ID, answer); apiCode(err) != "DECISION_RESULT_OUTDATED" {
+		t.Fatalf("changed error=%v", err)
+	}
+	answer.SeenResultRevision = ""
+	if _, err = f.service.Answer(ctx, Actor{Surface: domain.RequestSurfaceDesktop}, call.ID, answer); err != nil {
+		t.Fatalf("missing seen: %v", err)
+	}
+}
+
+func TestResultFreshnessOnReadsAndWrites(t *testing.T) {
+	ctx := context.Background()
+	f := newDecisionService(t)
+	f.service.store = &resultTestStore{Store: f.store, report: domain.ReportRecord{ID: "rpt_test", SessionID: f.w1, State: domain.ReportDone}, latest: domain.SessionDoneReport{ID: "rpt_test"}}
+	current := "v1"
+	f.service.workspaceSnapshot = func(context.Context, string, []domain.SessionWorktreeRecord) (string, error) { return current, nil }
+	input := validRaiseInput()
+	input.ResultReportID = "rpt_test"
+	input.Options = nil
+	call, err := f.service.Raise(ctx, Actor{Session: f.epic}, input)
+	if err != nil || call.ResultFreshness != "current" {
+		t.Fatalf("raise freshness=%q err=%v", call.ResultFreshness, err)
+	}
+	current = "v2"
+	detail, err := f.service.Get(ctx, call.ID)
+	if err != nil || detail.Call.ResultFreshness != "outdated" {
+		t.Fatalf("read freshness=%q err=%v", detail.Call.ResultFreshness, err)
+	}
+	f.service.hostID = "remote"
+	detail, err = f.service.Get(ctx, call.ID)
+	if err != nil || detail.Call.ResultFreshness != "unknown" {
+		t.Fatalf("remote freshness=%q err=%v", detail.Call.ResultFreshness, err)
+	}
+}
+
+func TestResultRaiseRequiresVerifiedRevision(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		verification *domain.ReportVerification
+		current      string
+		captureErr   error
+		wantCode     string
+	}{
+		{"matching", &domain.ReportVerification{State: domain.ReportVerificationPassed, WorkspaceRevision: "v1"}, "v1", nil, ""},
+		{"different", &domain.ReportVerification{State: domain.ReportVerificationPassed, WorkspaceRevision: "v1"}, "v2", nil, "DECISION_RESULT_INVALID"},
+		{"unknown verified revision", &domain.ReportVerification{State: domain.ReportVerificationPassed}, "v1", nil, "DECISION_RESULT_INVALID"},
+		{"dirty", &domain.ReportVerification{State: domain.ReportVerificationPassed, WorkspaceRevision: "v1"}, "", workspacesnapshot.ErrDirty, "DECISION_RESULT_INVALID"},
+		{"no verification", nil, "v1", nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newDecisionService(t)
+			f.service.store = &resultTestStore{Store: f.store, report: domain.ReportRecord{ID: "rpt_test", SessionID: f.w1, State: domain.ReportDone, Verification: tc.verification}, latest: domain.SessionDoneReport{ID: "rpt_test"}}
+			f.service.workspaceSnapshot = func(context.Context, string, []domain.SessionWorktreeRecord) (string, error) {
+				return tc.current, tc.captureErr
+			}
+			input := validRaiseInput()
+			input.ResultReportID = "rpt_test"
+			input.Options = nil
+			call, err := f.service.Raise(context.Background(), Actor{Session: f.epic}, input)
+			if apiCode(err) != tc.wantCode {
+				t.Fatalf("error=%v code=%q, want %q", err, apiCode(err), tc.wantCode)
+			}
+			if err == nil && (call.Raised.Result == nil || call.Raised.Result.WorkspaceRevision != tc.current || (tc.verification == nil && (call.Raised.Result.VerificationState != "" || call.Raised.Result.Evidence != ""))) {
+				t.Fatalf("result=%+v", call.Raised.Result)
+			}
+		})
+	}
+}
+
+func TestResultRaiseRejectsCallerOptions(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		options   []domain.DecisionOption
+		why       string
+		wantError bool
+	}{
+		{"empty", nil, "", false},
+		{"different options", validRaiseInput().Options, "", true},
+		{"matching options", []domain.DecisionOption{{Label: "Accept result", Consequence: "Accepting this result won't merge it."}, {Label: "Request changes"}}, "", true},
+		{"reason", nil, "Use this", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newDecisionService(t)
+			f.service.store = &resultTestStore{Store: f.store, report: domain.ReportRecord{ID: "rpt_test", SessionID: f.w1, State: domain.ReportDone}, latest: domain.SessionDoneReport{ID: "rpt_test"}}
+			f.service.workspaceSnapshot = func(context.Context, string, []domain.SessionWorktreeRecord) (string, error) { return "v1", nil }
+			input := validRaiseInput()
+			input.ResultReportID = "rpt_test"
+			input.Options = tc.options
+			input.RecommendWhy = tc.why
+			call, err := f.service.Raise(context.Background(), Actor{Session: f.epic}, input)
+			if tc.wantError {
+				if apiCode(err) != "DECISION_INVALID" || len(*f.appended) != 0 {
+					t.Fatalf("error=%v appended=%v", err, *f.appended)
+				}
+				return
+			}
+			if err != nil || len(call.Raised.Options) != 2 || call.Raised.Options[0].Recommended || call.Raised.Options[1].Recommended || call.Raised.Options[1].Consequence != "" {
+				t.Fatalf("call=%+v err=%v", call, err)
+			}
+		})
+	}
 }
