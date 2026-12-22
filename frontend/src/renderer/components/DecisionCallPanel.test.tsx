@@ -716,10 +716,10 @@ describe("DecisionCallPanel", () => {
 			expect(note).toHaveAccessibleDescription("Describe the changes you want.");
 			await userEvent.type(note, "Split the migration first");
 			await userEvent.click(screen.getByRole("button", { name: "Choose: Approve with changes" }));
-			expect(postMock).toHaveBeenCalledWith("/api/v1/decisions/{id}/answer", {
+			await vi.waitFor(() => expect(postMock).toHaveBeenCalledWith("/api/v1/decisions/{id}/answer", {
 				params: { path: { id: "dec_1" }, header: { "Idempotency-Key": expect.stringMatching(/^ans_/) } },
 				body: { choice: "option", option: 2, note: "Split the migration first" },
-			});
+			}));
 		});
 
 		it("changes a standing pick only when asked to, and explains it reaches the session as an update", async () => {
