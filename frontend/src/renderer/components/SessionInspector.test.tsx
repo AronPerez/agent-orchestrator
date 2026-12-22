@@ -3289,6 +3289,24 @@ describe("SessionInspector PR section", () => {
     expect(postCallsFor("/api/v1/sessions/{sessionId}/stop-turn")).toHaveLength(0);
   });
 
+  it("renders markup-like session titles as literal text", async () => {
+    const title = "Fix <b>login</b> & <branch>x</branch>";
+    renderWithQuery(<SessionInspector session={session([], { mode: "tui", title, activity: { state: "active", lastActivityAt: "2026-06-15T10:00:00Z" } })} />);
+    const target = await screen.findByText((_, element) => element?.tagName === "P" && element.textContent === `Only ${title} · sess-1 on feat/ns.`);
+    expect(target.querySelector("b")).toBeNull();
+    expect(within(target).getByText("feat/ns")).toHaveClass("font-mono");
+    await userEvent.click(screen.getByRole("button", { name: "Stop turn…" }));
+    expect(screen.getByRole("dialog", { name: `Stop the current turn for ${title} · sess-1?` })).toBeInTheDocument();
+  });
+
+  it("renders markup-like names literally without a branch", async () => {
+    const title = "Fix <b>login</b> & <branch>x</branch>";
+    renderWithQuery(<SessionInspector session={session([], { mode: "tui", title, branch: undefined, activity: { state: "active", lastActivityAt: "2026-06-15T10:00:00Z" } })} />);
+    expect(await screen.findByText(`Only ${title} · sess-1.`)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Stop turn…" }));
+    expect(screen.getByRole("dialog", { name: `Stop the current turn for ${title} · sess-1?` })).toBeInTheDocument();
+  });
+
   it("uses the ID alone when the session has no title", async () => {
     renderWithQuery(<SessionInspector session={session([], { mode: "tui", title: "", activity: { state: "active", lastActivityAt: "2026-06-15T10:00:00Z" } })} />);
     expect(await screen.findByText((_, element) => element?.tagName === "P" && element.textContent === "Only sess-1 on feat/ns.")).toBeInTheDocument();

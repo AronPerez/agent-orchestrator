@@ -13,7 +13,7 @@ test("the inspector confirms which turn to stop", async ({ page }) => {
 	});
 	await page.goto("/#/projects/fake-proj/sessions/worker-stop");
 	const inspector = await openInspector(page);
-	await expect(inspector.getByText("Only Review changes · worker-stop on", { exact: false })).toBeVisible();
+	await expect(inspector.locator("p").filter({ hasText: "Only Review changes · worker-stop on feature/review." })).toBeVisible();
 	await inspector.getByRole("button", { name: "Stop turn…" }).click();
 	const dialog = page.getByRole("dialog", { name: "Stop the current turn for Review changes · worker-stop?" });
 	await expect(dialog.getByText("Files and conversation stay. Descendant shutdown is unconfirmed.")).toBeVisible();
@@ -61,6 +61,9 @@ test("long turn details keep both actions visible and restore focus", async ({ p
 	await expect.poll(() => header.evaluate((element) => element.scrollHeight > element.clientHeight)).toBe(true);
 	await page.keyboard.press("Shift+Tab");
 	await expect(header).toBeFocused();
+	const scrollBefore = await header.evaluate((element) => element.scrollTop);
+	await page.keyboard.press("PageDown");
+	await expect.poll(() => header.evaluate((element) => element.scrollTop)).toBeGreaterThan(scrollBefore);
 	await expect(cancel).toBeInViewport();
 	await expect(confirm).toBeInViewport();
 	const goal = dialog.getByText("Long goal ".repeat(100).trim(), { exact: true });

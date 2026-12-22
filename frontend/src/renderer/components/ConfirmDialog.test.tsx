@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, test, vi } from "vitest";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -90,10 +90,30 @@ test("keeps the default header classes and opts into a scrollable header", () =>
 	const title = screen.getByRole("heading", { name: "Long title" });
 	const header = title.parentElement;
 	expect(header).toHaveClass("shrink-0");
+	expect(header).not.toHaveAttribute("tabindex");
 	expect(header).not.toHaveClass("overflow-y-auto");
 	expect(title).not.toHaveClass("wrap-anywhere");
 	rerender(<ConfirmDialog {...props} scrollableHeader />);
 	expect(header).toHaveClass("min-h-0", "overflow-y-auto", "settings-thin-scrollbar");
 	expect(header).not.toHaveClass("shrink-0");
+	expect(header).not.toHaveAttribute("tabindex");
 	expect(title).toHaveClass("wrap-anywhere");
+});
+
+
+test("makes an overflowing opt-in header keyboard reachable", () => {
+	const onResize: ResizeObserverCallback[] = [];
+	vi.stubGlobal("ResizeObserver", class {
+		constructor(callback: ResizeObserverCallback) { onResize.push(callback); }
+		observe() {}
+		disconnect() {}
+	});
+	try {
+		render(<ConfirmDialog open scrollableHeader title="Details" description="More" confirmLabel="Confirm" onConfirm={vi.fn()} onOpenChange={vi.fn()} />);
+		const header = screen.getByRole("heading", { name: "Details" }).parentElement!;
+		Object.defineProperty(header, "scrollHeight", { configurable: true, value: 200 });
+		Object.defineProperty(header, "clientHeight", { configurable: true, value: 100 });
+		act(() => { for (const callback of onResize) callback([], {} as ResizeObserver); });
+		expect(header).toHaveAttribute("tabindex", "0");
+	} finally { vi.unstubAllGlobals(); }
 });
