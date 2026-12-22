@@ -807,3 +807,40 @@ func TestDecisionsAPI_ResultOutdatedReason(t *testing.T) {
 		})
 	}
 }
+
+func TestDecisionsAPI_ResultRepositoryCommits(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		stored, current []domain.WorkspaceRepositoryCommit
+	}{
+		{"both", []domain.WorkspaceRepositoryCommit{{Name: "app", Commit: "abc"}}, []domain.WorkspaceRepositoryCommit{{Name: "app", Commit: "def"}}},
+		{"stored only", []domain.WorkspaceRepositoryCommit{{Name: "app", Commit: "abc"}}, nil},
+		{"older result", nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			call := sampleDecisionCall()
+			call.Raised.Result = &domain.DecisionResult{WorkspaceRevision: "v1", Repositories: tc.stored}
+			call.ResultCurrentRepositories = tc.current
+			srv := newDecisionServer(t, &fakeDecisionService{call: &call})
+			body, status := decisionRequest(t, srv, http.MethodGet, "/api/v1/decisions/dec_1", "", "")
+			var response struct {
+				Call struct {
+					Result map[string]json.RawMessage `json:"result"`
+				} `json:"call"`
+			}
+			if status != http.StatusOK || json.Unmarshal(body, &response) != nil {
+				t.Fatalf("status=%d body=%s", status, body)
+			}
+			for _, field := range []struct {
+				name     string
+				expected []domain.WorkspaceRepositoryCommit
+			}{{"repositories", tc.stored}, {"currentRepositories", tc.current}} {
+				var got []domain.WorkspaceRepositoryCommit
+				raw, present := response.Call.Result[field.name]
+				if present != (len(field.expected) > 0) || (present && (json.Unmarshal(raw, &got) != nil || !reflect.DeepEqual(got, field.expected))) {
+					t.Fatalf("%s=%s, want %+v", field.name, raw, field.expected)
+				}
+			}
+		})
+	}
+}

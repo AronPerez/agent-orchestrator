@@ -34868,6 +34868,10 @@ components:
       type: object
     DecisionResultResponse:
       properties:
+        currentRepositories:
+          items:
+            $ref: '#/components/schemas/WorkspaceRepositoryCommit'
+          type: array
         evidence:
           type: string
         freshness:
@@ -34878,6 +34882,10 @@ components:
           type: string
         reportId:
           type: string
+        repositories:
+          items:
+            $ref: '#/components/schemas/WorkspaceRepositoryCommit'
+          type: array
         sessionId:
           type: string
         sessionName:
@@ -46482,6 +46490,16 @@ components:
           items:
             type: string
           type: array
+      type: object
+    WorkspaceRepositoryCommit:
+      properties:
+        commit:
+          type: string
+        name:
+          type: string
+      required:
+      - name
+      - commit
       type: object
     WorkspaceSummary:
       properties:

@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -470,6 +472,65 @@ func TestResultFreshnessOnReadsAndWrites(t *testing.T) {
 	detail, err = f.service.Get(ctx, call.ID)
 	if err != nil || detail.Call.ResultFreshness != "unknown" {
 		t.Fatalf("remote freshness=%q err=%v", detail.Call.ResultFreshness, err)
+	}
+}
+
+func TestResultRepositoryCommitsSurviveSyncAndRemainIndependent(t *testing.T) {
+	ctx := context.Background()
+	f := newDecisionService(t)
+	f.service.store = &resultTestStore{Store: f.store, report: domain.ReportRecord{ID: "rpt_test", SessionID: f.w1, State: domain.ReportDone}, latest: domain.SessionDoneReport{ID: "rpt_test"}}
+	reviewed := []domain.WorkspaceRepositoryCommit{{Name: "app", Commit: "abc123"}, {Name: "lib", Commit: "def456"}}
+	current, fresh := "v1", reviewed
+	f.service.workspaceSnapshotDetails = func(context.Context, string, []domain.SessionWorktreeRecord) (string, []domain.WorkspaceRepositoryCommit, error) {
+		return current, fresh, nil
+	}
+	input := validRaiseInput()
+	input.ResultReportID, input.Options = "rpt_test", nil
+	call, err := f.service.Raise(ctx, Actor{Session: f.epic}, input)
+	if err != nil || !reflect.DeepEqual(call.Raised.Result.Repositories, reviewed) || !reflect.DeepEqual(call.ResultCurrentRepositories, reviewed) {
+		t.Fatalf("raise=%+v err=%v", call, err)
+	}
+	b := linkToFixture(t, f)
+	b.sync(t)
+	remote, err := b.service.Get(ctx, call.ID)
+	if err != nil || !reflect.DeepEqual(remote.Call.Raised.Result.Repositories, reviewed) || len(remote.Call.ResultCurrentRepositories) != 0 {
+		t.Fatalf("synced=%+v err=%v", remote.Call, err)
+	}
+	fresh = nil
+	for _, tc := range []struct{ revision, freshness string }{{"v1", "current"}, {"v2", "outdated"}} {
+		current = tc.revision
+		detail, err := f.service.Get(ctx, call.ID)
+		if err != nil || detail.Call.ResultFreshness != tc.freshness || !reflect.DeepEqual(detail.Call.Raised.Result.Repositories, reviewed) || len(detail.Call.ResultCurrentRepositories) != 0 {
+			t.Fatalf("read=%+v err=%v", detail.Call, err)
+		}
+	}
+}
+
+func TestResultRepositoryListDoesNotMakeRaiseTooLarge(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		evidence string
+		wantCode string
+	}{
+		{"list only", "", ""},
+		{"result still too large", strings.Repeat("x", domain.MaxDecisionSyncPayloadBytes), "DECISION_INVALID"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newDecisionService(t)
+			f.service.store = &resultTestStore{Store: f.store, report: domain.ReportRecord{ID: "rpt_test", SessionID: f.w1, State: domain.ReportDone, Verification: &domain.ReportVerification{WorkspaceRevision: "v1", Evidence: tc.evidence}}, latest: domain.SessionDoneReport{ID: "rpt_test"}}
+			f.service.workspaceSnapshotDetails = func(context.Context, string, []domain.SessionWorktreeRecord) (string, []domain.WorkspaceRepositoryCommit, error) {
+				return "v1", []domain.WorkspaceRepositoryCommit{{Name: strings.Repeat("r", domain.MaxDecisionSyncPayloadBytes), Commit: "abc"}}, nil
+			}
+			input := validRaiseInput()
+			input.ResultReportID, input.Options = "rpt_test", nil
+			call, err := f.service.Raise(context.Background(), Actor{Session: f.epic}, input)
+			if apiCode(err) != tc.wantCode {
+				t.Fatalf("error=%v want code=%q", err, tc.wantCode)
+			}
+			if err == nil && (call.Raised.Result.WorkspaceRevision != "v1" || len(call.Raised.Result.Repositories) != 0 || call.ResultFreshness != "current") {
+				t.Fatalf("call=%+v", call)
+			}
+		})
 	}
 }
 

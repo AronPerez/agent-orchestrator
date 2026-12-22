@@ -57,6 +57,9 @@ func validateRaiseSecrets(p DecisionRaisedPayload) error {
 	}
 	if p.Result != nil {
 		fields = append(fields, string(p.Result.SessionID), p.Result.SessionName, p.Result.ReportID, p.Result.WorkspaceRevision, p.Result.Evidence, string(p.Result.VerificationState))
+		for _, repo := range p.Result.Repositories {
+			fields = append(fields, repo.Name, repo.Commit)
+		}
 	}
 	if p.Prediction != nil {
 		fields = append(fields, p.Prediction.Why, p.Prediction.Undo)

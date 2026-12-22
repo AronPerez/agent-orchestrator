@@ -457,7 +457,7 @@ func decisionCallResponse(call domain.DecisionCall) DecisionCallResponse {
 		if freshness == "" {
 			freshness = "unknown"
 		}
-		response.Result = &DecisionResultResponse{SessionID: string(result.SessionID), SessionName: result.SessionName, ReportID: result.ReportID, WorkspaceRevision: result.WorkspaceRevision, Evidence: result.Evidence, VerificationState: string(result.VerificationState), Freshness: freshness}
+		response.Result = &DecisionResultResponse{SessionID: string(result.SessionID), SessionName: result.SessionName, ReportID: result.ReportID, WorkspaceRevision: result.WorkspaceRevision, Evidence: result.Evidence, VerificationState: string(result.VerificationState), Freshness: freshness, Repositories: result.Repositories, CurrentRepositories: call.ResultCurrentRepositories}
 	}
 	if kind, ok := domain.LookupDecisionKind(string(call.Raised.Kind)); ok {
 		response.KindLabel = kind.Label

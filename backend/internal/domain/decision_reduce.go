@@ -56,9 +56,10 @@ const (
 
 // DecisionCall is the read model reduced from a call's immutable entries.
 type DecisionCall struct {
-	ResultFreshness      string     `json:"-"`
-	ResultOutdatedReason string     `json:"_resultOutdatedReason,omitempty"`
-	ResultOutdatedAt     *time.Time `json:"_resultOutdatedAt,omitempty"`
+	ResultFreshness           string                      `json:"-"`
+	ResultCurrentRepositories []WorkspaceRepositoryCommit `json:"-"`
+	ResultOutdatedReason      string                      `json:"_resultOutdatedReason,omitempty"`
+	ResultOutdatedAt          *time.Time                  `json:"_resultOutdatedAt,omitempty"`
 
 	ID              string                `json:"id"`
 	Origin          string                `json:"origin"`

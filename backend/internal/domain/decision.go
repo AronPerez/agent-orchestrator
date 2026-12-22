@@ -171,14 +171,21 @@ type DecisionPageRef struct {
 	Size        int64  `json:"size"`
 }
 
+// WorkspaceRepositoryCommit identifies one repository's captured commit.
+type WorkspaceRepositoryCommit struct {
+	Name   string `json:"name"`
+	Commit string `json:"commit"`
+}
+
 // DecisionResult identifies the completed work presented for a decision.
 type DecisionResult struct {
-	SessionID         SessionID               `json:"sessionId"`
-	SessionName       string                  `json:"sessionName"`
-	ReportID          string                  `json:"reportId"`
-	WorkspaceRevision string                  `json:"workspaceRevision"`
-	Evidence          string                  `json:"evidence,omitempty"`
-	VerificationState ReportVerificationState `json:"verificationState,omitempty"`
+	SessionID         SessionID                   `json:"sessionId"`
+	SessionName       string                      `json:"sessionName"`
+	ReportID          string                      `json:"reportId"`
+	WorkspaceRevision string                      `json:"workspaceRevision"`
+	Repositories      []WorkspaceRepositoryCommit `json:"repositories,omitempty"`
+	Evidence          string                      `json:"evidence,omitempty"`
+	VerificationState ReportVerificationState     `json:"verificationState,omitempty"`
 }
 
 // DecisionRaisedPayload is the complete question recorded by a raised entry.

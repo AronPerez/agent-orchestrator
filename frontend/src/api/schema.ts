@@ -12030,10 +12030,12 @@ export interface components {
             updatedAt: string;
         };
         DecisionResultResponse: {
+            currentRepositories?: components["schemas"]["WorkspaceRepositoryCommit"][];
             evidence?: string;
             /** @enum {string} */
             freshness: "current" | "outdated" | "unknown";
             reportId: string;
+            repositories?: components["schemas"]["WorkspaceRepositoryCommit"][];
             sessionId: string;
             sessionName: string;
             verificationState?: string;
@@ -16577,6 +16579,10 @@ export interface components {
             postCreate?: string[];
             preRemove?: string[];
             symlinks?: string[];
+        };
+        WorkspaceRepositoryCommit: {
+            commit: string;
+            name: string;
         };
         WorkspaceSummary: {
             additions: number;

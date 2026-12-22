@@ -120,6 +120,9 @@ type RetireDecisionRequest struct {
 
 // DecisionResultResponse describes the completed work presented for a decision.
 type DecisionResultResponse struct {
+	Repositories        []domain.WorkspaceRepositoryCommit `json:"repositories,omitempty"`
+	CurrentRepositories []domain.WorkspaceRepositoryCommit `json:"currentRepositories,omitempty"`
+
 	SessionID         string `json:"sessionId"`
 	SessionName       string `json:"sessionName"`
 	ReportID          string `json:"reportId"`
