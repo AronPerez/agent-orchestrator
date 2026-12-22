@@ -1923,7 +1923,10 @@ function SessionControls({ session, hostId, policies, scratchpad, stopTurn }: { 
 	const workspaceKey = workspaceQueryKeyForHost(hostId);
 	const [confirmOpen, setConfirmOpen] = useState(false);
 	const [stoppedTurn, setStoppedTurn] = useState<string>();
+	const [confirmStopTurn, setConfirmStopTurn] = useState<string>();
 	const turnKey = JSON.stringify([hostId, session.id, session.activity?.state, session.activity?.lastActivityAt, session.lastUserMessageAt, session.lastInteractionAt]);
+	const confirmTurnKey = JSON.stringify([hostId, session.id, session.activity?.state, session.lastUserMessageAt, session.lastInteractionAt]);
+	useEffect(() => { setConfirmStopTurn(undefined); }, [confirmTurnKey]);
 	const terminate = useTerminateSession();
 	const { client: cloudClient } = useCloudCp();
 	// The Settings switch reaches only this computer's daemon, so a session on a
@@ -2033,10 +2036,20 @@ function SessionControls({ session, hostId, policies, scratchpad, stopTurn }: { 
 		<div className="py-1">
 			<div className="flex items-center justify-between gap-3">
 				<span className="text-xs font-medium text-settings-label">{t("inspector.currentTurn")}</span>
-				<Button loading={interrupt.isPending} loadingLabel={t("inspector.stoppingTurn")} disabled={stoppedTurn === turnKey} onClick={() => interrupt.mutate(turnKey)} size="sm" type="button" variant="outline">
-					{stoppedTurn === turnKey ? t("inspector.stopRequested") : t("inspector.stopTurn")}
+				<Button loading={interrupt.isPending} loadingLabel={t("inspector.stoppingTurn")} disabled={stoppedTurn === turnKey} onClick={() => setConfirmStopTurn(confirmTurnKey)} size="sm" type="button" variant="outline">
+					{stoppedTurn === turnKey ? t("inspector.stopRequested") : t("inspector.stopTurnOpen")}
 				</Button>
 			</div>
+			<p className="mt-1 text-caption text-passive">{session.branch ? t("inspector.stopTargetBranch", { session: session.title || session.id, branch: session.branch }) : t("inspector.stopTarget", { session: session.title || session.id })}</p>
+			<ConfirmDialog
+				open={confirmStopTurn === confirmTurnKey}
+				title={t("inspector.stopConfirmTitle", { session: session.title || session.id })}
+				description={<>{session.goal?.trim() ? <p>{session.goal}</p> : null}{session.branch ? <p>{session.branch}</p> : null}<p>{t("inspector.stopConfirmDescription")}</p></>}
+				confirmLabel={t("inspector.stopTurn")}
+				initialFocus="cancel"
+				onOpenChange={(open) => { if (!open) setConfirmStopTurn(undefined); }}
+				onConfirm={() => { if (confirmStopTurn !== confirmTurnKey || !stopTurn) return; setConfirmStopTurn(undefined); interrupt.mutate(turnKey); }}
+			/>
 			{interrupt.error ? <p className="mt-1 text-caption text-error" role="alert">{interrupt.error.message}</p> : null}
 		</div>
 	) : null;
