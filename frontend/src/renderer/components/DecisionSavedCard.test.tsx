@@ -106,35 +106,46 @@ describe("the Answer saved card", () => {
 		expect(screen.queryByText("In progress")).not.toBeInTheDocument();
 	});
 
-	it.each<[string, Partial<DecisionCall>, DecisionMachine, string]>([
+	it.each<[string, Partial<DecisionCall>, DecisionMachine, string, boolean?]>([
 		["on its way to the requester", {}, requester(false), PENDING],
 		["not delivered while the requester has stopped", {}, requester(true), "Not delivered yet"],
 		["not delivered while the requester is gone", {}, { kind: "ready", host: "local", workspaces: [{ id: "night-dome", sessions: [] }] }, "Not delivered yet"],
-		["not delivered while the requester's agent has exited", {}, requester(false, "exited"), "Not delivered yet"],
-		["not delivered while the requester's activity has exited despite a working status", {}, requester(false, "working", { state: "exited" }), "Not delivered yet"],
+		["not delivered while the requester's agent has exited", {}, requester(false, "exited"), "Not delivered yet", true],
+		["not delivered while the requester's activity has exited despite a working status", {}, requester(false, "working", { state: "exited" }), "Not delivered yet", true],
+		["not delivered after the question is finished", { state: "done", outcome: "Finished" }, requester(false, "exited"), "Not delivered yet"],
+		["not delivered after an outcome is recorded", { outcome: "Finished" }, requester(false, "exited"), "Not delivered yet"],
+		["not delivered after the question is retired", { retired: true }, requester(false, "exited"), "Not delivered yet"],
+		["not delivered when an exited agent's session has ended", {}, requester(true, "exited"), "Not delivered yet"],
+		["already delivered despite an exited agent", { delivery: "sent", deliveredToName: "Quill" }, requester(false, "exited"), "Sent to Quill"],
+		["without a session despite an exited agent", { delivery: "no_session" }, requester(false, "exited"), "No session to carry this out"],
 		["not delivered while the session list loads", {}, { kind: "checking" }, "Not delivered yet"],
 		["not delivered while the session list cannot be read", {}, { kind: "error" }, "Not delivered yet"],
 		["not delivered while the requester's machine is out of reach", {}, { kind: "offline", machine: "Workbench" }, "Not delivered yet"],
 		["delivered to the requester", { delivery: "sent", deliveredToName: "Quill" }, requester(false), "Sent to Quill"],
 		["delivered to the project's orchestrator instead", { delivery: "sent", deliveredToName: "Night dome orchestrator", deliveredFallback: true }, requester(true), "Sent to Night dome orchestrator instead"],
 		["left with no session to take it", { delivery: "no_session" }, requester(true), "No session to carry this out"],
-	])("says when the answer is %s", async (_state, delivery, machine, line) => {
+	])("says when the answer is %s", async (_state, delivery, machine, line, stoppedOwner = false) => {
 		sessionMachine.current = machine;
 		serve([{ ...saved, ...delivery }]);
 		callView();
 		const shown = await card();
 		expect(shown.querySelector("[data-decision-receipt]")).toHaveTextContent(new RegExp(`^${line.replace(".", "\\.")}$`));
 		expect(within(shown).getByText("After ten minutes")).toBeInTheDocument();
+		const hint = within(shown).queryByText("Its agent is stopped; open the session to resume it.");
+		if (stoppedOwner) expect(hint).toBeInTheDocument();
+		else expect(hint).not.toBeInTheDocument();
 	});
 
 	it.each([
 		["waits for", new Date().toISOString(), /^Not delivered yet · waiting for Field desk$/],
 		["last heard from", "2026-11-18T08:00:00Z", /^Not delivered yet · Field desk last heard /],
 	])("names the machine the answer %s when another one must deliver it", async (_state, lastHeardAt, line) => {
+		sessionMachine.current = requester(false, "exited");
 		serve([{ ...saved, hostId: "h_b", machineLabel: "Field desk" }], { origins: [{ hostId: "h_b", machineLabel: "Field desk", lastHeardAt }] as DecisionSyncStatus["origins"] });
 		callView();
 		await card();
 		await vi.waitFor(() => expect(document.querySelector("[data-decision-receipt]")).toHaveTextContent(line));
+		expect(screen.queryByText("Its agent is stopped; open the session to resume it.")).not.toBeInTheDocument();
 	});
 
 	it("follows the delivery as it happens", async () => {

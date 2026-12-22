@@ -57,6 +57,7 @@ export function DecisionCallActions({
 	machineLabel,
 	detailsOpen = false,
 	savedDelivery,
+	stoppedOwner,
 	resultCurrentId,
 }: {
 	call: DecisionCall;
@@ -80,6 +81,7 @@ export function DecisionCallActions({
 	/** The request's details are unfolded above, so the review does not name the session and machine again. */
 	detailsOpen?: boolean;
 	savedDelivery?: string;
+	stoppedOwner?: boolean;
 	resultCurrentId?: string;
 }) {
 	const { t } = useTranslation();
@@ -140,6 +142,7 @@ export function DecisionCallActions({
 					machineLabel={machineLabel}
 					detailsOpen={detailsOpen}
 					savedDelivery={savedDelivery}
+					stoppedOwner={stoppedOwner}
 					justSaved={answerConfirmed}
 					reviewDraft={reviewDraft}
 					trackWaitingDraft={tracksWaitingDraft.current}
@@ -249,6 +252,7 @@ type AnswerFormProps = {
 	machineLabel?: string;
 	detailsOpen?: boolean;
 	savedDelivery?: string;
+	stoppedOwner?: boolean;
 	justSaved?: boolean;
 	busy: boolean;
 	/** An earlier answer may have been recorded; nothing is sent until it is checked. */
@@ -287,6 +291,7 @@ function AnswerForm(props: AnswerFormProps) {
 				busy={props.busy}
 				extraActions={props.extraActions}
 				savedDelivery={props.savedDelivery}
+				stoppedOwner={props.stoppedOwner}
 				justSaved={props.justSaved}
 				onward={props.onward}
 				onChange={() => {
@@ -300,11 +305,11 @@ function AnswerForm(props: AnswerFormProps) {
 	return <AnswerChoices {...props} onKeep={answered ? () => setChanging(false) : undefined} />;
 }
 
-function StandingAnswer({ call, busy, extraActions, savedDelivery, justSaved, onChange, onward }: Pick<AnswerFormProps, "call" | "busy" | "extraActions" | "savedDelivery" | "justSaved" | "onward"> & { onChange: () => void }) {
+function StandingAnswer({ call, busy, extraActions, savedDelivery, stoppedOwner, justSaved, onChange, onward }: Pick<AnswerFormProps, "call" | "busy" | "extraActions" | "savedDelivery" | "stoppedOwner" | "justSaved" | "onward"> & { onChange: () => void }) {
 	const { t } = useTranslation();
 	return (
 		<section aria-label={t("decisions.answerLegend")} className="flex flex-col gap-3">
-			{savedDelivery === undefined ? <AnswerAmongOptions call={call} /> : <DecisionSavedCard call={call} delivery={savedDelivery} takeFocus={justSaved} />}
+			{savedDelivery === undefined ? <AnswerAmongOptions call={call} /> : <DecisionSavedCard call={call} delivery={savedDelivery} stoppedOwner={stoppedOwner} takeFocus={justSaved} />}
 			<div className="flex flex-wrap items-center gap-2">
 				<Button type="button" variant="secondary" size="sm" disabled={busy} onClick={onChange}>
 					{t("decisions.changeAnswer")}
