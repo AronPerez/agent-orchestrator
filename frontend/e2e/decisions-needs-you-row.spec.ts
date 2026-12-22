@@ -139,3 +139,52 @@ test("decisions: closing a request opened from another one leaves its own row in
 	await expect(openButton(page, 90)).toBeFocused();
 	await expect(openButton(page, 90)).toBeInViewport({ ratio: 1 });
 });
+
+test("decisions: words wrap whole and long identifiers stay inside the row @P0", async ({ page }) => {
+	const calls = waitingCalls(["Should the greenhouse temperature reset automatically?", "Which backup schedule should run first?", "unbrokentitle".repeat(16)]);
+	calls[0].projectName = "Glasshouse greenhouse temperature";
+	calls[1].ownerSessionId = "unbrokenidentifier".repeat(12);
+	await page.addInitScript(() => localStorage.setItem("ao.decisions.needs-list-width.v1", "280"));
+	await openQueue(page, calls, { path: "/#/decisions?view=needs&call=Q2" });
+	await expect.poll(() => page.locator("[data-decision-needs-container] > main").evaluate((el) => el.getBoundingClientRect().width)).toBe(280);
+	for (const width of [1440, 390]) {
+		if (width === 390) {
+			await page.setViewportSize({ width, height: 900 });
+			await panel(page).getByRole("button", { name: "Close decision" }).click();
+		}
+		const rows = queue(page).getByRole("listitem");
+		const brokenWords = await rows.first().locator("p").evaluateAll((paragraphs) => paragraphs.flatMap((paragraph) => {
+			const words: string[] = [];
+			const walker = document.createTreeWalker(paragraph, NodeFilter.SHOW_TEXT);
+			while (walker.nextNode()) {
+				const node = walker.currentNode;
+				for (const match of (node.textContent ?? "").matchAll(/\S+/g)) {
+					const range = document.createRange();
+					range.setStart(node, match.index!);
+					range.setEnd(node, match.index! + match[0].length);
+					if (range.getClientRects().length > 1) words.push(match[0]);
+				}
+			}
+			return words;
+		}));
+		expect(brokenWords).toEqual([]);
+		for (const text of [calls[1].ownerSessionId, calls[2].title]) {
+			const lines = await queue(page).getByText(text, { exact: true }).evaluate((element) => {
+				const range = document.createRange();
+				range.selectNodeContents(element);
+				return range.getClientRects().length;
+			});
+			expect(lines).toBeGreaterThan(1);
+		}
+		for (const row of await rows.all()) {
+			const bounds = await row.evaluate((el) => {
+				const rowBox = el.getBoundingClientRect();
+				const buttonBox = el.querySelector("button")!.getBoundingClientRect();
+				const texts = [...el.querySelectorAll("p")];
+				return { rowRight: rowBox.right, buttonRight: buttonBox.right, overflow: texts.some((text) => text.scrollWidth > text.clientWidth + 1) };
+			});
+			expect(bounds.buttonRight).toBeLessThanOrEqual(bounds.rowRight + 1);
+			expect(bounds.overflow).toBe(false);
+		}
+	}
+});
