@@ -786,6 +786,22 @@ describe("SessionInspector tabs", () => {
 		}
 	});
 
+	it("hides stopped session time and restores it when the session resumes", () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date("2026-11-17T18:00:00Z"));
+		const interval = vi.spyOn(window, "setInterval");
+		const summary = (isTerminated: boolean) => <SessionContractSummary session={{
+			goal: "Finish work", timeboxDeadlineAt: "2026-11-17T18:45:00Z", isTerminated, status: "merged",
+		}} />;
+		const view = render(summary(true));
+		expect(screen.getByText("Finish work")).toBeInTheDocument();
+		expect(screen.queryByText("45m left")).not.toBeInTheDocument();
+		expect(interval).not.toHaveBeenCalled();
+		view.rerender(summary(false));
+		expect(screen.getByText("45m left")).toBeInTheDocument();
+		interval.mockRestore();
+	});
+
   it("gives an orchestrator Summary and Browser, with its account but no branch", () => {
     renderWithQuery(<SessionInspector orchestrator session={session([], { kind: "orchestrator" })} />);
     expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Summary", "Browser"]);

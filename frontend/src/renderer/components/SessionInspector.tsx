@@ -43,6 +43,7 @@ import {
 	inspectorViewKind,
 	type InspectorPanel,
 	type InspectorView,
+	sessionContractDeadline,
 	useMinuteClock,
 } from "@aoagents/product-ui";
 import {
@@ -1635,11 +1636,12 @@ function CollisionRadarSection({
 export function SessionContractSummary({
 	session,
 }: {
-	session: Pick<WorkspaceSession, "contractOutcome" | "goal" | "timeboxDeadlineAt">;
+	session: Pick<WorkspaceSession, "contractOutcome" | "goal" | "timeboxDeadlineAt" | "isTerminated"> & Partial<Pick<WorkspaceSession, "status">>;
 }) {
 	const { t } = useTranslation();
 	const goal = session.goal?.trim();
-	const now = useMinuteClock(Boolean(goal && session.timeboxDeadlineAt && !session.contractOutcome));
+	const deadline = sessionContractDeadline(session);
+	const now = useMinuteClock(Boolean(goal && deadline));
 	if (!goal) return null;
 	return (
 		<Section surface={false} title={t("inspector.goal")}>
@@ -1648,8 +1650,8 @@ export function SessionContractSummary({
 					<CheckWaves aria-hidden="true" className="mt-0.5 size-icon-sm shrink-0 text-muted-foreground" />
 					<SessionGoal goal={goal} />
 				</div>
-				{session.timeboxDeadlineAt && !session.contractOutcome ? (
-					<InfoRow icon={Clock3} label={formatContractTimeLeft(session.timeboxDeadlineAt, now)} />
+				{deadline ? (
+					<InfoRow icon={Clock3} label={formatContractTimeLeft(deadline, now)} />
 				) : null}
 			</div>
 		</Section>
