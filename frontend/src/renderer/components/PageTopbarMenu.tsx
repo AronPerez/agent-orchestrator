@@ -29,7 +29,7 @@ export function PageTopbarMenu({ buttonRef, children, onCloseAutoFocus, reply = 
 						</Button>
 					</DropdownMenuTrigger>
 				</TooltipTrigger>
-				<TooltipContent side="bottom">{label}</TooltipContent>
+				<TooltipContent data-board-topbar-menu-tooltip="" side="bottom">{label}</TooltipContent>
 			</Tooltip>
 			<DropdownMenuContent align="end" onCloseAutoFocus={onCloseAutoFocus}>
 				{children}

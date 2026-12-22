@@ -84,8 +84,8 @@ export function ProjectBoardActions({ actions, placement, quiet = false, cloud =
 		</Tooltip>
 	);
 	const feedback = spawnError && !quiet ? (
-		<div className={header ? "contents" : "mt-1 flex basis-full flex-col items-center gap-2"}>
-			<TopbarActionError role={header ? "alert" : "status"} className={header ? "max-w-content-max truncate" : "text-caption leading-body"} title={spawnError}>
+		<div className={feedbackOnly ? "flex min-w-0 flex-wrap items-center gap-2" : header ? "contents" : "mt-1 flex basis-full flex-col items-center gap-2"}>
+			<TopbarActionError role={header ? "alert" : "status"} className={feedbackOnly ? "min-w-0 break-words whitespace-normal" : header ? "max-w-content-max truncate" : "text-caption leading-body"} title={spawnError}>
 				{spawnError}
 			</TopbarActionError>
 			{canCreateAsTui ? <Button type="button" size="sm" disabled={busy} onClick={() => openOrchestrator("tui")} style={style} variant="primary">{t("newTask.createAsTui")}</Button> : null}

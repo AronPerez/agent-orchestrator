@@ -15,18 +15,10 @@ import { PageTopbarMenu } from "./PageTopbarMenu";
 import { DropdownMenuItem, DropdownMenuSeparator } from "./ui/dropdown-menu";
 import { useShortcutKeys } from "./ui/tooltip";
 
-const OPEN_SEARCH_LAYOUTS = {
-	overTitle: {
-		bar: "[&>div:first-child]:sr-only [&>.workspace-topbar-actions]:flex-1!",
-		field: "contents [&>label]:w-full",
-	},
-	ownRow: {
-		bar: "mb-11",
-		field: "absolute inset-x-0 top-full px-3 py-1.5 [&>label]:w-full",
-	},
+const NARROW_SEARCH_LAYOUT = {
+	bar: "mb-11",
+	field: "absolute inset-x-0 top-full px-3 py-1.5 [&>label]:w-full",
 };
-const openSearchLayout = OPEN_SEARCH_LAYOUTS.ownRow;
-const showsReplyOnMenuButton = false;
 const guestLeavesFromMenu = true;
 
 export function useNarrowBoardSearch(query: string, inputRef: RefObject<HTMLInputElement | null>) {
@@ -61,7 +53,7 @@ export function useNarrowBoardSearch(query: string, inputRef: RefObject<HTMLInpu
 		menuButtonRef,
 		leavesFromMenu: narrow && guestLeavesFromMenu,
 		searchShown,
-		searchLayout: narrow && searchShown ? openSearchLayout : { bar: undefined, field: "contents" },
+		searchLayout: narrow && searchShown ? NARROW_SEARCH_LAYOUT : { bar: undefined, field: "contents" },
 		openSearch: () => {
 			flushSync(() => setOpen(true));
 			inputRef.current?.focus();
@@ -94,7 +86,7 @@ export function BoardTopbarMenu({ actions, buttonRef, onLeave, onSearch }: {
 	return (
 		<PageTopbarMenu
 			buttonRef={buttonRef}
-			reply={showsReplyOnMenuButton && reply === "unread" ? reply : null}
+			reply={reply === "unread" ? reply : null}
 			onCloseAutoFocus={(event) => {
 				if (!searchChosen.current) return;
 				searchChosen.current = false;

@@ -74,6 +74,7 @@ import { LOCAL_HOST, refKey, sessionUiKey } from "../lib/hosts";
 import { useShellMaybe } from "../lib/shell-context";
 import { sessionNavigateTarget } from "../lib/navigate-to-session";
 import { ProjectTerminationFeedback } from "./SessionTopbarActions";
+import { BoardTerminationFeedback } from "./BoardTerminationFeedback";
 import { ProjectBoardActions } from "./ProjectBoardActions";
 import { useDiagnosticsEnabled, usePressureState, useSessionMemory } from "../hooks/useSessionMemory";
 import { AppMemoryIndicator, toSessionFacts } from "./SessionMemoryPanel";
@@ -428,17 +429,22 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 		</div>
 	) : null;
 	const menuActions = projectId && !guest && (!hostId || connected) ? projectActions : undefined;
-	const actions = projectId && (!hostId || connected) ? (
+	const emptyProjectFeedback = showProjectEmpty && !queueNeedsLane;
+	const projectControls = <ProjectBoardActions actions={projectActions} placement="header" quiet={narrow ? emptyProjectFeedback : showProjectEmpty} cloud={workspace?.kind === CLOUD_PROJECT_KIND} feedbackOnly={narrow} />;
+	const offlineStatus = <HostOfflineStatus host={savedHost} label={hostLabel ?? ""} updatedAt={workspace ? remoteProjectQuery.dataUpdatedAt : undefined} wrap={narrow} />;
+	const showProjectControls = projectId && (!hostId || connected);
+	const message = narrow && (hostOffline ? offlineStatus : showProjectControls && !guest && !emptyProjectFeedback && projectActions.spawnError ? projectControls : null);
+	const actions = showProjectControls ? (
 		<>
-			<ProjectTerminationFeedback projectId={projectId} hostId={hostId} />
+			{!narrow ? <ProjectTerminationFeedback projectId={projectId} hostId={hostId} /> : null}
 			{memoryLight}
 			{search}
-			{guest ? !leavesFromMenu && leaveButton : <ProjectBoardActions actions={projectActions} placement="header" quiet={showProjectEmpty} cloud={workspace?.kind === CLOUD_PROJECT_KIND} feedbackOnly={narrow} />}
+			{guest ? !leavesFromMenu && leaveButton : !narrow && projectControls}
 		</>
 	) : hostOffline ? (
 		<>
 			{search}
-			<HostOfflineStatus host={savedHost} label={hostLabel ?? ""} updatedAt={workspace ? remoteProjectQuery.dataUpdatedAt : undefined} />
+			{!narrow && offlineStatus}
 		</>
 	) : (
 		<>
@@ -465,6 +471,7 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 				lead={showWelcome ? undefined : <BoardTopbarTitle label={boardLabel} hostLabel={hostLabel} />}
 				actions={showWelcome ? undefined : <>{actions}{narrow ? <BoardTopbarMenu actions={menuActions} buttonRef={menuButtonRef} onLeave={guest && leavesFromMenu ? leaveProject : undefined} onSearch={openSearch} /> : null}</>}
 			/>
+			{!showWelcome && narrow ? <BoardTerminationFeedback key={scopeKey} projectId={showProjectControls ? projectId : undefined} hostId={hostId}>{message}</BoardTerminationFeedback> : null}
 			{connected && remoteProjectQuery.isError ? <p role="alert" className="px-4 py-3 text-sm text-destructive">{t("shell.couldNotLoadProjects")}</p> : null}
 			{hostId && remoteProjectQuery.isSuccess && !workspace ? <p role="alert" className="px-4 py-3 text-sm text-destructive">{t("session.notFound")}</p> : null}
 
@@ -538,7 +545,7 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 					</div>
 				) : hostId && !workspace ? null : showWelcome ? (
 				<BoardWelcome />
-				) : showProjectEmpty && !queueNeedsLane ? (
+				) : emptyProjectFeedback ? (
 					<ProjectBoardEmpty
 						actions={guest ? null : (
 							<>

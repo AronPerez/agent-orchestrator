@@ -9,8 +9,9 @@ import { useShellMaybe } from "../lib/shell-context";
 import { useUiStore } from "../stores/ui-store";
 import type { RemoteHost } from "../hooks/useRemoteHosts";
 import { offlineReason, retryWithFeedback } from "../lib/remote-host-offline";
+import { cn } from "../lib/utils";
 
-export function HostOfflineStatus({ host, label, updatedAt }: { host: RemoteHost | undefined; label: string; updatedAt?: number }) {
+export function HostOfflineStatus({ host, label, updatedAt, wrap = false }: { host: RemoteHost | undefined; label: string; updatedAt?: number; wrap?: boolean }) {
 	const { t } = useTranslation();
 	const shell = useShellMaybe();
 	// A dead tunnel refuses within milliseconds; the click still shows it ran,
@@ -33,13 +34,13 @@ export function HostOfflineStatus({ host, label, updatedAt }: { host: RemoteHost
 	const action = host?.status === "connecting" || retrying
 		? <Button type="button" size="sm" variant="secondary" aria-busy="true" disabled>{t("terminal.connecting")}</Button>
 		: host?.failureReason === "unauthorized"
-			? <Button type="button" size="sm" variant="secondary" onClick={() => useUiStore.getState().openGlobalSettings("remoteHosts", { preserveProject: true })}>{t("remote.editHost", { label })}</Button>
+			? <Button type="button" size="sm" variant="secondary" className={wrap ? "max-w-full" : undefined} onClick={() => useUiStore.getState().openGlobalSettings("remoteHosts", { preserveProject: true })}><span className={wrap ? "truncate" : undefined}>{t("remote.editHost", { label })}</span></Button>
 			: <Button type="button" size="sm" variant="secondary" aria-label={t("remote.retryHost", { label })} disabled={!shell?.retryRemoteHosts} onClick={() => void retry()}>
 				<RotateCw className="size-icon-sm" aria-hidden="true" />
 				{t("remote.retry")}
 			</Button>;
 	return (
-		<div className="flex min-w-0 items-center gap-2 text-xs" data-testid="host-offline" role="status" style={noDragStyle}>
+		<div className={cn("flex min-w-0 items-center gap-2 text-xs", wrap && "flex-wrap")} data-testid="host-offline" role="status" style={noDragStyle}>
 			<Tooltip>
 				<TooltipTrigger asChild>
 					<span className="inline-flex shrink-0 items-center gap-1.5 text-warning" tabIndex={0}>
@@ -49,9 +50,9 @@ export function HostOfflineStatus({ host, label, updatedAt }: { host: RemoteHost
 				</TooltipTrigger>
 				<TooltipContent className="max-w-72">{reason}{updatedAt ? ` ${t("remote.offlineCopy")}` : ""}</TooltipContent>
 			</Tooltip>
-			{updatedAt ? <span className="truncate text-muted-foreground">· {t("shell.updatedAt", { time: formatTimeCompact(new Date(updatedAt).toISOString()) })}</span> : null}
+			{updatedAt ? <span className={cn("text-muted-foreground", wrap ? "min-w-0 break-words" : "truncate")}>· {t("shell.updatedAt", { time: formatTimeCompact(new Date(updatedAt).toISOString()) })}</span> : null}
 			{action}
-			{retried && host?.status === "offline" && !retrying ? <span className="min-w-0 truncate text-muted-foreground" data-testid="host-offline-reason" title={reason}>{reason}</span> : null}
+			{retried && host?.status === "offline" && !retrying ? <span className={cn("min-w-0 text-muted-foreground", wrap ? "basis-full break-words" : "truncate")} data-testid="host-offline-reason" title={reason}>{reason}</span> : null}
 		</div>
 	);
 }

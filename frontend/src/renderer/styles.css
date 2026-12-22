@@ -5485,6 +5485,10 @@ html [data-bubble-turn] [data-chat-focus-bubble].chat-bubble {
 	height: var(--size-topbar-control);
 }
 
+[data-radix-popper-content-wrapper]:has(> [data-board-topbar-menu-tooltip]) {
+	pointer-events: none;
+}
+
 .workspace-topbar-actions .group\/button:disabled {
 	pointer-events: auto;
 	opacity: var(--opacity-control-disabled);

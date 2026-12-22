@@ -2863,8 +2863,8 @@ describe("SessionsBoard in a narrow window", () => {
 	const orchestratorSession = () => boardSession({ id: "orch-1", title: "Orchestrator", status: "idle", kind: "orchestrator", activity: { state: "idle", lastActivityAt: "2026-01-01T00:00:00Z" } });
 	const showProject = (sessions: WorkspaceSession[], overrides: Partial<WorkspaceSummary> = {}) =>
 		workspaceQueryMock.mockReturnValue({ data: [{ ...workspaceWithSessions(sessions), ...overrides }], isSuccess: true, isError: false });
-	const openMenu = async () => {
-		await userEvent.click(screen.getByRole("button", { name: "More actions" }));
+	const openMenu = async (name = "More actions") => {
+		await userEvent.click(screen.getByRole("button", { name }));
 		return screen.findByRole("menu");
 	};
 	const keyHint = (row: HTMLElement) => row.querySelector('[data-slot="menu-shortcut"]')?.textContent ?? "";
@@ -2923,7 +2923,7 @@ describe("SessionsBoard in a narrow window", () => {
 
 		useOrchestratorReplyStore.setState({ replyAt: { ":p1": 2 }, seenAt: { ":p1": 1 } });
 		renderBoard("p1");
-		let row = within(await openMenu()).getByRole("menuitem", { name: "Open orchestrator · Idle · New reply" });
+		let row = within(await openMenu("More actions · New reply")).getByRole("menuitem", { name: "Open orchestrator · Idle · New reply" });
 		expect(replyDot(row)).toBe("unread");
 		cleanup();
 
@@ -2967,7 +2967,7 @@ describe("SessionsBoard in a narrow window", () => {
 		await waitFor(() => expect(screen.getByRole("searchbox", { name: "Search through board" })).toHaveFocus());
 	});
 
-	it("keeps an orchestrator start error in the bar and holds both actions while the project restarts", async () => {
+	it("keeps an orchestrator start error visible and holds both actions while the project restarts", async () => {
 		showProject([worker()]);
 		useUiStore.getState().setOrchestratorStartupError("p1", "Codex is not installed.");
 		useUiStore.getState().setProjectRestarting("p1", true);
