@@ -1,10 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { useMinuteClock } from "@aoagents/product-ui";
-import { FolderTree, ListChecks, PanelLeft } from "@/components/app-icons";
+import { PanelLeft } from "@/components/app-icons";
 import { useDecisionBoard, useDecisionSearch } from "../hooks/useDecisionInbox";
 import { apiErrorRequestId } from "../lib/api-client";
 import { buildDecisionBoard } from "../lib/decision-board";
@@ -26,10 +26,9 @@ import { DecisionScopeList } from "./DecisionScopeList";
 import { DecisionSearchResults } from "./DecisionSearchResults";
 import { DecisionSyncFooter } from "./DecisionSyncFooter";
 import { decisionSyncKey, fetchDecisionSyncStatus } from "../lib/decision-sync";
-import { FilterChip, ToolbarSearch } from "./PageToolbar";
-import { PageTopbar, PageTopbarTitle } from "./PageTopbar";
+import { FilterChip } from "./PageToolbar";
+import { DecisionsTopbar, TopbarIconButton } from "./DecisionsTopbar";
 import { Button } from "./ui/button";
-import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 
 export type DecisionsViewProps = {
 	view?: DecisionsSearch["view"];
@@ -61,17 +60,6 @@ function LoadError({ error, fallback, onRetry, className }: { error: unknown; fa
 			{requestId ? <span className="font-mono text-caption text-muted-foreground">{t("decisions.requestId", { id: requestId })}</span> : null}
 			<Button size="sm" variant="secondary" onClick={onRetry}>{t("decisions.retry")}</Button>
 		</div>
-	);
-}
-
-function TopbarIconButton({ label, onClick, children }: { label: string; onClick: () => void; children: ReactNode }) {
-	return (
-		<Tooltip>
-			<TooltipTrigger asChild>
-				<Button type="button" size="icon-sm" variant="quiet" aria-label={label} onClick={onClick}>{children}</Button>
-			</TooltipTrigger>
-			<TooltipContent side="bottom">{label}</TooltipContent>
-		</Tooltip>
 	);
 }
 
@@ -494,15 +482,12 @@ export function DecisionsView({ view, state, callId, query, project, stream, tab
 			<p aria-live="polite" className="sr-only">
 				{board.data ? t("decisions.navNeedsYou", { count: board.data.needsYouCount }) : ""}
 			</p>
-			<PageTopbar
-				lead={<PageTopbarTitle as="h1" icon={<ListChecks className="size-icon-sm" aria-hidden="true" />}>{t("decisions.title")}</PageTopbarTitle>}
-				actions={(
-					<>
-
-						{scopeShown ? <TopbarIconButton label={t(listHidden ? "decisions.scope.showList" : "decisions.scope.hideList")} onClick={toggleList}><FolderTree aria-hidden="true" className="size-icon-sm" /></TopbarIconButton> : null}
-						<ToolbarSearch label={t("decisions.search")} query={draft} onQueryChange={setDraft} inputRef={searchField} />
-					</>
-				)}
+			<DecisionsTopbar
+				query={draft}
+				onQueryChange={setDraft}
+				inputRef={searchField}
+				scope={scopeShown ? { label: t(listHidden ? "decisions.scope.showList" : "decisions.scope.hideList"), onSelect: toggleList } : undefined}
+				scopeAvailable={!compact || !callId}
 			/>
 			<DecisionTabStrip
 				ids={kept}

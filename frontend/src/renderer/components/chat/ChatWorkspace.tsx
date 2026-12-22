@@ -135,6 +135,7 @@ import type { ApprovalMode } from "../../types/conversation";
 import type { ConversationLocalEcho, UpdateAttachmentLeases } from "../../hooks/useConversation";
 import type { ShellTerminal } from "../../hooks/useShellTerminals";
 import { sidebarOccupiesLayout, useUiStore } from "../../stores/ui-store";
+import { useIsMobile } from "../../hooks/use-mobile";
 import type { TerminalTarget } from "../../types/terminal";
 import {
 	isOrchestratorSession,
@@ -3706,6 +3707,7 @@ function ChatHeader({
 	// cluster sits over the session tab strip. Terminal already reserves that
 	// space; chat must too or the back/forward buttons land on the tab label.
 	const isSidebarOpen = useUiStore(sidebarOccupiesLayout);
+	const isNarrow = useIsMobile();
 	const clearanceRef = useSidebarChromeClearanceRef<HTMLDivElement>(isMac);
 	const tabListRef = useTabListTabStop<HTMLDivElement>();
 	const header = (
@@ -3715,7 +3717,7 @@ function ChatHeader({
 			actions={headerActions}
 			clearanceClassName={cn(
 				isMac && "session-topbar-titlebar-clearance-mac",
-				!isSidebarOpen && isLinux && "session-topbar-titlebar-clearance-linux",
+				(isNarrow || !isSidebarOpen) && isLinux && "session-topbar-titlebar-clearance-linux",
 			)}
 			clearanceRef={clearanceRef}
 			tabsTrailing={tabStripAction}
@@ -3730,7 +3732,7 @@ function ChatHeader({
 						{/* Own only the selection tabs, not their adjacent menu/close controls. */}
 						<div aria-label="Chat tabs" className="sr-only" data-tablist-owner="" role="tablist" />
 						<div className="relative min-w-0 flex-1 self-stretch overflow-hidden">
-							<motion.div ref={tabsOverflowRef} className="edge-fade edge-fade-x scrollbar-none flex h-full min-w-flex-min min-w-0 items-stretch overflow-x-auto" data-tab-scroll-region layoutScroll>
+							<motion.div ref={tabsOverflowRef} className="session-tab-scroll-region edge-fade edge-fade-x scrollbar-none flex h-full min-w-flex-min min-w-0 items-stretch overflow-x-auto" data-tab-scroll-region layoutScroll>
 								{/* The macOS header is a window drag region outside its controls; the
 								    whole tab row opts out so separators and tab edges still take
 								    wheel scrolling and clicks. */}

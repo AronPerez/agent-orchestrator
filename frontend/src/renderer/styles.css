@@ -1206,6 +1206,29 @@ html[data-theme="light"] .browser-popout-overlay--mac-windowed .workspace-topbar
 	padding-left: calc(var(--size-titlebar-content-offset-linux) - var(--size-center-panel-inline-inset));
 }
 
+@media (width < 768px) {
+	.app-shell-root[data-session-page] [data-slot="titlebar-history"] {
+		display: none;
+	}
+
+	.app-shell-root[data-session-page] .session-topbar-titlebar-clearance-mac {
+		padding-left: max(0px, calc(var(--ao-titlebar-content-left) - 2 * (var(--size-control-md) + var(--space-1))));
+	}
+
+	.app-shell-root[data-session-page] .session-topbar-titlebar-clearance-linux {
+		padding-left: calc(var(--size-titlebar-content-offset-linux) - var(--size-center-panel-inline-inset) - 2 * (var(--size-control-md) + var(--space-1)));
+	}
+
+	.session-tab-scroll-region {
+		container-type: inline-size;
+	}
+
+	.session-tab-scroll-region [data-session-tab] {
+		min-width: 0;
+		max-width: min(var(--size-session-tab-max), 100cqw);
+	}
+}
+
 .center-panel-shell.center-panel-shell--session {
 	/* No padding override: session pages use the same inset as other pages now
 	 * that SessionTopbarHost lives inside the surface. Class is kept for

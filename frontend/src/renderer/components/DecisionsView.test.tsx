@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { decisionKeys, type DecisionCall } from "../lib/decision-inbox";
 
 const { getMock, postMock, navigateMock, sessionMachine } = vi.hoisted(() => ({ getMock: vi.fn(), postMock: vi.fn(), navigateMock: vi.fn(), sessionMachine: { current: { kind: "checking" } as import("../lib/decision-session-target").DecisionMachine } }));
@@ -90,6 +90,31 @@ async function openReviewNote(): Promise<HTMLElement> {
 	await userEvent.click(screen.getByRole("button", { name: "Add a note (optional)" }));
 	return screen.getByRole("textbox", { name: "Note for the session (optional)" });
 }
+
+describe("narrow Decisions search menu", () => {
+	beforeEach(() => vi.stubGlobal("innerWidth", 390));
+	afterEach(() => vi.unstubAllGlobals());
+
+	it("opens List search from More actions and returns keyboard focus on Escape", async () => {
+		answer(board([]));
+		renderView(<DecisionsView view="list" />);
+		expect(screen.queryByRole("searchbox")).not.toBeInTheDocument();
+		const menu = screen.getByRole("button", { name: "More actions", exact: true });
+		menu.focus();
+		await userEvent.keyboard("{Enter}");
+		expect(screen.getByRole("menuitem", { name: "Search all decisions" })).toHaveFocus();
+		await userEvent.keyboard("{Enter}");
+		expect(await screen.findByRole("searchbox", { name: "Search all decisions" })).toHaveFocus();
+		await userEvent.type(screen.getByRole("searchbox"), "lantern handle");
+		await userEvent.tab();
+		expect(screen.getByRole("searchbox")).toHaveValue("lantern handle");
+		await userEvent.click(screen.getByRole("searchbox"));
+		await userEvent.keyboard("{Escape}{Escape}");
+		expect(screen.queryByRole("searchbox")).not.toBeInTheDocument();
+		expect(menu).toHaveFocus();
+		expect(screen.queryByRole("menuitem", { name: "Expand all" })).not.toBeInTheDocument();
+	});
+});
 
 describe("DecisionsView", () => {
 	it("opens the list by default and keeps the board unavailable", async () => {

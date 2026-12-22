@@ -17,6 +17,7 @@ import { useTabListTabStop } from "../hooks/useTabListTabStop";
 import { useTabScrollEdges } from "../hooks/useTabScrollEdges";
 import { workspaceQueryKeyForHost } from "../hooks/useWorkspaceQuery";
 import { useHostConnection } from "../hooks/useHostConnection";
+import { useIsMobile } from "../hooks/use-mobile";
 import { useSidebarChromeClearanceRef } from "../hooks/useSidebarChromeGeometry";
 import { MAX_SESSION_DISPLAY_NAME_LEN, useSessionRename } from "../hooks/useSessionRename";
 import { useTruncatedText } from "../hooks/useTruncatedText";
@@ -264,6 +265,7 @@ export function CenterPane({
 		[remoteBase],
 	);
 	const isSidebarOpen = useUiStore(sidebarOccupiesLayout);
+	const isNarrow = useIsMobile();
 	const sessionId = session?.id;
 	const splitHiddenTabKeys = useSplitHiddenTabKeys();
 	const closeFocusedSplitPane = useSplitCloseFocused();
@@ -551,7 +553,7 @@ export function CenterPane({
 			actions={topbarActions}
 			clearanceClassName={cn(
 				!isFullscreen && isMac && "session-topbar-titlebar-clearance-mac",
-				!isFullscreen && !isSidebarOpen && isLinux && "session-topbar-titlebar-clearance-linux",
+				!isFullscreen && (isNarrow || !isSidebarOpen) && isLinux && "session-topbar-titlebar-clearance-linux",
 			)}
 			clearanceRef={clearanceRef}
 			tabsTrailing={tabStripAction}

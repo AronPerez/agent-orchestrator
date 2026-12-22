@@ -5,6 +5,7 @@ import { LayoutDashboard, Plus } from "@/components/app-icons";
 import { useState, type ReactNode } from "react";
 import type { OpenTargetId } from "../../shared/editor-handoff";
 import { useProjectOrchestratorAction } from "../hooks/useProjectOrchestratorAction";
+import { useIsMobile } from "../hooks/use-mobile";
 import { useEditorHandoffState, useOpenSessionTarget } from "../hooks/useEditorHandoff";
 import { useOrchestratorReplyState } from "../stores/orchestrator-reply-store";
 import { useUiStore } from "../stores/ui-store";
@@ -64,6 +65,7 @@ export function SessionTopbarActions({
 	route,
 }: SessionTopbarActionsProps = {}) {
 	const { t } = useTranslation();
+	const narrow = useIsMobile();
 	const queryClient = useQueryClient();
 	const navigate = useNavigate();
 	const routeParams = useParams({ strict: false }) as SessionTopbarRoute;
@@ -134,7 +136,7 @@ export function SessionTopbarActions({
 			{session?.cloud && !hostId ? <FreeCloudChip session={session} /> : null}
 			{isOrchestrator ? <ProjectTerminationFeedback projectId={projectId} hostId={hostId} /> : null}
 			{/* A worker's way back to its orchestrator leads the row. */}
-			{!isOrchestrator && supportsProjectActions ? (
+			{!narrow && !isOrchestrator && supportsProjectActions ? (
 				<Tooltip>
 					<TooltipTrigger asChild>
 						<span className="inline-flex" style={noDragStyle}>
@@ -209,7 +211,7 @@ export function SessionTopbarActions({
 					}}
 				/>
 			) : null}
-			{isOrchestrator ? (
+			{isOrchestrator && !narrow ? (
 				<>
 					<Tooltip>
 						<TooltipTrigger asChild>

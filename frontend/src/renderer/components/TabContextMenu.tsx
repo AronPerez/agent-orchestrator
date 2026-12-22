@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import type { SessionInterfaceMode } from "../hooks/useSessionInterfaceTransition";
 import { runAppShortcut } from "../hooks/useAppShortcut";
 import { agentLabel } from "../lib/agent-options";
+import { useIsMobile } from "../hooks/use-mobile";
 import type { WorkspaceSession } from "../types/workspace";
 import { contextMenuKit, dropdownMenuKit, MenuCloseContext, MenuEntries, MenuKitContext, type MenuEntry } from "./menu-model";
 import { useSessionMenuEntries } from "./SessionContextMenuItems";
@@ -11,6 +12,7 @@ import { RoundedInterfaceIcon } from "./SessionInterfaceSwitch";
 import { useFileTabMenuEntries, type FileTabMenuTarget } from "./SessionFileTabs";
 import { TerminalAgentPickerRow } from "./TerminalAgentControls";
 import { terminalTabActionClassName } from "./TerminalTabFrame";
+import { SessionTabProjectMenu } from "./SessionTabProjectMenu";
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "./ui/context-menu";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "./ui/dropdown-menu";
 import { Pressable } from "./ui/pressable";
@@ -81,6 +83,7 @@ export function useTabMenuItems(spec: TabMenuSpec): MenuEntry[] {
 	const { t } = useTranslation();
 	const split = useContext(TabSplitMenuContext);
 	const agentMenu = useContext(SessionTabAgentMenuContext);
+	const narrow = useIsMobile();
 	const own = spec.kind === "group" ? spec.member : spec;
 	const session = own?.kind === "session" ? own : undefined;
 	const sessionEntries = useSessionMenuEntries(session?.session, {
@@ -97,6 +100,7 @@ export function useTabMenuItems(spec: TabMenuSpec): MenuEntry[] {
 		);
 	}
 	if (!own) return entries;
+	if (session && narrow) entries.push({ kind: "custom", id: "session-project-actions", label: t("shell.board"), render: () => <SessionTabProjectMenu session={session.session} /> });
 
 	if (session && agentMenu && agentMenu.session.id === session.session.id) {
 		if (agentMenu.picksAgent) {
