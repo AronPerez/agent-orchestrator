@@ -140,6 +140,21 @@ describe("useResizable", () => {
 		await waitFor(() => expect(widthVar()).toBe("900px"));
 	});
 
+	it("restores a replacement target without shrinking the known width", () => {
+		let target = document.createElement("div");
+		const original = target;
+		let maximum = 400;
+		const { result } = renderHook(() => useResizable({
+			cssVar: "--test-resizable-w", getCssTargets: () => [target], storageKey: "test-resizable-w",
+			defaultWidth: 320, min: 100, max: () => maximum, edge: "right",
+		}));
+		target = document.createElement("div");
+		maximum = 200;
+		act(() => result.current.reclamp());
+		expect(target.style.getPropertyValue("--test-resizable-w")).toBe("320px");
+		expect(original.style.getPropertyValue("--test-resizable-w")).toBe("320px");
+	});
+
 	it("ignores window resizes unless asked to re-clamp", async () => {
 		renderHook(() =>
 			useResizable({

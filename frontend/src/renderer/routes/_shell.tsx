@@ -368,7 +368,7 @@ const macTrafficLightBand = hidesShellTopbar();
  */
 const ShellCenter = memo(function ShellCenter({
 	isSessionRoute,
-	isNewChatRoute,
+	hasTopbar,
 	selfFramedCenterPanel,
 	startingOrchestrator,
 	startingCloudOrchestrator,
@@ -377,7 +377,7 @@ const ShellCenter = memo(function ShellCenter({
 	startingHarness,
 }: {
 	isSessionRoute: boolean;
-	isNewChatRoute: boolean;
+	hasTopbar: boolean;
 	selfFramedCenterPanel: boolean;
 	startingOrchestrator: boolean;
 	startingCloudOrchestrator: boolean;
@@ -386,9 +386,6 @@ const ShellCenter = memo(function ShellCenter({
 	startingHarness?: string;
 }) {
 	const panelClassName = isSessionRoute || startingOrchestrator ? "center-panel-shell--session" : undefined;
-	// Once the new chat page sends, it takes the session's top bar so the first
-	// message lands where the session will show it, and nothing moves at handoff.
-	const newChatSending = useUiStore((state) => state.newChatSending);
 	const startingChat = startingOrchestrator ? <LazyChunkBoundary><Suspense fallback={null}><OrchestratorStartingChat steps={startingSteps} cloud={startingCloudOrchestrator} coderWorkspaceUrl={startingCoderWorkspaceUrl} harness={startingHarness} /></Suspense></LazyChunkBoundary> : null;
 	// Settings is a self-framed route, so its starting chat gets its own panel.
 	const selfFramedOutlet = <>
@@ -402,7 +399,7 @@ const ShellCenter = memo(function ShellCenter({
 			className={panelClassName}
 			notifications
 			// The unsent new chat page (Home too) has no top bar, so its panel takes the band back.
-			topbar={pageHasTopbar({ isNewChatRoute: isNewChatRoute && !newChatSending, startingOrchestrator })}
+			topbar={hasTopbar}
 		>
 			<ShellOutlet startingChat={startingChat} />
 		</CenterPanelShell>
@@ -815,6 +812,8 @@ function ShellLayout() {
 			routeParams.projectId && state.provisioningProjectIds.has(sessionUiKey(routeParams.projectId, routeParams.hostId)),
 		),
 	);
+	const newChatHasTopbar = useUiStore((state) => state.newChatSending || state.settingsModal?.scope === "global");
+	const hasTopbar = pageHasTopbar({ isNewChatRoute: isNewChatRoute && !newChatHasTopbar, startingOrchestrator: openingOrchestrator });
 	const startingWorkspace = workspaces.find((workspace) => workspace.id === routeParams.projectId);
 	const startingOrchestratorSession = openingOrchestrator
 		? startingWorkspace?.sessions.find((session) => session.kind === "orchestrator")
@@ -2013,7 +2012,7 @@ const replacementErrorCount = Object.keys(orchestratorReplacementErrors).length;
 					isStartupLoading={isStartupLoading}
 					isFullScreen={isFullScreen}
 					trafficLightBand={trafficLightBand}
-					hasTopbar={pageHasTopbar({ isNewChatRoute, startingOrchestrator: openingOrchestrator })}
+					hasTopbar={hasTopbar}
 					trafficLightDragActive={trafficLightDragActive}
 					sidebarDragStripRef={sidebarDragStripRef}
 					onOpenChange={handleSidebarOpenChange}
@@ -2045,7 +2044,7 @@ const replacementErrorCount = Object.keys(orchestratorReplacementErrors).length;
 							{/* Board/session routes render inside the same inset box the welcome board and settings paint for themselves, so every screen sits within the app's outer boundary. */}
 							{remoteRouteAccessible ? <ShellCenter
 								isSessionRoute={Boolean(routeParams.sessionId) || isNewChatRoute}
-								isNewChatRoute={isNewChatRoute}
+								hasTopbar={hasTopbar}
 								selfFramedCenterPanel={selfFramedCenterPanel}
 								startingOrchestrator={openingOrchestrator}
 								startingCloudOrchestrator={!routeParams.hostId && startingWorkspace?.kind === CLOUD_PROJECT_KIND}
