@@ -294,3 +294,30 @@ func TestEnrichTurnFinishedNamesTheSessionAndShowsTheReply(t *testing.T) {
 		t.Fatal("a turn notification without its turn's key must be refused: it would dedupe every later reply away")
 	}
 }
+
+func TestEnrichDecisionPreservesReturnSourceKey(t *testing.T) {
+	for _, tc := range []struct {
+		key     string
+		want    string
+		invalid bool
+	}{
+		{"", "decision:dec_1", false},
+		{"decision:dec_1", "decision:dec_1", false},
+		{"decision:dec_1:answer1", "decision:dec_1:answer1", false},
+		{"decision:dec_2:answer1", "", true},
+		{"decision:dec_1:", "", true},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			rec, err := enrich(Intent{Type: domain.NotificationDecisionNeeded, DecisionCallID: "dec_1", DecisionOriginHostID: "h_a", DecisionTitle: "Question", SourceKey: tc.key, CreatedAt: time.Unix(1, 0)})
+			if tc.invalid {
+				if err == nil {
+					t.Fatalf("expected invalid key, got %+v", rec)
+				}
+				return
+			}
+			if err != nil || rec.SourceKey != tc.want {
+				t.Fatalf("key=%q err=%v, want %q", rec.SourceKey, err, tc.want)
+			}
+		})
+	}
+}

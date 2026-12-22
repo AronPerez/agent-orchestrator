@@ -47,7 +47,8 @@ import { aoBridge } from "../lib/bridge";
 import { formatTimeCompact } from "../lib/format-time";
 import { LOCAL_HOST, parseRefKey, refKey, sessionUiKey, type HostId } from "../lib/hosts";
 import {
-	claimDecisionToast,
+	announceDecisionToast,
+	lookupDecisionToast,
 	createNotificationsTransport,
 	decisionAlertStateByCall,
 	decisionCallIdOf,
@@ -516,7 +517,7 @@ export function NotificationRuntime() {
 					(createdAt === previousBoundary.createdAt && notification.id <= previousBoundary.id))) continue;
 				// One toast per decision call, whichever machine announces it first.
 				const callId = decisionCallIdOf(notification);
-				if (callId && !claimDecisionToast(callId)) continue;
+				const show = () => {
 				const id = callId ? decisionToastId(callId) : `${REMOTE_NOTIFICATION_PREFIX}${notificationKey(host.hostId, notification.id)}`;
 				shownRemoteNotifications.current.set(id, notification);
 				if (shownRemoteNotifications.current.size > 256) {
@@ -536,6 +537,9 @@ export function NotificationRuntime() {
 				const remoteHostId = host.hostId;
 				if (!watched) showNotificationToast({ ...notification, id, hostLabel: host.label }, () => openFromToastRef.current(notification, remoteHostId),
 					() => void markRemoteNotificationsRead(remoteHostId, [notification.id], queryClient).catch(() => undefined));
+				};
+				if (callId) void announceDecisionToast(callId, () => lookupDecisionToast(host.hostId, callId), show, { hostId: host.hostId, id: notification.id });
+				else show();
 			}
 			for (const id of currentIds) {
 				previousIds.delete(id);

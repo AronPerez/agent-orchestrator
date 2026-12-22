@@ -337,6 +337,8 @@ export type WorkspaceSession = {
 	lastUserMessageAt?: string;
 	/** ISO timestamp of human direction or deliberate same-project orchestrator direction. */
 	lastInteractionAt?: string;
+	/** Names a terminal session's current turn so Stop turn cannot stop a later one. */
+	turnId?: string;
 	replyAt?: string;
 	unread?: boolean;
 	/** One plain line of the newest transcript text: the agent's latest reply, or the prompt before one. */

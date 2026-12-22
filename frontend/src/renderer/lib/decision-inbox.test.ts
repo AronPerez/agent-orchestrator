@@ -88,6 +88,20 @@ describe("decision inbox API", () => {
 			body: { choice: "option", option: 2, onlyWhileNeedsYou: true },
 		});
 	});
+
+	it("sends the result revision only when supplied by the reviewing screen", async () => {
+		postMock.mockResolvedValue({ data: call("dec_1", "2026-11-18T10:00:00Z") });
+		await answerDecisionInboxCall({ sourceHostId: "local", callId: "dec_1", option: 1, seenResultRevision: "reviewed-v1" });
+		expect(postMock).toHaveBeenLastCalledWith("/api/v1/decisions/{id}/answer", {
+			params: { path: { id: "dec_1" } },
+			body: { choice: "option", option: 1, seenResultRevision: "reviewed-v1" },
+		});
+		await answerDecisionInboxCall({ sourceHostId: "local", callId: "dec_1", option: 1 });
+		expect(postMock).toHaveBeenLastCalledWith("/api/v1/decisions/{id}/answer", {
+			params: { path: { id: "dec_1" } },
+			body: { choice: "option", option: 1 },
+		});
+	});
 });
 
 describe("mergeDecisionInboxSources", () => {

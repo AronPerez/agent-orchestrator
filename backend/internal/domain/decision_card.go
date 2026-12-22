@@ -71,12 +71,38 @@ func DecisionCardDetail(call DecisionCall) (json.RawMessage, error) {
 	}
 	questionField, customField := DecisionCardFields(call.ID)
 	question := strings.TrimSpace(call.Raised.Title)
-	for _, part := range []string{call.Raised.Context, recommendWhy(call.Raised.RecommendWhy)} {
+	reviewed := ""
+	if result := call.Raised.Result; result != nil {
+		commits := make([]string, 0, len(result.Repositories))
+		for _, repo := range result.Repositories {
+			commit := repo.Commit
+			if len(commit) > 7 {
+				commit = commit[:7]
+			}
+			if len(result.Repositories) > 1 {
+				name := repo.Name
+				if name == "__root__" {
+					name = "Main repository"
+				}
+				commit = name + " " + commit
+			}
+			commits = append(commits, commit)
+		}
+		head := strings.Join(commits, ", ")
+		if head == "" {
+			head = "Unknown"
+		}
+		reviewed = "Reviewed head: " + head
+		if result.VerificationState == ReportVerificationPassed {
+			reviewed += " · Verified"
+		}
+	}
+	for _, part := range []string{call.Raised.Context, reviewed, recommendWhy(call.Raised.RecommendWhy)} {
 		if part = strings.TrimSpace(part); part != "" {
 			question += "\n\n" + part
 		}
 	}
-	return json.Marshal(map[string]any{
+	detail := map[string]any{
 		"inputMode":      "form",
 		"message":        "Decision needed: " + strings.TrimSpace(call.Raised.Title),
 		"decisionCallId": call.ID,
@@ -92,7 +118,11 @@ func DecisionCardDetail(call DecisionCall) (json.RawMessage, error) {
 				},
 			},
 		},
-	})
+	}
+	if call.Raised.Result != nil {
+		detail["workspaceRevision"] = call.Raised.Result.WorkspaceRevision
+	}
+	return json.Marshal(detail)
 }
 
 func recommendWhy(why string) string {

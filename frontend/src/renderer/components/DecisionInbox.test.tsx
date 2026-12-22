@@ -45,6 +45,12 @@ const planEntry: DecisionInboxEntry = {
 };
 
 describe("DecisionInbox", () => {
+	it("omits an empty choice description", () => {
+		const noDescription = { ...entry, call: { ...entry.call, options: [{ label: "Request changes", consequence: "" }] } };
+		const { container } = render(<DecisionInbox entries={[noDescription]} isLoading={false} loadFailed={false} onAnswer={vi.fn()} onRetry={vi.fn()} />);
+		expect(screen.getByRole("button", { name: "Request changes" })).not.toHaveAttribute("aria-describedby");
+		expect(container.querySelector("#decision-dec_1-option-1")).toBeNull();
+	});
 	it("shows the exact ask, identity, consequences, and recommendation", () => {
 		render(<DecisionInbox entries={[entry]} isLoading={false} loadFailed={false} onAnswer={vi.fn()} onRetry={vi.fn()} />);
 

@@ -277,3 +277,6 @@ SET dismissed_at = CURRENT_TIMESTAMP,
     status = 'read'
 WHERE type = ?
   AND dismissed_at IS NULL;
+
+-- name: DeleteDecisionNotificationForReplacement :one
+DELETE FROM notifications WHERE decision_call_id = ? RETURNING *;

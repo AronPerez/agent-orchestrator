@@ -21,7 +21,7 @@ func TestStopTUITurnUsesHarnessKey(t *testing.T) {
 			m, st, rt, _ := newManager()
 			st.sessions["s1"] = draftProbeRecord(domain.ActivityActive)
 			m.agents = singleAgent{agent: stopKeyAgent{key: key}}
-			err := m.StopTUITurn(context.Background(), "s1")
+			err := m.StopTUITurn(context.Background(), "s1", "")
 			if key == "" {
 				if !errors.Is(err, ErrInterruptUnsupported) || len(rt.interrupts) != 0 {
 					t.Fatalf("undeclared interrupt: err=%v writes=%v", err, rt.interrupts)
@@ -43,14 +43,14 @@ func TestStopTUITurnPreservesDraftAndAllowsRetry(t *testing.T) {
 	m.agents, m.runtime, m.interfaceTransition = probe.agents, rt, fastComposerProbe
 	st.sessions["s1"] = draftProbeRecord(domain.ActivityActive)
 	m.store = st
-	if err := m.StopTUITurn(context.Background(), "s1"); !errors.Is(err, ErrComposerBusy) {
+	if err := m.StopTUITurn(context.Background(), "s1", ""); !errors.Is(err, ErrComposerBusy) {
 		t.Fatalf("draft refusal = %v, want ErrComposerBusy", err)
 	}
 	if len(rt.interrupts) != 0 {
 		t.Fatalf("draft received interrupt: %v", rt.interrupts)
 	}
 	rt.outputForCall = func(int) string { return idleTerminalOutput }
-	if err := m.StopTUITurn(context.Background(), "s1"); err != nil {
+	if err := m.StopTUITurn(context.Background(), "s1", ""); err != nil {
 		t.Fatalf("retry after clearing draft: %v", err)
 	}
 	if len(rt.inputs) != 1 {

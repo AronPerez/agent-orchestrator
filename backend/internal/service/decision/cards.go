@@ -296,9 +296,15 @@ func (c *Cards) Resolve(
 		// recorded, and the card closes like a decline.
 		return closeCard(ctx, c.store, conversation.ID, requestID, "skipped", c.now())
 	}
+	var detail struct {
+		WorkspaceRevision string `json:"workspaceRevision"`
+	}
+	if err := json.Unmarshal(card.Detail, &detail); err != nil {
+		return err
+	}
 	_, err = c.svc.Answer(ctx, actor, callID, AnswerInput{
 		Choice: answer.Choice, Option: answer.Option, Note: answer.Note,
-		IdempotencyKey: requestID, OnlyWhileNeedsYou: true,
+		IdempotencyKey: requestID, OnlyWhileNeedsYou: true, SeenResultRevision: detail.WorkspaceRevision,
 	})
 	if isWrongState(err) {
 		// Answered, dismissed or withdrawn elsewhere: the card is stale.

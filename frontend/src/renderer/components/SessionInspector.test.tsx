@@ -3379,6 +3379,22 @@ describe("SessionInspector PR section", () => {
     expect(postCallsFor("/api/v1/sessions/{sessionId}/stop-turn")).toHaveLength(1);
   });
 
+  it("names the turn it stops and says so when a new turn started first", async () => {
+    postMock.mockResolvedValue({
+      error: { error: "conflict", code: "SESSION_TURN_CHANGED", message: "The turn changed before Stop arrived; nothing was stopped" },
+      response: { status: 409 },
+    });
+    renderWithQuery(<SessionInspector session={session([], { mode: "tui", turnId: "turn-a", activity: { state: "active", lastActivityAt: "2026-06-15T10:00:00Z" } })} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Stop turn…" }));
+    await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Stop turn" }));
+    expect(postMock).toHaveBeenCalledWith(
+      "/api/v1/sessions/{sessionId}/stop-turn",
+      { params: { path: { sessionId: "sess-1" } }, body: { turnId: "turn-a" } },
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent("A new turn started before Stop arrived. Nothing was stopped.");
+    expect(screen.getByRole("button", { name: "Stop turn…" })).toBeEnabled();
+  });
+
   it("shows Stop requested when another client already stopped the turn", async () => {
     postMock.mockResolvedValue({
       error: { error: "conflict", code: "SESSION_TURN_STOP_PENDING", message: "a stop was already sent for this turn" },

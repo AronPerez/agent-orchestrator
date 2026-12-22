@@ -2,6 +2,7 @@ package decision
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -317,5 +318,100 @@ func TestConsecutiveCardsNeverCarryAnAnswerOver(t *testing.T) {
 	answered, _, _ := f.store.GetDecisionCall(ctx, third.ID)
 	if answered.Choice != domain.DecisionChoiceOther || answered.Note != "Use the vault" || answered.Option != 0 {
 		t.Fatalf("third call = %+v, want only the typed answer", answered)
+	}
+}
+
+func TestResultCardAnswersUseStoredRevision(t *testing.T) {
+	for _, mode := range []string{"current", "old card", "changed"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newCardFixture(t)
+			ctx := context.Background()
+			f.service.store = &resultTestStore{Store: f.store, report: domain.ReportRecord{ID: "rpt_test", SessionID: f.chat, State: domain.ReportDone}, latest: domain.SessionDoneReport{ID: "rpt_test"}}
+			current := "revision-one"
+			f.service.workspaceSnapshot = func(context.Context, string, []domain.SessionWorktreeRecord) (string, error) { return current, nil }
+			input := validRaiseInput()
+			input.ResultReportID, input.Options = "rpt_test", nil
+			call, err := f.service.Raise(ctx, Actor{Session: f.chat}, input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mode == "old card" {
+				old := call
+				old.Raised.Result = nil
+				detail, err := domain.DecisionCardDetail(old)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := f.store.UpsertActivity(ctx, f.conversation, "", domain.ConversationActivity{ID: "old-card", Kind: domain.ActivityKindUserInput, Status: domain.ActivityStatusPending, RequestID: domain.DecisionCardRequestID(call.ID), Detail: detail}, *f.now); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.reconcile(t)
+			if mode == "changed" {
+				current = "revision-two"
+			}
+			q, _ := domain.DecisionCardFields(call.ID)
+			request := domain.DecisionCardRequestID(call.ID)
+			err = f.cards.Resolve(ctx, phone, f.chat, request, CardAccept, map[string]any{q: "1"})
+			if mode == "changed" {
+				if apiCode(err) != "DECISION_RESULT_OUTDATED" {
+					t.Fatalf("changed error = %v", err)
+				}
+				if n := answeredEntries(*f.appended, call.ID); n != 0 {
+					t.Fatalf("answers = %d", n)
+				}
+				if card, _ := f.card(t, call.ID); card.Status != domain.ActivityStatusPending {
+					t.Fatalf("card = %+v", card)
+				}
+				if waiting, _, _ := f.store.GetDecisionCall(ctx, call.ID); waiting.State != domain.DecisionStateNeedsYou {
+					t.Fatalf("state = %s", waiting.State)
+				}
+				if err := f.cards.Resolve(ctx, phone, f.chat, request, CardAccept, map[string]any{q: "2"}); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var answer domain.DecisionAnsweredPayload
+			for _, entry := range *f.appended {
+				if entry.CallID == call.ID && entry.Kind == domain.DecisionKindAnswered {
+					if err := json.Unmarshal(entry.Payload, &answer); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			want := "revision-one"
+			if mode == "old card" {
+				want = ""
+			}
+			if answer.SeenResultRevision != want {
+				t.Fatalf("seen = %q, want %q", answer.SeenResultRevision, want)
+			}
+			if err := f.cards.Resolve(ctx, phone, f.chat, request, CardAccept, map[string]any{q: "1"}); err != nil {
+				t.Fatal(err)
+			}
+			if n := answeredEntries(*f.appended, call.ID); n != 1 {
+				t.Fatalf("answers after retry = %d", n)
+			}
+			messenger := newFakeDecisionMessenger()
+			deliverer := newTestDeliverer(f.store, messenger, "h_a")
+			deliverer.workspaceSnapshot = func(context.Context, string, []domain.SessionWorktreeRecord) (string, error) { return current, nil }
+			if _, err := deliverer.RunDue(ctx); err != nil {
+				t.Fatal(err)
+			}
+			delivered, _, err := f.store.GetDecisionCall(ctx, call.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantDelivery := domain.DecisionDeliverySent
+			if mode == "old card" {
+				wantDelivery = domain.DecisionDeliveryOutdated
+			}
+			if delivered.Delivery != wantDelivery {
+				t.Fatalf("delivery = %s, want %s", delivered.Delivery, wantDelivery)
+			}
+		})
 	}
 }

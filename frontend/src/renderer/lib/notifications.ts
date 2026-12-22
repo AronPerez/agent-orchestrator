@@ -7,6 +7,8 @@ import { computeSseRetryDelayMs } from "./sse-backoff";
 import { LOCAL_HOST } from "./hosts";
 import { isShownInSession } from "./notification-preferences";
 import { captureRendererEvent } from "./telemetry";
+import { clientForSessionHost } from "./host-clients";
+import type { DecisionCall } from "./decision-inbox";
 
 export type NotificationDTO = components["schemas"]["NotificationResponse"];
 export type NotificationsPage = components["schemas"]["ListNotificationsResponse"];
@@ -134,6 +136,48 @@ export function claimDecisionToast(callId: string): boolean {
 		claimedDecisionToasts.delete(claimedDecisionToasts.values().next().value!);
 	}
 	return true;
+}
+
+type DecisionToastEvent = { hostId: string; id: string };
+type DecisionToastState = { chain: Promise<void>; first: DecisionToastEvent; seen: Set<string>; returned: Set<string>; covered?: string };
+const decisionToastStates = new Map<string, DecisionToastState>();
+
+export function announceDecisionToast(callId: string, lookup: () => Promise<Pick<DecisionCall, "state" | "delivery" | "standingEntryId">>, show: () => void, event: DecisionToastEvent): Promise<void> {
+	let state = decisionToastStates.get(callId);
+	const first = !state;
+	if (!state) {
+		state = { chain: Promise.resolve(), first: event, seen: new Set(), returned: new Set() };
+		decisionToastStates.set(callId, state);
+		if (decisionToastStates.size > MAX_CLAIMED_DECISION_TOASTS) decisionToastStates.delete(decisionToastStates.keys().next().value!);
+		if (claimDecisionToast(callId)) show();
+	}
+	const current = state;
+	const eventKey = JSON.stringify([event.hostId, event.id]);
+	if (current.seen.has(eventKey)) return current.chain;
+	current.seen.add(eventKey);
+	current.chain = current.chain.then(async () => {
+		try {
+			const call = await lookup();
+			const entry = call.state === "needs_you" && call.delivery === "outdated" ? call.standingEntryId : undefined;
+			if (!entry || current.returned.has(entry)) return;
+			if (first) {
+				current.covered = entry;
+				return;
+			}
+			if (entry === current.covered && (event.hostId !== current.first.hostId || event.id === current.first.id)) return;
+			current.returned.add(entry);
+			show();
+		} catch {
+			// A later event can still identify the return.
+		}
+	});
+	return current.chain;
+}
+
+export async function lookupDecisionToast(hostId: string, callId: string): Promise<Pick<DecisionCall, "state" | "delivery" | "standingEntryId">> {
+	const { data, error } = await clientForSessionHost(hostId).GET("/api/v1/decisions/{id}", { params: { path: { id: callId } } });
+	if (error || !data) throw apiErrorException(error, "Could not load decision");
+	return data.call;
 }
 
 /** The OS toast id for a decision call. */
@@ -673,7 +717,8 @@ export function createNotificationsTransport(
 				const inserted = mergeUnreadNotification(queryClient, event.notification);
 				mergeRecentNotification(queryClient, event.notification);
 				const callId = decisionCallIdOf(event.notification);
-				if (inserted && shouldAlert(event.notification) && (!callId || claimDecisionToast(callId))) {
+				if (inserted && shouldAlert(event.notification)) {
+					const show = () => {
 					const { id, type } = event.notification;
 					void aoBridge.notifications.show({
 						id: callId ? decisionToastId(callId) : id,
@@ -689,6 +734,9 @@ export function createNotificationsTransport(
 						}
 					}, () => undefined);
 					onArrived?.(event.notification, event.watched);
+					};
+					if (callId) void announceDecisionToast(callId, () => lookupDecisionToast(LOCAL_HOST, callId), show, { hostId: LOCAL_HOST, id: event.notification.id });
+					else show();
 				}
 			};
 

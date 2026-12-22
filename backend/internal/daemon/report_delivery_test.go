@@ -36,7 +36,7 @@ func TestSessionStopTurnRoutesByMode(t *testing.T) {
 				Service:  chatsvc.New(chatsvc.Options{Sessions: reportDeliveryStore{rec: domain.SessionRecord{ID: "ao-1", Mode: tc.mode}}}),
 				sessions: sessions,
 			}
-			err := svc.StopTurn(context.Background(), "ao-1")
+			err := svc.StopTurn(context.Background(), "ao-1", "")
 			if tc.wantTUI {
 				if err != nil || sessions.interrupted != "ao-1" {
 					t.Fatalf("TUI interrupt = %v, routed to %q", err, sessions.interrupted)
@@ -65,7 +65,7 @@ func TestSessionStopTurnReportsTUIRefusals(t *testing.T) {
 			Service:  chatsvc.New(chatsvc.Options{Sessions: reportDeliveryStore{rec: domain.SessionRecord{ID: "ao-1", Mode: domain.SessionModeTUI}}}),
 			sessions: sessions,
 		}
-		err := svc.StopTurn(context.Background(), "ao-1")
+		err := svc.StopTurn(context.Background(), "ao-1", "")
 		var api *apierr.Error
 		if !errors.As(err, &api) || api.Code != tc.code {
 			t.Fatalf("TUI refusal = %v, want %s", err, tc.code)

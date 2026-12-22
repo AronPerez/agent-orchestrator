@@ -338,7 +338,7 @@ type sessionLifecycle interface {
 	StopAgentsForQuit(ctx context.Context) error
 	Kill(ctx context.Context, id domain.SessionID) (bool, error)
 	HoldsArchive(ctx context.Context, id domain.SessionID) bool
-	StopTUITurn(ctx context.Context, id domain.SessionID) error
+	StopTUITurn(ctx context.Context, id domain.SessionID, expectedTurnID string) error
 	Send(ctx context.Context, id domain.SessionID, message string, attachment *ports.SpawnAttachment) error
 	SendWithClientMessageID(ctx context.Context, id domain.SessionID, message, clientMessageID string) error
 	SendBotAutomationPrompt(ctx context.Context, id domain.SessionID, message, clientMessageID, ownerID string) error

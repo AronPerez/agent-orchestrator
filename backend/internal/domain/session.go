@@ -1,6 +1,8 @@
 package domain
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"strings"
 	"time"
 
@@ -499,6 +501,19 @@ type SessionMetadata struct {
 	// session. Keeping the verifier durable lets a surviving worker authenticate
 	// after the desktop app or daemon restarts.
 	BrowserCapabilityVerifier string `json:"-"`
+}
+
+// TerminalTurnID names a terminal session's current turn, so a Stop can say
+// which turn it meant. It changes when a prompt, a deliberate interaction or a
+// coordination turn starts a new turn. LastActivityAt is left out: it moves
+// during one turn. A prompt typed into the terminal that AO never sees keeps
+// the same ID.
+func (m SessionMetadata) TerminalTurnID() string {
+	sum := sha256.Sum256([]byte(strings.Join([]string{
+		m.LatestUserPromptAt.UTC().Format(time.RFC3339Nano), m.LatestUserPrompt,
+		m.LatestInteractionAt.UTC().Format(time.RFC3339Nano), m.ConversationCheckpointTurnID,
+	}, "\x00")))
+	return hex.EncodeToString(sum[:8])
 }
 
 // SessionMove records the AO Cloud session a session moved to.
