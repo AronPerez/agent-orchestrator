@@ -1425,11 +1425,14 @@ describe("Sidebar", () => {
 
 	it("replaces /new and bumps newChatResetNonce when opening a new task while already on /new", async () => {
 		const user = userEvent.setup();
-		renderSidebar();
+		renderSidebar({
+			workspaces: [{ id: STANDALONE_WORKSPACE_ID, name: "Scratchpad", kind: STANDALONE_PROJECT_KIND, path: "", sessions: [] }],
+		});
 		mockLocation.pathname = "/new";
 		const resetBefore = useUiStore.getState().newChatResetNonce;
 
-		await user.click(screen.getByRole("button", { name: "Open a new agent" }));
+		await user.click(screen.getByRole("button", { name: "Project actions for Scratchpad · This computer" }));
+		await user.click(await screen.findByRole("menuitem", { name: "Open a new agent" }));
 
 		expect(navigateMock).toHaveBeenCalledWith({
 			to: "/new",

@@ -3007,7 +3007,7 @@ function ScratchpadSection({
 							className="group/scratchpad"
 							quietCaption={<QuietMachineCaption />}
 							quietMenuOpen={menuOpen}
-							trailing={<QuietStandaloneActions name={workspace.name} onBoard={selection.goStandaloneBoard} onNew={() => requestNewTask(STANDALONE_WORKSPACE_ID)} onOpenChange={setMenuOpen} />}
+							trailing={<QuietStandaloneActions name={workspace.name} onBoard={selection.goStandaloneBoard} onNew={openStandaloneNewTask} onOpenChange={setMenuOpen} />}
 						/>
 					</div>
 				</ContextMenuTrigger>

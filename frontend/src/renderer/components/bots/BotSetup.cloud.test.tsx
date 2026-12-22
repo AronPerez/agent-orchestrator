@@ -140,6 +140,6 @@ describe("BotSetup for a cloud orchestrator", () => {
 		sources.current = connected({ element: <p role="alert">That folder can't be read.</p> });
 		render(<Harness />);
 		expect(card()).toBeInTheDocument();
-		expect(screen.getByRole("alert").parentElement).toHaveClass("max-w-[35rem]");
+		expect(screen.getByRole("alert").parentElement).toHaveClass("max-w-140");
 	});
 });
