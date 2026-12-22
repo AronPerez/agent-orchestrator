@@ -1445,6 +1445,7 @@
 	"inspector.activity": "Activité",
 	"inspector.goal": "Objectif",
 	"inspector.openDecision": "Ouvrir la décision",
+	"inspector.waitingFor": "En attente de {{session}}",
 	"inspector.agent": "Agent",
 	"inspector.aria": "Inspecteur de session",
 	"inspector.artifact": "Artefact",

@@ -17,9 +17,11 @@ vi.mock("../hooks/useHostConnection", () => ({ useConnectedHosts: () => connecte
 vi.mock("../hooks/useWorkspaceQuery", () => ({
 	useWorkspaceQuery: () => ({ isSuccess: true, isError: false, data: local.current }),
 	useRemoteHostWorkspacesQuery: () => ({ isSuccess: true, isError: false, data: remote.current }),
+	useCachedRemoteWorkspaces: () => remote.current,
 }));
 
 import { SessionOpenQuestions } from "./SessionOpenQuestions";
+import { SessionWaitingOn } from "./SessionWaitingOn";
 
 const session = (id: string, overrides: Partial<WorkspaceSession> = {}) => ({ id, workspaceId: "shop", title: id, ...overrides }) as WorkspaceSession;
 const workspaces = (...sessions: WorkspaceSession[]) => [{ id: "shop", name: "shop", path: "/shop", sessions }] as WorkspaceSummary[];
@@ -155,6 +157,58 @@ describe("SessionOpenQuestions", () => {
 
 		load(call("dec_1", "First?", { state: "in_progress" }));
 		rerender(<SessionOpenQuestions session={session("w-1")} />);
+		expect(container).toBeEmptyDOMElement();
+	});
+});
+
+describe("SessionWaitingOn", () => {
+	const waitingOn = { sessionId: "target", reportId: "r-1", note: "Need the results", since: "2026-12-20T16:00:00Z" };
+	it("omits the section when there is no wait, including an older response", () => {
+		const { container } = render(<SessionWaitingOn session={session("w-1")} />);
+		expect(container).toBeEmptyDOMElement();
+	});
+
+	it("shows a question before the target and note", () => {
+		local.current = workspaces(session("w-1", { waitingOn }), session("target", { title: "Builder" }));
+		load(call("dec_1", "Choose a format?"));
+		const worker = session("w-1", { waitingOn });
+		render(<><SessionOpenQuestions session={worker} /><SessionWaitingOn session={worker} /></>);
+		const headings = screen.getAllByRole("button");
+		expect(headings[0]).toHaveTextContent("Needs you");
+		expect(screen.getByRole("button", { name: "Waiting for Builder" })).toBeInTheDocument();
+		expect(screen.getByText("Need the results")).toBeInTheDocument();
+	});
+
+	it("marks only an archived target as ended", () => {
+		local.current = workspaces(session("target", { title: "Builder", isTerminated: true }));
+		const { rerender } = render(<SessionWaitingOn session={session("w-1", { waitingOn })} />);
+		expect(screen.getByText("Session ended")).toBeInTheDocument();
+		local.current = workspaces(session("target", { title: "Builder", status: "exited" }));
+		rerender(<SessionWaitingOn session={session("w-1", { waitingOn })} />);
+		expect(screen.queryByText("Session ended")).not.toBeInTheDocument();
+	});
+
+	it("keeps the wait when its target is unknown and reads the owning remote computer", () => {
+		remote.current = workspaces(session("w-1", { waitingOn }), session("target", { title: "Remote builder" }));
+		local.current = workspaces(session("target", { title: "Local builder", isTerminated: true }));
+		const { rerender } = render(<SessionWaitingOn hostId="h_box" session={session("w-1", { waitingOn })} />);
+		expect(screen.getByRole("button", { name: "Waiting for Remote builder" })).toBeInTheDocument();
+		remote.current = workspaces(session("w-1", { waitingOn }));
+		rerender(<SessionWaitingOn hostId="h_box" session={session("w-1", { waitingOn })} />);
+		expect(screen.getByRole("button", { name: "Waiting for target" })).toBeInTheDocument();
+		expect(screen.queryByText("Session ended")).not.toBeInTheDocument();
+	});
+
+	it("uses the refreshed remote session instead of a stale inspector prop", () => {
+		const worker = session("w-1");
+		remote.current = workspaces(worker, session("target", { title: "Builder" }));
+		const { container, rerender } = render(<SessionWaitingOn hostId="h_box" session={worker} />);
+		expect(container).toBeEmptyDOMElement();
+		remote.current = workspaces(session("w-1", { waitingOn }), session("target", { title: "Builder" }));
+		rerender(<SessionWaitingOn hostId="h_box" session={worker} />);
+		expect(screen.getByText("Need the results")).toBeInTheDocument();
+		remote.current = workspaces(worker, session("target", { title: "Builder" }));
+		rerender(<SessionWaitingOn hostId="h_box" session={session("w-1", { waitingOn })} />);
 		expect(container).toBeEmptyDOMElement();
 	});
 });

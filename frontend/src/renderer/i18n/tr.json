@@ -1375,6 +1375,7 @@
 	"inspector.activity": "Etkinlik",
 	"inspector.goal": "Hedef",
 	"inspector.openDecision": "Kararı aç",
+	"inspector.waitingFor": "{{session}} bekleniyor",
 	"inspector.agent": "Aracı",
 	"inspector.aria": "Oturum denetçisi",
 	"inspector.artifact": "Çıktı",

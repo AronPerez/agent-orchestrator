@@ -16,6 +16,7 @@ import {
 
 import type { CloudCpSessionAgentUsageLimit } from "../lib/cloud-cp/types";
 import type { ReviewerHarnessId } from "../lib/reviewer-harnesses";
+import type { components } from "../../api/schema";
 
 export { toKanbanColumn, toSessionActivity, toSessionStatus };
 export type { KanbanColumn, SessionActivity, SessionActivityState, SessionStatus };
@@ -193,6 +194,8 @@ export type SessionTurnFailure = {
 };
 
 export type WorkspaceSession = {
+	waitingOn?: components["schemas"]["SessionWaitingOn"];
+
 	/** Stable installation that owns parentSessionId; absent means a local parent. */
 	parentHostId?: string;
 	parentSessionId?: string;

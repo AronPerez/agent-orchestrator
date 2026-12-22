@@ -1418,6 +1418,7 @@
 	"inspector.activity": "Aktivität",
 	"inspector.goal": "Ziel",
 	"inspector.openDecision": "Entscheidung öffnen",
+	"inspector.waitingFor": "Wartet auf {{session}}",
 	"inspector.agent": "Agent",
 	"inspector.aria": "Sitzungs-Inspektor",
 	"inspector.artifact": "Artefakt",

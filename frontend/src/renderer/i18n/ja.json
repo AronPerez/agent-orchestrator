@@ -1418,6 +1418,7 @@
 	"inspector.activity": "アクティビティ",
 	"inspector.goal": "目標",
 	"inspector.openDecision": "意思決定を開く",
+	"inspector.waitingFor": "{{session}} を待機中",
 	"inspector.agent": "エージェント",
 	"inspector.aria": "セッションインスペクター",
 	"inspector.artifact": "アーティファクト",

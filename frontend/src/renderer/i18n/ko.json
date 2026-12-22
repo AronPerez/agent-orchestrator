@@ -1418,6 +1418,7 @@
 	"inspector.activity": "활동",
 	"inspector.goal": "목표",
 	"inspector.openDecision": "결정 열기",
+	"inspector.waitingFor": "{{session}} 기다리는 중",
 	"inspector.agent": "에이전트",
 	"inspector.aria": "세션 인스펙터",
 	"inspector.artifact": "아티팩트",
