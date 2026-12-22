@@ -162,7 +162,7 @@ export function ConnectorsSection({ titleHidden, hostId }: { titleHidden?: boole
 				toolbar={(
 					<div className="flex shrink-0 flex-col pb-3">
 						<div className="flex items-center gap-2">
-							<label className="flex h-9! min-w-0 flex-1 items-center gap-2 rounded-md border border-(--color-border-settings-input) bg-(--color-bg-settings-input) px-3">
+							<label className="field-edge-focus-within flex h-9! min-w-0 flex-1 items-center gap-2 rounded-md border border-(--color-border-settings-input) bg-(--color-bg-settings-input) px-3">
 								<Search aria-hidden="true" className="size-icon-md shrink-0 text-settings-muted" />
 								<input
 									aria-label={t("settings.connectors.search")}
