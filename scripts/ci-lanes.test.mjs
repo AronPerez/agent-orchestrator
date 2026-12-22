@@ -15,10 +15,10 @@ const pr = (paths, extra = {}) => ({
 const everyLane = Object.keys(LANES).filter(lane => lane !== 'mac-native');
 const fullGo = { goCore: 'all', goCoreShards: [0, 1, 2], goStorage: DEDICATED_STORAGE_PACKAGES.join(' ') };
 const emptyGo = { goCore: '', goCoreShards: [0], goStorage: '' };
+const frontend = readFileSync(new URL('../.github/workflows/frontend.yml', import.meta.url), 'utf8');
+const patterns = [...frontend.matchAll(/^      - "([^"]+)"$/gm)].map(match => match[1]);
 
 test('docs reference sources trigger fork validation without a docs deployment', () => {
-  const frontend = readFileSync(new URL('../.github/workflows/frontend.yml', import.meta.url), 'utf8');
-  const patterns = [...frontend.matchAll(/^      - "([^"]+)"$/gm)].map(match => match[1]);
   assert.throws(() => readFileSync(new URL('../.github/workflows/deploy-docs.yml', import.meta.url)), { code: 'ENOENT' });
   for (const path of [
     'backend/cmd/docsref/main.go',
@@ -37,6 +37,20 @@ test('docs reference sources trigger fork validation without a docs deployment',
     assert.ok(patterns.some(pattern => matchesGlob(path, pattern)), `frontend validation misses ${path}`);
   }
   assert.ok(!pickLanes(pr(['backend/internal/service/project.go'])).lanes.includes('docs'));
+});
+
+test('frontend workflow runs for its source and test inputs', () => {
+  for (const path of [
+    'packages/shared/telemetry/ao-error.ts',
+    'backend/internal/renderpage/artifact_find.js',
+    'backend/pkg/pagecomments/comment_mode.js',
+    'backend/internal/service/automation/testdata/overnight_windows.json',
+    'scripts/render-homebrew-cask.sh',
+    '.github/actions/macos-signing-setup/action.yml',
+    'integrations/grok-bot/manifest.json',
+  ]) {
+    assert.ok(patterns.some(pattern => matchesGlob(path, pattern)), `frontend validation misses ${path}`);
+  }
 });
 
 test('a push to main runs every lane in full', () => {
