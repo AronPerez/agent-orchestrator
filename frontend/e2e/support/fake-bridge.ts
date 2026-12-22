@@ -658,6 +658,8 @@ export type FakeWorker = {
 	branch?: string;
 	status?: string;
 	activity?: "active" | "idle" | "waiting_input" | "exited";
+	autoInjectCI?: boolean;
+	prs?: WorkspaceSession["prs"];
 	previewUrl?: string;
 	previewRevision?: number;
 	artifactFiles?: components["schemas"]["SessionArtifact"][];
@@ -821,7 +823,8 @@ export async function installFakeAgent(page: Page, opts: FakeAgentOptions = {}):
 				previewUrl: w.previewUrl,
 				previewRevision: w.previewRevision,
 				artifactFiles: w.artifactFiles,
-				prs: [],
+				autoInjectCI: w.autoInjectCI,
+				prs: w.prs ?? [],
 			});
 
 			const project: Record<string, unknown> = {

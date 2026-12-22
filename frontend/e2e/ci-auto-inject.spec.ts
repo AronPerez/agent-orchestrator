@@ -51,18 +51,9 @@ test("a failing PR captured with injection disabled keeps its checks visible", a
 		commitCount: 0,
 		updatedAt,
 	} satisfies components["schemas"]["SessionPRSummary"];
-	const fact = { url, number: 324, state: "open", ci: "failing", review: "none", mergeability: "blocked", reviewComments: false, updatedAt };
+	const fact = { url, number: 324, state: "open", ci: "failing", review: "none", mergeability: "blocked", reviewComments: false, updatedAt } as const;
 
-	await installFakeAgent(page, { workers: [{ id: sessionId, title: pr.title, status: "ci_failed", activity: "idle" }] });
-	// The fake worker has no field for the policy or its PRs, so add them to what the app reads.
-	await page.addInitScript(({ sessionId, fact }) => {
-		const agent = window.__aoFakeAgent!;
-		const read = agent.snapshot;
-		agent.snapshot = () => (read() as { sessions: { id: string }[] }[]).map((project) => ({
-			...project,
-			sessions: project.sessions.map((session) => (session.id === sessionId ? { ...session, autoInjectCI: false, prs: [fact] } : session)),
-		}));
-	}, { sessionId, fact });
+	await installFakeAgent(page, { workers: [{ id: sessionId, title: pr.title, status: "ci_failed", activity: "idle", autoInjectCI: false, prs: [fact] }] });
 	await page.route(`http://127.0.0.1:8080/api/v1/sessions/${sessionId}/pr`, (route) =>
 		route.fulfill({ json: { sessionId, prs: [pr], linkedPrs: [] } satisfies components["schemas"]["ListSessionPRsResponse"] }),
 	);

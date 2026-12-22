@@ -58,9 +58,14 @@ async function answerWithPersonReview(page: Page, sessionId: string, number: num
 	await page.route(`http://127.0.0.1:8080/api/v1/sessions/${sessionId}/pr`, (route) =>
 		route.fulfill({ json: { sessionId, prs: [pr], linkedPrs: [] } satisfies components["schemas"]["ListSessionPRsResponse"] }),
 	);
+	const run = {
+		id: "sample-orchestrator-run", batchId: "sample-review-batch", reviewId: "sample-review", sessionId,
+		prUrl: url, githubReviewId: "31801", harness: "codex", status: "completed", targetSha: pr.headSha, triggerSource: "manual",
+		verdict: "changes_requested", body: "The sample layout needs another pass.", createdAt: observedAt, autoInjectReview: true,
+	} satisfies components["schemas"]["ReviewRun"];
 	await page.route(`http://127.0.0.1:8080/api/v1/sessions/${sessionId}/reviews`, (route) =>
 		route.fulfill({
-			json: { reviews: [], runs: [], activeReviewers: [], chatReviewerIds: [], autoReviewPending: false, reviewerHandleId: "" } satisfies components["schemas"]["ListReviewsResponse"],
+			json: { reviews: [], runs: [run], activeReviewers: [], chatReviewerIds: [], autoReviewPending: false, reviewerHandleId: "" } satisfies components["schemas"]["ListReviewsResponse"],
 		}),
 	);
 }
@@ -112,12 +117,14 @@ test("reviewer controls and comment rows fit the inspector at minimum width @T0"
 	const rows = block.getByTestId("review-comment");
 	await expect(rows.first()).toBeVisible();
 	await expect(block.getByText("sample-reviewer").first()).toBeVisible();
-	// The preview adds one Orchestrator summary beside the three provider rows.
+	const providerRows = rows.filter({ has: page.getByRole("button", { name: "sample-reviewer", exact: true }) });
+	await expect(providerRows).toHaveCount(3);
+	await expect(rows.filter({ has: page.getByRole("button", { name: "Orchestrator", exact: true }) })).toHaveCount(1);
 	await expect(rows).toHaveCount(4);
 
 	// A comment not yet sent to the agent starts open with Send to agent in reach;
 	// its header folds it to two lines and opens it again.
-	const firstRow = rows.filter({ has: page.getByRole("button", { name: "sample-reviewer", exact: true }) }).first();
+	const firstRow = providerRows.first();
 	const header = firstRow.locator("[aria-expanded]").first();
 	if ((await header.getAttribute("aria-expanded")) === "true") {
 		await expect(firstRow.getByRole("button", { name: "Send to agent" })).toBeVisible();
