@@ -281,6 +281,30 @@ describe("SessionsBoardView", () => {
 		expect(screen.getByTestId("session-contract")).not.toHaveTextContent("time should be hidden");
 	});
 
+	it("hides stopped session time and restores it when the session resumes", () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date("2026-08-09T10:00:00Z"));
+		const interval = vi.spyOn(window, "setInterval");
+		const card = (isTerminated: boolean, status: BoardSessionPresentation["status"] = "merged") => <SessionCardView
+			externalLink={ExternalLink}
+			labels={{ formatTime: () => "", intakeIssue: (id) => id, pr: progressLabels,
+				timeLeft: (deadline, now) => `${Math.ceil((Date.parse(deadline) - now) / 60_000)}m left`, updatedAt: () => "" }}
+			renderAvatar={() => null}
+			session={{ ...baseSession, status, isTerminated, activity: { state: "exited", lastActivityAt: "2026-08-09T10:00:00Z" }, goal: "Finish work", timeboxDeadlineAt: "2026-08-09T10:45:00Z" }}
+		/>;
+		const view = render(card(true));
+		expect(screen.getByTestId("session-contract")).toHaveTextContent("Finish work");
+		expect(screen.queryByText("45m left")).not.toBeInTheDocument();
+		expect(interval).not.toHaveBeenCalled();
+		view.rerender(card(false));
+		expect(screen.getByText("45m left")).toBeInTheDocument();
+		view.rerender(card(false, "terminated"));
+		expect(screen.queryByText("45m left")).not.toBeInTheDocument();
+		view.rerender(card(false, "idle"));
+		expect(screen.getByText("45m left")).toBeInTheDocument();
+		interval.mockRestore();
+	});
+
 	it("shows a session branch as its topic and hides it when it only repeats the title", () => {
 		const renderCard = (branch: string, title: string) =>
 			render(

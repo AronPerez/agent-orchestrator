@@ -1,4 +1,4 @@
-import { useMinuteClock } from "@aoagents/product-ui";
+import { sessionContractDeadline, useMinuteClock } from "@aoagents/product-ui";
 import { useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { ExternalLink, GitBranch } from "@/components/app-icons";
@@ -121,7 +121,7 @@ export function FleetSessionDetails({
 					{parentName ? t("fleet.spawnedBy", { name: parentName }) : t("fleet.noParentExplanation")}
 				</p>
 			</div>
-			{goal ? <FleetSessionGoal goal={goal} deadline={session.contractOutcome ? undefined : session.timeboxDeadlineAt} /> : null}
+			{goal ? <FleetSessionGoal goal={goal} deadline={sessionContractDeadline(session)} /> : null}
 			<FleetSessionVerification session={session} />
 			<div className="space-y-2">
 				<h3 className="text-sm font-medium">{t("fleet.work")}</h3>

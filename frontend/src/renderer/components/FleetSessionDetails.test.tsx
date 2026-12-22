@@ -130,6 +130,17 @@ describe("FleetSessionDetails", () => {
 			expect(screen.getByText("40m left")).toBeInTheDocument();
 		});
 
+		it("hides stopped session time and restores it when the session resumes", () => {
+			const interval = vi.spyOn(window, "setInterval");
+			const stopped = { ...worker, status: "merged" as const, isTerminated: true, goal: "Finish work", timeboxDeadlineAt: "2026-11-03T10:45:00Z" };
+			const view = renderDetails(stopped);
+			expect(screen.getByText("Finish work")).toBeInTheDocument();
+			expect(screen.queryByText("45m left")).not.toBeInTheDocument();
+			expect(interval).not.toHaveBeenCalled();
+			view.rerender(<FleetSessionDetails onClose={vi.fn()} onOpen={vi.fn()} roleLabel="Worker" session={{ ...stopped, isTerminated: false }} statusLabel="Working" />);
+			expect(screen.getByText("45m left")).toBeInTheDocument();
+		});
+
 		it("says when the time has run out", () => {
 			renderDetails({ ...worker, goal, timeboxDeadlineAt: "2026-11-03T09:59:00Z" });
 			expect(screen.getByText("Timebox elapsed")).toBeInTheDocument();
