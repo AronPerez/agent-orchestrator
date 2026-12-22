@@ -3272,6 +3272,92 @@ describe("SessionInspector PR section", () => {
 
   });
 
+  it("names the turn target and asks before stopping it", async () => {
+    renderWithQuery(<SessionInspector session={session([], { mode: "tui", goal: "Finish the task", activity: { state: "active", lastActivityAt: "2026-06-15T10:00:00Z" } })} />);
+    const target = await screen.findByText((_, element) => element?.tagName === "P" && element.textContent === "Only do the thing · sess-1 on feat/ns.");
+    expect(target).toHaveClass("text-foreground", "text-xs");
+    expect(within(target).getByText("feat/ns")).toHaveClass("font-mono");
+    await userEvent.click(screen.getByRole("button", { name: "Stop turn…" }));
+    const dialog = screen.getByRole("dialog", { name: "Stop the current turn for do the thing · sess-1?" });
+    expect(within(dialog).getByText("Finish the task")).toBeInTheDocument();
+    expect(within(dialog).getByText("feat/ns")).toBeInTheDocument();
+    expect(within(dialog).getByText("Finish the task").closest("p")).toHaveTextContent("Finish the task · feat/ns");
+    expect(within(dialog).getByText("feat/ns")).toHaveClass("font-mono");
+    expect(within(dialog).getByText("feat/ns").parentElement?.textContent).toBe("·\u00a0feat/ns");
+    expect(within(dialog).getByText("Files and conversation stay. Descendant shutdown is unconfirmed.")).toBeInTheDocument();
+    expect(postCallsFor("/api/v1/sessions/{sessionId}/stop-turn")).toHaveLength(0);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(postCallsFor("/api/v1/sessions/{sessionId}/stop-turn")).toHaveLength(0);
+  });
+
+  it("renders markup-like session titles as literal text", async () => {
+    const title = "Fix <b>login</b> & <branch>x</branch>";
+    renderWithQuery(<SessionInspector session={session([], { mode: "tui", title, activity: { state: "active", lastActivityAt: "2026-06-15T10:00:00Z" } })} />);
+    const target = await screen.findByText((_, element) => element?.tagName === "P" && element.textContent === `Only ${title} · sess-1 on feat/ns.`);
+    expect(target.querySelector("b")).toBeNull();
+    expect(within(target).getByText("feat/ns")).toHaveClass("font-mono");
+    await userEvent.click(screen.getByRole("button", { name: "Stop turn…" }));
+    expect(screen.getByRole("dialog", { name: `Stop the current turn for ${title} · sess-1?` })).toBeInTheDocument();
+  });
+
+  it("renders markup-like names literally without a branch", async () => {
+    const title = "Fix <b>login</b> & <branch>x</branch>";
+    renderWithQuery(<SessionInspector session={session([], { mode: "tui", title, branch: undefined, activity: { state: "active", lastActivityAt: "2026-06-15T10:00:00Z" } })} />);
+    expect(await screen.findByText(`Only ${title} · sess-1.`)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Stop turn…" }));
+    expect(screen.getByRole("dialog", { name: `Stop the current turn for ${title} · sess-1?` })).toBeInTheDocument();
+  });
+
+  it("uses the ID alone when the session has no title", async () => {
+    renderWithQuery(<SessionInspector session={session([], { mode: "tui", title: "", activity: { state: "active", lastActivityAt: "2026-06-15T10:00:00Z" } })} />);
+    expect(await screen.findByText((_, element) => element?.tagName === "P" && element.textContent === "Only sess-1 on feat/ns.")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Stop turn…" }));
+    expect(screen.getByRole("dialog", { name: "Stop the current turn for sess-1?" })).toBeInTheDocument();
+  });
+
+  it("does not stop a new turn from an earlier confirmation", async () => {
+    const active = session([], { mode: "tui", activity: { state: "active", lastActivityAt: "2026-06-15T10:00:00Z" } });
+    const { rerender, queryClient } = renderWithQuery(<SessionInspector session={active} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Stop turn…" }));
+    rerender(<QueryClientProvider client={queryClient}><TooltipProvider><SessionInspector session={{ ...active, lastUserMessageAt: "2026-06-15T10:01:00Z" }} /></TooltipProvider></QueryClientProvider>);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(postCallsFor("/api/v1/sessions/{sessionId}/stop-turn")).toHaveLength(0);
+  });
+
+  it("keeps confirmation open when activity advances within the turn", async () => {
+    const active = session([], { mode: "tui", activity: { state: "active", lastActivityAt: "2026-06-15T10:00:00Z" } });
+    const { rerender, queryClient } = renderWithQuery(<SessionInspector session={active} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Stop turn…" }));
+    rerender(<QueryClientProvider client={queryClient}><TooltipProvider><SessionInspector session={{ ...active, activity: { state: "active", lastActivityAt: "2026-06-15T10:01:00Z" } }} /></TooltipProvider></QueryClientProvider>);
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+  });
+
+  it("closes confirmation when the turn ends", async () => {
+    const active = session([], { mode: "tui", activity: { state: "active", lastActivityAt: "2026-06-15T10:00:00Z" } });
+    const { rerender, queryClient } = renderWithQuery(<SessionInspector session={active} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Stop turn…" }));
+    rerender(<QueryClientProvider client={queryClient}><TooltipProvider><SessionInspector session={{ ...active, activity: { state: "idle", lastActivityAt: "2026-06-15T10:01:00Z" } }} /></TooltipProvider></QueryClientProvider>);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(postCallsFor("/api/v1/sessions/{sessionId}/stop-turn")).toHaveLength(0);
+  });
+
+  it("omits a missing branch and goal", async () => {
+    renderWithQuery(<SessionInspector session={session([], { mode: "tui", branch: undefined, goal: undefined, activity: { state: "active", lastActivityAt: "2026-06-15T10:00:00Z" } })} />);
+    expect(await screen.findByText("Only do the thing · sess-1.")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Stop turn…" }));
+    expect(screen.getByRole("dialog", { name: "Stop the current turn for do the thing · sess-1?" })).toBeInTheDocument();
+  });
+
+  it.each([
+    { goal: "Finish the task", branch: undefined, expected: "Finish the task" },
+    { goal: undefined, branch: "feat/ns", expected: "feat/ns" },
+  ])("omits the separator when a dialog detail is absent", async ({ goal, branch, expected }) => {
+    renderWithQuery(<SessionInspector session={session([], { mode: "tui", goal, branch, activity: { state: "active", lastActivityAt: "2026-06-15T10:00:00Z" } })} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Stop turn…" }));
+    const detail = within(screen.getByRole("dialog")).getByText(expected);
+    expect(detail.closest("p")?.textContent).toBe(expected);
+  });
+
   it("stops an active TUI turn without archiving its session", async () => {
     renderWithQuery(
       <SessionInspector session={session([], {
@@ -3281,7 +3367,8 @@ describe("SessionInspector PR section", () => {
       })} />,
     );
 
-    await userEvent.click(await screen.findByRole("button", { name: "Stop turn" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Stop turn…" }));
+    await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Stop turn" }));
     await waitFor(() => expect(postMock).toHaveBeenCalledWith(
       "/api/v1/sessions/{sessionId}/stop-turn",
       { params: { path: { sessionId: "sess-1" } } },
@@ -3299,7 +3386,8 @@ describe("SessionInspector PR section", () => {
       response: { status: 409 },
     });
     renderWithQuery(<SessionInspector session={session([], { mode: "tui", activity: { state: "active", lastActivityAt: "2026-06-15T10:00:00Z" } })} />);
-    await userEvent.click(await screen.findByRole("button", { name: "Stop turn" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Stop turn…" }));
+    await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Stop turn" }));
     expect(await screen.findByRole("button", { name: "Stop requested" })).toBeDisabled();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
@@ -3310,9 +3398,10 @@ describe("SessionInspector PR section", () => {
       response: { status: 409 },
     });
     renderWithQuery(<SessionInspector session={session([], { mode: "tui", activity: { state: "active", lastActivityAt: "2026-06-15T10:00:00Z" } })} />);
-    await userEvent.click(await screen.findByRole("button", { name: "Stop turn" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Stop turn…" }));
+    await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Stop turn" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Clear the draft first");
-    expect(screen.getByRole("button", { name: "Stop turn" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Stop turn…" })).toBeEnabled();
   });
 
   it.each([
@@ -3327,20 +3416,21 @@ describe("SessionInspector PR section", () => {
     })} />, undefined, (client) => client.setQueryData(["agent-readiness"], {
       agents: ["claude-code", "opencode"].map((id) => agentReadiness(id, id, { canStopTurn: id === "claude-code" })),
     }));
-    expect(screen.queryByRole("button", { name: "Stop turn" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Stop turn…" })).not.toBeInTheDocument();
   });
 
   it("allows Stop turn again when a new prompt starts a turn", async () => {
     const active = session([], { mode: "tui", activity: { state: "active", lastActivityAt: "2026-06-15T10:00:00Z" } });
     const { rerender, queryClient } = renderWithQuery(<SessionInspector session={active} />);
-    await userEvent.click(await screen.findByRole("button", { name: "Stop turn" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Stop turn…" }));
+    await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Stop turn" }));
     expect(await screen.findByRole("button", { name: "Stop requested" })).toBeDisabled();
     rerender(
       <QueryClientProvider client={queryClient}>
         <TooltipProvider><SessionInspector session={{ ...active, lastUserMessageAt: "2026-06-15T10:01:00Z" }} /></TooltipProvider>
       </QueryClientProvider>,
     );
-    expect(screen.getByRole("button", { name: "Stop turn" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Stop turn…" })).toBeEnabled();
   });
 
   it("persists the CI injection policy", async () => {
