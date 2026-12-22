@@ -3133,18 +3133,18 @@ describe("ProjectSettingsForm", () => {
 		expect(navigateMock).not.toHaveBeenCalled();
 	});
 
-	it.each([false, true])("checks for concurrent autonomy changes after a chat model switch (changed: %s)", async (changed) => {
+	it.each(["none", "autonomy", "missing revision"])("checks the project after a chat model switch (%s)", async (change) => {
 		const initial = { ...projectForSync(), configRevision: "A" };
 		mockProject(initial);
 		applySelectionMock.mockImplementation(async () => {
-			mockProject({ ...initial, configRevision: "B", config: { ...initial.config, orchestrator: { agent: "claude-code", agentConfig: { model: "picked-model" } }, ...(changed ? { autonomy: { mode: "on", reserved: ["credentials", "other"] } } : {}) } });
+			mockProject({ ...initial, configRevision: change === "missing revision" ? undefined : "B", config: { ...initial.config, orchestrator: { agent: "claude-code", agentConfig: { model: "picked-model" } }, ...(change === "autonomy" ? { autonomy: { mode: "on", reserved: ["credentials", "other"] } } : {}) } });
 			return "picked-model";
 		});
 		renderSettings("proj-1", runningWorkspace(), "agents");
 		await screen.findByRole("button", { name: "Orchestrator agent" });
 		await chooseCustomModel("Orchestrator model", "picked-model");
 		submitSettings();
-		if (changed) {
+		if (change !== "none") {
 			expect((await screen.findAllByText(/settings changed elsewhere/i))[0]).toBeVisible();
 			expect(putMock).not.toHaveBeenCalled();
 		} else {

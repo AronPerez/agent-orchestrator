@@ -136,7 +136,7 @@ function SettingsBody({ project, projectId, hostId, hostConnected, onSaved, sect
 	const workspaceQuery = useQuery({ ...workspaceQueryOptions, enabled: !hostId });
 	const remoteProjectQuery = useRemoteProjectQuery(hostId ?? "", projectId);
 	const savedProject = useRef(project);
-	const config = savedProject.current.config ?? {};
+	const config = project.config ?? {};
 	const isScratchProject = project.kind === "scratch";
 	const workerContractsSupported = projectSupportsWorkerContracts(hostId, config);
 	const concurrencySupported = !hostId || config.concurrency !== undefined;
@@ -313,6 +313,7 @@ function SettingsBody({ project, projectId, hostId, hostConnected, onSaved, sect
 			if (current.error) throw apiErrorException(current.error);
 			if (current.data?.status !== "ok" || !current.data.project) throw new Error(t("settings.project.degraded"));
 			const latest = current.data.project as Project;
+			if (!latest.configRevision) throw apiErrorException({ code: "PROJECT_CONFIG_CHANGED", message: "conflict" });
 			const before = structuredClone(snapshot.config ?? {});
 			const after = structuredClone(latest.config ?? {});
 			if (renamedIdentity) {
