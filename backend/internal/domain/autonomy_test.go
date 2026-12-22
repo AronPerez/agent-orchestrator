@@ -99,6 +99,12 @@ func TestAutonomyIsReservedDefaults(t *testing.T) {
 			t.Errorf("default IsReserved(%q) = %v, want %v", id, got, want)
 		}
 	}
+	if !(AutonomyConfig{Reserved: []DecisionKindID{"pr_hygiene"}}).IsReserved(DecisionKindOther) {
+		t.Fatal("legacy lists must keep other reserved")
+	}
+	if (AutonomyConfig{Reserved: []DecisionKindID{}, ReservedExplicit: true}).IsReserved(DecisionKindOther) {
+		t.Fatal("an explicit empty list must reserve nothing")
+	}
 	custom := AutonomyConfig{Reserved: []DecisionKindID{"pr_hygiene"}}
 	if !custom.IsReserved("pr_hygiene") || custom.IsReserved("production") {
 		t.Fatal("an explicit reserved list must replace the defaults")

@@ -263,6 +263,22 @@ func TestProjectsAPI_UpdateSettings(t *testing.T) {
 	body, status, _ = doRequest(t, srv, "PUT", "/api/v1/projects/legacy-project", payload("Outdated", revisionNext, pair))
 	assertErrorCode(t, body, status, http.StatusConflict, "PROJECT_CONFIG_CHANGED")
 
+	body, status, _ = doRequest(t, srv, "PUT", "/api/v1/projects/legacy-project", `{"displayName":"Empty policy","config":{"autonomy":{"mode":"on","reserved":[],"reservedExplicit":true}}}`)
+	if status != http.StatusOK {
+		t.Fatalf("empty policy PUT = %d: %s", status, body)
+	}
+	body, status, _ = doRequest(t, srv, "GET", "/api/v1/projects/legacy-project", "")
+	if status != http.StatusOK {
+		t.Fatalf("empty policy GET = %d: %s", status, body)
+	}
+	var empty struct {
+		Project projectsvc.Project `json:"project"`
+	}
+	mustJSON(t, body, &empty)
+	if empty.Project.Config == nil || empty.Project.Config.Autonomy.Reserved == nil || empty.Project.Config.Autonomy.IsReserved(domain.DecisionKindOther) {
+		t.Fatalf("empty policy did not survive: %s", body)
+	}
+
 	body, status, _ = doRequest(t, srv, "PUT", "/api/v1/projects/legacy-project", `{"displayName":"  ","config":{}}`)
 	assertErrorCode(t, body, status, http.StatusBadRequest, "DISPLAY_NAME_REQUIRED")
 

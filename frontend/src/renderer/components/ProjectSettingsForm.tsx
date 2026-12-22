@@ -160,7 +160,8 @@ function SettingsBody({ project, projectId, hostId, hostConnected, onSaved, onRe
 	const intake: TrackerIntakeConfig = config.trackerIntake ?? {};
 	// A daemon that serves decision kinds also accepts the autonomy config block.
 	const decisionKindsQuery = useDecisionKindsQuery(projectId, hostId, hostConnected && !isScratchProject);
-	const decisionKinds = decisionKindsQuery.isSuccess ? decisionKindsQuery.data : undefined;
+	const decisionKinds = decisionKindsQuery.isSuccess ? decisionKindsQuery.data.kinds : undefined;
+	const supportsExplicitReserved = decisionKindsQuery.data?.supportsExplicitReserved === true;
 	const initialValues: ProjectSettingsDraft = {
 		// Orchestrator V2 shows the orchestrator's own name, so that is the name edited here.
 		displayName: asOrchestrator ? project.identity?.name ?? project.name : project.name,
@@ -291,7 +292,7 @@ function SettingsBody({ project, projectId, hostId, hostConnected, onSaved, onRe
 					),
 					autoReview: values.autoReview,
 					workersRequestReview: values.workersRequestReview || undefined,
-					autonomy: decisionKinds ? buildAutonomyConfig(values.autonomyMode ?? "off", values.reservedKinds) : config.autonomy,
+					autonomy: decisionKinds ? buildAutonomyConfig(values.autonomyMode ?? "off", values.reservedKinds, supportsExplicitReserved) : config.autonomy,
 					...(concurrencySupported ? { concurrency: concurrency.maxConcurrent || concurrency.maxStartsPerPass ? concurrency : undefined } : {}),
 					...(workerContractsSupported ? {
 						workerContracts: {
@@ -411,6 +412,7 @@ function SettingsBody({ project, projectId, hostId, hostConnected, onSaved, onRe
 		reviewerWarning={reviewerTrustWarning} intakeWarning={otherIntake.length ? t("settings.project.intakeElsewhere", { computers: otherIntake.join(", ") }) : undefined} save={save} saveUnchanged onSaveState={onSaveState} onReload={onReload}
 		modelHostId={hostId}
 		decisionKinds={decisionKinds}
+		supportsExplicitReserved={supportsExplicitReserved}
 		repositories={asOrchestrator && workspace ? <OrchestratorReposSettings workspace={workspace} name={project.identity?.name ?? project.name} color={project.identity?.color} target={hostId ? { hostId } : {}} /> : undefined}
 		generalExtra={workspace && importableProject(workspace) ? <SettingsSection title={t("sessionImport.settingsTitle")} grouped>
 			<SettingsRow label={t("sessionImport.settingsLabel")} description={t("sessionImport.settingsDescription")}>

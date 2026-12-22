@@ -237,9 +237,10 @@ type DecisionKindResponse struct {
 
 // DecisionKindsResponse is a project's autonomy mode and decision kinds.
 type DecisionKindsResponse struct {
-	ProjectID string                 `json:"projectId,omitempty"`
-	Mode      string                 `json:"mode" enum:"off,observe,on"`
-	Kinds     []DecisionKindResponse `json:"kinds"`
+	ProjectID                string                 `json:"projectId,omitempty"`
+	Mode                     string                 `json:"mode" enum:"off,observe,on"`
+	Kinds                    []DecisionKindResponse `json:"kinds"`
+	SupportsExplicitReserved bool                   `json:"supportsExplicitReserved,omitempty"`
 }
 
 // DecisionObserveRowResponse counts one decision kind's calls raised in observe mode.

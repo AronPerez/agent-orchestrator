@@ -112,7 +112,7 @@ const roleFields: Record<ProjectSettingsRole, RoleFields> = {
 
 // Both persistence adapters render this page. Drafts, validation, autosave and
 // common controls live here so a UI change applies to local and Cloud projects.
-export function ProjectSettingsEditor({ onReload, initialValues, section, capabilities, details, workspaceRepos, repository, renderAgent, defaultReviewer = () => "", modelScope, modelHostId, defaultPermissions, cloudOrgId, reviewerWarning, autoReviewDescription, intakeDescription, save, onSaveState, saveUnchanged = false, disabled = false, generalExtra, orchestratorExtra, repositories, intakeWarning, decisionKinds, refreshOrchestratorDefaults = false }: {
+export function ProjectSettingsEditor({ onReload, initialValues, section, capabilities, details, workspaceRepos, repository, renderAgent, defaultReviewer = () => "", modelScope, modelHostId, defaultPermissions, cloudOrgId, reviewerWarning, autoReviewDescription, intakeDescription, save, onSaveState, saveUnchanged = false, disabled = false, generalExtra, orchestratorExtra, repositories, intakeWarning, decisionKinds, supportsExplicitReserved, refreshOrchestratorDefaults = false }: {
 	initialValues: ProjectSettingsDraft;
 	section: SettingsSection;
 	capabilities: Capabilities;
@@ -145,6 +145,7 @@ export function ProjectSettingsEditor({ onReload, initialValues, section, capabi
 	generalExtra?: ReactNode;
 	/** The daemon's decision kinds. Present only when it supports autonomy levels. */
 	decisionKinds?: DecisionKindOption[];
+	supportsExplicitReserved?: boolean;
 	/** The same for Orchestrator V2's General page. */
 	orchestratorExtra?: ReactNode;
 	/** Orchestrator V2: the orchestrator's repositories, shown on General under its name. */
@@ -340,7 +341,7 @@ export function ProjectSettingsEditor({ onReload, initialValues, section, capabi
 					</ProjectSettingsSection>}
 					{intakeSection}
 					{pullRequests}
-					{decisionKinds && <ProjectAutonomyControls draft={{ autonomyMode: draft.autonomyMode ?? "off", reservedKinds: draft.reservedKinds }} kinds={decisionKinds} onChange={(next) => patch(next)} />}
+					{decisionKinds && <ProjectAutonomyControls draft={{ autonomyMode: draft.autonomyMode ?? "off", reservedKinds: draft.reservedKinds }} kinds={decisionKinds} supportsExplicitReserved={supportsExplicitReserved} onChange={(next) => patch(next)} />}
 				</>}
 				{capabilities.browserTemporary && <ProjectSettingsSection title={t("settings.project.browser")} grouped>
 					{settingRow("browserTemporary", ["browserTemporary"], <ProjectBrowserStartSelect temporary={draft.browserTemporary ?? false} onChange={(browserTemporary) => patch({ browserTemporary })} />)}

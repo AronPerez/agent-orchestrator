@@ -112,9 +112,9 @@ func TestAutonomyOnModeAndCatchAll(t *testing.T) {
 	if err := (AutonomyConfig{Mode: AutonomyOn}).Validate(); err != nil {
 		t.Fatalf("on mode refused: %v", err)
 	}
-	custom := AutonomyConfig{Mode: AutonomyObserve, Reserved: []DecisionKindID{"production", "design"}}
-	if !custom.IsReserved(DecisionKindOther) {
-		t.Fatal("other must stay reserved under a custom list")
+	custom := AutonomyConfig{Mode: AutonomyObserve, Reserved: []DecisionKindID{"production", "design"}, ReservedExplicit: true}
+	if custom.IsReserved(DecisionKindOther) {
+		t.Fatal("other must follow the custom list")
 	}
 }
 

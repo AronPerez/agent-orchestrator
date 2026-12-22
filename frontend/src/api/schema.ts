@@ -9362,6 +9362,7 @@ export interface components {
             /** @enum {string} */
             mode?: "off" | "observe" | "on";
             reserved?: string[];
+            reservedExplicit?: boolean;
         };
         AwakeCapability: {
             available: boolean;
@@ -11730,6 +11731,7 @@ export interface components {
             /** @enum {string} */
             mode: "off" | "observe" | "on";
             projectId?: string;
+            supportsExplicitReserved?: boolean;
         };
         DecisionLinkPayload: {
             label: string;

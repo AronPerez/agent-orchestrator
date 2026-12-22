@@ -59,6 +59,12 @@ func kindLists(c AutonomyConfig) string {
 			open.WriteString(line)
 		}
 	}
+	if reserved.Len() == 0 {
+		reserved.WriteString("- None\n")
+	}
+	if open.Len() == 0 {
+		open.WriteString("- None\n")
+	}
 	return "Reserved for the human:\n" + reserved.String() + "\n" +
 		"Not reserved:\n" + open.String() + "\n"
 }

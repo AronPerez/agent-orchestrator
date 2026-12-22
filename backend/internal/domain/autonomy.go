@@ -8,8 +8,7 @@ import (
 // calls, decided entries and a project's reserved list all share.
 type DecisionKindID string
 
-// DecisionKindOther is the catch-all kind. It is reserved by default so a
-// decision that fits no other kind is never made without the person.
+// DecisionKindOther is the catch-all kind, reserved by default.
 const DecisionKindOther DecisionKindID = "other"
 
 // DecisionKindInfo describes one decision kind.
@@ -80,9 +79,9 @@ const (
 // person. Read when a call is raised and when standing instructions are built.
 type AutonomyConfig struct {
 	Mode AutonomyMode `json:"mode,omitempty" enum:"off,observe,on"`
-	// Reserved lists the kinds the person keeps. Empty means the kinds that
-	// are reserved by default.
-	Reserved []DecisionKindID `json:"reserved,omitempty"`
+	// Reserved lists the kinds the person keeps. Nil uses the defaults.
+	Reserved         []DecisionKindID `json:"reserved,omitzero"`
+	ReservedExplicit bool             `json:"reservedExplicit,omitempty"`
 }
 
 // EffectiveMode returns the configured mode, or off when none is set.
@@ -93,14 +92,12 @@ func (c AutonomyConfig) EffectiveMode() AutonomyMode {
 	return c.Mode
 }
 
-// IsReserved reports whether the person keeps decisions of this kind. The
-// catch-all kind is always reserved, so a decision that fits no named kind is
-// never made without the person, whatever list the project sets.
+// IsReserved reports whether the person keeps decisions of this kind.
 func (c AutonomyConfig) IsReserved(id DecisionKindID) bool {
-	if id == DecisionKindOther {
+	if !c.ReservedExplicit && id == DecisionKindOther {
 		return true
 	}
-	if len(c.Reserved) == 0 {
+	if c.Reserved == nil || (!c.ReservedExplicit && len(c.Reserved) == 0) {
 		kind, ok := LookupDecisionKind(string(id))
 		return ok && kind.ReservedByDefault
 	}

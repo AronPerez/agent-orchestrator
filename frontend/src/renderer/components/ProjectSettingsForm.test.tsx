@@ -1537,7 +1537,7 @@ describe("ProjectSettingsForm", () => {
 		const projectGet = getMock.getMockImplementation()!;
 		getMock.mockImplementation(async (path: string, init?: unknown) => {
 			if (path === "/api/v1/decisions/kinds") {
-				return { data: { projectId: "proj-1", mode: "off", kinds: [
+				return { data: { projectId: "proj-1", mode: "off", supportsExplicitReserved: true, kinds: [
 					{ id: "production", label: "Production changes and deploys", reserved: true, reservedByDefault: true },
 					{ id: "pr_hygiene", label: "Pull request hygiene", reserved: false, reservedByDefault: false },
 					{ id: "other", label: "Anything else", reserved: true, reservedByDefault: true },
@@ -1562,11 +1562,32 @@ describe("ProjectSettingsForm", () => {
 
 		submitSettings();
 		await waitFor(() => expect(putMock).toHaveBeenCalledTimes(1));
-		expect(putMock.mock.calls[0]?.[1]?.body.config.autonomy).toEqual({ mode: "observe", reserved: ["production", "pr_hygiene", "other"] });
+		expect(putMock.mock.calls[0]?.[1]?.body.config.autonomy).toEqual({ mode: "observe", reserved: ["production", "pr_hygiene", "other"], reservedExplicit: true });
 	});
 
-	it("keeps Other checked and disabled for an older explicit list", async () => {
-		mockProject({ id: "proj-1", name: "Project One", kind: "single_repo", path: "/repo/project-one", repo: "", defaultBranch: "main", config: { autonomy: { mode: "on", reserved: ["production"] } } });
+	it("saves the Anything else switch", async () => {
+		mockProject({ id: "proj-1", name: "Project One", kind: "single_repo", path: "/repo/project-one", repo: "", defaultBranch: "main", config: { autonomy: { mode: "on", reserved: ["other"] } } });
+		const projectGet = getMock.getMockImplementation()!;
+		getMock.mockImplementation(async (path: string, init?: unknown) => {
+			if (path === "/api/v1/decisions/kinds") return { data: { projectId: "proj-1", mode: "on", supportsExplicitReserved: true, kinds: [
+				{ id: "production", label: "Production changes and deploys", reservedByDefault: true },
+				{ id: "other", label: "Anything else", reservedByDefault: true },
+			] }, error: undefined };
+			return projectGet(path, init);
+		});
+		renderSettings("proj-1", undefined, "general");
+		const other = await screen.findByRole("switch", { name: "Anything else" });
+		expect(other).toBeChecked();
+		expect(other).toBeEnabled();
+		await userEvent.click(other);
+		expect(other).not.toBeChecked();
+		submitSettings();
+		await waitFor(() => expect(putMock).toHaveBeenCalledTimes(1));
+		expect(putMock.mock.calls[0]?.[1]?.body.config.autonomy).toEqual({ mode: "on", reserved: [], reservedExplicit: true });
+	});
+
+	it("keeps legacy catch-all reserved when saving another setting", async () => {
+		mockProject({ id: "proj-1", name: "Project One", kind: "single_repo", path: "/repo/project-one", repo: "", config: { autonomy: { mode: "on", reserved: ["production"] } } });
 		const projectGet = getMock.getMockImplementation()!;
 		getMock.mockImplementation(async (path: string, init?: unknown) => {
 			if (path === "/api/v1/decisions/kinds") return { data: { projectId: "proj-1", mode: "on", kinds: [
@@ -1579,6 +1600,10 @@ describe("ProjectSettingsForm", () => {
 		const other = await screen.findByRole("switch", { name: "Anything else" });
 		expect(other).toBeChecked();
 		expect(other).toBeDisabled();
+		const input = await beginEdit("Default branch");
+		await userEvent.type(input, "develop{Enter}");
+		await waitFor(() => expect(putMock).toHaveBeenCalledTimes(1));
+		expect(putMock.mock.calls[0][1].body.config.autonomy).toEqual({ mode: "on", reserved: ["production", "other"] });
 	});
 
 	it("turns on mode on from the settings page", async () => {
@@ -1594,7 +1619,7 @@ describe("ProjectSettingsForm", () => {
 		const projectGet = getMock.getMockImplementation()!;
 		getMock.mockImplementation(async (path: string, init?: unknown) => {
 			if (path === "/api/v1/decisions/kinds") {
-				return { data: { projectId: "proj-1", mode: "off", kinds: [
+				return { data: { projectId: "proj-1", mode: "off", supportsExplicitReserved: true, kinds: [
 					{ id: "production", label: "Production changes and deploys", reserved: true, reservedByDefault: true },
 					{ id: "pr_hygiene", label: "Pull request hygiene", reserved: false, reservedByDefault: false },
 				] }, error: undefined };
@@ -1624,7 +1649,7 @@ describe("ProjectSettingsForm", () => {
 		const projectGet = getMock.getMockImplementation()!;
 		getMock.mockImplementation(async (path: string, init?: unknown) => {
 			if (path === "/api/v1/decisions/kinds") {
-				return { data: { projectId: "proj-1", mode: "on", kinds: [
+				return { data: { projectId: "proj-1", mode: "on", supportsExplicitReserved: true, kinds: [
 					{ id: "production", label: "Production changes and deploys", reserved: true, reservedByDefault: true },
 					{ id: "pr_hygiene", label: "Pull request hygiene", reserved: false, reservedByDefault: false },
 				] }, error: undefined };
