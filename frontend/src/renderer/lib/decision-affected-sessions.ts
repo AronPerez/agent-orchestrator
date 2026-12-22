@@ -29,5 +29,5 @@ export function affectedDecisionSessions(machine: DecisionMachine, sessionId: st
 			affected.push(session);
 		}
 	}
-	return affected;
+	return owner.isTerminated || owner.status === "terminated" ? affected.slice(1) : affected;
 }

@@ -306,7 +306,7 @@ function DecisionCallDetail({ call, history, layout, position, onRecheck, onAnsw
 	const context = call.context || impacted ? (
 		<div className="relative">
 			{call.context ? <DecisionContext key={call.id} text={call.context} parts={contextParts} machine={machine} open={openContext === call.id} onOpenChange={(open) => setOpenContext(open ? call.id : undefined)} /> : null}
-			{impacted ? <p className={cn("text-xs text-muted-foreground", call.context && "absolute top-full")}>{t("decisions.sessionsAffected", { count: impacted.length })}</p> : null}
+			{impacted ? <p className={cn("text-xs whitespace-nowrap text-muted-foreground", call.context && "absolute top-full")}>{t("decisions.sessionsAffected", { count: impacted.length })}</p> : null}
 		</div>
 	) : null;
 	const page = layout === "page";
@@ -362,10 +362,10 @@ function DecisionCallDetail({ call, history, layout, position, onRecheck, onAnsw
 					<DecisionSupportingMaterial material={material} later={later} host={decisionMachineHost(machine)} ownerSessionId={call.ownerSessionId} />
 					{impacted ? (
 						<ul className="flex min-w-0 flex-col gap-2 border-t border-border pt-3 text-control">
-							{impacted.map((session, index) => (
+							{impacted.map((session) => (
 								<li key={session.id} className="min-w-0 wrap-anywhere">
-									<p>{session.title || session.id} · {session.id}</p>
-									{index > 0 && session.waitingOn?.note ? <p className="text-xs text-muted-foreground">{session.waitingOn.note}</p> : null}
+									<p>{session.title && session.title !== session.id ? `${session.title} · ${session.id}` : session.id}</p>
+									{session.id !== call.ownerSessionId && session.waitingOn?.note ? <p className="text-xs text-muted-foreground">{session.waitingOn.note}</p> : null}
 								</li>
 							))}
 						</ul>

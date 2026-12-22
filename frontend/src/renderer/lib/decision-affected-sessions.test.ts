@@ -32,6 +32,10 @@ describe("affectedDecisionSessions", () => {
 		expect(ids(machine({ id: "a", waitingOn: wait("b") }, { id: "b", waitingOn: wait("a") }))).toEqual(["a", "b"]);
 		expect(ids(machine({ id: "a", waitingOn: wait("c") }, { id: "b", waitingOn: wait("a") }, { id: "c", waitingOn: wait("b") }))).toEqual(["a", "b", "c"]);
 	});
+	it("traverses from an ended owner without counting it", () => {
+		expect(ids(machine({ id: "a", isTerminated: true }, { id: "b", waitingOn: wait("a") }))).toEqual(["b"]);
+		expect(ids(machine({ id: "a", isTerminated: true }, { id: "b", waitingOn: wait("a") }, { id: "c", waitingOn: wait("b") }))).toEqual(["b", "c"]);
+	});
 	it("excludes ended waiters and their dependent branches", () => {
 		expect(ids(machine({ id: "a" }, { id: "b", waitingOn: wait("a"), isTerminated: true }, { id: "c", waitingOn: wait("b") }))).toEqual(["a"]);
 	});

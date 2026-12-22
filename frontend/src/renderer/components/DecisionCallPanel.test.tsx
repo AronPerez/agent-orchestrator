@@ -1496,6 +1496,22 @@ describe("DecisionCallPanel", () => {
 			expect(screen.queryByText("2 sessions affected")).not.toBeInTheDocument();
 		});
 
+		it("shows an id only once when the title is absent or equals the id", async () => {
+			const sessions = [
+				{ id: "w-5512" },
+				{ id: "w-2", title: "w-2", waitingOn: { sessionId: "w-5512", reportId: "r", note: "Waiting", since: "2026-01-01" } },
+			];
+			sessionMachine.current = { kind: "ready", host: "h_a", workspaces: [{ id: "cloud", sessions }] };
+			serve(waiting);
+			const view = review();
+			await screen.findByText("2 sessions affected");
+			const details = view.container.querySelector("[data-decision-raised-by]")!.closest("section")!.parentElement!;
+			expect(within(details).getAllByText("w-5512").length).toBeGreaterThan(0);
+			expect(within(details).getByText("w-2")).toBeInTheDocument();
+			expect(details).not.toHaveTextContent("w-5512 · w-5512");
+			expect(details).not.toHaveTextContent("w-2 · w-2");
+		});
+
 		it("omits affected sessions when the owner is alone or the machine is unavailable", async () => {
 			sessionMachine.current = { kind: "ready", host: "h_a", workspaces: [{ id: "cloud", sessions: [{ id: "w-5512" }] }] };
 			serve(waiting);
