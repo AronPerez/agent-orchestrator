@@ -284,10 +284,10 @@ describe("narrow session project actions", () => {
 		expect(screen.queryByRole("button", { name: "Board" })).not.toBeInTheDocument();
 		expect(screen.queryByRole("button", { name: "New task" })).not.toBeInTheDocument();
 		await userEvent.click(screen.getByRole("button", { name: "Session actions" }));
-		await userEvent.click(screen.getByRole("menuitem", { name: "Board", exact: true }));
+		await userEvent.click(screen.getByRole("menuitem", { name: "Board" }));
 		expect(navigateMock).toHaveBeenCalledWith({ to: "/projects/$projectId", params: { projectId: "proj-1" } });
 		await userEvent.click(screen.getByRole("button", { name: "Session actions" }));
-		await userEvent.click(screen.getByRole("menuitem", { name: "New task", exact: true }));
+		await userEvent.click(screen.getByRole("menuitem", { name: "New task" }));
 		expect(useUiStore.getState().newTaskRequest).toMatchObject({ projectId: "proj-1" });
 	});
 
@@ -295,7 +295,7 @@ describe("narrow session project actions", () => {
 		renderTopbarSessions([worker, orchestrator], worker.id, undefined, "single_repo", true);
 		expect(screen.queryByRole("button", { name: "Open orchestrator" })).not.toBeInTheDocument();
 		await userEvent.click(screen.getByRole("button", { name: "Session actions" }));
-		await userEvent.click(screen.getByRole("menuitem", { name: "Open orchestrator", exact: true }));
+		await userEvent.click(screen.getByRole("menuitem", { name: "Open orchestrator" }));
 		expect(navigateMock).toHaveBeenCalledWith({ to: "/projects/$projectId/sessions/$sessionId", params: { projectId: "proj-1", sessionId: "orch-1" } });
 	});
 
@@ -303,8 +303,8 @@ describe("narrow session project actions", () => {
 		useUiStore.getState().setProjectRestarting("proj-1", true);
 		renderTopbarSessions([orchestrator], orchestrator.id, undefined, "single_repo", true);
 		await userEvent.click(screen.getByRole("button", { name: "Session actions" }));
-		expect(screen.getByRole("menuitem", { name: "New task", exact: true })).toHaveAttribute("aria-disabled", "true");
-		expect(screen.getByRole("menuitem", { name: "Board", exact: true })).not.toHaveAttribute("aria-disabled", "true");
+		expect(screen.getByRole("menuitem", { name: "New task" })).toHaveAttribute("aria-disabled", "true");
+		expect(screen.getByRole("menuitem", { name: "Board" })).not.toHaveAttribute("aria-disabled", "true");
 	});
 });
 

@@ -100,7 +100,7 @@ describe("narrow Decisions search menu", () => {
 		answer(board([]));
 		renderView(<DecisionsView view="list" />);
 		expect(screen.queryByRole("searchbox")).not.toBeInTheDocument();
-		const menu = screen.getByRole("button", { name: "More actions", exact: true });
+		const menu = screen.getByRole("button", { name: "More actions" });
 		menu.focus();
 		await userEvent.keyboard("{Enter}");
 		expect(screen.getByRole("menuitem", { name: "Search all decisions" })).toHaveFocus();
