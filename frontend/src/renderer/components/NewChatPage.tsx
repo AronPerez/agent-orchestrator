@@ -744,11 +744,14 @@ export function NewChatPage({ projectId, hostId, report }: { projectId: string; 
 		if (seenResetNonce.current === resetNonce) return;
 		seenResetNonce.current = resetNonce;
 		const live = liveSend.current;
-		if (!live) return;
+		if (!live) {
+			if (echo && !fallbackStarting) useUiStore.setState((state) => ({ newChatPageKey: state.newChatPageKey + 1 }));
+			return;
+		}
 		// Until its launch has begun the send still needs this page; it lets go once it has.
 		live.resetRequested = true;
 		if (live.inFlight) detach(live);
-	}, [resetNonce]);
+	}, [echo, fallbackStarting, resetNonce]);
 	const backgroundStart = useUiStore((state) => state.newChatBackgroundStarts.findLast((start) => start.hostKey === hostKey));
 	const errorToastShown = useUiStore((state) => state.globalToasts.some((toast) => toast.tone === "error"));
 	const backgroundStartCount = useUiStore((state) => state.newChatBackgroundStarts.filter((start) => start.hostKey === hostKey).length);
