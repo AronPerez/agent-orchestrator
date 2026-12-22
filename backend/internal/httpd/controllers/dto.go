@@ -1051,6 +1051,10 @@ type SessionView struct {
 	LastUserMessageAt *time.Time `json:"lastUserMessageAt,omitempty"`
 	// LastInteractionAt includes human direction and same-project orchestrator messages.
 	LastInteractionAt *time.Time `json:"lastInteractionAt,omitempty"`
+	// TurnID names a terminal session's current turn. Send it with Stop turn so
+	// a turn that started after the person chose Stop is not stopped. Omitted
+	// for chat sessions, whose turns have their own IDs.
+	TurnID string `json:"turnId,omitempty"`
 	// ReplyAt is when the agent last finished a turn; absent before its first.
 	ReplyAt *time.Time `json:"replyAt,omitempty"`
 	// ReadAt is the reply position a client last reported as read.
@@ -5266,6 +5270,15 @@ type ConversationTurnSettingsPayload struct {
 // turn that already stopped succeeds without reaching the agent. Without it the
 // in-flight turn is stopped, as older clients expect.
 type InterruptConversationRequest struct {
+	TurnID string `json:"turnId,omitempty"`
+}
+
+// StopSessionTurnRequest is the optional body of a session Stop turn. TurnID
+// is the turn the person meant to stop: the session's turnId for a terminal
+// session, a conversation turn for a chat. If that turn is no longer the
+// running one, nothing is stopped. Without it the running turn is stopped, as
+// older clients and the CLI expect.
+type StopSessionTurnRequest struct {
 	TurnID string `json:"turnId,omitempty"`
 }
 

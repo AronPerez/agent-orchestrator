@@ -15518,7 +15518,7 @@ func TestStopTUITurnWithoutSemanticAcceptance(t *testing.T) {
 		Activity: domain.Activity{State: domain.ActivityActive},
 		Metadata: domain.SessionMetadata{RuntimeHandleID: "runtime-1"},
 	}
-	if err := m.StopTUITurn(context.Background(), "s1"); err != nil {
+	if err := m.StopTUITurn(context.Background(), "s1", ""); err != nil {
 		t.Fatalf("StopTUITurn: %v", err)
 	}
 	if got := rt.interrupts; !reflect.DeepEqual(got, []string{"runtime-1"}) {
@@ -15536,7 +15536,7 @@ func TestStopTUITurnRefusesIdleSession(t *testing.T) {
 			Activity: domain.Activity{State: state},
 			Metadata: domain.SessionMetadata{RuntimeHandleID: "runtime-1"},
 		}
-		if err := m.StopTUITurn(context.Background(), "s1"); !errors.Is(err, ErrNoActiveTurn) {
+		if err := m.StopTUITurn(context.Background(), "s1", ""); !errors.Is(err, ErrNoActiveTurn) {
 			t.Fatalf("StopTUITurn(%q) error = %v, want no active turn", state, err)
 		}
 		if len(rt.interrupts) != 0 {
@@ -15556,10 +15556,10 @@ func TestStopTUITurnSendsOneInterruptPerTurn(t *testing.T) {
 		Metadata: domain.SessionMetadata{RuntimeHandleID: "runtime-1"},
 	}
 	ctx := context.Background()
-	if err := m.StopTUITurn(ctx, "s1"); err != nil {
+	if err := m.StopTUITurn(ctx, "s1", ""); err != nil {
 		t.Fatalf("first StopTUITurn: %v", err)
 	}
-	if err := m.StopTUITurn(ctx, "s1"); !errors.Is(err, ErrTurnStopPending) {
+	if err := m.StopTUITurn(ctx, "s1", ""); !errors.Is(err, ErrTurnStopPending) {
 		t.Fatalf("repeat StopTUITurn error = %v, want stop pending", err)
 	}
 	if len(rt.interrupts) != 1 {
@@ -15570,7 +15570,7 @@ func TestStopTUITurnSendsOneInterruptPerTurn(t *testing.T) {
 	rec := st.sessions["s1"]
 	rec.Activity.LastActivityAt = turn.Add(time.Minute)
 	st.sessions["s1"] = rec
-	if err := m.StopTUITurn(ctx, "s1"); err != nil {
+	if err := m.StopTUITurn(ctx, "s1", ""); err != nil {
 		t.Fatalf("StopTUITurn on next turn: %v", err)
 	}
 	if len(rt.interrupts) != 2 {
@@ -15594,7 +15594,7 @@ func TestStopTUITurnStopsPromptSubmittedWithoutIdle(t *testing.T) {
 		},
 	}
 	ctx := context.Background()
-	if err := m.StopTUITurn(ctx, "s1"); err != nil {
+	if err := m.StopTUITurn(ctx, "s1", ""); err != nil {
 		t.Fatalf("first StopTUITurn: %v", err)
 	}
 
@@ -15602,7 +15602,7 @@ func TestStopTUITurnStopsPromptSubmittedWithoutIdle(t *testing.T) {
 	rec.Metadata.LatestUserPrompt = "fix the lint instead"
 	rec.Metadata.LatestUserPromptAt = turn.Add(time.Minute)
 	st.sessions["s1"] = rec
-	if err := m.StopTUITurn(ctx, "s1"); err != nil {
+	if err := m.StopTUITurn(ctx, "s1", ""); err != nil {
 		t.Fatalf("StopTUITurn after a new prompt: %v", err)
 	}
 
@@ -15610,7 +15610,7 @@ func TestStopTUITurnStopsPromptSubmittedWithoutIdle(t *testing.T) {
 	rec = st.sessions["s1"]
 	rec.Metadata.ConversationCheckpointTurnID = "coord-1"
 	st.sessions["s1"] = rec
-	if err := m.StopTUITurn(ctx, "s1"); err != nil {
+	if err := m.StopTUITurn(ctx, "s1", ""); err != nil {
 		t.Fatalf("StopTUITurn after a coordination prompt: %v", err)
 	}
 	if len(rt.interrupts) != 3 {
@@ -15627,11 +15627,11 @@ func TestStopTUITurnRetriesAfterFailedDelivery(t *testing.T) {
 	}
 	ctx := context.Background()
 	rt.interruptErr = errors.New("pane gone")
-	if err := m.StopTUITurn(ctx, "s1"); err == nil {
+	if err := m.StopTUITurn(ctx, "s1", ""); err == nil {
 		t.Fatal("StopTUITurn error = nil, want delivery failure")
 	}
 	rt.interruptErr = nil
-	if err := m.StopTUITurn(ctx, "s1"); err != nil {
+	if err := m.StopTUITurn(ctx, "s1", ""); err != nil {
 		t.Fatalf("retry StopTUITurn: %v", err)
 	}
 	if len(rt.interrupts) != 2 {
@@ -15647,7 +15647,7 @@ func TestStopTUITurnWaitsForExclusiveOperation(t *testing.T) {
 		Metadata: domain.SessionMetadata{RuntimeHandleID: "runtime-1"},
 	}
 	m.agentOperations["s1"] = agentOperationKill
-	if err := m.StopTUITurn(context.Background(), "s1"); !errors.Is(err, ErrOperationInProgress) {
+	if err := m.StopTUITurn(context.Background(), "s1", ""); !errors.Is(err, ErrOperationInProgress) {
 		t.Fatalf("StopTUITurn error = %v, want operation in progress", err)
 	}
 	if len(rt.interrupts) != 0 {
@@ -17085,5 +17085,43 @@ func TestHoldsArchiveWhileTheSessionStillWorks(t *testing.T) {
 				t.Fatalf("held = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// AO-327: a Stop names the turn the person saw. Once a new prompt started a new
+// turn, that Stop sends nothing; a Stop naming the current turn still works.
+func TestStopTUITurnRefusesChangedTurn(t *testing.T) {
+	m, st, rt, _ := newManager()
+	turn := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	st.sessions["s1"] = domain.SessionRecord{
+		ID: "s1", Harness: domain.HarnessClaudeCode, Mode: domain.SessionModeTUI,
+		Activity: domain.Activity{State: domain.ActivityActive, LastActivityAt: turn},
+		Metadata: domain.SessionMetadata{RuntimeHandleID: "runtime-1", LatestUserPrompt: "run the tests", LatestUserPromptAt: turn},
+	}
+	seen := st.sessions["s1"].Metadata.TerminalTurnID()
+
+	// Activity within the same turn keeps its ID.
+	rec := st.sessions["s1"]
+	rec.Activity.LastActivityAt = turn.Add(time.Second)
+	st.sessions["s1"] = rec
+	if rec.Metadata.TerminalTurnID() != seen {
+		t.Fatal("turn ID moved with activity inside one turn")
+	}
+
+	rec.Metadata.LatestUserPrompt = "fix the lint instead"
+	rec.Metadata.LatestUserPromptAt = turn.Add(time.Minute)
+	st.sessions["s1"] = rec
+	ctx := context.Background()
+	if err := m.StopTUITurn(ctx, "s1", seen); !errors.Is(err, ErrTurnChanged) {
+		t.Fatalf("StopTUITurn(old turn) error = %v, want turn changed", err)
+	}
+	if len(rt.interrupts) != 0 {
+		t.Fatalf("interrupts = %v, want none", rt.interrupts)
+	}
+	if err := m.StopTUITurn(ctx, "s1", rec.Metadata.TerminalTurnID()); err != nil {
+		t.Fatalf("StopTUITurn(current turn): %v", err)
+	}
+	if len(rt.interrupts) != 1 {
+		t.Fatalf("interrupts = %v, want one", rt.interrupts)
 	}
 }

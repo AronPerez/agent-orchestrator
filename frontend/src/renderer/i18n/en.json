@@ -1582,6 +1582,7 @@
 	"inspector.stopConfirmTitle": "Stop the current turn for {{session}}?",
 	"inspector.stopConfirmDescription": "Files and conversation stay. Descendant shutdown is unconfirmed.",
 	"inspector.stopRequested": "Stop requested",
+	"inspector.stopTurnChanged": "A new turn started before Stop arrived. Nothing was stopped.",
 	"inspector.stoppingTurn": "Stopping…",
 	"inspector.conflict": "Conflict",
 	"inspector.files": "Files",

@@ -1615,6 +1615,7 @@
 	"inspector.stopConfirmTitle": "Arrêter le tour en cours de {{session}} ?",
 	"inspector.stopConfirmDescription": "Les fichiers et la conversation restent. L’arrêt des processus descendants n’est pas confirmé.",
 	"inspector.stopRequested": "Arrêt demandé",
+	"inspector.stopTurnChanged": "Un nouveau tour a commencé avant l’arrivée de l’arrêt. Rien n’a été arrêté.",
 	"inspector.stoppingTurn": "Arrêt en cours…",
 	"inspector.conflict": "Conflit",
 	"inspector.files": "Fichiers",

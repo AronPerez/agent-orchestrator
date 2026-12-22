@@ -1584,6 +1584,7 @@
 	"inspector.stopConfirmTitle": "{{session}}의 현재 턴을 중지하시겠습니까?",
 	"inspector.stopConfirmDescription": "파일과 대화는 유지됩니다. 하위 작업의 종료는 확인되지 않았습니다.",
 	"inspector.stopRequested": "중지 요청됨",
+	"inspector.stopTurnChanged": "중지 요청이 도착하기 전에 새 턴이 시작되었습니다. 아무것도 중지하지 않았습니다.",
 	"inspector.stoppingTurn": "중지 중…",
 	"inspector.conflict": "충돌",
 	"inspector.files": "파일",

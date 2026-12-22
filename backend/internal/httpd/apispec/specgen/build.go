@@ -3253,6 +3253,7 @@ func shellTerminalOperations() []operation {
 			method: http.MethodPost, path: "/api/v1/sessions/{sessionId}/stop-turn", id: "stopSessionTurn", tag: "sessions",
 			summary:    "Stop an active turn without ending the session",
 			pathParams: []any{controllers.SessionIDParam{}},
+			reqBody:    controllers.StopSessionTurnRequest{}, optionalReqBody: true,
 			resps: []respUnit{
 				{http.StatusNoContent, nil},
 				{http.StatusNotFound, envelope.APIError{}},
