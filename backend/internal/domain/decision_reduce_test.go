@@ -437,3 +437,32 @@ func TestOutdatedReasonUsesStandingAnswerSeenRevision(t *testing.T) {
 		}
 	}
 }
+
+func TestOutdatedReturnTimeUsesEarliestStandingDelivery(t *testing.T) {
+	raised := decisionEntry(t, "r", 1, DecisionKindRaised, validDecisionRaise())
+	answer := decisionEntry(t, "copy", 2, DecisionKindAnswered, DecisionAnsweredPayload{Choice: DecisionChoiceOption, Option: 1})
+	var err error
+	answer.Payload, err = ReissueDecisionPayload(answer.Payload, "original")
+	if err != nil {
+		t.Fatal(err)
+	}
+	early := decisionEntry(t, "outdated-early", 3, DecisionKindDelivered, DecisionDeliveredPayload{ForEntry: "original", Status: DecisionDeliveredOutdated})
+	late := decisionEntry(t, "outdated-late", 5, DecisionKindDelivered, DecisionDeliveredPayload{ForEntry: "copy", Status: DecisionDeliveredOutdated})
+	for _, entries := range [][]DecisionEntry{{raised, answer, early, late, early}, {late, answer, early, raised}} {
+		call, _ := ReduceDecisionCall(entries)
+		if call.State != DecisionStateNeedsYou || call.ResultOutdatedAt == nil || !call.ResultOutdatedAt.Equal(early.WrittenAt) {
+			t.Fatalf("call=%+v", call)
+		}
+	}
+	for _, last := range []DecisionEntry{
+		decisionEntry(t, "sent", 6, DecisionKindDelivered, DecisionDeliveredPayload{ForEntry: "copy", Status: DecisionDeliveredSent}),
+		decisionEntry(t, "new", 6, DecisionKindAnswered, DecisionAnsweredPayload{Choice: DecisionChoiceOption, Option: 2}),
+		decisionEntry(t, "outcome", 6, DecisionKindOutcome, DecisionOutcomePayload{ForEntry: "copy", Text: "Done"}),
+		decisionEntry(t, "withdrawn", 6, DecisionKindWithdrawn, struct{}{}),
+	} {
+		call, _ := ReduceDecisionCall([]DecisionEntry{raised, answer, early, late, last})
+		if call.ResultOutdatedAt != nil {
+			t.Fatalf("%s: outdated time=%v", last.Kind, call.ResultOutdatedAt)
+		}
+	}
+}

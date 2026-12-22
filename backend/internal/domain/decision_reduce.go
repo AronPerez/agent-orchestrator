@@ -56,8 +56,9 @@ const (
 
 // DecisionCall is the read model reduced from a call's immutable entries.
 type DecisionCall struct {
-	ResultFreshness      string `json:"-"`
-	ResultOutdatedReason string `json:"_resultOutdatedReason,omitempty"`
+	ResultFreshness      string     `json:"-"`
+	ResultOutdatedReason string     `json:"_resultOutdatedReason,omitempty"`
+	ResultOutdatedAt     *time.Time `json:"_resultOutdatedAt,omitempty"`
 
 	ID              string                `json:"id"`
 	Origin          string                `json:"origin"`
@@ -328,7 +329,7 @@ func ReduceDecisionCall(entries []DecisionEntry) (DecisionCall, bool) {
 	call.Delivery = DecisionDeliveryPending
 	var lastSent *reducedDelivery
 	hasNoSession := false
-	hasOutdated := false
+	var earliestOutdated *reducedDelivery
 	for i := range deliveries {
 		delivery := &deliveries[i]
 		if delivery.payload.ForEntry != standing.ID {
@@ -340,7 +341,9 @@ func ReduceDecisionCall(entries []DecisionEntry) (DecisionCall, bool) {
 		case DecisionDeliveredNoSession:
 			hasNoSession = true
 		case DecisionDeliveredOutdated:
-			hasOutdated = true
+			if earliestOutdated == nil || delivery.entry.WrittenAt.Before(earliestOutdated.entry.WrittenAt) {
+				earliestOutdated = delivery
+			}
 		}
 	}
 	if lastSent != nil {
@@ -348,9 +351,14 @@ func ReduceDecisionCall(entries []DecisionEntry) (DecisionCall, bool) {
 		call.DeliveredTo = lastSent.payload.SessionID
 		call.DeliveredToName = lastSent.payload.SessionName
 		call.DeliveredFallback = lastSent.payload.Fallback
-	} else if hasOutdated {
+	} else if earliestOutdated != nil {
 		call.Delivery = DecisionDeliveryOutdated
-		if standingKind == DecisionKindAnswered {
+		if !hasOutcome && !withdrawn {
+			call.State = DecisionStateNeedsYou
+			at := earliestOutdated.entry.WrittenAt
+			call.ResultOutdatedAt = &at
+		}
+		if call.State == DecisionStateNeedsYou && standingKind == DecisionKindAnswered {
 			var payload DecisionAnsweredPayload
 			if json.Unmarshal(standing.Payload, &payload) == nil {
 				if payload.SeenResultRevision == "" {
@@ -359,9 +367,6 @@ func ReduceDecisionCall(entries []DecisionEntry) (DecisionCall, bool) {
 					call.ResultOutdatedReason = "changed"
 				}
 			}
-		}
-		if !hasOutcome && !withdrawn {
-			call.State = DecisionStateNeedsYou
 		}
 	} else if hasNoSession {
 		call.Delivery = DecisionDeliveryNoSession

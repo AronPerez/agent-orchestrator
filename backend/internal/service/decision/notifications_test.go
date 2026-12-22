@@ -348,3 +348,75 @@ func TestProjectorNeverMarksLocalCallsRead(t *testing.T) {
 		t.Fatalf("intents = %+v, want this machine's own call unread", intents)
 	}
 }
+
+func TestDecisionNotificationProjectorAnnouncesEachReturnedAnswerOnce(t *testing.T) {
+	ctx := context.Background()
+	ledger := &fakeNotificationLedger{}
+	call := needsYouCall("dec_1")
+	ledger.set(call)
+	writer := &fakeNotificationWriter{ledger: ledger}
+	p := newTestProjector(ledger, writer)
+	if err := p.Reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	call.State = domain.DecisionStateInProgress
+	ledger.set(call)
+	if err := p.Reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	call.State, call.Delivery, call.StandingEntryID = domain.DecisionStateNeedsYou, domain.DecisionDeliveryOutdated, "answer-1"
+	ledger.set(call)
+	if err := p.Reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if open, resolved, _ := writer.snapshot(); open != 1 || resolved != 1 {
+		t.Fatalf("first return: open=%d resolved=%d", open, resolved)
+	}
+	for range 2 {
+		if err := newTestProjector(ledger, writer).Reconcile(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if open, resolved, _ := writer.snapshot(); open != 1 || resolved != 1 {
+		t.Fatalf("replay/restart: open=%d resolved=%d", open, resolved)
+	}
+	call.State, call.Delivery = domain.DecisionStateInProgress, domain.DecisionDeliveryPending
+	ledger.set(call)
+	if err := p.Reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	call.State, call.Delivery, call.StandingEntryID = domain.DecisionStateNeedsYou, domain.DecisionDeliveryOutdated, "answer-2"
+	ledger.set(call)
+	if err := p.Reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if open, resolved, _ := writer.snapshot(); open != 1 || resolved != 2 {
+		t.Fatalf("second return: open=%d resolved=%d", open, resolved)
+	}
+	call.State = domain.DecisionStateInProgress
+	ledger.set(call)
+	if err := p.Reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if open, resolved, _ := writer.snapshot(); open != 0 || resolved != 3 {
+		t.Fatalf("answered again: open=%d resolved=%d", open, resolved)
+	}
+}
+
+func TestReturnedRemoteDecisionUsesReturnTimeForCatchUp(t *testing.T) {
+	now := time.Unix(100_000, 0)
+	returnedAt := now.Add(-time.Minute)
+	call := needsYouCall("dec_old")
+	call.Delivery, call.StandingEntryID, call.ResultOutdatedAt = domain.DecisionDeliveryOutdated, "answer-1", &returnedAt
+	ledger := &fakeNotificationLedger{}
+	ledger.set(call)
+	writer := &fakeNotificationWriter{ledger: ledger}
+	p := NewNotificationProjector(NotificationProjectorDeps{Store: ledger, Writer: writer, HostID: "h_local", Now: func() time.Time { return now }})
+	if err := p.Reconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	_, _, intents := writer.snapshot()
+	if len(intents) != 1 || intents[0].InitiallyRead {
+		t.Fatalf("intents=%+v", intents)
+	}
+}
