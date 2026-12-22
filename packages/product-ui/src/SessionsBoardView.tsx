@@ -82,6 +82,10 @@ export type BoardSessionPresentation = {
 	contractStalled?: boolean;
 };
 
+export function sessionContractDeadline(session: Pick<BoardSessionPresentation, "timeboxDeadlineAt" | "contractOutcome" | "isTerminated"> & Partial<Pick<BoardSessionPresentation, "status">>): string | undefined {
+	return session.isTerminated || session.status === "terminated" || session.contractOutcome ? undefined : session.timeboxDeadlineAt;
+}
+
 export type BoardSessionStatusPresentation = {
 	className: string;
 	indicatorClassName: string;
@@ -330,7 +334,8 @@ export function SessionCardView({
 	translate,
 	usage,
 }: SessionCardViewProps) {
-	const contractNow = useMinuteClock(Boolean(session.timeboxDeadlineAt && !session.contractOutcome));
+	const contractDeadline = sessionContractDeadline(session);
+	const contractNow = useMinuteClock(Boolean(contractDeadline));
 	const badge = getSessionStatusView(session.status, translate);
 	const statusPresentation = session.statusPresentation;
 	const needsAttention = boardSessionNeedsAttention(session);
@@ -352,8 +357,8 @@ export function SessionCardView({
 	const showBranch = Boolean(branchLabel) || (branch !== "" && !sameLabel(topic, session.title) && !sameLabel(topic, session.id));
 	const renderedStatusLabel = getBoardSessionStatusLabel(session, translate);
 	const contractGoal = session.goal?.trim();
-	const contractTimeLeft = session.timeboxDeadlineAt && !session.contractOutcome
-		? labels.timeLeft?.(session.timeboxDeadlineAt, contractNow)
+	const contractTimeLeft = contractDeadline
+		? labels.timeLeft?.(contractDeadline, contractNow)
 		: undefined;
 	const statusDetail =
 		session.statusReadiness !== "checking" && session.statusReadiness !== "unavailable"
