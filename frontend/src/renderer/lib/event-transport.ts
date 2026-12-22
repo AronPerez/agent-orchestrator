@@ -377,6 +377,7 @@ export function createEventTransport(queryClient: QueryClient): EventTransport {
 								const payload = typeof decoded.payload === "object" && decoded.payload !== null ? decoded.payload : undefined;
 								const sessionId = typeof decoded.sessionId === "string" && decoded.sessionId ? decoded.sessionId : undefined;
 								if (payload?.reviewSurface === true && sessionId) {
+									conversationOnly = true;
 									invalidate(sessionReviewsQueryKey(sessionId, hostId));
 									if (typeof payload.reviewId === "string" && payload.reviewId) {
 										invalidate(["reviewer-conversation", hostId, payload.reviewId]);
@@ -391,7 +392,7 @@ export function createEventTransport(queryClient: QueryClient): EventTransport {
 									conversationOnly = true;
 								} else if (typeof payload?.reviewId === "string") {
 									invalidate(["reviewer-conversation", hostId, payload.reviewId]);
-									conversationOnly = typeof payload.conversationId === "string";
+									conversationOnly ||= typeof payload.conversationId === "string";
 								} else if (sessionId && typeof payload?.conversationId === "string") {
 									refreshOpenRemoteChat(hostId, sessionId);
 									if (payload.turnSettings === true && readConversationConfigOptionsNow(queryClient, sessionId, hostId)) invalidate(conversationConfigOptionsQueryKey(sessionId, hostId));
@@ -775,6 +776,8 @@ export function createEventTransport(queryClient: QueryClient): EventTransport {
 					for (const sessionId of prSummarySessions) pendingPRSummarySessions.add(sessionId);
 				}
 				const hasGeneralPending =
+					decisionInvalidationPending ||
+					decisionSyncInvalidationPending ||
 					allConversationsInvalidationPending ||
 					backgroundMembershipInvalidationPending ||
 					pendingTaskSessions.size > 0 ||
