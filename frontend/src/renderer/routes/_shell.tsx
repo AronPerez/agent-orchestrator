@@ -1882,6 +1882,7 @@ const replacementErrorCount = Object.keys(orchestratorReplacementErrors).length;
 					isFullScreen && "native-fullscreen",
 				)}
 				inert={onboardingCoversShell}
+				data-session-page={!settingsPage && (routeParams.sessionId || openingOrchestrator) ? "" : undefined}
 			>
 				{/* Windows-only custom title bar (sidebar toggle + File/Edit/View/…
             menu); paints the chrome the frameless window drops. Renders null on

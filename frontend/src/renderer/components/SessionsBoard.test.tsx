@@ -4,7 +4,7 @@ import { appI18n } from "../i18n";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	type WorkspaceSession,
 	type WorkspaceSummary,
@@ -171,6 +171,7 @@ vi.mock("../lib/platform", async (importOriginal) => {
 });
 
 import { isMacPlatform } from "../lib/platform";
+import { useOrchestratorReplyStore } from "../stores/orchestrator-reply-store";
 import { useUiStore } from "../stores/ui-store";
 import { LOCAL_HOST, refKey } from "../lib/hosts";
 import { sessionScmSummaryQueryKey } from "../hooks/useSessionScmSummary";
@@ -2854,6 +2855,149 @@ describe("SessionsBoard search", () => {
 		await waitFor(() => expect(screen.getAllByTestId("board-session-card")).toHaveLength(1));
 		expect(screen.getByText("Other work")).toBeInTheDocument();
 		expect(searchField()).toHaveValue("");
+	});
+});
+
+describe("SessionsBoard in a narrow window", () => {
+	const worker = () => boardSession({ id: "ao-12", title: "Fix login redirect", status: "working" });
+	const orchestratorSession = () => boardSession({ id: "orch-1", title: "Orchestrator", status: "idle", kind: "orchestrator", activity: { state: "idle", lastActivityAt: "2026-01-01T00:00:00Z" } });
+	const showProject = (sessions: WorkspaceSession[], overrides: Partial<WorkspaceSummary> = {}) =>
+		workspaceQueryMock.mockReturnValue({ data: [{ ...workspaceWithSessions(sessions), ...overrides }], isSuccess: true, isError: false });
+	const openMenu = async (name = "More actions") => {
+		await userEvent.click(screen.getByRole("button", { name }));
+		return screen.findByRole("menu");
+	};
+	const keyHint = (row: HTMLElement) => row.querySelector('[data-slot="menu-shortcut"]')?.textContent ?? "";
+	const rowNames = (menu: HTMLElement) => within(menu).getAllByRole("menuitem").map((row) => row.getAttribute("aria-label") ?? row.textContent!.replace(keyHint(row), ""));
+	const replyDot = (scope: HTMLElement) => scope.querySelector("[data-orchestrator-reply]")?.getAttribute("data-orchestrator-reply") ?? null;
+
+	beforeEach(() => {
+		vi.stubGlobal("innerWidth", 390);
+		useUiStore.setState({ newTaskRequest: null });
+	});
+	afterEach(() => {
+		vi.unstubAllGlobals();
+		useUiStore.getState().setProjectRestarting("p1", false);
+		useUiStore.getState().setOrchestratorStartupError("p1", null);
+		useOrchestratorReplyStore.setState({ replyAt: {}, seenAt: {}, handledAt: {} });
+	});
+
+	it("moves search, Orchestrator and New task into More actions, where each still works", async () => {
+		showProject([orchestratorSession(), worker(), boardSession({ id: "ao-13", title: "Theme picker", status: "idle" })]);
+		renderBoard("p1");
+		expect(screen.queryByRole("searchbox")).not.toBeInTheDocument();
+		expect(screen.queryByRole("button", { name: "New task" })).not.toBeInTheDocument();
+		expect(screen.queryByRole("button", { name: /^Orchestrator/ })).not.toBeInTheDocument();
+
+		expect(rowNames(await openMenu())).toEqual(["Open orchestrator · Idle", "New task", "Search through board"]);
+		await userEvent.click(screen.getByRole("menuitem", { name: "New task" }));
+		expect(useUiStore.getState().newTaskRequest).toMatchObject({ projectId: "p1" });
+
+		await openMenu();
+		await userEvent.click(screen.getByRole("menuitem", { name: /^Open orchestrator/ }));
+		expect(navigateMock).toHaveBeenCalledWith(expect.objectContaining({ params: expect.objectContaining({ sessionId: "orch-1" }) }));
+
+		await openMenu();
+		await userEvent.click(screen.getByRole("menuitem", { name: "Search through board" }));
+		await waitFor(() => expect(screen.getByRole("searchbox", { name: "Search through board" })).toHaveFocus());
+		await userEvent.keyboard("theme");
+		await waitFor(() => expect(screen.getAllByTestId("board-session-card")).toHaveLength(1));
+	});
+
+	it("lists its rows as words with their keys, search after a line", async () => {
+		showProject([orchestratorSession(), worker()]);
+		renderBoard("p1");
+		const menu = await openMenu();
+		const rows = within(menu).getAllByRole("menuitem");
+
+		expect(rows.map(keyHint)).toEqual(isMacPlatform() ? ["", "⌘N", "⌘F"] : ["", "Ctrl+Shift+N", "Ctrl+F"]);
+		expect(menu.querySelector("svg")).toBeNull();
+		expect(within(menu).getByRole("separator").nextElementSibling).toBe(rows[2]);
+	});
+
+	it("shows the orchestrator's state after its row's words", async () => {
+		showProject([orchestratorSession(), worker()]);
+		renderBoard("p1");
+		expect(replyDot(await openMenu())).toBeNull();
+		cleanup();
+
+		useOrchestratorReplyStore.setState({ replyAt: { ":p1": 2 }, seenAt: { ":p1": 1 } });
+		renderBoard("p1");
+		let row = within(await openMenu("More actions · New reply")).getByRole("menuitem", { name: "Open orchestrator · Idle · New reply" });
+		expect(replyDot(row)).toBe("unread");
+		cleanup();
+
+		showProject([{ ...orchestratorSession(), status: "working", activity: { state: "active", lastActivityAt: "2026-01-01T00:00:00Z" } }, worker()]);
+		renderBoard("p1");
+		row = within(await openMenu()).getByRole("menuitem", { name: /^Open orchestrator/ });
+		expect(replyDot(row)).toBe("working");
+		cleanup();
+
+		showProject([worker()]);
+		renderBoard("p1");
+		expect(replyDot(within(await openMenu()).getByRole("menuitem", { name: "Spawn orchestrator agent" }))).toBeNull();
+	});
+
+	it("keeps the search field while it holds text and closes it once it is empty and left", async () => {
+		showProject([worker()]);
+		renderBoard("p1");
+		await openMenu();
+		await userEvent.click(screen.getByRole("menuitem", { name: "Search through board" }));
+		const field = await screen.findByRole("searchbox");
+		await waitFor(() => expect(field).toHaveFocus());
+
+		await userEvent.keyboard("nothing-like-this");
+		await userEvent.tab();
+		expect(screen.getByRole("searchbox")).toHaveValue("nothing-like-this");
+		await userEvent.click(await screen.findByRole("button", { name: "Clear search" }));
+		await waitFor(() => expect(screen.getByRole("searchbox")).toHaveFocus());
+
+		await userEvent.keyboard("{Escape}");
+		expect(screen.queryByRole("searchbox")).not.toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "More actions" })).toHaveFocus();
+	});
+
+	it("opens the search field on Cmd/Ctrl+F", async () => {
+		showProject([worker()]);
+		renderBoard("p1");
+		const mac = isMacPlatform();
+		Object.defineProperty(screen.getByRole("button", { name: "More actions" }), "getClientRects", { configurable: true, value: () => [{ top: 0, bottom: 30 }] });
+
+		fireEvent.keyDown(window, { key: "f", code: "KeyF", metaKey: mac, ctrlKey: !mac });
+		await waitFor(() => expect(screen.getByRole("searchbox", { name: "Search through board" })).toHaveFocus());
+	});
+
+	it("keeps an orchestrator start error visible and holds both actions while the project restarts", async () => {
+		showProject([worker()]);
+		useUiStore.getState().setOrchestratorStartupError("p1", "Codex is not installed.");
+		useUiStore.getState().setProjectRestarting("p1", true);
+		renderBoard("p1");
+
+		expect(screen.getByRole("alert")).toHaveTextContent("Codex is not installed.");
+		const menu = await openMenu();
+		expect(within(menu).getByRole("menuitem", { name: "Restarting..." })).toHaveAttribute("aria-disabled", "true");
+		expect(within(menu).getByRole("menuitem", { name: "New task" })).toHaveAttribute("aria-disabled", "true");
+	});
+
+	it("offers a guest search and, after a line, Leave project in the menu", async () => {
+		useUiStore.setState({ leaveShareTarget: null });
+		showProject([worker()], { kind: "cloud", cloudOrgId: "org-elsewhere", shared: { byName: "Asha", wholeProject: { byName: "Asha" }, sessions: {} } } as Partial<WorkspaceSummary>);
+		renderBoard("p1");
+
+		expect(screen.queryByRole("button", { name: "Leave project" })).not.toBeInTheDocument();
+		const menu = await openMenu();
+		expect(rowNames(menu)).toEqual(["Search through board", "Leave project"]);
+		const leave = within(menu).getByRole("menuitem", { name: "Leave project" });
+		expect(within(menu).getByRole("separator").nextElementSibling).toBe(leave);
+		await userEvent.click(leave);
+		expect(useUiStore.getState().leaveShareTarget).toMatchObject({ kind: "project", orgId: "org-elsewhere", projectId: "p1" });
+	});
+
+	it("keeps search in reach on the board of every project", async () => {
+		showProject([worker()]);
+		renderBoard();
+
+		expect(rowNames(await openMenu())).toEqual(["Search through board"]);
 	});
 });
 

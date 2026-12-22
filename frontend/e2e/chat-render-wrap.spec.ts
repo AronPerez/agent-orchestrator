@@ -99,7 +99,7 @@ for (const width of [390, 1440]) {
 		const collapseSidebar = page.getByRole("button", { name: "Collapse sidebar", exact: true });
 		if (await collapseSidebar.isVisible()) await collapseSidebar.click();
 
-		const inline = page.getByTitle(title, { exact: true });
+		const inline = page.locator(`iframe[title="${title}"]`);
 		await expect(inline).toBeVisible();
 		const inlineRoot = inline.contentFrame().locator("html");
 		await expect(inlineRoot).toHaveAttribute("data-load-id", "1");

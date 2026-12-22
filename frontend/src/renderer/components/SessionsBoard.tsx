@@ -1,3 +1,5 @@
+import { BoardTopbarMenu, useNarrowBoardSearch } from "./BoardTopbarMenu";
+import { BoardTopbarTitle } from "./BoardTopbarTitle";
 import { FleetOverview } from "./FleetOverview";
 import { AddToQueueDialog } from "./backlog/AddToQueue";
 import { QueuedLane, queuedLaneLeftOpen, unfoldQueuedLane } from "./backlog/QueuedLane";
@@ -50,7 +52,7 @@ import { useTeamsEnabled } from "../hooks/useTeamsEnabled";
 import { ShareSessionDialog } from "./ShareSessionDialog";
 import { BoardWelcome, ProjectBoardEmpty } from "./BoardEmptyStates";
 import { ProjectImportOffer } from "./ProjectImportOffer";
-import { PageTopbar, PageTopbarTitle } from "./PageTopbar";
+import { PageTopbar } from "./PageTopbar";
 import { ToolbarSearch } from "./PageToolbar";
 import { restartProjectOrchestrator } from "../lib/restart-orchestrator";
 import { usesPreviewWorkspaceData } from "../lib/preview-mode";
@@ -72,6 +74,7 @@ import { LOCAL_HOST, refKey, sessionUiKey } from "../lib/hosts";
 import { useShellMaybe } from "../lib/shell-context";
 import { sessionNavigateTarget } from "../lib/navigate-to-session";
 import { ProjectTerminationFeedback } from "./SessionTopbarActions";
+import { BoardTerminationFeedback } from "./BoardTerminationFeedback";
 import { ProjectBoardActions } from "./ProjectBoardActions";
 import { useDiagnosticsEnabled, usePressureState, useSessionMemory } from "../hooks/useSessionMemory";
 import { AppMemoryIndicator, toSessionFacts } from "./SessionMemoryPanel";
@@ -190,14 +193,15 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 	// as from its sidebar row.
 	const leaveSupported = useLeaveShareSupported();
 	const leaveOrgId = !hostId && workspace?.shared?.wholeProject && leaveSupported ? workspace.cloudOrgId : undefined;
-	const leaveButton = leaveOrgId && workspace ? (
+	const leaveProject = leaveOrgId && workspace ? () => useUiStore.getState().openLeaveShare({
+		kind: "project", orgId: leaveOrgId, projectId: workspace.id, name: workspace.name,
+	}) : undefined;
+	const leaveButton = leaveProject ? (
 		<Button
 			type="button"
 			size="sm"
 			variant="quiet"
-			onClick={() => useUiStore.getState().openLeaveShare({
-				kind: "project", orgId: leaveOrgId, projectId: workspace.id, name: workspace.name,
-			})}
+			onClick={leaveProject}
 		>
 			<LogOut className="size-icon-sm" aria-hidden="true" />
 			<span data-compact-label="">{t("share.leaveProject")}</span>
@@ -257,6 +261,7 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 	const deferredQuery = useDeferredValue(searchQuery);
 	const deferredSearchQuery = searchQuery === "" ? "" : deferredQuery;
 	const searchInputRef = useRef<HTMLInputElement>(null);
+	const { narrow, menuButtonRef, leavesFromMenu, searchShown, searchLayout, openSearch, searchEvents } = useNarrowBoardSearch(searchQuery, searchInputRef);
 	const searching = boardSearchTokens(deferredSearchQuery).length > 0;
 	// Fork: a search also matches the card's project name and the status text it
 	// renders, which the find bar this replaced matched (#201, 1e9f2733).
@@ -268,14 +273,13 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 	const searchMissed = searching && boardSessions.length > 0 && visibleBoardSessions.length === 0;
 	const clearSearch = () => {
 		setSearchQuery("");
-		// The button that cleared it goes away with the empty state.
-		requestAnimationFrame(() => searchInputRef.current?.focus());
+		openSearch();
 	};
 	// Cmd/Ctrl+F is find-in-chat's chord, claimed by whichever surface is in
 	// front. The board takes it while its field is on screen, unless a dialog,
 	// terminal, editor or another field has focus, or a chat on screen owns it.
 	const canFocusSearch = useCallback(() => {
-		const input = searchInputRef.current;
+		const input = searchInputRef.current ?? menuButtonRef.current;
 		if (!input || input.getClientRects().length === 0 || isSettingsPageOpen() || useUiStore.getState().archiveModal) return false;
 		const focused = document.activeElement;
 		if (focused === input) return true;
@@ -284,11 +288,8 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 			if (boardRef.current?.contains(focused)) return true;
 		}
 		return !Array.from(document.querySelectorAll("[data-chat-find-surface]")).some((surface) => surface.getClientRects().length > 0);
-	}, []);
-	useAppShortcut("find-in-chat", () => {
-		searchInputRef.current?.focus();
-		searchInputRef.current?.select();
-	}, true, canFocusSearch);
+	}, [menuButtonRef]);
+	useAppShortcut("find-in-chat", openSearch, true, canFocusSearch);
 	const boardLabels = sessionsBoardLabels(t);
 	const presentation = useBoardPresentation({
 		projectId,
@@ -422,18 +423,28 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 		});
 	};
 
-	const search = <ToolbarSearch persistent inputRef={searchInputRef} label={t("board.search")} query={searchQuery} onQueryChange={setSearchQuery} shortcut="find-in-chat" />;
-	const actions = projectId && (!hostId || connected) ? (
+	const search = searchShown ? (
+		<div className={searchLayout.field} {...searchEvents}>
+			<ToolbarSearch persistent inputRef={searchInputRef} label={t("board.search")} query={searchQuery} onQueryChange={setSearchQuery} shortcut="find-in-chat" />
+		</div>
+	) : null;
+	const menuActions = projectId && !guest && (!hostId || connected) ? projectActions : undefined;
+	const emptyProjectFeedback = showProjectEmpty && !queueNeedsLane;
+	const projectControls = <ProjectBoardActions actions={projectActions} placement="header" quiet={narrow ? emptyProjectFeedback : showProjectEmpty} cloud={workspace?.kind === CLOUD_PROJECT_KIND} feedbackOnly={narrow} />;
+	const offlineStatus = <HostOfflineStatus host={savedHost} label={hostLabel ?? ""} updatedAt={workspace ? remoteProjectQuery.dataUpdatedAt : undefined} wrap={narrow} />;
+	const showProjectControls = projectId && (!hostId || connected);
+	const message = narrow && (hostOffline ? offlineStatus : showProjectControls && !guest && !emptyProjectFeedback && projectActions.spawnError ? projectControls : null);
+	const actions = showProjectControls ? (
 		<>
-			<ProjectTerminationFeedback projectId={projectId} hostId={hostId} />
+			{!narrow ? <ProjectTerminationFeedback projectId={projectId} hostId={hostId} /> : null}
 			{memoryLight}
 			{search}
-			{guest ? leaveButton : <ProjectBoardActions actions={projectActions} placement="header" quiet={showProjectEmpty} cloud={workspace?.kind === CLOUD_PROJECT_KIND} />}
+			{guest ? !leavesFromMenu && leaveButton : !narrow && projectControls}
 		</>
 	) : hostOffline ? (
 		<>
 			{search}
-			<HostOfflineStatus host={savedHost} label={hostLabel ?? ""} updatedAt={workspace ? remoteProjectQuery.dataUpdatedAt : undefined} />
+			{!narrow && offlineStatus}
 		</>
 	) : (
 		<>
@@ -455,17 +466,12 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 	return (
 		<div className="relative flex h-full min-h-0 flex-col bg-background text-foreground" data-testid="board" data-telemetry-surface="board" ref={boardRef} data-host-id={hostId} data-project-id={projectId}>
 			<PageTopbar
+				className={searchLayout.bar}
 				data-telemetry-zone="board.topbar"
-				lead={showWelcome ? undefined : (
-					<PageTopbarTitle
-						data-testid="board-topbar-label"
-					>
-						{boardLabel}
-						{hostLabel ? <span className="truncate text-muted-foreground">· {hostLabel}</span> : null}
-					</PageTopbarTitle>
-				)}
-				actions={showWelcome ? undefined : actions}
+				lead={showWelcome ? undefined : <BoardTopbarTitle label={boardLabel} hostLabel={hostLabel} />}
+				actions={showWelcome ? undefined : <>{actions}{narrow ? <BoardTopbarMenu actions={menuActions} buttonRef={menuButtonRef} onLeave={guest && leavesFromMenu ? leaveProject : undefined} onSearch={openSearch} /> : null}</>}
 			/>
+			{!showWelcome && narrow ? <BoardTerminationFeedback key={scopeKey} projectId={showProjectControls ? projectId : undefined} hostId={hostId}>{message}</BoardTerminationFeedback> : null}
 			{connected && remoteProjectQuery.isError ? <p role="alert" className="px-4 py-3 text-sm text-destructive">{t("shell.couldNotLoadProjects")}</p> : null}
 			{hostId && remoteProjectQuery.isSuccess && !workspace ? <p role="alert" className="px-4 py-3 text-sm text-destructive">{t("session.notFound")}</p> : null}
 
@@ -539,7 +545,7 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 					</div>
 				) : hostId && !workspace ? null : showWelcome ? (
 				<BoardWelcome />
-				) : showProjectEmpty && !queueNeedsLane ? (
+				) : emptyProjectFeedback ? (
 					<ProjectBoardEmpty
 						actions={guest ? null : (
 							<>

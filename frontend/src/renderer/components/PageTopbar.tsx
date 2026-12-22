@@ -95,7 +95,8 @@ export function PageTopbarTrailingAction({ children }: { children: ReactNode }) 
 // own titlebar above the panel.
 function usePageTopbarPaddingLeft() {
 	const isSidebarOpen = useUiStore(sidebarOccupiesLayout);
-	return !isSidebarOpen && isLinuxPlatform()
+	const isNarrow = useIsMobile();
+	return (isNarrow || !isSidebarOpen) && isLinuxPlatform()
 		? "calc(var(--size-titlebar-content-offset-linux) - var(--size-center-panel-inline-inset))"
 		: "var(--space-4_5)";
 }
@@ -144,10 +145,11 @@ export function PageTopbarTitle({
 	as: Component = "span",
 	icon,
 	children,
+	className,
 	...props
-}: Omit<ComponentPropsWithoutRef<"span">, "className"> & { as?: "span" | "h1"; icon?: ReactNode }) {
+}: ComponentPropsWithoutRef<"span"> & { as?: "span" | "h1"; icon?: ReactNode }) {
 	return (
-		<Component className={cn(topbarTitleClass, "inline-flex min-w-0 items-center gap-1.5")} {...props}>
+		<Component className={cn(topbarTitleClass, "inline-flex min-w-0 items-center gap-1.5", className)} {...props}>
 			{icon}
 			<span className="max-w-content-max truncate">{children}</span>
 		</Component>

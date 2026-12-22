@@ -127,6 +127,7 @@ export function TerminalTabFrame({
 			)}
 			data-active={active || undefined}
 			data-terminal-tab-frame
+			data-session-tab={wide === "session" || undefined}
 			onClick={(event) => {
 				if (event.target !== event.currentTarget) return;
 				buttonProps?.onClick?.(event as unknown as ReactMouseEvent<HTMLButtonElement>);

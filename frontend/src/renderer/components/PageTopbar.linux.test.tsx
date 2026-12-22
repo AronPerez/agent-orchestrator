@@ -1,5 +1,5 @@
 import { render, screen } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useUiStore } from "../stores/ui-store";
 
 vi.mock("./NotificationCenter", () => ({ NotificationCenter: () => <button type="button" aria-label="Notifications" /> }));
@@ -19,6 +19,7 @@ describe("PageTopbar on Linux", () => {
 	beforeEach(() => {
 		useUiStore.setState({ isSidebarOpen: true });
 	});
+	afterEach(() => vi.unstubAllGlobals());
 
 	it("pads the title past the collapse arrows when the sidebar is off-canvas", () => {
 		useUiStore.setState({ isSidebarOpen: false });
@@ -26,6 +27,13 @@ describe("PageTopbar on Linux", () => {
 
 		const header = screen.getByTestId("title").closest("header");
 		expect(header).toHaveStyle({ paddingLeft: "calc(var(--size-titlebar-content-offset-linux) - var(--size-center-panel-inline-inset))" });
+	});
+
+	it("pads the title past the collapse arrows when a narrow window turns the open sidebar into a drawer", () => {
+		vi.stubGlobal("innerWidth", 390);
+		render(<PageTopbar lead={<PageTopbarTitle data-testid="title">Board</PageTopbarTitle>} />);
+
+		expect(screen.getByTestId("title").closest("header")).toHaveStyle({ paddingLeft: "calc(var(--size-titlebar-content-offset-linux) - var(--size-center-panel-inline-inset))" });
 	});
 
 	it("keeps the default title padding while the sidebar is open", () => {

@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useUiStore } from "../stores/ui-store";
 import {
 	CLOUD_PROJECT_KIND,
@@ -20,6 +20,12 @@ import { editorHandoffQueryKey } from "../hooks/useEditorHandoff";
 import { sessionInterfaceTransitionQueryKey } from "../hooks/useSessionInterfaceTransition";
 import { sessionInterfaceTransitionStatus } from "../test/interface-transition-fixtures";
 import { OrchestratorSpawnError } from "../lib/spawn-orchestrator";
+import { TabDropdownMenu } from "./TabContextMenu";
+
+vi.mock("./SessionContextMenuItems", async (importOriginal) => ({
+	...await importOriginal<typeof import("./SessionContextMenuItems")>(),
+	useSessionMenuEntries: () => [],
+}));
 
 const { locationMock, navigateMock, onKilledMock, paramsMock, postMock, spawnMock, useWorkspaceQueryMock } = vi.hoisted(() => ({
 	locationMock: { pathname: "/" },
@@ -153,6 +159,7 @@ function renderTopbarSessions(
 	sessionId: string,
 	sessionAction?: ReactNode,
 	projectKind: WorkspaceSummary["kind"] = "single_repo",
+	withMenu = false,
 ) {
 	const data: WorkspaceSummary[] = [
 		{
@@ -173,6 +180,7 @@ function renderTopbarSessions(
 		<QueryClientProvider client={queryClient}>
 			<TooltipProvider>
 				<SessionTopbarActions sessionAction={sessionAction} />
+				{withMenu ? <TabDropdownMenu label="Session actions" spec={{ kind: "session", session: sessions.find((item) => item.id === sessionId)!, canArchive: false }} /> : null}
 			</TooltipProvider>
 		</QueryClientProvider>
 	);
@@ -262,6 +270,42 @@ beforeEach(() => {
 	useWorkspaceQueryMock.mockReset();
 	useWorkspaceQueryMock.mockReturnValue({ data: [], isError: false, isLoading: false, isSuccess: true });
 	useUiStore.setState({ inspectorSessions: {}, settingsModal: null, newTaskRequest: null });
+});
+
+describe("narrow session project actions", () => {
+	beforeEach(() => vi.stubGlobal("innerWidth", 390));
+	afterEach(() => {
+		vi.unstubAllGlobals();
+		useUiStore.getState().setProjectRestarting("proj-1", false);
+	});
+
+	it("moves Board and New task into the existing orchestrator tab menu", async () => {
+		renderTopbarSessions([orchestrator], orchestrator.id, undefined, "single_repo", true);
+		expect(screen.queryByRole("button", { name: "Board" })).not.toBeInTheDocument();
+		expect(screen.queryByRole("button", { name: "New task" })).not.toBeInTheDocument();
+		await userEvent.click(screen.getByRole("button", { name: "Session actions" }));
+		await userEvent.click(screen.getByRole("menuitem", { name: "Board" }));
+		expect(navigateMock).toHaveBeenCalledWith({ to: "/projects/$projectId", params: { projectId: "proj-1" } });
+		await userEvent.click(screen.getByRole("button", { name: "Session actions" }));
+		await userEvent.click(screen.getByRole("menuitem", { name: "New task" }));
+		expect(useUiStore.getState().newTaskRequest).toMatchObject({ projectId: "proj-1" });
+	});
+
+	it("opens the worker's orchestrator from its tab menu", async () => {
+		renderTopbarSessions([worker, orchestrator], worker.id, undefined, "single_repo", true);
+		expect(screen.queryByRole("button", { name: "Open orchestrator" })).not.toBeInTheDocument();
+		await userEvent.click(screen.getByRole("button", { name: "Session actions" }));
+		await userEvent.click(screen.getByRole("menuitem", { name: "Open orchestrator" }));
+		expect(navigateMock).toHaveBeenCalledWith({ to: "/projects/$projectId/sessions/$sessionId", params: { projectId: "proj-1", sessionId: "orch-1" } });
+	});
+
+	it("keeps New task disabled while the project restarts", async () => {
+		useUiStore.getState().setProjectRestarting("proj-1", true);
+		renderTopbarSessions([orchestrator], orchestrator.id, undefined, "single_repo", true);
+		await userEvent.click(screen.getByRole("button", { name: "Session actions" }));
+		expect(screen.getByRole("menuitem", { name: "New task" })).toHaveAttribute("aria-disabled", "true");
+		expect(screen.getByRole("menuitem", { name: "Board" })).not.toHaveAttribute("aria-disabled", "true");
+	});
 });
 
 describe("optimistic orchestrator topbar", () => {
