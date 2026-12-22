@@ -29,6 +29,36 @@ func decisionEntry(t *testing.T, id string, wallMS int64, kind DecisionEntryKind
 
 func timeFromMillis(ms int64) time.Time { return time.UnixMilli(ms).UTC() }
 
+func TestDeliveryOutcomeFollowsReissuedStandingAnswer(t *testing.T) {
+	raised := decisionEntry(t, "r", 1, DecisionKindRaised, validDecisionRaise())
+	answer := decisionEntry(t, "copy", 2, DecisionKindAnswered, DecisionAnsweredPayload{Choice: DecisionChoiceOption, Option: 1})
+	var err error
+	answer.Payload, err = ReissueDecisionPayload(answer.Payload, "original")
+	if err != nil {
+		t.Fatal(err)
+	}
+	outcome := decisionEntry(t, "o", 3, DecisionKindOutcome, DecisionOutcomePayload{ForEntry: "original", Text: "Done"})
+	call, closed, ok := ReduceDecisionCallForDelivery([]DecisionEntry{outcome, raised, answer})
+	if !ok || !closed || call.StandingEntryID != "copy" {
+		t.Fatalf("call=%+v closed=%t ok=%t", call, closed, ok)
+	}
+}
+
+func TestDeliveryOutcomeFollowsLatestOverrule(t *testing.T) {
+	decided := decisionEntry(t, "d", 1, DecisionKindDecided, DecisionDecidedPayload{What: "Action"})
+	first := decisionEntry(t, "a", 2, DecisionKindOverruled, DecisionOverruledPayload{Note: "Undo"})
+	outcome := decisionEntry(t, "o", 3, DecisionKindOutcome, DecisionOutcomePayload{ForEntry: "a", Text: "Done"})
+	second := decisionEntry(t, "b", 4, DecisionKindOverruled, DecisionOverruledPayload{Note: "Undo again"})
+	entries := []DecisionEntry{decided, first, outcome, second}
+	if _, closed, ok := ReduceDecisionCallForDelivery(entries); !ok || closed {
+		t.Fatalf("new overrule: closed=%t ok=%t", closed, ok)
+	}
+	entries = append(entries, decisionEntry(t, "o2", 5, DecisionKindOutcome, DecisionOutcomePayload{ForEntry: "b", Text: "Done again"}))
+	if _, closed, ok := ReduceDecisionCallForDelivery(entries); !ok || !closed {
+		t.Fatalf("new outcome: closed=%t ok=%t", closed, ok)
+	}
+}
+
 func TestDecisionSearchTextIncludesTheReasonForTheRecommendation(t *testing.T) {
 	raised := validDecisionRaise()
 	raised.RecommendWhy = "Rollback stays available."

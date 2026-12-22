@@ -257,6 +257,22 @@ func (d *Deliverer) deliverCurrent(ctx context.Context, call domain.DecisionCall
 	if current.Origin != d.hostID || (current.StandingEntryID == call.StandingEntryID && current.Delivery != domain.DecisionDeliveryPending) {
 		return false, false
 	}
+	if !isPlanFirstCall(current) && (current.StandingKind == domain.DecisionKindAnswered || current.StandingKind == domain.DecisionKindOverruled) {
+		entries, err := d.store.ListDecisionEntries(ctx, current.ID)
+		if err != nil {
+			d.logFailure(current.ID, "load answer outcome", err)
+			return true, false
+		}
+		snapshot, closed, ok := domain.ReduceDecisionCallForDelivery(entries)
+		if !ok || snapshot.StandingEntryID != current.StandingEntryID {
+			return true, false
+		}
+		if snapshot.Origin != d.hostID || snapshot.Delivery != domain.DecisionDeliveryPending || snapshot.Retired || closed {
+			return false, false
+		}
+		snapshot.Raised.Result = current.Raised.Result
+		current = snapshot
+	}
 	current.Redelivery = current.Redelivery || call.Redelivery
 	attemptCtx, cancel := context.WithTimeout(ctx, d.attemptTimeout)
 	defer cancel()
