@@ -229,6 +229,9 @@ func (s *Server) page(ctx context.Context, peerHostID string, req ExchangeReques
 		if errors.Is(err, ErrCredentialRevoked) {
 			return ExchangeResponse{}, err
 		}
+		if ctx.Err() != nil {
+			return ExchangeResponse{}, ctx.Err()
+		}
 		return ExchangeResponse{}, errors.Errorf("check peer heads: %w", err)
 	}
 	heads, err := s.deps.Ledger.DecisionHeads(ctx)
@@ -271,6 +274,9 @@ func (s *Server) Push(ctx context.Context, peerHostID string, req PushRequest) (
 		if errors.Is(err, ErrCredentialRevoked) {
 			return PushResponse{}, err
 		}
+		if ctx.Err() != nil {
+			return PushResponse{}, ctx.Err()
+		}
 		return PushResponse{}, errors.Errorf("check peer heads: %w", err)
 	}
 	var result domain.DecisionApplyResult
@@ -287,6 +293,9 @@ func (s *Server) Push(ctx context.Context, peerHostID string, req PushRequest) (
 			err = RunGuarded(ctx, apply)
 		}
 		if err != nil {
+			if !errors.Is(err, ErrCredentialRevoked) && ctx.Err() != nil {
+				return PushResponse{}, ctx.Err()
+			}
 			return PushResponse{}, err
 		}
 		if result.Applied > 0 && s.deps.OnApplied != nil {
