@@ -1512,6 +1512,21 @@ describe("DecisionCallPanel", () => {
 			expect(details).not.toHaveTextContent("w-2 · w-2");
 		});
 
+		it("shows one live waiter and its note when the requester has ended", async () => {
+			const sessions = [
+				{ id: "w-5512", isTerminated: true, title: "Requester" },
+				{ id: "w-2", title: "Builder", waitingOn: { sessionId: "w-5512", reportId: "r", note: "Waiting for the result", since: "2026-01-01" } },
+			];
+			sessionMachine.current = { kind: "ready", host: "h_a", workspaces: [{ id: "cloud", sessions }] };
+			serve(waiting);
+			const view = review();
+			expect(await screen.findByText("1 session affected")).toBeInTheDocument();
+			const details = view.container.querySelector("[data-decision-raised-by]")!.closest("section")!.parentElement!;
+			expect(within(details).getByText("Builder · w-2")).toBeInTheDocument();
+			expect(within(details).getByText("Waiting for the result")).toBeInTheDocument();
+			expect(within(details).queryByText("Requester · w-5512")).not.toBeInTheDocument();
+		});
+
 		it("omits affected sessions when the owner is alone or the machine is unavailable", async () => {
 			sessionMachine.current = { kind: "ready", host: "h_a", workspaces: [{ id: "cloud", sessions: [{ id: "w-5512" }] }] };
 			serve(waiting);

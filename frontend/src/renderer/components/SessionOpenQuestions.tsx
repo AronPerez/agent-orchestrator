@@ -37,7 +37,7 @@ function OpenQuestion({ call, only, affected }: { call: DecisionCall; only: bool
 				>
 					{t("inspector.openDecision")}
 				</Button>
-				{affected > 1 && <span className="text-xs text-muted-foreground">{t("decisions.sessionsAffected", { count: affected })}</span>}
+				{affected > 0 && <span className="text-xs text-muted-foreground">{t("decisions.sessionsAffected", { count: affected })}</span>}
 			</div>
 		</li>
 	);
@@ -50,9 +50,10 @@ function NeedsYouSection({ calls, frame, host, sessionId }: { calls: [DecisionCa
 	const machine = useDecisionMachine(calls[0]);
 	const workspaces = machine.kind === "ready" ? machine.workspaces : undefined;
 	const machineHost = machine.kind === "ready" ? machine.host : undefined;
-	const affected = useMemo(() => workspaces && machineHost ? affectedDecisionSessions({ kind: "ready", host: machineHost, workspaces }, sessionId)?.length ?? 0 : 0, [workspaces, machineHost, sessionId]);
+	const affected = useMemo(() => workspaces && machineHost ? affectedDecisionSessions({ kind: "ready", host: machineHost, workspaces }, sessionId) : undefined, [workspaces, machineHost, sessionId]);
 	if (machine.kind !== "ready" || machine.host !== host || !findDecisionSession(machine, sessionId)) return null;
-	const questions = calls.map((call) => <OpenQuestion affected={affected} call={call} key={call.id} only={calls.length === 1} />);
+	const count = affected?.some((session) => session.id !== sessionId) ? affected.length : 0;
+	const questions = calls.map((call) => <OpenQuestion affected={count} call={call} key={call.id} only={calls.length === 1} />);
 	if (frame) return frame(t("decisions.state.needsYou"), questions);
 	return (
 		<InspectorSection surface={false} title={t("decisions.state.needsYou")}>

@@ -302,7 +302,7 @@ function DecisionCallDetail({ call, history, layout, position, onRecheck, onAnsw
 	const onward = onContinue ? { open: onContinue, hadFocus: continueHadFocus } : undefined;
 	const contextWithChoices = reviewsChoice || showsSaved;
 	const affected = call.state === "needs_you" && !call.standingEntryId ? affectedSessions : undefined;
-	const impacted = affected && affected.length > 1 ? affected : undefined;
+	const impacted = affected?.some((session) => session.id !== call.ownerSessionId) ? affected : undefined;
 	const context = call.context || impacted ? (
 		<div className="relative">
 			{call.context ? <DecisionContext key={call.id} text={call.context} parts={contextParts} machine={machine} open={openContext === call.id} onOpenChange={(open) => setOpenContext(open ? call.id : undefined)} /> : null}
