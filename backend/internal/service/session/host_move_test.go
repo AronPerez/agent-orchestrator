@@ -84,15 +84,19 @@ func (f *moveFixture) serve(w http.ResponseWriter, r *http.Request) {
 		f.received, _ = io.ReadAll(r.Body)
 		w.WriteHeader(http.StatusNoContent)
 	case r.URL.Path == "/api/v1/projects/web-b" && r.Method == http.MethodGet:
-		_, _ = fmt.Fprintf(w, `{"status":"ok","project":{"name":"Web","configRevision":"r2","config":{"trackerIntake":%s}}}`, cmpOr(f.there, `{"enabled":false}`))
+		_, _ = fmt.Fprintf(w, `{"status":"ok","project":{"name":"Web","configRevision":"r2","config":{"autonomy":{"mode":"on","reserved":["credentials","other"]},"trackerIntake":%s}}}`, cmpOr(f.there, `{"enabled":false}`))
 	case r.URL.Path == "/api/v1/projects/web-b" && r.Method == http.MethodPut:
 		var in struct {
 			BaseRevision string `json:"baseRevision"`
 			Config       struct {
-				TrackerIntake json.RawMessage `json:"trackerIntake"`
+				TrackerIntake json.RawMessage       `json:"trackerIntake"`
+				Autonomy      domain.AutonomyConfig `json:"autonomy"`
 			} `json:"config"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&in)
+		if !slices.Equal(in.Config.Autonomy.Reserved, []domain.DecisionKindID{"credentials", "other"}) {
+			f.t.Errorf("destination autonomy changed: %+v", in.Config.Autonomy)
+		}
 		if in.BaseRevision != "r2" {
 			f.t.Errorf("baseRevision = %q, want r2", in.BaseRevision)
 		}
