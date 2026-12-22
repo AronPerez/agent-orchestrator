@@ -15,7 +15,7 @@ type DecisionOption = DecisionCall["options"][number];
 // fall to two by two before they stack.
 const COLUMNS: Record<number, string> = {
 	2: "@md/decision-answer:grid-cols-2 decision-wide:grid-cols-2",
-	3: "@md/decision-answer:grid-cols-3",
+	3: "@md/decision-answer:grid-cols-3 decision-wide:grid-cols-3",
 	4: "@md/decision-answer:grid-cols-2 decision-wide:grid-cols-2 @2xl/decision-answer:grid-cols-4 decision-wide:@2xl/decision-answer:grid-cols-4",
 };
 
