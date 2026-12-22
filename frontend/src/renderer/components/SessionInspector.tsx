@@ -2041,12 +2041,12 @@ function SessionControls({ session, hostId, policies, scratchpad, stopTurn }: { 
 					{stoppedTurn === turnKey ? t("inspector.stopRequested") : t("inspector.stopTurnOpen")}
 				</Button>
 			</div>
-			<p className="mt-1 wrap-anywhere text-caption text-foreground">{session.branch ? <Trans t={t} i18nKey="inspector.stopTargetBranch" components={{ session: <span>{stopSessionName}</span>, branch: <span className="font-mono">{session.branch}</span> }} /> : t("inspector.stopTarget", { session: stopSessionName })}</p>
+			<p className="mt-1 wrap-anywhere text-xs text-foreground">{session.branch ? <Trans t={t} i18nKey="inspector.stopTargetBranch" components={{ session: <span>{stopSessionName}</span>, branch: <span className="font-mono">{session.branch}</span> }} /> : t("inspector.stopTarget", { session: stopSessionName })}</p>
 			<ConfirmDialog
 				open={confirmStopTurn === confirmTurnKey}
 				scrollableHeader
 				title={t("inspector.stopConfirmTitle", { session: stopSessionName })}
-				description={<>{session.goal?.trim() || session.branch ? <p>{session.goal?.trim() ? <span className="inline-block max-w-full align-top"><span className="line-clamp-3 wrap-anywhere">{session.goal}</span></span> : null}{session.goal?.trim() && session.branch ? " · " : null}{session.branch ? <span className="wrap-anywhere font-mono">{session.branch}</span> : null}</p> : null}<p>{t("inspector.stopConfirmDescription")}</p></>}
+				description={<>{session.goal?.trim() || session.branch ? <p>{session.goal?.trim() ? <span className="inline-block max-w-full align-top"><span className="line-clamp-3 wrap-anywhere">{session.goal}</span></span> : null}{session.goal?.trim() && session.branch ? " " : null}{session.branch ? <span>{session.goal?.trim() ? "·\u00a0" : null}<span className="wrap-anywhere font-mono">{session.branch}</span></span> : null}</p> : null}<p>{t("inspector.stopConfirmDescription")}</p></>}
 				confirmLabel={t("inspector.stopTurn")}
 				initialFocus="cancel"
 				onOpenChange={(open) => { if (!open) setConfirmStopTurn(undefined); }}

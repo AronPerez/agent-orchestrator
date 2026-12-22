@@ -3275,7 +3275,7 @@ describe("SessionInspector PR section", () => {
   it("names the turn target and asks before stopping it", async () => {
     renderWithQuery(<SessionInspector session={session([], { mode: "tui", goal: "Finish the task", activity: { state: "active", lastActivityAt: "2026-06-15T10:00:00Z" } })} />);
     const target = await screen.findByText((_, element) => element?.tagName === "P" && element.textContent === "Only do the thing · sess-1 on feat/ns.");
-    expect(target).toHaveClass("text-foreground");
+    expect(target).toHaveClass("text-foreground", "text-xs");
     expect(within(target).getByText("feat/ns")).toHaveClass("font-mono");
     await userEvent.click(screen.getByRole("button", { name: "Stop turn…" }));
     const dialog = screen.getByRole("dialog", { name: "Stop the current turn for do the thing · sess-1?" });
@@ -3283,6 +3283,7 @@ describe("SessionInspector PR section", () => {
     expect(within(dialog).getByText("feat/ns")).toBeInTheDocument();
     expect(within(dialog).getByText("Finish the task").closest("p")).toHaveTextContent("Finish the task · feat/ns");
     expect(within(dialog).getByText("feat/ns")).toHaveClass("font-mono");
+    expect(within(dialog).getByText("feat/ns").parentElement?.textContent).toBe("·\u00a0feat/ns");
     expect(within(dialog).getByText("Files and conversation stay. Descendant shutdown is unconfirmed.")).toBeInTheDocument();
     expect(postCallsFor("/api/v1/sessions/{sessionId}/stop-turn")).toHaveLength(0);
     await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
