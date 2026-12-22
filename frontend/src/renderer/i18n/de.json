@@ -1584,6 +1584,7 @@
 	"inspector.stopConfirmTitle": "Aktuellen Durchgang für {{session}} stoppen?",
 	"inspector.stopConfirmDescription": "Dateien und Unterhaltung bleiben erhalten. Das Stoppen untergeordneter Prozesse ist unbestätigt.",
 	"inspector.stopRequested": "Stopp angefordert",
+	"inspector.stopTurnChanged": "Ein neuer Durchgang hat begonnen, bevor der Stopp ankam. Nichts wurde gestoppt.",
 	"inspector.stoppingTurn": "Wird gestoppt…",
 	"inspector.conflict": "Konflikt",
 	"inspector.files": "Dateien",

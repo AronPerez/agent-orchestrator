@@ -3830,6 +3830,12 @@ func sessionView(r *http.Request, hostID string, s domain.Session) SessionView {
 		}(),
 		LatestMessage: metadataLatestMessage(s.Metadata),
 		LastEventAt:   s.LastEventAt(),
+		TurnID: func() string {
+			if domain.NormalizeSessionMode(s.Mode) == domain.SessionModeChat {
+				return ""
+			}
+			return s.Metadata.TerminalTurnID()
+		}(),
 		PRs:           sessionPRFacts(s.PRs),
 		ArtifactFiles: sessionArtifactFiles(r, s),
 		LatestDoneReport: func() *SessionDoneReportResponse {

@@ -22566,6 +22566,11 @@ paths:
         schema:
           description: Session identifier, e.g. project-1.
           type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ControllersStopSessionTurnRequest'
       responses:
         "204":
           description: No Content
@@ -32649,6 +32654,8 @@ components:
           type:
           - "null"
           - string
+        turnId:
+          type: string
         unread:
           type: boolean
         updatedAt:
@@ -32763,6 +32770,11 @@ components:
           - cloud_project
           type: string
         secret:
+          type: string
+      type: object
+    ControllersStopSessionTurnRequest:
+      properties:
+        turnId:
           type: string
       type: object
     ControllersUpdateClaudeInChromeRequest:

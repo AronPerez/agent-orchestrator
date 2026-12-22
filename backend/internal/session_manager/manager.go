@@ -7846,6 +7846,9 @@ var (
 	// the session has not reported a new state since. A second Ctrl+C could
 	// reach an idle prompt and arm "press again to exit".
 	ErrTurnStopPending = errors.New("session: turn stop already requested")
+	// ErrTurnChanged means StopTUITurn was aimed at a turn that is no longer
+	// the session's current one, so nothing was stopped.
+	ErrTurnChanged = errors.New("session: turn changed")
 )
 
 // tuiTurn identifies one turn of a TUI session. LastActivityAt alone is not
@@ -7875,8 +7878,10 @@ func (t tuiTurn) same(o tuiTurn) bool {
 
 // StopTUITurn interrupts a TUI session's active turn on an explicit user
 // request. Unlike InterruptTUI it needs no delivery confirmation, since
-// nothing is sent after it.
-func (m *Manager) StopTUITurn(ctx context.Context, id domain.SessionID) error {
+// nothing is sent after it. A non-empty expectedTurnID is the
+// SessionMetadata.TerminalTurnID the person saw; a Stop for any other turn is
+// refused with ErrTurnChanged.
+func (m *Manager) StopTUITurn(ctx context.Context, id domain.SessionID, expectedTurnID string) error {
 	release, ok := m.AcquireSessionInput(id)
 	if !ok {
 		return ErrOperationInProgress
@@ -7894,6 +7899,9 @@ func (m *Manager) StopTUITurn(ctx context.Context, id domain.SessionID) error {
 	}
 	if domain.NormalizeSessionMode(rec.Mode) == domain.SessionModeChat {
 		return ErrInterruptUnsupported
+	}
+	if expectedTurnID != "" && rec.Metadata.TerminalTurnID() != expectedTurnID {
+		return ErrTurnChanged
 	}
 	if rec.Activity.State == domain.ActivityActive {
 		busy, releaseInput := m.composerBusyCheck()(ctx, rec)

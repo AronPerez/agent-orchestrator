@@ -2349,11 +2349,21 @@ func (s sessionConversationService) SubagentResult(ctx context.Context, id, read
 	return result, err
 }
 
-func (s sessionConversationService) StopTurn(ctx context.Context, id domain.SessionID) error {
-	err := s.Interrupt(ctx, id)
+// StopTurn stops the session's running turn. A non-empty turnID names the turn
+// the person meant: a conversation turn for a chat, the session's turnId for a
+// terminal session. A terminal Stop for any other turn stops nothing.
+func (s sessionConversationService) StopTurn(ctx context.Context, id domain.SessionID, turnID string) error {
+	var err error
+	if turnID != "" {
+		err = s.InterruptTurn(ctx, id, turnID)
+	} else {
+		err = s.Interrupt(ctx, id)
+	}
 	if errors.Is(err, chatsvc.ErrNotChatMode) {
-		err = s.withSubagents(ctx, id, s.sessions.StopTUITurn(ctx, id))
+		err = s.withSubagents(ctx, id, s.sessions.StopTUITurn(ctx, id, turnID))
 		switch {
+		case errors.Is(err, sessionmanager.ErrTurnChanged):
+			return apierr.Conflict("SESSION_TURN_CHANGED", "The turn changed before Stop arrived; nothing was stopped", nil)
 		case errors.Is(err, sessionmanager.ErrNotFound):
 			return apierr.NotFound("SESSION_NOT_FOUND", "session not found")
 		case errors.Is(err, sessionmanager.ErrTerminated):
