@@ -1078,23 +1078,24 @@ describe("decision alert grouping", () => {
 		const show = vi.fn();
 		let standingEntryId = "";
 		const lookup = vi.fn(async () => standingEntryId ? { state: "needs_you" as const, delivery: "outdated" as const, standingEntryId } : { state: "needs_you" as const });
-		const first = announceDecisionToast("dec_returns", lookup, show);
+		const first = announceDecisionToast("dec_returns", lookup, show, { hostId: "local", id: "original" });
 		expect(show).toHaveBeenCalledTimes(1);
 		await first;
 		standingEntryId = "answer-1";
-		await Promise.all([announceDecisionToast("dec_returns", lookup, show), announceDecisionToast("dec_returns", lookup, show)]);
+		await Promise.all([announceDecisionToast("dec_returns", lookup, show, { hostId: "local", id: "return-1" }), announceDecisionToast("dec_returns", lookup, show, { hostId: "remote", id: "return-1" })]);
 		expect(show).toHaveBeenCalledTimes(2);
-		await announceDecisionToast("dec_returns", lookup, show);
+		await announceDecisionToast("dec_returns", lookup, show, { hostId: "local", id: "return-1" });
 		expect(show).toHaveBeenCalledTimes(2);
 		standingEntryId = "answer-2";
-		await announceDecisionToast("dec_returns", lookup, show);
+		await announceDecisionToast("dec_returns", lookup, show, { hostId: "local", id: "return-2" });
 		expect(show).toHaveBeenCalledTimes(3);
 	});
 
 	it("does not repeat a returned question first seen after startup", async () => {
 		const show = vi.fn();
 		const lookup = async () => ({ state: "needs_you" as const, delivery: "outdated" as const, standingEntryId: "answer-1" });
-		await Promise.all([announceDecisionToast("dec_start_return", lookup, show), announceDecisionToast("dec_start_return", lookup, show)]);
+		await Promise.all([announceDecisionToast("dec_start_return", lookup, show, { hostId: "local", id: "return-1" }), announceDecisionToast("dec_start_return", lookup, show, { hostId: "remote", id: "return-1" })]);
+		await announceDecisionToast("dec_start_return", lookup, show, { hostId: "local", id: "return-1" });
 		expect(show).toHaveBeenCalledTimes(1);
 	});
 
@@ -1102,11 +1103,27 @@ describe("decision alert grouping", () => {
 		const show = vi.fn();
 		const failure = async () => { throw new Error("offline"); };
 		const returned = (standingEntryId: string) => async () => ({ state: "needs_you" as const, delivery: "outdated" as const, standingEntryId });
-		await announceDecisionToast("dec_lookup_failure", failure, show);
-		await announceDecisionToast("dec_lookup_failure", failure, show);
-		await announceDecisionToast("dec_lookup_failure", returned("answer-1"), show);
+		await announceDecisionToast("dec_lookup_failure", failure, show, { hostId: "local", id: "first" });
+		await announceDecisionToast("dec_lookup_failure", failure, show, { hostId: "remote", id: "first" });
+		await announceDecisionToast("dec_lookup_failure", returned("answer-1"), show, { hostId: "remote", id: "return-1" });
 		expect(show).toHaveBeenCalledTimes(1);
-		await announceDecisionToast("dec_lookup_failure", returned("answer-2"), show);
+		await announceDecisionToast("dec_lookup_failure", returned("answer-2"), show, { hostId: "local", id: "return-2" });
+		expect(show).toHaveBeenCalledTimes(2);
+	});
+
+	it.each([false, true])("announces a return found by the delayed first lookup (other computer first: %s)", async (otherComputer) => {
+		const show = vi.fn();
+		const call = { state: "needs_you" as const, delivery: "outdated" as const, standingEntryId: "answer-1" };
+		let finish!: (value: typeof call) => void;
+		const first = announceDecisionToast(`dec_delayed_${otherComputer}`, () => new Promise<typeof call>((resolve) => { finish = resolve; }), show, { hostId: "local", id: "original" });
+		expect(show).toHaveBeenCalledTimes(1);
+		await Promise.resolve();
+		const other = otherComputer ? announceDecisionToast(`dec_delayed_${otherComputer}`, async () => call, show, { hostId: "remote", id: "return-remote" }) : undefined;
+		const returned = announceDecisionToast(`dec_delayed_${otherComputer}`, async () => call, show, { hostId: "local", id: "return-local" });
+		finish(call);
+		await Promise.all([first, other, returned]);
+		expect(show).toHaveBeenCalledTimes(2);
+		await announceDecisionToast(`dec_delayed_${otherComputer}`, async () => call, show, { hostId: "local", id: "return-local" });
 		expect(show).toHaveBeenCalledTimes(2);
 	});
 

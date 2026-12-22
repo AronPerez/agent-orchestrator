@@ -530,7 +530,7 @@ export function NotificationRuntime() {
 				if (!watched) showNotificationToast({ ...notification, id, hostLabel: host.label }, () => openFromToastRef.current(notification, remoteHostId),
 					() => void markRemoteNotificationsRead(remoteHostId, [notification.id], queryClient).catch(() => undefined));
 				};
-				if (callId) void announceDecisionToast(callId, () => lookupDecisionToast(host.hostId, callId), show);
+				if (callId) void announceDecisionToast(callId, () => lookupDecisionToast(host.hostId, callId), show, { hostId: host.hostId, id: notification.id });
 				else show();
 			}
 			for (const id of currentIds) {

@@ -138,26 +138,36 @@ export function claimDecisionToast(callId: string): boolean {
 	return true;
 }
 
-type DecisionToastState = { chain: Promise<void>; returned: Set<string>; uncertain: boolean };
+type DecisionToastEvent = { hostId: string; id: string };
+type DecisionToastState = { chain: Promise<void>; first: DecisionToastEvent; seen: Set<string>; returned: Set<string>; covered?: string; uncertain: boolean };
 const decisionToastStates = new Map<string, DecisionToastState>();
 
-export function announceDecisionToast(callId: string, lookup: () => Promise<Pick<DecisionCall, "state" | "delivery" | "standingEntryId">>, show: () => void): Promise<void> {
+export function announceDecisionToast(callId: string, lookup: () => Promise<Pick<DecisionCall, "state" | "delivery" | "standingEntryId">>, show: () => void, event: DecisionToastEvent): Promise<void> {
 	let state = decisionToastStates.get(callId);
 	const first = !state;
 	if (!state) {
-		state = { chain: Promise.resolve(), returned: new Set(), uncertain: false };
+		state = { chain: Promise.resolve(), first: event, seen: new Set(), returned: new Set(), uncertain: false };
 		decisionToastStates.set(callId, state);
+		if (decisionToastStates.size > MAX_CLAIMED_DECISION_TOASTS) decisionToastStates.delete(decisionToastStates.keys().next().value!);
 		if (claimDecisionToast(callId)) show();
 	}
 	const current = state;
+	const eventKey = JSON.stringify([event.hostId, event.id]);
+	if (current.seen.has(eventKey)) return current.chain;
+	current.seen.add(eventKey);
 	current.chain = current.chain.then(async () => {
 		try {
 			const call = await lookup();
 			const entry = call.state === "needs_you" && call.delivery === "outdated" ? call.standingEntryId : undefined;
 			if (!entry || current.returned.has(entry)) return;
+			if (first || current.uncertain) {
+				current.covered = entry;
+				current.uncertain = false;
+				return;
+			}
+			if (entry === current.covered && (event.hostId !== current.first.hostId || event.id === current.first.id)) return;
 			current.returned.add(entry);
-			if (!first && !current.uncertain) show();
-			current.uncertain = false;
+			show();
 		} catch {
 			if (first) current.uncertain = true;
 		}
@@ -726,7 +736,7 @@ export function createNotificationsTransport(
 					}, () => undefined);
 					onArrived?.(event.notification, event.watched);
 					};
-					if (callId) void announceDecisionToast(callId, () => lookupDecisionToast(LOCAL_HOST, callId), show);
+					if (callId) void announceDecisionToast(callId, () => lookupDecisionToast(LOCAL_HOST, callId), show, { hostId: LOCAL_HOST, id: event.notification.id });
 					else show();
 				}
 			};
