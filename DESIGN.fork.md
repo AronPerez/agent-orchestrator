@@ -29,7 +29,7 @@ Fleet is a drawing of who started whom, on the Fleet page and on a project's Fle
 
 ### Keyboard focus
 
-- **When.** A control reached with the keyboard shows a ring; a mouse click shows none, anywhere. This holds in every part of the app, chat and the sidebar included.
+- **When.** A control reached with the keyboard shows a ring; a mouse click shows none, anywhere, also when the app then hands focus back to a button. The next key press brings the ring back. This holds in every part of the app, chat and the sidebar included.
 - **Look.** A 2px solid outline that follows the control's corner, in the ring token mixed with 30% of the text colour. The ring token alone falls to 2.6:1 on hovered and pressed rows, and at the sidebar brand's old 55% to 1.6:1; this mix keeps 3:1 in every theme. It is an outline, not a shadow, so a raised button keeps its shadow and nothing moves.
 - **Place.** 2px inside the edge for rows, cards and tabs, whose parents scroll or clip; 2px outside for buttons, switches, checkboxes, links, and rows whose text starts at their edge.
 - **Exceptions.** Text fields, the composer included, keep their own look: browsers count a click in a field as keyboard focus, so a ring there would show on a click. Menu rows keep their fill, and resize handles that light their own line keep that. A heading, dialog or panel the app moves focus to shows none. Each exception is listed with its reason in [focus-ring.css](frontend/src/renderer/focus-ring.css); a new one goes there, not in the component. One known exception the other way: the pull request panel's scroll area (`.pr-tab-scroll`) is focused by the app and still shows upstream's ring, because Page Up and Page Down work there.

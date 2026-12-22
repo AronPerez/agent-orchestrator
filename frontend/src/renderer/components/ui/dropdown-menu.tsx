@@ -328,7 +328,7 @@ export function DropdownMenuSegment({ className, ...props }: React.ComponentProp
 				"flex h-6 min-w-0 flex-1 cursor-default select-none items-center justify-center truncate rounded-(--radius-menu-segment)! px-1.5 py-0! text-xs leading-6! text-muted-foreground! outline-none",
 				// Hover or arrow keys tint a segment; the chosen one is filled, and
 				// filled a step further while focused, so focus always shows without
-				// an outline (the app's global focus rules strip those).
+				// an outline (focus-ring.css draws none on menu rows).
 				"data-[highlighted]:bg-foreground/6! data-[highlighted]:text-foreground!",
 				"data-[state=checked]:bg-foreground/12! data-[state=checked]:text-foreground! data-[state=checked]:data-[highlighted]:bg-foreground/16!",
 				className,

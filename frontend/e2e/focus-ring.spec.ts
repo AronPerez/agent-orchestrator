@@ -48,13 +48,28 @@ async function pressTo(page: Page, target: Locator, key = "Tab", limit = 120) {
 	throw new Error(`${limit} presses of ${key} did not reach the control`);
 }
 
+const TITLE = "What should a blank invoice list say?";
+
+const calls = () =>
+	waitingCalls([TITLE, "Which column comes first?"]).map((call, index) => ({
+		...call,
+		context: "The list is blank until the first invoice goes out. A tour needs one more screen.",
+		options: [
+			{ label: "Explain how to send one", consequence: "One line of text.", recommended: true },
+			{ label: "Open a short tour", consequence: "The extra screen comes first." },
+		],
+		ownerSessionId: `S${index + 1}`,
+		ownerSessionName: "Invoice list",
+		projectName: "billing-portal",
+	}));
+
 async function openCall(page: Page, theme?: "dark" | "light") {
-	await openQueue(page, waitingCalls(["Which empty state?", "Which sort order?"]), { theme });
-	await queue(page).getByRole("button", { name: "Open Which empty state?", exact: true }).click();
-	await expect(panel(page).getByRole("heading", { level: 2 })).toHaveText("Which empty state?");
+	await openQueue(page, calls(), { theme });
+	await queue(page).getByRole("button", { name: `Open ${TITLE}`, exact: true }).click();
+	await expect(panel(page).getByRole("heading", { level: 2 })).toHaveText(TITLE);
 }
 
-const choice = (page: Page) => panel(page).getByRole("button", { name: "Review Show suggestions" });
+const choice = (page: Page) => panel(page).getByRole("button", { name: "Review Open a short tour" });
 const send = (page: Page) => panel(page).getByRole("button", { name: "Send answer" });
 
 test("focus ring: a button shows it for the keyboard and not for a click @P0", async ({ page }) => {
@@ -69,6 +84,57 @@ test("focus ring: a button shows it for the keyboard and not for a click @P0", a
 	await expect(choice(page)).toBeFocused();
 	expect(await ring(choice(page))).toEqual(NO_RING);
 	await page.mouse.up();
+});
+
+// Once Tab was pressed, the browser can count focus that code hands back as
+// keyboard focus, so these two would show the ring after a click.
+test("focus ring: Search shows none when the palette was closed with the mouse @P0", async ({ page }) => {
+	await installFakeAgent(page);
+	await page.goto("/#/projects/fake-proj");
+	const search = page.getByRole("button", { name: /^Search/ }).first();
+	const palette = page.getByRole("dialog", { name: "Command palette" });
+	await pressTo(page, search);
+
+	await search.click();
+	await expect(palette.getByRole("combobox")).toBeFocused();
+	await page.mouse.click(5, 895);
+	await expect(palette).toHaveCount(0);
+	await expect(search).toBeFocused();
+	expect(await search.evaluate((element) => element.matches(":focus-visible"))).toBe(true);
+	expect(await ring(search)).toEqual(NO_RING);
+
+	// The next key press brings it back at once.
+	await page.keyboard.press("Shift");
+	expect(await ring(search)).toMatchObject({ drawn: true });
+
+	await search.click();
+	await palette.getByRole("option", { name: "Toggle theme" }).click();
+	await expect(palette).toHaveCount(0);
+	await expect(search).toBeFocused();
+	expect(await ring(search)).toEqual(NO_RING);
+});
+
+test("focus ring: the Decisions filter's frame shows none when a state was picked with the mouse @P0", async ({ page }) => {
+	await openQueue(page, calls(), { path: "/#/decisions?view=list" });
+	const filter = page.locator("[data-decision-filter]");
+	const frame = filter.locator("..");
+	await expect(filter).toBeVisible();
+	await page.keyboard.press("Tab");
+	const pick = async (state: string) => {
+		await filter.click();
+		await page.getByRole("option", { name: state }).click();
+		await expect(filter).toBeFocused();
+		expect(await filter.evaluate((element) => element.matches(":focus-visible"))).toBe(true);
+		expect(await ring(filter)).toEqual(NO_RING);
+		expect(await ring(frame)).toEqual(NO_RING);
+	};
+	await pick("Needs you");
+	await page.mouse.click(700, 895);
+	await pick("All states");
+
+	await page.keyboard.press("Shift");
+	expect(await ring(filter)).toEqual(NO_RING);
+	expect(await ring(frame)).toEqual({ drawn: true, offset: 2 });
 });
 
 test("focus ring: a raised button keeps its shadow under the ring @P0", async ({ page }) => {
@@ -107,7 +173,7 @@ test("focus ring: a text field changes its edge and draws nothing else @P0", asy
 
 test("focus ring: a text field with no focus look of its own shows none, by keyboard or click @P0", async ({ page }) => {
 	await openTree(page);
-	const row = page.getByRole("treeitem", { name: "Open Atlas", exact: true });
+	const row = page.getByRole("treeitem", { name: "Open Invoice list", exact: true });
 	await pressTo(page, row, "ArrowDown", 4);
 	await page.keyboard.press("F2");
 	const field = page.locator("[data-session-inline-editor]");
@@ -121,7 +187,7 @@ test("focus ring: a text field with no focus look of its own shows none, by keyb
 });
 
 test("focus ring: arrow keys carry it through a list, once per row @P0", async ({ page }) => {
-	await openQueue(page, waitingCalls(["Which empty state?", "Which sort order?"]), { path: "/#/decisions?view=list" });
+	await openQueue(page, calls(), { path: "/#/decisions?view=list" });
 	const projects = page.getByRole("tree").filter({ hasText: "All projects" }).getByRole("treeitem");
 	await pressTo(page, projects.first());
 	expect(await ring(projects.first())).toEqual({ drawn: true, offset: -2 });
@@ -130,7 +196,7 @@ test("focus ring: arrow keys carry it through a list, once per row @P0", async (
 	expect(await ring(projects.nth(1))).toEqual({ drawn: true, offset: -2 });
 
 	// The list row draws the ring on its frame, not on the button inside it.
-	const row = page.getByRole("listitem").filter({ hasText: "Which empty state?" }).first();
+	const row = page.getByRole("listitem").filter({ hasText: TITLE }).first();
 	const open = row.getByRole("button").first();
 	await pressTo(page, open);
 	expect(await ring(open)).toEqual(NO_RING);
@@ -152,7 +218,7 @@ test("focus ring: a control whose wrapper draws the ring does not draw a second 
 
 /** Tab reaches the sidebar's tree once; arrow keys move between its rows. */
 async function openTree(page: Page) {
-	await installFakeAgent(page, { expandProject: true, workers: [{ id: "atlas", title: "Atlas" }] });
+	await installFakeAgent(page, { expandProject: true, workers: [{ id: "invoice-list", title: "Invoice list" }] });
 	await page.goto("/#/projects/fake-proj");
 	await pressTo(page, page.getByRole("treeitem", { name: "Projects", exact: true }));
 }
@@ -162,7 +228,7 @@ const projectActions = (page: Page) => page.getByRole("button", { name: /Project
 
 test("focus ring: sidebar rows and row buttons gain an inset ring and rows keep their fill @P0", async ({ page }) => {
 	await openTree(page);
-	const row = page.getByRole("treeitem", { name: "Open Atlas", exact: true });
+	const row = page.getByRole("treeitem", { name: "Open Invoice list", exact: true });
 	await pressTo(page, projectRow(page), "ArrowDown", 4);
 	expect(await ring(projectRow(page))).toEqual({ drawn: true, offset: -2 });
 	await pressTo(page, projectActions(page), "Tab", 4);
@@ -188,7 +254,7 @@ test("focus ring: a menu row keeps its fill and shows no ring @P0", async ({ pag
 });
 
 test("focus ring: a board card's ring follows the card's corner @P0", async ({ page }) => {
-	await installFakeAgent(page, { workers: [{ id: "atlas", title: "Atlas" }] });
+	await installFakeAgent(page, { workers: [{ id: "invoice-list", title: "Invoice list" }] });
 	await page.goto("/#/projects/fake-proj");
 	const card = page.getByTestId("board-session-card").first();
 	const open = card.locator("> button").first();
@@ -205,7 +271,7 @@ const now = "2026-12-20T16:40:00Z";
 const step = { kind: "activity", turnId: "turn-1", revision: 0, status: "completed", createdAt: now };
 
 async function openChat(page: Page) {
-	await installFakeAgent(page, { workers: [{ id: chatId, title: "Empty state", mode: "chat" }] });
+	await installFakeAgent(page, { workers: [{ id: chatId, title: "Invoice list", mode: "chat" }] });
 	await page.route(`**/api/v1/sessions/${chatId}/**`, (route) => {
 		const path = new URL(route.request().url()).pathname;
 		if (path.endsWith("/conversation")) {
@@ -215,7 +281,7 @@ async function openChat(page: Page) {
 					latestSequence: 5, oldestSequence: 1, hasMoreBefore: false,
 					turns: [{ id: "turn-1", state: "completed", requestedAt: now, startedAt: now, completedAt: now }],
 					messages: [
-						{ kind: "message", id: "m1", turnId: "turn-1", sequence: 1, revision: 0, role: "user", origin: "human", text: "Build the empty state.", streaming: false, createdAt: now },
+						{ kind: "message", id: "m1", turnId: "turn-1", sequence: 1, revision: 0, role: "user", origin: "human", text: "Write the text for a blank invoice list.", streaming: false, createdAt: now },
 						{ kind: "message", id: "m2", turnId: "turn-1", sequence: 5, revision: 0, role: "assistant", origin: "agent", text: "Done. See [the guide](https://example.com/guide).", streaming: false, createdAt: now },
 					],
 					activities: [
@@ -305,9 +371,14 @@ for (const [system, platform] of [["macOS", "MacIntel"], ["Linux", "Linux x86_64
 		await openChat(page);
 		const tab = page.locator("[data-terminal-tab-frame] > button").first();
 		await pressTo(page, tab);
-		const drawn = [await ring(tab), await ring(tab.locator(".."), "::before")];
+		const drawn = async () => [await ring(tab), await ring(tab.locator(".."), "::before")];
 		const inside = { drawn: true, offset: -2 };
-		expect(drawn).toEqual(system === "macOS" ? [NO_RING, inside] : [inside, NO_RING]);
+		expect(await drawn()).toEqual(system === "macOS" ? [NO_RING, inside] : [inside, NO_RING]);
+
+		// A click on the control that already has keyboard focus takes it away.
+		await tab.click();
+		await expect(tab).toBeFocused();
+		expect(await drawn()).toEqual([NO_RING, NO_RING]);
 	});
 }
 

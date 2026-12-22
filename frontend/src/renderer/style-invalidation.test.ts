@@ -80,6 +80,12 @@ function findRootHasSelectors(css: string): string[] {
 	return matches;
 }
 
+const STYLESHEETS = ["styles.css", "focus-ring.css"];
+
+/** A stylesheet without its comments. */
+const stylesheet = (file: string) =>
+	readFileSync(path.resolve(process.cwd(), "src/renderer", file), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+
 describe("style invalidation", () => {
 	it("uses no Tailwind variant that restyles the whole app on DOM changes", () => {
 		const offenders = ROOTS.flatMap(sourceFiles).flatMap((file) => {
@@ -89,22 +95,20 @@ describe("style invalidation", () => {
 		expect(offenders).toEqual([]);
 	});
 
-	it("uses no root-level :has() or :is(...:has()) selectors in styles.css", () => {
-		const cssPath = path.resolve(process.cwd(), "src/renderer/styles.css");
-		const css = readFileSync(cssPath, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+	it.each(STYLESHEETS)("uses no root-level :has() or :is(...:has()) selectors in %s", (file) => {
+		const css = stylesheet(file);
 		const rootHas = findRootHasSelectors(css);
 		const isWithHas = [...css.matchAll(/:is\([^)]*:has\(/gm)].map((m) => m[0].trim());
 		expect(rootHas).toEqual([]);
 		expect(isWithHas).toEqual([]);
 	});
 
-	it("uses no ancestor :has(:focus-visible) or :has(...:hover) in styles.css", () => {
+	it.each(STYLESHEETS)("uses no ancestor :has(:focus-visible) or :has(...:hover) in %s", (file) => {
 		// `X:has(:focus-visible) target` re-checks every X on each DOM change in the
 		// app. Write `X[data-focus-visible-within] target` (lib/focus-visible-within.ts).
 		// `X:has(:focus-visible)` styling X itself, or its own ::before, stays cheap.
 		// `X:has(...:hover)` invalidates X's subtree on every pointer hover change.
-		const cssPath = path.resolve(process.cwd(), "src/renderer/styles.css");
-		const css = readFileSync(cssPath, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+		const css = stylesheet(file);
 		const focusOffenders = [...css.matchAll(/:has\(:focus-visible\)(?:\s*[>+~]?\s*[^\s,{:)])[^,{]*/g)].map((match) => match[0].trim());
 		const hoverOffenders = [...css.matchAll(/:has\([^)]*:hover[^)]*\)/g)].map((match) => match[0].trim());
 		expect(focusOffenders).toEqual([]);

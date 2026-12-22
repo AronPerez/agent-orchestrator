@@ -127,7 +127,8 @@ label[class*="has-[:focus-visible]:ring-2"] input:focus-visible {
 	outline-color: var(--focus-ring-color) !important;
 }
 /* The folds around chat rows clip at the rows' own edge: they leave the ring its 4px. */
-.cursor-chat-surface :is([class="overflow-hidden"], .overflow-hidden:has(> .activity-row-toggle))[data-focus-visible-within] {
+.cursor-chat-surface [class="overflow-hidden"][data-focus-visible-within],
+.cursor-chat-surface .overflow-hidden[data-focus-visible-within]:has(> .activity-row-toggle) {
 	display: flow-root;
 	overflow: clip;
 	overflow-clip-margin: 4px;
@@ -144,4 +145,22 @@ label[class*="has-[:focus-visible]:ring-2"] input:focus-visible {
 /* A choice in a chat question already draws a working ring, as a shadow: only its colour was too faint. */
 label[class*="has-[:focus-visible]:ring-2"][data-focus-visible-within] {
 	--tw-ring-color: var(--focus-ring-color) !important;
+}
+
+/*
+ * No ring after a click when code hands focus back, whatever the browser thinks
+ * (lib/focus-visible-within.ts). The next key press brings it back.
+ */
+:root [data-focus-by-pointer]:focus-visible,
+:root [data-focus-by-pointer]:focus-visible::after {
+	outline: none !important;
+}
+/* The wrappers from above: without the mark, their focus came from a click. */
+[class*="has-focus-visible:outline-2"]:not([data-focus-visible-within]),
+[data-terminal-tab-frame]:not([data-focus-visible-within])::before,
+.toast-card[data-openable]:not([data-focus-visible-within]) {
+	outline: none !important;
+}
+label[class*="has-[:focus-visible]:ring-2"]:not([data-focus-visible-within]) {
+	--tw-ring-shadow: 0 0 #0000 !important;
 }
