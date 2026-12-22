@@ -1275,7 +1275,7 @@ export function useTaskLaunch({ projectId, hostId }: {
 	// Scratchpad has no project agent to fall back to: with no ready agent, or no agent
 	// list at all, a send could never start, so it says why at once.
 	const standaloneAgentError = !isCloudProject && selectedAgent === ""
-		? agentsQuery.error instanceof Error ? agentsQuery.error.message : agentsQuery.isSuccess ? t("newTask.noReadyAgent") : undefined
+		? agentsQuery.error instanceof Error ? agentsQuery.error.message : agentsQuery.isSuccess && (isStandalone || projectQuery.data !== undefined) ? t("newTask.noReadyAgent") : undefined
 		: isCloudProject && selectedAgent === "" && cloudConnectionsQuery.isSuccess ? t("newTask.noReadyAgent") : undefined;
 	// Scratchpad never reads a project, but its disabled query still sees an entry
 	// another view cached under the same key, so that entry's error is not its own.
@@ -1754,6 +1754,9 @@ export function useTaskLaunch({ projectId, hostId }: {
 		isCoderCloudProject,
 		canSubmit,
 		readinessPending: !remoteLoadError && (settings === undefined || cloudCatalogLoading || endpointDiscoveryPending || usesChatPermissions && permissionDiscovery.isPending || !isCloudProject && !isStandalone && projectQuery.isPending || !isCloudProject && agentsQuery.isPending),
+		projectLoading: !isCloudProject && !isStandalone && Boolean(projectId) && projectQuery.isPending &&
+			hostConnected && settings !== undefined && agentsQuery.isSuccess && !remoteLoadError &&
+			!cloudCatalogLoading && !endpointDiscoveryPending && (!usesChatPermissions || !permissionDiscovery.isPending),
 		isSubmitting,
 		isDirty: modelTouched || effortTouched || attachments.length > 0,
 		error,

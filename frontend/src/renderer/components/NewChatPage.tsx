@@ -526,6 +526,7 @@ export function NewChatPage({ projectId, hostId, report }: { projectId: string; 
 			inFlight: false,
 			resetRequested: false,
 			detached: false,
+			goalDraft: storesGoal(taskRef.current.isCloudProject, targetRef.current.projectId) ? useNewTaskGoalStore.getState().drafts[hostKey] : undefined,
 			release,
 			terminal: terminalSubmission.current,
 		};
@@ -576,7 +577,7 @@ export function NewChatPage({ projectId, hostId, report }: { projectId: string; 
 			}
 			// A saved send belongs to its own project; the page is on its way back there.
 			if (saved && saved.projectId !== target.projectId) throw new Error(t("newTask.unableToStart"));
-				if (!taskRef.current.canSubmit && (saved || live.terminal)) {
+				if (!taskRef.current.canSubmit && (saved || live.terminal || taskRef.current.projectLoading)) {
 					await until(() => !mounted.current || taskRef.current.canSubmit || Boolean(taskRef.current.remoteLoadError), 10_000);
 				}
 				if (!mounted.current || !taskRef.current.canSubmit) {
@@ -592,7 +593,7 @@ export function NewChatPage({ projectId, hostId, report }: { projectId: string; 
 			}
 			const launch = taskRef.current;
 			const settings = saved?.settings ?? live.terminal?.settings ?? barRef.current;
-			live.goalDraft = live.terminal?.goalDraft ?? useNewTaskGoalStore.getState().drafts[hostKey];
+			live.goalDraft = live.terminal?.goalDraft ?? live.goalDraft;
 			const replay = saved?.replay ?? live.terminal?.replay ?? {
 				...launch.launchSnapshot(),
 				...(storesGoal(launch.isCloudProject, target.projectId) ? workerGoal(live.goalDraft) : undefined),
@@ -757,9 +758,10 @@ export function NewChatPage({ projectId, hostId, report }: { projectId: string; 
 	const frozenSettings = launched ?? pendingLaunch?.settings;
 	// A send whose answer was lost repeats what it was saved with, so that is what shows.
 	const frozenReplay = pendingLaunch?.replay ?? liveSend.current?.terminal?.replay ?? terminalSubmission.current?.replay;
+	const awaitingLaunch = pending && !pendingLaunch && Boolean(liveSend.current && !liveSend.current.inFlight);
 	const savedGoal: NewTaskGoalDraft | undefined = frozenReplay?.goal
 		? { goal: frozenReplay.goal, timeboxSeconds: frozenReplay.timeboxSeconds }
-		: undefined;
+		: awaitingLaunch ? liveSend.current?.goalDraft : undefined;
 	// A saved send took a report page to its project; once settled, the report goes back.
 	useEffect(() => {
 		if (!report || frozen || projectId === STANDALONE_WORKSPACE_ID) return;
@@ -883,7 +885,7 @@ export function NewChatPage({ projectId, hostId, report }: { projectId: string; 
 					</>
 				}
 				onSend={send}
-				composerFields={takesGoal && !pending ? (
+				composerFields={takesGoal && (!pending || awaitingLaunch) ? (
 					<NewTaskGoalFields
 						open={frozen ? Boolean(savedGoal) : goalOpen}
 						onOpen={() => setGoalOpen(true)}
@@ -892,8 +894,8 @@ export function NewChatPage({ projectId, hostId, report }: { projectId: string; 
 						disabled={frozen}
 					/>
 				) : undefined}
-				composerFieldsBlocked={!frozen && goalIncomplete ? t("newTask.goalNeedsTimeLimit") : !frozen && !task.canSubmit ? task.remoteLoadError ?? (task.readinessPending ? t("common.loading") : typeof task.modelWarning === "string" ? task.modelWarning : t("newTask.unableToStart")) : undefined}
-				canSendDraft={() => mounted.current && taskRef.current.canSubmit && targetRef.current.projectId === projectId && targetRef.current.hostId === hostId && useUiStore.getState().newChatResetNonce === resetNonce && (!takesGoal || !goalNeedsTimeLimit(useNewTaskGoalStore.getState().drafts[hostKey]))}
+				composerFieldsBlocked={!frozen && goalIncomplete ? t("newTask.goalNeedsTimeLimit") : !frozen && !task.canSubmit && !(task.projectLoading && task.readinessPending) ? task.remoteLoadError ?? (task.readinessPending ? t("common.loading") : typeof task.modelWarning === "string" ? task.modelWarning : t("newTask.unableToStart")) : undefined}
+				canSendDraft={() => mounted.current && (!liveSend.current || liveSend.current.inFlight) && (taskRef.current.canSubmit || taskRef.current.projectLoading && taskRef.current.readinessPending) && targetRef.current.projectId === projectId && targetRef.current.hostId === hostId && useUiStore.getState().newChatResetNonce === resetNonce && (!takesGoal || !goalNeedsTimeLimit(useNewTaskGoalStore.getState().drafts[hostKey]))}
 				busy={pending}
 				// The Cloud session started for this task is still coming up.
 				// The session's own composer controls from the start: the same bar, held
