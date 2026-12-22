@@ -152,6 +152,7 @@ The issue context above is current. Fetch comments or linked issues only if you 
 
 func buildSystemPromptText(cfg systemPromptConfig) string {
 	sections := make([]string, 0, 6)
+	hasWorkerReports := false
 	words := func(text string) string { return text }
 	if cfg.V2 {
 		keep := append([]string{cfg.Project.ID, cfg.Project.Name, cfg.Project.Repo, cfg.Project.DefaultBranch, cfg.Project.Path}, cfg.RepoNames...)
@@ -192,6 +193,7 @@ func buildSystemPromptText(cfg systemPromptConfig) string {
 		// A task the user started reports even while no orchestrator runs, so
 		// one started later still gets its reports on its next turn.
 		usersOwn := cfg.V2 && cfg.StartedByUser && !hasParent
+		hasWorkerReports = orchestratorID != "" || hasParent || cfg.Automation || usersOwn
 		sections = append(sections, words(workerSystemPrompt(cfg.Project, orchestratorID != "", parentID, hasParent, cfg.Automation, cfg.V2, v2Worker || usersOwn, usersOwn)))
 		if orchestratorID != "" {
 			sections = append(sections, words(workerOrchestratorPrompt(orchestratorID, usersOwn)))
@@ -211,7 +213,8 @@ func buildSystemPromptText(cfg systemPromptConfig) string {
 		return ""
 	}
 	hasActiveOrchestrator := cfg.Role == sessionPromptRoleWorker && !cfg.Standalone && strings.TrimSpace(cfg.OrchestratorSessionID) != ""
-	sections = append(sections, decisionCallsPrompt(hasActiveOrchestrator, cfg.Role == sessionPromptRoleWorker && cfg.V2))
+	omitResolvedReport := cfg.Role == sessionPromptRoleWorker && !hasWorkerReports
+	sections = append(sections, words(decisionCallsPrompt(hasActiveOrchestrator, cfg.Role == sessionPromptRoleWorker && cfg.V2, omitResolvedReport)))
 	if autonomy := domain.AutonomyInstructions(cfg.Project.Autonomy); autonomy != "" {
 		sections = append(sections, autonomy)
 	}
@@ -235,7 +238,7 @@ func buildSystemPromptText(cfg systemPromptConfig) string {
 	return strings.Join(sections, "\n\n")
 }
 
-func decisionCallsPrompt(hasActiveOrchestrator, v2Worker bool) string {
+func decisionCallsPrompt(hasActiveOrchestrator, v2Worker, omitResolvedReport bool) string {
 	visibility := `- Before ending a turn blocked by a new or existing call, explicitly tell the human in the current response that a decision is waiting, include the call link and ` + "`ao decision show <call-link>`" + `. Do not end the turn silently.`
 	if hasActiveOrchestrator {
 		visibility = `- Before ending a turn blocked by a new or existing call, use the needs-input call-link handoff in Worker Reports; also explicitly tell the human in the current response that a decision is waiting, include the call link and ` + "`ao decision show <call-link>`" + `. Do not rely on the report alone because its recipient may no longer be active.`
@@ -243,6 +246,10 @@ func decisionCallsPrompt(hasActiveOrchestrator, v2Worker bool) string {
 	resolvedReport := "`ao report --checkpoint --note \"Decision call resolved: <call-link>; resume sessions blocked by it\"`"
 	if v2Worker {
 		resolvedReport = "`ao report --waiting --note \"Decision call resolved: <call-link>; resume sessions blocked by it\"`"
+	}
+	resolvedHandoff := "When an answer or dismissal arrives and you have a project orchestrator, first run " + resolvedReport + " so it can resume any other session in your project that reused your call. "
+	if omitResolvedReport {
+		resolvedHandoff = ""
 	}
 	return `## Decisions for the Human
 
@@ -255,7 +262,7 @@ When you need the human to choose between options, raise a call in Orchestrator'
 - Pass ` + "`--urgency blocking`" + ` only when all your remaining work depends on the answer. Otherwise leave the default, ` + "`can-wait`" + `.
 - Keep working on anything that does not depend on the answer.
 ` + visibility + `
-- The answer arrives in this session as a message from the human that begins "Decision on your call" or "Changed decision on your call". A dismissal message begins "I dismissed your call" and means no answer is coming. When an answer or dismissal arrives and you have a project orchestrator, first run ` + resolvedReport + ` so it can resume any other session in your project that reused your call. For an answer, act on it, then use the exact call and answer-entry ids from that message to record what happened in one line: ` + "`ao decision outcome <id> --for-answer <answer-entry-id> --text <what happened>`" + `.
+- The answer arrives in this session as a message from the human that begins "Decision on your call" or "Changed decision on your call". A dismissal message begins "I dismissed your call" and means no answer is coming. ` + resolvedHandoff + `For an answer, act on it, then use the exact call and answer-entry ids from that message to record what happened in one line: ` + "`ao decision outcome <id> --for-answer <answer-entry-id> --text <what happened>`" + `.
 - An answer the human recorded in the ledger is their decision and binds every session, however it reaches you: delivered by Orchestrator, or relayed by another session. When it is relayed, check it with ` + "`ao decision show <call-link>`" + ` before acting: act on the call's current answer, the ` + "`Chose:`" + ` line and its note, not an older entry in its history, and only while the call is not marked no longer applies. If the current answer differs from what was relayed, follow the current one. Never ask the human to confirm it again in your own thread.
 - If the session that raised a call has ended, or has been busy for 10 minutes, its answer goes to the project's orchestrator and begins "Decision on a call raised by". Carry it out or hand it to a worker, then record the outcome. If the message says the session has been busy, it may still be running: check it before you start a replacement.
 - When you mention a call anywhere, use the link ` + "`ao decision raise`" + ` printed. Never use a bare id.

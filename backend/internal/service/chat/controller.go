@@ -2585,7 +2585,7 @@ func (c *Controller) dispatch(
 		}, errors.Errorf("send turn: %w", err)
 	}
 	if !hasDeferredStart {
-		if err := c.store.MarkTurnProviderDeliveryAccepted(ctx, turnID); err != nil {
+		if err := c.store.MarkTurnProviderDeliveryAccepted(context.WithoutCancel(ctx), turnID); err != nil {
 			return domain.ConversationTurn{}, errors.Errorf("mark provider delivery accepted: %w", err)
 		}
 	}
@@ -2628,7 +2628,7 @@ func (c *Controller) dispatch(
 	// provider-id binding above must exist before the first streamed update can be
 	// projected. A successful local start does not confirm provider acceptance.
 	if hasDeferredStart {
-		if err := c.store.MarkTurnProviderDeliveryAttempted(ctx, turnID); err != nil {
+		if err := c.store.MarkTurnProviderDeliveryAttempted(context.WithoutCancel(ctx), turnID); err != nil {
 			deferred.DiscardDeferredTurn(ref.ProviderTurnID)
 			return domain.ConversationTurn{}, failBeforeProvider("mark deferred provider delivery attempted", err)
 		}

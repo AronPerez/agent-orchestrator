@@ -537,7 +537,7 @@ func TestPromptProjectContextCarriesAutonomy(t *testing.T) {
 }
 
 func TestBuildSystemPrompt_WorkerPairsBlockingCallsWithStatusReport(t *testing.T) {
-	got := buildSystemPromptText(systemPromptConfig{Role: sessionPromptRoleWorker})
+	got := buildSystemPromptText(systemPromptConfig{Role: sessionPromptRoleWorker, OrchestratorSessionID: "shop-1"})
 	for _, want := range []string{
 		"raise a call for it (see Decisions for the Human) instead of guessing",
 		"For a choice, raise or reuse one call (see Decisions for the Human).",
