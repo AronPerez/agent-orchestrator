@@ -38,15 +38,17 @@ describe("terminal grid hint", () => {
 	});
 
 	it("still works for this launch when storage throws", async () => {
-		vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+		const read = vi.spyOn(localStorage, "getItem").mockImplementation(() => {
 			throw new Error("blocked");
 		});
-		vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+		const write = vi.spyOn(localStorage, "setItem").mockImplementation(() => {
 			throw new Error("blocked");
 		});
 		const { paneTerminalGridHint, rememberPaneTerminalGrid } = await launch();
 		expect(paneTerminalGridHint()).toBeNull();
 		rememberPaneTerminalGrid(120, 30);
 		expect(paneTerminalGridHint()).toEqual({ cols: 120, rows: 30 });
+		expect(write.mock.calls).toEqual([["ao.terminalPaneGrid", JSON.stringify({ cols: 120, rows: 30 })]]);
+		expect(read.mock.calls).toEqual([["ao.terminalPaneGrid"]]);
 	});
 });

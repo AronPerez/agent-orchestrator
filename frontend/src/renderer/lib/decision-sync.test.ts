@@ -122,11 +122,13 @@ describe("decision link notices", () => {
 	});
 
 	it("never throws when storage refuses to read or write", () => {
-		vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => { throw new Error("blocked"); });
-		vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("full"); });
+		const read = vi.spyOn(window.localStorage, "getItem").mockImplementation(() => { throw new Error("blocked"); });
+		const write = vi.spyOn(window.localStorage, "setItem").mockImplementation(() => { throw new Error("full"); });
 		expect(readShownLinks().size).toBe(0);
 		expect(linksToAnnounce([studio])).toEqual([studio]);
 		expect(() => rememberShownLinks([studio], [studio])).not.toThrow();
+		expect(read).toHaveBeenCalledWith(SHOWN_LINKS);
+		expect(write).toHaveBeenCalledWith(SHOWN_LINKS, expect.any(String));
 	});
 
 	it("keeps only keys of current links when saving", () => {

@@ -277,6 +277,14 @@ test("decisions: the hide button stays put while a long list scrolls, and showin
 	await panel(page).getByRole("button", { name: "Close decision" }).click();
 	await expect(openButton(page, 120)).toBeFocused();
 	await expect.poll(() => queue(page).evaluate((list) => list.parentElement!.scrollTop)).toBe(before);
+	await openButton(page, 40).scrollIntoViewIfNeeded();
+	const secondBefore = await queue(page).evaluate((list) => list.parentElement!.scrollTop);
+	expect(secondBefore).not.toBe(before);
+	await openButton(page, 40).click();
+	await isOpen(page, 40);
+	await panel(page).getByRole("button", { name: "Close decision" }).click();
+	await expect(openButton(page, 40)).toBeFocused();
+	await expect.poll(() => queue(page).evaluate((list) => list.parentElement!.scrollTop)).toBe(secondBefore);
 });
 
 for (const [what, change] of [

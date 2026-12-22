@@ -159,10 +159,11 @@ describe("active time", () => {
 	});
 
 	it("keeps counting in memory when storage refuses the write", () => {
-		vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("full"); });
+		const write = vi.spyOn(window.localStorage, "setItem").mockImplementation(() => { throw new Error("full"); });
 		stop = startActiveTimeTracker();
 		vi.advanceTimersByTime(ACTIVE_TICK_MS * 3);
 		expect(store().activeMs).toBe(ACTIVE_TICK_MS * 3);
+		expect(write).toHaveBeenCalledWith("ao.activeTime.v1", String(ACTIVE_TICK_MS * 3));
 	});
 
 	it("stops for good once the tip can never show", () => {

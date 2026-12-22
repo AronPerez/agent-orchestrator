@@ -21,13 +21,27 @@ describe("opened artifacts", () => {
 		expect(opened.has(`k${MAX_OPENED_ARTIFACTS}`)).toBe(true);
 	});
 
-	it("reads nothing, and records nothing, when storage refuses", () => {
-		const getItem = vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+	it("reads nothing and does not throw when storage refuses a read", () => {
+		const getItem = vi.spyOn(window.localStorage, "getItem").mockImplementation(() => {
 			throw new Error("denied");
 		});
-		expect(readOpenedArtifacts().size).toBe(0);
-		expect(() => recordArtifactOpened("a")).not.toThrow();
-		getItem.mockRestore();
+		try {
+			expect(readOpenedArtifacts().size).toBe(0);
+			expect(() => recordArtifactOpened("a")).not.toThrow();
+			expect(getItem).toHaveBeenCalledWith("ao.artifacts.opened.v1");
+		} finally {
+			getItem.mockRestore();
+		}
+	});
+
+	it("does not throw when storage refuses a write", () => {
+		const setItem = vi.spyOn(window.localStorage, "setItem").mockImplementation(() => { throw new Error("denied"); });
+		try {
+			expect(() => recordArtifactOpened("a")).not.toThrow();
+			expect(setItem).toHaveBeenCalledWith("ao.artifacts.opened.v1", expect.any(String));
+		} finally {
+			setItem.mockRestore();
+		}
 	});
 
 	it("reads nothing from a damaged store", () => {
