@@ -203,6 +203,7 @@ func importProject(ctx context.Context, q *gen.Queries, r domain.ProjectRecord, 
 	})
 }
 
+// FillProjectOrigin fills a blank origin when the active project path still matches.
 func (s *Store) FillProjectOrigin(ctx context.Context, id domain.ProjectID, path, origin string) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
@@ -269,6 +270,7 @@ func (s *Store) UpdateProjectSettings(ctx context.Context, id, displayName strin
 	return updated, err
 }
 
+// UpdateProjectSettingsAt returns the saved row; an empty revision skips the check.
 func (s *Store) UpdateProjectSettingsAt(ctx context.Context, id, displayName, baseRevision string, config domain.ProjectConfig) (domain.ProjectRecord, bool, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
