@@ -34,6 +34,44 @@ async function startBrief(sessionId: string) {
 }
 
 describe("handing a follow-up from the new chat page to its session", () => {
+	it("does not queue Enter or handle submission while a new task is not ready", async () => {
+		let ready = false;
+		const onSend = vi.fn().mockResolvedValue(undefined);
+		const ref = createRef<ChatComposerHandle>();
+		renderComposer({ draftSessionId: "new-chat:not-ready", onSend, focusRef: ref, canSendDraft: () => ready });
+		const field = screen.getByLabelText("Message the agent");
+		await typeInLexicalEditor(field, "Add a size filter");
+		fireEvent.keyDown(field, { key: "Enter" });
+		await act(async () => { await ref.current?.submit?.(); });
+		expect(onSend).not.toHaveBeenCalled();
+		expect(readChatSessionDraft("new-chat:not-ready").composer.delivery).toBeUndefined();
+		expect(field).toHaveAttribute("contenteditable", "true");
+		await act(async () => { ready = true; });
+		expect(onSend).not.toHaveBeenCalled();
+		fireEvent.keyDown(field, { key: "Enter" });
+		await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+	});
+
+	it("submits through the handle with one durable delivery and settles it before clearing", async () => {
+		const sessionId = "new-chat:terminal-handle";
+		const ref = createRef<ChatComposerHandle>();
+		let finish!: () => void;
+		const pending = new Promise<void>((resolve) => { finish = resolve; });
+		const onSend = vi.fn<NonNullable<ComposerProps["onSend"]>>(() => pending);
+		renderComposer({ draftSessionId: sessionId, onSend, focusRef: ref, parkUnsentSends: false });
+		await typeInLexicalEditor(screen.getByLabelText("Message the agent"), "Add a size filter");
+		let submission: Promise<void> | undefined;
+		act(() => { submission = ref.current?.submit?.(); });
+		await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+		const delivery = readChatSessionDraft(sessionId).composer.delivery;
+		expect(delivery).toMatchObject({ state: "dispatching", requestText: "Add a size filter", clientMessageId: onSend.mock.calls[0][2] });
+		act(() => { void ref.current?.submit?.(); });
+		expect(onSend).toHaveBeenCalledOnce();
+		await act(async () => { finish(); await submission; });
+		expect(readChatSessionDraft(sessionId).composer.delivery).toBeUndefined();
+		expect(readChatSessionDraft(sessionId).composer.text).toBe("");
+	});
+
 	it("takes a follow-up entered while the brief starts, to be sent, and clears it here", async () => {
 		const sessionId = "new-chat:handoff-entered";
 		const brief = await startBrief(sessionId);

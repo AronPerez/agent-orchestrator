@@ -118,6 +118,23 @@ const textFile = (name = "notes.txt") => new File(["hello"], name, { type: "text
 beforeEach(() => useUiStore.setState({ chatSendKeyMode: "enter", chatFollowUpMode: "queue" }));
 
 describe("send key preference", () => {
+	it("leaves the draft unsent when readiness is lost while files are staging", async () => {
+		let ready = true;
+		const staging = deferred<string[]>();
+		const stage = vi.fn(() => staging.promise);
+		const sessionId = "new-chat:readiness-during-staging";
+		const { field, onSend } = renderComposer({ draftSessionId: sessionId, onStageAttachments: stage, canSendDraft: () => ready });
+		await typeInComposer(field, "Add a size filter");
+		fireEvent.paste(field, { clipboardData: clipboardData([png("proof.png")]) });
+		await waitFor(() => expect(stage).toHaveBeenCalledOnce());
+		fireEvent.keyDown(field, { key: "Enter" });
+		await act(async () => { ready = false; staging.resolve([".ao/attachments/proof.png"]); });
+		await waitFor(() => expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled());
+		expect(onSend).not.toHaveBeenCalled();
+		expect(readChatSessionDraft(sessionId).composer.delivery).toBeUndefined();
+		expect(composerWireText(field)).toContain("Add a size filter");
+	});
+
 	it("inserts a newline on Enter in the Cmd/Ctrl+Enter mode", async () => {
 		useUiStore.getState().setChatSendKeyMode("mod-enter");
 		const { onSend, field } = renderComposer();

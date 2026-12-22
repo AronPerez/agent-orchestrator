@@ -877,6 +877,7 @@ export interface ChatWorkspaceProps {
 	/** Drawn in the chat box above its toolbar, with why it holds Send back, if it does. */
 	composerFields?: ReactNode;
 	composerFieldsBlocked?: string;
+	canSendDraft?: () => boolean;
 }
 
 type ChatWorkspaceActivation =
@@ -1155,6 +1156,7 @@ function ChatWorkspaceContent({
 	attachmentsRefusal,
 	composerFields,
 	composerFieldsBlocked,
+	canSendDraft,
 	draftScope,
 	draftPersistenceAvailable,
 	onRetryDraftPersistence,
@@ -3105,6 +3107,7 @@ function ChatWorkspaceContent({
 										restoring={restoring}
 										disabled={composerDisabled}
 										sendBlockedReason={composerFieldsBlocked ?? sendBlockedReason}
+										canSendDraft={canSendDraft}
 										// Signed out: nothing typed could be sent until the login takes. The box
 										// keeps its look; the agent and model can still be changed.
 										typingLocked={chatLogin.locked}
