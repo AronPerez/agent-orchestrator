@@ -439,10 +439,10 @@ export default function FleetScreen() {
 			message={cloudSessionsError ?? undefined}
 			action={<Button title="Retry" icon="refresh-cw" variant="secondary" onPress={() => void refreshCloudSessions()} />}
 		/>
-	) : emptyView === "machine" && selectedHost ? (
+	) : machineHost ? (
 		<WorkerMachineState
-			host={selectedHost}
-			linkHealth={classifyLink(selectedHost.linkTracker ?? EMPTY_LINK_TRACKER, phoneNetwork, Date.now())}
+			host={machineHost}
+			linkHealth={selectedLink ?? "ok"}
 			environments={environments}
 			onSelectEnvironment={selectEnvironment}
 			onRetry={retry}
@@ -466,13 +466,13 @@ export default function FleetScreen() {
 		<EmptyState
 			icon="folder"
 			title={`No workers in ${selectedProjectLabel}`}
-			message="Choose another project from the filter menu."
+			action={<Button title="Show all projects" variant="secondary" onPress={() => setWorkerProjectId(ALL_WORKER_PROJECTS)} />}
 		/>
 	) : emptyView === "environment" ? (
 		<EmptyState
 			icon="monitor"
 			title={`No workers on ${selectedEnvironmentLabel ?? "this machine"}`}
-			message="Choose another machine from the filter menu."
+			action={<Button title="Show all machines" variant="secondary" onPress={() => selectEnvironment(ALL_WORKER_ENVIRONMENTS)} />}
 		/>
 	) : (
 		<WorkersIdleState
