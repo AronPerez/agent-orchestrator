@@ -713,7 +713,7 @@ describe("DecisionsView", () => {
 			answer(board([answered(oldest), middle]), { dec_1: answered(oldest), dec_2: middle });
 			await userEvent.click(pick);
 			expect(postMock).not.toHaveBeenCalled();
-			await userEvent.click(screen.getByRole("button", { name: /^Send to / }));
+			await userEvent.click(screen.getByRole("button", { name: "Send answer" }));
 			await screen.findByRole("button", { name: "Change answer" });
 			navigateMock.mockClear();
 			await settle(DECISION_RECEIPT_MS + 150);
@@ -725,7 +725,7 @@ describe("DecisionsView", () => {
 			expect(screen.getByRole("heading", { name: middle.title })).toHaveFocus();
 			answer(board([answered(oldest), answered(middle)]), { dec_1: answered(oldest), dec_2: answered(middle) });
 			await userEvent.click(last);
-			await userEvent.click(screen.getByRole("button", { name: /^Send to / }));
+			await userEvent.click(screen.getByRole("button", { name: "Send answer" }));
 			await screen.findByRole("button", { name: "Change answer" });
 			navigateMock.mockClear();
 			await settle(DECISION_RECEIPT_MS + 150);
