@@ -792,6 +792,9 @@ describe("NewChatPage", () => {
 		let finishNavigation!: () => void;
 		h.navigate.mockReturnValue(new Promise<void>((resolve) => { finishNavigation = resolve; }));
 		h.launch.mockResolvedValue("sess-1");
+		const other = newChatDraftScope("studio");
+		writeChatComposerText(other, "A remote draft");
+		useNewTaskGoalStore.getState().setDraft("studio", { goal: "A remote goal" });
 		const page = renderPage();
 		const composer = installTerminalComposer();
 		writeChatComposerText(draftScope, "Fix the build");
@@ -806,6 +809,8 @@ describe("NewChatPage", () => {
 		expect(h.workspace?.localEchos).toBeUndefined();
 		expect(h.workspace?.busy).toBe(false);
 		expect(readChatSessionDraft(draftScope).composer.text).toBe("");
+		expect(readChatSessionDraft(other).composer.text).toBe("A remote draft");
+		expect(useNewTaskGoalStore.getState().drafts.studio).toEqual({ goal: "A remote goal" });
 		finishNavigation();
 	});
 
