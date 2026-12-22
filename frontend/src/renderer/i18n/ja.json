@@ -1417,6 +1417,7 @@
 	"editor.copyPath": "パスをコピー",
 	"inspector.activity": "アクティビティ",
 	"inspector.goal": "目標",
+	"inspector.openDecision": "意思決定を開く",
 	"inspector.agent": "エージェント",
 	"inspector.aria": "セッションインスペクター",
 	"inspector.artifact": "アーティファクト",

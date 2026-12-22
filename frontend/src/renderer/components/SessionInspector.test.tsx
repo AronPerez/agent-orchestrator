@@ -48,6 +48,7 @@ import type {
 import { STANDALONE_WORKSPACE_ID } from "../types/workspace";
 import { noPRDetails } from "../lib/pr-display";
 import { projectOverlapsQueryKey } from "../lib/project-overlap-events";
+import { decisionKeys } from "../lib/decision-inbox";
 
 const { cloudCpMock, getMock, sessionHostMock, navigateMock, patchMock, projectOverlapSubscribeMock, putMock, postMock, sessionHostClientMock } = vi.hoisted(
   () => ({
@@ -670,6 +671,68 @@ describe("SessionInspector tabs", () => {
 		);
 		expect(screen.getByText("Completed worker contract")).toBeInTheDocument();
 		expect(screen.queryByText(/m left$/)).not.toBeInTheDocument();
+	});
+
+	describe("open questions", () => {
+		const respondWithBoard = (calls: unknown[], extra: Record<string, unknown> = {}) => {
+			const respond = commonGetsResponder();
+			const answers: Record<string, unknown> = {
+				"/api/v1/decisions/board": { calls, needsYouCount: calls.length, servingHostId: "h_here", doneSince: "2026-06-08T00:00:00Z" },
+				"/api/v1/projects/{id}/overlaps": { projectId: "ws-1", overlaps: [], truncatedSessionIds: [], unresolvedBaseSessionIds: [], unavailableSessionIds: [] },
+				...extra,
+			};
+			getMock.mockImplementation(async (path: string) => answers[path] ? { data: answers[path] } : respond(path));
+		};
+		const question = {
+			id: "dec_1", title: "Which paper size should the recipe export use first?", state: "needs_you",
+			hostId: "h_here", ownerSessionId: "sess-1", raisedAt: "2026-06-15T00:00:00Z", retired: false,
+		};
+		const renderSummary = (current: WorkspaceSession) => renderWithQuery(
+			<SessionInspector session={current} />,
+			[{ id: "ws-1", name: "my-app", path: "/repo", sessions: [current] }],
+		);
+		const sectionTitles = () => screen.getAllByTestId("inspector-section").map((section) => within(section).getAllByRole("button")[0]!.textContent);
+
+		it("shows a question on a session with no goal and no collision", async () => {
+			respondWithBoard([question]);
+			renderSummary(session([]));
+			expect(await screen.findByText(question.title)).toBeInTheDocument();
+			expect(sectionTitles()).toEqual(["Needs you", "Branch"]);
+		});
+
+		it("puts the question above the goal", async () => {
+			respondWithBoard([question]);
+			renderSummary(session([], { goal: "Ship the recipe export" }));
+			expect(await screen.findByText(question.title)).toBeInTheDocument();
+			expect(sectionTitles()).toEqual(["Needs you", "Goal", "Branch"]);
+		});
+
+		it("puts a forked session's question above Forks", async () => {
+			respondWithBoard([question], { "/api/v1/sessions/{sessionId}/fork-options": { allowed: true, forks: [{ sessionId: "sess-2", title: "Fork of my session", exists: true }] } });
+			renderSummary(session([], { goal: "Ship the recipe export" }));
+			expect(await screen.findByText(question.title)).toBeInTheDocument();
+			expect(await screen.findByTestId("session-forks")).toBeInTheDocument();
+			expect(sectionTitles()).toEqual(["Needs you", "Forks", "Goal", "Branch"]);
+		});
+
+		it("keeps the Orchestrator V2 page's details above its question", async () => {
+			respondWithBoard([question]);
+			const home = session([], { kind: "orchestrator" });
+			renderWithQuery(
+				<SessionInspector orchestrator session={home} summaryTab={{ label: "Fern", icon: <span />, lead: <div data-testid="bot-details" /> }} />,
+				[{ id: "ws-1", name: "my-app", path: "/repo", sessions: [home] }],
+			);
+			const text = await screen.findByText(question.title);
+			expect(screen.getByTestId("bot-details").compareDocumentPosition(text) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+			expect(sectionTitles()[0]).toBe("Needs you");
+		});
+
+		it("adds nothing to the summary without a question", async () => {
+			respondWithBoard([]);
+			const view = renderSummary(session([]));
+			await waitFor(() => expect(view.queryClient.getQueryData(decisionKeys.board())).toBeDefined());
+			expect(sectionTitles()).toEqual(["Branch"]);
+		});
 	});
 
   it("gives an orchestrator Summary and Browser, with its account but no branch", () => {

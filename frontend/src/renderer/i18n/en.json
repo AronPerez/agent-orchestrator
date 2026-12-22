@@ -1413,6 +1413,7 @@
 	"editor.copyPath": "Copy path",
 	"inspector.activity": "Activity",
 	"inspector.goal": "Goal",
+	"inspector.openDecision": "Open decision",
 	"inspector.agent": "Agent",
 	"inspector.aria": "Session inspector",
 	"inspector.artifact": "Artifact",

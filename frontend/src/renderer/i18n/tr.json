@@ -1374,6 +1374,7 @@
 	"editor.copyPath": "Yolu kopyalayın",
 	"inspector.activity": "Etkinlik",
 	"inspector.goal": "Hedef",
+	"inspector.openDecision": "Kararı aç",
 	"inspector.agent": "Aracı",
 	"inspector.aria": "Oturum denetçisi",
 	"inspector.artifact": "Çıktı",
