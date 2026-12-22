@@ -400,13 +400,16 @@ func TestMessages(t *testing.T) {
 		root := `{"version":"1.0","updateComponents":{"surfaceId":"s1","components":[{"id":"root","component":"Text","text":"x"}]}}`
 		parent := `{"version":"1.0","updateComponents":{"surfaceId":"s1","components":[{"id":"root","component":"Column","children":["a"]}]}}`
 		child := `{"version":"1.0","updateComponents":{"surfaceId":"s1","components":[{"id":"a","component":"Text","text":"x"}]}}`
+		pair := `{"version":"1.0","updateComponents":{"surfaceId":"s1","components":[{"id":"root","component":"Column","children":["a"]},{"id":"a","component":"Text","text":"x"}]}}`
 		cases := map[string]struct{ raw, want string }{
 			"missing components after inline": {`[` + inline + `,{"version":"1.0","updateComponents":{"surfaceId":"s1"}}]`, "components"},
 			"duplicate ids":                   {`[` + create + `,{"version":"1.0","updateComponents":{"surfaceId":"s1","components":[{"id":"root","component":"Text","text":"x"},{"id":"root","component":"Text","text":"y"}]}}]`, "duplicate"},
 			"late child":                      {`[` + create + `,` + parent + `,` + child + `]`, "not defined"},
 			"inline late child":               {`[{"version":"1.0","createSurface":{"surfaceId":"s1","components":[{"id":"root","component":"Column","children":["a"]}]}},` + child + `]`, "not defined"},
 			"empty create":                    {`[` + create + `,` + root + `]`, ""},
-			"replace across batches":          {`[` + create + `,` + root + `,{"version":"1.0","updateComponents":{"surfaceId":"s1","components":[{"id":"root","component":"Column","children":["a"]},{"id":"a","component":"Text","text":"x"}]}}]`, ""},
+			"replace across batches":          {`[` + create + `,` + root + `,` + pair + `]`, ""},
+			"replace parent with leaf":        {`[` + create + `,` + pair + `,` + root + `]`, "not reachable"},
+			"add disconnected leaf":           {`[` + create + `,` + root + `,` + child + `]`, "not reachable"},
 			"missing surface":                 {`[` + inline + `,{"version":"1.0","updateDataModel":{"value":{}}}]`, "surfaceId must"},
 			"update before create":            {`[{"version":"1.0","updateDataModel":{"surfaceId":"s1","value":{}}},` + inline + `]`, "before createSurface"},
 			"invalid sendDataModel":           {`[{"version":"1.0","createSurface":{"surfaceId":"s1","sendDataModel":"false"}},` + root + `]`, "sendDataModel"},
@@ -563,6 +566,15 @@ func TestLintWarnings(t *testing.T) {
 				t.Fatalf("revalidated table warnings = %v, %v", again.Warnings, err)
 			}
 		}
+	})
+	t.Run("final occurrence order and aliases", func(t *testing.T) {
+		raw := surface(t, `[{"id":"root","component":"Column","children":["a","b"]},{"id":"a","component":"Table","columns":[{"key":"s","label":"State","kind":"status"}],"rows":[{"s":{"state":"ready","label":"old passed"}}]},{"id":"b","component":"Table","columns":[{"key":"s","label":"State","kind":"status"}],"rows":[{"s":{"state":"ready","label":"B passed"}}]}]`, `{"version":"1.0","updateComponents":{"surfaceId":"s1","components":[{"id":"a","component":"Table","accessibility":{"label":"**new**"},"columns":[{"key":"s","label":"State","kind":"status"}],"rows":[{"s":{"state":"ready","label":"A passed"}}]}]}}`)
+		got, err := Validate(raw)
+		if err != nil || len(got.Warnings) != 3 || !strings.Contains(got.Warnings[0], `"b"`) || !strings.Contains(got.Warnings[1], `"a"`) || !strings.Contains(got.Warnings[2], "accessibility.label") {
+			t.Fatalf("warnings = %v, %v", got.Warnings, err)
+		}
+		_, err = Validate(surface(t, `[{"id":"root","component":"Text","text":3}]`, `{"version":"1.0","updateComponents":{"surfaceId":"s1","components":[{"id":"root","component":"Text","text":"valid"}]}}`))
+		wantProblem(t, err, "must be a string")
 	})
 	t.Run("caps", func(t *testing.T) {
 		for _, tc := range []struct {
