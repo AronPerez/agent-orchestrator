@@ -3385,6 +3385,7 @@
 	"settings.project.showVariable": "Değeri göster",
 	"settings.project.hideVariable": "Değeri gizle",
 	"settings.project.removeVariable": "{{name}} değişkenini kaldır",
+	"settings.project.configChanged": "Ayarlar başka bir yerde değiştirildi. Kaydetmeden önce ayarları yeniden yükleyin.",
 	"settings.project.saveFailed": "Kaydetme başarısız oldu",
 	"settings.project.saved": "Kaydedildi.",
 	"settings.project.saving": "Kaydediliyor",

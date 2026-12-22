@@ -3434,6 +3434,7 @@
 	"settings.project.showVariable": "Показать значение",
 	"settings.project.hideVariable": "Скрыть значение",
 	"settings.project.removeVariable": "Удалить переменную {{name}}",
+	"settings.project.configChanged": "Настройки были изменены в другом месте. Обновите их перед сохранением.",
 	"settings.project.saveFailed": "Не удалось сохранить",
 	"settings.project.saved": "Сохранено.",
 	"settings.project.saving": "Сохранение",

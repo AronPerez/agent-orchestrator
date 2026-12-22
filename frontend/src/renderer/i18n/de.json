@@ -2832,6 +2832,7 @@
 	"settings.project.showVariable": "Show value",
 	"settings.project.hideVariable": "Hide value",
 	"settings.project.removeVariable": "Remove {{name}} variable",
+	"settings.project.configChanged": "Die Einstellungen wurden an anderer Stelle geändert. Lade sie vor dem Speichern neu.",
 	"settings.project.saveFailed": "Speichern fehlgeschlagen",
 	"settings.project.saved": "Gespeichert.",
 	"settings.project.saving": "Wird gespeichert…",

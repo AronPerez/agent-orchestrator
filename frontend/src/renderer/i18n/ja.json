@@ -2832,6 +2832,7 @@
 	"settings.project.showVariable": "Show value",
 	"settings.project.hideVariable": "Hide value",
 	"settings.project.removeVariable": "Remove {{name}} variable",
+	"settings.project.configChanged": "設定が別の場所で変更されました。保存する前に設定を再読み込みしてください。",
 	"settings.project.saveFailed": "保存に失敗しました",
 	"settings.project.saved": "保存しました。",
 	"settings.project.saving": "保存中…",
