@@ -1528,7 +1528,7 @@ const SummaryView = memo(function SummaryView({
 				</>
 			) : undefined}
 			scripts={session.cloud ? <CloudScriptRunSections cloud={session.cloud} sessionId={session.id} /> : undefined}
-			workers={<>{lead}<SessionOpenQuestions hostId={hostId} session={session} /><SessionWaitingOn hostId={hostId} session={session} />{showWorkers ? <OrchestratorChildrenSection session={session} /> : <SessionForksSection session={session} />}</>}
+			workers={<>{lead}{lead === undefined ? <SessionOpenQuestions hostId={hostId} session={session} /> : null}<SessionWaitingOn hostId={hostId} session={session} />{showWorkers ? <OrchestratorChildrenSection session={session} /> : <SessionForksSection session={session} />}</>}
 		/>
 	);
 });
