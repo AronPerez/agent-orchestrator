@@ -479,16 +479,21 @@ func newConfigSetCommand(ctx *commandContext, noun, short, long string) *cobra.C
 			if err != nil {
 				return err
 			}
-			current := func() (projectConfig, error) {
-				return ctx.currentProjectConfig(cmd.Context(), id)
-			}
-			config, err := buildProjectConfig(opts, cmd.Flags().Changed, current, prompt)
+			config, err := buildProjectConfig(opts, cmd.Flags().Changed, func() (projectConfig, error) { return projectConfig{}, nil }, prompt)
 			if err != nil {
 				return err
 			}
-			req := setConfigRequest{Config: config}
 			var res projectResult
-			if err := ctx.putJSON(cmd.Context(), "projects/"+url.PathEscape(id)+"/config", req, &res); err != nil {
+			if opts.clear || opts.configJSON != "" {
+				err = ctx.putJSON(cmd.Context(), "projects/"+url.PathEscape(id)+"/config", setConfigRequest{Config: config}, &res)
+			} else {
+				res, err = ctx.editProjectConfig(cmd.Context(), id, func(cfg *projectConfig) error {
+					updated, err := buildProjectConfig(opts, cmd.Flags().Changed, func() (projectConfig, error) { return *cfg, nil }, prompt)
+					*cfg = updated
+					return err
+				})
+			}
+			if err != nil {
 				return err
 			}
 			if opts.json {
