@@ -2,6 +2,9 @@ package decisionsync_test
 
 import (
 	"context"
+	"database/sql"
+	"errors"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -221,4 +224,155 @@ func TestPeerStateOf(t *testing.T) {
 func withError(p domain.DecisionSyncPeer, code string) domain.DecisionSyncPeer {
 	p.LastErrorCode = code
 	return p
+}
+
+type interruptedLegacyLedger struct {
+	*ledgertest.MemLedger
+	failAt string
+	fail   func(context.Context) error
+}
+
+func (l interruptedLegacyLedger) CheckDecisionHeads(ctx context.Context, _ string, _ domain.DecisionHeads, _ time.Time) ([]domain.DecisionSyncConflict, error) {
+	if l.failAt == "heads" {
+		return nil, l.fail(ctx)
+	}
+	return nil, nil
+}
+
+func (l interruptedLegacyLedger) ApplyDecisionEntries(ctx context.Context, _ string, _ []domain.DecisionEntry, _ time.Time) (domain.DecisionApplyResult, error) {
+	if l.failAt == "apply" {
+		return domain.DecisionApplyResult{}, l.fail(ctx)
+	}
+	panic("unexpected apply")
+}
+
+func (l interruptedLegacyLedger) DecisionHeads(context.Context) (domain.DecisionHeads, error) {
+	panic("unexpected head read after failed write")
+}
+
+func TestDecisionSyncLegacyInterruptedCommit(t *testing.T) {
+	for _, path := range []string{"exchange", "push_heads", "push_apply"} {
+		t.Run(path, func(t *testing.T) {
+			db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "test.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			ledger := interruptedLegacyLedger{MemLedger: ledgertest.NewMemLedger("h_b"), failAt: "heads"}
+			if path == "push_apply" {
+				ledger.failAt = "apply"
+			}
+			ledger.fail = func(ctx context.Context) error {
+				tx, err := db.BeginTx(ctx, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				cancel()
+				_ = tx.Rollback()
+				return tx.Commit()
+			}
+			server := decisionsync.NewServer(decisionsync.ServerDeps{Ledger: ledger, HostID: "h_b"})
+			if path == "exchange" {
+				_, err = server.Exchange(ctx, "h_a", decisionsync.ExchangeRequest{Protocol: 1, HostID: "h_a"})
+			} else {
+				_, err = server.Push(ctx, "h_a", decisionsync.PushRequest{HostID: "h_a", Entries: []domain.DecisionEntry{ledgertest.Received("h_a", 1, "dec_test", domain.DecisionKindAnswered, `{}`)}})
+			}
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("error = %v, want caller cancellation", err)
+			}
+		})
+	}
+}
+
+type selfGuardedInterruptedLegacyLedger struct{ interruptedLegacyLedger }
+
+func (selfGuardedInterruptedLegacyLedger) GuardsApply() {}
+
+func TestDecisionSyncLegacyWriteErrors(t *testing.T) {
+	for _, path := range []string{"exchange", "push_heads", "push_apply", "push_self_apply"} {
+		for _, scenario := range []string{"live_database_error", "internal_timeout", "cancelled", "revoked"} {
+			t.Run(path+"/"+scenario, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				want := sql.ErrTxDone
+				if scenario == "internal_timeout" {
+					want = context.DeadlineExceeded
+				}
+				if scenario == "cancelled" {
+					want = context.Canceled
+				}
+				if scenario == "revoked" {
+					want = decisionsync.ErrCredentialRevoked
+				}
+				ledger := interruptedLegacyLedger{MemLedger: ledgertest.NewMemLedger("h_b"), failAt: "heads"}
+				if path == "push_apply" || path == "push_self_apply" {
+					ledger.failAt = "apply"
+				}
+				ledger.fail = func(context.Context) error {
+					if scenario == "cancelled" || scenario == "revoked" {
+						cancel()
+					}
+					switch scenario {
+					case "internal_timeout":
+						return context.DeadlineExceeded
+					case "revoked":
+						return decisionsync.ErrCredentialRevoked
+					default:
+						return sql.ErrTxDone
+					}
+				}
+				var l decisionsync.Ledger = ledger
+				if path == "push_self_apply" {
+					l = selfGuardedInterruptedLegacyLedger{ledger}
+				}
+				applied := false
+				server := decisionsync.NewServer(decisionsync.ServerDeps{Ledger: l, HostID: "h_b", OnApplied: func(string, domain.DecisionApplyResult) { applied = true }})
+				var err error
+				if path == "exchange" {
+					_, err = server.Exchange(ctx, "h_a", decisionsync.ExchangeRequest{Protocol: 1, HostID: "h_a"})
+				} else {
+					_, err = server.Push(ctx, "h_a", decisionsync.PushRequest{HostID: "h_a", Entries: []domain.DecisionEntry{ledgertest.Received("h_a", 1, "dec_test", domain.DecisionKindAnswered, `{}`)}})
+				}
+				if !errors.Is(err, want) || applied {
+					t.Fatalf("error = %v, want %v; callback = %v", err, want, applied)
+				}
+			})
+		}
+	}
+}
+
+func TestDecisionSyncLegacyRevokedGuardStopsWrites(t *testing.T) {
+	for _, path := range []string{"exchange", "push_heads", "push_apply"} {
+		t.Run(path, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			calls := 0
+			ctx = decisionsync.WithApplyGuard(ctx, func(fn func() error) error {
+				calls++
+				if path == "push_apply" && calls == 1 {
+					return fn()
+				}
+				cancel()
+				return decisionsync.ErrCredentialRevoked
+			})
+			ledger := interruptedLegacyLedger{MemLedger: ledgertest.NewMemLedger("h_b"), failAt: "none"}
+			applied := false
+			server := decisionsync.NewServer(decisionsync.ServerDeps{Ledger: ledger, HostID: "h_b", OnApplied: func(string, domain.DecisionApplyResult) { applied = true }})
+			var err error
+			if path == "exchange" {
+				_, err = server.Exchange(ctx, "h_a", decisionsync.ExchangeRequest{Protocol: 1, HostID: "h_a"})
+			} else {
+				_, err = server.Push(ctx, "h_a", decisionsync.PushRequest{HostID: "h_a", Entries: []domain.DecisionEntry{ledgertest.Received("h_a", 1, "dec_test", domain.DecisionKindAnswered, `{}`)}})
+			}
+			wantCalls := 1
+			if path == "push_apply" {
+				wantCalls = 2
+			}
+			if !errors.Is(err, decisionsync.ErrCredentialRevoked) || calls != wantCalls || applied {
+				t.Fatalf("error = %v, guard calls = %d, callback = %v", err, calls, applied)
+			}
+		})
+	}
 }
