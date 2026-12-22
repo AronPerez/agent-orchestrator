@@ -156,7 +156,7 @@ vi.mock("../lib/cloud-attachments", async (importOriginal) => ({
 	uploadCloudAttachment: h.cloudUpload,
 }));
 
-import { resetKeptTaskPreparationsForTests, TaskComposer, useTaskLaunch } from "./TaskComposer";
+import { resetKeptTaskPreparationsForTests, TaskComposer, useTaskLaunch, type DelegateTaskBody } from "./TaskComposer";
 import { CloudCpError } from "../lib/cloud-cp";
 import { agentReadiness } from "../test/agent-readiness-fixtures";
 import { AGENT_OPTIONS, agentLabel } from "../lib/agent-options";
@@ -4978,6 +4978,58 @@ describe("useTaskLaunch on the new chat page", () => {
 			expect(task.current.fallbackAction).toBe("tui");
 			await act(async () => { await task.current.launchFallback("Add a filter", "req-2", undefined, contract); });
 			expect(bodies("/api/v1/orchestrators/delegate")[1]).toMatchObject({ ...contract, mode: "tui", clientRequestId: "req-2" });
+		});
+
+		it("repeats one admitted Terminal body on the automatic model retry", async () => {
+			let attempts = 0;
+			const task = await launcher("proj-1", () => ++attempts === 1
+				? { error: { code: "MODEL_CAPABILITIES_UNAVAILABLE", message: "Models are unavailable" } }
+				: { data: { workerId: "proj-1-7" } });
+			const replay = JSON.parse(JSON.stringify({ ...task.current.launchSnapshot(true), ...contract }));
+			const admitted = vi.fn<(body: DelegateTaskBody) => Promise<void>>().mockResolvedValue(undefined);
+			expect(task.current.launchSnapshot()).not.toHaveProperty("branch");
+			expect(replay.branch).toBeNull();
+			await act(async () => {
+				await task.current.launch("Add a size filter", {
+					clientRequestId: "terminal-b", replay, beforeTerminalRequest: admitted,
+					attachments: [{ mimeType: "text/plain", data: btoa("original file") }],
+				});
+			});
+			const [first, second] = bodies("/api/v1/orchestrators/delegate");
+			expect(bodies("/api/v1/orchestrators/delegate")).toHaveLength(2);
+			expect(first).toMatchObject({ ...contract, clientRequestId: "terminal-b", mode: "tui", attachments: [{ mimeType: "text/plain", data: btoa("original file") }] });
+			expect(first).not.toHaveProperty("branch");
+			expect(second).toEqual(first);
+			expect(second).toBe(first);
+			expect(admitted.mock.calls.map(([body]) => body)).toEqual([first, first]);
+		});
+
+		it("does not dispatch a Terminal body whose admission fails", async () => {
+			const task = await launcher("proj-1");
+			const rejected = new Error("storage unavailable");
+			await act(async () => {
+				await expect(task.current.launch("Add a size filter", {
+					clientRequestId: "terminal-b", replay: task.current.launchSnapshot(true),
+					beforeTerminalRequest: async () => { throw rejected; },
+				})).rejects.toThrow("storage unavailable");
+			});
+			expect(bodies("/api/v1/orchestrators/delegate")).toEqual([]);
+		});
+
+		it.each([false, true])("preserves daemon 500 status only for the opted-in Terminal path (%s)", async (terminal) => {
+			const task = await launcher("proj-1", () => ({
+				error: { code: "INTERNAL_ERROR", message: "Service unavailable" }, response: new Response(null, { status: 500 }),
+			}));
+			const admitted = vi.fn<(body: DelegateTaskBody) => Promise<void>>().mockResolvedValue(undefined);
+			await act(async () => {
+				await expect(task.current.launch("Add a size filter", {
+					clientRequestId: "terminal-b", replay: task.current.launchSnapshot(true),
+					...(terminal ? { beforeTerminalRequest: admitted } : {}),
+				})).rejects.toMatchObject({ code: "INTERNAL_ERROR", status: terminal ? 500 : undefined });
+			});
+			expect(bodies("/api/v1/orchestrators/delegate")).toHaveLength(1);
+			if (terminal) expect(admitted).toHaveBeenCalledOnce();
+			else expect(admitted).not.toHaveBeenCalled();
 		});
 
 		it("is left out of the request when there is none, and of a standalone task always", async () => {

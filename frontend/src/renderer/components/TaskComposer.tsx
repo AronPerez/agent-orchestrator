@@ -92,11 +92,14 @@ import {
 
 type Project = components["schemas"]["Project"];
 type DelegateAgent = components["schemas"]["DelegateTaskRequest"]["agent"];
+export type DelegateTaskBody = components["schemas"]["DelegateTaskRequest"];
 type AgentModelOption = components["schemas"]["AgentModelInfo"];
 
 const NO_MODELS: AgentModelOption[] = [];
 
 type CreateTaskInput = {
+	terminalRequest?: DelegateTaskBody;
+	beforeTerminalRequest?: (body: DelegateTaskBody) => Promise<void>;
 	clientRequestId?: string;
 	projectId: string;
 	brief: string;
@@ -199,7 +202,7 @@ class TaskCreateError extends Error {
 		message: string,
 		readonly code?: string,
 		readonly details?: components["schemas"]["APIError"]["details"],
-		/** The control plane's HTTP status for a Cloud create: a 5xx says nothing about whether it went through. */
+		/** A 5xx does not confirm whether creation went through. */
 		readonly status?: number,
 	) {
 		super(message);
@@ -225,6 +228,8 @@ export type TaskComposerProps = {
 };
 
 export type TaskLaunchOptions = {
+	terminalRequest?: DelegateTaskBody;
+	beforeTerminalRequest?: (body: DelegateTaskBody) => Promise<void>;
 	interfaceMode?: "chat" | "tui";
 	approvalMode?: ApprovalMode;
 	/** Idempotency key; a retry with the same key cannot create a second session. */
@@ -239,6 +244,7 @@ export type TaskLaunchOptions = {
 
 /** The agent, model and permission parts of a create request, saved so a retry can repeat them exactly. */
 export type LaunchReplay = {
+	branch?: string | null;
 	agent?: string;
 	model?: string;
 	effort?: string;
@@ -481,32 +487,38 @@ export function useTaskLaunch({ projectId, hostId }: {
 		async (input: CreateTaskInput): Promise<string> => {
 			try {
 				// A file too large to inline is streamed from disk to the daemon first.
-				const wireAttachments = input.attachments?.length ? await toWireAttachments(input.attachments, hostId) : undefined;
-				const { data, error } = await (hostId ? clientForHost(hostId) : apiClient).POST("/api/v1/orchestrators/delegate", {
-					headers: input.attachments?.length ? { "X-AO-Attachment-Upload": "1" } : undefined,
-					body: {
-						clientRequestId: input.clientRequestId,
-						projectId: input.projectId,
-						brief: input.brief,
-						...(input.branch ? { branch: input.branch } : {}),
-						agent: input.agent,
-						...(input.model ? { model: input.model } : {}),
-						...(input.effort !== undefined ? { effort: input.effort } : {}),
-						...(input.mode ? { mode: input.mode } : {}),
-						...(input.approvalMode ? { approvalMode: input.approvalMode } : {}),
-						...(input.accountId ? { accountId: input.accountId } : {}),
-						...(wireAttachments ? { attachments: wireAttachments } : {}),
-						...(input.taskPreparation ? { taskPreparation: input.taskPreparation } : {}),
-						...(input.fastMode ? { fastMode: true } : {}),
-						...(input.autoCompactWindow ? { autoCompactWindow: input.autoCompactWindow } : {}),
-						...(input.goal && input.timeboxSeconds ? { goal: input.goal, timeboxSeconds: input.timeboxSeconds } : {}),
-					},
+				const wireAttachments = !input.terminalRequest && input.attachments?.length ? await toWireAttachments(input.attachments, hostId) : undefined;
+				const body: DelegateTaskBody = input.terminalRequest ?? {
+					clientRequestId: input.clientRequestId,
+					projectId: input.projectId,
+					brief: input.brief,
+					...(input.branch ? { branch: input.branch } : {}),
+					agent: input.agent,
+					...(input.model ? { model: input.model } : {}),
+					...(input.effort !== undefined ? { effort: input.effort } : {}),
+					...(input.mode ? { mode: input.mode } : {}),
+					...(input.approvalMode ? { approvalMode: input.approvalMode } : {}),
+					...(input.accountId ? { accountId: input.accountId } : {}),
+					...(wireAttachments ? { attachments: wireAttachments } : {}),
+					...(input.taskPreparation ? { taskPreparation: input.taskPreparation } : {}),
+					...(input.fastMode ? { fastMode: true } : {}),
+					...(input.autoCompactWindow ? { autoCompactWindow: input.autoCompactWindow } : {}),
+					...(input.goal && input.timeboxSeconds ? { goal: input.goal, timeboxSeconds: input.timeboxSeconds } : {}),
+				};
+				if (input.beforeTerminalRequest) {
+					input.terminalRequest = body;
+					await input.beforeTerminalRequest(body);
+				}
+				const { data, error, response } = await (hostId ? clientForHost(hostId) : apiClient).POST("/api/v1/orchestrators/delegate", {
+					headers: body.attachments?.length ? { "X-AO-Attachment-Upload": "1" } : undefined,
+					body,
 				});
 				if (error) {
 					throw new TaskCreateError(
 						apiErrorMessage(error, t("newTask.unableToStart")),
 						apiErrorCode(error),
 						error.details,
+						input.terminalRequest || input.beforeTerminalRequest ? response?.status : undefined,
 					);
 				}
 				if (!data?.workerId) throw new Error(t("newTask.noSession"));
@@ -1384,7 +1396,7 @@ export function useTaskLaunch({ projectId, hostId }: {
 	};
 
 	// Rejects with the create error after recording it (and any fallback) here.
-	const launch = async (brief: string, { interfaceMode, approvalMode: requestedApproval, clientRequestId, replay, attachments: files, workerGoal }: TaskLaunchOptions = {}): Promise<string> => {
+	const launch = async (brief: string, { interfaceMode, approvalMode: requestedApproval, clientRequestId, replay, attachments: files, workerGoal, terminalRequest, beforeTerminalRequest }: TaskLaunchOptions = {}): Promise<string> => {
 		if (!projectId || !canSubmit || isSubmitting) {
 			throw new Error(remoteLoadError ?? (cloudAgentSignedOut ? t("newTask.cloudAgentSignedOut", { agent: selectedAgentLabel }) : t("newTask.unableToStart")));
 		}
@@ -1408,14 +1420,14 @@ export function useTaskLaunch({ projectId, hostId }: {
 					.then((readiness) => cacheAgentReadiness(queryClient, readiness, hostId))
 					.catch(() => {});
 			}
-			const attachmentPayloads = files ?? await toSettledPayload();
+			const attachmentPayloads = terminalRequest ? [] : files ?? await toSettledPayload();
 			// One that resolved while the checks above ran is claimed too.
-			submittedPreparation = heldPreparation || taskPreparationRef.current;
+			submittedPreparation = terminalRequest?.taskPreparation ?? (heldPreparation || taskPreparationRef.current);
 			launchingPreparationRef.current = submittedPreparation;
 			const request: CreateTaskInput = {
 				projectId,
 				brief,
-				...(branchOverride && !isCloudProject && !isStandalone ? { branch: branchOverride } : {}),
+				...(!isCloudProject && !isStandalone ? { branch: replay && "branch" in replay ? replay.branch ?? undefined : branchOverride || undefined } : {}),
 				...(replay ? {
 					agent: replay.agent as CreateTaskInput["agent"],
 					model: replay.model,
@@ -1454,7 +1466,7 @@ export function useTaskLaunch({ projectId, hostId }: {
 			if (requestRef.current?.payload !== payload) {
 				requestRef.current = { payload, id: globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}` };
 			}
-			const createRequest = { ...request, clientRequestId: clientRequestId ?? requestRef.current.id };
+			const createRequest = { ...request, clientRequestId: clientRequestId ?? requestRef.current.id, terminalRequest, beforeTerminalRequest };
 			let sessionId: string;
 			try {
 				sessionId = await createTask(createRequest);
@@ -1715,12 +1727,13 @@ export function useTaskLaunch({ projectId, hostId }: {
 		launch,
 		launchFallback,
 		// What a plain send would request right now, to save alongside a send.
-		launchSnapshot: (): LaunchReplay => ({
+		launchSnapshot: (terminal = false): LaunchReplay => ({
+			...(terminal ? { branch: branchOverride || null } : {}),
 			agent: selectedAgent || undefined,
 			model: requestedModel,
 			effort: requestedEffort,
 			approvalMode: launchApproval,
-			mode: submitMode,
+			mode: terminal ? "tui" : submitMode,
 			accountId,
 			fastMode: requestedFast,
 			autoCompactWindow: requestedAutoCompact,
@@ -1740,6 +1753,7 @@ export function useTaskLaunch({ projectId, hostId }: {
 		isCloudProject,
 		isCoderCloudProject,
 		canSubmit,
+		readinessPending: !remoteLoadError && (settings === undefined || cloudCatalogLoading || endpointDiscoveryPending || usesChatPermissions && permissionDiscovery.isPending || !isCloudProject && !isStandalone && projectQuery.isPending || !isCloudProject && agentsQuery.isPending),
 		isSubmitting,
 		isDirty: modelTouched || effortTouched || attachments.length > 0,
 		error,
