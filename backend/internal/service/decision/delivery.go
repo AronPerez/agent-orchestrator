@@ -270,8 +270,6 @@ func (d *Deliverer) deliverCurrent(ctx context.Context, call domain.DecisionCall
 		if snapshot.Origin != d.hostID || snapshot.Delivery != domain.DecisionDeliveryPending || snapshot.Retired || closed {
 			return false, false
 		}
-		snapshot.Raised.Result = current.Raised.Result
-		current = snapshot
 	}
 	current.Redelivery = current.Redelivery || call.Redelivery
 	attemptCtx, cancel := context.WithTimeout(ctx, d.attemptTimeout)
