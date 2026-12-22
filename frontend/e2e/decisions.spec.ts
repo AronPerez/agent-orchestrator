@@ -320,6 +320,10 @@ test("decisions: keyboard moves between list rows, opens one and closes it", asy
 	await expect(page.locator('[data-decision-row="dec_b"]')).toBeFocused();
 	await page.keyboard.press("ArrowDown");
 	await expect(page.locator('[data-decision-row="dec_c"]')).toBeFocused();
+	await page.keyboard.press("ArrowUp");
+	await expect(page.locator('[data-decision-row="dec_b"]')).toBeFocused();
+	await page.keyboard.press("ArrowDown");
+	await expect(page.locator('[data-decision-row="dec_c"]')).toBeFocused();
 	await page.keyboard.press("Enter");
 	await expect(page).toHaveURL(/call=dec_c/);
 	await page.keyboard.press("Escape");

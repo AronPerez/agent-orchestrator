@@ -16,7 +16,6 @@ vi.mock("./PageTopbar", () => ({
 
 import { useDecisionBoard } from "../hooks/useDecisionInbox";
 import { TooltipProvider } from "./ui/tooltip";
-import { DECISION_FOLD_STORAGE_KEY, decisionRowFoldKey } from "../lib/decision-folds";
 import { DECISION_TABS_HELD_MAX, DECISION_TABS_STORAGE_KEY } from "../lib/decision-tabs";
 import { DECISION_RECEIPT_MS } from "./DecisionCallActions";
 import { DecisionsView } from "./DecisionsView";
@@ -187,8 +186,6 @@ describe("DecisionsView", () => {
 
 		it("writes the chosen row to the URL, keeps the open call, and opens a chosen stream's row", async () => {
 			answer(ledger(), { dec_shop: call({ id: "dec_shop" }) });
-			// The Nango row was folded on an earlier visit.
-			window.localStorage.setItem(DECISION_FOLD_STORAGE_KEY, JSON.stringify({ [decisionRowFoldKey("cloud", "h_a:nango")]: true }));
 			const view = renderView(<DecisionsView callId="dec_shop" />);
 			await screen.findByRole("button", { name: /Question dec_shop/ });
 			await userEvent.click(screen.getByRole("treeitem", { name: /^skyvern-cloud/ }));
@@ -1108,17 +1105,22 @@ describe("DecisionsView", () => {
 			}
 		});
 
-		it("returns focus to the decision's card when the last tab closes, from the keyboard or its button", async () => {
+		it("returns focus to the decision row when the last tab closes, from the keyboard or its button", async () => {
 			window.localStorage.setItem(DECISION_TABS_STORAGE_KEY, JSON.stringify(["dec_2"]));
 			answer(board([one, two]), details);
 			render(view());
 			await screen.findByRole("list", { name: "List" });
-			const card = document.querySelector('[data-decision-row="dec_2"]');
+			const card = await screen.findByRole("button", { name: /Question dec_2/ });
 			act(() => within(strip()).getByRole("tab", { name: "Question dec_2" }).focus());
 			await userEvent.keyboard("{Delete}");
 			expect(within(strip()).queryByRole("tab", { name: "Question dec_2" })).not.toBeInTheDocument();
 			await waitFor(() => expect(card).toHaveFocus());
 
+			await userEvent.dblClick(card);
+			act(() => screen.getByRole("button", { name: "Close Question dec_2" }).focus());
+			await userEvent.keyboard("{Enter}");
+			expect(within(strip()).queryByRole("tab", { name: "Question dec_2" })).not.toBeInTheDocument();
+			await waitFor(() => expect(card).toHaveFocus());
 		});
 
 		it("returns focus to the tab when closing it is cancelled, from its button or the keyboard", async () => {
