@@ -472,6 +472,12 @@ export function NewChatPage({ projectId, hostId, report }: { projectId: string; 
 			if (!mounted.current) return;
 			const here = targetRef.current;
 			if (here.projectId === target.projectId && here.hostId === target.hostId) {
+				if (live?.terminal && live.resetRequested) {
+					const loaded = loadChatSessionDraft(draftScope);
+					if (!loaded.ok || loaded.draft.composer.delivery?.clientMessageId === live.id) return;
+					useUiStore.setState((state) => ({ newChatPageKey: state.newChatPageKey + 1 }));
+					return;
+				}
 				// What was typed meanwhile, sent or not, waits in the session's composer.
 				const followUp = sessionChat ? composerRef.current?.takeDraft() : undefined;
 				if (followUp) handOffComposerDraft(sessionUiKey(sessionId, target.hostId), followUp);
@@ -745,13 +751,16 @@ export function NewChatPage({ projectId, hostId, report }: { projectId: string; 
 		seenResetNonce.current = resetNonce;
 		const live = liveSend.current;
 		if (!live) {
-			if (echo && !fallbackStarting) useUiStore.setState((state) => ({ newChatPageKey: state.newChatPageKey + 1 }));
+			if (echo && !fallbackStarting) {
+				const loaded = loadChatSessionDraft(draftScope);
+				if (loaded.ok && !loaded.draft.composer.delivery) useUiStore.setState((state) => ({ newChatPageKey: state.newChatPageKey + 1 }));
+			}
 			return;
 		}
 		// Until its launch has begun the send still needs this page; it lets go once it has.
 		live.resetRequested = true;
 		if (live.inFlight) detach(live);
-	}, [echo, fallbackStarting, resetNonce]);
+	}, [draftScope, echo, fallbackStarting, resetNonce]);
 	const backgroundStart = useUiStore((state) => state.newChatBackgroundStarts.findLast((start) => start.hostKey === hostKey));
 	const errorToastShown = useUiStore((state) => state.globalToasts.some((toast) => toast.tone === "error"));
 	const backgroundStartCount = useUiStore((state) => state.newChatBackgroundStarts.filter((start) => start.hostKey === hostKey).length);
