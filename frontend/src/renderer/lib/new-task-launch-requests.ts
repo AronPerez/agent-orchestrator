@@ -1,3 +1,4 @@
+import { AoError } from "../../../../packages/shared/telemetry/ao-error";
 import type { ConversationLocalEcho } from "../hooks/useConversation";
 import type { DelegateTaskBody, LaunchReplay } from "../components/TaskComposer";
 import type { LaunchSettings } from "../components/chat/LaunchSettingsBar";
@@ -51,7 +52,7 @@ function openDatabase(): Promise<IDBDatabase> {
 function committed(transaction: IDBTransaction): Promise<void> {
 	return new Promise((resolve, reject) => {
 		transaction.oncomplete = () => resolve();
-		transaction.onabort = transaction.onerror = () => reject(transaction.error ?? new Error("Terminal request transaction failed"));
+		transaction.onabort = transaction.onerror = () => reject(transaction.error ?? new AoError("TERMINAL_REQUEST_TRANSACTION_FAILED", "Terminal request transaction failed"));
 	});
 }
 
@@ -103,12 +104,12 @@ export async function readTerminalLaunchRequest(hostKey: string, owner: DraftOwn
 	const complete = committed(transaction);
 	const [value] = await Promise.all([done(transaction.objectStore(STORE).get([hostKey, id])), complete]);
 	if (value === undefined) return undefined;
-	if (!validRequest(value, hostKey, owner, id)) throw new Error("Invalid saved Terminal request");
+	if (!validRequest(value, hostKey, owner, id)) throw new AoError("TERMINAL_REQUEST_SAVED_INVALID", "Invalid saved Terminal request");
 	return value;
 }
 
 export async function writeTerminalLaunchRequest(request: TerminalLaunchRequest): Promise<void> {
-	if (!validRequest(request, request.hostKey, request.owner, request.clientMessageId)) throw new Error("Invalid Terminal request");
+	if (!validRequest(request, request.hostKey, request.owner, request.clientMessageId)) throw new AoError("TERMINAL_REQUEST_INVALID", "Invalid Terminal request");
 	const transaction = (await openDatabase()).transaction(STORE, "readwrite");
 	const complete = committed(transaction);
 	try {
@@ -120,7 +121,7 @@ export async function writeTerminalLaunchRequest(request: TerminalLaunchRequest)
 	}
 	await complete;
 	const saved = await readTerminalLaunchRequest(request.hostKey, request.owner, request.clientMessageId);
-	if (JSON.stringify(saved) !== JSON.stringify(request)) throw new Error("Terminal request was not saved");
+	if (JSON.stringify(saved) !== JSON.stringify(request)) throw new AoError("TERMINAL_REQUEST_SAVE_FAILED", "Terminal request was not saved");
 }
 
 export async function pruneTerminalLaunchRequests(hostKey: string, protectedIds: () => readonly string[] | undefined): Promise<void> {

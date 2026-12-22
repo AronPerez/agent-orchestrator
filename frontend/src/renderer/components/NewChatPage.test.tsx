@@ -1017,9 +1017,13 @@ describe("NewChatPage", () => {
 			prepareChatComposerDelivery(draftScope, { kind: "send", clientMessageId: "unknown-terminal", requestText: "Add a size filter", composerText: "Add a size filter", attachments: [] });
 			renderPage();
 			await screen.findByText("Draft couldn’t be saved. Keep this chat open or copy it before leaving.");
+			let outcome: unknown;
 			await act(async () => {
-				await Promise.resolve(h.workspace?.onSend?.("Changed draft", undefined, "unknown-terminal")).catch(() => undefined);
+				outcome = await Promise.resolve(h.workspace?.onSend?.("Changed draft", undefined, "unknown-terminal")).catch((error: unknown) => error);
 			});
+			expect(outcome).toBeInstanceOf(Error);
+			expect(outcome).toMatchObject({ name: "Error", code: "NEW_TASK_RECOVERY_UNAVAILABLE", message: "Draft couldn’t be saved. Keep this chat open or copy it before leaving." });
+			expect(screen.queryByText(/The retry was refused/)).not.toBeInTheDocument();
 			expect(h.launch).not.toHaveBeenCalled();
 			expect(h.launchFallback).not.toHaveBeenCalled();
 			expect(readChatSessionDraft(draftScope).composer.delivery).toMatchObject({ clientMessageId: "unknown-terminal", requestText: "Add a size filter" });
