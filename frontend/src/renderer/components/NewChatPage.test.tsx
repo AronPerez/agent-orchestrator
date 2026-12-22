@@ -1008,6 +1008,57 @@ describe("NewChatPage", () => {
 		expect(h.launchFallback).not.toHaveBeenCalled();
 	});
 
+	it("opens a fresh task after a Terminal fallback succeeds while its session refresh is held", async () => {
+		h.fallbackAction = "tui";
+		h.launch.mockResolvedValue("sess-1");
+		writeChatComposerText(draftScope, "Fix the build");
+		const page = renderPage();
+		const composer = installTerminalComposer();
+		let releaseRefresh!: () => void;
+		const refresh = vi.spyOn(page, "invalidateQueries").mockReturnValueOnce(new Promise<void>((resolve) => { releaseRefresh = resolve; }));
+		const pageKey = useUiStore.getState().newChatPageKey;
+		act(() => fireEvent.click(screen.getByRole("button", { name: "Create as Terminal UI" })));
+		await waitFor(() => expect(refresh).toHaveBeenCalled());
+		act(() => useUiStore.setState((state) => ({ newChatResetNonce: state.newChatResetNonce + 1 })));
+		expect(useUiStore.getState().newChatPageKey).toBe(pageKey);
+		expect(h.launch).toHaveBeenCalledOnce();
+		await act(async () => { releaseRefresh(); await composer.submit.mock.results[0]!.value; });
+		expect(composer.settled).toHaveBeenCalledOnce();
+		await waitFor(() => expect(useUiStore.getState().newChatPageKey).toBe(pageKey + 1));
+		act(() => page.remount());
+		expect(readChatSessionDraft(draftScope).composer.delivery).toBeUndefined();
+		expect(readChatSessionDraft(draftScope).composer.text).toBe("");
+		expect(h.workspace?.localEchos).toBeUndefined();
+		expect(h.navigate).not.toHaveBeenCalledWith(expect.objectContaining({ params: expect.objectContaining({ sessionId: "sess-1" }) }));
+	});
+
+	it("keeps a Terminal delivery when its acceptance has not been saved", async () => {
+		h.fallbackAction = "tui";
+		h.launch.mockResolvedValue("sess-1");
+		writeChatComposerText(draftScope, "Fix the build");
+		const page = renderPage();
+		let releaseRefresh!: () => void;
+		const refresh = vi.spyOn(page, "invalidateQueries").mockReturnValueOnce(new Promise<void>((resolve) => { releaseRefresh = resolve; }));
+		h.workspace!.composerRef!.current = {
+			focus: vi.fn(), isEmpty: () => false, setDraft: vi.fn(), takeDraft: () => undefined,
+			submit: async () => {
+				prepareChatComposerDelivery(draftScope, { kind: "send", clientMessageId: "cid-terminal", requestText: "Fix the build", composerText: "Fix the build", attachments: [] });
+				await h.workspace!.onSend!("Fix the build", undefined, "cid-terminal");
+			},
+		};
+		const pageKey = useUiStore.getState().newChatPageKey;
+		act(() => fireEvent.click(screen.getByRole("button", { name: "Create as Terminal UI" })));
+		await waitFor(() => expect(refresh).toHaveBeenCalled());
+		act(() => useUiStore.setState((state) => ({ newChatResetNonce: state.newChatResetNonce + 1 })));
+		await act(async () => { releaseRefresh(); await new Promise((resolve) => setTimeout(resolve, 20)); });
+		expect(useUiStore.getState().newChatPageKey).toBe(pageKey);
+		expect(readChatSessionDraft(draftScope).composer.delivery?.clientMessageId).toBe("cid-terminal");
+		expect(h.navigate).not.toHaveBeenCalledWith(expect.objectContaining({ params: expect.objectContaining({ sessionId: "sess-1" }) }));
+		act(() => useUiStore.setState((state) => ({ newChatResetNonce: state.newChatResetNonce + 1 })));
+		expect(useUiStore.getState().newChatPageKey).toBe(pageKey);
+		expect(readChatSessionDraft(draftScope).composer.delivery?.clientMessageId).toBe("cid-terminal");
+	});
+
 	it.each(["tui", "bypass-permissions"])("passes the current held files to the %s fallback and waits for preparation", async (fallback) => {
 		h.fallbackAction = fallback;
 		h.launchFallback.mockResolvedValue("fallback-session");
