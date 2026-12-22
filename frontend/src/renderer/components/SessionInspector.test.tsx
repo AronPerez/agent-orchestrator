@@ -672,6 +672,32 @@ describe("SessionInspector tabs", () => {
 		expect(screen.queryByText(/m left$/)).not.toBeInTheDocument();
 	});
 
+	it("keeps focus in the goal when its toggle disappears after resizing", () => {
+		let resize: ResizeObserverCallback = () => {};
+		let lines = 5;
+		vi.stubGlobal("ResizeObserver", class {
+			constructor(callback: ResizeObserverCallback) { resize = callback; }
+			observe() {}
+			disconnect() {}
+		});
+		const scroll = vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(() => lines * 16);
+		const client = vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(function (this: Element) {
+			return (this.classList.contains("line-clamp-3") ? Math.min(lines, 3) : lines) * 16;
+		});
+		try {
+			const goal = "Complete the session goal";
+			render(<SessionContractSummary session={{ goal }} />);
+			fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+			screen.getByRole("button", { name: "Show less" }).focus();
+			act(() => { lines = 2; resize([], {} as ResizeObserver); });
+			expect(screen.getByText(goal)).toHaveFocus();
+		} finally {
+			scroll.mockRestore();
+			client.mockRestore();
+			vi.unstubAllGlobals();
+		}
+	});
+
 	it("shows a multiline goal and resets its disclosure when the effective host changes", () => {
 		vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
 		const scroll = vi.spyOn(Element.prototype, "scrollHeight", "get").mockReturnValue(112);
