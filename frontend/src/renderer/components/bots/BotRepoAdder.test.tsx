@@ -100,11 +100,11 @@ describe("BotRepoAdder", () => {
 	it("still offers a clone when storage is blocked", async () => {
 		const read = vi.spyOn(window.localStorage, "getItem").mockImplementation(() => { throw new Error("blocked"); });
 		try {
-			show({ id: "box-b", label: "Box B" });
+			show({ id: "sample-node", label: "Sample node" });
 			await userEvent.click(screen.getByRole("button", { name: "Add repo" }));
 			await userEvent.click(screen.getByRole("menuitem", { name: "Clone a repo" }));
 			expect(screen.getByText("into ~/ao/projects")).toBeInTheDocument();
-			expect(read).toHaveBeenCalledWith("ao.clone.lastDestinationParent.box-b");
+			expect(read).toHaveBeenCalledWith("ao.clone.lastDestinationParent.sample-node");
 		} finally {
 			read.mockRestore();
 		}

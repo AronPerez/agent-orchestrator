@@ -37,7 +37,7 @@ describe("opened artifacts", () => {
 	it("does not throw when storage refuses a write", () => {
 		const setItem = vi.spyOn(window.localStorage, "setItem").mockImplementation(() => { throw new Error("denied"); });
 		try {
-			expect(() => recordArtifactOpened("a")).not.toThrow();
+			expect(() => recordArtifactOpened("example-artifact")).not.toThrow();
 			expect(setItem).toHaveBeenCalledWith("ao.artifacts.opened.v1", expect.any(String));
 		} finally {
 			setItem.mockRestore();
