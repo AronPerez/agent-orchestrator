@@ -11849,6 +11849,8 @@ export interface components {
             /** @description The project reserved this kind for the person when the call was raised. */
             reserved?: boolean;
             result?: components["schemas"]["DecisionResultResponse"];
+            /** @enum {string} */
+            resultOutdatedReason?: "changed" | "not_seen";
             retired: boolean;
             standingEntryId?: string;
             /** @enum {string} */

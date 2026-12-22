@@ -450,6 +450,9 @@ func decisionCallResponse(call domain.DecisionCall) DecisionCallResponse {
 		Reserved: call.Raised.Reserved, AutonomyMode: string(call.Raised.AutonomyMode),
 	}
 	if result := call.Raised.Result; result != nil {
+		if call.State == domain.DecisionStateNeedsYou && call.Delivery == domain.DecisionDeliveryOutdated && (call.ResultOutdatedReason == "changed" || call.ResultOutdatedReason == "not_seen") {
+			response.ResultOutdatedReason = call.ResultOutdatedReason
+		}
 		freshness := call.ResultFreshness
 		if freshness == "" {
 			freshness = "unknown"

@@ -131,7 +131,8 @@ type DecisionResultResponse struct {
 
 // DecisionCallResponse is the current projection of one decision call.
 type DecisionCallResponse struct {
-	Result *DecisionResultResponse `json:"result,omitempty"`
+	Result               *DecisionResultResponse `json:"result,omitempty"`
+	ResultOutdatedReason string                  `json:"resultOutdatedReason,omitempty" enum:"changed,not_seen"`
 
 	ID                string                  `json:"id"`
 	Link              string                  `json:"link"`

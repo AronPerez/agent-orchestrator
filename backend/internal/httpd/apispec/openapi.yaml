@@ -34405,6 +34405,11 @@ components:
           type: boolean
         result:
           $ref: '#/components/schemas/DecisionResultResponse'
+        resultOutdatedReason:
+          enum:
+          - changed
+          - not_seen
+          type: string
         retired:
           type: boolean
         standingEntryId:

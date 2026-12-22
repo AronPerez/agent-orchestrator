@@ -113,7 +113,11 @@ func (f *fakeDecisionService) Get(_ context.Context, id string) (decisionsvc.Det
 	if f.err != nil {
 		return decisionsvc.Detail{}, f.err
 	}
-	return decisionsvc.Detail{Call: sampleDecisionCall(), Entries: []domain.DecisionEntry{{
+	call := sampleDecisionCall()
+	if f.call != nil {
+		call = *f.call
+	}
+	return decisionsvc.Detail{Call: call, Entries: []domain.DecisionEntry{{
 		ID: "dent_1", Origin: "h_a", CallID: "dec_1", Kind: domain.DecisionKindRaised,
 		Payload: json.RawMessage(raiseDecisionBody), WrittenAt: time.Date(2026, 11, 16, 15, 0, 0, 0, time.UTC),
 		AuthorKind: domain.DecisionAuthorSession, AuthorSession: "w-1",
@@ -772,5 +776,34 @@ func TestDecisionsAPI_ResultFields(t *testing.T) {
 	_, status = decisionRequest(t, srv, http.MethodPost, "/api/v1/decisions/dec_1/answer", `{"choice":"option","option":1,"seenResultRevision":"v1"}`, "")
 	if status != http.StatusOK || svc.answer.SeenResultRevision != "v1" {
 		t.Fatalf("answer status=%d input=%+v", status, svc.answer)
+	}
+}
+
+func TestDecisionsAPI_ResultOutdatedReason(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason, want string
+		state              domain.DecisionCallState
+		delivery           domain.DecisionDeliveryState
+		result             bool
+	}{
+		{"changed", "changed", `"resultOutdatedReason":"changed"`, domain.DecisionStateNeedsYou, domain.DecisionDeliveryOutdated, true},
+		{"not seen", "not_seen", `"resultOutdatedReason":"not_seen"`, domain.DecisionStateNeedsYou, domain.DecisionDeliveryOutdated, true},
+		{"unknown", "", "", domain.DecisionStateNeedsYou, domain.DecisionDeliveryOutdated, true},
+		{"future reason", "other", "", domain.DecisionStateNeedsYou, domain.DecisionDeliveryOutdated, true},
+		{"answered again", "changed", "", domain.DecisionStateInProgress, domain.DecisionDeliveryPending, true},
+		{"older question", "", "", domain.DecisionStateNeedsYou, domain.DecisionDeliveryPending, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			call := sampleDecisionCall()
+			call.State, call.Delivery, call.ResultOutdatedReason = tc.state, tc.delivery, tc.reason
+			if tc.result {
+				call.Raised.Result = &domain.DecisionResult{WorkspaceRevision: "v1"}
+			}
+			srv := newDecisionServer(t, &fakeDecisionService{call: &call})
+			body, status := decisionRequest(t, srv, http.MethodGet, "/api/v1/decisions/dec_1", "", "")
+			if status != http.StatusOK || (tc.want != "" && !strings.Contains(string(body), tc.want)) || (tc.want == "" && strings.Contains(string(body), `"resultOutdatedReason"`)) {
+				t.Fatalf("status=%d body=%s, want %q", status, body, tc.want)
+			}
+		})
 	}
 }
