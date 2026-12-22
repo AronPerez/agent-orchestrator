@@ -4,20 +4,16 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { useMinuteClock } from "@aoagents/product-ui";
-import { ChevronsDownUp, ChevronsUpDown, FolderTree, ListChecks, PanelLeft } from "@/components/app-icons";
-import { useDecisionFolds } from "../hooks/useDecisionFolds";
+import { FolderTree, ListChecks, PanelLeft } from "@/components/app-icons";
 import { useDecisionBoard, useDecisionSearch } from "../hooks/useDecisionInbox";
 import { apiErrorRequestId } from "../lib/api-client";
-import { decisionArchiveEntries, type DecisionArchiveScope } from "../lib/decision-archive";
-import { buildDecisionBoard, DECISION_LANES } from "../lib/decision-board";
+import { buildDecisionBoard } from "../lib/decision-board";
 import type { DecisionsSearch } from "../lib/decisions-route";
-import { decisionRowFoldKey } from "../lib/decision-folds";
 import { readDecisionNeedsListHidden, writeDecisionNeedsListHidden } from "../lib/decision-needs-list";
 import { nextWaitingCall, waitingCalls } from "../lib/decision-queue";
 import { closeDecisionTab, DECISION_TABS_MAX, holdDecisionTab, keepDecisionTab, readDecisionTabs, writeDecisionTabs } from "../lib/decision-tabs";
 import { decisionScopeTree, readDecisionListHidden, resolveDecisionScope, scopeDecisionBoard, writeDecisionListHidden, type DecisionScope } from "../lib/decision-scope";
 import { cn } from "../lib/utils";
-import { DecisionArchiveModal } from "./DecisionArchiveModal";
 import { DecisionCallPanel } from "./DecisionCallPanel";
 import { DecisionList } from "./DecisionList";
 import { DecisionNeedsYouList } from "./DecisionNeedsYouList";
@@ -30,12 +26,9 @@ import { DecisionScopeList } from "./DecisionScopeList";
 import { DecisionSearchResults } from "./DecisionSearchResults";
 import { DecisionSyncFooter } from "./DecisionSyncFooter";
 import { decisionSyncKey, fetchDecisionSyncStatus } from "../lib/decision-sync";
-import { DECISION_GRID_CLASS, DecisionsBoard } from "./DecisionsBoard";
 import { FilterChip, ToolbarSearch } from "./PageToolbar";
 import { PageTopbar, PageTopbarTitle } from "./PageTopbar";
 import { Button } from "./ui/button";
-import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "./ui/resizable";
-import { Skeleton } from "./ui/skeleton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 
 export type DecisionsViewProps = {
@@ -45,7 +38,7 @@ export type DecisionsViewProps = {
 	callId?: string;
 	/** Search words from `?q=`. */
 	query?: string;
-	/** The project chosen in the list beside the board, from `?project=`. */
+	/** The project filter from `?project=`. */
 	project?: string;
 	/** The stream of that project chosen in the list, from `?stream=`. */
 	stream?: string;
@@ -53,7 +46,6 @@ export type DecisionsViewProps = {
 	tab?: string;
 };
 
-/** The Decisions page: this computer's ledger as a live swimlane board. */
 const SEARCH_DEBOUNCE_MS = 250;
 
 /** One failed read, with the daemon's request id and a retry in place. */
@@ -89,9 +81,6 @@ export function DecisionsView({ view, state, callId, query, project, stream, tab
 	const board = useDecisionBoard();
 	const now = useMinuteClock();
 	const model = useMemo(() => buildDecisionBoard(board.data?.calls ?? [], board.data?.servingHostId), [board.data]);
-	const folds = useDecisionFolds(model, callId);
-	// The list beside the board narrows it. The URL keeps what was chosen; the
-	// board honours as much of it as is still there.
 	const scope = useMemo(() => resolveDecisionScope(model, { project, stream }), [model, project, stream]);
 	const scopedModel = useMemo(() => scopeDecisionBoard(model, scope), [model, scope]);
 	const scopeTree = useMemo(() => decisionScopeTree(model), [model]);
@@ -127,7 +116,7 @@ export function DecisionsView({ view, state, callId, query, project, stream, tab
 		setHasDrafts(next.size > 0);
 	}, []);
 	// A call another one replaces while it holds unsent text (a decision link from elsewhere, the bell's
-	// Open on Decisions page, another card on the board) stays open as a tab, even past the usual number,
+	// Open on Decisions page, another row in the list) stays open as a tab, even past the usual number,
 	// so its text is not lost. It is kept in the same render, before its form could unmount. Closing it on
 	// purpose ("Close and discard") lets it go.
 	const letGo = useRef<string | undefined>(undefined);
@@ -140,22 +129,10 @@ export function DecisionsView({ view, state, callId, query, project, stream, tab
 		}
 	}
 	useEffect(() => { letGo.current = undefined; }, [callId]);
-	// One live view per open decision: every kept one, and the one beside the board.
+	// One live view per open decision: every kept one, and the one beside the list.
 	const panelIds = useMemo(() => (callId && !keptIds.has(callId) ? [...kept, callId] : kept), [callId, kept, keptIds]);
 	const hosts = useDecisionPanelHosts(panelIds);
 	const [closing, setClosing] = useState<string | undefined>(undefined);
-	// The archive of done decisions, opened from a stream's Done cell. Each
-	// request has its own number, so it starts from its own stream and an empty search.
-	const [archive, setArchive] = useState<{ request: number; scope: DecisionArchiveScope; open: boolean } | undefined>(undefined);
-	const archiveEntries = useMemo(() => decisionArchiveEntries(model), [model]);
-	// What opened the archive, and what was chosen in it, for where focus goes when it closes.
-	const archiveOpener = useRef<HTMLElement | null>(null);
-	const archiveChosen = useRef<string | undefined>(undefined);
-	const showDone = useCallback((next: DecisionArchiveScope) => {
-		archiveOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-		archiveChosen.current = undefined;
-		setArchive((current) => ({ request: (current?.request ?? 0) + 1, scope: next, open: true }));
-	}, []);
 	// The tab the discard prompt was raised for, and whether it closed, for where focus goes afterwards.
 	const prompted = useRef<{ id: string; discarded: boolean } | undefined>(undefined);
 	const searchField = useRef<HTMLInputElement>(null);
@@ -163,9 +140,9 @@ export function DecisionsView({ view, state, callId, query, project, stream, tab
 	const sync = useQuery({ queryKey: decisionSyncKey(), queryFn: ({ signal }) => fetchDecisionSyncStatus(signal) });
 	const words = query?.trim() ?? "";
 	const navigationKey = JSON.stringify([view, state, callId, words, project, stream, activeTab]);
-	// The Needs you list shows in the board's place; a kept tab or a search takes its place in turn.
+	// A kept tab or a search takes the place of Needs you.
 	const needsShown = view === "needs" && !activeTab && !words;
-	const listMode = view === "list";
+	const listMode = view !== "needs" || Boolean(words);
 	const splitShown = needsShown || (listMode && !activeTab);
 	const splitContainer = useRef<HTMLDivElement>(null);
 	const rowsPane = useRef<HTMLElement>(null);
@@ -218,13 +195,13 @@ export function DecisionsView({ view, state, callId, query, project, stream, tab
 	}, [needsShown, listMode]);
 	const focusDecision = useCallback((id: string) => {
 		const own = CSS.escape(id);
-		const row = words ? "data-decision-result" : listMode ? "data-decision-row" : "data-decision-card";
+		const row = words ? "data-decision-result" : "data-decision-row";
 		const fallback = words ? `[${row}]` : `[${row}][tabindex='0']`;
 		(document.querySelector<HTMLElement>(`[${row}="${own}"]`)
 			?? document.querySelector<HTMLElement>(fallback)
-			?? rowsPane.current?.querySelector<HTMLElement>("[data-decision-filter]")
+			?? (!words ? rowsPane.current?.querySelector<HTMLElement>("[data-decision-filter]") : undefined)
 			?? searchField.current)?.focus();
-	}, [listMode, words]);
+	}, [words]);
 	useLayoutEffect(() => {
 		const pending = returnToRows.current;
 		if (!pending) return undefined;
@@ -250,7 +227,7 @@ export function DecisionsView({ view, state, callId, query, project, stream, tab
 		const rows = rowsPane.current?.querySelectorAll<HTMLElement>("[data-decision-needs-you] button");
 		const target = rowsPane.current?.querySelector<HTMLElement>(`[data-decision-needs-you="${own}"] button`)
 			?? rows?.[Math.min(selectedIndex.current, rows.length - 1)]
-			?? rowsPane.current?.querySelector<HTMLElement>("[data-decision-needs-board]")
+			?? rowsPane.current?.querySelector<HTMLElement>("[data-decision-needs-list]")
 			?? rowsPane.current?.querySelector<HTMLElement>("[role=alert] button");
 		target?.focus();
 		return undefined;
@@ -266,10 +243,8 @@ export function DecisionsView({ view, state, callId, query, project, stream, tab
 	}, [callId, compact, needsListHidden, needsShown, splitShown]);
 	// Searching, or opening a result, keeps the Needs you view, so clearing the search returns to the list.
 	const listSearch = useMemo(() => ({ view: "list" as const, ...(state ? { state } : {}) }), [state]);
-	const viewSearch = useMemo(() => (view === "needs" ? { view } : listMode ? listSearch : {}), [listMode, listSearch, view]);
-	// Opened before the count was known (`view=auto`): once the board has loaded, open on what
-	// needs the person when anything does, otherwise on the board. A failed load shows the board,
-	// which says so.
+	const viewSearch = useMemo(() => (view === "needs" ? { view } : view === "list" ? listSearch : {}), [listSearch, view]);
+	// Choose Needs you when calls wait; otherwise show the list, including on load failure.
 	useEffect(() => {
 		if (view !== "auto" || (!board.data && !board.isError)) return;
 		const waiting = (board.data?.needsYouCount ?? 0) > 0;
@@ -287,7 +262,7 @@ export function DecisionsView({ view, state, callId, query, project, stream, tab
 		const next = draft.trim();
 		if (next === words) return;
 		const timer = setTimeout(() => {
-			// Search results show in place of the board, so a search started from a decision's tab goes back to it.
+			// Search results show in place of the list, so a search started from a decision's tab goes back to it.
 			void navigate({ to: "/decisions", search: { ...viewSearch, ...(callId && !(next && listMode && compact) ? { call: callId } : {}), ...(next ? { q: next } : activeTab ? { tab: activeTab } : {}), ...scopeSearch }, replace: true });
 		}, SEARCH_DEBOUNCE_MS);
 		return () => clearTimeout(timer);
@@ -301,29 +276,12 @@ export function DecisionsView({ view, state, callId, query, project, stream, tab
 		focusNextHeading.current = undefined;
 		void navigate({ to: "/decisions", search: { ...viewSearch, call: id, ...(words ? { q: words } : {}), ...scopeSearch } });
 	}, [navigate, scopeSearch, viewSearch, words]);
-	// A decision chosen in the archive opens beside the board. The archive can be widened past
-	// the stream it opened at, so the choice may lie outside what the board is narrowed to; the
-	// board then shows every project, so the chosen card is on it.
-	const openFromArchive = useCallback((id: string) => {
-		archiveChosen.current = id;
-		const at = model.cardById.get(id);
-		const inScope = !at || scope.project === undefined || (at.bandKey === scope.project && (scope.stream === undefined || at.rowKey === scope.stream));
-		if (inScope) selectCall(id);
-		else void navigate({ to: "/decisions", search: { call: id, ...(words ? { q: words } : {}) } });
-	}, [model, navigate, scope.project, scope.stream, selectCall, words]);
 	const chooseScope = useCallback((next: DecisionScope) => {
-		// Choosing a stream shows its cards, even if its row was folded.
-		if (next.project !== undefined && next.stream !== undefined) folds.open(decisionRowFoldKey(next.project, next.stream));
 		void navigate({
 			to: "/decisions",
 			search: { ...viewSearch, ...(callId ? { call: callId } : {}), ...(next.project !== undefined ? { project: next.project } : {}), ...(next.stream !== undefined ? { stream: next.stream } : {}) },
 		});
-	}, [callId, folds, navigate, viewSearch]);
-	// A moment after the call beside the board is answered, the longest-waiting call the board
-	// still shows takes its place. This is decided when the moment comes, not at the click:
-	// nothing moves unless that call is still the one showing beside a visible board (no tab
-	// fills the page, no search replaces the board), it is not kept open as a tab, it holds no
-	// text that was not sent, and another call is waiting.
+	}, [callId, navigate, viewSearch]);
 	const waitingOnBoard = useMemo(
 		() => scopedModel.bands.flatMap((band) => band.rows.flatMap((row) => row.lanes.needs_you.map((card) => card.call))),
 		[scopedModel],
@@ -364,14 +322,12 @@ export function DecisionsView({ view, state, callId, query, project, stream, tab
 		void navigate({ to: "/decisions", search: { ...viewSearch, ...(words ? { q: words } : {}), ...scopeSearch } });
 	}, [callId, navigate, returnLocation, scopeSearch, viewSearch, words]);
 	// Closing a call that holds text which was not sent asks first, as closing its tab would. A
-	// kept call keeps its text in its tab, so it closes from beside the board without asking.
+	// kept call keeps its text in its tab, so it closes from beside the list without asking.
 	const [closingCall, setClosingCall] = useState<string | undefined>(undefined);
 	const closeCall = useCallback(() => {
 		if (callId && !keptIds.has(callId) && draftsNow.current.has(callId)) setClosingCall(callId);
 		else closeCallNow();
 	}, [callId, closeCallNow, keptIds]);
-	// The board's narrowing rides along, so the Board tab comes back to it. A call with text
-	// that was not sent comes along too, filling the page, rather than being dropped with it.
 	const showNeedsYou = useCallback(() => {
 		const keepCall = callId !== undefined && !keptIds.has(callId) && draftsNow.current.has(callId);
 		void navigate({ to: "/decisions", search: { view: "needs", ...(keepCall ? { call: callId } : {}), ...scopeSearch } });
@@ -382,8 +338,6 @@ export function DecisionsView({ view, state, callId, query, project, stream, tab
 		focusPanel.current = compact || needsListHidden;
 		void navigate({ to: "/decisions", search: { view: "needs", call: id, ...scopeSearch } });
 	}, [navigate, compact, needsListHidden, scopeSearch]);
-	const showBoard = useCallback(() => void navigate({ to: "/decisions", search: { ...scopeSearch } }), [navigate, scopeSearch]);
-
 	const showList = () => void navigate({
 		to: "/decisions",
 		search: { ...listSearch, ...scopeSearch, ...(callId ? { call: callId } : {}) },
@@ -394,29 +348,26 @@ export function DecisionsView({ view, state, callId, query, project, stream, tab
 		void navigate({ to: "/decisions", search: { view: "list", ...scopeSearch, ...(lane ? { state: lane } : {}), ...(retain ? { call: callId } : {}) } });
 	};
 	const selectTab = useCallback((id: string | undefined) => {
-		void navigate({ to: "/decisions", search: { ...(listMode && id ? listSearch : {}), ...(callId ? { call: callId } : {}), ...(words ? { q: words } : {}), ...scopeSearch, ...(id ? { tab: id } : {}) } });
-	}, [callId, listMode, listSearch, navigate, scopeSearch, words]);
-	// When the last kept tab closes, focus returns to that decision where the page shows it:
-	// its card on the board, or its row in a search. Failing that, to the board's tab stop,
-	// the first search result, or the search field, so it never falls off the page.
+		void navigate({ to: "/decisions", search: { ...(view === "list" && id ? listSearch : {}), ...(callId ? { call: callId } : {}), ...(words ? { q: words } : {}), ...scopeSearch, ...(id ? { tab: id } : {}) } });
+	}, [callId, listSearch, navigate, scopeSearch, view, words]);
 	const refocusCard = useRef<string | undefined>(undefined);
 	const closeTab = useCallback((id: string) => {
 		setClosing(undefined);
 		setKept((current) => closeDecisionTab(current, id));
 		refocusCard.current = id;
 		// Unsent text is discarded with the tab. When the same decision is also
-		// beside the board, that panel is the one holding the text, so it closes too.
+		// beside the list, that panel is the one holding the text, so it closes too.
 		const dropPanel = id === callId && draftsNow.current.has(id);
 		// Discarded on purpose: when the route catches up, the call is not kept again for its text.
 		if (dropPanel) letGo.current = id;
 		if (id === activeTab || dropPanel) {
-			void navigate({ to: "/decisions", search: { ...(listMode ? listSearch : {}), ...(callId && !dropPanel ? { call: callId } : {}), ...(words ? { q: words } : {}), ...scopeSearch } });
+			void navigate({ to: "/decisions", search: { ...(view === "list" ? listSearch : {}), ...(callId && !dropPanel ? { call: callId } : {}), ...(words ? { q: words } : {}), ...scopeSearch } });
 		}
-	}, [activeTab, callId, listMode, listSearch, navigate, scopeSearch, words]);
+	}, [activeTab, callId, listSearch, navigate, scopeSearch, view, words]);
 	useEffect(() => {
 		const id = refocusCard.current;
 		if (id === undefined) return;
-		// Tabs remain: the strip kept focus. None remain: wait for the board to be showing again.
+		// Tabs remain: the strip kept focus. None remain: wait for the list to be showing again.
 		if (kept.length > 0) refocusCard.current = undefined;
 		else if (!activeTab) {
 			refocusCard.current = undefined;
@@ -440,9 +391,8 @@ export function DecisionsView({ view, state, callId, query, project, stream, tab
 		return { project: projectName, stream: streamName, text: `${projectName}: ${streamName}` };
 	}, [scope.project, scope.stream, scopeTree.projects, t]);
 
-	const hasList = listMode && Boolean(board.data?.calls.length);
+	const hasList = Boolean(board.data?.calls.length);
 	const scopeShown = !words && !activeTab && !needsShown && Boolean(board.data?.calls.length);
-	const boardShown = scopeShown && !listMode;
 	let body;
 	if (words) {
 		if (search.data && search.data.length > 0) {
@@ -470,21 +420,6 @@ export function DecisionsView({ view, state, callId, query, project, stream, tab
 		}
 	} else if (hasList) {
 		body = null;
-	} else if (board.data && board.data.calls.length > 0) {
-		body = (
-			<>
-				{board.isError ? (
-					// The last board stays; say that it could not be refreshed.
-					<LoadError error={board.error} fallback={t("decisionInbox.loadFailed")} onRetry={() => void board.refetch()} className={REFRESH_ERROR_CLASS} />
-				) : null}
-				{board.data.needsYouCount === 0 ? (
-					<p role="status" aria-label={t("decisions.nothingNeedsYou")} className="px-(--space-4_5) pt-3 pb-2 text-caption text-muted-foreground">
-						{t("decisions.nothingNeedsYou")}
-					</p>
-				) : null}
-				<DecisionsBoard model={scopedModel} soloBand={scope.project !== undefined} keptIds={keptIds} onKeep={keepOpen} onShowDone={showDone} selectedId={callId} onSelect={selectCall} now={now} sync={Array.isArray(sync.data?.peers) ? sync.data : undefined} folds={folds} />
-			</>
-		);
 	} else if (board.data && !board.isError) {
 		body = (
 			<div className="flex flex-col items-center px-6 py-16 text-center">
@@ -495,7 +430,7 @@ export function DecisionsView({ view, state, callId, query, project, stream, tab
 	} else if (board.isError) {
 		body = <LoadError error={board.error} fallback={t("decisionInbox.loadFailed")} onRetry={() => void board.refetch()} />;
 	} else {
-		body = listMode ? <p role="status" className="px-4 py-3 text-sm text-muted-foreground">{t("decisions.loading")}</p> : <DecisionsBoardSkeleton label={t("decisions.loading")} />;
+		body = <p role="status" aria-label={t("decisions.loading")} className="px-4 py-3 text-sm text-muted-foreground">{t("decisions.loading")}</p>;
 	}
 
 	let needsYouBody;
@@ -506,7 +441,7 @@ export function DecisionsView({ view, state, callId, query, project, stream, tab
 					// The last list stays; say that it could not be refreshed.
 					<LoadError error={board.error} fallback={t("decisionInbox.loadFailed")} onRetry={() => void board.refetch()} className={REFRESH_ERROR_CLASS} />
 				) : null}
-				<DecisionNeedsYouList calls={board.data.calls} selectedId={needsShown ? callId : undefined} onOpen={openFromNeedsYou} onShowBoard={showBoard} />
+				<DecisionNeedsYouList calls={board.data.calls} selectedId={needsShown ? callId : undefined} onOpen={openFromNeedsYou} onShowList={showList} />
 			</>
 		);
 	}
@@ -516,14 +451,10 @@ export function DecisionsView({ view, state, callId, query, project, stream, tab
 	const collectionQuery = words ? search : board;
 	const collection = (
 		<div className="@container/decisions flex h-full min-w-0">
-			{/* Beside the board while there is room for both; a narrow pane keeps the board. */}
+
 			{scopeShown && !listHidden ? <DecisionScopeList tree={scopeTree} scope={scope} onChoose={chooseScope} className="hidden @2xl/decisions:flex" /> : null}
 			<div className="flex h-full min-w-0 flex-1 flex-col">
-				{/*
-				  While the list is not showing (hidden by its button, or given up to a
-				  narrow pane), the board still says what it is narrowed to and offers
-				  the way back. Where the list has room, the list says it.
-				*/}
+
 				{scopeShown && scopeLabel ? (
 					<div className={cn("flex shrink-0 items-center border-b border-border px-(--space-4_5) py-1.5", !listHidden && "@2xl/decisions:hidden")}>
 						<FilterChip
@@ -537,7 +468,7 @@ export function DecisionsView({ view, state, callId, query, project, stream, tab
 				{hasList ? (
 					<main hidden={Boolean(words)} className="flex min-h-0 flex-1 flex-col">
 						{board.isError ? <LoadError error={board.error} fallback={t("decisionInbox.loadFailed")} onRetry={() => void board.refetch()} className={REFRESH_ERROR_CLASS} /> : null}
-						<DecisionList model={scopedModel} filter={state} selectedId={callId} onSelect={selectCall} onFilter={filterList} now={now} sync={Array.isArray(sync.data?.peers) ? sync.data : undefined} />
+						<DecisionList keptIds={keptIds} onKeep={keepOpen} model={scopedModel} filter={state} selectedId={callId} onSelect={selectCall} onFilter={filterList} now={now} sync={Array.isArray(sync.data?.peers) ? sync.data : undefined} />
 					</main>
 				) : null}
 				{body ? <main className="min-h-0 flex-1 overflow-auto overscroll-contain">{body}</main> : null}
@@ -567,14 +498,8 @@ export function DecisionsView({ view, state, callId, query, project, stream, tab
 				lead={<PageTopbarTitle as="h1" icon={<ListChecks className="size-icon-sm" aria-hidden="true" />}>{t("decisions.title")}</PageTopbarTitle>}
 				actions={(
 					<>
-						{/* The list and folding apply to the board, so their controls leave with it during a search. */}
+
 						{scopeShown ? <TopbarIconButton label={t(listHidden ? "decisions.scope.showList" : "decisions.scope.hideList")} onClick={toggleList}><FolderTree aria-hidden="true" className="size-icon-sm" /></TopbarIconButton> : null}
-						{boardShown ? (
-							<>
-								<TopbarIconButton label={t("decisions.expandAll")} onClick={() => folds.setAll(false)}><ChevronsUpDown aria-hidden="true" className="size-icon-sm" /></TopbarIconButton>
-								<TopbarIconButton label={t("decisions.collapseAll")} onClick={() => folds.setAll(true)}><ChevronsDownUp aria-hidden="true" className="size-icon-sm" /></TopbarIconButton>
-							</>
-						) : null}
 						<ToolbarSearch label={t("decisions.search")} query={draft} onQueryChange={setDraft} inputRef={searchField} />
 					</>
 				)}
@@ -589,7 +514,7 @@ export function DecisionsView({ view, state, callId, query, project, stream, tab
 				onClose={requestCloseTab}
 				fallback={(id) => model.cardById.get(id)?.card.call}
 			/>
-			{/* A decision's tab fills the page. The board stays mounted underneath, so it comes back as it was left. */}
+			{/* A decision's tab fills the page while the list stays mounted. */}
 			{activeTab ? <DecisionPanelSlot host={hosts.get(activeTab)} className="min-h-0 min-w-0 flex-1" /> : null}
 			{needsShown || listMode ? (
 				<div ref={splitContainer} data-decision-needs-container={needsShown ? "" : undefined} hidden={Boolean(activeTab)} className="flex min-h-0 min-w-0 flex-1">
@@ -618,24 +543,6 @@ export function DecisionsView({ view, state, callId, query, project, stream, tab
 							<DecisionPanelSlot host={hosts.get(callId)} className="min-h-0 min-w-0 flex-1 break-words" />
 						</div>
 					) : null}
-				</div>
-			) : null}
-			{!listMode ? (
-				<div hidden={Boolean(activeTab) || needsShown} className="flex min-h-0 min-w-0 flex-1">
-					<ResizablePanelGroup className="min-h-0 flex-1">
-						<ResizablePanel id="decisions-board" minSize="30%">
-							{collection}
-						</ResizablePanel>
-						{callId ? (
-							<>
-								<ResizableHandle />
-								{/* The shell's inspector position: beside the board, never a modal. */}
-								<ResizablePanel id="decision-call" defaultSize="420px" minSize="360px" maxSize="55%">
-									<DecisionPanelSlot host={activeTab || needsShown ? undefined : hosts.get(callId)} className="h-full min-w-0" />
-								</ResizablePanel>
-							</>
-						) : null}
-					</ResizablePanelGroup>
 				</div>
 			) : null}
 			{panelIds.map((id) => {
@@ -671,25 +578,6 @@ export function DecisionsView({ view, state, callId, query, project, stream, tab
 					id,
 				);
 			})}
-			{archive ? (
-				<DecisionArchiveModal
-					key={archive.request}
-					open={archive.open}
-					entries={archiveEntries}
-					scope={archive.scope}
-					onOpen={openFromArchive}
-					onOpenChange={(open) => setArchive((current) => (current ? { ...current, open } : current))}
-					// The dialog has no trigger of its own to return to. Focus goes back to the button
-					// that opened it, or to the chosen decision's card when that button is gone, as it is
-					// when the chosen card is the one that was out of sight.
-					onCloseAutoFocus={(event) => {
-						event.preventDefault();
-						const opener = archiveOpener.current;
-						if (opener?.isConnected) opener.focus();
-						else focusDecision(archiveChosen.current ?? callId ?? "");
-					}}
-				/>
-			) : null}
 			<DiscardDraftDialog
 				open={closing !== undefined}
 				onConfirm={() => {
@@ -719,33 +607,6 @@ export function DecisionsView({ view, state, callId, query, project, stream, tab
 				onConfirm={closeCallNow}
 				onOpenChange={(open) => { if (!open) setClosingCall(undefined); }}
 			/>
-		</div>
-	);
-}
-
-// The skeleton draws the three lanes every board has.
-const SKELETON_LANES = DECISION_LANES.filter((lane) => lane !== "decided");
-
-/** Placeholder cells on the board's own grid, so loading does not reflow. */
-function DecisionsBoardSkeleton({ label }: { label: string }) {
-	return (
-		<div role="status" aria-label={label} className="@container">
-			<div className={DECISION_GRID_CLASS[3]}>
-				<div className="hidden border-b border-border @3xl:block" />
-				{SKELETON_LANES.map((lane) => (
-					<div key={lane} className="border-b border-l border-border px-2.5 py-2"><Skeleton className="h-3 w-20" /></div>
-				))}
-				{[0, 1].map((row) => (
-					<div key={row} className="contents">
-						<div className="hidden border-b border-border px-3 py-2 @3xl:block"><Skeleton className="h-3 w-16" /></div>
-						{SKELETON_LANES.map((lane) => (
-							<div key={lane} className="min-h-10 border-b border-l border-border p-1.5">
-								{row === 0 ? <Skeleton className="h-6 w-full" /> : null}
-							</div>
-						))}
-					</div>
-				))}
-			</div>
 		</div>
 	);
 }
