@@ -1,3 +1,4 @@
+import { AoError } from "../../../../packages/shared/telemetry/ao-error";
 import { useTelemetrySurface } from "../lib/ui-usage-telemetry";
 import { apiErrorException } from "../lib/api-error-exception";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -350,15 +351,15 @@ export function NewChatPage({ projectId, hostId, report }: { projectId: string; 
 		void readTerminalLaunchRequest(hostKey, draftScope, recoveryId).then((request) => {
 			if (!current) return;
 			const loaded = loadChatSessionDraft(draftScope);
-			if (!loaded.ok) throw new Error(t("chat.draft.saveFailed"));
+			if (!loaded.ok) throw new AoError("NEW_TASK_RECOVERY_UNAVAILABLE", t("chat.draft.saveFailed"));
 			if (loaded.draft.composer.delivery?.clientMessageId !== recoveryId) {
 				if (recoveryRequired.current?.hostKey === hostKey && recoveryRequired.current.id === recoveryId) recoveryRequired.current = undefined;
 				setLaunchRevision((revision) => revision + 1);
 				return;
 			}
-			if (!request) throw new Error(t("chat.draft.saveFailed"));
+			if (!request) throw new AoError("NEW_TASK_RECOVERY_UNAVAILABLE", t("chat.draft.saveFailed"));
 			terminalPending.current = request.launch;
-			if (!writePendingLaunch(hostKey, request.launch)) throw new Error(t("chat.draft.saveFailed"));
+			if (!writePendingLaunch(hostKey, request.launch)) throw new AoError("NEW_TASK_RECOVERY_UNAVAILABLE", t("chat.draft.saveFailed"));
 			if (recoveryRequired.current?.hostKey === hostKey && recoveryRequired.current.id === recoveryId) recoveryRequired.current = undefined;
 			setRecoveryProbe({ hostKey, id: recoveryId, failed: false });
 			setLaunchRevision((revision) => revision + 1);
@@ -567,11 +568,11 @@ export function NewChatPage({ projectId, hostId, report }: { projectId: string; 
 		try {
 			if (!saved && !live.terminal && recoveryRequired.current?.hostKey === hostKey && recoveryRequired.current.id === clientMessageId) {
 				live.retry = true;
-				const request = await readTerminalLaunchRequest(hostKey, draftScope, clientMessageId).catch(() => { throw new Error(t("chat.draft.saveFailed")); });
-				if (!request) throw new Error(t("chat.draft.saveFailed"));
+				const request = await readTerminalLaunchRequest(hostKey, draftScope, clientMessageId).catch(() => { throw new AoError("NEW_TASK_RECOVERY_UNAVAILABLE", t("chat.draft.saveFailed")); });
+				if (!request) throw new AoError("NEW_TASK_RECOVERY_UNAVAILABLE", t("chat.draft.saveFailed"));
 				saved = request.launch;
 				terminalPending.current = saved;
-				if (!writePendingLaunch(hostKey, saved)) throw new Error(t("chat.draft.saveFailed"));
+				if (!writePendingLaunch(hostKey, saved)) throw new AoError("NEW_TASK_RECOVERY_UNAVAILABLE", t("chat.draft.saveFailed"));
 				recoveryRequired.current = undefined;
 			}
 			if (saved?.terminal === 1) {
@@ -608,14 +609,14 @@ export function NewChatPage({ projectId, hostId, report }: { projectId: string; 
 			let terminalRequest: DelegateTaskBody | undefined;
 			if (live.terminal) {
 				terminalPending.current = attempt;
-				if (!writePendingLaunch(hostKey, attempt)) throw new Error(t(live.retry ? "chat.draft.saveFailed" : "chat.draft.prepareFailed"));
+				if (!writePendingLaunch(hostKey, attempt)) throw new AoError("NEW_TASK_RECOVERY_UNAVAILABLE", t(live.retry ? "chat.draft.saveFailed" : "chat.draft.prepareFailed"));
 				if (live.retry) {
-					const stored = await readTerminalLaunchRequest(hostKey, draftScope, clientMessageId).catch(() => { throw new Error(t("chat.draft.saveFailed")); });
-					if (!stored || JSON.stringify(stored.launch) !== JSON.stringify(attempt)) throw new Error(t("chat.draft.saveFailed"));
+					const stored = await readTerminalLaunchRequest(hostKey, draftScope, clientMessageId).catch(() => { throw new AoError("NEW_TASK_RECOVERY_UNAVAILABLE", t("chat.draft.saveFailed")); });
+					if (!stored || JSON.stringify(stored.launch) !== JSON.stringify(attempt)) throw new AoError("NEW_TASK_RECOVERY_UNAVAILABLE", t("chat.draft.saveFailed"));
 					terminalRequest = stored.body;
 				}
 				} else if (!writePendingLaunch(hostKey, attempt)) {
-					throw Object.assign(new Error(t(live.retry ? "chat.draft.saveFailed" : "chat.draft.prepareFailed")), { code: "TASK_CREATE_FAILED" });
+					throw new AoError("TASK_CREATE_FAILED", t(live.retry ? "chat.draft.saveFailed" : "chat.draft.prepareFailed"));
 				}
 			// Ultracode is the one saved with the send, so a retry asks for it as the first try did.
 			const launching = launch.launch(settings.ultracode ? withUltracode(text) : text, {
@@ -626,15 +627,15 @@ export function NewChatPage({ projectId, hostId, report }: { projectId: string; 
 						if (live.admitted) return;
 						try {
 							const before = loadChatSessionDraft(draftScope);
-							if (!before.ok || before.draft.composer.delivery?.clientMessageId !== clientMessageId) throw new Error();
+							if (!before.ok || before.draft.composer.delivery?.clientMessageId !== clientMessageId) throw new AoError("NEW_TASK_DELIVERY_CHANGED", "");
 							await pruneTerminalLaunchRequests(hostKey, protectedTerminalIds);
 							await writeTerminalLaunchRequest({ version: 1, hostKey, owner: draftScope, clientMessageId, projectId: target.projectId, launch: attempt, body });
 							const loaded = loadChatSessionDraft(draftScope);
 							if (!loaded.ok || loaded.draft.composer.delivery?.clientMessageId !== clientMessageId ||
 								JSON.stringify(readPendingLaunches()[hostKey]) !== JSON.stringify(attempt) ||
-								targetRef.current.projectId !== target.projectId || targetRef.current.hostId !== target.hostId) throw new Error();
+								targetRef.current.projectId !== target.projectId || targetRef.current.hostId !== target.hostId) throw new AoError("NEW_TASK_DELIVERY_CHANGED", "");
 						} catch {
-							throw new Error(t(live.retry ? "chat.draft.saveFailed" : "chat.draft.prepareFailed"));
+							throw new AoError("NEW_TASK_RECOVERY_UNAVAILABLE", t(live.retry ? "chat.draft.saveFailed" : "chat.draft.prepareFailed"));
 						}
 						live.admitted = true;
 					},
@@ -1021,6 +1022,7 @@ function sendIsUncertain(error: unknown): boolean {
 	if (status !== undefined && (status === 0 || status >= 500)) return true;
 	// A plan's limit has its own message and its Upgrade; any other 429 is retried.
 	if (status === 429) return !(code && PLAN_REFUSAL_CODES.has(code));
+	if (code === "NEW_TASK_RECOVERY_UNAVAILABLE") return true;
 	if (code) return POST_START_ERRORS.has(code);
 	return error.name !== "TaskCreateError";
 }
