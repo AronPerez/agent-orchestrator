@@ -735,6 +735,57 @@ describe("SessionInspector tabs", () => {
 		});
 	});
 
+	it("keeps focus in the goal when its toggle disappears after resizing", () => {
+		let resize: ResizeObserverCallback = () => {};
+		let lines = 5;
+		vi.stubGlobal("ResizeObserver", class {
+			constructor(callback: ResizeObserverCallback) { resize = callback; }
+			observe() {}
+			disconnect() {}
+		});
+		const scroll = vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(() => lines * 16);
+		const client = vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(function (this: Element) {
+			return (this.classList.contains("line-clamp-3") ? Math.min(lines, 3) : lines) * 16;
+		});
+		try {
+			const goal = "Complete the session goal";
+			render(<SessionContractSummary session={{ goal }} />);
+			fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+			screen.getByRole("button", { name: "Show less" }).focus();
+			act(() => { lines = 2; resize([], {} as ResizeObserver); });
+			expect(screen.getByText(goal)).toHaveFocus();
+		} finally {
+			scroll.mockRestore();
+			client.mockRestore();
+			vi.unstubAllGlobals();
+		}
+	});
+
+	it("shows a multiline goal and resets its disclosure when the effective host changes", () => {
+		vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+		const scroll = vi.spyOn(Element.prototype, "scrollHeight", "get").mockReturnValue(112);
+		const client = vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(function (this: Element) {
+			return this.classList.contains("line-clamp-3") ? 48 : 112;
+		});
+		try {
+			const goal = "One\r\nTwo\r\nThree\r\n\r\nFour\r\nFive\r\nSix";
+			const current = session([], { goal });
+			const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+			const content = (hostId: string) => <QueryClientProvider client={queryClient}><TooltipProvider><SessionInspector hostId={hostId} session={current} /></TooltipProvider></QueryClientProvider>;
+			const view = render(content("machine-a"));
+			const text = screen.getByText((_, element) => element?.textContent === goal && element.tagName === "P");
+			expect(text).toHaveClass("whitespace-pre-line", "line-clamp-3");
+			expect(text).not.toHaveAttribute("title");
+			fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+			expect(screen.getByRole("button", { name: "Show less" })).toHaveAttribute("aria-expanded", "true");
+			view.rerender(content("machine-b"));
+			expect(screen.getByRole("button", { name: "Show more" })).toHaveAttribute("aria-expanded", "false");
+		} finally {
+			scroll.mockRestore();
+			client.mockRestore();
+		}
+	});
+
   it("gives an orchestrator Summary and Browser, with its account but no branch", () => {
     renderWithQuery(<SessionInspector orchestrator session={session([], { kind: "orchestrator" })} />);
     expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Summary", "Browser"]);

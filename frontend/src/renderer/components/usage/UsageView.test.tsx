@@ -12,7 +12,9 @@ vi.mock("../nudges/Nudges", () => ({ UsageNudge: () => <p>Usage nudge content</p
 const mocks = vi.hoisted(() => ({
 	report: vi.fn(),
 	reportRefetch: vi.fn(),
-	workspaces: [] as Array<{ id: string; name: string; kind?: string }>,
+	reportState: {} as { data?: unknown; isPlaceholderData?: boolean },
+	spend: vi.fn(),
+	workspaces: [] as Array<{ id: string; name: string; kind?: string; hostId?: string; sessions?: Array<{ id: string }> }>,
 	signInRefresh: vi.fn(),
 	signIns: [] as Array<{ harness: string }>,
 	accountsError: null as Error | null,
@@ -34,7 +36,13 @@ vi.mock("../../hooks/useWorkspaceQuery", () => ({ useWorkspaceQuery: () => ({ da
 vi.mock("../../hooks/useUsageReport", () => ({
 	useUsageReport: (days: number, offset: number, projectId?: string, enabled?: boolean) => {
 		mocks.report(days, offset, projectId, enabled);
-		return { data: undefined, isLoading: false, isFetching: false, error: null, isPlaceholderData: false, refetch: mocks.reportRefetch };
+		return { data: undefined, isLoading: false, isFetching: false, error: null, isPlaceholderData: false, refetch: mocks.reportRefetch, ...mocks.reportState };
+	},
+}));
+vi.mock("./UsageSpend", () => ({
+	UsageSpend: (props: unknown) => {
+		mocks.spend(props);
+		return <p>Spend content</p>;
 	},
 }));
 vi.mock("../../hooks/useAgentAccounts", () => ({
@@ -83,6 +91,8 @@ describe("UsageView", () => {
 	beforeEach(() => {
 		mocks.report.mockReset();
 		mocks.reportRefetch.mockReset();
+		mocks.reportState = {};
+		mocks.spend.mockReset();
 		mocks.workspaces = [{ id: "demo", name: "Demo" }, { id: "web", name: "Web app" }];
 		mocks.signIns = [];
 		mocks.accountsError = null;
@@ -160,6 +170,26 @@ describe("UsageView", () => {
 		await user.click(screen.getByRole("button", { name: "Remove filter Project: Web app" }));
 		expect(mocks.report).toHaveBeenLastCalledWith(7, 0, undefined, true);
 		expect(screen.queryByRole("button", { name: /Remove filter/ })).not.toBeInTheDocument();
+	});
+
+	it("hands spend this computer's sessions and the project its report covers", async () => {
+		const user = userEvent.setup();
+		mocks.workspaces = [
+			{ id: "demo", name: "Demo", sessions: [{ id: "lead" }] },
+			{ id: "web", name: "Web app", sessions: [{ id: "worker" }] },
+			{ id: "demo", name: "Demo", hostId: "h_other", sessions: [{ id: "elsewhere" }] },
+		];
+		mocks.reportState = { data: { since: "2026-12-14T00:00:00Z", until: "2026-12-21T00:00:00Z", rows: [{}] } };
+		renderView({ initialView: "spend" });
+		expect(mocks.spend).toHaveBeenLastCalledWith(expect.objectContaining({ teamSessions: [{ id: "lead" }, { id: "worker" }], projectId: undefined }));
+		await user.click(screen.getByRole("button", { name: "Filter" }));
+		await user.click(await screen.findByRole("menuitemradio", { name: "Web app" }));
+		expect(mocks.spend).toHaveBeenLastCalledWith(expect.objectContaining({ projectId: "web" }));
+
+		// While the filtered report loads, the last one is still on screen, for every project.
+		mocks.reportState = { ...mocks.reportState, isPlaceholderData: true };
+		await user.click(screen.getByRole("button", { name: "Previous period" }));
+		expect(mocks.spend).toHaveBeenLastCalledWith(expect.objectContaining({ projectId: undefined }));
 	});
 
 	it("steps the period back and forward from the toolbar", async () => {

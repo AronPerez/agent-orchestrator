@@ -1,5 +1,5 @@
 import { useMinuteClock } from "@aoagents/product-ui";
-import { useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
+import { type CSSProperties, type KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { ExternalLink, GitBranch } from "@/components/app-icons";
 import type { WorkspaceSession } from "../types/workspace";
@@ -7,47 +7,17 @@ import { formatContractTimeLeft } from "../lib/format-time";
 import { sessionVerificationDisplay, sessionVerificationPresentation } from "../lib/session-verification";
 import { cn } from "../lib/utils";
 import { AppLink } from "./AppLink";
+import { SessionGoal } from "./SessionGoal";
 import { Button } from "./ui/button";
 
 function FleetSessionGoal({ goal, deadline }: { goal: string; deadline?: string }) {
 	const { t } = useTranslation();
 	const now = useMinuteClock(Boolean(deadline));
-	const id = useId();
-	const text = useRef<HTMLParagraphElement>(null);
-	const [open, setOpen] = useState(false);
-	const [cut, setCut] = useState(false);
-	useLayoutEffect(() => {
-		const element = text.current;
-		if (!element) return;
-		const measure = () => {
-			// Measured as if closed, so an open goal notices when it fits.
-			element.classList.add("line-clamp-3");
-			setCut(element.scrollHeight > element.clientHeight + 1);
-			element.classList.toggle("line-clamp-3", !open);
-		};
-		measure();
-		const resized = new ResizeObserver(measure);
-		resized.observe(element);
-		return () => resized.disconnect();
-	}, [goal, open]);
 	const timeLeft = deadline ? formatContractTimeLeft(deadline, now) : "";
 	return (
 		<div className="flex flex-col space-y-2">
 			<h3 className="text-sm font-medium">{t("inspector.goal")}</h3>
-			<p ref={text} id={id} className={cn("break-words text-xs", !open && "line-clamp-3")}>{goal}</p>
-			{cut ? (
-				<Button
-					type="button"
-					variant="quiet"
-					size="xs"
-					className="-ms-2 self-start"
-					aria-expanded={open}
-					aria-controls={id}
-					onClick={() => setOpen(!open)}
-				>
-					{t(open ? "shell.showLess" : "shell.showMore")}
-				</Button>
-			) : null}
+			<SessionGoal goal={goal} className="text-xs" />
 			{timeLeft ? <p className="text-xs text-muted-foreground">{timeLeft}</p> : null}
 		</div>
 	);
