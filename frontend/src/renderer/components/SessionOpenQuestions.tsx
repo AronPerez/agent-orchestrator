@@ -1,6 +1,6 @@
 import { InspectorSection } from "@aoagents/product-ui";
 import { useNavigate } from "@tanstack/react-router";
-import { useId } from "react";
+import { useId, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { useDecisionBoard } from "../hooks/useDecisionInbox";
 import { useDecisionMachine } from "../hooks/useDecisionSessionTarget";
@@ -39,21 +39,23 @@ function OpenQuestion({ call, only }: { call: DecisionCall; only: boolean }) {
 	);
 }
 
-function NeedsYouSection({ calls, host, sessionId }: { calls: [DecisionCall, ...DecisionCall[]]; host: HostId; sessionId: string }) {
+type Frame = (title: string, questions: ReactNode) => ReactNode;
+
+function NeedsYouSection({ calls, frame, host, sessionId }: { calls: [DecisionCall, ...DecisionCall[]]; frame?: Frame; host: HostId; sessionId: string }) {
 	const { t } = useTranslation();
 	const machine = useDecisionMachine(calls[0]);
 	if (machine.kind !== "ready" || machine.host !== host || !findDecisionSession(machine, sessionId)) return null;
+	const questions = calls.map((call) => <OpenQuestion call={call} key={call.id} only={calls.length === 1} />);
+	if (frame) return frame(t("decisions.state.needsYou"), questions);
 	return (
 		<InspectorSection surface={false} title={t("decisions.state.needsYou")}>
-			<ul className="flex flex-col gap-3">
-				{calls.map((call) => <OpenQuestion call={call} key={call.id} only={calls.length === 1} />)}
-			</ul>
+			<ul className="flex flex-col gap-3">{questions}</ul>
 		</InspectorSection>
 	);
 }
 
-export function SessionOpenQuestions({ hostId = LOCAL_HOST, session }: { hostId?: HostId; session: WorkspaceSession }) {
+export function SessionOpenQuestions({ frame, hostId = LOCAL_HOST, session }: { frame?: Frame; hostId?: HostId; session: WorkspaceSession }) {
 	const [first, ...rest] = useSessionCalls(session, hostId);
 	// The machine lookup reads workspace lists, so it waits for a question.
-	return first ? <NeedsYouSection calls={[first, ...rest]} host={hostId} sessionId={session.id} /> : null;
+	return first ? <NeedsYouSection calls={[first, ...rest]} frame={frame} host={hostId} sessionId={session.id} /> : null;
 }

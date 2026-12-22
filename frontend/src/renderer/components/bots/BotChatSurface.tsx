@@ -175,7 +175,7 @@ export function BotChatSurface({ bot, hostId, headerBadge, noHome, panelOpen, on
 				>
 					{inspector.enabled ? inspector.rail : (
 						<aside aria-label={t("orchestratorView.details")} className="h-full min-h-0 overflow-y-auto pt-toolbar">
-							<BotPanel bot={bot} />
+							<BotPanel bot={bot} home={home} hostId={hostId} />
 						</aside>
 					)}
 				</SessionInspectorRail>

@@ -1,5 +1,5 @@
 import { render as renderRaw, screen } from "@testing-library/react";
-import type { ReactElement } from "react";
+import type { ReactElement, ReactNode } from "react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkspaceSession } from "../../types/workspace";
@@ -10,6 +10,9 @@ const { update, replace, checkRepo, sessionsState } = vi.hoisted(() => ({ update
 vi.mock("../../hooks/useRepoSetup", async (importOriginal) => ({
 	...(await importOriginal<typeof import("../../hooks/useRepoSetup")>()),
 	checkRepo,
+}));
+vi.mock("../SessionOpenQuestions", () => ({
+	SessionOpenQuestions: ({ frame }: { frame: (title: string, questions: ReactNode) => ReactNode }) => frame("Needs you", <li>Question?</li>),
 }));
 vi.mock("./BotSessionList", () => ({ BotSessionList: () => <p>sessions</p> }));
 vi.mock("./BotRepoAdder", () => ({
@@ -52,6 +55,15 @@ describe("BotPanel", () => {
 		update.mockReset();
 		replace.mockReset().mockResolvedValue(undefined);
 		checkRepo.mockReset().mockImplementation(async (path: string) => ({ path, name: path.split("/").pop(), ready: true }));
+	});
+
+	it("places the home session question between the name and repos", () => {
+		render(<BotPanel bot={bot} home={{ id: "home-1" } as WorkspaceSession} />);
+		const name = screen.getByRole("textbox", { name: "Name" });
+		const question = screen.getByRole("region", { name: "Needs you" });
+		const repos = screen.getByRole("region", { name: "Repos" });
+		expect(name.compareDocumentPosition(question) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		expect(question.compareDocumentPosition(repos) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 	});
 
 	it("shows no Objective for a project's orchestrator", () => {

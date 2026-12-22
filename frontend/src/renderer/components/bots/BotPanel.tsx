@@ -3,6 +3,8 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { apiErrorMessage } from "../../lib/api-client";
 import { cn } from "../../lib/utils";
+import type { WorkspaceSession } from "../../types/workspace";
+import { SessionOpenQuestions } from "../SessionOpenQuestions";
 import { WorkspaceEntryIcon } from "../WorkspaceEntryIcon";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
@@ -216,7 +218,7 @@ function RoutinesSection() {
  * sessions it started and its repos, each in a rounded box. The workers' PR
  * settings are in bot settings. Every field saves as it changes.
  */
-export function BotPanel({ bot, className }: { bot: BotView; className?: string }) {
+export function BotPanel({ bot, className, home, hostId }: { bot: BotView; className?: string; home?: WorkspaceSession; hostId?: string }) {
 	const { t } = useTranslation();
 	const ops = useBotOps();
 	const sessions = ops.sessions;
@@ -233,6 +235,17 @@ export function BotPanel({ bot, className }: { bot: BotView; className?: string 
 				/>
 				<NameField bot={bot} />
 			</div>
+			{home ? (
+				<SessionOpenQuestions
+					hostId={hostId}
+					session={home}
+					frame={(title, questions) => (
+						<Section id="bot-panel-needs-you" title={title}>
+							<ul className={cn(CARD, "flex flex-col divide-y divide-border *:p-3")}>{questions}</ul>
+						</Section>
+					)}
+				/>
+			) : null}
 			<RoutinesSection />
 			{/* Only once the bot has sessions, or to say they couldn't be read. */}
 			{sessions.data?.length || sessions.failed ? (
