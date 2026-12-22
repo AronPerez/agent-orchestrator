@@ -5,6 +5,7 @@ import { ActivityIndicator, FlatList, Keyboard, Platform, StyleSheet, View, type
 import { useLargeTitle } from "../../../lib/largeTitle";
 import { useTabBarFrost } from "../../../lib/frost";
 import { boardTitle } from "../../../lib/board-tabs";
+import { isArchived } from "../../../lib/agentsView";
 import { FreshnessLine } from "../../../lib/FreshnessLine";
 import { useMachineFreshness } from "../../../lib/useMachineFreshness";
 import { useApp } from "../../../lib/store";
