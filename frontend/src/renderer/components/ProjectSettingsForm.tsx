@@ -403,7 +403,7 @@ function SettingsBody({ project, projectId, hostId, hostConnected, onSaved, onRe
 			onConfirm={() => stopPrompt?.answer(true)}
 			onOpenChange={(open) => { if (!open) stopPrompt?.answer(false); }}
 		/>
-	return <ProjectSettingsEditor refreshOrchestratorDefaults defaultPermissions={(agent) => settings?.harnessDefaults?.[agent]?.permissions} initialValues={initialValues} section={section} disabled={!hostConnected}
+		<ProjectSettingsEditor refreshOrchestratorDefaults defaultPermissions={(agent) => settings?.harnessDefaults?.[agent]?.permissions} initialValues={initialValues} section={section} disabled={!hostConnected}
 		capabilities={{ workflow: !isScratchProject, sessionPrefix: !isScratchProject, sessionPrefixPlaceholder: "orchestrator", intake: intakeVisible, reviewer: !isScratchProject, requiredAgents: true, workersRequestReview: !isScratchProject, workerContracts: !isScratchProject && workerContractsSupported, concurrency: !isScratchProject && concurrencySupported, browserTemporary: !hostId, orchestrator: asOrchestrator, attribution: !isScratchProject && !hostId && !!settings?.commitAttribution }}
 		details={[{ label: t(asOrchestrator ? "settings.orchestrator.path" : "settings.project.path"), value: project.path, href: hostId ? undefined : `file://${encodeURI(project.path)}` }, { label: t("settings.project.repo"), value: project.repo || "—", href: project.repo ? repositoryHref(project.repo) : undefined }]}
 		workspaceRepos={project.kind === "workspace" ? project.workspaceRepos ?? [] : undefined} repository={project.repo}

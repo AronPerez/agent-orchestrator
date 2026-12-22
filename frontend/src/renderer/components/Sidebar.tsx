@@ -1073,6 +1073,7 @@ export const Sidebar = memo(function Sidebar({
 			hiddenWorkspaces: [...projects, ...remoteWorkspaces].filter(isHidden),
 		};
 	}, [hiddenProjectKeys, orderedWorkspaces, remoteWorkspaces]);
+	const hasLocalScratchpad = workspaces.some((workspace) => workspace.kind === STANDALONE_PROJECT_KIND && !workspace.hostId);
 	const standaloneWorkspace = useMemo((): WorkspaceSummary => {
 		const scratchpads = ownScratchpadWorkspaces(workspaces);
 		const local = scratchpads.find((workspace) => workspace.kind === STANDALONE_PROJECT_KIND);
@@ -1504,6 +1505,7 @@ export const Sidebar = memo(function Sidebar({
 						{!workspaceError && !hasProjectRows ? (
 							<ScratchpadSection
 								workspace={standaloneWorkspace}
+								hasLocalScratchpad={hasLocalScratchpad}
 								selection={selection}
 								isCollapsed={isIconRail}
 								// With projects listed, an empty Sessions section is left out;
@@ -1584,6 +1586,7 @@ export const Sidebar = memo(function Sidebar({
 											{!workspaceError ? (
 												<ScratchpadSection
 													workspace={standaloneWorkspace}
+													hasLocalScratchpad={hasLocalScratchpad}
 													level={2}
 													selection={selection}
 													isCollapsed={isIconRail}
@@ -2906,6 +2909,7 @@ function scratchpadSummary(name: string): Pick<WorkspaceSummary, "id" | "name" |
  *  of a project row appended to the project list. */
 function ScratchpadSection({
 	workspace,
+	hasLocalScratchpad,
 	level = 1,
 	selection,
 	isCollapsed,
@@ -2914,6 +2918,7 @@ function ScratchpadSection({
 	onToggle,
 }: {
 	workspace: WorkspaceSummary;
+	hasLocalScratchpad: boolean;
 	level?: number;
 	selection: Selection;
 	isCollapsed: boolean;
@@ -2926,13 +2931,18 @@ function ScratchpadSection({
 	const requestNewTask = useUiStore((state) => state.requestNewTask);
 	const navigate = useNavigate();
 	const router = useRouter({ warn: false });
-	const openStandaloneNewTask = () =>
+	const openStandaloneNewTask = () => {
+		if (!hasLocalScratchpad) {
+			requestNewTask(STANDALONE_WORKSPACE_ID);
+			return;
+		}
 		openNewTask({
 			projectId: STANDALONE_WORKSPACE_ID,
 			isNewChatRoute: router?.state ? isNewChatPathname(router.state.location.pathname) : isNewChatLocation(),
 			navigate,
 			requestNewTask,
 		});
+	};
 	const visibleSessions = useMemo(
 		() => sortedWorkerSessions(workspace.sessions).filter(scratchpadListsSession),
 		[workspace.sessions],
