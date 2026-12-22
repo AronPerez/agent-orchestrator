@@ -103,7 +103,7 @@ export function DecisionInbox({
 								const descriptionId = `decision-${call.id}-option-${optionNumber}`;
 								// The recommended option's button also says why it is recommended.
 								const reasonId = option.recommended && call.recommendWhy ? `${descriptionId}-reason` : undefined;
-								const describedBy = reasonId ? `${descriptionId} ${reasonId}` : descriptionId;
+								const describedBy = [option.consequence ? descriptionId : undefined, reasonId].filter(Boolean).join(" ") || undefined;
 								const noteId = `${descriptionId}-note`;
 								const requiresNote = decisionOptionRequiresNote(call, optionNumber);
 								const note = notes[call.id] ?? "";
@@ -152,7 +152,7 @@ export function DecisionInbox({
 												{option.recommended ? <span className="ml-auto shrink-0 text-caption opacity-75">{t("decisionInbox.recommended")}</span> : null}
 											</Button>
 										)}
-										<p className="mt-1 px-1 text-caption leading-snug text-muted-foreground" id={descriptionId}>{option.consequence}</p>
+										{option.consequence ? <p className="mt-1 px-1 text-caption leading-snug text-muted-foreground" id={descriptionId}>{option.consequence}</p> : null}
 										{option.recommended && call.recommendWhy ? (
 											<p id={reasonId} className="mt-0.5 px-1 text-caption leading-snug text-muted-foreground">{t("decisions.recommendedWithReason", { reason: call.recommendWhy })}</p>
 										) : null}

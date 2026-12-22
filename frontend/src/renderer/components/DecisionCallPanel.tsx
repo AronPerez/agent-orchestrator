@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Trans, useTranslation } from "react-i18next";
-import { ArrowLeft, ChevronDown, ShieldAlert, TriangleAlert } from "@/components/app-icons";
+import { ArrowLeft, Check, ChevronDown, ShieldAlert, TriangleAlert } from "@/components/app-icons";
 import { useDecisionDetail } from "../hooks/useDecisionInbox";
 import { useDecisionMachine } from "../hooks/useDecisionSessionTarget";
 import { apiErrorRequestId } from "../lib/api-client";
@@ -13,6 +13,8 @@ import { decisionSyncKey, fetchDecisionSyncStatus, originFreshness, type Decisio
 import { isWebLink, openLinkInSystemBrowser } from "../lib/external-link-policy";
 import { formatTimeCompact } from "../lib/format-time";
 import { cn } from "../lib/utils";
+import { LOCAL_HOST } from "../lib/hosts";
+import { useSessionLinkNavigation } from "../lib/use-session-link-navigation";
 import { DecisionCallActions, decisionAcceptsAnswer } from "./DecisionCallActions";
 import { DecisionOptionGrid } from "./DecisionOptionGrid";
 import { decisionMachineHost, DecisionSessionChip, DecisionText, shortSessionName } from "./DecisionReference";
@@ -193,6 +195,29 @@ const DECISION_OPEN_STATES = new Set<string>(["needs_you", "in_progress", "decid
 /** A context longer than this, or written in paragraphs, starts cut to its first lines so the choices stay in view. */
 const LONG_CONTEXT = 280;
 
+function ResultEvidence({ projectId, sessionId, path }: { projectId: string; sessionId: string; path: string }) {
+	const { t } = useTranslation();
+	const open = useSessionLinkNavigation(LOCAL_HOST);
+	const href = `ao://sessions/${encodeURIComponent(projectId)}/${encodeURIComponent(sessionId)}/artifacts/${path.split("/").map(encodeURIComponent).join("/")}`;
+	return <Button type="button" size="sm" variant="secondary" onClick={() => open(href)}>{t("verification.viewEvidence")}</Button>;
+}
+
+function ResultRows({ call, machine, currentId }: { call: DecisionCall; machine: DecisionMachine; currentId: string }) {
+	const { t } = useTranslation();
+	const result = call.result!;
+	const target = decisionSessionTarget(machine, result.sessionId);
+	const evidenceAvailable = target.kind === "open" && target.host === LOCAL_HOST && Boolean(result.evidence);
+	const commits = (repositories: typeof result.repositories) => !repositories?.length ? t("activity.unknown") : repositories.map((repo) => (
+		<span className="block" key={repo.name}>{repositories.length > 1 ? `${repo.name === "__root__" ? t("settings.cloudProject.mainRepository") : repo.name} ` : ""}{repo.commit.slice(0, 7)}</span>
+	));
+	return <div className="flex flex-col gap-2 rounded-lg border border-border bg-card p-3 text-control">
+		<div className="grid grid-cols-2 gap-2"><span className="text-muted-foreground">{t("decisions.detailSession")}</span><span>{result.sessionName}</span></div>
+		<div className="grid grid-cols-2 gap-2"><span className="text-muted-foreground">{t("decisions.result.reviewedHead")}</span><span className="font-mono">{commits(result.repositories)}</span></div>
+		{result.freshness !== "current" ? <div id={currentId} className="grid grid-cols-2 gap-2"><span className="text-muted-foreground">{t("decisions.result.current")}</span><span className="flex items-start gap-1"><TriangleAlert aria-hidden="true" className="size-icon-sm shrink-0 text-warning" /><span>{commits(result.currentRepositories)}</span></span></div> : null}
+		{result.verificationState === "passed" ? <><div className="grid grid-cols-2 gap-2"><span className="text-muted-foreground">{t("decisions.result.verification")}</span><span className="flex flex-wrap items-center gap-2"><Check aria-hidden="true" className="size-icon-sm text-success" />{t("verification.verified")}{evidenceAvailable && target.kind === "open" && result.evidence ? <ResultEvidence projectId={target.projectId} sessionId={result.sessionId} path={result.evidence} /> : <Button type="button" size="sm" variant="secondary" disabled>{t("verification.viewEvidence")}</Button>}</span></div>{!evidenceAvailable ? <span className="text-xs text-muted-foreground">{t("decisions.result.artifactUnavailable")}</span> : null}</> : null}
+	</div>;
+}
+
 /** The context, cut to three lines when long. Details appears only while lines are really hidden at this width. */
 function DecisionContext({ text, parts, machine, open, onOpenChange }: { text: string; parts: readonly DecisionTextPart[]; machine: DecisionMachine; open: boolean; onOpenChange: (open: boolean) => void }) {
 	const { t } = useTranslation();
@@ -258,6 +283,7 @@ function DecisionCallDetail({ call, history, layout, position, onRecheck, onAnsw
 		onHeadingFocused?.();
 	}, [autoFocusHeading, onHeadingFocused]);
 	const historyId = useId();
+	const currentResultId = useId();
 	const [historyOpen, setHistoryOpen] = useState(false);
 	const [detailsOpen, setDetailsOpen] = useState(false);
 	// Held here because the review takes the context off the page and Back brings it back.
@@ -291,7 +317,7 @@ function DecisionCallDetail({ call, history, layout, position, onRecheck, onAnsw
 	const recommended = call.options.find((option) => option.recommended);
 	// The recommendation leads only while the question is open; once answered, the pick does.
 	const awaitsAnswer = call.state === "needs_you" || call.state === "dismissed";
-	const reviewsChoice = reviewFirstAnswer && call.state === "needs_you" && !call.standingEntryId;
+	const reviewsChoice = reviewFirstAnswer && call.state === "needs_you" && (!call.standingEntryId || call.delivery === "outdated");
 	const recipientEnded = recipient.kind === "missing" || (recipient.kind === "open" && recipient.terminated);
 	const savedDelivery = reviewFirstAnswer && decisionAnswerStands(call)
 		? savedDeliveryText(call, { sync: syncStatus, machine: machineName(call.hostId), recipientAlive: decisionSessionAlive(machine, call.ownerSessionId), locale: i18n.language }, t)
@@ -303,9 +329,11 @@ function DecisionCallDetail({ call, history, layout, position, onRecheck, onAnsw
 	const contextWithChoices = reviewsChoice || showsSaved;
 	const affected = call.state === "needs_you" && !call.standingEntryId ? affectedSessions : undefined;
 	const impacted = affected?.some((session) => session.id !== call.ownerSessionId) ? affected : undefined;
-	const context = call.context || impacted ? (
-		<div className="relative">
+	const context = call.context || impacted || call.result || call.delivery === "outdated" ? (
+		<div className="relative flex flex-col gap-3">
 			{call.context ? <DecisionContext key={call.id} text={call.context} parts={contextParts} machine={machine} open={openContext === call.id} onOpenChange={(open) => setOpenContext(open ? call.id : undefined)} /> : null}
+			{call.delivery === "outdated" ? <p className="border-l-2 border-border pl-3 text-control text-muted-foreground">{t("decisions.result.answered", { choice: call.chosenLabel || call.options[(call.option ?? 0) - 1]?.label || "" })}</p> : null}
+			{call.result ? <ResultRows call={call} machine={machine} currentId={currentResultId} /> : null}
 			{impacted ? <p className={cn("text-xs whitespace-nowrap text-muted-foreground", call.context && "absolute top-full")}>{t("decisions.sessionsAffected", { count: impacted.length })}</p> : null}
 		</div>
 	) : null;
@@ -320,6 +348,7 @@ function DecisionCallDetail({ call, history, layout, position, onRecheck, onAnsw
 				page && "max-w-3xl decision-wide:max-w-272",
 			)}>
 				<header className="flex min-w-0 flex-col gap-1.5 decision-wide:col-start-1 decision-wide:row-start-1">
+					{call.delivery === "outdated" && call.resultOutdatedReason ? <p className="flex items-start gap-1.5 text-control"><TriangleAlert aria-hidden="true" className="size-icon-sm shrink-0 text-warning" />{t(`decisions.result.${call.resultOutdatedReason}`)}</p> : null}
 					<div className="flex items-baseline justify-between gap-3">
 						<h2 ref={headingRef} tabIndex={-1} className="min-w-0 break-words text-heading-sm font-semibold leading-snug text-foreground decision-wide:text-heading">{call.title}</h2>
 						{position ? (
@@ -402,7 +431,7 @@ function DecisionCallDetail({ call, history, layout, position, onRecheck, onAnsw
 							{call.outcomeLink ? <SafeLink url={call.outcomeLink}>{call.outcomeLink}</SafeLink> : null}
 						</section>
 					) : null}
-					<DecisionCallActions call={call} onRecheck={onRecheck} onAnswered={onAnswered} onward={onward} navigationKey={navigationKey} reviewFirstAnswer={reviewFirstAnswer} intro={contextWithChoices ? context : null} machineLabel={machineName(call.hostId)} detailsOpen={detailsOpen} recipientEnded={recipientEnded} savedDelivery={savedDelivery} />
+					<DecisionCallActions call={call} onRecheck={onRecheck} onAnswered={onAnswered} onward={onward} navigationKey={navigationKey} reviewFirstAnswer={reviewFirstAnswer} intro={contextWithChoices ? context : null} machineLabel={machineName(call.hostId)} detailsOpen={detailsOpen} recipientEnded={recipientEnded} savedDelivery={savedDelivery} resultCurrentId={currentResultId} />
 				</div>
 				<section className="flex min-w-0 flex-col gap-2 border-t border-border pt-2 decision-wide:col-start-1 decision-wide:row-start-3">
 					<h3>

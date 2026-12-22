@@ -36,6 +36,7 @@ export function DecisionOptionGrid({
 	recommendWhy,
 	recommendWhyShown = true,
 	review = false,
+	blockedDescriptionId,
 }: {
 	options: readonly DecisionOption[];
 	/** One-based position of the standing or final pick. It stays marked while the options can be chosen again. */
@@ -55,6 +56,7 @@ export function DecisionOptionGrid({
 	recommendWhyShown?: boolean;
 	/** Choosing opens a review step instead of answering, and the buttons say so. */
 	review?: boolean;
+	blockedDescriptionId?: string;
 }) {
 	const { t } = useTranslation();
 	const id = useId();
@@ -105,7 +107,7 @@ export function DecisionOptionGrid({
 								aria-busy={sending || undefined}
 								aria-label={t(review ? (option.recommended ? "decisions.reviewOptionRecommended" : "decisions.reviewOption") : "decisions.chooseOption", { option: option.label })}
 								// Two options may share a label; what each leads to tells them apart.
-								aria-describedby={[consequenceId, reasonId].filter(Boolean).join(" ") || undefined}
+								aria-describedby={[consequenceId, reasonId, blocked?.has(position) ? blockedDescriptionId : undefined].filter(Boolean).join(" ") || undefined}
 								onClick={onFirstClick(() => onChoose(position))}
 							>
 								{sending ? <LoaderCircle aria-hidden="true" className="size-icon-sm animate-spin motion-reduce:animate-none" /> : null}

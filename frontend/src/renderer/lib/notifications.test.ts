@@ -46,6 +46,7 @@ import {
 	applyResolvedNotification,
 	clearAllNotifications,
 	claimDecisionToast,
+	announceDecisionToast,
 	createNotificationsTransport,
 	decisionAlertStateByCall,
 	decisionUnreadDuplicates,
@@ -1069,6 +1070,42 @@ describe("decision alert grouping", () => {
 		expect(claimDecisionToast("dec_claim")).toBe(true);
 		expect(claimDecisionToast("dec_claim")).toBe(false);
 		expect(claimDecisionToast("dec_other")).toBe(true);
+	});
+
+	it("announces each returned answer once across concurrent computers and replays", async () => {
+		const show = vi.fn();
+		let standingEntryId = "";
+		const lookup = vi.fn(async () => standingEntryId ? { state: "needs_you" as const, delivery: "outdated" as const, standingEntryId } : { state: "needs_you" as const });
+		const first = announceDecisionToast("dec_returns", lookup, show);
+		expect(show).toHaveBeenCalledTimes(1);
+		await first;
+		standingEntryId = "answer-1";
+		await Promise.all([announceDecisionToast("dec_returns", lookup, show), announceDecisionToast("dec_returns", lookup, show)]);
+		expect(show).toHaveBeenCalledTimes(2);
+		await announceDecisionToast("dec_returns", lookup, show);
+		expect(show).toHaveBeenCalledTimes(2);
+		standingEntryId = "answer-2";
+		await announceDecisionToast("dec_returns", lookup, show);
+		expect(show).toHaveBeenCalledTimes(3);
+	});
+
+	it("does not repeat a returned question first seen after startup", async () => {
+		const show = vi.fn();
+		const lookup = async () => ({ state: "needs_you" as const, delivery: "outdated" as const, standingEntryId: "answer-1" });
+		await Promise.all([announceDecisionToast("dec_start_return", lookup, show), announceDecisionToast("dec_start_return", lookup, show)]);
+		expect(show).toHaveBeenCalledTimes(1);
+	});
+
+	it("suppresses a possibly duplicate return after the initial lookup fails", async () => {
+		const show = vi.fn();
+		const failure = async () => { throw new Error("offline"); };
+		const returned = (standingEntryId: string) => async () => ({ state: "needs_you" as const, delivery: "outdated" as const, standingEntryId });
+		await announceDecisionToast("dec_lookup_failure", failure, show);
+		await announceDecisionToast("dec_lookup_failure", failure, show);
+		await announceDecisionToast("dec_lookup_failure", returned("answer-1"), show);
+		expect(show).toHaveBeenCalledTimes(1);
+		await announceDecisionToast("dec_lookup_failure", returned("answer-2"), show);
+		expect(show).toHaveBeenCalledTimes(2);
 	});
 
 	it("counts an open decision alert as unresolved in the caches", () => {

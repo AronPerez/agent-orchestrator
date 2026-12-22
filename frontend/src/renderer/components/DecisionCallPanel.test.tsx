@@ -1470,6 +1470,49 @@ describe("DecisionCallPanel", () => {
 				: path === "/api/v1/decisions/{id}" ? { data: { call: next, history }, response: { status: 200 } } : { data: { calls: [] }, response: { status: 200 } }));
 		};
 
+		it("shows the reviewed and current heads and prevents accepting an outdated result", async () => {
+			serve({ ...waiting, options: [{ label: "Accept result", consequence: "Accepting this result won’t merge it." }, { label: "Request changes", consequence: "" }], result: { sessionId: "w-5512", sessionName: "Builder", reportId: "report-1", workspaceRevision: "revision-1", repositories: [{ name: "__root__", commit: "abc1234" }], currentRepositories: [{ name: "__root__", commit: "def5678" }], freshness: "outdated" } });
+			review();
+			expect(await screen.findByText("Reviewed head")).toBeInTheDocument();
+			expect(screen.getByText("abc1234")).toBeInTheDocument();
+			expect(screen.getByText("def5678")).toBeInTheDocument();
+			expect(screen.getByRole("button", { name: "Review Accept result" })).toBeDisabled();
+			expect(screen.getByRole("button", { name: "Review Request changes" })).toBeEnabled();
+			expect(screen.getByRole("button", { name: "Review Accept result" })).toHaveAccessibleDescription(/Current.*def5678/);
+		});
+
+		it("reopens a returned question without treating its earlier answer as current", async () => {
+			const returned: DecisionCall = { ...waiting, standingEntryId: "answer-1", delivery: "outdated", resultOutdatedReason: "not_seen", choice: "option", option: 1, chosenLabel: "Accept result", options: [{ label: "Accept result", consequence: "Accepting this result won't merge it." }, { label: "Request changes", consequence: "" }], result: { sessionId: "w-5512", sessionName: "Builder", reportId: "report-1", workspaceRevision: "revision-1", repositories: [{ name: "__root__", commit: "abc1234" }], freshness: "current" } };
+			const sessions = [{ id: "w-5512" }, { id: "w-2", waitingOn: { sessionId: "w-5512", reportId: "r1", since: "2026-01-01" } }];
+			sessionMachine.current = { kind: "ready", host: "h_a", workspaces: [{ id: "cloud", sessions }] };
+			serve(returned);
+			review();
+			expect(await screen.findByText("You accepted this on a computer that could not show the result.")).toBeInTheDocument();
+			expect(screen.getByText("Answered: Accept result")).toBeInTheDocument();
+			expect(screen.queryByText(/sessions affected/)).not.toBeInTheDocument();
+			await userEvent.click(screen.getByRole("button", { name: "Review Accept result" }));
+			await userEvent.click(screen.getByRole("button", { name: "Send to worker 5512" }));
+			await vi.waitFor(() => expect(postMock).toHaveBeenCalledWith("/api/v1/decisions/{id}/answer", expect.objectContaining({ body: { choice: "option", option: 1, onlyWhileNeedsYou: true, seenResultRevision: "revision-1" } })));
+		});
+
+		it("refreshes a refused result and preserves the unsent note", async () => {
+			const result: NonNullable<DecisionCall["result"]> = { sessionId: "w-5512", sessionName: "Builder", reportId: "report-1", workspaceRevision: "revision-1", repositories: [{ name: "__root__", commit: "abc1234" }], freshness: "current" };
+			const asked: DecisionCall = { ...waiting, options: [{ label: "Accept result", consequence: "Accepting this result won't merge it." }, { label: "Request changes", consequence: "" }], result };
+			serve(asked);
+			review();
+			await userEvent.click(await screen.findByRole("button", { name: "Review Accept result" }));
+			await userEvent.click(screen.getByRole("button", { name: "Add a note (optional)" }));
+			await userEvent.type(screen.getByLabelText("Note for the session (optional)"), "Please check again");
+			postMock.mockResolvedValue({ error: { code: "DECISION_RESULT_OUTDATED", message: "The result changed after you accepted it." }, response: { status: 409 } });
+			serve({ ...asked, result: { ...result, freshness: "outdated", currentRepositories: [{ name: "__root__", commit: "def5678" }] } });
+			await userEvent.click(screen.getByRole("button", { name: "Send to worker 5512" }));
+			expect(await screen.findByRole("alert")).toHaveTextContent("Save failed");
+			expect(await screen.findByRole("button", { name: "Review Accept result" })).toBeDisabled();
+			await userEvent.click(screen.getByRole("button", { name: "Review Request changes" }));
+			expect(screen.getByLabelText("Note for the session (optional)")).toHaveValue("Please check again");
+			expect(screen.queryByText("Answered: Accept result")).not.toBeInTheDocument();
+		});
+
 		it("shows affected sessions under the context and in request details until an answer is saved", async () => {
 			const sessions = [
 				{ id: "w-5512", title: "Fix <b>login</b> & more", waitingOn: { sessionId: "w-2", reportId: "r1", note: "Owner note must not appear", since: "2026-01-01" } },
