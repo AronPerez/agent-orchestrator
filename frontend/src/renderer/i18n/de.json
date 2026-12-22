@@ -2134,6 +2134,7 @@
 	"decisions.history": "Verlauf",
 	"decisions.updating": "Wird aktualisiert",
 	"decisions.history.raised": "Gestellt",
+	"decisions.history.raisedBy": "Gestellt von {{session}}",
 	"decisions.history.answered": "Beantwortet: {{choice}}",
 	"decisions.history.dismissed": "Verworfen",
 	"decisions.history.outcome": "Ergebnis: {{text}}",

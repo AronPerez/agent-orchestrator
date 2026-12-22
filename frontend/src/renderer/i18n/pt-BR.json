@@ -2178,6 +2178,7 @@
 	"decisions.history": "Histórico",
 	"decisions.updating": "Atualizando",
 	"decisions.history.raised": "Levantada",
+	"decisions.history.raisedBy": "Levantada por {{session}}",
 	"decisions.history.answered": "Respondida: {{choice}}",
 	"decisions.history.dismissed": "Descartada",
 	"decisions.history.outcome": "Resultado: {{text}}",

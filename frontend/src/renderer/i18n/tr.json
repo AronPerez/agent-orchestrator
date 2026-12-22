@@ -2083,6 +2083,7 @@
 	"decisions.history": "Geçmiş",
 	"decisions.updating": "Güncelleniyor",
 	"decisions.history.raised": "Açıldı",
+	"decisions.history.raisedBy": "{{session}} tarafından açıldı",
 	"decisions.history.answered": "Yanıtlandı: {{choice}}",
 	"decisions.history.dismissed": "Reddedildi",
 	"decisions.history.outcome": "Sonuç: {{text}}",

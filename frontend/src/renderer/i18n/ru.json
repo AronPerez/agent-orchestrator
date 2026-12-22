@@ -2128,6 +2128,7 @@
 	"decisions.history": "История",
 	"decisions.updating": "Обновление",
 	"decisions.history.raised": "Запрошено",
+	"decisions.history.raisedBy": "Запрошено: {{session}}",
 	"decisions.history.answered": "Ответ: {{choice}}",
 	"decisions.history.dismissed": "Отклонено",
 	"decisions.history.outcome": "Итог: {{text}}",

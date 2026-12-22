@@ -2122,6 +2122,7 @@
 	"decisions.history": "History",
 	"decisions.updating": "Updating",
 	"decisions.history.raised": "Raised",
+	"decisions.history.raisedBy": "Raised by {{session}}",
 	"decisions.history.answered": "Answered: {{choice}}",
 	"decisions.history.dismissed": "Dismissed",
 	"decisions.history.outcome": "Outcome: {{text}}",

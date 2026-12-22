@@ -2178,6 +2178,7 @@
 	"decisions.history": "Historique",
 	"decisions.updating": "Mise à jour",
 	"decisions.history.raised": "Soumise",
+	"decisions.history.raisedBy": "Soumise par {{session}}",
 	"decisions.history.answered": "Répondue : {{choice}}",
 	"decisions.history.dismissed": "Écartée",
 	"decisions.history.outcome": "Résultat : {{text}}",
