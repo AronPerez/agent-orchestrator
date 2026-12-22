@@ -74,3 +74,9 @@ It compares this computer's history with your linked machines' to find where the
 - This computer's links are removed. Add them again with `ao decision link add`. Machines that link to this computer, phones paired with it and other desktops' saved entries for it must connect again.
 
 Decision sync stays off on this computer from the moment you confirm until the restart finishes. `ao decision identity status` shows where a repair stands. A machine running an older Orchestrator keeps the identity stopped until it is updated.
+
+### Results waiting for your answer
+
+While a finished session's result is waiting for an answer, or its answer is waiting to be delivered, update a copied installation before it syncs and repair its identity before answering. If repair is not yet available, leave the result unanswered. Don't go back to an older app on the machine that owns the session while a result or its answer is waiting. Older apps still show these questions, and an older app that owns the session can deliver **Accept** without checking whether the work has changed.
+
+An older app on a normally linked machine can show the question, but if it does not understand result questions, the updated owner rejects its **Accept** answer as outdated without delivering it. Submit **Accept** again from an updated app. Only the **Accept** button is checked against the result version; typed answers are not checked.
