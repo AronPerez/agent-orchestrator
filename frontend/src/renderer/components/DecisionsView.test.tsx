@@ -16,6 +16,7 @@ vi.mock("./PageTopbar", () => ({
 
 import { useDecisionBoard } from "../hooks/useDecisionInbox";
 import { TooltipProvider } from "./ui/tooltip";
+import { DECISION_NEEDS_LIST_HIDDEN_STORAGE_KEY } from "../lib/decision-needs-list";
 import { DECISION_TABS_HELD_MAX, DECISION_TABS_STORAGE_KEY } from "../lib/decision-tabs";
 import { DECISION_RECEIPT_MS } from "./DecisionCallActions";
 import { DecisionsView } from "./DecisionsView";
@@ -632,6 +633,25 @@ describe("DecisionsView", () => {
 				view.rerender(<QueryClientProvider client={clientOf(view)}><TooltipProvider><DecisionsView view="needs" /></TooltipProvider></QueryClientProvider>);
 				expect(screen.getByRole("button", { name: "List" })).toHaveFocus();
 			} finally { vi.unstubAllGlobals(); }
+		});
+
+		it("says a refresh failed while the list is hidden, once, with a retry", async () => {
+			window.localStorage.setItem(DECISION_NEEDS_LIST_HIDDEN_STORAGE_KEY, "1");
+			answer(board([oldest, middle]), { dec_1: oldest, dec_2: middle });
+			const view = renderView(<DecisionsView view="needs" callId="dec_1" />);
+			await screen.findByRole("heading", { name: "Question dec_1" });
+			expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+			getMock.mockImplementation((path: string) => Promise.resolve(path === "/api/v1/decisions/board"
+				? { error: { code: "BOARD_FAILED", message: "Refresh failed" }, response: { status: 500 } }
+				: { data: { call: oldest, history: [] }, response: { status: 200 } }));
+			await act(() => clientOf(view).invalidateQueries({ queryKey: decisionKeys.board() }));
+			expect(await screen.findByRole("alert")).toHaveTextContent("Refresh failed");
+			await userEvent.click(screen.getByRole("button", { name: "Show decision list" }));
+			expect(screen.getAllByRole("alert")).toHaveLength(1);
+			await userEvent.click(screen.getByRole("button", { name: "Hide decision list" }));
+			answer(board([oldest, middle]), { dec_1: oldest, dec_2: middle });
+			await userEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "Retry" }));
+			await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
 		});
 
 		it("keeps retry and close available when the compact list and detail both fail", async () => {

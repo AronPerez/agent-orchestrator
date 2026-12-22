@@ -5,14 +5,34 @@ type ResizableConstraint = number | (() => number);
 /** How far one arrow key moves the edge. */
 const KEYBOARD_STEP_PX = 24;
 
-/** Runs a storage call. Best effort, a failure is let go: the width still holds for this visit. */
-function withStorage<T>(bestEffort: boolean, call: () => T): T | undefined {
-	if (!bestEffort) return call();
+/**
+ * The best-effort widths last set in this visit, and whether this computer saved
+ * them. One it could not save, or cannot read back, holds until the app closes.
+ */
+const visitWidths = new Map<string, { width: number | undefined; saved: boolean }>();
+
+function readWidth(storageKey: string, bestEffort: boolean): number {
+	const held = bestEffort ? visitWidths.get(storageKey) : undefined;
+	if (held && !held.saved) return Number(held.width);
 	try {
-		return call();
-	} catch {
-		return undefined;
+		return Number(window.localStorage.getItem(storageKey));
+	} catch (error) {
+		if (!bestEffort) throw error;
+		return Number(held?.width);
 	}
+}
+
+/** Saves the width; without one, forgets the saved width. */
+function writeWidth(storageKey: string, width: number | undefined, bestEffort: boolean) {
+	let saved = false;
+	try {
+		if (width === undefined) window.localStorage.removeItem(storageKey);
+		else window.localStorage.setItem(storageKey, String(width));
+		saved = true;
+	} catch (error) {
+		if (!bestEffort) throw error;
+	}
+	if (bestEffort) visitWidths.set(storageKey, { width, saved });
 }
 
 interface UseResizableOptions {
@@ -47,7 +67,10 @@ interface UseResizableOptions {
 	 * resizes count: a sibling panel's spring must not resize this one per frame.
 	 */
 	reclampOnWindowResize?: boolean;
-	/** Resize as usual when this computer cannot read or save the width, instead of throwing. */
+	/**
+	 * Resize as usual when this computer cannot read or save the width, instead of
+	 * throwing. The width then lasts until the app closes.
+	 */
 	bestEffortStorage?: boolean;
 	/** Pointer movement needed before a collapsed rail drag expands. */
 	expandDragThreshold?: number;
@@ -138,7 +161,7 @@ export function useResizable({
 
 	const save = useCallback(() => {
 		preferredWidthRef.current = widthRef.current;
-		withStorage(bestEffortStorage, () => window.localStorage.setItem(storageKey, String(widthRef.current)));
+		writeWidth(storageKey, widthRef.current, bestEffortStorage);
 	}, [bestEffortStorage, storageKey]);
 
 	const applyOnFrame = useCallback(
@@ -168,7 +191,7 @@ export function useResizable({
 	// Restore persisted width before first paint so the sidebar does not appear
 	// at the default width on reload and then jump/animate to the stored width.
 	useLayoutEffect(() => {
-		const saved = Number(withStorage(bestEffortStorage, () => window.localStorage.getItem(storageKey)));
+		const saved = readWidth(storageKey, bestEffortStorage);
 		const restored = Number.isFinite(saved) && saved > 0 ? saved : defaultWidth;
 		preferredWidthRef.current = restored === undefined || restoreMin === undefined ? restored : Math.max(restoreMin, restored);
 		if (preferredWidthRef.current === undefined) clear();
@@ -307,10 +330,14 @@ export function useResizable({
 		[applyOnFrame, edge, expandDragThreshold, flushPending, minValue, onExpand, reclamp, save],
 	);
 
-	/** Arrow keys move a focused handle, within the same limits as a drag. */
+	/**
+	 * Arrow keys move a focused handle, within the same limits as a drag. With Alt,
+	 * Control or Command they belong to the browser and the app (Alt+Left is Back).
+	 */
 	const onKeyDown = useCallback(
 		(event: React.KeyboardEvent<HTMLElement>) => {
 			if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+			if (event.altKey || event.ctrlKey || event.metaKey) return;
 			event.preventDefault();
 			const grows = (event.key === "ArrowRight") === (edge === "right");
 			const width = currentWidth();
@@ -329,10 +356,7 @@ export function useResizable({
 		preferredWidthRef.current = defaultWidth;
 		if (defaultWidth === undefined) clear();
 		else apply(defaultWidth);
-		withStorage(bestEffortStorage, () => {
-			if (defaultWidth === undefined) window.localStorage.removeItem(storageKey);
-			else window.localStorage.setItem(storageKey, String(defaultWidth));
-		});
+		writeWidth(storageKey, defaultWidth, bestEffortStorage);
 	}, [apply, bestEffortStorage, clear, defaultWidth, storageKey]);
 
 	return { onKeyDown, onPointerDown, onCollapsedPointerDown, onDoubleClick, reclamp };
