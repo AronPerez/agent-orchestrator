@@ -152,8 +152,15 @@ func (m *Manager) NotifyRecord(ctx context.Context, intent Intent) (domain.Notif
 	defer m.barrier.Unlock()
 	var created domain.NotificationRecord
 	var inserted bool
+	var removed *domain.NotificationRecord
 	if !intent.BotOnly {
-		created, inserted, err = m.store.CreateNotification(ctx, rec)
+		if store, ok := m.store.(interface {
+			CreateDecisionNotificationWithReplacement(context.Context, domain.NotificationRecord) (domain.NotificationRecord, *domain.NotificationRecord, bool, error)
+		}); ok && rec.Type.TargetsDecision() {
+			created, removed, inserted, err = store.CreateDecisionNotificationWithReplacement(ctx, rec)
+		} else {
+			created, inserted, err = m.store.CreateNotification(ctx, rec)
+		}
 		if err != nil {
 			return domain.NotificationRecord{}, false, errors.Errorf("notify store: %w", err)
 		}
@@ -164,6 +171,11 @@ func (m *Manager) NotifyRecord(ctx context.Context, intent Intent) (domain.Notif
 			m.onRepeat(rec)
 		}
 		return rec, false, nil
+	}
+	if removed != nil && m.publisher != nil {
+		if err := m.publisher.Publish(ctx, domain.NotificationEvent{Kind: domain.NotificationDeleted, Record: *removed}); err != nil {
+			return created, true, errors.Errorf("notify publish deletion: %w", err)
+		}
 	}
 	if intent.InitiallyRead {
 		return rec, true, nil

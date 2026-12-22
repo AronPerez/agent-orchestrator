@@ -189,6 +189,32 @@ func (q *Queries) CreateNotification(ctx context.Context, arg CreateNotification
 	return i, err
 }
 
+const deleteDecisionNotificationForReplacement = `-- name: DeleteDecisionNotificationForReplacement :one
+DELETE FROM notifications WHERE decision_call_id = ? RETURNING id, session_id, project_id, pr_url, type, title, body, status, created_at, resolved_at, dismissed_at, source_key, decision_call_id, decision_origin_host_id
+`
+
+func (q *Queries) DeleteDecisionNotificationForReplacement(ctx context.Context, decisionCallID string) (Notification, error) {
+	row := q.db.QueryRowContext(ctx, deleteDecisionNotificationForReplacement, decisionCallID)
+	var i Notification
+	err := row.Scan(
+		&i.ID,
+		&i.SessionID,
+		&i.ProjectID,
+		&i.PRURL,
+		&i.Type,
+		&i.Title,
+		&i.Body,
+		&i.Status,
+		&i.CreatedAt,
+		&i.ResolvedAt,
+		&i.DismissedAt,
+		&i.SourceKey,
+		&i.DecisionCallID,
+		&i.DecisionOriginHostID,
+	)
+	return i, err
+}
+
 const deleteDismissedDecisionNotificationsByCall = `-- name: DeleteDismissedDecisionNotificationsByCall :execrows
 DELETE FROM notifications
 WHERE decision_call_id = ?1

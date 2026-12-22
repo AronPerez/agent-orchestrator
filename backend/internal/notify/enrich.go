@@ -158,13 +158,21 @@ func enrichDecision(intent Intent) (domain.NotificationRecord, error) {
 	if stream := oneLine(intent.DecisionStreamName); stream != "" {
 		title += " · " + stream
 	}
+	sourceKey := strings.TrimSpace(intent.SourceKey)
+	defaultKey := DecisionSourceKey(callID)
+	if sourceKey == "" {
+		sourceKey = defaultKey
+	}
+	if sourceKey != defaultKey && (!strings.HasPrefix(sourceKey, defaultKey+":") || len(sourceKey) == len(defaultKey)+1) {
+		return domain.NotificationRecord{}, domain.ErrInvalidNotificationRecord
+	}
 	rec := domain.NotificationRecord{
 		Type:                 intent.Type,
 		Title:                title,
 		Body:                 body,
 		Status:               domain.NotificationUnread,
 		CreatedAt:            intent.CreatedAt,
-		SourceKey:            DecisionSourceKey(callID),
+		SourceKey:            sourceKey,
 		DecisionCallID:       callID,
 		DecisionOriginHostID: origin,
 	}

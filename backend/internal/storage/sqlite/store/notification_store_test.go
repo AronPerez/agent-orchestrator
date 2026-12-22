@@ -7,7 +7,9 @@ import (
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/notify"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
+	decisionservice "github.com/aoagents/agent-orchestrator/backend/internal/service/decision"
 )
 
 func TestNotificationStore_InsertListAndDedupe(t *testing.T) {
@@ -1190,5 +1192,215 @@ func TestNotificationStore_RevampOffDismissesSessionReplies(t *testing.T) {
 	}
 	if unread, err := s.CountUnreadNotifications(ctx, ""); err != nil || unread != 1 {
 		t.Fatalf("unread = %d, %v; want 1", unread, err)
+	}
+}
+
+func TestNotificationStore_ReturnedDecisionReplacesPreviousRow(t *testing.T) {
+	for _, previous := range []string{"resolved", "open", "dismissed"} {
+		t.Run(previous, func(t *testing.T) {
+			s := newTestStore(t)
+			ctx := context.Background()
+			at := time.Unix(1000000, 0).UTC()
+			appendDecision(t, s, decisionRaised("raised", "h_a", "dec_return", "w-1", "", "", at), at)
+			original := decisionNotificationRecord("ntf_original", "dec_return", at)
+			if _, ok, err := s.CreateNotification(ctx, original); err != nil || !ok {
+				t.Fatalf("initial: %v %v", ok, err)
+			}
+			appendDecision(t, s, decisionAnswered("answer1", "h_a", "dec_return", 1, at.Add(time.Second)), at.Add(time.Second))
+			switch previous {
+			case "resolved":
+				if _, err := s.ResolveDecisionNotifications(ctx, "dec_return", domain.NotificationDecisionNeeded, at); err != nil {
+					t.Fatal(err)
+				}
+			case "dismissed":
+				if _, ok, err := s.DeleteNotification(ctx, original.ID); err != nil || !ok {
+					t.Fatalf("dismiss: %v %v", ok, err)
+				}
+			}
+			returned := decisionEntry("returned1", "dec_return", domain.DecisionKindDelivered, domain.DecisionDeliveredPayload{ForEntry: "answer1", Status: domain.DecisionDeliveredOutdated}, at.Add(2*time.Second))
+			returned.AuthorKind, returned.AuthorSurface = domain.DecisionAuthorSystem, ""
+			appendDecision(t, s, returned, at.Add(2*time.Second))
+			replacement := decisionNotificationRecord("ntf_return", "dec_return", at.Add(2*time.Second))
+			replacement.SourceKey += ":answer1"
+			row, ok, err := s.CreateNotification(ctx, replacement)
+			if err != nil || !ok || row.ID != replacement.ID || row.Status != domain.NotificationUnread {
+				t.Fatalf("return: row=%+v inserted=%v err=%v", row, ok, err)
+			}
+			rows, err := s.ListNotifications(ctx, domain.NotificationListAll, time.Time{}, "", 10, "")
+			if err != nil || len(rows) != 1 || rows[0].ID != replacement.ID {
+				t.Fatalf("rows=%+v err=%v", rows, err)
+			}
+			count, err := s.CountUnreadNotifications(ctx, "")
+			if err != nil || count != 1 {
+				t.Fatalf("unread=%d err=%v", count, err)
+			}
+			row, ok, err = s.CreateNotification(ctx, original)
+			if err != nil || ok {
+				t.Fatalf("stale original: row=%+v inserted=%v err=%v", row, ok, err)
+			}
+		})
+	}
+}
+
+type decisionNotificationEvents struct{ events []domain.NotificationEvent }
+
+func (p *decisionNotificationEvents) Publish(_ context.Context, e domain.NotificationEvent) error {
+	p.events = append(p.events, e)
+	return nil
+}
+
+func TestDecisionNotificationProjectorRealStoreReturns(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	at := time.Unix(1000000, 0).UTC()
+	pub := &decisionNotificationEvents{}
+	manager := notify.New(notify.Deps{Store: s, Publisher: pub, Clock: func() time.Time { return at }})
+	projector := decisionservice.NewNotificationProjector(decisionservice.NotificationProjectorDeps{Store: s, Writer: manager})
+	appendDecision(t, s, decisionRaised("raised", "h_a", "dec_return", "w-1", "", "", at), at)
+	pass := func() {
+		t.Helper()
+		if err := projector.Reconcile(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pass()
+	for i, answer := range []string{"answer1", "answer2"} {
+		now := at.Add(time.Duration(i*2+1) * time.Second)
+		appendDecision(t, s, decisionAnswered(answer, "h_a", "dec_return", 1, now), now)
+		if i == 0 {
+			pass()
+		}
+		returned := decisionEntry("returned"+answer, "dec_return", domain.DecisionKindDelivered, domain.DecisionDeliveredPayload{ForEntry: answer, Status: domain.DecisionDeliveredOutdated}, now.Add(time.Second))
+		returned.AuthorKind, returned.AuthorSurface = domain.DecisionAuthorSystem, ""
+		_, call := appendDecision(t, s, returned, now.Add(time.Second))
+		if call.State != domain.DecisionStateNeedsYou {
+			t.Fatalf("returned call: %+v", call)
+		}
+		pass()
+		count := len(pub.events)
+		pass()
+		if len(pub.events) != count {
+			t.Fatalf("replay emitted events: %+v", pub.events)
+		}
+	}
+	var created []domain.NotificationRecord
+	for _, e := range pub.events {
+		if e.Kind == domain.NotificationCreated {
+			created = append(created, e.Record)
+		}
+	}
+	if len(created) != 3 || created[0].ID == created[1].ID || created[1].ID == created[2].ID {
+		t.Fatalf("created=%+v events=%+v", created, pub.events)
+	}
+	eventCount := len(pub.events)
+	if len(pub.events) < 2 || pub.events[len(pub.events)-2].Kind != domain.NotificationDeleted || pub.events[len(pub.events)-2].Record.ID != created[1].ID || pub.events[len(pub.events)-1].Kind != domain.NotificationCreated || pub.events[len(pub.events)-1].Record.ID != created[2].ID {
+		t.Fatalf("replacement event ordering: %+v", pub.events)
+	}
+	for _, stale := range []string{"decision:dec_return", "decision:dec_return:answer1"} {
+		if err := manager.Notify(ctx, ports.NotificationIntent{Type: domain.NotificationDecisionNeeded, DecisionCallID: "dec_return", DecisionOriginHostID: "h_a", DecisionTitle: "Question", SourceKey: stale}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(pub.events) != eventCount {
+		t.Fatalf("unexpected events after stale inputs: %+v", pub.events)
+	}
+	rows, err := s.ListNotifications(ctx, domain.NotificationListAll, time.Time{}, "", 10, "")
+	if err != nil || len(rows) != 1 || rows[0].ID != created[2].ID {
+		t.Fatalf("rows=%+v err=%v", rows, err)
+	}
+	appendDecision(t, s, decisionAnswered("answer3", "h_a", "dec_return", 1, at.Add(6*time.Second)), at.Add(6*time.Second))
+	if err := manager.Notify(ctx, ports.NotificationIntent{Type: domain.NotificationDecisionNeeded, DecisionCallID: "dec_return", DecisionOriginHostID: "h_a", DecisionTitle: "Question", SourceKey: "decision:dec_return:answer3"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(pub.events) != eventCount {
+		t.Fatalf("answered emitted events: %+v", pub.events)
+	}
+	rows, err = s.ListNotifications(ctx, domain.NotificationListAll, time.Time{}, "", 10, "")
+	if err != nil || len(rows) != 1 || rows[0].ID != created[2].ID {
+		t.Fatalf("answered rows=%+v err=%v", rows, err)
+	}
+}
+
+func TestDecisionNotificationReplacementRollbackAndQuietEvent(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	at := time.Unix(1000000, 0).UTC()
+	pub := &decisionNotificationEvents{}
+	manager := notify.New(notify.Deps{Store: s, Publisher: pub, Clock: func() time.Time { return at }})
+	appendDecision(t, s, decisionRaised("raise", "h_a", "dec_a", "w-1", "", "", at), at)
+	old := decisionNotificationRecord("old", "dec_a", at)
+	if _, ok, err := s.CreateNotification(ctx, old); err != nil || !ok {
+		t.Fatalf("old=%v err=%v", ok, err)
+	}
+	if _, ok, err := s.CreateNotification(ctx, decisionNotificationRecord("collision", "dec_other", at)); err != nil || !ok {
+		t.Fatalf("collision=%v err=%v", ok, err)
+	}
+	appendDecision(t, s, decisionAnswered("answer", "h_a", "dec_a", 1, at.Add(time.Second)), at.Add(time.Second))
+	attempt := old
+	attempt.ID, attempt.SourceKey = "collision", "decision:dec_a:answer"
+	if _, ok, err := s.CreateNotification(ctx, attempt); err != nil || ok {
+		t.Fatalf("answered: inserted=%v err=%v", ok, err)
+	}
+	returned := decisionEntry("returned", "dec_a", domain.DecisionKindDelivered, domain.DecisionDeliveredPayload{ForEntry: "answer", Status: domain.DecisionDeliveredOutdated}, at.Add(2*time.Second))
+	returned.AuthorKind, returned.AuthorSurface = domain.DecisionAuthorSystem, ""
+	appendDecision(t, s, returned, at.Add(2*time.Second))
+	if _, ok, err := s.CreateNotification(ctx, attempt); err == nil || ok {
+		t.Fatalf("collision: inserted=%v err=%v", ok, err)
+	}
+	rows, err := s.ListNotifications(ctx, domain.NotificationListAll, time.Time{}, "", 10, "")
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("rollback rows=%+v err=%v", rows, err)
+	}
+	found := false
+	for _, row := range rows {
+		found = found || row.ID == old.ID
+	}
+	if !found {
+		t.Fatalf("rollback lost old row: %+v", rows)
+	}
+	err = manager.Notify(ctx, ports.NotificationIntent{Type: domain.NotificationDecisionNeeded, DecisionCallID: "dec_a", DecisionOriginHostID: "h_a", DecisionTitle: "Question", SourceKey: attempt.SourceKey, InitiallyRead: true})
+	if err != nil || len(pub.events) != 1 || pub.events[0].Kind != domain.NotificationDeleted || pub.events[0].Record.ID != old.ID {
+		t.Fatalf("quiet replacement: events=%+v err=%v", pub.events, err)
+	}
+	rows, err = s.ListNotifications(ctx, domain.NotificationListAll, time.Time{}, "", 10, "")
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("quiet rows=%+v err=%v", rows, err)
+	}
+	for _, row := range rows {
+		if row.DecisionCallID == "dec_a" && row.Status != domain.NotificationRead {
+			t.Fatalf("quiet row=%+v", row)
+		}
+	}
+}
+
+func TestDecisionNotificationReplayKeepsState(t *testing.T) {
+	for _, state := range []string{"read", "dismissed", "resolved"} {
+		t.Run(state, func(t *testing.T) {
+			s := newTestStore(t)
+			ctx := context.Background()
+			at := time.Unix(1000000, 0).UTC()
+			rec := decisionNotificationRecord("original", "dec_replay", at)
+			if _, ok, err := s.CreateNotification(ctx, rec); err != nil || !ok {
+				t.Fatalf("create: %v %v", ok, err)
+			}
+			switch state {
+			case "read":
+				_, _, _ = s.MarkNotificationRead(ctx, rec.ID)
+			case "dismissed":
+				_, _, _ = s.DeleteNotification(ctx, rec.ID)
+			case "resolved":
+				_, _ = s.ResolveDecisionNotifications(ctx, rec.DecisionCallID, rec.Type, at)
+			}
+			again := rec
+			again.ID = "different"
+			row, ok, err := s.CreateNotification(ctx, again)
+			if err != nil || ok || row.ID != rec.ID || row.Status != domain.NotificationRead || (state == "resolved" && row.ResolvedAt.IsZero()) {
+				t.Fatalf("replay=%+v inserted=%v err=%v", row, ok, err)
+			}
+			rows, err := s.ListNotifications(ctx, domain.NotificationListAll, time.Time{}, "", 10, "")
+			if err != nil || (state == "dismissed" && len(rows) != 0) || (state != "dismissed" && len(rows) != 1) {
+				t.Fatalf("rows=%+v err=%v", rows, err)
+			}
+		})
 	}
 }
