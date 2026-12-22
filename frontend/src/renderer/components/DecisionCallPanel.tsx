@@ -208,13 +208,16 @@ function ResultRows({ call, machine, currentId }: { call: DecisionCall; machine:
 	const target = decisionSessionTarget(machine, result.sessionId);
 	const evidenceAvailable = target.kind === "open" && target.host === LOCAL_HOST && Boolean(result.evidence);
 	const commits = (repositories: typeof result.repositories) => !repositories?.length ? t("activity.unknown") : repositories.map((repo) => (
-		<span className="block" key={repo.name}>{repositories.length > 1 ? `${repo.name === "__root__" ? t("settings.cloudProject.mainRepository") : repo.name} ` : ""}{/^[0-9a-f]{40,64}$/i.test(repo.commit) ? repo.commit.slice(0, 7) : repo.commit}</span>
+		<span className="flex min-w-0 items-start gap-1" key={repo.name}>
+			{repositories.length > 1 ? <span className="min-w-0 wrap-anywhere">{repo.name === "__root__" ? t("settings.cloudProject.mainRepository") : repo.name}{" "}</span> : null}
+			<code className="shrink-0 font-mono">{/^[0-9a-f]{40,64}$/i.test(repo.commit) ? repo.commit.slice(0, 7) : repo.commit}</code>
+		</span>
 	));
 	return <div className="flex flex-col gap-2 rounded-lg border border-border bg-card p-3 text-control">
 		<div className="grid grid-cols-3 gap-2"><span className="text-muted-foreground">{t("decisions.detailSession")}</span><span className="col-span-2">{result.sessionName}</span></div>
-		<div className="grid grid-cols-3 gap-2"><span className="text-muted-foreground">{t("decisions.result.reviewedHead")}</span><span className="col-span-2 font-mono">{commits(result.repositories)}</span></div>
-		{result.freshness !== "current" ? <div id={currentId} className="grid grid-cols-3 gap-2"><span className="text-muted-foreground">{t("decisions.result.current")}</span><span className="col-span-2 flex items-start gap-1"><TriangleAlert aria-hidden="true" className="size-icon-sm shrink-0 text-caution" /><span>{commits(result.currentRepositories)}</span></span></div> : null}
-		{result.verificationState === "passed" ? <><div className="grid grid-cols-3 gap-2"><span className="text-muted-foreground">{t("decisions.result.verification")}</span><span className="col-span-2 flex flex-wrap items-center gap-2"><ShieldCheck aria-hidden="true" className="size-icon-sm text-success" />{t("verification.verified")}{evidenceAvailable && target.kind === "open" && result.evidence ? <ResultEvidence projectId={target.projectId} sessionId={result.sessionId} path={result.evidence} /> : <Button type="button" size="sm" variant="secondary" className="ml-auto" disabled>{t("verification.viewEvidence")}</Button>}</span></div>{!evidenceAvailable ? <span className="text-xs text-muted-foreground">{t("decisions.result.artifactUnavailable")}</span> : null}</> : null}
+		<div className="grid grid-cols-3 gap-2"><span className="text-muted-foreground">{t("decisions.result.reviewedHead")}</span><span className="col-span-2 min-w-0">{commits(result.repositories)}</span></div>
+		{result.freshness !== "current" ? <div id={currentId} className="grid grid-cols-3 gap-2"><span className="text-muted-foreground">{t("decisions.result.current")}</span><span className="col-span-2 flex min-w-0 items-start gap-1"><TriangleAlert aria-hidden="true" className="size-icon-sm shrink-0 text-caution" /><span className="min-w-0">{commits(result.currentRepositories)}</span></span></div> : null}
+		{result.verificationState === "passed" ? <><div className="grid grid-cols-3 gap-2"><span className="self-center text-muted-foreground">{t("decisions.result.verification")}</span><span className="col-span-2 flex flex-wrap items-center gap-2"><ShieldCheck aria-hidden="true" className="size-icon-sm text-success" /><span>{t("verification.verified")}</span>{evidenceAvailable && target.kind === "open" && result.evidence ? <ResultEvidence projectId={target.projectId} sessionId={result.sessionId} path={result.evidence} /> : <Button type="button" size="sm" variant="secondary" className="ml-auto" disabled>{t("verification.viewEvidence")}</Button>}</span></div>{!evidenceAvailable ? <span className="text-xs text-muted-foreground">{t("decisions.result.artifactUnavailable")}</span> : null}</> : null}
 	</div>;
 }
 

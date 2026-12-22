@@ -1485,8 +1485,17 @@ describe("DecisionCallPanel", () => {
 		it("keeps a short recorded head intact and names each repository", async () => {
 			serve({ ...waiting, result: { sessionId: "w-5512", sessionName: "Builder", reportId: "report-1", workspaceRevision: "revision-1", repositories: [{ name: "__root__", commit: "head-test-1" }, { name: "client", commit: "head-test-2" }], freshness: "current" } });
 			review();
-			expect(await screen.findByText("Main repository head-test-1")).toBeInTheDocument();
-			expect(screen.getByText("client head-test-2")).toBeInTheDocument();
+			expect((await screen.findByText("Main repository")).parentElement).toHaveTextContent("Main repository head-test-1");
+			expect(screen.getByText("client").parentElement).toHaveTextContent("client head-test-2");
+			expect(screen.getByText("head-test-1").tagName).toBe("CODE");
+			expect(screen.getByText("Main repository").tagName).not.toBe("CODE");
+		});
+
+		it("renders unknown in ordinary text and current commits as code", async () => {
+			serve({ ...waiting, result: { sessionId: "w-5512", sessionName: "Builder", reportId: "report-1", workspaceRevision: "revision-1", currentRepositories: [{ name: "__root__", commit: "def5678" }], freshness: "outdated" } });
+			review();
+			expect((await screen.findByText("Unknown")).tagName).not.toBe("CODE");
+			expect(screen.getByText("def5678").tagName).toBe("CODE");
 		});
 
 		it("opens verification evidence only from the result session on its own computer", async () => {
