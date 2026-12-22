@@ -488,6 +488,13 @@ describe("FleetTreeList", () => {
 		expect(fixtures.archiveOptions).toMatchObject({ active: true, exhaustive: false });
 		expect(view.root.findByType("FlatList" as never).props.onEndReached).toBe(fixtures.archive.loadMore);
 		let row = view.root.findByType("ArchivedWorkerRow" as never);
+		act(() => row.props.onOpen(archived));
+		expect(fixtures.push).toHaveBeenCalledWith({
+			pathname: "/session/[id]",
+			params: { id: "Archived", projectId: "project", hostId: "box", archived: "1" },
+		});
+		expect(fixtures.app.restore).not.toHaveBeenCalled();
+		fixtures.push.mockClear();
 		act(() => row.props.onRestore(archived));
 		row = view.root.findByType("ArchivedWorkerRow" as never);
 

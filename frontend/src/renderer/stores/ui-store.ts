@@ -338,6 +338,7 @@ export type ArchiveModalRequest = {
 
 // Monotonic across closes, so a request is never mistaken for the last one.
 let archiveModalNonce = 0;
+let newTaskRequestNonce = 0;
 
 // Selection (which project/session is open) now lives in the URL — the router
 // is the single source of truth, read via route params. This store holds only
@@ -353,6 +354,7 @@ export type UiState = {
 	isCommandPaletteOpen: boolean;
 	/** The new chat page has sent its first message and is waiting to hand off to the session. */
 	newChatSending: boolean;
+	startingStandaloneTitle?: string;
 	settingsModal: SettingsModal | null;
 	accountLogin: string | null;
 	themePreference: ThemePreference;
@@ -367,7 +369,7 @@ export type UiState = {
 	autoUpdateRemoteHosts: boolean;
 	/** Memory and CPU monitoring (card chips, memory light, Diagnostics page). Only takes effect in Developer mode. Default off. */
 	diagnostics: boolean;
-	/** Voice dictation in the chat composer and Settings. Only takes effect in Developer mode. Default off. */
+	/** Voice dictation in the chat composer and Settings; off is the kill switch. Default on. */
 	dictation: boolean;
 	/** Drag center tabs side by side into split panes. Only takes effect in Developer mode. Default off. */
 	splitPanes: boolean;
@@ -612,7 +614,7 @@ export type UiState = {
 	/** Remembers how the session's Artifacts view was left. */
 	setArtifactsView: (sessionId: string, view: RememberedArtifactsView) => void;
 	setCommandPaletteOpen: (open: boolean) => void;
-	setNewChatSending: (sending: boolean) => void;
+	setNewChatSending: (sending: boolean, startingStandaloneTitle?: string) => void;
 	setProjectRestarting: (projectId: string, restarting: boolean, hostId?: string) => void;
 	setProjectProvisioning: (projectId: string, provisioning: boolean, hostId?: string) => void;
 	setAutoStartOrchestrator: (projectId: string, autoStart: boolean) => void;
@@ -623,6 +625,7 @@ export type UiState = {
 	dismissGlobalToast: (nonce: number) => void;
 	clearGlobalToast: () => void;
 	requestNewTask: (projectId: string, hostId?: string, options?: { report?: boolean }) => void;
+	clearNewTaskRequest: () => void;
 	openArchive: (request: Omit<ArchiveModalRequest, "nonce">) => void;
 	closeArchive: () => void;
 	requestWorkspaceFileOpen: (sessionId: string, path: string, hostId?: string, source?: "artifact", line?: number) => void;
@@ -904,7 +907,7 @@ export const useUiStore = create<UiState>((set, get) => ({
 	remoteHosts: initialRemoteHosts(),
 	autoUpdateRemoteHosts: getLocalStorage()?.getItem(autoUpdateRemoteHostsStorageKey) === "true",
 	diagnostics: initialDiagnostics(),
-	dictation: getLocalStorage()?.getItem(dictationStorageKey) === "true",
+	dictation: getLocalStorage()?.getItem(dictationStorageKey) !== "false",
 	splitPanes: getLocalStorage()?.getItem(splitPanesStorageKey) === "true",
 	pointerCursor: readStoredPointerCursor(),
 	prView: getLocalStorage()?.getItem(prViewStorageKey) === "true",
@@ -1680,7 +1683,7 @@ export const useUiStore = create<UiState>((set, get) => ({
 			return { inspectorSessions: { ...state.inspectorSessions, [sessionId]: { ...current, artifactsView: view } } };
 		}),
 	setCommandPaletteOpen: (isCommandPaletteOpen) => set({ isCommandPaletteOpen }),
-	setNewChatSending: (newChatSending) => set({ newChatSending }),
+	setNewChatSending: (newChatSending, startingStandaloneTitle) => set({ newChatSending, startingStandaloneTitle }),
 	setProjectRestarting: (projectId, restarting, hostId) =>
 		set((state) => {
 			const restartingProjectIds = new Set(state.restartingProjectIds);
@@ -1775,8 +1778,12 @@ export const useUiStore = create<UiState>((set, get) => ({
 			);
 			return;
 		}
-		set((state) => ({ newTaskRequest: { projectId, hostId, report: options?.report, nonce: (state.newTaskRequest?.nonce ?? 0) + 1 } }));
+		set((state) => {
+			newTaskRequestNonce = Math.max(newTaskRequestNonce, state.newTaskRequest?.nonce ?? 0) + 1;
+			return { newTaskRequest: { projectId, hostId, report: options?.report, nonce: newTaskRequestNonce } };
+		});
 	},
+	clearNewTaskRequest: () => set((state) => (state.newTaskRequest ? { newTaskRequest: null } : state)),
 	openArchive: (request) =>
 		set(() => {
 			archiveModalNonce += 1;

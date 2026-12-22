@@ -183,6 +183,13 @@ vi.mock("@tanstack/react-router", async (importOriginal) => {
 	return {
 		...actual,
 		useNavigate: () => navigateMock,
+		useRouter: () => ({
+			state: {
+				get location() {
+					return { pathname: mockLocation.pathname };
+				},
+			},
+		}),
 		useParams: () => {
 			useSyncExternalStore(subscribeRoute, routeVersion);
 			return { ...mockParams };
@@ -772,6 +779,16 @@ describe("Sidebar", () => {
 			to: "/host/$hostId/project/$projectId/session/$sessionId",
 			params: { hostId: "box-a", projectId: "proj-1", sessionId: "proj-1-1" },
 		});
+	});
+
+	it("offers Move to cloud for a running worker on a remote host", async () => {
+		renderSidebar({
+			workspaces: [],
+			remoteHosts: [{ hostId: "box-a", label: "Host A", url: "http://box-a:3001", status: "connected" }],
+			remoteWorkspaces: [{ ...workspace, hostId: "box-a", sessions: [{ ...session, hostId: "box-a", title: "Task on A" }] }],
+		});
+		fireEvent.contextMenu(within(screen.getByTestId("sidebar-projects-scroller")).getByTestId("remote-session-row"));
+		expect(await screen.findByRole("menuitem", { name: "Move to cloud…" })).toBeInTheDocument();
 	});
 
 	it("shows the cloud sign-in entry point while signed out", () => {
@@ -1395,15 +1412,34 @@ describe("Sidebar", () => {
 				},
 			],
 		});
-		const before = useUiStore.getState().newTaskRequest?.nonce ?? 0;
-
 		expect(screen.queryByLabelText("Project actions for Scratchpad")).not.toBeInTheDocument();
 		await user.click(screen.getByRole("button", { name: "Project actions for Scratchpad · This computer" }));
 		await user.click(await screen.findByRole("menuitem", { name: "Open a new agent" }));
 
-		const request = useUiStore.getState().newTaskRequest;
-		expect(request?.projectId).toBe(STANDALONE_WORKSPACE_ID);
-		expect(request?.nonce ?? 0).toBeGreaterThan(before);
+		expect(navigateMock).toHaveBeenCalledWith({
+			to: "/new",
+			search: { project: undefined, host: undefined, report: undefined },
+			replace: false,
+		});
+	});
+
+	it("replaces /new and bumps newChatResetNonce when opening a new task while already on /new", async () => {
+		const user = userEvent.setup();
+		renderSidebar({
+			workspaces: [{ id: STANDALONE_WORKSPACE_ID, name: "Scratchpad", kind: STANDALONE_PROJECT_KIND, path: "", sessions: [] }],
+		});
+		mockLocation.pathname = "/new";
+		const resetBefore = useUiStore.getState().newChatResetNonce;
+
+		await user.click(screen.getByRole("button", { name: "Project actions for Scratchpad · This computer" }));
+		await user.click(await screen.findByRole("menuitem", { name: "Open a new agent" }));
+
+		expect(navigateMock).toHaveBeenCalledWith({
+			to: "/new",
+			search: { project: undefined, host: undefined, report: undefined },
+			replace: true,
+		});
+		expect(useUiStore.getState().newChatResetNonce).toBe(resetBefore + 1);
 	});
 
 	it("opens a new ad hoc agent on a remote host from its Scratchpad row", async () => {
@@ -4290,7 +4326,7 @@ describe("Sidebar", () => {
 		const tabs = renderHook(() => usePRTabs("proj-1-pr"));
 		await user.click(within(card).getByRole("link", { name: /PR #7/ }));
 
-		expect(tabs.result.current).toMatchObject({ active: sidebarPR().url, open: [sidebarPR().url] });
+		expect(tabs.result.current).toMatchObject({ sidebar: { url: sidebarPR().url }, open: [] });
 		expect(navigateMock).toHaveBeenCalledWith(expect.objectContaining({ params: expect.objectContaining({ sessionId: "proj-1-pr" }) }));
 		expect(openExternal).not.toHaveBeenCalled();
 		await waitFor(() => expect(screen.queryByTestId("board-session-card")).not.toBeInTheDocument());
@@ -4312,7 +4348,7 @@ describe("Sidebar", () => {
 		fireEvent.click(within(card).getByRole("link", { name: /PR #7/ }), { metaKey: true });
 
 		await waitFor(() => expect(openExternal).toHaveBeenCalledWith(sidebarPR().url));
-		expect(tabs.result.current.open).toEqual([]);
+		expect(tabs.result.current.sidebar).toBeUndefined();
 	});
 
 	it("shows only the last row's preview after a quick sweep across cold rows", async () => {

@@ -80,7 +80,7 @@ func (m *Manager) checkSessionHealth(ctx context.Context, rec domain.SessionReco
 			return errors.Errorf("check session %s: %w", rec.ID, ErrIncompleteHandle)
 		}
 		_, err = m.resumeChatController(ctx, "check session", rec, project,
-			workspaceInfo(rec), false, true, "", domain.SessionInterfaceTransitionHistoryStrict)
+			workspaceInfo(rec), false, true, "")
 		if rec.Kind == domain.KindOrchestrator &&
 			(errors.Is(err, ports.ErrChatLaunchChanged) || errors.Is(err, persistenthost.ErrIncompatible)) {
 			return m.relaunchChangedOrchestrator(ctx, rec)
@@ -171,7 +171,7 @@ func (m *Manager) reconnectReservedTrackerIntakeChat(
 	}
 	if !m.chat.HasLiveChatController(rec.ID) {
 		_, err := m.resumeChatController(ctx, "check reserved tracker intake", rec, project,
-			workspaceInfo(rec), false, true, reservation.ControllerGeneration, domain.SessionInterfaceTransitionHistoryStrict)
+			workspaceInfo(rec), false, true, reservation.ControllerGeneration)
 		if err != nil && !errors.Is(err, ports.ErrChatHostNotRunning) {
 			return err
 		}
@@ -213,7 +213,7 @@ func (m *Manager) reconnectPendingTrackerIntakeChat(ctx context.Context, rec dom
 	}
 	if !m.chat.HasLiveChatController(rec.ID) {
 		_, err := m.resumeChatController(ctx, "check pending tracker intake", rec, project,
-			workspaceInfo(rec), false, true, "", domain.SessionInterfaceTransitionHistoryStrict)
+			workspaceInfo(rec), false, true, "")
 		if errors.Is(err, ports.ErrChatHostNotRunning) {
 			return m.settleMissingTrackerIntakeChatHost(ctx, rec)
 		}

@@ -23,6 +23,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/persistenthost"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
+	"github.com/aoagents/agent-orchestrator/backend/internal/observe/failuretelemetry"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
 
@@ -43,11 +44,11 @@ var (
 
 	// ErrACPSetterUnsupported is returned by applyTurnSettings when the agent
 	// does not implement session/set_mode or session/set_config_option
-	// (JSON-RPC -32601). Start() and Resume() tolerate it because the initial
-	// model and permission mode may have been applied via launch-time flags;
-	// SendTurn propagates it so a runtime change that cannot be applied is
-	// surfaced to the user instead of silently running with the wrong mode.
-	ErrACPSetterUnsupported = errors.New("ACP agent does not support runtime session configuration")
+	// (JSON-RPC -32601), or when a launch-fixed approval or sandbox boundary
+	// requires restarting Chat. Start() and Resume() tolerate it because the
+	// initial model and permission mode may have been applied via launch-time
+	// flags; SendTurn propagates it so the client surfaces the refusal.
+	ErrACPSetterUnsupported = ports.ErrChatRuntimeSettingUnsupported
 )
 
 type preparedTurn struct {
@@ -216,6 +217,7 @@ type conversation struct {
 	// sessionLost records that the agent stopped holding this conversation's
 	// session and the provider was stopped for it. See providerSessionLost.
 	sessionLost       bool
+	staleAOMCP        bool
 	modeFor           func(ports.PermissionMode) string
 	optionsFor        func(ports.ChatTurnSettings) []SessionOption
 	splitModelVariant func(string) (string, SessionOption, bool)
@@ -240,6 +242,7 @@ type conversation struct {
 	unofferedModel  string
 	appliedMode     string
 	permissionMode  ports.PermissionMode
+	liveApprovalRev uint64
 	autoModeRefusal string
 	permissionFor   PermissionPolicy
 	// noFileEdits refuses every edit-kind tool call outside writableDir, whatever
@@ -477,7 +480,9 @@ var _ ports.ChatProviderHibernator = (*conversation)(nil)
 var _ ports.ChatLiveReconnector = (*conversation)(nil)
 var _ ports.ChatLiveReconnectActivator = (*conversation)(nil)
 var _ ports.ChatProviderEventAcknowledger = (*conversation)(nil)
+var _ ports.ChatEndpointRefresher = (*conversation)(nil)
 var _ ports.ChatCompactor = (*conversation)(nil)
+var _ ports.ChatTurnSettingsValidator = (*conversation)(nil)
 var _ acpsdk.Client = (*conversation)(nil)
 var _ acpsdk.ClientExperimental = (*conversation)(nil)
 var _ acpsdk.ExtensionMethodHandler = (*conversation)(nil)
@@ -777,6 +782,12 @@ func (c *conversation) ActivateLiveReconnect(ctx context.Context, providerTurnID
 	return nil
 }
 
+func (c *conversation) NeedsEndpointRefresh() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.staleAOMCP
+}
+
 // SendTurn prepares the long-lived ACP prompt request. AO's controller starts it
 // through StartDeferredTurn only after the provider turn id is durable.
 func (c *conversation) SendTurn(ctx context.Context, msg ports.ChatUserMessage) (ports.ChatTurnRef, error) {
@@ -1070,6 +1081,33 @@ func (c *conversation) revertRestored(id string) {
 	}
 }
 
+func (c *conversation) ValidateTurnSettings(settings ports.ChatTurnSettings) error {
+	c.mu.Lock()
+	initialPermission := c.initialPermission
+	validateSettings := c.validateSettings
+	c.mu.Unlock()
+	if validateSettings == nil {
+		return nil
+	}
+	return validateSettings(initialPermission, settings)
+}
+
+func (c *conversation) SetApprovalMode(mode ports.PermissionMode, revision uint64) {
+	if mode == "" {
+		return
+	}
+	c.mu.Lock()
+	if revision == 0 || revision >= c.liveApprovalRev {
+		c.permissionMode = ports.NormalizePermissionMode(mode)
+		if revision > c.liveApprovalRev {
+			c.liveApprovalRev = revision
+		} else {
+			c.liveApprovalRev++
+		}
+	}
+	c.mu.Unlock()
+}
+
 func (c *conversation) applyTurnSettings(ctx context.Context, settings ports.ChatTurnSettings) error {
 	c.mu.Lock()
 	sessionID := c.sessionID
@@ -1077,6 +1115,8 @@ func (c *conversation) applyTurnSettings(ctx context.Context, settings ports.Cha
 	planMode := c.planMode
 	optionsFor := c.optionsFor
 	initialPermission := c.initialPermission
+	currentPermission := c.permissionMode
+	approvalRev := c.liveApprovalRev
 	validateSettings := c.validateSettings
 	// Prefer the modern selector when an agent (such as Grok) also advertises
 	// legacy models, matching SetConfigOption and preserving rebuilt catalogs.
@@ -1205,10 +1245,13 @@ func (c *conversation) applyTurnSettings(ctx context.Context, settings ports.Cha
 		}
 	}
 	effectiveApproval := settings.Approval
+	if effectiveApproval == "" {
+		effectiveApproval = currentPermission
+	}
 	planning := modeFor != nil && settings.Plan && planMode != ""
 	refusal := ""
 	if modeFor != nil {
-		mode := modeFor(settings.Approval)
+		mode := modeFor(effectiveApproval)
 		if planning {
 			// A plan turn runs in the agent's own plan mode; the approval policy
 			// still governs what the agent may do once the user leaves it.
@@ -1219,7 +1262,7 @@ func (c *conversation) applyTurnSettings(ctx context.Context, settings ports.Cha
 			// Claude, for example, removes Auto for Haiku and clamps itself back to
 			// Default. Respect that authoritative catalog instead of immediately
 			// reapplying AO's default Auto choice and aborting session creation.
-			if !planning && ports.NormalizePermissionMode(settings.Approval) == ports.PermissionModeAuto {
+			if !planning && ports.NormalizePermissionMode(effectiveApproval) == ports.PermissionModeAuto {
 				if offered, known := c.configOptionOffers("mode", mode); known && !offered {
 					if fallbackOffered, _ := c.configOptionOffers("mode", "default"); fallbackOffered {
 						mode = "default"
@@ -1271,7 +1314,9 @@ func (c *conversation) applyTurnSettings(ctx context.Context, settings ports.Cha
 	}
 	c.mu.Lock()
 	c.planning = planning
-	if settings.Approval != "" {
+	staleApproval := (settings.ApprovalRevision != 0 && settings.ApprovalRevision < c.liveApprovalRev) ||
+		(settings.ApprovalRevision == 0 && c.liveApprovalRev != approvalRev)
+	if !staleApproval && (settings.Approval != "" || effectiveApproval != currentPermission || refusal != "") {
 		c.permissionMode = ports.NormalizePermissionMode(effectiveApproval)
 		c.autoModeRefusal = refusal
 	}
@@ -1568,6 +1613,13 @@ func (c *conversation) finishPrompt(
 				CachedTokens: int64(cached), TotalTokens: int64(resp.Usage.TotalTokens),
 				TotalsKnown: true,
 			}})
+		}
+	}
+	if state == domain.TurnStateFailed && failureCode != domain.ConversationFailureProviderKeyMissing {
+		if turnErr == nil {
+			failuretelemetry.ACPStop(c.harness, "session_prompt", string(resp.StopReason))
+		} else {
+			recordACPFailure(c.harness, "session_prompt", turnErr)
 		}
 	}
 	c.mu.Lock()
@@ -2427,6 +2479,13 @@ func (c *conversation) IdleTimeout() time.Duration {
 }
 
 func (c *conversation) CanHibernate(ctx context.Context) (bool, error) {
+	c.mu.Lock()
+	busy := c.closed || c.prepared != nil || c.activeTurn != "" || len(c.pending) > 0 || len(c.pendingInputs) > 0
+	id := c.sessionID
+	c.mu.Unlock()
+	if busy {
+		return false, nil
+	}
 	if c.providerCycleActive(time.Now()) {
 		// The agent is working on its own; hibernating would kill that work.
 		return false, nil
@@ -2434,9 +2493,6 @@ func (c *conversation) CanHibernate(ctx context.Context) (bool, error) {
 	if c.hibernationCheck == nil {
 		return !c.backgroundObserved.Active(time.Now(), staleBackgroundTask), nil
 	}
-	c.mu.Lock()
-	id := c.sessionID
-	c.mu.Unlock()
 	return c.hibernationCheck(ctx, c.conn, acpsdk.SessionId(id))
 }
 

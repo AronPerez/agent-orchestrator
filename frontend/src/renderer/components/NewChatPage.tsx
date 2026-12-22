@@ -49,6 +49,7 @@ import { goalNeedsTimeLimit, useNewTaskGoalStore, workerGoal, type NewTaskGoalDr
 import { useUiStore } from "../stores/ui-store";
 import { BareTopbarDragStrip } from "./BareTopbarDragStrip";
 import { CloudMark } from "./CloudMark";
+import { HomeRecents } from "./HomeRecents";
 import { ProjectIcon } from "./ProjectIcon";
 import { NewTaskGoalFields } from "./NewTaskGoalFields";
 import { SessionTabsTopbar } from "./PageTopbar";
@@ -68,12 +69,15 @@ import { TryCloudNudge } from "./nudges/Nudges";
  * chat, so starting a task reads as one continuous conversation.
  */
 // A page opened from Report a problem is `report`: its agent runs on Scratchpad only.
-export function NewChatPage({ projectId, hostId, report }: { projectId: string; hostId?: string; report?: boolean }) {
+// `home` is the same page as Home ("/"), with the recent orchestrators under the composer.
+export function NewChatPage({ projectId, hostId, report, home = false }: { projectId: string; hostId?: string; report?: boolean; home?: boolean }) {
 	useTelemetrySurface("new_chat");
 	const { t } = useTranslation();
 	const navigate = useNavigate();
 	const router = useRouter();
 	const queryClient = useQueryClient();
+	// Picks made here stay on this page: Home keeps its recents.
+	const pagePath = home ? "/" : "/new";
 	// A Cloud task's session starts spinning up as the page opens (not Coder's).
 	const task = useTaskLaunch({ projectId, hostId });
 	// ao:// links in the echoed brief open in place, as in every other chat.
@@ -148,7 +152,7 @@ export function NewChatPage({ projectId, hostId, report }: { projectId: string; 
 		const nextHostKey = nextHost ?? "local";
 		if (text && goalDraft && !useNewTaskGoalStore.getState().drafts[nextHostKey]) setGoalDraft(nextHostKey, goalDraft);
 		if (attachments.length > 0) showGlobalToast(t("newTask.attachmentsStay", { count: attachments.length }));
-		void navigate({ to: "/new", search: { project: nextProject, host: nextHost }, replace: true });
+		void navigate({ to: pagePath, search: { project: nextProject, host: nextHost }, replace: true });
 	};
 	const [echo, setEcho] = useState<ConversationLocalEcho>();
 	// A follow-up typed while the session is created goes on to the session's composer.
@@ -381,11 +385,11 @@ export function NewChatPage({ projectId, hostId, report }: { projectId: string; 
 	useEffect(() => {
 		if (!pendingLaunch || pendingLaunch.projectId === projectId) return;
 		void navigate({
-			to: "/new",
+			to: pagePath,
 			search: { project: pendingLaunch.projectId === STANDALONE_WORKSPACE_ID ? undefined : pendingLaunch.projectId, host: hostId, report },
 			replace: true,
 		});
-	}, [hostId, navigate, pendingLaunch, projectId, report]);
+	}, [hostId, navigate, pagePath, pendingLaunch, projectId, report]);
 	// A request placed before the Cloud lists answered, or an old link, can name
 	// a Cloud standalone agent's project. An agent takes no new task: once the
 	// lists know it, the page moves to where one starts, another agent beside the
@@ -396,11 +400,11 @@ export function NewChatPage({ projectId, hostId, report }: { projectId: string; 
 	useEffect(() => {
 		if (!agentWorkspace || pendingLaunch || report) return;
 		void navigate({
-			to: "/new",
+			to: pagePath,
 			search: { project: agentWorkspace.shared ? undefined : CLOUD_STANDALONE_WORKSPACE_ID, host: undefined },
 			replace: true,
 		});
-	}, [agentWorkspace, navigate, pendingLaunch, report]);
+	}, [agentWorkspace, navigate, pagePath, pendingLaunch, report]);
 	const resolveLaunch = (clientMessageId: string) => {
 		clearPendingLaunch(hostKey, clientMessageId);
 		setLaunchRevision((revision) => revision + 1);
@@ -416,7 +420,7 @@ export function NewChatPage({ projectId, hostId, report }: { projectId: string; 
 		};
 		const onKeyDown = (event: KeyboardEvent) => {
 			if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
-			if (settingsOwnsEscape || pendingRef.current) return;
+			if (home || settingsOwnsEscape || pendingRef.current) return;
 			if (document.querySelector('[role="menu"], [role="dialog"], [role="alertdialog"], [role="listbox"]')) return;
 			if (router.history.canGoBack()) router.history.back();
 		};
@@ -426,20 +430,21 @@ export function NewChatPage({ projectId, hostId, report }: { projectId: string; 
 			window.removeEventListener("keydown", noteSettings, true);
 			window.removeEventListener("keydown", onKeyDown);
 		};
-	}, [router]);
+	}, [home, router]);
 
 	// A Coder project keeps the New Task dialog and its own start-up: a link here hands over to it.
 	useEffect(() => {
 		if (!task.isCoderCloudProject) return;
-		void navigate({ to: "/new", search: { host: hostId }, replace: true });
+		void navigate({ to: pagePath, search: { host: hostId }, replace: true });
 		useUiStore.getState().requestNewTask(projectId, hostId);
-	}, [hostId, navigate, projectId, task.isCoderCloudProject]);
+	}, [hostId, navigate, pagePath, projectId, task.isCoderCloudProject]);
 
-	// Load the session page's code now: a first visit otherwise renders the
-	// router's empty pending frame between this page and the session.
-	useEffect(() => {
-		void router.preloadRoute(sessionNavigateTarget(projectId, "preload", hostId)).catch(() => undefined);
-	}, [hostId, projectId, router]);
+	useEffect(
+		() => scheduleAfterPaint(() => {
+			void router.preloadRoute(sessionNavigateTarget(projectId, "preload", hostId)).catch(() => undefined);
+		}),
+		[hostId, projectId, router],
+	);
 
 	const openSession = async (
 		sessionId: string,
@@ -462,10 +467,7 @@ export function NewChatPage({ projectId, hostId, report }: { projectId: string; 
 		if (!taskRef.current.isCloudProject) await refreshAfterCreate(queryClient, sessionId, target.hostId);
 		// A Cloud standalone agent opens in the project the control plane made for it.
 		const sessionProjectId = target.projectId === CLOUD_STANDALONE_WORKSPACE_ID ? standaloneAgentProjectId(sessionId) : target.projectId;
-		// After the composer settles this send, so its draft never outlives the page.
-		// Someone who has since left, or opened another new task, stays where they are.
-		setTimeout(() => {
-			// Nobody is watching a background start, so its follow-up waits unsent in the session's box.
+		const finishOpen = () => {
 			if (live?.detached) {
 				if (sessionChat && live.followUp) handOffComposerDraft(sessionUiKey(sessionId, target.hostId), { ...live.followUp, send: false });
 				return;
@@ -485,11 +487,14 @@ export function NewChatPage({ projectId, hostId, report }: { projectId: string; 
 				void navigate({ ...sessionNavigateTarget(sessionProjectId, sessionId, target.hostId), replace: true });
 				return;
 			}
-			// The page now shows another project: the task is in the sidebar, and this
-			// page is a fresh new chat again.
 			setEcho(undefined);
 			setLaunched(undefined);
-		}, 0);
+		};
+		if (live?.detached || !live?.settled) {
+			finishOpen();
+		} else {
+			void live.settled.then(() => scheduleImmediateTask(finishOpen));
+		}
 	};
 
 	// Files sent with the brief show in it at once, under the paths the daemon
@@ -538,10 +543,12 @@ export function NewChatPage({ projectId, hostId, report }: { projectId: string; 
 		};
 		terminalSubmission.current = undefined;
 		liveSend.current = live;
-		return Promise.race([startTask(text, attachments, clientMessageId, live), released]).finally(() => {
+		const settled = Promise.race([startTask(text, attachments, clientMessageId, live), released]).finally(() => {
 			if (liveSend.current === live) liveSend.current = null;
 			if (live.terminal) setTimeout(() => cleanupTerminal(live.attempt), 0);
 		});
+		live.settled = settled;
+		return settled;
 	};
 	const detach = (live: LiveSend) => {
 		// A retry of a send whose answer was lost keeps its request id on this page, so it cannot start twice.
@@ -583,10 +590,10 @@ export function NewChatPage({ projectId, hostId, report }: { projectId: string; 
 			}
 			// A saved send belongs to its own project; the page is on its way back there.
 			if (saved && saved.projectId !== target.projectId) throw new Error(t("newTask.unableToStart"));
-				if (!taskRef.current.canSubmit && (saved || live.terminal || taskRef.current.projectLoading)) {
-					await until(() => !mounted.current || taskRef.current.canSubmit || Boolean(taskRef.current.remoteLoadError), 10_000);
-				}
-				if (!mounted.current || !taskRef.current.canSubmit) {
+			if (!taskRef.current.canSubmit && (saved || live.terminal || taskRef.current.projectLoading)) {
+				await until(() => !mounted.current || taskRef.current.canSubmit || Boolean(taskRef.current.remoteLoadError), 10_000);
+			}
+			if (!mounted.current || !taskRef.current.canSubmit) {
 				// The composer shows this reason with the returned brief, so the notice below steps aside.
 				setReportedLoadError(taskRef.current.remoteLoadError);
 				throw Object.assign(new Error(taskRef.current.remoteLoadError ?? t("newTask.unableToStart")), { code: "TASK_NOT_READY" });
@@ -764,6 +771,17 @@ export function NewChatPage({ projectId, hostId, report }: { projectId: string; 
 		live.resetRequested = true;
 		if (live.inFlight) detach(live);
 	}, [draftScope, echo, fallbackStarting, resetNonce]);
+	// Leaving Home mid-send (the sidebar, a link) unmounts it with no reset, so it lets
+	// the send go on in the background here, as a reset does. A layout cleanup runs
+	// before the composer goes, so a follow-up typed meanwhile still reaches the session.
+	const detachRef = useRef(detach);
+	detachRef.current = detach;
+	useLayoutEffect(() => () => {
+		const live = liveSend.current;
+		if (!home || !live) return;
+		live.resetRequested = true;
+		if (live.inFlight) detachRef.current(live);
+	}, [home]);
 	const backgroundStart = useUiStore((state) => state.newChatBackgroundStarts.findLast((start) => start.hostKey === hostKey));
 	const errorToastShown = useUiStore((state) => state.globalToasts.some((toast) => toast.tone === "error"));
 	const backgroundStartCount = useUiStore((state) => state.newChatBackgroundStarts.filter((start) => start.hostKey === hostKey).length);
@@ -778,18 +796,21 @@ export function NewChatPage({ projectId, hostId, report }: { projectId: string; 
 	// A saved send took a report page to its project; once settled, the report goes back.
 	useEffect(() => {
 		if (!report || frozen || projectId === STANDALONE_WORKSPACE_ID) return;
-		void navigate({ to: "/new", search: { host: hostId, report }, replace: true });
-	}, [frozen, hostId, navigate, projectId, report]);
+		void navigate({ to: pagePath, search: { host: hostId, report }, replace: true });
+	}, [frozen, hostId, navigate, pagePath, projectId, report]);
 	useEffect(() => {
 		if (!report && !frozen) dropReportPrompt(draftScope);
 	}, [draftScope, frozen, report]);
 	pendingRef.current = pending;
+	const startingStandaloneTitle = echo && !hostId && projectId === STANDALONE_WORKSPACE_ID
+		? briefName(echo.text) || t("chat.startup.startingSession")
+		: undefined;
 	// From the send on, the shell gives this page the session's top bar, before the
 	// first message paints, so the message sits where the session shows it.
 	useLayoutEffect(() => {
-		useUiStore.getState().setNewChatSending(pending);
+		useUiStore.getState().setNewChatSending(pending, startingStandaloneTitle);
 		return () => useUiStore.getState().setNewChatSending(false);
-	}, [pending]);
+	}, [pending, startingStandaloneTitle]);
 	// After a refused send the composer shows the load error itself, so the notice
 	// drops the text and keeps only the action, which the composer cannot show.
 	const loadErrorInComposer = task.remoteLoadError === reportedLoadError;
@@ -892,7 +913,7 @@ export function NewChatPage({ projectId, hostId, report }: { projectId: string; 
 				emptyComposerPlaceholder={task.isCloudProject ? t("chat.welcome.cloudPlaceholder") : undefined}
 				composerTray={
 					<>
-						<NewChatProjectPicker projectId={projectId} hostId={hostId} disabled={frozen || report} onChange={(project) => void navigate({ to: "/new", search: { project, host: hostId }, replace: true })} />
+						<NewChatProjectPicker projectId={projectId} hostId={hostId} disabled={frozen || report} onChange={(project) => void navigate({ to: pagePath, search: { project, host: hostId }, replace: true })} />
 						{developerMode ? <NewChatHostPicker projectId={projectId} hostId={hostId} disabled={frozen || report} onChange={switchHost} /> : null}
 						{hostId ? null : <MobileConnected />}
 					</>
@@ -945,7 +966,7 @@ export function NewChatPage({ projectId, hostId, report }: { projectId: string; 
 						/>
 					</>
 				)}
-				draftNotice={notice}
+				draftNotice={home ? <>{notice}{frozen || report ? null : <HomeRecents />}</> : notice}
 			/>
 			{/* Try Cloud for someone who only works locally: one quiet line at the bottom
 			    that never moves the composer, gone once a task is on its way. */}
@@ -1046,6 +1067,7 @@ type LiveSend = {
 	followUp?: ComposerHandoff;
 	goalDraft?: NewTaskGoalDraft;
 	release: () => void;
+	settled?: Promise<unknown>;
 };
 
 type TerminalSubmission = {
@@ -1242,8 +1264,8 @@ function NewChatHostPicker({ projectId, hostId, disabled, onChange }: { projectI
 	const local = useWorkspaceQuery().data ?? [];
 	const remote = useRemoteWorkspaces().data ?? [];
 	const current = hostId ?? LOCAL_HOST;
-	const repoKey = (hostId ? remote.filter((workspace) => workspace.hostId === hostId) : local).find((workspace) => workspace.id === projectId)?.repoKey;
-	const hosts = hostsWithRepo(local, remote, repoKey);
+	const source = (hostId ? remote.filter((workspace) => workspace.hostId === hostId) : local).find((workspace) => workspace.id === projectId);
+	const hosts = hostsWithRepo(local, remote, source);
 	if (hosts.length < 2) return null;
 	const label = (host: string) => (host === LOCAL_HOST ? t("remote.thisComputer") : labelForHost(host) ?? host);
 	return (
@@ -1289,11 +1311,58 @@ function NewChatProjectIcon({ project, projectId, avatarUrl, size, className }: 
 	);
 }
 
+function scheduleImmediateTask(task: () => void): void {
+	if (typeof MessageChannel === "function") {
+		const channel = new MessageChannel();
+		channel.port1.onmessage = () => {
+			channel.port1.close();
+			channel.port2.close();
+			task();
+		};
+		channel.port2.postMessage(undefined);
+		return;
+	}
+	queueMicrotask(task);
+}
+
+function scheduleAfterPaint(task: () => void): () => void {
+	let cancelled = false;
+	let idleId: number | undefined;
+	let timeoutId: ReturnType<typeof setTimeout> | undefined;
+	const run = () => {
+		if (!cancelled) task();
+	};
+	const frameId = window.requestAnimationFrame(() => {
+		if (cancelled) return;
+		if (typeof window.requestIdleCallback === "function") {
+			idleId = window.requestIdleCallback(run, { timeout: 1000 });
+		} else {
+			timeoutId = setTimeout(run, 0);
+		}
+	});
+	return () => {
+		cancelled = true;
+		window.cancelAnimationFrame(frameId);
+		if (idleId !== undefined && typeof window.cancelIdleCallback === "function") {
+			window.cancelIdleCallback(idleId);
+		}
+		if (timeoutId !== undefined) clearTimeout(timeoutId);
+	};
+}
+
 /** Shown while a paired phone has the app open, so a task started here can be followed there. */
 function MobileConnected() {
 	const { t } = useTranslation();
 	const openGlobalSettings = useUiStore((state) => state.openGlobalSettings);
-	const { data } = useQuery({ queryKey: mobileDevicesQueryKey, queryFn: fetchDevices, refetchInterval: 10_000, retry: false });
+	const [ready, setReady] = useState(false);
+	useEffect(() => scheduleAfterPaint(() => setReady(true)), []);
+	const { data } = useQuery({
+		queryKey: mobileDevicesQueryKey,
+		queryFn: fetchDevices,
+		enabled: ready,
+		refetchInterval: ready ? 10_000 : false,
+		retry: false,
+	});
 	const live = data?.filter((device) => device.live && isPhone(device)) ?? [];
 	if (live.length === 0) return null;
 	return (

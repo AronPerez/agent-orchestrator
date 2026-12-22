@@ -183,15 +183,44 @@ export function SidebarUpdateRow({
 	onRequestInstall,
 	status,
 	tabIndex,
+	trailing,
 }: {
 	/** Opens the restart confirmation; installing outright would quit the app. */
 	onRequestInstall: () => void;
 	status: UpdateStatus;
 	tabIndex: number;
+	/**
+	 * Another update control on the strip's line, at its end. `shared` is false
+	 * while AO is up to date: the control then has the line to itself and fills it.
+	 */
+	trailing?: (shared: boolean) => React.ReactNode;
+}) {
+	const action = useSidebarUpdateAction(status);
+	if (action === null) return trailing?.(false) ?? null;
+	if (!trailing) return <SidebarUpdateStrip installed={status.installed} action={action} onRequestInstall={onRequestInstall} tabIndex={tabIndex} />;
+	return (
+		<div className="flex w-full items-stretch rounded-lg bg-card">
+			<SidebarUpdateStrip installed={status.installed} action={action} embedded onRequestInstall={onRequestInstall} tabIndex={tabIndex} />
+			{trailing(true)}
+		</div>
+	);
+}
+
+function SidebarUpdateStrip({
+	action,
+	installed,
+	embedded = false,
+	onRequestInstall,
+	tabIndex,
+}: {
+	action: NonNullable<SidebarUpdateAction>;
+	installed?: UpdateStatus["installed"];
+	/** Inside a shared strip with another control, which then owns the fill. */
+	embedded?: boolean;
+	onRequestInstall: () => void;
+	tabIndex: number;
 }) {
 	const { t } = useTranslation();
-	const action = useSidebarUpdateAction(status);
-	if (action === null) return null;
 
 	let title: string;
 	// Dimmed after the title: which version "Update available" means.
@@ -226,11 +255,11 @@ export function SidebarUpdateRow({
 		);
 	} else if (action.kind === "install") {
 		const version = displayVersion(action.version);
-		title = status.installed ? t(status.installed.restartBlocked ? "update.restart.blockedShort" : status.installed.restartWhenIdle ? "update.restart.scheduledShort" : "update.restart.installedShort") : t("shell.updateReady");
+		title = installed ? t(installed.restartBlocked ? "update.restart.blockedShort" : installed.restartWhenIdle ? "update.restart.scheduledShort" : "update.restart.installedShort") : t("shell.updateReady");
 		// The one thing to do next, said in words: it restarts the app.
 		glyph = <UpdateActionLabel icon={<RotateCw aria-hidden="true" className="size-icon-sm" />} label={t("shell.updateRestart")} variant="primary" />;
 		press = {
-			label: status.installed ? t("update.restart.options") : version ? t("shell.restartInstallUpdateVersion", { version }) : t("shell.restartInstallUpdate"),
+			label: installed ? t("update.restart.options") : version ? t("shell.restartInstallUpdateVersion", { version }) : t("shell.restartInstallUpdate"),
 			onClick: onRequestInstall,
 		};
 	} else {
@@ -257,19 +286,19 @@ export function SidebarUpdateRow({
 
 	const content = (
 		<>
-			<span className="relative z-[1] min-w-0 flex-[1_1_min-content] wrap-break-word text-control font-medium tracking-tight text-foreground">
+			<span className="relative z-1 min-w-0 flex-[1_1_min-content] wrap-break-word text-control font-medium tracking-tight text-foreground">
 				{title}
 				{versionNote ? (
-					<span className="ml-1.5 text-xs font-normal tabular-nums text-passive">{versionNote}</span>
+					<span className={cn("ml-1.5 text-xs font-normal tabular-nums text-passive", embedded && "hidden @[13rem]:inline")}>{versionNote}</span>
 				) : null}
 				{detail ? <span className="sr-only">{` · ${detail}`}</span> : null}
 			</span>
-			<span className="relative z-[1] ml-auto grid min-w-control-md shrink-0 place-items-center">{glyph}</span>
+			<span className="relative z-1 ml-auto grid min-w-control-md shrink-0 place-items-center">{glyph}</span>
 		</>
 	);
 	// A filled strip with no outline or shadow (DESIGN.md: grouped content), as
 	// tall as the footer rows below it.
-	const rowClass = "flex min-h-9 w-full flex-wrap items-center gap-x-2 gap-y-1 rounded-lg bg-[var(--color-bg-secondary)] py-1 pr-1 pl-3 text-left";
+	const rowClass = cn("flex min-h-9 w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-lg py-1 pr-1 pl-3 text-left", embedded ? "@container" : "bg-card");
 
 	if (!press) {
 		return (
@@ -286,7 +315,7 @@ export function SidebarUpdateRow({
 			// instead of growing the nav-row pill inside it.
 			className={cn(
 				rowClass,
-				"hover:bg-[var(--color-bg-tertiary)] focus-visible:bg-[var(--color-bg-tertiary)]",
+				"hover:bg-raised focus-visible:bg-raised",
 			)}
 			data-testid={testId}
 			onClick={press.onClick}
@@ -364,7 +393,7 @@ export function SidebarUpdateRail({
 					type="button"
 				>
 					<NavRowHighlight />
-					<span className="relative z-[1] grid place-items-center">
+					<span className="relative z-1 grid place-items-center">
 						{failed ? <RotateCw aria-hidden="true" /> : <ArrowUp aria-hidden="true" />}
 						<span
 							aria-hidden="true"

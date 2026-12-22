@@ -24,6 +24,7 @@ import {
 import { AppSymbol } from "./AppSymbol";
 import { ApiError, getSession, type DashboardSession } from "./api";
 import { ArchivedWorkerRow } from "./archived-worker-row";
+import { archivedSessionHref, rememberArchivedRow } from "./session/sessionRoute";
 import { useArchivedSessions, type ArchiveSource } from "./archive/useArchivedSessions";
 import { isArchived } from "./agentsView";
 import { ARCHIVE_CLOUD_SESSION_CONFIRM } from "./cloud/sessionMenu";
@@ -656,6 +657,11 @@ export function FleetTreeList({
 				<ArchivedWorkerRow
 					nowBucket={nowBucket}
 					offline={machineOffline(item.session)}
+					onOpen={(session) => {
+						const href = archivedSessionHref(session, currentHostId);
+						rememberArchivedRow(session, href.params.hostId);
+						router.push(href);
+					}}
 					onRestore={(session) => void restoreArchived(session)}
 					projectName={projectNames.get(hostId ? hostedRowKey(hostId, item.session.projectId) : item.session.projectId)}
 					restoreDisabled={restoringKey !== undefined}

@@ -183,7 +183,7 @@ func requestLoggerWithCapture(log *slog.Logger, sink ports.EventSink, captureHTT
 					captureSentry := sentryobs.ShouldCaptureStatus(ww.Status())
 					if !captureSentry {
 						switch {
-						case sentryobs.IsFaultCode(errorCode):
+						case sentryobs.IsFault(errorCode, capErr):
 							captureSentry, category = true, "http_fault"
 						case sentryobs.IsServerTimeout(ww.Status(), capErr):
 							captureSentry, category = true, "http_timeout"
@@ -239,7 +239,7 @@ func captureFaultCode(r *http.Request, status int, captured envelope.CapturedErr
 			errorCode = code
 		}
 	}
-	if !sentryobs.IsFaultCode(errorCode) {
+	if !sentryobs.IsFault(errorCode, captured.Err) {
 		return
 	}
 	route := telemetrymeta.RoutePattern(r)

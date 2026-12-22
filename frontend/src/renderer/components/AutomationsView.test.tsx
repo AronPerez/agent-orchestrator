@@ -16,6 +16,8 @@ vi.mock("./NotificationCenter", () => ({ NotificationCenter: () => <button type=
 const mocks = vi.hoisted(() => ({
 	automations: [] as Array<Record<string, unknown>>,
 	preview: {} as { preview?: Record<string, unknown>; unsupported?: boolean },
+	remoteAutomations: [] as Array<{ hostId: string; data?: Array<Record<string, unknown>>; error: Error | null; isLoading: boolean }>,
+	remoteWorkspaces: [] as Array<Record<string, unknown>>,
 	create: vi.fn(),
 	update: vi.fn(),
 	runLocal: vi.fn(),
@@ -92,10 +94,11 @@ const codexSnapshot = { id: "codex", label: "Codex", installation: { state: "ins
 const ampSnapshot = { ...codexSnapshot, id: "amp", label: "Amp" };
 const claudeSnapshot = { ...codexSnapshot, id: "claude-code", label: "Claude Code" };
 const cursorSnapshot = { id: "cursor", label: "Cursor", installation: { state: "not_installed", freshness: "fresh" }, authentication: { state: "unknown", freshness: "stale" }, effectiveReadiness: "not_ready", usageCount: 0, lastUsedAt: null };
-vi.mock("../hooks/useAgentReadinessQuery", () => ({ useAgentReadinessQuery: (_enabled?: boolean, hostId?: string) => (mocks.readinessHosts.push(hostId), { data: { agents: hostId ? [claudeSnapshot] : [mocks.fallbackAmp ? { ...codexSnapshot, effectiveReadiness: "not_ready" } : codexSnapshot, cursorSnapshot, ampSnapshot] } }) }));
+vi.mock("../hooks/useAgentReadinessQuery", () => ({ useEnsureAgentReadiness: () => true, useAgentReadinessQuery: (_enabled?: boolean, hostId?: string) => (mocks.readinessHosts.push(hostId), { data: { agents: hostId ? [claudeSnapshot] : [mocks.fallbackAmp ? { ...codexSnapshot, effectiveReadiness: "not_ready" } : codexSnapshot, cursorSnapshot, ampSnapshot] } }) }));
 vi.mock("../hooks/useProjectDefaultWorker", () => ({ useProjectWorkerDefaults: (projectId: string, hostId?: string) => (mocks.lookupProjects.push(projectId), mocks.defaultsHosts.push(hostId), { loaded: mocks.defaultsLoaded, harness: mocks.defaultWorker, agentConfig: mocks.baseTuning, worker: { agent: mocks.defaultWorker, agentConfig: mocks.workerTuning } }) }));
-vi.mock("../hooks/useWorkspaceQuery", () => ({ useWorkspaceQuery: () => ({ data: mocks.workspaces }), useCloudProjectsQuery: () => ({ data: mocks.cloudProjects ?? (mocks.cloudProjectsLoaded ? [] : undefined) }) }));
-vi.mock("../hooks/useAgentModelsQuery", () => ({
+vi.mock("../hooks/useWorkspaceQuery", () => ({ useWorkspaceQuery: () => ({ data: mocks.workspaces }), useRemoteWorkspaces: () => ({ data: mocks.remoteWorkspaces }), useCloudProjectsQuery: () => ({ data: mocks.cloudProjects ?? (mocks.cloudProjectsLoaded ? [] : undefined) }) }));
+vi.mock("../hooks/useAgentModelsQuery", async (importOriginal) => ({
+	...await importOriginal<typeof import("../hooks/useAgentModelsQuery")>(),
 	agentModelsQueryKey: (agentId: string, projectId: string) => ["agent-models", agentId, projectId],
 	agentModelsQueryOptions: (agentId: string, projectId: string, hostId?: string) => (mocks.lookupProjects.push(projectId), mocks.modelHosts.push(hostId), {
 		queryKey: ["agent-models", agentId, projectId],
@@ -164,6 +167,7 @@ beforeEach(() => {
 	for (const mock of [mocks.createCloud, mocks.updateCloud, mocks.removeCloud, mocks.runNow, mocks.runLocal, mocks.removeLocal, mocks.subscribe, mocks.navigate]) mock.mockReset();
 	mocks.hosts = undefined; mocks.shell = null; mocks.runUnsupported = []; mocks.mutatedOn = []; mocks.createPending = false; mocks.readinessHosts = []; mocks.defaultsHosts = []; mocks.modelHosts = [];
 	for (const key of Object.keys(mocks.hookHosts) as Array<keyof typeof mocks.hookHosts>) mocks.hookHosts[key] = [];
+	mocks.remoteAutomations = []; mocks.remoteWorkspaces = [];
 });
 
 function renderView(ui: ReactNode = <AutomationsView />) {
@@ -277,6 +281,38 @@ describe("AutomationsView", () => {
 		expect(screen.queryByRole("heading", { name: "Start with a template" })).not.toBeInTheDocument();
 		expect(screen.getByRole("group", { name: "Status" })).toBeInTheDocument();
 		expect(screen.queryByText("No automations yet")).not.toBeInTheDocument();
+	});
+
+	it("lists a remote machine's automation under that machine and pauses it there", async () => {
+		const user = userEvent.setup();
+		mocks.hosts = [
+			{ hostId: "local", automations: [], status: "ready", stale: false, updatedAt: 0 },
+			{ hostId: "https://nuc.example", automations: [{ id: "nightly", projectId: "my-home", displayName: "Nightly on the NUC", prompt: "Run the nightly", kind: "worker", rrule: "FREQ=DAILY;BYHOUR=3;BYMINUTE=0;BYSECOND=0", timezone: "UTC", enabled: true }], status: "ready", stale: false, updatedAt: 0 },
+		];
+		mocks.shell = { remoteHosts: [{ hostId: "https://nuc.example", label: "NUC", url: "https://nuc.example", status: "connected" }], remoteWorkspaces: [{ id: "my-home", name: "My home", hostId: "https://nuc.example" }], retryRemoteHosts: vi.fn() };
+		renderView();
+
+		expect(screen.queryByText("No automations yet")).not.toBeInTheDocument();
+		expect(automationRow("Nightly on the NUC")).toHaveTextContent("NUC");
+		expect(automationRow("Nightly on the NUC")).toHaveTextContent("My home");
+		await openDetails(user, "Nightly on the NUC");
+		await user.click(screen.getByRole("switch", { name: "Disable Nightly on the NUC" }));
+
+		expect(mocks.update).toHaveBeenCalledWith({ id: "nightly", body: { enabled: false } });
+		expect(mocks.mutatedOn).toContain("https://nuc.example");
+	});
+
+	it("keeps creating here while remote machines' lists fail or load", () => {
+		mocks.hosts = [
+			{ hostId: "local", automations: [], status: "ready", stale: false, updatedAt: 0 },
+			{ hostId: "https://nuc.example", automations: [], status: "error", stale: true, errorKind: "offline", updatedAt: 0 },
+			{ hostId: "https://slow.example", automations: [], status: "loading", stale: false, updatedAt: 0 },
+		];
+		mocks.shell = { remoteHosts: [{ hostId: "https://nuc.example", label: "NUC", url: "https://nuc.example", status: "offline" }], remoteWorkspaces: [], retryRemoteHosts: vi.fn() };
+		renderView();
+
+		expect(screen.getByTestId("host-offline")).toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "New automation" })).toBeInTheDocument();
 	});
 
 	it("preselects the project's resolved default worker like New Task", async () => {
