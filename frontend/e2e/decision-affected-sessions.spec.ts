@@ -116,7 +116,7 @@ test("localized count strings fit below a long context at wide and narrow widths
 	const toggle = decision.getByRole("button", { name: "Details", exact: true });
 	await expect(toggle).toBeVisible();
 	const firstChoice = decision.getByRole("list", { name: "Options" }).getByRole("listitem").first();
-	const catalogs: Array<[string, Record<string, string>]> = [
+	const catalogs: Array<[string, Record<string, string | string[]>]> = [
 		["de", de], ["en", en], ["es", es], ["fr", fr], ["ja", ja],
 		["ko", ko], ["pt-BR", ptBR], ["ru", ru], ["tr", tr], ["zh-CN", zhCN],
 	];
@@ -125,7 +125,9 @@ test("localized count strings fit below a long context at wide and narrow widths
 		for (const [locale, catalog] of catalogs) {
 			for (const number of [2, 5]) {
 				const plural = new Intl.PluralRules(locale).select(number);
-				const text = (catalog[`decisions.sessionsAffected_${plural}`] ?? catalog["decisions.sessionsAffected_other"]!).replace("{{count}}", String(number));
+				const template = catalog[`decisions.sessionsAffected_${plural}`] ?? catalog["decisions.sessionsAffected_other"];
+				if (typeof template !== "string") throw new Error(`Missing affected-session translation for ${locale}`);
+				const text = template.replace("{{count}}", String(number));
 				await count.evaluate((element, value) => { element.textContent = value; }, text);
 				const [panelBox, toggleBox, countBox, choiceBox] = await Promise.all([decision.boundingBox(), toggle.boundingBox(), count.boundingBox(), firstChoice.boundingBox()]);
 				expect(countBox!.y, `${locale} ${number} at ${width}px`).toBeGreaterThanOrEqual(toggleBox!.y + toggleBox!.height);
