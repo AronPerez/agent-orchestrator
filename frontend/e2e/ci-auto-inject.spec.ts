@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import type { components } from "../src/api/schema";
 import { installFakeAgent } from "./support/fake-bridge";
 import { openInspector } from "./support/open-inspector";
@@ -22,9 +22,10 @@ test("CI policy switch appears only once a pull request exists @T0", async ({ pa
 	await expect(toggle).not.toBeChecked();
 });
 
-test("a failing PR captured with injection disabled keeps its checks visible", async ({ page }) => {
-	const sessionId = "ci-not-injected";
-	const url = "https://github.com/acme/demo/pull/324";
+const sessionId = "ci-not-injected";
+const url = "https://github.com/acme/demo/pull/324";
+
+async function installFailingPR(page: Page) {
 	const updatedAt = "2026-12-01T12:00:00Z";
 	const check = { name: "renderer smoke", status: "failed", url: "https://github.com/acme/demo/actions/runs/1/job/1" } as const;
 	const pr = {
@@ -57,6 +58,10 @@ test("a failing PR captured with injection disabled keeps its checks visible", a
 	await page.route(`http://127.0.0.1:8080/api/v1/sessions/${sessionId}/pr`, (route) =>
 		route.fulfill({ json: { sessionId, prs: [pr], linkedPrs: [] } satisfies components["schemas"]["ListSessionPRsResponse"] }),
 	);
+}
+
+test("failing PR card links to checks with CI injection disabled @T0", async ({ page }) => {
+	await installFailingPR(page);
 	await page.goto(`/#/projects/fake-proj/sessions/${sessionId}`);
 
 	const inspector = await openInspector(page);
@@ -64,14 +69,17 @@ test("a failing PR captured with injection disabled keeps its checks visible", a
 	await expect(toggle).toBeVisible();
 	await expect(toggle).not.toBeChecked();
 	await expect(inspector.getByRole("link", { name: "Checks failing" })).toHaveAttribute("href", `${url}/checks`);
+});
 
-	// Only the Developer mode PR view names the failing checks.
-	await page.evaluate(() => {
+test("failing PR developer view shows failing checks with CI injection disabled @T0", async ({ page }) => {
+	await installFailingPR(page);
+	await page.addInitScript(() => {
 		window.localStorage.setItem("ao.developerMode", "true");
 		window.localStorage.setItem("ao.prView", "true");
 	});
-	await page.reload();
-	await openInspector(page);
+	await page.goto(`/#/projects/fake-proj/sessions/${sessionId}`);
+	const inspector = await openInspector(page);
+	const toggle = inspector.getByRole("switch", { name: "Automatically fix CI failures" });
 	await expect(toggle).toBeVisible();
 	await expect(toggle).not.toBeChecked();
 	await inspector.getByRole("button", { name: "Checks 1 failing" }).click();
