@@ -20,6 +20,14 @@ describe("affectedDecisionSessions", () => {
 		expect(ids(machine({ id: "a" }, { id: "c", waitingOn: wait("b") }, { id: "b", waitingOn: wait("a") }))).toEqual(["a", "b", "c"]);
 		expect(ids(machine({ id: "a" }, { id: "b", waitingOn: wait("a") }, { id: "c", waitingOn: wait("a") }))).toEqual(["a", "b", "c"]);
 	});
+	it("uses the first matching session when an id occurs in more than one workspace", () => {
+		const duplicate = { id: "b", waitingOn: wait("a") };
+		const source: DecisionMachine = { kind: "ready", host: "local", workspaces: [
+			{ id: "first", sessions: [{ id: "a" }, { id: "b" }] },
+			{ id: "second", sessions: [duplicate] },
+		] };
+		expect(ids(source)).toEqual(["a"]);
+	});
 	it("terminates for short and long loops", () => {
 		expect(ids(machine({ id: "a", waitingOn: wait("b") }, { id: "b", waitingOn: wait("a") }))).toEqual(["a", "b"]);
 		expect(ids(machine({ id: "a", waitingOn: wait("c") }, { id: "b", waitingOn: wait("a") }, { id: "c", waitingOn: wait("b") }))).toEqual(["a", "b", "c"]);

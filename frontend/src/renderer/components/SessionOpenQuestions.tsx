@@ -1,6 +1,6 @@
 import { InspectorSection } from "@aoagents/product-ui";
 import { useNavigate } from "@tanstack/react-router";
-import { useId, type ReactNode } from "react";
+import { useId, useMemo, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { useDecisionBoard } from "../hooks/useDecisionInbox";
 import { useDecisionMachine } from "../hooks/useDecisionSessionTarget";
@@ -28,16 +28,16 @@ function OpenQuestion({ call, only, affected }: { call: DecisionCall; only: bool
 		<li className="flex min-w-0 flex-col items-start gap-2">
 			<p className="w-full text-sm text-foreground wrap-anywhere" id={titleId}>{call.title}</p>
 			<div className="flex flex-wrap items-center gap-2">
-			<Button
-				aria-describedby={titleId}
-				onClick={() => void navigate({ to: "/decisions", search: { view: "needs", call: call.id } })}
-				size="sm"
-				type="button"
-				variant={only ? "primary" : "secondary"}
-			>
-				{t("inspector.openDecision")}
-			</Button>
-			{affected > 1 && <span className="text-xs text-muted-foreground">{t("decisions.sessionsAffected", { count: affected })}</span>}
+				<Button
+					aria-describedby={titleId}
+					onClick={() => void navigate({ to: "/decisions", search: { view: "needs", call: call.id } })}
+					size="sm"
+					type="button"
+					variant={only ? "primary" : "secondary"}
+				>
+					{t("inspector.openDecision")}
+				</Button>
+				{affected > 1 && <span className="text-xs text-muted-foreground">{t("decisions.sessionsAffected", { count: affected })}</span>}
 			</div>
 		</li>
 	);
@@ -48,8 +48,10 @@ type Frame = (title: string, questions: ReactNode) => ReactNode;
 function NeedsYouSection({ calls, frame, host, sessionId }: { calls: [DecisionCall, ...DecisionCall[]]; frame?: Frame; host: HostId; sessionId: string }) {
 	const { t } = useTranslation();
 	const machine = useDecisionMachine(calls[0]);
+	const workspaces = machine.kind === "ready" ? machine.workspaces : undefined;
+	const machineHost = machine.kind === "ready" ? machine.host : undefined;
+	const affected = useMemo(() => workspaces && machineHost ? affectedDecisionSessions({ kind: "ready", host: machineHost, workspaces }, sessionId)?.length ?? 0 : 0, [workspaces, machineHost, sessionId]);
 	if (machine.kind !== "ready" || machine.host !== host || !findDecisionSession(machine, sessionId)) return null;
-	const affected = affectedDecisionSessions(machine, sessionId)?.length ?? 0;
 	const questions = calls.map((call) => <OpenQuestion affected={affected} call={call} key={call.id} only={calls.length === 1} />);
 	if (frame) return frame(t("decisions.state.needsYou"), questions);
 	return (
