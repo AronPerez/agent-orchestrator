@@ -7,7 +7,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { projectAvatarKey, useProjectAvatars } from "../hooks/useProjectAvatars";
 import { paidPlanBadge, useCloudBilling } from "../hooks/useCloudBilling";
 import { useTranslation } from "react-i18next";
-import { useNavigate, useParams, useRouterState } from "@tanstack/react-router";
+import { useNavigate, useParams, useRouter, useRouterState } from "@tanstack/react-router";
 import {
 	DndContext,
 	KeyboardSensor,
@@ -168,8 +168,10 @@ import { cn } from "../lib/utils";
 import { recordManualWorkerOpen } from "../lib/session-management-telemetry";
 import { captureRendererException } from "../lib/telemetry";
 import { AwakeMenuItem, awakeNeedsAttention, useFooterStayAwake } from "./AwakeControl";
+import { SidebarToastSlot } from "./SidebarToastSlot";
 import { NotificationCenter } from "./NotificationCenter";
 import { useNotificationsRevampEnabled } from "../lib/notifications-revamp";
+import { SidebarHarnessUpdateBadge, SidebarHarnessUpdateRail } from "./SidebarHarnessUpdate";
 import { FOOTER_RAIL_BUTTON_CLASS, SidebarUpdateRail, SidebarUpdateRow } from "./SidebarUpdate";
 import { SettingsSaveStatus, useSettingsPage, type SettingsSearchResult } from "./SettingsDialog";
 import { Input } from "./ui/input";
@@ -196,6 +198,7 @@ import { useOrchestratorMode } from "../hooks/useOrchestratorMode";
 import { isLinuxPlatform, isMacPlatform } from "../lib/platform";
 import type { RemoteHost } from "../hooks/useRemoteHosts";
 import { sessionNavigateTarget } from "../lib/navigate-to-session";
+import { isNewChatLocation, isNewChatPathname, openNewTask } from "../lib/open-new-task";
 import { LOCAL_HOST, sessionUiKey } from "../lib/hosts";
 import { hostsWithRepo } from "../lib/repo-hosts";
 import { useConnectedHosts } from "../hooks/useHostConnection";
@@ -1029,6 +1032,7 @@ export const Sidebar = memo(function Sidebar({
 		storageKey: "ao-sidebar-w",
 		defaultWidth: SIDEBAR_DEFAULT_WIDTH,
 		min: getSidebarMinWidth,
+		cacheMinDuringDrag: true,
 		max: SIDEBAR_MAX_WIDTH,
 		edge: "right",
 		reclampOnWindowResize: true,
@@ -1069,6 +1073,7 @@ export const Sidebar = memo(function Sidebar({
 			hiddenWorkspaces: [...projects, ...remoteWorkspaces].filter(isHidden),
 		};
 	}, [hiddenProjectKeys, orderedWorkspaces, remoteWorkspaces]);
+	const hasLocalScratchpad = workspaces.some((workspace) => workspace.kind === STANDALONE_PROJECT_KIND && !workspace.hostId);
 	const standaloneWorkspace = useMemo((): WorkspaceSummary => {
 		const scratchpads = ownScratchpadWorkspaces(workspaces);
 		const local = scratchpads.find((workspace) => workspace.kind === STANDALONE_PROJECT_KIND);
@@ -1500,6 +1505,7 @@ export const Sidebar = memo(function Sidebar({
 						{!workspaceError && !hasProjectRows ? (
 							<ScratchpadSection
 								workspace={standaloneWorkspace}
+								hasLocalScratchpad={hasLocalScratchpad}
 								selection={selection}
 								isCollapsed={isIconRail}
 								// With projects listed, an empty Sessions section is left out;
@@ -1580,6 +1586,7 @@ export const Sidebar = memo(function Sidebar({
 											{!workspaceError ? (
 												<ScratchpadSection
 													workspace={standaloneWorkspace}
+													hasLocalScratchpad={hasLocalScratchpad}
 													level={2}
 													selection={selection}
 													isCollapsed={isIconRail}
@@ -1614,6 +1621,7 @@ export const Sidebar = memo(function Sidebar({
 			</>
 			)}
 
+			{(footerBell || railBell) && <SidebarToastSlot rail={Boolean(railBell)} />}
 			{/* Footer: update rows on top, then one row with the account on the
 			    left and the Mobile menu (Connect mobile, Stay Awake) and Settings
 			    as icons. No divider. Bottom spacing stays inside the footer so
@@ -1644,6 +1652,7 @@ export const Sidebar = memo(function Sidebar({
 							onRequestInstall={openUpdateInstallPrompt}
 							status={updateStatus}
 							tabIndex={isCollapsed ? -1 : 0}
+							trailing={(shared) => <SidebarHarnessUpdateBadge enabled={daemonStatus?.state === "ready"} shared={shared} tabIndex={isCollapsed ? -1 : 0} />}
 						/>
 					</div>
 					{settingsPage ? (
@@ -1683,6 +1692,7 @@ export const Sidebar = memo(function Sidebar({
 						data-sidebar-rail-footer=""
 						className="pointer-events-none absolute inset-x-1.5 bottom-0 top-auto flex min-h-row-md flex-col items-center justify-end gap-1 opacity-0 group-data-[collapsible=icon]:pointer-events-auto group-data-[collapsible=icon]:!bottom-2 group-data-[collapsible=icon]:opacity-100"
 					>
+						<SidebarHarnessUpdateRail enabled={daemonStatus?.state === "ready"} tabIndex={isCollapsed ? 0 : -1} />
 						<SidebarUpdateRail
 							onRequestInstall={openUpdateInstallPrompt}
 							status={updateStatus}
@@ -1898,6 +1908,17 @@ const ProjectItem = memo(function ProjectItem({
 	const isProjectRestarting = useUiStore((state) => state.restartingProjectIds.has(projectKey));
 	const openOrchestratorOnProjectClick = useUiStore((state) => state.openOrchestratorOnProjectClick);
 	const requestNewTask = useUiStore((state) => state.requestNewTask);
+	const navigate = useNavigate();
+	const router = useRouter({ warn: false });
+	const openProjectNewTask = () =>
+		openNewTask({
+			projectId: workspace.id,
+			hostId: workspace.hostId,
+			isNewChatRoute: router?.state ? isNewChatPathname(router.state.location.pathname) : isNewChatLocation(),
+			localWorkspaces: [workspace],
+			navigate,
+			requestNewTask,
+		});
 	const showGlobalToast = useUiStore((state) => state.showGlobalToast);
 	// Keep completed PR sessions reachable while their runtime still exists.
 	// Only termination removes a worker from the sidebar; archived sessions stay
@@ -1960,28 +1981,47 @@ const ProjectItem = memo(function ProjectItem({
 		showAll: showAllSessions,
 		toggleShowAll: toggleShowAllSessions,
 	} = useShowMoreCap(sessions, sessionLimit, selection.activeSessionId);
+	const hasSessions = sessions.length > 0;
 	useLayoutEffect(() => {
 		const header = projectHeaderRef.current;
 		const content = projectSessionsRef.current;
 		const scroller = header?.closest<HTMLElement>("[data-sidebar-section-scroller]");
-		if (!activeProjectMatches || !expanded || !header || !content || !scroller) return;
+		if (!activeProjectMatches || !expanded || !hasSessions || !header || !content || !scroller) return;
 		// Keep the sticky header clear while preventing session rows from painting
 		// through it. Scroll/resize only changes the clip, not the list's layout.
+		const wrapper = scroller.parentElement;
+		let lastFadeOffset: number | null = null;
+		const setFadeOffset = (next: number | null) => {
+			if (next === lastFadeOffset) return;
+			lastFadeOffset = next;
+			if (next === null) {
+				wrapper?.style.removeProperty("--edge-fade-start-offset");
+				scroller.removeAttribute("data-fade-start-offset");
+			} else {
+				wrapper?.style.setProperty("--edge-fade-start-offset", `${next}px`);
+				scroller.setAttribute("data-fade-start-offset", "");
+			}
+		};
 		const updateClip = () => {
-			const covered = Math.max(0, header.getBoundingClientRect().bottom - content.getBoundingClientRect().top);
+			const headerRect = header.getBoundingClientRect();
+			const scrollerRect = scroller.getBoundingClientRect();
+			const covered = Math.max(0, headerRect.bottom - content.getBoundingClientRect().top);
 			content.style.clipPath = `inset(${covered}px 0 0 0)`;
+			setFadeOffset(covered > 0 && headerRect.top >= scrollerRect.top - 1 ? Math.round(headerRect.bottom - scrollerRect.top) : null);
 		};
 		updateClip();
 		scroller.addEventListener("scroll", updateClip, { passive: true });
 		const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(updateClip);
 		observer?.observe(header);
 		observer?.observe(content);
+		if (scroller.firstElementChild) observer?.observe(scroller.firstElementChild);
 		return () => {
 			scroller.removeEventListener("scroll", updateClip);
 			observer?.disconnect();
 			content.style.removeProperty("clip-path");
+			setFadeOffset(null);
 		};
-	}, [activeProjectMatches, expanded, showAllSessions]);
+	}, [activeProjectMatches, expanded, hasSessions, showAllSessions]);
 	// Stable while the ids are: a rebuilt array would invalidate every sortable row.
 	const listedSessionIds = useStableArray(useMemo(() => listedSessions.map((session) => session.id), [listedSessions]));
 	const commitSessionOrder = useCallback(
@@ -2014,7 +2054,6 @@ const ProjectItem = memo(function ProjectItem({
 	// The project's live orchestrator (if any) backs the hover Orchestrator
 	// button: navigate to it when present, otherwise spawn one first.
 	const orchestrator = newestActiveOrchestrator(workspace.sessions);
-	const botWorking = !!orchestrator && isSessionRowWorkingIndicator(getSessionRowIndicator(orchestrator));
 	const canResumeOrchestrator = useCanResumeAgent(orchestrator, workspace.hostId);
 	const orchestratorReply = useOrchestratorReplyState({
 		projectId: workspace.id,
@@ -2441,7 +2480,7 @@ const ProjectItem = memo(function ProjectItem({
 											{!expanded && projectActivity === "input" ? (
 												<SessionMarkerIcon data-project-marker="input" marker="input" />
 											) : v2Bot
-												? <BotMascot sidebar working={botWorking} color={v2Bot.color} size="xs" className="size-icon-sm" />
+												? <BotMascot color={v2Bot.color} size="xs" className="size-icon-sm" />
 												: <ProjectIcon avatarUrl={avatarUrl} expanded={expanded} name={workspace.name} seed={workspace.path || workspace.id} />}
 											{!(!expanded && projectActivity === "input") && folderReply ? (
 												<ReplyBadge
@@ -2471,7 +2510,7 @@ const ProjectItem = memo(function ProjectItem({
 										className="relative z-[1] hidden size-8 items-center justify-center group-data-[collapsible=icon]:inline-flex"
 									>
 										{v2Bot
-											? <BotMascot sidebar working={botWorking} color={v2Bot.color} size="sm" />
+											? <BotMascot color={v2Bot.color} size="sm" />
 											: <ProjectIcon avatarUrl={avatarUrl} className="size-5" expanded={expanded} name={workspace.name} seed={workspace.path || workspace.id} />}
 										{projectNeedsInput ? (
 											<span
@@ -2533,7 +2572,7 @@ const ProjectItem = memo(function ProjectItem({
 														aria-label={t("shell.openNewAgent")}
 														className={ROW_ACTION_BUTTON_CLASS}
 														disabled={isProjectRestarting}
-														onClick={() => requestNewTask(workspace.id, workspace.hostId)}
+														onClick={openProjectNewTask}
 														type="button"
 													>
 														<Plus aria-hidden="true" />
@@ -2870,6 +2909,7 @@ function scratchpadSummary(name: string): Pick<WorkspaceSummary, "id" | "name" |
  *  of a project row appended to the project list. */
 function ScratchpadSection({
 	workspace,
+	hasLocalScratchpad,
 	level = 1,
 	selection,
 	isCollapsed,
@@ -2878,6 +2918,7 @@ function ScratchpadSection({
 	onToggle,
 }: {
 	workspace: WorkspaceSummary;
+	hasLocalScratchpad: boolean;
 	level?: number;
 	selection: Selection;
 	isCollapsed: boolean;
@@ -2888,6 +2929,20 @@ function ScratchpadSection({
 	const { t } = useTranslation();
 	const [menuOpen, setMenuOpen] = useState(false);
 	const requestNewTask = useUiStore((state) => state.requestNewTask);
+	const navigate = useNavigate();
+	const router = useRouter({ warn: false });
+	const openStandaloneNewTask = () => {
+		if (!hasLocalScratchpad) {
+			requestNewTask(STANDALONE_WORKSPACE_ID);
+			return;
+		}
+		openNewTask({
+			projectId: STANDALONE_WORKSPACE_ID,
+			isNewChatRoute: router?.state ? isNewChatPathname(router.state.location.pathname) : isNewChatLocation(),
+			navigate,
+			requestNewTask,
+		});
+	};
 	const visibleSessions = useMemo(
 		() => sortedWorkerSessions(workspace.sessions).filter(scratchpadListsSession),
 		[workspace.sessions],
@@ -2962,12 +3017,12 @@ function ScratchpadSection({
 							className="group/scratchpad"
 							quietCaption={<QuietMachineCaption />}
 							quietMenuOpen={menuOpen}
-							trailing={<QuietStandaloneActions name={workspace.name} onBoard={selection.goStandaloneBoard} onNew={() => requestNewTask(STANDALONE_WORKSPACE_ID)} onOpenChange={setMenuOpen} />}
+							trailing={<QuietStandaloneActions name={workspace.name} onBoard={selection.goStandaloneBoard} onNew={openStandaloneNewTask} onOpenChange={setMenuOpen} />}
 						/>
 					</div>
 				</ContextMenuTrigger>
 				<ContextMenuContent className="min-w-44">
-					<ContextMenuItem onSelect={() => requestNewTask(STANDALONE_WORKSPACE_ID)}>
+					<ContextMenuItem onSelect={openStandaloneNewTask}>
 						<Plus aria-hidden="true" />
 						{t("shell.openNewAgent")}
 					</ContextMenuItem>
@@ -4953,7 +5008,7 @@ function AddToComputerMenuItems({ workspace }: { workspace: WorkspaceSummary }) 
 	const remote = remoteQuery.data ?? [];
 	const requestCloneElsewhere = useUiStore((state) => state.requestCloneElsewhere);
 	if (!workspace.repoKey || !workspace.repo) return null;
-	const present = new Set(hostsWithRepo(local, remote, workspace.repoKey).map((host) => host.hostId));
+	const present = new Set(hostsWithRepo(local, remote, workspace).map((host) => host.hostId));
 	const candidates = [LOCAL_HOST, ...connected].filter((host) => !present.has(host) && (
 		host === LOCAL_HOST ? localQuery.isSuccess : remoteQuery.loadedProjectHostIds.includes(host) && !remoteQuery.failedHostIds.includes(host)
 	));

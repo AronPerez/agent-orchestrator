@@ -82,6 +82,7 @@ test("sidebar drag stops at its minimum width instead of collapsing @T0", async 
 
 	// The explicit toggle still collapses, and the floor is the width that was
 	// stored.
+	await nav.getByRole("button", { name: "Collapse sidebar", exact: true }).focus();
 	await page.keyboard.press("ControlOrMeta+b");
 	await expect(sidebar).toHaveAttribute("data-state", "collapsed");
 	expect(await page.evaluate(() => window.localStorage.getItem("ao-sidebar-w"))).toBe(String(floor));

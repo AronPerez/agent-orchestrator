@@ -38,6 +38,7 @@ for (const developerMode of [false, true]) {
 		await expect(needs.getByRole("listitem").locator("p")).toHaveText([first.title, second.title]);
 		await expect(page.getByText(first.title, { exact: true })).toHaveCount(1);
 		await expect(needs.getByRole("button", { name: "Open decision" }).first()).toBeInViewport({ ratio: 1 });
+		await expect(panel.getByRole("region", { name: "Routines", exact: true })).toBeVisible();
 		const order = await panel.locator("input, section").evaluateAll((nodes) => nodes.map((node) => node.getAttribute("aria-label")));
 		expect(order.indexOf("Name")).toBeLessThan(order.indexOf("Needs you"));
 		expect(order.indexOf("Needs you")).toBeLessThan(order.indexOf("Routines"));

@@ -193,6 +193,12 @@ const (
 // MaxArtifactRegistrationPaths bounds how many paths one ao artifact add sends.
 const MaxArtifactRegistrationPaths = 100
 
+// ArtifactTotals counts the files in a session's artifact directory.
+type ArtifactTotals struct {
+	Files int   `json:"files"`
+	Bytes int64 `json:"bytes"`
+}
+
 // SessionArtifactFile is one session-owned file discovered inside artifact_dir.
 type SessionArtifactFile struct {
 	// ID is the artifact's identity, kept across renames. It is empty for a
@@ -424,7 +430,7 @@ type SessionMetadata struct {
 	LatestUserPromptAt time.Time `json:"-"`
 	// LatestInteractionAt records deliberate direction independently of human authorship.
 	LatestInteractionAt time.Time `json:"-"`
-	// EngagedAt is when the session was last restored, or last took a person's steer, queued message, answer, or side-chat question.
+	// EngagedAt is when the session was last restored, had a manual desktop merge, or last took a person's steer, queued message, answer, or side-chat question.
 	EngagedAt time.Time `json:"-"`
 	// LatestAssistantUpdate is the latest user-facing assistant update observed
 	// before any internal agent-switch coordination turn.
@@ -546,6 +552,7 @@ type SessionRecord struct {
 	// AutomationLaunchCompleted is set atomically with the final lifecycle
 	// commit. A seed carrying AutomationRunID alone is not proof that its
 	// workspace/controller launch completed.
+	StartedByUser             bool                   `json:"-"`
 	AutomationLaunchCompleted bool                   `json:"-"`
 	OwnerID                   string                 `json:"-"`
 	OwnerName                 string                 `json:"ownerName,omitempty"`

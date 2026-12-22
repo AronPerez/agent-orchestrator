@@ -47,7 +47,9 @@ interface UseResizableOptions {
 	storageKey: string;
 	/** Leave out to let the stylesheet's own fallback set the width until the person resizes. */
 	defaultWidth?: number;
+	restoreMin?: number;
 	min: ResizableConstraint;
+	cacheMinDuringDrag?: boolean;
 	max: ResizableConstraint;
 	/**
 	 * Which edge the drag handle sits on relative to the panel it resizes.
@@ -57,8 +59,6 @@ interface UseResizableOptions {
 	edge: "left" | "right";
 	/** Called once when a collapsed rail drag should reopen the owner. */
 	onExpand?: () => void;
-	/** Optional one-time floor when restoring a saved width for a new panel profile. */
-	restoreMin?: number;
 	/**
 	 * Grow a width clamped by a live `max` (a restore or reset in a narrow window
 	 * or zoom) back toward the preferred width when the window resizes. Grow
@@ -98,11 +98,12 @@ export function useResizable({
 	getCssTargets,
 	storageKey,
 	defaultWidth,
+	restoreMin,
 	min,
+	cacheMinDuringDrag = false,
 	max,
 	edge,
 	onExpand,
-	restoreMin,
 	reclampOnWindowResize = false,
 	bestEffortStorage = false,
 	expandDragThreshold = 8,
@@ -116,7 +117,13 @@ export function useResizable({
 	const activeDragCleanupRef = useRef<(() => void) | null>(null);
 	// A re-clamp asked for during a drag, run when the drag ends.
 	const reclampAfterDragRef = useRef(false);
-	const minValue = useCallback(() => (typeof min === "function" ? min() : min), [min]);
+	const dragMinRef = useRef<number | null>(null);
+	const minValue = useCallback(() => {
+		if (dragMinRef.current !== null) return dragMinRef.current;
+		const value = typeof min === "function" ? min() : min;
+		if (cacheMinDuringDrag && activeDragCleanupRef.current) dragMinRef.current = value;
+		return value;
+	}, [cacheMinDuringDrag, min]);
 	const maxValue = useCallback(() => (typeof max === "function" ? max() : max), [max]);
 	const clamp = useCallback((width: number) => Math.min(maxValue(), Math.max(minValue(), width)), [maxValue, minValue]);
 	const cssTargets = useCallback(
@@ -208,6 +215,7 @@ export function useResizable({
 	const reclamp = useCallback(() => {
 		// A drag owns the width until it ends; the check runs then.
 		if (activeDragCleanupRef.current) {
+			dragMinRef.current = null;
 			reclampAfterDragRef.current = true;
 			return;
 		}
@@ -258,6 +266,7 @@ export function useResizable({
 				window.removeEventListener("pointercancel", onEnd);
 				window.removeEventListener("blur", finish);
 				flushPending();
+				dragMinRef.current = null;
 				document.body.classList.remove("is-resizing-x");
 				if (captureTarget.hasPointerCapture?.(pointerId)) captureTarget.releasePointerCapture(pointerId);
 				if (changed) save();
@@ -302,6 +311,7 @@ export function useResizable({
 				window.removeEventListener("pointercancel", onEnd);
 				window.removeEventListener("blur", finish);
 				flushPending();
+				dragMinRef.current = null;
 				document.body.classList.remove("is-resizing-x");
 				if (captureTarget.hasPointerCapture?.(pointerId)) captureTarget.releasePointerCapture(pointerId);
 				if (expanded) save();

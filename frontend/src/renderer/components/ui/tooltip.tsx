@@ -58,6 +58,7 @@ function TooltipContent({
 	shortcut,
 	passEscape = false,
 	onEscapeKeyDown,
+	keys: fixedKeys,
 	container,
 	...props
 }: React.ComponentProps<typeof TooltipPrimitive.Content> & {
@@ -73,8 +74,10 @@ function TooltipContent({
 	 * Set this for a tooltip inside a surface that has its own Escape.
 	 */
 	passEscape?: boolean;
+	/** Keys that are not a command's (Enter in a box), shown the same way. */
+	keys?: readonly string[];
 }) {
-	const keys = useShortcutKeys(shortcut);
+	const keys = useShortcutKeys(shortcut) ?? fixedKeys;
 	return (
 		<TooltipPrimitive.Portal container={container}>
 			<TooltipPrimitive.Content

@@ -60,7 +60,7 @@ for (const [name, path] of [["Decisions", "/#/decisions?view=needs"], ["Automati
 
 // These pages have no title bar: their own content runs up behind the window
 // buttons, and the strip keeps the two apart in a short window.
-for (const [name, path, content] of [["Home", "/#/", "Jump back right in"], ["an unsent new chat", "/#/new", "Session"]] as const) {
+for (const [name, path, content] of [["Home", "/#/", "Session"], ["an unsent new chat", "/#/new", "Session"]] as const) {
 	test(`${name} keeps the strip in a narrow window @P0`, async ({ page }) => {
 		await openQueue(page, [], { path });
 		await expect(page.getByRole("main").getByText(content, { exact: true }).first()).toBeVisible({ timeout: 20_000 });

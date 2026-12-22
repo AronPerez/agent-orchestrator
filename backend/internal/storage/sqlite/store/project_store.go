@@ -366,6 +366,7 @@ func (s *Store) CountProjectsIncludingArchived(ctx context.Context) (int, error)
 }
 
 // ArchiveProject soft-deletes a project and reports whether a row was affected.
+// Its open PR watches end with it, so they never hold PR watch slots.
 func (s *Store) ArchiveProject(ctx context.Context, id string, at time.Time) (bool, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
@@ -378,6 +379,10 @@ func (s *Store) ArchiveProject(ctx context.Context, id string, at time.Time) (bo
 			return err
 		}
 		archived = true
+		_, err = q.CancelOpenOrchestratorPRWatchesByProject(ctx, gen.CancelOpenOrchestratorPRWatchesByProjectParams{ClosedAt: nullTime(at.UTC()), ProjectID: id})
+		if err != nil {
+			return err
+		}
 		return q.RemovePendingBacklogTasksForProject(ctx, gen.RemovePendingBacklogTasksForProjectParams{
 			Now: timeToNullTime(at), ProjectID: domain.ProjectID(id),
 		})

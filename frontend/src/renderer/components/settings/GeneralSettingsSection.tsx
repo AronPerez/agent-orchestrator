@@ -608,7 +608,6 @@ export function GeneralSettingsSection({
 					<Switch aria-label={t("remote.enable")} checked={remoteHosts} onCheckedChange={setRemoteHosts} />
 				</SettingsRow>
 				{developerMode && <DiagnosticsRow />}
-				{developerMode && <DictationToggleRow />}
 				<CliLinkSettings />
 				<CliShadowSettingsRow />
 				{developerMode && <SplitPanesRow />}
@@ -710,17 +709,6 @@ function DiagnosticsRow() {
 	return (
 		<SettingsRow label={t("settings.diagnostics")} description={t("settings.diagnosticsToggleHint")}>
 			<Switch aria-label={t("settings.diagnostics")} checked={diagnostics} onCheckedChange={setDiagnostics} />
-		</SettingsRow>
-	);
-}
-
-function DictationToggleRow() {
-	const { t } = useTranslation();
-	const dictation = useUiStore((state) => state.dictation);
-	const setDictation = useUiStore((state) => state.setDictation);
-	return (
-		<SettingsRow label={t("settings.dictation")} description={t("settings.dictationToggleHint")}>
-			<Switch aria-label={t("settings.dictation")} checked={dictation} onCheckedChange={setDictation} />
 		</SettingsRow>
 	);
 }
