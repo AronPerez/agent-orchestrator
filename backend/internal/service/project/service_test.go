@@ -3239,12 +3239,12 @@ type competingSettingsStore struct {
 }
 
 func (s competingSettingsStore) UpdateProjectSettingsAt(ctx context.Context, id, name, revision string, cfg domain.ProjectConfig) (domain.ProjectRecord, bool, error) {
-	current, _, err := s.Store.GetProject(ctx, id)
+	current, _, err := s.GetProject(ctx, id)
 	if err != nil {
 		return domain.ProjectRecord{}, false, err
 	}
 	current.Config.Autonomy = domain.AutonomyConfig{Mode: "on", Reserved: []domain.DecisionKindID{"credentials", "other"}}
-	if _, err := s.Store.ReplaceProjectConfigAt(ctx, id, current.ConfigRevision, current.Config); err != nil {
+	if _, err := s.ReplaceProjectConfigAt(ctx, id, current.ConfigRevision, current.Config); err != nil {
 		return domain.ProjectRecord{}, false, err
 	}
 	return s.Store.UpdateProjectSettingsAt(ctx, id, name, revision, cfg)
