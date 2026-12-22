@@ -1462,6 +1462,7 @@
 	"inspector.activity": "Активность",
 	"inspector.goal": "Цель",
 	"inspector.openDecision": "Открыть решение",
+	"inspector.waitingFor": "Ожидание {{session}}",
 	"inspector.agent": "Агент",
 	"inspector.aria": "Инспектор сессии",
 	"inspector.artifact": "Артефакт",

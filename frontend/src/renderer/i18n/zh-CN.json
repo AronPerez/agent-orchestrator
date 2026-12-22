@@ -1418,6 +1418,7 @@
 	"inspector.activity": "活动",
 	"inspector.goal": "目标",
 	"inspector.openDecision": "打开决策",
+	"inspector.waitingFor": "等待 {{session}}",
 	"inspector.agent": "代理",
 	"inspector.aria": "会话检查器",
 	"inspector.artifact": "工件",

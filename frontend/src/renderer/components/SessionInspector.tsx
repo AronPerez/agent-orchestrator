@@ -83,6 +83,7 @@ import { SessionPullRequestsList } from "./PullRequestsView";
 import { OrchestratorChildrenSection } from "./OrchestratorChildrenSection";
 import { SessionForksSection } from "./SessionForksSection";
 import { SessionOpenQuestions } from "./SessionOpenQuestions";
+import { SessionWaitingOn } from "./SessionWaitingOn";
 import { ProductExternalLink } from "./ProductExternalLink";
 import { CardPRLinkContext, SessionCardLink } from "./PRCardLink";
 import { activatePRTab, closePRTab, deactivatePRTab, openPR, prSidebarUrl, prSidebarView, usePRTabs, type PRTabSection } from "../lib/pr-tabs";
@@ -1526,7 +1527,7 @@ const SummaryView = memo(function SummaryView({
 				</>
 			) : undefined}
 			scripts={session.cloud ? <CloudScriptRunSections cloud={session.cloud} sessionId={session.id} /> : undefined}
-			workers={<>{lead}<SessionOpenQuestions hostId={hostId} session={session} />{showWorkers ? <OrchestratorChildrenSection session={session} /> : <SessionForksSection session={session} />}</>}
+			workers={<>{lead}<SessionOpenQuestions hostId={hostId} session={session} /><SessionWaitingOn hostId={hostId} session={session} />{showWorkers ? <OrchestratorChildrenSection session={session} /> : <SessionForksSection session={session} />}</>}
 		/>
 	);
 });

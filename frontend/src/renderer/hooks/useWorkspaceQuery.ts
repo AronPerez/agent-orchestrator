@@ -163,6 +163,7 @@ export function toWorkspaceSession(
 		reportUnknownSessionField("activity", session.activity?.state);
 	}
 	return {
+		waitingOn: session.waitingOn,
 		id: session.id,
 		parentHostId: session.parentHostId,
 		parentSessionId: session.parentSessionId,
@@ -292,6 +293,7 @@ export function toLocalWorkspaceSession(
 	if (status === "unknown") reportUnknownSessionField("status", session.status);
 	if (!activity || activity.state === "unknown") reportUnknownSessionField("activity", session.activity?.state);
 	return {
+		waitingOn: session.waitingOn,
 		id: session.id,
 		parentHostId: session.parentHostId,
 		parentSessionId: session.parentSessionId,

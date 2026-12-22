@@ -17,7 +17,35 @@ import { sessionUiKey } from "../lib/hosts";
 import { useRemoteUnpinStore } from "../stores/remote-unpin-store";
 import { clearOptimisticSessionKill, trackOptimisticSessionKill } from "./optimistic-session-kills";
 import { clearOptimisticProjectRemoval, trackOptimisticProjectRemoval } from "./optimistic-project-removals";
-import { remoteWorkspaceQueryKey, useRemoteProjectQuery, useRemoteWorkspaces, useWorkspaceQuery, useWorkspaceSession } from "./useWorkspaceQuery";
+import { remoteSessionsQueryKey, remoteWorkspaceQueryKey, toLocalWorkspaceSession, toWorkspaceSession, useCachedRemoteWorkspaces, useRemoteProjectQuery, useRemoteWorkspaces, useWorkspaceQuery, useWorkspaceSession } from "./useWorkspaceQuery";
+
+it("preserves session waits from local and remote session responses", () => {
+	const waitingOn = { sessionId: "target", reportId: "report", note: "Waiting for results", since: "2026-12-20T16:00:00Z" };
+	const response = { id: "worker", status: "working", harness: "codex", waitingOn } as Parameters<typeof toWorkspaceSession>[0];
+	const local = toLocalWorkspaceSession(response, "project", "Project");
+	const remote = toWorkspaceSession(response, { id: "project", name: "Project" });
+	expect(local.waitingOn).toEqual(waitingOn);
+	expect(remote.waitingOn).toEqual(waitingOn);
+	expect(toWorkspaceSession({ ...response, waitingOn: undefined }, { id: "project", name: "Project" }).waitingOn).toBeUndefined();
+});
+
+it("updates the cached remote workspace when the shared session list refreshes", async () => {
+	await prepareTwoHosts();
+	const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+	const { result, unmount } = renderHook(() => {
+		useRemoteWorkspaces();
+		return useCachedRemoteWorkspaces("box-a");
+	}, { wrapper: ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider> });
+	try {
+		await waitFor(() => expect(result.current[0]?.sessions[0]?.id).toBe("session-1"));
+		const waitingOn = { sessionId: "target", reportId: "report", note: "Need results", since: "2026-12-20T16:00:00Z" };
+		act(() => { client.setQueryData(remoteSessionsQueryKey("box-a"), [{ id: "session-1", projectId: "project-1", harness: "codex", status: "working", prs: [], waitingOn }]); });
+		await waitFor(() => expect(result.current[0]?.sessions[0]?.waitingOn).toEqual(waitingOn));
+	} finally {
+		unmount();
+		client.clear();
+	}
+});
 
 function wrapper({ children }: { children: ReactNode }) {
 	return <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>{children}</QueryClientProvider>;
