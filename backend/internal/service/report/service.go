@@ -48,6 +48,9 @@ type EvidenceArtifacts interface {
 
 // CreateInput is the validated caller payload before AO-derived ownership and deadlines.
 type CreateInput struct {
+	// WaitingOnSessionID is the session a waiting report waits for; empty names none.
+	WaitingOnSessionID domain.SessionID
+
 	SessionID domain.SessionID
 	State     domain.ReportState
 	Note      string
@@ -236,6 +239,9 @@ func (s *Service) Create(ctx context.Context, input CreateInput) (domain.ReportR
 	if input, err = s.stateForMode(ctx, input, session, target); err != nil {
 		return domain.ReportRecord{}, err
 	}
+	if err := s.checkWaitingOn(ctx, session, input); err != nil {
+		return domain.ReportRecord{}, err
+	}
 	if err := domain.ValidateRoutineReportContent(input.State, input.Note, input.Message, input.Outputs); err != nil {
 		return domain.ReportRecord{}, apierr.Invalid("INVALID_REPORT", "Report state, note, message, or outputs are invalid", nil)
 	}
@@ -268,6 +274,8 @@ func (s *Service) Create(ctx context.Context, input CreateInput) (domain.ReportR
 		}
 	}
 	rec := domain.ReportRecord{
+		WaitingOnSessionID: input.WaitingOnSessionID,
+
 		ID: reportID, SessionID: session.ID, ProjectID: session.ProjectID, TargetSessionID: target,
 		State: input.State, Note: input.Note, Message: input.Message, Outputs: input.Outputs,
 		CreatedAt: now, DeliveryState: domain.ReportPending, AvailableAt: availableAt,

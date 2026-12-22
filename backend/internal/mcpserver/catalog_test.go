@@ -471,6 +471,21 @@ func TestReportToolSendsV2Fields(t *testing.T) {
 	}
 }
 
+func TestReportToolSendsTheAwaitedSessionOnlyWhenNamed(t *testing.T) {
+	daemon := startFakeDaemon(t, map[string]func() (int, string){
+		"POST /api/v1/reports": fixed(200, `{"id":"rep-1"}`),
+	})
+	for _, on := range []string{"", "ao-2"} {
+		if text, isError := callTool(t, "report", map[string]any{"state": "waiting", "note": "needs the result", "waitingOnSessionId": on}); isError {
+			t.Fatalf("report failed: %s", text)
+		}
+		body := daemon.last(t, "POST", "/api/v1/reports").body
+		if sent := strings.Contains(body, `"waitingOnSessionId":"ao-2"`); sent != (on != "") || (on == "" && strings.Contains(body, "waitingOn")) {
+			t.Errorf("waiting on %q sent %s", on, body)
+		}
+	}
+}
+
 func TestSessionSpawnMirrorsTheCLIRequest(t *testing.T) {
 	daemon := startFakeDaemon(t, map[string]func() (int, string){
 		"GET /api/v1/sessions/ao-1/conversation": fixed(200, bypassConversation),
