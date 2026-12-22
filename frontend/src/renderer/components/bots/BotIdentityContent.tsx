@@ -78,9 +78,8 @@ export function BotIdentityContent({
 					autoFocus
 					disabled={busy}
 					onChange={(event) => onNameChange(event.target.value)}
-					// Out of the shared field style: no edge at rest, a thin focus ring while typing.
 					data-field="none"
-					className="h-9 flex-1 border-0 shadow-none focus-visible:ring-1 focus-visible:ring-ring/55"
+					className="field-edge-on-focus h-9 flex-1 border-0 shadow-none"
 				/>
 				<Button type="submit" variant="primary" disabled={busy || submitDisabled || !name.trim()}>{submitLabel}</Button>
 			</form>

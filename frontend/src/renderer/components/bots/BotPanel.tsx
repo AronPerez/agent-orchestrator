@@ -73,7 +73,7 @@ function NameField({ bot }: { bot: BotView }) {
 						event.currentTarget.blur();
 					}
 				}}
-				className="h-8 max-w-full rounded-md border-0 bg-transparent text-center text-lg font-semibold shadow-none focus-visible:ring-1 focus-visible:ring-(--field-edge-focus)"
+				className="field-edge-on-focus h-8 max-w-full rounded-md border-0 bg-transparent text-center text-lg font-semibold shadow-none"
 			/>
 			<ErrorText error={ops.updateError ? apiErrorMessage(ops.updateError, t("bots.saveFailed")) : undefined} />
 		</div>
