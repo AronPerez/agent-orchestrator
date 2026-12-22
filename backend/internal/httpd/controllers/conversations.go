@@ -1403,13 +1403,19 @@ func (c *ConversationsController) resolveDecisionCard(w http.ResponseWriter, r *
 
 func (c *ConversationsController) stopTurn(w http.ResponseWriter, r *http.Request) {
 	svc, ok := c.Svc.(interface {
-		StopTurn(context.Context, domain.SessionID) error
+		StopTurn(context.Context, domain.SessionID, string) error
 	})
 	if !ok {
 		apispec.NotImplemented(w, r, "POST", "/api/v1/sessions/{sessionId}/stop-turn")
 		return
 	}
-	if err := svc.StopTurn(r.Context(), domain.SessionID(chi.URLParam(r, "sessionId"))); err != nil {
+	var req StopSessionTurnRequest
+	if err := decodeJSON(r, &req); err != nil && !errors.Is(err, io.EOF) {
+		envelope.WriteAPIError(w, r, http.StatusBadRequest, "validation",
+			"INVALID_BODY", "request body is not valid JSON", nil)
+		return
+	}
+	if err := svc.StopTurn(r.Context(), domain.SessionID(chi.URLParam(r, "sessionId")), strings.TrimSpace(req.TurnID)); err != nil {
 		writeConversationError(w, r, err)
 		return
 	}

@@ -1924,8 +1924,8 @@ function SessionControls({ session, hostId, policies, scratchpad, stopTurn }: { 
 	const [confirmOpen, setConfirmOpen] = useState(false);
 	const [stoppedTurn, setStoppedTurn] = useState<string>();
 	const [confirmStopTurn, setConfirmStopTurn] = useState<string>();
-	const turnKey = JSON.stringify([hostId, session.id, session.activity?.state, session.activity?.lastActivityAt, session.lastUserMessageAt, session.lastInteractionAt]);
-	const confirmTurnKey = JSON.stringify([hostId, session.id, session.activity?.state, session.lastUserMessageAt, session.lastInteractionAt]);
+	const turnKey = JSON.stringify([hostId, session.id, session.activity?.state, session.activity?.lastActivityAt, session.lastUserMessageAt, session.lastInteractionAt, session.turnId]);
+	const confirmTurnKey = JSON.stringify([hostId, session.id, session.activity?.state, session.lastUserMessageAt, session.lastInteractionAt, session.turnId]);
 	useEffect(() => { setConfirmStopTurn(undefined); }, [confirmTurnKey]);
 	const terminate = useTerminateSession();
 	const { client: cloudClient } = useCloudCp();
@@ -1962,18 +1962,20 @@ function SessionControls({ session, hostId, policies, scratchpad, stopTurn }: { 
 	});
 	const policyError = policy.error instanceof Error ? policy.error.message : null;
 	const interrupt = useMutation({
-		mutationFn: async (_turn: string) => {
+		mutationFn: async ({ turnId }: { key: string; turnId?: string }) => {
 			if (usePreviewData) return;
+			// The service stops nothing if the turn the person confirmed is no longer running.
 			const { error, response } = await clientForSessionHost(hostId).POST(
 				"/api/v1/sessions/{sessionId}/stop-turn",
-				{ params: { path: { sessionId: session.id } } },
+				{ params: { path: { sessionId: session.id } }, ...(turnId ? { body: { turnId } } : {}) },
 			);
 			if (error?.code === "SESSION_TURN_STOP_PENDING") return;
+			if (error?.code === "SESSION_TURN_CHANGED") throw new Error(t("inspector.stopTurnChanged"));
 			if (error) throw apiErrorException(error, `Unable to stop turn (${response.status})`);
 		},
-		onSuccess: (_data, turn) => {
+		onSuccess: (_data, { key }) => {
 			noteSessionStopRequested(session.id);
-			setStoppedTurn(turn);
+			setStoppedTurn(key);
 		},
 		onSettled: () => {
 			void queryClient.invalidateQueries({ queryKey: workspaceKey });
@@ -2050,7 +2052,7 @@ function SessionControls({ session, hostId, policies, scratchpad, stopTurn }: { 
 				confirmLabel={t("inspector.stopTurn")}
 				initialFocus="cancel"
 				onOpenChange={(open) => { if (!open) setConfirmStopTurn(undefined); }}
-				onConfirm={() => { if (confirmStopTurn !== confirmTurnKey || !stopTurn) return; setConfirmStopTurn(undefined); interrupt.mutate(turnKey); }}
+				onConfirm={() => { if (confirmStopTurn !== confirmTurnKey || !stopTurn) return; setConfirmStopTurn(undefined); interrupt.mutate({ key: turnKey, turnId: session.turnId }); }}
 			/>
 			{interrupt.error ? <p className="mt-1 text-caption text-error" role="alert">{interrupt.error.message}</p> : null}
 		</div>

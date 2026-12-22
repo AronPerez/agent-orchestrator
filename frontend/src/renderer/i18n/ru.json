@@ -1558,6 +1558,7 @@
 	"inspector.stopConfirmTitle": "Остановить текущий ход для {{session}}?",
 	"inspector.stopConfirmDescription": "Файлы и диалог сохранятся. Остановка дочерних процессов не подтверждена.",
 	"inspector.stopRequested": "Остановка запрошена",
+	"inspector.stopTurnChanged": "Новый ход начался до того, как пришла команда остановки. Ничего не остановлено.",
 	"inspector.stoppingTurn": "Остановка…",
 	"inspector.conflict": "Конфликт",
 	"inspector.files": "Файлы",

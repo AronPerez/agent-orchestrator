@@ -11156,6 +11156,7 @@ export interface components {
             terminateOnPrMerge: boolean;
             /** Format: date-time */
             timeboxDeadlineAt?: null | string;
+            turnId?: string;
             unread: boolean;
             /** Format: date-time */
             updatedAt: string;
@@ -11192,6 +11193,9 @@ export interface components {
             /** @enum {string} */
             method?: "browser" | "console" | "sso" | "setup_token" | "device_code" | "api_key" | "access_token" | "cloud_project";
             secret?: string;
+        };
+        ControllersStopSessionTurnRequest: {
+            turnId?: string;
         };
         ControllersUpdateClaudeInChromeRequest: {
             /** @enum {string} */
@@ -44819,7 +44823,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ControllersStopSessionTurnRequest"];
+            };
+        };
         responses: {
             /** @description No Content */
             204: {

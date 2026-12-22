@@ -1615,6 +1615,7 @@
 	"inspector.stopConfirmTitle": "Parar o turno atual de {{session}}?",
 	"inspector.stopConfirmDescription": "Os arquivos e a conversa permanecem. A interrupção dos processos descendentes não foi confirmada.",
 	"inspector.stopRequested": "Parada solicitada",
+	"inspector.stopTurnChanged": "Um novo turno começou antes de o pedido de parada chegar. Nada foi parado.",
 	"inspector.stoppingTurn": "Parando…",
 	"inspector.conflict": "Conflito",
 	"inspector.files": "Arquivos",

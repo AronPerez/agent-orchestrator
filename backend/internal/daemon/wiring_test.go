@@ -1334,6 +1334,7 @@ type fakeSessionLifecycle struct {
 	sends                     []string
 	interrupted               domain.SessionID
 	interruptErr              error
+	stopTurnID                string
 }
 
 func (f *fakeSessionLifecycle) Send(_ context.Context, _ domain.SessionID, message string, _ *ports.SpawnAttachment) error {
@@ -1373,7 +1374,8 @@ func (f *fakeSessionLifecycle) Kill(_ context.Context, _ domain.SessionID) (bool
 	return false, nil
 }
 
-func (f *fakeSessionLifecycle) StopTUITurn(_ context.Context, id domain.SessionID) error {
+func (f *fakeSessionLifecycle) StopTUITurn(_ context.Context, id domain.SessionID, turnID string) error {
+	f.stopTurnID = turnID
 	f.interrupted = id
 	return f.interruptErr
 }

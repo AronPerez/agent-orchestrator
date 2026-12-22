@@ -1543,6 +1543,7 @@
 	"inspector.stopConfirmTitle": "{{session}} için geçerli tur durdurulsun mu?",
 	"inspector.stopConfirmDescription": "Dosyalar ve konuşma kalır. Alt süreçlerin durdurulduğu doğrulanmadı.",
 	"inspector.stopRequested": "Durdurma istendi",
+	"inspector.stopTurnChanged": "Durdurma isteği ulaşmadan yeni bir tur başladı. Hiçbir şey durdurulmadı.",
 	"inspector.stoppingTurn": "Durduruluyor…",
 	"inspector.conflict": "Çakışma",
 	"inspector.files": "Dosyalar",
