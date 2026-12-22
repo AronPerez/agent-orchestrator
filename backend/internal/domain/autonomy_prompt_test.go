@@ -69,3 +69,22 @@ func TestAutonomyInstructionsOnModeDecidesAndRecords(t *testing.T) {
 		t.Error("the Decisions page does not list decided calls yet; point only at ao decision ls --decided")
 	}
 }
+
+func TestAutonomyInstructionsEmptyKindLists(t *testing.T) {
+	all := make([]DecisionKindID, 0, len(DecisionKinds()))
+	for _, kind := range DecisionKinds() {
+		all = append(all, kind.ID)
+	}
+	for _, tc := range []struct {
+		reserved []DecisionKindID
+		want     string
+	}{
+		{[]DecisionKindID{}, "Reserved for the human:\n- None\n"},
+		{all, "Not reserved:\n- None\n"},
+	} {
+		got := AutonomyInstructions(AutonomyConfig{Mode: AutonomyOn, Reserved: tc.reserved, ReservedExplicit: true})
+		if !strings.Contains(got, tc.want) {
+			t.Errorf("instructions missing %q:\n%s", tc.want, got)
+		}
+	}
+}
