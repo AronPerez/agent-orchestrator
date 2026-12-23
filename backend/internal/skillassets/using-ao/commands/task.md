@@ -63,7 +63,9 @@ empty when no setting matches, and an empty `value` has the source
 
 After a lost or unclear reply, run `start` again with the same `--request-id`
 and brief: it reports the first `taskId` and sends nothing twice. The same id
-with another brief is refused.
+with another brief is refused. If you passed no `--request-id`, `start` made one
+and `fix` names it: pass that one. When the task went to another computer, `fix`
+says to check there first, because an older version may ignore the id.
 
 This also holds after the project's chat orchestrator is restarted or replaced,
 because the new one keeps the conversation: `start` reports the first goal under
@@ -80,7 +82,9 @@ another project is refused.
 
 A terminal (TUI) orchestrator cannot take `--request-id`: `start` exits `2`
 without sending the brief, although an orchestrator that was not running has
-been started by then. The command works without the flag.
+been started by then. The command works without the flag. A brief over the
+message limit is refused there with `MESSAGE_TOO_LONG`; see "Message length" in
+`commands/send.md`.
 
 Tasks with different ids are each accepted. Those waiting behind a running turn
 reach the orchestrator together in one turn, and their task ids then share that
@@ -93,7 +97,7 @@ turn's status, workers and reply.
 | `0` | With `--wait` or `ao task wait`: the task started (`running` or `done`). A one-shot read (`ao task status`, or `start` without `--wait`) also exits `0` while the task is `starting` or `queued`, so read `status` before treating it as started. |
 | `1` | The task failed: the session could not start, or the agent's turn failed. Also a lookup that cannot succeed (for example a 404 for the session, during `ao task wait` too), or a status read that failed outside a wait; the output keeps the `taskId`. A transient read error (5xx, daemon briefly unreachable) does not end a wait: it polls again within `--timeout`. A failed status read does not mean the task failed or never started: check the id with `ao task status <task-id>` before submitting again. |
 | `2` | Usage error: fix the command (for example pass `--project`). Prints nothing on stdout; with `--json` the error is the usual `{"error": ...}` line on stderr. |
-| `3` | The task is waiting on the user, such as for an approval, or a terminal agent stopped without replying (its turn likely ended on an error such as a usage limit). Ask the user; do not start the task again. |
+| `3` | The task is waiting on the user, such as for an approval, or a terminal agent stopped without replying (it was stopped, for example with Esc, or its turn ended on an error such as a usage limit). Ask the user before you start the task again. |
 | `4` | The task was submitted but the wait ended before it was confirmed: `--timeout` ran out (still queued, still starting, workspace setup unfinished, or running for under 5 seconds), or the wait was interrupted (Ctrl-C, SIGTERM, a calling agent's tool timeout). The JSON still has the `taskId`. Do not start it again; follow it with `ao task wait <task-id>`. If `fix` says the brief was typed into a terminal orchestrator but not submitted, submit it in that session first: waiting does not submit it. |
 | `5` | Refused by the grant or the agent token: `reason` has `GRANT_REFUSED`, `AGENT_TOKEN_INVALID`, `SERVICE_KEY_FORBIDDEN` or `AO_TOKEN is not an agent token`. Do not retry; tell the user what was refused (`ao whoami` shows the grant). When the JSON has a `taskId` (always for `status` and `wait`; for `start` when the refusal came after the task was submitted), the task was submitted and may still be running. A refused `--dry-run` prints its `Refused.` verdict instead of a task. |
 
@@ -130,13 +134,14 @@ get <id>`.
 
 If a terminal agent's turn records no reply and the agent has been back at its
 prompt for about 20 seconds, the task reads `needs_input` (exit `3`): the turn
-most likely ended on an error, such as a usage limit or a failed request, that
-the agent shows only in its own session. Until then the task reads `starting`,
-so a wait does not report it as started. Open that session (`fix` names it),
-resolve the error there, and do not start the task again. The task keeps
-reading `needs_input` after the session records later work (for example a
-"continue" typed after the error): that later turn is not proof the task was
-done, so check the session and decide.
+was stopped (for example with Esc) or ended on an error, such as a usage limit
+or a failed request, that the agent shows only in its own session. The history
+does not say which. Until then the task reads `starting`, so a wait does not
+report it as started. Open that session (`fix` names it) to see what was done,
+and start a new task only for work still missing. The task keeps reading
+`needs_input` after the session records later work (for example a "continue"
+typed after the stop): that later turn is not proof the task was done, so check
+the session and decide.
 
 For a terminal orchestrator, `done` confirms its own turn only: its history
 has no records of the workers it started, so check those with `ao session ls

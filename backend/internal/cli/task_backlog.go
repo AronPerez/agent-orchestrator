@@ -140,6 +140,9 @@ func writeBacklogEnqueue(out io.Writer, response backlogTaskEnvelopeDTO) error {
 	task := response.Task
 	var message string
 	switch {
+	// Only a repeated --request-id gets a finished task back.
+	case task.SessionID != "" && task.Status == "finished":
+		message = fmt.Sprintf("Backlog task %s in %s already finished in session %s, so nothing was started; use a new --request-id to run it again", task.ID, task.ProjectID, task.SessionID)
 	// A failed task can still name the session its launch made.
 	case task.SessionID != "" && task.Status != "failed":
 		message = fmt.Sprintf("spawned session %s %q (backlog task %s)", task.SessionID, task.Name, task.ID)

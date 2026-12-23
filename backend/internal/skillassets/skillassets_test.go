@@ -519,3 +519,20 @@ func TestEmbeddedOrchestratorV2CatalogIsScoped(t *testing.T) {
 		}
 	}
 }
+
+func TestEmbeddedGuidanceStatesTheTerminalMessageLimit(t *testing.T) {
+	read := func(name string) string {
+		body, err := files.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Join(strings.Fields(string(body)), " ")
+	}
+	if send := read("using-ao/commands/send.md"); !strings.Contains(send, "4,096 bytes") || !strings.Contains(send, "`MESSAGE_TOO_LONG`") {
+		t.Error("send.md does not say that a message over 4,096 bytes is refused")
+	}
+	// send.md holds the rule, so the number cannot drift between the two guides.
+	if task := read("using-ao/commands/task.md"); !strings.Contains(task, "`MESSAGE_TOO_LONG`") || !strings.Contains(task, "`commands/send.md`") || strings.Contains(task, "4,096") {
+		t.Error("task.md does not point to send.md for the message limit")
+	}
+}

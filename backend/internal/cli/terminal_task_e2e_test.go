@@ -224,6 +224,10 @@ func TestTerminalTaskStatusFollowsAGoalSentAfterAnInterrupt(t *testing.T) {
 				if got := lab.status(stopped); got != taskStatusNeedsInput {
 					t.Fatalf("status of the interrupted goal = %s, want needs_input", got)
 				}
+				out, _, _ := executeCLI(t, Deps{ProcessAlive: func(int) bool { return true }}, "task", "status", stopped.String(), "--json")
+				if reason, _ := decodeTaskResult(t, out)["reason"].(string); !strings.Contains(reason, "stopped (for example with Esc)") {
+					t.Fatalf("reason for the interrupted goal = %q, want it to name Esc", reason)
+				}
 			})
 		}
 	}

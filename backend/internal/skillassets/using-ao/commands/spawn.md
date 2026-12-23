@@ -64,11 +64,16 @@ and uses no backlog slot.
 Give a start a `--request-id` when you may have to repeat it, for example after
 a lost reply. Run the same command again, from the same session, with the same
 id: you get the worker or backlog task the first run made, not a second one.
+After a lost reply the error's hint says what to do. With `--host` or `--url`,
+check the other computer before you repeat: an older version there may ignore
+the id.
 
 - An id belongs to one project.
 - A new attempt needs a new id. A task that has finished, failed, expired or
   been removed is returned as it is and nothing is started. So is a worker that
-  has ended, and a Chat worker whose start failed, with its reason.
+  has ended, and a Chat worker whose start failed, with its reason. For a
+  finished task the command says `already finished in session <id>, so nothing
+  was started`, not `spawned session`.
 - A queued start and an immediate start do not share ids, so keep the queue
   flag as it was.
 - The same id with a different prompt, agent, model, effort, issue or name is
@@ -96,9 +101,10 @@ destination or inherit settings from a same-named destination session.
 It prints `spawned session <id> "<name>" (<status>)`; with `--json`,
 `{session: {id, status, displayName, url?, provisionState?}, ...}`, where
 fields marked `?` are left out when empty. If the command exits with an error,
-a session may or may not exist: if you passed `--request-id`, run the same
-command again, and otherwise check `ao session ls` before spawning again. Follow
-the error's own retry advice. Pass the session id to `ao session wait`.
+a session may or may not exist: follow the error's own hint. Without a hint,
+run the same command again if you passed `--request-id`, and otherwise check
+`ao session ls` before spawning again. Pass the session id to
+`ao session wait`.
 
 Available harnesses: `claude-code`, `codex`, `aider`, `opencode`, `opencode-v2`, `grok`, `droid`, `amp`, `agy`, `crush`, `cursor`, `qwen`, `gemini`, `copilot`, `goose`, `auggie`, `continue`, `devin`, `cline`, `kimi`, `muse`, `kiro`, `kilocode`, `vibe`, `pi`, `kimchi`, `prime-agent`, `autohand`, `omp`, `fx`, `unreal-agent`, `codewhale`, `mimo-code`, `deepseek-harness`, `openhands`, `command-code`, `mastra-code`, `docker-agent`, `minimax-code`, `memcode`, `hermes`, `stakpak`, `open-interpreter`, `tau`. Check `ao agent ls --refresh` for readiness on the installed build. `unreal-agent` and `docker-agent` are Chat-only.
 

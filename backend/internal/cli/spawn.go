@@ -313,7 +313,12 @@ func newSpawnCommand(ctx *commandContext) *cobra.Command {
 			}
 			var res spawnResult
 			if err := ctx.postSetupJSON(cmd.Context(), "sessions", req, &res); err != nil {
-				return err
+				check := "`ao session ls`"
+				if opts.kind == "orchestrator" {
+					check = "`ao session ls -a`"
+				}
+				err = requestIDConflict(err, opts.requestID, "so no session was started")
+				return ctx.lostStart(err, opts.requestID, "the session started", check, "it does not start a second worker")
 			}
 			if strings.TrimSpace(res.Session.ID) == "" {
 				return fmt.Errorf("daemon returned empty session id for spawn")
@@ -324,6 +329,10 @@ func newSpawnCommand(ctx *commandContext) *cobra.Command {
 			if !ranAndEnded {
 				started, err := ctx.awaitSpawnStart(cmd.Context(), res.Session)
 				if err != nil {
+					// Still provisioning means the wait lost sight of the start, not that it failed.
+					if started.ProvisionState == "provisioning" && !started.IsTerminated {
+						return ctx.startUnseen(err, started.ID)
+					}
 					return err
 				}
 				res.Session = started
@@ -469,7 +478,8 @@ func (c *commandContext) spawnThroughBacklog(cmd *cobra.Command, opts spawnOptio
 		StartIfAvailable: opts.queueIfFull, ClientRequestID: opts.requestID,
 	})
 	if err != nil {
-		return err
+		err = requestIDConflict(err, opts.requestID, "so nothing was queued or started")
+		return c.lostStart(err, opts.requestID, "the task was queued", "`ao task ls --project "+project.ID+" --all`", "it does not queue a second task")
 	}
 	if opts.json {
 		err = writeJSON(cmd.OutOrStdout(), response)
@@ -482,6 +492,28 @@ func (c *commandContext) spawnThroughBacklog(cmd *cobra.Command, opts spawnOptio
 		err = fmt.Errorf("backlog task %s failed to start and was not queued: %s", response.Task.ID, response.Task.ErrorMessage)
 	}
 	return err
+}
+
+// lostStart adds what is safe to do to a start whose reply was lost.
+func (c *commandContext) lostStart(err error, requestID, what, check, outcome string) error {
+	if !replyLost(err) {
+		return err
+	}
+	hint := fmt.Sprintf("check %s%s before you spawn again, so the work does not run twice", check, c.resolvedBySuffix())
+	if requestID != "" {
+		hint = c.repeatAdvice(requestID, check, outcome)
+	}
+	return hintedError{fmt.Errorf("could not confirm that %s: %w", what, err), c.onHost(hint)}
+}
+
+// startUnseen says what to do when the wait for a created session fails.
+func (c *commandContext) startUnseen(err error, id string) error {
+	hint := fmt.Sprintf("the session was created, so do not spawn again; check it with `ao session get %s`%s", id, c.resolvedBySuffix())
+	// The root command adds --host to the hint of an answer from the daemon.
+	if !errors.As(err, new(apiResponseError)) {
+		hint = c.onHost(hint)
+	}
+	return hintedError{err, hint}
 }
 
 // spawnStartPollInterval paces the wait for a session started in the background.
