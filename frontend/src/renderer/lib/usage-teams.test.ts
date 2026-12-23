@@ -149,6 +149,23 @@ describe("groupUsageByTeam", () => {
 		expect(shape(groupUsageByTeam(report(used("lead", 9)), sessions, "cost"))).toEqual(["lead"]);
 	});
 
+	it("keeps an incomplete team whose only listed session is its orchestrator, ranked and summed as a team", () => {
+		const sessions = [lead(), under("lead", "doubt", { createdAt: BEFORE, replyAt: AFTER }), known("low"), known("high")];
+		const data = report(used("low", 2, { tokens: 500 }), used("lead", 9), used("high", 36));
+		const rows = groupUsageByTeam(data, sessions, "cost");
+		expect(shape(rows)).toEqual(["high", { lead: ["lead"] }, "low"]);
+		expect(teamOf(rows)).toMatchObject({ complete: false, reported: 1, costNanos: 9, tokens: 90, pricedEvents: 1 });
+		expect(rows.reduce((sum, row) => sum + (row.type === "session" ? row.session.costNanos : row.team.costNanos), 0)).toBe(47);
+		expect(shape(groupUsageByTeam(data, sessions, "tokens"))).toEqual(["low", "high", { lead: ["lead"] }]);
+	});
+
+	it("keeps that one-session team only while the doubtful session is inside the project filter", () => {
+		const data = report(used("lead", 9));
+		const doubtIn = (workspaceId: string) => [lead(), under("lead", "doubt", { createdAt: BEFORE, replyAt: AFTER, workspaceId })];
+		expect(shape(groupUsageByTeam(data, doubtIn("shop"), "cost", "shop"))).toEqual([{ lead: ["lead"] }]);
+		expect(shape(groupUsageByTeam(data, doubtIn("web"), "cost", "shop"))).toEqual(["lead"]);
+	});
+
 	it("keeps today's order when there is no team", () => {
 		expect(shape(groupUsageByTeam(report(used("a", 5), used("b", 5), used("c", 9)), [], "cost"))).toEqual(["c", "a", "b"]);
 	});

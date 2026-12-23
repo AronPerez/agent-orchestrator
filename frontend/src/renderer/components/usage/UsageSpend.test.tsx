@@ -78,6 +78,26 @@ describe("UsageSpend, grouped by session", () => {
 		expect(screen.queryByText("Stock check")).not.toBeInTheDocument();
 	});
 
+	it("keeps a partial team whose orchestrator is its only listed session, and opens it from the keyboard", async () => {
+		const doubt = known("stock", "Stock check", { parentSessionId: "lead", createdAt: "2026-12-01T00:00:00Z", replyAt: "2026-12-22T00:00:00Z" });
+		const user = await openSessions([used("lead", "Checkout lead", 12), used("solo", "Solo", 36)], [lead, doubt, known("solo", "Solo")]);
+		expect(cells()).toEqual([
+			["1", "Solostorefront", "$36.00", "75.0%", "360K"],
+			["2", "Checkout lead · storefront1 of 1 sessions reported", "$12.00", "Partial · not a bill", "120K"],
+			["", "Checkout lead", "$12.00", "25.0%", "120K"],
+		]);
+		screen.getByRole("button", { name: /^Solo/ }).focus();
+		await user.tab();
+		expect(screen.getByRole("button", { name: "Checkout lead" })).toHaveFocus();
+		await user.keyboard("{Enter}");
+		expect(navigate.mock.calls).toEqual([["shop", "lead"]]);
+	});
+
+	it("shows an orchestrator with nobody in doubt as an ordinary row", async () => {
+		await openSessions([used("lead", "Checkout lead", 12)], [lead, { ...copy, replyAt: "2026-12-01T00:00:00Z" }]);
+		expect(cells()).toEqual([["1", "Checkout leadstorefront", "$12.00", "100.0%", "120K"]]);
+	});
+
 	it("says a team is not priced when nothing it reported has a price", async () => {
 		await openSessions([used("form", "Payment form", 0, { pricedEvents: 0, tokens: 5_000 }), used("lead", "Checkout lead", 0, { pricedEvents: 0, tokens: 1_000 })], [lead, form]);
 		expect(cells()[0]?.slice(2)).toEqual(["Not priced", "—", "6K"]);
