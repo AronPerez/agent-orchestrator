@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -229,6 +230,9 @@ func TestDecisionWaitYieldsAcrossDuplicatePages(t *testing.T) {
 		}
 	}()
 	waitProofUntil(t, func() bool { remote.mu.Lock(); defer remote.mu.Unlock(); return len(remote.waits) == 8 })
+	waitProofUntil(t, func() bool {
+		return len(slices.DeleteFunc(clock.Asked(), func(d time.Duration) bool { return d != time.Second })) == 2
+	})
 	time.Sleep(10 * time.Millisecond)
 	remote.mu.Lock()
 	before := len(remote.waits)
