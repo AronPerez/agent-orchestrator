@@ -2,6 +2,8 @@ package project
 
 import "github.com/aoagents/agent-orchestrator/backend/internal/domain"
 
+const RedactedEnvValue = domain.RedactedEnvValue
+
 // Summary is the row shape returned by GET /api/v1/projects.
 type Summary struct {
 	ID                domain.ProjectID    `json:"id"`

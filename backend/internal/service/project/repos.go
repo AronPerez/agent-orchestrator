@@ -25,7 +25,9 @@ type AddRepoInput struct {
 
 // UpdateRepoInput is the body shape for PATCH /api/v1/projects/{id}/repos/{name}.
 type UpdateRepoInput struct {
-	Setup domain.WorkspaceRepoSetup `json:"setup"`
+	Setup      domain.WorkspaceRepoSetup `json:"setup"`
+	ReplaceEnv []string                  `json:"replaceEnv,omitempty" description:"Names whose supplied values replace saved values even when equal to [REDACTED]."`
+	RenameEnv  map[string]string         `json:"renameEnv,omitempty" description:"Map new names to old names to retain saved values; omit old names from env."`
 }
 
 // FilesWriter rewrites the files Orchestrator keeps in a project's live
@@ -106,7 +108,10 @@ func (m *Service) UpdateRepo(ctx context.Context, id domain.ProjectID, name stri
 	if err := validateRepoSetup(in.Setup); err != nil {
 		return Project{}, err
 	}
-	ok, err := m.store.UpdateWorkspaceRepoSetup(ctx, row.ID, name, in.Setup)
+	ok, err := m.store.UpdateWorkspaceRepoSetup(ctx, row.ID, name, in.Setup, in.ReplaceEnv, in.RenameEnv)
+	if errors.Is(err, domain.ErrInvalidEnvRename) {
+		return Project{}, apierr.Invalid("INVALID_REPO_SETUP", "Invalid environment rename", nil)
+	}
 	if err != nil {
 		return Project{}, apierr.Internal("PROJECT_REPO_UPDATE_FAILED", "Failed to update the repo")
 	}

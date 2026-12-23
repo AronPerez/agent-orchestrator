@@ -1,0 +1,42 @@
+package domain
+
+import (
+	"errors"
+	"slices"
+)
+
+const RedactedEnvValue = "[REDACTED]"
+
+var ErrInvalidEnvRename = errors.New("invalid environment rename")
+
+func RestoreMaskedEnv(env, current map[string]string, replace []string, rename map[string]string) (map[string]string, bool, error) {
+	if env == nil {
+		if len(rename) != 0 {
+			return nil, false, ErrInvalidEnvRename
+		}
+		return nil, false, nil
+	}
+	sources := make(map[string]bool, len(rename))
+	for name, source := range rename {
+		_, sourceExists := current[source]
+		_, sourceRetained := env[source]
+		if !sourceExists || sourceRetained || sources[source] || name == source || env[name] != RedactedEnvValue || slices.Contains(replace, name) {
+			return nil, false, ErrInvalidEnvRename
+		}
+		sources[source] = true
+	}
+	out := make(map[string]string, len(env))
+	preserved := false
+	for name, value := range env {
+		source := name
+		if oldName, ok := rename[name]; ok {
+			source = oldName
+		}
+		if saved, ok := current[source]; ok && value == RedactedEnvValue && !slices.Contains(replace, name) {
+			value = saved
+			preserved = true
+		}
+		out[name] = value
+	}
+	return out, preserved, nil
+}

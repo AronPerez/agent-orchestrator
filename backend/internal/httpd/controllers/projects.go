@@ -189,10 +189,10 @@ func (c *ProjectsController) list(w http.ResponseWriter, r *http.Request) {
 		projects = []projectsvc.Summary{}
 	}
 	if isAgentCoordinationRequest(r.Context()) {
-		envelope.WriteJSON(w, http.StatusOK, CoordinationListProjectsResponse{Projects: coordinationProjectSummaries(projects)})
+		envelope.WriteJSON(w, http.StatusOK, CoordinationListProjectsResponse{Projects: coordinationProjectSummaries(projects), EnvironmentValuesWriteOnly: true})
 		return
 	}
-	envelope.WriteJSON(w, http.StatusOK, ListProjectsResponse{Projects: projects})
+	envelope.WriteJSON(w, http.StatusOK, ListProjectsResponse{Projects: projects, EnvironmentValuesWriteOnly: true})
 }
 
 func coordinationProjectSummaries(projects []projectsvc.Summary) []CoordinationProjectSummary {

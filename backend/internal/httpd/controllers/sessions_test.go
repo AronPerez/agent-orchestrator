@@ -247,6 +247,10 @@ func (m previewProjectManager) Get(_ context.Context, id domain.ProjectID) (proj
 	return projectsvc.GetResult{Status: "ok", Project: &projectsvc.Project{ID: id, Config: &domain.ProjectConfig{Env: m.env}}}, nil
 }
 
+func (m previewProjectManager) LaunchEnv(context.Context, domain.ProjectID) (map[string]string, error) {
+	return m.env, nil
+}
+
 func (f *fakeManagedPreviewServer) Stop(
 	_ context.Context,
 	sessionID domain.SessionID,

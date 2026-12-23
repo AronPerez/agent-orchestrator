@@ -1214,7 +1214,7 @@ func TestManager_UpdateSettings(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Get: %v", err)
 	}
-	if got.Project == nil || got.Project.Name != "AO Project" || got.Project.Config == nil || got.Project.Config.Env["FOO"] != "bar" {
+	if got.Project == nil || got.Project.Name != "AO Project" || got.Project.Config == nil || got.Project.Config.Env["FOO"] != project.RedactedEnvValue {
 		t.Fatalf("Get project = %#v", got.Project)
 	}
 	if got.Project.Config.AgentRules != "Run focused tests." || got.Project.Config.OrchestratorRules != "Delegate implementation." {
@@ -3092,7 +3092,7 @@ func TestSetTrackerIntakeKeepsTheOtherSettings(t *testing.T) {
 		t.Fatalf("TrackerIntake = %+v, %v; want %+v", got, err, off)
 	}
 	got, err := m.Get(ctx, "ao")
-	if err != nil || got.Project.Name != "Web" || got.Project.Config.Env["FOO"] != "bar" {
+	if err != nil || got.Project.Name != "Web" || got.Project.Config.Env["FOO"] != project.RedactedEnvValue {
 		t.Fatalf("project = %+v, %v; want its name and env kept", got.Project, err)
 	}
 }
@@ -3137,6 +3137,58 @@ func TestManager_SetConfigRefusesAWriteFromAnOlderRead(t *testing.T) {
 	}
 	_, err = m.SetConfig(ctx, "scratch", project.SetConfigInput{Config: domain.ProjectConfig{AgentRules: "stale"}, BaseRevision: read.Project.ConfigRevision})
 	wantCode(t, err, "PROJECT_CONFIG_CHANGED")
+}
+
+func TestManager_ProjectEnvIsWriteOnly(t *testing.T) {
+	ctx := context.Background()
+	store, err := sqlitetest.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if err := store.UpsertProject(ctx, domain.ProjectRecord{
+		ID: "scratch", Path: t.TempDir(), DisplayName: "Scratch", RegisteredAt: time.Now().UTC(), Kind: domain.ProjectKindScratch,
+		Config: domain.ProjectConfig{Env: map[string]string{"KEEP": "violet-orchard-7341", "REMOVE": "distant-fern-3829"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	m := project.New(store)
+	read, err := m.Get(ctx, "scratch")
+	if err != nil || read.Project == nil || read.Project.Config == nil || read.Project.Config.Env["KEEP"] != project.RedactedEnvValue || read.Project.Config.Env["REMOVE"] != project.RedactedEnvValue {
+		t.Fatal("project read did not retain names with fixed placeholders")
+	}
+	cfg := *read.Project.Config
+	delete(cfg.Env, "REMOVE")
+	cfg.Env["NEW"] = "paper-lantern-9176"
+	updated, err := m.UpdateSettings(ctx, "scratch", project.UpdateSettingsInput{DisplayName: "Scratch", Config: cfg})
+	if err != nil || updated.Config == nil || updated.Config.Env["KEEP"] != project.RedactedEnvValue || updated.Config.Env["NEW"] != project.RedactedEnvValue {
+		t.Fatal("settings response did not retain masked names")
+	}
+	env, err := m.LaunchEnv(ctx, "scratch")
+	if err != nil || env["KEEP"] != "violet-orchard-7341" || env["NEW"] != "paper-lantern-9176" || len(env) != 2 {
+		t.Fatal("round trip, replacement, removal or launch environment failed")
+	}
+	cfg = *updated.Config
+	cfg.Env["KEEP"] = project.RedactedEnvValue
+	updated, err = m.SetConfig(ctx, "scratch", project.SetConfigInput{Config: cfg, ReplaceEnv: []string{"KEEP"}})
+	if err != nil || updated.Config.Env["KEEP"] != project.RedactedEnvValue {
+		t.Fatal("explicit placeholder replacement failed")
+	}
+	env, err = m.LaunchEnv(ctx, "scratch")
+	if err != nil || env["KEEP"] != project.RedactedEnvValue {
+		t.Fatal("explicit replacement was not used by launch")
+	}
+	cfg = *updated.Config
+	delete(cfg.Env, "NEW")
+	cfg.Env["RENAMED"] = project.RedactedEnvValue
+	_, err = m.SetConfig(ctx, "scratch", project.SetConfigInput{Config: cfg, RenameEnv: map[string]string{"RENAMED": "NEW"}})
+	if err != nil {
+		t.Fatal("rename failed", err)
+	}
+	env, err = m.LaunchEnv(ctx, "scratch")
+	if err != nil || env["RENAMED"] != "paper-lantern-9176" || len(env) != 2 {
+		t.Fatal("rename did not retain the launch value")
+	}
 }
 
 func TestManager_SetConfigRefusesARoutineIDAnotherProjectUses(t *testing.T) {

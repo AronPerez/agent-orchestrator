@@ -11443,6 +11443,8 @@ export interface components {
             targetSessionId?: string;
         };
         CoordinationListProjectsResponse: {
+            /** @description Saved project and workspace repository environment values are write-only. */
+            environmentValuesWriteOnly: boolean;
             projects: components["schemas"]["CoordinationProjectSummary"][];
         };
         CoordinationProjectSummary: {
@@ -12824,6 +12826,8 @@ export interface components {
         };
         ListProjectsAPIResponse: components["schemas"]["ListProjectsResponse"] | components["schemas"]["CoordinationListProjectsResponse"];
         ListProjectsResponse: {
+            /** @description Saved project and workspace repository environment values are write-only. */
+            environmentValuesWriteOnly: boolean;
             projects: components["schemas"]["ProjectSummary"][];
         };
         ListProviderKeysResponse: {
@@ -15040,6 +15044,12 @@ export interface components {
         SetProjectConfigInput: {
             baseRevision?: string;
             config: components["schemas"]["ProjectConfig"];
+            /** @description Map new names to old names to retain saved values; omit old names from env. */
+            renameEnv?: {
+                [key: string]: string;
+            };
+            /** @description Names whose supplied values replace saved values even when equal to [REDACTED]. */
+            replaceEnv?: string[];
         };
         SetProjectInstructionsInput: {
             agentRules?: null | string;
@@ -15923,12 +15933,24 @@ export interface components {
             routines?: null | boolean;
         };
         UpdateProjectRepoInput: {
+            /** @description Map new names to old names to retain saved values; omit old names from env. */
+            renameEnv?: {
+                [key: string]: string;
+            };
+            /** @description Names whose supplied values replace saved values even when equal to [REDACTED]. */
+            replaceEnv?: string[];
             setup: components["schemas"]["WorkspaceRepoSetup"];
         };
         UpdateProjectSettingsInput: {
             baseRevision?: string;
             config: components["schemas"]["ProjectConfig"];
             displayName: string;
+            /** @description Map new names to old names to retain saved values; omit old names from env. */
+            renameEnv?: {
+                [key: string]: string;
+            };
+            /** @description Names whose supplied values replace saved values even when equal to [REDACTED]. */
+            replaceEnv?: string[];
         };
         UpdateSessionAttachmentLeasesRequest: {
             release?: string[];
