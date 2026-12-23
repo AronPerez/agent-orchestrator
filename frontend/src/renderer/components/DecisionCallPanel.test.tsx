@@ -1612,6 +1612,57 @@ describe("DecisionCallPanel", () => {
 				expect(screen.getAllByText(notice)).toHaveLength(1);
 			});
 
+			const records = (client: QueryClient) => client.getMutationCache().getAll().map((mutation) => mutation.state.status);
+
+			it("keeps a record of a lost reply only, until it is checked", async () => {
+				serve(needsYou);
+				const { client } = renderPanel();
+				await write("Dismiss", "Why (optional)");
+				postMock.mockResolvedValue({ error: { code: "DECISION_WRONG_STATE", message: "Nope", requestId: "req-lantern" } });
+				await userEvent.click(button("Dismiss call"));
+				expect(await screen.findByRole("alert")).toHaveTextContent("req-lantern");
+				expect(records(client)).toEqual([]);
+				await userEvent.type(screen.getByLabelText("Why (optional)"), " again");
+				expect(screen.getByRole("alert")).toHaveTextContent("req-lantern");
+				await sendOffline("Dismiss call");
+				expect(records(client)).toEqual(["error"]);
+				serve(needsYou);
+				await userEvent.click(button("Check again"));
+				await vi.waitFor(() => expect(records(client)).toEqual([]));
+				postMock.mockResolvedValue({ data: { ...needsYou, state: "dismissed", stateLabel: "Dismissed" } });
+				await userEvent.click(button("Dismiss call"));
+				await vi.waitFor(() => expect(postMock).toHaveBeenCalledTimes(3));
+				await vi.waitFor(() => expect(records(client)).toEqual([]));
+			});
+
+			const sendAndClose = async () => {
+				serve(needsYou);
+				const view = renderPanel();
+				await write("Dismiss", "Why (optional)");
+				let reply!: { confirm: () => void; lose: () => void };
+				postMock.mockImplementation(() => new Promise((resolve, reject) => {
+					reply = { confirm: () => resolve({ data: { ...needsYou, state: "dismissed", stateLabel: "Dismissed" } }), lose: () => reject(new TypeError("Failed to fetch")) };
+				}));
+				await userEvent.click(button("Dismiss call"));
+				await vi.waitFor(() => expect(postMock).toHaveBeenCalledTimes(1));
+				view.unmount();
+				return { client: view.client, reply };
+			};
+
+			it("still asks for a check when the panel closed before the reply was lost", async () => {
+				const { client, reply } = await sendAndClose();
+				await act(async () => { reply.lose(); });
+				await vi.waitFor(() => expect(records(client)).toEqual(["error"]));
+				renderPanel("dec_1", vi.fn(), client);
+				expect(await screen.findByText(notice)).toBeInTheDocument();
+			});
+
+			it("keeps no record when the panel closed before the change was confirmed", async () => {
+				const { client, reply } = await sendAndClose();
+				await act(async () => { reply.confirm(); });
+				await vi.waitFor(() => expect(records(client)).toEqual([]));
+			});
+
 			it("leaves a lost Retire, and a refusal with a reason, on their own lines", async () => {
 				serve(done);
 				const first = renderPanel();
@@ -1619,6 +1670,7 @@ describe("DecisionCallPanel", () => {
 				await userEvent.click(await screen.findByRole("button", { name: "Mark no longer applies" }));
 				expect(await screen.findByRole("alert")).toHaveTextContent("Failed to fetch");
 				expect(screen.queryByText(notice)).not.toBeInTheDocument();
+				expect(records(first.client)).toEqual([]);
 				first.unmount();
 
 				serve(needsYou);

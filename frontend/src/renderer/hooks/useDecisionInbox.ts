@@ -95,7 +95,15 @@ export function useDecisionAction() {
 		gcTime: Infinity,
 		mutationFn: (action: SentDecisionAction) => runDecisionAction(action),
 		onSuccess: (confirmed) => seedConfirmedCall(queryClient, confirmed),
-		onSettled: () => queryClient.invalidateQueries({ queryKey: decisionKeys.host(LOCAL_HOST) }),
+		onSettled: (_confirmed, error, sent) => {
+			// Only a lost reply is kept; other attempts would pile up for as long as the window is open.
+			if (sent.kind === "retire" || !isBareNetworkError(error)) {
+				const cache = queryClient.getMutationCache();
+				const record = cache.find({ mutationKey: DECISION_ACTION_KEY, predicate: (mutation) => mutation.state.variables === sent });
+				if (record) cache.remove(record);
+			}
+			return queryClient.invalidateQueries({ queryKey: decisionKeys.host(LOCAL_HOST) });
+		},
 	});
 }
 
@@ -118,10 +126,7 @@ export function useLostDecisionActions(call: DecisionCall | undefined) {
 		status: "error",
 		predicate: (mutation) => (mutation.state.variables as SentDecisionAction | undefined)?.callId === callId,
 	}), [callId]);
-	const lost = useMutationState({ filters, select: (mutation) => mutation.state })
-		.filter((state) => isBareNetworkError(state.error))
-		.map((state) => state.variables as SentDecisionAction)
-		.filter((action) => action.kind !== "retire");
+	const lost = useMutationState({ filters, select: (mutation) => mutation.state.variables as SentDecisionAction });
 	const current = lost.filter((action) => action.seen === seen);
 	const stale = seen !== undefined && current.length < lost.length;
 	const forget = useCallback((which: (action: SentDecisionAction) => boolean = () => true) => {
