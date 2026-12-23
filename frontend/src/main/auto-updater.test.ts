@@ -719,6 +719,10 @@ async function flushMicrotasks(turns = 16): Promise<void> {
   }
 }
 
+function waitForStagedFile(assertion: () => void): Promise<void> {
+  return vi.waitFor(assertion, { timeout: 10_000 });
+}
+
 // GitHub's 504 on /releases/latest as electron-updater reports it: the
 // provider wraps the HttpError's stack, header block and HTML body inside
 // "Cannot parse releases feed" (#5755).
@@ -784,6 +788,17 @@ describe("startAutoUpdates", () => {
 
   it("keeps native preparation failures visible during an automatic check and retries next time", async () => {
     const restore = stubProcess("darwin", "/usr/local/bin/node");
+    const finished: string[] = [];
+    vi.doMock("node:fs/promises", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("node:fs/promises")>();
+      return {
+        ...actual,
+        writeFile: (...args: Parameters<typeof actual.writeFile>) =>
+          actual.writeFile(...args).then(() => { finished.push("saved"); }),
+        unlink: (...args: Parameters<typeof actual.unlink>) =>
+          actual.unlink(...args).then(() => { finished.push("removed"); }),
+      };
+    });
     try {
       const { module, autoUpdater, updaterEvents } = await importAutoUpdater();
       await module.checkForUpdatesNow(stateDir);
@@ -797,12 +812,13 @@ describe("startAutoUpdates", () => {
       await module.startAutoUpdates(stateDir);
       expect(module.getUpdateStatus()).toMatchObject({ state: "error", message: expect.stringContaining("prepare the update") });
       expect(module.getUpdateStatus().staged).toBeUndefined();
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await waitForStagedFile(() => expect(finished).toEqual(["saved", "removed"]));
       const second = await importAutoUpdaterKeepingStagedFile();
       await second.module.startAutoUpdates(stateDir);
       expect(second.module.getUpdateStatus().staged).toBeUndefined();
       expect(second.autoUpdater.autoDownload).toBe(true);
     } finally {
+      vi.doUnmock("node:fs/promises");
       restore();
     }
   });
@@ -854,7 +870,9 @@ describe("startAutoUpdates", () => {
         "ditto: /cache/app.ShipIt/update.abc/AO.app/Contents/Resources/._app.asar__: No such file or directory",
       ));
       updaterEvents.get("update-downloaded")?.({ version: "2.2.0" });
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await waitForStagedFile(() =>
+        expect(JSON.parse(readFileSync(nodePath.join(stateDir, "staged-update.json"), "utf8")))
+          .toMatchObject({ version: "2.2.0" }));
       const second = await importAutoUpdaterKeepingStagedFile();
       await second.module.startAutoUpdates(stateDir);
       expect(second.module.getUpdateStatus().staged?.version).toBe("2.2.0");
@@ -1861,9 +1879,7 @@ describe("startAutoUpdates", () => {
       expect(module.getUpdateStatus().staged?.version).toBe("2.1.0");
       await module.startAutoUpdates(stateDir);
       expect(module.getUpdateStatus().staged).toBeUndefined();
-      // The file deletion is async (fire-and-forget queue); give it a tick.
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      expect(existsSync(nodePath.join(stateDir, "staged-update.json"))).toBe(false);
+      await waitForStagedFile(() => expect(existsSync(nodePath.join(stateDir, "staged-update.json"))).toBe(false));
     } finally { restore(); }
   });
 
@@ -3391,13 +3407,12 @@ describe("startAutoUpdates", () => {
       version: "2.1.0-nightly.1",
       releaseNotes: "Run &lt;ao update&gt; safely\nImproved update reliability",
     });
-    // The persist is fire-and-forget real I/O; flushing microtasks cannot land it.
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(JSON.parse(readFileSync(nodePath.join(stateDir, "staged-update.json"), "utf8")))
-      .toMatchObject({
-        version: "2.1.0-nightly.1",
-        releaseNotes: "Run <ao update> safely\nImproved update reliability",
-      });
+    await waitForStagedFile(() =>
+      expect(JSON.parse(readFileSync(nodePath.join(stateDir, "staged-update.json"), "utf8")))
+        .toMatchObject({
+          version: "2.1.0-nightly.1",
+          releaseNotes: "Run <ao update> safely\nImproved update reliability",
+        }));
 
     // A fresh process: module state is gone, only the file survives.
     const second = await importAutoUpdaterKeepingStagedFile({
@@ -3466,13 +3481,13 @@ describe("startAutoUpdates", () => {
         staged: { version, stagedAt },
       });
       expect(harness.autoUpdater.downloadUpdate).not.toHaveBeenCalled();
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      expect(JSON.parse(readFileSync(nodePath.join(stateDir, "staged-update.json"), "utf8")))
-        .toMatchObject({
-          version,
-          stagedAt,
-          releaseNotes: "- Fixed the restart dialog\n- Improved update reliability",
-        });
+      await waitForStagedFile(() =>
+        expect(JSON.parse(readFileSync(nodePath.join(stateDir, "staged-update.json"), "utf8")))
+          .toMatchObject({
+            version,
+            stagedAt,
+            releaseNotes: "- Fixed the restart dialog\n- Improved update reliability",
+          }));
     } finally {
       vi.unstubAllGlobals();
       if (originalResourcesPath) {
