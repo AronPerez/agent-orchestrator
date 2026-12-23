@@ -128,6 +128,226 @@ func TestServeConnReplacesPreviousConn(t *testing.T) {
 	}
 }
 
+type pauseHelloConn struct {
+	net.Conn
+	once    sync.Once
+	written chan struct{}
+	release chan struct{}
+}
+
+type pipeListener struct {
+	connections chan net.Conn
+	closed      chan struct{}
+	once        sync.Once
+}
+
+func (l *pipeListener) Accept() (net.Conn, error) {
+	select {
+	case conn := <-l.connections:
+		return conn, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *pipeListener) Close() error   { l.once.Do(func() { close(l.closed) }); return nil }
+func (l *pipeListener) Addr() net.Addr { return &net.UnixAddr{Name: "synthetic", Net: "unix"} }
+
+func TestListenerOrdersAcceptedConnectionsBeforeHandlers(t *testing.T) {
+	broker := New(nil, "")
+	listener := &pipeListener{connections: make(chan net.Conn), closed: make(chan struct{})}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	firstServer, firstClient := net.Pipe()
+	defer firstClient.Close()
+	entered, release := make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	defer releaseOnce.Do(func() { close(release) })
+	broker.SetPeerVerifier(func(conn net.Conn) error {
+		if conn == firstServer {
+			close(entered)
+			<-release
+		}
+		return nil
+	})
+	go func() { _ = broker.Serve(ctx, listener) }()
+	listener.connections <- firstServer
+	<-entered
+	newServer, newClient := net.Pipe()
+	defer newClient.Close()
+	listener.connections <- newServer
+	newEnc, _ := lentHello(t, newClient, nil)
+	waitConnected(t, broker)
+	releaseOnce.Do(func() { close(release) })
+	_, oldDec := lentHello(t, firstClient, nil)
+	_ = firstClient.SetReadDeadline(time.Now().Add(browserRuntimeTestTimeout()))
+	var reply wireMessage
+	if err := oldDec.Decode(&reply); err == nil {
+		t.Fatalf("older connection remained open: %+v", reply)
+	}
+	broker.mu.Lock()
+	current := broker.local
+	broker.mu.Unlock()
+	if current == nil || current.conn != newServer {
+		t.Fatal("older accepted connection displaced the newer peer")
+	}
+	if err := newEnc.Encode(wireMessage{Type: "rows", Rows: []string{"connected"}}); err != nil {
+		t.Fatalf("newer peer disconnected: %v", err)
+	}
+}
+
+func (c *pauseHelloConn) Write(p []byte) (int, error) {
+	n, err := c.Conn.Write(p)
+	c.once.Do(func() {
+		close(c.written)
+		<-c.release
+	})
+	return n, err
+}
+
+func TestDelayedOlderRegistrationKeepsNewerPeer(t *testing.T) {
+	broker := New(nil, "")
+	rows := make(chan net.Conn, 3)
+	broker.OnRows(func(conn net.Conn, _ []string) { rows <- conn })
+	oldPipe, oldClient := net.Pipe()
+	defer oldClient.Close()
+	oldServer := &pauseHelloConn{Conn: oldPipe, written: make(chan struct{}), release: make(chan struct{})}
+	defer func() {
+		select {
+		case <-oldServer.release:
+		default:
+			close(oldServer.release)
+		}
+	}()
+	go broker.ServeConn(context.Background(), oldServer)
+	_, oldDec := lentHello(t, oldClient, []string{"old"})
+	<-oldServer.written
+
+	newServer, newClient := net.Pipe()
+	defer newClient.Close()
+	go broker.ServeConn(context.Background(), newServer)
+	newEnc, _ := lentHello(t, newClient, []string{"new"})
+	<-rows
+	close(oldServer.release)
+
+	oldDone := make(chan error, 1)
+	go func() { var msg wireMessage; oldDone <- oldDec.Decode(&msg) }()
+	select {
+	case <-oldDone:
+	case <-rows:
+	case <-time.After(browserRuntimeTestTimeout()):
+		t.Fatal("older connection neither closed nor registered")
+	}
+	broker.mu.Lock()
+	current := broker.local
+	broker.mu.Unlock()
+	if current == nil || current.conn != newServer {
+		t.Fatal("older connection displaced the newer peer")
+	}
+	if err := newEnc.Encode(wireMessage{Type: "rows", Rows: []string{"still-connected"}}); err != nil {
+		t.Fatalf("newer peer is not connected: %v", err)
+	}
+	if got := <-rows; got != newServer {
+		t.Fatal("rows did not come from the newer peer")
+	}
+}
+
+func TestDelayedRemoteRegistrationKeepsIndependentPeer(t *testing.T) {
+	broker := New(nil, "")
+	pipe, client := net.Pipe()
+	defer client.Close()
+	old := &pauseHelloConn{Conn: pipe, written: make(chan struct{}), release: make(chan struct{})}
+	defer func() {
+		select {
+		case <-old.release:
+		default:
+			close(old.release)
+		}
+	}()
+	go broker.ServeRemoteConn(context.Background(), old)
+	enc, dec := json.NewEncoder(client), json.NewDecoder(client)
+	if err := enc.Encode(wireMessage{Type: "hello", Version: ProtocolVersion, RuntimeID: "first-remote"}); err != nil {
+		t.Fatal(err)
+	}
+	var reply wireMessage
+	if err := dec.Decode(&reply); err != nil || reply.Type != "hello-ok" {
+		t.Fatalf("hello = %+v, %v", reply, err)
+	}
+	<-old.written
+	newer := newRoutingPeer(t, broker, true, "second-remote", "sample-session")
+	close(old.release)
+	deadline := time.NewTimer(browserRuntimeTestTimeout())
+	defer deadline.Stop()
+	for {
+		broker.mu.Lock()
+		first, second, changed := broker.peers["first-remote"], broker.peers["second-remote"], broker.connectionChanged
+		broker.mu.Unlock()
+		if first != nil && first.conn == old && second != nil {
+			break
+		}
+		select {
+		case <-changed:
+		case <-deadline.C:
+			t.Fatal("independent remote peers were not both published")
+		}
+	}
+	finishRouting(t, newer, executeRouting(t, broker, "sample-session"))
+	if err := enc.Encode(wireMessage{Type: "rows", Rows: []string{"connected"}}); err != nil {
+		t.Fatalf("first remote disconnected: %v", err)
+	}
+}
+
+func TestExclusiveLatePublicationReportsBusy(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		coordinated bool
+	}{
+		{name: "default"},
+		{name: "coordinated", coordinated: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			broker := New(nil, "")
+			broker.SetExclusive(true)
+			called := make(chan struct{}, 2)
+			if tc.coordinated {
+				broker.OnPublish(func(_ net.Conn, publish func() bool) bool {
+					called <- struct{}{}
+					return publish()
+				})
+			}
+			pipe, first := net.Pipe()
+			defer first.Close()
+			old := &pauseHelloConn{Conn: pipe, written: make(chan struct{}), release: make(chan struct{})}
+			defer func() {
+				select {
+				case <-old.release:
+				default:
+					close(old.release)
+				}
+			}()
+			go broker.ServeConn(context.Background(), old)
+			_, oldDec := lentHello(t, first, nil)
+			<-old.written
+			newServer, newClient := net.Pipe()
+			defer newClient.Close()
+			go broker.ServeConn(context.Background(), newServer)
+			newEnc, _ := lentHello(t, newClient, nil)
+			waitConnected(t, broker)
+			close(old.release)
+			var reply wireMessage
+			if err := oldDec.Decode(&reply); err != nil || reply.Type != "rejected" || reply.Error == nil || reply.Error.Code != "BROWSER_RUNTIME_BUSY" {
+				t.Fatalf("late reply = %+v, %v; want busy rejection", reply, err)
+			}
+			if err := newEnc.Encode(wireMessage{Type: "rows", Rows: []string{"connected"}}); err != nil {
+				t.Fatalf("newer peer disconnected: %v", err)
+			}
+			if tc.coordinated && len(called) != 2 {
+				t.Fatalf("publication callback called %d times, want 2", len(called))
+			}
+		})
+	}
+}
+
 func TestDetachStopsCommandsWithoutClosingTheConnection(t *testing.T) {
 	broker := New(nil, "")
 	server, client := net.Pipe()
