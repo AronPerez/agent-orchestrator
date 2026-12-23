@@ -159,7 +159,7 @@ test("the free-text row of a question shows what it is for @T0", async ({ page }
 		schema: { type: "object", required: ["question_0"], properties: {
 			question_0: { type: "string", title: "Direction", oneOf: [{ const: "keep", title: "Keep the current layout" }] },
 			question_0_custom: {
-				type: "string", title: "Other",
+				type: "string", title: "Other, or say which files should stay where they are",
 				_meta: { _askUserQuestionCustomAnswer: { questionId: "question_0", isCustomAnswer: true } },
 			},
 		} },
@@ -169,6 +169,10 @@ test("the free-text row of a question shows what it is for @T0", async ({ page }
 	const label = await dock.locator("label", { hasText: "Other" }).boundingBox();
 	expect(label?.width).toBeGreaterThan(20);
 	expect(label?.height).toBeGreaterThan(10);
+
+	// At the narrowest chat width a long name goes above the field instead of squeezing it.
+	await dock.evaluate((node) => { (node as HTMLElement).style.width = "175px"; });
+	expect((await dock.getByRole("textbox").boundingBox())?.width).toBeGreaterThanOrEqual(80);
 });
 
 test("a long URL scrolls between a pinned header and consent actions @T0", async ({ page }) => {

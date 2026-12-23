@@ -850,19 +850,21 @@ function FormField({
 	if (rows) {
 		return (
 			<>
-				{/* The field itself is borderless here and global CSS strips rings from
-				    the focused element, so the row carries focus like a choice row does. */}
-				<div className="mx-2 mt-0.5 flex min-w-0 items-center gap-3 rounded-lg px-2 py-1 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring/40">
-					<span aria-hidden="true" className="grid size-[18px] shrink-0 place-items-center rounded-sm border text-caption font-medium leading-none tabular-nums transition-colors border-border-strong text-muted-foreground">
+				{/* Global CSS strips rings from the focused field, so the row carries focus like a choice row does. */}
+				<div className="mx-2 mt-0.5 flex min-w-0 items-start gap-3 rounded-lg px-2 py-1 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring/40">
+					<span aria-hidden="true" className="mt-1 grid size-[18px] shrink-0 place-items-center rounded-sm border text-caption font-medium leading-none tabular-nums transition-colors border-border-strong text-muted-foreground">
 						0
 					</span>
-					{headingNamesIt ? null : (
-						<label htmlFor={id} className="max-w-1/2 shrink-0 break-words text-xs font-medium leading-5 text-foreground">
-							{label}
-							{required ? " *" : ""}
-						</label>
-					)}
-					<span className="min-w-0 flex-1">{control}</span>
+					{/* The field drops below a name that leaves it too little room. */}
+					<span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3">
+						{headingNamesIt ? null : (
+							<label htmlFor={id} className="min-w-0 break-words py-1 text-xs font-medium leading-5 text-foreground">
+								{label}
+								{required ? " *" : ""}
+							</label>
+						)}
+						<span className="min-w-20 flex-1">{control}</span>
+					</span>
 				</div>
 				{invalid ? (
 					<p id={errorId} className="px-3 pb-1 text-xs text-destructive">
