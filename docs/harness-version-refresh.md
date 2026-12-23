@@ -10,6 +10,11 @@ proof. It does not require the adapter to support Chat handoff.
 The scheduler retains `AO_VERSION_REFRESH_IDLE` (default ten minutes), the
 four-start concurrency limit, and the existing activity, viewer, typing and
 workload checks. Automatic retries use that same semaphore through startup.
+A terminal counts as viewed only while a client shows it: hiding the pane or the
+window gives up that client's grid. While a client still has a hidden terminal
+open, a restart also needs the screen to show an idle agent with an empty input
+box, so adapters without a screen reader are left alone until every client closes
+it. With no client attached, a draft the screen shows blocks the restart.
 A native ID must belong to the current launch. Strict resume cannot replay the
 original task or fall back to a fresh conversation; failed/unknown startup
 checks retain recoverable identity and stale-version state. History probes must
