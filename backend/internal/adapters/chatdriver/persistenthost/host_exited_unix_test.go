@@ -252,7 +252,7 @@ func TestStoppingAKilledHostNeverSignalsAReusedPID(t *testing.T) {
 			t.Fatal(err)
 		}
 		// Linux records starts in 10 ms steps: one equal to the agent's would pass for it.
-		if providerStartRecord(stranger.Process.Pid) != d.ProviderStart {
+		if d.ProviderStart == "" || providerStartRecord(stranger.Process.Pid) != d.ProviderStart {
 			break
 		}
 		_ = stranger.Process.Kill()
