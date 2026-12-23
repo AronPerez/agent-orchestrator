@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"strings"
 	"syscall"
 	"time"
 
@@ -34,9 +35,17 @@ func killProviderProcess(_ context.Context, cmd *exec.Cmd) error {
 }
 
 // endProviderGroup ends a killed host's agent group and reports whether it is proven gone.
-func endProviderGroup(pid int, start string) bool {
+func endProviderGroup(pid int, record string) bool {
+	boot, start, ok := strings.Cut(record, " ")
+	current, err := currentBootIdentity()
+	if !ok || err != nil {
+		return false
+	}
+	if priorBootIdentity(boot, current) {
+		return true // The reboot ended the group, and its numbers are in use again.
+	}
 	// kill(-1) would signal every process of the user.
-	if pid <= 1 || start == "" {
+	if pid <= 1 {
 		return false
 	}
 	if providerGroupEmpty(pid) {

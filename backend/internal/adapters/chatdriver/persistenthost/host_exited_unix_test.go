@@ -321,6 +321,50 @@ func TestStoppingASessionOfAKilledSharedHostWithoutAFullRecord(t *testing.T) {
 	}
 }
 
+// After a reboot the numbers start again, so another boot's record names nobody of ours.
+func TestStoppingASessionRecordedOnAnotherBootSignalsNobody(t *testing.T) {
+	boot, err := currentBootIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	source, _, _ := strings.Cut(boot, ":")
+	for name, script := range map[string]string{
+		"a stranger's group with its leader":    `echo $$ >"$1"; exec sleep 600`,
+		"a stranger's group without its leader": `sleep 600 >/dev/null 2>&1 & echo $! >"$1"`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, _ := startSharedSessions(t)
+			memberFile := filepath.Join(t.TempDir(), "member.pid")
+			stranger := exec.Command("sh", "-c", script, "sh", memberFile) //nolint:gosec // Fixed test helper command.
+			stranger.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+			if err := stranger.Start(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = syscall.Kill(-stranger.Process.Pid, syscall.SIGKILL); _ = stranger.Wait() })
+			member := awaitPID(t, memberFile)
+			// The same number and, as Linux could give it, the same start.
+			start := processStartTime(stranger.Process.Pid)
+			if member != stranger.Process.Pid {
+				if err := stranger.Wait(); err != nil {
+					t.Fatal(err)
+				}
+				start = "1"
+			}
+			editDescriptor(t, cfg, func(descriptor map[string]any) {
+				descriptor["providerPid"] = stranger.Process.Pid
+				descriptor["providerStart"] = source + ":another-boot " + start
+			})
+
+			if err := Shutdown(context.Background(), cfg.DataDir, cfg.SessionID); err != nil {
+				t.Errorf("Shutdown = %v, want the reboot to have ended the group", err)
+			}
+			if !processalive.Alive(member) {
+				t.Error("a stranger was signalled")
+			}
+		})
+	}
+}
+
 func TestRunningHostIsNotReportedExited(t *testing.T) {
 	for name, hang := range map[string]func(t *testing.T, cfg Config, d Descriptor){
 		"frozen": func(t *testing.T, _ Config, d Descriptor) {

@@ -47,6 +47,16 @@ func onlyExited(err error, agentGone bool) ([]int, bool) {
 	return nil, false
 }
 
+// providerStartRecord is "<boot> <leader start>", or "" when either cannot be read.
+func providerStartRecord(pid int) string {
+	boot, err := currentBootIdentity()
+	start := processStartTime(pid)
+	if err != nil || start == "" {
+		return ""
+	}
+	return boot + " " + start
+}
+
 // endOrphanedProvider does the killed host d's normal stop for it; only the stop path calls it.
 func endOrphanedProvider(d Descriptor, probe error) error {
 	if probe == nil {
