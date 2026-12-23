@@ -102,6 +102,17 @@ type reducedDelivery struct {
 // ReduceDecisionCall computes a call from all of its entries, in any order.
 // It returns false when there is no valid raised entry.
 func ReduceDecisionCall(entries []DecisionEntry) (DecisionCall, bool) {
+	call, _, ok := reduceDecisionCall(entries)
+	return call, ok
+}
+
+// ReduceDecisionCallForDelivery also reports whether the standing answer has a real outcome.
+func ReduceDecisionCallForDelivery(entries []DecisionEntry) (DecisionCall, bool, bool) {
+	call, realOutcomeFor, ok := reduceDecisionCall(entries)
+	return call, call.StandingEntryID != "" && realOutcomeFor == call.StandingEntryID, ok
+}
+
+func reduceDecisionCall(entries []DecisionEntry) (DecisionCall, string, bool) {
 	ordered := append([]DecisionEntry(nil), entries...)
 	sort.Slice(ordered, func(i, j int) bool {
 		return CompareDecisionEntries(ordered[i], ordered[j]) < 0
@@ -301,7 +312,7 @@ func ReduceDecisionCall(entries []DecisionEntry) (DecisionCall, bool) {
 	}
 
 	if !raised {
-		return DecisionCall{}, false
+		return DecisionCall{}, "", false
 	}
 	if hasOutcome {
 		call.State = DecisionStateDone
@@ -325,7 +336,7 @@ func ReduceDecisionCall(entries []DecisionEntry) (DecisionCall, bool) {
 
 	if standing.ID == "" {
 		call.Delivery = DecisionDeliveryNone
-		return call, true
+		return call, realOutcomeFor, true
 	}
 	call.Delivery = DecisionDeliveryPending
 	var lastSent *reducedDelivery
@@ -382,7 +393,7 @@ func ReduceDecisionCall(entries []DecisionEntry) (DecisionCall, bool) {
 			}
 		}
 	}
-	return call, true
+	return call, realOutcomeFor, true
 }
 
 // ClosedBySessionEnd reports whether the call is Done only because the session

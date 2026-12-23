@@ -213,7 +213,8 @@ func (d *Deliverer) RunDue(ctx context.Context) (int, error) {
 }
 
 func (d *Deliverer) deliverCurrent(ctx context.Context, call domain.DecisionCall) (bool, bool) {
-	if isPlanFirstCall(call) || call.Raised.Result != nil {
+	gateHeld := isPlanFirstCall(call) || call.Raised.Result != nil
+	if gateHeld {
 		unlock, err := d.mutationGate.acquire(ctx, decisionMutationKey(call))
 		if err != nil {
 			d.logFailure(call.ID, "lock current plan answer", err)
@@ -257,6 +258,9 @@ func (d *Deliverer) deliverCurrent(ctx context.Context, call domain.DecisionCall
 	if current.Origin != d.hostID || (current.StandingEntryID == call.StandingEntryID && current.Delivery != domain.DecisionDeliveryPending) {
 		return false, false
 	}
+	if send, retry := d.answerDelivery(ctx, current, gateHeld); !send {
+		return retry, false
+	}
 	current.Redelivery = current.Redelivery || call.Redelivery
 	attemptCtx, cancel := context.WithTimeout(ctx, d.attemptTimeout)
 	defer cancel()
@@ -291,7 +295,32 @@ func (d *Deliverer) deliverCurrent(ctx context.Context, call domain.DecisionCall
 			return !d.record(attemptCtx, current, domain.DecisionDeliveredPayload{ForEntry: current.StandingEntryID, Status: domain.DecisionDeliveredOutdated}), false
 		}
 	}
-	return d.deliver(attemptCtx, current)
+	return d.deliver(attemptCtx, current, gateHeld)
+}
+
+// Outcomes recorded after this check may race a send; later checks stop it.
+func (d *Deliverer) answerDelivery(ctx context.Context, call domain.DecisionCall, gateHeld bool) (bool, bool) {
+	if isPlanFirstCall(call) || (call.StandingKind != domain.DecisionKindAnswered && call.StandingKind != domain.DecisionKindOverruled) {
+		return true, false
+	}
+	if !gateHeld {
+		unlock, err := d.mutationGate.acquire(ctx, decisionMutationKey(call))
+		if err != nil {
+			d.logFailure(call.ID, "lock answer outcome", err)
+			return false, true
+		}
+		defer unlock()
+	}
+	entries, err := d.store.ListDecisionEntries(ctx, call.ID)
+	if err != nil {
+		d.logFailure(call.ID, "load answer outcome", err)
+		return false, true
+	}
+	snapshot, closed, ok := domain.ReduceDecisionCallForDelivery(entries)
+	if !ok || snapshot.StandingEntryID != call.StandingEntryID {
+		return false, true
+	}
+	return snapshot.Origin == d.hostID && snapshot.Delivery == domain.DecisionDeliveryPending && !snapshot.Retired && !closed, false
 }
 
 func (d *Deliverer) holdPlanFirstBeforeDelivery(ctx context.Context, call domain.DecisionCall) bool {
@@ -321,7 +350,7 @@ func (d *Deliverer) holdPlanFirstBeforeDelivery(ctx context.Context, call domain
 
 // deliver reports whether the entry needs another attempt and whether its
 // message reached a session during this attempt.
-func (d *Deliverer) deliver(ctx context.Context, call domain.DecisionCall) (bool, bool) {
+func (d *Deliverer) deliver(ctx context.Context, call domain.DecisionCall, gateHeld bool) (bool, bool) {
 	owner, found, err := d.store.GetSession(ctx, call.Raised.OwnerSessionID)
 	if err != nil {
 		d.logFailure(call.ID, "load owner", err)
@@ -371,7 +400,7 @@ func (d *Deliverer) deliver(ctx context.Context, call domain.DecisionCall) (bool
 	if !ended {
 		return true, false
 	}
-	return d.deliverFallback(ctx, call, ownerCanReturn, handover)
+	return d.deliverFallback(ctx, call, ownerCanReturn, handover, gateHeld)
 }
 
 func (d *Deliverer) applyPlanFirstAnswer(ctx context.Context, owner domain.SessionRecord, call domain.DecisionCall) bool {
@@ -409,7 +438,10 @@ func isPlanFirstCall(call domain.DecisionCall) bool {
 // deliverFallback sends the answer to the project's orchestrator instead.
 // ownerCanReturn says the owner has stopped but is not terminated, so it may
 // take the answer itself later.
-func (d *Deliverer) deliverFallback(ctx context.Context, call domain.DecisionCall, ownerCanReturn bool, handover Handover) (bool, bool) {
+func (d *Deliverer) deliverFallback(ctx context.Context, call domain.DecisionCall, ownerCanReturn bool, handover Handover, gateHeld bool) (bool, bool) {
+	if send, retry := d.answerDelivery(ctx, call, gateHeld); !send {
+		return retry, false
+	}
 	var orchestrator domain.SessionRecord
 	found := false
 	if call.Raised.ProjectID != "" {
@@ -447,6 +479,10 @@ func (d *Deliverer) deliverFallback(ctx context.Context, call domain.DecisionCal
 	if errors.Is(err, domain.ErrClientMessageConflict) {
 		// An earlier unconfirmed attempt gave the other reason. The orchestrator's
 		// chat finds that message only by the same words.
+		if eligible, retry := d.answerDelivery(ctx, call, gateHeld); !eligible {
+			revokeAttempt()
+			return retry, false
+		}
 		err = send(handover.otherReason())
 	}
 	switch {

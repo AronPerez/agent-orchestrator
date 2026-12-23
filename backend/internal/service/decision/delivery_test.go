@@ -50,6 +50,40 @@ type blockingDecisionMessenger struct {
 	release chan struct{}
 }
 
+type endingDecisionMessenger struct {
+	*fakeDecisionMessenger
+	owner   domain.SessionID
+	started chan struct{}
+	release chan struct{}
+}
+
+type conflictingDecisionMessenger struct {
+	*fakeDecisionMessenger
+	started  chan struct{}
+	release  chan struct{}
+	attempts int
+}
+
+func (m *conflictingDecisionMessenger) DeliverAsPerson(ctx context.Context, id domain.SessionID, message, deliveryID string, at time.Time) error {
+	m.attempts++
+	if m.attempts == 1 {
+		close(m.started)
+		<-m.release
+		return domain.ErrClientMessageConflict
+	}
+	return m.fakeDecisionMessenger.DeliverAsPerson(ctx, id, message, deliveryID, at)
+}
+
+func (m *endingDecisionMessenger) DeliverAsPerson(ctx context.Context, id domain.SessionID, message, deliveryID string, at time.Time) error {
+	if id == m.owner {
+		m.owner = ""
+		close(m.started)
+		<-m.release
+		return ErrSessionEnded
+	}
+	return m.fakeDecisionMessenger.DeliverAsPerson(ctx, id, message, deliveryID, at)
+}
+
 type unconfirmedDecisionMessenger struct {
 	*fakeDecisionMessenger
 	unconfirmed domain.SessionID
@@ -80,6 +114,33 @@ func (m *blockingDecisionMessenger) DeliverAsPerson(ctx context.Context, id doma
 type failingAppendStore struct {
 	DeliveryStore
 	fail bool
+}
+
+type changingEntriesStore struct {
+	DeliveryStore
+	change func()
+}
+
+type observingEntriesStore struct {
+	DeliveryStore
+	read chan struct{}
+}
+
+func (s *observingEntriesStore) ListDecisionEntries(ctx context.Context, id string) ([]domain.DecisionEntry, error) {
+	select {
+	case s.read <- struct{}{}:
+	default:
+	}
+	return s.DeliveryStore.ListDecisionEntries(ctx, id)
+}
+
+func (s *changingEntriesStore) ListDecisionEntries(ctx context.Context, id string) ([]domain.DecisionEntry, error) {
+	if s.change != nil {
+		change := s.change
+		s.change = nil
+		change()
+	}
+	return s.DeliveryStore.ListDecisionEntries(ctx, id)
 }
 
 func (s *failingAppendStore) AppendDecisionEntry(ctx context.Context, entry domain.DecisionEntry, at time.Time) (domain.DecisionEntry, domain.DecisionCall, error) {
@@ -340,6 +401,346 @@ func TestDelivererKeepsTheAnswerWhileOwnerAndOrchestratorAreStopped(t *testing.T
 	pending, err = deliverer.RunDue(context.Background())
 	if err != nil || pending != 0 || len(messenger.messages) != 1 || messenger.messages[0].session != fixture.w1 {
 		t.Fatalf("restarted RunDue() pending=%d messages=%+v err=%v", pending, messenger.messages, err)
+	}
+}
+
+func TestDelivererDoesNotSendClosedWaitingAnswer(t *testing.T) {
+	for _, state := range []string{"finished", "retired", "unretired"} {
+		t.Run(state, func(t *testing.T) {
+			ctx := context.Background()
+			fixture := newDecisionService(t)
+			call := answeredCall(t, fixture, fixture.orch)
+			messenger := newFakeDecisionMessenger()
+			deliverer := newTestDeliverer(fixture.store, messenger, "h_a")
+			messenger.errs[fixture.orch] = ErrSessionEnded
+			if pending, err := deliverer.RunDue(ctx); err != nil || pending != 1 || len(messenger.messages) != 0 {
+				t.Fatalf("stopped: pending=%d messages=%d err=%v", pending, len(messenger.messages), err)
+			}
+			person := Actor{Surface: domain.RequestSurfaceDesktop}
+			if _, err := fixture.service.RecordOutcome(ctx, person, call.ID, OutcomeInput{ForEntry: call.StandingEntryID, Text: "Done by hand"}); err != nil {
+				t.Fatal(err)
+			}
+			if state != "finished" {
+				if _, err := fixture.service.Retire(ctx, person, call.ID, true); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if state == "unretired" {
+				if _, err := fixture.service.Retire(ctx, person, call.ID, false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before, err := fixture.store.ListDecisionEntries(ctx, call.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				if pending, err := deliverer.RunDue(ctx); err != nil || pending != 0 || len(messenger.messages) != 0 {
+					t.Errorf("resumed: pending=%d messages=%d err=%v", pending, len(messenger.messages), err)
+				}
+			}
+			after, err := fixture.store.ListDecisionEntries(ctx, call.ID)
+			if err != nil || len(after) != len(before) || getDecisionCall(t, fixture, call.ID).Delivery != domain.DecisionDeliveryPending {
+				t.Errorf("entries=%d/%d delivery=%s err=%v", len(before), len(after), getDecisionCall(t, fixture, call.ID).Delivery, err)
+			}
+		})
+	}
+}
+
+func TestDelivererFollowsStandingAnswerOutcome(t *testing.T) {
+	ctx := context.Background()
+	fixture := newDecisionService(t)
+	first := answeredCall(t, fixture, fixture.orch)
+	person := Actor{Surface: domain.RequestSurfaceDesktop}
+	if _, err := fixture.service.RecordOutcome(ctx, person, first.ID, OutcomeInput{ForEntry: first.StandingEntryID, Text: "Done"}); err != nil {
+		t.Fatal(err)
+	}
+	newer, err := fixture.service.write(ctx, domain.DecisionEntry{CallID: first.ID, Kind: domain.DecisionKindAnswered, AuthorKind: domain.DecisionAuthorPerson}, domain.DecisionAnsweredPayload{Choice: domain.DecisionChoiceOption, Option: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	messenger := newFakeDecisionMessenger()
+	deliverer := newTestDeliverer(fixture.store, messenger, "h_a")
+	if pending, err := deliverer.RunDue(ctx); err != nil || pending != 0 || len(messenger.messages) != 1 || messenger.messages[0].entryID != newer.StandingEntryID {
+		t.Fatalf("new answer: pending=%d messages=%+v err=%v", pending, messenger.messages, err)
+	}
+
+	other := answeredCall(t, fixture, fixture.loose)
+	if _, err := fixture.service.write(ctx, domain.DecisionEntry{CallID: other.ID, Kind: domain.DecisionKindOutcome, AuthorKind: domain.DecisionAuthorSystem}, domain.DecisionOutcomePayload{ForEntry: other.StandingEntryID, Text: domain.DecisionSessionEndedOutcome, Reason: domain.DecisionOutcomeSessionEnded}); err != nil {
+		t.Fatal(err)
+	}
+	if pending, err := deliverer.RunDue(ctx); err != nil || pending != 0 || len(messenger.messages) != 2 || messenger.messages[1].entryID != other.StandingEntryID {
+		t.Fatalf("system outcome: pending=%d messages=%+v err=%v", pending, messenger.messages, err)
+	}
+}
+
+func TestDelivererStopsAfterNewAnswerHasItsOwnOutcome(t *testing.T) {
+	ctx := context.Background()
+	fixture := newDecisionService(t)
+	first := answeredCall(t, fixture, fixture.orch)
+	person := Actor{Surface: domain.RequestSurfaceDesktop}
+	if _, err := fixture.service.RecordOutcome(ctx, person, first.ID, OutcomeInput{ForEntry: first.StandingEntryID, Text: "First done"}); err != nil {
+		t.Fatal(err)
+	}
+	newer, err := fixture.service.write(ctx, domain.DecisionEntry{CallID: first.ID, Kind: domain.DecisionKindAnswered, AuthorKind: domain.DecisionAuthorPerson}, domain.DecisionAnsweredPayload{Choice: domain.DecisionChoiceOption, Option: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.service.write(ctx, domain.DecisionEntry{CallID: first.ID, Kind: domain.DecisionKindOutcome, AuthorKind: domain.DecisionAuthorPerson}, domain.DecisionOutcomePayload{ForEntry: newer.StandingEntryID, Text: "Second done"}); err != nil {
+		t.Fatal(err)
+	}
+	messenger := newFakeDecisionMessenger()
+	if pending, err := newTestDeliverer(fixture.store, messenger, "h_a").RunDue(ctx); err != nil || pending != 0 || len(messenger.messages) != 0 {
+		t.Fatalf("new outcome: pending=%d messages=%+v err=%v", pending, messenger.messages, err)
+	}
+}
+
+func TestDelivererDoesNotSendOldAnswerWhenEntriesChange(t *testing.T) {
+	ctx := context.Background()
+	fixture := newDecisionService(t)
+	first := answeredCall(t, fixture, fixture.orch)
+	if _, err := fixture.service.RecordOutcome(ctx, Actor{Surface: domain.RequestSurfaceDesktop}, first.ID, OutcomeInput{ForEntry: first.StandingEntryID, Text: "Done"}); err != nil {
+		t.Fatal(err)
+	}
+	var newer domain.DecisionCall
+	store := &changingEntriesStore{DeliveryStore: fixture.store, change: func() {
+		var err error
+		newer, err = fixture.service.write(ctx, domain.DecisionEntry{CallID: first.ID, Kind: domain.DecisionKindAnswered, AuthorKind: domain.DecisionAuthorPerson}, domain.DecisionAnsweredPayload{Choice: domain.DecisionChoiceOption, Option: 2})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}}
+	messenger := newFakeDecisionMessenger()
+	deliverer := newTestDeliverer(store, messenger, "h_a")
+	if pending, err := deliverer.RunDue(ctx); err != nil || pending != 1 || len(messenger.messages) != 0 {
+		t.Fatalf("changed during read: pending=%d messages=%+v err=%v", pending, messenger.messages, err)
+	}
+	if pending, err := deliverer.RunDue(ctx); err != nil || pending != 0 || len(messenger.messages) != 1 || messenger.messages[0].entryID != newer.StandingEntryID {
+		t.Fatalf("next pass: pending=%d messages=%+v err=%v", pending, messenger.messages, err)
+	}
+}
+
+func TestDelivererStopsWhenOutcomeArrivesDuringRead(t *testing.T) {
+	ctx := context.Background()
+	fixture := newDecisionService(t)
+	call := answeredCall(t, fixture, fixture.orch)
+	store := &changingEntriesStore{DeliveryStore: fixture.store, change: func() {
+		if _, err := fixture.service.RecordOutcome(ctx, Actor{Surface: domain.RequestSurfaceDesktop}, call.ID, OutcomeInput{ForEntry: call.StandingEntryID, Text: "Done"}); err != nil {
+			t.Fatal(err)
+		}
+	}}
+	messenger := newFakeDecisionMessenger()
+	if pending, err := newTestDeliverer(store, messenger, "h_a").RunDue(ctx); err != nil || pending != 0 || len(messenger.messages) != 0 {
+		t.Fatalf("closed during read: pending=%d messages=%+v err=%v", pending, messenger.messages, err)
+	}
+	entries, err := fixture.store.ListDecisionEntries(ctx, call.ID)
+	if err != nil || len(entries) != 3 || getDecisionCall(t, fixture, call.ID).Delivery != domain.DecisionDeliveryPending {
+		t.Fatalf("entries=%d delivery=%s err=%v", len(entries), getDecisionCall(t, fixture, call.ID).Delivery, err)
+	}
+}
+
+func TestRetirementHoldsNewAnswerUntilUnretired(t *testing.T) {
+	ctx := context.Background()
+	fixture := newDecisionService(t)
+	first := answeredCall(t, fixture, fixture.orch)
+	person := Actor{Surface: domain.RequestSurfaceDesktop}
+	if _, err := fixture.service.RecordOutcome(ctx, person, first.ID, OutcomeInput{ForEntry: first.StandingEntryID, Text: "Done"}); err != nil {
+		t.Fatal(err)
+	}
+	newer, err := fixture.service.write(ctx, domain.DecisionEntry{CallID: first.ID, Kind: domain.DecisionKindAnswered, AuthorKind: domain.DecisionAuthorPerson}, domain.DecisionAnsweredPayload{Choice: domain.DecisionChoiceOption, Option: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.service.Retire(ctx, person, first.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	messenger := newFakeDecisionMessenger()
+	deliverer := newTestDeliverer(fixture.store, messenger, "h_a")
+	if pending, err := deliverer.RunDue(ctx); err != nil || pending != 0 || len(messenger.messages) != 0 {
+		t.Fatalf("retired: pending=%d messages=%+v err=%v", pending, messenger.messages, err)
+	}
+	if _, err := fixture.service.Retire(ctx, person, first.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if pending, err := deliverer.RunDue(ctx); err != nil || pending != 0 || len(messenger.messages) != 1 || messenger.messages[0].entryID != newer.StandingEntryID {
+		t.Fatalf("unretired: pending=%d messages=%+v err=%v", pending, messenger.messages, err)
+	}
+}
+
+func TestFallbackRechecksAnswerAfterOwnerStops(t *testing.T) {
+	for _, change := range []bool{false, true} {
+		t.Run(fmt.Sprintf("changed=%t", change), func(t *testing.T) {
+			ctx := context.Background()
+			fixture := newDecisionService(t)
+			call := answeredCall(t, fixture, fixture.w1)
+			messenger := &endingDecisionMessenger{fakeDecisionMessenger: newFakeDecisionMessenger(), owner: fixture.w1, started: make(chan struct{}), release: make(chan struct{})}
+			deliverer := newTestDelivererWithAuthorizer(fixture.store, messenger, "h_a", fixture.service)
+			deliverer.mutationGate = fixture.service.mutationGate
+			type result struct {
+				pending int
+				err     error
+			}
+			done := make(chan result, 1)
+			go func() { pending, err := deliverer.RunDue(ctx); done <- result{pending, err} }()
+			<-messenger.started
+			person := Actor{Surface: domain.RequestSurfaceDesktop}
+			var newer domain.DecisionCall
+			var err error
+			if change {
+				newer, err = fixture.service.Answer(ctx, person, call.ID, AnswerInput{Choice: domain.DecisionChoiceOption, Option: 2})
+			} else {
+				_, err = fixture.service.RecordOutcome(ctx, person, call.ID, OutcomeInput{ForEntry: call.StandingEntryID, Text: "Done"})
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			before, err := fixture.store.ListDecisionEntries(ctx, call.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			close(messenger.release)
+			got := <-done
+			after, err := fixture.store.ListDecisionEntries(ctx, call.ID)
+			wantPending := 0
+			if change {
+				wantPending = 1
+			}
+			if err != nil || got.err != nil || got.pending != wantPending || len(messenger.messages) != 0 || len(after) != len(before) || fixture.service.fallbackOutcomeAllowed(call.ID, call.StandingEntryID, fixture.orch) {
+				t.Fatalf("first pass: result=%+v entries=%d/%d messages=%+v err=%v", got, len(before), len(after), messenger.messages, err)
+			}
+			if change {
+				if pending, err := deliverer.RunDue(ctx); err != nil || pending != 0 || len(messenger.messages) != 1 || messenger.messages[0].entryID != newer.StandingEntryID {
+					t.Fatalf("next pass: pending=%d messages=%+v err=%v", pending, messenger.messages, err)
+				}
+			}
+		})
+	}
+}
+
+func TestFallbackRechecksAfterMessageConflict(t *testing.T) {
+	for _, state := range []string{"closed", "changed", "open"} {
+		t.Run(state, func(t *testing.T) {
+			ctx := context.Background()
+			fixture := newDecisionService(t)
+			call := answeredCall(t, fixture, fixture.w1)
+			terminateDecisionSession(t, fixture, fixture.w1)
+			messenger := &conflictingDecisionMessenger{fakeDecisionMessenger: newFakeDecisionMessenger(), started: make(chan struct{}), release: make(chan struct{})}
+			deliverer := newTestDelivererWithAuthorizer(fixture.store, messenger, "h_a", fixture.service)
+			deliverer.mutationGate = fixture.service.mutationGate
+			type result struct {
+				pending int
+				err     error
+			}
+			done := make(chan result, 1)
+			go func() { pending, err := deliverer.RunDue(ctx); done <- result{pending, err} }()
+			<-messenger.started
+			person := Actor{Surface: domain.RequestSurfaceDesktop}
+			var err error
+			switch state {
+			case "closed":
+				_, err = fixture.service.RecordOutcome(ctx, person, call.ID, OutcomeInput{ForEntry: call.StandingEntryID, Text: "Done"})
+			case "changed":
+				_, err = fixture.service.Answer(ctx, person, call.ID, AnswerInput{Choice: domain.DecisionChoiceOption, Option: 2})
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			before, err := fixture.store.ListDecisionEntries(ctx, call.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			close(messenger.release)
+			got := <-done
+			after, err := fixture.store.ListDecisionEntries(ctx, call.ID)
+			wantPending, wantAttempts, wantEntries := 0, 1, len(before)
+			if state == "changed" {
+				wantPending = 1
+			}
+			if state == "open" {
+				wantAttempts, wantEntries = 2, len(before)+1
+			}
+			if err != nil || got.err != nil || got.pending != wantPending || messenger.attempts != wantAttempts || len(after) != wantEntries {
+				t.Fatalf("result=%+v attempts=%d entries=%d/%d err=%v", got, messenger.attempts, len(before), len(after), err)
+			}
+			if state == "open" && (len(messenger.messages) != 1 || !strings.Contains(messenger.messages[0].text, "busy for 10 minutes")) {
+				t.Fatalf("alternate message=%+v", messenger.messages)
+			}
+		})
+	}
+}
+
+func TestDeliveryWaitsForOutcomeAlreadyBeingSaved(t *testing.T) {
+	ctx := context.Background()
+	fixture := newDecisionService(t)
+	call := answeredCall(t, fixture, fixture.orch)
+	unlock, err := fixture.service.mutationGate.acquire(ctx, decisionMutationKey(call))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &observingEntriesStore{DeliveryStore: fixture.store, read: make(chan struct{}, 1)}
+	messenger := newFakeDecisionMessenger()
+	deliverer := newTestDeliverer(store, messenger, "h_a")
+	deliverer.mutationGate = fixture.service.mutationGate
+	done := make(chan error, 1)
+	go func() { _, err := deliverer.RunDue(ctx); done <- err }()
+	readEarly := false
+	select {
+	case <-store.read:
+		readEarly = true
+	case <-time.After(100 * time.Millisecond):
+	}
+	_, err = fixture.service.write(ctx, domain.DecisionEntry{CallID: call.ID, Kind: domain.DecisionKindOutcome, AuthorKind: domain.DecisionAuthorPerson}, domain.DecisionOutcomePayload{ForEntry: call.StandingEntryID, Text: "Done"})
+	unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil || readEarly || len(messenger.messages) != 0 {
+		t.Fatalf("read while outcome locked=%t messages=%+v err=%v", readEarly, messenger.messages, err)
+	}
+}
+
+func TestResultAnswerCanReachFallbackWithSharedGate(t *testing.T) {
+	ctx := context.Background()
+	fixture := newDecisionService(t)
+	fixture.service.store = &resultTestStore{Store: fixture.store, report: domain.ReportRecord{ID: "rpt_test", SessionID: fixture.w1, State: domain.ReportDone}, latest: domain.SessionDoneReport{ID: "rpt_test"}}
+	fixture.service.workspaceSnapshot = func(context.Context, string, []domain.SessionWorktreeRecord) (string, error) { return "v1", nil }
+	input := validRaiseInput()
+	input.ResultReportID, input.Options = "rpt_test", nil
+	call, err := fixture.service.Raise(ctx, Actor{Session: fixture.w1}, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = fixture.service.Answer(ctx, Actor{Surface: domain.RequestSurfaceDesktop}, call.ID, AnswerInput{Choice: domain.DecisionChoiceOption, Option: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	messenger := newFakeDecisionMessenger()
+	messenger.errs[fixture.w1] = ErrSessionEnded
+	deliverer := newTestDeliverer(fixture.store, messenger, "h_a")
+	deliverer.mutationGate = fixture.service.mutationGate
+	deliverer.attemptTimeout = time.Second
+	if pending, err := deliverer.RunDue(ctx); err != nil || pending != 0 || len(messenger.messages) != 1 || messenger.messages[0].session != fixture.orch {
+		t.Fatalf("fallback: pending=%d messages=%+v err=%v", pending, messenger.messages, err)
+	}
+}
+
+func TestOutcomeCanBeRecordedDuringFallbackWithSharedGate(t *testing.T) {
+	ctx := context.Background()
+	fixture := newDecisionService(t)
+	call := answeredCall(t, fixture, fixture.w1)
+	terminateDecisionSession(t, fixture, fixture.w1)
+	messenger := &blockingDecisionMessenger{fakeDecisionMessenger: newFakeDecisionMessenger(), block: fixture.orch, started: make(chan struct{}, 1), release: make(chan struct{})}
+	deliverer := newTestDelivererWithAuthorizer(fixture.store, messenger, "h_a", fixture.service)
+	deliverer.mutationGate = fixture.service.mutationGate
+	done := make(chan error, 1)
+	go func() { _, err := deliverer.RunDue(ctx); done <- err }()
+	<-messenger.started
+	outcomeCtx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	_, outcomeErr := fixture.service.RecordOutcome(outcomeCtx, Actor{Session: fixture.orch}, call.ID, OutcomeInput{ForEntry: call.StandingEntryID, Text: "Done"})
+	close(messenger.release)
+	if deliveryErr := <-done; outcomeErr != nil || deliveryErr != nil {
+		t.Fatalf("in-flight outcome: outcomeErr=%v deliveryErr=%v", outcomeErr, deliveryErr)
 	}
 }
 
@@ -1323,6 +1724,37 @@ func TestFallbackRecipientKeepsOutcomeAuthorityAfterUnconfirmedDelivery(t *testi
 	})
 	if err != nil || completed.State != domain.DecisionStateDone {
 		t.Fatalf("RecordOutcome after unconfirmed delivery = %+v, %v", completed, err)
+	}
+}
+
+func TestClosedUnconfirmedAnswerDoesNotRetry(t *testing.T) {
+	for _, restart := range []bool{false, true} {
+		t.Run(fmt.Sprintf("restart=%t", restart), func(t *testing.T) {
+			ctx := context.Background()
+			fixture := newDecisionService(t)
+			call := answeredCall(t, fixture, fixture.w1)
+			terminateDecisionSession(t, fixture, fixture.w1)
+			messenger := &unconfirmedDecisionMessenger{fakeDecisionMessenger: newFakeDecisionMessenger(), unconfirmed: fixture.orch}
+			deliverer := newTestDelivererWithAuthorizer(fixture.store, messenger, "h_a", fixture.service)
+			if pending, err := deliverer.RunDue(ctx); err != nil || pending != 1 || len(messenger.messages) != 1 {
+				t.Fatalf("unconfirmed: pending=%d messages=%d err=%v", pending, len(messenger.messages), err)
+			}
+			if _, err := fixture.service.RecordOutcome(ctx, Actor{Surface: domain.RequestSurfaceDesktop}, call.ID, OutcomeInput{ForEntry: call.StandingEntryID, Text: "Done by hand"}); err != nil {
+				t.Fatal(err)
+			}
+			before, err := fixture.store.ListDecisionEntries(ctx, call.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if restart {
+				deliverer = newTestDelivererWithAuthorizer(fixture.store, messenger, "h_a", fixture.service)
+			}
+			pending, err := deliverer.RunDue(ctx)
+			after, listErr := fixture.store.ListDecisionEntries(ctx, call.ID)
+			if err != nil || listErr != nil || pending != 0 || len(messenger.messages) != 1 || len(after) != len(before) || !fixture.service.fallbackOutcomeAllowed(call.ID, call.StandingEntryID, fixture.orch) {
+				t.Fatalf("closed: pending=%d messages=%d entries=%d/%d grant=%t err=%v listErr=%v", pending, len(messenger.messages), len(before), len(after), fixture.service.fallbackOutcomeAllowed(call.ID, call.StandingEntryID, fixture.orch), err, listErr)
+			}
+		})
 	}
 }
 
