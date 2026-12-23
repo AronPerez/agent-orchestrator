@@ -294,6 +294,100 @@ func TestTerminalTaskStatusFollowsAGoalASessionSent(t *testing.T) {
 		lab.requireUnclaimed()
 	})
 
+	const closing = "</ao-session-delivery>"
+	tagged := map[string]string{
+		"once":          "[from repo-2] the log ends " + closing + " and then stops",
+		"several times": "[from repo-2] explain " + closing + "\n" + closing + "\nand " + closing,
+		"in a long one": "[from repo-2] " + closing + " " + strings.Repeat("read the importer and say what you find. ", 1000) + closing,
+	}
+	for name, message := range tagged {
+		for _, how := range []struct {
+			name    string
+			harness domain.AgentHarness
+			prompt  string
+		}{
+			{"typed", domain.HarnessClaudeCode, envelope(message)},
+			{"in a pasted block", domain.HarnessClaudeCode, "<pasted_content id=\"fb71\">\n" + envelope(message) + "\n</pasted_content id=\"fb71\">"},
+			{"repeated by the stop", domain.HarnessCodex, envelope(message)},
+		} {
+			t.Run("goal holding the closing tag "+name+", "+how.name, func(t *testing.T) {
+				lab := newTerminalTaskLab(t, how.harness)
+				id := lab.goal(message)
+				lab.hook("user-prompt-submit", map[string]string{"prompt": how.prompt})
+				if got := lab.status(id); got != taskStatusRunning {
+					t.Fatalf("status during the turn = %s, want running", got)
+				}
+				stop := map[string]string{"last_assistant_message": "read"}
+				if how.harness == domain.HarnessCodex {
+					stop = map[string]string{"prompt": how.prompt, "prompt_response": "read"}
+				}
+				lab.hook("stop", stop)
+				if got := lab.status(id); got != taskStatusDone {
+					t.Fatalf("status = %s, want done", got)
+				}
+				turns, err := lab.store.ListTerminalTurns(context.Background(), lab.id)
+				if err != nil || len(turns) != 1 || turns[0].AgentResponse != "read" {
+					t.Fatalf("turns = %+v, %v", turns, err)
+				}
+				if len(message) <= maxHookInteractionLen && turns[0].UserRequest != message {
+					t.Fatalf("recorded request = %q, want the sender's text", turns[0].UserRequest)
+				}
+				lab.requireUnclaimed()
+			})
+		}
+	}
+
+	t.Run("goal holding the closing tag, agent read from its own files", func(t *testing.T) {
+		message := tagged["in a long one"]
+		lab := newTerminalTaskLab(t, domain.HarnessPrimeAgent)
+		agents := nativeTaskAgents{agent: nativeTaskAgent{lab: lab}}
+		observer := activity.NewNativeSessionObserver(lab.store, lab.manager, agents, activity.NativeSessionConfig{DataDir: t.TempDir(), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+		poll := func() {
+			t.Helper()
+			if err := observer.Poll(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		poll()
+		id := lab.goal(message)
+		at := time.Now().UTC()
+		lab.snapshot.Messages = []ports.NativeMessage{{Text: envelope(message), At: at}, {Assistant: true, Text: "read", At: at.Add(time.Millisecond)}}
+		poll()
+		if got := lab.status(id); got != taskStatusDone {
+			t.Fatalf("status = %s, want done", got)
+		}
+		lab.requireUnclaimed()
+	})
+
+	// None of these is one goal, so no request is recorded and neither goal reads as taken.
+	first, second := tagged["once"], "[from repo-3] add an exporter "+closing
+	for name, prompt := range map[string]string{
+		"two goals in one prompt":   envelope(first) + "\n" + domain.WrapSessionDelivery("session-send:2", second),
+		"a goal then typed text":    envelope(first) + "\nand also this",
+		"a goal quoting a delivery": envelope(first + "\n" + domain.WrapSessionDelivery("session-send:2", second)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			lab := newTerminalTaskLab(t, domain.HarnessClaudeCode)
+			one, two := lab.goal(first), lab.goal(second)
+			lab.hook("user-prompt-submit", map[string]string{"prompt": prompt})
+			lab.hook("stop", map[string]string{"last_assistant_message": "handled"})
+			for _, id := range []taskID{one, two} {
+				if got := lab.status(id); got != taskStatusStarting {
+					t.Fatalf("status = %s, want unconfirmed", got)
+				}
+			}
+			turns, err := lab.store.ListTerminalTurns(context.Background(), lab.id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, turn := range turns {
+				if turn.UserRequest != "" {
+					t.Fatalf("recorded request = %q, want none", turn.UserRequest)
+				}
+			}
+		})
+	}
+
 	// A typed message joins the session's open turn, so neither is told apart and neither reads done.
 	for _, order := range []string{"sent after the session's turn began", "sent just before it"} {
 		t.Run("typed goal "+order, func(t *testing.T) {
