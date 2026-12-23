@@ -23,6 +23,8 @@ const (
 // offsets (mid-word, mid-id), so they are removed before ids are matched.
 var pastedContentMarkup = regexp.MustCompile(`\n*</?pasted_content(?: id="[^"\n]*")?>\n*`)
 
+var sessionSenderHeader = regexp.MustCompile(`^\[(from|via) [^\]\n]+\]`)
+
 // WrapReportDelivery marks an AO-authored report batch so provider prompt
 // hooks can correlate semantic acceptance with its durable delivery identity.
 // The footer repeats the id so a delivery whose head a TUI dropped is still
@@ -514,6 +516,22 @@ func WrapSessionDelivery(id, message string) string {
 // SessionDeliveryID returns the identity from an AO session-delivery envelope.
 func SessionDeliveryID(message string) (string, bool) {
 	return deliveryID(unwrapPastedContent(message), sessionDeliveryPrefix)
+}
+
+// SessionDeliveryRequest returns a session's message from one intact delivery; AO's own notes name no sender.
+func SessionDeliveryRequest(message string) (string, bool) {
+	message = strings.TrimSpace(message)
+	id, ok := deliveryID(message, sessionDeliveryPrefix)
+	if !ok {
+		return "", false
+	}
+	body, opened := strings.CutPrefix(message, sessionDeliveryPrefix+id+`">`)
+	body, closed := strings.CutSuffix(body, "</ao-session-delivery>")
+	body = strings.TrimSpace(body)
+	if !opened || !closed || strings.Contains(body, "</ao-session-delivery>") || !sessionSenderHeader.MatchString(body) {
+		return "", false
+	}
+	return body, true
 }
 
 // CoordinationDeliveryID recognizes both durable reports and session sends.

@@ -529,6 +529,7 @@ func hookConversationFacts(agent domain.AgentHarness, event string, payload []by
 		coordinationPrompt = normalizeClaudePastedPrompt(observedPrompt)
 	}
 	coordinationID, coordination := aoCoordinationFacts(coordinationPrompt)
+	delivered, fromSession := domain.SessionDeliveryRequest(coordinationPrompt)
 	var userPrompt, assistant, finalMessage, turnID string
 	origin := domain.ConversationCheckpointOriginUnknown
 	// Conversation checkpoints are trusted only at the main-turn boundaries that
@@ -570,7 +571,10 @@ func hookConversationFacts(agent domain.AgentHarness, event string, payload []by
 	if coordination {
 		userPrompt = ""
 		assistant = ""
-		finalMessage = ""
+		// A stop may repeat the prompt: a session's turn still keeps its reply for the terminal history.
+		if !fromSession {
+			finalMessage = ""
+		}
 		if event == "user-prompt-submit" || event == "stop" {
 			origin = domain.ConversationCheckpointOriginCoordination
 		}
@@ -578,6 +582,9 @@ func hookConversationFacts(agent domain.AgentHarness, event string, payload []by
 	// The terminal turn history takes a main turn's text from every agent, under
 	// whichever name its hook uses, but only from a payload that decoded cleanly.
 	turnRequest := userPrompt
+	if fromSession && event == "user-prompt-submit" {
+		turnRequest = delivered
+	}
 	if decodeErr != nil {
 		turnRequest, finalMessage = "", ""
 	}

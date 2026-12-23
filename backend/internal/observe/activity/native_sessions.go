@@ -263,6 +263,9 @@ func nativePromptSignal(prompt ports.NativeMessage) ports.ActivitySignal {
 	if domain.IsCoordinationMessage(prompt.Text) {
 		signal.ConversationCheckpointOrigin = domain.ConversationCheckpointOriginCoordination
 		signal.CoordinationID, _ = domain.CoordinationDeliveryID(prompt.Text)
+		if request, ok := domain.SessionDeliveryRequest(prompt.Text); ok {
+			signal.TurnUserRequest = capNativeRequest(request)
+		}
 		return signal
 	}
 	text := capNativeText(prompt.Text)
@@ -270,6 +273,18 @@ func nativePromptSignal(prompt ports.NativeMessage) ports.ActivitySignal {
 	signal.LatestUserPrompt = text
 	signal.TurnUserRequest = text
 	return signal
+}
+
+// capNativeRequest keeps both ends of a long request, as the prompt hook does: a task's status matches it by them.
+func capNativeRequest(value string) string {
+	value = domain.SanitizeControlChars(strings.TrimSpace(value))
+	if len(value) <= maxNativeMessageText {
+		return value
+	}
+	const marker = "\n[... truncated by AO ...]\n"
+	head := (maxNativeMessageText - len(marker)) / 2
+	tail := maxNativeMessageText - len(marker) - head
+	return strings.ToValidUTF8(value[:head]+marker+value[len(value)-tail:], "?")
 }
 
 func capNativeText(value string) string {

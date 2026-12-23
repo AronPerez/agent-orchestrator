@@ -15,6 +15,14 @@ WHERE session_terminal_turns.id = (SELECT MAX(t.id) FROM session_terminal_turns 
   -- grow one turn without end; past this size a request starts its own.
   AND length(session_terminal_turns.user_request) < 32000;
 
+-- name: OpenTerminalTurnRequest :one
+-- The request of the session's newest turn while it is still open on the same thread.
+SELECT user_request FROM session_terminal_turns
+WHERE session_terminal_turns.id = (SELECT MAX(t.id) FROM session_terminal_turns AS t WHERE t.session_id = sqlc.arg(session_id))
+  AND session_terminal_turns.responded_at IS NULL
+  AND session_terminal_turns.harness = sqlc.arg(harness)
+  AND (session_terminal_turns.native_session_id IN ('', sqlc.arg(native_session_id)) OR sqlc.arg(native_session_id) = '');
+
 -- name: CloseTerminalTurn :exec
 -- Answers the session's newest turn. A stop with no open turn changes nothing.
 UPDATE session_terminal_turns
