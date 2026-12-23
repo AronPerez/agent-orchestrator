@@ -2432,6 +2432,16 @@ func (c *Controller) busy() bool {
 	return c.pendingTurnID != "" || c.compactionPending
 }
 
+// turnFailureText is what a failed send stores on its turn. A refused setting
+// keeps the technical text on the lines after its sentence, for the chat's details.
+func turnFailureText(err error) (text string, refusedSetting bool) {
+	var refused *ports.ChatSettingRefusedError
+	if errors.As(err, &refused) {
+		return refused.Error() + "\n" + refused.Cause.Error(), true
+	}
+	return err.Error(), false
+}
+
 // dispatch hands a recorded turn to the provider. Callers must hold sendMu.
 // clientIDs are the client message ids the turn carries, reported through
 // reportDispatched once the provider accepts it, even if a later store write
@@ -2552,7 +2562,12 @@ func (c *Controller) dispatch(
 		c.cancelSnapshot()
 		waitBaseline()
 		captureChatFault(ctx, err, c.harness, "chat_turn", "send")
-		failFollowers("batch delivery to provider is uncertain: " + err.Error())
+		failure, refused := turnFailureText(err)
+		followerFailure := "batch delivery to provider is uncertain: " + failure
+		if refused {
+			followerFailure = failure
+		}
+		failFollowers(followerFailure)
 		c.mu.Lock()
 		if c.dispatchingTurnID == turnID {
 			c.dispatchingTurnID = ""
@@ -2567,9 +2582,9 @@ func (c *Controller) dispatch(
 		completedAt := c.now()
 		var settleErr error
 		if holds, ok := c.store.(queueHoldStore); ok {
-			settleErr = holds.SettleRefusedBatchLead(context.WithoutCancel(ctx), turnID, followers, err.Error(), completedAt)
+			settleErr = holds.SettleRefusedBatchLead(context.WithoutCancel(ctx), turnID, followers, failure, completedAt)
 		} else {
-			settleErr = c.store.SettleTurnByID(context.WithoutCancel(ctx), turnID, domain.TurnStateFailed, err.Error(), completedAt)
+			settleErr = c.store.SettleTurnByID(context.WithoutCancel(ctx), turnID, domain.TurnStateFailed, failure, completedAt)
 		}
 		if settleErr != nil {
 			c.log.Error("failed to settle turn after send error", "error", settleErr)
@@ -2579,7 +2594,7 @@ func (c *Controller) dispatch(
 			ConversationID:     c.conversation.ID,
 			HandledBySessionID: c.sessionID,
 			State:              domain.TurnStateFailed,
-			ErrorMessage:       err.Error(),
+			ErrorMessage:       failure,
 			RequestedAt:        requestedAt,
 			CompletedAt:        &completedAt,
 		}, errors.Errorf("send turn: %w", err)

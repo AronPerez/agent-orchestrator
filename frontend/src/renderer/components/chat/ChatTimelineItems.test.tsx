@@ -224,6 +224,19 @@ describe("TurnOutcome", () => {
 		expect(screen.queryByRole("button", { name: "Log in" })).not.toBeInTheDocument();
 	});
 
+	it.each([false, true])("says a refused setting plainly and keeps the refusal under Technical details (bubbles: %s)", (bubble) => {
+		const sentence = 'The agent refused the effort setting "High". Choose another one in the chat\'s settings, then send your message again.';
+		const technical = 'set ACP session option "effort": {"code":-32602,"message":"Invalid params"}';
+		render(
+			<BubbleReplies.Provider value={bubble}>
+				<TurnOutcome state="failed" error={`${sentence}\n${technical}`} />
+			</BubbleReplies.Provider>,
+		);
+
+		expect(screen.getByText(sentence).closest("details")).toBeNull();
+		expect(screen.getByText(technical).closest("details")).toHaveTextContent("Technical details");
+	});
+
 	it("leaves generic ACP failures without configuration guidance", () => {
 		render(<TurnOutcome state="failed" error="ACP internal detail" />);
 		expect(screen.getByText("ACP internal detail")).toBeInTheDocument();

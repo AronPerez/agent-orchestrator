@@ -1101,3 +1101,45 @@ func TestCodexFoldsABurstOfSmallOrchestratorMessagesIntoOnePointer(t *testing.T)
 		}
 	}
 }
+
+// A refused setting is stored as the sentence, with the technical text on the
+// lines after it for the chat's details. Any other failure is stored as before.
+func TestSteerOrSendToAnIdleChatStoresARefusedSettingInPlainWords(t *testing.T) {
+	technical := `set ACP session option "effort": {"code":-32602,"message":"Invalid params"}`
+	refusal := &ports.ChatSettingRefusedError{Setting: "effort", Value: "High", Cause: errors.New(technical)}
+	for _, tc := range []struct {
+		name           string
+		sendErr        error
+		lead, follower string
+	}{
+		{"refused setting", refusal, refusal.Error() + "\n" + technical, refusal.Error() + "\n" + technical},
+		{"lost connection", errors.New("connection reset"), "connection reset", "steer delivery is uncertain"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, provider := steerHarness(t)
+			ctx := context.Background()
+			queued, err := h.svc.Send(ctx, testSession, ports.ChatUserMessage{
+				Text: "pending", ClientMessageID: "refused-pending", Origin: domain.MessageOriginAutomation,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			provider.failWith(ports.ErrChatNoSteerableTurn)
+			provider.sendErr = tc.sendErr
+			result, err := h.svc.SteerOrSend(ctx, testSession, ports.ChatUserMessage{
+				Text: "steer", ClientMessageID: "refused-steer", Origin: domain.MessageOriginHuman,
+			}, false)
+			if !errors.Is(err, tc.sendErr) {
+				t.Fatalf("SteerOrSend = %v, want %v", err, tc.sendErr)
+			}
+			follower, err := h.st.TurnByID(ctx, queued.ID)
+			if err != nil || follower.ErrorMessage != tc.follower {
+				t.Fatalf("queued turn = %q, %v; want %q", follower.ErrorMessage, err, tc.follower)
+			}
+			retried, err := h.svc.SteerOrSend(ctx, testSession, ports.ChatUserMessage{ClientMessageID: "refused-steer"}, true)
+			if err != nil || retried.Turn.State != domain.TurnStateFailed || retried.Turn.ErrorMessage != tc.lead {
+				t.Fatalf("stored turn = %q (%s), %v, first result %+v; want %q", retried.Turn.ErrorMessage, retried.Turn.State, err, result.Turn, tc.lead)
+			}
+		})
+	}
+}

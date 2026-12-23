@@ -1503,6 +1503,16 @@ func decodeConversationBodyLimit(w http.ResponseWriter, r *http.Request, into an
 	return true
 }
 
+// invalidSettingMessage is what the sender reads. A refused setting is its plain
+// sentence alone, without the prefixes of the layers that carried it.
+func invalidSettingMessage(err error) string {
+	var refused *ports.ChatSettingRefusedError
+	if errors.As(err, &refused) {
+		return refused.Error()
+	}
+	return err.Error()
+}
+
 // writeConversationError maps the Chat service's typed failures onto stable
 // codes, so a client can tell a permanent answer from a retryable one.
 func writeConversationError(w http.ResponseWriter, r *http.Request, err error) {
@@ -1727,7 +1737,7 @@ func writeConversationErrorWithCode(w http.ResponseWriter, r *http.Request, err 
 
 	case errors.Is(err, ports.ErrChatConfigOptionInvalid):
 		envelope.WriteAPIError(w, r, http.StatusBadRequest, "validation",
-			"CHAT_CONFIG_OPTION_INVALID", err.Error(), nil)
+			"CHAT_CONFIG_OPTION_INVALID", invalidSettingMessage(err), nil)
 
 	case errors.Is(err, ports.ErrChatUnsupported):
 		envelope.WriteAPIError(w, r, http.StatusConflict, "conflict",

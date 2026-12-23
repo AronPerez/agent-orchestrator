@@ -884,6 +884,7 @@ type fakeAgent struct {
 	agentInfo          *acpsdk.Implementation
 	mode               string
 	modeNotFound       bool // SetSessionMode returns -32601
+	modeErr            error
 	autoRefusal        string
 	modeRequiresOption SessionOption
 	configNotFound     bool // SetSessionConfigOption returns -32601
@@ -915,6 +916,8 @@ type legacyKimiAgent struct {
 	currentModel       string
 	availableModels    []legacyModelInfo
 	rejectUnknownModel bool
+	refuseModel        string // session/set_model answers -32602 for this id
+	silentOnModel      bool   // session/set_model is never answered
 	model              string
 	modelCalls         int
 	mode               string
@@ -999,11 +1002,15 @@ func serveLegacyKimi(agent *legacyKimiAgent, in io.Reader, out io.Writer) {
 			}
 			_ = json.Unmarshal(request.Params, &params)
 			agent.mu.Lock()
+			if agent.silentOnModel {
+				agent.mu.Unlock()
+				continue
+			}
 			accepted := !agent.rejectUnknownModel
 			for _, model := range agent.availableModels {
 				accepted = accepted || model.ModelID == params.ModelID
 			}
-			if accepted {
+			if accepted && params.ModelID != agent.refuseModel {
 				agent.model = params.ModelID
 				agent.modelCalls++
 			} else {
@@ -1282,6 +1289,10 @@ func (a *fakeAgent) SetSessionMode(_ context.Context, params acpsdk.SetSessionMo
 		return acpsdk.SetSessionModeResponse{}, acpsdk.NewInternalError(map[string]any{
 			"details": "Mode auto is not available in this session",
 		})
+	}
+	if a.modeErr != nil {
+		defer a.mu.Unlock()
+		return acpsdk.SetSessionModeResponse{}, a.modeErr
 	}
 	if a.modeNotFound {
 		a.mu.Unlock()
@@ -9213,6 +9224,160 @@ func TestOMPACPThinkingRejectionSurfacesAsError(t *testing.T) {
 	c := conv.(*conversation)
 	if err := c.applyTurnSettings(context.Background(), ports.ChatTurnSettings{Effort: "high"}); err == nil {
 		t.Fatal("applyTurnSettings: want error when OMP rejects thinking level, got nil")
+	}
+}
+
+// A refused turn setting is said in plain words, with the agent's own answer
+// kept behind it. Any other failure keeps its text.
+func TestSendTurnSaysARefusedSettingPlainly(t *testing.T) {
+	refused := func(setting, value string) string {
+		return "The agent refused the " + setting + " setting \"" + value +
+			"\". Choose another one in the chat's settings, then send your message again."
+	}
+	invalid := func() error { return acpsdk.NewInvalidParams(map[string]any{"error": "unsupported value"}) }
+	effort := func(id string) acpsdk.SessionConfigOption {
+		return selectConfigOption(id, "Effort", "thought_level", "medium", "medium", "high", "xhigh")
+	}
+	named := func(option acpsdk.SessionConfigOption, value, name string) acpsdk.SessionConfigOption {
+		for i, choice := range *option.Select.Options.Ungrouped {
+			if string(choice.Value) == value {
+				(*option.Select.Options.Ungrouped)[i].Name = name
+			}
+		}
+		return option
+	}
+	models := selectConfigOption("model", "Model", "model", "sonnet", "sonnet", "opus")
+	modes := &acpsdk.SessionModeState{CurrentModeId: "default", AvailableModes: []acpsdk.SessionMode{
+		{Id: "default", Name: "Default"}, {Id: "acceptEdits", Name: "Accept Edits"},
+	}}
+	sessionMode := func(permission ports.PermissionMode) string {
+		if permission == ports.PermissionModeAcceptEdits {
+			return "acceptEdits"
+		}
+		return ""
+	}
+	highEffort := ports.ChatTurnSettings{Effort: "high"}
+	acceptEdits := ports.ChatTurnSettings{Approval: ports.PermissionModeAcceptEdits}
+	legacyModels := []legacyModelInfo{{ModelID: "kimi-code/kimi-for-coding", Name: "Kimi for Coding"}, {ModelID: "kimi-code/other", Name: "Kimi Other"}}
+
+	tests := []struct {
+		name     string
+		agent    *fakeAgent
+		legacy   *legacyKimiAgent
+		config   Config
+		effortID string
+		optional bool // the model is optional for the binding
+		settings ports.ChatTurnSettings
+		want     string // the whole error; empty means today's text stays
+		today    string
+		// Plan mode configures a mode at start too, so refuse only afterwards.
+		refuseModeLater bool
+	}{
+		{name: "effort", effortID: "reasoning_effort", settings: highEffort, want: refused("effort", "High"),
+			agent: &fakeAgent{newConfig: []acpsdk.SessionConfigOption{effort("reasoning_effort")}, configErr: invalid()}},
+		{name: "extra high effort", effortID: "thought_level", settings: ports.ChatTurnSettings{Effort: "xhigh"}, want: refused("effort", "Extra high"),
+			agent: &fakeAgent{newConfig: []acpsdk.SessionConfigOption{effort("thought_level")}, configErr: invalid()}},
+		{name: "effort the agent names", effortID: "thinking", settings: highEffort, want: refused("effort", "Deep"),
+			agent: &fakeAgent{newConfig: []acpsdk.SessionConfigOption{named(effort("thinking"), "high", "Deep")}, configErr: invalid()}},
+		{name: "effort the agent does not offer", effortID: "effort", settings: ports.ChatTurnSettings{Effort: "max"}, want: refused("effort", "Max"),
+			config: Config{RequireAdvertisedOptions: true},
+			agent:  &fakeAgent{newConfig: []acpsdk.SessionConfigOption{effort("effort")}}},
+		{name: "model", settings: ports.ChatTurnSettings{Model: "opus"}, want: refused("model", "Opus 4"),
+			agent: &fakeAgent{newConfig: []acpsdk.SessionConfigOption{named(models, "opus", "Opus 4")}, configErr: invalid()}},
+		{name: "optional model the agent does not offer", optional: true, settings: ports.ChatTurnSettings{Model: "haiku"}, want: refused("model", "haiku"),
+			agent: &fakeAgent{newConfig: []acpsdk.SessionConfigOption{models}}},
+		{name: "permission mode", settings: acceptEdits, want: refused("permission", "Accept Edits"),
+			config: Config{SessionMode: sessionMode},
+			agent:  &fakeAgent{newModes: modes, modeErr: invalid()}},
+		{name: "permission mode the catalog omits", settings: acceptEdits, want: refused("permission", "Accept edits"),
+			config: Config{SessionMode: sessionMode},
+			agent:  &fakeAgent{modeErr: invalid()}},
+		{name: "permission option", settings: ports.ChatTurnSettings{Approval: ports.PermissionModeBypassPermissions}, want: refused("permission", "Bypass permissions"),
+			config: Config{SessionOptions: func(settings ports.ChatTurnSettings) []SessionOption {
+				if settings.Approval != ports.PermissionModeBypassPermissions {
+					return nil
+				}
+				return []SessionOption{{ID: "permissions-mode", Value: "yolo"}}
+			}},
+			agent: &fakeAgent{newConfig: []acpsdk.SessionConfigOption{selectConfigOption("permissions-mode", "Permissions", "", "auto", "auto", "yolo")}, configErr: invalid()}},
+		{name: "model the agent does not list", settings: ports.ChatTurnSettings{Model: "kimi-code/missing"}, want: refused("model", "kimi-code/missing"),
+			legacy: &legacyKimiAgent{availableModels: legacyModels}},
+		{name: "model refused by set_model", settings: ports.ChatTurnSettings{Model: "kimi-code/other"}, want: refused("model", "Kimi Other"),
+			legacy: &legacyKimiAgent{availableModels: legacyModels, refuseModel: "kimi-code/other"}},
+
+		{name: "no answer", settings: ports.ChatTurnSettings{Model: "kimi-code/other"}, today: "set ACP session model",
+			legacy: &legacyKimiAgent{availableModels: legacyModels, silentOnModel: true}},
+		{name: "agent failure", effortID: "effort", settings: highEffort, today: `set ACP session option "effort"`,
+			agent: &fakeAgent{newConfig: []acpsdk.SessionConfigOption{effort("effort")}, configErr: acpsdk.NewInternalError(map[string]any{"error": "boom"})}},
+		{name: "method not found", effortID: "effort", settings: highEffort, today: "session/set_config_option",
+			agent: &fakeAgent{newConfig: []acpsdk.SessionConfigOption{effort("effort")}, configNotFound: true}},
+		{name: "a setting with another name", effortID: "fast", settings: highEffort, today: `set ACP session option "fast"`,
+			agent: &fakeAgent{newConfig: []acpsdk.SessionConfigOption{effort("fast")}, configErr: invalid()}},
+		{name: "plan mode", settings: ports.ChatTurnSettings{Plan: true}, today: `set ACP session mode "plan"`,
+			config: planModeConfig("plan"), refuseModeLater: true,
+			agent: &fakeAgent{}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			config := tc.config
+			config.Harness = domain.HarnessFake
+			config.Capabilities = ports.ChatCapabilities{ports.ChatCapabilityStreaming: true}
+			config.Probe = func(context.Context) error { return nil }
+			config.Launch = func(context.Context, LaunchConfig) (Launch, error) { return Launch{Command: "fake"}, nil }
+			if config.SessionOptions == nil {
+				config.SessionOptions = func(settings ports.ChatTurnSettings) []SessionOption {
+					var options []SessionOption
+					if settings.Effort != "" {
+						options = append(options, SessionOption{ID: tc.effortID, Value: settings.Effort})
+					}
+					if settings.Model != "" {
+						options = append(options, SessionOption{ID: "model", Value: settings.Model, Optional: tc.optional})
+					}
+					return options
+				}
+			}
+			driver := New(config, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			if tc.legacy != nil {
+				driver.useTestProcess(fakeLegacyKimiSpawn(tc.legacy))
+			} else {
+				driver.useTestProcess(fakeSpawn(tc.agent))
+			}
+			conv, err := driver.Start(context.Background(), ports.ChatStartConfig{WorkspacePath: t.TempDir()})
+			if err != nil {
+				t.Fatalf("Start: %v", err)
+			}
+			defer conv.Close()
+			if tc.refuseModeLater {
+				tc.agent.mu.Lock()
+				tc.agent.modeErr = invalid()
+				tc.agent.mu.Unlock()
+			}
+
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_, err = conv.SendTurn(ctx, ports.ChatUserMessage{Text: "hi", Settings: tc.settings})
+			if err == nil {
+				t.Fatal("SendTurn = nil, want the setting to fail")
+			}
+			if tc.want == "" {
+				if !strings.Contains(err.Error(), tc.today) || strings.Contains(err.Error(), "The agent refused") {
+					t.Fatalf("SendTurn = %v, want today's text with %q", err, tc.today)
+				}
+				return
+			}
+			if err.Error() != tc.want {
+				t.Fatalf("SendTurn = %q, want %q", err, tc.want)
+			}
+			if !errors.Is(err, ports.ErrChatConfigOptionInvalid) {
+				t.Fatalf("SendTurn = %v, want ErrChatConfigOptionInvalid", err)
+			}
+			answered := tc.agent != nil && (tc.agent.configErr != nil || tc.agent.modeErr != nil) ||
+				tc.legacy != nil && tc.legacy.refuseModel != ""
+			var request *acpsdk.RequestError
+			if answered && (!errors.As(err, &request) || request.Code != -32602) {
+				t.Fatalf("SendTurn = %v, want the agent's answer kept", err)
+			}
+		})
 	}
 }
 

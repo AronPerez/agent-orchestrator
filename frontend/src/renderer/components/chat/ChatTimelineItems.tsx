@@ -929,6 +929,8 @@ export function sessionEndedLabel(endedBy: SessionEndedBy): string {
 }
 
 const ACP_ERROR_PREFIX = /^ACP(?:\s+[^:\n]+)?:\s*/;
+// The daemon's sentence for a refused setting, with the technical text on the lines after it.
+const REFUSED_SETTING = /^(The agent refused the (?:effort|model|permission) setting "[^\n]*"\. Choose another one in the chat's settings, then send your message again\.)(?:\n([\s\S]*))?$/;
 const NODE_RUNTIME_NOISE = /^\(node:\d+\)|^\(Use `node --trace-/;
 
 type FormattedTurnFailure =
@@ -975,6 +977,11 @@ function leadingJsonObject(text: string): { value: Record<string, unknown>; end:
 export function formatTurnFailure(error: string | undefined): FormattedTurnFailure {
 	const raw = error?.trim();
 	if (!raw) return { kind: "failed" };
+
+	const refusedSetting = raw.match(REFUSED_SETTING);
+	if (refusedSetting) {
+		return { kind: "failed", summary: refusedSetting[1], technicalDetails: refusedSetting[2] };
+	}
 
 	if (/^controller ended before the turn completed$/i.test(raw)) {
 		return { kind: "stopped", label: TURN_OUTCOME_COPY.unknown.label };

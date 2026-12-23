@@ -770,8 +770,13 @@ func (c *Controller) SteerOrSend(
 	turn, err := c.sendLocked(ctx, msg, false, override, queuedBatchIDs(batch), queuedClientIDs(batch))
 	if err != nil {
 		if len(batch) > 0 {
+			// A refused setting means nothing was delivered, so say that instead.
+			reason, refused := turnFailureText(err)
+			if !refused {
+				reason = ErrSteerDeliveryUncertain.Error()
+			}
 			if failErr := c.store.FailQueuedBatch(context.WithoutCancel(ctx), c.conversation.ID,
-				queuedBatchIDs(batch), ErrSteerDeliveryUncertain.Error(), c.now(), false); failErr != nil {
+				queuedBatchIDs(batch), reason, c.now(), false); failErr != nil {
 				c.log.Error("failed to settle fallback batch", "error", failErr)
 			}
 		}

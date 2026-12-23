@@ -1219,6 +1219,8 @@ describe("send keys", () => {
 		// A rollback the agent has not settled refuses the send with the way out.
 		["CHAT_ROLLBACK_UNCONFIRMED", "the agent may have discarded this turn, but AO could not confirm it; roll back the same turn again to finish"],
 		["CHAT_ROLLBACK_DIVERGED", "the agent's history no longer matches this chat; roll back to an earlier turn to bring them back in line"],
+		// The agent refused a setting, so nothing reached it.
+		["CHAT_CONFIG_OPTION_INVALID", 'The agent refused the effort setting "High". Choose another one in the chat\'s settings, then send your message again.'],
 	])("unlocks a definitively rejected first send (%s) and gives the edited send a new identity", async (code, message, shown = message) => {
 		const sessionId = `composer-first-send-refused-${code}`;
 		const onSend = vi.fn()
@@ -1242,6 +1244,28 @@ describe("send keys", () => {
 		await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2));
 		expect(onSend.mock.calls[1]?.[2]).not.toBe(onSend.mock.calls[0]?.[2]);
 		await waitFor(() => expect(restored).toHaveTextContent(""));
+	});
+
+	it("keeps the text of a refused setting when the chat already holds the failed message", async () => {
+		const sessionId = "composer-refused-setting-recorded";
+		let refuse!: (reason: unknown) => void;
+		const onSend = vi.fn(() => new Promise<void>((_, reject) => {
+			refuse = reject;
+		}));
+		const view = render(<ChatComposer draftSessionId={sessionId} onSend={onSend} />);
+		const field = screen.getByLabelText("Message the agent");
+		await typeInComposer(field, "original request");
+		fireEvent.keyDown(field, { key: "Enter" });
+		await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+		const clientMessageId = readChatSessionDraft(sessionId).composer.delivery!.clientMessageId;
+
+		view.rerender(<ChatComposer draftSessionId={sessionId} onSend={onSend} acceptedClientMessageIds={new Set([clientMessageId])} />);
+		await act(async () => refuse({ code: "CHAT_CONFIG_OPTION_INVALID", message: "The agent refused the setting" }));
+
+		await waitFor(() => expect(field).toHaveAttribute("contenteditable", "true"));
+		expect(field).toHaveTextContent("original request");
+		expect(screen.getByRole("alert")).toHaveTextContent("The agent refused the setting");
+		expect(readChatSessionDraft(sessionId).composer.delivery).toBeUndefined();
 	});
 
 	it.each(["CHAT_CONTROLLER_NOT_READY", "validation_error"])("keeps an uncertain earlier send locked when its retry is definitively refused (%s)", async (code) => {
