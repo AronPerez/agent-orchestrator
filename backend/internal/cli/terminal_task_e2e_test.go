@@ -23,6 +23,8 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/observe/activity"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	chatsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/chat"
+	sessionsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/session"
+	sessionmanager "github.com/aoagents/agent-orchestrator/backend/internal/session_manager"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/sqlitetest"
 )
@@ -329,4 +331,61 @@ func TestTerminalTaskStatusFollowsAGoalASessionSent(t *testing.T) {
 			t.Fatalf("latest turn = %s, want done", got)
 		}
 	})
+}
+
+func TestTaskStartFromASessionOnAnotherMachineStaysTheSessions(t *testing.T) {
+	lab := newTerminalTaskLab(t, domain.HarnessClaudeCode)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(remotesFileEnv, "")
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	typed := &typedPane{}
+	manager := sessionmanager.New(sessionmanager.Deps{Store: lab.store, Lifecycle: lab.manager, Messenger: typed, Logger: log})
+	daemon := httpd.NewRouterWithControl(config.Config{}, log, nil, httpd.APIDeps{
+		Sessions:      sessionsvc.New(manager, lab.store),
+		Conversations: chatsvc.New(chatsvc.Options{Store: lab.store, Sessions: lab.store}),
+	}, httpd.ControlDeps{})
+	signInToAccountMachine(t, false, false, func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/v1/projects/repo":
+			_, _ = io.WriteString(w, `{"status":"ok","project":{"id":"repo","name":"Repo","kind":"single-repo"}}`)
+		case "POST /api/v1/orchestrators":
+			_, _ = io.WriteString(w, `{"orchestrator":{"id":"`+string(lab.id)+`"}}`)
+		case "POST /api/v1/agents/claude-code/probe":
+			_, _ = io.WriteString(w, `{"supported":true,"installed":true,"agent":{"authStatus":"authorized"}}`)
+		default:
+			daemon.ServeHTTP(w, r)
+		}
+	})
+	run := func(args ...string) map[string]any {
+		t.Helper()
+		out, stderr, err := executeCLI(t, Deps{ProcessAlive: func(int) bool { return true }}, append(args, "--host", "studio", "--json")...)
+		if err != nil {
+			t.Fatalf("%v: %v %s %s", args, err, out, stderr)
+		}
+		return decodeTaskResult(t, out)
+	}
+	hook := func(event string, payload map[string]string) {
+		t.Helper()
+		t.Setenv("AO_SESSION_ID", string(lab.id))
+		lab.hook(event, payload)
+	}
+
+	t.Setenv("AO_SESSION_ID", "repo-2")
+	id, _ := run("task", "start", "add a retry to the importer", "--project", "repo")["taskId"].(string)
+	if len(*typed) != 1 {
+		t.Fatalf("typed into the orchestrator = %q", *typed)
+	}
+	hook("user-prompt-submit", map[string]string{"prompt": (*typed)[0]})
+	if got := run("task", "status", id)["status"]; got != taskStatusRunning {
+		t.Fatalf("status during the turn = %v", got)
+	}
+	hook("stop", map[string]string{"last_assistant_message": "added"})
+	if got := run("task", "wait", id)["status"]; got != taskStatusDone {
+		t.Fatalf("wait = %v", got)
+	}
+	turns, err := lab.store.ListTerminalTurns(context.Background(), lab.id)
+	if err != nil || len(turns) != 1 || !strings.HasPrefix(turns[0].UserRequest, "[via repo-2 on ") || turns[0].AgentResponse != "added" {
+		t.Fatalf("turns = %+v, %v", turns, err)
+	}
+	lab.requireUnclaimed()
 }

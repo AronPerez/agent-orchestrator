@@ -775,6 +775,22 @@ func TestCloudLongRunningTurnStaysRunning(t *testing.T) {
 	wantOutput(t, out, `"status": "running"`)
 }
 
+func TestCloudSendFromASessionIsUnchanged(t *testing.T) {
+	f := newCloudFake(t)
+	clearCallerEnv(t)
+	t.Setenv("AO_SESSION_ID", "repo-2")
+	f.sessions["s1"] = cloudSessionJSON("s1", "p1", "worker", nil)
+	for _, message := range []string{"please rebase", "/tmp/run.log has the failure"} {
+		if _, err := f.run(t, "send", "--session", "s1", "--message", message); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sent := f.find(http.MethodPost, "/orgs/org_team/sessions/s1/messages")
+	if len(sent) != 2 || !strings.HasPrefix(sent[0].body["text"].(string), "[via repo-2 on ") || sent[1].body["text"] != "/tmp/run.log has the failure" {
+		t.Fatalf("sent = %+v", sent)
+	}
+}
+
 func TestCloudSendAndWait(t *testing.T) {
 	f := newCloudFake(t)
 	f.sessions["s1"] = cloudSessionJSON("s1", "p1", "worker", nil)

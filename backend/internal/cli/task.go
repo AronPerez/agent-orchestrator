@@ -730,7 +730,7 @@ func (c *commandContext) createTask(ctx context.Context, project projectDetails,
 	source := messageSource{userAuthored: true}
 	if session != "" {
 		var err error
-		if source, err = c.messageSource(ctx); err != nil {
+		if source, err = c.messageSource(ctx, true); err != nil {
 			return failedTask("", nil, err.Error(), "").withCause(err)
 		}
 	}
@@ -812,7 +812,6 @@ func (c *commandContext) createTask(ctx context.Context, project projectDetails,
 		// matches the brief's own turn, not other work recorded after the send.
 		canonical := canonicalBrief(message)
 		id := taskID{session: orchestratorID, turn: fmt.Sprintf("%s%d-%d-%s", terminalTaskTurnPrefix, sentAt.UnixMilli(), len(canonical), briefHash(canonical))}
-		// As `ao send`: a wrapped delivery records no turn, so an account machine's stays user-authored.
 		err := c.postJSON(ctx, "sessions/"+url.PathEscape(orchestratorID)+"/send", sendAPIRequest{
 			Message: message, SenderSessionID: source.senderSessionID, SenderName: source.senderName,
 			UserAuthored: source.userAuthored, AutomationAuthored: source.automationAuthored,

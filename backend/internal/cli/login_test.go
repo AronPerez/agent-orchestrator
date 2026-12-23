@@ -546,6 +546,9 @@ func remoteDaemon(t *testing.T, token string, calls *[]hostCall) *httptest.Serve
 			w.WriteHeader(http.StatusMisdirectedRequest)
 		case r.Header.Get("Authorization") != "Bearer "+token:
 			w.WriteHeader(http.StatusUnauthorized)
+		case r.Method+" "+r.URL.Path == "GET /api/v1/coordination/capabilities":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"capabilities":["automation-authored"]}`)
 		case r.Method+" "+r.URL.Path == "GET /api/v1/projects":
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = io.WriteString(w, `{"projects":[{"id":"remote-demo","name":"Remote","sessionPrefix":"rd"}]}`)
@@ -810,7 +813,7 @@ func TestHostFlagSendNamesWhoSentIt(t *testing.T) {
 	f.signIn(t, accountHost{HostID: "h_b", Label: "box", URL: remote.URL, Token: "tok"}, accountHost{HostID: "h_vm", Label: "laptop"})
 	clearCallerEnv(t)
 	for _, tc := range []struct{ env, value, want string }{
-		{"AO_SESSION_ID", "agent-1", `{"userAuthored":true,"senderName":"agent-1 on laptop","message":"[via agent-1 on laptop] hi"}`},
+		{"AO_SESSION_ID", "agent-1", `{"automationAuthored":true,"senderName":"agent-1 on laptop","message":"[via agent-1 on laptop] hi"}`},
 		{"CLAUDECODE", "1", `{"userAuthored":true,"senderName":"claude-code on laptop","message":"[via claude-code on laptop] hi"}`},
 		{"", "", `{"userAuthored":true,"senderName":"ao send on laptop","message":"[via ao send on laptop] hi"}`},
 	} {

@@ -669,6 +669,7 @@ func TestTaskStartNamesASessionOnASavedHost(t *testing.T) {
 
 func TestTaskStartNamesASessionOnAnAccountMachine(t *testing.T) {
 	d := chatOrchestratorDaemon(t)
+	d.set("GET /api/v1/coordination/capabilities", 200, `{"capabilities":["automation-authored"]}`)
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/v1/identity" {
 			_, _ = io.WriteString(w, `{"hostId":"h_b","apiVersion":1}`)
@@ -717,9 +718,9 @@ func TestTaskStartStopsBeforeStartingAnythingOnAMachineThatCannotNameTheSession(
 	}
 }
 
-// A terminal orchestrator records no turn for a wrapped delivery, so this one path stays user-authored.
 func TestTaskStartTerminalGoalOnAnAccountMachineCanBeConfirmed(t *testing.T) {
 	d := chatOrchestratorDaemon(t)
+	d.set("GET /api/v1/coordination/capabilities", 200, `{"capabilities":["automation-authored"]}`)
 	d.set("GET /api/v1/sessions/repo-orchestrator", 200, `{"session":{"id":"repo-orchestrator","harness":"claude-code","mode":"tui","provisionState":"ready","activity":{"state":"idle"}}}`)
 	d.set("POST /api/v1/sessions/repo-orchestrator/conversation/messages", 409, `{"error":"conflict","code":"SESSION_MODE_MISMATCH","message":"no chat conversation"}`)
 	d.set("POST /api/v1/sessions/repo-orchestrator/send", 200, `{"ok":true,"sessionId":"repo-orchestrator"}`)
@@ -745,11 +746,11 @@ func TestTaskStartTerminalGoalOnAnAccountMachineCanBeConfirmed(t *testing.T) {
 	d.mu.Lock()
 	_ = json.Unmarshal([]byte(d.bodies["POST /api/v1/sessions/repo-orchestrator/send"]), &sent)
 	d.mu.Unlock()
-	if !strings.HasPrefix(sent.Message, "[via repo-2 on ") || !strings.HasSuffix(sent.Message, "] fix calc") || !sent.UserAuthored || sent.AutomationAuthored {
+	if !strings.HasPrefix(sent.Message, "[via repo-2 on ") || !strings.HasSuffix(sent.Message, "] fix calc") || sent.UserAuthored || !sent.AutomationAuthored {
 		t.Fatalf("send body = %+v", sent)
 	}
 
-	payload, _ := json.Marshal(map[string]string{"prompt": sent.Message})
+	payload, _ := json.Marshal(map[string]string{"prompt": domain.WrapSessionDelivery("session-send:1", sent.Message)})
 	recorded := hookConversationFacts(domain.HarnessClaudeCode, "user-prompt-submit", payload).TurnUserRequest
 	turns, _ := json.Marshal(map[string]any{"total": 1, "turns": []map[string]string{{"userRequest": recorded, "agentResponse": "fixed", "at": "2030-01-01T00:00:00Z"}}})
 	d.set("GET /api/v1/sessions/repo-orchestrator/history", 200, string(turns))
