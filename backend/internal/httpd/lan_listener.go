@@ -408,13 +408,13 @@ func (m *LANManager) start(port int, host string) (int, error) {
 		port = m.defaultPort
 	}
 	addr := fmt.Sprintf("%s:%d", host, port)
-	ln, err := net.Listen("tcp", addr)
+	ln, err := listenLAN("tcp", addr)
 	if err != nil {
 		if !isAddrInUse(err) {
 			m.mu.Unlock()
 			return 0, errors.Errorf("bind authenticated listener %s: %w", addr, err)
 		}
-		if ln, err = net.Listen("tcp", fmt.Sprintf("%s:0", host)); err != nil {
+		if ln, err = listenLAN("tcp", fmt.Sprintf("%s:0", host)); err != nil {
 			m.mu.Unlock()
 			return 0, errors.Errorf("bind authenticated listener ephemeral on %s: %w", host, err)
 		}
