@@ -2279,6 +2279,7 @@
 	"decisions.history.carriedOut": "Realizada",
 	"decisions.outcomeAnswerChanged": "La respuesta cambió después de que empezaras. Revísala y luego registra el resultado.",
 	"decisions.answerUnconfirmed": "Es posible que tu respuesta se haya registrado. Vuelve a comprobarlo antes de enviarla.",
+	"decisions.changeUnconfirmed": "Es posible que tu cambio se haya registrado. Vuelve a comprobarlo antes de enviarlo.",
 	"decisions.checkAgain": "Volver a comprobar",
 	"decisionInbox.unread": "No leído",
 	"pr.botSuffix": "bot {{name}}",

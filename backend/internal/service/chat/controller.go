@@ -117,6 +117,7 @@ type Store interface {
 	ReleaseQueuedBatch(ctx context.Context, conversationID string, turnIDs []string) error
 	FailQueuedBatch(ctx context.Context, conversationID string, turnIDs []string, reason string, now time.Time, accepted bool) error
 	FailReservedQueuedBatch(ctx context.Context, conversationID string, now time.Time) error
+	FailRefusedReviewPasses(ctx context.Context, turnIDs []string, now time.Time) error
 	ReserveQueuedTurnForPromotion(ctx context.Context, conversationID, turnID string, now time.Time) (domain.QueuedTurn, error)
 	ReleaseQueuedTurnPromotion(ctx context.Context, conversationID, turnID string) error
 	CompleteQueuedTurnPromotion(ctx context.Context, conversationID, sourceTurnID, providerTurnID string, activity domain.ConversationActivity, now time.Time) error
@@ -2057,7 +2058,7 @@ func (c *Controller) sendLocked(
 		}
 		if (queuedAhead || waitsForSwitch || needsRefresh) && !c.busy() && !msg.Parked {
 			if err := c.drainLocked(ctx, true); err != nil {
-				return queuedTurn, err
+				return queuedTurn, c.queuedSendError(ctx, turnID, err)
 			}
 		}
 		return queuedTurn, nil
@@ -2072,6 +2073,26 @@ func (c *Controller) sendLocked(
 	turn, err := c.dispatch(ctx, turnID, providerMessage, now, false, followers, append([]string{msg.ClientMessageID}, followerClientIDs...))
 	dispatched = err == nil
 	return turn, err
+}
+
+// queuedSendError is what a send that queued turnID answers when the drain it ran
+// failed with err. A refused setting tells the sender nothing was delivered and to
+// send again, so it answers only for a message that failed: one still queued goes
+// out later, and one whose state cannot be read stays uncertain.
+func (c *Controller) queuedSendError(ctx context.Context, turnID string, err error) error {
+	if !errors.Is(err, ports.ErrChatConfigOptionInvalid) {
+		return err
+	}
+	turn, readErr := c.store.TurnByID(context.WithoutCancel(ctx), turnID)
+	switch {
+	case readErr == nil && turn.State == domain.TurnStateQueued:
+		return nil
+	case readErr == nil && turn.State == domain.TurnStateFailed:
+		return err
+	default:
+		// %v keeps both errors out of the chain, so no route answers with either.
+		return errors.Errorf("confirm queued delivery (state %q, read: %v) after: %v", turn.State, readErr, err)
+	}
 }
 
 // RetryTurn re-dispatches a failed turn's durable prompt as a new turn.
@@ -2432,6 +2453,21 @@ func (c *Controller) busy() bool {
 	return c.pendingTurnID != "" || c.compactionPending
 }
 
+// turnFailureText is what a failed send stores on its turn. A refused setting
+// keeps the technical text on the lines after its sentence, for the chat's details.
+func turnFailureText(err error) (text string, refusedSetting bool) {
+	var refused *ports.ChatSettingRefusedError
+	if errors.As(err, &refused) {
+		return refused.Error() + "\n" + refused.Cause.Error(), true
+	}
+	return err.Error(), false
+}
+
+// sendRefused reports that the agent turned the message down, so none of it arrived.
+func sendRefused(err error) bool {
+	return errors.Is(classify(err), ErrProviderRefused) || errors.Is(err, ports.ErrChatConfigOptionInvalid)
+}
+
 // dispatch hands a recorded turn to the provider. Callers must hold sendMu.
 // clientIDs are the client message ids the turn carries, reported through
 // reportDispatched once the provider accepts it, even if a later store write
@@ -2552,7 +2588,12 @@ func (c *Controller) dispatch(
 		c.cancelSnapshot()
 		waitBaseline()
 		captureChatFault(ctx, err, c.harness, "chat_turn", "send")
-		failFollowers("batch delivery to provider is uncertain: " + err.Error())
+		failure, refused := turnFailureText(err)
+		followerFailure := "batch delivery to provider is uncertain: " + failure
+		if refused {
+			followerFailure = failure
+		}
+		failFollowers(followerFailure)
 		c.mu.Lock()
 		if c.dispatchingTurnID == turnID {
 			c.dispatchingTurnID = ""
@@ -2567,9 +2608,9 @@ func (c *Controller) dispatch(
 		completedAt := c.now()
 		var settleErr error
 		if holds, ok := c.store.(queueHoldStore); ok {
-			settleErr = holds.SettleRefusedBatchLead(context.WithoutCancel(ctx), turnID, followers, err.Error(), completedAt)
+			settleErr = holds.SettleRefusedBatchLead(context.WithoutCancel(ctx), turnID, followers, failure, completedAt)
 		} else {
-			settleErr = c.store.SettleTurnByID(context.WithoutCancel(ctx), turnID, domain.TurnStateFailed, err.Error(), completedAt)
+			settleErr = c.store.SettleTurnByID(context.WithoutCancel(ctx), turnID, domain.TurnStateFailed, failure, completedAt)
 		}
 		if settleErr != nil {
 			c.log.Error("failed to settle turn after send error", "error", settleErr)
@@ -2579,7 +2620,7 @@ func (c *Controller) dispatch(
 			ConversationID:     c.conversation.ID,
 			HandledBySessionID: c.sessionID,
 			State:              domain.TurnStateFailed,
-			ErrorMessage:       err.Error(),
+			ErrorMessage:       failure,
 			RequestedAt:        requestedAt,
 			CompletedAt:        &completedAt,
 		}, errors.Errorf("send turn: %w", err)
@@ -2995,7 +3036,13 @@ func (c *Controller) drainLockedWithOptions(ctx context.Context, allowDispatch b
 		}
 	}
 	followers := queuedBatchIDs(batch[1:])
-	if _, err := c.dispatch(ctx, batch[0].TurnID, msg, c.now(), true, followers, queuedClientIDs(batch)); err != nil {
+	turn, err := c.dispatch(ctx, batch[0].TurnID, msg, c.now(), true, followers, queuedClientIDs(batch))
+	if err != nil {
+		if c.reviewID != "" && turn.State == domain.TurnStateFailed && sendRefused(err) {
+			if failErr := c.store.FailRefusedReviewPasses(context.WithoutCancel(ctx), queuedBatchIDs(batch), c.now()); failErr != nil {
+				c.log.Error("failed to fail refused review passes", "session", c.sessionID, "error", failErr)
+			}
+		}
 		c.log.Error("failed to dispatch queued batch", "session", c.sessionID,
 			"firstTurn", batch[0].TurnID, "count", len(batch), "error", err)
 		return err

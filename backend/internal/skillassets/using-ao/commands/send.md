@@ -57,6 +57,11 @@ Exit 2 means nothing was sent. If the wait itself fails after delivery, the
 error starts with "the message was sent": do not send it again; check the
 session with `ao session wait` or `ao session get`.
 
+When a Chat agent refuses a model, effort or permission setting, the send exits
+1 with `CHAT_CONFIG_OPTION_INVALID` and names the setting. Nothing reached the
+agent: change the setting in that chat, then send it as a new message, without
+reusing the old `--client-message-id`.
+
 ## Who the message is from
 
 Every message starts with a note that tells the receiving agent who sent it:

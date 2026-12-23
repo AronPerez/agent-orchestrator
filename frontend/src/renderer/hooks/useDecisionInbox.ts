@@ -1,5 +1,5 @@
-import { keepPreviousData, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useMemo, useSyncExternalStore } from "react";
+import { keepPreviousData, useMutation, useMutationState, useQueries, useQuery, useQueryClient, type MutationFilters } from "@tanstack/react-query";
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import {
 	answerDecisionInboxCall,
 	DECISION_SEARCH_LIMIT,
@@ -29,6 +29,7 @@ import {
 	needsYouView,
 	type DecisionAnswerHold,
 } from "../lib/decision-answer-guard";
+import { apiErrorCode, apiErrorRequestId } from "../lib/api-client";
 import { labelForHost } from "../lib/host-clients";
 import { LOCAL_HOST, type HostId } from "../lib/hosts";
 import { useConnectedHosts } from "./useHostConnection";
@@ -89,10 +90,52 @@ export function useDecisionAnswer() {
 export function useDecisionAction() {
 	const queryClient = useQueryClient();
 	return useMutation({
-		mutationFn: (action: DecisionAction) => runDecisionAction(action),
+		mutationKey: DECISION_ACTION_KEY,
+		// A lost reply stays known after the panel closes, until the call is checked or changes.
+		gcTime: Infinity,
+		mutationFn: (action: SentDecisionAction) => runDecisionAction(action),
 		onSuccess: (confirmed) => seedConfirmedCall(queryClient, confirmed),
-		onSettled: () => queryClient.invalidateQueries({ queryKey: decisionKeys.host(LOCAL_HOST) }),
+		onSettled: (_confirmed, error, sent) => {
+			// Only a lost reply is kept; other attempts would pile up for as long as the window is open.
+			if (sent.kind === "retire" || !isBareNetworkError(error)) {
+				const cache = queryClient.getMutationCache();
+				const record = cache.find({ mutationKey: DECISION_ACTION_KEY, predicate: (mutation) => mutation.state.variables === sent });
+				if (record) cache.remove(record);
+			}
+			return queryClient.invalidateQueries({ queryKey: decisionKeys.host(LOCAL_HOST) });
+		},
 	});
+}
+
+const DECISION_ACTION_KEY = ["decision-action"];
+
+type SentDecisionAction = DecisionAction & { seen?: string };
+
+export const decisionActionSeen = (call: DecisionCall) => JSON.stringify([call.state, call.standingEntryId, call.outcomeReason]);
+
+export function isBareNetworkError(error: unknown): boolean {
+	return error instanceof Error && error.message === "Failed to fetch" && !apiErrorCode(error.cause) && !apiErrorRequestId(error.cause);
+}
+
+export function useLostDecisionActions(call: DecisionCall | undefined) {
+	const cache = useQueryClient().getMutationCache();
+	const callId = call?.id;
+	const seen = call ? decisionActionSeen(call) : undefined;
+	const filters = useMemo((): MutationFilters => ({
+		mutationKey: DECISION_ACTION_KEY,
+		status: "error",
+		predicate: (mutation) => (mutation.state.variables as SentDecisionAction | undefined)?.callId === callId,
+	}), [callId]);
+	const lost = useMutationState({ filters, select: (mutation) => mutation.state.variables as SentDecisionAction });
+	const current = lost.filter((action) => action.seen === seen);
+	const stale = seen !== undefined && current.length < lost.length;
+	const forget = useCallback((which: (action: SentDecisionAction) => boolean = () => true) => {
+		for (const mutation of cache.findAll(filters)) if (which(mutation.state.variables as SentDecisionAction)) cache.remove(mutation);
+	}, [cache, filters]);
+	useEffect(() => {
+		if (stale) forget((action) => action.seen !== seen);
+	}, [stale, seen, forget]);
+	return { kinds: new Set(current.map((action) => action.kind)), forget };
 }
 
 /**

@@ -2327,7 +2327,7 @@ function TurnErrorBlock({ error, replyText }: { error: string; replyText?: strin
 			<Text style={styles.turnErrorToggleLabel}>Details</Text>
 			<FoldChevron open={open} color={t.textTertiary} />
 		</Pressable> : null}
-		{!copy.folded || open ? <CodeOutput value={copy.raw} /> : null}
+		{copy.raw && (!copy.folded || open) ? <CodeOutput value={copy.raw} /> : null}
 	</View>;
 }
 

@@ -754,10 +754,9 @@ describe("DecisionCallPanel", () => {
 			const speaking = (container: HTMLElement) => container.querySelector("[aria-live='polite']");
 			const reviewHeading = () => screen.queryByRole("heading", { name: "Review your answer" });
 
-			async function reviewing(name: string, result: Result = current) {
+			function opened(result: Result) {
 				serve({ ...asked, result });
 				const view = renderPanel("dec_1", undefined, undefined, undefined, { reviewFirstAnswer: true });
-				await userEvent.click(await screen.findByRole("button", { name }));
 				let reads = 0;
 				// The new title shows that this read is on the page, also when nothing else may change.
 				const refresh = async (next: Result, over: Partial<DecisionCall> = {}) => {
@@ -768,6 +767,28 @@ describe("DecisionCallPanel", () => {
 				};
 				return { view, refresh };
 			}
+
+			async function reviewing(name: string, result: Result = current) {
+				const shown = opened(result);
+				await userEvent.click(await screen.findByRole("button", { name }));
+				return shown;
+			}
+
+			it("shows only the lost change's notice for a lost dismissal, and the line beside it for a later changed result", async () => {
+				const unchecked = "Your change may have been recorded. Check again before sending it.";
+				const { view, refresh } = opened(current);
+				await userEvent.click(await screen.findByRole("button", { name: "Dismiss" }));
+				postMock.mockRejectedValue(new TypeError("Failed to fetch"));
+				// The read that follows the lost reply already finds newer work.
+				serve({ ...asked, result: outdated });
+				await userEvent.click(screen.getByRole("button", { name: "Dismiss call" }));
+				expect(await screen.findByText(unchecked)).toBeInTheDocument();
+				expect(screen.queryByText(line)).not.toBeInTheDocument();
+				await userEvent.click(await screen.findByRole("button", { name: request }));
+				await refresh(newer);
+				await vi.waitFor(() => expect(announced(view.container)).toBe(line));
+				expect(screen.getByText(unchecked)).toBeInTheDocument();
+			});
 
 			it.each<[string, string, Result, Result[], string]>([
 				["the work moves on under Accept result", accept, current, [outdated], request],
@@ -1671,6 +1692,212 @@ describe("DecisionCallPanel", () => {
 			expect(alert).toHaveTextContent("Request req-9");
 			expect(postMock).toHaveBeenCalledTimes(1);
 			await vi.waitFor(() => expect(getMock.mock.calls.length).toBeGreaterThan(reads));
+		});
+
+		describe("a dismissal, overrule or outcome whose reply is lost", () => {
+			const notice = "Your change may have been recorded. Check again before sending it.";
+			const button = (name: string) => screen.getByRole("button", { name });
+			const decided: DecisionCall = { ...needsYou, state: "decided", stateLabel: "Decided for you", options: [], decided: { undo: "Reopen it.", carriedOut: false } };
+			const lost: [string, DecisionCall, DecisionCall, string | undefined, string, string][] = [
+				["a dismissal", needsYou, { ...needsYou, state: "dismissed", stateLabel: "Dismissed" }, "Dismiss", "Why (optional)", "Dismiss call"],
+				["an overrule", decided, { ...decided, state: "in_progress", stateLabel: "In progress" }, undefined, "What to do instead", "Overrule"],
+				["an outcome", inProgress, { ...inProgress, state: "done", stateLabel: "Done", outcome: "Checked the lamp" }, "Record the outcome yourself", "What happened", "Record outcome"],
+			];
+			const goOffline = () => getMock.mockRejectedValue(new TypeError("Failed to fetch"));
+			const write = async (open: string | undefined, label: string) => {
+				if (open) await userEvent.click(await screen.findByRole("button", { name: open }));
+				await userEvent.type(await screen.findByLabelText(label), "Check the lamp");
+			};
+			const sendOffline = async (send: string) => {
+				postMock.mockRejectedValue(new TypeError("Failed to fetch"));
+				goOffline();
+				await userEvent.click(button(send));
+				expect(await screen.findByText(notice, undefined, { timeout: 4_000 })).toBeInTheDocument();
+			};
+
+			it.each(lost)("holds %s until a check reads the call, then keeps the text for a deliberate retry", async (_what, shown, _saved, open, label, send) => {
+				serve(shown);
+				const { client } = renderPanel();
+				await write(open, label);
+				await sendOffline(send);
+				expect(screen.queryByText("Failed to fetch")).not.toBeInTheDocument();
+				expect(button(send)).toBeDisabled();
+
+				const failedReads = () => client.getQueryState(decisionKeys.detail(shown.id))!.errorUpdateCount;
+				const before = failedReads();
+				await userEvent.click(button("Check again"));
+				await vi.waitFor(() => expect(failedReads()).toBeGreaterThan(before), { timeout: 4_000 });
+				expect(screen.getByText(notice)).toBeInTheDocument();
+				expect(button(send)).toBeDisabled();
+				expect(postMock).toHaveBeenCalledTimes(1);
+
+				serve(shown);
+				await userEvent.click(button("Check again"));
+				await vi.waitFor(() => expect(screen.queryByText(notice)).not.toBeInTheDocument());
+				expect(screen.queryByText("Failed to fetch")).not.toBeInTheDocument();
+				expect(screen.getByLabelText(label)).toHaveValue("Check the lamp");
+				expect(screen.getByLabelText(label)).toHaveFocus();
+				await userEvent.click(button(send));
+				await vi.waitFor(() => expect(postMock).toHaveBeenCalledTimes(2));
+			});
+
+			it.each(lost)("shows %s that a check finds saved, without sending it again", async (_what, shown, saved, open, label, send) => {
+				serve(shown);
+				renderPanel();
+				await write(open, label);
+				await sendOffline(send);
+				serve(saved);
+				await userEvent.click(button("Check again"));
+				await vi.waitFor(() => expect(screen.queryByText(notice)).not.toBeInTheDocument());
+				expect(screen.queryByRole("button", { name: send })).not.toBeInTheDocument();
+				expect(screen.queryByText("Failed to fetch")).not.toBeInTheDocument();
+				expect(screen.getByRole("heading", { level: 2 })).toHaveFocus();
+				expect(postMock).toHaveBeenCalledTimes(1);
+			});
+
+			it.each(lost)("asks for no check when the reread after %s already shows it saved", async (_what, shown, saved, open, label, send) => {
+				serve(shown);
+				const { client } = renderPanel();
+				await write(open, label);
+				postMock.mockImplementation(() => {
+					serve(saved);
+					return Promise.reject(new TypeError("Failed to fetch"));
+				});
+				await userEvent.click(button(send));
+				await vi.waitFor(() => expect(postMock).toHaveBeenCalledTimes(1));
+				await vi.waitFor(() => expect(client.isMutating()).toBe(0), { timeout: 4_000 });
+				await act(async () => { await new Promise((done) => setTimeout(done, 20)); });
+				expect(screen.queryByRole("button", { name: send })).not.toBeInTheDocument();
+				expect(screen.queryByText(notice)).not.toBeInTheDocument();
+				expect(screen.queryByText("Failed to fetch")).not.toBeInTheDocument();
+			});
+
+			it("stays held after the panel is closed and opened again, and keeps a coded refresh error", async () => {
+				serve(needsYou);
+				const first = renderPanel();
+				await write("Dismiss", "Why (optional)");
+				await sendOffline("Dismiss call");
+				first.unmount();
+
+				renderPanel("dec_1", vi.fn(), first.client);
+				expect(await screen.findByText(notice)).toBeInTheDocument();
+				await userEvent.click(button("Dismiss"));
+				expect(button("Dismiss call")).toBeDisabled();
+				getMock.mockRejectedValue(new Error("Failed to fetch", { cause: { code: "DECISION_GET_FAILED", requestId: "req-lantern" } }));
+				await act(async () => { await first.client.invalidateQueries({ queryKey: decisionKeys.detail("dec_1") }); });
+				expect(await screen.findByText("req-lantern", { exact: false })).toBeInTheDocument();
+				expect(screen.getByText(notice)).toBeInTheDocument();
+			});
+
+			it("holds nothing for another question, or for the same one once its state has changed", async () => {
+				serve(needsYou);
+				const view = renderPanel();
+				await write("Dismiss", "Why (optional)");
+				await sendOffline("Dismiss call");
+				const show = (callId: string) => view.rerender(<QueryClientProvider client={view.client}><TooltipProvider><DecisionCallPanel callId={callId} onClose={view.onClose} /></TooltipProvider></QueryClientProvider>);
+				const read = () => act(async () => { await view.client.invalidateQueries({ queryKey: decisionKeys.detail("dec_1") }); });
+
+				serve({ ...needsYou, id: "dec_2", title: "Where should the lantern hang?" });
+				show("dec_2");
+				await screen.findByRole("heading", { name: "Where should the lantern hang?" });
+				expect(screen.queryByText(notice)).not.toBeInTheDocument();
+				expect(screen.queryByText("Failed to fetch")).not.toBeInTheDocument();
+				await userEvent.click(button("Dismiss"));
+				expect(button("Dismiss call")).toBeEnabled();
+
+				serve(inProgress);
+				show("dec_1");
+				await read();
+				await vi.waitFor(() => expect(screen.queryByText(notice)).not.toBeInTheDocument());
+				serve(needsYou);
+				await read();
+				expect(await screen.findByRole("button", { name: "Choose: Per-tenant API keys" })).toBeEnabled();
+				expect(screen.queryByText(notice)).not.toBeInTheDocument();
+			});
+
+			it("holds each lost action's own button on a decision made for the person", async () => {
+				serve(decided);
+				renderPanel();
+				await write(undefined, "What to do instead");
+				await sendOffline("Overrule");
+				await userEvent.type(screen.getByLabelText("What happened"), "Checked the lamp");
+				expect(button("Record outcome")).toBeEnabled();
+				await userEvent.click(button("Record outcome"));
+				await vi.waitFor(() => expect(button("Record outcome")).toBeDisabled(), { timeout: 4_000 });
+				expect(button("Overrule")).toBeDisabled();
+				expect(screen.getAllByText(notice)).toHaveLength(1);
+			});
+
+			const records = (client: QueryClient) => client.getMutationCache().getAll().map((mutation) => mutation.state.status);
+
+			it("keeps a record of a lost reply only, until it is checked", async () => {
+				serve(needsYou);
+				const { client } = renderPanel();
+				await write("Dismiss", "Why (optional)");
+				postMock.mockResolvedValue({ error: { code: "DECISION_WRONG_STATE", message: "Nope", requestId: "req-lantern" } });
+				await userEvent.click(button("Dismiss call"));
+				expect(await screen.findByRole("alert")).toHaveTextContent("req-lantern");
+				expect(records(client)).toEqual([]);
+				await userEvent.type(screen.getByLabelText("Why (optional)"), " again");
+				expect(screen.getByRole("alert")).toHaveTextContent("req-lantern");
+				await sendOffline("Dismiss call");
+				expect(records(client)).toEqual(["error"]);
+				serve(needsYou);
+				await userEvent.click(button("Check again"));
+				await vi.waitFor(() => expect(records(client)).toEqual([]));
+				postMock.mockResolvedValue({ data: { ...needsYou, state: "dismissed", stateLabel: "Dismissed" } });
+				await userEvent.click(button("Dismiss call"));
+				await vi.waitFor(() => expect(postMock).toHaveBeenCalledTimes(3));
+				await vi.waitFor(() => expect(records(client)).toEqual([]));
+			});
+
+			const sendAndClose = async () => {
+				serve(needsYou);
+				const view = renderPanel();
+				await write("Dismiss", "Why (optional)");
+				let reply!: { confirm: () => void; lose: () => void };
+				postMock.mockImplementation(() => new Promise((resolve, reject) => {
+					reply = { confirm: () => resolve({ data: { ...needsYou, state: "dismissed", stateLabel: "Dismissed" } }), lose: () => reject(new TypeError("Failed to fetch")) };
+				}));
+				await userEvent.click(button("Dismiss call"));
+				await vi.waitFor(() => expect(postMock).toHaveBeenCalledTimes(1));
+				view.unmount();
+				return { client: view.client, reply };
+			};
+
+			it("still asks for a check when the panel closed before the reply was lost", async () => {
+				const { client, reply } = await sendAndClose();
+				await act(async () => { reply.lose(); });
+				await vi.waitFor(() => expect(records(client)).toEqual(["error"]));
+				renderPanel("dec_1", vi.fn(), client);
+				expect(await screen.findByText(notice)).toBeInTheDocument();
+			});
+
+			it("keeps no record when the panel closed before the change was confirmed", async () => {
+				const { client, reply } = await sendAndClose();
+				await act(async () => { reply.confirm(); });
+				await vi.waitFor(() => expect(records(client)).toEqual([]));
+			});
+
+			it("leaves a lost Retire, and a refusal with a reason, on their own lines", async () => {
+				serve(done);
+				const first = renderPanel();
+				postMock.mockRejectedValue(new TypeError("Failed to fetch"));
+				await userEvent.click(await screen.findByRole("button", { name: "Mark no longer applies" }));
+				expect(await screen.findByRole("alert")).toHaveTextContent("Failed to fetch");
+				expect(screen.queryByText(notice)).not.toBeInTheDocument();
+				expect(records(first.client)).toEqual([]);
+				first.unmount();
+
+				serve(needsYou);
+				renderPanel();
+				await write("Dismiss", "Why (optional)");
+				postMock.mockResolvedValue({ error: { code: "DECISION_WRONG_STATE", message: "Failed to fetch", requestId: "req-lantern" } });
+				await userEvent.click(button("Dismiss call"));
+				expect(await screen.findByRole("alert")).toHaveTextContent("req-lantern");
+				expect(screen.queryByText(notice)).not.toBeInTheDocument();
+				expect(button("Dismiss call")).toBeEnabled();
+			});
 		});
 	});
 

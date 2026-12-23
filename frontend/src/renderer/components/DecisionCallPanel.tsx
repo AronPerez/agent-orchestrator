@@ -1,12 +1,12 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import { ArrowLeft, ChevronDown, ShieldAlert, ShieldCheck, TriangleAlert } from "@/components/app-icons";
-import { useDecisionAnswerHold, useDecisionBoard, useDecisionDetail } from "../hooks/useDecisionInbox";
+import { isBareNetworkError, useDecisionAnswerHold, useDecisionBoard, useDecisionDetail, useLostDecisionActions } from "../hooks/useDecisionInbox";
 import { useDecisionMachine } from "../hooks/useDecisionSessionTarget";
-import { apiErrorCode, apiErrorRequestId } from "../lib/api-client";
+import { apiErrorRequestId } from "../lib/api-client";
 import { detailView } from "../lib/decision-answer-guard";
-import type { DecisionCall, DecisionHistoryEntry } from "../lib/decision-inbox";
+import { decisionKeys, type DecisionCall, type DecisionHistoryEntry } from "../lib/decision-inbox";
 import { affectedDecisionSessions } from "../lib/decision-affected-sessions";
 import { decisionMaterial, decisionTextParts, type DecisionTextPart } from "../lib/decision-references";
 import { decisionSessionAlive, decisionSessionTarget, findDecisionSession, type DecisionMachine, type DecisionWorkspaceSource } from "../lib/decision-session-target";
@@ -85,6 +85,14 @@ export function DecisionCallPanel({ callId, onClose, backToList, position, heade
 	const { t } = useTranslation();
 	const detail = useDecisionDetail(callId);
 	const hold = useDecisionAnswerHold(callId, detailView(callId));
+	const lost = useLostDecisionActions(detail.data?.call);
+	const queryClient = useQueryClient();
+	const recheck = async () => {
+		const reads = () => queryClient.getQueryState(decisionKeys.detail(callId))?.dataUpdateCount;
+		const before = reads();
+		await detail.refetch();
+		return reads() !== before;
+	};
 	const onKeyDown = (event: KeyboardEvent) => {
 		if (event.key !== "Escape" || event.defaultPrevented || !onClose) return;
 		event.preventDefault();
@@ -95,8 +103,8 @@ export function DecisionCallPanel({ callId, onClose, backToList, position, heade
 	if (detail.data) {
 		body = (
 			<>
-				{detail.isError && !(hold === "unconfirmed" && detail.data.call.id === callId && decisionAcceptsAnswer(detail.data.call) && detail.error instanceof Error && detail.error.message === "Failed to fetch" && !apiErrorCode(detail.error.cause) && !apiErrorRequestId(detail.error.cause)) ? <RefreshError error={detail.error} onRetry={() => void detail.refetch()} /> : null}
-				<DecisionCallDetail call={detail.data.call} history={detail.data.history} layout={layout} position={position} onRecheck={() => void detail.refetch()} onAnswered={onAnswered} onContinue={onContinue} navigationKey={navigationKey} showProjectLink={showProjectLink} reviewFirstAnswer={reviewFirstAnswer} autoFocusHeading={autoFocusHeading} onHeadingFocused={onHeadingFocused} />
+				{detail.isError && !(isBareNetworkError(detail.error) && (lost.kinds.size > 0 || (hold === "unconfirmed" && detail.data.call.id === callId && decisionAcceptsAnswer(detail.data.call)))) ? <RefreshError error={detail.error} onRetry={() => void detail.refetch()} /> : null}
+				<DecisionCallDetail call={detail.data.call} history={detail.data.history} layout={layout} position={position} onRecheck={recheck} onAnswered={onAnswered} onContinue={onContinue} navigationKey={navigationKey} showProjectLink={showProjectLink} reviewFirstAnswer={reviewFirstAnswer} autoFocusHeading={autoFocusHeading} onHeadingFocused={onHeadingFocused} />
 			</>
 		);
 	} else if (detail.data === null) {
@@ -282,7 +290,7 @@ type DetailProps = Pick<DecisionCallPanelProps, "position" | "onAnswered" | "onC
 	call: DecisionCall;
 	history: DecisionHistoryEntry[];
 	layout: "panel" | "page";
-	onRecheck: () => void;
+	onRecheck: () => Promise<boolean>;
 };
 
 /**

@@ -808,10 +808,10 @@ func (c *conversation) SendTurn(ctx context.Context, msg ports.ChatUserMessage) 
 		return ports.ChatTurnRef{}, err
 	}
 	if err := c.checkModelSwitch(ctx, msg.Settings.Model); err != nil {
-		return ports.ChatTurnRef{}, c.providerSessionLost(err)
+		return ports.ChatTurnRef{}, c.providerSessionLost(c.plainRefusal(msg.Settings, err))
 	}
 	if err := c.applyTurnSettings(ctx, msg.Settings); err != nil {
-		return ports.ChatTurnRef{}, c.providerSessionLost(err)
+		return ports.ChatTurnRef{}, c.providerSessionLost(c.plainRefusal(msg.Settings, err))
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -927,8 +927,8 @@ func (c *conversation) checkOptionalModelOffered(model string) error {
 		}
 		// A new chat on this model would not run it either: the agent keeps its
 		// own model there too, so the message points only at the models it lists.
-		return errors.Errorf("%w: this chat can't switch to %q because its agent doesn't offer that model; pick one it lists",
-			ports.ErrChatConfigOptionInvalid, model)
+		return &settingRefusal{"model", model, errors.Errorf("%w: this chat can't switch to %q because its agent doesn't offer that model; pick one it lists",
+			ports.ErrChatConfigOptionInvalid, model)}
 	}
 	return nil
 }
@@ -1166,13 +1166,13 @@ func (c *conversation) applyTurnSettings(ctx context.Context, settings ports.Cha
 				}
 			}
 			if !ok && !modelOptional {
-				return errors.Errorf("%w: ACP session model does not offer %q", ports.ErrChatConfigOptionInvalid, model)
+				return &settingRefusal{"model", model, errors.Errorf("%w: ACP session model does not offer %q", ports.ErrChatConfigOptionInvalid, model)}
 			}
 			model, modelSkipped = resolved, !ok
 			break
 		}
 		if !modelOptionFound {
-			return errors.Errorf("%w: ACP session does not advertise a model option", ports.ErrChatConfigOptionInvalid)
+			return &settingRefusal{"model", model, errors.Errorf("%w: ACP session does not advertise a model option", ports.ErrChatConfigOptionInvalid)}
 		}
 		switch {
 		case modelSkipped:
@@ -1184,7 +1184,7 @@ func (c *conversation) applyTurnSettings(ctx context.Context, settings ports.Cha
 				if isACPMethodNotFound(err) {
 					return errors.Errorf("%w: session/set_model %q", ErrACPSetterUnsupported, model)
 				}
-				return errors.Errorf("set ACP session model %q: %w", model, err)
+				return answeredRefusal("model", model, errors.Errorf("set ACP session model %q: %w", model, err))
 			}
 			catalogStale = true
 			c.applyAcceptedConfigOption("model", ports.ChatConfigOptionValue{Select: model})
@@ -1296,7 +1296,11 @@ func (c *conversation) applyTurnSettings(ctx context.Context, settings ports.Cha
 					if isACPMethodNotFound(err) {
 						return errors.Errorf("%w: session/set_mode %q", ErrACPSetterUnsupported, mode)
 					}
-					return errors.Errorf("set ACP session mode %q: %w", mode, err)
+					failed := errors.Errorf("set ACP session mode %q: %w", mode, err)
+					if planning {
+						return failed
+					}
+					return answeredRefusal("mode", mode, failed)
 				}
 				c.mu.Lock()
 				c.appliedMode = mode
@@ -1358,12 +1362,12 @@ func (c *conversation) setSessionOption(ctx context.Context, sessionID string, o
 		// it, which would leave the user believing a choice took effect.
 		offered, known := c.configOptionOffers(option.ID, option.Value)
 		if !known {
-			return errors.Errorf("%w: ACP session does not advertise option %q",
-				ports.ErrChatConfigOptionInvalid, option.ID)
+			return &settingRefusal{option.ID, option.Value, errors.Errorf("%w: ACP session does not advertise option %q",
+				ports.ErrChatConfigOptionInvalid, option.ID)}
 		}
 		if !offered {
-			return errors.Errorf("%w: ACP session option %q does not offer %q",
-				ports.ErrChatConfigOptionInvalid, option.ID, option.Value)
+			return &settingRefusal{option.ID, option.Value, errors.Errorf("%w: ACP session option %q does not offer %q",
+				ports.ErrChatConfigOptionInvalid, option.ID, option.Value)}
 		}
 	}
 	resp, err := c.conn.SetSessionConfigOption(ctx, acpsdk.SetSessionConfigOptionRequest{
@@ -1382,7 +1386,7 @@ func (c *conversation) setSessionOption(ctx context.Context, sessionID string, o
 		if isACPMethodNotFound(err) {
 			return errors.Errorf("%w: session/set_config_option %q", ErrACPSetterUnsupported, option.ID)
 		}
-		return &optionRejectedError{id: option.ID, err: err}
+		return answeredRefusal(option.ID, option.Value, &optionRejectedError{id: option.ID, err: err})
 	}
 	if len(resp.ConfigOptions) == 0 {
 		c.applyAcceptedConfigOption(option.ID, ports.ChatConfigOptionValue{Select: option.Value})

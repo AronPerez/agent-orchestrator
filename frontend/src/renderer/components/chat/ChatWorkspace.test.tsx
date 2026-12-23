@@ -2795,6 +2795,104 @@ describe("ChatWorkspace timeline", () => {
 		expect(await screen.findByText("The session is gone.")).toBeInTheDocument();
 	});
 
+	describe("when the agent refuses a chat setting", () => {
+		const refusal = 'The agent refused the effort setting "High". Choose another one in the chat\'s settings, then send your message again.';
+		const refused = () => Object.assign(new Error(refusal), { code: "CHAT_CONFIG_OPTION_INVALID" });
+		const field = () => screen.getByRole("combobox", { name: "Message the agent" });
+		/** The chat as the daemon writes it: the message and its turn, before the send answers. */
+		const withMessage = (snapshot: ConversationSnapshot, clientMessageId: string, state: "running" | "failed") => {
+			const next = structuredClone(snapshot);
+			next.latestSequence += 1;
+			next.turns.push({ id: "refused-turn", state, requestedAt: "2026-09-09T00:00:00Z", ...(state === "failed" ? { completedAt: "2026-09-09T00:00:01Z", errorMessage: refusal } : {}) } as never);
+			next.items.push({ kind: "message", id: `durable-${clientMessageId}`, turnId: "refused-turn", sequence: next.latestSequence, revision: 0, role: "user", origin: "human", text: "hello", clientMessageId, streaming: false, createdAt: "2026-09-09T00:00:00Z" } as never);
+			return next;
+		};
+
+		it.each(["before", "after"])("keeps the text and notes for the resend when the chat shows the failed message %s the error", async (order) => {
+			const snapshot = chatFixtureLongHistory(8);
+			const key = artifactCommentsKey(snapshot.sessionId, "notes.md");
+			useArtifactCommentsStore.getState().add(key, { sessionId: snapshot.sessionId, path: "notes.md", name: "notes.md" }, { place: { kind: "file" }, feedback: "Shorter." });
+			let refuse!: (reason: unknown) => void;
+			const onSend = vi.fn()
+				.mockImplementationOnce(() => new Promise<void>((_, reject) => {
+					refuse = reject;
+				}))
+				.mockResolvedValue(undefined);
+			try {
+				const view = render(<ChatWorkspace snapshot={snapshot} onSend={onSend} />);
+				await typeInLexicalEditor(field(), "hello");
+				await userEvent.keyboard("{Enter}");
+				await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+				const clientMessageId = onSend.mock.calls[0]![2] as string;
+				if (order === "before") view.rerender(<ChatWorkspace snapshot={withMessage(snapshot, clientMessageId, "running")} onSend={onSend} />);
+				await act(async () => refuse(refused()));
+				view.rerender(<ChatWorkspace snapshot={withMessage(snapshot, clientMessageId, "failed")} onSend={onSend} />);
+
+				await waitFor(() => expect(field()).toHaveTextContent("hello"));
+				expect(screen.getByRole("alert")).toHaveTextContent(refusal);
+				expect(useArtifactCommentsStore.getState().pending[key]?.comments).toHaveLength(1);
+				expect(window.localStorage.getItem("ao.artifactComments.carried")).toBeNull();
+				expect(onSend).toHaveBeenCalledTimes(1);
+
+				await userEvent.click(screen.getByRole("button", { name: "Send message" }));
+				await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2));
+				const resent = parseArtifactCommentMessage(onSend.mock.calls[1]![0]);
+				expect(resent?.batch.comments.map((comment) => comment.feedback)).toEqual(["Shorter."]);
+				expect(resent?.message).toBe("hello");
+				expect(onSend.mock.calls[1]![2]).not.toBe(clientMessageId);
+				await waitFor(() => expect(useArtifactCommentsStore.getState().pending[key]).toBeUndefined());
+			} finally {
+				useArtifactCommentsStore.setState({ pending: {}, sending: [] });
+				window.localStorage.removeItem("ao.artifactComments.carried");
+			}
+		});
+
+		it("settles notes when a send with no answer had its message in the chat", async () => {
+			const snapshot = chatFixtureLongHistory(8);
+			const key = artifactCommentsKey(snapshot.sessionId, "notes.md");
+			useArtifactCommentsStore.getState().add(key, { sessionId: snapshot.sessionId, path: "notes.md", name: "notes.md" }, { place: { kind: "file" }, feedback: "Shorter." });
+			let lose!: (reason: unknown) => void;
+			const onSend = vi.fn(() => new Promise<void>((_, reject) => {
+				lose = reject;
+			}));
+			try {
+				const view = render(<ChatWorkspace snapshot={snapshot} onSend={onSend} />);
+				await typeInLexicalEditor(field(), "hello");
+				await userEvent.keyboard("{Enter}");
+				await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+				view.rerender(<ChatWorkspace snapshot={withMessage(snapshot, (onSend.mock.calls[0] as unknown[])[2] as string, "running")} onSend={onSend} />);
+				await act(async () => lose(new Error("The message may have reached the agent.")));
+				await waitFor(() => expect(useArtifactCommentsStore.getState().pending[key]).toBeUndefined());
+			} finally {
+				useArtifactCommentsStore.setState({ pending: {}, sending: [] });
+				window.localStorage.removeItem("ao.artifactComments.carried");
+			}
+		});
+
+		it("returns a refused fallback send to the box and sends it once, under a new id, on the next Enter", async () => {
+			const snapshot = { ...chatFixtureEmpty, latestSequence: 1, turns: [{ id: "t", state: "running" as const, requestedAt: "2026-08-11T10:01:00Z", startedAt: "2026-08-11T10:01:00Z" }], items: [] };
+			const onSteer = vi.fn().mockResolvedValue({ status: "not-accepted", reason: "chat.draft.steerTurnEnded", code: "TURN_FINISHED" });
+			const onSend = vi.fn().mockRejectedValueOnce(refused()).mockResolvedValue(undefined);
+			const view = render(<ChatWorkspace snapshot={snapshot} onSend={onSend} onSteer={onSteer} />);
+			await typeInLexicalEditor(field(), "Keep this");
+			await userEvent.keyboard("{Control>}{Enter}{/Control}");
+			await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+			view.rerender(<ChatWorkspace snapshot={{ ...snapshot, turns: [] }} onSend={onSend} onSteer={onSteer} />);
+
+			expect(await screen.findByText(refusal)).toBeInTheDocument();
+			await waitFor(() => expect(field()).toHaveTextContent("Keep this"));
+			expect(screen.queryByRole("button", { name: "Retry message safely" })).not.toBeInTheDocument();
+			expect(onSend).toHaveBeenCalledTimes(1);
+
+			await userEvent.click(screen.getByRole("button", { name: "Send message" }));
+			await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2));
+			expect(onSend.mock.calls[1]?.[0]).toBe("Keep this");
+			expect(onSend.mock.calls[1]?.[2]).not.toBe(onSend.mock.calls[0]?.[2]);
+			expect(onSteer).toHaveBeenCalledTimes(1);
+			await waitFor(() => expect(field()).toHaveTextContent(""));
+		});
+	});
+
 	it("sends a Cloud steer refused TURN_FINISHED as a message", async () => {
 		const onSteer = vi.fn().mockResolvedValue({ status: "not-accepted", reason: "chat.draft.steerTurnEnded", code: "TURN_FINISHED" });
 		const onSend = vi.fn().mockResolvedValue(undefined);

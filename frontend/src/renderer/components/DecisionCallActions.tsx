@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
 import { ArrowLeft, Plus, SquareTerminal, TriangleAlert } from "@/components/app-icons";
 import { useTranslation } from "react-i18next";
-import { useDecisionAction, useDecisionAnswer, useDecisionAnswerHold } from "../hooks/useDecisionInbox";
+import { decisionActionSeen, isBareNetworkError, useDecisionAction, useDecisionAnswer, useDecisionAnswerHold, useLostDecisionActions } from "../hooks/useDecisionInbox";
 import { detailView } from "../lib/decision-answer-guard";
 import { apiErrorCode, apiErrorRequestId } from "../lib/api-client";
 import { decisionOptionRequiresNote, type DecisionCall } from "../lib/decision-inbox";
@@ -116,7 +116,7 @@ export function DecisionCallActions({
 }: {
 	call: DecisionCall;
 	extraActions?: ReactNode;
-	onRecheck?: () => void;
+	onRecheck?: () => Promise<boolean>;
 	/**
 	 * Called a moment after a waiting call's answer is confirmed, once its
 	 * receipt has been shown: the place to move on to the next waiting call.
@@ -180,6 +180,18 @@ export function DecisionCallActions({
 	const showsOutcomeForm = call.state === "in_progress" || call.state === "decided"
 		|| (call.outcomeReason === "session_ended" && (outcomeOpen || Boolean(call.decided)));
 	const failure = answer.isError ? answer.error : action.isError ? action.error : undefined;
+	const lost = useLostDecisionActions(call);
+	const seen = decisionActionSeen(call);
+	const returnFocus = useRef<{ callId?: string; kind?: string } | undefined>(undefined);
+	const lostNotice = useCallback((node: HTMLParagraphElement | null) => {
+		if (!node) return undefined;
+		return () => {
+			if (node.contains(document.activeElement)) returnFocus.current = { callId: node.dataset.callId, kind: node.dataset.lostKind };
+		};
+	}, []);
+	const checkLost = async () => {
+		if (await onRecheck?.()) lost.forget();
+	};
 	useEffect(() => { readDecisionNotes(call, "page"); }, [call]);
 	useEffect(() => {
 		const discard = (event: Event) => {
@@ -238,6 +250,14 @@ export function DecisionCallActions({
 		if (target) target.focus();
 		else onFocusQuestion?.();
 	});
+	useLayoutEffect(() => {
+		const from = returnFocus.current;
+		returnFocus.current = undefined;
+		if (!from || from.callId !== call.id || document.activeElement !== document.body) return;
+		const field = root.current?.querySelector<HTMLElement>(`[data-decision-field="${from.kind}"]:not(:disabled)`);
+		if (field) field.focus();
+		else onFocusQuestion?.();
+	});
 	const reset = () => {
 		answer.reset();
 		action.reset();
@@ -272,6 +292,7 @@ export function DecisionCallActions({
 					busy={busy || waitingForSavedCall}
 					saving={hold === "sending"}
 					unconfirmed={unconfirmed}
+					dismissUnchecked={lost.kinds.has("dismiss")}
 					extraActions={extraActions}
 					onChange={stayHere}
 					onward={onward}
@@ -310,23 +331,24 @@ export function DecisionCallActions({
 					}}
 					onDismiss={(note) => {
 						reset();
-						action.mutate({ kind: "dismiss", callId: call.id, note }, { onSuccess: () => setReviewDraft(undefined) });
+						action.mutate({ kind: "dismiss", callId: call.id, note, seen }, { onSuccess: () => setReviewDraft(undefined) });
 					}}
 				/>
 			) : call.state === "decided" ? (
 				<OverruleForm
 					call={call}
 					busy={busy}
+					unchecked={lost.kinds.has("overrule")}
 					extraActions={extraActions}
 					onOverrule={(note) => {
 						reset();
-						action.mutate({ kind: "overrule", callId: call.id, note });
+						action.mutate({ kind: "overrule", callId: call.id, note, seen });
 					}}
 				/>
 			) : extraActions ? <div className="flex flex-wrap items-center gap-2">{extraActions}</div> : null}
 			{/* An answered question waits for the session's outcome; the person's own form is one click away. */}
 			{call.state === "in_progress" && !call.decided && !outcomeOpen ? (
-				<Button type="button" variant="quiet" size="sm" className="self-start" disabled={busy} onClick={() => {
+				<Button type="button" variant="quiet" size="sm" className="self-start" data-decision-field="outcome" disabled={busy} onClick={() => {
 					// Recording an outcome means staying on this call.
 					stayHere();
 					setOutcomeOpen(true);
@@ -337,23 +359,30 @@ export function DecisionCallActions({
 				<OutcomeForm
 					forEntry={outcomeFor}
 					busy={busy}
+					unchecked={lost.kinds.has("outcome")}
 					onRecord={(text, link) => {
 						reset();
-						action.mutate({ kind: "outcome", callId: call.id, forEntry: outcomeFor, text, link });
+						action.mutate({ kind: "outcome", callId: call.id, forEntry: outcomeFor, text, link, seen });
 					}}
 				/>
 			) : null}
 			{hold === "unconfirmed" && decisionAcceptsAnswer(call) ? (
 				<p role="status" data-decision-recheck="" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-status-in-review">
 					<span>{t("decisions.answerUnconfirmed")}</span>
-					{onRecheck ? <Button type="button" size="sm" variant="secondary" onClick={onRecheck}>{t("decisions.checkAgain")}</Button> : null}
+					{onRecheck ? <Button type="button" size="sm" variant="secondary" onClick={() => void onRecheck()}>{t("decisions.checkAgain")}</Button> : null}
+				</p>
+			) : null}
+			{lost.kinds.size > 0 ? (
+				<p ref={lostNotice} role="status" data-call-id={call.id} data-lost-kind={[...lost.kinds].at(-1)} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-status-in-review">
+					<span>{t("decisions.changeUnconfirmed")}</span>
+					{onRecheck ? <Button type="button" size="sm" variant="secondary" onClick={() => void checkLost()}>{t("decisions.checkAgain")}</Button> : null}
 				</p>
 			) : null}
 			{call.state === "done" ? <RetireAction call={call} busy={busy} onRetire={(retired) => {
 				reset();
-				action.mutate({ kind: "retire", callId: call.id, retired });
+				action.mutate({ kind: "retire", callId: call.id, retired, seen });
 			}} /> : null}
-			{failure && !(answer.isError && failure === answer.error && hold === "unconfirmed" && decisionAcceptsAnswer(call) && failure instanceof Error && failure.message === "Failed to fetch" && !apiErrorCode(failure.cause) && !apiErrorRequestId(failure.cause)) ? <ActionError error={failure} /> : null}
+			{failure && !(isBareNetworkError(failure) && (answer.isError ? hold === "unconfirmed" && decisionAcceptsAnswer(call) : action.variables?.kind !== "retire")) ? <ActionError error={failure} /> : null}
 		</div>
 	);
 }
@@ -392,6 +421,7 @@ type AnswerFormProps = {
 	saving: boolean;
 	/** An earlier answer may have been recorded; nothing is sent until it is checked. */
 	unconfirmed: boolean;
+	dismissUnchecked: boolean;
 	extraActions?: ReactNode;
 	onAnswer: (choice: string, note: string) => void;
 	onDismiss: (note: string) => void;
@@ -493,7 +523,7 @@ function NamedSession({ session, sentence }: { session: string; sentence: (name:
 	return <>{before}<span className="font-medium text-foreground">{session}</span>{after}</>;
 }
 
-function AnswerChoices({ call, busy, saving, unconfirmed, extraActions, onAnswer, onDismiss, onKeep, reviewFirstAnswer, recipientEnded = false, recipientUnverified, intro, machineLabel, detailsOpen, reviewDraft, trackWaitingDraft, onReviewDraftChange, onReviewClosed, onReviewOpened, resultCurrentId }: AnswerFormProps & {
+function AnswerChoices({ call, busy, saving, unconfirmed, dismissUnchecked, extraActions, onAnswer, onDismiss, onKeep, reviewFirstAnswer, recipientEnded = false, recipientUnverified, intro, machineLabel, detailsOpen, reviewDraft, trackWaitingDraft, onReviewDraftChange, onReviewClosed, onReviewOpened, resultCurrentId }: AnswerFormProps & {
 	/** Present when the call already has an answer: backs out of changing it. */
 	onKeep?: () => void;
 }) {
@@ -776,7 +806,7 @@ function AnswerChoices({ call, busy, saving, unconfirmed, extraActions, onAnswer
 				) : null}
 				{extraActions}
 				{call.state === "needs_you" && !dismissing ? (
-					<Button type="button" variant="quiet" size="sm" disabled={busy} className="ml-auto" onClick={() => setDismissing(true)}>
+					<Button type="button" variant="quiet" size="sm" data-decision-field="dismiss" disabled={busy} className="ml-auto" onClick={() => setDismissing(true)}>
 						{t("decisions.dismiss")}
 					</Button>
 				) : null}
@@ -784,9 +814,9 @@ function AnswerChoices({ call, busy, saving, unconfirmed, extraActions, onAnswer
 			{call.state === "needs_you" && dismissing ? (
 				<div className="flex flex-col gap-2 rounded-lg bg-card px-3 py-2.5">
 					<Label htmlFor={`${id}-dismiss-note`}>{t("decisions.dismissNoteLabel")}</Label>
-					<Textarea id={`${id}-dismiss-note`} value={dismissNote} maxLength={1000} disabled={busy} className="min-h-12" onChange={(event) => { setDismissNote(event.target.value); writeDecisionNote(call, "page", "dismiss", event.target.value); }} />
+					<Textarea id={`${id}-dismiss-note`} data-decision-field="dismiss" value={dismissNote} maxLength={1000} disabled={busy} className="min-h-12" onChange={(event) => { setDismissNote(event.target.value); writeDecisionNote(call, "page", "dismiss", event.target.value); }} />
 					<div className="flex items-center gap-2">
-						<Button type="button" variant="secondary" size="sm" disabled={busy} onClick={onFirstClick(() => { clearDecisionNotes(call, "page"); onDismiss(dismissNote); })}>
+						<Button type="button" variant="secondary" size="sm" disabled={busy || dismissUnchecked} onClick={onFirstClick(() => { clearDecisionNotes(call, "page"); onDismiss(dismissNote); })}>
 							{t("decisions.dismissConfirm")}
 						</Button>
 						<Button type="button" variant="quiet" size="sm" disabled={busy} onClick={() => setDismissing(false)}>
@@ -805,7 +835,7 @@ function AnswerChoices({ call, busy, saving, unconfirmed, extraActions, onAnswer
 	);
 }
 
-function OutcomeForm({ forEntry, busy, onRecord }: { forEntry?: string; busy: boolean; onRecord: (text: string, link: string) => void }) {
+function OutcomeForm({ forEntry, busy, unchecked, onRecord }: { forEntry?: string; busy: boolean; unchecked: boolean; onRecord: (text: string, link: string) => void }) {
 	const { t } = useTranslation();
 	const id = useId();
 	const [text, setText] = useState("");
@@ -819,7 +849,7 @@ function OutcomeForm({ forEntry, busy, onRecord }: { forEntry?: string; busy: bo
 	const answerChanged = Boolean(text.trim() || link.trim()) && draftFor !== forEntry;
 	const submit = (event: FormEvent) => {
 		event.preventDefault();
-		if (busy) return;
+		if (busy || unchecked) return;
 		if (answerChanged) {
 			setDraftFor(forEntry);
 			return;
@@ -840,6 +870,7 @@ function OutcomeForm({ forEntry, busy, onRecord }: { forEntry?: string; busy: bo
 					<Label htmlFor={`${id}-text`}>{t("decisions.outcomeText")}</Label>
 					<Input
 						id={`${id}-text`}
+						data-decision-field="outcome"
 						value={text}
 						maxLength={OUTCOME_MAX}
 						disabled={busy}
@@ -869,7 +900,7 @@ function OutcomeForm({ forEntry, busy, onRecord }: { forEntry?: string; busy: bo
 			</fieldset>
 			{answerChanged ? <p role="status" className="text-caption text-status-in-review">{t("decisions.outcomeAnswerChanged")}</p> : null}
 			<div>
-				<Button type="submit" variant="secondary" size="sm" disabled={busy} aria-busy={busy || undefined} onClick={onFirstClick()}>
+				<Button type="submit" variant="secondary" size="sm" disabled={busy || unchecked} aria-busy={busy || undefined} onClick={onFirstClick()}>
 					{t("decisions.recordOutcome")}
 				</Button>
 			</div>
@@ -878,7 +909,7 @@ function OutcomeForm({ forEntry, busy, onRecord }: { forEntry?: string; busy: bo
 }
 
 /** Overruling a decision made for the person needs a note saying what to do instead. */
-function OverruleForm({ call, busy, extraActions, onOverrule }: { call: DecisionCall; busy: boolean; extraActions?: ReactNode; onOverrule: (note: string) => void }) {
+function OverruleForm({ call, busy, unchecked, extraActions, onOverrule }: { call: DecisionCall; busy: boolean; unchecked: boolean; extraActions?: ReactNode; onOverrule: (note: string) => void }) {
 	const { t } = useTranslation();
 	const id = useId();
 	const [note, setNote] = useState(() => readDecisionNotes(call, "page").overrule ?? "");
@@ -886,7 +917,7 @@ function OverruleForm({ call, busy, extraActions, onOverrule }: { call: Decision
 	useDecisionDraft(note.trim() !== "");
 	const submit = (event: FormEvent) => {
 		event.preventDefault();
-		if (busy) return;
+		if (busy || unchecked) return;
 		if (!note.trim()) {
 			setMissing(true);
 			return;
@@ -900,6 +931,7 @@ function OverruleForm({ call, busy, extraActions, onOverrule }: { call: Decision
 				<Label htmlFor={`${id}-note`}>{t("decisions.overruleLabel")}</Label>
 				<Textarea
 					id={`${id}-note`}
+					data-decision-field="overrule"
 					value={note}
 					maxLength={1000}
 					disabled={busy}
@@ -914,7 +946,7 @@ function OverruleForm({ call, busy, extraActions, onOverrule }: { call: Decision
 				{missing ? <p id={`${id}-error`} className="text-caption text-destructive">{t("decisions.noteRequired")}</p> : null}
 			</div>
 			<div className="flex flex-wrap items-center gap-2">
-				<Button type="submit" variant="primary" size="sm" disabled={busy} aria-busy={busy || undefined} onClick={onFirstClick()}>
+				<Button type="submit" variant="primary" size="sm" disabled={busy || unchecked} aria-busy={busy || undefined} onClick={onFirstClick()}>
 					{t("decisions.overrule")}
 				</Button>
 				{extraActions}

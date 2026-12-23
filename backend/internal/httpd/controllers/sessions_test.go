@@ -5632,6 +5632,38 @@ func TestSessionsAPI_SendReportsAnInvalidChatSetting(t *testing.T) {
 	}
 }
 
+// A refused setting reaches the sender as the plain sentence alone, without the
+// layers that carried it. A lost connection is still the daemon's own error.
+func TestSessionsAPI_SendSaysARefusedSettingPlainly(t *testing.T) {
+	refusal := &ports.ChatSettingRefusedError{Setting: "effort", Value: "High", Cause: errors.New(`{"code":-32602}`)}
+	for _, tc := range []struct {
+		name    string
+		sendErr error
+		status  int
+		code    string
+		message string
+	}{
+		{"refused setting", fmt.Errorf("send ao-1: send turn: %w", refusal), http.StatusBadRequest, "CHAT_CONFIG_OPTION_INVALID", refusal.Error()},
+		{"lost connection", fmt.Errorf("send ao-1: send turn: %w", errors.New("connection reset")), http.StatusInternalServerError, "INTERNAL_ERROR", "Internal server error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := newFakeSessionService()
+			svc.sendErr = tc.sendErr
+			srv := newSessionTestServer(t, svc)
+
+			body, status, _ := doRequest(t, srv, "POST", "/api/v1/sessions/ao-1/send", `{"message":"continue"}`)
+			assertErrorCode(t, body, status, tc.status, tc.code)
+			var response struct {
+				Message string `json:"message"`
+			}
+			mustJSON(t, body, &response)
+			if response.Message != tc.message {
+				t.Fatalf("message = %q, want %q", response.Message, tc.message)
+			}
+		})
+	}
+}
+
 func TestSessionsAPI_DelegateTask(t *testing.T) {
 	svc := newFakeSessionService()
 	srv := newSessionTestServer(t, svc)

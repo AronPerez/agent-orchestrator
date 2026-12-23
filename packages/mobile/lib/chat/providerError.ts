@@ -1,3 +1,4 @@
+import { refusedSettingFailure } from "../../../shared/chat/refused-setting";
 import { sameSentence } from "../../../shared/chat/usage-limit";
 import type { ConversationActivity } from "./types";
 
@@ -95,7 +96,10 @@ export function errorActivityDuplicatesTurn(activity: ConversationActivity, turn
 	const { headline, detail } = providerErrorCopy(activity);
 	const summary = String(activity.summary ?? "").trim();
 	const raw = String(activity.detail?.error ?? "").trim();
-	return [headline.trim(), detail?.trim(), summary, raw].some((value) => Boolean(value) && value === turnError);
+	// A refused setting's turn says both the sentence and the technical text.
+	const refused = refusedSettingFailure(turnError);
+	const said = [turnError, refused?.sentence, refused?.technical];
+	return [headline.trim(), detail?.trim(), summary, raw].some((value) => Boolean(value) && said.includes(value));
 }
 
 /**
@@ -113,6 +117,9 @@ export type TurnErrorCopy = { headline?: string; raw: string; folded: boolean };
 
 export function turnErrorCopy(errorMessage: string, replyText?: string): TurnErrorCopy {
 	const raw = errorMessage.trim();
+	// Ahead of the JSON unwrapping, which would lead with the refusal's "Invalid params".
+	const refused = refusedSettingFailure(raw);
+	if (refused) return { headline: refused.sentence, raw: refused.technical ?? "", folded: Boolean(refused.technical) };
 	const unwrapped = unwrapProviderErrorJson(raw);
 	// A bare "Internal error" names nothing; the agent's reason, when it gives
 	// one, is in additionalDetails or data.details.
