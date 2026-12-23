@@ -928,6 +928,7 @@ var _ sessionmanager.ChatVersionRefresher = chatLauncher{}
 var _ sessionmanager.ChatUpdateHibernator = chatLauncher{}
 var _ sessionmanager.ChatLaunchRestarter = chatLauncher{}
 var _ sessionmanager.ChatUsageLimitMover = chatLauncher{}
+var _ sessionmanager.ChatOutputFlusher = chatLauncher{}
 var _ sessionmanager.ChatSettler = chatLauncher{}
 var _ sessionmanager.ChatDeliveryConfirmer = chatLauncher{}
 var _ interface {
@@ -1158,6 +1159,10 @@ func (c chatLauncher) AbortChatHandoff(id domain.SessionID) {
 
 func (c chatLauncher) StopChat(ctx context.Context, id domain.SessionID) error {
 	return c.svc.StopChat(ctx, id)
+}
+
+func (c chatLauncher) FlushChatOutput(ctx context.Context, id domain.SessionID) {
+	c.svc.FlushOutput(ctx, id)
 }
 
 // createdPRClaimer hands the pull requests an agent just opened to the session
