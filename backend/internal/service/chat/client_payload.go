@@ -112,6 +112,19 @@ func sentMessageReceipt(ctx context.Context, st Store, conversationID string, ms
 	return domain.ConversationTurn{}, false, nil
 }
 
+// TurnForClientMessage returns the turn that recorded clientMessageID in the session's conversation.
+func (s *Service) TurnForClientMessage(ctx context.Context, id domain.SessionID, clientMessageID string) (string, bool, error) {
+	conversation, err := s.store.ConversationForSession(ctx, id)
+	if err != nil {
+		return "", false, errors.Errorf("read conversation: %w", err)
+	}
+	message, found, err := s.store.ConversationMessageByClientID(ctx, conversation.ID, clientMessageID)
+	if err != nil {
+		return "", false, errors.Errorf("read sent message: %w", err)
+	}
+	return message.TurnID, found, nil
+}
+
 func (s *Service) sentMessageRetry(ctx context.Context, id domain.SessionID, msg ports.ChatUserMessage) (domain.ConversationTurn, bool, error) {
 	if msg.ClientMessageID == "" {
 		return domain.ConversationTurn{}, false, nil

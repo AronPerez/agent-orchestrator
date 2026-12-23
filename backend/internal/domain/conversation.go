@@ -1030,6 +1030,9 @@ var ErrConversationRebound = errors.New("conversation is no longer bound to the 
 // an HTTP handler can both recognize it without importing SQLite.
 var ErrNoConversationTurn = errors.New("conversation turn not found")
 
+// GoalMessageIDPrefix starts the client message id of a goal `ao task start` sends.
+const GoalMessageIDPrefix = "ao-task-"
+
 // ErrClientMessageConflict refuses reuse of a delivery ID for different content.
 var ErrClientMessageConflict = errors.New("client message id belongs to a different message")
 

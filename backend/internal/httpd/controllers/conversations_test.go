@@ -41,6 +41,8 @@ func conversationTestServer(t *testing.T, service *fakeConversationService) *htt
 // JSON a client actually parses is what is checked.
 
 type fakeConversationService struct {
+	sendDuplicate     bool
+	recordedTurns     map[string]string
 	switchRequest     domain.ProviderSwitchRequest
 	switchErr         error
 	switchResult      domain.ProviderSwitchResult
@@ -169,7 +171,15 @@ func (f *fakeConversationService) Snapshot(context.Context, domain.SessionID) (c
 func (f *fakeConversationService) Send(ctx context.Context, _ domain.SessionID, message ports.ChatUserMessage) (domain.ConversationTurn, error) {
 	f.sent = message
 	f.sendCtxErr = ctx.Err()
+	if f.sendDuplicate {
+		return domain.ConversationTurn{}, f.sendErr
+	}
 	return domain.ConversationTurn{ID: "turn-1", State: domain.TurnStateRunning}, f.sendErr
+}
+
+func (f *fakeConversationService) TurnForClientMessage(_ context.Context, _ domain.SessionID, clientMessageID string) (string, bool, error) {
+	turnID, found := f.recordedTurns[clientMessageID]
+	return turnID, found, nil
 }
 
 func (f *fakeConversationService) Resolve(_ context.Context, _ domain.SessionID, requestID string, decision ports.ChatDecision) error {
@@ -546,6 +556,28 @@ func TestSendConversationMapsChangedClientMessageToConflict(t *testing.T) {
 	mustJSON(t, body, &response)
 	if status != http.StatusConflict || response.Code != "CHAT_MESSAGE_IDEMPOTENCY_CONFLICT" {
 		t.Fatalf("status=%d code=%q, want 409/CHAT_MESSAGE_IDEMPOTENCY_CONFLICT", status, response.Code)
+	}
+}
+
+func TestSendConversationDuplicateNamesTheGoalsTurn(t *testing.T) {
+	for _, tc := range []struct{ name, clientMessageID, wantTurn string }{
+		{"a goal", "ao-task-g1", "t1"},
+		{"an ordinary chat message", "message-1", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			service := &fakeConversationService{sendDuplicate: true, recordedTurns: map[string]string{tc.clientMessageID: "t1"}}
+			server := conversationTestServer(t, service)
+			body, status, _ := doRequest(t, server, http.MethodPost, "/api/v1/sessions/p1-1/conversation/messages",
+				`{"text":"ship it","clientMessageId":"`+tc.clientMessageID+`"}`)
+			var response struct {
+				TurnID    string `json:"turnId"`
+				Duplicate bool   `json:"duplicate"`
+			}
+			mustJSON(t, body, &response)
+			if status != http.StatusAccepted || response.TurnID != tc.wantTurn || !response.Duplicate {
+				t.Fatalf("status=%d turnId=%q duplicate=%v, want 202 %q true", status, response.TurnID, response.Duplicate, tc.wantTurn)
+			}
+		})
 	}
 }
 
