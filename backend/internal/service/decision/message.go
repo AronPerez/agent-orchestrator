@@ -27,6 +27,18 @@ func (h Handover) otherReason() Handover {
 	return OwnerBusy
 }
 
+// earlierHandoverTexts are the other words an earlier hand-over of the standing entry may have used.
+func earlierHandoverTexts(call domain.DecisionCall, handover Handover) []string {
+	texts := []string{DeliveryMessage(call, handover.otherReason())}
+	if call.StandingKind == domain.DecisionKindOverruled && call.Decided != nil && call.Decided.CarriedOut {
+		unconfirmed := *call.Decided
+		unconfirmed.CarriedOut = false
+		call.Decided = &unconfirmed
+		texts = append(texts, DeliveryMessage(call, handover), DeliveryMessage(call, handover.otherReason()))
+	}
+	return texts
+}
+
 // DeliveryMessage is the text sent into a session for the call's standing
 // answer, dismissal or overrule.
 func DeliveryMessage(call domain.DecisionCall, handover Handover) string {

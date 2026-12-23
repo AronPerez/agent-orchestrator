@@ -12,7 +12,9 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/observe/sentryobs"
+	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	"github.com/aoagents/agent-orchestrator/backend/internal/providerkeys"
+	chatsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/chat"
 	decisionsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/decision"
 	sessionsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/session"
 	usagesvc "github.com/aoagents/agent-orchestrator/backend/internal/service/usage"
@@ -75,10 +77,31 @@ func (m decisionMessenger) DeliverAsPerson(ctx context.Context, id domain.Sessio
 	if errors.Is(err, sessionmanager.ErrNotFound) || errors.Is(err, sessionmanager.ErrTerminated) || errors.Is(err, sessionmanager.ErrAgentExited) {
 		return errors.Errorf("%w: %w", decisionsvc.ErrSessionEnded, err)
 	}
-	if errors.Is(err, sessionmanager.ErrOperationInProgress) || errors.Is(err, sessionmanager.ErrResumeInProgress) {
+	if errors.Is(err, sessionmanager.ErrOperationInProgress) || errors.Is(err, sessionmanager.ErrResumeInProgress) || m.heldByOperation(ctx, id, err) {
 		return errors.Errorf("%w: %w", decisionsvc.ErrSessionBusy, err)
 	}
 	return err
+}
+
+type decisionSessionOperations interface {
+	DecisionAnswerHeld(context.Context, domain.SessionID) bool
+}
+
+var _ decisionSessionOperations = (*sessionmanager.Manager)(nil)
+
+func (m decisionMessenger) heldByOperation(ctx context.Context, id domain.SessionID, err error) bool {
+	refused := errors.Is(err, chatsvc.ErrNoController) || errors.Is(err, chatsvc.ErrControllerHandoff) || errors.Is(err, context.DeadlineExceeded)
+	if !refused || errors.Is(err, ports.ErrDeliveryUnconfirmed) {
+		return false
+	}
+	operations, ok := m.sessions.(decisionSessionOperations)
+	if !ok {
+		return false
+	}
+	// The refusal can be the attempt's own deadline, so the lookup cannot share it.
+	lookup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	return operations.DecisionAnswerHeld(lookup, id)
 }
 
 // codexAccountRoots resolves a relocated AO home (for example ~/.ao symlinked

@@ -4,13 +4,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
+	chatsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/chat"
 	decisionsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/decision"
 	sessionmanager "github.com/aoagents/agent-orchestrator/backend/internal/session_manager"
+	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite"
+	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/sqlitetest"
 )
 
 type fakeDecisionSessionSender struct {
@@ -64,5 +69,281 @@ func TestDecisionMessengerSendsAsThePersonAndNamesEndedSessions(t *testing.T) {
 	sender.err = fmt.Errorf("send failed: %w", sessionmanager.ErrDeliveryUnconfirmed)
 	if err := messenger.DeliverAsPerson(context.Background(), "w-1", "hello", "dent-1", at); !errors.Is(err, ports.ErrDeliveryUnconfirmed) || errors.Is(err, decisionsvc.ErrSessionEnded) {
 		t.Fatalf("DeliverAsPerson(unconfirmed) = %v, want ambiguous ErrDeliveryUnconfirmed", err)
+	}
+}
+
+type heldDecisionSessions struct {
+	refusals map[domain.SessionID]error
+	held     map[domain.SessionID]bool
+	sent     []domain.SessionID
+}
+
+func (s *heldDecisionSessions) DeliverDecisionAnswer(_ context.Context, id domain.SessionID, _, _ string, _ time.Time) error {
+	if err := s.refusals[id]; err != nil {
+		return fmt.Errorf("send %s: %w", id, err)
+	}
+	s.sent = append(s.sent, id)
+	return nil
+}
+
+func (s *heldDecisionSessions) DecisionAnswerHeld(ctx context.Context, id domain.SessionID) bool {
+	return ctx.Err() == nil && s.held[id]
+}
+
+func TestDecisionMessengerCountsARefusalAsBusyOnlyWhileAnOperationHoldsTheSession(t *testing.T) {
+	unconfirmed := fmt.Errorf("%w: %w", sessionmanager.ErrDeliveryUnconfirmed, context.DeadlineExceeded)
+	for _, tc := range []struct {
+		name    string
+		refusal error
+		held    bool
+		busy    bool
+	}{
+		{"no controller, held", chatsvc.ErrNoController, true, true},
+		{"hand-off, held", chatsvc.ErrControllerHandoff, true, true},
+		{"timeout, held", context.DeadlineExceeded, true, true},
+		{"no controller", chatsvc.ErrNoController, false, false},
+		{"hand-off", chatsvc.ErrControllerHandoff, false, false},
+		{"timeout", context.DeadlineExceeded, false, false},
+		{"unconfirmed timeout, held", unconfirmed, true, false},
+		{"another failure, held", errors.New("disk full"), true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sessions := &heldDecisionSessions{
+				refusals: map[domain.SessionID]error{"w-1": tc.refusal},
+				held:     map[domain.SessionID]bool{"w-1": tc.held},
+			}
+			attempt, cancel := context.WithCancel(context.Background())
+			if errors.Is(tc.refusal, context.DeadlineExceeded) {
+				cancel()
+			}
+			defer cancel()
+			err := decisionMessenger{sessions: sessions}.DeliverAsPerson(attempt, "w-1", "hello", "dent-1", time.Now())
+			if !errors.Is(err, tc.refusal) || errors.Is(err, decisionsvc.ErrSessionBusy) != tc.busy || errors.Is(err, decisionsvc.ErrSessionEnded) {
+				t.Fatalf("DeliverAsPerson() = %v, want busy=%v wrapping the refusal", err, tc.busy)
+			}
+		})
+	}
+}
+
+type answeredDecision struct {
+	store               *sqlite.Store
+	orchestrator, owner domain.SessionRecord
+	call                domain.DecisionCall
+	start               time.Time
+}
+
+func newAnsweredDecision(t *testing.T, orchestratorState domain.ActivityState) answeredDecision {
+	t.Helper()
+	ctx := context.Background()
+	store := sqlitetest.MustOpen(t)
+	now := time.Now().UTC()
+	if err := store.UpsertProject(ctx, domain.ProjectRecord{ID: "shop", Path: t.TempDir(), RegisteredAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	create := func(kind domain.SessionKind, state domain.ActivityState) domain.SessionRecord {
+		record, err := store.CreateSession(ctx, domain.SessionRecord{
+			ProjectID: "shop", Kind: kind, Harness: domain.HarnessCodex, Mode: domain.SessionModeChat,
+			Activity: domain.Activity{State: state, LastActivityAt: now}, CreatedAt: now, UpdatedAt: now,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return record
+	}
+	orchestrator := create(domain.KindOrchestrator, orchestratorState)
+	owner := create(domain.KindWorker, domain.ActivityIdle)
+	decisions := decisionsvc.New(decisionsvc.Deps{Store: store, HostID: "h_a", MachineLabel: func() string { return "machine" }})
+	call, err := decisions.Raise(ctx, decisionsvc.Actor{Session: owner.ID}, decisionsvc.RaiseInput{
+		Title: "Which colour?", Context: "Pick one.",
+		Options: []domain.DecisionOption{
+			{Label: "Blue", Consequence: "It is blue.", Recommended: true},
+			{Label: "Green", Consequence: "It is green."},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := decisions.Answer(ctx, decisionsvc.Actor{Surface: domain.RequestSurfaceCLI}, call.ID, decisionsvc.AnswerInput{
+		Choice: domain.DecisionChoiceOption, Option: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return answeredDecision{store: store, orchestrator: orchestrator, owner: owner, call: call, start: now}
+}
+
+func (d answeredDecision) deliverer(sessions decisionMessageSession) func(*testing.T, time.Duration, int) {
+	clock := d.start
+	deliverer := decisionsvc.NewDeliverer(decisionsvc.DelivererDeps{
+		Store: d.store, Messenger: decisionMessenger{sessions: sessions}, HostID: "h_a",
+		Now: func() time.Time { return clock }, Log: slog.New(slog.DiscardHandler),
+	})
+	return func(t *testing.T, at time.Duration, wantPending int) {
+		t.Helper()
+		clock = d.start.Add(at)
+		if pending, err := deliverer.RunDue(context.Background()); err != nil || pending != wantPending {
+			t.Fatalf("RunDue() at %s = %d, %v, want %d", at, pending, err, wantPending)
+		}
+	}
+}
+
+func (d answeredDecision) chat() chatLauncher {
+	return chatLauncher{svc: chatsvc.New(chatsvc.Options{Store: d.store, Sessions: d.store})}
+}
+
+func (d answeredDecision) wantDeliveredTo(t *testing.T, sent []domain.SessionID, want domain.SessionID) {
+	t.Helper()
+	stored, _, err := d.store.GetDecisionCall(context.Background(), d.call.ID)
+	if err != nil || !slices.Equal(sent, []domain.SessionID{want}) || stored.Delivery != domain.DecisionDeliverySent || stored.DeliveredTo != want {
+		t.Fatalf("sent=%v stored=%+v err=%v, want only %s", sent, stored, err, want)
+	}
+}
+
+func TestAnswerForAHeldSessionReachesOneRecipientOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name                             string
+		ownerReturns, orchestratorIsBack bool
+		toOwner                          bool
+	}{
+		{"the asking session returns first", true, false, true},
+		{"the orchestrator returns first", false, true, false},
+		{"both can take it", true, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := newAnsweredDecision(t, domain.ActivityExited)
+			sessions := &heldDecisionSessions{refusals: map[domain.SessionID]error{}, held: map[domain.SessionID]bool{d.owner.ID: true}}
+			run := d.deliverer(sessions)
+			pass := func(at time.Duration, refusal error, wantPending int) {
+				t.Helper()
+				sessions.refusals[d.owner.ID] = refusal
+				run(t, at, wantPending)
+			}
+			pass(0, chatsvc.ErrNoController, 1)
+			pass(3*time.Minute, sessionmanager.ErrOperationInProgress, 1)
+			pass(6*time.Minute, chatsvc.ErrControllerHandoff, 1)
+			pass(10*time.Minute-time.Second, context.DeadlineExceeded, 1)
+			pass(10*time.Minute, chatsvc.ErrNoController, 1)
+			if stored, _, err := d.store.GetDecisionCall(context.Background(), d.call.ID); err != nil || stored.Delivery != domain.DecisionDeliveryPending || len(sessions.sent) != 0 {
+				t.Fatalf("with no recipient: delivery=%q sent=%v err=%v", stored.Delivery, sessions.sent, err)
+			}
+
+			if tc.orchestratorIsBack {
+				d.orchestrator.Activity.State = domain.ActivityIdle
+				if err := d.store.UpdateSession(context.Background(), d.orchestrator); err != nil {
+					t.Fatal(err)
+				}
+			}
+			refusal := chatsvc.ErrNoController
+			if tc.ownerReturns {
+				refusal, sessions.held[d.owner.ID] = nil, false
+			}
+			pass(11*time.Minute, refusal, 0)
+			pass(12*time.Minute, nil, 0)
+
+			want := d.orchestrator.ID
+			if tc.toOwner {
+				want = d.owner.ID
+			}
+			d.wantDeliveredTo(t, sessions.sent, want)
+		})
+	}
+}
+
+type ownerThroughManager struct {
+	*sessionmanager.Manager
+	owner domain.SessionID
+	sent  *[]domain.SessionID
+}
+
+func (s ownerThroughManager) DeliverDecisionAnswer(ctx context.Context, id domain.SessionID, message, deliveryID string, at time.Time) error {
+	if id == s.owner {
+		return s.Manager.DeliverDecisionAnswer(ctx, id, message, deliveryID, at)
+	}
+	*s.sent = append(*s.sent, id)
+	return nil
+}
+
+type unstoppableChat struct{ chatLauncher }
+
+func (unstoppableChat) StopChat(context.Context, domain.SessionID) error {
+	return errors.New("host remains alive")
+}
+
+type unreadableTransitions struct{ *sqlite.Store }
+
+func (unreadableTransitions) GetActiveSessionInterfaceTransition(context.Context, domain.SessionID) (domain.SessionInterfaceTransition, bool, error) {
+	return domain.SessionInterfaceTransition{}, false, errors.New("read failed")
+}
+
+func quarantineSession(t *testing.T, store *sqlite.Store, id domain.SessionID) {
+	t.Helper()
+	ctx, now := context.Background(), time.Now().UTC()
+	transition := domain.SessionInterfaceTransition{
+		ID: "stuck", SessionID: id, SourceMode: domain.SessionModeTUI, TargetMode: domain.SessionModeChat,
+		Policy: domain.SessionInterfaceTransitionDrain, HistoryPolicy: domain.SessionInterfaceTransitionHistoryStrict,
+		Phase: domain.SessionInterfaceTransitionTargetStarting, CreatedAt: now, UpdatedAt: now,
+	}
+	if _, created, err := store.CreateSessionInterfaceTransition(ctx, transition); err != nil || !created {
+		t.Fatalf("seed transition: %v %v", created, err)
+	}
+	if moved, err := store.AdvanceSessionInterfaceTransition(ctx, transition.ID, transition.Phase, transition.Phase, "", "TARGET_STOP_UNCONFIRMED", "", now); err != nil || !moved {
+		t.Fatalf("quarantine: %v %v", moved, err)
+	}
+}
+
+func TestAnswerForAQuarantinedSessionReachesTheOrchestrator(t *testing.T) {
+	for name, restarted := range map[string]bool{"on the running daemon": false, "after a restart": true} {
+		t.Run(name, func(t *testing.T) {
+			d := newAnsweredDecision(t, domain.ActivityIdle)
+			quarantineSession(t, d.store, d.owner.ID)
+			manager := sessionmanager.New(sessionmanager.Deps{
+				Store: d.store, Logger: slog.New(slog.DiscardHandler),
+				Chat: unstoppableChat{d.chat()},
+			})
+			if restarted {
+				if err := manager.ReconcileStartupSafety(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var sent []domain.SessionID
+			sessions := ownerThroughManager{Manager: manager, owner: d.owner.ID, sent: &sent}
+			err := decisionMessenger{sessions: sessions}.DeliverAsPerson(context.Background(), d.owner.ID, "hello", "dent-1", time.Now())
+			if !errors.Is(err, chatsvc.ErrNoController) || !errors.Is(err, decisionsvc.ErrSessionBusy) {
+				t.Fatalf("DeliverAsPerson() = %v, want busy wrapping the chat refusal", err)
+			}
+
+			pass := d.deliverer(sessions)
+			pass(t, 0, 1)
+			pass(t, 10*time.Minute-time.Second, 1)
+			if len(sent) != 0 {
+				t.Fatalf("handed over before the limit: %v", sent)
+			}
+			pass(t, 10*time.Minute, 0)
+			pass(t, 11*time.Minute, 0)
+			d.wantDeliveredTo(t, sent, d.orchestrator.ID)
+		})
+	}
+}
+
+func TestARefusalIsNotBusyWithoutAReadableOperation(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		unreadable bool
+	}{
+		{"no operation", false},
+		{"the transition record cannot be read", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := newAnsweredDecision(t, domain.ActivityIdle)
+			deps := sessionmanager.Deps{Store: d.store, Logger: slog.New(slog.DiscardHandler), Chat: d.chat()}
+			if tc.unreadable {
+				quarantineSession(t, d.store, d.owner.ID)
+				deps.Store = unreadableTransitions{d.store}
+			}
+			messenger := decisionMessenger{sessions: sessionmanager.New(deps)}
+			err := messenger.DeliverAsPerson(context.Background(), d.owner.ID, "hello", "dent-1", time.Now())
+			if !errors.Is(err, chatsvc.ErrNoController) || errors.Is(err, decisionsvc.ErrSessionBusy) {
+				t.Fatalf("DeliverAsPerson() = %v, want the chat refusal and not busy", err)
+			}
+		})
 	}
 }
