@@ -1,12 +1,16 @@
 import { Clock, Plus, X } from "@/components/app-icons";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { apiErrorMessage } from "../../lib/api-client";
 import { cn } from "../../lib/utils";
 import type { WorkspaceSession } from "../../types/workspace";
 import { SessionOpenQuestions } from "../SessionOpenQuestions";
+import { NO_WORKER_FILTERS, workerRepositories, type WorkerFilters } from "../../lib/worker-groups";
+import { setSessionListDensity, setSessionListSort, useSessionListOptions } from "../../lib/worker-list-options";
+import { WorkerFilterMenu, WorkerViewMenu } from "../WorkerListControls";
 import { WorkspaceEntryIcon } from "../WorkspaceEntryIcon";
-import { Button } from "../ui/button";
+import { Button, GHOST_PILL_CLASS } from "../ui/button";
+import { Pressable } from "../ui/pressable";
 import { Input } from "../ui/input";
 import { Switch } from "../ui/switch";
 import { BotLookPopover } from "./BotLookPopover";
@@ -93,16 +97,16 @@ export function BotReposSection({ bot, hideTitle, grouped, capped }: { bot: BotV
 	// A repo that fails to join says so where it was added, so the list shows only a failed removal.
 	const [removeError, setRemoveError] = useState<unknown>();
 	const addTrigger = (
-		<Button type="button" variant="ghost" size="none" className={cn("flex w-full items-center justify-start rounded-none px-3 text-sm text-muted-foreground hover:bg-transparent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60", grouped ? "min-h-11.5 gap-3" : "min-h-10 gap-2.5")}>
+		<Pressable type="button" className={cn(GHOST_PILL_CLASS, "disabled:pointer-events-none disabled:opacity-50 select-none whitespace-nowrap font-normal shrink-0 flex w-full items-center justify-start rounded-none text-sm text-muted-foreground hover:bg-transparent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60", grouped ? "min-h-10 gap-3 px-(--settings-row-inset) focus-visible:ring-inset" : "min-h-10 gap-2.5 px-3")}>
 			<Plus aria-hidden="true" className="size-icon-sm shrink-0" />
 			{t("bots.repos.add")}
-		</Button>
+		</Pressable>
 	);
 	return (
 		<Section id="bot-panel-repos" title={t("bots.repos.title")} hideTitle={hideTitle}>
 			<ul className={grouped ? "settings-grouped-rows flex flex-col" : cn(CARD, "divide-y divide-border")}>
 				{shown.map((repo) => (
-					<li key={repo.id} className={cn("group flex min-w-0 items-center px-3", grouped ? "min-h-11.5 gap-3" : "min-h-10 gap-2.5")}>
+					<li key={repo.id} className={cn("group flex min-w-0 items-center", grouped ? "min-h-10 gap-3 px-(--settings-row-inset)" : "min-h-10 gap-2.5 px-3")}>
 						<WorkspaceEntryIcon kind="dir" name={repo.name} />
 						<span className="min-w-0 flex-1 truncate text-sm text-foreground" title={repo.path}>{repo.name}</span>
 						<Button
@@ -218,10 +222,16 @@ function RoutinesSection() {
  * sessions it started and its repos, each in a rounded box. The workers' PR
  * settings are in bot settings. Every field saves as it changes.
  */
-export function BotPanel({ bot, className, home, hostId }: { bot: BotView; className?: string; home?: WorkspaceSession; hostId?: string }) {
+export function BotPanel({ bot, className, home, hostId, open = true }: { bot: BotView; className?: string; home?: WorkspaceSession; hostId?: string; open?: boolean }) {
 	const { t } = useTranslation();
 	const ops = useBotOps();
 	const sessions = ops.sessions;
+	const [filters, setFilters] = useState<WorkerFilters>(NO_WORKER_FILTERS);
+	useEffect(() => {
+		if (!open) setFilters(NO_WORKER_FILTERS);
+	}, [open]);
+	const listOptions = useSessionListOptions();
+	const repositories = useMemo(() => workerRepositories((sessions.data ?? []).map((session) => ({ prs: session.prs ?? [] }))), [sessions.data]);
 	return (
 		<div className={cn("flex flex-col gap-6 p-4 pb-6", className)} data-bot-panel="">
 			<div className="flex flex-col items-center gap-1 text-center">
@@ -249,8 +259,19 @@ export function BotPanel({ bot, className, home, hostId }: { bot: BotView; class
 			<RoutinesSection />
 			{/* Only once the bot has sessions, or to say they couldn't be read. */}
 			{sessions.data?.length || sessions.failed ? (
-				<Section id="bot-panel-sessions" title={t("bots.sessions.title")}>
-					<BotSessionList />
+				<Section
+					id="bot-panel-sessions"
+					title={t("bots.sessions.title")}
+					action={
+						sessions.data?.length ? (
+							<div className="flex items-center gap-1">
+								<WorkerFilterMenu filters={filters} onFilters={setFilters} repositories={repositories} />
+								<WorkerViewMenu density={listOptions.density} onDensity={setSessionListDensity} onSort={setSessionListSort} sort={listOptions.sort} sortLabel={t("bots.sessions.sortLabel")} />
+							</div>
+						) : undefined
+					}
+				>
+					<BotSessionList filters={filters} onFilters={setFilters} />
 				</Section>
 			) : null}
 			{ops.readOnly ? null : <BotReposSection bot={bot} capped />}

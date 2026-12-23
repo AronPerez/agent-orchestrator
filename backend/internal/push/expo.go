@@ -33,7 +33,8 @@ type Message struct {
 	// an already-displayed notification on iOS.
 	CollapseID string `json:"collapseId,omitempty"`
 	// Tag replaces an already-displayed notification on Android only.
-	Tag string `json:"tag,omitempty"`
+	Tag            string `json:"tag,omitempty"`
+	MutableContent bool   `json:"mutableContent,omitempty"`
 }
 
 // Ticket is Expo's synchronous per-message result. Status is "ok" or "error";

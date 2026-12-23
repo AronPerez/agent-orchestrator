@@ -80,6 +80,7 @@ type APIDeps struct {
 	SessionSteps       controllers.SessionStepsReader
 	LatestMessages     controllers.SessionLatestMessageReader // chat rows' latest transcript line; optional
 	SessionReads       controllers.SessionReadStateStore      // reply and read positions; optional
+	Notify             func(context.Context, ports.NotificationIntent) error
 	PRs                prsvc.ActionManager
 	Reviews            reviewsvc.Manager
 	AutoReview         controllers.AutoReviewInspector
@@ -335,6 +336,7 @@ func newAPIWithLogger(cfg config.Config, deps APIDeps, log *slog.Logger) *API {
 			HostID:                   deps.HostID,
 			LatestMessages:           deps.LatestMessages,
 			ReadStates:               deps.SessionReads,
+			Notify:                   deps.Notify,
 		},
 		automations:   &controllers.AutomationsController{Svc: deps.Automations, Webhook: deps.Webhook},
 		backlog:       &controllers.BacklogController{Svc: deps.Backlog, Turns: callerTurns(deps.Sessions)},
@@ -410,7 +412,7 @@ func setupRoute(req *http.Request) bool {
 		return false
 	}
 	switch chi.RouteContext(req.Context()).RoutePattern() {
-	case "/api/v1/sessions", "/api/v1/orchestrators", "/api/v1/sessions/{sessionId}/restore",
+	case "/api/v1/sessions", "/api/v1/cloud-spawns", "/api/v1/orchestrators", "/api/v1/sessions/{sessionId}/restore",
 		// The first open of an imported chat runs Setup in its new workspace.
 		"/api/v1/sessions/{sessionId}/resume-agent",
 		// A fork spawns a session, whose Setup runs in its new worktree.

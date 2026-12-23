@@ -166,6 +166,13 @@ func TestForkUpgradeUpstreamFirst(t *testing.T) {
 
 func assertForkUpgradeSchema(t *testing.T, db *sql.DB) {
 	t.Helper()
+	var incoming int
+	if err := db.QueryRow(`SELECT count(*) FROM goose_db_version WHERE is_applied=1 AND version_id IN(20261221150535087,20261222063955221,20261223093558556)`).Scan(&incoming); err != nil || incoming != 3 {
+		t.Fatalf("incoming and newer fork migration receipts: %d %v", incoming, err)
+	}
+	if _, err := db.Exec(`SELECT cloud_origin FROM sessions; SELECT session_id, controller_generation, prompt_key FROM orchestrator_prompt_launches;`); err != nil {
+		t.Fatalf("incoming upstream schema: %v", err)
+	}
 	for i, kind := range []domain.NotificationType{domain.NotificationNeedsInput, domain.NotificationSessionStalled, domain.NotificationReadyToMerge, domain.NotificationPRMerged, domain.NotificationPRClosedUnmerged, domain.NotificationReviewCompleted, domain.NotificationReviewChangesRequested, domain.NotificationDecisionNeeded} {
 		id := fmt.Sprintf("invariant-%d", i)
 		forkMustExec(t, db, `INSERT INTO notifications(id,session_id,type,title,source_key,created_at) VALUES(?,'parent',?,'invariant',?,CURRENT_TIMESTAMP)`, id, string(kind), id)
@@ -302,7 +309,9 @@ func TestForkUpgradeMissingLowerReceipts(t *testing.T) {
  INSERT INTO notifications(id,session_id,type,title,body,created_at) VALUES('stalled','parent','session_stalled','Stalled','keep stalled',CURRENT_TIMESTAMP);
  CREATE INDEX fork_custom_notification_index ON notifications(title);
  DROP INDEX idx_messages_sender_created;
- DELETE FROM goose_db_version WHERE version_id IN(20261103045339017,20261117183702303,20261118232626352);`)
+ DROP TABLE orchestrator_prompt_launches;
+ ALTER TABLE sessions DROP COLUMN cloud_origin;
+ DELETE FROM goose_db_version WHERE version_id IN(20261103045339017,20261117183702303,20261118232626352,20261221150535087,20261222063955221);`)
 	var latest int
 	if err := db.QueryRow(`SELECT count(*) FROM goose_db_version`).Scan(&latest); err != nil {
 		t.Fatal(err)
@@ -328,8 +337,8 @@ func TestForkUpgradeMissingLowerReceipts(t *testing.T) {
 	if err := db.QueryRow(`SELECT count(*) FROM notifications WHERE id IN('decision','stalled')`).Scan(&count); err != nil || count != 2 {
 		t.Fatalf("notification data lost: %d %v", count, err)
 	}
-	if err := db.QueryRow(`SELECT count(*) FROM goose_db_version`).Scan(&count); err != nil || count != latest+3 {
-		t.Fatalf("receipts not idempotent: %d want %d %v", count, latest+3, err)
+	if err := db.QueryRow(`SELECT count(*) FROM goose_db_version`).Scan(&count); err != nil || count != latest+5 {
+		t.Fatalf("receipts not idempotent: %d want %d %v", count, latest+5, err)
 	}
 	if err := db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE name IN('fork_custom_notification_index','idx_messages_sender_created')`).Scan(&count); err != nil || count != 2 {
 		t.Fatalf("indexes lost: %d %v", count, err)

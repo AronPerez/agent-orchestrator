@@ -32,6 +32,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/modelcatalog"
 	"github.com/aoagents/agent-orchestrator/backend/internal/agentlaunch"
 	"github.com/aoagents/agent-orchestrator/backend/internal/attachmentstore"
+	"github.com/aoagents/agent-orchestrator/backend/internal/box"
 	"github.com/aoagents/agent-orchestrator/backend/internal/caller"
 	"github.com/aoagents/agent-orchestrator/backend/internal/canvas"
 	"github.com/aoagents/agent-orchestrator/backend/internal/config"
@@ -1739,6 +1740,20 @@ func (m *Manager) Spawn(ctx context.Context, cfg ports.SpawnConfig) (result doma
 	if cfg.Harness == "" {
 		return domain.SessionRecord{}, 0, 0, errors.Errorf("spawn: %w: configure project %s.agent or pass --harness", ErrMissingHarness, roleConfigName(cfg.Kind))
 	}
+	if cfg.Walled {
+		if cfg.Harness != domain.HarnessClaudeCode {
+			return domain.SessionRecord{}, 0, 0, ports.ErrWalledHarness
+		}
+		if cfg.Kind != domain.KindWorker || projectKind != domain.ProjectKindSingleRepo {
+			return domain.SessionRecord{}, 0, 0, ports.ErrWalledUnsupported
+		}
+		if err := box.Check(ctx); err != nil {
+			return domain.SessionRecord{}, 0, 0, errors.Errorf("spawn: %w", err)
+		}
+		cfg.RequestedMode = domain.SessionModeChat
+		cfg.AgentConfig.Permissions = domain.PermissionModeBypassPermissions
+		cfg.TaskPreparation, cfg.Fork = "", nil
+	}
 	releaseHarness, err := m.beginHarnessUse(cfg.Harness)
 	if err != nil {
 		return domain.SessionRecord{}, 0, 0, errors.Errorf("spawn: %w", err)
@@ -3228,7 +3243,7 @@ func (m *Manager) inheritedSpawnPermission(ctx context.Context, parent domain.Se
 	if err != nil {
 		return "", errors.Errorf("load parent conversation %s: %w", parent.ID, err)
 	}
-	mode, err := m.savedApprovalMode(ctx, conversation)
+	mode, err := m.savedApprovalMode(ctx, parent.Kind, conversation)
 	if err != nil {
 		return "", err
 	}
@@ -3545,6 +3560,7 @@ func (m *Manager) createSessionWorkspaceAt(ctx context.Context, project domain.P
 			BaseBranch:       baseBranch,
 			BaseRef:          baseRefs[filepath.Clean(project.Path)],
 			BeforeCreate:     beforeCreate,
+			Walled:           cfg.Walled,
 		}
 		if cfg.Fork != nil {
 			return m.createForkWorkspace(ctx, cfg.Fork, workspaceCfg)
@@ -9266,6 +9282,7 @@ func seedRecordWithDefault(cfg ports.SpawnConfig, projectConfig domain.ProjectCo
 		AutomationRunID:     cfg.AutomationRunID,
 		OwnerID:             cfg.AutomationOwnerID,
 		OwnerName:           cfg.AutomationOwnerName,
+		CloudOrigin:         cfg.CloudOrigin,
 		ClientRequestID:     cfg.ClientRequestID,
 		ClientRequestHash:   cfg.ClientRequestHash,
 		Kind:                cfg.Kind,
@@ -9661,6 +9678,9 @@ func (m *Manager) buildSystemPrompt(ctx context.Context, kind domain.SessionKind
 			return "", err
 		}
 		cfg.ProjectRules = rules
+		if rec.CloudOrigin != nil && rec.CloudOrigin.Walled {
+			return walledSystemPrompt(rules, userTimeZone(ctx, m.dataDir)), nil
+		}
 	default:
 		return "", nil
 	}
@@ -9764,7 +9784,8 @@ func (m *Manager) aoSkillPointer(chat bool) string {
 		pointer += "\n\n## AO Device panel\n\n" +
 			"For mobile app work, read `commands/device.md` and use `ao device open` to get an iOS Simulator or Android Emulator for this session; the user watches and taps it in the Device tab. " +
 			"Build with the project's own tools, then drive the device with the agent-device command `ao device open` prints; it is already bound to this session's device, so run it with a subcommand and nothing else. " +
-			"Do not boot simulators or emulators directly with `xcrun simctl boot` or `emulator`: a device opened outside `ao device` is invisible to the user and may belong to another session."
+			"Do not boot simulators or emulators directly with `xcrun simctl boot` or `emulator`: a device opened outside `ao device` is invisible to the user and may belong to another session. " +
+			"Do not create them either: `ao device open --own`, or `--model \"iPhone 17 Pro\"`, makes one for this session and Orchestrator deletes it after the session ends."
 	}
 	if !chat {
 		return pointer
@@ -10466,7 +10487,8 @@ func HookPATH(executable func() (string, error), getenv func(string) string, pro
 // .worktreeinclude names, then run any post-create commands. Symlinks go first
 // so the explicit project setting wins over the repository's file. Any step
 // failing aborts the spawn so a half-provisioned workspace never launches an
-// agent.
+// agent. A walled session gets neither links nor copies, because it could push
+// a file such as .env.
 func (m *Manager) provisionWorkspace(ctx context.Context, project domain.ProjectRecord, sessionID domain.SessionID, workspacePath string) error {
 	return m.provisionWorkspaceWith(ctx, project, sessionID, workspacePath, attributionFromSettings, "")
 }
@@ -10497,10 +10519,13 @@ func (m *Manager) provisionWorkspaceWith(ctx context.Context, project domain.Pro
 	} else if _, statErr := os.Lstat(filepath.Join(project.Path, ".worktreeinclude")); !errors.Is(statErr, fs.ErrNotExist) {
 		filesnapshot.InvalidatePreparedClean(workspacePath)
 	}
-	if err := applySymlinks(project.Path, workspacePath, project.Config.Symlinks); err != nil {
-		return err
+	walled := box.Root(workspacePath) != ""
+	if !walled {
+		if err := applySymlinks(project.Path, workspacePath, project.Config.Symlinks); err != nil {
+			return err
+		}
 	}
-	if project.Kind.WithDefault() != domain.ProjectKindScratch {
+	if !walled && project.Kind.WithDefault() != domain.ProjectKindScratch {
 		if err := copyWorktreeInclude(ctx, project, workspacePath, m.workspace); err != nil {
 			return err
 		}

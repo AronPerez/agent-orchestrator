@@ -4,6 +4,7 @@ import { useNavigate, useParams } from "@tanstack/react-router";
 import { LayoutDashboard, Plus } from "@/components/app-icons";
 import { useState, type ReactNode } from "react";
 import type { OpenTargetId } from "../../shared/editor-handoff";
+import { useSettings } from "../hooks/useSettings";
 import { useProjectOrchestratorAction } from "../hooks/useProjectOrchestratorAction";
 import { useIsMobile } from "../hooks/use-mobile";
 import { useEditorHandoffState, useOpenSessionTarget } from "../hooks/useEditorHandoff";
@@ -77,6 +78,7 @@ export function SessionTopbarActions({
 	// /sessions/$sessionId route still resolves its project.
 	const projectId = session?.workspaceId ?? params.projectId;
 	const project = workspaceScope?.project;
+	const { settings } = useSettings(undefined, false);
 	const orchestrator = workspaceScope?.orchestrator;
 	// A scratchpad session, local or a Cloud standalone agent, has no orchestrator or board.
 	const supportsProjectActions = !isScratchpadWorkspace(project) && projectId !== STANDALONE_WORKSPACE_ID;
@@ -130,7 +132,7 @@ export function SessionTopbarActions({
 			{session?.cloud && !hostId ? <FreeCloudChip session={session} /> : null}
 			{isOrchestrator ? <ProjectTerminationFeedback projectId={projectId} hostId={hostId} /> : null}
 			{/* A worker's way back to its orchestrator leads the row. */}
-			{!narrow && !isOrchestrator && supportsProjectActions ? (
+			{!narrow && !isOrchestrator && supportsProjectActions && settings?.orchestratorMode !== "v2" ? (
 				<Tooltip>
 					<TooltipTrigger asChild>
 						<span className="inline-flex" style={noDragStyle}>

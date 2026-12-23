@@ -69,6 +69,7 @@ export function PageTopbarSurface({ children, notifications = false }: { childre
 	return (
 		<TopbarTrailingActionsContext.Provider value={notifications && !settingsOpen ? actionsHost : null}>
 			<div className={cn("center-panel-surface relative", (revamp ? hasControls : notifications) && "has-topbar-controls")} ref={surfaceRef}>
+				{dragStyle ? <div aria-hidden="true" className="panel-topbar-drag-band" data-testid="panel-topbar-drag-band" style={dragStyle} /> : null}
 				{children}
 				{/* MUST follow the page in the DOM: Electron builds the macOS window-drag
 				    region in document order, so a no-drag group placed before the page
@@ -210,10 +211,10 @@ export function SessionTabsTopbar({
 		<PageTopbarFrame className={cn("items-stretch bg-sidebar", className)}>
 			<div className="session-topbar-surface flex min-w-0 flex-1" data-testid="session-workspace-topbar">
 				<div
-					className={cn("flex min-w-0 shrink items-stretch", clearanceClassName)}
+					className={cn("flex min-w-0 shrink items-stretch w-(--terminal-region-width)", clearanceClassName)}
 					data-testid="session-terminal-region"
 					ref={clearanceRef}
-					style={{ width: regionWidth }}
+					style={{ "--terminal-region-width": typeof regionWidth === "number" ? `${regionWidth}px` : regionWidth } as CSSProperties}
 				>
 					{leading}
 					{tabs}

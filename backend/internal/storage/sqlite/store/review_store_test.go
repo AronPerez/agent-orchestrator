@@ -1020,7 +1020,7 @@ func TestStoppedQueuedReviewTurnsFailOnlyTheirPasses(t *testing.T) {
 		cancel func(context.Context, *store.Store, string, time.Time) error
 	}{
 		{name: "stop with a running turn", cancel: func(ctx context.Context, s *store.Store, conversation string, cutoff time.Time) error {
-			return s.CancelQueuedTurns(ctx, conversation, cutoff, cutoff)
+			return s.CancelQueuedTurns(ctx, conversation, cutoff, cutoff, "")
 		}},
 		{name: "stop with nothing running", cancel: func(ctx context.Context, s *store.Store, conversation string, cutoff time.Time) error {
 			_, err := s.DropQueuedTurns(ctx, conversation, cutoff, cutoff)

@@ -37,6 +37,9 @@ const (
 	NotificationTurnFinished NotificationType = "turn_finished"
 )
 
+// NeedsInputBody is a needs_input notification's body when the question is not known.
+const NeedsInputBody = "Your agent is waiting on you to continue."
+
 // Valid reports whether t is one of the v1 notification kinds.
 func (t NotificationType) Valid() bool {
 	switch t {
