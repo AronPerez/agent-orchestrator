@@ -18,7 +18,7 @@ import { LOCAL_HOST } from "../lib/hosts";
 import { useSessionLinkNavigation } from "../lib/use-session-link-navigation";
 import { DecisionCallActions, decisionAcceptsAnswer } from "./DecisionCallActions";
 import { DecisionOptionGrid } from "./DecisionOptionGrid";
-import { decisionMachineHost, DecisionSessionChip, DecisionText, shortSessionName } from "./DecisionReference";
+import { decisionMachineHost, DecisionSessionChip, DecisionText, shortSessionName, useLinkedTitlesLoading } from "./DecisionReference";
 import { DecisionRequestDetails } from "./DecisionRequestDetails";
 import { decisionAnswerStands, DecisionContinueButton, DecisionSavedCard, savedDeliveryText } from "./DecisionSavedCard";
 import { DecisionSupportingMaterial, useLaterDecisions } from "./DecisionSupportingMaterial";
@@ -196,6 +196,7 @@ const DECISION_OPEN_STATES = new Set<string>(["needs_you", "in_progress", "decid
 
 /** A context longer than this, or written in paragraphs, starts cut to its first lines so the choices stay in view. */
 const LONG_CONTEXT = 280;
+const TITLE_WAIT_MS = 1000;
 
 function ResultEvidence({ projectId, sessionId, path }: { projectId: string; sessionId: string; path: string }) {
 	const { t } = useTranslation();
@@ -224,15 +225,27 @@ function ResultRows({ call, machine, currentId }: { call: DecisionCall; machine:
 }
 
 /** The context, cut to three lines when long. Details appears only while lines are really hidden at this width. */
-function DecisionContext({ text, parts, machine, open, onOpenChange }: { text: string; parts: readonly DecisionTextPart[]; machine: DecisionMachine; open: boolean; onOpenChange: (open: boolean) => void }) {
+function DecisionContext({ callId, text, parts, machine, open, onOpenChange, waitOver, onWaitOver }: { callId: string; text: string; parts: readonly DecisionTextPart[]; machine: DecisionMachine; open: boolean; onOpenChange: (open: boolean) => void; waitOver: boolean; onWaitOver: (callId: string) => void }) {
 	const { t } = useTranslation();
 	const id = useId();
 	const body = useRef<HTMLDivElement>(null);
 	const [cut, setCut] = useState(false);
 	const long = text.length > LONG_CONTEXT || text.trim().includes("\n\n");
+	// A raw address is longer than its title, so lines are not measured until the titles are in, for at most a second.
+	const loading = useLinkedTitlesLoading(parts);
+	const waiting = !waitOver && loading && !open;
+	useEffect(() => {
+		if (waitOver || !loading) return;
+		if (open) {
+			onWaitOver(callId);
+			return;
+		}
+		const timer = setTimeout(() => onWaitOver(callId), TITLE_WAIT_MS);
+		return () => clearTimeout(timer);
+	}, [callId, waitOver, loading, open, onWaitOver]);
 	useLayoutEffect(() => {
 		const element = body.current;
-		if (!element || !long) return;
+		if (!element || !long || waiting) return;
 		const measure = () => {
 			// Measured as if closed, so an open context also notices when it would fit.
 			element.classList.add("line-clamp-3");
@@ -249,7 +262,7 @@ function DecisionContext({ text, parts, machine, open, onOpenChange }: { text: s
 			resized.disconnect();
 			rewritten.disconnect();
 		};
-	}, [text, long, open]);
+	}, [text, long, open, waiting]);
 	return (
 		<div className="flex flex-col items-start gap-1">
 			<div ref={body} id={id} className={cn("w-full min-w-0", long && !open && "line-clamp-3")}>
@@ -293,6 +306,8 @@ function DecisionCallDetail({ call, history, layout, position, onRecheck, onAnsw
 	const [detailsOpen, setDetailsOpen] = useState(false);
 	// Held here because the review takes the context off the page and Back brings it back.
 	const [openContext, setOpenContext] = useState<string>();
+	// Held here too, so Back does not start the wait for linked titles again.
+	const [waitedContext, setWaitedContext] = useState<string>();
 	const exactTime = useExactTime();
 	const sync = useQuery({ queryKey: decisionSyncKey(), queryFn: ({ signal }) => fetchDecisionSyncStatus(signal) });
 	const syncStatus = Array.isArray(sync.data?.peers) ? sync.data : undefined;
@@ -343,7 +358,7 @@ function DecisionCallDetail({ call, history, layout, position, onRecheck, onAnsw
 	const impacted = affected?.some((session) => session.id !== call.ownerSessionId) ? affected : undefined;
 	const context = call.context || impacted || call.result || call.delivery === "outdated" ? (
 		<div className="relative flex flex-col gap-3">
-			{call.context ? <DecisionContext key={call.id} text={call.context} parts={contextParts} machine={machine} open={openContext === call.id} onOpenChange={(open) => setOpenContext(open ? call.id : undefined)} /> : null}
+			{call.context ? <DecisionContext key={call.id} callId={call.id} waitOver={waitedContext === call.id} onWaitOver={setWaitedContext} text={call.context} parts={contextParts} machine={machine} open={openContext === call.id} onOpenChange={(open) => setOpenContext(open ? call.id : undefined)} /> : null}
 			{call.delivery === "outdated" ? <p className="border-l-2 border-border pl-3 text-control text-muted-foreground">{t("decisions.result.answered", { choice: call.chosenLabel || call.options[(call.option ?? 0) - 1]?.label || "" })}</p> : null}
 			{call.result ? <ResultRows call={call} machine={machine} currentId={currentResultId} /> : null}
 			{impacted ? <p className={cn("text-xs whitespace-nowrap text-muted-foreground", call.context && "absolute top-full")}>{t("decisions.sessionsAffected", { count: impacted.length })}</p> : null}
@@ -429,7 +444,7 @@ function DecisionCallDetail({ call, history, layout, position, onRecheck, onAnsw
 							{onward ? <div className="flex"><DecisionContinueButton onward={onward} /></div> : null}
 						</div>
 					) : null}
-					{showsSaved && call.state === "done" && call.context ? <DecisionContext key={call.id} text={call.context} parts={contextParts} machine={machine} open={openContext === call.id} onOpenChange={(open) => setOpenContext(open ? call.id : undefined)} /> : null}
+					{showsSaved && call.state === "done" && call.context ? <DecisionContext key={call.id} callId={call.id} waitOver={waitedContext === call.id} onWaitOver={setWaitedContext} text={call.context} parts={contextParts} machine={machine} open={openContext === call.id} onOpenChange={(open) => setOpenContext(open ? call.id : undefined)} /> : null}
 					{showsSaved || decisionAcceptsAnswer(call) || call.options.length === 0 ? null : (
 						<DecisionOptionGrid options={call.options} chosen={call.choice === "option" ? call.option ?? undefined : undefined} recommendWhy={call.recommendWhy} />
 					)}

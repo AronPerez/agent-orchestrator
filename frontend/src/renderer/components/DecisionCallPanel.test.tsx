@@ -1974,6 +1974,148 @@ describe("DecisionCallPanel", () => {
 			expect(text).not.toHaveClass("line-clamp-3");
 		});
 
+		describe("while linked titles load", () => {
+			const settle = (ms = 10) => act(() => vi.advanceTimersByTimeAsync(ms));
+			const details = () => screen.queryByRole("button", { name: "Details" });
+
+			/** Renders a context whose raw addresses are cut and whose loaded titles fit; each title waits for its release. */
+			async function renderLinked(ids: string[], client?: QueryClient) {
+				vi.useFakeTimers();
+				onTestFinished(() => void vi.useRealTimers());
+				const height = vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) {
+					return this.textContent?.includes("ao://decisions/") ? 96 : 0;
+				});
+				onTestFinished(() => height.mockRestore());
+				const asked = { ...waiting, context: `The board stays either way.\n\nThis follows ${ids.map((id) => `ao://decisions/${id}`).join(" and ")} and only changes the link.` };
+				const release = new Map<string, { resolve: () => void; reject: (error: Error) => void }>();
+				const held = new Map(ids.map((id) => [id, new Promise<void>((resolve, reject) => release.set(id, { resolve, reject }))]));
+				serve(asked);
+				const served = getMock.getMockImplementation()!;
+				getMock.mockImplementation(async (path: string, options?: { params?: { path?: { id?: string } } }) => {
+					const id = options?.params?.path?.id ?? "";
+					if (!held.has(id)) return served(path, options);
+					await held.get(id);
+					return { data: { call: { ...call, id, link: `ao://decisions/${id}`, title: `Title of ${id}` }, history: [] }, response: { status: 200 } };
+				});
+				// Also sees a button that is added and taken away again before the next assertion.
+				let shown = false;
+				const note = (records: MutationRecord[]) => {
+					for (const node of records.flatMap((record) => [...record.addedNodes, ...record.removedNodes])) {
+						if (!(node instanceof Element)) continue;
+						if ([node, ...node.querySelectorAll("button")].some((element) => element.tagName === "BUTTON" && element.textContent === "Details")) shown = true;
+					}
+				};
+				const observer = new MutationObserver(note);
+				observer.observe(document.body, { childList: true, subtree: true });
+				onTestFinished(() => observer.disconnect());
+				const view = renderPanel("dec_1", undefined, client, undefined, { reviewFirstAnswer: true });
+				await settle();
+				return {
+					view,
+					context: screen.getByText(/The board stays either way\./).closest("p")!,
+					arrive: async (id: string) => {
+						release.get(id)!.resolve();
+						await settle();
+					},
+					fail: async (id: string) => {
+						release.get(id)!.reject(new Error("offline"));
+						await settle();
+					},
+					hang: (id: string) => held.set(id, new Promise(() => {})),
+					everShown: () => {
+						note(observer.takeRecords());
+						return shown;
+					},
+				};
+			}
+
+			it("never shows Details when the raw address is cut and the title fits", async () => {
+				const { context, arrive, everShown } = await renderLinked(["dec_7"]);
+				expect(context).toHaveTextContent("ao://decisions/dec_7");
+				await arrive("dec_7");
+				expect(context).toHaveTextContent("Title of dec_7");
+				await settle(2000);
+				expect(everShown()).toBe(false);
+			});
+
+			it("never shows Details between the first and the second of two titles", async () => {
+				const { context, arrive, everShown } = await renderLinked(["dec_7", "dec_8"]);
+				await arrive("dec_7");
+				expect(context).toHaveTextContent("Title of dec_7");
+				expect(context).toHaveTextContent("ao://decisions/dec_8");
+				await settle(500);
+				await arrive("dec_8");
+				expect(context).toHaveTextContent("Title of dec_8");
+				expect(everShown()).toBe(false);
+			});
+
+			it("offers Details after one second when a title is still loading", async () => {
+				const { arrive } = await renderLinked(["dec_7"]);
+				await settle(980);
+				expect(details()).not.toBeInTheDocument();
+				await settle(30);
+				expect(details()).toHaveAttribute("aria-expanded", "false");
+				await arrive("dec_7");
+				expect(details()).not.toBeInTheDocument();
+			});
+
+			it("does not wait for a lookup that has already ended", async () => {
+				const client = new QueryClient();
+				client.setQueryData(decisionKeys.detail("dec_7"), null);
+				await renderLinked(["dec_7"], client);
+				expect(details()).toBeInTheDocument();
+			});
+
+			it("waits again for the next decision's titles", async () => {
+				const { view, arrive, hang, everShown } = await renderLinked(["dec_7"]);
+				await arrive("dec_7");
+				const next = { ...waiting, id: "dec_2", context: "The board stays either way.\n\nThis follows ao://decisions/dec_9 and only changes the link." };
+				view.client.setQueryData(decisionKeys.detail("dec_2"), { call: next, history });
+				hang("dec_9");
+				const linked = getMock.getMockImplementation()!;
+				getMock.mockImplementation((path: string, options?: { params?: { path?: { id?: string } } }) =>
+					options?.params?.path?.id === "dec_2" ? Promise.resolve({ data: { call: next, history }, response: { status: 200 } }) : linked(path, options));
+				view.rerender(<QueryClientProvider client={view.client}><TooltipProvider><DecisionCallPanel callId="dec_2" onClose={view.onClose} reviewFirstAnswer /></TooltipProvider></QueryClientProvider>);
+				await settle();
+				expect(screen.getByText(/The board stays either way\./).closest("p")).toHaveTextContent("ao://decisions/dec_9");
+				expect(everShown()).toBe(false);
+			});
+
+			it("offers Details once the lookup fails and keeps it through a later read", async () => {
+				const client = new QueryClient({ defaultOptions: { queries: { retryDelay: 0 } } });
+				const { context, fail, hang, everShown } = await renderLinked(["dec_7"], client);
+				expect(everShown()).toBe(false);
+				await fail("dec_7");
+				expect(context).toHaveTextContent("ao://decisions/dec_7");
+				expect(details()).toBeInTheDocument();
+
+				hang("dec_7");
+				await act(async () => void client.refetchQueries({ queryKey: decisionKeys.detail("dec_7") }));
+				await settle(2000);
+				expect(details()).toBeInTheDocument();
+				fireEvent.click(screen.getByRole("button", { name: "Review Per-tenant API keys" }));
+				fireEvent.click(screen.getByRole("button", { name: "Back to choices" }));
+				expect(details()).toBeInTheDocument();
+			});
+
+			it("keeps the button through a review, closed or open, while a title still loads", async () => {
+				await renderLinked(["dec_7"]);
+				await settle(1000);
+				const reviewAndBack = () => {
+					fireEvent.click(screen.getByRole("button", { name: "Review Per-tenant API keys" }));
+					expect(details()).not.toBeInTheDocument();
+					fireEvent.click(screen.getByRole("button", { name: "Back to choices" }));
+				};
+				reviewAndBack();
+				expect(details()).toHaveAttribute("aria-expanded", "false");
+				fireEvent.click(details()!);
+				reviewAndBack();
+				expect(details()).toHaveAttribute("aria-expanded", "true");
+				fireEvent.click(details()!);
+				expect(details()).toHaveAttribute("aria-expanded", "false");
+			});
+		});
+
 		it("names the session and machine in the review only while the details above it are folded", async () => {
 			serveWithSync(waiting, []);
 			review();

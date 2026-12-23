@@ -1,6 +1,8 @@
+import { useQueries, useQueryClient } from "@tanstack/react-query";
 import type { MouseEvent, ReactNode } from "react";
 import { FileText, MessageSquare, SquareTerminal } from "@/components/app-icons";
-import { useDecisionDetail } from "../hooks/useDecisionInbox";
+import { decisionDetailQuery, useDecisionDetail } from "../hooks/useDecisionInbox";
+import { decisionAnswerGuard } from "../lib/decision-answer-guard";
 import { useDecisionLeave } from "../lib/decision-leave";
 import type { DecisionTextPart } from "../lib/decision-references";
 import { decisionSessionTarget, type DecisionMachine } from "../lib/decision-session-target";
@@ -80,6 +82,16 @@ function DecisionChip({ part }: { part: Extract<DecisionTextPart, { kind: "decis
 			<span className="truncate">{call?.title ?? part.text}</span>
 		</AppLink>
 	);
+}
+
+/** True while the first lookup of any linked call's title is running. It watches the chips' queries and never fetches. */
+export function useLinkedTitlesLoading(parts: readonly DecisionTextPart[]): boolean {
+	const guard = decisionAnswerGuard(useQueryClient());
+	const callIds = new Set(parts.flatMap((part) => (part.kind === "decision" ? [part.callId] : [])));
+	return useQueries({
+		queries: [...callIds].map((callId) => ({ ...decisionDetailQuery(guard, callId), enabled: false })),
+		combine: (lookups) => lookups.some((lookup) => !lookup.isFetched),
+	});
 }
 
 /** One thing a call's text names, drawn in place of the writer's words. */
