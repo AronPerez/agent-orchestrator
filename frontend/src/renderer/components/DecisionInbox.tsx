@@ -3,6 +3,7 @@ import { useId, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import type { DecisionAnswerHold } from "../lib/decision-answer-guard";
 import { decisionOptionRequiresNote, type DecisionInboxAnswer, type DecisionInboxEntry } from "../lib/decision-inbox";
+import { clearDecisionNotes, readDecisionNotes, writeDecisionNote } from "../lib/decision-note-drafts";
 import { cn } from "../lib/utils";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -68,6 +69,9 @@ export function DecisionInbox({
 			) : null}
 			{entries.map((entry) => {
 				const { call } = entry;
+				const noteKey = JSON.stringify([call.id, call.hostId, call.state, call.standingEntryId, call.title, call.context, call.options, call.reference]);
+				const savedNote = readDecisionNotes(call, "bell").answer ?? "";
+				const currentNote = notes[noteKey] ?? savedNote;
 				const callKey = `${entry.sourceHostId}:${call.id}`;
 				const callPending = sameCall(entry, pending);
 				const error = sameCall(entry, answerError) ? answerError?.message : undefined;
@@ -77,7 +81,7 @@ export function DecisionInbox({
 				const disabled = Boolean(pending) || hold !== undefined;
 				// A call this computer can open shows short, with Open for the rest.
 				// A card that holds unsent text stays full, so the text stays where it was typed; it turns short once empty.
-				const openShort = canOpen?.(entry) && !notes[call.id]?.trim() ? onOpen : undefined;
+				const openShort = canOpen?.(entry) && !currentNote.trim() ? onOpen : undefined;
 				return (
 					<article
 						className={cn("border-t border-border px-3 py-3 first:border-t-0", unread && "bg-interactive-hover")}
@@ -106,7 +110,7 @@ export function DecisionInbox({
 								const describedBy = [option.consequence ? descriptionId : undefined, reasonId].filter(Boolean).join(" ") || undefined;
 								const noteId = `${descriptionId}-note`;
 								const requiresNote = decisionOptionRequiresNote(call, optionNumber);
-								const note = notes[call.id] ?? "";
+								const note = currentNote;
 								return (
 									<div className="min-w-0" key={`${call.id}:${optionNumber}`}>
 										{requiresNote ? (
@@ -114,7 +118,7 @@ export function DecisionInbox({
 												onSubmit={(event) => {
 													event.preventDefault();
 													const trimmedNote = note.trim();
-													if (trimmedNote) onAnswer(entry, optionNumber, trimmedNote);
+													if (trimmedNote) { clearDecisionNotes(call, "bell"); onAnswer(entry, optionNumber, trimmedNote); }
 												}}
 											>
 												<MutedLabel size="caption" className="mb-1.5" htmlFor={noteId}>{t("workbench.changes")}</MutedLabel>
@@ -122,7 +126,7 @@ export function DecisionInbox({
 													autoComplete="off"
 													disabled={disabled}
 													id={noteId}
-													onChange={(event) => setNotes((current) => ({ ...current, [call.id]: event.target.value }))}
+													onChange={(event) => { writeDecisionNote(call, "bell", "answer", event.target.value); setNotes((current) => ({ ...current, [noteKey]: event.target.value })); }}
 													value={note}
 												/>
 												<Button
@@ -142,7 +146,7 @@ export function DecisionInbox({
 												aria-describedby={describedBy}
 												className="w-full min-w-0 justify-start"
 												disabled={disabled}
-												onClick={() => onAnswer(entry, optionNumber)}
+												onClick={() => { clearDecisionNotes(call, "bell"); onAnswer(entry, optionNumber); }}
 												size="sm"
 												type="button"
 												variant={option.recommended ? "accent" : "secondary"}
