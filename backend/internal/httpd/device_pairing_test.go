@@ -327,7 +327,16 @@ func (m coordinationProjectManager) List(context.Context) ([]projectsvc.Summary,
 }
 
 func (m coordinationProjectManager) Get(context.Context, domain.ProjectID) (projectsvc.GetResult, error) {
-	return projectsvc.GetResult{Status: "ok", Project: m.project}, nil
+	project := *m.project
+	if project.Config != nil {
+		cfg := *project.Config
+		cfg.Env = make(map[string]string, len(project.Config.Env))
+		for name := range project.Config.Env {
+			cfg.Env[name] = projectsvc.RedactedEnvValue
+		}
+		project.Config = &cfg
+	}
+	return projectsvc.GetResult{Status: "ok", Project: &project}, nil
 }
 
 func TestCoordinationProjectDetailIsASecretFreeProjection(t *testing.T) {
@@ -398,12 +407,11 @@ func TestCoordinationProjectDetailIsASecretFreeProjection(t *testing.T) {
 		t.Fatalf("coordination project summary = %v", listed)
 	}
 
-	// The HTTP projection must not mutate the service object or change the full
-	// response returned to ordinary app credentials.
+	// The HTTP projection must not mutate the service object or hide other settings from ordinary credentials.
 	status, full := host.remote(http.MethodGet, "/api/v1/projects/p1", "secret12", nil)
 	fullJSON, _ := json.Marshal(full)
-	if status != http.StatusOK || !strings.Contains(string(fullJSON), "env-secret") || project.Config.Env["GITHUB_TOKEN"] != "env-secret" {
-		t.Fatalf("full project detail was redacted or mutated: status=%d body=%s project=%+v", status, fullJSON, project)
+	if status != http.StatusOK || !strings.Contains(string(fullJSON), "GITHUB_TOKEN") || !strings.Contains(string(fullJSON), projectsvc.RedactedEnvValue) || strings.Contains(string(fullJSON), "env-secret") || project.Config.Env["GITHUB_TOKEN"] != "env-secret" {
+		t.Fatalf("full project detail was incorrectly redacted or mutated: status=%d", status)
 	}
 	status, fullList := host.remote(http.MethodGet, "/api/v1/projects", "secret12", nil)
 	fullListJSON, _ := json.Marshal(fullList)

@@ -33486,12 +33486,17 @@ components:
       type: object
     CoordinationListProjectsResponse:
       properties:
+        environmentValuesWriteOnly:
+          description: Saved project and workspace repository environment values are
+            write-only.
+          type: boolean
         projects:
           items:
             $ref: '#/components/schemas/CoordinationProjectSummary'
           type: array
       required:
       - projects
+      - environmentValuesWriteOnly
       type: object
     CoordinationProjectSummary:
       properties:
@@ -37033,12 +37038,17 @@ components:
       type: object
     ListProjectsResponse:
       properties:
+        environmentValuesWriteOnly:
+          description: Saved project and workspace repository environment values are
+            write-only.
+          type: boolean
         projects:
           items:
             $ref: '#/components/schemas/ProjectSummary'
           type: array
       required:
       - projects
+      - environmentValuesWriteOnly
       type: object
     ListProviderKeysResponse:
       properties:
@@ -42678,6 +42688,18 @@ components:
           type: string
         config:
           $ref: '#/components/schemas/ProjectConfig'
+        renameEnv:
+          additionalProperties:
+            type: string
+          description: Map new names to old names to retain saved values; omit old
+            names from env.
+          type: object
+        replaceEnv:
+          description: Names whose supplied values replace saved values even when
+            equal to [REDACTED].
+          items:
+            type: string
+          type: array
       required:
       - config
       type: object
@@ -44949,6 +44971,18 @@ components:
       type: object
     UpdateProjectRepoInput:
       properties:
+        renameEnv:
+          additionalProperties:
+            type: string
+          description: Map new names to old names to retain saved values; omit old
+            names from env.
+          type: object
+        replaceEnv:
+          description: Names whose supplied values replace saved values even when
+            equal to [REDACTED].
+          items:
+            type: string
+          type: array
         setup:
           $ref: '#/components/schemas/WorkspaceRepoSetup'
       required:
@@ -44964,6 +44998,18 @@ components:
           maxLength: 100
           minLength: 1
           type: string
+        renameEnv:
+          additionalProperties:
+            type: string
+          description: Map new names to old names to retain saved values; omit old
+            names from env.
+          type: object
+        replaceEnv:
+          description: Names whose supplied values replace saved values even when
+            equal to [REDACTED].
+          items:
+            type: string
+          type: array
       required:
       - displayName
       - config

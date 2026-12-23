@@ -24,6 +24,7 @@ import (
 	"strings"
 
 	"testing"
+	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/config"
 
@@ -73,6 +74,106 @@ func TestProjectsAPI_GetEmptyResultIs500(t *testing.T) {
 
 	assertErrorCode(t, body, status, http.StatusInternalServerError, "INTERNAL_ERROR")
 
+}
+
+func TestProjectsAPI_EnvironmentValuesAreWriteOnly(t *testing.T) {
+	ctx := context.Background()
+	store, err := sqlitetest.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if err := store.UpsertProject(ctx, domain.ProjectRecord{
+		ID: "scratch", Path: t.TempDir(), DisplayName: "Scratch", RegisteredAt: time.Now().UTC(), Kind: domain.ProjectKindScratch,
+		Config: domain.ProjectConfig{Env: map[string]string{"SYNTHETIC_VALUE": "violet-orchard-7341"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	srv := httptest.NewServer(httpd.NewRouterWithControl(config.Config{}, log, nil, httpd.APIDeps{Projects: projectsvc.New(store)}, httpd.ControlDeps{}))
+	t.Cleanup(srv.Close)
+	body, status, _ := doRequest(t, srv, "GET", "/api/v1/projects", "")
+	if status != http.StatusOK || !strings.Contains(string(body), `"environmentValuesWriteOnly":true`) || strings.Contains(string(body), "violet") || strings.Contains(string(body), "orchard") || strings.Contains(string(body), "7341") {
+		t.Fatal("project list did not advertise write-only values or contained a saved value")
+	}
+	for _, tc := range []struct{ method, path, request string }{
+		{"GET", "/api/v1/projects/scratch", ""},
+		{"PUT", "/api/v1/projects/scratch", `{"displayName":"Scratch","config":{"env":{"SYNTHETIC_VALUE":"[REDACTED]"}}}`},
+		{"PUT", "/api/v1/projects/scratch/config", `{"config":{"env":{"SYNTHETIC_VALUE":"[REDACTED]"}}}`},
+		{"PATCH", "/api/v1/projects/scratch/instructions", `{"agentRules":"example"}`},
+		{"PATCH", "/api/v1/projects/scratch/permissions", `{"permissions":"default"}`},
+	} {
+		body, status, _ := doRequest(t, srv, tc.method, tc.path, tc.request)
+		response := string(body)
+		if status != http.StatusOK || !strings.Contains(response, "SYNTHETIC_VALUE") || !strings.Contains(response, "[REDACTED]") || strings.Contains(response, "violet") || strings.Contains(response, "orchard") || strings.Contains(response, "7341") {
+			t.Fatalf("%s %s did not return a masked environment, status %d", tc.method, tc.path, status)
+		}
+	}
+	row, ok, err := store.GetProject(ctx, "scratch")
+	if err != nil || !ok || row.Config.Env["SYNTHETIC_VALUE"] != "violet-orchard-7341" {
+		t.Fatal("HTTP round trips changed the saved value")
+	}
+	body, status, _ = doRequest(t, srv, "PUT", "/api/v1/projects/scratch", `{"displayName":"Scratch","config":{"env":{"SYNTHETIC_VALUE":"[REDACTED]","MISSING":"[REDACTED]"}}}`)
+	assertErrorCode(t, body, status, http.StatusConflict, "PROJECT_CONFIG_CHANGED")
+	row, ok, err = store.GetProject(ctx, "scratch")
+	if err != nil || !ok || len(row.Config.Env) != 1 || row.Config.Env["SYNTHETIC_VALUE"] != "violet-orchard-7341" {
+		t.Fatal("orphaned placeholder changed the project over HTTP")
+	}
+}
+
+func TestProjectsAPI_WorkspaceRepositoryEnvIsWriteOnly(t *testing.T) {
+	ctx := context.Background()
+	store, err := sqlitetest.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	now := time.Now().UTC()
+	row := domain.ProjectRecord{ID: "multi", Path: t.TempDir(), DisplayName: "Multi", Kind: domain.ProjectKindWorkspace, RegisteredAt: now, Config: domain.ProjectConfig{DefaultBranch: "main"}}
+	repos := []domain.WorkspaceRepoRecord{{Name: "api", RelativePath: "api", RegisteredAt: now, Setup: domain.WorkspaceRepoSetup{Env: map[string]string{"SYNTHETIC_VALUE": "violet-orchard-7341"}}}}
+	if err := store.UpsertWorkspaceProject(ctx, row, repos); err != nil {
+		t.Fatal(err)
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	srv := httptest.NewServer(httpd.NewRouterWithControl(config.Config{}, log, nil, httpd.APIDeps{Projects: projectsvc.New(store)}, httpd.ControlDeps{}))
+	t.Cleanup(srv.Close)
+	for _, tc := range []struct{ request, code string }{
+		{`{"setup":{},"unknown":true}`, "INVALID_JSON"},
+		{`{"replaceEnv":["SYNTHETIC_VALUE"]}`, "REPO_SETUP_REQUIRED"},
+	} {
+		body, status, _ := doRequest(t, srv, "PATCH", "/api/v1/projects/multi/repos/api", tc.request)
+		assertErrorCode(t, body, status, http.StatusBadRequest, tc.code)
+	}
+	for _, tc := range []struct{ method, path, request string }{
+		{"GET", "/api/v1/projects/multi", ""},
+		{"GET", "/api/v1/projects/multi/repos", ""},
+		{"PATCH", "/api/v1/projects/multi/repos/api", `{"setup":{"env":{"SYNTHETIC_VALUE":"[REDACTED]"}}}`},
+	} {
+		body, status, _ := doRequest(t, srv, tc.method, tc.path, tc.request)
+		response := string(body)
+		if status != http.StatusOK || !strings.Contains(response, "SYNTHETIC_VALUE") || !strings.Contains(response, "[REDACTED]") || strings.Contains(response, "violet") || strings.Contains(response, "orchard") || strings.Contains(response, "7341") {
+			t.Fatalf("%s %s did not return a masked repository environment, status %d", tc.method, tc.path, status)
+		}
+	}
+	stored, err := store.ListWorkspaceRepos(ctx, "multi")
+	if err != nil || len(stored) != 1 || stored[0].Setup.Env["SYNTHETIC_VALUE"] != "violet-orchard-7341" {
+		t.Fatal("repository HTTP round trip changed the saved value")
+	}
+	body, status, _ := doRequest(t, srv, "PATCH", "/api/v1/projects/multi/repos/api", `{"setup":{"env":{"RENAMED":"[REDACTED]","LITERAL":"[REDACTED]"}},"renameEnv":{"RENAMED":"SYNTHETIC_VALUE"},"replaceEnv":["LITERAL"]}`)
+	response := string(body)
+	if status != http.StatusOK || !strings.Contains(response, "RENAMED") || !strings.Contains(response, "LITERAL") || !strings.Contains(response, "[REDACTED]") || strings.Contains(response, "violet") || strings.Contains(response, "orchard") || strings.Contains(response, "7341") {
+		t.Fatalf("repository rename and literal replacement response was not masked, status %d", status)
+	}
+	stored, err = store.ListWorkspaceRepos(ctx, "multi")
+	if err != nil || len(stored) != 1 || stored[0].Setup.Env["RENAMED"] != "violet-orchard-7341" || stored[0].Setup.Env["LITERAL"] != "[REDACTED]" || len(stored[0].Setup.Env) != 2 {
+		t.Fatal("repository rename or explicit literal replacement was not persisted")
+	}
+	body, status, _ = doRequest(t, srv, "PATCH", "/api/v1/projects/multi/repos/api", `{"setup":{"env":{"RENAMED":"[REDACTED]","GONE":"[REDACTED]"}}}`)
+	assertErrorCode(t, body, status, http.StatusConflict, "PROJECT_CONFIG_CHANGED")
+	stored, err = store.ListWorkspaceRepos(ctx, "multi")
+	if err != nil || len(stored) != 1 || len(stored[0].Setup.Env) != 2 || stored[0].Setup.Env["RENAMED"] != "violet-orchard-7341" || stored[0].Setup.Env["LITERAL"] != "[REDACTED]" {
+		t.Fatal("orphaned placeholder changed the repository over HTTP")
+	}
 }
 
 func newTestServer(t *testing.T) *httptest.Server {
@@ -772,17 +873,17 @@ func TestProjectsAPI_SetInstructions(t *testing.T) {
 	if status != http.StatusCreated {
 		t.Fatalf("create %d %s", status, body)
 	}
-	body, status, _ = doRequest(t, srv, "PUT", "/api/v1/projects/instructions/config", `{"config":{"env":{"KEEP":"1"},"agentRules":"old worker","orchestratorRules":"old orch"}}`)
+	_, status, _ = doRequest(t, srv, "PUT", "/api/v1/projects/instructions/config", `{"config":{"env":{"KEEP":"quiet-fern-6197"},"agentRules":"old worker","orchestratorRules":"old orch"}}`)
 	if status != http.StatusOK {
-		t.Fatalf("seed config %d %s", status, body)
+		t.Fatalf("seed config status %d", status)
 	}
 	body, status, _ = doRequest(t, srv, "PATCH", "/api/v1/projects/instructions/instructions", `{"agentRules":"new worker"}`)
-	if status != http.StatusOK || !strings.Contains(string(body), `"agentRules":"new worker"`) || !strings.Contains(string(body), `"orchestratorRules":"old orch"`) || !strings.Contains(string(body), `"KEEP":"1"`) {
-		t.Fatalf("patch worker %d %s", status, body)
+	if status != http.StatusOK || !strings.Contains(string(body), `"agentRules":"new worker"`) || !strings.Contains(string(body), `"orchestratorRules":"old orch"`) || !strings.Contains(string(body), `"KEEP":"[REDACTED]"`) || strings.Contains(string(body), "quiet-fern-6197") {
+		t.Fatalf("patch worker status or response mismatch: %d", status)
 	}
 	body, status, _ = doRequest(t, srv, "PATCH", "/api/v1/projects/instructions/instructions", `{"orchestratorRules":""}`)
-	if status != http.StatusOK || strings.Contains(string(body), `"orchestratorRules"`) || !strings.Contains(string(body), `"agentRules":"new worker"`) || !strings.Contains(string(body), `"KEEP":"1"`) {
-		t.Fatalf("clear orch %d %s", status, body)
+	if status != http.StatusOK || strings.Contains(string(body), `"orchestratorRules"`) || !strings.Contains(string(body), `"agentRules":"new worker"`) || !strings.Contains(string(body), `"KEEP":"[REDACTED]"`) || strings.Contains(string(body), "quiet-fern-6197") {
+		t.Fatalf("clear orch status or response mismatch: %d", status)
 	}
 	for _, tc := range []struct{ body, code string }{
 		{`{}`, "INVALID_PROJECT_INSTRUCTIONS"},

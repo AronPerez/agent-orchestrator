@@ -35,7 +35,7 @@ vi.mock("../stores/ui-store", () => ({
 const sections = { Scripts: ProjectScriptsSettings, Environment: ProjectEnvironmentSettings };
 type Section = keyof typeof sections;
 const project = (host: string) => ({ id: "shared", name: host, kind: "single_repo", config: {
-	postCreate: [`echo ${host}`], preRemove: ["echo cleanup"], env: { TOKEN: host }, autoReview: true,
+	postCreate: [`echo ${host}`], preRemove: ["echo cleanup"], env: { [`TOKEN_${host.replaceAll("-", "_")}`]: "[REDACTED]" }, autoReview: true,
 } });
 function connect(...hosts: string[]) {
 	act(() => { mocks.connected = hosts; for (const listener of mocks.listeners) listener(); });
@@ -52,7 +52,9 @@ beforeEach(() => {
 	vi.clearAllMocks();
 	mocks.connected = [];
 	mocks.listeners.clear();
-	mocks.get.mockImplementation(async (host: string) => ({ data: { status: "ok", project: project(host) } }));
+	mocks.get.mockImplementation(async (host: string, path: string) => path === "/api/v1/projects"
+		? { data: { projects: [], environmentValuesWriteOnly: true } }
+		: { data: { status: "ok", project: project(host) } });
 	mocks.put.mockResolvedValue({ data: {} });
 	mocks.post.mockResolvedValue({ data: { cleaned: ["session-1"], alreadyGone: [], skipped: [] } });
 	mocks.patch.mockResolvedValue({ data: {} });
@@ -64,7 +66,10 @@ it.each(Object.keys(sections) as Section[])("%s scopes reads and cached drafts t
 	const { client, rerenderHost } = setup(section);
 	const assertHost = async (host: string) => {
 		if (section === "Scripts") expect(await screen.findByLabelText("Step 1")).toHaveValue(`echo ${host}`);
-		else if (section === "Environment") expect(await screen.findByLabelText("Value 1")).toHaveValue(host);
+		else if (section === "Environment") {
+			expect(await screen.findByLabelText("Name 1")).toHaveValue(`TOKEN_${host.replaceAll("-", "_")}`);
+			expect(screen.getByLabelText("Value 1")).toHaveValue("");
+		}
 	};
 	await assertHost("box-a");
 	rerenderHost("box-b");
@@ -77,6 +82,22 @@ it.each(Object.keys(sections) as Section[])("%s scopes reads and cached drafts t
 	expect(mocks.localGet).not.toHaveBeenCalled();
 });
 
+it("blocks the editor when switching from a supported host to an older host", async () => {
+	connect("box-a", "box-b");
+	mocks.get.mockImplementation(async (host: string, path: string) => path === "/api/v1/projects"
+		? { data: { projects: [], ...(host === "box-a" ? { environmentValuesWriteOnly: true } : {}) } }
+		: { data: { status: "ok", project: project(host) } });
+	const { client, rerenderHost } = setup("Environment");
+	await screen.findByLabelText("Value 1");
+	client.setQueryData(["project", "box-b", "shared"], { ...project("box-b"), config: { env: { SYNTHETIC: "violet-orchard-7341" } } });
+	rerenderHost("box-b");
+	expect(await screen.findByRole("alert")).toHaveTextContent("Update Orchestrator on this computer before editing its environment variables.");
+	expect(screen.queryByLabelText("Value 1")).not.toBeInTheDocument();
+	expect(screen.queryByText(/violet|orchard|7341/)).not.toBeInTheDocument();
+	expect(mocks.get.mock.calls.some(([host, path]) => host === "box-b" && path === "/api/v1/projects/{id}")).toBe(false);
+	expect(mocks.put).not.toHaveBeenCalled();
+});
+
 it.each(["Scripts", "Environment"] as const)("%s refreshes and saves config on the owning host and invalidates only that host", async (section) => {
 	connect("box-a");
 	const { client } = setup(section);
@@ -84,11 +105,13 @@ it.each(["Scripts", "Environment"] as const)("%s refreshes and saves config on t
 	const input = await screen.findByLabelText(section === "Scripts" ? "Step 1" : "Value 1");
 	fireEvent.change(input, { target: { value: "updated" } });
 	const latest = { ...project("box-a"), name: "Renamed", config: { ...project("box-a").config, defaultBranch: "release" } };
-	mocks.get.mockResolvedValue({ data: { status: "ok", project: latest } });
+	mocks.get.mockImplementation(async (_host: string, path: string) => path === "/api/v1/projects"
+		? { data: { projects: [], environmentValuesWriteOnly: true } }
+		: { data: { status: "ok", project: latest } });
 	fireEvent.submit(document.getElementById("project-settings-form")!);
 	await waitFor(() => expect(mocks.put).toHaveBeenCalledWith("box-a", "/api/v1/projects/{id}", {
 		params: { path: { id: "shared" } }, body: { displayName: "Renamed", config: {
-			...latest.config, ...(section === "Scripts" ? { postCreate: ["updated"] } : { env: { TOKEN: "updated" } }),
+			...latest.config, ...(section === "Scripts" ? { postCreate: ["updated"] } : { env: { TOKEN_box_a: "updated" } }),
 		} },
 	}));
 	await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ["remote-workspaces", "box-a"] }));
@@ -142,13 +165,17 @@ it.each(["Scripts", "Environment"] as const)("%s keeps a draft when a reconnect 
 	const label = section === "Scripts" ? "Step 1" : "Value 1";
 	fireEvent.change(await screen.findByLabelText(label), { target: { value: "keep this draft" } });
 	connect();
-	mocks.get.mockResolvedValue({ error: { message: "Remote unavailable" } });
+	mocks.get.mockImplementation(async (_host: string, path: string) => path === "/api/v1/projects"
+		? { data: { projects: [], environmentValuesWriteOnly: true } }
+		: { error: { message: "Remote unavailable" } });
 	connect("box-a");
 	expect(await screen.findByRole("alert")).toHaveTextContent("Remote unavailable");
 	expect(screen.getByLabelText(label)).toHaveValue("keep this draft");
 	expect(screen.getByLabelText(label)).toBeDisabled();
 	expect(mocks.put).not.toHaveBeenCalled();
-	mocks.get.mockResolvedValue({ data: { status: "ok", project: project("box-a") } });
+	mocks.get.mockImplementation(async (_host: string, path: string) => path === "/api/v1/projects"
+		? { data: { projects: [], environmentValuesWriteOnly: true } }
+		: { data: { status: "ok", project: project("box-a") } });
 	await act(async () => { await client.invalidateQueries({ queryKey: ["project", "box-a", "shared"] }); });
 	await waitFor(() => expect(screen.getByLabelText(label)).toBeEnabled());
 	expect(screen.getByLabelText(label)).toHaveValue("keep this draft");

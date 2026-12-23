@@ -111,6 +111,8 @@ type UpdateSettingsInput struct {
 	BaseRevision string               `json:"baseRevision,omitempty"`
 	DisplayName  string               `json:"displayName" minLength:"1" maxLength:"100"`
 	Config       domain.ProjectConfig `json:"config"`
+	ReplaceEnv   []string             `json:"replaceEnv,omitempty" description:"Names whose supplied values replace saved values even when equal to [REDACTED]."`
+	RenameEnv    map[string]string    `json:"renameEnv,omitempty" description:"Map new names to old names to retain saved values; omit old names from env."`
 }
 
 // SetConfigInput is the body shape for PUT /api/v1/projects/{id}/config. Config
@@ -118,7 +120,9 @@ type UpdateSettingsInput struct {
 type SetConfigInput struct {
 	Config domain.ProjectConfig `json:"config"`
 	// BaseRevision, when set, refuses the write if the config changed since it was read (configRevision).
-	BaseRevision string `json:"baseRevision,omitempty"`
+	BaseRevision string            `json:"baseRevision,omitempty"`
+	ReplaceEnv   []string          `json:"replaceEnv,omitempty" description:"Names whose supplied values replace saved values even when equal to [REDACTED]."`
+	RenameEnv    map[string]string `json:"renameEnv,omitempty" description:"Map new names to old names to retain saved values; omit old names from env."`
 }
 
 // RemoveResult reports what DELETE /api/v1/projects/{id} actually did.

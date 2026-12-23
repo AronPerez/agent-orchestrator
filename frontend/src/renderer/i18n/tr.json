@@ -3381,6 +3381,7 @@
 	"settings.project.environmentVariables": "Ortam değişkenleri",
 	"settings.project.environmentHint": "Yeni aracılar, terminaller, kurulum komutları, inceleyiciler ve önizlemeler tarafından kullanılır. Çalışan süreçler mevcut değerlerini korur. Değişiklikleri uygulamak için süreçleri yeniden başlatın. Değerler yerel proje ayarlarında şifrelenmeden saklanır. Maskeleme yalnızca bu ekranda gizler. Orchestrator bir .env dosyası oluşturmaz veya otomatik olarak okumaz.",
 	"settings.project.environmentDescription": "Yeni aracılar, terminaller ve önizlemeler için değişkenler. Şifrelenmeden saklanır.",
+	"settings.project.environmentRequiresUpdate": "Ortam değişkenlerini düzenlemeden önce bu bilgisayardaki Orchestrator'ı güncelleyin.",
 	"settings.project.environmentCount_one": "{{count}} değişken",
 	"settings.project.environmentCount_other": "{{count}} değişken",
 	"settings.project.environmentEmptyTitle": "Henüz değişken yok",

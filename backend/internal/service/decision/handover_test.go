@@ -497,3 +497,108 @@ func TestDelivererSettlesADismissalAnOlderVersionHandedOverAsBusy(t *testing.T) 
 		t.Fatalf("stored hand-over = %+v", stored)
 	}
 }
+
+func confirmCarriedOut(t *testing.T, fixture decisionServiceFixture, call domain.DecisionCall) domain.DecisionCall {
+	t.Helper()
+	confirmed, err := fixture.service.CarriedOut(context.Background(), Actor{Session: fixture.w1}, call.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return confirmed
+}
+
+func TestDelivererSettlesAHandedOverOverruleConfirmedCarriedOutSince(t *testing.T) {
+	for _, tt := range []struct {
+		name         string
+		first, retry error
+		sent         Handover
+	}{
+		{"ended, then ended", ErrSessionEnded, ErrSessionEnded, OwnerEnded},
+		{"ended, then busy", ErrSessionEnded, ErrSessionBusy, OwnerEnded},
+		{"busy, then busy", ErrSessionBusy, ErrSessionBusy, OwnerBusy},
+		{"busy, then ended", ErrSessionBusy, ErrSessionEnded, OwnerBusy},
+	} {
+		for _, lost := range []string{"confirmation", "record"} {
+			t.Run(tt.name+", lost "+lost, func(t *testing.T) {
+				d, chat := newChatDelivery(t)
+				w1, orch := d.fixture.w1, d.fixture.orch
+				call := overruledDecision(t, d.fixture, w1)
+				if lost == "confirmation" {
+					chat.loseConfirmation = true
+				} else {
+					d.deliverer.store = &failingAppendStore{DeliveryStore: d.fixture.store, fail: true}
+				}
+				pastLimit := false
+				handOver := func(ownerErr error, wantPending int) {
+					t.Helper()
+					if errors.Is(ownerErr, ErrSessionBusy) && !pastLimit {
+						d.pass(0, w1, ownerErr, 1)
+						d.pass(operationLimit, w1, ownerErr, wantPending)
+					} else {
+						d.pass(time.Minute, w1, ownerErr, wantPending)
+					}
+					pastLimit = errors.Is(ownerErr, ErrSessionBusy)
+				}
+				handOver(tt.first, 1)
+				d.wantSentTo(orch)
+
+				confirmed := confirmCarriedOut(t, d.fixture, call)
+				if DeliveryMessage(confirmed, tt.sent) == DeliveryMessage(call, tt.sent) {
+					t.Fatal("confirming carried out did not change the words")
+				}
+				handOver(tt.retry, 0)
+
+				d.wantSentTo(orch)
+				for _, try := range chat.triedOn(orch) {
+					if try.entryID != call.StandingEntryID {
+						t.Fatalf("tried under %s, want %s", try.entryID, call.StandingEntryID)
+					}
+				}
+				stored := getDecisionCall(t, d.fixture, call.ID)
+				if stored.Delivery != domain.DecisionDeliverySent || stored.DeliveredTo != orch || !stored.DeliveredFallback || !stored.Decided.CarriedOut {
+					t.Fatalf("stored hand-over = %+v", stored)
+				}
+				entries, err := d.fixture.store.ListDecisionEntries(context.Background(), call.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var kinds []domain.DecisionEntryKind
+				for _, entry := range entries {
+					kinds = append(kinds, entry.Kind)
+				}
+				want := []domain.DecisionEntryKind{domain.DecisionKindDecided, domain.DecisionKindOverruled, domain.DecisionKindCarriedOut, domain.DecisionKindDelivered}
+				if !slices.Equal(kinds, want) {
+					t.Fatalf("history = %v, want %v", kinds, want)
+				}
+			})
+		}
+	}
+}
+
+func TestDelivererTriesOnlyTheFourOverruleTexts(t *testing.T) {
+	d, chat := newChatDelivery(t)
+	w1, orch := d.fixture.w1, d.fixture.orch
+	call := overruledDecision(t, d.fixture, w1)
+	confirmed := confirmCarriedOut(t, d.fixture, call)
+	chat.messages = []deliveredMessage{{session: orch, text: "Something else", entryID: call.StandingEntryID}}
+	d.pass(0, w1, ErrSessionEnded, 1)
+
+	var tried []string
+	for _, try := range chat.triedOn(orch) {
+		tried = append(tried, try.text)
+	}
+	want := []string{
+		DeliveryMessage(confirmed, OwnerEnded), DeliveryMessage(confirmed, OwnerBusy),
+		DeliveryMessage(call, OwnerEnded), DeliveryMessage(call, OwnerBusy),
+	}
+	if !slices.Equal(tried, want) {
+		t.Fatalf("tried =\n%q\nwant\n%q", tried, want)
+	}
+	d.wantSentTo(orch)
+	if got := getDecisionCall(t, d.fixture, call.ID).Delivery; got != domain.DecisionDeliveryPending {
+		t.Fatalf("delivery = %q, want pending", got)
+	}
+	if got := strings.Count(d.logs.String(), "\n"); got != 1 {
+		t.Fatalf("log lines = %d, want 1:\n%s", got, d.logs.String())
+	}
+}

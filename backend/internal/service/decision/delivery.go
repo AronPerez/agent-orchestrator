@@ -502,25 +502,28 @@ func (d *Deliverer) deliverFallback(ctx context.Context, call domain.DecisionCal
 			revoke()
 		}
 	}
-	send := func(handover Handover) error {
-		return d.messenger.DeliverAsPerson(ctx, orchestrator.ID, DeliveryMessage(call, handover), call.StandingEntryID, d.now().UTC())
+	send := func(text string) error {
+		return d.messenger.DeliverAsPerson(ctx, orchestrator.ID, text, call.StandingEntryID, d.now().UTC())
 	}
 	unlock, eligible, retry := d.lockAnswerSend(ctx, call, gateHeld)
 	if !eligible {
 		revokeAttempt()
 		return retry, false
 	}
-	err := send(handover)
-	if errors.Is(err, domain.ErrClientMessageConflict) {
+	err := send(DeliveryMessage(call, handover))
+	for _, text := range earlierHandoverTexts(call, handover) {
+		if !errors.Is(err, domain.ErrClientMessageConflict) {
+			break
+		}
 		unlock()
-		// An earlier unconfirmed attempt gave the other reason. The orchestrator's
+		// An earlier unconfirmed attempt used other words. The orchestrator's
 		// chat finds that message only by the same words.
 		unlock, eligible, retry = d.lockAnswerSend(ctx, call, gateHeld)
 		if !eligible {
 			revokeAttempt()
 			return retry, false
 		}
-		err = send(handover.otherReason())
+		err = send(text)
 	}
 	switch {
 	case err == nil:

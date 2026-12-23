@@ -96,7 +96,7 @@ func TestAddRepoConvertsSingleRepoProjectOntoOwnedRoot(t *testing.T) {
 	if original.SourcePath != ao || original.Origin != "added" || original.Setup == nil || original.Setup.PostCreate[0] != "npm ci" {
 		t.Fatalf("original repo = %+v, want ao's own folder carrying its post-create step", original)
 	}
-	if p.Config == nil || len(p.Config.PostCreate) != 0 || p.Config.DefaultBranch != "" || p.Config.Env["A"] != "1" {
+	if p.Config == nil || len(p.Config.PostCreate) != 0 || p.Config.DefaultBranch != "" || p.Config.Env["A"] != project.RedactedEnvValue {
 		t.Fatalf("config = %+v, want setup moved off the project and env kept", p.Config)
 	}
 	ignore, err := os.ReadFile(filepath.Join(root, ".gitignore"))
@@ -122,6 +122,88 @@ func TestAddRepoConvertsSingleRepoProjectOntoOwnedRoot(t *testing.T) {
 		t.Fatal("adding the same folder twice was accepted")
 	} else {
 		wantCode(t, err, "PROJECT_REPO_ALREADY_ADDED")
+	}
+}
+
+func TestWorkspaceRepoEnvIsWriteOnly(t *testing.T) {
+	ctx := context.Background()
+	store, err := sqlitetest.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	now := time.Now().UTC()
+	row := domain.ProjectRecord{ID: "multi", Path: t.TempDir(), DisplayName: "Multi", Kind: domain.ProjectKindWorkspace, RegisteredAt: now, Config: domain.ProjectConfig{DefaultBranch: "main"}}
+	repos := []domain.WorkspaceRepoRecord{
+		{Name: "api", RelativePath: "api", RegisteredAt: now, Setup: domain.WorkspaceRepoSetup{Env: map[string]string{"KEEP": "violet-orchard-7341", "REMOVE": "distant-fern-3829"}}},
+		{Name: "web", RelativePath: "web", RegisteredAt: now, Setup: domain.WorkspaceRepoSetup{Env: map[string]string{"KEEP": "paper-lantern-9176"}}},
+	}
+	if err := store.UpsertWorkspaceProject(ctx, row, repos); err != nil {
+		t.Fatal(err)
+	}
+	m := project.New(store)
+	read, err := m.Get(ctx, "multi")
+	if err != nil || read.Project == nil || len(read.Project.WorkspaceRepos) != 2 || read.Project.WorkspaceRepos[0].Setup.Env["KEEP"] != project.RedactedEnvValue {
+		t.Fatal("project detail did not mask repository environment")
+	}
+	listed, err := m.ListRepos(ctx, "multi")
+	if err != nil || len(listed) != 2 || listed[0].Setup.Env["KEEP"] != project.RedactedEnvValue || listed[1].Setup.Env["KEEP"] != project.RedactedEnvValue {
+		t.Fatal("repository list did not mask environment")
+	}
+	setup := *listed[0].Setup
+	updated, err := m.UpdateRepo(ctx, "multi", "api", project.UpdateRepoInput{Setup: setup})
+	if err != nil || updated.WorkspaceRepos[0].Setup.Env["KEEP"] != project.RedactedEnvValue {
+		t.Fatal("repository update response did not mask environment")
+	}
+	stored, err := store.ListWorkspaceRepos(ctx, "multi")
+	if err != nil || stored[0].Setup.Env["KEEP"] != "violet-orchard-7341" || stored[1].Setup.Env["KEEP"] != "paper-lantern-9176" {
+		t.Fatal("unchanged placeholders did not preserve isolated repository values")
+	}
+	delete(setup.Env, "REMOVE")
+	delete(setup.Env, "KEEP")
+	setup.Env["RENAMED"] = project.RedactedEnvValue
+	setup.Env["NEW"] = project.RedactedEnvValue
+	_, err = m.UpdateRepo(ctx, "multi", "api", project.UpdateRepoInput{Setup: setup, ReplaceEnv: []string{"NEW"}, RenameEnv: map[string]string{"RENAMED": "KEEP"}})
+	if err != nil {
+		t.Fatal("repository rename and replacement failed", err)
+	}
+	stored, err = store.ListWorkspaceRepos(ctx, "multi")
+	if err != nil || stored[0].Setup.Env["RENAMED"] != "violet-orchard-7341" || stored[0].Setup.Env["NEW"] != project.RedactedEnvValue || len(stored[0].Setup.Env) != 2 || stored[1].Setup.Env["KEEP"] != "paper-lantern-9176" {
+		t.Fatal("repository rename, replacement, removal or isolation failed")
+	}
+}
+
+func TestWorkspaceRepoEnvRejectsMissingPlaceholderSources(t *testing.T) {
+	ctx := context.Background()
+	store, err := sqlitetest.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	now := time.Now().UTC()
+	row := domain.ProjectRecord{ID: "multi", Path: t.TempDir(), DisplayName: "Multi", Kind: domain.ProjectKindWorkspace, RegisteredAt: now}
+	repos := []domain.WorkspaceRepoRecord{{Name: "api", RelativePath: "api", RegisteredAt: now, Setup: domain.WorkspaceRepoSetup{Env: map[string]string{"OTHER": "maple-hill-426"}}}}
+	if err := store.UpsertWorkspaceProject(ctx, row, repos); err != nil {
+		t.Fatal(err)
+	}
+	m := project.New(store)
+	for _, staleName := range []string{"KEEP", "RENAMED"} {
+		setup := domain.WorkspaceRepoSetup{Env: map[string]string{staleName: project.RedactedEnvValue, "OTHER": "new-value"}}
+		_, err := m.UpdateRepo(ctx, "multi", "api", project.UpdateRepoInput{Setup: setup})
+		wantCode(t, err, "PROJECT_CONFIG_CHANGED")
+		stored, err := store.ListWorkspaceRepos(ctx, "multi")
+		if err != nil || len(stored) != 1 || len(stored[0].Setup.Env) != 1 || stored[0].Setup.Env["OTHER"] != "maple-hill-426" {
+			t.Fatal("orphaned placeholder changed the repository environment")
+		}
+	}
+	setup := domain.WorkspaceRepoSetup{Env: map[string]string{"OTHER": project.RedactedEnvValue, "LITERAL": project.RedactedEnvValue}}
+	_, err = m.UpdateRepo(ctx, "multi", "api", project.UpdateRepoInput{Setup: setup, ReplaceEnv: []string{"OTHER", "LITERAL"}})
+	if err != nil {
+		t.Fatal("explicit repository literal creation and replacement failed", err)
+	}
+	stored, err := store.ListWorkspaceRepos(ctx, "multi")
+	if err != nil || len(stored) != 1 || len(stored[0].Setup.Env) != 2 || stored[0].Setup.Env["OTHER"] != project.RedactedEnvValue || stored[0].Setup.Env["LITERAL"] != project.RedactedEnvValue {
+		t.Fatal("explicit repository literal creation or replacement was not stored")
 	}
 }
 

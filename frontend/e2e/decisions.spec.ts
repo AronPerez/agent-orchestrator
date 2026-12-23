@@ -855,3 +855,34 @@ test("decisions: Details appears when a linked decision's title loads late and c
 	await expect(details).toHaveAttribute("aria-expanded", "true");
 	expect(await context.evaluate((element) => element.parentElement!.scrollHeight - element.parentElement!.clientHeight)).toBeLessThanOrEqual(1);
 });
+
+test("decisions: Details never shows while linked titles that fit are still loading @P0", async ({ page }) => {
+	const done = { state: "done", stateLabel: "Done", outcomeAt: iso(hour) } as const;
+	const first = "dec_2f0c9d1a-7b34-4c55-9e21-0a6f3d8b5c17";
+	const second = "dec_8a41e6b2-13fd-4a09-b7c8-5d92c0e4f613";
+	const ledger = new Ledger([
+		call("D-flash", "Choose a delivery window?", { context: `The board stays either way.\n\nAfter ao://decisions/${first} and ao://decisions/${second} the old link goes.` }),
+		call(first, "Pick a day", done),
+		call(second, "Pick a time", done),
+	]);
+	// Each delay starts when the page asks for the call, so a slow run cannot push it past the one-second limit.
+	const after = (ms: number) => ({ then: (resolve: () => void) => setTimeout(resolve, ms) }) as unknown as Promise<void>;
+	ledger.held.set(first, after(200));
+	ledger.held.set(second, after(500));
+	await page.addInitScript(() => {
+		new MutationObserver((records) => {
+			const added = records.flatMap((record) => [...record.addedNodes]).filter((node) => node instanceof Element);
+			if (added.some((node) => [node, ...node.querySelectorAll("button")].some((element) => element.tagName === "BUTTON" && element.textContent === "Details"))) {
+				document.documentElement.dataset.detailsShown = "true";
+			}
+		}).observe(document, { childList: true, subtree: true });
+	});
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await openDecisions(page, ledger, "/#/decisions?view=needs&call=D-flash");
+	const panel = page.getByRole("complementary", { name: "Decision" });
+	const context = panel.getByRole("paragraph").filter({ hasText: "The board stays either way." });
+	await expect(context).toContainText("Pick a day");
+	await expect(context).toContainText("Pick a time");
+	await expect(panel.getByRole("button", { name: "Details", exact: true })).toHaveCount(0);
+	await expect(page.locator("html")).not.toHaveAttribute("data-details-shown");
+});

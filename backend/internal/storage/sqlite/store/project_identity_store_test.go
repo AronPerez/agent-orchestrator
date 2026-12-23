@@ -99,7 +99,7 @@ func TestIdentityRevisionCountsNameObjectiveAndRepoChangesOnly(t *testing.T) {
 			return s.AddWorkspaceRepo(ctx, "web", domain.WorkspaceRepoRecord{Name: "api", RelativePath: "api", SourcePath: "/src/api", Origin: domain.WorkspaceRepoOriginAdded, RegisteredAt: time.Now()})
 		}, true},
 		{"repo setup edited", func() error {
-			_, err := s.UpdateWorkspaceRepoSetup(ctx, "web", "api", domain.WorkspaceRepoSetup{PostCreate: []string{"npm ci"}})
+			_, err := s.UpdateWorkspaceRepoSetup(ctx, "web", "api", domain.WorkspaceRepoSetup{PostCreate: []string{"npm ci"}}, nil, nil)
 			return err
 		}, false},
 		{"repo removed", func() error {
