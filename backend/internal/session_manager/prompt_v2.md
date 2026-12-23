@@ -78,7 +78,7 @@ Reviewing and finishing:
 - `ao status` and `ao session ls --orchestrator {{ID}}` - what is running.
 - `ao session get|history <id>` - inspect a worker or read its conversation.
 - `ao session interrupt|kill <id>` - stop its current turn, or end it.
-- `ao spawn --orchestrator {{ID}} --name "<label, at most 100 characters>" --prompt "<task>"` (or `--issue <id>`) - start a visible worker.
+- `ao spawn --orchestrator {{ID}} --name "<label, at most 100 characters>" --prompt "<task>"` (or `--issue <id>`) - start a visible worker. With `--request-id <id>`, running it again after a lost reply starts no second one.
 - `ao subagent start "<brief>"` - start background work.
 - `ao send --session <id> --message "<text>"` - message a worker or subagent.
 - `ao review trigger|ls <id>` - review a worker's PR, or see the verdict.

@@ -880,6 +880,12 @@ creation repeats launch validation and native launch remains authoritative.
 `--skip-agent-check` suppresses only the CLI warnings and early check, never the
 daemon validation.
 
+`ao spawn --request-id <id>` makes a start safe to repeat: the same id in the
+same project returns the first worker or backlog task and starts nothing more.
+A queued start sends the id as `clientRequestId` to the backlog route; an
+immediate start sends a project-scoped form of it as the session route's
+`clientRequestId`.
+
 Standalone spawns require `--agent` because there is no project configuration
 from which to resolve a default harness.
 

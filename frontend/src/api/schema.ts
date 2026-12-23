@@ -12319,6 +12319,8 @@ export interface components {
             endpoints: components["schemas"]["MobileEndpoint"][];
         };
         EnqueueBacklogTaskRequest: {
+            /** @description Retry id: the same id in the same project returns the first task instead of queuing another. */
+            clientRequestId?: string;
             effort?: string;
             /**
              * Format: int64

@@ -70,6 +70,7 @@ type backlogListDTO struct {
 }
 
 type enqueueBacklogTaskDTO struct {
+	ClientRequestID  string `json:"clientRequestId,omitempty"`
 	Name             string `json:"name,omitempty"`
 	Prompt           string `json:"prompt"`
 	IssueID          string `json:"issueId,omitempty"`
@@ -139,7 +140,8 @@ func writeBacklogEnqueue(out io.Writer, response backlogTaskEnvelopeDTO) error {
 	task := response.Task
 	var message string
 	switch {
-	case task.SessionID != "":
+	// A failed task can still name the session its launch made.
+	case task.SessionID != "" && task.Status != "failed":
 		message = fmt.Sprintf("spawned session %s %q (backlog task %s)", task.SessionID, task.Name, task.ID)
 	case task.Status != "" && task.Status != "queued":
 		message = fmt.Sprintf("Backlog task %s in %s is %s", task.ID, task.ProjectID, task.Status)
