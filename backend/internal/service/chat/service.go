@@ -1807,8 +1807,8 @@ func (s *Service) startLocked(ctx context.Context, cfg StartConfig) (*Controller
 	if owner.Kind == domain.ConversationOwnerSession {
 		// A live reconnect can bring back tasks that kept running.
 		s.publishBackgroundTasksChanged(cfg.SessionID)
-		if liveReconnect && !controller.busy() && controller.needsEndpointRefresh() {
-			controller.tryTriggerEndpointRefresh()
+		if liveReconnect {
+			controller.resumeAfterLiveReconnect(ctx)
 		}
 	}
 
