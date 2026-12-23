@@ -295,6 +295,24 @@ beforeEach(() => {
 	useUiStore.setState({ isSidebarOpen: true, inspectorSessions: {} });
 });
 
+describe("ChatWorkspace saved effort the agent does not offer", () => {
+	it("is shown in the model menu and cleared through the chat's settings", async () => {
+		const user = userEvent.setup();
+		const onClearSavedEffort = vi.fn();
+		const onChooseConfigOption = vi.fn();
+		const settings = { ...chatFixtureSettled.settings, model: "opus", reasoningEffort: "high" };
+		render(<ChatWorkspace snapshot={{ ...chatFixtureSettled, harness: "claude-code", settings }}
+			agentSwitch={{ projectId: "p", onPendingChange: vi.fn() }}
+			configOptions={[{ id: "model", name: "Model", category: "model", type: "select", currentValue: "opus", choices: [{ value: "opus", name: "Opus 5.5" }] }]}
+			onChooseConfigOption={onChooseConfigOption} onClearSavedEffort={onClearSavedEffort} />);
+		await user.click(screen.getByRole("button", { name: /Agent, model and reasoning effort/ }));
+		await user.click(screen.getByRole("menuitem", { name: /Effort.*High \(unavailable\)/ }));
+		fireEvent.click(await screen.findByRole("menuitem", { name: "Clear effort" }));
+		expect(onClearSavedEffort).toHaveBeenCalledExactlyOnceWith({ ...settings, reasoningEffort: undefined });
+		expect(onChooseConfigOption).not.toHaveBeenCalled();
+	});
+});
+
 describe("ChatWorkspace quota fallback", () => {
 	it("retains quota and reset information without agent switching, including exhaustion", async () => {
 		const snapshot = { ...chatFixtureSettled, rateLimits: { primaryUsedPercent: 85, secondaryUsedPercent: -1, primaryResetsInSeconds: 8100 } };

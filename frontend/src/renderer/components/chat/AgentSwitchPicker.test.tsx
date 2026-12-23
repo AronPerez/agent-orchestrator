@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import claudeCodeLogo from "../../assets/agents/claude-code.svg";
@@ -1122,6 +1122,94 @@ describe("AgentModelPicker", () => {
 		expect(screen.getByRole("radio", { name: "Claude Code" })).toHaveAttribute("aria-checked", "true");
 		expect(screen.getByRole("radio", { name: "Codex" })).toBeInTheDocument();
 		expect(await screen.findByRole("menuitemradio", { name: /^Opus/ })).toBeInTheDocument();
+	});
+
+	describe("a saved effort the agent does not offer", () => {
+		const menu = () => screen.getByRole("button", { name: /Agent, model and reasoning effort/ });
+		const noLevels: Partial<PickerSource> = { efforts: [], effort: undefined, onPickEffort: undefined };
+		const otherLevels: Partial<PickerSource> = { efforts: [{ value: "low", label: "Low" }, { value: "medium", label: "Medium" }], effort: "low" };
+		const unavailable = () => ({ unavailableEffort: { value: "high", onClear: vi.fn() } });
+		const sideMenu = () => [...screen.getAllByRole("menu")[1].querySelectorAll<HTMLElement>('[role^="menuitem"], [role="separator"]')]
+			.map((row) => row.getAttribute("role") === "separator" ? "---" : row.textContent);
+		const openEffort = async (user: ReturnType<typeof userEvent.setup>, row: RegExp) => {
+			await user.click(menu());
+			await user.click(screen.getByRole("menuitem", { name: row }));
+		};
+
+		it("names it on the effort row and offers only to clear it, where the agent has no levels", async () => {
+			const user = userEvent.setup();
+			const extra = unavailable();
+			const { current } = open(undefined, false, "codex", { ...noLevels, ...extra });
+			expect(menu()).not.toHaveTextContent(/High|unavailable/);
+			await openEffort(user, /Effort.*High \(unavailable\)/);
+			expect(sideMenu()).toEqual(["High (unavailable)", "Clear effort"]);
+			expect(screen.getByRole("menuitem", { name: "High (unavailable)" })).toHaveAttribute("aria-disabled", "true");
+			// Menu rows are painted in full-strength text, so only dimming makes it read as greyed.
+			expect(screen.getByRole("menuitem", { name: "High (unavailable)" })).toHaveClass("opacity-50");
+			fireEvent.click(screen.getByRole("menuitem", { name: "Clear effort" }));
+			expect(extra.unavailableEffort.onClear).toHaveBeenCalledOnce();
+			expect(current.onPickModel).not.toHaveBeenCalled();
+		});
+
+		it("keeps Ultracode under the line", async () => {
+			const user = userEvent.setup();
+			open(undefined, false, "claude-code", { ...noLevels, ...unavailable(), ultracode: false, onToggleUltracode: vi.fn() });
+			await openEffort(user, /Effort.*High \(unavailable\)/);
+			expect(sideMenu()).toEqual(["High (unavailable)", "Clear effort", "---", "Ultracode"]);
+		});
+
+		it("keeps the running level on the row, with the saved one above the levels and clearing below", async () => {
+			const user = userEvent.setup();
+			rememberLastEffort("claude-code", "medium");
+			const extra = unavailable();
+			const { current } = open(undefined, false, "claude-code", { ...otherLevels, ...extra, ultracode: false, onToggleUltracode: vi.fn() });
+			expect(menu()).toHaveTextContent(/Opus\s*Low/);
+			await openEffort(user, /Effort.*Low/);
+			expect(sideMenu()).toEqual(["High (unavailable)", "Low", "Medium", "Clear effort", "---", "Ultracode"]);
+			fireEvent.click(screen.getByRole("menuitem", { name: "Clear effort" }));
+			expect(extra.unavailableEffort.onClear).toHaveBeenCalledOnce();
+			expect(current.onPickEffort).not.toHaveBeenCalled();
+			expect(JSON.parse(window.localStorage.getItem("ao.chat.lastEfforts") ?? "{}")).toEqual({ "claude-code": "medium" });
+		});
+
+		it("is passed over by the keyboard, which reaches Clear effort", async () => {
+			const user = userEvent.setup();
+			const extra = unavailable();
+			open(undefined, false, "claude-code", { ...otherLevels, ...extra });
+			await user.click(menu());
+			act(() => screen.getByRole("menuitem", { name: /Effort/ }).focus());
+			await user.keyboard("{ArrowRight}");
+			await waitFor(() => expect(screen.getByRole("menuitemradio", { name: "Low" })).toHaveFocus());
+			await user.keyboard("{ArrowUp}");
+			expect(screen.getByRole("menuitemradio", { name: "Low" })).toHaveFocus();
+			await user.keyboard("{ArrowDown}{ArrowDown}");
+			expect(screen.getByRole("menuitem", { name: "Clear effort" })).toHaveFocus();
+			await user.keyboard("{Enter}");
+			expect(extra.unavailableEffort.onClear).toHaveBeenCalledOnce();
+		});
+
+		it("starts the keyboard on Clear effort where the agent has no levels", async () => {
+			const user = userEvent.setup();
+			open(undefined, false, "codex", { ...noLevels, ...unavailable() });
+			await user.click(menu());
+			act(() => screen.getByRole("menuitem", { name: /Effort/ }).focus());
+			await user.keyboard("{ArrowRight}");
+			await waitFor(() => expect(screen.getByRole("menuitem", { name: "Clear effort" })).toHaveFocus());
+		});
+
+		it("says nothing of it while another agent is picked but not switched to", async () => {
+			const user = userEvent.setup();
+			const extra = { ...noLevels, ...unavailable() };
+			open(undefined, false, "claude-code", extra);
+			await user.click(menu());
+			expect(screen.getByRole("menuitem", { name: /Effort/ })).toHaveTextContent("High (unavailable)");
+			cleanup();
+			open({ harness: "codex" }, false, "claude-code", extra);
+			await user.click(menu());
+			await user.click(await screen.findByRole("menuitem", { name: /Effort/ }));
+			expect(screen.queryByText(/unavailable/)).not.toBeInTheDocument();
+			expect(screen.queryByRole("menuitem", { name: "Clear effort" })).not.toBeInTheDocument();
+		});
 	});
 
 	describe("Ultracode", () => {
