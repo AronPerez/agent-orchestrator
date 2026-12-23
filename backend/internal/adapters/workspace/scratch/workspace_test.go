@@ -243,6 +243,19 @@ func TestWorkspaceDestroyLegacyOwnedFiles(t *testing.T) {
 			}
 		})
 	}
+	t.Run("active workspace", func(t *testing.T) {
+		ws, info := createStandaloneScratch(t)
+		writeScratchFile(t, filepath.Join(info.Path, ".claude", "hooks.json"), "{}\n")
+		writeScratchFile(t, filepath.Join(info.Path, ".ao-owned.json"), `{"repos":[],"files":[".claude",".claude/hooks.json"]}`)
+		if err := ws.Destroy(context.Background(), info); !errors.Is(err, ports.ErrWorkspaceDirty) {
+			t.Fatalf("Destroy = %v, want dirty", err)
+		}
+		for _, path := range []string{".ao-owned.json", ".claude/hooks.json"} {
+			if _, err := os.Stat(filepath.Join(info.Path, path)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
 }
 
 func TestWorkspaceDestroyRejectsUnsafeLegacyRecord(t *testing.T) {
