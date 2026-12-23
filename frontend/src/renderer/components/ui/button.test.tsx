@@ -42,6 +42,36 @@ it("keeps an opt-in disabled button focusable without activating or submitting",
 	expect(submit).toHaveBeenCalledOnce();
 });
 
+it("keeps an opt-in loading submit focused and blocks activation, including implicit submission", async () => {
+	const user = userEvent.setup();
+	const click = vi.fn();
+	const submit = vi.fn((event: React.FormEvent<HTMLFormElement>) => event.preventDefault());
+	const form = (loading: boolean, disabled = false) => <form onSubmit={submit}><Button type="submit" loading={loading} disabled={disabled} focusableWhenDisabled onClick={click}>Send</Button><input aria-label="Message" /></form>;
+	const { getByRole, rerender } = render(form(false));
+	const button = getByRole("button", { name: "Send" });
+	await user.tab();
+	rerender(form(true));
+	expect(button).toHaveFocus();
+	expect(button).toBeEnabled();
+	expect(button).toHaveAttribute("aria-disabled", "true");
+	expect(button).toHaveAttribute("aria-busy", "true");
+	await user.keyboard("{Enter}[Space]");
+	fireEvent.click(button);
+	await user.tab();
+	await user.keyboard("{Enter}");
+	expect(click).not.toHaveBeenCalled();
+	expect(submit).not.toHaveBeenCalled();
+	rerender(form(false, true));
+	button.focus();
+	await user.keyboard("{Enter}");
+	expect(submit).not.toHaveBeenCalled();
+	rerender(form(false));
+	expect(button).toHaveFocus();
+	await user.keyboard("{Enter}");
+	expect(click).toHaveBeenCalledOnce();
+	expect(submit).toHaveBeenCalledOnce();
+});
+
 describe("Button loading delay", () => {
 	beforeEach(() => {
 		vi.useFakeTimers();

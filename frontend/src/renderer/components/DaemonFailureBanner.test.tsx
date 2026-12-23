@@ -144,6 +144,25 @@ describe("DaemonFailureBanner", () => {
 
 		expect(await screen.findByText("Daemon did not stop")).toBeInTheDocument();
 	});
+
+	it("keeps focus and starts only one restart until the pending call settles", async () => {
+		let reject!: (error: Error) => void;
+		const restart = vi.spyOn(aoBridge.daemon, "restart").mockImplementation(() => new Promise((_, fail) => { reject = fail; }));
+		render(<DaemonFailureBanner status={{ state: "error", code: "not_ready" }} />);
+		const button = screen.getByRole("button", { name: "Restart daemon" });
+		button.focus();
+		act(() => { fireEvent.click(button); fireEvent.click(button); });
+		expect(restart).toHaveBeenCalledOnce();
+		expect(button).toHaveFocus();
+		expect(button).toHaveAttribute("aria-disabled", "true");
+		fireEvent.click(button);
+		expect(restart).toHaveBeenCalledOnce();
+		await act(async () => reject(new Error("Retry failed")));
+		expect(screen.getByText("Retry failed")).toBeInTheDocument();
+		expect(button).toHaveFocus();
+		fireEvent.click(button);
+		expect(restart).toHaveBeenCalledTimes(2);
+	});
 });
 
 describe("Report a problem telemetry", () => {

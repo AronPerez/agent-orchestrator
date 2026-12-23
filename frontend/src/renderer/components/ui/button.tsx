@@ -138,7 +138,7 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
 		const classes = buttonVariants({ variant, size: resolvedSize, shape, className });
 		if (asChild) return <Slot className={cn(classes)} ref={ref} {...props}>{children}</Slot>;
 		const standardLoading = working && (resolvedSize ?? "default") === "default";
-		const focusableDisabled = focusableWhenDisabled && props.disabled && !loading;
+		const focusableDisabled = focusableWhenDisabled && (props.disabled || loading);
 		let content = loading === undefined ? children : <HeldContent hold={loading && !working}>{children}</HeldContent>;
 		if (working) {
 			const spinnerAndLabel = <WorkingContent label={loadingLabel ?? children} className={standardLoading ? "size-icon-md" : "size-icon-sm"} />;
@@ -150,11 +150,11 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
 		}
 		return (
 			<button
-				className={cn(classes, focusableDisabled && "pointer-events-none opacity-50", loading && "disabled:opacity-100", working && "button-loading", standardLoading && "gap-2")}
+				className={cn(classes, focusableDisabled && "pointer-events-none", focusableDisabled && !loading && "opacity-50", loading && "disabled:opacity-100", working && "button-loading", standardLoading && "gap-2")}
 				ref={loading === undefined ? ref : buttonRef}
 				{...props}
 				onClickCapture={focusableDisabled ? (event) => { event.preventDefault(); event.stopPropagation(); } : props.onClickCapture}
-				disabled={loading || (props.disabled && !focusableDisabled)}
+				disabled={(loading || props.disabled) && !focusableDisabled}
 				aria-disabled={focusableDisabled || props["aria-disabled"]}
 				aria-busy={loading || props["aria-busy"]}
 			>
