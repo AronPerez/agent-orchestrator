@@ -918,6 +918,9 @@ describe("DecisionCallPanel", () => {
 				["the work is back at the reviewed head", request, outdated, [current], request],
 				["an unchecked result turns out to differ", request, unknown, [outdated], request],
 				["a check that could not run comes back different", accept, current, [unknown, outdated], request],
+				["an unchecked result turns out to have uncommitted changes", accept, unknown, [uncommitted], request],
+				["a newer commit gives way to uncommitted changes", request, outdated, [uncommitted], request],
+				["uncommitted changes are committed", request, uncommitted, [outdated], request],
 			])("closes and says why when %s", async (_what, chosen, from, reads, focused) => {
 				const { view, refresh } = await reviewing(chosen, from);
 				for (const next of reads) await refresh(next);
