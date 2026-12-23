@@ -404,6 +404,25 @@ describe("CommandPalette gating", () => {
 		expect(workspaceSubscriptionMock).toHaveBeenCalledWith({ subscribed: true });
 	});
 
+	it.each([
+		["Decisions", { to: "/decisions", search: { view: "auto" } }, "click"],
+		["Fleet", { to: "/fleet" }, "click"],
+		["Backlog", { to: "/backlog" }, "click"],
+		["Decisions", { to: "/decisions", search: { view: "auto" } }, "keyboard"],
+		["Fleet", { to: "/fleet" }, "keyboard"],
+		["Backlog", { to: "/backlog" }, "keyboard"],
+	])("finds and opens %s", async (title, target, method) => {
+		renderPalette();
+		act(() => useUiStore.getState().setCommandPaletteOpen(true));
+		const input = await screen.findByPlaceholderText(/search sessions/i);
+		fireEvent.change(input, { target: { value: title } });
+		const row = await screen.findByText(rowTitle(title));
+		if (method === "click") fireEvent.click(row);
+		else fireEvent.keyDown(input, { key: "Enter" });
+		await waitFor(() => expect(useUiStore.getState().isCommandPaletteOpen).toBe(false));
+		expect(navigateMock).toHaveBeenCalledWith(target);
+	});
+
 	it("opens the root command palette on Cmd+K after Quick Open closes and unmounts", async () => {
 		ctx.params = { projectId: "proj-1", sessionId: "w-fix" };
 		mockSearch([]);

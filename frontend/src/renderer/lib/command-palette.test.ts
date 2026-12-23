@@ -1023,6 +1023,17 @@ describe("the blank palette", () => {
 		expect(items.get("global-artifacts")?.action).toEqual({ kind: "navigate", target: { to: "/artifacts" } });
 	});
 
+	it.each([
+		["Decisions", "global-decisions", "/decisions"],
+		["Fleet", "global-fleet", "/fleet"],
+		["Backlog", "global-backlog", "/backlog"],
+	])("finds %s without a workspace", (title, id, to) => {
+		const matches = filterCommands(buildCommands({ workspaces: [] }), title).filter((item) => item.id === id);
+		expect(matches).toHaveLength(1);
+		expect(matches[0]?.title).toBe(title);
+		expect(matches[0]?.action).toEqual({ kind: "navigate", target: { to } });
+	});
+
 	it("marks Cloud sessions and projects", () => {
 		const cloud = { ...workspaces()[0]!, id: "cloud-1", name: "web", kind: CLOUD_PROJECT_KIND, sessions: [session({ id: "c1", workspaceId: "cloud-1" })] } as WorkspaceSummary;
 		const items = byId(buildCommands({ workspaces: [cloud] }));
