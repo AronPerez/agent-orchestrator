@@ -2185,9 +2185,20 @@ func (s *Service) Cleanup(ctx context.Context, project domain.ProjectID) (Cleanu
 // sessions of the same project that reach the shared repository are serialized
 // by the workspace adapter's per-repo teardown lock. Dirty worktrees are
 // preserved by Kill and Cleanup; callers only see hard teardown failures.
+// Orchestrators go first: one can refuse to stop, and then nothing else ends.
 func (s *Service) TeardownProject(ctx context.Context, project domain.ProjectID) error {
 	recs, err := s.listRecords(ctx, project)
 	if err != nil {
+		return err
+	}
+	for _, rec := range recs {
+		if rec.Kind == domain.KindOrchestrator && !rec.IsTerminated {
+			if _, err := s.Kill(ctx, rec.ID); err != nil {
+				return err
+			}
+		}
+	}
+	if recs, err = s.listRecords(ctx, project); err != nil {
 		return err
 	}
 	errs := make([]error, len(recs))
