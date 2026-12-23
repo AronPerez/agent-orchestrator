@@ -2,9 +2,10 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import { ArrowLeft, ChevronDown, ShieldAlert, ShieldCheck, TriangleAlert } from "@/components/app-icons";
-import { useDecisionDetail } from "../hooks/useDecisionInbox";
+import { useDecisionAnswerHold, useDecisionDetail } from "../hooks/useDecisionInbox";
 import { useDecisionMachine } from "../hooks/useDecisionSessionTarget";
-import { apiErrorRequestId } from "../lib/api-client";
+import { apiErrorCode, apiErrorRequestId } from "../lib/api-client";
+import { detailView } from "../lib/decision-answer-guard";
 import type { DecisionCall, DecisionHistoryEntry } from "../lib/decision-inbox";
 import { affectedDecisionSessions } from "../lib/decision-affected-sessions";
 import { decisionMaterial, decisionTextParts, type DecisionTextPart } from "../lib/decision-references";
@@ -83,6 +84,7 @@ function useExactTime() {
 export function DecisionCallPanel({ callId, onClose, backToList, position, headerActions, layout = "panel", onAnswered, onContinue, navigationKey, showProjectLink = false, reviewFirstAnswer = false, autoFocusHeading = false, onHeadingFocused }: DecisionCallPanelProps) {
 	const { t } = useTranslation();
 	const detail = useDecisionDetail(callId);
+	const hold = useDecisionAnswerHold(callId, detailView(callId));
 	const onKeyDown = (event: KeyboardEvent) => {
 		if (event.key !== "Escape" || event.defaultPrevented || !onClose) return;
 		event.preventDefault();
@@ -93,7 +95,7 @@ export function DecisionCallPanel({ callId, onClose, backToList, position, heade
 	if (detail.data) {
 		body = (
 			<>
-				{detail.isError ? <RefreshError error={detail.error} onRetry={() => void detail.refetch()} /> : null}
+				{detail.isError && !(hold === "unconfirmed" && detail.data.call.id === callId && decisionAcceptsAnswer(detail.data.call) && detail.error instanceof Error && detail.error.message === "Failed to fetch" && !apiErrorCode(detail.error.cause) && !apiErrorRequestId(detail.error.cause)) ? <RefreshError error={detail.error} onRetry={() => void detail.refetch()} /> : null}
 				<DecisionCallDetail call={detail.data.call} history={detail.data.history} layout={layout} position={position} onRecheck={() => void detail.refetch()} onAnswered={onAnswered} onContinue={onContinue} navigationKey={navigationKey} showProjectLink={showProjectLink} reviewFirstAnswer={reviewFirstAnswer} autoFocusHeading={autoFocusHeading} onHeadingFocused={onHeadingFocused} />
 			</>
 		);

@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, renderHook, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
-import type { DecisionCall, DecisionHistoryEntry } from "../lib/decision-inbox";
+import { decisionKeys, type DecisionCall, type DecisionHistoryEntry } from "../lib/decision-inbox";
 import { resolveDecisionMachine } from "../lib/decision-session-target";
 import * as sessionNavigation from "../lib/use-session-link-navigation";
 
@@ -472,6 +472,35 @@ describe("DecisionCallPanel", () => {
 			expect(await screen.findByText("Your answer may have been recorded. Check again before sending it.")).toBeInTheDocument();
 			await act(async () => { await new Promise((resolve) => setTimeout(resolve, 2000)); });
 			expect(screen.queryByText("Failed to fetch")).not.toBeInTheDocument();
+		});
+
+		it("hides the bare refresh error only alongside an unconfirmed answer", async () => {
+			const waiting: DecisionCall = { ...needsYou, id: "dec_lantern_offline", title: "When should the lantern be checked?", options: [{ label: "At dawn", consequence: "" }] };
+			serve(waiting);
+			const first = renderPanel(waiting.id);
+			const pick = await screen.findByRole("button", { name: "Choose: At dawn" });
+			postMock.mockRejectedValue(new TypeError("Failed to fetch"));
+			getMock.mockRejectedValue(new TypeError("Failed to fetch"));
+			await userEvent.click(pick);
+			await vi.waitFor(() => expect(first.client.getQueryState(decisionKeys.detail(waiting.id))?.status).toBe("error"), { timeout: 4_000 });
+			expect(screen.getAllByText("Your answer may have been recorded. Check again before sending it.")).toHaveLength(1);
+			expect(screen.queryByText("Failed to fetch")).not.toBeInTheDocument();
+			getMock.mockRejectedValue(new Error("Failed to fetch", { cause: { code: "DECISION_GET_FAILED", requestId: "req-lantern" } }));
+			await act(async () => { await first.client.invalidateQueries({ queryKey: decisionKeys.detail(waiting.id) }); });
+			expect(await screen.findByText("req-lantern", { exact: false })).toBeInTheDocument();
+			serve(waiting);
+			await act(async () => { await first.client.invalidateQueries({ queryKey: decisionKeys.detail(waiting.id) }); });
+			expect(await screen.findByText("Failed to fetch")).toBeInTheDocument();
+			expect(screen.queryByText("Your answer may have been recorded. Check again before sending it.")).not.toBeInTheDocument();
+			first.unmount();
+
+			serve(waiting);
+			const second = renderPanel(waiting.id);
+			await screen.findByRole("button", { name: "Choose: At dawn" });
+			getMock.mockRejectedValue(new TypeError("Failed to fetch"));
+			await act(async () => { await second.client.invalidateQueries({ queryKey: decisionKeys.detail(waiting.id) }); });
+			expect(await screen.findByText("Failed to fetch")).toBeInTheDocument();
+			expect(screen.queryByText("Your answer may have been recorded. Check again before sending it.")).not.toBeInTheDocument();
 		});
 
 		it("reviews without writing and confirms one first answer", async () => {
