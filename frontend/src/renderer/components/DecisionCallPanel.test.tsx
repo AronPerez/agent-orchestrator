@@ -649,6 +649,7 @@ describe("DecisionCallPanel", () => {
 			await userEvent.click(screen.getByRole("button", { name: "Send answer" }));
 			await screen.findByText("Your answer may have been recorded. Check again before sending it.");
 			expect(screen.getByRole("button", { name: "Send answer" })).toBeDisabled();
+			expect(screen.getByRole("button", { name: "Send answer" })).not.toHaveAttribute("aria-busy", "true");
 			await userEvent.click(screen.getByRole("button", { name: "Check again" }));
 			expect(postMock).toHaveBeenCalledTimes(1);
 			serve(needsYou);
@@ -666,6 +667,70 @@ describe("DecisionCallPanel", () => {
 			await screen.findByRole("button", { name: "Change answer" });
 			expect(screen.queryByRole("button", { name: "Send answer" })).not.toBeInTheDocument();
 			expect(postMock).not.toHaveBeenCalled();
+		});
+
+		const warning = "The requesting session is unavailable. Your answer may be sent to the project orchestrator.";
+		const announced = (container: HTMLElement) => container.querySelector("[aria-live='polite']")?.textContent;
+		const review = "Review Per-tenant API keys";
+		const choice = (name: string) => () => screen.getByRole("button", { name });
+		const [first, second] = needsYou.options as [DecisionCall["options"][number], DecisionCall["options"][number]];
+		it.each([
+			["its option changes", review, () => serve({ ...needsYou, options: [first, { ...second, consequence: "Changed consequence" }] }), choice(review), ""],
+			["its option moves", review, () => serve({ ...needsYou, options: [second, first] }), choice(review), ""],
+			["its option is gone", review, () => serve({ ...needsYou, options: [first] }), choice("Review OAuth client credentials, recommended"), ""],
+			["the requester ends", review, () => { sessionMachine.current = { kind: "ready", host: "h_a", workspaces: [{ id: "cloud", sessions: [{ id: "w-5512", isTerminated: true }] }] }; }, choice(review), warning],
+			["Something else is under review and the options change", "Something else", () => serve({ ...needsYou, options: [first] }), choice("Something else"), ""],
+			["another window answers", review, () => serve(inProgress), () => screen.getByRole("heading", { name: "Answer saved" }), ""],
+			["another window dismisses", review, () => serve({ ...needsYou, state: "dismissed", stateLabel: "Dismissed" }), choice("Choose: Per-tenant API keys"), "Dismissed"],
+			["the call is withdrawn", review, () => serve({ ...needsYou, state: "withdrawn", stateLabel: "Withdrawn" }), () => screen.getByRole("heading", { level: 2, name: call.title }), "Withdrawn"],
+			["another window finishes it", review, () => serve(done), () => screen.getByRole("heading", { name: "Answer saved" }), ""],
+		])("keeps keyboard focus when a review closes because %s", async (_what, opened, change, focused, said) => {
+			serve(needsYou);
+			const view = renderPanel("dec_1", undefined, undefined, undefined, { reviewFirstAnswer: true });
+			await userEvent.click(await screen.findByRole("button", { name: opened }));
+			change();
+			view.rerender(<QueryClientProvider client={view.client}><TooltipProvider><DecisionCallPanel callId="dec_1" onClose={view.onClose} reviewFirstAnswer /></TooltipProvider></QueryClientProvider>);
+			await act(async () => { await view.client.invalidateQueries(); });
+			await vi.waitFor(() => expect(screen.queryByRole("heading", { name: "Review your answer" })).not.toBeInTheDocument());
+			await vi.waitFor(() => expect(focused()).toHaveFocus());
+			expect(announced(view.container) ?? "").toBe(said);
+			expect(postMock).not.toHaveBeenCalled();
+		});
+
+		it("announces a closed review without taking focus from a control the person moved to", async () => {
+			serve(needsYou);
+			const view = renderPanel("dec_1", undefined, undefined, undefined, { reviewFirstAnswer: true });
+			await userEvent.click(await screen.findByRole("button", { name: review }));
+			const elsewhere = screen.getByRole("button", { name: "History" });
+			elsewhere.focus();
+			serve({ ...needsYou, state: "withdrawn", stateLabel: "Withdrawn" });
+			await act(async () => { await view.client.invalidateQueries(); });
+			await vi.waitFor(() => expect(announced(view.container)).toBe("Withdrawn"));
+			expect(elsewhere).toHaveFocus();
+		});
+
+		it("keeps focus and announces nothing when the person leaves the review themselves", async () => {
+			serve(needsYou);
+			const view = renderPanel("dec_1", undefined, undefined, undefined, { reviewFirstAnswer: true });
+			await userEvent.click(await screen.findByRole("button", { name: review }));
+			await userEvent.click(screen.getByRole("button", { name: "Back to choices" }));
+			expect(screen.getByRole("button", { name: review })).toHaveFocus();
+			expect(announced(view.container) ?? "").toBe("");
+		});
+
+		it("keeps focus when a lost answer's recheck shows the question already answered", async () => {
+			serve(needsYou);
+			const online = getMock.getMockImplementation()!;
+			renderPanel("dec_1", undefined, undefined, undefined, { reviewFirstAnswer: true });
+			await userEvent.click(await screen.findByRole("button", { name: review }));
+			postMock.mockRejectedValue(new Error("connection reset"));
+			getMock.mockImplementation((path: string) => path === "/api/v1/decisions/{id}" ? Promise.reject(new Error("offline")) : online(path));
+			await userEvent.click(screen.getByRole("button", { name: "Send answer" }));
+			const again = await screen.findByRole("button", { name: "Check again" });
+			serve(inProgress);
+			await userEvent.click(again);
+			await vi.waitFor(() => expect(screen.getByRole("heading", { name: "Answer saved" })).toHaveFocus());
+			expect(postMock).toHaveBeenCalledTimes(1);
 		});
 
 		it("does not retry a refused reviewed answer as an unguarded change", async () => {
@@ -715,9 +780,13 @@ describe("DecisionCallPanel", () => {
 			await userEvent.click(await screen.findByRole("button", { name: "Review OAuth client credentials, recommended" }));
 			postMock.mockReturnValue(new Promise(() => {}));
 			const send = screen.getByRole("button", { name: "Send answer" });
+			expect(send).not.toHaveAttribute("aria-busy");
 			await userEvent.dblClick(send);
 			await userEvent.keyboard("{Enter}");
 			await vi.waitFor(() => expect(postMock).toHaveBeenCalledTimes(1));
+			await vi.waitFor(() => expect(send).toHaveAttribute("aria-busy", "true"));
+			expect(send).toBeDisabled();
+			expect(send).toHaveTextContent(/^Send answer$/);
 		});
 
 		it("returns focus to the selected duplicate option and keeps its note", async () => {
