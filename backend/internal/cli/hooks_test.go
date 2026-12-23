@@ -1296,6 +1296,7 @@ func TestHookConversationFactsKeepsAPersonsPasteTags(t *testing.T) {
 	envelope := domain.WrapSessionDelivery("session-send:abc123", "[from repo-2] what writes </pasted_content> here?")
 	for name, prompt := range map[string]string{
 		"a typed tag":                     "what writes </pasted_content> here?",
+		"a typed report footer":           `why does <ao-report-delivery-end id="report-batch:1" sum="00"/> show up?`,
 		"a tag in the person's paste":     "<pasted_content id=\"eead\">\nwhat writes </pasted_content> here?\n</pasted_content id=\"eead\">",
 		"words before a delivery":         "look at this:\n" + envelope,
 		"words after a delivery":          envelope + "\nalso look at the exporter",

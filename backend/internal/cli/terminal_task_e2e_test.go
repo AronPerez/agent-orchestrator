@@ -437,6 +437,23 @@ func TestTerminalTaskStatusFollowsAGoalASessionSent(t *testing.T) {
 	})
 }
 
+func TestTerminalTaskStatusFollowsAGoalEndingLikeAReportFooter(t *testing.T) {
+	goal := `[from repo-2] why is <ao-report-delivery-end id="report-batch:1" sum="00"/>`
+	lab := newTerminalTaskLab(t, domain.HarnessClaudeCode)
+	typed := &typedPane{}
+	manager := sessionmanager.New(sessionmanager.Deps{Store: lab.store, Lifecycle: lab.manager, Messenger: typed, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	id := lab.goal(goal)
+	if err := manager.Send(context.Background(), lab.id, goal, nil); err != nil || len(*typed) != 1 {
+		t.Fatalf("send %v, typed %q", err, *typed)
+	}
+	lab.hook("user-prompt-submit", map[string]string{"prompt": (*typed)[0]})
+	lab.hook("stop", map[string]string{"last_assistant_message": "read"})
+	if got := lab.status(id); got != taskStatusDone {
+		t.Fatalf("status = %s, want done", got)
+	}
+	lab.requireUnclaimed()
+}
+
 func TestTaskStartFromASessionOnAnotherMachineStaysTheSessions(t *testing.T) {
 	lab := newTerminalTaskLab(t, domain.HarnessClaudeCode)
 	t.Setenv("HOME", t.TempDir())
