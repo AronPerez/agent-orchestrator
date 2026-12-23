@@ -37,9 +37,10 @@ function answerText(call: DecisionCall, t: TFunction): string {
 	return call.options[(call.option ?? 0) - 1]?.label ?? call.chosenLabel ?? "";
 }
 
-export function DecisionSavedCard({ call, delivery, takeFocus = false }: {
+export function DecisionSavedCard({ call, delivery, stoppedOwner = false, takeFocus = false }: {
 	call: DecisionCall;
 	delivery: string;
+	stoppedOwner?: boolean;
 	takeFocus?: boolean;
 }) {
 	const { t } = useTranslation();
@@ -60,6 +61,7 @@ export function DecisionSavedCard({ call, delivery, takeFocus = false }: {
 			<p className="whitespace-pre-wrap break-words text-sm font-medium text-foreground">{answerText(call, t)}</p>
 			{call.note && call.choice !== "other" ? <p className="whitespace-pre-wrap break-words text-control text-foreground">{call.note}</p> : null}
 			<p data-decision-receipt="" className="break-words text-xs text-muted-foreground">{delivery}</p>
+			{stoppedOwner ? <p className="break-words text-xs text-muted-foreground">{t("moveSession.notResumed")}</p> : null}
 		</section>
 	);
 }

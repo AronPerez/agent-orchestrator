@@ -50,11 +50,15 @@ const waiting: DecisionCall = {
 };
 const saved: DecisionCall = { ...waiting, state: "in_progress", stateLabel: "In progress", choice: "option", option: 2, chosenLabel: "After ten minutes", delivery: "pending", answeredAt: "2026-11-18T10:00:00Z", standingEntryId: "dent_1" };
 const PENDING = "Delivery to Quill on Workbench is pending.";
-const requester = (isTerminated: boolean, status = "idle", activity?: { state: string }): DecisionMachine => ({ kind: "ready", host: "local", workspaces: [{ id: "night-dome", sessions: [{ id: "w-1", isTerminated, status, activity }] }] });
+const requester = (isTerminated: boolean, status = "idle", activity?: { state: string }, host = "local"): DecisionMachine => ({ kind: "ready", host, workspaces: [{ id: "night-dome", sessions: [{ id: "w-1", isTerminated, status, activity }] }] });
 
-function serve(calls: DecisionCall[], sync: Partial<DecisionSyncStatus> = {}) {
+function serve(calls: DecisionCall[], sync: Partial<DecisionSyncStatus> = {}, syncState?: "loading" | "error") {
 	getMock.mockImplementation((path: string, request?: { params?: { path?: { id?: string } } }) => {
-		if (path === "/api/v1/decision-sync/status") return Promise.resolve({ data: { hostId: "h_a", machineLabel: "Workbench", peers: [], origins: [], conflicts: [], ...sync }, response: { status: 200 } });
+		if (path === "/api/v1/decision-sync/status") {
+			if (syncState === "loading") return new Promise(() => {});
+			if (syncState === "error") return Promise.resolve({ error: { message: "unavailable" }, response: { status: 500 } });
+			return Promise.resolve({ data: { hostId: "h_a", machineLabel: "Workbench", peers: [], origins: [], conflicts: [], ...sync }, response: { status: 200 } });
+		}
 		if (path === "/api/v1/decisions/board") return Promise.resolve({ data: { calls, needsYouCount: calls.filter((item) => item.state === "needs_you").length, servingHostId: "h_a", doneSince: "2026-11-11T12:00:00Z" } });
 		const found = calls.find((item) => item.id === request?.params?.path?.id);
 		return Promise.resolve(found
@@ -106,35 +110,59 @@ describe("the Answer saved card", () => {
 		expect(screen.queryByText("In progress")).not.toBeInTheDocument();
 	});
 
-	it.each<[string, Partial<DecisionCall>, DecisionMachine, string]>([
+	it.each<[string, Partial<DecisionCall>, DecisionMachine, string, boolean?]>([
 		["on its way to the requester", {}, requester(false), PENDING],
 		["not delivered while the requester has stopped", {}, requester(true), "Not delivered yet"],
 		["not delivered while the requester is gone", {}, { kind: "ready", host: "local", workspaces: [{ id: "night-dome", sessions: [] }] }, "Not delivered yet"],
-		["not delivered while the requester's agent has exited", {}, requester(false, "exited"), "Not delivered yet"],
-		["not delivered while the requester's activity has exited despite a working status", {}, requester(false, "working", { state: "exited" }), "Not delivered yet"],
+		["not delivered while the requester's agent has exited", {}, requester(false, "exited"), "Not delivered yet", true],
+		["not delivered while the requester's activity has exited despite a working status", {}, requester(false, "working", { state: "exited" }), "Not delivered yet", true],
+		["not delivered after the question is finished", { state: "done", outcome: "Finished" }, requester(false, "exited"), "Not delivered yet"],
+		["not delivered after an outcome is recorded", { outcome: "Finished" }, requester(false, "exited"), "Not delivered yet"],
+		["not delivered after the question is retired", { retired: true }, requester(false, "exited"), "Not delivered yet"],
+		["not delivered when an exited agent's session has ended", {}, requester(true, "exited"), "Not delivered yet"],
+		["already delivered despite an exited agent", { delivery: "sent", deliveredToName: "Quill" }, requester(false, "exited"), "Sent to Quill"],
+		["without a session despite an exited agent", { delivery: "no_session" }, requester(false, "exited"), "No session to carry this out"],
 		["not delivered while the session list loads", {}, { kind: "checking" }, "Not delivered yet"],
 		["not delivered while the session list cannot be read", {}, { kind: "error" }, "Not delivered yet"],
 		["not delivered while the requester's machine is out of reach", {}, { kind: "offline", machine: "Workbench" }, "Not delivered yet"],
 		["delivered to the requester", { delivery: "sent", deliveredToName: "Quill" }, requester(false), "Sent to Quill"],
 		["delivered to the project's orchestrator instead", { delivery: "sent", deliveredToName: "Night dome orchestrator", deliveredFallback: true }, requester(true), "Sent to Night dome orchestrator instead"],
 		["left with no session to take it", { delivery: "no_session" }, requester(true), "No session to carry this out"],
-	])("says when the answer is %s", async (_state, delivery, machine, line) => {
+	])("says when the answer is %s", async (_state, delivery, machine, line, stoppedOwner = false) => {
 		sessionMachine.current = machine;
 		serve([{ ...saved, ...delivery }]);
 		callView();
 		const shown = await card();
 		expect(shown.querySelector("[data-decision-receipt]")).toHaveTextContent(new RegExp(`^${line.replace(".", "\\.")}$`));
 		expect(within(shown).getByText("After ten minutes")).toBeInTheDocument();
+		const hint = within(shown).queryByText("Its agent is stopped; open the session to resume it.");
+		if (stoppedOwner) expect(hint).toBeInTheDocument();
+		else expect(hint).not.toBeInTheDocument();
 	});
 
 	it.each([
 		["waits for", new Date().toISOString(), /^Not delivered yet · waiting for Field desk$/],
 		["last heard from", "2026-11-18T08:00:00Z", /^Not delivered yet · Field desk last heard /],
 	])("names the machine the answer %s when another one must deliver it", async (_state, lastHeardAt, line) => {
+		sessionMachine.current = requester(false, "exited", undefined, "h_b");
 		serve([{ ...saved, hostId: "h_b", machineLabel: "Field desk" }], { origins: [{ hostId: "h_b", machineLabel: "Field desk", lastHeardAt }] as DecisionSyncStatus["origins"] });
 		callView();
 		await card();
 		await vi.waitFor(() => expect(document.querySelector("[data-decision-receipt]")).toHaveTextContent(line));
+		expect(screen.queryByText("Its agent is stopped; open the session to resume it.")).not.toBeInTheDocument();
+	});
+
+	it.each([
+		["local", "loading", true], ["local", "error", true], ["h_b", "loading", false], ["h_b", "error", false],
+	] as const)("handles a stopped requester on %s while sync is %s", async (host, syncState, expected) => {
+		sessionMachine.current = requester(false, "exited", undefined, host);
+		serve([{ ...saved, hostId: host === "local" ? "h_a" : host }], {}, syncState);
+		callView();
+		const shown = await card();
+		expect(getMock).toHaveBeenCalledWith("/api/v1/decision-sync/status", expect.anything());
+		const hint = within(shown).queryByText("Its agent is stopped; open the session to resume it.");
+		if (expected) expect(hint).toBeInTheDocument();
+		else expect(hint).not.toBeInTheDocument();
 	});
 
 	it("follows the delivery as it happens", async () => {
