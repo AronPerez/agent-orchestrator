@@ -19,6 +19,7 @@ function DaemonFailureContent({ status }: { status: DaemonStatus }) {
 	const [detailsOpen, setDetailsOpen] = useState(false);
 	const [copied, setCopied] = useState(false);
 	const [restarting, setRestarting] = useState(false);
+	const restartInFlight = useRef(false);
 	const [restartError, setRestartError] = useState<string | null>(null);
 	const [reporting, setReporting] = useState(false);
 	const [reportError, setReportError] = useState<string | null>(null);
@@ -71,6 +72,8 @@ function DaemonFailureContent({ status }: { status: DaemonStatus }) {
 		}, 2_000);
 	};
 	const restartDaemon = async () => {
+		if (restartInFlight.current) return;
+		restartInFlight.current = true;
 		setRestarting(true);
 		setRestartError(null);
 		try {
@@ -81,6 +84,7 @@ function DaemonFailureContent({ status }: { status: DaemonStatus }) {
 		} catch (error) {
 			setRestartError(error instanceof Error ? error.message : t("daemon.restartFailed"));
 		} finally {
+			restartInFlight.current = false;
 			setRestarting(false);
 		}
 	};
@@ -110,6 +114,7 @@ function DaemonFailureContent({ status }: { status: DaemonStatus }) {
 							type="button"
 							className="mt-2"
 							loading={restarting} loadingLabel={t("daemon.restarting")}
+							focusableWhenDisabled
 							data-telemetry-id="daemon_banner.retry"
 							onClick={() => void restartDaemon()}
 							size="sm"
