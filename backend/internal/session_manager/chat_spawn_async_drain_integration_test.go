@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -219,9 +220,12 @@ func TestAsyncChatSpawnRealDrainFailureStaysRetryable(t *testing.T) {
 
 const restartedTurnError = "controller ended before the turn completed"
 
-// orchestratorRestartLab is a Chat orchestrator with a goal running and one queued behind it.
 // ownTurnIDs keeps two agents' provider turn ids apart, as real providers do.
-type ownTurnIDs struct{ *integrationChatConversation }
+// While ends is set, its agent goes on running after a stop until ends closes.
+type ownTurnIDs struct {
+	*integrationChatConversation
+	ends *chan struct{}
+}
 
 func (c ownTurnIDs) SendTurn(ctx context.Context, message ports.ChatUserMessage) (ports.ChatTurnRef, error) {
 	ref, err := c.integrationChatConversation.SendTurn(ctx, message)
@@ -229,16 +233,24 @@ func (c ownTurnIDs) SendTurn(ctx context.Context, message ports.ChatUserMessage)
 	return ref, err
 }
 
-type stuckStopLauncher struct {
-	realQueueDrainLauncher
-	release <-chan struct{}
+func (c ownTurnIDs) Close() error {
+	if ends := *c.ends; ends != nil {
+		go func() {
+			<-ends
+			_ = c.integrationChatConversation.Close()
+		}()
+		return nil
+	}
+	return c.integrationChatConversation.Close()
 }
 
-func (l stuckStopLauncher) StopChat(context.Context, domain.SessionID) error {
-	<-l.release
-	return nil
+type failingStopLauncher struct{ realQueueDrainLauncher }
+
+func (failingStopLauncher) StopChat(context.Context, domain.SessionID) error {
+	return errors.New("host unreachable")
 }
 
+// orchestratorRestartLab is a Chat orchestrator with a goal running and one queued behind it.
 type orchestratorRestartLab struct {
 	t            *testing.T
 	store        *sqlite.Store
@@ -249,6 +261,7 @@ type orchestratorRestartLab struct {
 	conversation string
 	running      string
 	queued       string
+	agentEnds    chan struct{}
 }
 
 func newOrchestratorRestartLab(t *testing.T) *orchestratorRestartLab {
@@ -264,7 +277,7 @@ func newOrchestratorRestartLab(t *testing.T) *orchestratorRestartLab {
 	start := func() ports.ChatConversation {
 		agent := newIntegrationChatConversation(fmt.Sprintf("thread-%d", len(lab.agents)+1))
 		lab.agents = append(lab.agents, agent)
-		return ownTurnIDs{agent}
+		return ownTurnIDs{agent, &lab.agentEnds}
 	}
 	var nextID atomic.Int64
 	lab.chat = chatsvc.New(chatsvc.Options{
@@ -491,26 +504,75 @@ func TestRestartOrchestratorStopsAnIdleAgent(t *testing.T) {
 	lab.requireAgentStopped()
 }
 
-func TestRestartOrchestratorDoesNotWaitForAnAgentThatWillNotStop(t *testing.T) {
+// requireRefused restarts and expects nothing to have happened to the worktree:
+// an agent not confirmed stopped may still be writing there.
+func (l *orchestratorRestartLab) requireRefused() {
+	l.t.Helper()
 	ctx := context.Background()
-	lab := newOrchestratorRestartLab(t)
-	budget := retiredChatStopBudget
-	retiredChatStopBudget = 10 * time.Millisecond
-	release := make(chan struct{})
-	t.Cleanup(func() {
-		close(release)
-		retiredChatStopBudget = budget
-	})
-	lab.manager.chat = stuckStopLauncher{realQueueDrainLauncher{integrationChatLauncher{service: lab.chat}}, release}
+	started := time.Now()
+	if err := l.manager.RetireForReplacement(ctx, l.first.ID); !errors.Is(err, ports.ErrChatRecoveryInconclusive) {
+		l.t.Fatalf("retire = %v, want a refusal while the agent is not confirmed stopped", err)
+	}
+	if took := time.Since(started); took > 5*time.Second {
+		l.t.Errorf("retire took %s, want it bounded by the stop budget", took)
+	}
+	rec, _, err := l.store.GetSession(ctx, l.first.ID)
+	if err != nil || rec.IsTerminated || rec.Activity.State != domain.ActivityExited {
+		l.t.Errorf("old orchestrator = terminated %v, %s (%v), want live and exited", rec.IsTerminated, rec.Activity.State, err)
+	}
+	if calls := l.manager.workspace.(*fakeWorkspace).calls; len(calls) != 0 {
+		l.t.Errorf("worktree was touched: %v", calls)
+	}
+	l.requireTurn("refused", l.running, domain.TurnStateFailed, l.first.ID, restartedTurnError)
+	l.requireTurn("refused", l.queued, domain.TurnStateQueued, l.first.ID, "")
+}
 
-	if err := lab.manager.RetireForReplacement(ctx, lab.first.ID); err != nil {
-		t.Fatal(err)
+func TestRestartOrchestratorWaitsForItsAgentToStop(t *testing.T) {
+	budget := retiredChatStopBudget
+	retiredChatStopBudget = 200 * time.Millisecond
+	t.Cleanup(func() { retiredChatStopBudget = budget })
+
+	t.Run("the agent goes on running", func(t *testing.T) {
+		ctx := context.Background()
+		lab := newOrchestratorRestartLab(t)
+		lab.agentEnds = make(chan struct{})
+		end := sync.OnceFunc(func() { close(lab.agentEnds) })
+		t.Cleanup(end)
+		lab.requireRefused()
+
+		end()
+		if err := lab.manager.RetireForReplacement(ctx, lab.first.ID); err != nil {
+			t.Fatalf("second restart, after the agent ended: %v", err)
+		}
+		lab.agentEnds = nil
+		second := lab.spawn()
+		if err := lab.chat.DrainQueued(ctx, second.ID); err != nil {
+			t.Fatal(err)
+		}
+		lab.requireTurn("replaced", lab.queued, domain.TurnStateRunning, second.ID, "")
+	})
+
+	t.Run("the stop fails", func(t *testing.T) {
+		lab := newOrchestratorRestartLab(t)
+		lab.manager.chat = failingStopLauncher{realQueueDrainLauncher{integrationChatLauncher{service: lab.chat}}}
+		lab.requireRefused()
+	})
+}
+
+func TestRetireForReplacement_WorkspaceProjectKeepsReposWhileTheChatAgentHasNotStopped(t *testing.T) {
+	m, st, _, ws := newLifecycleManager()
+	m.chat = failingStopLauncher{}
+	rec := seedNativeWorkspaceProject(st, "mer-orch", domain.KindOrchestrator)
+	rec.Mode = domain.SessionModeChat
+	st.sessions[rec.ID] = rec
+
+	if err := m.RetireForReplacement(context.Background(), rec.ID); !errors.Is(err, ports.ErrChatRecoveryInconclusive) {
+		t.Fatalf("retire = %v, want a refusal", err)
 	}
-	rec, _, err := lab.store.GetSession(ctx, lab.first.ID)
-	if err != nil || !rec.IsTerminated {
-		t.Errorf("retired = %v (%v), want terminated", rec.IsTerminated, err)
+	if st.sessions[rec.ID].IsTerminated || len(st.worktrees[rec.ID]) != 2 || len(ws.calls) != 0 {
+		t.Errorf("terminated = %v, repo rows = %d, workspace calls = %v; want the session and both repos untouched",
+			st.sessions[rec.ID].IsTerminated, len(st.worktrees[rec.ID]), ws.calls)
 	}
-	lab.requireTurn("retired", lab.running, domain.TurnStateFailed, lab.first.ID, restartedTurnError)
 }
 
 func TestRestartOrchestratorThatFailsLaterLeavesTheOldOneExited(t *testing.T) {

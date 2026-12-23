@@ -5052,7 +5052,9 @@ func (m *Manager) retireForReplacement(ctx context.Context, id domain.SessionID,
 }
 
 // retiredChatStopBudget bounds how long a replacement waits for the old agent.
-var retiredChatStopBudget = 15 * time.Second
+// It is past the longest normal stop, a 2 s session close and then up to 12 s for
+// the provider host to exit, and fits in the restart's request.
+var retiredChatStopBudget = 30 * time.Second
 
 // orchestratorTurnStore is implemented by the sqlite store.
 type orchestratorTurnStore interface {
@@ -5061,8 +5063,9 @@ type orchestratorTurnStore interface {
 }
 
 // stopRetiredChat shuts a replaced Chat orchestrator out of the conversation and
-// then stops its agent. A stop that fails or hangs does not stop the
-// replacement: whatever the old agent still emits is no longer written.
+// then stops its agent. It fails when the agent is not confirmed stopped, since
+// the replacement goes on to remove the worktree that agent may be writing in.
+// The old orchestrator then stays live and exited, and a later restart retries.
 func (m *Manager) stopRetiredChat(ctx context.Context, rec domain.SessionRecord) error {
 	if m.chat == nil || domain.NormalizeSessionMode(rec.Mode) != domain.SessionModeChat {
 		return nil
@@ -5078,18 +5081,21 @@ func (m *Manager) stopRetiredChat(ctx context.Context, rec domain.SessionRecord)
 		}
 	}
 	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), retiredChatStopBudget)
-	stopped := make(chan struct{})
+	stopped := make(chan error, 1)
 	go func() {
 		defer cancel()
-		defer close(stopped)
-		m.stopChatBestEffort(stopCtx, rec.ID)
+		stopped <- m.chat.StopChat(stopCtx, rec.ID)
 	}()
+	var err error
 	select {
-	case <-stopped:
+	case err = <-stopped:
 	case <-time.After(retiredChatStopBudget):
-		m.logger.Warn("retire replacement: the old agent has not stopped yet", "sessionID", rec.ID)
+		err = context.DeadlineExceeded
 	}
-	return nil
+	if err != nil {
+		return errors.Errorf("controller stop unconfirmed: %w: %w", ports.ErrChatRecoveryInconclusive, err)
+	}
+	return m.recordTicketStoppedController(context.WithoutCancel(ctx), rec)
 }
 
 func (m *Manager) stopPreviewBestEffort(ctx context.Context, id domain.SessionID) {
