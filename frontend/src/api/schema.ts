@@ -9502,6 +9502,8 @@ export interface components {
             name: string;
             /** Format: date-time */
             notBefore?: null | string;
+            /** @description Turn that queued the task; absent when unclear. */
+            originTurnId?: string;
             /** @description One-based position in this project's queue; omitted after the task starts. */
             position?: number;
             /** @enum {string} */
@@ -21547,6 +21549,8 @@ export interface operations {
                 all?: null | boolean;
                 /** @description Start at this offset in the current ordering. Each page has at most 500 tasks. */
                 offset?: number;
+                /** @description Only tasks queued by one of these turns, ended ones included. Repeatable. */
+                originTurnId?: string[];
             };
             header?: never;
             path?: never;

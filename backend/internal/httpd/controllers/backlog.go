@@ -31,8 +31,16 @@ type BacklogService interface {
 	Tickets(context.Context, domain.ProjectID, backlogsvc.TicketFilter) (backlogsvc.TicketList, error)
 }
 
+// CallerTurns names the running turn of the session that sent a command.
+type CallerTurns interface {
+	CallerTurnID(context.Context, domain.SessionID) string
+}
+
 // BacklogController serves the project backlog routes.
-type BacklogController struct{ Svc BacklogService }
+type BacklogController struct {
+	Svc   BacklogService
+	Turns CallerTurns
+}
 
 // Register mounts the backlog routes on r.
 func (c *BacklogController) Register(r chi.Router) {
@@ -64,11 +72,15 @@ func (c *BacklogController) enqueue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	createdBy := caller.From(r.Context())
+	originTurn := ""
+	if c.Turns != nil {
+		originTurn = c.Turns.CallerTurnID(r.Context(), domain.SessionID(createdBy))
+	}
 	task, position, err := c.Svc.Enqueue(r.Context(), backlogsvc.EnqueueInput{
 		ProjectID: domain.ProjectID(chi.URLParam(r, "id")), Name: req.Name, Prompt: req.Prompt,
 		IssueID: domain.IssueID(req.IssueID), Harness: domain.AgentHarness(req.Harness), Model: req.Model,
 		Effort: req.Effort, Priority: priority, ExpiresIn: time.Duration(req.ExpiresInSeconds) * time.Second,
-		CreatedBy: createdBy, StartIfAvailable: req.StartIfAvailable,
+		CreatedBy: createdBy, StartIfAvailable: req.StartIfAvailable, OriginTurnID: originTurn,
 	})
 	if err != nil {
 		envelope.WriteError(w, r, err)
@@ -146,6 +158,9 @@ func (c *BacklogController) list(w http.ResponseWriter, r *http.Request) {
 		}
 		filter.IncludeHistory = filter.IncludeHistory || all
 	}
+	if turns := r.URL.Query()["originTurnId"]; len(turns) > 0 {
+		filter.OriginTurnIDs, filter.IncludeHistory = turns, true
+	}
 	tasks, err := c.Svc.List(r.Context(), filter)
 	if err != nil {
 		envelope.WriteError(w, r, err)
@@ -166,7 +181,7 @@ func (c *BacklogController) list(w http.ResponseWriter, r *http.Request) {
 		if task.Status == domain.BacklogQueued {
 			previous, seen := positions[task.ProjectID]
 			position = previous + 1
-			if filter.Offset > 0 && !seen {
+			if (filter.Offset > 0 && !seen) || filter.OriginTurnIDs != nil {
 				position, err = c.Svc.QueuePosition(r.Context(), task)
 				if err != nil {
 					envelope.WriteError(w, r, err)
@@ -257,7 +272,7 @@ func backlogTaskResponse(task domain.BacklogTask, position int) BacklogTaskRespo
 		Priority: task.Priority.String(), Status: string(task.Status), Position: position,
 		AttemptCount: task.AttemptCount, NotBefore: task.NotBefore, StartedAt: task.StartedAt,
 		FinishedAt: task.FinishedAt, ExpiresAt: task.ExpiresAt, ErrorMessage: task.ErrorMessage,
-		CreatedBy: task.CreatedBy, CreatedAt: task.CreatedAt, UpdatedAt: task.UpdatedAt,
+		CreatedBy: task.CreatedBy, CreatedAt: task.CreatedAt, UpdatedAt: task.UpdatedAt, OriginTurnID: task.OriginTurnID,
 	}
 	if task.SessionID != nil {
 		response.SessionID = string(*task.SessionID)

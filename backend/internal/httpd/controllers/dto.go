@@ -3583,6 +3583,8 @@ type ListBacklogTasksQuery struct {
 	Status  string `query:"status,omitempty" enum:"queued,starting,running,finished,failed,removed,expired"`
 	All     *bool  `query:"all,omitempty" description:"Include finished, failed, removed and expired task history."`
 	Offset  int64  `query:"offset,omitempty" minimum:"0" description:"Start at this offset in the current ordering. Each page has at most 500 tasks."`
+
+	OriginTurnID []string `query:"originTurnId,omitempty" description:"Only tasks queued by one of these turns, ended ones included. Repeatable."`
 }
 
 // ListProjectTicketsQuery narrows a project's open tickets.
@@ -3653,6 +3655,7 @@ type BacklogTaskResponse struct {
 	CreatedBy    string     `json:"createdBy"`
 	CreatedAt    time.Time  `json:"createdAt"`
 	UpdatedAt    time.Time  `json:"updatedAt"`
+	OriginTurnID string     `json:"originTurnId,omitempty" description:"Turn that queued the task; absent when unclear."`
 }
 
 // BacklogSlotsResponse reports current backlog-started session use.

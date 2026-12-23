@@ -36,6 +36,7 @@ type backlogTaskDTO struct {
 	CreatedBy    string     `json:"createdBy"`
 	CreatedAt    time.Time  `json:"createdAt"`
 	UpdatedAt    time.Time  `json:"updatedAt"`
+	OriginTurnID string     `json:"originTurnId,omitempty"`
 }
 
 type backlogSlotsDTO struct {
