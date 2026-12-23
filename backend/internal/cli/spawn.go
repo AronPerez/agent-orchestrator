@@ -181,6 +181,9 @@ func newSpawnCommand(ctx *commandContext) *cobra.Command {
 				if !validRequestID(opts.requestID) {
 					return usageError{fmt.Errorf("--request-id must be 1-128 characters, with no control characters or surrounding space")}
 				}
+				if opts.kind == "orchestrator" {
+					return usageError{fmt.Errorf("--request-id is supported for worker sessions only")}
+				}
 				// A failed claim rolls the session back, which on a retry would end the first worker.
 				if opts.claimPR != "" {
 					return usageError{fmt.Errorf("--request-id cannot be used with --claim-pr")}

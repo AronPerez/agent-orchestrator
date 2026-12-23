@@ -116,6 +116,7 @@ func TestSpawnRequestIDRefusesWhatItCannotRepeatSafely(t *testing.T) {
 		{"--request-id", "r\n1"},
 		{"--request-id", strings.Repeat("r", 129)},
 		{"--request-id", "r1", "--claim-pr", "42"},
+		{"--request-id", "r1", "--kind", "orchestrator"},
 	} {
 		_, _, err := executeCLI(t, Deps{}, spawnArgs("demo", extra...)...)
 		if err == nil || ExitCode(err) != 2 || !strings.Contains(err.Error(), "--request-id") || strings.Contains(err.Error(), "unknown flag") {

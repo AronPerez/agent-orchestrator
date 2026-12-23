@@ -79,7 +79,7 @@ id: you get the worker or backlog task the first run made, not a second one.
   not finish launching, says so and starts nothing: check `ao session ls`. A
   start that failed before any session was made left nothing, so the repeat
   starts it.
-- `--request-id` cannot be used together with `--claim-pr`.
+- `--request-id` is for workers, and cannot be used together with `--claim-pr`.
 
 With `--host`, pass `--project` explicitly (or use `--standalone`): local
 `AO_PROJECT_ID`, `AO_SESSION_ID`, and the current directory never select a
