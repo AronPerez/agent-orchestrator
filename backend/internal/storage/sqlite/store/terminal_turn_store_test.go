@@ -143,6 +143,48 @@ func TestTerminalTurnsJoinOnlyOnTheSameThread(t *testing.T) {
 	}
 }
 
+func TestTerminalTurnDeliveryTellsASecondSendFromARepeat(t *testing.T) {
+	s, session := newTerminalTurnSession(t, "repeats")
+	ctx := context.Background()
+	sent := time.Now().In(time.FixedZone("ahead", 5*60*60))
+	deliver := func(at time.Time) {
+		t.Helper()
+		if err := s.RecordTerminalTurnDelivery(ctx, domain.TerminalTurn{
+			SessionID: session.ID, Harness: domain.HarnessClaudeCode, UserRequest: "[from repo-2] the goal", RequestedAt: at,
+		}); err != nil {
+			t.Fatalf("record delivery: %v", err)
+		}
+	}
+	respond := func(text string) {
+		t.Helper()
+		if err := s.RecordTerminalTurnResponse(ctx, session.ID, text, sent.Add(time.Hour)); err != nil {
+			t.Fatalf("record response: %v", err)
+		}
+	}
+	turns := func() []domain.HandoffTurn {
+		t.Helper()
+		got, err := s.ListTerminalTurns(ctx, session.ID)
+		if err != nil {
+			t.Fatalf("list turns: %v", err)
+		}
+		return got
+	}
+
+	deliver(sent)
+	deliver(sent)
+	respond("done")
+	if got := turns(); len(got) != 1 || got[0].AgentResponse != "done" {
+		t.Fatalf("turns after a repeated signal = %+v, want the one answered turn", got)
+	}
+
+	deliver(sent.Add(time.Second))
+	deliver(sent.Add(time.Second + time.Nanosecond))
+	respond("an answer to the first send only")
+	if got := turns(); len(got) != 2 || got[1].AgentResponse != "" {
+		t.Fatalf("turns after a second send = %+v, want its open turn ended unanswered", got)
+	}
+}
+
 func TestTerminalTurnStopsGrowingPastItsCap(t *testing.T) {
 	s, session := newTerminalTurnSession(t, "capped")
 	ctx := context.Background()

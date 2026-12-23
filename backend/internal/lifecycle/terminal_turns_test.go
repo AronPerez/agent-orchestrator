@@ -32,6 +32,11 @@ func (s *turnRecordingStore) RecordTerminalTurnResponse(_ context.Context, _ dom
 	return nil
 }
 
+func (s *turnRecordingStore) RecordTerminalTurnInterrupt(context.Context, domain.SessionID, domain.AgentHarness, time.Time) error {
+	s.calls = append(s.calls, "interrupt")
+	return nil
+}
+
 func TestTerminalTurnsAreRecordedFromHooksInTerminalModeOnly(t *testing.T) {
 	signals := []ports.ActivitySignal{
 		// Claude and Codex report the request as a replay checkpoint too.

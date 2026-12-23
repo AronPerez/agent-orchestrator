@@ -49,8 +49,8 @@ func (s *Store) RecordTerminalTurnDelivery(ctx context.Context, turn domain.Term
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
 			return insertTerminalTurn(ctx, q, turn, text)
-		case err != nil || open == text:
-			// The same text on the open turn is this signal sent again.
+		case err != nil || (open.UserRequest == text && open.RequestedAt.Equal(turn.RequestedAt)):
+			// The same text and time on the open turn is this signal sent again.
 			return err
 		}
 		// The running turn's reply would pass for this message's, so only end its record.
@@ -83,6 +83,24 @@ func (s *Store) RecordTerminalTurnResponse(ctx context.Context, id domain.Sessio
 		return errors.Errorf("record terminal turn response: %w", err)
 	}
 	return nil
+}
+
+// RecordTerminalTurnInterrupt ends the open turn unanswered, unless its request is newer than the interrupt.
+func (s *Store) RecordTerminalTurnInterrupt(ctx context.Context, id domain.SessionID, harness domain.AgentHarness, at time.Time) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	return s.inTx(ctx, "record terminal turn interrupt", func(q *gen.Queries) error {
+		open, err := q.OpenTerminalTurnRequest(ctx, gen.OpenTerminalTurnRequestParams{SessionID: string(id), Harness: string(harness)})
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			return nil
+		case err != nil || open.RequestedAt.After(at):
+			return err
+		}
+		return q.CloseTerminalTurn(ctx, gen.CloseTerminalTurnParams{
+			RespondedAt: sql.NullTime{Time: at, Valid: true}, SessionID: string(id),
+		})
+	})
 }
 
 // ListTerminalTurns returns a session's stored terminal turns, oldest first.
