@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1027,6 +1028,54 @@ func TestTaskStartRequestIDNamesTheSameGoalAgain(t *testing.T) {
 	}
 }
 
+func TestTaskStartLostReplyNamesTheIDThatMakesARepeatSafe(t *testing.T) {
+	for _, tc := range []struct {
+		name, route, field, reply string
+		args                      []string
+	}{
+		{"orchestrator, own id", "POST /api/v1/sessions/repo-orchestrator/conversation/messages", "clientMessageId", `{"turnId":"t2"}`, nil},
+		{"orchestrator, given id", "POST /api/v1/sessions/repo-orchestrator/conversation/messages", "clientMessageId", `{"turnId":"t2"}`, []string{"--request-id", "my goal"}},
+		{"worker, own id", "POST /api/v1/orchestrators/delegate", "clientRequestId", `{"ok":true,"workerId":"repo-1"}`, []string{"--worker"}},
+		{"worker, given id", "POST /api/v1/orchestrators/delegate", "clientRequestId", `{"ok":true,"workerId":"repo-1"}`, []string{"--worker", "--request-id", "g1"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := chatOrchestratorDaemon(t)
+			d.set("GET /api/v1/sessions", 200, `{"sessions":[]}`)
+			// The handler of a cut connection is not ordered before the test
+			// goroutine, so what they share is synchronized.
+			var lost atomic.Bool
+			lost.Store(true)
+			ids := make(chan string, 8)
+			d.setFunc(tc.route, func() (int, string) {
+				id, _ := sentBody(t, d, tc.route)[tc.field].(string)
+				ids <- id
+				if lost.Load() {
+					return -1, ""
+				}
+				return 202, tc.reply
+			})
+			args := append([]string{"task", "start", "fix calc", "--project", "repo", "--json"}, tc.args...)
+
+			out, _, _ := executeCLI(t, fakeClockDeps(), args...)
+			res := decodeTaskResult(t, out)
+			advised := regexp.MustCompile("`--request-id '([^']+)'`").FindStringSubmatch(res["fix"].(string))
+			if advised == nil || strings.Contains(res["reason"].(string), "ao-task-") {
+				t.Fatalf("result = %v; want the fix to name the --request-id", res)
+			}
+
+			lost.Store(false)
+			_, _, _ = executeCLI(t, fakeClockDeps(), append(args, "--request-id", advised[1])...)
+			var sent []string
+			for len(ids) > 0 {
+				sent = append(sent, <-ids)
+			}
+			if len(sent) != 3 || sent[0] != sent[1] || sent[0] != sent[2] {
+				t.Fatalf("ids sent = %v; want the advised repeat to reuse the first id", sent)
+			}
+		})
+	}
+}
+
 func TestTaskStartWorkerRequestIDIsTheSessionStartsRequestID(t *testing.T) {
 	d := newTaskDaemon(t)
 	d.set("POST /api/v1/orchestrators/delegate", 202, `{"ok":true,"workerId":"repo-1"}`)
@@ -1112,8 +1161,8 @@ func TestTaskStartUnconfirmedDeliveryHasNoTaskID(t *testing.T) {
 		t.Fatalf("exit = %d (%v), want 1", got, err)
 	}
 	res := decodeTaskResult(t, out)
-	if res["taskId"] != "" || !strings.Contains(res["reason"].(string), "client message id ao-task-") ||
-		res["fix"] != "check `ao session history repo-orchestrator` before starting the task again, so it is not sent twice" {
+	if res["taskId"] != "" || !strings.Contains(res["reason"].(string), "could not confirm that orchestrator repo-orchestrator received the task") ||
+		!strings.Contains(res["fix"].(string), "run the same command again with `--request-id ") {
 		t.Fatalf("result = %v", res)
 	}
 }
@@ -1725,7 +1774,7 @@ func TestTaskStartAcceptedWithoutTurnIDSaysCheckBeforeResending(t *testing.T) {
 	}
 	res := decodeTaskResult(t, out)
 	if res["taskId"] != "" || !strings.Contains(res["reason"].(string), "may still run") ||
-		res["fix"] != "check `ao session history repo-orchestrator` before starting the task again, so it does not run twice" {
+		!strings.Contains(res["fix"].(string), "run the same command again with `--request-id ") {
 		t.Fatalf("result = %v", res)
 	}
 }
@@ -1870,8 +1919,8 @@ func TestTaskStartLostReplyThenAPIErrorKeepsTheRecoveryHandle(t *testing.T) {
 		t.Fatalf("exit = %d (%v), want 1", got, err)
 	}
 	res := decodeTaskResult(t, out)
-	if !strings.Contains(res["reason"].(string), "could not confirm that the worker started (client request id ao-task-") ||
-		res["fix"] != "check `ao session ls` before starting the task again, so it does not run twice" {
+	if !strings.Contains(res["reason"].(string), "could not confirm that the worker started") ||
+		!strings.Contains(res["fix"].(string), "run the same command again with `--request-id ") {
 		t.Fatalf("result = %v", res)
 	}
 }
@@ -2247,6 +2296,18 @@ func TestTaskFollowsAGoalToTheOrchestratorThatTookOver(t *testing.T) {
 	_, err = store.RemoveBacklogTask(ctx, "queued-task", time.Now())
 	must(err)
 	handedOn("workers finished", first.ID, second.ID, taskStatusDone)
+}
+
+func TestTaskWaitUntilDoneTimeoutAdvisesAWholeCommand(t *testing.T) {
+	doneTaskDaemon(t, `{"id":"t1","state":"running"}`, "", "", "")
+
+	out, _, err := executeCLI(t, fakeClockDeps(), "task", "wait", "repo-orch:t1", "--until", "done", "--timeout", "10s", "--json")
+	if got := ExitCode(err); got != 4 {
+		t.Fatalf("exit = %d (%v), want 4", got, err)
+	}
+	if fix := taskJSON(t, out).Fix; !strings.Contains(fix, "`ao task wait repo-orch:t1 --until done`") {
+		t.Fatalf("fix = %q, want --until done inside the command", fix)
+	}
 }
 
 // A task id whose turn is not in the session fails at once as not found,
@@ -2863,7 +2924,8 @@ func TestTaskStatusTerminalTurnStoppedWithoutReplyNeedsAPerson(t *testing.T) {
 			}
 			reason, _ := res["reason"].(string)
 			fix, _ := res["fix"].(string)
-			if !strings.Contains(reason, "do not start it again") || !strings.Contains(fix, "ao session get repo-2") {
+			if !strings.Contains(reason, "before you start it again") || !strings.Contains(fix, "ao session get repo-2") ||
+				!strings.Contains(reason, "stopped (for example with Esc)") || !strings.Contains(fix, "`ao task start`") || strings.Contains(fix, "resolve the error") {
 				t.Fatalf("reason = %q, fix = %q", reason, fix)
 			}
 		})
@@ -2927,7 +2989,7 @@ func TestTaskStatusTerminalNoReplyTurnFollowedByLaterWork(t *testing.T) {
 			}
 			reason, _ := res["reason"].(string)
 			fix, _ := res["fix"].(string)
-			if !strings.Contains(reason, "do not start it again") || !strings.Contains(fix, "ao session get "+tc.session) {
+			if !strings.Contains(reason, "before you start it again") || !strings.Contains(fix, "ao session get "+tc.session) {
 				t.Fatalf("reason = %q, fix = %q", reason, fix)
 			}
 		})
@@ -2996,7 +3058,7 @@ func TestTaskWaitTerminalStopWithinSettleTimeoutNamesIt(t *testing.T) {
 	if ExitCode(err) != 4 {
 		t.Fatalf("exit = %d (%v), want 4; out = %s", ExitCode(err), err, out)
 	}
-	if res := decodeTaskResult(t, out); !strings.Contains(res["reason"].(string), "without a recorded reply") {
+	if res := decodeTaskResult(t, out); !strings.Contains(res["reason"].(string), "without a recorded reply") || !strings.Contains(res["reason"].(string), "may have been stopped") {
 		t.Fatalf("result = %v", res)
 	}
 }
