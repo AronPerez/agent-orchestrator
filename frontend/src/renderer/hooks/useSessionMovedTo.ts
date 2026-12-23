@@ -1,13 +1,13 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useRef, useState } from "react";
-import { apiClient } from "../lib/api-client";
 import { apiErrorException } from "../lib/api-error-exception";
 import { clientForSessionHost } from "../lib/host-clients";
 import { LOCAL_HOST } from "../lib/hosts";
 import { moveKey, useMoveStore } from "../lib/move-runner";
 import { sessionNavigateTarget } from "../lib/navigate-to-session";
 import type { WorkspaceSession } from "../types/workspace";
+import { useLocalHostId } from "./useLocalHostId";
 import { useMoveSession, useMoveTargets } from "./useMoveSession";
 import { useRemoteWorkspaces, useWorkspaceQuery } from "./useWorkspaceQuery";
 
@@ -30,20 +30,6 @@ export function useTransferState(session: WorkspaceSession | undefined) {
 	});
 }
 
-/** This computer's machine ID, which is how a moved session records it. */
-function useMachineId(enabled: boolean): string | undefined {
-	return useQuery({
-		queryKey: ["machine-id"],
-		enabled,
-		staleTime: Infinity,
-		queryFn: async () => {
-			const res = await apiClient.GET("/api/v1/identity");
-			if (!res.data) throw apiErrorException(res.error, "Could not read this computer's ID");
-			return res.data.hostId;
-		},
-	}).data;
-}
-
 /**
  * Where a session moved to another computer, if it did, and how to open it
  * there. open is absent when that computer is not connected.
@@ -53,7 +39,7 @@ export function useSessionMovedTo(session: WorkspaceSession | undefined) {
 	const local = useWorkspaceQuery().data ?? [];
 	const remote = useRemoteWorkspaces().data ?? [];
 	const movedTo = useTransferState(session).data?.movedTo;
-	const machineId = useMachineId(Boolean(movedTo));
+	const machineId = useLocalHostId(Boolean(movedTo));
 	if (!movedTo) return undefined;
 	const here = movedTo.hostId === machineId;
 	const workspaces = here ? local : remote.filter((workspace) => workspace.hostId === movedTo.hostId);
@@ -72,7 +58,7 @@ export function usePendingMove(session: WorkspaceSession | undefined) {
 	const pending = useTransferState(session).data?.pending;
 	// Only an unfinished move needs the other computers' projects.
 	const { targets } = useMoveTargets(pending ? session : undefined);
-	const machineId = useMachineId(Boolean(pending));
+	const machineId = useLocalHostId(Boolean(pending));
 	const move = useMoveSession(session);
 	const [keeping, setKeeping] = useState(false);
 	const cancelling = useRef(false);
