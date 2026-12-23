@@ -109,11 +109,13 @@ type taskResult struct {
 	// waitInterrupted marks a wait its caller stopped (not printed).
 	waitInterrupted bool
 	// unread marks a status synthesized without a successful read (not printed).
-	unread  bool
-	reply   string
-	refused error
-	sess    *taskSession
-	cause   error
+	unread bool
+	// unrecorded carries taskID.unrecorded from the start into its wait (not printed).
+	unrecorded string
+	reply      string
+	refused    error
+	sess       *taskSession
+	cause      error
 }
 
 // taskExitError carries a task outcome's exit code to the process entrypoint.
@@ -321,7 +323,15 @@ type taskID struct {
 	// orchestrator can send a worker follow-up work after its first turn.
 	latest bool
 	strict bool
+	// unrecorded is why a terminal start's own brief may have no turn; empty names every cause.
+	unrecorded string
 }
+
+const (
+	unrecordedBusy   = "a task that arrived while the agent was busy is never recorded, so if this stays, look at the session before you send it again"
+	unrecordedTags   = "this brief holds both the opening and closing tag of a session delivery, so it is never recorded; look at the session before you send it again"
+	unrecordedEither = "a task that arrived while the agent was busy is never recorded, and neither is a session's brief that holds both the opening and closing tag of a session delivery, so if this stays, look at the session before you send it again"
+)
 
 // terminalTaskTurnPrefix marks a task sent to a terminal (TUI) session, which
 // has no turn ids: "<session>:tui-<unix ms>" is the first turn the session
@@ -681,6 +691,8 @@ func (c *commandContext) createTask(ctx context.Context, project projectDetails,
 		return nil
 	}
 	preflight := func(agent string) *taskResult { return probe(agent, workerFix) }
+	// The id that makes a repeat safe, named in the advice after a lost reply.
+	requestID := cmp.Or(opts.requestID, uuid.NewString())
 
 	if opts.worker {
 		if res := preflight(workerAgent); res != nil {
@@ -695,7 +707,7 @@ func (c *commandContext) createTask(ctx context.Context, project projectDetails,
 			Brief           string `json:"brief"`
 			Agent           string `json:"agent,omitempty"`
 			BaseBranch      string `json:"baseBranch,omitempty"`
-		}{ClientRequestID: taskClientID(opts.requestID), ProjectID: project.ID, Brief: brief, Agent: strings.TrimSpace(opts.agent), BaseBranch: strings.TrimSpace(opts.base)}
+		}{ClientRequestID: domain.GoalMessageIDPrefix + requestID, ProjectID: project.ID, Brief: brief, Agent: strings.TrimSpace(opts.agent), BaseBranch: strings.TrimSpace(opts.base)}
 		// The desktop's new-task route: one worker, named from the brief.
 		err := c.postSetupJSON(ctx, "orchestrators/delegate", req, &out)
 		var apiErr apiResponseError
@@ -707,17 +719,15 @@ func (c *commandContext) createTask(ctx context.Context, project projectDetails,
 			err = c.postSetupJSON(ctx, "orchestrators/delegate", req, &out)
 		}
 		switch {
-		case err != nil && lostReply:
-			// After a lost reply, even an API error on the retry (such as a
-			// request record not yet committed) leaves it unknown whether the
-			// worker started, so keep the recovery handle.
-			return failedTask("", nil, fmt.Sprintf("could not confirm that the worker started (client request id %s): %s", req.ClientRequestID, err.Error()),
-				"check `ao session ls` before starting the task again, so it does not run twice").withCause(err)
-		case errors.As(err, &apiErr):
+		case err != nil && !lostReply:
+			err = requestIDConflict(err, opts.requestID, "so no worker was started")
 			return c.taskAPIFailure(ctx, nil, workerAgent, "start worker", err)
 		case err != nil:
-			return failedTask("", nil, fmt.Sprintf("could not confirm that the worker started (client request id %s): %s", req.ClientRequestID, err.Error()),
-				"check `ao session ls` before starting the task again, so it does not run twice").withCause(err)
+			// After a lost reply, even an API error on the retry (such as a
+			// request record not yet committed) leaves it unknown whether the
+			// worker started, so say how to repeat the start safely.
+			return failedTask("", nil, "could not confirm that the worker started: "+err.Error(),
+				c.repeatAdvice(requestID, sessionListCheck(project.ID, false), "it does not start a second worker")).withCause(err)
 		}
 		if strings.TrimSpace(out.WorkerID) == "" {
 			return failedTask("", nil, "daemon returned no worker id", "")
@@ -774,7 +784,7 @@ func (c *commandContext) createTask(ctx context.Context, project projectDetails,
 		TurnID string `json:"turnId"`
 	}
 	messagePath := "sessions/" + url.PathEscape(orchestratorID) + "/conversation/messages"
-	clientMessageID := taskClientID(opts.requestID)
+	clientMessageID := domain.GoalMessageIDPrefix + requestID
 	body := conversationMessageAPIRequest{Text: message, ClientMessageID: clientMessageID, AutomationAuthored: session != "" && source.senderSessionID == ""}
 	sendErr := c.postJSON(ctx, messagePath, body, &sent)
 	var apiErr apiResponseError
@@ -811,7 +821,13 @@ func (c *commandContext) createTask(ctx context.Context, project projectDetails,
 		// The id carries the send time and the brief's fingerprint, so status
 		// matches the brief's own turn, not other work recorded after the send.
 		canonical := canonicalBrief(message)
-		id := taskID{session: orchestratorID, turn: fmt.Sprintf("%s%d-%d-%s", terminalTaskTurnPrefix, sentAt.UnixMilli(), len(canonical), briefHash(canonical))}
+		id := taskID{session: orchestratorID, turn: fmt.Sprintf("%s%d-%d-%s", terminalTaskTurnPrefix, sentAt.UnixMilli(), len(canonical), briefHash(canonical)), unrecorded: unrecordedBusy}
+		// A session's message is sent wrapped, and the recorder refuses some wrapped ones.
+		if !source.userAuthored {
+			if _, recorded := domain.SessionDeliveryRequest(domain.WrapSessionDelivery("task", message)); !recorded {
+				id.unrecorded = unrecordedTags
+			}
+		}
 		err := c.postJSON(ctx, "sessions/"+url.PathEscape(orchestratorID)+"/send", sendAPIRequest{
 			Message: message, SenderSessionID: source.senderSessionID, SenderName: source.senderName,
 			UserAuthored: source.userAuthored, AutomationAuthored: source.automationAuthored,
@@ -838,20 +854,24 @@ func (c *commandContext) createTask(ctx context.Context, project projectDetails,
 			return c.taskAPIFailure(ctx, sessions, sess.Harness, "send task to orchestrator", err)
 		}
 		// The task is the first turn the terminal session records from now on.
-		return c.createdTaskStatus(ctx, id)
+		res := c.createdTaskStatus(ctx, id)
+		res.unrecorded = id.unrecorded
+		return res
 	}
+	resend := c.repeatAdvice(requestID, "`ao session history "+orchestratorID+"`", "it does not send the task twice")
 	switch {
 	case errors.As(sendErr, &apiErr) && !lostReply:
+		sendErr = requestIDConflict(sendErr, opts.requestID, "so the task was not sent")
 		return c.taskAPIFailure(ctx, sessions, sess.Harness, "send task to orchestrator", sendErr)
 	case sendErr != nil:
 		// No task id: a bare session id would name the orchestrator's other turns.
-		return failedTask("", sessions, fmt.Sprintf("could not confirm that orchestrator %s received the task (client message id %s): %s", orchestratorID, clientMessageID, sendErr.Error()),
-			fmt.Sprintf("check `ao session history %s` before starting the task again, so it is not sent twice", orchestratorID)).withCause(sendErr)
+		return failedTask("", sessions, fmt.Sprintf("could not confirm that orchestrator %s received the task: %s", orchestratorID, sendErr.Error()),
+			resend).withCause(sendErr)
 	case strings.TrimSpace(sent.TurnID) == "":
 		// Accepted but unnamed: the task may still run, so this must not read as
 		// "nothing was created".
-		return failedTask("", sessions, fmt.Sprintf("orchestrator %s accepted the task but the daemon returned no turn id, so no task id can be reported; the task may still run (client message id %s)", orchestratorID, clientMessageID),
-			fmt.Sprintf("check `ao session history %s` before starting the task again, so it does not run twice", orchestratorID))
+		return failedTask("", sessions, fmt.Sprintf("orchestrator %s accepted the task but the daemon returned no turn id, so no task id can be reported; the task may still run", orchestratorID),
+			resend)
 	}
 	return c.createdTaskStatus(ctx, taskID{session: orchestratorID, turn: strings.TrimSpace(sent.TurnID)})
 }
@@ -868,10 +888,6 @@ const maxTaskRequestID = 128 - len(domain.GoalMessageIDPrefix)
 
 func validTaskRequestID(id string) bool {
 	return id != "" && len(id) <= maxTaskRequestID && strings.TrimSpace(id) == id && strings.IndexFunc(id, unicode.IsControl) < 0
-}
-
-func taskClientID(requestID string) string {
-	return domain.GoalMessageIDPrefix + cmp.Or(requestID, uuid.NewString())
 }
 
 func (c *commandContext) resolveTaskProject(ctx context.Context, explicit string) (projectDetails, error) {
@@ -998,11 +1014,12 @@ type taskSession struct {
 }
 
 type taskTurn struct {
-	ID            string `json:"id"`
-	State         string `json:"state"`
-	RetryOfTurnID string `json:"retryOfTurnId"`
-	ErrorMessage  string `json:"errorMessage"`
-	FailureCode   string `json:"failureCode"`
+	ID            string     `json:"id"`
+	State         string     `json:"state"`
+	RetryOfTurnID string     `json:"retryOfTurnId"`
+	ErrorMessage  string     `json:"errorMessage"`
+	FailureCode   string     `json:"failureCode"`
+	StartedAt     *time.Time `json:"startedAt"`
 }
 
 type taskActivity struct {
@@ -1096,23 +1113,53 @@ func (c *commandContext) fetchTaskConversation(ctx context.Context, id taskID) (
 	return &conv, nil
 }
 
+// projectOrchestrators lists a project's orchestrators, ended ones included.
+func (c *commandContext) projectOrchestrators(ctx context.Context, projectID string) ([]taskSession, error) {
+	var list struct {
+		Sessions []taskSession `json:"sessions"`
+	}
+	query := url.Values{"project": {projectID}, "orchestratorOnly": {"true"}}
+	err := c.getJSON(ctx, "sessions?"+query.Encode(), &list)
+	return list.Sessions, err
+}
+
+// ranEarlier reports a goal started before holder existed, naming who ran it if listed.
+func (c *commandContext) ranEarlier(ctx context.Context, holder taskSession, started *time.Time) (name string, earlier bool) {
+	// The reply gives a start in whole seconds, so the same second is not "before".
+	if started == nil || !started.Before(holder.CreatedAt.Truncate(time.Second)) {
+		return "", false
+	}
+	orchestrators, err := c.projectOrchestrators(ctx, holder.ProjectID)
+	if err != nil {
+		return "", true
+	}
+	var newest time.Time
+	for _, other := range orchestrators {
+		if other.CreatedAt.After(newest) && !other.CreatedAt.Truncate(time.Second).After(*started) {
+			name, newest = other.ID, other.CreatedAt
+		}
+	}
+	// A replacement created in the goal's own second most likely did not run it.
+	if newest.Truncate(time.Second).Equal(*started) {
+		name = ""
+	}
+	return name, true
+}
+
 // goalHolder finds a goal of an ended Chat orchestrator under the one that holds
 // the project conversation now. Only the exact turn id counts, so it never
 // answers with another goal. It returns no conversation when the goal is not
 // listed there, which includes a refusal and an older host's open turns.
 func (c *commandContext) goalHolder(ctx context.Context, ended taskSession, turn string) (taskSession, *taskConversation, error) {
-	var list struct {
-		Sessions []taskSession `json:"sessions"`
-	}
-	query := url.Values{"project": {ended.ProjectID}, "orchestratorOnly": {"true"}}
-	if err := c.getJSON(ctx, "sessions?"+query.Encode(), &list); err != nil {
+	orchestrators, err := c.projectOrchestrators(ctx, ended.ProjectID)
+	if err != nil {
 		if isTransientReadErr(err) {
 			return taskSession{}, nil, fmt.Errorf("list the orchestrators of %s: %w", ended.ProjectID, err)
 		}
 		return taskSession{}, nil, nil
 	}
-	slices.SortFunc(list.Sessions, func(a, b taskSession) int { return b.CreatedAt.Compare(a.CreatedAt) })
-	for _, next := range list.Sessions {
+	slices.SortFunc(orchestrators, func(a, b taskSession) int { return b.CreatedAt.Compare(a.CreatedAt) })
+	for _, next := range orchestrators {
 		if next.ID == ended.ID || next.Mode == "tui" {
 			continue
 		}
@@ -1327,7 +1374,7 @@ func (c *commandContext) observeTask(ctx context.Context, id taskID) (obs taskOb
 			eval = evaluateTerminalHistory(sess, hist, id, c.deps.Now())
 		case terminalTask:
 			// No recorded turns at all: activity cannot confirm this brief.
-			eval = terminalTaskUnconfirmed(sess)
+			eval = terminalTaskUnconfirmed(sess, id.unrecorded)
 		default:
 			eval = evaluateTaskTurn(sess, conv, "", id.latest)
 		}
@@ -1382,11 +1429,23 @@ func (c *commandContext) observeTask(ctx context.Context, id taskID) (obs taskOb
 	if res.Status == taskStatusNeedsInput && res.Fix == "" {
 		res.Fix = answerInSessionFix(worker, id.String())
 	}
-	if eval.status == taskStatusFailed && eval.turnID != "" && asked.endedOrchestrator() {
-		if sess.ID != asked.ID {
-			res.Reason = fmt.Sprintf("the project's orchestrator was restarted or replaced after %s was given this goal, and the goal failed: %s", asked.ID, res.Reason)
+	if eval.status == taskStatusFailed && eval.turnID != "" {
+		replaced := ""
+		switch {
+		case asked.endedOrchestrator():
+			replaced = asked.ID
+		case id.turn != "" && sess.Kind == "orchestrator" && !c.onCloud():
+			// A repeated start reads the goal under the orchestrator that took over.
+			if name, earlier := c.ranEarlier(ctx, sess, conv.Turns[conv.findTurn(eval.turnID)].StartedAt); earlier {
+				replaced = cmp.Or(name, "it")
+			}
 		}
-		res.Fix = cmp.Or(res.Fix, "the goal is not sent again by itself; if it is still wanted, start it again with a new --request-id")
+		if replaced != "" {
+			if replaced != sess.ID {
+				res.Reason = fmt.Sprintf("the project's orchestrator was restarted or replaced after %s was given this goal, and the goal failed: %s", replaced, res.Reason)
+			}
+			res.Fix = cmp.Or(res.Fix, "the goal is not sent again by itself; if it is still wanted, start it again with a new --request-id")
+		}
 	}
 	// An orchestrator task is only as finished as the workers its turn started.
 	if id.turn != "" && (len(eval.spawned) > 0 || eval.queue != taskQueue{}) && (res.Status == taskStatusRunning || res.Status == taskStatusDone) {
@@ -1982,7 +2041,7 @@ func transientOnly(err error) error {
 
 // terminalTaskUnconfirmed is a terminal task whose brief has no recorded turn
 // yet. The session's activity is reported but never confirms the task.
-func terminalTaskUnconfirmed(sess taskSession) taskEvaluation {
+func terminalTaskUnconfirmed(sess taskSession, unrecorded string) taskEvaluation {
 	switch {
 	case sess.IsTerminated:
 		return taskEvaluation{status: taskStatusFailed, reason: fmt.Sprintf("session %s was archived before the task's turn was recorded", sess.ID)}
@@ -1995,7 +2054,7 @@ func terminalTaskUnconfirmed(sess taskSession) taskEvaluation {
 	if state == "" {
 		state = "idle"
 	}
-	return taskEvaluation{status: taskStatusStarting, reason: fmt.Sprintf("the session is %s, but no turn for this task is recorded (terminal session); a task that arrived while the agent was busy is never recorded, so if this stays, look at the session before you send it again", state), phase: taskPhaseTerminalIdle}
+	return taskEvaluation{status: taskStatusStarting, reason: fmt.Sprintf("the session is %s, but no turn for this task is recorded (terminal session); %s", state, cmp.Or(unrecorded, unrecordedEither)), phase: taskPhaseTerminalIdle}
 }
 
 // selectTerminalTaskTurn finds a terminal task's turn: recorded at or after the
@@ -2098,7 +2157,7 @@ func evaluateTerminalHistory(sess taskSession, hist *taskTerminalHistory, id tas
 	if idx < 0 {
 		if terminalTask {
 			// The session's activity cannot show whether it took this brief.
-			return terminalTaskUnconfirmed(sess)
+			return terminalTaskUnconfirmed(sess, id.unrecorded)
 		}
 		// Not recorded yet: fall back to the session's activity.
 		return evaluateTaskTurn(sess, nil, "", false)
@@ -2112,7 +2171,7 @@ func evaluateTerminalHistory(sess taskSession, hist *taskTerminalHistory, id tas
 		// The session moved on to later work, but this turn never replied:
 		// it ended on an error (or was interrupted), and whatever came next
 		// is not proof the task was done. Only a person can tell.
-		return terminalTurnEndedWithoutReply(sess, "the agent's turn on this task ended without a reply (terminal session) and the session has since moved on to later work; it likely ended on an error such as a usage limit or a failed request, or was interrupted. It was submitted, so do not start it again")
+		return terminalTurnEndedWithoutReply(sess, "the agent's turn on this task ended without a reply (terminal session) and the session has since moved on to later work; it was stopped (for example with Esc) or ended on an error such as a usage limit. It was submitted, so check what it did before you start it again")
 	}
 	if replied {
 		done := taskEvaluation{status: taskStatusDone, reason: "the agent finished its turn (terminal session history)"}
@@ -2136,8 +2195,9 @@ func evaluateTerminalHistory(sess taskSession, hist *taskTerminalHistory, id tas
 	switch terminalTurnStop(sess, turn, now) {
 	case terminalStopSettled:
 		// The agent is back at its prompt and the turn recorded no reply: it
-		// ended on an error (a usage limit, a failed request).
-		return terminalTurnEndedWithoutReply(sess, "the agent stopped without replying to the task (terminal session); its turn likely ended on an error such as a usage limit or a failed request. It was submitted, so do not start it again")
+		// was stopped, or ended on an error (a usage limit, a failed request).
+		// Terminal history does not record which.
+		return terminalTurnEndedWithoutReply(sess, "the agent stopped without replying to the task (terminal session); it was stopped (for example with Esc) or ended on an error such as a usage limit. It was submitted, so check what it did before you start it again")
 	case terminalStopSettling:
 		// Either the reply is still being recorded or the turn failed. Not
 		// running: a wait must not confirm the task as started from this.
@@ -2155,7 +2215,7 @@ func terminalTurnEndedWithoutReply(sess taskSession, reason string) taskEvaluati
 	return taskEvaluation{
 		status: taskStatusNeedsInput,
 		reason: reason,
-		fix:    fmt.Sprintf("check the session with `ao session get %s` or open it in the Orchestrator app, then resolve the error there", sess.ID),
+		fix:    fmt.Sprintf("check the session with `ao session get %s` or open it in the Orchestrator app to see what it did, then start a new task for any work still missing with `ao task start`", sess.ID),
 	}
 }
 
@@ -2227,6 +2287,7 @@ func (c *commandContext) waitTask(ctx context.Context, res taskResult, timeout t
 		return res
 	}
 	id.strict = untilDone
+	id.unrecorded = res.unrecorded
 	deadline := c.deps.Now().Add(timeout)
 	last := res
 	// A reading the start already made (such as an agent back at its prompt
@@ -2389,7 +2450,7 @@ func (c *commandContext) waitTask(ctx context.Context, res taskResult, timeout t
 		out.Fix = fmt.Sprintf("wait longer with `ao task wait %s`, or check %s", id, check)
 	case untilDone && last.Status == taskStatusRunning:
 		out.Reason = fmt.Sprintf("timed out after %s while the task was still running; %s", timeout, notAgain)
-		out.Fix = follow + " --until done, or check " + check
+		out.Fix = fmt.Sprintf("follow it with `ao task wait %s --until done`, or check %s", id, check)
 	case last.Status == taskStatusRunning:
 		out.Reason = fmt.Sprintf("timed out after %s: the agent had only just started the task; %s", timeout, notAgain)
 		out.Fix = follow + ", or check " + check
@@ -2397,7 +2458,7 @@ func (c *commandContext) waitTask(ctx context.Context, res taskResult, timeout t
 		out.Reason = fmt.Sprintf("timed out after %s: workspace setup had not finished; %s", timeout, notAgain)
 		out.Fix = follow + "; if setup is stuck, check the project's setup steps and " + check
 	case phase == taskPhaseTerminalStopped:
-		out.Reason = fmt.Sprintf("timed out after %s: the agent went back to its prompt without a recorded reply to the task, so it may have stopped on an error; %s", timeout, notAgain)
+		out.Reason = fmt.Sprintf("timed out after %s: the agent went back to its prompt without a recorded reply to the task, so it may have been stopped or hit an error; %s", timeout, notAgain)
 		out.Fix = follow + ", or check " + check + " (or open the session in the Orchestrator app)"
 	case phase == taskPhaseTerminalPrompt || phase == taskPhaseTerminalIdle:
 		out.Reason = fmt.Sprintf("timed out after %s: the terminal session has not shown the task yet; %s", timeout, notAgain)

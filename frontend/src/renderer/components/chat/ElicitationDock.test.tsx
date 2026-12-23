@@ -366,6 +366,24 @@ describe("ElicitationDock", () => {
 		expect(screen.getByText("Other approach")).toBeVisible();
 	});
 
+	it("names a row by the heading instead of printing the same words twice", () => {
+		const prompt = "What should the release be called?";
+		render(
+			<ElicitationDock
+				activity={activity({
+					inputMode: "form",
+					schema: { type: "object", properties: { q1: { type: "string", title: prompt }, q1_other: { type: "string", title: "Other" } } },
+				})}
+				harness="agy"
+				onResolve={vi.fn()}
+			/>,
+		);
+
+		expect(screen.getAllByText(prompt)).toHaveLength(1);
+		expect(screen.getByRole("textbox", { name: prompt })).toBeVisible();
+		expect(screen.getByRole("textbox", { name: "Other" })).toBeVisible();
+	});
+
 	it("opens an external URL only after the user explicitly consents", async () => {
 		const user = userEvent.setup();
 		const openExternal = vi.spyOn(aoBridge.app, "openExternal").mockResolvedValue(undefined);
