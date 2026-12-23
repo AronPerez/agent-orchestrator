@@ -182,6 +182,7 @@ export function SubagentTeam({
 						animate={{ height: "auto", opacity: 1 }}
 						exit={{ height: 0, opacity: 0 }}
 						transition={{ duration: reducedMotion ? 0 : MOTION_S.moderate, ease: EASE_OUT }}
+						data-ring-room=""
 						className="overflow-hidden"
 					>
 						{/* Plain rows on the chat's canvas, working or finished: only the spinner and the
@@ -361,6 +362,7 @@ function InlineSubagentRow({
 						animate={{ height: "auto", opacity: 1 }}
 						exit={{ height: 0, opacity: 0 }}
 						transition={{ duration: reducedMotion ? 0 : MOTION_S.moderate, ease: EASE_OUT }}
+						data-ring-room=""
 						className="overflow-hidden"
 					>
 						{/* Indented to the row's text: its padding, the mark, and the gap after it. */}

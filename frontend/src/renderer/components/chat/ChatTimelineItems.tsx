@@ -2764,6 +2764,7 @@ export function LiveResponseStatus({ entranceKey, startedAt, startupLabel, faile
 						animate={{ height: "auto", opacity: 1 }}
 						exit={{ height: 0, opacity: 0 }}
 						transition={{ duration: reducedMotion ? 0 : MOTION_S.moderate, ease: EASE_OUT }}
+						data-ring-room=""
 						className="overflow-hidden"
 					>
 						{children}
@@ -2775,6 +2776,7 @@ export function LiveResponseStatus({ entranceKey, startedAt, startupLabel, faile
 						animate={{ height: "auto", opacity: 1 }}
 						exit={{ height: 0, opacity: 0 }}
 						transition={{ duration: reducedMotion ? 0 : MOTION_S.moderate, ease: EASE_OUT }}
+						data-ring-room=""
 						className="overflow-hidden"
 					>
 						{startupPeek}
@@ -3021,6 +3023,7 @@ function AOActionRow({ activity }: { activity: ConversationActivity }) {
 						animate={{ height: "auto", opacity: 1 }}
 						exit={{ height: 0, opacity: 0 }}
 						transition={{ duration: reducedMotion ? 0 : MOTION_S.moderate, ease: EASE_OUT }}
+						data-ring-room=""
 						className="overflow-hidden"
 					>
 						<ActivityStepBody>
@@ -4462,6 +4465,7 @@ function AOToolRow({ view }: { view: AOToolView }) {
 						animate={{ height: "auto", opacity: 1 }}
 						exit={{ height: 0, opacity: 0 }}
 						transition={{ duration: reducedMotion ? 0 : MOTION_S.moderate, ease: EASE_OUT }}
+						data-ring-room=""
 						className="overflow-hidden"
 					>
 						<ActivityStepBody>
@@ -4784,6 +4788,7 @@ function AutoReviewRow({ activity }: { activity: ConversationActivity }) {
 						animate={{ height: "auto", opacity: 1 }}
 						exit={{ height: 0, opacity: 0 }}
 						transition={{ duration: reducedMotion ? 0 : MOTION_S.moderate, ease: EASE_OUT }}
+						data-ring-room=""
 						className="overflow-hidden"
 					>
 						<div className="flex min-w-0 flex-col gap-1 pb-1 pl-5">

@@ -104,10 +104,15 @@ export function installFocusVisibleWithin(doc: Document = document): void {
 	doc.addEventListener("focusout", syncAsync, true);
 	// On the window: a shortcut can stop a key before it reaches the document.
 	const input = doc.defaultView ?? doc;
-	// A key press can turn a mouse-focused control focus-visible without moving focus.
-	input.addEventListener("keydown", () => {
+	const keyUsed = () => {
 		pointerLast = false;
 		sync();
+	};
+	// A key press can turn a mouse-focused control focus-visible without moving focus.
+	input.addEventListener("keydown", keyUsed, true);
+	// Tab out of an embedded page: its keydown stays in the frame, only the keyup arrives here.
+	input.addEventListener("keyup", (event) => {
+		if ((event as KeyboardEvent).key === "Tab") keyUsed();
 	}, true);
 	input.addEventListener("pointerdown", () => {
 		pointerLast = true;

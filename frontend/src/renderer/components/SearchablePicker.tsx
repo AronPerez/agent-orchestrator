@@ -153,6 +153,7 @@ export function SearchablePicker({
 							key={option.value}
 							role="option"
 							aria-selected={option.value === value}
+							data-chosen={option.value === value ? "" : undefined}
 							aria-label={option.label}
 							onClick={() => { onChange(option.value); setOpen(false); }}
 							className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-control text-foreground hover:bg-accent focus-visible:bg-accent"
