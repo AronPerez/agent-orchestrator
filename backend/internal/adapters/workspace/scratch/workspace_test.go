@@ -262,6 +262,7 @@ func TestWorkspaceDestroyRejectsUnsafeLegacyRecord(t *testing.T) {
 	for name, record := range map[string]string{
 		"malformed": `{`,
 		"escaping":  `{"files":["../outside"]}`,
+		"trailing":  `{"files":[]} {}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			ws, info := createRetiredScratch(t)

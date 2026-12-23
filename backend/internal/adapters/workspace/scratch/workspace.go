@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/hookutil"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
@@ -202,7 +203,7 @@ func scanScratchContents(root string, releaseAgentState, retired bool) (scratchC
 				return contents, err
 			}
 			defer func() { _ = dir.Close() }()
-			file, err := dir.Open(".ao-owned.json")
+			file, err := dir.OpenFile(".ao-owned.json", os.O_RDONLY|syscall.O_NONBLOCK, 0)
 			if err != nil {
 				return contents, err
 			}
@@ -211,11 +212,15 @@ func scanScratchContents(root string, releaseAgentState, retired bool) (scratchC
 			if err != nil {
 				return contents, err
 			}
-			data, err := io.ReadAll(io.LimitReader(file, 64*1024+1))
+			if !openedInfo.Mode().IsRegular() || !os.SameFile(openedInfo, legacyInfo) {
+				contents.userWork = true
+				return contents, nil
+			}
+			data, err := io.ReadAll(file)
 			var record struct {
 				Files []string `json:"files"`
 			}
-			if err != nil || !openedInfo.Mode().IsRegular() || !os.SameFile(openedInfo, legacyInfo) || len(data) > 64*1024 || json.Unmarshal(data, &record) != nil || record.Files == nil {
+			if err != nil || json.Unmarshal(data, &record) != nil || record.Files == nil {
 				contents.userWork = true
 				return contents, nil
 			}
