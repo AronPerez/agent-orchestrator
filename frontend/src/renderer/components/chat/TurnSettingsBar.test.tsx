@@ -2540,6 +2540,7 @@ describe("saved effort the agent does not offer", () => {
 		["before the agent has reported its options", { configOptions: [] }],
 		["while the agent starts", { modelsLoading: true }],
 		["while a settings change is in flight", { configPending: true }],
+		["while a permissions choice is being remembered", { rememberPermissionsPending: true }],
 		["while the chat takes no changes", { disabled: true }],
 		["where nothing can clear it, as in a Cloud chat", { onClearSavedEffort: undefined }],
 		["for DeepSeek, which renames the levels", { harness: "deepseek-harness" }],

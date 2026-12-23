@@ -454,7 +454,7 @@ export function TurnSettingsBar({
 		: fastControls;
 	const { ultracode, autoCompact } = agentSwitch ?? {};
 	const savedEffort = settings.reasoningEffort === "default" ? undefined : settings.reasoningEffort;
-	const agentReported = Boolean(configOptions?.length) && !disabled && !configPending && !modelsLoading;
+	const agentReported = Boolean(configOptions?.length) && !optionDisabled && !modelsLoading;
 	const effortOffered = grouped.effort.some((option) => option.choices.some((choice) => choice.value === savedEffort));
 	const unavailableEffort = onClearSavedEffort && savedEffort && agentReported && !effortOffered &&
 		!effortOfferUnclear(harness, configOptions ?? [])
