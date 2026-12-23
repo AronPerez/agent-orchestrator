@@ -163,6 +163,10 @@ var ErrChatLaunchChanged = errors.New("chat provider launch changed")
 // applied to the running provider session and requires restarting Chat.
 var ErrChatRuntimeSettingUnsupported = errors.New("chat runtime setting change is unsupported")
 
+// ErrChatAgentBusy means the agent refused a setting change because a turn is
+// running. The same change can be made once it is idle.
+var ErrChatAgentBusy = errors.New("chat agent is busy with a turn")
+
 // ChatHistoryMismatchDimension identifies the exact durable checkpoint fact a
 // provider replay has not reached. Callers may offer provider-history recovery
 // only when every dimension is legacy hook text; trusted text and AO high-water

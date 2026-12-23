@@ -9,6 +9,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/controllers"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
@@ -128,5 +129,23 @@ func TestConfigOptionsPermissionModeWire(t *testing.T) {
 		if len(got.Options) != 1 || len(got.Options[0].Choices) != 1 || got.Options[0].Choices[0].PermissionMode != ports.PermissionModeAuto {
 			t.Fatalf("%s: %#v", method, got)
 		}
+	}
+}
+
+func TestSetConfigOptionWhileTheAgentIsBusy(t *testing.T) {
+	svc := &fakeConversationService{configErr: errors.Errorf("%w: agent said no", ports.ErrChatAgentBusy)}
+	status, body := configOptionsRequest(t, http.MethodPatch, `{"value":"opus"}`, svc)
+	if status != http.StatusConflict {
+		t.Fatalf("status = %d, want 409 (%s)", status, body)
+	}
+	var got struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(body, &got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if got.Code != "CHAT_AGENT_BUSY" || got.Message != "The agent is working. Change this when it is idle." {
+		t.Fatalf("error = %+v", got)
 	}
 }

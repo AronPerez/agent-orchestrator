@@ -9739,3 +9739,81 @@ func TestACPPendingQuestionFallbackCancelEndsTurn(t *testing.T) {
 		t.Fatalf("turn state = %q, want interrupted", completed.TurnState)
 	}
 }
+
+// Docker Agent refuses every setting change while a turn runs, as an invalid
+// request.
+func TestSettingRefusedDuringATurnIsBusy(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		option  string
+		value   string
+		running bool
+		refusal *acpsdk.RequestError
+		busy    bool
+	}{
+		{name: "accepted during a turn", option: "model", value: "m2", running: true},
+		{name: "config option during a turn", option: "model", value: "m2", running: true, refusal: acpsdk.NewInvalidRequest(nil), busy: true},
+		{name: "mode during a turn", option: "mode", value: "code", running: true, refusal: acpsdk.NewInvalidRequest(nil), busy: true},
+		{name: "idle", option: "model", value: "m2", refusal: acpsdk.NewInvalidRequest(nil)},
+		{name: "another refusal during a turn", option: "model", value: "m2", running: true, refusal: acpsdk.NewInvalidParams(nil)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			model := selectConfigOption("model", "Model", "model", "m1", "m1", "m2")
+			agent := &fakeAgent{
+				newConfig: []acpsdk.SessionConfigOption{model},
+				newModes: &acpsdk.SessionModeState{
+					CurrentModeId:  "ask",
+					AvailableModes: []acpsdk.SessionMode{{Id: "ask", Name: "Ask"}, {Id: "code", Name: "Code"}},
+				},
+				promptBlock:   true,
+				promptStarted: make(chan struct{}, 1),
+			}
+			driver := New(Config{
+				Harness: domain.HarnessDockerAgent,
+				Probe:   func(context.Context) error { return nil },
+				Launch:  func(context.Context, LaunchConfig) (Launch, error) { return Launch{Command: "fake"}, nil },
+			}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			driver.useTestProcess(fakeSpawn(agent))
+			opened, err := driver.Start(t.Context(), ports.ChatStartConfig{WorkspacePath: t.TempDir()})
+			if err != nil {
+				t.Fatalf("Start: %v", err)
+			}
+			defer opened.Close()
+			if tc.running {
+				ref, err := opened.SendTurn(t.Context(), ports.ChatUserMessage{Text: "hi"})
+				if err != nil {
+					t.Fatalf("SendTurn: %v", err)
+				}
+				if err := opened.(ports.ChatDeferredTurnStarter).StartDeferredTurn(ref.ProviderTurnID); err != nil {
+					t.Fatalf("StartDeferredTurn: %v", err)
+				}
+				select {
+				case <-agent.promptStarted:
+				case <-time.After(time.Second):
+					t.Fatal("ACP prompt did not start")
+				}
+			}
+			if tc.refusal != nil {
+				agent.mu.Lock()
+				agent.configErr, agent.modeErr = tc.refusal, tc.refusal
+				agent.mu.Unlock()
+			}
+
+			_, err = opened.(*conversation).SetConfigOption(t.Context(), tc.option, ports.ChatConfigOptionValue{Select: tc.value})
+
+			if tc.refusal == nil {
+				if err != nil {
+					t.Fatalf("SetConfigOption = %v, want success", err)
+				}
+				return
+			}
+			var request *acpsdk.RequestError
+			if !errors.As(err, &request) || request.Code != tc.refusal.Code {
+				t.Fatalf("SetConfigOption = %v, want the agent's answer %d", err, tc.refusal.Code)
+			}
+			if errors.Is(err, ports.ErrChatAgentBusy) != tc.busy {
+				t.Fatalf("SetConfigOption = %v, want busy = %v", err, tc.busy)
+			}
+		})
+	}
+}

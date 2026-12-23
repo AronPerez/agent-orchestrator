@@ -54,6 +54,23 @@ func (c *conversation) SetConfigOption(
 	id string,
 	value ports.ChatConfigOptionValue,
 ) ([]ports.ChatConfigOption, error) {
+	c.mu.Lock()
+	turnRunning := c.activeTurn != ""
+	c.mu.Unlock()
+
+	options, err := c.setConfigOption(ctx, id, value)
+	// Docker Agent refuses every change during a turn as an invalid request.
+	if turnRunning && isACPInvalidRequest(err) {
+		err = errors.Errorf("%w: %w", ports.ErrChatAgentBusy, err)
+	}
+	return options, err
+}
+
+func (c *conversation) setConfigOption(
+	ctx context.Context,
+	id string,
+	value ports.ChatConfigOptionValue,
+) ([]ports.ChatConfigOption, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}

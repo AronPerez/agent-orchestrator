@@ -1889,6 +1889,11 @@ func isACPMethodNotFound(err error) bool {
 	return errors.As(err, &requestErr) && requestErr.Code == -32601
 }
 
+func isACPInvalidRequest(err error) bool {
+	var requestErr *acpsdk.RequestError
+	return errors.As(err, &requestErr) && requestErr.Code == -32600
+}
+
 func isACPInvalidParams(err error) bool {
 	var requestErr *acpsdk.RequestError
 	return errors.As(err, &requestErr) && requestErr.Code == -32602
