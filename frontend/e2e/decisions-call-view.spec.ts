@@ -29,14 +29,14 @@ test("decisions: only a request from another machine says its answer waits for a
 });
 
 test("decisions: an optional note can be hidden and a required one cannot @P0", async ({ page }) => {
-	const [call] = waitingCalls(["Which empty state?"]);
+	const [call] = waitingCalls(["How should the sample continue?"]);
 	await openQueue(page, [{ ...call!, reference: "plan-first", options: [
-		{ label: "Show suggestions", consequence: "Try the sample layout." },
+		{ label: "Keep the draft", consequence: "Try the sample layout." },
 		{ label: "Approve with changes", consequence: "Apply the requested edits." },
 	] }]);
-	await openCall(page, "Which empty state?");
+	await openCall(page, "How should the sample continue?");
 	const hide = review(page).getByRole("button", { name: "Hide note" });
-	await panel(page).getByRole("button", { name: "Review Show suggestions" }).click();
+	await panel(page).getByRole("button", { name: "Review Keep the draft" }).click();
 	await review(page).getByRole("button", { name: "Add a note (optional)" }).click();
 	await expect(hide).toBeVisible();
 	await review(page).getByRole("button", { name: "Back to choices" }).click();
