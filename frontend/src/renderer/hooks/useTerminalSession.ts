@@ -208,6 +208,11 @@ export const REPLAY_WRITE_DEADLINE_MS = 2_000;
 // QUIET_MS would uncover panes that were about to draw.
 const REPLAY_FIRST_BYTE_MS = 250;
 
+// A hidden window gives up this client's grid, unless the service cannot keep a terminal parked that way safe.
+function claimsGrid(isVisible: boolean | undefined, serviceKeepsHidden: boolean | null): boolean {
+	return isVisible !== false && (serviceKeepsHidden === false || document.visibilityState !== "hidden");
+}
+
 function defaultCreateMux(): TerminalMux {
 	// Resolved per connect, not per hook: a daemon restart can change the port.
 	return createTerminalMux(muxUrlFromApiBase(getApiBaseUrl()));
@@ -264,6 +269,8 @@ export function useTerminalSession(session: WorkspaceSession | undefined, option
 		// True only after this attachment opens parked at 0×0. The next visible
 		// activation must promote it back to a positive primary grid.
 		needsVisibleSizeSync: false,
+		/** null until "opened" says whether the service keeps a parked terminal safe. */
+		serviceKeepsHidden: null as boolean | null,
 		// Initial-replay gate, reset per connect (see REPLAY_QUIET_MS).
 		replayBuffering: false,
 		replayChunks: [] as Uint8Array[],
@@ -428,6 +435,47 @@ export function useTerminalSession(session: WorkspaceSession | undefined, option
 			connectRef.current();
 		}, delay);
 	}, [transition]);
+
+	// Publish the retained terminal's positive grid only after activation has
+	// painted it and made it visible. A parked reconnect opens at 0×0, while a
+	// continuously connected parked terminal may be refitted locally with resize
+	// forwarding suppressed. In both cases activation must explicitly promote the
+	// retained primary back to an authoritative size.
+	const syncVisibleSize = useCallback((cols: number, rows: number) => {
+		const r = runtime.current;
+		if (
+			!claimsGrid(optionsRef.current.isVisible, r.serviceKeepsHidden) ||
+			r.detached ||
+			!r.mux ||
+			!r.handle ||
+			!r.needsVisibleSizeSync ||
+			cols <= 0 ||
+			rows <= 0
+		) {
+			return;
+		}
+		r.needsVisibleSizeSync = false;
+		const published = r.lastPublishedGrid;
+		if (published?.cols === cols && published.rows === rows) return;
+		r.mux.resize(r.handle, cols, rows);
+		r.lastPublishedGrid = { cols, rows };
+	}, []);
+
+	const parkOffScreen = useCallback(() => {
+		const r = runtime.current;
+		r.needsVisibleSizeSync = true;
+		if (!r.mux || !r.handle || !r.lastPublishedGrid || !r.serviceKeepsHidden) return;
+		// 0×0 drops this client's size claim: the daemon keeps the PTY size and stops counting it as watched.
+		r.mux.resize(r.handle, 0, 0);
+		r.lastPublishedGrid = null;
+	}, []);
+
+	// Park the claim, or make one that was held back, to match what is on screen now.
+	const settleGridClaim = useCallback(() => {
+		const { terminal, serviceKeepsHidden } = runtime.current;
+		if (!claimsGrid(optionsRef.current.isVisible, serviceKeepsHidden)) parkOffScreen();
+		else if (terminal?.hasMeasuredGrid) syncVisibleSize(terminal.cols, terminal.rows);
+	}, [parkOffScreen, syncVisibleSize]);
 
 	const connect = useCallback(() => {
 		const r = runtime.current;
@@ -923,6 +971,8 @@ export function useTerminalSession(session: WorkspaceSession | undefined, option
 				r.attempts = 0;
 				r.cloudConnectFailures = 0;
 				r.hasAttachedOnce = true;
+				r.serviceKeepsHidden = info?.keepsHidden === true;
+				settleGridClaim();
 				setError(undefined);
 				setHasAttached(true);
 				transition("attached");
@@ -1054,7 +1104,7 @@ export function useTerminalSession(session: WorkspaceSession | undefined, option
 		// retained activation can report the same grid through several paths.
 		const resize = terminal.onResize(({ cols, rows }) => {
 			if (!isCurrentAttachment(generation, handle, mux)) return;
-			if (optionsRef.current.isVisible === false) return;
+			if (!claimsGrid(optionsRef.current.isVisible, r.serviceKeepsHidden)) return;
 			const published = r.lastPublishedGrid;
 			if (published?.cols === cols && published.rows === rows) return;
 			mux.resize(handle, cols, rows);
@@ -1097,7 +1147,8 @@ export function useTerminalSession(session: WorkspaceSession | undefined, option
 		// visible fit emits the authoritative grid after activation.
 		// The same applies before the terminal has measured its slot: the first
 		// measurement publishes the grid instead (see onVisibleSize).
-		const claimsSize = optionsRef.current.isVisible !== false && terminal.hasMeasuredGrid;
+		r.serviceKeepsHidden = null;
+		const claimsSize = claimsGrid(optionsRef.current.isVisible, null) && terminal.hasMeasuredGrid;
 		r.needsVisibleSizeSync = !claimsSize;
 		const openCols = claimsSize ? terminal.cols : 0;
 		const openRows = claimsSize ? terminal.rows : 0;
@@ -1134,6 +1185,7 @@ export function useTerminalSession(session: WorkspaceSession | undefined, option
 		invalidateWorkspaces,
 		isCurrentAttachment,
 		scheduleReattach,
+		settleGridClaim,
 		teardownMux,
 		transition,
 	]);
@@ -1190,31 +1242,6 @@ export function useTerminalSession(session: WorkspaceSession | undefined, option
 		[connect, teardownMux, transition],
 	);
 
-	// Publish the retained terminal's positive grid only after activation has
-	// painted it and made it visible. A parked reconnect opens at 0×0, while a
-	// continuously connected parked terminal may be refitted locally with resize
-	// forwarding suppressed. In both cases activation must explicitly promote the
-	// retained primary back to an authoritative size.
-	const syncVisibleSize = useCallback((cols: number, rows: number) => {
-		const r = runtime.current;
-		if (
-			optionsRef.current.isVisible === false ||
-			r.detached ||
-			!r.mux ||
-			!r.handle ||
-			!r.needsVisibleSizeSync ||
-			cols <= 0 ||
-			rows <= 0
-		) {
-			return;
-		}
-		r.needsVisibleSizeSync = false;
-		const published = r.lastPublishedGrid;
-		if (published?.cols === cols && published.rows === rows) return;
-		r.mux.resize(r.handle, cols, rows);
-		r.lastPublishedGrid = { cols, rows };
-	}, []);
-
 	// Daemon came back while we were waiting: reconnect immediately, without
 	// backoff debt from attempts made against the dead daemon.
 	const daemonReady = options.daemonReady;
@@ -1233,9 +1260,13 @@ export function useTerminalSession(session: WorkspaceSession | undefined, option
 	// longer changes.
 	const isVisible = options.isVisible !== false;
 	useLayoutEffect(() => {
-		if (isVisible) return;
-		runtime.current.needsVisibleSizeSync = true;
-	}, [isVisible]);
+		if (!isVisible) parkOffScreen();
+	}, [isVisible, parkOffScreen]);
+
+	useEffect(() => {
+		document.addEventListener("visibilitychange", settleGridClaim);
+		return () => document.removeEventListener("visibilitychange", settleGridClaim);
+	}, [settleGridClaim]);
 
 	const runtimeUnavailable = options.runtimeUnavailable;
 	useEffect(() => {

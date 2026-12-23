@@ -359,6 +359,14 @@ func (m *Manager) TerminalOnScreen(terminalID string) bool {
 	return cols > 0 && rows > 0
 }
 
+// TerminalOpen reports whether a client has the terminal open, on screen or
+// parked off it.
+func (m *Manager) TerminalOpen(terminalID string) bool {
+	m.sharedMu.Lock()
+	defer m.sharedMu.Unlock()
+	return m.shared[terminalID] != nil
+}
+
 // inputRefused reports whether a drain refuses input for terminalID right now.
 func (m *Manager) inputRefused(terminalID string) bool {
 	m.inputMu.Lock()
@@ -764,7 +772,7 @@ func (c *connState) openTerminal(id string, rows, cols uint16, role string, atta
 	var a *attachment
 	a = newAttachment(id, ports.RuntimeHandle{ID: id}, c.mgr.src,
 		func() {
-			c.enqueue(serverMsg{Ch: chTerminal, ID: id, Type: msgOpened, ReplayBoundary: a.reportsReplayBoundary(), Attach: attach})
+			c.enqueue(serverMsg{Ch: chTerminal, ID: id, Type: msgOpened, ReplayBoundary: a.reportsReplayBoundary(), KeepsHidden: true, Attach: attach})
 		},
 		func(data []byte) {
 			c.enqueue(serverMsg{Ch: chTerminal, ID: id, Type: msgData, raw: data})

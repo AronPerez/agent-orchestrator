@@ -98,7 +98,9 @@ func TestServeOpenStreamsAndWritesTerminal(t *testing.T) {
 	go mgr.Serve(ctx, conn)
 
 	conn.in <- clientMsg{Ch: chTerminal, ID: "t1", Type: msgOpen}
-	recv(t, conn, chTerminal, msgOpened, time.Second)
+	if !recv(t, conn, chTerminal, msgOpened, time.Second).KeepsHidden {
+		t.Fatal("opened does not say a client may park a hidden terminal here")
+	}
 
 	pty.push([]byte("prompt$ "))
 	data := recv(t, conn, chTerminal, msgData, time.Second)
@@ -1115,6 +1117,60 @@ func TestServePrimaryDrivesSharedGridSecondaryFollows(t *testing.T) {
 	primary.in <- clientMsg{Ch: chTerminal, ID: "t1", Type: msgClose}
 	if r := recv(t, secondary, chTerminal, msgResize, 2*time.Second); r.Cols != 60 || r.Rows != 50 {
 		t.Fatalf("after primary left, grid = %dx%d, want the secondary's 60x50", r.Cols, r.Rows)
+	}
+}
+
+func TestServeParkedClientsGiveUpTheGridAndTheTerminalKeepsItsSize(t *testing.T) {
+	p1, p2 := newFakePTY(), newFakePTY()
+	sp := &fakeSpawner{ptys: []*fakePTY{p1, p2}}
+	mgr := NewManager(&fakeSource{alive: true, spawner: sp}, nil, testLogger(), WithHeartbeat(0))
+	defer mgr.Close()
+
+	desktop, phone := newFakeConn(), newFakeConn()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go mgr.Serve(ctx, desktop)
+	go mgr.Serve(ctx, phone)
+	resize := func(conn *fakeConn, cols, rows uint16) {
+		conn.in <- clientMsg{Ch: chTerminal, ID: "t1", Type: msgResize, Cols: cols, Rows: rows}
+		conn.in <- clientMsg{Ch: chSystem, Type: msgPing}
+		recv(t, conn, chSystem, msgPong, time.Second)
+	}
+
+	desktop.in <- clientMsg{Ch: chTerminal, ID: "t1", Type: msgOpen, Cols: 120, Rows: 40}
+	recv(t, desktop, chTerminal, msgResize, time.Second)
+	eventually(t, time.Second, func() bool { return len(p1.resizeCalls()) > 0 })
+	shown := len(p1.resizeCalls())
+
+	resize(desktop, 0, 0)
+	if mgr.TerminalOnScreen("t1") {
+		t.Fatal("a parked terminal still counts as on screen")
+	}
+	if !mgr.TerminalOpen("t1") {
+		t.Fatal("a parked terminal no longer counts as open")
+	}
+	resize(desktop, 120, 40)
+	if got := len(p1.resizeCalls()); got != shown {
+		t.Fatalf("parking and returning resized the PTY %d more times", got-shown)
+	}
+
+	phone.in <- clientMsg{Ch: chTerminal, ID: "t1", Type: msgOpen, Cols: 55, Rows: 48, Role: roleSecondary}
+	recv(t, phone, chTerminal, msgResize, time.Second)
+	resize(desktop, 0, 0)
+	if r := recv(t, phone, chTerminal, msgResize, time.Second); r.Cols != 55 || r.Rows != 48 {
+		t.Fatalf("grid with the desktop parked = %dx%d, want the phone's 55x48", r.Cols, r.Rows)
+	}
+	if !mgr.TerminalOnScreen("t1") {
+		t.Fatal("a terminal the phone shows does not count as on screen")
+	}
+
+	for _, conn := range []*fakeConn{desktop, phone} {
+		conn.in <- clientMsg{Ch: chTerminal, ID: "t1", Type: msgClose}
+		conn.in <- clientMsg{Ch: chSystem, Type: msgPing}
+		recv(t, conn, chSystem, msgPong, time.Second)
+	}
+	if mgr.TerminalOpen("t1") {
+		t.Fatal("a terminal every client closed still counts as open")
 	}
 }
 

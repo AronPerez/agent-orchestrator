@@ -7,7 +7,7 @@
 //
 //   ch "terminal" — per-pane byte stream keyed by an opaque runtime handle id
 //     client → open{id,cols,rows,attach?} | data{id,data} | resize{id,cols,rows,force?} | close{id}
-//     server → opened{id,replayBoundary?,attach?} | data{id,data} | replay-end{id,attach?} | exited{id} | error{id?,error}
+//     server → opened{id,replayBoundary?,keepsHidden?,attach?} | data{id,data} | replay-end{id,attach?} | exited{id} | error{id?,error}
 //   ch "system"   — ping/pong liveness
 //
 // The renderer connects directly to the loopback daemon (same host/port as the
@@ -20,6 +20,7 @@ type ServerFrame = {
 	data?: string;
 	error?: string;
 	replayBoundary?: boolean;
+	keepsHidden?: boolean;
 	attach?: number;
 };
 
@@ -91,6 +92,8 @@ type ExitListener = () => void;
 export type TerminalOpenedInfo = {
 	/** A `replay-end` will mark where the attach replay ends in the data stream. */
 	replayBoundary: boolean;
+	/** The service keeps a parked terminal safe; older services and cloud do not say so. */
+	keepsHidden?: boolean;
 };
 type OpenedListener = (info?: TerminalOpenedInfo) => void;
 type ReplayEndListener = () => void;
@@ -238,7 +241,10 @@ export function createTerminalMux(url: string, WebSocketImpl: typeof WebSocket =
 			exitListeners.get(frame.id)?.forEach((listener) => listener());
 		} else if (frame.type === "opened") {
 			if (frame.attach !== undefined && !isCurrentAttach(frame.id, frame.attach)) return;
-			const info: TerminalOpenedInfo = { replayBoundary: frame.replayBoundary === true && frame.attach !== undefined };
+			const info: TerminalOpenedInfo = {
+				replayBoundary: frame.replayBoundary === true && frame.attach !== undefined,
+				keepsHidden: frame.keepsHidden,
+			};
 			openedListeners.get(frame.id)?.forEach((listener) => listener(info));
 		} else if (frame.type === "replay-end") {
 			if (!isCurrentAttach(frame.id, frame.attach)) return;
