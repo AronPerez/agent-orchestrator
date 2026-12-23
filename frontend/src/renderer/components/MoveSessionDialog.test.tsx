@@ -9,6 +9,7 @@ import { CloudCpError } from "../lib/cloud-cp";
 import { useUnfinishedMoveStore, useUnsettledMoveHereStore, useUnsettledMoveStore } from "../lib/move-finish";
 import { TooltipProvider } from "./ui/tooltip";
 import type { WorkspaceSession } from "../types/workspace";
+import { TYPED_NAMES } from "../test/typed-names";
 
 type Reply = { data?: unknown; error?: unknown; response?: { status: number } };
 type PostReply = Reply | (() => Reply);
@@ -1259,4 +1260,12 @@ it("offers no sign-in to someone signed in whose organization could not be read"
 	renderDialog();
 	expect(await screen.findByText("Orchestrator Cloud didn't answer. Try again in a moment.")).toBeTruthy();
 	expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
+});
+
+it.each(TYPED_NAMES)("shows the Cloud project name %s as typed in the summary", async (name) => {
+	cloud.projects = [{ id: "cloud-proj", displayName: name, repositoryUrl: "https://github.com/Acme/App" }];
+	renderDialog();
+	const summary = await screen.findByTestId("move-summary");
+	expect(summary.textContent).toBe(`This session moves to your ${name} Cloud project with a summary of its conversation. It's archived on this computer.`);
+	expect(summary.querySelector("span.font-medium.text-settings-label")?.textContent).toBe(name);
 });

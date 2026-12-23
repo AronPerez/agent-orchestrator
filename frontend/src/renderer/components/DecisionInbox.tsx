@@ -8,6 +8,7 @@ import { cn } from "../lib/utils";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { MutedLabel } from "./ui/compact-fields";
+import { VALUES_AS_TYPED } from "../lib/values-as-typed";
 
 type DecisionInboxProps = {
 	entries: DecisionInboxEntry[];
@@ -205,7 +206,7 @@ function ShortCard({ entry, disabled, pendingOption, onAnswer, onOpen }: {
 			</h3>
 			{recommended ? (
 				<p id={recommendationId} className="mt-1 line-clamp-2 text-caption leading-relaxed text-muted-foreground">
-					<Trans i18nKey="decisions.needsYou.recommended" values={{ option: recommended.label }} components={{ option: <span className="font-medium text-foreground" /> }} />
+					<Trans {...VALUES_AS_TYPED} i18nKey="decisions.needsYou.recommended" values={{ option: recommended.label }} components={{ option: <span className="font-medium text-foreground" /> }} />
 					{call.recommendWhy ? ` · ${call.recommendWhy}` : null}
 				</p>
 			) : null}

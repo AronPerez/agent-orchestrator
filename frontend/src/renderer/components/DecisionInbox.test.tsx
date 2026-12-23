@@ -2,6 +2,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { DecisionInboxEntry } from "../lib/decision-inbox";
+import { TYPED_NAMES } from "../test/typed-names";
 import { DecisionInbox } from "./DecisionInbox";
 
 const entry: DecisionInboxEntry = {
@@ -281,4 +282,12 @@ describe("DecisionInbox", () => {
 			expect(screen.queryByRole("button", { name: /^Open/ })).not.toBeInTheDocument();
 		});
 	});
+});
+
+it.each(TYPED_NAMES)("shows the recommended option %s as typed", (name) => {
+	const named: DecisionInboxEntry = { ...entry, call: { ...entry.call, options: [{ label: name, consequence: "", recommended: true }] } };
+	const { container } = render(<DecisionInbox entries={[named]} isLoading={false} loadFailed={false} onAnswer={vi.fn()} onRetry={vi.fn()} onOpen={vi.fn()} canOpen={() => true} />);
+	const label = container.querySelector("p span.font-medium.text-foreground")!;
+	expect(label.textContent).toBe(name);
+	expect(label.parentElement!.textContent).toBe(`Recommended: ${name}`);
 });

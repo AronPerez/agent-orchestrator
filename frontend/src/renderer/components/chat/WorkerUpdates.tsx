@@ -27,6 +27,7 @@ import { AgentAvatar } from "../AgentAvatar";
 import { AGENT_LABELS, type AgentId } from "../../lib/agent-options";
 import { Pressable } from "../ui/pressable";
 import { isSubagentSpawn } from "./subagent-team";
+import { VALUES_AS_TYPED } from "../../lib/values-as-typed";
 
 export interface WorkerUpdate {
 	key: string;
@@ -696,7 +697,7 @@ export function BackgroundTurnRow({ items, open, onOpenChange, children }: {
 						</>
 					) : (
 						<span className="min-w-0 flex-1 truncate">
-							<Trans t={t} i18nKey="chat.taskNamed" values={{ title }} components={{ task: <span className="font-medium text-foreground" /> }} />
+							<Trans {...VALUES_AS_TYPED} t={t} i18nKey="chat.taskNamed" values={{ title }} components={{ task: <span className="font-medium text-foreground" /> }} />
 						</span>
 					)}
 					<span className="shrink-0 tabular-nums">{lead ? formatTime(lead.createdAt) : null}</span>
@@ -853,7 +854,7 @@ export function TaskNamedLine({ title }: { title: string }) {
 		<p className="flex h-7 min-w-0 items-center gap-2 text-xs text-muted-foreground">
 			<Tag aria-hidden="true" className="size-icon-sm shrink-0" />
 			<span className="min-w-0 truncate">
-				<Trans t={t} i18nKey="chat.taskNamed" values={{ title }} components={{ task: <span className="font-medium text-foreground" /> }} />
+				<Trans {...VALUES_AS_TYPED} t={t} i18nKey="chat.taskNamed" values={{ title }} components={{ task: <span className="font-medium text-foreground" /> }} />
 			</span>
 		</p>
 	);

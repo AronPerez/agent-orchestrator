@@ -16,13 +16,14 @@ import { botChatItems } from "../../lib/bot-chat";
 import { ChatLinkProvider, useChatLinkWorkspaces } from "./ChatMarkdown";
 import { BotEraLook, BubbleReplies, ChatBotIdentity } from "./ChatTimelineItems";
 import type { SubagentPanelHost } from "./SubagentPanel";
-import { usePlainReferences } from "./WorkerUpdates";
+import { TaskNamedLine, usePlainReferences } from "./WorkerUpdates";
 import { workspaceQueryKey } from "../../hooks/useWorkspaceQuery";
 import { chatFixtureEmpty } from "../../lib/chat-fixture";
 import { clientForSessionHost } from "../../lib/host-clients";
 import type { ConversationActivity, ConversationItem, ConversationMessage, ConversationSnapshot, OrchestratorMessageDetail } from "../../types/conversation";
 import type { WorkspaceSummary } from "../../types/workspace";
 import { TooltipProvider } from "../ui/tooltip";
+import { TYPED_NAMES } from "../../test/typed-names";
 
 const at = (minute: number) => `2026-10-22T03:${String(minute).padStart(2, "0")}:00Z`;
 
@@ -1771,5 +1772,28 @@ describe("Orchestrator V2 chat", () => {
 		expect(disclosure).not.toBeNull();
 		await user.click(disclosure!);
 		expect(screen.getByText("Your follow-up fu_1 is due: check CI")).toBeInTheDocument();
+	});
+});
+
+describe.each(TYPED_NAMES)("the new task title %s", (title) => {
+	const expectAsTyped = (scope: ParentNode) => {
+		const task = [...scope.querySelectorAll("span.font-medium.text-foreground")].find((span) => span.parentElement?.textContent?.startsWith("New task named"))!;
+		expect(task.textContent).toBe(title);
+		expect(task.parentElement!.textContent).toBe(`New task named ${title}`);
+	};
+
+	it("is shown exactly as typed on the line naming the task", () => {
+		const { container } = render(<TaskNamedLine title={title} />);
+		expectAsTyped(container);
+	});
+
+	it("is shown exactly as typed on the folded background turn", async () => {
+		renderOrchestrator([
+			automation("t1", 1, "AO TASK TITLE UPDATE\nChoose a concise task title from the brief and run:\nao session rename proj-150 \"<title>\""),
+			command("t1", 1, `ao session rename proj-150 "${title}"`),
+			reply("t1", 2, "Renamed the worker task."),
+		]);
+		await userEvent.click(screen.getByRole("button", { name: /^1 background update/ }));
+		expectAsTyped(screen.getByTestId("background-turn"));
 	});
 });

@@ -7,6 +7,7 @@ import type { WorkspaceSession } from "../types/workspace";
 import { ProductExternalLink } from "./ProductExternalLink";
 import { useSessionForkOptions } from "./SessionForkControls";
 import { Button } from "./ui/button";
+import { VALUES_AS_TYPED } from "../lib/values-as-typed";
 
 /**
  * The inspector's Forks section, in plain sentences: which session this one
@@ -36,6 +37,7 @@ export function SessionForksSection({ session }: { session: WorkspaceSession }) 
 						<div className="flex min-w-0 flex-col gap-1">
 							<p className="m-0">
 								<Trans
+									{...VALUES_AS_TYPED}
 									t={t}
 									i18nKey="sessionFork.forkedFromSentence"
 									values={{ title: origin.title }}
