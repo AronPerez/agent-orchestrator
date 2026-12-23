@@ -1165,7 +1165,26 @@ func (r *Runtime) Attach(ctx context.Context, handle ports.RuntimeHandle, rows, 
 		return nil, errors.Errorf("tmux runtime: attach session %s: %w", id, err)
 	}
 	argv := r.attachCommandForSocket(id, socketName)
+	if rows == 0 || cols == 0 {
+		// tmux takes a tty without a size for 80x24 and shrinks the window to it.
+		rows, cols = r.windowSize(ctx, id, socketName)
+	}
 	return ptyexec.Spawn(ctx, argv, attachEnv(os.Environ()), rows, cols)
+}
+
+// windowSize returns the session window's current grid, or 0x0 when unknown.
+func (r *Runtime) windowSize(ctx context.Context, id, socketName string) (rows, cols uint16) {
+	out, err := r.runOnSocket(ctx, socketName, "display-message", "-p", "-t", id, "#{window_height} #{window_width}")
+	if err != nil {
+		return 0, 0
+	}
+	height, width, _ := strings.Cut(strings.TrimSpace(string(out)), " ")
+	h, herr := strconv.ParseUint(height, 10, 16)
+	w, werr := strconv.ParseUint(width, 10, 16)
+	if herr != nil || werr != nil {
+		return 0, 0
+	}
+	return uint16(h), uint16(w)
 }
 
 // attachCommand returns the argv to attach a terminal to the session.

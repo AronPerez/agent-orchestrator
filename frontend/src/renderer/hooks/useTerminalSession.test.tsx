@@ -58,6 +58,8 @@ function subscribe<T>(map: Map<string, Set<T>>, id: string, listener: T): () => 
 	return () => set.delete(listener);
 }
 
+const protecting: TerminalOpenedInfo = { replayBoundary: false, keepsHidden: true };
+
 function createFakeMux(): FakeMux {
 	const data = new Map<string, Set<(bytes: Uint8Array) => void>>();
 	const exit = new Map<string, Set<() => void>>();
@@ -385,7 +387,7 @@ describe("useTerminalSession", () => {
 
 	it("keeps receiving output while hidden without accepting input or resizing the PTY", () => {
 		const { view, terminal, muxes } = setup();
-		act(() => muxes[0].emitOpened("handle-1"));
+		act(() => muxes[0].emitOpened("handle-1", protecting));
 		const initialResizes = muxes[0].resizes.length;
 
 		// A visible grid change publishes immediately. Parking then ignores later
@@ -399,9 +401,13 @@ describe("useTerminalSession", () => {
 		act(() => void vi.advanceTimersByTime(500));
 
 		expect(muxes[0].inputs).toEqual([]);
-		expect(muxes[0].resizes.slice(initialResizes)).toEqual([["handle-1", 120, 40]]);
+		expect(muxes[0].resizes.slice(initialResizes)).toEqual([
+			["handle-1", 120, 40],
+			["handle-1", 0, 0],
+		]);
 		expect(terminal.lines).toContain("output while hidden");
 		expect(muxes).toHaveLength(1);
+		expect(muxes[0].closes).toEqual([]);
 
 		// The same attachment becomes interactive again on return.
 		view.rerender({ daemonReady: true, isVisible: true });
@@ -410,13 +416,131 @@ describe("useTerminalSession", () => {
 		expect(muxes[0].inputs).toEqual([["handle-1", "visible\r"]]);
 		expect(muxes[0].resizes.slice(initialResizes)).toEqual([
 			["handle-1", 120, 40],
+			["handle-1", 0, 0],
 			["handle-1", 150, 55],
 		]);
 	});
 
+	it("gives its grid up when hidden and claims the same grid again when shown", () => {
+		const { view, terminal, muxes } = setup();
+		act(() => muxes[0].emitOpened("handle-1", protecting));
+
+		view.rerender({ daemonReady: true, isVisible: false });
+		view.rerender({ daemonReady: true, isVisible: false, inputDisabled: true });
+		expect(muxes[0].resizes).toEqual([["handle-1", 0, 0]]);
+
+		view.rerender({ daemonReady: true, isVisible: true });
+		act(() => view.result.current.syncVisibleSize(terminal.cols, terminal.rows));
+		act(() => view.result.current.syncVisibleSize(terminal.cols, terminal.rows));
+		terminal.emitResize(80, 24);
+		expect(muxes[0].resizes).toEqual([
+			["handle-1", 0, 0],
+			["handle-1", 80, 24],
+		]);
+
+		view.rerender({ daemonReady: true, isVisible: false });
+		view.rerender({ daemonReady: true, isVisible: true });
+		act(() => view.result.current.syncVisibleSize(terminal.cols, terminal.rows));
+		expect(muxes[0].resizes.slice(2)).toEqual([
+			["handle-1", 0, 0],
+			["handle-1", 80, 24],
+		]);
+		expect(muxes).toHaveLength(1);
+	});
+
+	it("gives its grid up while the window is hidden and claims it again on return", () => {
+		const { view, muxes } = setup();
+		act(() => muxes[0].emitOpened("handle-1", protecting));
+		const visibility = vi.spyOn(document, "visibilityState", "get");
+		const setWindowShown = (shown: boolean) => {
+			visibility.mockReturnValue(shown ? "visible" : "hidden");
+			act(() => void document.dispatchEvent(new Event("visibilitychange")));
+		};
+
+		setWindowShown(false);
+		setWindowShown(false);
+		expect(muxes[0].resizes).toEqual([["handle-1", 0, 0]]);
+		setWindowShown(true);
+		setWindowShown(true);
+		expect(muxes[0].resizes).toEqual([
+			["handle-1", 0, 0],
+			["handle-1", 80, 24],
+		]);
+
+		view.rerender({ daemonReady: true, isVisible: false });
+		setWindowShown(false);
+		setWindowShown(true);
+		expect(muxes[0].resizes.slice(2)).toEqual([["handle-1", 0, 0]]);
+	});
+
+	it("claims no size while the window is hidden, on a reattach, a refit or a late activation", () => {
+		const { view, terminal, muxes } = setup();
+		act(() => muxes[0].emitOpened("handle-1", protecting));
+		const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+		act(() => void document.dispatchEvent(new Event("visibilitychange")));
+
+		act(() => muxes[0].emitConnection("closed"));
+		act(() => void vi.advanceTimersByTime(500));
+		expect(muxes[1].opens).toEqual([["handle-1", 0, 0]]);
+		act(() => muxes[1].emitOpened("handle-1", protecting));
+		terminal.emitResize(120, 40);
+		act(() => view.result.current.syncVisibleSize(120, 40));
+		expect(muxes[1].resizes).toEqual([]);
+
+		visibility.mockReturnValue("visible");
+		act(() => void document.dispatchEvent(new Event("visibilitychange")));
+		expect(muxes[1].resizes).toEqual([["handle-1", 80, 24]]);
+	});
+
+	it("parks a pane that was hidden before the service answered", () => {
+		const { view, muxes } = setup();
+		view.rerender({ daemonReady: true, isVisible: false });
+		expect(muxes[0].resizes).toEqual([]);
+
+		act(() => muxes[0].emitOpened("handle-1", protecting));
+		expect(muxes[0].resizes).toEqual([["handle-1", 0, 0]]);
+	});
+
+	// An older service would count a parked terminal as free to restart.
+	it("parks nothing on a service that does not protect a hidden terminal", () => {
+		const { view, muxes } = setup();
+		act(() => muxes[0].emitOpened("handle-1", { replayBoundary: false }));
+
+		vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+		act(() => void document.dispatchEvent(new Event("visibilitychange")));
+		view.rerender({ daemonReady: true, isVisible: false });
+		expect(muxes[0].resizes).toEqual([]);
+	});
+
+	it("claims a reattach in a hidden window when the service does not protect a hidden terminal", () => {
+		const { muxes } = setup();
+		act(() => muxes[0].emitOpened("handle-1", protecting));
+		vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+		act(() => void document.dispatchEvent(new Event("visibilitychange")));
+
+		act(() => muxes[0].emitConnection("closed"));
+		act(() => void vi.advanceTimersByTime(500));
+		act(() => muxes[1].emitOpened("handle-1", { replayBoundary: false }));
+		expect(muxes[1].resizes).toEqual([["handle-1", 80, 24]]);
+	});
+
+	it("sends no parking frame for a pane that never claimed a grid, or to a cloud terminal", () => {
+		const parked = setup({ isVisible: false });
+		parked.view.rerender({ daemonReady: true, isVisible: false, inputDisabled: true });
+		expect(parked.muxes[0].opens).toEqual([["handle-1", 0, 0]]);
+		expect(parked.muxes[0].resizes).toEqual([]);
+
+		const cloud = setup({ attachedSession: { ...session, cloud: { orgId: "org-1" } } });
+		act(() => cloud.muxes[0].emitOpened("handle-1"));
+		cloud.view.rerender({ daemonReady: true, isVisible: false });
+		cloud.view.rerender({ daemonReady: true, isVisible: true });
+		act(() => cloud.view.result.current.syncVisibleSize(80, 24));
+		expect(cloud.muxes[0].resizes).toEqual([]);
+	});
+
 	it("publishes a locally refitted parked grid when the terminal becomes visible", () => {
 		const { view, terminal, muxes } = setup();
-		act(() => muxes[0].emitOpened("handle-1"));
+		act(() => muxes[0].emitOpened("handle-1", protecting));
 		const initialResizes = muxes[0].resizes.length;
 
 		view.rerender({ daemonReady: true, isVisible: false });
@@ -427,7 +551,10 @@ describe("useTerminalSession", () => {
 		view.rerender({ daemonReady: true, isVisible: true });
 		act(() => view.result.current.syncVisibleSize(terminal.cols, terminal.rows));
 
-		expect(muxes[0].resizes.slice(initialResizes)).toEqual([["handle-1", 132, 47]]);
+		expect(muxes[0].resizes.slice(initialResizes)).toEqual([
+			["handle-1", 0, 0],
+			["handle-1", 132, 47],
+		]);
 	});
 
 	// A tab opened and immediately covered by the next one attaches before it

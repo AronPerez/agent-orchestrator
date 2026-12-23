@@ -103,6 +103,8 @@ type serverMsg struct {
 	Error string `json:"error,omitempty"`
 	// ReplayBoundary on "opened" promises a "replay-end" after the attach replay.
 	ReplayBoundary bool `json:"replayBoundary,omitempty"`
+	// KeepsHidden on "opened": no restart here drops a draft in a parked terminal, so a client may park one.
+	KeepsHidden bool `json:"keepsHidden,omitempty"`
 	// Attach echoes the "open" frame's Attach on "opened" and "replay-end".
 	Attach  uint64         `json:"attach,omitempty"`
 	Session *sessionUpdate `json:"session,omitempty"`

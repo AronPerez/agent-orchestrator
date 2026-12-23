@@ -3,6 +3,7 @@ package tmux
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -782,5 +783,68 @@ func TestRuntimeIntegrationDestroyAfterSessionKilledExternally(t *testing.T) {
 
 	if err := r.Destroy(context.Background(), handle); err != nil {
 		t.Fatalf("Destroy of externally killed session: %v", err)
+	}
+}
+
+func TestRuntimeIntegrationSizelessAttachKeepsTheWindowSize(t *testing.T) {
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("tmux unavailable")
+	}
+	ctx := context.Background()
+	id := "sizeless-attach"
+	r := New(Options{Timeout: 5 * time.Second, SocketName: "ao-test-sizeless-" + strconv.Itoa(os.Getpid())})
+	h, err := r.Create(ctx, ports.RuntimeConfig{
+		SessionID:     domain.SessionID(id),
+		WorkspacePath: t.TempDir(),
+		Argv:          []string{"sh", "-c", "true"},
+		Env:           map[string]string{"AO_SESSION_ID": id},
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	t.Cleanup(func() { _ = r.Destroy(context.Background(), h) })
+
+	tmuxSays := func(command, format string) string {
+		out, err := r.runForSession(ctx, id, command, "-t", id, "-F", format)
+		if err != nil {
+			t.Fatalf("%s: %v", command, err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	attach := func(rows, cols uint16) (detach func()) {
+		stream, err := r.Attach(ctx, h, rows, cols)
+		if err != nil {
+			t.Fatalf("Attach: %v", err)
+		}
+		go func() { _, _ = io.Copy(io.Discard, stream) }()
+		waitFor(t, func() bool { return tmuxSays("list-clients", "#{client_pid}") != "" })
+		return func() {
+			_ = stream.Close()
+			waitFor(t, func() bool { return tmuxSays("list-clients", "#{client_pid}") == "" })
+		}
+	}
+
+	attach(40, 150)()
+	want := tmuxSays("list-windows", "#{window_width}x#{window_height}")
+	if want != "150x40" {
+		t.Fatalf("window after a 150x40 client = %s", want)
+	}
+
+	detach := attach(0, 0)
+	defer detach()
+	time.Sleep(500 * time.Millisecond)
+	if got := tmuxSays("list-windows", "#{window_width}x#{window_height}"); got != want {
+		t.Fatalf("window after a client with no size attached = %s, want %s", got, want)
+	}
+}
+
+func waitFor(t *testing.T, done func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !done() {
+		if time.Now().After(deadline) {
+			t.Fatal("tmux did not reach the expected state in time")
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }

@@ -22,6 +22,8 @@ type viewerGate struct {
 	onScreen bool
 }
 
+func (g *viewerGate) TerminalOpen(string) bool { return g.onScreen }
+
 func (g *viewerGate) BeginInputDrain(string) (time.Time, func()) { return time.Time{}, func() {} }
 func (g *viewerGate) TerminalOnScreen(string) bool               { return g.onScreen }
 
@@ -117,6 +119,27 @@ func TestTerminalRestartAfterInputThatChangedNothing(t *testing.T) {
 	}
 }
 
+func TestTerminalRestartKeepsDraftOlderThanTheIdleReport(t *testing.T) {
+	now := time.Date(2026, 10, 15, 12, 0, 0, 0, time.UTC)
+	mgr, _, rt := newChatManager(t, &recordingLauncher{})
+	mgr.clock = func() time.Time { return now }
+	mgr.agents = singleAgent{agent: transitionSurfaceAgent{}}
+	mgr.runtime = &styledScreenRuntime{fakeRuntime: rt, screen: draftTerminalOutput}
+	rec := domain.SessionRecord{
+		ID: "mer-1", Kind: domain.KindWorker, Harness: domain.HarnessCodex, Mode: domain.SessionModeTUI,
+		Activity: domain.Activity{State: domain.ActivityIdle, LastActivityAt: now.Add(-time.Hour)},
+		Metadata: domain.SessionMetadata{RuntimeHandleID: "mer-1", RuntimeLaunchID: "launch-1"},
+	}
+	for name, lastInputAt := range map[string]time.Time{
+		"typed before the turn ended":       now.Add(-2 * time.Hour),
+		"typed before the daemon restarted": {},
+	} {
+		if mgr.terminalIdleForRestart(context.Background(), rec, lastInputAt) {
+			t.Errorf("%s: a restart would drop the unsent draft", name)
+		}
+	}
+}
+
 func TestTerminalRefreshCapabilities(t *testing.T) {
 	for harness, agent := range map[domain.AgentHarness]ports.Agent{
 		domain.HarnessClaudeCode: claudecode.New(), domain.HarnessCodex: codex.New(),
@@ -186,9 +209,24 @@ func (refreshTestAgent) SupportsTerminalVersionRefresh() bool { return true }
 type refreshTestRuntime struct {
 	*fakeRestartRuntime
 	commands int
+	probed   func()
+	screen   string
+}
+
+func (r *refreshTestRuntime) GetStyledOutput(context.Context, ports.RuntimeHandle, int) (string, error) {
+	return r.screen, nil
+}
+
+type refreshSurfaceAgent struct{ refreshTestAgent }
+
+func (refreshSurfaceAgent) InspectTerminalSurface(output string) ports.TerminalSurfaceObservation {
+	return transitionSurfaceAgent{}.InspectTerminalSurface(output)
 }
 
 func (r *refreshTestRuntime) RunningWorkloadCommands(context.Context, ports.RuntimeHandle, ports.SupervisedProcessRef) (int, error) {
+	if r.probed != nil {
+		r.probed()
+	}
 	return r.commands, nil
 }
 
@@ -211,15 +249,19 @@ func (s *refreshTestStore) SetSessionVersionSwitchFailed(_ context.Context, id d
 type refreshInputGate struct {
 	lastInput time.Time
 	releases  int
+	onScreen  bool
+	parked    bool
 }
+
+func (g *refreshInputGate) TerminalOpen(string) bool { return g.onScreen || g.parked }
 
 func (g *refreshInputGate) BeginInputDrain(string) (time.Time, func()) {
 	return g.lastInput, func() { g.releases++ }
 }
-func (*refreshInputGate) TerminalOnScreen(string) bool { return false }
+func (g *refreshInputGate) TerminalOnScreen(string) bool { return g.onScreen }
 
 func TestRefreshStaleTerminalWithoutChatHandoff(t *testing.T) {
-	for _, scenario := range []string{"success", "active", "typing", "workload", "unverified identity", "restart failure", "startup failure", "delayed startup failure", "history missing", "history probe failure", "unknown startup probe"} {
+	for _, scenario := range []string{"success", "active", "typing", "workload", "opened during the checks", "hidden with an empty box", "hidden with a draft typed during a turn", "hidden with an unreadable box", "hidden without a reader", "opened hidden during the checks", "unverified identity", "restart failure", "startup failure", "delayed startup failure", "history missing", "history probe failure", "unknown startup probe"} {
 		t.Run(scenario, func(t *testing.T) {
 			rt := &refreshTestRuntime{fakeRestartRuntime: &fakeRestartRuntime{fakeRuntime: &fakeRuntime{aliveByHandle: map[string]bool{"tmux-mer-1": true}}}}
 			agent := refreshTestAgent{supervisedLaunchAgent{launchArgvAgent{argv: []string{"pi", "--session", "agent-x"}}}}
@@ -241,6 +283,23 @@ func TestRefreshStaleTerminalWithoutChatHandoff(t *testing.T) {
 				gate.lastInput = time.Now()
 			case "workload":
 				rt.commands = 1
+			case "opened during the checks":
+				rt.probed = func() { gate.onScreen = true }
+			case "hidden with an empty box", "hidden with a draft typed during a turn", "hidden with an unreadable box":
+				gate.parked = true
+				mgr.agents = singleAgent{agent: refreshSurfaceAgent{agent}}
+				rt.screen = idleTerminalOutput
+				if scenario == "hidden with a draft typed during a turn" {
+					rt.screen = draftTerminalOutput
+					gate.lastInput = time.Now().Add(-2 * time.Hour)
+				}
+				if scenario == "hidden with an unreadable box" {
+					rt.screen = ambiguousTerminalOutput
+				}
+			case "hidden without a reader":
+				gate.parked = true
+			case "opened hidden during the checks":
+				rt.probed = func() { gate.parked = true }
 			case "unverified identity":
 				rec.Metadata.AgentSessionIDLaunchID = "other"
 			case "restart failure":
@@ -263,7 +322,8 @@ func TestRefreshStaleTerminalWithoutChatHandoff(t *testing.T) {
 				t.Fatalf("refresh error = %v", err)
 			}
 			wantRestarts := 0
-			if scenario == "success" || (wantFailure && scenario != "history missing" && scenario != "history probe failure") {
+			restarted := scenario == "success" || scenario == "hidden with an empty box"
+			if restarted || (wantFailure && scenario != "history missing" && scenario != "history probe failure") {
 				wantRestarts = 1
 			}
 			if rt.restarted != wantRestarts {
@@ -276,7 +336,7 @@ func TestRefreshStaleTerminalWithoutChatHandoff(t *testing.T) {
 			if got.IsTerminated || got.Metadata.AgentSessionID != "agent-x" || got.Metadata.WorkspacePath != rec.Metadata.WorkspacePath {
 				t.Fatalf("lost recoverable conversation: %+v", got)
 			}
-			if scenario == "success" {
+			if restarted {
 				if got.Metadata.RuntimeLaunchID != "launch-new" || got.Metadata.AgentSessionIDLaunchID != "launch-new" {
 					t.Fatalf("new launch not bound to original conversation: %+v", got.Metadata)
 				}

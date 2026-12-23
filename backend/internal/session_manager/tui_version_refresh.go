@@ -15,9 +15,10 @@ type staleTerminalStore interface {
 	SetSessionVersionSwitchFailed(ctx context.Context, id domain.SessionID, version string, at time.Time) error
 }
 
-// terminalViewers reports whether a client shows a terminal.
+// terminalViewers reports whether a client shows a terminal, or has it open.
 type terminalViewers interface {
 	TerminalOnScreen(terminalID string) bool
+	TerminalOpen(terminalID string) bool
 }
 
 // RefreshStaleTerminals restarts idle terminal sessions that still run a
@@ -25,9 +26,10 @@ type terminalViewers interface {
 // action run in place: the agent process is replaced and its conversation
 // resumed natively, while the session, worktree, reviewer, shells and browser
 // stay as they are. A session is left alone while anyone is attached to its
-// terminal on screen, while it has been active within minIdle, while its terminal has
-// input newer than its idle report, while its agent runs any shell command,
-// or when its conversation cannot be resumed natively.
+// terminal on screen, while it has been active within minIdle, while its input
+// box shows a draft, while its agent runs any shell command, or when its
+// conversation cannot be resumed natively. While a client has the terminal open
+// off screen, its screen must also show an empty input box.
 func (m *Manager) RefreshStaleTerminals(ctx context.Context, minIdle time.Duration) error {
 	store, ok := m.store.(staleTerminalStore)
 	if !ok {
@@ -75,8 +77,15 @@ func (m *Manager) refreshStaleTerminal(ctx context.Context, store staleTerminalS
 	if err != nil {
 		return err
 	}
+	// An open terminal will be shown again with what was typed in it, and the
+	// idle report cannot rule out a draft, so only the screen is proof there.
+	opened := m.terminalOpen(current)
+	idle := m.terminalIdleForRestart
+	if opened {
+		idle = m.terminalShowsEmptyComposer
+	}
 	if current.Metadata.RuntimeLaunchID != rec.Metadata.RuntimeLaunchID ||
-		!m.terminalRestartEligible(current, minIdle) || !m.terminalIdleForRestart(operationCtx, current, lastInputAt) {
+		!m.terminalRestartEligible(current, minIdle) || !idle(operationCtx, current, lastInputAt) {
 		return nil
 	}
 	inspector, ok := m.runtime.(ports.WorkloadCommandInspector)
@@ -91,6 +100,10 @@ func (m *Manager) refreshStaleTerminal(ctx context.Context, store staleTerminalS
 		return nil
 	}
 	if !terminalRefreshIdentityVerified(current) {
+		return nil
+	}
+	// The probes above take a moment: the terminal may have been opened meanwhile.
+	if !m.terminalRestartEligible(current, minIdle) || (!opened && m.terminalOpen(current)) {
 		return nil
 	}
 	// Hold the harness like any launch, so an update cannot replace the binary
@@ -127,15 +140,22 @@ func (m *Manager) refreshStaleTerminal(ctx context.Context, store staleTerminalS
 }
 
 // terminalIdleForRestart proves, with the input gate closed, that restarting
-// loses nothing typed. An idle report newer than the last input is proof.
-// Input that changed nothing (a focus change when a viewer leaves, the
+// loses nothing typed. An idle report newer than the last input is proof,
+// unless the screen shows a draft typed before the turn ended or before a daemon
+// restart. Input that changed nothing (a focus change when a viewer leaves, the
 // terminal's reply to a query) sends no new idle report, so it would keep the
-// session on the old release for good. Then the provider's screen, sampled
-// once that input settled, must show an idle agent with an empty composer.
+// session on the old release for good. Then the screen is the proof.
 func (m *Manager) terminalIdleForRestart(ctx context.Context, rec domain.SessionRecord, lastInputAt time.Time) bool {
 	if tuiIdleAfterInput(rec, lastInputAt) {
-		return true
+		return !m.composerHoldsDraft(ctx, rec, lastInputAt)
 	}
+	return m.terminalShowsEmptyComposer(ctx, rec, lastInputAt)
+}
+
+// terminalShowsEmptyComposer samples the provider's screen, once the last input
+// settled, for an idle agent with an empty composer. No reader for that screen,
+// or one it cannot make out, is not proof.
+func (m *Manager) terminalShowsEmptyComposer(ctx context.Context, rec domain.SessionRecord, lastInputAt time.Time) bool {
 	if rec.Activity.State != domain.ActivityIdle || m.clock().Before(lastInputAt.Add(interfaceTransitionIdleSettle)) {
 		return false
 	}
@@ -184,12 +204,22 @@ func (m *Manager) terminalRestartEligible(rec domain.SessionRecord, minIdle time
 	if handle.ID == "" {
 		return false
 	}
-	m.terminalInputGateMu.Lock()
-	gate := m.terminalInputGate
-	m.terminalInputGateMu.Unlock()
-	viewers, ok := gate.(terminalViewers)
+	viewers, ok := m.terminalViewers()
 	// Without a way to tell, assume someone may be watching.
 	return ok && !viewers.TerminalOnScreen(handle.ID)
+}
+
+func (m *Manager) terminalViewers() (terminalViewers, bool) {
+	m.terminalInputGateMu.Lock()
+	defer m.terminalInputGateMu.Unlock()
+	viewers, ok := m.terminalInputGate.(terminalViewers)
+	return viewers, ok
+}
+
+// terminalOpen reports whether a client has the terminal open, on screen or not.
+func (m *Manager) terminalOpen(rec domain.SessionRecord) bool {
+	viewers, ok := m.terminalViewers()
+	return ok && viewers.TerminalOpen(runtimeHandle(rec.Metadata).ID)
 }
 
 func (m *Manager) terminalVersionRefreshSupported(harness domain.AgentHarness) bool {

@@ -243,6 +243,18 @@ describe("createTerminalMux client", () => {
 		expect(events).toEqual(["opened:true", "history", "replay-end", "live", "opened:false"]);
 	});
 
+	it("passes on a service's word that it protects a hidden terminal", () => {
+		const mux = createTerminalMux("ws://x/mux", FakeSocket as unknown as typeof WebSocket);
+		const socket = FakeSocket.instances.at(-1)!;
+		socket.emitOpen();
+		const seen: Array<boolean | undefined> = [];
+		mux.onOpened("s", (info) => seen.push(info?.keepsHidden));
+		mux.open("s", 80, 24);
+		socket.emitMessage(JSON.stringify({ ch: "terminal", id: "s", type: "opened", keepsHidden: true }));
+		socket.emitMessage(JSON.stringify({ ch: "terminal", id: "s", type: "opened" }));
+		expect(seen).toEqual([true, undefined]);
+	});
+
 	it("ignores the boundary of an attach that was closed before the pane reopened", () => {
 		const mux = createTerminalMux("ws://x/mux", FakeSocket as unknown as typeof WebSocket);
 		const socket = FakeSocket.instances.at(-1)!;
