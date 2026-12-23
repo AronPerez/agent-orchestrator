@@ -1920,7 +1920,7 @@ export const BrowserPanelView = memo(function BrowserPanelView({
 					<Search aria-hidden="true" className="size-icon-sm shrink-0 text-passive" />
 					<input
 						ref={findInputRef}
-						className="browser-panel__find-input field-edge-on-focus"
+						className="browser-panel__find-input field-edge-on-focus rounded-(--radius-control)"
 						value={findQuery}
 						placeholder={t("browser.find.placeholder")}
 						aria-label={t("browser.find.placeholder")}
