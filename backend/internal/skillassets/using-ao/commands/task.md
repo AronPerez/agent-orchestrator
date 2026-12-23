@@ -63,10 +63,19 @@ empty when no setting matches, and an empty `value` has the source
 
 After a lost or unclear reply, run `start` again with the same `--request-id`
 and brief: it reports the first `taskId` and sends nothing twice. The same id
-with another brief is refused. The id belongs to one orchestrator conversation:
-if the orchestrator was replaced in between, the id is new there and the task is
-sent again, so check what the old one started (`ao session ls`) first. With
-`--worker` the id names the session start instead, and one already used in
+with another brief is refused.
+
+This also holds after the project's chat orchestrator is restarted or replaced,
+because the new one keeps the conversation: `start` reports the first goal under
+the new orchestrator's id and sends nothing. The old `taskId` still works, and
+its `sessionIds` and `url` name the orchestrator that has the goal now. A goal
+the agent never received moves to the new orchestrator. A goal the old one was
+working on stays `failed`; if it is still wanted, check what was started for it
+(`ao session ls`), then send it with a new `--request-id`. Follow a goal by its
+task id: the `session_wait` tool follows a session, and on the ended
+orchestrator it reports only that the session ended.
+
+With `--worker` the id names the session start instead, and one already used in
 another project is refused.
 
 A terminal (TUI) orchestrator cannot take `--request-id`: `start` exits `2`

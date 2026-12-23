@@ -980,6 +980,7 @@ func (c *commandContext) signInFix(ctx context.Context, agent string) string {
 type taskSession struct {
 	ID             string    `json:"id"`
 	ProjectID      string    `json:"projectId"`
+	Kind           string    `json:"kind"`
 	URL            string    `json:"url"`
 	CreatedAt      time.Time `json:"createdAt"`
 	Harness        string    `json:"harness"`
@@ -1038,6 +1039,12 @@ type taskConversation struct {
 	Activities        []taskActivity        `json:"activities"`
 }
 
+// endedOrchestrator reports an archived or replaced Chat orchestrator. Its
+// project conversation passes to the next one, with the goals still in it.
+func (sess taskSession) endedOrchestrator() bool {
+	return sess.IsTerminated && sess.Kind == "orchestrator" && sess.Mode != "tui"
+}
+
 // taskHistoryPageLimit bounds how many older conversation pages a status read
 // loads while looking for the task's turn.
 const taskHistoryPageLimit = 50
@@ -1087,6 +1094,41 @@ func (c *commandContext) fetchTaskConversation(ctx context.Context, id taskID) (
 		conv.prepend(older)
 	}
 	return &conv, nil
+}
+
+// goalHolder finds a goal of an ended Chat orchestrator under the one that holds
+// the project conversation now. Only the exact turn id counts, so it never
+// answers with another goal. It returns no conversation when the goal is not
+// listed there, which includes a refusal and an older host's open turns.
+func (c *commandContext) goalHolder(ctx context.Context, ended taskSession, turn string) (taskSession, *taskConversation, error) {
+	var list struct {
+		Sessions []taskSession `json:"sessions"`
+	}
+	query := url.Values{"project": {ended.ProjectID}, "orchestratorOnly": {"true"}}
+	if err := c.getJSON(ctx, "sessions?"+query.Encode(), &list); err != nil {
+		if isTransientReadErr(err) {
+			return taskSession{}, nil, fmt.Errorf("list the orchestrators of %s: %w", ended.ProjectID, err)
+		}
+		return taskSession{}, nil, nil
+	}
+	slices.SortFunc(list.Sessions, func(a, b taskSession) int { return b.CreatedAt.Compare(a.CreatedAt) })
+	for _, next := range list.Sessions {
+		if next.ID == ended.ID || next.Mode == "tui" {
+			continue
+		}
+		conv, err := c.fetchTaskConversation(ctx, taskID{session: next.ID, turn: turn})
+		switch {
+		case err != nil && isTransientReadErr(err):
+			return taskSession{}, nil, fmt.Errorf("read conversation of %s: %w", next.ID, err)
+		case err != nil:
+		case conv.findTurn(turn) >= 0:
+			return next, conv, nil
+		case len(conv.Turns) > 0:
+			// This one has the conversation, and the goal is not in it.
+			return taskSession{}, nil, nil
+		}
+	}
+	return taskSession{}, nil, nil
 }
 
 // findTurn returns the index of the turn that carries turnID, following a
@@ -1226,12 +1268,15 @@ func (c *commandContext) observeTask(ctx context.Context, id taskID) (obs taskOb
 	var conv *taskConversation
 	// An archived session's history is still read: a turn that finished
 	// before the session was archived (normal cleanup after merge) stays done.
-	if sess.Mode != "tui" && (sess.ProvisionState != "provisioning" || c.onCloud()) {
+	// A new orchestrator's conversation is read while it is still starting, so a
+	// goal that already ended does not read starting again.
+	starting := sess.ProvisionState == "provisioning" && !c.onCloud()
+	if sess.Mode != "tui" && (!starting || id.turn != "" && sess.Kind == "orchestrator") {
 		conv, err = c.fetchTaskConversation(ctx, id)
 		var apiErr apiResponseError
 		switch {
 		case err == nil:
-		case errors.As(err, &apiErr) && apiErr.ErrorBody.Code == "SESSION_MODE_MISMATCH":
+		case starting, errors.As(err, &apiErr) && apiErr.ErrorBody.Code == "SESSION_MODE_MISMATCH":
 			conv = nil
 		case sess.IsTerminated && !isTransientReadErr(err) && !refusedByGrant(err):
 			conv = nil // no readable history: report the archive
@@ -1244,6 +1289,18 @@ func (c *commandContext) observeTask(ctx context.Context, id taskID) (obs taskOb
 			}
 		}
 	}
+	// The session doing the work: the asked one, unless the goal moved on.
+	asked := sess
+	if id.turn != "" && asked.endedOrchestrator() && !c.onCloud() && (conv == nil || conv.findTurn(id.turn) < 0) {
+		holder, held, err := c.goalHolder(ctx, asked, id.turn)
+		if err != nil {
+			return taskObservation{result: failedTask(id.String(), sessions, err.Error(), "").withCause(err), harness: sess.Harness, readFailed: true, transient: true}
+		}
+		if held != nil {
+			sess, conv = holder, held
+		}
+	}
+	worker := cmp.Or(sess.ID, id.session)
 	// A named turn exists only in a Chat conversation. A terminal session's
 	// activity says nothing about that turn, so it is not reported for it.
 	_, terminalTask := id.terminalSince()
@@ -1312,7 +1369,7 @@ func (c *commandContext) observeTask(ctx context.Context, id taskID) (obs taskOb
 	res := taskResult{
 		Status:     eval.status,
 		TaskID:     id.String(),
-		SessionIDs: append([]string{id.session}, eval.spawned...),
+		SessionIDs: append([]string{worker}, eval.spawned...),
 		Reason:     eval.reason,
 		Fix:        eval.fix,
 	}
@@ -1323,7 +1380,13 @@ func (c *commandContext) observeTask(ctx context.Context, id taskID) (obs taskOb
 		res.Fix = fmt.Sprintf("set up the API key that %s needs in the Orchestrator app's Agent Harnesses settings, then retry", sess.Harness)
 	}
 	if res.Status == taskStatusNeedsInput && res.Fix == "" {
-		res.Fix = answerInSessionFix(id.session, id.String())
+		res.Fix = answerInSessionFix(worker, id.String())
+	}
+	if eval.status == taskStatusFailed && eval.turnID != "" && asked.endedOrchestrator() {
+		if sess.ID != asked.ID {
+			res.Reason = fmt.Sprintf("the project's orchestrator was restarted or replaced after %s was given this goal, and the goal failed: %s", asked.ID, res.Reason)
+		}
+		res.Fix = cmp.Or(res.Fix, "the goal is not sent again by itself; if it is still wanted, start it again with a new --request-id")
 	}
 	// An orchestrator task is only as finished as the workers its turn started.
 	if id.turn != "" && (len(eval.spawned) > 0 || eval.queue != taskQueue{}) && (res.Status == taskStatusRunning || res.Status == taskStatusDone) {
@@ -1333,7 +1396,7 @@ func (c *commandContext) observeTask(ctx context.Context, id taskID) (obs taskOb
 		res.Status, res.Reason = taskStatusRunning, pending
 	}
 	if strict && res.Status == taskStatusDone {
-		busy, err := c.busyBackgroundTask(ctx, append([]string{id.session}, eval.spawned...))
+		busy, err := c.busyBackgroundTask(ctx, append([]string{worker}, eval.spawned...))
 		if err != nil {
 			return taskObservation{result: failedTask(id.String(), sessions, err.Error(), "").withCause(err), harness: sess.Harness, readFailed: true, transient: isTransientReadErr(err)}
 		}
@@ -1679,6 +1742,12 @@ func evaluateTaskTurn(sess taskSession, conv *taskConversation, turnID string, l
 	switch eval.status {
 	case taskStatusDone, taskStatusFailed:
 		return eval
+	case taskStatusQueued:
+		// A waiting goal has not failed: the project's next Chat orchestrator takes it.
+		if sess.endedOrchestrator() {
+			eval.reason = fmt.Sprintf("session %s ended while this goal was still waiting to start", sess.ID)
+			return eval
+		}
 	}
 	eval.status = taskStatusFailed
 	eval.reason = fmt.Sprintf("session %s was archived before the task finished", sess.ID)
@@ -2316,7 +2385,7 @@ func (c *commandContext) waitTask(ctx context.Context, res taskResult, timeout t
 		out.Reason = fmt.Sprintf("timed out after %s; the task was queued at the last check, but the final status read failed (%s), so its state is unknown; %s", timeout, finalReadReason, notAgain)
 		out.Fix = fmt.Sprintf("check `ao task status %s` before doing anything else", id)
 	case last.Status == taskStatusQueued:
-		out.Reason = fmt.Sprintf("timed out after %s while still queued behind the agent's current turn; the task is accepted and will run, so do not start it again", timeout)
+		out.Reason = fmt.Sprintf("timed out after %s while still queued behind the agent's current turn; the task is accepted, so do not start it again", timeout)
 		out.Fix = fmt.Sprintf("wait longer with `ao task wait %s`, or check %s", id, check)
 	case untilDone && last.Status == taskStatusRunning:
 		out.Reason = fmt.Sprintf("timed out after %s while the task was still running; %s", timeout, notAgain)

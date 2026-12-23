@@ -2160,42 +2160,55 @@ func TestTaskFollowsAGoalToTheOrchestratorThatTookOver(t *testing.T) {
 	}
 	handedOn("before", first.ID, first.ID, taskStatusRunning, string(worker.ID), "queued")
 
-	// A turn left running across a restart is dead: it must not read as running.
-	cutOff := func(step string, holder domain.SessionID) {
+	// failed is a goal that ended with the first orchestrator: it keeps its own
+	// error and says how to start it again.
+	failed := func(step, turn string, holder domain.SessionID, reasons ...string) {
 		t.Helper()
-		got := route(first.ID, "running-goal")
-		if got.Status != taskStatusFailed || !strings.Contains(got.Reason, "restarted") || !strings.Contains(got.Fix, "--request-id") ||
-			!slices.Equal(got.SessionIDs, []string{string(holder)}) {
-			t.Errorf("%s: goal cut off by the restart = %s %v (%s; fix %q), want failed, restarted, a new --request-id [%s]",
-				step, got.Status, got.SessionIDs, got.Reason, got.Fix, holder)
+		got := route(first.ID, turn)
+		if got.Status != taskStatusFailed || !strings.Contains(got.Fix, "--request-id") || !slices.Equal(got.SessionIDs, []string{string(holder)}) {
+			t.Errorf("%s: %s = %s %v (fix %q), want failed [%s] with a new --request-id", step, turn, got.Status, got.SessionIDs, got.Fix, holder)
+		}
+		for _, part := range reasons {
+			if !strings.Contains(got.Reason, part) {
+				t.Errorf("%s: %s reason %q, want it to name %q", step, turn, got.Reason, part)
+			}
 		}
 	}
+	const cutOff = "controller ended before the turn completed"
 	var second domain.SessionRecord
 	steps := []func(){
 		func() {
+			// What a restart does to the orchestrator it replaces.
+			must(store.CloseRetiredController(ctx, first.ID, time.Now()))
 			update(first, func(rec *domain.SessionRecord) { rec.IsTerminated = true })
 			handedOn("restarting", first.ID, first.ID, taskStatusRunning, string(worker.ID), "queued")
 			want("restarting", first.ID, "done-goal", taskStatusDone, "done-goal", first.ID)
-			cutOff("restarting", first.ID)
+			failed("restarting", "running-goal", first.ID, cutOff)
 			want("restarting", first.ID, "queued-goal", taskStatusQueued, "queued-goal", first.ID)
 		},
 		func() {
 			second = orchestrator(start.Add(time.Minute))
 			send(second, "later-goal", start.Add(2*time.Minute))
 			settle("later-goal", domain.TurnStateCompleted, "")
+			// A goal that ended does not read starting again while the new one starts.
+			want("still starting", second.ID, "done-goal", taskStatusDone, "done-goal", second.ID)
+			if got := route(second.ID, "queued-goal"); got.Status != taskStatusStarting {
+				t.Errorf("waiting goal while the new orchestrator starts = %s (%s), want starting", got.Status, got.Reason)
+			}
 			ready(second)
 			want("restarted", first.ID, "done-goal", taskStatusDone, "done-goal", second.ID)
-			cutOff("restarted", second.ID)
+			failed("restarted", "running-goal", second.ID, "restarted", cutOff)
 			want("restarted", first.ID, "queued-goal", taskStatusQueued, "queued-goal", second.ID)
-			want("restarted", first.ID, "", taskStatusQueued, "queued-goal", second.ID)
-			if got := route(first.ID, "failed-goal"); got.Status != taskStatusFailed || got.Reason != "provider gave up" {
-				t.Errorf("goal that failed = %s (%s), want failed with its own error", got.Status, got.Reason)
+			failed("restarted", "failed-goal", second.ID, "restarted", "provider gave up")
+			// "latest" of the ended session never answers for another goal.
+			if got := route(first.ID, ""); got.TurnID != "" || !slices.Equal(got.SessionIDs, []string{string(first.ID)}) {
+				t.Errorf("latest of the ended session = %s %q %v (%s), want only that session", got.Status, got.TurnID, got.SessionIDs, got.Reason)
 			}
 			handedOn("restarted", first.ID, second.ID, taskStatusRunning, string(worker.ID), "queued")
 			handedOn("restarted, by the new id", second.ID, second.ID, taskStatusRunning, string(worker.ID), "queued")
 			// The id `ao task start --request-id` answers with afterwards.
 			want("restarted", second.ID, "queued-goal", taskStatusQueued, "queued-goal", second.ID)
-			if got := route(first.ID, "no-such-goal"); got.Status != taskStatusFailed || !strings.Contains(got.Reason, "no-such-goal is not in") {
+			if got := route(first.ID, "no-such-goal"); got.Status != taskStatusFailed || !strings.Contains(got.Reason, "no-such-goal is not in") || got.Fix != "" {
 				t.Errorf("unknown goal = %s (%s), want failed as not in the history", got.Status, got.Reason)
 			}
 		},
@@ -2206,7 +2219,6 @@ func TestTaskFollowsAGoalToTheOrchestratorThatTookOver(t *testing.T) {
 			want("picked up", first.ID, "queued-goal", taskStatusNeedsInput, "queued-goal", second.ID)
 			output("queued-goal", "may-i", domain.ActivityKindApproval, domain.ActivityStatusResolved, `{}`, start.Add(3*time.Minute))
 			want("picked up", first.ID, "queued-goal", taskStatusRunning, "queued-goal", second.ID)
-			want("picked up", first.ID, "", taskStatusRunning, "queued-goal", second.ID)
 		},
 		func() {
 			must(store.AppendAssistantDelta(ctx, conv.ID, "answer", "provider-queued-goal", "notes written", "message-answer", start.Add(3*time.Minute)))
@@ -2225,11 +2237,11 @@ func TestTaskFollowsAGoalToTheOrchestratorThatTookOver(t *testing.T) {
 	}
 	id := string(first.ID) + ":queued-goal"
 	out, _, err := executeCLI(t, deps, "task", "wait", id, "--until", "done", "--json")
-	res := decodeTaskResult(t, out)
+	var res map[string]any
+	must(json.Unmarshal([]byte(out), &res))
 	if err != nil || res["status"] != taskStatusDone || res["taskId"] != id || res["reply"] != "notes written" || len(steps) != 0 {
 		t.Fatalf("wait open across the restart = %v (%v), %d steps left", res, err, len(steps))
 	}
-	want("finished", first.ID, "", taskStatusDone, "queued-goal", second.ID)
 	settle("work", domain.TurnStateCompleted, "")
 	_, err = store.RemoveBacklogTask(ctx, "queued-task", time.Now())
 	must(err)
