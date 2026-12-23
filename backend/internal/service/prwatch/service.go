@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -45,28 +46,36 @@ type Nudger interface {
 
 // Deps configures the service.
 type Deps struct {
-	Store    Store
-	Nudger   Nudger
-	Now      func() time.Time
-	NewID    func() string
-	Interval time.Duration
-	Log      *slog.Logger
+	Store     Store
+	Nudger    Nudger
+	Held      func(context.Context, domain.SessionID) (bool, error)
+	HeldLimit time.Duration
+	Now       func() time.Time
+	NewID     func() string
+	Interval  time.Duration
+	Log       *slog.Logger
 }
 
 // Service sets, fires and delivers pull request watches.
 type Service struct {
-	store    Store
-	nudger   Nudger
-	now      func() time.Time
-	newID    func() string
-	interval time.Duration
-	log      *slog.Logger
-	wake     chan struct{}
-	mu       sync.Mutex
+	store     Store
+	nudger    Nudger
+	held      func(context.Context, domain.SessionID) (bool, error)
+	heldLimit time.Duration
+	now       func() time.Time
+	newID     func() string
+	interval  time.Duration
+	log       *slog.Logger
+	wake      chan struct{}
+	mu        sync.Mutex
+	heldSince map[string]time.Time
 }
 
 // New builds an idle service; Start runs its sweep.
 func New(d Deps) *Service {
+	if d.Held == nil {
+		d.Held = func(context.Context, domain.SessionID) (bool, error) { return false, nil }
+	}
 	if d.Now == nil {
 		d.Now = time.Now
 	}
@@ -80,8 +89,8 @@ func New(d Deps) *Service {
 		d.Log = slog.Default()
 	}
 	return &Service{
-		store: d.Store, nudger: d.Nudger, now: d.Now, newID: d.NewID,
-		interval: d.Interval, log: d.Log, wake: make(chan struct{}, 1),
+		store: d.Store, nudger: d.Nudger, held: d.Held, heldLimit: d.HeldLimit, now: d.Now, newID: d.NewID,
+		interval: d.Interval, log: d.Log, wake: make(chan struct{}, 1), heldSince: make(map[string]time.Time),
 	}
 }
 
@@ -307,12 +316,15 @@ func (s *Service) ownerLive(ctx context.Context, pr domain.PullRequest) (bool, e
 
 // deliver reports whether the watch no longer owes a delivery.
 func (s *Service) deliver(ctx context.Context, w domain.PRWatch) bool {
+	// Asked before the read: an operation that ends in between has saved the session's new state.
+	held, heldErr := s.held(ctx, w.SessionID)
 	watcher, found, err := s.store.GetSession(ctx, w.SessionID)
 	if err != nil {
 		s.log.Warn("pr watch: load watcher", "watch", w.ID, "err", err)
 		return false
 	}
 	if found && !ended(watcher) {
+		delete(s.heldSince, w.ID)
 		sent, err := s.nudger.NudgeSession(ctx, watcher.ID, w.DeliveryKey(), Message(w, false))
 		if sent {
 			return s.finish(ctx, w, domain.PRWatchDeliverySent, watcher.ID, false)
@@ -322,22 +334,47 @@ func (s *Service) deliver(ctx context.Context, w domain.PRWatch) bool {
 		}
 		return false
 	}
-	return s.deliverFallback(ctx, w)
+	canReturn := found && !watcher.IsTerminated
+	if canReturn && heldErr != nil {
+		s.log.Warn("pr watch: check watcher operation", "watch", w.ID, "session", w.SessionID, "err", heldErr)
+		return false
+	}
+	if s.waitsForOperation(w.ID, canReturn && held) {
+		return false
+	}
+	return s.deliverFallback(ctx, w, canReturn)
 }
 
-func (s *Service) deliverFallback(ctx context.Context, w domain.PRWatch) bool {
-	var orchestrator domain.SessionRecord
-	found := false
+func (s *Service) waitsForOperation(watchID string, held bool) bool {
+	if !held {
+		delete(s.heldSince, watchID)
+		return false
+	}
+	since, ok := s.heldSince[watchID]
+	if !ok {
+		since = s.now()
+		s.heldSince[watchID] = since
+	}
+	return s.now().Sub(since) < s.heldLimit
+}
+
+func (s *Service) deliverFallback(ctx context.Context, w domain.PRWatch, watcherCanReturn bool) bool {
+	var sessions []domain.SessionRecord
 	if w.ProjectID != "" {
-		sessions, err := s.store.ListSessions(ctx, w.ProjectID)
-		if err != nil {
+		var err error
+		if sessions, err = s.store.ListSessions(ctx, w.ProjectID); err != nil {
 			s.log.Warn("pr watch: list fallback sessions", "watch", w.ID, "err", err)
 			return false
 		}
-		orchestrator, found = domain.ActiveOrchestrator(sessions)
-		found = found && orchestrator.ID != w.SessionID
 	}
-	if !found {
+	orchestrator, found := domain.ActiveOrchestrator(sessions)
+	if !found || orchestrator.ID == w.SessionID {
+		// A restart or a switch leaves a session exited, not terminated; no_session is for good.
+		if watcherCanReturn || slices.ContainsFunc(sessions, func(r domain.SessionRecord) bool {
+			return r.Kind == domain.KindOrchestrator && !r.IsTerminated
+		}) {
+			return false
+		}
 		s.log.Warn("pr watch: watcher ended and no orchestrator can take its message", "watch", w.ID, "session", w.SessionID, "pr", w.PRURL)
 		return s.finish(ctx, w, domain.PRWatchDeliveryNoSession, "", true)
 	}

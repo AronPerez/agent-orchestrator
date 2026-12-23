@@ -105,6 +105,18 @@ func (f *fixture) end(t *testing.T, rec domain.SessionRecord) {
 	}
 }
 
+func (f *fixture) setActivity(t *testing.T, state domain.ActivityState) {
+	t.Helper()
+	rec, _, err := f.store.GetSession(context.Background(), f.watcher.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.Activity.State = state
+	if err := f.store.UpdateSession(context.Background(), rec); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func (f *fixture) service(n *fakeNudger) *prwatch.Service {
 	return prwatch.New(prwatch.Deps{Store: f.store, Nudger: n, Now: func() time.Time { return f.now }})
 }
@@ -256,6 +268,95 @@ func TestWatchOutcomes(t *testing.T) {
 		stored, _, _ := f.store.GetPRWatch(ctx, watch.ID)
 		if stored.Delivery != domain.PRWatchDeliveryNoSession {
 			t.Fatalf("stored = %+v", stored)
+		}
+	})
+}
+
+type heldWatcher struct {
+	*fixture
+	nudger *fakeNudger
+	held   bool
+	err    error
+	svc    *prwatch.Service
+}
+
+// newHeldWatcher has a fired watch whose watcher reads exited while an operation holds it.
+func newHeldWatcher(t *testing.T) *heldWatcher {
+	t.Helper()
+	h := &heldWatcher{fixture: newFixture(t, true), nudger: &fakeNudger{}, held: true}
+	h.restart()
+	h.watch(t, h.svc, prURL)
+	h.setActivity(t, domain.ActivityExited)
+	h.writePR(t, true, false)
+	h.svc.PRSettled(context.Background(), prURL, true)
+	return h
+}
+
+func (h *heldWatcher) restart() {
+	h.svc = prwatch.New(prwatch.Deps{
+		Store: h.store, Nudger: h.nudger, Now: func() time.Time { return h.now }, HeldLimit: 10 * time.Minute,
+		Held: func(context.Context, domain.SessionID) (bool, error) { return h.held, h.err },
+	})
+}
+
+func (h *heldWatcher) pass(t *testing.T, after time.Duration, wantPending, wantSends int) {
+	t.Helper()
+	h.now = h.now.Add(after)
+	if pending := runDue(t, h.svc); pending != wantPending || len(h.nudger.all()) != wantSends {
+		t.Fatalf("pending = %d, sends = %+v; want %d pending and %d sends", pending, h.nudger.all(), wantPending, wantSends)
+	}
+}
+
+func TestWatchWaitsForAnOperationHoldingTheWatcher(t *testing.T) {
+	t.Run("past the limit it goes to the orchestrator", func(t *testing.T) {
+		h := newHeldWatcher(t)
+		h.pass(t, 0, 1, 0)
+		h.pass(t, 10*time.Minute-time.Second, 1, 0)
+		h.pass(t, time.Second, 0, 1)
+		if got := h.nudger.all()[0]; got.session == h.watcher.ID || !strings.Contains(got.message, "which has ended") {
+			t.Fatalf("send = %+v", got)
+		}
+	})
+	t.Run("a daemon restart starts the limit again and it is sent once", func(t *testing.T) {
+		h := newHeldWatcher(t)
+		h.pass(t, 0, 1, 0)
+		h.restart()
+		h.pass(t, 11*time.Minute, 1, 0)
+		h.held = false
+		h.setActivity(t, domain.ActivityIdle)
+		h.pass(t, time.Minute, 0, 1)
+		h.restart()
+		h.pass(t, time.Minute, 0, 1)
+		if got := h.nudger.all()[0]; got.session != h.watcher.ID {
+			t.Fatalf("send = %+v", got)
+		}
+	})
+	t.Run("a watcher that came back starts the limit again", func(t *testing.T) {
+		h := newHeldWatcher(t)
+		h.pass(t, 0, 1, 0)
+		h.setActivity(t, domain.ActivityIdle)
+		h.nudger.err = errors.New("composer busy")
+		h.pass(t, 9*time.Minute, 1, 0)
+		h.setActivity(t, domain.ActivityExited)
+		h.pass(t, 9*time.Minute, 1, 0)
+	})
+	t.Run("a failed operation check keeps it", func(t *testing.T) {
+		h := newHeldWatcher(t)
+		h.held, h.err = false, errors.New("read failed")
+		h.pass(t, time.Hour, 1, 0)
+	})
+	t.Run("an operation that ends before the read is not an ended session", func(t *testing.T) {
+		h := newHeldWatcher(t)
+		h.svc = prwatch.New(prwatch.Deps{
+			Store: h.store, Nudger: h.nudger,
+			Held: func(context.Context, domain.SessionID) (bool, error) {
+				h.setActivity(t, domain.ActivityIdle)
+				return false, nil
+			},
+		})
+		h.pass(t, 0, 0, 1)
+		if got := h.nudger.all()[0]; got.session != h.watcher.ID {
+			t.Fatalf("send = %+v", got)
 		}
 	})
 }
