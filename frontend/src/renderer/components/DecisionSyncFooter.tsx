@@ -6,6 +6,13 @@ import { formatRelativeTime } from "../lib/usage-format";
 import { useUiStore } from "../stores/ui-store";
 import { Button } from "./ui/button";
 
+export function UnreachableText({ machine, detail, now }: { machine: string; detail?: string; now: Date }) {
+	const { t, i18n } = useTranslation();
+	return detail
+		? t("decisions.sync.unreachable", { machine, time: formatRelativeTime(detail, now, i18n.language) })
+		: t("decisions.sync.unreachableNever", { machine });
+}
+
 /** The Decisions page footer: whose ledger this is and how fresh each linked machine is. */
 export function DecisionSyncFooter({ now }: { now: number }) {
 	const { t, i18n } = useTranslation();
@@ -17,7 +24,7 @@ export function DecisionSyncFooter({ now }: { now: number }) {
 	const when = (iso?: string) => (iso ? formatRelativeTime(iso, at, i18n.language) : "");
 	const minutes = (ms: string | undefined) =>
 		new Intl.NumberFormat(i18n.language, { style: "unit", unit: "minute", unitDisplay: "short" }).format(Math.round(Number(ms ?? 0) / 60_000));
-	const text = (part: FooterPart): string => {
+	const text = (part: FooterPart) => {
 		switch (part.kind) {
 			case "local-only": return t("decisions.sync.localOnly");
 			case "in-sync": return t("decisions.sync.inSync", { machines: new Intl.ListFormat(i18n.language).format(part.machines) });
@@ -30,9 +37,7 @@ export function DecisionSyncFooter({ now }: { now: number }) {
 					case "incompatible": return t("decisions.sync.incompatible", { machine: part.machine });
 					case "identity_conflict": return t("decisions.sync.identityConflict", { machine: part.machine });
 					case "clock_ahead": return t("decisions.sync.clockAhead", { machine: part.machine, duration: minutes(part.detail) });
-					case "unreachable": return part.detail
-						? t("decisions.sync.unreachable", { machine: part.machine, time: when(part.detail) })
-						: t("decisions.sync.unreachableNever", { machine: part.machine });
+					case "unreachable": return <UnreachableText machine={part.machine} detail={part.detail} now={at} />;
 				}
 		}
 	};
