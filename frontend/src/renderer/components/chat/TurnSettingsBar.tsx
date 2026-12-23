@@ -456,9 +456,16 @@ export function TurnSettingsBar({
 	const savedEffort = settings.reasoningEffort === "default" ? undefined : settings.reasoningEffort;
 	const agentReported = Boolean(configOptions?.length) && !optionDisabled && !modelsLoading;
 	const effortOffered = grouped.effort.some((option) => option.choices.some((choice) => choice.value === savedEffort));
-	const unavailableEffort = onClearSavedEffort && savedEffort && agentReported && !effortOffered &&
-		!effortOfferUnclear(harness, configOptions ?? [])
+	const clearableEffort = onClearSavedEffort && savedEffort
 		? { value: savedEffort, onClear: () => onClearSavedEffort({ ...settings, reasoningEffort: undefined }) }
+		: undefined;
+	const unavailableEffort = agentReported && !effortOffered && !effortOfferUnclear(harness, configOptions ?? [])
+		? clearableEffort
+		: undefined;
+	// Codex names its levels in its own model list, not as a setting; a saved catalog names none.
+	const unlistedCodexEffort = harness === "codex" && !optionDisabled && !modelsLoading && availableEfforts.length > 0 &&
+		savedEffort && !availableEfforts.includes(savedEffort)
+		? clearableEffort
 		: undefined;
 	// Ultracode works at any effort level, so it is not tied to one.
 	const offersUltracode = Boolean(ultracode && harness === "claude-code");
@@ -488,6 +495,7 @@ export function TurnSettingsBar({
 			efforts: efforts.map((value) => ({ value, label: formatEffortLabel(value, t) })),
 			effort: effortLabel,
 			onPickEffort: (value) => onChange({ ...settings, reasoningEffort: value }),
+			unavailableEffort: unlistedCodexEffort,
 			...ultracodeControls,
 			...nativeFastControls,
 		}

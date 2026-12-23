@@ -1595,6 +1595,141 @@ func TestNoTurnSettingsSendsNoSettingsFields(t *testing.T) {
 	}
 }
 
+// Codex keeps a thread's effort until told another, so a cleared one has to be replaced.
+func TestNextTurnUsesTheEffortTheMenuShows(t *testing.T) {
+	const catalog = `{"data":[` +
+		`{"id":"a","defaultReasoningEffort":"medium","supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"medium"},{"reasoningEffort":"high"}]},` +
+		`{"id":"b","defaultReasoningEffort":"low","supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"medium"}]}]}`
+	for _, tt := range []struct {
+		name           string
+		opened, saved  string
+		turns          []ports.ChatTurnSettings
+		want, wantMenu string
+	}{
+		{name: "cleared", opened: "medium", turns: []ports.ChatTurnSettings{{Model: "a", Effort: "high"}, {Model: "a"}}, want: "medium", wantMenu: "medium"},
+		{name: "another model picked", opened: "high", turns: []ports.ChatTurnSettings{{Model: "b"}}, want: "low", wantMenu: "low"},
+		{name: "plan mode after another model", opened: "high", turns: []ports.ChatTurnSettings{{Model: "b", Plan: true}}, want: "low", wantMenu: "low"},
+		{name: "unoffered saved level cleared", opened: "xhigh", saved: "xhigh", turns: []ports.ChatTurnSettings{{Model: "a"}}, want: "medium", wantMenu: "medium"},
+		{name: "plan mode after clearing an unoffered level", opened: "xhigh", saved: "xhigh", turns: []ports.ChatTurnSettings{{Model: "a", Plan: true}}, want: "medium", wantMenu: "medium"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			d, srv := newTestDriver(t)
+			srv.reply("thread/start", `{"thread":{"id":"thread-1"},"model":"a","reasoningEffort":"`+tt.opened+`","cwd":"/tmp/ws"}`)
+			srv.reply("model/list", catalog)
+			conv, err := d.Start(context.Background(), ports.ChatStartConfig{WorkspacePath: "/tmp/ws", Effort: tt.saved})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = conv.Close() }()
+			for i, settings := range tt.turns {
+				if _, err := conv.SendTurn(context.Background(), ports.ChatUserMessage{Text: "turn " + strconv.Itoa(i), Settings: settings}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			sent := srv.awaitFrame(func(f frame) bool {
+				return f.Method == "turn/start" && strings.Contains(string(f.Params), "turn "+strconv.Itoa(len(tt.turns)-1))
+			})
+			if got := turnEffort(t, sent.Params); got != tt.want {
+				t.Errorf("turn/start runs at effort %q, want %q: %s", got, tt.want, sent.Params)
+			}
+			models, err := conv.(ports.ChatModelLister).ListModels(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			model := tt.turns[len(tt.turns)-1].Model
+			for _, m := range models {
+				if m.ID == model && m.DefaultEffort != tt.wantMenu {
+					t.Errorf("menu shows %q for model %s, want %q", m.DefaultEffort, model, tt.wantMenu)
+				}
+			}
+		})
+	}
+}
+
+// With no level to name, a collaboration mode without one puts the model's own back.
+func TestAnotherModelWithNoKnownEffortDropsTheOldOne(t *testing.T) {
+	for _, tt := range []struct {
+		name, picked string
+		plan         bool
+	}{
+		{name: "unlisted model", picked: "custom"},
+		{name: "unlisted model in plan mode", picked: "custom", plan: true},
+		{name: "model list unreadable", picked: "b"},
+		{name: "model list unreadable in plan mode", picked: "b", plan: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			d, srv := newTestDriver(t)
+			srv.reply("thread/start", `{"thread":{"id":"thread-1"},"model":"a","reasoningEffort":"high","cwd":"/tmp/ws"}`)
+			if tt.picked == "b" {
+				srv.replyError("model/list", -32000, "no catalog")
+			}
+			conv, err := d.Start(context.Background(), ports.ChatStartConfig{WorkspacePath: "/tmp/ws"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = conv.Close() }()
+			var sent frame
+			for i := range 5 {
+				text := "turn " + strconv.Itoa(i)
+				if _, err := conv.SendTurn(context.Background(), ports.ChatUserMessage{Text: text, Settings: ports.ChatTurnSettings{Model: tt.picked, Plan: tt.plan}}); err != nil {
+					t.Fatal(err)
+				}
+				sent = srv.awaitFrame(func(f frame) bool { return f.Method == "turn/start" && strings.Contains(string(f.Params), text) })
+			}
+			srv.mu.Lock()
+			lists := 0
+			for _, f := range srv.seen {
+				if f.Method == "model/list" {
+					lists++
+				}
+			}
+			srv.mu.Unlock()
+			if lists > readTries {
+				t.Errorf("model/list asked %d times in 5 turns, want at most %d", lists, readTries)
+			}
+			var params struct {
+				CollaborationMode *struct {
+					Mode     string         `json:"mode"`
+					Settings map[string]any `json:"settings"`
+				} `json:"collaborationMode"`
+			}
+			if err := json.Unmarshal(sent.Params, &params); err != nil {
+				t.Fatal(err)
+			}
+			if params.CollaborationMode == nil || params.CollaborationMode.Settings["model"] != tt.picked {
+				t.Fatalf("turn/start keeps the old model's effort: %s", sent.Params)
+			}
+			if effort, named := params.CollaborationMode.Settings["reasoning_effort"]; named {
+				t.Errorf("reasoning_effort = %v, want none so the model's own applies", effort)
+			}
+			if want := map[bool]string{true: "plan", false: "default"}[tt.plan]; params.CollaborationMode.Mode != want {
+				t.Errorf("mode = %q, want %q", params.CollaborationMode.Mode, want)
+			}
+		})
+	}
+}
+
+// turnEffort is the level Codex takes from a turn/start: a collaboration mode
+// replaces the effort field, and nothing means "keep the thread's".
+func turnEffort(t *testing.T, raw json.RawMessage) string {
+	t.Helper()
+	var params struct {
+		Effort            string `json:"effort"`
+		CollaborationMode *struct {
+			Settings struct {
+				ReasoningEffort string `json:"reasoning_effort"`
+			} `json:"settings"`
+		} `json:"collaborationMode"`
+	}
+	if err := json.Unmarshal(raw, &params); err != nil {
+		t.Fatalf("decode turn/start params: %v: %s", err, raw)
+	}
+	if params.CollaborationMode != nil {
+		return params.CollaborationMode.Settings.ReasoningEffort
+	}
+	return params.Effort
+}
+
 // The catalog is the provider's. Hidden models are dropped because offering one
 // would fail, while the opened thread's effort is more specific than the generic
 // model default returned by model/list.
