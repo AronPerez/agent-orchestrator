@@ -92,8 +92,8 @@ func TestPublishedHostExitKeepsFenceWhileProviderSurvives(t *testing.T) {
 		t.Fatalf("provider %d did not survive published host exit", providerPID)
 	}
 
-	if err := Shutdown(context.Background(), cfg.DataDir, cfg.SessionID); !errors.Is(err, ErrOwnershipInconclusive) {
-		t.Fatalf("Shutdown() error = %v, want orphan provider ownership inconclusive", err)
+	if _, err := ConnectOrStart(context.Background(), cfg); !errors.Is(err, ErrOwnershipInconclusive) {
+		t.Fatalf("ConnectOrStart() error = %v, want orphan provider ownership inconclusive", err)
 	}
 	if !processalive.Alive(providerPID) {
 		t.Fatalf("provider %d exited before ownership was fenced", providerPID)

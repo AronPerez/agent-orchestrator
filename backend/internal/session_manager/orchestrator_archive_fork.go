@@ -32,7 +32,7 @@ func (m *Manager) dropUnsentGoals(ctx context.Context, rec domain.SessionRecord)
 
 // passExitedHost goes on past a gone host. No stop was confirmed, so none is recorded.
 func (m *Manager) passExitedHost(ctx context.Context, rec domain.SessionRecord, hostPID int, cause error, archiving bool, retire func() error) error {
-	m.logger.Warn("chat host exited without proving its agent ended; stopping the orchestrator anyway",
+	m.logger.Warn("chat host was killed and its agent is gone; stopping the orchestrator",
 		"sessionID", rec.ID, "hostPid", hostPID, "error", cause)
 	if !archiving {
 		return nil

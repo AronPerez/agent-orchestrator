@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -29,11 +30,14 @@ type realChatHost struct {
 	path string
 }
 
-// startRealChatHost runs a real chat host process for a session.
-func startRealChatHost(t *testing.T, dataDir string, id domain.SessionID) realChatHost {
+// startRealChatHost runs a real chat host for a session, with argv or an agent that ends with it.
+func startRealChatHost(t *testing.T, dataDir string, id domain.SessionID, argv ...string) realChatHost {
 	t.Helper()
+	if len(argv) == 0 {
+		argv = []string{"/bin/cat"}
+	}
 	transport, err := persistenthost.ConnectOrStart(context.Background(), persistenthost.Config{
-		SessionID: string(id), DataDir: dataDir, Workdir: t.TempDir(), Env: os.Environ(), Argv: []string{"/bin/cat"},
+		SessionID: string(id), DataDir: dataDir, Workdir: t.TempDir(), Env: os.Environ(), Argv: argv,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -74,6 +78,49 @@ func (h realChatHost) kill() {
 	}
 }
 
+// startStubbornChatHost's agent ignores its closed input, so it outlives a killed host.
+func startStubbornChatHost(t *testing.T, dataDir string, id domain.SessionID, first string) (realChatHost, int) {
+	t.Helper()
+	pidFile := filepath.Join(t.TempDir(), "agent.pid")
+	host := startRealChatHost(t, dataDir, id, "/bin/sh", "-c", first+`echo $$ >"$1"; exec sleep 600`, "sh", pidFile)
+	agent := 0
+	for deadline := time.Now().Add(15 * time.Second); agent == 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("agent did not start")
+		}
+		b, _ := os.ReadFile(pidFile) //nolint:gosec // Test-owned temporary path.
+		agent, _ = strconv.Atoi(strings.TrimSpace(string(b)))
+	}
+	t.Cleanup(func() { _ = syscall.Kill(-agent, syscall.SIGKILL) })
+	return host, agent
+}
+
+// watchedWorkspace runs touched before anything changes a worktree.
+type watchedWorkspace struct {
+	*fakeWorkspace
+	touched func()
+}
+
+func (w watchedWorkspace) Destroy(ctx context.Context, info ports.WorkspaceInfo) error {
+	w.touched()
+	return w.fakeWorkspace.Destroy(ctx, info)
+}
+
+func (w watchedWorkspace) DestroyReclaim(ctx context.Context, info ports.WorkspaceInfo) (ports.WorkspaceReclaim, error) {
+	w.touched()
+	return w.fakeWorkspace.DestroyReclaim(ctx, info)
+}
+
+func (w watchedWorkspace) ForceDestroy(ctx context.Context, info ports.WorkspaceInfo) error {
+	w.touched()
+	return w.fakeWorkspace.ForceDestroy(ctx, info)
+}
+
+func (w watchedWorkspace) StashUncommitted(ctx context.Context, info ports.WorkspaceInfo) (string, error) {
+	w.touched()
+	return w.fakeWorkspace.StashUncommitted(ctx, info)
+}
+
 // restartDaemon gives the manager a chat service that holds no controller.
 func (l *orchestratorRestartLab) restartDaemon() {
 	l.chat = l.newChat()
@@ -90,18 +137,37 @@ func (l *orchestratorRestartLab) loseAttachment() {
 }
 
 func TestOrchestratorWithAKilledChatHostCanBeRestartedOrArchived(t *testing.T) {
-	for name, tc := range map[string]struct{ daemonRestarted, archive bool }{
-		"restart":                        {},
-		"restart after a daemon restart": {daemonRestarted: true},
-		"archive":                        {archive: true},
-		"archive after a daemon restart": {daemonRestarted: true, archive: true},
+	for name, tc := range map[string]struct {
+		daemonRestarted, archive, stubborn bool
+		first                              string
+	}{
+		"restart":                                 {},
+		"restart after a daemon restart":          {daemonRestarted: true},
+		"archive":                                 {archive: true},
+		"archive after a daemon restart":          {daemonRestarted: true, archive: true},
+		"restart, agent ignores the closed input": {stubborn: true},
+		"archive, agent ignores the closed input": {stubborn: true, archive: true},
+		"restart, agent ignores SIGTERM too":      {stubborn: true, daemonRestarted: true, first: `trap '' TERM; `},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
 			lab := newOrchestratorRestartLab(t)
 			var logs bytes.Buffer
 			lab.manager.logger = slog.New(slog.NewTextHandler(&logs, nil))
-			host := startRealChatHost(t, lab.hosts, lab.first.ID)
+			var host realChatHost
+			agent := 0
+			if tc.stubborn {
+				host, agent = startStubbornChatHost(t, lab.hosts, lab.first.ID, tc.first)
+			} else {
+				host = startRealChatHost(t, lab.hosts, lab.first.ID)
+			}
+			touched := 0
+			lab.manager.workspace = watchedWorkspace{lab.manager.workspace.(*fakeWorkspace), func() {
+				touched++
+				if agent != 0 && !processalive.Exited(agent) {
+					t.Error("the worktree was touched while the agent was running")
+				}
+			}}
 			host.kill()
 			if tc.daemonRestarted {
 				lab.restartDaemon()
@@ -124,6 +190,13 @@ func TestOrchestratorWithAKilledChatHostCanBeRestartedOrArchived(t *testing.T) {
 			lab.requireTurn("stopped", lab.running, domain.TurnStateFailed, lab.first.ID, restartedTurnError)
 			if want := fmt.Sprintf("hostPid=%d", host.pid); strings.Count(logs.String(), want) != 1 {
 				t.Errorf("want one warning with %s, got:\n%s", want, logs.String())
+			}
+
+			if touched == 0 {
+				t.Error("the worktree was never touched, so its order with the stop is unchecked")
+			}
+			if agent != 0 && !processalive.Exited(agent) {
+				t.Error("the old agent is still running")
 			}
 
 			second := lab.spawn()
@@ -151,6 +224,32 @@ func TestOrchestratorWithAKilledChatHostCanBeRestartedOrArchived(t *testing.T) {
 				t.Errorf("live orchestrators = %v, want only %s", live, second.ID)
 			}
 		})
+	}
+}
+
+// A worker's stop result stays as it was; only its orphaned agent is now ended.
+func TestArchivingAWorkerWithAKilledChatHostEndsItsOrphanedAgent(t *testing.T) {
+	ctx := context.Background()
+	lab := newOrchestratorRestartLab(t)
+	worker, _, _, err := lab.manager.Spawn(ctx, ports.SpawnConfig{
+		ProjectID: chatTestProject, Kind: domain.KindWorker, RequestedMode: domain.SessionModeChat, Async: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, agent := startStubbornChatHost(t, lab.hosts, worker.ID, "")
+	host.kill()
+	lab.restartDaemon()
+
+	if _, err := lab.manager.RequestKill(ctx, worker.ID); err != nil {
+		t.Fatalf("archive: %v", err)
+	}
+	if !processalive.Exited(agent) {
+		t.Error("the orphaned agent is still running")
+	}
+	rec, _, err := lab.store.GetSession(ctx, worker.ID)
+	if err != nil || !rec.IsTerminated {
+		t.Errorf("worker terminated = %v (%v), want it archived", rec.IsTerminated, err)
 	}
 }
 

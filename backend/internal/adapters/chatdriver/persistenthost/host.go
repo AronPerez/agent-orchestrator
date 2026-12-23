@@ -136,6 +136,9 @@ type Descriptor struct {
 	Token                string    `json:"token"`
 	PID                  int       `json:"pid"`
 	StartedAt            time.Time `json:"startedAt"`
+	// The agent's process group (its pid) and leader start: how a stop ends it if the host is killed.
+	ProviderPID   int    `json:"providerPid,omitempty"`
+	ProviderStart string `json:"providerStart,omitempty"`
 }
 
 // Config identifies one provider process and its AO session ownership.
@@ -720,7 +723,7 @@ func shutdown(ctx context.Context, dataDir, sessionID string, quick bool) error 
 			// A replacement can be between launch readiness and descriptor
 			// publication while this stale descriptor still names the old host.
 			// Launch intent or the host lock takes precedence over the dead record.
-			return probeUnpublishedHost(dataDir, sessionID)
+			return endOrphanedProvider(d, probeUnpublishedHost(dataDir, sessionID))
 		}
 		return err
 	}
@@ -850,6 +853,7 @@ func Run(ctx context.Context, cfg Config) error {
 		Version: ProtocolVersion, SessionID: cfg.SessionID, Protocol: cfg.Protocol,
 		OwnershipFingerprint: cfg.OwnershipFingerprint,
 		Address:              listener.Addr().String(), Token: token, PID: os.Getpid(), StartedAt: time.Now().UTC(),
+		ProviderPID: child.Process.Pid, ProviderStart: processStartTime(child.Process.Pid),
 	}
 	if err := writeDescriptor(cfg.DataDir, d); err != nil {
 		_ = killProviderProcess(context.WithoutCancel(ctx), child)

@@ -33,6 +33,32 @@ func killProviderProcess(_ context.Context, cmd *exec.Cmd) error {
 	return aoprocess.TerminateGroup(cmd.Process.Pid, 2*time.Second)
 }
 
+// endProviderGroup ends a killed host's agent group and reports whether it is proven gone.
+func endProviderGroup(pid int, start string) bool {
+	// kill(-1) would signal every process of the user.
+	if pid <= 1 || start == "" {
+		return false
+	}
+	if providerGroupEmpty(pid) {
+		return true
+	}
+	if leader := processStartTime(pid); leader != start {
+		// Another start: a pid naming a group is never reused, so ours is empty. No leader: unprovable.
+		return leader != ""
+	}
+	if err := aoprocess.TerminateGroup(pid, 2*time.Second); err != nil {
+		return false
+	}
+	for deadline := time.Now().Add(2 * time.Second); !providerGroupEmpty(pid); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			return false
+		}
+	}
+	return true
+}
+
+func providerGroupEmpty(pgid int) bool { return errors.Is(syscall.Kill(-pgid, 0), syscall.ESRCH) }
+
 // terminateProviderProcess asks the hosted process group to exit.
 func terminateProviderProcess(cmd *exec.Cmd) error {
 	if cmd.Process == nil {

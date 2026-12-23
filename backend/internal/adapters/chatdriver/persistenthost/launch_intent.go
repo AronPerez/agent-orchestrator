@@ -471,8 +471,8 @@ func probeUnpublishedHost(dataDir, sessionID string) error {
 	var exited error
 	for token := range tokens {
 		err := probeLaunchToken(dataDir, sessionID, token)
-		if _, only := OnlyHostExited(err); only {
-			exited = err
+		if _, only := onlyExited(err, false); only {
+			exited = errors.Join(exited, err)
 		} else if err != nil {
 			return err
 		}
