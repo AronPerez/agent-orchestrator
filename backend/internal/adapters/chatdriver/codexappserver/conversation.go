@@ -686,7 +686,7 @@ func (c *conversation) SendTurn(ctx context.Context, msg ports.ChatUserMessage) 
 		} `json:"turn"`
 	}
 	if err := c.conn.request(ctx, "turn/start", params, &resp); err != nil {
-		return ports.ChatTurnRef{}, errors.Errorf("turn/start: %w", err)
+		return ports.ChatTurnRef{}, asUndelivered(errors.Errorf("turn/start: %w", err))
 	}
 	c.fastTier = msg.Settings.Fast
 	c.planMode = planMode

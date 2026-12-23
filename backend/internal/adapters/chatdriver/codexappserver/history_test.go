@@ -478,3 +478,34 @@ func isRefusal(err error) bool {
 	var refusal interface{ ChatRefusal() bool }
 	return errors.As(err, &refusal) && refusal.ChatRefusal()
 }
+
+// A rejected turn/start never started a turn. The error reads as before and is
+// not a refusal, so an ordinary chat reports it as it did.
+func TestRejectedTurnStartIsMarkedUndelivered(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		code int
+		want bool
+	}{
+		{name: "invalid request", code: -32600, want: true},
+		{name: "input too large", code: -32602, want: true},
+		{name: "server overloaded", code: -32001, want: true},
+		{name: "internal error", code: -32603},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			conv, srv := openConversation(t)
+			srv.replyError("turn/start", tt.code, "no")
+			_, err := conv.SendTurn(context.Background(), ports.ChatUserMessage{Text: "hello"})
+			if want := fmt.Sprintf("turn/start: turn/start: app-server error %d: no", tt.code); err == nil || err.Error() != want {
+				t.Fatalf("SendTurn error = %v, want %q", err, want)
+			}
+			var undelivered interface{ ChatUndelivered() bool }
+			if got := errors.As(err, &undelivered) && undelivered.ChatUndelivered(); got != tt.want {
+				t.Errorf("marked undelivered = %v, want %v", got, tt.want)
+			}
+			if isRefusal(err) {
+				t.Errorf("ordinary chats would read %v as a refusal", err)
+			}
+		})
+	}
+}

@@ -2466,9 +2466,16 @@ func turnFailureText(err error) (text string, refusedSetting bool) {
 	return err.Error(), false
 }
 
-// sendRefused reports that the agent turned the message down, so none of it arrived.
-func sendRefused(err error) bool {
-	return errors.Is(classify(err), ErrProviderRefused) || errors.Is(err, ports.ErrChatConfigOptionInvalid)
+// sendNeverArrived reports that none of a message reached the agent, given the
+// error its SendTurn returned.
+func sendNeverArrived(conv ports.ChatConversation, err error) bool {
+	// A deferred SendTurn only prepares the request.
+	if _, deferred := conv.(ports.ChatDeferredTurnStarter); deferred {
+		return true
+	}
+	var undelivered interface{ ChatUndelivered() bool }
+	return errors.Is(classify(err), ErrProviderRefused) || errors.Is(err, ports.ErrChatConfigOptionInvalid) ||
+		errors.As(err, &undelivered) && undelivered.ChatUndelivered()
 }
 
 // dispatch hands a recorded turn to the provider. Callers must hold sendMu.
@@ -3041,9 +3048,10 @@ func (c *Controller) drainLockedWithOptions(ctx context.Context, allowDispatch b
 	followers := queuedBatchIDs(batch[1:])
 	turn, err := c.dispatch(ctx, batch[0].TurnID, msg, c.now(), true, followers, queuedClientIDs(batch))
 	if err != nil {
-		if c.reviewID != "" && turn.State == domain.TurnStateFailed && sendRefused(err) {
+		// Only a SendTurn error returns a failed turn.
+		if c.reviewID != "" && turn.State == domain.TurnStateFailed && sendNeverArrived(c.conv, err) {
 			if failErr := c.store.FailRefusedReviewPasses(context.WithoutCancel(ctx), queuedBatchIDs(batch), c.now()); failErr != nil {
-				c.log.Error("failed to fail refused review passes", "session", c.sessionID, "error", failErr)
+				c.log.Error("failed to fail undelivered review passes", "session", c.sessionID, "error", failErr)
 			}
 		}
 		c.log.Error("failed to dispatch queued batch", "session", c.sessionID,
