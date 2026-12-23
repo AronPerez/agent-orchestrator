@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -213,5 +215,387 @@ func TestAsyncChatSpawnRealDrainFailureStaysRetryable(t *testing.T) {
 	defer retryConversation.mu.Unlock()
 	if len(retryConversation.sent) != 1 || retryConversation.sent[0].Text != "opening brief" {
 		t.Fatalf("explicit retry sent %+v, want original brief once", retryConversation.sent)
+	}
+}
+
+const restartedTurnError = "controller ended before the turn completed"
+
+// ownTurnIDs keeps two agents' provider turn ids apart, as real providers do.
+// While ends is set, its agent goes on running after a stop until ends closes.
+type ownTurnIDs struct {
+	*integrationChatConversation
+	ends *chan struct{}
+}
+
+func (c ownTurnIDs) SendTurn(ctx context.Context, message ports.ChatUserMessage) (ports.ChatTurnRef, error) {
+	ref, err := c.integrationChatConversation.SendTurn(ctx, message)
+	ref.ProviderTurnID = c.providerID + "-" + ref.ProviderTurnID
+	return ref, err
+}
+
+func (c ownTurnIDs) Close() error {
+	if ends := *c.ends; ends != nil {
+		go func() {
+			<-ends
+			_ = c.integrationChatConversation.Close()
+		}()
+		return nil
+	}
+	return c.integrationChatConversation.Close()
+}
+
+type failingStopLauncher struct{ realQueueDrainLauncher }
+
+func (failingStopLauncher) StopChat(context.Context, domain.SessionID) error {
+	return errors.New("host unreachable")
+}
+
+// orchestratorRestartLab is a Chat orchestrator with a goal running and one queued behind it.
+type orchestratorRestartLab struct {
+	t            *testing.T
+	store        *sqlite.Store
+	chat         *chatsvc.Service
+	manager      *Manager
+	agents       []*integrationChatConversation
+	first        domain.SessionRecord
+	conversation string
+	running      string
+	queued       string
+	agentEnds    chan struct{}
+}
+
+func newOrchestratorRestartLab(t *testing.T) *orchestratorRestartLab {
+	t.Helper()
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	lab := &orchestratorRestartLab{t: t, store: sqlitetest.MustOpenAt(t, dataDir)}
+	if err := lab.store.UpsertProject(ctx, domain.ProjectRecord{
+		ID: string(chatTestProject), Path: dataDir, Config: testRoleAgents(), RegisteredAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	start := func() ports.ChatConversation {
+		agent := newIntegrationChatConversation(fmt.Sprintf("thread-%d", len(lab.agents)+1))
+		lab.agents = append(lab.agents, agent)
+		return ownTurnIDs{agent, &lab.agentEnds}
+	}
+	var nextID atomic.Int64
+	lab.chat = chatsvc.New(chatsvc.Options{
+		Store: lab.store, Sessions: lab.store,
+		Drivers: integrationChatRegistry{domain.HarnessClaudeCode: integrationChatDriver{harness: domain.HarnessClaudeCode, start: start, resume: start}},
+		PageReader: chatsvc.SnapshotPageReaderFunc(func(ctx context.Context, conversationID string, before, after, limit int64) (chatsvc.ConversationRows, error) {
+			rows, err := lab.store.LoadConversationSnapshotRange(ctx, conversationID, before, after, limit)
+			return chatsvc.ConversationRows{
+				Conversation: rows.Conversation, ActiveBranch: rows.ActiveBranch, Turns: rows.Turns, Messages: rows.Messages,
+				Activities: rows.Activities, BatchedDeliveries: rows.BatchedDeliveries,
+				OldestSequence: rows.OldestSequence, HasMoreBefore: rows.HasMoreBefore,
+			}, err
+		}),
+		Log:   slog.New(slog.DiscardHandler),
+		NewID: func() string { return fmt.Sprintf("restart-%d", nextID.Add(1)) },
+	})
+	t.Cleanup(func() { lab.chat.StopAll(context.Background()) })
+	lab.manager = New(Deps{
+		Runtime: &fakeRuntime{}, Agents: fakeAgents{}, Workspace: &fakeWorkspace{path: t.TempDir()},
+		Store: lab.store, Messenger: &fakeMessenger{}, Chat: realQueueDrainLauncher{integrationChatLauncher{service: lab.chat}},
+		Lifecycle: lifecycle.New(lab.store, nil), DataDir: dataDir,
+		LookPath: func(string) (string, error) { return "/bin/true", nil },
+		Logger:   slog.New(slog.DiscardHandler),
+	})
+	lab.manager.browserCapabilities = browsersvc.NewAuthority()
+	lab.manager.runBackground = func(work func()) { work() }
+	lab.first = lab.spawn()
+	conversation, err := lab.store.ConversationForSession(ctx, lab.first.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lab.conversation = conversation.ID
+	send := func(text string) string {
+		turn, err := lab.chat.Send(ctx, lab.first.ID, ports.ChatUserMessage{Text: text, ClientMessageID: text, Origin: domain.MessageOriginAutomation})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return turn.ID
+	}
+	lab.running, lab.queued = send("goal one"), send("goal two")
+	lab.requireTurn("before the restart", lab.running, domain.TurnStateRunning, lab.first.ID, "")
+	lab.requireTurn("before the restart", lab.queued, domain.TurnStateQueued, lab.first.ID, "")
+	for _, activity := range []domain.ConversationActivity{
+		{ID: "command", ProviderItemID: "command", Kind: domain.ActivityKindCommand, Status: domain.ActivityStatusRunning, Summary: "reading"},
+		{ID: "approval", ProviderItemID: "approval", Kind: domain.ActivityKindApproval, Status: domain.ActivityStatusPending, Summary: "may I?"},
+	} {
+		if err := lab.store.UpsertActivity(ctx, lab.conversation, "thread-1-provider-turn-1", activity, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return lab
+}
+
+func (l *orchestratorRestartLab) spawn() domain.SessionRecord {
+	l.t.Helper()
+	rec, _, _, err := l.manager.Spawn(context.Background(), ports.SpawnConfig{
+		ProjectID: chatTestProject, Kind: domain.KindOrchestrator, RequestedMode: domain.SessionModeChat, Async: true,
+	})
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	return rec
+}
+
+func (l *orchestratorRestartLab) requireTurn(step, id string, state domain.TurnState, handler domain.SessionID, message string) {
+	l.t.Helper()
+	turn, err := l.store.TurnByID(context.Background(), id)
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	if turn.State != state || turn.HandledBySessionID != handler || turn.ErrorMessage != message {
+		l.t.Errorf("%s: turn %s = %s of %s (%q), want %s of %s (%q)", step, id, turn.State, turn.HandledBySessionID, turn.ErrorMessage, state, handler, message)
+	}
+}
+
+func (l *orchestratorRestartLab) requireActivitiesClosed(step string) {
+	l.t.Helper()
+	snapshot, err := l.store.LoadConversationSnapshot(context.Background(), l.conversation)
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	for _, activity := range snapshot.Activities {
+		if activity.TurnID == l.running && activity.Status != domain.ActivityStatusFailed {
+			l.t.Errorf("%s: %s of the cut-off turn is still %s", step, activity.Summary, activity.Status)
+		}
+	}
+}
+
+func TestRestartOrchestratorMidTurnClosesItAndHandsOverTheQueue(t *testing.T) {
+	ctx := context.Background()
+	lab := newOrchestratorRestartLab(t)
+
+	old, _, err := lab.store.GetSession(ctx, lab.first.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lab.manager.RetireForReplacement(ctx, lab.first.ID); err != nil {
+		t.Fatal(err)
+	}
+	lab.requireTurn("retired", lab.running, domain.TurnStateFailed, lab.first.ID, restartedTurnError)
+	lab.requireActivitiesClosed("retired")
+	lab.requireAgentStopped()
+	late, err := lab.store.ProjectProviderEvent(ctx, lab.conversation, lab.first.ID, old.Metadata.ControllerGeneration,
+		"late", "turn/completed", "{}", time.Now(), func(context.Context) error { return nil })
+	if err != nil || late {
+		t.Errorf("late event of the replaced agent: written=%v err=%v, want dropped", late, err)
+	}
+	// The conversation is still the retired orchestrator's, so nothing moves yet.
+	if err := lab.manager.ReconcileStartupSafety(ctx); err != nil {
+		t.Fatal(err)
+	}
+	lab.requireTurn("retired", lab.queued, domain.TurnStateQueued, lab.first.ID, "")
+
+	second := lab.spawn()
+	if err := lab.chat.DrainQueued(ctx, second.ID); err != nil {
+		t.Fatal(err)
+	}
+	lab.requireTurn("replaced", lab.queued, domain.TurnStateRunning, second.ID, "")
+	if len(lab.agents) != 2 || len(lab.agents[1].sent) != 1 || lab.agents[1].sent[0].Text != "goal two" {
+		t.Fatalf("new agent was sent %+v, want the queued goal once", lab.agents[len(lab.agents)-1].sent)
+	}
+	running, err := lab.store.ListVisibleRunningTurnProviderIDs(ctx, lab.conversation)
+	if err != nil || len(running) != 1 {
+		t.Errorf("running turns = %v (%v), want only the new orchestrator's, so its commands have an origin", running, err)
+	}
+	listed, err := lab.chat.SnapshotPage(ctx, second.ID, 0, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(listed.Turns, func(turn domain.ConversationTurn) bool { return turn.ID == lab.queued }) {
+		t.Error("the goal the new orchestrator works on is not listed under it")
+	}
+
+	if _, err := lab.manager.Kill(ctx, second.ID); err != nil {
+		t.Fatal(err)
+	}
+	lab.requireTurn("new orchestrator stopped", lab.queued, domain.TurnStateFailed, second.ID, "controller ended before the turn completed")
+}
+
+// An orchestrator restarted by an earlier version left its turns behind; the next start closes them.
+func TestStartupClosesTurnsAReplacedOrchestratorLeft(t *testing.T) {
+	ctx := context.Background()
+	lab := newOrchestratorRestartLab(t)
+	second, err := lab.store.CreateSession(ctx, domain.SessionRecord{
+		ProjectID: chatTestProject, Kind: domain.KindOrchestrator, Harness: domain.HarnessClaudeCode, Mode: domain.SessionModeChat,
+		ProvisionState: domain.SessionProvisionReady, CreatedAt: time.Now(), UpdatedAt: time.Now(),
+		Activity: domain.Activity{State: domain.ActivityIdle, LastActivityAt: time.Now()},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The conversation moves on while the first is still up, so nothing is handed over.
+	if _, err := lab.store.CreateConversation(ctx, "unused", domain.ConversationScopeProject, chatTestProject, second.ID, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := lifecycle.New(lab.store, nil).MarkTerminated(ctx, lab.first.ID); err != nil {
+		t.Fatal(err)
+	}
+	lab.requireTurn("left behind", lab.running, domain.TurnStateRunning, lab.first.ID, "")
+
+	for _, step := range []string{"first startup", "second startup"} {
+		if err := lab.manager.ReconcileStartupSafety(ctx); err != nil {
+			t.Fatal(err)
+		}
+		lab.requireTurn(step, lab.running, domain.TurnStateFailed, lab.first.ID, restartedTurnError)
+		lab.requireTurn(step, lab.queued, domain.TurnStateQueued, second.ID, "")
+		lab.requireActivitiesClosed(step)
+	}
+}
+
+func TestRestartOrchestratorNeverResendsAStartedGoal(t *testing.T) {
+	ctx := context.Background()
+	lab := newOrchestratorRestartLab(t)
+	third, err := lab.chat.Send(ctx, lab.first.ID, ports.ChatUserMessage{Text: "goal three", ClientMessageID: "goal three", Origin: domain.MessageOriginHuman})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Goal two is on its way into the running turn, then the account hits its usage limit.
+	if _, err := lab.store.ReserveQueuedTurnForPromotion(ctx, lab.conversation, lab.queued, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := lab.store.SettleTurn(ctx, lab.conversation, "thread-1-provider-turn-1", domain.TurnStateFailed,
+		"You've hit your usage limit. Please try again later.", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	requireHeld := func(step string) {
+		t.Helper()
+		if held, err := lab.store.ConversationQueueHeld(ctx, lab.conversation, time.Now()); err != nil || !held {
+			t.Errorf("%s: queue held = %v (%v), want held", step, held, err)
+		}
+	}
+	requireHeld("before the restart")
+
+	if err := lab.manager.RetireForReplacement(ctx, lab.first.ID); err != nil {
+		t.Fatal(err)
+	}
+	requireHeld("retired")
+	// A new orchestrator releases the hold, as it always has.
+	second := lab.spawn()
+	if err := lab.chat.DrainQueued(ctx, second.ID); err != nil {
+		t.Fatal(err)
+	}
+	lab.requireTurn("replaced", lab.queued, domain.TurnStateFailed, lab.first.ID, restartedTurnError)
+	lab.requireTurn("replaced", third.ID, domain.TurnStateRunning, second.ID, "")
+	if sent := lab.agents[len(lab.agents)-1].sent; len(sent) != 1 || sent[0].Text != "goal three" {
+		t.Errorf("new agent was sent %+v, want only the goal nobody had started", sent)
+	}
+}
+
+func TestRestartOrchestratorStopsAnIdleAgent(t *testing.T) {
+	ctx := context.Background()
+	lab := newOrchestratorRestartLab(t)
+	rec, _, err := lab.store.GetSession(ctx, lab.first.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.Activity.State = domain.ActivityIdle
+	if err := lab.store.UpdateSession(ctx, rec); err != nil {
+		t.Fatal(err)
+	}
+	if err := lab.manager.RetireIdleForReplacement(ctx, lab.first.ID); err != nil {
+		t.Fatal(err)
+	}
+	lab.requireAgentStopped()
+}
+
+// requireRefused restarts and expects nothing to have happened to the worktree:
+// an agent not confirmed stopped may still be writing there.
+func (l *orchestratorRestartLab) requireRefused() {
+	l.t.Helper()
+	ctx := context.Background()
+	started := time.Now()
+	if err := l.manager.RetireForReplacement(ctx, l.first.ID); !errors.Is(err, ports.ErrChatRecoveryInconclusive) {
+		l.t.Fatalf("retire = %v, want a refusal while the agent is not confirmed stopped", err)
+	}
+	if took := time.Since(started); took > 5*time.Second {
+		l.t.Errorf("retire took %s, want it bounded by the stop budget", took)
+	}
+	rec, _, err := l.store.GetSession(ctx, l.first.ID)
+	if err != nil || rec.IsTerminated || rec.Activity.State != domain.ActivityExited {
+		l.t.Errorf("old orchestrator = terminated %v, %s (%v), want live and exited", rec.IsTerminated, rec.Activity.State, err)
+	}
+	if calls := l.manager.workspace.(*fakeWorkspace).calls; len(calls) != 0 {
+		l.t.Errorf("worktree was touched: %v", calls)
+	}
+	l.requireTurn("refused", l.running, domain.TurnStateFailed, l.first.ID, restartedTurnError)
+	l.requireTurn("refused", l.queued, domain.TurnStateQueued, l.first.ID, "")
+}
+
+func TestRestartOrchestratorWaitsForItsAgentToStop(t *testing.T) {
+	budget := retiredChatStopBudget
+	retiredChatStopBudget = 200 * time.Millisecond
+	t.Cleanup(func() { retiredChatStopBudget = budget })
+
+	t.Run("the agent goes on running", func(t *testing.T) {
+		ctx := context.Background()
+		lab := newOrchestratorRestartLab(t)
+		lab.agentEnds = make(chan struct{})
+		end := sync.OnceFunc(func() { close(lab.agentEnds) })
+		t.Cleanup(end)
+		lab.requireRefused()
+
+		end()
+		if err := lab.manager.RetireForReplacement(ctx, lab.first.ID); err != nil {
+			t.Fatalf("second restart, after the agent ended: %v", err)
+		}
+		lab.agentEnds = nil
+		second := lab.spawn()
+		if err := lab.chat.DrainQueued(ctx, second.ID); err != nil {
+			t.Fatal(err)
+		}
+		lab.requireTurn("replaced", lab.queued, domain.TurnStateRunning, second.ID, "")
+	})
+
+	t.Run("the stop fails", func(t *testing.T) {
+		lab := newOrchestratorRestartLab(t)
+		lab.manager.chat = failingStopLauncher{realQueueDrainLauncher{integrationChatLauncher{service: lab.chat}}}
+		lab.requireRefused()
+	})
+}
+
+func TestRetireForReplacement_WorkspaceProjectKeepsReposWhileTheChatAgentHasNotStopped(t *testing.T) {
+	m, st, _, ws := newLifecycleManager()
+	m.chat = failingStopLauncher{}
+	rec := seedNativeWorkspaceProject(st, "mer-orch", domain.KindOrchestrator)
+	rec.Mode = domain.SessionModeChat
+	st.sessions[rec.ID] = rec
+
+	if err := m.RetireForReplacement(context.Background(), rec.ID); !errors.Is(err, ports.ErrChatRecoveryInconclusive) {
+		t.Fatalf("retire = %v, want a refusal", err)
+	}
+	if st.sessions[rec.ID].IsTerminated || len(st.worktrees[rec.ID]) != 2 || len(ws.calls) != 0 {
+		t.Errorf("terminated = %v, repo rows = %d, workspace calls = %v; want the session and both repos untouched",
+			st.sessions[rec.ID].IsTerminated, len(st.worktrees[rec.ID]), ws.calls)
+	}
+}
+
+func TestRestartOrchestratorThatFailsLaterLeavesTheOldOneExited(t *testing.T) {
+	ctx := context.Background()
+	lab := newOrchestratorRestartLab(t)
+	lab.manager.workspace.(*fakeWorkspace).stashErr = errors.New("disk full")
+
+	if err := lab.manager.RetireForReplacement(ctx, lab.first.ID); err == nil {
+		t.Fatal("retire succeeded, want the stash failure")
+	}
+	rec, _, err := lab.store.GetSession(ctx, lab.first.ID)
+	if err != nil || rec.IsTerminated || rec.Activity.State != domain.ActivityExited {
+		t.Errorf("old orchestrator = terminated %v, %s (%v), want live and exited", rec.IsTerminated, rec.Activity.State, err)
+	}
+	lab.requireTurn("failed retire", lab.running, domain.TurnStateFailed, lab.first.ID, restartedTurnError)
+	lab.requireTurn("failed retire", lab.queued, domain.TurnStateQueued, lab.first.ID, "")
+}
+
+func (l *orchestratorRestartLab) requireAgentStopped() {
+	l.t.Helper()
+	select {
+	case <-l.agents[0].events:
+	default:
+		l.t.Error("the replaced orchestrator's agent was left running")
 	}
 }

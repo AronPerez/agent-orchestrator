@@ -4968,6 +4968,9 @@ func (m *Manager) retireForReplacement(ctx context.Context, id domain.SessionID,
 	if idleOnly && (rec.Activity.State == domain.ActivityActive || rec.Activity.State == domain.ActivityBlocked) {
 		return errors.Errorf("retire replacement %s: %w", id, ErrSessionTurnActive)
 	}
+	if err := m.stopRetiredChat(ctx, rec); err != nil {
+		return errors.Errorf("retire replacement %s: %w", id, err)
+	}
 	if err := m.EndSubagents(ctx, id); err != nil {
 		return errors.Errorf("retire replacement %s: end subagents: %w", id, err)
 	}
@@ -5046,6 +5049,53 @@ func (m *Manager) retireForReplacement(ctx context.Context, id domain.SessionID,
 	}
 	m.cleanupAgentWorkspace(ctx, rec, ws.Path)
 	return nil
+}
+
+// retiredChatStopBudget bounds how long a replacement waits for the old agent.
+// It is past the longest normal stop, a 2 s session close and then up to 12 s for
+// the provider host to exit, and fits in the restart's request.
+var retiredChatStopBudget = 30 * time.Second
+
+// orchestratorTurnStore is implemented by the sqlite store.
+type orchestratorTurnStore interface {
+	CloseRetiredController(ctx context.Context, id domain.SessionID, now time.Time) error
+	SettleEndedOrchestratorTurns(ctx context.Context, now time.Time) error
+}
+
+// stopRetiredChat shuts a replaced Chat orchestrator out of the conversation and
+// then stops its agent. It fails when the agent is not confirmed stopped, since
+// the replacement goes on to remove the worktree that agent may be writing in.
+// The old orchestrator then stays live and exited, and a later restart retries.
+func (m *Manager) stopRetiredChat(ctx context.Context, rec domain.SessionRecord) error {
+	if m.chat == nil || domain.NormalizeSessionMode(rec.Mode) != domain.SessionModeChat {
+		return nil
+	}
+	// Recorded while the controller is still current, so a replacement that fails
+	// later leaves the old orchestrator reading exited, not working.
+	if err := m.recordAgentExited(ctx, rec); err != nil {
+		return err
+	}
+	if st, ok := m.store.(orchestratorTurnStore); ok {
+		if err := st.CloseRetiredController(ctx, rec.ID, m.clock()); err != nil {
+			return err
+		}
+	}
+	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), retiredChatStopBudget)
+	stopped := make(chan error, 1)
+	go func() {
+		defer cancel()
+		stopped <- m.chat.StopChat(stopCtx, rec.ID)
+	}()
+	var err error
+	select {
+	case err = <-stopped:
+	case <-time.After(retiredChatStopBudget):
+		err = context.DeadlineExceeded
+	}
+	if err != nil {
+		return errors.Errorf("controller stop unconfirmed: %w: %w", ports.ErrChatRecoveryInconclusive, err)
+	}
+	return m.recordTicketStoppedController(context.WithoutCancel(ctx), rec)
 }
 
 func (m *Manager) stopPreviewBestEffort(ctx context.Context, id domain.SessionID) {
@@ -6937,6 +6987,12 @@ func (m *Manager) ReconcileStartupSafety(ctx context.Context) error {
 			return err
 		}
 		m.logger.Warn("tracker intake starts held until startup claims can be read", "error", err)
+	}
+	// Heals turns an earlier replacement left open.
+	if st, ok := m.store.(orchestratorTurnStore); ok {
+		if err := st.SettleEndedOrchestratorTurns(ctx, m.clock()); err != nil {
+			m.logger.Warn("reconcile: turns of replaced orchestrators could not be closed", "error", err)
+		}
 	}
 	m.startTransitionMessageDispatcher(ctx)
 	_, err := m.recoverInterruptedInterfaceTransitions(ctx)

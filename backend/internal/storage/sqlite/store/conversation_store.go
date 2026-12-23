@@ -218,6 +218,9 @@ func (s *Store) createConversation(
 				}); err != nil {
 					return errors.Errorf("bind project conversation %s to %s: %w", existing.ID, options.session, err)
 				}
+				if err := settleEndedOrchestratorTurns(ctx, q, options.now); err != nil {
+					return err
+				}
 				if existing.CurrentSessionID == nil || *existing.CurrentSessionID != options.session {
 					// The previous owner's reserved provider id dies with that owner.
 					// While the conversation is untouched, release it so the new owner
@@ -2335,6 +2338,71 @@ func (s *Store) cleanupOwnedControllerWorkWithMode(
 		return cleanupErr
 	})
 	return owned, err
+}
+
+// CloseRetiredController revokes a replaced Chat orchestrator's controller, so
+// nothing it still emits is written, and closes what it was running. What it
+// never received stays queued for the next orchestrator.
+func (s *Store) CloseRetiredController(ctx context.Context, session domain.SessionID, now time.Time) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	return s.inTx(ctx, "close retired Chat controller", func(q *gen.Queries) error {
+		conversation, err := q.SelectConversationBySession(ctx, &session)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return errors.Errorf("select conversation for %s: %w", session, err)
+		}
+		if err := q.FailOrphanedConversationActivities(ctx, gen.FailOrphanedConversationActivitiesParams{
+			UpdatedAt: now, HandledBySessionID: session,
+		}); err != nil {
+			return errors.Errorf("settle activities for %s: %w", session, err)
+		}
+		if err := q.FailDetachedSubagentActivities(ctx, gen.FailDetachedSubagentActivitiesParams{
+			UpdatedAt: now, ConversationID: conversation.ID,
+		}); err != nil {
+			return errors.Errorf("settle detached subagent activities in %s: %w", conversation.ID, err)
+		}
+		if err := q.FailPendingConversationRequestsForSession(ctx, gen.FailPendingConversationRequestsForSessionParams{
+			UpdatedAt: now, TargetConversationID: conversation.ID, HandledBySessionID: session,
+		}); err != nil {
+			return errors.Errorf("fail pending requests for %s on %s: %w", session, conversation.ID, err)
+		}
+		if err := q.SettleRetiredControllerTurns(ctx, gen.SettleRetiredControllerTurnsParams{
+			CompletedAt: sql.NullTime{Time: now, Valid: true}, HandledBySessionID: session,
+		}); err != nil {
+			return errors.Errorf("settle turns for %s: %w", session, err)
+		}
+		if err := q.ClearSessionControllerGeneration(ctx, session); err != nil {
+			return errors.Errorf("revoke controller of %s: %w", session, err)
+		}
+		return nil
+	})
+}
+
+// SettleEndedOrchestratorTurns closes what an ended orchestrator left open in a
+// project conversation another session now owns, and moves what it never
+// received to that session. Running it again changes nothing.
+func (s *Store) SettleEndedOrchestratorTurns(ctx context.Context, now time.Time) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	return s.inTx(ctx, "settle ended orchestrator turns", func(q *gen.Queries) error {
+		return settleEndedOrchestratorTurns(ctx, q, now)
+	})
+}
+
+func settleEndedOrchestratorTurns(ctx context.Context, q *gen.Queries, now time.Time) error {
+	if err := q.FailEndedOrchestratorActivities(ctx, now); err != nil {
+		return errors.Errorf("settle ended orchestrator activities: %w", err)
+	}
+	if err := q.FailEndedOrchestratorTurns(ctx, sql.NullTime{Time: now, Valid: true}); err != nil {
+		return errors.Errorf("settle ended orchestrator turns: %w", err)
+	}
+	if err := q.HandOverEndedOrchestratorQueue(ctx); err != nil {
+		return errors.Errorf("hand over ended orchestrator queue: %w", err)
+	}
+	return nil
 }
 
 func cleanupOwnedControllerWork(

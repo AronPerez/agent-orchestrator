@@ -1328,7 +1328,11 @@ func (s *Service) spawnOrchestratorLocked(
 		retireCtx := context.WithoutCancel(ctx)
 		for _, orch := range existing {
 			before, live := s.liveSessionBeforeEnd(retireCtx, orch.ID)
-			_ = s.sendRetireNotice(retireCtx, orch.ID)
+			// A Chat orchestrator is stopped at once; a notice would only queue
+			// behind its turn and reach the new one.
+			if domain.NormalizeSessionMode(orch.Mode) != domain.SessionModeChat {
+				_ = s.sendRetireNotice(retireCtx, orch.ID)
+			}
 			retireErr := s.manager.RetireForReplacement(ports.WithStopReport(retireCtx), orch.ID)
 			// A failed cleanup can follow a successful terminal transition.
 			s.recordKillOutcome(retireCtx, before, live, retireErr)
