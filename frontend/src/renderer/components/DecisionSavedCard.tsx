@@ -27,6 +27,9 @@ export function savedDeliveryText(
 	t: TFunction,
 ): string {
 	const settled = call.delivery === "sent" || call.delivery === "no_session";
+	// A finished question's answer is not sent any more, so the card has no delivery line. Empty, not
+	// undefined: the card itself stays.
+	if (!settled && call.state === "done") return "";
 	if (!settled && servingHostId && call.hostId && call.hostId !== servingHostId) return sync ? pendingRemoteStatusText(call.hostId, sync, Date.now(), locale, t) : t("decisions.card.notDeliveredWaiting", { machine });
 	if (settled || !recipientAlive) return answerDeliveryText(call, t);
 	return t("decisions.saved.deliveryPending", { session: shortSessionName(call.ownerSessionName || call.ownerSessionId), machine });
@@ -66,7 +69,7 @@ export function DecisionSavedCard({ call, delivery, stoppedOwner = false, takeFo
 			<Separator />
 			<p className="whitespace-pre-wrap break-words text-sm font-medium text-foreground">{answerText(call, t)}</p>
 			{call.note && call.choice !== "other" ? <p className="whitespace-pre-wrap break-words text-control text-foreground">{call.note}</p> : null}
-			<p data-decision-receipt="" className="break-words text-xs text-muted-foreground">{delivery}</p>
+			{delivery ? <p data-decision-receipt="" className="break-words text-xs text-muted-foreground">{delivery}</p> : null}
 			{stoppedOwner ? <p className="break-words text-xs text-muted-foreground">{t("moveSession.notResumed")}</p> : null}
 		</section>
 	);
