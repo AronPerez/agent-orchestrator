@@ -28,7 +28,7 @@ func TestRemovePreservesEntryReplacedAfterScan(t *testing.T) {
 	writeFile(t, filepath.Join(root, ".gitignore"), hookutil.GitignoreSentinel+"\n/.gitignore\n/hooks.json\n")
 	writeFile(t, filepath.Join(root, "hooks.json"), "{}\n")
 
-	contents, err := scanScratchContents(root, false)
+	contents, err := scanScratchContents(root, false, false)
 	if err != nil {
 		t.Fatalf("scan: %v", err)
 	}
@@ -50,6 +50,28 @@ func TestRemovePreservesEntryReplacedAfterScan(t *testing.T) {
 	}
 }
 
+func TestRemovePreservesLegacyEntryReplacedAfterScan(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, ".ao-owned.json"), `{"files":["hooks.json"]}`)
+	writeFile(t, filepath.Join(root, "hooks.json"), "{}")
+	contents, err := scanScratchContents(root, false, true)
+	if err != nil || contents.userWork {
+		t.Fatalf("scan: %v, userWork=%t", err, contents.userWork)
+	}
+	if err := os.Remove(filepath.Join(root, "hooks.json")); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(root, "hooks.json", "notes.txt"), "mine")
+	if err := contents.remove(root); !errors.Is(err, ports.ErrWorkspaceDirty) {
+		t.Fatalf("remove: %v", err)
+	}
+	for _, path := range []string{".ao-owned.json", "hooks.json/notes.txt"} {
+		if _, err := os.Stat(filepath.Join(root, path)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // A directory AO lists is emptied file by file, never removed whole, so a file
 // written into it after the scan is kept and reported dirty.
 func TestRemovePreservesFileWrittenIntoListedDirectoryAfterScan(t *testing.T) {
@@ -57,7 +79,7 @@ func TestRemovePreservesFileWrittenIntoListedDirectoryAfterScan(t *testing.T) {
 	writeFile(t, filepath.Join(root, ".gitignore"), hookutil.GitignoreSentinel+"\n/.gitignore\n/__pycache__/\n")
 	writeFile(t, filepath.Join(root, "__pycache__", "ao_activity.pyc"), "bytecode\n")
 
-	contents, err := scanScratchContents(root, false)
+	contents, err := scanScratchContents(root, false, false)
 	if err != nil {
 		t.Fatalf("scan: %v", err)
 	}

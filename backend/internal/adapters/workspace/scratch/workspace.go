@@ -2,10 +2,13 @@ package scratch
 
 import (
 	"context"
+	"encoding/json"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/hookutil"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
@@ -138,7 +141,7 @@ func (w *Workspace) destroy(_ context.Context, info ports.WorkspaceInfo) (ports.
 	if _, statErr := os.Lstat(path); errors.Is(statErr, os.ErrNotExist) {
 		reclaim = ports.WorkspaceReclaimAlreadyAbsent
 	}
-	contents, err := scanScratchContents(path, info.ReleaseAgentState)
+	contents, err := scanScratchContents(path, info.ReleaseAgentState, w.isRetiredPath(path))
 	if err != nil {
 		return reclaim, err
 	}
@@ -169,6 +172,9 @@ type managedFile struct {
 	info fs.FileInfo
 }
 
+// Legacy records list generated paths, so 8 MiB leaves room for large inventories.
+const legacyOwnershipLimit = 8 * 1024 * 1024
+
 // scanScratchContents classifies everything under root. Agent adapters write
 // their hook config beside a self-ignoring .gitignore carrying AO's sentinel,
 // so a project worktree's git status never sees it. Scratch has no git index,
@@ -179,10 +185,59 @@ type managedFile struct {
 // unless releaseAgentState says the session is being deleted.
 // Everything else, a symlink or a folder the user ran git init in included,
 // is user work.
-func scanScratchContents(root string, releaseAgentState bool) (scratchContents, error) {
+func scanScratchContents(root string, releaseAgentState, retired bool) (scratchContents, error) {
 	var contents scratchContents
 	if _, err := os.Lstat(root); errors.Is(err, os.ErrNotExist) {
 		return contents, nil
+	}
+	legacyPath := filepath.Join(root, ".ao-owned.json")
+	var legacyInfo fs.FileInfo
+	var legacy map[string]bool
+	if retired {
+		var legacyErr error
+		legacyInfo, legacyErr = os.Lstat(legacyPath)
+		if legacyErr == nil {
+			if !legacyInfo.Mode().IsRegular() {
+				contents.userWork = true
+				return contents, nil
+			}
+			dir, err := os.OpenRoot(root)
+			if err != nil {
+				return contents, err
+			}
+			defer func() { _ = dir.Close() }()
+			file, err := dir.OpenFile(".ao-owned.json", os.O_RDONLY|syscall.O_NONBLOCK, 0)
+			if err != nil {
+				return contents, err
+			}
+			defer func() { _ = file.Close() }()
+			openedInfo, err := file.Stat()
+			if err != nil {
+				return contents, err
+			}
+			if !openedInfo.Mode().IsRegular() || !os.SameFile(openedInfo, legacyInfo) {
+				contents.userWork = true
+				return contents, nil
+			}
+			data, err := io.ReadAll(io.LimitReader(file, legacyOwnershipLimit+1))
+			var record struct {
+				Files []string `json:"files"`
+			}
+			if err != nil || len(data) > legacyOwnershipLimit || json.Unmarshal(data, &record) != nil || record.Files == nil {
+				contents.userWork = true
+				return contents, nil
+			}
+			legacy = make(map[string]bool, len(record.Files))
+			for _, name := range record.Files {
+				if name == "." || !fs.ValidPath(name) || strings.Contains(name, `\`) {
+					contents.userWork = true
+					return contents, nil
+				}
+				legacy[name] = true
+			}
+		} else if !errors.Is(legacyErr, os.ErrNotExist) {
+			return contents, errors.Errorf("scratch workspace: inspect ownership record: %w", legacyErr)
+		}
 	}
 	managedByDir := map[string]hookutil.ManagedNames{}
 	// managedDirs maps each directory inside an AO-listed one to whether it
@@ -194,6 +249,42 @@ func scanScratchContents(root string, releaseAgentState bool) (scratchContents, 
 		}
 		if fullPath == root {
 			return nil
+		}
+		if legacy != nil {
+			rel, err := filepath.Rel(root, fullPath)
+			if err != nil {
+				return err
+			}
+			if fullPath == legacyPath {
+				current, err := os.Lstat(fullPath)
+				if err != nil {
+					return err
+				}
+				if !current.Mode().IsRegular() || !os.SameFile(current, legacyInfo) {
+					contents.userWork = true
+					return filepath.SkipAll
+				}
+				contents.files = append(contents.files, managedFile{path: fullPath, info: current})
+				return nil
+			}
+			if !legacy[filepath.ToSlash(rel)] || entry.Type()&os.ModeSymlink != 0 {
+				contents.userWork = true
+				return filepath.SkipAll
+			}
+			if entry.IsDir() {
+				managedDirs[fullPath] = managedDirs[filepath.Dir(fullPath)] || (!releaseAgentState && hookutil.IsRestorableStateDir(rel))
+				contents.dirs = append(contents.dirs, fullPath)
+				return nil
+			}
+			if managedDirs[filepath.Dir(fullPath)] {
+				contents.userWork = true
+				return filepath.SkipAll
+			}
+			if !entry.Type().IsRegular() {
+				contents.userWork = true
+				return filepath.SkipAll
+			}
+			return contents.addFile(fullPath)
 		}
 		dir := filepath.Dir(fullPath)
 		state, insideManaged := managedDirs[dir]
@@ -260,14 +351,19 @@ func (c *scratchContents) addFile(fullPath string) error {
 func (c scratchContents) remove(root string) error {
 	ordered := make([]managedFile, 0, len(c.files))
 	var markers []managedFile
+	var legacyMarkers []managedFile
 	for _, file := range c.files {
+		if file.path == filepath.Join(root, ".ao-owned.json") {
+			legacyMarkers = append(legacyMarkers, file)
+			continue
+		}
 		if filepath.Base(file.path) == ".gitignore" {
 			markers = append(markers, file)
 			continue
 		}
 		ordered = append(ordered, file)
 	}
-	for _, file := range append(ordered, markers...) {
+	for _, file := range append(append(ordered, markers...), legacyMarkers...) {
 		current, err := os.Lstat(file.path)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
