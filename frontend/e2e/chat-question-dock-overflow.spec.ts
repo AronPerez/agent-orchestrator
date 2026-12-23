@@ -152,6 +152,25 @@ test("every focused answer row keeps its whole focus ring inside the scrolling a
 	}
 });
 
+test("the free-text row of a question shows what it is for @T0", async ({ page }) => {
+	const dock = await openDock(page, {
+		inputMode: "form",
+		message: "Which direction should ship?",
+		schema: { type: "object", required: ["question_0"], properties: {
+			question_0: { type: "string", title: "Direction", oneOf: [{ const: "keep", title: "Keep the current layout" }] },
+			question_0_custom: {
+				type: "string", title: "Other",
+				_meta: { _askUserQuestionCustomAnswer: { questionId: "question_0", isCustomAnswer: true } },
+			},
+		} },
+	});
+
+	// A label clipped to a screen-reader pixel still counts as visible, so measure it.
+	const label = await dock.locator("label", { hasText: "Other" }).boundingBox();
+	expect(label?.width).toBeGreaterThan(20);
+	expect(label?.height).toBeGreaterThan(10);
+});
+
 test("a long URL scrolls between a pinned header and consent actions @T0", async ({ page }) => {
 	const dock = await openDock(page, { inputMode: "url", url: longURL, message: "Sign in to continue" });
 

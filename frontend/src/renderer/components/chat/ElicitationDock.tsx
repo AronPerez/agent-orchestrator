@@ -561,6 +561,7 @@ function FormRequest({
 								// Inside a Claude question the header is the prompt, so the first
 								// field borrows it as its accessible name instead of printing it.
 								labelledBy={questionGroups && index === 0 ? headerId : undefined}
+								headingNamesIt={Boolean(questionGroups) && index === 0 && title === propertyLabel([name, property])}
 								rows={Boolean(questionGroups)}
 								onChange={(value) => {
 									// A choice and its marked "Other" answer are alternatives: picking
@@ -675,6 +676,7 @@ function FormField({
 	invalid,
 	disabled,
 	labelledBy,
+	headingNamesIt,
 	rows,
 	onChange,
 }: {
@@ -686,6 +688,8 @@ function FormField({
 	disabled: boolean;
 	/** Use the dock header as this field's name instead of drawing a legend. */
 	labelledBy?: string;
+	/** The dock header already prints this field's title, so no row repeats it. */
+	headingNamesIt?: boolean;
 	/** Draw choices and free text as dock rows rather than a labelled form field. */
 	rows?: boolean;
 	onChange: (value: InputValue) => void;
@@ -814,6 +818,7 @@ function FormField({
 	}
 
 	const numeric = property.type === "number" || property.type === "integer";
+	const bare = rows && !headingNamesIt;
 	const control = (
 		<input
 			data-elicitation-answer=""
@@ -829,21 +834,19 @@ function FormField({
 			disabled={disabled}
 			aria-invalid={invalid || undefined}
 			aria-describedby={invalid ? errorId : undefined}
+			aria-labelledby={headingNamesIt ? labelledBy : undefined}
 			onChange={(event) => onChange(numeric && event.target.value !== "" ? Number(event.target.value) : event.target.value)}
 			data-field={rows ? undefined : "field"}
 			className={cn(
 				"w-full min-w-0 rounded-lg border bg-background/40 px-2.5 text-xs leading-relaxed text-foreground outline-none transition-colors focus-visible:border-border-strong",
-				rows ? "h-7 border-0 bg-transparent px-0 focus-visible:border-transparent" : "mt-1.5 h-8",
-				invalid ? "border-destructive" : rows ? "border-transparent" : "border-border",
+				rows ? "h-7" : "mt-1.5 h-8",
+				bare && "border-0 bg-transparent px-0 focus-visible:border-transparent",
+				invalid ? "border-destructive" : bare ? "border-transparent" : "border-border",
 			)}
 		/>
 	);
 
-	// A Claude "Other" answer is one more way to answer the question above it, so
-	// it is one more row, indented into the column the choices keep for their
-	// radio. Its title is a quiet visible label above the field rather than a
-	// placeholder: DESIGN.md §9 allows a placeholder as an example, never as the
-	// only name a field has.
+	// The row prints its name, since a placeholder is never the only one (DESIGN.md §9).
 	if (rows) {
 		return (
 			<>
@@ -853,10 +856,12 @@ function FormField({
 					<span aria-hidden="true" className="grid size-[18px] shrink-0 place-items-center rounded-sm border text-caption font-medium leading-none tabular-nums transition-colors border-border-strong text-muted-foreground">
 						0
 					</span>
-					<label htmlFor={id} className="sr-only">
-						{label}
-						{required ? " *" : ""}
-					</label>
+					{headingNamesIt ? null : (
+						<label htmlFor={id} className="max-w-1/2 shrink-0 break-words text-xs font-medium leading-5 text-foreground">
+							{label}
+							{required ? " *" : ""}
+						</label>
+					)}
 					<span className="min-w-0 flex-1">{control}</span>
 				</div>
 				{invalid ? (
