@@ -78,11 +78,12 @@ func (m decisionMessenger) DeliverAsPerson(ctx context.Context, id domain.Sessio
 		return errors.Errorf("%w: %w", decisionsvc.ErrSessionEnded, err)
 	}
 	held, lookupErr := m.heldByOperation(ctx, id, message, deliveryID, err)
-	if held {
-		return errors.Errorf("%w: %w", decisionsvc.ErrSessionBusy, err)
-	}
+	// A failed read is never proof of busy.
 	if lookupErr != nil {
 		return errors.Join(err, lookupErr)
+	}
+	if held {
+		return errors.Errorf("%w: %w", decisionsvc.ErrSessionBusy, err)
 	}
 	return err
 }
@@ -111,7 +112,7 @@ func (m decisionMessenger) heldByOperation(ctx context.Context, id domain.Sessio
 	lookup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	held, lookupErr := operations.DecisionAnswerHeld(lookup, id)
-	if !held || !timedOut {
+	if lookupErr != nil || !held || !timedOut {
 		return held, lookupErr
 	}
 	// A timeout can also come from the provider send itself.

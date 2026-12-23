@@ -75,6 +75,7 @@ func TestDecisionMessengerSendsAsThePersonAndNamesEndedSessions(t *testing.T) {
 type heldDecisionSessions struct {
 	refusals map[domain.SessionID]error
 	held     map[domain.SessionID]bool
+	heldErr  error
 	sent     []domain.SessionID
 }
 
@@ -87,7 +88,7 @@ func (s *heldDecisionSessions) DeliverDecisionAnswer(_ context.Context, id domai
 }
 
 func (s *heldDecisionSessions) DecisionAnswerHeld(ctx context.Context, id domain.SessionID) (bool, error) {
-	return ctx.Err() == nil && s.held[id], nil
+	return ctx.Err() == nil && s.held[id], s.heldErr
 }
 
 func (*heldDecisionSessions) DecisionAnswerUnsent(ctx context.Context, _ domain.SessionID, _, _ string) (bool, error) {
@@ -96,25 +97,30 @@ func (*heldDecisionSessions) DecisionAnswerUnsent(ctx context.Context, _ domain.
 
 func TestDecisionMessengerCountsARefusalAsBusyOnlyWhileAnOperationHoldsTheSession(t *testing.T) {
 	unconfirmed := fmt.Errorf("%w: %w", sessionmanager.ErrDeliveryUnconfirmed, context.DeadlineExceeded)
+	readFailed := errors.New("read failed")
 	for _, tc := range []struct {
 		name    string
 		refusal error
 		held    bool
 		busy    bool
+		heldErr error
 	}{
-		{"no controller, held", chatsvc.ErrNoController, true, true},
-		{"hand-off, held", chatsvc.ErrControllerHandoff, true, true},
-		{"timeout, held", context.DeadlineExceeded, true, true},
-		{"no controller", chatsvc.ErrNoController, false, false},
-		{"hand-off", chatsvc.ErrControllerHandoff, false, false},
-		{"timeout", context.DeadlineExceeded, false, false},
-		{"unconfirmed timeout, held", unconfirmed, true, false},
-		{"another failure, held", errors.New("disk full"), true, false},
+		{"no controller, held", chatsvc.ErrNoController, true, true, nil},
+		{"hand-off, held", chatsvc.ErrControllerHandoff, true, true, nil},
+		{"timeout, held", context.DeadlineExceeded, true, true, nil},
+		{"no controller", chatsvc.ErrNoController, false, false, nil},
+		{"hand-off", chatsvc.ErrControllerHandoff, false, false, nil},
+		{"timeout", context.DeadlineExceeded, false, false, nil},
+		{"unconfirmed timeout, held", unconfirmed, true, false, nil},
+		{"another failure, held", errors.New("disk full"), true, false, nil},
+		{"no controller, held but the read failed", chatsvc.ErrNoController, true, false, readFailed},
+		{"timeout, held but the read failed", context.DeadlineExceeded, true, false, readFailed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sessions := &heldDecisionSessions{
 				refusals: map[domain.SessionID]error{"w-1": tc.refusal},
 				held:     map[domain.SessionID]bool{"w-1": tc.held},
+				heldErr:  tc.heldErr,
 			}
 			attempt, cancel := context.WithCancel(context.Background())
 			if errors.Is(tc.refusal, context.DeadlineExceeded) {
@@ -122,8 +128,8 @@ func TestDecisionMessengerCountsARefusalAsBusyOnlyWhileAnOperationHoldsTheSessio
 			}
 			defer cancel()
 			err := decisionMessenger{sessions: sessions}.DeliverAsPerson(attempt, "w-1", "hello", "dent-1", time.Now())
-			if !errors.Is(err, tc.refusal) || errors.Is(err, decisionsvc.ErrSessionBusy) != tc.busy || errors.Is(err, decisionsvc.ErrSessionEnded) {
-				t.Fatalf("DeliverAsPerson() = %v, want busy=%v wrapping the refusal", err, tc.busy)
+			if !errors.Is(err, tc.refusal) || errors.Is(err, decisionsvc.ErrSessionBusy) != tc.busy || errors.Is(err, decisionsvc.ErrSessionEnded) || errors.Is(err, readFailed) != (tc.heldErr != nil) {
+				t.Fatalf("DeliverAsPerson() = %v, want busy=%v wrapping the refusal and any read error", err, tc.busy)
 			}
 		})
 	}
