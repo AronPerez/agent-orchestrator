@@ -674,18 +674,23 @@ describe("DecisionCallPanel", () => {
 		const review = "Review Per-tenant API keys";
 		const choice = (name: string) => () => screen.getByRole("button", { name });
 		const [first, second] = needsYou.options as [DecisionCall["options"][number], DecisionCall["options"][number]];
-		it.each([
+		// Shares the recommended option's label; only one of the two says "recommended" in its name.
+		const twin = { label: first.label, consequence: "Another way in." };
+		const plainTwin = "Review OAuth client credentials";
+		it.each<[string, string, () => void, () => HTMLElement, string, DecisionCall["options"]?]>([
 			["its option changes", review, () => serve({ ...needsYou, options: [first, { ...second, consequence: "Changed consequence" }] }), choice(review), ""],
 			["its option moves", review, () => serve({ ...needsYou, options: [second, first] }), choice(review), ""],
 			["its option is gone", review, () => serve({ ...needsYou, options: [first] }), choice("Review OAuth client credentials, recommended"), ""],
+			["two options with its label swap places", plainTwin, () => serve({ ...needsYou, options: [twin, first] }), choice(plainTwin), "", [first, twin]],
+			["it is gone and another with its label stays", plainTwin, () => serve({ ...needsYou, options: [second, first] }), choice(review), "", [second, first, twin]],
 			["the requester ends", review, () => { sessionMachine.current = { kind: "ready", host: "h_a", workspaces: [{ id: "cloud", sessions: [{ id: "w-5512", isTerminated: true }] }] }; }, choice(review), warning],
 			["Something else is under review and the options change", "Something else", () => serve({ ...needsYou, options: [first] }), choice("Something else"), ""],
 			["another window answers", review, () => serve(inProgress), () => screen.getByRole("heading", { name: "Answer saved" }), ""],
 			["another window dismisses", review, () => serve({ ...needsYou, state: "dismissed", stateLabel: "Dismissed" }), choice("Choose: Per-tenant API keys"), "Dismissed"],
 			["the call is withdrawn", review, () => serve({ ...needsYou, state: "withdrawn", stateLabel: "Withdrawn" }), () => screen.getByRole("heading", { level: 2, name: call.title }), "Withdrawn"],
 			["another window finishes it", review, () => serve(done), () => screen.getByRole("heading", { name: "Answer saved" }), ""],
-		])("keeps keyboard focus when a review closes because %s", async (_what, opened, change, focused, said) => {
-			serve(needsYou);
+		])("keeps keyboard focus when a review closes because %s", async (_what, opened, change, focused, said, options = needsYou.options) => {
+			serve({ ...needsYou, options });
 			const view = renderPanel("dec_1", undefined, undefined, undefined, { reviewFirstAnswer: true });
 			await userEvent.click(await screen.findByRole("button", { name: opened }));
 			change();

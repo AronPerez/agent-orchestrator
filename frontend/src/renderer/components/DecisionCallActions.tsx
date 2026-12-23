@@ -44,15 +44,27 @@ function reviewFacts(call: DecisionCall, recipientEnded: boolean) {
 	return JSON.stringify([call.id, call.state, call.standingEntryId, call.ownerSessionId, call.hostId, call.options, call.recommendWhy, recipientEnded, call.result]);
 }
 
-type Review = { callId: string; choice: string; label?: string; requesterEnded: boolean; facts: string };
+type Review = { callId: string; choice: string; options: DecisionCall["options"]; requesterEnded: boolean; facts: string };
 
 /** A review step that left the page, and whether the keyboard was in it. */
 type ClosedReview = Review & { focused: boolean };
 
-/** Where the reviewed choice is now: its own place, else where its label went, else "0" for gone. */
-function choiceNow(options: DecisionCall["options"], { choice, label }: Review) {
-	if (choice === OTHER || options[Number(choice) - 1]?.label === label) return choice;
-	return String(options.findIndex((option) => option.label === label) + 1);
+/**
+ * Where the reviewed choice is now, or "0" for gone. Two options may share a
+ * label, so a label alone finds it only while no other option has had it.
+ */
+function choiceNow(now: DecisionCall["options"], { choice, options }: Review) {
+	const reviewed = options[Number(choice) - 1];
+	// "Something else" is not one of the options.
+	if (!reviewed) return choice;
+	const named = (option: typeof reviewed) => option.label === reviewed.label;
+	const same = (option: typeof reviewed) => named(option) && option.consequence === reviewed.consequence;
+	const own = now[Number(choice) - 1];
+	if (own && same(own)) return choice;
+	const exact = now.findIndex(same);
+	if (exact >= 0) return String(exact + 1);
+	const labelStayedUnique = options.filter(named).length === 1 && now.filter(named).length === 1;
+	return String(labelStayedUnique ? now.findIndex(named) + 1 : 0);
 }
 
 function choiceButton(form: Element | null | undefined, choice: string, somethingElse: string) {
@@ -443,7 +455,7 @@ function AnswerChoices({ call, busy, saving, unconfirmed, extraActions, onAnswer
 	const [note, setNote] = useState(reviewDraft ?? savedNotes.answer ?? standing?.note ?? "");
 	const [review, setReview] = useState<Review>();
 	const facts = reviewFacts(call, recipientEnded);
-	const openReview = (choice: string) => setReview({ callId: call.id, choice, label: call.options[Number(choice) - 1]?.label, requesterEnded: recipientEnded, facts });
+	const openReview = (choice: string) => setReview({ callId: call.id, choice, options: call.options, requesterEnded: recipientEnded, facts });
 	const reviewedChoice = review?.facts === facts ? review.choice : undefined;
 	useEffect(() => {
 		if (review && review.facts !== facts) setReview(undefined);
