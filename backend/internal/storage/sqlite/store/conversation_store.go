@@ -2068,9 +2068,10 @@ func (s *Store) SettleTurnWithFailureCode(
 			}
 		}
 		if err := q.FailUnsubmittedReviewBatchForChatTurn(ctx, gen.FailUnsubmittedReviewBatchForChatTurnParams{
-			Detail:  detail,
-			EndedAt: sql.NullTime{Time: now, Valid: true},
-			TurnID:  turn.ID,
+			FailureReason: domain.ReviewFailureTurnEndedWithoutSubmit,
+			Detail:        detail,
+			EndedAt:       sql.NullTime{Time: now, Valid: true},
+			TurnID:        turn.ID,
 		}); err != nil {
 			return errors.Errorf("settle unsubmitted review batch for turn %s: %w", turn.ID, err)
 		}
@@ -3498,7 +3499,7 @@ func (s *Store) CancelQueuedTurns(
 		if err != nil {
 			return errors.Errorf("cancel queued turns for %s: %w", conversationID, err)
 		}
-		return failStoppedReviewPasses(ctx, q, turnIDs, now)
+		return failUndispatchedReviewPasses(ctx, q, turnIDs, domain.ReviewFailureTurnEndedWithoutSubmit, now)
 	})
 }
 
@@ -3517,7 +3518,7 @@ func (s *Store) DropQueuedTurns(ctx context.Context, conversationID string, cuto
 			return errors.Errorf("drop queued turns for %s: %w", conversationID, err)
 		}
 		dropped = int64(len(turnIDs))
-		return failStoppedReviewPasses(ctx, q, turnIDs, now)
+		return failUndispatchedReviewPasses(ctx, q, turnIDs, domain.ReviewFailureTurnEndedWithoutSubmit, now)
 	})
 	if err != nil {
 		return 0, err
@@ -3525,15 +3526,23 @@ func (s *Store) DropQueuedTurns(ctx context.Context, conversationID string, cuto
 	return dropped, nil
 }
 
-// failStoppedReviewPasses fails the review passes whose queued reviewer turns a
-// Stop just closed. Such a turn is never dispatched, so no settlement follows it.
-// The query ignores turns that are not a reviewer's.
-func failStoppedReviewPasses(ctx context.Context, q *gen.Queries, turnIDs []string, now time.Time) error {
+// FailRefusedReviewPasses fails the review passes of queued turns refused at send.
+func (s *Store) FailRefusedReviewPasses(ctx context.Context, turnIDs []string, now time.Time) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	return s.inTx(ctx, "fail refused review passes", func(q *gen.Queries) error {
+		return failUndispatchedReviewPasses(ctx, q, turnIDs, domain.ReviewFailureLaunchFailed, now)
+	})
+}
+
+// No provider event settles these turns; the query ignores turns that are not a reviewer's.
+func failUndispatchedReviewPasses(ctx context.Context, q *gen.Queries, turnIDs []string, reason domain.ReviewFailureReason, now time.Time) error {
 	for _, turnID := range turnIDs {
 		if err := q.FailUnsubmittedReviewBatchForChatTurn(ctx, gen.FailUnsubmittedReviewBatchForChatTurnParams{
-			Detail:  "",
-			EndedAt: sql.NullTime{Time: now, Valid: true},
-			TurnID:  turnID,
+			FailureReason: reason,
+			Detail:        "",
+			EndedAt:       sql.NullTime{Time: now, Valid: true},
+			TurnID:        turnID,
 		}); err != nil {
 			return errors.Errorf("settle unsubmitted review batch for turn %s: %w", turnID, err)
 		}
