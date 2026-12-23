@@ -233,6 +233,9 @@ func interfaceHandoff(policy domain.SessionInterfaceTransitionPolicy) controller
 
 // Controller drives one Chat session.
 type Controller struct {
+	// turnEndedSinceRequest is set when the primary turn ends and cleared by a newer request.
+	turnEndedSinceRequest bool
+
 	sessionID    domain.SessionID
 	reviewID     string
 	conversation domain.ConversationRecord
@@ -3952,6 +3955,7 @@ func (c *Controller) reconcileDurableTurnsLocked(
 
 	c.mu.Lock()
 	c.cancelQueuedAt = cutoff
+	c.turnEndedSinceRequest = true
 	if c.pendingTurnID == targetProviderTurnID {
 		c.pendingTurnID = ""
 	}
@@ -5149,6 +5153,7 @@ func (c *Controller) afterProject(ctx context.Context, event ports.ChatEvent, pr
 			}
 			return
 		}
+		c.setTurnEndedSinceRequest(true)
 		switch {
 		case reauthRequired:
 			c.reportActivity(ctx, domain.ActivityWaitingInput, "chat.account.reauth", now)
@@ -5197,10 +5202,12 @@ func (c *Controller) afterProject(ctx context.Context, event ports.ChatEvent, pr
 	case ports.ChatEventProviderState:
 		c.reportProviderState(ctx, event.ThreadState, now)
 	case ports.ChatEventApprovalRequested:
+		c.setTurnEndedSinceRequest(false)
 		c.reportActivityRequest(ctx, domain.ActivityWaitingInput, "chat.approval.requested", now, event.RequestID)
 	case ports.ChatEventApprovalResolved:
 		c.reportInteractionResolved(ctx, "chat.approval.resolved", now)
 	case ports.ChatEventInputRequested:
+		c.setTurnEndedSinceRequest(false)
 		c.reportActivityRequest(ctx, domain.ActivityWaitingInput, "chat.input.requested", now, event.RequestID)
 	case ports.ChatEventInputResolved:
 		c.reportInteractionResolved(ctx, "chat.input.resolved", now)
@@ -5361,7 +5368,7 @@ func (c *Controller) reportInteractionResolved(ctx context.Context, event string
 			"session", c.sessionID, "event", event, "error", err)
 		return
 	}
-	if pending {
+	if pending || c.workEndedBeforeResolution(ctx, event) {
 		return
 	}
 	c.reportActivity(ctx, domain.ActivityActive, event, now)
