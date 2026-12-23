@@ -565,8 +565,8 @@ export function TurnSettingsBar({
 
 	return (
 		<div role="group" aria-label="Turn settings" className="flex min-w-0 flex-1 flex-col gap-0.5">
-			<div className="flex h-7 min-w-0 flex-1 items-center justify-between gap-2">
-				<div className="flex h-7 min-w-0 flex-1 items-center gap-0.5">
+			<div className="@container/composer-settings flex min-h-7 min-w-0 flex-1 flex-wrap-reverse items-center justify-between gap-x-2 gap-y-0.5">
+				<div className={cn("composer-pickers flex h-7 min-w-0 flex-1 items-center gap-0.5", unified && "composer-pickers-agent")}>
 					{unified && agentSwitch && harness ? (
 						<>
 							{beforePicker}
@@ -638,7 +638,7 @@ export function TurnSettingsBar({
 						<TooltipProvider>
 							<Tooltip>
 								<TooltipTrigger asChild>
-									<p role="alert" tabIndex={0} className="ml-1 flex min-w-3.5 flex-1 cursor-default items-center gap-1.5 overflow-hidden text-xs text-destructive">
+									<p role="alert" tabIndex={0} className="ml-1 flex w-0 min-w-3.5 flex-1 cursor-default items-center gap-1.5 overflow-hidden text-xs text-destructive">
 										<TriangleAlert aria-hidden="true" className="size-icon-sm shrink-0" />
 										<span className="min-w-0 truncate">{settingsProblem}</span>
 									</p>
@@ -650,7 +650,7 @@ export function TurnSettingsBar({
 				</div>
 
 				{showRightDropdown || children || showPlanPill || showPendingPermissions ? (
-					<div className="flex h-7 shrink-0 items-center gap-1">
+					<div className="composer-actions flex h-7 shrink-0 items-center gap-1">
 						{children}
 						{showPendingPermissions && pending && agentSwitch ? (
 							<Picker
@@ -840,7 +840,7 @@ function ModelEffortPicker({
 					}
 					className={TRIGGER_CLASS}
 				>
-					<span className="min-w-0 max-w-[38ch] truncate">{groupLabel}</span>
+					<span className="composer-word min-w-0"><span className="block max-w-[38ch] truncate">{groupLabel}</span></span>
 				</OptionMenuTrigger>
 			<OptionMenuContent align="start" className={CHAT_MENU_CLASS} data-telemetry-surface="model_picker" onCloseAutoFocus={restoreComposerFocus}>
 				<OptionMenuSub closeOnSelect>
@@ -973,7 +973,7 @@ function ClubbedConfigPicker({
 					title="Model and reasoning effort for the next turn"
 					className={TRIGGER_CLASS}
 				>
-					<span className="min-w-0 max-w-[38ch] truncate">{groupLabel}</span>
+					<span className="composer-word min-w-0"><span className="block max-w-[38ch] truncate">{groupLabel}</span></span>
 				</OptionMenuTrigger>
 			<OptionMenuContent align="start" className={CHAT_MENU_CLASS} onCloseAutoFocus={restoreComposerFocus}>
 				{modelOptions.map((option) => (
@@ -1155,7 +1155,7 @@ function ExecutionModePicker({
 				title="Model mode for the next turn"
 				className={TRIGGER_CLASS}
 			>
-				<span className="min-w-0 max-w-[16ch] truncate">{executionModeLabel(option)}</span>
+				<span className="composer-word min-w-0"><span className="block max-w-[16ch] truncate">{executionModeLabel(option)}</span></span>
 			</OptionMenuTrigger>
 			<OptionMenuContent align="start" className={CHAT_MENU_CLASS}>
 				{isPlanBinary(option) ? (
@@ -1619,7 +1619,7 @@ function Picker({
 					    never reads as one more muted label, while the text stays neutral. */}
 					{alert ? <TriangleAlert aria-hidden="true" className="size-icon-sm shrink-0 text-destructive" />
 						: LeadIcon ? <LeadIcon aria-hidden="true" className={cn("size-icon-sm shrink-0", LeadIcon === ShieldAlert && "text-status-needs-you")} /> : null}
-					<span className="min-w-0 max-w-[16ch] truncate">{label}</span>
+					<span className="composer-word min-w-0"><span className="block max-w-[16ch] truncate">{label}</span></span>
 					{badge}
 				</OptionMenuTrigger>
 			<OptionMenuContent
