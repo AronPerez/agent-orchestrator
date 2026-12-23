@@ -42,6 +42,7 @@ func TestCoordinatorRequeuesEventArrivingDuringIngestion(t *testing.T) {
 		sources: []domain.UsageSourceRecord{watchableTestSource(2, path)},
 	}
 	watcher := newCoordinatorTestWatcher()
+	watcher.events = make(chan TranscriptEvent)
 	firstStarted := make(chan struct{})
 	releaseFirst := make(chan struct{})
 	secondCalled := make(chan struct{})
@@ -63,7 +64,11 @@ func TestCoordinatorRequeuesEventArrivingDuringIngestion(t *testing.T) {
 	coordinator, cancel, done := startCoordinatorTest(t, store, ingestor, watcher, CoordinatorConfig{Workers: 1})
 	go coordinator.Flush(context.Background())
 	waitForCoordinatorSignal(t, firstStarted, "first ingestion did not start")
-	watcher.events <- TranscriptEvent{Path: path}
+	select {
+	case watcher.events <- TranscriptEvent{Path: path}:
+	case <-time.After(5 * time.Second):
+		t.Fatal("coordinator did not receive event")
+	}
 	close(releaseFirst)
 	waitForCoordinatorSignal(t, secondCalled, "event received during ingestion was dropped")
 	stopCoordinatorTest(t, cancel, done)
