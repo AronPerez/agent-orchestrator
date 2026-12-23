@@ -96,8 +96,10 @@ type conversation struct {
 	tierUnknown, planUnknown bool
 	// AO moved the thread's effort or model, so a turn with no saved effort names one.
 	effortSet bool
-	// A reconnected thread's model and effort are still to be read from the user's config.
-	configUnread bool
+	// Tries left to read a reconnected thread's model and effort from the user's config.
+	configReadsLeft int
+	// Failed model list reads a turn made, so a broken one stops delaying messages.
+	listFailures int
 	// From the last model list: each model's fast tier id and the effort its menu shows.
 	fastTiers, shownEfforts map[string]string
 
@@ -548,10 +550,10 @@ func (c *conversation) configuredServiceTier(ctx context.Context) string {
 
 // adoptConfigured gives a reconnected thread the model and effort the user's config sets. sendMu is held.
 func (c *conversation) adoptConfigured(ctx context.Context) {
-	if !c.configUnread {
+	if c.configReadsLeft == 0 {
 		return
 	}
-	c.configUnread = false
+	c.configReadsLeft--
 	var resp struct {
 		Config struct {
 			Model  string `json:"model"`
@@ -561,8 +563,10 @@ func (c *conversation) adoptConfigured(ctx context.Context) {
 	if err := c.readConfig(ctx, &resp); err != nil {
 		return
 	}
+	c.configReadsLeft = 0
 	c.threadModel = cmp.Or(c.threadModel, resp.Config.Model)
 	c.threadEffort = cmp.Or(c.threadEffort, resp.Config.Effort)
+	c.shownEfforts = nil
 }
 
 // configLeavesUnset reports whether the user's Codex config was read and no
@@ -587,6 +591,9 @@ func (c *conversation) readConfig(ctx context.Context, out any) error {
 	}
 	return c.conn.request(readCtx, "config/read", params, out)
 }
+
+// readTries bounds the reads a turn repeats after a failure.
+const readTries = 3
 
 // codexFastServiceTier is the fast tier's id before a model list is read.
 const codexFastServiceTier = "priority"
@@ -632,11 +639,14 @@ func (c *conversation) SendTurn(ctx context.Context, msg ports.ChatUserMessage) 
 	// Codex keeps the thread's effort until told another, so omitting it would not clear it.
 	model := cmp.Or(msg.Settings.Model, c.threadModel)
 	effort := msg.Settings.Effort
-	if effort == "" && (c.effortSet || model != c.threadModel) {
+	restate := effort == "" && (c.effortSet || model != c.threadModel)
+	if restate {
 		if effort = c.shownEffort(ctx, model); effort != "" {
 			params["effort"] = effort
 		}
 	}
+	// With no level to name for another model, a collaboration mode without one gives it the model's own.
+	dropEffort := restate && effort == "" && model != c.threadModel
 	if msg.Settings.Approval != "" {
 		c.mu.Lock()
 		c.turnMode = msg.Settings.Approval
@@ -653,13 +663,16 @@ func (c *conversation) SendTurn(ctx context.Context, msg ports.ChatUserMessage) 
 	// Plan mode is a collaboration mode, sticky too, so leaving it sends the
 	// default mode. The mode names its model; with none known nothing is sent.
 	planMode := c.planMode
-	if (msg.Settings.Plan != c.planMode || c.planUnknown) && model != "" {
+	if (msg.Settings.Plan != c.planMode || c.planUnknown || dropEffort) && model != "" {
 		mode := "default"
 		if msg.Settings.Plan {
 			mode = "plan"
 		}
 		settings := map[string]any{"model": model, "developer_instructions": nil}
-		if effort := cmp.Or(effort, c.threadEffort); effort != "" {
+		if model == c.threadModel {
+			effort = cmp.Or(effort, c.threadEffort)
+		}
+		if effort != "" {
 			settings["reasoning_effort"] = effort
 		}
 		params["collaborationMode"] = map[string]any{"mode": mode, "settings": settings}
@@ -695,11 +708,13 @@ func (c *conversation) recordTurnReply(id string) {
 
 // shownEffort is the effort the menu shows for model when none is saved. sendMu is held.
 func (c *conversation) shownEffort(ctx context.Context, model string) string {
-	if c.shownEfforts == nil {
+	if c.shownEfforts == nil && c.listFailures < readTries {
 		listCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 		if models, err := listModels(listCtx, c.conn); err == nil {
 			c.noteModels(models)
+		} else {
+			c.listFailures++
 		}
 	}
 	if effort, listed := c.shownEfforts[model]; listed {

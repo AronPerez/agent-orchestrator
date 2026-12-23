@@ -1646,6 +1646,69 @@ func TestNextTurnUsesTheEffortTheMenuShows(t *testing.T) {
 	}
 }
 
+// With no level to name, a collaboration mode without one puts the model's own back.
+func TestAnotherModelWithNoKnownEffortDropsTheOldOne(t *testing.T) {
+	for _, tt := range []struct {
+		name, picked string
+		plan         bool
+	}{
+		{name: "unlisted model", picked: "custom"},
+		{name: "unlisted model in plan mode", picked: "custom", plan: true},
+		{name: "model list unreadable", picked: "b"},
+		{name: "model list unreadable in plan mode", picked: "b", plan: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			d, srv := newTestDriver(t)
+			srv.reply("thread/start", `{"thread":{"id":"thread-1"},"model":"a","reasoningEffort":"high","cwd":"/tmp/ws"}`)
+			if tt.picked == "b" {
+				srv.replyError("model/list", -32000, "no catalog")
+			}
+			conv, err := d.Start(context.Background(), ports.ChatStartConfig{WorkspacePath: "/tmp/ws"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = conv.Close() }()
+			var sent frame
+			for i := range 5 {
+				text := "turn " + strconv.Itoa(i)
+				if _, err := conv.SendTurn(context.Background(), ports.ChatUserMessage{Text: text, Settings: ports.ChatTurnSettings{Model: tt.picked, Plan: tt.plan}}); err != nil {
+					t.Fatal(err)
+				}
+				sent = srv.awaitFrame(func(f frame) bool { return f.Method == "turn/start" && strings.Contains(string(f.Params), text) })
+			}
+			srv.mu.Lock()
+			lists := 0
+			for _, f := range srv.seen {
+				if f.Method == "model/list" {
+					lists++
+				}
+			}
+			srv.mu.Unlock()
+			if lists > readTries {
+				t.Errorf("model/list asked %d times in 5 turns, want at most %d", lists, readTries)
+			}
+			var params struct {
+				CollaborationMode *struct {
+					Mode     string         `json:"mode"`
+					Settings map[string]any `json:"settings"`
+				} `json:"collaborationMode"`
+			}
+			if err := json.Unmarshal(sent.Params, &params); err != nil {
+				t.Fatal(err)
+			}
+			if params.CollaborationMode == nil || params.CollaborationMode.Settings["model"] != tt.picked {
+				t.Fatalf("turn/start keeps the old model's effort: %s", sent.Params)
+			}
+			if effort, named := params.CollaborationMode.Settings["reasoning_effort"]; named {
+				t.Errorf("reasoning_effort = %v, want none so the model's own applies", effort)
+			}
+			if want := map[bool]string{true: "plan", false: "default"}[tt.plan]; params.CollaborationMode.Mode != want {
+				t.Errorf("mode = %q, want %q", params.CollaborationMode.Mode, want)
+			}
+		})
+	}
+}
+
 // turnEffort is the level Codex takes from a turn/start: a collaboration mode
 // replaces the effort field, and nothing means "keep the thread's".
 func turnEffort(t *testing.T, raw json.RawMessage) string {

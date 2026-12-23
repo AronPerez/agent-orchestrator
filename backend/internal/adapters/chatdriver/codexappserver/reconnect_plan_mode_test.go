@@ -3,6 +3,8 @@ package codexappserver
 import (
 	"context"
 	"encoding/json"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/persistenthost"
@@ -130,6 +132,68 @@ func TestCodexReconnectStatesTheEffortTheMenuShows(t *testing.T) {
 			}
 			if models[0].DefaultEffort != tt.want {
 				t.Errorf("menu shows %q, want %q", models[0].DefaultEffort, tt.want)
+			}
+		})
+	}
+}
+
+func TestCodexReconnectRetriesAFailedConfigReadAFewTimes(t *testing.T) {
+	for _, tt := range []struct {
+		name         string
+		failingTurns int
+		want         string
+		reads        int // one of them is the service tier's
+	}{
+		{name: "one failed read", failingTurns: 1, want: "low", reads: 3},
+		{name: "a config that never reads", failingTurns: 9, want: "medium", reads: 4},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			d, srv := newTestDriver(t)
+			srv.replyError("initialize", -32600, "Already initialized")
+			srv.replyError("config/read", -32000, "busy")
+			srv.respondTo("config/read", `{"config":{"model_reasoning_effort":"low"}}`)
+			srv.respondTo("model/list", `{"data":[{"id":"gpt-test","isDefault":true,"defaultReasoningEffort":"medium","supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"medium"}]}]}`)
+			proc, err := d.spawn(context.Background(), "codex", "/tmp/ws", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			d.persistent = true
+			d.connectHost = func(_ context.Context, _ persistenthost.Config) (*persistenthost.Transport, error) {
+				return &persistenthost.Transport{Stdin: proc.stdin, Stdout: proc.stdout, Reconnected: true, NextRequestID: 41}, nil
+			}
+			resumed, err := d.Resume(context.Background(), ports.ChatResumeConfig{
+				SessionID: "effort-retry", ProviderConversationID: "thread-1", DataDir: t.TempDir(), WorkspacePath: t.TempDir(), Model: "gpt-test",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = resumed.Close() }()
+			var last frame
+			for i := range 5 {
+				if i == tt.failingTurns {
+					srv.mu.Lock()
+					delete(srv.failures, "config/read")
+					srv.mu.Unlock()
+				}
+				text := "turn " + strconv.Itoa(i)
+				if _, err := resumed.SendTurn(context.Background(), ports.ChatUserMessage{Text: text, Settings: ports.ChatTurnSettings{Model: "gpt-test"}}); err != nil {
+					t.Fatal(err)
+				}
+				last = srv.awaitFrame(func(f frame) bool { return f.Method == "turn/start" && strings.Contains(string(f.Params), text) })
+			}
+			if got := turnEffort(t, last.Params); got != tt.want {
+				t.Errorf("turn/start runs at effort %q, want %q: %s", got, tt.want, last.Params)
+			}
+			srv.mu.Lock()
+			reads := 0
+			for _, f := range srv.seen {
+				if f.Method == "config/read" {
+					reads++
+				}
+			}
+			srv.mu.Unlock()
+			if reads != tt.reads {
+				t.Errorf("config/read asked %d times in 5 turns, want %d", reads, tt.reads)
 			}
 		})
 	}

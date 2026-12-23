@@ -570,7 +570,8 @@ func (d *Driver) Resume(ctx context.Context, cfg ports.ChatResumeConfig) (ports.
 		conv.reconnectedBusy = len(recoveredActive) == 0 && conv.proc.activeTurn
 		// The tier, collaboration mode and effort the thread was left on are not
 		// known; the next turn states them.
-		conv.tierUnknown, conv.planUnknown, conv.effortSet, conv.configUnread = true, true, true, true
+		conv.tierUnknown, conv.planUnknown, conv.effortSet = true, true, true
+		conv.configReadsLeft = readTries
 		conv.backgroundHistoryPending = true
 		conv.start(cfg.ProviderConversationID, cfg.Model, cfg.Effort)
 		return conv, nil
