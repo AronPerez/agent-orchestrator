@@ -2,6 +2,7 @@ import { InspectorSection } from "@aoagents/product-ui";
 import { useTranslation } from "react-i18next";
 import { useCachedRemoteWorkspaces, useWorkspaceQuery } from "../hooks/useWorkspaceQuery";
 import { LOCAL_HOST, type HostId } from "../lib/hosts";
+import { sessionNameAndId } from "../lib/session-name-id";
 import type { WorkspaceSession } from "../types/workspace";
 
 export function SessionWaitingOn({ hostId = LOCAL_HOST, session }: { hostId?: HostId; session: WorkspaceSession }) {
@@ -15,7 +16,7 @@ export function SessionWaitingOn({ hostId = LOCAL_HOST, session }: { hostId?: Ho
 	if (!wait) return null;
 	const target = sessions.find((candidate) => candidate.id === wait.sessionId);
 	return (
-		<InspectorSection surface={false} title={t("inspector.waitingFor", { session: target?.title ?? wait.sessionId })}>
+		<InspectorSection surface={false} title={t("inspector.waitingFor", { session: sessionNameAndId(target?.title, wait.sessionId) })}>
 			{target?.isTerminated === true && <p className="mb-2 text-sm text-foreground">{t("threads.sessionEnded")}</p>}
 			<p className="text-xs text-muted-foreground wrap-anywhere">{wait.note}</p>
 		</InspectorSection>

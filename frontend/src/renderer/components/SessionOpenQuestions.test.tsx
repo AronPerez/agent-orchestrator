@@ -192,7 +192,7 @@ describe("SessionWaitingOn", () => {
 		render(<><SessionOpenQuestions session={worker} /><SessionWaitingOn session={worker} /></>);
 		const headings = screen.getAllByRole("button");
 		expect(headings[0]).toHaveTextContent("Needs you");
-		expect(screen.getByRole("button", { name: "Waiting for Builder" })).toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "Waiting for Builder · target" })).toBeInTheDocument();
 		expect(screen.getByText("Need the results")).toBeInTheDocument();
 	});
 
@@ -209,7 +209,7 @@ describe("SessionWaitingOn", () => {
 		remote.current = workspaces(session("w-1", { waitingOn }), session("target", { title: "Remote builder" }));
 		local.current = workspaces(session("target", { title: "Local builder", isTerminated: true }));
 		const { rerender } = render(<SessionWaitingOn hostId="h_box" session={session("w-1", { waitingOn })} />);
-		expect(screen.getByRole("button", { name: "Waiting for Remote builder" })).toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "Waiting for Remote builder · target" })).toBeInTheDocument();
 		remote.current = workspaces(session("w-1", { waitingOn }));
 		rerender(<SessionWaitingOn hostId="h_box" session={session("w-1", { waitingOn })} />);
 		expect(screen.getByRole("button", { name: "Waiting for target" })).toBeInTheDocument();

@@ -20,7 +20,6 @@ vi.mock("../hooks/useWorkspaceQuery", () => ({
 import { SessionWaitingOn } from "./SessionWaitingOn";
 
 describe("SessionWaitingOn", () => {
-	// Approved for AO-308 (dec_eb39f81f): the heading reads "Waiting for <name> · <id>".
 	it("names the awaited session by name and id, so two with one name can be told apart", () => {
 		render(<SessionWaitingOn session={workspaces[0]!.sessions[0] as unknown as WorkspaceSession} />);
 		expect(screen.getByRole("button", { name: "Waiting for Finch · finch-2" })).toBeInTheDocument();

@@ -2213,7 +2213,6 @@ describe("DecisionCallPanel", () => {
 			expect(screen.getByText("Main repository").tagName).not.toBe("CODE");
 		});
 
-		// Approved for AO-326 (dec_49803e51, option A): the Session row reads "<name> · <id>".
 		it("names the result session by name and id", async () => {
 			serve({ ...waiting, result: { sessionId: "w-7781", sessionName: "Builder", reportId: "report-1", workspaceRevision: "revision-1", repositories: [{ name: "__root__", commit: "abc1234" }], freshness: "current" } });
 			review();
