@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -20,9 +21,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/config"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/httpd"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/controllers"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/envelope"
+	backlogsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/backlog"
+	chatsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/chat"
+	reportsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/report"
+	sessionsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/session"
+	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/sqlitetest"
 )
 
 func TestParseTaskID(t *testing.T) {
@@ -1990,6 +1998,255 @@ func TestTaskStatusArchivedBeforeFinishingFails(t *testing.T) {
 	if res := decodeTaskResult(t, out); !strings.Contains(res["reason"].(string), "archived before the task finished") {
 		t.Fatalf("result = %v", res)
 	}
+}
+
+// A project's Chat orchestrators share one conversation, so a goal is followed
+// to the one that holds it now, over real storage and the daemon's routes.
+func TestTaskFollowsAGoalToTheOrchestratorThatTookOver(t *testing.T) {
+	ctx := context.Background()
+	cfg := setConfigEnv(t)
+	store := sqlitetest.MustOpen(t)
+	start := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(store.UpsertProject(ctx, domain.ProjectRecord{ID: "repo", Path: t.TempDir(), RegisteredAt: start}))
+
+	var conv domain.ConversationRecord
+	orchestrator := func(at time.Time) domain.SessionRecord {
+		t.Helper()
+		rec, err := store.CreateSession(ctx, domain.SessionRecord{
+			ProjectID: "repo", Kind: domain.KindOrchestrator, Harness: domain.HarnessClaudeCode, Mode: domain.SessionModeChat,
+			ProvisionState: domain.SessionProvisionProvisioning, CreatedAt: at, UpdatedAt: at,
+			Activity: domain.Activity{State: domain.ActivityIdle, LastActivityAt: at},
+		})
+		must(err)
+		conv, err = store.CreateConversation(ctx, "conv-"+string(rec.ID), domain.ConversationScopeProject, "repo", rec.ID, at)
+		must(err)
+		return rec
+	}
+	send := func(rec domain.SessionRecord, turn string, at time.Time) {
+		t.Helper()
+		_, err := store.AppendUserMessage(ctx, conv.ID, rec.ID, "", domain.ConversationMessage{
+			ID: "message-" + turn, Role: domain.MessageRoleUser, Origin: domain.MessageOriginAutomation,
+			Text: turn, ClientMessageID: domain.GoalMessageIDPrefix + turn,
+		}, turn, at)
+		must(err)
+	}
+	update := func(rec domain.SessionRecord, change func(*domain.SessionRecord)) {
+		t.Helper()
+		got, _, err := store.GetSession(ctx, rec.ID)
+		must(err)
+		change(&got)
+		must(store.UpdateSession(ctx, got))
+	}
+	ready := func(rec domain.SessionRecord) {
+		t.Helper()
+		_, err := store.SetSessionProvisionState(ctx, rec.ID, domain.SessionProvisionReady, "", time.Now())
+		must(err)
+	}
+	settle := func(turn string, state domain.TurnState, message string) {
+		t.Helper()
+		must(store.SettleTurnByID(ctx, turn, state, message, time.Now()))
+	}
+
+	router := httpd.NewRouterWithControl(config.Config{}, slog.New(slog.NewTextHandler(io.Discard, nil)), nil, httpd.APIDeps{
+		Conversations: chatsvc.New(chatsvc.Options{Store: store, Sessions: store, PageReader: chatsvc.SnapshotPageReaderFunc(
+			func(ctx context.Context, conversationID string, before, after, limit int64) (chatsvc.ConversationRows, error) {
+				rows, err := store.LoadConversationSnapshotRange(ctx, conversationID, before, after, limit)
+				return chatsvc.ConversationRows{
+					Conversation: rows.Conversation, ActiveBranch: rows.ActiveBranch, Turns: rows.Turns, Messages: rows.Messages,
+					Activities: rows.Activities, BatchedDeliveries: rows.BatchedDeliveries,
+					OldestSequence: rows.OldestSequence, HasMoreBefore: rows.HasMoreBefore,
+				}, err
+			})}),
+		Sessions:   sessionsvc.NewWithDeps(sessionsvc.Deps{Store: store}),
+		Backlog:    backlogsvc.New(backlogsvc.Deps{Store: store}),
+		Reports:    reportsvc.New(reportsvc.Deps{Store: store}),
+		TaskStatus: daemonTaskStatus,
+	}, httpd.ControlDeps{})
+	server := httptest.NewServer(router)
+	t.Cleanup(server.Close)
+	writeRunFileFor(t, cfg, server)
+	clearCallerEnv(t)
+
+	// output records what the agent did on a turn at one moment.
+	output := func(turn, item string, kind domain.ActivityKind, status domain.ActivityStatus, detail string, at time.Time) {
+		t.Helper()
+		must(store.UpsertActivity(ctx, conv.ID, "provider-"+turn, domain.ConversationActivity{
+			ID: item, ProviderItemID: item, Kind: kind, Status: status, Summary: item, Detail: []byte(detail),
+		}, at))
+	}
+	begin := func(turn string, at time.Time) {
+		t.Helper()
+		must(store.MarkTurnDispatching(ctx, turn))
+		must(store.BindTurnToProvider(ctx, turn, "provider-"+turn, at))
+	}
+
+	first := orchestrator(start)
+	for i, turn := range []string{"done-goal", "failed-goal", "handed-on-goal", "running-goal", "queued-goal"} {
+		send(first, turn, start.Add(time.Duration(i+1)*time.Second))
+	}
+	settle("done-goal", domain.TurnStateCompleted, "")
+	settle("failed-goal", domain.TurnStateFailed, "provider gave up")
+
+	// handed-on-goal's turn ended with a worker still working and a task still queued.
+	worker, err := store.CreateSession(ctx, domain.SessionRecord{
+		ProjectID: "repo", Kind: domain.KindWorker, Harness: domain.HarnessClaudeCode, Mode: domain.SessionModeChat,
+		ProvisionState: domain.SessionProvisionProvisioning, CreatedAt: start, UpdatedAt: start,
+		Activity: domain.Activity{State: domain.ActivityActive, LastActivityAt: start},
+	})
+	must(err)
+	workerConv, err := store.CreateConversation(ctx, "conv-"+string(worker.ID), domain.ConversationScopeSession, "repo", worker.ID, start)
+	must(err)
+	_, err = store.AppendUserMessage(ctx, workerConv.ID, worker.ID, "", domain.ConversationMessage{
+		ID: "message-work", Role: domain.MessageRoleUser, Origin: domain.MessageOriginAutomation, Text: "work",
+	}, "work", start)
+	must(err)
+	must(store.MarkTurnDispatching(ctx, "work"))
+	ready(worker)
+	begin("handed-on-goal", start)
+	output("handed-on-goal", "spawn", domain.ActivityKindAOAction, domain.ActivityStatusCompleted,
+		`{"action":"session.spawned","targetSessionId":"`+string(worker.ID)+`"}`, start)
+	settle("handed-on-goal", domain.TurnStateCompleted, "")
+	_, err = store.EnqueueBacklogTask(ctx, domain.BacklogTask{
+		ID: "queued-task", ProjectID: "repo", Name: "queued", Prompt: "queued", Priority: domain.BacklogNormal,
+		CreatedAt: start, OriginTurnID: "handed-on-goal",
+	})
+	must(err)
+	begin("running-goal", start)
+	output("running-goal", "read-files", domain.ActivityKindCommand, domain.ActivityStatusRunning, `{}`, start.Add(5*time.Second))
+	ready(first)
+
+	// route is what `--until done` and session_wait read; turn "" is the latest.
+	route := func(session domain.SessionID, turn string) domain.TaskStatus {
+		t.Helper()
+		res, err := http.Get(server.URL + "/api/v1/sessions/" + string(session) + "/task?turn=" + turn)
+		must(err)
+		defer res.Body.Close()
+		body, err := io.ReadAll(res.Body)
+		must(err)
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("task status of %s turn %q: %d %s", session, turn, res.StatusCode, body)
+		}
+		var got domain.TaskStatus
+		must(json.Unmarshal(body, &got))
+		return got
+	}
+	want := func(step string, asked domain.SessionID, turn, status, goal string, holder domain.SessionID) {
+		t.Helper()
+		got := route(asked, turn)
+		if got.Status != status || got.TurnID != goal || got.TaskID != string(asked)+":"+goal || !slices.Equal(got.SessionIDs, []string{string(holder)}) {
+			t.Errorf("%s: task %s turn %q = %s %s %v (%s), want %s %s:%s [%s]",
+				step, asked, turn, got.Status, got.TaskID, got.SessionIDs, got.Reason, status, asked, goal, holder)
+		}
+	}
+
+	handedOn := func(step string, asked, holder domain.SessionID, status string, waiting ...string) {
+		t.Helper()
+		out, _, _ := executeCLI(t, fakeClockDeps(), "task", "status", string(asked)+":handed-on-goal", "--json")
+		res := decodeTaskResult(t, out)
+		got := route(asked, "handed-on-goal")
+		if res["status"] != status || got.Status != status || !slices.Equal(got.SessionIDs, []string{string(holder), string(worker.ID)}) {
+			t.Errorf("%s: goal with workers = %v / %s %v (%s), want %s [%s %s]", step, res["status"], got.Status, got.SessionIDs, got.Reason, status, holder, worker.ID)
+		}
+		for _, part := range waiting {
+			if !strings.Contains(got.Reason, part) {
+				t.Errorf("%s: goal with workers reason %q, want it to name %q", step, got.Reason, part)
+			}
+		}
+	}
+	handedOn("before", first.ID, first.ID, taskStatusRunning, string(worker.ID), "queued")
+
+	// failed is a goal that ended with the first orchestrator: it keeps its own
+	// error and says how to start it again.
+	failed := func(step, turn string, holder domain.SessionID, reasons ...string) {
+		t.Helper()
+		got := route(first.ID, turn)
+		if got.Status != taskStatusFailed || !strings.Contains(got.Fix, "--request-id") || !slices.Equal(got.SessionIDs, []string{string(holder)}) {
+			t.Errorf("%s: %s = %s %v (fix %q), want failed [%s] with a new --request-id", step, turn, got.Status, got.SessionIDs, got.Fix, holder)
+		}
+		for _, part := range reasons {
+			if !strings.Contains(got.Reason, part) {
+				t.Errorf("%s: %s reason %q, want it to name %q", step, turn, got.Reason, part)
+			}
+		}
+	}
+	const cutOff = "controller ended before the turn completed"
+	var second domain.SessionRecord
+	steps := []func(){
+		func() {
+			// What a restart does to the orchestrator it replaces.
+			must(store.CloseRetiredController(ctx, first.ID, time.Now()))
+			update(first, func(rec *domain.SessionRecord) { rec.IsTerminated = true })
+			handedOn("restarting", first.ID, first.ID, taskStatusRunning, string(worker.ID), "queued")
+			want("restarting", first.ID, "done-goal", taskStatusDone, "done-goal", first.ID)
+			failed("restarting", "running-goal", first.ID, cutOff)
+			want("restarting", first.ID, "queued-goal", taskStatusQueued, "queued-goal", first.ID)
+		},
+		func() {
+			second = orchestrator(start.Add(time.Minute))
+			send(second, "later-goal", start.Add(2*time.Minute))
+			settle("later-goal", domain.TurnStateCompleted, "")
+			// A goal that ended does not read starting again while the new one starts.
+			want("still starting", second.ID, "done-goal", taskStatusDone, "done-goal", second.ID)
+			if got := route(second.ID, "queued-goal"); got.Status != taskStatusStarting {
+				t.Errorf("waiting goal while the new orchestrator starts = %s (%s), want starting", got.Status, got.Reason)
+			}
+			ready(second)
+			want("restarted", first.ID, "done-goal", taskStatusDone, "done-goal", second.ID)
+			failed("restarted", "running-goal", second.ID, "restarted", cutOff)
+			want("restarted", first.ID, "queued-goal", taskStatusQueued, "queued-goal", second.ID)
+			failed("restarted", "failed-goal", second.ID, "restarted", "provider gave up")
+			// "latest" of the ended session never answers for another goal.
+			if got := route(first.ID, ""); got.TurnID != "" || !slices.Equal(got.SessionIDs, []string{string(first.ID)}) {
+				t.Errorf("latest of the ended session = %s %q %v (%s), want only that session", got.Status, got.TurnID, got.SessionIDs, got.Reason)
+			}
+			handedOn("restarted", first.ID, second.ID, taskStatusRunning, string(worker.ID), "queued")
+			handedOn("restarted, by the new id", second.ID, second.ID, taskStatusRunning, string(worker.ID), "queued")
+			// The id `ao task start --request-id` answers with afterwards.
+			want("restarted", second.ID, "queued-goal", taskStatusQueued, "queued-goal", second.ID)
+			if got := route(first.ID, "no-such-goal"); got.Status != taskStatusFailed || !strings.Contains(got.Reason, "no-such-goal is not in") || got.Fix != "" {
+				t.Errorf("unknown goal = %s (%s), want failed as not in the history", got.Status, got.Reason)
+			}
+		},
+		func() {
+			begin("queued-goal", start.Add(3*time.Minute))
+			output("queued-goal", "write-notes", domain.ActivityKindCommand, domain.ActivityStatusCompleted, `{}`, start.Add(3*time.Minute))
+			output("queued-goal", "may-i", domain.ActivityKindApproval, domain.ActivityStatusPending, `{}`, start.Add(3*time.Minute))
+			want("picked up", first.ID, "queued-goal", taskStatusNeedsInput, "queued-goal", second.ID)
+			output("queued-goal", "may-i", domain.ActivityKindApproval, domain.ActivityStatusResolved, `{}`, start.Add(3*time.Minute))
+			want("picked up", first.ID, "queued-goal", taskStatusRunning, "queued-goal", second.ID)
+		},
+		func() {
+			must(store.AppendAssistantDelta(ctx, conv.ID, "answer", "provider-queued-goal", "notes written", "message-answer", start.Add(3*time.Minute)))
+			settle("queued-goal", domain.TurnStateCompleted, "")
+		},
+	}
+	deps := fakeClockDeps()
+	sleep := deps.Sleep
+	deps.Sleep = func(d time.Duration) {
+		sleep(d)
+		if len(steps) > 0 {
+			step := steps[0]
+			steps = steps[1:]
+			step()
+		}
+	}
+	id := string(first.ID) + ":queued-goal"
+	out, _, err := executeCLI(t, deps, "task", "wait", id, "--until", "done", "--json")
+	var res map[string]any
+	must(json.Unmarshal([]byte(out), &res))
+	if err != nil || res["status"] != taskStatusDone || res["taskId"] != id || res["reply"] != "notes written" || len(steps) != 0 {
+		t.Fatalf("wait open across the restart = %v (%v), %d steps left", res, err, len(steps))
+	}
+	settle("work", domain.TurnStateCompleted, "")
+	_, err = store.RemoveBacklogTask(ctx, "queued-task", time.Now())
+	must(err)
+	handedOn("workers finished", first.ID, second.ID, taskStatusDone)
 }
 
 // A task id whose turn is not in the session fails at once as not found,
