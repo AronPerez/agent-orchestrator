@@ -58,6 +58,7 @@ function useRemoteLinkSource(hostId: string): SessionLinkSource {
 	};
 }
 
+// Its computer must not change while mounted (different hooks per source): key the component by it.
 export function useSessionLinkSource(sourceHostId?: string, sourceKind?: "cloud"): SessionLinkSource {
 	const remoteHostId = sourceHostId && sourceHostId !== LOCAL_HOST ? sourceHostId : undefined;
 	const useSource = remoteHostId ? useRemoteLinkSource : sourceKind === "cloud" ? useCloudLinkSource : useLocalLinkSource;
