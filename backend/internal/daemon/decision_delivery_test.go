@@ -86,8 +86,12 @@ func (s *heldDecisionSessions) DeliverDecisionAnswer(_ context.Context, id domai
 	return nil
 }
 
-func (s *heldDecisionSessions) DecisionAnswerHeld(ctx context.Context, id domain.SessionID) bool {
-	return ctx.Err() == nil && s.held[id]
+func (s *heldDecisionSessions) DecisionAnswerHeld(ctx context.Context, id domain.SessionID) (bool, error) {
+	return ctx.Err() == nil && s.held[id], nil
+}
+
+func (*heldDecisionSessions) DecisionAnswerUnsent(ctx context.Context, _ domain.SessionID, _, _ string) (bool, error) {
+	return ctx.Err() == nil, nil
 }
 
 func TestDecisionMessengerCountsARefusalAsBusyOnlyWhileAnOperationHoldsTheSession(t *testing.T) {
@@ -250,12 +254,16 @@ func TestAnswerForAHeldSessionReachesOneRecipientOnce(t *testing.T) {
 
 type ownerThroughManager struct {
 	*sessionmanager.Manager
-	owner domain.SessionID
-	sent  *[]domain.SessionID
+	owner   domain.SessionID
+	sent    *[]domain.SessionID
+	refusal error
 }
 
 func (s ownerThroughManager) DeliverDecisionAnswer(ctx context.Context, id domain.SessionID, message, deliveryID string, at time.Time) error {
 	if id == s.owner {
+		if s.refusal != nil {
+			return s.refusal
+		}
 		return s.Manager.DeliverDecisionAnswer(ctx, id, message, deliveryID, at)
 	}
 	*s.sent = append(*s.sent, id)
@@ -268,10 +276,12 @@ func (unstoppableChat) StopChat(context.Context, domain.SessionID) error {
 	return errors.New("host remains alive")
 }
 
+var errUnreadableTransition = errors.New("read failed")
+
 type unreadableTransitions struct{ *sqlite.Store }
 
 func (unreadableTransitions) GetActiveSessionInterfaceTransition(context.Context, domain.SessionID) (domain.SessionInterfaceTransition, bool, error) {
-	return domain.SessionInterfaceTransition{}, false, errors.New("read failed")
+	return domain.SessionInterfaceTransition{}, false, errUnreadableTransition
 }
 
 func quarantineSession(t *testing.T, store *sqlite.Store, id domain.SessionID) {
@@ -324,6 +334,55 @@ func TestAnswerForAQuarantinedSessionReachesTheOrchestrator(t *testing.T) {
 	}
 }
 
+func TestATimeoutIsBusyOnlyWhenNothingWasSentUnderTheDeliveryID(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		recorded domain.TurnState
+		handed   bool
+		busy     bool
+	}{
+		{name: "nothing recorded", busy: true},
+		{name: "recorded and failed before the provider", recorded: domain.TurnStateFailed, busy: true},
+		{name: "recorded and handed to the provider", recorded: domain.TurnStateFailed, handed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, now := context.Background(), time.Now().UTC()
+			d := newAnsweredDecision(t, domain.ActivityIdle)
+			quarantineSession(t, d.store, d.owner.ID)
+			conversation, err := d.store.CreateConversation(ctx, "conversation-1", domain.ConversationScopeSession, "shop", d.owner.ID, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.recorded != "" {
+				if _, err := d.store.AppendUserMessage(ctx, conversation.ID, d.owner.ID, "generation-1", domain.ConversationMessage{
+					ID: "message-1", Text: "hello", Origin: domain.MessageOriginAutomation, AuthoredByUser: true, ClientMessageID: "decision:dent-1",
+				}, "turn-1", now); err != nil {
+					t.Fatal(err)
+				}
+				if tc.handed {
+					if err := d.store.MarkTurnDispatching(ctx, "turn-1"); err != nil {
+						t.Fatal(err)
+					}
+					if err := d.store.MarkTurnProviderDeliveryAttempted(ctx, "turn-1"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := d.store.SettleTurnByID(ctx, "turn-1", tc.recorded, "send turn failed", now); err != nil {
+					t.Fatal(err)
+				}
+			}
+			sessions := ownerThroughManager{
+				Manager: sessionmanager.New(sessionmanager.Deps{Store: d.store, Logger: slog.New(slog.DiscardHandler), Chat: d.chat()}),
+				owner:   d.owner.ID, refusal: fmt.Errorf("send turn: %w", context.DeadlineExceeded),
+			}
+			err = decisionMessenger{sessions: sessions}.DeliverAsPerson(ctx, d.owner.ID, "hello", "dent-1", now)
+			if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, decisionsvc.ErrSessionBusy) != tc.busy {
+				t.Fatalf("DeliverAsPerson() = %v, want busy=%v wrapping the timeout", err, tc.busy)
+			}
+		})
+	}
+}
+
 func TestARefusalIsNotBusyWithoutAReadableOperation(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -341,8 +400,8 @@ func TestARefusalIsNotBusyWithoutAReadableOperation(t *testing.T) {
 			}
 			messenger := decisionMessenger{sessions: sessionmanager.New(deps)}
 			err := messenger.DeliverAsPerson(context.Background(), d.owner.ID, "hello", "dent-1", time.Now())
-			if !errors.Is(err, chatsvc.ErrNoController) || errors.Is(err, decisionsvc.ErrSessionBusy) {
-				t.Fatalf("DeliverAsPerson() = %v, want the chat refusal and not busy", err)
+			if !errors.Is(err, chatsvc.ErrNoController) || errors.Is(err, decisionsvc.ErrSessionBusy) || errors.Is(err, errUnreadableTransition) != tc.unreadable {
+				t.Fatalf("DeliverAsPerson() = %v, want the chat refusal, not busy, keeping any read error", err)
 			}
 		})
 	}
