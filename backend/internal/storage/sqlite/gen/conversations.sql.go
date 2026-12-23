@@ -585,6 +585,27 @@ func (q *Queries) CancelQueuedConversationTurns(ctx context.Context, arg CancelQ
 	return items, nil
 }
 
+const carryOpenReviewTurns = `-- name: CarryOpenReviewTurns :exec
+UPDATE conversation_turns
+SET controller_generation = ?1
+WHERE conversation_turns.conversation_id IN (
+      SELECT conversations.id FROM conversations WHERE conversations.review_id = ?2
+  )
+  AND conversation_turns.handled_by_review_id = ?2
+  AND conversation_turns.state IN ('queued', 'running')
+`
+
+type CarryOpenReviewTurnsParams struct {
+	Generation string
+	ReviewID   sql.NullString
+}
+
+// A reconnected reviewer is still doing its open turns, so they settle under its new generation.
+func (q *Queries) CarryOpenReviewTurns(ctx context.Context, arg CarryOpenReviewTurnsParams) error {
+	_, err := q.db.ExecContext(ctx, carryOpenReviewTurns, arg.Generation, arg.ReviewID)
+	return err
+}
+
 const completeQueuedConversationBatchMember = `-- name: CompleteQueuedConversationBatchMember :execrows
 UPDATE conversation_turns
 SET state = 'completed',
@@ -2144,6 +2165,42 @@ func (q *Queries) ListPendingInteractions(ctx context.Context, sessionID *domain
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listReviewTurnIDsByGeneration = `-- name: ListReviewTurnIDsByGeneration :many
+SELECT conversation_turns.id FROM conversation_turns
+WHERE conversation_turns.conversation_id = ?1
+  AND conversation_turns.handled_by_review_id = ?2
+  AND conversation_turns.controller_generation = ?3
+`
+
+type ListReviewTurnIDsByGenerationParams struct {
+	ConversationID string
+	ReviewID       sql.NullString
+	Generation     string
+}
+
+func (q *Queries) ListReviewTurnIDsByGeneration(ctx context.Context, arg ListReviewTurnIDsByGenerationParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listReviewTurnIDsByGeneration, arg.ConversationID, arg.ReviewID, arg.Generation)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err

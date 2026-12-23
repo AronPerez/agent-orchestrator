@@ -128,7 +128,7 @@ func (b reviewPassBridge) PreflightReviewChat(ctx context.Context, harness domai
 	return b.svc.PreflightReviewChat(ctx, harness, workspace)
 }
 
-func (b reviewPassBridge) StartReviewChat(ctx context.Context, cfg reviewcore.ReviewerChatStart) (string, error) {
+func (b reviewPassBridge) RestoreReviewChat(ctx context.Context, cfg reviewcore.ReviewerChatStart) (string, error) {
 	started, err := b.svc.StartChat(ctx, chatsvc.StartConfig{
 		Owner: domain.ReviewConversationOwner(cfg.ReviewID), SessionID: cfg.WorkerID, ProjectID: cfg.ProjectID,
 		Kind: domain.KindWorker, Harness: cfg.Harness, DataDir: cfg.DataDir, WorkspacePath: cfg.WorkspacePath,
@@ -137,7 +137,15 @@ func (b reviewPassBridge) StartReviewChat(ctx context.Context, cfg reviewcore.Re
 	if err != nil {
 		return "", err
 	}
-	return started.ProviderConversationID, b.SendReviewChat(ctx, cfg.ReviewID, cfg.Prompt, cfg.BatchID)
+	return started.ProviderConversationID, nil
+}
+
+func (b reviewPassBridge) StartReviewChat(ctx context.Context, cfg reviewcore.ReviewerChatStart) (string, error) {
+	providerID, err := b.RestoreReviewChat(ctx, cfg)
+	if err != nil {
+		return "", err
+	}
+	return providerID, b.SendReviewChat(ctx, cfg.ReviewID, cfg.Prompt, cfg.BatchID)
 }
 
 func (b reviewPassBridge) SendReviewChat(ctx context.Context, reviewID, message, batchID string) error {
@@ -188,7 +196,20 @@ type reviewPassFixture struct {
 	// deferred makes the reviewer's agent prepare a send and start it separately,
 	// as an ACP agent does.
 	deferred bool
+	// hostSurvives keeps the reviewer's provider process running across a daemon restart.
+	hostSurvives bool
+	ids          atomic.Uint64
+	dataDir      string
 }
+
+type hostedReviewConversation struct {
+	interruptingReviewConversation
+	survives, reconnected bool
+}
+
+func (c hostedReviewConversation) PreservesProviderOnClose() bool { return c.survives }
+
+func (c hostedReviewConversation) ReconnectedLive() bool { return c.reconnected }
 
 type deferredReviewConversation struct{ interruptingReviewConversation }
 
@@ -212,14 +233,25 @@ func newReviewPassFixture(t *testing.T) *reviewPassFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &reviewPassFixture{t: t, store: st, worker: worker.ID, prs: &reviewPassPRs{}}
+	f := &reviewPassFixture{t: t, store: st, worker: worker.ID, prs: &reviewPassPRs{}, dataDir: t.TempDir()}
 	f.prs.add(1)
-	start := func() (ports.ChatConversation, error) {
+	f.connect()
+	t.Cleanup(func() { f.chat.StopAll(context.Background()) })
+	return f
+}
+
+// connect gives the fixture the Chat service and review engine one daemon has.
+func (f *reviewPassFixture) connect() {
+	st := f.store
+	start := func(resumed string) (ports.ChatConversation, error) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		provider := newFakeConversation()
 		number := len(f.providers) + 1
 		provider.providerConversationID = fmt.Sprintf("review-thread-%d", number)
+		if resumed != "" {
+			provider.providerConversationID = resumed
+		}
 		provider.turnSeq = number * 100
 		provider.onSend = func(turn string) {
 			provider.emit(ports.ChatEvent{Kind: ports.ChatEventTurnStarted, ProviderTurnID: turn})
@@ -229,21 +261,43 @@ func newReviewPassFixture(t *testing.T) *reviewPassFixture {
 			provider.onSend = nil
 			return deferredReviewConversation{interruptingReviewConversation{provider}}, nil
 		}
-		return interruptingReviewConversation{provider}, nil
+		return hostedReviewConversation{interruptingReviewConversation: interruptingReviewConversation{provider},
+			survives: f.hostSurvives, reconnected: f.hostSurvives && resumed != ""}, nil
 	}
-	var ids atomic.Uint64
 	f.chat = chatsvc.New(chatsvc.Options{Store: st, Sessions: st, Reader: fullSnapshotReader(st), Log: slog.New(slog.DiscardHandler),
-		NewID: func() string { return fmt.Sprintf("review-pass-%d", ids.Add(1)) },
+		NewID: func() string { return fmt.Sprintf("review-pass-%d", f.ids.Add(1)) },
 		Drivers: fakeRegistry{driver: fakeDriver{
-			start:  func(ports.ChatStartConfig) (ports.ChatConversation, error) { return start() },
-			resume: func(ports.ChatResumeConfig) (ports.ChatConversation, error) { return start() },
+			start: func(ports.ChatStartConfig) (ports.ChatConversation, error) { return start("") },
+			resume: func(cfg ports.ChatResumeConfig) (ports.ChatConversation, error) {
+				return start(cfg.ProviderConversationID)
+			},
 		}}})
-	t.Cleanup(func() { f.chat.StopAll(context.Background()) })
 	bridge := reviewPassBridge{reviewerCancelBridge{svc: f.chat}}
-	launcher := reviewcore.NewLauncher(chatOnlyReviewers{}, nil, t.TempDir(), reviewcore.WithReviewerChat(bridge))
+	launcher := reviewcore.NewLauncher(chatOnlyReviewers{}, nil, f.dataDir, reviewcore.WithReviewerChat(bridge))
 	f.engine = reviewcore.New(reviewcore.Deps{Store: st, Sessions: st, PRs: f.prs, Launcher: launcher})
 	f.reviews = reviewsvc.New(f.engine, st)
-	return f
+}
+
+// restartDaemon boots the next daemon through reviewer recovery and its first observations.
+func (f *reviewPassFixture) restartDaemon(quit bool) {
+	f.t.Helper()
+	ctx := context.Background()
+	if quit {
+		if err := f.chat.TerminateAll(ctx); err != nil {
+			f.t.Fatal(err)
+		}
+	} else {
+		f.chat.StopAll(ctx)
+	}
+	f.connect()
+	if err := f.engine.RecoverChatReviewers(ctx); err != nil {
+		f.t.Fatal(err)
+	}
+	for _, boot := range []bool{true, false} {
+		if err := f.engine.ApplyReviewerObservations(ctx, ports.ReviewerObservationPass{Boot: boot}); err != nil {
+			f.t.Fatal(err)
+		}
+	}
 }
 
 func (f *reviewPassFixture) provider(i int) *fakeConversation {
@@ -770,4 +824,71 @@ func TestSharedWorkerChatTurnLeavesReviewPassesRunning(t *testing.T) {
 	f.awaitConversationTurns(conversationID, domain.TurnStateCompleted, domain.TurnStateCompleted)
 	f.wantRun(leader.ID, domain.ReviewRunRunning, "")
 	f.wantRun(folded.ID, domain.ReviewRunRunning, "")
+}
+
+// A new reviewer process is never sent the last one's tasks, so no verdict can follow.
+func TestRestartedReviewerFailsThePassesItsLastProcessHad(t *testing.T) {
+	for _, tc := range []struct {
+		name                               string
+		quit, reconnectFirst, submitLeader bool
+	}{
+		{name: "daemon and provider killed"},
+		{name: "desktop quit", quit: true},
+		{name: "provider killed after a reconnect", reconnectFirst: true},
+		{name: "one verdict already given", submitLeader: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newReviewPassFixture(t)
+			// A killed daemon leaves its turns open; a quit fails them on the way out.
+			f.hostSurvives = !tc.quit
+			first := f.trigger(reviewcore.TriggerOptions{Source: domain.ReviewTriggerAuto})
+			f.awaitTurns(domain.TurnStateRunning)
+			second := f.queueSecondPass()
+			if tc.reconnectFirst {
+				f.restartDaemon(false)
+			}
+			if tc.submitLeader {
+				f.submit(first.Run.ID)
+			}
+			f.hostSurvives = false
+			f.restartDaemon(tc.quit)
+			f.awaitTurns(domain.TurnStateFailed, domain.TurnStateFailed)
+			if tc.submitLeader {
+				f.wantRun(first.Run.ID, domain.ReviewRunCompleted, "")
+			} else {
+				f.wantRun(first.Run.ID, domain.ReviewRunFailed, domain.ReviewFailureTurnEndedWithoutSubmit)
+			}
+			f.wantRun(second.ID, domain.ReviewRunFailed, domain.ReviewFailureTurnEndedWithoutSubmit)
+
+			f.prs.add(3)
+			later := f.trigger(reviewcore.TriggerOptions{Source: domain.ReviewTriggerManual}).CreatedRuns
+			f.awaitTurns(domain.TurnStateFailed, domain.TurnStateFailed, domain.TurnStateRunning)
+			for _, run := range later {
+				f.wantRun(run.ID, domain.ReviewRunRunning, "")
+				f.submit(run.ID)
+				f.wantRun(run.ID, domain.ReviewRunCompleted, "")
+			}
+		})
+	}
+}
+
+// A reconnected reviewer is still doing its task, and its turns still settle its passes.
+func TestReconnectedReviewerSettlesItsPasses(t *testing.T) {
+	f := newReviewPassFixture(t)
+	f.hostSurvives = true
+	first := f.trigger(reviewcore.TriggerOptions{Source: domain.ReviewTriggerAuto})
+	f.awaitTurns(domain.TurnStateRunning)
+	second := f.queueSecondPass()
+	f.restartDaemon(false)
+	f.awaitTurns(domain.TurnStateRunning, domain.TurnStateQueued)
+	f.wantRun(first.Run.ID, domain.ReviewRunRunning, "")
+	f.wantRun(second.ID, domain.ReviewRunRunning, "")
+
+	f.finishTurn(1, "provider-turn-101", domain.TurnStateCompleted)
+	f.awaitTurns(domain.TurnStateCompleted, domain.TurnStateRunning)
+	f.wantRun(first.Run.ID, domain.ReviewRunFailed, domain.ReviewFailureTurnEndedWithoutSubmit)
+	f.wantRun(second.ID, domain.ReviewRunRunning, "")
+	f.finishTurn(1, "provider-turn-201", domain.TurnStateCompleted)
+	f.awaitTurns(domain.TurnStateCompleted, domain.TurnStateCompleted)
+	f.wantRun(second.ID, domain.ReviewRunFailed, domain.ReviewFailureTurnEndedWithoutSubmit)
 }

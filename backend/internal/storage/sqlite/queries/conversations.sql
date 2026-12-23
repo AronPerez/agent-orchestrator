@@ -1048,6 +1048,22 @@ WHERE conversation_turns.conversation_id = sqlc.arg(conversation_id)
   AND conversation_turns.handled_by_review_id = sqlc.arg(review_id)
   AND conversation_turns.state IN ('queued', 'running');
 
+-- name: ListReviewTurnIDsByGeneration :many
+SELECT conversation_turns.id FROM conversation_turns
+WHERE conversation_turns.conversation_id = sqlc.arg(conversation_id)
+  AND conversation_turns.handled_by_review_id = sqlc.arg(review_id)
+  AND conversation_turns.controller_generation = sqlc.arg(generation);
+
+-- A reconnected reviewer is still doing its open turns, so they settle under its new generation.
+-- name: CarryOpenReviewTurns :exec
+UPDATE conversation_turns
+SET controller_generation = sqlc.arg(generation)
+WHERE conversation_turns.conversation_id IN (
+      SELECT conversations.id FROM conversations WHERE conversations.review_id = sqlc.arg(review_id)
+  )
+  AND conversation_turns.handled_by_review_id = sqlc.arg(review_id)
+  AND conversation_turns.state IN ('queued', 'running');
+
 -- The running turns visible on the active branch, in the same order as the
 -- snapshot. Interrupt uses this exact projection when in-memory turn tracking
 -- has lost what the UI is showing; nested provider turns mean more than one row

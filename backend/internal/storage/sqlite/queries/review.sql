@@ -363,7 +363,9 @@ WHERE status IN ('launching', 'running') AND batch_id != ''
     WHERE turn.id = sqlc.arg(turn_id)
       AND turn.state IN ('completed', 'recovered', 'failed', 'interrupted', 'cancelled')
       AND turn.handled_by_review_id = review_run.review_id
-      AND turn.controller_generation != '' AND turn.controller_generation = review.controller_generation
+      AND turn.controller_generation != ''
+      AND (turn.controller_generation = review.controller_generation
+        OR turn.controller_generation = CAST(sqlc.arg(replaced_generation) AS TEXT))
       AND review.interface_mode = 'chat'
       AND message.role = 'user' AND message.origin = 'daemon'
       AND message.client_message_id = 'review-batch:' || review_run.batch_id

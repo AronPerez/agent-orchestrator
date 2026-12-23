@@ -991,9 +991,18 @@ func (s *Service) startLocked(ctx context.Context, cfg StartConfig) (*Controller
 	}
 	conversationID := s.newID()
 	var conversation domain.ConversationRecord
+	// Opening a reviewer conversation blanks its generation, so read the one being replaced first.
+	replacedReviewGeneration := ""
 	if owner.Kind == domain.ConversationOwnerReview {
 		if cfg.ProviderHandoff != nil || owner.ID == "" {
 			return nil, errors.New("reviewer chat does not support provider handoff")
+		}
+		if reviewStore, ok := s.store.(reviewerConversationStore); ok {
+			review, _, readErr := reviewStore.GetReviewByID(ctx, owner.ID)
+			if readErr != nil {
+				return nil, errors.Errorf("read reviewer Chat owner: %w", readErr)
+			}
+			replacedReviewGeneration = review.ControllerGeneration
 		}
 		conversation, err = s.store.CreateReviewConversation(ctx, conversationID, owner.ID, cfg.ProjectID, cfg.SessionID, now)
 	} else if cfg.ProviderHandoff != nil {
@@ -1444,7 +1453,7 @@ func (s *Service) startLocked(ctx context.Context, cfg StartConfig) (*Controller
 				return nil, errors.Errorf("read reviewer Chat owner before start: %w", readErr)
 			}
 			if found {
-				if _, cleanupErr := s.store.CleanupOwnedReviewControllerWork(ctx, owner.ID, conversation.ID, review.ControllerGeneration, s.now()); cleanupErr != nil {
+				if cleanupErr := s.store.CleanupRestartedReviewControllerWork(ctx, owner.ID, conversation.ID, review.ControllerGeneration, replacedReviewGeneration, s.now()); cleanupErr != nil {
 					_ = cleanupUnpublishedConversation(conv, cfg.ProviderConversationID == "")
 					return nil, errors.Errorf("settle previous reviewer Chat work: %w", cleanupErr)
 				}
@@ -1469,7 +1478,11 @@ func (s *Service) startLocked(ctx context.Context, cfg StartConfig) (*Controller
 	}
 	if providerBoundaryID == "" {
 		if owner.Kind == domain.ConversationOwnerReview {
-			claimed, claimErr := s.store.ClaimReviewChatController(ctx, owner.ID, conv.ProviderConversationID(), generation, s.now())
+			claim := s.store.ClaimReviewChatController
+			if liveReconnect {
+				claim = s.store.ClaimLiveReviewChatController
+			}
+			claimed, claimErr := claim(ctx, owner.ID, conv.ProviderConversationID(), generation, s.now())
 			if claimErr != nil || !claimed {
 				_ = cleanupUnpublishedConversation(conv, cfg.ProviderConversationID == "")
 				if claimErr != nil {
