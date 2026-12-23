@@ -603,7 +603,8 @@ func hookConversationFacts(agent domain.AgentHarness, event string, payload []by
 var claudePastedContentTag = regexp.MustCompile(`\n*(?:<pasted_content id="([A-Za-z0-9_-]+)">|</pasted_content(?: id="([A-Za-z0-9_-]+)")?>|(<pasted_content>))\n*`)
 
 // Paste blocks can split an envelope anywhere, including its id. Remove paired
-// Claude wrappers, allowing literal unmatched tags only inside a recognized report.
+// Claude wrappers, allowing literal unmatched tags only inside a recognized report
+// or a whole session delivery.
 func normalizeClaudePastedPrompt(prompt string) string {
 	tags := claudePastedContentTag.FindAllStringSubmatchIndex(prompt, -1)
 	if len(tags) == 0 {
@@ -625,12 +626,16 @@ func normalizeClaudePastedPrompt(prompt string) string {
 	value := strings.TrimSpace(stripped)
 	_, end := reportPrefixFacts(value)
 	inBody := make([]bool, len(tags))
+	bodyStart, bodyEnd := 0, 0
 	if end != 0 {
-		bodyStart := 0
 		if strings.HasPrefix(value, `<ao-report-delivery id="`) {
 			bodyStart = strings.Index(value, `">`) + len(`">`)
 		}
-		bodyEnd := strings.LastIndex(value[:end], `<ao-report-delivery-end id="`)
+		bodyEnd = strings.LastIndex(value[:end], `<ao-report-delivery-end id="`)
+	} else if _, from, to, ok := wholeSessionDelivery(value); ok {
+		bodyStart, bodyEnd, end = from, to, len(value)
+	}
+	if end != 0 {
 		leading := strings.Index(stripped, value)
 		for i, offset := range offsets {
 			inBody[i] = offset-leading >= bodyStart && offset-leading <= bodyEnd
@@ -711,8 +716,9 @@ func normalizeClaudePastedPrompt(prompt string) string {
 	normalized.WriteString(prompt[start:])
 	value = strings.TrimSpace(normalized.String())
 	if unmatched {
+		_, _, _, whole := wholeSessionDelivery(value)
 		_, end := reportPrefixFacts(value)
-		if end == 0 || strings.Contains(value[end:], "<pasted_content") || strings.Contains(value[end:], "</pasted_content") {
+		if !whole && (end == 0 || strings.Contains(value[end:], "<pasted_content") || strings.Contains(value[end:], "</pasted_content")) {
 			return prompt
 		}
 	}
@@ -734,6 +740,10 @@ func aoCoordinationFacts(value string) (string, bool) {
 	// recovery turn id. A trailing human instruction remains the turn's request.
 	if id, end := reportPrefixFacts(value); end != 0 {
 		return id, strings.TrimSpace(value[end:]) == ""
+	}
+	// Paste markup inside a whole session delivery is what the sender wrote.
+	if id, _, _, ok := wholeSessionDelivery(value); ok {
+		return id, true
 	}
 	// Only Claude's validated wrappers were removed above. Other harnesses and
 	// malformed wrappers must not gain the domain parser's tolerant PTY path.
