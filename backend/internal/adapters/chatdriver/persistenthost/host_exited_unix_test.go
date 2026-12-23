@@ -247,10 +247,19 @@ func TestStoppingAKilledHostWaitsForWhatItsAgentLeftBehind(t *testing.T) {
 // A number the kernel gave out again names somebody else's process group.
 func TestStoppingAKilledHostNeverSignalsAReusedPID(t *testing.T) {
 	cfg, d, _, _ := startOrphanableHost(t, `echo $$ >"$1"; exec sleep 600`)
-	stranger := exec.Command("sleep", "600")
-	stranger.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := stranger.Start(); err != nil {
-		t.Fatal(err)
+	var stranger *exec.Cmd
+	for {
+		stranger = exec.Command("sleep", "600")
+		stranger.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		if err := stranger.Start(); err != nil {
+			t.Fatal(err)
+		}
+		// Linux records starts in 10 ms steps: one equal to the agent's would pass for it.
+		if d.ProviderStart == "" || providerStartRecord(stranger.Process.Pid) != d.ProviderStart {
+			break
+		}
+		_ = stranger.Process.Kill()
+		_ = stranger.Wait()
 	}
 	t.Cleanup(func() { _ = stranger.Process.Kill(); _ = stranger.Wait() })
 	killHost(t, d.PID)
