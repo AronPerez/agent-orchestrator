@@ -1037,7 +1037,12 @@ const CommandPaletteBody = memo(function CommandPaletteBody({
 				case "/usage":
 				case "/automations":
 				case "/artifacts":
+				case "/fleet":
+				case "/backlog":
 					void navigate({ to: target.to });
+					break;
+				case "/decisions":
+					void navigate({ to: "/decisions", search: { view: "auto" } });
 					break;
 				case "/settings":
 					// Modal — do not route to /settings (that legacy path redirects home).
