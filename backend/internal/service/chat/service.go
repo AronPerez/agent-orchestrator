@@ -764,7 +764,7 @@ func (s *Service) startLocked(ctx context.Context, cfg StartConfig) (*Controller
 		cfg.Permissions = fixedPermissions
 	}
 	// A V2 orchestrator coordinates workers; the code and its edits are theirs.
-	// It writes only its artifacts and runs only ao and read-only shell commands.
+	// It may not change a repo or publish; other tools and commands run (localshell.Policy).
 	writesOnlyArtifacts, err := s.orchestratorWritesOnlyArtifacts(ctx, cfg)
 	if err != nil {
 		return nil, err
@@ -1967,6 +1967,7 @@ func (s *Service) Send(
 		msg.Text = reports.AppendToUserMessage(msg.Text)
 	}
 	msg.Text = reportsvc.AppendNoteToUserMessage(msg.Text, orchestratorNote)
+	msg.Text = reportsvc.AppendNoteToUserMessage(msg.Text, msg.AgentNote)
 	var turn domain.ConversationTurn
 	if record.ProvisionState.IsProvisioning() || record.HibernatedAt != nil || behindAccountMove {
 		// Keep messages on the durable queue until provisioning finishes so a
