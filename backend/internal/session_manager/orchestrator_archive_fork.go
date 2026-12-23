@@ -14,11 +14,13 @@ type unsentGoalStore interface {
 }
 
 // dropUnsentGoals fails what an archived orchestrator never received, which a retired controller can no longer do.
+// It runs even when the request is gone, and writes only while no controller has claimed the retired session.
 func (m *Manager) dropUnsentGoals(ctx context.Context, rec domain.SessionRecord) error {
 	st, ok := m.store.(unsentGoalStore)
-	if !ok || rec.Metadata.ControllerGeneration != "" || rec.ProvisionState.WithDefault() != domain.SessionProvisionReady {
+	if !ok || rec.ProvisionState.WithDefault() != domain.SessionProvisionReady {
 		return nil
 	}
+	ctx = context.WithoutCancel(ctx)
 	conversation, err := st.ConversationForSession(ctx, rec.ID)
 	if errors.Is(err, domain.ErrNoConversation) {
 		return nil
@@ -31,15 +33,11 @@ func (m *Manager) dropUnsentGoals(ctx context.Context, rec domain.SessionRecord)
 }
 
 // passExitedHost goes on past a gone host. No stop was confirmed, so none is recorded.
-func (m *Manager) passExitedHost(ctx context.Context, rec domain.SessionRecord, hostPID int, cause error, archiving bool, retire func() error) error {
+func (m *Manager) passExitedHost(ctx context.Context, rec domain.SessionRecord, hostPID int, cause error, archiving bool) error {
 	m.logger.Warn("chat host was killed and its agent is gone; stopping the orchestrator",
 		"sessionID", rec.ID, "hostPid", hostPID, "error", cause)
 	if !archiving {
 		return nil
 	}
-	if err := retire(); err != nil {
-		return err
-	}
-	rec.Metadata.ControllerGeneration = ""
 	return m.dropUnsentGoals(ctx, rec)
 }

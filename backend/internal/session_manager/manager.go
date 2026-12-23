@@ -5073,20 +5073,14 @@ func (m *Manager) stopRetiredChat(ctx context.Context, rec domain.SessionRecord,
 	if m.chat == nil || domain.NormalizeSessionMode(rec.Mode) != domain.SessionModeChat {
 		return nil
 	}
-	// Recorded while the controller is still current, so a replacement that fails
-	// later leaves the old orchestrator reading exited, not working.
-	retire := func() error {
-		if err := m.recordAgentExited(ctx, rec); err != nil {
-			return err
-		}
-		if st, ok := m.store.(orchestratorTurnStore); ok {
-			return st.CloseRetiredController(ctx, rec.ID, m.clock())
-		}
-		return nil
+	// Retired before the stop: the stop ends the agent's event stream, and that fails
+	// the queue of a controller that is still current, even when the stop is refused.
+	// The exit is recorded first, so the old orchestrator reads exited, not working.
+	if err := m.recordAgentExited(ctx, rec); err != nil {
+		return err
 	}
-	// An archive that succeeds drops unsent goals, so it retires only when refused.
-	if !archiving {
-		if err := retire(); err != nil {
+	if st, ok := m.store.(orchestratorTurnStore); ok {
+		if err := st.CloseRetiredController(ctx, rec.ID, m.clock()); err != nil {
 			return err
 		}
 	}
@@ -5103,14 +5097,10 @@ func (m *Manager) stopRetiredChat(ctx context.Context, rec domain.SessionRecord,
 		err = context.DeadlineExceeded
 	}
 	if pid, gone := persistenthost.OnlyHostExited(err); gone {
-		return m.passExitedHost(ctx, rec, pid, err, archiving, retire)
+		return m.passExitedHost(ctx, rec, pid, err, archiving)
 	}
 	if err != nil {
-		err = errors.Errorf("controller stop unconfirmed: %w: %w", ports.ErrChatRecoveryInconclusive, err)
-		if archiving {
-			err = errors.Join(err, retire())
-		}
-		return err
+		return errors.Errorf("controller stop unconfirmed: %w: %w", ports.ErrChatRecoveryInconclusive, err)
 	}
 	err = m.recordTicketStoppedController(context.WithoutCancel(ctx), rec)
 	if err == nil && archiving {

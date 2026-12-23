@@ -799,3 +799,244 @@ func (l *orchestratorRestartLab) requireAgentStopped() {
 		l.t.Error("the replaced orchestrator's agent was left running")
 	}
 }
+
+// hungAgentLauncher ends the agent's event stream and then fails, as a stop does
+// when the agent's process goes on running.
+type hungAgentLauncher struct{ realQueueDrainLauncher }
+
+func (l hungAgentLauncher) StopChat(ctx context.Context, id domain.SessionID) error {
+	return errors.Join(l.realQueueDrainLauncher.StopChat(ctx, id), errors.New("agent process did not exit"))
+}
+
+// leavingPersonLauncher cancels the archive request while the agent stops.
+type leavingPersonLauncher struct {
+	realQueueDrainLauncher
+	leave context.CancelFunc
+}
+
+func (l leavingPersonLauncher) StopChat(ctx context.Context, id domain.SessionID) error {
+	l.leave()
+	return l.realQueueDrainLauncher.StopChat(ctx, id)
+}
+
+type brokenArchiveStore struct {
+	*sqlite.Store
+	retireFails, dropFails bool
+}
+
+func (s *brokenArchiveStore) CloseRetiredController(ctx context.Context, id domain.SessionID, now time.Time) error {
+	if s.retireFails {
+		return errors.New("disk full")
+	}
+	return s.Store.CloseRetiredController(ctx, id, now)
+}
+
+func (s *brokenArchiveStore) CleanupOwnedControllerWork(ctx context.Context, id domain.SessionID, conversationID, generation string, keepHeldQueue bool, now time.Time) (bool, error) {
+	if s.dropFails {
+		return false, errors.New("disk full")
+	}
+	return s.Store.CleanupOwnedControllerWork(ctx, id, conversationID, generation, keepHeldQueue, now)
+}
+
+func (l *orchestratorRestartLab) launcher() realQueueDrainLauncher {
+	return realQueueDrainLauncher{integrationChatLauncher{service: l.chat}}
+}
+
+// sendPersonMessage queues a person's message behind the orchestrator's goals.
+func (l *orchestratorRestartLab) sendPersonMessage() string {
+	l.t.Helper()
+	turn, err := l.chat.Send(context.Background(), l.first.ID, ports.ChatUserMessage{
+		Text: "a person's message", ClientMessageID: "person", Origin: domain.MessageOriginHuman,
+	})
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	l.requireTurn("waiting", turn.ID, domain.TurnStateQueued, l.first.ID, "")
+	return turn.ID
+}
+
+func (l *orchestratorRestartLab) requireDropped(step string, person string) {
+	l.t.Helper()
+	rec, _, err := l.store.GetSession(context.Background(), l.first.ID)
+	if err != nil || !rec.IsTerminated {
+		l.t.Fatalf("%s: old orchestrator = terminated %v (%v), want ended", step, rec.IsTerminated, err)
+	}
+	for _, id := range []string{l.queued, person} {
+		l.requireTurn(step, id, domain.TurnStateFailed, l.first.ID, restartedTurnError)
+	}
+}
+
+// handedOver starts the next orchestrator, finishes every turn it is given and
+// returns what it was sent.
+func (l *orchestratorRestartLab) handedOver() []string {
+	l.t.Helper()
+	ctx := context.Background()
+	second := l.spawn()
+	if err := l.chat.DrainQueued(ctx, second.ID); err != nil {
+		l.t.Fatal(err)
+	}
+	agent := l.agents[len(l.agents)-1]
+	sent := func() []string {
+		agent.mu.Lock()
+		defer agent.mu.Unlock()
+		texts := make([]string, 0, len(agent.sent))
+		for _, message := range agent.sent {
+			texts = append(texts, message.Text)
+		}
+		return texts
+	}
+	for finished := 0; finished < len(sent()); finished++ {
+		running, err := l.store.ListVisibleRunningTurnProviderIDs(ctx, l.conversation)
+		if err != nil || len(running) != 1 {
+			l.t.Fatalf("running turns = %v (%v), want one", running, err)
+		}
+		agent.events <- ports.ChatEvent{
+			Kind: ports.ChatEventTurnCompleted, ProviderConversationID: agent.providerID,
+			ProviderTurnID: running[0], TurnState: domain.TurnStateCompleted,
+		}
+		// The next event is read only once this one, and the dispatch it starts, are done.
+		agent.events <- ports.ChatEvent{Kind: ports.ChatEventControllerState, ControllerState: ports.ChatControllerReady}
+		if err := l.chat.DrainQueued(ctx, second.ID); err != nil {
+			l.t.Fatal(err)
+		}
+	}
+	if len(l.agents) != 2 {
+		l.t.Fatalf("%d agents, want the old one and the new one", len(l.agents))
+	}
+	return sent()
+}
+
+// An archive that is refused after the agent's event stream has ended must keep
+// what waits behind the turn, for the next orchestrator or the next archive.
+func TestRefusedArchiveKeepsTheWaitingMessages(t *testing.T) {
+	ends := map[string]func(*Manager, context.Context, domain.SessionID) error{
+		"archive": func(m *Manager, ctx context.Context, id domain.SessionID) error {
+			_, err := m.RequestKill(ctx, id)
+			return err
+		},
+		"project removal": func(m *Manager, ctx context.Context, id domain.SessionID) error {
+			_, err := m.Kill(ctx, id)
+			return err
+		},
+	}
+	refused := func(t *testing.T, end string) (*orchestratorRestartLab, string) {
+		t.Helper()
+		lab := newOrchestratorRestartLab(t)
+		person := lab.sendPersonMessage()
+		lab.manager.chat = hungAgentLauncher{lab.launcher()}
+		if err := ends[end](lab.manager, context.Background(), lab.first.ID); !errors.Is(err, ports.ErrChatRecoveryInconclusive) {
+			t.Fatalf("%s = %v, want a refusal", end, err)
+		}
+		lab.requireAgentStopped()
+		lab.requireLeftAlone()
+		lab.requireActivitiesClosed("refused")
+		lab.requireTurn("refused", person, domain.TurnStateQueued, lab.first.ID, "")
+		lab.manager.chat = lab.launcher()
+		return lab, person
+	}
+
+	for end := range ends {
+		t.Run(end+", then restart", func(t *testing.T) {
+			lab, _ := refused(t, end)
+			if err := lab.manager.RetireForReplacement(context.Background(), lab.first.ID); err != nil {
+				t.Fatalf("restart: %v", err)
+			}
+			if got, want := lab.handedOver(), []string{"goal two", "a person's message"}; !slices.Equal(got, want) {
+				t.Errorf("new orchestrator was sent %q, want %q", got, want)
+			}
+		})
+		t.Run(end+", then again", func(t *testing.T) {
+			lab, person := refused(t, end)
+			if err := ends[end](lab.manager, context.Background(), lab.first.ID); err != nil {
+				t.Fatalf("second %s: %v", end, err)
+			}
+			lab.requireDropped("ended", person)
+			if got := lab.handedOver(); len(got) != 0 {
+				t.Errorf("new orchestrator was sent %q, want nothing", got)
+			}
+		})
+	}
+}
+
+func TestArchiveDropsTheWaitingMessages(t *testing.T) {
+	for name, arrange := range map[string]func(*orchestratorRestartLab, context.CancelFunc){
+		"the agent stops": func(*orchestratorRestartLab, context.CancelFunc) {},
+		"the person leaves while the agent stops": func(lab *orchestratorRestartLab, leave context.CancelFunc) {
+			lab.manager.chat = leavingPersonLauncher{lab.launcher(), leave}
+		},
+		"a usage limit holds them": func(lab *orchestratorRestartLab, _ context.CancelFunc) {
+			ctx := context.Background()
+			if err := lab.store.SettleTurn(ctx, lab.conversation, "thread-1-provider-turn-1", domain.TurnStateFailed,
+				"You've hit your usage limit. Please try again later.", time.Now()); err != nil {
+				lab.t.Fatal(err)
+			}
+			if held, err := lab.store.ConversationQueueHeld(ctx, lab.conversation, time.Now()); err != nil || !held {
+				lab.t.Fatalf("queue held = %v (%v), want held", held, err)
+			}
+		},
+		"the daemon restarted and holds no controller": func(lab *orchestratorRestartLab, _ context.CancelFunc) {
+			lab.chat = lab.newChat()
+			lab.manager.chat = lab.launcher()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			lab := newOrchestratorRestartLab(t)
+			person := lab.sendPersonMessage()
+			ctx, leave := context.WithCancel(context.Background())
+			defer leave()
+			arrange(lab, leave)
+			if _, err := lab.manager.RequestKill(ctx, lab.first.ID); err != nil {
+				t.Fatal(err)
+			}
+			lab.requireDropped("archived", person)
+			lab.manager.chat = lab.launcher()
+			if got := lab.handedOver(); len(got) != 0 {
+				t.Errorf("new orchestrator was sent %q, want nothing", got)
+			}
+		})
+	}
+}
+
+func TestArchiveThatCannotWriteIsFinishedByTheNext(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("retiring fails, so nothing is stopped", func(t *testing.T) {
+		lab := newOrchestratorRestartLab(t)
+		person := lab.sendPersonMessage()
+		broken := &brokenArchiveStore{Store: lab.store, retireFails: true}
+		lab.manager.store = broken
+		if _, err := lab.manager.RequestKill(ctx, lab.first.ID); err == nil {
+			t.Fatal("archive succeeded, want the write failure")
+		}
+		select {
+		case <-lab.agents[0].events:
+			t.Fatal("the agent was stopped")
+		default:
+		}
+		lab.requireTurn("refused", lab.running, domain.TurnStateRunning, lab.first.ID, "")
+		lab.requireTurn("refused", person, domain.TurnStateQueued, lab.first.ID, "")
+
+		broken.retireFails = false
+		if _, err := lab.manager.RequestKill(ctx, lab.first.ID); err != nil {
+			t.Fatalf("second archive: %v", err)
+		}
+		lab.requireDropped("archived", person)
+	})
+
+	t.Run("dropping fails after the agent stopped", func(t *testing.T) {
+		lab := newOrchestratorRestartLab(t)
+		person := lab.sendPersonMessage()
+		broken := &brokenArchiveStore{Store: lab.store, dropFails: true}
+		lab.manager.store = broken
+		if _, err := lab.manager.RequestKill(ctx, lab.first.ID); err == nil {
+			t.Fatal("archive succeeded, want the write failure")
+		}
+		lab.requireTurn("failed drop", person, domain.TurnStateQueued, lab.first.ID, "")
+
+		broken.dropFails = false
+		if _, err := lab.manager.RequestKill(ctx, lab.first.ID); err != nil {
+			t.Fatalf("second archive: %v", err)
+		}
+		lab.requireDropped("archived", person)
+	})
+}
