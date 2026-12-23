@@ -432,6 +432,7 @@ describe("DecisionCallPanel", () => {
 			renderPanel(waiting.id);
 			await userEvent.click(await screen.findByRole("button", { name: "Add a note" }));
 			expect(screen.getByLabelText("Note for the session")).toHaveValue("");
+			await vi.waitFor(() => expect(postMock).toHaveBeenCalledTimes(1));
 		});
 
 		it("drops a kept note when the question changes", async () => {
@@ -1265,7 +1266,7 @@ describe("DecisionCallPanel", () => {
 			renderPanel();
 			expect(await screen.findByRole("form", { name: "Your decision" })).toBeInTheDocument();
 			await userEvent.click(screen.getByRole("button", { name: "Choose: OAuth client credentials" }));
-			expect(postMock).toHaveBeenCalledTimes(1);
+			await vi.waitFor(() => expect(postMock).toHaveBeenCalledTimes(1));
 			expect(postMock).toHaveBeenCalledWith("/api/v1/decisions/{id}/answer", {
 				params: { path: { id: "dec_1" }, header: { "Idempotency-Key": expect.stringMatching(/^ans_/) } },
 				body: { choice: "option", option: 1 },
@@ -1280,7 +1281,7 @@ describe("DecisionCallPanel", () => {
 			expect(note).toHaveFocus();
 			await userEvent.type(note, "Rotate monthly");
 			await userEvent.click(screen.getByRole("button", { name: "Choose: Per-tenant API keys" }));
-			expect(postMock).toHaveBeenCalledTimes(1);
+			await vi.waitFor(() => expect(postMock).toHaveBeenCalledTimes(1));
 			expect(postMock).toHaveBeenCalledWith("/api/v1/decisions/{id}/answer", {
 				params: { path: { id: "dec_1" }, header: { "Idempotency-Key": expect.stringMatching(/^ans_/) } },
 				body: { choice: "option", option: 2, note: "Rotate monthly" },
@@ -1299,10 +1300,10 @@ describe("DecisionCallPanel", () => {
 			expect(note).toHaveAccessibleDescription("Say what to do instead.");
 			await userEvent.type(note, "Use the shared vault");
 			await userEvent.click(screen.getByRole("button", { name: "Send decision" }));
-			expect(postMock).toHaveBeenCalledWith("/api/v1/decisions/{id}/answer", {
+			await vi.waitFor(() => expect(postMock).toHaveBeenCalledWith("/api/v1/decisions/{id}/answer", {
 				params: { path: { id: "dec_1" }, header: { "Idempotency-Key": expect.stringMatching(/^ans_/) } },
 				body: { choice: "other", note: "Use the shared vault" },
-			});
+			}));
 		});
 
 		it("requires a note before approving a plan with changes, as the bell does", async () => {
@@ -1370,7 +1371,7 @@ describe("DecisionCallPanel", () => {
 			expect(screen.getByRole("button", { name: "Send decision" })).toBeDisabled();
 			await userEvent.type(screen.getByLabelText("Note for the session"), " after all");
 			await userEvent.click(screen.getByRole("button", { name: "Send decision" }));
-			expect(postMock).toHaveBeenCalledWith("/api/v1/decisions/{id}/answer", expect.objectContaining({ body: { choice: "other", note: "Use the vault instead after all" } }));
+			await vi.waitFor(() => expect(postMock).toHaveBeenCalledWith("/api/v1/decisions/{id}/answer", expect.objectContaining({ body: { choice: "other", note: "Use the vault instead after all" } })));
 		});
 
 		it("turns an answered call into a receipt: where the answer went, when, and that the outcome is still to come", async () => {
@@ -1797,7 +1798,7 @@ describe("DecisionCallPanel", () => {
 			expect(standing).toBeEnabled();
 			expect(within(standing.closest("li")!).getByText("Chosen")).toBeInTheDocument();
 			await userEvent.click(standing);
-			expect(postMock).toHaveBeenCalledWith("/api/v1/decisions/{id}/answer", expect.objectContaining({ body: { choice: "option", option: 1, note: "Use staging first" } }));
+			await vi.waitFor(() => expect(postMock).toHaveBeenCalledWith("/api/v1/decisions/{id}/answer", expect.objectContaining({ body: { choice: "option", option: 1, note: "Use staging first" } })));
 		});
 
 		it("allows one action at a time and shows the daemon's refusal with its request id", async () => {
@@ -2821,7 +2822,7 @@ describe("DecisionCallPanel", () => {
 			expect(await screen.findByRole("button", { name: "Choose: OAuth client credentials" })).toHaveTextContent(/^Choose$/);
 			expect(screen.getByRole("button", { name: "Add a note" })).toBeInTheDocument();
 			await userEvent.click(screen.getByRole("button", { name: "Choose: Per-tenant API keys" }));
-			expect(postMock).toHaveBeenCalledTimes(1);
+			await vi.waitFor(() => expect(postMock).toHaveBeenCalledTimes(1));
 		});
 	});
 
