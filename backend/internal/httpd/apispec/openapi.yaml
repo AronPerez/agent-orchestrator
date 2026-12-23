@@ -35732,6 +35732,11 @@ components:
       type: object
     EnqueueBacklogTaskRequest:
       properties:
+        clientRequestId:
+          description: 'Retry id: the same id in the same project returns the first
+            task instead of queuing another.'
+          maxLength: 128
+          type: string
         effort:
           type: string
         expiresInSeconds:

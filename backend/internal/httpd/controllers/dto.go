@@ -3616,6 +3616,7 @@ type ListProjectTicketsResponse struct {
 
 // EnqueueBacklogTaskRequest is one worker task to start when capacity is free.
 type EnqueueBacklogTaskRequest struct {
+	ClientRequestID  string `json:"clientRequestId,omitempty" maxLength:"128" description:"Retry id: the same id in the same project returns the first task instead of queuing another."`
 	Name             string `json:"name,omitempty"`
 	Prompt           string `json:"prompt"`
 	IssueID          string `json:"issueId,omitempty"`

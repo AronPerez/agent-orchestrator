@@ -2,6 +2,8 @@ package cli
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/url"
@@ -10,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/spf13/cobra"
@@ -48,6 +51,7 @@ type spawnOptions struct {
 	queue           bool
 	queueIfFull     bool
 	priority        string
+	requestID       string
 	skipAgentCheck  bool
 	json            bool
 	trackerProvider string
@@ -59,6 +63,7 @@ type spawnOptions struct {
 // spawnRequest mirrors the daemon's SpawnSessionRequest body for
 // POST /api/v1/sessions. The CLI keeps its own copy so it need not import httpd.
 type spawnRequest struct {
+	ClientRequestID     string `json:"clientRequestId,omitempty"`
 	ProjectID           string `json:"projectId,omitempty"`
 	IssueID             string `json:"issueId,omitempty"`
 	ParentHostID        string `json:"parentHostId,omitempty"`
@@ -171,6 +176,18 @@ func newSpawnCommand(ctx *commandContext) *cobra.Command {
 			}
 			if opts.output != "" && opts.kind == "orchestrator" {
 				return usageError{fmt.Errorf("--output is supported for worker sessions only")}
+			}
+			if cmd.Flags().Changed("request-id") {
+				if !validRequestID(opts.requestID) {
+					return usageError{fmt.Errorf("--request-id must be 1-128 characters, with no control characters or surrounding space")}
+				}
+				if opts.kind == "orchestrator" {
+					return usageError{fmt.Errorf("--request-id is supported for worker sessions only")}
+				}
+				// A failed claim rolls the session back, which on a retry would end the first worker.
+				if opts.claimPR != "" {
+					return usageError{fmt.Errorf("--request-id cannot be used with --claim-pr")}
+				}
 			}
 			if opts.planFirst && opts.kind == "orchestrator" {
 				return usageError{fmt.Errorf("--plan-first is supported for worker sessions only")}
@@ -291,6 +308,9 @@ func newSpawnCommand(ctx *commandContext) *cobra.Command {
 				DisplayNameExplicit: true,
 				Async:               !opts.standalone,
 			}
+			if opts.requestID != "" {
+				req.ClientRequestID = directRequestID(opts.project, opts.requestID)
+			}
 			var res spawnResult
 			if err := ctx.postSetupJSON(cmd.Context(), "sessions", req, &res); err != nil {
 				return err
@@ -298,11 +318,16 @@ func newSpawnCommand(ctx *commandContext) *cobra.Command {
 			if strings.TrimSpace(res.Session.ID) == "" {
 				return fmt.Errorf("daemon returned empty session id for spawn")
 			}
-			started, err := ctx.awaitSpawnStart(cmd.Context(), res.Session)
-			if err != nil {
-				return err
+			// A retry can name a worker that already ran and ended; there is no start to wait for.
+			ranAndEnded := opts.requestID != "" && res.Session.IsTerminated &&
+				(res.Session.ProvisionState == "" || res.Session.ProvisionState == "ready")
+			if !ranAndEnded {
+				started, err := ctx.awaitSpawnStart(cmd.Context(), res.Session)
+				if err != nil {
+					return err
+				}
+				res.Session = started
 			}
-			res.Session = started
 			if opts.review {
 				// A review claim turns every switch off before the claim, so the
 				// claimed PR's CI failures, merge conflicts and review comments
@@ -395,8 +420,21 @@ func newSpawnCommand(ctx *commandContext) *cobra.Command {
 	f.BoolVar(&opts.queue, "queue", false, "Queue a project worker for the backlog scheduler")
 	f.BoolVar(&opts.queueIfFull, "queue-if-full", false, "Start a project worker when it has a free backlog slot and is next in order, or leave it queued")
 	f.StringVar(&opts.priority, "priority", "normal", "Backlog priority with --queue or --queue-if-full: urgent, high, normal or low")
+	f.StringVar(&opts.requestID, "request-id", "", "Retry id: run this again with the same id to get the first result, not a second one")
 	ctx.bindJSON(cmd, &opts.json)
 	return cmd
+}
+
+// validRequestID mirrors the daemon's rule for a client request id.
+func validRequestID(id string) bool {
+	return id != "" && len(id) <= 128 && strings.TrimSpace(id) == id && strings.IndexFunc(id, unicode.IsControl) < 0
+}
+
+// directRequestID is the client request id of a direct start. The daemon keeps
+// one namespace of them for all projects, and a retry id belongs to one project.
+func directRequestID(project, requestID string) string {
+	sum := sha256.Sum256([]byte(project + "\x00" + requestID))
+	return "spawn:" + hex.EncodeToString(sum[:])
 }
 
 func (c *commandContext) spawnThroughBacklog(cmd *cobra.Command, opts spawnOptions, name string) error {
@@ -428,7 +466,7 @@ func (c *commandContext) spawnThroughBacklog(cmd *cobra.Command, opts spawnOptio
 	response, err := c.enqueueBacklogTask(cmd.Context(), project.ID, enqueueBacklogTaskDTO{
 		Name: name, Prompt: opts.prompt, IssueID: opts.issue, Harness: strings.TrimSpace(opts.harness),
 		Model: strings.TrimSpace(opts.model), Effort: strings.TrimSpace(opts.effort), Priority: priority,
-		StartIfAvailable: opts.queueIfFull,
+		StartIfAvailable: opts.queueIfFull, ClientRequestID: opts.requestID,
 	})
 	if err != nil {
 		return err

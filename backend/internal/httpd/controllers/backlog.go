@@ -61,6 +61,10 @@ func (c *BacklogController) enqueue(w http.ResponseWriter, r *http.Request) {
 		envelope.WriteAPIError(w, r, http.StatusBadRequest, "bad_request", "INVALID_JSON", "Invalid JSON body", nil)
 		return
 	}
+	if !validClientRequestID(req.ClientRequestID) {
+		envelope.WriteAPIError(w, r, http.StatusBadRequest, "validation", "INVALID_CLIENT_REQUEST_ID", "clientRequestId must be 1-128 visible characters", nil)
+		return
+	}
 	maxDurationSeconds := int64((time.Duration(1<<63 - 1)) / time.Second)
 	if req.ExpiresInSeconds < 0 || req.ExpiresInSeconds > maxDurationSeconds {
 		envelope.WriteError(w, r, apierr.Invalid("BACKLOG_EXPIRY_INVALID", "Expiry is too large.", nil))
@@ -81,6 +85,7 @@ func (c *BacklogController) enqueue(w http.ResponseWriter, r *http.Request) {
 		IssueID: domain.IssueID(req.IssueID), Harness: domain.AgentHarness(req.Harness), Model: req.Model,
 		Effort: req.Effort, Priority: priority, ExpiresIn: time.Duration(req.ExpiresInSeconds) * time.Second,
 		CreatedBy: createdBy, StartIfAvailable: req.StartIfAvailable, OriginTurnID: originTurn,
+		ClientRequestID: req.ClientRequestID,
 	})
 	if err != nil {
 		envelope.WriteError(w, r, err)

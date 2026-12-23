@@ -6,6 +6,8 @@ package backlog
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"io"
 	"log/slog"
 	"strings"
@@ -122,6 +124,9 @@ type EnqueueInput struct {
 	StartIfAvailable bool
 	// OriginTurnID is the caller's running turn, or empty when unclear.
 	OriginTurnID string
+	// ClientRequestID, when set, makes the same request in the same project
+	// name one task.
+	ClientRequestID string
 }
 
 // Enqueue persists a task and optionally tries to launch it. Once committed,
@@ -164,12 +169,25 @@ func (s *Service) Enqueue(ctx context.Context, in EnqueueInput) (domain.BacklogT
 	}
 	now := s.clock().UTC()
 	expires := now.Add(in.ExpiresIn)
+	id := domain.BacklogTaskID("task-" + s.newID())
+	if in.ClientRequestID != "" {
+		id = requestTaskID(in.ProjectID, in.ClientRequestID)
+		if task, found, err := s.replay(ctx, id, in); err != nil || found {
+			return s.enqueued(ctx, task, err)
+		}
+	}
 	task, err := s.store.EnqueueBacklogTask(ctx, domain.BacklogTask{
-		ID: domain.BacklogTaskID("task-" + s.newID()), ProjectID: in.ProjectID,
+		ID: id, ProjectID: in.ProjectID,
 		Name: in.Name, Prompt: in.Prompt, IssueID: in.IssueID,
 		Harness: in.Harness, Model: in.Model, Effort: in.Effort, Priority: in.Priority,
 		ExpiresAt: &expires, CreatedBy: in.CreatedBy, CreatedAt: now, OriginTurnID: in.OriginTurnID,
 	})
+	if err != nil && in.ClientRequestID != "" {
+		// The same request can arrive again while the first is being stored.
+		if stored, found, replayErr := s.replay(ctx, id, in); replayErr != nil || found {
+			return s.enqueued(ctx, stored, replayErr)
+		}
+	}
 	if errors.Is(err, domain.ErrBacklogProjectUnavailable) {
 		return domain.BacklogTask{}, 0, apierr.NotFound("PROJECT_NOT_FOUND", "Project "+string(in.ProjectID)+" was not found.")
 	}
@@ -180,8 +198,13 @@ func (s *Service) Enqueue(ctx context.Context, in EnqueueInput) (domain.BacklogT
 	if in.StartIfAvailable {
 		task = s.startEnqueuedTask(ctx, task)
 	}
-	if task.Status != domain.BacklogQueued {
-		return task, 0, nil
+	return s.enqueued(ctx, task, nil)
+}
+
+// enqueued adds a queued task's position to an enqueue result.
+func (s *Service) enqueued(ctx context.Context, task domain.BacklogTask, err error) (domain.BacklogTask, int, error) {
+	if err != nil || task.Status != domain.BacklogQueued {
+		return task, 0, err
 	}
 	pos, err := s.QueuePosition(ctx, task)
 	if err != nil {
@@ -189,6 +212,30 @@ func (s *Service) Enqueue(ctx context.Context, in EnqueueInput) (domain.BacklogT
 		return task, 0, nil
 	}
 	return task, pos, nil
+}
+
+// requestTaskID is the task one request id names in one project.
+func requestTaskID(project domain.ProjectID, requestID string) domain.BacklogTaskID {
+	sum := sha256.Sum256([]byte(string(project) + "\x00" + requestID))
+	return domain.BacklogTaskID("task-" + hex.EncodeToString(sum[:6]))
+}
+
+// replay returns the task an earlier request stored under this id, as it is
+// now, or a conflict when that request asked for other work. Priority and
+// expiry are not compared: they say when a task may start, not what it does,
+// and a queued task's priority can be changed after it is stored.
+func (s *Service) replay(ctx context.Context, id domain.BacklogTaskID, in EnqueueInput) (domain.BacklogTask, bool, error) {
+	task, found, err := s.store.GetBacklogTask(ctx, id)
+	if err != nil || !found {
+		return domain.BacklogTask{}, false, err
+	}
+	if task.ProjectID != in.ProjectID || task.Name != in.Name || task.Prompt != in.Prompt || task.IssueID != in.IssueID ||
+		task.Harness != in.Harness || task.Model != in.Model || task.Effort != in.Effort {
+		return domain.BacklogTask{}, false, apierr.Conflict("BACKLOG_REQUEST_CONFLICT",
+			"That request id already belongs to backlog task "+string(task.ID)+", which asks for other work. Use a new id.",
+			map[string]any{"taskId": string(task.ID)})
+	}
+	return task, true, nil
 }
 
 // List returns tasks per filter.

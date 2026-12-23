@@ -46,6 +46,9 @@ func (f *fakeStore) EnqueueBacklogTask(_ context.Context, t domain.BacklogTask) 
 	if project, ok := f.projects[string(t.ProjectID)]; !ok || !project.ArchivedAt.IsZero() {
 		return domain.BacklogTask{}, domain.ErrBacklogProjectUnavailable
 	}
+	if _, taken := f.tasks[t.ID]; taken {
+		return domain.BacklogTask{}, fmt.Errorf("task %s: id already used", t.ID)
+	}
 	f.nextSeq++
 	t.QueueSeq = f.nextSeq
 	t.Status = domain.BacklogQueued
