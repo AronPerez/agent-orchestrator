@@ -1649,8 +1649,9 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 	syncRuntime.Store(decisionSync)
 	decisionDeliverer = decisionsvc.NewDeliverer(decisionsvc.DelivererDeps{
 		Store: store, Messenger: decisionMessenger{sessions: decisionSessions}, HostID: hostIdentity.HostID, Log: log,
-		MutationGate:       decisionMutationGate,
-		FallbackAuthorizer: decisionSvc,
+		MutationGate:           decisionMutationGate,
+		FallbackAuthorizer:     decisionSvc,
+		WatchOrchestratorStart: sessionSvc.WatchOrchestratorStart,
 	})
 	decisionDeliveryDone := decisionDeliverer.Start(ctx)
 	endedSessionsDone, unsubscribeEndedSessions := startEndedSessionSweeper(ctx, cdcPipe.Broadcaster, decisionSvc, log)

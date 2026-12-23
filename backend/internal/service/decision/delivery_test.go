@@ -513,6 +513,37 @@ func TestDelivererChecksTheFallbackOrchestratorAgainAfterItRefuses(t *testing.T)
 	}
 }
 
+type readHookStore struct {
+	DeliveryStore
+	afterRead func()
+}
+
+func (s readHookStore) ListSessions(ctx context.Context, project domain.ProjectID) ([]domain.SessionRecord, error) {
+	sessions, err := s.DeliveryStore.ListSessions(ctx, project)
+	s.afterRead()
+	return sessions, err
+}
+
+func TestDelivererKeepsTheAnswerWhenAStartFinishesDuringTheRead(t *testing.T) {
+	fixture := newDecisionService(t)
+	call := answeredCall(t, fixture, fixture.w1)
+	terminateDecisionSession(t, fixture, fixture.w1)
+	terminateDecisionSession(t, fixture, fixture.orch)
+	starts := 0
+	deliverer := newTestDeliverer(readHookStore{DeliveryStore: fixture.store, afterRead: func() { starts++ }}, newFakeDecisionMessenger(), "h_a")
+	deliverer.watchStart = func(domain.ProjectID) func() bool {
+		before := starts
+		return func() bool { return starts != before }
+	}
+	pending, err := deliverer.RunDue(context.Background())
+	if err != nil || pending != 1 {
+		t.Fatalf("RunDue() = %d, %v, want the answer kept", pending, err)
+	}
+	if got := getDecisionCall(t, fixture, call.ID).Delivery; got != domain.DecisionDeliveryPending {
+		t.Fatalf("delivery = %q", got)
+	}
+}
+
 func TestDelivererDoesNotSendClosedWaitingAnswer(t *testing.T) {
 	for _, state := range []string{"finished", "retired", "unretired"} {
 		t.Run(state, func(t *testing.T) {
