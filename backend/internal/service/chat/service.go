@@ -1808,7 +1808,7 @@ func (s *Service) startLocked(ctx context.Context, cfg StartConfig) (*Controller
 		// A live reconnect can bring back tasks that kept running.
 		s.publishBackgroundTasksChanged(cfg.SessionID)
 		if liveReconnect {
-			controller.resumeAfterLiveReconnect(ctx)
+			s.resumeAfterLiveReconnect(ctx, controller)
 		}
 	}
 

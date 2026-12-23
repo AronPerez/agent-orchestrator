@@ -76,8 +76,16 @@ func leaveMessagesWaiting(t *testing.T, end *ports.ChatEvent) waitingChat {
 			t.Fatalf("Send %s = %s, want queued", text, turn.State)
 		}
 	}
+	// A usage limit stores a hold, so the daemon has to see that turn end.
+	seen := end != nil && !end.UsageLimitResetsAt.IsZero()
+	if seen {
+		event := *end
+		event.Kind, event.ProviderTurnID = ports.ChatEventTurnCompleted, running.ProviderTurnID
+		provider.emit(event)
+		await(running.ID, end.TurnState)
+	}
 	svc.StopAll(ctx)
-	if end != nil {
+	if end != nil && !seen {
 		// Write the end of the turn by hand: the daemon died right after saving
 		// it, before it took the next message.
 		message := ""
@@ -110,6 +118,62 @@ func (w waitingChat) reconnect(t *testing.T, conv ports.ChatConversation) *harne
 		t.Fatalf("reconnect Start: %v", err)
 	}
 	return &harness{st: w.st, ctrl: ctrl, svc: svc}
+}
+
+// replaceableDaemon is a new daemon that attaches to kept and can put a fresh
+// agent in its place. The caller starts it with the returned config.
+func (w waitingChat) replaceableDaemon(t *testing.T, kept ports.ChatConversation) (
+	*chatsvc.Service, chatsvc.StartConfig, *fakeConversation, *atomic.Int32,
+) {
+	t.Helper()
+	fresh := newFakeConversation()
+	fresh.turnSeq = 10
+	starts := &atomic.Int32{}
+	var ids atomic.Int32
+	svc := chatsvc.New(chatsvc.Options{
+		Store: w.st, Reader: fullSnapshotReader(w.st), Sessions: w.st,
+		Drivers: fakeRegistry{driver: reconnectingFakeDriver{fakeDriver: fakeDriver{
+			resume: func(ports.ChatResumeConfig) (ports.ChatConversation, error) {
+				if starts.Add(1) == 1 {
+					return kept, nil
+				}
+				return fresh, nil
+			},
+		}}},
+		Log:   slog.New(slog.DiscardHandler),
+		NewID: func() string { return fmt.Sprintf("replaceable-%d", ids.Add(1)) },
+	})
+	t.Cleanup(func() { svc.StopAll(context.Background()) })
+	config := chatsvc.StartConfig{
+		SessionID: testSession, ProjectID: testProject, Harness: domain.HarnessCodex,
+		WorkspacePath: t.TempDir(), ProviderConversationID: "thread-1",
+	}
+	svc.SetWakeCallback(func(ctx context.Context, id domain.SessionID) error {
+		current, _, err := w.st.GetSession(ctx, id)
+		if err != nil {
+			return err
+		}
+		if current.HibernatedAt != nil {
+			if _, err := w.st.SetSessionHibernated(ctx, id, current.Revision, nil); err != nil {
+				return err
+			}
+		}
+		_, err = svc.Start(ctx, config)
+		return err
+	})
+	record, _, err := w.st.GetSession(context.Background(), testSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An orchestrator is never stopped to reload a chat.
+	record.Kind = domain.KindWorker
+	record.Harness = domain.HarnessCodex
+	record.Metadata.ProviderConversationID = "thread-1"
+	record.Activity = domain.Activity{State: domain.ActivityIdle, LastActivityAt: time.Now().UTC().Add(-time.Hour)}
+	if err := w.st.UpdateSession(context.Background(), record); err != nil {
+		t.Fatal(err)
+	}
+	return svc, config, fresh, starts
 }
 
 func keptAgent() *liveReconnectedConversation {
@@ -191,7 +255,10 @@ func TestLiveReconnectKeepsAHeldQueue(t *testing.T) {
 	for name, end := range map[string]ports.ChatEvent{
 		"failed turn":  {TurnState: domain.TurnStateFailed, Err: errors.New("provider broke")},
 		"stopped turn": {TurnState: domain.TurnStateInterrupted},
-		"usage limit":  {TurnState: domain.TurnStateFailed, Err: errors.New("You've hit your usage limit.")},
+		"usage limit": {
+			TurnState: domain.TurnStateFailed, Err: errors.New("you've hit your usage limit"),
+			UsageLimitResetsAt: time.Now().Add(time.Hour),
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			waiting := leaveMessagesWaiting(t, &end)
@@ -218,52 +285,7 @@ func TestLiveReconnectWithAStaleEndpoint(t *testing.T) {
 				reconnected:             true,
 			}
 			stale.needsRefresh.Store(true)
-			fresh := newFakeConversation()
-			fresh.turnSeq = 10
-			var starts atomic.Int32
-			driver := reconnectingFakeDriver{fakeDriver: fakeDriver{
-				resume: func(ports.ChatResumeConfig) (ports.ChatConversation, error) {
-					if starts.Add(1) == 1 {
-						return stale, nil
-					}
-					return fresh, nil
-				},
-			}}
-			var ids atomic.Int32
-			svc := chatsvc.New(chatsvc.Options{
-				Store: waiting.st, Reader: fullSnapshotReader(waiting.st), Sessions: waiting.st,
-				Drivers: fakeRegistry{driver: driver},
-				Log:     slog.New(slog.DiscardHandler),
-				NewID:   func() string { return fmt.Sprintf("stale-%d", ids.Add(1)) },
-			})
-			t.Cleanup(func() { svc.StopAll(context.Background()) })
-			workDir := t.TempDir()
-			config := chatsvc.StartConfig{
-				SessionID: testSession, ProjectID: testProject, Harness: domain.HarnessCodex,
-				WorkspacePath: workDir, ProviderConversationID: "thread-1",
-			}
-			svc.SetWakeCallback(func(ctx context.Context, id domain.SessionID) error {
-				current, _, err := waiting.st.GetSession(ctx, id)
-				if err != nil {
-					return err
-				}
-				if current.HibernatedAt != nil {
-					if _, err := waiting.st.SetSessionHibernated(ctx, id, current.Revision, nil); err != nil {
-						return err
-					}
-				}
-				_, err = svc.Start(ctx, config)
-				return err
-			})
-			record, _, err := waiting.st.GetSession(context.Background(), testSession)
-			if err != nil {
-				t.Fatal(err)
-			}
-			record.Harness = domain.HarnessCodex
-			record.Metadata.ProviderConversationID = "thread-1"
-			if err := waiting.st.UpdateSession(context.Background(), record); err != nil {
-				t.Fatal(err)
-			}
+			svc, config, fresh, starts := waiting.replaceableDaemon(t, stale)
 			if _, err := svc.Start(context.Background(), config); err != nil {
 				t.Fatalf("reconnect Start: %v", err)
 			}
@@ -287,6 +309,95 @@ func TestLiveReconnectWithAStaleEndpoint(t *testing.T) {
 			}
 			if got := stale.sentTexts(); len(got) != 0 {
 				t.Fatalf("sent to the stale agent = %q, want nothing", got)
+			}
+		})
+	}
+}
+
+// Another process can have an imported chat open, or have written to it, while
+// the daemon was down. The kept agent has not read that, so nothing is sent to
+// it, and a later Send does not reach it either.
+func TestLiveReconnectLeavesAChatAnotherProcessUsed(t *testing.T) {
+	for name, open := range map[string]bool{"open": true, "wrote": false} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			waiting := leaveMessagesWaiting(t, &ports.ChatEvent{TurnState: domain.TurnStateCompleted})
+			kept := &liveHibernationConversation{&hibernationConversation{fakeConversation: newFakeConversation()}}
+			kept.turnSeq = 1
+			svc, config, fresh, _ := waiting.replaceableDaemon(t, kept)
+			var used atomic.Bool
+			used.Store(true)
+			var askedSince atomic.Pointer[time.Time]
+			svc.SetOtherWriterCheck(func(_ context.Context, _ domain.SessionRecord, since time.Time) (bool, bool) {
+				askedSince.CompareAndSwap(nil, &since)
+				if !used.Load() {
+					return false, false
+				}
+				return open, !open && !since.IsZero()
+			})
+			ctrl, err := svc.Start(ctx, config)
+			if err != nil {
+				t.Fatalf("reconnect Start: %v", err)
+			}
+			h := &harness{st: waiting.st, ctrl: ctrl, svc: svc}
+			queued := func(want int) {
+				t.Helper()
+				h.awaitSnapshot(t, func(s store.ConversationSnapshot) bool {
+					count := 0
+					for _, turn := range s.Turns {
+						if turn.State == domain.TurnStateQueued {
+							count++
+						}
+					}
+					return count == want
+				})
+			}
+
+			assertNothingSent(t, kept.fakeConversation)
+			queued(2)
+			record, _, err := waiting.st.GetSession(ctx, testSession)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if since := askedSince.Load(); since == nil || !since.Equal(record.CreatedAt) {
+				t.Fatalf("asked about writes since %v, want the session's creation %v as Send does", since, record.CreatedAt)
+			}
+			if got := kept.calls.Load(); got != 0 {
+				t.Fatalf("reconnect stopped the agent %d times, want it left alone", got)
+			}
+
+			later := ports.ChatUserMessage{Text: "later", ClientMessageID: "later"}
+			if _, err := svc.Send(ctx, testSession, later); !errors.Is(err, chatsvc.ErrChatOpenElsewhere) {
+				t.Fatalf("Send = %v, want open elsewhere", err)
+			}
+			queued(2)
+			assertNothingSent(t, kept.fakeConversation)
+			if open {
+				return
+			}
+
+			// The other process has left, but the agent is not stopped while
+			// messages wait. Once they are removed, Send reloads first.
+			snapshot, err := waiting.st.LoadConversationSnapshot(ctx, ctrl.ConversationID())
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, turn := range snapshot.Turns {
+				if turn.State != domain.TurnStateQueued {
+					continue
+				}
+				if err := svc.CancelQueuedTurn(ctx, testSession, turn.ID); err != nil {
+					t.Fatalf("remove waiting message: %v", err)
+				}
+			}
+			if _, err := svc.Send(ctx, testSession, later); err != nil {
+				t.Fatalf("Send after removing the waiting messages: %v", err)
+			}
+			if got := awaitSentTexts(fresh, 1); len(got) != 1 || strings.Count(got[0], "later") != 1 {
+				t.Fatalf("sent to the reloaded agent = %q, want the new message once", got)
+			}
+			if sent := kept.sentTexts(); len(sent) != 0 || kept.calls.Load() != 1 {
+				t.Fatalf("kept agent received %q after %d stops, want nothing and one stop", sent, kept.calls.Load())
 			}
 		})
 	}
