@@ -73,6 +73,45 @@ func TestBuildSystemPrompt_WorkerIncludesRulesAndOrchestrator(t *testing.T) {
 	}
 }
 
+// trackedTaskText is the approved wording, written out here so that a change to
+// the prompt's copy fails.
+const trackedTaskText = "When you hand the project's orchestrator a piece of work and need to know whether it was picked up and finished, use `ao task start \"<brief>\"` and follow it with `ao task status <task-id>`. Use `ao send` for notes, answers and reports."
+
+func TestBuildSystemPrompt_WorkerWithAnOrchestratorLearnsWhenToStartATrackedTask(t *testing.T) {
+	// V2 says "your orchestrator" in all shared text; nothing else differs.
+	v2Text := strings.Replace(trackedTaskText, "the project's orchestrator", "your orchestrator", 1)
+	for v2, want := range map[bool]string{false: trackedTaskText, true: v2Text} {
+		for _, startedByUser := range []bool{false, true} {
+			got := buildSystemPromptText(systemPromptConfig{
+				Role:                  sessionPromptRoleWorker,
+				Project:               promptProject{ID: "mer", Name: "Mercury"},
+				OrchestratorSessionID: "mer-orchestrator",
+				V2:                    v2,
+				StartedByUser:         startedByUser,
+			})
+			if n := strings.Count(got, want); n != 1 {
+				t.Fatalf("v2=%v startedByUser=%v: tracked task text appears %d times, want 1:\n%s", v2, startedByUser, n, got)
+			}
+		}
+	}
+}
+
+func TestBuildSystemPrompt_SessionsWithNoOrchestratorToHandWorkToOmitTheTrackedTaskText(t *testing.T) {
+	project := promptProject{ID: "mer", Name: "Mercury"}
+	for name, cfg := range map[string]systemPromptConfig{
+		"orchestrator": {Role: sessionPromptRoleOrchestrator, Project: project},
+		"solo worker":  {Role: sessionPromptRoleWorker, Project: project},
+		"standalone":   {Role: sessionPromptRoleWorker, Standalone: true, OrchestratorSessionID: "mer-orchestrator"},
+	} {
+		for _, v2 := range []bool{false, true} {
+			cfg.V2 = v2
+			if got := buildSystemPromptText(cfg); strings.Contains(got, "ao task start") {
+				t.Errorf("%s v2=%v: prompt tells it to start a tracked task:\n%s", name, v2, got)
+			}
+		}
+	}
+}
+
 func TestSystemPromptGuardAllowsHighLevelRoleAndBehaviorSummary(t *testing.T) {
 	got := systemPromptGuard()
 	for _, want := range []string{
