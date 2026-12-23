@@ -1,6 +1,6 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { DecisionInboxEntry } from "../lib/decision-inbox";
 import { DecisionInbox } from "./DecisionInbox";
 
@@ -45,6 +45,19 @@ const planEntry: DecisionInboxEntry = {
 };
 
 describe("DecisionInbox", () => {
+	beforeEach(() => sessionStorage.clear());
+	it("restores an unsent linked-machine note when the bell is reopened", async () => {
+		sessionStorage.clear();
+		const sample: DecisionInboxEntry = { ...planEntry, call: { ...planEntry.call, id: "dec_lantern", title: "When should the lantern be checked?", options: [{ label: "Proceed", consequence: "" }, { label: "Approve with changes", consequence: "" }] } };
+		const props = { entries: [sample], isLoading: false, loadFailed: false, onAnswer: vi.fn(), onRetry: vi.fn() };
+		const view = render(<DecisionInbox {...props} />);
+		await userEvent.type(screen.getByLabelText("Changes"), "Check the lamp");
+		view.unmount();
+		render(<DecisionInbox {...props} />);
+		expect(screen.getByLabelText("Changes")).toHaveValue("Check the lamp");
+		expect(props.onAnswer).not.toHaveBeenCalled();
+	});
+
 	it("omits an empty choice description", () => {
 		const noDescription = { ...entry, call: { ...entry.call, options: [{ label: "Request changes", consequence: "" }] } };
 		const { container } = render(<DecisionInbox entries={[noDescription]} isLoading={false} loadFailed={false} onAnswer={vi.fn()} onRetry={vi.fn()} />);

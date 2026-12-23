@@ -65,13 +65,19 @@ func Plan(prs []domain.PullRequest, runs []domain.ReviewRun) []PRReviewState {
 			switch {
 			case run.Status.IsActive():
 				review.Status = ReviewStateRunning
-			case run.Status == domain.ReviewRunCompleted && run.Verdict == domain.VerdictApproved:
-				review.Status = ReviewStateUpToDate
-			case run.Status == domain.ReviewRunCompleted && run.Verdict == domain.VerdictChangesRequested:
-				review.Status = ReviewStateChangesRequested
 			default:
-				// failed, cancelled and superseded passes never produced a review.
-				review.Status = ReviewStateNeedsReview
+				var completed *domain.ReviewRun
+				for i := range runs {
+					candidate := &runs[i]
+					if candidate.PRURL == review.PRURL && candidate.TargetSHA == review.TargetSHA && candidate.Status == domain.ReviewRunCompleted && (candidate.Verdict == domain.VerdictApproved || candidate.Verdict == domain.VerdictChangesRequested) && (completed == nil || candidate.CreatedAt.After(completed.CreatedAt)) {
+						completed = candidate
+					}
+				}
+				if completed != nil && completed.Verdict == domain.VerdictApproved {
+					review.Status = ReviewStateUpToDate
+				} else if completed != nil {
+					review.Status = ReviewStateChangesRequested
+				}
 			}
 		}
 		reviews = append(reviews, review)

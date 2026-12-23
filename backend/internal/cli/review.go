@@ -65,6 +65,7 @@ type reviewState struct {
 type listReviewsResponse struct {
 	ReviewerHandleID string        `json:"reviewerHandleId"`
 	Reviews          []reviewState `json:"reviews"`
+	Runs             []reviewRun   `json:"runs"`
 }
 
 // triggerReviewResponse mirrors controllers.TriggerReviewResponse: Created
@@ -663,6 +664,10 @@ func writeReviewList(cmd *cobra.Command, session string, res listReviewsResponse
 		verdict := "-"
 		if review.LatestRun != nil && review.LatestRun.Verdict != "" {
 			verdict = review.LatestRun.Verdict
+		} else if review.Status == "up_to_date" {
+			verdict = "approved"
+		} else if review.Status == "changes_requested" {
+			verdict = "changes_requested"
 		}
 		if _, err := fmt.Fprintf(tw, "#%d\t%s\t%s\t%s\t%s\n", review.PRNumber, review.Status, reviewRunLabel(review.LatestRun), verdict, review.Title); err != nil {
 			return err

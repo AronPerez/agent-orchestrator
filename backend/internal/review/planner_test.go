@@ -49,6 +49,31 @@ func TestPlanStatuses(t *testing.T) {
 	}
 }
 
+func TestPlanKeepsVerdictAndLatestFailure(t *testing.T) {
+	now := time.Unix(100, 0).UTC()
+	approved := domain.ReviewRun{ID: "approved", PRURL: "pr1", TargetSHA: "sha1", Status: domain.ReviewRunCompleted, Verdict: domain.VerdictApproved, CreatedAt: now}
+	changes := domain.ReviewRun{ID: "changes", PRURL: "pr1", TargetSHA: "sha1", Status: domain.ReviewRunCompleted, Verdict: domain.VerdictChangesRequested, CreatedAt: now.Add(time.Second)}
+	failed := domain.ReviewRun{ID: "failed", PRURL: "pr1", TargetSHA: "sha1", Status: domain.ReviewRunFailed, Body: "read refused", CreatedAt: now.Add(2 * time.Second)}
+	active := domain.ReviewRun{ID: "active", PRURL: "pr1", TargetSHA: "sha1", Status: domain.ReviewRunRunning, CreatedAt: now.Add(-time.Second)}
+	for _, tc := range []struct {
+		name   string
+		runs   []domain.ReviewRun
+		status StateStatus
+		latest string
+	}{
+		{"approval survives failure", []domain.ReviewRun{failed, approved}, ReviewStateUpToDate, "failed"},
+		{"newer completed verdict wins", []domain.ReviewRun{failed, approved, changes}, ReviewStateChangesRequested, "failed"},
+		{"active remains authoritative", []domain.ReviewRun{failed, approved, active}, ReviewStateRunning, "active"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := Plan([]domain.PullRequest{planPR("pr1", 1, "sha1")}, tc.runs)[0]
+			if got.Status != tc.status || got.LatestRun == nil || got.LatestRun.ID != tc.latest {
+				t.Fatalf("state = %+v, want %s with latest %s", got, tc.status, tc.latest)
+			}
+		})
+	}
+}
+
 func TestPlanPreservesPreviousVerdictWithoutChangingCurrentHeadState(t *testing.T) {
 	now := time.Unix(100, 0).UTC()
 	tests := []struct {

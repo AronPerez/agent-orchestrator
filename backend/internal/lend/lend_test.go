@@ -2,15 +2,20 @@ package lend
 
 import (
 	"context"
+	"crypto/sha1"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
+	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -18,6 +23,41 @@ import (
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/browserruntime"
 )
+
+type syntheticTransport func(*http.Request) (*http.Response, error)
+
+func (f syntheticTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func syntheticSocket(t *testing.T) (*websocket.Conn, net.Conn) {
+	t.Helper()
+	client, peer := net.Pipe()
+	transport := syntheticTransport(func(r *http.Request) (*http.Response, error) {
+		sum := sha1.Sum([]byte(r.Header.Get("Sec-WebSocket-Key") + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+		header := make(http.Header)
+		header.Set("Connection", "Upgrade")
+		header.Set("Upgrade", "websocket")
+		header.Set("Sec-WebSocket-Accept", base64.StdEncoding.EncodeToString(sum[:]))
+		return &http.Response{StatusCode: http.StatusSwitchingProtocols, Header: header, Body: client, Request: r}, nil
+	})
+	ws, _, err := websocket.Dial(context.Background(), "ws://synthetic.invalid", &websocket.DialOptions{HTTPClient: &http.Client{Transport: transport}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = peer.Close(); _ = ws.CloseNow() })
+	return ws, peer
+}
+
+type delayedFailedReply struct {
+	net.Conn
+	started chan struct{}
+	release chan struct{}
+}
+
+func (c *delayedFailedReply) Write([]byte) (int, error) {
+	close(c.started)
+	<-c.release
+	return 0, io.ErrClosedPipe
+}
 
 type mac struct {
 	runtimeID string
@@ -248,6 +288,166 @@ func TestSameMacReconnectReplaces(t *testing.T) {
 	}
 	if code, _ := firstClosed(); code == CloseMoved {
 		t.Fatal("same Mac was told it moved")
+	}
+}
+
+func TestAdmissionAfterNewerFailedHello(t *testing.T) {
+	l := New(t.TempDir(), nil)
+	older, oldClient := net.Pipe()
+	defer older.Close()
+	defer oldClient.Close()
+	newer, newClient := net.Pipe()
+	defer newer.Close()
+	defer newClient.Close()
+	l.pending[older] = peer{mac: Record{MacHostID: "first", MacName: "First"}, takeover: true}
+	l.pending[newer] = peer{mac: Record{MacHostID: "second", MacName: "Second"}, takeover: true}
+	if !l.admit(newer, []string{KindBrowser}) {
+		t.Fatal("newer admission failed")
+	}
+	// Model ServeHTTP cleanup after the newer connection's hello reply fails.
+	l.mu.Lock()
+	l.current, l.conn, l.curMac = nil, nil, Record{}
+	l.mu.Unlock()
+	if !l.admit(older, []string{KindBrowser}) {
+		t.Fatal("older permitted connection was refused after newer hello failed")
+	}
+	if name, on := l.Serving(KindBrowser); !on || name != "First" {
+		t.Fatalf("Serving = %q, %v; want First, true", name, on)
+	}
+}
+
+func TestOlderSameMacAdmissionKeepsPublishedPeer(t *testing.T) {
+	l := New(t.TempDir(), nil)
+	l.broker.OnHello(nil)
+	server, client := net.Pipe()
+	defer client.Close()
+	l.current = &websocket.Conn{}
+	l.conn = server
+	l.curMac = Record{MacHostID: "sample", MacName: "Sample"}
+	l.record = recordFor(l.curMac, []string{KindBrowser})
+	l.currentSequence = 2
+	go l.broker.ServeConn(context.Background(), server)
+	enc, dec := json.NewEncoder(client), json.NewDecoder(client)
+	if err := enc.Encode(map[string]any{"type": "hello", "version": browserruntime.ProtocolVersion, "runtimeId": "sample", "rows": []string{KindBrowser}}); err != nil {
+		t.Fatal(err)
+	}
+	var reply map[string]any
+	if err := dec.Decode(&reply); err != nil || reply["type"] != "hello-ok" {
+		t.Fatalf("hello = %v, %v", reply, err)
+	}
+	waitConnected(t, l)
+	old, oldClient := net.Pipe()
+	defer old.Close()
+	defer oldClient.Close()
+	l.mu.Lock()
+	l.pending[old] = peer{mac: l.curMac, sequence: 1}
+	l.mu.Unlock()
+	if l.admit(old, []string{KindScreen}) {
+		t.Fatal("older connection was admitted over a published peer")
+	}
+	if name, on := l.Serving(KindBrowser); !on || name != "Sample" {
+		t.Fatalf("Serving = %q, %v; want Sample, true", name, on)
+	}
+	go func() {
+		var command map[string]any
+		if dec.Decode(&command) == nil {
+			_ = enc.Encode(map[string]any{"type": "result", "requestId": command["requestId"], "ok": true, "result": "ok"})
+		}
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	result, err := l.Execute(ctx, "sample-session", "snapshot", nil)
+	if err != nil || result.Value != "ok" {
+		t.Fatalf("Execute = %v, %v", result.Value, err)
+	}
+}
+
+func TestOlderAdmissionWithPendingOrDifferentMac(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		published bool
+		olderID   string
+	}{
+		{name: "same Mac while newer hello is pending", olderID: "sample"},
+		{name: "different Mac takeover after publication", published: true, olderID: "other"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := New(t.TempDir(), nil)
+			l.broker.OnHello(nil)
+			newWS, newWire := syntheticSocket(t)
+			newPipe, newClient := net.Pipe()
+			defer newClient.Close()
+			newServer := newPipe
+			var delayed *delayedFailedReply
+			var release sync.Once
+			newDone := make(chan struct{})
+			if !tc.published {
+				delayed = &delayedFailedReply{Conn: newPipe, started: make(chan struct{}), release: make(chan struct{})}
+				newServer = delayed
+				t.Cleanup(func() { release.Do(func() { close(delayed.release) }) })
+			}
+			l.current, l.conn = newWS, newServer
+			l.curMac = Record{MacHostID: "sample", MacName: "Sample"}
+			l.record = recordFor(l.curMac, []string{KindBrowser})
+			l.currentSequence = 2
+			if tc.published {
+				go func() { l.broker.ServeConn(context.Background(), newServer); close(newDone) }()
+				enc, dec := json.NewEncoder(newClient), json.NewDecoder(newClient)
+				if err := enc.Encode(map[string]any{"type": "hello", "version": browserruntime.ProtocolVersion, "runtimeId": "sample", "rows": []string{KindBrowser}}); err != nil {
+					t.Fatal(err)
+				}
+				var reply map[string]any
+				if err := dec.Decode(&reply); err != nil || reply["type"] != "hello-ok" {
+					t.Fatalf("newer hello = %v, %v", reply, err)
+				}
+				waitConnected(t, l)
+			} else {
+				go func() { l.broker.ServeConn(context.Background(), newServer); close(newDone) }()
+				if err := json.NewEncoder(newClient).Encode(map[string]any{"type": "hello", "version": browserruntime.ProtocolVersion, "runtimeId": "sample", "rows": []string{KindBrowser}}); err != nil {
+					t.Fatal(err)
+				}
+				<-delayed.started
+			}
+			oldServer, oldClient := net.Pipe()
+			defer oldClient.Close()
+			oldWS := &websocket.Conn{}
+			l.mu.Lock()
+			l.pending[oldServer] = peer{ws: oldWS, mac: Record{MacHostID: tc.olderID, MacName: "Earlier"}, takeover: true, sequence: 1}
+			l.mu.Unlock()
+			go func() { var buf [128]byte; _, _ = newWire.Read(buf[:]); _ = newWire.Close() }()
+			if !l.admit(oldServer, []string{KindBrowser}) {
+				t.Fatal("permitted older connection was refused")
+			}
+			if !tc.published {
+				release.Do(func() { close(delayed.release) })
+				<-newDone
+			}
+			if name, on := l.Serving(KindBrowser); !on || name != "Earlier" {
+				t.Fatalf("Serving = %q, %v; want Earlier, true", name, on)
+			}
+			go l.broker.ServeConn(context.Background(), oldServer)
+			enc, dec := json.NewEncoder(oldClient), json.NewDecoder(oldClient)
+			if err := enc.Encode(map[string]any{"type": "hello", "version": browserruntime.ProtocolVersion, "runtimeId": tc.olderID, "rows": []string{KindBrowser}}); err != nil {
+				t.Fatal(err)
+			}
+			var reply map[string]any
+			if err := dec.Decode(&reply); err != nil || reply["type"] != "hello-ok" {
+				t.Fatalf("older hello = %v, %v", reply, err)
+			}
+			waitConnected(t, l)
+			go func() {
+				var command map[string]any
+				if dec.Decode(&command) == nil {
+					_ = enc.Encode(map[string]any{"type": "result", "requestId": command["requestId"], "ok": true, "result": "ok"})
+				}
+			}()
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			result, err := l.Execute(ctx, "sample-session", "snapshot", nil)
+			if err != nil || result.Value != "ok" {
+				t.Fatalf("Execute = %v, %v", result.Value, err)
+			}
+		})
 	}
 }
 
