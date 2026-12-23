@@ -114,7 +114,7 @@ export function DecisionRequestDetails({ call, machine, machineLabel, machineIdS
 							<Fact label={t("decisions.detailMachine")}>
 								<span className="max-w-full">{machineLabel}</span>
 								{machineIdShown ? <span className="max-w-full break-all text-xs text-muted-foreground">{call.hostId}</span> : null}
-								{syncMachine ? <span className="max-w-full text-xs text-muted-foreground" data-decision-origin-line="">{t("decisions.panel.onMachine", { machine: syncMachine })}</span> : null}
+								{syncMachine ? <span className="max-w-full text-xs text-muted-foreground" data-decision-origin-line="">{t("decisions.panel.onMachine", { machine: call.machineLabel || syncMachine })}</span> : null}
 							</Fact>
 						) : null}
 						<Fact label={t("decisions.history.raised")}>
