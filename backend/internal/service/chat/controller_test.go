@@ -4586,6 +4586,87 @@ func TestSetConfigOptionPersistsModelBeforeRouting(t *testing.T) {
 	}
 }
 
+type effortPickConversation struct {
+	*fakeConversation
+	options []ports.ChatConfigOption
+}
+
+func (c *effortPickConversation) ListConfigOptions(context.Context) ([]ports.ChatConfigOption, error) {
+	return slices.Clone(c.options), nil
+}
+
+func (c *effortPickConversation) SetConfigOption(ctx context.Context, id string, value ports.ChatConfigOptionValue) ([]ports.ChatConfigOption, error) {
+	for i := range c.options {
+		if c.options[i].ID == id {
+			c.options[i].Current = value
+		}
+		if id == "model" && c.options[i].ID == "effort" {
+			c.options[i].Current = ports.ChatConfigOptionValue{Select: "low"}
+		}
+	}
+	return c.ListConfigOptions(ctx)
+}
+
+func TestSetConfigOptionKeepsSavedEffortUnlessModelOrEffortIsPicked(t *testing.T) {
+	on := true
+	for _, tc := range []struct {
+		name, pick string
+		value      ports.ChatConfigOptionValue
+		noEffort   bool
+		want       string
+	}{
+		{name: "permission mode", pick: "mode", value: ports.ChatConfigOptionValue{Select: "acceptEdits"}, want: "xhigh"},
+		{name: "fast mode", pick: "fast", value: ports.ChatConfigOptionValue{Boolean: &on}, want: "xhigh"},
+		{name: "permission mode on a model with no effort", pick: "mode", value: ports.ChatConfigOptionValue{Select: "acceptEdits"}, noEffort: true, want: "xhigh"},
+		{name: "fast mode on a model with no effort", pick: "fast", value: ports.ChatConfigOptionValue{Boolean: &on}, noEffort: true, want: "xhigh"},
+		{name: "new model", pick: "model", value: ports.ChatConfigOptionValue{Select: "haiku"}, want: "low"},
+		{name: "new model with no effort", pick: "model", value: ports.ChatConfigOptionValue{Select: "haiku"}, noEffort: true, want: ""},
+		{name: "effort", pick: "effort", value: ports.ChatConfigOptionValue{Select: "high"}, want: "high"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := openStore(t)
+			ctx := context.Background()
+			options := []ports.ChatConfigOption{
+				{ID: "model", Category: "model", Type: ports.ChatConfigOptionSelect, Current: ports.ChatConfigOptionValue{Select: "sonnet"}},
+				{ID: "mode", Category: "mode", Type: ports.ChatConfigOptionSelect, Current: ports.ChatConfigOptionValue{Select: "default"}},
+				{ID: "fast", Name: "Fast mode", Type: ports.ChatConfigOptionBoolean},
+			}
+			if !tc.noEffort {
+				options = append(options, ports.ChatConfigOption{ID: "effort", Category: "thought_level", Type: ports.ChatConfigOptionSelect, Current: ports.ChatConfigOptionValue{Select: "medium"}})
+			}
+			conv := &effortPickConversation{fakeConversation: newFakeConversation(), options: options}
+			svc := chatsvc.New(chatsvc.Options{
+				Store: st, Sessions: st,
+				Drivers: fakeRegistry{driver: fakeDriver{conv: conv}},
+				Log:     slog.New(slog.DiscardHandler),
+				NewID:   func() string { return "effort-pick-id" },
+			})
+			t.Cleanup(func() { _ = svc.Stop(ctx, testSession) })
+			if _, err := svc.Start(ctx, chatsvc.StartConfig{
+				SessionID: testSession, ProjectID: testProject, Harness: domain.HarnessClaudeCode,
+				WorkspacePath: t.TempDir(),
+			}); err != nil {
+				t.Fatalf("Start: %v", err)
+			}
+			if _, err := svc.SetTurnSettings(ctx, testSession, domain.ConversationSettings{Model: "sonnet", ReasoningEffort: "xhigh"}); err != nil {
+				t.Fatalf("SetTurnSettings: %v", err)
+			}
+
+			if _, err := svc.SetConfigOption(ctx, testSession, tc.pick, tc.value); err != nil {
+				t.Fatalf("SetConfigOption: %v", err)
+			}
+
+			stored, err := st.ConversationForSession(ctx, testSession)
+			if err != nil {
+				t.Fatalf("ConversationForSession: %v", err)
+			}
+			if stored.Settings.ReasoningEffort != tc.want {
+				t.Fatalf("saved effort = %q, want %q", stored.Settings.ReasoningEffort, tc.want)
+			}
+		})
+	}
+}
+
 // TestSetTurnSettingsPersistsModelBeforeRouting is the regression for the
 // ChatUI ↔ TUI model-persistence bug (#4893). A model the user picks in ChatUI
 // must be recorded on the session BEFORE the next prompt routes, so that when
