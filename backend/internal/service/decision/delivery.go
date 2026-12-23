@@ -94,6 +94,8 @@ type answerWait struct {
 	busySince   time.Time
 	limitLogged bool
 	heldLogged  bool
+	// orchestratorLogged is heldLogged for a wait on the project orchestrator.
+	orchestratorLogged bool
 }
 
 // NewDeliverer constructs an idle decision answer deliverer.
@@ -376,7 +378,9 @@ func (d *Deliverer) deliver(ctx context.Context, call domain.DecisionCall, gateH
 	ended, handover := !ownerCanReturn, OwnerEnded
 	if ended {
 		// If the owner comes back, only a new full limit makes it busy.
-		delete(d.waits, call.StandingEntryID)
+		if wait := d.waits[call.StandingEntryID]; wait != nil {
+			wait.busySince, wait.limitLogged, wait.heldLogged = time.Time{}, false, false
+		}
 	} else {
 		unlock, send, retry := d.lockAnswerSend(ctx, call, gateHeld)
 		if !send {
@@ -549,8 +553,8 @@ func (d *Deliverer) deliverFallback(ctx context.Context, call domain.DecisionCal
 }
 
 // noRecipient reports whether an answer nobody can take now needs another
-// attempt. Recording no_session ends delivery for good, so it is only for an
-// owner that cannot come back.
+// attempt. Recording no_session ends delivery for good, so it is only for when
+// neither the owner nor a project orchestrator can come back.
 func (d *Deliverer) noRecipient(ctx context.Context, call domain.DecisionCall, ownerCanReturn, gateHeld bool) bool {
 	unlock, eligible, retry := d.lockAnswerSend(ctx, call, gateHeld)
 	if !eligible {
@@ -560,6 +564,21 @@ func (d *Deliverer) noRecipient(ctx context.Context, call domain.DecisionCall, o
 	if ownerCanReturn {
 		d.logWaiting(call)
 		return true
+	}
+	// A restart or an account move leaves the orchestrator exited for a moment,
+	// not terminated. Read the sessions here: it may have changed since it was picked.
+	if call.Raised.ProjectID != "" {
+		sessions, err := d.store.ListSessions(ctx, call.Raised.ProjectID)
+		if err != nil {
+			d.logFailure(call.ID, "list fallback sessions", err)
+			return true
+		}
+		if i := slices.IndexFunc(sessions, func(s domain.SessionRecord) bool {
+			return s.Kind == domain.KindOrchestrator && !s.IsTerminated
+		}); i >= 0 {
+			d.logWaitingForOrchestrator(call, sessions[i].ID)
+			return true
+		}
 	}
 	return !d.record(ctx, call, domain.DecisionDeliveredPayload{
 		ForEntry: call.StandingEntryID, Status: domain.DecisionDeliveredNoSession,
@@ -613,6 +632,17 @@ func (d *Deliverer) logWaiting(call domain.DecisionCall) {
 	}
 	wait.heldLogged = true
 	d.log.Warn("decision answer waits for its stopped session", "call", call.ID, "session", call.Raised.OwnerSessionID)
+}
+
+// logWaitingForOrchestrator logs once per entry that an answer whose asking
+// session is gone waits for the project orchestrator.
+func (d *Deliverer) logWaitingForOrchestrator(call domain.DecisionCall, orchestrator domain.SessionID) {
+	wait := d.waitFor(call)
+	if wait.orchestratorLogged {
+		return
+	}
+	wait.orchestratorLogged = true
+	d.log.Warn("decision answer waits for the stopped project orchestrator", "call", call.ID, "session", orchestrator)
 }
 
 // logHeldDismissal logs once per entry, whether its owner is busy, stopped or

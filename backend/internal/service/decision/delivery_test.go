@@ -31,10 +31,15 @@ type fakeDecisionMessenger struct {
 	messages []deliveredMessage
 	attempts []domain.SessionID
 	errs     map[domain.SessionID]error
+	// before runs as a send starts, ahead of the error lookup.
+	before func(domain.SessionID)
 }
 
 func (m *fakeDecisionMessenger) DeliverAsPerson(_ context.Context, id domain.SessionID, message, deliveryID string, at time.Time) error {
 	m.attempts = append(m.attempts, id)
+	if m.before != nil {
+		m.before(id)
+	}
 	if err := m.errs[id]; err != nil {
 		delete(m.errs, id)
 		return err
@@ -405,6 +410,106 @@ func TestDelivererKeepsTheAnswerWhileOwnerAndOrchestratorAreStopped(t *testing.T
 	pending, err = deliverer.RunDue(context.Background())
 	if err != nil || pending != 0 || len(messenger.messages) != 1 || messenger.messages[0].session != fixture.w1 {
 		t.Fatalf("restarted RunDue() pending=%d messages=%+v err=%v", pending, messenger.messages, err)
+	}
+}
+
+// A restart or an account move leaves the orchestrator exited, not terminated,
+// for a moment. With the owner gone, the answer waits for it.
+func TestDelivererWaitsForAStoppedFallbackOrchestrator(t *testing.T) {
+	for name, stopsDuringSend := range map[string]bool{"stopped when the answer is due": false, "stops after it was picked": true} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			fixture := newDecisionService(t)
+			call := answeredCall(t, fixture, fixture.w1)
+			terminateDecisionSession(t, fixture, fixture.w1)
+			messenger := newFakeDecisionMessenger()
+			var logs bytes.Buffer
+			deliverer := newTestDeliverer(fixture.store, messenger, "h_a")
+			deliverer.log = slog.New(slog.NewTextHandler(&logs, nil))
+			if stopsDuringSend {
+				messenger.before = func(id domain.SessionID) {
+					messenger.before = nil
+					setDecisionSessionActivity(t, fixture, id, domain.ActivityExited)
+					messenger.errs[id] = fmt.Errorf("%w: agent exited", ErrSessionEnded)
+				}
+			} else {
+				setDecisionSessionActivity(t, fixture, fixture.orch, domain.ActivityExited)
+			}
+			before, err := fixture.store.ListDecisionEntries(ctx, call.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for range 3 {
+				pending, err := deliverer.RunDue(ctx)
+				if err != nil || pending != 1 || len(messenger.messages) != 0 {
+					t.Fatalf("stopped RunDue() pending=%d messages=%+v err=%v", pending, messenger.messages, err)
+				}
+			}
+			if after, err := fixture.store.ListDecisionEntries(ctx, call.ID); err != nil || len(after) != len(before) {
+				t.Fatalf("entries while stopped = %d, want %d, err=%v", len(after), len(before), err)
+			}
+			if got := logs.String(); strings.Count(got, "decision answer waits for the stopped project orchestrator") != 1 ||
+				!strings.Contains(got, "session="+string(fixture.orch)) || strings.Contains(got, "waits for its stopped session") {
+				t.Fatalf("want one line naming the orchestrator:\n%s", got)
+			}
+
+			setDecisionSessionActivity(t, fixture, fixture.orch, domain.ActivityIdle)
+			for _, want := range []string{"restarted", "next"} {
+				pending, err := deliverer.RunDue(ctx)
+				if err != nil || pending != 0 || len(messenger.messages) != 1 || messenger.messages[0].session != fixture.orch {
+					t.Fatalf("%s RunDue() pending=%d messages=%+v err=%v", want, pending, messenger.messages, err)
+				}
+			}
+			stored := getDecisionCall(t, fixture, call.ID)
+			if stored.Delivery != domain.DecisionDeliverySent || stored.DeliveredTo != fixture.orch || !stored.DeliveredFallback {
+				t.Fatalf("stored call = %+v", stored)
+			}
+		})
+	}
+}
+
+// failingSessionsStore fails one of the session list reads.
+type failingSessionsStore struct {
+	DeliveryStore
+	reads, failAt int
+}
+
+func (s *failingSessionsStore) ListSessions(ctx context.Context, project domain.ProjectID) ([]domain.SessionRecord, error) {
+	s.reads++
+	if s.reads == s.failAt {
+		return nil, errors.New("sessions unavailable")
+	}
+	return s.DeliveryStore.ListSessions(ctx, project)
+}
+
+func TestDelivererChecksTheFallbackOrchestratorAgainAfterItRefuses(t *testing.T) {
+	for name, tc := range map[string]struct {
+		terminate bool
+		failAt    int
+		pending   int
+		delivery  domain.DecisionDeliveryState
+	}{
+		"terminated meanwhile": {terminate: true, delivery: domain.DecisionDeliveryNoSession},
+		"cannot be read":       {failAt: 2, pending: 1, delivery: domain.DecisionDeliveryPending},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture := newDecisionService(t)
+			call := answeredCall(t, fixture, fixture.w1)
+			terminateDecisionSession(t, fixture, fixture.w1)
+			messenger := newFakeDecisionMessenger()
+			messenger.errs[fixture.orch] = fmt.Errorf("%w: agent exited", ErrSessionEnded)
+			if tc.terminate {
+				messenger.before = func(id domain.SessionID) { terminateDecisionSession(t, fixture, id) }
+			}
+			store := &failingSessionsStore{DeliveryStore: fixture.store, failAt: tc.failAt}
+			pending, err := newTestDeliverer(store, messenger, "h_a").RunDue(context.Background())
+			if err != nil || pending != tc.pending || len(messenger.messages) != 0 {
+				t.Fatalf("RunDue() pending=%d messages=%+v err=%v", pending, messenger.messages, err)
+			}
+			if got := getDecisionCall(t, fixture, call.ID).Delivery; got != tc.delivery {
+				t.Fatalf("delivery = %q, want %q", got, tc.delivery)
+			}
+		})
 	}
 }
 
@@ -1841,6 +1946,18 @@ func terminateDecisionSession(t *testing.T, fixture decisionServiceFixture, id d
 	record.IsTerminated = true
 	if err := fixture.store.UpdateSession(context.Background(), record); err != nil {
 		t.Fatalf("terminate %s: %v", id, err)
+	}
+}
+
+func setDecisionSessionActivity(t *testing.T, fixture decisionServiceFixture, id domain.SessionID, state domain.ActivityState) {
+	t.Helper()
+	record, ok, err := fixture.store.GetSession(context.Background(), id)
+	if err != nil || !ok {
+		t.Fatalf("GetSession(%s) = %+v, %v, %v", id, record, ok, err)
+	}
+	record.Activity.State = state
+	if err := fixture.store.UpdateSession(context.Background(), record); err != nil {
+		t.Fatalf("set %s %s: %v", id, state, err)
 	}
 }
 
