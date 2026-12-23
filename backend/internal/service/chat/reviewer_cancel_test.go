@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -12,6 +13,8 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	reviewcore "github.com/aoagents/agent-orchestrator/backend/internal/review"
 	chatsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/chat"
+	reviewsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/review"
+	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 )
 
@@ -109,5 +112,295 @@ func TestSidebarReviewCancelKeepsChatUsableAndWorkerIsolated(t *testing.T) {
 	}
 	if !closed.Load() || svc.HasLiveControllerForOwner(owner) || !svc.HasLiveChatController(testSession) {
 		t.Fatal("Archive teardown must close only the reviewer")
+	}
+}
+
+// The tests below run the real review engine and Chat service over real SQLite,
+// with a fake provider, so a review pass is followed from trigger to settlement.
+
+type reviewPassBridge struct{ reviewerCancelBridge }
+
+func (b reviewPassBridge) SupportsReviewChat(domain.AgentHarness) bool { return true }
+
+func (b reviewPassBridge) PreflightReviewChat(ctx context.Context, harness domain.AgentHarness, workspace string) error {
+	return b.svc.PreflightReviewChat(ctx, harness, workspace)
+}
+
+func (b reviewPassBridge) StartReviewChat(ctx context.Context, cfg reviewcore.ReviewerChatStart) (string, error) {
+	started, err := b.svc.StartChat(ctx, chatsvc.StartConfig{
+		Owner: domain.ReviewConversationOwner(cfg.ReviewID), SessionID: cfg.WorkerID, ProjectID: cfg.ProjectID,
+		Kind: domain.KindWorker, Harness: cfg.Harness, DataDir: cfg.DataDir, WorkspacePath: cfg.WorkspacePath,
+		Model: cfg.Model, Effort: cfg.Effort, SystemPrompt: cfg.SystemPrompt, ProviderConversationID: cfg.ProviderConversationID,
+	})
+	if err != nil {
+		return "", err
+	}
+	return started.ProviderConversationID, b.SendReviewChat(ctx, cfg.ReviewID, cfg.Prompt, cfg.BatchID)
+}
+
+func (b reviewPassBridge) SendReviewChat(ctx context.Context, reviewID, message, batchID string) error {
+	_, err := b.svc.SendForOwner(ctx, domain.ReviewConversationOwner(reviewID), ports.ChatUserMessage{
+		Text: message, Origin: domain.MessageOriginDaemon, ClientMessageID: reviewcore.BatchMessageID(batchID),
+	})
+	return err
+}
+
+func (b reviewPassBridge) ReviewChatAlive(reviewID string) bool {
+	return b.svc.HasLiveControllerForOwner(domain.ReviewConversationOwner(reviewID))
+}
+
+type chatOnlyReviewer struct{ ports.Reviewer }
+
+func (chatOnlyReviewer) ReviewChatHarness() domain.AgentHarness { return domain.HarnessCodex }
+
+func (chatOnlyReviewer) ReviewMessage(_ context.Context, inv ports.ReviewInvocation) (string, error) {
+	return inv.Prompt, nil
+}
+
+type chatOnlyReviewers struct{}
+
+func (chatOnlyReviewers) Reviewer(domain.ReviewerHarness) (ports.Reviewer, bool) {
+	return chatOnlyReviewer{}, true
+}
+
+type reviewPassPRs []domain.PullRequest
+
+func (p *reviewPassPRs) ListPRsBySession(context.Context, domain.SessionID) ([]domain.PullRequest, error) {
+	return *p, nil
+}
+
+func (p *reviewPassPRs) add(number int) {
+	*p = append(*p, domain.PullRequest{URL: fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number), Number: number, HeadSHA: fmt.Sprintf("head-%d", number)})
+}
+
+type reviewPassFixture struct {
+	t         *testing.T
+	store     *sqlite.Store
+	chat      *chatsvc.Service
+	engine    *reviewcore.Engine
+	reviews   *reviewsvc.Service
+	worker    domain.SessionID
+	prs       *reviewPassPRs
+	mu        sync.Mutex
+	providers []*fakeConversation
+}
+
+func newReviewPassFixture(t *testing.T) *reviewPassFixture {
+	t.Helper()
+	st := openStore(t)
+	now := time.Now().UTC()
+	worker, err := st.CreateSession(context.Background(), domain.SessionRecord{
+		ProjectID: testProject, Kind: domain.KindWorker, Harness: domain.HarnessCodex, ReviewerHarness: domain.ReviewerCodex,
+		Metadata: domain.SessionMetadata{WorkspacePath: t.TempDir()}, AutoReviewEnabled: true,
+		Activity:  domain.Activity{State: domain.ActivityIdle, LastActivityAt: now.Add(-time.Hour)},
+		CreatedAt: now, UpdatedAt: now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &reviewPassFixture{t: t, store: st, worker: worker.ID, prs: &reviewPassPRs{}}
+	f.prs.add(1)
+	start := func() (ports.ChatConversation, error) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		provider := newFakeConversation()
+		number := len(f.providers) + 1
+		provider.providerConversationID = fmt.Sprintf("review-thread-%d", number)
+		provider.turnSeq = number * 100
+		provider.onSend = func(turn string) {
+			provider.emit(ports.ChatEvent{Kind: ports.ChatEventTurnStarted, ProviderTurnID: turn})
+		}
+		f.providers = append(f.providers, provider)
+		return interruptingReviewConversation{provider}, nil
+	}
+	var ids atomic.Uint64
+	f.chat = chatsvc.New(chatsvc.Options{Store: st, Sessions: st, Reader: fullSnapshotReader(st), Log: slog.New(slog.DiscardHandler),
+		NewID: func() string { return fmt.Sprintf("review-pass-%d", ids.Add(1)) },
+		Drivers: fakeRegistry{driver: fakeDriver{
+			start:  func(ports.ChatStartConfig) (ports.ChatConversation, error) { return start() },
+			resume: func(ports.ChatResumeConfig) (ports.ChatConversation, error) { return start() },
+		}}})
+	t.Cleanup(func() { f.chat.StopAll(context.Background()) })
+	bridge := reviewPassBridge{reviewerCancelBridge{svc: f.chat}}
+	launcher := reviewcore.NewLauncher(chatOnlyReviewers{}, nil, t.TempDir(), reviewcore.WithReviewerChat(bridge))
+	f.engine = reviewcore.New(reviewcore.Deps{Store: st, Sessions: st, PRs: f.prs, Launcher: launcher})
+	f.reviews = reviewsvc.New(f.engine, st)
+	return f
+}
+
+func (f *reviewPassFixture) provider(i int) *fakeConversation {
+	f.t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if i >= len(f.providers) {
+		f.t.Fatalf("provider %d never started", i+1)
+	}
+	return f.providers[i]
+}
+
+func (f *reviewPassFixture) trigger(opts reviewcore.TriggerOptions) reviewcore.TriggerResult {
+	f.t.Helper()
+	result, err := f.engine.TriggerWithOptions(context.Background(), f.worker, opts)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return result
+}
+
+// queueSecondPass triggers a review of a second PR while the first is running.
+func (f *reviewPassFixture) queueSecondPass() domain.ReviewRun {
+	f.t.Helper()
+	f.prs.add(2)
+	second := f.trigger(reviewcore.TriggerOptions{Source: domain.ReviewTriggerManual})
+	if len(second.CreatedRuns) != 1 {
+		f.t.Fatalf("created runs = %+v", second.CreatedRuns)
+	}
+	f.awaitTurns(domain.TurnStateRunning, domain.TurnStateQueued)
+	return second.CreatedRuns[0]
+}
+
+func (f *reviewPassFixture) reviewID() string {
+	f.t.Helper()
+	review, ok, err := f.store.GetReviewBySessionAndHarness(context.Background(), f.worker, domain.ReviewerCodex)
+	if err != nil || !ok {
+		f.t.Fatalf("review row: found=%v err=%v", ok, err)
+	}
+	return review.ID
+}
+
+func (f *reviewPassFixture) awaitTurns(states ...domain.TurnState) {
+	f.t.Helper()
+	conversation, err := f.store.ConversationForReview(context.Background(), f.reviewID())
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	awaitStoreSnapshot(f.t, f.store, conversation.ID, func(s store.ConversationSnapshot) bool {
+		if len(s.Turns) != len(states) {
+			return false
+		}
+		for i, turn := range s.Turns {
+			if turn.State != states[i] {
+				return false
+			}
+		}
+		return true
+	})
+}
+
+func (f *reviewPassFixture) finishTurn(provider int, turn string, state domain.TurnState) {
+	f.t.Helper()
+	f.provider(provider).emit(ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, ProviderTurnID: turn, TurnState: state})
+}
+
+func (f *reviewPassFixture) submit(runID string) {
+	f.t.Helper()
+	if _, err := f.reviews.Submit(context.Background(), f.worker, runID, domain.VerdictApproved, "", ""); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *reviewPassFixture) wantRun(id string, status domain.ReviewRunStatus, reason domain.ReviewFailureReason) {
+	f.t.Helper()
+	run, ok, err := f.store.GetReviewRun(context.Background(), id)
+	if err != nil || !ok {
+		f.t.Fatalf("run %s: found=%v err=%v", id, ok, err)
+	}
+	if run.Status != status || run.FailureReason != reason {
+		f.t.Errorf("run for %s = %s (%q), want %s (%q)", run.PRURL, run.Status, run.FailureReason, status, reason)
+	}
+}
+
+func TestQueuedReviewPassFinishesAfterTheFirst(t *testing.T) {
+	f := newReviewPassFixture(t)
+	first := f.trigger(reviewcore.TriggerOptions{Source: domain.ReviewTriggerAuto})
+	f.awaitTurns(domain.TurnStateRunning)
+	// The first pass has its verdict but its turn is still ending.
+	f.submit(first.Run.ID)
+	second := f.trigger(reviewcore.TriggerOptions{Rerun: true})
+	f.awaitTurns(domain.TurnStateRunning, domain.TurnStateQueued)
+	f.finishTurn(0, "provider-turn-101", domain.TurnStateCompleted)
+	f.awaitTurns(domain.TurnStateCompleted, domain.TurnStateRunning)
+	f.submit(second.Run.ID)
+	f.finishTurn(0, "provider-turn-102", domain.TurnStateCompleted)
+	f.awaitTurns(domain.TurnStateCompleted, domain.TurnStateCompleted)
+	f.wantRun(second.Run.ID, domain.ReviewRunCompleted, "")
+}
+
+func TestQueuedReviewPassFinishesAfterOnlyTheFirstTurnIsCancelled(t *testing.T) {
+	f := newReviewPassFixture(t)
+	first := f.trigger(reviewcore.TriggerOptions{Source: domain.ReviewTriggerAuto})
+	f.awaitTurns(domain.TurnStateRunning)
+	second := f.queueSecondPass()
+	// The provider ends the first turn on its own: nobody pressed Stop. An
+	// interrupted turn does not send what is queued behind it.
+	f.finishTurn(0, "provider-turn-101", domain.TurnStateInterrupted)
+	f.awaitTurns(domain.TurnStateInterrupted, domain.TurnStateQueued)
+	f.wantRun(first.Run.ID, domain.ReviewRunFailed, domain.ReviewFailureTurnEndedWithoutSubmit)
+	f.wantRun(second.ID, domain.ReviewRunRunning, "")
+
+	// A message in the reviewer conversation sends the waiting queue: the queued
+	// pass and the message go out as one turn.
+	if _, err := f.chat.SendForOwner(context.Background(), domain.ReviewConversationOwner(f.reviewID()),
+		ports.ChatUserMessage{Text: "continue", Origin: domain.MessageOriginHuman}); err != nil {
+		t.Fatal(err)
+	}
+	f.awaitTurns(domain.TurnStateInterrupted, domain.TurnStateRunning)
+	f.submit(second.ID)
+	f.finishTurn(0, "provider-turn-102", domain.TurnStateCompleted)
+	f.awaitTurns(domain.TurnStateInterrupted, domain.TurnStateCompleted)
+	f.wantRun(second.ID, domain.ReviewRunCompleted, "")
+
+	// A later run finishes too.
+	later := f.trigger(reviewcore.TriggerOptions{Rerun: true})
+	if len(later.CreatedRuns) != 2 {
+		t.Fatalf("created runs = %+v", later.CreatedRuns)
+	}
+	f.awaitTurns(domain.TurnStateInterrupted, domain.TurnStateCompleted, domain.TurnStateRunning)
+	for _, run := range later.CreatedRuns {
+		f.submit(run.ID)
+	}
+	f.finishTurn(0, "provider-turn-103", domain.TurnStateCompleted)
+	for _, run := range later.CreatedRuns {
+		f.wantRun(run.ID, domain.ReviewRunCompleted, "")
+	}
+}
+
+func TestStoppingReviewerConversationSettlesItsQueuedPass(t *testing.T) {
+	f := newReviewPassFixture(t)
+	first := f.trigger(reviewcore.TriggerOptions{Source: domain.ReviewTriggerAuto})
+	f.awaitTurns(domain.TurnStateRunning)
+	second := f.queueSecondPass()
+	// Stop in the reviewer conversation cancels the running turn and the queue.
+	if err := f.chat.InterruptForOwner(context.Background(), domain.ReviewConversationOwner(f.reviewID())); err != nil {
+		t.Fatal(err)
+	}
+	f.awaitTurns(domain.TurnStateInterrupted, domain.TurnStateInterrupted)
+	f.wantRun(first.Run.ID, domain.ReviewRunFailed, domain.ReviewFailureTurnEndedWithoutSubmit)
+	f.wantRun(second.ID, domain.ReviewRunFailed, domain.ReviewFailureTurnEndedWithoutSubmit)
+}
+
+func TestReplacedRunningReviewerCompletesItsPasses(t *testing.T) {
+	f := newReviewPassFixture(t)
+	first := f.trigger(reviewcore.TriggerOptions{Source: domain.ReviewTriggerAuto})
+	f.awaitTurns(domain.TurnStateRunning)
+	second := f.queueSecondPass()
+	f.prs.add(3)
+	// A second configuration replaces the reviewer: one running pass, one
+	// queued behind it and one new.
+	replaced := f.trigger(reviewcore.TriggerOptions{Config: domain.AgentConfig{Effort: "medium"}})
+	if len(replaced.CreatedRuns) != 1 {
+		t.Fatalf("created runs = %+v", replaced.CreatedRuns)
+	}
+	if sent := f.provider(1).sentTexts(); len(sent) != 1 {
+		t.Fatalf("replacement reviewer received %d tasks, want 1", len(sent))
+	}
+	passes := []string{first.Run.ID, second.ID, replaced.CreatedRuns[0].ID}
+	for _, id := range passes {
+		f.wantRun(id, domain.ReviewRunRunning, "")
+		f.submit(id)
+	}
+	f.finishTurn(1, "provider-turn-201", domain.TurnStateCompleted)
+	for _, id := range passes {
+		f.wantRun(id, domain.ReviewRunCompleted, "")
 	}
 }

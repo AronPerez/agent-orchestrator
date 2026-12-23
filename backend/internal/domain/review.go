@@ -296,9 +296,11 @@ type ReviewRunPatch struct {
 	FailureReason    ReviewFailureReason
 	CancelledBy      ReviewCancelledBy
 	LaunchID         string
-	LaunchingAt      *time.Time
-	StartedAt        *time.Time
-	FirstActivityAt  *time.Time
+	// BatchID moves a restarted pass to the batch its replacement is sent.
+	BatchID         string
+	LaunchingAt     *time.Time
+	StartedAt       *time.Time
+	FirstActivityAt *time.Time
 	// ClearFirstActivity drops recorded first activity: a relaunch must earn
 	// its own. FirstActivityAt is ignored when set.
 	ClearFirstActivity bool

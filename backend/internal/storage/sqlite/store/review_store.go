@@ -283,6 +283,7 @@ func (s *Store) TransitionReviewRun(ctx context.Context, id string, from []domai
 		FailureReason:      p.failureReason,
 		CancelledBy:        p.cancelledBy,
 		LaunchID:           p.launchID,
+		BatchID:            patch.BatchID,
 		LaunchingAt:        p.launchingAt,
 		StartedAt:          p.startedAt,
 		FirstActivityAt:    p.firstActivityAt,

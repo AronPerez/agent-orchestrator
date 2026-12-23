@@ -244,6 +244,9 @@ func (f *fakeStore) UpdateReviewAgentSessionID(_ context.Context, id, agentSessi
 // applyReviewRunPatch mirrors the store's guarded transition for the fakes.
 func applyReviewRunPatch(run *domain.ReviewRun, to domain.ReviewRunStatus, patch domain.ReviewRunPatch) {
 	run.Status = to
+	if patch.BatchID != "" {
+		run.BatchID = patch.BatchID
+	}
 	if patch.Verdict != "" {
 		run.Verdict = patch.Verdict
 	}
@@ -3788,6 +3791,52 @@ func TestChatConfigReplacementStopsOldFenceAndStartsFreshProvider(t *testing.T) 
 				}
 			} else if err != nil {
 				t.Fatal(err)
+			}
+		})
+	}
+}
+
+// A Chat reviewer keeps its conversation across a replacement and ignores a
+// message it already has, so a restarted pass cannot reuse its batch.
+func TestReviewerReplacementDeliversUnderAFreshBatch(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		t.Run(fmt.Sprint("launchFailure=", fail), func(t *testing.T) {
+			store := &fakeStore{
+				review: &domain.Review{ID: "rev-1", SessionID: "mer-1", Harness: domain.ReviewerClaudeCode, ReviewerHandleID: "review-mer-1"},
+				runs: []domain.ReviewRun{{ID: "run-1", ReviewID: "rev-1", SessionID: "mer-1", BatchID: "batch-old", Harness: domain.ReviewerClaudeCode,
+					PRURL: "https://github.com/o/r/pull/1", TargetSHA: "sha1", Status: domain.ReviewRunRunning, Verdict: domain.VerdictNone}},
+			}
+			launcher := &fakeLauncher{alive: true, handle: "review-mer-1"}
+			if fail {
+				launcher.spawnErr = errors.New("new model unavailable")
+			}
+			prs := prAt("sha1")
+			prs.prs = append(prs.prs, domain.PullRequest{URL: "https://github.com/o/r/pull/2", Number: 2, HeadSHA: "sha2"})
+			worker := liveWorker()
+			worker.ReviewerHarness = domain.ReviewerClaudeCode
+			eng := newEngineForTest(store, fakeSessions{rec: worker, ok: true}, prs, fakeProjects{}, launcher)
+			_, err := eng.TriggerWithOptions(context.Background(), worker.ID, TriggerOptions{Config: domain.AgentConfig{Model: "model-B"}})
+			if (err != nil) != fail {
+				t.Fatalf("Trigger error = %v, launch failure = %v", err, fail)
+			}
+			batch := launcher.gotSpec.BatchID
+			if batch == "" || batch == "batch-old" {
+				t.Fatalf("replacement was launched under batch %q", batch)
+			}
+			if len(store.runs) != 2 {
+				t.Fatalf("runs = %+v", store.runs)
+			}
+			for _, run := range store.runs {
+				want, wantBatch := domain.ReviewRunRunning, batch
+				if fail && run.ID == "run-1" {
+					// The terminal reviewer serving it was never stopped.
+					wantBatch = "batch-old"
+				} else if fail {
+					want = domain.ReviewRunFailed
+				}
+				if run.Status != want || run.BatchID != wantBatch {
+					t.Errorf("run %s = %s in batch %q, want %s in %q", run.ID, run.Status, run.BatchID, want, wantBatch)
+				}
 			}
 		})
 	}

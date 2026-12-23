@@ -257,6 +257,24 @@ func TestRunLifecycleNeverFailsARunOnAProbeError(t *testing.T) {
 	wantRun(t, s.run(t, run.ID), domain.ReviewRunFailed, domain.ReviewFailureTimedOut)
 }
 
+// A Chat reviewer reports no activity to the engine, so only max_duration
+// bounds one that hangs.
+func TestRunLifecycleEndsAHungChatReviewAtMaxDuration(t *testing.T) {
+	launcher := &fakeLauncher{interfaceMode: domain.ReviewerInterfaceChat, handle: "review-chat:reviewer", alive: true}
+	s := newLifecycleEngine(t, launcher)
+	run := s.trigger(t)
+	s.wait(t, DefaultRunLifecycleConfig().MaxDuration-time.Second)
+	wantRun(t, s.run(t, run.ID), domain.ReviewRunRunning, "")
+	if launcher.cancelled {
+		t.Fatal("reviewer interrupted before max_duration")
+	}
+	s.wait(t, time.Second)
+	wantRun(t, s.run(t, run.ID), domain.ReviewRunFailed, domain.ReviewFailureTimedOut)
+	if !launcher.cancelled {
+		t.Fatal("timed out reviewer was not interrupted")
+	}
+}
+
 // §8.3 (#5948): the reaper's boot pass keeps a reviewer whose exact launch is
 // still alive; every other active run fails and its orphaned reviewer is
 // destroyed. A run that never reached a reviewer always fails.

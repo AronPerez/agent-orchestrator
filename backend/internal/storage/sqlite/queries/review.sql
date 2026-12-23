@@ -102,6 +102,7 @@ UPDATE review_run SET
     failure_reason = COALESCE(NULLIF(CAST(sqlc.arg(failure_reason) AS TEXT), ''), failure_reason),
     cancelled_by = COALESCE(NULLIF(CAST(sqlc.arg(cancelled_by) AS TEXT), ''), cancelled_by),
     launch_id = COALESCE(NULLIF(CAST(sqlc.arg(launch_id) AS TEXT), ''), launch_id),
+    batch_id = COALESCE(NULLIF(CAST(sqlc.arg(batch_id) AS TEXT), ''), batch_id),
     launching_at = COALESCE(sqlc.narg(launching_at), launching_at),
     started_at = COALESCE(sqlc.narg(started_at), started_at),
     first_activity_at = CASE WHEN CAST(sqlc.arg(clear_first_activity) AS BOOLEAN) THEN NULL ELSE COALESCE(sqlc.narg(first_activity_at), first_activity_at) END,

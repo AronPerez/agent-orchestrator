@@ -3489,29 +3489,56 @@ func (s *Store) CancelQueuedTurns(
 ) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	if err := s.qw.CancelQueuedConversationTurns(ctx, gen.CancelQueuedConversationTurnsParams{
-		CompletedAt:    sql.NullTime{Time: now, Valid: true},
-		ConversationID: conversationID,
-		RequestedAt:    cutoff,
-	}); err != nil {
-		return errors.Errorf("cancel queued turns for %s: %w", conversationID, err)
-	}
-	return nil
+	return s.inTx(ctx, "cancel queued turns", func(q *gen.Queries) error {
+		turnIDs, err := q.CancelQueuedConversationTurns(ctx, gen.CancelQueuedConversationTurnsParams{
+			CompletedAt:    sql.NullTime{Time: now, Valid: true},
+			ConversationID: conversationID,
+			RequestedAt:    cutoff,
+		})
+		if err != nil {
+			return errors.Errorf("cancel queued turns for %s: %w", conversationID, err)
+		}
+		return failStoppedReviewPasses(ctx, q, turnIDs, now)
+	})
 }
 
 // DropQueuedTurns cancels the queue a Stop finds with nothing running.
 func (s *Store) DropQueuedTurns(ctx context.Context, conversationID string, cutoff, now time.Time) (int64, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	rows, err := s.qw.DropQueuedConversationTurns(ctx, gen.DropQueuedConversationTurnsParams{
-		CompletedAt:    sql.NullTime{Time: now, Valid: true},
-		ConversationID: conversationID,
-		RequestedAt:    cutoff,
+	var dropped int64
+	err := s.inTx(ctx, "drop queued turns", func(q *gen.Queries) error {
+		turnIDs, err := q.DropQueuedConversationTurns(ctx, gen.DropQueuedConversationTurnsParams{
+			CompletedAt:    sql.NullTime{Time: now, Valid: true},
+			ConversationID: conversationID,
+			RequestedAt:    cutoff,
+		})
+		if err != nil {
+			return errors.Errorf("drop queued turns for %s: %w", conversationID, err)
+		}
+		dropped = int64(len(turnIDs))
+		return failStoppedReviewPasses(ctx, q, turnIDs, now)
 	})
 	if err != nil {
-		return 0, errors.Errorf("drop queued turns for %s: %w", conversationID, err)
+		return 0, err
 	}
-	return rows, nil
+	return dropped, nil
+}
+
+// failStoppedReviewPasses fails the review passes whose queued reviewer turns a
+// Stop just closed. Such a turn is never dispatched, so no settlement follows it.
+// The query ignores turns that are not a reviewer's.
+func failStoppedReviewPasses(ctx context.Context, q *gen.Queries, turnIDs []string, now time.Time) error {
+	for _, turnID := range turnIDs {
+		if err := q.FailUnsubmittedReviewBatchForChatTurn(ctx, gen.FailUnsubmittedReviewBatchForChatTurnParams{
+			Detail:  "",
+			EndedAt: sql.NullTime{Time: now, Valid: true},
+			TurnID:  turnID,
+		}); err != nil {
+			return errors.Errorf("settle unsubmitted review batch for turn %s: %w", turnID, err)
+		}
+	}
+	return nil
 }
 
 // CancelAllQueuedTurns closes the whole durable queue after an interface

@@ -1404,12 +1404,13 @@ UPDATE review_run SET
     failure_reason = COALESCE(NULLIF(CAST(?7 AS TEXT), ''), failure_reason),
     cancelled_by = COALESCE(NULLIF(CAST(?8 AS TEXT), ''), cancelled_by),
     launch_id = COALESCE(NULLIF(CAST(?9 AS TEXT), ''), launch_id),
-    launching_at = COALESCE(?10, launching_at),
-    started_at = COALESCE(?11, started_at),
-    first_activity_at = CASE WHEN CAST(?12 AS BOOLEAN) THEN NULL ELSE COALESCE(?13, first_activity_at) END,
-    cancel_requested_at = COALESCE(?14, cancel_requested_at),
-    ended_at = COALESCE(?15, ended_at)
-WHERE id = ?16 AND status IN (SELECT CAST(value AS TEXT) FROM json_each(CAST(?17 AS TEXT)))
+    batch_id = COALESCE(NULLIF(CAST(?10 AS TEXT), ''), batch_id),
+    launching_at = COALESCE(?11, launching_at),
+    started_at = COALESCE(?12, started_at),
+    first_activity_at = CASE WHEN CAST(?13 AS BOOLEAN) THEN NULL ELSE COALESCE(?14, first_activity_at) END,
+    cancel_requested_at = COALESCE(?15, cancel_requested_at),
+    ended_at = COALESCE(?16, ended_at)
+WHERE id = ?17 AND status IN (SELECT CAST(value AS TEXT) FROM json_each(CAST(?18 AS TEXT)))
 `
 
 type TransitionReviewRunParams struct {
@@ -1422,6 +1423,7 @@ type TransitionReviewRunParams struct {
 	FailureReason      string
 	CancelledBy        string
 	LaunchID           string
+	BatchID            string
 	LaunchingAt        sql.NullTime
 	StartedAt          sql.NullTime
 	ClearFirstActivity bool
@@ -1446,6 +1448,7 @@ func (q *Queries) TransitionReviewRun(ctx context.Context, arg TransitionReviewR
 		arg.FailureReason,
 		arg.CancelledBy,
 		arg.LaunchID,
+		arg.BatchID,
 		arg.LaunchingAt,
 		arg.StartedAt,
 		arg.ClearFirstActivity,

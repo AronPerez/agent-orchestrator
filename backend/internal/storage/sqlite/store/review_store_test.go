@@ -903,6 +903,108 @@ func TestReviewerChatCompletionSettlesOnlyItsUnsubmittedBatch(t *testing.T) {
 	}
 }
 
+// A Stop closes queued reviewer turns without ever dispatching them, so it must
+// settle their passes itself, and only theirs.
+func TestStoppedQueuedReviewTurnsFailOnlyTheirPasses(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		cancel func(context.Context, *store.Store, string, time.Time) error
+	}{
+		{name: "stop with a running turn", cancel: func(ctx context.Context, s *store.Store, conversation string, cutoff time.Time) error {
+			return s.CancelQueuedTurns(ctx, conversation, cutoff, cutoff)
+		}},
+		{name: "stop with nothing running", cancel: func(ctx context.Context, s *store.Store, conversation string, cutoff time.Time) error {
+			_, err := s.DropQueuedTurns(ctx, conversation, cutoff, cutoff)
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newTestStore(t)
+			ctx := context.Background()
+			seedProject(t, s, "queued-review")
+			now := time.Now().UTC().Truncate(time.Second)
+			session, err := s.CreateSession(ctx, sampleRecord("queued-review"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			addRun := func(reviewID, runID string, status domain.ReviewRunStatus) {
+				t.Helper()
+				if err := s.InsertReviewRun(ctx, domain.ReviewRun{ID: runID, ReviewID: reviewID, SessionID: session.ID, BatchID: "batch-" + runID,
+					Harness: domain.ReviewerCodex, PRURL: "https://github.com/acme/widgets/pull/" + runID, Status: status, CreatedAt: now}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			conversations := map[string]string{}
+			for reviewID, harness := range map[string]domain.ReviewerHarness{"review-stopped": domain.ReviewerCodex, "review-other": domain.ReviewerClaudeCode} {
+				if err := s.UpsertReview(ctx, domain.Review{ID: reviewID, SessionID: session.ID, ProjectID: session.ProjectID, Harness: harness, CreatedAt: now, UpdatedAt: now}); err != nil {
+					t.Fatal(err)
+				}
+				conversation, err := s.CreateReviewConversation(ctx, "conversation-"+reviewID, reviewID, session.ProjectID, session.ID, now)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if ok, err := s.ClaimReviewChatController(ctx, reviewID, "provider-"+reviewID, "generation", now); err != nil || !ok {
+					t.Fatalf("claim: %v %v", ok, err)
+				}
+				conversations[reviewID] = conversation.ID
+			}
+			queue := func(reviewID, runID string, at time.Time) {
+				t.Helper()
+				ok, err := s.AppendReviewUserMessage(ctx, conversations[reviewID], session.ID, reviewID, "generation", domain.ConversationMessage{
+					ID: "message-" + runID, ClientMessageID: "review-batch:batch-" + runID, Text: "Review " + runID, Origin: domain.MessageOriginDaemon,
+				}, "turn-"+runID, at)
+				if err != nil || !ok {
+					t.Fatalf("queue: %v %v", ok, err)
+				}
+			}
+			addRun("review-stopped", "queued", domain.ReviewRunRunning)
+			addRun("review-stopped", "submitted", domain.ReviewRunCompleted)
+			addRun("review-stopped", "after-stop", domain.ReviewRunRunning)
+			addRun("review-other", "elsewhere", domain.ReviewRunRunning)
+			queue("review-stopped", "queued", now)
+			queue("review-stopped", "submitted", now)
+			queue("review-stopped", "after-stop", now.Add(time.Minute))
+			queue("review-other", "elsewhere", now)
+			want := func(statuses map[string]domain.ReviewRunStatus) {
+				t.Helper()
+				for runID, status := range statuses {
+					run, _, err := s.GetReviewRun(ctx, runID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if run.Status != status {
+						t.Errorf("run %s = %s, want %s", runID, run.Status, status)
+					}
+				}
+			}
+
+			// Nothing is queued at this cutoff, so nothing moves.
+			if err := tc.cancel(ctx, s, conversations["review-stopped"], now.Add(-time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			want(map[string]domain.ReviewRunStatus{"queued": domain.ReviewRunRunning, "after-stop": domain.ReviewRunRunning, "elsewhere": domain.ReviewRunRunning})
+
+			if err := tc.cancel(ctx, s, conversations["review-stopped"], now.Add(time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			want(map[string]domain.ReviewRunStatus{"queued": domain.ReviewRunFailed, "submitted": domain.ReviewRunCompleted, "after-stop": domain.ReviewRunRunning, "elsewhere": domain.ReviewRunRunning})
+			failed, _, err := s.GetReviewRun(ctx, "queued")
+			if err != nil || failed.FailureReason != domain.ReviewFailureTurnEndedWithoutSubmit || failed.Body != "" || failed.EndedAt == nil {
+				t.Fatalf("stopped pass = %+v %v", failed, err)
+			}
+
+			// A turn from an earlier controller cannot settle a pass.
+			if ok, err := s.ClaimReviewChatController(ctx, "review-stopped", "provider-review-stopped", "next-generation", now); err != nil || !ok {
+				t.Fatalf("claim: %v %v", ok, err)
+			}
+			if err := tc.cancel(ctx, s, conversations["review-stopped"], now.Add(time.Hour)); err != nil {
+				t.Fatal(err)
+			}
+			want(map[string]domain.ReviewRunStatus{"after-stop": domain.ReviewRunRunning})
+		})
+	}
+}
+
 func TestInsertReviewRunAllowsRerunAfterApproval(t *testing.T) {
 	s := newTestStore(t)
 	ctx := context.Background()
