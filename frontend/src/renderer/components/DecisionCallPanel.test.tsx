@@ -368,6 +368,24 @@ describe("DecisionCallPanel", () => {
 			expect(postMock).not.toHaveBeenCalled();
 		});
 
+		it("replaces malformed stored notes before saving new text", async () => {
+			const waiting: DecisionCall = { ...needsYou, id: "dec_lantern_malformed", title: "When should the lantern be checked?", options: [{ label: "At dawn", consequence: "" }] };
+			serve(waiting);
+			const first = renderPanel(waiting.id);
+			await userEvent.click(await screen.findByRole("button", { name: "Add a note" }));
+			await userEvent.type(screen.getByLabelText("Note for the session"), "Old note");
+			first.unmount();
+			const key = `decision-notes:${JSON.stringify(["page", waiting.hostId, waiting.id])}`;
+			const stored = JSON.parse(sessionStorage.getItem(key)!);
+			sessionStorage.setItem(key, JSON.stringify({ ...stored, notes: [] }));
+			const second = renderPanel(waiting.id);
+			await userEvent.click(await screen.findByRole("button", { name: "Add a note" }));
+			await userEvent.type(screen.getByLabelText("Note for the session"), "Check the lamp");
+			second.unmount();
+			renderPanel(waiting.id);
+			expect(await screen.findByLabelText("Note for the session")).toHaveValue("Check the lamp");
+		});
+
 		it("reopens an unsent edit to a standing answer", async () => {
 			const answered: DecisionCall = { ...inProgress, id: "dec_lantern_edit", title: "When should the lantern be checked?", standingEntryId: "lantern-answer", options: [{ label: "At dawn", consequence: "" }], chosenLabel: "At dawn" };
 			serve(answered);

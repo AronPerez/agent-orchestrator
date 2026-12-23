@@ -17,7 +17,7 @@ export function readDecisionNotes(call: DecisionCall, surface: Surface): Draft["
 		const stored = sessionStorage.getItem(key(call, surface));
 		if (!stored) return {};
 		const draft = JSON.parse(stored) as Draft;
-		if (draft.facts === facts(call) && draft.notes && typeof draft.notes === "object" &&
+		if (draft.facts === facts(call) && draft.notes && typeof draft.notes === "object" && !Array.isArray(draft.notes) &&
 			Object.entries(draft.notes).every(([kind, note]) => ["answer", "dismiss", "overrule"].includes(kind) && typeof note === "string" && note.length <= 1000)) return draft.notes;
 		sessionStorage.removeItem(key(call, surface));
 	} catch { /* Storage is optional. */ }
