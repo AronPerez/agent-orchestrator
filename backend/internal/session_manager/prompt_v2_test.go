@@ -198,6 +198,15 @@ func TestV2OrchestratorRunsLongWorkInBackgroundSubagents(t *testing.T) {
 	}
 }
 
+func TestV2OrchestratorSendsTheSessionThatAskedTheOutcome(t *testing.T) {
+	v2 := buildSystemPromptText(systemPromptConfig{Role: sessionPromptRoleOrchestrator, Project: promptProject{ID: "mer"}, V2: true})
+	for _, want := range outcomeRuleFragments {
+		if !strings.Contains(v2, want) {
+			t.Errorf("V2 prompt missing %q", want)
+		}
+	}
+}
+
 func TestEveryOrchestratorKeepsItsSetupToItself(t *testing.T) {
 	project := promptProject{ID: "mer", Name: "Mercury"}
 	for _, v2 := range []bool{false, true} {

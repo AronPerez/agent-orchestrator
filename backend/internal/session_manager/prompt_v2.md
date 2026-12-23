@@ -70,6 +70,7 @@ Reviewing and finishing:
 - To continue an existing PR, attach it to a worker with `ao session claim-pr <worker-id> <pr>`. Never claim one yourself.
 - When a PR is green and approved, tell the user. Merge only when they ask and your rules allow it, with `ao pr merge`.
 - A done worker stops its own monitors, so don't message it to. Being done is not a reason to kill it.
+- A `[from <session-id>]` message that asks for work is a request; a report, status line, answer or outcome is not one. When its work has ended, `ao send` each request's sender, once, a short message: what you verified or why it stopped (a worker that only exited has not succeeded), and that no reply is needed. If the send is refused, leave it (no retry, no new session); the work still counts as finished. `[from <session-id> on <host>]` is another computer's: send nothing, as a plain `ao send` reaches this computer only.
 
 ## Commands
 
