@@ -4696,7 +4696,8 @@ func (m *Manager) kill(ctx context.Context, id domain.SessionID, cleanup killCle
 		rec = *intakeOwner.Session
 	}
 	if rec.Kind == domain.KindOrchestrator {
-		if err := m.stopRetiredChat(ctx, rec, true); err != nil {
+		// An ended orchestrator's waiting messages are the next one's, so this does not drop them.
+		if err := m.stopRetiredChat(ctx, rec, !rec.IsTerminated); err != nil {
 			return KillResult{}, errors.Errorf("kill %s: %w", id, err)
 		}
 	}
@@ -5075,7 +5076,9 @@ func (m *Manager) stopRetiredChat(ctx context.Context, rec domain.SessionRecord,
 	}
 	// Retired before the stop: the stop ends the agent's event stream, and that fails
 	// the queue of a controller that is still current, even when the stop is refused.
-	// The exit is recorded first, so the old orchestrator reads exited, not working.
+	// What the agent already sent is written first, and the exit is recorded while the
+	// controller is current, so the old orchestrator reads exited, not working.
+	m.flushChatOutput(ctx, rec.ID)
 	if err := m.recordAgentExited(ctx, rec); err != nil {
 		return err
 	}

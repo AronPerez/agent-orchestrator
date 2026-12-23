@@ -866,12 +866,16 @@ func (l *orchestratorRestartLab) requireDropped(step string, person string) {
 	}
 }
 
-// handedOver starts the next orchestrator, finishes every turn it is given and
-// returns what it was sent.
+// handedOver starts the next orchestrator and returns what it was sent.
 func (l *orchestratorRestartLab) handedOver() []string {
 	l.t.Helper()
+	return l.sentTo(l.spawn())
+}
+
+// sentTo finishes every turn the next orchestrator is given and returns what it was sent.
+func (l *orchestratorRestartLab) sentTo(second domain.SessionRecord) []string {
+	l.t.Helper()
 	ctx := context.Background()
-	second := l.spawn()
 	if err := l.chat.DrainQueued(ctx, second.ID); err != nil {
 		l.t.Fatal(err)
 	}
@@ -974,10 +978,6 @@ func TestArchiveDropsTheWaitingMessages(t *testing.T) {
 				lab.t.Fatalf("queue held = %v (%v), want held", held, err)
 			}
 		},
-		"the daemon restarted and holds no controller": func(lab *orchestratorRestartLab, _ context.CancelFunc) {
-			lab.chat = lab.newChat()
-			lab.manager.chat = lab.launcher()
-		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			lab := newOrchestratorRestartLab(t)
@@ -994,6 +994,143 @@ func TestArchiveDropsTheWaitingMessages(t *testing.T) {
 				t.Errorf("new orchestrator was sent %q, want nothing", got)
 			}
 		})
+	}
+}
+
+// After a service restart that did not attach the chat, no controller holds the
+// queue. An archive still drops it, and a restart still hands it over.
+func TestWaitingMessagesOfAnUnattachedChat(t *testing.T) {
+	ctx := context.Background()
+	unattached := func(t *testing.T) (*orchestratorRestartLab, string) {
+		t.Helper()
+		lab := newOrchestratorRestartLab(t)
+		person := lab.sendPersonMessage()
+		lab.chat = lab.newChat()
+		lab.manager.chat = lab.launcher()
+		if lab.chat.HasLiveChatController(lab.first.ID) {
+			t.Fatal("the chat is still attached")
+		}
+		return lab, person
+	}
+	requireHandedOver := func(lab *orchestratorRestartLab) {
+		lab.t.Helper()
+		if err := lab.manager.RetireForReplacement(ctx, lab.first.ID); err != nil {
+			lab.t.Fatalf("restart: %v", err)
+		}
+		if got, want := lab.handedOver(), []string{"goal two", "a person's message"}; !slices.Equal(got, want) {
+			lab.t.Errorf("new orchestrator was sent %q, want %q", got, want)
+		}
+	}
+
+	t.Run("an archive drops them", func(t *testing.T) {
+		lab, person := unattached(t)
+		if _, err := lab.manager.RequestKill(ctx, lab.first.ID); err != nil {
+			t.Fatal(err)
+		}
+		lab.requireDropped("archived", person)
+		if got := lab.handedOver(); len(got) != 0 {
+			t.Errorf("new orchestrator was sent %q, want nothing", got)
+		}
+	})
+	t.Run("a restart hands them over", func(t *testing.T) {
+		lab, _ := unattached(t)
+		requireHandedOver(lab)
+	})
+	t.Run("a refused archive keeps them", func(t *testing.T) {
+		lab, person := unattached(t)
+		lab.manager.chat = hungAgentLauncher{lab.launcher()}
+		lab.requireArchiveRefused()
+		lab.requireTurn("refused", person, domain.TurnStateQueued, lab.first.ID, "")
+		lab.manager.chat = lab.launcher()
+		requireHandedOver(lab)
+	})
+}
+
+// Only the archive that ends an orchestrator drops what waits behind it. An
+// ended one's queue is the next orchestrator's.
+func TestArchivingAnEndedOrchestratorKeepsTheWaitingMessages(t *testing.T) {
+	ctx := context.Background()
+	restarted := func(t *testing.T) (*orchestratorRestartLab, string) {
+		t.Helper()
+		lab := newOrchestratorRestartLab(t)
+		person := lab.sendPersonMessage()
+		if err := lab.manager.RetireForReplacement(ctx, lab.first.ID); err != nil {
+			t.Fatalf("restart: %v", err)
+		}
+		return lab, person
+	}
+	archiveOld := func(lab *orchestratorRestartLab, person string) {
+		lab.t.Helper()
+		if _, err := lab.manager.RequestKill(ctx, lab.first.ID); err != nil {
+			lab.t.Fatal(err)
+		}
+		for _, id := range []string{lab.queued, person} {
+			lab.requireTurn("ended one archived", id, domain.TurnStateQueued, lab.first.ID, "")
+		}
+	}
+	requireDelivered := func(lab *orchestratorRestartLab, got []string) {
+		lab.t.Helper()
+		if want := []string{"goal two", "a person's message"}; !slices.Equal(got, want) {
+			lab.t.Errorf("new orchestrator was sent %q, want %q", got, want)
+		}
+	}
+
+	t.Run("before the new one has taken over", func(t *testing.T) {
+		lab, person := restarted(t)
+		start := deferredBackground(lab.manager)
+		second := lab.spawn()
+		archiveOld(lab, person)
+		(*start)[0]()
+		requireDelivered(lab, lab.sentTo(second))
+	})
+	t.Run("with no new one yet", func(t *testing.T) {
+		lab, person := restarted(t)
+		archiveOld(lab, person)
+		archiveOld(lab, person)
+		requireDelivered(lab, lab.handedOver())
+	})
+}
+
+func (l integrationChatLauncher) FlushChatOutput(ctx context.Context, id domain.SessionID) {
+	l.service.FlushOutput(ctx, id)
+}
+
+// failingStopLauncher is also used with no chat service behind it.
+func (failingStopLauncher) FlushChatOutput(context.Context, domain.SessionID) {}
+
+// Output the agent streamed before an archive began stays in the archived chat,
+// also the part that was still waiting to be written.
+func TestArchiveKeepsTheOutputReceivedBeforeIt(t *testing.T) {
+	ctx := context.Background()
+	lab := newOrchestratorRestartLab(t)
+	agent := lab.agents[0]
+	const opening, tail = "the invented seed list is sorted by name, ", "then by harvest month"
+	stream := func(delta string) {
+		agent.events <- ports.ChatEvent{
+			Kind: ports.ChatEventMessageDelta, ProviderConversationID: agent.providerID,
+			ProviderTurnID: "thread-1-provider-turn-1", ProviderItemID: "reply", Delta: delta,
+		}
+	}
+	holds := func(text string) bool {
+		snapshot, err := lab.store.LoadConversationSnapshot(ctx, lab.conversation)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return slices.ContainsFunc(snapshot.Messages, func(message domain.ConversationMessage) bool { return message.Text == text })
+	}
+	// The opening is written at once; what follows it closely waits to be batched.
+	stream(opening)
+	for deadline := time.Now().Add(5 * time.Second); !holds(opening); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the opening of the reply was not written")
+		}
+	}
+	stream(tail)
+	if _, err := lab.manager.RequestKill(ctx, lab.first.ID); err != nil {
+		t.Fatal(err)
+	}
+	if !holds(opening + tail) {
+		t.Error("the archived chat lost the end of the reply received before the archive")
 	}
 }
 
