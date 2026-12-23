@@ -374,18 +374,21 @@ func sessionMode(mode ports.PermissionMode) string {
 }
 
 func sessionOptions(settings ports.ChatTurnSettings) []acpdriver.SessionOption {
+	var options []acpdriver.SessionOption
 	// "default" is the catalog placeholder, not a configured model name, so
 	// the config's own default model applies.
 	if model := strings.TrimSpace(settings.Model); model != "" && model != "default" {
-		return []acpdriver.SessionOption{{ID: "model", Value: model}}
+		options = append(options, acpdriver.SessionOption{ID: "model", Value: model})
 	}
-	return nil
+	// Optional: a model without levels has no Reasoning option, and a saved
+	// effort may come from another agent.
+	if effort := strings.TrimSpace(settings.Effort); effort != "" {
+		options = append(options, acpdriver.SessionOption{ID: "thought_level", Value: effort, Optional: true})
+	}
+	return options
 }
 
 func validateTurnSettings(_ ports.PermissionMode, settings ports.ChatTurnSettings) error {
-	if settings.Effort != "" {
-		return errors.Errorf("%w: Docker Agent effort must be configured natively", ports.ErrChatCapabilityUnavailable)
-	}
 	// Docker Agent's filesystem annotations do not distinguish read and edit
 	// requests accurately enough to promise AO's accept-edits policy. The typed
 	// error keeps accept-edits out of the advertised permission modes.

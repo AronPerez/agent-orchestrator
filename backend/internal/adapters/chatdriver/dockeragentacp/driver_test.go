@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -17,9 +18,98 @@ import (
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/dockeragent"
 	acpdriver "github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/acp"
+	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/persistenthost"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors/errorstest"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
+
+// TestMain lets this binary also be the detached chat host and the agent it runs.
+func TestMain(m *testing.M) {
+	if len(os.Args) > 2 && os.Args[1] == "chat-host" {
+		if err := persistenthost.RunCommand(context.Background(), os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+	if len(os.Args) > 1 && os.Args[1] == "--data-dir" {
+		fakeDockerAgent()
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+// fakeDockerAgent answers settings as Docker Agent v1.170.1 does: a model
+// without levels has no Reasoning option, and an option or value it does not
+// list is invalid params.
+func fakeDockerAgent() {
+	values := map[string]string{"model": "default", "thought_level": "default"}
+	choices := func() map[string][]string {
+		out := map[string][]string{"model": {"default", "model:main", "model:plain"}}
+		if values["model"] != "model:plain" {
+			out["thought_level"] = []string{"default", "none", "high"}
+		}
+		return out
+	}
+	configOptions := func() []map[string]any {
+		var out []map[string]any
+		for id, list := range choices() {
+			var options []map[string]string
+			for _, value := range list {
+				options = append(options, map[string]string{"value": value, "name": value})
+			}
+			out = append(out, map[string]any{"type": "select", "id": id, "name": id, "category": id, "currentValue": values[id], "options": options})
+		}
+		return out
+	}
+	in, out := json.NewDecoder(os.Stdin), json.NewEncoder(os.Stdout)
+	for {
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+			Params struct {
+				ConfigID string `json:"configId"`
+				Value    any    `json:"value"`
+			} `json:"params"`
+		}
+		if in.Decode(&req) != nil {
+			return
+		}
+		if req.ID == nil {
+			continue
+		}
+		result := map[string]any{}
+		reply := map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result}
+		switch req.Method {
+		case "initialize":
+			result["protocolVersion"] = 1
+			result["agentInfo"] = map[string]string{"name": "docker agent", "version": "v1.170.1"}
+			result["agentCapabilities"] = map[string]any{"loadSession": true}
+		case "session/new", "session/load":
+			result["sessionId"] = "native"
+			result["configOptions"] = configOptions()
+		case "session/set_config_option":
+			value, _ := req.Params.Value.(string)
+			if !slices.Contains(choices()[req.Params.ConfigID], value) {
+				delete(reply, "result")
+				reply["error"] = map[string]any{"code": -32602, "message": "Invalid params"}
+				break
+			}
+			values[req.Params.ConfigID] = value
+			if req.Params.ConfigID == "model" {
+				values["thought_level"] = "default"
+			}
+			result["configOptions"] = configOptions()
+		}
+		if out.Encode(reply) != nil {
+			return
+		}
+	}
+}
+
+type agentPlugin struct{ installedPlugin }
+
+func (agentPlugin) ResolveBinary(context.Context) (string, error) { return os.Executable() }
 
 type installedPlugin struct{ status ports.AgentAuthStatus }
 
@@ -251,8 +341,74 @@ func TestInitializeAdmitsQualifiedAndNewerReleases(t *testing.T) {
 	}
 }
 
+// The chat saves the Reasoning value it shows as the session's effort, so
+// starts, sends and resumes after a pick carry one.
+func TestSavedEffortNeverBlocksTheChat(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("qualified native hook binding is Unix only")
+	}
+	config := filepath.Join(t.TempDir(), "native.yaml")
+	if err := os.WriteFile(config, []byte("agents: {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name, model, effort string
+		level               string // Reasoning value after a send, "" without the option
+	}{
+		{name: "Agent default picked", model: "default", effort: "default", level: "default"},
+		{name: "Reasoning value picked", model: "model:main", effort: "high", level: "high"},
+		{name: "value the agent does not list", model: "model:main", effort: "xhigh", level: "default"},
+		{name: "model without levels", model: "model:plain", effort: "high"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			driver := New(agentPlugin{}, slog.New(slog.DiscardHandler))
+			dataDir, workspace := t.TempDir(), t.TempDir()
+			env := map[string]string{dockeragent.ConfigEnv: config}
+			t.Cleanup(func() { _ = persistenthost.Shutdown(context.Background(), dataDir, "s") })
+			send := func(conv ports.ChatConversation) {
+				t.Helper()
+				turn, err := conv.SendTurn(ctx, ports.ChatUserMessage{Text: "hello", Settings: ports.ChatTurnSettings{Model: tc.model, Effort: tc.effort}})
+				if err != nil {
+					t.Fatalf("send: %v", err)
+				}
+				conv.(interface{ DiscardDeferredTurn(string) }).DiscardDeferredTurn(turn.ProviderTurnID)
+				options, err := conv.(ports.ChatConfigOptionController).ListConfigOptions(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := ""
+				for _, option := range options {
+					if option.ID == "thought_level" {
+						got = option.Current.Select
+					}
+				}
+				if got != tc.level {
+					t.Fatalf("Reasoning = %q, want %q", got, tc.level)
+				}
+			}
+
+			conv, err := driver.Start(ctx, ports.ChatStartConfig{SessionID: "s", DataDir: dataDir, WorkspacePath: workspace, Env: env, Model: tc.model, Effort: tc.effort})
+			if err != nil {
+				t.Fatalf("start: %v", err)
+			}
+			send(conv)
+			native := conv.ProviderConversationID()
+			if err := persistenthost.Shutdown(ctx, dataDir, "s"); err != nil {
+				t.Fatal(err)
+			}
+
+			conv, err = driver.Resume(ctx, ports.ChatResumeConfig{SessionID: "s", DataDir: dataDir, WorkspacePath: workspace, Env: env, Model: tc.model, Effort: tc.effort, ProviderConversationID: native})
+			if err != nil {
+				t.Fatalf("resume: %v", err)
+			}
+			send(conv)
+		})
+	}
+}
+
 func TestUnsupportedTurnSettingsAreRejected(t *testing.T) {
-	for _, settings := range []ports.ChatTurnSettings{{Effort: "high"}, {Approval: ports.PermissionModeAcceptEdits}, {Model: "arbitrary"}} {
+	for _, settings := range []ports.ChatTurnSettings{{Approval: ports.PermissionModeAcceptEdits}, {Model: "arbitrary"}} {
 		if err := validateTurnSettings("", settings); err == nil {
 			t.Fatalf("admitted %+v", settings)
 		}
