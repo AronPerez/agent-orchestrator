@@ -839,17 +839,17 @@ export function buildCommands(ctx: CommandPaletteContext, t: TFunction = appI18n
 		action: { kind: "navigate", target: { to: "/automations" } },
 	});
 	items.push({
+		id: "global-decisions",
+		group: "global",
+		title: t("decisions.title"),
+		action: { kind: "navigate", target: { to: "/decisions" } },
+	});
+	items.push({
 		id: "global-artifacts",
 		group: "global",
 		title: t("artifacts.title"),
 		keywords: ["deliverables", "outputs", "documents"],
 		action: { kind: "navigate", target: { to: "/artifacts" } },
-	});
-	items.push({
-		id: "global-decisions",
-		group: "global",
-		title: t("decisions.title"),
-		action: { kind: "navigate", target: { to: "/decisions" } },
 	});
 	items.push({
 		id: "global-fleet",
