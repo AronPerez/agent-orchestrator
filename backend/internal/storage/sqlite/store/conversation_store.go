@@ -41,6 +41,8 @@ var ErrConversationNotFound = domain.ErrNoConversation
 // cleanly in "ao review ls" and worker notice messages.
 const ReviewBodyDetailLimit = 200
 
+const reviewLastMessageLimit = 64000
+
 // ErrNoQueuedTurn reports an empty send queue. It is an ordinary outcome of
 // draining, not a failure.
 var ErrNoQueuedTurn = domain.ErrNoQueuedTurn
@@ -2058,6 +2060,9 @@ func (s *Store) SettleTurnWithFailureCode(
 					// for permission declines it never made.
 					const reviewerLastMessagePrefix = `reviewer's last message: "`
 					detail = reviewerLastMessagePrefix + lastMsg + `"`
+					if runes := []rune(detail); len(runes) > reviewLastMessageLimit {
+						detail = string(runes[:reviewLastMessageLimit-1]) + "…"
+					}
 					break
 				}
 			}
