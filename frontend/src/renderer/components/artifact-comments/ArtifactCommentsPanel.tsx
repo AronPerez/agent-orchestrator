@@ -215,7 +215,7 @@ function ReplyBox({ drafts, onSubmit, threadId }: { drafts?: Map<string, string>
 	};
 	return (
 		<div className="flex flex-col gap-1">
-			<div className="flex min-h-7 items-end gap-1 rounded-md border border-border bg-background py-0.5 pr-0.5 pl-2.5 focus-within:border-border-strong" data-testid="artifact-comments-reply">
+			<div className="field-edge-focus-within flex min-h-7 items-end gap-1 rounded-md border border-border bg-background py-0.5 pr-0.5 pl-2.5 focus-within:border-border-strong" data-testid="artifact-comments-reply">
 				<textarea
 					aria-label={t("artifactComments.replyPlaceholder")}
 					className="board-scrollbar max-h-32 min-h-6 w-full resize-none border-0 bg-transparent py-0.5 text-sm leading-5 text-foreground outline-none placeholder:text-muted-foreground"

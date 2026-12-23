@@ -10281,9 +10281,14 @@ html[data-new-desktop-ui] [data-field="inline"] {
 	--tw-ring-color: var(--field-edge-focus);
 }
 
-html[data-new-desktop-ui] :is(.automation-name-input, .field-edge-on-focus):focus {
+html[data-new-desktop-ui] :is(.automation-name-input:focus, .field-edge-on-focus:focus-within) {
 	outline: 1px solid var(--field-edge-focus) !important;
 	outline-offset: -1px;
+}
+
+html[data-new-desktop-ui] .field-edge-gutter {
+	margin-inline-start: -3px;
+	padding-inline-start: 3px;
 }
 
 html[data-new-desktop-ui] .field-edge-focus-within:focus-within {

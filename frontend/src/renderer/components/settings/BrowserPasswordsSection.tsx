@@ -358,7 +358,7 @@ function VaultItemDialog({
 							<textarea
 								{...control}
 								autoFocus
-								className="min-h-16 rounded-md border border-(--color-border-settings-input) bg-(--color-bg-settings-input) px-3 py-2 font-mono text-sm text-settings-label outline-none placeholder:text-settings-muted"
+								className="field-edge-on-focus min-h-16 rounded-md border border-(--color-border-settings-input) bg-(--color-bg-settings-input) px-3 py-2 font-mono text-sm text-settings-label outline-none placeholder:text-settings-muted"
 								onChange={(event) => setSites(event.target.value)}
 								placeholder={t("settings.passwords.sitesPlaceholder")}
 								spellCheck={false}

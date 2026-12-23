@@ -187,57 +187,59 @@ export function ArtifactNoteBox({
 			>
 				{quote ? <blockquote className="line-clamp-3 border-l-2 border-border-strong pl-2.5 text-xs leading-5 break-words text-muted-foreground">{quote}</blockquote> : null}
 				<div className="flex items-end gap-2">
-					<textarea
-						aria-label={label ?? t("chat.annotation.commentLabel")}
-						className="edge-fade scrollbar-none max-h-32 min-h-7 min-w-0 flex-1 resize-none self-center border-0 bg-transparent px-2 py-1 font-sans text-control leading-5 text-foreground outline-none field-sizing-content placeholder:text-muted-foreground"
-						maxLength={ANNOTATION_COMMENT_MAX_LENGTH}
-						onBlur={() => {
-							if (!done.current) onDraft?.(text);
-						}}
-						onChange={(event) => {
-							const next = event.target.value;
-							// Told as it changes, so a press outside that closes an empty box keeps a written one.
-							if (Boolean(next.trim()) !== Boolean(text.trim())) onDraft?.(next);
-							setText(next);
-						}}
-						onScroll={(event) => void syncEdgeFade(event.currentTarget)}
-						onCopy={(event) => {
-							const copied = quoteToCopy(event.currentTarget);
-							if (copied === undefined) return;
-							event.preventDefault();
-							event.clipboardData.setData("text/plain", copied);
-						}}
-						onKeyDown={(event) => {
-							if (event.nativeEvent.isComposing) return;
-							if (event.key === "Escape") {
-								event.preventDefault();
-								event.stopPropagation();
-								close();
-							} else if (event.key === "Enter" && !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey) {
-								event.preventDefault();
-								event.stopPropagation();
-								if (!event.repeat) add();
-							} else if (event.key === "Enter" && !event.shiftKey && !event.altKey && (mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey)) {
-								event.preventDefault();
-								event.stopPropagation();
-								if (!event.repeat && onSendInChat) add("send");
-							} else if (isAddToChatShortcut(event.nativeEvent)) {
-								event.preventDefault();
-								event.stopPropagation();
-								if (!event.repeat) add("chat");
-							} else if (event.key.toLowerCase() === "c" && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey) {
-								// The page selection went when the box took focus: Cmd/Ctrl+C copies the quote.
+					<div className="field-edge-on-focus flex min-w-0 flex-1 self-center rounded-(--radius-control)">
+						<textarea
+							aria-label={label ?? t("chat.annotation.commentLabel")}
+							className="edge-fade scrollbar-none max-h-32 min-h-7 w-full min-w-0 resize-none rounded-(--radius-control) border-0 bg-transparent px-2 py-1 font-sans text-control leading-5 text-foreground outline-none field-sizing-content placeholder:text-muted-foreground"
+							maxLength={ANNOTATION_COMMENT_MAX_LENGTH}
+							onBlur={() => {
+								if (!done.current) onDraft?.(text);
+							}}
+							onChange={(event) => {
+								const next = event.target.value;
+								// Told as it changes, so a press outside that closes an empty box keeps a written one.
+								if (Boolean(next.trim()) !== Boolean(text.trim())) onDraft?.(next);
+								setText(next);
+							}}
+							onScroll={(event) => void syncEdgeFade(event.currentTarget)}
+							onCopy={(event) => {
 								const copied = quoteToCopy(event.currentTarget);
 								if (copied === undefined) return;
 								event.preventDefault();
-								void aoBridge.clipboard.writeText(copied);
-							}
-						}}
-						placeholder={t("chat.annotation.commentPlaceholder")}
-						ref={textareaRef}
-						rows={1}
-						value={text}
-					/>
+								event.clipboardData.setData("text/plain", copied);
+							}}
+							onKeyDown={(event) => {
+								if (event.nativeEvent.isComposing) return;
+								if (event.key === "Escape") {
+									event.preventDefault();
+									event.stopPropagation();
+									close();
+								} else if (event.key === "Enter" && !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey) {
+									event.preventDefault();
+									event.stopPropagation();
+									if (!event.repeat) add();
+								} else if (event.key === "Enter" && !event.shiftKey && !event.altKey && (mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey)) {
+									event.preventDefault();
+									event.stopPropagation();
+									if (!event.repeat && onSendInChat) add("send");
+								} else if (isAddToChatShortcut(event.nativeEvent)) {
+									event.preventDefault();
+									event.stopPropagation();
+									if (!event.repeat) add("chat");
+								} else if (event.key.toLowerCase() === "c" && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey) {
+									// The page selection went when the box took focus: Cmd/Ctrl+C copies the quote.
+									const copied = quoteToCopy(event.currentTarget);
+									if (copied === undefined) return;
+									event.preventDefault();
+									void aoBridge.clipboard.writeText(copied);
+								}
+							}}
+							placeholder={t("chat.annotation.commentPlaceholder")}
+							ref={textareaRef}
+							rows={1}
+							value={text}
+						/>
+					</div>
 					{onRemove ? (
 						<Tooltip>
 							<TooltipTrigger asChild>
