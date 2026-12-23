@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { openQueue, panel, queue, waitingCalls } from "./support/decisions-queue";
+import type { FakeAgentController } from "./support/fake-bridge";
 
 const api = "http://127.0.0.1:8080/api/v1/decision-sync/status";
 const peer = (label: string, state: string, lastSuccessAt?: string) => ({
@@ -22,13 +23,21 @@ test("decisions: unreachable machines appear above waiting and empty lists, then
 	await expect(line).toBeVisible();
 	await expect(line).toHaveClass(/text-status-in-review/);
 	expect(await line.evaluate((el) => el.compareDocumentPosition(document.querySelector('[aria-label="Calls that need you"]')!) & Node.DOCUMENT_POSITION_FOLLOWING)).toBeTruthy();
+	await page.unroute(api);
+	let failures = 0;
+	await page.route(api, async (route) => { await route.fulfill({ status: 500, json: { error: "unavailable" } }); failures++; });
+	await page.evaluate(() => (window as unknown as { __aoFakeAgent: FakeAgentController }).__aoFakeAgent.emitCdc("decision_sync_updated", {}));
+	await expect.poll(() => failures).toBeGreaterThanOrEqual(4);
+	await page.waitForTimeout(250);
+	await expect(line).toBeVisible();
 	await page.getByRole("tab", { name: "List", exact: true }).click();
 	await expect(page.getByTestId("decision-sync-footer")).toHaveText("Birch workstation is not answering; last synced 3 hours ago · Willow tablet is not answering");
 	await page.getByRole("tab", { name: /Needs you/ }).click();
 	await page.unroute(api);
-	await page.route(api, (route) => route.fulfill({ json: status([peer("Birch workstation", "linked_in_sync", "2026-12-20T16:42:00.000Z"), peer("Willow tablet", "linked_in_sync")]) }));
-	await page.reload();
-	await expect(queue(page)).toBeVisible();
+	let recovered = 0;
+	await page.route(api, (route) => { recovered++; return route.fulfill({ json: status([peer("Birch workstation", "linked_in_sync", "2026-12-20T16:42:00.000Z"), peer("Willow tablet", "linked_in_sync")]) }); });
+	await page.evaluate(() => (window as unknown as { __aoFakeAgent: FakeAgentController }).__aoFakeAgent.emitCdc("decision_sync_updated", {}));
+	await expect.poll(() => recovered).toBeGreaterThan(0);
 	await expect(line).toHaveCount(0);
 
 	await openWithStatus(page, []);
@@ -36,7 +45,7 @@ test("decisions: unreachable machines appear above waiting and empty lists, then
 	await expect(page.getByRole("heading", { name: /nothing needs you/i })).toBeVisible();
 });
 
-test("decisions: a silent machine does not disturb list scroll restoration @P0", async ({ page }) => {
+test("decisions: a silent machine does not disturb list scroll restoration", async ({ page }) => {
 	await openWithStatus(page, waitingCalls(Array.from({ length: 40 }, (_, index) => `Route question ${index + 1}`)));
 	const button = queue(page).getByRole("button", { name: "Open Route question 20", exact: true });
 	await expect(page.getByText(/Birch workstation is not answering/)).toBeVisible();
@@ -51,7 +60,7 @@ test("decisions: a silent machine does not disturb list scroll restoration @P0",
 	await expect.poll(place).toBe(before);
 });
 
-test("decisions: other sync states, loading and failed reads do not show the notice @P0", async ({ page }) => {
+test("decisions: other sync states, loading and failed reads do not show the notice", async ({ page }) => {
 	await openWithStatus(page, waitingCalls(["Which route should we take?"]), [
 		peer("Birch workstation", "revoked"), peer("Willow tablet", "linked_in_sync"),
 	]);

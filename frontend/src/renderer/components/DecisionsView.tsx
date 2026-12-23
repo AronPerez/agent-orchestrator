@@ -126,7 +126,7 @@ export function DecisionsView({ view, state, callId, query, project, stream, tab
 	const searchField = useRef<HTMLInputElement>(null);
 	const viewRoot = useRef<HTMLDivElement>(null);
 	const sync = useQuery({ queryKey: decisionSyncKey(), queryFn: ({ signal }) => fetchDecisionSyncStatus(signal) });
-	const unreachable = sync.isSuccess && Array.isArray(sync.data.peers)
+	const unreachable = Array.isArray(sync.data?.peers)
 		? footerParts(sync.data, new Date(now)).filter((part): part is Extract<FooterPart, { kind: "problem" }> => part.kind === "problem" && part.reason === "unreachable")
 		: [];
 	const words = query?.trim() ?? "";
