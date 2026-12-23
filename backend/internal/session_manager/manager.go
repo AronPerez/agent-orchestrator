@@ -8009,7 +8009,8 @@ type semanticDeliveryStore interface {
 	SemanticDeliveryAccepted(ctx context.Context, id domain.SessionID, runtimeLaunchID, deliveryID string) (bool, error)
 }
 
-type chatSemanticDeliveryConfirmer interface {
+// ChatDeliveryConfirmer reads whether a keyed Chat message was accepted.
+type ChatDeliveryConfirmer interface {
 	ConfirmSessionChatTurn(context.Context, domain.SessionID, string, string, ports.MessageDeliveryOptions) (bool, error)
 }
 
@@ -8027,7 +8028,7 @@ func (m *Manager) ConfirmSemantic(ctx context.Context, id domain.SessionID, mess
 	if domain.NormalizeSessionMode(rec.Mode) != domain.SessionModeChat {
 		return ErrSemanticAcceptanceUnsupported
 	}
-	confirmer, ok := m.chat.(chatSemanticDeliveryConfirmer)
+	confirmer, ok := m.chat.(ChatDeliveryConfirmer)
 	if !ok {
 		return ErrDeliveryUnconfirmed
 	}

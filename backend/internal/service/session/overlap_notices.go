@@ -45,9 +45,10 @@ type projectOverlapNoticeKey struct {
 }
 
 type projectOverlapNoticeAttempt struct {
-	deliveryID string
-	message    string
-	ambiguous  bool
+	deliveryID  string
+	message     string
+	ambiguous   bool
+	replacement bool
 }
 
 type projectOverlapNoticeReconcileState struct {
@@ -740,12 +741,13 @@ func (s *Service) reconcileProjectOverlapNoticesLocked(ctx context.Context, stor
 			} else {
 				state.retry = true
 				if attempt.ambiguous {
-					if errors.Is(nudgeErr, sessionmanager.ErrSemanticDeliveryRejected) {
-						s.deleteProjectOverlapNoticeAttempt(key)
+					// One replacement per overlap: a chat that keeps refusing would fill with failed copies.
+					if errors.Is(nudgeErr, sessionmanager.ErrSemanticDeliveryRejected) && !attempt.replacement {
+						s.renewProjectOverlapNoticeAttempt(key, true)
 					}
 				} else {
 					if outcome != sessionguard.Sent || projectOverlapNoticeDefinitelyUnsent(nudgeErr) {
-						s.deleteProjectOverlapNoticeAttempt(key)
+						s.renewProjectOverlapNoticeAttempt(key, attempt.replacement)
 					} else {
 						s.markProjectOverlapNoticeAttemptAmbiguous(key)
 					}
@@ -802,14 +804,20 @@ func (s *Service) projectOverlapNoticeAttempt(key projectOverlapNoticeKey, messa
 	}
 	var token [12]byte
 	if _, err := rand.Read(token[:]); err == nil {
-		attempt := projectOverlapNoticeAttempt{deliveryID: "collision:" + hex.EncodeToString(token[:]), message: message}
+		attempt := projectOverlapNoticeAttempt{deliveryID: "collision:" + hex.EncodeToString(token[:]), message: message, replacement: s.overlapNoticeAttempts[key].replacement}
 		s.overlapNoticeAttempts[key] = attempt
 		return attempt
 	}
 	s.overlapNoticeAttemptSeq++
-	attempt := projectOverlapNoticeAttempt{deliveryID: fmt.Sprintf("collision:%x:%x", s.clock().UnixNano(), s.overlapNoticeAttemptSeq), message: message}
+	attempt := projectOverlapNoticeAttempt{deliveryID: fmt.Sprintf("collision:%x:%x", s.clock().UnixNano(), s.overlapNoticeAttemptSeq), message: message, replacement: s.overlapNoticeAttempts[key].replacement}
 	s.overlapNoticeAttempts[key] = attempt
 	return attempt
+}
+
+func (s *Service) renewProjectOverlapNoticeAttempt(key projectOverlapNoticeKey, replacement bool) {
+	s.overlapNoticePendingMu.Lock()
+	defer s.overlapNoticePendingMu.Unlock()
+	s.overlapNoticeAttempts[key] = projectOverlapNoticeAttempt{replacement: replacement}
 }
 
 func (s *Service) markProjectOverlapNoticeAttemptAmbiguous(key projectOverlapNoticeKey) {
