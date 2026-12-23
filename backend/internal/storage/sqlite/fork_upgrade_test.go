@@ -39,6 +39,7 @@ var forkOnlyUpgradeMigrations = map[string]bool{
 	"20261207082243655_automation_schedule_end.sql":                   true,
 	"20261207082256398_automation_run_skipped_status.sql":             true,
 	"20261216080113093_pr_watches.sql":                                true,
+	"20261223093558556_backlog_origin_turn.sql":                       true,
 }
 
 func upstreamFirstFixture(t *testing.T, forkLineage, stalled bool) (string, *sql.DB) {

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -1283,21 +1284,30 @@ func (c *commandContext) observeTask(ctx context.Context, id taskID) (obs taskOb
 		unsupported = usageError{fmt.Errorf("--until done needs a chat session; %s is a terminal session", id.session)}
 	}
 	var reply, pending string
-	if strict && (eval.status == taskStatusRunning || eval.status == taskStatusDone) {
-		followed, followedReply, followedPending, recorded, err := c.followReports(ctx, sess, conv, eval)
-		switch {
-		case err != nil:
+	eval.readsQueue = id.turn != "" && !terminalTask && conv != nil
+	if eval.status == taskStatusRunning || eval.status == taskStatusDone {
+		var err error
+		if strict {
+			var followed taskEvaluation
+			var recorded bool
+			followed, reply, pending, recorded, err = c.followReports(ctx, sess, conv, eval)
+			if err == nil {
+				eval = followed
+				if !recorded {
+					strict = false
+					unsupported = errors.New("this Orchestrator host does not record which turn a worker report was delivered into; update it to use --until done")
+				}
+			}
+		} else {
+			err = c.addQueuedWork(ctx, sess, &eval)
+		}
+		if err != nil {
 			return taskObservation{
-				result:     failedTask(id.String(), sessions, fmt.Sprintf("read reports of project %s: %s", sess.ProjectID, err.Error()), "").withCause(err),
+				result:     failedTask(id.String(), sessions, err.Error(), "").withCause(err),
 				harness:    sess.Harness,
 				readFailed: true,
 				transient:  isTransientReadErr(err),
 			}
-		case !recorded:
-			strict = false
-			unsupported = errors.New("this Orchestrator host does not record which turn a worker report was delivered into; update it to use --until done")
-		default:
-			eval, reply, pending = followed, followedReply, followedPending
 		}
 	}
 	res := taskResult{
@@ -1317,8 +1327,8 @@ func (c *commandContext) observeTask(ctx context.Context, id taskID) (obs taskOb
 		res.Fix = answerInSessionFix(id.session, id.String())
 	}
 	// An orchestrator task is only as finished as the workers its turn started.
-	if id.turn != "" && len(eval.spawned) > 0 && (res.Status == taskStatusRunning || res.Status == taskStatusDone) {
-		res = c.foldTaskWorkers(ctx, res, eval.spawned, eval.spawnedNow)
+	if id.turn != "" && (len(eval.spawned) > 0 || eval.queue != taskQueue{}) && (res.Status == taskStatusRunning || res.Status == taskStatusDone) {
+		res = c.foldTaskWorkers(ctx, res, eval.spawned, eval.spawnedNow, eval.queue)
 	}
 	if res.Status == taskStatusDone && pending != "" {
 		res.Status, res.Reason = taskStatusRunning, pending
@@ -1347,8 +1357,14 @@ func (c *commandContext) followReports(ctx context.Context, sess taskSession, co
 	task := map[string]bool{eval.turnID: true}
 	var answers []taskEvaluation
 	var reports []taskReport
-	for known := 0; known < len(eval.spawned); {
-		known = len(eval.spawned)
+	for known := -1; known < len(eval.turns)+len(eval.spawned); {
+		known = len(eval.turns) + len(eval.spawned)
+		if err := c.addQueuedWork(ctx, sess, &eval); err != nil {
+			return eval, "", "", true, err
+		}
+		if len(eval.spawned) == 0 {
+			continue
+		}
 		var got struct {
 			Reports              []taskReport `json:"reports"`
 			RecordsDeliveredTurn bool         `json:"recordsDeliveredTurn"`
@@ -1359,7 +1375,7 @@ func (c *commandContext) followReports(ctx context.Context, sess taskSession, co
 			if errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusNotFound || apiErr.StatusCode == http.StatusNotImplemented) {
 				return eval, "", "", false, nil
 			}
-			return eval, "", "", true, err
+			return eval, "", "", true, fmt.Errorf("read reports of project %s: %w", sess.ProjectID, err)
 		}
 		if !got.RecordsDeliveredTurn {
 			return eval, "", "", false, nil
@@ -1380,6 +1396,7 @@ func (c *commandContext) followReports(ctx context.Context, sess taskSession, co
 			answer := evaluateLiveTurn(sess, conv, r.DeliveredTurnID, false)
 			task[conv.Turns[i].ID], task[answer.turnID] = true, true
 			answers = append(answers, answer)
+			eval.turns, eval.current = append(eval.turns, answer.turns...), append(eval.current, answer.current...)
 			for _, worker := range answer.spawned {
 				if !slices.Contains(eval.spawned, worker) {
 					eval.spawned = append(eval.spawned, worker)
@@ -1393,7 +1410,7 @@ func (c *commandContext) followReports(ctx context.Context, sess taskSession, co
 	for _, answer := range answers {
 		switch answer.status {
 		case taskStatusNeedsInput:
-			answer.spawned, answer.spawnedNow = eval.spawned, eval.spawnedNow
+			answer.spawned, answer.spawnedNow, answer.queue = eval.spawned, eval.spawnedNow, eval.queue
 			return answer, "", "", true, nil
 		case taskStatusDone, taskStatusFailed:
 		default:
@@ -1412,7 +1429,7 @@ func (c *commandContext) followReports(ctx context.Context, sess taskSession, co
 		return eval, "", pending, true, nil
 	}
 	if eval.status == taskStatusDone && last.status == taskStatusFailed {
-		last.spawned, last.spawnedNow = eval.spawned, eval.spawnedNow
+		last.spawned, last.spawnedNow, last.queue = eval.spawned, eval.spawnedNow, eval.queue
 		return last, "", "", true, nil
 	}
 	if eval.status == taskStatusDone {
@@ -1568,14 +1585,21 @@ func (c *commandContext) readTaskWorkers(ctx context.Context, workers, current [
 // once the orchestrator's turn is over, but only a worker of the current
 // attempt: a retry that succeeded supersedes an earlier attempt's failures.
 // Workers that existed before the task started are not tracked, since nothing
-// records which of them the orchestrator messaged for it.
-func (c *commandContext) foldTaskWorkers(ctx context.Context, res taskResult, workers, current []string) taskResult {
+// records which of them the orchestrator messaged for it. A queued task with no
+// worker yet counts as one still working.
+func (c *commandContext) foldTaskWorkers(ctx context.Context, res taskResult, workers, current []string, queue taskQueue) taskResult {
 	pass := c.readTaskWorkers(ctx, workers, current)
 	turnDone := res.Status == taskStatusDone
-	if turnDone && pass.refusal == nil && len(pass.needs) == 0 && len(pass.failed) == 0 && len(pass.active) == 0 {
+	if turnDone && queue == (taskQueue{}) && pass.refusal == nil && len(pass.needs) == 0 && len(pass.failed) == 0 && len(pass.active) == 0 {
 		// Everything looked finished: confirm with a second pass, judged by
 		// the same rules (needs input, current-attempt failure, still working).
 		pass = c.readTaskWorkers(ctx, workers, current)
+	}
+	if pass.failReason == "" {
+		pass.failReason = queue.failure
+	}
+	if queue.waiting > 0 {
+		pass.active = append(pass.active, fmt.Sprintf("%d queued worker(s)", queue.waiting))
 	}
 	switch {
 	case pass.refusal != nil:
@@ -1583,13 +1607,13 @@ func (c *commandContext) foldTaskWorkers(ctx context.Context, res taskResult, wo
 	case len(pass.needs) > 0:
 		res.Status = taskStatusNeedsInput
 		res.Reason, res.Fix = waitingWorkersResult(pass, res.TaskID)
-	case len(pass.failed) > 0 && turnDone:
+	case pass.failReason != "" && turnDone:
 		res.Status, res.Reason, res.Fix = taskStatusFailed, pass.failReason, pass.failFix
-	case len(pass.active) > 0 || len(pass.failed) > 0:
+	case len(pass.active) > 0 || pass.failReason != "":
 		res.Status = taskStatusRunning
 		if turnDone {
 			res.Reason = "the orchestrator handed the task to its workers; still working: " + strings.Join(pass.active, ", ")
-		} else {
+		} else if len(workers) > 0 {
 			res.Reason = "the orchestrator is working on it; workers started so far: " + strings.Join(workers, ", ")
 		}
 	case turnDone:
@@ -1613,6 +1637,12 @@ type taskEvaluation struct {
 	// fix, when set, is the recovery the evaluation itself knows best; it
 	// takes the place of the default for its status.
 	fix string
+	// turns are the selected turn and its earlier attempts, plus the turns that
+	// answered reports; current leaves the earlier attempts out.
+	turns, current []string
+	// readsQueue: the task names a turn, so what its turns queued is its work.
+	readsQueue bool
+	queue      taskQueue
 }
 
 // Why a task has not started yet.
@@ -1746,8 +1776,10 @@ func evaluateLiveTurn(sess taskSession, conv *taskConversation, turnID string, l
 			}
 		}
 	}
+	turns := slices.Sorted(maps.Keys(chain))
 	eval := func(status, reason string) taskEvaluation {
-		return taskEvaluation{status: status, reason: reason, spawned: spawned, spawnedNow: spawnedNow, turnID: turn.ID}
+		return taskEvaluation{status: status, reason: reason, spawned: spawned, spawnedNow: spawnedNow, turnID: turn.ID,
+			turns: turns, current: []string{turn.ID}}
 	}
 
 	// Only the live attempt can still be answered: an approval left pending on

@@ -120,6 +120,8 @@ type EnqueueInput struct {
 	CreatedBy string
 	// StartIfAvailable tries one launch if this task is at the head and has a slot.
 	StartIfAvailable bool
+	// OriginTurnID is the caller's running turn, or empty when unclear.
+	OriginTurnID string
 }
 
 // Enqueue persists a task and optionally tries to launch it. Once committed,
@@ -166,7 +168,7 @@ func (s *Service) Enqueue(ctx context.Context, in EnqueueInput) (domain.BacklogT
 		ID: domain.BacklogTaskID("task-" + s.newID()), ProjectID: in.ProjectID,
 		Name: in.Name, Prompt: in.Prompt, IssueID: in.IssueID,
 		Harness: in.Harness, Model: in.Model, Effort: in.Effort, Priority: in.Priority,
-		ExpiresAt: &expires, CreatedBy: in.CreatedBy, CreatedAt: now,
+		ExpiresAt: &expires, CreatedBy: in.CreatedBy, CreatedAt: now, OriginTurnID: in.OriginTurnID,
 	})
 	if errors.Is(err, domain.ErrBacklogProjectUnavailable) {
 		return domain.BacklogTask{}, 0, apierr.NotFound("PROJECT_NOT_FOUND", "Project "+string(in.ProjectID)+" was not found.")

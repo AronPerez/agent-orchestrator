@@ -3148,6 +3148,160 @@ func TestTaskDoneWaitsForBackgroundTasks(t *testing.T) {
 	}
 }
 
+const backlogRouteKey = "GET /api/v1/backlog"
+
+func queuedTask(status, turn, extra string) string {
+	return `{"id":"task-` + status + `","status":"` + status + `","originTurnId":"` + turn + `"` + extra + `}`
+}
+
+func ranTask(status, turn, session string) string {
+	return queuedTask(status, turn, `,"sessionId":"`+session+`"`)
+}
+
+func TestTaskWaitWaitsForQueuedWorkers(t *testing.T) {
+	const done = `{"id":"t1","state":"completed"}`
+	const retried = `{"id":"t1","state":"failed"},{"id":"t2","state":"completed","retryOfTurnId":"t1"}`
+	expired := queuedTask("expired", "t1", `,"errorMessage":"Expired while waiting in the queue"`)
+	failed := queuedTask("failed", "t1", `,"errorMessage":"agent is not installed"`)
+	orch := []any{"repo-orch"}
+	withW1 := []any{"repo-orch", "repo-w1"}
+	for _, tc := range []struct {
+		name, turns, activities, tasks, worker string
+		want, wantReason                       string
+		wantSessions                           []any
+	}{
+		{name: "still queued", turns: done, tasks: queuedTask("queued", "t1", ""), want: taskStatusRunning, wantReason: "1 queued worker", wantSessions: orch},
+		{name: "starting", turns: done, tasks: queuedTask("starting", "t1", ""), want: taskStatusRunning, wantReason: "1 queued worker", wantSessions: orch},
+		{name: "started and still working", turns: done, tasks: ranTask("running", "t1", "repo-w1"), worker: "running", want: taskStatusRunning, wantReason: "repo-w1 (running)", wantSessions: withW1},
+		{name: "started and finished its turn", turns: done, tasks: ranTask("running", "t1", "repo-w1"), want: taskStatusDone, wantReason: "1 worker(s) finished", wantSessions: withW1},
+		{name: "ended", turns: done, tasks: ranTask("finished", "t1", "repo-w1"), want: taskStatusDone, wantReason: "1 worker(s) finished", wantSessions: withW1},
+		{name: "also recorded on the turn", turns: done, activities: spawnedW1, tasks: ranTask("running", "t1", "repo-w1"), want: taskStatusDone, wantReason: "1 worker(s) finished", wantSessions: withW1},
+		{name: "expired", turns: done, tasks: expired, want: taskStatusFailed, wantReason: "Expired while waiting in the queue", wantSessions: orch},
+		{name: "failed to launch", turns: done, tasks: failed, want: taskStatusFailed, wantReason: "agent is not installed", wantSessions: orch},
+		{name: "removed", turns: done, tasks: queuedTask("removed", "t1", ""), want: taskStatusDone, wantSessions: orch},
+		{name: "queued into another project", turns: done, tasks: queuedTask("queued", "t1", `,"projectId":"other"`), want: taskStatusRunning, wantReason: "1 queued worker", wantSessions: orch},
+		{name: "another turn's task", turns: done, tasks: queuedTask("queued", "t9", ""), want: taskStatusDone, wantSessions: orch},
+		{name: "a host that does not record the turn", turns: done, tasks: `{"id":"task-1","status":"queued"},{"id":"task-2","status":"running","sessionId":"repo-w2"}`, want: taskStatusDone, wantSessions: orch},
+		{name: "an earlier attempt's failure", turns: retried, tasks: queuedTask("expired", "t1", ""), want: taskStatusDone, wantSessions: orch},
+		{name: "an earlier attempt's task still queued", turns: retried, tasks: queuedTask("queued", "t1", ""), want: taskStatusRunning, wantReason: "1 queued worker", wantSessions: orch},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := doneTaskDaemon(t, tc.turns, tc.activities, "", "")
+			d.set(backlogRouteKey, 200, `{"tasks":[`+tc.tasks+`],"projects":[]}`)
+			if tc.worker != "" {
+				d.set("GET /api/v1/sessions/repo-w1/conversation", 200, `{"turns":[{"id":"w1t","state":"`+tc.worker+`"}]}`)
+			}
+			out, _, _ := executeCLI(t, fakeClockDeps(), "task", "status", "repo-orch:t1", "--json")
+			got := decodeTaskResult(t, out)
+			if got["status"] != tc.want || !strings.Contains(got["reason"].(string), tc.wantReason) || !reflect.DeepEqual(got["sessionIds"], tc.wantSessions) {
+				t.Fatalf("status = %v, want %s (%q) with %v", got, tc.want, tc.wantReason, tc.wantSessions)
+			}
+			if slices.ContainsFunc(d.queries(), func(q string) bool { return strings.Contains(q, "originTurnId=") && strings.Contains(q, "project=") }) {
+				t.Fatalf("the queue read was narrowed to one project: %v", d.queries())
+			}
+		})
+	}
+}
+
+func TestTaskWaitHoldsAGoalOpenUntilItsQueuedWorkersFinish(t *testing.T) {
+	for _, args := range [][]string{{"--until", "done"}, nil} {
+		d := doneTaskDaemon(t, `{"id":"t1","state":"completed"}`, "", "", "")
+		reads := 0
+		d.setFunc(backlogRouteKey, func() (int, string) {
+			if reads++; args == nil || reads < 3 {
+				return 200, `{"tasks":[` + queuedTask("queued", "t1", "") + `]}`
+			}
+			return 200, `{"tasks":[` + ranTask("finished", "t1", "repo-w1") + `]}`
+		})
+		out, _, err := executeCLI(t, fakeClockDeps(), append([]string{"task", "wait", "repo-orch:t1", "--json"}, args...)...)
+		got := taskJSON(t, out)
+		if err != nil {
+			t.Fatalf("wait %v = %v", args, err)
+		}
+		if args != nil && (got.Status != taskStatusDone || reads < 3) {
+			t.Fatalf("wait %v = %+v after %d reads, want done once the queued worker finished", args, got, reads)
+		}
+		if args == nil && got.Status != taskStatusRunning {
+			t.Fatalf("wait = %+v, want running while a worker is queued", got)
+		}
+		if !slices.ContainsFunc(d.queries(), func(q string) bool { return strings.Contains(q, "originTurnId=t1") }) {
+			t.Fatalf("the queue was not asked for the goal's turn: %v", d.queries())
+		}
+	}
+}
+
+func TestTaskDoneFollowsQueuedWorkersAcrossReports(t *testing.T) {
+	const turns = `{"id":"t1","state":"completed"},{"id":"tD","state":"completed"}`
+	delivered := `{"sessionId":"repo-w1","deliveryState":"acknowledged","deliveredTurnId":"tD"}`
+	for _, tc := range []struct {
+		name, tasks, reports, want, wantReason string
+		route                                  bool
+	}{
+		{name: "queued by the turn that answered a report", tasks: queuedTask("queued", "tD", ""), reports: delivered, want: taskStatusRunning, wantReason: "1 queued worker"},
+		{name: "queued worker's report pending", tasks: ranTask("running", "t1", "repo-w2"), reports: `{"sessionId":"repo-w2","deliveryState":"pending"}`, want: taskStatusRunning, wantReason: "repo-w2 has not reached"},
+		{name: "through the task route", tasks: queuedTask("queued", "t1", ""), want: taskStatusRunning, wantReason: "1 queued worker", route: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := doneTaskDaemon(t, turns, spawnedW1, "", tc.reports)
+			d.taskRoute = tc.route
+			d.set(backlogRouteKey, 200, `{"tasks":[`+tc.tasks+`]}`)
+			out, _, _ := executeCLI(t, fakeClockDeps(), "task", "status", "repo-orch:t1", "--json")
+			if got := taskJSON(t, out); got.Status != tc.want || !strings.Contains(got.Reason, tc.wantReason) {
+				t.Fatalf("status = %+v, want %s (%q)", got, tc.want, tc.wantReason)
+			}
+		})
+	}
+}
+
+func TestTaskStatusReadsEveryPageOfQueuedWorkers(t *testing.T) {
+	d := doneTaskDaemon(t, `{"id":"t1","state":"completed"}`, "", "", "")
+	pages := 0
+	d.setFunc(backlogRouteKey, func() (int, string) {
+		if pages++; pages == 1 {
+			return 200, `{"tasks":[` + ranTask("finished", "t1", "repo-w1") + `],"nextOffset":500}`
+		}
+		return 200, `{"tasks":[` + queuedTask("queued", "t1", "") + `]}`
+	})
+	out, _, _ := executeCLI(t, fakeClockDeps(), "task", "status", "repo-orch:t1", "--json")
+	if got := taskJSON(t, out); got.Status != taskStatusRunning || !slices.Contains(d.queries(), "offset=500&originTurnId=t1") {
+		t.Fatalf("status = %+v after %v", got, d.queries())
+	}
+}
+
+func TestTaskStatusStopsPagingAHostThatIgnoresTheTurnFilter(t *testing.T) {
+	d := doneTaskDaemon(t, `{"id":"t1","state":"completed"}`, "", "", "")
+	d.set(backlogRouteKey, 200, `{"tasks":[{"id":"task-1","status":"queued"}],"nextOffset":500}`)
+	out, _, _ := executeCLI(t, fakeClockDeps(), "task", "status", "repo-orch:t1", "--json")
+	if got := taskJSON(t, out); got.Status != taskStatusDone || d.count(backlogRouteKey) != 1 {
+		t.Fatalf("status = %+v after %d pages, want done after one", got, d.count(backlogRouteKey))
+	}
+}
+
+func TestTaskStatusAgainstHostsThatCannotListQueuedWorkers(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, want string
+		status           int
+	}{
+		{name: "no such route", status: 404, body: `{"error":"not_found","code":"ROUTE_NOT_FOUND","message":"no handler"}`, want: taskStatusDone},
+		{name: "not implemented", status: 501, body: `{"error":"not_implemented","code":"NOT_IMPLEMENTED","message":"no backlog"}`, want: taskStatusDone},
+		{name: "not in an older host's catalog", status: 403, body: `{"error":"forbidden","code":"GRANT_REFUSED","message":"no entry","details":{"reason":"not_in_catalog"}}`, want: taskStatusDone},
+		{name: "outside the grant's projects", status: 403, body: `{"error":"forbidden","code":"GRANT_REFUSED","message":"limited","details":{"reason":"project"}}`, want: taskStatusFailed},
+		{name: "above the grant's level", status: 403, body: `{"error":"forbidden","code":"GRANT_REFUSED","message":"level","details":{"reason":"level"}}`, want: taskStatusFailed},
+		{name: "a refusal that gives no reason", status: 403, body: `{"error":"forbidden","code":"GRANT_REFUSED","message":"no"}`, want: taskStatusFailed},
+		{name: "an invalid agent token", status: 401, body: `{"error":"unauthorized","code":"AGENT_TOKEN_INVALID","message":"expired"}`, want: taskStatusFailed},
+		{name: "a forbidden service key", status: 403, body: `{"error":"forbidden","code":"SERVICE_KEY_FORBIDDEN","message":"no"}`, want: taskStatusFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := doneTaskDaemon(t, `{"id":"t1","state":"completed"}`, spawnedW1, "", "")
+			d.set(backlogRouteKey, tc.status, tc.body)
+			out, _, _ := executeCLI(t, fakeClockDeps(), "task", "status", "repo-orch:t1", "--json")
+			if got := taskJSON(t, out); got.Status != tc.want {
+				t.Fatalf("status = %+v, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestTaskWaitWithoutUntilDoneReadsNoReports(t *testing.T) {
 	d := doneTaskDaemon(t, `{"id":"t1","state":"completed"}`, spawnedW1, "", `{"sessionId":"repo-w1","deliveryState":"pending"}`)
 	out, _, err := executeCLI(t, fakeClockDeps(), "task", "wait", "repo-orch:t1", "--json")

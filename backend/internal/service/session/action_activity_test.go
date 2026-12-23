@@ -475,3 +475,28 @@ func TestSpawnMarksARoutineWorker(t *testing.T) {
 		}
 	}
 }
+
+func TestCallerTurnIDNamesOnlyTheCallersOneRunningTurn(t *testing.T) {
+	own := caller.With(context.Background(), "parent")
+	for _, tc := range []struct {
+		name    string
+		ctx     context.Context
+		running []string
+		want    string
+	}{
+		{name: "own command", ctx: own, running: []string{"provider-1"}, want: "turn-1"},
+		{name: "no caller", ctx: context.Background(), running: []string{"provider-1"}},
+		{name: "another session", ctx: caller.With(context.Background(), "mer-1"), running: []string{"provider-1"}},
+		{name: "two running turns", ctx: own, running: []string{"provider-1", "provider-2"}},
+		{name: "idle", ctx: own},
+		{name: "a turn not stored", ctx: own, running: []string{"provider-9"}},
+		{name: "a turn the provider has not named", ctx: own, running: []string{""}},
+	} {
+		svc, st, _ := actionFixture(t)
+		st.runningTurns = map[string][]string{"conv-parent": tc.running}
+		st.turnsByProviderID = map[string]domain.ConversationTurn{"provider-1": {ID: "turn-1"}, "provider-2": {ID: "turn-2"}, "": {ID: "turn-0"}}
+		if got := svc.CallerTurnID(tc.ctx, "parent"); got != tc.want {
+			t.Errorf("%s: turn = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}

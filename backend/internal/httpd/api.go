@@ -337,7 +337,7 @@ func newAPIWithLogger(cfg config.Config, deps APIDeps, log *slog.Logger) *API {
 			ReadStates:               deps.SessionReads,
 		},
 		automations:   &controllers.AutomationsController{Svc: deps.Automations, Webhook: deps.Webhook},
-		backlog:       &controllers.BacklogController{Svc: deps.Backlog},
+		backlog:       &controllers.BacklogController{Svc: deps.Backlog, Turns: callerTurns(deps.Sessions)},
 		prWatches:     &controllers.PRWatchesController{Svc: deps.PRWatches},
 		desktop:       &controllers.DesktopWorkspaceController{Svc: deps.DesktopWorkspaces},
 		usage:         &controllers.UsageController{Svc: deps.UsageSummary, Log: loggerOrDefault(log), Memory: deps.SessionMemory, Steps: deps.SessionSteps, Pressure: memoryPressure(deps.SessionMemory), Report: deps.UsageReport, LimitHistory: deps.UsageLimitHistory, LimitHistorySetting: deps.UsageLimitSetting, Prices: deps.UsagePrices, ProviderLimits: deps.UsageProviderLimits},
@@ -756,6 +756,11 @@ func agentBrowserURL(raw string) *url.URL {
 func orchestratorModeMarker(sessions any) controllers.OrchestratorModeMarker {
 	marker, _ := sessions.(controllers.OrchestratorModeMarker)
 	return marker
+}
+
+func callerTurns(sessions any) controllers.CallerTurns {
+	turns, _ := sessions.(controllers.CallerTurns)
+	return turns
 }
 
 func userMessageRecorder(sessions any) controllers.UserMessageRecorder {

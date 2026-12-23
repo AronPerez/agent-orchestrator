@@ -3,12 +3,14 @@ package store_test
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite"
+	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/sqlitetest"
 )
 
 var backlogNow = time.Date(2026, time.December, 2, 12, 0, 0, 0, time.UTC)
@@ -433,5 +435,48 @@ func TestListBacklogIssueIDs(t *testing.T) {
 	got, err := s.ListBacklogIssueIDs(ctx, "ao")
 	if err != nil || !slices.Equal(got, []domain.IssueID{"github:acme/demo#1"}) {
 		t.Fatalf("backlog issues = %v, %v; want the one live ticket, once", got, err)
+	}
+}
+
+func TestBacklogTaskKeepsItsOriginTurnAcrossRestart(t *testing.T) {
+	ctx, dir := t.Context(), t.TempDir()
+	s, err := sqlitetest.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedProject(t, s, "p")
+	for id, turn := range map[string]string{"ended": "turn-1", "waiting": "turn-2", "other": "turn-9", "unclear": ""} {
+		if _, err := s.EnqueueBacklogTask(ctx, domain.BacklogTask{
+			ID: domain.BacklogTaskID(id), ProjectID: "p", Name: id, Prompt: "do " + id, Priority: domain.BacklogNormal,
+			CreatedBy: "human", CreatedAt: backlogNow, OriginTurnID: turn,
+		}); err != nil {
+			t.Fatalf("enqueue %s: %v", id, err)
+		}
+	}
+	if ok, err := s.FailBacklogTask(ctx, "ended", "boom", backlogNow); err != nil || !ok {
+		t.Fatalf("fail = %v, %v", ok, err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := sqlite.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reopened.Close() })
+
+	tasks, err := reopened.ListBacklogTasks(ctx, domain.BacklogFilter{OriginTurnIDs: []string{"turn-1", "turn-2"}, IncludeHistory: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[domain.BacklogTaskID]string{}
+	for _, task := range tasks {
+		got[task.ID] = task.OriginTurnID + " " + string(task.Status)
+	}
+	if want := map[domain.BacklogTaskID]string{"ended": "turn-1 failed", "waiting": "turn-2 queued"}; !maps.Equal(got, want) {
+		t.Fatalf("tasks of the turns = %v, want %v", got, want)
+	}
+	if all, err := reopened.ListBacklogTasks(ctx, domain.BacklogFilter{IncludeHistory: true}); err != nil || len(all) != 4 {
+		t.Fatalf("unfiltered list = %d tasks, %v; want 4", len(all), err)
 	}
 }

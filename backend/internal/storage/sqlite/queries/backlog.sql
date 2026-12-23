@@ -1,14 +1,14 @@
 -- name: InsertBacklogTask :one
 INSERT INTO backlog_tasks (
     id, project_id, name, prompt, issue_id, harness, model, effort, priority,
-    queue_seq, status, expires_at, created_by, created_at, updated_at
+    queue_seq, status, expires_at, created_by, created_at, updated_at, origin_turn_id
 ) SELECT
     sqlc.arg(id), sqlc.arg(project_id), sqlc.arg(name), sqlc.arg(prompt),
     sqlc.arg(issue_id), sqlc.arg(harness), sqlc.arg(model), sqlc.arg(effort),
     sqlc.arg(priority),
     (SELECT COALESCE(MAX(queue_seq), 0) + 1 FROM backlog_tasks),
     'queued', sqlc.narg(expires_at), sqlc.arg(created_by),
-    sqlc.arg(created_at), sqlc.arg(created_at)
+    sqlc.arg(created_at), sqlc.arg(created_at), sqlc.arg(origin_turn_id)
 WHERE EXISTS (SELECT 1 FROM projects WHERE projects.id = sqlc.arg(project_id) AND archived_at IS NULL)
 RETURNING *;
 
@@ -21,6 +21,8 @@ SELECT * FROM backlog_tasks
 WHERE (sqlc.narg(project_id) IS NULL OR project_id = sqlc.narg(project_id))
   AND (sqlc.narg(task_status) IS NULL OR status = sqlc.narg(task_status))
   AND (sqlc.arg(include_history) OR status IN ('queued', 'starting', 'running'))
+  AND (sqlc.narg(origin_turns) IS NULL
+       OR origin_turn_id IN (SELECT CAST(j.value AS TEXT) FROM json_each(sqlc.narg(origin_turns)) AS j))
 ORDER BY
     CASE status WHEN 'starting' THEN 0 WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END,
     CASE WHEN status IN ('starting', 'running', 'queued') THEN priority ELSE 0 END,

@@ -41,3 +41,19 @@ func TestMigrateBacklogTasks(t *testing.T) {
 		t.Fatalf("tasks left after project delete = %d, %v; want 0", left, err)
 	}
 }
+
+func TestBacklogOriginTurnMigratesWithQueuedTasks(t *testing.T) {
+	const before, version = 20261221090000000, 20261223093558556
+	db := openMigratedDatabaseCopy(t, before)
+	forkMustExec(t, db, `INSERT INTO projects (id, path, registered_at) VALUES ('web', '/tmp/web', CURRENT_TIMESTAMP)`)
+	forkMustExec(t, db, `INSERT INTO backlog_tasks (id, project_id, name, prompt, priority, queue_seq, status, created_by, created_at, updated_at)
+		VALUES ('task-1', 'web', 'n', 'do it', 2, 1, 'queued', 'human', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`)
+
+	upTo(t, db, version)
+	var turn, status string
+	if err := db.QueryRow(`SELECT origin_turn_id, status FROM backlog_tasks WHERE id = 'task-1'`).Scan(&turn, &status); err != nil || turn != "" || status != "queued" {
+		t.Fatalf("existing task: turn = %q, status = %q, %v; want an empty turn on the queued task", turn, status, err)
+	}
+	downTo(t, db, before)
+	upTo(t, db, version)
+}

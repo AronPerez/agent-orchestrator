@@ -71,7 +71,7 @@ WHERE id = (
 )
   AND (?4 = '' OR id = ?4)
   AND (not_before IS NULL OR not_before <= ?1)
-RETURNING id, project_id, name, prompt, issue_id, harness, model, effort, priority, queue_seq, status, claim_count, attempt_count, not_before, claimed_at, lease_expires_at, session_id, started_at, finished_at, expires_at, error_message, created_by, created_at, updated_at, dispatched_at
+RETURNING id, project_id, name, prompt, issue_id, harness, model, effort, priority, queue_seq, status, claim_count, attempt_count, not_before, claimed_at, lease_expires_at, session_id, started_at, finished_at, expires_at, error_message, created_by, created_at, updated_at, dispatched_at, origin_turn_id
 `
 
 type ClaimBacklogQueueHeadParams struct {
@@ -116,6 +116,7 @@ func (q *Queries) ClaimBacklogQueueHead(ctx context.Context, arg ClaimBacklogQue
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DispatchedAt,
+		&i.OriginTurnID,
 	)
 	return i, err
 }
@@ -211,7 +212,7 @@ func (q *Queries) FinishBacklogTask(ctx context.Context, arg FinishBacklogTaskPa
 }
 
 const getBacklogTask = `-- name: GetBacklogTask :one
-SELECT id, project_id, name, prompt, issue_id, harness, model, effort, priority, queue_seq, status, claim_count, attempt_count, not_before, claimed_at, lease_expires_at, session_id, started_at, finished_at, expires_at, error_message, created_by, created_at, updated_at, dispatched_at FROM backlog_tasks WHERE id = ?
+SELECT id, project_id, name, prompt, issue_id, harness, model, effort, priority, queue_seq, status, claim_count, attempt_count, not_before, claimed_at, lease_expires_at, session_id, started_at, finished_at, expires_at, error_message, created_by, created_at, updated_at, dispatched_at, origin_turn_id FROM backlog_tasks WHERE id = ?
 `
 
 func (q *Queries) GetBacklogTask(ctx context.Context, id domain.BacklogTaskID) (BacklogTask, error) {
@@ -243,6 +244,7 @@ func (q *Queries) GetBacklogTask(ctx context.Context, id domain.BacklogTaskID) (
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DispatchedAt,
+		&i.OriginTurnID,
 	)
 	return i, err
 }
@@ -250,31 +252,32 @@ func (q *Queries) GetBacklogTask(ctx context.Context, id domain.BacklogTaskID) (
 const insertBacklogTask = `-- name: InsertBacklogTask :one
 INSERT INTO backlog_tasks (
     id, project_id, name, prompt, issue_id, harness, model, effort, priority,
-    queue_seq, status, expires_at, created_by, created_at, updated_at
+    queue_seq, status, expires_at, created_by, created_at, updated_at, origin_turn_id
 ) SELECT
     ?1, ?2, ?3, ?4,
     ?5, ?6, ?7, ?8,
     ?9,
     (SELECT COALESCE(MAX(queue_seq), 0) + 1 FROM backlog_tasks),
     'queued', ?10, ?11,
-    ?12, ?12
+    ?12, ?12, ?13
 WHERE EXISTS (SELECT 1 FROM projects WHERE projects.id = ?2 AND archived_at IS NULL)
-RETURNING id, project_id, name, prompt, issue_id, harness, model, effort, priority, queue_seq, status, claim_count, attempt_count, not_before, claimed_at, lease_expires_at, session_id, started_at, finished_at, expires_at, error_message, created_by, created_at, updated_at, dispatched_at
+RETURNING id, project_id, name, prompt, issue_id, harness, model, effort, priority, queue_seq, status, claim_count, attempt_count, not_before, claimed_at, lease_expires_at, session_id, started_at, finished_at, expires_at, error_message, created_by, created_at, updated_at, dispatched_at, origin_turn_id
 `
 
 type InsertBacklogTaskParams struct {
-	ID        domain.BacklogTaskID
-	ProjectID domain.ProjectID
-	Name      string
-	Prompt    string
-	IssueID   string
-	Harness   string
-	Model     string
-	Effort    string
-	Priority  int64
-	ExpiresAt sql.NullTime
-	CreatedBy string
-	CreatedAt time.Time
+	ID           domain.BacklogTaskID
+	ProjectID    domain.ProjectID
+	Name         string
+	Prompt       string
+	IssueID      string
+	Harness      string
+	Model        string
+	Effort       string
+	Priority     int64
+	ExpiresAt    sql.NullTime
+	CreatedBy    string
+	CreatedAt    time.Time
+	OriginTurnID string
 }
 
 func (q *Queries) InsertBacklogTask(ctx context.Context, arg InsertBacklogTaskParams) (BacklogTask, error) {
@@ -291,6 +294,7 @@ func (q *Queries) InsertBacklogTask(ctx context.Context, arg InsertBacklogTaskPa
 		arg.ExpiresAt,
 		arg.CreatedBy,
 		arg.CreatedAt,
+		arg.OriginTurnID,
 	)
 	var i BacklogTask
 	err := row.Scan(
@@ -319,12 +323,13 @@ func (q *Queries) InsertBacklogTask(ctx context.Context, arg InsertBacklogTaskPa
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DispatchedAt,
+		&i.OriginTurnID,
 	)
 	return i, err
 }
 
 const listActiveBacklogTasks = `-- name: ListActiveBacklogTasks :many
-SELECT id, project_id, name, prompt, issue_id, harness, model, effort, priority, queue_seq, status, claim_count, attempt_count, not_before, claimed_at, lease_expires_at, session_id, started_at, finished_at, expires_at, error_message, created_by, created_at, updated_at, dispatched_at FROM backlog_tasks
+SELECT id, project_id, name, prompt, issue_id, harness, model, effort, priority, queue_seq, status, claim_count, attempt_count, not_before, claimed_at, lease_expires_at, session_id, started_at, finished_at, expires_at, error_message, created_by, created_at, updated_at, dispatched_at, origin_turn_id FROM backlog_tasks
 WHERE status IN ('starting', 'running')
 ORDER BY priority, queue_seq
 `
@@ -364,6 +369,7 @@ func (q *Queries) ListActiveBacklogTasks(ctx context.Context) ([]BacklogTask, er
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.DispatchedAt,
+			&i.OriginTurnID,
 		); err != nil {
 			return nil, err
 		}
@@ -439,22 +445,25 @@ func (q *Queries) ListBacklogQueueProjects(ctx context.Context) ([]domain.Projec
 }
 
 const listBacklogTasks = `-- name: ListBacklogTasks :many
-SELECT id, project_id, name, prompt, issue_id, harness, model, effort, priority, queue_seq, status, claim_count, attempt_count, not_before, claimed_at, lease_expires_at, session_id, started_at, finished_at, expires_at, error_message, created_by, created_at, updated_at, dispatched_at FROM backlog_tasks
+SELECT id, project_id, name, prompt, issue_id, harness, model, effort, priority, queue_seq, status, claim_count, attempt_count, not_before, claimed_at, lease_expires_at, session_id, started_at, finished_at, expires_at, error_message, created_by, created_at, updated_at, dispatched_at, origin_turn_id FROM backlog_tasks
 WHERE (?1 IS NULL OR project_id = ?1)
   AND (?2 IS NULL OR status = ?2)
   AND (?3 OR status IN ('queued', 'starting', 'running'))
+  AND (?4 IS NULL
+       OR origin_turn_id IN (SELECT CAST(j.value AS TEXT) FROM json_each(?4) AS j))
 ORDER BY
     CASE status WHEN 'starting' THEN 0 WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END,
     CASE WHEN status IN ('starting', 'running', 'queued') THEN priority ELSE 0 END,
     CASE WHEN status IN ('starting', 'running', 'queued') THEN queue_seq ELSE 0 END,
     updated_at DESC, id
-LIMIT ?5 OFFSET ?4
+LIMIT ?6 OFFSET ?5
 `
 
 type ListBacklogTasksParams struct {
 	ProjectID      interface{}
 	TaskStatus     interface{}
 	IncludeHistory interface{}
+	OriginTurns    interface{}
 	RowOffset      int64
 	RowLimit       int64
 }
@@ -465,6 +474,7 @@ func (q *Queries) ListBacklogTasks(ctx context.Context, arg ListBacklogTasksPara
 		arg.ProjectID,
 		arg.TaskStatus,
 		arg.IncludeHistory,
+		arg.OriginTurns,
 		arg.RowOffset,
 		arg.RowLimit,
 	)
@@ -501,6 +511,7 @@ func (q *Queries) ListBacklogTasks(ctx context.Context, arg ListBacklogTasksPara
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.DispatchedAt,
+			&i.OriginTurnID,
 		); err != nil {
 			return nil, err
 		}

@@ -152,6 +152,14 @@ orchestrator's turn was retried, only the current attempt's workers can fail
 the task. Workers that already existed before the task are not tracked: nothing
 records which of them the orchestrator messaged for it.
 
+Workers the orchestrator queued in the backlog (`ao task add`, or `ao spawn`
+with `--queue` or `--queue-if-full`) count for the task too, in any project.
+While one is still `queued` or `starting` the task stays `running`, and a queued
+task that `failed` or `expired` fails it with the task's reason. Removed tasks
+are ignored. One queued by an earlier attempt still counts until it finishes,
+but its failure does not. A task queued while the daemon could not name the one
+running turn that sent it is not counted.
+
 A terminal (TUI) worker is read from its recorded turns the same way. One whose
 agent records no turns never reads `done`, so the task stays `running`; check
 that worker with `ao session get <id>`.
@@ -289,5 +297,7 @@ ao task bump <task-id> [--priority urgent|high|normal|low] [--json]
 Without `--priority`, the task moves to the front of its current priority band. With it, the task moves to the front of the selected band.
 
 Use these commands with a machine's daemon. The backlog is unavailable on
-Orchestrator Cloud and to agent-token callers. A backlog id from `add` is
+Orchestrator Cloud and to agent-token callers, so task status for an agent-token
+caller does not count queued workers: a task can read `done` while some still
+wait. A backlog id from `add` is
 used with `ls`, `rm` and `bump`. Once started, follow its linked session.

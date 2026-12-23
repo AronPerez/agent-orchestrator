@@ -3961,6 +3961,16 @@ paths:
           format: int64
           minimum: 0
           type: integer
+      - description: Only tasks queued by one of these turns, ended ones included.
+          Repeatable.
+        in: query
+        name: originTurnId
+        schema:
+          description: Only tasks queued by one of these turns, ended ones included.
+            Repeatable.
+          items:
+            type: string
+          type: array
       responses:
         "200":
           content:
@@ -28688,6 +28698,9 @@ components:
           type:
           - "null"
           - string
+        originTurnId:
+          description: Turn that queued the task; absent when unclear.
+          type: string
         position:
           description: One-based position in this project's queue; omitted after the
             task starts.

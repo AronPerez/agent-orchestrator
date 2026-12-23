@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
@@ -24,7 +25,7 @@ func (s *Store) EnqueueBacklogTask(ctx context.Context, task domain.BacklogTask)
 		ID: task.ID, ProjectID: task.ProjectID, Name: task.Name, Prompt: task.Prompt,
 		IssueID: string(task.IssueID), Harness: string(task.Harness), Model: task.Model, Effort: task.Effort,
 		Priority: int64(task.Priority), ExpiresAt: timePtrToNullTime(utcPtr(task.ExpiresAt)),
-		CreatedBy: task.CreatedBy, CreatedAt: task.CreatedAt.UTC(),
+		CreatedBy: task.CreatedBy, CreatedAt: task.CreatedAt.UTC(), OriginTurnID: task.OriginTurnID,
 	})
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.BacklogTask{}, domain.ErrBacklogProjectUnavailable
@@ -62,8 +63,16 @@ func (s *Store) ListBacklogTasks(ctx context.Context, filter domain.BacklogFilte
 	if filter.Status != nil {
 		status = string(*filter.Status)
 	}
+	var originTurns any
+	if filter.OriginTurnIDs != nil {
+		encoded, err := json.Marshal(filter.OriginTurnIDs)
+		if err != nil {
+			return nil, errors.Errorf("encode origin turn ids: %w", err)
+		}
+		originTurns = string(encoded)
+	}
 	rows, err := s.qr.ListBacklogTasks(ctx, gen.ListBacklogTasksParams{
-		ProjectID: project, TaskStatus: status, IncludeHistory: filter.IncludeHistory,
+		ProjectID: project, TaskStatus: status, IncludeHistory: filter.IncludeHistory, OriginTurns: originTurns,
 		RowLimit: limit, RowOffset: filter.Offset,
 	})
 	if err != nil {
@@ -261,6 +270,7 @@ func backlogTaskFromGen(row gen.BacklogTask) domain.BacklogTask {
 		StartedAt: nullTimeToTimePtr(row.StartedAt), FinishedAt: nullTimeToTimePtr(row.FinishedAt),
 		ExpiresAt: nullTimeToTimePtr(row.ExpiresAt), ErrorMessage: row.ErrorMessage,
 		CreatedBy: row.CreatedBy, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
+		OriginTurnID: row.OriginTurnID,
 	}
 }
 

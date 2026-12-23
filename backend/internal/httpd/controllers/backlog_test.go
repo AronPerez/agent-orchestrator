@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -35,7 +36,7 @@ type fakeBacklogService struct {
 func (f *fakeBacklogService) Enqueue(_ context.Context, input backlogsvc.EnqueueInput) (domain.BacklogTask, int, error) {
 	f.enqueue = input
 	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
-	return domain.BacklogTask{ID: "task-ab12", ProjectID: input.ProjectID, Name: input.Name, Prompt: input.Prompt, Priority: input.Priority, Status: domain.BacklogQueued, CreatedBy: input.CreatedBy, CreatedAt: now, UpdatedAt: now}, 3, nil
+	return domain.BacklogTask{ID: "task-ab12", ProjectID: input.ProjectID, Name: input.Name, Prompt: input.Prompt, Priority: input.Priority, Status: domain.BacklogQueued, CreatedBy: input.CreatedBy, OriginTurnID: input.OriginTurnID, CreatedAt: now, UpdatedAt: now}, 3, nil
 }
 func (f *fakeBacklogService) List(_ context.Context, filter domain.BacklogFilter) ([]domain.BacklogTask, error) {
 	f.filter = filter
@@ -212,5 +213,47 @@ func TestProjectTicketsPassesTheFilterAndNeverSendsNullLists(t *testing.T) {
 	}
 	if body := rec.Body.String(); !strings.Contains(body, `"labels":[]`) || !strings.Contains(body, `"assignees":[]`) || !strings.Contains(body, `"repo":"acme/demo"`) {
 		t.Fatalf("body=%s", body)
+	}
+}
+
+type fakeCallerTurns map[domain.SessionID]string
+
+func (f fakeCallerTurns) CallerTurnID(_ context.Context, session domain.SessionID) string {
+	return f[session]
+}
+
+func TestBacklogEnqueueKeepsTheCallersTurn(t *testing.T) {
+	for from, want := range map[string]string{"orch-1": "turn-1", "worker-1": "", "": ""} {
+		service := &fakeBacklogService{}
+		r := chi.NewRouter()
+		r.Use(caller.Middleware)
+		(&BacklogController{Svc: service, Turns: fakeCallerTurns{"orch-1": "turn-1"}}).Register(r)
+		req := httptest.NewRequest(http.MethodPost, "/projects/demo/backlog", strings.NewReader(`{"prompt":"repair it"}`))
+		req.Header.Set(caller.Header, from)
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		var response BacklogTaskEnvelope
+		if err := json.Unmarshal(rec.Body.Bytes(), &response); rec.Code != http.StatusCreated || err != nil {
+			t.Fatalf("status=%d body=%s err=%v", rec.Code, rec.Body.String(), err)
+		}
+		if service.enqueue.OriginTurnID != want || response.Task.OriginTurnID != want {
+			t.Fatalf("caller %q: stored %q, returned %q, want %q", from, service.enqueue.OriginTurnID, response.Task.OriginTurnID, want)
+		}
+	}
+}
+
+func TestBacklogListFiltersByOriginTurn(t *testing.T) {
+	service := &fakeBacklogService{tasks: []domain.BacklogTask{{ID: "task-1", ProjectID: "demo", Status: domain.BacklogQueued, QueueSeq: 7, OriginTurnID: "turn-2"}}}
+	rec := httptest.NewRecorder()
+	backlogTestRouter(service).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/backlog?originTurnId=turn-1&originTurnId=turn-2", nil))
+	var response ListBacklogTasksResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); rec.Code != http.StatusOK || err != nil || len(response.Tasks) != 1 {
+		t.Fatalf("status=%d body=%s err=%v", rec.Code, rec.Body.String(), err)
+	}
+	if !slices.Equal(service.filter.OriginTurnIDs, []string{"turn-1", "turn-2"}) || !service.filter.IncludeHistory {
+		t.Fatalf("filter=%+v", service.filter)
+	}
+	if got := response.Tasks[0]; got.OriginTurnID != "turn-2" || got.Position != 7 {
+		t.Fatalf("task=%+v, want its turn and its place in the whole queue", got)
 	}
 }

@@ -141,6 +141,8 @@ type BacklogTask struct {
 	CreatedBy      string     `json:"createdBy"`
 	CreatedAt      time.Time  `json:"createdAt"`
 	UpdatedAt      time.Time  `json:"updatedAt"`
+	// OriginTurnID is the turn that queued the task, or empty when unclear.
+	OriginTurnID string `json:"originTurnId,omitempty"`
 }
 
 // BacklogFilter selects tasks. By default only queued, starting and running
@@ -151,4 +153,6 @@ type BacklogFilter struct {
 	IncludeHistory bool
 	Limit          int64
 	Offset         int64
+	// OriginTurnIDs, when set, keeps only tasks queued by one of these turns.
+	OriginTurnIDs []string
 }
