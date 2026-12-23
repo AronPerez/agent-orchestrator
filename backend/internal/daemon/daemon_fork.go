@@ -12,7 +12,9 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/observe/sentryobs"
+	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	"github.com/aoagents/agent-orchestrator/backend/internal/providerkeys"
+	chatsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/chat"
 	decisionsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/decision"
 	sessionsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/session"
 	usagesvc "github.com/aoagents/agent-orchestrator/backend/internal/service/usage"
@@ -75,10 +77,51 @@ func (m decisionMessenger) DeliverAsPerson(ctx context.Context, id domain.Sessio
 	if errors.Is(err, sessionmanager.ErrNotFound) || errors.Is(err, sessionmanager.ErrTerminated) || errors.Is(err, sessionmanager.ErrAgentExited) {
 		return errors.Errorf("%w: %w", decisionsvc.ErrSessionEnded, err)
 	}
-	if errors.Is(err, sessionmanager.ErrOperationInProgress) || errors.Is(err, sessionmanager.ErrResumeInProgress) {
+	held, lookupErr := m.heldByOperation(ctx, id, message, deliveryID, err)
+	// A failed read is never proof of busy.
+	if lookupErr != nil {
+		return errors.Join(err, lookupErr)
+	}
+	if held {
 		return errors.Errorf("%w: %w", decisionsvc.ErrSessionBusy, err)
 	}
 	return err
+}
+
+type decisionSessionOperations interface {
+	DecisionAnswerHeld(context.Context, domain.SessionID) (bool, error)
+	DecisionAnswerUnsent(context.Context, domain.SessionID, string, string) (bool, error)
+}
+
+var _ decisionSessionOperations = (*sessionmanager.Manager)(nil)
+
+func (m decisionMessenger) heldByOperation(ctx context.Context, id domain.SessionID, message, deliveryID string, err error) (bool, error) {
+	if errors.Is(err, sessionmanager.ErrOperationInProgress) || errors.Is(err, sessionmanager.ErrResumeInProgress) {
+		return true, nil
+	}
+	timedOut := errors.Is(err, context.DeadlineExceeded)
+	refused := timedOut || errors.Is(err, chatsvc.ErrNoController) || errors.Is(err, chatsvc.ErrControllerHandoff)
+	if !refused || errors.Is(err, ports.ErrDeliveryUnconfirmed) {
+		return false, nil
+	}
+	operations, ok := m.sessions.(decisionSessionOperations)
+	if !ok {
+		return false, nil
+	}
+	// The refusal can be the attempt's own deadline, so the lookups cannot share it.
+	lookup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	held, lookupErr := operations.DecisionAnswerHeld(lookup, id)
+	if lookupErr != nil || !held || !timedOut {
+		return held, lookupErr
+	}
+	// A timeout can also come from the provider send itself.
+	return operations.DecisionAnswerUnsent(lookup, id, message, deliveryID)
+}
+
+// Not named ConfirmSessionChatTurn: that would also turn on semantic delivery confirmation.
+func (c chatLauncher) DecisionAnswerReceipt(ctx context.Context, id domain.SessionID, message, clientMessageID string) (bool, error) {
+	return c.svc.ConfirmSessionChatTurn(ctx, id, message, clientMessageID, ports.MessageDeliveryOptions{AuthoredByUser: true})
 }
 
 // codexAccountRoots resolves a relocated AO home (for example ~/.ao symlinked
