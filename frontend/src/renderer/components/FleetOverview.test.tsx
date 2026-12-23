@@ -131,10 +131,18 @@ function fold(row: HTMLElement): HTMLElement {
 	return row;
 }
 
+function fleetNumber(element: HTMLElement | SVGSVGElement, name: string) {
+	const value = element.style.getPropertyValue(name).trim();
+	if (!/^-?(?:\d+\.?\d*|\.\d+)(?:px)?$/.test(value) || !Number.isFinite(parseFloat(value))) {
+		throw new Error(`Missing or invalid ${name}: ${value}`);
+	}
+	return parseFloat(value);
+}
+
 /** Where a card sits in the canvas's room: its place in the drawing with the pan and zoom applied. */
 function drawnAt(card: HTMLElement) {
 	const surface = card.closest<HTMLElement>(".fleet-canvas")!;
-	const [x, y, k] = ["--fleet-pan-x", "--fleet-pan-y", "--fleet-zoom"].map((name) => parseFloat(surface.style.getPropertyValue(name)));
+	const [x, y, k] = ["--fleet-pan-x", "--fleet-pan-y", "--fleet-zoom"].map((name) => fleetNumber(surface, name));
 	const top = parseFloat(card.style.top);
 	return { left: x + k * parseFloat(card.style.left), top: y + k * top, bottom: y + k * (top + parseFloat(card.style.height)) };
 }
@@ -1152,8 +1160,8 @@ describe("FleetOverview", () => {
 			const [, , tipX, tipY] = line.lastElementChild!.getAttribute("d")!.match(/-?[\d.]+/g)!.map(Number);
 			const drawing = line.parentElement as unknown as SVGSVGElement;
 			return [
-				parseFloat(drawing.style.getPropertyValue("--fleet-left")) + tipX - parseFloat(card.style.left),
-				parseFloat(drawing.style.getPropertyValue("--fleet-top")) + tipY - parseFloat(card.style.top),
+				fleetNumber(drawing, "--fleet-left") + tipX - parseFloat(card.style.left),
+				fleetNumber(drawing, "--fleet-top") + tipY - parseFloat(card.style.top),
 			];
 		};
 		fireEvent.focus(card);
