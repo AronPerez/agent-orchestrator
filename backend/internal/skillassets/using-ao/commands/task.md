@@ -27,8 +27,9 @@ hosts`; a terminal orchestrator there still counts it as the user's). A person,
 including one typing in a session's terminal tab, sends the brief unchanged.
 
 When the work ends, the orchestrator is asked to send a session on its own
-computer the outcome once, best effort: read it, don't reply, and rely on
-`ao task wait <task-id> --until done` rather than on that message.
+computer the outcome once, best effort: read it, don't reply, and don't rely on
+it. Follow a Chat task with `ao task wait <task-id> --until done`; a terminal
+(TUI) or Cloud task refuses that (exit `2`), so read `ao task status <task-id>`.
 
 ## Flags for `ao task start`
 
