@@ -208,7 +208,7 @@ function RowName({ name, id, note, className }: { name: string; id?: string; not
 	const number = /-\d+$/.exec(id)?.[0] ?? "";
 	return (
 		<span className={cn("flex min-w-0 items-baseline", className)}>
-			<span className="max-w-max shrink-0 grow basis-8 truncate">{name}</span>
+			<span className="max-w-max shrink-0 grow basis-9 truncate">{name}</span>
 			<span className="sr-only">{` · ${id}`}</span>
 			<span className="flex min-w-0 items-baseline">
 				<span aria-hidden="true" className="shrink-0 whitespace-pre"> · </span>
