@@ -2237,7 +2237,7 @@ func TestTaskFollowsAGoalToTheOrchestratorThatTookOver(t *testing.T) {
 		CreatedAt: start, OriginTurnID: "handed-on-goal",
 	})
 	must(err)
-	begin("running-goal", start)
+	begin("running-goal", start.Add(time.Second))
 	output("running-goal", "read-files", domain.ActivityKindCommand, domain.ActivityStatusRunning, `{}`, start.Add(5*time.Second))
 	ready(first)
 
@@ -2411,7 +2411,7 @@ func TestTaskFollowsAGoalToTheOrchestratorThatTookOver(t *testing.T) {
 	sixth := orchestrator(later.Add(4 * time.Minute))
 	ready(sixth)
 	says("ran two orchestrators back", sixth.ID, "moved-goal", string(fifth.ID))
-	says("ran in its orchestrator's first second", sixth.ID, "early-goal", string(third.ID))
+	says("ran in its orchestrator's first second", sixth.ID, "early-goal", "it")
 	says("ran at the first, much later", sixth.ID, "running-goal", string(first.ID))
 
 	listFails.Store(true)

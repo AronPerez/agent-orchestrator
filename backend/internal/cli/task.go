@@ -1139,6 +1139,10 @@ func (c *commandContext) ranEarlier(ctx context.Context, holder taskSession, sta
 			name, newest = other.ID, other.CreatedAt
 		}
 	}
+	// A replacement created in the goal's own second most likely did not run it.
+	if newest.Truncate(time.Second).Equal(*started) {
+		name = ""
+	}
 	return name, true
 }
 
