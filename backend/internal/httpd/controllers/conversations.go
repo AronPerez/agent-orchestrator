@@ -18,6 +18,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/attachmentstore"
+	sessioncaller "github.com/aoagents/agent-orchestrator/backend/internal/caller"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/apispec"
@@ -1194,6 +1195,16 @@ func (c *ConversationsController) send(w http.ResponseWriter, r *http.Request) {
 	if token {
 		message.Text, _ = relayed(r, message.Text)
 		message.Origin = domain.MessageOriginAutomation
+	}
+	if req.AutomationAuthored {
+		message.Origin = domain.MessageOriginAutomation
+	}
+	if sender := sessioncaller.From(r.Context()); sender != "" {
+		message.Origin = domain.MessageOriginAutomation
+		message.SenderSessionID = sender
+		if label := "[from " + sender + "]"; !strings.HasPrefix(message.Text, label) {
+			message.Text = label + " " + message.Text
+		}
 	}
 	turn, err := c.Svc.Send(r.Context(), domain.SessionID(chi.URLParam(r, "sessionId")), message)
 	if err != nil {

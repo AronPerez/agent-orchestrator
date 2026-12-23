@@ -1919,6 +1919,7 @@ func (s *Service) Send(
 	if err := validateFileReferenceContent(msg, string(id)); err != nil {
 		return domain.ConversationTurn{}, err
 	}
+	msg = s.resolveSteerSender(ctx, msg)
 	restarting, writerErr := s.checkOtherWriter(ctx, record)
 	if writerErr != nil {
 		if _, found, err := s.sentMessageRetry(ctx, id, msg); found || err != nil {

@@ -4940,6 +4940,9 @@ type SendConversationMessageRequest struct {
 	FileReferences  []ConversationFileReferenceRequest    `json:"fileReferences,omitempty"`
 	// Continuation marks the user's request to continue an interrupted task.
 	Continuation bool `json:"continuation,omitempty"`
+	// AutomationAuthored preserves automation provenance when a remote sender's
+	// host-local session ID cannot safely identify it on this machine.
+	AutomationAuthored bool `json:"automationAuthored,omitempty"`
 }
 
 // ResolveFileReferenceResponse describes the current availability of captured source.

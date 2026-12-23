@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -576,11 +577,189 @@ func TestTaskStartOrchestratorTerminalFallsBackToSend(t *testing.T) {
 	d.mu.Lock()
 	_ = json.Unmarshal([]byte(d.bodies["POST /api/v1/sessions/repo-orchestrator/send"]), &sent)
 	d.mu.Unlock()
-	if !reflect.DeepEqual(sent, map[string]any{"message": "fix calc", "senderSessionId": "other-7"}) {
+	if !reflect.DeepEqual(sent, map[string]any{"message": "[from other-7] fix calc", "senderSessionId": "other-7"}) {
 		t.Fatalf("send body inside a session = %v", sent)
+	}
+
+	// The task id fingerprints the text that was delivered.
+	out, _, err = executeCLI(t, fakeClockDeps(), "task", "start", "fix calc", "--project", "repo", "--json")
+	if err != nil {
+		t.Fatalf("inside a session: exit = %d: %v", ExitCode(err), err)
+	}
+	delivered := canonicalBrief("[from other-7] fix calc")
+	want := fmt.Sprintf("-%d-%s", len(delivered), briefHash(delivered))
+	if id, _ := decodeTaskResult(t, out)["taskId"].(string); !strings.HasSuffix(id, want) {
+		t.Fatalf("taskId = %q, want the fingerprint %q of the delivered text", id, want)
+	}
+
+	// A person typing in that session's terminal tab is still the person.
+	t.Setenv("AO_SHELL_TERMINAL", "1")
+	if _, _, err := executeCLI(t, fakeClockDeps(), "task", "start", "fix calc", "--project", "repo"); err != nil {
+		t.Fatalf("terminal tab: exit = %d: %v", ExitCode(err), err)
+	}
+	sent = nil
+	d.mu.Lock()
+	_ = json.Unmarshal([]byte(d.bodies["POST /api/v1/sessions/repo-orchestrator/send"]), &sent)
+	d.mu.Unlock()
+	if !reflect.DeepEqual(sent, map[string]any{"message": "fix calc", "userAuthored": true}) {
+		t.Fatalf("send body from a terminal tab = %v", sent)
 	}
 	if d.saw("GET /api/v1/sessions/repo-orchestrator/conversation") {
 		t.Fatal("a terminal session has no conversation to read")
+	}
+}
+
+func chatOrchestratorDaemon(t *testing.T) *taskDaemon {
+	t.Helper()
+	d := newTaskDaemon(t)
+	d.set("POST /api/v1/orchestrators", 201, `{"orchestrator":{"id":"repo-orchestrator","projectId":"repo"}}`)
+	d.set("GET /api/v1/sessions/repo-orchestrator", 200, `{"session":{"id":"repo-orchestrator","harness":"claude-code","mode":"chat","provisionState":"ready","activity":{"state":"active"}}}`)
+	d.set("GET /api/v1/sessions/repo-orchestrator/conversation", 200, `{"turns":[{"id":"t2","state":"running"}]}`)
+	d.set("POST /api/v1/sessions/repo-orchestrator/conversation/messages", 202, `{"turnId":"t2","state":"queued","duplicate":false}`)
+	return d
+}
+
+func sentGoal(t *testing.T, d *taskDaemon) (text string, automation bool) {
+	t.Helper()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var msg struct {
+		Text               string `json:"text"`
+		AutomationAuthored bool   `json:"automationAuthored"`
+	}
+	if err := json.Unmarshal([]byte(d.bodies["POST /api/v1/sessions/repo-orchestrator/conversation/messages"]), &msg); err != nil {
+		t.Fatalf("no goal was sent: %v", err)
+	}
+	return msg.Text, msg.AutomationAuthored
+}
+
+func TestTaskStartNamesASessionOnASavedHost(t *testing.T) {
+	for _, tc := range []struct {
+		name, shellTab, wantText string
+		wantAutomation           bool
+	}{
+		{"a session", "", "[from repo-2 on " + testLocalHostID + "] fix calc", true},
+		{"a person in its terminal tab", "1", "fix calc", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := chatOrchestratorDaemon(t)
+			configureSavedHost(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v1/identity":
+					writeSavedHostIdentity(t, w, r)
+				case "/api/v1/coordination/capabilities":
+					writeSavedHostCapabilities(t, w, r)
+				default:
+					requireSavedHostRequest(t, r)
+					d.handler.ServeHTTP(w, r)
+				}
+			}))
+			t.Setenv("AO_SESSION_ID", "repo-2")
+			t.Setenv("AO_SHELL_TERMINAL", tc.shellTab)
+
+			if _, _, err := executeCLI(t, fakeClockDeps(), "task", "start", "fix calc", "--project", "repo", "--host", testSavedHostLabel); err != nil {
+				t.Fatalf("exit = %d: %v", ExitCode(err), err)
+			}
+			if text, automation := sentGoal(t, d); text != tc.wantText || automation != tc.wantAutomation {
+				t.Fatalf("sent %q automation=%v, want %q automation=%v", text, automation, tc.wantText, tc.wantAutomation)
+			}
+		})
+	}
+}
+
+func TestTaskStartNamesASessionOnAnAccountMachine(t *testing.T) {
+	d := chatOrchestratorDaemon(t)
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/identity" {
+			_, _ = io.WriteString(w, `{"hostId":"h_b","apiVersion":1}`)
+			return
+		}
+		d.handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(remote.Close)
+	f := &linkFixture{listed: `[{"hostId":"h_b","label":"box","url":"` + remote.URL + `","token":"tok"}]`}
+	f.start(t)
+	f.signIn(t, accountHost{HostID: "h_b", Label: "box", URL: remote.URL, Token: "tok"})
+	clearCallerEnv(t)
+	t.Setenv("AO_SESSION_ID", "repo-2")
+
+	if _, err := f.exec(t, "task", "start", "fix calc", "--project", "repo", "--host", "box"); err != nil {
+		t.Fatalf("exit = %d: %v", ExitCode(err), err)
+	}
+	if text, automation := sentGoal(t, d); !regexp.MustCompile(`^\[via repo-2 on [^\]]+\] fix calc$`).MatchString(text) || !automation {
+		t.Fatalf("sent %q automation=%v, want the sender `ao send` names, as automation", text, automation)
+	}
+}
+
+func TestTaskStartStopsBeforeStartingAnythingOnAMachineThatCannotNameTheSession(t *testing.T) {
+	d := chatOrchestratorDaemon(t)
+	configureSavedHost(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/identity":
+			writeSavedHostIdentity(t, w, r)
+		case "/api/v1/coordination/capabilities":
+			_, _ = io.WriteString(w, `{"capabilities":[]}`)
+		default:
+			d.handler.ServeHTTP(w, r)
+		}
+	}))
+	t.Setenv("AO_SESSION_ID", "repo-2")
+
+	out, _, err := executeCLI(t, fakeClockDeps(), "task", "start", "fix calc", "--project", "repo", "--host", testSavedHostLabel, "--json")
+	if err == nil {
+		t.Fatalf("exit = 0, want a refusal\n%s", out)
+	}
+	if reason, _ := decodeTaskResult(t, out)["reason"].(string); !strings.Contains(reason, "automation-authored") {
+		t.Fatalf("reason = %q", reason)
+	}
+	if d.saw("POST /api/v1/orchestrators") {
+		t.Fatal("an orchestrator was started on a machine that cannot name the sender")
+	}
+}
+
+// A terminal orchestrator records no turn for a wrapped delivery, so this one path stays user-authored.
+func TestTaskStartTerminalGoalOnAnAccountMachineCanBeConfirmed(t *testing.T) {
+	d := chatOrchestratorDaemon(t)
+	d.set("GET /api/v1/sessions/repo-orchestrator", 200, `{"session":{"id":"repo-orchestrator","harness":"claude-code","mode":"tui","provisionState":"ready","activity":{"state":"idle"}}}`)
+	d.set("POST /api/v1/sessions/repo-orchestrator/conversation/messages", 409, `{"error":"conflict","code":"SESSION_MODE_MISMATCH","message":"no chat conversation"}`)
+	d.set("POST /api/v1/sessions/repo-orchestrator/send", 200, `{"ok":true,"sessionId":"repo-orchestrator"}`)
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/identity" {
+			_, _ = io.WriteString(w, `{"hostId":"h_b","apiVersion":1}`)
+			return
+		}
+		d.handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(remote.Close)
+	f := &linkFixture{listed: `[{"hostId":"h_b","label":"box","url":"` + remote.URL + `","token":"tok"}]`}
+	f.start(t)
+	f.signIn(t, accountHost{HostID: "h_b", Label: "box", URL: remote.URL, Token: "tok"})
+	clearCallerEnv(t)
+	t.Setenv("AO_SESSION_ID", "repo-2")
+
+	out, _, err := executeCLI(t, fakeClockDeps(), "task", "start", "fix calc", "--project", "repo", "--host", "box", "--json")
+	if err != nil {
+		t.Fatalf("exit = %d: %v\n%s", ExitCode(err), err, out)
+	}
+	var sent sendAPIRequest
+	d.mu.Lock()
+	_ = json.Unmarshal([]byte(d.bodies["POST /api/v1/sessions/repo-orchestrator/send"]), &sent)
+	d.mu.Unlock()
+	if !strings.HasPrefix(sent.Message, "[via repo-2 on ") || !strings.HasSuffix(sent.Message, "] fix calc") || !sent.UserAuthored || sent.AutomationAuthored {
+		t.Fatalf("send body = %+v", sent)
+	}
+
+	payload, _ := json.Marshal(map[string]string{"prompt": sent.Message})
+	recorded := hookConversationFacts(domain.HarnessClaudeCode, "user-prompt-submit", payload).TurnUserRequest
+	turns, _ := json.Marshal(map[string]any{"total": 1, "turns": []map[string]string{{"userRequest": recorded, "agentResponse": "fixed", "at": "2030-01-01T00:00:00Z"}}})
+	d.set("GET /api/v1/sessions/repo-orchestrator/history", 200, string(turns))
+	id, _ := decodeTaskResult(t, out)["taskId"].(string)
+	out, _, err = executeCLI(t, fakeClockDeps(), "task", "wait", id, "--host", "box", "--json")
+	if err != nil {
+		t.Fatalf("wait: exit = %d: %v\n%s", ExitCode(err), err, out)
+	}
+	if res := decodeTaskResult(t, out); res["status"] != "done" {
+		t.Fatalf("result = %v", res)
 	}
 }
 

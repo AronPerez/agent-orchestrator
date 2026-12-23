@@ -683,6 +683,16 @@ func (c *commandContext) createTask(ctx context.Context, project projectDetails,
 		return c.createdTaskStatus(ctx, taskID{session: out.WorkerID})
 	}
 
+	// Named before anything starts: a machine that cannot record the sender refuses here.
+	session := cmp.Or(c.fromSession, callerSession())
+	source := messageSource{userAuthored: true}
+	if session != "" {
+		var err error
+		if source, err = c.messageSource(ctx); err != nil {
+			return failedTask("", nil, err.Error(), "").withCause(err)
+		}
+	}
+
 	// The orchestrator's own agent is checked after POST /orchestrators names
 	// the session that will run the brief: an existing orchestrator may run a
 	// different agent than the one the project now saves.
@@ -717,13 +727,13 @@ func (c *commandContext) createTask(ctx context.Context, project projectDetails,
 		return *res
 	}
 
-	message := brief
+	message := source.prefix + brief
 	var sent struct {
 		TurnID string `json:"turnId"`
 	}
 	messagePath := "sessions/" + url.PathEscape(orchestratorID) + "/conversation/messages"
 	clientMessageID := newTaskClientMessageID()
-	body := conversationMessageAPIRequest{Text: message, ClientMessageID: clientMessageID}
+	body := conversationMessageAPIRequest{Text: message, ClientMessageID: clientMessageID, AutomationAuthored: session != "" && source.senderSessionID == ""}
 	sendErr := c.postJSON(ctx, messagePath, body, &sent)
 	var apiErr apiResponseError
 	lostReply := sendErr != nil && !errors.As(sendErr, &apiErr)
@@ -736,9 +746,6 @@ func (c *commandContext) createTask(ctx context.Context, project projectDetails,
 	if errors.As(sendErr, &apiErr) && apiErr.ErrorBody.Code == "SESSION_MODE_MISMATCH" {
 		// A terminal (TUI) orchestrator has no chat turns: deliver the task as
 		// `ao send` does and follow the session's activity instead.
-		// Same attribution as `ao send`: an agent inside a session names itself;
-		// anything else is the user's own message.
-		sender := strings.TrimSpace(os.Getenv("AO_SESSION_ID"))
 		// A terminal orchestrator that was just started may still be booting,
 		// and a brief typed before its prompt is ready is left unsubmitted.
 		// Nothing in the session reports readiness, so give a fresh one its
@@ -756,7 +763,11 @@ func (c *commandContext) createTask(ctx context.Context, project projectDetails,
 		// matches the brief's own turn, not other work recorded after the send.
 		canonical := canonicalBrief(message)
 		id := taskID{session: orchestratorID, turn: fmt.Sprintf("%s%d-%d-%s", terminalTaskTurnPrefix, sentAt.UnixMilli(), len(canonical), briefHash(canonical))}
-		err := c.postJSON(ctx, "sessions/"+url.PathEscape(orchestratorID)+"/send", sendAPIRequest{Message: message, SenderSessionID: sender, UserAuthored: sender == ""}, nil)
+		// As `ao send`: a wrapped delivery records no turn, so an account machine's stays user-authored.
+		err := c.postJSON(ctx, "sessions/"+url.PathEscape(orchestratorID)+"/send", sendAPIRequest{
+			Message: message, SenderSessionID: source.senderSessionID, SenderName: source.senderName,
+			UserAuthored: source.userAuthored, AutomationAuthored: source.automationAuthored,
+		}, nil)
 		if errors.As(err, &apiErr) && apiErr.ErrorBody.Code == "SESSION_DELIVERY_UNCONFIRMED" {
 			// The brief is in the terminal's composer but not submitted.
 			// Sending it again would be refused (composer busy) or doubled.
