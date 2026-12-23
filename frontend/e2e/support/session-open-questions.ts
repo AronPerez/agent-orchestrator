@@ -1,6 +1,6 @@
 import { expect, type Page, type Route } from "@playwright/test";
 import type { components } from "../../src/api/schema";
-import { installFakeAgent } from "./fake-bridge";
+import { installFakeAgent, type FakeAgentOptions } from "./fake-bridge";
 import { openInspector } from "./open-inspector";
 
 type Call = components["schemas"]["DecisionCallResponse"];
@@ -73,7 +73,7 @@ function wrenConversation(route: Route) {
 	return route.fulfill({ status: 404, json: { error: { code: "NOT_FOUND", message: "not found" } } });
 }
 
-export async function openSession(page: Page, ledger: Ledger, options: { height?: number; session?: string; theme?: "dark" | "light"; width?: number } = {}) {
+export async function openSession(page: Page, ledger: Ledger, options: { identity?: FakeAgentOptions["identity"]; orchestrator?: FakeAgentOptions["orchestrator"]; parentSessionId?: string; height?: number; session?: string; theme?: "dark" | "light"; width?: number } = {}) {
 	const theme = options.theme ?? "light";
 	const session = options.session ?? "wren";
 	await page.setViewportSize({ width: options.width ?? 1280, height: options.height ?? 900 });
@@ -83,9 +83,11 @@ export async function openSession(page: Page, ledger: Ledger, options: { height?
 		projectId: PROJECT,
 		projectName: PROJECT,
 		expandProject: true,
+		identity: options.identity,
+		orchestrator: options.orchestrator,
 		workers: [
-			{ id: "wren", title: "Wren", mode: "chat", branch: "feat/recipe-export", status: "idle", activity: "idle", createdAt: minutesAgo(3) },
-			{ id: "moss", title: "Moss", mode: "chat", branch: "feat/print-check", createdAt: minutesAgo(8) },
+			{ id: "wren", title: "Wren", mode: "chat", branch: "feat/recipe-export", status: "idle", activity: "idle", createdAt: minutesAgo(3), parentSessionId: options.parentSessionId },
+			{ id: "moss", title: "Moss", mode: "chat", branch: "feat/print-check", createdAt: minutesAgo(8), parentSessionId: options.parentSessionId },
 		],
 	});
 	await page.addInitScript((value) => {

@@ -58,16 +58,10 @@ for (const system of systems) {
 				const sessionId = surface === "orchestrator chat" ? `${projectId}-orchestrator` : workerId;
 				await page.setViewportSize({ width: 390, height: 900 });
 				await page.emulateMedia({ reducedMotion: "reduce" });
-				await installFakeAgent(page, { platform: system.platform, projectId, projectName: projectId, workers: [{ id: workerId, title, mode: surface === "terminal" ? "tui" : "chat" }] });
+				await installFakeAgent(page, { platform: system.platform, projectId, projectName: projectId, orchestrator: { mode: "chat" }, workers: [{ id: workerId, title, mode: surface === "terminal" ? "tui" : "chat" }] });
 				await installFakeTerminalMux(page, { [`${workerId}/terminal_0`]: "Lantern terminal ready" });
 				await page.addInitScript((hint) => {
 					Object.defineProperty(navigator, "userAgentData", { get: () => ({ platform: hint }), configurable: true });
-					const agent = window.__aoFakeAgent!;
-					const snapshot = agent.snapshot;
-					agent.snapshot = () => snapshot().map((item) => {
-						const workspace = item as { sessions: Array<Record<string, unknown>> };
-						return { ...workspace, sessions: workspace.sessions.map((session) => session.kind === "orchestrator" ? { ...session, mode: "chat" } : session) };
-					});
 				}, system.hint);
 				await page.route("**/api/v1/sessions/*/conversation{,?*}", (route) => route.fulfill({ json: { conversationId: "lantern-navigation", sessionId, harness: "codex", mode: "chat", controller: "ready", latestSequence: 0, oldestSequence: 0, hasMoreBefore: false, turns: [], messages: [], activities: [], settings: {} } }));
 				await page.route("**/api/v1/sessions/*/conversation/models", (route) => route.fulfill({ json: { models: [], selected: {} } }));
