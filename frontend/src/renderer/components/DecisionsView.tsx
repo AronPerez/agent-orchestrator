@@ -24,8 +24,8 @@ import { DecisionTabStrip } from "./DecisionTabStrip";
 import { decisionAnswerStands } from "./DecisionSavedCard";
 import { DecisionScopeList } from "./DecisionScopeList";
 import { DecisionSearchResults } from "./DecisionSearchResults";
-import { DecisionSyncFooter } from "./DecisionSyncFooter";
-import { decisionSyncKey, fetchDecisionSyncStatus } from "../lib/decision-sync";
+import { DecisionSyncFooter, UnreachableText } from "./DecisionSyncFooter";
+import { decisionSyncKey, fetchDecisionSyncStatus, footerParts, type FooterPart } from "../lib/decision-sync";
 import { FilterChip } from "./PageToolbar";
 import { DecisionsTopbar, TopbarIconButton } from "./DecisionsTopbar";
 import { Button } from "./ui/button";
@@ -126,6 +126,9 @@ export function DecisionsView({ view, state, callId, query, project, stream, tab
 	const searchField = useRef<HTMLInputElement>(null);
 	const viewRoot = useRef<HTMLDivElement>(null);
 	const sync = useQuery({ queryKey: decisionSyncKey(), queryFn: ({ signal }) => fetchDecisionSyncStatus(signal) });
+	const unreachable = sync.isSuccess && Array.isArray(sync.data.peers)
+		? footerParts(sync.data, new Date(now)).filter((part): part is Extract<FooterPart, { kind: "problem" }> => part.kind === "problem" && part.reason === "unreachable")
+		: [];
 	const words = query?.trim() ?? "";
 	const navigationKey = JSON.stringify([view, state, callId, words, project, stream, activeTab]);
 	// A kept tab or a search takes the place of Needs you.
@@ -426,6 +429,11 @@ export function DecisionsView({ view, state, callId, query, project, stream, tab
 				{board.isError ? (
 					// The last list stays; say that it could not be refreshed.
 					<LoadError error={board.error} fallback={t("decisionInbox.loadFailed")} onRetry={() => void board.refetch()} className={REFRESH_ERROR_CLASS} />
+				) : null}
+				{unreachable.length > 0 ? (
+					<p className="mx-auto w-full max-w-3xl px-(--space-4_5) pt-3 text-sm text-status-in-review">
+						{unreachable.map((part, index) => <span key={`${part.machine}-${index}`}>{index > 0 ? " · " : null}<UnreachableText machine={part.machine} detail={part.detail} now={new Date(now)} /></span>)}
+					</p>
 				) : null}
 				<DecisionNeedsYouList calls={board.data.calls} selectedId={needsShown ? callId : undefined} onOpen={openFromNeedsYou} onShowList={showList} />
 			</>
