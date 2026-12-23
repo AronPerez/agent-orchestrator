@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import type { UsageReport, UsageReportSession } from "./usage-report";
-import { groupUsageByTeam, type TeamSession, type UsageSessionRow } from "./usage-teams";
+import { groupUsageByTeam, type TeamSession, usageRowsNeedingId, type UsageSessionRow } from "./usage-teams";
 
 const IN_PERIOD = "2026-12-20T10:00:00Z";
 const BEFORE = "2026-12-01T10:00:00Z";
@@ -168,5 +168,58 @@ describe("groupUsageByTeam", () => {
 
 	it("keeps today's order when there is no team", () => {
 		expect(shape(groupUsageByTeam(report(used("a", 5), used("b", 5), used("c", 9)), [], "cost"))).toEqual(["c", "a", "b"]);
+	});
+});
+
+describe("usageRowsNeedingId", () => {
+	const needing = (rows: UsageSessionRow[], names: Record<string, string> = {}) => {
+		const { sessions, teams } = usageRowsNeedingId(rows, (projectId) => names[projectId ?? ""] ?? projectId ?? "No project");
+		return { sessions: [...sessions].sort(), teams: [...teams].sort() };
+	};
+	const titled = (sessionId: string, title: string, overrides: Partial<UsageReportSession> = {}) => used(sessionId, 1, { title, ...overrides });
+
+	it("asks for nothing while every name appears once", () => {
+		const rows = groupUsageByTeam(report(titled("form", "Labels"), titled("solo", "Stock count")), [lead(), under("lead", "form")], "cost");
+		expect(needing(rows)).toEqual({ sessions: [], teams: [] });
+	});
+
+	it("marks every session outside a team that shares a name, comparing trimmed and otherwise exact", () => {
+		const rows = groupUsageByTeam(report(titled("a", "Labels"), titled("b", " Labels "), titled("c", "labels"), titled("d", "Labels 2")), [], "cost");
+		expect(needing(rows)).toEqual({ sessions: ["a", "b"], teams: [] });
+	});
+
+	it("marks the session outside a team, not the team's own, when they share a name", () => {
+		const rows = groupUsageByTeam(report(titled("form", "Labels"), titled("solo", "Labels")), [lead(), under("lead", "form")], "cost");
+		expect(needing(rows)).toEqual({ sessions: ["solo"], teams: [] });
+	});
+
+	it("marks both sessions of a name that repeats inside one team", () => {
+		const rows = groupUsageByTeam(report(titled("form", "Labels"), titled("copy", "Labels")), [lead(), under("lead", "form"), under("lead", "copy")], "cost");
+		expect(needing(rows)).toEqual({ sessions: ["copy", "form"], teams: [] });
+	});
+
+	it("leaves a name that two teams each use once", () => {
+		const sessions = [lead("one", { title: "North lead" }), under("one", "form"), lead("two", { title: "South lead" }), under("two", "copy")];
+		const rows = groupUsageByTeam(report(titled("form", "Labels"), titled("copy", "Labels")), sessions, "cost");
+		expect(needing(rows)).toEqual({ sessions: [], teams: [] });
+	});
+
+	it("marks the team rows of two replaced orchestrators of one project, and not their own rows", () => {
+		const sessions = [lead("old", { title: "Lead" }), under("old", "form"), lead("new", { title: "Lead" }), under("new", "copy")];
+		const rows = groupUsageByTeam(report(titled("old", "Lead"), titled("form", "Labels"), titled("new", "Lead"), titled("copy", "Stock count")), sessions, "cost");
+		expect(needing(rows)).toEqual({ sessions: [], teams: ["new", "old"] });
+	});
+
+	it("goes by the project name a team row shows, not by the project", () => {
+		const sessions = [lead("one", { title: "Lead" }), under("one", "form"), lead("two", { title: "Lead", workspaceId: "web" }), under("two", "copy", { workspaceId: "web" })];
+		const rows = groupUsageByTeam(report(titled("form", "Labels"), titled("copy", "Stock count", { projectId: "web" })), sessions, "cost");
+		expect(needing(rows, { shop: "storefront", web: "storefront" })).toEqual({ sessions: [], teams: ["one", "two"] });
+		expect(needing(rows, { shop: "storefront", web: "website" })).toEqual({ sessions: [], teams: [] });
+	});
+
+	it("counts every row it is given, however far apart", () => {
+		const between = Array.from({ length: 30 }, (_, index) => titled(`other-${index}`, `Other ${index}`));
+		const rows = groupUsageByTeam(report(titled("first", "Labels"), ...between, titled("last", "Labels")), [], "cost");
+		expect(needing(rows)).toEqual({ sessions: ["first", "last"], teams: [] });
 	});
 });

@@ -111,3 +111,29 @@ export function groupUsageByTeam(
 	const rowValue = (row: UsageSessionRow) => valueOf(row.type === "team" ? row.team : row.session);
 	return rows.sort((a, b) => rowValue(b) - rowValue(a));
 }
+
+function sharedNames<T>(items: readonly T[], nameOf: (item: T) => string): Set<string> {
+	const seen = new Set<string>();
+	const shared = new Set<string>();
+	for (const name of items.map(nameOf)) (seen.has(name) ? shared : seen).add(name);
+	return shared;
+}
+
+/** The listed rows whose name alone does not tell them apart: sessions by session ID, teams by orchestrator ID. */
+export function usageRowsNeedingId(rows: readonly UsageSessionRow[], projectName: (projectId: string | undefined) => string) {
+	const outside = rows.flatMap((row) => (row.type === "session" ? [row.session] : []));
+	const teams = rows.flatMap((row) => (row.type === "team" ? [row.team] : []));
+	const titleOf = (session: { title: string }) => session.title.trim();
+	const labelOf = (team: UsageTeam) => `${team.title.trim()} · ${projectName(team.projectId)}`;
+	const anywhere = sharedNames([...outside, ...teams.flatMap((team) => team.members)], titleOf);
+	const sessions = outside.filter((session) => anywhere.has(titleOf(session))).map((session) => session.sessionId);
+	for (const team of teams) {
+		const inside = sharedNames(team.members, titleOf);
+		sessions.push(...team.members.filter((member) => inside.has(titleOf(member))).map((member) => member.sessionId));
+	}
+	const labels = sharedNames(teams, labelOf);
+	return {
+		sessions: new Set(sessions),
+		teams: new Set(teams.filter((team) => labels.has(labelOf(team))).map((team) => team.orchestratorId)),
+	};
+}

@@ -50,6 +50,11 @@ async function openSessions(sessions: UsageReportSession[], known?: TeamSession[
 }
 
 const cells = () => within(screen.getByRole("table")).getAllByRole("row").slice(1).map((row) => within(row).getAllByRole("cell").map((cell) => cell.textContent));
+const shownNames = () => within(screen.getByRole("table")).getAllByRole("row").slice(1).map((row) => {
+	const shown = within(row).getAllByRole("cell")[1]!.cloneNode(true) as HTMLElement;
+	for (const spoken of shown.querySelectorAll(".sr-only")) spoken.remove();
+	return shown.textContent;
+});
 
 describe("UsageSpend, grouped by session", () => {
 	beforeEach(() => navigate.mockReset());
@@ -136,5 +141,56 @@ describe("UsageSpend, grouped by session", () => {
 	it("lists sessions as before when no sessions are known", async () => {
 		await openSessions([used("form", "Payment form", 36), used("solo", "Solo", 12)]);
 		expect(cells().map((row) => row.slice(0, 2))).toEqual([["1", "Payment formstorefront"], ["2", "Solostorefront"]]);
+	});
+
+	it("shows the ID beside a repeated name, on the row and in the button's name", async () => {
+		const user = await openSessions([used("form", "Payment form", 36), used("lantern-31", "Payment form", 12), used("solo", "Solo", 6)], [lead, form, copy]);
+		expect(shownNames()).toEqual([
+			"Checkout lead · storefront1 of 3 sessions reported",
+			"Checkout leadNot reported",
+			"Payment form",
+			"Receipt copyNot reported",
+			"Payment form · lantern-31storefront",
+			"Solostorefront",
+		]);
+		await user.click(screen.getByRole("button", { name: /Payment form\s*· lantern-31/ }));
+		expect(navigate.mock.calls).toEqual([["shop", "lantern-31"]]);
+	});
+
+	it("shows the IDs inside one team, keeping Not reported after the ID", async () => {
+		const twin = known("lantern-32", "Payment form", { parentSessionId: "lead" });
+		await openSessions([used("form", "Payment form", 36)], [lead, form, twin]);
+		expect(shownNames()).toEqual([
+			"Checkout lead · storefront1 of 3 sessions reported",
+			"Checkout leadNot reported",
+			"Payment form · form",
+			"Payment form · lantern-32Not reported",
+		]);
+		expect(screen.getByRole("button", { name: /Payment form\s*· lantern-32/ })).toBeInTheDocument();
+	});
+
+	it("adds the orchestrator's ID to team rows of the same name and project", async () => {
+		const older = known("lantern-7", "Checkout lead", { kind: "orchestrator" });
+		const stock = known("stock", "Stock count", { parentSessionId: "lantern-7" });
+		await openSessions([used("form", "Payment form", 36), used("stock", "Stock count", 12)], [lead, form, older, stock]);
+		expect(shownNames()).toEqual([
+			"Checkout lead · storefront · lead1 of 2 sessions reported",
+			"Checkout leadNot reported",
+			"Payment form",
+			"Checkout lead · storefront · lantern-71 of 2 sessions reported",
+			"Checkout leadNot reported",
+			"Stock count",
+		]);
+	});
+
+	it("counts names over all 50 listed rows, so Show more changes no ID", async () => {
+		const between = Array.from({ length: 20 }, (_, index) => used(`other-${index}`, `Other ${index}`, 30 - index / 10));
+		const beyond = Array.from({ length: 30 }, (_, index) => used(`tail-${index}`, `Tail ${index}`, 5 - index / 10));
+		const user = await openSessions([used("lantern-1", "Labels", 90), used("lantern-2", "Packing", 80), ...between, used("lantern-3", "Labels", 8), ...beyond, used("lantern-4", "Packing", 1)]);
+		const nameCell = (index: number) => shownNames()[index];
+		expect([nameCell(0), nameCell(1)]).toEqual(["Labels · lantern-1storefront", "Packingstorefront"]);
+		await user.click(screen.getByRole("button", { name: "Show more" }));
+		expect([nameCell(0), nameCell(1)]).toEqual(["Labels · lantern-1storefront", "Packingstorefront"]);
+		expect(shownNames()).toContain("Labels · lantern-3storefront");
 	});
 });
