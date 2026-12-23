@@ -1,6 +1,7 @@
 package chat_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -4589,22 +4590,31 @@ func TestSetConfigOptionPersistsModelBeforeRouting(t *testing.T) {
 type effortPickConversation struct {
 	*fakeConversation
 	options []ports.ChatConfigOption
+	// switchesTo is the model the agent moves to on its own when fast mode is picked.
+	switchesTo string
+	listErr    error
 }
 
 func (c *effortPickConversation) ListConfigOptions(context.Context) ([]ports.ChatConfigOption, error) {
+	if c.listErr != nil {
+		return nil, c.listErr
+	}
 	return slices.Clone(c.options), nil
 }
 
-func (c *effortPickConversation) SetConfigOption(ctx context.Context, id string, value ports.ChatConfigOptionValue) ([]ports.ChatConfigOption, error) {
+func (c *effortPickConversation) SetConfigOption(_ context.Context, id string, value ports.ChatConfigOptionValue) ([]ports.ChatConfigOption, error) {
 	for i := range c.options {
 		if c.options[i].ID == id {
 			c.options[i].Current = value
+		}
+		if id == "fast" && c.switchesTo != "" && c.options[i].ID == "model" {
+			c.options[i].Current = ports.ChatConfigOptionValue{Select: c.switchesTo}
 		}
 		if id == "model" && c.options[i].ID == "effort" {
 			c.options[i].Current = ports.ChatConfigOptionValue{Select: "low"}
 		}
 	}
-	return c.ListConfigOptions(ctx)
+	return slices.Clone(c.options), nil
 }
 
 func TestSetConfigOptionKeepsSavedEffortUnlessModelOrEffortIsPicked(t *testing.T) {
@@ -4662,6 +4672,82 @@ func TestSetConfigOptionKeepsSavedEffortUnlessModelOrEffortIsPicked(t *testing.T
 			}
 			if stored.Settings.ReasoningEffort != tc.want {
 				t.Fatalf("saved effort = %q, want %q", stored.Settings.ReasoningEffort, tc.want)
+			}
+		})
+	}
+}
+
+func TestSetConfigOptionKeepsSavedModelUnlessTheAgentSwitchedIt(t *testing.T) {
+	on := true
+	fast := ports.ChatConfigOptionValue{Boolean: &on}
+	mode := ports.ChatConfigOptionValue{Select: "acceptEdits"}
+	unreadable := errors.New("list unreadable")
+	for _, tc := range []struct {
+		name, saved, running, pick string
+		value                      ports.ChatConfigOptionValue
+		switchesTo, want           string
+		harness                    domain.AgentHarness
+		listErr, wantErr           error
+	}{
+		{name: "permission mode", saved: "haiku", running: "sonnet", pick: "mode", value: mode, want: "haiku"},
+		{name: "fast mode", saved: "haiku", running: "sonnet", pick: "fast", value: fast, want: "haiku"},
+		{name: "effort", saved: "haiku", running: "sonnet", pick: "effort", value: ports.ChatConfigOptionValue{Select: "high"}, want: "haiku"},
+		{name: "fast mode that moves the agent", saved: "haiku", running: "sonnet", pick: "fast", value: fast, switchesTo: "opus", want: "opus"},
+		{name: "unsent default", saved: "default", running: "sonnet", pick: "mode", value: mode, want: "default"},
+		{name: "agent on default", saved: "default", running: "default", pick: "mode", value: mode, want: "default"},
+		{name: "agent moved to default", saved: "haiku", running: "sonnet", pick: "fast", value: fast, switchesTo: "default", want: "haiku"},
+		{name: "new model", saved: "haiku", running: "sonnet", pick: "model", value: ports.ChatConfigOptionValue{Select: "opus"}, want: "opus"},
+		{name: "the running model picked again", saved: "haiku", running: "sonnet", pick: "model", value: ports.ChatConfigOptionValue{Select: "sonnet"}, want: "sonnet"},
+		{name: "list unreadable before the pick", saved: "haiku", running: "sonnet", pick: "mode", value: mode, listErr: unreadable, want: "sonnet"},
+		{name: "agy auto-approve with the list unreadable", saved: "haiku", running: "sonnet", pick: "mode", value: ports.ChatConfigOptionValue{Select: "ao-auto-approve"}, harness: domain.HarnessAgy, listErr: unreadable, wantErr: unreadable, want: "haiku"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := openStore(t)
+			ctx := context.Background()
+			harness := cmp.Or(tc.harness, domain.HarnessClaudeCode)
+			created, err := st.CreateSession(ctx, domain.SessionRecord{
+				ProjectID: testProject, Kind: domain.KindWorker, Harness: harness,
+				Mode: domain.SessionModeChat, CreatedAt: time.Now(), UpdatedAt: time.Now(),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			id := created.ID
+			conv := &effortPickConversation{fakeConversation: newFakeConversation(), switchesTo: tc.switchesTo, options: []ports.ChatConfigOption{
+				{ID: "model", Category: "model", Type: ports.ChatConfigOptionSelect, Current: ports.ChatConfigOptionValue{Select: tc.running}},
+				{ID: "mode", Category: "mode", Type: ports.ChatConfigOptionSelect, Current: ports.ChatConfigOptionValue{Select: "default"}},
+				{ID: "fast", Name: "Fast mode", Type: ports.ChatConfigOptionBoolean},
+				{ID: "effort", Category: "thought_level", Type: ports.ChatConfigOptionSelect, Current: ports.ChatConfigOptionValue{Select: "medium"}},
+			}}
+			svc := chatsvc.New(chatsvc.Options{
+				Store: st, Sessions: st,
+				Drivers: fakeRegistry{driver: fakeDriver{conv: conv}},
+				Log:     slog.New(slog.DiscardHandler),
+				NewID:   func() string { return "model-pick-id" },
+			})
+			t.Cleanup(func() { _ = svc.Stop(ctx, id) })
+			if _, err := svc.Start(ctx, chatsvc.StartConfig{
+				SessionID: id, ProjectID: testProject, Harness: harness,
+				WorkspacePath: t.TempDir(),
+			}); err != nil {
+				t.Fatalf("Start: %v", err)
+			}
+			if _, err := svc.SetTurnSettings(ctx, id, domain.ConversationSettings{Model: tc.saved}); err != nil {
+				t.Fatalf("SetTurnSettings: %v", err)
+			}
+
+			conv.listErr = tc.listErr
+
+			if _, err := svc.SetConfigOption(ctx, id, tc.pick, tc.value); !errors.Is(err, tc.wantErr) {
+				t.Fatalf("SetConfigOption: %v, want %v", err, tc.wantErr)
+			}
+
+			stored, err := st.ConversationForSession(ctx, id)
+			if err != nil {
+				t.Fatalf("ConversationForSession: %v", err)
+			}
+			if stored.Settings.Model != tc.want {
+				t.Fatalf("saved model = %q, want %q", stored.Settings.Model, tc.want)
 			}
 		})
 	}

@@ -3437,10 +3437,11 @@ func (s *Service) SetConfigOption(
 	}
 	previous := controller.Settings()
 	aoAutoApprove := record.Harness == domain.HarnessAgy && configID == "mode" && value.Select == agyAOApprovalChoice
-	var options []ports.ChatConfigOption
-	if aoAutoApprove {
-		options, err = configurer.ListConfigOptions(ctx)
-	} else {
+	// Read first to compare the model later. Only agy's auto-approve needs this to succeed: a failed
+	// read returns no list, which leaves the model saved as the pick reports it.
+	before, err := configurer.ListConfigOptions(ctx)
+	options := before
+	if !aoAutoApprove {
 		options, err = configurer.SetConfigOption(ctx, configID, value)
 	}
 	if err != nil {
@@ -3453,6 +3454,7 @@ func (s *Service) SetConfigOption(
 	}
 	options = permissionConfigOptions(record.Harness, options)
 	settings, _ := settingsFromConfigOptions(record.Harness, previous, options)
+	reported := settings.Model
 	if configID == "mode" {
 		if mode, ok := explicitModeApproval(options, value.Select); ok {
 			settings.ApprovalMode = mode
@@ -3473,6 +3475,11 @@ func (s *Service) SetConfigOption(
 	}
 	if !picksModelOrEffort(options, configID) {
 		settings.ReasoningEffort = previous.ReasoningEffort
+	}
+	// A model not sent yet stays saved, unless this pick made the agent move off its own.
+	running, _ := settingsFromConfigOptions(record.Harness, previous, before)
+	if !picksModel(options, configID) && reported == running.Model {
+		settings.Model = previous.Model
 	}
 	if isOpenCodeHarness(record.Harness) && configID == "mode" {
 		for _, option := range options {
@@ -3542,11 +3549,19 @@ func restoreOpenCodeMode(ctx context.Context, conv ports.ChatConversation, mode 
 // picksModelOrEffort reports whether a pick may replace the saved effort; the agent can be running another one.
 func picksModelOrEffort(options []ports.ChatConfigOption, configID string) bool {
 	switch configID {
-	case "model", "effort", "reasoning_effort", "reasoning", "thought_level", "thinking_level":
+	case "effort", "reasoning_effort", "reasoning", "thought_level", "thinking_level":
 		return true
 	}
+	return picksModel(options, configID) || picksCategory(options, configID, "thought_level")
+}
+
+func picksModel(options []ports.ChatConfigOption, configID string) bool {
+	return configID == "model" || picksCategory(options, configID, "model")
+}
+
+func picksCategory(options []ports.ChatConfigOption, configID, category string) bool {
 	return slices.ContainsFunc(options, func(option ports.ChatConfigOption) bool {
-		return option.ID == configID && (option.Category == "model" || option.Category == "thought_level")
+		return option.ID == configID && option.Category == category
 	})
 }
 
