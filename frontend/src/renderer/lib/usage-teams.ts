@@ -100,7 +100,7 @@ export function groupUsageByTeam(
 	const rows: UsageSessionRow[] = [];
 	const grouped = new Set<string>();
 	for (const team of teams.values()) {
-		if (team.reported === 0 || team.members.every((member) => member.sessionId === team.orchestratorId)) continue;
+		if (team.reported === 0 || (team.complete && team.members.every((member) => member.sessionId === team.orchestratorId))) continue;
 		const rank = (member: UsageTeamMember) => (member.sessionId === team.orchestratorId ? 0 : member.usage ? 1 : 2);
 		team.members.sort((a, b) =>
 			rank(a) - rank(b) || (a.usage && b.usage ? valueOf(b.usage) - valueOf(a.usage) : 0) || a.title.localeCompare(b.title) || a.sessionId.localeCompare(b.sessionId));
