@@ -235,7 +235,7 @@ func newTaskStartCommand(ctx *commandContext) *cobra.Command {
 	f.BoolVar(&opts.worker, "worker", false, "Start one worker session on the task instead of sending it to the orchestrator")
 	f.StringVar(&opts.agent, "agent", "", "Agent for the worker (requires --worker; default: the project's worker agent)")
 	f.StringVar(&opts.base, "base", "", "Base branch for the worker (requires --worker; default: the project's default branch)")
-	f.StringVar(&opts.requestID, "request-id", "", "Retry id: run the command again with the same id to get the first result, not a second one")
+	f.StringVar(&opts.requestID, "request-id", "", "Retry id: run this again with the same id to get the first result, not a second one")
 	f.BoolVar(&opts.wait, "wait", false, "Wait until the task has started, failed, or needs the user")
 	f.DurationVar(&opts.timeout, "timeout", defaultTaskTimeout, "How long --wait waits before failing")
 	ctx.bindJSON(cmd, &opts.json)

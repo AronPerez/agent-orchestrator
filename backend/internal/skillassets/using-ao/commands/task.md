@@ -34,7 +34,7 @@ including one typing in a session's terminal tab, sends the brief unchanged.
 | `--worker` | Give the task to one worker instead of the orchestrator | Off |
 | `--agent string` | Agent for the worker (only with `--worker`) | The project's worker agent |
 | `--base string` | Base branch for the worker (only with `--worker`) | The project's default branch |
-| `--request-id string` | Retry id: run the command again with the same id to get the first result, not a second one | None: each run is a new task |
+| `--request-id string` | Retry id: run this again with the same id to get the first result, not a second one | None: each run is a new task |
 | `--wait` | Wait until the task has started, failed, or needs the user | Off |
 | `--timeout duration` | How long `--wait` waits | `120s` |
 | `--json` | Print `{status, taskId, sessionIds, url, reason, fix}`, plus `agent`, `model` and `effort` once the session is read | Off |
