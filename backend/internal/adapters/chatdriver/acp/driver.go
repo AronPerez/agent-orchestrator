@@ -392,6 +392,9 @@ type SessionOption struct {
 	Value string
 	// Optional settings are skipped when the session rejects them.
 	Optional bool
+	// SkipUnsupported also skips an Optional setting the agent answers method
+	// not found for, as some agents do for a model without that setting.
+	SkipUnsupported bool
 	// Name finds the choice when the agent lists it under another value, such as
 	// Claude Code offering claude-opus-5-5 as "opus", named "Opus 5.5".
 	Name string

@@ -88,7 +88,7 @@ func sessionOptions(settings ports.ChatTurnSettings) []acpdriver.SessionOption {
 		options = append(options, acpdriver.SessionOption{ID: "model", Value: model})
 	}
 	if effort := strings.TrimSpace(settings.Effort); effort != "" {
-		options = append(options, acpdriver.SessionOption{ID: "reasoning_effort", Value: effort})
+		options = append(options, acpdriver.SessionOption{ID: "reasoning_effort", Value: effort, Optional: true})
 	}
 	return options
 }
