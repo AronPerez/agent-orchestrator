@@ -89,6 +89,10 @@ type reviewerConversationService interface {
 	InterruptForOwner(ctx context.Context, owner domain.ConversationOwner) error
 }
 
+type goalTurnService interface {
+	TurnForClientMessage(ctx context.Context, session domain.SessionID, clientMessageID string) (string, bool, error)
+}
+
 type chatViewService interface {
 	SetChatView(context.Context, domain.SessionID, string, bool) error
 }
@@ -1206,12 +1210,20 @@ func (c *ConversationsController) send(w http.ResponseWriter, r *http.Request) {
 			message.Text = label + " " + message.Text
 		}
 	}
-	turn, err := c.Svc.Send(r.Context(), domain.SessionID(chi.URLParam(r, "sessionId")), message)
+	sessionID := domain.SessionID(chi.URLParam(r, "sessionId"))
+	turn, err := c.Svc.Send(r.Context(), sessionID, message)
 	if err != nil {
 		writeConversationErrorWithCode(w, r, err, "CHAT_DELIVERY_FAILED", "Chat delivery failed")
 		return
 	}
-	envelope.WriteJSON(w, http.StatusAccepted, sendConversationMessageResponse(turn))
+	response := sendConversationMessageResponse(turn)
+	// Only a goal asks for its turn again; the composer reads an empty id as nothing new to wait for.
+	if goals, ok := c.Svc.(goalTurnService); ok && response.Duplicate && strings.HasPrefix(message.ClientMessageID, domain.GoalMessageIDPrefix) {
+		if turnID, found, err := goals.TurnForClientMessage(r.Context(), sessionID, message.ClientMessageID); err == nil && found {
+			response.TurnID = turnID
+		}
+	}
+	envelope.WriteJSON(w, http.StatusAccepted, response)
 }
 
 // chatUserMessage validates a send request and turns it into the message the

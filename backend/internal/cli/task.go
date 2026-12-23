@@ -18,6 +18,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
@@ -128,13 +129,15 @@ func (e taskExitError) Unwrap() error     { return e.cause }
 func (e taskExitError) errorHint() string { return e.hint }
 
 type taskStartOptions struct {
-	project string
-	agent   string
-	base    string
-	worker  bool
-	wait    bool
-	timeout time.Duration
-	json    bool
+	project             string
+	agent               string
+	base                string
+	requestID           string
+	orchestratorRunning bool
+	worker              bool
+	wait                bool
+	timeout             time.Duration
+	json                bool
 }
 
 type taskWaitOptions struct {
@@ -201,6 +204,9 @@ func newTaskStartCommand(ctx *commandContext) *cobra.Command {
 			if ctx.onCloud() && strings.TrimSpace(opts.base) != "" {
 				return usageError{errors.New("--base is not available on Orchestrator Cloud")}
 			}
+			if cmd.Flags().Changed("request-id") && !validTaskRequestID(opts.requestID) {
+				return usageError{fmt.Errorf("--request-id must be 1-%d visible characters with no spaces at either end", maxTaskRequestID)}
+			}
 			// A signal (Ctrl-C, or a calling agent's tool timeout) cancels the
 			// work cleanly, so the task id is still printed once a brief was sent.
 			runCtx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
@@ -229,6 +235,7 @@ func newTaskStartCommand(ctx *commandContext) *cobra.Command {
 	f.BoolVar(&opts.worker, "worker", false, "Start one worker session on the task instead of sending it to the orchestrator")
 	f.StringVar(&opts.agent, "agent", "", "Agent for the worker (requires --worker; default: the project's worker agent)")
 	f.StringVar(&opts.base, "base", "", "Base branch for the worker (requires --worker; default: the project's default branch)")
+	f.StringVar(&opts.requestID, "request-id", "", "Retry id: run this again with the same id to get the first result, not a second one")
 	f.BoolVar(&opts.wait, "wait", false, "Wait until the task has started, failed, or needs the user")
 	f.DurationVar(&opts.timeout, "timeout", defaultTaskTimeout, "How long --wait waits before failing")
 	ctx.bindJSON(cmd, &opts.json)
@@ -552,7 +559,41 @@ func (c *commandContext) startTask(ctx context.Context, brief string, opts taskS
 	if err != nil {
 		return failedTask("", nil, err.Error(), "").withCause(err), nil, nil
 	}
-	return c.createTask(ctx, project, brief, opts), project.Config, nil
+	if opts.requestID != "" && !opts.worker && !c.onCloud() {
+		running, err := c.runningOrchestrator(ctx, project.ID)
+		if err != nil {
+			return failedTask("", nil, err.Error(), "").withCause(err), nil, nil
+		}
+		if running.Mode == string(domain.SessionModeTUI) {
+			return taskResult{}, nil, terminalRequestIDError(running.ID, "runs in a terminal")
+		}
+		opts.orchestratorRunning = running.ID != ""
+	}
+	res := c.createTask(ctx, project, brief, opts)
+	if errors.As(res.cause, &ue) {
+		return taskResult{}, nil, ue
+	}
+	return res, project.Config, nil
+}
+
+func terminalRequestIDError(orchestratorID, state string) error {
+	return usageError{fmt.Errorf("--request-id needs a chat orchestrator, and %s %s; the task was not sent, and the command works without --request-id", orchestratorID, state)}
+}
+
+// runningOrchestrator is the zero value when the project has none; the list by project also serves a one-project token.
+func (c *commandContext) runningOrchestrator(ctx context.Context, projectID string) (sessionDTO, error) {
+	var list sessionListResponse
+	query := url.Values{"project": {projectID}, "orchestratorOnly": {"true"}, "active": {"true"}}
+	if err := c.getJSON(ctx, "sessions?"+query.Encode(), &list); err != nil {
+		return sessionDTO{}, err
+	}
+	var newest sessionDTO
+	for _, s := range list.Sessions {
+		if newest.ID == "" || s.CreatedAt.After(newest.CreatedAt) {
+			newest = s
+		}
+	}
+	return newest, nil
 }
 
 type taskPick struct {
@@ -654,7 +695,7 @@ func (c *commandContext) createTask(ctx context.Context, project projectDetails,
 			Brief           string `json:"brief"`
 			Agent           string `json:"agent,omitempty"`
 			BaseBranch      string `json:"baseBranch,omitempty"`
-		}{ClientRequestID: newTaskClientMessageID(), ProjectID: project.ID, Brief: brief, Agent: strings.TrimSpace(opts.agent), BaseBranch: strings.TrimSpace(opts.base)}
+		}{ClientRequestID: taskClientID(opts.requestID), ProjectID: project.ID, Brief: brief, Agent: strings.TrimSpace(opts.agent), BaseBranch: strings.TrimSpace(opts.base)}
 		// The desktop's new-task route: one worker, named from the brief.
 		err := c.postSetupJSON(ctx, "orchestrators/delegate", req, &out)
 		var apiErr apiResponseError
@@ -733,7 +774,7 @@ func (c *commandContext) createTask(ctx context.Context, project projectDetails,
 		TurnID string `json:"turnId"`
 	}
 	messagePath := "sessions/" + url.PathEscape(orchestratorID) + "/conversation/messages"
-	clientMessageID := newTaskClientMessageID()
+	clientMessageID := taskClientID(opts.requestID)
 	body := conversationMessageAPIRequest{Text: message, ClientMessageID: clientMessageID, AutomationAuthored: session != "" && source.senderSessionID == ""}
 	sendErr := c.postJSON(ctx, messagePath, body, &sent)
 	var apiErr apiResponseError
@@ -745,6 +786,13 @@ func (c *commandContext) createTask(ctx context.Context, project projectDetails,
 		sendErr = c.postJSON(ctx, messagePath, body, &sent)
 	}
 	if errors.As(sendErr, &apiErr) && apiErr.ErrorBody.Code == "SESSION_MODE_MISMATCH" {
+		if opts.requestID != "" {
+			state := "runs in a terminal"
+			if !opts.orchestratorRunning {
+				state = "was started and runs in a terminal"
+			}
+			return failedTask("", sessions, "", "").withCause(terminalRequestIDError(orchestratorID, state))
+		}
 		// A terminal (TUI) orchestrator has no chat turns: deliver the task as
 		// `ao send` does and follow the session's activity instead.
 		// A terminal orchestrator that was just started may still be booting,
@@ -816,8 +864,15 @@ type spawnOrchestratorAPIRequest struct {
 	ProjectID string `json:"projectId"`
 }
 
-func newTaskClientMessageID() string {
-	return "ao-task-" + uuid.NewString()
+// maxTaskRequestID leaves room for the prefix in the daemon's 128-character request id.
+const maxTaskRequestID = 128 - len(domain.GoalMessageIDPrefix)
+
+func validTaskRequestID(id string) bool {
+	return id != "" && len(id) <= maxTaskRequestID && strings.TrimSpace(id) == id && strings.IndexFunc(id, unicode.IsControl) < 0
+}
+
+func taskClientID(requestID string) string {
+	return domain.GoalMessageIDPrefix + cmp.Or(requestID, uuid.NewString())
 }
 
 func (c *commandContext) resolveTaskProject(ctx context.Context, explicit string) (projectDetails, error) {

@@ -200,6 +200,85 @@ func TestDispatchingMarkerSurvivesASuccessfulSendAndIgnoresDuplicates(t *testing
 	}
 }
 
+func TestTurnForClientMessageNamesEachGoalsTurnAfterARetry(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	goals := []string{"ao-task-g1", "ao-task-g2"}
+	send := func(id string) domain.ConversationTurn {
+		turn, err := h.svc.Send(ctx, testSession, ports.ChatUserMessage{
+			Text: "[from repo-2] " + id, ClientMessageID: id, Origin: domain.MessageOriginAutomation, SenderSessionID: "repo-2",
+		})
+		if err != nil {
+			t.Errorf("Send %s: %v", id, err)
+		}
+		return turn
+	}
+	turns := make([]domain.ConversationTurn, len(goals))
+	var wg sync.WaitGroup
+	for i, id := range goals {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			turns[i] = send(id)
+		}()
+	}
+	wg.Wait()
+	if turns[0].ID == "" || turns[1].ID == "" || turns[0].ID == turns[1].ID {
+		t.Fatalf("turns = %q %q, want two turns", turns[0].ID, turns[1].ID)
+	}
+
+	for i, id := range goals {
+		if duplicate := send(id); duplicate.ID != "" {
+			t.Fatalf("retry of %s created turn %q", id, duplicate.ID)
+		}
+		turnID, found, err := h.svc.TurnForClientMessage(ctx, testSession, id)
+		if err != nil || !found || turnID != turns[i].ID {
+			t.Fatalf("turn for %s = %q %v %v, want %q", id, turnID, found, err, turns[i].ID)
+		}
+	}
+	if turnID, found, err := h.svc.TurnForClientMessage(ctx, testSession, "ao-task-never-sent"); err != nil || found || turnID != "" {
+		t.Fatalf("turn for an unsent id = %q %v %v, want none", turnID, found, err)
+	}
+}
+
+func TestTurnForClientMessageKeepsABatchedGoalsOwnTurn(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	send := func(id, text string) (domain.ConversationTurn, error) {
+		return h.svc.Send(ctx, testSession, ports.ChatUserMessage{
+			Text: text, ClientMessageID: id, Origin: domain.MessageOriginAutomation, SenderSessionID: "repo-2",
+		})
+	}
+	if _, err := send("active", "active"); err != nil {
+		t.Fatal(err)
+	}
+	h.conv.emit(ports.ChatEvent{Kind: ports.ChatEventTurnStarted, ProviderTurnID: "provider-turn-1"})
+	queued := map[string]string{}
+	for _, id := range []string{"ao-task-first", "ao-task-second"} {
+		turn, err := send(id, "[from repo-2] "+id)
+		if err != nil || turn.State != domain.TurnStateQueued {
+			t.Fatalf("queue %s: turn=%+v err=%v", id, turn, err)
+		}
+		queued[id] = turn.ID
+	}
+	h.conv.emit(ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, ProviderTurnID: "provider-turn-1", TurnState: domain.TurnStateCompleted})
+	h.awaitSnapshot(t, func(store.ConversationSnapshot) bool { return len(h.conv.sentTexts()) == 2 })
+
+	if duplicate, err := send("ao-task-second", "[from repo-2] ao-task-second"); err != nil || duplicate.ID != "" {
+		t.Fatalf("retry = %+v %v, want the empty turn", duplicate, err)
+	}
+	turnID, found, err := h.svc.TurnForClientMessage(ctx, testSession, "ao-task-second")
+	if err != nil || !found || turnID != queued["ao-task-second"] {
+		t.Fatalf("turn = %q %v %v, want its own %q, not the batch's %q", turnID, found, err, queued["ao-task-second"], queued["ao-task-first"])
+	}
+	if _, err := send("ao-task-second", "[from repo-2] another brief"); !errors.Is(err, domain.ErrClientMessageConflict) {
+		t.Fatalf("changed brief = %v, want conflict", err)
+	}
+	if got := len(h.conv.sentTexts()); got != 2 {
+		t.Fatalf("provider calls = %d, want 2", got)
+	}
+}
+
 func TestDispatchingMarkerIsClearedWhenDispatchFails(t *testing.T) {
 	h := newHarness(t)
 	h.conv.mu.Lock()
