@@ -11,7 +11,7 @@ WHERE session_terminal_turns.id = (SELECT MAX(t.id) FROM session_terminal_turns 
   AND session_terminal_turns.responded_at IS NULL
   AND session_terminal_turns.harness = sqlc.arg(harness)
   AND (session_terminal_turns.native_session_id IN ('', sqlc.arg(native_session_id)) OR sqlc.arg(native_session_id) = '')
-  -- An agent that never reports its stop (Claude Code on an interrupt) would
+  -- An agent that never reports its stop would
   -- grow one turn without end; past this size a request starts its own.
   AND length(session_terminal_turns.user_request) < 32000;
 
