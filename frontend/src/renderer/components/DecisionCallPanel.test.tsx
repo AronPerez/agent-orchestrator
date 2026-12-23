@@ -738,6 +738,126 @@ describe("DecisionCallPanel", () => {
 			expect(postMock).toHaveBeenCalledTimes(1);
 		});
 
+		describe("after Check again on an answer whose reply was lost", () => {
+			const unsure = "Your answer may have been recorded. Check again before sending it.";
+			// The second choice, so that focus on it is not just "the first button".
+			const pick = "Choose: Per-tenant API keys";
+			const review = "Review Per-tenant API keys";
+			const button = (name: string) => () => screen.getByRole("button", { name });
+			const question = () => screen.getByRole("heading", { level: 2 });
+			const note = () => screen.getByRole("textbox");
+			const savedTitle = () => screen.getByRole("heading", { name: "Answer saved" });
+			const press = async (name: string) => {
+				(await screen.findByRole("button", { name })).focus();
+				await userEvent.keyboard("{Enter}");
+			};
+			// Presses through to Send by keyboard, then loses the reply and the read after it.
+			const loseReply = async (steps: () => Promise<void>) => {
+				const online = getMock.getMockImplementation()!;
+				postMock.mockRejectedValue(new Error("connection reset"));
+				getMock.mockImplementation((path: string) => path === "/api/v1/decisions/{id}" ? Promise.reject(new Error("offline")) : online(path));
+				await steps();
+				await screen.findByText(unsure, undefined, { timeout: 4_000 });
+			};
+			const check = async (found: DecisionCall) => {
+				serve(found);
+				await press("Check again");
+				await vi.waitFor(() => expect(screen.queryByText(unsure)).not.toBeInTheDocument());
+			};
+			const open = (reviewFirstAnswer: boolean) => {
+				serve(needsYou);
+				return renderPanel("dec_1", undefined, undefined, undefined, { reviewFirstAnswer });
+			};
+			const direct = () => press(pick);
+			const withNote = async () => {
+				await userEvent.click(await screen.findByRole("button", { name: "Add a note" }));
+				await userEvent.type(note(), "Check the lamp");
+				await press(pick);
+			};
+			const somethingElse = async () => {
+				await press("Something else");
+				await userEvent.type(note(), "Check the lamp");
+				await press("Send decision");
+			};
+			const reviewed = async () => {
+				await press(review);
+				await press("Send answer");
+			};
+			const reviewedWithNote = async () => {
+				await press(review);
+				await userEvent.click(await screen.findByRole("button", { name: /^Add a note/ }));
+				await userEvent.type(note(), "Check the lamp");
+				await press("Send answer");
+			};
+
+			it.each([
+				["the choice that was pressed", false, direct, button(pick)],
+				["the pressed choice, not the note sent with it", false, withNote, button(pick)],
+				["the Something else send", false, somethingElse, button("Send decision")],
+				["the review's title", true, reviewed, () => screen.getByRole("heading", { name: "Review your answer" })],
+				["the review's note", true, reviewedWithNote, note],
+			])("returns to %s when nothing was saved", async (_what, reviewFirstAnswer, send, target) => {
+				open(reviewFirstAnswer);
+				await loseReply(send);
+				await check(needsYou);
+				await vi.waitFor(() => expect(target()).toHaveFocus());
+				expect(postMock).toHaveBeenCalledTimes(1);
+			});
+
+			it.each([
+				["saved", false, direct, inProgress, question],
+				["dismissed", false, direct, { ...needsYou, state: "dismissed", stateLabel: "Dismissed" } as DecisionCall, question],
+				["saved", true, reviewed, inProgress, savedTitle],
+			])("goes on when the answer is %s (review step: %s)", async (_what, reviewFirstAnswer, send, found, target) => {
+				open(reviewFirstAnswer);
+				await loseReply(send);
+				await check(found);
+				await vi.waitFor(() => expect(target()).toHaveFocus());
+			});
+
+			it("returns there too when the send had finished before the check", async () => {
+				const { client } = open(false);
+				await loseReply(direct);
+				await vi.waitFor(() => expect(client.isMutating()).toBe(0), { timeout: 4_000 });
+				await check(needsYou);
+				await vi.waitFor(() => expect(screen.getByRole("button", { name: pick })).toHaveFocus());
+			});
+
+			// Opened again, the panel no longer knows what was pressed, and no review is open.
+			const reopened = async (reviewFirstAnswer: boolean, send: () => Promise<void>) => {
+				const first = open(reviewFirstAnswer);
+				await loseReply(send);
+				first.unmount();
+				renderPanel("dec_1", vi.fn(), first.client, undefined, { reviewFirstAnswer });
+			};
+
+			it.each([
+				["the first answer", false, direct, button("Choose: OAuth client credentials")],
+				["the first review button", true, reviewed, button("Review OAuth client credentials, recommended")],
+			])("goes to %s after the panel was opened again", async (_what, reviewFirstAnswer, send, target) => {
+				await reopened(reviewFirstAnswer, send);
+				await check(needsYou);
+				await vi.waitFor(() => expect(target()).toHaveFocus());
+			});
+
+			it("goes to the saved answer a check finds after the panel was opened again", async () => {
+				await reopened(true, reviewed);
+				await check(inProgress);
+				await vi.waitFor(() => expect(savedTitle()).toHaveFocus());
+			});
+
+			it("leaves focus where the person moved it", async () => {
+				open(false);
+				await loseReply(direct);
+				const elsewhere = screen.getByRole("button", { name: "Close decision" });
+				serve(needsYou);
+				await press("Check again");
+				elsewhere.focus();
+				await vi.waitFor(() => expect(screen.queryByText(unsure)).not.toBeInTheDocument());
+				expect(elsewhere).toHaveFocus();
+			});
+		});
+
 		describe("a result under review", () => {
 			const line = "This result changed while you were reviewing it. Check it, then choose again.";
 			type Result = NonNullable<DecisionCall["result"]>;

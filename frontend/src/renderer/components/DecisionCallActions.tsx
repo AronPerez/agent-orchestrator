@@ -89,6 +89,11 @@ function choiceButton(form: Element | null | undefined, choice: string, somethin
 	return form?.querySelectorAll<HTMLButtonElement>("ul > li > button")[Number(choice) - 1];
 }
 
+/** The pressed choice if it can still be used, else the form's first button that can. */
+function answerButton(form: Element | null | undefined, pressed: HTMLButtonElement | null | undefined) {
+	return pressed && !pressed.disabled ? pressed : form?.querySelector<HTMLButtonElement>("button:not(:disabled)");
+}
+
 /**
  * The person's actions on one call. Answers go through the bell's shared
  * answer mutation; dismiss, outcome and retire through the matching ledger
@@ -182,11 +187,14 @@ export function DecisionCallActions({
 	const failure = answer.isError ? answer.error : action.isError ? action.error : undefined;
 	const lost = useLostDecisionActions(call);
 	const seen = decisionActionSeen(call);
-	const returnFocus = useRef<{ callId?: string; kind?: string } | undefined>(undefined);
-	const lostNotice = useCallback((node: HTMLParagraphElement | null) => {
+	const returnFocus = useRef<{ callId?: string; kind?: string; seen?: string } | undefined>(undefined);
+	// A "Check again" notice leaves the page under the keyboard when its check works.
+	const checkNotice = useCallback((node: HTMLParagraphElement | null) => {
 		if (!node) return undefined;
+		// The call as it was when the notice appeared, before any check read it again.
+		const shownFor = node.dataset.seen;
 		return () => {
-			if (node.contains(document.activeElement)) returnFocus.current = { callId: node.dataset.callId, kind: node.dataset.lostKind };
+			if (node.contains(document.activeElement)) returnFocus.current = { callId: node.dataset.callId, kind: node.dataset.checkKind, seen: shownFor };
 		};
 	}, []);
 	const checkLost = async () => {
@@ -246,16 +254,32 @@ export function DecisionCallActions({
 		if (!closed.focused || document.activeElement !== document.body) return;
 		const form = root.current?.querySelector("[data-decision-answer-form]");
 		const same = choiceButton(form, choiceNow(call.options, closed), t("decisions.somethingElse"));
-		const target = same && !same.disabled ? same : form?.querySelector<HTMLButtonElement>("button:not(:disabled)");
+		const target = answerButton(form, same);
 		if (target) target.focus();
 		else onFocusQuestion?.();
 	});
 	useLayoutEffect(() => {
 		const from = returnFocus.current;
+		// A quick check can end while the send is still finishing, with every control disabled.
+		if (!from || busy) return;
 		returnFocus.current = undefined;
-		if (!from || from.callId !== call.id || document.activeElement !== document.body) return;
-		const field = root.current?.querySelector<HTMLElement>(`[data-decision-field="${from.kind}"]:not(:disabled)`);
-		if (field) field.focus();
+		if (from.callId !== call.id || document.activeElement !== document.body) return;
+		const find = (selector: string) => root.current?.querySelector<HTMLElement>(selector);
+		// After a check on an answer: the saved answer, or with nothing saved back into the open
+		// review, else to the choice that was pressed.
+		const afterAnswerCheck = (saved: boolean) => {
+			if (saved) return find("[data-decision-saved-title]");
+			const review = find('[data-decision-field="answer"]:not(:disabled)') ?? find("[data-decision-review-title]");
+			if (review) return review;
+			const form = find("[data-decision-answer-form]");
+			const sent = answer.variables?.callId === call.id ? answer.variables : undefined;
+			const choice = sent && (sent.choice === "other" ? OTHER : String(sent.option));
+			// "Something else" is sent by the form's own Send, which takes its button's place.
+			const submit = choice === OTHER ? form?.querySelector<HTMLButtonElement>('button[type="submit"]') : undefined;
+			return answerButton(form, submit ?? (choice ? choiceButton(form, choice, t("decisions.somethingElse")) : undefined));
+		};
+		const target = from.kind === "answer" ? afterAnswerCheck(from.seen !== seen) : find(`[data-decision-field="${from.kind}"]:not(:disabled)`);
+		if (target) target.focus();
 		else onFocusQuestion?.();
 	});
 	const reset = () => {
@@ -367,13 +391,13 @@ export function DecisionCallActions({
 				/>
 			) : null}
 			{hold === "unconfirmed" && decisionAcceptsAnswer(call) ? (
-				<p role="status" data-decision-recheck="" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-status-in-review">
+				<p ref={checkNotice} role="status" data-decision-recheck="" data-call-id={call.id} data-check-kind="answer" data-seen={seen} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-status-in-review">
 					<span>{t("decisions.answerUnconfirmed")}</span>
 					{onRecheck ? <Button type="button" size="sm" variant="secondary" onClick={() => void onRecheck()}>{t("decisions.checkAgain")}</Button> : null}
 				</p>
 			) : null}
 			{lost.kinds.size > 0 ? (
-				<p ref={lostNotice} role="status" data-call-id={call.id} data-lost-kind={[...lost.kinds].at(-1)} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-status-in-review">
+				<p ref={checkNotice} role="status" data-call-id={call.id} data-check-kind={[...lost.kinds].at(-1)} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-status-in-review">
 					<span>{t("decisions.changeUnconfirmed")}</span>
 					{onRecheck ? <Button type="button" size="sm" variant="secondary" onClick={() => void checkLost()}>{t("decisions.checkAgain")}</Button> : null}
 				</p>
@@ -647,7 +671,7 @@ function AnswerChoices({ call, busy, saving, unconfirmed, dismissUnchecked, extr
 						</TooltipTrigger>
 						<TooltipContent>{t("decisions.reviewBack")}</TooltipContent>
 					</Tooltip>
-					<h3 ref={reviewHeading} id={`${id}-review`} tabIndex={-1} className="text-subtitle font-semibold text-foreground">{t("decisions.reviewTitle")}</h3>
+					<h3 ref={reviewHeading} id={`${id}-review`} data-decision-review-title="" tabIndex={-1} className="text-subtitle font-semibold text-foreground">{t("decisions.reviewTitle")}</h3>
 				</div>
 				<Separator />
 				<div className="flex flex-col gap-1">
@@ -689,6 +713,7 @@ function AnswerChoices({ call, busy, saving, unconfirmed, dismissUnchecked, extr
 						<Textarea
 							ref={noteField}
 							id={`${id}-review-note`}
+							data-decision-field="answer"
 							value={note}
 							maxLength={1000}
 							disabled={busy}
