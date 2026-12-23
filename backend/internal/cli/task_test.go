@@ -994,6 +994,103 @@ func TestTaskStartRetriesALostReplyWithTheSameMessageID(t *testing.T) {
 	}
 }
 
+func TestTaskStartRequestIDNamesTheSameGoalAgain(t *testing.T) {
+	d := chatOrchestratorDaemon(t)
+	d.set("GET /api/v1/sessions", 200, `{"sessions":[]}`)
+	var ids []string
+	d.setFunc("POST /api/v1/sessions/repo-orchestrator/conversation/messages", func() (int, string) {
+		text, _ := sentBody(t, d, "POST /api/v1/sessions/repo-orchestrator/conversation/messages")["clientMessageId"].(string)
+		ids = append(ids, text)
+		return 202, `{"turnId":"t2","duplicate":true}`
+	})
+	for range 2 {
+		out, _, err := executeCLI(t, fakeClockDeps(), "task", "start", "fix calc", "--project", "repo", "--request-id", "g1", "--json")
+		if err != nil {
+			t.Fatalf("exit = %d: %v", ExitCode(err), err)
+		}
+		if res := decodeTaskResult(t, out); res["taskId"] != "repo-orchestrator:t2" {
+			t.Fatalf("result = %v", res)
+		}
+	}
+	if !slices.Equal(ids, []string{"ao-task-g1", "ao-task-g1"}) {
+		t.Fatalf("client message ids = %v", ids)
+	}
+}
+
+func TestTaskStartWorkerRequestIDIsTheSessionStartsRequestID(t *testing.T) {
+	d := newTaskDaemon(t)
+	d.set("POST /api/v1/orchestrators/delegate", 202, `{"ok":true,"workerId":"repo-1"}`)
+	d.set("GET /api/v1/sessions/repo-1", 200, `{"session":{"id":"repo-1","harness":"claude-code","mode":"tui","provisionState":"provisioning"}}`)
+
+	if _, _, err := executeCLI(t, fakeClockDeps(), "task", "start", "fix calc", "--project", "repo", "--worker", "--request-id", "g1"); err != nil {
+		t.Fatalf("exit = %d: %v", ExitCode(err), err)
+	}
+	if got := sentBody(t, d, "POST /api/v1/orchestrators/delegate")["clientRequestId"]; got != "ao-task-g1" {
+		t.Fatalf("clientRequestId = %v", got)
+	}
+}
+
+func TestTaskStartRequestIDRefusesARunningTerminalOrchestrator(t *testing.T) {
+	d := chatOrchestratorDaemon(t)
+	d.set("GET /api/v1/sessions", 200, `{"sessions":[{"id":"repo-orchestrator","projectId":"repo","mode":"tui"}]}`)
+
+	_, _, err := executeCLI(t, fakeClockDeps(), "task", "start", "fix calc", "--project", "repo", "--request-id", "g1")
+	if ExitCode(err) != 2 || !strings.Contains(err.Error(), "repo-orchestrator runs in a terminal") {
+		t.Fatalf("exit = %d (%v), want 2 naming the terminal", ExitCode(err), err)
+	}
+	if slices.ContainsFunc(d.requests, func(r string) bool { return strings.HasPrefix(r, "POST ") }) {
+		t.Fatalf("requests = %v; want nothing started or sent", d.requests)
+	}
+	if !slices.Contains(d.queries(), "active=true&orchestratorOnly=true&project=repo") {
+		t.Fatalf("queries = %v", d.queries())
+	}
+}
+
+func TestTaskStartRequestIDNeverFallsBackToTheTerminal(t *testing.T) {
+	for _, tc := range []struct{ name, running, want string }{
+		{"a new one is a terminal", `[]`, "repo-orchestrator was started and runs in a terminal; the task was not sent"},
+		{"it became one after the check", `[{"id":"repo-orchestrator","projectId":"repo","mode":"chat"}]`, "and repo-orchestrator runs in a terminal; the task was not sent"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := chatOrchestratorDaemon(t)
+			d.set("GET /api/v1/sessions", 200, `{"sessions":`+tc.running+`}`)
+			d.set("POST /api/v1/sessions/repo-orchestrator/conversation/messages", 409, `{"error":"conflict","code":"SESSION_MODE_MISMATCH","message":"no chat conversation"}`)
+
+			_, _, err := executeCLI(t, fakeClockDeps(), "task", "start", "fix calc", "--project", "repo", "--request-id", "g1")
+			if ExitCode(err) != 2 || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("exit = %d (%v), want 2 with %q", ExitCode(err), err, tc.want)
+			}
+			if !d.saw("POST /api/v1/orchestrators") || d.saw("POST /api/v1/sessions/repo-orchestrator/send") {
+				t.Fatalf("requests = %v; want the orchestrator asked for and nothing typed into it", d.requests)
+			}
+		})
+	}
+}
+
+func TestTaskStartRequestIDIgnoresTheProjectsTerminalPin(t *testing.T) {
+	d := chatOrchestratorDaemon(t)
+	d.set("GET /api/v1/projects/repo", 200, `{"project":{"id":"repo","config":{"sessionInterface":"tui","orchestrator":{"agent":"claude-code"}}}}`)
+	d.set("GET /api/v1/sessions", 200, `{"sessions":[{"id":"repo-orchestrator","projectId":"repo","mode":"chat"}]}`)
+
+	if _, _, err := executeCLI(t, fakeClockDeps(), "task", "start", "fix calc", "--project", "repo", "--request-id", "g1"); err != nil {
+		t.Fatalf("exit = %d: %v", ExitCode(err), err)
+	}
+	if !d.saw("POST /api/v1/sessions/repo-orchestrator/conversation/messages") {
+		t.Fatalf("requests = %v; want the goal sent", d.requests)
+	}
+}
+
+func sentBody(t *testing.T, d *taskDaemon, key string) map[string]any {
+	t.Helper()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var body map[string]any
+	if err := json.Unmarshal([]byte(d.bodies[key]), &body); err != nil {
+		t.Errorf("no body for %s: %v", key, err)
+	}
+	return body
+}
+
 func TestTaskStartUnconfirmedDeliveryHasNoTaskID(t *testing.T) {
 	d := newTaskDaemon(t)
 	d.set("POST /api/v1/orchestrators", 201, `{"orchestrator":{"id":"repo-orchestrator","projectId":"repo"}}`)

@@ -34,6 +34,7 @@ including one typing in a session's terminal tab, sends the brief unchanged.
 | `--worker` | Give the task to one worker instead of the orchestrator | Off |
 | `--agent string` | Agent for the worker (only with `--worker`) | The project's worker agent |
 | `--base string` | Base branch for the worker (only with `--worker`) | The project's default branch |
+| `--request-id string` | Retry id: run the command again with the same id to get the first result, not a second one | None: each run is a new task |
 | `--wait` | Wait until the task has started, failed, or needs the user | Off |
 | `--timeout duration` | How long `--wait` waits | `120s` |
 | `--json` | Print `{status, taskId, sessionIds, url, reason, fix}`, plus `agent`, `model` and `effort` once the session is read | Off |
@@ -52,6 +53,23 @@ project's orchestrator may have been running before the settings changed. With
 `"model": {"value": "opus", "source": "project worker model"}`; `source` is
 empty when no setting matches, and an empty `value` has the source
 `agent default` or `pending` (the model is not known yet).
+
+## Sending a task again
+
+After a lost or unclear reply, run `start` again with the same `--request-id`
+and brief: it reports the first `taskId` and sends nothing twice. The same id
+with another brief is refused. The id belongs to one orchestrator conversation:
+if the orchestrator was replaced in between, the id is new there and the task is
+sent again, so check what the old one started (`ao session ls`) first. With
+`--worker` the id names the session start instead.
+
+A terminal (TUI) orchestrator cannot take `--request-id`: `start` exits `2`
+without sending the brief, although an orchestrator that was not running has
+been started by then. The command works without the flag.
+
+Tasks with different ids are each accepted. Those waiting behind a running turn
+reach the orchestrator together in one turn, and their task ids then share that
+turn's status, workers and reply.
 
 ## Exit codes
 
