@@ -71,6 +71,9 @@ func TestOrchEval(t *testing.T) {
 				runScriptedPair(t, sc, report)
 				return
 			}
+			if sc.modelSkip != "" {
+				t.Skip(sc.modelSkip)
+			}
 			for i := 1; i <= runs; i++ {
 				t.Run(fmt.Sprintf("run-%d", i), func(t *testing.T) {
 					result := runOrchScenario(t, sc, agent, nil, variantModel, i)
