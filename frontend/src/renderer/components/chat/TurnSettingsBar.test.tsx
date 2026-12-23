@@ -1180,7 +1180,7 @@ describe("remember project permissions", () => {
 		const bar = screen.getByRole("group", { name: "Turn settings" });
 		const row = bar.firstElementChild as HTMLElement;
 		expect(bar.children).toHaveLength(1);
-		expect(row).toHaveClass("h-7");
+		expect(row).toHaveClass("min-h-7");
 		expect(row).toContainElement(screen.getByRole("button", { name: "Approval policy for the next turn" }));
 
 		rerender(<TurnSettingsBar {...props} error={message} rememberPermissionsError="Could not save project default" />);

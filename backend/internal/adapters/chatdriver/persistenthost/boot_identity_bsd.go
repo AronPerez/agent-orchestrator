@@ -18,3 +18,6 @@ func currentBootIdentity() (string, error) {
 }
 
 func providerTreeDiesWithHost() bool { return false }
+
+// processStartTime is not read here, so a killed host's agent is never signalled.
+func processStartTime(int) string { return "" }

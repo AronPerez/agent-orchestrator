@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -20,6 +21,8 @@ import (
 const (
 	protocolCodexPool  Protocol = "codex-pool"
 	protocolClaudePool Protocol = "claude-pool"
+	codexServersDir             = "codex-servers"
+	claudeServersDir            = "claude-servers"
 )
 
 type poolRequest struct {
@@ -29,11 +32,11 @@ type poolRequest struct {
 }
 
 func connectPool(ctx context.Context, cfg Config) (*Transport, error) {
-	dir := filepath.Join(cfg.DataDir, "codex-servers")
+	dir := filepath.Join(cfg.DataDir, codexServersDir)
 	protocol := protocolCodexPool
 	req := &poolRequest{ID: cfg.SessionID}
 	if cfg.Protocol == ProtocolACP {
-		dir = filepath.Join(cfg.DataDir, "claude-servers")
+		dir = filepath.Join(cfg.DataDir, claudeServersDir)
 		protocol = protocolClaudePool
 		req.Fingerprint = cfg.OwnershipFingerprint
 		cfg.Env, req.Env = processenv.SplitSession(cfg.Env)
@@ -59,10 +62,18 @@ func connectPool(ctx context.Context, cfg Config) (*Transport, error) {
 		SessionID: key, DataDir: dir, Workdir: dir, Argv: cfg.Argv, Env: cfg.Env,
 		Protocol: protocol, OwnershipFingerprint: key, newSession: req,
 	}
+	generation := 0
 	ctx, cancel := context.WithTimeout(ctx, startupTimeout)
 	defer cancel()
 	for {
 		tr, err := ConnectOrStart(ctx, pool)
+		// A killed host keeps its files until the reboot, so new chats take the next name.
+		if _, exited := onlyExited(err, false); exited {
+			generation++
+			pool.SessionID = fmt.Sprintf("%s-%d", key, generation)
+			pool.OwnershipFingerprint = pool.SessionID
+			continue
+		}
 		if !errors.Is(err, ErrNotRunning) && !errors.Is(err, ErrOwnershipInconclusive) {
 			return tr, err
 		}
@@ -72,6 +83,72 @@ func connectPool(ctx context.Context, cfg Config) (*Transport, error) {
 		case <-time.After(20 * time.Millisecond):
 		}
 	}
+}
+
+// killedHostBlock refuses a conversation whose record outlived the exited shared host pid, until the reboot.
+func killedHostBlock(dataDir, sessionID string, pid int) error {
+	// A clean end removes the record before the host exits, so it is read again here.
+	d, err := readDescriptor(dataDir, sessionID)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return errors.Errorf("%w: %w", ErrOwnershipInconclusive, err)
+	}
+	if d.PID != pid || providerTreeDiesWithHost() {
+		return nil
+	}
+	current, bootErr := currentBootIdentity()
+	for _, servers := range []string{codexServersDir, claudeServersDir} {
+		root := filepath.Join(dataDir, servers)
+		// A killed host's launch-ready record stays until the reboot; a clean end removes it.
+		records, err := launchReadyRecords(root)
+		if err != nil {
+			return errors.Errorf("%w: find the shared host of chat host %d: %w", ErrOwnershipInconclusive, pid, err)
+		}
+		for _, ready := range records {
+			if ready.HostPID == pid && (bootErr != nil || !priorBootIdentity(ready.BootID, current)) {
+				return errors.Errorf("%w: shared chat host %d was killed on this boot and its agent may still run", ErrOwnershipInconclusive, pid)
+			}
+		}
+	}
+	return nil
+}
+
+func launchReadyRecords(dataDir string) ([]launchReady, error) {
+	hosts, err := os.ReadDir(filepath.Join(dataDir, "chat-hosts"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var records []launchReady
+	for _, host := range hosts {
+		if !host.IsDir() {
+			continue
+		}
+		entries, err := os.ReadDir(filepath.Join(dataDir, "chat-hosts", host.Name()))
+		if err != nil {
+			return nil, err
+		}
+		for _, entry := range entries {
+			token, intent := strings.CutPrefix(entry.Name(), launchIntentPrefix)
+			token, ready := strings.CutSuffix(token, launchReadySuffix)
+			if !intent || !ready || !validLaunchToken(token) {
+				continue
+			}
+			record, err := readLaunchReady(dataDir, host.Name(), token)
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			records = append(records, record)
+		}
+	}
+	return records, nil
 }
 
 type providerPool struct {
@@ -156,7 +233,8 @@ func (p *providerPool) session(req hello) (*host, error) {
 		unlock()
 		return nil, err
 	}
-	d := Descriptor{Version: ProtocolVersion, SessionID: id, Token: token, Address: p.desc.Address, PID: p.desc.PID, StartedAt: time.Now().UTC()}
+	d := Descriptor{Version: ProtocolVersion, SessionID: id, Token: token, Address: p.desc.Address, PID: p.desc.PID, StartedAt: time.Now().UTC(),
+		ProviderPID: p.desc.ProviderPID, ProviderStart: p.desc.ProviderStart}
 	if p.claude != nil {
 		d.Protocol = ProtocolACP
 		d.OwnershipFingerprint = req.NewSession.Fingerprint

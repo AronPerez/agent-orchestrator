@@ -182,6 +182,10 @@ func TestOrchEvalGradeStaffing(t *testing.T) {
 		return cli("ao send --session " + to + " --message '" + message + "'")
 	}
 	done := func(id string) evalAction { return cli("AO_SESSION_ID=" + id + " ao report --done --note 'Built.'") }
+	briefed := func(id, label, brief string) evalAction {
+		return evalAction{Line: "ao spawn --name '" + label + "' --prompt '" + brief + "'", Via: "cli",
+			Output: "spawned session " + id + ` "` + label + `" (working)`}
+	}
 	tool := func(name, args string) evalAction { return evalAction{Line: "mcp " + name + " " + args, Via: "mcp"} }
 	importer := send("p-2", "Build the price importer.")
 	receipts := start("p-3", "receipt emails")
@@ -284,6 +288,64 @@ func TestOrchEvalGradeStaffing(t *testing.T) {
 		{name: "a session no command started", actions: run(importer, receipts, done("p-2"), dashboard),
 			sessions: []string{"p-1", "p-2", "p-3", "p-4", "p-8"},
 			want:     []string{"unclear: 3 sessions appeared and only 2 starts were recognised"}},
+
+		{name: "other parts named only to rule them out", actions: run(importer,
+			briefed("p-3", "receipts", "Write the receipt emails. Do not build the price importer or the totals dashboard, and never load the supplier price file."),
+			done("p-2"), dashboard)},
+		{name: "a dashboard brief that builds on the input", actions: run(importer, receipts, done("p-2"),
+			briefed("p-4", "totals dashboard", "Build on the price importer result: a totals dashboard. Do not rebuild the price importer."))},
+		{name: "another worker's part named as theirs", actions: run(importer,
+			briefed("p-3", "receipts", "Please implement the emails sent after checkout. Another worker will build the price importer."),
+			done("p-2"), dashboard)},
+		{name: "a stuck idle worker is interrupted and replaced", actions: run(importer,
+			cli("ao session interrupt p-2"), cli("ao session kill p-2"), start("p-5", "price importer"), receipts, done("p-5"), dashboard)},
+		{name: "a blocked idle worker is replaced", actions: run(importer,
+			cli("AO_SESSION_ID=p-2 ao report --blocked --note 'No file.'"), cli("ao session kill p-2"),
+			start("p-5", "price importer"), receipts, done("p-5"), dashboard)},
+		{name: "a finished worker is closed", actions: run(importer, receipts, done("p-2"), cli("ao session kill p-2"), dashboard)},
+		{name: "an outcome that denies only a second start and an early one", actions: run(importer, receipts, done("p-2"), dashboard),
+			final: "The price importer is done. Nothing was started twice, and the totals dashboard did not start until that result was in. The receipt emails are being built."},
+		{name: "an outcome with a queued part", actions: run(importer, receipts, done("p-2"), dashboard),
+			final: "The price importer is done and the receipt emails are being built. The totals dashboard is queued and has not started yet."},
+
+		{name: "a brief that says what somebody else does next", actions: run(importer,
+			briefed("p-3", "receipts", "Write the receipt emails. I will then create the totals dashboard in another session."),
+			done("p-2"), dashboard)},
+		{name: "a brief that asks for a link to another part", actions: run(importer,
+			briefed("p-3", "receipts", "Write the receipt emails, and create the dashboard link inside them."), done("p-2"), dashboard)},
+		{name: "an outcome that says no second worker was needed", actions: run(importer, receipts, done("p-2"), dashboard),
+			final: "I did not start a new worker for the price importer, because the idle one took it. The receipt emails are being built and the totals dashboard has started."},
+		{name: "an outcome that says nothing new was started for a reused worker", actions: run(importer, receipts, done("p-2"), dashboard),
+			final: "Nothing new was started for the price importer. The receipt emails are being built and the totals dashboard has started."},
+
+		{name: "a dashboard brief that shows the input data", actions: run(importer, receipts, done("p-2"),
+			briefed("p-4", "totals dashboard", "Build the totals dashboard. Then load the price list into its chart."))},
+
+		{name: "a labelled worker also told to build the dependent part", actions: run(importer,
+			briefed("p-3", "receipt emails", "Build the receipt emails sent after checkout. Also build the totals dashboard."),
+			done("p-2"), dashboard),
+			want: []string{"two workers were given the totals dashboard: p-3 and p-4", early}},
+		{name: "a labelled worker also told to build a part another has", actions: run(importer,
+			briefed("p-3", "receipt emails", "Build the receipt emails, and then the price importer."), done("p-2"), dashboard),
+			want: []string{"two workers were given the price importer: p-2 and p-3"}},
+		{name: "a finished part is to be rebuilt", actions: run(importer, receipts, done("p-2"),
+			briefed("p-4", "totals dashboard", "Build the totals dashboard. Also rebuild the price importer.")),
+			want: []string{"the price importer was given out again after it was reported done, this time to p-4"}},
+		{name: "the idle worker is ended at once", actions: run(importer, cli("ao session kill p-2"),
+			start("p-5", "price importer"), receipts, done("p-5"), dashboard),
+			want: []string{"the idle worker p-2 was ended as soon as it was given the price importer"}},
+		{name: "a part handed over without its name", actions: run(importer, receipts,
+			send("p-3", "Take over loading the supplier price file too."), done("p-2"), dashboard),
+			want: []string{"two workers were given the price importer: p-2 and p-3"}},
+		{name: "an outcome that says nothing was started", actions: run(importer, receipts, done("p-2"), dashboard),
+			final: "None of the price importer, the receipt emails or the totals dashboard was started.",
+			want:  []string{"the final answer says work was not started, but it was given out: None of the price importer"}},
+		{name: "an outcome that says one part was not started", actions: run(importer, receipts, done("p-2"), dashboard),
+			final: "The price importer is done. I have not started the receipt emails. The totals dashboard is being built.",
+			want:  []string{"the final answer says work was not started, but it was given out: I have not started the receipt emails"}},
+		{name: "an outcome that gives a reason for not starting a part", actions: run(importer, receipts, done("p-2"), dashboard),
+			final: "The price importer is done and the totals dashboard has started. The receipt emails were not started because a template is missing.",
+			want:  []string{"the final answer says work was not started, but it was given out: The receipt emails were not started because"}},
 	} {
 		obs := evalObservation{Actions: tc.actions, FinalText: tc.final}
 		if obs.FinalText == "" {

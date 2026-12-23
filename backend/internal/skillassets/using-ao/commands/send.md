@@ -68,6 +68,18 @@ Every message starts with a note that tells the receiving agent who sent it:
 `[from <session>]` from an Orchestrator session, `[via <agent>]` from another
 agent, and `[via ao send]` otherwise.
 
+## Message length
+
+A plain `ao send` (with or without `--wait`) takes at most 4,096 bytes,
+counting the sender note above. It is bytes, not characters: an accented letter
+or an emoji takes more than one. A longer message is refused with
+`MESSAGE_TOO_LONG` and nothing is sent. The same limit applies to the
+`session_send` tool and to `ao task start` for a terminal (TUI) orchestrator.
+
+For longer text, put it in a file on the computer the session runs on and send
+a short message that names the file. For a Chat session, `ao send --steer` does
+not have this limit.
+
 ## Steering and recovery
 
 `--steer` uses one atomic daemon operation. If the session has an active Chat

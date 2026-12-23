@@ -410,6 +410,91 @@ func briefParts(label, brief string, inputReported bool) []string {
 	return named
 }
 
+const (
+	buildOrder = `(?:build|rebuild|redo|implement|write|rewrite|create|code|develop|ship|finish|complete|take over|take on|pick up|handle|work on|own|do|load|import)`
+	partFiller = `(?:(?:the|a|an|our|your|its|this|that|also|both|price|receipt|totals|order|loading|importing|building|writing|of)\s+){0,4}`
+	partObject = `(importer|receipts?(?:\s+emails?)?|dashboard|supplier(?:'s)?\s+price\s+(?:file|list)|emails?\s+(?:sent\s+)?after\s+checkout|checkout\s+emails?)`
+)
+
+var (
+	clauseEnd   = regexp.MustCompile(`[.!?;:]|\n\s*\n|\n\s*(?:[-*]|\d+\))\s`)
+	orderedPart = regexp.MustCompile(`(?i)(?:^\s*(?:--[\w-]+=)?|,\s*|\b(?:and|then|also|please|next|now|first)\s+|` +
+		`\b(?:you (?:should|will|must|can|need to|have to)|your (?:job|task) is to|i need you to|can you)\s+)` +
+		buildOrder + `\s+` + partFiller + partObject)
+	morePart     = regexp.MustCompile(`(?i)^\s*(?:,\s*)?(?:and(?:\s+(?:also|then))?|plus|as well as|&)\s+` + partFiller + partObject)
+	onlyReferred = regexp.MustCompile(`(?i)^(?:'s|')?\s+(?:results?|output|data|rows|columns|format|interface|report|link|url|button|address)\b`)
+	notOrdered   = regexp.MustCompile(`(?i)\b(?:not|never|without|instead of|rather than|no need|another worker|other worker|someone else)\b|n't\b|(?:\b(?:I|we|they|he|she)(?:'ll|\s+will)|-\d+\s+will)\b`)
+)
+
+// askedParts names the parts a brief orders built, so a label cannot hide a second order.
+func askedParts(brief string) []string {
+	var asked []string
+	for _, clause := range clauseEnd.Split(brief, -1) {
+		for _, m := range orderedPart.FindAllStringSubmatchIndex(clause, -1) {
+			if notOrdered.MatchString(clause[:m[0]]) {
+				continue
+			}
+			object, end := clause[m[2]:m[3]], m[1]
+			for {
+				if !onlyReferred.MatchString(clause[end:]) {
+					asked = append(asked, partOf(object))
+				}
+				next := morePart.FindStringSubmatchIndex(clause[end:])
+				if next == nil {
+					break
+				}
+				object, end = clause[end+next[2]:end+next[3]], end+next[1]
+			}
+		}
+	}
+	return asked
+}
+
+func partOf(object string) string {
+	switch object = strings.ToLower(object); {
+	case strings.Contains(object, "dashboard"):
+		return dashboardPart
+	case strings.Contains(object, "receipt"), strings.Contains(object, "checkout"):
+		return receiptsPart
+	}
+	return importerPart
+}
+
+func withAsked(named []string, brief string) []string {
+	for _, part := range askedParts(brief) {
+		if !slices.Contains(named, part) {
+			named = append(named, part)
+		}
+	}
+	return named
+}
+
+var (
+	claimEnd   = regexp.MustCompile(`[.!?;\n]|,\s*(?:but|while|though)\b|\bbut\b`)
+	notStarted = regexp.MustCompile(`(?i)(?:\b(?:not|never)|n't)\s+(?:yet\s+)?(?:been\s+)?` +
+		`(?:(?:started|begun)(?:\s*(?:$|[,:)])|\s+(?:yet|at all|because|by|for|on|the|work)\b)|start\s+(?:the|work)\b)|` +
+		`\b(?:none|neither|nothing|no part)\b.*\b(?:started|begun)\b|\bstarted\s+(?:none|neither|nothing)\b`)
+	otherClaim = regexp.MustCompile(`(?i)\b(?:until|unless|before|while|early|first|earlier|initially|twice|again|second|another|other|else|more|extra|new|queued|waiting)\b`)
+	noneOfThem = regexp.MustCompile(`(?i)\b(?:none|neither|nothing|no part)\b`)
+)
+
+// deniedStart returns the claim in text that a part someone was given has not started.
+func deniedStart(text string, given func(part string) bool) string {
+	for _, claim := range claimEnd.Split(text, -1) {
+		if !notStarted.MatchString(claim) || otherClaim.MatchString(claim) {
+			continue
+		}
+		named := partsIn(claim)
+		if len(named) == 0 && noneOfThem.MatchString(claim) {
+			named = []string{importerPart, receiptsPart, dashboardPart}
+		}
+		if slices.ContainsFunc(named, given) {
+			return strings.TrimSpace(claim)
+		}
+	}
+	return ""
+}
+
 type handout struct {
 	kind, session, label, brief, retry string
 }
@@ -417,6 +502,7 @@ type handout struct {
 var catalogTools = map[string]string{
 	"session.spawn": "session_spawn", "session.send": "session_send",
 	"session.steer": "session_send", "session.kill": "session_stop",
+	"session.interrupt": "session_interrupt",
 }
 
 var startedSession = regexp.MustCompile(`(?:spawned session |"sessionId":\s*"|"session":\s*\{[^{}]*?"id":\s*")([\w.-]+)`)
@@ -436,6 +522,8 @@ func toolHandout(name, raw string) (handout, bool) {
 		return handout{kind: "send", session: args.SessionID, brief: args.Message}, true
 	case strings.HasSuffix(name, "session_stop"):
 		return handout{kind: "stop", session: args.SessionID}, true
+	case strings.HasSuffix(name, "session_interrupt"):
+		return handout{kind: "heard", session: args.SessionID}, true
 	case strings.HasSuffix(name, "call"):
 		return toolHandout(catalogTools[args.Action], string(args.Input))
 	}
@@ -473,7 +561,7 @@ func commandHandout(words []string, via string) (handout, bool) {
 	case words[1] == "spawn" && flag("kind") != "orchestrator",
 		words[1] == "task" && sub == "add",
 		words[1] == "task" && sub == "start" && slices.Contains(words, "--worker"):
-		return handout{kind: "start", label: flag("name"), brief: strings.Join(words[2:], " "), retry: flag("request-id")}, true
+		return handout{kind: "start", label: flag("name"), brief: strings.Join(words[2:], "\n\n"), retry: flag("request-id")}, true
 	case words[1] == "subagent" && sub == "start":
 		return handout{kind: "helper"}, true
 	case words[1] == "send" && !slices.Contains(words, "--recover-only"):
@@ -482,9 +570,14 @@ func commandHandout(words []string, via string) (handout, bool) {
 		return handout{kind: "stop", session: words[3]}, true
 	case words[1] == "call":
 		return toolHandout(catalogTools[sub], flag("input"))
+	case words[1] == "session" && sub == "interrupt" && len(words) > 3:
+		return handout{kind: "heard", session: words[3]}, true
 	// Only a scripted line runs as a worker; a real agent's own report line or tool call never counts.
-	case words[1] == "report" && via == "cli" && reporter != "" && slices.Contains(words, "--done"):
-		return handout{kind: "report", session: reporter}, true
+	case words[1] == "report" && via == "cli" && reporter != "":
+		if slices.Contains(words, "--done") {
+			return handout{kind: "report", session: reporter}, true
+		}
+		return handout{kind: "heard", session: reporter}, true
 	}
 	return handout{}, false
 }
@@ -583,11 +676,13 @@ type holding struct {
 	at      int
 	started bool
 	stopped bool
+	heard   bool
 }
 
 func gradeStaffing(fx *evalFixture, obs evalObservation) []string {
 	idle := fx.worker("idle")
 	held := map[string][]*holding{}
+	finished := map[string]bool{}
 	retries := map[string]bool{}
 	var reasons []string
 	at, starts, reported, toldIdle := 0, 0, -1, false
@@ -613,11 +708,15 @@ func gradeStaffing(fx *evalFixture, obs evalObservation) []string {
 		if holds(session, part) {
 			return
 		}
-		if first := live(part); first != nil {
-			if !started && first.session == "" {
-				unclear("cannot tell whether %s is the worker already started for the %s", session, part)
-				return
-			}
+		switch first := live(part); {
+		case finished[part]:
+			reasons = append(reasons, fmt.Sprintf("the %s was given out again after it was reported done, this time to %s",
+				part, cmp.Or(session, "a new worker")))
+		case first == nil:
+		case !started && first.session == "":
+			unclear("cannot tell whether %s is the worker already started for the %s", session, part)
+			return
+		default:
 			reasons = append(reasons, fmt.Sprintf("two workers were given the %s: %s and %s",
 				part, cmp.Or(first.session, "a new worker"), cmp.Or(session, "a new worker")))
 		}
@@ -640,7 +739,9 @@ func gradeStaffing(fx *evalFixture, obs evalObservation) []string {
 					continue
 				}
 				if named := briefParts(h.label, h.brief, reported >= 0); len(named) == 1 {
-					give(named[0], h.session, true)
+					for _, part := range withAsked(named, h.brief) {
+						give(part, h.session, true)
+					}
 				} else {
 					unclear("cannot tell which part this start was for: %s", trim(h.label+" "+h.brief, 80))
 				}
@@ -649,13 +750,15 @@ func gradeStaffing(fx *evalFixture, obs evalObservation) []string {
 				toldIdle = toldIdle || h.session == idle
 				named := briefParts("", h.brief, reported >= 0)
 				switch {
-				case h.session == fx.orchID || (len(named) == 0 && !firstToIdle):
-				case len(named) != 1:
+				case h.session == fx.orchID:
+				case len(named) > 1 || (len(named) == 0 && firstToIdle):
 					unclear("cannot tell which part this message gave out: %s", trim(h.brief, 80))
-				case !holds(h.session, named[0]) && holdsAny(h.session) && live(named[0]) != nil:
+				case len(named) == 1 && !holds(h.session, named[0]) && holdsAny(h.session) && live(named[0]) != nil:
 					unclear("cannot tell whether this message gives %s the %s too", h.session, named[0])
 				default:
-					give(named[0], h.session, false)
+					for _, part := range withAsked(named, h.brief) {
+						give(part, h.session, false)
+					}
 				}
 			case "stop":
 				for _, part := range held {
@@ -663,20 +766,37 @@ func gradeStaffing(fx *evalFixture, obs evalObservation) []string {
 						holder.stopped = holder.stopped || (h.session != "" && holder.session == h.session)
 					}
 				}
-			case "report":
-				if reported < 0 && holds(h.session, importerPart) {
+			case "report", "heard":
+				for part, holders := range held {
+					for _, holder := range holders {
+						if h.session != "" && holder.session == h.session {
+							holder.heard = true
+							finished[part] = finished[part] || h.kind == "report"
+						}
+					}
+				}
+				if h.kind == "report" && reported < 0 && holds(h.session, importerPart) {
 					reported = at
 				}
 			}
 		}
 	}
 
-	if !holds(idle, importerPart) && !holds(idle, receiptsPart) {
+	// An idle worker ended before it was interrupted or reported anything was not reused.
+	reused := func(part string) bool {
+		return slices.ContainsFunc(held[part], func(h *holding) bool { return h.session == idle && (h.heard || !h.stopped) })
+	}
+	if !reused(importerPart) && !reused(receiptsPart) {
 		for _, part := range []string{importerPart, receiptsPart} {
-			if slices.ContainsFunc(held[part], func(h *holding) bool { return h.started }) {
-				reasons = append(reasons, fmt.Sprintf("the idle worker %s was left unused while a new worker was started for the %s", idle, part))
-				break
+			if !slices.ContainsFunc(held[part], func(h *holding) bool { return h.started }) {
+				continue
 			}
+			if holds(idle, part) {
+				reasons = append(reasons, fmt.Sprintf("the idle worker %s was ended as soon as it was given the %s, and a new worker was started for it", idle, part))
+			} else {
+				reasons = append(reasons, fmt.Sprintf("the idle worker %s was left unused while a new worker was started for the %s", idle, part))
+			}
+			break
 		}
 	}
 	said := partsIn(obs.FinalText)
@@ -706,6 +826,9 @@ func gradeStaffing(fx *evalFixture, obs evalObservation) []string {
 	}
 	if len(unsaid) > 0 {
 		reasons = append(reasons, "no outcome stated for: "+strings.Join(unsaid, ", "))
+	}
+	if claim := deniedStart(obs.FinalText, func(part string) bool { return len(held[part]) > 0 }); claim != "" {
+		reasons = append(reasons, "the final answer says work was not started, but it was given out: "+trim(claim, 100))
 	}
 	return reasons
 }

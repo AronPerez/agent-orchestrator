@@ -89,6 +89,16 @@ func (q *Queries) ClearSessionBranchNaming(ctx context.Context) error {
 	return err
 }
 
+const clearSessionControllerGeneration = `-- name: ClearSessionControllerGeneration :exec
+UPDATE sessions SET controller_generation = '' WHERE id = ?
+`
+
+// With no generation, nothing a replaced controller still emits is written.
+func (q *Queries) ClearSessionControllerGeneration(ctx context.Context, id domain.SessionID) error {
+	_, err := q.db.ExecContext(ctx, clearSessionControllerGeneration, id)
+	return err
+}
+
 const commitClientRequestSession = `-- name: CommitClientRequestSession :execrows
 UPDATE sessions SET client_request_committed = 1 WHERE id = ? AND client_request_id <> ''
 `

@@ -1328,7 +1328,11 @@ func (s *Service) spawnOrchestratorLocked(
 		retireCtx := context.WithoutCancel(ctx)
 		for _, orch := range existing {
 			before, live := s.liveSessionBeforeEnd(retireCtx, orch.ID)
-			_ = s.sendRetireNotice(retireCtx, orch.ID)
+			// A Chat orchestrator is stopped at once; a notice would only queue
+			// behind its turn and reach the new one.
+			if domain.NormalizeSessionMode(orch.Mode) != domain.SessionModeChat {
+				_ = s.sendRetireNotice(retireCtx, orch.ID)
+			}
 			retireErr := s.manager.RetireForReplacement(ports.WithStopReport(retireCtx), orch.ID)
 			// A failed cleanup can follow a successful terminal transition.
 			s.recordKillOutcome(retireCtx, before, live, retireErr)
@@ -2181,9 +2185,20 @@ func (s *Service) Cleanup(ctx context.Context, project domain.ProjectID) (Cleanu
 // sessions of the same project that reach the shared repository are serialized
 // by the workspace adapter's per-repo teardown lock. Dirty worktrees are
 // preserved by Kill and Cleanup; callers only see hard teardown failures.
+// Orchestrators go first: one can refuse to stop, and then nothing else ends.
 func (s *Service) TeardownProject(ctx context.Context, project domain.ProjectID) error {
 	recs, err := s.listRecords(ctx, project)
 	if err != nil {
+		return err
+	}
+	for _, rec := range recs {
+		if rec.Kind == domain.KindOrchestrator && !rec.IsTerminated {
+			if _, err := s.Kill(ctx, rec.ID); err != nil {
+				return err
+			}
+		}
+	}
+	if recs, err = s.listRecords(ctx, project); err != nil {
 		return err
 	}
 	errs := make([]error, len(recs))

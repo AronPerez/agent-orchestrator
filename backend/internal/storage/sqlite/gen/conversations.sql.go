@@ -521,6 +521,43 @@ func (q *Queries) CancelAllQueuedConversationTurns(ctx context.Context, arg Canc
 	return result.RowsAffected()
 }
 
+const cancelEndedOrchestratorNotice = `-- name: CancelEndedOrchestratorNotice :exec
+UPDATE conversation_turns
+SET state = 'cancelled', completed_at = ?1
+WHERE state IN ('queued', 'running')
+  AND state = 'queued'
+  AND promotion_started_at IS NULL
+  AND provider_delivery_state = 'none'
+  AND EXISTS (
+    SELECT 1 FROM conversations
+    JOIN sessions ON sessions.id = conversation_turns.handled_by_session_id
+    WHERE conversations.id = conversation_turns.conversation_id
+      AND conversations.scope = 'project'
+      AND conversations.current_session_id <> conversation_turns.handled_by_session_id
+      AND sessions.is_terminated = 1
+  )
+  AND EXISTS (
+    SELECT 1 FROM conversation_messages
+    WHERE conversation_messages.turn_id = conversation_turns.id
+      AND conversation_messages.role = 'user'
+      AND conversation_messages.origin = 'automation'
+      AND conversation_messages.sender_session_id = ''
+      AND conversation_messages.text = ?2
+  )
+`
+
+type CancelEndedOrchestratorNoticeParams struct {
+	CompletedAt sql.NullTime
+	Notice      string
+}
+
+// Older builds queued a replacement notice for the Chat orchestrator they were
+// ending. It must not reach the next one.
+func (q *Queries) CancelEndedOrchestratorNotice(ctx context.Context, arg CancelEndedOrchestratorNoticeParams) error {
+	_, err := q.db.ExecContext(ctx, cancelEndedOrchestratorNotice, arg.CompletedAt, arg.Notice)
+	return err
+}
+
 const cancelQueuedConversationTurnByID = `-- name: CancelQueuedConversationTurnByID :execrows
 UPDATE conversation_turns
 SET state = 'cancelled', completed_at = ?
@@ -845,6 +882,54 @@ func (q *Queries) FailDetachedSubagentActivities(ctx context.Context, arg FailDe
 	return err
 }
 
+const failEndedOrchestratorActivities = `-- name: FailEndedOrchestratorActivities :exec
+UPDATE conversation_activities
+SET status = 'failed', revision = revision + 1, updated_at = ?1
+WHERE status IN ('running', 'pending')
+  AND turn_id IN (
+    SELECT conversation_turns.id
+    FROM conversation_turns
+    JOIN conversations ON conversations.id = conversation_turns.conversation_id
+    JOIN sessions ON sessions.id = conversation_turns.handled_by_session_id
+    WHERE conversation_turns.state IN ('queued', 'running')
+      AND (conversation_turns.state = 'running'
+           OR conversation_turns.promotion_started_at IS NOT NULL
+           OR conversation_turns.provider_delivery_state <> 'none')
+      AND conversations.scope = 'project'
+      AND conversations.current_session_id <> conversation_turns.handled_by_session_id
+      AND sessions.is_terminated = 1
+  )
+`
+
+// The next three settle what an ended orchestrator left open in a project
+// conversation that now belongs to another session.
+func (q *Queries) FailEndedOrchestratorActivities(ctx context.Context, updatedAt time.Time) error {
+	_, err := q.db.ExecContext(ctx, failEndedOrchestratorActivities, updatedAt)
+	return err
+}
+
+const failEndedOrchestratorTurns = `-- name: FailEndedOrchestratorTurns :exec
+UPDATE conversation_turns
+SET state = 'failed',
+    error_message = 'controller ended before the turn completed',
+    completed_at = ?1
+WHERE state IN ('queued', 'running')
+  AND (state = 'running' OR promotion_started_at IS NOT NULL OR provider_delivery_state <> 'none')
+  AND EXISTS (
+    SELECT 1 FROM conversations
+    JOIN sessions ON sessions.id = conversation_turns.handled_by_session_id
+    WHERE conversations.id = conversation_turns.conversation_id
+      AND conversations.scope = 'project'
+      AND conversations.current_session_id <> conversation_turns.handled_by_session_id
+      AND sessions.is_terminated = 1
+  )
+`
+
+func (q *Queries) FailEndedOrchestratorTurns(ctx context.Context, completedAt sql.NullTime) error {
+	_, err := q.db.ExecContext(ctx, failEndedOrchestratorTurns, completedAt)
+	return err
+}
+
 const failOrphanedConversationActivities = `-- name: FailOrphanedConversationActivities :exec
 UPDATE conversation_activities
 SET status = 'failed', revision = revision + 1, updated_at = ?1,
@@ -1105,6 +1190,31 @@ type FixConversationApprovalModeParams struct {
 // Fixes the approval mode and keeps the user's own (” when never chosen) to restore later.
 func (q *Queries) FixConversationApprovalMode(ctx context.Context, arg FixConversationApprovalModeParams) error {
 	_, err := q.db.ExecContext(ctx, fixConversationApprovalMode, arg.ApprovalMode, arg.UpdatedAt, arg.ID)
+	return err
+}
+
+const handOverEndedOrchestratorQueue = `-- name: HandOverEndedOrchestratorQueue :exec
+UPDATE conversation_turns
+SET handled_by_session_id = (
+    SELECT current_session_id FROM conversations WHERE conversations.id = conversation_turns.conversation_id
+)
+WHERE state IN ('queued', 'running')
+  AND state = 'queued'
+  AND promotion_started_at IS NULL
+  AND provider_delivery_state = 'none'
+  AND EXISTS (
+    SELECT 1 FROM conversations
+    JOIN sessions ON sessions.id = conversation_turns.handled_by_session_id
+    WHERE conversations.id = conversation_turns.conversation_id
+      AND conversations.scope = 'project'
+      AND conversations.current_session_id <> conversation_turns.handled_by_session_id
+      AND sessions.is_terminated = 1
+  )
+`
+
+// The doubled state condition lets SQLite use the open-turn index.
+func (q *Queries) HandOverEndedOrchestratorQueue(ctx context.Context) error {
+	_, err := q.db.ExecContext(ctx, handOverEndedOrchestratorQueue)
 	return err
 }
 
@@ -1764,6 +1874,37 @@ type InterruptStoppedControllerTurnsParams struct {
 // visible) and cancels unpromoted non-drain-held queued turns cleanly.
 func (q *Queries) InterruptStoppedControllerTurns(ctx context.Context, arg InterruptStoppedControllerTurnsParams) error {
 	_, err := q.db.ExecContext(ctx, interruptStoppedControllerTurns, arg.CompletedAt, arg.HandledBySessionID)
+	return err
+}
+
+const keepCurrentOrchestratorTurns = `-- name: KeepCurrentOrchestratorTurns :exec
+UPDATE conversation_turns
+SET handled_by_session_id = (
+    SELECT current_session_id FROM conversations WHERE conversations.id = conversation_turns.conversation_id
+)
+WHERE state IN ('queued', 'running')
+  AND state = 'running'
+  AND provider_turn_id <> ''
+  AND EXISTS (
+    SELECT 1 FROM conversations
+    JOIN sessions AS ended ON ended.id = conversation_turns.handled_by_session_id
+    JOIN sessions AS owner ON owner.id = conversations.current_session_id
+    JOIN conversation_provider_events AS event ON event.branch_id = conversations.active_branch_id
+    WHERE conversations.id = conversation_turns.conversation_id
+      AND conversations.scope = 'project'
+      AND ended.is_terminated = 1
+      AND owner.is_terminated = 0
+      AND event.session_id = conversations.current_session_id
+      AND event.method = 'turn.started'
+      AND json_extract(event.payload_json, '$.providerTurnId') = conversation_turns.provider_turn_id
+  )
+`
+
+// Older builds gave a waiting goal to the replacement orchestrator but left it
+// recorded under the ended one. The archived start of its provider turn, under
+// the current orchestrator on the active branch, proves who is working on it.
+func (q *Queries) KeepCurrentOrchestratorTurns(ctx context.Context) error {
+	_, err := q.db.ExecContext(ctx, keepCurrentOrchestratorTurns)
 	return err
 }
 
@@ -2602,6 +2743,18 @@ func (q *Queries) MoveConversationQueuedEditDeliveries(ctx context.Context, arg 
 	return err
 }
 
+const moveConversationTurnMessages = `-- name: MoveConversationTurnMessages :exec
+UPDATE conversation_messages
+SET branch_id = (SELECT branch_id FROM conversation_turns WHERE conversation_turns.id = ?1),
+    revision = revision + 1
+WHERE turn_id = ?1
+`
+
+func (q *Queries) MoveConversationTurnMessages(ctx context.Context, turnID string) error {
+	_, err := q.db.ExecContext(ctx, moveConversationTurnMessages, turnID)
+	return err
+}
+
 const moveConversationTurns = `-- name: MoveConversationTurns :exec
 UPDATE conversation_turns
 SET conversation_id = ?1, branch_id = ?2
@@ -2630,6 +2783,51 @@ type MoveConversationTurnsParams struct {
 func (q *Queries) MoveConversationTurns(ctx context.Context, arg MoveConversationTurnsParams) error {
 	_, err := q.db.ExecContext(ctx, moveConversationTurns, arg.TargetID, arg.BranchID, arg.SourceID)
 	return err
+}
+
+const moveCurrentOrchestratorTurns = `-- name: MoveCurrentOrchestratorTurns :many
+UPDATE conversation_turns
+SET branch_id = (
+    SELECT active_branch_id FROM conversations WHERE conversations.id = conversation_turns.conversation_id
+)
+WHERE state IN ('queued', 'running')
+  AND EXISTS (
+    SELECT 1 FROM conversations
+    JOIN conversation_branches AS active ON active.id = conversations.active_branch_id
+    JOIN conversation_branches AS origin ON origin.id = conversation_turns.branch_id
+    JOIN sessions AS ended ON ended.id = origin.session_id
+    WHERE conversations.id = conversation_turns.conversation_id
+      AND conversations.scope = 'project'
+      AND conversations.current_session_id = conversation_turns.handled_by_session_id
+      AND active.session_id = conversation_turns.handled_by_session_id
+      AND ended.is_terminated = 1
+  )
+RETURNING id
+`
+
+// An open turn the current orchestrator took over from an ended one belongs on
+// its branch: a provider turn id on another provider's branch cannot be followed.
+func (q *Queries) MoveCurrentOrchestratorTurns(ctx context.Context) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, moveCurrentOrchestratorTurns)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const moveUndispatchedTurnActivitiesToBranch = `-- name: MoveUndispatchedTurnActivitiesToBranch :exec
@@ -6755,6 +6953,28 @@ type SettleOrphanedReviewTurnsParams struct {
 
 func (q *Queries) SettleOrphanedReviewTurns(ctx context.Context, arg SettleOrphanedReviewTurnsParams) error {
 	_, err := q.db.ExecContext(ctx, settleOrphanedReviewTurns, arg.CompletedAt, arg.ConversationID, arg.ReviewID)
+	return err
+}
+
+const settleRetiredControllerTurns = `-- name: SettleRetiredControllerTurns :exec
+UPDATE conversation_turns
+SET state = 'failed',
+    error_message = 'controller ended before the turn completed',
+    completed_at = ?1
+WHERE handled_by_session_id = ?2
+  AND state IN ('queued', 'running')
+  AND (state = 'running' OR promotion_started_at IS NOT NULL OR provider_delivery_state <> 'none')
+`
+
+type SettleRetiredControllerTurnsParams struct {
+	CompletedAt        sql.NullTime
+	HandledBySessionID domain.SessionID
+}
+
+// A replaced Chat orchestrator's controller closes what was handed to it. What
+// it never received stays queued for the next orchestrator.
+func (q *Queries) SettleRetiredControllerTurns(ctx context.Context, arg SettleRetiredControllerTurnsParams) error {
+	_, err := q.db.ExecContext(ctx, settleRetiredControllerTurns, arg.CompletedAt, arg.HandledBySessionID)
 	return err
 }
 

@@ -233,6 +233,10 @@ UPDATE sessions
 SET controller_generation = ?
 WHERE id = ? AND session_mode = 'chat';
 
+-- With no generation, nothing a replaced controller still emits is written.
+-- name: ClearSessionControllerGeneration :exec
+UPDATE sessions SET controller_generation = '' WHERE id = ?;
+
 -- name: ActivateConversationBranchSession :execrows
 -- The branch and its native-history checkpoint have the same owner. A fork or
 -- branch activation cannot retain the previous native conversation's hook facts.

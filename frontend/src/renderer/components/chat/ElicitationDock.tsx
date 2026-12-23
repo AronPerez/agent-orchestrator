@@ -561,6 +561,7 @@ function FormRequest({
 								// Inside a Claude question the header is the prompt, so the first
 								// field borrows it as its accessible name instead of printing it.
 								labelledBy={questionGroups && index === 0 ? headerId : undefined}
+								headingNamesIt={Boolean(questionGroups) && index === 0 && title === propertyLabel([name, property])}
 								rows={Boolean(questionGroups)}
 								onChange={(value) => {
 									// A choice and its marked "Other" answer are alternatives: picking
@@ -675,6 +676,7 @@ function FormField({
 	invalid,
 	disabled,
 	labelledBy,
+	headingNamesIt,
 	rows,
 	onChange,
 }: {
@@ -686,6 +688,8 @@ function FormField({
 	disabled: boolean;
 	/** Use the dock header as this field's name instead of drawing a legend. */
 	labelledBy?: string;
+	/** The dock header already prints this field's title, so no row repeats it. */
+	headingNamesIt?: boolean;
 	/** Draw choices and free text as dock rows rather than a labelled form field. */
 	rows?: boolean;
 	onChange: (value: InputValue) => void;
@@ -829,35 +833,36 @@ function FormField({
 			disabled={disabled}
 			aria-invalid={invalid || undefined}
 			aria-describedby={invalid ? errorId : undefined}
+			aria-labelledby={headingNamesIt ? labelledBy : undefined}
 			onChange={(event) => onChange(numeric && event.target.value !== "" ? Number(event.target.value) : event.target.value)}
 			data-field={rows ? undefined : "field"}
 			className={cn(
 				"w-full min-w-0 rounded-lg border bg-background/40 px-2.5 text-xs leading-relaxed text-foreground outline-none transition-colors focus-visible:border-border-strong",
-				rows ? "h-7 border-0 bg-transparent px-0 focus-visible:border-transparent" : "mt-1.5 h-8",
-				invalid ? "border-destructive" : rows ? "border-transparent" : "border-border",
+				rows ? "h-7" : "mt-1.5 h-8",
+				invalid ? "border-destructive" : "border-border",
 			)}
 		/>
 	);
 
-	// A Claude "Other" answer is one more way to answer the question above it, so
-	// it is one more row, indented into the column the choices keep for their
-	// radio. Its title is a quiet visible label above the field rather than a
-	// placeholder: DESIGN.md §9 allows a placeholder as an example, never as the
-	// only name a field has.
+	// The name is printed, here or in the heading above: a placeholder is never the only one (DESIGN.md §9).
 	if (rows) {
 		return (
 			<>
-				{/* The field itself is borderless here and global CSS strips rings from
-				    the focused element, so the row carries focus like a choice row does. */}
-				<div className="mx-2 mt-0.5 flex min-w-0 items-center gap-3 rounded-lg px-2 py-1 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring/40">
-					<span aria-hidden="true" className="grid size-[18px] shrink-0 place-items-center rounded-sm border text-caption font-medium leading-none tabular-nums transition-colors border-border-strong text-muted-foreground">
+				{/* Global CSS strips rings from the focused field, so the row carries focus like a choice row does. */}
+				<div className="mx-2 mt-0.5 flex min-w-0 items-start gap-3 rounded-lg px-2 py-1 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring/40">
+					<span aria-hidden="true" className="mt-1 grid size-[18px] shrink-0 place-items-center rounded-sm border text-caption font-medium leading-none tabular-nums transition-colors border-border-strong text-muted-foreground">
 						0
 					</span>
-					<label htmlFor={id} className="sr-only">
-						{label}
-						{required ? " *" : ""}
-					</label>
-					<span className="min-w-0 flex-1">{control}</span>
+					{/* The field drops below a name that leaves it too little room. */}
+					<span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-3">
+						{headingNamesIt ? null : (
+							<label htmlFor={id} className="min-w-0 break-words py-1 text-xs font-medium leading-5 text-foreground">
+								{label}
+								{required ? " *" : ""}
+							</label>
+						)}
+						<span className="min-w-20 flex-1">{control}</span>
+					</span>
 				</div>
 				{invalid ? (
 					<p id={errorId} className="px-3 pb-1 text-xs text-destructive">

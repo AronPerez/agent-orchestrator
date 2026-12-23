@@ -1755,6 +1755,70 @@ button.settings-row-bar {
 	min-width: 0;
 }
 
+/* The chat box's button row. A word takes no minimum width, so a label shortens, and the right
+ * cluster moves to a second line, before a control is covered. The large shrink factor takes a
+ * word before the effort word beside it. */
+[data-composer-footer] .composer-word {
+	display: grid;
+	min-width: 0;
+	flex-shrink: 1000000;
+	grid-template-columns: minmax(0, auto);
+}
+
+[data-composer-footer] :has(> .composer-word) {
+	min-width: min-content;
+	flex-shrink: 1;
+}
+
+/* The right cluster takes free room first, so the model name gives way before the access label. */
+[data-composer-footer] .composer-actions {
+	flex: 1000 1 min-content;
+	max-width: max-content;
+}
+
+/* The pickers break lines by their content's width, and shrink below it only when their own line is
+ * too narrow. That is the one place the effort word shortens. */
+[data-composer-footer] .composer-pickers {
+	/* The right padding of this row's picker triggers: px-3, or px-2 on the agent picker. */
+	--composer-pad: --spacing(3);
+	flex-basis: min-content;
+	min-width: 0;
+}
+
+[data-composer-footer] .composer-pickers-agent {
+	--composer-pad: --spacing(2);
+}
+
+[data-composer-footer] .composer-pickers > button:has(> .composer-word) {
+	min-width: 0;
+}
+
+[data-composer-footer] .composer-effort {
+	min-width: 0;
+	flex-shrink: 1;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* Wide enough to share a line: a box that fits today must not change, so the pickers may run into
+ * their own right padding and the row gap after it, as they always have. Not with the error icon,
+ * which is painted there. */
+@container composer-settings (min-width: 8.75rem) {
+	[data-composer-footer] .composer-effort {
+		flex-shrink: 0;
+	}
+
+	[data-composer-footer] .composer-pickers:has(> button > .composer-word):not(:has(> [role="alert"])) {
+		flex-basis: calc-size(min-content, size - var(--composer-pad) - --spacing(2));
+		min-width: calc-size(min-content, size - var(--composer-pad) - --spacing(2));
+	}
+
+	[data-composer-footer] .composer-pickers > button:has(> .composer-word) {
+		min-width: calc-size(min-content, size - var(--composer-pad));
+	}
+}
+
 .composer-toolbar .composer-toolbar-option {
 	height: var(--size-composer-toolbar-height);
 }

@@ -467,15 +467,20 @@ func probeUnpublishedHost(dataDir, sessionID string) error {
 			tokens[token] = struct{}{}
 		}
 	}
+	// Reported only after every record and the lock, so it hides no live host.
+	var exited error
 	for token := range tokens {
-		if err := probeLaunchToken(dataDir, sessionID, token); err != nil {
+		err := probeLaunchToken(dataDir, sessionID, token)
+		if _, only := onlyExited(err, false); only {
+			exited = errors.Join(exited, err)
+		} else if err != nil {
 			return err
 		}
 	}
 	path, _ := lockPath(dataDir, sessionID)
 	b, err := os.ReadFile(path) //nolint:gosec // AO-owned path derived from validated session id.
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		return exited
 	}
 	if err != nil {
 		return errors.Errorf("%w: read unpublished chat host lock: %w", ErrOwnershipInconclusive, err)
@@ -487,7 +492,7 @@ func probeUnpublishedHost(dataDir, sessionID string) error {
 	if !processalive.Exited(pid) {
 		return errors.Errorf("%w: unpublished chat host process %d is not proven absent", ErrOwnershipInconclusive, pid)
 	}
-	return nil
+	return exited
 }
 
 func probeLaunchToken(dataDir, sessionID, token string) error {
@@ -616,16 +621,17 @@ func admittedHostOwnershipError(
 		// the host. A conclusively exited host therefore proves tree absence.
 		return nil
 	}
+	gone := func(err error) error { return &hostExitedError{pid: ready.HostPID, err: err} }
 	if ready.BootID == "" {
-		return errors.Errorf("%w: admitted chat host %d exited with no durable boot identity", ErrOwnershipInconclusive, ready.HostPID)
+		return gone(errors.Errorf("%w: admitted chat host %d exited with no durable boot identity", ErrOwnershipInconclusive, ready.HostPID))
 	}
 	if bootErr != nil {
-		return errors.Errorf("%w: verify boot identity after admitted chat host %d exited: %w", ErrOwnershipInconclusive, ready.HostPID, bootErr)
+		return gone(errors.Errorf("%w: verify boot identity after admitted chat host %d exited: %w", ErrOwnershipInconclusive, ready.HostPID, bootErr))
 	}
 	// The host can die after starting its Unix provider process group. On the
 	// same boot, only orderly host teardown can prove provider-tree cleanup by
 	// clearing the readiness record.
-	return errors.Errorf("%w: admitted chat host %d exited on the current boot without proving provider-tree cleanup", ErrOwnershipInconclusive, ready.HostPID)
+	return gone(errors.Errorf("%w: admitted chat host %d exited on the current boot without proving provider-tree cleanup", ErrOwnershipInconclusive, ready.HostPID))
 }
 
 func priorBootIdentity(stored, current string) bool {

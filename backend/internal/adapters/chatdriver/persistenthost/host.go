@@ -136,6 +136,9 @@ type Descriptor struct {
 	Token                string    `json:"token"`
 	PID                  int       `json:"pid"`
 	StartedAt            time.Time `json:"startedAt"`
+	// The agent's process group (its pid), boot and leader start: how a stop ends it if the host is killed.
+	ProviderPID   int    `json:"providerPid,omitempty"`
+	ProviderStart string `json:"providerStart,omitempty"`
 }
 
 // Config identifies one provider process and its AO session ownership.
@@ -397,6 +400,7 @@ func ConnectOrStart(ctx context.Context, cfg Config) (*Transport, error) {
 	if err := retirePriorBootHostOwnership(cfg.DataDir, cfg.SessionID); err != nil {
 		return nil, err
 	}
+	exitedHost := 0
 	if d, err := readDescriptor(cfg.DataDir, cfg.SessionID); err == nil {
 		if err := validateDescriptor(cfg, d); err != nil && processalive.Alive(d.PID) {
 			return nil, err
@@ -440,6 +444,7 @@ func ConnectOrStart(ctx context.Context, cfg Config) (*Transport, error) {
 		// already reclaimed the dead lock and published a replacement descriptor
 		// since this client read d. The detached host's O_EXCL lock acquisition is
 		// the single authority for reclaiming dead ownership.
+		exitedHost = d.PID
 	} else if !errors.Is(err, os.ErrNotExist) {
 		// A malformed or unreadable ownership record is not proof that no host
 		// exists. Fail closed instead of launching a competing process.
@@ -447,6 +452,12 @@ func ConnectOrStart(ctx context.Context, cfg Config) (*Transport, error) {
 	}
 	if err := probeUnpublishedHost(cfg.DataDir, cfg.SessionID); err != nil {
 		return nil, err
+	}
+	// A shared host itself is fenced by its launch records; its conversations only by their own record.
+	if exitedHost != 0 && cfg.newSession == nil {
+		if err := killedHostBlock(cfg.DataDir, cfg.SessionID, exitedHost); err != nil {
+			return nil, err
+		}
 	}
 	if cfg.ReconnectOnly {
 		return nil, ErrNotRunning
@@ -557,6 +568,9 @@ func Reconcile(ctx context.Context, dataDir string, keep map[string]struct{}) er
 			continue
 		}
 		if processalive.Exited(d.PID) {
+			if killedHostBlock(dataDir, sessionID, d.PID) != nil {
+				continue
+			}
 			// Claim the launch lock before cleaning a dead descriptor. If a new host
 			// already owns it, preserve its descriptor instead of deleting ownership
 			// state observed by a stale reconciler.
@@ -720,7 +734,12 @@ func shutdown(ctx context.Context, dataDir, sessionID string, quick bool) error 
 			// A replacement can be between launch readiness and descriptor
 			// publication while this stale descriptor still names the old host.
 			// Launch intent or the host lock takes precedence over the dead record.
-			return probeUnpublishedHost(dataDir, sessionID)
+			probe := probeUnpublishedHost(dataDir, sessionID)
+			// An older build recorded no agent, so its killed shared host blocks a stop too.
+			if probe == nil && d.ProviderPID == 0 {
+				return killedHostBlock(dataDir, sessionID, d.PID)
+			}
+			return endOrphanedProvider(d, probe)
 		}
 		return err
 	}
@@ -850,6 +869,7 @@ func Run(ctx context.Context, cfg Config) error {
 		Version: ProtocolVersion, SessionID: cfg.SessionID, Protocol: cfg.Protocol,
 		OwnershipFingerprint: cfg.OwnershipFingerprint,
 		Address:              listener.Addr().String(), Token: token, PID: os.Getpid(), StartedAt: time.Now().UTC(),
+		ProviderPID: child.Process.Pid, ProviderStart: providerStartRecord(child.Process.Pid),
 	}
 	if err := writeDescriptor(cfg.DataDir, d); err != nil {
 		_ = killProviderProcess(context.WithoutCancel(ctx), child)

@@ -172,6 +172,47 @@ func TestSessionDeliveryID(t *testing.T) {
 	}
 }
 
+func TestSessionDeliveryRequest(t *testing.T) {
+	const closing = "</ao-session-delivery>"
+	const opening = `<ao-session-delivery id="session-send:2">`
+	wrap := func(text string) string { return WrapSessionDelivery("session-send:1", text) }
+
+	recorded := map[string]string{
+		"plain":                     "[from repo-2] add a retry",
+		"closing tag in the text":   "[from repo-2] the log ends " + closing + " and then stops",
+		"closing tag several times": "[from repo-2] " + closing + "\n" + closing + "\nthen " + closing,
+		"ends with the closing tag": "[from repo-2] explain " + closing,
+		"opening tag only":          "[from repo-2] what writes " + opening + " lines?",
+		"from another machine":      "[via repo-2 on studio] drop " + closing,
+		"closing tag in quotes":     "[from repo-2] \"" + closing + "\" is what closes it",
+	}
+	for name, text := range recorded {
+		if got, ok := SessionDeliveryRequest(wrap(text)); !ok || got != text {
+			t.Errorf("%s: SessionDeliveryRequest() = %q, %v; want the sender's text", name, got, ok)
+		}
+	}
+
+	whole := wrap("[from repo-2] one")
+	refused := map[string]string{
+		"two deliveries":                         whole + "\n" + WrapSessionDelivery("session-send:2", "[from repo-3] two"),
+		"two deliveries with nothing between":    whole + WrapSessionDelivery("session-send:2", "[from repo-3] two"),
+		"two deliveries, tag in the second":      whole + "\n" + WrapSessionDelivery("session-send:2", "[from repo-3] two "+closing),
+		"a quoted delivery":                      wrap("[from repo-2] look:\n" + WrapSessionDelivery("session-send:2", "[from repo-3] old")),
+		"a quoted delivery with words after it":  wrap("[from repo-2] look:\n" + WrapSessionDelivery("session-send:2", "[from repo-3] old") + "\nwhy?"),
+		"text after a delivery":                  whole + "\nand also this",
+		"text before a delivery":                 "and also this\n" + whole,
+		"tail cut off":                           strings.TrimSuffix(wrap("[from repo-2] read the importer"), "\n"+closing),
+		"head cut off":                           wrap("[from repo-2] see " + closing + " and more")[20:],
+		"Orchestrator's note":                    wrap("Your pull request is merged."),
+		"Orchestrator's note that names the tag": wrap("The log shows " + closing),
+	}
+	for name, message := range refused {
+		if got, ok := SessionDeliveryRequest(message); ok {
+			t.Errorf("%s: SessionDeliveryRequest() = %q, want nothing", name, got)
+		}
+	}
+}
+
 func TestValidateReportContent(t *testing.T) {
 	pr := "https://github.com/owner/repo/pull/42"
 	tests := []struct {

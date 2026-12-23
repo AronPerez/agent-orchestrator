@@ -19,7 +19,7 @@ import {
 	type UsageReport,
 	type UsageUnit,
 } from "../../lib/usage-report";
-import { groupUsageByTeam, type TeamSession, type UsageTeamMember } from "../../lib/usage-teams";
+import { groupUsageByTeam, type TeamSession, usageRowsNeedingId, type UsageTeamMember } from "../../lib/usage-teams";
 import { cn } from "../../lib/utils";
 import { AgentAvatar } from "../AgentAvatar";
 import { SettingsOptionMenu } from "../settings/SettingsOptionMenu";
@@ -194,6 +194,32 @@ export function UsageSpend({
 	);
 }
 
+/** Cut by width: the name first, keeping about three letters, then the ID before its number, then the note. */
+function RowName({ name, id, note, className }: { name: string; id?: string; note?: string; className: string }) {
+	const noteClass = "text-xs font-normal text-muted-foreground";
+	if (!id) {
+		return (
+			<>
+				<span className={cn("block truncate", className)}>{name}</span>
+				{note ? <span className={cn("shrink-0", noteClass)}>{note}</span> : null}
+			</>
+		);
+	}
+	const number = /-\d+$/.exec(id)?.[0] ?? "";
+	return (
+		<span className={cn("flex min-w-0 items-baseline", className)}>
+			<span className="max-w-max shrink-0 grow basis-9 truncate">{name}</span>
+			<span className="sr-only">{` · ${id}`}</span>
+			<span className="flex min-w-0 items-baseline">
+				<span aria-hidden="true" className="shrink-0 whitespace-pre"> · </span>
+				<span aria-hidden="true" className={cn("truncate", number && "max-w-max grow basis-0")}>{id.slice(0, id.length - number.length)}</span>
+				<span aria-hidden="true" className="shrink-0">{number}</span>
+				{note ? <span className={cn("ms-2 min-w-0 truncate", noteClass)}>{note}</span> : null}
+			</span>
+		</span>
+	);
+}
+
 function ShareBar({ fraction, tone, className }: { fraction: number; tone?: string; className?: string }) {
 	return (
 		<span aria-hidden="true" className={cn("block h-1 overflow-hidden rounded-full bg-muted", className)}>
@@ -283,6 +309,7 @@ function UsageBreakdown({ report, unit, projectNames, total, teamSessions, proje
 		[breakdown, report, teamSessions, unit, projectId],
 	);
 	const rowCount = models.length + periods.length + projects.length + sessions.length;
+	const needingId = usageRowsNeedingId(sessions, projectName);
 	const limit = <T,>(items: T[]) => (showAll ? items : items.slice(0, BREAKDOWN_ROWS));
 	const sessionRow = ({ usage, ...session }: UsageTeamMember, { rank, showProject }: { rank?: number; showProject: boolean }) => (
 		<tr key={session.sessionId} className="border-t border-border/60">
@@ -296,8 +323,7 @@ function UsageBreakdown({ report, unit, projectNames, total, teamSessions, proje
 					<AgentAvatar provider={session.harness} decorative className="size-4 shrink-0" />
 					<span className="flex min-w-0 flex-col">
 						<span className="flex min-w-0 items-baseline gap-2">
-							<span className="truncate text-foreground">{session.title}</span>
-							{usage ? null : <span className="shrink-0 text-xs text-muted-foreground">{t("usage.notReported")}</span>}
+							<RowName name={session.title} id={needingId.sessions.has(session.sessionId) ? session.sessionId : undefined} note={usage ? undefined : t("usage.notReported")} className="text-foreground" />
 						</span>
 						{showProject ? <span className="truncate text-xs text-muted-foreground">{projectName(session.projectId)}</span> : null}
 					</span>
@@ -402,7 +428,7 @@ function UsageBreakdown({ report, unit, projectNames, total, teamSessions, proje
 								<tr className="border-t border-border/60 bg-muted/50">
 									<td className="py-3 text-xs text-muted-foreground">{index + 1}</td>
 									<td className="min-w-0 px-1 py-3">
-										<span className="block truncate font-medium text-foreground">{`${team.title} · ${projectName(team.projectId)}`}</span>
+										<RowName name={`${team.title} · ${projectName(team.projectId)}`} id={needingId.teams.has(team.orchestratorId) ? team.orchestratorId : undefined} className="font-medium text-foreground" />
 										<span className="block truncate text-xs text-muted-foreground">{t("usage.team.reported", { reported: team.reported.toLocaleString(locale), total: team.members.length.toLocaleString(locale) })}</span>
 									</td>
 									<td className="py-3 text-end font-medium text-foreground">{costCell(team.costNanos, team.pricedEvents)}</td>

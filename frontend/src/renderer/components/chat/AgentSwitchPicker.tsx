@@ -730,16 +730,18 @@ export function AgentModelPicker({
 						{t("settings.models.loading")}
 					</span>
 				) : <>
-				<span className={cn("min-w-0 max-w-[28ch] truncate", shownUltra && !terminal ? "ultra-text" : undefined)}>
-					{terminal ? agentLabel(currentHarness) : shownModel}
+				<span className="composer-word min-w-0">
+					<span className={cn("block max-w-[28ch] truncate", shownUltra && !terminal ? "ultra-text" : undefined)}>
+						{terminal ? agentLabel(currentHarness) : shownModel}
+					</span>
 				</span>
 				{terminal ? <ChevronRight aria-hidden="true" className="ml-auto size-icon-sm shrink-0 text-muted-foreground" /> : (
 					<>
 						{shownFast ? <Zap aria-label={t("agentSwitch.fastMode")} className="size-icon-xs shrink-0 fill-current" /> : null}
 						{shownThinking ? <Brain aria-label={t("agentSwitch.thinking")} className="size-icon-xs shrink-0" /> : null}
-						{shownEffort ? <span className={cn("shrink-0", ultraEffort ? "ultra-text" : "text-muted-foreground")}>{shownEffort}</span> : null}
+						{shownEffort ? <span className={cn("composer-effort shrink-0", ultraEffort ? "ultra-text" : "text-muted-foreground")}>{shownEffort}</span> : null}
 						{/* Ultracode is named after the effort it runs at, in the ultra colours. */}
-						{shownUltracode ? <span className="shrink-0 ultra-text">{t("agentSwitch.ultracode")}</span> : null}
+						{shownUltracode ? <span className="composer-effort shrink-0 ultra-text">{t("agentSwitch.ultracode")}</span> : null}
 						{mark}
 					</>
 				)}
