@@ -175,6 +175,7 @@ export const TurnPlan = memo(function TurnPlan({
 								? { duration: 0 }
 								: { height: BODY_SPRING, opacity: { duration: MOTION_S.fast, ease: EASE_OUT } }
 						}
+						data-ring-room=""
 						className="overflow-hidden"
 					>
 						{plan.explanation ? (

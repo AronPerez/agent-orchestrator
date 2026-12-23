@@ -417,3 +417,110 @@ for (const theme of ["dark", "light"] as const) {
 		expect(Math.min(...ratios)).toBeGreaterThanOrEqual(3);
 	});
 }
+
+// Keys pressed inside an embedded page never reach the app, which last saw the click.
+for (const [kind, sandbox] of [["the app's origin", null], ["a sandbox", "allow-scripts allow-forms"]] as const) {
+	test(`focus ring: the first Tab out of an embedded page in ${kind} shows it @P0`, async ({ page }) => {
+		await openCall(page);
+		await choice(page).evaluate((element, rules) => {
+			const frame = document.createElement("iframe");
+			frame.title = "Made-up page";
+			if (rules !== null) frame.setAttribute("sandbox", rules);
+			frame.srcdoc = "<button>Inside the page</button>";
+			element.before(frame);
+		}, sandbox);
+		const inside = page.frameLocator('iframe[title="Made-up page"]').getByRole("button");
+		const clickInside = async () => {
+			await page.mouse.click(5, 895);
+			await inside.click();
+			await expect(inside).toBeFocused();
+		};
+
+		await clickInside();
+		await page.keyboard.press("Tab");
+		await expect(choice(page)).toBeFocused();
+		expect(await ring(choice(page))).toEqual({ drawn: true, offset: 2 });
+
+		await clickInside();
+		await choice(page).focus();
+		expect(await ring(choice(page))).toEqual(NO_RING);
+		await clickInside();
+		await choice(page).hover();
+		await page.mouse.down();
+		await expect(choice(page)).toBeFocused();
+		expect(await ring(choice(page))).toEqual(NO_RING);
+		await page.mouse.up();
+	});
+}
+
+test("focus ring: a chat row keeps its ring's room when its fold or its copy slot changes classes @P0", async ({ page }) => {
+	await openChat(page);
+	const chat = page.locator(".cursor-chat-surface");
+	await chat.locator(".cursor-chat-composer").getByRole("combobox").first().click();
+	const worked = chat.locator("[data-turn-worked]").getByRole("button").first();
+	await pressTo(page, worked, "Shift+Tab");
+	await page.keyboard.press("Enter");
+	const rows = chat.locator(".activity-summary-button, .activity-row-toggle");
+	await pressTo(page, rows.first());
+	await page.keyboard.press("Enter");
+	const row = rows.nth(1);
+	await expect(row).toBeVisible();
+	await row.evaluate((element) => element.closest(".overflow-hidden")!.classList.add("min-w-0"));
+	await pressTo(page, row);
+	expect(await ring(row)).toEqual({ drawn: true, offset: 2 });
+	await expect.poll(() => clipped(row)).toBe(0);
+
+	await page.keyboard.press("Enter");
+	const copy = chat.getByRole("button", { name: "Copy command" });
+	await copy.locator("..").evaluate((element) => element.classList.replace("w-0", "basis-0"));
+	await pressTo(page, copy);
+	expect(await ring(copy)).toEqual({ drawn: true, offset: -2 });
+});
+
+async function openRepositoryPicker(page: Page) {
+	await installFakeAgent(page);
+	await page.addInitScript(() => {
+		const ao = (window as unknown as { ao: Record<string, Record<string, unknown>> }).ao;
+		ao.cloud.getSession = async () => ({ user: { id: "user_e2e", email: "e2e@example.test", displayName: "E2E" }, organizations: [] });
+		const repositories = Array.from({ length: 12 }, (_, index) => ({ githubRepositoryId: `repo-${index}`, fullName: `example-org/invoice-app-${index + 1}`, isPrivate: false, isArchived: false }));
+		ao.cloudCp.request = async ({ path }: { path: string }) => {
+			const route = path.split("?")[0]!;
+			const body = route.endsWith("/me")
+				? { user: { id: "user_e2e", email: "e2e@example.test", displayName: "E2E" }, organizations: [{ id: "org-e2e", displayName: "Example", offering: { kind: "b2c", sandboxProviders: [], defaultSandboxProvider: "" } }] }
+				: route.endsWith("/github/installations")
+					? { installations: [{ id: "installation-e2e", accountLogin: "example-org", status: "active", syncStatus: "ready" }] }
+					: route.endsWith("/github/repositories")
+						? { items: repositories, page: { hasMore: false } }
+						: undefined;
+			return { status: body ? 200 : 404, headers: { "content-type": "application/json" }, body: JSON.stringify(body ?? {}) };
+		};
+	});
+	await page.route("http://127.0.0.1:8080/api/v1/settings", (route) => route.fulfill({ json: { cloudEnabled: true, localEnabled: true, cloudControlPlaneUrl: "https://cloud.e2e.test" } }));
+	await page.goto("/");
+	await page.getByRole("button", { name: "New project", exact: true }).first().click();
+	await page.getByRole("dialog").getByRole("button", { name: /Cloud/ }).click();
+}
+
+test("focus ring: the searchable picker's chosen row shows it for the keyboard and not for a click @P0", async ({ page }) => {
+	await openRepositoryPicker(page);
+	const picker = page.getByRole("combobox", { name: "Select a repository" });
+	await picker.click();
+	await page.getByRole("option", { name: "example-org/invoice-app-2" }).click();
+	await picker.click();
+	const chosen = page.getByRole("option", { name: "example-org/invoice-app-2" });
+	await expect(chosen).toHaveAttribute("aria-selected", "true");
+
+	await chosen.hover();
+	await page.mouse.down();
+	await expect(chosen).toBeFocused();
+	expect(await ring(chosen)).toEqual(NO_RING);
+	await page.mouse.move(5, 895);
+	await page.mouse.up();
+
+	await page.getByRole("textbox", { name: "Search repositories" }).focus();
+	await pressTo(page, chosen);
+	expect(await ring(chosen)).toEqual({ drawn: true, offset: -2 });
+	await page.keyboard.press("Tab");
+	expect(await ring(page.getByRole("option", { name: "example-org/invoice-app-3" }))).toEqual({ drawn: true, offset: -2 });
+	expect(await ring(chosen)).toEqual(NO_RING);
+});

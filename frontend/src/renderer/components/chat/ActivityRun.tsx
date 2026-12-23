@@ -174,6 +174,7 @@ export const ActivityRun = memo(function ActivityRun({
 						animate={{ height: "auto", opacity: 1 }}
 						exit={{ height: 0, opacity: 0 }}
 						transition={{ duration: reducedMotion ? 0 : MOTION_S.moderate, ease: EASE_OUT }}
+						data-ring-room=""
 						className="overflow-hidden"
 					>
 						<ActivityRail className="chat-tree flex flex-col gap-1 pt-1 [--thread-gap:0.25rem] [--thread-lead:0.25rem] [--thread-lead-top:0px]">
@@ -227,6 +228,7 @@ function FailedCalls({ activities, folded }: { activities: ConversationActivity[
 					animate={{ height: "auto", opacity: 1 }}
 					exit={{ height: 0, opacity: 0 }}
 					transition={{ duration: reducedMotion ? 0 : MOTION_S.normal, ease: EASE_OUT }}
+					data-ring-room=""
 					className="overflow-hidden"
 				>
 					<div className="flex flex-col gap-1 pt-1">
@@ -389,6 +391,7 @@ function ActivitySubgroup({
 						animate={{ height: "auto", opacity: 1 }}
 						exit={{ height: 0, opacity: 0 }}
 						transition={{ duration: reducedMotion ? 0 : MOTION_S.normal, ease: EASE_OUT }}
+						data-ring-room=""
 						className="overflow-hidden"
 					>
 						<ActivityRail className="chat-tree flex flex-col gap-1 [--thread-gap:0.25rem]">
@@ -514,7 +517,7 @@ function NestedAgentRun({ nodes }: { nodes: ActivityNode[] }) {
 	const count = countNodes(nodes);
 	const running = nodes.some(nodeRunning);
 	return (
-		<div className="mb-2 overflow-hidden bg-background/40">
+		<div data-ring-room="" className="mb-2 overflow-hidden bg-background/40">
 			<Pressable
 				onClick={() => setOpen(!open)}
 				aria-label={`Subagent ${count} ${count === 1 ? "step" : "steps"}`}

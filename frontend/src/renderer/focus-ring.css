@@ -29,7 +29,7 @@
 	}
 
 	/* Inside again: the sidebar's rows and icon actions, segments in a track, a chat command's copy button that slides out of a clipping box, and controls that ask for it. */
-	:where(.sidebar-focusless *, .settings-segment-item, .w-0.overflow-hidden > *, [class*="focus-visible:ring-inset"]):focus-visible {
+	:where(.sidebar-focusless *, .settings-segment-item, [data-command-copy] > *, [class*="focus-visible:ring-inset"]):focus-visible {
 		outline-offset: -2px;
 	}
 
@@ -92,7 +92,7 @@
 /* Menu rows: the filled highlight is the focus. */
 :is([role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]):focus-visible,
 /* Select options and command palette rows: the filled highlight is the focus. */
-[role="option"]:is([data-highlighted], [aria-selected="true"]):focus-visible,
+[role="option"]:is([data-highlighted], [aria-selected="true"]:not([data-chosen])):focus-visible,
 /* A page in a frame shows its own focus. */
 :is(iframe, webview):focus-visible {
 	outline: none !important;
@@ -127,8 +127,7 @@ label[class*="has-[:focus-visible]:ring-2"] input:focus-visible {
 	outline-color: var(--focus-ring-color) !important;
 }
 /* The folds around chat rows clip at the rows' own edge: they leave the ring its 4px. */
-.cursor-chat-surface [class="overflow-hidden"][data-focus-visible-within],
-.cursor-chat-surface .overflow-hidden[data-focus-visible-within]:has(> .activity-row-toggle) {
+.cursor-chat-surface [data-ring-room][data-focus-visible-within] {
 	display: flow-root;
 	overflow: clip;
 	overflow-clip-margin: 4px;

@@ -7942,6 +7942,7 @@ function LiveRowPresence({ reducedMotion, className, children, ref }: {
 			className={className}
 			// Kept in the DOM while it fades, but it never outlasts the turn.
 			data-turn-live-row=""
+			data-ring-room=""
 		>
 			{children}
 		</div>
