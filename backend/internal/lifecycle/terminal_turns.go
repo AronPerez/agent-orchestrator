@@ -15,6 +15,7 @@ type terminalTurnRecorder interface {
 	RecordTerminalTurnRequest(context.Context, domain.TerminalTurn) error
 	RecordTerminalTurnDelivery(context.Context, domain.TerminalTurn) error
 	RecordTerminalTurnResponse(context.Context, domain.SessionID, string, time.Time) error
+	RecordTerminalTurnInterrupt(context.Context, domain.SessionID, domain.AgentHarness, time.Time) error
 }
 
 // recordTerminalTurn keeps AO's own record of a Terminal UI turn: the request
@@ -55,6 +56,11 @@ func (m *Manager) recordTerminalTurn(ctx context.Context, rec domain.SessionReco
 		// joining the failed request.
 		if s.SubagentID == "" && !staleTerminalStop(rec, s) {
 			err = recorder.RecordTerminalTurnResponse(ctx, rec.ID, "", at)
+		}
+	case "interrupt":
+		// The user stopped the turn, so it ends unanswered.
+		if s.SubagentID == "" && !staleTerminalStop(rec, s) {
+			err = recorder.RecordTerminalTurnInterrupt(ctx, rec.ID, rec.Harness, at)
 		}
 	}
 	if err != nil {

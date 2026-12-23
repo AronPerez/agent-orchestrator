@@ -17,7 +17,7 @@ WHERE session_terminal_turns.id = (SELECT MAX(t.id) FROM session_terminal_turns 
 
 -- name: OpenTerminalTurnRequest :one
 -- The request of the session's newest turn while it is still open on the same thread.
-SELECT user_request FROM session_terminal_turns
+SELECT user_request, requested_at FROM session_terminal_turns
 WHERE session_terminal_turns.id = (SELECT MAX(t.id) FROM session_terminal_turns AS t WHERE t.session_id = sqlc.arg(session_id))
   AND session_terminal_turns.responded_at IS NULL
   AND session_terminal_turns.harness = sqlc.arg(harness)

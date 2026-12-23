@@ -8,10 +8,14 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/claudecode"
+	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/codex"
 	"github.com/aoagents/agent-orchestrator/backend/internal/config"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd"
@@ -147,6 +151,80 @@ func (r nativeTaskAgents) Agent(domain.AgentHarness) (ports.Agent, bool) { retur
 
 func (a nativeTaskAgent) ObserveNativeSessions(context.Context, string) ([]ports.NativeSessionSnapshot, bool, error) {
 	return []ports.NativeSessionSnapshot{a.lab.snapshot}, true, nil
+}
+
+type interruptReaders struct{}
+
+func (interruptReaders) Agent(harness domain.AgentHarness) (ports.Agent, bool) {
+	if harness == domain.HarnessCodex {
+		return codex.New(), true
+	}
+	return claudecode.New(), true
+}
+
+func TestTerminalTaskStatusFollowsAGoalSentAfterAnInterrupt(t *testing.T) {
+	agents := []struct {
+		harness domain.AgentHarness
+		file    string
+		marker  string
+	}{
+		{domain.HarnessClaudeCode, "thread.jsonl", `{"type":"user","isSidechain":false,"timestamp":%q,"message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]}}`},
+		{domain.HarnessCodex, "rollout-2026-12-23T10-00-00-thread.jsonl", `{"timestamp":%q,"type":"event_msg","payload":{"type":"turn_aborted","reason":"interrupted"}}`},
+	}
+	for _, agent := range agents {
+		for _, sender := range []string{"another session", "a person"} {
+			t.Run(string(agent.harness)+" then a goal from "+sender, func(t *testing.T) {
+				lab := newTerminalTaskLab(t, agent.harness)
+				transcript := filepath.Join(t.TempDir(), agent.file)
+				if err := os.WriteFile(transcript, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				prompt := func(text string) {
+					t.Helper()
+					lab.hook("user-prompt-submit", map[string]string{"prompt": text, "transcript_path": transcript})
+				}
+				stopped := lab.goal("read the importer")
+				prompt("read the importer")
+				time.Sleep(2 * time.Millisecond)
+				marker := fmt.Sprintf(agent.marker, time.Now().UTC().Format(time.RFC3339Nano)) + "\n"
+				if err := os.WriteFile(transcript, []byte(marker), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				// A new observer each time, as after a daemon restart: it reads the old interrupt again.
+				poll := func() {
+					t.Helper()
+					observer := activity.NewTurnFailureObserver(lab.store, lab.manager, interruptReaders{}, activity.TurnFailureConfig{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+					if err := observer.Poll(context.Background()); err != nil {
+						t.Fatal(err)
+					}
+				}
+				poll()
+				if got := lab.record().Activity.State; got != domain.ActivityIdle {
+					t.Fatalf("activity after the interrupt = %s, want idle", got)
+				}
+
+				time.Sleep(2 * time.Millisecond)
+				goal, message := "add an exporter", "add an exporter"
+				if sender == "another session" {
+					goal = "[from repo-2] add an exporter"
+					message = domain.WrapSessionDelivery("session-send:1", goal)
+				}
+				id := lab.goal(goal)
+				prompt(message)
+				poll()
+				if got := lab.status(id); got != taskStatusRunning {
+					t.Fatalf("status of the next goal during its turn = %s, want running", got)
+				}
+				lab.hook("stop", map[string]string{"last_assistant_message": "exported"})
+				if got := lab.status(id); got != taskStatusDone {
+					t.Fatalf("status of the next goal = %s, want done", got)
+				}
+				if got := lab.status(stopped); got != taskStatusNeedsInput {
+					t.Fatalf("status of the interrupted goal = %s, want needs_input", got)
+				}
+			})
+		}
+	}
 }
 
 func TestTerminalTaskStatusFollowsAGoalASessionSent(t *testing.T) {

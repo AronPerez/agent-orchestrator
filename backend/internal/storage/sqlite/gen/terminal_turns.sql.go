@@ -149,7 +149,7 @@ func (q *Queries) ListTerminalTurns(ctx context.Context, sessionID string) ([]Li
 }
 
 const openTerminalTurnRequest = `-- name: OpenTerminalTurnRequest :one
-SELECT user_request FROM session_terminal_turns
+SELECT user_request, requested_at FROM session_terminal_turns
 WHERE session_terminal_turns.id = (SELECT MAX(t.id) FROM session_terminal_turns AS t WHERE t.session_id = ?1)
   AND session_terminal_turns.responded_at IS NULL
   AND session_terminal_turns.harness = ?2
@@ -162,12 +162,17 @@ type OpenTerminalTurnRequestParams struct {
 	NativeSessionID string
 }
 
+type OpenTerminalTurnRequestRow struct {
+	UserRequest string
+	RequestedAt time.Time
+}
+
 // The request of the session's newest turn while it is still open on the same thread.
-func (q *Queries) OpenTerminalTurnRequest(ctx context.Context, arg OpenTerminalTurnRequestParams) (string, error) {
+func (q *Queries) OpenTerminalTurnRequest(ctx context.Context, arg OpenTerminalTurnRequestParams) (OpenTerminalTurnRequestRow, error) {
 	row := q.db.QueryRowContext(ctx, openTerminalTurnRequest, arg.SessionID, arg.Harness, arg.NativeSessionID)
-	var user_request string
-	err := row.Scan(&user_request)
-	return user_request, err
+	var i OpenTerminalTurnRequestRow
+	err := row.Scan(&i.UserRequest, &i.RequestedAt)
+	return i, err
 }
 
 const trimTerminalTurns = `-- name: TrimTerminalTurns :exec

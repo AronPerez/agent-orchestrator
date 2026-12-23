@@ -157,6 +157,92 @@ func TestASessionsDeliveryIsKeptAsATurnWhenNoTurnIsOpen(t *testing.T) {
 	}
 }
 
+func TestAnInterruptEndsOnlyTheTurnItStopped(t *testing.T) {
+	ctx := context.Background()
+	at := time.Date(2026, 10, 21, 12, 0, 0, 0, time.UTC)
+	store := sqlitetest.MustOpen(t)
+	if err := store.UpsertProject(ctx, domain.ProjectRecord{ID: "terminal-interrupts", Path: t.TempDir(), RegisteredAt: at}); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := store.CreateSession(ctx, domain.SessionRecord{ProjectID: "terminal-interrupts", Kind: domain.KindOrchestrator,
+		Harness: domain.HarnessClaudeCode, Mode: domain.SessionModeTUI, CreatedAt: at, UpdatedAt: at,
+		Activity: domain.Activity{State: domain.ActivityIdle, LastActivityAt: at},
+		Metadata: domain.SessionMetadata{RuntimeLaunchID: "launch", AgentSessionID: "thread", AgentSessionIDLaunchID: "launch", NativeIdentityObservedAt: at}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := New(store, nil)
+	apply := func(ms int, sig ports.ActivitySignal) {
+		t.Helper()
+		sig.LaunchID, sig.Valid, sig.Timestamp = "launch", true, at.Add(time.Duration(ms)*time.Millisecond)
+		if err := manager.ApplyActivitySignal(ctx, rec.ID, sig); err != nil {
+			t.Fatal(err)
+		}
+	}
+	typed := func(ms int, text string) {
+		apply(ms, ports.ActivitySignal{Event: "user-prompt-submit", State: domain.ActivityActive, AgentSessionID: "thread",
+			LatestUserPrompt: text, TurnUserRequest: text, ConversationCheckpointOrigin: domain.ConversationCheckpointOriginHuman})
+	}
+	delivered := func(ms int, text string) {
+		apply(ms, ports.ActivitySignal{Event: "user-prompt-submit", State: domain.ActivityActive, AgentSessionID: "thread",
+			TurnUserRequest: text, CoordinationID: "session-send:1", ConversationCheckpointOrigin: domain.ConversationCheckpointOriginCoordination})
+	}
+	interrupt := func(ms int, subagent string) {
+		apply(ms, ports.ActivitySignal{Event: "interrupt", State: domain.ActivityIdle, SubagentID: subagent})
+	}
+	stop := func(ms int, text string) {
+		apply(ms, ports.ActivitySignal{Event: "stop", State: domain.ActivityIdle, AgentSessionID: "thread", FinalAssistantMessage: text})
+	}
+
+	typed(1000, "stopped by esc")
+	interrupt(2000, "")
+	stop(3000, "an answer nobody asked for")
+
+	// The same interrupt is read again after a newer request, here within its own second.
+	delivered(5900, "[from repo-2] a session's goal")
+	interrupt(2000, "")
+	interrupt(5100, "")
+	stop(6000, "the goal is done")
+
+	typed(8900, "a person's request")
+	interrupt(8100, "")
+	stop(9000, "done as asked")
+
+	typed(10000, "a request with a helper")
+	interrupt(11000, "helper-1")
+	stop(12000, "finished despite the helper")
+
+	typed(13000, "a request")
+	typed(15000, "queued behind it")
+	interrupt(14000, "")
+	stop(16000, "both done")
+
+	// An interrupt dated at the request itself is not older than it.
+	delivered(17000, "[from repo-2] stopped at once")
+	interrupt(17000, "")
+	stop(18000, "an answer nobody asked for")
+
+	turns, err := store.ListTerminalTurns(ctx, rec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got [][2]string
+	for _, turn := range turns {
+		got = append(got, [2]string{turn.UserRequest, turn.AgentResponse})
+	}
+	want := [][2]string{
+		{"stopped by esc", ""},
+		{"[from repo-2] a session's goal", "the goal is done"},
+		{"a person's request", "done as asked"},
+		{"a request with a helper", "finished despite the helper"},
+		{"a request\n\nqueued behind it", "both done"},
+		{"[from repo-2] stopped at once", ""},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("terminal history = %q, want %q", got, want)
+	}
+}
+
 func TestDelayedStopFromAnEarlierTurnOnTheSameThreadDoesNotAnswerTheNextOne(t *testing.T) {
 	ctx := context.Background()
 	at := time.Date(2026, 10, 21, 12, 0, 0, 0, time.UTC)
