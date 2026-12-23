@@ -726,7 +726,8 @@ describe("harness updates while sessions run", () => {
 		await userEvent.click(await screen.findByRole("button", { name: "Update all" }));
 		await waitFor(() => expect(installs.map((install) => install.agent).sort()).toEqual(["claude-code", "cursor"]));
 		expect(screen.queryByRole("dialog")).toBeNull();
-		expect(await screen.findByText("Updating 2 · Skipped Codex (2)")).toBeInTheDocument();
+		// The summary is off screen until the first 1 s job poll, so wait past it.
+		expect(await screen.findByText("Updating 2 · Skipped Codex (2)", undefined, { timeout: 3000 })).toBeInTheDocument();
 	});
 
 	it("leaves an update waiting for idle sessions to the sidebar", async () => {

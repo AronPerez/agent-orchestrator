@@ -131,6 +131,23 @@ var (
 	ErrChatPromptStalled = errors.New("chat provider stopped responding")
 )
 
+// ChatSettingRefusedError is a turn setting the chat's agent refused, so the
+// message never reached it. Its text is the one the user reads.
+type ChatSettingRefusedError struct {
+	Setting string // "effort", "model" or "permission"
+	Value   string // the name the app shows
+	Cause   error  // the technical refusal
+}
+
+func (e *ChatSettingRefusedError) Error() string {
+	return fmt.Sprintf("The agent refused the %s setting \"%s\". Choose another one in the chat's settings, then send your message again.", e.Setting, e.Value)
+}
+
+// Unwrap keeps both the invalid-option class and the technical refusal matchable.
+func (e *ChatSettingRefusedError) Unwrap() []error {
+	return []error{ErrChatConfigOptionInvalid, e.Cause}
+}
+
 // ErrChatModelUnavailable means the provider refused the turn's model for
 // the signed-in account, for example a model the plan does not include.
 // Choosing another model is the way to recover the turn.

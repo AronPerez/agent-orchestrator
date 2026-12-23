@@ -518,3 +518,34 @@ func TestQueuedTurnSteerRoutePromotesTheSelectedTurn(t *testing.T) {
 		t.Fatalf("response = %#v", body)
 	}
 }
+
+// The app's send routes answer a refused setting the way `ao send` does.
+func TestAppSendRoutesSayARefusedSettingPlainly(t *testing.T) {
+	refusal := &ports.ChatSettingRefusedError{Setting: "model", Value: "Opus", Cause: errors.New(`{"code":-32602}`)}
+	for _, tc := range []struct {
+		name    string
+		sendErr error
+		status  int
+		code    string
+		message string
+	}{
+		{"refused setting", fmt.Errorf("send turn: %w", refusal), http.StatusBadRequest, "CHAT_CONFIG_OPTION_INVALID", refusal.Error()},
+		{"lost connection", fmt.Errorf("send turn: %w", errors.New("connection reset")), http.StatusInternalServerError, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := &steerStub{fakeConversationService: &fakeConversationService{sendErr: tc.sendErr}, atomicErr: tc.sendErr}
+
+			status, _, failure := postSteerOrSend(t, svc, map[string]any{"text": "go", "clientMessageId": "c-1"})
+			if status != tc.status || tc.code != "" && (failure.Code != tc.code || failure.Message != tc.message) {
+				t.Fatalf("steer-or-send = %d %+v, want %d %s %q", status, failure, tc.status, tc.code, tc.message)
+			}
+			body, status, _ := doRequest(t, conversationTestServer(t, svc.fakeConversationService), http.MethodPost,
+				"/api/v1/sessions/p1-1/conversation/messages", `{"text":"go"}`)
+			var response steerErrorBody
+			mustJSON(t, body, &response)
+			if status != tc.status || tc.code != "" && (response.Code != tc.code || response.Message != tc.message) {
+				t.Fatalf("send = %d %s, want %d %s %q", status, body, tc.status, tc.code, tc.message)
+			}
+		})
+	}
+}

@@ -451,6 +451,28 @@ describe("api error telemetry", () => {
 		expect(sentryCaptureMock).toHaveBeenCalledTimes(1);
 	});
 
+	it("reports an outage of this computer's ID once, and the next outage again", async () => {
+		const failed = async () => new Response("oops", { status: 500 });
+		const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(failed);
+		setApiBaseUrl("http://127.0.0.1:3037");
+		const read = () => apiClient.GET("/api/v1/identity").catch(() => undefined);
+
+		for (let attempt = 0; attempt < 3; attempt++) {
+			await read();
+			vi.setSystemTime(Date.now() + 60_000);
+		}
+		fetchMock.mockRejectedValueOnce(new TypeError("offline"));
+		await read();
+		expect(sentryCaptureMock).toHaveBeenCalledTimes(1);
+		expect(captureMock).toHaveBeenCalledTimes(1);
+
+		fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ hostId: "h_local" }), { headers: { "Content-Type": "application/json" } }));
+		await read();
+		await read();
+		expect(sentryCaptureMock).toHaveBeenCalledTimes(2);
+		expect(captureMock).toHaveBeenCalledTimes(2);
+	});
+
 	it("keeps daemon unavailability and probe 4xx out of Sentry", async () => {
 		setApiBaseUrl(null);
 		setApiDaemonStatus({ state: "stopped" });

@@ -190,7 +190,7 @@ func newReviewPassFixture(t *testing.T) *reviewPassFixture {
 	st := openStore(t)
 	now := time.Now().UTC()
 	worker, err := st.CreateSession(context.Background(), domain.SessionRecord{
-		ProjectID: testProject, Kind: domain.KindWorker, Harness: domain.HarnessCodex, ReviewerHarness: domain.ReviewerCodex,
+		ProjectID: testProject, Kind: domain.KindWorker, Harness: domain.HarnessCodex, ReviewerHarness: domain.ReviewerCodex, Mode: domain.SessionModeChat,
 		Metadata: domain.SessionMetadata{WorkspacePath: t.TempDir()}, AutoReviewEnabled: true,
 		Activity:  domain.Activity{State: domain.ActivityIdle, LastActivityAt: now.Add(-time.Hour)},
 		CreatedAt: now, UpdatedAt: now,
@@ -274,7 +274,12 @@ func (f *reviewPassFixture) awaitTurns(states ...domain.TurnState) {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	awaitStoreSnapshot(f.t, f.store, conversation.ID, func(s store.ConversationSnapshot) bool {
+	f.awaitConversationTurns(conversation.ID, states...)
+}
+
+func (f *reviewPassFixture) awaitConversationTurns(conversationID string, states ...domain.TurnState) {
+	f.t.Helper()
+	awaitStoreSnapshot(f.t, f.store, conversationID, func(s store.ConversationSnapshot) bool {
 		if len(s.Turns) != len(states) {
 			return false
 		}
@@ -468,4 +473,126 @@ func TestReplacedRunningReviewerCompletesItsPasses(t *testing.T) {
 	for _, id := range passes {
 		f.wantRun(id, domain.ReviewRunCompleted, "")
 	}
+}
+
+// foldThirdPass leaves passes for PRs 2 and 3, triggered separately, sharing the
+// running turn provider-turn-102: PR 2's task leads it and PR 3's is folded in.
+func (f *reviewPassFixture) foldThirdPass() (leader, folded domain.ReviewRun) {
+	f.t.Helper()
+	first := f.trigger(reviewcore.TriggerOptions{Source: domain.ReviewTriggerAuto})
+	f.awaitTurns(domain.TurnStateRunning)
+	leader = f.queueSecondPass()
+	f.prs.add(3)
+	folded = f.trigger(reviewcore.TriggerOptions{Source: domain.ReviewTriggerManual}).CreatedRuns[0]
+	f.awaitTurns(domain.TurnStateRunning, domain.TurnStateQueued, domain.TurnStateQueued)
+	f.submit(first.Run.ID)
+	f.finishTurn(0, "provider-turn-101", domain.TurnStateCompleted)
+	f.awaitTurns(domain.TurnStateCompleted, domain.TurnStateRunning)
+	return leader, folded
+}
+
+func TestSharedReviewTurnSettlesEveryUnsubmittedPass(t *testing.T) {
+	for _, tc := range []struct {
+		name                       string
+		submitLeader, submitFolded bool
+		stop                       bool
+		state                      domain.TurnState
+	}{
+		{name: "turn completed", state: domain.TurnStateCompleted},
+		{name: "turn failed", state: domain.TurnStateFailed},
+		{name: "turn interrupted", state: domain.TurnStateInterrupted},
+		{name: "stopped in the reviewer chat", stop: true, state: domain.TurnStateInterrupted},
+		{name: "only the leading pass submitted", submitLeader: true, state: domain.TurnStateCompleted},
+		{name: "only the folded pass submitted", submitFolded: true, state: domain.TurnStateCompleted},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newReviewPassFixture(t)
+			leader, folded := f.foldThirdPass()
+			if tc.submitLeader {
+				f.submit(leader.ID)
+			}
+			if tc.submitFolded {
+				f.submit(folded.ID)
+			}
+			if tc.stop {
+				if err := f.chat.InterruptForOwner(context.Background(), domain.ReviewConversationOwner(f.reviewID())); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				f.finishTurn(0, "provider-turn-102", tc.state)
+			}
+			f.awaitTurns(domain.TurnStateCompleted, tc.state)
+			want := func(id string, submitted bool) {
+				t.Helper()
+				if submitted {
+					f.wantRun(id, domain.ReviewRunCompleted, "")
+				} else {
+					f.wantRun(id, domain.ReviewRunFailed, domain.ReviewFailureTurnEndedWithoutSubmit)
+				}
+			}
+			want(leader.ID, tc.submitLeader)
+			want(folded.ID, tc.submitFolded)
+		})
+	}
+}
+
+func TestReviewPassFoldedUnderAPersonsMessageSettlesWithItsTurn(t *testing.T) {
+	f := newReviewPassFixture(t)
+	f.trigger(reviewcore.TriggerOptions{Source: domain.ReviewTriggerAuto})
+	f.awaitTurns(domain.TurnStateRunning)
+	queued := f.queueSecondPass()
+	f.finishTurn(0, "provider-turn-101", domain.TurnStateInterrupted)
+	f.awaitTurns(domain.TurnStateInterrupted, domain.TurnStateQueued)
+	if _, err := f.chat.SendForOwner(context.Background(), domain.ReviewConversationOwner(f.reviewID()),
+		ports.ChatUserMessage{Text: "continue", Origin: domain.MessageOriginHuman}); err != nil {
+		t.Fatal(err)
+	}
+	f.awaitTurns(domain.TurnStateInterrupted, domain.TurnStateRunning)
+	f.finishTurn(0, "provider-turn-102", domain.TurnStateCompleted)
+	f.awaitTurns(domain.TurnStateInterrupted, domain.TurnStateCompleted)
+	f.wantRun(queued.ID, domain.ReviewRunFailed, domain.ReviewFailureTurnEndedWithoutSubmit)
+}
+
+func TestEndedReviewTurnLeavesThePassWaitingForAnotherTurn(t *testing.T) {
+	f := newReviewPassFixture(t)
+	leader, folded := f.foldThirdPass()
+	f.prs.add(4)
+	waiting := f.trigger(reviewcore.TriggerOptions{Source: domain.ReviewTriggerManual}).CreatedRuns[0]
+	f.awaitTurns(domain.TurnStateCompleted, domain.TurnStateRunning, domain.TurnStateQueued)
+	// An interrupted turn does not send what is queued behind it.
+	f.finishTurn(0, "provider-turn-102", domain.TurnStateInterrupted)
+	f.awaitTurns(domain.TurnStateCompleted, domain.TurnStateInterrupted, domain.TurnStateQueued)
+	f.wantRun(leader.ID, domain.ReviewRunFailed, domain.ReviewFailureTurnEndedWithoutSubmit)
+	f.wantRun(folded.ID, domain.ReviewRunFailed, domain.ReviewFailureTurnEndedWithoutSubmit)
+	f.wantRun(waiting.ID, domain.ReviewRunRunning, "")
+}
+
+// A worker's own chat folds queued messages the same way. Its turns ending must
+// not touch the passes its reviewer is still working on.
+func TestSharedWorkerChatTurnLeavesReviewPassesRunning(t *testing.T) {
+	ctx := context.Background()
+	f := newReviewPassFixture(t)
+	leader, folded := f.foldThirdPass()
+	owner := domain.SessionConversationOwner(f.worker)
+	if _, err := f.chat.Start(ctx, chatsvc.StartConfig{Owner: owner, SessionID: f.worker, ProjectID: testProject,
+		Harness: domain.HarnessCodex, WorkspacePath: t.TempDir()}); err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{"one", "two", "three"} {
+		if _, err := f.chat.SendForOwner(ctx, owner, ports.ChatUserMessage{Text: text}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	snapshot, err := f.chat.Snapshot(ctx, f.worker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conversationID := snapshot.Conversation.ID
+	f.awaitConversationTurns(conversationID, domain.TurnStateRunning, domain.TurnStateQueued, domain.TurnStateQueued)
+	f.finishTurn(1, "provider-turn-201", domain.TurnStateCompleted)
+	f.awaitConversationTurns(conversationID, domain.TurnStateCompleted, domain.TurnStateRunning)
+	f.finishTurn(1, "provider-turn-202", domain.TurnStateCompleted)
+	f.awaitConversationTurns(conversationID, domain.TurnStateCompleted, domain.TurnStateCompleted)
+	f.wantRun(leader.ID, domain.ReviewRunRunning, "")
+	f.wantRun(folded.ID, domain.ReviewRunRunning, "")
 }

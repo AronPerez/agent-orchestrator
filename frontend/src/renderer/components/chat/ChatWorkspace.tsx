@@ -1929,7 +1929,9 @@ function ChatWorkspaceContent({
 			} catch (error) {
 				// A first attempt the daemon refused was never delivered; any other failure may have been.
 				const refused = !retry && (SEND_REJECTION_CODES as readonly string[]).includes(apiErrorCode(error) ?? "");
-				if (carried) settleCarried(clientMessageId, carried, refused ? "refused" : "unknown");
+				// A message the chat already shows arrived, though its send had no answer.
+				const arrived = Boolean(clientMessageId && arrivedMessageIdsRef.current.has(clientMessageId));
+				if (carried) settleCarried(clientMessageId, carried, refused ? "refused" : arrived ? "accepted" : "unknown");
 				throw error;
 			}
 			if (carried) settleCarried(clientMessageId, carried, "accepted");
@@ -2118,11 +2120,18 @@ function ChatWorkspaceContent({
 	);
 	const acceptedClientMessageIds = useStableSet(acceptedClientMessageIdsNow);
 	arrivedMessageIdsRef.current = acceptedClientMessageIds;
+	// A message's row is written before its agent takes it, so while its send is unanswered and its turn
+	// has not completed it may still be refused: the send settles its notes then, not the row.
+	const mayStillBeRefused = useStableCallback((id: string) => {
+		if (!getChatComposerMutation(draftScope).pending || readChatSessionDraft(draftScope).composer.delivery?.clientMessageId !== id) return false;
+		const row = snapshot.items.find((item) => item.kind === "message" && item.clientMessageId === id);
+		return Boolean(row?.turnId) && snapshot.turns.find((entry) => entry.id === row?.turnId)?.state !== "completed";
+	});
 	// A message the chat shows arrived, though its send had no answer: its notes are sent.
 	useEffect(() => {
 		if (!notesHere) return;
 		const saved = readCarriedByMessage();
-		const arrived = [...acceptedClientMessageIds].filter((id) => id in saved);
+		const arrived = [...acceptedClientMessageIds].filter((id) => id in saved && !mayStillBeRefused(id));
 		for (const id of arrived) settleCarriedArtifactComments(saved[id]!.carried, saved[id]!.sent);
 		// One the composer still holds may be recovered: keep its text, without notes (pruneCarried lets it go).
 		const live = liveMessageIds();
@@ -2138,7 +2147,7 @@ function ChatWorkspaceContent({
 			// Settled even while another send carries one: that send's refusal must not bring it back.
 			settleCarriedArtifactComments({ ids: unchangedArtifactNoteIds(notes, true), text: "" });
 		}
-	}, [acceptedClientMessageIds, liveMessageIds, notesHere]);
+	}, [acceptedClientMessageIds, liveMessageIds, mayStillBeRefused, notesHere]);
 	// Frees notes of messages a closed chat left; runs after the arrival effect, which settles arrived ones.
 	useEffect(() => {
 		if (notesHere) pruneCarried(snapshot.sessionId);

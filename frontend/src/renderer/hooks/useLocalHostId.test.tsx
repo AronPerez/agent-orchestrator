@@ -61,6 +61,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	vi.restoreAllMocks();
 	client.clear();
 	vi.useRealTimers();
 });
@@ -106,6 +107,43 @@ describe("useLocalHostId", () => {
 		expect(vi.getTimerCount()).toBe(0);
 	});
 
+	it("asks less and less often, up to a minute apart, and quickly again for a new outage", async () => {
+		let reply: unknown = failure;
+		const askedAt: number[] = [];
+		mocks.get.mockImplementation(async () => {
+			askedAt.push(Date.now());
+			return reply;
+		});
+		const gaps = () => askedAt.slice(1).map((at, index) => Math.round((at - askedAt[index]) / 1000));
+		renderHook(() => useLocalHostId(), { wrapper });
+		await advance(TEN_MINUTES);
+		expect(gaps().slice(0, 6)).toEqual([5, 5, 10, 20, 40, 60]);
+		expect(Math.max(...gaps())).toBe(60);
+
+		reply = answer("h_local");
+		await advance(60_000);
+		askedAt.length = 0;
+		reply = failure;
+		await act(async () => { await client.invalidateQueries({ queryKey: ["local-host-identity"] }); });
+		await advance(21_000);
+		expect(gaps()).toEqual([5, 5, 10]);
+	});
+
+	it("does not ask while the window is hidden, and asks again once it is shown", async () => {
+		mocks.get.mockResolvedValue(failure);
+		const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+		renderHook(() => useLocalHostId(), { wrapper });
+		await settle();
+
+		visibility.mockReturnValue("hidden");
+		await advance(TEN_MINUTES);
+		expect(mocks.get).toHaveBeenCalledTimes(1);
+
+		visibility.mockReturnValue("visible");
+		await advance(5_000);
+		expect(mocks.get).toHaveBeenCalledTimes(2);
+	});
+
 	it("requests nothing while disabled, and stops retrying once disabled", async () => {
 		mocks.get.mockResolvedValue(failure);
 		const { rerender } = renderHook(({ enabled }) => useLocalHostId(enabled), { initialProps: { enabled: false }, wrapper });
@@ -147,14 +185,15 @@ describe("useLocalHostId", () => {
 	});
 
 	describe("when the daemon changes", () => {
+		let unmountShell: () => void;
 		// The shell's own wiring: the real daemon status decides when the id is read.
 		async function renderWithDaemon(first: DaemonStatus) {
 			mocks.getStatus.mockResolvedValue(first);
 			const seen: Array<{ pid?: number; port?: number; id?: string }> = [];
-			renderHook(() => {
+			({ unmount: unmountShell } = renderHook(() => {
 				const { state, pid, port } = useDaemonStatus(client);
 				seen.push({ pid, port, id: useLocalHostId(state === "ready") });
-			}, { wrapper });
+			}, { wrapper }));
 			// One turn for the status to arrive, one for the read it enables.
 			await settle();
 			await settle();
@@ -237,6 +276,16 @@ describe("useLocalHostId", () => {
 			expect(seen.at(-1)?.id).toBe("h_new");
 			expect(identityReads()).toBe(2);
 			expect(seen.filter(({ pid }) => pid === 102).some(({ id }) => id === "h_old")).toBe(false);
+		});
+
+		it("drops the old id when the shell remounts while the daemon is being replaced", async () => {
+			mocks.get.mockResolvedValueOnce(answer("h_old")).mockResolvedValue(answer("h_new"));
+			await renderWithDaemon({ state: "ready", port: 4555, pid: 101 });
+			unmountShell();
+			const seen = await renderWithDaemon({ state: "ready", port: 4555, pid: 102 });
+			expect(seen.at(-1)?.id).toBe("h_new");
+			expect(seen.filter(({ pid }) => pid === 102).some(({ id }) => id === "h_old")).toBe(false);
+			expect(identityReads()).toBe(2);
 		});
 
 		it("keeps the id, without a new read, when the same daemon comes back", async () => {

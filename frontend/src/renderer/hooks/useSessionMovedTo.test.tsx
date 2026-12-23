@@ -1,18 +1,21 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, renderHook } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useMoveStore } from "../lib/move-runner";
 import { sessionNavigateTarget } from "../lib/navigate-to-session";
 import type { WorkspaceSession } from "../types/workspace";
+import { localHostIdentityQueryKey } from "./useLocalHostId";
 import { usePendingMove, useSessionMovedTo } from "./useSessionMovedTo";
 
-const { navigate, start, state } = vi.hoisted(() => ({
+const { get, navigate, start, state } = vi.hoisted(() => ({
+	get: vi.fn(),
 	navigate: vi.fn(),
 	start: vi.fn(),
 	state: { local: [] as unknown[], remote: [] as unknown[], targets: [] as unknown[] },
 }));
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => navigate }));
+vi.mock("../lib/api-client", async (importOriginal) => ({ ...await importOriginal<typeof import("../lib/api-client")>(), apiClient: { GET: get } }));
 vi.mock("../lib/host-clients", async (importOriginal) => ({ ...await importOriginal<typeof import("../lib/host-clients")>(), clientForSessionHost: () => ({}) }));
 vi.mock("./useMoveSession", () => ({ useMoveTargets: () => ({ targets: state.targets, settled: true }), useMoveSession: () => ({ start }) }));
 vi.mock("./useWorkspaceQuery", () => ({ useWorkspaceQuery: () => ({ data: state.local }), useRemoteWorkspaces: () => ({ data: state.remote }) }));
@@ -23,7 +26,7 @@ const pendingToB = { pending: { hostId: "h_b", transferId: "tr1", label: "MacBoo
 
 function render<T>(hook: (session: WorkspaceSession) => T, machineId: string, transfer: unknown, session: Partial<WorkspaceSession>) {
 	const client = new QueryClient();
-	client.setQueryData(["machine-id"], machineId);
+	client.setQueryData(localHostIdentityQueryKey, { hostId: machineId });
 	client.setQueryData(["session-moved-to", session.hostId ?? "local", "web-3", Boolean(session.isTerminated)], transfer);
 	const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>;
 	return renderHook(() => hook({ id: "web-3", workspaceId: "web", ...session } as WorkspaceSession), { wrapper }).result;
@@ -74,4 +77,18 @@ it("finishes a move to the recorded project from either desktop", () => {
 
 	// Another computer viewing A, with B not connected.
 	expect(render(usePendingMove, "h_c", pendingToB, { hostId: "h_a" }).current?.finish).toBeUndefined();
+});
+
+it("uses this computer's new ID after a different daemon takes over", async () => {
+	get.mockResolvedValueOnce({ data: { hostId: "h_a" } }).mockResolvedValue({ data: { hostId: "h_b" } });
+	state.local = [project("web")];
+	const client = new QueryClient();
+	client.setQueryData(["session-moved-to", "local", "web-3", true], movedToB);
+	const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+	const { result } = renderHook(() => useSessionMovedTo({ id: "web-3", workspaceId: "web", isTerminated: true } as WorkspaceSession), { wrapper });
+	await waitFor(() => expect(get).toHaveBeenCalledTimes(1));
+	expect(result.current?.open).toBeUndefined();
+
+	await act(() => client.resetQueries({ queryKey: localHostIdentityQueryKey, exact: true }));
+	await waitFor(() => expect(result.current?.open).toBeDefined());
 });

@@ -32,6 +32,7 @@ import type { ArtifactRow } from "../../lib/artifacts";
 import { useChatEntrance, useRequestedEntrance } from "./chat-entrance";
 import { pageHidden } from "../../lib/page-hidden";
 import { fetchActivityOutput } from "../../hooks/useConversation";
+import { refusedSettingFailure } from "../../../../../packages/shared/chat/refused-setting";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import {
 	AlertTriangle,
@@ -975,6 +976,11 @@ function leadingJsonObject(text: string): { value: Record<string, unknown>; end:
 export function formatTurnFailure(error: string | undefined): FormattedTurnFailure {
 	const raw = error?.trim();
 	if (!raw) return { kind: "failed" };
+
+	const refused = refusedSettingFailure(raw);
+	if (refused) {
+		return { kind: "failed", summary: refused.sentence, technicalDetails: refused.technical };
+	}
 
 	if (/^controller ended before the turn completed$/i.test(raw)) {
 		return { kind: "stopped", label: TURN_OUTCOME_COPY.unknown.label };
