@@ -1,4 +1,4 @@
-import type { WorkspaceSession } from "../../src/renderer/types/workspace";
+import type { WorkspaceSession, WorkspaceSummary } from "../../src/renderer/types/workspace";
 import type { Page } from "@playwright/test";
 
 import type { components } from "../../src/api/schema";
@@ -648,6 +648,9 @@ export async function installFakeBridge(page: Page, opts: FakeBridgeOptions = {}
 // pod run; here the same specs run against this bridge-level simulation.
 
 export type FakeWorker = {
+	goal?: string;
+	parentSessionId?: string;
+
  isTerminated?: boolean;
  workspaceCleanup?: WorkspaceSession["workspaceCleanup"];
 	id: string;
@@ -666,6 +669,9 @@ export type FakeWorker = {
 };
 
 export type FakeAgentOptions = {
+	identity?: WorkspaceSummary["identity"];
+	orchestrator?: { title?: string; mode?: "chat" | "tui"; status?: string; activity?: FakeWorker["activity"] };
+
 	version?: string;
 	daemonPort?: number;
 	projectId?: string;
@@ -754,11 +760,13 @@ export async function installFakeAgent(page: Page, opts: FakeAgentOptions = {}):
 	const platform = opts.platform ?? null;
 	const workers = opts.workers ?? [];
 	const expandProject = opts.expandProject ?? false;
+	const identity = opts.identity;
+	const orchestrator = opts.orchestrator;
 	// Renderer reload does not create a new daemon session incarnation.
 	const nowIso = new Date().toISOString();
 
 	await page.addInitScript(
-		({ version, daemonPort, projectId, projectName, platform, workers, nowIso, expandProject }) => {
+		({ version, daemonPort, projectId, projectName, platform, workers, nowIso, expandProject, identity, orchestrator }) => {
 			try {
 				if (expandProject) {
 					const key = "ao.sidebar.expanded-projects";
@@ -809,6 +817,8 @@ export async function installFakeAgent(page: Page, opts: FakeAgentOptions = {}):
 				workspaceId: projectId,
 				workspaceName: projectName,
 				title: w.title,
+				goal: w.goal,
+				parentSessionId: w.parentSessionId,
  isTerminated: w.isTerminated,
  workspaceCleanup: w.workspaceCleanup,
 				provider: w.provider ?? "codex",
@@ -828,6 +838,7 @@ export async function installFakeAgent(page: Page, opts: FakeAgentOptions = {}):
 			});
 
 			const project: Record<string, unknown> = {
+				identity,
 				id: projectId,
 				name: projectName,
 				kind: "single_repo",
@@ -837,18 +848,19 @@ export async function installFakeAgent(page: Page, opts: FakeAgentOptions = {}):
 				sessions: [
 					{
 						id: `${projectId}-orchestrator`,
-						terminalHandleId: `${projectId}-orchestrator/terminal_0`,
+						terminalHandleId: orchestrator?.mode === "chat" ? undefined : `${projectId}-orchestrator/terminal_0`,
 						workspaceId: projectId,
 						workspaceName: projectName,
-						title: "Project orchestrator",
+						title: orchestrator?.title ?? "Project orchestrator",
 						provider: "codex",
 						kind: "orchestrator",
+						mode: orchestrator?.mode,
 						branch: "main",
-						status: "working",
+						status: orchestrator?.status ?? "working",
 						kanbanColumn: "building",
 						createdAt: nowIso,
 						updatedAt: nowIso,
-						activity: { state: "active", lastActivityAt: nowIso },
+						activity: { state: orchestrator?.activity ?? "active", lastActivityAt: nowIso },
 						prs: [],
 					},
 					...workers.map(makeWorker),
@@ -1741,6 +1753,6 @@ export async function installFakeAgent(page: Page, opts: FakeAgentOptions = {}):
 			} satisfies AoBridge;
 			(window as unknown as { ao: unknown }).ao = ao;
 		},
-		{ version, daemonPort, projectId, projectName, platform, workers, nowIso, expandProject },
+		{ version, daemonPort, projectId, projectName, platform, workers, nowIso, expandProject, identity, orchestrator },
 	);
 }

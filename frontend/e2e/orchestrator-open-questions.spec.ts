@@ -8,17 +8,10 @@ const second = question("dec_scope", "Should the scope include reports?", { owne
 
 for (const developerMode of [false, true]) {
 	test(`orchestrator questions stay above busy details with developer mode ${developerMode} @P0`, async ({ page }) => {
-		await openSession(page, { calls: [second, first] }, { height: 900 });
-		await page.addInitScript(({ id, developer }) => {
+		await openSession(page, { calls: [second, first] }, { height: 900, identity: { name: "Coordinator", color: "blue", nameSet: true, setUp: true }, orchestrator: { mode: "chat", title: "Coordinator", status: "idle", activity: "idle" }, parentSessionId: home });
+		await page.addInitScript((developer) => {
 			localStorage.setItem("ao.developerMode", String(developer));
-			const agent = window.__aoFakeAgent!;
-			const snapshot = agent.snapshot;
-			agent.snapshot = () => (snapshot() as { sessions: Record<string, unknown>[] }[]).map((project) => ({
-				...project,
-				identity: { name: "Coordinator", color: "blue", nameSet: true, setUp: true },
-				sessions: project.sessions.map((session) => session.id === id ? { ...session, mode: "chat", title: "Coordinator", status: "idle", terminalHandleId: undefined, activity: { state: "idle", lastActivityAt: session.createdAt } } : { ...session, parentSessionId: id }),
-			}));
-		}, { id: home, developer: developerMode });
+		}, developerMode);
 		await page.route(`${API}/settings`, (route) => route.fulfill({ json: { defaultSessionMode: "chat", chatHarnesses: ["codex"], orchestratorMode: "v2" } }));
 		await page.route(`${API}/projects/paperkite/orchestrator/ensure-chat`, (route) => route.fulfill({ json: { state: "ready", session: { id: home } } }));
 		await page.route(`${API}/projects/paperkite/repos`, (route) => route.fulfill({ json: { repos: [{ name: "workspace", relativePath: ".", origin: "project", sourcePath: "/repos/workspace" }] } }));

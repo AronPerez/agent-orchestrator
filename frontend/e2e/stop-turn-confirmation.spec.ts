@@ -32,18 +32,7 @@ test("long turn details keep both actions visible and restore focus", async ({ p
 	await page.emulateMedia({ reducedMotion: "reduce" });
 	const title = "Review".repeat(250);
 	const branch = "feature/" + "branch".repeat(18);
-	await installFakeAgent(page, { workers: [{ id: "worker-long", title, branch, provider: "codex", mode: "tui", activity: "active" }] });
-	await page.addInitScript(() => {
-		const agent = window.__aoFakeAgent!;
-		const snapshot = agent.snapshot;
-		agent.snapshot = () => {
-			const workspaces = snapshot() as Array<{ sessions: Array<{ id: string; goal?: string }> }>;
-			for (const workspace of workspaces) for (const session of workspace.sessions) {
-				if (session.id === "worker-long") session.goal = "Long goal ".repeat(100);
-			}
-			return workspaces;
-		};
-	});
+	await installFakeAgent(page, { workers: [{ id: "worker-long", title, goal: "Maple goal ".repeat(100), branch, provider: "codex", mode: "tui", activity: "active" }] });
 	await page.route("**/api/v1/**", async (route) => {
 		const path = new URL(route.request().url()).pathname;
 		if (path === "/api/v1/agents/readiness" || path === "/api/v1/agents/readiness/ensure") return route.fulfill({ json: { agents: [agentReadiness("codex", "Codex", { canStopTurn: true })] } });
@@ -66,7 +55,7 @@ test("long turn details keep both actions visible and restore focus", async ({ p
 	await expect.poll(() => header.evaluate((element) => element.scrollTop)).toBeGreaterThan(scrollBefore);
 	await expect(cancel).toBeInViewport();
 	await expect(confirm).toBeInViewport();
-	const goal = dialog.getByText("Long goal ".repeat(100).trim(), { exact: true });
+	const goal = dialog.getByText("Maple goal ".repeat(100).trim(), { exact: true });
 	await expect(goal).toHaveCSS("-webkit-line-clamp", "3");
 	await expect.poll(() => goal.evaluate((element) => element.scrollHeight > element.clientHeight)).toBe(true);
 	await expect(dialog.getByText(branch, { exact: true })).toBeVisible();
