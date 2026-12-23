@@ -83,6 +83,9 @@ type Store interface {
 	ListActiveReviewRunsBySession(ctx stdctx.Context, id domain.SessionID) ([]domain.ReviewRun, error)
 	ListActiveReviewRuns(ctx stdctx.Context) ([]domain.ReviewRun, error)
 	ListRecoverableChatReviews(ctx stdctx.Context) ([]domain.Review, error)
+	// ReviewPassLastActivity is the newest stored sign of a Chat reviewer working
+	// on the turn that answers clientMessageID, and zero when there is none.
+	ReviewPassLastActivity(ctx stdctx.Context, reviewID, clientMessageID string) (time.Time, error)
 	RecordReviewChatControllerError(ctx stdctx.Context, id, message string, now time.Time) (bool, error)
 }
 
@@ -661,7 +664,13 @@ func (e *Engine) TriggerWithOptions(ctx stdctx.Context, workerID domain.SessionI
 	}
 	var pendingSupersedes []staleSupersede
 	var restarted []domain.ReviewRun
+	// One batch for this trigger's new and restarted passes. A Chat reviewer
+	// ignores a message it already has, so a restarted pass sent under its old
+	// batch would never reach it.
 	batchID := ""
+	if len(due) > 0 {
+		batchID = e.newID()
+	}
 	for _, reviewState := range due {
 		if replaceSurface {
 			pendingSupersedes = append(pendingSupersedes, staleSupersede{prURL: reviewState.PRURL, targetSHA: reviewState.TargetSHA})
@@ -671,9 +680,6 @@ func (e *Engine) TriggerWithOptions(ctx stdctx.Context, workerID domain.SessionI
 			}
 		} else if err := e.supersedeOlderRuns(ctx, workerID, reviewState.PRURL, reviewState.TargetSHA); err != nil {
 			return TriggerResult{}, err
-		}
-		if batchID == "" {
-			batchID = e.newID()
 		}
 		run := domain.ReviewRun{
 			ID:                 e.newID(),
@@ -792,7 +798,12 @@ func (e *Engine) TriggerWithOptions(ctx stdctx.Context, workerID domain.SessionI
 		return failRunsWithContext(rollbackCtx, domain.ReviewFailureLaunchFailed, cause)
 	}
 
-	queueRuns := append([]domain.ReviewRun{}, restarted...)
+	// restarted keeps each pass as it was, for a rollback.
+	queueRuns := make([]domain.ReviewRun, 0, len(restarted)+len(created))
+	for _, run := range restarted {
+		run.BatchID = batchID
+		queueRuns = append(queueRuns, run)
+	}
 	queueRuns = append(queueRuns, created...)
 	queue := reviewQueue(queueRuns, prs)
 	launchRun := queueRuns[0]
@@ -836,7 +847,7 @@ func (e *Engine) TriggerWithOptions(ctx stdctx.Context, workerID domain.SessionI
 		}
 		// A restarted pass is now waiting on the replacement launch, so a hung
 		// launch is bounded by LaunchTimeout like a new one.
-		if err := e.markRunsRelaunching(ctx, restarted, launchID, config.Model); err != nil {
+		if err := e.markRunsRelaunching(ctx, restarted, launchID, batchID, config.Model); err != nil {
 			return TriggerResult{}, rollbackReplacement(err)
 		}
 		var checkoutRunID string
@@ -1880,6 +1891,9 @@ func (e *Engine) listLocked(ctx stdctx.Context, worker domain.SessionRecord, sel
 				}
 			}
 		}
+	}
+	if err := e.observeLastActivity(ctx, reviewRows, runs); err != nil {
+		return SessionReviews{}, err
 	}
 	return SessionReviews{
 		AutoReviewPending:     pending,

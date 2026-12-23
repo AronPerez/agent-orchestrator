@@ -50,6 +50,7 @@ const waiting: DecisionCall = {
 };
 const saved: DecisionCall = { ...waiting, state: "in_progress", stateLabel: "In progress", choice: "option", option: 2, chosenLabel: "After ten minutes", delivery: "pending", answeredAt: "2026-11-18T10:00:00Z", standingEntryId: "dent_1" };
 const PENDING = "Delivery to Quill on Workbench is pending.";
+const finished: DecisionCall = { ...saved, state: "done", stateLabel: "Done", outcome: "The dome closed on time", outcomeAt: "2026-11-18T11:00:00Z" };
 const requester = (isTerminated: boolean, status = "idle", activity?: { state: string }, host = "local"): DecisionMachine => ({ kind: "ready", host, workspaces: [{ id: "night-dome", sessions: [{ id: "w-1", isTerminated, status, activity }] }] });
 
 function serve(calls: DecisionCall[], sync: Partial<DecisionSyncStatus> = {}, syncState?: "loading" | "error", boardState?: "loading" | "error") {
@@ -81,6 +82,20 @@ const card = () => screen.findByRole("region", { name: "Answer saved" });
 const noCard = () => expect(screen.queryByText("Answer saved")).not.toBeInTheDocument();
 const options = () => screen.queryByRole("list", { name: "Options" });
 const settle = (ms: number) => act(async () => { await new Promise((done) => setTimeout(done, ms)); });
+
+/** A second machine with the call's machine name, so synced data shows on screen: the call's machine id appears. */
+const sameName = (machineLabel: string) => ({ origins: [{ hostId: "h_c", machineLabel }] as DecisionSyncStatus["origins"] });
+
+/** The card holds these lines and no delivery line, empty or not; the explanation and outcome follow it. */
+function expectNoDeliveryLine(shown: HTMLElement, lines: string[]) {
+	expect(within(shown).getByRole("heading", { name: "Answer saved" })).toBeInTheDocument();
+	expect(shown.querySelector("[data-decision-receipt]")).not.toBeInTheDocument();
+	expect([...shown.querySelectorAll("p")].map((line) => line.textContent)).toEqual(lines);
+	const explanation = screen.getByText(waiting.context);
+	const outcome = screen.getByRole("region", { name: "Outcome" });
+	expect(shown.compareDocumentPosition(explanation) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+	expect(explanation.compareDocumentPosition(outcome) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+}
 
 async function send(choice: string, next: DecisionCall, others: DecisionCall[] = []) {
 	await userEvent.click(await screen.findByRole("button", { name: `Review ${choice}` }));
@@ -122,10 +137,13 @@ describe("the Answer saved card", () => {
 		["remote without a session", { hostId: "h_remote", delivery: "no_session" }, "No session to carry this out"],
 	] as const)("preserves %s while the board is unavailable", async (_label, delivery, expected) => {
 		sessionMachine.current = { kind: "checking" };
-		serve([{ ...saved, ...delivery }], {}, undefined, "error");
+		serve([{ ...saved, ...delivery }], sameName("Workbench"), undefined, "error");
 		callView();
 		const shown = await card();
-		expect(shown.querySelector("[data-decision-receipt]")).toHaveTextContent(expected);
+		await screen.findByText(delivery.hostId);
+		const line = shown.querySelector("[data-decision-receipt]");
+		expect(line).toHaveTextContent(new RegExp(`^${expected}$`));
+		expect(line).not.toHaveTextContent(/waiting for|last heard/);
 	});
 
 	it("warns when the requesting agent has exited", async () => {
@@ -197,7 +215,8 @@ describe("the Answer saved card", () => {
 		["not delivered while the requester is gone", {}, { kind: "ready", host: "local", workspaces: [{ id: "night-dome", sessions: [] }] }, "Not delivered yet"],
 		["not delivered while the requester's agent has exited", {}, requester(false, "exited"), "Not delivered yet", true],
 		["not delivered while the requester's activity has exited despite a working status", {}, requester(false, "working", { state: "exited" }), "Not delivered yet", true],
-		["not delivered after the question is finished", { state: "done", outcome: "Finished" }, requester(false, "exited"), "Not delivered yet"],
+		["already delivered when the question is finished", { state: "done", outcome: "Finished", delivery: "sent", deliveredToName: "Quill" }, requester(false), "Sent to Quill"],
+		["without a session when the question is finished", { state: "done", outcome: "Finished", delivery: "no_session" }, requester(true), "No session to carry this out"],
 		["not delivered after an outcome is recorded", { outcome: "Finished" }, requester(false, "exited"), "Not delivered yet"],
 		["not delivered after the question is retired", { retired: true }, requester(false, "exited"), "Not delivered yet"],
 		["not delivered when an exited agent's session has ended", {}, requester(true, "exited"), "Not delivered yet"],
@@ -254,6 +273,38 @@ describe("the Answer saved card", () => {
 		await view.refresh();
 		expect(within(await card()).getByText("Sent to Quill")).toBeInTheDocument();
 		expect(screen.queryByText(PENDING)).not.toBeInTheDocument();
+	});
+
+	it.each<[string, Partial<DecisionCall>, DecisionMachine]>([
+		["its requester is running", {}, requester(false)],
+		["its requester has stopped", {}, requester(true)],
+		["another machine had to deliver it", { hostId: "h_b", machineLabel: "Field desk" }, requester(false, "idle", undefined, "h_b")],
+		["the reviewed result had changed", { delivery: "outdated" }, requester(false)],
+	])("leaves the delivery line out of a finished question when %s", async (_why, change, machine) => {
+		sessionMachine.current = machine;
+		const call: DecisionCall = { ...finished, note: "Only for the north dome", ...change };
+		serve([call], sameName(call.machineLabel!));
+		callView();
+		await screen.findByText(call.hostId!);
+		expectNoDeliveryLine(await card(), ["After ten minutes", "Only for the north dome"]);
+	});
+
+	it("drops the line when a question whose answer reply was lost is finished", async () => {
+		serve([waiting]);
+		const view = callView();
+		await userEvent.click(await screen.findByRole("button", { name: "Review After ten minutes" }));
+		postMock.mockRejectedValue(new Error("connection reset"));
+		getMock.mockRejectedValue(new Error("offline"));
+		await userEvent.click(screen.getByRole("button", { name: "Send to Quill" }));
+		await screen.findByText("Your answer may have been recorded. Check again before sending it.");
+		serve([saved]);
+		await view.refresh();
+		expect(within(await card()).getByText(PENDING)).toBeInTheDocument();
+		serve([finished]);
+		await view.refresh();
+		await screen.findByRole("region", { name: "Outcome" });
+		expectNoDeliveryLine(await card(), ["After ten minutes"]);
+		expect(postMock).toHaveBeenCalledTimes(1);
 	});
 
 	it("shows a note under the chosen answer", async () => {

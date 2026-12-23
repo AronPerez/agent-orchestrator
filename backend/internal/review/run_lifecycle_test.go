@@ -257,6 +257,64 @@ func TestRunLifecycleNeverFailsARunOnAProbeError(t *testing.T) {
 	wantRun(t, s.run(t, run.ID), domain.ReviewRunFailed, domain.ReviewFailureTimedOut)
 }
 
+// A Chat reviewer reports no activity to the engine, so only max_duration
+// bounds one that hangs.
+func TestRunLifecycleEndsAHungChatReviewAtMaxDuration(t *testing.T) {
+	launcher := &fakeLauncher{interfaceMode: domain.ReviewerInterfaceChat, handle: "review-chat:reviewer", alive: true}
+	s := newLifecycleEngine(t, launcher)
+	run := s.trigger(t)
+	s.wait(t, DefaultRunLifecycleConfig().MaxDuration-time.Second)
+	wantRun(t, s.run(t, run.ID), domain.ReviewRunRunning, "")
+	if launcher.cancelled {
+		t.Fatal("reviewer interrupted before max_duration")
+	}
+	s.wait(t, time.Second)
+	wantRun(t, s.run(t, run.ID), domain.ReviewRunFailed, domain.ReviewFailureTimedOut)
+	if !launcher.cancelled {
+		t.Fatal("timed out reviewer was not interrupted")
+	}
+}
+
+// A terminal reviewer's running pass carries the launch's latest real signal:
+// not the time of a list, another launch's signal, or a state the daemon only
+// read off the review row after a restart.
+func TestListShowsATerminalReviewersLastSignal(t *testing.T) {
+	launcher := &fakeLauncher{handle: "review-mer-1", alive: true}
+	s := newLifecycleEngine(t, launcher)
+	run := s.run(t, s.trigger(t).ID)
+
+	want := func(when string, at *time.Time) {
+		t.Helper()
+		res, err := s.List(context.Background(), s.worker.ID)
+		if err != nil {
+			t.Fatalf("%s: List: %v", when, err)
+		}
+		if len(res.Runs) != 1 || len(res.Reviews) != 1 || res.Reviews[0].LatestRun == nil {
+			t.Fatalf("%s: listed = %+v", when, res)
+		}
+		for _, got := range []*time.Time{res.Runs[0].LastActivityAt, res.Reviews[0].LatestRun.LastActivityAt} {
+			if (got == nil) != (at == nil) || (got != nil && !got.Equal(*at)) {
+				t.Fatalf("%s: last activity = %v, want %v", when, got, at)
+			}
+		}
+	}
+
+	want("before any signal", nil)
+	s.advance(time.Second)
+	s.observe(t, "earlier-launch", domain.ActivityActive)
+	want("after another launch's signal", nil)
+
+	s.advance(time.Second)
+	s.observe(t, run.LaunchID, domain.ActivityIdle)
+	signalled := *s.now
+	s.advance(time.Second)
+	want("on a later list", &signalled)
+
+	s.restart(t, launcher, RunLifecycleConfig{})
+	wantRun(t, s.run(t, run.ID), domain.ReviewRunRunning, "")
+	want("after a restart", nil)
+}
+
 // §8.3 (#5948): the reaper's boot pass keeps a reviewer whose exact launch is
 // still alive; every other active run fails and its orphaned reviewer is
 // destroyed. A run that never reached a reviewer always fails.

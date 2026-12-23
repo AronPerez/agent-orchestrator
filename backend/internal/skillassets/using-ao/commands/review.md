@@ -58,7 +58,16 @@ ao review ls [worker-session-id] [flags]
 `--json` prints `{reviewerHandleId, reviews[]}`. Each review has `prUrl`,
 `prNumber`, `status` and `latestRun` (`status`, `verdict` (`approved` or
 `changes_requested`, or empty while the run is still going or when it
-failed, was cancelled or was superseded), `body`, `failureReason`).
+failed, was cancelled or was superseded), `body`, `failureReason`,
+`lastActivityAt`).
+
+For a running pass the text output ends with
+`#<pr>: review run <run-id> last activity: <UTC time>`, or `unavailable` when
+nothing was observed. It is when the reviewer was last seen working, not a
+verdict that it is stuck. A Chat reviewer's time is read from its
+conversation; a terminal reviewer's comes from its activity signals, so it is
+`unavailable` after a daemon restart. A Chat review that waits behind another
+one also shows `unavailable` until its turn starts.
 
 **Example:**
 

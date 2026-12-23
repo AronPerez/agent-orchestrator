@@ -102,6 +102,7 @@ UPDATE review_run SET
     failure_reason = COALESCE(NULLIF(CAST(sqlc.arg(failure_reason) AS TEXT), ''), failure_reason),
     cancelled_by = COALESCE(NULLIF(CAST(sqlc.arg(cancelled_by) AS TEXT), ''), cancelled_by),
     launch_id = COALESCE(NULLIF(CAST(sqlc.arg(launch_id) AS TEXT), ''), launch_id),
+    batch_id = COALESCE(NULLIF(CAST(sqlc.arg(batch_id) AS TEXT), ''), batch_id),
     launching_at = COALESCE(sqlc.narg(launching_at), launching_at),
     started_at = COALESCE(sqlc.narg(started_at), started_at),
     first_activity_at = CASE WHEN CAST(sqlc.arg(clear_first_activity) AS BOOLEAN) THEN NULL ELSE COALESCE(sqlc.narg(first_activity_at), first_activity_at) END,
@@ -363,6 +364,47 @@ WHERE status IN ('launching', 'running') AND batch_id != ''
       AND message.role = 'user' AND message.origin = 'daemon'
       AND message.client_message_id = 'review-batch:' || review_run.batch_id
   );
+
+-- name: SelectReviewPassTurn :one
+-- The reviewer Chat turn doing a pass's task, following a task that was batched
+-- into another turn. A turn on another branch, or one an earlier controller
+-- left settled, is not the pass's work.
+SELECT work.id, work.conversation_id, work.branch_id, work.provider_turn_id, work.requested_at
+FROM conversations
+JOIN review ON review.id = conversations.review_id
+JOIN conversation_messages AS message ON message.conversation_id = conversations.id
+    AND message.client_message_id = sqlc.arg(client_message_id)
+JOIN conversation_turns AS sent ON sent.id = message.turn_id
+JOIN conversation_turns AS work ON work.id = COALESCE(sent.promoted_to_turn_id, sent.id)
+WHERE conversations.review_id = CAST(sqlc.arg(review_id) AS TEXT)
+  AND review.interface_mode = 'chat'
+  AND work.handled_by_review_id = review.id
+  AND work.branch_id = conversations.active_branch_id
+  AND (work.state = 'running' OR work.controller_generation = review.controller_generation)
+LIMIT 1;
+
+-- name: SelectReviewPassReplyTime :one
+SELECT updated_at FROM conversation_messages
+WHERE turn_id = CAST(sqlc.arg(turn_id) AS TEXT) AND conversation_id = sqlc.arg(conversation_id) AND role = 'assistant'
+ORDER BY updated_at DESC LIMIT 1;
+
+-- name: SelectReviewPassActivityTime :one
+SELECT updated_at FROM conversation_activities
+WHERE turn_id = CAST(sqlc.arg(turn_id) AS TEXT) AND conversation_id = sqlc.arg(conversation_id)
+ORDER BY updated_at DESC LIMIT 1;
+
+-- name: SelectReviewPassProviderEventTime :one
+-- The newest event of the turn; message.user.completed is the provider echoing
+-- the task back. The backwards scan also stops at the first event received
+-- before the turn was requested, which the caller discards, so a turn with no
+-- event yet does not read the conversation's whole archive.
+-- Both times are the daemon's clock: stepped back mid-turn, it can hide events.
+SELECT event.received_at FROM conversation_provider_events AS event
+WHERE event.conversation_id = sqlc.arg(conversation_id) AND event.branch_id = sqlc.arg(branch_id)
+  AND (event.received_at < (SELECT requested_at FROM conversation_turns WHERE conversation_turns.id = sqlc.arg(turn_id))
+    OR (event.method != 'message.user.completed'
+      AND json_extract(event.payload_json, '$.providerTurnId') = CAST(sqlc.arg(provider_turn_id) AS TEXT)))
+ORDER BY event.id DESC LIMIT 1;
 
 -- name: ArchiveReviewsBySession :exec
 UPDATE review SET is_archived = TRUE, reviewer_handle_id = '', reviewer_launch_id = '',
