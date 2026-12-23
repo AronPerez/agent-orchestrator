@@ -929,6 +929,7 @@ var _ sessionmanager.ChatUpdateHibernator = chatLauncher{}
 var _ sessionmanager.ChatLaunchRestarter = chatLauncher{}
 var _ sessionmanager.ChatUsageLimitMover = chatLauncher{}
 var _ sessionmanager.ChatSettler = chatLauncher{}
+var _ sessionmanager.ChatDeliveryConfirmer = chatLauncher{}
 var _ interface {
 	RunBackgroundTask(context.Context, domain.AgentHarness, ports.ChatStartConfig, string, ...ports.ChatContent) (string, error)
 	ArmChatHandoff(context.Context, domain.SessionID, domain.SessionInterfaceTransitionPolicy) error
@@ -1034,6 +1035,10 @@ func (c chatLauncher) StartChatTurn(ctx context.Context, id domain.SessionID, te
 
 func (c chatLauncher) RelaySessionChatTurn(ctx context.Context, id domain.SessionID, text, clientMessageID string, options ports.MessageDeliveryOptions) (string, error) {
 	return c.svc.RelaySessionChatTurn(ctx, id, text, clientMessageID, options)
+}
+
+func (c chatLauncher) ConfirmSessionChatTurn(ctx context.Context, id domain.SessionID, text, clientMessageID string, options ports.MessageDeliveryOptions) (bool, error) {
+	return c.svc.ConfirmSessionChatTurn(ctx, id, text, clientMessageID, options)
 }
 
 func (c chatLauncher) SendIfIdle(ctx context.Context, id domain.SessionID, msg ports.ChatUserMessage) (bool, error) {

@@ -119,7 +119,7 @@ func (m decisionMessenger) heldByOperation(ctx context.Context, id domain.Sessio
 	return operations.DecisionAnswerUnsent(lookup, id, message, deliveryID)
 }
 
-// Not named ConfirmSessionChatTurn: that would also turn on semantic delivery confirmation.
+// Not ConfirmSessionChatTurn: a decision answer is recorded as authored by the person.
 func (c chatLauncher) DecisionAnswerReceipt(ctx context.Context, id domain.SessionID, message, clientMessageID string) (bool, error) {
 	return c.svc.ConfirmSessionChatTurn(ctx, id, message, clientMessageID, ports.MessageDeliveryOptions{AuthoredByUser: true})
 }
