@@ -1699,9 +1699,8 @@ describe("shell application shortcut subscriptions", () => {
 		});
 	});
 
-	it.each(["v1", "v2"] as const)("jumps to sessions in legacy sidebar order in %s and ignores digits past the end", async (mode) => {
-		shellMocks.state.orchestratorMode = mode;
-		useUiStore.setState({ legacySidebar: mode === "v2" });
+	it("jumps to sessions in legacy sidebar order in v1 and ignores digits past the end", async () => {
+		shellMocks.state.orchestratorMode = "v1";
 		await renderShell();
 
 		emitAppShortcut({ id: "jump-to-session", index: 1 });

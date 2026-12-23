@@ -1954,7 +1954,8 @@ describe("ChatWorkspace timeline", () => {
 		expect(screen.getByLabelText("Chat")).toHaveAttribute("data-session-role", "worker");
 		expect(screen.getByLabelText("Chat")).toHaveClass("min-w-0", "w-full", "overflow-hidden");
 		expect(screen.getByTestId("session-workspace-topbar")).toBeInTheDocument();
-		expect(screen.getByTestId("session-terminal-region")).toHaveStyle({ width: "100%" });
+		expect(screen.getByTestId("session-terminal-region")).toHaveClass("w-(--terminal-region-width)");
+		expect(screen.getByTestId("session-terminal-region")).toHaveStyle({ "--terminal-region-width": "100%" });
 		const workerTab = screen.getByRole("tab", { name: "Reviewer chat · Codex · Working" });
 		expect(workerTab).toHaveTextContent(chatSession.title);
 		expect(workerTab).not.toHaveTextContent("Codex");

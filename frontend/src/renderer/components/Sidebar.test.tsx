@@ -2377,6 +2377,7 @@ describe("Sidebar", () => {
 		};
 		renderSidebar({ workspaces: [sessionsOnly], expandedProjectIds: ["proj-1"] });
 		fireEvent.contextMenu(document.querySelector('[data-project-id="proj-1"] [data-project-label]')!);
+		await openOrganize();
 		await userEvent.click(await screen.findByRole("menuitem", { name: "Leave project" }));
 		expect(useUiStore.getState().leaveShareTarget).toEqual({ kind: "project", orgId: "org-elsewhere", projectId: "proj-1", name: "Project One" });
 	});
@@ -2422,7 +2423,8 @@ describe("Sidebar", () => {
 		useUiStore.setState({ leaveShareTarget: null });
 		renderSidebar({ workspaces: [viaProject], expandedProjectIds: ["proj-1"] });
 		fireEvent.contextMenu(screen.getByRole("treeitem", { name: "Open fix login" }));
-		expect(screen.queryByRole("menuitem", { name: "Leave session" })).toBeNull();
+		await userEvent.click(await screen.findByRole("menuitem", { name: "Leave session" }));
+		expect(useUiStore.getState().leaveShareTarget).toMatchObject({ kind: "session", sessionId: session.id, projectId: "proj-1" });
 	});
 
 	it("keeps the owner's project actions on a project of their own", () => {

@@ -102,7 +102,8 @@ describe("SessionTabsTopbar", () => {
 		expect(container.firstElementChild).toHaveClass("h-toolbar", "bg-sidebar");
 		const region = screen.getByTestId("session-terminal-region");
 		expect(region).toHaveClass("session-topbar-titlebar-clearance-mac");
-		expect(region).toHaveStyle({ width: "320px" });
+		expect(region).toHaveClass("w-(--terminal-region-width)");
+		expect(region).toHaveStyle({ "--terminal-region-width": "320px" });
 		expect(screen.getByTestId("session-action-region")).toHaveClass("session-topbar-actions");
 		expect(within(region).getByRole("tablist")).toBeInTheDocument();
 	});
