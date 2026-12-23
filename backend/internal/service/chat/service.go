@@ -3471,6 +3471,9 @@ func (s *Service) SetConfigOption(
 			settings.ReasoningEffort = ""
 		}
 	}
+	if !picksModelOrEffort(options, configID) {
+		settings.ReasoningEffort = previous.ReasoningEffort
+	}
 	if isOpenCodeHarness(record.Harness) && configID == "mode" {
 		for _, option := range options {
 			if option.ID == "mode" {
@@ -3534,6 +3537,17 @@ func restoreOpenCodeMode(ctx context.Context, conv ports.ChatConversation, mode 
 		}
 	}
 	return errors.Errorf("restore OpenCode mode %q: provider did not confirm selected mode", mode)
+}
+
+// picksModelOrEffort reports whether a pick may replace the saved effort; the agent can be running another one.
+func picksModelOrEffort(options []ports.ChatConfigOption, configID string) bool {
+	switch configID {
+	case "model", "effort", "reasoning_effort", "reasoning", "thought_level", "thinking_level":
+		return true
+	}
+	return slices.ContainsFunc(options, func(option ports.ChatConfigOption) bool {
+		return option.ID == configID && (option.Category == "model" || option.Category == "thought_level")
+	})
 }
 
 // explicitModeApproval applies a mode the user picked through the config-option

@@ -810,7 +810,11 @@ func (c *conversation) SendTurn(ctx context.Context, msg ports.ChatUserMessage) 
 	if err := c.checkModelSwitch(ctx, msg.Settings.Model); err != nil {
 		return ports.ChatTurnRef{}, c.providerSessionLost(c.plainRefusal(msg.Settings, err))
 	}
-	if err := c.applyTurnSettings(ctx, msg.Settings); err != nil {
+	offered := c.configOptionsSnapshot()
+	err = c.applyTurnSettings(ctx, msg.Settings)
+	// A refused message can still have switched the model first.
+	c.announceConfigOptionsSince(offered)
+	if err != nil {
 		return ports.ChatTurnRef{}, c.providerSessionLost(c.plainRefusal(msg.Settings, err))
 	}
 	c.mu.Lock()
