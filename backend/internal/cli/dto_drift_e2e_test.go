@@ -142,6 +142,10 @@ func (f *fakeProjectManager) Get(_ context.Context, id domain.ProjectID) (projec
 	return projectsvc.GetResult{Status: "ok", Project: &project}, nil
 }
 
+func (f *fakeProjectManager) LaunchEnv(context.Context, domain.ProjectID) (map[string]string, error) {
+	return nil, nil
+}
+
 func (f *fakeProjectManager) Add(_ context.Context, in projectsvc.AddInput) (projectsvc.Project, error) {
 	f.added = in
 	id := domain.ProjectID("demo")

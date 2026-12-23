@@ -37,6 +37,7 @@ type Manager interface {
 
 	// Get returns one project, discriminating ok vs degraded via GetResult.
 	Get(ctx context.Context, id domain.ProjectID) (GetResult, error)
+	LaunchEnv(ctx context.Context, id domain.ProjectID) (map[string]string, error)
 
 	// Add registers a new project from a git repository path.
 	Add(ctx context.Context, in AddInput) (Project, error)
@@ -280,6 +281,21 @@ func (m *Service) Get(ctx context.Context, id domain.ProjectID) (GetResult, erro
 	canonical := m.canonicalGitHubRepo(ctx, p.Repo)
 	p.CanonicalRepo, p.CanonicalRepoID, p.CanonicalOwnerAvatarURL = canonical.FullName, canonical.ID, canonical.OwnerAvatarURL
 	return GetResult{Status: "ok", Project: &p}, nil
+}
+
+// LaunchEnv returns the configured environment for process launch.
+func (m *Service) LaunchEnv(ctx context.Context, id domain.ProjectID) (map[string]string, error) {
+	if err := validateProjectID(id); err != nil {
+		return nil, err
+	}
+	row, ok, err := m.store.GetProject(ctx, string(id))
+	if err != nil {
+		return nil, apierr.Internal("PROJECT_LOAD_FAILED", "Failed to load project")
+	}
+	if !ok || !row.ArchivedAt.IsZero() {
+		return nil, apierr.NotFound("PROJECT_NOT_FOUND", "Unknown project")
+	}
+	return row.Config.Env, nil
 }
 
 // WarmCanonicalRepos resolves every github.com project origin so the first
@@ -967,6 +983,10 @@ func (m *Service) UpdateSettings(ctx context.Context, id domain.ProjectID, in Up
 	if !ok || !row.ArchivedAt.IsZero() {
 		return Project{}, apierr.NotFound("PROJECT_NOT_FOUND", "Unknown project")
 	}
+	in.Config.Env, in.BaseRevision, err = preserveProjectEnv(in.Config.Env, row, in.ReplaceEnv, in.RenameEnv, in.BaseRevision)
+	if err != nil {
+		return Project{}, err
+	}
 	if utf8.RuneCountInString(inDisplayName) > maxDisplayNameLen && inDisplayName != strings.TrimSpace(projectDisplayName(row)) {
 		return Project{}, apierr.Invalid("DISPLAY_NAME_TOO_LONG", fmt.Sprintf("Display name must be %d characters or fewer", maxDisplayNameLen), nil)
 	}
@@ -1020,6 +1040,10 @@ func (m *Service) SetConfig(ctx context.Context, id domain.ProjectID, in SetConf
 	if !ok || !row.ArchivedAt.IsZero() {
 		return Project{}, apierr.NotFound("PROJECT_NOT_FOUND", "Unknown project")
 	}
+	in.Config.Env, in.BaseRevision, err = preserveProjectEnv(in.Config.Env, row, in.ReplaceEnv, in.RenameEnv, in.BaseRevision)
+	if err != nil {
+		return Project{}, err
+	}
 	if row.Kind.WithDefault() == domain.ProjectKindScratch {
 		if err := validateScratchProjectConfig(in.Config); err != nil {
 			return Project{}, apierr.Invalid("INVALID_PROJECT_CONFIG", err.Error(), nil)
@@ -1054,6 +1078,20 @@ func (m *Service) SetConfig(ctx context.Context, id domain.ProjectID, in SetConf
 	m.notifyCollisionRadarConfigChange(id, row.Config, fresh.Config)
 	m.refreshProjectFiles(ctx, fresh)
 	return m.projectFromRow(ctx, fresh), nil
+}
+
+func preserveProjectEnv(env map[string]string, row domain.ProjectRecord, replace []string, rename map[string]string, revision string) (map[string]string, string, error) {
+	out, preserved, err := domain.RestoreMaskedEnv(env, row.Config.Env, replace, rename)
+	if errors.Is(err, domain.ErrProjectConfigChanged) {
+		return nil, revision, apierr.Conflict("PROJECT_CONFIG_CHANGED", "The config changed since it was read; read it again and retry", nil)
+	}
+	if err != nil {
+		return nil, revision, apierr.Invalid("INVALID_PROJECT_CONFIG", "Invalid environment rename", nil)
+	}
+	if preserved && revision == "" {
+		revision = row.ConfigRevision
+	}
+	return out, revision, nil
 }
 
 func (m *Service) notifyCollisionRadarConfigChange(id domain.ProjectID, before, after domain.ProjectConfig) {
@@ -1214,6 +1252,12 @@ func projectConfigPtr(projectConfig domain.ProjectConfig) *domain.ProjectConfig 
 		return nil
 	}
 	cfg := projectConfig
+	if cfg.Env != nil {
+		cfg.Env = make(map[string]string, len(projectConfig.Env))
+		for name := range projectConfig.Env {
+			cfg.Env[name] = RedactedEnvValue
+		}
+	}
 	return &cfg
 }
 

@@ -3420,6 +3420,7 @@
 	"settings.project.environmentVariables": "Environment variables",
 	"settings.project.environmentHint": "Used by new agents, terminals, setup commands, reviewers, and previews. Running processes keep their current values; restart them to apply changes. Values are stored in local project settings without encryption. Masking only hides them on this screen. Orchestrator does not create or auto-read a .env file.",
 	"settings.project.environmentDescription": "Variables for new agents, terminals and previews. Stored without encryption.",
+	"settings.project.environmentRequiresUpdate": "Update Orchestrator on this computer before editing its environment variables.",
 	"settings.project.environmentCount_one": "{{count}} variable",
 	"settings.project.environmentCount_other": "{{count}} variables",
 	"settings.project.environmentEmptyTitle": "No variables yet",

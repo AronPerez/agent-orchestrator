@@ -42,6 +42,14 @@ func newManager(t *testing.T) project.Manager {
 	return project.New(store)
 }
 
+func assertLaunchEnvValue(t *testing.T, m project.Manager, id domain.ProjectID, name, want string) {
+	t.Helper()
+	env, err := m.LaunchEnv(context.Background(), id)
+	if err != nil || env[name] != want {
+		t.Fatal("saved value was not preserved for launch", err)
+	}
+}
+
 type failingProjectUpsertStore struct {
 	project.Store
 }
@@ -1214,7 +1222,7 @@ func TestManager_UpdateSettings(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Get: %v", err)
 	}
-	if got.Project == nil || got.Project.Name != "AO Project" || got.Project.Config == nil || got.Project.Config.Env["FOO"] != "bar" {
+	if got.Project == nil || got.Project.Name != "AO Project" || got.Project.Config == nil || got.Project.Config.Env["FOO"] != project.RedactedEnvValue {
 		t.Fatalf("Get project = %#v", got.Project)
 	}
 	if got.Project.Config.AgentRules != "Run focused tests." || got.Project.Config.OrchestratorRules != "Delegate implementation." {
@@ -2563,12 +2571,24 @@ func TestManager_SetPermissionsPreservesConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.AgentConfig.Permissions = domain.PermissionModeAuto
-	cfg.Worker.AgentConfig.Permissions = ""
-	cfg.Orchestrator.AgentConfig.Permissions = ""
-	if got.Name != "Keep name" || got.Config == nil || !reflect.DeepEqual(*got.Config, cfg) {
-		t.Fatalf("unexpected result: %#v config %#v", got, got.Config)
+	wantCfg := cfg
+	wantCfg.AgentConfig.Permissions = domain.PermissionModeAuto
+	wantCfg.Worker.AgentConfig.Permissions = ""
+	wantCfg.Orchestrator.AgentConfig.Permissions = ""
+	wantCfg.Env = map[string]string{"KEEP": project.RedactedEnvValue}
+	if got.Name != "Keep name" || got.Config == nil || !reflect.DeepEqual(*got.Config, wantCfg) {
+		t.Fatal("unexpected result after setting permissions")
 	}
+	assertLaunchEnvValue(t, m, "ao", "KEEP", "yes")
+	got, err = m.ForgetPermissions(ctx, "ao")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCfg.AgentConfig.Permissions = ""
+	if got.Name != "Keep name" || got.Config == nil || !reflect.DeepEqual(*got.Config, wantCfg) {
+		t.Fatal("unexpected result after forgetting permissions")
+	}
+	assertLaunchEnvValue(t, m, "ao", "KEEP", "yes")
 	for _, tc := range []struct {
 		id   string
 		mode domain.PermissionMode
@@ -2624,19 +2644,23 @@ func TestManager_SetInstructionsPreservesConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.AgentRules = "updated worker"
-	if got.Name != "Keep name" || got.Config == nil || !reflect.DeepEqual(*got.Config, cfg) {
-		t.Fatalf("partial worker update: %#v config %#v", got, got.Config)
+	wantCfg := cfg
+	wantCfg.AgentRules = "updated worker"
+	wantCfg.Env = map[string]string{"KEEP": project.RedactedEnvValue}
+	if got.Name != "Keep name" || got.Config == nil || !reflect.DeepEqual(*got.Config, wantCfg) {
+		t.Fatal("unexpected result after partial worker update")
 	}
+	assertLaunchEnvValue(t, m, "ao", "KEEP", "yes")
 
 	got, err = m.SetInstructions(ctx, "ao", project.SetInstructionsInput{OrchestratorRules: ptr("   ")})
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.OrchestratorRules = ""
-	if got.Config == nil || !reflect.DeepEqual(*got.Config, cfg) {
-		t.Fatalf("clear orchestrator rules: %#v config %#v", got, got.Config)
+	wantCfg.OrchestratorRules = ""
+	if got.Config == nil || !reflect.DeepEqual(*got.Config, wantCfg) {
+		t.Fatal("unexpected result after clearing orchestrator rules")
 	}
+	assertLaunchEnvValue(t, m, "ao", "KEEP", "yes")
 
 	for _, tc := range []struct {
 		id string
@@ -3079,7 +3103,7 @@ func TestSetTrackerIntakeKeepsTheOtherSettings(t *testing.T) {
 		t.Fatalf("Add: %v", err)
 	}
 	on := domain.TrackerIntakeConfig{Enabled: true, Repo: "acme/web", Assignee: "*", Label: "ao"}
-	if _, err := m.UpdateSettings(ctx, "ao", project.UpdateSettingsInput{DisplayName: "Web", Config: domain.ProjectConfig{Env: map[string]string{"FOO": "bar"}, TrackerIntake: on}}); err != nil {
+	if _, err := m.UpdateSettings(ctx, "ao", project.UpdateSettingsInput{DisplayName: "Web", Config: domain.ProjectConfig{Env: map[string]string{"FOO": "cedar-pond-8352"}, TrackerIntake: on}}); err != nil {
 		t.Fatalf("UpdateSettings: %v", err)
 	}
 
@@ -3092,9 +3116,10 @@ func TestSetTrackerIntakeKeepsTheOtherSettings(t *testing.T) {
 		t.Fatalf("TrackerIntake = %+v, %v; want %+v", got, err, off)
 	}
 	got, err := m.Get(ctx, "ao")
-	if err != nil || got.Project.Name != "Web" || got.Project.Config.Env["FOO"] != "bar" {
-		t.Fatalf("project = %+v, %v; want its name and env kept", got.Project, err)
+	if err != nil || got.Project.Name != "Web" || got.Project.Config.Env["FOO"] != project.RedactedEnvValue {
+		t.Fatal("project name or masked environment was not kept", err)
 	}
+	assertLaunchEnvValue(t, m, "ao", "FOO", "cedar-pond-8352")
 }
 
 func TestManager_AddKeepsWhitespaceAtTheEndOfAFolderName(t *testing.T) {
@@ -3137,6 +3162,94 @@ func TestManager_SetConfigRefusesAWriteFromAnOlderRead(t *testing.T) {
 	}
 	_, err = m.SetConfig(ctx, "scratch", project.SetConfigInput{Config: domain.ProjectConfig{AgentRules: "stale"}, BaseRevision: read.Project.ConfigRevision})
 	wantCode(t, err, "PROJECT_CONFIG_CHANGED")
+}
+
+func TestManager_ProjectEnvIsWriteOnly(t *testing.T) {
+	ctx := context.Background()
+	store, err := sqlitetest.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if err := store.UpsertProject(ctx, domain.ProjectRecord{
+		ID: "scratch", Path: t.TempDir(), DisplayName: "Scratch", RegisteredAt: time.Now().UTC(), Kind: domain.ProjectKindScratch,
+		Config: domain.ProjectConfig{Env: map[string]string{"KEEP": "violet-orchard-7341", "REMOVE": "distant-fern-3829"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	m := project.New(store)
+	read, err := m.Get(ctx, "scratch")
+	if err != nil || read.Project == nil || read.Project.Config == nil || read.Project.Config.Env["KEEP"] != project.RedactedEnvValue || read.Project.Config.Env["REMOVE"] != project.RedactedEnvValue {
+		t.Fatal("project read did not retain names with fixed placeholders")
+	}
+	cfg := *read.Project.Config
+	delete(cfg.Env, "REMOVE")
+	cfg.Env["NEW"] = "paper-lantern-9176"
+	updated, err := m.UpdateSettings(ctx, "scratch", project.UpdateSettingsInput{DisplayName: "Scratch", Config: cfg})
+	if err != nil || updated.Config == nil || updated.Config.Env["KEEP"] != project.RedactedEnvValue || updated.Config.Env["NEW"] != project.RedactedEnvValue {
+		t.Fatal("settings response did not retain masked names")
+	}
+	env, err := m.LaunchEnv(ctx, "scratch")
+	if err != nil || env["KEEP"] != "violet-orchard-7341" || env["NEW"] != "paper-lantern-9176" || len(env) != 2 {
+		t.Fatal("round trip, replacement, removal or launch environment failed")
+	}
+	cfg = *updated.Config
+	cfg.Env["KEEP"] = project.RedactedEnvValue
+	updated, err = m.SetConfig(ctx, "scratch", project.SetConfigInput{Config: cfg, ReplaceEnv: []string{"KEEP"}})
+	if err != nil || updated.Config.Env["KEEP"] != project.RedactedEnvValue {
+		t.Fatal("explicit placeholder replacement failed")
+	}
+	env, err = m.LaunchEnv(ctx, "scratch")
+	if err != nil || env["KEEP"] != project.RedactedEnvValue {
+		t.Fatal("explicit replacement was not used by launch")
+	}
+	cfg = *updated.Config
+	delete(cfg.Env, "NEW")
+	cfg.Env["RENAMED"] = project.RedactedEnvValue
+	_, err = m.SetConfig(ctx, "scratch", project.SetConfigInput{Config: cfg, RenameEnv: map[string]string{"RENAMED": "NEW"}})
+	if err != nil {
+		t.Fatal("rename failed", err)
+	}
+	env, err = m.LaunchEnv(ctx, "scratch")
+	if err != nil || env["RENAMED"] != "paper-lantern-9176" || len(env) != 2 {
+		t.Fatal("rename did not retain the launch value")
+	}
+}
+
+func TestManager_ProjectEnvRejectsMissingPlaceholderSources(t *testing.T) {
+	ctx := context.Background()
+	store, err := sqlitetest.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if err := store.UpsertProject(ctx, domain.ProjectRecord{ID: "scratch", Path: t.TempDir(), DisplayName: "Scratch", RegisteredAt: time.Now().UTC(), Kind: domain.ProjectKindScratch, Config: domain.ProjectConfig{Env: map[string]string{"OTHER": "maple-hill-426"}}}); err != nil {
+		t.Fatal(err)
+	}
+	m := project.New(store)
+	read, err := m.Get(ctx, "scratch")
+	if err != nil || read.Project == nil {
+		t.Fatal("project read failed")
+	}
+	for _, staleName := range []string{"KEEP", "RENAMED"} {
+		cfg := domain.ProjectConfig{Env: map[string]string{staleName: project.RedactedEnvValue, "OTHER": "new-value"}}
+		_, err = m.UpdateSettings(ctx, "scratch", project.UpdateSettingsInput{DisplayName: "Scratch", Config: cfg, BaseRevision: read.Project.ConfigRevision})
+		wantCode(t, err, "PROJECT_CONFIG_CHANGED")
+		_, err = m.SetConfig(ctx, "scratch", project.SetConfigInput{Config: cfg, BaseRevision: read.Project.ConfigRevision})
+		wantCode(t, err, "PROJECT_CONFIG_CHANGED")
+		stored, ok, err := store.GetProject(ctx, "scratch")
+		if err != nil || !ok || len(stored.Config.Env) != 1 || stored.Config.Env["OTHER"] != "maple-hill-426" {
+			t.Fatal("orphaned placeholder changed the project environment")
+		}
+	}
+	_, err = m.SetConfig(ctx, "scratch", project.SetConfigInput{Config: domain.ProjectConfig{Env: map[string]string{"OTHER": project.RedactedEnvValue, "LITERAL": project.RedactedEnvValue}}, ReplaceEnv: []string{"OTHER", "LITERAL"}})
+	if err != nil {
+		t.Fatal("explicit literal creation and replacement failed", err)
+	}
+	stored, ok, err := store.GetProject(ctx, "scratch")
+	if err != nil || !ok || len(stored.Config.Env) != 2 || stored.Config.Env["OTHER"] != project.RedactedEnvValue || stored.Config.Env["LITERAL"] != project.RedactedEnvValue {
+		t.Fatal("explicit literal creation or replacement was not stored")
+	}
 }
 
 func TestManager_SetConfigRefusesARoutineIDAnotherProjectUses(t *testing.T) {

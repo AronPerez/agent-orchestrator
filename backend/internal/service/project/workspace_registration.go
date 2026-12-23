@@ -488,6 +488,12 @@ func workspaceReposFromRecords(parent string, records []domain.WorkspaceRepoReco
 		}
 		if !rec.Setup.IsZero() {
 			setup := rec.Setup
+			if setup.Env != nil {
+				setup.Env = make(map[string]string, len(rec.Setup.Env))
+				for name := range rec.Setup.Env {
+					setup.Env[name] = RedactedEnvValue
+				}
+			}
 			repo.Setup = &setup
 		}
 		out = append(out, repo)

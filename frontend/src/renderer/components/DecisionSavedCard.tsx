@@ -23,11 +23,11 @@ export function decisionAnswerStands(call: DecisionCall): boolean {
 
 export function savedDeliveryText(
 	call: DecisionCall,
-	{ sync, machine, recipientAlive, locale }: { sync: DecisionSyncStatus | undefined; machine: string; recipientAlive: boolean; locale: string },
+	{ sync, servingHostId, machine, recipientAlive, locale }: { sync: DecisionSyncStatus | undefined; servingHostId: string | undefined; machine: string; recipientAlive: boolean; locale: string },
 	t: TFunction,
 ): string {
 	const settled = call.delivery === "sent" || call.delivery === "no_session";
-	if (!settled && sync?.hostId && call.hostId && call.hostId !== sync.hostId) return pendingRemoteStatusText(call.hostId, sync, Date.now(), locale, t);
+	if (!settled && servingHostId && call.hostId && call.hostId !== servingHostId) return sync ? pendingRemoteStatusText(call.hostId, sync, Date.now(), locale, t) : t("decisions.card.notDeliveredWaiting", { machine });
 	if (settled || !recipientAlive) return answerDeliveryText(call, t);
 	return t("decisions.saved.deliveryPending", { session: shortSessionName(call.ownerSessionName || call.ownerSessionId), machine });
 }
@@ -37,15 +37,21 @@ function answerText(call: DecisionCall, t: TFunction): string {
 	return call.options[(call.option ?? 0) - 1]?.label ?? call.chosenLabel ?? "";
 }
 
-export function DecisionSavedCard({ call, delivery, stoppedOwner = false, takeFocus = false }: {
+export function DecisionSavedCard({ call, delivery, stoppedOwner = false, takeFocus = false, hadFocus }: {
 	call: DecisionCall;
 	delivery: string;
 	stoppedOwner?: boolean;
 	takeFocus?: boolean;
+	hadFocus?: RefObject<string | undefined>;
 }) {
 	const { t } = useTranslation();
 	const id = useId();
 	const title = useRef<HTMLHeadingElement>(null);
+	useLayoutEffect(() => {
+		const own = title.current;
+		if (hadFocus?.current === call.id && document.activeElement === document.body) own?.focus();
+		return () => { if (hadFocus) hadFocus.current = own !== null && document.activeElement === own ? call.id : undefined; };
+	}, [call.id, hadFocus]);
 	useEffect(() => {
 		if (takeFocus && (document.activeElement ?? document.body) === document.body) title.current?.focus();
 	}, [takeFocus]);

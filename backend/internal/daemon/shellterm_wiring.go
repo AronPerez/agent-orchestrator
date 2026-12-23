@@ -78,14 +78,7 @@ func (l *projectRootLocator) ProjectEnv(ctx context.Context, id domain.ProjectID
 	if l.projects == nil {
 		return nil, nil
 	}
-	res, err := l.projects.Get(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	if res.Project == nil || res.Project.Config == nil {
-		return nil, nil
-	}
-	return res.Project.Config.Env, nil
+	return l.projects.LaunchEnv(ctx, id)
 }
 
 // sessionGetter is the narrow slice of the session service the workspace

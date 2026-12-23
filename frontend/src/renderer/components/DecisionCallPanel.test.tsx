@@ -94,7 +94,12 @@ beforeEach(() => {
 });
 
 function serve(next: DecisionCall, entries: DecisionHistoryEntry[] = history) {
-	getMock.mockResolvedValue({ data: { call: next, history: entries }, response: { status: 200 } });
+	getMock.mockImplementation((path: string) => Promise.resolve({
+		data: path === "/api/v1/decisions/board" ? { calls: [], needsYouCount: 0, servingHostId: next.hostId, doneSince: "2026-11-11T12:00:00Z" }
+			: path === "/api/v1/decisions" ? { calls: [] }
+				: path === "/api/v1/decision-sync/status" ? { hostId: next.hostId, peers: [], origins: [], conflicts: [] } : { call: next, history: entries },
+		response: { status: 200 },
+	}));
 }
 
 /** History starts closed; its entries are drawn once it is opened. */
@@ -542,9 +547,11 @@ describe("DecisionCallPanel", () => {
 				ownerSessionId: "worker-gauge", ownerSessionName: "Sable", raisedAt: "2026-12-20T12:00:00Z", retired: false,
 			};
 			const saved: DecisionCall = { ...waiting, state: "in_progress", stateLabel: "In progress", choice: "option", option: 1, chosenLabel: "Each morning", delivery: "pending", standingEntryId: "answer-pressure" };
-			const serveSample = (next: DecisionCall) => getMock.mockImplementation((path: string) => Promise.resolve(path === "/api/v1/decisions"
-				? { data: { calls: [] }, response: { status: 200 } }
-				: { data: { call: next, history: [] }, response: { status: 200 } }));
+			const serveSample = (next: DecisionCall) => getMock.mockImplementation((path: string) => Promise.resolve({
+				data: path === "/api/v1/decisions/board" ? { calls: [], needsYouCount: 0, servingHostId: next.hostId, doneSince: "2026-12-13T12:00:00Z" }
+					: path === "/api/v1/decisions" ? { calls: [] } : { call: next, history: [] },
+				response: { status: 200 },
+			}));
 			serveSample(waiting);
 			postMock.mockImplementationOnce(() => { serveSample(saved); return Promise.resolve({ data: saved }); })
 				.mockResolvedValue({ error: { code: "DECISION_NOT_NEEDS_YOU", message: "Already answered" }, response: { status: 409 } });
@@ -634,10 +641,11 @@ describe("DecisionCallPanel", () => {
 
 		it("rechecks an unconfirmed reviewed answer without resending", async () => {
 			serve(needsYou);
+			const online = getMock.getMockImplementation()!;
 			renderPanel("dec_1", undefined, undefined, undefined, { reviewFirstAnswer: true });
 			await userEvent.click(await screen.findByRole("button", { name: "Review Per-tenant API keys" }));
 			postMock.mockRejectedValue(new Error("connection reset"));
-			getMock.mockRejectedValue(new Error("offline"));
+			getMock.mockImplementation((path: string) => path === "/api/v1/decisions/{id}" ? Promise.reject(new Error("offline")) : online(path));
 			await userEvent.click(screen.getByRole("button", { name: "Send answer" }));
 			await screen.findByText("Your answer may have been recorded. Check again before sending it.");
 			expect(screen.getByRole("button", { name: "Send answer" })).toBeDisabled();
@@ -1249,10 +1257,11 @@ describe("DecisionCallPanel", () => {
 		// read says what the call is now, sending again could deliver it twice.
 		it("keeps every Choose disabled after an answer it could not confirm, until the call is read again", async () => {
 			serve(needsYou);
+			const online = getMock.getMockImplementation()!;
 			renderPanel();
 			const pick = await screen.findByRole("button", { name: "Choose: Per-tenant API keys" });
 			postMock.mockRejectedValue(new Error("connection reset"));
-			getMock.mockRejectedValue(new Error("offline"));
+			getMock.mockImplementation((path: string) => path === "/api/v1/decisions/{id}" ? Promise.reject(new Error("offline")) : online(path));
 			await userEvent.click(pick);
 			expect(await screen.findByText("Your answer may have been recorded. Check again before sending it.")).toBeInTheDocument();
 			for (const button of screen.getAllByRole("button", { name: /^Choose:/ })) expect(button).toBeDisabled();

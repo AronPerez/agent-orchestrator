@@ -1,9 +1,11 @@
 package claudeacp
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -11,11 +13,14 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	acpsdk "github.com/coder/acp-go-sdk"
+	"github.com/google/uuid"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/claudecode"
 	acpdriver "github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/acp"
+	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/persistenthost"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors/errorstest"
 	"github.com/aoagents/agent-orchestrator/backend/internal/harnessendpoint"
@@ -632,7 +637,7 @@ func TestClaudeSessionModeUsesAdapterModeIDs(t *testing.T) {
 
 func TestClaudeSessionOptionsUseACPConfigIDs(t *testing.T) {
 	got := claudeSessionOptions(ports.ChatTurnSettings{Model: "sonnet", Effort: "high"})
-	want := []acpdriver.SessionOption{{ID: "model", Value: "sonnet"}, {ID: "effort", Value: "high"}}
+	want := []acpdriver.SessionOption{{ID: "model", Value: "sonnet"}, {ID: "effort", Value: "high", Optional: true}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("options = %#v, want %#v", got, want)
 	}
@@ -1014,4 +1019,238 @@ func TestClaudeSessionMetaDeniesWorkspaceEditsWithoutFileEdits(t *testing.T) {
 	if _, denied := worker["disallowedTools"]; denied {
 		t.Fatalf("worker options = %#v, want no denied tools", worker)
 	}
+}
+
+const (
+	claudeEffortFixtureEnv = "AO_TEST_CLAUDE_EFFORT_FIXTURE"
+	claudeEffortSession    = "claude-effort-fixture"
+)
+
+func TestClaudeSavedEffortTheModelLacksDoesNotStopMessages(t *testing.T) {
+	driver, ctx, dataDir := newClaudeEffortDriver(t, "serve")
+	conversation, err := driver.Start(ctx, ports.ChatStartConfig{
+		SessionID: claudeEffortSession, DataDir: dataDir, WorkspacePath: t.TempDir(), Model: "opus", Effort: "high",
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() { _ = conversation.(ports.ChatProviderTerminator).Terminate() })
+
+	for _, step := range []struct{ name, model, effort, current string }{
+		{"offered", "opus", "high", "high"},
+		{"switched to a model without effort", "haiku", "high", ""},
+		{"message after that", "haiku", "high", ""},
+		{"offered again", "opus", "high", "high"},
+		{"level the model lacks", "opus", "xhigh", "high"},
+	} {
+		deliverClaudeTurn(ctx, t, conversation, step.name, ports.ChatTurnSettings{Model: step.model, Effort: step.effort})
+		if got := claudeCurrentEffort(ctx, t, conversation); got != step.current {
+			t.Fatalf("%s: effort in use = %q, want %q", step.name, got, step.current)
+		}
+	}
+
+	options := conversation.(ports.ChatConfigOptionController)
+	pick := ports.ChatConfigOptionValue{Select: "xhigh"}
+	if _, err := options.SetConfigOption(ctx, "effort", pick); !errors.Is(err, ports.ErrChatConfigOptionInvalid) {
+		t.Fatalf("picking a level the model lacks = %v, want ErrChatConfigOptionInvalid", err)
+	}
+	if _, err := options.SetConfigOption(ctx, "model", ports.ChatConfigOptionValue{Select: "haiku"}); err != nil {
+		t.Fatalf("SetConfigOption model: %v", err)
+	}
+	pick.Select = "high"
+	if _, err := options.SetConfigOption(ctx, "effort", pick); !errors.Is(err, ports.ErrChatConfigOptionInvalid) {
+		t.Fatalf("picking effort on a model without it = %v, want ErrChatConfigOptionInvalid", err)
+	}
+}
+
+func TestClaudeResumeWithEffortTheModelLacks(t *testing.T) {
+	driver, ctx, dataDir := newClaudeEffortDriver(t, "serve")
+	conversation, err := driver.Resume(ctx, ports.ChatResumeConfig{
+		SessionID: claudeEffortSession, DataDir: dataDir, ProviderConversationID: "native-claude-session",
+		WorkspacePath: t.TempDir(), Model: "haiku", Effort: "high",
+	})
+	if err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	t.Cleanup(func() { _ = conversation.(ports.ChatProviderTerminator).Terminate() })
+	deliverClaudeTurn(ctx, t, conversation, "after resume", ports.ChatTurnSettings{Model: "haiku", Effort: "high"})
+}
+
+func TestClaudeSettingFailuresStillStopTheMessage(t *testing.T) {
+	for _, tc := range []struct {
+		name, fixture, want string
+		settings            ports.ChatTurnSettings
+	}{
+		{"refused model", "serve", `option "model"`, ports.ChatTurnSettings{Model: "sonnet"}},
+		{"refused permission mode", "serve", "session mode", ports.ChatTurnSettings{Approval: ports.PermissionModeBypassPermissions}},
+		{"effort failed for another reason", "effort-internal-error", `option "effort"`, ports.ChatTurnSettings{Effort: "high"}},
+		{"connection closed", "effort-exit", `option "effort"`, ports.ChatTurnSettings{Effort: "high"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			driver, ctx, dataDir := newClaudeEffortDriver(t, tc.fixture)
+			conversation, err := driver.Start(ctx, ports.ChatStartConfig{SessionID: claudeEffortSession, DataDir: dataDir, WorkspacePath: t.TempDir()})
+			if err != nil {
+				t.Fatalf("Start: %v", err)
+			}
+			t.Cleanup(func() { _ = conversation.(ports.ChatProviderTerminator).Terminate() })
+			_, err = conversation.SendTurn(ctx, ports.ChatUserMessage{
+				Text: "continue", ClientMessageID: uuid.NewString(), Origin: domain.MessageOriginHuman, Settings: tc.settings,
+			})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("SendTurn error = %v, want one naming %s", err, tc.want)
+			}
+		})
+	}
+}
+
+func newClaudeEffortDriver(t *testing.T, fixture string) (ports.ChatDriver, context.Context, string) {
+	t.Helper()
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AO_CLAUDE_ACP_COMMAND", executable)
+	t.Setenv(claudeEffortFixtureEnv, fixture)
+	t.Setenv("CLAUDE_MODEL_CONFIG", `{"availableModels":["opus","haiku"]}`)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	t.Cleanup(cancel)
+	dataDir := t.TempDir()
+	t.Cleanup(func() { _ = persistenthost.Shutdown(context.Background(), dataDir, claudeEffortSession) })
+	return New(quotaFixtureClaudePlugin{binary: executable}, nil, nil), ctx, dataDir
+}
+
+func deliverClaudeTurn(ctx context.Context, t *testing.T, conversation ports.ChatConversation, step string, settings ports.ChatTurnSettings) {
+	t.Helper()
+	ref, err := conversation.SendTurn(ctx, ports.ChatUserMessage{
+		Text: "continue", ClientMessageID: uuid.NewString(), Origin: domain.MessageOriginHuman, Settings: settings,
+	})
+	if err != nil {
+		t.Fatalf("%s: SendTurn: %v", step, err)
+	}
+	if err := conversation.(ports.ChatDeferredTurnStarter).StartDeferredTurn(ref.ProviderTurnID); err != nil {
+		t.Fatalf("%s: StartDeferredTurn: %v", step, err)
+	}
+	completed := false
+	for {
+		select {
+		case event, ok := <-conversation.Events():
+			if !ok {
+				t.Fatalf("%s: driver closed before turn completion", step)
+			}
+			if event.Kind == ports.ChatEventTurnCompleted {
+				if event.TurnState != domain.TurnStateCompleted {
+					t.Fatalf("%s: turn = %+v", step, event)
+				}
+				if err := conversation.(ports.ChatProviderEventAcknowledger).AcknowledgeProviderEvent(ctx, event.ProviderEventID); err != nil {
+					t.Fatalf("%s: acknowledge: %v", step, err)
+				}
+				completed = true
+			}
+			if completed && event.Kind == ports.ChatEventControllerState && event.ControllerState == ports.ChatControllerReady {
+				return
+			}
+		case <-ctx.Done():
+			t.Fatalf("%s: %v", step, ctx.Err())
+		}
+	}
+}
+
+func claudeCurrentEffort(ctx context.Context, t *testing.T, conversation ports.ChatConversation) string {
+	t.Helper()
+	options, err := conversation.(ports.ChatConfigOptionController).ListConfigOptions(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, option := range options {
+		if option.ID == "effort" {
+			return option.Current.Select
+		}
+	}
+	return ""
+}
+
+// serveClaudeEffortFixture is a child-process ACP peer whose "haiku" model has no effort option.
+func serveClaudeEffortFixture(fixture string) error {
+	scanner := bufio.NewScanner(os.Stdin)
+	encoder := json.NewEncoder(os.Stdout)
+	model, effort := "opus", "default"
+	catalog := func() []any {
+		choices := func(values ...string) []map[string]string {
+			out := make([]map[string]string, 0, len(values))
+			for _, value := range values {
+				out = append(out, map[string]string{"value": value, "name": value})
+			}
+			return out
+		}
+		options := []any{map[string]any{
+			"id": "model", "name": "Model", "category": "model", "type": "select",
+			"currentValue": model, "options": choices("opus", "haiku"),
+		}}
+		if model == "opus" {
+			options = append(options, map[string]any{
+				"id": "effort", "name": "Effort", "category": "thought_level", "type": "select",
+				"currentValue": effort, "options": choices("default", "low", "high"),
+			})
+		}
+		return options
+	}
+	for scanner.Scan() {
+		var request struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+			Params struct {
+				ConfigID string `json:"configId"`
+				Value    string `json:"value"`
+			} `json:"params"`
+		}
+		if err := json.Unmarshal(scanner.Bytes(), &request); err != nil {
+			return err
+		}
+		if len(request.ID) == 0 {
+			continue
+		}
+		var result any = map[string]any{}
+		code, refusal := -32602, ""
+		switch request.Method {
+		case "initialize":
+			result = json.RawMessage(`{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{}}}}`)
+		case "session/new", "session/resume":
+			result = map[string]any{"sessionId": "native-claude-session", "configOptions": catalog()}
+		case "session/set_mode":
+			refusal = "Invalid params: Invalid Mode"
+		case "session/set_config_option":
+			id, value := request.Params.ConfigID, request.Params.Value
+			switch {
+			case id == "effort" && fixture == "effort-exit":
+				return nil
+			case id == "effort" && fixture == "effort-internal-error":
+				code, refusal = -32603, "Internal error"
+			case id == "effort" && model != "opus":
+				refusal = "Invalid params: Unknown config option: effort"
+			case id == "effort" && value != "default" && value != "low" && value != "high":
+				refusal = fmt.Sprintf("Invalid params: Invalid value for config option effort: %s", value)
+			case id == "effort":
+				effort = value
+			case value != "opus" && value != "haiku":
+				refusal = fmt.Sprintf("Invalid params: Invalid value for config option model: %s", value)
+			default:
+				model, effort = value, "default"
+			}
+			result = map[string]any{"configOptions": catalog()}
+		case "session/prompt":
+			result = map[string]any{"stopReason": "end_turn"}
+		case "session/close":
+		default:
+			return fmt.Errorf("unexpected fixture request %q", request.Method)
+		}
+		response := map[string]any{"jsonrpc": "2.0", "id": request.ID, "result": result}
+		if refusal != "" {
+			delete(response, "result")
+			response["error"] = map[string]any{"code": code, "message": refusal}
+		}
+		if err := encoder.Encode(response); err != nil {
+			return err
+		}
+	}
+	return scanner.Err()
 }

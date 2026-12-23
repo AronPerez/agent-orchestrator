@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 )
 
 type projectAddOptions struct {
@@ -248,6 +250,7 @@ type orchestratorIdentity struct {
 type setConfigRequest struct {
 	Config       projectConfig `json:"config"`
 	BaseRevision string        `json:"baseRevision,omitempty"`
+	ReplaceEnv   []string      `json:"replaceEnv,omitempty"`
 }
 
 type projectSetConfigOptions struct {
@@ -493,11 +496,20 @@ func newConfigSetCommand(ctx *commandContext, noun, short, long string) *cobra.C
 			if opts.clear || opts.configJSON != "" {
 				err = ctx.putJSON(cmd.Context(), "projects/"+url.PathEscape(id)+"/config", setConfigRequest{Config: config}, &res)
 			} else {
+				var replaceEnv []string
+				if cmd.Flags().Changed("env") {
+					for name, value := range config.Env {
+						if value == domain.RedactedEnvValue {
+							replaceEnv = append(replaceEnv, name)
+						}
+					}
+					sort.Strings(replaceEnv)
+				}
 				res, err = ctx.editProjectConfig(cmd.Context(), id, func(cfg *projectConfig) error {
 					updated, err := buildProjectConfig(opts, cmd.Flags().Changed, func() (projectConfig, error) { return *cfg, nil }, prompt)
 					*cfg = updated
 					return err
-				})
+				}, replaceEnv...)
 			}
 			if err != nil {
 				return err
@@ -670,7 +682,7 @@ const configEditAttempts = 5
 
 // editProjectConfig reads a project's current config, applies edit, and saves
 // the whole config back only if nothing changed it in between, retrying on a fresh read.
-func (c *commandContext) editProjectConfig(ctx context.Context, id string, edit func(*projectConfig) error) (projectResult, error) {
+func (c *commandContext) editProjectConfig(ctx context.Context, id string, edit func(*projectConfig) error, replaceEnv ...string) (projectResult, error) {
 	for attempt := 1; ; attempt++ {
 		var res projectResult
 		cfg, revision, err := c.currentProjectConfigAt(ctx, id)
@@ -680,7 +692,7 @@ func (c *commandContext) editProjectConfig(ctx context.Context, id string, edit 
 		if err := edit(&cfg); err != nil {
 			return res, err
 		}
-		err = c.putJSON(ctx, "projects/"+url.PathEscape(id)+"/config", setConfigRequest{Config: cfg, BaseRevision: revision}, &res)
+		err = c.putJSON(ctx, "projects/"+url.PathEscape(id)+"/config", setConfigRequest{Config: cfg, BaseRevision: revision, ReplaceEnv: replaceEnv}, &res)
 		var apiErr apiResponseError
 		if attempt < configEditAttempts && errors.As(err, &apiErr) && apiErr.ErrorBody.Code == "PROJECT_CONFIG_CHANGED" {
 			continue

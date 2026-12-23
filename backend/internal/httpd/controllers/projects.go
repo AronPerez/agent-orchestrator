@@ -189,10 +189,10 @@ func (c *ProjectsController) list(w http.ResponseWriter, r *http.Request) {
 		projects = []projectsvc.Summary{}
 	}
 	if isAgentCoordinationRequest(r.Context()) {
-		envelope.WriteJSON(w, http.StatusOK, CoordinationListProjectsResponse{Projects: coordinationProjectSummaries(projects)})
+		envelope.WriteJSON(w, http.StatusOK, CoordinationListProjectsResponse{Projects: coordinationProjectSummaries(projects), EnvironmentValuesWriteOnly: true})
 		return
 	}
-	envelope.WriteJSON(w, http.StatusOK, ListProjectsResponse{Projects: projects})
+	envelope.WriteJSON(w, http.StatusOK, ListProjectsResponse{Projects: projects, EnvironmentValuesWriteOnly: true})
 }
 
 func coordinationProjectSummaries(projects []projectsvc.Summary) []CoordinationProjectSummary {
@@ -446,7 +446,9 @@ func (c *ProjectsController) updateRepo(w http.ResponseWriter, r *http.Request) 
 	// setup replaces the stored setup, so it is required: a body without it
 	// must not clear a saved command. {"setup":{}} is an explicit reset.
 	var body struct {
-		Setup *domain.WorkspaceRepoSetup `json:"setup"`
+		Setup      *domain.WorkspaceRepoSetup `json:"setup"`
+		ReplaceEnv []string                   `json:"replaceEnv,omitempty"`
+		RenameEnv  map[string]string          `json:"renameEnv,omitempty"`
 	}
 	if err := decodeJSONStrict(r, &body); err != nil {
 		envelope.WriteAPIError(w, r, http.StatusBadRequest, "bad_request", "INVALID_JSON", "Invalid JSON body", nil)
@@ -456,7 +458,7 @@ func (c *ProjectsController) updateRepo(w http.ResponseWriter, r *http.Request) 
 		envelope.WriteAPIError(w, r, http.StatusBadRequest, "bad_request", "REPO_SETUP_REQUIRED", "setup is required; send {\"setup\":{}} to clear it", nil)
 		return
 	}
-	in := projectsvc.UpdateRepoInput{Setup: *body.Setup}
+	in := projectsvc.UpdateRepoInput{Setup: *body.Setup, ReplaceEnv: body.ReplaceEnv, RenameEnv: body.RenameEnv}
 	p, err := c.Mgr.UpdateRepo(r.Context(), projectID(r), chi.URLParam(r, "name"), in)
 	if err != nil {
 		envelope.WriteError(w, r, err)
