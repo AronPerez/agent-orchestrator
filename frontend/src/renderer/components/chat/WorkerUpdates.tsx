@@ -59,6 +59,8 @@ const VIA_PREFIX = /^\[via ([^\]#\n]{1,60}?)(?: #[^\]\n]*)?\]\s*/;
 // The prompt AO used to send the orchestrator to name a new task, and the command it answered with.
 const TITLE_UPDATE = "AO TASK TITLE UPDATE";
 const RENAME_COMMAND = /\bao'?\s+session\s+rename\s+\S+\s+(["'])(.+?)\1/;
+// The message id `ao task start` gives the goal it sends (domain.GoalMessageIDPrefix).
+const GOAL_ID_PREFIX = "ao-task-";
 
 const STATES: Record<string, { label: string; attention?: boolean }> = {
 	needs_input: { label: "needs you", attention: true },
@@ -104,6 +106,26 @@ export function cachedBy<T>(read: (item: ConversationItem) => T): (item: Convers
 	};
 }
 
+/** A user message another session wrote, as that sender's update. */
+function sentBy(item: ConversationItem): WorkerUpdate | undefined {
+	if (item.kind !== "message" || item.role !== "user" || item.origin === "human") return undefined;
+	const prefix = SENDER_PREFIX.exec(item.text);
+	const sender = item.senderSessionId?.trim() || prefix?.[1];
+	if (!sender) return undefined;
+	return {
+		key: item.id,
+		name: item.senderDisplayName?.trim() || prefix?.[2]?.trim() || sender,
+		sessionId: sender,
+		projectId: item.senderProjectId,
+		body: stripSteerSenderPrefix(item.text, sender).trim(),
+		createdAt: item.createdAt,
+	};
+}
+
+/** A goal a session on this computer sent with `ao task start`. It is not worker traffic: it stays in the chat. */
+const goalOf = cachedBy((item): WorkerUpdate | undefined =>
+	item.kind === "message" && item.clientMessageId?.startsWith(GOAL_ID_PREFIX) ? sentBy(item) : undefined);
+
 /**
  * What a worker sent, when this item is one: a direct `ao send` (a message, or a
  * steer when it arrived mid-turn) or a batch of reports.
@@ -121,20 +143,9 @@ export const workerUpdatesOf = cachedBy((item): WorkerUpdate[] => {
 			createdAt: item.createdAt,
 		}];
 	}
-	if (item.role !== "user" || item.origin === "human") return [];
-	const prefix = SENDER_PREFIX.exec(item.text);
-	const sender = item.senderSessionId?.trim() || prefix?.[1];
-	if (sender) {
-		return [{
-			key: item.id,
-			name: item.senderDisplayName?.trim() || prefix?.[2]?.trim() || sender,
-			sessionId: sender,
-			projectId: item.senderProjectId,
-			body: stripSteerSenderPrefix(item.text, sender).trim(),
-			createdAt: item.createdAt,
-		}];
-	}
-	return parseReports(item.text, item.createdAt, item.id);
+	if (item.role !== "user" || item.origin === "human" || goalOf(item)) return [];
+	const direct = sentBy(item);
+	return direct ? [direct] : parseReports(item.text, item.createdAt, item.id);
 });
 
 /** The outside tool a message or steer came through and what it said, when no AO session sent it. */
@@ -272,8 +283,8 @@ export const WorkerUpdateIndexContext = createContext<WorkerUpdateIndex | null>(
 export function indexWorkerUpdates(items: readonly ConversationItem[]): WorkerUpdateIndex {
 	const latest = new Map<string, WorkerUpdate>();
 	for (const item of items) {
-		for (const update of [...piggybackedUpdates(item), ...workerUpdatesOf(item)]) {
-			latest.set(update.sessionId ?? update.key, update);
+		for (const update of [...piggybackedUpdates(item), ...workerUpdatesOf(item), goalOf(item)]) {
+			if (update) latest.set(update.sessionId ?? update.key, update);
 		}
 	}
 	return {
@@ -744,12 +755,14 @@ function ReportLogo({ update, covered }: { update: WorkerUpdate; covered: boolea
  * sibling worker), drawn the way the orchestrator chat draws a worker: avatar,
  * linked name and time, with what it sent open beneath at the row's indent.
  * What an outside tool relayed through AO's API (`[via Grok Bot] …`) draws the
- * same way under the tool's name, in any chat. Any other message draws as `children`.
+ * same way under the tool's name, in any chat, and so does a goal from a session
+ * this chat no longer lists, under its stored name. Any other message draws as `children`.
  */
 export function FromAgent({ item, queued, children }: { item: ConversationItem; queued?: boolean; children: ReactNode }) {
 	const { t } = useTranslation();
+	const goal = goalOf(item);
 	const updates = workerUpdatesOf(item);
-	const update = updates.length === 1 && !updates[0]!.state ? updates[0] : undefined;
+	const update = goal ?? (updates.length === 1 && !updates[0]!.state ? updates[0] : undefined);
 	const source = useWorkerSource(update?.sessionId, update?.projectId);
 	const via = relayedVia(item);
 	if (via) {
@@ -773,21 +786,21 @@ export function FromAgent({ item, queued, children }: { item: ConversationItem; 
 			</>
 		);
 	}
-	if (!update || !source) return <>{children}</>;
-	const { session, workspace } = source;
-	const name = session.kind === "orchestrator" ? t("shell.orchestrator") : session.title || update.name;
-	const href = sessionHref({ sessionId: update.sessionId, projectId: update.projectId ?? session.workspaceId });
+	if (!update || (!source && !goal)) return <>{children}</>;
+	const session = source?.session;
+	const name = session?.kind === "orchestrator" ? t("shell.orchestrator") : session?.title || update.name;
+	const href = source && sessionHref({ sessionId: update.sessionId, projectId: update.projectId ?? source.session.workspaceId });
 	const row = (
-		<SenderRow avatar={<SenderAvatar provider={session.provider} />} createdAt={update.createdAt} body={update.body}>
+		<SenderRow avatar={<SenderAvatar provider={session?.provider} />} createdAt={update.createdAt} body={update.body} queued={goal && queued}>
 			{href ? (
 				<SessionLabelLink href={href} className={cn(SENDER_NAME, "decoration-foreground/40 underline-offset-2 hover:underline")}>
 					{name}
 				</SessionLabelLink>
-			) : null}
+			) : <span className={SENDER_NAME}>{name}</span>}
 		</SenderRow>
 	);
-	return session.kind === "orchestrator" && workspace.identity && href ? (
-		<OrchestratorSender workspace={workspace} href={href} update={update}>{row}</OrchestratorSender>
+	return session?.kind === "orchestrator" && source?.workspace.identity && href ? (
+		<OrchestratorSender workspace={source.workspace} href={href} update={update}>{row}</OrchestratorSender>
 	) : row;
 }
 

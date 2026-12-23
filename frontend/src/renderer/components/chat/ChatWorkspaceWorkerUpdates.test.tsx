@@ -10,6 +10,7 @@ import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@te
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vitest";
+import codexLogo from "../../assets/agents/codex.svg";
 import { ChatWorkspace } from "./ChatWorkspace";
 import { daemonTurnIds } from "./background-turns";
 import { botChatItems } from "../../lib/bot-chat";
@@ -51,7 +52,7 @@ function reply(turnId: string, minute: number, text: string): ConversationMessag
 	};
 }
 
-function snapshot(items: ConversationItem[], turnState: "completed" | "running" = "completed"): ConversationSnapshot {
+function snapshot(items: ConversationItem[], turnState: "completed" | "running" | "queued" = "completed"): ConversationSnapshot {
 	const turnIds = [...new Set(items.map((item) => item.turnId).filter((id): id is string => Boolean(id)))];
 	return {
 		...chatFixtureEmpty,
@@ -65,7 +66,7 @@ function snapshot(items: ConversationItem[], turnState: "completed" | "running" 
 	};
 }
 
-function renderOrchestrator(items: ConversationItem[], onRollback = vi.fn(), workspaces: WorkspaceSummary[] = [], sessionRole: "orchestrator" | "worker" = "orchestrator", turnState: "completed" | "running" = "completed", onSessionLinkOpen?: (url: string) => void, subagentPanel?: SubagentPanelHost, bubbles = false) {
+function renderOrchestrator(items: ConversationItem[], onRollback = vi.fn(), workspaces: WorkspaceSummary[] = [], sessionRole: "orchestrator" | "worker" = "orchestrator", turnState: "completed" | "running" | "queued" = "completed", onSessionLinkOpen?: (url: string) => void, subagentPanel?: SubagentPanelHost, bubbles = false) {
 	const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 	queryClient.setQueryData(workspaceQueryKey, workspaces);
 	render(
@@ -1902,6 +1903,73 @@ describe("Orchestrator V2 chat", () => {
 		expect(disclosure).not.toBeNull();
 		await user.click(disclosure!);
 		expect(screen.getByText("Your follow-up fu_1 is due: check CI")).toBeInTheDocument();
+	});
+});
+
+describe("tracked goals in the orchestrator chat", () => {
+	const sender = [{
+		id: "proj", name: "proj", path: "/tmp/proj",
+		sessions: [{ id: "proj-188", workspaceId: "proj", title: "Release notes draft", provider: "codex", kind: "worker", status: "idle", prs: [] }],
+	}] as unknown as WorkspaceSummary[];
+	// What the daemon stores for `ao task start` from a session: the CLI's message id and prefix, plus the sender.
+	const goal = (turnId: string, minute: number): ConversationMessage => ({
+		...automation(turnId, minute, "[from proj-188] Refresh the pagination guide."),
+		id: `${turnId}-goal`, clientMessageId: `ao-task-${turnId}`, senderSessionId: "proj-188", senderProjectId: "proj", senderDisplayName: "Stored sender name",
+	});
+	const done = (turnId: string, minute: number) => report(turnId, minute, "[done] [Menus](ao://sessions/proj/proj-285)\nMenus render.");
+
+	it("shows a goal from a session on this computer as a plain row, not folded", () => {
+		renderOrchestrator([goal("t1", 1), reply("t1", 2, "Accepted."), done("t2", 3), reply("t2", 4, "Noted.")], vi.fn(), sender);
+
+		const row = screen.getByTestId("agent-message");
+		expect(row).toHaveTextContent("Refresh the pagination guide.");
+		expect(row).not.toHaveTextContent("[from");
+		expect(row).toHaveTextContent(/\d{1,2}:\d{2}/);
+		expect(within(row).getByRole("link", { name: "Release notes draft" })).toHaveAttribute("href", "ao://sessions/proj/proj-188");
+		expect(row.querySelector("img")).toHaveAttribute("src", codexLogo);
+		expect(screen.getByText("Accepted.")).toBeInTheDocument();
+		// The worker report after it folds as before, alone.
+		expect(screen.getByTestId("background-updates")).toHaveTextContent(/^1 background update · 1 done · /);
+	});
+
+	it("uses the stored name, without a link, when the sender session is gone", () => {
+		renderOrchestrator([goal("t1", 1), reply("t1", 2, "Accepted.")]);
+
+		const row = screen.getByTestId("agent-message");
+		expect(row).toHaveTextContent("Stored sender name");
+		expect(row).toHaveTextContent("Refresh the pagination guide.");
+		expect(within(row).queryByRole("link")).not.toBeInTheDocument();
+		expect(screen.queryByText(/Message from/)).not.toBeInTheDocument();
+		expect(screen.queryByTestId("background-updates")).not.toBeInTheDocument();
+	});
+
+	it("shows a goal that was drained into a turn behind a worker report", () => {
+		renderOrchestrator([done("t1", 1), { ...goal("t1", 2), sequence: 11 }, reply("t1", 3, "Both noted.")], vi.fn(), sender);
+
+		expect(screen.getByTestId("agent-message")).toHaveTextContent("Refresh the pagination guide.");
+		expect(screen.queryByTestId("background-updates")).not.toBeInTheDocument();
+	});
+
+	it("marks a goal that is still waiting for the orchestrator", () => {
+		renderOrchestrator([goal("t1", 1)], vi.fn(), sender, "orchestrator", "queued");
+
+		expect(screen.getByTestId("agent-message")).toHaveTextContent("Queued");
+	});
+
+	it("keeps an ordinary message from the same session folded", () => {
+		renderOrchestrator([{ ...goal("t1", 1), clientMessageId: "ao-send-1" }, reply("t1", 2, "Noted.")], vi.fn(), sender);
+
+		expect(screen.queryByTestId("agent-message")).not.toBeInTheDocument();
+		expect(screen.getByTestId("background-updates")).toHaveTextContent(/^1 background update · /);
+	});
+
+	it("counts a goal as the sender having moved on from an earlier question", () => {
+		renderOrchestrator([
+			report("t1", 1, "[needs_input] [Release notes draft](ao://sessions/proj/proj-188)\nWhich version?"), reply("t1", 2, "Noted."),
+			goal("t2", 3), reply("t2", 4, "Accepted."),
+		], vi.fn(), sender);
+
+		expect(screen.getByTestId("background-updates")).toHaveTextContent(/^1 background update · /);
 	});
 });
 
