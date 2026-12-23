@@ -161,6 +161,42 @@ test("a stack keeps its state dot when Fleet is zoomed out to tiles @T0", async 
 	expect(dotBox!.width).toBeGreaterThanOrEqual(iconBox!.width);
 });
 
+test("Fleet stylesheet draws the tree, connectors and open tray at their geometry @T0", async ({ page }) => {
+	await page.setViewportSize({ width: 1280, height: 900 });
+	await page.emulateMedia({ reducedMotion: "reduce" });
+	await installFakeAgent(page, {
+		workers: Array.from({ length: 5 }, (_, index) => ({ id: `geometry-${index}`, title: `Geometry worker ${index + 1}` })),
+	});
+	await page.goto("/#/fleet");
+	const canvas = page.getByRole("tree", { name: "Session hierarchy" });
+	await canvas.getByRole("treeitem", { name: /^\d+ Working$/ }).click();
+	const tray = canvas.locator(".fleet-canvas-tray");
+	await expect(tray).toHaveCount(1);
+	const geometry = await canvas.evaluate((surface) => {
+		const tree = surface.querySelector<HTMLElement>(".fleet-canvas-tree")!;
+		const connector = surface.querySelector<SVGSVGElement>(".fleet-canvas-connectors")!;
+		const tray = surface.querySelector<HTMLElement>(".fleet-canvas-tray")!;
+		for (const [element, properties] of [
+			[surface as HTMLElement, { "--fleet-pan-x": "67px", "--fleet-pan-y": "79px", "--fleet-zoom": "0.75" }],
+			[tree, { "--fleet-width": "640px", "--fleet-height": "480px" }],
+			[connector, { "--fleet-left": "41px", "--fleet-top": "53px" }],
+			[tray, { "--fleet-left": "83px", "--fleet-top": "97px", "--fleet-width": "211px", "--fleet-height": "143px" }],
+		] as const) for (const [name, value] of Object.entries(properties)) element.style.setProperty(name, value);
+		const origin = surface.getBoundingClientRect();
+		return [tree, connector, tray].map((element) => {
+			const rect = element.getBoundingClientRect();
+			return { x: rect.left - origin.left, y: rect.top - origin.top, width: rect.width, height: rect.height };
+		});
+	});
+	for (const [actual, expected] of [
+		[geometry[0], { x: 67, y: 79, width: 480, height: 360 }],
+		[geometry[1], { x: 67 + 0.75 * 41, y: 79 + 0.75 * 53 }],
+		[geometry[2], { x: 67 + 0.75 * 83, y: 79 + 0.75 * 97, width: 0.75 * 211, height: 0.75 * 143 }],
+	] as const) {
+		for (const [key, value] of Object.entries(expected)) expect(actual[key as keyof typeof actual]).toBeCloseTo(value, 1);
+	}
+});
+
 test("Fleet goals preserve list lines, including blank and Windows lines @T0", async ({ page }) => {
 	await installSessionGoals(page);
 	await page.goto("/#/projects/fake-proj");
