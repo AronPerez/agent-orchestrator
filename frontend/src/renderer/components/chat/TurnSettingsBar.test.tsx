@@ -2555,9 +2555,38 @@ describe("saved effort the agent does not offer", () => {
 		expect(agentPicker.current!.unavailableEffort).toBeUndefined();
 	});
 
-	it("leaves a menu built from Orchestrator's model list alone", () => {
-		const codex = { harness: "codex", configOptions: undefined, models: [{ id: "opus", displayName: "GPT", default: true, efforts: ["low"] }] };
-		expect(shown(codex).unavailableEffort).toBeUndefined();
+	const listed = (efforts?: string[]) => [{ id: "opus", displayName: "GPT", default: true, efforts }];
+
+	it("leaves Claude's menu built from Orchestrator's model list alone", () => {
+		const claude = { configOptions: undefined, models: listed(["low"]) };
+		expect(shown(claude).unavailableEffort).toBeUndefined();
 		expect(agentPicker.current!.effort).toBe("high");
+	});
+
+	it("names it for a Codex model whose own list leaves it out, and clears only the effort", () => {
+		const { onChange, onClearSavedEffort } = spies();
+		const source = shown({ harness: "codex", configOptions: [], models: listed(["low", "medium"]), onChange, onClearSavedEffort });
+		expect(source.unavailableEffort?.value).toBe("high");
+		act(() => source.unavailableEffort?.onClear());
+		expect(onClearSavedEffort).toHaveBeenCalledExactlyOnceWith({ ...saved, reasoningEffort: undefined });
+		expect(onChange).not.toHaveBeenCalled();
+	});
+
+	it.each<[string, Partial<Parameters<typeof TurnSettingsBar>[0]>]>([
+		["for a level the model lists", { models: listed(["low", "high"]) }],
+		["when the list names no levels", { models: listed([]) }],
+		["from a saved catalog, which carries no levels", { models: listed() }],
+		["for a saved model the list lacks", { settings: { ...saved, model: "custom" } }],
+		["with no effort saved", { settings: { ...saved, reasoningEffort: undefined } }],
+		["while the agent starts", { modelsLoading: true }],
+		["while the chat takes no changes", { disabled: true }],
+		["where nothing can clear it, as in a Cloud chat", { onClearSavedEffort: undefined }],
+	])("does not show it in a Codex chat %s", (_case, change) => {
+		const codex = { harness: "codex", configOptions: [], models: listed(["low"]) };
+		agentPicker.current = undefined;
+		const view = render(bar(codex));
+		expect(agentPicker.current!.unavailableEffort?.value).toBe("high");
+		view.rerender(bar({ ...codex, ...change }));
+		expect(agentPicker.current!.unavailableEffort).toBeUndefined();
 	});
 });
