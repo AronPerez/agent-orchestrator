@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { appI18n } from "../../i18n";
 import { aoBridge } from "../../lib/bridge";
+import { TYPED_NAMES } from "../../test/typed-names";
 import { CliLinkSettings } from "./CliLinkSettingsRow";
 
 vi.mock("../../lib/bridge", () => ({
@@ -120,5 +121,15 @@ describe("CliLinkSettings", () => {
 		expect(screen.getByText("~/.local/bin/ao")).toBeInTheDocument();
 		await user.click(screen.getByRole("button", { name: "Add to PATH" }));
 		expect(addToPath).toHaveBeenCalledTimes(1);
+	});
+
+	it.each(TYPED_NAMES)("shows paths holding %s as they are", async (name) => {
+		inspect.mockResolvedValue(status(
+			{ kind: "linked", target: appCli, version: "9.1.0", managed: true },
+			{ linkPath: `/opt/${name}/ao`, onPath: false, pathSetup: { file: `/home/u/${name}`, line: "", added: false } },
+		));
+		const { container } = render(<CliLinkSettings />);
+		await screen.findByRole("button", { name: "Add to PATH" });
+		expect([...container.querySelectorAll("code")].map((code) => code.textContent)).toEqual([`/opt/${name}/ao`, `/home/u/${name}`]);
 	});
 });

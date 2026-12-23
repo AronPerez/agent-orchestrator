@@ -12,6 +12,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { formatDiffSelectionMessage } from "../../../shared/diff-selection";
 import { formatFileAnnotationMessage, formatFileAnnotationMessages } from "../../../shared/file-annotations";
 import { formatArtifactBatchesWithMessage, formatArtifactCommentBatch } from "../../../shared/artifact-comment-batch";
+import { TYPED_NAMES } from "../../test/typed-names";
 import type { ConversationMessage } from "../../types/conversation";
 import { gitActionMessage, otherPRConflictMessage } from "../SessionBranchSummary";
 import { TooltipProvider } from "../ui/tooltip";
@@ -894,5 +895,16 @@ describe("AO review done notices", () => {
 		expect(failedRow).toHaveAttribute("data-verdict", "failed");
 		expect(failedRow).toHaveTextContent("Review failed on #9453");
 		expect(failedRow).toHaveTextContent("reviewer exited before submitting a result");
+	});
+});
+
+describe("an artifact's name on its comments line", () => {
+	afterEach(cleanup);
+
+	it.each(TYPED_NAMES)("shows %s as typed", (name) => {
+		draw(formatArtifactCommentBatch({ path: "docs/plan.md", name, comments: [{ place: { kind: "file" }, feedback: "Shorter." }] }), { role: "user", origin: undefined });
+		const file = screen.getByTestId("artifact-comments-line").querySelector("span.truncate span.truncate")!;
+		expect(file.textContent).toBe(name);
+		expect(file.closest("[id]")!.textContent).toBe(`1 comment on ${name}`);
 	});
 });

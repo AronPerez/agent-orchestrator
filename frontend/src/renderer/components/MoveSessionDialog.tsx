@@ -40,6 +40,7 @@ import {
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
 import { MoveCloudAccess, useMoveSignIn } from "./MoveCloudAccess";
 import { MoveIllustration } from "./MoveIllustration";
+import { VALUES_AS_TYPED } from "../lib/values-as-typed";
 
 /** The session the Move to AO Cloud dialog is open for, mounted once in the shell. */
 export function MoveSessionDialog() {
@@ -98,7 +99,7 @@ function MoveSessionDialogBody({ session, onClose }: { session: WorkspaceSession
 		: carriesTranscript ? "move.summaryNew" : "move.summaryNewNote";
 	const summary = (
 		<span data-testid="move-summary">
-			<Trans t={t} i18nKey={summaryKey} values={{ project: projectName }} components={{ project: <span className="font-medium text-settings-label" /> }} />
+			<Trans {...VALUES_AS_TYPED} t={t} i18nKey={summaryKey} values={{ project: projectName }} components={{ project: <span className="font-medium text-settings-label" /> }} />
 		</span>
 	);
 	const untracked = changes.filter((change) => change.untracked);

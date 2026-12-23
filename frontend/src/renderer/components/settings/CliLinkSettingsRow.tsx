@@ -5,6 +5,7 @@ import { aoBridge } from "../../lib/bridge";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { Button } from "../ui/button";
 import { SettingsRow } from "./SettingsRow";
+import { VALUES_AS_TYPED } from "../../lib/values-as-typed";
 
 export function CliLinkSettings() {
 	const { t } = useTranslation();
@@ -64,6 +65,7 @@ export function CliLinkSettings() {
 					<>
 						{status ? (
 							<Trans
+								{...VALUES_AS_TYPED}
 								i18nKey={blocked ? "settings.cliLink.foreign"
 									: kind === "missing" ? "settings.cliLink.missing"
 									: kind === "stale" ? "settings.cliLink.stale"

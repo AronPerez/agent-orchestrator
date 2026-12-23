@@ -61,6 +61,7 @@ import { ChatMarkdown, FileReference, SessionLabelLink, useChatBrowserOpen, useW
 import { formatMessageTimestamp, humanBubbleClass, MessageTimestamp, QueuedNote } from "./ChatTimelineItems";
 import { cachedBy, Folded } from "./WorkerUpdates";
 import { readCloudFeedbackText, samePullRequest, type FailedCheck, type PullRequestAutomation, type PullRequestRef, type ReviewComment } from "../../../../../packages/shared/chat/pull-request-automation";
+import { VALUES_AS_TYPED } from "../../lib/values-as-typed";
 
 export type { FailedCheck, PullRequestRef, ReviewComment };
 
@@ -1236,6 +1237,7 @@ export function ArtifactCommentsLine({ batch, createdAt, queued }: { batch: Arti
 				<MessageSquare aria-hidden="true" className="size-icon-sm shrink-0 text-logo-accent" />
 				<span id={headingId} className={cn("min-w-0 truncate", hoverText)}>
 					<Trans
+						{...VALUES_AS_TYPED}
 						t={t}
 						i18nKey="artifactComments.local.chatLine"
 						values={{ comments: t("artifactComments.local.count", { count: batch.comments.length }), name: batch.name }}

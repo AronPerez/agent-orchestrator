@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useUiStore } from "../stores/ui-store";
+import { TYPED_NAMES } from "../test/typed-names";
 import type { WorkspaceSession } from "../types/workspace";
 import { SessionForksSection } from "./SessionForksSection";
 
@@ -94,6 +95,14 @@ describe("SessionForksSection", () => {
 		expect(fork).toHaveAttribute("title", long);
 		// In the sentence, a long name wraps with it instead of spilling out.
 		expect(origin).toHaveClass("inline", "whitespace-normal");
+	});
+
+	it.each(TYPED_NAMES.flatMap((title) => [[title, true] as const, [title, false] as const]))("shows the original's title %s as typed (original exists: %s)", async (title, sourceExists) => {
+		getMock.mockResolvedValue({ data: { allowed: true, forkedFrom: { sessionId: "p-1", title, sourceExists } } });
+		renderSection();
+		const sentence = await screen.findByText(/This session was forked from/);
+		expect(sentence.textContent).toBe(`This session was forked from ${title}.`);
+		expect(sentence.querySelector(".font-medium")?.textContent).toBe(title);
 	});
 
 	it("renders nothing for a session that is neither a fork nor forked", async () => {

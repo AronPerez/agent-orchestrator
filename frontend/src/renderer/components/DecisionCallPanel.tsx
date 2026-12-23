@@ -27,6 +27,7 @@ import { Button } from "./ui/button";
 import { CloseButton } from "./ui/close-button";
 import { Pressable } from "./ui/pressable";
 import { Skeleton } from "./ui/skeleton";
+import { VALUES_AS_TYPED } from "../lib/values-as-typed";
 
 export type DecisionCallPanelProps = {
 	callId: string;
@@ -569,6 +570,7 @@ function HistoryWhat({ item, call, machine }: { item: DecisionHistoryEntry; call
 			if (!item.sessionId) return t(item.fallback ? "decisions.sentToFallback" : "decisions.sentTo", { session });
 			return (
 				<Trans
+					{...VALUES_AS_TYPED}
 					t={t}
 					i18nKey={item.fallback ? "decisions.history.sentToFallback" : "decisions.history.sentTo"}
 					values={{ session }}
