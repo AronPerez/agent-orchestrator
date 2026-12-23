@@ -130,6 +130,10 @@ type fakeConversation struct {
 	closeEventsRelease <-chan struct{}
 	closeSignalOnce    sync.Once
 	closeOnce          sync.Once
+	// emit holds sendMu shared and Close holds it alone to close events. Close
+	// closes closing first, so a send blocked on a full channel lets go.
+	sendMu  sync.RWMutex
+	closing chan struct{}
 }
 
 type nativeHistoryConversation struct {
@@ -288,6 +292,7 @@ func newFakeConversation() *fakeConversation {
 		events:                 make(chan ports.ChatEvent, 64),
 		providerConversationID: "thread-1",
 		resolved:               map[string]ports.ChatDecision{},
+		closing:                make(chan struct{}),
 	}
 }
 
@@ -386,7 +391,12 @@ func (f *fakeConversation) Close() error {
 		f.closeSignalOnce.Do(func() { close(closeStarted) })
 	}
 	closeEvents := func() {
-		f.closeOnce.Do(func() { close(f.events) })
+		f.closeOnce.Do(func() {
+			close(f.closing)
+			f.sendMu.Lock()
+			defer f.sendMu.Unlock()
+			close(f.events)
+		})
 	}
 	if closeEventsRelease != nil {
 		go func() {
@@ -399,9 +409,22 @@ func (f *fakeConversation) Close() error {
 	return nil
 }
 
+// emit drops whatever Close overtakes: nothing can arrive on a closed stream.
 func (f *fakeConversation) emit(events ...ports.ChatEvent) {
+	f.sendMu.RLock()
+	defer f.sendMu.RUnlock()
 	for _, event := range events {
-		f.events <- event
+		// A send on a closed channel panics even inside a select, so look first.
+		select {
+		case <-f.closing:
+			return
+		default:
+		}
+		select {
+		case f.events <- event:
+		case <-f.closing:
+			return
+		}
 	}
 }
 
