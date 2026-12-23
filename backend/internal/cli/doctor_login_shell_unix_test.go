@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -24,6 +25,26 @@ func writeLoginShellFixture(t *testing.T, path string) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+// shadowedBySystemAO reports whether a clean login shell check failed only
+// because this machine has an ao of its own: macOS path_helper moves /etc/paths
+// ahead of the pin, which a test cannot undo. The shell must have run the ao a
+// login shell finds with an empty HOME, and the fixture's ao and the one
+// sessions pin must still be runnable. Anything else is a real failure.
+func shadowedBySystemAO(t *testing.T, message, app, dataDir string) bool {
+	t.Helper()
+	pinned := agentlaunch.PinnedDir(func() (string, error) { return app, nil }, dataDir)
+	for _, fixture := range []string{app, filepath.Join(pinned, "ao")} {
+		if _, err := exec.LookPath(fixture); err != nil {
+			return false
+		}
+	}
+	// command -v only looks the program up; it never runs it.
+	system := exec.CommandContext(t.Context(), "/bin/sh", "-l", "-c", "command -v ao")
+	system.Env = []string{"HOME=" + t.TempDir(), "PATH=/usr/bin:/bin"}
+	out, err := system.Output()
+	return err == nil && strings.Contains(message, " runs "+strings.TrimSpace(string(out))+", not this binary "+app+":")
 }
 
 // linkDevLauncher reproduces the launcher scripts/daemon-build.sh leaves on
@@ -192,9 +213,7 @@ func TestDoctorLoginShellCatchesStartupFilePrepend(t *testing.T) {
 		t.Fatal("check skipped, want a result")
 	}
 	if check.Level != doctorPass {
-		// macOS path_helper moves /etc/paths ahead of the pin; a machine with
-		// an ao there already shadows the app, which this test cannot undo.
-		if strings.Contains(check.Message, root) || !strings.Contains(check.Message, " runs /") {
+		if !shadowedBySystemAO(t, check.Message, app, filepath.Join(root, "data")) {
 			t.Fatalf("clean login shell check = %+v, want PASS", check)
 		}
 		t.Skipf("system login PATH already holds an ao: %s", check.Message)
@@ -315,9 +334,7 @@ func TestDoctorLoginShellPassesThroughTheShim(t *testing.T) {
 		t.Fatal("check skipped, want a result")
 	}
 	if check.Level != doctorPass {
-		// See TestDoctorLoginShellCatchesStartupFilePrepend: an ao in the
-		// system login PATH already shadows the app on this machine.
-		if strings.Contains(check.Message, root) || !strings.Contains(check.Message, " runs /") {
+		if !shadowedBySystemAO(t, check.Message, app, filepath.Join(root, "data")) {
 			t.Fatalf("check through the shim = %+v, want PASS", check)
 		}
 		t.Skipf("system login PATH already holds an ao: %s", check.Message)
