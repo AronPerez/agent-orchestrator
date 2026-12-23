@@ -1081,6 +1081,9 @@ func (m *Service) SetConfig(ctx context.Context, id domain.ProjectID, in SetConf
 
 func preserveProjectEnv(env map[string]string, row domain.ProjectRecord, replace []string, rename map[string]string, revision string) (map[string]string, string, error) {
 	out, preserved, err := domain.RestoreMaskedEnv(env, row.Config.Env, replace, rename)
+	if errors.Is(err, domain.ErrProjectConfigChanged) {
+		return nil, revision, apierr.Conflict("PROJECT_CONFIG_CHANGED", "The config changed since it was read; read it again and retry", nil)
+	}
 	if err != nil {
 		return nil, revision, apierr.Invalid("INVALID_PROJECT_CONFIG", "Invalid environment rename", nil)
 	}

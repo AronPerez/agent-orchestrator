@@ -3191,6 +3191,42 @@ func TestManager_ProjectEnvIsWriteOnly(t *testing.T) {
 	}
 }
 
+func TestManager_ProjectEnvRejectsMissingPlaceholderSources(t *testing.T) {
+	ctx := context.Background()
+	store, err := sqlitetest.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if err := store.UpsertProject(ctx, domain.ProjectRecord{ID: "scratch", Path: t.TempDir(), DisplayName: "Scratch", RegisteredAt: time.Now().UTC(), Kind: domain.ProjectKindScratch, Config: domain.ProjectConfig{Env: map[string]string{"OTHER": "maple-hill-426"}}}); err != nil {
+		t.Fatal(err)
+	}
+	m := project.New(store)
+	read, err := m.Get(ctx, "scratch")
+	if err != nil || read.Project == nil {
+		t.Fatal("project read failed")
+	}
+	for _, staleName := range []string{"KEEP", "RENAMED"} {
+		cfg := domain.ProjectConfig{Env: map[string]string{staleName: project.RedactedEnvValue, "OTHER": "new-value"}}
+		_, err = m.UpdateSettings(ctx, "scratch", project.UpdateSettingsInput{DisplayName: "Scratch", Config: cfg, BaseRevision: read.Project.ConfigRevision})
+		wantCode(t, err, "PROJECT_CONFIG_CHANGED")
+		_, err = m.SetConfig(ctx, "scratch", project.SetConfigInput{Config: cfg, BaseRevision: read.Project.ConfigRevision})
+		wantCode(t, err, "PROJECT_CONFIG_CHANGED")
+		stored, ok, err := store.GetProject(ctx, "scratch")
+		if err != nil || !ok || len(stored.Config.Env) != 1 || stored.Config.Env["OTHER"] != "maple-hill-426" {
+			t.Fatal("orphaned placeholder changed the project environment")
+		}
+	}
+	_, err = m.SetConfig(ctx, "scratch", project.SetConfigInput{Config: domain.ProjectConfig{Env: map[string]string{"OTHER": project.RedactedEnvValue, "LITERAL": project.RedactedEnvValue}}, ReplaceEnv: []string{"OTHER", "LITERAL"}})
+	if err != nil {
+		t.Fatal("explicit literal creation and replacement failed", err)
+	}
+	stored, ok, err := store.GetProject(ctx, "scratch")
+	if err != nil || !ok || len(stored.Config.Env) != 2 || stored.Config.Env["OTHER"] != project.RedactedEnvValue || stored.Config.Env["LITERAL"] != project.RedactedEnvValue {
+		t.Fatal("explicit literal creation or replacement was not stored")
+	}
+}
+
 func TestManager_SetConfigRefusesARoutineIDAnotherProjectUses(t *testing.T) {
 	ctx := context.Background()
 	store, err := sqlitetest.Open(t.TempDir())

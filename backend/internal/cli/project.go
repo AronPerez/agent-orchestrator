@@ -17,6 +17,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/spf13/cobra"
 )
 
@@ -496,8 +497,10 @@ func newConfigSetCommand(ctx *commandContext, noun, short, long string) *cobra.C
 			} else {
 				var replaceEnv []string
 				if cmd.Flags().Changed("env") {
-					for name := range config.Env {
-						replaceEnv = append(replaceEnv, name)
+					for name, value := range config.Env {
+						if value == domain.RedactedEnvValue {
+							replaceEnv = append(replaceEnv, name)
+						}
 					}
 					sort.Strings(replaceEnv)
 				}

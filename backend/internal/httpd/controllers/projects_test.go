@@ -113,6 +113,12 @@ func TestProjectsAPI_EnvironmentValuesAreWriteOnly(t *testing.T) {
 	if err != nil || !ok || row.Config.Env["SYNTHETIC_VALUE"] != "violet-orchard-7341" {
 		t.Fatal("HTTP round trips changed the saved value")
 	}
+	body, status, _ = doRequest(t, srv, "PUT", "/api/v1/projects/scratch", `{"displayName":"Scratch","config":{"env":{"SYNTHETIC_VALUE":"[REDACTED]","MISSING":"[REDACTED]"}}}`)
+	assertErrorCode(t, body, status, http.StatusConflict, "PROJECT_CONFIG_CHANGED")
+	row, ok, err = store.GetProject(ctx, "scratch")
+	if err != nil || !ok || len(row.Config.Env) != 1 || row.Config.Env["SYNTHETIC_VALUE"] != "violet-orchard-7341" {
+		t.Fatal("orphaned placeholder changed the project over HTTP")
+	}
 }
 
 func TestProjectsAPI_WorkspaceRepositoryEnvIsWriteOnly(t *testing.T) {
@@ -131,6 +137,13 @@ func TestProjectsAPI_WorkspaceRepositoryEnvIsWriteOnly(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	srv := httptest.NewServer(httpd.NewRouterWithControl(config.Config{}, log, nil, httpd.APIDeps{Projects: projectsvc.New(store)}, httpd.ControlDeps{}))
 	t.Cleanup(srv.Close)
+	for _, tc := range []struct{ request, code string }{
+		{`{"setup":{},"unknown":true}`, "INVALID_JSON"},
+		{`{"replaceEnv":["SYNTHETIC_VALUE"]}`, "REPO_SETUP_REQUIRED"},
+	} {
+		body, status, _ := doRequest(t, srv, "PATCH", "/api/v1/projects/multi/repos/api", tc.request)
+		assertErrorCode(t, body, status, http.StatusBadRequest, tc.code)
+	}
 	for _, tc := range []struct{ method, path, request string }{
 		{"GET", "/api/v1/projects/multi", ""},
 		{"GET", "/api/v1/projects/multi/repos", ""},
@@ -145,6 +158,21 @@ func TestProjectsAPI_WorkspaceRepositoryEnvIsWriteOnly(t *testing.T) {
 	stored, err := store.ListWorkspaceRepos(ctx, "multi")
 	if err != nil || len(stored) != 1 || stored[0].Setup.Env["SYNTHETIC_VALUE"] != "violet-orchard-7341" {
 		t.Fatal("repository HTTP round trip changed the saved value")
+	}
+	body, status, _ := doRequest(t, srv, "PATCH", "/api/v1/projects/multi/repos/api", `{"setup":{"env":{"RENAMED":"[REDACTED]","LITERAL":"[REDACTED]"}},"renameEnv":{"RENAMED":"SYNTHETIC_VALUE"},"replaceEnv":["LITERAL"]}`)
+	response := string(body)
+	if status != http.StatusOK || !strings.Contains(response, "RENAMED") || !strings.Contains(response, "LITERAL") || !strings.Contains(response, "[REDACTED]") || strings.Contains(response, "violet") || strings.Contains(response, "orchard") || strings.Contains(response, "7341") {
+		t.Fatalf("repository rename and literal replacement response was not masked, status %d", status)
+	}
+	stored, err = store.ListWorkspaceRepos(ctx, "multi")
+	if err != nil || len(stored) != 1 || stored[0].Setup.Env["RENAMED"] != "violet-orchard-7341" || stored[0].Setup.Env["LITERAL"] != "[REDACTED]" || len(stored[0].Setup.Env) != 2 {
+		t.Fatal("repository rename or explicit literal replacement was not persisted")
+	}
+	body, status, _ = doRequest(t, srv, "PATCH", "/api/v1/projects/multi/repos/api", `{"setup":{"env":{"RENAMED":"[REDACTED]","GONE":"[REDACTED]"}}}`)
+	assertErrorCode(t, body, status, http.StatusConflict, "PROJECT_CONFIG_CHANGED")
+	stored, err = store.ListWorkspaceRepos(ctx, "multi")
+	if err != nil || len(stored) != 1 || len(stored[0].Setup.Env) != 2 || stored[0].Setup.Env["RENAMED"] != "violet-orchard-7341" || stored[0].Setup.Env["LITERAL"] != "[REDACTED]" {
+		t.Fatal("orphaned placeholder changed the repository over HTTP")
 	}
 }
 

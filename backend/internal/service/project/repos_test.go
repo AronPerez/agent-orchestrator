@@ -173,6 +173,40 @@ func TestWorkspaceRepoEnvIsWriteOnly(t *testing.T) {
 	}
 }
 
+func TestWorkspaceRepoEnvRejectsMissingPlaceholderSources(t *testing.T) {
+	ctx := context.Background()
+	store, err := sqlitetest.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	now := time.Now().UTC()
+	row := domain.ProjectRecord{ID: "multi", Path: t.TempDir(), DisplayName: "Multi", Kind: domain.ProjectKindWorkspace, RegisteredAt: now}
+	repos := []domain.WorkspaceRepoRecord{{Name: "api", RelativePath: "api", RegisteredAt: now, Setup: domain.WorkspaceRepoSetup{Env: map[string]string{"OTHER": "maple-hill-426"}}}}
+	if err := store.UpsertWorkspaceProject(ctx, row, repos); err != nil {
+		t.Fatal(err)
+	}
+	m := project.New(store)
+	for _, staleName := range []string{"KEEP", "RENAMED"} {
+		setup := domain.WorkspaceRepoSetup{Env: map[string]string{staleName: project.RedactedEnvValue, "OTHER": "new-value"}}
+		_, err := m.UpdateRepo(ctx, "multi", "api", project.UpdateRepoInput{Setup: setup})
+		wantCode(t, err, "PROJECT_CONFIG_CHANGED")
+		stored, err := store.ListWorkspaceRepos(ctx, "multi")
+		if err != nil || len(stored) != 1 || len(stored[0].Setup.Env) != 1 || stored[0].Setup.Env["OTHER"] != "maple-hill-426" {
+			t.Fatal("orphaned placeholder changed the repository environment")
+		}
+	}
+	setup := domain.WorkspaceRepoSetup{Env: map[string]string{"OTHER": project.RedactedEnvValue, "LITERAL": project.RedactedEnvValue}}
+	_, err = m.UpdateRepo(ctx, "multi", "api", project.UpdateRepoInput{Setup: setup, ReplaceEnv: []string{"OTHER", "LITERAL"}})
+	if err != nil {
+		t.Fatal("explicit repository literal creation and replacement failed", err)
+	}
+	stored, err := store.ListWorkspaceRepos(ctx, "multi")
+	if err != nil || len(stored) != 1 || len(stored[0].Setup.Env) != 2 || stored[0].Setup.Env["OTHER"] != project.RedactedEnvValue || stored[0].Setup.Env["LITERAL"] != project.RedactedEnvValue {
+		t.Fatal("explicit repository literal creation or replacement was not stored")
+	}
+}
+
 func TestAddRepoOwnsAV1WorkspaceRootInPlace(t *testing.T) {
 	ctx := context.Background()
 	f := newRepoFixture(t)

@@ -127,6 +127,40 @@ func TestProjectSetConfig_ExplicitEnvCanReplacePlaceholder(t *testing.T) {
 	}
 }
 
+func TestProjectSetConfig_OrdinaryEnvWorksWithStrictOlderDaemon(t *testing.T) {
+	cfg := setConfigEnv(t)
+	var putBody []byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/demo":
+			_, _ = io.WriteString(w, `{"status":"ok","project":{"id":"demo","config":{"env":{"SYNTHETIC_VALUE":"[REDACTED]"}}}}`)
+		case r.Method == http.MethodPut && r.URL.Path == "/api/v1/projects/demo/config":
+			putBody, _ = io.ReadAll(r.Body)
+			var request struct {
+				Config       json.RawMessage `json:"config"`
+				BaseRevision string          `json:"baseRevision,omitempty"`
+			}
+			decoder := json.NewDecoder(strings.NewReader(string(putBody)))
+			decoder.DisallowUnknownFields()
+			if decoder.Decode(&request) != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, `{"error":{"code":"INVALID_JSON","message":"Invalid JSON body"}}`)
+				return
+			}
+			_, _ = io.WriteString(w, `{"project":{"id":"demo"}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	writeRunFileFor(t, cfg, srv)
+	_, _, err := executeCLI(t, Deps{ProcessAlive: func(int) bool { return true }}, "project", "set-config", "demo", "--env", "SYNTHETIC_VALUE=maple-hill-426")
+	if err != nil || strings.Contains(string(putBody), `"replaceEnv"`) {
+		t.Fatal("ordinary replacement failed against a strict older daemon or sent replacement metadata")
+	}
+}
+
 func TestProjectSetConfig_ConcurrencyFlags(t *testing.T) {
 	cfg := setConfigEnv(t)
 	srv, capture := projectConfigServer(t, `{"status":"ok","project":{"id":"demo","config":`+storedProjectConfig+`}}`)

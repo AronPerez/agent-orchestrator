@@ -109,6 +109,9 @@ func (m *Service) UpdateRepo(ctx context.Context, id domain.ProjectID, name stri
 		return Project{}, err
 	}
 	ok, err := m.store.UpdateWorkspaceRepoSetup(ctx, row.ID, name, in.Setup, in.ReplaceEnv, in.RenameEnv)
+	if errors.Is(err, domain.ErrProjectConfigChanged) {
+		return Project{}, apierr.Conflict("PROJECT_CONFIG_CHANGED", "The config changed since it was read; read it again and retry", nil)
+	}
 	if errors.Is(err, domain.ErrInvalidEnvRename) {
 		return Project{}, apierr.Invalid("INVALID_REPO_SETUP", "Invalid environment rename", nil)
 	}

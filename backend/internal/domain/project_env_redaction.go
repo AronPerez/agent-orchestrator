@@ -32,7 +32,11 @@ func RestoreMaskedEnv(env, current map[string]string, replace []string, rename m
 		if oldName, ok := rename[name]; ok {
 			source = oldName
 		}
-		if saved, ok := current[source]; ok && value == RedactedEnvValue && !slices.Contains(replace, name) {
+		if value == RedactedEnvValue && !slices.Contains(replace, name) {
+			saved, ok := current[source]
+			if !ok {
+				return nil, false, ErrProjectConfigChanged
+			}
 			value = saved
 			preserved = true
 		}
