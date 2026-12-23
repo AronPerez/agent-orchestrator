@@ -16,6 +16,7 @@ import { DecisionOptionGrid } from "./DecisionOptionGrid";
 import { DecisionOptionHeading } from "./DecisionOptionHeading";
 import { shortSessionName } from "./DecisionReference";
 import { answerDeliveryText, DecisionContinueButton, DecisionSavedCard, type DecisionContinue } from "./DecisionSavedCard";
+import { decisionStateLabel } from "./DecisionStateLabel";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
@@ -36,6 +37,39 @@ export const DECISION_RECEIPT_MS = 1000;
 export function decisionAcceptsAnswer(call: DecisionCall): boolean {
 	if (call.decided) return false;
 	return call.state === "needs_you" || call.state === "in_progress" || call.state === "dismissed";
+}
+
+/** A review step is read against these; when any of them changes it closes. */
+function reviewFacts(call: DecisionCall, recipientEnded: boolean) {
+	return JSON.stringify([call.id, call.state, call.standingEntryId, call.ownerSessionId, call.hostId, call.options, call.recommendWhy, recipientEnded, call.result]);
+}
+
+type Review = { callId: string; choice: string; options: DecisionCall["options"]; requesterEnded: boolean; facts: string };
+
+/** A review step that left the page, and whether the keyboard was in it. */
+type ClosedReview = Review & { focused: boolean };
+
+/**
+ * Where the reviewed choice is now, or "0" for gone. Two options may share a
+ * label, so a label alone finds it only while no other option has had it.
+ */
+function choiceNow(now: DecisionCall["options"], { choice, options }: Review) {
+	const reviewed = options[Number(choice) - 1];
+	// "Something else" is not one of the options.
+	if (!reviewed) return choice;
+	const named = (option: typeof reviewed) => option.label === reviewed.label;
+	const same = (option: typeof reviewed) => named(option) && option.consequence === reviewed.consequence;
+	const own = now[Number(choice) - 1];
+	if (own && same(own)) return choice;
+	const exact = now.findIndex(same);
+	if (exact >= 0) return String(exact + 1);
+	const labelStayedUnique = options.filter(named).length === 1 && now.filter(named).length === 1;
+	return String(labelStayedUnique ? now.findIndex(named) + 1 : 0);
+}
+
+function choiceButton(form: Element | null | undefined, choice: string, somethingElse: string) {
+	if (choice === OTHER) return Array.from(form?.querySelectorAll("button") ?? []).find((button) => button.textContent === somethingElse);
+	return form?.querySelectorAll<HTMLButtonElement>("ul > li > button")[Number(choice) - 1];
 }
 
 /**
@@ -61,6 +95,7 @@ export function DecisionCallActions({
 	savedHadFocus,
 	stoppedOwner,
 	resultCurrentId,
+	onFocusQuestion,
 }: {
 	call: DecisionCall;
 	extraActions?: ReactNode;
@@ -86,6 +121,8 @@ export function DecisionCallActions({
 	savedHadFocus?: RefObject<string | undefined>;
 	stoppedOwner?: boolean;
 	resultCurrentId?: string;
+	/** Puts the keyboard on the question, when a closed review leaves no choice to go to. */
+	onFocusQuestion?: () => void;
 }) {
 	const { t } = useTranslation();
 	const answer = useDecisionAnswer();
@@ -134,12 +171,42 @@ export function DecisionCallActions({
 		window.addEventListener("decision-discard-notes", discard);
 		return () => window.removeEventListener("decision-discard-notes", discard);
 	}, [call]);
+	const root = useRef<HTMLDivElement>(null);
+	const closedReview = useRef<ClosedReview | undefined>(undefined);
+	const onReviewClosed = useCallback((closed: ClosedReview) => {
+		closedReview.current = closed;
+		// The saved card takes the keyboard itself when it replaces the review.
+		if (closed.focused && savedHadFocus) savedHadFocus.current = closed.callId;
+	}, [savedHadFocus]);
+	const facts = reviewFacts(call, recipientEnded);
+	const [announced, setAnnounced] = useState({ facts: "", text: "" });
+	useLayoutEffect(() => {
+		const closed = closedReview.current;
+		closedReview.current = undefined;
+		// Unchanged facts mean the person left the review, as by changing view.
+		if (!closed || closed.callId !== call.id || closed.facts === facts) return;
+		// Only words the page already has; other changes to a waiting question have none.
+		let text = "";
+		if (call.state === "needs_you") {
+			if (recipientEnded && !closed.requesterEnded) text = t("decisions.reviewUnavailableWarning");
+		} else if (savedDelivery === undefined) text = decisionStateLabel(call.state, t);
+		// With the keyboard on the saved card, its own title says it.
+		else if (!closed.focused) text = t("decisions.saved.title");
+		setAnnounced({ facts, text });
+		if (!closed.focused || document.activeElement !== document.body) return;
+		const form = root.current?.querySelector("[data-decision-answer-form]");
+		const same = choiceButton(form, choiceNow(call.options, closed), t("decisions.somethingElse"));
+		const target = same && !same.disabled ? same : form?.querySelector<HTMLButtonElement>("button:not(:disabled)");
+		if (target) target.focus();
+		else onFocusQuestion?.();
+	});
 	const reset = () => {
 		answer.reset();
 		action.reset();
 	};
 	return (
-		<div className="flex flex-col gap-4">
+		<div ref={root} className="flex flex-col gap-4">
+			<p aria-live="polite" className="sr-only">{announced.facts === facts ? announced.text : ""}</p>
 			{decisionAcceptsAnswer(call) ? (
 				<AnswerForm
 					// A changed standing answer or state starts the form over from the new facts.
@@ -159,7 +226,9 @@ export function DecisionCallActions({
 					reviewDraft={reviewDraft}
 					trackWaitingDraft={tracksWaitingDraft.current}
 					onReviewDraftChange={setReviewDraft}
+					onReviewClosed={onReviewClosed}
 					busy={busy || waitingForSavedCall}
+					saving={hold === "sending"}
 					unconfirmed={unconfirmed}
 					extraActions={extraActions}
 					onChange={stayHere}
@@ -227,7 +296,7 @@ export function DecisionCallActions({
 				/>
 			) : null}
 			{hold === "unconfirmed" && decisionAcceptsAnswer(call) ? (
-				<p role="status" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-status-in-review">
+				<p role="status" data-decision-recheck="" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-status-in-review">
 					<span>{t("decisions.answerUnconfirmed")}</span>
 					{onRecheck ? <Button type="button" size="sm" variant="secondary" onClick={onRecheck}>{t("decisions.checkAgain")}</Button> : null}
 				</p>
@@ -258,6 +327,7 @@ type AnswerFormProps = {
 	reviewDraft?: string;
 	trackWaitingDraft?: boolean;
 	onReviewDraftChange?: (note: string | undefined) => void;
+	onReviewClosed?: (closed: ClosedReview) => void;
 	reviewFirstAnswer?: boolean;
 	recipientEnded?: boolean;
 	recipientUnverified?: boolean;
@@ -269,6 +339,8 @@ type AnswerFormProps = {
 	stoppedOwner?: boolean;
 	justSaved?: boolean;
 	busy: boolean;
+	/** An answer to this call is on its way to the daemon. */
+	saving: boolean;
 	/** An earlier answer may have been recorded; nothing is sent until it is checked. */
 	unconfirmed: boolean;
 	extraActions?: ReactNode;
@@ -372,7 +444,7 @@ function NamedSession({ session, sentence }: { session: string; sentence: (name:
 	return <>{before}<span className="font-medium text-foreground">{session}</span>{after}</>;
 }
 
-function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDismiss, onKeep, reviewFirstAnswer, recipientEnded, recipientUnverified, intro, machineLabel, detailsOpen, reviewDraft, trackWaitingDraft, onReviewDraftChange, resultCurrentId }: AnswerFormProps & {
+function AnswerChoices({ call, busy, saving, unconfirmed, extraActions, onAnswer, onDismiss, onKeep, reviewFirstAnswer, recipientEnded = false, recipientUnverified, intro, machineLabel, detailsOpen, reviewDraft, trackWaitingDraft, onReviewDraftChange, onReviewClosed, resultCurrentId }: AnswerFormProps & {
 	/** Present when the call already has an answer: backs out of changing it. */
 	onKeep?: () => void;
 }) {
@@ -381,8 +453,9 @@ function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDism
 	const standing = standingAnswer(call);
 	const [savedNotes] = useState(() => readDecisionNotes(call, "page"));
 	const [note, setNote] = useState(reviewDraft ?? savedNotes.answer ?? standing?.note ?? "");
-	const [review, setReview] = useState<{ choice: string; facts: string }>();
-	const facts = JSON.stringify([call.id, call.state, call.standingEntryId, call.ownerSessionId, call.hostId, call.options, call.recommendWhy, recipientEnded, call.result]);
+	const [review, setReview] = useState<Review>();
+	const facts = reviewFacts(call, recipientEnded);
+	const openReview = (choice: string) => setReview({ callId: call.id, choice, options: call.options, requesterEnded: recipientEnded, facts });
 	const reviewedChoice = review?.facts === facts ? review.choice : undefined;
 	useEffect(() => {
 		if (review && review.facts !== facts) setReview(undefined);
@@ -400,11 +473,25 @@ function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDism
 		if (reviewedChoice !== undefined || !restoreChoice.current) return;
 		const choice = restoreChoice.current;
 		restoreChoice.current = undefined;
-		const target = choice === OTHER
-			? Array.from(formRef.current?.querySelectorAll("button") ?? []).find((button) => button.textContent === t("decisions.somethingElse"))
-			: formRef.current?.querySelectorAll<HTMLButtonElement>("ul > li > button")[Number(choice) - 1];
-		target?.focus();
+		choiceButton(formRef.current, choice, t("decisions.somethingElse"))?.focus();
 	}, [reviewedChoice, call.options, t]);
+	// Follows where the person is, so that a review closing under them knows whether they were in it.
+	const reviewRef = useCallback((section: HTMLElement | null) => {
+		if (!section || !review) return undefined;
+		const within = (node: EventTarget | null) => node instanceof Element && (section.contains(node) || node.closest("[data-decision-recheck]") !== null);
+		let held = within(document.activeElement);
+		const follow = (event: Event) => { held = within(event.target); };
+		document.addEventListener("focusin", follow, true);
+		document.addEventListener("pointerdown", follow, true);
+		return () => {
+			document.removeEventListener("focusin", follow, true);
+			document.removeEventListener("pointerdown", follow, true);
+			// Back to choices restores the keyboard itself.
+			if (restoreChoice.current) return;
+			// Still on the page here; a control that was disabled has already dropped the keyboard to the body.
+			onReviewClosed?.({ ...review, focused: held && (document.activeElement === document.body || within(document.activeElement)) });
+		};
+	}, [review, onReviewClosed]);
 	// "Something else" is an answer of its own: it needs the note and has its own Send.
 	const [otherOpen, setOtherOpen] = useState(standing?.choice === OTHER);
 	const [noteOpen, setNoteOpen] = useState(Boolean(reviewDraft || savedNotes.answer || standing?.note));
@@ -438,7 +525,7 @@ function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDism
 	const send = (choice: string) => {
 		if (blockedAll || repeatsStanding(choice)) return;
 		if (reviewFirstAnswer && reviewedChoice === undefined) {
-			setReview({ choice, facts });
+			openReview(choice);
 			return;
 		}
 		if (!note.trim() && (choice === OTHER || decisionOptionRequiresNote(call, Number(choice)))) {
@@ -467,7 +554,7 @@ function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDism
 		const changesNeeded = required && reviewedChoice !== OTHER;
 		const guidanceId = `${id}-review-guidance`;
 		return (
-			<section aria-labelledby={`${id}-review`} className="flex flex-col gap-3 rounded-lg bg-card p-4">
+			<section ref={reviewRef} aria-labelledby={`${id}-review`} className="flex flex-col gap-3 rounded-lg bg-card p-4">
 				<div className="flex items-center gap-2">
 					<Tooltip>
 						<TooltipTrigger asChild>
@@ -542,7 +629,7 @@ function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDism
 							<span>{t("decisions.addNote")} <span className="text-xs text-muted-foreground">{t("decisions.reviewOptional")}</span></span>
 						</Button>
 					)}
-					<Button type="button" variant="primary" size="sm" className="ml-auto" disabled={blockedAll || (required && !note.trim())} aria-describedby={warningId} aria-label={recipientEnded || recipientUnverified ? undefined : t("decisions.reviewSendTo", { session: recipient })} onClick={onFirstClick(() => send(reviewedChoice))}>
+					<Button type="button" variant="primary" size="sm" className="ml-auto" loading={saving} disabled={blockedAll || (required && !note.trim())} aria-describedby={warningId} aria-label={recipientEnded || recipientUnverified ? undefined : t("decisions.reviewSendTo", { session: recipient })} onClick={onFirstClick(() => send(reviewedChoice))}>
 						{t(recipientEnded || recipientUnverified ? "decisions.reviewSendAnswer" : "decisions.reviewSend")}
 					</Button>
 				</div>
@@ -553,6 +640,7 @@ function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDism
 	const form = (
 		<form
 			ref={formRef}
+			data-decision-answer-form=""
 			noValidate
 			aria-label={t("decisions.answerLegend")}
 			aria-describedby={hint ? hintId : undefined}
@@ -614,7 +702,7 @@ function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDism
 				) : (
 					<Button type="button" variant="quiet" size="sm" disabled={busy} onClick={() => {
 						if (reviewFirstAnswer) {
-							setReview({ choice: OTHER, facts });
+							openReview(OTHER);
 						} else {
 							setOtherOpen(true);
 							setNoteAsked((count) => count + 1);

@@ -10,9 +10,9 @@ import { Button } from "./ui/button";
 /**
  * Keeps the open call's row in view, and puts the list back where it was once
  * the call closes. An open call takes width from the list, so rows wrap and the
- * open one can be pushed far out of sight. It is brought back at every new
- * width, the first included, but not on other changes, so scrolling away from
- * it is left alone.
+ * open one can be pushed far out of sight. It is brought back at every new row
+ * width or pane height, the first included, but not on other changes, so
+ * scrolling away from it is left alone.
  */
 function useOpenRowInView(openId: string | undefined, openRowShown: boolean) {
 	const list = useRef<HTMLUListElement>(null);
@@ -25,10 +25,12 @@ function useOpenRowInView(openId: string | undefined, openRowShown: boolean) {
 		if (!rows || !pane || !needed) return undefined;
 		const reveal = (selector: string) => rows.querySelector(selector)?.closest("li")?.scrollIntoView({ block: "nearest" });
 		let width = 0;
+		let height = 0;
 		// Observing runs this after layout and after the page has moved focus, but before paint.
 		const observer = new ResizeObserver(() => {
-			if (rows.clientWidth === width) return;
+			if (rows.clientWidth === width && pane.clientHeight === height) return;
 			width = rows.clientWidth;
+			height = pane.clientHeight;
 			// A list hidden behind the open call has no width, and no place to keep.
 			if (width === 0) return;
 			if (openId) {
@@ -43,6 +45,7 @@ function useOpenRowInView(openId: string | undefined, openRowShown: boolean) {
 			reveal(":focus");
 		});
 		observer.observe(rows);
+		observer.observe(pane);
 		return () => observer.disconnect();
 	}, [openId, openRowShown]);
 	return list;

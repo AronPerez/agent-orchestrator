@@ -459,7 +459,7 @@ function DecisionCallDetail({ call, history, layout, position, onRecheck, onAnsw
 							{call.outcomeLink ? <SafeLink url={call.outcomeLink}>{call.outcomeLink}</SafeLink> : null}
 						</section>
 					) : null}
-					<DecisionCallActions call={call} onRecheck={onRecheck} onAnswered={onAnswered} onward={onward} navigationKey={navigationKey} reviewFirstAnswer={reviewFirstAnswer} intro={contextWithChoices ? context : null} machineLabel={machineName(call.hostId)} detailsOpen={detailsOpen} recipientEnded={recipientEnded} recipientUnverified={recipient.kind === "checking" || recipient.kind === "offline" || recipient.kind === "error"} savedDelivery={savedDelivery} savedHadFocus={savedHadFocus} stoppedOwner={stoppedOwner} resultCurrentId={currentResultId} />
+					<DecisionCallActions call={call} onRecheck={onRecheck} onAnswered={onAnswered} onward={onward} navigationKey={navigationKey} reviewFirstAnswer={reviewFirstAnswer} intro={contextWithChoices ? context : null} machineLabel={machineName(call.hostId)} detailsOpen={detailsOpen} recipientEnded={recipientEnded} recipientUnverified={recipient.kind === "checking" || recipient.kind === "offline" || recipient.kind === "error"} savedDelivery={savedDelivery} savedHadFocus={savedHadFocus} stoppedOwner={stoppedOwner} resultCurrentId={currentResultId} onFocusQuestion={() => headingRef.current?.focus()} />
 				</div>
 				<section className="flex min-w-0 flex-col gap-2 border-t border-border pt-2 decision-wide:col-start-1 decision-wide:row-start-3">
 					<h3>

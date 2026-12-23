@@ -287,6 +287,33 @@ test("decisions: the hide button stays put while a long list scrolls, and showin
 	await expect.poll(() => queue(page).evaluate((list) => list.parentElement!.scrollTop)).toBe(secondBefore);
 });
 
+test("decisions: a shorter window brings the open row back, and a person's own scroll is left alone", async ({ page }) => {
+	await openQueue(page, waitingCalls(Array.from({ length: 40 }, (_, index) => `Question Q${index + 1}`)));
+	const scrollTop = () => queue(page).evaluate((list) => list.parentElement!.scrollTop);
+	const paneHeight = () => queue(page).evaluate((list) => list.parentElement!.clientHeight);
+	await openButton(page, 30).evaluate((button) => button.closest("li")!.scrollIntoView({ block: "end" }));
+	const before = await scrollTop();
+	await openButton(page, 30).click();
+	await isOpen(page, 30);
+	await expect(openButton(page, 30)).toBeInViewport({ ratio: 1 });
+	const [width, tall] = [await paneWidth(page), await paneHeight()];
+	await page.setViewportSize({ width: 1440, height: 700 });
+	await expect.poll(paneHeight).toBeLessThan(tall);
+	expect(await paneWidth(page)).toBe(width);
+	await expect(openButton(page, 30)).toBeInViewport({ ratio: 1 });
+	// Their own scrolling, with nothing changing size, is not undone.
+	await queue(page).evaluate((list) => { list.parentElement!.scrollTop = 0; });
+	await page.evaluate(() => (window as unknown as { __aoFakeAgent: FakeAgentController }).__aoFakeAgent.emitCdc("decision_updated", { callId: "Q30" }));
+	await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+	expect(await scrollTop()).toBe(0);
+	await expect(openButton(page, 30)).not.toBeInViewport();
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await expect(openButton(page, 30)).toBeInViewport({ ratio: 1 });
+	await panel(page).getByRole("button", { name: "Close decision" }).click();
+	await expect(openButton(page, 30)).toBeFocused();
+	await expect.poll(scrollTop).toBe(before);
+});
+
 for (const [what, change] of [
 	["dragging the divider", async (page: Page) => { await drag(page, -900); await drag(page, 1_000); }],
 	["hiding and showing the list", async (page: Page) => { await hide(page).click(); await expect(queue(page)).toBeHidden(); await show(page).click(); }],
