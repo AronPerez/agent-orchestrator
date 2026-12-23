@@ -7393,3 +7393,19 @@ func TestResumeAgentShowsImportVersionMessage(t *testing.T) {
 		t.Fatalf("err = %#v, want SESSION_IMPORT_RESUME_FAILED with the version message", err)
 	}
 }
+
+func TestWatchOrchestratorStartReportsAStartSinceTheWatch(t *testing.T) {
+	svc := &Service{}
+	started := svc.WatchOrchestratorStart("mer")
+	svc.lockOrchestratorProject("other")()
+	if started() {
+		t.Fatal("reported a start of another project's orchestrator")
+	}
+	svc.lockOrchestratorProject("mer")()
+	if !started() {
+		t.Fatal("missed a start that began and ended since the watch")
+	}
+	if svc.WatchOrchestratorStart("mer")() {
+		t.Fatal("reported a start that ended before the watch")
+	}
+}

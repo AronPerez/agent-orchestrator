@@ -295,7 +295,7 @@ type Service struct {
 	runBackground       func(func())
 	ownerLocks          sync.Map
 	orchestratorLocksMu sync.Mutex
-	orchestratorLocks   map[domain.ProjectID]*sync.Mutex
+	orchestratorLocks   map[domain.ProjectID]*orchestratorLock
 
 	overlapNoticeLocksMu    sync.Mutex
 	overlapNoticeLocks      map[domain.ProjectID]*sync.Mutex
@@ -1466,19 +1466,41 @@ func sessionNewer(a, b domain.SessionRecord) bool {
 }
 
 func (s *Service) lockOrchestratorProject(projectID domain.ProjectID) func() {
-	s.orchestratorLocksMu.Lock()
-	if s.orchestratorLocks == nil {
-		s.orchestratorLocks = make(map[domain.ProjectID]*sync.Mutex)
+	lock := s.orchestratorLockFor(projectID)
+	lock.Lock()
+	lock.turns.Add(1)
+	return func() {
+		lock.turns.Add(1)
+		lock.Unlock()
 	}
-	mu := s.orchestratorLocks[projectID]
-	if mu == nil {
-		mu = &sync.Mutex{}
-		s.orchestratorLocks[projectID] = mu
-	}
-	s.orchestratorLocksMu.Unlock()
+}
 
-	mu.Lock()
-	return mu.Unlock
+// WatchOrchestratorStart returns a check that reports whether the project's
+// orchestrator lock was held at any time since this call. Neither waits for it.
+func (s *Service) WatchOrchestratorStart(projectID domain.ProjectID) func() bool {
+	lock := s.orchestratorLockFor(projectID)
+	before := lock.turns.Load()
+	return func() bool { return before%2 == 1 || lock.turns.Load() != before }
+}
+
+type orchestratorLock struct {
+	sync.Mutex
+	// turns is odd while the lock is held.
+	turns atomic.Uint64
+}
+
+func (s *Service) orchestratorLockFor(projectID domain.ProjectID) *orchestratorLock {
+	s.orchestratorLocksMu.Lock()
+	defer s.orchestratorLocksMu.Unlock()
+	if s.orchestratorLocks == nil {
+		s.orchestratorLocks = make(map[domain.ProjectID]*orchestratorLock)
+	}
+	lock := s.orchestratorLocks[projectID]
+	if lock == nil {
+		lock = &orchestratorLock{}
+		s.orchestratorLocks[projectID] = lock
+	}
+	return lock
 }
 
 // RestoreSettings are the model and effort a restore relaunches on.

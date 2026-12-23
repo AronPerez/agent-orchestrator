@@ -67,6 +67,9 @@ type DelivererDeps struct {
 	Log            *slog.Logger
 	// FallbackAuthorizer is shared with the decision service in daemon wiring.
 	FallbackAuthorizer FallbackOutcomeAuthorizer
+	// WatchOrchestratorStart returns a check that reports whether a start or
+	// replacement of the project's orchestrator ran since the call. It must not block.
+	WatchOrchestratorStart func(domain.ProjectID) func() bool
 }
 
 // Deliverer sends pending standing answers and records their delivery state.
@@ -82,6 +85,7 @@ type Deliverer struct {
 	attemptTimeout time.Duration
 	log            *slog.Logger
 	fallback       FallbackOutcomeAuthorizer
+	watchStart     func(domain.ProjectID) func() bool
 	mutationGate   *MutationGate
 	wake           chan struct{}
 	mu             sync.Mutex
@@ -118,12 +122,16 @@ func NewDeliverer(d DelivererDeps) *Deliverer {
 	if d.MutationGate == nil {
 		d.MutationGate = &MutationGate{}
 	}
+	if d.WatchOrchestratorStart == nil {
+		d.WatchOrchestratorStart = func(domain.ProjectID) func() bool { return func() bool { return false } }
+	}
 	return &Deliverer{
 		workspaceSnapshot: workspacesnapshot.Capture,
 		store:             d.Store, messenger: d.Messenger, hostID: d.HostID,
 		now: d.Now, newID: d.NewID, retryDelay: d.RetryDelay, attemptTimeout: d.AttemptTimeout, log: d.Log,
 		fallback: d.FallbackAuthorizer, mutationGate: d.MutationGate, wake: make(chan struct{}, 1),
-		waits: make(map[string]*answerWait),
+		watchStart: d.WatchOrchestratorStart,
+		waits:      make(map[string]*answerWait),
 	}
 }
 
@@ -557,7 +565,7 @@ func (d *Deliverer) deliverFallback(ctx context.Context, call domain.DecisionCal
 
 // noRecipient reports whether an answer nobody can take now needs another
 // attempt. Recording no_session ends delivery for good, so it is only for when
-// neither the owner nor a project orchestrator can come back.
+// neither the owner nor a project orchestrator can come back or is being started.
 func (d *Deliverer) noRecipient(ctx context.Context, call domain.DecisionCall, ownerCanReturn, gateHeld bool) bool {
 	unlock, eligible, retry := d.lockAnswerSend(ctx, call, gateHeld)
 	if !eligible {
@@ -571,6 +579,8 @@ func (d *Deliverer) noRecipient(ctx context.Context, call domain.DecisionCall, o
 	// A restart or an account move leaves the orchestrator exited for a moment,
 	// not terminated. Read the sessions here: it may have changed since it was picked.
 	if call.Raised.ProjectID != "" {
+		// Watch before the read: a replacement ends the old orchestrator before the new one exists.
+		started := d.watchStart(call.Raised.ProjectID)
 		sessions, err := d.store.ListSessions(ctx, call.Raised.ProjectID)
 		if err != nil {
 			d.logFailure(call.ID, "list fallback sessions", err)
@@ -580,6 +590,9 @@ func (d *Deliverer) noRecipient(ctx context.Context, call domain.DecisionCall, o
 			return s.Kind == domain.KindOrchestrator && !s.IsTerminated
 		}); i >= 0 {
 			d.logWaitingForOrchestrator(call, sessions[i].ID)
+			return true
+		}
+		if started() {
 			return true
 		}
 	}

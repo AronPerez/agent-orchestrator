@@ -13,6 +13,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	chatsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/chat"
 	decisionsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/decision"
+	sessionsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/session"
 	sessionmanager "github.com/aoagents/agent-orchestrator/backend/internal/session_manager"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/sqlitetest"
@@ -140,6 +141,7 @@ type answeredDecision struct {
 	orchestrator, owner domain.SessionRecord
 	call                domain.DecisionCall
 	start               time.Time
+	watchStart          func(domain.ProjectID) func() bool
 }
 
 func newAnsweredDecision(t *testing.T, orchestratorState domain.ActivityState) answeredDecision {
@@ -186,6 +188,7 @@ func (d answeredDecision) deliverer(sessions decisionMessageSession) func(*testi
 	deliverer := decisionsvc.NewDeliverer(decisionsvc.DelivererDeps{
 		Store: d.store, Messenger: decisionMessenger{sessions: sessions}, HostID: "h_a",
 		Now: func() time.Time { return clock }, Log: slog.New(slog.DiscardHandler),
+		WatchOrchestratorStart: d.watchStart,
 	})
 	return func(t *testing.T, at time.Duration, wantPending int) {
 		t.Helper()
@@ -409,6 +412,139 @@ func TestARefusalIsNotBusyWithoutAReadableOperation(t *testing.T) {
 			if !errors.Is(err, chatsvc.ErrNoController) || errors.Is(err, decisionsvc.ErrSessionBusy) || errors.Is(err, errUnreadableTransition) != tc.unreadable {
 				t.Fatalf("DeliverAsPerson() = %v, want the chat refusal, not busy, keeping any read error", err)
 			}
+		})
+	}
+}
+
+// replacingSessions runs gap while the old orchestrator is retired and the new
+// one does not exist yet.
+type replacingSessions struct {
+	*sessionmanager.Manager
+	store       *sqlite.Store
+	gap         func()
+	spawnErr    error
+	replacement domain.SessionID
+}
+
+func (*replacingSessions) Send(context.Context, domain.SessionID, string, *ports.SpawnAttachment) error {
+	return nil
+}
+
+func (m *replacingSessions) RetireForReplacement(ctx context.Context, id domain.SessionID) error {
+	record, _, err := m.store.GetSession(ctx, id)
+	if err != nil {
+		return err
+	}
+	record.IsTerminated = true
+	return m.store.UpdateSession(ctx, record)
+}
+
+func (m *replacingSessions) RetireIdleForReplacement(ctx context.Context, id domain.SessionID) error {
+	return m.RetireForReplacement(ctx, id)
+}
+
+func (*replacingSessions) InterfaceTransitionStatus(context.Context, domain.SessionID) (sessionmanager.InterfaceTransitionStatus, error) {
+	return sessionmanager.InterfaceTransitionStatus{ReasonCode: "INTERFACE_HANDOFF_UNSUPPORTED"}, nil
+}
+
+func (*replacingSessions) SupportsChat(domain.AgentHarness) bool { return true }
+
+func (*replacingSessions) CanRunInChat(context.Context, domain.AgentHarness) (bool, error) {
+	return true, nil
+}
+
+func (m *replacingSessions) Spawn(ctx context.Context, cfg ports.SpawnConfig) (domain.SessionRecord, int, int, error) {
+	m.gap()
+	if m.spawnErr != nil {
+		return domain.SessionRecord{}, 0, 0, m.spawnErr
+	}
+	now := time.Now().UTC()
+	record, err := m.store.CreateSession(ctx, domain.SessionRecord{
+		ProjectID: cfg.ProjectID, Kind: cfg.Kind, Harness: domain.HarnessCodex, Mode: domain.SessionModeChat,
+		Activity: domain.Activity{State: domain.ActivityIdle, LastActivityAt: now}, CreatedAt: now, UpdatedAt: now,
+	})
+	m.replacement = record.ID
+	return record, 0, 0, err
+}
+
+func TestAnswerDueWhileTheOrchestratorIsReplacedWaitsForTheNewOne(t *testing.T) {
+	restart := func(ctx context.Context, svc *sessionsvc.Service) error {
+		_, err := svc.SpawnOrchestrator(ctx, "shop", true, "", "")
+		return err
+	}
+	moveToChat := func(ctx context.Context, svc *sessionsvc.Service) error {
+		_, err := svc.EnsureChatOrchestrator(ctx, "shop")
+		return err
+	}
+	automationStart := func(ctx context.Context, svc *sessionsvc.Service) error {
+		_, _, _, err := svc.Spawn(ctx, ports.SpawnConfig{ProjectID: "shop", Kind: domain.KindOrchestrator})
+		return err
+	}
+	for _, tc := range []struct {
+		name               string
+		terminal, noneLeft bool
+		start              func(context.Context, *sessionsvc.Service) error
+		startErr           error
+	}{
+		{name: "restart orchestrator", start: restart},
+		{name: "replacement to run in chat", terminal: true, start: moveToChat},
+		{name: "start with no orchestrator left", noneLeft: true, start: automationStart},
+		{name: "restart that fails", start: restart, startErr: errors.New("no worktree")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			d := newAnsweredDecision(t, domain.ActivityIdle)
+			d.owner.IsTerminated = true
+			if tc.terminal {
+				old := d.orchestrator
+				old.ID, old.Mode = "", domain.SessionModeTUI
+				if _, err := d.store.CreateSession(ctx, old); err != nil {
+					t.Fatal(err)
+				}
+			}
+			d.orchestrator.IsTerminated = tc.terminal || tc.noneLeft
+			for _, record := range []domain.SessionRecord{d.owner, d.orchestrator} {
+				if err := d.store.UpdateSession(ctx, record); err != nil {
+					t.Fatal(err)
+				}
+			}
+			delivery := func() domain.DecisionDeliveryState {
+				stored, _, err := d.store.GetDecisionCall(ctx, d.call.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return stored.Delivery
+			}
+			sessions := &heldDecisionSessions{}
+			manager := &replacingSessions{
+				Manager: sessionmanager.New(sessionmanager.Deps{Store: d.store, Logger: slog.New(slog.DiscardHandler)}),
+				store:   d.store, spawnErr: tc.startErr,
+			}
+			svc := sessionsvc.NewWithDeps(sessionsvc.Deps{Manager: manager, Store: d.store})
+			d.watchStart = svc.WatchOrchestratorStart
+			run := d.deliverer(sessions)
+			inGap := false
+			manager.gap = func() {
+				inGap = true
+				run(t, 0, 1)
+				if got := delivery(); got != domain.DecisionDeliveryPending {
+					t.Fatalf("delivery between the orchestrators = %q", got)
+				}
+			}
+
+			if err := tc.start(ctx, svc); !errors.Is(err, tc.startErr) || !inGap {
+				t.Fatalf("start = %v, ran in the gap = %v", err, inGap)
+			}
+			run(t, time.Second, 0)
+			run(t, 2*time.Second, 0)
+
+			if tc.startErr != nil {
+				if got := delivery(); got != domain.DecisionDeliveryNoSession || len(sessions.sent) != 0 {
+					t.Fatalf("after a failed start: delivery=%q sent=%v", got, sessions.sent)
+				}
+				return
+			}
+			d.wantDeliveredTo(t, sessions.sent, manager.replacement)
 		})
 	}
 }
