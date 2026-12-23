@@ -37,3 +37,6 @@ func currentBootIdentity() (string, error) {
 // Windows starts each provider tree in a kill-on-close Job Object owned by the
 // host, so a conclusively exited host also proves provider-tree absence.
 func providerTreeDiesWithHost() bool { return true }
+
+// processStartTime is not read here, so a killed host's agent is never signalled.
+func processStartTime(int) string { return "" }

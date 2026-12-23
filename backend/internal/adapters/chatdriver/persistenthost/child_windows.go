@@ -26,6 +26,9 @@ func configureProviderProcess(cmd *exec.Cmd) {
 	cmd.SysProcAttr.CreationFlags |= windows.CREATE_NEW_PROCESS_GROUP | windows.CREATE_SUSPENDED
 }
 
+// endProviderGroup: the provider tree died with its host's Job Object.
+func endProviderGroup(int, string) bool { return true }
+
 // startProviderProcess puts the suspended bridge in a kill-on-close Job Object
 // before its first instruction can spawn descendants. The host is not in the
 // job. Closing it before Run's final child.Wait terminates descendants whose

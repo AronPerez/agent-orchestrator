@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/persistenthost"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/lifecycle"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
@@ -224,7 +225,13 @@ const restartedTurnError = "controller ended before the turn completed"
 // While ends is set, its agent goes on running after a stop until ends closes.
 type ownTurnIDs struct {
 	*integrationChatConversation
-	ends *chan struct{}
+	ends     *chan struct{}
+	stopHost func() error
+}
+
+// Terminate stops the chat host too, as the real adapters' Terminate does.
+func (c ownTurnIDs) Terminate() error {
+	return errors.Join(c.Close(), c.stopHost())
 }
 
 func (c ownTurnIDs) SendTurn(ctx context.Context, message ports.ChatUserMessage) (ports.ChatTurnRef, error) {
@@ -250,6 +257,12 @@ func (failingStopLauncher) StopChat(context.Context, domain.SessionID) error {
 	return errors.New("host unreachable")
 }
 
+type failingStartLauncher struct{ realQueueDrainLauncher }
+
+func (failingStartLauncher) StartChat(context.Context, ChatStart) (ChatStarted, error) {
+	return ChatStarted{}, errors.New("agent is not signed in")
+}
+
 // orchestratorRestartLab is a Chat orchestrator with a goal running and one queued behind it.
 type orchestratorRestartLab struct {
 	t            *testing.T
@@ -262,13 +275,18 @@ type orchestratorRestartLab struct {
 	running      string
 	queued       string
 	agentEnds    chan struct{}
+	hosts        string
+	newChat      func() *chatsvc.Service
 }
 
 func newOrchestratorRestartLab(t *testing.T) *orchestratorRestartLab {
 	t.Helper()
 	ctx := context.Background()
 	dataDir := t.TempDir()
-	lab := &orchestratorRestartLab{t: t, store: sqlitetest.MustOpenAt(t, dataDir)}
+	lab := &orchestratorRestartLab{t: t, store: sqlitetest.MustOpenAt(t, dataDir), hosts: t.TempDir()}
+	stopHost := func(ctx context.Context, id domain.SessionID) error {
+		return persistenthost.Shutdown(ctx, lab.hosts, string(id))
+	}
 	if err := lab.store.UpsertProject(ctx, domain.ProjectRecord{
 		ID: string(chatTestProject), Path: dataDir, Config: testRoleAgents(), RegisteredAt: time.Now(),
 	}); err != nil {
@@ -277,24 +295,28 @@ func newOrchestratorRestartLab(t *testing.T) *orchestratorRestartLab {
 	start := func() ports.ChatConversation {
 		agent := newIntegrationChatConversation(fmt.Sprintf("thread-%d", len(lab.agents)+1))
 		lab.agents = append(lab.agents, agent)
-		return ownTurnIDs{agent, &lab.agentEnds}
+		return ownTurnIDs{agent, &lab.agentEnds, func() error { return stopHost(context.Background(), lab.first.ID) }}
 	}
 	var nextID atomic.Int64
-	lab.chat = chatsvc.New(chatsvc.Options{
-		Store: lab.store, Sessions: lab.store,
-		Drivers: integrationChatRegistry{domain.HarnessClaudeCode: integrationChatDriver{harness: domain.HarnessClaudeCode, start: start, resume: start}},
-		PageReader: chatsvc.SnapshotPageReaderFunc(func(ctx context.Context, conversationID string, before, after, limit int64) (chatsvc.ConversationRows, error) {
-			rows, err := lab.store.LoadConversationSnapshotRange(ctx, conversationID, before, after, limit)
-			return chatsvc.ConversationRows{
-				Conversation: rows.Conversation, ActiveBranch: rows.ActiveBranch, Turns: rows.Turns, Messages: rows.Messages,
-				Activities: rows.Activities, BatchedDeliveries: rows.BatchedDeliveries,
-				OldestSequence: rows.OldestSequence, HasMoreBefore: rows.HasMoreBefore,
-			}, err
-		}),
-		Log:   slog.New(slog.DiscardHandler),
-		NewID: func() string { return fmt.Sprintf("restart-%d", nextID.Add(1)) },
-	})
-	t.Cleanup(func() { lab.chat.StopAll(context.Background()) })
+	lab.newChat = func() *chatsvc.Service {
+		chat := chatsvc.New(chatsvc.Options{
+			Store: lab.store, Sessions: lab.store, StopProviderHost: stopHost,
+			Drivers: integrationChatRegistry{domain.HarnessClaudeCode: integrationChatDriver{harness: domain.HarnessClaudeCode, start: start, resume: start}},
+			PageReader: chatsvc.SnapshotPageReaderFunc(func(ctx context.Context, conversationID string, before, after, limit int64) (chatsvc.ConversationRows, error) {
+				rows, err := lab.store.LoadConversationSnapshotRange(ctx, conversationID, before, after, limit)
+				return chatsvc.ConversationRows{
+					Conversation: rows.Conversation, ActiveBranch: rows.ActiveBranch, Turns: rows.Turns, Messages: rows.Messages,
+					Activities: rows.Activities, BatchedDeliveries: rows.BatchedDeliveries,
+					OldestSequence: rows.OldestSequence, HasMoreBefore: rows.HasMoreBefore,
+				}, err
+			}),
+			Log:   slog.New(slog.DiscardHandler),
+			NewID: func() string { return fmt.Sprintf("restart-%d", nextID.Add(1)) },
+		})
+		t.Cleanup(func() { chat.StopAll(context.Background()) })
+		return chat
+	}
+	lab.chat = lab.newChat()
 	lab.manager = New(Deps{
 		Runtime: &fakeRuntime{}, Agents: fakeAgents{}, Workspace: &fakeWorkspace{path: t.TempDir()},
 		Store: lab.store, Messenger: &fakeMessenger{}, Chat: realQueueDrainLauncher{integrationChatLauncher{service: lab.chat}},
@@ -516,12 +538,30 @@ func (l *orchestratorRestartLab) requireRefused() {
 	if took := time.Since(started); took > 5*time.Second {
 		l.t.Errorf("retire took %s, want it bounded by the stop budget", took)
 	}
+	l.requireLeftAlone()
+}
+
+func (l *orchestratorRestartLab) requireArchiveRefused() {
+	l.t.Helper()
+	started := time.Now()
+	if _, err := l.manager.RequestKill(context.Background(), l.first.ID); !errors.Is(err, ports.ErrChatRecoveryInconclusive) {
+		l.t.Errorf("archive = %v, want a refusal while the agent is not confirmed stopped", err)
+	}
+	if took := time.Since(started); took > 5*time.Second {
+		l.t.Errorf("archive took %s, want it bounded by the stop budget", took)
+	}
+	l.requireLeftAlone()
+}
+
+func (l *orchestratorRestartLab) requireLeftAlone() {
+	l.t.Helper()
+	ctx := context.Background()
 	rec, _, err := l.store.GetSession(ctx, l.first.ID)
 	if err != nil || rec.IsTerminated || rec.Activity.State != domain.ActivityExited {
 		l.t.Errorf("old orchestrator = terminated %v, %s (%v), want live and exited", rec.IsTerminated, rec.Activity.State, err)
 	}
-	if calls := l.manager.workspace.(*fakeWorkspace).calls; len(calls) != 0 {
-		l.t.Errorf("worktree was touched: %v", calls)
+	if ws := l.manager.workspace.(*fakeWorkspace); len(ws.calls) != 0 || ws.destroyed != 0 {
+		l.t.Errorf("worktree was touched: %v, removed %d times", ws.calls, ws.destroyed)
 	}
 	l.requireTurn("refused", l.running, domain.TurnStateFailed, l.first.ID, restartedTurnError)
 	l.requireTurn("refused", l.queued, domain.TurnStateQueued, l.first.ID, "")
@@ -572,6 +612,166 @@ func TestRetireForReplacement_WorkspaceProjectKeepsReposWhileTheChatAgentHasNotS
 	if st.sessions[rec.ID].IsTerminated || len(st.worktrees[rec.ID]) != 2 || len(ws.calls) != 0 {
 		t.Errorf("terminated = %v, repo rows = %d, workspace calls = %v; want the session and both repos untouched",
 			st.sessions[rec.ID].IsTerminated, len(st.worktrees[rec.ID]), ws.calls)
+	}
+}
+
+func TestArchiveOrchestratorWaitsForItsAgentToStop(t *testing.T) {
+	budget := retiredChatStopBudget
+	retiredChatStopBudget = 200 * time.Millisecond
+	t.Cleanup(func() { retiredChatStopBudget = budget })
+
+	// A refused archive leaves the queued goal to whatever ends the old orchestrator: an archive drops it, a restart hands it over.
+	for name, tc := range map[string]struct{ restartRefusedFirst, thenRestart bool }{
+		"refused archive, then archive":                  {},
+		"refused restart, refused archive, then archive": {restartRefusedFirst: true},
+		"refused archive, then restart":                  {thenRestart: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			lab := newOrchestratorRestartLab(t)
+			lab.manager.killTeardown = 3 * time.Second
+			lab.agentEnds = make(chan struct{})
+			end := sync.OnceFunc(func() { close(lab.agentEnds) })
+			t.Cleanup(end)
+			if tc.restartRefusedFirst {
+				lab.requireRefused()
+			}
+			lab.requireArchiveRefused()
+			if tc.restartRefusedFirst {
+				lab.requireRefused()
+			}
+
+			end()
+			// Returns once the old agent's event stream has ended and been cleaned up.
+			if err := lab.chat.StopChat(ctx, lab.first.ID); err != nil {
+				t.Fatal(err)
+			}
+			var sent []string
+			if tc.thenRestart {
+				if err := lab.manager.RetireForReplacement(ctx, lab.first.ID); err != nil {
+					t.Fatalf("restart, after the agent ended: %v", err)
+				}
+				sent = []string{"goal two"}
+			} else if _, err := lab.manager.RequestKill(ctx, lab.first.ID); err != nil {
+				t.Fatalf("second archive, after the agent ended: %v", err)
+			} else {
+				lab.requireTurn("archived", lab.queued, domain.TurnStateFailed, lab.first.ID, restartedTurnError)
+			}
+			rec, _, err := lab.store.GetSession(ctx, lab.first.ID)
+			if err != nil || !rec.IsTerminated {
+				t.Fatalf("old orchestrator = terminated %v (%v), want ended", rec.IsTerminated, err)
+			}
+			lab.agentEnds = nil
+			second := lab.spawn()
+			if err := lab.chat.DrainQueued(ctx, second.ID); err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, message := range lab.agents[len(lab.agents)-1].sent {
+				got = append(got, message.Text)
+			}
+			if len(lab.agents) != 2 || !slices.Equal(got, sent) {
+				t.Fatalf("%d agents, new one was sent %q, want %q", len(lab.agents), got, sent)
+			}
+		})
+	}
+
+	for name, folder := range map[string]error{"clean folder": nil, "uncommitted files": ports.ErrWorkspaceDirty} {
+		t.Run("the stop fails, "+name, func(t *testing.T) {
+			lab := newOrchestratorRestartLab(t)
+			lab.manager.workspace.(*fakeWorkspace).destroyErr = folder
+			lab.manager.chat = failingStopLauncher{realQueueDrainLauncher{integrationChatLauncher{service: lab.chat}}}
+			lab.requireArchiveRefused()
+		})
+	}
+
+	t.Run("an orchestrator that never started keeps its goals for the next one", func(t *testing.T) {
+		ctx := context.Background()
+		lab := newOrchestratorRestartLab(t)
+		if _, err := lab.manager.RequestKill(ctx, lab.first.ID); err != nil {
+			t.Fatal(err)
+		}
+		lab.manager.chat = failingStartLauncher{realQueueDrainLauncher{integrationChatLauncher{service: lab.chat}}}
+		start := deferredBackground(lab.manager)
+		second := lab.spawn()
+		waiting, err := lab.chat.QueueUserMessage(ctx, second.ID, ports.ChatUserMessage{Text: "goal three", Origin: domain.MessageOriginHuman})
+		if err != nil {
+			t.Fatal(err)
+		}
+		(*start)[0]()
+		if _, err := lab.manager.RequestKill(ctx, second.ID); err != nil {
+			t.Fatal(err)
+		}
+		lab.requireTurn("archived", waiting.ID, domain.TurnStateQueued, second.ID, "")
+	})
+
+	t.Run("an agent that stops is archived as before, with its queued goals", func(t *testing.T) {
+		lab := newOrchestratorRestartLab(t)
+		if _, err := lab.manager.RequestKill(context.Background(), lab.first.ID); err != nil {
+			t.Fatal(err)
+		}
+		lab.requireAgentStopped()
+		lab.requireTurn("archived", lab.running, domain.TurnStateFailed, lab.first.ID, restartedTurnError)
+		lab.requireTurn("archived", lab.queued, domain.TurnStateFailed, lab.first.ID, restartedTurnError)
+	})
+
+	t.Run("its chat host is already gone", func(t *testing.T) {
+		lab := newOrchestratorRestartLab(t)
+		hosts := t.TempDir()
+		afterRestart := chatsvc.New(chatsvc.Options{
+			Store: lab.store, Sessions: lab.store, Log: slog.New(slog.DiscardHandler),
+			StopProviderHost: func(ctx context.Context, id domain.SessionID) error {
+				return persistenthost.Shutdown(ctx, hosts, string(id))
+			},
+		})
+		lab.manager.chat = realQueueDrainLauncher{integrationChatLauncher{service: afterRestart}}
+		if _, err := lab.manager.RequestKill(context.Background(), lab.first.ID); err != nil {
+			t.Fatal(err)
+		}
+		if rec, _, err := lab.store.GetSession(context.Background(), lab.first.ID); err != nil || !rec.IsTerminated {
+			t.Fatalf("orchestrator = terminated %v (%v), want archived", rec.IsTerminated, err)
+		}
+	})
+}
+
+func TestArchiveOrchestrator_WorkspaceProjectKeepsReposAndSubagentsWhileTheChatAgentHasNotStopped(t *testing.T) {
+	m, st, _, ws := newLifecycleManager()
+	m.chat = failingStopLauncher{}
+	rec := seedNativeWorkspaceProject(st, "mer-orch", domain.KindOrchestrator)
+	rec.Mode = domain.SessionModeChat
+	st.sessions[rec.ID] = rec
+	st.sessions["mer-sub"] = domain.SessionRecord{
+		ID: "mer-sub", ProjectID: "mer", Kind: domain.KindSubagent, ParentSessionID: rec.ID, Mode: domain.SessionModeChat,
+	}
+
+	if _, err := m.RequestKill(context.Background(), rec.ID); !errors.Is(err, ports.ErrChatRecoveryInconclusive) {
+		t.Fatalf("archive = %v, want a refusal", err)
+	}
+	if st.sessions[rec.ID].IsTerminated || st.sessions["mer-sub"].IsTerminated || len(st.worktrees[rec.ID]) != 2 || len(ws.calls) != 0 {
+		t.Errorf("terminated = %v, subagent ended = %v, repo rows = %d, workspace calls = %v; want all untouched",
+			st.sessions[rec.ID].IsTerminated, st.sessions["mer-sub"].IsTerminated, len(st.worktrees[rec.ID]), ws.calls)
+	}
+}
+
+func TestArchiveStaysPossibleWithoutAnUnconfirmedOrchestratorStop(t *testing.T) {
+	for name, tc := range map[string]struct {
+		kind domain.SessionKind
+		chat ChatLauncher
+	}{
+		"orchestrator without a chat service": {kind: domain.KindOrchestrator},
+		"worker whose chat host hangs":        {kind: domain.KindWorker, chat: failingStopLauncher{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, st, _, _ := newLifecycleManager()
+			m.chat = tc.chat
+			st.sessions["mer-1"] = domain.SessionRecord{ID: "mer-1", ProjectID: "mer", Kind: tc.kind, Mode: domain.SessionModeChat}
+			if _, err := m.RequestKill(context.Background(), "mer-1"); err != nil {
+				t.Fatal(err)
+			}
+			if !st.sessions["mer-1"].IsTerminated {
+				t.Error("session was not archived")
+			}
+		})
 	}
 }
 

@@ -30,6 +30,7 @@ import (
 	kiroagent "github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/kiro"
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/memcode"
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/modelcatalog"
+	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/persistenthost"
 	"github.com/aoagents/agent-orchestrator/backend/internal/agentlaunch"
 	"github.com/aoagents/agent-orchestrator/backend/internal/attachmentstore"
 	"github.com/aoagents/agent-orchestrator/backend/internal/caller"
@@ -4694,6 +4695,11 @@ func (m *Manager) kill(ctx context.Context, id domain.SessionID, cleanup killCle
 	if trackedIntake {
 		rec = *intakeOwner.Session
 	}
+	if rec.Kind == domain.KindOrchestrator {
+		if err := m.stopRetiredChat(ctx, rec, true); err != nil {
+			return KillResult{}, errors.Errorf("kill %s: %w", id, err)
+		}
+	}
 	if err := m.EndSubagents(ctx, id); err != nil {
 		return KillResult{}, errors.Errorf("kill %s: end subagents: %w", id, err)
 	}
@@ -4753,7 +4759,7 @@ func (m *Manager) kill(ctx context.Context, id domain.SessionID, cleanup killCle
 	capacityRecorded := false
 	chatOwnerStopped := false
 	if domain.NormalizeSessionMode(rec.Mode) == domain.SessionModeChat {
-		externalOwnerStopped = m.stopChatBestEffort(ctx, id)
+		externalOwnerStopped = (rec.Kind == domain.KindOrchestrator && m.chat != nil) || m.stopChatBestEffort(ctx, id)
 		chatOwnerStopped = externalOwnerStopped
 	} else if pendingIntake && !intakeRecovery.CapacityReleased && trackerIntakeHasRuntimeEvidence(rec, intakeRecovery) {
 		if err := m.stopTrackerIntakeRuntimeOwners(ctx, persistedOwner, intakeRecovery); err != nil {
@@ -4968,7 +4974,7 @@ func (m *Manager) retireForReplacement(ctx context.Context, id domain.SessionID,
 	if idleOnly && (rec.Activity.State == domain.ActivityActive || rec.Activity.State == domain.ActivityBlocked) {
 		return errors.Errorf("retire replacement %s: %w", id, ErrSessionTurnActive)
 	}
-	if err := m.stopRetiredChat(ctx, rec); err != nil {
+	if err := m.stopRetiredChat(ctx, rec, false); err != nil {
 		return errors.Errorf("retire replacement %s: %w", id, err)
 	}
 	if err := m.EndSubagents(ctx, id); err != nil {
@@ -5062,21 +5068,25 @@ type orchestratorTurnStore interface {
 	SettleEndedOrchestratorTurns(ctx context.Context, now time.Time) error
 }
 
-// stopRetiredChat shuts a replaced Chat orchestrator out of the conversation and
-// then stops its agent. It fails when the agent is not confirmed stopped, since
-// the replacement goes on to remove the worktree that agent may be writing in.
-// The old orchestrator then stays live and exited, and a later restart retries.
-func (m *Manager) stopRetiredChat(ctx context.Context, rec domain.SessionRecord) error {
+// stopRetiredChat fails when the agent may still be writing in the orchestrator folder.
+func (m *Manager) stopRetiredChat(ctx context.Context, rec domain.SessionRecord, archiving bool) error {
 	if m.chat == nil || domain.NormalizeSessionMode(rec.Mode) != domain.SessionModeChat {
 		return nil
 	}
 	// Recorded while the controller is still current, so a replacement that fails
 	// later leaves the old orchestrator reading exited, not working.
-	if err := m.recordAgentExited(ctx, rec); err != nil {
-		return err
+	retire := func() error {
+		if err := m.recordAgentExited(ctx, rec); err != nil {
+			return err
+		}
+		if st, ok := m.store.(orchestratorTurnStore); ok {
+			return st.CloseRetiredController(ctx, rec.ID, m.clock())
+		}
+		return nil
 	}
-	if st, ok := m.store.(orchestratorTurnStore); ok {
-		if err := st.CloseRetiredController(ctx, rec.ID, m.clock()); err != nil {
+	// An archive that succeeds drops unsent goals, so it retires only when refused.
+	if !archiving {
+		if err := retire(); err != nil {
 			return err
 		}
 	}
@@ -5092,10 +5102,21 @@ func (m *Manager) stopRetiredChat(ctx context.Context, rec domain.SessionRecord)
 	case <-time.After(retiredChatStopBudget):
 		err = context.DeadlineExceeded
 	}
-	if err != nil {
-		return errors.Errorf("controller stop unconfirmed: %w: %w", ports.ErrChatRecoveryInconclusive, err)
+	if pid, gone := persistenthost.OnlyHostExited(err); gone {
+		return m.passExitedHost(ctx, rec, pid, err, archiving, retire)
 	}
-	return m.recordTicketStoppedController(context.WithoutCancel(ctx), rec)
+	if err != nil {
+		err = errors.Errorf("controller stop unconfirmed: %w: %w", ports.ErrChatRecoveryInconclusive, err)
+		if archiving {
+			err = errors.Join(err, retire())
+		}
+		return err
+	}
+	err = m.recordTicketStoppedController(context.WithoutCancel(ctx), rec)
+	if err == nil && archiving {
+		err = m.dropUnsentGoals(ctx, rec)
+	}
+	return err
 }
 
 func (m *Manager) stopPreviewBestEffort(ctx context.Context, id domain.SessionID) {
