@@ -286,7 +286,7 @@ export function ConnectorDialog({ connector, preset, hostId, hostName, onClose, 
 											id={`${ids}-env`}
 											rows={3}
 											spellCheck={false}
-											className="w-full min-w-0 resize-y rounded-md border border-transparent bg-input/50 px-3 py-2 font-mono text-xs text-foreground outline-none placeholder:text-muted-foreground"
+											className="field-edge-on-focus w-full min-w-0 resize-y rounded-md border border-transparent bg-input/50 px-3 py-2 font-mono text-xs text-foreground outline-none placeholder:text-muted-foreground"
 											value={env}
 											onChange={(event) => setEnv(event.target.value)}
 										/>

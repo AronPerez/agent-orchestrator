@@ -301,7 +301,7 @@ export function ModelMenuChoices<T extends { id: string; label: string }>({
 							onBlur={() => setSearchFocused(false)}
 							placeholder={searchPlaceholder ?? t("settings.models.searchPlaceholder")}
 							// No box or fill: the search is part of the menu's top, its icon at the start.
-							className="menu-search-input h-auto! rounded-none border-transparent! bg-transparent! py-[7px]! pl-6! text-xs!"
+							className="field-edge-on-focus menu-search-input h-auto! rounded-none border-transparent! bg-transparent! py-[7px]! pl-6! text-xs!"
 						/>
 					</div>
 					{normalizedQuery ? (

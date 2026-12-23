@@ -145,7 +145,7 @@ function NewCommentBox({ draft, onCancel, onChange, onSubmit }: {
 			<textarea
 				aria-label={t("artifactComments.newPlaceholder")}
 				autoFocus
-				className="board-scrollbar max-h-40 min-h-10 w-full resize-none border-0 bg-transparent text-sm leading-5 text-foreground outline-none placeholder:text-muted-foreground"
+				className="field-edge-on-focus field-edge-gutter board-scrollbar max-h-40 min-h-10 w-full resize-none border-0 bg-transparent text-sm leading-5 text-foreground outline-none placeholder:text-muted-foreground"
 				maxLength={ARTIFACT_COMMENT_MAX_BODY_LENGTH}
 				onChange={(event) => onChange(event.target.value)}
 				onKeyDown={(event) => {
@@ -215,7 +215,7 @@ function ReplyBox({ drafts, onSubmit, threadId }: { drafts?: Map<string, string>
 	};
 	return (
 		<div className="flex flex-col gap-1">
-			<div className="flex min-h-7 items-end gap-1 rounded-md border border-border bg-background py-0.5 pr-0.5 pl-2.5 focus-within:border-border-strong" data-testid="artifact-comments-reply">
+			<div className="field-edge-focus-within flex min-h-7 items-end gap-1 rounded-md border border-border bg-background py-0.5 pr-0.5 pl-2.5 focus-within:border-border-strong" data-testid="artifact-comments-reply">
 				<textarea
 					aria-label={t("artifactComments.replyPlaceholder")}
 					className="board-scrollbar max-h-32 min-h-6 w-full resize-none border-0 bg-transparent py-0.5 text-sm leading-5 text-foreground outline-none placeholder:text-muted-foreground"
@@ -334,7 +334,7 @@ function CommentItem({ aside, comment, comments, readOnly = false, replies = 0, 
 					<textarea
 						aria-label={t("artifactComments.edit")}
 						autoFocus
-						className="board-scrollbar min-h-10 w-full resize-none border-0 bg-transparent text-sm leading-5 text-foreground outline-none"
+						className="field-edge-on-focus field-edge-gutter board-scrollbar min-h-10 w-full resize-none border-0 bg-transparent text-sm leading-5 text-foreground outline-none"
 						maxLength={ARTIFACT_COMMENT_MAX_BODY_LENGTH}
 						onChange={(event) => {
 							setDraft(event.target.value);

@@ -3491,7 +3491,7 @@ const SessionRow = memo(function SessionRow({
 					aria-label={t("shell.renameSession", { title: session.title })}
 					autoFocus
 					className={cn(
-						"relative z-[1] h-full min-w-0 flex-1 appearance-none border-0 bg-transparent! p-0 text-sm text-foreground outline-none ring-0 focus:outline-none focus:ring-0",
+						"field-edge-on-focus field-edge-gutter relative z-[1] h-full min-w-0 flex-1 appearance-none border-0 bg-transparent! p-0 text-sm text-foreground outline-none ring-0 focus:outline-none focus:ring-0",
 						(session.lastInteractionAt ?? session.lastUserMessageAt) && "pr-[36px]",
 					)}
 					data-session-inline-editor=""

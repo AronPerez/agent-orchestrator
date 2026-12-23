@@ -10286,6 +10286,15 @@ html[data-new-desktop-ui] :is(.automation-name-input, .field-edge-on-focus):focu
 	outline-offset: -1px;
 }
 
+html[data-new-desktop-ui] .field-edge-gutter {
+	margin-inline-start: -3px;
+	padding-inline-start: 3px;
+}
+
+html[data-new-desktop-ui] textarea.field-edge-gutter {
+	width: calc(100% + 3px);
+}
+
 html[data-new-desktop-ui] .field-edge-focus-within:focus-within {
 	border-color: var(--field-edge-focus);
 }

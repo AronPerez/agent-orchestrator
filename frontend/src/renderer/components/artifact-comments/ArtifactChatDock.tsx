@@ -180,7 +180,7 @@ export function ArtifactChatDock({ className, hostId, maxBytes, onOpenSession, s
 			<div className="flex min-w-0 items-end gap-1.5">
 				<textarea
 					aria-label={t("sideChat.messageTheAgent")}
-					className="board-scrollbar max-h-32 min-h-8 min-w-0 flex-1 resize-none border-0 bg-transparent px-1 py-1.5 font-sans text-control leading-5 text-foreground outline-none field-sizing-content placeholder:text-muted-foreground"
+					className="field-edge-on-focus board-scrollbar max-h-32 min-h-8 min-w-0 flex-1 resize-none border-0 bg-transparent px-1 py-1.5 font-sans text-control leading-5 text-foreground outline-none field-sizing-content placeholder:text-muted-foreground"
 					onChange={(event) => {
 						setText(event.target.value);
 						if (status !== "sending") setStatus("idle");

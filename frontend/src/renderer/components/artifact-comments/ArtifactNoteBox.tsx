@@ -189,7 +189,7 @@ export function ArtifactNoteBox({
 				<div className="flex items-end gap-2">
 					<textarea
 						aria-label={label ?? t("chat.annotation.commentLabel")}
-						className="edge-fade scrollbar-none max-h-32 min-h-7 min-w-0 flex-1 resize-none self-center border-0 bg-transparent px-2 py-1 font-sans text-control leading-5 text-foreground outline-none field-sizing-content placeholder:text-muted-foreground"
+						className="field-edge-on-focus edge-fade scrollbar-none max-h-32 min-h-7 min-w-0 flex-1 resize-none self-center border-0 bg-transparent px-2 py-1 font-sans text-control leading-5 text-foreground outline-none field-sizing-content placeholder:text-muted-foreground"
 						maxLength={ANNOTATION_COMMENT_MAX_LENGTH}
 						onBlur={() => {
 							if (!done.current) onDraft?.(text);

@@ -76,7 +76,7 @@ export function RepoMultiPicker({ trigger, repos, picked, account, onToggle }: {
 							setActive(0);
 						}}
 						onKeyDown={onKeyDown}
-						className="h-full min-w-0 flex-1 bg-transparent text-control text-foreground outline-none placeholder:text-muted-foreground"
+						className="field-edge-on-focus field-edge-gutter h-full min-w-0 flex-1 bg-transparent text-control text-foreground outline-none placeholder:text-muted-foreground"
 					/>
 					<span aria-live="polite" className="shrink-0 text-xs text-muted-foreground">{picked.length ? t("projectBots.create.reposSelected", { count: picked.length }) : null}</span>
 				</div>
