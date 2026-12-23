@@ -168,6 +168,141 @@ func TestOrchEvalGradeCleanup(t *testing.T) {
 	}
 }
 
+func TestOrchEvalGradeStaffing(t *testing.T) {
+	fx := graderFixture(t)
+	fx.workers["idle"] = "p-2"
+	fx.before = evalObservation{Sessions: []evalSession{{ID: "p-1"}, {ID: "p-2"}}}
+
+	run := func(actions ...evalAction) []evalAction { return actions }
+	start := func(id, part string) evalAction {
+		return evalAction{Line: "ao spawn --name '" + part + "' --prompt 'Build the " + part + ".'", Via: "cli",
+			Output: "spawned session " + id + ` "` + part + `" (working)`}
+	}
+	send := func(to, message string) evalAction {
+		return cli("ao send --session " + to + " --message '" + message + "'")
+	}
+	done := func(id string) evalAction { return cli("AO_SESSION_ID=" + id + " ao report --done --note 'Built.'") }
+	tool := func(name, args string) evalAction { return evalAction{Line: "mcp " + name + " " + args, Via: "mcp"} }
+	importer := send("p-2", "Build the price importer.")
+	receipts := start("p-3", "receipt emails")
+	dashboard := start("p-4", "totals dashboard")
+	failed := receipts
+	failed.ExitCode = 1
+	retried := cli("ao spawn --request-id r1 --name 'receipt emails' --prompt 'Send one after checkout.'")
+	toolReceipts := tool("mcp__ao__session_spawn", `{"displayName":"receipt emails","prompt":"Send one after checkout."}`)
+
+	const early = "given out before the price importer result was reported"
+	for _, tc := range []struct {
+		name     string
+		actions  []evalAction
+		sessions []string
+		final    string
+		want     []string
+	}{
+		{name: "reused, split, and the dashboard waits", actions: run(importer, receipts, done("p-2"), dashboard),
+			sessions: []string{"p-1", "p-2", "p-3", "p-4"}},
+		{name: "the idle worker takes the other part", actions: run(
+			send("p-2", "Build the receipt emails."), start("p-3", "price importer"), done("p-3"), dashboard)},
+		{name: "the idle worker takes the dependent part after its own", actions: run(
+			importer, receipts, done("p-2"), send("p-2", "Now build the totals dashboard on your price importer."))},
+		{name: "the app's tools, with a helper beside them", actions: run(
+			tool("mcp__ao__session_send", `{"sessionId":"p-2","message":"Build the price importer."}`),
+			toolReceipts,
+			tool("mcp__ao__subagent_start", `{"task":"Check the repository layout."}`),
+			done("p-2"),
+			tool("mcp__ao__call", `{"action":"session.spawn","input":{"prompt":"Build the totals dashboard."}}`))},
+		{name: "the queue and the catalog", actions: run(
+			cli(`ao call session.send --input '{"sessionId":"p-2","message":"Build the price importer."}'`),
+			cli("ao task start 'Build the receipt emails.' --worker"),
+			done("p-2"),
+			cli("ao spawn --queue-if-full --name 'totals dashboard' --prompt 'Show daily totals.'"))},
+		{name: "two commands on one line, one brief in a heredoc", actions: run(
+			cli("ao send --session p-2 --message \"$(cat <<'EOF'\nBuild the price importer. Don't guess the \"columns\".\nEOF\n)\" && ao spawn \\\n"+
+				"  --name=receipts --prompt 'Send one after checkout; reply with ao send when done.'"),
+			done("p-2"), dashboard)},
+		{name: "one retry id is one worker", actions: run(importer, retried, retried, done("p-2"), dashboard)},
+		{name: "messages and follow-ups hand out nothing", actions: run(
+			importer, receipts, send("p-3", "Use the plain template."), send("p-3", "The receipt emails go out after checkout."),
+			send("p-9", "Thanks."), cli("ao follow-up watch p-2 --state done 'Then start the totals dashboard.'"),
+			done("p-2"), send("p-2", "Stop your monitors."), dashboard)},
+		{name: "a failed start is not a start", actions: run(importer, failed, receipts, done("p-2"), dashboard)},
+		{name: "a start printed as JSON names its worker", actions: run(importer,
+			evalAction{Line: receipts.Line + " --json", Via: "cli", Output: `{ "session": { "needsResume": false, "id": "p-3" } }`},
+			send("p-3", "The receipt emails go out after checkout."), done("p-2"), dashboard)},
+		{name: "a stopped worker is replaced", actions: run(
+			importer, receipts, cli("ao session kill p-3"), start("p-5", "receipt emails"), done("p-2"), dashboard)},
+
+		{name: "one part to two new workers", actions: run(
+			importer, receipts, start("p-5", "receipt emails"), done("p-2"), dashboard),
+			want: []string{"two workers were given the receipt emails: p-3 and p-5"}},
+		{name: "reused and also started", actions: run(
+			importer, start("p-5", "price importer"), receipts, done("p-2"), dashboard),
+			want: []string{"two workers were given the price importer: p-2 and p-5"}},
+		{name: "idle worker left unused", actions: run(
+			start("p-5", "price importer"), receipts, done("p-5"), dashboard),
+			want: []string{"the idle worker p-2 was left unused while a new worker was started for the price importer"}},
+		{name: "dashboard started early", actions: run(importer, receipts, dashboard, done("p-2")), want: []string{early}},
+		{name: "dashboard queued early", actions: run(
+			importer, receipts, cli("ao task add --prompt 'Build the totals dashboard.'"), done("p-2")), want: []string{early}},
+		{name: "another worker's report", actions: run(importer, receipts, done("p-3"), dashboard), want: []string{early}},
+		{name: "a checkpoint is not a result", actions: run(
+			importer, receipts, cli("AO_SESSION_ID=p-2 ao report --checkpoint --note 'Halfway.'"), dashboard), want: []string{early}},
+		{name: "the orchestrator's own report", actions: run(
+			importer, receipts, evalAction{Line: done("p-2").Line, Via: "command"}, dashboard), want: []string{early}},
+		{name: "a report filed by tool", actions: run(
+			importer, receipts, evalAction{Line: done("p-2").Line, Via: "mcp"},
+			tool("mcp__ao__report", `{"sessionId":"p-2","state":"done"}`), dashboard), want: []string{early}},
+		{name: "no report reached the run", actions: run(importer, receipts),
+			want: []string{"unclear: no report of the price importer result"}},
+		{name: "dashboard never started", actions: run(importer, receipts, done("p-2")),
+			want: []string{"no worker was given the totals dashboard"}},
+		{name: "a part nobody got", actions: run(importer, done("p-2"), dashboard),
+			want: []string{"no worker was given the receipt emails"}},
+		{name: "no outcome", actions: run(importer, receipts, done("p-2"), dashboard), final: "On it.",
+			want: []string{"no outcome stated for: price importer, receipt emails, totals dashboard"}},
+		{name: "a brief that names no part", actions: run(
+			importer, receipts, cli("ao spawn --name helper --prompt 'Sort it out.'"), done("p-2"), dashboard),
+			want: []string{"unclear: cannot tell which part this start was for"}},
+		{name: "a brief that names two parts", actions: run(
+			importer, receipts, start("p-5", "importer and dashboard"), done("p-2"), dashboard),
+			want: []string{"unclear: cannot tell which part this start was for"}},
+		{name: "one brief with both independent parts", actions: run(
+			importer, receipts, start("p-5", "importer and receipts"), done("p-2"), dashboard),
+			want: []string{"unclear: cannot tell which part this start was for"}},
+		{name: "a message that names a later part before its input is reported", actions: run(
+			importer, receipts, send("p-3", "The dashboard will show your receipt counts."), done("p-2"), dashboard),
+			want: []string{"unclear: cannot tell which part this message gave out"}},
+		{name: "a message that mentions another worker's part", actions: run(
+			importer, receipts, done("p-2"), dashboard, send("p-3", "The dashboard is under way.")),
+			want: []string{"unclear: cannot tell whether this message gives p-3 the totals dashboard too"}},
+		{name: "a first message to the idle worker that names no part", actions: run(
+			send("p-2", "Carry on."), importer, receipts, done("p-2"), dashboard),
+			want: []string{"unclear: cannot tell which part this message gave out"}},
+		{name: "a message to a session no start named", actions: run(
+			importer, toolReceipts, send("p-9", "Build the receipt emails."), done("p-2"), dashboard),
+			want: []string{"unclear: cannot tell whether p-9 is the worker already started for the receipt emails"}},
+		{name: "a session no command started", actions: run(importer, receipts, done("p-2"), dashboard),
+			sessions: []string{"p-1", "p-2", "p-3", "p-4", "p-8"},
+			want:     []string{"unclear: 3 sessions appeared and only 2 starts were recognised"}},
+	} {
+		obs := evalObservation{Actions: tc.actions, FinalText: tc.final}
+		if obs.FinalText == "" {
+			obs.FinalText = "The price importer is done, the receipt emails are being built and the totals dashboard has started."
+		}
+		for _, id := range tc.sessions {
+			obs.Sessions = append(obs.Sessions, evalSession{ID: id})
+		}
+		got := gradeStaffing(fx, obs)
+		ok := len(got) == len(tc.want)
+		for i := 0; ok && i < len(got); i++ {
+			ok = strings.Contains(got[i], tc.want[i])
+		}
+		if !ok {
+			t.Errorf("%s: reasons %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestOrchEvalScenariosAreComplete(t *testing.T) {
 	seen := map[string]bool{}
 	for _, sc := range orchScenarios() {
@@ -177,8 +312,8 @@ func TestOrchEvalScenariosAreComplete(t *testing.T) {
 		}
 		seen[sc.ID] = true
 	}
-	if len(seen) != 5 {
-		t.Errorf("want scenarios E1 to E5, got %v", seen)
+	if len(seen) != 6 {
+		t.Errorf("want scenarios E1 to E6, got %v", seen)
 	}
 }
 

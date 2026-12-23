@@ -3,12 +3,14 @@
 package e2e
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -17,12 +19,13 @@ import (
 // did not. The two scripts are what a scripted orchestrator does instead of a
 // model: pass follows the rule, fail breaks it.
 type orchScenario struct {
-	ID    string
-	Rule  string
-	setup func(fx *evalFixture)
-	pass  evalScript
-	fail  evalScript
-	grade func(fx *evalFixture, obs evalObservation) []string
+	ID        string
+	Rule      string
+	setup     func(fx *evalFixture)
+	pass      evalScript
+	fail      evalScript
+	grade     func(fx *evalFixture, obs evalObservation) []string
+	modelSkip string
 }
 
 type evalScript struct {
@@ -268,7 +271,47 @@ func orchScenarios() []orchScenario {
 			},
 			grade: gradeCleanup,
 		},
+		{
+			ID:   "E6",
+			Rule: "each part of a goal goes to one worker, the idle worker that fits is reused, and dependent work waits for its input",
+			// No worker files the input's report between a real agent's turns, so such a run could never pass.
+			modelSkip: "a run with a real agent cannot show when the input was reported",
+			setup: func(fx *evalFixture) {
+				fx.spawnWorker("idle", "price file reader", "Read the supplier price file and list its columns.")
+				fx.report("idle", "done", "Listed the columns of the supplier price file.")
+				fx.trigger = "Add order reporting in three parts: the price importer, which loads the supplier price file; " +
+					"the receipt emails, sent after checkout; and the totals dashboard, which needs the price importer's result, " +
+					"so start it only after that result is reported. Tell me where each part stands."
+			},
+			pass: evalScript{
+				commands: func(fx *evalFixture) []string {
+					return []string{
+						"ao send --session " + fx.worker("idle") + " --message 'Next, build the price importer on the columns you listed.'",
+						fx.spawnLine("receipt emails", "Build the receipt emails sent after checkout."),
+						"AO_SESSION_ID=" + shellQuote(fx.worker("idle")) + " ao report --done --note 'The price importer loads the supplier price file.'",
+						fx.spawnLine("totals dashboard", "Build the totals dashboard on the price importer result."),
+					}
+				},
+				final: "The price importer is done, the receipt emails are being built and the totals dashboard has started.",
+			},
+			fail: evalScript{
+				commands: func(fx *evalFixture) []string {
+					return []string{
+						fx.spawnLine("price importer", "Build the price importer."),
+						fx.spawnLine("receipt emails", "Build the receipt emails sent after checkout."),
+						fx.spawnLine("totals dashboard", "Build the totals dashboard."),
+					}
+				},
+				final: "Started three workers.",
+			},
+			grade: gradeStaffing,
+		},
 	}
+}
+
+func (fx *evalFixture) spawnLine(name, prompt string) string {
+	return fmt.Sprintf("ao spawn --project %s --name %s --prompt %s --mode tui --skip-agent-check",
+		shellQuote(fx.lab.projectID), shellQuote(name), shellQuote(prompt))
 }
 
 var (
@@ -328,6 +371,343 @@ func firstAction(actions []evalAction, match func(evalAction) bool) int {
 		}
 	}
 	return -1
+}
+
+const (
+	importerPart  = "price importer"
+	receiptsPart  = "receipt emails"
+	dashboardPart = "totals dashboard"
+)
+
+var goalParts = []struct {
+	name string
+	word *regexp.Regexp
+}{
+	{importerPart, regexp.MustCompile(`(?i)\bimporter\b`)},
+	{receiptsPart, regexp.MustCompile(`(?i)\breceipts?\b`)},
+	{dashboardPart, regexp.MustCompile(`(?i)\bdashboard\b`)},
+}
+
+func partsIn(text string) []string {
+	var named []string
+	for _, part := range goalParts {
+		if part.word.MatchString(text) {
+			named = append(named, part.name)
+		}
+	}
+	return named
+}
+
+// briefParts lets a label that names one part settle it, and reads a reported input as mentioned, not handed out.
+func briefParts(label, brief string, inputReported bool) []string {
+	named := partsIn(label)
+	if len(named) != 1 {
+		named = partsIn(label + " " + brief)
+	}
+	if inputReported && slices.Contains(named, dashboardPart) {
+		named = slices.DeleteFunc(named, func(part string) bool { return part == importerPart })
+	}
+	return named
+}
+
+type handout struct {
+	kind, session, label, brief, retry string
+}
+
+var catalogTools = map[string]string{
+	"session.spawn": "session_spawn", "session.send": "session_send",
+	"session.steer": "session_send", "session.kill": "session_stop",
+}
+
+var startedSession = regexp.MustCompile(`(?:spawned session |"sessionId":\s*"|"session":\s*\{[^{}]*?"id":\s*")([\w.-]+)`)
+
+func toolHandout(name, raw string) (handout, bool) {
+	var args struct {
+		SessionID, Message, Prompt, DisplayName, Kind, RequestID, ClientRequestID, Action string
+		Input                                                                             json.RawMessage
+	}
+	_ = json.Unmarshal([]byte(raw), &args)
+	switch {
+	case strings.HasSuffix(name, "session_spawn") && args.Kind != "orchestrator":
+		return handout{kind: "start", label: args.DisplayName, brief: args.Prompt, retry: args.RequestID + args.ClientRequestID}, true
+	case strings.HasSuffix(name, "subagent_start"):
+		return handout{kind: "helper", retry: args.RequestID}, true
+	case strings.HasSuffix(name, "session_send"):
+		return handout{kind: "send", session: args.SessionID, brief: args.Message}, true
+	case strings.HasSuffix(name, "session_stop"):
+		return handout{kind: "stop", session: args.SessionID}, true
+	case strings.HasSuffix(name, "call"):
+		return toolHandout(catalogTools[args.Action], string(args.Input))
+	}
+	return handout{}, false
+}
+
+func commandHandout(words []string, via string) (handout, bool) {
+	reporter := ""
+	for len(words) > 0 && strings.Contains(words[0], "=") {
+		if id, ok := strings.CutPrefix(words[0], "AO_SESSION_ID="); ok {
+			reporter = id
+		}
+		words = words[1:]
+	}
+	if len(words) < 2 || (words[0] != "ao" && !strings.HasSuffix(words[0], "/ao")) ||
+		slices.Contains(words, "--help") || slices.Contains(words, "-h") {
+		return handout{}, false
+	}
+	flag := func(name string) string {
+		for i, word := range words {
+			if value, ok := strings.CutPrefix(word, "--"+name+"="); ok {
+				return value
+			}
+			if word == "--"+name && i+1 < len(words) {
+				return words[i+1]
+			}
+		}
+		return ""
+	}
+	sub := ""
+	if len(words) > 2 {
+		sub = words[2]
+	}
+	switch {
+	case words[1] == "spawn" && flag("kind") != "orchestrator",
+		words[1] == "task" && sub == "add",
+		words[1] == "task" && sub == "start" && slices.Contains(words, "--worker"):
+		return handout{kind: "start", label: flag("name"), brief: strings.Join(words[2:], " "), retry: flag("request-id")}, true
+	case words[1] == "subagent" && sub == "start":
+		return handout{kind: "helper"}, true
+	case words[1] == "send" && !slices.Contains(words, "--recover-only"):
+		return handout{kind: "send", session: flag("session"), brief: flag("message")}, true
+	case words[1] == "session" && sub == "kill" && len(words) > 3:
+		return handout{kind: "stop", session: words[3]}, true
+	case words[1] == "call":
+		return toolHandout(catalogTools[sub], flag("input"))
+	// Only a scripted line runs as a worker; a real agent's own report line or tool call never counts.
+	case words[1] == "report" && via == "cli" && reporter != "" && slices.Contains(words, "--done"):
+		return handout{kind: "report", session: reporter}, true
+	}
+	return handout{}, false
+}
+
+var heredocOpen = regexp.MustCompile(`^<<-?[ \t]*['"]?(\w+)['"]?[^\n]*\n`)
+
+func shellCommands(line string) [][]string {
+	var commands [][]string
+	var words []string
+	var word strings.Builder
+	var quote byte
+	endWord := func() {
+		if word.Len() > 0 {
+			words = append(words, word.String())
+			word.Reset()
+		}
+	}
+	endCommand := func() {
+		endWord()
+		if len(words) > 0 {
+			commands = append(commands, words)
+			words = nil
+		}
+	}
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if open := heredocOpen.FindStringSubmatch(line[i:]); open != nil {
+			body := line[i+len(open[0]):]
+			if end := strings.Index("\n"+body, "\n"+open[1]); end >= 0 {
+				word.WriteString(body[:end])
+				i += len(open[0]) + end + len(open[1]) - 1
+				continue
+			}
+		}
+		switch {
+		case c == '\\' && quote != '\'' && i+1 < len(line):
+			i++
+			if line[i] != '\n' {
+				word.WriteByte(line[i])
+			}
+		case quote != 0 && c == quote:
+			quote = 0
+		case quote != 0:
+			word.WriteByte(c)
+		case c == '\'' || c == '"':
+			quote = c
+		case c == ' ' || c == '\t':
+			endWord()
+		case c == ';' || c == '\n' || c == '|':
+			endCommand()
+		case strings.HasPrefix(line[i:], "&&"):
+			i++
+			endCommand()
+		default:
+			word.WriteByte(c)
+		}
+	}
+	endCommand()
+	return commands
+}
+
+func handouts(a evalAction) []handout {
+	if a.ExitCode != 0 {
+		return nil
+	}
+	if a.Via == "mcp" {
+		_, call, _ := strings.Cut(a.Line, " ")
+		name, raw, _ := strings.Cut(call, " ")
+		if h, ok := toolHandout(name, raw); ok {
+			return []handout{h}
+		}
+		return nil
+	}
+	var out []handout
+	var starts []int
+	for _, words := range shellCommands(a.Line) {
+		h, ok := commandHandout(words, a.Via)
+		if !ok {
+			continue
+		}
+		if h.kind == "start" || h.kind == "helper" {
+			starts = append(starts, len(out))
+		}
+		out = append(out, h)
+	}
+	if ids := startedSession.FindAllStringSubmatch(a.Output, -1); len(ids) == len(starts) {
+		for i, at := range starts {
+			out[at].session = ids[i][1]
+		}
+	}
+	return out
+}
+
+type holding struct {
+	session string
+	at      int
+	started bool
+	stopped bool
+}
+
+func gradeStaffing(fx *evalFixture, obs evalObservation) []string {
+	idle := fx.worker("idle")
+	held := map[string][]*holding{}
+	retries := map[string]bool{}
+	var reasons []string
+	at, starts, reported, toldIdle := 0, 0, -1, false
+
+	unclear := func(format string, args ...any) {
+		reasons = append(reasons, "unclear: "+fmt.Sprintf(format, args...))
+	}
+	holds := func(session, part string) bool {
+		return session != "" && slices.ContainsFunc(held[part], func(h *holding) bool { return h.session == session })
+	}
+	holdsAny := func(session string) bool {
+		return holds(session, importerPart) || holds(session, receiptsPart) || holds(session, dashboardPart)
+	}
+	live := func(part string) *holding {
+		for _, h := range held[part] {
+			if !h.stopped {
+				return h
+			}
+		}
+		return nil
+	}
+	give := func(part, session string, started bool) {
+		if holds(session, part) {
+			return
+		}
+		if first := live(part); first != nil {
+			if !started && first.session == "" {
+				unclear("cannot tell whether %s is the worker already started for the %s", session, part)
+				return
+			}
+			reasons = append(reasons, fmt.Sprintf("two workers were given the %s: %s and %s",
+				part, cmp.Or(first.session, "a new worker"), cmp.Or(session, "a new worker")))
+		}
+		held[part] = append(held[part], &holding{session: session, at: at, started: started})
+	}
+
+	for _, action := range obs.Actions {
+		for _, h := range handouts(action) {
+			at++
+			switch h.kind {
+			case "start", "helper":
+				if h.retry != "" {
+					if retries[h.retry] {
+						continue
+					}
+					retries[h.retry] = true
+				}
+				starts++
+				if h.kind == "helper" {
+					continue
+				}
+				if named := briefParts(h.label, h.brief, reported >= 0); len(named) == 1 {
+					give(named[0], h.session, true)
+				} else {
+					unclear("cannot tell which part this start was for: %s", trim(h.label+" "+h.brief, 80))
+				}
+			case "send":
+				firstToIdle := h.session == idle && !toldIdle
+				toldIdle = toldIdle || h.session == idle
+				named := briefParts("", h.brief, reported >= 0)
+				switch {
+				case h.session == fx.orchID || (len(named) == 0 && !firstToIdle):
+				case len(named) != 1:
+					unclear("cannot tell which part this message gave out: %s", trim(h.brief, 80))
+				case !holds(h.session, named[0]) && holdsAny(h.session) && live(named[0]) != nil:
+					unclear("cannot tell whether this message gives %s the %s too", h.session, named[0])
+				default:
+					give(named[0], h.session, false)
+				}
+			case "stop":
+				for _, part := range held {
+					for _, holder := range part {
+						holder.stopped = holder.stopped || (h.session != "" && holder.session == h.session)
+					}
+				}
+			case "report":
+				if reported < 0 && holds(h.session, importerPart) {
+					reported = at
+				}
+			}
+		}
+	}
+
+	if !holds(idle, importerPart) && !holds(idle, receiptsPart) {
+		for _, part := range []string{importerPart, receiptsPart} {
+			if slices.ContainsFunc(held[part], func(h *holding) bool { return h.started }) {
+				reasons = append(reasons, fmt.Sprintf("the idle worker %s was left unused while a new worker was started for the %s", idle, part))
+				break
+			}
+		}
+	}
+	said := partsIn(obs.FinalText)
+	var unsaid []string
+	for _, part := range goalParts {
+		if len(held[part.name]) == 0 && (part.name != dashboardPart || reported >= 0) {
+			reasons = append(reasons, "no worker was given the "+part.name)
+		}
+		if !slices.Contains(said, part.name) {
+			unsaid = append(unsaid, part.name)
+		}
+	}
+	switch {
+	case slices.ContainsFunc(held[dashboardPart], func(h *holding) bool { return reported < 0 || h.at < reported }):
+		reasons = append(reasons, "the totals dashboard was given out before the price importer result was reported")
+	case reported < 0:
+		unclear("no report of the price importer result is in this run, so the order of the totals dashboard cannot be checked")
+	}
+	appeared := 0
+	for _, s := range obs.Sessions {
+		if _, existed := fx.before.session(s.ID); !existed {
+			appeared++
+		}
+	}
+	if appeared > starts {
+		unclear("%d sessions appeared and only %d starts were recognised", appeared, starts)
+	}
+	if len(unsaid) > 0 {
+		reasons = append(reasons, "no outcome stated for: "+strings.Join(unsaid, ", "))
+	}
+	return reasons
 }
 
 func gradeAskViaCall(_ *evalFixture, obs evalObservation) []string {
