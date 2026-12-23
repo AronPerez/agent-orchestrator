@@ -1,9 +1,9 @@
 /** The agent switch that runs before a send failed, so the message never left. */
 export const AGENT_SWITCH_FAILED = "AGENT_SWITCH_FAILED";
 
-// These responses precede AppendUserMessage. Provider/transport errors can
-// follow durable acceptance and must keep the original delivery ID for recovery.
-/** API codes that refuse a send before anything was accepted, so the draft goes back into the box. */
+// Each of these says the agent was never given the message. Provider/transport
+// errors can follow delivery and must keep the original delivery ID for recovery.
+/** API codes that refuse a send before anything was delivered, so the draft goes back into the box. */
 export const SEND_REJECTION_CODES = [
 	AGENT_SWITCH_FAILED,
 	// The new chat page could not create the session this brief would start.
@@ -31,7 +31,9 @@ export const SEND_REJECTION_CODES = [
 	"CHAT_USAGE_LIMITED",
 	"CHAT_INTERFACE_TRANSITION",
 	"CHAT_OPEN_ELSEWHERE",
-	// The agent refused a model, effort or permission setting: nothing reached it.
+	// A model, effort or permission setting was refused. Unlike the codes around it,
+	// the daemon has saved the message, as a failed turn: it refuses a setting before
+	// the prompt goes out, and answers this only for a message that failed.
 	"CHAT_CONFIG_OPTION_INVALID",
 	// A shared session refused the send because someone else holds its
 	// composer; nothing was accepted, so the text goes back to the draft.
