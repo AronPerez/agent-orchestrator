@@ -559,7 +559,8 @@ func TestTaskStartOrchestratorTerminalFallsBackToSend(t *testing.T) {
 		t.Fatalf("exit = %d: %v", ExitCode(err), err)
 	}
 	// No recorded turns: session activity alone never confirms the brief.
-	if !strings.HasPrefix(out, "task repo-orchestrator:tui-") || !strings.Contains(out, ": starting (the session is active, but no turn for this task is recorded yet") {
+	if !strings.HasPrefix(out, "task repo-orchestrator:tui-") || !strings.Contains(out, ": starting (the session is active, but no turn for this task is recorded (terminal session); "+
+		"a task that arrived while the agent was busy is never recorded, so if this stays, look at the session before you send it again)") {
 		t.Fatalf("stdout = %q", out)
 	}
 	var sent map[string]any

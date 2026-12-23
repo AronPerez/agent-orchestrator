@@ -519,6 +519,8 @@ func SessionDeliveryID(message string) (string, bool) {
 }
 
 // SessionDeliveryRequest returns a session's message from one intact delivery; AO's own notes name no sender.
+// The message may hold the closing tag, or the opening tag, but not both: that is
+// a second delivery or a quoted one, which a damaged prompt can imitate.
 func SessionDeliveryRequest(message string) (string, bool) {
 	message = strings.TrimSpace(message)
 	id, ok := deliveryID(message, sessionDeliveryPrefix)
@@ -528,7 +530,8 @@ func SessionDeliveryRequest(message string) (string, bool) {
 	body, opened := strings.CutPrefix(message, sessionDeliveryPrefix+id+`">`)
 	body, closed := strings.CutSuffix(body, "</ao-session-delivery>")
 	body = strings.TrimSpace(body)
-	if !opened || !closed || strings.Contains(body, "</ao-session-delivery>") || !sessionSenderHeader.MatchString(body) {
+	bothTags := strings.Contains(body, "</ao-session-delivery>") && strings.Contains(body, sessionDeliveryPrefix)
+	if !opened || !closed || bothTags || !sessionSenderHeader.MatchString(body) {
 		return "", false
 	}
 	return body, true

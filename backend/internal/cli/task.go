@@ -1926,7 +1926,7 @@ func terminalTaskUnconfirmed(sess taskSession) taskEvaluation {
 	if state == "" {
 		state = "idle"
 	}
-	return taskEvaluation{status: taskStatusStarting, reason: fmt.Sprintf("the session is %s, but no turn for this task is recorded yet (terminal session)", state), phase: taskPhaseTerminalIdle}
+	return taskEvaluation{status: taskStatusStarting, reason: fmt.Sprintf("the session is %s, but no turn for this task is recorded (terminal session); a task that arrived while the agent was busy is never recorded, so if this stays, look at the session before you send it again", state), phase: taskPhaseTerminalIdle}
 }
 
 // selectTerminalTaskTurn finds a terminal task's turn: recorded at or after the

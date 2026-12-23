@@ -133,6 +133,12 @@ For a terminal orchestrator, `done` confirms its own turn only: its history
 has no records of the workers it started, so check those with `ao session ls
 --include-terminated` (finished workers are hidden without it).
 
+A task that arrives while a terminal orchestrator is busy is never recorded, so
+its id is never confirmed: it stays `starting`, and waiting again does not help.
+A brief that quotes a whole session delivery, opening and closing tag, is not
+recorded either. If a task stays that way, open the session in the Orchestrator
+app and look at what it did before you send the task again.
+
 A terminal orchestrator that was just started gets about 15 seconds to boot
 before the brief is typed into it. If the brief still lands in its terminal
 unsubmitted, the command exits `4` with the task id: open that session, submit
