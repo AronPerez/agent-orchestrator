@@ -45,9 +45,10 @@ func (m *fakeDecisionMessenger) DeliverAsPerson(_ context.Context, id domain.Ses
 
 type blockingDecisionMessenger struct {
 	*fakeDecisionMessenger
-	block   domain.SessionID
-	started chan struct{}
-	release chan struct{}
+	block              domain.SessionID
+	started            chan struct{}
+	release            chan struct{}
+	timeoutUnconfirmed bool
 }
 
 type endingDecisionMessenger struct {
@@ -106,6 +107,9 @@ func (m *blockingDecisionMessenger) DeliverAsPerson(ctx context.Context, id doma
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-m.release:
+			if m.timeoutUnconfirmed {
+				return fmt.Errorf("%w: %w", ports.ErrDeliveryUnconfirmed, context.DeadlineExceeded)
+			}
 		}
 	}
 	return m.fakeDecisionMessenger.DeliverAsPerson(ctx, id, message, deliveryID, at)
@@ -584,21 +588,35 @@ func TestFallbackRechecksAnswerAfterOwnerStops(t *testing.T) {
 			go func() { pending, err := deliverer.RunDue(ctx); done <- result{pending, err} }()
 			<-messenger.started
 			person := Actor{Surface: domain.RequestSurfaceDesktop}
-			var newer domain.DecisionCall
-			var err error
-			if change {
-				newer, err = fixture.service.Answer(ctx, person, call.ID, AnswerInput{Choice: domain.DecisionChoiceOption, Option: 2})
-			} else {
-				_, err = fixture.service.RecordOutcome(ctx, person, call.ID, OutcomeInput{ForEntry: call.StandingEntryID, Text: "Done"})
+			type mutationResult struct {
+				call domain.DecisionCall
+				err  error
 			}
-			if err != nil {
-				t.Fatal(err)
+			mutation := make(chan mutationResult, 1)
+			go func() {
+				if change {
+					newer, err := fixture.service.Answer(ctx, person, call.ID, AnswerInput{Choice: domain.DecisionChoiceOption, Option: 2})
+					mutation <- mutationResult{newer, err}
+				} else {
+					_, err := fixture.service.RecordOutcome(ctx, person, call.ID, OutcomeInput{ForEntry: call.StandingEntryID, Text: "Done"})
+					mutation <- mutationResult{err: err}
+				}
+			}()
+			select {
+			case got := <-mutation:
+				t.Fatalf("mutation completed during send: %v", got.err)
+			case <-time.After(100 * time.Millisecond):
 			}
+			close(messenger.release)
+			mutated := <-mutation
+			if mutated.err != nil {
+				t.Fatal(mutated.err)
+			}
+			newer := mutated.call
 			before, err := fixture.store.ListDecisionEntries(ctx, call.ID)
 			if err != nil {
 				t.Fatal(err)
 			}
-			close(messenger.release)
 			got := <-done
 			after, err := fixture.store.ListDecisionEntries(ctx, call.ID)
 			wantPending := 0
@@ -635,21 +653,37 @@ func TestFallbackRechecksAfterMessageConflict(t *testing.T) {
 			go func() { pending, err := deliverer.RunDue(ctx); done <- result{pending, err} }()
 			<-messenger.started
 			person := Actor{Surface: domain.RequestSurfaceDesktop}
-			var err error
-			switch state {
-			case "closed":
-				_, err = fixture.service.RecordOutcome(ctx, person, call.ID, OutcomeInput{ForEntry: call.StandingEntryID, Text: "Done"})
-			case "changed":
-				_, err = fixture.service.Answer(ctx, person, call.ID, AnswerInput{Choice: domain.DecisionChoiceOption, Option: 2})
-			}
-			if err != nil {
-				t.Fatal(err)
+			mutation := make(chan error, 1)
+			if state != "open" {
+				go func() {
+					var err error
+					if state == "closed" {
+						_, err = fixture.service.RecordOutcome(ctx, person, call.ID, OutcomeInput{ForEntry: call.StandingEntryID, Text: "Done"})
+					} else {
+						_, err = fixture.service.Answer(ctx, person, call.ID, AnswerInput{Choice: domain.DecisionChoiceOption, Option: 2})
+					}
+					mutation <- err
+				}()
+				select {
+				case err := <-mutation:
+					t.Fatalf("mutation completed during send: %v", err)
+				case <-time.After(100 * time.Millisecond):
+				}
 			}
 			before, err := fixture.store.ListDecisionEntries(ctx, call.ID)
 			if err != nil {
 				t.Fatal(err)
 			}
 			close(messenger.release)
+			if state != "open" {
+				if err := <-mutation; err != nil {
+					t.Fatal(err)
+				}
+				before, err = fixture.store.ListDecisionEntries(ctx, call.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
 			got := <-done
 			after, err := fixture.store.ListDecisionEntries(ctx, call.ID)
 			wantPending, wantAttempts, wantEntries := 0, 1, len(before)
@@ -721,26 +755,6 @@ func TestResultAnswerCanReachFallbackWithSharedGate(t *testing.T) {
 	deliverer.attemptTimeout = time.Second
 	if pending, err := deliverer.RunDue(ctx); err != nil || pending != 0 || len(messenger.messages) != 1 || messenger.messages[0].session != fixture.orch {
 		t.Fatalf("fallback: pending=%d messages=%+v err=%v", pending, messenger.messages, err)
-	}
-}
-
-func TestOutcomeCanBeRecordedDuringFallbackWithSharedGate(t *testing.T) {
-	ctx := context.Background()
-	fixture := newDecisionService(t)
-	call := answeredCall(t, fixture, fixture.w1)
-	terminateDecisionSession(t, fixture, fixture.w1)
-	messenger := &blockingDecisionMessenger{fakeDecisionMessenger: newFakeDecisionMessenger(), block: fixture.orch, started: make(chan struct{}, 1), release: make(chan struct{})}
-	deliverer := newTestDelivererWithAuthorizer(fixture.store, messenger, "h_a", fixture.service)
-	deliverer.mutationGate = fixture.service.mutationGate
-	done := make(chan error, 1)
-	go func() { _, err := deliverer.RunDue(ctx); done <- err }()
-	<-messenger.started
-	outcomeCtx, cancel := context.WithTimeout(ctx, time.Second)
-	defer cancel()
-	_, outcomeErr := fixture.service.RecordOutcome(outcomeCtx, Actor{Session: fixture.orch}, call.ID, OutcomeInput{ForEntry: call.StandingEntryID, Text: "Done"})
-	close(messenger.release)
-	if deliveryErr := <-done; outcomeErr != nil || deliveryErr != nil {
-		t.Fatalf("in-flight outcome: outcomeErr=%v deliveryErr=%v", outcomeErr, deliveryErr)
 	}
 }
 
@@ -1650,7 +1664,7 @@ func answeredPlanFirstCall(t *testing.T, fixture decisionServiceFixture, session
 	return call
 }
 
-func TestFallbackRecipientCanRecordOutcomeWhileDeliveryIsInFlight(t *testing.T) {
+func TestFallbackRecipientRecordsOutcomeAfterDelivery(t *testing.T) {
 	fixture := newDecisionService(t)
 	call := answeredCall(t, fixture, fixture.w1)
 	terminateDecisionSession(t, fixture, fixture.w1)
@@ -1659,6 +1673,7 @@ func TestFallbackRecipientCanRecordOutcomeWhileDeliveryIsInFlight(t *testing.T) 
 		block:                 fixture.orch, started: make(chan struct{}, 1), release: make(chan struct{}),
 	}
 	deliverer := newTestDelivererWithAuthorizer(fixture.store, messenger, "h_a", fixture.service)
+	deliverer.mutationGate = fixture.service.mutationGate
 	type deliveryResult struct {
 		pending int
 		err     error
@@ -1669,8 +1684,23 @@ func TestFallbackRecipientCanRecordOutcomeWhileDeliveryIsInFlight(t *testing.T) 
 		done <- deliveryResult{pending: pending, err: err}
 	}()
 	<-messenger.started
-	completed, outcomeErr := fixture.service.RecordOutcome(context.Background(), Actor{Session: fixture.orch}, call.ID, OutcomeInput{ForEntry: call.StandingEntryID, Text: "Carried it out"})
+	type outcomeResult struct {
+		completed domain.DecisionCall
+		err       error
+	}
+	outcome := make(chan outcomeResult, 1)
+	go func() {
+		completed, err := fixture.service.RecordOutcome(context.Background(), Actor{Session: fixture.orch}, call.ID, OutcomeInput{ForEntry: call.StandingEntryID, Text: "Carried it out"})
+		outcome <- outcomeResult{completed, err}
+	}()
+	select {
+	case got := <-outcome:
+		t.Fatalf("outcome completed during delivery: %v", got.err)
+	case <-time.After(100 * time.Millisecond):
+	}
 	close(messenger.release)
+	got := <-outcome
+	completed, outcomeErr := got.completed, got.err
 	result := <-done
 	if outcomeErr != nil {
 		t.Fatalf("RecordOutcome while delivery blocked: %v", outcomeErr)
@@ -2042,5 +2072,144 @@ func TestRequestChangesAfterOutdatedAcceptance(t *testing.T) {
 	}
 	if pending, err := d.RunDue(ctx); err != nil || pending != 0 || len(m.messages) != 1 || m.messages[0].entryID != call.StandingEntryID {
 		t.Fatalf("changes pending=%d messages=%+v err=%v", pending, m.messages, err)
+	}
+}
+
+func TestRetirementAndSyncedOutcomeWaitForDelivery(t *testing.T) {
+	for _, mutation := range []string{"retire", "sync"} {
+		t.Run(mutation, func(t *testing.T) {
+			ctx := context.Background()
+			fixture := newDecisionService(t)
+			call := answeredCall(t, fixture, fixture.w1)
+			person := Actor{Surface: domain.RequestSurfaceDesktop}
+			if _, err := fixture.service.RecordOutcome(ctx, person, call.ID, OutcomeInput{ForEntry: call.StandingEntryID, Text: "Done"}); err != nil {
+				t.Fatal(err)
+			}
+			call, err := fixture.service.write(ctx, domain.DecisionEntry{CallID: call.ID, Kind: domain.DecisionKindAnswered, AuthorKind: domain.DecisionAuthorPerson}, domain.DecisionAnsweredPayload{Choice: domain.DecisionChoiceOption, Option: 2})
+			if err != nil {
+				t.Fatal(err)
+			}
+			messenger := &blockingDecisionMessenger{fakeDecisionMessenger: newFakeDecisionMessenger(), block: fixture.w1, started: make(chan struct{}, 1), release: make(chan struct{})}
+			deliverer := newTestDeliverer(fixture.store, messenger, "h_a")
+			deliverer.mutationGate = fixture.service.mutationGate
+			delivered := make(chan error, 1)
+			go func() { _, err := deliverer.RunDue(ctx); delivered <- err }()
+			<-messenger.started
+			changed := make(chan error, 1)
+			go func() {
+				if mutation == "retire" {
+					_, err := fixture.service.Retire(ctx, person, call.ID, true)
+					changed <- err
+					return
+				}
+				payload, _ := json.Marshal(domain.DecisionOutcomePayload{ForEntry: call.StandingEntryID, Text: "Done remotely"})
+				entry := domain.DecisionEntry{ID: "dent_remote_outcome", Origin: "h_b", OriginSeq: 1, Stamp: domain.DecisionStamp{WallMS: 9000000}, CallID: call.ID, Kind: domain.DecisionKindOutcome, Payload: payload, WrittenAt: time.UnixMilli(9000000).UTC(), AuthorKind: domain.DecisionAuthorPerson, AuthorSurface: domain.RequestSurfaceDesktop}
+				_, err := fixture.service.ApplySyncedEntries(ctx, "h_b", []domain.DecisionEntry{entry}, time.UnixMilli(9000000))
+				changed <- err
+			}()
+			select {
+			case err := <-changed:
+				t.Fatalf("%s completed during send: %v", mutation, err)
+			case <-time.After(100 * time.Millisecond):
+			}
+			close(messenger.release)
+			if err := <-delivered; err != nil {
+				t.Fatal(err)
+			}
+			if err := <-changed; err != nil {
+				t.Fatal(err)
+			}
+			entries, err := fixture.store.ListDecisionEntries(ctx, call.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			current, closed, ok := domain.ReduceDecisionCallForDelivery(entries)
+			if !ok || (mutation == "retire" && !current.Retired) || (mutation == "sync" && !closed) {
+				t.Fatalf("mutation lost: %+v closed=%v", current, closed)
+			}
+			if pending, err := deliverer.RunDue(ctx); err != nil || pending != 0 || len(messenger.messages) != 1 {
+				t.Fatalf("after mutation pending=%d messages=%d err=%v", pending, len(messenger.messages), err)
+			}
+		})
+	}
+}
+
+func TestOutcomeWaitEndsWhenDeliveryIsUnconfirmed(t *testing.T) {
+	ctx := context.Background()
+	fixture := newDecisionService(t)
+	call := answeredCall(t, fixture, fixture.w1)
+	terminateDecisionSession(t, fixture, fixture.w1)
+	messenger := &blockingDecisionMessenger{fakeDecisionMessenger: newFakeDecisionMessenger(), block: fixture.orch, started: make(chan struct{}, 1), release: make(chan struct{}), timeoutUnconfirmed: true}
+	deliverer := newTestDelivererWithAuthorizer(fixture.store, messenger, "h_a", fixture.service)
+	deliverer.mutationGate = fixture.service.mutationGate
+	delivered := make(chan error, 1)
+	go func() { _, err := deliverer.RunDue(ctx); delivered <- err }()
+	<-messenger.started
+	outcome := make(chan error, 1)
+	go func() {
+		_, err := fixture.service.RecordOutcome(ctx, Actor{Session: fixture.orch}, call.ID, OutcomeInput{ForEntry: call.StandingEntryID, Text: "Done"})
+		outcome <- err
+	}()
+	select {
+	case err := <-outcome:
+		t.Fatalf("outcome completed during delivery: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(messenger.release)
+	if err := <-delivered; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-outcome; err != nil {
+		t.Fatal(err)
+	}
+	if pending, err := deliverer.RunDue(ctx); err != nil || pending != 0 || len(messenger.messages) != 0 {
+		t.Fatalf("after unconfirmed delivery pending=%d messages=%d err=%v", pending, len(messenger.messages), err)
+	}
+}
+
+type blockedFallbackLookupStore struct {
+	DeliveryStore
+	started chan struct{}
+	release chan struct{}
+}
+
+func (s *blockedFallbackLookupStore) ListSessions(ctx context.Context, _ domain.ProjectID) ([]domain.SessionRecord, error) {
+	close(s.started)
+	select {
+	case <-s.release:
+		return nil, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func TestClosedAnswerDoesNotRecordNoRecipientAfterLookup(t *testing.T) {
+	ctx := context.Background()
+	fixture := newDecisionService(t)
+	call := answeredCall(t, fixture, fixture.w1)
+	terminateDecisionSession(t, fixture, fixture.w1)
+	store := &blockedFallbackLookupStore{DeliveryStore: fixture.store, started: make(chan struct{}), release: make(chan struct{})}
+	messenger := newFakeDecisionMessenger()
+	deliverer := newTestDeliverer(store, messenger, "h_a")
+	deliverer.mutationGate = fixture.service.mutationGate
+	type result struct {
+		pending int
+		err     error
+	}
+	done := make(chan result, 1)
+	go func() { pending, err := deliverer.RunDue(ctx); done <- result{pending, err} }()
+	<-store.started
+	if _, err := fixture.service.RecordOutcome(ctx, Actor{Surface: domain.RequestSurfaceDesktop}, call.ID, OutcomeInput{ForEntry: call.StandingEntryID, Text: "Done"}); err != nil {
+		t.Fatal(err)
+	}
+	before, err := fixture.store.ListDecisionEntries(ctx, call.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	close(store.release)
+	got := <-done
+	after, err := fixture.store.ListDecisionEntries(ctx, call.ID)
+	if err != nil || got.err != nil || got.pending != 0 || len(after) != len(before) || len(messenger.messages) != 0 {
+		t.Fatalf("result=%+v entries=%d/%d messages=%d err=%v", got, len(before), len(after), len(messenger.messages), err)
 	}
 }

@@ -15,6 +15,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
@@ -155,6 +156,9 @@ type pendingResult struct {
 // Broker routes session commands to independent desktop connections. Chrome
 // retains its exclusive single-runtime policy.
 type Broker struct {
+	sequence atomic.Uint64
+	publish  func(net.Conn, func() bool) bool
+
 	log                  *slog.Logger
 	mu                   sync.Mutex
 	peers                map[string]*runtimePeer
@@ -174,6 +178,8 @@ type Broker struct {
 }
 
 type runtimePeer struct {
+	sequence uint64
+
 	ioMu                  sync.Mutex
 	writing               bool
 	detached              bool
@@ -267,6 +273,20 @@ func (b *Broker) OnHello(admit func(conn net.Conn, rows []string) bool) {
 	b.mu.Unlock()
 }
 
+// OnPublish coordinates publication with a connection owner.
+func (b *Broker) OnPublish(publish func(net.Conn, func() bool) bool) {
+	b.mu.Lock()
+	b.publish = publish
+	b.mu.Unlock()
+}
+
+// IsCurrent reports whether conn is the current local runtime.
+func (b *Broker) IsCurrent(conn net.Conn) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.local != nil && b.local.conn == conn
+}
+
 func (b *Broker) reportRows(conn net.Conn, rows []string) {
 	b.mu.Lock()
 	fn := b.onRows
@@ -278,9 +298,10 @@ func (b *Broker) reportRows(conn net.Conn, rows []string) {
 
 // ServeConn serves one already-accepted runtime connection and returns when it ends.
 func (b *Broker) ServeConn(ctx context.Context, conn net.Conn) {
+	sequence := b.sequence.Add(1)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	b.serveConn(ctx, conn)
+	b.serveRuntimeConnSequence(ctx, conn, false, sequence)
 }
 
 // NewToken returns a per-daemon-launch secret used to authenticate the desktop
@@ -309,7 +330,8 @@ func (b *Broker) Serve(ctx context.Context, ln net.Listener) error {
 			}
 			return errors.Errorf("accept browser runtime: %w", err)
 		}
-		go b.serveConn(ctx, conn)
+		sequence := b.sequence.Add(1)
+		go b.serveRuntimeConnSequence(ctx, conn, false, sequence)
 	}
 }
 
@@ -320,11 +342,11 @@ func (b *Broker) ServeRemoteConn(ctx context.Context, conn net.Conn) {
 	b.serveRuntimeConn(ctx, conn, true)
 }
 
-func (b *Broker) serveConn(ctx context.Context, conn net.Conn) {
-	b.serveRuntimeConn(ctx, conn, false)
+func (b *Broker) serveRuntimeConn(ctx context.Context, conn net.Conn, remote bool) {
+	b.serveRuntimeConnSequence(ctx, conn, remote, b.sequence.Add(1))
 }
 
-func (b *Broker) serveRuntimeConn(ctx context.Context, conn net.Conn, remote bool) {
+func (b *Broker) serveRuntimeConnSequence(ctx context.Context, conn net.Conn, remote bool, sequence uint64) {
 	defer func() { _ = conn.Close() }()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -366,6 +388,7 @@ func (b *Broker) serveRuntimeConn(ctx context.Context, conn net.Conn, remote boo
 		return
 	}
 	p := newRuntimePeer(conn, id, remote, hello)
+	p.sequence = sequence
 	b.mu.Lock()
 	busy := b.exclusive && len(b.peers) > 0
 	collision := b.peers[id] != nil && b.peers[id].remote != remote
@@ -386,30 +409,54 @@ func (b *Broker) serveRuntimeConn(ctx context.Context, conn net.Conn, remote boo
 	if err := writeHelloReply(conn, wireMessage{Type: "hello-ok"}); err != nil {
 		return
 	}
+	var old *runtimePeer
+	var notices []sessionNotice
+	var publicationBusy bool
+	publish := func() bool {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if (b.exclusive && len(b.peers) > 0) || (b.peers[id] != nil && b.peers[id].remote != remote) {
+			publicationBusy = true
+			return false
+		}
+		old = b.peers[id]
+		if !remote && b.local != nil {
+			old = b.local
+		}
+		if old != nil && old.sequence > sequence {
+			return false
+		}
+		if !remote && old != nil {
+			delete(b.peers, old.id)
+		}
+		b.peers[id] = p
+		if !remote {
+			b.local = p
+		}
+		for _, sessionID := range hello.Sessions {
+			if !b.sessionScoped {
+				break
+			}
+			notices = append(notices, b.claimLocked(p, sessionID, false, "")...)
+		}
+		b.signalConnectionChangedLocked()
+		return true
+	}
 	b.mu.Lock()
-	if (b.exclusive && len(b.peers) > 0) || (b.peers[id] != nil && b.peers[id].remote != remote) {
-		b.mu.Unlock()
-		_ = writeHelloReply(conn, wireMessage{Type: "rejected", Error: errRuntimeBusy})
+	coordinate := b.publish
+	b.mu.Unlock()
+	var published bool
+	if coordinate != nil {
+		published = coordinate(conn, publish)
+	} else {
+		published = publish()
+	}
+	if !published {
+		if publicationBusy {
+			_ = writeHelloReply(conn, wireMessage{Type: "rejected", Error: errRuntimeBusy})
+		}
 		return
 	}
-	old := b.peers[id]
-	if !remote && b.local != nil {
-		old = b.local
-		delete(b.peers, old.id)
-	}
-	b.peers[id] = p
-	if !remote {
-		b.local = p
-	}
-	var notices []sessionNotice
-	for _, sessionID := range hello.Sessions {
-		if !b.sessionScoped {
-			break
-		}
-		notices = append(notices, b.claimLocked(p, sessionID, false, "")...)
-	}
-	b.signalConnectionChangedLocked()
-	b.mu.Unlock()
 	if old != nil {
 		b.disconnect(old, nil)
 	}

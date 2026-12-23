@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, renderHook, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
-import type { DecisionCall, DecisionHistoryEntry } from "../lib/decision-inbox";
+import { decisionKeys, type DecisionCall, type DecisionHistoryEntry } from "../lib/decision-inbox";
 import { resolveDecisionMachine } from "../lib/decision-session-target";
 import * as sessionNavigation from "../lib/use-session-link-navigation";
 
@@ -85,6 +85,7 @@ function renderPanel(callId = "dec_1", onClose = vi.fn(), client = new QueryClie
 }
 
 beforeEach(() => {
+	sessionStorage.clear();
 	getMock.mockReset().mockResolvedValue({ data: { call, history }, response: { status: 200 } });
 	postMock.mockReset().mockResolvedValue({ data: call });
 	navigateMock.mockReset();
@@ -344,6 +345,186 @@ describe("DecisionCallPanel", () => {
 		const needsYou: DecisionCall = { ...call, state: "needs_you", stateLabel: "Needs you", choice: undefined, option: undefined, chosenLabel: undefined, delivery: undefined, changedAfterClose: false, standingEntryId: undefined };
 		const inProgress: DecisionCall = { ...call, changedAfterClose: false, standingEntryId: "dent_answer" };
 		const done: DecisionCall = { ...call, state: "done", stateLabel: "Done", outcome: "Shipped", changedAfterClose: false };
+
+		it("starts the answer form over when the standing answer changes", async () => {
+			const first: DecisionCall = { ...inProgress, title: "When should the lantern be checked?", options: [{ label: "At dawn", consequence: "" }, { label: "At dusk", consequence: "" }], chosenLabel: "At dawn", standingEntryId: "lantern-first" };
+			serve(first);
+			const { client } = renderPanel();
+			await userEvent.click(await screen.findByRole("button", { name: "Change answer" }));
+			await userEvent.click(screen.getByRole("button", { name: "Add a note" }));
+			await userEvent.type(screen.getByLabelText("Note for the session"), "Check the lamp");
+			serve({ ...first, standingEntryId: "lantern-second", option: 2, chosenLabel: "At dusk" });
+			await act(async () => { await client.invalidateQueries(); });
+			expect(await screen.findByRole("button", { name: "Change answer" })).toBeInTheDocument();
+			expect(screen.queryByRole("form", { name: "Your decision" })).not.toBeInTheDocument();
+			expect(screen.queryByText("Check the lamp")).not.toBeInTheDocument();
+		});
+
+		it("restores an unsent note after the form is remounted", async () => {
+			sessionStorage.clear();
+			const waiting: DecisionCall = { ...needsYou, id: "dec_lantern", title: "When should the lantern be checked?", options: [{ label: "At dawn", consequence: "" }] };
+			serve(waiting);
+			const view = renderPanel("dec_lantern");
+			await userEvent.click(await screen.findByRole("button", { name: "Add a note" }));
+			await userEvent.type(screen.getByLabelText("Note for the session"), "Check the lamp");
+			view.unmount();
+			renderPanel("dec_lantern");
+			expect(await screen.findByLabelText("Note for the session")).toHaveValue("Check the lamp");
+			expect(postMock).not.toHaveBeenCalled();
+		});
+
+		it("replaces malformed stored notes before saving new text", async () => {
+			const waiting: DecisionCall = { ...needsYou, id: "dec_lantern_malformed", title: "When should the lantern be checked?", options: [{ label: "At dawn", consequence: "" }] };
+			serve(waiting);
+			const first = renderPanel(waiting.id);
+			await userEvent.click(await screen.findByRole("button", { name: "Add a note" }));
+			await userEvent.type(screen.getByLabelText("Note for the session"), "Old note");
+			first.unmount();
+			const key = `decision-notes:${JSON.stringify(["page", waiting.hostId, waiting.id])}`;
+			const stored = JSON.parse(sessionStorage.getItem(key)!);
+			sessionStorage.setItem(key, JSON.stringify({ ...stored, notes: [] }));
+			const second = renderPanel(waiting.id);
+			await userEvent.click(await screen.findByRole("button", { name: "Add a note" }));
+			await userEvent.type(screen.getByLabelText("Note for the session"), "Check the lamp");
+			second.unmount();
+			renderPanel(waiting.id);
+			expect(await screen.findByLabelText("Note for the session")).toHaveValue("Check the lamp");
+		});
+
+		it("reopens an unsent edit to a standing answer", async () => {
+			const answered: DecisionCall = { ...inProgress, id: "dec_lantern_edit", title: "When should the lantern be checked?", standingEntryId: "lantern-answer", options: [{ label: "At dawn", consequence: "" }], chosenLabel: "At dawn" };
+			serve(answered);
+			const view = renderPanel(answered.id);
+			await userEvent.click(await screen.findByRole("button", { name: "Change answer" }));
+			await userEvent.click(screen.getByRole("button", { name: "Add a note" }));
+			await userEvent.type(screen.getByLabelText("Note for the session"), "Check the lamp");
+			view.unmount();
+			renderPanel(answered.id);
+			expect(await screen.findByLabelText("Note for the session")).toHaveValue("Check the lamp");
+			expect(postMock).not.toHaveBeenCalled();
+		});
+
+		it("does not reopen an edit restored to the standing note", async () => {
+			const answered: DecisionCall = { ...inProgress, id: "dec_lantern_unchanged", title: "When should the lantern be checked?", standingEntryId: "lantern-answer", note: "Check the lamp", options: [{ label: "At dawn", consequence: "" }], chosenLabel: "At dawn" };
+			serve(answered);
+			const view = renderPanel(answered.id);
+			await userEvent.click(await screen.findByRole("button", { name: "Change answer" }));
+			const note = screen.getByLabelText("Note for the session");
+			await userEvent.type(note, " later");
+			await userEvent.clear(note);
+			await userEvent.type(note, "Check the lamp");
+			view.unmount();
+			renderPanel(answered.id);
+			expect(await screen.findByRole("button", { name: "Change answer" })).toBeInTheDocument();
+			expect(screen.queryByLabelText("Note for the session")).not.toBeInTheDocument();
+			expect(postMock).not.toHaveBeenCalled();
+		});
+
+		it("drops a kept note before an answer request completes", async () => {
+			const waiting: DecisionCall = { ...needsYou, id: "dec_lantern_send", title: "When should the lantern be checked?", options: [{ label: "At dawn", consequence: "" }] };
+			serve(waiting);
+			postMock.mockReturnValue(new Promise(() => {}));
+			const view = renderPanel(waiting.id);
+			await userEvent.click(await screen.findByRole("button", { name: "Add a note" }));
+			await userEvent.type(screen.getByLabelText("Note for the session"), "Check the lamp");
+			await userEvent.click(screen.getByRole("button", { name: "Choose: At dawn" }));
+			view.unmount();
+			renderPanel(waiting.id);
+			await userEvent.click(await screen.findByRole("button", { name: "Add a note" }));
+			expect(screen.getByLabelText("Note for the session")).toHaveValue("");
+		});
+
+		it("drops a kept note when the question changes", async () => {
+			const waiting: DecisionCall = { ...needsYou, id: "dec_lantern_changed", title: "When should the lantern be checked?", options: [{ label: "At dawn", consequence: "" }] };
+			serve(waiting);
+			const view = renderPanel(waiting.id);
+			await userEvent.click(await screen.findByRole("button", { name: "Add a note" }));
+			await userEvent.type(screen.getByLabelText("Note for the session"), "Check the lamp");
+			view.unmount();
+			serve({ ...waiting, title: "Where should the lantern be checked?" });
+			renderPanel(waiting.id);
+			await userEvent.click(await screen.findByRole("button", { name: "Add a note" }));
+			expect(screen.getByLabelText("Note for the session")).toHaveValue("");
+		});
+
+		it.each(["dismiss", "overrule"])("restores an unsent %s note", async (kind) => {
+			const waiting: DecisionCall = { ...needsYou, id: `dec_lantern_${kind}`, title: "When should the lantern be checked?", options: [{ label: "At dawn", consequence: "" }] };
+			const shown: DecisionCall = kind === "overrule" ? { ...waiting, state: "decided", stateLabel: "Decided for you", options: [], decided: { undo: "Check again.", carriedOut: false } } : waiting;
+			serve(shown);
+			const view = renderPanel(shown.id);
+			if (kind === "dismiss") await userEvent.click(await screen.findByRole("button", { name: "Dismiss" }));
+			const label = kind === "dismiss" ? "Why (optional)" : "What to do instead";
+			await userEvent.type(await screen.findByLabelText(label), "Check the lamp");
+			view.unmount();
+			renderPanel(shown.id);
+			expect(await screen.findByLabelText(label)).toHaveValue("Check the lamp");
+			expect(postMock).not.toHaveBeenCalled();
+		});
+
+		it("continues to accept and send a note when storage is blocked", async () => {
+			const blocked = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("blocked"); });
+			onTestFinished(() => blocked.mockRestore());
+			const waiting: DecisionCall = { ...needsYou, id: "dec_lantern_blocked", title: "When should the lantern be checked?", options: [{ label: "At dawn", consequence: "" }] };
+			serve(waiting);
+			renderPanel(waiting.id);
+			await userEvent.click(await screen.findByRole("button", { name: "Add a note" }));
+			await userEvent.type(screen.getByLabelText("Note for the session"), "Check the lamp");
+			await userEvent.click(screen.getByRole("button", { name: "Choose: At dawn" }));
+			await vi.waitFor(() => expect(postMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ body: { choice: "option", option: 1, note: "Check the lamp" } })));
+		});
+
+		it("keeps a daemon error and request ID visible after a failed answer", async () => {
+			const waiting: DecisionCall = { ...needsYou, id: "dec_lantern_error", title: "When should the lantern be checked?", options: [{ label: "At dawn", consequence: "" }] };
+			serve(waiting);
+			postMock.mockResolvedValue({ error: { code: "DECISION_WRONG_STATE", message: "The request is closed.", requestId: "req-lantern" }, response: { status: 409 } });
+			renderPanel(waiting.id);
+			await userEvent.click(await screen.findByRole("button", { name: "Choose: At dawn" }));
+			const alert = await screen.findByRole("alert", undefined, { timeout: 4_000 });
+			expect(alert).toHaveTextContent("The request is closed.");
+			expect(alert).toHaveTextContent("req-lantern");
+		});
+
+		it("hides a raw network error when an answer is unconfirmed", async () => {
+			const waiting: DecisionCall = { ...needsYou, id: "dec_lantern", title: "When should the lantern be checked?", options: [{ label: "At dawn", consequence: "" }] };
+			serve(waiting);
+			postMock.mockRejectedValue(new TypeError("Failed to fetch"));
+			renderPanel("dec_lantern");
+			const pick = await screen.findByRole("button", { name: "Choose: At dawn" });
+			getMock.mockRejectedValue(new Error("offline"));
+			await userEvent.click(pick);
+			expect(await screen.findByText("Your answer may have been recorded. Check again before sending it.")).toBeInTheDocument();
+			await act(async () => { await new Promise((resolve) => setTimeout(resolve, 2000)); });
+			expect(screen.queryByText("Failed to fetch")).not.toBeInTheDocument();
+		});
+
+		it("hides the bare refresh error only alongside an unconfirmed answer", async () => {
+			const waiting: DecisionCall = { ...needsYou, id: "dec_lantern_offline", title: "When should the lantern be checked?", options: [{ label: "At dawn", consequence: "" }] };
+			serve(waiting);
+			const first = renderPanel(waiting.id);
+			const pick = await screen.findByRole("button", { name: "Choose: At dawn" });
+			postMock.mockRejectedValue(new TypeError("Failed to fetch"));
+			getMock.mockRejectedValue(new TypeError("Failed to fetch"));
+			await userEvent.click(pick);
+			await vi.waitFor(() => expect(first.client.getQueryState(decisionKeys.detail(waiting.id))?.status).toBe("error"), { timeout: 4_000 });
+			expect(screen.getAllByText("Your answer may have been recorded. Check again before sending it.")).toHaveLength(1);
+			expect(screen.queryByText("Failed to fetch")).not.toBeInTheDocument();
+			getMock.mockRejectedValue(new Error("Failed to fetch", { cause: { code: "DECISION_GET_FAILED", requestId: "req-lantern" } }));
+			await act(async () => { await first.client.invalidateQueries({ queryKey: decisionKeys.detail(waiting.id) }); });
+			expect(await screen.findByText("req-lantern", { exact: false })).toBeInTheDocument();
+			serve(waiting);
+			await act(async () => { await first.client.invalidateQueries({ queryKey: decisionKeys.detail(waiting.id) }); });
+			expect(await screen.findByText("Failed to fetch")).toBeInTheDocument();
+			expect(screen.queryByText("Your answer may have been recorded. Check again before sending it.")).not.toBeInTheDocument();
+			first.unmount();
+
+			serve(waiting);
+			const second = renderPanel(waiting.id);
+			await screen.findByRole("button", { name: "Choose: At dawn" });
+			getMock.mockRejectedValue(new TypeError("Failed to fetch"));
+			await act(async () => { await second.client.invalidateQueries({ queryKey: decisionKeys.detail(waiting.id) }); });
+			expect(await screen.findByText("Failed to fetch")).toBeInTheDocument();
+			expect(screen.queryByText("Your answer may have been recorded. Check again before sending it.")).not.toBeInTheDocument();
+		});
 
 		it("reviews without writing and confirms one first answer", async () => {
 			serve(needsYou);

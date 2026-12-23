@@ -690,7 +690,8 @@ func TestReviewListShowsFailedRunDetails(t *testing.T) {
 			"prUrl":"https://github.com/example/repo/pull/50",
 			"prNumber":50,
 			"title":"Add CI workflow",
-			"status":"failed",
+			"targetSha":"head-1",
+			"status":"up_to_date",
 			"latestRun":{
 				"id":"run-fail-1",
 				"status":"failed",
@@ -705,7 +706,7 @@ func TestReviewListShowsFailedRunDetails(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v\nstderr=%s", err, errOut)
 	}
-	for _, want := range []string{"#50", "failed", "failed (turn_ended_without_submit)", "Add CI workflow"} {
+	for _, want := range []string{"#50", "up_to_date", "approved", "failed (turn_ended_without_submit)", "Add CI workflow"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("table missing expected element %q: %q", want, out)
 		}
@@ -730,7 +731,8 @@ func TestReviewListJSONPreservesResponse(t *testing.T) {
 			"status":"running",
 			"latestRun":{"id":"run-1","reviewId":"review-1","status":"running"},
 			"previousRun":{"id":"run-0","reviewId":"review-1","status":"completed","verdict":"approved"}
-		}]
+		}],
+		"runs":[{"id":"completed-1","status":"completed","verdict":"approved","targetSha":"abc123"}]
 	}`)
 	writeRunFileFor(t, cfg, srv)
 
@@ -750,6 +752,9 @@ func TestReviewListJSONPreservesResponse(t *testing.T) {
 	}
 	if res.Reviews[0].PreviousRun == nil || res.Reviews[0].PreviousRun.ID != "run-0" {
 		t.Fatalf("previous run = %+v", res.Reviews[0].PreviousRun)
+	}
+	if len(res.Runs) != 1 || res.Runs[0].ID != "completed-1" || res.Runs[0].Verdict != "approved" {
+		t.Fatalf("runs = %+v", res.Runs)
 	}
 }
 

@@ -72,6 +72,7 @@ const clientOf = (view: object) => viewClients.get(view)!;
 const boardFetches = () => getMock.mock.calls.filter(([path]) => path === "/api/v1/decisions/board").length;
 
 beforeEach(() => {
+	sessionStorage.clear();
 	getMock.mockReset();
 	postMock.mockReset();
 	navigateMock.mockReset();

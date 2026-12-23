@@ -150,7 +150,7 @@ func TestOpenCodeV2PromptListsPermittedShellCommands(t *testing.T) {
 
 	spec.Harness = domain.ReviewerClaudeCode
 	prompt, _ = reviewTexts(spec)
-	if strings.Contains(prompt, "Your shell runs only") || !strings.Contains(prompt, "conclusions.\n\nDo these steps") {
+	if strings.Contains(prompt, "Your shell runs only") || !strings.Contains(prompt, "`gh pr view <PR-url> --json baseRefOid,headRefOid`") || !strings.Contains(prompt, "`git diff <base-sha>...<queued-head-sha>`") || !strings.Contains(prompt, "`git show <queued-head-sha>:<path>`") || !strings.Contains(prompt, "If a required read is refused") {
 		t.Fatalf("shell rules leaked into another harness's prompt:\n%s", prompt)
 	}
 }

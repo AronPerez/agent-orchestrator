@@ -44,6 +44,9 @@ type Record struct {
 
 // Lender serves the lent browser runtime on the agent's computer.
 type Lender struct {
+	sequence        uint64
+	currentSequence uint64
+
 	log    *slog.Logger
 	path   string
 	broker *browserruntime.Broker
@@ -59,6 +62,8 @@ type Lender struct {
 }
 
 type peer struct {
+	sequence uint64
+
 	ws       *websocket.Conn
 	mac      Record
 	takeover bool
@@ -81,6 +86,7 @@ func New(dataDir string, log *slog.Logger) *Lender {
 	}
 	l.broker.OnRows(l.setRows)
 	l.broker.OnHello(l.admit)
+	l.broker.OnPublish(l.publish)
 	return l
 }
 
@@ -112,7 +118,8 @@ func (l *Lender) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx := context.WithoutCancel(r.Context())
 	conn := websocket.NetConn(ctx, ws, websocket.MessageBinary)
 	l.mu.Lock()
-	l.pending[conn] = peer{ws: ws, mac: Record{MacHostID: macID, MacName: macName}, takeover: takeover}
+	l.sequence++
+	l.pending[conn] = peer{ws: ws, mac: Record{MacHostID: macID, MacName: macName}, takeover: takeover, sequence: l.sequence}
 	l.mu.Unlock()
 
 	l.broker.ServeConn(ctx, conn)
@@ -142,6 +149,10 @@ func (l *Lender) admit(conn net.Conn, rows []string) bool {
 		l.mu.Unlock()
 		return false
 	}
+	if l.current != nil && l.curMac.MacHostID == next.mac.MacHostID && next.sequence < l.currentSequence && l.broker.IsCurrent(l.conn) {
+		l.mu.Unlock()
+		return false
+	}
 	if len(rows) > 0 {
 		if err := l.commit(recordFor(next.mac, rows)); err != nil {
 			l.mu.Unlock()
@@ -155,6 +166,7 @@ func (l *Lender) admit(conn net.Conn, rows []string) bool {
 		l.broker.Detach(l.conn)
 	}
 	l.current, l.conn, l.curMac = next.ws, conn, next.mac
+	l.currentSequence = next.sequence
 	l.mu.Unlock()
 	if old != nil {
 		if oldMac.MacHostID != next.mac.MacHostID {
@@ -164,6 +176,12 @@ func (l *Lender) admit(conn net.Conn, rows []string) bool {
 		}
 	}
 	return true
+}
+
+func (l *Lender) publish(conn net.Conn, publish func() bool) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.conn == conn && publish()
 }
 
 func (l *Lender) setRows(conn net.Conn, rows []string) {
