@@ -113,12 +113,12 @@ function DialogFooter({ className, ...props }: React.ComponentProps<"div">) {
 	return <div data-slot="dialog-footer" className={cn("mt-auto flex flex-col gap-2 p-0", className)} {...props} />;
 }
 
-function DialogTitle({ className, ...props }: React.ComponentProps<typeof DialogPrimitive.Title>) {
+function DialogTitle({ className, variant = "default", ...props }: React.ComponentProps<typeof DialogPrimitive.Title> & { variant?: "default" | "settings" }) {
 	return (
 		<DialogPrimitive.Title
 			data-slot="dialog-title"
 			data-dialog-title=""
-			className={cn("font-semibold text-foreground", className)}
+			className={cn("font-semibold text-foreground", variant === "settings" && "settings-dialog-title", className)}
 			{...props}
 		/>
 	);

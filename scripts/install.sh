@@ -26,6 +26,8 @@
 #
 # Environment (all optional):
 #   AO_INSTALL_BIN_DIR   where `ao` goes (default: ~/.local/bin)
+#   AO_INSTALL_NIGHTLY_PROBE_TIMEOUT   seconds per nightly asset check (default: 15)
+#   AO_INSTALL_NIGHTLY_LOOKUP_TIMEOUT  seconds for all nightly asset checks (default: 60)
 #   AO_INSTALL_BASE_URL  release download base, for mirrors and tests
 #                        (default: https://github.com/AronPerez/agent-orchestrator/releases)
 #   AO_INSTALL_API_URL   release API base (default: https://api.github.com/repos/AronPerez/agent-orchestrator)

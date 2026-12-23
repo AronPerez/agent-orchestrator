@@ -322,7 +322,7 @@ function SecretDialog({ orgId, scope, secret, onClose, onSaved }: {
 		<Dialog open onOpenChange={(open) => !open && !busy && onClose()}>
 			<DialogContent size="settings" showCloseButton={false}>
 				<div className={settingsDialogHeaderClass}>
-					<DialogTitle>{creating ? t("settings.secrets.addTitle") : t("settings.secrets.editTitle", { name: secret.name })}</DialogTitle>
+					<DialogTitle variant="settings">{creating ? t("settings.secrets.addTitle") : t("settings.secrets.editTitle", { name: secret.name })}</DialogTitle>
 					<DialogDescription>{t("settings.secrets.writeOnly")}</DialogDescription>
 				</div>
 				<form
