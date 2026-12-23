@@ -143,6 +143,115 @@ func TestCreateAndActivateReviewConversationBranchClaimsReview(t *testing.T) {
 	}
 }
 
+// A reviewer's last activity is the newest reply, activity or provider event of
+// the turn doing the pass's task, on the branch and controller still in use.
+func TestReviewPassLastActivityReadsOnlyThePassTurn(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	seedProject(t, s, "pass-activity")
+	session, err := s.CreateSession(ctx, sampleRecord("pass-activity"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	at := func(minutes int) time.Time { return now.Add(time.Duration(minutes) * time.Minute) }
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	// running starts a reviewer whose turn answers the task of batch "b1".
+	running := func(reviewID string, harness domain.ReviewerHarness) domain.ConversationRecord {
+		t.Helper()
+		must(s.UpsertReview(ctx, domain.Review{ID: reviewID, SessionID: session.ID, ProjectID: session.ProjectID, Harness: harness, CreatedAt: now, UpdatedAt: now}))
+		conversation, err := s.CreateReviewConversation(ctx, "conversation-"+reviewID, reviewID, session.ProjectID, session.ID, now)
+		must(err)
+		claimed, err := s.ClaimReviewChatController(ctx, reviewID, "provider-"+reviewID, "generation", now)
+		if err != nil || !claimed {
+			t.Fatalf("claim: %v %v", claimed, err)
+		}
+		created, err := s.AppendReviewUserMessage(ctx, conversation.ID, session.ID, reviewID, "generation", domain.ConversationMessage{
+			ID: "message-" + reviewID, ClientMessageID: "review-batch:b1", Text: "Review it", Origin: domain.MessageOriginDaemon,
+		}, "turn-"+reviewID, now)
+		if err != nil || !created {
+			t.Fatalf("append: %v %v", created, err)
+		}
+		must(s.BindTurnToProvider(ctx, "turn-"+reviewID, "provider-turn-"+reviewID, now))
+		return conversation
+	}
+	event := func(conversationID, reviewID, id, method, providerTurnID string, when time.Time) {
+		t.Helper()
+		applied, err := s.ProjectReviewProviderEvent(ctx, conversationID, session.ID, reviewID, "generation", id, method,
+			`{"providerTurnId":"`+providerTurnID+`"}`, when, func(context.Context) error { return nil })
+		if err != nil || !applied {
+			t.Fatalf("event %s: %v %v", id, applied, err)
+		}
+	}
+	want := func(reviewID, clientMessageID string, when time.Time) {
+		t.Helper()
+		got, err := s.ReviewPassLastActivity(ctx, reviewID, clientMessageID)
+		if err != nil || !got.Equal(when) {
+			t.Fatalf("last activity of %s %s = %v (err %v), want %v", reviewID, clientMessageID, got, err, when)
+		}
+	}
+
+	conversation := running("activity", domain.ReviewerCodex)
+	turn := "provider-turn-activity"
+	want("activity", "review-batch:b1", time.Time{})
+	// An older event of the conversation ends the search and is not this turn's.
+	event(conversation.ID, "activity", "earlier", "reasoning.delta", "provider-turn-earlier", at(-1))
+	event(conversation.ID, "activity", "echo", "message.user.completed", turn, at(1))
+	event(conversation.ID, "activity", "elsewhere", "activity.started", "provider-turn-other", at(2))
+	want("activity", "review-batch:b1", time.Time{})
+
+	event(conversation.ID, "activity", "working", "reasoning.delta", turn, at(3))
+	want("activity", "review-batch:b1", at(3))
+
+	// A waiting task shows nothing until another turn takes it on, then that
+	// turn's work, including events from before the task itself was sent.
+	created, err := s.AppendReviewUserMessage(ctx, conversation.ID, session.ID, "activity", "generation", domain.ConversationMessage{
+		ID: "message-waiting", ClientMessageID: "review-batch:b2", Text: "Review this too", Origin: domain.MessageOriginDaemon,
+	}, "turn-waiting", at(4))
+	if err != nil || !created {
+		t.Fatalf("append: %v %v", created, err)
+	}
+	want("activity", "review-batch:b2", time.Time{})
+	_, err = s.ReserveQueuedTurnForPromotion(ctx, conversation.ID, "turn-waiting", at(4))
+	must(err)
+	must(s.CompleteQueuedTurnPromotion(ctx, conversation.ID, "turn-waiting", turn, domain.ConversationActivity{
+		ID: "promoted", Kind: domain.ActivityKindSystem, Status: domain.ActivityStatusCompleted, Summary: "Added to this turn",
+	}, at(2)))
+	want("activity", "review-batch:b2", at(3))
+
+	must(s.AppendAssistantDelta(ctx, conversation.ID, "item-reply", turn, "Looking", "reply", at(4)))
+	want("activity", "review-batch:b1", at(4))
+	must(s.UpsertActivity(ctx, conversation.ID, turn, domain.ConversationActivity{
+		ID: "command", Kind: domain.ActivityKindCommand, Status: domain.ActivityStatusRunning, Summary: "go test", ProviderItemID: "item-command",
+	}, at(5)))
+	want("activity", "review-batch:b1", at(5))
+	want("activity", "review-batch:b3", time.Time{})
+	want("unknown", "review-batch:b1", time.Time{})
+
+	// A settled turn still belongs to the controller that ran it, and to no other.
+	must(s.SettleTurnByID(ctx, "turn-activity", domain.TurnStateCompleted, "", at(6)))
+	want("activity", "review-batch:b1", at(5))
+	claimed, err := s.ClaimReviewChatController(ctx, "activity", "provider-activity", "next-generation", at(7))
+	if err != nil || !claimed {
+		t.Fatalf("claim: %v %v", claimed, err)
+	}
+	want("activity", "review-batch:b1", time.Time{})
+
+	forked := running("forked", domain.ReviewerClaudeCode)
+	event(forked.ID, "forked", "before-fork", "reasoning.delta", "provider-turn-forked", at(8))
+	want("forked", "review-batch:b1", at(8))
+	must(s.CreateAndActivateReviewConversationBranch(ctx, "forked", domain.ConversationBranch{
+		ID: "fresh-branch", ConversationID: forked.ID, SessionID: session.ID, ParentBranchID: forked.ActiveBranchID,
+		ProviderConversationID: "fresh-provider", ProviderScopeID: "fresh-branch", ProviderIDsScoped: true, CreatedAt: at(9),
+	}, "generation", at(9)))
+	want("forked", "review-batch:b1", time.Time{})
+}
+
 func TestReviewProviderEventsUseReviewControllerFence(t *testing.T) {
 	s := newTestStore(t)
 	ctx := context.Background()

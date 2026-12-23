@@ -50,6 +50,7 @@ type reviewRun struct {
 	WorkerNoticeAttemptedAt *time.Time `json:"workerNoticeAttemptedAt,omitempty"`
 	FailureReason           string     `json:"failureReason,omitempty"`
 	CancelledBy             string     `json:"cancelledBy,omitempty"`
+	LastActivityAt          *time.Time `json:"lastActivityAt,omitempty"`
 }
 
 type reviewState struct {
@@ -687,6 +688,21 @@ func writeReviewList(cmd *cobra.Command, session string, res listReviewsResponse
 			if _, err := fmt.Fprintf(out, "#%d: review run %s failed: %s\n", review.PRNumber, run.ID, detail); err != nil {
 				return err
 			}
+		}
+	}
+	// A running pass shows when its reviewer was last seen working, so a hung
+	// one can be told from a busy one.
+	for _, review := range res.Reviews {
+		run := review.LatestRun
+		if run == nil || run.Status != "running" {
+			continue
+		}
+		activity := "unavailable"
+		if run.LastActivityAt != nil {
+			activity = run.LastActivityAt.UTC().Format(time.RFC3339)
+		}
+		if _, err := fmt.Fprintf(out, "#%d: review run %s last activity: %s\n", review.PRNumber, run.ID, activity); err != nil {
+			return err
 		}
 	}
 	// A "review done" message the worker has not received yet is easy to

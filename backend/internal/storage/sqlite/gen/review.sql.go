@@ -1362,6 +1362,120 @@ func (q *Queries) SelectReviewNoticeChatDelivery(ctx context.Context, arg Select
 	return i, err
 }
 
+const selectReviewPassActivityTime = `-- name: SelectReviewPassActivityTime :one
+SELECT updated_at FROM conversation_activities
+WHERE turn_id = CAST(?1 AS TEXT) AND conversation_id = ?2
+ORDER BY updated_at DESC LIMIT 1
+`
+
+type SelectReviewPassActivityTimeParams struct {
+	TurnID         string
+	ConversationID string
+}
+
+func (q *Queries) SelectReviewPassActivityTime(ctx context.Context, arg SelectReviewPassActivityTimeParams) (time.Time, error) {
+	row := q.db.QueryRowContext(ctx, selectReviewPassActivityTime, arg.TurnID, arg.ConversationID)
+	var updated_at time.Time
+	err := row.Scan(&updated_at)
+	return updated_at, err
+}
+
+const selectReviewPassProviderEventTime = `-- name: SelectReviewPassProviderEventTime :one
+SELECT event.received_at FROM conversation_provider_events AS event
+WHERE event.conversation_id = ?1 AND event.branch_id = ?2
+  AND (event.received_at < (SELECT requested_at FROM conversation_turns WHERE conversation_turns.id = ?3)
+    OR (event.method != 'message.user.completed'
+      AND json_extract(event.payload_json, '$.providerTurnId') = CAST(?4 AS TEXT)))
+ORDER BY event.id DESC LIMIT 1
+`
+
+type SelectReviewPassProviderEventTimeParams struct {
+	ConversationID string
+	BranchID       string
+	TurnID         string
+	ProviderTurnID string
+}
+
+// The newest event of the turn; message.user.completed is the provider echoing
+// the task back. The backwards scan also stops at the first event received
+// before the turn was requested, which the caller discards, so a turn with no
+// event yet does not read the conversation's whole archive.
+// Both times are the daemon's clock: stepped back mid-turn, it can hide events.
+func (q *Queries) SelectReviewPassProviderEventTime(ctx context.Context, arg SelectReviewPassProviderEventTimeParams) (time.Time, error) {
+	row := q.db.QueryRowContext(ctx, selectReviewPassProviderEventTime,
+		arg.ConversationID,
+		arg.BranchID,
+		arg.TurnID,
+		arg.ProviderTurnID,
+	)
+	var received_at time.Time
+	err := row.Scan(&received_at)
+	return received_at, err
+}
+
+const selectReviewPassReplyTime = `-- name: SelectReviewPassReplyTime :one
+SELECT updated_at FROM conversation_messages
+WHERE turn_id = CAST(?1 AS TEXT) AND conversation_id = ?2 AND role = 'assistant'
+ORDER BY updated_at DESC LIMIT 1
+`
+
+type SelectReviewPassReplyTimeParams struct {
+	TurnID         string
+	ConversationID string
+}
+
+func (q *Queries) SelectReviewPassReplyTime(ctx context.Context, arg SelectReviewPassReplyTimeParams) (time.Time, error) {
+	row := q.db.QueryRowContext(ctx, selectReviewPassReplyTime, arg.TurnID, arg.ConversationID)
+	var updated_at time.Time
+	err := row.Scan(&updated_at)
+	return updated_at, err
+}
+
+const selectReviewPassTurn = `-- name: SelectReviewPassTurn :one
+SELECT work.id, work.conversation_id, work.branch_id, work.provider_turn_id, work.requested_at
+FROM conversations
+JOIN review ON review.id = conversations.review_id
+JOIN conversation_messages AS message ON message.conversation_id = conversations.id
+    AND message.client_message_id = ?1
+JOIN conversation_turns AS sent ON sent.id = message.turn_id
+JOIN conversation_turns AS work ON work.id = COALESCE(sent.promoted_to_turn_id, sent.id)
+WHERE conversations.review_id = CAST(?2 AS TEXT)
+  AND review.interface_mode = 'chat'
+  AND work.handled_by_review_id = review.id
+  AND work.branch_id = conversations.active_branch_id
+  AND (work.state = 'running' OR work.controller_generation = review.controller_generation)
+LIMIT 1
+`
+
+type SelectReviewPassTurnParams struct {
+	ClientMessageID string
+	ReviewID        string
+}
+
+type SelectReviewPassTurnRow struct {
+	ID             string
+	ConversationID string
+	BranchID       string
+	ProviderTurnID string
+	RequestedAt    time.Time
+}
+
+// The reviewer Chat turn doing a pass's task, following a task that was batched
+// into another turn. A turn on another branch, or one an earlier controller
+// left settled, is not the pass's work.
+func (q *Queries) SelectReviewPassTurn(ctx context.Context, arg SelectReviewPassTurnParams) (SelectReviewPassTurnRow, error) {
+	row := q.db.QueryRowContext(ctx, selectReviewPassTurn, arg.ClientMessageID, arg.ReviewID)
+	var i SelectReviewPassTurnRow
+	err := row.Scan(
+		&i.ID,
+		&i.ConversationID,
+		&i.BranchID,
+		&i.ProviderTurnID,
+		&i.RequestedAt,
+	)
+	return i, err
+}
+
 const setReviewInterfaceMode = `-- name: SetReviewInterfaceMode :execrows
 UPDATE review SET interface_mode = ?, reviewer_handle_id = CASE WHEN ? = 'chat' THEN '' ELSE reviewer_handle_id END,
     provider_conversation_id = CASE WHEN ? = 'tui' THEN '' ELSE provider_conversation_id END,

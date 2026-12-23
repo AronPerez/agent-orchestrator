@@ -394,6 +394,10 @@ func (f *fakeStore) ListActiveReviewRuns(context.Context) ([]domain.ReviewRun, e
 	return out, nil
 }
 
+func (f *fakeStore) ReviewPassLastActivity(context.Context, string, string) (time.Time, error) {
+	return time.Time{}, nil
+}
+
 func (f *fakeStore) ListRecoverableChatReviews(context.Context) ([]domain.Review, error) {
 	return f.recoverableReviews, f.recoverableReviewsErr
 }

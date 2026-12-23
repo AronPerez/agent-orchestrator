@@ -310,6 +310,71 @@ func (f *reviewPassFixture) wantRun(id string, status domain.ReviewRunStatus, re
 	}
 }
 
+// A running Chat pass carries the time of its own turn's latest stored work,
+// read from the conversation, and a pass still waiting in the queue carries none.
+func TestRunningReviewPassShowsWhenItsTurnLastWorked(t *testing.T) {
+	f := newReviewPassFixture(t)
+	first := f.trigger(reviewcore.TriggerOptions{Source: domain.ReviewTriggerAuto})
+	f.awaitTurns(domain.TurnStateRunning)
+	second := f.queueSecondPass()
+
+	lastActivity := func(engine *reviewcore.Engine, id string) time.Time {
+		t.Helper()
+		listed, err := engine.List(context.Background(), f.worker)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, run := range listed.Runs {
+			if run.ID == id && run.LastActivityAt != nil {
+				return *run.LastActivityAt
+			}
+		}
+		return time.Time{}
+	}
+	worksAfter := func(after time.Time) time.Time {
+		t.Helper()
+		var at time.Time
+		deadline := time.Now().Add(5 * time.Second)
+		for at = lastActivity(f.engine, first.Run.ID); !at.After(after); at = lastActivity(f.engine, first.Run.ID) {
+			if time.Now().After(deadline) {
+				t.Fatalf("last activity = %v, want one after %v", at, after)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		return at
+	}
+
+	started := worksAfter(time.Time{})
+	time.Sleep(10 * time.Millisecond)
+	f.provider(0).emit(ports.ChatEvent{Kind: ports.ChatEventActivityStarted, ProviderTurnID: "provider-turn-101", ProviderItemID: "item-1", ActivityKind: domain.ActivityKindCommand, ActivityStatus: domain.ActivityStatusRunning, Summary: "go test"})
+	worked := worksAfter(started)
+	if got := lastActivity(f.engine, second.ID); !got.IsZero() {
+		t.Fatalf("queued pass shows activity at %v", got)
+	}
+	restarted := reviewcore.New(reviewcore.Deps{Store: f.store, Sessions: f.store, PRs: f.prs, Launcher: reviewcore.NewLauncher(chatOnlyReviewers{}, nil, t.TempDir(), reviewcore.WithReviewerChat(reviewPassBridge{reviewerCancelBridge{svc: f.chat}}))})
+	if got := lastActivity(restarted, first.Run.ID); !got.Equal(worked) {
+		t.Fatalf("after a restart last activity = %v, want %v", got, worked)
+	}
+
+	// Two waiting passes are sent as one turn; both show that turn's work.
+	f.prs.add(3)
+	third := f.trigger(reviewcore.TriggerOptions{Source: domain.ReviewTriggerManual}).CreatedRuns[0]
+	f.awaitTurns(domain.TurnStateRunning, domain.TurnStateQueued, domain.TurnStateQueued)
+	f.submit(first.Run.ID)
+	f.finishTurn(0, "provider-turn-101", domain.TurnStateCompleted)
+	// The snapshot lists the folded turn no longer.
+	f.awaitTurns(domain.TurnStateCompleted, domain.TurnStateRunning)
+	for _, id := range []string{second.ID, third.ID} {
+		deadline := time.Now().Add(5 * time.Second)
+		for lastActivity(f.engine, id).IsZero() {
+			if time.Now().After(deadline) {
+				t.Fatalf("pass %s of the shared turn shows no activity", id)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+}
+
 func TestQueuedReviewPassFinishesAfterTheFirst(t *testing.T) {
 	f := newReviewPassFixture(t)
 	first := f.trigger(reviewcore.TriggerOptions{Source: domain.ReviewTriggerAuto})

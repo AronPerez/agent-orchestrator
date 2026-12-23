@@ -83,6 +83,9 @@ type Store interface {
 	ListActiveReviewRunsBySession(ctx stdctx.Context, id domain.SessionID) ([]domain.ReviewRun, error)
 	ListActiveReviewRuns(ctx stdctx.Context) ([]domain.ReviewRun, error)
 	ListRecoverableChatReviews(ctx stdctx.Context) ([]domain.Review, error)
+	// ReviewPassLastActivity is the newest stored sign of a Chat reviewer working
+	// on the turn that answers clientMessageID, and zero when there is none.
+	ReviewPassLastActivity(ctx stdctx.Context, reviewID, clientMessageID string) (time.Time, error)
 	RecordReviewChatControllerError(ctx stdctx.Context, id, message string, now time.Time) (bool, error)
 }
 
@@ -1888,6 +1891,9 @@ func (e *Engine) listLocked(ctx stdctx.Context, worker domain.SessionRecord, sel
 				}
 			}
 		}
+	}
+	if err := e.observeLastActivity(ctx, reviewRows, runs); err != nil {
+		return SessionReviews{}, err
 	}
 	return SessionReviews{
 		AutoReviewPending:     pending,

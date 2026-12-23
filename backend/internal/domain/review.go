@@ -127,6 +127,10 @@ type ReviewRun struct {
 	FirstActivityAt   *time.Time `json:"firstActivityAt,omitempty"`
 	CancelRequestedAt *time.Time `json:"cancelRequestedAt,omitempty"`
 	EndedAt           *time.Time `json:"endedAt,omitempty"`
+	// LastActivityAt is when the reviewer was last seen working on a running
+	// pass. It is read when runs are listed, never stored on the run, and nil
+	// when nothing was observed.
+	LastActivityAt *time.Time `json:"lastActivityAt,omitempty"`
 }
 
 // ReviewWorkerNotice is the delivery state of a pass's "review done" message.

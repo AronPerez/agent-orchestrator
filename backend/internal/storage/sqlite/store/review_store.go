@@ -177,6 +177,53 @@ func (s *Store) ListRecoverableChatReviews(ctx context.Context) ([]domain.Review
 	return out, nil
 }
 
+// ReviewPassLastActivity returns when a Chat reviewer last wrote a reply,
+// activity or provider event on the turn answering clientMessageID. It is zero
+// when that turn has none, or no current turn answers the message.
+func (s *Store) ReviewPassLastActivity(ctx context.Context, reviewID, clientMessageID string) (time.Time, error) {
+	turn, err := s.qr.SelectReviewPassTurn(ctx, gen.SelectReviewPassTurnParams{ReviewID: reviewID, ClientMessageID: clientMessageID})
+	if errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, nil
+	}
+	if err != nil {
+		return time.Time{}, errors.Errorf("find review pass turn: %w", err)
+	}
+	var latest time.Time
+	// newest keeps the later of latest and one source, which may have no row.
+	newest := func(at time.Time, err error) error {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return errors.Errorf("read review pass activity: %w", err)
+		}
+		if at.After(latest) {
+			latest = at
+		}
+		return nil
+	}
+	if err := newest(s.qr.SelectReviewPassReplyTime(ctx, gen.SelectReviewPassReplyTimeParams{TurnID: turn.ID, ConversationID: turn.ConversationID})); err != nil {
+		return time.Time{}, err
+	}
+	if err := newest(s.qr.SelectReviewPassActivityTime(ctx, gen.SelectReviewPassActivityTimeParams{TurnID: turn.ID, ConversationID: turn.ConversationID})); err != nil {
+		return time.Time{}, err
+	}
+	// Without a provider turn id the filter would match events that name no turn.
+	if turn.ProviderTurnID != "" {
+		at, err := s.qr.SelectReviewPassProviderEventTime(ctx, gen.SelectReviewPassProviderEventTimeParams{
+			ConversationID: turn.ConversationID, BranchID: turn.BranchID, TurnID: turn.ID, ProviderTurnID: turn.ProviderTurnID,
+		})
+		// An event from before the turn is only where the search gave up.
+		if at.Before(turn.RequestedAt) {
+			at = time.Time{}
+		}
+		if err := newest(at, err); err != nil {
+			return time.Time{}, err
+		}
+	}
+	return latest, nil
+}
+
 // ClearReviewerHandle removes all persisted terminal handles for a worker
 // after a hard reviewer pane teardown.
 func (s *Store) ClearReviewerHandle(ctx context.Context, id domain.SessionID) error {
