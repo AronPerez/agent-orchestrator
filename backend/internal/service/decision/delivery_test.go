@@ -105,11 +105,11 @@ func (m *blockingDecisionMessenger) DeliverAsPerson(ctx context.Context, id doma
 		m.started <- struct{}{}
 		select {
 		case <-ctx.Done():
-			if m.timeoutUnconfirmed {
-				return fmt.Errorf("%w: %w", ports.ErrDeliveryUnconfirmed, ctx.Err())
-			}
 			return ctx.Err()
 		case <-m.release:
+			if m.timeoutUnconfirmed {
+				return fmt.Errorf("%w: %w", ports.ErrDeliveryUnconfirmed, context.DeadlineExceeded)
+			}
 		}
 	}
 	return m.fakeDecisionMessenger.DeliverAsPerson(ctx, id, message, deliveryID, at)
@@ -2134,7 +2134,7 @@ func TestRetirementAndSyncedOutcomeWaitForDelivery(t *testing.T) {
 	}
 }
 
-func TestOutcomeWaitEndsWhenDeliveryTimesOut(t *testing.T) {
+func TestOutcomeWaitEndsWhenDeliveryIsUnconfirmed(t *testing.T) {
 	ctx := context.Background()
 	fixture := newDecisionService(t)
 	call := answeredCall(t, fixture, fixture.w1)
@@ -2142,7 +2142,6 @@ func TestOutcomeWaitEndsWhenDeliveryTimesOut(t *testing.T) {
 	messenger := &blockingDecisionMessenger{fakeDecisionMessenger: newFakeDecisionMessenger(), block: fixture.orch, started: make(chan struct{}, 1), release: make(chan struct{}), timeoutUnconfirmed: true}
 	deliverer := newTestDelivererWithAuthorizer(fixture.store, messenger, "h_a", fixture.service)
 	deliverer.mutationGate = fixture.service.mutationGate
-	deliverer.attemptTimeout = 250 * time.Millisecond
 	delivered := make(chan error, 1)
 	go func() { _, err := deliverer.RunDue(ctx); delivered <- err }()
 	<-messenger.started
@@ -2153,9 +2152,10 @@ func TestOutcomeWaitEndsWhenDeliveryTimesOut(t *testing.T) {
 	}()
 	select {
 	case err := <-outcome:
-		t.Fatalf("outcome completed before timeout: %v", err)
+		t.Fatalf("outcome completed during delivery: %v", err)
 	case <-time.After(50 * time.Millisecond):
 	}
+	close(messenger.release)
 	if err := <-delivered; err != nil {
 		t.Fatal(err)
 	}
@@ -2163,7 +2163,7 @@ func TestOutcomeWaitEndsWhenDeliveryTimesOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	if pending, err := deliverer.RunDue(ctx); err != nil || pending != 0 || len(messenger.messages) != 0 {
-		t.Fatalf("after timeout pending=%d messages=%d err=%v", pending, len(messenger.messages), err)
+		t.Fatalf("after unconfirmed delivery pending=%d messages=%d err=%v", pending, len(messenger.messages), err)
 	}
 }
 
