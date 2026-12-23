@@ -2043,6 +2043,7 @@
 	"decisions.reviewSendTo": "{{session}} oturumuna gönder",
 	"decisions.reviewSendAnswer": "Yanıtı gönder",
 	"decisions.reviewUnavailableWarning": "İstekte bulunan oturum kullanılamıyor. Yanıtınız proje düzenleyicisine gönderilebilir.",
+	"decisions.reviewResultChanged": "Siz incelerken bu sonuç değişti. Sonucu kontrol edin, ardından yeniden seçin.",
 	"decisions.requestDetails": "İstek ayrıntıları",
 	"decisions.requestSummary": "{{session}} oturumu · {{machine}} üzerinde {{project}}",
 	"decisions.requestSummaryEnded": "{{session}} oturumu sona erdi · {{machine}} üzerinde {{project}}",

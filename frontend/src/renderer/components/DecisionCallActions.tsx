@@ -39,12 +39,29 @@ export function decisionAcceptsAnswer(call: DecisionCall): boolean {
 	return call.state === "needs_you" || call.state === "in_progress" || call.state === "dismissed";
 }
 
-/** A review step is read against these; when any of them changes it closes. */
+/** A review step is read against these and its result; when any of them changes it closes. */
 function reviewFacts(call: DecisionCall, recipientEnded: boolean) {
-	return JSON.stringify([call.id, call.state, call.standingEntryId, call.ownerSessionId, call.hostId, call.options, call.recommendWhy, recipientEnded, call.result]);
+	return JSON.stringify([call.id, call.state, call.standingEntryId, call.ownerSessionId, call.hostId, call.options, call.recommendWhy, recipientEnded]);
 }
 
-type Review = { callId: string; choice: string; options: DecisionCall["options"]; requesterEnded: boolean; facts: string };
+/** What the freshness check found out about a result. A check that could not run found nothing. */
+function checkedResult(result: DecisionCall["result"]) {
+	if (!result || result.freshness === "unknown") return undefined;
+	return result.freshness === "outdated" ? JSON.stringify(result.currentRepositories ?? []) : result.freshness;
+}
+
+type Review = { callId: string; choice: string; options: DecisionCall["options"]; requesterEnded: boolean; facts: string; result: string | undefined };
+
+/** Whether the result differs from what the review opened with; unchecked then counts as the reviewed head. */
+function resultChanged(call: DecisionCall, review: Review) {
+	const found = checkedResult(call.result);
+	return found !== undefined && found !== (review.result ?? "current");
+}
+
+/** The daemon refused to accept a result that is no longer the one the question was raised with. */
+function refusedAsOutdated(error: unknown) {
+	return error instanceof Error && apiErrorCode(error.cause) === "DECISION_RESULT_OUTDATED";
+}
 
 /** A review step that left the page, and whether the keyboard was in it. */
 type ClosedReview = Review & { focused: boolean };
@@ -180,15 +197,36 @@ export function DecisionCallActions({
 	}, [savedHadFocus]);
 	const facts = reviewFacts(call, recipientEnded);
 	const [announced, setAnnounced] = useState({ facts: "", text: "" });
+	// The question whose review closed because its result changed. Its line stays through later
+	// reads, until a review opens or the question is left or no longer waits.
+	const [changedCall, setChangedCall] = useState<string>();
+	const changedShown = changedCall === call.id && call.state === "needs_you";
+	// Set from the Send of a review until the next review opens.
+	const sentReview = useRef<{ closedForResult: boolean } | undefined>(undefined);
+	const forgetClosedReview = useCallback(() => {
+		sentReview.current = undefined;
+		setChangedCall(undefined);
+	}, []);
+	useEffect(forgetClosedReview, [call.id, call.state, forgetClosedReview]);
 	useLayoutEffect(() => {
 		const closed = closedReview.current;
 		closedReview.current = undefined;
-		// Unchanged facts mean the person left the review, as by changing view.
-		if (!closed || closed.callId !== call.id || closed.facts === facts) return;
-		// Only words the page already has; other changes to a waiting question have none.
+		const changed = closed !== undefined && resultChanged(call, closed);
+		// Unchanged facts and result mean the person left the review, as by changing view.
+		if (!closed || closed.callId !== call.id || (closed.facts === facts && !changed)) return;
 		let text = "";
 		if (call.state === "needs_you") {
 			if (recipientEnded && !closed.requesterEnded) text = t("decisions.reviewUnavailableWarning");
+			else if (changed) {
+				const sent = sentReview.current;
+				if (sent) {
+					// After a Send only the refusal for this change calls for the line; it may still be on its way.
+					sent.closedForResult = true;
+					if (answer.isError && refusedAsOutdated(answer.error)) setChangedCall(call.id);
+				}
+				// Not while another surface's answer is out: nothing can be chosen then.
+				else if (!unconfirmed) setChangedCall(call.id);
+			}
 		} else if (savedDelivery === undefined) text = decisionStateLabel(call.state, t);
 		// With the keyboard on the saved card, its own title says it.
 		else if (!closed.focused) text = t("decisions.saved.title");
@@ -206,7 +244,10 @@ export function DecisionCallActions({
 	};
 	return (
 		<div ref={root} className="flex flex-col gap-4">
-			<p aria-live="polite" className="sr-only">{announced.facts === facts ? announced.text : ""}</p>
+			{/* One node speaks for a closed review; only the line about a changed result is also drawn. */}
+			<p aria-live="polite" className={changedShown ? "text-control text-muted-foreground" : "sr-only"}>
+				{changedShown ? t("decisions.reviewResultChanged") : announced.facts === facts ? announced.text : ""}
+			</p>
 			{decisionAcceptsAnswer(call) ? (
 				<AnswerForm
 					// A changed standing answer or state starts the form over from the new facts.
@@ -227,6 +268,7 @@ export function DecisionCallActions({
 					trackWaitingDraft={tracksWaitingDraft.current}
 					onReviewDraftChange={setReviewDraft}
 					onReviewClosed={onReviewClosed}
+					onReviewOpened={forgetClosedReview}
 					busy={busy || waitingForSavedCall}
 					saving={hold === "sending"}
 					unconfirmed={unconfirmed}
@@ -240,6 +282,7 @@ export function DecisionCallActions({
 						awaitingFirst.current = call.state === "needs_you" && onAnswered !== undefined;
 						setAnswerFrom({ id: call.id, state: call.state, standingEntryId: call.standingEntryId });
 						setAnswerConfirmed(false);
+						sentReview.current = { closedForResult: false };
 						answer.mutate({
 							view,
 							sourceHostId: LOCAL_HOST,
@@ -257,6 +300,11 @@ export function DecisionCallActions({
 								if (!awaitingFirst.current) return;
 								awaitingFirst.current = false;
 								moveOn.current = setTimeout(() => latestOnAnswered.current?.(), DECISION_RECEIPT_MS);
+							},
+						}, {
+							// Runs after the read that follows a failed send has been applied.
+							onError: (error) => {
+								if (sentReview.current?.closedForResult && refusedAsOutdated(error)) setChangedCall(call.id);
 							},
 						});
 					}}
@@ -328,6 +376,7 @@ type AnswerFormProps = {
 	trackWaitingDraft?: boolean;
 	onReviewDraftChange?: (note: string | undefined) => void;
 	onReviewClosed?: (closed: ClosedReview) => void;
+	onReviewOpened?: () => void;
 	reviewFirstAnswer?: boolean;
 	recipientEnded?: boolean;
 	recipientUnverified?: boolean;
@@ -444,7 +493,7 @@ function NamedSession({ session, sentence }: { session: string; sentence: (name:
 	return <>{before}<span className="font-medium text-foreground">{session}</span>{after}</>;
 }
 
-function AnswerChoices({ call, busy, saving, unconfirmed, extraActions, onAnswer, onDismiss, onKeep, reviewFirstAnswer, recipientEnded = false, recipientUnverified, intro, machineLabel, detailsOpen, reviewDraft, trackWaitingDraft, onReviewDraftChange, onReviewClosed, resultCurrentId }: AnswerFormProps & {
+function AnswerChoices({ call, busy, saving, unconfirmed, extraActions, onAnswer, onDismiss, onKeep, reviewFirstAnswer, recipientEnded = false, recipientUnverified, intro, machineLabel, detailsOpen, reviewDraft, trackWaitingDraft, onReviewDraftChange, onReviewClosed, onReviewOpened, resultCurrentId }: AnswerFormProps & {
 	/** Present when the call already has an answer: backs out of changing it. */
 	onKeep?: () => void;
 }) {
@@ -455,11 +504,15 @@ function AnswerChoices({ call, busy, saving, unconfirmed, extraActions, onAnswer
 	const [note, setNote] = useState(reviewDraft ?? savedNotes.answer ?? standing?.note ?? "");
 	const [review, setReview] = useState<Review>();
 	const facts = reviewFacts(call, recipientEnded);
-	const openReview = (choice: string) => setReview({ callId: call.id, choice, options: call.options, requesterEnded: recipientEnded, facts });
-	const reviewedChoice = review?.facts === facts ? review.choice : undefined;
+	const openReview = (choice: string) => {
+		onReviewOpened?.();
+		setReview({ callId: call.id, choice, options: call.options, requesterEnded: recipientEnded, facts, result: checkedResult(call.result) });
+	};
+	const stands = review !== undefined && review.facts === facts && !resultChanged(call, review);
+	const reviewedChoice = stands ? review.choice : undefined;
 	useEffect(() => {
-		if (review && review.facts !== facts) setReview(undefined);
-	}, [review, facts]);
+		if (review && !stands) setReview(undefined);
+	}, [review, stands]);
 	const reviewHeading = useRef<HTMLHeadingElement>(null);
 	useEffect(() => {
 		if (!reviewFirstAnswer || reviewedChoice === undefined) return;

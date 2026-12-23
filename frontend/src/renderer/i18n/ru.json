@@ -2086,6 +2086,7 @@
 	"decisions.reviewSendTo": "Отправить: {{session}}",
 	"decisions.reviewSendAnswer": "Отправить ответ",
 	"decisions.reviewUnavailableWarning": "Запросившая сессия недоступна. Ваш ответ может быть отправлен оркестратору проекта.",
+	"decisions.reviewResultChanged": "Этот результат изменился, пока вы его проверяли. Проверьте его и выберите снова.",
 	"decisions.requestDetails": "Сведения о запросе",
 	"decisions.requestSummary": "Сессия {{session}} · {{project}} на {{machine}}",
 	"decisions.requestSummaryEnded": "Сессия {{session}} завершена · {{project}} на {{machine}}",

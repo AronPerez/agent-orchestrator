@@ -2094,6 +2094,7 @@
 	"decisions.reviewSendTo": "An {{session}} senden",
 	"decisions.reviewSendAnswer": "Antwort senden",
 	"decisions.reviewUnavailableWarning": "Die anfragende Sitzung ist nicht verfügbar. Ihre Antwort wird möglicherweise an den Projekt-Orchestrator gesendet.",
+	"decisions.reviewResultChanged": "Dieses Ergebnis hat sich geändert, während Sie es geprüft haben. Prüfen Sie es und wählen Sie dann erneut.",
 	"decisions.requestDetails": "Anfragedetails",
 	"decisions.requestSummary": "Sitzung {{session}} · {{project}} auf {{machine}}",
 	"decisions.requestSummaryEnded": "Sitzung {{session}} beendet · {{project}} auf {{machine}}",

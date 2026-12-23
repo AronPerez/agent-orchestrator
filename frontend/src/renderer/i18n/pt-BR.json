@@ -2137,6 +2137,7 @@
 	"decisions.reviewSendTo": "Enviar para {{session}}",
 	"decisions.reviewSendAnswer": "Enviar resposta",
 	"decisions.reviewUnavailableWarning": "A sessão solicitante está indisponível. Sua resposta pode ser enviada ao orquestrador do projeto.",
+	"decisions.reviewResultChanged": "Este resultado mudou enquanto você o revisava. Confira-o e escolha novamente.",
 	"decisions.requestDetails": "Detalhes da solicitação",
 	"decisions.requestSummary": "Sessão {{session}} · {{project}} em {{machine}}",
 	"decisions.requestSummaryEnded": "Sessão {{session}} encerrada · {{project}} em {{machine}}",
