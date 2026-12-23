@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1040,12 +1041,15 @@ func TestTaskStartLostReplyNamesTheIDThatMakesARepeatSafe(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			d := chatOrchestratorDaemon(t)
 			d.set("GET /api/v1/sessions", 200, `{"sessions":[]}`)
-			lost := true
-			var ids []string
+			// The handler of a cut connection is not ordered before the test
+			// goroutine, so what they share is synchronized.
+			var lost atomic.Bool
+			lost.Store(true)
+			ids := make(chan string, 8)
 			d.setFunc(tc.route, func() (int, string) {
 				id, _ := sentBody(t, d, tc.route)[tc.field].(string)
-				ids = append(ids, id)
-				if lost {
+				ids <- id
+				if lost.Load() {
 					return -1, ""
 				}
 				return 202, tc.reply
@@ -1059,10 +1063,14 @@ func TestTaskStartLostReplyNamesTheIDThatMakesARepeatSafe(t *testing.T) {
 				t.Fatalf("result = %v; want the fix to name the --request-id", res)
 			}
 
-			lost = false
+			lost.Store(false)
 			_, _, _ = executeCLI(t, fakeClockDeps(), append(args, "--request-id", advised[1])...)
-			if len(ids) != 3 || ids[0] != ids[1] || ids[0] != ids[2] {
-				t.Fatalf("ids sent = %v; want the advised repeat to reuse the first id", ids)
+			var sent []string
+			for len(ids) > 0 {
+				sent = append(sent, <-ids)
+			}
+			if len(sent) != 3 || sent[0] != sent[1] || sent[0] != sent[2] {
+				t.Fatalf("ids sent = %v; want the advised repeat to reuse the first id", sent)
 			}
 		})
 	}
