@@ -94,7 +94,12 @@ type conversation struct {
 	fastTier, planMode bool
 	// A reconnected thread may be on any tier and in either collaboration mode.
 	tierUnknown, planUnknown bool
-	fastTiers                map[string]string
+	// AO moved the thread's effort or model, so a turn with no saved effort names one.
+	effortSet bool
+	// A reconnected thread's model and effort are still to be read from the user's config.
+	configUnread bool
+	// From the last model list: each model's fast tier id and the effort its menu shows.
+	fastTiers, shownEfforts map[string]string
 
 	mu             sync.Mutex
 	pending        map[string]*parkedRequest
@@ -541,6 +546,25 @@ func (c *conversation) configuredServiceTier(ctx context.Context) string {
 	return resp.Config.ServiceTier
 }
 
+// adoptConfigured gives a reconnected thread the model and effort the user's config sets. sendMu is held.
+func (c *conversation) adoptConfigured(ctx context.Context) {
+	if !c.configUnread {
+		return
+	}
+	c.configUnread = false
+	var resp struct {
+		Config struct {
+			Model  string `json:"model"`
+			Effort string `json:"model_reasoning_effort"`
+		} `json:"config"`
+	}
+	if err := c.readConfig(ctx, &resp); err != nil {
+		return
+	}
+	c.threadModel = cmp.Or(c.threadModel, resp.Config.Model)
+	c.threadEffort = cmp.Or(c.threadEffort, resp.Config.Effort)
+}
+
 // configLeavesUnset reports whether the user's Codex config was read and no
 // layer of it, such as config.toml, sets key.
 func (c *conversation) configLeavesUnset(ctx context.Context, key string) bool {
@@ -604,6 +628,15 @@ func (c *conversation) SendTurn(ctx context.Context, msg ports.ChatUserMessage) 
 		params["clientUserMessageId"] = msg.ClientMessageID
 	}
 	applyTurnSettings(params, msg.Settings, c.readOnly, c.noFileEdits, c.disableNetwork)
+	c.adoptConfigured(ctx)
+	// Codex keeps the thread's effort until told another, so omitting it would not clear it.
+	model := cmp.Or(msg.Settings.Model, c.threadModel)
+	effort := msg.Settings.Effort
+	if effort == "" && (c.effortSet || model != c.threadModel) {
+		if effort = c.shownEffort(ctx, model); effort != "" {
+			params["effort"] = effort
+		}
+	}
 	if msg.Settings.Approval != "" {
 		c.mu.Lock()
 		c.turnMode = msg.Settings.Approval
@@ -620,13 +653,13 @@ func (c *conversation) SendTurn(ctx context.Context, msg ports.ChatUserMessage) 
 	// Plan mode is a collaboration mode, sticky too, so leaving it sends the
 	// default mode. The mode names its model; with none known nothing is sent.
 	planMode := c.planMode
-	if model := cmp.Or(msg.Settings.Model, c.threadModel); (msg.Settings.Plan != c.planMode || c.planUnknown) && model != "" {
+	if (msg.Settings.Plan != c.planMode || c.planUnknown) && model != "" {
 		mode := "default"
 		if msg.Settings.Plan {
 			mode = "plan"
 		}
 		settings := map[string]any{"model": model, "developer_instructions": nil}
-		if effort := cmp.Or(msg.Settings.Effort, c.threadEffort); effort != "" {
+		if effort := cmp.Or(effort, c.threadEffort); effort != "" {
 			settings["reasoning_effort"] = effort
 		}
 		params["collaborationMode"] = map[string]any{"mode": mode, "settings": settings}
@@ -644,6 +677,7 @@ func (c *conversation) SendTurn(ctx context.Context, msg ports.ChatUserMessage) 
 	}
 	c.fastTier = msg.Settings.Fast
 	c.planMode = planMode
+	c.effortSet = c.effortSet || msg.Settings.Effort != "" || model != c.threadModel
 	c.tierUnknown, c.planUnknown = false, c.planUnknown && !planKnown
 
 	c.recordTurnReply(resp.Turn.ID)
@@ -659,11 +693,29 @@ func (c *conversation) recordTurnReply(id string) {
 	}
 }
 
+// shownEffort is the effort the menu shows for model when none is saved. sendMu is held.
+func (c *conversation) shownEffort(ctx context.Context, model string) string {
+	if c.shownEfforts == nil {
+		listCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		if models, err := listModels(listCtx, c.conn); err == nil {
+			c.noteModels(models)
+		}
+	}
+	if effort, listed := c.shownEfforts[model]; listed {
+		return effort
+	}
+	if model == c.threadModel {
+		return c.threadEffort
+	}
+	return ""
+}
+
 // applyTurnSettings folds the caller's per-turn choices into a turn/start payload.
 //
-// Only fields the caller actually chose are sent. An omitted field lets the
-// provider fall back to what the thread was started with, which is why a caller
-// that chooses nothing behaves exactly as it did before per-turn settings existed.
+// Only fields the caller actually chose are sent. An omitted field leaves the
+// thread as it is, which is why a caller that chooses nothing behaves exactly as
+// it did before per-turn settings existed.
 func applyTurnSettings(
 	params map[string]any, settings ports.ChatTurnSettings, readOnly, noFileEdits, disableNetwork bool,
 ) {
@@ -725,28 +777,39 @@ func (c *conversation) ListModels(ctx context.Context) ([]ports.ChatModel, error
 	if err != nil {
 		return nil, err
 	}
-	fastTiers := make(map[string]string, len(models))
-	for _, model := range models {
-		if model.FastTier != "" {
-			fastTiers[model.ID] = model.FastTier
-		}
-	}
 	c.sendMu.Lock()
-	c.fastTiers = fastTiers
-	c.sendMu.Unlock()
+	defer c.sendMu.Unlock()
+	c.adoptConfigured(ctx)
+	c.noteModels(models)
+	return models, nil
+}
+
+// noteModels marks the thread's model and effort on a model list and keeps both. sendMu is held.
+func (c *conversation) noteModels(models []ports.ChatModel) {
+	fastTiers := make(map[string]string, len(models))
+	shownEfforts := make(map[string]string, len(models))
 	// Thread settings include the user's config; model/list only has generic defaults.
 	for i := range models {
+		model := &models[i]
 		// An omitted turn model inherits thread/start (including config.toml),
 		// not model/list's generic catalog default. If the configured model is
 		// absent, leave no catalog default rather than advertise another model.
 		if c.threadModel != "" {
-			models[i].Default = models[i].ID == c.threadModel
+			model.Default = model.ID == c.threadModel
 		}
-		if models[i].ID == c.threadModel && c.threadEffort != "" {
-			models[i].DefaultEffort = c.threadEffort
+		onThread := model.ID == c.threadModel || c.threadModel == "" && model.Default
+		if onThread && c.threadEffort != "" && (len(model.Efforts) == 0 || slices.Contains(model.Efforts, c.threadEffort)) {
+			model.DefaultEffort = c.threadEffort
+		}
+		if model.FastTier != "" {
+			fastTiers[model.ID] = model.FastTier
+		}
+		shownEfforts[model.ID] = model.DefaultEffort
+		if onThread && c.threadModel == "" {
+			shownEfforts[""] = model.DefaultEffort
 		}
 	}
-	return models, nil
+	c.fastTiers, c.shownEfforts = fastTiers, shownEfforts
 }
 
 func listModels(ctx context.Context, connection *conn) ([]ports.ChatModel, error) {

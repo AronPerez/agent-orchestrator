@@ -568,9 +568,9 @@ func (d *Driver) Resume(ctx context.Context, cfg ports.ChatResumeConfig) (ports.
 		}
 		conv.reconnectedActiveThreads = recoveredActive
 		conv.reconnectedBusy = len(recoveredActive) == 0 && conv.proc.activeTurn
-		// Neither the tier nor the collaboration mode the thread was left on is
-		// known; the next turn states both.
-		conv.tierUnknown, conv.planUnknown = true, true
+		// The tier, collaboration mode and effort the thread was left on are not
+		// known; the next turn states them.
+		conv.tierUnknown, conv.planUnknown, conv.effortSet, conv.configUnread = true, true, true, true
 		conv.backgroundHistoryPending = true
 		conv.start(cfg.ProviderConversationID, cfg.Model, cfg.Effort)
 		return conv, nil
@@ -716,6 +716,7 @@ func (c *conversation) threadConfig(effort string, servers []ports.ChatMCPServer
 	}
 	if effort != "" {
 		config["model_reasoning_effort"] = effort
+		c.effortSet = true
 	}
 	if len(servers) == 0 {
 		return config

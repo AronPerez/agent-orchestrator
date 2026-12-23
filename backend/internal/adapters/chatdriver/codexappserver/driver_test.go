@@ -1595,6 +1595,78 @@ func TestNoTurnSettingsSendsNoSettingsFields(t *testing.T) {
 	}
 }
 
+// Codex keeps a thread's effort until told another, so a cleared one has to be replaced.
+func TestNextTurnUsesTheEffortTheMenuShows(t *testing.T) {
+	const catalog = `{"data":[` +
+		`{"id":"a","defaultReasoningEffort":"medium","supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"medium"},{"reasoningEffort":"high"}]},` +
+		`{"id":"b","defaultReasoningEffort":"low","supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"medium"}]}]}`
+	for _, tt := range []struct {
+		name           string
+		opened, saved  string
+		turns          []ports.ChatTurnSettings
+		want, wantMenu string
+	}{
+		{name: "cleared", opened: "medium", turns: []ports.ChatTurnSettings{{Model: "a", Effort: "high"}, {Model: "a"}}, want: "medium", wantMenu: "medium"},
+		{name: "another model picked", opened: "high", turns: []ports.ChatTurnSettings{{Model: "b"}}, want: "low", wantMenu: "low"},
+		{name: "plan mode after another model", opened: "high", turns: []ports.ChatTurnSettings{{Model: "b", Plan: true}}, want: "low", wantMenu: "low"},
+		{name: "unoffered saved level cleared", opened: "xhigh", saved: "xhigh", turns: []ports.ChatTurnSettings{{Model: "a"}}, want: "medium", wantMenu: "medium"},
+		{name: "plan mode after clearing an unoffered level", opened: "xhigh", saved: "xhigh", turns: []ports.ChatTurnSettings{{Model: "a", Plan: true}}, want: "medium", wantMenu: "medium"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			d, srv := newTestDriver(t)
+			srv.reply("thread/start", `{"thread":{"id":"thread-1"},"model":"a","reasoningEffort":"`+tt.opened+`","cwd":"/tmp/ws"}`)
+			srv.reply("model/list", catalog)
+			conv, err := d.Start(context.Background(), ports.ChatStartConfig{WorkspacePath: "/tmp/ws", Effort: tt.saved})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = conv.Close() }()
+			for i, settings := range tt.turns {
+				if _, err := conv.SendTurn(context.Background(), ports.ChatUserMessage{Text: "turn " + strconv.Itoa(i), Settings: settings}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			sent := srv.awaitFrame(func(f frame) bool {
+				return f.Method == "turn/start" && strings.Contains(string(f.Params), "turn "+strconv.Itoa(len(tt.turns)-1))
+			})
+			if got := turnEffort(t, sent.Params); got != tt.want {
+				t.Errorf("turn/start runs at effort %q, want %q: %s", got, tt.want, sent.Params)
+			}
+			models, err := conv.(ports.ChatModelLister).ListModels(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			model := tt.turns[len(tt.turns)-1].Model
+			for _, m := range models {
+				if m.ID == model && m.DefaultEffort != tt.wantMenu {
+					t.Errorf("menu shows %q for model %s, want %q", m.DefaultEffort, model, tt.wantMenu)
+				}
+			}
+		})
+	}
+}
+
+// turnEffort is the level Codex takes from a turn/start: a collaboration mode
+// replaces the effort field, and nothing means "keep the thread's".
+func turnEffort(t *testing.T, raw json.RawMessage) string {
+	t.Helper()
+	var params struct {
+		Effort            string `json:"effort"`
+		CollaborationMode *struct {
+			Settings struct {
+				ReasoningEffort string `json:"reasoning_effort"`
+			} `json:"settings"`
+		} `json:"collaborationMode"`
+	}
+	if err := json.Unmarshal(raw, &params); err != nil {
+		t.Fatalf("decode turn/start params: %v: %s", err, raw)
+	}
+	if params.CollaborationMode != nil {
+		return params.CollaborationMode.Settings.ReasoningEffort
+	}
+	return params.Effort
+}
+
 // The catalog is the provider's. Hidden models are dropped because offering one
 // would fail, while the opened thread's effort is more specific than the generic
 // model default returned by model/list.

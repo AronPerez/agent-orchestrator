@@ -90,6 +90,51 @@ func TestCodexReconnectLeavesAFastTierTheThreadMayStillBeOn(t *testing.T) {
 	}
 }
 
+func TestCodexReconnectStatesTheEffortTheMenuShows(t *testing.T) {
+	for _, tt := range []struct{ name, saved, config, want string }{
+		{"no configured effort", "gpt-test", `{"config":{}}`, "medium"},
+		{"the user's configured effort", "gpt-test", `{"config":{"model_reasoning_effort":"low"}}`, "low"},
+		{"no saved model", "", `{"config":{}}`, "medium"},
+		{"no saved model, a configured one", "", `{"config":{"model":"gpt-test","model_reasoning_effort":"high"}}`, "high"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			d, srv := newTestDriver(t)
+			srv.replyError("initialize", -32600, "Already initialized")
+			srv.respondTo("config/read", tt.config)
+			srv.respondTo("model/list", `{"data":[{"id":"gpt-test","isDefault":true,"defaultReasoningEffort":"medium","supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"medium"},{"reasoningEffort":"high"}]}]}`)
+			proc, err := d.spawn(context.Background(), "codex", "/tmp/ws", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			d.persistent = true
+			d.connectHost = func(_ context.Context, _ persistenthost.Config) (*persistenthost.Transport, error) {
+				return &persistenthost.Transport{Stdin: proc.stdin, Stdout: proc.stdout, Reconnected: true, NextRequestID: 41}, nil
+			}
+			resumed, err := d.Resume(context.Background(), ports.ChatResumeConfig{
+				SessionID: "effort-reconnect", ProviderConversationID: "thread-1", DataDir: t.TempDir(), WorkspacePath: t.TempDir(), Model: tt.saved,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = resumed.Close() }()
+			if _, err := resumed.SendTurn(context.Background(), ports.ChatUserMessage{Text: "after clearing", Settings: ports.ChatTurnSettings{Model: tt.saved}}); err != nil {
+				t.Fatal(err)
+			}
+			request := srv.awaitFrame(func(f frame) bool { return f.Method == "turn/start" })
+			if got := turnEffort(t, request.Params); got != tt.want {
+				t.Errorf("turn/start runs at effort %q, want %q: %s", got, tt.want, request.Params)
+			}
+			models, err := resumed.(ports.ChatModelLister).ListModels(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if models[0].DefaultEffort != tt.want {
+				t.Errorf("menu shows %q, want %q", models[0].DefaultEffort, tt.want)
+			}
+		})
+	}
+}
+
 func TestCodexColdResumeStatesPlanModeOnTheNextTurn(t *testing.T) {
 	d, srv := newTestDriver(t)
 	srv.respondTo("thread/resume", `{"thread":{"id":"thread-1"},"model":"gpt-test","reasoningEffort":"low"}`)
