@@ -59,7 +59,7 @@ test("question replies remain readable after another question and a reload @T0",
 	await expect(dock.getByText(prompt)).toBeVisible();
 	// The borderless Other field shows focus on its row, by Tab and by its 0 key.
 	const other = dock.getByRole("textbox", { name: "Other" });
-	const otherRowShadow = () => other.locator("xpath=../..").evaluate((row) => getComputedStyle(row).boxShadow);
+	const otherRowShadow = () => other.locator("xpath=ancestor::div[1]").evaluate((row) => getComputedStyle(row).boxShadow);
 	await expect.poll(otherRowShadow).toBe("none");
 	await dock.getByRole("radio", { name: /fix\/login/ }).focus();
 	await page.keyboard.press("Tab");
