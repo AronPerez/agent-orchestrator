@@ -574,6 +574,7 @@ export function DecisionsView({ view, state, callId, query, project, stream, tab
 				open={closing !== undefined}
 				onConfirm={() => {
 					if (!closing) return;
+					window.dispatchEvent(new CustomEvent("decision-discard-notes", { detail: closing }));
 					if (prompted.current) prompted.current.discarded = true;
 					closeTab(closing);
 				}}
@@ -596,7 +597,7 @@ export function DecisionsView({ view, state, callId, query, project, stream, tab
 			/>
 			<DiscardDraftDialog
 				open={closingCall !== undefined}
-				onConfirm={closeCallNow}
+				onConfirm={() => { window.dispatchEvent(new CustomEvent("decision-discard-notes", { detail: closingCall })); closeCallNow(); }}
 				onOpenChange={(open) => { if (!open) setClosingCall(undefined); }}
 			/>
 		</div>

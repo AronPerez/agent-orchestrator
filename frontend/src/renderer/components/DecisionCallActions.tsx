@@ -5,6 +5,7 @@ import { useDecisionAction, useDecisionAnswer, useDecisionAnswerHold } from "../
 import { detailView } from "../lib/decision-answer-guard";
 import { apiErrorCode, apiErrorRequestId } from "../lib/api-client";
 import { decisionOptionRequiresNote, type DecisionCall } from "../lib/decision-inbox";
+import { clearDecisionNotes, readDecisionNotes, writeDecisionNote } from "../lib/decision-note-drafts";
 import { isWebLink } from "../lib/external-link-policy";
 import { onFirstClick } from "../lib/first-click";
 import { formatTimeCompact } from "../lib/format-time";
@@ -123,6 +124,14 @@ export function DecisionCallActions({
 	const showsOutcomeForm = call.state === "in_progress" || call.state === "decided"
 		|| (call.outcomeReason === "session_ended" && (outcomeOpen || Boolean(call.decided)));
 	const failure = answer.isError ? answer.error : action.isError ? action.error : undefined;
+	useEffect(() => { readDecisionNotes(call, "page"); }, [call]);
+	useEffect(() => {
+		const discard = (event: Event) => {
+			if ((event as CustomEvent<string>).detail === call.id) clearDecisionNotes(call, "page");
+		};
+		window.addEventListener("decision-discard-notes", discard);
+		return () => window.removeEventListener("decision-discard-notes", discard);
+	}, [call]);
 	const reset = () => {
 		answer.reset();
 		action.reset();
@@ -186,6 +195,7 @@ export function DecisionCallActions({
 				/>
 			) : call.state === "decided" ? (
 				<OverruleForm
+					call={call}
 					busy={busy}
 					extraActions={extraActions}
 					onOverrule={(note) => {
@@ -223,7 +233,7 @@ export function DecisionCallActions({
 				reset();
 				action.mutate({ kind: "retire", callId: call.id, retired });
 			}} /> : null}
-			{failure ? <ActionError error={failure} /> : null}
+			{failure && !(answer.isError && failure === answer.error && hold === "unconfirmed" && decisionAcceptsAnswer(call) && failure instanceof Error && failure.message === "Failed to fetch" && !apiErrorCode(failure.cause) && !apiErrorRequestId(failure.cause)) ? <ActionError error={failure} /> : null}
 		</div>
 	);
 }
@@ -282,7 +292,7 @@ function standingAnswer(call: DecisionCall): { choice: string; note: string } | 
  * shows the answer and offers them again only when asked to change it.
  */
 function AnswerForm(props: AnswerFormProps) {
-	const [changing, setChanging] = useState(false);
+	const [changing, setChanging] = useState(() => Boolean(readDecisionNotes(props.call, "page").answer));
 	const answered = standingAnswer(props.call) !== undefined;
 	if (answered && !changing) {
 		return (
@@ -364,7 +374,8 @@ function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDism
 	const { t } = useTranslation();
 	const id = useId();
 	const standing = standingAnswer(call);
-	const [note, setNote] = useState(reviewDraft ?? standing?.note ?? "");
+	const [savedNotes] = useState(() => readDecisionNotes(call, "page"));
+	const [note, setNote] = useState(reviewDraft ?? savedNotes.answer ?? standing?.note ?? "");
 	const [review, setReview] = useState<{ choice: string; facts: string }>();
 	const facts = JSON.stringify([call.id, call.state, call.standingEntryId, call.ownerSessionId, call.hostId, call.options, call.recommendWhy, recipientEnded, call.result]);
 	const reviewedChoice = review?.facts === facts ? review.choice : undefined;
@@ -391,11 +402,11 @@ function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDism
 	}, [reviewedChoice, call.options, t]);
 	// "Something else" is an answer of its own: it needs the note and has its own Send.
 	const [otherOpen, setOtherOpen] = useState(standing?.choice === OTHER);
-	const [noteOpen, setNoteOpen] = useState(Boolean(reviewDraft || standing?.note));
+	const [noteOpen, setNoteOpen] = useState(Boolean(reviewDraft || savedNotes.answer || standing?.note));
 	const [noteMissing, setNoteMissing] = useState<"other" | "changes" | undefined>(undefined);
 	const [sent, setSent] = useState<string | undefined>(undefined);
-	const [dismissing, setDismissing] = useState(false);
-	const [dismissNote, setDismissNote] = useState("");
+	const [dismissing, setDismissing] = useState(Boolean(savedNotes.dismiss));
+	const [dismissNote, setDismissNote] = useState(savedNotes.dismiss ?? "");
 	const noteField = useRef<HTMLTextAreaElement>(null);
 	// Counts the times the note was asked for, so focus moves to it once it is drawn.
 	const [noteAsked, setNoteAsked] = useState(0);
@@ -411,7 +422,7 @@ function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDism
 	// Typed text that has not been sent; a pick alone is quick to make again.
 	useDecisionDraft(!noteUnchanged || dismissNote.trim() !== "");
 	// With a review step the note belongs to the review, where it is read back before it is sent.
-	const noteShown = !reviewFirstAnswer && (noteOpen || otherOpen);
+	const noteShown = (!reviewFirstAnswer || Boolean(savedNotes.answer)) && (noteOpen || otherOpen);
 	const blockedAll = busy || unconfirmed;
 	// Sending the standing answer again would only append and deliver a copy.
 	const repeatsStanding = (choice: string) => standing?.choice === choice && noteUnchanged;
@@ -431,6 +442,7 @@ function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDism
 			return;
 		}
 		setSent(choice);
+		clearDecisionNotes(call, "page");
 		onAnswer(choice, note);
 	};
 	const noteErrorId = `${id}-note-error`;
@@ -509,6 +521,7 @@ function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDism
 							aria-describedby={changesNeeded ? guidanceId : undefined}
 							onChange={(event) => {
 								setNote(event.target.value);
+								writeDecisionNote(call, "page", "answer", standing && event.target.value.trim() === standing.note.trim() ? "" : event.target.value);
 								// Emptying an optional note keeps its field; only Hide note puts it away.
 								if (!required) setNoteOpen(true);
 								onReviewDraftChange?.(event.target.value.trim() ? event.target.value : undefined);
@@ -576,6 +589,7 @@ function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDism
 						aria-describedby={noteMissing ? noteErrorId : undefined}
 						onChange={(event) => {
 							setNote(event.target.value);
+							writeDecisionNote(call, "page", "answer", standing && event.target.value.trim() === standing.note.trim() ? "" : event.target.value);
 							if (trackWaitingDraft && call.state === "needs_you") onReviewDraftChange?.(event.target.value.trim() ? event.target.value : undefined);
 							if (event.target.value.trim()) setNoteMissing(undefined);
 						}}
@@ -610,7 +624,7 @@ function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDism
 					</Button>
 				)}
 				{onKeep ? (
-					<Button type="button" variant="quiet" size="sm" disabled={busy} onClick={onKeep}>
+					<Button type="button" variant="quiet" size="sm" disabled={busy} onClick={() => { clearDecisionNotes(call, "page"); onKeep(); }}>
 						{t("decisions.keepAnswer")}
 					</Button>
 				) : null}
@@ -624,9 +638,9 @@ function AnswerChoices({ call, busy, unconfirmed, extraActions, onAnswer, onDism
 			{call.state === "needs_you" && dismissing ? (
 				<div className="flex flex-col gap-2 rounded-lg bg-card px-3 py-2.5">
 					<Label htmlFor={`${id}-dismiss-note`}>{t("decisions.dismissNoteLabel")}</Label>
-					<Textarea id={`${id}-dismiss-note`} value={dismissNote} maxLength={1000} disabled={busy} className="min-h-12" onChange={(event) => setDismissNote(event.target.value)} />
+					<Textarea id={`${id}-dismiss-note`} value={dismissNote} maxLength={1000} disabled={busy} className="min-h-12" onChange={(event) => { setDismissNote(event.target.value); writeDecisionNote(call, "page", "dismiss", event.target.value); }} />
 					<div className="flex items-center gap-2">
-						<Button type="button" variant="secondary" size="sm" disabled={busy} onClick={onFirstClick(() => onDismiss(dismissNote))}>
+						<Button type="button" variant="secondary" size="sm" disabled={busy} onClick={onFirstClick(() => { clearDecisionNotes(call, "page"); onDismiss(dismissNote); })}>
 							{t("decisions.dismissConfirm")}
 						</Button>
 						<Button type="button" variant="quiet" size="sm" disabled={busy} onClick={() => setDismissing(false)}>
@@ -718,10 +732,10 @@ function OutcomeForm({ forEntry, busy, onRecord }: { forEntry?: string; busy: bo
 }
 
 /** Overruling a decision made for the person needs a note saying what to do instead. */
-function OverruleForm({ busy, extraActions, onOverrule }: { busy: boolean; extraActions?: ReactNode; onOverrule: (note: string) => void }) {
+function OverruleForm({ call, busy, extraActions, onOverrule }: { call: DecisionCall; busy: boolean; extraActions?: ReactNode; onOverrule: (note: string) => void }) {
 	const { t } = useTranslation();
 	const id = useId();
-	const [note, setNote] = useState("");
+	const [note, setNote] = useState(() => readDecisionNotes(call, "page").overrule ?? "");
 	const [missing, setMissing] = useState(false);
 	useDecisionDraft(note.trim() !== "");
 	const submit = (event: FormEvent) => {
@@ -731,6 +745,7 @@ function OverruleForm({ busy, extraActions, onOverrule }: { busy: boolean; extra
 			setMissing(true);
 			return;
 		}
+		clearDecisionNotes(call, "page");
 		onOverrule(note);
 	};
 	return (
@@ -746,6 +761,7 @@ function OverruleForm({ busy, extraActions, onOverrule }: { busy: boolean; extra
 					aria-describedby={missing ? `${id}-error` : undefined}
 					onChange={(event) => {
 						setNote(event.target.value);
+						writeDecisionNote(call, "page", "overrule", event.target.value);
 						if (event.target.value.trim()) setMissing(false);
 					}}
 				/>

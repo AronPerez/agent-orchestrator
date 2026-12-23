@@ -74,14 +74,18 @@ export function DecisionCallOverlay({
 		hasDraft.current = false;
 		onOpenIdChange(undefined);
 	}, [onOpenIdChange]);
-	const go = useCallback((leave: Leave) => {
+	const go = useCallback((leave: Leave, discard = false) => {
 		cancelLink.current?.();
 		if (leave.kind === "link") {
 			// The link goes first: one that opens nothing (a file whose session is gone), or that the
 			// page underneath refuses, leaves the call and its text.
-			cancelLink.current = afterLinkCommits(history, leave.open, close);
+			cancelLink.current = afterLinkCommits(history, leave.open, () => {
+				if (discard) window.dispatchEvent(new CustomEvent("decision-discard-notes", { detail: openId }));
+				close();
+			});
 			return;
 		}
+		if (discard) window.dispatchEvent(new CustomEvent("decision-discard-notes", { detail: openId }));
 		if (leave.kind === "call") {
 			hasDraft.current = false;
 			onOpenIdChange(leave.id);
@@ -147,7 +151,7 @@ export function DecisionCallOverlay({
 			</Dialog>
 			<DiscardDraftDialog
 				open={asking !== undefined}
-				onConfirm={() => { if (asking) go(asking); }}
+				onConfirm={() => { if (asking) go(asking, true); }}
 				onOpenChange={(open) => { if (!open) setAsking(undefined); }}
 			/>
 		</>

@@ -67,6 +67,7 @@ const answered = (item: DecisionCall): DecisionCall => ({ ...item, state: "in_pr
 
 let details: Record<string, DecisionCall> = {};
 beforeEach(() => {
+	sessionStorage.clear();
 	details = { dec_1: call("dec_1"), dec_2: call("dec_2"), dec_3: call("dec_3") };
 	getMock.mockReset().mockImplementation((_path: string, request?: { params?: { path?: { id?: string } } }) => {
 		const found = details[request?.params?.path?.id ?? ""];
@@ -167,6 +168,23 @@ describe("DecisionCallOverlay", () => {
 		await userEvent.click(within(again).getByRole("button", { name: "Close and discard" }));
 		expect(openId()).toBe("closed");
 		await waitFor(() => expect(screen.queryByRole("dialog", { name: "Close this decision?" })).not.toBeInTheDocument());
+	});
+
+	it("does not restore a note discarded when stepping to another decision", async () => {
+		details.dec_1 = { ...call("dec_1"), title: "When should the lantern be checked?" };
+		details.dec_2 = { ...call("dec_2"), title: "Where should the lantern be kept?" };
+		renderOverlay("dec_1");
+		const dialog = await screen.findByRole("dialog", { name: "Decision 1 of 3" });
+		await userEvent.click(await within(dialog).findByRole("button", { name: "Add a note" }));
+		await userEvent.type(within(dialog).getByLabelText("Note for the session"), "Check the lamp");
+		await userEvent.click(within(dialog).getByRole("button", { name: "Next decision" }));
+		await userEvent.click(within(await screen.findByRole("dialog", { name: "Close this decision?" })).getByRole("button", { name: "Close and discard" }));
+		await screen.findByRole("heading", { name: "Where should the lantern be kept?" });
+		await userEvent.click(within(dialog).getByRole("button", { name: "Previous decision" }));
+		await screen.findByRole("heading", { name: "When should the lantern be checked?" });
+		expect(within(dialog).queryByLabelText("Note for the session")).not.toBeInTheDocument();
+		await userEvent.click(within(dialog).getByRole("button", { name: "Add a note" }));
+		expect(within(dialog).getByLabelText("Note for the session")).toHaveValue("");
 	});
 
 	it("leaves before a link inside the call opens what it names, so nothing opens behind it", async () => {

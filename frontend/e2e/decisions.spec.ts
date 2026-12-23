@@ -121,6 +121,36 @@ async function openDecisions(page: Page, ledger: Ledger, path = "/#/decisions", 
 const emitDecision = (page: Page, callId: string) =>
 	page.evaluate((id) => (window as unknown as { __aoFakeAgent: FakeAgentController }).__aoFakeAgent.emitCdc("decision_updated", { callId: id }), callId);
 
+test("decisions: an unsent note returns after reload and leaving the page @P0", async ({ page }) => {
+	const lantern = call("dec_lantern", "When should the lantern be checked?", {
+		context: "Choose a time for the inspection.", projectId: "lantern", projectName: "Lantern workshop",
+		ownerSessionId: "lantern-worker", ownerSessionName: "Workshop assistant", machineLabel: "This computer",
+		options: [{ label: "At dawn", consequence: "Inspect early." }, { label: "At dusk", consequence: "Inspect later." }],
+	});
+	const ledger = new Ledger([lantern]);
+	let posts = 0;
+	page.on("request", (request) => { if (request.method() === "POST" && request.url().includes("/api/v1/decisions")) posts++; });
+	await openDecisions(page, ledger, "/#/decisions?view=list&call=dec_lantern");
+	const panel = page.getByRole("complementary", { name: "Decision" });
+	await panel.getByRole("button", { name: "Add a note" }).click();
+	await panel.getByLabel("Note for the session").fill("Check the lamp first.");
+	await page.reload();
+	await expect(panel.getByLabel("Note for the session")).toHaveValue("Check the lamp first.");
+	await page.goto("/#/");
+	await expect(page.getByRole("combobox", { name: "Message the agent" })).toBeVisible();
+	await expect(page.locator('[data-decision-panel-host], [data-decision-row], [role="complementary"][aria-label="Decision"]')).toHaveCount(0);
+	await page.goto("/#/decisions?view=list&call=dec_lantern");
+	await expect(panel.getByLabel("Note for the session")).toHaveValue("Check the lamp first.");
+	await panel.getByRole("button", { name: "Close decision" }).click();
+	const discard = page.getByRole("dialog", { name: "Close this decision?" });
+	await expect(discard).toBeVisible();
+	await discard.getByRole("button", { name: "Close and discard" }).click();
+	await page.goto("/#/decisions?view=list&call=dec_lantern");
+	await panel.getByRole("button", { name: "Add a note" }).click();
+	await expect(panel.getByLabel("Note for the session")).toHaveValue("");
+	expect(posts).toBe(0);
+});
+
 test("decisions: the sidebar count opens what needs you, an answer moves on to the next, and live events refresh the board @T0", async ({ page }) => {
 	const ledger = new Ledger([
 		call("dec_auth", "Which auth scheme for the proxy?", { streamSessionId: "nango", streamName: "Power BI and Nango" }),
@@ -503,6 +533,8 @@ test("decisions: a decision kept open becomes a tab that fills the page, keeps w
 	await expect(strip.getByRole("tab")).toHaveText([/^Needs you/, "List", "First question", "Second question"]);
 	await page.reload();
 	await expect(strip.getByRole("tab")).toHaveText([/^Needs you/, "List", "First question", "Second question"]);
+	await strip.getByRole("tab", { name: "First question" }).click();
+	await expect(panel.getByRole("textbox", { name: "Note for the session" })).toHaveValue("ship it dark");
 
 	// Closing a tab with unsent text asks first; one without does not.
 	await strip.getByRole("tab", { name: "Second question" }).click();
@@ -512,10 +544,12 @@ test("decisions: a decision kept open becomes a tab that fills the page, keeps w
 	const confirm = page.getByRole("dialog", { name: "Close this decision?" });
 	await confirm.getByRole("button", { name: "Cancel" }).click();
 	await expect(panel.getByRole("textbox", { name: "Note for the session" })).toHaveValue("not sent yet");
-	await page.getByRole("button", { name: "Close First question" }).click();
-	await expect(confirm).toHaveCount(0);
-	await expect(strip.getByRole("tab")).toHaveText([/^Needs you/, "List", "Second question"]);
+	await panel.getByRole("textbox", { name: "Note for the session" }).clear();
 	await page.getByRole("button", { name: "Close Second question" }).click();
+	await expect(confirm).toHaveCount(0);
+	await expect(strip.getByRole("tab")).toHaveText([/^Needs you/, "List", "First question"]);
+	await page.getByRole("button", { name: "Close First question" }).click();
+	await expect(confirm).toBeVisible();
 	await confirm.getByRole("button", { name: "Close and discard" }).click();
 	await expect(strip.getByRole("tab")).toHaveText([/^Needs you/, "List"]);
 	await expect(page.getByRole("button", { name: /^(?!Close ).*First question/ })).toBeVisible();
