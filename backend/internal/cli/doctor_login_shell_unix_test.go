@@ -40,10 +40,18 @@ func shadowedBySystemAO(t *testing.T, message, app, dataDir string) bool {
 			return false
 		}
 	}
-	// command -v only looks the program up; it never runs it.
-	system := exec.CommandContext(t.Context(), "/bin/sh", "-l", "-c", "command -v ao")
+	// command -v only looks the program up; it never runs it. As in doctor's
+	// probe, the shell answers into a file, so a process a login file leaves
+	// running holds no pipe open. No clean answer in time means false.
+	ctx, cancel := context.WithTimeout(t.Context(), loginShellProbeTimeout)
+	defer cancel()
+	answer := filepath.Join(t.TempDir(), "ao")
+	system := exec.CommandContext(ctx, "/bin/sh", "-l", "-c", `command -v ao >"$1"`, "sh", answer)
 	system.Env = []string{"HOME=" + t.TempDir(), "PATH=/usr/bin:/bin"}
-	out, err := system.Output()
+	if system.Run() != nil {
+		return false
+	}
+	out, err := os.ReadFile(answer)
 	return err == nil && strings.Contains(message, " runs "+strings.TrimSpace(string(out))+", not this binary "+app+":")
 }
 
