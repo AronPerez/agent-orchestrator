@@ -126,6 +126,38 @@ func (s *Service) callerTurn(ctx context.Context, audience domain.SessionID, con
 	return turns[0]
 }
 
+type turnByProviderReader interface {
+	TurnByProviderID(ctx context.Context, conversationID, providerTurnID string) (domain.ConversationTurn, error)
+}
+
+// CallerTurnID is the one running turn of session when session itself sent the command, else "".
+func (s *Service) CallerTurnID(ctx context.Context, session domain.SessionID) string {
+	writer, ok := s.store.(conversationActionWriter)
+	reader, readsTurns := s.store.(turnByProviderReader)
+	if !ok || !readsTurns || session == "" || caller.From(ctx) != string(session) {
+		return ""
+	}
+	conversation, err := writer.ConversationForSession(ctx, session)
+	if err != nil {
+		if !errors.Is(err, domain.ErrNoConversation) && s.logger != nil {
+			s.logger.Warn("caller turn: conversation lookup failed", "session", session, "err", err)
+		}
+		return ""
+	}
+	providerTurnID := s.callerTurn(ctx, session, conversation.ID)
+	if providerTurnID == "" {
+		return ""
+	}
+	turn, err := reader.TurnByProviderID(ctx, conversation.ID, providerTurnID)
+	if err != nil {
+		if !errors.Is(err, domain.ErrNoConversationTurn) && s.logger != nil {
+			s.logger.Warn("caller turn: turn lookup failed", "session", session, "err", err)
+		}
+		return ""
+	}
+	return turn.ID
+}
+
 func actionSummary(action string) string {
 	switch action {
 	case actionSessionSpawned:

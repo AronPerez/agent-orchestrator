@@ -288,6 +288,7 @@ type BacklogTask struct {
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
 	DispatchedAt   sql.NullTime
+	OriginTurnID   string
 }
 
 type ChangeLog struct {

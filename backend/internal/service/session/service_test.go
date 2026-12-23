@@ -103,6 +103,7 @@ type fakeStore struct {
 	conversations       map[domain.SessionID]domain.ConversationRecord
 	activities          []domain.ConversationActivity
 	runningTurns        map[string][]string
+	turnsByProviderID   map[string]domain.ConversationTurn
 
 	// getCleanupFactsCalls counts single-session reads; listCleanupFactsCalls
 	// counts batched ones, and cleanupFactsRequested records the ids they asked for.
@@ -169,6 +170,14 @@ func (f *fakeStore) ActivityStatusByProviderItem(_ context.Context, conversation
 
 func (f *fakeStore) ListVisibleRunningTurnProviderIDs(_ context.Context, conversationID string) ([]string, error) {
 	return f.runningTurns[conversationID], nil
+}
+
+func (f *fakeStore) TurnByProviderID(_ context.Context, _ string, providerTurnID string) (domain.ConversationTurn, error) {
+	turn, ok := f.turnsByProviderID[providerTurnID]
+	if !ok {
+		return domain.ConversationTurn{}, domain.ErrNoConversationTurn
+	}
+	return turn, nil
 }
 
 func (f *fakeStore) UpsertActivity(_ context.Context, conversationID, providerTurnID string, activity domain.ConversationActivity, now time.Time) error {
