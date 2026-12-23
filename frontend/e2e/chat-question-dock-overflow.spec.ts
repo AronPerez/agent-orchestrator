@@ -152,6 +152,37 @@ test("every focused answer row keeps its whole focus ring inside the scrolling a
 	}
 });
 
+test("the free-text row of a question shows what it is for @T0", async ({ page }) => {
+	const dock = await openDock(page, {
+		inputMode: "form",
+		message: "Which direction should ship?",
+		schema: { type: "object", required: ["question_0"], properties: {
+			question_0: { type: "string", title: "Direction", oneOf: [{ const: "keep", title: "Keep the current layout" }] },
+			question_0_custom: {
+				type: "string", title: "Other, or say which files should stay where they are",
+				_meta: { _askUserQuestionCustomAnswer: { questionId: "question_0", isCustomAnswer: true } },
+			},
+		} },
+	});
+
+	// A label clipped to a screen-reader pixel still counts as visible, so measure it.
+	const label = await dock.locator("label", { hasText: "Other" }).boundingBox();
+	expect(label?.width).toBeGreaterThan(20);
+	expect(label?.height).toBeGreaterThan(10);
+
+	// Without a box the row reads as one more choice, not as a place to type.
+	const border = await dock.getByRole("textbox").evaluate((field) => {
+		const style = getComputedStyle(field);
+		return { width: style.borderTopWidth, color: style.borderTopColor };
+	});
+	expect(border.width).toBe("1px");
+	expect(border.color).not.toBe("rgba(0, 0, 0, 0)");
+
+	// At the narrowest chat width a long name goes above the field instead of squeezing it.
+	await dock.evaluate((node) => { (node as HTMLElement).style.width = "175px"; });
+	expect((await dock.getByRole("textbox").boundingBox())?.width).toBeGreaterThanOrEqual(80);
+});
+
 test("a long URL scrolls between a pinned header and consent actions @T0", async ({ page }) => {
 	const dock = await openDock(page, { inputMode: "url", url: longURL, message: "Sign in to continue" });
 
