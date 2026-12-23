@@ -44,8 +44,6 @@ type Agent struct {
 	EffortID string
 	// NoEffortCode is its answer to an effort for a model without levels.
 	NoEffortCode int
-	// Name and Version go in the initialize response when set.
-	Name, Version string
 	// Levels are offered besides "low" and "high".
 	Levels []string
 }
@@ -350,9 +348,6 @@ func serve(agent Agent) {
 		case "initialize":
 			result["protocolVersion"] = 1
 			result["agentCapabilities"] = map[string]any{"sessionCapabilities": map[string]any{"resume": map[string]any{}}}
-			if agent.Name != "" {
-				result["agentInfo"] = map[string]string{"name": agent.Name, "version": agent.Version}
-			}
 		case "session/new", "session/resume":
 			result["sessionId"] = "native-session"
 			result["configOptions"] = configOptions()
