@@ -115,7 +115,9 @@ UPDATE review_run SET status = 'failed', failure_reason = 'turn_ended_without_su
 WHERE status IN ('launching', 'running') AND batch_id != ''
   AND EXISTS (
     SELECT 1 FROM conversation_turns AS turn
-    JOIN conversation_messages AS message ON message.turn_id = turn.id AND message.conversation_id = turn.conversation_id
+    JOIN conversation_turns AS sent ON sent.conversation_id = turn.conversation_id
+      AND (sent.id = turn.id OR (sent.promoted_to_turn_id = turn.id AND sent.batched_input = 1))
+    JOIN conversation_messages AS message ON message.turn_id = sent.id AND message.conversation_id = sent.conversation_id
     JOIN review ON review.id = turn.handled_by_review_id
     WHERE turn.id = ?3
       AND turn.state IN ('completed', 'recovered', 'failed', 'interrupted', 'cancelled')
@@ -133,6 +135,8 @@ type FailUnsubmittedReviewBatchForChatTurnParams struct {
 	TurnID  string
 }
 
+// The ended turn did its own task and the tasks batched into it: a batched
+// task's message stays on its own turn, which links to the one that ran it.
 func (q *Queries) FailUnsubmittedReviewBatchForChatTurn(ctx context.Context, arg FailUnsubmittedReviewBatchForChatTurnParams) error {
 	_, err := q.db.ExecContext(ctx, failUnsubmittedReviewBatchForChatTurn, arg.Detail, arg.EndedAt, arg.TurnID)
 	return err
