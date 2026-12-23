@@ -1017,6 +1017,84 @@ WHERE handled_by_session_id = sqlc.arg(handled_by_session_id)
   AND state IN ('queued', 'running')
   AND (state = 'running' OR promotion_started_at IS NOT NULL OR provider_delivery_state <> 'none');
 
+-- Older builds gave a waiting goal to the replacement orchestrator but left it
+-- recorded under the ended one. The archived start of its provider turn, under
+-- the current orchestrator on the active branch, proves who is working on it.
+-- name: KeepCurrentOrchestratorTurns :exec
+UPDATE conversation_turns
+SET handled_by_session_id = (
+    SELECT current_session_id FROM conversations WHERE conversations.id = conversation_turns.conversation_id
+)
+WHERE state IN ('queued', 'running')
+  AND state = 'running'
+  AND provider_turn_id <> ''
+  AND EXISTS (
+    SELECT 1 FROM conversations
+    JOIN sessions AS ended ON ended.id = conversation_turns.handled_by_session_id
+    JOIN sessions AS owner ON owner.id = conversations.current_session_id
+    JOIN conversation_provider_events AS event ON event.branch_id = conversations.active_branch_id
+    WHERE conversations.id = conversation_turns.conversation_id
+      AND conversations.scope = 'project'
+      AND ended.is_terminated = 1
+      AND owner.is_terminated = 0
+      AND event.session_id = conversations.current_session_id
+      AND event.method = 'turn.started'
+      AND json_extract(event.payload_json, '$.providerTurnId') = conversation_turns.provider_turn_id
+  );
+
+-- An open turn the current orchestrator took over from an ended one belongs on
+-- its branch: a provider turn id on another provider's branch cannot be followed.
+-- name: MoveCurrentOrchestratorTurns :many
+UPDATE conversation_turns
+SET branch_id = (
+    SELECT active_branch_id FROM conversations WHERE conversations.id = conversation_turns.conversation_id
+)
+WHERE state IN ('queued', 'running')
+  AND EXISTS (
+    SELECT 1 FROM conversations
+    JOIN conversation_branches AS active ON active.id = conversations.active_branch_id
+    JOIN conversation_branches AS origin ON origin.id = conversation_turns.branch_id
+    JOIN sessions AS ended ON ended.id = origin.session_id
+    WHERE conversations.id = conversation_turns.conversation_id
+      AND conversations.scope = 'project'
+      AND conversations.current_session_id = conversation_turns.handled_by_session_id
+      AND active.session_id = conversation_turns.handled_by_session_id
+      AND ended.is_terminated = 1
+  )
+RETURNING id;
+
+-- name: MoveConversationTurnMessages :exec
+UPDATE conversation_messages
+SET branch_id = (SELECT branch_id FROM conversation_turns WHERE conversation_turns.id = sqlc.arg(turn_id)),
+    revision = revision + 1
+WHERE turn_id = sqlc.arg(turn_id);
+
+-- Older builds queued a replacement notice for the Chat orchestrator they were
+-- ending. It must not reach the next one.
+-- name: CancelEndedOrchestratorNotice :exec
+UPDATE conversation_turns
+SET state = 'cancelled', completed_at = sqlc.arg(completed_at)
+WHERE state IN ('queued', 'running')
+  AND state = 'queued'
+  AND promotion_started_at IS NULL
+  AND provider_delivery_state = 'none'
+  AND EXISTS (
+    SELECT 1 FROM conversations
+    JOIN sessions ON sessions.id = conversation_turns.handled_by_session_id
+    WHERE conversations.id = conversation_turns.conversation_id
+      AND conversations.scope = 'project'
+      AND conversations.current_session_id <> conversation_turns.handled_by_session_id
+      AND sessions.is_terminated = 1
+  )
+  AND EXISTS (
+    SELECT 1 FROM conversation_messages
+    WHERE conversation_messages.turn_id = conversation_turns.id
+      AND conversation_messages.role = 'user'
+      AND conversation_messages.origin = 'automation'
+      AND conversation_messages.sender_session_id = ''
+      AND conversation_messages.text = sqlc.arg(notice)
+  );
+
 -- The next three settle what an ended orchestrator left open in a project
 -- conversation that now belongs to another session.
 -- name: FailEndedOrchestratorActivities :exec
