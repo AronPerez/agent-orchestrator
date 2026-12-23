@@ -69,8 +69,9 @@ it("sends journey steps only from the sampled phones, and the rest from every ph
 		mocks.client.capture.mockClear();
 		mocks.installId = installId;
 		const { initMobileTelemetry, loadMobileOptOut } = await import("./runtime");
-		initMobileTelemetry();
+		const telemetry = initMobileTelemetry();
 		await loadMobileOptOut();
+		telemetry?.adoptDesktopIdentity({ optedOut: false });
 		const { uiUsage } = await import("./uiUsageRegistry");
 		uiUsage()!.setForeground(true);
 		uiUsage()!.setRoute("board");
