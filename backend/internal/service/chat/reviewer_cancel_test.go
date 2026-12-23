@@ -2,6 +2,7 @@ package chat_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -479,16 +480,10 @@ func TestReplacedRunningReviewerCompletesItsPasses(t *testing.T) {
 // running turn provider-turn-102: PR 2's task leads it and PR 3's is folded in.
 func (f *reviewPassFixture) foldThirdPass() (leader, folded domain.ReviewRun) {
 	f.t.Helper()
-	first := f.trigger(reviewcore.TriggerOptions{Source: domain.ReviewTriggerAuto})
-	f.awaitTurns(domain.TurnStateRunning)
-	leader = f.queueSecondPass()
-	f.prs.add(3)
-	folded = f.trigger(reviewcore.TriggerOptions{Source: domain.ReviewTriggerManual}).CreatedRuns[0]
-	f.awaitTurns(domain.TurnStateRunning, domain.TurnStateQueued, domain.TurnStateQueued)
-	f.submit(first.Run.ID)
+	waiting := f.queuePasses(2)
 	f.finishTurn(0, "provider-turn-101", domain.TurnStateCompleted)
 	f.awaitTurns(domain.TurnStateCompleted, domain.TurnStateRunning)
-	return leader, folded
+	return waiting[0], waiting[1]
 }
 
 func TestSharedReviewTurnSettlesEveryUnsubmittedPass(t *testing.T) {
@@ -565,6 +560,120 @@ func TestEndedReviewTurnLeavesThePassWaitingForAnotherTurn(t *testing.T) {
 	f.wantRun(leader.ID, domain.ReviewRunFailed, domain.ReviewFailureTurnEndedWithoutSubmit)
 	f.wantRun(folded.ID, domain.ReviewRunFailed, domain.ReviewFailureTurnEndedWithoutSubmit)
 	f.wantRun(waiting.ID, domain.ReviewRunRunning, "")
+}
+
+// queuePasses leaves count passes queued behind a submitted one whose turn still runs.
+func (f *reviewPassFixture) queuePasses(count int) []domain.ReviewRun {
+	f.t.Helper()
+	first := f.trigger(reviewcore.TriggerOptions{Source: domain.ReviewTriggerAuto})
+	f.awaitTurns(domain.TurnStateRunning)
+	waiting := []domain.ReviewRun{f.queueSecondPass()}
+	states := []domain.TurnState{domain.TurnStateRunning, domain.TurnStateQueued}
+	for len(waiting) < count {
+		f.prs.add(len(waiting) + 2)
+		waiting = append(waiting, f.trigger(reviewcore.TriggerOptions{Source: domain.ReviewTriggerManual}).CreatedRuns[0])
+		states = append(states, domain.TurnStateQueued)
+		f.awaitTurns(states...)
+	}
+	f.submit(first.Run.ID)
+	return waiting
+}
+
+func (f *reviewPassFixture) failSends(provider int, err error) {
+	p := f.provider(provider)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.sendErr = err
+}
+
+// afterFailedSend waits out the drain that hit the failing send: a send takes its lock.
+func (f *reviewPassFixture) afterFailedSend(provider int, owner domain.ConversationOwner) {
+	f.t.Helper()
+	f.failSends(provider, nil)
+	if _, err := f.chat.SendForOwner(context.Background(), owner,
+		ports.ChatUserMessage{Text: "status", Origin: domain.MessageOriginHuman}); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func TestRefusedQueuedReviewSendFailsItsPasses(t *testing.T) {
+	refused := refusedError{msg: "provider declined the task"}
+	setting := &ports.ChatSettingRefusedError{Setting: "model", Value: "Sample", Cause: ports.ErrChatConfigOptionInvalid}
+	for _, tc := range []struct {
+		name   string
+		err    error
+		passes int
+	}{
+		{name: "one queued pass", err: refused, passes: 1},
+		{name: "two queued passes sent together", err: refused, passes: 2},
+		{name: "refused setting", err: setting, passes: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newReviewPassFixture(t)
+			waiting := f.queuePasses(tc.passes)
+			f.failSends(0, tc.err)
+			f.finishTurn(0, "provider-turn-101", domain.TurnStateCompleted)
+			states := []domain.TurnState{domain.TurnStateCompleted}
+			for range waiting {
+				states = append(states, domain.TurnStateFailed)
+			}
+			f.awaitTurns(states...)
+			f.afterFailedSend(0, domain.ReviewConversationOwner(f.reviewID()))
+			for _, run := range waiting {
+				f.wantRun(run.ID, domain.ReviewRunFailed, domain.ReviewFailureLaunchFailed)
+			}
+		})
+	}
+}
+
+// A send that may have arrived can still bring a verdict, which a failed run rejects.
+func TestUncertainQueuedReviewSendStillAcceptsItsVerdict(t *testing.T) {
+	f := newReviewPassFixture(t)
+	waiting := f.queuePasses(2)
+	f.failSends(0, errors.New("connection reset before response"))
+	f.finishTurn(0, "provider-turn-101", domain.TurnStateCompleted)
+	f.awaitTurns(domain.TurnStateCompleted, domain.TurnStateFailed, domain.TurnStateFailed)
+	f.afterFailedSend(0, domain.ReviewConversationOwner(f.reviewID()))
+	for _, run := range waiting {
+		f.wantRun(run.ID, domain.ReviewRunRunning, "")
+		f.submit(run.ID)
+		f.wantRun(run.ID, domain.ReviewRunCompleted, "")
+	}
+}
+
+func TestRefusedQueuedWorkerMessageLeavesReviewPassesRunning(t *testing.T) {
+	ctx := context.Background()
+	f := newReviewPassFixture(t)
+	leader, folded := f.foldThirdPass()
+	owner := domain.SessionConversationOwner(f.worker)
+	if _, err := f.chat.Start(ctx, chatsvc.StartConfig{Owner: owner, SessionID: f.worker, ProjectID: testProject,
+		Harness: domain.HarnessCodex, WorkspacePath: t.TempDir()}); err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{"one", "two"} {
+		if _, err := f.chat.SendForOwner(ctx, owner, ports.ChatUserMessage{Text: text}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	snapshot, err := f.chat.Snapshot(ctx, f.worker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conversationID := snapshot.Conversation.ID
+	f.awaitConversationTurns(conversationID, domain.TurnStateRunning, domain.TurnStateQueued)
+	f.failSends(1, refusedError{msg: "provider declined the message"})
+	f.finishTurn(1, "provider-turn-201", domain.TurnStateCompleted)
+	f.awaitConversationTurns(conversationID, domain.TurnStateCompleted, domain.TurnStateFailed)
+	f.afterFailedSend(1, owner)
+	snapshot, err = f.chat.Snapshot(ctx, f.worker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := snapshot.Turns[1].ErrorMessage; got != "provider declined the message" {
+		t.Errorf("refused message error = %q", got)
+	}
+	f.wantRun(leader.ID, domain.ReviewRunRunning, "")
+	f.wantRun(folded.ID, domain.ReviewRunRunning, "")
 }
 
 // A worker's own chat folds queued messages the same way. Its turns ending must
