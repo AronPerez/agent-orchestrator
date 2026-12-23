@@ -263,6 +263,28 @@ func TestSessionListReadsWaitsInOneCall(t *testing.T) {
 	}
 }
 
+func TestSessionListAndGetShowAWaitOnlyUntilTheSessionEnds(t *testing.T) {
+	st := newFakeStore()
+	st.waits = map[domain.SessionID]domain.SessionWaitingOn{"mer-1": {SessionID: "mer-2", ReportID: "rpt_1"}}
+	svc := &Service{store: st}
+	for _, ended := range []bool{false, true} {
+		st.sessions["mer-1"] = domain.SessionRecord{ID: "mer-1", ProjectID: "mer", IsTerminated: ended}
+		list, err := svc.List(context.Background(), ListFilter{ProjectID: "mer"})
+		if err != nil || len(list) != 1 {
+			t.Fatalf("List: sessions=%+v err=%v", list, err)
+		}
+		got, err := svc.Get(context.Background(), "mer-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for label, wait := range map[string]*domain.SessionWaitingOn{"list": list[0].WaitingOn, "get": got.WaitingOn} {
+			if ended && wait != nil || !ended && (wait == nil || wait.SessionID != "mer-2") {
+				t.Errorf("%s with ended=%t: WaitingOn = %+v", label, ended, wait)
+			}
+		}
+	}
+}
+
 func TestSessionListAndGetExposeLatestDoneVerification(t *testing.T) {
 	st := newFakeStore()
 	st.sessions["mer-1"] = domain.SessionRecord{ID: "mer-1", ProjectID: "mer"}

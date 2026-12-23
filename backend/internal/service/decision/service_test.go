@@ -468,6 +468,13 @@ func TestResultFreshnessOnReadsAndWrites(t *testing.T) {
 	if err != nil || detail.Call.ResultFreshness != "outdated" {
 		t.Fatalf("read freshness=%q err=%v", detail.Call.ResultFreshness, err)
 	}
+	f.service.workspaceSnapshot = func(context.Context, string, []domain.SessionWorktreeRecord) (string, error) {
+		return "", fmt.Errorf("session worktree: %w", workspacesnapshot.ErrDirty)
+	}
+	detail, err = f.service.Get(ctx, call.ID)
+	if err != nil || detail.Call.ResultFreshness != "outdated" {
+		t.Fatalf("dirty freshness=%q err=%v", detail.Call.ResultFreshness, err)
+	}
 	f.service.hostID = "remote"
 	detail, err = f.service.Get(ctx, call.ID)
 	if err != nil || detail.Call.ResultFreshness != "unknown" {

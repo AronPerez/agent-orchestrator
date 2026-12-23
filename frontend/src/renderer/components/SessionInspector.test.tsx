@@ -3331,11 +3331,14 @@ describe("SessionInspector PR section", () => {
     expect(screen.getByRole("dialog")).toBeInTheDocument();
   });
 
-  it("closes confirmation when the turn ends", async () => {
-    const active = session([], { mode: "tui", activity: { state: "active", lastActivityAt: "2026-06-15T10:00:00Z" } });
+  it.each<[string, Partial<WorkspaceSession>]>([
+    ["the turn ends", { activity: { state: "idle", lastActivityAt: "2026-06-15T10:01:00Z" } }],
+    ["a new turn has started", { turnId: "turn-b" }],
+  ])("closes confirmation when %s", async (_, change) => {
+    const active = session([], { mode: "tui", turnId: "turn-a", activity: { state: "active", lastActivityAt: "2026-06-15T10:00:00Z" } });
     const { rerender, queryClient } = renderWithQuery(<SessionInspector session={active} />);
     await userEvent.click(await screen.findByRole("button", { name: "Stop turn…" }));
-    rerender(<QueryClientProvider client={queryClient}><TooltipProvider><SessionInspector session={{ ...active, activity: { state: "idle", lastActivityAt: "2026-06-15T10:01:00Z" } }} /></TooltipProvider></QueryClientProvider>);
+    rerender(<QueryClientProvider client={queryClient}><TooltipProvider><SessionInspector session={{ ...active, ...change }} /></TooltipProvider></QueryClientProvider>);
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(postCallsFor("/api/v1/sessions/{sessionId}/stop-turn")).toHaveLength(0);
   });

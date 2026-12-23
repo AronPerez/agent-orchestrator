@@ -7,6 +7,8 @@ import { sessionReviewsQueryKey } from "../lib/session-reviews";
 import { useUiStore } from "../stores/ui-store";
 import { agentReadiness } from "../test/agent-readiness-fixtures";
 import type { WorkspaceSession } from "../types/workspace";
+import { BotPanel } from "./bots/BotPanel";
+import { TestBotOps } from "./bots/bot-ops.test-utils";
 import { SessionInspector } from "./SessionInspector";
 import { TooltipProvider } from "./ui/tooltip";
 
@@ -104,16 +106,22 @@ it("sends inspector policy and review mutations to the selected host with equal 
 	resumeView.unmount();
 });
 
-it.each(["box-a", "box-b"])("opens the matching question on %s with only the decision board read locally", async (hostId) => {
+it.each([
+	["box-a", "session page"],
+	["box-b", "session page"],
+	["box-b", "orchestrator panel"],
+])("opens the matching question on %s from its %s with only the decision board read locally", async (hostId, surface) => {
 	localGet.mockReset(); localPost.mockReset(); localPatch.mockReset(); localPut.mockReset(); navigateMock.mockReset();
 	useUiStore.setState({ remoteHosts: true });
 	const calls = ["h_here", "box-a", "box-b"].map((host) => ({
 		id: `dec_${host}`, title: `Recipe export on ${host}?`, state: "needs_you", hostId: host,
 		ownerSessionId: "same-session", raisedAt: "2026-12-20T16:00:00Z", retired: false,
 	}));
+	const projects = [{ id: "same-project", name: "Recipes", path: "/recipes" }];
+	const sessions = [{ id: "same-session", projectId: "same-project", harness: "opencode", kind: "worker", status: "review_pending", mode: "chat", prs: [] }];
 	localGet.mockImplementation(async (path: string) => ({ data: path === "/api/v1/decisions/board"
 		? { calls, servingHostId: "h_here", needsYouCount: calls.length, doneSince: "2026-12-14T00:00:00Z" }
-		: { projects: [], sessions: [] } }));
+		: { projects, sessions } }));
 	remoteConnect.mockImplementation(async (url: string) => url.includes("box-b")
 		? { hostId: "box-b", label: "Box B", url, base: "http://127.0.0.1:4001" }
 		: { hostId: "box-a", label: "Box A", url, base: "http://127.0.0.1:4000" });
@@ -122,8 +130,8 @@ it.each(["box-a", "box-b"])("opens the matching question on %s with only the dec
 		const request = input instanceof Request ? input : new Request(input);
 		const url = new URL(request.url);
 		if (request.method === "GET") remoteReads.push(request.url);
-		if (url.pathname === "/api/v1/projects") return Response.json({ projects: [{ id: "same-project", name: "Recipes", path: "/recipes" }] });
-		if (url.pathname === "/api/v1/sessions") return Response.json({ sessions: [{ id: "same-session", projectId: "same-project", harness: "opencode", kind: "worker", status: "review_pending", mode: "chat", prs: [] }] });
+		if (url.pathname === "/api/v1/projects") return Response.json({ projects });
+		if (url.pathname === "/api/v1/sessions") return Response.json({ sessions });
 		if (url.pathname.endsWith("/projects/same-project")) return Response.json({ project: { config: {} } });
 		if (url.pathname.endsWith("/workspace/files")) return Response.json({ files: [] });
 		if (url.pathname.endsWith("/interface-transition")) return Response.json({ supported: false });
@@ -132,8 +140,12 @@ it.each(["box-a", "box-b"])("opens the matching question on %s with only the dec
 	await connectHost("http://box-a:3001");
 	await connectHost("http://box-b:3001");
 	const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+	const current = { ...session(hostId), prs: [] };
+	const bot = { id: "recipes", name: "Recipes", color: "blue", repos: [] };
 	const view = render(<QueryClientProvider client={client}>
-		<TooltipProvider><SessionInspector hostId={hostId} session={{ ...session(hostId), prs: [] }} /></TooltipProvider>
+		<TooltipProvider>{surface === "orchestrator panel"
+			? <TestBotOps bot={bot}><BotPanel bot={bot} home={current} hostId={hostId} /></TestBotOps>
+			: <SessionInspector hostId={hostId} session={current} />}</TooltipProvider>
 	</QueryClientProvider>);
 
 	expect(await screen.findByText(`Recipe export on ${hostId}?`)).toBeInTheDocument();
