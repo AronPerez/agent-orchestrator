@@ -3,6 +3,7 @@ package scratch_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -211,6 +212,86 @@ func writeScratchFile(t *testing.T, path, content string) {
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestWorkspaceDestroyLegacyOwnedFiles(t *testing.T) {
+	for _, userWork := range []bool{false, true} {
+		t.Run(fmt.Sprintf("user-work-%t", userWork), func(t *testing.T) {
+			ws, info := createRetiredScratch(t)
+			writeScratchFile(t, filepath.Join(info.Path, ".claude", "hooks.json"), "{}\n")
+			writeScratchFile(t, filepath.Join(info.Path, ".claude", ".gitignore"), hookutil.GitignoreSentinel+"\n/.gitignore\n/hooks.json\n/notes.txt\n")
+			writeScratchFile(t, filepath.Join(info.Path, ".ao-owned.json"), `{"repos":[],"files":[".claude",".claude/.gitignore",".claude/hooks.json"]}`)
+			userFile := filepath.Join(info.Path, ".claude", "notes.txt")
+			if userWork {
+				writeScratchFile(t, userFile, "mine\n")
+			}
+			err := ws.Destroy(context.Background(), info)
+			if userWork {
+				if !errors.Is(err, ports.ErrWorkspaceDirty) {
+					t.Fatalf("Destroy = %v, want dirty", err)
+				}
+				if _, err := os.Stat(userFile); err != nil {
+					t.Fatalf("user file lost: %v", err)
+				}
+			} else {
+				if err != nil {
+					t.Fatalf("Destroy: %v", err)
+				}
+				if _, err := os.Stat(info.Path); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("folder remains: %v", err)
+				}
+			}
+		})
+	}
+}
+
+func TestWorkspaceDestroyRejectsUnsafeLegacyRecord(t *testing.T) {
+	for name, record := range map[string]string{
+		"malformed": `{`,
+		"escaping":  `{"files":["../outside"]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			ws, info := createRetiredScratch(t)
+			writeScratchFile(t, filepath.Join(info.Path, ".ao-owned.json"), record)
+			if err := ws.Destroy(context.Background(), info); !errors.Is(err, ports.ErrWorkspaceDirty) {
+				t.Fatalf("Destroy = %v, want dirty", err)
+			}
+			if _, err := os.Stat(filepath.Join(info.Path, ".ao-owned.json")); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestWorkspaceDestroyPreservesLegacySymlink(t *testing.T) {
+	ws, info := createRetiredScratch(t)
+	outside := t.TempDir()
+	writeScratchFile(t, filepath.Join(outside, "notes.txt"), "mine\n")
+	if err := os.Symlink(outside, filepath.Join(info.Path, "hooks")); err != nil {
+		t.Fatal(err)
+	}
+	writeScratchFile(t, filepath.Join(info.Path, ".ao-owned.json"), `{"files":["hooks","hooks/notes.txt"]}`)
+	if err := ws.Destroy(context.Background(), info); !errors.Is(err, ports.ErrWorkspaceDirty) {
+		t.Fatalf("Destroy = %v, want dirty", err)
+	}
+	if _, err := os.Stat(filepath.Join(outside, "notes.txt")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func createRetiredScratch(t *testing.T) (*scratch.Workspace, ports.WorkspaceInfo) {
+	t.Helper()
+	root := t.TempDir()
+	retired := filepath.Join(root, "retired")
+	path := filepath.Join(retired, "worker", "session")
+	if err := os.MkdirAll(path, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	ws, err := scratch.New(scratch.Options{ManagedRoot: filepath.Join(root, "active"), RetiredRoots: []string{retired}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ws, ports.WorkspaceInfo{Path: path, ReleaseAgentState: true}
 }
 
 // A standalone session's folder holds the hook config AO installed at launch
