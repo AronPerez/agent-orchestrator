@@ -719,6 +719,49 @@ func TestReviewListShowsFailedRunDetails(t *testing.T) {
 	}
 }
 
+// A running pass says when its reviewer was last seen working, or that nothing
+// was observed, so a hung review can be told from a working one.
+func TestReviewListShowsRunningPassActivity(t *testing.T) {
+	cfg := setReviewEnv(t)
+	srv, _ := reviewServer(t, http.StatusOK, `{
+		"reviews":[{
+			"prNumber":42,"status":"running",
+			"latestRun":{"id":"run-1","status":"running","lastActivityAt":"2026-01-02T05:04:05+02:00"}
+		},{
+			"prNumber":43,"status":"running",
+			"latestRun":{"id":"run-2","status":"running"}
+		},{
+			"prNumber":44,"status":"up_to_date",
+			"latestRun":{"id":"run-3","status":"completed","verdict":"approved"}
+		}]
+	}`)
+	writeRunFileFor(t, cfg, srv)
+
+	out, errOut, err := executeCLI(t, aliveDeps(), "review", "ls", "mer-1")
+	if err != nil {
+		t.Fatalf("unexpected error: %v\nstderr=%s", err, errOut)
+	}
+	for _, want := range []string{
+		"#42: review run run-1 last activity: 2026-01-02T03:04:05Z\n",
+		"#43: review run run-2 last activity: unavailable\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("stdout = %q, want %q", out, want)
+		}
+	}
+	if strings.Contains(out, "run-3 last activity") {
+		t.Fatalf("an ended pass was given an activity line: %q", out)
+	}
+
+	out, errOut, err = executeCLI(t, aliveDeps(), "review", "ls", "mer-1", "--json")
+	if err != nil {
+		t.Fatalf("unexpected error: %v\nstderr=%s", err, errOut)
+	}
+	if want := `"lastActivityAt": "2026-01-02T05:04:05+02:00"`; !strings.Contains(out, want) {
+		t.Fatalf("stdout = %q, want %q", out, want)
+	}
+}
+
 func TestReviewListJSONPreservesResponse(t *testing.T) {
 	cfg := setReviewEnv(t)
 	srv, _ := reviewServer(t, http.StatusOK, `{

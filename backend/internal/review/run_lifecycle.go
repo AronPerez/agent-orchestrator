@@ -75,11 +75,14 @@ func (c RunLifecycleConfig) withDefaults() RunLifecycleConfig {
 // reviewer launch. It is evidence for the run lifecycle, never run state.
 // since is when the reviewer entered state (repeated signals of the same
 // state keep it); at is the latest signal, which acknowledges a cancel.
+// observedAt is the launch's latest real signal, zero when since and at only
+// count from a state read off the review row.
 type activityMark struct {
-	launchID string
-	state    domain.ActivityState
-	since    time.Time
-	at       time.Time
+	launchID   string
+	state      domain.ActivityState
+	since      time.Time
+	at         time.Time
+	observedAt time.Time
 }
 
 // pendingStop is a reviewer that must still be stopped although none of its
@@ -292,13 +295,13 @@ func (e *Engine) markRunRunning(ctx stdctx.Context, run domain.ReviewRun, from [
 }
 
 // markRunsRelaunching moves passes being restarted under a replacement
-// reviewer to launching on that launch.
-func (e *Engine) markRunsRelaunching(ctx stdctx.Context, runs []domain.ReviewRun, launchID, model string) error {
+// reviewer to launching on that launch and the batch it will be sent.
+func (e *Engine) markRunsRelaunching(ctx stdctx.Context, runs []domain.ReviewRun, launchID, batchID, model string) error {
 	now := e.clock()
 	for _, run := range runs {
 		// The replacement must report its own first activity: evidence from the
 		// launch it replaces would skip the never-started check.
-		if _, err := e.transitionRun(ctx, run, []domain.ReviewRunStatus{domain.ReviewRunRunning, domain.ReviewRunLaunching}, domain.ReviewRunLaunching, domain.ReviewRunPatch{LaunchID: launchID, ReviewerModel: &model, LaunchingAt: &now, ClearFirstActivity: true}); err != nil {
+		if _, err := e.transitionRun(ctx, run, []domain.ReviewRunStatus{domain.ReviewRunRunning, domain.ReviewRunLaunching}, domain.ReviewRunLaunching, domain.ReviewRunPatch{LaunchID: launchID, BatchID: batchID, ReviewerModel: &model, LaunchingAt: &now, ClearFirstActivity: true}); err != nil {
 			return err
 		}
 	}
@@ -311,7 +314,7 @@ func (e *Engine) revertRelaunch(ctx stdctx.Context, runs []domain.ReviewRun) err
 	var errs []error
 	for _, run := range runs {
 		// Back on the launch that was serving it, with that launch's evidence.
-		if _, err := e.transitionRun(ctx, run, []domain.ReviewRunStatus{domain.ReviewRunLaunching}, domain.ReviewRunRunning, domain.ReviewRunPatch{LaunchID: run.LaunchID, ReviewerModel: &run.ReviewerModel, FirstActivityAt: run.FirstActivityAt}); err != nil {
+		if _, err := e.transitionRun(ctx, run, []domain.ReviewRunStatus{domain.ReviewRunLaunching}, domain.ReviewRunRunning, domain.ReviewRunPatch{LaunchID: run.LaunchID, BatchID: run.BatchID, ReviewerModel: &run.ReviewerModel, FirstActivityAt: run.FirstActivityAt}); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -405,7 +408,7 @@ func (e *Engine) ObserveReviewActivity(ctx stdctx.Context, review domain.Review,
 	// sleep as time spent.
 	e.noteObservation(now)
 	e.runs.mu.Lock()
-	mark := activityMark{launchID: launchID, state: state, since: now, at: now}
+	mark := activityMark{launchID: launchID, state: state, since: now, at: now, observedAt: now}
 	if prev, ok := e.runs.activity[review.ID]; ok && prev.launchID == launchID && prev.state == state {
 		mark.since = prev.since
 	}
@@ -444,8 +447,43 @@ func (e *Engine) activitySince(review domain.Review, state domain.ActivityState,
 	if ok && mark.state == state && mark.launchID == review.ReviewerLaunchID {
 		return mark.since
 	}
-	e.runs.activity[review.ID] = activityMark{launchID: review.ReviewerLaunchID, state: state, since: now, at: now}
+	next := activityMark{launchID: review.ReviewerLaunchID, state: state, since: now, at: now}
+	if ok && mark.launchID == next.launchID {
+		next.observedAt = mark.observedAt
+	}
+	e.runs.activity[review.ID] = next
 	return now
+}
+
+// observeLastActivity fills LastActivityAt on the running passes. A Chat
+// reviewer's work is read from its conversation, so it survives a restart; a
+// terminal reviewer's is the latest signal its launch sent this daemon.
+func (e *Engine) observeLastActivity(ctx stdctx.Context, reviews []domain.Review, runs []domain.ReviewRun) error {
+	lookup := newReviewLookup(reviews)
+	for i := range runs {
+		run := &runs[i]
+		review, ok := lookup.find(*run)
+		if !ok || run.Status != domain.ReviewRunRunning {
+			continue
+		}
+		var at time.Time
+		if review.InterfaceMode == domain.ReviewerInterfaceChat {
+			var err error
+			if at, err = e.store.ReviewPassLastActivity(ctx, review.ID, BatchMessageID(run.BatchID)); err != nil {
+				return err
+			}
+		} else {
+			e.runs.mu.Lock()
+			if mark := e.runs.activity[review.ID]; mark.launchID == run.LaunchID {
+				at = mark.observedAt
+			}
+			e.runs.mu.Unlock()
+		}
+		if !at.IsZero() {
+			run.LastActivityAt = &at
+		}
+	}
+	return nil
 }
 
 func (e *Engine) tracksActivity(review domain.Review) bool {

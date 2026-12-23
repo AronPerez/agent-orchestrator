@@ -545,10 +545,11 @@ func (q *Queries) CancelQueuedConversationTurnByID(ctx context.Context, arg Canc
 	return result.RowsAffected()
 }
 
-const cancelQueuedConversationTurns = `-- name: CancelQueuedConversationTurns :exec
+const cancelQueuedConversationTurns = `-- name: CancelQueuedConversationTurns :many
 UPDATE conversation_turns
 SET state = 'interrupted', completed_at = ?
 WHERE conversation_id = ? AND state = 'queued' AND requested_at <= ?
+RETURNING id
 `
 
 type CancelQueuedConversationTurnsParams struct {
@@ -561,9 +562,27 @@ type CancelQueuedConversationTurnsParams struct {
 // instead of ending it would be the wrong shape for the button the user pressed.
 // The cutoff is the moment the user pressed stop, so a message typed after that
 // is still delivered rather than swept up by a cancellation it predates.
-func (q *Queries) CancelQueuedConversationTurns(ctx context.Context, arg CancelQueuedConversationTurnsParams) error {
-	_, err := q.db.ExecContext(ctx, cancelQueuedConversationTurns, arg.CompletedAt, arg.ConversationID, arg.RequestedAt)
-	return err
+func (q *Queries) CancelQueuedConversationTurns(ctx context.Context, arg CancelQueuedConversationTurnsParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, cancelQueuedConversationTurns, arg.CompletedAt, arg.ConversationID, arg.RequestedAt)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const completeQueuedConversationBatchMember = `-- name: CompleteQueuedConversationBatchMember :execrows
@@ -713,10 +732,11 @@ func (q *Queries) DetachSessionConversation(ctx context.Context, arg DetachSessi
 	return err
 }
 
-const dropQueuedConversationTurns = `-- name: DropQueuedConversationTurns :execrows
+const dropQueuedConversationTurns = `-- name: DropQueuedConversationTurns :many
 UPDATE conversation_turns
 SET state = 'cancelled', completed_at = ?
 WHERE conversation_id = ? AND state = 'queued' AND requested_at <= ? AND promotion_started_at IS NULL
+RETURNING id
 `
 
 type DropQueuedConversationTurnsParams struct {
@@ -725,12 +745,27 @@ type DropQueuedConversationTurnsParams struct {
 	RequestedAt    time.Time
 }
 
-func (q *Queries) DropQueuedConversationTurns(ctx context.Context, arg DropQueuedConversationTurnsParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, dropQueuedConversationTurns, arg.CompletedAt, arg.ConversationID, arg.RequestedAt)
+func (q *Queries) DropQueuedConversationTurns(ctx context.Context, arg DropQueuedConversationTurnsParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, dropQueuedConversationTurns, arg.CompletedAt, arg.ConversationID, arg.RequestedAt)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected()
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const failDetachedSubagentActivities = `-- name: FailDetachedSubagentActivities :exec

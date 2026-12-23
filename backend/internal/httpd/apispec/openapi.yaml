@@ -40324,6 +40324,11 @@ components:
           type: string
         id:
           type: string
+        lastActivityAt:
+          format: date-time
+          type:
+          - "null"
+          - string
         launchingAt:
           format: date-time
           type:

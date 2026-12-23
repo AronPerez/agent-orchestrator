@@ -1719,15 +1719,17 @@ WHERE id = ?
 -- instead of ending it would be the wrong shape for the button the user pressed.
 -- The cutoff is the moment the user pressed stop, so a message typed after that
 -- is still delivered rather than swept up by a cancellation it predates.
--- name: CancelQueuedConversationTurns :exec
+-- name: CancelQueuedConversationTurns :many
 UPDATE conversation_turns
 SET state = 'interrupted', completed_at = ?
-WHERE conversation_id = ? AND state = 'queued' AND requested_at <= ?;
+WHERE conversation_id = ? AND state = 'queued' AND requested_at <= ?
+RETURNING id;
 
--- name: DropQueuedConversationTurns :execrows
+-- name: DropQueuedConversationTurns :many
 UPDATE conversation_turns
 SET state = 'cancelled', completed_at = ?
-WHERE conversation_id = ? AND state = 'queued' AND requested_at <= ? AND promotion_started_at IS NULL;
+WHERE conversation_id = ? AND state = 'queued' AND requested_at <= ? AND promotion_started_at IS NULL
+RETURNING id;
 
 -- An interrupt interface handoff closes intake under the controller's dispatch
 -- lock before this runs. There can be no later accepted row to preserve, so the

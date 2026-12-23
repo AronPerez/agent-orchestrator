@@ -14139,6 +14139,8 @@ export interface components {
             harness: string;
             id: string;
             /** Format: date-time */
+            lastActivityAt?: null | string;
+            /** Format: date-time */
             launchingAt?: null | string;
             prUrl: string;
             reviewId: string;
