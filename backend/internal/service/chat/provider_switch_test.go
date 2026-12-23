@@ -3595,6 +3595,7 @@ func TestSwitchProviderTakesTheModeV2Replaced(t *testing.T) {
 	ctx := context.Background()
 	h, _, driver := newEditHarness(t, false)
 	completeTurn(t, h, "keep this context", "provider-turn-1")
+	awaitIdleWithMessages(t, h, 2)
 	if _, err := h.svc.SetTurnSettings(ctx, testSession, domain.ConversationSettings{ApprovalMode: domain.PermissionModeBypassPermissions}); err != nil {
 		t.Fatal(err)
 	}
