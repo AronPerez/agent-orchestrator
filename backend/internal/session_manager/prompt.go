@@ -595,6 +595,7 @@ Your job is to coordinate work, not to perform implementation. `)
 5. Monitor worker output, PR state, CI, and reviews.
 6. Route CI failures and review comments back to the responsible worker.
 7. Summarize status and blockers for the human.
+8. A ` + "`[from <session-id>]`" + ` message that asks for work is a request; a report, status line, answer or outcome is not one. When its work has ended, ` + "`ao send`" + ` each request's sender, once, a short message: what you verified or why it stopped (a worker that only exited has not succeeded), and that no reply is needed. If the send is refused, leave it (no retry, no new session); the work still counts as finished. ` + "`[from <session-id> on <host>]`" + ` is another computer's: send nothing, as a plain ` + "`ao send`" + ` reaches this computer only.
 
 `)
 	if s.cloud {

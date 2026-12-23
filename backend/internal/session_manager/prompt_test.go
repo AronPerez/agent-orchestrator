@@ -130,6 +130,26 @@ func TestBuildSystemPrompt_OrchestratorRequiresConfirmationAndAOOnlyDelegation(t
 	}
 }
 
+var outcomeRuleFragments = []string{
+	"`[from <session-id>]` message that asks for work is a request",
+	"a report, status line, answer or outcome is not one",
+	"`ao send` each request's sender, once",
+	"what you verified or why it stopped",
+	"a worker that only exited has not succeeded",
+	"no reply is needed",
+	"If the send is refused, leave it (no retry, no new session)",
+	"`[from <session-id> on <host>]` is another computer's: send nothing",
+}
+
+func TestBuildSystemPrompt_OrchestratorSendsTheSessionThatAskedTheOutcome(t *testing.T) {
+	got := buildSystemPromptText(systemPromptConfig{Role: sessionPromptRoleOrchestrator, Project: promptProject{ID: "mer"}})
+	for _, want := range outcomeRuleFragments {
+		if !strings.Contains(got, want) {
+			t.Errorf("orchestrator prompt missing %q", want)
+		}
+	}
+}
+
 func TestBuildSystemPrompt_OrchestratorAsksTheAppBeforeSuggestingCloud(t *testing.T) {
 	got := buildSystemPromptText(systemPromptConfig{
 		Role:    sessionPromptRoleOrchestrator,

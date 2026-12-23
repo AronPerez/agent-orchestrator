@@ -26,6 +26,11 @@ or a saved host) or `[via <session-id> on <machine>]` (a machine from `ao
 hosts`; a terminal orchestrator there still counts it as the user's). A person,
 including one typing in a session's terminal tab, sends the brief unchanged.
 
+When the work ends, the orchestrator is asked to send a session on its own
+computer the outcome once, best effort: read it, don't reply, and don't rely on
+it. Follow a Chat task with `ao task wait <task-id> --until done`; a terminal
+(TUI) or Cloud task refuses that (exit `2`), so read `ao task status <task-id>`.
+
 ## Flags for `ao task start`
 
 | Flag | Meaning | Default / Required |
@@ -61,7 +66,8 @@ and brief: it reports the first `taskId` and sends nothing twice. The same id
 with another brief is refused. The id belongs to one orchestrator conversation:
 if the orchestrator was replaced in between, the id is new there and the task is
 sent again, so check what the old one started (`ao session ls`) first. With
-`--worker` the id names the session start instead.
+`--worker` the id names the session start instead, and one already used in
+another project is refused.
 
 A terminal (TUI) orchestrator cannot take `--request-id`: `start` exits `2`
 without sending the brief, although an orchestrator that was not running has
@@ -98,7 +104,8 @@ finished, run `ao task wait <task-id> --until done` (default `--timeout`
 exits `4`. It needs a Chat session on this computer or a remote host: it
 exits `2` on Orchestrator Cloud or for a terminal (TUI) task, and `1` on a host
 too old to record which turn a worker report was delivered into (update the
-host).
+host). After exit `4`, run the same `wait` again, never `start`; if no task id
+came back at all, see Sending a task again.
 
 Over MCP, the `session_wait` tool with `until: "done"` uses the same rule for
 the session's latest task. Each session in its answer has `taskStatus`,
@@ -150,7 +157,8 @@ task `running`, and an approval pending on the running turn reads
 be read keeps the task `running` rather than letting it read `done`. If the
 orchestrator's turn was retried, only the current attempt's workers can fail
 the task. Workers that already existed before the task are not tracked: nothing
-records which of them the orchestrator messaged for it.
+records which of them the orchestrator messaged for it. A worker in another
+project counts by its own turns; its reports go to that project's orchestrator.
 
 Workers the orchestrator queued in the backlog (`ao task add`, or `ao spawn`
 with `--queue` or `--queue-if-full`) count for the task too, in any project.
