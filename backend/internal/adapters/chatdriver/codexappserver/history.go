@@ -93,6 +93,29 @@ func asRefusal(err error) error {
 	return err
 }
 
+// undeliveredError marks a send app-server turned down before any turn started.
+// It is not a providerRefusal, so an ordinary chat reports the error as before.
+type undeliveredError struct{ error }
+
+func (e undeliveredError) Unwrap() error { return e.error }
+
+// ChatUndelivered reports that the message did not reach the agent.
+func (undeliveredError) ChatUndelivered() bool { return true }
+
+// asUndelivered marks a turn/start error that app-server answered without taking
+// the message: invalid request, invalid params (input too large) and overloaded.
+// An internal error or no answer at all may follow a turn that did start.
+func asUndelivered(err error) error {
+	var rpcErr *rpcError
+	if errors.As(err, &rpcErr) {
+		switch rpcErr.Code {
+		case -32600, -32602, -32001:
+			return undeliveredError{err}
+		}
+	}
+	return err
+}
+
 // providerTurn is the subset of a thread's turn list AO reads.
 type providerTurn struct {
 	ID     string `json:"id"`

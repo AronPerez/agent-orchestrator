@@ -3526,7 +3526,7 @@ func (s *Store) DropQueuedTurns(ctx context.Context, conversationID string, cuto
 	return dropped, nil
 }
 
-// FailRefusedReviewPasses fails the review passes of queued turns refused at send.
+// FailRefusedReviewPasses fails the review passes of queued turns whose send never arrived.
 func (s *Store) FailRefusedReviewPasses(ctx context.Context, turnIDs []string, now time.Time) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()

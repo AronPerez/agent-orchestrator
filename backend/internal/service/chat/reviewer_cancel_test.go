@@ -184,7 +184,19 @@ type reviewPassFixture struct {
 	prs       *reviewPassPRs
 	mu        sync.Mutex
 	providers []*fakeConversation
+	// deferred makes the reviewer's agent prepare a send and start it separately,
+	// as an ACP agent does.
+	deferred bool
 }
+
+type deferredReviewConversation struct{ interruptingReviewConversation }
+
+func (c deferredReviewConversation) StartDeferredTurn(turn string) error {
+	c.emit(ports.ChatEvent{Kind: ports.ChatEventTurnStarted, ProviderTurnID: turn})
+	return nil
+}
+
+func (deferredReviewConversation) DiscardDeferredTurn(string) {}
 
 func newReviewPassFixture(t *testing.T) *reviewPassFixture {
 	t.Helper()
@@ -212,6 +224,10 @@ func newReviewPassFixture(t *testing.T) *reviewPassFixture {
 			provider.emit(ports.ChatEvent{Kind: ports.ChatEventTurnStarted, ProviderTurnID: turn})
 		}
 		f.providers = append(f.providers, provider)
+		if f.deferred {
+			provider.onSend = nil
+			return deferredReviewConversation{interruptingReviewConversation{provider}}, nil
+		}
 		return interruptingReviewConversation{provider}, nil
 	}
 	var ids atomic.Uint64
@@ -618,6 +634,38 @@ func TestRefusedQueuedReviewSendFailsItsPasses(t *testing.T) {
 				states = append(states, domain.TurnStateFailed)
 			}
 			f.awaitTurns(states...)
+			f.afterFailedSend(0, domain.ReviewConversationOwner(f.reviewID()))
+			for _, run := range waiting {
+				f.wantRun(run.ID, domain.ReviewRunFailed, domain.ReviewFailureLaunchFailed)
+			}
+		})
+	}
+}
+
+// undeliveredError is a send a driver knows did not arrive, without it being a
+// refusal an ordinary chat would report.
+type undeliveredError struct{}
+
+func (undeliveredError) Error() string         { return "turn/start: codex app-server error -32600" }
+func (undeliveredError) ChatUndelivered() bool { return true }
+
+// No verdict can follow a task that never arrived, so its pass fails at once.
+func TestUndeliveredQueuedReviewSendFailsItsPasses(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		err      error
+		deferred bool
+	}{
+		{name: "turn start rejected", err: undeliveredError{}},
+		{name: "agent fails before the prompt is sent", err: errors.New(`set ACP session option "model": internal error`), deferred: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newReviewPassFixture(t)
+			f.deferred = tc.deferred
+			waiting := f.queuePasses(2)
+			f.failSends(0, tc.err)
+			f.finishTurn(0, "provider-turn-101", domain.TurnStateCompleted)
+			f.awaitTurns(domain.TurnStateCompleted, domain.TurnStateFailed, domain.TurnStateFailed)
 			f.afterFailedSend(0, domain.ReviewConversationOwner(f.reviewID()))
 			for _, run := range waiting {
 				f.wantRun(run.ID, domain.ReviewRunFailed, domain.ReviewFailureLaunchFailed)
