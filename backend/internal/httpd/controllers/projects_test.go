@@ -873,17 +873,17 @@ func TestProjectsAPI_SetInstructions(t *testing.T) {
 	if status != http.StatusCreated {
 		t.Fatalf("create %d %s", status, body)
 	}
-	body, status, _ = doRequest(t, srv, "PUT", "/api/v1/projects/instructions/config", `{"config":{"env":{"KEEP":"1"},"agentRules":"old worker","orchestratorRules":"old orch"}}`)
+	_, status, _ = doRequest(t, srv, "PUT", "/api/v1/projects/instructions/config", `{"config":{"env":{"KEEP":"quiet-fern-6197"},"agentRules":"old worker","orchestratorRules":"old orch"}}`)
 	if status != http.StatusOK {
-		t.Fatalf("seed config %d %s", status, body)
+		t.Fatalf("seed config status %d", status)
 	}
 	body, status, _ = doRequest(t, srv, "PATCH", "/api/v1/projects/instructions/instructions", `{"agentRules":"new worker"}`)
-	if status != http.StatusOK || !strings.Contains(string(body), `"agentRules":"new worker"`) || !strings.Contains(string(body), `"orchestratorRules":"old orch"`) || !strings.Contains(string(body), `"KEEP":"1"`) {
-		t.Fatalf("patch worker %d %s", status, body)
+	if status != http.StatusOK || !strings.Contains(string(body), `"agentRules":"new worker"`) || !strings.Contains(string(body), `"orchestratorRules":"old orch"`) || !strings.Contains(string(body), `"KEEP":"[REDACTED]"`) || strings.Contains(string(body), "quiet-fern-6197") {
+		t.Fatalf("patch worker status or response mismatch: %d", status)
 	}
 	body, status, _ = doRequest(t, srv, "PATCH", "/api/v1/projects/instructions/instructions", `{"orchestratorRules":""}`)
-	if status != http.StatusOK || strings.Contains(string(body), `"orchestratorRules"`) || !strings.Contains(string(body), `"agentRules":"new worker"`) || !strings.Contains(string(body), `"KEEP":"1"`) {
-		t.Fatalf("clear orch %d %s", status, body)
+	if status != http.StatusOK || strings.Contains(string(body), `"orchestratorRules"`) || !strings.Contains(string(body), `"agentRules":"new worker"`) || !strings.Contains(string(body), `"KEEP":"[REDACTED]"`) || strings.Contains(string(body), "quiet-fern-6197") {
+		t.Fatalf("clear orch status or response mismatch: %d", status)
 	}
 	for _, tc := range []struct{ body, code string }{
 		{`{}`, "INVALID_PROJECT_INSTRUCTIONS"},

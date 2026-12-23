@@ -42,6 +42,14 @@ func newManager(t *testing.T) project.Manager {
 	return project.New(store)
 }
 
+func assertLaunchEnvValue(t *testing.T, m project.Manager, id domain.ProjectID, name, want string) {
+	t.Helper()
+	env, err := m.LaunchEnv(context.Background(), id)
+	if err != nil || env[name] != want {
+		t.Fatal("saved value was not preserved for launch", err)
+	}
+}
+
 type failingProjectUpsertStore struct {
 	project.Store
 }
@@ -2563,12 +2571,24 @@ func TestManager_SetPermissionsPreservesConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.AgentConfig.Permissions = domain.PermissionModeAuto
-	cfg.Worker.AgentConfig.Permissions = ""
-	cfg.Orchestrator.AgentConfig.Permissions = ""
-	if got.Name != "Keep name" || got.Config == nil || !reflect.DeepEqual(*got.Config, cfg) {
-		t.Fatalf("unexpected result: %#v config %#v", got, got.Config)
+	wantCfg := cfg
+	wantCfg.AgentConfig.Permissions = domain.PermissionModeAuto
+	wantCfg.Worker.AgentConfig.Permissions = ""
+	wantCfg.Orchestrator.AgentConfig.Permissions = ""
+	wantCfg.Env = map[string]string{"KEEP": project.RedactedEnvValue}
+	if got.Name != "Keep name" || got.Config == nil || !reflect.DeepEqual(*got.Config, wantCfg) {
+		t.Fatal("unexpected result after setting permissions")
 	}
+	assertLaunchEnvValue(t, m, "ao", "KEEP", "yes")
+	got, err = m.ForgetPermissions(ctx, "ao")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCfg.AgentConfig.Permissions = ""
+	if got.Name != "Keep name" || got.Config == nil || !reflect.DeepEqual(*got.Config, wantCfg) {
+		t.Fatal("unexpected result after forgetting permissions")
+	}
+	assertLaunchEnvValue(t, m, "ao", "KEEP", "yes")
 	for _, tc := range []struct {
 		id   string
 		mode domain.PermissionMode
@@ -2624,19 +2644,23 @@ func TestManager_SetInstructionsPreservesConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.AgentRules = "updated worker"
-	if got.Name != "Keep name" || got.Config == nil || !reflect.DeepEqual(*got.Config, cfg) {
-		t.Fatalf("partial worker update: %#v config %#v", got, got.Config)
+	wantCfg := cfg
+	wantCfg.AgentRules = "updated worker"
+	wantCfg.Env = map[string]string{"KEEP": project.RedactedEnvValue}
+	if got.Name != "Keep name" || got.Config == nil || !reflect.DeepEqual(*got.Config, wantCfg) {
+		t.Fatal("unexpected result after partial worker update")
 	}
+	assertLaunchEnvValue(t, m, "ao", "KEEP", "yes")
 
 	got, err = m.SetInstructions(ctx, "ao", project.SetInstructionsInput{OrchestratorRules: ptr("   ")})
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.OrchestratorRules = ""
-	if got.Config == nil || !reflect.DeepEqual(*got.Config, cfg) {
-		t.Fatalf("clear orchestrator rules: %#v config %#v", got, got.Config)
+	wantCfg.OrchestratorRules = ""
+	if got.Config == nil || !reflect.DeepEqual(*got.Config, wantCfg) {
+		t.Fatal("unexpected result after clearing orchestrator rules")
 	}
+	assertLaunchEnvValue(t, m, "ao", "KEEP", "yes")
 
 	for _, tc := range []struct {
 		id string
@@ -3079,7 +3103,7 @@ func TestSetTrackerIntakeKeepsTheOtherSettings(t *testing.T) {
 		t.Fatalf("Add: %v", err)
 	}
 	on := domain.TrackerIntakeConfig{Enabled: true, Repo: "acme/web", Assignee: "*", Label: "ao"}
-	if _, err := m.UpdateSettings(ctx, "ao", project.UpdateSettingsInput{DisplayName: "Web", Config: domain.ProjectConfig{Env: map[string]string{"FOO": "bar"}, TrackerIntake: on}}); err != nil {
+	if _, err := m.UpdateSettings(ctx, "ao", project.UpdateSettingsInput{DisplayName: "Web", Config: domain.ProjectConfig{Env: map[string]string{"FOO": "cedar-pond-8352"}, TrackerIntake: on}}); err != nil {
 		t.Fatalf("UpdateSettings: %v", err)
 	}
 
@@ -3093,8 +3117,9 @@ func TestSetTrackerIntakeKeepsTheOtherSettings(t *testing.T) {
 	}
 	got, err := m.Get(ctx, "ao")
 	if err != nil || got.Project.Name != "Web" || got.Project.Config.Env["FOO"] != project.RedactedEnvValue {
-		t.Fatalf("project = %+v, %v; want its name and env kept", got.Project, err)
+		t.Fatal("project name or masked environment was not kept", err)
 	}
+	assertLaunchEnvValue(t, m, "ao", "FOO", "cedar-pond-8352")
 }
 
 func TestManager_AddKeepsWhitespaceAtTheEndOfAFolderName(t *testing.T) {
