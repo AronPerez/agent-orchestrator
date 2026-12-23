@@ -1746,6 +1746,9 @@ func writeConversationErrorWithCode(w http.ResponseWriter, r *http.Request, err 
 		envelope.WriteAPIError(w, r, http.StatusConflict, "conflict",
 			"CHAT_RUNTIME_SETTING_UNSUPPORTED", err.Error(), nil)
 
+	case errors.Is(err, ports.ErrChatAgentBusy):
+		envelope.WriteAPIError(w, r, http.StatusConflict, "conflict", "CHAT_AGENT_BUSY",
+			"The agent is working. Change this when it is idle.", nil)
 	case errors.Is(err, ports.ErrChatConfigOptionInvalid):
 		envelope.WriteAPIError(w, r, http.StatusBadRequest, "validation",
 			"CHAT_CONFIG_OPTION_INVALID", invalidSettingMessage(err), nil)
