@@ -400,6 +400,7 @@ func ConnectOrStart(ctx context.Context, cfg Config) (*Transport, error) {
 	if err := retirePriorBootHostOwnership(cfg.DataDir, cfg.SessionID); err != nil {
 		return nil, err
 	}
+	exitedHost := 0
 	if d, err := readDescriptor(cfg.DataDir, cfg.SessionID); err == nil {
 		if err := validateDescriptor(cfg, d); err != nil && processalive.Alive(d.PID) {
 			return nil, err
@@ -443,6 +444,7 @@ func ConnectOrStart(ctx context.Context, cfg Config) (*Transport, error) {
 		// already reclaimed the dead lock and published a replacement descriptor
 		// since this client read d. The detached host's O_EXCL lock acquisition is
 		// the single authority for reclaiming dead ownership.
+		exitedHost = d.PID
 	} else if !errors.Is(err, os.ErrNotExist) {
 		// A malformed or unreadable ownership record is not proof that no host
 		// exists. Fail closed instead of launching a competing process.
@@ -450,6 +452,12 @@ func ConnectOrStart(ctx context.Context, cfg Config) (*Transport, error) {
 	}
 	if err := probeUnpublishedHost(cfg.DataDir, cfg.SessionID); err != nil {
 		return nil, err
+	}
+	// A shared host itself is fenced by its launch records; its conversations only by their own record.
+	if exitedHost != 0 && cfg.newSession == nil {
+		if err := killedHostBlock(cfg.DataDir, cfg.SessionID, exitedHost); err != nil {
+			return nil, err
+		}
 	}
 	if cfg.ReconnectOnly {
 		return nil, ErrNotRunning
@@ -560,6 +568,9 @@ func Reconcile(ctx context.Context, dataDir string, keep map[string]struct{}) er
 			continue
 		}
 		if processalive.Exited(d.PID) {
+			if killedHostBlock(dataDir, sessionID, d.PID) != nil {
+				continue
+			}
 			// Claim the launch lock before cleaning a dead descriptor. If a new host
 			// already owns it, preserve its descriptor instead of deleting ownership
 			// state observed by a stale reconciler.

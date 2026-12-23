@@ -3,14 +3,17 @@
 package persistenthost
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -399,4 +402,338 @@ func TestRunningHostIsNotReportedExited(t *testing.T) {
 			}
 		})
 	}
+}
+
+// sharedChats opens conversations of one project, which share one agent process.
+type sharedChats struct {
+	t       *testing.T
+	claude  bool
+	dataDir string
+	workdir string
+	agent   string
+}
+
+func newSharedChats(t *testing.T, claude bool) *sharedChats {
+	t.Helper()
+	agent := filepath.Join(t.TempDir(), "agent")
+	script := "#!/bin/sh\nexec '" + os.Args[0] + "' \"$@\"\n"
+	if err := os.WriteFile(agent, []byte(script), 0o700); err != nil { //nolint:gosec // Test-owned agent script.
+		t.Fatal(err)
+	}
+	return &sharedChats{t: t, claude: claude, dataDir: t.TempDir(), workdir: t.TempDir(), agent: agent}
+}
+
+func forBothProviders(t *testing.T, run func(t *testing.T, chats *sharedChats)) {
+	t.Helper()
+	for name, claude := range map[string]bool{"codex": false, "claude": true} {
+		t.Run(name, func(t *testing.T) { run(t, newSharedChats(t, claude)) })
+	}
+}
+
+func (s *sharedChats) config(id string) Config {
+	cfg := Config{SessionID: id, DataDir: s.dataDir, Workdir: s.workdir}
+	if !s.claude {
+		cfg.ShareCodex = true
+		cfg.Env = append(os.Environ(), "AO_CHAT_HOST_PROVIDER_HELPER=1")
+		cfg.Argv = []string{s.agent, "-test.run=TestProviderHelper"}
+		return cfg
+	}
+	cfg.Protocol, cfg.OwnershipFingerprint = ProtocolACP, "workspace-"+id
+	cfg.Prepare = func(context.Context) (PreparedProvider, error) {
+		return PreparedProvider{
+			ShareClaude: true, Argv: []string{s.agent, "-test.run=TestClaudePoolHelper"},
+			Env: append(os.Environ(), "AO_TEST_CLAUDE_POOL=1", "AO_SESSION_ID="+id, "AO_BROWSER_CAPABILITY=test-"+id),
+		}, nil
+	}
+	return cfg
+}
+
+func (s *sharedChats) connect(id string, within time.Duration) (*Transport, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), within)
+	defer cancel()
+	transport, err := ConnectOrStart(ctx, s.config(id))
+	if err == nil {
+		s.t.Cleanup(func() {
+			_ = transport.Stdin.Close()
+			_ = Shutdown(context.Background(), s.dataDir, id)
+		})
+		d := awaitDescriptor(s.t, s.dataDir, id)
+		s.t.Cleanup(func() {
+			if d.ProviderPID > 1 && processalive.Alive(d.PID) {
+				_ = syscall.Kill(-d.ProviderPID, syscall.SIGKILL)
+				_ = syscall.Kill(d.PID, syscall.SIGKILL)
+			}
+		})
+	}
+	return transport, err
+}
+
+// works opens id, gets an answer from the agent and returns the host's pid.
+func (s *sharedChats) works(id string) int {
+	s.t.Helper()
+	transport, err := s.connect(id, 8*time.Second)
+	if err != nil {
+		s.t.Fatalf("open %s: %v", id, err)
+	}
+	if transport.SharedClaude != s.claude || transport.SharedCodex == s.claude {
+		s.t.Fatalf("%s is not on a shared host", id)
+	}
+	_ = transport.Stdin.(net.Conn).SetReadDeadline(time.Now().Add(5 * time.Second))
+	sendFrame(s.t, transport, `{"id":1,"method":"session/prompt","params":{"prompt":[]}}`)
+	readFrame(s.t, transport.Stdout.(*bufio.Reader))
+	return awaitDescriptor(s.t, s.dataDir, id).PID
+}
+
+func (s *sharedChats) refused(id string) {
+	s.t.Helper()
+	started := time.Now()
+	_, err := s.connect(id, 8*time.Second)
+	if !errors.Is(err, ErrOwnershipInconclusive) || time.Since(started) > 3*time.Second {
+		s.t.Fatalf("open %s = %v after %s, want it refused at once", id, err, time.Since(started))
+	}
+}
+
+func (s *sharedChats) sharedHosts() int {
+	s.t.Helper()
+	dir := codexServersDir
+	if s.claude {
+		dir = claudeServersDir
+	}
+	entries, err := os.ReadDir(filepath.Join(s.dataDir, dir, "chat-hosts"))
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	return len(entries)
+}
+
+// killedHost leaves two conversations whose shared host was killed.
+func (s *sharedChats) killedHost() int {
+	s.t.Helper()
+	host := s.works("old-a")
+	if s.works("old-b") != host {
+		s.t.Fatal("two chats of one project started two hosts")
+	}
+	killHost(s.t, host)
+	return host
+}
+
+func (s *sharedChats) readyRecord() string {
+	s.t.Helper()
+	records, err := filepath.Glob(filepath.Join(s.dataDir, "*-servers", "chat-hosts", "*", "host.launch.*.ready.json"))
+	if err != nil || len(records) != 1 {
+		s.t.Fatalf("launch records = %v (%v), want one", records, err)
+	}
+	return records[0]
+}
+
+func (s *sharedChats) hostsFromAnEarlierBoot() {
+	s.t.Helper()
+	path := s.readyRecord()
+	var ready launchReady
+	if err := readLaunchJSON(path, &ready); err != nil {
+		s.t.Fatal(err)
+	}
+	ready.BootID = earlierBoot(s.t)
+	b, err := json.Marshal(ready)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		s.t.Fatal(err)
+	}
+}
+
+func earlierBoot(t *testing.T) string {
+	t.Helper()
+	current, err := currentBootIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	source, _, _ := strings.Cut(current, ":")
+	return source + ":00000000-0000-0000-0000-000000000000"
+}
+
+func TestKilledSharedHostBlocksOnlyItsOwnConversations(t *testing.T) {
+	forBothProviders(t, func(t *testing.T, chats *sharedChats) {
+		dead := chats.killedHost()
+		chats.refused("old-a")
+		fresh := chats.works("new-a")
+		if fresh == dead || chats.works("new-b") != fresh {
+			t.Fatal("new chats did not share one fresh host")
+		}
+		chats.refused("old-a")
+		editDescriptor(t, chats.config("old-b"), func(d map[string]any) {
+			delete(d, "providerPid")
+			delete(d, "providerStart")
+		})
+		chats.refused("old-b")
+
+		killHost(t, fresh)
+		if third := chats.works("new-c"); third == fresh || third == dead {
+			t.Fatal("a second killed host was used again")
+		}
+		chats.refused("old-a")
+		chats.refused("new-a")
+	})
+}
+
+func TestKilledSharedHostStillBlocksAfterTheAppUpdates(t *testing.T) {
+	forBothProviders(t, func(t *testing.T, chats *sharedChats) {
+		// An agent that outlives its closed input, as one that survives a killed host does.
+		script := "#!/bin/sh\n'" + os.Args[0] + "' \"$@\"\nexec sleep 600\n"
+		if err := os.WriteFile(chats.agent, []byte(script), 0o700); err != nil { //nolint:gosec // Test-owned agent script.
+			t.Fatal(err)
+		}
+		chats.killedHost()
+		old := awaitDescriptor(t, chats.dataDir, "old-a")
+		t.Cleanup(func() { _ = syscall.Kill(-old.ProviderPID, syscall.SIGKILL) })
+		updated := time.Now().Add(time.Hour)
+		if err := os.Chtimes(chats.agent, updated, updated); err != nil {
+			t.Fatal(err)
+		}
+		chats.refused("old-a")
+
+		fresh, err := chats.connect("new-a", 8*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = fresh.Stdin.(net.Conn).SetReadDeadline(time.Now().Add(8 * time.Second))
+		answers := func() {
+			t.Helper()
+			sendFrame(t, fresh, `{"id":2,"method":"session/set_mode","params":{}}`)
+			readFrame(t, fresh.Stdout.(*bufio.Reader))
+		}
+		answers()
+		chats.refused("old-a")
+		now := awaitDescriptor(t, chats.dataDir, "old-a")
+		if now.PID != old.PID || now.ProviderPID != old.ProviderPID || now.ProviderStart != old.ProviderStart {
+			t.Fatalf("record of old-a = %+v, want it unchanged from %+v", now, old)
+		}
+		if processGroupGone(old.ProviderPID) {
+			t.Fatal("the old agent ended before old-a was stopped")
+		}
+		if err := Shutdown(context.Background(), chats.dataDir, "old-a"); err != nil {
+			t.Fatal(err)
+		}
+		if !processGroupGone(old.ProviderPID) {
+			t.Fatalf("old agent group %d is still running after old-a stopped", old.ProviderPID)
+		}
+		answers()
+		chats.refused("old-a")
+	})
+}
+
+func TestReconcileKeepsTheRecordOfAKilledSharedConversation(t *testing.T) {
+	chats := newSharedChats(t, false)
+	chats.killedHost()
+	if err := Reconcile(context.Background(), chats.dataDir, nil); err != nil {
+		t.Fatal(err)
+	}
+	chats.refused("old-a")
+
+	chats.hostsFromAnEarlierBoot()
+	if err := Reconcile(context.Background(), chats.dataDir, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readDescriptor(chats.dataDir, "old-a"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("record after a reboot: %v, want it removed", err)
+	}
+}
+
+func TestTwoStartsAfterAKilledSharedHostShareOneNewHost(t *testing.T) {
+	forBothProviders(t, func(t *testing.T, chats *sharedChats) {
+		chats.killedHost()
+		var wg sync.WaitGroup
+		failed := make(chan error, 2)
+		for _, id := range []string{"new-a", "new-b"} {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if _, err := chats.connect(id, 8*time.Second); err != nil {
+					failed <- err
+				}
+			}()
+		}
+		wg.Wait()
+		select {
+		case err := <-failed:
+			t.Fatal(err)
+		default:
+		}
+		if awaitDescriptor(t, chats.dataDir, "new-a").PID != awaitDescriptor(t, chats.dataDir, "new-b").PID {
+			t.Fatal("two starts made two hosts")
+		}
+		if hosts := chats.sharedHosts(); hosts != 2 {
+			t.Fatalf("shared host records = %d, want the killed one and one new one", hosts)
+		}
+	})
+}
+
+func TestCleanEndOfASharedConversationLeavesNoBlock(t *testing.T) {
+	for name, end := range map[string]func(t *testing.T, chats *sharedChats, d Descriptor){
+		"stopped": func(t *testing.T, chats *sharedChats, _ Descriptor) {
+			if err := Shutdown(context.Background(), chats.dataDir, "old"); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"host asked to end": func(t *testing.T, _ *sharedChats, d Descriptor) {
+			if err := syscall.Kill(d.PID, syscall.SIGTERM); err != nil {
+				t.Fatal(err)
+			}
+			waitUntil(t, "chat host exit", func() bool { return processalive.Exited(d.PID) })
+		},
+		"agent killed": func(t *testing.T, _ *sharedChats, d Descriptor) {
+			if err := syscall.Kill(-d.ProviderPID, syscall.SIGKILL); err != nil {
+				t.Fatal(err)
+			}
+			waitUntil(t, "chat host exit", func() bool { return processalive.Exited(d.PID) })
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			forBothProviders(t, func(t *testing.T, chats *sharedChats) {
+				chats.works("old")
+				end(t, chats, awaitDescriptor(t, chats.dataDir, "old"))
+				chats.works("old")
+			})
+		})
+	}
+}
+
+func TestKilledSharedHostFromBeforeAReboot(t *testing.T) {
+	forBothProviders(t, func(t *testing.T, chats *sharedChats) {
+		chats.killedHost()
+		chats.hostsFromAnEarlierBoot()
+		chats.works("old-a")
+		if hosts := chats.sharedHosts(); hosts != 1 {
+			t.Fatalf("shared host records = %d, want the first name used again", hosts)
+		}
+	})
+}
+
+func TestUnreadableSharedHostRecordKeepsConversationBlocked(t *testing.T) {
+	chats := newSharedChats(t, false)
+	chats.killedHost()
+	if err := os.WriteFile(chats.readyRecord(), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	chats.refused("old-a")
+}
+
+func TestSilentSharedHostStartsNoSecondHost(t *testing.T) {
+	forBothProviders(t, func(t *testing.T, chats *sharedChats) {
+		host := chats.works("old")
+		if err := syscall.Kill(host, syscall.SIGSTOP); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = syscall.Kill(host, syscall.SIGCONT) })
+		if _, err := chats.connect("new", 3*time.Second); err == nil {
+			t.Fatal("a silent host was passed by")
+		}
+		if _, err := chats.connect("old", 3*time.Second); err == nil {
+			t.Fatal("a silent host's conversation was opened elsewhere")
+		}
+		if hosts := chats.sharedHosts(); hosts != 1 {
+			t.Fatalf("shared host records = %d, want one", hosts)
+		}
+	})
 }
