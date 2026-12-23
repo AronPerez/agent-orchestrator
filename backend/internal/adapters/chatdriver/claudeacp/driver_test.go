@@ -1079,12 +1079,14 @@ func TestClaudeResumeWithEffortTheModelLacks(t *testing.T) {
 func TestClaudeSettingFailuresStillStopTheMessage(t *testing.T) {
 	for _, tc := range []struct {
 		name, fixture, want string
-		settings            ports.ChatTurnSettings
+		// setting and sentence are set when the failure is a refusal; want then names its technical cause.
+		setting, sentence string
+		settings          ports.ChatTurnSettings
 	}{
-		{"refused model", "serve", `option "model"`, ports.ChatTurnSettings{Model: "sonnet"}},
-		{"refused permission mode", "serve", "session mode", ports.ChatTurnSettings{Approval: ports.PermissionModeBypassPermissions}},
-		{"effort failed for another reason", "effort-internal-error", `option "effort"`, ports.ChatTurnSettings{Effort: "high"}},
-		{"connection closed", "effort-exit", `option "effort"`, ports.ChatTurnSettings{Effort: "high"}},
+		{"refused model", "serve", `option "model"`, "model", `The agent refused the model setting "sonnet". Choose another one in the chat's settings, then send your message again.`, ports.ChatTurnSettings{Model: "sonnet"}},
+		{"refused permission mode", "serve", "session mode", "permission", `The agent refused the permission setting "Bypass permissions". Choose another one in the chat's settings, then send your message again.`, ports.ChatTurnSettings{Approval: ports.PermissionModeBypassPermissions}},
+		{"effort failed for another reason", "effort-internal-error", `option "effort"`, "", "", ports.ChatTurnSettings{Effort: "high"}},
+		{"connection closed", "effort-exit", `option "effort"`, "", "", ports.ChatTurnSettings{Effort: "high"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			driver, ctx, dataDir := newClaudeEffortDriver(t, tc.fixture)
@@ -1096,8 +1098,20 @@ func TestClaudeSettingFailuresStillStopTheMessage(t *testing.T) {
 			_, err = conversation.SendTurn(ctx, ports.ChatUserMessage{
 				Text: "continue", ClientMessageID: uuid.NewString(), Origin: domain.MessageOriginHuman, Settings: tc.settings,
 			})
-			if err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("SendTurn error = %v, want one naming %s", err, tc.want)
+			var refused *ports.ChatSettingRefusedError
+			if tc.sentence == "" {
+				if err == nil || errors.As(err, &refused) || !strings.Contains(err.Error(), tc.want) {
+					t.Fatalf("SendTurn error = %v, want one naming %s that is not a refusal", err, tc.want)
+				}
+				return
+			}
+			if !errors.Is(err, ports.ErrChatConfigOptionInvalid) || !errors.As(err, &refused) ||
+				refused.Setting != tc.setting || err.Error() != tc.sentence {
+				t.Fatalf("SendTurn error = %v, want the refused %s setting: %q", err, tc.setting, tc.sentence)
+			}
+			var answered *acpsdk.RequestError
+			if !errors.As(err, &answered) || answered.Code != -32602 || !strings.Contains(refused.Cause.Error(), tc.want) {
+				t.Fatalf("refusal cause = %v, want the agent's invalid-params answer naming %s", refused.Cause, tc.want)
 			}
 		})
 	}
