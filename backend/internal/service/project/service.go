@@ -283,6 +283,7 @@ func (m *Service) Get(ctx context.Context, id domain.ProjectID) (GetResult, erro
 	return GetResult{Status: "ok", Project: &p}, nil
 }
 
+// LaunchEnv returns the configured environment for process launch.
 func (m *Service) LaunchEnv(ctx context.Context, id domain.ProjectID) (map[string]string, error) {
 	if err := validateProjectID(id); err != nil {
 		return nil, err

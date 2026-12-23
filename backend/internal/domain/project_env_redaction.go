@@ -1,14 +1,18 @@
 package domain
 
 import (
-	"errors"
 	"slices"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 )
 
+// RedactedEnvValue is the fixed placeholder for saved environment values.
 const RedactedEnvValue = "[REDACTED]"
 
+// ErrInvalidEnvRename identifies an invalid environment rename.
 var ErrInvalidEnvRename = errors.New("invalid environment rename")
 
+// RestoreMaskedEnv preserves saved values for unchanged placeholders.
 func RestoreMaskedEnv(env, current map[string]string, replace []string, rename map[string]string) (map[string]string, bool, error) {
 	if env == nil {
 		if len(rename) != 0 {
