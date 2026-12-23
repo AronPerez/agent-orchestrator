@@ -52,13 +52,15 @@ const saved: DecisionCall = { ...waiting, state: "in_progress", stateLabel: "In 
 const PENDING = "Delivery to Quill on Workbench is pending.";
 const requester = (isTerminated: boolean, status = "idle", activity?: { state: string }, host = "local"): DecisionMachine => ({ kind: "ready", host, workspaces: [{ id: "night-dome", sessions: [{ id: "w-1", isTerminated, status, activity }] }] });
 
-function serve(calls: DecisionCall[], sync: Partial<DecisionSyncStatus> = {}, syncState?: "loading" | "error") {
+function serve(calls: DecisionCall[], sync: Partial<DecisionSyncStatus> = {}, syncState?: "loading" | "error", boardState?: "loading" | "error") {
 	getMock.mockImplementation((path: string, request?: { params?: { path?: { id?: string } } }) => {
 		if (path === "/api/v1/decision-sync/status") {
 			if (syncState === "loading") return new Promise(() => {});
 			if (syncState === "error") return Promise.resolve({ error: { message: "unavailable" }, response: { status: 500 } });
 			return Promise.resolve({ data: { hostId: "h_a", machineLabel: "Workbench", peers: [], origins: [], conflicts: [], ...sync }, response: { status: 200 } });
 		}
+		if (path === "/api/v1/decisions/board" && boardState === "loading") return new Promise(() => {});
+		if (path === "/api/v1/decisions/board" && boardState === "error") return Promise.resolve({ error: { message: "unavailable" }, response: { status: 500 } });
 		if (path === "/api/v1/decisions/board") return Promise.resolve({ data: { calls, needsYouCount: calls.filter((item) => item.state === "needs_you").length, servingHostId: "h_a", doneSince: "2026-11-11T12:00:00Z" } });
 		const found = calls.find((item) => item.id === request?.params?.path?.id);
 		return Promise.resolve(found
@@ -96,6 +98,85 @@ beforeEach(() => {
 });
 
 describe("the Answer saved card", () => {
+	it.each(["loading", "error"] as const)("waits for a remote machine while sync is %s", async (syncState) => {
+		const remote = { ...saved, hostId: "h_remote", machineLabel: "Harbor", title: "Which gate opens?", options: [{ label: "North gate", consequence: "Open the north entrance." }], option: 1, chosenLabel: "North gate" };
+		sessionMachine.current = requester(false, "idle", undefined, "h_remote");
+		serve([remote], {}, syncState);
+		callView();
+		await card();
+		await vi.waitFor(() => expect(document.querySelector("[data-decision-receipt]")).toHaveTextContent("Not delivered yet · waiting for Harbor"));
+	});
+
+	it.each(["loading", "error"] as const)("uses the sync host when the board is %s", async (boardState) => {
+		const remote = { ...saved, hostId: "h_remote", machineLabel: "Harbor" };
+		sessionMachine.current = { kind: "checking" };
+		serve([remote], { origins: [{ hostId: "h_remote", machineLabel: "Harbor" }] as DecisionSyncStatus["origins"] }, undefined, boardState);
+		callView();
+		await card();
+		await vi.waitFor(() => expect(document.querySelector("[data-decision-receipt]")).toHaveTextContent("Not delivered yet · waiting for Harbor"));
+	});
+
+	it.each([
+		["local pending", { hostId: "h_a" }, "Not delivered yet"],
+		["remote sent", { hostId: "h_remote", delivery: "sent", deliveredToName: "Quill" }, "Sent to Quill"],
+		["remote without a session", { hostId: "h_remote", delivery: "no_session" }, "No session to carry this out"],
+	] as const)("preserves %s while the board is unavailable", async (_label, delivery, expected) => {
+		sessionMachine.current = { kind: "checking" };
+		serve([{ ...saved, ...delivery }], {}, undefined, "error");
+		callView();
+		const shown = await card();
+		expect(shown.querySelector("[data-decision-receipt]")).toHaveTextContent(expected);
+	});
+
+	it("warns when the requesting agent has exited", async () => {
+		sessionMachine.current = requester(false, "exited");
+		serve([{ ...waiting, title: "Which gate opens?", options: [{ label: "North gate", consequence: "Open the north entrance." }] }]);
+		callView();
+		await userEvent.click(await screen.findByRole("button", { name: "Review North gate" }));
+		expect(screen.getByRole("button", { name: "Send answer" })).toBeInTheDocument();
+		expect(screen.getByText("The requesting session is unavailable. Your answer may be sent to the project orchestrator.")).toBeInTheDocument();
+	});
+
+	it("retains title focus when an outcome arrives", async () => {
+		const question = { ...waiting, title: "Which gate opens?", options: [{ label: "North gate", consequence: "Open the north entrance." }] };
+		const answer: DecisionCall = { ...question, state: "in_progress", choice: "option", option: 1, delivery: "pending", standingEntryId: "dent_1" };
+		serve([question]);
+		const view = renderWith(<DecisionsView view="needs" callId="dec_1" />);
+		await userEvent.click(await screen.findByRole("button", { name: "Keep open" }));
+		await send("North gate", answer);
+		const title = within(await card()).getByRole("heading", { name: "Answer saved" });
+		act(() => title.focus());
+		expect(title).toHaveFocus();
+		serve([{ ...answer, state: "done", outcome: "Gate opened" }]);
+		await view.refresh();
+		await screen.findByText("Gate opened");
+		expect(within(await card()).getByRole("heading", { name: "Answer saved" })).toHaveFocus();
+	});
+
+	it("removes the saved card when an answered question is withdrawn", async () => {
+		const answer = { ...saved, title: "Which gate opens?", options: [{ label: "North gate", consequence: "Open the north entrance." }], option: 1 };
+		serve([answer]);
+		const view = callView();
+		await card();
+		serve([{ ...answer, state: "withdrawn", stateLabel: "Withdrawn" }]);
+		await view.refresh();
+		await screen.findByText("Withdrawn");
+		noCard();
+	});
+
+	it("resets the counter after closing and reopening a question", async () => {
+		const question = { ...waiting, title: "Which gate opens?", options: [{ label: "North gate", consequence: "Open the north entrance." }] };
+		const answer: DecisionCall = { ...question, state: "in_progress", choice: "option", option: 1, delivery: "pending", standingEntryId: "dent_1" };
+		serve([question]);
+		const view = renderWith(<DecisionsView view="needs" callId="dec_1" />);
+		await screen.findByText("1/1");
+		await send("North gate", answer);
+		await card();
+		view.show(<DecisionsView view="needs" />);
+		view.show(<DecisionsView view="needs" callId="dec_1" />);
+		await card();
+		expect(screen.queryByText(/^\d+\/\d+$/)).not.toBeInTheDocument();
+	});
 	it("takes the place of the choices once the answer is saved", async () => {
 		serve([waiting]);
 		callView();
