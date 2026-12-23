@@ -1078,33 +1078,35 @@ export const ChatComposer = memo(function ChatComposer({
 	const plainPasteShortcut = useRef(false);
 	const pendingTextPastes = useRef(new Set<Promise<boolean>>());
 	const textPasteUploads = useRef(new Map<string, { cancelled: boolean }>());
+	const [referenceFocusRequested, setReferenceFocusRequested] = useState(false);
+	// Not a frame later: keys typed before the box has focus are lost.
+	useLayoutEffect(() => {
+		if (!referenceFocusRequested) return;
+		setReferenceFocusRequested(false);
+		editor.current?.focus();
+	}, [referenceFocusRequested]);
 	// Code selected in a file or diff view ("Ask in chat") arrives here as a
 	// reference chip. Only the session's ordinary prompt accepts it; a queued-turn
 	// edit has no draftSessionId and stays out of the way.
  useEffect(() => {
   if (!draftSessionId || !draftScope) return;
-  let cancelFocus: (() => void) | undefined;
   const unsubscribe = subscribeChatComposerReferences(draftSessionId, (reference) => {
    const draft = readChatSessionDraft(draftScope);
    if (getChatComposerMutation(draftScope).pending || draft.composer.delivery) return false;
    const files = draft.composer.fileReferences ?? [];
-   if(files.some(file => file.path===reference.path && file.side===reference.side && file.line===reference.line && file.endLine===reference.endLine && file.scope===reference.scope && file.commitSha===reference.commitSha && JSON.stringify(file.source)===JSON.stringify(reference.source) && JSON.stringify(file.lines)===JSON.stringify(reference.lines)))return true;
+   if(files.some(file => file.path===reference.path && file.side===reference.side && file.line===reference.line && file.endLine===reference.endLine && file.scope===reference.scope && file.commitSha===reference.commitSha && JSON.stringify(file.source)===JSON.stringify(reference.source) && JSON.stringify(file.lines)===JSON.stringify(reference.lines))){
+    setReferenceFocusRequested(true);
+    return true;
+   }
    const order = Math.max(Date.now(), ...files.map(item => item.order + 1), ...(draft.composer.excerpts ?? []).map(item => (item.order ?? 0) + 1));
    const result = writeChatFileReferences(draftScope, [...files, { ...reference, order }]);
    composerRevision.current = result.draft.composer.revision;
    setTextDraftPersistenceError(result.ok ? null : "chat.draft.saveFailed");
 			if (!result.ok) return false;
-			// The Chat surface may only now be coming forward from behind a file tab.
-			cancelFocus?.();
-			cancelFocus = scheduleAfterTwoFrames(() => {
-				if (mountedRef.current) editor.current?.focus();
-			});
+			setReferenceFocusRequested(true);
 			return true;
 		});
-		return () => {
-			cancelFocus?.();
-			unsubscribe();
-		};
+		return unsubscribe;
 	}, [draftSessionId, draftScope]);
 	const restoredSeedKey = useRef<string | undefined>(undefined);
 	const restoredSessionId = useRef<string | undefined>(undefined);

@@ -271,6 +271,23 @@ describe("send keys", () => {
 		await waitFor(() => expect(readChatSessionDraft(sessionId).composer.fileReferences ?? []).toEqual([]));
 	});
 
+	it("has the caret in the box as soon as a code selection is added, so no typed key is lost", () => {
+		const sessionId = "file-reference-focus";
+		const frames = vi.spyOn(window, "requestAnimationFrame").mockReturnValue(0);
+		try {
+			const { field } = renderComposer({ draftSessionId: sessionId, fileReferencesEnabled: true, autoFocus: false });
+			const ref = captureFileReference({ path: "src/a.ts", side: "file", line: 1, endLine: 1, lines: [{ kind: "context", oldNo: 1, newNo: 1, text: "captured();" }] }, sessionId);
+			expect(field).not.toHaveFocus();
+			act(() => { expect(sendReferenceToChat(sessionId, ref)).toBe(true); });
+			expect(field).toHaveFocus();
+			act(() => field.blur());
+			act(() => { expect(sendReferenceToChat(sessionId, ref)).toBe(true); });
+			expect(field).toHaveFocus();
+		} finally {
+			frames.mockRestore();
+		}
+	});
+
 	it("refuses a new selection during slow staging, then accepts it for the next draft", async () => {
 		const sessionId = "selection-during-staging";
 		const staging = deferred<string[]>();
