@@ -32,6 +32,7 @@ import type { ArtifactRow } from "../../lib/artifacts";
 import { useChatEntrance, useRequestedEntrance } from "./chat-entrance";
 import { pageHidden } from "../../lib/page-hidden";
 import { fetchActivityOutput } from "../../hooks/useConversation";
+import { refusedSettingFailure } from "../../../../../packages/shared/chat/refused-setting";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import {
 	AlertTriangle,
@@ -929,8 +930,6 @@ export function sessionEndedLabel(endedBy: SessionEndedBy): string {
 }
 
 const ACP_ERROR_PREFIX = /^ACP(?:\s+[^:\n]+)?:\s*/;
-// The daemon's sentence for a refused setting, with the technical text on the lines after it.
-const REFUSED_SETTING = /^(The agent refused the (?:effort|model|permission) setting "[^\n]*"\. Choose another one in the chat's settings, then send your message again\.)(?:\n([\s\S]*))?$/;
 const NODE_RUNTIME_NOISE = /^\(node:\d+\)|^\(Use `node --trace-/;
 
 type FormattedTurnFailure =
@@ -978,9 +977,9 @@ export function formatTurnFailure(error: string | undefined): FormattedTurnFailu
 	const raw = error?.trim();
 	if (!raw) return { kind: "failed" };
 
-	const refusedSetting = raw.match(REFUSED_SETTING);
-	if (refusedSetting) {
-		return { kind: "failed", summary: refusedSetting[1], technicalDetails: refusedSetting[2] };
+	const refused = refusedSettingFailure(raw);
+	if (refused) {
+		return { kind: "failed", summary: refused.sentence, technicalDetails: refused.technical };
 	}
 
 	if (/^controller ended before the turn completed$/i.test(raw)) {

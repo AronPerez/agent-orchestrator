@@ -67,3 +67,13 @@ func TestMissingCapabilitiesForPermissions(t *testing.T) {
 		t.Fatalf("bypass missing = %v, want interrupt", got)
 	}
 }
+
+// The desktop and the phone read this sentence by its exact words
+// (packages/shared/chat/refused-setting.ts), so a change here must change both.
+func TestChatSettingRefusedErrorSentence(t *testing.T) {
+	err := &ChatSettingRefusedError{Setting: "effort", Value: "High", Cause: errors.New("Invalid params")}
+	want := `The agent refused the effort setting "High". Choose another one in the chat's settings, then send your message again.`
+	if err.Error() != want {
+		t.Fatalf("Error() = %q, want %q", err.Error(), want)
+	}
+}
