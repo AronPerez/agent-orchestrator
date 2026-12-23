@@ -684,7 +684,7 @@ func claudeSessionOptions(settings ports.ChatTurnSettings) []acpdriver.SessionOp
 		options = append(options, acpdriver.SessionOption{ID: "model", Value: settings.Model})
 	}
 	if settings.Effort != "" {
-		options = append(options, acpdriver.SessionOption{ID: "effort", Value: settings.Effort})
+		options = append(options, acpdriver.SessionOption{ID: "effort", Value: settings.Effort, Optional: true})
 	}
 	return options
 }
