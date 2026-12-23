@@ -106,7 +106,7 @@ func (m *blockingDecisionMessenger) DeliverAsPerson(ctx context.Context, id doma
 		select {
 		case <-ctx.Done():
 			if m.timeoutUnconfirmed {
-				return fmt.Errorf("%w: %v", ports.ErrDeliveryUnconfirmed, ctx.Err())
+				return fmt.Errorf("%w: %w", ports.ErrDeliveryUnconfirmed, ctx.Err())
 			}
 			return ctx.Err()
 		case <-m.release:
