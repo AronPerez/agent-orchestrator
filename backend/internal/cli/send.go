@@ -210,58 +210,21 @@ func (c *commandContext) sendMessage(ctx context.Context, opts sendOptions) erro
 	}
 	opts.clientMessageID = strings.TrimSpace(opts.clientMessageID)
 	message := opts.message
-	// who sent this: provenance sent with the message, so the receiving daemon
-	// can tell a person, an agent session and an automation apart.
-	var senderSessionID, senderName string
-	userAuthored, automationAuthored := false, false
-	if c.remote != nil {
-		// A saved host or --url target: session ids are host-local, so a source
-		// session that is not on the target's own host is named, never resolved.
-		senderSessionID = callerSession()
-		if opts.recoverOnly {
-			// Receipt recovery does not send a message and therefore needs neither
-			// source provenance nor a live source daemon.
-			senderSessionID = ""
-		}
-		sourceSessionID := senderSessionID
-		userAuthored = senderSessionID == ""
+	var source messageSource
+	if c.remote != nil && opts.recoverOnly {
+		// Receipt recovery sends no message, so it needs neither source provenance nor a live source daemon.
 		c.remote.identityPinRequired = true
-		sourceHostID, sameHost := "", true
-		if !opts.recoverOnly && senderSessionID != "" {
-			var err error
-			sourceHostID, sameHost, err = c.remoteRelationToSource(ctx, senderSessionID)
-			if err != nil {
-				return err
-			}
-			if !sameHost {
-				if err := c.requireRemoteCoordinationCapability(ctx, coordinationCapabilityAutomationAuthored); err != nil {
-					return fmt.Errorf("remote automation provenance is unavailable: %w", err)
-				}
-				automationAuthored = true
-				senderSessionID = ""
-			}
-		}
-		if !opts.recoverOnly && sourceSessionID != "" {
-			if !sameHost {
-				message = "[from " + sourceSessionID + " on " + sourceHostID + "] " + message
-			} else {
-				message = "[from " + sourceSessionID + "] " + message
-			}
-		}
 	} else {
-		var sender string
-		senderName, sender = c.sender(ctx)
-		prefix := "[from " + sender + "] "
-		if sender == "" {
-			prefix = "[via " + senderName + "] "
-			if strings.HasPrefix(strings.TrimSpace(opts.message), "/") {
-				prefix = ""
-			}
+		var err error
+		if source, err = c.messageSource(ctx); err != nil {
+			return err
+		}
+		if c.remote == nil && source.senderSessionID == "" && strings.HasPrefix(strings.TrimSpace(opts.message), "/") {
+			source.prefix = ""
 		}
 		if !opts.recoverOnly {
-			message = prefix + message
+			message = source.prefix + message
 		}
-		senderSessionID, userAuthored = sender, sender == ""
 	}
 
 	// PathEscape: session ids are already "-"/digit safe, but may later come
@@ -276,8 +239,8 @@ func (c *commandContext) sendMessage(ctx context.Context, opts sendOptions) erro
 		}
 		err := c.retryWhileCode(ctx, []string{"CHAT_INTERFACE_TRANSITION"}, func() error {
 			return c.postJSON(ctx, path+"/send", sendAPIRequest{
-				Message: message, SenderSessionID: senderSessionID, SenderName: senderName,
-				UserAuthored: userAuthored, AutomationAuthored: automationAuthored,
+				Message: message, SenderSessionID: source.senderSessionID, SenderName: source.senderName,
+				UserAuthored: source.userAuthored, AutomationAuthored: source.automationAuthored,
 			}, out)
 		})
 		if raw != nil && raw.body != nil {
@@ -296,7 +259,44 @@ func (c *commandContext) sendMessage(ctx context.Context, opts sendOptions) erro
 		}
 		return nil
 	}
-	return c.steerMessage(ctx, path, message, senderSessionID, senderName, opts.clientMessageID, automationAuthored, opts.recoverOnly, opts.result)
+	return c.steerMessage(ctx, path, message, source.senderSessionID, source.senderName, opts.clientMessageID, source.automationAuthored, opts.recoverOnly, opts.result)
+}
+
+// messageSource is who a message comes from: the text put in front of it and what the receiving daemon is told.
+type messageSource struct {
+	prefix             string
+	senderSessionID    string
+	senderName         string
+	userAuthored       bool
+	automationAuthored bool
+}
+
+func (c *commandContext) messageSource(ctx context.Context) (messageSource, error) {
+	if c.remote == nil {
+		name, session := c.sender(ctx)
+		prefix := "[from " + session + "] "
+		if session == "" {
+			prefix = "[via " + name + "] "
+		}
+		return messageSource{prefix: prefix, senderSessionID: session, senderName: name, userAuthored: session == ""}, nil
+	}
+	c.remote.identityPinRequired = true
+	session := callerSession()
+	if session == "" {
+		return messageSource{userAuthored: true}, nil
+	}
+	// Session ids are host-local, so a session that is not on the target's own host is named, never resolved.
+	sourceHostID, sameHost, err := c.remoteRelationToSource(ctx, session)
+	if err != nil {
+		return messageSource{}, err
+	}
+	if sameHost {
+		return messageSource{prefix: "[from " + session + "] ", senderSessionID: session}, nil
+	}
+	if err := c.requireRemoteCoordinationCapability(ctx, coordinationCapabilityAutomationAuthored); err != nil {
+		return messageSource{}, fmt.Errorf("remote automation provenance is unavailable: %w", err)
+	}
+	return messageSource{prefix: "[from " + session + " on " + sourceHostID + "] ", automationAuthored: true}, nil
 }
 
 func (c *commandContext) sender(ctx context.Context) (name, session string) {

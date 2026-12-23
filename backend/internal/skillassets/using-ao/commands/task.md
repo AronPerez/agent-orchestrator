@@ -16,6 +16,16 @@ ao task status <task-id> [--json]
 ao task wait <task-id> [--until started|done] [--timeout <duration>] [--json]
 ```
 
+## Who the task is from
+
+A task you send to the orchestrator from inside an Orchestrator session is
+recorded as that session's, not as the user's: the brief arrives starting with
+`[from <session-id>]`, and the orchestrator may ask the user before spending on
+it. From another computer it reads `[from <session-id> on <host-id>]` (`--url`
+or a saved host) or `[via <session-id> on <machine>]` (a machine from `ao
+hosts`; a terminal orchestrator there still counts it as the user's). A person,
+including one typing in a session's terminal tab, sends the brief unchanged.
+
 ## Flags for `ao task start`
 
 | Flag | Meaning | Default / Required |

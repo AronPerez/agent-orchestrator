@@ -1235,6 +1235,52 @@ func TestASteerTheUserWritesCountsAsTheirReply(t *testing.T) {
 	}
 }
 
+func TestAMessageASessionSendsIsNamedAndIsNotTheUsersReply(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	rec, _, err := h.st.GetSession(ctx, testSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.Kind = domain.KindOrchestrator
+	if err := h.st.UpdateSession(ctx, rec); err != nil {
+		t.Fatal(err)
+	}
+	sender, err := h.st.CreateSession(ctx, domain.SessionRecord{
+		ProjectID: testProject, Kind: domain.KindWorker, Harness: domain.HarnessCodex,
+		Mode: domain.SessionModeChat, DisplayName: "Release notes",
+		CreatedAt: h.now(), UpdatedAt: h.now(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	heard := 0
+	h.svc.SetOrchestratorUserMessage(func(context.Context, domain.SessionRecord) (string, func(bool)) {
+		return "", func(bool) { heard++ }
+	})
+
+	if _, err := h.svc.Send(ctx, testSession, ports.ChatUserMessage{
+		Text: "[from " + string(sender.ID) + "] ship it", ClientMessageID: "goal-1",
+		Origin: domain.MessageOriginAutomation, SenderSessionID: string(sender.ID),
+	}); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	if heard != 0 {
+		t.Fatal("a session's message counted as the user's reply")
+	}
+	conversation, err := h.st.ConversationForSession(ctx, testSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	message, found, err := h.st.ConversationMessageByClientID(ctx, conversation.ID, "goal-1")
+	if err != nil || !found {
+		t.Fatalf("message found=%v err=%v", found, err)
+	}
+	if message.SenderProjectID != string(testProject) || message.SenderDisplayName != "Release notes" {
+		t.Fatalf("sender = %q/%q, want %s/Release notes", message.SenderProjectID, message.SenderDisplayName, testProject)
+	}
+}
+
 func TestEachDigestIsItsOwnTimelineRow(t *testing.T) {
 	h, _ := steerHarness(t)
 	ctx := context.Background()

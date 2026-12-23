@@ -40647,6 +40647,8 @@ components:
           items:
             $ref: '#/components/schemas/ConversationImageContentRequest'
           type: array
+        automationAuthored:
+          type: boolean
         clientMessageId:
           type: string
         continuation:

@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/caller"
 	"github.com/aoagents/agent-orchestrator/backend/internal/config"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd"
@@ -545,6 +546,43 @@ func TestSendConversationMapsChangedClientMessageToConflict(t *testing.T) {
 	mustJSON(t, body, &response)
 	if status != http.StatusConflict || response.Code != "CHAT_MESSAGE_IDEMPOTENCY_CONFLICT" {
 		t.Fatalf("status=%d code=%q, want 409/CHAT_MESSAGE_IDEMPOTENCY_CONFLICT", status, response.Code)
+	}
+}
+
+func TestSendConversationNamesTheSessionThatSends(t *testing.T) {
+	for _, tc := range []struct {
+		name, caller, body, wantText, wantSender string
+		wantOrigin                               domain.MessageOrigin
+	}{
+		{"a session", "repo-2", `{"text":"ship it"}`, "[from repo-2] ship it", "repo-2", domain.MessageOriginAutomation},
+		{"a person", "", `{"text":"ship it"}`, "ship it", "", domain.MessageOriginHuman},
+		{"already named", "repo-2", `{"text":"[from repo-2] ship it"}`, "[from repo-2] ship it", "repo-2", domain.MessageOriginAutomation},
+		{"another session's label", "repo-2", `{"text":"[from repo-9] x"}`, "[from repo-2] [from repo-9] x", "repo-2", domain.MessageOriginAutomation},
+		{"a session on another computer", "", `{"text":"[from repo-2 on h_a] ship it","automationAuthored":true}`, "[from repo-2 on h_a] ship it", "", domain.MessageOriginAutomation},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			service := &fakeConversationService{}
+			server := conversationTestServer(t, service)
+			request, err := http.NewRequest(http.MethodPost, server.URL+"/api/v1/sessions/p1-1/conversation/messages", strings.NewReader(tc.body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.caller != "" {
+				request.Header.Set(caller.Header, tc.caller)
+			}
+			response, err := http.DefaultClient.Do(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = response.Body.Close() }()
+			if response.StatusCode != http.StatusAccepted {
+				t.Fatalf("status = %d", response.StatusCode)
+			}
+			if service.sent.Origin != tc.wantOrigin || service.sent.SenderSessionID != tc.wantSender || service.sent.Text != tc.wantText {
+				t.Fatalf("sent origin=%q sender=%q text=%q, want %q %q %q",
+					service.sent.Origin, service.sent.SenderSessionID, service.sent.Text, tc.wantOrigin, tc.wantSender, tc.wantText)
+			}
+		})
 	}
 }
 
