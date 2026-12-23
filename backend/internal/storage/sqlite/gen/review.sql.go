@@ -122,7 +122,9 @@ WHERE status IN ('launching', 'running') AND batch_id != ''
     WHERE turn.id = ?4
       AND turn.state IN ('completed', 'recovered', 'failed', 'interrupted', 'cancelled')
       AND turn.handled_by_review_id = review_run.review_id
-      AND turn.controller_generation != '' AND turn.controller_generation = review.controller_generation
+      AND turn.controller_generation != ''
+      AND (turn.controller_generation = review.controller_generation
+        OR turn.controller_generation = CAST(?5 AS TEXT))
       AND review.interface_mode = 'chat'
       AND message.role = 'user' AND message.origin = 'daemon'
       AND message.client_message_id = 'review-batch:' || review_run.batch_id
@@ -130,10 +132,11 @@ WHERE status IN ('launching', 'running') AND batch_id != ''
 `
 
 type FailUnsubmittedReviewBatchForChatTurnParams struct {
-	FailureReason domain.ReviewFailureReason
-	Detail        string
-	EndedAt       sql.NullTime
-	TurnID        string
+	FailureReason      domain.ReviewFailureReason
+	Detail             string
+	EndedAt            sql.NullTime
+	TurnID             string
+	ReplacedGeneration string
 }
 
 // The ended turn did its own task and the tasks batched into it: a batched
@@ -144,6 +147,7 @@ func (q *Queries) FailUnsubmittedReviewBatchForChatTurn(ctx context.Context, arg
 		arg.Detail,
 		arg.EndedAt,
 		arg.TurnID,
+		arg.ReplacedGeneration,
 	)
 	return err
 }

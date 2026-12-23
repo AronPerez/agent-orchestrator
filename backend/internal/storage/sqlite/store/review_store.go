@@ -156,6 +156,22 @@ func (s *Store) ClaimReviewChatController(ctx context.Context, id, providerID, g
 	return n > 0, err
 }
 
+// ClaimLiveReviewChatController claims a reconnected reviewer and keeps its open turns under the new generation.
+func (s *Store) ClaimLiveReviewChatController(ctx context.Context, id, providerID, generation string, now time.Time) (bool, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	claimed := false
+	err := s.inTx(ctx, "claim reconnected reviewer Chat controller", func(q *gen.Queries) error {
+		n, err := q.ClaimReviewChatController(ctx, gen.ClaimReviewChatControllerParams{ProviderConversationID: providerID, ControllerGeneration: generation, UpdatedAt: now, ID: id})
+		if err != nil || n == 0 {
+			return err
+		}
+		claimed = true
+		return q.CarryOpenReviewTurns(ctx, gen.CarryOpenReviewTurnsParams{Generation: generation, ReviewID: sql.NullString{String: id, Valid: true}})
+	})
+	return claimed, err
+}
+
 // RecordReviewChatControllerError records the most recent controller failure.
 func (s *Store) RecordReviewChatControllerError(ctx context.Context, id, message string, now time.Time) (bool, error) {
 	s.writeMu.Lock()

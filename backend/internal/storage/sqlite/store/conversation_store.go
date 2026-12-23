@@ -2433,6 +2433,29 @@ func (s *Store) CleanupOwnedReviewControllerWork(
 	return owned, err
 }
 
+// CleanupRestartedReviewControllerWork also fails the passes of the replaced generation's turns, whose tasks are never sent again.
+func (s *Store) CleanupRestartedReviewControllerWork(
+	ctx context.Context,
+	reviewID, conversationID, generation, replacedGeneration string,
+	now time.Time,
+) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	return s.inTx(ctx, "clean up restarted reviewer Chat work", func(q *gen.Queries) error {
+		owned, err := cleanupOwnedReviewControllerWork(ctx, q, reviewID, conversationID, generation, now)
+		if err != nil || !owned || replacedGeneration == "" {
+			return err
+		}
+		turnIDs, err := q.ListReviewTurnIDsByGeneration(ctx, gen.ListReviewTurnIDsByGenerationParams{
+			ConversationID: conversationID, ReviewID: sql.NullString{String: reviewID, Valid: true}, Generation: replacedGeneration,
+		})
+		if err != nil {
+			return errors.Errorf("list reviewer turns for %s: %w", reviewID, err)
+		}
+		return failUndispatchedReviewPasses(ctx, q, turnIDs, domain.ReviewFailureTurnEndedWithoutSubmit, replacedGeneration, now)
+	})
+}
+
 func cleanupOwnedReviewControllerWork(
 	ctx context.Context,
 	q *gen.Queries,
@@ -3499,7 +3522,7 @@ func (s *Store) CancelQueuedTurns(
 		if err != nil {
 			return errors.Errorf("cancel queued turns for %s: %w", conversationID, err)
 		}
-		return failUndispatchedReviewPasses(ctx, q, turnIDs, domain.ReviewFailureTurnEndedWithoutSubmit, now)
+		return failUndispatchedReviewPasses(ctx, q, turnIDs, domain.ReviewFailureTurnEndedWithoutSubmit, "", now)
 	})
 }
 
@@ -3518,7 +3541,7 @@ func (s *Store) DropQueuedTurns(ctx context.Context, conversationID string, cuto
 			return errors.Errorf("drop queued turns for %s: %w", conversationID, err)
 		}
 		dropped = int64(len(turnIDs))
-		return failUndispatchedReviewPasses(ctx, q, turnIDs, domain.ReviewFailureTurnEndedWithoutSubmit, now)
+		return failUndispatchedReviewPasses(ctx, q, turnIDs, domain.ReviewFailureTurnEndedWithoutSubmit, "", now)
 	})
 	if err != nil {
 		return 0, err
@@ -3531,18 +3554,19 @@ func (s *Store) FailRefusedReviewPasses(ctx context.Context, turnIDs []string, n
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	return s.inTx(ctx, "fail refused review passes", func(q *gen.Queries) error {
-		return failUndispatchedReviewPasses(ctx, q, turnIDs, domain.ReviewFailureLaunchFailed, now)
+		return failUndispatchedReviewPasses(ctx, q, turnIDs, domain.ReviewFailureLaunchFailed, "", now)
 	})
 }
 
 // No provider event settles these turns; the query ignores turns that are not a reviewer's.
-func failUndispatchedReviewPasses(ctx context.Context, q *gen.Queries, turnIDs []string, reason domain.ReviewFailureReason, now time.Time) error {
+func failUndispatchedReviewPasses(ctx context.Context, q *gen.Queries, turnIDs []string, reason domain.ReviewFailureReason, replacedGeneration string, now time.Time) error {
 	for _, turnID := range turnIDs {
 		if err := q.FailUnsubmittedReviewBatchForChatTurn(ctx, gen.FailUnsubmittedReviewBatchForChatTurnParams{
-			FailureReason: reason,
-			Detail:        "",
-			EndedAt:       sql.NullTime{Time: now, Valid: true},
-			TurnID:        turnID,
+			FailureReason:      reason,
+			Detail:             "",
+			EndedAt:            sql.NullTime{Time: now, Valid: true},
+			TurnID:             turnID,
+			ReplacedGeneration: replacedGeneration,
 		}); err != nil {
 			return errors.Errorf("settle unsubmitted review batch for turn %s: %w", turnID, err)
 		}
