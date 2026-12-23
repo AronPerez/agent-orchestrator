@@ -327,7 +327,7 @@ function DecisionCallDetail({ call, history, layout, position, onRecheck, onAnsw
 	const owner = findDecisionSession(machine, call.ownerSessionId)?.session;
 	const recipientEnded = recipient.kind === "missing" || (recipient.kind === "open" && (recipient.terminated || owner?.status === "exited" || owner?.activity?.state === "exited"));
 	const savedDelivery = reviewFirstAnswer && decisionAnswerStands(call)
-		? savedDeliveryText(call, { sync: syncStatus, servingHostId, machine: machineName(call.hostId), recipientAlive: decisionSessionAlive(machine, call.ownerSessionId), locale: i18n.language }, t)
+		? savedDeliveryText(call, { sync: syncStatus, servingHostId: servingHostId ?? syncStatus?.hostId, machine: machineName(call.hostId), recipientAlive: decisionSessionAlive(machine, call.ownerSessionId), locale: i18n.language }, t)
 		: undefined;
 	const stoppedOwner = call.state === "in_progress" && !call.retired && !call.outcome && call.delivery === "pending"
 		&& savedDelivery !== undefined && recipient.kind === "open" && recipient.host === LOCAL_HOST && !recipient.terminated

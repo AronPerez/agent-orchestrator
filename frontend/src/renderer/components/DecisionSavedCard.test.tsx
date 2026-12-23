@@ -52,13 +52,15 @@ const saved: DecisionCall = { ...waiting, state: "in_progress", stateLabel: "In 
 const PENDING = "Delivery to Quill on Workbench is pending.";
 const requester = (isTerminated: boolean, status = "idle", activity?: { state: string }, host = "local"): DecisionMachine => ({ kind: "ready", host, workspaces: [{ id: "night-dome", sessions: [{ id: "w-1", isTerminated, status, activity }] }] });
 
-function serve(calls: DecisionCall[], sync: Partial<DecisionSyncStatus> = {}, syncState?: "loading" | "error") {
+function serve(calls: DecisionCall[], sync: Partial<DecisionSyncStatus> = {}, syncState?: "loading" | "error", boardState?: "loading" | "error") {
 	getMock.mockImplementation((path: string, request?: { params?: { path?: { id?: string } } }) => {
 		if (path === "/api/v1/decision-sync/status") {
 			if (syncState === "loading") return new Promise(() => {});
 			if (syncState === "error") return Promise.resolve({ error: { message: "unavailable" }, response: { status: 500 } });
 			return Promise.resolve({ data: { hostId: "h_a", machineLabel: "Workbench", peers: [], origins: [], conflicts: [], ...sync }, response: { status: 200 } });
 		}
+		if (path === "/api/v1/decisions/board" && boardState === "loading") return new Promise(() => {});
+		if (path === "/api/v1/decisions/board" && boardState === "error") return Promise.resolve({ error: { message: "unavailable" }, response: { status: 500 } });
 		if (path === "/api/v1/decisions/board") return Promise.resolve({ data: { calls, needsYouCount: calls.filter((item) => item.state === "needs_you").length, servingHostId: "h_a", doneSince: "2026-11-11T12:00:00Z" } });
 		const found = calls.find((item) => item.id === request?.params?.path?.id);
 		return Promise.resolve(found
@@ -103,6 +105,27 @@ describe("the Answer saved card", () => {
 		callView();
 		await card();
 		await vi.waitFor(() => expect(document.querySelector("[data-decision-receipt]")).toHaveTextContent("Not delivered yet · waiting for Harbor"));
+	});
+
+	it.each(["loading", "error"] as const)("uses the sync host when the board is %s", async (boardState) => {
+		const remote = { ...saved, hostId: "h_remote", machineLabel: "Harbor" };
+		sessionMachine.current = { kind: "checking" };
+		serve([remote], { origins: [{ hostId: "h_remote", machineLabel: "Harbor" }] as DecisionSyncStatus["origins"] }, undefined, boardState);
+		callView();
+		await card();
+		await vi.waitFor(() => expect(document.querySelector("[data-decision-receipt]")).toHaveTextContent("Not delivered yet · waiting for Harbor"));
+	});
+
+	it.each([
+		["local pending", { hostId: "h_a" }, "Not delivered yet"],
+		["remote sent", { hostId: "h_remote", delivery: "sent", deliveredToName: "Quill" }, "Sent to Quill"],
+		["remote without a session", { hostId: "h_remote", delivery: "no_session" }, "No session to carry this out"],
+	] as const)("preserves %s while the board is unavailable", async (_label, delivery, expected) => {
+		sessionMachine.current = { kind: "checking" };
+		serve([{ ...saved, ...delivery }], {}, undefined, "error");
+		callView();
+		const shown = await card();
+		expect(shown.querySelector("[data-decision-receipt]")).toHaveTextContent(expected);
 	});
 
 	it("warns when the requesting agent has exited", async () => {
