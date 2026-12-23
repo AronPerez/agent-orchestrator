@@ -24,6 +24,9 @@ export function sameDaemonStatus(a: DaemonStatus, b: DaemonStatus): boolean {
 	return aKeys.every((key) => Object.is(a[key], b[key]));
 }
 
+// Kept outside the hook: the cached machine ID outlives a remount of the shell.
+const lastReadyDaemons = new WeakMap<QueryClient, DaemonStatus>();
+
 export function useDaemonStatus(queryClient: QueryClient = defaultQueryClient) {
 	const [status, setStatus] = useState<DaemonStatus>({ state: "stopped" });
 	const statusRef = useRef(status);
@@ -33,7 +36,6 @@ export function useDaemonStatus(queryClient: QueryClient = defaultQueryClient) {
 		let stopTransport: () => void = () => undefined;
 		let refreshTimer: ReturnType<typeof setTimeout> | undefined;
 		let statusVersion = 0;
-		let lastReady: DaemonStatus | undefined;
 
 		const clearRefresh = () => {
 			if (refreshTimer) {
@@ -97,8 +99,9 @@ export function useDaemonStatus(queryClient: QueryClient = defaultQueryClient) {
 			if (nextStatus.state === "ready") {
 				// After REST points at the new daemon, so mounted readers ask it. The
 				// same daemon coming back keeps its machine id.
+				const lastReady = lastReadyDaemons.get(queryClient);
 				const replaced = lastReady && (lastReady.pid !== nextStatus.pid || lastReady.port !== nextStatus.port);
-				lastReady = nextStatus;
+				lastReadyDaemons.set(queryClient, nextStatus);
 				if (replaced) void queryClient.resetQueries({ queryKey: localHostIdentityQueryKey, exact: true });
 			}
 			// The 10s poll returns a fresh object every time. Keep the previous one

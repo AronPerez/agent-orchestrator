@@ -348,6 +348,9 @@ function expectedProbeConflict(operation: string, status?: number): boolean {
 	return status === 409 && EXPECTED_PROBE_CONFLICTS.has(operation);
 }
 const lastApiErrorAt = new Map<string, number>();
+// This computer's ID is asked for until it answers, so one report covers an outage until it does.
+const LOCAL_ID_OPERATION = "GET /api/v1/identity";
+let localIdOutageReported = false;
 
 function reportApiError(
 	operation: string,
@@ -356,12 +359,18 @@ function reportApiError(
 	code?: string,
 	requestId?: string,
 	message?: string,
+	localDaemon = false,
 ): void {
-	const key = `${operation}|${category}|${status ?? ""}`;
-	const now = Date.now();
-	const last = lastApiErrorAt.get(key);
-	if (last !== undefined && now - last < API_ERROR_DEDUPE_MS) return;
-	lastApiErrorAt.set(key, now);
+	if (localDaemon && operation === LOCAL_ID_OPERATION) {
+		if (localIdOutageReported) return;
+		localIdOutageReported = true;
+	} else {
+		const key = `${operation}|${category}|${status ?? ""}`;
+		const now = Date.now();
+		const last = lastApiErrorAt.get(key);
+		if (last !== undefined && now - last < API_ERROR_DEDUPE_MS) return;
+		lastApiErrorAt.set(key, now);
+	}
 	void captureRendererEvent("ao.requests.failed", {
 		operation,
 		error_category: category,
@@ -375,7 +384,7 @@ function reportApiError(
 
 // Reads the daemon error envelope's `code` (via a clone so the caller still
 // gets an unconsumed body) and reports the failure unless it is expected.
-async function reportResponseError(operation: string, response: Response): Promise<void> {
+async function reportResponseError(operation: string, response: Response, localDaemon = false): Promise<void> {
 	let code: string | undefined;
 	let requestId: string | undefined;
 	let message: string | undefined;
@@ -394,6 +403,7 @@ async function reportResponseError(operation: string, response: Response): Promi
 		code,
 		requestId,
 		message,
+		localDaemon,
 	);
 }
 
@@ -497,11 +507,12 @@ async function runtimeFetch(input: Request): Promise<Response> {
 		// Caller-initiated aborts (unmounted components cancelling queries) are not
 		// failures, nor is a deadline the caller set and shows (Try again).
 		if (!(error instanceof DOMException && error.name === "AbortError") && !isExpectedTimeout(error)) {
-			reportApiError(operation, "network_error");
+			reportApiError(operation, "network_error", undefined, undefined, undefined, undefined, true);
 		}
 		throw error;
 	}
-	if (!response.ok) await reportResponseError(operation, response);
+	if (!response.ok) await reportResponseError(operation, response, true);
+	else if (operation === LOCAL_ID_OPERATION) localIdOutageReported = false;
 	return response;
 }
 
