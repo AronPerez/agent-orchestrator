@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import { CloudCpError } from "../lib/cloud-cp/errors";
@@ -11,7 +11,9 @@ vi.mock("../lib/api-client", () => ({ apiClient: { GET: getMock, PUT: putMock },
 vi.mock("../hooks/useCloudCp", () => ({ useCloudCp: () => ({ client: { getProjectEnvironment: cloudGet, putProjectEnvironment: cloudPut }, ready: true, baseUrl: "https://cloud.test" }) }));
 
 beforeEach(() => {
-	getMock.mockReset().mockResolvedValue({ data: { status: "ok", project: { id: "p", name: "Example", config: { env: { EXISTING: "old" }, autoReview: true } } } });
+	getMock.mockReset().mockImplementation(async (path: string) => path === "/api/v1/projects"
+		? { data: { projects: [], environmentValuesWriteOnly: true } }
+		: { data: { status: "ok", project: { id: "p", name: "Example", config: { env: { EXISTING: "[REDACTED]" }, autoReview: true } } } });
 	putMock.mockReset().mockResolvedValue({ data: { status: "ok" } });
 });
 
@@ -25,10 +27,53 @@ it("saves validated variables without dropping other project settings", async ()
 	await userEvent.click(screen.getByRole("button", { name: "Add variable" }));
 	await userEvent.type(screen.getByLabelText("Name 2"), "SECOND");
 	await userEvent.type(screen.getByLabelText("Value 2"), "another");
-	getMock.mockResolvedValue({ data: { status: "ok", project: { id: "p", name: "Example", configRevision: "r2", config: { env: { EXISTING: "old" }, autoReview: true } } } });
+	getMock.mockImplementation(async (path: string) => path === "/api/v1/projects"
+		? { data: { projects: [], environmentValuesWriteOnly: true } }
+		: { data: { status: "ok", project: { id: "p", name: "Example", configRevision: "r2", config: { env: { EXISTING: "[REDACTED]" }, autoReview: true } } } });
 	fireEvent.submit(document.getElementById("project-settings-form")!);
 	await waitFor(() => expect(putMock).toHaveBeenCalledOnce());
 	expect(putMock.mock.calls[0][1].body).toEqual({ displayName: "Example", baseRevision: "r2", config: { env: { EXISTING: "new", SECOND: "another" }, autoReview: true } });
+});
+
+it("blocks an older daemon before reading or saving its project environment", async () => {
+	getMock.mockImplementation(async (path: string) => path === "/api/v1/projects"
+		? { data: { projects: [] } }
+		: { data: { status: "ok", project: { id: "p", name: "Example", config: { env: { SYNTHETIC: "violet-orchard-7341" } } } } });
+	const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+	client.setQueryData(["project", "p"], { id: "p", name: "Example", config: { env: { SYNTHETIC: "violet-orchard-7341" } } });
+	render(<QueryClientProvider client={client}><ProjectEnvironmentSettings projectId="p" /></QueryClientProvider>);
+	expect(await screen.findByRole("alert")).toHaveTextContent("Update Orchestrator on this computer before editing its environment variables.");
+	expect(screen.queryByLabelText("Value 1")).not.toBeInTheDocument();
+	expect(screen.queryByText(/violet|orchard|7341/)).not.toBeInTheDocument();
+	expect(getMock.mock.calls.every(([path]) => path === "/api/v1/projects")).toBe(true);
+	expect(putMock).not.toHaveBeenCalled();
+});
+
+it("does not save or retain a cached pre-update value when support becomes available", async () => {
+	const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+	client.setQueryData(["project", "p"], { id: "p", name: "Example", config: { env: { EXISTING: "violet-orchard-7341" } } });
+	const onSaveState = vi.fn();
+	render(<QueryClientProvider client={client}><ProjectEnvironmentSettings projectId="p" onSaveState={onSaveState} /></QueryClientProvider>);
+	expect(await screen.findByLabelText("Value 1")).toHaveValue("");
+	expect(screen.queryByText(/violet|orchard|7341/)).not.toBeInTheDocument();
+	await new Promise((resolve) => setTimeout(resolve, 1000));
+	expect(putMock).not.toHaveBeenCalled();
+	expect(onSaveState).toHaveBeenLastCalledWith(expect.objectContaining({ phase: "idle", dirty: false }));
+});
+
+it("refuses to save if the host no longer reports support", async () => {
+	let supported = true;
+	getMock.mockImplementation(async (path: string) => path === "/api/v1/projects"
+		? { data: { projects: [], environmentValuesWriteOnly: supported } }
+		: { data: { status: "ok", project: { id: "p", name: "Example", config: { env: { EXISTING: "[REDACTED]" } } } } });
+	const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+	render(<QueryClientProvider client={client}><ProjectEnvironmentSettings projectId="p" /></QueryClientProvider>);
+	const value = await screen.findByLabelText("Value 1");
+	supported = false;
+	fireEvent.change(value, { target: { value: "replacement" } });
+	fireEvent.submit(document.getElementById("project-settings-form")!);
+	expect(await screen.findByRole("alert")).toHaveTextContent("Update Orchestrator on this computer before editing its environment variables.");
+	expect(putMock).not.toHaveBeenCalled();
 });
 
 it("keeps the draft and reports a conflicting settings write", async () => {
@@ -78,7 +123,7 @@ it.each(["local", "cloud"])("saves a pasted quoted value spanning lines and the 
 	const pasted = { LABEL: "first \t\n  second", QUOTE: "a\n#kept\nb", NEXT: "ok" };
 	if (boundary === "local") {
 		await waitFor(() => expect(putMock).toHaveBeenCalledOnce());
-		expect(putMock.mock.calls[0][1].body.config.env).toEqual({ EXISTING: "old", ...pasted });
+		expect(putMock.mock.calls[0][1].body.config.env).toEqual({ EXISTING: "[REDACTED]", ...pasted });
 	} else {
 		await waitFor(() => expect(cloudPut).toHaveBeenCalledWith("org", "p", pasted));
 	}
@@ -107,9 +152,43 @@ it("rejects a pasted reserved name without partially changing the draft", async 
 	expect(screen.getByRole("alert")).toHaveTextContent("Check line 2");
 	expect(screen.queryByLabelText("Value 2")).not.toBeInTheDocument();
 	await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
-	expect(screen.getByLabelText("Value 1")).toHaveValue("old");
+	expect(screen.getByLabelText("Value 1")).toHaveValue("");
 	expect(putMock).not.toHaveBeenCalled();
 	expect(onSaveState).toHaveBeenLastCalledWith(expect.objectContaining({ phase: "idle", dirty: false }));
+});
+
+it("keeps a saved value on rename and only reveals newly typed replacements", async () => {
+	const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+	const onSaveState = vi.fn();
+	render(<QueryClientProvider client={client}><ProjectEnvironmentSettings projectId="p" onSaveState={onSaveState} /></QueryClientProvider>);
+	const value = await screen.findByLabelText("Value 1");
+	expect(value).toHaveValue("");
+	expect(screen.getByRole("button", { name: "Show value" })).toBeDisabled();
+	fireEvent.change(screen.getByLabelText("Name 1"), { target: { value: "RENAMED" } });
+	fireEvent.submit(document.getElementById("project-settings-form")!);
+	await waitFor(() => expect(putMock).toHaveBeenCalledOnce());
+	expect(putMock.mock.calls[0][1].body.renameEnv).toEqual({ RENAMED: "EXISTING" });
+	await waitFor(() => expect(onSaveState).toHaveBeenLastCalledWith(expect.objectContaining({ phase: "saved" })));
+	fireEvent.change(screen.getByLabelText("Value 1"), { target: { value: "[REDACTED]" } });
+	await userEvent.click(screen.getByRole("button", { name: "Show value" }));
+	expect(screen.getByLabelText("Value 1")).toHaveAttribute("type", "text");
+	fireEvent.submit(document.getElementById("project-settings-form")!);
+	await waitFor(() => expect(putMock).toHaveBeenCalledTimes(2));
+	expect(putMock.mock.calls[1][1].body.replaceEnv).toEqual(["RENAMED"]);
+});
+
+it("keeps a newer replacement typed while the previous save is pending", async () => {
+	let finish: (result: { data: object }) => void = () => undefined;
+	putMock.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+	const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+	render(<QueryClientProvider client={client}><ProjectEnvironmentSettings projectId="p" /></QueryClientProvider>);
+	const value = await screen.findByLabelText("Value 1");
+	fireEvent.change(value, { target: { value: "first draft" } });
+	fireEvent.submit(document.getElementById("project-settings-form")!);
+	await waitFor(() => expect(putMock).toHaveBeenCalledOnce());
+	fireEvent.change(value, { target: { value: "later draft" } });
+	await act(async () => finish({ data: {} }));
+	expect(value).toHaveValue("later draft");
 });
 
 it("autosaves a valid draft without a save button", async () => {

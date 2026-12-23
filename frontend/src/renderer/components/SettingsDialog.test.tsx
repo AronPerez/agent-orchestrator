@@ -157,7 +157,9 @@ vi.mock("../lib/cloud-session", () => ({
 
 describe("SettingsDialog", () => {
 	beforeEach(() => {
-		getMock.mockReset().mockResolvedValue({ data: { status: "ok", project: { id: "proj-1", name: "Example", config: { env: { EXISTING: "old" } } } } });
+		getMock.mockReset().mockImplementation(async (path: string) => path === "/api/v1/projects"
+			? { data: { projects: [], environmentValuesWriteOnly: true } }
+			: { data: { status: "ok", project: { id: "proj-1", name: "Example", config: { env: { EXISTING: "[REDACTED]" } } } } });
 		putMock.mockReset().mockResolvedValue({ data: { status: "ok" } });
 		postMock.mockReset().mockResolvedValue({ data: { operationId: "login-1", status: "cancelled" } });
 		useUiStore.setState({ developerMode: false, settingsModal: null, navigationGestures: true });

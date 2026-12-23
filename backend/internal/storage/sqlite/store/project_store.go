@@ -670,19 +670,46 @@ func (s *Store) RemoveAddedWorkspaceRepo(ctx context.Context, projectID, name st
 
 // UpdateWorkspaceRepoSetup replaces one repo's setup and reports whether the
 // repo exists.
-func (s *Store) UpdateWorkspaceRepoSetup(ctx context.Context, projectID, name string, setup domain.WorkspaceRepoSetup) (bool, error) {
-	data, err := json.Marshal(setup)
-	if err != nil {
-		return false, errors.Errorf("encode setup for workspace repo %s: %w", name, err)
-	}
+func (s *Store) UpdateWorkspaceRepoSetup(ctx context.Context, projectID, name string, setup domain.WorkspaceRepoSetup, replace []string, rename map[string]string) (bool, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	n, err := s.qw.UpdateWorkspaceRepoSetup(ctx, gen.UpdateWorkspaceRepoSetupParams{
-		Setup:     string(data),
-		ProjectID: domain.ProjectID(projectID),
-		Name:      name,
+	var updated bool
+	err := s.inTx(ctx, "update workspace repo setup", func(q *gen.Queries) error {
+		rows, err := q.ListWorkspaceRepos(ctx, domain.ProjectID(projectID))
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			if row.Name != name {
+				continue
+			}
+			needsStored := len(rename) != 0
+			for key, value := range setup.Env {
+				if value == domain.RedactedEnvValue && !slices.Contains(replace, key) {
+					needsStored = true
+				}
+			}
+			var stored domain.WorkspaceRepoSetup
+			if needsStored && row.Setup != "" {
+				if err := json.Unmarshal([]byte(row.Setup), &stored); err != nil {
+					return errors.Errorf("decode setup for workspace repo %s: %w", name, err)
+				}
+			}
+			setup.Env, _, err = domain.RestoreMaskedEnv(setup.Env, stored.Env, replace, rename)
+			if err != nil {
+				return err
+			}
+			data, err := json.Marshal(setup)
+			if err != nil {
+				return errors.Errorf("encode setup for workspace repo %s: %w", name, err)
+			}
+			n, err := q.UpdateWorkspaceRepoSetup(ctx, gen.UpdateWorkspaceRepoSetupParams{Setup: string(data), ProjectID: domain.ProjectID(projectID), Name: name})
+			updated = n > 0
+			return err
+		}
+		return nil
 	})
-	return n > 0, err
+	return updated, err
 }
 
 // ReplaceProjectConfig replaces only a project's config, keeping its stored

@@ -3432,6 +3432,7 @@
 	"settings.project.environmentVariables": "Переменные окружения",
 	"settings.project.environmentHint": "Используются новыми агентами, терминалами, командами подготовки, рецензентами и предпросмотрами. Запущенные процессы сохраняют текущие значения; перезапустите их, чтобы применить изменения. Значения хранятся в локальных настройках проекта без шифрования. Маска лишь скрывает их на этом экране. Orchestrator не создаёт и не читает автоматически файл .env.",
 	"settings.project.environmentDescription": "Переменные для новых агентов, терминалов и предпросмотров. Хранятся без шифрования.",
+	"settings.project.environmentRequiresUpdate": "Обновите Orchestrator на этом компьютере, прежде чем изменять его переменные окружения.",
 	"settings.project.environmentCount_one": "{{count}} переменная",
 	"settings.project.environmentCount_few": "{{count}} переменные",
 	"settings.project.environmentCount_many": "{{count}} переменных",

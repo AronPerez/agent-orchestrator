@@ -42,7 +42,6 @@ import (
 	previewutil "github.com/aoagents/agent-orchestrator/backend/internal/preview"
 	"github.com/aoagents/agent-orchestrator/backend/internal/previewserver"
 	chatsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/chat"
-	projectsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/project"
 	sessionsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/session"
 	usagesvc "github.com/aoagents/agent-orchestrator/backend/internal/service/usage"
 	sessionmanager "github.com/aoagents/agent-orchestrator/backend/internal/session_manager"
@@ -224,7 +223,7 @@ type UsageHookRecorder interface {
 type SessionsController struct {
 	Svc      SessionService
 	Projects interface {
-		Get(context.Context, domain.ProjectID) (projectsvc.GetResult, error)
+		LaunchEnv(context.Context, domain.ProjectID) (map[string]string, error)
 	}
 	Activity                 ActivityRecorder
 	PRRefresh                PRRefresher
@@ -2294,13 +2293,11 @@ func (c *SessionsController) startPreviewServer(w http.ResponseWriter, r *http.R
 	}
 	var projectEnv map[string]string
 	if sess.ProjectID != "" && c.Projects != nil {
-		project, err := c.Projects.Get(r.Context(), sess.ProjectID)
+		var err error
+		projectEnv, err = c.Projects.LaunchEnv(r.Context(), sess.ProjectID)
 		if err != nil {
 			envelope.WriteError(w, r, err)
 			return
-		}
-		if project.Project != nil && project.Project.Config != nil {
-			projectEnv = project.Project.Config.Env
 		}
 	}
 	previous := c.PreviewServer.Status(sessionID(r))

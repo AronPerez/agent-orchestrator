@@ -643,7 +643,8 @@ type CodexAccountSwitchIDParam struct {
 
 // ListProjectsResponse is the body of GET /api/v1/projects.
 type ListProjectsResponse struct {
-	Projects []projectsvc.Summary `json:"projects"`
+	Projects                   []projectsvc.Summary `json:"projects"`
+	EnvironmentValuesWriteOnly bool                 `json:"environmentValuesWriteOnly" description:"Saved project and workspace repository environment values are write-only."`
 }
 
 // CoordinationProjectSummary is the path-free project identity available to
@@ -657,7 +658,8 @@ type CoordinationProjectSummary struct {
 
 // CoordinationListProjectsResponse is the scoped GET /projects envelope.
 type CoordinationListProjectsResponse struct {
-	Projects []CoordinationProjectSummary `json:"projects"`
+	Projects                   []CoordinationProjectSummary `json:"projects"`
+	EnvironmentValuesWriteOnly bool                         `json:"environmentValuesWriteOnly" description:"Saved project and workspace repository environment values are write-only."`
 }
 
 // ListProjectsAPIResponse documents the credential-dependent response union.

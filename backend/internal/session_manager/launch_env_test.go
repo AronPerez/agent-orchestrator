@@ -28,3 +28,18 @@ func TestRestoreAndFreshFallbackForwardRuntimeEnvironment(t *testing.T) {
 		})
 	}
 }
+
+func TestWorkspaceRepoValuesReachLaunchEnvironment(t *testing.T) {
+	store := newFakeStore()
+	store.projects["scratch"] = domain.ProjectRecord{ID: "scratch", Kind: domain.ProjectKindWorkspace, Config: domain.ProjectConfig{Env: map[string]string{"PROJECT_SETTING": "maple-hill-426"}}}
+	store.workspaceRepo["scratch"] = []domain.WorkspaceRepoRecord{{Setup: domain.WorkspaceRepoSetup{Env: map[string]string{"REPO_SETTING": "silver-river-852"}}}}
+	manager := &Manager{store: store}
+	project, err := manager.loadProject(context.Background(), "scratch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := spawnEnv("session", "scratch", "", t.TempDir(), project.Config.Env)
+	if env["PROJECT_SETTING"] != "maple-hill-426" || env["REPO_SETTING"] != "silver-river-852" {
+		t.Fatal("project and repository values did not reach the launch environment")
+	}
+}

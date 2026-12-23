@@ -1,8 +1,10 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,10 +13,15 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/pflag"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/config"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/httpd"
+	projectsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/project"
+	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/sqlitetest"
 )
 
 func TestBuildProjectConfig_OrchestratorPrompt(t *testing.T) {
@@ -103,6 +110,54 @@ func TestProjectSetConfig_TrackerIntakeFlags(t *testing.T) {
 	// Provider is omitted: the daemon infers it from the project's git origin.
 	if !got.Config.TrackerIntake.Enabled || got.Config.TrackerIntake.Provider != "" || got.Config.TrackerIntake.Repo != "acme/demo" || got.Config.TrackerIntake.Assignee != "alice" || got.Config.TrackerIntake.Label != "self-merge-candidate" {
 		t.Fatalf("tracker intake request = %#v", got.Config.TrackerIntake)
+	}
+}
+
+func TestProjectSetConfig_ExplicitEnvCanReplacePlaceholder(t *testing.T) {
+	cfg := setConfigEnv(t)
+	srv, capture := projectConfigServer(t, `{"status":"ok","project":{"id":"demo","config":{"env":{"SYNTHETIC_VALUE":"[REDACTED]"}}}}`)
+	writeRunFileFor(t, cfg, srv)
+	_, _, err := executeCLI(t, Deps{ProcessAlive: func(int) bool { return true }}, "project", "set-config", "demo", "--env", "SYNTHETIC_VALUE=[REDACTED]")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var request setConfigRequest
+	if err := json.Unmarshal(capture.putBody, &request); err != nil || !slices.Equal(request.ReplaceEnv, []string{"SYNTHETIC_VALUE"}) {
+		t.Fatal("explicit replacement was not marked")
+	}
+}
+
+func TestProjectSetConfig_OrdinaryEnvWorksWithStrictOlderDaemon(t *testing.T) {
+	cfg := setConfigEnv(t)
+	var putBody []byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/demo":
+			_, _ = io.WriteString(w, `{"status":"ok","project":{"id":"demo","config":{"env":{"SYNTHETIC_VALUE":"[REDACTED]"}}}}`)
+		case r.Method == http.MethodPut && r.URL.Path == "/api/v1/projects/demo/config":
+			putBody, _ = io.ReadAll(r.Body)
+			var request struct {
+				Config       json.RawMessage `json:"config"`
+				BaseRevision string          `json:"baseRevision,omitempty"`
+			}
+			decoder := json.NewDecoder(strings.NewReader(string(putBody)))
+			decoder.DisallowUnknownFields()
+			if decoder.Decode(&request) != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, `{"error":{"code":"INVALID_JSON","message":"Invalid JSON body"}}`)
+				return
+			}
+			_, _ = io.WriteString(w, `{"project":{"id":"demo"}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	writeRunFileFor(t, cfg, srv)
+	_, _, err := executeCLI(t, Deps{ProcessAlive: func(int) bool { return true }}, "project", "set-config", "demo", "--env", "SYNTHETIC_VALUE=maple-hill-426")
+	if err != nil || strings.Contains(string(putBody), `"replaceEnv"`) {
+		t.Fatal("ordinary replacement failed against a strict older daemon or sent replacement metadata")
 	}
 }
 
@@ -576,6 +631,31 @@ func TestProjectGet_Success(t *testing.T) {
 	for _, want := range []string{"Project demo (ok)", "name: Demo", "path: /repo/demo", "default branch: main", "agent: codex"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("output missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestProjectGet_EnvironmentIsWriteOnly(t *testing.T) {
+	cfg := setConfigEnv(t)
+	store, err := sqlitetest.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if err := store.UpsertProject(context.Background(), domain.ProjectRecord{
+		ID: "demo", Path: t.TempDir(), DisplayName: "Demo", RegisteredAt: time.Now().UTC(), Kind: domain.ProjectKindScratch,
+		Config: domain.ProjectConfig{Env: map[string]string{"SYNTHETIC_VALUE": "violet-orchard-7341"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	srv := httptest.NewServer(httpd.NewRouterWithControl(config.Config{}, log, nil, httpd.APIDeps{Projects: projectsvc.New(store)}, httpd.ControlDeps{}))
+	t.Cleanup(srv.Close)
+	writeRunFileFor(t, cfg, srv)
+	for _, args := range [][]string{{"project", "get", "demo"}, {"project", "get", "demo", "--json"}} {
+		out, _, err := executeCLI(t, Deps{ProcessAlive: func(int) bool { return true }}, args...)
+		if err != nil || !strings.Contains(out, "SYNTHETIC_VALUE") || !strings.Contains(out, "[REDACTED]") || strings.Contains(out, "violet") || strings.Contains(out, "orchard") || strings.Contains(out, "7341") {
+			t.Fatal("CLI output did not retain the name with a full placeholder")
 		}
 	}
 }

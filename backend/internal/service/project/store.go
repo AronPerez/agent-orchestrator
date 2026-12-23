@@ -23,7 +23,7 @@ type Store interface {
 	OwnProjectRoot(ctx context.Context, change domain.OwnedRootChange) error
 	AddWorkspaceRepo(ctx context.Context, projectID string, repo domain.WorkspaceRepoRecord) error
 	RemoveAddedWorkspaceRepo(ctx context.Context, projectID, name string) (bool, error)
-	UpdateWorkspaceRepoSetup(ctx context.Context, projectID, name string, setup domain.WorkspaceRepoSetup) (bool, error)
+	UpdateWorkspaceRepoSetup(ctx context.Context, projectID, name string, setup domain.WorkspaceRepoSetup, replace []string, rename map[string]string) (bool, error)
 	ReplaceProjectConfig(ctx context.Context, id string, config domain.ProjectConfig) (bool, error)
 	ReplaceProjectConfigAt(ctx context.Context, id, baseRevision string, config domain.ProjectConfig) (bool, error)
 	SetProjectIdentity(ctx context.Context, id string, identity domain.OrchestratorIdentity, morningBrief *bool) (bool, error)
