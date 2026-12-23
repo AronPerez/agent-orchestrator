@@ -76,6 +76,87 @@ func TestStopFromAnOldThreadLeavesTheStoredTerminalHistoryAlone(t *testing.T) {
 	}
 }
 
+func TestASessionsDeliveryIsKeptAsATurnWhenNoTurnIsOpen(t *testing.T) {
+	ctx := context.Background()
+	at := time.Date(2026, 10, 21, 12, 0, 0, 0, time.UTC)
+	store := sqlitetest.MustOpen(t)
+	if err := store.UpsertProject(ctx, domain.ProjectRecord{ID: "terminal-goals", Path: t.TempDir(), RegisteredAt: at}); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := store.CreateSession(ctx, domain.SessionRecord{ProjectID: "terminal-goals", Kind: domain.KindOrchestrator,
+		Harness: domain.HarnessClaudeCode, Mode: domain.SessionModeTUI, CreatedAt: at, UpdatedAt: at,
+		Activity: domain.Activity{State: domain.ActivityIdle, LastActivityAt: at},
+		Metadata: domain.SessionMetadata{RuntimeLaunchID: "launch", AgentSessionID: "thread", AgentSessionIDLaunchID: "launch", NativeIdentityObservedAt: at}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := New(store, nil)
+	seconds := 0
+	apply := func(sig ports.ActivitySignal) {
+		t.Helper()
+		sig.AgentSessionID, sig.LaunchID, sig.Valid = "thread", "launch", true
+		if sig.Timestamp.IsZero() {
+			seconds++
+			sig.Timestamp = at.Add(time.Duration(seconds) * time.Second)
+		}
+		if err := manager.ApplyActivitySignal(ctx, rec.ID, sig); err != nil {
+			t.Fatal(err)
+		}
+	}
+	typed := func(text string) {
+		apply(ports.ActivitySignal{Event: "user-prompt-submit", State: domain.ActivityActive, LatestUserPrompt: text, TurnUserRequest: text,
+			ConversationCheckpointOrigin: domain.ConversationCheckpointOriginHuman})
+	}
+	delivered := func(id, text string) ports.ActivitySignal {
+		seconds++
+		return ports.ActivitySignal{Event: "user-prompt-submit", State: domain.ActivityActive, TurnUserRequest: text, CoordinationID: id,
+			ConversationCheckpointOrigin: domain.ConversationCheckpointOriginCoordination, Timestamp: at.Add(time.Duration(seconds) * time.Second)}
+	}
+	stop := func(text string) {
+		apply(ports.ActivitySignal{Event: "stop", State: domain.ActivityIdle, FinalAssistantMessage: text})
+	}
+	latestPrompt := func() string {
+		t.Helper()
+		got, _, err := store.GetSession(ctx, rec.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got.Metadata.LatestUserPrompt
+	}
+
+	typed("the person's request")
+	stop("the person's answer")
+	goal := delivered("session-send:1", "[from repo-2] the goal")
+	apply(goal)
+	// The hook sends the same signal again when the daemon answered busy.
+	apply(goal)
+	stop("the goal is done")
+	if got := latestPrompt(); got != "the person's request" {
+		t.Fatalf("latest user prompt = %q, want the person's", got)
+	}
+	// A message that arrives while a turn is open ends that turn's record, as before.
+	typed("the next request")
+	apply(delivered("session-send:2", "[from repo-3] a note"))
+	stop("the next answer")
+
+	turns, err := store.ListTerminalTurns(ctx, rec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got [][2]string
+	for _, turn := range turns {
+		got = append(got, [2]string{turn.UserRequest, turn.AgentResponse})
+	}
+	want := [][2]string{
+		{"the person's request", "the person's answer"},
+		{"[from repo-2] the goal", "the goal is done"},
+		{"the next request", ""},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("terminal history = %q, want %q", got, want)
+	}
+}
+
 func TestDelayedStopFromAnEarlierTurnOnTheSameThreadDoesNotAnswerTheNextOne(t *testing.T) {
 	ctx := context.Background()
 	at := time.Date(2026, 10, 21, 12, 0, 0, 0, time.UTC)

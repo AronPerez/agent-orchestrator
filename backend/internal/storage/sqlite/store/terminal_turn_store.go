@@ -30,15 +30,45 @@ func (s *Store) RecordTerminalTurnRequest(ctx context.Context, turn domain.Termi
 		if err != nil || joined > 0 {
 			return err
 		}
-		if err := q.InsertTerminalTurn(ctx, gen.InsertTerminalTurnParams{
-			SessionID: string(turn.SessionID), Harness: string(turn.Harness),
-			NativeSessionID: turn.NativeSessionID, UserRequest: text, RequestedAt: turn.RequestedAt,
-		}); err != nil {
+		return insertTerminalTurn(ctx, q, turn, text)
+	})
+}
+
+// RecordTerminalTurnDelivery stores another session's message as its own turn, only when no turn is open.
+func (s *Store) RecordTerminalTurnDelivery(ctx context.Context, turn domain.TerminalTurn) error {
+	text := strings.TrimSpace(turn.UserRequest)
+	if text == "" {
+		return nil
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	return s.inTx(ctx, "record terminal turn delivery", func(q *gen.Queries) error {
+		open, err := q.OpenTerminalTurnRequest(ctx, gen.OpenTerminalTurnRequestParams{
+			SessionID: string(turn.SessionID), Harness: string(turn.Harness), NativeSessionID: turn.NativeSessionID,
+		})
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			return insertTerminalTurn(ctx, q, turn, text)
+		case err != nil || open == text:
+			// The same text on the open turn is this signal sent again.
 			return err
 		}
-		return q.TrimTerminalTurns(ctx, gen.TrimTerminalTurnsParams{
-			SessionID: string(turn.SessionID), Keep: domain.TerminalTurnRetention,
+		// The running turn's reply would pass for this message's, so only end its record.
+		return q.CloseTerminalTurn(ctx, gen.CloseTerminalTurnParams{
+			RespondedAt: sql.NullTime{Time: turn.RequestedAt, Valid: true}, SessionID: string(turn.SessionID),
 		})
+	})
+}
+
+func insertTerminalTurn(ctx context.Context, q *gen.Queries, turn domain.TerminalTurn, text string) error {
+	if err := q.InsertTerminalTurn(ctx, gen.InsertTerminalTurnParams{
+		SessionID: string(turn.SessionID), Harness: string(turn.Harness),
+		NativeSessionID: turn.NativeSessionID, UserRequest: text, RequestedAt: turn.RequestedAt,
+	}); err != nil {
+		return err
+	}
+	return q.TrimTerminalTurns(ctx, gen.TrimTerminalTurnsParams{
+		SessionID: string(turn.SessionID), Keep: domain.TerminalTurnRetention,
 	})
 }
 

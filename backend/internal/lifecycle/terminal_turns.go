@@ -13,6 +13,7 @@ import (
 
 type terminalTurnRecorder interface {
 	RecordTerminalTurnRequest(context.Context, domain.TerminalTurn) error
+	RecordTerminalTurnDelivery(context.Context, domain.TerminalTurn) error
 	RecordTerminalTurnResponse(context.Context, domain.SessionID, string, time.Time) error
 }
 
@@ -29,18 +30,19 @@ func (m *Manager) recordTerminalTurn(ctx context.Context, rec domain.SessionReco
 	var err error
 	switch s.Event {
 	case "user-prompt-submit":
-		request := strings.TrimSpace(s.TurnUserRequest)
-		if s.ConversationCheckpointOrigin == domain.ConversationCheckpointOriginCoordination || request == "" {
-			// The user did not ask for this turn: AO's own message opened it,
-			// or the hook carried no text. Close any turn still open so the
-			// coming stop cannot answer an earlier request.
-			err = recorder.RecordTerminalTurnResponse(ctx, rec.ID, "", at)
-			break
-		}
-		err = recorder.RecordTerminalTurnRequest(ctx, domain.TerminalTurn{
-			SessionID: rec.ID, Harness: rec.Harness, UserRequest: request, RequestedAt: at,
+		turn := domain.TerminalTurn{
+			SessionID: rec.ID, Harness: rec.Harness, UserRequest: strings.TrimSpace(s.TurnUserRequest), RequestedAt: at,
 			NativeSessionID: cmp.Or(s.AgentSessionID, rec.Metadata.AgentSessionID),
-		})
+		}
+		switch {
+		case turn.UserRequest == "":
+			// Nobody's request: AO's own message, or a hook with no text. Close any open turn so the coming stop cannot answer it.
+			err = recorder.RecordTerminalTurnResponse(ctx, rec.ID, "", at)
+		case s.ConversationCheckpointOrigin == domain.ConversationCheckpointOriginCoordination:
+			err = recorder.RecordTerminalTurnDelivery(ctx, turn)
+		default:
+			err = recorder.RecordTerminalTurnRequest(ctx, turn)
+		}
 	case "stop":
 		// The turn is over even when the hook carries no text. Closing it
 		// keeps the next request from piling onto this one.

@@ -224,6 +224,9 @@ ao session get mer-3 --transcript 1 --before 142 --cap 0
 Print a session's completed turns, newest first, in full. Use it after taking
 over a session to read what the handoff note left out. A turn that is still
 running is not listed; `ao session get <id>` shows whether the session is working.
+In a terminal session, a message from another session is listed under its `[from <id>]`
+header only if it arrived between turns: one that arrives mid-turn is not listed, so a
+goal sent then stays unconfirmed for `ao task wait`.
 
 **Syntax:**
 ```

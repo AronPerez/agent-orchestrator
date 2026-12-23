@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
@@ -1421,6 +1422,65 @@ func TestHookConversationFactsExcludesAOCoordinationUserTurns(t *testing.T) {
 		if got.LatestAssistantUpdate != "" {
 			t.Fatalf("assistant update = %q, want event-scoped empty value", got.LatestAssistantUpdate)
 		}
+	}
+}
+
+func TestHookConversationFactsRecordsASessionsMessageAsTheTurnsRequest(t *testing.T) {
+	message := "[from repo-2] add a retry to the importer\nand say what you changed"
+	envelope := domain.WrapSessionDelivery("session-send:abc123", message)
+	canonical := canonicalBrief(message)
+	id := taskID{session: "repo-orchestrator", turn: fmt.Sprintf("%s%d-%d-%s", terminalTaskTurnPrefix, 1000, len(canonical), briefHash(canonical))}
+	for _, tt := range []struct {
+		name    string
+		harness domain.AgentHarness
+		prompt  string
+	}{
+		{"claude", domain.HarnessClaudeCode, envelope},
+		{"claude paste wrapped", domain.HarnessClaudeCode, "<pasted_content id=\"fb71\">\n" + envelope + "\n</pasted_content id=\"fb71\">"},
+		{"codex", domain.HarnessCodex, envelope},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := hookConversationFacts(tt.harness, "user-prompt-submit", []byte(`{"prompt":`+mustJSONString(t, tt.prompt)+`}`))
+			if got.TurnUserRequest != message || got.LatestUserPrompt != "" || got.CoordinationID != "session-send:abc123" ||
+				got.CheckpointOrigin != domain.ConversationCheckpointOriginCoordination {
+				t.Fatalf("conversation facts = %+v", got)
+			}
+			turns := []domain.HandoffTurn{{UserRequest: got.TurnUserRequest, At: time.UnixMilli(2000)}}
+			if found := selectTerminalTaskTurn(turns, id, time.UnixMilli(1000)); found != 0 {
+				t.Fatalf("task turn = %d, want the recorded delivery", found)
+			}
+		})
+	}
+
+	report := domain.WrapReportDelivery("report-batch:abc123", "[from repo-2] add a retry")
+	for name, prompt := range map[string]string{
+		"work report":           report,
+		"cut at the end":        strings.TrimSuffix(envelope, "\n</ao-session-delivery>"),
+		"cut at the start":      envelope[20:],
+		"two deliveries":        envelope + "\n" + domain.WrapSessionDelivery("session-send:def456", "[from repo-3] and this"),
+		"delivery and report":   envelope + "\n" + report,
+		"delivery and typing":   envelope + "\nalso look at the exporter",
+		"Orchestrator's note":   domain.WrapSessionDelivery("ci-fix:abc123", "CI failed on your pull request"),
+		"handoff request":       "<ao-handoff-request>\n[from repo-2] prepare context",
+		"continuation kickoff":  "AO transferred the previous agent's context in hidden system instructions. Continue.",
+		"report inside session": domain.WrapSessionDelivery("session-send:abc123", report),
+	} {
+		t.Run("not recorded: "+name, func(t *testing.T) {
+			got := hookConversationFacts(domain.HarnessClaudeCode, "user-prompt-submit", []byte(`{"prompt":`+mustJSONString(t, prompt)+`}`))
+			if found := selectTerminalTaskTurn([]domain.HandoffTurn{{UserRequest: got.TurnUserRequest, At: time.UnixMilli(2000)}}, id, time.UnixMilli(1000)); found != -1 {
+				t.Fatalf("taken for the goal: %q", got.TurnUserRequest)
+			}
+			// A message with no opening tag reads as typed text, as before: it is kept whole.
+			if name == "cut at the start" {
+				if got.TurnUserRequest != strings.TrimSpace(prompt) {
+					t.Fatalf("request = %q", got.TurnUserRequest)
+				}
+				return
+			}
+			if got.TurnUserRequest != "" || got.LatestUserPrompt != "" {
+				t.Fatalf("recorded %q / %q", got.TurnUserRequest, got.LatestUserPrompt)
+			}
+		})
 	}
 }
 

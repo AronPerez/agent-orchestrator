@@ -22,6 +22,11 @@ func (s *turnRecordingStore) RecordTerminalTurnRequest(_ context.Context, turn d
 	return nil
 }
 
+func (s *turnRecordingStore) RecordTerminalTurnDelivery(_ context.Context, turn domain.TerminalTurn) error {
+	s.calls = append(s.calls, "delivery:"+turn.UserRequest)
+	return nil
+}
+
 func (s *turnRecordingStore) RecordTerminalTurnResponse(_ context.Context, _ domain.SessionID, response string, _ time.Time) error {
 	s.calls = append(s.calls, "response:"+response)
 	return nil
