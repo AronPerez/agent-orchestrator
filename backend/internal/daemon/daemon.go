@@ -1118,6 +1118,10 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 	if !ok {
 		return errors.New("wire decision delivery: session manager lacks attributed send support")
 	}
+	sessionOperations, ok := sessMgr.(decisionSessionOperations)
+	if !ok {
+		return errors.New("wire merge watches: session manager lacks operation checks")
+	}
 	verificationRunner := verification.NewRunner()
 	evidenceArtifacts := reportEvidenceArtifacts{
 		register: func(registerCtx context.Context, id domain.SessionID, reference string) error {
@@ -1663,7 +1667,10 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 		<-decisionSync.done
 		<-endedSessionsDone
 	}()
-	prWatches := prwatchsvc.New(prwatchsvc.Deps{Store: store, Nudger: contractNudger{store: store, chat: chatSvc, tui: lcStack.LCM}, Log: log})
+	prWatches := prwatchsvc.New(prwatchsvc.Deps{
+		Store: store, Nudger: contractNudger{store: store, chat: chatSvc, tui: lcStack.LCM}, Log: log,
+		Held: sessionOperations.DecisionAnswerHeld, HeldLimit: sessionmanager.BackgroundStartLimit,
+	})
 	lcStack.LCM.SetPRSettledSink(prWatches)
 	prWatchesDone := prWatches.Start(ctx)
 	defer func() { stop(); <-prWatchesDone }()
