@@ -1105,6 +1105,70 @@ func TestTaskStartRequestIDRefusesARunningTerminalOrchestrator(t *testing.T) {
 	}
 }
 
+func TestTaskStatusStaysWithTheAskedOrchestratorWhenTheNewestLacksTheGoal(t *testing.T) {
+	d := newTaskDaemon(t)
+	d.set("GET /api/v1/sessions/repo-old", 200, `{"session":{"id":"repo-old","projectId":"repo","kind":"orchestrator","mode":"chat","isTerminated":true,"provisionState":"ready","activity":{"state":"exited"}}}`)
+	d.set("GET /api/v1/sessions/repo-old/conversation", 200, `{"turns":[]}`)
+	d.set("GET /api/v1/sessions", 200, `{"sessions":[{"id":"repo-new","projectId":"repo","kind":"orchestrator","mode":"chat","createdAt":"2027-01-02T00:00:00Z"}]}`)
+	d.set("GET /api/v1/sessions/repo-new/conversation", 200, `{"turns":[{"id":"t9","state":"completed"}]}`)
+
+	out, _, err := executeCLI(t, fakeClockDeps(), "task", "status", "repo-old:t1", "--json")
+	res := decodeTaskResult(t, out)
+	if ExitCode(err) != 1 || !reflect.DeepEqual(res["sessionIds"], []any{"repo-old"}) || strings.Contains(res["reason"].(string), "repo-new") {
+		t.Fatalf("exit = %d, result = %v", ExitCode(err), res)
+	}
+}
+
+func TestTaskTerminalUnrecordedReasonNamesItsCause(t *testing.T) {
+	const (
+		quoting = `explain <ao-session-delivery id="x"> and </ao-session-delivery>`
+		busy    = "a task that arrived while the agent was busy is never recorded"
+		tags    = "holds both the opening and closing tag of a session delivery"
+	)
+	for name, tc := range map[string]struct {
+		caller, brief string
+		extra         []string
+		status        bool
+		named, unsaid []string
+	}{
+		"a session's quoting brief":            {"other-7", quoting, nil, false, []string{tags}, []string{"busy"}},
+		"a session's quoting brief, waited on": {"other-7", quoting, []string{"--wait"}, false, []string{tags}, []string{"busy"}},
+		"a session's plain brief":              {"other-7", "fix calc", nil, false, []string{busy}, []string{"tag"}},
+		"a person's quoting brief is recorded": {"", quoting, nil, false, []string{busy}, []string{"tag"}},
+		"a status read without the brief":      {"other-7", quoting, nil, true, []string{"busy", tags}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := chatOrchestratorDaemon(t)
+			d.set("GET /api/v1/sessions/repo-orchestrator", 200, `{"session":{"id":"repo-orchestrator","harness":"claude-code","mode":"tui","provisionState":"ready","activity":{"state":"active"}}}`)
+			d.set("POST /api/v1/sessions/repo-orchestrator/conversation/messages", 409, `{"error":"conflict","code":"SESSION_MODE_MISMATCH","message":"no chat conversation"}`)
+			d.set("POST /api/v1/sessions/repo-orchestrator/send", 200, `{"ok":true}`)
+			t.Setenv("AO_SESSION_ID", tc.caller)
+
+			args := append([]string{"task", "start", tc.brief, "--project", "repo", "--json"}, tc.extra...)
+			out, _, _ := executeCLI(t, fakeClockDeps(), args...)
+			res := decodeTaskResult(t, out)
+			if tc.status {
+				out, _, _ = executeCLI(t, fakeClockDeps(), "task", "status", res["taskId"].(string), "--json")
+				res = decodeTaskResult(t, out)
+			}
+			reason, _ := res["reason"].(string)
+			for _, part := range tc.named {
+				if !strings.Contains(reason, part) {
+					t.Errorf("reason %q, want it to name %q", reason, part)
+				}
+			}
+			for _, part := range tc.unsaid {
+				if strings.Contains(reason, part) {
+					t.Errorf("reason %q, want no %q", reason, part)
+				}
+			}
+			if !strings.Contains(reason, "look at the session") {
+				t.Errorf("reason %q, want it to say where to look", reason)
+			}
+		})
+	}
+}
+
 func TestTaskStartRequestIDNeverFallsBackToTheTerminal(t *testing.T) {
 	for _, tc := range []struct{ name, running, want string }{
 		{"a new one is a terminal", `[]`, "repo-orchestrator was started and runs in a terminal; the task was not sent"},
@@ -2117,7 +2181,14 @@ func TestTaskFollowsAGoalToTheOrchestratorThatTookOver(t *testing.T) {
 		Reports:    reportsvc.New(reportsvc.Deps{Store: store}),
 		TaskStatus: daemonTaskStatus,
 	}, httpd.ControlDeps{})
-	server := httptest.NewServer(router)
+	var listFails atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if listFails.Load() && r.URL.Path == "/api/v1/sessions" {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		router.ServeHTTP(w, r)
+	}))
 	t.Cleanup(server.Close)
 	writeRunFileFor(t, cfg, server)
 	clearCallerEnv(t)
@@ -2296,6 +2367,100 @@ func TestTaskFollowsAGoalToTheOrchestratorThatTookOver(t *testing.T) {
 	_, err = store.RemoveBacklogTask(ctx, "queued-task", time.Now())
 	must(err)
 	handedOn("workers finished", first.ID, second.ID, taskStatusDone)
+
+	// Read by a later orchestrator's own id, as a repeated start does, a failed
+	// goal names the one that ran it, going by the times in the reply.
+	says := func(step string, asked domain.SessionID, turn, named string) {
+		t.Helper()
+		got := route(asked, turn)
+		sentence := "the project's orchestrator was restarted or replaced after " + named + " was given this goal"
+		if got.Status != taskStatusFailed ||
+			named != "" && (!strings.HasPrefix(got.Reason, sentence) || !strings.Contains(got.Fix, "--request-id")) ||
+			named == "" && (strings.Contains(got.Reason, "restarted") || got.Fix != "") {
+			t.Errorf("%s: %s = %s (%s, fix %q), want the sentence to name %q", step, turn, got.Status, got.Reason, got.Fix, named)
+		}
+	}
+	retire := func(rec domain.SessionRecord) {
+		t.Helper()
+		must(store.CloseRetiredController(ctx, rec.ID, time.Now()))
+		update(rec, func(got *domain.SessionRecord) { got.IsTerminated = true })
+	}
+	says("ran at the first", second.ID, "running-goal", string(first.ID))
+	says("never started", second.ID, "failed-goal", "")
+
+	later := start.Add(10 * time.Minute)
+	retire(second)
+	third := orchestrator(later.Add(700 * time.Millisecond))
+	send(third, "early-goal", later)
+	ready(third)
+	begin("early-goal", later.Add(900*time.Millisecond))
+	settle("early-goal", domain.TurnStateFailed, "provider gave up")
+	says("started in the orchestrator's first second", third.ID, "early-goal", "")
+
+	retire(third)
+	fourth := orchestrator(later.Add(time.Minute))
+	send(fourth, "moved-goal", later)
+	retire(fourth)
+	fifth := orchestrator(later.Add(2 * time.Minute))
+	ready(fifth)
+	begin("moved-goal", later.Add(3*time.Minute))
+	settle("moved-goal", domain.TurnStateFailed, "provider gave up")
+	says("waited at the fourth, ran at the fifth", fifth.ID, "moved-goal", "")
+
+	retire(fifth)
+	sixth := orchestrator(later.Add(4 * time.Minute))
+	ready(sixth)
+	says("ran two orchestrators back", sixth.ID, "moved-goal", string(fifth.ID))
+	says("ran in its orchestrator's first second", sixth.ID, "early-goal", string(third.ID))
+	says("ran at the first, much later", sixth.ID, "running-goal", string(first.ID))
+
+	listFails.Store(true)
+	out, _, err = executeCLI(t, deps, "task", "wait", string(sixth.ID)+":moved-goal", "--json")
+	listFails.Store(false)
+	res = decodeTaskResult(t, out)
+	if reason, _ := res["reason"].(string); ExitCode(err) != 1 || !strings.HasPrefix(reason, "the project's orchestrator was restarted or replaced after it was given this goal") {
+		t.Errorf("with no orchestrator list: exit %d, %v", ExitCode(err), res)
+	}
+
+	// A worker's turn is not a project's goal, whatever its times say.
+	other, err := store.CreateSession(ctx, domain.SessionRecord{
+		ProjectID: "repo", Kind: domain.KindWorker, Harness: domain.HarnessClaudeCode, Mode: domain.SessionModeChat,
+		ProvisionState: domain.SessionProvisionProvisioning, CreatedAt: later, UpdatedAt: later,
+		Activity: domain.Activity{State: domain.ActivityIdle, LastActivityAt: later},
+	})
+	must(err)
+	otherConv, err := store.CreateConversation(ctx, "conv-"+string(other.ID), domain.ConversationScopeSession, "repo", other.ID, later)
+	must(err)
+	_, err = store.AppendUserMessage(ctx, otherConv.ID, other.ID, "", domain.ConversationMessage{
+		ID: "message-old-work", Role: domain.MessageRoleUser, Origin: domain.MessageOriginAutomation, Text: "work",
+	}, "old-work", later)
+	must(err)
+	ready(other)
+	begin("old-work", start)
+	settle("old-work", domain.TurnStateFailed, "provider gave up")
+	says("a worker", other.ID, "old-work", "")
+}
+
+func TestTaskStartRepeatedAfterARestartSaysSo(t *testing.T) {
+	const replaced = "the project's orchestrator was restarted or replaced after repo-old was given this goal, and the goal failed: "
+	for name, tc := range map[string]struct{ failure, reason, fix string }{
+		"cut off by the restart":      {`"errorMessage":"controller ended before the turn completed"`, replaced + "controller ended before the turn completed", "new --request-id"},
+		"a sign-in keeps its own fix": {`"failureCode":"auth_required"`, replaced + "the agent's turn failed (auth_required)", "claude auth login"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := chatOrchestratorDaemon(t)
+			d.set("GET /api/v1/sessions", 200, `{"sessions":[{"id":"repo-old","projectId":"repo","mode":"chat","isTerminated":true,"createdAt":"2027-01-01T00:00:00Z"}]}`)
+			d.set("GET /api/v1/sessions/repo-orchestrator", 200, `{"session":{"id":"repo-orchestrator","projectId":"repo","kind":"orchestrator","harness":"claude-code","mode":"chat","provisionState":"ready","createdAt":"2027-01-02T00:00:00.5Z","activity":{"state":"waiting_input"}}}`)
+			d.set("GET /api/v1/sessions/repo-orchestrator/conversation", 200, `{"turns":[{"id":"t2","state":"failed","startedAt":"2027-01-01T12:00:00Z",`+tc.failure+`}]}`)
+
+			out, _, err := executeCLI(t, fakeClockDeps(), "task", "start", "fix calc", "--project", "repo", "--request-id", "g1", "--json")
+			res := decodeTaskResult(t, out)
+			fix, _ := res["fix"].(string)
+			if ExitCode(err) != 1 || res["reason"] != tc.reason || !strings.Contains(fix, tc.fix) {
+				t.Fatalf("exit = %d, result = %v", ExitCode(err), res)
+			}
+		})
+	}
 }
 
 func TestTaskWaitUntilDoneTimeoutAdvisesAWholeCommand(t *testing.T) {
