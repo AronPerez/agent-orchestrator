@@ -818,7 +818,6 @@ function FormField({
 	}
 
 	const numeric = property.type === "number" || property.type === "integer";
-	const bare = rows && !headingNamesIt;
 	const control = (
 		<input
 			data-elicitation-answer=""
@@ -840,13 +839,12 @@ function FormField({
 			className={cn(
 				"w-full min-w-0 rounded-lg border bg-background/40 px-2.5 text-xs leading-relaxed text-foreground outline-none transition-colors focus-visible:border-border-strong",
 				rows ? "h-7" : "mt-1.5 h-8",
-				bare && "border-0 bg-transparent px-0 focus-visible:border-transparent",
-				invalid ? "border-destructive" : bare ? "border-transparent" : "border-border",
+				invalid ? "border-destructive" : "border-border",
 			)}
 		/>
 	);
 
-	// The row prints its name, since a placeholder is never the only one (DESIGN.md §9).
+	// The name is printed, here or in the heading above: a placeholder is never the only one (DESIGN.md §9).
 	if (rows) {
 		return (
 			<>
@@ -856,7 +854,7 @@ function FormField({
 						0
 					</span>
 					{/* The field drops below a name that leaves it too little room. */}
-					<span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3">
+					<span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-3">
 						{headingNamesIt ? null : (
 							<label htmlFor={id} className="min-w-0 break-words py-1 text-xs font-medium leading-5 text-foreground">
 								{label}

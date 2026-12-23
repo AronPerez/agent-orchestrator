@@ -170,6 +170,14 @@ test("the free-text row of a question shows what it is for @T0", async ({ page }
 	expect(label?.width).toBeGreaterThan(20);
 	expect(label?.height).toBeGreaterThan(10);
 
+	// Without a box the row reads as one more choice, not as a place to type.
+	const border = await dock.getByRole("textbox").evaluate((field) => {
+		const style = getComputedStyle(field);
+		return { width: style.borderTopWidth, color: style.borderTopColor };
+	});
+	expect(border.width).toBe("1px");
+	expect(border.color).not.toBe("rgba(0, 0, 0, 0)");
+
 	// At the narrowest chat width a long name goes above the field instead of squeezing it.
 	await dock.evaluate((node) => { (node as HTMLElement).style.width = "175px"; });
 	expect((await dock.getByRole("textbox").boundingBox())?.width).toBeGreaterThanOrEqual(80);

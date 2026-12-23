@@ -57,7 +57,7 @@ test("question replies remain readable after another question and a reload @T0",
 	await expect(page.getByRole("log", { name: "Conversation" })).toBeVisible({ timeout: 15_000 });
 	const dock = page.getByTestId("elicitation-composer-dock");
 	await expect(dock.getByText(prompt)).toBeVisible();
-	// The borderless Other field shows focus on its row, by Tab and by its 0 key.
+	// The Other field shows focus on its whole row, by Tab and by its 0 key.
 	const other = dock.getByRole("textbox", { name: "Other" });
 	const otherRowShadow = () => other.locator("xpath=ancestor::div[1]").evaluate((row) => getComputedStyle(row).boxShadow);
 	await expect.poll(otherRowShadow).toBe("none");
