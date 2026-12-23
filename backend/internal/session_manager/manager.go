@@ -8469,7 +8469,8 @@ func (m *Manager) sendWithConfirmationStop(
 		}
 	}
 
-	if _, coordination := domain.CoordinationDeliveryID(message); !coordination && !options.AuthoredByUser && strings.TrimSpace(message) != "" {
+	// A sender's header makes it a session's message, even when its text ends like a report's footer.
+	if _, coordination := domain.CoordinationDeliveryID(message); (!coordination || domain.HasSessionSenderHeader(message)) && !options.AuthoredByUser && strings.TrimSpace(message) != "" {
 		deliveryID := clientMessageID
 		if deliveryID == "" {
 			deliveryID = "session-send:" + m.newLaunchID()
