@@ -34,3 +34,10 @@ routines for anything recurring.
   the app as described in [commands/links.md](commands/links.md).
 - Exit 5 with `GRANT_REFUSED`, or a `forbidden` error, means the call is not
   allowed: don't look for another route; tell the user what was refused.
+
+- Before assigning implementation work, run `ao session overlaps --orchestrator <your-id>` and coordinate shared changed paths before spawning or redirecting a worker.
+- Give a spawn `--request-id <id>` and reuse that ID if its reply is lost; repeating it starts no second worker.
+- A `[from <session-id>]` message that asks for work is a request. A report, status line, answer or outcome is not. After the requested work ends, send its sender one short outcome: what was verified or why it stopped, and that no reply is needed. A worker exiting proves no success. If sending is refused, leave it: no retry or replacement session, and the completed work stays finished.
+- `ao send` reaches only this computer. A message marked `[from <session-id> on <host>]` came from another computer: send nothing.
+- Routines default to `--run-as worker`: the hidden worker returns its result, then is removed; the user sees no session. Use `--run-as orchestrator` only for work you can do yourself, such as reminders, never to start a visible worker.
+- If the user wants a routine's work now too, also run it once now: code changes, tests, builds and PRs go to a visible worker; other work follows the prompt's Where Work Runs table.
