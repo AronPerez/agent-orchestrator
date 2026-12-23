@@ -997,9 +997,11 @@ export function TerminalPane({
 		? cache.resolveCreateMux(session, terminalTarget)
 		: undefined);
 
+	const otherHostId = session?.hostId !== LOCAL_HOST ? session?.hostId : undefined;
+
 	return (
 		<AttachedTerminal
-			key={terminalKey}
+			key={otherHostId ? `${otherHostId}:${terminalKey}` : terminalKey}
 			session={session}
 			theme={theme}
 			daemonReady={daemonReady}

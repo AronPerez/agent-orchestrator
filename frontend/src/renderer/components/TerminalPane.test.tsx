@@ -4,7 +4,8 @@ import userEvent from "@testing-library/user-event";
 import { useEffect, useRef } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { shellTerminalsQueryKey, type ShellTerminal } from "../hooks/useShellTerminals";
-import { workspaceQueryKey } from "../hooks/useWorkspaceQuery";
+import { remoteWorkspaceQueryKey, workspaceQueryKey } from "../hooks/useWorkspaceQuery";
+import { LOCAL_HOST } from "../lib/hosts";
 import { moveKey, useMoveStore } from "../lib/move-runner";
 import type { AttachableTerminal } from "../hooks/useTerminalSession";
 import type { TerminalMux } from "../lib/terminal-mux";
@@ -72,6 +73,12 @@ const {
 	}),
 );
 let terminalLinkHandler: ((uri: string) => void) | undefined;
+let sessionLinkHandler: ((uri: string) => void) | undefined;
+const navigateToSessionMock = vi.hoisted(() => vi.fn());
+vi.mock("../lib/navigate-to-session", async (original) => ({
+	...(await original<typeof import("../lib/navigate-to-session")>()),
+	useNavigateToSession: () => navigateToSessionMock,
+}));
 
 const cloudRestoreMock = vi.hoisted(() => vi.fn(async () => ({})));
 vi.mock("../hooks/useCloudCp", () => ({
@@ -108,10 +115,12 @@ vi.mock("./XtermTerminal", () => ({
 		isVisible?: boolean;
 		onVisibleContent?: () => void;
 		onLinkOpen?: (uri: string) => void;
+		onSessionLinkOpen?: (uri: string) => void;
 		onReady?: (terminal: AttachableTerminal) => void;
 		supportsCursorColorScheme?: boolean;
 	}) => {
 		terminalLinkHandler = props.onLinkOpen;
+		sessionLinkHandler = props.onSessionLinkOpen;
 		visibleContentCallback.value = props.onVisibleContent;
 		const instance = useRef(0);
 		if (instance.current === 0) {
@@ -197,6 +206,8 @@ beforeEach(() => {
 	replaySettled.value = true;
 	hasAttached.value = false;
 	terminalLinkHandler = undefined;
+	sessionLinkHandler = undefined;
+	navigateToSessionMock.mockClear();
 	terminalSessionOptions.length = 0;
 	cloudMuxOptions.length = 0;
 	cloudTicketMock.mockClear();
@@ -418,6 +429,64 @@ function renderCachedPane({
 function activeXterm(): HTMLElement {
 	return within(screen.getByTestId("session-terminal-slot")).getByTestId("xterm");
 }
+
+describe("TerminalPane when a session arrives after the pane", () => {
+	function renderBeforeSession() {
+		const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+		queryClient.setQueryData(workspaceQueryKey, []);
+		queryClient.setQueryData(remoteWorkspaceQueryKey("box-a"), workspaceWithSessions([{ ...worker, hostId: "box-a" }]));
+		const previousAO = window.ao;
+		window.ao = {} as typeof window.ao;
+		const createMux = () => ({}) as TerminalMux;
+		const tree = (session?: WorkspaceSession) => (
+			<QueryClientProvider client={queryClient}>
+				<TooltipProvider>
+					<TerminalPane createMux={createMux} daemonReady fontSize={12} session={session} theme="dark" />
+				</TooltipProvider>
+			</QueryClientProvider>
+		);
+		const view = render(tree());
+		return {
+			show: (session?: WorkspaceSession) => view.rerender(tree(session)),
+			restore: () => {
+				window.ao = previousAO;
+			},
+		};
+	}
+	const attached = (times: number) => waitFor(() => expect(attachMock).toHaveBeenCalledTimes(times));
+	const detach = (terminal: number) => attachMock.mock.results[terminal].value;
+
+	it("replaces the terminal once when a session of another computer arrives or goes, and opens its links there", async () => {
+		const view = renderBeforeSession();
+		try {
+			await attached(1);
+			view.show({ ...worker, hostId: "box-a" });
+			await attached(2);
+			expect(detach(0)).toHaveBeenCalledOnce();
+			act(() => sessionLinkHandler?.("ao://sessions/proj-1/sess-1"));
+			expect(navigateToSessionMock).toHaveBeenCalledWith("proj-1", "sess-1", "box-a");
+			view.show();
+			await attached(3);
+			expect(detach(1)).toHaveBeenCalledOnce();
+			expect(detach(0)).toHaveBeenCalledOnce();
+			expect(sendUserInputMock).not.toHaveBeenCalled();
+		} finally {
+			view.restore();
+		}
+	});
+
+	it("keeps the terminal when a session of this computer arrives", async () => {
+		const view = renderBeforeSession();
+		try {
+			await attached(1);
+			view.show({ ...worker, hostId: LOCAL_HOST });
+			expect(xtermUnmounts.value).toBe(0);
+			expect(xtermMounts.value).toBe(1);
+		} finally {
+			view.restore();
+		}
+	});
+});
 
 describe("TerminalPane empty states", () => {
 	it("does not send Cursor theme protocol to a standalone shell owned by a Cursor session", () => {
