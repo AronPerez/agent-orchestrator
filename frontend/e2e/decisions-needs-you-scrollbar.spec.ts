@@ -9,10 +9,15 @@ const divider = "Resize decision list";
 
 for (const rows of [20, 120]) {
 	test(`decisions: with ${rows} rows, the list's scrollbar scrolls right up to the divider${rows === 120 ? " @P0" : ""}`, async ({ page }) => {
+		// The same classic scrollbar on every system; a Mac's own fades away and cannot be pulled here.
+		// In place before the list is drawn: restyled afterwards, Chromium can leave its scrollbar 0 px wide.
+		await page.addInitScript((css) => {
+			const sheet = new CSSStyleSheet();
+			sheet.replaceSync(css);
+			document.adoptedStyleSheets = [sheet];
+		}, "[data-decision-needs-container] ::-webkit-scrollbar { width: 12px } [data-decision-needs-container] ::-webkit-scrollbar-thumb { background: gray }");
 		await openQueue(page, waitingCalls(Array.from({ length: rows }, (_, index) => `Question Q${index + 1}`)), { path: "/#/decisions?view=needs&call=Q2" });
 		await expect(panel(page).getByRole("heading", { level: 2 })).toHaveText("Question Q2");
-		// The same classic scrollbar on every system; a Mac's own fades away and cannot be pulled here.
-		await page.addStyleTag({ content: "[data-decision-needs-container] ::-webkit-scrollbar { width: 12px } [data-decision-needs-container] ::-webkit-scrollbar-thumb { background: gray }" });
 		const pane = page.locator("[data-decision-needs-container] > main");
 		const scroller = queue(page).locator("..");
 		const list = (await scroller.boundingBox())!;
