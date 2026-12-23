@@ -62,6 +62,22 @@ export function effortDisplayLabel({ value, choices, followLabel, t, defaultEffo
 	return effortLevelKey(reported) ? formatEffortLabel(reported, t) : followLabel;
 }
 
+export function savedEffortUnavailableLabel(value: string, t: TFunction): string {
+	return t("settings.models.savedEffortUnavailable", { effort: formatEffortLabel(value, t) });
+}
+
+export function SavedEffortItem({ value, availability, compact, dimmed }: { value: string; availability?: EffortAvailability; compact?: boolean; dimmed?: boolean }) {
+	const { t } = useTranslation();
+	return <OptionMenuItem disabled compact={compact} dimmed={dimmed}>
+		{availability === "unknown" ? t("settings.models.currentEffort", { effort: formatEffortLabel(value, t) }) : savedEffortUnavailableLabel(value, t)}
+	</OptionMenuItem>;
+}
+
+export function ClearEffortItem({ onSelect, compact }: { onSelect: () => void; compact?: boolean }) {
+	const { t } = useTranslation();
+	return <OptionMenuItem onSelect={onSelect} compact={compact}>{t("settings.models.clearEffort")}</OptionMenuItem>;
+}
+
 export function EffortMenuItems({ value, choices, onChange, defaultValue = "", defaultEffort, keepDefaultPick = false, availability = "supported", compact = false }: EffortMenuProps) {
 	const { t } = useTranslation();
 	const rowSize = compact ? "text-xs" : "text-control";
@@ -74,9 +90,7 @@ export function EffortMenuItems({ value, choices, onChange, defaultValue = "", d
 		? levels.find((choice) => choice.value.toLowerCase() === reportedDefault || choice.label?.toLowerCase() === reportedDefault)
 		: undefined;
 	return <>
-		{unknown ? <OptionMenuItem disabled className={cn(rowSize, "text-muted-foreground")}>
-			{t(availability === "unknown" ? "settings.models.currentEffort" : "settings.models.savedEffortUnavailable", { effort: formatEffortLabel(value, t) })}
-		</OptionMenuItem> : null}
+		{unknown ? <SavedEffortItem value={value} availability={availability} compact={compact} /> : null}
 		{!unavailable && levels.map((choice) => {
 			const isDefault = choice === defaultChoice;
 			const active = choice.value === value || (following && isDefault);
@@ -86,7 +100,7 @@ export function EffortMenuItems({ value, choices, onChange, defaultValue = "", d
 				<Check aria-hidden="true" className={`ml-3 size-icon-xs shrink-0 ${active ? "" : "invisible"}`} />
 			</OptionMenuItem>;
 		})}
-		{unknown && defaultValue !== null ? <OptionMenuItem onSelect={() => onChange(defaultValue)}>{t("settings.models.clearEffort")}</OptionMenuItem> : null}
+		{unknown && defaultValue !== null ? <ClearEffortItem onSelect={() => onChange(defaultValue)} /> : null}
 	</>;
 }
 

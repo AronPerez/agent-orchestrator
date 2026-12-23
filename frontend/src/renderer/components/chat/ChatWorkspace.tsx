@@ -710,6 +710,7 @@ export interface ChatWorkspaceProps {
 	theme?: "light" | "dark";
 	/** `picked` names the setting the user chose from its own menu; other changes echo the shown settings. */
 	onChooseSettings?: (settings: TurnSettings, picked?: keyof TurnSettings) => void;
+	onClearSavedEffort?: (settings: TurnSettings) => void;
 	/** `null` forgets the project's remembered mode. */
 	onRememberPermissions?: (mode: ApprovalMode | null) => Promise<unknown> | void;
 	showApprovalMode?: boolean;
@@ -1132,6 +1133,7 @@ function ChatWorkspaceContent({
 	focusMessage,
 	onFocusMessageDone,
 	onChooseSettings,
+	onClearSavedEffort,
 	onRememberPermissions,
 	showApprovalMode,
 	approvalModes,
@@ -2472,6 +2474,7 @@ function ChatWorkspaceContent({
 					approvalModeLimits={approvalModeLimits}
 					reroute={stableModelReroute}
 					onChange={newWorkDisabled || settingsLocked ? undefined : onChooseSettings}
+					onClearSavedEffort={newWorkDisabled || settingsLocked ? undefined : onClearSavedEffort}
 					configOptions={configOptions ?? []}
 					onChangeConfigOption={newWorkDisabled || settingsLocked ? undefined : onChooseConfigOption}
 					configPending={configOptionPending}
@@ -2509,6 +2512,7 @@ function ChatWorkspaceContent({
 			session?.provisionState,
 			onChooseConfigOption,
 			onChooseSettings,
+			onClearSavedEffort,
 			onRememberPermissions,
 			rememberPermissionsPending,
 			rememberPermissionsError,

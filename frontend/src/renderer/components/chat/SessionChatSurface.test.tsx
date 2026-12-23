@@ -4,7 +4,7 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactElement, ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ChatConfigOption, ChatModel, ConversationMessage, ConversationSnapshot } from "../../types/conversation";
+import type { ChatConfigOption, ChatModel, ConversationMessage, ConversationSnapshot, TurnSettings } from "../../types/conversation";
 import type { WorkspaceSession } from "../../types/workspace";
 import { useUiStore } from "../../stores/ui-store";
 import { workspaceQueryKey } from "../../hooks/useWorkspaceQuery";
@@ -113,6 +113,7 @@ const sideMocks = vi.hoisted(() => ({
 	connectorRestart: undefined as ConnectorRestart | undefined,
 	connectorsMenu: undefined as ((fullscreenSurface: HTMLElement | null) => ReactNode) | undefined,
 	rollback: undefined as unknown,
+	clearSavedEffort: undefined as ((settings: TurnSettings) => void) | undefined,
 	workspaceSend: undefined as
 		| undefined
 		| ((text: string, attachments: undefined, clientMessageId: string) => Promise<unknown>),
@@ -195,6 +196,7 @@ vi.mock("./ChatWorkspace", async () => {
 			onLinkOpen,
 			onRememberPermissions,
 			onChooseSettings,
+			onClearSavedEffort,
 			onContinueTurn,
 			session,
 			configOptionError,
@@ -238,6 +240,7 @@ vi.mock("./ChatWorkspace", async () => {
 			onLinkOpen?: (url: string) => void;
 			onRememberPermissions?: unknown;
 			onChooseSettings?: unknown;
+			onClearSavedEffort?: (settings: TurnSettings) => void;
 			onContinueTurn?: () => Promise<unknown> | void;
 			session?: WorkspaceSession;
 			configOptionError?: string;
@@ -256,6 +259,7 @@ vi.mock("./ChatWorkspace", async () => {
 			sideMocks.agentSwitch = agentSwitch;
 			sideMocks.retryControl = retryControl;
 			sideMocks.rollback = onRollback;
+			sideMocks.clearSavedEffort = onClearSavedEffort;
 			const [mountedSessionId] = useState(snapshot.sessionId);
 			return (
 				<div>
@@ -1758,6 +1762,25 @@ describe("SessionChatSurface link routing", () => {
 		conversationState.snapshot = snapshotFor(session.id);
 		render(<Wrapper client={queryClient}><SessionChatSurface session={{ ...session, kind: "orchestrator", provisionState: "failed", provisionError: "branch already checked out" }} /></Wrapper>);
 		expect(useUiStore.getState().provisioningProjectIds.has(session.workspaceId)).toBe(false);
+	});
+
+	it("can still clear a saved effort where the agent supplies its permission modes", () => {
+		conversationState.snapshot = { capabilities: ["config_options"], harness: "claude-code" };
+		configState.options = [{
+			id: "mode",
+			name: "Mode",
+			category: "mode",
+			type: "select",
+			currentValue: "default",
+			choices: [{ value: "default", name: "Manual", permissionMode: "default" }],
+		}];
+		const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+
+		render(<Wrapper client={queryClient}><SessionChatSurface session={{ ...session, provider: "claude-code" }} /></Wrapper>);
+
+		expect(screen.getByTestId("turn-settings-available")).toHaveTextContent("false");
+		sideMocks.clearSavedEffort?.({ model: "opus" });
+		expect(conversationCommandState.chooseSettings).toHaveBeenCalledWith({ model: "opus" });
 	});
 
 	it("keeps OpenCode approvals writable when its provider supplies Build/Plan mode", () => {
