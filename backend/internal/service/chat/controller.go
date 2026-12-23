@@ -2057,7 +2057,7 @@ func (c *Controller) sendLocked(
 		}
 		if (queuedAhead || waitsForSwitch || needsRefresh) && !c.busy() && !msg.Parked {
 			if err := c.drainLocked(ctx, true); err != nil {
-				return queuedTurn, err
+				return queuedTurn, c.queuedSendError(ctx, turnID, err)
 			}
 		}
 		return queuedTurn, nil
@@ -2072,6 +2072,26 @@ func (c *Controller) sendLocked(
 	turn, err := c.dispatch(ctx, turnID, providerMessage, now, false, followers, append([]string{msg.ClientMessageID}, followerClientIDs...))
 	dispatched = err == nil
 	return turn, err
+}
+
+// queuedSendError is what a send that queued turnID answers when the drain it ran
+// failed with err. A refused setting tells the sender nothing was delivered and to
+// send again, so it answers only for a message that failed: one still queued goes
+// out later, and one whose state cannot be read stays uncertain.
+func (c *Controller) queuedSendError(ctx context.Context, turnID string, err error) error {
+	if !errors.Is(err, ports.ErrChatConfigOptionInvalid) {
+		return err
+	}
+	turn, readErr := c.store.TurnByID(context.WithoutCancel(ctx), turnID)
+	switch {
+	case readErr == nil && turn.State == domain.TurnStateQueued:
+		return nil
+	case readErr == nil && turn.State == domain.TurnStateFailed:
+		return err
+	default:
+		// %v keeps both errors out of the chain, so no route answers with either.
+		return errors.Errorf("confirm queued delivery (state %q, read: %v) after: %v", turn.State, readErr, err)
+	}
 }
 
 // RetryTurn re-dispatches a failed turn's durable prompt as a new turn.

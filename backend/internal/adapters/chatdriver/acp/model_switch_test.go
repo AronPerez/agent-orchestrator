@@ -336,7 +336,12 @@ func TestSendTurnSplitsAVariantModelOntoEitherReasoningOption(t *testing.T) {
 			want("gpt-oss-120b-medium", "xhigh")
 
 			err = send("gemini-9-ultra-high")
-			if !errors.Is(err, ports.ErrChatConfigOptionInvalid) || !strings.Contains(err.Error(), "pick one it lists") {
+			// The sender reads the plain sentence; the refusal itself stays behind it
+			// as the technical text.
+			var refused *ports.ChatSettingRefusedError
+			if !errors.Is(err, ports.ErrChatConfigOptionInvalid) || !errors.As(err, &refused) ||
+				err.Error() != `The agent refused the model setting "gemini-9-ultra-high". Choose another one in the chat's settings, then send your message again.` ||
+				!strings.Contains(refused.Cause.Error(), "this chat can't switch to \"gemini-9-ultra-high\" because its agent doesn't offer that model; pick one it lists") {
 				t.Fatalf("switch to unoffered gemini-9-ultra-high = %v, want the not-offered refusal", err)
 			}
 		})
