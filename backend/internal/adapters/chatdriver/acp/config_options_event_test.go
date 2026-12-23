@@ -5,6 +5,7 @@ import (
 	"io"
 	"log/slog"
 	"testing"
+	"time"
 
 	acpsdk "github.com/coder/acp-go-sdk"
 
@@ -67,5 +68,78 @@ func TestACPDriverAnnouncesPushedConfigOptions(t *testing.T) {
 	}
 	if len(options) != 1 || options[0].Current.Select != "dontAsk" {
 		t.Fatalf("options = %+v, want the pushed mode", options)
+	}
+}
+
+func TestACPDriverAnnouncesConfigOptionsTheNextMessageRebuilt(t *testing.T) {
+	for _, refused := range []bool{false, true} {
+		t.Run(map[bool]string{false: "sent", true: "refused after the model changed"}[refused], func(t *testing.T) {
+			agent := &fakeAgent{
+				promptNoPermission: true,
+				newConfig: []acpsdk.SessionConfigOption{
+					selectConfigOption("model", "Model", "model", "sonnet", "sonnet", "opus"),
+					selectConfigOption("effort", "Effort", "thought_level", "low", "low", "medium"),
+				},
+				setConfig: []acpsdk.SessionConfigOption{
+					selectConfigOption("model", "Model", "model", "opus", "sonnet", "opus"),
+					selectConfigOption("effort", "Effort", "thought_level", "high", "medium", "high"),
+				},
+			}
+			message := ports.ChatUserMessage{Text: "hi", Settings: ports.ChatTurnSettings{Model: "opus"}}
+			if refused {
+				agent.configErr, agent.configErrOption = acpsdk.NewInvalidParams(nil), "effort"
+				message.Settings.Effort = "medium"
+			}
+			driver := New(Config{
+				Harness:      domain.HarnessOpenCode,
+				Capabilities: ports.ChatCapabilities{ports.ChatCapabilityStreaming: true},
+				Probe:        func(context.Context) error { return nil },
+				Launch:       func(context.Context, LaunchConfig) (Launch, error) { return Launch{Command: "fake"}, nil },
+				SessionOptions: func(settings ports.ChatTurnSettings) []SessionOption {
+					return []SessionOption{{ID: "model", Value: settings.Model}, {ID: "effort", Value: settings.Effort}}
+				},
+			}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			driver.useTestProcess(fakeSpawn(agent))
+			opened, err := driver.Start(context.Background(), ports.ChatStartConfig{WorkspacePath: t.TempDir()})
+			if err != nil {
+				t.Fatalf("Start: %v", err)
+			}
+			t.Cleanup(func() { _ = opened.Close() })
+			_ = nextEvent(t, opened.Events()) // controller.ready
+
+			send := func() (announced int) {
+				ref, err := opened.SendTurn(context.Background(), message)
+				if refused {
+					if err == nil {
+						t.Fatal("SendTurn succeeded, want the effort refused")
+					}
+				} else if err != nil {
+					t.Fatalf("SendTurn: %v", err)
+				} else if err := opened.(ports.ChatDeferredTurnStarter).StartDeferredTurn(ref.ProviderTurnID); err != nil {
+					t.Fatalf("StartDeferredTurn: %v", err)
+				}
+				completed := refused
+				for {
+					select {
+					case event := <-opened.Events():
+						if event.Kind == ports.ChatEventConfigOptions {
+							announced++
+						}
+						completed = completed || event.Kind == ports.ChatEventTurnCompleted
+					case <-time.After(300 * time.Millisecond):
+						if !completed {
+							t.Fatal("turn did not complete")
+						}
+						return announced
+					}
+				}
+			}
+			if announced := send(); announced != 1 {
+				t.Fatalf("announced %d times after the model changed, want once", announced)
+			}
+			if announced := send(); announced != 0 {
+				t.Fatalf("announced %d times for an unchanged list, want none", announced)
+			}
+		})
 	}
 }

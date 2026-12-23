@@ -174,6 +174,20 @@ func (c *conversation) SetConfigOption(
 	return c.ListConfigOptions(ctx)
 }
 
+// announceConfigOptionsSince tells clients to reread the list if it no longer matches before.
+func (c *conversation) announceConfigOptionsSince(before []ports.ChatConfigOption) {
+	if !reflect.DeepEqual(before, c.configOptionsSnapshot()) {
+		// Not inline: the caller may be the one that drains events.
+		go c.emit(ports.ChatEvent{Kind: ports.ChatEventConfigOptions})
+	}
+}
+
+func (c *conversation) configOptionsSnapshot() []ports.ChatConfigOption {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return cloneConfigOptions(c.configOptions)
+}
+
 // replaceConfigOptions installs an authoritative catalog. Callers reach this
 // with a replacement the agent stated outright — the session/update
 // notification and session setup — so an empty list means the session really
