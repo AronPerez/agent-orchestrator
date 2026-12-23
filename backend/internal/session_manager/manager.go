@@ -4968,6 +4968,9 @@ func (m *Manager) retireForReplacement(ctx context.Context, id domain.SessionID,
 	if idleOnly && (rec.Activity.State == domain.ActivityActive || rec.Activity.State == domain.ActivityBlocked) {
 		return errors.Errorf("retire replacement %s: %w", id, ErrSessionTurnActive)
 	}
+	if err := m.stopRetiredChat(ctx, rec); err != nil {
+		return errors.Errorf("retire replacement %s: %w", id, err)
+	}
 	if err := m.EndSubagents(ctx, id); err != nil {
 		return errors.Errorf("retire replacement %s: end subagents: %w", id, err)
 	}
@@ -5045,6 +5048,47 @@ func (m *Manager) retireForReplacement(ctx context.Context, id domain.SessionID,
 		return errors.Errorf("retire replacement %s: force destroy: %w", id, err)
 	}
 	m.cleanupAgentWorkspace(ctx, rec, ws.Path)
+	return nil
+}
+
+// retiredChatStopBudget bounds how long a replacement waits for the old agent.
+var retiredChatStopBudget = 15 * time.Second
+
+// orchestratorTurnStore is implemented by the sqlite store.
+type orchestratorTurnStore interface {
+	CloseRetiredController(ctx context.Context, id domain.SessionID, now time.Time) error
+	SettleEndedOrchestratorTurns(ctx context.Context, now time.Time) error
+}
+
+// stopRetiredChat shuts a replaced Chat orchestrator out of the conversation and
+// then stops its agent. A stop that fails or hangs does not stop the
+// replacement: whatever the old agent still emits is no longer written.
+func (m *Manager) stopRetiredChat(ctx context.Context, rec domain.SessionRecord) error {
+	if m.chat == nil || domain.NormalizeSessionMode(rec.Mode) != domain.SessionModeChat {
+		return nil
+	}
+	// Recorded while the controller is still current, so a replacement that fails
+	// later leaves the old orchestrator reading exited, not working.
+	if err := m.recordAgentExited(ctx, rec); err != nil {
+		return err
+	}
+	if st, ok := m.store.(orchestratorTurnStore); ok {
+		if err := st.CloseRetiredController(ctx, rec.ID, m.clock()); err != nil {
+			return err
+		}
+	}
+	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), retiredChatStopBudget)
+	stopped := make(chan struct{})
+	go func() {
+		defer cancel()
+		defer close(stopped)
+		m.stopChatBestEffort(stopCtx, rec.ID)
+	}()
+	select {
+	case <-stopped:
+	case <-time.After(retiredChatStopBudget):
+		m.logger.Warn("retire replacement: the old agent has not stopped yet", "sessionID", rec.ID)
+	}
 	return nil
 }
 
@@ -6937,6 +6981,12 @@ func (m *Manager) ReconcileStartupSafety(ctx context.Context) error {
 			return err
 		}
 		m.logger.Warn("tracker intake starts held until startup claims can be read", "error", err)
+	}
+	// Heals turns an earlier replacement left open.
+	if st, ok := m.store.(orchestratorTurnStore); ok {
+		if err := st.SettleEndedOrchestratorTurns(ctx, m.clock()); err != nil {
+			m.logger.Warn("reconcile: turns of replaced orchestrators could not be closed", "error", err)
+		}
 	}
 	m.startTransitionMessageDispatcher(ctx)
 	_, err := m.recoverInterruptedInterfaceTransitions(ctx)

@@ -1006,6 +1006,72 @@ WHERE handled_by_session_id = sqlc.arg(handled_by_session_id)
         AND move.policy = 'drain'
         AND move.phase NOT IN ('completed', 'failed', 'cancelled', 'recovery_required'))));
 
+-- A replaced Chat orchestrator's controller closes what was handed to it. What
+-- it never received stays queued for the next orchestrator.
+-- name: SettleRetiredControllerTurns :exec
+UPDATE conversation_turns
+SET state = 'failed',
+    error_message = 'controller ended before the turn completed',
+    completed_at = sqlc.arg(completed_at)
+WHERE handled_by_session_id = sqlc.arg(handled_by_session_id)
+  AND state IN ('queued', 'running')
+  AND (state = 'running' OR promotion_started_at IS NOT NULL OR provider_delivery_state <> 'none');
+
+-- The next three settle what an ended orchestrator left open in a project
+-- conversation that now belongs to another session.
+-- name: FailEndedOrchestratorActivities :exec
+UPDATE conversation_activities
+SET status = 'failed', revision = revision + 1, updated_at = sqlc.arg(updated_at)
+WHERE status IN ('running', 'pending')
+  AND turn_id IN (
+    SELECT conversation_turns.id
+    FROM conversation_turns
+    JOIN conversations ON conversations.id = conversation_turns.conversation_id
+    JOIN sessions ON sessions.id = conversation_turns.handled_by_session_id
+    WHERE conversation_turns.state IN ('queued', 'running')
+      AND (conversation_turns.state = 'running'
+           OR conversation_turns.promotion_started_at IS NOT NULL
+           OR conversation_turns.provider_delivery_state <> 'none')
+      AND conversations.scope = 'project'
+      AND conversations.current_session_id <> conversation_turns.handled_by_session_id
+      AND sessions.is_terminated = 1
+  );
+
+-- name: FailEndedOrchestratorTurns :exec
+UPDATE conversation_turns
+SET state = 'failed',
+    error_message = 'controller ended before the turn completed',
+    completed_at = sqlc.arg(completed_at)
+WHERE state IN ('queued', 'running')
+  AND (state = 'running' OR promotion_started_at IS NOT NULL OR provider_delivery_state <> 'none')
+  AND EXISTS (
+    SELECT 1 FROM conversations
+    JOIN sessions ON sessions.id = conversation_turns.handled_by_session_id
+    WHERE conversations.id = conversation_turns.conversation_id
+      AND conversations.scope = 'project'
+      AND conversations.current_session_id <> conversation_turns.handled_by_session_id
+      AND sessions.is_terminated = 1
+  );
+
+-- The doubled state condition lets SQLite use the open-turn index.
+-- name: HandOverEndedOrchestratorQueue :exec
+UPDATE conversation_turns
+SET handled_by_session_id = (
+    SELECT current_session_id FROM conversations WHERE conversations.id = conversation_turns.conversation_id
+)
+WHERE state IN ('queued', 'running')
+  AND state = 'queued'
+  AND promotion_started_at IS NULL
+  AND provider_delivery_state = 'none'
+  AND EXISTS (
+    SELECT 1 FROM conversations
+    JOIN sessions ON sessions.id = conversation_turns.handled_by_session_id
+    WHERE conversations.id = conversation_turns.conversation_id
+      AND conversations.scope = 'project'
+      AND conversations.current_session_id <> conversation_turns.handled_by_session_id
+      AND sessions.is_terminated = 1
+  );
+
 -- Explicit desktop quit interrupts in-flight turns (including reserved queued
 -- turns whose provider delivery may already be in flight, so their prompt stays
 -- visible) and cancels unpromoted non-drain-held queued turns cleanly.
