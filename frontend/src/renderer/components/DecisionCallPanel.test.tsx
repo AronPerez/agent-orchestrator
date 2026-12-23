@@ -1989,9 +1989,11 @@ describe("DecisionCallPanel", () => {
 				const asked = { ...waiting, context: `The board stays either way.\n\nThis follows ${ids.map((id) => `ao://decisions/${id}`).join(" and ")} and only changes the link.` };
 				const release = new Map<string, { resolve: () => void; reject: (error: Error) => void }>();
 				const held = new Map(ids.map((id) => [id, new Promise<void>((resolve, reject) => release.set(id, { resolve, reject }))]));
-				getMock.mockImplementation(async (_path: string, options?: { params?: { path?: { id?: string } } }) => {
+				serve(asked);
+				const served = getMock.getMockImplementation()!;
+				getMock.mockImplementation(async (path: string, options?: { params?: { path?: { id?: string } } }) => {
 					const id = options?.params?.path?.id ?? "";
-					if (!held.has(id)) return { data: { call: asked, history }, response: { status: 200 } };
+					if (!held.has(id)) return served(path, options);
 					await held.get(id);
 					return { data: { call: { ...call, id, link: `ao://decisions/${id}`, title: `Title of ${id}` }, history: [] }, response: { status: 200 } };
 				});
@@ -2096,13 +2098,18 @@ describe("DecisionCallPanel", () => {
 				expect(details()).toBeInTheDocument();
 			});
 
-			it("keeps an open context open, with its button, through a review while a title still loads", async () => {
+			it("keeps the button through a review, closed or open, while a title still loads", async () => {
 				await renderLinked(["dec_7"]);
 				await settle(1000);
+				const reviewAndBack = () => {
+					fireEvent.click(screen.getByRole("button", { name: "Review Per-tenant API keys" }));
+					expect(details()).not.toBeInTheDocument();
+					fireEvent.click(screen.getByRole("button", { name: "Back to choices" }));
+				};
+				reviewAndBack();
+				expect(details()).toHaveAttribute("aria-expanded", "false");
 				fireEvent.click(details()!);
-				fireEvent.click(screen.getByRole("button", { name: "Review Per-tenant API keys" }));
-				expect(details()).not.toBeInTheDocument();
-				fireEvent.click(screen.getByRole("button", { name: "Back to choices" }));
+				reviewAndBack();
 				expect(details()).toHaveAttribute("aria-expanded", "true");
 				fireEvent.click(details()!);
 				expect(details()).toHaveAttribute("aria-expanded", "false");
