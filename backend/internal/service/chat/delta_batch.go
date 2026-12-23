@@ -260,6 +260,17 @@ func (c *Controller) flushDeltas(ctx context.Context) {
 	}
 }
 
+// FlushOutput writes the output a session's controller is still batching, so it
+// survives the controller being retired. It is bounded by ctx.
+func (s *Service) FlushOutput(ctx context.Context, id domain.SessionID) {
+	s.mu.RLock()
+	controller, ok := s.controllers[id]
+	s.mu.RUnlock()
+	if ok {
+		controller.flushDeltas(ctx)
+	}
+}
+
 // projectDeltas commits a run of deltas for one stream in one transaction.
 //
 // Deltas without a native event identity are never deduplicated, so the run is
