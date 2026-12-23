@@ -145,7 +145,7 @@ function NewCommentBox({ draft, onCancel, onChange, onSubmit }: {
 			<textarea
 				aria-label={t("artifactComments.newPlaceholder")}
 				autoFocus
-				className="field-edge-on-focus field-edge-gutter board-scrollbar max-h-40 min-h-10 w-full resize-none border-0 bg-transparent text-sm leading-5 text-foreground outline-none placeholder:text-muted-foreground"
+				className="board-scrollbar max-h-40 min-h-10 w-full resize-none border-0 bg-transparent text-sm leading-5 text-foreground outline-none placeholder:text-muted-foreground"
 				maxLength={ARTIFACT_COMMENT_MAX_BODY_LENGTH}
 				onChange={(event) => onChange(event.target.value)}
 				onKeyDown={(event) => {
@@ -334,7 +334,7 @@ function CommentItem({ aside, comment, comments, readOnly = false, replies = 0, 
 					<textarea
 						aria-label={t("artifactComments.edit")}
 						autoFocus
-						className="field-edge-on-focus field-edge-gutter board-scrollbar min-h-10 w-full resize-none border-0 bg-transparent text-sm leading-5 text-foreground outline-none"
+						className="board-scrollbar min-h-10 w-full resize-none border-0 bg-transparent text-sm leading-5 text-foreground outline-none"
 						maxLength={ARTIFACT_COMMENT_MAX_BODY_LENGTH}
 						onChange={(event) => {
 							setDraft(event.target.value);
