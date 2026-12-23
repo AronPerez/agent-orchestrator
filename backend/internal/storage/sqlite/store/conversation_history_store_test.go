@@ -2485,6 +2485,7 @@ type oldRestart struct {
 	s              *sqlite.Store
 	ended, current domain.SessionRecord
 	conversation   string
+	dir            string
 }
 
 type oldRows struct {
@@ -2505,7 +2506,8 @@ type oldRows struct {
 // seedOldRestart writes the rows 619b09dc left when a Chat orchestrator was restarted with goals waiting.
 func seedOldRestart(t *testing.T, rows oldRows) oldRestart {
 	t.Helper()
-	s := newTestStore(t)
+	dir := t.TempDir()
+	s := sqlitetest.MustOpenAt(t, dir)
 	ctx := context.Background()
 	seedProject(t, s, "old-goals")
 	at := func(seconds int) time.Time { return histClock.Add(time.Duration(seconds) * time.Second) }
@@ -2522,7 +2524,7 @@ func seedOldRestart(t *testing.T, rows oldRows) oldRestart {
 		}
 		return record
 	}
-	f := oldRestart{s: s, ended: orchestrator(at(0))}
+	f := oldRestart{s: s, dir: dir, ended: orchestrator(at(0))}
 	conversation, err := s.CreateConversation(ctx, "old-conversation", domain.ConversationScopeProject, "old-goals", f.ended.ID, at(0))
 	if err != nil {
 		t.Fatalf("create project conversation: %v", err)
@@ -2670,6 +2672,40 @@ func (f oldRestart) read(t *testing.T) (store.ConversationSnapshot, map[string]d
 	return snapshot, turns
 }
 
+// goalMessages lists the conversation's messages in order, without the notice a start cancels.
+func (f oldRestart) goalMessages(t *testing.T) []string {
+	t.Helper()
+	snapshot, _ := f.read(t)
+	var ids []string
+	for _, message := range snapshot.Messages {
+		if message.ID != "message-notice" {
+			ids = append(ids, message.ID)
+		}
+	}
+	return ids
+}
+
+// checkGoalMessages wants every goal's message once, in order, and on the branch of its turn.
+func (f oldRestart) checkGoalMessages(t *testing.T, want []string) {
+	t.Helper()
+	if got := f.goalMessages(t); !slices.Equal(got, want) {
+		t.Errorf("goal messages = %v, want %v", got, want)
+	}
+	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(filepath.Join(f.dir, "ao.db"))+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	var apart int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM conversation_messages AS message
+		JOIN conversation_turns AS turn ON turn.id = message.turn_id WHERE message.branch_id <> turn.branch_id`).Scan(&apart); err != nil {
+		t.Fatal(err)
+	}
+	if apart != 0 {
+		t.Errorf("%d messages are on another branch than their turn", apart)
+	}
+}
+
 func TestStartupKeepsTheGoalAnOlderBuildGaveTheCurrentOrchestrator(t *testing.T) {
 	for name, rows := range map[string]oldRows{
 		"one restart":  {},
@@ -2683,7 +2719,9 @@ func TestStartupKeepsTheGoalAnOlderBuildGaveTheCurrentOrchestrator(t *testing.T)
 func keepsTheCurrentOrchestratorsGoal(t *testing.T, f oldRestart) {
 	t.Helper()
 	ctx := context.Background()
+	before := f.goalMessages(t)
 	snapshot, turns := f.settle(t)
+	f.checkGoalMessages(t, before)
 
 	if got := turns["goal-a"]; got.State != domain.TurnStateFailed || got.HandledBySessionID != f.ended.ID {
 		t.Errorf("goal the ended orchestrator worked on = %s on %s, want failed on %s", got.State, got.HandledBySessionID, f.ended.ID)
@@ -2709,6 +2747,7 @@ func keepsTheCurrentOrchestratorsGoal(t *testing.T, f oldRestart) {
 	if again, _ := f.settle(t); !reflect.DeepEqual(again, snapshot) {
 		t.Errorf("a second start changed the conversation:\n got %+v\nwant %+v", again, snapshot)
 	}
+	f.checkGoalMessages(t, before)
 
 	if err := f.s.SettleTurn(ctx, f.conversation, "provider-b", domain.TurnStateCompleted, "", histClock.Add(2*time.Minute)); err != nil {
 		t.Fatalf("finish goal b: %v", err)
