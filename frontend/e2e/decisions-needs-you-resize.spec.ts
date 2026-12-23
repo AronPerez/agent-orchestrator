@@ -315,7 +315,7 @@ test("decisions: a shorter window brings the open row back, and a person's own s
 });
 
 for (const [what, change] of [
-	["dragging the divider",async (page: Page) => { await drag(page, -900); await drag(page, 1_000); }],
+	["dragging the divider", async (page: Page) => { await drag(page, -900); await drag(page, 1_000); }],
 	["hiding and showing the list", async (page: Page) => { await hide(page).click(); await expect(queue(page)).toBeHidden(); await show(page).click(); }],
 	["hiding the list", async (page: Page) => { await hide(page).click(); await expect(queue(page)).toBeHidden(); }],
 ] as const) {
