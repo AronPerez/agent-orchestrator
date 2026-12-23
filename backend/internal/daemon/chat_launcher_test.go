@@ -154,34 +154,102 @@ func TestSemanticDeliveryIsConfirmedThroughTheDaemonChatLauncher(t *testing.T) {
 	}
 }
 
-type faultyFirstRelay struct {
+type faultyRelay struct {
 	chatLauncher
 	t         *testing.T
 	store     *sqlite.Store
 	recipient domain.SessionID
 	fault     chatRelayFault
+	always    bool
+	running   bool
 	mu        sync.Mutex
 	clientIDs []string
 }
 
-func (c *faultyFirstRelay) RelaySessionChatTurn(ctx context.Context, id domain.SessionID, text, clientID string, options ports.MessageDeliveryOptions) (string, error) {
-	ctx = ports.WithParked(ctx)
-	if id == c.recipient {
-		c.mu.Lock()
-		c.clientIDs = append(c.clientIDs, clientID)
-		first := len(c.clientIDs) == 1
-		c.mu.Unlock()
-		if first {
-			return "", c.fault(ctx, c.t, c.store, c.chatLauncher, id, text, clientID)
-		}
+func (c *faultyRelay) RelaySessionChatTurn(ctx context.Context, id domain.SessionID, text, clientID string, options ports.MessageDeliveryOptions) (string, error) {
+	if id != c.recipient {
+		return c.chatLauncher.RelaySessionChatTurn(ports.WithParked(ctx), id, text, clientID, options)
+	}
+	c.mu.Lock()
+	c.clientIDs = append(c.clientIDs, clientID)
+	first := len(c.clientIDs) == 1
+	c.mu.Unlock()
+	// A parked message only queues, so a running chat gets it as it is.
+	if !c.running {
+		ctx = ports.WithParked(ctx)
+	}
+	if c.fault != nil && (first || c.always) {
+		return "", c.fault(ctx, c.t, c.store, c.chatLauncher, id, text, clientID)
 	}
 	return c.chatLauncher.RelaySessionChatTurn(ctx, id, text, clientID, options)
 }
 
-func (c *faultyFirstRelay) sends() []string {
+func (c *faultyRelay) sends() []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return slices.Clone(c.clientIDs)
+}
+
+type refusingDriver struct{}
+
+func (refusingDriver) Driver(domain.AgentHarness) (ports.ChatDriver, error) {
+	return refusingDriver{}, nil
+}
+func (refusingDriver) SupportsChat(domain.AgentHarness) bool { return true }
+func (refusingDriver) Harness() domain.AgentHarness          { return domain.HarnessCodex }
+func (refusingDriver) Probe(context.Context) (ports.ChatCapabilities, error) {
+	return ports.ChatCapabilities{
+		ports.ChatCapabilityStreaming: true, ports.ChatCapabilityApprovals: true,
+		ports.ChatCapabilityInterrupt: true, ports.ChatCapabilityResume: true,
+	}, nil
+}
+func (refusingDriver) Start(context.Context, ports.ChatStartConfig) (ports.ChatConversation, error) {
+	return &refusingConversation{events: make(chan ports.ChatEvent)}, nil
+}
+func (d refusingDriver) Resume(ctx context.Context, _ ports.ChatResumeConfig) (ports.ChatConversation, error) {
+	return d.Start(ctx, ports.ChatStartConfig{})
+}
+
+// refusingConversation applies a turn's settings in SendTurn, as ACP does, and refuses them.
+type refusingConversation struct {
+	events chan ports.ChatEvent
+	once   sync.Once
+}
+
+func (*refusingConversation) ProviderConversationID() string { return "provider-thread" }
+func (*refusingConversation) Capabilities() ports.ChatCapabilities {
+	return ports.ChatCapabilities{}
+}
+func (*refusingConversation) SendTurn(context.Context, ports.ChatUserMessage) (ports.ChatTurnRef, error) {
+	return ports.ChatTurnRef{}, ports.ErrChatConfigOptionInvalid
+}
+func (*refusingConversation) StartDeferredTurn(string) error          { return nil }
+func (*refusingConversation) DiscardDeferredTurn(string)              {}
+func (*refusingConversation) Interrupt(context.Context, string) error { return nil }
+func (c *refusingConversation) Events() <-chan ports.ChatEvent        { return c.events }
+func (c *refusingConversation) Close() error                          { c.once.Do(func() { close(c.events) }); return nil }
+func (*refusingConversation) ResolveRequest(context.Context, string, ports.ChatDecision) error {
+	return nil
+}
+
+func startRefusingChat(t *testing.T, store *sqlite.Store, worker domain.SessionRecord) chatLauncher {
+	t.Helper()
+	ctx := context.Background()
+	current, _, err := store.GetSession(ctx, worker.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if applied, err := store.SetSessionHibernated(ctx, worker.ID, current.Revision, nil); err != nil || !applied {
+		t.Fatalf("wake = %v, %v", applied, err)
+	}
+	service := chatsvc.New(chatsvc.Options{Store: store, Sessions: store, NewID: uuid.NewString, Drivers: refusingDriver{}})
+	t.Cleanup(func() { service.StopAll(context.Background()) })
+	if _, err := service.StartChat(ctx, chatsvc.StartConfig{
+		SessionID: worker.ID, ProjectID: worker.ProjectID, Harness: worker.Harness, WorkspacePath: worker.Metadata.WorkspacePath,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return chatLauncher{svc: service}
 }
 
 type gatedOverlapStore struct {
@@ -200,19 +268,25 @@ func (s gatedOverlapStore) ListProjectSessionOverlapNotices(ctx context.Context,
 
 func TestAnUncertainSameFilesNoticeToAChatSessionIsResolved(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		first    chatRelayFault
-		sends    int
-		recorded bool
+		name            string
+		fault           chatRelayFault
+		always, running bool
+		sends, messages int
+		recorded        bool
 	}{
-		{"accepted is recorded and not sent again", replyLostAfterAccept, 1, true},
-		{"rejected is sent once more", neverReachedTheChat, 2, true},
-		{"still unknown is not sent again", noAnswerFromTheProvider, 1, false},
+		{name: "accepted is recorded and not sent again", fault: replyLostAfterAccept, sends: 1, messages: 1, recorded: true},
+		{name: "rejected is sent once more", fault: neverReachedTheChat, sends: 2, messages: 1, recorded: true},
+		{name: "still unknown is not sent again", fault: noAnswerFromTheProvider, sends: 1, messages: 1},
+		{name: "always rejected is sent twice in all", fault: neverReachedTheChat, always: true, sends: 2},
+		{name: "a running chat that refuses it keeps two failed messages", running: true, sends: 2, messages: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store, workers := newSleepingChatWorkers(t)
 			recipient, peer := workers[0].ID, workers[1].ID
-			chat := &faultyFirstRelay{chatLauncher: daemonChat(store), t: t, store: store, recipient: recipient, fault: tc.first}
+			chat := &faultyRelay{chatLauncher: daemonChat(store), t: t, store: store, recipient: recipient, fault: tc.fault, always: tc.always, running: tc.running}
+			if tc.running {
+				chat.chatLauncher = startRefusingChat(t, store, workers[0])
+			}
 			messenger := newModeAwareMessenger()
 			messenger.Bind(sessionLifecycleMessenger{sessionLifecycle: sessionmanager.New(sessionmanager.Deps{
 				Store: store, Chat: chat, Logger: slog.New(slog.DiscardHandler),
@@ -233,7 +307,7 @@ func TestAnUncertainSameFilesNoticeToAChatSessionIsResolved(t *testing.T) {
 			})
 
 			// A pass has finished once the next one has started.
-			for pass := range 5 {
+			for pass := range 8 {
 				if pass > 0 {
 					sessions.SignalProjectOverlapRadar("shop")
 				}
@@ -259,8 +333,8 @@ func TestAnUncertainSameFilesNoticeToAChatSessionIsResolved(t *testing.T) {
 				t.Fatalf("notice recorded = %v, want %v", recorded, tc.recorded)
 			}
 			messages, err := store.ConversationMessages(context.Background(), "conversation-"+string(recipient))
-			if err != nil || len(messages) != 1 {
-				t.Fatalf("messages = %d, %v, want the notice in the chat once", len(messages), err)
+			if err != nil || len(messages) != tc.messages {
+				t.Fatalf("messages = %d, %v, want %d", len(messages), err, tc.messages)
 			}
 		})
 	}

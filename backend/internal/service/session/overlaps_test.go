@@ -1172,6 +1172,49 @@ func TestReconcileCurrentProjectOverlapNoticesSerializesConcurrentReads(t *testi
 	}
 }
 
+func TestReconcileProjectOverlapNoticesReplacesARejectedNoticeOncePerOverlap(t *testing.T) {
+	store := newWorkspaceOverlapNoticeStore(t, "shared.go")
+	lost := errors.New("delivery unconfirmed")
+	rejected := sessionmanager.ErrSemanticDeliveryRejected
+	nudger := &recordingOverlapNudger{
+		outcomes: map[domain.SessionID][]sessionguard.Outcome{"demo-a": {
+			sessionguard.Sent, sessionguard.Sent, sessionguard.SuppressedAwaitingUser, sessionguard.Sent, sessionguard.Sent, sessionguard.Sent,
+		}},
+		errors: map[domain.SessionID][]error{"demo-a": {lost, rejected, nil, lost, rejected, rejected}},
+	}
+	svc := NewWithDeps(Deps{Store: store, OverlapNudger: nudger})
+	sends := func() (count int) {
+		for _, call := range nudger.calls {
+			if call.sessionID == "demo-a" && !call.confirmOnly {
+				count++
+			}
+		}
+		return count
+	}
+	reconcile := func() {
+		_, _ = svc.reconcileCurrentProjectOverlapNotices(context.Background(), "demo")
+	}
+
+	for range 6 {
+		reconcile()
+	}
+	// The first send, a replacement the guard held back, and that replacement's retry.
+	if got := sends(); got != 3 {
+		t.Fatalf("sends while the overlap lasts = %d, want 3: %+v", got, nudger.calls)
+	}
+
+	setWorkspaceOverlapNoticePaths(t, store)
+	reconcile()
+	setWorkspaceOverlapNoticePaths(t, store, "shared.go")
+	nudger.errors["demo-a"] = []error{lost, rejected}
+	for range 3 {
+		reconcile()
+	}
+	if got := sends(); got != 5 {
+		t.Fatalf("sends after a new overlap = %d, want 5: %+v", got, nudger.calls)
+	}
+}
+
 func TestReconcileProjectOverlapNoticesDoesNotRecordSentWithError(t *testing.T) {
 	store := newWorkspaceOverlapNoticeStore(t, "shared.go")
 
