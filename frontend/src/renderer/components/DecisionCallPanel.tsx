@@ -375,7 +375,7 @@ function DecisionCallDetail({ call, history, layout, position, onRecheck, onAnsw
 	const page = layout === "page";
 	const stateShown = showsSaved ? call.state === "done" : !position || call.state !== "needs_you";
 	return (
-		<div className="@container/decision">
+		<div data-decision-detail="" className="@container/decision">
 			<div className={cn(
 				"mx-auto grid w-full grid-cols-1 gap-x-6 gap-y-4 px-4 py-4",
 				// oxlint-disable-next-line shadcn/no-arbitrary-values -- The question takes the room left beside a fluid details column and the history the height left under the answer; Tab follows the question's column first, which Tailwind has no utility for.

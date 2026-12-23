@@ -747,6 +747,8 @@ describe("DecisionCallPanel", () => {
 			const question = () => screen.getByRole("heading", { level: 2 });
 			const note = () => screen.getByRole("textbox");
 			const savedTitle = () => screen.getByRole("heading", { name: "Answer saved" });
+			// A finished question draws its saved answer outside the answer controls.
+			const finished: DecisionCall = { ...inProgress, state: "done", stateLabel: "Done", outcome: "Checked the lamp" };
 			const press = async (name: string) => {
 				(await screen.findByRole("button", { name })).focus();
 				await userEvent.keyboard("{Enter}");
@@ -808,6 +810,8 @@ describe("DecisionCallPanel", () => {
 				["saved", false, direct, inProgress, question],
 				["dismissed", false, direct, { ...needsYou, state: "dismissed", stateLabel: "Dismissed" } as DecisionCall, question],
 				["saved", true, reviewed, inProgress, savedTitle],
+				["already done", false, direct, finished, question],
+				["already done", true, reviewed, finished, savedTitle],
 			])("goes on when the answer is %s (review step: %s)", async (_what, reviewFirstAnswer, send, found, target) => {
 				open(reviewFirstAnswer);
 				await loseReply(send);
@@ -840,9 +844,9 @@ describe("DecisionCallPanel", () => {
 				await vi.waitFor(() => expect(target()).toHaveFocus());
 			});
 
-			it("goes to the saved answer a check finds after the panel was opened again", async () => {
+			it.each([["saved", inProgress], ["already done", finished]])("goes to the answer a check finds %s after the panel was opened again", async (_what, found) => {
 				await reopened(true, reviewed);
-				await check(inProgress);
+				await check(found);
 				await vi.waitFor(() => expect(savedTitle()).toHaveFocus());
 			});
 

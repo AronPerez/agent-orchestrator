@@ -268,7 +268,8 @@ export function DecisionCallActions({
 		// After a check on an answer: the saved answer, or with nothing saved back into the open
 		// review, else to the choice that was pressed.
 		const afterAnswerCheck = (saved: boolean) => {
-			if (saved) return find("[data-decision-saved-title]");
+			// A finished question draws its saved card beside these controls, not inside them.
+			if (saved) return root.current?.closest("[data-decision-detail]")?.querySelector<HTMLElement>("[data-decision-saved-title]");
 			const review = find('[data-decision-field="answer"]:not(:disabled)') ?? find("[data-decision-review-title]");
 			if (review) return review;
 			const form = find("[data-decision-answer-form]");
