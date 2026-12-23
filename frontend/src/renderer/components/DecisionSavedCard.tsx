@@ -60,7 +60,7 @@ export function DecisionSavedCard({ call, delivery, stoppedOwner = false, takeFo
 	}, [takeFocus]);
 	return (
 		<section aria-labelledby={id} className="flex flex-col gap-3 rounded-lg bg-card p-4">
-			<h3 ref={title} id={id} tabIndex={-1} className="flex items-center gap-2 text-subtitle font-semibold text-foreground">
+			<h3 ref={title} id={id} data-decision-saved-title="" tabIndex={-1} className="flex items-center gap-2 text-subtitle font-semibold text-foreground">
 				<span aria-hidden="true" className="inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-success/15 text-success">
 					<Check className="size-icon-md" />
 				</span>
