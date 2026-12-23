@@ -104,6 +104,8 @@ func (undeliveredError) ChatUndelivered() bool { return true }
 
 // asUndelivered marks a turn/start error that app-server answered without taking
 // the message: invalid request, invalid params (input too large) and overloaded.
+// The one known exception: 0.179.0 can answer invalid request after steering the
+// message into an already active turn, if applying its settings then fails.
 // An internal error or no answer at all may follow a turn that did start.
 func asUndelivered(err error) error {
 	var rpcErr *rpcError

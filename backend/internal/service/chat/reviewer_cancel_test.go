@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -669,6 +670,23 @@ func TestUndeliveredQueuedReviewSendFailsItsPasses(t *testing.T) {
 			f.afterFailedSend(0, domain.ReviewConversationOwner(f.reviewID()))
 			for _, run := range waiting {
 				f.wantRun(run.ID, domain.ReviewRunFailed, domain.ReviewFailureLaunchFailed)
+			}
+
+			// A review queued now starts, and the failed tasks are never sent.
+			f.prs.add(4)
+			later := f.trigger(reviewcore.TriggerOptions{Source: domain.ReviewTriggerManual}).CreatedRuns[0]
+			f.finishTurn(0, "provider-turn-102", domain.TurnStateCompleted)
+			f.awaitTurns(domain.TurnStateCompleted, domain.TurnStateFailed, domain.TurnStateFailed,
+				domain.TurnStateCompleted, domain.TurnStateRunning)
+			f.wantRun(later.ID, domain.ReviewRunRunning, "")
+			sent := f.provider(0).sentTexts()
+			if len(sent) != 3 || !strings.Contains(sent[2], later.ID) {
+				t.Fatalf("sent = %q, want the first task, status and the later review", sent)
+			}
+			for _, run := range waiting {
+				if strings.Contains(strings.Join(sent, "\n"), run.ID) {
+					t.Errorf("the failed task for %s was sent", run.PRURL)
+				}
 			}
 		})
 	}
