@@ -96,6 +96,64 @@ beforeEach(() => {
 });
 
 describe("the Answer saved card", () => {
+	it.each(["loading", "error"] as const)("waits for a remote machine while sync is %s", async (syncState) => {
+		const remote = { ...saved, hostId: "h_remote", machineLabel: "Harbor", title: "Which gate opens?", options: [{ label: "North gate", consequence: "Open the north entrance." }], option: 1, chosenLabel: "North gate" };
+		sessionMachine.current = requester(false, "idle", undefined, "h_remote");
+		serve([remote], {}, syncState);
+		callView();
+		await card();
+		await vi.waitFor(() => expect(document.querySelector("[data-decision-receipt]")).toHaveTextContent("Not delivered yet · waiting for Harbor"));
+	});
+
+	it("warns when the requesting agent has exited", async () => {
+		sessionMachine.current = requester(false, "exited");
+		serve([{ ...waiting, title: "Which gate opens?", options: [{ label: "North gate", consequence: "Open the north entrance." }] }]);
+		callView();
+		await userEvent.click(await screen.findByRole("button", { name: "Review North gate" }));
+		expect(screen.getByRole("button", { name: "Send answer" })).toBeInTheDocument();
+		expect(screen.getByText("The requesting session is unavailable. Your answer may be sent to the project orchestrator.")).toBeInTheDocument();
+	});
+
+	it("retains title focus when an outcome arrives", async () => {
+		const question = { ...waiting, title: "Which gate opens?", options: [{ label: "North gate", consequence: "Open the north entrance." }] };
+		const answer: DecisionCall = { ...question, state: "in_progress", choice: "option", option: 1, delivery: "pending", standingEntryId: "dent_1" };
+		serve([question]);
+		const view = renderWith(<DecisionsView view="needs" callId="dec_1" />);
+		await userEvent.click(await screen.findByRole("button", { name: "Keep open" }));
+		await send("North gate", answer);
+		const title = within(await card()).getByRole("heading", { name: "Answer saved" });
+		act(() => title.focus());
+		expect(title).toHaveFocus();
+		serve([{ ...answer, state: "done", outcome: "Gate opened" }]);
+		await view.refresh();
+		await screen.findByText("Gate opened");
+		expect(within(await card()).getByRole("heading", { name: "Answer saved" })).toHaveFocus();
+	});
+
+	it("removes the saved card when an answered question is withdrawn", async () => {
+		const answer = { ...saved, title: "Which gate opens?", options: [{ label: "North gate", consequence: "Open the north entrance." }], option: 1 };
+		serve([answer]);
+		const view = callView();
+		await card();
+		serve([{ ...answer, state: "withdrawn", stateLabel: "Withdrawn" }]);
+		await view.refresh();
+		await screen.findByText("Withdrawn");
+		noCard();
+	});
+
+	it("resets the counter after closing and reopening a question", async () => {
+		const question = { ...waiting, title: "Which gate opens?", options: [{ label: "North gate", consequence: "Open the north entrance." }] };
+		const answer: DecisionCall = { ...question, state: "in_progress", choice: "option", option: 1, delivery: "pending", standingEntryId: "dent_1" };
+		serve([question]);
+		const view = renderWith(<DecisionsView view="needs" callId="dec_1" />);
+		await screen.findByText("1/1");
+		await send("North gate", answer);
+		await card();
+		view.show(<DecisionsView view="needs" />);
+		view.show(<DecisionsView view="needs" callId="dec_1" />);
+		await card();
+		expect(screen.queryByText(/^\d+\/\d+$/)).not.toBeInTheDocument();
+	});
 	it("takes the place of the choices once the answer is saved", async () => {
 		serve([waiting]);
 		callView();

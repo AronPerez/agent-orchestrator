@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
 import { ArrowLeft, Plus, SquareTerminal, TriangleAlert } from "@/components/app-icons";
 import { useTranslation } from "react-i18next";
 import { useDecisionAction, useDecisionAnswer, useDecisionAnswerHold } from "../hooks/useDecisionInbox";
@@ -57,6 +57,7 @@ export function DecisionCallActions({
 	machineLabel,
 	detailsOpen = false,
 	savedDelivery,
+	savedHadFocus,
 	stoppedOwner,
 	resultCurrentId,
 }: {
@@ -81,6 +82,7 @@ export function DecisionCallActions({
 	/** The request's details are unfolded above, so the review does not name the session and machine again. */
 	detailsOpen?: boolean;
 	savedDelivery?: string;
+	savedHadFocus?: RefObject<string | undefined>;
 	stoppedOwner?: boolean;
 	resultCurrentId?: string;
 }) {
@@ -142,6 +144,7 @@ export function DecisionCallActions({
 					machineLabel={machineLabel}
 					detailsOpen={detailsOpen}
 					savedDelivery={savedDelivery}
+					savedHadFocus={savedHadFocus}
 					stoppedOwner={stoppedOwner}
 					justSaved={answerConfirmed}
 					reviewDraft={reviewDraft}
@@ -252,6 +255,7 @@ type AnswerFormProps = {
 	machineLabel?: string;
 	detailsOpen?: boolean;
 	savedDelivery?: string;
+	savedHadFocus?: RefObject<string | undefined>;
 	stoppedOwner?: boolean;
 	justSaved?: boolean;
 	busy: boolean;
@@ -291,6 +295,7 @@ function AnswerForm(props: AnswerFormProps) {
 				busy={props.busy}
 				extraActions={props.extraActions}
 				savedDelivery={props.savedDelivery}
+				savedHadFocus={props.savedHadFocus}
 				stoppedOwner={props.stoppedOwner}
 				justSaved={props.justSaved}
 				onward={props.onward}
@@ -305,11 +310,11 @@ function AnswerForm(props: AnswerFormProps) {
 	return <AnswerChoices {...props} onKeep={answered ? () => setChanging(false) : undefined} />;
 }
 
-function StandingAnswer({ call, busy, extraActions, savedDelivery, stoppedOwner, justSaved, onChange, onward }: Pick<AnswerFormProps, "call" | "busy" | "extraActions" | "savedDelivery" | "stoppedOwner" | "justSaved" | "onward"> & { onChange: () => void }) {
+function StandingAnswer({ call, busy, extraActions, savedDelivery, savedHadFocus, stoppedOwner, justSaved, onChange, onward }: Pick<AnswerFormProps, "call" | "busy" | "extraActions" | "savedDelivery" | "savedHadFocus" | "stoppedOwner" | "justSaved" | "onward"> & { onChange: () => void }) {
 	const { t } = useTranslation();
 	return (
 		<section aria-label={t("decisions.answerLegend")} className="flex flex-col gap-3">
-			{savedDelivery === undefined ? <AnswerAmongOptions call={call} /> : <DecisionSavedCard call={call} delivery={savedDelivery} stoppedOwner={stoppedOwner} takeFocus={justSaved} />}
+			{savedDelivery === undefined ? <AnswerAmongOptions call={call} /> : <DecisionSavedCard call={call} delivery={savedDelivery} stoppedOwner={stoppedOwner} takeFocus={justSaved} hadFocus={savedHadFocus} />}
 			<div className="flex flex-wrap items-center gap-2">
 				<Button type="button" variant="secondary" size="sm" disabled={busy} onClick={onChange}>
 					{t("decisions.changeAnswer")}

@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import { ArrowLeft, ChevronDown, ShieldAlert, ShieldCheck, TriangleAlert } from "@/components/app-icons";
-import { useDecisionDetail } from "../hooks/useDecisionInbox";
+import { useDecisionBoard, useDecisionDetail } from "../hooks/useDecisionInbox";
 import { useDecisionMachine } from "../hooks/useDecisionSessionTarget";
 import { apiErrorRequestId } from "../lib/api-client";
 import type { DecisionCall, DecisionHistoryEntry } from "../lib/decision-inbox";
@@ -294,6 +294,7 @@ function DecisionCallDetail({ call, history, layout, position, onRecheck, onAnsw
 	const exactTime = useExactTime();
 	const sync = useQuery({ queryKey: decisionSyncKey(), queryFn: ({ signal }) => fetchDecisionSyncStatus(signal) });
 	const syncStatus = Array.isArray(sync.data?.peers) ? sync.data : undefined;
+	const servingHostId = useDecisionBoard().data?.servingHostId;
 	const machineName = machineNamer(call, syncStatus);
 	const syncMachine = syncStatus?.hostId && call.hostId && call.hostId !== syncStatus.hostId && DECISION_OPEN_STATES.has(call.state)
 		? originFreshness(call.hostId, syncStatus, new Date()).machine
@@ -321,17 +322,19 @@ function DecisionCallDetail({ call, history, layout, position, onRecheck, onAnsw
 	// The recommendation leads only while the question is open; once answered, the pick does.
 	const awaitsAnswer = call.state === "needs_you" || call.state === "dismissed";
 	const reviewsChoice = reviewFirstAnswer && call.state === "needs_you" && (!call.standingEntryId || call.delivery === "outdated");
-	const recipientEnded = recipient.kind === "missing" || (recipient.kind === "open" && recipient.terminated);
-	const savedDelivery = reviewFirstAnswer && decisionAnswerStands(call)
-		? savedDeliveryText(call, { sync: syncStatus, machine: machineName(call.hostId), recipientAlive: decisionSessionAlive(machine, call.ownerSessionId), locale: i18n.language }, t)
-		: undefined;
 	const owner = findDecisionSession(machine, call.ownerSessionId)?.session;
+	const recipientEnded = recipient.kind === "missing" || (recipient.kind === "open" && (recipient.terminated || owner?.status === "exited" || owner?.activity?.state === "exited"));
+	const savedDelivery = reviewFirstAnswer && decisionAnswerStands(call)
+		? savedDeliveryText(call, { sync: syncStatus, servingHostId, machine: machineName(call.hostId), recipientAlive: decisionSessionAlive(machine, call.ownerSessionId), locale: i18n.language }, t)
+		: undefined;
 	const stoppedOwner = call.state === "in_progress" && !call.retired && !call.outcome && call.delivery === "pending"
 		&& savedDelivery !== undefined && recipient.kind === "open" && recipient.host === LOCAL_HOST && !recipient.terminated
 		&& (owner?.status === "exited" || owner?.activity?.state === "exited");
 	const showsSaved = savedDelivery !== undefined;
 	const continueHadFocus = useRef(false);
+	const savedHadFocus = useRef<string | undefined>(undefined);
 	useLayoutEffect(() => { continueHadFocus.current = false; });
+	useLayoutEffect(() => { savedHadFocus.current = undefined; });
 	const onward = onContinue ? { open: onContinue, hadFocus: continueHadFocus } : undefined;
 	const contextWithChoices = reviewsChoice || showsSaved;
 	const affected = call.state === "needs_you" && !call.standingEntryId ? affectedSessions : undefined;
@@ -420,7 +423,7 @@ function DecisionCallDetail({ call, history, layout, position, onRecheck, onAnsw
 					) : null}
 					{showsSaved && call.state === "done" ? (
 						<div className="flex flex-col gap-3">
-							<DecisionSavedCard call={call} delivery={savedDelivery} />
+							<DecisionSavedCard call={call} delivery={savedDelivery} hadFocus={savedHadFocus} />
 							{onward ? <div className="flex"><DecisionContinueButton onward={onward} /></div> : null}
 						</div>
 					) : null}
@@ -439,7 +442,7 @@ function DecisionCallDetail({ call, history, layout, position, onRecheck, onAnsw
 							{call.outcomeLink ? <SafeLink url={call.outcomeLink}>{call.outcomeLink}</SafeLink> : null}
 						</section>
 					) : null}
-					<DecisionCallActions call={call} onRecheck={onRecheck} onAnswered={onAnswered} onward={onward} navigationKey={navigationKey} reviewFirstAnswer={reviewFirstAnswer} intro={contextWithChoices ? context : null} machineLabel={machineName(call.hostId)} detailsOpen={detailsOpen} recipientEnded={recipientEnded} recipientUnverified={recipient.kind === "checking" || recipient.kind === "offline" || recipient.kind === "error"} savedDelivery={savedDelivery} stoppedOwner={stoppedOwner} resultCurrentId={currentResultId} />
+					<DecisionCallActions call={call} onRecheck={onRecheck} onAnswered={onAnswered} onward={onward} navigationKey={navigationKey} reviewFirstAnswer={reviewFirstAnswer} intro={contextWithChoices ? context : null} machineLabel={machineName(call.hostId)} detailsOpen={detailsOpen} recipientEnded={recipientEnded} recipientUnverified={recipient.kind === "checking" || recipient.kind === "offline" || recipient.kind === "error"} savedDelivery={savedDelivery} savedHadFocus={savedHadFocus} stoppedOwner={stoppedOwner} resultCurrentId={currentResultId} />
 				</div>
 				<section className="flex min-w-0 flex-col gap-2 border-t border-border pt-2 decision-wide:col-start-1 decision-wide:row-start-3">
 					<h3>
