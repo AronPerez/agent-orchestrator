@@ -187,7 +187,7 @@ func TestPiACPFeatureMapping(t *testing.T) {
 	got := cfg.SessionOptions(ports.ChatTurnSettings{Model: "anthropic/claude-sonnet-4", Effort: "high"})
 	want := []acpdriver.SessionOption{
 		{ID: "model", Value: "anthropic/claude-sonnet-4"},
-		{ID: "thought_level", Value: "high"},
+		{ID: "thought_level", Value: "high", Optional: true},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("session options = %#v, want %#v", got, want)
