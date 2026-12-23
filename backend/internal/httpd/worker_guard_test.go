@@ -109,6 +109,7 @@ func TestWorkerGuardRefusesOrchestratorOnlyCommandsFromV2Workers(t *testing.T) {
 		"/api/v1/sessions/ao-1/follow-ups/fu-1/cancel",
 		"/api/v1/projects/p1/routines/r1/pause",
 		"/api/v1/projects/p1/orchestrator/ensure-chat",
+		"/api/v1/projects/p1/backlog",
 	} {
 		rec := guardedCall(t, h, http.MethodPost, path, "ao-2", `{"kind":"worker"}`)
 		if rec.Code != http.StatusForbidden {
@@ -175,12 +176,57 @@ func (f guardSessionsFake) List(_ context.Context, filter sessionsvc.ListFilter)
 	return nil, nil
 }
 
-func TestOrchestratedWorkerCheckCoversAWorkersSubagents(t *testing.T) {
-	session := func(id domain.SessionID, kind domain.SessionKind, project domain.ProjectID, parent domain.SessionID) domain.Session {
-		var s domain.Session
-		s.ID, s.Kind, s.ProjectID, s.ParentSessionID = id, kind, project, parent
-		return s
+func guardSession(id domain.SessionID, kind domain.SessionKind, project domain.ProjectID, parent domain.SessionID) domain.Session {
+	var s domain.Session
+	s.ID, s.Kind, s.ProjectID, s.ParentSessionID = id, kind, project, parent
+	return s
+}
+
+func TestWorkerGuardKeepsQueuedStartsForTheOrchestratorInV2(t *testing.T) {
+	check := orchestratedWorkerCheck(guardSessionsFake{
+		sessions: map[domain.SessionID]domain.Session{
+			"orch":   guardSession("orch", domain.KindOrchestrator, "p1", ""),
+			"worker": guardSession("worker", domain.KindWorker, "p1", "orch"),
+			"sub":    guardSession("sub", domain.KindSubagent, "p1", "worker"),
+			"solo":   guardSession("solo", domain.KindWorker, "p2", ""),
+		},
+		orchestrators: map[domain.ProjectID]bool{"p1": true},
+	})
+	for _, tc := range []struct {
+		name, from string
+		mode       domain.OrchestratorMode
+		want       int
+	}{
+		{"V2 worker", "worker", domain.OrchestratorModeV2, http.StatusForbidden},
+		{"V2 worker's subagent", "sub", domain.OrchestratorModeV2, http.StatusForbidden},
+		{"V2 orchestrator", "orch", domain.OrchestratorModeV2, http.StatusOK},
+		{"V2 standalone session", "solo", domain.OrchestratorModeV2, http.StatusOK},
+		{"person", "", domain.OrchestratorModeV2, http.StatusOK},
+		{"V1 worker", "worker", domain.OrchestratorModeV1, http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := chi.NewRouter()
+			r.Use(caller.Middleware)
+			guard := &workerGuard{
+				routes: r, orchestratedWorker: check,
+				mode: func(context.Context) domain.OrchestratorMode { return tc.mode },
+			}
+			r.Use(guard.middleware)
+			r.Post("/api/v1/projects/{id}/backlog", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+			rec := guardedCall(t, r, http.MethodPost, "/api/v1/projects/p1/backlog", tc.from, `{"prompt":"x"}`)
+			if rec.Code != tc.want {
+				t.Fatalf("queue = %d %s, want %d", rec.Code, rec.Body.String(), tc.want)
+			}
+			if body := rec.Body.String(); tc.want == http.StatusForbidden &&
+				(!strings.Contains(body, "ORCHESTRATOR_ONLY") || !strings.Contains(body, "queuing a worker is for the orchestrator")) {
+				t.Fatalf("refusal = %s, want ORCHESTRATOR_ONLY naming queuing a worker", body)
+			}
+		})
 	}
+}
+
+func TestOrchestratedWorkerCheckCoversAWorkersSubagents(t *testing.T) {
+	session := guardSession
 	check := orchestratedWorkerCheck(guardSessionsFake{
 		sessions: map[domain.SessionID]domain.Session{
 			"orch":     session("orch", domain.KindOrchestrator, "p1", ""),
