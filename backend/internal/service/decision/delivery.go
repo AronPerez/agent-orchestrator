@@ -298,7 +298,6 @@ func (d *Deliverer) deliverCurrent(ctx context.Context, call domain.DecisionCall
 	return d.deliver(attemptCtx, current, gateHeld)
 }
 
-// Outcomes recorded after this check may race a send; later checks stop it.
 func (d *Deliverer) answerDelivery(ctx context.Context, call domain.DecisionCall, gateHeld bool) (bool, bool) {
 	if isPlanFirstCall(call) || (call.StandingKind != domain.DecisionKindAnswered && call.StandingKind != domain.DecisionKindOverruled) {
 		return true, false
@@ -321,6 +320,23 @@ func (d *Deliverer) answerDelivery(ctx context.Context, call domain.DecisionCall
 		return false, true
 	}
 	return snapshot.Origin == d.hostID && snapshot.Delivery == domain.DecisionDeliveryPending && !snapshot.Retired && !closed, false
+}
+
+func (d *Deliverer) lockAnswerSend(ctx context.Context, call domain.DecisionCall, gateHeld bool) (func(), bool, bool) {
+	unlock := func() {}
+	if !gateHeld && !isPlanFirstCall(call) && (call.StandingKind == domain.DecisionKindAnswered || call.StandingKind == domain.DecisionKindOverruled) {
+		var err error
+		unlock, err = d.mutationGate.acquire(ctx, decisionMutationKey(call))
+		if err != nil {
+			d.logFailure(call.ID, "lock answer delivery", err)
+			return nil, false, true
+		}
+	}
+	if send, retry := d.answerDelivery(ctx, call, true); !send {
+		unlock()
+		return nil, false, retry
+	}
+	return unlock, true, false
 }
 
 func (d *Deliverer) holdPlanFirstBeforeDelivery(ctx context.Context, call domain.DecisionCall) bool {
@@ -362,25 +378,34 @@ func (d *Deliverer) deliver(ctx context.Context, call domain.DecisionCall, gateH
 		// If the owner comes back, only a new full limit makes it busy.
 		delete(d.waits, call.StandingEntryID)
 	} else {
+		unlock, send, retry := d.lockAnswerSend(ctx, call, gateHeld)
+		if !send {
+			return retry, false
+		}
 		err = d.messenger.DeliverAsPerson(ctx, owner.ID, DeliveryMessage(call, NoHandover), call.StandingEntryID, d.now().UTC())
 		dismissed := call.StandingKind == domain.DecisionKindDismissed
 		outlasted := !dismissed && d.operationOutlasted(call, err)
 		switch {
 		case err == nil:
 			if !d.applyPlanFirstAnswer(ctx, owner, call) {
+				unlock()
 				return true, true
 			}
-			return !d.record(ctx, call, domain.DecisionDeliveredPayload{
+			recorded := d.record(ctx, call, domain.DecisionDeliveredPayload{
 				ForEntry: call.StandingEntryID, Status: domain.DecisionDeliveredSent,
 				SessionID: owner.ID, SessionName: sessionName(owner),
-			}), true
+			})
+			unlock()
+			return !recorded, true
 		case dismissed && (errors.Is(err, ErrSessionEnded) || errors.Is(err, ErrSessionBusy)):
+			unlock()
 			// Nothing has to be carried out after a dismissal, so only the owner
 			// needs it. It waits without a limit until the owner can take it or
 			// is terminated.
 			d.logHeldDismissal(call, err)
 			return true, false
 		case errors.Is(err, ErrSessionEnded), outlasted:
+			unlock()
 			// A stopped plan-first worker is resumable. Keep the answer pending
 			// instead of delivering it elsewhere (or recording no_session), so
 			// the worker receives the approval after it resumes.
@@ -393,6 +418,7 @@ func (d *Deliverer) deliver(ctx context.Context, call domain.DecisionCall, gateH
 				handover = OwnerBusy
 			}
 		default:
+			unlock()
 			d.logFailure(call.ID, "send to owner", err)
 			return true, false
 		}
@@ -456,7 +482,7 @@ func (d *Deliverer) deliverFallback(ctx context.Context, call domain.DecisionCal
 		}
 	}
 	if !found {
-		return d.noRecipient(ctx, call, ownerCanReturn), false
+		return d.noRecipient(ctx, call, ownerCanReturn, gateHeld), false
 	}
 	newGrant := false
 	if d.fallback != nil {
@@ -475,11 +501,18 @@ func (d *Deliverer) deliverFallback(ctx context.Context, call domain.DecisionCal
 	send := func(handover Handover) error {
 		return d.messenger.DeliverAsPerson(ctx, orchestrator.ID, DeliveryMessage(call, handover), call.StandingEntryID, d.now().UTC())
 	}
+	unlock, eligible, retry := d.lockAnswerSend(ctx, call, gateHeld)
+	if !eligible {
+		revokeAttempt()
+		return retry, false
+	}
 	err := send(handover)
 	if errors.Is(err, domain.ErrClientMessageConflict) {
+		unlock()
 		// An earlier unconfirmed attempt gave the other reason. The orchestrator's
 		// chat finds that message only by the same words.
-		if eligible, retry := d.answerDelivery(ctx, call, gateHeld); !eligible {
+		unlock, eligible, retry = d.lockAnswerSend(ctx, call, gateHeld)
+		if !eligible {
 			revokeAttempt()
 			return retry, false
 		}
@@ -494,17 +527,21 @@ func (d *Deliverer) deliverFallback(ctx context.Context, call domain.DecisionCal
 		if recorded {
 			revoke()
 		}
+		unlock()
 		return !recorded, true
 	case errors.Is(err, ports.ErrDeliveryUnconfirmed):
+		unlock()
 		// The message reached the agent surface, so the fallback may already be
 		// acting on it even though AO missed the acceptance signal. Retain its
 		// answer-scoped authority while the delivery remains pending for retry.
 		d.logFailure(call.ID, "confirm fallback orchestrator delivery", err)
 		return true, false
 	case errors.Is(err, ErrSessionEnded):
+		unlock()
 		revokeAttempt()
-		return d.noRecipient(ctx, call, ownerCanReturn), false
+		return d.noRecipient(ctx, call, ownerCanReturn, gateHeld), false
 	default:
+		unlock()
 		revokeAttempt()
 		d.logFailure(call.ID, "send to fallback orchestrator", err)
 		return true, false
@@ -514,7 +551,12 @@ func (d *Deliverer) deliverFallback(ctx context.Context, call domain.DecisionCal
 // noRecipient reports whether an answer nobody can take now needs another
 // attempt. Recording no_session ends delivery for good, so it is only for an
 // owner that cannot come back.
-func (d *Deliverer) noRecipient(ctx context.Context, call domain.DecisionCall, ownerCanReturn bool) bool {
+func (d *Deliverer) noRecipient(ctx context.Context, call domain.DecisionCall, ownerCanReturn, gateHeld bool) bool {
+	unlock, eligible, retry := d.lockAnswerSend(ctx, call, gateHeld)
+	if !eligible {
+		return retry
+	}
+	defer unlock()
 	if ownerCanReturn {
 		d.logWaiting(call)
 		return true
