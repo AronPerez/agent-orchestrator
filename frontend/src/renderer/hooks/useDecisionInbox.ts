@@ -257,16 +257,19 @@ export function nextDoneExpiryDelay(board: DecisionBoard | undefined, now = Date
 	return Math.min(MAX_TIMER_MS, Math.max(1_000, delay + 250));
 }
 
-/** One call and its full history; `null` data means it no longer exists. */
-export function useDecisionDetail(callId: string | undefined) {
-	const guard = decisionAnswerGuard(useQueryClient());
-	return useQuery({
+export function decisionDetailQuery(guard: ReturnType<typeof decisionAnswerGuard>, callId: string | undefined) {
+	return {
 		queryKey: decisionKeys.detail(callId ?? ""),
-		queryFn: ({ signal }) => guardedDecisionRead(guard, detailView(callId ?? ""), () => fetchDecisionDetail(callId!, signal)),
+		queryFn: ({ signal }: { signal: AbortSignal }) => guardedDecisionRead(guard, detailView(callId ?? ""), () => fetchDecisionDetail(callId!, signal)),
 		meta: decisionViewMeta(detailView(callId ?? "")),
 		enabled: Boolean(callId),
 		retry: 1,
-	});
+	};
+}
+
+/** One call and its full history; `null` data means it no longer exists. */
+export function useDecisionDetail(callId: string | undefined) {
+	return useQuery(decisionDetailQuery(decisionAnswerGuard(useQueryClient()), callId));
 }
 
 /** Full-ledger search. Earlier results stay visible while a new query loads. */

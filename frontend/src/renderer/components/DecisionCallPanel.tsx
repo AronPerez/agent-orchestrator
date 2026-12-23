@@ -18,7 +18,7 @@ import { LOCAL_HOST } from "../lib/hosts";
 import { useSessionLinkNavigation } from "../lib/use-session-link-navigation";
 import { DecisionCallActions, decisionAcceptsAnswer } from "./DecisionCallActions";
 import { DecisionOptionGrid } from "./DecisionOptionGrid";
-import { decisionMachineHost, DecisionSessionChip, DecisionText, shortSessionName } from "./DecisionReference";
+import { decisionMachineHost, DecisionSessionChip, DecisionText, shortSessionName, useLinkedTitlesLoading } from "./DecisionReference";
 import { DecisionRequestDetails } from "./DecisionRequestDetails";
 import { decisionAnswerStands, DecisionContinueButton, DecisionSavedCard, savedDeliveryText } from "./DecisionSavedCard";
 import { DecisionSupportingMaterial, useLaterDecisions } from "./DecisionSupportingMaterial";
@@ -196,6 +196,7 @@ const DECISION_OPEN_STATES = new Set<string>(["needs_you", "in_progress", "decid
 
 /** A context longer than this, or written in paragraphs, starts cut to its first lines so the choices stay in view. */
 const LONG_CONTEXT = 280;
+const TITLE_WAIT_MS = 1000;
 
 function ResultEvidence({ projectId, sessionId, path }: { projectId: string; sessionId: string; path: string }) {
 	const { t } = useTranslation();
@@ -230,9 +231,21 @@ function DecisionContext({ text, parts, machine, open, onOpenChange }: { text: s
 	const body = useRef<HTMLDivElement>(null);
 	const [cut, setCut] = useState(false);
 	const long = text.length > LONG_CONTEXT || text.trim().includes("\n\n");
+	// A raw address is longer than its title, so lines are not measured until the titles are in, for at most a second.
+	const loading = useLinkedTitlesLoading(parts);
+	const [mayWait, setMayWait] = useState(true);
+	const waiting = mayWait && loading && !open;
+	useEffect(() => {
+		if (!loading || open) {
+			setMayWait(false);
+			return;
+		}
+		const timer = setTimeout(() => setMayWait(false), TITLE_WAIT_MS);
+		return () => clearTimeout(timer);
+	}, [loading, open]);
 	useLayoutEffect(() => {
 		const element = body.current;
-		if (!element || !long) return;
+		if (!element || !long || waiting) return;
 		const measure = () => {
 			// Measured as if closed, so an open context also notices when it would fit.
 			element.classList.add("line-clamp-3");
@@ -249,7 +262,7 @@ function DecisionContext({ text, parts, machine, open, onOpenChange }: { text: s
 			resized.disconnect();
 			rewritten.disconnect();
 		};
-	}, [text, long, open]);
+	}, [text, long, open, waiting]);
 	return (
 		<div className="flex flex-col items-start gap-1">
 			<div ref={body} id={id} className={cn("w-full min-w-0", long && !open && "line-clamp-3")}>
