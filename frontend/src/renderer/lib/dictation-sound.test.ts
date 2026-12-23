@@ -79,19 +79,22 @@ describe("dictation sounds", () => {
 	});
 
 	it("keeps the choice for this session when storage cannot hold it", () => {
-		const write = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+		const write = vi.spyOn(window.localStorage, "setItem").mockImplementation(() => {
 			throw new Error("storage blocked");
 		});
-		const read = vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+		const read = vi.spyOn(window.localStorage, "getItem").mockImplementation(() => {
 			throw new Error("storage blocked");
 		});
 		try {
+			expect(dictationSoundsEnabled()).toBe(true);
 			setDictationSoundsEnabled(false);
 			expect(dictationSoundsEnabled()).toBe(false);
 			playDictationSound("on");
 			expect(tones).toHaveLength(0);
 			setDictationSoundsEnabled(true);
 			expect(dictationSoundsEnabled()).toBe(true);
+			expect(read).toHaveBeenCalledWith("ao.dictation.sounds");
+			expect(write).toHaveBeenCalledWith("ao.dictation.sounds", "off");
 		} finally {
 			write.mockRestore();
 			read.mockRestore();

@@ -29,15 +29,26 @@ test("decisions: only a request from another machine says its answer waits for a
 });
 
 test("decisions: an optional note can be hidden and a required one cannot @P0", async ({ page }) => {
-	await openQueue(page, waitingCalls(["Which empty state?"]));
-	await openCall(page, "Which empty state?");
+	const [call] = waitingCalls(["How should the sample continue?"]);
+	await openQueue(page, [{ ...call!, reference: "plan-first", options: [
+		{ label: "Keep the draft", consequence: "Try the sample layout." },
+		{ label: "Approve with changes", consequence: "Apply the requested edits." },
+	] }]);
+	await openCall(page, "How should the sample continue?");
 	const hide = review(page).getByRole("button", { name: "Hide note" });
-	await panel(page).getByRole("button", { name: "Review Show suggestions" }).click();
+	await panel(page).getByRole("button", { name: "Review Keep the draft" }).click();
 	await review(page).getByRole("button", { name: "Add a note (optional)" }).click();
 	await expect(hide).toBeVisible();
 	await review(page).getByRole("button", { name: "Back to choices" }).click();
 	await panel(page).getByRole("button", { name: "Something else" }).click();
 	await expect(review(page).getByRole("textbox", { name: "What should the session do instead? (required)" })).toBeVisible();
+	await expect(hide).toHaveCount(0);
+	await review(page).getByRole("button", { name: "Back to choices" }).click();
+	await panel(page).getByRole("button", { name: "Review Approve with changes" }).click();
+	const requiredNote = review(page).getByRole("textbox", { name: "Note for the session" });
+	await expect(requiredNote).toBeVisible();
+	await expect(requiredNote).toHaveAttribute("required", "");
+	await expect(requiredNote).toHaveValue("");
 	await expect(hide).toHaveCount(0);
 });
 

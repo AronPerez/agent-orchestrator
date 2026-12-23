@@ -60,7 +60,7 @@ describe("useOrchestratorModeHostSync", () => {
 	});
 
 	it("can still switch a machine back when storage is blocked", async () => {
-		vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("blocked"); });
+		const write = vi.spyOn(window.localStorage, "setItem").mockImplementation(() => { throw new Error("blocked"); });
 		const { rerender } = start();
 		state.mode = "v2";
 		rerender();
@@ -68,6 +68,7 @@ describe("useOrchestratorModeHostSync", () => {
 		state.mode = "v1";
 		rerender();
 		await waitFor(() => expect(state.hosts.a.mode).toBe("v1"));
+		expect(write).toHaveBeenCalledWith("ao.orchestratorMode.hosts", expect.any(String));
 	});
 
 	it("gives up on a request that never answers, then tries again", async () => {

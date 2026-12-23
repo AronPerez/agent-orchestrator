@@ -28,8 +28,8 @@ describe("useAutoSpawnPauseNotice", () => {
   const projects = [{ id: "storage-failure", name: "Mer", autoSpawnPauses: [pause] }];
   const { unmount } = renderHook(() => useAutoSpawnPauseNotice(projects));
   const toast = useUiStore.getState().globalToasts[0];
-  const spy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("denied"); });
-  try { expect(() => toast.action?.run()).not.toThrow(); } finally { spy.mockRestore(); }
+  const spy = vi.spyOn(window.localStorage, "setItem").mockImplementation(() => { throw new Error("denied"); });
+  try { expect(() => toast.action?.run()).not.toThrow(); expect(spy).toHaveBeenCalledWith("ao.autoSpawnPauseAcknowledgements.v2", expect.any(String)); } finally { spy.mockRestore(); }
   unmount();
   useUiStore.setState({ globalToasts: [] });
   renderHook(() => useAutoSpawnPauseNotice(projects));

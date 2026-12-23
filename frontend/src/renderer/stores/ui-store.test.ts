@@ -554,12 +554,13 @@ describe("bot chat style preference", () => {
 	});
 
 	it("applies the style even when it cannot be saved", () => {
-		const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+		const setItem = vi.spyOn(window.localStorage, "setItem").mockImplementation(() => {
 			throw new DOMException("full", "QuotaExceededError");
 		});
 		try {
 			useUiStore.getState().setBotChatStyle("b1", "full");
 			expect(useUiStore.getState().botChatStyles).toEqual({ b1: "full" });
+			expect(setItem).toHaveBeenCalledWith("ao.botChatStyles", expect.any(String));
 		} finally {
 			setItem.mockRestore();
 		}
@@ -713,7 +714,7 @@ describe("open orchestrator on project click", () => {
 
 	it("still updates in-memory state when localStorage.setItem throws", async () => {
 		const store = await bootStore();
-		const setItemSpy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+		const setItemSpy = vi.spyOn(window.localStorage, "setItem").mockImplementation(() => {
 			throw new DOMException("QuotaExceededError");
 		});
 		try {
@@ -723,6 +724,9 @@ describe("open orchestrator on project click", () => {
 			expect(store.getState().openOrchestratorOnProjectClick).toBe(false);
 			expect(store.getState().projectClickOrchestratorNoticeSeen).toBe(true);
 			expect(store.getState().archiveOnMergeNoticeSeen).toBe(true);
+			expect(setItemSpy).toHaveBeenCalledWith("ao.openOrchestratorOnProjectClick", "false");
+			expect(setItemSpy).toHaveBeenCalledWith("ao.projectClickOrchestratorNoticeSeen", "true");
+			expect(setItemSpy).toHaveBeenCalledWith("ao.archiveOnMergeNoticeSeen", "true");
 		} finally {
 			setItemSpy.mockRestore();
 		}
