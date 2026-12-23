@@ -8024,6 +8024,24 @@ describe("SessionInspector summary reviews", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
+  it("keeps the completed same-head review and confirms a rerun after a later failure", async () => {
+    const completed = { ...approvedReview, id: "completed-sample", targetSha: "head-sample", body: "Sample review.", createdAt: "2026-01-01T10:00:00Z" };
+    const failure = { ...failedReview, id: "failed-sample", targetSha: "head-sample", createdAt: "2026-01-01T11:00:00Z" };
+    const state = { ...reviewState(3, "up_to_date", "head-sample"), latestRun: failure };
+    const fallback = commonGetsResponder([], "reviewer-pane", [state]);
+    getMock.mockImplementation(async (path: string) => path === "/api/v1/sessions/{sessionId}/reviews"
+      ? { data: { reviewerHandleId: "reviewer-pane", reviews: [state], runs: [completed, failure] } }
+      : fallback(path));
+
+    renderWithQuery(<SessionInspector session={session([pr(3, "open")])} />);
+    await openReviewsSection();
+    expect(await screen.findByText("Last review failed.")).toBeInTheDocument();
+    expect(screen.getAllByText("Approved").length).toBeGreaterThan(0);
+    await userEvent.click(screen.getByRole("button", { name: "Retry review" }));
+    expect(await screen.findByText("This commit has already been reviewed, are you sure you want to re-review the same commit?")).toBeInTheDocument();
+    expect(postMock).not.toHaveBeenCalledWith("/api/v1/sessions/{sessionId}/reviews/trigger", expect.anything());
+  });
+
   it("cancels the running review instead of allowing rerun", async () => {
     mockCommonGets([approvedReview], "reviewer-pane", [
       reviewState(3, "running", "abc123"),

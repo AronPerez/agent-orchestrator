@@ -785,7 +785,10 @@ func TestReviewerChatCompletionSettlesOnlyItsUnsubmittedBatch(t *testing.T) {
 			wantBody:  `reviewer's last message: "The task needs shell access that you declined"`},
 		{name: "completed with multi-line assistant message", state: domain.TurnStateCompleted,
 			assistant: "I could not complete the review of PR #1, so I have not posted a review.\r\nTwo read-only commands were declined by the permission prompt.",
-			wantBody:  `reviewer's last message: "I could not complete the review of PR #1, so I have not posted a review. Two read-only commands were declined by the permission prompt."`},
+			wantBody:  "reviewer's last message: \"I could not complete the review of PR #1, so I have not posted a review.\r\nTwo read-only commands were declined by the permission prompt.\""},
+		{name: "completed with long assistant message", state: domain.TurnStateCompleted,
+			assistant: strings.Repeat("Review detail. ", 30) + "Diff access was denied.",
+			wantBody:  `reviewer's last message: "` + strings.Repeat("Review detail. ", 30) + `Diff access was denied."`},
 		{name: "completed with blank newest assistant message", state: domain.TurnStateCompleted,
 			assistant:      "The task needs shell access that you declined",
 			newerAssistant: "  \r\n\t",
@@ -845,7 +848,7 @@ func TestReviewerChatCompletionSettlesOnlyItsUnsubmittedBatch(t *testing.T) {
 			}
 			if tc.newerAssistant != "" {
 				// A newer assistant message that is whitespace-only: it passes
-				// the non-empty SQL filter but folds to nothing, so the
+				// the non-empty SQL filter but trims to nothing, so the
 				// fallback must fall through to the earlier usable message.
 				if err := s.AppendAssistantDelta(ctx, conversation.ID, "provider-item-newer", "provider-turn", tc.newerAssistant, "batch-assistant-newer", now); err != nil {
 					t.Fatalf("newer assistant delta: %v", err)
@@ -881,7 +884,7 @@ func TestReviewerChatCompletionSettlesOnlyItsUnsubmittedBatch(t *testing.T) {
 				if missing.FailureReason != domain.ReviewFailureTurnEndedWithoutSubmit || missing.Body != wantBody || missing.EndedAt == nil {
 					t.Fatalf("failure = reason %q body %q ended %v, want body %q", missing.FailureReason, missing.Body, missing.EndedAt, wantBody)
 				}
-				if r := []rune(missing.Body); len(r) > store.ReviewBodyDetailLimit+1 || strings.ContainsAny(missing.Body, "\n\r") {
+				if r := []rune(missing.Body); tc.assistant == "" && (len(r) > store.ReviewBodyDetailLimit+1 || strings.ContainsAny(missing.Body, "\n\r")) {
 					t.Fatalf("stored detail not capped/folded: %d runes, %q", len(r), missing.Body)
 				}
 			}

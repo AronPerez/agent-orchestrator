@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -34,7 +35,7 @@ import (
 // storage layer.
 var ErrConversationNotFound = domain.ErrNoConversation
 
-// ReviewBodyDetailLimit is the maximum rune count for a failure detail stored
+// ReviewBodyDetailLimit is the maximum rune count for a provider error stored
 // on a review_run row. Long or multi-line provider errors (raw JSON, stack
 // traces) are capped and folded to a single line before storage so they read
 // cleanly in "ao review ls" and worker notice messages.
@@ -2042,10 +2043,10 @@ func (s *Store) SettleTurnWithFailureCode(
 			// failed). Use the reviewer's last assistant message as a human-
 			// readable hint so "ao review ls" shows something useful. The
 			// newest message can be blank or whitespace-only, so take the
-			// first one that is still usable after sanitizing and folding.
+			// first one that is still usable after sanitizing.
 			if texts, msgErr := q.SelectAssistantMessageTextsForTurn(ctx, sql.NullString{String: turn.ID, Valid: true}); msgErr == nil {
 				for _, text := range texts {
-					lastMsg := domain.CapSingleLine(domain.SanitizeControlChars(text), ReviewBodyDetailLimit)
+					lastMsg := strings.TrimSpace(domain.SanitizeControlChars(text))
 					if lastMsg == "" {
 						continue
 					}
@@ -2056,10 +2057,7 @@ func (s *Store) SettleTurnWithFailureCode(
 					// detail reads as AO's own reason and blames the worker
 					// for permission declines it never made.
 					const reviewerLastMessagePrefix = `reviewer's last message: "`
-					budget := ReviewBodyDetailLimit - len(reviewerLastMessagePrefix) - 1
-					if capped := domain.CapSingleLine(lastMsg, budget); capped != "" {
-						detail = reviewerLastMessagePrefix + capped + `"`
-					}
+					detail = reviewerLastMessagePrefix + lastMsg + `"`
 					break
 				}
 			}
