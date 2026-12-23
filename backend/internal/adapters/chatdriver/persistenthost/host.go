@@ -734,7 +734,12 @@ func shutdown(ctx context.Context, dataDir, sessionID string, quick bool) error 
 			// A replacement can be between launch readiness and descriptor
 			// publication while this stale descriptor still names the old host.
 			// Launch intent or the host lock takes precedence over the dead record.
-			return endOrphanedProvider(d, probeUnpublishedHost(dataDir, sessionID))
+			probe := probeUnpublishedHost(dataDir, sessionID)
+			// An older build recorded no agent, so its killed shared host blocks a stop too.
+			if probe == nil && d.ProviderPID == 0 {
+				return killedHostBlock(dataDir, sessionID, d.PID)
+			}
+			return endOrphanedProvider(d, probe)
 		}
 		return err
 	}

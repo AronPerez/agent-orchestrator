@@ -299,12 +299,15 @@ func TestStoppingASessionOfAKilledSharedHostEndsItsAgent(t *testing.T) {
 }
 
 func TestStoppingASessionOfAKilledSharedHostWithoutAFullRecord(t *testing.T) {
+	older := []string{"providerPid", "providerStart"}
 	for name, tc := range map[string]struct {
-		drop    []string
-		refused bool
+		drop     []string
+		rebooted bool
+		refused  bool
 	}{
-		"from an older host": {drop: []string{"providerPid", "providerStart"}},
-		"with no start time": {drop: []string{"providerStart"}, refused: true},
+		"from an older host":                 {drop: older, refused: true},
+		"from an older host before a reboot": {drop: older, rebooted: true},
+		"with no start time":                 {drop: []string{"providerStart"}, refused: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg, agent := startSharedSessions(t)
@@ -313,6 +316,9 @@ func TestStoppingASessionOfAKilledSharedHostWithoutAFullRecord(t *testing.T) {
 					delete(descriptor, field)
 				}
 			})
+			if tc.rebooted {
+				(&sharedChats{t: t, dataDir: cfg.DataDir}).hostsFromAnEarlierBoot()
+			}
 			err := Shutdown(context.Background(), cfg.DataDir, cfg.SessionID)
 			if tc.refused != errors.Is(err, ErrOwnershipInconclusive) || !tc.refused && err != nil {
 				t.Fatalf("Shutdown = %v, want refused %v", err, tc.refused)
