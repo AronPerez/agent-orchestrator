@@ -424,6 +424,7 @@ function DecisionCallDetail({ call, history, layout, position, onRecheck, onAnsw
 							{onward ? <div className="flex"><DecisionContinueButton onward={onward} /></div> : null}
 						</div>
 					) : null}
+					{showsSaved && call.state === "done" && call.context ? <DecisionContext key={call.id} text={call.context} parts={contextParts} machine={machine} open={openContext === call.id} onOpenChange={(open) => setOpenContext(open ? call.id : undefined)} /> : null}
 					{showsSaved || decisionAcceptsAnswer(call) || call.options.length === 0 ? null : (
 						<DecisionOptionGrid options={call.options} chosen={call.choice === "option" ? call.option ?? undefined : undefined} recommendWhy={call.recommendWhy} />
 					)}
