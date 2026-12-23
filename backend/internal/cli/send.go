@@ -215,11 +215,17 @@ func (c *commandContext) sendMessage(ctx context.Context, opts sendOptions) erro
 		// Receipt recovery sends no message, so it needs neither source provenance nor a live source daemon.
 		c.remote.identityPinRequired = true
 	} else {
+		// A marked message is wrapped for a terminal, where a command would not run.
+		command := strings.HasPrefix(strings.TrimSpace(opts.message), "/")
+		if command && c.fromSession != "" && !c.onCloud() {
+			// A session's file path is not a command.
+			command = strings.Count(strings.Fields(opts.message)[0], "/") == 1
+		}
 		var err error
-		if source, err = c.messageSource(ctx); err != nil {
+		if source, err = c.messageSource(ctx, !command && !opts.recoverOnly); err != nil {
 			return err
 		}
-		if c.remote == nil && source.senderSessionID == "" && strings.HasPrefix(strings.TrimSpace(opts.message), "/") {
+		if c.remote == nil && source.senderSessionID == "" && command {
 			source.prefix = ""
 		}
 		if !opts.recoverOnly {
@@ -271,14 +277,25 @@ type messageSource struct {
 	automationAuthored bool
 }
 
-func (c *commandContext) messageSource(ctx context.Context) (messageSource, error) {
+func (c *commandContext) messageSource(ctx context.Context, markSession bool) (messageSource, error) {
 	if c.remote == nil {
 		name, session := c.sender(ctx)
 		prefix := "[from " + session + "] "
 		if session == "" {
 			prefix = "[via " + name + "] "
 		}
-		return messageSource{prefix: prefix, senderSessionID: session, senderName: name, userAuthored: session == ""}, nil
+		source := messageSource{prefix: prefix, senderSessionID: session, senderName: name, userAuthored: session == ""}
+		if markSession && c.host != "" && !c.onCloud() && c.fromSession != "" {
+			if err := c.requireRemoteCoordinationCapability(ctx, coordinationCapabilityAutomationAuthored); err != nil {
+				// A machine that did not answer is not an old one.
+				if errors.Is(err, errDaemonUnavailable) {
+					return messageSource{}, errors.Unwrap(err)
+				}
+				return messageSource{}, fmt.Errorf("remote automation provenance is unavailable: %w", err)
+			}
+			source.userAuthored, source.automationAuthored = false, true
+		}
+		return source, nil
 	}
 	c.remote.identityPinRequired = true
 	session := callerSession()

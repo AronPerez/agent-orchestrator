@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"io"
@@ -8,12 +9,14 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf16"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/caller"
+	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 )
 
 const (
@@ -939,4 +942,150 @@ func TestSavedHostActionsRejectConflictingOrUnsupportedTargets(t *testing.T) {
 			t.Fatalf("err=%v exit=%d, want remote-claim usage error", err, ExitCode(err))
 		}
 	})
+}
+
+func signInToAccountMachine(t *testing.T, older, offline bool, handler http.HandlerFunc) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case offline:
+			w.WriteHeader(530)
+		case r.URL.Path == "/api/v1/identity":
+			_, _ = io.WriteString(w, `{"hostId":"h_studio","apiVersion":1}`)
+		case r.Header.Get("Authorization") != "Bearer tok-studio":
+			w.WriteHeader(http.StatusUnauthorized)
+		case older && r.URL.Path == "/api/v1/coordination/capabilities":
+			http.NotFound(w, r)
+		default:
+			handler(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	if err := writeCLILogin(&cliLogin{RefreshToken: "refresh-1", Hosts: []accountHost{
+		{HostID: testLocalHostID, Label: "laptop"},
+		{HostID: "h_studio", Label: "studio", URL: srv.URL, Token: "tok-studio"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func setAccountSenderEnv(t *testing.T, env map[string]string) {
+	t.Helper()
+	aoHome(t)
+	cfg := setConfigEnv(t)
+	t.Setenv("AO_SESSION_ID", "")
+	clearCallerEnv(t)
+	for key, value := range env {
+		t.Setenv(key, value)
+	}
+	local := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"hostId":"`+testLocalHostID+`"}`)
+	}))
+	t.Cleanup(local.Close)
+	writeRunFileFor(t, cfg, local)
+}
+
+func TestSendToAnAccountMachineSaysWhoWrote(t *testing.T) {
+	session := map[string]string{"AO_SESSION_ID": "repo-2"}
+	terminalTab := map[string]string{"AO_SESSION_ID": "repo-2", "AO_SHELL_TERMINAL": "1"}
+	fromSession := map[string]any{"message": "[via repo-2 on laptop] continue", "senderName": "repo-2 on laptop", "automationAuthored": true}
+	fromPerson := map[string]any{"message": "[via ao send on laptop] continue", "senderName": "ao send on laptop", "userAuthored": true}
+	bareCommand := map[string]any{"message": "/compact", "senderName": "repo-2 on laptop", "userAuthored": true}
+	steer := []string{"--steer", "--client-message-id", "fix-1"}
+	path := "/tmp/run.log has the failure"
+	labelled := func(message string) map[string]any {
+		return map[string]any{"message": "[via repo-2 on laptop] " + message, "senderName": "repo-2 on laptop", "automationAuthored": true}
+	}
+	for _, tc := range []struct {
+		name           string
+		env            map[string]string
+		args           []string
+		older, offline bool
+		want           map[string]any
+		refused        string
+	}{
+		{name: "session", env: session, args: []string{"--message", "continue"}, want: fromSession},
+		{name: "session steering", env: session, args: append([]string{"--message", "continue"}, steer...), want: map[string]any{
+			"text": "[via repo-2 on laptop] continue", "senderName": "repo-2 on laptop", "clientMessageId": "fix-1", "automationAuthored": true,
+		}},
+		{name: "person", args: []string{"--message", "continue"}, want: fromPerson},
+		{name: "person in a session's terminal tab", env: terminalTab, args: []string{"--message", "continue"}, want: fromPerson},
+		{name: "person, older machine", args: []string{"--message", "continue"}, older: true, want: fromPerson},
+		{name: "session command", env: session, args: []string{"--message", "/compact"}, want: bareCommand},
+		{name: "session command with a path argument", env: session, args: []string{"--message", "/review docs/a.md"}, want: map[string]any{
+			"message": "/review docs/a.md", "senderName": "repo-2 on laptop", "userAuthored": true,
+		}},
+		{name: "session file path", env: session, args: []string{"--message", path}, want: labelled(path)},
+		{name: "session file path steering", env: session, args: append([]string{"--message", path}, steer...), want: map[string]any{
+			"text": "[via repo-2 on laptop] " + path, "senderName": "repo-2 on laptop", "clientMessageId": "fix-1", "automationAuthored": true,
+		}},
+		{name: "session nested command", env: session, args: []string{"--message", "/git/commit"}, want: labelled("/git/commit")},
+		{name: "person file path", args: []string{"--message", path}, want: map[string]any{"message": path, "senderName": "ao send on laptop", "userAuthored": true}},
+		{name: "session command, older machine", env: session, args: []string{"--message", "/compact"}, older: true, want: bareCommand},
+		{name: "session recovery, older machine", env: session, args: append([]string{"--recover-only"}, steer...), older: true, want: map[string]any{
+			"text": "", "senderName": "repo-2 on laptop", "clientMessageId": "fix-1", "recoverOnly": true,
+		}},
+		{name: "session, older machine", env: session, args: []string{"--message", "continue"}, older: true, refused: "automation-authored"},
+		{name: "session steering, older machine", env: session, args: append([]string{"--message", "continue"}, steer...), older: true, refused: "automation-authored"},
+		{name: "session, machine offline", env: session, args: []string{"--message", "continue"}, offline: true, refused: "studio is offline"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setAccountSenderEnv(t, tc.env)
+			var writes []map[string]any
+			signInToAccountMachine(t, tc.older, tc.offline, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/v1/coordination/capabilities" {
+					_, _ = io.WriteString(w, `{"capabilities":["automation-authored"]}`)
+					return
+				}
+				var body map[string]any
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Error(err)
+				}
+				writes = append(writes, body)
+				_, _ = io.WriteString(w, `{"ok":true,"outcome":"sent"}`)
+			})
+
+			args := append([]string{"send", "--host", "studio", "--session", "web-1"}, tc.args...)
+			_, _, err := executeCLI(t, Deps{ProcessAlive: func(int) bool { return true }}, args...)
+			if tc.refused != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.refused) || len(writes) != 0 {
+					t.Fatalf("err = %v, writes = %v; want %q and nothing sent", err, writes, tc.refused)
+				}
+				if tc.offline && err.Error() != tc.refused {
+					t.Fatalf("err = %q, want only %q", err, tc.refused)
+				}
+				return
+			}
+			if err != nil || len(writes) != 1 || !reflect.DeepEqual(writes[0], tc.want) {
+				t.Fatalf("err = %v, writes = %v, want %v", err, writes, tc.want)
+			}
+		})
+	}
+}
+
+func TestTaskStartFromASessionRefusesAnOlderAccountMachine(t *testing.T) {
+	setAccountSenderEnv(t, map[string]string{"AO_SESSION_ID": "repo-2"})
+	var writes []string
+	signInToAccountMachine(t, true, false, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/demo" {
+			_, _ = io.WriteString(w, `{"status":"ok","project":{"id":"demo","name":"Demo","kind":"single-repo"}}`)
+			return
+		}
+		writes = append(writes, r.Method+" "+r.URL.Path)
+		http.NotFound(w, r)
+	})
+
+	out, _, err := executeCLI(t, Deps{ProcessAlive: func(int) bool { return true }},
+		"task", "start", "add a retry", "--host", "studio", "--project", "demo")
+	if err == nil || !strings.Contains(out, "automation-authored") || len(writes) != 0 {
+		t.Fatalf("err = %v, out = %q, writes = %v; want the capability named and nothing sent", err, out, writes)
+	}
+}
+
+type typedPane []string
+
+func (p *typedPane) Send(_ context.Context, _ domain.SessionID, message string) error {
+	*p = append(*p, message)
+	return nil
 }

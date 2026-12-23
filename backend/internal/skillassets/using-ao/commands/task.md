@@ -23,8 +23,8 @@ recorded as that session's, not as the user's: the brief arrives starting with
 `[from <session-id>]`, and the orchestrator may ask the user before spending on
 it. From another computer it reads `[from <session-id> on <host-id>]` (`--url`
 or a saved host) or `[via <session-id> on <machine>]` (a machine from `ao
-hosts`; a terminal orchestrator there still counts it as the user's). A person,
-including one typing in a session's terminal tab, sends the brief unchanged.
+hosts`). A person, including one typing in a session's terminal tab, sends the
+brief unchanged.
 
 When the work ends, the orchestrator is asked to send a session on its own
 computer the outcome once, best effort: read it, don't reply, and don't rely on
