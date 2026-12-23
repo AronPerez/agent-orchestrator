@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -2475,5 +2476,343 @@ func TestUpsertActivityReplayDoesNotReopenAFailedQuestion(t *testing.T) {
 	rows, status := questionRowsByRequest(snapshot, "replayed-request")
 	if rows != 1 || status != domain.ActivityStatusFailed {
 		t.Fatalf("after replay: rows=%d status=%q, want the one failed row kept", rows, status)
+	}
+}
+
+const oldRetireNotice = "AO is replacing this project orchestrator. Stop coordinating new work now; a fresh orchestrator will take over in a new workspace."
+
+type oldRestart struct {
+	s              *sqlite.Store
+	ended, current domain.SessionRecord
+	conversation   string
+}
+
+type oldRows struct {
+	// goalBNeverStarted leaves goal b claimed but never taken by an agent.
+	goalBNeverStarted bool
+	// goalBRanOnEnded makes the ended orchestrator the one that reported goal b.
+	goalBRanOnEnded bool
+	// goalBUnreported binds goal b without any archived provider event.
+	goalBUnreported bool
+	// goalBStartedAsOldEnded ends the old orchestrator in the second goal b starts in.
+	goalBStartedAsOldEnded bool
+	// restoredOlder has a person restore the first orchestrator while its replacement runs goal b.
+	restoredOlder bool
+	// restartedTwice puts a second replacement between goal b's branch and the current one.
+	restartedTwice bool
+}
+
+// seedOldRestart writes the rows 619b09dc left when a Chat orchestrator was restarted with goals waiting.
+func seedOldRestart(t *testing.T, rows oldRows) oldRestart {
+	t.Helper()
+	s := newTestStore(t)
+	ctx := context.Background()
+	seedProject(t, s, "old-goals")
+	at := func(seconds int) time.Time { return histClock.Add(time.Duration(seconds) * time.Second) }
+	orchestrator := func(created time.Time) domain.SessionRecord {
+		record := sampleRecord("old-goals")
+		record.Kind, record.Mode = domain.KindOrchestrator, domain.SessionModeChat
+		record.CreatedAt = created
+		record, err := s.CreateSession(ctx, record)
+		if err != nil {
+			t.Fatalf("create orchestrator: %v", err)
+		}
+		if err := s.ClaimChatControllerGeneration(ctx, record.ID, "gen-"+string(record.ID)); err != nil {
+			t.Fatalf("claim controller: %v", err)
+		}
+		return record
+	}
+	f := oldRestart{s: s, ended: orchestrator(at(0))}
+	conversation, err := s.CreateConversation(ctx, "old-conversation", domain.ConversationScopeProject, "old-goals", f.ended.ID, at(0))
+	if err != nil {
+		t.Fatalf("create project conversation: %v", err)
+	}
+	f.conversation = conversation.ID
+	queue := func(owner domain.SessionID, seconds int, turn string, message domain.ConversationMessage) {
+		t.Helper()
+		message.ID = "message-" + turn
+		if _, err := s.AppendUserMessage(ctx, f.conversation, owner, "gen-"+string(owner), message, turn, at(seconds)); err != nil {
+			t.Fatalf("queue %s: %v", turn, err)
+		}
+	}
+	claim := func(turn string) {
+		t.Helper()
+		batch, err := s.ClaimQueuedBatch(ctx, f.conversation, true, 1, at(1))
+		if err != nil || len(batch) != 1 || batch[0].TurnID != turn {
+			t.Fatalf("claim %s = %+v, %v", turn, batch, err)
+		}
+		if err := s.MarkTurnProviderDeliveryAttempted(ctx, turn); err != nil {
+			t.Fatalf("deliver %s: %v", turn, err)
+		}
+	}
+	// start records that the provider took a turn, under the orchestrator whose agent reported it.
+	start := func(turn, provider string, reporter domain.SessionID, started time.Time) {
+		t.Helper()
+		if err := s.BindTurnToProvider(ctx, turn, provider, started); err != nil {
+			t.Fatalf("start %s: %v", turn, err)
+		}
+		if reporter == "" {
+			return
+		}
+		if _, err := s.ProjectProviderEvent(ctx, f.conversation, reporter, "gen-"+string(reporter), "", "turn.started",
+			`{"kind":"turn.started","providerTurnId":"`+provider+`"}`, started, func(context.Context) error { return nil },
+		); err != nil {
+			t.Fatalf("archive the start of %s: %v", turn, err)
+		}
+	}
+	takeOver := func(next domain.SessionRecord, branch string, seconds int) {
+		t.Helper()
+		if _, err := s.CreateConversation(ctx, "unused", domain.ConversationScopeProject, "old-goals", next.ID, at(seconds)); err != nil {
+			t.Fatalf("rebind project conversation: %v", err)
+		}
+		before, err := s.LoadConversationSnapshot(ctx, f.conversation)
+		if err != nil {
+			t.Fatalf("read conversation: %v", err)
+		}
+		if err := s.CreateAndActivateConversationBranch(ctx, next.ID, domain.ConversationBranch{
+			ID: branch, ConversationID: f.conversation, SessionID: next.ID,
+			ProviderConversationID: "thread-" + string(next.ID), ParentBranchID: before.Conversation.ActiveBranchID,
+			ForkAfterSequence: before.Conversation.LatestSequence, ProviderScopeID: branch,
+			ProviderIDsScoped: true, CreatedAt: at(seconds),
+		}, "gen-"+string(next.ID), at(seconds)); err != nil {
+			t.Fatalf("start the orchestrator's branch: %v", err)
+		}
+	}
+	replace := func(seconds int) domain.SessionRecord {
+		t.Helper()
+		next := orchestrator(at(seconds))
+		takeOver(next, "branch-"+string(next.ID), seconds)
+		return next
+	}
+	end := func(record *domain.SessionRecord) {
+		t.Helper()
+		record.IsTerminated = true
+		if err := s.UpdateSession(ctx, *record); err != nil {
+			t.Fatalf("end orchestrator: %v", err)
+		}
+	}
+
+	human := domain.ConversationMessage{Text: "a goal", Origin: domain.MessageOriginHuman}
+	if rows.restoredOlder {
+		older, newer := f.ended, replace(10)
+		end(&older)
+		queue(newer.ID, 11, "goal-b", human)
+		claim("goal-b")
+		start("goal-b", "provider-b", newer.ID, at(11))
+		older.IsTerminated = false
+		if err := s.UpdateSession(ctx, older); err != nil {
+			t.Fatalf("restore orchestrator: %v", err)
+		}
+		takeOver(older, "branch-restored", 12)
+		end(&newer)
+		f.ended, f.current = newer, older
+		return f
+	}
+	queue(f.ended.ID, 1, "goal-a", human)
+	claim("goal-a")
+	start("goal-a", "provider-a", f.ended.ID, at(1))
+	queue(f.ended.ID, 2, "goal-b", human)
+	queue(f.ended.ID, 3, "notice", domain.ConversationMessage{Text: oldRetireNotice, Origin: domain.MessageOriginAutomation})
+	queue(f.ended.ID, 4, "person-quote", domain.ConversationMessage{Text: oldRetireNotice, Origin: domain.MessageOriginHuman})
+	queue(f.ended.ID, 5, "session-quote", domain.ConversationMessage{Text: oldRetireNotice, Origin: domain.MessageOriginAutomation, SenderSessionID: "old-goals-9"})
+	queue(f.ended.ID, 6, "longer-notice", domain.ConversationMessage{Text: "Log: " + oldRetireNotice, Origin: domain.MessageOriginAutomation})
+	queue(f.ended.ID, 7, "goal-b2", human)
+
+	f.current = replace(10)
+	if rows.restartedTwice {
+		end(&f.current)
+		f.current = replace(10)
+	}
+	claim("goal-b")
+	if !rows.goalBNeverStarted {
+		reporter, started := f.current.ID, at(11)
+		switch {
+		case rows.goalBRanOnEnded:
+			reporter = f.ended.ID
+		case rows.goalBUnreported:
+			reporter = ""
+		case rows.goalBStartedAsOldEnded:
+			end(&f.ended)
+			started = time.Now().UTC()
+		}
+		start("goal-b", "provider-b", reporter, started)
+		if err := s.UpsertActivity(ctx, f.conversation, "provider-b", domain.ConversationActivity{
+			ID: "activity-b", Kind: domain.ActivityKindSystem, Status: domain.ActivityStatusRunning,
+			Summary: "Working", ProviderItemID: "item-b",
+		}, at(11)); err != nil {
+			t.Fatalf("record goal b activity: %v", err)
+		}
+	}
+	end(&f.ended)
+	queue(f.current.ID, 12, "goal-c", human)
+	return f
+}
+
+func (f oldRestart) settle(t *testing.T) (store.ConversationSnapshot, map[string]domain.ConversationTurn) {
+	t.Helper()
+	ctx := context.Background()
+	if err := f.s.SettleEndedOrchestratorTurns(ctx, histClock.Add(time.Minute)); err != nil {
+		t.Fatalf("settle ended orchestrator turns: %v", err)
+	}
+	return f.read(t)
+}
+
+func (f oldRestart) read(t *testing.T) (store.ConversationSnapshot, map[string]domain.ConversationTurn) {
+	t.Helper()
+	snapshot, err := f.s.LoadConversationSnapshot(context.Background(), f.conversation)
+	if err != nil {
+		t.Fatalf("read conversation: %v", err)
+	}
+	turns := map[string]domain.ConversationTurn{}
+	for _, turn := range snapshot.Turns {
+		turns[turn.ID] = turn
+	}
+	return snapshot, turns
+}
+
+func TestStartupKeepsTheGoalAnOlderBuildGaveTheCurrentOrchestrator(t *testing.T) {
+	for name, rows := range map[string]oldRows{
+		"one restart":  {},
+		"two restarts": {restartedTwice: true},
+		"started in the second the old one ended": {goalBStartedAsOldEnded: true},
+	} {
+		t.Run(name, func(t *testing.T) { keepsTheCurrentOrchestratorsGoal(t, seedOldRestart(t, rows)) })
+	}
+}
+
+func keepsTheCurrentOrchestratorsGoal(t *testing.T, f oldRestart) {
+	t.Helper()
+	ctx := context.Background()
+	snapshot, turns := f.settle(t)
+
+	if got := turns["goal-a"]; got.State != domain.TurnStateFailed || got.HandledBySessionID != f.ended.ID {
+		t.Errorf("goal the ended orchestrator worked on = %s on %s, want failed on %s", got.State, got.HandledBySessionID, f.ended.ID)
+	}
+	if got := turns["goal-b"]; got.State != domain.TurnStateRunning || got.HandledBySessionID != f.current.ID || got.ProviderTurnID != "provider-b" {
+		t.Errorf("goal the current orchestrator works on = %s on %s as %q, want running on %s as provider-b",
+			got.State, got.HandledBySessionID, got.ProviderTurnID, f.current.ID)
+	}
+	for _, activity := range snapshot.Activities {
+		if activity.ID == "activity-b" && activity.Status != domain.ActivityStatusRunning {
+			t.Errorf("activity of the kept goal = %s, want running", activity.Status)
+		}
+	}
+	if got := turns["notice"].State; got != domain.TurnStateCancelled {
+		t.Errorf("old replacement notice = %s, want cancelled", got)
+	}
+	for _, id := range []string{"person-quote", "session-quote", "longer-notice", "goal-b2", "goal-c"} {
+		if got := turns[id]; got.State != domain.TurnStateQueued || got.HandledBySessionID != f.current.ID {
+			t.Errorf("%s = %s on %s, want queued on %s", id, got.State, got.HandledBySessionID, f.current.ID)
+		}
+	}
+
+	if again, _ := f.settle(t); !reflect.DeepEqual(again, snapshot) {
+		t.Errorf("a second start changed the conversation:\n got %+v\nwant %+v", again, snapshot)
+	}
+
+	if err := f.s.SettleTurn(ctx, f.conversation, "provider-b", domain.TurnStateCompleted, "", histClock.Add(2*time.Minute)); err != nil {
+		t.Fatalf("finish goal b: %v", err)
+	}
+	batch, err := f.s.ClaimQueuedBatch(ctx, f.conversation, true, 0, histClock.Add(2*time.Minute))
+	if err != nil {
+		t.Fatalf("claim the waiting goals: %v", err)
+	}
+	var claimed []string
+	for _, turn := range batch {
+		claimed = append(claimed, turn.TurnID)
+	}
+	slices.Sort(claimed)
+	if want := []string{"goal-b2", "goal-c", "longer-notice", "person-quote", "session-quote"}; !slices.Equal(claimed, want) {
+		t.Fatalf("waiting goals sent = %v, want %v", claimed, want)
+	}
+	if err := f.s.BindTurnToProvider(ctx, batch[0].TurnID, "provider-next", histClock.Add(2*time.Minute)); err != nil {
+		t.Fatalf("start the next goal: %v", err)
+	}
+	if _, turns := f.read(t); turns[batch[0].TurnID].ProviderTurnID != "provider-next" {
+		t.Errorf("a waiting goal queued before the restart cannot be followed: %+v", turns[batch[0].TurnID])
+	}
+}
+
+// The startup step cannot see whether a chat host is alive. After a fresh start the kept goal and the
+// waiting ones end as those of an orchestrator that was never replaced.
+func TestKeptGoalFailsWhenTheCurrentOrchestratorStartsAfresh(t *testing.T) {
+	ctx := context.Background()
+	freshStart := func(f oldRestart, running, waiting string) []string {
+		t.Helper()
+		if err := f.s.SettleOrphanedTurns(ctx, f.current.ID, f.conversation, histClock.Add(2*time.Minute)); err != nil {
+			t.Fatalf("settle the dead controller's work: %v", err)
+		}
+		_, turns := f.read(t)
+		return []string{
+			string(turns[running].State) + " " + turns[running].ErrorMessage,
+			string(turns[waiting].State) + " " + turns[waiting].ErrorMessage,
+		}
+	}
+
+	s := newTestStore(t)
+	seedProject(t, s, "old-goals")
+	record := sampleRecord("old-goals")
+	record.Kind, record.Mode = domain.KindOrchestrator, domain.SessionModeChat
+	only, err := s.CreateSession(ctx, record)
+	if err != nil {
+		t.Fatalf("create orchestrator: %v", err)
+	}
+	if err := s.ClaimChatControllerGeneration(ctx, only.ID, "gen"); err != nil {
+		t.Fatalf("claim controller: %v", err)
+	}
+	conversation, err := s.CreateConversation(ctx, "usual", domain.ConversationScopeProject, "old-goals", only.ID, histClock)
+	if err != nil {
+		t.Fatalf("create project conversation: %v", err)
+	}
+	for _, turn := range []string{"running", "waiting"} {
+		message := domain.ConversationMessage{ID: "message-" + turn, Text: turn, Origin: domain.MessageOriginHuman}
+		if _, err := s.AppendUserMessage(ctx, conversation.ID, only.ID, "gen", message, turn, histClock); err != nil {
+			t.Fatalf("queue %s: %v", turn, err)
+		}
+	}
+	if _, err := s.ClaimQueuedBatch(ctx, conversation.ID, true, 1, histClock); err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	if err := s.BindTurnToProvider(ctx, "running", "provider-usual", histClock); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	usual := freshStart(oldRestart{s: s, current: only, conversation: conversation.ID}, "running", "waiting")
+
+	f := seedOldRestart(t, oldRows{})
+	f.settle(t)
+	if got := freshStart(f, "goal-b", "goal-b2"); !slices.Equal(got, usual) {
+		t.Errorf("after a fresh start the kept and waiting goals are %q, want %q as usual", got, usual)
+	}
+	_, turns := f.read(t)
+	if got := turns["notice"].State; got != domain.TurnStateCancelled {
+		t.Errorf("old replacement notice = %s, want cancelled", got)
+	}
+}
+
+// Today's clean-up closes all of these too, so they cannot fail on it: they bound the rule that keeps a goal.
+func TestStartupStillClosesAGoalNotProvenToBeTheCurrentOrchestrators(t *testing.T) {
+	for name, tc := range map[string]struct {
+		rows         oldRows
+		currentEnded bool
+	}{
+		"never started":                         {rows: oldRows{goalBNeverStarted: true}},
+		"no archived start":                     {rows: oldRows{goalBUnreported: true}},
+		"an older orchestrator was restored":    {rows: oldRows{restoredOlder: true}},
+		"the ended orchestrator was running it": {rows: oldRows{goalBRanOnEnded: true}},
+		"current orchestrator ended":            {currentEnded: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := seedOldRestart(t, tc.rows)
+			if tc.currentEnded {
+				f.current.IsTerminated = true
+				if err := f.s.UpdateSession(context.Background(), f.current); err != nil {
+					t.Fatalf("end the current orchestrator: %v", err)
+				}
+			}
+			_, turns := f.settle(t)
+			if got := turns["goal-b"]; got.State != domain.TurnStateFailed || got.HandledBySessionID != f.ended.ID {
+				t.Errorf("goal b = %s on %s, want failed on %s", got.State, got.HandledBySessionID, f.ended.ID)
+			}
+		})
 	}
 }

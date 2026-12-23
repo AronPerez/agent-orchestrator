@@ -2388,9 +2388,28 @@ func (s *Store) SettleEndedOrchestratorTurns(ctx context.Context, now time.Time)
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	return s.inTx(ctx, "settle ended orchestrator turns", func(q *gen.Queries) error {
-		return settleEndedOrchestratorTurns(ctx, q, now)
+		if err := q.KeepCurrentOrchestratorTurns(ctx); err != nil {
+			return errors.Errorf("keep current orchestrator turns: %w", err)
+		}
+		if err := settleEndedOrchestratorTurns(ctx, q, now); err != nil {
+			return err
+		}
+		moved, err := q.MoveCurrentOrchestratorTurns(ctx)
+		if err != nil {
+			return errors.Errorf("move current orchestrator turns: %w", err)
+		}
+		for _, turn := range moved {
+			if err := q.MoveConversationTurnMessages(ctx, turn); err != nil {
+				return errors.Errorf("move messages of turn %s: %w", turn, err)
+			}
+		}
+		return nil
 	})
 }
+
+// olderReplacementNotice is what older builds queued for a Chat orchestrator they were replacing.
+const olderReplacementNotice = "AO is replacing this project orchestrator. Stop coordinating new work now; " +
+	"a fresh orchestrator will take over in a new workspace."
 
 func settleEndedOrchestratorTurns(ctx context.Context, q *gen.Queries, now time.Time) error {
 	if err := q.FailEndedOrchestratorActivities(ctx, now); err != nil {
@@ -2398,6 +2417,11 @@ func settleEndedOrchestratorTurns(ctx context.Context, q *gen.Queries, now time.
 	}
 	if err := q.FailEndedOrchestratorTurns(ctx, sql.NullTime{Time: now, Valid: true}); err != nil {
 		return errors.Errorf("settle ended orchestrator turns: %w", err)
+	}
+	if err := q.CancelEndedOrchestratorNotice(ctx, gen.CancelEndedOrchestratorNoticeParams{
+		CompletedAt: sql.NullTime{Time: now, Valid: true}, Notice: olderReplacementNotice,
+	}); err != nil {
+		return errors.Errorf("cancel ended orchestrator notice: %w", err)
 	}
 	if err := q.HandOverEndedOrchestratorQueue(ctx); err != nil {
 		return errors.Errorf("hand over ended orchestrator queue: %w", err)
