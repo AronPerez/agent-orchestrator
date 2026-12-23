@@ -81,6 +81,11 @@ var reviewMarkerTemplate = domain.ReviewRunMarker("<run-id>")
 // its policy denies everything else, so the reviewer does not spend its turn on
 // denied variants. It must match that harness's permission rules.
 func reviewShellText(spec LaunchSpec) string {
+	if spec.Harness == domain.ReviewerClaudeCode {
+		return `
+Use ` + "`gh pr view <PR-url> --json baseRefOid,headRefOid`" + ` to read PR metadata. Use the base SHA and the queued head SHA in ` + "`git diff <base-sha>...<queued-head-sha>`" + `, and ` + "`git show <queued-head-sha>:<path>`" + ` for files at that commit. Run each command alone, without pipes, redirections, shell substitutions, or extra flags. Do not use ` + "`git cat-file`" + ` or the GitHub compare API. If a required read is refused, skip the post and record steps for that task, report which command was refused in your final message, and continue with any remaining tasks.
+`
+	}
 	if spec.Harness != domain.ReviewerOpenCodeV2 {
 		return ""
 	}

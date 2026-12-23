@@ -3071,7 +3071,7 @@ function LocalReviewsSection({
 	const reviewerOwnerKey = sessionUiKey(session.id, hostId);
 	const openReviewStates = openReviewStatesFor(session, reviewsQuery.data?.reviews ?? []);
 	const reviewHeads = openReviewStates.map((review) => `${review.prUrl}@${review.targetSha}`).sort().join("\n");
-	const currentHeadReviewed = openReviewStates.some((review) => review.latestRun?.targetSha === review.targetSha && review.latestRun.status === "completed");
+	const currentHeadReviewed = openReviewStates.some((review) => (reviewsQuery.data?.runs ?? []).some((run) => run.prUrl === review.prUrl && run.targetSha === review.targetSha && run.status === "completed") || (review.latestRun?.targetSha === review.targetSha && review.latestRun.status === "completed"));
 	useEffect(() => {
 		setRerunConfirmation((current) => current && (current.ownerKey !== reviewerOwnerKey || current.heads !== reviewHeads) ? null : current);
 	}, [reviewerOwnerKey, reviewHeads]);
@@ -3372,6 +3372,7 @@ function LocalReviewsSection({
 					else if (surface.handleId) onOpenReviewerTerminal?.({ handleId: surface.handleId, harness: surface.harness });
 				}}
 				reviewStates={reviewStates}
+				runs={reviewsQuery.data?.runs ?? []}
 				agentCatalog={agentsQuery.data}
 				reviewerOverride={reviewerOverride}
 				reviewerModel={reviewerModel}
@@ -3639,6 +3640,7 @@ function CloudReviewsSection({
 				reviewerModel=""
 				reviewerOverride=""
 				reviewStates={reviewState.reviews}
+				runs={reviewState.runs}
 				session={cloudSession}
 			/>
 			<MergedReviewsSection
@@ -3961,6 +3963,7 @@ function ReviewPanel({
 	hostId,
 	config,
 	reviewStates,
+	runs,
 	reviewerHandleId,
 	reviewerSurface,
 	reviewerActivityState,
@@ -3991,6 +3994,7 @@ function ReviewPanel({
 	hostId?: string;
 	config?: ProjectConfig;
 	reviewStates: PRReviewState[];
+	runs: ReviewRunFacts[];
 	reviewerHandleId: string;
 	reviewerSurface?: components["schemas"]["ListReviewsResponse"]["reviewerSurface"];
 	reviewerActivityState?: components["schemas"]["ListReviewsResponse"]["reviewerActivityState"];
@@ -4065,7 +4069,7 @@ function ReviewPanel({
 	const latest = runningRun ?? newestRun;
 	// A failed pass after a completed one still leaves the PR reviewed at that earlier pass.
 	const lastCompletedRun = openReviewStates
-		.flatMap((review) => [review.latestRun, review.previousRun])
+		.flatMap((review) => [review.latestRun, review.previousRun, ...runs.filter((run) => run.prUrl === review.prUrl)])
 		.filter((run): run is NonNullable<typeof run> => run?.status === "completed")
 		.sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
 	const resolvedDefaultHarness = resolveDefaultReviewerHarness(config, session.provider);
