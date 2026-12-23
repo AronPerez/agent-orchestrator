@@ -313,10 +313,7 @@ func newSpawnCommand(ctx *commandContext) *cobra.Command {
 			}
 			var res spawnResult
 			if err := ctx.postSetupJSON(cmd.Context(), "sessions", req, &res); err != nil {
-				check := "`ao session ls`"
-				if opts.kind == "orchestrator" {
-					check = "`ao session ls -a`"
-				}
+				check := sessionListCheck(opts.project, opts.kind == "orchestrator")
 				err = requestIDConflict(err, opts.requestID, "so no session was started")
 				return ctx.lostStart(err, opts.requestID, "the session started", check, "it does not start a second worker")
 			}

@@ -27,6 +27,19 @@ func (c *commandContext) repeatAdvice(requestID, check, outcome string) string {
 	return again + ": " + outcome
 }
 
+// sessionListCheck is the command that shows whether a session was started,
+// including one that has already ended.
+func sessionListCheck(project string, orchestrator bool) string {
+	command := "ao session ls"
+	if project != "" {
+		command += " --project " + project
+	}
+	if orchestrator {
+		command += " --all"
+	}
+	return "`" + command + " --include-terminated`"
+}
+
 // requestIDConflict words the refusal of a request id that already belongs to
 // other work in terms of --request-id. The code and daemon request id stay.
 func requestIDConflict(err error, requestID, outcome string) error {

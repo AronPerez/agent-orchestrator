@@ -73,9 +73,9 @@ the new orchestrator's id and sends nothing. The old `taskId` still works, and
 its `sessionIds` and `url` name the orchestrator that has the goal now. A goal
 the agent never received moves to the new orchestrator. A goal the old one was
 working on stays `failed`; if it is still wanted, check what was started for it
-(`ao session ls`), then send it with a new `--request-id`. Follow a goal by its
-task id: the `session_wait` tool follows a session, and on the ended
-orchestrator it reports only that the session ended.
+(`ao session ls --project <id> --include-terminated`), then send it with a new
+`--request-id`. Follow a goal by its task id: the `session_wait` tool follows a
+session, and on the ended orchestrator it reports only that the session ended.
 
 With `--worker` the id names the session start instead, and one already used in
 another project is refused.
@@ -237,9 +237,9 @@ that worker with `ao session get <id>`.
   session reads `needs_input` (check it for an approval prompt), an exited or
   archived one reads `failed`, and otherwise it stays `starting`, so the wait
   can end with exit `4`.
-- If the reason says delivery could not be confirmed, check `ao session ls` or
-  `ao session history <id>` before starting the task again, so it does not run
-  twice.
+- If the reason says delivery could not be confirmed, check
+  `ao session ls --project <id> --include-terminated` or `ao session history <id>`
+  before starting the task again, so it does not run twice.
 - For the PR a worker opened, run `ao session get <id> --json` on the ids in
   `sessionIds` and read `session.prs[].url`.
 

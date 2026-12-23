@@ -81,9 +81,9 @@ the id.
 - A queued task keeps its first priority and expiry, whatever the repeat asks
   for. Change its priority with `ao task bump`.
 - A repeat of an immediate Terminal start that is still launching, or that did
-  not finish launching, says so and starts nothing: check `ao session ls`. A
-  start that failed before any session was made left nothing, so the repeat
-  starts it.
+  not finish launching, says so and starts nothing: check
+  `ao session ls --project <id> --include-terminated`. A start that failed before
+  any session was made left nothing, so the repeat starts it.
 - `--request-id` is for workers, and cannot be used together with `--claim-pr`.
 
 With `--host`, pass `--project` explicitly (or use `--standalone`): local
@@ -103,8 +103,8 @@ It prints `spawned session <id> "<name>" (<status>)`; with `--json`,
 fields marked `?` are left out when empty. If the command exits with an error,
 a session may or may not exist: follow the error's own hint. Without a hint,
 run the same command again if you passed `--request-id`, and otherwise check
-`ao session ls` before spawning again. Pass the session id to
-`ao session wait`.
+`ao session ls --project <id> --include-terminated` before spawning again. Pass
+the session id to `ao session wait`.
 
 Available harnesses: `claude-code`, `codex`, `aider`, `opencode`, `opencode-v2`, `grok`, `droid`, `amp`, `agy`, `crush`, `cursor`, `qwen`, `gemini`, `copilot`, `goose`, `auggie`, `continue`, `devin`, `cline`, `kimi`, `muse`, `kiro`, `kilocode`, `vibe`, `pi`, `kimchi`, `prime-agent`, `autohand`, `omp`, `fx`, `unreal-agent`, `codewhale`, `mimo-code`, `deepseek-harness`, `openhands`, `command-code`, `mastra-code`, `docker-agent`, `minimax-code`, `memcode`, `hermes`, `stakpak`, `open-interpreter`, `tau`. Check `ao agent ls --refresh` for readiness on the installed build. `unreal-agent` and `docker-agent` are Chat-only.
 

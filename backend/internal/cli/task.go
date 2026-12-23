@@ -717,7 +717,7 @@ func (c *commandContext) createTask(ctx context.Context, project projectDetails,
 			// request record not yet committed) leaves it unknown whether the
 			// worker started, so say how to repeat the start safely.
 			return failedTask("", nil, "could not confirm that the worker started: "+err.Error(),
-				c.repeatAdvice(requestID, "`ao session ls`", "it does not start a second worker")).withCause(err)
+				c.repeatAdvice(requestID, sessionListCheck(project.ID, false), "it does not start a second worker")).withCause(err)
 		}
 		if strings.TrimSpace(out.WorkerID) == "" {
 			return failedTask("", nil, "daemon returned no worker id", "")

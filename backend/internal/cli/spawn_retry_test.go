@@ -193,6 +193,8 @@ func lostReplyServer(t *testing.T, lost string) *httptest.Server {
 			_, _ = io.WriteString(w, `{"project":{"id":"demo","config":{"worker":{"agent":"codex"},"orchestrator":{"agent":"codex"}}}}`)
 		case r.Method+" "+r.URL.Path == "POST /api/v1/sessions":
 			_, _ = io.WriteString(w, `{"session":{"id":"demo-9","provisionState":"provisioning"}}`)
+		case r.URL.Path == "/api/v1/agents/codex/probe":
+			_, _ = io.WriteString(w, `{"agent":{"id":"codex","authStatus":"configured"},"supported":true,"installed":true}`)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -215,17 +217,17 @@ func TestSpawnLostReplySaysWhatIsSafeToDo(t *testing.T) {
 	}{
 		{"with a request id", "POST /api/v1/sessions", []string{"--request-id", "r1"}, false,
 			[]string{"run the same command again with `--request-id 'r1'`", "does not start a second worker"}, "first"},
-		{"without one", "POST /api/v1/sessions", nil, false, []string{"`ao session ls`"}, "--request-id"},
+		{"without one", "POST /api/v1/sessions", nil, false, []string{"`ao session ls --project demo --include-terminated`"}, "--request-id"},
 		{"claiming a pull request", "POST /api/v1/sessions", []string{"--claim-pr", "https://github.com/o/r/pull/4"}, false,
-			[]string{"`ao session ls`"}, "--request-id"},
+			[]string{"`ao session ls --project demo --include-terminated`"}, "--request-id"},
 		{"an orchestrator", "POST /api/v1/sessions", []string{"--kind", "orchestrator"}, false,
-			[]string{"`ao session ls -a`"}, "--request-id"},
+			[]string{"`ao session ls --project demo --all --include-terminated`"}, "--request-id"},
 		{"queued with a request id", "POST /api/v1/projects/demo/backlog", []string{"--queue", "--request-id", "r1"}, false,
 			[]string{"run the same command again with `--request-id 'r1'`", "does not queue a second task"}, "first"},
 		{"queued without one", "POST /api/v1/projects/demo/backlog", []string{"--queue"}, false,
 			[]string{"`ao task ls --project demo --all`"}, "--request-id"},
 		{"on another computer", "POST /api/v1/sessions", []string{"--request-id", "r1"}, true,
-			[]string{"`ao session ls` on the remote daemon at http://", " first, because an older version there may ignore the id", "`--request-id 'r1'`"}, "does not start a second worker"},
+			[]string{"`ao session ls --project demo --include-terminated` on the remote daemon at http://", " first, because an older version there may ignore the id", "`--request-id 'r1'`"}, "does not start a second worker"},
 		{"while waiting for the start", "GET /api/v1/sessions/demo-9", nil, false,
 			[]string{"`ao session get demo-9`", "do not spawn again"}, "--request-id"},
 	} {
@@ -251,6 +253,18 @@ func TestSpawnLostReplySaysWhatIsSafeToDo(t *testing.T) {
 				t.Fatalf("hint = %q, must not say %q", hint, tc.never)
 			}
 		})
+	}
+}
+
+func TestTaskStartLostReplyOnAnotherComputerChecksEndedSessionsFirst(t *testing.T) {
+	server := lostReplyServer(t, "POST /api/v1/orchestrators/delegate")
+	t.Setenv("AO_TOKEN", "raw-url-secret")
+	t.Setenv("AO_SESSION_ID", "")
+	out, _, _ := executeCLI(t, Deps{ProcessAlive: func(int) bool { return true }},
+		"task", "start", "fix calc", "--project", "demo", "--worker", "--json", "--url", server.URL)
+	fix, _ := decodeTaskResult(t, out)["fix"].(string)
+	if !strings.Contains(fix, "`ao session ls --project demo --include-terminated` on the remote daemon at http://") {
+		t.Fatalf("output = %s", out)
 	}
 }
 
