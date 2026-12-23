@@ -172,6 +172,9 @@ type managedFile struct {
 	info fs.FileInfo
 }
 
+// Legacy records list generated paths, so 8 MiB leaves room for large inventories.
+const legacyOwnershipLimit = 8 * 1024 * 1024
+
 // scanScratchContents classifies everything under root. Agent adapters write
 // their hook config beside a self-ignoring .gitignore carrying AO's sentinel,
 // so a project worktree's git status never sees it. Scratch has no git index,
@@ -216,11 +219,11 @@ func scanScratchContents(root string, releaseAgentState, retired bool) (scratchC
 				contents.userWork = true
 				return contents, nil
 			}
-			data, err := io.ReadAll(file)
+			data, err := io.ReadAll(io.LimitReader(file, legacyOwnershipLimit+1))
 			var record struct {
 				Files []string `json:"files"`
 			}
-			if err != nil || json.Unmarshal(data, &record) != nil || record.Files == nil {
+			if err != nil || len(data) > legacyOwnershipLimit || json.Unmarshal(data, &record) != nil || record.Files == nil {
 				contents.userWork = true
 				return contents, nil
 			}

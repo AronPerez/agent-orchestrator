@@ -263,6 +263,7 @@ func TestWorkspaceDestroyRejectsUnsafeLegacyRecord(t *testing.T) {
 		"malformed": `{`,
 		"escaping":  `{"files":["../outside"]}`,
 		"trailing":  `{"files":[]} {}`,
+		"oversized": strings.Repeat(" ", 8*1024*1024) + `{"files":[]}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			ws, info := createRetiredScratch(t)
