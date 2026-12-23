@@ -74,6 +74,7 @@ import { useBackgroundTasks, useReleaseTaskOutputs } from "../hooks/useBackgroun
 import { BackgroundTasksPanel } from "./BackgroundTaskPanel";
 import { supportsBackgroundTasks } from "./BackgroundTasks";
 import { projectNavigateTarget, sessionNavigateTarget } from "../lib/navigate-to-session";
+import { sessionNameAndId } from "../lib/session-name-id";
 import { defaultReviewerHarness, WORKER_DEFAULT_REVIEWERS } from "../lib/reviewer-harnesses";
 import { cloudSessionsQueryKey, noteSessionStopRequested, useWorkspaceProjectSessions, workspaceQueryKeyForHost } from "../hooks/useWorkspaceQuery";
 import { captureRendererEvent } from "../lib/telemetry";
@@ -2014,7 +2015,7 @@ function SessionControls({ session, hostId, policies, scratchpad, stopTurn }: { 
 			</span>
 		</div>
 	);
-	const stopSessionName = session.title && session.title !== session.id ? `${session.title} · ${session.id}` : session.id;
+	const stopSessionName = sessionNameAndId(session.title, session.id);
 	const interruptAction = stopTurn ? (
 		<div className="py-1">
 			<div className="flex items-center justify-between gap-3">

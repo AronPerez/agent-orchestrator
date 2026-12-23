@@ -8,6 +8,7 @@ import { apiErrorRequestId } from "../lib/api-client";
 import { detailView } from "../lib/decision-answer-guard";
 import { decisionKeys, type DecisionCall, type DecisionHistoryEntry } from "../lib/decision-inbox";
 import { affectedDecisionSessions } from "../lib/decision-affected-sessions";
+import { sessionNameAndId } from "../lib/session-name-id";
 import { decisionMaterial, decisionTextParts, type DecisionTextPart } from "../lib/decision-references";
 import { decisionSessionAlive, decisionSessionTarget, findDecisionSession, type DecisionMachine, type DecisionWorkspaceSource } from "../lib/decision-session-target";
 import { decisionSyncKey, fetchDecisionSyncStatus, originFreshness, type DecisionSyncStatus } from "../lib/decision-sync";
@@ -225,7 +226,7 @@ function ResultRows({ call, machine, currentId }: { call: DecisionCall; machine:
 		</span>
 	));
 	return <div className="flex flex-col gap-2 rounded-lg border border-border bg-card p-3 text-control">
-		<div className="grid grid-cols-3 gap-2"><span className="text-muted-foreground">{t("decisions.detailSession")}</span><span className="col-span-2 min-w-0 wrap-anywhere">{result.sessionName}</span></div>
+		<div className="grid grid-cols-3 gap-2"><span className="text-muted-foreground">{t("decisions.detailSession")}</span><span className="col-span-2 min-w-0 wrap-anywhere">{sessionNameAndId(result.sessionName, result.sessionId)}</span></div>
 		<div className="grid grid-cols-3 gap-2"><span className="text-muted-foreground">{t("decisions.result.reviewedHead")}</span><span className="col-span-2 min-w-0">{commits(result.repositories)}</span></div>
 		{result.freshness !== "current" ? <div id={currentId} className="grid grid-cols-3 gap-2"><span className="text-muted-foreground">{t("decisions.result.current")}</span><span className="col-span-2 flex min-w-0 items-start gap-1"><TriangleAlert aria-hidden="true" className="size-icon-sm shrink-0 text-caution" /><span className="min-w-0">{commits(result.currentRepositories)}</span></span></div> : null}
 		{result.verificationState === "passed" ? <><div className="grid grid-cols-3 gap-2"><span className="self-center text-muted-foreground">{t("decisions.result.verification")}</span><span className="col-span-2 flex flex-wrap items-center gap-2"><ShieldCheck aria-hidden="true" className="size-icon-sm text-success" /><span>{t("verification.verified")}</span>{evidenceAvailable && target.kind === "open" && result.evidence ? <ResultEvidence projectId={target.projectId} sessionId={result.sessionId} path={result.evidence} /> : <Button type="button" size="sm" variant="secondary" className="ml-auto" disabled>{t("verification.viewEvidence")}</Button>}</span></div>{!evidenceAvailable ? <span className="text-xs text-muted-foreground">{t("decisions.result.artifactUnavailable")}</span> : null}</> : null}
@@ -428,7 +429,7 @@ function DecisionCallDetail({ call, history, layout, position, onRecheck, onAnsw
 						<ul className="flex min-w-0 flex-col gap-2 border-t border-border pt-3 text-control">
 							{impacted.map((session) => (
 								<li key={session.id} className="min-w-0 wrap-anywhere">
-									<p>{session.title && session.title !== session.id ? `${session.title} · ${session.id}` : session.id}</p>
+									<p>{sessionNameAndId(session.title, session.id)}</p>
 									{session.id !== call.ownerSessionId && session.waitingOn?.note ? <p className="text-xs text-muted-foreground">{session.waitingOn.note}</p> : null}
 								</li>
 							))}
