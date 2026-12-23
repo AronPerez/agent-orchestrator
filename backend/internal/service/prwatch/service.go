@@ -69,6 +69,7 @@ type Service struct {
 	wake      chan struct{}
 	mu        sync.Mutex
 	heldSince map[string]time.Time
+	kept      map[string]bool
 }
 
 // New builds an idle service; Start runs its sweep.
@@ -90,7 +91,7 @@ func New(d Deps) *Service {
 	}
 	return &Service{
 		store: d.Store, nudger: d.Nudger, held: d.Held, heldLimit: d.HeldLimit, now: d.Now, newID: d.NewID,
-		interval: d.Interval, log: d.Log, wake: make(chan struct{}, 1), heldSince: make(map[string]time.Time),
+		interval: d.Interval, log: d.Log, wake: make(chan struct{}, 1), heldSince: make(map[string]time.Time), kept: make(map[string]bool),
 	}
 }
 
@@ -373,6 +374,7 @@ func (s *Service) deliverFallback(ctx context.Context, w domain.PRWatch, watcher
 		if watcherCanReturn || slices.ContainsFunc(sessions, func(r domain.SessionRecord) bool {
 			return r.Kind == domain.KindOrchestrator && !r.IsTerminated
 		}) {
+			s.logKept(w)
 			return false
 		}
 		s.log.Warn("pr watch: watcher ended and no orchestrator can take its message", "watch", w.ID, "session", w.SessionID, "pr", w.PRURL)
@@ -388,11 +390,21 @@ func (s *Service) deliverFallback(ctx context.Context, w domain.PRWatch, watcher
 	return false
 }
 
+func (s *Service) logKept(w domain.PRWatch) {
+	if s.kept[w.ID] {
+		return
+	}
+	s.kept[w.ID] = true
+	s.log.Warn("pr watch: kept until the watcher or an orchestrator can take its message", "watch", w.ID, "session", w.SessionID, "pr", w.PRURL)
+}
+
 func (s *Service) finish(ctx context.Context, w domain.PRWatch, delivery domain.PRWatchDelivery, to domain.SessionID, fallback bool) bool {
 	if _, err := s.store.FinishPRWatchDelivery(ctx, w.ID, delivery, to, fallback, s.now()); err != nil {
 		s.log.Warn("pr watch: record delivery", "watch", w.ID, "err", err)
 		return false
 	}
+	delete(s.heldSince, w.ID)
+	delete(s.kept, w.ID)
 	return true
 }
 

@@ -1,8 +1,10 @@
 package prwatch_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
 	"sync"
 	"testing"
@@ -307,15 +309,70 @@ func (h *heldWatcher) pass(t *testing.T, after time.Duration, wantPending, wantS
 	}
 }
 
+func (h *heldWatcher) wantHandedOver(t *testing.T) {
+	t.Helper()
+	got := h.nudger.all()[0]
+	if got.session == h.watcher.ID || !strings.HasSuffix(got.key, ":orchestrator") || !strings.Contains(got.message, "which has ended") {
+		t.Fatalf("send = %+v, want it handed over", got)
+	}
+}
+
+func TestWatchWithNobodyToTakeItIsKeptAndLoggedOnce(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t, false)
+	nudger := &fakeNudger{}
+	var logs bytes.Buffer
+	svc := prwatch.New(prwatch.Deps{Store: f.store, Nudger: nudger, Log: slog.New(slog.NewTextHandler(&logs, nil))})
+	f.watch(t, svc, prURL)
+	f.setActivity(t, domain.ActivityExited)
+	f.writePR(t, true, false)
+	svc.PRSettled(ctx, prURL, true)
+	for range 3 {
+		if pending := runDue(t, svc); pending != 1 || len(nudger.all()) != 0 {
+			t.Fatalf("pending = %d, sends = %+v; want it kept", pending, nudger.all())
+		}
+	}
+	if got := strings.Count(logs.String(), "kept until"); got != 1 {
+		t.Fatalf("logged %d times, want once:\n%s", got, logs.String())
+	}
+	f.setActivity(t, domain.ActivityIdle)
+	if pending := runDue(t, svc); pending != 0 || len(nudger.all()) != 1 || nudger.all()[0].session != f.watcher.ID {
+		t.Fatalf("pending = %d, sends = %+v", pending, nudger.all())
+	}
+}
+
 func TestWatchWaitsForAnOperationHoldingTheWatcher(t *testing.T) {
-	t.Run("past the limit it goes to the orchestrator", func(t *testing.T) {
+	t.Run("past the limit it goes to the orchestrator, and not again to a watcher that comes back", func(t *testing.T) {
 		h := newHeldWatcher(t)
 		h.pass(t, 0, 1, 0)
 		h.pass(t, 10*time.Minute-time.Second, 1, 0)
 		h.pass(t, time.Second, 0, 1)
-		if got := h.nudger.all()[0]; got.session == h.watcher.ID || !strings.Contains(got.message, "which has ended") {
-			t.Fatalf("send = %+v", got)
-		}
+		h.wantHandedOver(t)
+		h.held = false
+		h.setActivity(t, domain.ActivityIdle)
+		h.pass(t, time.Minute, 0, 1)
+		h.restart()
+		h.pass(t, time.Minute, 0, 1)
+	})
+	t.Run("an exited watcher no operation holds is handed over at once", func(t *testing.T) {
+		h := newHeldWatcher(t)
+		h.held = false
+		h.pass(t, 0, 0, 1)
+		h.wantHandedOver(t)
+	})
+	t.Run("the wait ends with the operation", func(t *testing.T) {
+		h := newHeldWatcher(t)
+		h.pass(t, 0, 1, 0)
+		h.held = false
+		h.pass(t, time.Minute, 0, 1)
+		h.wantHandedOver(t)
+	})
+	t.Run("a watcher terminated while it waits is handed over on the next pass", func(t *testing.T) {
+		h := newHeldWatcher(t)
+		h.pass(t, 0, 1, 0)
+		h.end(t, h.watcher)
+		h.pass(t, time.Minute, 0, 1)
+		h.wantHandedOver(t)
 	})
 	t.Run("a daemon restart starts the limit again and it is sent once", func(t *testing.T) {
 		h := newHeldWatcher(t)
