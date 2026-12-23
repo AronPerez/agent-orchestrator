@@ -2082,6 +2082,7 @@
 	"decisions.reviewSendTo": "Send to {{session}}",
 	"decisions.reviewSendAnswer": "Send answer",
 	"decisions.reviewUnavailableWarning": "The requesting session is unavailable. Your answer may be sent to the project orchestrator.",
+	"decisions.reviewResultChanged": "This result changed while you were reviewing it. Check it, then choose again.",
 	"decisions.requestDetails": "Request details",
 	"decisions.requestSummary": "{{session}} session · {{project}} on {{machine}}",
 	"decisions.requestSummaryEnded": "{{session}} session ended · {{project}} on {{machine}}",

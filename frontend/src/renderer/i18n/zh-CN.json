@@ -2076,6 +2076,7 @@
 	"decisions.reviewSendTo": "发送给 {{session}}",
 	"decisions.reviewSendAnswer": "发送回答",
 	"decisions.reviewUnavailableWarning": "发起请求的会话不可用。您的回答可能会发送给项目协调器。",
+	"decisions.reviewResultChanged": "你查看时，这个结果发生了变化。请确认后重新选择。",
 	"decisions.requestDetails": "请求详情",
 	"decisions.requestSummary": "{{session}} 会话 · {{machine}} 上的 {{project}}",
 	"decisions.requestSummaryEnded": "{{session}} 会话已结束 · {{machine}} 上的 {{project}}",

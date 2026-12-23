@@ -738,6 +738,222 @@ describe("DecisionCallPanel", () => {
 			expect(postMock).toHaveBeenCalledTimes(1);
 		});
 
+		describe("a result under review", () => {
+			const line = "This result changed while you were reviewing it. Check it, then choose again.";
+			type Result = NonNullable<DecisionCall["result"]>;
+			const head = { name: "__root__", commit: "abc1234" };
+			const current: Result = { sessionId: "w-5512", sessionName: "Builder", reportId: "report-1", workspaceRevision: "revision-1", repositories: [head], currentRepositories: [head], freshness: "current" };
+			// The check could not run: it says nothing about the work.
+			const unknown: Result = { ...current, currentRepositories: undefined, freshness: "unknown" };
+			const outdated: Result = { ...current, currentRepositories: [{ name: "__root__", commit: "def5678" }], freshness: "outdated" };
+			const newer: Result = { ...outdated, currentRepositories: [{ name: "__root__", commit: "fed9876" }] };
+			const uncommitted: Result = { ...current, currentRepositories: undefined, freshness: "outdated" };
+			const asked: DecisionCall = { ...needsYou, options: [{ label: "Accept result", consequence: "Accepting this result won't merge it.", recommended: false }, { label: "Request changes", consequence: "", recommended: false }], result: current };
+			const accept = "Review Accept result";
+			const request = "Review Request changes";
+			const speaking = (container: HTMLElement) => container.querySelector("[aria-live='polite']");
+			const reviewHeading = () => screen.queryByRole("heading", { name: "Review your answer" });
+
+			function opened(result: Result) {
+				serve({ ...asked, result });
+				const view = renderPanel("dec_1", undefined, undefined, undefined, { reviewFirstAnswer: true });
+				let reads = 0;
+				// The new title shows that this read is on the page, also when nothing else may change.
+				const refresh = async (next: Result, over: Partial<DecisionCall> = {}) => {
+					const title = `Read ${++reads}`;
+					serve({ ...asked, result: next, ...over, title });
+					await act(async () => { await view.client.invalidateQueries(); });
+					await screen.findByRole("heading", { level: 2, name: title });
+				};
+				return { view, refresh };
+			}
+
+			async function reviewing(name: string, result: Result = current) {
+				const shown = opened(result);
+				await userEvent.click(await screen.findByRole("button", { name }));
+				return shown;
+			}
+
+			it("shows only the lost change's notice for a lost dismissal, and the line beside it for a later changed result", async () => {
+				const unchecked = "Your change may have been recorded. Check again before sending it.";
+				const { view, refresh } = opened(current);
+				await userEvent.click(await screen.findByRole("button", { name: "Dismiss" }));
+				postMock.mockRejectedValue(new TypeError("Failed to fetch"));
+				// The read that follows the lost reply already finds newer work.
+				serve({ ...asked, result: outdated });
+				await userEvent.click(screen.getByRole("button", { name: "Dismiss call" }));
+				expect(await screen.findByText(unchecked)).toBeInTheDocument();
+				expect(screen.queryByText(line)).not.toBeInTheDocument();
+				await userEvent.click(await screen.findByRole("button", { name: request }));
+				await refresh(newer);
+				await vi.waitFor(() => expect(announced(view.container)).toBe(line));
+				expect(screen.getByText(unchecked)).toBeInTheDocument();
+			});
+
+			it.each<[string, string, Result, Result[], string]>([
+				["the work moves on under Accept result", accept, current, [outdated], request],
+				["the work moves on under Request changes", request, current, [outdated], request],
+				["the work gets uncommitted changes", request, current, [uncommitted], request],
+				["a newer commit follows the one already shown", request, outdated, [newer], request],
+				["the work is back at the reviewed head", request, outdated, [current], request],
+				["an unchecked result turns out to differ", request, unknown, [outdated], request],
+				["a check that could not run comes back different", accept, current, [unknown, outdated], request],
+			])("closes and says why when %s", async (_what, chosen, from, reads, focused) => {
+				const { view, refresh } = await reviewing(chosen, from);
+				for (const next of reads) await refresh(next);
+				await vi.waitFor(() => expect(reviewHeading()).not.toBeInTheDocument());
+				await vi.waitFor(() => expect(screen.getByRole("button", { name: focused })).toHaveFocus());
+				// The one node that speaks it is the line on the page: there is no second copy.
+				expect(screen.getByText(line)).toBe(speaking(view.container));
+				expect(speaking(view.container)).not.toHaveClass("sr-only");
+				expect(postMock).not.toHaveBeenCalled();
+			});
+
+			it.each<[string, string, Result, Result[]]>([
+				["the check cannot run", accept, current, [unknown]],
+				["a check that could not run finds the reviewed head", accept, current, [unknown, current]],
+				["an unchecked result turns out current", accept, unknown, [current]],
+				["a check that could not run finds the same newer commit", request, outdated, [unknown, outdated]],
+			])("keeps the review open when %s", async (_what, chosen, from, reads) => {
+				const { view, refresh } = await reviewing(chosen, from);
+				for (const next of reads) await refresh(next);
+				expect(reviewHeading()).toBeInTheDocument();
+				expect(screen.queryByText(line)).not.toBeInTheDocument();
+				expect(announced(view.container)).toBe("");
+				expect(postMock).not.toHaveBeenCalled();
+			});
+
+			it("still sends the reviewed revision for the service to check after a check that could not run", async () => {
+				const { refresh } = await reviewing(accept);
+				await refresh(unknown);
+				await userEvent.click(screen.getByRole("button", { name: "Send answer" }));
+				await vi.waitFor(() => expect(postMock).toHaveBeenCalledTimes(1));
+				expect(postMock.mock.calls[0]![1].body).toMatchObject({ option: 1, seenResultRevision: "revision-1" });
+			});
+
+			it("keeps the line until another review opens, and says a later change again", async () => {
+				const { view, refresh } = await reviewing(request);
+				await userEvent.click(screen.getByRole("button", { name: "Add a note (optional)" }));
+				await userEvent.type(screen.getByLabelText("Note for the session (optional)"), "Please check");
+				await refresh(outdated);
+				const shown = await screen.findByText(line);
+				await refresh(outdated);
+				await refresh(unknown);
+				expect(screen.getByText(line)).toBe(shown);
+				await userEvent.click(screen.getByRole("button", { name: request }));
+				expect(screen.queryByText(line)).not.toBeInTheDocument();
+				expect(announced(view.container)).toBe("");
+				expect(screen.getByLabelText("Note for the session (optional)")).toHaveValue("Please check");
+				await userEvent.click(screen.getByRole("button", { name: "Back to choices" }));
+				expect(screen.queryByText(line)).not.toBeInTheDocument();
+				await userEvent.click(screen.getByRole("button", { name: request }));
+				await refresh(newer);
+				await vi.waitFor(() => expect(announced(view.container)).toBe(line));
+				expect(screen.getByText(line)).toBe(shown);
+				expect(postMock).not.toHaveBeenCalled();
+			});
+
+			it.each<[string, Partial<DecisionCall>]>([
+				["is answered", { ...inProgress, options: asked.options }],
+				["is dismissed", { state: "dismissed", stateLabel: "Dismissed" }],
+			])("drops the line for good when the question %s", async (_what, over) => {
+				const { refresh } = await reviewing(request);
+				await refresh(outdated);
+				await screen.findByText(line);
+				await refresh(outdated, over);
+				await vi.waitFor(() => expect(screen.queryByText(line)).not.toBeInTheDocument());
+				await refresh(outdated);
+				await screen.findByRole("button", { name: request });
+				expect(screen.queryByText(line)).not.toBeInTheDocument();
+			});
+
+			it("drops the line when the person goes to another question", async () => {
+				const { view, refresh } = await reviewing(request);
+				await refresh(outdated);
+				await screen.findByText(line);
+				const open = (callId: string) => view.rerender(<QueryClientProvider client={view.client}><TooltipProvider><DecisionCallPanel callId={callId} onClose={view.onClose} reviewFirstAnswer /></TooltipProvider></QueryClientProvider>);
+				serve({ ...asked, id: "dec_2", title: "Which region first?" });
+				open("dec_2");
+				await screen.findByRole("heading", { level: 2, name: "Which region first?" });
+				expect(screen.queryByText(line)).not.toBeInTheDocument();
+				serve({ ...asked, result: outdated });
+				open("dec_1");
+				await screen.findByRole("heading", { level: 2, name: asked.title });
+				expect(screen.queryByText(line)).not.toBeInTheDocument();
+			});
+
+			it("keeps the requester's warning, not the line, when the requester ends as the result changes", async () => {
+				const { view, refresh } = await reviewing(request);
+				sessionMachine.current = { kind: "ready", host: "h_a", workspaces: [{ id: "cloud", sessions: [{ id: "w-5512", isTerminated: true }] }] };
+				await refresh(outdated);
+				await vi.waitFor(() => expect(announced(view.container)).toBe(warning));
+				expect(screen.queryByText(line)).not.toBeInTheDocument();
+			});
+
+			const refusal = { error: { code: "DECISION_RESULT_OUTDATED", message: "The result changed after you accepted it." }, response: { status: 409 } };
+
+			it("shows the line beside Save failed when the service refuses the answer for a changed result", async () => {
+				const { view } = await reviewing(accept);
+				await userEvent.click(screen.getByRole("button", { name: "Add a note (optional)" }));
+				await userEvent.type(screen.getByLabelText("Note for the session (optional)"), "Please check");
+				postMock.mockResolvedValue(refusal);
+				// The panel only learns of the change from the read that follows the refusal.
+				serve({ ...asked, result: outdated });
+				await userEvent.click(screen.getByRole("button", { name: "Send answer" }));
+				expect(await screen.findByRole("alert")).toHaveTextContent("Save failed");
+				expect(reviewHeading()).not.toBeInTheDocument();
+				expect(screen.getByText(line)).toBe(speaking(view.container));
+				expect(speaking(view.container)).not.toHaveClass("sr-only");
+				await userEvent.click(screen.getByRole("button", { name: request }));
+				expect(screen.queryByText(line)).not.toBeInTheDocument();
+				expect(screen.getByLabelText("Note for the session (optional)")).toHaveValue("Please check");
+				expect(postMock).toHaveBeenCalledTimes(1);
+			});
+
+			it("waits for the refusal before saying why, when the change is read first", async () => {
+				const { view, refresh } = await reviewing(accept);
+				let refuse!: () => void;
+				postMock.mockReturnValue(new Promise((resolve) => { refuse = () => resolve(refusal); }));
+				await userEvent.click(screen.getByRole("button", { name: "Send answer" }));
+				await refresh(outdated);
+				await vi.waitFor(() => expect(reviewHeading()).not.toBeInTheDocument());
+				expect(screen.queryByText(line)).not.toBeInTheDocument();
+				expect(announced(view.container)).toBe("");
+				await act(async () => { refuse(); });
+				await vi.waitFor(() => expect(announced(view.container)).toBe(line));
+				expect(screen.getByRole("alert")).toHaveTextContent("Save failed");
+			});
+
+			it("says why when the change can only be read some time after the refusal", async () => {
+				const { view, refresh } = await reviewing(accept);
+				const online = getMock.getMockImplementation()!;
+				getMock.mockImplementation((path: string) => path === "/api/v1/decisions/{id}" ? Promise.reject(new Error("offline")) : online(path));
+				postMock.mockResolvedValue(refusal);
+				await userEvent.click(screen.getByRole("button", { name: "Send answer" }));
+				// The failed read is tried once more, a second later, before the send settles.
+				expect(await screen.findByText("Save failed", {}, { timeout: 3000 })).toBeInTheDocument();
+				expect(reviewHeading()).toBeInTheDocument();
+				expect(screen.queryByText(line)).not.toBeInTheDocument();
+				await refresh(outdated);
+				await vi.waitFor(() => expect(announced(view.container)).toBe(line));
+			});
+
+			it.each<[string, () => void, string]>([
+				["another refusal", () => postMock.mockResolvedValue({ error: { code: "DECISION_WRONG_STATE", message: "This call is closed." }, response: { status: 409 } }), "This call is closed."],
+				["a lost response", () => postMock.mockRejectedValue(new Error("connection reset")), "connection reset"],
+			])("shows no line after %s, though the result changed", async (_what, fail, shown) => {
+				const { view, refresh } = await reviewing(accept);
+				fail();
+				serve({ ...asked, result: outdated });
+				await userEvent.click(screen.getByRole("button", { name: "Send answer" }));
+				expect(await screen.findByRole("alert")).toHaveTextContent(shown);
+				expect(reviewHeading()).not.toBeInTheDocument();
+				await refresh(outdated);
+				expect(screen.queryByText(line)).not.toBeInTheDocument();
+				expect(announced(view.container)).toBe("");
+			});
+		});
+
 		it("does not retry a refused reviewed answer as an unguarded change", async () => {
 			serve(needsYou);
 			renderPanel("dec_1", undefined, undefined, undefined, { reviewFirstAnswer: true });
