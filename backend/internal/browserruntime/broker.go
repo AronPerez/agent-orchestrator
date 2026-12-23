@@ -445,7 +445,7 @@ func (b *Broker) serveRuntimeConnSequence(ctx context.Context, conn net.Conn, re
 	b.mu.Lock()
 	coordinate := b.publish
 	b.mu.Unlock()
-	published := false
+	var published bool
 	if coordinate != nil {
 		published = coordinate(conn, publish)
 	} else {

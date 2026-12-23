@@ -298,33 +298,53 @@ func TestDelayedRemoteRegistrationKeepsIndependentPeer(t *testing.T) {
 }
 
 func TestExclusiveLatePublicationReportsBusy(t *testing.T) {
-	broker := New(nil, "")
-	broker.SetExclusive(true)
-	pipe, first := net.Pipe()
-	defer first.Close()
-	old := &pauseHelloConn{Conn: pipe, written: make(chan struct{}), release: make(chan struct{})}
-	defer func() {
-		select {
-		case <-old.release:
-		default:
+	for _, tc := range []struct {
+		name        string
+		coordinated bool
+	}{
+		{name: "default"},
+		{name: "coordinated", coordinated: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			broker := New(nil, "")
+			broker.SetExclusive(true)
+			called := make(chan struct{}, 2)
+			if tc.coordinated {
+				broker.OnPublish(func(_ net.Conn, publish func() bool) bool {
+					called <- struct{}{}
+					return publish()
+				})
+			}
+			pipe, first := net.Pipe()
+			defer first.Close()
+			old := &pauseHelloConn{Conn: pipe, written: make(chan struct{}), release: make(chan struct{})}
+			defer func() {
+				select {
+				case <-old.release:
+				default:
+					close(old.release)
+				}
+			}()
+			go broker.ServeConn(context.Background(), old)
+			_, oldDec := lentHello(t, first, nil)
+			<-old.written
+			newServer, newClient := net.Pipe()
+			defer newClient.Close()
+			go broker.ServeConn(context.Background(), newServer)
+			newEnc, _ := lentHello(t, newClient, nil)
+			waitConnected(t, broker)
 			close(old.release)
-		}
-	}()
-	go broker.ServeConn(context.Background(), old)
-	_, oldDec := lentHello(t, first, nil)
-	<-old.written
-	newServer, newClient := net.Pipe()
-	defer newClient.Close()
-	go broker.ServeConn(context.Background(), newServer)
-	newEnc, _ := lentHello(t, newClient, nil)
-	waitConnected(t, broker)
-	close(old.release)
-	var reply wireMessage
-	if err := oldDec.Decode(&reply); err != nil || reply.Type != "rejected" || reply.Error == nil || reply.Error.Code != "BROWSER_RUNTIME_BUSY" {
-		t.Fatalf("late reply = %+v, %v; want busy rejection", reply, err)
-	}
-	if err := newEnc.Encode(wireMessage{Type: "rows", Rows: []string{"connected"}}); err != nil {
-		t.Fatalf("newer peer disconnected: %v", err)
+			var reply wireMessage
+			if err := oldDec.Decode(&reply); err != nil || reply.Type != "rejected" || reply.Error == nil || reply.Error.Code != "BROWSER_RUNTIME_BUSY" {
+				t.Fatalf("late reply = %+v, %v; want busy rejection", reply, err)
+			}
+			if err := newEnc.Encode(wireMessage{Type: "rows", Rows: []string{"connected"}}); err != nil {
+				t.Fatalf("newer peer disconnected: %v", err)
+			}
+			if tc.coordinated && len(called) != 2 {
+				t.Fatalf("publication callback called %d times, want 2", len(called))
+			}
+		})
 	}
 }
 

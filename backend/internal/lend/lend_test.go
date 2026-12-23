@@ -377,7 +377,7 @@ func TestOlderAdmissionWithPendingOrDifferentMac(t *testing.T) {
 			newWS, newWire := syntheticSocket(t)
 			newPipe, newClient := net.Pipe()
 			defer newClient.Close()
-			var newServer net.Conn = newPipe
+			newServer := newPipe
 			var delayed *delayedFailedReply
 			var release sync.Once
 			newDone := make(chan struct{})
