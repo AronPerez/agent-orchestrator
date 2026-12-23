@@ -50,11 +50,15 @@ const waiting: DecisionCall = {
 };
 const saved: DecisionCall = { ...waiting, state: "in_progress", stateLabel: "In progress", choice: "option", option: 2, chosenLabel: "After ten minutes", delivery: "pending", answeredAt: "2026-11-18T10:00:00Z", standingEntryId: "dent_1" };
 const PENDING = "Delivery to Quill on Workbench is pending.";
-const requester = (isTerminated: boolean, status = "idle", activity?: { state: string }): DecisionMachine => ({ kind: "ready", host: "local", workspaces: [{ id: "night-dome", sessions: [{ id: "w-1", isTerminated, status, activity }] }] });
+const requester = (isTerminated: boolean, status = "idle", activity?: { state: string }, host = "local"): DecisionMachine => ({ kind: "ready", host, workspaces: [{ id: "night-dome", sessions: [{ id: "w-1", isTerminated, status, activity }] }] });
 
-function serve(calls: DecisionCall[], sync: Partial<DecisionSyncStatus> = {}) {
+function serve(calls: DecisionCall[], sync: Partial<DecisionSyncStatus> = {}, syncState?: "loading" | "error") {
 	getMock.mockImplementation((path: string, request?: { params?: { path?: { id?: string } } }) => {
-		if (path === "/api/v1/decision-sync/status") return Promise.resolve({ data: { hostId: "h_a", machineLabel: "Workbench", peers: [], origins: [], conflicts: [], ...sync }, response: { status: 200 } });
+		if (path === "/api/v1/decision-sync/status") {
+			if (syncState === "loading") return new Promise(() => {});
+			if (syncState === "error") return Promise.resolve({ error: { message: "unavailable" }, response: { status: 500 } });
+			return Promise.resolve({ data: { hostId: "h_a", machineLabel: "Workbench", peers: [], origins: [], conflicts: [], ...sync }, response: { status: 200 } });
+		}
 		if (path === "/api/v1/decisions/board") return Promise.resolve({ data: { calls, needsYouCount: calls.filter((item) => item.state === "needs_you").length, servingHostId: "h_a", doneSince: "2026-11-11T12:00:00Z" } });
 		const found = calls.find((item) => item.id === request?.params?.path?.id);
 		return Promise.resolve(found
@@ -140,12 +144,25 @@ describe("the Answer saved card", () => {
 		["waits for", new Date().toISOString(), /^Not delivered yet · waiting for Field desk$/],
 		["last heard from", "2026-11-18T08:00:00Z", /^Not delivered yet · Field desk last heard /],
 	])("names the machine the answer %s when another one must deliver it", async (_state, lastHeardAt, line) => {
-		sessionMachine.current = requester(false, "exited");
+		sessionMachine.current = requester(false, "exited", undefined, "h_b");
 		serve([{ ...saved, hostId: "h_b", machineLabel: "Field desk" }], { origins: [{ hostId: "h_b", machineLabel: "Field desk", lastHeardAt }] as DecisionSyncStatus["origins"] });
 		callView();
 		await card();
 		await vi.waitFor(() => expect(document.querySelector("[data-decision-receipt]")).toHaveTextContent(line));
 		expect(screen.queryByText("Its agent is stopped; open the session to resume it.")).not.toBeInTheDocument();
+	});
+
+	it.each([
+		["local", "loading", true], ["local", "error", true], ["h_b", "loading", false], ["h_b", "error", false],
+	] as const)("handles a stopped requester on %s while sync is %s", async (host, syncState, expected) => {
+		sessionMachine.current = requester(false, "exited", undefined, host);
+		serve([{ ...saved, hostId: host === "local" ? "h_a" : host }], {}, syncState);
+		callView();
+		const shown = await card();
+		expect(getMock).toHaveBeenCalledWith("/api/v1/decision-sync/status", expect.anything());
+		const hint = within(shown).queryByText("Its agent is stopped; open the session to resume it.");
+		if (expected) expect(hint).toBeInTheDocument();
+		else expect(hint).not.toBeInTheDocument();
 	});
 
 	it("follows the delivery as it happens", async () => {

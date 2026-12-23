@@ -327,7 +327,7 @@ function DecisionCallDetail({ call, history, layout, position, onRecheck, onAnsw
 		: undefined;
 	const owner = findDecisionSession(machine, call.ownerSessionId)?.session;
 	const stoppedOwner = call.state === "in_progress" && !call.retired && !call.outcome && call.delivery === "pending"
-		&& savedDelivery === t("decisions.notDelivered") && recipient.kind === "open" && !recipient.terminated
+		&& savedDelivery !== undefined && recipient.kind === "open" && recipient.host === LOCAL_HOST && !recipient.terminated
 		&& (owner?.status === "exited" || owner?.activity?.state === "exited");
 	const showsSaved = savedDelivery !== undefined;
 	const continueHadFocus = useRef(false);
