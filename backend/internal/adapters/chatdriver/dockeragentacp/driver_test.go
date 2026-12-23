@@ -355,11 +355,13 @@ func TestSavedEffortNeverBlocksTheChat(t *testing.T) {
 	for _, tc := range []struct {
 		name, model, effort string
 		level               string // Reasoning value after a send, "" without the option
+		switchTo            string // model picked after the first send
 	}{
 		{name: "Agent default picked", model: "default", effort: "default", level: "default"},
 		{name: "Reasoning value picked", model: "model:main", effort: "high", level: "high"},
 		{name: "value the agent does not list", model: "model:main", effort: "xhigh", level: "default"},
 		{name: "model without levels", model: "model:plain", effort: "high"},
+		{name: "switch to a model without levels", model: "model:main", effort: "high", level: "high", switchTo: "model:plain"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			driver := New(agentPlugin{}, slog.New(slog.DiscardHandler))
@@ -393,6 +395,10 @@ func TestSavedEffortNeverBlocksTheChat(t *testing.T) {
 				t.Fatalf("start: %v", err)
 			}
 			send(conv)
+			if tc.switchTo != "" {
+				tc.model, tc.level = tc.switchTo, ""
+				send(conv)
+			}
 			native := conv.ProviderConversationID()
 			if err := persistenthost.Shutdown(ctx, dataDir, "s"); err != nil {
 				t.Fatal(err)
