@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -1099,5 +1100,144 @@ func TestCodexFoldsABurstOfSmallOrchestratorMessagesIntoOnePointer(t *testing.T)
 		if _, body, _ := strings.Cut(text, "] "); !transcriptHas(t, h, body) {
 			t.Fatalf("transcript lost %q", text[:20])
 		}
+	}
+}
+
+// A refused setting is stored as the sentence, with the technical text on the
+// lines after it for the chat's details. Any other failure is stored as before.
+func TestSteerOrSendToAnIdleChatStoresARefusedSettingInPlainWords(t *testing.T) {
+	technical := `set ACP session option "effort": {"code":-32602,"message":"Invalid params"}`
+	refusal := &ports.ChatSettingRefusedError{Setting: "effort", Value: "High", Cause: errors.New(technical)}
+	for _, tc := range []struct {
+		name           string
+		sendErr        error
+		lead, follower string
+	}{
+		{"refused setting", refusal, refusal.Error() + "\n" + technical, refusal.Error() + "\n" + technical},
+		{"lost connection", errors.New("connection reset"), "connection reset", "steer delivery is uncertain"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, provider := steerHarness(t)
+			ctx := context.Background()
+			queued, err := h.svc.Send(ctx, testSession, ports.ChatUserMessage{
+				Text: "pending", ClientMessageID: "refused-pending", Origin: domain.MessageOriginAutomation,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			provider.failWith(ports.ErrChatNoSteerableTurn)
+			provider.sendErr = tc.sendErr
+			result, err := h.svc.SteerOrSend(ctx, testSession, ports.ChatUserMessage{
+				Text: "steer", ClientMessageID: "refused-steer", Origin: domain.MessageOriginHuman,
+			}, false)
+			if !errors.Is(err, tc.sendErr) {
+				t.Fatalf("SteerOrSend = %v, want %v", err, tc.sendErr)
+			}
+			follower, err := h.st.TurnByID(ctx, queued.ID)
+			if err != nil || follower.ErrorMessage != tc.follower {
+				t.Fatalf("queued turn = %q, %v; want %q", follower.ErrorMessage, err, tc.follower)
+			}
+			retried, err := h.svc.SteerOrSend(ctx, testSession, ports.ChatUserMessage{ClientMessageID: "refused-steer"}, true)
+			if err != nil || retried.Turn.State != domain.TurnStateFailed || retried.Turn.ErrorMessage != tc.lead {
+				t.Fatalf("stored turn = %q (%s), %v, first result %+v; want %q", retried.Turn.ErrorMessage, retried.Turn.State, err, result.Turn, tc.lead)
+			}
+		})
+	}
+}
+
+// unreadableTurnStore cannot read a turn back once told to.
+type unreadableTurnStore struct {
+	chatsvc.Store
+	unreadable *atomic.Bool
+}
+
+func (s unreadableTurnStore) TurnByID(ctx context.Context, turnID string) (domain.ConversationTurn, error) {
+	if s.unreadable.Load() {
+		return domain.ConversationTurn{}, errors.New("database is closed")
+	}
+	return s.Store.TurnByID(ctx, turnID)
+}
+
+// A send drains what is queued ahead of it and answers with that drain's error.
+// A refused setting means "nothing was delivered, send it again", so it may only
+// answer a send whose own message failed.
+func TestSendBehindARefusedOlderMessageAnswersForItsOwnMessage(t *testing.T) {
+	refusal := &ports.ChatSettingRefusedError{Setting: "effort", Value: "High", Cause: errors.New("Invalid params")}
+	lost := errors.New("connection reset")
+	// Addressed to the agent the chat is already on, so its switch always runs.
+	forAnotherAgent := `{"targetHarness":"claude-code","idempotencyKey":"split:batch"}`
+	for _, tc := range []struct {
+		name       string
+		sendErr    error
+		switchJSON string
+		unreadable bool
+		wantQueued bool
+	}{
+		{name: "still queued is answered as queued", sendErr: refusal, switchJSON: forAnotherAgent, wantQueued: true},
+		{name: "in the refused batch is refused", sendErr: refusal},
+		{name: "unreadable state stays uncertain", sendErr: refusal, switchJSON: forAnotherAgent, unreadable: true},
+		{name: "another drain error is unchanged", sendErr: lost, switchJSON: forAnotherAgent},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var unreadable atomic.Bool
+			provider := newFakeConversation()
+			h := newHarnessWithConversationAndStore(t, provider, func(st *store.Store) chatsvc.Store {
+				return unreadableTurnStore{Store: st, unreadable: &unreadable}
+			})
+			ctx := context.Background()
+			older, err := h.svc.Send(ctx, testSession, ports.ChatUserMessage{
+				Text: "older message", ClientMessageID: "older", Origin: domain.MessageOriginHuman, Parked: true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			provider.sendErr = tc.sendErr
+			unreadable.Store(tc.unreadable)
+			turn, err := h.svc.Send(ctx, testSession, ports.ChatUserMessage{
+				Text: "newer message", ClientMessageID: "newer", Origin: domain.MessageOriginHuman,
+				QueuedProviderSwitch: tc.switchJSON,
+			})
+			unreadable.Store(false)
+
+			refusedAnswer := errors.Is(err, ports.ErrChatConfigOptionInvalid)
+			switch {
+			case tc.wantQueued:
+				if err != nil || turn.State != domain.TurnStateQueued {
+					t.Fatalf("Send = %+v, %v; want the message answered as queued", turn, err)
+				}
+			case tc.unreadable:
+				if err == nil || refusedAnswer {
+					t.Fatalf("Send = %v, want an uncertain answer", err)
+				}
+			default:
+				if !errors.Is(err, tc.sendErr) {
+					t.Fatalf("Send = %v, want %v", err, tc.sendErr)
+				}
+			}
+			stored, err := h.st.TurnByID(ctx, older.ID)
+			if err != nil || stored.State != domain.TurnStateFailed {
+				t.Fatalf("older turn = %s, %v; want failed", stored.State, err)
+			}
+
+			// The setting is changed: what is still queued goes out, and only once.
+			provider.sendErr = nil
+			if err := h.svc.ReleaseQueued(ctx, testSession); err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantQueued {
+				deadline := time.Now().Add(5 * time.Second)
+				for len(provider.sentTexts()) == 0 && time.Now().Before(deadline) {
+					time.Sleep(10 * time.Millisecond)
+				}
+				sent := provider.sentTexts()
+				if len(sent) != 1 || strings.Count(sent[0], "newer message") != 1 || strings.Contains(sent[0], "older message") {
+					t.Fatalf("sent = %q, want the newer message once", sent)
+				}
+			} else if tc.switchJSON == "" {
+				if sent := provider.sentTexts(); len(sent) != 0 {
+					t.Fatalf("sent = %q, want nothing after the refusal", sent)
+				}
+			}
+		})
 	}
 }

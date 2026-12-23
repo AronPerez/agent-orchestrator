@@ -1219,6 +1219,8 @@ describe("send keys", () => {
 		// A rollback the agent has not settled refuses the send with the way out.
 		["CHAT_ROLLBACK_UNCONFIRMED", "the agent may have discarded this turn, but AO could not confirm it; roll back the same turn again to finish"],
 		["CHAT_ROLLBACK_DIVERGED", "the agent's history no longer matches this chat; roll back to an earlier turn to bring them back in line"],
+		// The agent refused a setting, so nothing reached it.
+		["CHAT_CONFIG_OPTION_INVALID", 'The agent refused the effort setting "High". Choose another one in the chat\'s settings, then send your message again.'],
 	])("unlocks a definitively rejected first send (%s) and gives the edited send a new identity", async (code, message, shown = message) => {
 		const sessionId = `composer-first-send-refused-${code}`;
 		const onSend = vi.fn()
@@ -1244,7 +1246,63 @@ describe("send keys", () => {
 		await waitFor(() => expect(restored).toHaveTextContent(""));
 	});
 
-	it.each(["CHAT_CONTROLLER_NOT_READY", "validation_error"])("keeps an uncertain earlier send locked when its retry is definitively refused (%s)", async (code) => {
+	// The failed message is in the chat either way, and may show there before the send answers.
+	it.each(["before", "after"])("keeps the text and files of a refused setting when the chat shows the failed message %s the error", async (order) => {
+		const sessionId = `composer-refused-setting-row-${order}`;
+		const refusal = 'The agent refused the effort setting "High". Choose another one in the chat\'s settings, then send your message again.';
+		let refuse!: (reason: unknown) => void;
+		const onSend = vi.fn()
+			.mockImplementationOnce(() => new Promise<void>((_, reject) => {
+				refuse = reject;
+			}))
+			.mockResolvedValue(undefined);
+		const stage = vi.fn().mockResolvedValue([".ao/attachments/shot.png"]);
+		const composer = (accepted?: ReadonlySet<string>) =>
+			<ChatComposer draftSessionId={sessionId} onSend={onSend} onStageAttachments={stage} nativeImages acceptedClientMessageIds={accepted} />;
+		const view = render(composer());
+		const field = screen.getByLabelText("Message the agent");
+		fireEvent.paste(field, { clipboardData: clipboardData([png()]) });
+		await waitFor(() => expect(screen.getAllByRole("listitem")).toHaveLength(1));
+		await typeInComposer(field, "original request");
+		fireEvent.keyDown(field, { key: "Enter" });
+		await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+		const clientMessageId = onSend.mock.calls[0]![2] as string;
+		const shown = () => view.rerender(composer(new Set([clientMessageId])));
+		const refused = () => act(async () => refuse({ code: "CHAT_CONFIG_OPTION_INVALID", message: refusal }));
+
+		if (order === "before") {
+			shown();
+			await refused();
+		} else {
+			await refused();
+			shown();
+		}
+
+		await waitFor(() => expect(field).toHaveAttribute("contenteditable", "true"));
+		expect(composerWireText(field)).toContain("original request");
+		expect(screen.getAllByRole("listitem")).toHaveLength(1);
+		expect(screen.getByRole("alert")).toHaveTextContent(refusal);
+		expect(screen.queryByRole("button", { name: "Retry message safely" })).not.toBeInTheDocument();
+		expect(readChatSessionDraft(sessionId).composer.delivery).toBeUndefined();
+		expect(readChatSessionDraft(sessionId).unsent).toBeUndefined();
+		expect(onSend).toHaveBeenCalledOnce();
+
+		// The box kept the image by reference, so the resend reads its staged bytes back.
+		const response = new Response();
+		vi.spyOn(response, "blob").mockResolvedValue(new Blob([new Uint8Array([137, 80, 78, 71])], { type: "image/png" }));
+		const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(response);
+		try {
+			fireEvent.keyDown(field, { key: "Enter" });
+			await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2));
+			expect(onSend.mock.calls[1]![0]).toBe(onSend.mock.calls[0]![0]);
+			expect(onSend.mock.calls[1]![1]).toEqual(onSend.mock.calls[0]![1]);
+			expect(onSend.mock.calls[1]![2]).not.toBe(clientMessageId);
+		} finally {
+			fetch.mockRestore();
+		}
+	});
+
+	it.each(["CHAT_CONTROLLER_NOT_READY", "validation_error", "CHAT_CONFIG_OPTION_INVALID"])("keeps an uncertain earlier send locked when its retry is definitively refused (%s)", async (code) => {
 		const sessionId = `composer-recovery-send-refused-${code}`;
 		const onSend = vi.fn()
 			.mockRejectedValueOnce(new Error("response lost"))

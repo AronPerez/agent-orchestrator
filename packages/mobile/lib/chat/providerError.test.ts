@@ -154,3 +154,35 @@ describe("usageLimitSentence", () => {
 		expect(usageLimitSentence("The agent said the usage limit was fine")).toBeUndefined();
 	});
 });
+
+// The daemon's sentence for a refused setting, byte for byte as the Go test
+// TestChatSettingRefusedErrorSentence pins it.
+describe("a refused setting", () => {
+	const sentence = 'The agent refused the effort setting "High". Choose another one in the chat\'s settings, then send your message again.';
+	const technical = 'set ACP session option "effort": {"code":-32602,"message":"Invalid params"}';
+
+	it.each([
+		["effort", "High"],
+		["model", "Claude Opus 5.6"],
+		["permission", "Bypass permissions"],
+	])("leads with the %s sentence and folds the technical text", (setting, value) => {
+		const said = `The agent refused the ${setting} setting "${value}". Choose another one in the chat's settings, then send your message again.`;
+		expect(turnErrorCopy(`${said}\n${technical}`)).toEqual({ headline: said, raw: technical, folded: true });
+	});
+
+	it("shows the sentence alone when there is no technical text", () => {
+		expect(turnErrorCopy(sentence)).toEqual({ headline: sentence, raw: "", folded: false });
+	});
+
+	it("reads an ordinary Invalid params failure as before", () => {
+		expect(turnErrorCopy(technical)).toEqual({ headline: "Invalid params", raw: technical, folded: true });
+	});
+
+	it("says the failure once when an activity restates any part of it", () => {
+		for (const restated of [sentence, technical, `${sentence}\n${technical}`]) {
+			const a = activity({ summary: restated });
+			expect(errorActivityDuplicatesTurn(a, `${sentence}\n${technical}`)).toBe(true);
+		}
+		expect(errorActivityDuplicatesTurn(activity({ summary: "A tool crashed" }), `${sentence}\n${technical}`)).toBe(false);
+	});
+});
