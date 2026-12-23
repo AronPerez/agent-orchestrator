@@ -179,6 +179,8 @@ export function OptionMenuItem({
 	active,
 	searchActive,
 	radio,
+	compact,
+	dimmed,
 	onPointerLeave,
 	onSelect,
 	...props
@@ -187,6 +189,9 @@ export function OptionMenuItem({
 	/** Visual active descendant used while a menu-owned search field retains focus. */
 	searchActive?: boolean;
 	radio?: boolean;
+	compact?: boolean;
+	/** Menu rows are painted in full-strength text, so greying one needs opacity. */
+	dimmed?: boolean;
 }) {
 	const closeSubmenu = useContext(CloseSubmenu);
 	return (
@@ -196,7 +201,7 @@ export function OptionMenuItem({
 			: { role: "menuitemradio" as const, "aria-checked": active })}
 			data-active={active || undefined}
 			data-search-active={searchActive || undefined}
-			className={cn(OPTION_MENU_ROW, className)}
+			className={cn(OPTION_MENU_ROW, compact && "text-xs", dimmed && "opacity-50", className)}
 			onPointerLeave={(event) => {
 				onPointerLeave?.(event);
 				skipFocusHopToSibling(event);

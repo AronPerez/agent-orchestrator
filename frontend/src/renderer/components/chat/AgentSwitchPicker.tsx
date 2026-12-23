@@ -33,7 +33,7 @@ import { uiUsage, useTelemetrySurface } from "../../lib/ui-usage-telemetry";
 import { cn } from "../../lib/utils";
 import { Button, GHOST_PILL_CLASS } from "../ui/button";
 import type { ApprovalMode, TurnSettings } from "../../types/conversation";
-import { formatEffortLabel } from "../settings/EffortPicker";
+import { ClearEffortItem, formatEffortLabel, SavedEffortItem, savedEffortUnavailableLabel } from "../settings/EffortPicker";
 import {
 	OptionMenu,
 	OptionMenuContent,
@@ -171,6 +171,7 @@ export interface PickerSource {
 	efforts: Array<{ value: string; label: string }>;
 	effort?: string;
 	onPickEffort?: (value: string) => void;
+	unavailableEffort?: { value: string; onClear: () => void };
 	/** Undefined when the agent has no speed setting. */
 	fast?: boolean;
 	onToggleFast?: (next: boolean) => void;
@@ -580,6 +581,9 @@ export function AgentModelPicker({
 		agentSwitch.account?.onPick(id);
 	};
 
+	const { unavailableEffort } = source;
+	const effortRowValue = source.efforts.find((choice) => choice.value === source.effort)?.label
+		?? (unavailableEffort && source.efforts.length === 0 ? savedEffortUnavailableLabel(unavailableEffort.value, t) : t("agentSwitch.defaultModel"));
 	// The chosen agent's settings, under its models and kept in view while they scroll.
 	const settingsRows = [
 		waiting ? (
@@ -590,10 +594,11 @@ export function AgentModelPicker({
 		) : null,
 		// Ultracode lives in the effort's side menu, so it opens for Ultracode alone when there are no levels
 		// to pick (a starting agent's), and Ultracode stays reachable.
-		settable && !waiting && (source.efforts.length > 0 || source.ultracode !== undefined) ? (
+		settable && !waiting && (source.efforts.length > 0 || source.ultracode !== undefined || unavailableEffort) ? (
 			<OptionMenuSub key="effort" closeOnSelect>
-				<OptionMenuSubTrigger label={t("agentSwitch.effort")} value={source.efforts.find((choice) => choice.value === source.effort)?.label ?? t("agentSwitch.defaultModel")} />
+				<OptionMenuSubTrigger label={t("agentSwitch.effort")} value={effortRowValue} />
 				<OptionMenuSubContent align="end" sideOffset={10} className={SUB_CLASS}>
+					{unavailableEffort ? <SavedEffortItem value={unavailableEffort.value} compact dimmed /> : null}
 					{source.efforts.map((choice) => (
 						<OptionMenuItem
 							key={choice.value}
@@ -612,10 +617,19 @@ export function AgentModelPicker({
 							<span className={isUltraEffort(choice.value) ? "ultra-text" : undefined}>{choice.label}</span>
 						</OptionMenuItem>
 					))}
+					{unavailableEffort ? (
+						<ClearEffortItem
+							onSelect={() => {
+								markModelPick();
+								unavailableEffort.onClear();
+							}}
+							compact
+						/>
+					) : null}
 					{/* Claude Code's Ultracode works at any level, so it is a switch under them, not one of them. */}
 					{source.ultracode !== undefined ? (
 						<>
-							{source.efforts.length > 0 ? <div role="separator" className="-mx-(--space-1) my-1 border-t border-border" /> : null}
+							{source.efforts.length > 0 || unavailableEffort ? <div role="separator" className="-mx-(--space-1) my-1 border-t border-border" /> : null}
 							<ToggleRow
 								label={t("agentSwitch.ultracode")}
 								title={t("agentSwitch.ultracodeHint")}

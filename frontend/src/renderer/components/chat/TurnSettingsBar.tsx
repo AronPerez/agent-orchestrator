@@ -59,7 +59,9 @@ import {
 	partitionConfigOptions,
 	toggleValue,
 	isDontAskChoice,
+	isEffortOption,
 } from "../../../../../packages/shared/chat/config-options";
+import { listsModelVariants } from "../../lib/model-variants";
 import type {
 	ApprovalMode,
 	ChatConfigOption,
@@ -147,6 +149,14 @@ function setConfigToggle(
 	if (value) apply(option.id, value);
 }
 
+const EFFORT_SETTING_ID = /^(effort|reasoning|reasoning_effort|thought_level|thinking|thinking_level)$/;
+
+// DeepSeek renames levels and Cursor/Antigravity fold them into model ids, so absence proves nothing.
+function effortOfferUnclear(harness: string | undefined, options: ChatConfigOption[]): boolean {
+	return harness === "deepseek-harness" || listsModelVariants(harness) ||
+		options.some((option) => EFFORT_SETTING_ID.test(option.id) && !isEffortOption(option));
+}
+
 export const TRIGGER_CLASS = cn(
 	"h-7 gap-1 bg-transparent rounded-lg px-3 text-control! leading-4 text-muted-foreground hover:text-foreground data-[state=open]:text-foreground",
 	GHOST_PILL_CLASS,
@@ -163,6 +173,7 @@ export function TurnSettingsBar({
 	approvalModeLimits,
 	reroute,
 	onChange,
+	onClearSavedEffort,
 	onRememberPermissions,
 	rememberPermissionsPending,
 	rememberPermissionsError,
@@ -206,6 +217,8 @@ export function TurnSettingsBar({
 	reroute?: ModelReroute;
 	/** `picked` is set when the user chose that setting from its own menu. */
 	onChange?: (next: TurnSettings, picked?: keyof TurnSettings) => void;
+	/** Pass only with the live agent's options. Separate from `onChange`, which provider-mode agents lack. */
+	onClearSavedEffort?: (next: TurnSettings) => void;
 	/** `null` forgets the project's remembered mode. */
 	onRememberPermissions?: (mode: ApprovalMode | null) => Promise<unknown> | void;
 	rememberPermissionsPending?: boolean;
@@ -440,6 +453,13 @@ export function TurnSettingsBar({
 		? { fast: Boolean(settings.fastMode), onToggleFast: (on: boolean) => onChange({ ...settings, fastMode: on || undefined }) }
 		: fastControls;
 	const { ultracode, autoCompact } = agentSwitch ?? {};
+	const savedEffort = settings.reasoningEffort === "default" ? undefined : settings.reasoningEffort;
+	const agentReported = Boolean(configOptions?.length) && !optionDisabled && !modelsLoading;
+	const effortOffered = grouped.effort.some((option) => option.choices.some((choice) => choice.value === savedEffort));
+	const unavailableEffort = onClearSavedEffort && savedEffort && agentReported && !effortOffered &&
+		!effortOfferUnclear(harness, configOptions ?? [])
+		? { value: savedEffort, onClear: () => onClearSavedEffort({ ...settings, reasoningEffort: undefined }) }
+		: undefined;
 	// Ultracode works at any effort level, so it is not tied to one.
 	const offersUltracode = Boolean(ultracode && harness === "claude-code");
 	const compactKind = autoCompact
@@ -494,6 +514,7 @@ export function TurnSettingsBar({
 			onPickEffort: acpEffortOption && onChangeConfigOption
 				? (value) => applyOption(acpEffortOption.id, { value })
 				: undefined,
+			unavailableEffort,
 			// A mode beside Fast mode, not an effort level.
 			...ultracodeControls,
 			...fastControls,

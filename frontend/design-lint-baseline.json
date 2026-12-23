@@ -509,7 +509,7 @@
 		"src/renderer/components/settings/ConnectorDialog.tsx": 17,
 		"src/renderer/components/settings/ConnectorSignInDialog.tsx": 7,
 		"src/renderer/components/settings/ConnectorsSection.tsx": 4,
-		"src/renderer/components/settings/EffortPicker.tsx": 7,
+		"src/renderer/components/settings/EffortPicker.tsx": 4,
 		"src/renderer/components/settings/KeyboardShortcutsContent.tsx": 3,
 		"src/renderer/components/settings/KeyboardShortcutsSettingsDialog.tsx": 1,
 		"src/renderer/components/settings/MobileDevicesSection.tsx": 3,

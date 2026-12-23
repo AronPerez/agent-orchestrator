@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import type { ChatConfigOption } from "../../types/conversation";
+import type { ChatConfigOption, TurnSettings } from "../../types/conversation";
 import type { PickerSource } from "./AgentSwitchPicker";
 import { OptionMenu, OptionMenuContent, OptionMenuTrigger } from "../ui/option-menu";
 import { ComposerModeItems, hasProviderPermissionMode, TurnSettingsBar } from "./TurnSettingsBar";
@@ -2485,5 +2485,79 @@ describe("agy acp approval under AO's auto tiers", () => {
 		const autoRow = screen.getByRole("menuitemradio", { name: /Auto-approve/ });
 		expect(autoRow).toHaveAttribute("aria-checked", "true");
 		expect(autoRow).toHaveTextContent("Edits files and runs commands without asking");
+	});
+});
+
+describe("saved effort the agent does not offer", () => {
+	const model: ChatConfigOption = { id: "model", name: "Model", category: "model", type: "select", currentValue: "opus", choices: [{ value: "opus", name: "Opus 5.5" }] };
+	const effort = (values: string[], overrides: Partial<ChatConfigOption> = {}): ChatConfigOption => ({
+		id: "effort", name: "Effort", category: "thought_level", type: "select", currentValue: values[0],
+		choices: values.map((value) => ({ value, name: "" })), ...overrides,
+	});
+	const saved: TurnSettings = { model: "opus", reasoningEffort: "high", approvalMode: "accept-edits", fastMode: true, planMode: true, autoCompactWindow: "500k" };
+	const spies = () => ({ onChange: vi.fn(), onChangeConfigOption: vi.fn(), onClearSavedEffort: vi.fn() });
+	const bar = (props: Partial<Parameters<typeof TurnSettingsBar>[0]> = {}) => (
+		<TurnSettingsBar harness="claude-code" models={[]} settings={saved} configOptions={[model]}
+			agentSwitch={{ projectId: "p", onPendingChange: vi.fn() }} {...spies()} {...props} />
+	);
+	const shown = (props: Partial<Parameters<typeof TurnSettingsBar>[0]> = {}) => {
+		agentPicker.current = undefined;
+		render(bar(props));
+		return agentPicker.current!;
+	};
+
+	it("names it for an agent that offers no effort", () => {
+		const source = shown();
+		expect(source.efforts).toEqual([]);
+		expect(source.unavailableEffort?.value).toBe("high");
+	});
+
+	it("names it for a model whose only level is the agent's default", () => {
+		expect(shown({ configOptions: [model, effort(["default"])] }).unavailableEffort?.value).toBe("high");
+	});
+
+	it("names it beside the levels the agent does offer, leaving the running one shown", () => {
+		const source = shown({ configOptions: [model, effort(["low", "medium"])] });
+		expect(source.unavailableEffort?.value).toBe("high");
+		expect(source.effort).toBe("low");
+		expect(source.efforts.map((choice) => choice.value)).toEqual(["low", "medium"]);
+	});
+
+	it("clears only the effort, and sends the agent nothing", () => {
+		const { onChange, onChangeConfigOption, onClearSavedEffort } = spies();
+		const source = shown({ onChange, onChangeConfigOption, onClearSavedEffort });
+		act(() => source.unavailableEffort?.onClear());
+		expect(onClearSavedEffort).toHaveBeenCalledExactlyOnceWith({ ...saved, reasoningEffort: undefined });
+		expect(onChangeConfigOption).not.toHaveBeenCalled();
+		expect(onChange).not.toHaveBeenCalled();
+	});
+
+	it.each<[string, Partial<Parameters<typeof TurnSettingsBar>[0]>]>([
+		["with no effort saved", { settings: { ...saved, reasoningEffort: undefined } }],
+		["with the agent's default saved", { settings: { ...saved, reasoningEffort: "default" } }],
+		["for a level the agent offers", { configOptions: [model, effort(["low", "high"])] }],
+		["for a level a second effort setting offers", { configOptions: [model, effort(["low"]), effort(["high"], { id: "depth" })] }],
+		["before the agent has reported its options", { configOptions: [] }],
+		["while the agent starts", { modelsLoading: true }],
+		["while a settings change is in flight", { configPending: true }],
+		["while a permissions choice is being remembered", { rememberPermissionsPending: true }],
+		["while the chat takes no changes", { disabled: true }],
+		["where nothing can clear it, as in a Cloud chat", { onClearSavedEffort: undefined }],
+		["for DeepSeek, which renames the levels", { harness: "deepseek-harness" }],
+		["for Cursor, which carries effort in its models", { harness: "cursor" }],
+		["for Antigravity, which carries effort in its models", { harness: "agy" }],
+		["beside an effort setting the menu cannot read", { configOptions: [model, effort(["high"], { id: "reasoning_effort", category: "model_config" })] }],
+	])("does not show it %s", (_case, change) => {
+		agentPicker.current = undefined;
+		const view = render(bar());
+		expect(agentPicker.current!.unavailableEffort?.value).toBe("high");
+		view.rerender(bar(change));
+		expect(agentPicker.current!.unavailableEffort).toBeUndefined();
+	});
+
+	it("leaves a menu built from Orchestrator's model list alone", () => {
+		const codex = { harness: "codex", configOptions: undefined, models: [{ id: "opus", displayName: "GPT", default: true, efforts: ["low"] }] };
+		expect(shown(codex).unavailableEffort).toBeUndefined();
+		expect(agentPicker.current!.effort).toBe("high");
 	});
 });
