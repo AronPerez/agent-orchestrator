@@ -305,6 +305,25 @@ describe("SessionsBoardView", () => {
 		interval.mockRestore();
 	});
 
+	it("says the limit is reached from the recorded outcome, even when the app clock is behind, until the session ends", () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date("2026-08-09T10:00:00Z"));
+		const interval = vi.spyOn(window, "setInterval");
+		const card = (isTerminated: boolean) => <SessionCardView
+			externalLink={ExternalLink}
+			labels={{ formatTime: () => "", intakeIssue: (id) => id, pr: progressLabels,
+				timeLeft: (deadline, now) => Date.parse(deadline) <= now ? "limit reached" : "time left", updatedAt: () => "" }}
+			renderAvatar={() => null}
+			session={{ ...baseSession, isTerminated, contractOutcome: "limit_hit", goal: "Finish work", timeboxDeadlineAt: "2026-08-09T10:45:00Z" }}
+		/>;
+		const view = render(card(false));
+		expect(screen.getByTestId("session-contract")).toHaveTextContent("Finish worklimit reached");
+		expect(interval).not.toHaveBeenCalled();
+		view.rerender(card(true));
+		expect(screen.getByTestId("session-contract")).not.toHaveTextContent("limit reached");
+		interval.mockRestore();
+	});
+
 	it("shows a session branch as its topic and hides it when it only repeats the title", () => {
 		const renderCard = (branch: string, title: string) =>
 			render(

@@ -53,21 +53,27 @@ var projectAdminRoutes = map[string]string{
 	"POST /api/v1/repo-setup/apply/stream":       "setting up a repo",
 }
 
+// harnessDefaultRoute changes an agent's app-wide defaults: its permission mode,
+// and also its default model, effort and offered models.
+const harnessDefaultRoute = "PATCH /api/v1/settings/harness-defaults/{agent}"
+
 // userSettingRoutes decide what agents may do on this machine: the app-wide
 // permission defaults, the orchestrator mode, machine access and agent tokens.
-// In Orchestrator V2 only the user changes them.
+// Only the user changes them, with both orchestrator modes. The one exception:
+// with V1 an agent may set an agent's default model, effort and offered models.
 var userSettingRoutes = map[string]string{
-	"PATCH /api/v1/settings/harness-defaults/{agent}": "changing an agent's default permission mode",
-	"PATCH /api/v1/settings/orchestrator-mode":        "changing the orchestrator mode",
-	"PATCH /api/v1/settings/computer-use":             "changing computer use",
-	"PATCH /api/v1/settings/claude-in-chrome":         "changing browser access",
-	"POST /api/v1/access/tokens":                      "ao token create",
-	"DELETE /api/v1/access/tokens/{tokenId}":          "ao token revoke",
+	harnessDefaultRoute:                        "changing an agent's default permission mode",
+	"PATCH /api/v1/settings/orchestrator-mode": "changing the orchestrator mode",
+	"PATCH /api/v1/settings/computer-use":      "changing computer use",
+	"PATCH /api/v1/settings/claude-in-chrome":  "changing browser access",
+	"POST /api/v1/access/tokens":               "ao token create",
+	"DELETE /api/v1/access/tokens/{tokenId}":   "ao token revoke",
 }
 
-// workerGuard refuses orchestrator-only commands from an orchestrator's worker in Orchestrator V2:
-// only the orchestrator starts workers. A worker still starts its own subagents, and a
-// standalone session, in a project with no orchestrator, keeps every command.
+// workerGuard refuses an agent's change to the user's app-wide settings with both modes. In
+// Orchestrator V2 it also refuses agents project administration, and an orchestrator's worker
+// the orchestrator-only commands: only the orchestrator starts workers. A worker still starts
+// its own subagents, and a standalone session, in a project with no orchestrator, may start workers.
 type workerGuard struct {
 	routes chi.Routes
 	mode   func(context.Context) domain.OrchestratorMode
@@ -81,7 +87,7 @@ type workerGuard struct {
 func (g *workerGuard) middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id := caller.From(r.Context())
-		if id == "" || g.mode == nil {
+		if id == "" {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -90,7 +96,17 @@ func (g *workerGuard) middleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if code, message := userOnly(r, r.Method+" "+rctx.RoutePattern()); code != "" {
+		route := r.Method + " " + rctx.RoutePattern()
+		// These are refused whatever the orchestrator mode, so it is not read.
+		if command, ok := userSettingRoutes[route]; ok && (route != harnessDefaultRoute || changesPermissions(r)) {
+			envelope.WriteAPIError(w, r, http.StatusForbidden, "forbidden", "SETTINGS_USER_ONLY", settingsRefusal(command), nil)
+			return
+		}
+		if g.mode == nil {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if code, message := userOnly(r, route); code != "" {
 			mode, err := g.currentMode(r.Context())
 			if err != nil {
 				envelope.WriteError(w, r, err)
@@ -105,7 +121,7 @@ func (g *workerGuard) middleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		command, guarded := orchestratorOnlyRoutes[r.Method+" "+rctx.RoutePattern()]
+		command, guarded := orchestratorOnlyRoutes[route]
 		if !guarded || g.mode(r.Context()).WithDefault() != domain.OrchestratorModeV2 {
 			next.ServeHTTP(w, r)
 			return
@@ -138,12 +154,27 @@ func userOnly(r *http.Request, route string) (code, message string) {
 		return "PROJECT_ADMIN_USER_ONLY", command + " is not available to agents in Orchestrator V2. Ask the user to change projects and repos in the app."
 	}
 	if command, ok := userSettingRoutes[route]; ok {
-		return "SETTINGS_USER_ONLY", command + " is not available to agents in Orchestrator V2. Ask the user to do it in the app."
+		return "SETTINGS_USER_ONLY", settingsRefusal(command)
 	}
 	if route == "POST /api/v1/sessions/{sessionId}/provider-switch" && switchLoosens(r) {
 		return "SWITCH_PERMISSION_USER_ONLY", "An agent can switch a session to auto or a stricter permission mode in Orchestrator V2, not to one that bypasses permissions. Ask the user to do it in the app."
 	}
 	return "", ""
+}
+
+func settingsRefusal(command string) string {
+	return command + " is not available to agents. Ask the user to do it in the app."
+}
+
+// changesPermissions reports an agent-default change that names a permission mode, or that
+// cannot be read. It decodes what the handler decodes, so it matches the same field names.
+func changesPermissions(r *http.Request) bool {
+	body, err := peekBody(r)
+	if err != nil {
+		return true
+	}
+	var req controllers.UpdateHarnessDefaultRequest
+	return json.Unmarshal(body, &req) != nil || req.Permissions != nil
 }
 
 // switchLoosens reports a session switch that asks for more than Auto, or that cannot be read.

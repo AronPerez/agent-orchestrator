@@ -59,11 +59,11 @@ func (c *Controller) queuedBatchInput(ctx context.Context, batch []domain.Queued
 		combined.Origin = batch[0].Origin
 	}
 	for _, queued := range batch {
-		msg := ports.ChatUserMessage{
+		msg := briefAsDelivered(ports.ChatUserMessage{
 			Text: queued.Text, Origin: queued.Origin, ClientMessageID: queued.ClientMessageID,
 			SenderSessionID: queued.SenderSessionID, SenderProjectID: queued.SenderProjectID,
 			SenderDisplayName: queued.SenderDisplayName,
-		}
+		})
 		if queued.DeliveryContentJSON != "" {
 			if err := json.Unmarshal([]byte(queued.DeliveryContentJSON), &msg.Content); err != nil {
 				return ports.ChatUserMessage{}, batchInputError{queued.TurnID, err}
@@ -96,7 +96,7 @@ func (c *Controller) queuedBatchInput(ctx context.Context, batch []domain.Queued
 			SenderDisplayName: msg.SenderDisplayName,
 			ContentStart:      len(combined.Content), ContentCount: len(msg.Content),
 			clientID: queued.ClientMessageID,
-			userSent: domain.UserSentMessage(queued.Origin, queued.SenderSessionID, queued.AuthoredByUser),
+			userSent: domain.UserSentMessage(queued.Origin, msg.SenderSessionID, queued.AuthoredByUser),
 		})
 		combined.Content = append(combined.Content, msg.Content...)
 		if len(batch) == 1 && steer == nil {
@@ -164,6 +164,7 @@ func (c *Controller) overflowable(item batchInputItem) bool {
 }
 
 func (c *Controller) fitAgentMessage(ctx context.Context, msg ports.ChatUserMessage) ports.ChatUserMessage {
+	msg = briefAsDelivered(msg)
 	items := c.fitAgentText(ctx, []batchInputItem{{
 		Text: msg.Text, ContentCount: len(msg.Content), clientID: msg.ClientMessageID,
 		SenderSessionID: msg.SenderSessionID, SenderDisplayName: msg.SenderDisplayName,

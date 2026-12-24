@@ -14,7 +14,8 @@ import (
 // RecordTerminalTurnRequest stores what the user asked a Terminal UI agent. A
 // request that arrives while the session's newest turn is still open on the
 // same thread was queued behind it, so it joins that turn instead of starting
-// another.
+// another. Under that turn's provider turn id it arrived during the turn, and is
+// kept apart so the turn's request still reads as it was sent.
 func (s *Store) RecordTerminalTurnRequest(ctx context.Context, turn domain.TerminalTurn) error {
 	text := strings.TrimSpace(turn.UserRequest)
 	if text == "" {
@@ -23,6 +24,20 @@ func (s *Store) RecordTerminalTurnRequest(ctx context.Context, turn domain.Termi
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	return s.inTx(ctx, "record terminal turn request", func(q *gen.Queries) error {
+		if turn.ProviderTurnID != "" {
+			open, err := openTerminalTurn(ctx, q, turn)
+			switch {
+			case err != nil && !errors.Is(err, sql.ErrNoRows):
+				return err
+			case sentDuringTurn(open, turn):
+				if sameTerminalSignal(open, turn, text) {
+					return nil
+				}
+				return q.AppendTerminalTurnFollowUp(ctx, gen.AppendTerminalTurnFollowUpParams{
+					FollowUpRequest: text, SessionID: string(turn.SessionID),
+				})
+			}
+		}
 		joined, err := q.AppendTerminalTurnRequest(ctx, gen.AppendTerminalTurnRequestParams{
 			UserRequest: text, SessionID: string(turn.SessionID),
 			Harness: string(turn.Harness), NativeSessionID: turn.NativeSessionID,
@@ -34,36 +49,82 @@ func (s *Store) RecordTerminalTurnRequest(ctx context.Context, turn domain.Termi
 	})
 }
 
-// RecordTerminalTurnDelivery stores another session's message as its own turn, only when no turn is open.
+// RecordTerminalTurnDelivery stores another session's message as its own turn,
+// only when no turn is open. With no text (AO's own message) it only ends the
+// open turn's record. A message under the open turn's provider turn id arrived
+// during that turn and changes nothing.
 func (s *Store) RecordTerminalTurnDelivery(ctx context.Context, turn domain.TerminalTurn) error {
 	text := strings.TrimSpace(turn.UserRequest)
-	if text == "" {
-		return nil
-	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	return s.inTx(ctx, "record terminal turn delivery", func(q *gen.Queries) error {
-		open, err := q.OpenTerminalTurnRequest(ctx, gen.OpenTerminalTurnRequestParams{
-			SessionID: string(turn.SessionID), Harness: string(turn.Harness), NativeSessionID: turn.NativeSessionID,
-		})
+		open, err := openTerminalTurn(ctx, q, turn)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
-			return insertTerminalTurn(ctx, q, turn, text)
-		case err != nil || (open.UserRequest == text && open.RequestedAt.Equal(turn.RequestedAt)):
-			// The same text and time on the open turn is this signal sent again.
+			if text != "" {
+				return insertTerminalTurn(ctx, q, turn, text)
+			}
+		case err != nil:
 			return err
+		case sentDuringTurn(open, turn), sameTerminalSignal(open, turn, text):
+			return nil
 		}
 		// The running turn's reply would pass for this message's, so only end its record.
-		return q.CloseTerminalTurn(ctx, gen.CloseTerminalTurnParams{
+		ended := gen.CloseTerminalTurnParams{
 			RespondedAt: sql.NullTime{Time: turn.RequestedAt, Valid: true}, SessionID: string(turn.SessionID),
+		}
+		if err := q.CloseTerminalTurn(ctx, ended); err != nil || turn.ProviderTurnID == "" {
+			return err
+		}
+		// Note the running turn's id, so a request that arrives later in it is
+		// not taken to have opened it.
+		noted, err := q.SetTerminalTurnPromptID(ctx, gen.SetTerminalTurnPromptIDParams{
+			ProviderTurnID: turn.ProviderTurnID, SessionID: string(turn.SessionID),
 		})
+		if err != nil || noted > 0 {
+			return err
+		}
+		// With no turn yet, an empty ended one holds it. History leaves it out.
+		if err := insertTerminalTurn(ctx, q, turn, ""); err != nil {
+			return err
+		}
+		return q.CloseTerminalTurn(ctx, ended)
 	})
 }
 
+// openTerminalTurn is the session's newest turn while it is still open on turn's thread.
+func openTerminalTurn(ctx context.Context, q *gen.Queries, turn domain.TerminalTurn) (gen.OpenTerminalTurnRequestRow, error) {
+	return q.OpenTerminalTurnRequest(ctx, gen.OpenTerminalTurnRequestParams{
+		SessionID: string(turn.SessionID), Harness: string(turn.Harness), NativeSessionID: turn.NativeSessionID,
+	})
+}
+
+// sentDuringTurn reports that turn's message arrived while the open turn was
+// running: the agent gave it that turn's id.
+func sentDuringTurn(open gen.OpenTerminalTurnRequestRow, turn domain.TerminalTurn) bool {
+	return turn.ProviderTurnID != "" && open.ProviderTurnID == turn.ProviderTurnID
+}
+
+// sameTerminalSignal reports that the open turn's own prompt signal was sent
+// again: the same text and time.
+func sameTerminalSignal(open gen.OpenTerminalTurnRequestRow, turn domain.TerminalTurn, text string) bool {
+	return open.UserRequest == text && open.RequestedAt.Equal(turn.RequestedAt)
+}
+
 func insertTerminalTurn(ctx context.Context, q *gen.Queries, turn domain.TerminalTurn, text string) error {
+	// An id the newest turn already holds means this message arrived during a
+	// running turn it did not open, so it is kept without one.
+	newest, err := q.NewestTerminalTurnPromptID(ctx, string(turn.SessionID))
+	switch {
+	case err != nil && !errors.Is(err, sql.ErrNoRows):
+		return err
+	case newest == turn.ProviderTurnID:
+		turn.ProviderTurnID = ""
+	}
 	if err := q.InsertTerminalTurn(ctx, gen.InsertTerminalTurnParams{
 		SessionID: string(turn.SessionID), Harness: string(turn.Harness),
 		NativeSessionID: turn.NativeSessionID, UserRequest: text, RequestedAt: turn.RequestedAt,
+		ProviderTurnID: turn.ProviderTurnID,
 	}); err != nil {
 		return err
 	}
@@ -111,7 +172,7 @@ func (s *Store) ListTerminalTurns(ctx context.Context, id domain.SessionID) ([]d
 	}
 	turns := make([]domain.HandoffTurn, len(rows))
 	for index, row := range rows {
-		turns[index] = domain.HandoffTurn{UserRequest: row.UserRequest, AgentResponse: row.AgentResponse, At: row.RequestedAt, Harness: domain.AgentHarness(row.Harness)}
+		turns[index] = domain.HandoffTurn{UserRequest: row.UserRequest, AgentResponse: row.AgentResponse, At: row.RequestedAt, Harness: domain.AgentHarness(row.Harness), FollowUps: row.FollowUpRequest}
 	}
 	return turns, nil
 }
