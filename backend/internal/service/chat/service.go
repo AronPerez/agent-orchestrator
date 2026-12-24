@@ -477,6 +477,9 @@ func New(opts Options) *Service {
 		promptSuggestionSlots:  make(chan struct{}, 2),
 	}
 	svc.sides = newSideManager(svc, newMemorySideStore(), opts.AppRunID)
+	if opts.Store != nil {
+		opts.Store.OnMessagesUndelivered(svc.undeliveredClosed)
+	}
 	return svc
 }
 

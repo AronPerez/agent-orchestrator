@@ -15,6 +15,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	chatsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/chat"
+	reportsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/report"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 )
 
@@ -558,5 +559,84 @@ func TestCutOffNoteIsSentAgainWithoutTheQuote(t *testing.T) {
 	if len(got) != 2 || got[1].id != domain.UndeliveredNoticePrefix+waiting[0]+":recovery" ||
 		strings.Contains(got[1].text, "brief") || !strings.Contains(got[1].text, "was not delivered") {
 		t.Fatalf("notes = %+v, want a short second note", got)
+	}
+}
+
+// idleStore reports the first time the coordinator finds nothing to deliver.
+type idleStore struct {
+	*store.Store
+	once sync.Once
+	idle chan struct{}
+}
+
+func (s *idleStore) ListPendingReportSchedule(ctx context.Context, limit int64) ([]domain.ReportRecord, error) {
+	pending, err := s.Store.ListPendingReportSchedule(ctx, limit)
+	if len(pending) == 0 {
+		s.once.Do(func() { close(s.idle) })
+	}
+	return pending, err
+}
+
+type submitted chan string
+
+func (d submitted) Submit(_ context.Context, _ domain.SessionID, message, _ string) (string, error) {
+	d <- message
+	return "turn-again", nil
+}
+
+func (submitted) Interrupt(context.Context, domain.SessionID) error { return nil }
+
+// Nobody else wakes a quiet coordinator when a close puts reports back, and the
+// report's own message has no sender to tell.
+func TestReportsPutBackByACloseAreDeliveredWithoutAnyOtherEvent(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	orchestrator, err := h.st.CreateSession(ctx, domain.SessionRecord{
+		ProjectID: testProject, Kind: domain.KindOrchestrator, Harness: domain.HarnessCodex, Mode: domain.SessionModeChat,
+		Activity: domain.Activity{State: domain.ActivityIdle},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker := otherSession(t, h.st, "Builder", domain.SessionModeChat)
+	waiting := queueBehindWork(t, h, ports.ChatUserMessage{Text: "a report", Origin: domain.MessageOriginDaemon})
+	now := time.Now().UTC()
+	if _, err := h.st.CreateReport(ctx, domain.ReportRecord{
+		ID: "report-1", SessionID: worker, ProjectID: testProject, State: domain.ReportCheckpoint, Note: "tests pass",
+		CreatedAt: now, AvailableAt: now, DeliveryState: domain.ReportPending, RepeatCount: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if claimed, err := h.st.ClaimPendingReportBatch(ctx, domain.ReportLane{ProjectID: testProject}, "claim", now); err != nil || len(claimed) != 1 {
+		t.Fatalf("claimed = %+v, %v", claimed, err)
+	}
+	if _, err := h.st.AcknowledgeReportBatch(ctx, testProject, "claim", now, waiting[0]); err != nil {
+		t.Fatal(err)
+	}
+	quiet := &idleStore{Store: h.st, idle: make(chan struct{})}
+	delivered := make(submitted, 1)
+	coordinator := reportsvc.NewCoordinator(reportsvc.CoordinatorDeps{Store: quiet, Delivery: delivered})
+	h.svc.SetReportCoordinator(coordinator)
+	running, cancel := context.WithCancel(ctx)
+	done := coordinator.Start(running)
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+	select {
+	case <-quiet.idle:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the coordinator never went idle")
+	}
+
+	stopChat(t, h.svc, testSession)
+
+	select {
+	case message := <-delivered:
+		if !strings.Contains(message, "tests pass") {
+			t.Fatalf("delivered = %q to %s, want the report", message, orchestrator.ID)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the report put back by the close was not delivered")
 	}
 }

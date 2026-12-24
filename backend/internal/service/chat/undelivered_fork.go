@@ -39,14 +39,18 @@ type undeliveredState struct {
 // session manager.
 func (s *Service) SetUndeliveredNotices(notices UndeliveredNotices) {
 	s.undelivered.notices = notices
-	s.store.OnMessagesUndelivered(s.tellSendersOf)
 }
 
-// tellSendersOf tells whoever sent what closing receiver's work since then left
-// undelivered.
-func (s *Service) tellSendersOf(receiver domain.SessionID, since time.Time) {
+// undeliveredClosed is told by the store that closing receiver's work since then
+// left messages undelivered. The reports they carried are pending again, and
+// whoever sent them is told.
+func (s *Service) undeliveredClosed(receiver domain.SessionID, since time.Time) {
 	s.tellUndelivered(func(ctx context.Context) ([]domain.UndeliveredMessage, error) {
-		return s.store.ListUndeliveredMessagesOfReceiver(ctx, receiver, since)
+		messages, err := s.store.ListUndeliveredMessagesOfReceiver(ctx, receiver, since)
+		// The list waited for the close to commit, so the coordinator can claim
+		// the reports now; nothing else would wake a quiet one.
+		s.reports.Wake()
+		return messages, err
 	})
 }
 
@@ -60,7 +64,7 @@ func (s *Service) tellSender(sender domain.SessionID) {
 // tellUndelivered runs apart from the close that set it off: the close has not
 // committed yet, its caller can hold a controller gate, and a send takes the sender's.
 func (s *Service) tellUndelivered(list func(context.Context) ([]domain.UndeliveredMessage, error)) {
-	if s.undelivered.notices.SendTerminal == nil || s.undelivered.closing.Load() {
+	if s.undelivered.closing.Load() {
 		return
 	}
 	s.undelivered.pending.Add(1)
@@ -74,7 +78,7 @@ func (s *Service) tellUndelivered(list func(context.Context) ([]domain.Undeliver
 			return
 		}
 		for _, message := range messages {
-			if s.undelivered.closing.Load() {
+			if s.undelivered.notices.SendTerminal == nil || s.undelivered.closing.Load() {
 				return
 			}
 			if err := s.sendUndeliveredNote(ctx, message); err != nil {
