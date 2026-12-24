@@ -41,6 +41,7 @@ type lastWriteStore struct {
 	*sqlite.Store
 	fail atomic.Bool
 	hold atomic.Pointer[chan struct{}]
+	held chan struct{} // receives once a write is being held up
 }
 
 func (s *lastWriteStore) ProjectProviderEvent(
@@ -50,6 +51,10 @@ func (s *lastWriteStore) ProjectProviderEvent(
 ) (bool, error) {
 	if isDeltaMethod(method) {
 		if release := s.hold.Load(); release != nil {
+			select {
+			case s.held <- struct{}{}:
+			default:
+			}
 			<-*release
 		}
 		if s.fail.Load() {
@@ -75,7 +80,7 @@ func startWithBatchedText(t *testing.T) (*harness, *lastWriteStore, *lockedLog) 
 	// Unbuffered, so a sent event is already with the projector.
 	conv.events = make(chan ports.ChatEvent)
 	h := &harness{st: st, conv: conv, activity: &recordingActivity{}, clock: time.Date(2026, 8, 2, 10, 0, 0, 0, time.UTC)}
-	writes := &lastWriteStore{Store: st}
+	writes := &lastWriteStore{Store: st, held: make(chan struct{}, 1)}
 	logs := &lockedLog{}
 	var ids atomic.Int32
 	h.svc = chatsvc.New(chatsvc.Options{
@@ -151,6 +156,45 @@ func TestFlushOutputWarnsWhenTheLastWriteOutlastsItsBudget(t *testing.T) {
 	h.svc.FlushOutput(ctx, testSession)
 
 	requireOneFlushWarning(t, logs, context.DeadlineExceeded.Error())
+}
+
+// A second flush that gives up first must not take the first one's report with it.
+func TestFlushOutputWarnsForEveryOverlappingWait(t *testing.T) {
+	h, writes, logs := startWithBatchedText(t)
+	release := make(chan struct{})
+	writes.hold.Store(&release)
+	writes.fail.Store(true)
+	releaseWrite := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(releaseWrite)
+	first := make(chan struct{})
+	go func() {
+		defer close(first)
+		h.svc.FlushOutput(context.Background(), testSession)
+	}()
+	<-writes.held
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+
+	h.svc.FlushOutput(ctx, testSession)
+	releaseWrite()
+	<-first
+
+	found := flushWarnings(logs)
+	if len(found) != 2 || !strings.Contains(found[0], context.DeadlineExceeded.Error()) || !strings.Contains(found[1], "disk is full") {
+		t.Fatalf("warnings = %q, want the second flush's timeout, then the first's failed write", found)
+	}
+}
+
+// Stop flushes the batch too, but archives and restarts nothing.
+func TestStopDoesNotWarnAboutAnArchiveWhenItsFlushFails(t *testing.T) {
+	h, writes, logs := startWithBatchedText(t)
+	writes.fail.Store(true)
+
+	_ = h.svc.Interrupt(context.Background(), testSession)
+
+	if found := flushWarnings(logs); len(found) != 0 {
+		t.Fatalf("warnings = %q, want none", found)
+	}
 }
 
 func TestFlushOutputIsQuietWhenTheLastTextIsSaved(t *testing.T) {
