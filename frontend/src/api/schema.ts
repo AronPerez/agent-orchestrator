@@ -9279,7 +9279,7 @@ export interface components {
             note?: string;
             onlyWhileNeedsYou?: boolean;
             option?: number;
-            /** @description Option numbers, with choice several. Send it only for a call whose choose field is set. */
+            /** @description Option numbers, with choice several. Send more than one only for a call whose choose field is several. */
             options?: number[];
             seenResultRevision?: string;
         };
@@ -11997,10 +11997,10 @@ export interface components {
             /** @enum {string} */
             choice?: "option" | "other" | "several";
             /**
-             * @description Set when the service that owns the call takes more than one option: several when the asking session expects it, any when the person may choose to. Absent means one only.
+             * @description several when the call was raised to take more than one option. Absent means it takes one.
              * @enum {string}
              */
-            choose?: "any" | "several";
+            choose?: "several";
             chosenLabel?: string;
             /** @description Option numbers of a several answer, in the call's order. option is left out then. */
             chosenOptions?: number[];
@@ -14144,10 +14144,10 @@ export interface components {
         };
         RaiseDecisionRequest: {
             /**
-             * @description one when the options exclude each other, several when more than one may be right. Left out, the person decides.
+             * @description several when more than one option may be right. Left out, the person picks one.
              * @enum {string}
              */
-            choose?: "one" | "several";
+            choose?: "several";
             context: string;
             /** @description Decision kind id from GET /api/v1/decisions/kinds. Required when the project is in observe mode. */
             kind?: string;

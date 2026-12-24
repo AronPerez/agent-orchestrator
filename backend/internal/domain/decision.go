@@ -223,20 +223,14 @@ type DecisionRaisedPayload struct {
 	// ignore it.
 	RecommendWhy string `json:"recommendWhy,omitempty"`
 
-	// Choose says how many options the person may pick. The raising machine
-	// writes it; read it through DecisionCall.ChooseMode, which also covers
-	// calls raised before it existed.
+	// Choose is DecisionChooseSeveral on a call raised to take more than one
+	// option, and empty on every other call. Read it through
+	// DecisionCall.TakesSeveral.
 	Choose string `json:"choose,omitempty"`
 }
 
-// DecisionChooseOne, DecisionChooseSeveral and DecisionChooseAny are how many
-// options a call takes: one only, several because the asking session said so,
-// or one unless the person asks to pick several.
-const (
-	DecisionChooseOne     = "one"
-	DecisionChooseSeveral = "several"
-	DecisionChooseAny     = "any"
-)
+// DecisionChooseSeveral raises a call that takes more than one option.
+const DecisionChooseSeveral = "several"
 
 // EffectiveUrgency returns the call's urgency. Calls raised before urgency
 // existed, or without one, can wait.
@@ -409,13 +403,13 @@ func ValidateDecisionRaise(p DecisionRaisedPayload) error {
 	}
 
 	switch p.Choose {
-	case "", DecisionChooseOne, DecisionChooseAny:
+	case "":
 	case DecisionChooseSeveral:
 		if p.SingleAnswerOnly() {
 			return decisionRule("several_not_offered", "This call takes one answer, so it cannot be raised to take several.")
 		}
 	default:
-		return decisionRule("choose_invalid", "Choose must be \"one\" or \"several\".")
+		return decisionRule("choose_invalid", "Choose must be \"several\", or left out.")
 	}
 
 	recommended := 0

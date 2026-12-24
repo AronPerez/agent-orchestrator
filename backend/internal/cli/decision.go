@@ -40,7 +40,7 @@ type decisionRaiseAPIRequest struct {
 	Prediction *decisionPredictionAPI `json:"prediction,omitempty"`
 	// RecommendWhy says in one line why the recommended option is recommended.
 	RecommendWhy string `json:"recommendWhy,omitempty"`
-	// Choose is "one" or "several"; left out, the person decides.
+	// Choose is "several" when more than one option may be right.
 	Choose string `json:"choose,omitempty"`
 }
 
@@ -280,7 +280,7 @@ func newDecisionRaiseCommand(ctx *commandContext) *cobra.Command {
 	f.IntVar(&opts.wouldDecide, "would-decide", 0, "Position of the option you would have picked on your own")
 	f.StringVar(&opts.why, "why", "", "Why you would have picked it (with --would-decide)")
 	f.StringVar(&opts.undo, "undo", "", "How the person could undo it (with --would-decide)")
-	f.StringVar(&opts.choose, "choose", "", "one when the options exclude each other, several when more than one may be right")
+	f.StringVar(&opts.choose, "choose", "", "several when more than one option may be right; left out, the person picks one")
 	f.StringVar(&opts.file, "file", "", "Read the call JSON from a file, or - for stdin")
 	ctx.bindJSON(cmd, &opts.json)
 	return cmd
@@ -357,8 +357,8 @@ func decisionRaiseRequest(cmd *cobra.Command, opts decisionRaiseOptions) (decisi
 		return decisionRaiseAPIRequest{}, usageError{errors.New("usage: --urgency is blocking or can-wait")}
 	}
 	choose := strings.TrimSpace(opts.choose)
-	if cmd.Flags().Changed("choose") && choose != "one" && choose != "several" {
-		return decisionRaiseAPIRequest{}, usageError{errors.New("usage: --choose is one or several")}
+	if cmd.Flags().Changed("choose") && choose != "several" {
+		return decisionRaiseAPIRequest{}, usageError{errors.New("usage: --choose takes several")}
 	}
 	request := decisionRaiseAPIRequest{
 		Choose: choose,

@@ -71,7 +71,7 @@ func DecisionCardDetail(call DecisionCall) (json.RawMessage, error) {
 	}
 	questionField, customField := DecisionCardFields(call.ID)
 	answer := map[string]any{"type": "string", "oneOf": choices}
-	if call.Raised.Choose == DecisionChooseSeveral {
+	if call.TakesSeveral() {
 		answer = map[string]any{"type": "array", "items": map[string]any{"type": "string", "anyOf": choices}}
 	}
 	question := strings.TrimSpace(call.Raised.Title)

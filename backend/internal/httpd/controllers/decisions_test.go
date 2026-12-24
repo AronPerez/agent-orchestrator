@@ -41,7 +41,6 @@ type fakeDecisionService struct {
 	retired  bool
 	project  domain.ProjectID
 	call     *domain.DecisionCall
-	choose   string
 	entries  []domain.DecisionEntry
 	decide   decisionsvc.DecideInput
 	err      error

@@ -148,17 +148,19 @@ func decisionRuleName(err error) string {
 }
 
 func TestValidateDecisionRaiseChoose(t *testing.T) {
-	for _, choose := range []string{"", DecisionChooseOne, DecisionChooseSeveral, DecisionChooseAny} {
+	for _, choose := range []string{"", DecisionChooseSeveral} {
 		raised := threeOptionRaise()
 		raised.Choose = choose
 		if err := ValidateDecisionRaise(raised); err != nil {
 			t.Fatalf("choose %q: %v", choose, err)
 		}
 	}
-	unknown := threeOptionRaise()
-	unknown.Choose = "two"
-	if rule := decisionRuleName(ValidateDecisionRaise(unknown)); rule != "choose_invalid" {
-		t.Fatalf("unknown: rule = %q", rule)
+	for _, choose := range []string{"one", "any", "two"} {
+		raised := threeOptionRaise()
+		raised.Choose = choose
+		if rule := decisionRuleName(ValidateDecisionRaise(raised)); rule != "choose_invalid" {
+			t.Fatalf("choose %q: rule = %q", choose, rule)
+		}
 	}
 	plan := threeOptionRaise()
 	plan.Reference, plan.Choose = PlanFirstDecisionReference, DecisionChooseSeveral
@@ -167,29 +169,28 @@ func TestValidateDecisionRaiseChoose(t *testing.T) {
 	}
 }
 
-func TestDecisionCallChooseMode(t *testing.T) {
+func TestDecisionCallTakesSeveralOnlyWhenRaisedSo(t *testing.T) {
+	several := DecisionRaisedPayload{Choose: DecisionChooseSeveral}
 	for name, test := range map[string]struct {
 		call DecisionCall
-		want string
+		want bool
 	}{
-		"session asked for several": {DecisionCall{Origin: "h_far", Raised: DecisionRaisedPayload{Choose: "several"}}, "several"},
-		"owning service offers it":  {DecisionCall{Origin: "h_far", Raised: DecisionRaisedPayload{Choose: "any"}}, "any"},
-		"session asked for one":     {DecisionCall{Origin: "h_here", Raised: DecisionRaisedPayload{Choose: "one"}}, "one"},
-		"raised here before":        {DecisionCall{Origin: "h_here"}, "any"},
-		"raised elsewhere before":   {DecisionCall{Origin: "h_far"}, "one"},
-		"a later form":              {DecisionCall{Origin: "h_here", Raised: DecisionRaisedPayload{Choose: "ranked"}}, "one"},
-		"result review":             {DecisionCall{Origin: "h_here", Raised: DecisionRaisedPayload{Result: &DecisionResult{}, Choose: "any"}}, "one"},
-		"plan approval":             {DecisionCall{Origin: "h_here", Raised: DecisionRaisedPayload{Reference: PlanFirstDecisionReference}}, "one"},
-		"not a question":            {DecisionCall{Origin: "h_here", Decided: &DecisionDecidedDetail{}}, "one"},
+		"raised to take several": {DecisionCall{Origin: "h_far", Raised: several}, true},
+		"ordinary, raised here":  {DecisionCall{Origin: "h_here"}, false},
+		"ordinary, from afar":    {DecisionCall{Origin: "h_far"}, false},
+		"a later form":           {DecisionCall{Raised: DecisionRaisedPayload{Choose: "ranked"}}, false},
+		"result review":          {DecisionCall{Raised: DecisionRaisedPayload{Result: &DecisionResult{}, Choose: DecisionChooseSeveral}}, false},
+		"plan approval":          {DecisionCall{Raised: DecisionRaisedPayload{Reference: PlanFirstDecisionReference, Choose: DecisionChooseSeveral}}, false},
+		"not a question":         {DecisionCall{Raised: several, Decided: &DecisionDecidedDetail{}}, false},
 	} {
-		if got := test.call.ChooseMode("h_here"); got != test.want {
-			t.Errorf("%s: mode = %q, want %q", name, got, test.want)
+		if got := test.call.TakesSeveral(); got != test.want {
+			t.Errorf("%s: takes several = %t", name, got)
 		}
 	}
 }
 
 func TestDecisionCardHasCheckboxesOnlyWhenDrawnWithThem(t *testing.T) {
-	for choose, want := range map[string]bool{DecisionChooseSeveral: true, DecisionChooseAny: false, "": false} {
+	for choose, want := range map[string]bool{DecisionChooseSeveral: true, "": false} {
 		call := cardTestCall()
 		call.Raised.Choose = choose
 		raw, err := DecisionCardDetail(call)
@@ -241,16 +242,14 @@ func TestDecisionCardForAnOrdinaryCallIsUnchanged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, choose := range []string{DecisionChooseAny, DecisionChooseOne} {
-		call := cardTestCall()
-		call.Raised.Choose = choose
-		after, err := DecisionCardDetail(call)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if string(after) != string(before) {
-			t.Fatalf("choose %q changed the card: %s", choose, after)
-		}
+	call := cardTestCall()
+	call.Raised.Choose = "ranked" // a form this build does not know
+	after, err := DecisionCardDetail(call)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(before) {
+		t.Fatalf("an unknown choose value changed the card: %s", after)
 	}
 }
 

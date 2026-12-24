@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { decisionKeys, type DecisionCall, type DecisionHistoryEntry } from "../lib/decision-inbox";
@@ -163,16 +163,12 @@ describe("a call raised to take several options", () => {
 		for (const item of screen.getAllByRole("checkbox")) expect(item).not.toBeChecked();
 	});
 
-	it.each([
-		["takes one answer", undefined],
-		["may take several if the person asks", "any" as const],
-	])("keeps the one-press buttons on a call that %s", async (_, choose) => {
-		serve({ ...call, choose });
+	it("keeps the one-press buttons on an ordinary call", async () => {
+		serve({ ...call, choose: undefined });
 		renderPanel();
 		await screen.findByRole("heading", { level: 2, name: call.title });
 		expect(screen.queryByRole("checkbox")).toBeNull();
 		expect(screen.getByRole("button", { name: "Choose: Unit tests" })).toBeEnabled();
-		cleanup();
 	});
 });
 

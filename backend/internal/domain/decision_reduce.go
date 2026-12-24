@@ -438,23 +438,10 @@ func (c DecisionCall) ChosenLabel() string {
 	return strings.Join(labels, "; ")
 }
 
-// ChooseMode returns how many options the service that owns this call takes:
-// DecisionChooseOne, DecisionChooseSeveral or DecisionChooseAny. A call raised
-// on another machine without the field takes one, since that machine may not
-// understand more.
-func (c DecisionCall) ChooseMode(localHost string) string {
-	if c.Decided != nil || c.Raised.SingleAnswerOnly() {
-		return DecisionChooseOne
-	}
-	switch c.Raised.Choose {
-	case DecisionChooseAny, DecisionChooseSeveral:
-		return c.Raised.Choose
-	case "":
-		if c.Origin == localHost {
-			return DecisionChooseAny
-		}
-	}
-	return DecisionChooseOne
+// TakesSeveral reports whether the person may pick more than one option: only on
+// a question raised to take several. A later form of Choose takes one.
+func (c DecisionCall) TakesSeveral() bool {
+	return c.Decided == nil && !c.Raised.SingleAnswerOnly() && c.Raised.Choose == DecisionChooseSeveral
 }
 
 // SearchText is the call text indexed by the local full-text search table.

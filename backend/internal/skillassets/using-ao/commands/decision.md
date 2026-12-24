@@ -5,7 +5,7 @@ Ask the human to choose between options, and look up what they have already deci
 ## Syntax
 
 ```text
-ao decision raise --title <question> --context <what-the-human-needs-to-know> --option "<label> :: <what it leads to>" --option "<label> :: <what it leads to>" --recommend <n> --recommend-why "<one line>" [--link "<label>=<url>"]... [--ref <id>] [--urgency blocking|can-wait] [--kind <id>] [--would-decide <n> --why <reason> --undo <how-to-undo>] [--choose one|several]
+ao decision raise --title <question> --context <what-the-human-needs-to-know> --option "<label> :: <what it leads to>" --option "<label> :: <what it leads to>" --recommend <n> --recommend-why "<one line>" [--link "<label>=<url>"]... [--ref <id>] [--urgency blocking|can-wait] [--kind <id>] [--would-decide <n> --why <reason> --undo <how-to-undo>] [--choose several]
 ao decision raise --title <question> --context <what-the-human-needs-to-know> --result <report-id>
 ao decision raise --file <path>
 ao decision raise --file -
@@ -82,15 +82,10 @@ Use it only then; the default is `can-wait`. Orchestrator may reach the human
 sooner, for example on their phone, for a blocking call, so a can-wait question
 marked blocking interrupts them for nothing.
 
-The human picks one option, or switches to picking several. Say which fits when
-you know:
-
-- `--choose one` when the options exclude each other, so two of them together
-  would make no sense. For example, "Merge now" and "Wait for Friday".
-- `--choose several` when more than one may be right. For example, which of
-  four checks to run before a release.
-
-Leave it out when you are unsure. Result questions and plan approvals always
+The human picks one option unless the call was raised with `--choose several`.
+Add it when more than one option may be right, for example which of four checks
+to run before a release. Never add it when the options exclude each other, such
+as "Merge now" and "Wait for Friday". Result questions and plan approvals always
 take one answer.
 
 ## Accepting a result

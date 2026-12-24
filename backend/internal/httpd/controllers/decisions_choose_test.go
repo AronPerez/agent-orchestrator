@@ -10,13 +10,6 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 )
 
-func (f *fakeDecisionService) ChooseMode(domain.DecisionCall) string {
-	if f.choose == "" {
-		return domain.DecisionChooseOne
-	}
-	return f.choose
-}
-
 func TestDecisionsAPI_RaiseAndAnswerCarrySeveralOptions(t *testing.T) {
 	svc := &fakeDecisionService{}
 	srv := newDecisionServer(t, svc)
@@ -35,6 +28,7 @@ func TestDecisionsAPI_RaiseAndAnswerCarrySeveralOptions(t *testing.T) {
 func TestDecisionsAPI_SeveralOptionAnswerNamesEveryOneForOlderReaders(t *testing.T) {
 	call := sampleDecisionCall()
 	call.State, call.StandingKind = domain.DecisionStateInProgress, domain.DecisionKindAnswered
+	call.Raised.Choose = domain.DecisionChooseSeveral
 	call.Choice, call.ChosenOptions = domain.DecisionChoiceSeveral, []int{1, 2}
 	svc := &fakeDecisionService{call: &call}
 	body, status := decisionRequest(t, newDecisionServer(t, svc), http.MethodPost, "/api/v1/decisions", raiseDecisionBody, "w-1")
@@ -47,7 +41,7 @@ func TestDecisionsAPI_SeveralOptionAnswerNamesEveryOneForOlderReaders(t *testing
 	}
 	for key, want := range map[string]string{
 		"choice": `"several"`, "chosenOptions": `[1,2]`,
-		"chosenLabel": `"OAuth client credentials; Per-tenant API keys"`, "option": "", "choose": "",
+		"chosenLabel": `"OAuth client credentials; Per-tenant API keys"`, "option": "", "choose": `"several"`,
 	} {
 		if string(got[key]) != want {
 			t.Errorf("%s = %s, want %s", key, got[key], want)
@@ -55,12 +49,13 @@ func TestDecisionsAPI_SeveralOptionAnswerNamesEveryOneForOlderReaders(t *testing
 	}
 }
 
-func TestDecisionsAPI_SaysWhenACallCanTakeSeveral(t *testing.T) {
-	for _, mode := range []string{domain.DecisionChooseAny, domain.DecisionChooseSeveral} {
-		svc := &fakeDecisionService{choose: mode}
-		body, status := decisionRequest(t, newDecisionServer(t, svc), http.MethodGet, "/api/v1/decisions/dec_1", "", "")
-		if status != http.StatusOK || !strings.Contains(string(body), `"choose":"`+mode+`"`) {
-			t.Fatalf("mode %q: status=%d body=%s", mode, status, body)
+func TestDecisionsAPI_SaysWhenACallTakesSeveral(t *testing.T) {
+	for raised, want := range map[string]bool{domain.DecisionChooseSeveral: true, "": false} {
+		call := sampleDecisionCall()
+		call.Raised.Choose = raised
+		body, status := decisionRequest(t, newDecisionServer(t, &fakeDecisionService{call: &call}), http.MethodPost, "/api/v1/decisions", raiseDecisionBody, "w-1")
+		if status != http.StatusCreated || strings.Contains(string(body), `"choose":"several"`) != want || strings.Contains(string(body), `"choose"`) != want {
+			t.Fatalf("raised %q: status=%d body=%s", raised, status, body)
 		}
 	}
 }

@@ -56,11 +56,16 @@ func answerPayloads(t *testing.T, fixture decisionServiceFixture, callID string)
 	return out
 }
 
-func TestRaiseMarksHowManyOptionsACallTakes(t *testing.T) {
+func TestRaiseStoresSeveralOnlyWhenAsked(t *testing.T) {
 	fixture := newDecisionService(t)
-	for asked, stored := range map[string]string{"": "any", "one": "one", " several ": "several"} {
+	for asked, stored := range map[string]string{"": "", " several ": "several"} {
 		if call := raiseChecks(t, fixture, fixture.w1, asked); call.Raised.Choose != stored {
 			t.Errorf("asked %q: stored %q, want %q", asked, call.Raised.Choose, stored)
+		}
+	}
+	for _, asked := range []string{"one", "any"} {
+		if _, err := fixture.service.Raise(context.Background(), Actor{Session: fixture.w1}, threeChecks(asked)); apiCode(err) != "DECISION_INVALID" {
+			t.Errorf("asked %q: err = %v", asked, err)
 		}
 	}
 	plan := threeChecks("")
@@ -69,8 +74,8 @@ func TestRaiseMarksHowManyOptionsACallTakes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if call.Raised.Choose != "" || fixture.service.ChooseMode(call) != domain.DecisionChooseOne {
-		t.Fatalf("plan approval: stored %q, mode %q", call.Raised.Choose, fixture.service.ChooseMode(call))
+	if call.TakesSeveral() {
+		t.Fatalf("plan approval takes several: %q", call.Raised.Choose)
 	}
 	plan.Choose = domain.DecisionChooseSeveral
 	if _, err := fixture.service.Raise(context.Background(), Actor{Session: fixture.w2}, plan); apiCode(err) != "DECISION_INVALID" {
@@ -80,7 +85,7 @@ func TestRaiseMarksHowManyOptionsACallTakes(t *testing.T) {
 
 func TestAnswerWithSeveralOptionsStoresThemInTheOrderOfTheCall(t *testing.T) {
 	fixture := newDecisionService(t)
-	call := raiseChecks(t, fixture, fixture.w1, "")
+	call := raiseChecks(t, fixture, fixture.w1, domain.DecisionChooseSeveral)
 	input := pickSeveral(3, 1)
 	input.IdempotencyKey = "send-1"
 	answered, err := fixture.service.Answer(context.Background(), desktop, call.ID, input)
@@ -101,11 +106,11 @@ func TestAnswerWithSeveralOptionsStoresThemInTheOrderOfTheCall(t *testing.T) {
 
 func TestOneAnswerCallRefusesSeveralOptions(t *testing.T) {
 	fixture := newDecisionService(t)
-	marked := raiseChecks(t, fixture, fixture.w1, domain.DecisionChooseOne)
+	ordinary := raiseChecks(t, fixture, fixture.w1, "")
 	appendRemoteRaisedCall(t, fixture, "dec_remote")
-	for name, callID := range map[string]string{"marked one answer only": marked.ID, "raised elsewhere without the mark": "dec_remote"} {
+	for name, callID := range map[string]string{"raised here": ordinary.ID, "raised elsewhere": "dec_remote"} {
 		_, err := fixture.service.Answer(context.Background(), desktop, callID, pickSeveral(1, 2))
-		if apiCode(err) != "DECISION_INVALID" || !strings.Contains(err.Error(), "This call takes one answer") {
+		if apiCode(err) != "DECISION_INVALID" || !strings.Contains(err.Error(), "This call takes one answer. Pick one option.") {
 			t.Errorf("%s: err = %v", name, err)
 		}
 		if stored := answerPayloads(t, fixture, callID); len(stored) != 0 {
@@ -145,9 +150,8 @@ func TestCallOpenFromBeforeTheMarkAnswersAsBefore(t *testing.T) {
 	if stored := answerPayloads(t, fixture, "dec_old"); !slices.Equal(stored, []string{`{"choice":"option","option":2}`}) {
 		t.Fatalf("stored %v", stored)
 	}
-	// This machine raised it and now understands more than one.
-	if mode := fixture.service.ChooseMode(answered); mode != domain.DecisionChooseAny {
-		t.Fatalf("mode = %q", mode)
+	if _, err := fixture.service.Answer(ctx, desktop, "dec_old", pickSeveral(1, 2)); apiCode(err) != "DECISION_INVALID" {
+		t.Fatalf("several on a call from before: err = %v", err)
 	}
 }
 
@@ -155,7 +159,7 @@ func TestChangingBetweenSeveralAndOneTellsTheSessionTheWholeAnswer(t *testing.T)
 	d := newOperationDelivery(t)
 	ctx := context.Background()
 	w1 := d.fixture.w1
-	call := raiseChecks(t, d.fixture, w1, "")
+	call := raiseChecks(t, d.fixture, w1, domain.DecisionChooseSeveral)
 	for _, step := range []struct {
 		input AnswerInput
 		told  string
@@ -183,7 +187,7 @@ func TestChangingBetweenSeveralAndOneTellsTheSessionTheWholeAnswer(t *testing.T)
 
 func TestSearchFindsACallByAnyChosenOption(t *testing.T) {
 	fixture := newDecisionService(t)
-	call := raiseChecks(t, fixture, fixture.w1, "")
+	call := raiseChecks(t, fixture, fixture.w1, domain.DecisionChooseSeveral)
 	if _, err := fixture.service.Answer(context.Background(), desktop, call.ID, pickSeveral(1, 3)); err != nil {
 		t.Fatal(err)
 	}

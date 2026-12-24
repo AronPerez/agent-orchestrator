@@ -192,9 +192,8 @@ type RaiseInput struct {
 	Prediction *domain.DecisionPrediction
 	// RecommendWhy says in one line why the recommended option is recommended.
 	RecommendWhy string
-	// Choose is domain.DecisionChooseOne when the options exclude each other,
-	// domain.DecisionChooseSeveral when several may be right, or empty to leave
-	// it to the person.
+	// Choose is domain.DecisionChooseSeveral when more than one option may be
+	// right, and empty for a call that takes one.
 	Choose string
 }
 
@@ -313,10 +312,6 @@ func (s *Service) Raise(ctx context.Context, actor Actor, input RaiseInput) (dom
 	}
 	if err := checkRaisePolicy(payload); err != nil {
 		return domain.DecisionCall{}, err
-	}
-	// The mark tells linked machines that this one can take several options.
-	if payload.Choose == "" && !payload.SingleAnswerOnly() {
-		payload.Choose = domain.DecisionChooseAny
 	}
 	var pendingPlanCall domain.DecisionCall
 	var hasPendingPlanCall bool
@@ -533,11 +528,6 @@ func (s *Service) Get(ctx context.Context, callID string) (Detail, error) {
 	return Detail{Call: calls[0], Entries: entries}, nil
 }
 
-// ChooseMode returns how many options this service takes for a call.
-func (s *Service) ChooseMode(call domain.DecisionCall) string {
-	return call.ChooseMode(s.hostID)
-}
-
 // Answer records the person's standing answer to an open call.
 func (s *Service) Answer(ctx context.Context, actor Actor, callID string, input AnswerInput) (domain.DecisionCall, error) {
 	call, unlock, err := s.lockedCall(ctx, callID)
@@ -583,7 +573,7 @@ func (s *Service) Answer(ctx context.Context, actor Actor, callID string, input 
 	if err := domain.ValidateDecisionAnswer(len(call.Raised.Options), payload); err != nil {
 		return domain.DecisionCall{}, invalidDecision(err)
 	}
-	if payload.Choice == domain.DecisionChoiceSeveral && s.ChooseMode(call) == domain.DecisionChooseOne {
+	if payload.Choice == domain.DecisionChoiceSeveral && !call.TakesSeveral() {
 		return domain.DecisionCall{}, invalidDecision(&domain.DecisionRuleError{Rule: "one_answer_only", Message: "This call takes one answer. Pick one option."})
 	}
 	if call.Raised.Result != nil && call.Origin == s.hostID && payload.Choice == domain.DecisionChoiceOption && payload.Option == 1 && payload.SeenResultRevision != "" {
