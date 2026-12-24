@@ -89,7 +89,7 @@ func (m *Manager) checkSessionHealth(ctx context.Context, rec domain.SessionReco
 			return m.stopIncompatibleSubagent(ctx, rec)
 		}
 		if errors.Is(err, ports.ErrChatHostNotRunning) {
-			return m.recordAgentExited(ctx, rec)
+			return m.recordAgentLost(ctx, rec)
 		}
 		return err
 	}

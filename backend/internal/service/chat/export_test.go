@@ -3,6 +3,8 @@ package chat
 import (
 	"context"
 	"time"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 )
 
 // SetNativeHistoryLoadAttemptLimit shortens the per-attempt provider load bound
@@ -91,3 +93,12 @@ func (c *Controller) QueuedSwitchDeferred() bool {
 
 // WaitForUndeliveredNotices waits for the notes a close set off.
 func (s *Service) WaitForUndeliveredNotices() { s.undelivered.pending.Wait() }
+
+// SetLostAgentCheck makes s look for a lost agent's host with these waits.
+func (s *Service) SetLostAgentCheck(gone func(domain.SessionID) bool, waits ...time.Duration) {
+	s.providerHostGone = gone
+	s.lostAgentWaits = waits
+}
+
+// WaitForLostAgentChecks waits for the looks a lost connection set off.
+func (s *Service) WaitForLostAgentChecks() { s.lostAgents.Wait() }

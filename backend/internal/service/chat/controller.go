@@ -407,10 +407,13 @@ type Controller struct {
 	// the closing controller from projecting a false provider exit or failing work
 	// that the detached host continues to run.
 	preserveProviderOnStop bool
-	explicitClose          bool
-	terminating            bool
-	quitStop               bool
-	failedWorkOnStop       bool
+	// onConnectionLost is told of a connection dropped without AO closing it.
+	// Set before the controller starts.
+	onConnectionLost func()
+	explicitClose    bool
+	terminating      bool
+	quitStop         bool
+	failedWorkOnStop bool
 	// keepWaiting leaves undelivered messages queued when this controller stops.
 	keepWaiting bool
 
@@ -4350,12 +4353,16 @@ func (c *Controller) projectUnit(
 		// A lost attachment is not proof the persistent provider stopped. Keep
 		// its turn/request correlation and queued intake for a replacement.
 		c.mu.Lock()
+		unplanned := !c.explicitClose && c.handoff == controllerHandoffNone
 		c.preserveProviderOnStop = true
 		c.state = ports.ChatControllerStopped
 		suppressStoppedActivity := c.suppressStoppedActivity
 		c.mu.Unlock()
 		if !suppressStoppedActivity {
 			c.reportActivity(ctx, domain.ActivityExited, "chat.controller.disconnected", c.now())
+		}
+		if unplanned && c.onConnectionLost != nil {
+			c.onConnectionLost()
 		}
 		return true
 	}
