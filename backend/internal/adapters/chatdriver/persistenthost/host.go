@@ -28,6 +28,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	aoprocess "github.com/aoagents/agent-orchestrator/backend/internal/process"
 	"github.com/aoagents/agent-orchestrator/backend/internal/processalive"
+	"github.com/aoagents/agent-orchestrator/backend/internal/procmem"
 )
 
 const (
@@ -136,8 +137,9 @@ type Descriptor struct {
 	Token                string    `json:"token"`
 	PID                  int       `json:"pid"`
 	StartedAt            time.Time `json:"startedAt"`
-	// The host's own boot and start, so a forced end never takes a later process
-	// with its pid for it. Hosts from before this have none.
+	// The host's own boot and start, on Windows its start alone, so a forced end
+	// never takes a later process with its pid for it. BSD hosts and hosts from
+	// before this have none.
 	HostStart string `json:"hostStart,omitempty"`
 	// The agent's process group (its pid), boot and leader start: how a stop ends it if the host is killed.
 	ProviderPID   int    `json:"providerPid,omitempty"`
@@ -868,12 +870,18 @@ func Run(ctx context.Context, cfg Config) error {
 	closeProviderTree = sync.OnceFunc(closeProviderTree)
 	defer closeProviderTree()
 
+	var identities map[int]procmem.Identity
+	if windowsHostStart {
+		// Unread records nothing, which leaves a forced end its time bound.
+		identities, _ = procmem.Identities(ctx)
+	}
+
 	d := Descriptor{
 		Version: ProtocolVersion, SessionID: cfg.SessionID, Protocol: cfg.Protocol,
 		OwnershipFingerprint: cfg.OwnershipFingerprint,
 		Address:              listener.Addr().String(), Token: token, PID: os.Getpid(), StartedAt: time.Now().UTC(),
 		ProviderPID: child.Process.Pid, ProviderStart: providerStartRecord(child.Process.Pid),
-		HostStart: providerStartRecord(os.Getpid()),
+		HostStart: hostStartRecord(os.Getpid(), identities),
 	}
 	if err := writeDescriptor(cfg.DataDir, d); err != nil {
 		_ = killProviderProcess(context.WithoutCancel(ctx), child)

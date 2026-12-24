@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -11,11 +12,16 @@ import (
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
+	"github.com/aoagents/agent-orchestrator/backend/internal/procmem"
 	"github.com/aoagents/agent-orchestrator/backend/internal/proctree"
 )
 
 // staleSlack covers clock steps and the coarseness of process start times.
 const staleSlack = time.Minute
+
+// windowsHostStart takes a host's start from the process reading, on Windows
+// only. A var so tests can take that path.
+var windowsHostStart = runtime.GOOS == "windows"
 
 // ErrSharedHost refuses a forced end of a process that other chats use.
 var ErrSharedHost = errors.New("chat host: other chats use this agent process")
@@ -60,7 +66,7 @@ func forceEnd(ctx context.Context, dataDir, sessionID string, hooks proctree.Hoo
 	var roots []ports.ProcessRoot
 	// The record was written by the running host: a later start took its pid. One
 	// that took it at once is told apart by the start the host recorded.
-	hostStart := providerStartRecord(d.PID)
+	hostStart := hostStartRecord(d.PID, identities)
 	if _, running := identities[d.PID]; running && d.HostStart != "" && hostStart == "" {
 		return errors.Errorf("cannot tell whether process %d is the chat host", d.PID)
 	}
@@ -137,6 +143,17 @@ func forceEnd(ctx context.Context, dataDir, sessionID string, hooks proctree.Hoo
 	}
 	ended = true
 	return SaveLeftovers(dataDir, sessionID, nil)
+}
+
+// hostStartRecord is the start a chat host records for itself and a forced end
+// compares: "<boot> <start>", empty where that cannot be read, and on Windows the
+// start identities shows for pid, a creation time that reads the same in any
+// process.
+func hostStartRecord(pid int, identities map[int]procmem.Identity) string {
+	if windowsHostStart {
+		return identities[pid].Start
+	}
+	return providerStartRecord(pid)
 }
 
 // endListed ends what an earlier try listed, for a chat whose host is no longer
