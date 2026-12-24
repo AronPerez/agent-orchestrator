@@ -23,16 +23,9 @@ func newTerminalLab(t *testing.T, pane treeNode) *startedLab {
 	return lab
 }
 
-func (l *startedLab) archiveBelow(roots ...ports.ProcessRoot) (left []Program) {
-	l.t.Helper()
-	stop, left, err := listStarted(context.Background(), l.chat, l.ops, roots...)
-	if err != nil {
-		l.t.Log(err) // why a case leaves everything
-	}
-	if _, err := stop(context.Background()); err != nil {
-		l.t.Error(err)
-	}
-	return left
+// names has the runtime name roots, as long as they run.
+func (l *startedLab) names(roots ...ports.ProcessRoot) {
+	l.ops.roots = func(context.Context) ([]ports.ProcessRoot, error) { return roots, nil }
 }
 
 // What is below a terminal's pane is the session's, whether or not it says so.
@@ -48,7 +41,9 @@ func TestArchiveEndsWhatIsBelowATerminalsPane(t *testing.T) {
 		{Name: "service", Session: thisChat, Argv: []string{"ao", "daemon"}, OwnGroup: true},
 	}})
 
-	lab.archiveBelow(ports.ProcessRoot{PID: lab.pid("pane")})
+	lab.names(ports.ProcessRoot{PID: lab.pid("pane")})
+
+	lab.archive()
 
 	lab.requireEnded("agent-tool", "tool-worker", "unmarked")
 	lab.requireLeft("pane", "other-session", "shell-tab", "tmux", "under-tmux", "service")
@@ -59,7 +54,33 @@ func TestArchiveEndsWhatIsBelowATerminalsPane(t *testing.T) {
 func TestArchiveTakesNothingBelowAReusedRootPID(t *testing.T) {
 	lab := newTerminalLab(t, treeNode{Name: "pane", Children: []treeNode{program("server", thisChat)}})
 
-	lab.archiveBelow(ports.ProcessRoot{PID: lab.pid("pane"), StartedBy: time.Now().Add(-time.Hour)})
+	lab.names(ports.ProcessRoot{PID: lab.pid("pane"), StartedBy: time.Now().Add(-time.Hour)})
+
+	lab.archive()
+
+	lab.requireLeft("pane", "server")
+}
+
+// A tmux pane has no start bound, and its pid is free again once it exits. The
+// runtime is asked for its panes after the processes are read, so one whose pid
+// they give to another process is no longer named.
+func TestArchiveTakesNothingBelowAPaneGoneWhenTheProcessesAreRead(t *testing.T) {
+	// "pane" stands for the process that got the exited pane's pid.
+	lab := newTerminalLab(t, treeNode{Name: "pane", Children: []treeNode{program("server", thisChat)}})
+	pid, identities := lab.pid("pane"), lab.ops.identities
+	gone := false
+	lab.ops.identities = func(ctx context.Context) (map[int]procmem.Identity, error) {
+		gone = true
+		return identities(ctx)
+	}
+	lab.ops.roots = func(context.Context) ([]ports.ProcessRoot, error) {
+		if gone {
+			return nil, nil
+		}
+		return []ports.ProcessRoot{{PID: pid}}, nil
+	}
+
+	lab.archive()
 
 	lab.requireLeft("pane", "server")
 }
@@ -78,7 +99,8 @@ func TestArchiveNeverSignalsAReusedPIDBelowAPane(t *testing.T) {
 		}
 		return all, err
 	}
-	stop, _, err := listStarted(context.Background(), lab.chat, lab.ops, ports.ProcessRoot{PID: lab.pid("pane")})
+	lab.names(ports.ProcessRoot{PID: lab.pid("pane")})
+	stop, _, err := listStarted(context.Background(), lab.chat, lab.ops)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +126,9 @@ func TestArchiveSignalsNothingWhenThisServiceIsBelowAPane(t *testing.T) {
 		return nil
 	}
 
-	lab.archiveBelow(ports.ProcessRoot{PID: lab.pid("pane")})
+	lab.names(ports.ProcessRoot{PID: lab.pid("pane")})
+
+	lab.archive()
 
 	if len(sent) != 0 {
 		t.Fatalf("signals = %v, want none", sent)

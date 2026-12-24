@@ -47,9 +47,9 @@ func (m *Manager) listStartedPrograms(ctx context.Context, rec domain.SessionRec
 	if chat {
 		end, left, err = m.listChatStarted(ctx, session)
 	} else {
-		roots, rootsErr := m.terminalRoots(ctx, rec)
-		warn("archive: could not look below the session's terminal", rootsErr)
-		end, left, err = m.listTerminalStarted(ctx, session, roots)
+		end, left, err = m.listTerminalStarted(ctx, session, func(ctx context.Context) ([]ports.ProcessRoot, error) {
+			return m.terminalRoots(ctx, rec)
+		})
 	}
 	warn("archive: could not look for everything the agent started", err)
 	if len(left) > 0 {

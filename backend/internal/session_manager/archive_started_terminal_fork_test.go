@@ -36,7 +36,11 @@ func terminalLab(t *testing.T, kind domain.SessionKind, destroyErr error) (*Mana
 	ws.destroyHook = func() { *events = append(*events, "remove folder") }
 	m.runtime, m.dataDir = rootedRuntime{rt}, t.TempDir()
 	m.listChatStarted = recordedList(events)
-	m.listTerminalStarted = func(_ context.Context, session persistenthost.ArchivedChat, roots []ports.ProcessRoot) (func(context.Context) ([]persistenthost.Program, error), []persistenthost.Program, error) {
+	m.listTerminalStarted = func(ctx context.Context, session persistenthost.ArchivedChat, rootsOf func(context.Context) ([]ports.ProcessRoot, error)) (func(context.Context) ([]persistenthost.Program, error), []persistenthost.Program, error) {
+		roots, err := rootsOf(ctx)
+		if err != nil {
+			t.Error(err)
+		}
 		if session.SessionID != "mer-1" || session.Folder != "/ws/mer-1" || !slices.Equal(roots, []ports.ProcessRoot{{PID: 41}}) {
 			t.Errorf("listed %+v below %v, want mer-1 in its folder below its terminal", session, roots)
 		}
@@ -116,7 +120,7 @@ func TestOtherEndsOfATerminalLeaveWhatItStarted(t *testing.T) {
 // A chat session is listed as before, whatever its handle says.
 func TestArchiveOfAChatListsNoTerminal(t *testing.T) {
 	m, _, events := startedLab(t, domain.KindWorker, nil)
-	m.listTerminalStarted = func(context.Context, persistenthost.ArchivedChat, []ports.ProcessRoot) (func(context.Context) ([]persistenthost.Program, error), []persistenthost.Program, error) {
+	m.listTerminalStarted = func(context.Context, persistenthost.ArchivedChat, func(context.Context) ([]ports.ProcessRoot, error)) (func(context.Context) ([]persistenthost.Program, error), []persistenthost.Program, error) {
 		t.Error("listed a terminal for a chat session")
 		return func(context.Context) ([]persistenthost.Program, error) { return nil, nil }, nil, nil
 	}

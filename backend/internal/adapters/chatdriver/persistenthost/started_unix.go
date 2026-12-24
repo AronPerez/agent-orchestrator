@@ -116,6 +116,8 @@ type startedOps struct {
 	budget     time.Duration
 	// folderBudget is the longest one program's folder is waited for.
 	folderBudget time.Duration
+	// roots names a terminal session's live panes, or its PTY host. Nil for a chat.
+	roots func(context.Context) ([]ports.ProcessRoot, error)
 }
 
 func defaultStartedOps() startedOps {
@@ -156,13 +158,16 @@ func ListStarted(ctx context.Context, chat ArchivedChat) (end func(context.Conte
 }
 
 // ListStartedBelow is ListStarted for a terminal session, whose programs are
-// under roots, its live panes or its PTY host, or lost their parent. The roots
-// themselves are the runtime's to end. Call it, too, before anything stops.
-func ListStartedBelow(ctx context.Context, session ArchivedChat, roots []ports.ProcessRoot) (end func(context.Context) ([]Program, error), left []Program, err error) {
-	return listStarted(ctx, session, defaultStartedOps(), roots...)
+// under its live panes or its PTY host, which roots names, or lost their parent.
+// The roots themselves are the runtime's to end. Call it, too, before anything
+// stops.
+func ListStartedBelow(ctx context.Context, session ArchivedChat, roots func(context.Context) ([]ports.ProcessRoot, error)) (end func(context.Context) ([]Program, error), left []Program, err error) {
+	ops := defaultStartedOps()
+	ops.roots = roots
+	return listStarted(ctx, session, ops)
 }
 
-func listStarted(ctx context.Context, chat ArchivedChat, ops startedOps, roots ...ports.ProcessRoot) (func(context.Context) ([]Program, error), []Program, error) {
+func listStarted(ctx context.Context, chat ArchivedChat, ops startedOps) (func(context.Context) ([]Program, error), []Program, error) {
 	nothing := func(context.Context) ([]Program, error) { return nil, nil }
 	ctx, cancel := context.WithTimeout(ctx, ops.budget)
 	defer cancel()
@@ -173,7 +178,7 @@ func listStarted(ctx context.Context, chat ArchivedChat, ops startedOps, roots .
 	// A lookup that hangs is left behind: it only reads.
 	go func() {
 		defer close(done)
-		ours, err = l.lookUp(ctx, roots)
+		ours, err = l.lookUp(ctx)
 	}()
 	select {
 	case <-done:
@@ -186,13 +191,13 @@ func listStarted(ctx context.Context, chat ArchivedChat, ops startedOps, roots .
 	return func(ctx context.Context) ([]Program, error) { return l.end(ctx, ours) }, l.left, err
 }
 
-func (l *startedList) lookUp(ctx context.Context, roots []ports.ProcessRoot) ([]proctree.Process, error) {
+func (l *startedList) lookUp(ctx context.Context) ([]proctree.Process, error) {
 	identities, err := l.ops.identities(ctx)
 	if err != nil {
 		return nil, errors.Errorf("read process identities: %w", err)
 	}
 	ours, agentErr := l.underAgent(ctx, identities)
-	below, belowErr := l.underRoots(identities, roots)
+	below, belowErr := l.underRoots(ctx, identities)
 	agentErr = errors.Join(agentErr, belowErr)
 	if errors.Is(agentErr, proctree.ErrHoldsSelf) {
 		return nil, agentErr
@@ -201,8 +206,17 @@ func (l *startedList) lookUp(ctx context.Context, roots []ports.ProcessRoot) ([]
 	return slices.Concat(ours, below, detached), errors.Join(agentErr, err)
 }
 
-// underRoots lists what is under a terminal session's roots.
-func (l *startedList) underRoots(identities map[int]procmem.Identity, roots []ports.ProcessRoot) ([]proctree.Process, error) {
+// underRoots lists what is under a terminal session's roots. The runtime is
+// asked for them only now that identities are read: a pane it still names has
+// held its pid since before that, so what they show under it is the pane's.
+func (l *startedList) underRoots(ctx context.Context, identities map[int]procmem.Identity) ([]proctree.Process, error) {
+	if l.ops.roots == nil {
+		return nil, nil
+	}
+	roots, err := l.ops.roots(ctx)
+	if err != nil {
+		return nil, errors.Errorf("name the terminal's processes: %w", err)
+	}
 	if len(roots) == 0 {
 		return nil, nil
 	}

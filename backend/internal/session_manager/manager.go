@@ -630,7 +630,7 @@ type Manager struct {
 	listChatStarted func(context.Context, persistenthost.ArchivedChat) (func(context.Context) ([]persistenthost.Program, error), []persistenthost.Program, error)
 	// listTerminalStarted is listChatStarted for a terminal session, under its
 	// runtime's roots. Set on a Mac only: elsewhere the runtime ends them itself.
-	listTerminalStarted func(context.Context, persistenthost.ArchivedChat, []ports.ProcessRoot) (func(context.Context) ([]persistenthost.Program, error), []persistenthost.Program, error)
+	listTerminalStarted func(context.Context, persistenthost.ArchivedChat, func(context.Context) ([]ports.ProcessRoot, error)) (func(context.Context) ([]persistenthost.Program, error), []persistenthost.Program, error)
 	// killResumeWait bounds Kill's wait for an in-flight resume. Zero means
 	// killResumeWaitBudget; tests shrink it to prove Kill still gives up.
 	killResumeWait time.Duration

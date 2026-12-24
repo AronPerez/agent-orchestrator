@@ -15,6 +15,6 @@ func ListStarted(context.Context, ArchivedChat) (end func(context.Context) ([]Pr
 }
 
 // ListStartedBelow lists nothing here either.
-func ListStartedBelow(context.Context, ArchivedChat, []ports.ProcessRoot) (end func(context.Context) ([]Program, error), left []Program, err error) {
+func ListStartedBelow(context.Context, ArchivedChat, func(context.Context) ([]ports.ProcessRoot, error)) (end func(context.Context) ([]Program, error), left []Program, err error) {
 	return func(context.Context) ([]Program, error) { return nil, nil }, nil, nil
 }
