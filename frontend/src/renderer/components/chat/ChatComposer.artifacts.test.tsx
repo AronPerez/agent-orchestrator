@@ -7,6 +7,9 @@ import type { ArtifactGroup } from "../../lib/artifacts";
 import { TooltipProvider } from "../ui/tooltip";
 import { lexicalEditorText, typeInLexicalEditor } from "../../test/lexical";
 import { ChatComposer } from "./ChatComposer";
+// The composer loads the picker lazily. Load it here too, so the first test to
+// open it does not spend findByRole's one second on loading the module.
+import "./ComposerArtifactPicker";
 
 const mocks = vi.hoisted(() => ({ groups: [] as ArtifactGroup[] }));
 
