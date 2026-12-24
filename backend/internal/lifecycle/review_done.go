@@ -340,6 +340,7 @@ func (m *Manager) sendChatReviewFeedback(ctx context.Context, chat reviewNoticeC
 			m.react.mu.Lock()
 			defer m.react.mu.Unlock()
 			m.react.seen[key] = sig
+			delete(m.react.owed, key)
 			return sendOnceAccounted, m.persistPRSignaturesLocked(ctx, prURL)
 		}
 	}
@@ -361,8 +362,13 @@ func (m *Manager) sendChatReviewFeedback(ctx context.Context, chat reviewNoticeC
 	delivered, _, readErr := chatReviewFeedbackState(ctx, chat, id, key, sig, attempts)
 	m.react.mu.Lock()
 	m.react.attempts[key] = attempts + 1
-	if delivered && readErr == nil {
+	switch {
+	case delivered && readErr == nil:
 		m.react.seen[key] = sig
+		delete(m.react.owed, key)
+	case sendErr == nil:
+		// Still queued: a restart or an exit would forget to look at it again.
+		m.react.owed[key] = owedNotice{Session: id, ClientID: clientID, Sig: sig}
 	}
 	persistErr := m.persistPRSignaturesLocked(ctx, prURL)
 	m.react.mu.Unlock()
