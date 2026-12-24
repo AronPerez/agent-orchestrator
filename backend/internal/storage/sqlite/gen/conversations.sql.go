@@ -2475,6 +2475,8 @@ JOIN conversation_messages AS m ON m.turn_id = t.id AND m.role = 'user'
 WHERE t.handled_by_session_id = ?2 AND t.completed_at >= ?3
   AND t.state = 'failed' AND t.error_message = ?4
   AND m.sender_session_id <> '' AND m.sender_session_id <> t.handled_by_session_id
+  -- A worker's opening brief is not a message its starter is told about.
+  AND m.client_message_id NOT LIKE 'session-brief:%'
   AND NOT EXISTS (
       SELECT 1 FROM conversation_messages AS note
      JOIN conversations AS c ON c.id = note.conversation_id
@@ -2551,6 +2553,8 @@ JOIN conversation_turns AS t ON t.id = m.turn_id
 WHERE m.sender_session_id = ?2 AND m.role = 'user'
   AND t.state = 'failed' AND t.error_message = ?3
   AND m.sender_session_id <> '' AND m.sender_session_id <> t.handled_by_session_id
+  -- A worker's opening brief is not a message its starter is told about.
+  AND m.client_message_id NOT LIKE 'session-brief:%'
   AND NOT EXISTS (
       SELECT 1 FROM conversation_messages AS note
      JOIN conversations AS c ON c.id = note.conversation_id
@@ -3663,6 +3667,49 @@ func (q *Queries) SelectAutoResumeConversationTurns(ctx context.Context) ([]Conv
 			&i.ReleasedRank,
 			&i.ProviderSwitchJson,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const selectBatchedUserMessages = `-- name: SelectBatchedUserMessages :many
+SELECT m.origin, m.sender_session_id, m.authored_by_user
+FROM conversation_turns AS t
+JOIN conversation_messages AS m ON m.turn_id = t.id AND m.role = 'user'
+WHERE t.conversation_id = ?1 AND t.promoted_to_turn_id = ?2
+ORDER BY m.sequence
+`
+
+type SelectBatchedUserMessagesParams struct {
+	ConversationID   string
+	PromotedToTurnID sql.NullString
+}
+
+type SelectBatchedUserMessagesRow struct {
+	Origin          domain.MessageOrigin
+	SenderSessionID string
+	AuthoredByUser  int64
+}
+
+// The user rows delivered inside another turn's input.
+func (q *Queries) SelectBatchedUserMessages(ctx context.Context, arg SelectBatchedUserMessagesParams) ([]SelectBatchedUserMessagesRow, error) {
+	rows, err := q.db.QueryContext(ctx, selectBatchedUserMessages, arg.ConversationID, arg.PromotedToTurnID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []SelectBatchedUserMessagesRow{}
+	for rows.Next() {
+		var i SelectBatchedUserMessagesRow
+		if err := rows.Scan(&i.Origin, &i.SenderSessionID, &i.AuthoredByUser); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -6464,6 +6511,10 @@ SELECT conversation_messages.text,
        conversation_messages.authored_by_user,
        conversation_messages.continuation,
        conversation_messages.delivery_content_json,
+       conversation_messages.client_message_id,
+       conversation_messages.sender_session_id,
+       conversation_messages.sender_project_id,
+       conversation_messages.sender_display_name,
        conversation_turns.provider_input_text,
        EXISTS (
            SELECT 1
@@ -6492,6 +6543,10 @@ type SelectRetryableConversationPromptRow struct {
 	AuthoredByUser      int64
 	Continuation        int64
 	DeliveryContentJson string
+	ClientMessageID     string
+	SenderSessionID     string
+	SenderProjectID     string
+	SenderDisplayName   string
 	ProviderInputText   string
 	ActiveLineage       bool
 }
@@ -6508,6 +6563,10 @@ func (q *Queries) SelectRetryableConversationPrompt(ctx context.Context, arg Sel
 		&i.AuthoredByUser,
 		&i.Continuation,
 		&i.DeliveryContentJson,
+		&i.ClientMessageID,
+		&i.SenderSessionID,
+		&i.SenderProjectID,
+		&i.SenderDisplayName,
 		&i.ProviderInputText,
 		&i.ActiveLineage,
 	)
@@ -6664,7 +6723,7 @@ func (q *Queries) SelectTurnLastAssistantText(ctx context.Context, arg SelectTur
 }
 
 const selectTurnLeadUserMessage = `-- name: SelectTurnLeadUserMessage :one
-SELECT m.origin, m.sender_session_id, m.authored_by_user,
+SELECT m.origin, m.sender_session_id, m.authored_by_user, m.client_message_id,
        CAST(NOT EXISTS (
            SELECT 1 FROM conversation_messages earlier
            WHERE earlier.conversation_id = m.conversation_id
@@ -6686,6 +6745,7 @@ type SelectTurnLeadUserMessageRow struct {
 	Origin           domain.MessageOrigin
 	SenderSessionID  string
 	AuthoredByUser   int64
+	ClientMessageID  string
 	FirstUserMessage int64
 }
 
@@ -6698,6 +6758,7 @@ func (q *Queries) SelectTurnLeadUserMessage(ctx context.Context, arg SelectTurnL
 		&i.Origin,
 		&i.SenderSessionID,
 		&i.AuthoredByUser,
+		&i.ClientMessageID,
 		&i.FirstUserMessage,
 	)
 	return i, err

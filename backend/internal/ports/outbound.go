@@ -102,6 +102,20 @@ func ParkedFromContext(ctx context.Context) bool {
 	return parked
 }
 
+type briefSenderKey struct{}
+
+// WithBriefSender names the session that started the worker whose opening
+// prompt is delivered under ctx.
+func WithBriefSender(ctx context.Context, sender domain.SessionID) context.Context {
+	return context.WithValue(ctx, briefSenderKey{}, sender)
+}
+
+// BriefSender returns the session set by WithBriefSender, or "".
+func BriefSender(ctx context.Context) domain.SessionID {
+	sender, _ := ctx.Value(briefSenderKey{}).(domain.SessionID)
+	return sender
+}
+
 // ClientMessageIDFromContext returns the id set by WithClientMessageID, or "".
 func ClientMessageIDFromContext(ctx context.Context) string {
 	id, _ := ctx.Value(clientMessageIDKey{}).(string)

@@ -2272,6 +2272,13 @@ func (c *Controller) retryTurnLocked(ctx context.Context, turnID string, autoRes
 		Continuation:        prompt.Continuation,
 		AuthoredByUser:      prompt.AuthoredByUser,
 	}
+	if domain.IsSessionBrief(prompt.ClientMessageID) {
+		key = domain.SessionBriefClientIDPrefix + key
+		retryMessage.ClientMessageID = key
+		retryMessage.SenderSessionID = prompt.SenderSessionID
+		retryMessage.SenderProjectID = prompt.SenderProjectID
+		retryMessage.SenderDisplayName = prompt.SenderDisplayName
+	}
 	var created bool
 	if autoResume {
 		store, ok := c.store.(usageLimitStore)

@@ -1924,6 +1924,11 @@ func conversationTailResponse(s chatsvc.Snapshot, through int64, digest string) 
 		}
 		message.Content, message.EditAvailable = conversationContentSummary(msg)
 		message.EditAvailable = message.EditAvailable && msg.Sequence > s.EditFloorSequence
+		if domain.IsSessionBrief(msg.ClientMessageID) {
+			// Stored as the worker's opening brief; clients show it as the
+			// sending session's message.
+			message.Origin, message.EditAvailable = string(domain.MessageOriginAutomation), false
+		}
 		out.Messages = append(out.Messages, message)
 	}
 	for _, point := range s.BranchPoints {

@@ -72,7 +72,9 @@ func (l integrationChatLauncher) DrainChatQueue(ctx context.Context, id domain.S
 }
 
 func (l integrationChatLauncher) QueueChatPrompt(ctx context.Context, id domain.SessionID, text string, sender domain.SessionID) (string, error) {
-	turn, err := l.service.QueueUserMessage(ctx, id, ports.ChatUserMessage{Text: text, Origin: domain.MessageOriginHuman})
+	turn, err := l.service.QueueUserMessage(ctx, id, ports.ChatUserMessage{
+		Text: text, SenderSessionID: string(sender), SpawnOpeningPrompt: true, Origin: domain.MessageOriginHuman,
+	})
 	if err != nil {
 		return "", err
 	}

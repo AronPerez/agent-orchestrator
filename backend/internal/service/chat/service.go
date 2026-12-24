@@ -3432,7 +3432,7 @@ func (s *Service) StartChatTurn(ctx context.Context, id domain.SessionID, text s
 			return "", err
 		}
 	}
-	turn, err := controller.Send(ctx, ports.ChatUserMessage{
+	turn, err := controller.Send(ctx, s.attributeBrief(ctx, ports.ChatUserMessage{
 		Text:               text,
 		SpawnOpeningPrompt: true,
 		// The initial prompt is the user's task brief. Origin records who AUTHORED
@@ -3441,7 +3441,7 @@ func (s *Service) StartChatTurn(ctx context.Context, id domain.SessionID, text s
 		// network's. Attributing it to the daemon rendered the user's own request
 		// as a system notice.
 		Origin: domain.MessageOriginHuman,
-	})
+	}))
 	if err != nil {
 		return "", err
 	}
