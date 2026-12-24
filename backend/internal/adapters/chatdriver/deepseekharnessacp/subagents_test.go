@@ -417,6 +417,34 @@ func TestReaderHoldsAnEndedTurnsLateRecordsUntilTheNewPrompt(t *testing.T) {
 	expectLines(t, read(t, r), `call-1 tool_call bash map[command:grep -r cart]`)
 }
 
+// A turn whose prompt never reaches the log does not wait on the records, and
+// the turn after it files its own subagents' work, whatever text its prompt is
+// logged with.
+func TestReaderRecoversFromATurnWhosePromptWasNeverLogged(t *testing.T) {
+	home := t.TempDir()
+	parent := newDSHLog(t, home, parentSession, nil)
+	parent.prompt("First.")
+	parent.launch("call-1", "subagent", "agent-1", childSession)
+	child := newDSHLog(t, home, childSession, childHeader())
+	child.runStart(1)
+	r := openReader(home)
+	expectLines(t, read(t, r))
+
+	r.AwaitPrompt()
+	child.runEnd(1, "completed")
+	parent.settled(childSession, "agent-1", "completed", "finished.")
+	expectLines(t, read(t, r))
+	if r.Busy() {
+		t.Fatal("a turn with no logged prompt must end without waiting")
+	}
+
+	r.AwaitPrompt()
+	parent.prompt("Not the words that were sent.")
+	child.runStart(2)
+	child.add("tool/call", map[string]any{"turn": 2, "step": 1, "callId": "grep", "name": "bash", "arguments": `{"command":"grep -r cart"}`})
+	expectLines(t, read(t, r), `call-1 tool_call bash map[command:grep -r cart]`)
+}
+
 // A child that finished while no connection read the records, as during a
 // restart, is still filed on its turn when the next connection attaches.
 func TestReaderFilesAChildThatSettledWhileNoOneRead(t *testing.T) {

@@ -295,8 +295,9 @@ func (*awaitingReader) Busy() bool { return false }
 
 func (r *awaitingReader) AwaitPrompt() { r.calls = append(r.calls, "await") }
 
-// A reader is told to wait for a prompt on the first read after a turn's last
-// one. A new reader, as after a reattach to a running turn, is not.
+// A reader is told to wait for a prompt on a later turn's first read, even when
+// that is the turn's last one, as when its prompt fails at once. A new reader,
+// as after a reattach to a running turn, is not.
 func TestRecordReaderAwaitsAPromptOnlyAfterATurnEnded(t *testing.T) {
 	reader := &awaitingReader{}
 	conv, follower := recordTestConversation("turn-1", 4, reader)
@@ -305,8 +306,10 @@ func TestRecordReaderAwaitsAPromptOnlyAfterATurnEnded(t *testing.T) {
 	conv.activeTurn = "turn-2"
 	conv.readSubagentRecords(context.Background(), follower, "turn-2")
 	conv.readSubagentRecords(context.Background(), follower, "turn-2")
+	conv.activeTurn = "turn-3"
+	conv.drainSubagentRecords()
 
-	if got, want := strings.Join(reader.calls, " "), "read read await read read"; got != want {
+	if got, want := strings.Join(reader.calls, " "), "read read await read read await read"; got != want {
 		t.Fatalf("reader calls = %q, want %q", got, want)
 	}
 }
