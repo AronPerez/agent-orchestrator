@@ -110,7 +110,8 @@ function LocalProjectSettingsAdapter({
 			) : query.data ? (
 				<div hidden={!hostConnected}>
 				<SettingsBody
-					key={`${refKey({ host: hostId ?? LOCAL_HOST, id: projectId })}:${reloadVersion}`}
+					// The form keeps its first values, so V1 and V2, which hold different ones, each start afresh.
+					key={`${refKey({ host: hostId ?? LOCAL_HOST, id: projectId })}:${reloadVersion}:${asOrchestrator}`}
 					project={queryClient.getQueryData<Project>(projectQueryKey(projectId, hostId)) ?? query.data}
 					onReload={reload}
 					onSaved={() =>
@@ -199,7 +200,7 @@ function SettingsBody({ project, projectId, hostId, hostConnected, onSaved, onRe
 		intakeRepo: intake.repo ?? "",
 		intakeAssignee: intake.assignee ?? "",
 		intakeLabel: intake.label ?? "",
-		...(asOrchestrator ? { digestEnabled: config.digest?.enabled ?? false } : {}),
+		...(asOrchestrator ? { projectName: project.name, digestEnabled: config.digest?.enabled ?? false } : {}),
 	};
 	const activeOrchestrator = newestActiveOrchestrator(workspace?.sessions ?? []);
 	const agentsQuery = useAgentReadinessQuery(true, hostId);
@@ -367,7 +368,7 @@ function SettingsBody({ project, projectId, hostId, hostConnected, onSaved, onRe
 		}
 		const { data, error } = await client.PUT("/api/v1/projects/{id}", {
 			params: { path: { id: projectId } },
-			body: { displayName: asOrchestrator ? snapshot.name : displayName, config: next, ...(savedProject.current.configRevision ? { baseRevision: savedProject.current.configRevision } : {}) },
+			body: { displayName: asOrchestrator ? values.projectName?.trim() ?? snapshot.name : displayName, config: next, ...(savedProject.current.configRevision ? { baseRevision: savedProject.current.configRevision } : {}) },
 		});
 		if (error) throw apiErrorException(error);
 		if (data?.project?.config) savedProject.current = data.project;

@@ -64,11 +64,11 @@ function CloudSettingsAdapter({ project, section, onSaveState, asOrchestrator }:
 	const opencodeCredential = connectedCredentialType(connections.data, "opencode");
 	const queryClient = useQueryClient();
 	const saved = useRef(cloudProjectSettingsDraft(project));
-	// Orchestrator V2 names the page after the orchestrator; the project keeps its own name.
+	// Orchestrator V2 names the page after the orchestrator; the project's own name has its own row.
 	const savedName = useRef(project.identity?.name ?? project.displayName);
 	const row = useWorkspaceQuery().data?.find((candidate) => candidate.id === project.id && candidate.cloudOrgId === project.orgId);
 	const projectList = useCloudProjectsQuery({ enabled: asOrchestrator });
-	const editorDraft = (values: CloudProjectSettingsDraft) => ({ ...toEditorDraft(values), ...(asOrchestrator ? { displayName: savedName.current } : {}) });
+	const editorDraft = (values: CloudProjectSettingsDraft) => ({ ...toEditorDraft(values), ...(asOrchestrator ? { displayName: savedName.current, projectName: values.displayName } : {}) });
 	// Coder settings belong only to a project that runs on Coder: the provider
 	// stored on the project, else the org's default, and only while the org's
 	// offering includes coder. Any other project (and every B2C org) sees none.
@@ -89,7 +89,7 @@ function CloudSettingsAdapter({ project, section, onSaveState, asOrchestrator }:
 		void queryClient.invalidateQueries({ queryKey: cloudProjectsQueryKey });
 	};
 	const save = async (values: ProjectSettingsDraft) => {
-		const patch = cloudProjectSettingsPatch(saved.current, { ...toCloudDraft(values), ...(asOrchestrator ? { displayName: saved.current.displayName } : {}) });
+		const patch = cloudProjectSettingsPatch(saved.current, { ...toCloudDraft(values), ...(asOrchestrator ? { displayName: values.projectName?.trim() ?? saved.current.displayName } : {}) });
 		let updated: CloudCpProject | undefined;
 		const name = values.displayName.trim();
 		// First, so a name another orchestrator has stops the save before anything else changes.

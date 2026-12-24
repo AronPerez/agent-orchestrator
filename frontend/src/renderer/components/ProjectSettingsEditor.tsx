@@ -15,6 +15,8 @@ import { Button } from "./ui/button";
 
 export type ProjectSettingsDraft = {
 	displayName: string;
+	/** Orchestrator V2: the project's own name, beside `displayName`, the orchestrator's. */
+	projectName?: string;
 	defaultBranch: string;
 	sessionPrefix: string;
 	workerAgent: string;
@@ -103,7 +105,7 @@ type RoleFields = {
 	effort: "workerEffort" | "orchestratorEffort" | "reviewerEffort";
 	permissions: "workerPermissions" | "orchestratorPermissions" | "reviewerPermissions";
 };
-type ValidationField = "agents" | "displayName" | "defaultBranch" | "tuning" | "stallMinutes" | "concurrency";
+type ValidationField = "agents" | "displayName" | "projectName" | "defaultBranch" | "tuning" | "stallMinutes" | "concurrency";
 const roleFields: Record<ProjectSettingsRole, RoleFields> = {
 	worker: { agent: "workerAgent", model: "workerModel", mode: "workerMode", effort: "workerEffort", permissions: "workerPermissions" },
 	orchestrator: { agent: "orchestratorAgent", model: "orchestratorModel", mode: "orchestratorMode", effort: "orchestratorEffort", permissions: "orchestratorPermissions" },
@@ -231,13 +233,16 @@ export function ProjectSettingsEditor({ onReload, initialValues, section, capabi
 	const intakeIncomplete = capabilities.intake && intakeNeedsRule(intake);
 	const visibleRoles = capabilities.reviewer ? roles : roles.slice(0, 2);
 	const nameLimit = capabilities.nameLimit ?? MAX_PROJECT_DISPLAY_NAME_LEN;
-	const nameInvalid = inlineError !== undefined && failed?.field === "displayName";
 	const validate = (): { field: ValidationField; message: string } | undefined => {
 		if (capabilities.requiredAgents &&
 			(section === "agents" || draft.workerAgent !== savedValues.workerAgent || draft.orchestratorAgent !== savedValues.orchestratorAgent) &&
 			(!draft.workerAgent || !draft.orchestratorAgent)) return { field: "agents", message: t("settings.project.agentsRequired") };
 		if (!draft.displayName.trim()) return { field: "displayName", message: t(capabilities.orchestrator ? "settings.orchestrator.nameRequired" : "settings.project.nameRequired") };
 		if ([...draft.displayName.trim()].length > nameLimit && draft.displayName.trim() !== initialValues.displayName.trim()) return { field: "displayName", message: t(capabilities.orchestrator ? "settings.orchestrator.nameTooLong" : "settings.project.nameTooLong", { max: nameLimit }) };
+		if (draft.projectName !== undefined) {
+			if (!draft.projectName.trim()) return { field: "projectName", message: t("settings.project.nameRequired") };
+			if ([...draft.projectName.trim()].length > nameLimit && draft.projectName.trim() !== initialValues.projectName?.trim()) return { field: "projectName", message: t("settings.project.nameTooLong", { max: nameLimit }) };
+		}
 		if (capabilities.requiredBranch && (!draft.defaultBranch.trim() || [...draft.defaultBranch.trim()].length > 255)) return { field: "defaultBranch", message: t("settings.cloudProject.identityValidation") };
 		if (visibleRoles.some((role) => !validity[role])) return { field: "tuning", message: t("settings.project.tuningInvalid") };
 		if (capabilities.workerContracts) {
@@ -292,8 +297,8 @@ export function ProjectSettingsEditor({ onReload, initialValues, section, capabi
 	}, [didSave]);
 	const patch = (values: Partial<ProjectSettingsDraft>) => setDraft((current) => ({ ...current, ...values }));
 	const warning = reviewerWarning?.(draft.reviewerHarness);
-	const nameLabel = t(capabilities.orchestrator ? "settings.orchestrator.name" : "settings.project.name");
-	const nameRow = settingRow("displayName", ["displayName"], <ProjectSettingsInputRow id="projectName" label={nameLabel} editLabel={t("settings.field.edit", { label: nameLabel })} editIcon={<Pencil className="settings-inline-edit-icon" aria-hidden="true" />} value={draft.displayName} describedBy={inlineError && draft.displayName !== savedValues.displayName ? "setting-displayName-feedback" : undefined} invalid={nameInvalid} onChange={(displayName) => patch({ displayName })} />);
+	const nameInput = (field: "displayName" | "projectName", id: string, label: string) => settingRow(field, [field], <ProjectSettingsInputRow id={id} label={label} editLabel={t("settings.field.edit", { label })} editIcon={<Pencil className="settings-inline-edit-icon" aria-hidden="true" />} value={draft[field] ?? ""} describedBy={inlineError && draft[field] !== savedValues[field] ? `setting-${field}-feedback` : undefined} invalid={inlineError !== undefined && failed?.field === field} onChange={(value) => patch({ [field]: value })} />);
+	const nameRow = nameInput("displayName", "projectName", t(capabilities.orchestrator ? "settings.orchestrator.name" : "settings.project.name"));
 	const intakeSection = capabilities.intake && <ProjectSettingsSection title={t("settings.project.issues")} grouped>{settingRow("intake", ["intakeEnabled", "intakeRepo", "intakeAssignee", "intakeLabel"], <IntakeFields variant="settings" description={intakeDescription} form={intake} onChange={(values) => patch({ intakeEnabled: values.enabled ?? draft.intakeEnabled, intakeRepo: values.repo ?? draft.intakeRepo, intakeAssignee: values.assignee ?? draft.intakeAssignee, intakeLabel: values.label ?? draft.intakeLabel })} repoPreview={{ value: draft.intakeRepo.trim() || deriveRepoPath(repository ?? ""), host: deriveRepoHost(repository ?? "") }} />)}{draft.intakeEnabled && intakeWarning ? <p className="px-(--settings-row-inset) text-xs text-warning" role="status">{intakeWarning}</p> : null}</ProjectSettingsSection>;
 	const pullRequests = <>
 		<ProjectSettingsSection title={t("settings.project.pullRequests")} titleHidden={section === "pullRequests"} grouped>
@@ -305,18 +310,41 @@ export function ProjectSettingsEditor({ onReload, initialValues, section, capabi
 			{settingRow("attribution", ["attributionCommitTrailer", "attributionPRFooter"], <ProjectAttributionToggles commitTrailer={draft.attributionCommitTrailer ?? true} prFooter={draft.attributionPRFooter ?? true} onChange={patch} />)}
 		</ProjectSettingsSection>}
 	</>;
+	// Both layouts draw these: V1 on General; Orchestrator V2 splits them between General and Agents.
+	const worktreesSection = <ProjectSettingsSection title={t("settings.project.worktrees")} grouped>
+		{settingRow("defaultBranch", ["defaultBranch"], <ProjectSettingsInputRow id="defaultBranch" label={t("settings.project.defaultBranch")} editLabel={t("settings.field.edit", { label: t("settings.project.defaultBranch") })} editIcon={<Pencil className="settings-inline-edit-icon" aria-hidden="true" />} value={draft.defaultBranch} placeholder={capabilities.requiredBranch ? undefined : "auto"} describedBy={inlineError && draft.defaultBranch !== savedValues.defaultBranch ? "setting-defaultBranch-feedback" : undefined} invalid={inlineError !== undefined && failed?.field === "defaultBranch"} onChange={(defaultBranch) => patch({ defaultBranch })} />)}
+		{capabilities.sessionPrefix && settingRow("sessionPrefix", ["sessionPrefix"], <ProjectSettingsInputRow id="sessionPrefix" label={t("settings.project.sessionPrefix")} editLabel={t("settings.field.edit", { label: t("settings.project.sessionPrefix") })} editIcon={<Pencil className="settings-inline-edit-icon" aria-hidden="true" />} value={draft.sessionPrefix} placeholder={capabilities.sessionPrefixPlaceholder ?? "ao"} describedBy={inlineError && draft.sessionPrefix !== savedValues.sessionPrefix ? "setting-sessionPrefix-feedback" : undefined} onChange={(sessionPrefix) => patch({ sessionPrefix })} />)}
+	</ProjectSettingsSection>;
+	const workerLimitSections = <>
+		{capabilities.workerContracts && <ProjectSettingsSection title={t("settings.project.workerContracts")} grouped>
+			{settingRow("stallMinutes", ["stallMinutes"], <ProjectSettingsInputRow id="stallMinutes" label={t("settings.project.stallThreshold")} editLabel={t("settings.field.edit", { label: t("settings.project.stallThreshold") })} editIcon={<Pencil className="settings-inline-edit-icon" aria-hidden="true" />} value={draft.stallMinutes ?? "15"} onChange={(stallMinutes) => patch({ stallMinutes })} />)}
+		</ProjectSettingsSection>}
+		{capabilities.concurrency && <ProjectSettingsSection title={t("settings.project.backlogScheduler", { defaultValue: "Backlog scheduler" })} grouped>
+			{settingRow("concurrencyMax", ["concurrencyMax"], <ProjectSettingsInputRow id="concurrencyMax" label={t("settings.project.backlogConcurrencyMax", { defaultValue: "Concurrent backlog sessions (0 = default 3)" })} editLabel={t("settings.field.edit", { label: t("settings.project.backlogConcurrencyMax", { defaultValue: "Concurrent backlog sessions (0 = default 3)" }) })} editIcon={<Pencil className="settings-inline-edit-icon" aria-hidden="true" />} value={draft.concurrencyMax ?? "0"} invalid={inlineError !== undefined && failed?.field === "concurrency"} onChange={(concurrencyMax) => patch({ concurrencyMax })} />)}
+			{settingRow("concurrencyStartsPerTick", ["concurrencyStartsPerTick"], <ProjectSettingsInputRow id="concurrencyStartsPerTick" label={t("settings.project.backlogConcurrencyStarts", { defaultValue: "Backlog starts per tick (0 = default 2)" })} editLabel={t("settings.field.edit", { label: t("settings.project.backlogConcurrencyStarts", { defaultValue: "Backlog starts per tick (0 = default 2)" }) })} editIcon={<Pencil className="settings-inline-edit-icon" aria-hidden="true" />} value={draft.concurrencyStartsPerTick ?? "0"} invalid={inlineError !== undefined && failed?.field === "concurrency"} onChange={(concurrencyStartsPerTick) => patch({ concurrencyStartsPerTick })} />)}
+		</ProjectSettingsSection>}
+	</>;
+	const autonomySection = decisionKinds && <ProjectAutonomyControls draft={{ autonomyMode: draft.autonomyMode ?? "off", reservedKinds: draft.reservedKinds }} kinds={decisionKinds} supportsExplicitReserved={supportsExplicitReserved} onChange={(next) => patch(next)} />;
+	const browserSection = capabilities.browserTemporary && <ProjectSettingsSection title={t("settings.project.browser")} grouped>
+		{settingRow("browserTemporary", ["browserTemporary"], <ProjectBrowserStartSelect temporary={draft.browserTemporary ?? false} onChange={(browserTemporary) => patch({ browserTemporary })} />)}
+	</ProjectSettingsSection>;
 	return <ProjectSettingsFormView id="project-settings-form" className={`project-settings-form${capabilities.runtimeDefaults ? " cloud-project-settings-form" : ""}`} onSubmit={submit}>
 		<fieldset disabled={disabled || mutation.isPending} className="flex min-w-0 flex-col gap-(--size-settings-section-gap)">
 			{section === "general" && capabilities.orchestrator ? <>
 				<ProjectSettingsSection title={t("settings.orchestrator.details")} titleHidden grouped>
 					{nameRow}
 				</ProjectSettingsSection>
+				{draft.projectName !== undefined && <ProjectSettingsSection title={t("settings.project.details")} grouped>
+					{nameInput("projectName", "orchestratorProjectName", t("settings.project.name"))}
+				</ProjectSettingsSection>}
 				{repositories}
 				{intakeSection}
 				<ProjectSettingsSection title={t("settings.orchestrator.chat")} grouped>
 					{settingRow("summary", ["digestEnabled"], <OrchestratorSummaryToggle checked={draft.digestEnabled ?? false} onCheckedChange={(digestEnabled) => patch({ digestEnabled })} />)}
 				</ProjectSettingsSection>
 				{orchestratorExtra}
+				{capabilities.workflow && worktreesSection}
+				{browserSection}
 			</> : section === "pullRequests" ? <>
 				{capabilities.workflow ? pullRequests : <p className="px-(--settings-row-inset) text-sm text-settings-muted">{t("settings.orchestrator.pullRequestsNoRepo")}</p>}
 			</> : section === "general" ? <>
@@ -328,24 +356,13 @@ export function ProjectSettingsEditor({ onReload, initialValues, section, capabi
 					{workspaceRepos.length ? workspaceRepos.map((repo) => <ProjectSettingsRow key={repo.name} label={repo.name}><span className="settings-row-value">{repo.relativePath}{repo.repo ? ` · ${repo.repo}` : ""}</span></ProjectSettingsRow>) : <div className="settings-row-bar text-sm text-settings-muted">{t("settings.project.childReposEmpty")}</div>}
 				</ProjectSettingsSection>}
 				{capabilities.workflow && <>
-					<ProjectSettingsSection title={t("settings.project.worktrees")} grouped>
-						{settingRow("defaultBranch", ["defaultBranch"], <ProjectSettingsInputRow id="defaultBranch" label={t("settings.project.defaultBranch")} editLabel={t("settings.field.edit", { label: t("settings.project.defaultBranch") })} editIcon={<Pencil className="settings-inline-edit-icon" aria-hidden="true" />} value={draft.defaultBranch} placeholder={capabilities.requiredBranch ? undefined : "auto"} describedBy={inlineError && draft.defaultBranch !== savedValues.defaultBranch ? "setting-defaultBranch-feedback" : undefined} invalid={inlineError !== undefined && failed?.field === "defaultBranch"} onChange={(defaultBranch) => patch({ defaultBranch })} />)}
-						{capabilities.sessionPrefix && settingRow("sessionPrefix", ["sessionPrefix"], <ProjectSettingsInputRow id="sessionPrefix" label={t("settings.project.sessionPrefix")} editLabel={t("settings.field.edit", { label: t("settings.project.sessionPrefix") })} editIcon={<Pencil className="settings-inline-edit-icon" aria-hidden="true" />} value={draft.sessionPrefix} placeholder={capabilities.sessionPrefixPlaceholder ?? "ao"} describedBy={inlineError && draft.sessionPrefix !== savedValues.sessionPrefix ? "setting-sessionPrefix-feedback" : undefined} onChange={(sessionPrefix) => patch({ sessionPrefix })} />)}
-					</ProjectSettingsSection>
-					{capabilities.workerContracts && <ProjectSettingsSection title={t("settings.project.workerContracts")} grouped>
-						{settingRow("stallMinutes", ["stallMinutes"], <ProjectSettingsInputRow id="stallMinutes" label={t("settings.project.stallThreshold")} editLabel={t("settings.field.edit", { label: t("settings.project.stallThreshold") })} editIcon={<Pencil className="settings-inline-edit-icon" aria-hidden="true" />} value={draft.stallMinutes ?? "15"} onChange={(stallMinutes) => patch({ stallMinutes })} />)}
-					</ProjectSettingsSection>}
-					{capabilities.concurrency && <ProjectSettingsSection title={t("settings.project.backlogScheduler", { defaultValue: "Backlog scheduler" })} grouped>
-						{settingRow("concurrencyMax", ["concurrencyMax"], <ProjectSettingsInputRow id="concurrencyMax" label={t("settings.project.backlogConcurrencyMax", { defaultValue: "Concurrent backlog sessions (0 = default 3)" })} editLabel={t("settings.field.edit", { label: t("settings.project.backlogConcurrencyMax", { defaultValue: "Concurrent backlog sessions (0 = default 3)" }) })} editIcon={<Pencil className="settings-inline-edit-icon" aria-hidden="true" />} value={draft.concurrencyMax ?? "0"} invalid={inlineError !== undefined && failed?.field === "concurrency"} onChange={(concurrencyMax) => patch({ concurrencyMax })} />)}
-						{settingRow("concurrencyStartsPerTick", ["concurrencyStartsPerTick"], <ProjectSettingsInputRow id="concurrencyStartsPerTick" label={t("settings.project.backlogConcurrencyStarts", { defaultValue: "Backlog starts per tick (0 = default 2)" })} editLabel={t("settings.field.edit", { label: t("settings.project.backlogConcurrencyStarts", { defaultValue: "Backlog starts per tick (0 = default 2)" }) })} editIcon={<Pencil className="settings-inline-edit-icon" aria-hidden="true" />} value={draft.concurrencyStartsPerTick ?? "0"} invalid={inlineError !== undefined && failed?.field === "concurrency"} onChange={(concurrencyStartsPerTick) => patch({ concurrencyStartsPerTick })} />)}
-					</ProjectSettingsSection>}
+					{worktreesSection}
+					{workerLimitSections}
 					{intakeSection}
 					{pullRequests}
-					{decisionKinds && <ProjectAutonomyControls draft={{ autonomyMode: draft.autonomyMode ?? "off", reservedKinds: draft.reservedKinds }} kinds={decisionKinds} supportsExplicitReserved={supportsExplicitReserved} onChange={(next) => patch(next)} />}
+					{autonomySection}
 				</>}
-				{capabilities.browserTemporary && <ProjectSettingsSection title={t("settings.project.browser")} grouped>
-					{settingRow("browserTemporary", ["browserTemporary"], <ProjectBrowserStartSelect temporary={draft.browserTemporary ?? false} onChange={(browserTemporary) => patch({ browserTemporary })} />)}
-				</ProjectSettingsSection>}
+				{browserSection}
 				{generalExtra}
 			</> : <>
 				{visibleRoles.map((role) => {
@@ -394,6 +411,10 @@ export function ProjectSettingsEditor({ onReload, initialValues, section, capabi
 				})}
 				{capabilities.requiredAgents && (!draft.workerAgent || !draft.orchestratorAgent) && <p className="px-(--settings-row-inset) text-xs text-error" role="alert">{t("settings.project.agentsRequired")}</p>}
 				{warning && <p className="px-(--settings-row-inset) text-xs text-warning" role="status">{warning}</p>}
+				{capabilities.orchestrator && capabilities.workflow && <>
+					{workerLimitSections}
+					{autonomySection}
+				</>}
 			</>}
 		</fieldset>
 		{error && !onSaveState && <p role="alert" className="px-(--settings-row-inset) text-xs text-error">{error}</p>}
