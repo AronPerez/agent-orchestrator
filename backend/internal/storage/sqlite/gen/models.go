@@ -291,6 +291,21 @@ type BacklogTask struct {
 	OriginTurnID   string
 }
 
+type BotMention struct {
+	OriginSessionID domain.SessionID
+	OriginProjectID domain.ProjectID
+	ClientMessageID string
+	OriginName      string
+	TargetProjectID domain.ProjectID
+	TargetSessionID domain.SessionID
+	TargetName      string
+	State           domain.BotMentionState
+	NeedsInputTold  int64
+	Reply           string
+	ReplyShared     int64
+	CreatedAt       time.Time
+}
+
 type ChangeLog struct {
 	Seq       int64
 	ProjectID *domain.ProjectID
