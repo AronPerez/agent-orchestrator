@@ -4,12 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
+
+const backgroundStartTimeout = time.Minute
 
 // RunBackgroundTask executes a short provider turn without publishing a Chat
 // controller or conversation into AO's durable session history.
@@ -34,7 +37,7 @@ func (s *Service) RunBackgroundTask(ctx context.Context, harness domain.AgentHar
 	cfg.ReadOnly = true
 	cfg.DisableNetwork = true
 	cfg.DisableTools = true
-	conversation, err := driver.Start(ctx, cfg)
+	conversation, err := startBackgroundConversation(ctx, driver, cfg)
 	if err != nil {
 		return "", errors.Errorf("start background %s task: %w", harness, err)
 	}
@@ -60,6 +63,35 @@ func (s *Service) RunBackgroundTask(ctx context.Context, harness domain.AgentHar
 		}
 	}
 	return runBackgroundTurn(ctx, harness, conversation, prompt, filtered)
+}
+
+// A start cut short can orphan its detached provider host, so finish it and then stop it.
+func startBackgroundConversation(ctx context.Context, driver ports.ChatDriver, cfg ports.ChatStartConfig) (ports.ChatConversation, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	type started struct {
+		conversation ports.ChatConversation
+		err          error
+	}
+	done := make(chan started, 1)
+	startCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), backgroundStartTimeout)
+	go func() {
+		defer cancel()
+		conversation, err := driver.Start(startCtx, cfg)
+		done <- started{conversation, err}
+	}()
+	select {
+	case result := <-done:
+		return result.conversation, result.err
+	case <-ctx.Done():
+		go func() {
+			if result := <-done; result.err == nil {
+				_ = cleanupUnpublishedConversation(result.conversation, true)
+			}
+		}()
+		return nil, ctx.Err()
+	}
 }
 
 func filterBackgroundTaskContent(content []ports.ChatContent, caps ports.ChatCapabilities) []ports.ChatContent {
@@ -137,11 +169,14 @@ func runBackgroundTurn(ctx context.Context, harness domain.AgentHarness, convers
 				return "", errors.New("background task requested user interaction")
 			case ports.ChatEventError:
 				if event.Err != nil {
-					return "", event.Err
+					return "", markUsageLimit(event.Err)
 				}
 				return "", errors.New("background task provider reported an error")
 			case ports.ChatEventTurnCompleted:
 				if event.TurnState != domain.TurnStateCompleted {
+					if event.Err != nil {
+						return "", errors.Errorf("background task ended with %s: %w", event.TurnState, markUsageLimit(event.Err))
+					}
 					return "", errors.Errorf("background task ended with %s", event.TurnState)
 				}
 				answer, last := "", -1
@@ -157,6 +192,13 @@ func runBackgroundTurn(ctx context.Context, harness domain.AgentHarness, convers
 			}
 		}
 	}
+}
+
+func markUsageLimit(err error) error {
+	if domain.ParseConversationUsageLimit(err.Error(), nil) == nil {
+		return err
+	}
+	return errors.Errorf("%w: %w", ports.ErrChatUsageLimited, err)
 }
 
 // The provider's live catalog keeps this text-only call from inheriting an
