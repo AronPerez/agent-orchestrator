@@ -28,7 +28,7 @@ func (s *swarmReader) Worker(ctx context.Context, session domain.SessionID) (dom
 }
 
 func (s *swarmReader) status(ctx context.Context, session domain.SessionID, turn string) (domain.TaskStatus, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1", http.NoBody)
 	if err != nil {
 		return domain.TaskStatus{}, err
 	}

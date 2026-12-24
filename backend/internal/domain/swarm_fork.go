@@ -8,6 +8,7 @@ import (
 // SwarmState is how a whole swarm stands; only open may still change.
 type SwarmState string
 
+// The states a swarm is in.
 const (
 	SwarmOpen    SwarmState = "open"
 	SwarmDone    SwarmState = "done"
@@ -18,6 +19,7 @@ const (
 // SwarmWorkerState is how one started worker stands.
 type SwarmWorkerState string
 
+// The states one worker of a swarm is in.
 const (
 	SwarmWorkerWorking  SwarmWorkerState = "working"
 	SwarmWorkerFinished SwarmWorkerState = "finished"
