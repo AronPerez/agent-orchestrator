@@ -82,32 +82,40 @@ func TestSubagentInstructionsHoldTheRulesAWorkerGets(t *testing.T) {
 
 // The shared rules are written for a worker; the subagent section says how they read for a subagent.
 func TestSubagentSectionSaysHowTheSharedRulesApply(t *testing.T) {
-	for _, mode := range []domain.OrchestratorMode{domain.OrchestratorModeV1, domain.OrchestratorModeV2} {
-		for isolated, publishRule := range map[bool]string{
-			false: "Do not commit, push or open pull requests unless the task says to.",
-			true:  "Do not push or open pull requests unless the task says to.",
-		} {
-			m, st, _ := newChatManager(t, &recordingLauncher{})
-			m.SetOrchestratorMode(modeSetting(&mode))
-			prompt, err := m.subagentSystemPrompt(context.Background(), st.projects["mer"], chatTestProject, "mer-1", isolated)
-			if err != nil {
-				t.Fatal(err)
-			}
-			section, rest, found := strings.Cut(prompt, "## Publishing Scope")
-			if !found {
-				t.Fatalf("%s isolated=%t: no publishing scope", mode, isolated)
-			}
-			for _, want := range []string{
-				publishRule + " That rule still stands: Publishing Scope below does not widen it, and you have no task-source workflows.",
-				"A decision call that is still waiting when you finish belongs in your final message, with its link.",
-			} {
-				if !strings.Contains(section, want) {
-					t.Errorf("%s isolated=%t: subagent section lacks %q", mode, isolated, want)
+	for _, folder := range []struct {
+		name     string
+		isolated bool
+		rule     string
+	}{
+		{"shared folder", false, "Do not commit, push or open pull requests unless the task says to. " +
+			"A local commit the task asks for needs no confirmation; pushing and pull requests follow Publishing Scope and the instruction trust rule below."},
+		{"own worktree", true, "Commit your work on this branch; that needs no confirmation. " +
+			"Do not push or open pull requests unless the task says to."},
+	} {
+		for _, mode := range []domain.OrchestratorMode{domain.OrchestratorModeV1, domain.OrchestratorModeV2} {
+			t.Run(folder.name+"/"+string(mode), func(t *testing.T) {
+				m, st, _ := newChatManager(t, &recordingLauncher{})
+				m.SetOrchestratorMode(modeSetting(&mode))
+				prompt, err := m.subagentSystemPrompt(context.Background(), st.projects["mer"], chatTestProject, "mer-1", folder.isolated)
+				if err != nil {
+					t.Fatal(err)
 				}
-			}
-			if strings.Contains(rest, publishRule) {
-				t.Errorf("%s isolated=%t: the publishing rule is written twice", mode, isolated)
-			}
+				section, rest, found := strings.Cut(prompt, "## Publishing Scope")
+				if !found {
+					t.Fatal("no publishing scope")
+				}
+				for _, want := range []string{
+					folder.rule + " Publishing Scope below does not widen what this section allows, and you have no task-source workflows.",
+					"A decision call that is still waiting when you finish belongs in your final message, with its link.",
+				} {
+					if !strings.Contains(section, want) {
+						t.Errorf("subagent section lacks %q", want)
+					}
+				}
+				if strings.Contains(rest, folder.rule) {
+					t.Error("the folder rule is written twice")
+				}
+			})
 		}
 	}
 }
